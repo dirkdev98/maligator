@@ -36,7 +36,6 @@ for (let round = 0; round < loops; round++)
 	for (let seed = 0; seed < 8; seed++)
 		warm += Number.parseInt(consumers[0](seed + round, quiet), 10);
 record("warm", warm);
-record("loops", loops);
 
 // The replaced `return` sees the suspended generator, and its own error loses to
 // the one leaving the loop.

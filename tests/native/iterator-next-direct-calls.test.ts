@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,12 +6,9 @@ import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
 	buildNativeBinary,
-	resolveHarnessExecutionInvocation,
 	runToStdout,
-	scaledNativeRunTimeoutMs,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/iterator-next-direct-calls.cjs";
@@ -27,48 +23,13 @@ describe.each(["conservative", "precise"] as const)("%s roots", (nativeStackRoot
 			name: `iterator-next-${nativeStackRoots}`,
 			nativeStackRoots,
 		});
-		const env = { ITERATOR_NEXT_CASE: "semantics" };
-		const expected = nodeReferenceOutput([fixture], { env: { ...process.env, ...env } });
+		const expected = nodeReferenceOutput([fixture]);
 		for (const binary of [pair.compiled, pair.interpreted]) {
-			expect(runToStdout(binary, { env })).toBe(expected);
-			expect(runToStdout(binary, { env: { ...env, ...STRESS_ENV } })).toBe(expected);
+			expect(runToStdout(binary)).toBe(expected);
+			expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
 		}
 	}, 600_000);
 });
-
-it("steps a script next without probing the call cache", () => {
-	const environment = { ...process.env, MAL_PERF_STATS: "1" };
-	const binary = buildNativeBinary({
-		fixture,
-		name: "iterator-next-stats",
-		outDir,
-		environment,
-	});
-	const probesFor = (length: number) => {
-		const env = {
-			...environment,
-			ITERATOR_NEXT_CASE: "steps",
-			ITERATOR_NEXT_LENGTH: String(length),
-		};
-		const invocation = resolveHarnessExecutionInvocation(binary);
-		const result = spawnSync(invocation.executable, invocation.args, {
-			env,
-			encoding: "utf8",
-			timeout: scaledNativeRunTimeoutMs(60_000),
-		});
-		if (result.error !== undefined) throw result.error;
-		expect(result.status, result.stderr).toBe(0);
-		expect(result.stdout).toBe(nodeReferenceOutput([fixture], { env }));
-		return Number(/\[perf-call-cache-stats\] probes=(\d+)/.exec(result.stderr)?.[1]);
-	};
-	const short = probesFor(1);
-	const long = probesFor(41);
-	expect(Number.isFinite(short)).toBe(true);
-	// The fixture runs 100 loops; the longer ones take 4,000 more steps.
-	expectMissingOptimization("call known functions without the generic entry", () => {
-		expect(long - short).toBeLessThan(100);
-	});
-}, 600_000);
 
 it("runs a foreign-realm next in its own realm and returns to the loop's realm", () => {
 	const realmFixture = "tests/local/iterator-next-realms.js";

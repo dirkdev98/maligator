@@ -10,14 +10,13 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/property-read-inputs.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-property-inputs-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
-describe("property-read input and branch regions", () => {
+describe("property reads as conditions and operands", () => {
 	it.each(["mutable", "locked"] as const)(
 		"preserves typeof, truthiness, wide reference reads and fallback order under %s primordials",
 		(primordials) => {
@@ -33,7 +32,6 @@ describe("property-read input and branch regions", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const [backend, target] of [
 				["compiled", pair.compiled],
@@ -47,23 +45,12 @@ describe("property-read input and branch regions", () => {
 						...process.env,
 						MAL_PRIMORDIALS: primordials,
 						MAL_HOST_GC: "1",
-						MAL_PERF_STATS: "1",
 						...STRESS_ENV,
 					},
 				});
 				const context = `${primordials} ${backend}`;
 				expect(run.status, `${context}: ${run.stderr}`).toBe(0);
 				expect(run.stdout, context).toBe(expected);
-				if (backend === "compiled") {
-					const stats = run.stderr.match(
-						/\[perf-property-read-region-stats\] admissions=(\d+) hits=(\d+) continuations=(\d+)/,
-					);
-					expect(stats, run.stderr).not.toBeNull();
-					expectMissingOptimization("read fields through guarded object layouts", () => {
-						expect(Number(stats![2]), context).toBeGreaterThan(100);
-						expect(Number(stats![3]), context).toBeGreaterThan(0);
-					});
-				}
 			}
 		},
 		600000,

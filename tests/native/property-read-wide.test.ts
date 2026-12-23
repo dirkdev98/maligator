@@ -10,14 +10,13 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/property-read-wide.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-property-wide-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
-describe("wide property regions over ordinary and callable own slots", () => {
+describe("wide property reads over ordinary and callable own slots", () => {
 	it.each(["mutable", "locked"] as const)(
-		"preserves wide references and collecting continuations with %s primordials",
+		"preserves wide references and reads that collect with %s primordials",
 		(primordials) => {
 			const pair = buildBackendPairFromOneProgramImage({
 				fixture,
@@ -27,7 +26,6 @@ describe("wide property regions over ordinary and callable own slots", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const mode of [
 				"object",
@@ -44,7 +42,6 @@ describe("wide property regions over ordinary and callable own slots", () => {
 					PROPERTY_WIDE_MODE: mode,
 					MAL_PRIMORDIALS: primordials,
 					MAL_HOST_GC: "1",
-					MAL_PERF_STATS: "1",
 				};
 				const expected = nodeReferenceOutput(["--expose-gc", fixture], {
 					env: { ...process.env, ...env },
@@ -63,23 +60,6 @@ describe("wide property regions over ordinary and callable own slots", () => {
 					const context = `${primordials} ${backend} ${mode}`;
 					expect(result.status, `${context}: ${result.stderr}`).toBe(0);
 					expect(result.stdout, context).toBe(expected);
-					if (backend === "compiled") {
-						const stats = result.stderr.match(
-							/\[perf-property-read-region-stats\] admissions=(\d+) hits=(\d+) continuations=(\d+) poly=(\d+)/,
-						);
-						expect(stats, context).not.toBeNull();
-						expectMissingOptimization(
-							"read fields through guarded object layouts",
-							() => {
-								if (mode !== "inherited")
-									expect(Number(stats![2]), context).toBeGreaterThan(100);
-								if (mode === "fallback" || mode === "inherited")
-									expect(Number(stats![3]), context).toBeGreaterThan(0);
-								if (mode === "polymorphic")
-									expect(Number(stats![4]), context).toBeGreaterThan(100);
-							},
-						);
-					}
 				}
 			}
 		},

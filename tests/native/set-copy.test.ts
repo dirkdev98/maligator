@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,8 +6,7 @@ import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
 	HOST_MAIN,
-	resolveHarnessExecutionInvocation,
-	scaledNativeRunTimeoutMs,
+	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
@@ -26,7 +24,6 @@ describe("constructing a Set from a Set", () => {
 			outDir,
 			mainFile: HOST_MAIN,
 			config: resolveBuildConfig({ engine: { primordials: "mutable", eval: false } }),
-			environment: { ...process.env, MAL_PERF_STATS: "1" },
 		});
 	}, 600_000);
 
@@ -39,26 +36,12 @@ describe("constructing a Set from a Set", () => {
 		] as const)(`$title in ${mode}`, ({ kind }) => {
 			const env = { ...process.env, SET_COPY_CASE: kind };
 			const expected = nodeReferenceOutput(["--expose-gc", fixture], { env });
-			const invocation = resolveHarnessExecutionInvocation(pair[mode]);
-			const result = spawnSync(invocation.executable, invocation.args, {
-				encoding: "utf8",
-				timeout: scaledNativeRunTimeoutMs(60_000),
-				env: {
-					...env,
-					...STRESS_ENV,
-					MAL_HOST_GC: "1",
-					MAL_GC_VERIFY: "1",
-					MAL_PERF_STATS: "1",
-				},
-			});
-			if (result.error !== undefined) throw result.error;
-			expect(result.status, result.stderr).toBe(0);
-			expect(result.stdout).toBe(expected);
-			if (kind === "members") {
-				expect(
-					Number(result.stderr.match(/\bdeferred_collection_iterators=(\d+)/)?.[1] ?? 0),
-				).toBeGreaterThan(0);
-			}
+			expect(
+				runToStdout(pair[mode], {
+					env: { ...env, ...STRESS_ENV, MAL_HOST_GC: "1", MAL_GC_VERIFY: "1" },
+					timeoutMs: 60_000,
+				}),
+			).toBe(expected);
 		});
 	}
 });

@@ -257,4 +257,3 @@ for (let round = 0; round < rounds; round++) {
 	checksum = (checksum + rowsInnerBreak(rows) + wrappedUntil(leadingFraction, 400)) | 0;
 }
 show("checksum", checksum);
-console.log(`rounds=${rounds}`);

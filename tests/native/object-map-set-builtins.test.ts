@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -8,11 +7,9 @@ import {
 	assertResultPass,
 	buildBackendPairFromOneProgramImage,
 	buildNativeBinary,
-	resolveHarnessExecutionInvocation,
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/object-map-set-builtins.js";
@@ -38,7 +35,6 @@ describe("Object Map and Set builtins", () => {
 			outDir,
 			compiled: true,
 			config: resolveBuildConfig({ engine: { primordials: "mutable" } }),
-			environment: { ...process.env, MAL_PERF_STATS: "1" },
 		});
 	}, 600_000);
 
@@ -50,30 +46,14 @@ describe("Object Map and Set builtins", () => {
 		}
 	});
 
-	it("matches Node for live collection cursors and mutable iterator fallbacks", () => {
+	it("matches Node with mutable primordials under GC stress", () => {
 		const expected = nodeReferenceOutput([fixture], { timeout: 10_000 });
-		const { executable, args } = resolveHarnessExecutionInvocation(mutableCompiled);
-		const result = spawnSync(executable, args, {
-			encoding: "utf8",
-			timeout: 60_000,
-			env: { ...process.env, ...STRESS_ENV, MAL_HOST_GC: "1", MAL_PERF_STATS: "1" },
+		const output = runToStdout(mutableCompiled, {
+			env: { ...STRESS_ENV, MAL_HOST_GC: "1" },
+			timeoutMs: 60_000,
 		});
-		expect(result.status, String(result.error ?? result.stderr)).toBe(0);
-		assertResultPass(result.stdout);
-		expect(result.stdout).toBe(expected);
-		const count = (counter: string) =>
-			Number(new RegExp(`\\b${counter}=(\\d+)`).exec(result.stderr)?.[1]);
-		expect(count("map_scalar_drains")).toBeGreaterThan(0);
-		expectMissingOptimization("retain cursors for live collection iterators", () => {
-			expect(count("retained_map_cursors")).toBeGreaterThan(0);
-			expect(count("retained_set_cursors")).toBeGreaterThan(0);
-		});
-		expectMissingOptimization(
-			"destructure collection entries without materializing pairs",
-			() => {
-				expect(count("entry_pair_hits")).toBeGreaterThan(0);
-			},
-		);
+		assertResultPass(output);
+		expect(output).toBe(expected);
 	});
 
 	it("keeps reflection grouping and collection values live under GC stress", () => {

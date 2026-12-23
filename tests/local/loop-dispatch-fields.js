@@ -131,8 +131,6 @@ let warm = 0;
 for (let i = 0; i < loops; i++) for (const round of rounds) warm += round();
 for (let i = 0; i < loops; i++) warm += forOfTotal(items) + indexedTotal(items);
 record("warm", warm);
-record("loops", loops);
-record("items", items.length);
 
 record("literal", literalSum(1000));
 literal.offset = 2.5;

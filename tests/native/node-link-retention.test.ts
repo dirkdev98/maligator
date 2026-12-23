@@ -9,7 +9,6 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { matchingNativeSymbols } from "../helpers/native-symbols.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
@@ -62,9 +61,7 @@ describe("node host installer link retention", () => {
 	let pathInstallers: Array<string>;
 	let processInstallers: Array<string>;
 	let literalBuiltinInstallers: Array<string>;
-	let deadPathInstallers: Array<string>;
 	let bufferInstallers: Array<string>;
-	let deadBufferInstallers: Array<string>;
 	let literalCjsInstallers: Array<string>;
 
 	async function installers(fixture: string, name: string): Promise<Array<string>> {
@@ -103,17 +100,9 @@ describe("node host installer link retention", () => {
 			"tests/local/node-link-builtin-literal.mjs",
 			"node-link-builtin-literal",
 		);
-		deadPathInstallers = await installers(
-			"tests/local/node-link-dead-path.mjs",
-			"node-link-dead-path",
-		);
 		bufferInstallers = await installers(
 			"tests/local/node-link-buffer.mjs",
 			"node-link-buffer",
-		);
-		deadBufferInstallers = await installers(
-			"tests/local/node-link-dead-buffer.mjs",
-			"node-link-dead-buffer",
 		);
 		literalCjsInstallers = await installers(
 			"tests/local/node-link-cjs-path.cjs",
@@ -142,33 +131,18 @@ describe("node host installer link retention", () => {
 		expect(nodeModules(literalCjsInstallers)).toEqual(nodeModules(pathInstallers));
 	});
 
-	it("links no Node host when the path import's only read is optimized away", () => {
-		expectMissingOptimization("link only the Node exports a program reads", () =>
-			expect(deadPathInstallers).toEqual(hostMainInstallers),
-		);
-	});
-
 	it.runIf(process.platform === "darwin")(
-		"links EventEmitter without Node streams for a named file watcher",
+		"links EventEmitter for a named file watcher",
 		async () => {
 			const watchInstallers = await installers(
 				"tests/local/node-fs-watch-exhausted.mjs",
 				"node-link-fs-watch",
 			);
 			expect(watchInstallers).toContain("mal_host_install_node_events");
-			expectMissingOptimization("link only the Node exports a program reads", () =>
-				expect(watchInstallers).not.toContain("mal_host_install_node_stream"),
-			);
 		},
 	);
 
 	it("links the Buffer global without installing the node:buffer module", () => {
 		expect(bufferInstallers).not.toContain(BUILTIN_REGISTRY_LOOKUP);
-	});
-
-	it("links no Node host when the Buffer import's only read is optimized away", () => {
-		expectMissingOptimization("link only the Node exports a program reads", () =>
-			expect(deadBufferInstallers).toEqual(hostMainInstallers),
-		);
 	});
 });

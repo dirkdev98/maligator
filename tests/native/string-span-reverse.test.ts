@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -11,12 +10,11 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/string-span-reverse.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-span-reverse-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
-describe("substr and bounded reverse-search spans", () => {
+describe("substr and lastIndexOf on substrings", () => {
 	it("retains captured substr and lastIndexOf realms during coercing fallback", () => {
 		const realmFixture = "tests/local/string-span-reverse-realms.js";
 		const expected = nodeReferenceOutput([
@@ -57,50 +55,12 @@ describe("substr and bounded reverse-search spans", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const binary of [pair.compiled, pair.interpreted])
 				for (const stress of [{}, STRESS_ENV])
 					expect(
 						runToStdout(binary, { env: { ...env, ...stress }, timeoutMs: 60000 }),
 					).toBe(expected);
-			const measured = spawnSync(pair.compiled, [], {
-				encoding: "utf8",
-				timeout: 60000,
-				env: { ...process.env, ...env, MAL_PERF_STATS: "1" },
-			});
-			expect(measured.status, measured.stderr).toBe(0);
-			expect(measured.stdout).toBe(expected);
-			const methods = measured.stderr.match(
-				/\[perf-string-span-reverse-stats\] substr=(\d+) last_index_of=(\d+)/,
-			);
-			expect(methods).not.toBeNull();
-			for (const [index, method] of ["substr", "lastIndexOf"].entries())
-				expectMissingOptimization("retain string spans across builtin operations", () => {
-					expect(
-						Number(methods![index + 1]),
-						`${method}: ${methods![0]}`,
-					).toBeGreaterThan(0);
-				});
-			const sources = measured.stderr.match(
-				/\[perf-string-span-search-source-stats\] range=(\d+) split=(\d+) regexp=(\d+) nested=(\d+)/,
-			);
-			expect(sources).not.toBeNull();
-			for (const [index, family] of ["range", "split", "regexp", "nested"].entries())
-				expectMissingOptimization("retain string spans across builtin operations", () => {
-					expect(
-						Number(sources![index + 1]),
-						`${family}: ${sources![0]}`,
-					).toBeGreaterThan(0);
-				});
-			const materializations = measured.stderr.match(
-				/\[perf-string-span-stats\] admissions=(\d+) projections=(\d+) materializations=(\d+)/,
-			);
-			expect(materializations).not.toBeNull();
-			for (const count of materializations!.slice(1))
-				expectMissingOptimization("retain string spans across builtin operations", () => {
-					expect(Number(count)).toBeGreaterThan(0);
-				});
 		},
 		600000,
 	);

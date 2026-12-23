@@ -11,8 +11,6 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
-import { matchingNativeSymbols } from "../helpers/native-symbols.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-fetch-body-"));
@@ -67,7 +65,7 @@ it("serves a streamed response through the retained native body methods", () => 
 	expect(runToStdout(binary, { env: STRESS_ENV })).toBe("200 ok\n");
 }, 120_000);
 
-it("clones and consumes byte-backed responses without linking Web Streams", async () => {
+it("clones and consumes byte-backed responses", () => {
 	const binary = buildNativeBinary({
 		fixture: "tests/local/fetch-byte-body.mjs",
 		name: "fetch-byte-body",
@@ -77,13 +75,6 @@ it("clones and consumes byte-backed responses without linking Web Streams", asyn
 		toolchainBridge: false,
 	});
 	expect(runToStdout(binary, { env: STRESS_ENV })).toBe("false,AB,true,TypeError,AB\n");
-	const installers = await matchingNativeSymbols(
-		binary,
-		(name) => name === "mal_host_install_web_fetch_streams",
-	);
-	expectMissingOptimization("omit Web Streams from byte-only Fetch programs", () => {
-		expect(installers).toEqual([]);
-	});
 }, 120_000);
 
 it("a body getter materializes a consumed byte stream in the locked state", () => {

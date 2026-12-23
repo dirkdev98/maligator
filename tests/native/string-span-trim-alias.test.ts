@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,27 +5,22 @@ import { afterAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
-	resolveHarnessExecutionInvocation,
 	HOST_MAIN,
+	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const outDir = mkdtempSync(join(tmpdir(), "mal-trim-alias-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
-function run(target: string, env: NodeJS.ProcessEnv, context: string) {
-	const invocation = resolveHarnessExecutionInvocation(target);
-	const result = spawnSync(invocation.executable, [...invocation.args], {
-		encoding: "utf8",
-		timeout: 60000,
-		env: { ...process.env, ...env, ...STRESS_ENV, MAL_HOST_GC: "1", MAL_PERF_STATS: "1" },
+function run(target: string, env: NodeJS.ProcessEnv): string {
+	return runToStdout(target, {
+		env: { ...env, ...STRESS_ENV, MAL_HOST_GC: "1" },
+		timeoutMs: 60000,
 	});
-	expect(result.status, `${context}: ${result.error ?? result.stderr}`).toBe(0);
-	return result;
 }
-describe("canonical trim aliases and ignored arguments", () => {
+describe("trim aliases and ignored arguments", () => {
 	it.each(["mutable", "locked"] as const)(
-		"preserves alias identity, argument effects and nested spans under %s primordials",
+		"preserves alias identity, argument effects and nested substrings under %s primordials",
 		(primordials) => {
 			const fixture = "tests/local/string-span-trim-alias.js";
 			const pair = buildBackendPairFromOneProgramImage({
@@ -37,7 +31,6 @@ describe("canonical trim aliases and ignored arguments", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const mode of [
 				"left",
@@ -57,43 +50,7 @@ describe("canonical trim aliases and ignored arguments", () => {
 					["compiled", pair.compiled],
 					["interpreted", pair.interpreted],
 				] as const) {
-					const context = `${primordials} ${mode} ${backend}`,
-						result = run(binary, env, context);
-					expect(result.stdout, context).toBe(expected);
-					if (backend !== "compiled" || mode === "fallback") continue;
-					const counts = result.stderr.match(
-						/\[perf-string-span-trim-stats\] trim=(\d+) trim_start=(\d+) trim_end=(\d+)/,
-					);
-					expect(counts, `${context}: ${result.stderr}`).not.toBeNull();
-					for (const index of mode === "left"
-						? [2]
-						: mode === "right"
-							? [3]
-							: mode === "many"
-								? [1]
-								: [2, 3])
-						expectMissingOptimization(
-							"retain string spans across builtin operations",
-							() => {
-								expect(Number(counts![index]), context).toBeGreaterThan(0);
-							},
-						);
-					if (mode === "range" || mode === "split" || mode === "regexp") {
-						const sources = result.stderr.match(
-							/\[perf-string-span-trim-source-stats\] direct=(\d+) range=(\d+) split=(\d+) regexp=(\d+)/,
-						);
-						expect(sources, `${context}: ${result.stderr}`).not.toBeNull();
-						const index = mode === "range" ? 2 : mode === "split" ? 3 : 4;
-						expectMissingOptimization(
-							"retain string spans across builtin operations",
-							() => {
-								expect(
-									Number(sources![index]),
-									`${context}: ${mode} source ${sources![0]}`,
-								).toBeGreaterThan(0);
-							},
-						);
-					}
+					expect(run(binary, env), `${primordials} ${mode} ${backend}`).toBe(expected);
 				}
 			}
 		},

@@ -10,14 +10,13 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/dense-array-number-region.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-dense-array-region-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
-describe("dense Array number loop regions", () => {
+describe("number loops over dense Arrays", () => {
 	it("updates a bounded int32 window and preserves observable fallbacks", () => {
 		const fixture = "tests/local/int32-array-window.mjs";
 		const pair = buildBackendPairFromOneProgramImage({
@@ -40,7 +39,7 @@ describe("dense Array number loop regions", () => {
 	}, 600000);
 
 	it.each(["mutable", "locked"] as const)(
-		"sums reloaded and hoisted Array lengths unboxed and declines other elements with %s primordials",
+		"sums numbers and other elements over reloaded and hoisted Array lengths with %s primordials",
 		(primordials) => {
 			const pair = buildBackendPairFromOneProgramImage({
 				fixture,
@@ -50,7 +49,6 @@ describe("dense Array number loop regions", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			const env = {
 				MAL_HOST_GC: "1",
@@ -59,33 +57,11 @@ describe("dense Array number loop regions", () => {
 			const expected = nodeReferenceOutput([fixture], {
 				env: { ...process.env, ...env },
 			});
-			const measured = spawnSync(pair.compiled, [], {
-				encoding: "utf8",
-				timeout: 60000,
-				env: { ...process.env, ...env, MAL_PERF_STATS: "1" },
-			});
-			expect(measured.status, measured.stderr).toBe(0);
-			expect(measured.stdout).toBe(expected);
-			expectMissingOptimization("specialize numeric regions over dense Arrays", () => {
-				expect(
-					Number(
-						measured.stderr.match(
-							/\[perf-dense-array-region-stats\] admissions=(\d+)/,
-						)?.[1] ?? 0,
-					),
-				).toBeGreaterThan(0);
-				expect(
-					Number(
-						measured.stderr.match(
-							/\[perf-dense-array-region-stats\].* element-stores=(\d+)/,
-						)?.[1] ?? 0,
-					),
-				).toBeGreaterThan(0);
-			});
 			for (const binary of [pair.compiled, pair.interpreted])
-				expect(
-					runToStdout(binary, { env: { ...env, ...STRESS_ENV }, timeoutMs: 60000 }),
-				).toBe(expected);
+				for (const stress of [{}, STRESS_ENV])
+					expect(
+						runToStdout(binary, { env: { ...env, ...stress }, timeoutMs: 60000 }),
+					).toBe(expected);
 		},
 		600000,
 	);

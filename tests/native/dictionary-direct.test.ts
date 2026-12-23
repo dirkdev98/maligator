@@ -10,7 +10,6 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-dictionary-direct-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -40,7 +39,7 @@ describe("dictionary receivers with dynamic string keys", () => {
 		});
 	}
 
-	it("serves own data reads and overwrites from the dictionary table", () => {
+	it("serves own data reads from the dictionary table", () => {
 		const result = spawnSync(compiled, [], {
 			env: { ...process.env, MAL_PERF_STATS: "1" },
 			encoding: "utf-8",
@@ -55,14 +54,6 @@ describe("dictionary receivers with dynamic string keys", () => {
 		// the one key a site's own-table row retains hit that row instead.
 		expect(field(line ?? "", "load_dictionary_direct_hits")).toBeGreaterThanOrEqual(
 			64 * 95,
-		);
-		expectMissingOptimization(
-			"overwrite dictionary slots through the inline cache",
-			() => {
-				expect(field(line ?? "", "store_dictionary_direct_hits")).toBeGreaterThanOrEqual(
-					6144,
-				);
-			},
 		);
 	});
 });

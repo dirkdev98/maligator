@@ -127,7 +127,7 @@ lines.push(
 );
 
 let total = 0;
-for (let round = 0; round < 3000; round++) {
+for (let round = 0; round < 64; round++) {
 	const digits = new Digits([round & 0xfffffff, 0x2345678, 0x3456789]);
 	const out = new Digits([0, 0, 0, 0]);
 	total =

@@ -33,8 +33,6 @@ const rounds = 64;
 let warm = 0;
 for (let round = 0; round < loops; round++) warm += runners[0](rounds);
 record("warm", warm);
-record("loops", loops);
-record("rounds", rounds);
 
 FunctionPrototype.bind = function (thisArgument, ...prefix) {
 	replacements++;

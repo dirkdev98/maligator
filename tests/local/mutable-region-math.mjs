@@ -64,7 +64,6 @@ for (let round = 0; round < loops; round++)
 	warm +=
 		typedTrunc(floats) + typedMax(floats) + arrayTrunc(numbers) + recordTrunc(records);
 record("warm", warm);
-record("loops", loops);
 
 // Replaced before the loops run.
 Math.trunc = (value) => {

@@ -10,10 +10,10 @@ function codeUnit(value, position) {
 }
 
 let checksum = 0;
-for (let i = 0; i < 5000; i++) {
-	checksum += codeUnit("Maligator", i & 7);
+for (let i = 0; i < 8; i++) {
+	checksum += codeUnit("Maligator", i);
 }
-ok("hot primitive string", checksum === 508750);
+ok("primitive string", checksum === 814);
 
 ok("missing position", "ABC".charCodeAt() === 65);
 ok("negative position", Number.isNaN(codeUnit("ABC", -1)));

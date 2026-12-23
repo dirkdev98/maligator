@@ -11,7 +11,6 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-arguments-static-"));
@@ -39,7 +38,6 @@ describe("static arguments access", () => {
 			compiled: true,
 			mainFile: HOST_MAIN,
 			outDir,
-			environment: { ...process.env, MAL_PERF_STATS: "1" },
 			evalEnabled: true,
 		});
 		interpreted = buildNativeBinary({
@@ -48,7 +46,6 @@ describe("static arguments access", () => {
 			compiled: false,
 			mainFile: HOST_MAIN,
 			outDir,
-			environment: { ...process.env, MAL_PERF_STATS: "1" },
 			evalEnabled: true,
 		});
 		compiledStress = buildNativeBinary({
@@ -105,31 +102,16 @@ describe("static arguments access", () => {
 				name === "interpreted" ? 2 : 0,
 			);
 		});
-		it(`${name} reads absent static indexes without an arguments object`, () => {
+		it(`${name} reads absent static indexes from %Object.prototype%`, () => {
 			const { binaryPath } = buildNativeBinaryResult({
 				fixture: absentFixture,
 				name: `arguments-absent-static-${name}`,
 				compiled: name === "compiled",
 				mainFile: HOST_MAIN,
 				outDir,
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			const nodeOutput = nodeReferenceOutput([absentFixture]);
-			const result = spawnSync(binaryPath, [], {
-				encoding: "utf8",
-				env: { ...process.env, MAL_PERF_STATS: "1" },
-			});
-			expect(result.status, result.stderr || result.stdout).toBe(0);
-			expect(result.stdout).toBe(nodeOutput);
-			// Only the read after %Object.prototype% gains that index materializes one.
-			const objects = argumentsStat(result.stderr, "objects");
-			expect(objects).toBeGreaterThan(0);
-			expectMissingOptimization(
-				"read static arguments without materializing an arguments object",
-				() => {
-					expect(objects).toBe(1);
-				},
-			);
+			expect(runToStdout(binaryPath)).toBe(nodeOutput);
 			expect(runToStdout(binaryPath, { env: STRESS_ENV })).toBe(nodeOutput);
 		});
 	}

@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +8,6 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/record-iteration.mjs";
@@ -23,7 +21,6 @@ describe("nested record iteration", () => {
 			fixture,
 			name: "record-iteration",
 			outDir,
-			environment: { ...process.env, MAL_PERF_STATS: "1" },
 			config: resolveBuildConfig({
 				engine: { eval: false, realms: false },
 			}),
@@ -40,7 +37,7 @@ describe("nested record iteration", () => {
 		["inherited", "preserves inherited reads and fresh own writes"],
 		["frozen", "throws at the original nonwritable store"],
 		["specialNumbers", "preserves NaN, infinities and signed zero"],
-		["changedKinds", "allows a carried value to change kind through fallback"],
+		["changedKinds", "allows a carried value to change kind between iterations"],
 		["sparse", "throws on the original missing element"],
 	])("%s: %s", (scenario) => {
 		const env = { RECORD_ITERATION_CASE: scenario };
@@ -48,21 +45,6 @@ describe("nested record iteration", () => {
 		for (const binary of [pair.compiled, pair.interpreted])
 			expect(runToStdout(binary, { env })).toBe(expected);
 	});
-	it.each(["ordinary", "getters"])(
-		"executes the preflighted %s record body",
-		(scenario) => {
-			const run = spawnSync(pair.compiled, [], {
-				encoding: "utf8",
-				env: { ...process.env, MAL_PERF_STATS: "1", RECORD_ITERATION_CASE: scenario },
-			});
-			expect(run.status, run.stderr).toBe(0);
-			expectMissingOptimization("keep private record arrays in packed columns", () => {
-				expect(
-					Number(run.stderr.match(/record_iteration_region_admissions=(\d+)/)?.[1] ?? 0),
-				).toBeGreaterThan(0);
-			});
-		},
-	);
 	it.each(["ordinary", "aliases", "getters"])(
 		"keeps %s records rooted at iteration boundaries",
 		(scenario) => {

@@ -10,14 +10,12 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-object-slot-coallocation-"));
 const hostGc = { MAL_HOST_GC: "1" };
 
 describe("shaped object slot coallocation", () => {
 	let compiled: string;
-	let instrumented: string;
 	let interpreted: string;
 
 	beforeAll(() => {
@@ -28,40 +26,12 @@ describe("shaped object slot coallocation", () => {
 			outDir,
 		});
 		compiled = result.binaryPath;
-		instrumented = buildNativeBinary({
-			fixture: "tests/local/object_slot_coallocation.js",
-			name: "object-slot-coallocation-perf",
-			compiled: true,
-			outDir,
-			environment: { ...process.env, MAL_PERF_STATS: "1" },
-		});
 		interpreted = buildNativeBinary({
 			fixture: "tests/local/object_slot_coallocation.js",
 			name: "object-slot-coallocation-ni",
 			compiled: false,
 			outDir,
 		});
-	});
-
-	it("reuses public field definition transitions on reserved receivers", () => {
-		const result = spawnSync(instrumented, [], {
-			env: {
-				...process.env,
-				...hostGc,
-				MAL_PERF_STATS: "1",
-				MAL_PERF_CONTROL: "1",
-			},
-			encoding: "utf-8",
-		});
-		expect(result.status).toBe(0);
-		assertPassLine(result.stdout, "object-slot-coallocation");
-		const hits = Number(result.stderr.match(/define_transition_hits=(\d+)/)?.[1] ?? 0);
-		expectMissingOptimization(
-			"define class fields through cached shape transitions",
-			() => {
-				expect(hits).toBeGreaterThanOrEqual(63 * 8);
-			},
-		);
 	});
 
 	it.each([

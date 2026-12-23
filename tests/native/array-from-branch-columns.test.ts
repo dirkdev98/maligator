@@ -11,7 +11,6 @@ import {
 	scaledNativeRunTimeoutMs,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/array-from-branch-columns.mjs";
@@ -34,7 +33,6 @@ beforeAll(() => {
 		fixture,
 		outDir,
 		config,
-		environment: { ...process.env, MAL_PERF_STATS: "1" },
 	};
 	pair = buildBackendPairFromOneProgramImage({ ...common, name: "array-branch" });
 	precise = buildNativeBinary({
@@ -52,7 +50,6 @@ function run(binary: string, scenario: string, stress = false) {
 	const invocation = resolveHarnessExecutionInvocation(binary);
 	const environment = {
 		ARRAY_BRANCH_CASE: scenario,
-		MAL_PERF_STATS: "1",
 		...(stress ? STRESS_ENV : {}),
 	};
 	const result = spawnSync(invocation.executable, invocation.args, {
@@ -62,19 +59,12 @@ function run(binary: string, scenario: string, stress = false) {
 	});
 	expect(result.status, result.stderr || result.signal || "no exit status").toBe(0);
 	expect(result.stdout).toBe(expected(scenario));
-	return Number(result.stderr.match(/record_columns_admissions=(\d+)/)?.[1] ?? 0);
 }
-function expectPacked(admissions: number) {
-	expectMissingOptimization("keep private record arrays in packed columns", () => {
-		expect(admissions).toBeGreaterThan(0);
-	});
-}
-describe("branch-selected Array.from record columns", () => {
-	it.each(["left", "right", "single"])("packs the private %s producer", (scenario) => {
-		for (const binary of [pair.compiled, precise]) expectPacked(run(binary, scenario));
-		run(pair.interpreted, scenario);
-	});
+describe("Array.from records selected by a branch", () => {
 	it.each([
+		"left",
+		"right",
+		"single",
 		"global",
 		"method",
 		"subclass",
@@ -85,9 +75,9 @@ describe("branch-selected Array.from record columns", () => {
 		"second-traversal",
 		"iterator",
 		"abrupt",
-	])("preserves the observable %s fallback", (scenario) => {
-		for (const binary of [pair.compiled, precise]) expect(run(binary, scenario)).toBe(0);
-		run(pair.interpreted, scenario);
+	])("preserves the %s records and their observers", (scenario) => {
+		for (const binary of [pair.compiled, pair.interpreted, precise])
+			run(binary, scenario);
 	});
 	it.each(["left", "right", "single", "method", "sequential-left"])(
 		"roots %s through GC stress",

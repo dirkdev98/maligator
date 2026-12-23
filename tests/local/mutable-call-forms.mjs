@@ -45,7 +45,6 @@ const rounds = 64;
 let warm = 0;
 for (let round = 0; round < loops; round++) warm += runners[0](rounds, quiet);
 record("warm", warm);
-record("loops", loops);
 record("rounds", rounds);
 
 const replacedCall = function (thisArgument, ...list) {

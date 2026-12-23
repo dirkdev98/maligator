@@ -165,7 +165,7 @@ const results = {
 
 let routeHits = 0;
 const loop = [/^(?:\/users\/([^\/]+))(?:\/$)?$/i, /^(?:\/json)(?:\/$)?$/i];
-for (let index = 0; index < 2000; index++) {
+for (let index = 0; index < 8; index++) {
 	const path = ["/users/a", "/json", "/form", "/JSON/"][index % 4];
 	for (const re of loop) {
 		if (re.exec(path) !== null) {

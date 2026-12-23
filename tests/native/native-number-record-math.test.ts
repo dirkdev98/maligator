@@ -10,12 +10,11 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/native-number-record-math.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-record-math-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
-describe("numeric record state across proven Math bodies", () => {
+describe("numeric record fields updated through Math calls", () => {
 	it.each(["mutable", "locked"] as const)(
 		"preserves field values, coercion effects and shape fallback with %s primordials",
 		(primordials) => {
@@ -27,7 +26,6 @@ describe("numeric record state across proven Math bodies", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const mode of [
 				"clamp",
@@ -43,7 +41,6 @@ describe("numeric record state across proven Math bodies", () => {
 					RECORD_MATH_MODE: mode,
 					MAL_PRIMORDIALS: primordials,
 					MAL_HOST_GC: "1",
-					MAL_PERF_STATS: "1",
 				};
 				const expected = nodeReferenceOutput(["--expose-gc", fixture], {
 					env: { ...process.env, ...env },
@@ -62,21 +59,6 @@ describe("numeric record state across proven Math bodies", () => {
 					const context = `${primordials} ${backend} ${mode}`;
 					expect(run.status, `${context}: ${run.stderr}`).toBe(0);
 					expect(run.stdout, context).toBe(expected);
-					if (backend === "compiled") {
-						const admissions = Number(
-							run.stderr.match(
-								/\[perf-number-record\] attempts=\d+ admissions=(\d+)/,
-							)?.[1] ?? 0,
-						);
-						if (primordials === "locked" && mode !== "fallback" && mode !== "effects")
-							expectMissingOptimization(
-								"keep private record arrays in packed columns",
-								() => {
-									expect(admissions, context).toBeGreaterThan(0);
-								},
-							);
-						else if (primordials === "mutable") expect(admissions, context).toBe(0);
-					}
 				}
 			}
 		},

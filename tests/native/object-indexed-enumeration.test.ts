@@ -10,7 +10,6 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/object-indexed-enumeration.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-indexed-enumeration-"));
@@ -27,10 +26,9 @@ describe("enumeration snapshots over indexed records and arrays", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const mode of ["keys", "values", "entries", "count", "fallback"]) {
-				const env = { ENUM_INDEXED_KIND: mode, MAL_HOST_GC: "1", MAL_PERF_STATS: "1" };
+				const env = { ENUM_INDEXED_KIND: mode, MAL_HOST_GC: "1" };
 				const expected = nodeReferenceOutput(["--expose-gc", fixture], {
 					env: { ...process.env, ...env },
 					timeout: 15000,
@@ -48,23 +46,6 @@ describe("enumeration snapshots over indexed records and arrays", () => {
 					const context = `${primordials} ${backend} ${mode}`;
 					expect(run.status, `${context}: ${run.stderr}`).toBe(0);
 					expect(run.stdout, context).toBe(expected);
-					if (backend === "compiled" && mode !== "fallback") {
-						const pattern =
-							mode === "count"
-								? /\[perf-object-keys-count-stats\] admissions=(\d+)/
-								: new RegExp(
-										`\\[perf-object-${mode}-snapshot-stats\\] admissions=(\\d+)`,
-									);
-						expectMissingOptimization(
-							"enumerate object keys without allocating result arrays",
-							() => {
-								expect(
-									Number(run.stderr.match(pattern)?.[1] ?? 0),
-									context,
-								).toBeGreaterThan(0);
-							},
-						);
-					}
 				}
 			}
 		},

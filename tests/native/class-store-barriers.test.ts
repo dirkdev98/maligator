@@ -9,7 +9,6 @@ import {
 	resolveHarnessExecutionInvocation,
 	scaledNativeRunTimeoutMs,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 
 const fixture = "tests/local/class-store-barriers.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-class-store-barriers-"));
@@ -19,7 +18,7 @@ function counter(stderr: string, name: string): number {
 	return Number(stderr.match(new RegExp(`(?:^|\\s)${name}=([0-9]+)`, "m"))?.[1] ?? -1);
 }
 
-describe("class-slot and constructor stores under incremental collection", () => {
+describe("field and constructor stores under incremental collection", () => {
 	let binary: string;
 
 	beforeAll(() => {
@@ -28,7 +27,6 @@ describe("class-slot and constructor stores under incremental collection", () =>
 			name: "class-store-barriers",
 			compiled: true,
 			outDir,
-			environment: { ...process.env, MAL_PERF_STATS: "1" },
 		});
 		binary = result.binaryPath;
 	}, 600_000);
@@ -53,7 +51,6 @@ describe("class-slot and constructor stores under incremental collection", () =>
 					MAL_GC_MAJOR_EVERY: "2",
 					MAL_GC_VERIFY: "1",
 					MAL_GC_STATS: "1",
-					MAL_PERF_STATS: "1",
 				},
 				encoding: "utf8",
 				timeout: scaledNativeRunTimeoutMs(120_000),
@@ -70,15 +67,6 @@ describe("class-slot and constructor stores under incremental collection", () =>
 			expect(counter(result.stderr, "remembered_owners"), result.stderr).toBeGreaterThan(
 				0,
 			);
-			const classLayout =
-				/^\[perf-class-layout-stats\] (.*)$/m.exec(result.stderr)?.[1] ?? "";
-			// Rounds x slots x the stores of `storeValues`, all through the class layout.
-			const methodStores = 16 * 16384 * 7;
-			expectMissingOptimization("access fields through guarded class layouts", () => {
-				expect(counter(classLayout, "slot_hits"), result.stderr).toBeGreaterThan(
-					methodStores,
-				);
-			});
 		},
 	);
 });

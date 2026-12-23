@@ -100,18 +100,11 @@ function inheritedParent(n, offset, depth, results) {
 	results.push(offset + ":" + total + ":" + work);
 	return Base;
 }
-
-const allocationCases = { defaulted, explicit };
-const selected = process.env.SCOPED_PARENT_CASE;
-if (allocationCases[selected] !== undefined) {
-	console.log(selected, allocationCases[selected](count), count);
-} else {
-	console.log("defaulted", defaulted(count));
-	console.log("explicit", explicit(count));
-	const first = swappedParent(count);
-	const second = swappedParent(count, first);
-	console.log("swapped-parent", first.total, second.total, first.work(), second.work());
-	const inherited = [];
-	inheritedParent(count, 1, 1, inherited);
-	console.log("inherited-parent", inherited.join(" "));
-}
+console.log("defaulted", defaulted(count));
+console.log("explicit", explicit(count));
+const first = swappedParent(count);
+const second = swappedParent(count, first);
+console.log("swapped-parent", first.total, second.total, first.work(), second.work());
+const inherited = [];
+inheritedParent(count, 1, 1, inherited);
+console.log("inherited-parent", inherited.join(" "));

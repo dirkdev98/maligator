@@ -47,8 +47,6 @@ const rounds = 64;
 let warm = 0;
 for (let round = 0; round < loops; round++) warm += runners[0](rounds);
 record("warm", warm);
-record("loops", loops);
-record("rounds", rounds);
 record("metadata", `${bound.name}/${bound.length}`);
 
 const unbound = describeThis.bind(undefined);

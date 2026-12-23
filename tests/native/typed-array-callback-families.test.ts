@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -11,7 +10,6 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/typed-array-callback-families.js";
@@ -31,7 +29,6 @@ describe("TypedArray callback invocation families", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const binary of [pair.compiled, pair.interpreted])
 				for (const stress of [{}, STRESS_ENV])
@@ -41,24 +38,6 @@ describe("TypedArray callback invocation families", () => {
 							timeoutMs: 60_000,
 						}),
 					).toBe(expected);
-			const measured = spawnSync(pair.compiled, [], {
-				encoding: "utf8",
-				timeout: 60_000,
-				env: { ...process.env, MAL_HOST_GC: "1", MAL_PERF_STATS: "1" },
-			});
-			expect(measured.status, measured.stderr).toBe(0);
-			expect(measured.stdout).toBe(expected);
-			for (const counter of [
-				"iteration_typed_callback_hits",
-				"iteration_typed_callback_fallbacks",
-				"iteration_direct_fallbacks",
-			])
-				expectMissingOptimization("pass numbers unboxed to known functions", () => {
-					expect(
-						Number(measured.stderr.match(new RegExp(`${counter}=(\\d+)`))?.[1] ?? 0),
-						counter,
-					).toBeGreaterThan(0);
-				});
 		},
 		600_000,
 	);

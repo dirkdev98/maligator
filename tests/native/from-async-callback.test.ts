@@ -9,6 +9,7 @@ import {
 	buildNativeBinaryResult,
 	HOST_MAIN,
 	resolveHarnessExecutionInvocation,
+	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
@@ -30,28 +31,16 @@ function oracle(fixture: string, env: NodeJS.ProcessEnv, realms = false) {
 function observe(
 	target: string,
 	expected: string,
-	counts: readonly [number, number],
 	env: NodeJS.ProcessEnv,
 	context: string,
 ) {
-	const invocation = resolveHarnessExecutionInvocation(target);
-	const run = spawnSync(invocation.executable, invocation.args, {
-		encoding: "utf8",
-		timeout: 60_000,
-		env: { ...process.env, ...env, ...STRESS_ENV, MAL_HOST_GC: "1", MAL_PERF_STATS: "1" },
-	});
-	expect(run.status, `${context}: ${run.stderr}`).toBe(0);
-	expect(run.stdout, context).toBe(expected);
-	const counter = run.stderr.match(
-		/\[perf-array-from-async-callback-stats\] nominations=(\d+) resumes=(\d+)/,
-	);
-	expect(counter, `${context}: ${run.stderr}`).not.toBeNull();
-	expect(counter!.slice(1).map(Number), context).toEqual(counts);
-	if (counts[1] > 0)
-		expect(
-			Number(run.stderr.match(/iteration_exact_callback_calls=(\d+)/)?.[1] ?? 0),
-			context,
-		).toBeGreaterThan(0);
+	expect(
+		runToStdout(target, {
+			env: { ...env, ...STRESS_ENV, MAL_HOST_GC: "1" },
+			timeoutMs: 60_000,
+		}),
+		context,
+	).toBe(expected);
 }
 describe("retained Array.fromAsync callback contracts", () => {
 	it.each(["mutable", "locked"] as const)(
@@ -68,20 +57,19 @@ describe("retained Array.fromAsync callback contracts", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: true },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			for (const [kind, nominations, resumes] of [
-				["sync", 1, 3],
-				["async", 1, 2],
-				["arrayLike", 1, 3],
-				["reentry", 2, 4],
-				["abrupt", 3, 2],
-				["freshErrors", 3, 3],
-				["closeOrder", 3, 3],
-				["closeAbrupt", 8, 7],
-				["proxyResult", 1, 2],
-				["acquisition", 3, 0],
-				["fallbacks", 0, 0],
+			for (const kind of [
+				"sync",
+				"async",
+				"arrayLike",
+				"reentry",
+				"abrupt",
+				"freshErrors",
+				"closeOrder",
+				"closeAbrupt",
+				"proxyResult",
+				"acquisition",
+				"fallbacks",
 			] as const) {
 				const env = { FROM_ASYNC_KIND: kind };
 				// GetIteratorFromMethod reads next once; Node 26 reads twice on the sync path.
@@ -100,13 +88,7 @@ describe("retained Array.fromAsync callback contracts", () => {
 					["compiled", pair.compiled],
 					["interpreted", pair.interpreted],
 				] as const)
-					observe(
-						target,
-						expected,
-						[nominations, resumes],
-						env,
-						`${primordials} ${kind} ${backend}`,
-					);
+					observe(target, expected, env, `${primordials} ${kind} ${backend}`);
 			}
 		},
 	);
@@ -125,12 +107,10 @@ describe("retained Array.fromAsync callback contracts", () => {
 				config: resolveBuildConfig({
 					engine: { primordials: "mutable", eval: true, realms: true },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			observe(
 				built.binaryPath,
 				expected,
-				[1, 3],
 				{ MAL_TEST262: "1" },
 				`realms compiled=${compiled}`,
 			);

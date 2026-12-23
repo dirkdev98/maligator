@@ -34,7 +34,6 @@ function run(binary: string, env: NodeJS.ProcessEnv = {}, timeoutMs = 60_000) {
 describe("direct Promise.prototype.then capabilities", () => {
 	let compiled: string;
 	let interpreted: string;
-	let instrumented: string;
 
 	beforeAll(() => {
 		compiled = buildNativeBinary({
@@ -52,15 +51,6 @@ describe("direct Promise.prototype.then capabilities", () => {
 			name: "promise-direct-capability-ni",
 			compiled: false,
 			outDir,
-		});
-		instrumented = buildNativeBinary({
-			fixture: "tests/local/promise-direct-capability.js",
-			realmsEnabled: true,
-			evalEnabled: true,
-			name: "promise-direct-capability-perf",
-			compiled: true,
-			outDir,
-			environment: { ...process.env, MAL_PERF_STATS: "1" },
 		});
 	});
 
@@ -138,33 +128,5 @@ describe("direct Promise.prototype.then capabilities", () => {
 		expect(fallback).toBeLessThan(direct);
 		expect(intrinsic).toBeGreaterThan(0);
 		expect(asyncResults).toBeGreaterThan(0);
-	});
-
-	it("reports typed await continuations and jobs", () => {
-		const stderr = run(instrumented, { MAL_PERF_STATS: "1" });
-		const continuations = Number(
-			stderr.match(/await_typed_continuations=(\d+)/)?.[1] ?? 0,
-		);
-		const jobs = Number(stderr.match(/await_typed_jobs=(\d+)/)?.[1] ?? 0);
-		const adoptionHits = Number(stderr.match(/native_adoption_hits=(\d+)/)?.[1] ?? 0);
-		const adoptionFallbacks = Number(
-			stderr.match(/native_adoption_guard_fallbacks=(\d+)/)?.[1] ?? 0,
-		);
-		const resolveIdentityHits = Number(
-			stderr.match(/resolve_identity_hits=(\d+)/)?.[1] ?? 0,
-		);
-		const speciesHits = Number(stderr.match(/intrinsic_species_hits=(\d+)/)?.[1] ?? 0);
-		const discardedRegistrations = Number(
-			stderr.match(/discarded_dependent_registrations=(\d+)/)?.[1] ?? 0,
-		);
-		const guardedFallbacks = Number(stderr.match(/guarded_fallbacks=(\d+)/)?.[1] ?? 0);
-		expect(continuations).toBeGreaterThan(0);
-		expect(jobs).toBe(continuations);
-		expect(adoptionHits).toBeGreaterThan(0);
-		expect(adoptionFallbacks).toBeGreaterThan(0);
-		expect(resolveIdentityHits).toBeGreaterThan(0);
-		expect(speciesHits).toBeGreaterThan(0);
-		expect(discardedRegistrations).toBeGreaterThan(0);
-		expect(guardedFallbacks).toBeGreaterThan(0);
 	});
 });

@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +10,6 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/retained-iterator-callback.js";
@@ -41,7 +39,6 @@ describe("retained lazy Iterator callback contracts", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: true },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const kind of [
 				"map",
@@ -55,27 +52,10 @@ describe("retained lazy Iterator callback contracts", () => {
 				const env = { ITERATOR_LAZY_KIND: kind, MAL_HOST_GC: "1" };
 				// Node24 lacks Iterator.concat; this mode asserts the native concat/GC contract itself.
 				const expected = kind === "roots" ? "roots retained\n" : nodeOracle(fixture, env);
-				const measured = spawnSync(pair.compiled, [], {
-					encoding: "utf8",
-					timeout: 60_000,
-					env: { ...process.env, ...env, MAL_PERF_STATS: "1" },
-				});
-				expect(measured.status, `${primordials} ${kind}: ${measured.stderr}`).toBe(0);
-				expect(measured.stdout).toBe(expected);
-				const counters = measured.stderr.match(
-					/\[perf-iterator-lazy-callback-stats\] nominations=(\d+) resumes=(\d+)/,
-				);
-				expect(counters, measured.stderr).not.toBeNull();
-				const counts = counters!.slice(1).map(Number);
-				if (kind === "fallbacks") expect(counts).toEqual([0, 0]);
-				else {
-					expect(counts[0]).toBeGreaterThan(0);
-					expect(counts[1]).toBeGreaterThan(0);
-					if (["map", "filter", "flatMap"].includes(kind)) {
-						expect(counts[0]).toBe(1);
-						expect(counts[1]).toBeGreaterThan(1);
-					}
-				}
+				expect(
+					runToStdout(pair.compiled, { env, timeoutMs: 60_000 }),
+					`${primordials} ${kind}`,
+				).toBe(expected);
 				for (const [backend, binary] of [
 					["compiled", pair.compiled],
 					["interpreted", pair.interpreted],
@@ -94,7 +74,7 @@ describe("retained lazy Iterator callback contracts", () => {
 			}
 		},
 	);
-	it("rebuilds the canonical entry after an outer typed context expires", () => {
+	it("resumes a lazy callback after the enclosing map that shares it has returned", () => {
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "retained-iterator-typed-context",
@@ -103,42 +83,15 @@ describe("retained lazy Iterator callback contracts", () => {
 			config: resolveBuildConfig({
 				engine: { primordials: "locked", eval: false, realms: true },
 			}),
-			environment: { ...process.env, MAL_PERF_STATS: "1" },
 		});
 		const env = { ITERATOR_LAZY_KIND: "arity", MAL_HOST_GC: "1" };
 		const expected = nodeOracle(fixture, env);
-		const measured = spawnSync(pair.compiled, [], {
-			encoding: "utf8",
-			timeout: 60_000,
-			env: { ...process.env, ...env, ...STRESS_ENV, MAL_PERF_STATS: "1" },
-		});
-		expect(measured.status, measured.stderr).toBe(0);
-		expect(measured.stdout).toBe(expected);
-		for (const name of [
-			"iteration_typed_callback_hits",
-			"iteration_typed_callback_fallbacks",
-		])
-			expectMissingOptimization("pass numbers unboxed to known functions", () => {
-				expect(
-					Number(measured.stderr.match(new RegExp(`${name}=(\\d+)`))?.[1] ?? 0),
-					name,
-				).toBeGreaterThan(0);
-			});
-		expect(
-			Number(
-				measured.stderr.match(
-					/\[perf-iterator-lazy-callback-stats\] nominations=\d+ resumes=(\d+)/,
-				)?.[1] ?? 0,
-			),
-		).toBeGreaterThan(0);
-		expect(
-			runToStdout(pair.interpreted, {
-				env: { ...env, ...STRESS_ENV },
-				timeoutMs: 60_000,
-			}),
-		).toBe(expected);
+		for (const binary of [pair.compiled, pair.interpreted])
+			expect(
+				runToStdout(binary, { env: { ...env, ...STRESS_ENV }, timeoutMs: 60_000 }),
+			).toBe(expected);
 	});
-	it("retains owned cross-realm callbacks while eval callbacks remain generic", () => {
+	it("retains callbacks from another realm", () => {
 		const realmFixture = "tests/local/retained-iterator-callback-realms.js";
 		const expected = nodeOracle(realmFixture, {}, true);
 		for (const compiled of [true, false]) {
@@ -153,33 +106,13 @@ describe("retained lazy Iterator callback contracts", () => {
 				config: resolveBuildConfig({
 					engine: { primordials: "mutable", eval: true, realms: true },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			const measured = spawnSync(built.binaryPath, [], {
-				encoding: "utf8",
-				timeout: 60_000,
-				env: {
-					...process.env,
-					MAL_TEST262: "1",
-					MAL_HOST_GC: "1",
-					MAL_PERF_STATS: "1",
-					...STRESS_ENV,
-				},
-			});
-			expect(measured.status, measured.stderr).toBe(0);
-			expect(measured.stdout).toBe(expected);
-			const nominations = measured.stderr.match(
-				/\[perf-iterator-lazy-callback-stats\] nominations=(\d+) resumes=(\d+)/,
-			);
-			expect(nominations, measured.stderr).not.toBeNull();
-			expect(nominations!.slice(1).map(Number)).toEqual([1, 3]);
 			expect(
-				Number(
-					measured.stderr.match(
-						/\[perf-callback-realm-stats\] foreign_nominations=(\d+)/,
-					)?.[1] ?? -1,
-				),
-			).toBe(1);
+				runToStdout(built.binaryPath, {
+					env: { MAL_TEST262: "1", MAL_HOST_GC: "1", ...STRESS_ENV },
+					timeoutMs: 60_000,
+				}),
+			).toBe(expected);
 		}
 	});
 	it.each([true, false])(

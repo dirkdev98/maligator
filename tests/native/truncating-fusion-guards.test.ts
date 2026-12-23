@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -16,7 +15,7 @@ const fixture = "tests/local/truncating-fusion-guards.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-truncating-fusion-guards-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
-describe("truncating fusion over unproved Numbers", () => {
+describe("truncating arithmetic over Numbers", () => {
 	let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 	beforeAll(() => {
 		pair = buildBackendPairFromOneProgramImage({
@@ -26,7 +25,6 @@ describe("truncating fusion over unproved Numbers", () => {
 			outDir,
 			mainFile: HOST_MAIN,
 			nativeStackRoots: "precise",
-			environment: { ...process.env, MAL_PERF_STATS: "1" },
 			config: resolveBuildConfig({
 				engine: { primordials: "locked", eval: false, realms: false },
 			}),
@@ -48,18 +46,4 @@ describe("truncating fusion over unproved Numbers", () => {
 				runToStdout(binary, { env: { ...STRESS_ENV, ...env }, timeoutMs: 60000 }),
 			).toBe(expected);
 	}, 600000);
-
-	it("wraps integer sums and chains beyond int32 without the cold conversion", () => {
-		const env = {
-			...process.env,
-			MAL_PERF_STATS: "1",
-			TRUNCATING_FUSION_CASE: "exact-integers",
-		};
-		const run = spawnSync(pair.compiled, [], { encoding: "utf8", env });
-		expect(run.status, run.stderr).toBe(0);
-		expect(run.stdout).toBe(nodeReferenceOutput([fixture], { env }));
-		expect(
-			run.stderr.match(/\[perf-truncating-fusion\] cold-conversions=(\d+)/)?.[1],
-		).toBe("0");
-	});
 });

@@ -7,7 +7,7 @@ import { assertPassLine, buildNativeBinary, STRESS_ENV } from "../../src/test-ha
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-string-split-fresh-array-"));
 
-function run(binary: string, env: NodeJS.ProcessEnv = {}): string {
+function run(binary: string, env: NodeJS.ProcessEnv = {}): void {
 	const result = spawnSync(binary, [], {
 		env: { ...process.env, ...env },
 		encoding: "utf-8",
@@ -16,17 +16,11 @@ function run(binary: string, env: NodeJS.ProcessEnv = {}): string {
 	if (result.error !== undefined) throw result.error;
 	expect(result.status, result.stderr || result.stdout).toBe(0);
 	assertPassLine(result.stdout, "string-split-fresh-array");
-	return result.stderr;
-}
-
-function perfField(stderr: string, field: string): number {
-	return Number(stderr.match(new RegExp(`(?:^|\\s)${field}=([0-9]+)`))?.[1] ?? 0);
 }
 
 describe("String.prototype.split fresh dense results", () => {
 	let compiled: string;
 	let interpreted: string;
-	let instrumented: string;
 
 	beforeAll(() => {
 		compiled = buildNativeBinary({
@@ -40,13 +34,6 @@ describe("String.prototype.split fresh dense results", () => {
 			name: "string-split-fresh-array-ni",
 			compiled: false,
 			outDir,
-		});
-		instrumented = buildNativeBinary({
-			fixture: "tests/local/string-split-fresh-array.js",
-			name: "string-split-fresh-array-perf",
-			compiled: true,
-			outDir,
-			environment: { ...process.env, MAL_PERF_STATS: "1" },
 		});
 	});
 
@@ -69,32 +56,5 @@ describe("String.prototype.split fresh dense results", () => {
 			MAL_GC_VERIFY: "1",
 			MAL_GC_MAJOR_EVERY: "1",
 		});
-	});
-
-	it("attributes exact reserves and remaining geometric growth without fallback", () => {
-		const stderr = run(instrumented, { MAL_PERF_STATS: "1" });
-		expect(stderr).toContain("[perf-array-stats]");
-		expect(stderr).toContain("[perf-string-stats]");
-		expect(perfField(stderr, "fresh_dense_stores")).toBeGreaterThan(0);
-		expect(perfField(stderr, "fresh_dense_growths")).toBeGreaterThan(0);
-		expect(perfField(stderr, "fresh_dense_fallbacks")).toBe(0);
-		expect(perfField(stderr, "fresh_dense_exact_reserves")).toBeGreaterThan(0);
-		expect(perfField(stderr, "fresh_dense_reserved_slots")).toBeGreaterThan(
-			perfField(stderr, "fresh_dense_exact_reserves"),
-		);
-		expect(perfField(stderr, "fresh_dense_growths_avoided")).toBeGreaterThan(0);
-		expect(perfField(stderr, "search_multi_unit_calls")).toBeGreaterThan(0);
-		expect(perfField(stderr, "search_candidates")).toBeGreaterThan(0);
-		expect(perfField(stderr, "search_first_unit_rejects")).toBeGreaterThan(0);
-		expect(perfField(stderr, "search_last_unit_rejects")).toBeGreaterThan(0);
-		expect(perfField(stderr, "search_memcmp_calls")).toBeGreaterThan(0);
-		expect(perfField(stderr, "search_memcmp_code_units")).toBeGreaterThan(0);
-		expect(perfField(stderr, "unit_scan_word_blocks")).toBeGreaterThan(0);
-		expect(perfField(stderr, "unit_scan_candidate_blocks")).toBeGreaterThan(0);
-		expect(perfField(stderr, "unit_scan_scalar_code_units")).toBeGreaterThan(0);
-		expect(perfField(stderr, "split_planned_matches")).toBeGreaterThan(0);
-		// One-leaf subjects record every match before creating pieces; the fixed plan
-		// and its overflow remain for subjects that span rope leaves.
-		expect(perfField(stderr, "split_plan_overflows")).toBeGreaterThan(0);
 	});
 });

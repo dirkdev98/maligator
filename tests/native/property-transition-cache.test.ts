@@ -8,7 +8,6 @@ import {
 	buildNativeBinary,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-property-transition-cache-"));
 
@@ -84,36 +83,30 @@ describe("ordinary property transition inline cache", () => {
 	it.each([
 		["compiled", () => compiled],
 		["interpreted", () => interpreted],
-	])("uses prototype-safe transition hits in %s mode", (_name, binary) => {
-		const result = spawnSync(binary(), [], {
-			env: {
-				...process.env,
-				MAL_PERF_STATS: "1",
-				MAL_PERF_CONTROL: "1",
-			},
-			encoding: "utf-8",
-		});
-		if (result.error !== undefined) throw result.error;
-		expect(result.status, result.stderr || result.stdout).toBe(0);
-		assertExactLines(result.stdout, ["property-transition-cache PASS"]);
-		const line = result.stderr
-			.split("\n")
-			.find((candidate) => candidate.startsWith("[perf-ic-stats]"));
-		expect(line).toBeDefined();
-		const stats = line ?? "";
-		expect(field(stats, "store_transition_fills")).toBe(3);
-		expect(field(stats, "store_transition_hits")).toBe(30);
-		if (_name === "compiled") {
-			expectMissingOptimization(
-				"define class fields through cached shape transitions",
-				() => {
-					expect(field(stats, "define_transition_fills")).toBe(2);
-					expect(field(stats, "define_transition_hits")).toBe(30);
+	])(
+		"reuses store transitions until the prototype epoch moves in %s mode",
+		(_name, binary) => {
+			const result = spawnSync(binary(), [], {
+				env: {
+					...process.env,
+					MAL_PERF_STATS: "1",
+					MAL_PERF_CONTROL: "1",
 				},
-			);
-		}
-		expect(field(stats, "prototype_epoch_invalidations")).toBeGreaterThan(0);
-	});
+				encoding: "utf-8",
+			});
+			if (result.error !== undefined) throw result.error;
+			expect(result.status, result.stderr || result.stdout).toBe(0);
+			assertExactLines(result.stdout, ["property-transition-cache PASS"]);
+			const line = result.stderr
+				.split("\n")
+				.find((candidate) => candidate.startsWith("[perf-ic-stats]"));
+			expect(line).toBeDefined();
+			const stats = line ?? "";
+			expect(field(stats, "store_transition_fills")).toBe(3);
+			expect(field(stats, "store_transition_hits")).toBe(30);
+			expect(field(stats, "prototype_epoch_invalidations")).toBeGreaterThan(0);
+		},
+	);
 
 	it.each([
 		["compiled", () => compiled],

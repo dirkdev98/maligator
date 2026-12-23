@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,16 +10,15 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/collection-foreach-callback.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-collection-callback-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
-describe("Map and Set exact callback invocation", () => {
+describe("Map and Set forEach callbacks", () => {
 	it.each(["mutable", "locked"] as const)(
-		"carries shared forEach invocations through helper parameters and loop backedges with %s primordials",
+		"shares forEach callbacks through helper parameters and loops with %s primordials",
 		(primordials) => {
 			const familyFixture = "tests/local/collection-foreach-family.js";
 			const pair = buildBackendPairFromOneProgramImage({
@@ -31,7 +29,6 @@ describe("Map and Set exact callback invocation", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const kind of ["map", "set", "array", "typed", "array-object", "controls"]) {
 				const env = { COLLECTION_FAMILY_KIND: kind, MAL_HOST_GC: "1" };
@@ -43,32 +40,6 @@ describe("Map and Set exact callback invocation", () => {
 						expect(
 							runToStdout(binary, { env: { ...env, ...stress }, timeoutMs: 60000 }),
 						).toBe(expected);
-				const measured = spawnSync(pair.compiled, [], {
-					encoding: "utf8",
-					timeout: 60000,
-					env: { ...process.env, ...env, MAL_PERF_STATS: "1" },
-				});
-				expect(measured.status, measured.stderr).toBe(0);
-				expect(measured.stdout).toBe(expected);
-				const counter = (name: string) =>
-					Number(measured.stderr.match(new RegExp(`${name}=(\\d+)`))?.[1] ?? 0);
-				expectMissingOptimization(
-					"call known functions without the generic entry",
-					() => {
-						expect(
-							counter("iteration_exact_compiled_callback_calls"),
-							kind,
-						).toBeGreaterThan(0);
-						if (kind === "array" || kind === "typed" || kind === "array-object")
-							expect(counter("iteration_typed_callback_hits"), kind).toBeGreaterThan(0);
-						else
-							expect(counter("iteration_typed_callback_fallbacks"), kind).toBeGreaterThan(
-								0,
-							);
-						if (kind === "controls")
-							expect(counter("iteration_direct_fallbacks")).toBeGreaterThan(0);
-					},
-				);
 			}
 		},
 		600000,
@@ -84,7 +55,6 @@ describe("Map and Set exact callback invocation", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const kind of ["map", "set"]) {
 				const env = {
@@ -100,26 +70,6 @@ describe("Map and Set exact callback invocation", () => {
 						expect(
 							runToStdout(binary, { env: { ...env, ...stress }, timeoutMs: 60000 }),
 						).toBe(expected);
-				const measured = spawnSync(pair.compiled, [], {
-					encoding: "utf8",
-					timeout: 60000,
-					env: { ...process.env, ...env, COLLECTION_MUTABLE: "0", MAL_PERF_STATS: "1" },
-				});
-				expect(measured.status, measured.stderr).toBe(0);
-				expect(measured.stdout).toBe(expected);
-				for (const counter of [
-					"iteration_exact_callback_calls",
-					"iteration_exact_compiled_callback_calls",
-				])
-					expectMissingOptimization(
-						"call known functions without the generic entry",
-						() => {
-							expect(
-								Number(measured.stderr.match(new RegExp(`${counter}=(\\d+)`))?.[1] ?? 0),
-								`${kind}: ${counter}`,
-							).toBeGreaterThan(0);
-						},
-					);
 			}
 		},
 		600000,

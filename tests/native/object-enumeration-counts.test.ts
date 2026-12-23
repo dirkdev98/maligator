@@ -10,7 +10,6 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/object-enumeration-counts.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-enumeration-counts-"));
@@ -27,7 +26,6 @@ describe("count-only enumeration across unbounded record and Array sizes", () =>
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const mode of [
 				"keys",
@@ -38,7 +36,7 @@ describe("count-only enumeration across unbounded record and Array sizes", () =>
 				"primitive",
 				"effects",
 			]) {
-				const env = { ENUM_COUNT_KIND: mode, MAL_HOST_GC: "1", MAL_PERF_STATS: "1" };
+				const env = { ENUM_COUNT_KIND: mode, MAL_HOST_GC: "1" };
 				const expected = nodeReferenceOutput(["--expose-gc", fixture], {
 					env: { ...process.env, ...env },
 					timeout: 15000,
@@ -56,29 +54,6 @@ describe("count-only enumeration across unbounded record and Array sizes", () =>
 					const context = `${primordials} ${backend} ${mode}`;
 					expect(run.status, `${context}: ${run.stderr}`).toBe(0);
 					expect(run.stdout, context).toBe(expected);
-					if (backend === "compiled" && mode !== "effects") {
-						for (const family of mode === "primitive"
-							? ["keys", "values", "entries", "names", "symbols"]
-							: [mode]) {
-							const stats = run.stderr.match(
-								new RegExp(`\\[perf-object-${family}-count-stats\\] admissions=(\\d+)`),
-							);
-							expect(stats, `${context}: ${run.stderr}`).not.toBeNull();
-							expectMissingOptimization(
-								"enumerate object keys without allocating result arrays",
-								() => {
-									expect(Number(stats![1]), context).toBeGreaterThanOrEqual(12);
-								},
-							);
-							const snapshot = run.stderr.match(
-								new RegExp(
-									`\\[perf-object-${family}-snapshot-stats\\] admissions=(\\d+)`,
-								),
-							);
-							expect(snapshot, `${context}: ${run.stderr}`).not.toBeNull();
-							expect(Number(snapshot![1]), context).toBe(0);
-						}
-					}
 				}
 			}
 		},

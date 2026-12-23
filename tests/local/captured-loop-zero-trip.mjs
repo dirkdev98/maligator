@@ -18,7 +18,7 @@ function makeReaders() {
 const state = makeReaders();
 const empty = [];
 const filled = [1, 2];
-const zeroTripCalls = Number(process.argv[2] ?? 20000);
+const zeroTripCalls = 300;
 let sum = 0;
 for (let round = 0; round < zeroTripCalls; round++) sum += state.visit(empty, round % 3);
 console.log("zero trips", zeroTripCalls, "sum", sum, "captured", state.current());

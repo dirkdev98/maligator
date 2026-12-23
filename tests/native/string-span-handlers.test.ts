@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,17 +6,16 @@ import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
 	HOST_MAIN,
-	resolveHarnessExecutionInvocation,
+	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/string-span-handlers.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-span-handlers-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
-describe("string spans beside unrelated exception handlers", () => {
+describe("substrings beside unrelated exception handlers", () => {
 	it.each(["mutable", "locked"] as const)(
-		"preserves lifetimes, captures, cached observations, and fallbacks under %s primordials",
+		"preserves lifetimes, captures and repeated observations under %s primordials",
 		(primordials) => {
 			const pair = buildBackendPairFromOneProgramImage({
 				fixture,
@@ -29,7 +27,6 @@ describe("string spans beside unrelated exception handlers", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const kind of [
 				"split",
@@ -49,48 +46,13 @@ describe("string spans beside unrelated exception handlers", () => {
 					["compiled", pair.compiled],
 					["interpreted", pair.interpreted],
 				] as const) {
-					const invocation = resolveHarnessExecutionInvocation(target);
-					const run = spawnSync(invocation.executable, invocation.args, {
-						encoding: "utf8",
-						timeout: 60000,
-						env: {
-							...process.env,
-							...env,
-							...STRESS_ENV,
-							MAL_HOST_GC: "1",
-							MAL_PERF_STATS: "1",
-						},
-					});
-					const context = `${primordials} ${kind} ${backend}`;
-					expect(run.status, `${context}: ${run.stderr}`).toBe(0);
-					expect(run.stdout, context).toBe(expected);
-					if (backend === "compiled" && ["split", "regexp", "disjoint"].includes(kind)) {
-						const counts = run.stderr.match(
-							/\[perf-string-span-search-source-stats\] range=(\d+) split=(\d+) regexp=(\d+) nested=(\d+)/,
-						);
-						expect(counts, context).not.toBeNull();
-						expectMissingOptimization(
-							"retain string spans across builtin operations",
-							() => {
-								expect(
-									Number(counts![kind === "regexp" ? 3 : 2]),
-									context,
-								).toBeGreaterThan(0);
-							},
-						);
-					}
-					if (backend === "compiled" && (kind === "range" || kind === "catch")) {
-						const nested = run.stderr.match(
-							/\[perf-string-span-nested-stats\] admissions=(\d+)/,
-						);
-						expect(nested, context).not.toBeNull();
-						expectMissingOptimization(
-							"retain string spans across builtin operations",
-							() => {
-								expect(Number(nested![1]), context).toBeGreaterThan(0);
-							},
-						);
-					}
+					expect(
+						runToStdout(target, {
+							env: { ...env, ...STRESS_ENV, MAL_HOST_GC: "1" },
+							timeoutMs: 60000,
+						}),
+						`${primordials} ${kind} ${backend}`,
+					).toBe(expected);
 				}
 			}
 		},

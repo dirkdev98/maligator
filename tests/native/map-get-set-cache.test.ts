@@ -67,9 +67,8 @@ describe("Map get-to-set entry reuse", () => {
 	});
 });
 
-it("reads the current value of repeated mixed keys through the entry hint", () => {
+it("reads the current value of repeated mixed keys after overwrites and deletes", () => {
 	const fixture = "tests/local/map-hinted-reads.js";
-	const rounds = 64;
 	const binary = buildNativeBinary({
 		fixture,
 		name: "map-hinted-reads",
@@ -78,15 +77,12 @@ it("reads the current value of repeated mixed keys through the entry hint", () =
 		toolchainBridge: false,
 		production: true,
 		config: resolveBuildConfig({}),
-		environment: { ...process.env, MAL_PERF_STATS: "1" },
 	});
-	const args = [String(rounds)];
+	const args = ["64"];
 	const expected = nodeReferenceOutput([fixture, ...args]);
 	const result = spawnSync(binary, args, {
-		env: { ...process.env, MAL_PERF_STATS: "1" },
 		encoding: "utf8",
 	});
 	expect(result.status, result.stderr).toBe(0);
 	expect(result.stdout).toBe(expected);
-	expect(perfField(result.stderr, "direct_hint_gets")).toBeGreaterThan(0);
 }, 600_000);

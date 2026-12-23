@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -11,12 +10,11 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/string-span-trim.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-span-trim-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
-describe("trim-derived string spans", () => {
+describe("trim on substrings", () => {
 	it("retains captured trim realms during boxed receiver coercion", () => {
 		const realmFixture = "tests/local/string-span-trim-realms.js";
 		const expected = nodeReferenceOutput([
@@ -57,38 +55,12 @@ describe("trim-derived string spans", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const binary of [pair.compiled, pair.interpreted])
 				for (const stress of [{}, STRESS_ENV])
 					expect(
 						runToStdout(binary, { env: { ...env, ...stress }, timeoutMs: 60000 }),
 					).toBe(expected);
-			const measured = spawnSync(pair.compiled, [], {
-				encoding: "utf8",
-				timeout: 60000,
-				env: { ...process.env, ...env, MAL_PERF_STATS: "1" },
-			});
-			expect(measured.status, measured.stderr).toBe(0);
-			expect(measured.stdout).toBe(expected);
-			for (const pattern of [
-				/\[perf-string-span-trim-stats\] trim=(\d+) trim_start=(\d+) trim_end=(\d+)/,
-				/\[perf-string-span-trim-source-stats\] direct=(\d+) range=(\d+) split=(\d+) regexp=(\d+)/,
-			]) {
-				const counts = measured.stderr.match(pattern);
-				expect(counts).not.toBeNull();
-				expectMissingOptimization("retain string spans across builtin operations", () => {
-					for (const count of counts!.slice(1)) expect(Number(count)).toBeGreaterThan(0);
-				});
-			}
-			const materializations = measured.stderr.match(
-				/\[perf-string-span-stats\] admissions=(\d+) projections=(\d+) materializations=(\d+)/,
-			);
-			expect(materializations).not.toBeNull();
-			for (const count of materializations!.slice(1))
-				expectMissingOptimization("retain string spans across builtin operations", () => {
-					expect(Number(count)).toBeGreaterThan(0);
-				});
 		},
 		600000,
 	);

@@ -35,7 +35,6 @@ function simulate(rounds) {
 
 const loops = 40;
 record("intact", simulate(loops));
-record("loops", loops);
 
 // A subclass constructor makes the realm's own `Array.from` build its result through
 // user code that keeps it.

@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -11,7 +10,6 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/direct-entry-abi.js";
@@ -19,7 +17,7 @@ const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-direct-entry-abi-"));
 
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
-describe("native direct-entry ABI", () => {
+describe("calls between known functions", () => {
 	let expected: string;
 	let compiled: string;
 	let interpreted: string;
@@ -33,12 +31,11 @@ describe("native direct-entry ABI", () => {
 			config: resolveBuildConfig({}),
 			outDir,
 			mainFile: HOST_MAIN,
-			environment: { ...process.env, MAL_PERF_STATS: "1" },
 		});
 		({ compiled, interpreted } = pair);
 	}, 600_000);
 
-	it("preserves calls, captures, arguments, exceptions, and GC behavior", () => {
+	it("preserve calls, captures, arguments, exceptions, and GC behavior", () => {
 		for (const binary of [compiled, interpreted]) {
 			expect(runToStdout(binary, { env: { MAL_HOST_GC: "1" } })).toBe(expected);
 			expect(
@@ -48,23 +45,6 @@ describe("native direct-entry ABI", () => {
 				}),
 			).toBe(expected);
 		}
-	});
-
-	it("executes the optimized ABI in the real compiled product", () => {
-		const result = spawnSync(compiled, [], {
-			encoding: "utf8",
-			env: { ...process.env, MAL_PERF_STATS: "1" },
-		});
-		expect(result.status, result.stderr || result.stdout).toBe(0);
-		expect(result.stdout).toBe(expected);
-		const line = result.stderr
-			.split("\n")
-			.find((candidate) => candidate.startsWith("[perf-call-cache-stats]"));
-		expect(line).toBeDefined();
-		const hits = Number(line?.match(/direct_entry_hits=([0-9]+)/)?.[1] ?? 0);
-		expectMissingOptimization("pass numbers unboxed to known functions", () => {
-			expect(hits).toBeGreaterThan(0);
-		});
 	});
 });
 

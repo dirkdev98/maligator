@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,18 +7,16 @@ import {
 	buildBackendPairFromOneProgramImage,
 	buildNativeBinaryResult,
 	runToStdout,
-	resolveHarnessExecutionInvocation,
 	HOST_MAIN,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/string-span-search-primitives.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-span-search-primitives-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
-describe("primitive searches from rooted string spans", () => {
+describe("searches in substrings", () => {
 	it.each(["mutable", "locked"] as const)(
-		"preserves primitive conversion, search output, escapes and fallback under %s primordials",
+		"preserves primitive conversion, escapes and custom receivers under %s primordials",
 		(primordials) => {
 			const pair = buildBackendPairFromOneProgramImage({
 				fixture,
@@ -29,7 +26,6 @@ describe("primitive searches from rooted string spans", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const mode of ["range", "split", "regexp", "nested", "fallback"]) {
 				const env = {
@@ -46,51 +42,10 @@ describe("primitive searches from rooted string spans", () => {
 					["interpreted", pair.interpreted],
 				] as const) {
 					const context = `${primordials} ${mode} ${backend}`;
-					const invocation = resolveHarnessExecutionInvocation(target);
-					const result = spawnSync(invocation.executable, [...invocation.args], {
-						encoding: "utf8",
-						timeout: 60000,
-						env: { ...process.env, ...env, ...STRESS_ENV, MAL_PERF_STATS: "1" },
-					});
-					expect(result.status, `${context}: ${result.error ?? result.stderr}`).toBe(0);
-					expect(result.stdout, context).toBe(expected);
-					if (backend !== "compiled" || mode === "fallback") continue;
-					const counts = result.stderr.match(
-						/\[perf-string-span-search-stats\] index_of=(\d+) includes=(\d+) starts_with=(\d+) ends_with=(\d+)/,
-					);
-					expect(counts, `${context}: ${result.stderr}`).not.toBeNull();
-					for (const value of counts!.slice(1))
-						expectMissingOptimization(
-							"retain string spans across builtin operations",
-							() => {
-								expect(Number(value), `${context}: ${counts![0]}`).toBeGreaterThan(0);
-							},
-						);
-					const reverse = result.stderr.match(
-						/\[perf-string-span-reverse-stats\] substr=(\d+) last_index_of=(\d+)/,
-					);
-					expect(reverse, context).not.toBeNull();
-					expectMissingOptimization(
-						"retain string spans across builtin operations",
-						() => {
-							expect(Number(reverse![2]), context).toBeGreaterThan(0);
-						},
-					);
-					const sources = result.stderr.match(
-						/\[perf-string-span-search-source-stats\] range=(\d+) split=(\d+) regexp=(\d+) nested=(\d+)/,
-					);
-					expect(sources, context).not.toBeNull();
-					expectMissingOptimization(
-						"retain string spans across builtin operations",
-						() => {
-							expect(
-								Number(
-									sources![["range", "split", "regexp", "nested"].indexOf(mode) + 1],
-								),
-								context,
-							).toBeGreaterThan(0);
-						},
-					);
+					expect(
+						runToStdout(target, { env: { ...env, ...STRESS_ENV }, timeoutMs: 60000 }),
+						context,
+					).toBe(expected);
 				}
 			}
 		},

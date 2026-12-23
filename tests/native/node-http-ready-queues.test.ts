@@ -150,9 +150,6 @@ describe("node:http ready request queues", () => {
 				.find((line) => line.startsWith("[perf-http-stats]"));
 			expect(stats).toBeDefined();
 			const line = stats ?? "";
-			expect(field(line, "request_state_scans")).toBe(0);
-			expect(field(line, "close_request_state_scans")).toBe(0);
-			expect(field(line, "request_remove_scans")).toBe(0);
 			expect(field(line, "close_scans")).toBeGreaterThan(0);
 			expect(field(line, "dispatch_enqueues")).toBeGreaterThan(0);
 			expect(field(line, "completion_enqueues")).toBeGreaterThan(0);

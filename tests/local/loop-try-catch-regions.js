@@ -316,113 +316,100 @@ function lastBeforeThrow(values) {
 	}
 }
 
-const loops = 300;
-// Few warm rounds keep the GC stress run short; the regions mode measures admissions.
+// Few warm rounds keep the GC stress run short.
 const rounds = 10;
-if (process.argv[2] === "regions") {
-	const fast = scenario();
-	let checksum = 0;
-	for (let round = 0; round < loops; round++) {
-		checksum += fast.sample(200)[0];
-		checksum += fast.sum(200);
-		checksum += fast.keep(200);
-	}
-	console.log(`checksum=${checksum}`);
-	console.log(`loops=${3 * loops}`);
-} else {
-	const fast = scenario();
-	for (let round = 0; round < rounds; round++) {
-		fast.sample(50);
-		fast.sum(50);
-		fast.keep(50);
-		fast.alternate(50);
-		fast.every(50, 7);
-		fast.late(50, 40);
-	}
-	for (const count of [0, 1, 2, 7, 1000]) {
-		record(`sample ${count}`, fast.sample(count));
-		record(`sum ${count}`, fast.sum(count));
-		record(`keep ${count}`, fast.keep(count));
-		record(`alternate ${count}`, fast.alternate(count));
-	}
-	record("every", fast.every(1000, 7));
-	record("every always", fast.every(20, 1));
-	record("late", fast.late(1000, 600));
-	record("late never", fast.late(100, 1000));
-	record("weight", fast.weightAfterFailure(100));
-	record("mutate", fast.mutateInCatch(100));
-	record("finals", fast.finals(100));
-	record("break", fast.breakOut(100, 37));
-	record("skip", fast.skip(100));
-	record("return", fast.returnFrom(100, 41));
-	record("rethrow first", fast.rethrow(100, 0));
-	record("rethrow later", fast.rethrow(100, 55));
-	record("captured", fast.captured(12));
-	record("nested", fast.nestedCatch(10));
-	record("while", fast.whileContinue(100));
-	record("labeled", fast.labeled(8, 8));
-	record("generator", [...fast.generate(6)]);
-	record("fields", fast.fields());
-
-	// The getter makes every read throw from now on.
-	const throwing = scenario();
-	for (let round = 0; round < rounds; round++) throwing.sample(50);
-	Object.defineProperty(throwing.item, "value", {
-		get() {
-			throw new TypeError("value");
-		},
-	});
-	record("throwing sample", throwing.sample(100));
-	record("throwing sum", throwing.sum(100));
-	record("throwing keep", throwing.keep(100));
-	record("throwing every", throwing.every(100, 7));
-
-	// The getter throws on every fifth read only.
-	const flaky = scenario();
-	for (let round = 0; round < rounds; round++) flaky.sample(50);
-	let reads = 0;
-	Object.defineProperty(flaky.item, "c", {
-		get() {
-			reads++;
-			if (reads % 5 === 0) throw new RangeError(`read ${reads}`);
-			return 4 + (reads % 3);
-		},
-	});
-	record("flaky sample", flaky.sample(100));
-	record("flaky sum", flaky.sum(100));
-	record("flaky late", flaky.late(100, 80));
-	record("flaky reads", reads);
-
-	// A changed field keeps every iteration on the fast path with the new value.
-	const changed = scenario();
-	for (let round = 0; round < rounds; round++) changed.sample(50);
-	changed.item.value = 1.5;
-	record("changed sample", changed.sample(100));
-	record("changed sum", changed.sum(100));
-	changed.item.value = "text";
-	record("text sample", changed.sample(100));
-	record("text sum", changed.sum(100));
-
-	const numbers = [];
-	for (let i = 0; i < 1000; i++) numbers.push(i & 31);
-	for (let round = 0; round < rounds; round++) {
-		convert(numbers);
-		lastBeforeThrow(numbers);
-	}
-	const poisoned = numbers.slice();
-	for (const index of [100, 400, 401, 999])
-		poisoned[index] = {
-			valueOf() {
-				throw new Error(`poisoned ${index}`);
-			},
-		};
-	record("convert", convert(numbers));
-	record("convert poisoned", convert(poisoned));
-	record("last", lastBeforeThrow(numbers));
-	record("last poisoned", lastBeforeThrow(poisoned));
-
-	fast.awaiting(5).then((total) => {
-		record("async", total);
-		console.log(results.join("\n"));
-	});
+const fast = scenario();
+for (let round = 0; round < rounds; round++) {
+	fast.sample(50);
+	fast.sum(50);
+	fast.keep(50);
+	fast.alternate(50);
+	fast.every(50, 7);
+	fast.late(50, 40);
 }
+for (const count of [0, 1, 2, 7, 1000]) {
+	record(`sample ${count}`, fast.sample(count));
+	record(`sum ${count}`, fast.sum(count));
+	record(`keep ${count}`, fast.keep(count));
+	record(`alternate ${count}`, fast.alternate(count));
+}
+record("every", fast.every(1000, 7));
+record("every always", fast.every(20, 1));
+record("late", fast.late(1000, 600));
+record("late never", fast.late(100, 1000));
+record("weight", fast.weightAfterFailure(100));
+record("mutate", fast.mutateInCatch(100));
+record("finals", fast.finals(100));
+record("break", fast.breakOut(100, 37));
+record("skip", fast.skip(100));
+record("return", fast.returnFrom(100, 41));
+record("rethrow first", fast.rethrow(100, 0));
+record("rethrow later", fast.rethrow(100, 55));
+record("captured", fast.captured(12));
+record("nested", fast.nestedCatch(10));
+record("while", fast.whileContinue(100));
+record("labeled", fast.labeled(8, 8));
+record("generator", [...fast.generate(6)]);
+record("fields", fast.fields());
+
+// The getter makes every read throw from now on.
+const throwing = scenario();
+for (let round = 0; round < rounds; round++) throwing.sample(50);
+Object.defineProperty(throwing.item, "value", {
+	get() {
+		throw new TypeError("value");
+	},
+});
+record("throwing sample", throwing.sample(100));
+record("throwing sum", throwing.sum(100));
+record("throwing keep", throwing.keep(100));
+record("throwing every", throwing.every(100, 7));
+
+// The getter throws on every fifth read only.
+const flaky = scenario();
+for (let round = 0; round < rounds; round++) flaky.sample(50);
+let reads = 0;
+Object.defineProperty(flaky.item, "c", {
+	get() {
+		reads++;
+		if (reads % 5 === 0) throw new RangeError(`read ${reads}`);
+		return 4 + (reads % 3);
+	},
+});
+record("flaky sample", flaky.sample(100));
+record("flaky sum", flaky.sum(100));
+record("flaky late", flaky.late(100, 80));
+record("flaky reads", reads);
+
+// A changed field keeps every iteration on the fast path with the new value.
+const changed = scenario();
+for (let round = 0; round < rounds; round++) changed.sample(50);
+changed.item.value = 1.5;
+record("changed sample", changed.sample(100));
+record("changed sum", changed.sum(100));
+changed.item.value = "text";
+record("text sample", changed.sample(100));
+record("text sum", changed.sum(100));
+
+const numbers = [];
+for (let i = 0; i < 1000; i++) numbers.push(i & 31);
+for (let round = 0; round < rounds; round++) {
+	convert(numbers);
+	lastBeforeThrow(numbers);
+}
+const poisoned = numbers.slice();
+for (const index of [100, 400, 401, 999])
+	poisoned[index] = {
+		valueOf() {
+			throw new Error(`poisoned ${index}`);
+		},
+	};
+record("convert", convert(numbers));
+record("convert poisoned", convert(poisoned));
+record("last", lastBeforeThrow(numbers));
+record("last poisoned", lastBeforeThrow(poisoned));
+
+fast.awaiting(5).then((total) => {
+	record("async", total);
+	console.log(results.join("\n"));
+});

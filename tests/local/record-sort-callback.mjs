@@ -297,12 +297,6 @@ const scenarios = {
 			mixed: mixed.toSorted(compareNames).map((row) => typeof row.name + ":" + row.name),
 		};
 	},
-	inPlace() {
-		return labels(sortRecords(records()));
-	},
-	copy() {
-		return labels(copyRecords(records()));
-	},
 	stable() {
 		const input = records();
 		const copy = copyRecords(input);

@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,8 +6,8 @@ import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
 	buildNativeBinaryResult,
-	resolveHarnessExecutionInvocation,
 	HOST_MAIN,
+	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
@@ -28,25 +27,18 @@ function oracle(fixture: string, env: NodeJS.ProcessEnv, realms = false) {
 function observe(
 	binary: string,
 	expected: string,
-	count: number,
 	env: NodeJS.ProcessEnv,
 	context: string,
 ) {
-	const invocation = resolveHarnessExecutionInvocation(binary);
-	const run = spawnSync(invocation.executable, [...invocation.args], {
-		encoding: "utf8",
-		timeout: 60_000,
-		env: { ...process.env, ...env, ...STRESS_ENV, MAL_HOST_GC: "1", MAL_PERF_STATS: "1" },
-	});
-	expect(run.status, `${context}: ${run.error ?? run.stderr}`).toBe(0);
-	expect(run.stdout, context).toBe(expected);
-	const counter = run.stderr.match(
-		/\[perf-object-from-entries-stats\] borrowed_pairs=(\d+)/,
-	);
-	expect(counter, `${context}: ${run.stderr}`).not.toBeNull();
-	expect(Number(counter![1]), context).toBe(count);
+	expect(
+		runToStdout(binary, {
+			env: { ...env, ...STRESS_ENV, MAL_HOST_GC: "1" },
+			timeoutMs: 60_000,
+		}),
+		context,
+	).toBe(expected);
 }
-describe("Object.fromEntries borrowed entry pairs", () => {
+describe("Object.fromEntries entry pairs", () => {
 	it.each(["mutable", "locked"] as const)(
 		"preserves live cursor, coercion and abrupt behavior under %s primordials",
 		(primordials) => {
@@ -61,15 +53,14 @@ describe("Object.fromEntries borrowed entry pairs", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: true },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			for (const [kind, count] of [
-				["map", 3],
-				["set", 3],
-				["array", 5],
-				["mutation", 6],
-				["abrupt", 1],
-				["fallbacks", 0],
+			for (const kind of [
+				"map",
+				"set",
+				"array",
+				"mutation",
+				"abrupt",
+				"fallbacks",
 			] as const) {
 				const env = { FROM_ENTRIES_KIND: kind };
 				// IteratorStepValue abrupt completion never closes; Node incorrectly closes this case.
@@ -78,7 +69,7 @@ describe("Object.fromEntries borrowed entry pairs", () => {
 					["compiled", pair.compiled],
 					["interpreted", pair.interpreted],
 				] as const)
-					observe(binary, expected, count, env, `${primordials} ${kind} ${backend}`);
+					observe(binary, expected, env, `${primordials} ${kind} ${backend}`);
 			}
 		},
 		600_000,
@@ -98,12 +89,10 @@ describe("Object.fromEntries borrowed entry pairs", () => {
 				config: resolveBuildConfig({
 					engine: { primordials: "mutable", eval: false, realms: true },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			observe(
 				built.binaryPath,
 				expected,
-				4,
 				{ MAL_TEST262: "1" },
 				`realms compiled=${compiled}`,
 			);

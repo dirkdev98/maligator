@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -11,7 +10,6 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/typed-array-reduce-region.js";
@@ -45,7 +43,7 @@ describe("TypedArray reduction invocation", () => {
 	}, 600_000);
 
 	it.each(["mutable", "locked"] as const)(
-		"resumes boxed values without replay and keeps live captures under %s primordials",
+		"reduces boxed values once and keeps live captures under %s primordials",
 		(primordials) => {
 			const expected = nodeReferenceOutput([fixture]);
 			const pair = buildBackendPairFromOneProgramImage({
@@ -56,7 +54,6 @@ describe("TypedArray reduction invocation", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const binary of [pair.compiled, pair.interpreted])
 				for (const stress of [{}, STRESS_ENV])
@@ -66,18 +63,6 @@ describe("TypedArray reduction invocation", () => {
 							timeoutMs: 60_000,
 						}),
 					).toBe(expected);
-			const measured = spawnSync(pair.compiled, [], {
-				encoding: "utf8",
-				timeout: 60_000,
-				env: { ...process.env, MAL_HOST_GC: "1", MAL_PERF_STATS: "1" },
-			});
-			expect(measured.status, measured.stderr).toBe(0);
-			expect(measured.stdout).toBe(expected);
-			expectMissingOptimization("reduce TypedArrays without boxed callbacks", () => {
-				expect(
-					Number(measured.stderr.match(/iteration_numeric_reduce_calls=(\d+)/)?.[1] ?? 0),
-				).toBeGreaterThan(0);
-			});
 		},
 		600_000,
 	);

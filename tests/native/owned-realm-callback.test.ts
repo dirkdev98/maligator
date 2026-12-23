@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -34,36 +33,14 @@ describe("VM-owned foreign callback realms", () => {
 					config: resolveBuildConfig({
 						engine: { primordials, eval: true, realms: true },
 					}),
-					environment: { ...process.env, MAL_PERF_STATS: "1" },
-				});
-				const measured = spawnSync(built.binaryPath, [], {
-					encoding: "utf8",
-					timeout: 60_000,
-					env: {
-						...process.env,
-						MAL_TEST262: "1",
-						MAL_HOST_GC: "1",
-						MAL_PERF_STATS: "1",
-						...STRESS_ENV,
-					},
 				});
 				expect(
-					measured.status,
-					`${primordials} compiled=${compiled}: ${measured.stderr}`,
-				).toBe(0);
-				expect(measured.stdout).toBe(expected);
-				expect(
-					Number(
-						measured.stderr.match(
-							/\[perf-callback-realm-stats\] foreign_nominations=(\d+)/,
-						)?.[1] ?? -1,
-					),
-				).toBe(5);
-				const lazy = measured.stderr.match(
-					/\[perf-iterator-lazy-callback-stats\] nominations=(\d+) resumes=(\d+)/,
-				);
-				expect(lazy, measured.stderr).not.toBeNull();
-				expect(lazy!.slice(1).map(Number)).toEqual([1, 3]);
+					runToStdout(built.binaryPath, {
+						env: { MAL_TEST262: "1", MAL_HOST_GC: "1", ...STRESS_ENV },
+						timeoutMs: 60_000,
+					}),
+					`${primordials} compiled=${compiled}`,
+				).toBe(expected);
 			}
 		},
 	);

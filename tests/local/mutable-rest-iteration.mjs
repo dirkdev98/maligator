@@ -54,7 +54,6 @@ for (let round = 0; round < loops; round++)
 			collectors[0](1000, never, seed, round, seed + round) +
 			collectors[0](1000, odd, round * 2, seed, 3);
 record("warm", warm);
-record("loops", loops);
 all("intact");
 
 // Inside a loop that entered with the protocol intact: the replaced `next` leaves

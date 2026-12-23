@@ -10,7 +10,6 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/array-initialization-incremental.js";
@@ -33,7 +32,6 @@ describe("incremental fresh Array initialization", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const [backend, target] of [
 				["compiled", pair.compiled],
@@ -47,25 +45,12 @@ describe("incremental fresh Array initialization", () => {
 						...process.env,
 						MAL_PRIMORDIALS: primordials,
 						MAL_HOST_GC: "1",
-						MAL_PERF_STATS: "1",
 						...STRESS_ENV,
 					},
 				});
 				const context = `${primordials} ${backend}`;
 				expect(run.status, `${context}: ${run.stderr}`).toBe(0);
 				expect(run.stdout, context).toBe(expected);
-				if (backend === "compiled") {
-					const stats = run.stderr.match(
-						/\[perf-array-initialization-stats\] regions=(\d+) large_regions=(\d+) incremental_regions=(\d+)/,
-					);
-					expect(stats, run.stderr).not.toBeNull();
-					expectMissingOptimization(
-						"reserve dense Array storage for indexed fills",
-						() => {
-							expect(Number(stats![3]), context).toBeGreaterThanOrEqual(40);
-						},
-					);
-				}
 			}
 		},
 		600000,

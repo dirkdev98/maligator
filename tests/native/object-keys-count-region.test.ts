@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -11,14 +10,13 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/object-keys-count-region.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-object-keys-count-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
-describe("Object.keys count regions", () => {
+describe("Object.keys counts", () => {
 	it("preserves the enumeration Array creation realm at inherited indexed observers", () => {
 		const realmFixture = "tests/local/object-keys-snapshot-realms.js";
 		const expected = nodeReferenceOutput([
@@ -59,7 +57,6 @@ describe("Object.keys count regions", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const binary of [pair.compiled, pair.interpreted])
 				for (const stress of [{}, STRESS_ENV])
@@ -69,34 +66,6 @@ describe("Object.keys count regions", () => {
 							timeoutMs: 60_000,
 						}),
 					).toBe(expected);
-			const measured = spawnSync(pair.compiled, [], {
-				encoding: "utf8",
-				timeout: 60_000,
-				env: {
-					...process.env,
-					MAL_HOST_GC: "1",
-					MAL_PRIMORDIALS: primordials,
-					MAL_PERF_STATS: "1",
-				},
-			});
-			expect(measured.status, measured.stderr).toBe(0);
-			expect(measured.stdout).toBe(expected);
-			const stats = measured.stderr.match(
-				/\[perf-object-keys-count-stats\] admissions=(\d+)/,
-			);
-			expect(stats).not.toBeNull();
-			expectMissingOptimization(
-				"enumerate object keys without allocating result arrays",
-				() => {
-					expect(Number(stats![1])).toBeGreaterThan(0);
-					const snapshots = measured.stderr.match(
-						/\[perf-object-keys-snapshot-stats\] admissions=(\d+) materializations=(\d+)/,
-					);
-					expect(snapshots).not.toBeNull();
-					expect(Number(snapshots![1])).toBeGreaterThan(0);
-					expect(Number(snapshots![2])).toBeGreaterThan(0);
-				},
-			);
 		},
 		600_000,
 	);

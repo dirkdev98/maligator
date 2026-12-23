@@ -326,8 +326,6 @@ function runFallbacks() {
 		async function asyncCompare() {},
 		function* generatorCompare() {},
 	];
-	// The compiled eval compiler also nominates callbacks while constructing Function.
-	globalThis.__mal_reset_perf_stats?.();
 	check(
 		globalThis.forwardSort([10, 2], undefined).join(",") === "10,2",
 		"default Array order",

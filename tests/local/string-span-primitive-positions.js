@@ -135,106 +135,101 @@ for (const position of positions) {
 	}
 }
 rows.push(probes[0]("x😀z", "1", "2", "0"), probes[0]("x😀z", "2", "3", "0"));
-if (typeof process === "undefined" || process.env.MAL_SPAN_PRIMITIVE_ONLY !== "1") {
-	for (const position of positions) rows.push(directPrimitives("a😀ba", position));
-	for (const position of [undefined, NaN, Infinity, -Infinity, -0, 0, 1.8, -1.8]) {
-		rows.push(directPrimitives("a😀ba", position));
-		rows.push(primitiveSlice("a😀ba", undefined, undefined, position));
-		rows.push(primitiveSubstring("ababa", undefined, undefined, position));
-		rows.push(primitiveSubstr("ababa", undefined, undefined, position));
-	}
-	rows.push(
-		primitiveSplit("missing", null),
-		primitiveCapture(/x(a)?/, "x", "0"),
-		primitiveCapture(/never/, "x", false),
-	);
-	const effects = [];
-	const receiver = {
-		toString() {
-			effects.push("receiver");
-			collect();
-			return "ababa";
-		},
-	};
-	const needle = {
-		get [Symbol.match]() {
-			effects.push("match");
-			collect();
-			return false;
-		},
-		toString() {
-			effects.push("needle");
-			collect();
-			return "a";
-		},
-	};
-	rows.push(String.prototype.includes.call(receiver, needle, "1"), effects.join(","));
-	rows.push(
-		String.prototype.lastIndexOf.call(receiver, needle, "NaN"),
-		effects.join(","),
-	);
-	const start = {
-		valueOf() {
-			effects.push("start");
-			collect();
-			return 1;
-		},
-	};
-	const end = {
-		valueOf() {
-			effects.push("end");
-			collect();
-			return 5;
-		},
-	};
-	const position = {
-		valueOf() {
-			effects.push("position");
-			collect();
-			return 1;
-		},
-	};
-	rows.push(primitiveSlice("x😀abz", start, end, position), effects.join(","));
-	for (const rejected of [1n, Symbol("position")]) {
-		for (const probe of [
-			() => primitiveSlice("abc", rejected, "3", "0"),
-			() => primitiveSubstring("abc", "0", rejected, "0"),
-			() => primitiveSubstr("abc", "0", "3", rejected),
-			() => primitiveSlice("abc", "0", "3", rejected),
-		]) {
-			try {
-				probe();
-			} catch (error) {
-				rows.push(error.name);
-			}
+for (const position of positions) rows.push(directPrimitives("a😀ba", position));
+for (const position of [undefined, NaN, Infinity, -Infinity, -0, 0, 1.8, -1.8]) {
+	rows.push(directPrimitives("a😀ba", position));
+	rows.push(primitiveSlice("a😀ba", undefined, undefined, position));
+	rows.push(primitiveSubstring("ababa", undefined, undefined, position));
+	rows.push(primitiveSubstr("ababa", undefined, undefined, position));
+}
+rows.push(
+	primitiveSplit("missing", null),
+	primitiveCapture(/x(a)?/, "x", "0"),
+	primitiveCapture(/never/, "x", false),
+);
+const effects = [];
+const receiver = {
+	toString() {
+		effects.push("receiver");
+		collect();
+		return "ababa";
+	},
+};
+const needle = {
+	get [Symbol.match]() {
+		effects.push("match");
+		collect();
+		return false;
+	},
+	toString() {
+		effects.push("needle");
+		collect();
+		return "a";
+	},
+};
+rows.push(String.prototype.includes.call(receiver, needle, "1"), effects.join(","));
+rows.push(String.prototype.lastIndexOf.call(receiver, needle, "NaN"), effects.join(","));
+const start = {
+	valueOf() {
+		effects.push("start");
+		collect();
+		return 1;
+	},
+};
+const end = {
+	valueOf() {
+		effects.push("end");
+		collect();
+		return 5;
+	},
+};
+const position = {
+	valueOf() {
+		effects.push("position");
+		collect();
+		return 1;
+	},
+};
+rows.push(primitiveSlice("x😀abz", start, end, position), effects.join(","));
+for (const rejected of [1n, Symbol("position")]) {
+	for (const probe of [
+		() => primitiveSlice("abc", rejected, "3", "0"),
+		() => primitiveSubstring("abc", "0", rejected, "0"),
+		() => primitiveSubstr("abc", "0", "3", rejected),
+		() => primitiveSlice("abc", "0", "3", rejected),
+	]) {
+		try {
+			probe();
+		} catch (error) {
+			rows.push(error.name);
 		}
 	}
-	const throwing = {
+}
+const throwing = {
+	valueOf() {
+		effects.push("throw");
+		throw new RangeError("position");
+	},
+};
+try {
+	primitiveSubstring("abc", throwing, end, "0");
+} catch (error) {
+	rows.push(error.name, effects.join(","));
+}
+if (typeof process === "undefined" || process.env.MAL_SPAN_MUTABLE !== "locked") {
+	const original = String.prototype.charAt;
+	const changing = {
 		valueOf() {
-			effects.push("throw");
-			throw new RangeError("position");
+			effects.push("change");
+			String.prototype.charAt = () => "changed";
+			collect();
+			return 1;
 		},
 	};
 	try {
-		primitiveSubstring("abc", throwing, end, "0");
-	} catch (error) {
-		rows.push(error.name, effects.join(","));
-	}
-	if (typeof process === "undefined" || process.env.MAL_SPAN_MUTABLE !== "locked") {
-		const original = String.prototype.charAt;
-		const changing = {
-			valueOf() {
-				effects.push("change");
-				String.prototype.charAt = () => "changed";
-				collect();
-				return 1;
-			},
-		};
-		try {
-			rows.push(primitiveSlice("abc", "0", "3", changing), effects.join(","));
-		} finally {
-			String.prototype.charAt = original;
-		}
+		rows.push(primitiveSlice("abc", "0", "3", changing), effects.join(","));
+	} finally {
+		String.prototype.charAt = original;
 	}
 }
 console.log(

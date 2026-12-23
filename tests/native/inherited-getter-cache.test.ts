@@ -10,7 +10,6 @@ import {
 	scaledNativeRunTimeoutMs,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/inherited-getter-cache.js";
@@ -91,7 +90,7 @@ describe("inherited accessor rows for overriding subclasses", () => {
 		}
 	}, 600_000);
 
-	it("keep one row for a site alternating between an accessor and its override", () => {
+	it("keep the setter rows of a site alternating between an accessor and its override", () => {
 		const binary = buildNativeBinary({
 			fixture,
 			name: "overridden-accessor-cache-perf",
@@ -112,14 +111,7 @@ describe("inherited accessor rows for overriding subclasses", () => {
 		const stats = /^\[perf-ic-stats\] (.*)$/m.exec(result.stderr)?.[1] ?? "";
 		const counter = (name: string) =>
 			Number(new RegExp(`\\b${name}=(\\d+)`).exec(stats)?.[1]);
-		// A probe row that gave up on the second layout would send each of its reads
-		// through the site's generic load, and a setter row would refill on every switch.
-		expectMissingOptimization(
-			"probe alternating private getters through one layout row",
-			() => {
-				expect(counter("load_inherited_getter_hits")).toBeLessThan(rounds / 10);
-			},
-		);
+		// A setter row that gave up on the second layout would refill on every switch.
 		expect(counter("inherited_setter_fills")).toBeLessThan(rounds / 10);
 	}, 600_000);
 });

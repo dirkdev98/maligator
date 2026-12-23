@@ -63,7 +63,6 @@ for (let round = 0; round < loops; round++)
 		warm +=
 			consumers[0](seed + round, 1000, never) + consumers[0](seed + round, 1000, odd);
 record("warm", warm);
-record("loops", loops);
 all("intact");
 
 // Inside a loop that entered with the protocol intact: the replaced `next` leaves

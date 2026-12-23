@@ -36,15 +36,6 @@ function superRounds(rounds) {
 // Each pair of rounds adds get 0 + 10, one undefined lookup, two contains, one has(1)
 // and two has("always").
 const superPairTotal = 16;
-
-// `exact-collection-capture super <rounds>` runs only the super calls, so their direct
-// calls can be counted apart from the other sites'.
-if (process.argv[2] === "super") {
-	const rounds = Number(process.argv[3]);
-	assert(superRounds(rounds) === (rounds / 2) * superPairTotal, "super rounds");
-	console.log("exact-collection-capture PASS");
-	process.exit(0);
-}
 assert(
 	superRounds(200) === 100 * superPairTotal,
 	"super calls on Map and Set subclasses",

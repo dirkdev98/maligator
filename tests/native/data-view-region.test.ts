@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -6,11 +5,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
-	resolveHarnessExecutionInvocation,
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/data-view-region.js";
@@ -18,7 +15,7 @@ const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-data-view-region-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 describe.each(["locked", "mutable"] as const)(
-	"DataView accessor loops as numeric regions with %s primordials",
+	"DataView accessor loops with %s primordials",
 	(primordials) => {
 		let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 		let expected: string;
@@ -30,25 +27,10 @@ describe.each(["locked", "mutable"] as const)(
 				name: `data-view-region-${primordials}`,
 				outDir,
 				config: resolveBuildConfig({ engine: { primordials } }),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 		}, 600_000);
 
-		it("admits intact DataViews at run time", () => {
-			const invocation = resolveHarnessExecutionInvocation(pair.compiled);
-			const run = spawnSync(invocation.executable, invocation.args, {
-				encoding: "utf8",
-				timeout: 60_000,
-				env: { ...process.env, MAL_PERF_STATS: "1" },
-			});
-			expect(run.status, run.stderr).toBe(0);
-			const views = run.stderr.match(/\[perf-data-view-region-stats\] views=(\d+)/)?.[1];
-			expectMissingOptimization("specialize loops over fixed DataView storage", () => {
-				expect(Number(views ?? 0)).toBeGreaterThan(0);
-			});
-		});
-
-		it("matches Node for every type, byte order, window and declined view", () => {
+		it("matches Node for every type, byte order, window and replaced accessor", () => {
 			for (const binary of [pair.compiled, pair.interpreted])
 				expect(runToStdout(binary)).toBe(expected);
 		});

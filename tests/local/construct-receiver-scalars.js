@@ -858,67 +858,44 @@ function inheritedMethodReplacedMidLoop(n) {
 	}
 	return total;
 }
-
-const allocationCases = {
-	assigned: assignedFields,
-	"nested-assigned": (n) => nestedAssignedScenario(n)[0],
-	settled: settledMethods,
-	"nested-settled": (n) => nestedSettledScenario(n)[0],
-	initialized: initializedFields,
-	"held-settled": (n) => heldSettledScenario(n, -1, -1)[0],
-	"switched-settled": (n) => switchedSettledScenario(n, -1)[0],
-	"stored-unread": storedUnread,
-	derived: derivedFields,
-	defaulted: defaultedFields,
-	prefixed: prefixedFields,
-	"inherited-method": inheritedMethodConsumers,
-};
-const allocationCase = allocationCases[process.env.CONSTRUCT_RECEIVER_CASE];
-if (allocationCase !== undefined) {
-	console.log(process.env.CONSTRUCT_RECEIVER_CASE, allocationCase(count), count);
-} else {
-	console.log("pairs", moduleLevelPairs(count), work);
-	console.log("nested", nestedScenario(count).join());
-	console.log("shadowed", shadowedField(count));
-	console.log("chained", chainedFields(count));
-	console.log("early", earlyRead(count));
-	console.log("duplicate", duplicateField(count));
-	console.log("escaping", escapingInstance(count).join(), work);
-	console.log("throwing", throwingInitializer(count).join(), riskyCalls);
-	console.log("assigned", assignedFields(count), work);
-	console.log("setter", setterInstalledMidConstructor(count).join());
-	console.log("read-only", readOnlyInstalledMidConstructor(count).join());
-	console.log("escapes-before-store", receiverEscapesBeforeStore(count).join());
-	console.log("nested-assigned", nestedAssignedScenario(count).join());
-	console.log("settled", settledMethods(count), work);
-	console.log("method-replaced", methodReplacedMidConstructor(count));
-	console.log("method-replaced-late", methodReplacedAfterLastStore(count), work);
-	console.log("nested-settled", nestedSettledScenario(count).slice(0, 2).join());
-	console.log("method-grafted", methodGraftedFromAnotherCall(count).join());
-	console.log("initialized", initializedFields(count));
-	console.log("setter-after-field", fieldAssignedBeforeSetterInstalled(count).join());
-	console.log("held-settled", heldSettledScenario(count, -1, -1).join());
-	console.log("held-swapped", heldSettledScenario(count, count >> 1, count >> 2).join());
-	console.log("switched-settled", switchedSettledScenario(count, -1).join());
-	console.log("switched-swapped", switchedSettledScenario(count, count >> 1).join());
-	console.log("stored-unread", storedUnread(count), work);
-	console.log("derived", derivedFields(count));
-	console.log("parent-swapped", parentSwappedMidLoop(count));
-	console.log("parent-setter", parentSetterInstalledMidLoop(count).join());
-	console.log("setter-in-parent", derivedSetterInstalledInParent(count).join());
-	console.log("derived-returns", derivedReturns(count).join());
-	console.log("defaulted", defaultedFields(count));
-	console.log("default-parent-swapped", defaultParentSwappedMidLoop(count));
-	console.log("default-forwards", defaultForwardsEveryArgument(count));
-	console.log("prefixed", prefixedFields(count), prefixRuns);
-	console.log("prefix-parent-swapped", prefixedParentSwappedMidLoop(count).join());
-	console.log(
-		"prefix-parent-not-constructor",
-		prefixedParentNotConstructor(count).join(),
-	);
-	console.log("inherited-method", inheritedMethodConsumers(count));
-	console.log("inherited-method-replaced", inheritedMethodReplacedMidLoop(count));
-}
+console.log("pairs", moduleLevelPairs(count), work);
+console.log("nested", nestedScenario(count).join());
+console.log("shadowed", shadowedField(count));
+console.log("chained", chainedFields(count));
+console.log("early", earlyRead(count));
+console.log("duplicate", duplicateField(count));
+console.log("escaping", escapingInstance(count).join(), work);
+console.log("throwing", throwingInitializer(count).join(), riskyCalls);
+console.log("assigned", assignedFields(count), work);
+console.log("setter", setterInstalledMidConstructor(count).join());
+console.log("read-only", readOnlyInstalledMidConstructor(count).join());
+console.log("escapes-before-store", receiverEscapesBeforeStore(count).join());
+console.log("nested-assigned", nestedAssignedScenario(count).join());
+console.log("settled", settledMethods(count), work);
+console.log("method-replaced", methodReplacedMidConstructor(count));
+console.log("method-replaced-late", methodReplacedAfterLastStore(count), work);
+console.log("nested-settled", nestedSettledScenario(count).slice(0, 2).join());
+console.log("method-grafted", methodGraftedFromAnotherCall(count).join());
+console.log("initialized", initializedFields(count));
+console.log("setter-after-field", fieldAssignedBeforeSetterInstalled(count).join());
+console.log("held-settled", heldSettledScenario(count, -1, -1).join());
+console.log("held-swapped", heldSettledScenario(count, count >> 1, count >> 2).join());
+console.log("switched-settled", switchedSettledScenario(count, -1).join());
+console.log("switched-swapped", switchedSettledScenario(count, count >> 1).join());
+console.log("stored-unread", storedUnread(count), work);
+console.log("derived", derivedFields(count));
+console.log("parent-swapped", parentSwappedMidLoop(count));
+console.log("parent-setter", parentSetterInstalledMidLoop(count).join());
+console.log("setter-in-parent", derivedSetterInstalledInParent(count).join());
+console.log("derived-returns", derivedReturns(count).join());
+console.log("defaulted", defaultedFields(count));
+console.log("default-parent-swapped", defaultParentSwappedMidLoop(count));
+console.log("default-forwards", defaultForwardsEveryArgument(count));
+console.log("prefixed", prefixedFields(count), prefixRuns);
+console.log("prefix-parent-swapped", prefixedParentSwappedMidLoop(count).join());
+console.log("prefix-parent-not-constructor", prefixedParentNotConstructor(count).join());
+console.log("inherited-method", inheritedMethodConsumers(count));
+console.log("inherited-method-replaced", inheritedMethodReplacedMidLoop(count));
 
 // The module calls this writer before the binding's declaration runs, so it throws.
 function assignBeforeDeclaration(value) {
@@ -931,4 +908,4 @@ try {
 	lateError = error.name;
 }
 let lateBinding = 0;
-if (allocationCase === undefined) console.log("late", lateError, lateBinding);
+console.log("late", lateError, lateBinding);

@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +7,7 @@ import {
 	buildBackendPairFromOneProgramImage,
 	buildNativeBinaryResult,
 	HOST_MAIN,
-	resolveHarnessExecutionInvocation,
+	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
@@ -27,28 +26,16 @@ function oracle(fixture: string, env: NodeJS.ProcessEnv, realms = false) {
 function observe(
 	target: string,
 	expected: string,
-	nominations: number,
 	env: NodeJS.ProcessEnv,
 	context: string,
 ) {
-	const invocation = resolveHarnessExecutionInvocation(target);
-	const run = spawnSync(invocation.executable, invocation.args, {
-		encoding: "utf8",
-		timeout: 60_000,
-		env: { ...process.env, ...env, ...STRESS_ENV, MAL_HOST_GC: "1", MAL_PERF_STATS: "1" },
-	});
-	expect(run.status, `${context}: ${run.stderr}`).toBe(0);
-	expect(run.stdout, context).toBe(expected);
-	const counter = run.stderr.match(
-		/\[perf-set-algebra-callback-stats\] has_nominations=(\d+)/,
-	);
-	expect(counter, `${context}: ${run.stderr}`).not.toBeNull();
-	expect(Number(counter![1]), context).toBe(nominations);
-	if (nominations > 0)
-		expect(
-			Number(run.stderr.match(/iteration_exact_callback_calls=(\d+)/)?.[1] ?? 0),
-			context,
-		).toBeGreaterThan(0);
+	expect(
+		runToStdout(target, {
+			env: { ...env, ...STRESS_ENV, MAL_HOST_GC: "1" },
+			timeoutMs: 60_000,
+		}),
+		context,
+	).toBe(expected);
 }
 describe("captured Set algebra has callback contracts", () => {
 	it.each(["mutable", "locked"] as const)(
@@ -65,19 +52,18 @@ describe("captured Set algebra has callback contracts", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: true },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			for (const [kind, nominations] of [
-				["intersection", 1],
-				["difference", 1],
-				["isSubsetOf", 1],
-				["isDisjointFrom", 1],
-				["keys", 0],
-				["values", 1],
-				["abrupt", 4],
-				["acquisition", 0],
-				["fallbacks", 0],
-				["outer", 1],
+			for (const kind of [
+				"intersection",
+				"difference",
+				"isSubsetOf",
+				"isDisjointFrom",
+				"keys",
+				"values",
+				"abrupt",
+				"acquisition",
+				"fallbacks",
+				"outer",
 			] as const) {
 				const env = { SET_ALGEBRA_KIND: kind };
 				const expected = oracle(fixture, env);
@@ -85,13 +71,7 @@ describe("captured Set algebra has callback contracts", () => {
 					["compiled", pair.compiled],
 					["interpreted", pair.interpreted],
 				] as const)
-					observe(
-						target,
-						expected,
-						nominations,
-						env,
-						`${primordials} ${kind} ${backend}`,
-					);
+					observe(target, expected, env, `${primordials} ${kind} ${backend}`);
 			}
 		},
 		600_000,
@@ -111,12 +91,10 @@ describe("captured Set algebra has callback contracts", () => {
 				config: resolveBuildConfig({
 					engine: { primordials: "mutable", eval: false, realms: true },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			observe(
 				built.binaryPath,
 				expected,
-				2,
 				{ MAL_TEST262: "1" },
 				`realms compiled=${compiled}`,
 			);

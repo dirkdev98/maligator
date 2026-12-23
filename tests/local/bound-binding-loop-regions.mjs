@@ -70,8 +70,6 @@ let total = 0;
 for (let round = 0; round < loops; round++)
 	total += runners[0](rounds) + runners[1](rounds) + runners[2](numbers);
 record("warm", total);
-record("loops", loops);
-record("rounds", rounds);
 
 rebound = receiverCall.bind(other, 7);
 record("other-receiver", reboundSum(16));

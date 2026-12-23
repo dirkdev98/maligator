@@ -10,12 +10,11 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/native-number-record-readonly.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-record-readonly-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
-describe("read-only and wider numeric record state", () => {
+describe("read-only and wider numeric records", () => {
 	it.each(["mutable", "locked"] as const)(
 		"preserves reductions, bounded wide updates and observed reads with %s primordials",
 		(primordials) => {
@@ -27,7 +26,6 @@ describe("read-only and wider numeric record state", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const mode of [
 				"sum",
@@ -45,7 +43,6 @@ describe("read-only and wider numeric record state", () => {
 					RECORD_READ_MODE: mode,
 					MAL_PRIMORDIALS: primordials,
 					MAL_HOST_GC: "1",
-					MAL_PERF_STATS: "1",
 				};
 				const expected = nodeReferenceOutput(["--expose-gc", fixture], {
 					env: { ...process.env, ...env },
@@ -64,20 +61,6 @@ describe("read-only and wider numeric record state", () => {
 					const context = `${primordials} ${backend} ${mode}`;
 					expect(run.status, `${context}: ${run.stderr}`).toBe(0);
 					expect(run.stdout, context).toBe(expected);
-					if (backend === "compiled") {
-						const admissions = Number(
-							run.stderr.match(
-								/\[perf-number-record\] attempts=\d+ admissions=(\d+)/,
-							)?.[1] ?? 0,
-						);
-						if (mode !== "fallback" && (mode !== "branch" || primordials === "locked"))
-							expectMissingOptimization(
-								"keep private record arrays in packed columns",
-								() => {
-									expect(admissions, context).toBeGreaterThan(0);
-								},
-							);
-					}
 				}
 			}
 		},

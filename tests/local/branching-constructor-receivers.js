@@ -856,75 +856,54 @@ function sharedParentSetterMidLoop(n) {
 		Object.keys(new SharedSetterSquare(1)).join(",")
 	);
 }
-
-const allocationCases = {
-	"if-else": ifElse,
-	conditional,
-	switch: switching,
-	"with-field": withField,
-	"derived-if-else": derivedIfElse,
-	"derived-branch-method": derivedBranchMethod,
-	"derived-branching-parent": derivedBranchingParent,
-	"derived-linear-after-branching-parent": derivedLinearAfterBranchingParent,
-	"shared-parent": sharedParent,
-};
-const selected = process.env.BRANCHING_CONSTRUCTOR_CASE;
-if (allocationCases[selected] !== undefined) {
-	console.log(selected, allocationCases[selected](count), count);
-} else {
-	console.log("if-else", ifElse(count));
-	console.log("conditional", conditional(count));
-	console.log("switch", switching(count));
-	console.log("with-field", withField(count));
-	console.log("keys-after-read", keysAfterRead(count));
-	console.log("order-by-arm", orderByArm(count));
-	console.log("one-arm-only", oneArmOnly(count));
-	console.log("throwing", throwing(count));
-	console.log("throwing-after-store", throwingAfterStore(count));
-	console.log("setter-mid-loop", setterMidLoop(count));
-	console.log("setter-from-value-of", setterFromValueOf(count));
-	console.log("derived-if-else", derivedIfElse(count));
-	console.log("derived-branch-method", derivedBranchMethod(count));
-	derivedMethodFallbacks();
-	try {
-		derivedThrowReceiver(2);
-	} catch (receiver) {
-		console.log(
-			"derived-throw-receiver",
-			Object.keys(receiver).join(","),
-			receiver.value,
-		);
-	}
-	console.log("derived-shadowed-method", derivedShadowedMethod(count));
-	console.log("derived-switch", derivedSwitch(count));
-	console.log("derived-keys", derivedKeys(count));
-	console.log("derived-parent-swapped", derivedParentSwapped(count));
-	console.log("derived-setter-mid-loop", derivedSetterMidLoop(count));
-	console.log("derived-setter-from-value-of", derivedSetterFromValueOf(count));
-	console.log("derived-branching-parent", derivedBranchingParent(count));
-	console.log("derived-branching-parent-keys", derivedBranchingParentKeys(count));
-	console.log(
-		"derived-branching-parent-setter-mid-loop",
-		derivedBranchingParentSetterMidLoop(count),
-	);
-	console.log(
-		"derived-branching-parent-setter-from-value-of",
-		derivedBranchingParentSetterFromValueOf(count),
-	);
-	console.log(
-		"derived-fields-after-branching-parent",
-		derivedFieldsAfterBranchingParent(count),
-	);
-	console.log(
-		"derived-linear-after-branching-parent",
-		derivedLinearAfterBranchingParent(count),
-		Object.keys(new DerivedLinearAfterParent(1)).join(","),
-	);
-	console.log(
-		"derived-linear-after-branching-parent-setter-mid-loop",
-		derivedLinearAfterBranchingParentSetterMidLoop(count),
-	);
-	console.log("shared-parent", sharedParent(count));
-	console.log("shared-parent-one-swapped", sharedParentOneSwapped(count));
-	console.log("shared-parent-setter-mid-loop", sharedParentSetterMidLoop(count));
+console.log("if-else", ifElse(count));
+console.log("conditional", conditional(count));
+console.log("switch", switching(count));
+console.log("with-field", withField(count));
+console.log("keys-after-read", keysAfterRead(count));
+console.log("order-by-arm", orderByArm(count));
+console.log("one-arm-only", oneArmOnly(count));
+console.log("throwing", throwing(count));
+console.log("throwing-after-store", throwingAfterStore(count));
+console.log("setter-mid-loop", setterMidLoop(count));
+console.log("setter-from-value-of", setterFromValueOf(count));
+console.log("derived-if-else", derivedIfElse(count));
+console.log("derived-branch-method", derivedBranchMethod(count));
+derivedMethodFallbacks();
+try {
+	derivedThrowReceiver(2);
+} catch (receiver) {
+	console.log("derived-throw-receiver", Object.keys(receiver).join(","), receiver.value);
 }
+console.log("derived-shadowed-method", derivedShadowedMethod(count));
+console.log("derived-switch", derivedSwitch(count));
+console.log("derived-keys", derivedKeys(count));
+console.log("derived-parent-swapped", derivedParentSwapped(count));
+console.log("derived-setter-mid-loop", derivedSetterMidLoop(count));
+console.log("derived-setter-from-value-of", derivedSetterFromValueOf(count));
+console.log("derived-branching-parent", derivedBranchingParent(count));
+console.log("derived-branching-parent-keys", derivedBranchingParentKeys(count));
+console.log(
+	"derived-branching-parent-setter-mid-loop",
+	derivedBranchingParentSetterMidLoop(count),
+);
+console.log(
+	"derived-branching-parent-setter-from-value-of",
+	derivedBranchingParentSetterFromValueOf(count),
+);
+console.log(
+	"derived-fields-after-branching-parent",
+	derivedFieldsAfterBranchingParent(count),
+);
+console.log(
+	"derived-linear-after-branching-parent",
+	derivedLinearAfterBranchingParent(count),
+	Object.keys(new DerivedLinearAfterParent(1)).join(","),
+);
+console.log(
+	"derived-linear-after-branching-parent-setter-mid-loop",
+	derivedLinearAfterBranchingParentSetterMidLoop(count),
+);
+console.log("shared-parent", sharedParent(count));
+console.log("shared-parent-one-swapped", sharedParentOneSwapped(count));
+console.log("shared-parent-setter-mid-loop", sharedParentSetterMidLoop(count));

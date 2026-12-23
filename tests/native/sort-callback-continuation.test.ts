@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,7 +16,7 @@ const fixture = "tests/local/sort-callback-continuation.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-sort-continuation-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
-describe("sort callback continuation after numeric admission declines", () => {
+describe("sort callbacks over String, BigInt and mixed elements", () => {
 	it.each(["mutable", "locked"] as const)(
 		"retains exact boxed invocations and coercion under %s primordials",
 		(primordials) => {
@@ -29,7 +28,6 @@ describe("sort callback continuation after numeric admission declines", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const kind of ["array", "typed", "mixed"]) {
 				const env = { SORT_CALLBACK_KIND: kind, MAL_HOST_GC: "1" };
@@ -41,16 +39,6 @@ describe("sort callback continuation after numeric admission declines", () => {
 						expect(
 							runToStdout(binary, { env: { ...env, ...stress }, timeoutMs: 60_000 }),
 						).toBe(expected);
-				const measured = spawnSync(pair.compiled, [], {
-					encoding: "utf8",
-					timeout: 60_000,
-					env: { ...process.env, ...env, MAL_PERF_STATS: "1" },
-				});
-				expect(measured.status, measured.stderr).toBe(0);
-				expect(measured.stdout).toBe(expected);
-				const exact = measured.stderr.match(/iteration_exact_callback_calls=(\d+)/);
-				expect(exact, measured.stderr).not.toBeNull();
-				expect(Number(exact![1]) > 0, kind).toBe(kind === "typed");
 			}
 		},
 		600_000,

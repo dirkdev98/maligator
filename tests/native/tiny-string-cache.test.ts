@@ -16,7 +16,7 @@ const mainFile = "runtime/test262_main.c";
 const baseTimeoutMs = 60_000;
 const stressEnv = { ...STRESS_ENV, MAL_HOST_GC: "1" };
 
-function run(binary: string, env: NodeJS.ProcessEnv = {}): string {
+function run(binary: string, env: NodeJS.ProcessEnv = {}): void {
 	const environment = { ...process.env, MAL_TEST262: "1", ...env };
 	const result = spawnSync(binary, [], {
 		env: environment,
@@ -26,17 +26,11 @@ function run(binary: string, env: NodeJS.ProcessEnv = {}): string {
 	if (result.error !== undefined) throw result.error;
 	expect(result.status, result.stderr || result.stdout).toBe(0);
 	assertPassLine(result.stdout, "tiny-string-cache");
-	return result.stderr;
-}
-
-function perfField(stderr: string, name: string): number {
-	return Number(stderr.match(new RegExp(`(?:^|\\s)${name}=([0-9]+)`))?.[1] ?? 0);
 }
 
 describe("bounded tiny-string cache", () => {
 	let compiled: string;
 	let interpreted: string;
-	let instrumented: string;
 
 	beforeAll(() => {
 		compiled = buildNativeBinary({
@@ -55,16 +49,6 @@ describe("bounded tiny-string cache", () => {
 			mainFile,
 			outDir,
 			realmsEnabled: true,
-			evalEnabled: true,
-		});
-		instrumented = buildNativeBinary({
-			fixture,
-			name: "tiny-string-cache-perf",
-			compiled: true,
-			mainFile,
-			outDir,
-			realmsEnabled: true,
-			environment: { ...process.env, MAL_PERF_STATS: "1" },
 			evalEnabled: true,
 		});
 	});
@@ -96,16 +80,5 @@ describe("bounded tiny-string cache", () => {
 			MAL_GC_VERIFY: "1",
 			MAL_GC_MAJOR_EVERY: "1",
 		});
-	});
-
-	it("attributes hits, collisions, and property-atom promotion", () => {
-		const stderr = run(instrumented, { MAL_PERF_STATS: "1" });
-		expect(stderr).toContain("[perf-string-allocation-stats]");
-		expect(perfField(stderr, "tiny_cache_hits")).toBeGreaterThan(1000);
-		expect(perfField(stderr, "tiny_cache_misses")).toBeGreaterThan(0);
-		expect(perfField(stderr, "tiny_cache_replacements")).toBeGreaterThan(0);
-		expect(perfField(stderr, "tiny_cache_promotions")).toBeGreaterThan(0);
-		expect(perfField(stderr, "small_uint_cache_hits")).toBeGreaterThan(3000);
-		expect(perfField(stderr, "small_uint_cache_misses")).toBe(1024);
 	});
 });

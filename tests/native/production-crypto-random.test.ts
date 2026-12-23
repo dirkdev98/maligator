@@ -3,7 +3,6 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { expect, it } from "vitest";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { matchingNativeSymbols } from "../helpers/native-symbols.ts";
 
 const cli = path.resolve(import.meta.dirname, "../../src/index.ts");
@@ -73,15 +72,13 @@ console.log(Object.keys(nodeCrypto).includes("createCipheriv"), typeof subtle.di
 			expect(execFileSync(executable, [], options)).toBe(
 				execFileSync(process.execPath, [entry], options),
 			);
-			const ciphers = await matchingNativeSymbols(
-				executable,
-				(symbol, type) => type === "T" && symbol === "mal_cipher_init",
-			);
-			if (fullCrypto) expect(ciphers).not.toEqual([]);
-			else
-				expectMissingOptimization("link only the Node exports a program reads", () =>
-					expect(ciphers).toEqual([]),
+			if (fullCrypto) {
+				const ciphers = await matchingNativeSymbols(
+					executable,
+					(symbol, type) => type === "T" && symbol === "mal_cipher_init",
 				);
+				expect(ciphers).not.toEqual([]);
+			}
 		} finally {
 			rmSync(cwd, { recursive: true, force: true });
 		}

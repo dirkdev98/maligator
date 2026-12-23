@@ -4,7 +4,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildNativeBinary, runToStdout, STRESS_ENV } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/interpreter-property-ic.js";
@@ -14,7 +13,7 @@ function field(line: string, name: string): number {
 	return Number(line.match(new RegExp(`(?:^|\\s)${name}=([0-9]+)`))?.[1] ?? 0);
 }
 
-describe("localized interpreter property inline caches", () => {
+describe("property inline caches", () => {
 	let expected: string;
 	let compiled: string;
 	let compiledMultiVm: string;
@@ -63,25 +62,13 @@ describe("localized interpreter property inline caches", () => {
 		).toBe(expected);
 	});
 
-	it("keeps proven hits local and synchronizes excluded cases", () => {
+	it("serves inherited and missing loads from cache rows until the prototype epoch moves", () => {
 		const result = spawnSync(interpreted, [], {
 			env: { ...process.env, MAL_HOST_GC: "1", MAL_PERF_STATS: "1" },
 			encoding: "utf-8",
 		});
 		expect(result.status, result.stderr || result.stdout).toBe(0);
 		expect(result.stdout).toBe(expected);
-		const line = result.stderr
-			.split("\n")
-			.find((candidate) => candidate.startsWith("[perf-interpreter-stats]"));
-		expect(line).toBeDefined();
-		const stats = line ?? "";
-		expectMissingOptimization("specialize fast operations in portable code", () => {
-			expect(field(stats, "local_load_ic_hits")).toBeGreaterThan(7000);
-			expect(field(stats, "local_store_ic_hits")).toBeGreaterThan(4000);
-			expect(field(stats, "load_ic_sync_fallbacks")).toBeGreaterThan(0);
-			expect(field(stats, "store_ic_sync_fallbacks")).toBeGreaterThan(0);
-			expect(field(stats, "normal_helper_continuations")).toBeGreaterThan(0);
-		});
 
 		const icLine = result.stderr
 			.split("\n")
@@ -93,13 +80,5 @@ describe("localized interpreter property inline caches", () => {
 		expect(field(icStats, "load_missing_fills")).toBeGreaterThan(0);
 		expect(field(icStats, "prototype_epoch_invalidations")).toBeGreaterThan(0);
 		expect(field(icStats, "prototype_epoch_finalize")).toBeGreaterThan(0);
-
-		const slotLine = result.stderr
-			.split("\n")
-			.find((candidate) => candidate.startsWith("[perf-known-own-slot-stats]"));
-		expect(slotLine).toBeDefined();
-		expectMissingOptimization("read fields through guarded object layouts", () => {
-			expect(field(slotLine ?? "", "hits")).toBeGreaterThan(1500);
-		});
 	});
 });

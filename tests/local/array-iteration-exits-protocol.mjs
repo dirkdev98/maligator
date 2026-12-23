@@ -92,4 +92,3 @@ delete ArrayIteratorPrototype.return;
 
 log.push(`restored ${warm()}`);
 for (const line of log) console.log(line);
-console.log(`loops=${loops}`);

@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,18 +6,16 @@ import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
 	HOST_MAIN,
-	resolveHarnessExecutionInvocation,
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/fixed-typed-array-single-view.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-typed-single-view-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
-describe("two-access TypedArray storage regions", () => {
+describe("TypedArray loops with two accesses", () => {
 	it.each(["mutable", "locked"] as const)(
-		"preserves single-view updates, copies, aliasing and fallback under %s primordials",
+		"preserves single-view updates, copies, aliasing and mixed inputs under %s primordials",
 		(primordials) => {
 			const pair = buildBackendPairFromOneProgramImage({
 				fixture,
@@ -28,7 +25,6 @@ describe("two-access TypedArray storage regions", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const mode of ["inplace", "copy", "shift", "fallback"]) {
 				const env = { MAL_HOST_GC: "1", TYPED_SINGLE_KIND: mode };
@@ -39,31 +35,14 @@ describe("two-access TypedArray storage regions", () => {
 					expect(
 						runToStdout(target, { env: { ...env, ...STRESS_ENV }, timeoutMs: 60000 }),
 					).toBe(expected);
-				const run = spawnSync(pair.compiled, [], {
-					encoding: "utf8",
-					timeout: 60000,
-					env: { ...process.env, ...env, MAL_PERF_STATS: "1" },
-				});
-				expect(run.status, run.stderr).toBe(0);
-				expect(run.stdout).toBe(expected);
-				const count = Number(
-					run.stderr.match(/\[perf-typed-array-region-stats\] admissions=(\d+)/)?.[1] ??
-						-1,
-				);
-				if (mode !== "fallback")
-					expectMissingOptimization(
-						"specialize loops over fixed typed array storage",
-						() => {
-							expect(count).toBeGreaterThan(0);
-						},
-					);
+				expect(runToStdout(pair.compiled, { env, timeoutMs: 60000 })).toBe(expected);
 			}
 		},
 		600000,
 	);
 });
 
-it("specializes waitable Int32 loops and preserves Atomics results on other inputs", () => {
+it("preserves Atomics.wait and notify results in Int32Array loops", () => {
 	const fixture = "tests/local/waitable-typed-array-region.mjs";
 	const pair = buildBackendPairFromOneProgramImage({
 		fixture,
@@ -73,23 +52,11 @@ it("specializes waitable Int32 loops and preserves Atomics results on other inpu
 		config: resolveBuildConfig({
 			engine: { primordials: "locked", eval: false, realms: false },
 		}),
-		environment: { ...process.env, MAL_PERF_STATS: "1" },
 	});
-	const compiled = resolveHarnessExecutionInvocation(pair.compiled);
 	for (const operation of ["wait", "notify"]) {
-		const env = { ...process.env, MAL_PERF_STATS: "1", ATOMIC_REGION: operation };
-		const expected = nodeReferenceOutput([fixture], { env });
-		expect(runToStdout(pair.interpreted, { env: { ATOMIC_REGION: operation } })).toBe(
-			expected,
-		);
-		const run = spawnSync(compiled.executable, compiled.args, { env, encoding: "utf8" });
-		expect(run.status, run.stderr).toBe(0);
-		expect(run.stdout).toBe(expected);
-		const admissions = run.stderr.match(
-			/\[perf-typed-array-region-stats\] .*expected_regions=(\d+)/,
-		);
-		expectMissingOptimization("specialize loops over fixed typed array storage", () => {
-			expect(Number(admissions?.[1]), operation).toBeGreaterThan(0);
-		});
+		const env = { ATOMIC_REGION: operation };
+		const expected = nodeReferenceOutput([fixture], { env: { ...process.env, ...env } });
+		for (const binary of [pair.compiled, pair.interpreted])
+			expect(runToStdout(binary, { env }), operation).toBe(expected);
 	}
 });

@@ -10,12 +10,11 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/own-slot-collections.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-own-slot-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
-describe("named own-field regions over builtin receivers", () => {
+describe("named own fields on builtin receivers", () => {
 	it.each(["mutable", "locked"] as const)(
 		"preserves builtin named fields, internal properties and collecting fallbacks with %s primordials",
 		(primordials) => {
@@ -27,7 +26,6 @@ describe("named own-field regions over builtin receivers", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const mode of [
 				"array",
@@ -48,7 +46,6 @@ describe("named own-field regions over builtin receivers", () => {
 					OWN_SLOT_MODE: mode,
 					MAL_PRIMORDIALS: primordials,
 					MAL_HOST_GC: "1",
-					MAL_PERF_STATS: "1",
 				};
 				// Detached metadata follows ECMA-262; the Node oracle still throws.
 				const expected =
@@ -71,37 +68,6 @@ describe("named own-field regions over builtin receivers", () => {
 					const context = `${primordials} ${backend} ${mode}`;
 					expect(result.status, `${context}: ${result.stderr}`).toBe(0);
 					expect(result.stdout, context).toBe(expected);
-					if (backend === "compiled") {
-						const stats = result.stderr.match(
-							/\[perf-property-read-region-stats\] admissions=(\d+) hits=(\d+) continuations=(\d+) poly=(\d+)/,
-						);
-						expect(stats, context).not.toBeNull();
-						if (mode !== "dictionary" && mode !== "fallback") {
-							expectMissingOptimization(
-								"fill collections directly from owned slots",
-								() => {
-									expect(Number(stats![2]), context).toBeGreaterThan(0);
-								},
-							);
-							const numeric = Number(
-								result.stderr.match(
-									/\[perf-number-record\] attempts=\d+ admissions=(\d+)/,
-								)?.[1] ?? 0,
-							);
-							expectMissingOptimization(
-								"fill collections directly from owned slots",
-								() => {
-									expect(numeric, context).toBeGreaterThan(0);
-								},
-							);
-						}
-						expectMissingOptimization(
-							"fill collections directly from owned slots",
-							() => {
-								expect(Number(stats![3]), context).toBeGreaterThan(0);
-							},
-						);
-					}
 				}
 			}
 		},

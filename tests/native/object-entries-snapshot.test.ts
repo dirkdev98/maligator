@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -11,7 +10,6 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/object-entries-snapshot.js";
@@ -54,7 +52,6 @@ describe("Object.entries snapshots", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const mode of ["immediate", "count", "index", "materialize", "semantics"]) {
 				const env = {
@@ -70,52 +67,6 @@ describe("Object.entries snapshots", () => {
 						expect(
 							runToStdout(binary, { env: { ...env, ...stress }, timeoutMs: 60000 }),
 						).toBe(expected);
-				const measured = spawnSync(pair.compiled, [], {
-					encoding: "utf8",
-					timeout: 60000,
-					env: { ...process.env, ...env, MAL_PERF_STATS: "1" },
-				});
-				expect(measured.status, measured.stderr).toBe(0);
-				expect(measured.stdout).toBe(expected);
-				const stats = measured.stderr.match(
-					/\[perf-object-entries-snapshot-stats\] admissions=(\d+) materializations=(\d+) pair_materializations=(\d+)/,
-				)!;
-				expect(stats, mode).not.toBeNull();
-				const admissions = Number(stats[1]),
-					outer = Number(stats[2]),
-					pairs = Number(stats[3]);
-				if (mode === "count" || mode === "immediate") {
-					const count = measured.stderr.match(
-						/\[perf-object-entries-count-stats\] admissions=(\d+)/,
-					);
-					expect(count, measured.stderr).not.toBeNull();
-					expectMissingOptimization(
-						"enumerate object keys without allocating result arrays",
-						() => {
-							expect(Number(count![1])).toBeGreaterThan(0);
-							expect(admissions).toBe(0);
-							expect(outer).toBe(0);
-							expect(pairs).toBe(0);
-						},
-					);
-				} else {
-					expectMissingOptimization(
-						"enumerate object keys without allocating result arrays",
-						() => {
-							expect(admissions).toBeGreaterThan(0);
-							if (mode === "index") {
-								expect(outer).toBe(0);
-								expect(pairs).toBe(admissions);
-							} else if (mode === "materialize") {
-								expect(outer).toBe(admissions);
-								expect(pairs).toBe(admissions * 8);
-							} else {
-								expect(outer).toBeGreaterThan(0);
-								expect(pairs).toBeGreaterThan(0);
-							}
-						},
-					);
-				}
 			}
 		},
 		600000,

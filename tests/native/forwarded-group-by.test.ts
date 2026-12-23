@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +10,6 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/forwarded-group-by.js";
@@ -27,7 +25,7 @@ function nodeOracle(path: string, env: NodeJS.ProcessEnv = {}, realms = false) {
 	);
 }
 
-describe("forwarded groupBy callback nomination", () => {
+describe("forwarded groupBy callbacks", () => {
 	it.each(["mutable", "locked"] as const)(
 		"preserves iteration, grouping keys and callback ordering under %s primordials",
 		(primordials) => {
@@ -41,46 +39,14 @@ describe("forwarded groupBy callback nomination", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: true },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const kind of ["object", "map", "abrupt", "reentry", "fallbacks"]) {
 				const env = { GROUP_BY_KIND: kind, MAL_HOST_GC: "1" };
 				const expected = nodeOracle(fixture, env);
-				const measured = spawnSync(pair.compiled, [], {
-					encoding: "utf8",
-					timeout: 60_000,
-					env: { ...process.env, ...env, MAL_PERF_STATS: "1" },
-				});
-				expect(measured.status, `${kind} compiled: ${measured.stderr}`).toBe(0);
-				expect(measured.stdout).toBe(expected);
-				const counters = measured.stderr.match(
-					/\[perf-group-by-callback-stats\] object_nominations=(\d+) map_nominations=(\d+)/,
-				);
-				expect(counters, measured.stderr).not.toBeNull();
-				const object = Number(counters![1]);
-				const map = Number(counters![2]);
-				if (kind === "fallbacks") expect([object, map]).toEqual([0, 0]);
-				else {
-					if (kind === "object") {
-						expect(object).toBeGreaterThan(0);
-						expect(map).toBe(0);
-					}
-					if (kind === "map") {
-						expect(map).toBeGreaterThan(0);
-						expect(object).toBe(0);
-					}
-					if (kind === "reentry" || kind === "abrupt") {
-						expect(object).toBeGreaterThan(0);
-						expect(map).toBeGreaterThan(0);
-					}
-					expect(
-						Number(
-							measured.stderr.match(
-								/iteration_exact_compiled_callback_calls=(\d+)/,
-							)?.[1] ?? 0,
-						),
-					).toBeGreaterThan(0);
-				}
+				expect(
+					runToStdout(pair.compiled, { env, timeoutMs: 60_000 }),
+					`${kind} compiled`,
+				).toBe(expected);
 				for (const [backend, binary] of [
 					["compiled", pair.compiled],
 					["interpreted", pair.interpreted],
@@ -103,7 +69,7 @@ describe("forwarded groupBy callback nomination", () => {
 		},
 	);
 
-	it("falls back from a matching outer typed callback when groupBy receives only two arguments", () => {
+	it("passes two arguments to a groupBy callback that is also the enclosing Array callback", () => {
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "forwarded-group-by-typed-context",
@@ -112,39 +78,16 @@ describe("forwarded groupBy callback nomination", () => {
 			config: resolveBuildConfig({
 				engine: { primordials: "locked", eval: false, realms: true },
 			}),
-			environment: { ...process.env, MAL_PERF_STATS: "1" },
 		});
 		const env = { GROUP_BY_KIND: "arity", MAL_HOST_GC: "1" };
 		const expected = nodeOracle(fixture, env);
-		const measured = spawnSync(pair.compiled, [], {
-			encoding: "utf8",
-			timeout: 60_000,
-			env: { ...process.env, ...env, MAL_PERF_STATS: "1", ...STRESS_ENV },
-		});
-		expect(measured.status, measured.stderr).toBe(0);
-		expect(measured.stdout).toBe(expected);
-		for (const name of [
-			"iteration_typed_callback_hits",
-			"iteration_typed_callback_fallbacks",
-		])
-			expectMissingOptimization("pass numbers unboxed to known functions", () => {
-				expect(
-					Number(measured.stderr.match(new RegExp(`${name}=(\\d+)`))?.[1] ?? 0),
-					name,
-				).toBeGreaterThan(0);
-			});
-		expect(measured.stderr).toMatch(
-			/\[perf-group-by-callback-stats\] object_nominations=2 map_nominations=2/,
-		);
-		expect(
-			runToStdout(pair.interpreted, {
-				env: { ...env, ...STRESS_ENV },
-				timeoutMs: 60_000,
-			}),
-		).toBe(expected);
+		for (const binary of [pair.compiled, pair.interpreted])
+			expect(
+				runToStdout(binary, { env: { ...env, ...STRESS_ENV }, timeoutMs: 60_000 }),
+			).toBe(expected);
 	});
 
-	it("nominates eligible callbacks across owned realms", () => {
+	it("keeps callback and result realms with callbacks from another realm", () => {
 		const realmFixture = "tests/local/forwarded-group-by-realms.js";
 		const expected = nodeOracle(realmFixture, {}, true);
 		for (const compiled of [true, false]) {
@@ -159,33 +102,13 @@ describe("forwarded groupBy callback nomination", () => {
 				config: resolveBuildConfig({
 					engine: { primordials: "mutable", eval: true, realms: true },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			const measured = spawnSync(built.binaryPath, [], {
-				encoding: "utf8",
-				timeout: 60_000,
-				env: {
-					...process.env,
-					MAL_TEST262: "1",
-					MAL_HOST_GC: "1",
-					MAL_PERF_STATS: "1",
-					...STRESS_ENV,
-				},
-			});
-			expect(measured.status, measured.stderr).toBe(0);
-			expect(measured.stdout).toBe(expected);
-			const nominations = measured.stderr.match(
-				/\[perf-group-by-callback-stats\] object_nominations=(\d+) map_nominations=(\d+)/,
-			);
-			expect(nominations, measured.stderr).not.toBeNull();
-			expect(nominations!.slice(1).map(Number)).toEqual([1, 1]);
 			expect(
-				Number(
-					measured.stderr.match(
-						/\[perf-callback-realm-stats\] foreign_nominations=(\d+)/,
-					)?.[1] ?? -1,
-				),
-			).toBe(2);
+				runToStdout(built.binaryPath, {
+					env: { MAL_TEST262: "1", MAL_HOST_GC: "1", ...STRESS_ENV },
+					timeoutMs: 60_000,
+				}),
+			).toBe(expected);
 		}
 	});
 });

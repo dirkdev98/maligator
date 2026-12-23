@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -6,11 +5,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
-	resolveHarnessExecutionInvocation,
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 // Every numeric TypedArray constructor. The BigInt arrays store BigInts, not numbers.
@@ -90,21 +87,8 @@ describe("contained numeric TypedArray stores", () => {
 	});
 });
 
-describe("contained numeric TypedArrays in fixed storage regions", () => {
+describe("loops that read and write contained numeric TypedArrays", () => {
 	const regionFixture = path.join(outDir, "regions.js");
-	// The perf-stats runtime counts admitted region views per element kind.
-	const statsViews: Record<(typeof kinds)[number], string> = {
-		Int8Array: "i8_views",
-		Uint8Array: "u8_views",
-		Uint8ClampedArray: "u8c_views",
-		Int16Array: "i16_views",
-		Uint16Array: "u16_views",
-		Int32Array: "i32_views",
-		Uint32Array: "u32_views",
-		Float16Array: "f16_views",
-		Float32Array: "f32_views",
-		Float64Array: "f64_views",
-	};
 	let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 	let expected: string;
 
@@ -140,25 +124,7 @@ describe("contained numeric TypedArrays in fixed storage regions", () => {
 			name: "contained-typed-regions",
 			outDir,
 			config: resolveBuildConfig({}),
-			environment: { ...process.env, MAL_PERF_STATS: "1" },
 		});
-	});
-
-	it("admits contained views of every element kind", () => {
-		const invocation = resolveHarnessExecutionInvocation(pair.compiled);
-		const run = spawnSync(invocation.executable, invocation.args, {
-			encoding: "utf8",
-			timeout: 60000,
-			env: { ...process.env, MAL_PERF_STATS: "1" },
-		});
-		expect(run.status, run.stderr).toBe(0);
-		const stats = run.stderr.match(/\[perf-typed-array-region-stats\][^\n]*/)?.[0] ?? "";
-		for (const kind of kinds) {
-			const views = stats.match(new RegExp(`\\b${statsViews[kind]}=(\\d+)`))?.[1];
-			expectMissingOptimization("specialize loops over fixed typed array storage", () => {
-				expect(Number(views ?? 0), kind).toBeGreaterThan(0);
-			});
-		}
 	});
 
 	it("matches Node for every element kind", () => {

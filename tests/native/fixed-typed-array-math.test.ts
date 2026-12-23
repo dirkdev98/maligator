@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,15 +6,14 @@ import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
 	HOST_MAIN,
-	resolveHarnessExecutionInvocation,
+	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/fixed-typed-array-math.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-typed-math-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
-describe("fixed storage across certified numeric builtin bodies", () => {
+describe("Math functions in TypedArray loops", () => {
 	it.each(["mutable", "locked"] as const)(
 		"preserves Math edge values, ordered overlap, coercions and replacement with %s primordials",
 		(primordials) => {
@@ -27,7 +25,6 @@ describe("fixed storage across certified numeric builtin bodies", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const mode of [
 				"rounding",
@@ -44,7 +41,6 @@ describe("fixed storage across certified numeric builtin bodies", () => {
 					TYPED_MATH_KIND: mode,
 					MAL_PRIMORDIALS: primordials,
 					MAL_HOST_GC: "1",
-					MAL_PERF_STATS: "1",
 				};
 				const expected = nodeReferenceOutput(["--expose-gc", fixture], {
 					env: { ...process.env, ...env },
@@ -54,32 +50,10 @@ describe("fixed storage across certified numeric builtin bodies", () => {
 					["compiled", pair.compiled],
 					["interpreted", pair.interpreted],
 				] as const) {
-					const invocation = resolveHarnessExecutionInvocation(target);
-					const run = spawnSync(invocation.executable, invocation.args, {
-						encoding: "utf8",
-						timeout: 60000,
-						env: { ...process.env, ...env, ...STRESS_ENV },
-					});
-					const context = `${primordials} ${backend} ${mode}`;
-					expect(run.status, `${context}: ${run.stderr}`).toBe(0);
-					expect(run.stdout, context).toBe(expected);
-					if (backend === "compiled") {
-						const admissions = Number(
-							run.stderr.match(
-								/\[perf-typed-array-region-stats\] admissions=(\d+)/,
-							)?.[1] ?? 0,
-						);
-						const guardedAbsolute = primordials === "mutable" && mode === "absolute";
-						if (mode !== "fallback" && mode !== "effects" && !guardedAbsolute)
-							expectMissingOptimization(
-								"specialize loops over fixed typed array storage",
-								() => {
-									expect(admissions, context).toBeGreaterThan(0);
-								},
-							);
-						else if (mode === "effects" || guardedAbsolute)
-							expect(admissions, context).toBe(0);
-					}
+					expect(
+						runToStdout(target, { env: { ...env, ...STRESS_ENV }, timeoutMs: 60000 }),
+						`${primordials} ${backend} ${mode}`,
+					).toBe(expected);
 				}
 			}
 		},

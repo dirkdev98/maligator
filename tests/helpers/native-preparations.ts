@@ -38,14 +38,7 @@ const consumers: Readonly<Record<OptionalNativePreparation, ReadonlySet<string>>
 		"primordials-locked",
 		"static-values-baseline",
 	]),
-	"locked-perf-stats": new Set([
-		...argumentPerfConsumers,
-		"exact-callback-lifetime",
-		"forwarded-from-mapper",
-		"forwarded-sort-callback",
-		"functional-replacer-callback",
-		"owned-realm-callback",
-	]),
+	"locked-perf-stats": new Set([...argumentPerfConsumers, "exact-callback-lifetime"]),
 	"product-eval-defaults": new Set([
 		"development-fragments",
 		"eval-binding-delete",

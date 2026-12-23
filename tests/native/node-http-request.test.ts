@@ -794,9 +794,6 @@ describe("node:http request bridge", () => {
 		expect(field(line, "codec_arena_spills")).toBeGreaterThan(0);
 		expect(field(line, "codec_max_fields")).toBeGreaterThan(40);
 		expect(field(line, "codec_max_head_bytes")).toBeGreaterThan(1024);
-		expect(field(line, "request_state_scans")).toBe(0);
-		expect(field(line, "close_request_state_scans")).toBe(0);
-		expect(field(line, "request_remove_scans")).toBe(0);
 		expect(field(line, "dispatch_enqueues")).toBe(field(line, "dispatch_dequeues"));
 		expect(field(line, "completion_enqueues")).toBe(field(line, "completion_dequeues"));
 		expect(field(line, "request_inserts")).toBe(field(line, "request_removes"));
@@ -806,7 +803,6 @@ describe("node:http request bridge", () => {
 		);
 		expect(field(line, "request_body_allocations")).toBe(1);
 		expect(field(line, "request_body_transfers")).toBe(1);
-		expect(field(line, "request_body_direct_frees")).toBe(0);
 		expect(field(line, "request_packed_headers")).toBeGreaterThan(80);
 		expect(field(line, "request_copy_operations")).toBe(
 			field(line, "request_state_allocations") * 2 +

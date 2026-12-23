@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -8,17 +7,15 @@ import {
 	buildBackendPairFromOneProgramImage,
 	HOST_MAIN,
 	runToStdout,
-	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/map-region-entries.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-map-region-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
-describe("region-local Map entries", () => {
+describe("Map entries destructured in loops", () => {
 	it.each(["mutable", "locked"] as const)(
 		"preserves keys, reference values, GC and mutations across branches, handlers and loop generations under %s primordials",
 		(primordials) => {
@@ -30,7 +27,6 @@ describe("region-local Map entries", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const mode of ["numeric", "references", "handler", "control"]) {
 				const env = {
@@ -50,31 +46,6 @@ describe("region-local Map entries", () => {
 							}),
 							`${primordials}/${mode}/${binary}/${JSON.stringify(stress)}`,
 						).toBe(expected);
-				const invocation = resolveHarnessExecutionInvocation(pair.compiled);
-				const measured = spawnSync(invocation.executable, invocation.args, {
-					encoding: "utf8",
-					timeout: 60_000,
-					env: {
-						...process.env,
-						...env,
-						MAL_PERF_STATS: "1",
-					},
-				});
-				expect(measured.status, `${primordials}/${mode}: ${measured.stderr}`).toBe(0);
-				expect(measured.stdout).toBe(expected);
-				const stats = measured.stderr.match(
-					/\[perf-map-region-stats\] hits=(\d+) misses=(\d+)/,
-				);
-				expect(stats).not.toBeNull();
-				expectMissingOptimization(
-					"destructure collection entries without materializing pairs",
-					() => {
-						expect(Number(stats![1]), `${primordials}/${mode}: hits`).toBeGreaterThan(0);
-						expect(Number(stats![2]), `${primordials}/${mode}: misses`).toBeGreaterThan(
-							0,
-						);
-					},
-				);
 			}
 		},
 		600_000,

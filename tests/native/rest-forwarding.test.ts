@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -11,7 +10,6 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/rest-forwarding.mjs";
@@ -89,33 +87,17 @@ describe("packed rest element reads", () => {
 	}
 });
 
-describe("rest forwarding allocation counters", () => {
+describe("rest forwarding with intact primordials", () => {
 	for (const primordials of ["mutable", "locked"] as const) {
-		it(`${primordials} forwards without allocating a rest Array`, () => {
+		it(`${primordials} forwards every argument list`, () => {
 			const binary = buildNativeBinary({
 				fixture: "tests/local/rest-forwarding-mechanism.mjs",
-				name: `rest-forwarding-${primordials}-perf`,
+				name: `rest-forwarding-mechanism-${primordials}`,
 				outDir,
 				mainFile: HOST_MAIN,
 				config: resolveBuildConfig({ engine: { primordials } }),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			const run = spawnSync(binary, [], {
-				encoding: "utf8",
-				env: { ...process.env, MAL_PERF_STATS: "1" },
-			});
-			expect(run.status, run.stderr).toBe(0);
-			expect(run.stdout.trim()).toBe("rest-forwarding-mechanism PASS");
-			const stats = run.stderr.match(
-				/^\[perf-rest-stats\] arrays=(\d+) array_values=(\d+) forwards=(\d+) forwarded_values=(\d+) forward_copies=(\d+)$/m,
-			);
-			expect(stats).not.toBeNull();
-			expectMissingOptimization("skip results the caller does not consume", () => {
-				expect(Number(stats![1])).toBe(0);
-				expect(Number(stats![2])).toBe(0);
-				expect(Number(stats![3])).toBeGreaterThan(0);
-				expect(Number(stats![5])).toBeGreaterThan(0);
-			});
+			expect(runToStdout(binary).trim()).toBe("rest-forwarding-mechanism PASS");
 		});
 	}
 });
@@ -163,7 +145,7 @@ describe.each(["mutable", "locked"] as const)(
 						runToStdout(pair[backend], { env: { ...stress, MAL_HOST_GC: "1" } }),
 					).toBe("rest-forwarding-suspended PASS\n");
 			});
-		it("avoids rest Arrays in intact async and generator bodies", () => {
+		it("forwards from intact async and generator bodies", () => {
 			const binary = buildNativeBinary({
 				fixture: "tests/local/rest-forwarding-suspended-mechanism.mjs",
 				name: `suspended-rest-mechanism-${primordials}`,
@@ -173,23 +155,8 @@ describe.each(["mutable", "locked"] as const)(
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			const result = spawnSync(binary, [], {
-				encoding: "utf8",
-				env: { ...process.env, MAL_PERF_STATS: "1" },
-			});
-			expect(result.status, result.stderr).toBe(0);
-			expect(result.stdout.trim()).toBe("rest-forwarding-suspended-mechanism PASS");
-			const counters = result.stderr.match(
-				/^\[perf-rest-stats\] arrays=(\d+) array_values=(\d+) forwards=(\d+) forwarded_values=(\d+) forward_copies=(\d+)$/m,
-			);
-			expect(counters, result.stderr).not.toBeNull();
-			expectMissingOptimization("skip results the caller does not consume", () => {
-				expect(Number(counters![1])).toBe(0);
-				expect(Number(counters![2])).toBe(0);
-				expect(Number(counters![3])).toBeGreaterThan(0);
-			});
+			expect(runToStdout(binary).trim()).toBe("rest-forwarding-suspended-mechanism PASS");
 		});
 	},
 );

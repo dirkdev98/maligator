@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +10,6 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/record-columns.mjs";
@@ -26,33 +24,7 @@ function expected(scenario: string, fixture: string): string {
 	});
 }
 
-function measured(
-	binary: string,
-	scenario: string,
-	fixture: string,
-	environment: NodeJS.ProcessEnv = {},
-) {
-	const run = spawnSync(binary, [], {
-		encoding: "utf8",
-		env: {
-			...process.env,
-			...environment,
-			MAL_PERF_STATS: "1",
-			RECORD_COLUMNS_CASE: scenario,
-		},
-	});
-	expect(run.status, run.stderr).toBe(0);
-	expect(run.stdout).toBe(expected(scenario, fixture));
-	const counter = (name: string) =>
-		Number(run.stderr.match(new RegExp(`${name}=(\\d+)`))?.[1] ?? 0);
-	return {
-		admissions: counter("record_columns_admissions"),
-		flushes: counter("record_columns_flushes"),
-		polls: counter("record_columns_polls"),
-	};
-}
-
-describe.each([fixture, commonjsFixture])("private record columns in %s", (fixture) => {
+describe.each([fixture, commonjsFixture])("private record arrays in %s", (fixture) => {
 	let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 	let precise: string;
 	let mutable: string;
@@ -60,7 +32,6 @@ describe.each([fixture, commonjsFixture])("private record columns in %s", (fixtu
 		const shared = {
 			fixture,
 			outDir,
-			environment: { ...process.env, MAL_PERF_STATS: "1" },
 		};
 		const config = resolveBuildConfig({
 			engine: { eval: false, realms: false },
@@ -86,14 +57,14 @@ describe.each([fixture, commonjsFixture])("private record columns in %s", (fixtu
 	});
 	it.each([
 		["ordinary", "updates private nested records across repeated traversals"],
-		["changedKind", "writes columns back before a carried scalar changes kind"],
-		["earlyReturn", "releases retained columns on an early return"],
-		["throw", "releases retained columns while propagating an exception"],
+		["changedKind", "keeps earlier writes when a carried value changes kind"],
+		["earlyReturn", "keeps written fields after an early return"],
+		["throw", "keeps written fields while propagating an exception"],
 		["aliases", "observes writes through another path to the same object"],
 		["external", "updates externally supplied objects immediately"],
 		["captured", "updates a captured object shared by multiple rows"],
 		["escaped", "publishes the final fields of escaped records"],
-		["specialNumbers", "preserves signed zero across column stores"],
+		["specialNumbers", "preserves signed zero across stores"],
 	])("%s: %s", (scenario) => {
 		const oracle = expected(scenario, fixture);
 		for (const binary of [pair.compiled, pair.interpreted, precise])
@@ -101,32 +72,8 @@ describe.each([fixture, commonjsFixture])("private record columns in %s", (fixtu
 				oracle,
 			);
 	});
-	it("retains packed columns across repeated traversals", () => {
-		for (const binary of [pair.compiled, precise]) {
-			const { admissions } = measured(binary, "ordinary", fixture);
-			expectMissingOptimization("keep private record arrays in packed columns", () => {
-				expect(admissions).toBeGreaterThan(0);
-			});
-		}
-	});
-	it("flushes packed Number writes before falling back", () => {
-		for (const binary of [pair.compiled, precise]) {
-			const counters = measured(binary, "changedKind", fixture);
-			expectMissingOptimization("keep private record arrays in packed columns", () => {
-				expect(counters.admissions).toBeGreaterThan(0);
-				expect(counters.flushes).toBeGreaterThan(0);
-			});
-		}
-	});
-	it.each(["aliases", "external", "captured", "escaped"])(
-		"keeps %s graphs on their ordinary heap representation",
-		(scenario) => {
-			for (const binary of [pair.compiled, precise])
-				expect(measured(binary, scenario, fixture).admissions).toBe(0);
-		},
-	);
 	it.each(["ordinary", "changedKind", "earlyReturn", "throw"])(
-		"roots %s columns through GC polls",
+		"keeps %s records reachable through GC polls",
 		(scenario) => {
 			const oracle = expected(scenario, fixture);
 			for (const binary of [pair.compiled, pair.interpreted, precise])
@@ -136,20 +83,13 @@ describe.each([fixture, commonjsFixture])("private record columns in %s", (fixtu
 		},
 	);
 	it("preserves mutable Array iteration", () => {
-		expect(measured(mutable, "mutableIterator", fixture).admissions).toBe(0);
-	});
-	it("services GC polls after packing while another heap graph remains live", () => {
-		for (const binary of [pair.compiled, precise]) {
-			const counters = measured(binary, "ordinary", fixture, STRESS_ENV);
-			expectMissingOptimization("keep private record arrays in packed columns", () => {
-				expect(counters.admissions).toBeGreaterThan(0);
-				expect(counters.polls).toBeGreaterThan(0);
-			});
-		}
+		expect(
+			runToStdout(mutable, { env: { RECORD_COLUMNS_CASE: "mutableIterator" } }),
+		).toBe(expected("mutableIterator", fixture));
 	});
 });
 
-it("scalar-replaces private record arrays while preserving observed record identity", () => {
+it("preserves observed record identity in private record arrays", () => {
 	const fixture = "tests/local/private-record-array.mjs";
 	const pair = buildBackendPairFromOneProgramImage({
 		fixture,

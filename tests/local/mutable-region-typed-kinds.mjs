@@ -25,7 +25,6 @@ const loops = 40;
 let warm = 0;
 for (let round = 0; round < loops; round++) warm += fill(round);
 record("warm", warm);
-record("loops", loops);
 
 // Another kind under the same names: Uint32Array now clamps bytes, Float64Array rounds.
 globalThis.Uint32Array = Uint8ClampedArray;

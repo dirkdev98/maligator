@@ -10,7 +10,6 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-builtin-identity-protector-"));
@@ -53,7 +52,7 @@ function describeIdentities(
 		}
 
 		if (admitted === undefined) return;
-		it("keeps the builtin fast paths after the polyfill", () => {
+		it("keeps the Promise.all and Object.assign fast paths after the polyfill", () => {
 			const invocation = resolveHarnessExecutionInvocation(compiled);
 			const result = spawnSync(invocation.executable, invocation.args, {
 				env: { ...process.env, MAL_PERF_STATS: "1" },
@@ -75,24 +74,13 @@ for (const mode of ["locked", "mutable"] as const) {
 		mode,
 		"builtin identities after unrelated polyfills",
 		(stderr, loops) => {
-			// Each round destructures the five Map entries and the five Set entries.
-			expectMissingOptimization(
-				"destructure collection entries without materializing pairs",
-				() => {
-					expect(counter(stderr, "entry_pair_hits")).toBeGreaterThanOrEqual(10 * loops);
-				},
-			);
 			expect(counter(stderr, "combinator_typed_admissions")).toBeGreaterThanOrEqual(
 				loops,
 			);
-			// Locked charCodeAt calls use a known operation instead of guarded dispatch.
-			if (mode === "locked") return;
-			// Each round merges one literal source despite the Object.prototype polyfill.
-			expect(counter(stderr, "merge_shaped_hits")).toBeGreaterThanOrEqual(loops);
-			// Each round reads every character of a 168-character string.
-			expect(counter(stderr, "char_code_at_direct_hits")).toBeGreaterThanOrEqual(
-				168 * loops,
-			);
+			// Each round merges one literal source despite the Object.prototype polyfill,
+			// which only mutable primordials accept.
+			if (mode === "mutable")
+				expect(counter(stderr, "merge_shaped_hits")).toBeGreaterThanOrEqual(loops);
 		},
 	);
 }

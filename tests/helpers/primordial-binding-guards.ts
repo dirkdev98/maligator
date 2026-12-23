@@ -63,14 +63,12 @@ export function buildGuardPair(
 	name: string,
 	file: string,
 	config: ResolvedBuildConfig,
-	perf = false,
 ): BackendPairResult {
 	return buildBackendPairFromOneProgramImage({
 		fixture: file,
 		name,
 		outDir,
 		config,
-		...(perf ? { environment: { ...process.env, MAL_PERF_STATS: "1" } } : {}),
 	});
 }
 

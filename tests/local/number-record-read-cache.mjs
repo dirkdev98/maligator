@@ -11,7 +11,6 @@ const row = make(prototype);
 console.log(globalThis.total(old), globalThis.total(old));
 row.extra = true;
 console.log(row.tail);
-globalThis.__mal_reset_perf_stats?.();
 console.log(globalThis.total(row));
 prototype.tail++;
 console.log(globalThis.total(row));

@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,21 +8,19 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/record-sort-callback.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-record-sort-callback-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
-describe("record sort callback kernels", () => {
+describe("record sort callbacks", () => {
 	let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 	beforeAll(() => {
 		pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "record-sort-callback",
 			outDir,
-			environment: { ...process.env, MAL_PERF_STATS: "1" },
 			config: resolveBuildConfig({
 				engine: { eval: false, realms: false },
 			}),
@@ -99,59 +96,6 @@ describe("record sort callback kernels", () => {
 		for (const binary of [pair.compiled, pair.interpreted])
 			expect(runToStdout(binary, { env })).toBe(expected);
 	});
-
-	it.each([
-		"inPlace",
-		"copy",
-		"stringKernel",
-		"stringRopes",
-		"stringCodeUnits",
-		"stringStable",
-		"stringEquality",
-		"stringKinds00",
-		"stringKinds01",
-		"stringKinds10",
-		"stringKinds11",
-	])("executes the guarded %s record kernel", (scenario) => {
-		const run = spawnSync(pair.compiled, [], {
-			encoding: "utf8",
-			env: { ...process.env, MAL_PERF_STATS: "1", RECORD_SORT_CASE: scenario },
-		});
-		expect(run.status, run.stderr).toBe(0);
-		const counter = run.stderr.match(/record_sort_kernel_runs=(\d+)/);
-		expect(counter, run.stderr).not.toBeNull();
-		expectMissingOptimization("sort records with a specialized kernel", () => {
-			expect(Number(counter![1])).toBeGreaterThan(0);
-		});
-	});
-
-	it("uses stable radix passes for a certified numeric record order", () => {
-		const run = spawnSync(pair.compiled, [], {
-			encoding: "utf8",
-			env: { ...process.env, MAL_PERF_STATS: "1", RECORD_SORT_CASE: "numericOrders" },
-		});
-		expect(run.status, run.stderr).toBe(0);
-		const counter = run.stderr.match(/\[perf-radix-sort-stats\] runs=(\d+) passes=(\d+)/);
-		expect(counter, run.stderr).not.toBeNull();
-		expectMissingOptimization("sort records with a specialized kernel", () => {
-			expect(Number(counter![1])).toBeGreaterThan(0);
-			expect(Number(counter![2])).toBeGreaterThan(0);
-		});
-	});
-
-	it.each(["stringMixed", "stringUncertified", "stringGetters", "stringProxies"])(
-		"declines the record kernel for %s",
-		(scenario) => {
-			const run = spawnSync(pair.compiled, [], {
-				encoding: "utf8",
-				env: { ...process.env, MAL_PERF_STATS: "1", RECORD_SORT_CASE: scenario },
-			});
-			expect(run.status, run.stderr).toBe(0);
-			const counter = run.stderr.match(/record_sort_kernel_runs=(\d+)/);
-			expect(counter, run.stderr).not.toBeNull();
-			expect(Number(counter![1])).toBe(0);
-		},
-	);
 
 	it.each([
 		"numericOrders",

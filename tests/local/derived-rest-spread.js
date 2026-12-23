@@ -135,11 +135,6 @@ function parentSwappedMidLoop(n) {
 	}
 	return total;
 }
-
-const allocationCases = {
-	spread: spreadFields,
-	"spread-after-first": spreadAfterFirst,
-};
 // A replaced array iterator stays observable to the rest of the process, so each of
 // these runs alone.
 const iteratorCases = {
@@ -147,9 +142,7 @@ const iteratorCases = {
 	"iterator-replaced-before-super": iteratorReplacedBeforeSuper,
 };
 const selected = process.env.DERIVED_REST_SPREAD_CASE;
-if (allocationCases[selected] !== undefined) {
-	console.log(selected, allocationCases[selected](count), count);
-} else if (iteratorCases[selected] !== undefined) {
+if (iteratorCases[selected] !== undefined) {
 	console.log(selected, iteratorCases[selected](count));
 } else {
 	console.log("spread", spreadFields(count));

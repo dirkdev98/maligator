@@ -131,7 +131,7 @@ try {
 	tdz = error instanceof ReferenceError;
 }
 check(tdz);
-console.log(`for-of-body-environment PASS emptyCalls=${emptyCalls}`);
+console.log("for-of-body-environment PASS");
 
 function traceIteratorClose(name, run) {
 	const events = [];

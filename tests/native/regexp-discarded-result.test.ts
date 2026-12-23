@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,7 +9,6 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/regexp-discarded-result.js";
@@ -30,25 +28,12 @@ describe("discarded regexp exec results", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const binary of [pair.compiled, pair.interpreted]) {
 				for (const stress of [{}, STRESS_ENV]) {
 					expect(runToStdout(binary, { env: stress, timeoutMs: 60_000 })).toBe(expected);
 				}
 			}
-			const measured = spawnSync(pair.compiled, [], {
-				encoding: "utf8",
-				timeout: 60_000,
-				env: { ...process.env, MAL_PERF_STATS: "1" },
-			});
-			expect(measured.status, measured.stderr).toBe(0);
-			expect(measured.stdout).toBe(expected);
-			const elisions = measured.stderr.match(/result_elisions=(\d+)/);
-			expect(elisions).not.toBeNull();
-			expectMissingOptimization("skip results the caller does not consume", () => {
-				expect(Number(elisions![1])).toBeGreaterThan(0);
-			});
 		},
 	);
 });

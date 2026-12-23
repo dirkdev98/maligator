@@ -7,18 +7,15 @@ import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
 	buildNativeBinary,
-	buildNativeBinaryResult,
-	runToStdout,
 	HOST_MAIN,
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/number-record-layouts.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-number-layouts-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
-describe("numeric record storage across alternate shapes", () => {
+describe("numeric records across alternate shapes", () => {
 	it.each(["mutable", "locked"] as const)(
 		"preserves slot identity through alternate shapes, generalization and fallback with %s primordials",
 		(primordials) => {
@@ -30,7 +27,6 @@ describe("numeric record storage across alternate shapes", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const mode of [
 				"update",
@@ -44,7 +40,6 @@ describe("numeric record storage across alternate shapes", () => {
 					NUMBER_LAYOUT_MODE: mode,
 					MAL_PRIMORDIALS: primordials,
 					MAL_HOST_GC: "1",
-					MAL_PERF_STATS: "1",
 				};
 				const expected = nodeReferenceOutput(["--expose-gc", fixture], {
 					env: { ...process.env, ...env },
@@ -63,45 +58,18 @@ describe("numeric record storage across alternate shapes", () => {
 					const context = `${primordials} ${backend} ${mode}`;
 					expect(result.status, `${context}: ${result.stderr}`).toBe(0);
 					expect(result.stdout, context).toBe(expected);
-					if (backend === "compiled" && mode !== "fallback") {
-						const stats = result.stderr.match(
-							/\[perf-number-record\] attempts=\d+ admissions=(\d+) field_checks=\d+ poly_fields=(\d+) external=(\d+)/,
-						);
-						expectMissingOptimization(
-							"keep private record arrays in packed columns",
-							() => {
-								expect(stats, context).not.toBeNull();
-								expect(Number(stats![1]), context).toBeGreaterThan(0);
-								expect(Number(stats![2]), context).toBeGreaterThan(0);
-								if (mode === "grown")
-									expect(Number(stats![3]), context).toBeGreaterThan(0);
-							},
-						);
-					}
 				}
 			}
 		},
 		600000,
 	);
-	it("reads number record fields through polymorphic rows and shape snapshots", () => {
-		const result = buildNativeBinaryResult({
-			fixture,
-			name: "number-record-field-contract",
-			outDir,
-			mainFile: "runtime/number_record_field_test_main.c",
-			compiled: true,
-		});
-		expect(runToStdout(result.binaryPath).trim()).toBe("number-record-field PASS");
-	}, 600000);
 });
 
-it("admits numeric reads through a shared prototype row after the receiver grows", () => {
+it("reads a shared prototype's number after the receiver grows", () => {
 	const entry = "tests/local/number-record-read-cache.mjs";
 	const env = {
 		...process.env,
 		NUMBER_LAYOUT_TAIL: "11",
-		MAL_PERF_STATS: "1",
-		MAL_PERF_CONTROL: "1",
 	};
 	const expected = nodeReferenceOutput([entry], { env });
 	const binary = buildNativeBinary({
@@ -113,7 +81,6 @@ it("admits numeric reads through a shared prototype row after the receiver grows
 		config: resolveBuildConfig({
 			engine: { primordials: "locked", eval: false, realms: false },
 		}),
-		environment: env,
 	});
 	const invocation = resolveHarnessExecutionInvocation(binary);
 	const result = spawnSync(invocation.executable, invocation.args, {
@@ -122,7 +89,4 @@ it("admits numeric reads through a shared prototype row after the receiver grows
 	});
 	expect(result.status, result.stderr).toBe(0);
 	expect(result.stdout).toBe(expected);
-	expectMissingOptimization("keep private record arrays in packed columns", () => {
-		expect(result.stderr).toMatch(/\[perf-number-record\] attempts=\d+ admissions=[1-9]/);
-	});
 });

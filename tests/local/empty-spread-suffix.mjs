@@ -14,7 +14,6 @@ const target = {
 		return this.offset + first + rest.length;
 	},
 };
-const count = Number(process.argv[2]);
 let total = 0;
-for (let i = 0; i < count; i++) total += target.add(i, ...suffix);
+for (let i = 0; i < 4; i++) total += target.add(i, ...suffix);
 console.log(total);

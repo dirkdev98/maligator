@@ -12,7 +12,6 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/object-observed-enumeration.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-observed-enumeration-"));
@@ -58,14 +57,12 @@ describe("Accessor-backed enumeration snapshots", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const mode of ["values", "entries", "throw", "reentry", "fallback"]) {
 				const env = {
 					OBSERVED_ENUM_MODE: mode,
 					MAL_PRIMORDIALS: primordials,
 					MAL_HOST_GC: "1",
-					MAL_PERF_STATS: "1",
 				};
 				const expected = nodeReferenceOutput(["--expose-gc", fixture], {
 					env: { ...process.env, ...env },
@@ -84,26 +81,6 @@ describe("Accessor-backed enumeration snapshots", () => {
 					const context = `${primordials} ${backend} ${mode}`;
 					expect(run.status, `${context}: ${run.stderr}`).toBe(0);
 					expect(run.stdout, context).toBe(expected);
-					if (backend === "compiled") {
-						const stats = run.stderr.match(
-							/\[perf-enumeration-observed-stats\] values=(\d+) entries=(\d+)/,
-						);
-						expect(stats, `${context}: ${run.stderr}`).not.toBeNull();
-						if (mode === "fallback")
-							expect(Number(stats![1]) + Number(stats![2]), context).toBe(0);
-						else
-							for (const index of mode === "values"
-								? [1]
-								: mode === "entries"
-									? [2]
-									: [1, 2])
-								expectMissingOptimization(
-									"enumerate object keys without allocating result arrays",
-									() => {
-										expect(Number(stats![index]), context).toBeGreaterThan(0);
-									},
-								);
-					}
 				}
 			}
 		},

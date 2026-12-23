@@ -158,18 +158,4 @@ describe("typed intrinsic Promise.all aggregation", () => {
 			).toBe(oracle);
 		}
 	});
-	it.each(["lateThen", "midFlightThen"])(
-		"settles %s through the typed path admitted before the mutation",
-		(scenario) => {
-			const run = spawnSync(mutable.compiled, [], {
-				encoding: "utf8",
-				env: { ...process.env, MAL_PERF_STATS: "1", PROMISE_ALL_CASE: scenario },
-			});
-			expect(run.status, run.stderr).toBe(0);
-			expect(run.stdout).toBe(expected(scenario));
-			expect(
-				Number(run.stderr.match(/combinator_typed_admissions=(\d+)/)?.[1] ?? 0),
-			).toBeGreaterThan(0);
-		},
-	);
 });

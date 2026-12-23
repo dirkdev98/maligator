@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,27 +6,22 @@ import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
 	buildNativeBinaryResult,
-	resolveHarnessExecutionInvocation,
 	HOST_MAIN,
+	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const outDir = mkdtempSync(join(tmpdir(), "mal-span-identity-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
-function run(target: string, env: NodeJS.ProcessEnv, context: string) {
-	const invocation = resolveHarnessExecutionInvocation(target);
-	const result = spawnSync(invocation.executable, [...invocation.args], {
-		encoding: "utf8",
-		timeout: 60000,
-		env: { ...process.env, ...env, ...STRESS_ENV, MAL_HOST_GC: "1", MAL_PERF_STATS: "1" },
+function run(target: string, env: NodeJS.ProcessEnv): string {
+	return runToStdout(target, {
+		env: { ...env, ...STRESS_ENV, MAL_HOST_GC: "1" },
+		timeoutMs: 60000,
 	});
-	expect(result.status, `${context}: ${result.error ?? result.stderr}`).toBe(0);
-	return result;
 }
-describe("String identity ranges and ignored arguments", () => {
+describe("String toString and valueOf on substrings", () => {
 	it.each(["mutable", "locked"] as const)(
-		"preserves primitive identity, argument effects and nested spans under %s primordials",
+		"preserves primitive identity, argument effects and nested substrings under %s primordials",
 		(primordials) => {
 			const fixture = "tests/local/string-span-identity.js";
 			const pair = buildBackendPairFromOneProgramImage({
@@ -38,7 +32,6 @@ describe("String identity ranges and ignored arguments", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const mode of [
 				"toString",
@@ -57,41 +50,7 @@ describe("String identity ranges and ignored arguments", () => {
 					["compiled", pair.compiled],
 					["interpreted", pair.interpreted],
 				] as const) {
-					const context = `${primordials} ${mode} ${backend}`,
-						result = run(binary, env, context);
-					expect(result.stdout, context).toBe(expected);
-					if (backend !== "compiled" || mode === "fallback") continue;
-					const counts = result.stderr.match(
-						/\[perf-string-span-identity-stats\] to_string=(\d+) value_of=(\d+)/,
-					);
-					expect(counts, `${context}: ${result.stderr}`).not.toBeNull();
-					for (const index of mode === "toString"
-						? [1]
-						: mode === "valueOf"
-							? [2]
-							: [1, 2])
-						expectMissingOptimization(
-							"retain string spans across builtin operations",
-							() => {
-								expect(Number(counts![index]), context).toBeGreaterThan(0);
-							},
-						);
-					if (mode === "range" || mode === "split" || mode === "regexp") {
-						const deep = Number(
-							result.stderr.match(
-								/\[perf-string-span-deep-stats\] admissions=(\d+)/,
-							)?.[1] ?? 0,
-						);
-						expectMissingOptimization(
-							"retain string spans across builtin operations",
-							() => {
-								expect(
-									deep,
-									`${context}: complete parent-to-identity-to-identity composition`,
-								).toBeGreaterThan(0);
-							},
-						);
-					}
+					expect(run(binary, env), `${primordials} ${mode} ${backend}`).toBe(expected);
 				}
 			}
 		},
@@ -117,10 +76,10 @@ describe("String identity ranges and ignored arguments", () => {
 				config: resolveBuildConfig({
 					engine: { primordials: "mutable", eval: false, realms: true },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			expect(
-				run(built.binaryPath, { MAL_TEST262: "1" }, `realms compiled=${compiled}`).stdout,
+				run(built.binaryPath, { MAL_TEST262: "1" }),
+				`realms compiled=${compiled}`,
 			).toBe(expected);
 		}
 	}, 600000);

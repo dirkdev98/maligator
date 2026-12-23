@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,7 +9,6 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-object-values-snapshot-"));
@@ -39,7 +37,6 @@ describe("Object enumeration snapshots", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const binary of [pair.compiled, pair.interpreted])
 				for (const stress of [{}, STRESS_ENV])
@@ -49,38 +46,6 @@ describe("Object enumeration snapshots", () => {
 							timeoutMs: 60000,
 						}),
 					).toBe(expected);
-			const measured = spawnSync(pair.compiled, [], {
-				encoding: "utf8",
-				timeout: 60000,
-				env: {
-					...process.env,
-					MAL_HOST_GC: "1",
-					MAL_PRIMORDIALS: primordials,
-					MAL_PERF_STATS: "1",
-				},
-			});
-			expect(measured.status, measured.stderr).toBe(0);
-			expect(measured.stdout).toBe(expected);
-			const stats = measured.stderr.match(
-				/\[perf-object-values-snapshot-stats\] admissions=(\d+) materializations=(\d+)/,
-			);
-			expect(stats).not.toBeNull();
-			expectMissingOptimization("skip results the caller does not consume", () => {
-				expect(Number(stats![1])).toBeGreaterThan(0);
-				expect(Number(stats![2])).toBeGreaterThan(0);
-			});
-			if (kind === "enumeration-handlers") {
-				const keys = measured.stderr.match(
-					/\[perf-object-keys-snapshot-stats\] admissions=(\d+) materializations=(\d+)/,
-				)!;
-				expect(keys).not.toBeNull();
-				expectMissingOptimization("skip results the caller does not consume", () => {
-					for (const counts of [stats!, keys]) {
-						expect(Number(counts[1])).toBeGreaterThanOrEqual(16);
-						expect(Number(counts[2])).toBeGreaterThanOrEqual(8);
-					}
-				});
-			}
 		},
 		600000,
 	);

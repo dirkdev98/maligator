@@ -29,7 +29,6 @@ check(
 			if (length !== 17 || values.length !== 16) return false;
 			checksum += popped + shifted + restored + values[0];
 		}
-		console.log("dense-deque-operations", 4 * rounds);
 		return checksum === 2088707 && values.length === 16;
 	})(),
 );

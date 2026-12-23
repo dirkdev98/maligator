@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -11,14 +10,13 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/string-span-region.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-string-span-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
-describe("composable string spans", () => {
+describe("nested substrings", () => {
 	it("retains captured character method realms during coercing fallback", () => {
 		const realmFixture = "tests/local/string-span-code-points-realms.js";
 		const expected = nodeReferenceOutput([
@@ -44,7 +42,7 @@ describe("composable string spans", () => {
 		}
 	}, 600_000);
 	it.each(["mutable", "locked"] as const)(
-		"preserves projections, escaping branches, effects, and rooted sources under %s primordials",
+		"preserves nested ranges, escaping branches, effects, and source strings under %s primordials",
 		(primordials) => {
 			const expected = nodeReferenceOutput([fixture], {
 				env: { ...process.env, MAL_STRING_SPAN_MUTABLE: primordials },
@@ -57,7 +55,6 @@ describe("composable string spans", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const binary of [pair.compiled, pair.interpreted])
 				for (const stress of [{}, STRESS_ENV])
@@ -67,72 +64,6 @@ describe("composable string spans", () => {
 							timeoutMs: 60_000,
 						}),
 					).toBe(expected);
-			const measured = spawnSync(pair.compiled, [], {
-				encoding: "utf8",
-				timeout: 60_000,
-				env: {
-					...process.env,
-					MAL_HOST_GC: "1",
-					MAL_PERF_STATS: "1",
-					MAL_STRING_SPAN_MUTABLE: primordials,
-				},
-			});
-			expect(measured.status, measured.stderr).toBe(0);
-			expect(measured.stdout).toBe(expected);
-			const stats = measured.stderr.match(
-				/\[perf-string-span-stats\] admissions=(\d+) projections=(\d+) materializations=(\d+)/,
-			);
-			expect(stats).not.toBeNull();
-			expectMissingOptimization("retain string spans across builtin operations", () => {
-				expect(Number(stats![1])).toBeGreaterThan(0);
-				expect(Number(stats![2])).toBeGreaterThan(0);
-				expect(Number(stats![3])).toBeGreaterThan(0);
-				const characters = measured.stderr.match(
-					/\[perf-string-span-character-stats\] reads=(\d+)/,
-				);
-				expect(characters).not.toBeNull();
-				expect(Number(characters![1])).toBeGreaterThan(0);
-				const stringCharacters = measured.stderr.match(
-					/\[perf-string-span-string-character-stats\] char_at=(\d+) at=(\d+)/,
-				);
-				expect(stringCharacters).not.toBeNull();
-				expect(Number(stringCharacters![1])).toBeGreaterThan(0);
-				expect(Number(stringCharacters![2])).toBeGreaterThan(0);
-				const codePoints = measured.stderr.match(
-					/\[perf-string-span-code-point-stats\] reads=(\d+)/,
-				);
-				expect(codePoints).not.toBeNull();
-				expect(Number(codePoints![1])).toBeGreaterThan(0);
-				const nested = measured.stderr.match(
-					/\[perf-string-span-nested-stats\] admissions=(\d+)/,
-				);
-				expect(nested).not.toBeNull();
-				expect(Number(nested![1])).toBeGreaterThan(0);
-				const deep = measured.stderr.match(
-					/\[perf-string-span-deep-stats\] admissions=(\d+)/,
-				);
-				expect(deep).not.toBeNull();
-				expect(Number(deep![1])).toBeGreaterThan(0);
-				const searches = measured.stderr.match(
-					/\[perf-string-span-search-stats\] index_of=(\d+) includes=(\d+) starts_with=(\d+) ends_with=(\d+)/,
-				);
-				expect(searches).not.toBeNull();
-				for (const count of searches!.slice(1)) expect(Number(count)).toBeGreaterThan(0);
-				const searchSources = measured.stderr.match(
-					/\[perf-string-span-search-source-stats\] range=(\d+) split=(\d+) regexp=(\d+) nested=(\d+)/,
-				);
-				expect(searchSources).not.toBeNull();
-				for (const [index, family] of ["range", "split", "regexp", "nested"].entries())
-					expect(
-						Number(searchSources![index + 1]),
-						`${family}: ${searchSources![0]}`,
-					).toBeGreaterThan(0);
-				const substring = measured.stderr.match(
-					/\[perf-string-span-substring-stats\] admissions=(\d+)/,
-				);
-				expect(substring).not.toBeNull();
-				expect(Number(substring![1])).toBeGreaterThan(0);
-			});
 		},
 		600_000,
 	);

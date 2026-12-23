@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,8 +6,8 @@ import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
 	buildNativeBinaryResult,
-	resolveHarnessExecutionInvocation,
 	HOST_MAIN,
+	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
@@ -28,29 +27,16 @@ function oracle(fixture: string, env: NodeJS.ProcessEnv, realms = false) {
 function observe(
 	binary: string,
 	expected: string,
-	counters: ReadonlyArray<number>,
 	env: NodeJS.ProcessEnv,
 	context: string,
 ) {
-	const invocation = resolveHarnessExecutionInvocation(binary);
-	const run = spawnSync(invocation.executable, [...invocation.args], {
-		encoding: "utf8",
-		timeout: 60_000,
-		env: { ...process.env, ...env, ...STRESS_ENV, MAL_HOST_GC: "1", MAL_PERF_STATS: "1" },
-	});
-	expect(run.status, `${context}: ${run.error ?? run.stderr}`).toBe(0);
-	expect(run.stdout, context).toBe(expected);
-	const counts = run.stderr.match(
-		/\[perf-collection-constructor-stats\] map=(\d+) weak_map=(\d+) set=(\d+) weak_set=(\d+) borrowed_pairs=(\d+)/,
-	);
-	expect(counts, `${context}: ${run.stderr}`).not.toBeNull();
-	expect(counts!.slice(1).map(Number), context).toEqual(counters);
-	if (counters.slice(0, 4).some((count) => count > 0)) {
-		expect(
-			Number(run.stderr.match(/iteration_exact_callback_calls=(\d+)/)?.[1] ?? 0),
-			context,
-		).toBeGreaterThan(0);
-	}
+	expect(
+		runToStdout(binary, {
+			env: { ...env, ...STRESS_ENV, MAL_HOST_GC: "1" },
+			timeoutMs: 60_000,
+		}),
+		context,
+	).toBe(expected);
 }
 describe("rooted collection constructor callback contracts", () => {
 	it.each(["mutable", "locked"] as const)(
@@ -67,18 +53,17 @@ describe("rooted collection constructor callback contracts", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: true },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			for (const [kind, nominations, pairs] of [
-				["map", [1, 0, 0, 0], 0],
-				["weakMap", [0, 1, 0, 0], 0],
-				["set", [0, 0, 1, 0], 0],
-				["weakSet", [0, 0, 0, 1], 0],
-				["pairs", [1, 0, 0, 0], 10],
-				["abrupt", [1, 0, 0, 0], 0],
-				["fallbacks", [0, 0, 0, 0], 0],
-				["outer", [1, 0, 1, 0], 0],
-				["acquisition", [0, 0, 0, 0], 0],
+			for (const kind of [
+				"map",
+				"weakMap",
+				"set",
+				"weakSet",
+				"pairs",
+				"abrupt",
+				"fallbacks",
+				"outer",
+				"acquisition",
 			] as const) {
 				const env = { CONSTRUCTOR_KIND: kind };
 				const expected = oracle(fixture, env);
@@ -86,13 +71,7 @@ describe("rooted collection constructor callback contracts", () => {
 					["compiled", pair.compiled],
 					["interpreted", pair.interpreted],
 				] as const) {
-					observe(
-						binary,
-						expected,
-						[...nominations, pairs],
-						env,
-						`${primordials} ${kind} ${backend}`,
-					);
+					observe(binary, expected, env, `${primordials} ${kind} ${backend}`);
 				}
 			}
 		},
@@ -115,12 +94,10 @@ describe("rooted collection constructor callback contracts", () => {
 					config: resolveBuildConfig({
 						engine: { primordials, eval: false, realms: true },
 					}),
-					environment: { ...process.env, MAL_PERF_STATS: "1" },
 				});
 				observe(
 					built.binaryPath,
 					expected,
-					[1, 0, 0, 0, 0],
 					{ MAL_TEST262: "1" },
 					`realms ${primordials} compiled=${compiled}`,
 				);

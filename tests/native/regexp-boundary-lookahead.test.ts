@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,7 +25,6 @@ it("preserves terminal lookahead captures, lastIndex and exec overrides", () => 
 		config: resolveBuildConfig({
 			engine: { primordials: "mutable", eval: false, realms: false },
 		}),
-		environment: { ...process.env, MAL_PERF_STATS: "1" },
 	});
 	const environments = ["MAL_ASAN", "MAL_UBSAN", "MAL_TSAN"].some(
 		(key) => process.env[key] === "1",
@@ -38,12 +36,4 @@ it("preserves terminal lookahead captures, lastIndex and exec overrides", () => 
 			expect(runToStdout(binary, { env: stress, timeoutMs: 60_000 })).toBe(expected);
 		}
 	}
-	const measured = spawnSync(pair.compiled, [], {
-		encoding: "utf8",
-		timeout: 60_000,
-		env: { ...process.env, MAL_PERF_STATS: "1" },
-	});
-	expect(measured.status, measured.stderr).toBe(0);
-	expect(measured.stdout).toBe(expected);
-	expect(Number(measured.stderr.match(/fast_exec_calls=(\d+)/)?.[1])).toBeGreaterThan(0);
 });

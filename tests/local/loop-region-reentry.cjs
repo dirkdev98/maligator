@@ -87,12 +87,10 @@ for (let round = 0; round < rounds; round++)
 	warm =
 		(warm + runners[0](holeFirst) + runners[1](nullFirst) + runners[2](holeFirst)) | 0;
 record("warm", warm);
-record("restarting", 3 * rounds);
 let failing = 0;
 for (let round = 0; round < rounds; round++)
 	failing = (failing + wrappedSum(strings)) | 0;
 record("failing-sum", failing);
-record("failing", rounds * size);
 
 for (const [name, values] of [
 	["ints", ints],

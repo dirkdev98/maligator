@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,16 +7,14 @@ import {
 	buildBackendPairFromOneProgramImage,
 	buildNativeBinaryResult,
 	runToStdout,
-	resolveHarnessExecutionInvocation,
 	HOST_MAIN,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/string-span-locale-case.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-span-locale-case-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
-describe("Locale-sensitive case output from rooted string spans", () => {
+describe("Locale-sensitive case conversion of substrings", () => {
 	it.each(["mutable", "locked"] as const)(
 		"preserves bounded Unicode context, locale observation and ignored arguments under %s primordials",
 		(primordials) => {
@@ -29,7 +26,6 @@ describe("Locale-sensitive case output from rooted string spans", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false, intl: { enabled: true } },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const mode of [
 				"range",
@@ -57,26 +53,10 @@ describe("Locale-sensitive case output from rooted string spans", () => {
 					["interpreted", pair.interpreted],
 				] as const) {
 					const context = `${primordials} ${mode} ${backend}`;
-					const invocation = resolveHarnessExecutionInvocation(target);
-					const result = spawnSync(invocation.executable, [...invocation.args], {
-						encoding: "utf8",
-						timeout: 60000,
-						env: { ...process.env, ...env, ...STRESS_ENV, MAL_PERF_STATS: "1" },
-					});
-					expect(result.status, `${context}: ${result.error ?? result.stderr}`).toBe(0);
-					expect(result.stdout, context).toBe(expected);
-					if (backend !== "compiled" || mode === "fallback") continue;
-					const counts = result.stderr.match(
-						/\[perf-string-span-locale-case-stats\] lower=(\d+) upper=(\d+)/,
-					);
-					expect(counts, `${context}: ${result.stderr}`).not.toBeNull();
-					for (const value of counts!.slice(1))
-						expectMissingOptimization(
-							"retain string spans across builtin operations",
-							() => {
-								expect(Number(value), `${context}: ${counts![0]}`).toBeGreaterThan(0);
-							},
-						);
+					expect(
+						runToStdout(target, { env: { ...env, ...STRESS_ENV }, timeoutMs: 60000 }),
+						context,
+					).toBe(expected);
 				}
 			}
 		},

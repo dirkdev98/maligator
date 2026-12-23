@@ -146,7 +146,6 @@ for (let i = 0; i < loops; i++) {
 	warm += nestedSum(32, { account: shared }) + samples.weighted() + step() + stepped(9);
 }
 record("warm", warm);
-record("loops", loops);
 
 const account = new Account(3);
 record("field", fieldSum(2000, account));

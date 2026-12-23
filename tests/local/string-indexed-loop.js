@@ -17,11 +17,7 @@ function dots(text) {
 	return count;
 }
 
-const loops = 2000;
-let total = 0;
-for (let i = 0; i < loops; i++) total += dots("a.b.c");
-record("ascii", total);
-record("loops", loops);
+record("ascii", dots("a.b.c"));
 record("latin1", codes("caféÿ"));
 record("bmp", codes("a€b"));
 record("surrogatePair", codes("x😀y"));

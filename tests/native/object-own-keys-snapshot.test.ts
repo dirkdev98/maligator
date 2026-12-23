@@ -12,7 +12,6 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/object-own-keys-snapshot.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-own-keys-snapshot-"));
@@ -48,7 +47,7 @@ describe("own string and Symbol key snapshots", () => {
 		}
 	}, 600000);
 	it.each(["mutable", "locked"] as const)(
-		"preserves key order, identity, cached materialization and fallback under %s primordials",
+		"preserves key order, identity, retained results and fallback under %s primordials",
 		(primordials) => {
 			const pair = buildBackendPairFromOneProgramImage({
 				fixture,
@@ -58,14 +57,12 @@ describe("own string and Symbol key snapshots", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const mode of ["names", "symbols", "materialize", "fallback"]) {
 				const env = {
 					OWN_KEYS_KIND: mode,
 					MAL_PRIMORDIALS: primordials,
 					MAL_HOST_GC: "1",
-					MAL_PERF_STATS: "1",
 				};
 				const expected = nodeReferenceOutput(["--expose-gc", fixture], {
 					env: { ...process.env, ...env },
@@ -84,29 +81,6 @@ describe("own string and Symbol key snapshots", () => {
 					const context = `${primordials} ${backend} ${mode}`;
 					expect(run.status, `${context}: ${run.stderr}`).toBe(0);
 					expect(run.stdout, context).toBe(expected);
-					if (backend === "compiled" && mode !== "fallback") {
-						for (const kind of mode === "materialize" ? ["names", "symbols"] : [mode]) {
-							const stats = run.stderr.match(
-								new RegExp(
-									`\\[perf-object-${kind}-snapshot-stats\\] admissions=(\\d+) materializations=(\\d+)`,
-								),
-							);
-							expect(stats, `${context}: ${run.stderr}`).not.toBeNull();
-							expectMissingOptimization(
-								"enumerate object keys without allocating result arrays",
-								() => {
-									expect(Number(stats![1]), context).toBeGreaterThan(0);
-								},
-							);
-							if (mode === "materialize")
-								expectMissingOptimization(
-									"enumerate object keys without allocating result arrays",
-									() => {
-										expect(Number(stats![2]), context).toBeGreaterThan(0);
-									},
-								);
-						}
-					}
 				}
 			}
 		},

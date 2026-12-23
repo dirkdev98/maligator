@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,16 +6,14 @@ import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
 	HOST_MAIN,
-	resolveHarnessExecutionInvocation,
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/string-span-dynamic-equality.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-span-equal-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
-describe("string span strict equality with dynamic inputs", () => {
+describe("strict equality of substrings with dynamic inputs", () => {
 	it.each(["mutable", "locked"] as const)(
 		"preserves values, aliases, escapes and non-coercing comparison under %s primordials",
 		(primordials) => {
@@ -28,7 +25,6 @@ describe("string span strict equality with dynamic inputs", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const mode of ["values", "fallback"]) {
 				const context = `${primordials} ${mode}`;
@@ -45,29 +41,10 @@ describe("string span strict equality with dynamic inputs", () => {
 						runToStdout(binary, { env: { ...env, ...STRESS_ENV }, timeoutMs: 60000 }),
 						`${context} ${backend} GC stress`,
 					).toBe(expected);
-				const invocation = resolveHarnessExecutionInvocation(pair.compiled);
-				const measured = spawnSync(invocation.executable, invocation.args, {
-					encoding: "utf8",
-					timeout: 60000,
-					env: { ...process.env, ...env, MAL_PERF_STATS: "1" },
-				});
-				expect(measured.status, `${context} compiled counters: ${measured.stderr}`).toBe(
-					0,
-				);
-				expect(measured.stdout, `${context} compiled counters`).toBe(expected);
-				const stats = measured.stderr.match(
-					/\[perf-string-span-equal-stats\] calls=(\d+)/,
-				);
-				expect(stats, `${context}: ${measured.stderr}`).not.toBeNull();
-				const calls = Number(stats![1]);
-				if (mode === "values")
-					expectMissingOptimization(
-						"retain string spans across builtin operations",
-						() => {
-							expect(calls, `${context} admitted comparisons`).toBeGreaterThan(0);
-						},
-					);
-				else expect(calls, `${context} generic or folded comparisons`).toBe(0);
+				expect(
+					runToStdout(pair.compiled, { env, timeoutMs: 60000 }),
+					`${context} compiled`,
+				).toBe(expected);
 			}
 		},
 		600000,

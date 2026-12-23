@@ -43,11 +43,6 @@ function parsePath(path) {
 	return parts;
 }
 
-const appendLoops = 3000;
-let parsedLength = 0;
-for (let i = 0; i < appendLoops; i++) parsedLength += parsePath("views.title.id").length;
-record("appendLoops", appendLoops);
-record("parsedLength", parsedLength);
 record("parse", parsePath("a.b\\.c.d[x").join("|"));
 record("proto", parsePath("__proto__[").length);
 record("kept", segments.slice(0, 4).join(","));

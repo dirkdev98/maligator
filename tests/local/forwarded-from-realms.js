@@ -9,8 +9,6 @@ const typedCallback = foreign.Function(
 	"index",
 	"return this === globalThis ? value + index : -1",
 );
-// Foreign Function compilation runs compiler code that shares these nomination counters.
-globalThis.__mal_reset_perf_stats?.();
 const a = Array.from([2, 3], callback);
 const b = Float64Array.from([2, 3], typedCallback);
 function local(value, index) {

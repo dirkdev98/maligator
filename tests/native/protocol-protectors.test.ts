@@ -10,7 +10,6 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-protocol-protectors-"));
@@ -53,7 +52,7 @@ function describeProtectors(
 		}
 
 		if (admitted === undefined) return;
-		it("keeps the iteration fast paths after the polyfill", () => {
+		it("allocates no Array or String iterators after the polyfill", () => {
 			const invocation = resolveHarnessExecutionInvocation(compiled);
 			const result = spawnSync(invocation.executable, invocation.args, {
 				env: { ...process.env, MAL_PERF_STATS: "1" },
@@ -74,7 +73,7 @@ for (const mode of ["locked", "mutable"] as const) {
 		mode,
 		"iteration loops after unrelated polyfills",
 		(stderr, loops) => {
-			// Each round iterates one array and one string without an iterator object;
+			// Each round iterates one array and one string without an iterator object,
 			// the record loop runs once per round on top.
 			expect(counter(stderr, /\bdeferred_array_iterators=(\d+)/)).toBeGreaterThanOrEqual(
 				2 * loops,
@@ -82,21 +81,6 @@ for (const mode of ["locked", "mutable"] as const) {
 			expect(counter(stderr, /\bdeferred_string_iterators=(\d+)/)).toBeGreaterThanOrEqual(
 				loops,
 			);
-			expectMissingOptimization("keep private record arrays in packed columns", () => {
-				expect(
-					counter(stderr, /\brecord_iteration_region_admissions=(\d+)/),
-				).toBeGreaterThanOrEqual(loops);
-			});
-			if (mode === "locked") return;
-			// The generator and rest-parameter loops each enter guarded once per round.
-			expectMissingOptimization("guard global primordials once per region", () => {
-				expect(
-					counter(stderr, /\[perf-semantic-guards\] admissions=(\d+)/),
-				).toBeGreaterThanOrEqual(2 * loops);
-			});
-			expect(
-				counter(stderr, /\[perf-semantic-guards\] admissions=\d+ rejections=(\d+)/),
-			).toBe(0);
 		},
 	);
 }

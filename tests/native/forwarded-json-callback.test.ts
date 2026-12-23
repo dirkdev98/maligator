@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +10,6 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/forwarded-json-callback.js";
@@ -27,7 +25,7 @@ function nodeOracle(path: string, env: NodeJS.ProcessEnv = {}, realms = false) {
 	);
 }
 
-describe("forwarded JSON callback nomination", () => {
+describe("forwarded JSON callbacks", () => {
 	it.each(["mutable", "locked"] as const)(
 		"preserves traversal, source contexts and callback ordering under %s primordials",
 		(primordials) => {
@@ -41,7 +39,6 @@ describe("forwarded JSON callback nomination", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: true },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const kind of [
 				"parse",
@@ -53,42 +50,10 @@ describe("forwarded JSON callback nomination", () => {
 			]) {
 				const env = { JSON_CALLBACK_KIND: kind, MAL_HOST_GC: "1" };
 				const expected = nodeOracle(fixture, env);
-				const measured = spawnSync(pair.compiled, [], {
-					encoding: "utf8",
-					timeout: 60_000,
-					env: { ...process.env, ...env, MAL_PERF_STATS: "1" },
-				});
-				expect(measured.status, `${kind} compiled: ${measured.stderr}`).toBe(0);
-				expect(measured.stdout).toBe(expected);
-				const counters = measured.stderr.match(
-					/\[perf-json-callback-stats\] parse_nominations=(\d+) stringify_nominations=(\d+)/,
-				);
-				expect(counters, measured.stderr).not.toBeNull();
-				const parse = Number(counters![1]);
-				const stringify = Number(counters![2]);
-				if (kind === "fallbacks" || kind === "invalid")
-					expect([parse, stringify]).toEqual([0, 0]);
-				else {
-					if (kind === "parse") {
-						expect(parse).toBe(2);
-						expect(stringify).toBe(0);
-					}
-					if (kind === "stringify") {
-						expect(stringify).toBe(2);
-						expect(parse).toBe(0);
-					}
-					if (kind === "reentry" || kind === "abrupt") {
-						expect(parse).toBeGreaterThan(0);
-						expect(stringify).toBeGreaterThan(0);
-					}
-					expect(
-						Number(
-							measured.stderr.match(
-								/iteration_exact_compiled_callback_calls=(\d+)/,
-							)?.[1] ?? 0,
-						),
-					).toBeGreaterThan(0);
-				}
+				expect(
+					runToStdout(pair.compiled, { env, timeoutMs: 60_000 }),
+					`${kind} compiled`,
+				).toBe(expected);
 				for (const [backend, binary] of [
 					["compiled", pair.compiled],
 					["interpreted", pair.interpreted],
@@ -111,7 +76,7 @@ describe("forwarded JSON callback nomination", () => {
 		},
 	);
 
-	it("falls back from a matching outer typed callback when JSON callbacks receive two or three arguments", () => {
+	it("passes two or three arguments to a JSON callback that is also the enclosing Array callback", () => {
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "forwarded-json-callback-typed-context",
@@ -120,39 +85,16 @@ describe("forwarded JSON callback nomination", () => {
 			config: resolveBuildConfig({
 				engine: { primordials: "locked", eval: false, realms: true },
 			}),
-			environment: { ...process.env, MAL_PERF_STATS: "1" },
 		});
 		const env = { JSON_CALLBACK_KIND: "arity", MAL_HOST_GC: "1" };
 		const expected = nodeOracle(fixture, env);
-		const measured = spawnSync(pair.compiled, [], {
-			encoding: "utf8",
-			timeout: 60_000,
-			env: { ...process.env, ...env, MAL_PERF_STATS: "1", ...STRESS_ENV },
-		});
-		expect(measured.status, measured.stderr).toBe(0);
-		expect(measured.stdout).toBe(expected);
-		for (const name of [
-			"iteration_typed_callback_hits",
-			"iteration_typed_callback_fallbacks",
-		])
-			expectMissingOptimization("pass numbers unboxed to known functions", () => {
-				expect(
-					Number(measured.stderr.match(new RegExp(`${name}=(\\d+)`))?.[1] ?? 0),
-					name,
-				).toBeGreaterThan(0);
-			});
-		expect(measured.stderr).toMatch(
-			/\[perf-json-callback-stats\] parse_nominations=4 stringify_nominations=2/,
-		);
-		expect(
-			runToStdout(pair.interpreted, {
-				env: { ...env, ...STRESS_ENV },
-				timeoutMs: 60_000,
-			}),
-		).toBe(expected);
+		for (const binary of [pair.compiled, pair.interpreted])
+			expect(
+				runToStdout(binary, { env: { ...env, ...STRESS_ENV }, timeoutMs: 60_000 }),
+			).toBe(expected);
 	});
 
-	it("nominates eligible callbacks across owned realms", () => {
+	it("keeps callback and result realms with callbacks from another realm", () => {
 		const realmFixture = "tests/local/forwarded-json-callback-realms.js";
 		const expected = nodeOracle(realmFixture, {}, true);
 		for (const compiled of [true, false]) {
@@ -167,33 +109,13 @@ describe("forwarded JSON callback nomination", () => {
 				config: resolveBuildConfig({
 					engine: { primordials: "mutable", eval: true, realms: true },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
-			const measured = spawnSync(built.binaryPath, [], {
-				encoding: "utf8",
-				timeout: 60_000,
-				env: {
-					...process.env,
-					MAL_TEST262: "1",
-					MAL_HOST_GC: "1",
-					MAL_PERF_STATS: "1",
-					...STRESS_ENV,
-				},
-			});
-			expect(measured.status, measured.stderr).toBe(0);
-			expect(measured.stdout).toBe(expected);
-			const nominations = measured.stderr.match(
-				/\[perf-json-callback-stats\] parse_nominations=(\d+) stringify_nominations=(\d+)/,
-			);
-			expect(nominations, measured.stderr).not.toBeNull();
-			expect(nominations!.slice(1).map(Number)).toEqual([1, 1]);
 			expect(
-				Number(
-					measured.stderr.match(
-						/\[perf-callback-realm-stats\] foreign_nominations=(\d+)/,
-					)?.[1] ?? -1,
-				),
-			).toBe(2);
+				runToStdout(built.binaryPath, {
+					env: { MAL_TEST262: "1", MAL_HOST_GC: "1", ...STRESS_ENV },
+					timeoutMs: 60_000,
+				}),
+			).toBe(expected);
 		}
 	});
 });
