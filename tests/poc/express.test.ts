@@ -1,9 +1,26 @@
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
+import {
+	cpSync,
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	realpathSync,
+	writeFileSync,
+} from "node:fs";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
 import { afterAll, expect, test } from "vitest";
-import { buildsNative, preparedPack, removeProjects, scratchRoot } from "./support.ts";
+import { requireBuild } from "../../bench/poc/scaling/harness.ts";
+import {
+	build,
+	buildsNative,
+	DRIVER_HOSTS,
+	driverFor,
+	preparedPack,
+	removeProjects,
+	scratchRoot,
+} from "./support.ts";
 
 const cli = path.resolve(import.meta.dirname, "../../src/driver/cli.ts");
 const app = path.resolve(import.meta.dirname, "../fixtures/express-5/app.js");
@@ -113,4 +130,98 @@ test.skipIf(!buildsNative)(
 		expect(await serve(output, [])).toEqual(node);
 	},
 	60_000,
+);
+
+/** Copies a package that `importer` finds, and all it depends on, to the `node_modules` of `root`. */
+function copyPackage(name: string, importer: string, root: string): void {
+	let directory = importer;
+	while (!existsSync(path.join(directory, "node_modules", name)))
+		directory = path.dirname(directory);
+	const source = realpathSync(path.join(directory, "node_modules", name));
+	const manifest = (from: string) =>
+		JSON.parse(readFileSync(path.join(from, "package.json"), "utf8")) as {
+			version: string;
+			dependencies?: Record<string, string>;
+		};
+	const { version, dependencies = {} } = manifest(source);
+	const target = path.join(root, "node_modules", name);
+	if (existsSync(target)) {
+		expect(manifest(target).version, `one version of ${name}`).toBe(version);
+		return;
+	}
+	cpSync(source, target, {
+		recursive: true,
+		filter: (file) =>
+			!path.relative(source, file).split(path.sep).includes("node_modules"),
+	});
+	for (const dependency of Object.keys(dependencies))
+		copyPackage(dependency, source, root);
+}
+
+test.skipIf(!buildsNative).each(DRIVER_HOSTS)(
+	"on the %s host, an edit in a package that Express copies into its callers changes the routes like Node, and undoing it restores the build",
+	async (host) => {
+		const pack = preparedPack();
+		const driver = driverFor(host, pack);
+		const root = scratchRoot();
+		const source = path.join(root, "app");
+		cpSync(path.dirname(app), source, {
+			recursive: true,
+			filter: (file) => path.basename(file) !== "node_modules",
+		});
+		copyPackage("express", path.dirname(app), source);
+		mkdirSync(path.join(root, "out"));
+		const target = {
+			root,
+			graph: {
+				root: source,
+				entry: path.join(source, path.basename(app)),
+				files: [],
+				leaves: [],
+				sourceBytes: 0,
+			},
+			options: { leaves: 0, modules: 0, variant: "wide" as const, terms: 0 },
+			store: path.join(root, "store"),
+			output: path.join(root, "out", "express"),
+		};
+		const rebuild = (step: string, store = target.store) => {
+			const { families } = requireBuild(
+				step,
+				build({ ...target, store }, pack, [], driver),
+			);
+			return {
+				executable: readFileSync(target.output),
+				emitted: families
+					.filter(({ action }) => action === "emitted")
+					.map(({ id }) => id),
+			};
+		};
+		const responses = async () => {
+			const served = await serve(target.output, []);
+			expect(served).toEqual(await serve(process.execPath, [target.graph.entry]));
+			return served;
+		};
+		const file = path.join(source, "node_modules/path-to-regexp/dist/index.js");
+		const text = readFileSync(file, "utf8");
+		// The router encodes the text of every path with this function.
+		const edited = text.replace("= (value) => value;", '= (value) => value + "x";');
+		expect(edited).not.toBe(text);
+
+		const { executable } = rebuild("Express");
+		const routes = await responses();
+
+		writeFileSync(file, edited);
+		const moved = rebuild("Express with other routes");
+		expect(moved.emitted.length).toBeGreaterThan(1);
+		for (const id of moved.emitted) expect(id).toContain("node_modules/path-to-regexp/");
+		expect(await responses()).not.toEqual(routes);
+		const clean = rebuild("Express with other routes, clean", path.join(root, "clean"));
+		expect(clean.executable.equals(moved.executable)).toBe(true);
+
+		writeFileSync(file, text);
+		const restored = rebuild("Express again");
+		expect(restored.emitted).toEqual([]);
+		expect(restored.executable.equals(executable)).toBe(true);
+	},
+	180_000,
 );
