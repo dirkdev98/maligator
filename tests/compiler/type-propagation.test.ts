@@ -173,8 +173,22 @@ describe("code that reads nothing of a late type is not evaluated again", () => 
 			(code) => `function f(go, a) { ${LATE} while (go()) { ${code} } return -y }`,
 		],
 	])("%s", (_, source) => {
+		/** How often solving the types looks at each operation that only a region has. */
+		const looks = (ir: FamilyIr) => {
+			const read = new Uint32Array(ir.length);
+			const op = watched(ir.op, (index) => read[index]!++);
+			const analysis = FamilyAnalysis.begin({ ...ir, op }, "arm64");
+			expect([analysis.uses, analysis.takers]).toHaveLength(2);
+			read.fill(0);
+			expect(analysis.types).toHaveLength(ir.length);
+			analysis.finish();
+			return read.filter((_, index) => [Op.Mul, Op.Sub].includes(ir.op[index]! as never));
+		};
+		const unchanged = family(source(region(1000)).replace("'late'", "1"));
 		const small = family(source(region(1)));
 		const large = family(source(region(1000)));
+		expect(looks(large)).toHaveLength(2000);
+		expect(looks(large)).toEqual(looks(unchanged));
 		const solved = solve(large);
 		// The list has a word for every 32 operations, and each round may pass all of them.
 		const rounds = 4;
@@ -459,6 +473,7 @@ describe("the bounds of int32 values", () => {
 					if (key === "blockOf") return watched(target.blockOf, look);
 					if (key === "phis")
 						return { phiStart, phiJumps, phiValues: watched(phiValues, look) };
+					if (key === "record") return target.record.bind(target);
 					return Reflect.get(target, key, target);
 				},
 			});

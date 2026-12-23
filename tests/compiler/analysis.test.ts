@@ -525,6 +525,20 @@ describe("an ended analysis", () => {
 		next.finish();
 	});
 
+	test("a cancelled consumer can't take or pay for the types that were left for it", () => {
+		const loop = family(
+			"function f(go) { let x = 0; while (go()) x = 'late'; return x }",
+		);
+		const optimizer = FamilyAnalysis.begin(loop, "optimize");
+		expect([...optimizer.types]).toEqual([...solvedTypes(loop)]);
+		optimizer.handOver();
+		const revisits = new OptionalRevisits(100);
+		const cancelled = FamilyAnalysis.begin(loop, "calls", revisits);
+		FamilyAnalysis.begin(kept, "optimize").finish();
+		expect(() => cancelled.types).toThrow("analysis of f was used after it ended");
+		expect(revisits.left).toBe(100);
+	});
+
 	test.each(["finish", "handOver"] as const)(
 		"%s zeroes the views it handed out",
 		(end) => {

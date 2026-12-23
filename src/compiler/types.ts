@@ -220,8 +220,12 @@ export interface SolverWork {
 	finished: boolean;
 }
 
+export function noWork(): SolverWork {
+	return { visits: 0, safety: 0, revisits: 0, bytes: 0, finished: true };
+}
+
 /** What type inference asks of a family's analysis, the last two only when a type widens. */
-export type Indices = Pick<FamilyAnalysis, "phis" | "uses" | "takers">;
+type Indices = Pick<FamilyAnalysis, "phis" | "uses" | "takers">;
 
 /** The kinds of the value of operation `index`, given the `types` of what it reads. */
 function kindsOf(
@@ -298,6 +302,7 @@ function assumeAny(
 ): void {
 	const reached = alloc.uint8(ir.length);
 	work.bytes += reached.byteLength;
+	work.visits += words(reached) + unsettled.length;
 	const reach = (index: number) => {
 		if (reached[index] === 1) return;
 		reached[index] = 1;
@@ -327,6 +332,11 @@ function assumeAny(
 	work.visits += ir.length;
 }
 
+/** How many words clearing a column takes. */
+function words(column: Uint8Array): number {
+	return (column.length + 3) >>> 2;
+}
+
 /**
  * Operations to look at: a bit for each, so that one is on it once, however often it was
  * put there. Counts what is put on it and the words that it clears and reads.
@@ -346,6 +356,7 @@ class OperationList {
 	}
 
 	has(index: number): boolean {
+		this.visits++;
 		return (this.#list[index >>> 5]! & (1 << index)) !== 0;
 	}
 
@@ -420,7 +431,7 @@ function widen(
 	/** What a phi or restored slot takes when its turn comes, without reading its other inputs. */
 	const arriving = alloc.uint8(ir.length);
 	work.bytes += list.bytes + arriving.byteLength;
-	work.visits += (arriving.length + 3) >>> 2;
+	work.visits += words(arriving);
 	/** Lists a phi or restored slot when it lacks a type of the value it takes. */
 	const take = (value: number, taker: number) => {
 		if ((types[value]! & ~types[taker]!) === 0) return;
@@ -479,11 +490,13 @@ function lowestBit(bits: number): number {
  */
 export function inferInt32(
 	ir: FamilyIr,
-	indices: Indices,
+	analysis: Indices & Pick<FamilyAnalysis, "record">,
 	revisits: OptionalRevisits,
 	alloc: Allocator = fresh,
 ): Uint8Array {
+	const work = noWork();
 	const int32 = alloc.uint8(ir.length);
+	work.bytes = int32.byteLength;
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
 		if (op === Op.Number) {
@@ -492,7 +505,8 @@ export function inferInt32(
 		} else if (needsInt32Inputs(op) || op === Op.BitNot || isBitwise(op))
 			int32[index] = 1;
 	}
-	const { phiStart, phiValues } = indices.phis;
+	const { phiStart, phiValues } = analysis.phis;
+	work.visits = 2 * ir.length + phiValues.length + ir.blocks;
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
 		if (int32[index] === 0 || !needsInt32Inputs(op)) continue;
@@ -508,25 +522,34 @@ export function inferInt32(
 	// follows from them is extra. Each value is removed once, so that looks at each use at
 	// most once.
 	const removed: Array<number> = [];
+	/** What was visited when the quota ran out. */
+	let paidFor: number | undefined;
 	const remove = (value: number) => {
 		if (int32[value] === 0) return;
-		revisits.spend();
+		if (revisits.spend()) work.revisits++;
+		else paidFor ??= work.visits;
 		int32[value] = 0;
 		removed.push(value);
 	};
 	forEachJumpBack(ir, (value, phi) => {
+		work.visits++;
 		if (int32[value] === 0) remove(phi);
 	});
-	if (removed.length === 0) return int32;
-	const { userStart, users } = indices.uses;
-	const { takerStart, takers } = indices.takers;
-	while (removed.length > 0) {
-		const value = removed.pop()!;
-		for (let entry = userStart[value]!; entry < userStart[value + 1]!; entry++)
-			if (needsInt32Inputs(ir.op[users[entry]!]!)) remove(users[entry]!);
-		for (let entry = takerStart[value]!; entry < takerStart[value + 1]!; entry++)
-			remove(takers[entry]!);
+	if (removed.length > 0) {
+		const { userStart, users } = analysis.uses;
+		const { takerStart, takers } = analysis.takers;
+		while (removed.length > 0) {
+			const value = removed.pop()!;
+			work.visits += 1 + userStart[value + 1]! - userStart[value]!;
+			work.visits += takerStart[value + 1]! - takerStart[value]!;
+			for (let entry = userStart[value]!; entry < userStart[value + 1]!; entry++)
+				if (needsInt32Inputs(ir.op[users[entry]!]!)) remove(users[entry]!);
+			for (let entry = takerStart[value]!; entry < takerStart[value + 1]!; entry++)
+				remove(takers[entry]!);
+		}
 	}
+	if (paidFor !== undefined) work.safety = work.visits - paidFor;
+	analysis.record("int32", work);
 	return int32;
 }
 
@@ -628,11 +651,26 @@ export function analyzeInt32(
 			if (ir.constants[ir.a[index]!]! >= 0) nonNegative[index] = 1;
 		}
 	}
+	const work = noWork();
+	work.visits = count;
+	work.bytes = hazards.byteLength + nonNegative.byteLength;
 	// Constants keep their own bounds; anything else needs the analysis.
-	if (tracked.length === 0) return { hazards, nonNegative };
+	if (tracked.length === 0) {
+		analysis.record("ranges", work);
+		return { hazards, nonNegative };
+	}
 	const low = alloc.float64(count).fill(Infinity);
 	const high = alloc.float64(count).fill(-Infinity);
 	for (const index of constants) low[index] = high[index] = ir.constants[ir.a[index]!]!;
+	work.bytes += low.byteLength + high.byteLength;
+	// Clearing the bounds, each block's end for its branch and for its jump, and at the end
+	// the values that aren't constants.
+	work.visits += 2 * count + constants.length + 2 * ir.blocks + tracked.length;
+	const pay = (visits = 1) => {
+		if (!revisits.spend(visits)) return false;
+		work.revisits += visits;
+		return true;
+	};
 	const facts = branchFacts(ir, analysis.predecessors, int32);
 	const block = analysis.blockOf;
 	const tree = facts.size > 0 ? analysis.dominators : undefined;
@@ -653,7 +691,9 @@ export function analyzeInt32(
 		let min = low[value]!;
 		let max = high[value]!;
 		const list = facts.get(value);
+		work.visits++;
 		if (list !== undefined && min <= max) {
+			work.visits += list.length;
 			for (const fact of list) {
 				const otherMin = low[fact.other]!;
 				const otherMax = high[fact.other]!;
@@ -774,6 +814,7 @@ export function analyzeInt32(
 
 	/** All hazards of operation `index`, and its bounds clamped to the int32 range. */
 	const evaluate = (index: number) => {
+		work.visits++;
 		exact(index);
 		if (exactMin > exactMax) return;
 		if (exactMin < INT32_MIN || exactMax > INT32_MAX) hazards[index]! |= Hazard.overflow;
@@ -830,12 +871,13 @@ export function analyzeInt32(
 			for (let entry = phiStart[target]!; entry < phiStart[target + 1]!; entry++) {
 				const value = phiValues[entry]!;
 				const jump = phiJumps[entry]!;
+				work.visits++;
 				if (enters(value, phi)) include(value, jump);
 				else if (value !== phi && !seen.has(value)) {
 					seen.add(value);
 					const isPhi = ir.op[value] === Op.Phi;
 					const inputs = isPhi ? phiStart[value + 1]! - phiStart[value]! : 1;
-					if (!revisits.spend(Math.max(1, inputs - 1))) return;
+					if (!pay(Math.max(1, inputs - 1))) return;
 					if (isPhi) phis.add(value);
 					else {
 						const steps = stepsTo(value, phi);
@@ -883,7 +925,8 @@ export function analyzeInt32(
 			down,
 		});
 		while (base !== phi && !enters(base, phi)) {
-			if (links.length > 0 && !revisits.spend()) return undefined;
+			if (links.length > 0 && !pay()) return undefined;
+			work.visits++;
 			const op = ir.op[base]!;
 			if (op === Op.Phi || op === Op.Mul) return fromUnknown();
 			const left = ir.a[base]!;
@@ -926,7 +969,7 @@ export function analyzeInt32(
 	let unpaid = false;
 	const revisit = (index: number) => {
 		if (int32[index] === 0 || index > reached || list.has(index)) return;
-		if (!revisits.spend()) {
+		if (!pay()) {
 			unpaid = true;
 			return;
 		}
@@ -935,6 +978,7 @@ export function analyzeInt32(
 	/** Lists what reads `value`, operations only in the blocks that a given `dominator` dominates. */
 	const revisitReaders = (value: number, dominator?: number) => {
 		const { userStart, users } = analysis.uses;
+		work.visits += 1 + userStart[value + 1]! - userStart[value]!;
 		for (let entry = userStart[value]!; entry < userStart[value + 1]!; entry++) {
 			const user = users[entry]!;
 			// Terminators have no bounds, and `takers` leads to what a jump passes values to.
@@ -942,6 +986,7 @@ export function analyzeInt32(
 				revisit(user);
 		}
 		const { takerStart, takers } = analysis.takers;
+		work.visits += takerStart[value + 1]! - takerStart[value]!;
 		for (let entry = takerStart[value]!; entry < takerStart[value + 1]!; entry++)
 			revisit(takers[entry]!);
 	};
@@ -980,6 +1025,7 @@ export function analyzeInt32(
 	 * one look at an operation is enough, and as nothing guesses after it, it runs once.
 	 */
 	const assumeNothing = () => {
+		const before = work.visits + list.visits;
 		list.clear();
 		unpaid = false;
 		const inside = tracked.filter((index) => index >= loopStart && index <= reached);
@@ -988,6 +1034,8 @@ export function analyzeInt32(
 			high[index] = INT32_MAX;
 		}
 		for (const index of inside) if (!loops.has(index)) settle(index);
+		work.visits += tracked.length + 2 * inside.length;
+		work.safety += work.visits + list.visits - before;
 	};
 
 	let next = 0;
@@ -997,9 +1045,11 @@ export function analyzeInt32(
 			const index = tracked[next]!;
 			reached = index;
 			let back = -1;
-			if (ir.op[index] === Op.Phi)
+			if (ir.op[index] === Op.Phi) {
+				work.visits += phiStart[index + 1]! - phiStart[index]!;
 				for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++)
 					if (phiJumps[entry]! > index) back = Math.max(back, phiJumps[entry]!);
+			}
 			if (back === -1) {
 				settle(index);
 				continue;
@@ -1024,6 +1074,9 @@ export function analyzeInt32(
 	for (const phi of unknown) revisit(phi);
 	update(true);
 	for (const index of tracked) if (low[index]! >= 0) nonNegative[index] = 1;
+	work.visits += list.visits;
+	work.bytes += list.bytes;
+	analysis.record("ranges", work);
 	return { hazards, nonNegative };
 }
 

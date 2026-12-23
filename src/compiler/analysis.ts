@@ -15,7 +15,8 @@ import { analyzeLoopChecks } from "./loops.ts";
 import type { LoopChecks } from "./loops.ts";
 import { Scratch } from "./scratch.ts";
 import type { Allocator } from "./scratch.ts";
-import { inferTypes, guessesResults } from "./types.ts";
+import { inferTypes, guessesResults, noWork } from "./types.ts";
+import type { SolverWork } from "./types.ts";
 
 /** What a pass can ask about a family. */
 export type Question =
@@ -29,7 +30,11 @@ export type Question =
 	/** The types that hold whatever `Math` calls return. */
 	| "types"
 	/** The types that hold while every `MathCall` and guarded callee is the one expected. */
-	| "speculativeTypes";
+	| "speculativeTypes"
+	/** Which Numbers to keep as int32, and their bounds. Code generation solves both itself. */
+	| OwnQuestion;
+
+type OwnQuestion = "int32" | "ranges";
 
 type TypeQuestion = "types" | "speculativeTypes";
 
@@ -56,7 +61,9 @@ export interface QuestionCounts {
 	computations: number;
 	/** Operations and blocks the computations stepped over, prefix sums included. */
 	visits: number;
-	/** Those of them that took back what was assumed, after a quota had run out. */
+	/** The operations they looked at out of turn, which is what a quota pays for. */
+	revisits: number;
+	/** The visits that took back what was assumed, once a quota had run out. */
 	safety: number;
 	/** Bytes of the computed columns, each zeroed when the revision ends. */
 	bytes: number;
@@ -111,6 +118,7 @@ function openDiary(
 		requests: 0,
 		computations: 0,
 		visits: 0,
+		revisits: 0,
 		safety: 0,
 		bytes: 0,
 	});
@@ -126,6 +134,8 @@ function openDiary(
 			loopChecks: none(),
 			types: none(),
 			speculativeTypes: none(),
+			int32: none(),
+			ranges: none(),
 		},
 		lost: new Map(lost),
 		rebuilt: undefined,
@@ -151,6 +161,8 @@ interface Answers {
 	types: SolvedTypes | undefined;
 	speculativeTypes: SolvedTypes | undefined;
 }
+
+const NO_REVISITS = { revisits: 0, safety: 0 };
 
 interface SolvedTypes {
 	readonly kinds: Uint8Array;
@@ -580,14 +592,22 @@ export class FamilyAnalysis {
 			.kinds;
 	}
 
+	/** Adds what its consumer did to answer a question itself. */
+	record(question: OwnQuestion, work: SolverWork): void {
+		if (this.#diary === undefined) return;
+		this.#diary.questions[question].requests++;
+		this.#computed(question, work.visits, work.bytes, work);
+	}
+
 	#solve(question: TypeQuestion, speculate: boolean): SolvedTypes {
+		this.#assertLive();
 		const left = this.#left[question];
 		if (left !== undefined && this.#revisits?.spend(left.revisits) !== false) return left;
 		this.#begin(question);
-		const work = { visits: 0, safety: 0, revisits: 0, bytes: 0, finished: true };
+		const work = noWork();
 		const kinds = inferTypes(this.ir, this, speculate, buffer, work, this.#revisits);
 		if (!work.finished) this.#tooWide.push(question);
-		this.#computed(question, work.visits, work.bytes, work.safety);
+		this.#computed(question, work.visits, work.bytes, work);
 		return { kinds, revisits: work.revisits };
 	}
 
@@ -598,12 +618,18 @@ export class FamilyAnalysis {
 		if (because !== undefined) this.#diary!.rebuilt ??= { question, because };
 	}
 
-	#computed(question: Question, visits: number, bytes: number, safety = 0): void {
+	#computed(
+		question: Question,
+		visits: number,
+		bytes: number,
+		{ revisits, safety }: Pick<SolverWork, "revisits" | "safety"> = NO_REVISITS,
+	): void {
 		const diary = this.#diary;
 		if (diary === undefined) return;
 		const counts = diary.questions[question];
 		counts.computations++;
 		counts.visits += visits;
+		counts.revisits += revisits;
 		counts.safety += safety;
 		counts.bytes += bytes;
 	}
@@ -624,7 +650,7 @@ export class FamilyAnalysis {
 		const diary = this.#diary;
 		if (diary === undefined || diary.observe !== observer) return;
 		// Handed over answers are only missed when they were evicted.
-		for (const question of Object.keys(answers) as Array<Question>)
+		for (const question of Object.keys(answers) as Array<keyof Answers>)
 			if (answers[question] !== undefined || left[question] !== undefined)
 				diary.lost.set(question, ended === "handed over" ? "evicted" : ended);
 		losses.set(this.ir, diary.lost);
