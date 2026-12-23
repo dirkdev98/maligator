@@ -242,6 +242,9 @@ ${rest}`;
 	const token = (body: string) => `${kept}export const kept = []
 export function token(s) { mark(); ${body} }
 `;
+	const passingOn = (own: string) => `import { token } from "./token.js"
+${kept}export function pass(s) { mark(); ${own}; return token(s) }
+`;
 	const member = (next: string) => `class Token { end = 1; ${next} }
 export function token() { return new Token() }
 `;
@@ -870,6 +873,39 @@ export function other(s) { return s + 1 }
 						),
 					},
 					emitted: ["readers.js#end", "readers.js#start", "token.js#token"],
+				},
+			],
+		},
+		"a field behind a function that passes a result on": {
+			// Every reader here asks for `end` alone. An edit reopens whole modules, so one that
+			// reads `start` as well would hide an edit that is noticed only through `start`.
+			files: {
+				"main.js": `import { end, missing, other } from "./readers.js"
+for (const s of [7, -1]) console.log(end(s), missing(s), other(s))
+`,
+				"token.js": token("return { start: s | 0, end: s + 1 | 0 }"),
+				"pass.js": passingOn(""),
+				"readers.js": `import { pass } from "./pass.js"
+export function end(s) { return pass(s).end + 1 }
+export function missing(s) { return pass(s).end === undefined }
+export function other(s) { return s + 1 }
+`,
+			},
+			edits: [
+				{
+					change: "an object of its own without the field",
+					files: { "pass.js": passingOn("if (s < 0) return { start: 0 }") },
+					emitted: ["pass.js#pass", "readers.js#end", "readers.js#missing"],
+				},
+				{
+					change: "one with the field, of the same kind",
+					files: { "pass.js": passingOn("if (s < 0) return { start: 0, end: 1 }") },
+					emitted: ["pass.js#pass"],
+				},
+				{
+					change: "only the call again",
+					files: { "pass.js": passingOn("") },
+					emitted: [],
 				},
 			],
 		},

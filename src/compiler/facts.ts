@@ -1346,8 +1346,10 @@ export function storesBinding(moduleId: string): string {
 
 /**
  * The binding of one part of what a call of a family can rely on: the kinds of its
- * result, a field, `from`, the calls and classes that decide the rest of it, `entry`,
- * its private entry, `copy`, the body it offers, or `terms`, which calls can take that.
+ * result, a field, `from`, the calls and classes that decide the rest of it and whether
+ * it also returns something itself, `entry`, its private entry, `copy`, the body it
+ * offers, or `terms`, which calls can take that. Next to a result it passes on, a value
+ * of its own leaves only the fields both have, so `from` matters to a reader of any field.
  */
 function resultBinding(moduleId: string, family: string, part: string): string {
 	return `${moduleId}#<result ${family} ${part}>`;
@@ -1645,8 +1647,8 @@ export function changedCalls(before: ModuleOutline, after: ModuleOutline): Set<s
 		const right = current.get(family);
 		const [was, is] = [left?.result ?? unknown, right?.result ?? unknown];
 		if (
-			JSON.stringify([was.calls, was.constructs]) !==
-			JSON.stringify([is.calls, is.constructs])
+			JSON.stringify([was.kinds === 0, was.calls, was.constructs]) !==
+			JSON.stringify([is.kinds === 0, is.calls, is.constructs])
 		)
 			changed.add(resultBinding(id, family, "from"));
 		if (JSON.stringify(left?.copy) !== JSON.stringify(right?.copy))
