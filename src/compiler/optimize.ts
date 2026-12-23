@@ -48,7 +48,7 @@ const MAX_NUMBER_TEXT_LENGTH = 32;
  */
 export function optimize(ir: FamilyIr, given: OptimizeOptions = {}): FamilyIr {
 	const options = { ...given, revisits: given.revisits ?? OptionalRevisits.of(ir) };
-	let analysis = FamilyAnalysis.begin(ir, "optimize");
+	let analysis = FamilyAnalysis.begin(ir, "optimize", options.revisits);
 	for (const pass of [
 		takeLiteralsApart,
 		propagateConstants,

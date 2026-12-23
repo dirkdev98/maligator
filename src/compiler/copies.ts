@@ -552,7 +552,7 @@ export function chooseCopies(
 	const isNumber = (value: number) => {
 		const kinds = kindsByOperation(ir, value);
 		if (kinds !== undefined) return kinds === Type.number;
-		analysis ??= FamilyAnalysis.begin(ir, "calls");
+		analysis ??= FamilyAnalysis.begin(ir, "calls", revisits);
 		return analysis.types[value] === Type.number;
 	};
 	for (const target of targets)

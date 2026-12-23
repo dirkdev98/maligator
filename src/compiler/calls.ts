@@ -282,7 +282,7 @@ export function describeCalls(
 		const { ir } = body;
 		const isClass = ir.classConstructor !== undefined;
 		const { revisits } = declaration.get(body.name)!;
-		const analysis = FamilyAnalysis.begin(ir, "calls");
+		const analysis = FamilyAnalysis.begin(ir, "calls", revisits);
 		const numbersIn = new NumberNeeds(analysis, body.name, revisits);
 		const numeric = numericUseOf(body, numbersIn);
 		const { requests, sites } = requestsOf(

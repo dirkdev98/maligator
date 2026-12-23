@@ -30,6 +30,9 @@ function family(source: string): FamilyIr {
 	return lowerSuspensions(module.family("f"));
 }
 
+/** A quota that no pass reaches the end of. */
+const unlimited = () => new OptionalRevisits(Infinity);
+
 interface Solved {
 	readonly types: Uint8Array;
 	readonly speculativeTypes: Uint8Array;
@@ -58,7 +61,8 @@ function solve(ir: FamilyIr): Solved {
 		analysis.finish();
 		// A resumable body is also searched for what it saves and for what it restores.
 		const walks = ir.op[0] === Op.Resuming ? 3 : 1;
-		const emptyList = 1;
+		const words = Math.ceil(ir.length / 32);
+		const emptyList = words + Math.ceil(words / 32) + 1;
 		const once = walks * ir.length + ir.blocks + passedOnce(ir) + emptyList;
 		return {
 			types,
@@ -193,7 +197,7 @@ describe("a value that is no int32 stops the speculation on what reads it", () =
 		let looks = 0;
 		const op = watched(ir.op, () => looks++);
 		const analysis = FamilyAnalysis.begin(ir, "arm64");
-		const int32 = inferInt32({ ...ir, op }, analysis).slice();
+		const int32 = inferInt32({ ...ir, op }, analysis, unlimited()).slice();
 		analysis.finish();
 		return { int32, looks };
 	};
@@ -259,15 +263,102 @@ describe("a change that one variable hands to the next in every round follows th
 	>([
 		["for its type", "'late'", "function", (_, analysis) => analysis.types],
 		["for its type across a yield", "'late'", "function*", (_, { types }) => types],
-		["for int32", "0.5", "function", (ir, analysis) => inferInt32(ir, analysis)],
+		[
+			"for int32",
+			"0.5",
+			"function",
+			(ir, analysis) => inferInt32(ir, analysis, unlimited()),
+		],
 	])("%s", (_, late, kind, answer) => {
 		const [half, whole] = [100, 200].map((count) => shifted(count, late, kind));
 		expect(looksOf(whole!, answer)).toBeLessThan(2.5 * looksOf(half!, answer));
 		expectFullSolution(whole!, solve(whole!));
 		const analysis = FamilyAnalysis.begin(whole!, "arm64");
-		const int32 = [...inferInt32(whole!, analysis)];
+		const int32 = [...inferInt32(whole!, analysis, unlimited())];
 		analysis.finish();
 		expect(int32).toEqual([...solvedInt32(whole!)]);
+	});
+});
+
+describe("answers that code can do without take what is left of the function's quota", () => {
+	/** A loop that counts its rounds and hands each variable the value of the next. */
+	const passed = (count: number, late: string) =>
+		`let i = 0, ${Array.from({ length: count }, (_, at) => `v${at} = 0`).join()}; while (go(i++)) { ${Array.from({ length: count }, (_, at) => `v${at} = ${at + 1 < count ? `v${at + 1}` : late};`).join(" ")} }`;
+	/** Every quota from none to the first that is enough for `answer`. */
+	const untilEnough = (
+		answer: (revisits: OptionalRevisits, quota: number) => boolean,
+	) => {
+		let quota = 0;
+		while (!answer(new OptionalRevisits(quota), quota)) quota++;
+		return quota;
+	};
+
+	test.each([
+		["a loop phi", `function f(go) { ${LATE} return y }`],
+		[
+			"nested loops",
+			"function f(go) { let x = 0, y = 0; while (go()) { while (go()) y = -x; x = 1n; for (let i = 0; i < 9; i++) go(x + i, y * 2) } return y }",
+		],
+		[
+			"a restored slot",
+			"async function f(go) { let x = 0, n = 1; while (go()) { await go(n); go(x); n *= 2; x = 'late' } await go; return x }",
+		],
+		["a chain of variables", `function f(go) { ${passed(6, "'late'")} return v0 + i }`],
+	])("types say less without it, but hold: %s", (_, source) => {
+		const ir = family(source);
+		const solved = solvedTypes(ir);
+		const enough = untilEnough((revisits, quota) => {
+			// A revision of its own, which nothing solved before.
+			const revision = { ...ir };
+			const optional = FamilyAnalysis.begin(revision, "optimize", revisits);
+			const types = [...optional.types];
+			optional.handOver();
+			const unsound = types.findIndex((kinds, index) => (solved[index]! & ~kinds) !== 0);
+			expect(unsound, `v${unsound} with ${quota}`).toBe(-1);
+			// Code generation needs its types, whatever the optimizer could pay for.
+			const needed = FamilyAnalysis.begin(revision, "arm64");
+			expect([...needed.types]).toEqual([...solved]);
+			needed.finish();
+			return types.every((kinds, index) => kinds === solved[index]);
+		});
+		expect(enough).toBeGreaterThan(0);
+	});
+
+	test.each([
+		[
+			"nested loops",
+			"function f(go) { let x = 0, y = 0; while (go()) { while (go()) y = -x; x = x * 2 + 0.5; for (let i = 0; i < 9; i++) go(i, y * 2) } return y }",
+		],
+		["a chain of variables", `function f(go) { ${passed(6, "0.5")} return v0 + i }`],
+	])("fewer values are speculated int32: %s", (_, source) => {
+		const ir = family(source);
+		const solved = solvedInt32(ir);
+		const enough = untilEnough((revisits, quota) => {
+			const analysis = FamilyAnalysis.begin(ir, "arm64");
+			const int32 = [...inferInt32(ir, analysis, revisits)];
+			analysis.finish();
+			const wrong = int32.findIndex((is, index) => is === 1 && solved[index] === 0);
+			expect(wrong, `v${wrong} with ${quota}`).toBe(-1);
+			return int32.every((is, index) => is === solved[index]);
+		});
+		expect(enough).toBeGreaterThan(0);
+	});
+
+	test("which stops them after the same share of every function", () => {
+		const looks = [20, 40].map((count) => {
+			const ir = family(`function f(go) { ${passed(count, "'late'")} return v0 }`);
+			const revisits = OptionalRevisits.of(ir);
+			const quota = revisits.left;
+			const analysis = FamilyAnalysis.begin({ ...ir }, "optimize", revisits);
+			expect(analysis.types.length).toBe(ir.length);
+			analysis.finish();
+			return { quota, spent: quota - revisits.left, length: ir.length };
+		});
+		for (const { quota, spent, length } of looks) {
+			expect(quota).toBe(Math.floor(length / 4));
+			expect(spent).toBeLessThanOrEqual(quota);
+			expect(spent).toBeGreaterThan(0);
+		}
 	});
 });
 
@@ -278,7 +369,7 @@ describe("the bounds of int32 values", () => {
 	 */
 	const prove = (ir: FamilyIr, revisits = OptionalRevisits.of(ir)) => {
 		const analysis = FamilyAnalysis.begin(ir, "arm64");
-		const int32 = inferInt32(ir, analysis);
+		const int32 = inferInt32(ir, analysis, unlimited());
 		const found = analyzeInt32(ir, analysis, int32, revisits);
 		analysis.finish();
 		const claims = ({ hazards, nonNegative }: typeof found) =>
@@ -316,7 +407,7 @@ describe("the bounds of int32 values", () => {
 		let reads = 0;
 		const b = watched(ir.b, () => reads++);
 		const analysis = FamilyAnalysis.begin(ir, "arm64");
-		const int32 = inferInt32(ir, analysis);
+		const int32 = inferInt32(ir, analysis, unlimited());
 		analyzeInt32({ ...ir, b }, analysis, int32, new OptionalRevisits(0));
 		analysis.finish();
 		expect(reads).toBeLessThan(2 * ir.length);
@@ -343,7 +434,7 @@ describe("the bounds of int32 values", () => {
 			let looks = 0;
 			const look = () => looks++;
 			const analysis = FamilyAnalysis.begin(ir, "arm64");
-			const int32 = inferInt32(ir, analysis);
+			const int32 = inferInt32(ir, analysis, unlimited());
 			const { phiStart, phiValues, phiJumps } = analysis.phis;
 			const seen = new Proxy(analysis, {
 				get(target, key): unknown {
@@ -462,7 +553,7 @@ describe("the bounds of int32 values", () => {
 		const ir = family(
 			"function f(go) { const one = go() | 0; for (let i = 2147483646; i > 255; i--) { i += 1073741823; if (one === i) go(one * 3) } }",
 		);
-		const { proven, provable } = prove(ir, new OptionalRevisits(Infinity));
+		const { proven, provable } = prove(ir, unlimited());
 		expect(proven).toContain(`${ir.op.indexOf(Op.Mul)} without overflow`);
 		expect(proven).toEqual(provable);
 	});
@@ -471,6 +562,6 @@ describe("the bounds of int32 values", () => {
 		const ir = family(TANGLED);
 		const { proven, provable } = prove(ir);
 		expect(proven.length).toBeLessThan(provable.length);
-		expect(prove(ir, new OptionalRevisits(Infinity)).proven).toEqual(provable);
+		expect(prove(ir, unlimited()).proven).toEqual(provable);
 	});
 });

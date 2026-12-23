@@ -584,19 +584,16 @@ test.each([
 		readFileSync(path.join(repositoryRoot, file), "utf8"),
 		{ digest: sha256 },
 	);
-	/** What each family has left for its bounds. */
-	const left = new Map<FamilyIr, number>();
 	const irs = module.outline.families.flatMap(({ name }) => {
 		const ir = module.family(name);
 		const resumable = lowerSuspensions(ir);
-		for (const revision of [ir, resumable]) left.set(revision, module.revisits(name));
 		return resumable === ir ? [ir] : [ir, resumable];
 	});
 	expect(irs.length).toBeGreaterThan(0);
 	const expectFresh = (analysis: FamilyAnalysis) => {
 		const { ir } = analysis;
-		const int32 = inferInt32(ir, analysis);
-		const revisits = new OptionalRevisits(left.get(ir)!);
+		const revisits = OptionalRevisits.of(ir);
+		const int32 = inferInt32(ir, analysis, revisits);
 		const ranges = analyzeInt32(ir, analysis, int32, revisits);
 		const solved = solvedRanges(ir, int32);
 		const agree =

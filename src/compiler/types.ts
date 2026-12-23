@@ -172,6 +172,10 @@ const NOT_NUMERIC_BIGINT = NUMBER_LIKE | Type.string;
  * its uses. Only a phi can receive a value from further on, and a restored slot one that
  * its suspension saves further on. From those `widen` follows the values that change.
  *
+ * Whoever needs the types gets the narrowest ones, however long that takes. A caller that
+ * could do without them passes the `revisits` that pay for what `widen` evaluates. When
+ * those run out, `assumeAny` gives types that hold all the same, but say less.
+ *
  * Passes read types from their `FamilyAnalysis`, which keeps the two answers apart
  * and solves each at most once per revision.
  */
@@ -181,6 +185,7 @@ export function inferTypes(
 	speculate: boolean,
 	alloc: Allocator,
 	work: SolverWork,
+	revisits?: OptionalRevisits,
 ): Uint8Array {
 	const types = alloc.uint8(ir.length);
 	work.bytes += types.byteLength;
@@ -190,17 +195,22 @@ export function inferTypes(
 		types[index] = kindsOf(ir, index, phis, saved, types, speculate);
 	work.visits += phis.phiValues.length;
 	work.visits += saved === undefined ? ir.length : 2 * ir.length;
-	widen(ir, indices, saved, types, speculate, alloc, work);
+	if (!widen(ir, indices, saved, types, speculate, alloc, work, revisits)) {
+		work.finished = false;
+		assumeAny(ir, phis, saved, types, speculate, work);
+	}
 	return types;
 }
 
 /**
- * What a solve cost: the operations and blocks it looked at, the edges it followed and the
- * words of its list, and the bytes of its columns.
+ * What a solve cost: the operations and blocks it looked at, the edges it followed, what it
+ * put on its list and the words of that it cleared and read, and the bytes of its columns.
  */
 export interface SolverWork {
 	visits: number;
 	bytes: number;
+	/** Whether the types are the narrowest, or its revisits ran out before that. */
+	finished: boolean;
 }
 
 /** What type inference asks of a family's analysis, the last two only when a type widens. */
@@ -227,7 +237,66 @@ function kindsOf(
 }
 
 /**
- * Evaluates again what reads a value whose type widened, until nothing does. The list is a
+ * Calls `visit` for each value that a jump back passes to a phi. One pass in order meets
+ * the value first when it comes before the phi, as a constant from outside the loop does.
+ */
+function forEachJumpBack(
+	ir: FamilyIr,
+	visit: (value: number, phi: number) => void,
+): void {
+	for (let block = 0; block < ir.blocks; block++) {
+		const last = ir.blockStart[block + 1]! - 1;
+		if (ir.op[last] !== Op.Jump || ir.a[last]! > block) continue;
+		const phi = ir.blockStart[ir.a[last]!]!;
+		for (let entry = 0; entry < ir.c[last]!; entry++)
+			visit(ir.operands[ir.b[last]! + entry]!, phi + entry);
+	}
+}
+
+/**
+ * Calls `visit` for each value that a phi or a restored slot may take from further on.
+ * Without those, one pass in order settles everything.
+ */
+function forEachLate(
+	ir: FamilyIr,
+	saved: SavedOperands | undefined,
+	work: SolverWork,
+	visit: (value: number, taker: number) => void,
+): void {
+	work.visits += ir.blocks;
+	forEachJumpBack(ir, (value, phi) => {
+		work.visits++;
+		visit(value, phi);
+	});
+	if (saved === undefined) return;
+	work.visits += ir.length;
+	for (let index = 0; index < ir.length; index++)
+		if (ir.op[index] === Op.Restore) visit(savedValue(ir, saved, index), index);
+}
+
+/**
+ * Makes the types hold that a solve left too narrow: what takes a value from further on may
+ * be anything, and with that known, one more pass in order widens the others enough.
+ */
+function assumeAny(
+	ir: FamilyIr,
+	phis: PhiIndex,
+	saved: SavedOperands | undefined,
+	types: Uint8Array,
+	speculate: boolean,
+	work: SolverWork,
+): void {
+	forEachLate(ir, saved, work, (value, taker) => {
+		if (value > taker) types[taker] = ANY;
+	});
+	for (let index = 0; index < ir.length; index++)
+		types[index]! |= kindsOf(ir, index, phis, saved, types, speculate);
+	work.visits += ir.length + phis.phiValues.length;
+}
+
+/**
+ * Evaluates again what reads a value whose type widened, until nothing does or `revisits`
+ * can't pay for the next one. Returns whether it got to the end. The list is a
  * bit per operation, taken in order and from the start again for a loop, so each value goes
  * through the very types that evaluating every operation in turn would give it. That matters
  * for `+`, whose result can depend on the order in which its operands become known.
@@ -240,12 +309,17 @@ function widen(
 	speculate: boolean,
 	alloc: Allocator,
 	work: SolverWork,
-): void {
+	revisits: OptionalRevisits | undefined,
+): boolean {
 	const list = alloc.int32((ir.length + 31) >>> 5);
 	/** A bit per word of the list that holds any, so that a round skips the others. */
 	const words = alloc.int32((list.length + 31) >>> 5);
-	work.bytes += list.byteLength + words.byteLength;
+	/** What a phi or restored slot takes when its turn comes, without reading its other inputs. */
+	const arriving = alloc.uint8(ir.length);
+	work.bytes += list.byteLength + words.byteLength + arriving.byteLength;
+	work.visits += list.length + words.length;
 	const revisit = (index: number) => {
+		work.visits++;
 		const word = index >>> 5;
 		list[word]! |= 1 << index;
 		words[word >>> 5]! |= 1 << word;
@@ -273,29 +347,17 @@ function widen(
 	};
 	/** Lists a phi or restored slot when it lacks a type of the value it takes. */
 	const take = (value: number, taker: number) => {
-		if ((types[value]! & ~types[taker]!) !== 0) revisit(taker);
+		if ((types[value]! & ~types[taker]!) === 0) return;
+		arriving[taker]! |= types[value]!;
+		revisit(taker);
 	};
 
-	// What came before the value it takes had yet to see its type.
-	work.visits += ir.blocks;
-	for (let block = 0; block < ir.blocks; block++) {
-		const last = ir.blockStart[block + 1]! - 1;
-		if (ir.op[last] !== Op.Jump || ir.a[last]! > block) continue;
-		const phi = ir.blockStart[ir.a[last]!]!;
-		for (let entry = 0; entry < ir.c[last]!; entry++)
-			take(ir.operands[ir.b[last]! + entry]!, phi + entry);
-		work.visits += ir.c[last]!;
-	}
-	if (saved !== undefined) {
-		work.visits += ir.length;
-		for (let index = 0; index < ir.length; index++)
-			if (ir.op[index] === Op.Restore) take(savedValue(ir, saved, index), index);
-	}
-	const { phis } = indices;
-	const { phiStart } = phis;
+	forEachLate(ir, saved, work, take);
 	for (let index = next(0); index >= 0;) {
-		work.visits += 1 + phiStart[index + 1]! - phiStart[index]!;
-		const kinds = kindsOf(ir, index, phis, saved, types, speculate);
+		if (revisits?.spend() === false) return false;
+		work.visits++;
+		const taken = arriving[index]!;
+		const kinds = taken === 0 ? typeOf(ir, index, types, speculate) : taken;
 		if ((kinds & ~types[index]!) !== 0) {
 			types[index]! |= kinds;
 			const { userStart, users } = indices.uses;
@@ -311,6 +373,7 @@ function widen(
 		index = next(index + 1);
 		if (index < 0) index = next(0);
 	}
+	return true;
 }
 
 function lowestBit(bits: number): number {
@@ -327,10 +390,14 @@ function lowestBit(bits: number): number {
  * the speculative code. Unlike `Type`, this is a speculation: code generation checks
  * every result for overflow, -0 and NaN and leaves the speculative code when one
  * occurs.
+ *
+ * `revisits` pays for each value that a phi spoils after the pass. When they run out, no
+ * phi of a loop stays, nor what follows from one.
  */
 export function inferInt32(
 	ir: FamilyIr,
 	indices: Indices,
+	revisits: OptionalRevisits,
 	alloc: Allocator = fresh,
 ): Uint8Array {
 	const int32 = alloc.uint8(ir.length);
@@ -343,40 +410,51 @@ export function inferInt32(
 			int32[index] = 1;
 	}
 	const { phiStart, phiValues } = indices.phis;
-	for (let index = 0; index < ir.length; index++) {
-		const op = ir.op[index]!;
-		if (int32[index] === 0 || !needsInt32Inputs(op)) continue;
-		if (op === Op.Phi) {
-			for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++)
-				if (int32[phiValues[entry]!] === 0) int32[index] = 0;
-		} else if (int32[ir.a[index]!] === 0) int32[index] = 0;
-		else if (op !== Op.Neg && op !== Op.ToNumber && int32[ir.b[index]!] === 0)
-			int32[index] = 0;
-	}
+	const removeInOrder = () => {
+		for (let index = 0; index < ir.length; index++) {
+			const op = ir.op[index]!;
+			if (int32[index] === 0 || !needsInt32Inputs(op)) continue;
+			if (op === Op.Phi) {
+				for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++)
+					if (int32[phiValues[entry]!] === 0) int32[index] = 0;
+			} else if (int32[ir.a[index]!] === 0) int32[index] = 0;
+			else if (op !== Op.Neg && op !== Op.ToNumber && int32[ir.b[index]!] === 0)
+				int32[index] = 0;
+		}
+	};
+	removeInOrder();
 	// Definitions come before their uses except over a jump back, so only a loop's phi can
-	// have read an input that was removed after it. Each value is removed once, so what
-	// follows looks at each use at most once.
+	// have read an input that was removed after it. The pass ends with those phis, and what
+	// follows from them is extra. Each value is removed once, so that looks at each use at
+	// most once.
 	const removed: Array<number> = [];
+	forEachJumpBack(ir, (value, phi) => {
+		if (int32[value] === 1 || int32[phi] === 0) return;
+		int32[phi] = 0;
+		removed.push(phi);
+	});
+	if (removed.length === 0) return int32;
+	let unpaid = false;
 	const remove = (value: number) => {
 		if (int32[value] === 0) return;
+		if (!revisits.spend()) unpaid = true;
 		int32[value] = 0;
 		removed.push(value);
 	};
-	for (let block = 0; block < ir.blocks; block++) {
-		const last = ir.blockStart[block + 1]! - 1;
-		if (ir.op[last] !== Op.Jump || ir.a[last]! > block) continue;
-		const phi = ir.blockStart[ir.a[last]!]!;
-		for (let passed = 0; passed < ir.c[last]!; passed++)
-			if (int32[ir.operands[ir.b[last]! + passed]!] === 0) remove(phi + passed);
-	}
-	if (removed.length === 0) return int32;
 	const { userStart, users } = indices.uses;
 	const { takerStart, takers } = indices.takers;
-	for (let value = removed.pop(); value !== undefined; value = removed.pop()) {
+	while (removed.length > 0 && !unpaid) {
+		const value = removed.pop()!;
 		for (let entry = userStart[value]!; entry < userStart[value + 1]!; entry++)
 			if (needsInt32Inputs(ir.op[users[entry]!]!)) remove(users[entry]!);
 		for (let entry = takerStart[value]!; entry < takerStart[value + 1]!; entry++)
 			remove(takers[entry]!);
+	}
+	if (unpaid) {
+		forEachJumpBack(ir, (value, phi) => {
+			if (value > phi) int32[phi] = 0;
+		});
+		removeInOrder();
 	}
 	return int32;
 }

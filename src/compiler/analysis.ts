@@ -36,10 +36,11 @@ export type AnalysisConsumer =
 
 /**
  * Why a revision's answers are gone: a pass replaced its IR, its consumer left it
- * unfinished, as after a throw, its last consumer was done, or the worker needed the
- * room before the next consumer came.
+ * unfinished, as after a throw, its last consumer was done, the worker needed the
+ * room before the next consumer came, or the quota ran out before the types were as
+ * narrow as the next consumer may need them.
  */
-export type AnswerLoss = "replaced" | "cancelled" | "finished" | "evicted";
+export type AnswerLoss = "replaced" | "cancelled" | "finished" | "evicted" | "too wide";
 
 export interface QuestionCounts {
 	requests: number;
@@ -317,6 +318,10 @@ export class OptionalRevisits {
  * Linking replaces callees without moving a value, so what it returns starts with all
  * but the types (`relink`).
  *
+ * A consumer that could do without the types passes the quota that they may take from.
+ * Types that ran out of it hold, but another consumer may need narrower ones, so they end
+ * with the analysis.
+ *
  * The answers are views of a buffer that the worker's next analysis reuses. Ending an
  * analysis zeroes them and makes further requests throw. A consumer never stores them
  * beyond its own work, and never in a module's resident families.
@@ -325,17 +330,21 @@ export class FamilyAnalysis {
 	readonly ir: FamilyIr;
 	readonly #consumer: AnalysisConsumer;
 	readonly #diary: Diary | undefined;
+	readonly #revisits: OptionalRevisits | undefined;
 	#answers: Answers;
 	#takenBytes: number;
+	readonly #tooWide: Array<"types" | "speculativeTypes"> = [];
 
 	private constructor(
 		ir: FamilyIr,
 		consumer: AnalysisConsumer,
+		revisits: OptionalRevisits | undefined,
 		taken: Waiting,
 		previous: Diary | undefined,
 	) {
 		this.ir = ir;
 		this.#consumer = consumer;
+		this.#revisits = revisits;
 		this.#answers = taken.answers;
 		this.#takenBytes = taken.bytes;
 		if (observer !== undefined)
@@ -350,9 +359,13 @@ export class FamilyAnalysis {
 	 * analysis is still live on this worker ends. That is how a consumer that threw
 	 * gives up its views, so no consumer has to catch.
 	 */
-	static begin(ir: FamilyIr, consumer: AnalysisConsumer): FamilyAnalysis {
+	static begin(
+		ir: FamilyIr,
+		consumer: AnalysisConsumer,
+		revisits?: OptionalRevisits,
+	): FamilyAnalysis {
 		if (live !== undefined) live.#end("cancelled");
-		live = new FamilyAnalysis(ir, consumer, takeWaiting(ir), undefined);
+		live = new FamilyAnalysis(ir, consumer, revisits, takeWaiting(ir), undefined);
 		return live;
 	}
 
@@ -369,7 +382,13 @@ export class FamilyAnalysis {
 	replace(ir: FamilyIr): FamilyAnalysis {
 		if (ir === this.ir) return this;
 		this.#end("replaced");
-		live = new FamilyAnalysis(ir, this.#consumer, nothingWaited(), this.#diary);
+		live = new FamilyAnalysis(
+			ir,
+			this.#consumer,
+			this.#revisits,
+			nothingWaited(),
+			this.#diary,
+		);
 		return live;
 	}
 
@@ -381,6 +400,10 @@ export class FamilyAnalysis {
 	/** Ends the analysis and leaves its answers to the revision's next consumer. */
 	handOver(): void {
 		this.#assertLive();
+		for (const question of this.#tooWide) {
+			this.#answers[question] = undefined;
+			this.#diary?.lost.set(question, "too wide");
+		}
 		wait(this.ir, this.#answers);
 		// What this consumer took over waits again.
 		this.#takenBytes = 0;
@@ -512,8 +535,9 @@ export class FamilyAnalysis {
 
 	#solve(question: "types" | "speculativeTypes", speculate: boolean): Uint8Array {
 		this.#begin(question);
-		const work = { visits: 0, bytes: 0 };
-		const types = inferTypes(this.ir, this, speculate, buffer, work);
+		const work = { visits: 0, bytes: 0, finished: true };
+		const types = inferTypes(this.ir, this, speculate, buffer, work, this.#revisits);
+		if (!work.finished) this.#tooWide.push(question);
 		this.#computed(question, work.visits, work.bytes);
 		return types;
 	}
