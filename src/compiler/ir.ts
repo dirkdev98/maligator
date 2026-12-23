@@ -1516,6 +1516,50 @@ export function familyIr(
 	};
 }
 
+/**
+ * Whether two revisions of one family are the same but for their headers, which it leaves
+ * to the caller. Table entries that are equal but not identical count as a difference.
+ */
+export function sameBody(one: FamilyIr, other: FamilyIr): boolean {
+	return (
+		one.length === other.length &&
+		one.blocks === other.blocks &&
+		sameIntegers(one.op, other.op) &&
+		sameIntegers(one.a, other.a) &&
+		sameIntegers(one.b, other.b) &&
+		sameIntegers(one.c, other.c) &&
+		sameIntegers(one.position, other.position) &&
+		sameIntegers(one.blockStart, other.blockStart) &&
+		sameIntegers(one.operands, other.operands) &&
+		sameEntries(one.constants, other.constants) &&
+		sameEntries(one.callees, other.callees) &&
+		sameEntries(one.bindings, other.bindings) &&
+		sameEntries(one.closures, other.closures) &&
+		sameEntries(one.constantRefs, other.constantRefs) &&
+		sameEntries(one.names, other.names) &&
+		sameEntries(one.literals, other.literals)
+	);
+}
+
+/** Apart from `sameEntries`, whose loop is slow for the many kinds of arrays it sees. */
+function sameIntegers<Column extends Int32Array | Uint8Array>(
+	one: Column,
+	other: Column,
+): boolean {
+	if (one.length !== other.length) return false;
+	for (let index = 0; index < one.length; index++)
+		if (one[index] !== other[index]) return false;
+	return true;
+}
+
+/** Compares with `Object.is`, since 0 and -0 are different constants and NaN is one. */
+function sameEntries<Entry>(one: ArrayLike<Entry>, other: ArrayLike<Entry>): boolean {
+	if (one.length !== other.length) return false;
+	for (let index = 0; index < one.length; index++)
+		if (!Object.is(one[index], other[index])) return false;
+	return true;
+}
+
 function existingJumpArgument(
 	graph: Graph,
 	predecessor: number,

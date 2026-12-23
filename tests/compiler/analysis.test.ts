@@ -25,8 +25,9 @@ import {
 	forEachValueOperand,
 	Op,
 	OP_NAMES,
+	sameBody,
 } from "../../src/compiler/ir.ts";
-import type { FamilyIr } from "../../src/compiler/ir.ts";
+import type { FamilyHeader, FamilyIr } from "../../src/compiler/ir.ts";
 import { optimize } from "../../src/compiler/optimize.ts";
 import { lowerSuspensions } from "../../src/compiler/suspend.ts";
 import { analyzeInt32, inferInt32, Type } from "../../src/compiler/types.ts";
@@ -168,11 +169,11 @@ describe("types are solved on first use", () => {
 		["with the literal last", 'function f(a, i) { return a[i] === "*" }', "UnitEq", 1],
 		["with the literal first", 'function f(a, i) { return "*" !== a[i] }', "UnitNe", 1],
 		[
-			// The rewrite before the fusion asks whether adding to `i` can run code.
+			// The rewrite before the fusion asks as well, whether adding to `i` can run code.
 			"in a scanning loop",
 			'function f(text, n) { let i = 0; while (text[i] === " ") i = i + n; return i }',
 			"UnitEq",
-			2,
+			1,
 		],
 	])(
 		"a character comparison %s solves once per revision and keeps the element read",
@@ -287,6 +288,28 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 		expect(usesOf(reports, ir, "optimize")).toEqual({ asked: true, computations: 1 });
 		expect(usesOf(reports, ir, consumer)).toEqual({ asked: true, computations: 0 });
 	});
+
+	test.each([
+		["arm64", "[x]", ARM64],
+		["arm64", "(x - 0) + 1", ARM64],
+		["x64", "[x]", X64],
+		["x64", "(x - 0) + 1", X64],
+	] as const)(
+		"%s emits %s from the operand uses that the first pass computed",
+		(consumer, result, target) => {
+			let module!: AnalyzedModule;
+			const reports = observed(() => {
+				module = lower(
+					`export function f(x) { return ${result} } export function g(x) { return Math.hypot(x) }`,
+				);
+				for (const name of ["g", "f"]) emit(module, name, target);
+			});
+			// Every revision of `f` counts, also one that a pass replaced.
+			const revisions = reports.filter(({ ir }) => ir.name === "f");
+			expect(computations(revisions, "uses")).toBe(1);
+			expect(usesOf(reports, module.family("f"), consumer).asked).toBe(true);
+		},
+	);
 
 	test("arm64 emits f again with far branches without asking again", () => {
 		let module!: AnalyzedModule;
@@ -424,6 +447,57 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 			expect(object(source, fillWorker)).toBe(object(source, () => {}));
 		});
 	});
+});
+
+test.each([
+	["constants", "function f(g) { g(1, 'one', true, null, undefined, -0, NaN) }"],
+	["a branch", "function f(c, x, y) { return c ? x : y }"],
+	[
+		"a loop",
+		"function f(n, g) { let sum = 0; for (let i = 0; i < n; i = i + 1) sum = sum + g(i); return sum }",
+	],
+	[
+		"a handler",
+		"function f(g, x) { let y = x; try { y = g(x) } catch (e) { return [e, y] } return y }",
+	],
+	["a suspension", "async function f(g, x) { await g(x); return x }"],
+])("optimizing %s that nothing can improve returns the same function", (_, source) => {
+	const ir = family(source);
+	expect(optimize(ir)).toBe(ir);
+});
+
+test("a change in any column of a body makes it another body", () => {
+	const ir = family(
+		"function f(g, x) { let y = { x }; for (const z of g(x, 1.5)) y = () => z; return y.a }",
+	);
+	// What `sameBody` leaves to its caller.
+	const header: ReadonlySet<string> = new Set<keyof FamilyHeader>([
+		"name",
+		"kind",
+		"params",
+		"functionName",
+		"functionLength",
+		"constructible",
+		"classConstructor",
+		"async",
+		"generator",
+		"sloppy",
+		"moduleEntry",
+		"entry",
+		"signature",
+	]);
+	type Column = number | Int32Array | ReadonlyArray<unknown>;
+	const changed = (column: Column) => {
+		if (typeof column === "number") return column + 1;
+		if (column instanceof Array)
+			return column.length === 0 ? [undefined] : [...column].with(-1, undefined);
+		return column.length === 0 ? Int32Array.of(1) : column.with(-1, column.at(-1)! + 1);
+	};
+	expect(sameBody(ir, { ...ir })).toBe(true);
+	const columns: ReadonlyArray<[string, Column]> = Object.entries(ir);
+	for (const [name, column] of columns)
+		if (!header.has(name))
+			expect(sameBody(ir, { ...ir, [name]: changed(column) }), name).toBe(false);
 });
 
 describe("answers belong to one revision and one assumption", () => {

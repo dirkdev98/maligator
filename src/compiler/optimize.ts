@@ -17,6 +17,7 @@ import {
 	Op,
 	RUNTIME,
 	runtime,
+	sameBody,
 	toGraph,
 } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
@@ -526,7 +527,10 @@ function rewrite(
 		}
 		graph.blocks[target] = body;
 	}
-	return compact(graph, find);
+	// Judged by the result: laying a graph out again can move blocks and drop table entries
+	// even when nothing above changed an operation.
+	const rebuilt = compact(graph, find);
+	return sameBody(ir, rebuilt) ? ir : rebuilt;
 }
 
 /**
