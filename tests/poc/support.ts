@@ -359,11 +359,12 @@ export function cleanCopy(target: Project): Project {
 export function controlBuild(
 	target: Project,
 	pack: string,
+	args: ReadonlyArray<string> = [],
 ): { readonly trace: TraceDocument; readonly executable: Buffer } {
 	const control = cleanCopy(target);
 	const trace = requireBuild(
 		"control",
-		build(control, pack, ["--workers", "0", "--persist", "off"]),
+		build(control, pack, [...args, "--workers", "0", "--persist", "off"]),
 	);
 	return { trace, executable: readFileSync(control.output) };
 }

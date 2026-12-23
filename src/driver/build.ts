@@ -3046,19 +3046,20 @@ class BuildRun {
 	/**
 	 * Publishes the previous product unchanged when this production build would link
 	 * exactly what it was linked from: the same archives, by content digest, in the same
-	 * order with the same symbol order and the same installers, against the same pack
-	 * (part of the head's key) at the same destination. `ld` is deterministic, so a link
-	 * would reproduce the product byte for byte; an edit that changed a module's bytes but
-	 * none of its code then costs no link. The destination must still verify as that
-	 * product, exactly as for an unchanged build, and the archives stay as verified as for
-	 * any link: a later link checks them again. Returns undefined when the build has to
-	 * link.
+	 * order with the same symbol order, the same installers and the same source root,
+	 * against the same pack (part of the head's key) at the same destination. `ld` is
+	 * deterministic, so a link would reproduce the product byte for byte; an edit that
+	 * changed a module's bytes but none of its code then costs no link. The destination
+	 * must still verify as that product, exactly as for an unchanged build, and the
+	 * archives stay as verified as for any link: a later link checks them again. Returns
+	 * undefined when the build has to link.
 	 */
 	#keep(publication: Publication): PublishedProduct | undefined {
 		const { trace, previous } = this.#c;
 		const head = previous?.head;
 		if (
 			head?.product.placement !== "production" ||
+			head.root !== this.#rootDirectory ||
 			head.assetDigest !== this.#assetDigest
 		)
 			return undefined;
@@ -3933,6 +3934,8 @@ class BuildRun {
 		const { head, identities } = previous;
 		if (head.assetDigest !== this.#assetDigest)
 			return decline("embedded asset data changed");
+		if (head.root !== this.#rootDirectory)
+			return decline("the directory that stack traces name files from changed");
 		const current = identityOf(output);
 		let image = session.image;
 		if (

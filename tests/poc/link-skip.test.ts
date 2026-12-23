@@ -1,12 +1,20 @@
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import {
+	appendFileSync,
+	readFileSync,
+	symlinkSync,
+	unlinkSync,
+	writeFileSync,
+} from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import {
 	build,
 	buildsNative,
 	cleanCopy,
+	controlBuild,
 	executableDigest,
 	matchesNode,
+	patchesMachO,
 	preparedPack,
 	project,
 	removeProjects,
@@ -56,6 +64,40 @@ console.log(next(1));
 		expect(build(clean, pack).status).toBe(0);
 		expect(executableDigest(target)).toBe(executableDigest(clean));
 	});
+
+	test.each([
+		{ product: "production executable", args: [] },
+		{ product: "portable image", args: ["--product", "portable"] },
+		...(patchesMachO
+			? [{ product: "development executable", args: ["--placement", "development"] }]
+			: []),
+	])(
+		"a $product whose source root moved to identical files names the new root in stack traces",
+		({ args }) => {
+			const main = "console.log(new Error('here').stack)\n";
+			const files = sourceProject({
+				"first/package.json": '{ "type": "module" }\n',
+				"first/main.js": main,
+				"second/package.json": '{ "type": "module" }\n',
+				"second/main.js": main,
+			});
+			const link = path.join(files.graph.root, "current");
+			const target = {
+				...files,
+				graph: { ...files.graph, entry: path.join(link, "main.js") },
+			};
+			symlinkSync("first", link);
+			expect(build(target, pack, args).status).toBe(0);
+			unlinkSync(link);
+			symlinkSync("second", link);
+			const { status, stderr, trace } = build(target, pack, args);
+			expect(status, stderr).toBe(0);
+			expect(trace!.families.filter(({ action }) => action === "emitted")).toEqual([]);
+			expect(
+				readFileSync(target.output).equals(controlBuild(target, pack, args).executable),
+			).toBe(true);
+		},
+	);
 
 	test("an edit that leaves every link input unchanged links when the executable is not the recorded product", () => {
 		const target = project();
