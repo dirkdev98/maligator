@@ -108,7 +108,7 @@ import {
 	RealmHeapType,
 	VM_STACK_LIMIT_OFFSET,
 } from "./abi.ts";
-import { FamilyAnalysis } from "./analysis.ts";
+import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import {
 	addImm,
 	addImmHigh,
@@ -334,6 +334,8 @@ export interface CodegenInputs {
 	readonly calleeRow: (index: number) => string;
 	/** How many runtime calls may get a guarded hit in front of them. */
 	readonly guards: () => number;
+	/** How many `OptionalRevisits` the plan of the family left. */
+	readonly revisits: number;
 	/** In an owner: the binding held by each capture vector slot. */
 	readonly layout: ReadonlyArray<string>;
 	/** In a closure: the vector slot of each owner binding it reads. */
@@ -644,13 +646,20 @@ function planVersions(
 	ir: FamilyIr,
 	body: Body,
 	mode: AllocationMode,
+	revisits: number,
 	alloc: Allocator,
 ): Versions {
 	const count = ir.length;
 	const { analysis } = body;
 	const types = analysis.speculativeTypes;
 	const int32 = inferInt32(ir, analysis, alloc);
-	const { hazards, nonNegative } = analyzeInt32(ir, analysis, int32, alloc);
+	const { hazards, nonNegative } = analyzeInt32(
+		ir,
+		analysis,
+		int32,
+		new OptionalRevisits(revisits),
+		alloc,
+	);
 	// A bitwise operator's helper returns a BigInt for an operand whose ToNumeric is
 	// one, which only an object or a BigInt can produce; `>>>` throws for it instead.
 	const mayBeBigInt = (value: number) =>
@@ -908,6 +917,7 @@ function emit(
 		ir,
 		body,
 		mode,
+		inputs.revisits,
 		scratch,
 	);
 

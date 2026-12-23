@@ -1,7 +1,11 @@
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
-import { FamilyAnalysis, observeAnalyses } from "../../src/compiler/analysis.ts";
+import {
+	FamilyAnalysis,
+	observeAnalyses,
+	OptionalRevisits,
+} from "../../src/compiler/analysis.ts";
 import type { AnalysisReport, Question } from "../../src/compiler/analysis.ts";
 import {
 	analyzeModule,
@@ -19,9 +23,9 @@ import {
 import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { optimize } from "../../src/compiler/optimize.ts";
 import { lowerSuspensions } from "../../src/compiler/suspend.ts";
-import { inferInt32, Type } from "../../src/compiler/types.ts";
+import { analyzeInt32, inferInt32, Type } from "../../src/compiler/types.ts";
 import { repositoryRoot, sha256 } from "./program.ts";
-import { solvedInt32, solvedTypes } from "./type-oracle.ts";
+import { solvedInt32, solvedRanges, solvedTypes } from "./type-oracle.ts";
 
 const QUESTIONS: ReadonlyArray<Question> = [
 	"phis",
@@ -578,20 +582,29 @@ test.each([
 		readFileSync(path.join(repositoryRoot, file), "utf8"),
 		{ digest: sha256 },
 	);
+	/** What each family has left for its bounds. */
+	const left = new Map<FamilyIr, number>();
 	const irs = module.outline.families.flatMap(({ name }) => {
 		const ir = module.family(name);
 		const resumable = lowerSuspensions(ir);
+		for (const revision of [ir, resumable]) left.set(revision, module.revisits(name));
 		return resumable === ir ? [ir] : [ir, resumable];
 	});
 	expect(irs.length).toBeGreaterThan(0);
 	const expectFresh = (analysis: FamilyAnalysis) => {
 		const { ir } = analysis;
+		const int32 = inferInt32(ir, analysis);
+		const revisits = new OptionalRevisits(left.get(ir)!);
+		const ranges = analyzeInt32(ir, analysis, int32, revisits);
+		const solved = solvedRanges(ir, int32);
 		const agree =
 			JSON.stringify(columnUses(analysis)) === JSON.stringify(walkedUses(ir)) &&
 			JSON.stringify(columnPhis(analysis)) === JSON.stringify(walkedPhis(ir)) &&
 			Buffer.compare(analysis.speculativeTypes, solvedTypes(ir, true)) === 0 &&
 			Buffer.compare(analysis.types, solvedTypes(ir)) === 0 &&
-			Buffer.compare(inferInt32(ir, analysis), solvedInt32(ir)) === 0;
+			Buffer.compare(int32, solvedInt32(ir)) === 0 &&
+			Buffer.compare(ranges.hazards, solved.hazards) === 0 &&
+			Buffer.compare(ranges.nonNegative, solved.nonNegative) === 0;
 		expect(agree, ir.name).toBe(true);
 	};
 	for (const [at, ir] of irs.entries()) {

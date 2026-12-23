@@ -170,6 +170,8 @@ export interface FamilyPlan {
 	readonly sourceOffset: (position: number) => number;
 	/** How many runtime calls a backend may put a guarded hit in front of. */
 	readonly guards: () => number;
+	/** How many `OptionalRevisits` of the family are left for a backend. */
+	readonly revisits: number;
 }
 
 export interface PlanOptions {
@@ -286,6 +288,7 @@ export function planFamily(
 		positions: withCopiedPositions(module.positions(name), copied),
 		sourceOffset: (position) => sourcePosition(position, copied),
 		guards: () => guardsLeft(body, linked, called),
+		revisits: revisits.left,
 	};
 }
 
@@ -1039,6 +1042,7 @@ export function emitFamily(
 					return row;
 				},
 				guards: plan.guards,
+				revisits: plan.revisits,
 				layout: inputs.layout,
 				slots: new Map(inputs.slots),
 			},

@@ -274,8 +274,9 @@ const LEAST_REVISITS = 8;
 /**
  * What the passes may look at again in one family for work that they can leave out: a
  * quarter of the operations it was lowered to. They share it in the order they run, from
- * lowering to the plan of the family, so a pass gets what those before it left. That
- * follows from the family alone, so neither workers nor caches can change the outcome.
+ * lowering through the plan of the family to its machine code, so a pass gets what those
+ * before it left. That follows from the family alone, so neither workers nor caches can
+ * change the outcome.
  */
 export class OptionalRevisits {
 	#left: number;

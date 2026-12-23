@@ -17,6 +17,7 @@ import {
 	DEFINITION_SEGMENT,
 	definitionSymbol,
 } from "../../../src/compiler/abi.ts";
+import { OptionalRevisits } from "../../../src/compiler/analysis.ts";
 import { generate } from "../../../src/compiler/codegen.ts";
 import { definitionRow } from "../../../src/compiler/compile.ts";
 import { Op } from "../../../src/compiler/ir.ts";
@@ -199,6 +200,7 @@ const objects = families.map((ir) => {
 			throw new Error("synthetic families create no function values");
 		},
 		guards: () => 0,
+		revisits: OptionalRevisits.of(ir).left,
 		layout: [],
 		slots: new Map(),
 	});

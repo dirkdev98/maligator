@@ -624,6 +624,41 @@ describe.skipIf(!canLink)("allocated registers against spill-only frames", () =>
 		agreeWithNode(NUMBERS);
 	});
 
+	test("loops agree whose bounds stay unknown, and counters that stop at the end of int32 or pass it", () => {
+		agreeWithNode(
+			`
+// Each variable feeds the others, so nothing about one of them can be told in time.
+function tangled() {
+  const seen = [];
+  let p = 1, q = 2, r = 3, s = 5, trail = 0;
+  for (let i = 0; i < 60; i++) {
+    const t = q - r;
+    q = r - s; r = s - p; s = p - t; p = t;
+    trail = (trail + i * 1000) % 977;
+    if (i % 12 === 11) seen.push(p, q, r, s, trail);
+  }
+  return seen.join();
+}
+function edge(rounds) {
+  let a = 2147483640, b = 2147483646, c = -2147483640, d = 7;
+  for (let i = 0; i < rounds; i++) {
+    const t = b - d;
+    b = a - 1; a = d - c; c = t - a; d = c - b;
+  }
+  return [a, b, c, d].join();
+}
+function up() { let n = 0; for (let i = 2147483645; i < 2147483647; i++) n += i; return n }
+function past() { let last = 0; for (let i = 2147483645; i <= 2147483647; i++) { last = i + 1; if (last > 2147483649) break } return last }
+function down() { let last = 0; for (let i = -2147483646; i >= -2147483648; i--) last = i - 1; return last }
+function twice() { const all = []; for (let i = 1; i < 2147483647; i *= 2) all.push(i * 2); return all.join() }
+console.log(tangled(), up(), past(), down(), twice());
+for (let rounds = 0; rounds < 9; rounds++) console.log(edge(rounds));
+`,
+			undefined,
+			[[]],
+		);
+	});
+
 	describe("array mutation and Math calls", () => {
 		test("push leaves a hole absent", () => {
 			agreeWithNode(

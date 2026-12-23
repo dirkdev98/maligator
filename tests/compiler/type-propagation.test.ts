@@ -1,13 +1,23 @@
 import { describe, expect, test } from "vitest";
-import { FamilyAnalysis, observeAnalyses } from "../../src/compiler/analysis.ts";
+import {
+	FamilyAnalysis,
+	observeAnalyses,
+	OptionalRevisits,
+} from "../../src/compiler/analysis.ts";
 import type { AnalysisReport } from "../../src/compiler/analysis.ts";
-import { analyzeModule } from "../../src/compiler/compile.ts";
+import {
+	analyzeModule,
+	emitFamily,
+	localInputs,
+	planFamily,
+} from "../../src/compiler/compile.ts";
+import type { AllocationMode } from "../../src/compiler/compile.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { lowerSuspensions } from "../../src/compiler/suspend.ts";
-import { inferInt32, Type } from "../../src/compiler/types.ts";
+import { analyzeInt32, Hazard, inferInt32, Type } from "../../src/compiler/types.ts";
 import { sha256, watched } from "./program.ts";
-import { solvedInt32, solvedTypes } from "./type-oracle.ts";
+import { solvedInt32, solvedRanges, solvedTypes } from "./type-oracle.ts";
 
 /**
  * Owner: I, types updated from changed definitions. Every operation is evaluated once, in
@@ -258,5 +268,173 @@ describe("a change that one variable hands to the next in every round follows th
 		const int32 = [...inferInt32(whole!, analysis)];
 		analysis.finish();
 		expect(int32).toEqual([...solvedInt32(whole!)]);
+	});
+});
+
+describe("the bounds of int32 values", () => {
+	/**
+	 * What `analyzeInt32` proves about `ir` with a quota, next to what the solver without one
+	 * proves: each exit that an operation doesn't need and each value that isn't negative.
+	 */
+	const prove = (ir: FamilyIr, revisits = OptionalRevisits.of(ir)) => {
+		const analysis = FamilyAnalysis.begin(ir, "arm64");
+		const int32 = inferInt32(ir, analysis);
+		const found = analyzeInt32(ir, analysis, int32, revisits);
+		analysis.finish();
+		const claims = ({ hazards, nonNegative }: typeof found) =>
+			[...int32.keys()]
+				.filter((index) => int32[index] === 1)
+				.flatMap((index) => [
+					...Object.entries(Hazard)
+						.filter(([, bit]) => (hazards[index]! & bit) === 0)
+						.map(([hazard]) => `${index} without ${hazard}`),
+					...(nonNegative[index] === 1 ? [`${index} not negative`] : []),
+				]);
+		return { proven: claims(found), provable: claims(solvedRanges(ir, int32)) };
+	};
+	/** Whether stepping the counter of `f`'s only loop can leave the int32 range. */
+	const stepOverflows = (ir: FamilyIr) => {
+		const step = ir.op.indexOf(Op.Add);
+		return !prove(ir).proven.includes(`${step} without overflow`);
+	};
+
+	/** Each variable feeds the others, so no guess about one holds, but `trail` is bounded. */
+	const TANGLED = `function f() {
+	let a = 1, b = 2, c = 3, d = 5, trail = 0;
+	for (let i = 0; i < 40; i++) {
+		const e = b - c;
+		b = c - d; c = d - a; d = a - e; a = e;
+		trail = (trail + i * 1000) % 977;
+	}
+	return a + b + c + d + trail;
+}`;
+
+	test("take one look at each value of a function without a loop", () => {
+		const ir = family(
+			`function f(n) { let x = n & 255; ${"x = x < 100 ? x * 2 + 1 : x - 3; ".repeat(50)} return x }`,
+		);
+		let reads = 0;
+		const b = watched(ir.b, () => reads++);
+		const analysis = FamilyAnalysis.begin(ir, "arm64");
+		const int32 = inferInt32(ir, analysis);
+		analyzeInt32({ ...ir, b }, analysis, int32, new OptionalRevisits(0));
+		analysis.finish();
+		expect(reads).toBeLessThan(2 * ir.length);
+		const { proven, provable } = prove(ir, new OptionalRevisits(0));
+		expect(proven).toEqual(provable);
+	});
+
+	test.each([
+		["i = 2147483645; i < 2147483647; i++", false],
+		["i = 2147483645; i <= 2147483647; i++", true],
+		["i = 0; i < 2147483646; i += 2", false],
+		["i = 1; i < 2147483647; i += 2", true],
+		["i = -2147483646; i > -2147483648; i += -1", false],
+		["i = -2147483646; i >= -2147483648; i += -1", true],
+	])("tell whether the counter of a loop leaves int32: %s", (loop, leaves) => {
+		const ir = family(`function f(go) { for (let ${loop}) go(i) }`);
+		expect(stepOverflows(ir)).toBe(leaves);
+	});
+
+	test.each([
+		["a tangle of variables", TANGLED],
+		[
+			"a binary search",
+			"function f(list, key) { let low = 0, high = 1000; while (low < high) { const middle = (low + high) >>> 1; if (list[middle] < key) low = middle + 1; else high = middle } return low - 1 }",
+		],
+		[
+			"a depth in a loop inside a loop",
+			"function f(go) { let depth = 0, sum = 0; for (let i = 0; i < 50; i++) { for (let j = i; j < 100; j++) { if (go(j)) depth++; else if (depth > 0) depth--; sum = (sum * 31 + depth) % 1000 } sum = 1 - sum } return sum + depth }",
+		],
+		[
+			"flags and a hash",
+			"function f(go) { let flags = 0, hash = 7; while (go(flags, hash)) { flags = (flags & ~4) | 1; if (go()) flags ^= 2; hash = (hash * 33 + flags) | 0 } return flags * 1000 }",
+		],
+		[
+			"a limit that moves with the loop",
+			"function f(n, go) { const x = n | 0; let y = 1, z = 2; while (go()) { if (x > y) go(x - 1000); y = 1 - z; z = y + z } return y }",
+		],
+	])("claim nothing false about %s, wherever the quota runs out", (_, source) => {
+		const ir = family(source);
+		for (let quota = 0; quota <= 2 * ir.length; quota++) {
+			const { proven, provable } = prove(ir, new OptionalRevisits(quota));
+			const claimable = new Set(provable);
+			expect(
+				proven.filter((claim) => !claimable.has(claim)),
+				`${quota}`,
+			).toEqual([]);
+		}
+	});
+
+	describe("get what the passes before them left of the one quota that a function has", () => {
+		const quotaOf = (source: string) => {
+			const module = analyzeModule("main.js", "dependency", source, { digest: sha256 });
+			return new OptionalRevisits(module.revisits("f"));
+		};
+		test.each([
+			[
+				"trial division",
+				"function f(limit) { let count = 0, sum = 0; for (let value = 2; value < limit; value++) { let prime = true; for (let divisor = 2; divisor * divisor <= value; divisor++) if (value % divisor === 0) { prime = false; break } if (prime) { count++; sum = (sum + value) % 1000000007 } } return count + sum }",
+			],
+			[
+				"a list in a string",
+				"function f(text) { let end = 0, start = 0; const list = []; for (let i = 0, length = text.length; i < length; i++) { switch (text.charCodeAt(i)) { case 32: if (start === end) start = end = i + 1; break; case 44: list.push(text.substring(start, end)); start = end = i + 1; break; default: end = i + 1 } } list.push(text.substring(start, end)); return list }",
+			],
+			[
+				"a pattern with a star",
+				'function f(text, pattern) { let at = 0, next = 0, star = -1, match = 0; while (at < text.length) { if (next < pattern.length && (pattern[next] === text[at] || pattern[next] === "*")) { if (pattern[next] === "*") { star = next; match = at; next++ } else { at++; next++ } } else if (star !== -1) { next = star + 1; match++; at = match } else return false } while (next < pattern.length && pattern[next] === "*") next++; return next === pattern.length }',
+			],
+		])("which is enough for %s, whose counters are Numbers anyway", (_, source) => {
+			const { proven, provable } = prove(family(source), quotaOf(source));
+			expect(proven).toEqual(provable);
+		});
+
+		/** The operations of a loop after `updates` of a variable, or a field, and its code. */
+		const compiled = (updates: number, record: boolean, allocation: AllocationMode) => {
+			const [made, total] = record ? ["p = { n: 0 }", "p.n"] : ["n = 0", "n"];
+			const source = `export function f(go, x) {
+	let ${made}; ${Array.from({ length: updates }, (_, at) => `if (x.p${at}) ${total} = ${at};`).join(" ")}
+	for (let i = 0; i < 1000; i++) go(i * 3);
+	return ${total}
+}`;
+			const module = analyzeModule("main.js", "dependency", source, { digest: sha256 });
+			const summary = module.outline.families.find(({ name }) => name === "f")!;
+			const inputs = localInputs(module.outline, summary);
+			const target = { arch: "arm64", minimumOs: "15.0", sdk: "15.0" } as const;
+			return {
+				operations: [...planFamily(module, "f", inputs).ir.op],
+				size: emitFamily(module, "f", inputs, { ...target, allocation }).text.length,
+			};
+		};
+		test.each<readonly [AllocationMode]>([["linear-scan"], ["spill-only"]])(
+			"so a loop keeps its checks after a record that took it all, with %s",
+			(allocation) => {
+				const [short, shortRecord] = [false, true].map((record) =>
+					compiled(4, record, allocation),
+				);
+				expect(shortRecord).toEqual(short);
+				const [long, longRecord] = [false, true].map((record) =>
+					compiled(6, record, allocation),
+				);
+				expect(longRecord!.operations).toEqual(long!.operations);
+				expect(longRecord!.size).toBeGreaterThan(long!.size);
+			},
+		);
+	});
+
+	test("rule out the code behind a comparison with a sum that never is an int32", () => {
+		const ir = family(
+			"function f(go) { const one = go() | 0; for (let i = 2147483646; i > 255; i--) { i += 1073741823; if (one === i) go(one * 3) } }",
+		);
+		const { proven, provable } = prove(ir, new OptionalRevisits(Infinity));
+		expect(proven).toContain(`${ir.op.indexOf(Op.Mul)} without overflow`);
+		expect(proven).toEqual(provable);
+	});
+
+	test("prove less when the quota of a function runs out, and all of it without one", () => {
+		const ir = family(TANGLED);
+		const { proven, provable } = prove(ir);
+		expect(proven.length).toBeLessThan(provable.length);
+		expect(prove(ir, new OptionalRevisits(Infinity)).proven).toEqual(provable);
 	});
 });

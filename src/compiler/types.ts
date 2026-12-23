@@ -1,4 +1,4 @@
-import type { FamilyAnalysis } from "./analysis.ts";
+import type { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { dominates } from "./dominators.ts";
 import {
 	isBinary,
@@ -397,6 +397,25 @@ function needsInt32Inputs(op: number): boolean {
 	}
 }
 
+/** Whether `op` bounds its result by one operand however large the other one is. */
+function boundsAnyResult(op: number): boolean {
+	return (
+		op === Op.Mod ||
+		op === Op.BitAnd ||
+		op === Op.ShiftRight ||
+		op === Op.ShiftRightUnsigned
+	);
+}
+
+/** How a value that a loop passes to its phi follows from that phi. */
+interface Steps {
+	/** What the first of `links` starts from: the phi, any bounds, or a value not known yet. */
+	readonly from: "phi" | "bounds" | "unknown";
+	readonly links: ReadonlyArray<number>;
+	readonly up: boolean;
+	readonly down: boolean;
+}
+
 /** The exits a speculated int32 operation may need, as bits of `Int32Facts.hazards`. */
 export const Hazard = {
 	/** The exact result can leave the int32 range. */
@@ -430,39 +449,57 @@ export interface Int32Facts {
  * successor dominates, when that successor has no other predecessor. This is what
  * proves `for (let j = 0; j < 3; j = j + 1)` never overflows, which matters beyond
  * the checks themselves: an operation without exits never needs the doubles version.
- * Loop phis widen to the int32 limits after a few rounds, and two descending rounds
- * then recover the bounds the branch conditions imply.
+ *
+ * A definition comes before its uses, so one pass in order settles every value that no
+ * jump back reaches. A loop's phi starts with a guess, which holds once the jumps back
+ * turn out to pass nothing outside it. Until then whatever follows from it may be wrong.
+ * `revisits` pays for each operation looked at out of turn: ahead of it for a guess, and
+ * again after a wrong one. When it runs out before every guess holds, `assumeNothing`
+ * replaces all that a guess may have reached. Once they hold, every bound covers every
+ * value, and so does any bound computed from those: what is left of `revisits` narrows
+ * bounds and can run out anywhere.
  */
 export function analyzeInt32(
 	ir: FamilyIr,
 	analysis: FamilyAnalysis,
 	int32: Uint8Array,
+	revisits: OptionalRevisits,
 	alloc: Allocator = fresh,
 ): Int32Facts {
 	const count = ir.length;
 	const hazards = alloc.uint8(count);
 	const nonNegative = alloc.uint8(count);
-	// Constants keep their own bounds; anything else needs the analysis.
+	const constants: Array<number> = [];
 	const tracked: Array<number> = [];
-	let operations = 0;
 	for (let index = 0; index < count; index++) {
 		if (int32[index] === 0) continue;
-		tracked.push(index);
-		if (ir.op[index] !== Op.Number) operations++;
-		else if (ir.constants[ir.a[index]!]! >= 0) nonNegative[index] = 1;
+		if (ir.op[index] !== Op.Number) tracked.push(index);
+		else {
+			constants.push(index);
+			if (ir.constants[ir.a[index]!]! >= 0) nonNegative[index] = 1;
+		}
 	}
-	if (operations === 0) return { hazards, nonNegative };
+	// Constants keep their own bounds; anything else needs the analysis.
+	if (tracked.length === 0) return { hazards, nonNegative };
 	const low = alloc.float64(count).fill(Infinity);
 	const high = alloc.float64(count).fill(-Infinity);
+	for (const index of constants) low[index] = high[index] = ir.constants[ir.a[index]!]!;
 	const facts = branchFacts(ir, analysis.predecessors, int32);
 	const block = analysis.blockOf;
 	const tree = facts.size > 0 ? analysis.dominators : undefined;
 	const { phiStart, phiValues, phiJumps } = analysis.phis;
 
-	// `bounds` and `exact` leave their result here instead of allocating a pair per call.
+	// `bounds` and `evaluate` leave their result here instead of allocating a pair per call.
 	let boundMin = 0;
 	let boundMax = 0;
-	/** The bounds of `value` where operation `at` reads it; empty when low > high. */
+	/** How far the pass got. What `guess` finds further on may not be evaluated yet. */
+	let reached = 0;
+	/**
+	 * The bounds of `value` where operation `at` reads it; empty when low > high. That is
+	 * also what a comparison with an operand without int32 values leaves, since the
+	 * speculative code never gets past that operand. Ignoring such an operand would widen
+	 * `value` when the operand's bounds narrow to nothing.
+	 */
 	const bounds = (value: number, at: number) => {
 		let min = low[value]!;
 		let max = high[value]!;
@@ -471,7 +508,8 @@ export function analyzeInt32(
 			for (const fact of list) {
 				const otherMin = low[fact.other]!;
 				const otherMax = high[fact.other]!;
-				if (otherMin > otherMax || !dominates(tree!, fact.block, block[at]!)) continue;
+				if (otherMin > otherMax && fact.other > reached) continue;
+				if (!dominates(tree!, fact.block, block[at]!)) continue;
 				if (fact.relation === Relation.less) max = Math.min(max, otherMax - 1);
 				else if (fact.relation === Relation.lessEqual) max = Math.min(max, otherMax);
 				else if (fact.relation === Relation.greater) min = Math.max(min, otherMin + 1);
@@ -499,15 +537,18 @@ export function analyzeInt32(
 
 	let exactMin = 0;
 	let exactMax = 0;
-	/** The exact bounds of operation `index` from its operands, before clamping. */
+	/**
+	 * The exact bounds of operation `index` from its operands, before clamping, and the
+	 * hazards other than overflow. An operand without int32 values means the speculative
+	 * code never gets here: the operand's own operation exits, or a branch rules the block
+	 * out. An empty result from int32 operands is different: no int32 result exists, as for
+	 * a zero divisor, so the operation always exits and still needs that exit.
+	 */
 	const exact = (index: number) => {
 		const op = ir.op[index]!;
 		exactMin = Infinity;
 		exactMax = -Infinity;
-		if (op === Op.Number) {
-			exactMin = exactMax = ir.constants[ir.a[index]!]!;
-			return;
-		}
+		hazards[index] = 0;
 		if (op === Op.Phi) {
 			for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++) {
 				bounds(phiValues[entry]!, phiJumps[entry]!);
@@ -526,9 +567,11 @@ export function analyzeInt32(
 			exactMax = aMax;
 			return;
 		}
+		const aZero = aMin <= 0 && aMax >= 0;
 		if (op === Op.Neg) {
 			exactMin = -aMax;
 			exactMax = -aMin;
+			if (aZero) hazards[index] = Hazard.negativeZero;
 			return;
 		}
 		if (op === Op.BitNot) {
@@ -546,6 +589,7 @@ export function analyzeInt32(
 			exactMax = bitwiseMax;
 			return;
 		}
+		const bZero = bMin <= 0 && bMax >= 0;
 		switch (op) {
 			case Op.Add:
 				exactMin = aMin + bMin;
@@ -562,9 +606,13 @@ export function analyzeInt32(
 				const p4 = aMax * bMax;
 				exactMin = Math.min(p1, p2, p3, p4);
 				exactMax = Math.max(p1, p2, p3, p4);
+				if ((aZero && bMin < 0) || (bZero && aMin < 0))
+					hazards[index] = Hazard.negativeZero;
 				return;
 			}
 			default: {
+				hazards[index] =
+					(aMin < 0 ? Hazard.negativeZero : 0) | (bZero ? Hazard.zeroDivisor : 0);
 				// The magnitude stays below the divisor's and the dividend's; the sign
 				// follows the dividend. A zero divisor exits instead.
 				const limit = Math.max(Math.abs(bMin), Math.abs(bMax)) - 1;
@@ -575,79 +623,269 @@ export function analyzeInt32(
 		}
 	};
 
-	/** `exact`, clamped to the int32 range; empty when nothing is left. */
-	const clamped = (index: number) => {
+	/** All hazards of operation `index`, and its bounds clamped to the int32 range. */
+	const evaluate = (index: number) => {
 		exact(index);
+		if (exactMin > exactMax) return;
+		if (exactMin < INT32_MIN || exactMax > INT32_MAX) hazards[index]! |= Hazard.overflow;
 		exactMin = Math.max(exactMin, INT32_MIN);
 		exactMax = Math.min(exactMax, INT32_MAX);
-		if (exactMin > exactMax) {
-			exactMin = Infinity;
-			exactMax = -Infinity;
+		if (exactMin <= exactMax) return;
+		exactMin = Infinity;
+		exactMax = -Infinity;
+	};
+	const settle = (index: number) => {
+		evaluate(index);
+		low[index] = exactMin;
+		high[index] = exactMax;
+	};
+
+	/** The phis that get a value from a jump back, with how often each was narrowed. */
+	const loops = new Map<number, number>();
+	/** Those with a side at the limit because nothing was known about it. */
+	const unknown: Array<number> = [];
+	/** Where the outermost loop at this point of the pass starts, and the last jump back. */
+	let loopStart = 0;
+	let loopEnd = -1;
+
+	/** Whether the bounds of `value` are known where the loop of `phi` starts. */
+	const enters = (value: number, phi: number) =>
+		value < phi || int32[value] === 0 || ir.op[value] === Op.Number;
+
+	/**
+	 * Guesses the bounds of a loop's phi: those of what enters the loop, widened by what the
+	 * jumps back will pass. That isn't evaluated yet, so this looks ahead at how it follows
+	 * from the phi (`stepsTo`). A step goes as far as a branch before the jump lets it, or
+	 * to the limit, and other operations count for what they make of the bounds so far. The
+	 * bounds this leaves on later operations last until the pass gets there. Without
+	 * revisits left for that, the phi can be any int32.
+	 */
+	const guess = (phi: number) => {
+		low[phi] = INT32_MIN;
+		high[phi] = INT32_MAX;
+		if (revisits.left === 0) return;
+		let min = Infinity;
+		let max = -Infinity;
+		const include = (value: number, jump: number, up = true, down = true) => {
+			bounds(value, jump);
+			if (boundMin > boundMax) return;
+			if (down) min = Math.min(min, boundMin);
+			if (up) max = Math.max(max, boundMax);
+		};
+
+		const passed: Array<Steps & { readonly jump: number }> = [];
+		// What reaches the phi, maybe through other phis.
+		const phis = new Set([phi]);
+		const seen = new Set<number>();
+		for (const target of phis) {
+			for (let entry = phiStart[target]!; entry < phiStart[target + 1]!; entry++) {
+				const value = phiValues[entry]!;
+				const jump = phiJumps[entry]!;
+				if (enters(value, phi)) include(value, jump);
+				else if (value !== phi && !seen.has(value)) {
+					seen.add(value);
+					if (!revisits.spend()) return;
+					if (ir.op[value] === Op.Phi) phis.add(value);
+					else {
+						const steps = stepsTo(value, phi);
+						if (steps === undefined) return;
+						passed.push({ ...steps, jump });
+					}
+				}
+			}
+		}
+
+		const apply = ({ links, jump, up, down }: (typeof passed)[number]) => {
+			for (const link of links) settle(link);
+			include(links.at(-1)!, jump, up, down);
+		};
+		const from = (kind: Steps["from"]) => passed.filter((steps) => steps.from === kind);
+		const start = (moves: ReadonlyArray<Steps>) => {
+			low[phi] = moves.some(({ down }) => down) ? INT32_MIN : min;
+			high[phi] = moves.some(({ up }) => up) ? INT32_MAX : max;
+		};
+		for (const steps of from("bounds")) {
+			start([]);
+			apply(steps);
+		}
+		start([...from("phi"), ...from("unknown")]);
+		from("phi").forEach(apply);
+		start(from("unknown"));
+		if (from("unknown").length > 0) unknown.push(phi);
+	};
+
+	/**
+	 * How `value` follows from the phi of a loop it is in: the operations in between, in
+	 * order, which only move the phi `up` or `down`, or which make their own bounds of it, or
+	 * which start from something unknown. Undefined when there are no revisits left.
+	 */
+	const stepsTo = (value: number, phi: number): Steps | undefined => {
+		const links: Array<number> = [];
+		let up = false;
+		let down = false;
+		let steps = true;
+		let base = value;
+		const fromUnknown = (): Steps => ({
+			from: "unknown",
+			links: [],
+			up: up || !down,
+			down,
+		});
+		while (base !== phi && !enters(base, phi)) {
+			if (links.length > 0 && !revisits.spend()) return undefined;
+			const op = ir.op[base]!;
+			if (op === Op.Phi || op === Op.Mul) return fromUnknown();
+			const left = ir.a[base]!;
+			const right = ir.b[base]!;
+			links.push(base);
+			if (boundsAnyResult(op)) {
+				for (const operand of [left, right]) {
+					if (operand === phi || enters(operand, phi)) continue;
+					low[operand] = 0;
+					high[operand] = INT32_MAX;
+				}
+				steps = false;
+				break;
+			}
+			if (op === Op.Neg || op === Op.BitNot || op === Op.ToNumber) {
+				if (op !== Op.ToNumber) steps = false;
+				base = left;
+				continue;
+			}
+			base = enters(right, phi) || left === phi ? left : right;
+			const by = base === left ? right : left;
+			if (op === Op.Add || (op === Op.Sub && base === left)) {
+				if (enters(by, phi)) bounds(by, links.at(-1)!);
+				else boundMin = boundMax = 1;
+				if (op === Op.Add ? boundMax > 0 : boundMin < 0) up = true;
+				if (op === Op.Add ? boundMin < 0 : boundMax > 0) down = true;
+			} else if (op !== Op.BitOr || low[by] !== 0 || high[by] !== 0 || int32[base] === 0)
+				steps = false;
+			if (!enters(by, phi)) return fromUnknown();
+		}
+		links.reverse();
+		return steps && base === phi
+			? { from: "phi", links, up, down }
+			: { from: "bounds", links, up: true, down: true };
+	};
+
+	/** The operations to look at again, and the first of them. */
+	const listed = alloc.uint8(count);
+	let pending = 0;
+	let first = count;
+	/** Whether an operation stays as it was although what it reads changed. */
+	let unpaid = false;
+	const revisit = (index: number) => {
+		if (int32[index] === 0 || index > reached || listed[index] === 1) return;
+		if (!revisits.spend()) {
+			unpaid = true;
+			return;
+		}
+		listed[index] = 1;
+		pending++;
+		first = Math.min(first, index);
+	};
+	/** Lists what reads `value`, operations only in the blocks that a given `dominator` dominates. */
+	const revisitReaders = (value: number, dominator?: number) => {
+		const { userStart, users } = analysis.uses;
+		for (let entry = userStart[value]!; entry < userStart[value + 1]!; entry++) {
+			const user = users[entry]!;
+			// Terminators have no bounds, and `takers` leads to what a jump passes values to.
+			if (dominator === undefined || dominates(tree!, dominator, block[user]!))
+				revisit(user);
+		}
+		const { takerStart, takers } = analysis.takers;
+		for (let entry = takerStart[value]!; entry < takerStart[value + 1]!; entry++)
+			revisit(takers[entry]!);
+	};
+	/**
+	 * Evaluates what is listed and what reads a value that this changes, in order and from
+	 * the start again for a loop. Every cycle passes a loop's phi, which ends it: a wrong
+	 * guess goes to the limit at once, and `narrows` moves a phi twice at most.
+	 */
+	const update = (narrows: boolean) => {
+		while (pending > 0) {
+			let index = first;
+			first = count;
+			for (; pending > 0 && index < count; index++) {
+				if (listed[index] === 0) continue;
+				listed[index] = 0;
+				pending--;
+				evaluate(index);
+				const narrowed = loops.get(index);
+				if (narrowed !== undefined && narrows) {
+					if (narrowed === 2) continue;
+					exactMin = Math.max(exactMin, low[index]!);
+					exactMax = Math.min(exactMax, high[index]!);
+				} else if (narrowed !== undefined) {
+					exactMin = exactMin < low[index]! ? INT32_MIN : low[index]!;
+					exactMax = exactMax > high[index]! ? INT32_MAX : high[index]!;
+				}
+				if (exactMin === low[index] && exactMax === high[index]) continue;
+				if (narrowed !== undefined && narrows) loops.set(index, narrowed + 1);
+				else if (narrowed !== undefined) unknown.push(index);
+				low[index] = exactMin;
+				high[index] = exactMax;
+				revisitReaders(index);
+				for (const fact of facts.get(index) ?? []) revisitReaders(fact.other, fact.block);
+				if (unpaid && !narrows) return;
+			}
 		}
 	};
 
-	const growth = alloc.uint8(count);
-	for (let changed = true; changed;) {
-		changed = false;
-		for (const index of tracked) {
-			clamped(index);
-			if (exactMin > exactMax) continue;
-			let nextMin = Math.min(exactMin, low[index]!);
-			let nextMax = Math.max(exactMax, high[index]!);
-			if (nextMin === low[index] && nextMax === high[index]) continue;
-			if (
-				ir.op[index] === Op.Phi &&
-				low[index]! <= high[index]! &&
-				++growth[index]! > 2
-			) {
-				if (nextMin < low[index]!) nextMin = INT32_MIN;
-				if (nextMax > high[index]!) nextMax = INT32_MAX;
-			}
-			low[index] = nextMin;
-			high[index] = nextMax;
-			changed = true;
+	/**
+	 * Gives up every guess that isn't known to hold and what follows from it, which is all in
+	 * the outermost loop at this point. A bound left from a wrong guess would drop an exit
+	 * that the code needs, so this doesn't depend on `revisits`. With each phi at the limits
+	 * one look at an operation is enough, and as nothing guesses after it, it runs once.
+	 */
+	const assumeNothing = () => {
+		listed.fill(0);
+		pending = 0;
+		first = count;
+		unpaid = false;
+		const inside = tracked.filter((index) => index >= loopStart && index <= reached);
+		for (const index of inside) {
+			low[index] = INT32_MIN;
+			high[index] = INT32_MAX;
 		}
-	}
-	// Any round from bounds that cover every result again covers every result.
-	// Constants hold their own value already.
-	for (let round = 0; round < 2; round++) {
-		for (const index of tracked) {
-			if (ir.op[index] === Op.Number) continue;
-			clamped(index);
-			low[index] = exactMin;
-			high[index] = exactMax;
-		}
-	}
+		for (const index of inside) if (!loops.has(index)) settle(index);
+	};
 
-	for (const index of tracked) {
-		if (low[index]! >= 0) nonNegative[index] = 1;
-		const op = ir.op[index]!;
-		if (op === Op.Number || op === Op.Phi || op === Op.ToNumber) continue;
-		operandBounds(ir.a[index]!, index);
-		const aMin = boundMin;
-		const aMax = boundMax;
-		let bMin = 0;
-		let bMax = 0;
-		if (op !== Op.Neg && op !== Op.BitNot) {
-			operandBounds(ir.b[index]!, index);
-			bMin = boundMin;
-			bMax = boundMax;
+	let next = 0;
+	for (let at = 0; at < ir.blocks; at++) {
+		const jump = ir.blockStart[at + 1]! - 1;
+		for (; next < tracked.length && tracked[next]! < jump; next++) {
+			const index = tracked[next]!;
+			reached = index;
+			let back = -1;
+			if (ir.op[index] === Op.Phi)
+				for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++)
+					if (phiJumps[entry]! > index) back = Math.max(back, phiJumps[entry]!);
+			if (back === -1) {
+				settle(index);
+				continue;
+			}
+			if (index > loopEnd) loopStart = index;
+			loopEnd = Math.max(loopEnd, back);
+			loops.set(index, 0);
+			guess(index);
 		}
-		// An operand without int32 values means the speculative code never gets here:
-		// the operand's own operation exits, or a branch rules the block out. An empty
-		// result from int32 operands is different: no int32 result exists, as for a
-		// zero divisor, so the operation always exits and still needs that exit.
-		if (aMin > aMax || bMin > bMax) continue;
-		exact(index);
-		if (exactMin < INT32_MIN || exactMax > INT32_MAX) hazards[index]! |= Hazard.overflow;
-		const aZero = aMin <= 0 && aMax >= 0;
-		const bZero = bMin <= 0 && bMax >= 0;
-		if (op === Op.Neg && aZero) hazards[index]! |= Hazard.negativeZero;
-		if (op === Op.Mul && ((aZero && bMin < 0) || (bZero && aMin < 0)))
-			hazards[index]! |= Hazard.negativeZero;
-		if (op === Op.Mod && aMin < 0) hazards[index]! |= Hazard.negativeZero;
-		if (op === Op.Mod && bZero) hazards[index]! |= Hazard.zeroDivisor;
+		if (ir.op[jump] !== Op.Jump || ir.a[jump]! > at) continue;
+		const phi = ir.blockStart[ir.a[jump]!]!;
+		for (let passed = 0; passed < ir.c[jump]!; passed++) {
+			if (int32[phi + passed] === 0) continue;
+			bounds(ir.operands[ir.b[jump]! + passed]!, jump);
+			if (boundMin > boundMax) continue;
+			if (boundMin < low[phi + passed]! || boundMax > high[phi + passed]!)
+				revisit(phi + passed);
+		}
+		if (!unpaid) update(false);
+		if (unpaid) assumeNothing();
 	}
+	for (const phi of unknown) revisit(phi);
+	update(true);
+	for (const index of tracked) if (low[index]! >= 0) nonNegative[index] = 1;
 	return { hazards, nonNegative };
 }
 

@@ -1012,9 +1012,10 @@ const NUMERIC_UPDATE = runtime("numericUpdate");
  * parameters are known say at least as much, since each rule here is one of `typeOf` or
  * weaker.
  *
- * Each value is asked about once. Following it through the operations it comes from
- * visits those again, for an entry that is optional, so a value that needs more than is
- * left of the family's revisits counts as no Number.
+ * Each value is asked about once. The kinds of what it is computed from often settle it: a
+ * Number whatever the parameters are needs none of them, and what never is one can't become
+ * one. Following any other input visits its operation again, for an entry that is optional,
+ * so a value that needs more than is left of the family's revisits counts as no Number.
  */
 class NumberNeeds {
 	readonly #analysis: FamilyAnalysis;
@@ -1036,11 +1037,11 @@ class NumberNeeds {
 
 	#follow(value: number): ParameterSet {
 		const { ir, phis } = this.#analysis;
-		const isNumber = (item: number) => kindsByOperation(ir, item) === Type.number;
+		const isNumber = (item: number) => kindsOf(this.#analysis, item) === Type.number;
 		let needs = 0;
 		const pending = [value];
 		const follow = (input: number) => {
-			if (ir.op[input] !== Op.Number && !pending.includes(input)) pending.push(input);
+			if (!isNumber(input) && !pending.includes(input)) pending.push(input);
 		};
 		for (const item of pending) {
 			if (item !== value) {
@@ -1050,6 +1051,7 @@ class NumberNeeds {
 					needs |= known;
 					continue;
 				}
+				if ((kindsOf(this.#analysis, item) & Type.number) === 0) return NEVER;
 				if (!this.#revisits.spend()) return NEVER;
 			}
 			if (pending.length > NUMBER_TRACE) return NEVER;
@@ -1068,7 +1070,7 @@ class NumberNeeds {
 			else if (op === Op.Call && callsFamily(ir, item, this.#family)) needs |= OWN_RESULT;
 			else if (isBinary(op) && !isComparison(op) && op !== Op.ShiftRightUnsigned) {
 				// `-` and the others throw for a Number and a BigInt, so one Number decides it.
-				if (op !== Op.Add && (isNumber(a) || isNumber(b))) continue;
+				if (op !== Op.Add && (isNumber(b) || isNumber(a))) continue;
 				follow(a);
 				follow(b);
 			} else if (!isNumber(item)) return NEVER;
