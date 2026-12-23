@@ -142,6 +142,27 @@ function replaced(ir: FamilyIr, from: number, to: number, a: number): FamilyIr {
 	return { ...ir, op, a: columnA };
 }
 
+/** `ir`, which is one block, with `count` more operations that nothing reads. */
+function lengthened(ir: FamilyIr, count: number): FamilyIr {
+	const length = ir.length + count;
+	const longer = <Column extends Uint8Array | Int32Array>(from: Column, to: Column) => {
+		to.set(from.subarray(0, -1));
+		to[length - 1] = from.at(-1)!;
+		return to;
+	};
+	const column = (from: Int32Array) => longer(from, new Int32Array(length));
+	return {
+		...ir,
+		length,
+		op: longer(ir.op, new Uint8Array(length).fill(Op.Undefined)),
+		a: column(ir.a),
+		b: column(ir.b),
+		c: column(ir.c),
+		position: column(ir.position),
+		blockStart: Int32Array.of(0, length),
+	};
+}
+
 describe("types are solved on first use", () => {
 	test.each([
 		["an indexed read", "function f(a, i) { return a[i] }", 0],
@@ -393,6 +414,24 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 		});
 	});
 
+	test("answers that waited together come back as they were", () => {
+		const ir = unanswered(
+			family("function f(n) { let a = 0; while (a < n) a = a + 1; return [a, n] }"),
+		);
+		const reports = observed(() => {
+			const first = FamilyAnalysis.begin(ir, "optimize");
+			void [first.uses, first.phis, first.types];
+			first.handOver();
+			const second = FamilyAnalysis.begin(ir, "arm64");
+			expect(columnUses(second)).toEqual(walkedUses(ir));
+			expect(columnPhis(second)).toEqual(walkedPhis(ir));
+			expect([...second.types]).toEqual([...solvedTypes(ir)]);
+			second.finish();
+		});
+		const { uses, phis, types } = reports[1]!.questions;
+		expect([uses, phis, types].map((counts) => counts.computations)).toEqual([0, 0, 0]);
+	});
+
 	const LARGE = `function f(g) { ${"g(1); ".repeat(4_000)} }`;
 
 	function askForUses(ir: FamilyIr): Array<Array<number>> {
@@ -420,8 +459,109 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 		);
 	});
 
+	describe("the buffers of what waits stay within the worker's budget", () => {
+		const BUDGET = 8 * 1024 * 1024;
+		const small = family("function f(c, x, y) { return c ? x : y }");
+
+		/** Hands over until the worker drops what earlier tests left, whose keys may be gone. */
+		function emptyWorker(): void {
+			const large = family(LARGE);
+			for (let before = 0; ;) {
+				const [report] = observed(() => askForUses(unanswered(large)));
+				if (report!.liveBytes < before) return;
+				before = report!.liveBytes;
+			}
+		}
+
+		function leavePredecessors(ir: FamilyIr): void {
+			const analysis = FamilyAnalysis.begin(ir, "optimize");
+			void analysis.predecessors;
+			analysis.handOver();
+		}
+
+		/** The columns that `leavePredecessors` left for each of `irs` and that still wait. */
+		function waitingColumns(irs: ReadonlyArray<FamilyIr>): Array<Int32Array> {
+			const columns: Array<Int32Array> = [];
+			const reports = observed(() => {
+				for (const ir of irs) {
+					const analysis = FamilyAnalysis.begin(ir, "arm64");
+					columns.push(analysis.predecessors.predecessorStart);
+					analysis.finish();
+				}
+			});
+			return columns.filter(
+				(_, at) => reports[at]!.questions.predecessors.computations === 0,
+			);
+		}
+
+		const medium = family(`function f(g) { ${"g(1); ".repeat(1_000)} }`);
+		const large = family(`function f(g) { ${"g(1); ".repeat(3_000)} }`);
+		test.each<[string, () => FamilyIr]>([
+			[
+				"small answers wait between larger ones that were taken",
+				() => {
+					const ir = unanswered(small);
+					const others = Array.from({ length: 5 }, () => unanswered(medium));
+					for (const other of others) askForUses(other);
+					leavePredecessors(ir);
+					for (const other of others) FamilyAnalysis.begin(other, "arm64").finish();
+					return ir;
+				},
+			],
+			[
+				"linking a call left a small part of larger answers",
+				() => {
+					const ir = unanswered(large);
+					const analysis = FamilyAnalysis.begin(ir, "optimize");
+					void analysis.uses;
+					void analysis.predecessors;
+					analysis.handOver();
+					const linked = replaced(ir, Op.Number, Op.Not, 0);
+					FamilyAnalysis.relink(ir, linked);
+					return linked;
+				},
+			],
+		])("when %s", (_, leave) => {
+			emptyWorker();
+			const columns = waitingColumns(Array.from({ length: 200 }, leave));
+			expect(columns).not.toEqual([]);
+			const buffers = new Set(columns.map(({ buffer }) => buffer));
+			let bytes = 0;
+			for (const { byteLength } of buffers) bytes += byteLength;
+			expect(bytes).toBeLessThanOrEqual(BUDGET);
+		});
+
+		test("and hold the small answers of many families", () => {
+			emptyWorker();
+			const irs = Array.from({ length: 2_000 }, () => unanswered(small));
+			irs.forEach(leavePredecessors);
+			expect(waitingColumns(irs)).toHaveLength(irs.length);
+		});
+
+		test("so an answer above it is not copied, and what waits stays", () => {
+			const huge = lengthened(family("function f(x) { return x }"), 1_000_000);
+			const askForMuch = () => {
+				const analysis = FamilyAnalysis.begin(huge, "optimize");
+				const { uses, phis, blockOf } = analysis;
+				const bytes =
+					uses.userStart.byteLength + phis.phiStart.byteLength + blockOf.byteLength;
+				analysis.handOver();
+				return bytes;
+			};
+			emptyWorker();
+			const ir = unanswered(small);
+			leavePredecessors(ir);
+			// The buffer that every analysis computes in grows to what the first one needed.
+			expect(askForMuch()).toBeGreaterThan(BUDGET);
+			const before = process.memoryUsage().arrayBuffers;
+			askForMuch();
+			expect(process.memoryUsage().arrayBuffers - before).toBeLessThan(BUDGET / 2);
+			expect(waitingColumns([ir])).toHaveLength(1);
+		});
+	});
+
 	describe("the machine code is the same when the worker dropped them", () => {
-		const object = (source: string, meanwhile: () => void) => {
+		const object = (source: string, target: TargetOptions, meanwhile: () => void) => {
 			const module = lower(source);
 			const program = solveProgram(
 				"main.js",
@@ -431,20 +571,25 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 			const summary = module.outline.families.find((entry) => entry.name === "f")!;
 			const inputs = familyInputs(program, module.outline, summary);
 			meanwhile();
-			return sha256(emitFamily(module, "f", inputs, ARM64).object);
+			return sha256(emitFamily(module, "f", inputs, target).object);
 		};
 
-		test.each([
-			[
-				"of a loop whose types take what copies of its callees leave",
-				"function twice(v) { return v * 2 } function number(v) { return v - 0 } export function f() { let sum = 0; for (let at = 0; at < 200; at++) sum += number(at) + twice(at); return sum }",
-			],
-			[
-				"of a call that no longer reads the function it calls",
-				"const f = function f(depth) { return f(depth + 1) + 1 }; export { f }",
-			],
-		])("%s", (_, source) => {
-			expect(object(source, fillWorker)).toBe(object(source, () => {}));
+		describe.each([
+			["arm64", ARM64],
+			["x64", X64],
+		] as const)("on %s", (_target, target) => {
+			test.each([
+				[
+					"of a loop whose types take what copies of its callees leave",
+					"function twice(v) { return v * 2 } function number(v) { return v - 0 } export function f() { let sum = 0; for (let at = 0; at < 200; at++) sum += number(at) + twice(at); return sum }",
+				],
+				[
+					"of a call that no longer reads the function it calls",
+					"const f = function f(depth) { return f(depth + 1) + 1 }; export { f }",
+				],
+			])("%s", (_, source) => {
+				expect(object(source, target, fillWorker)).toBe(object(source, target, () => {}));
+			});
 		});
 	});
 });

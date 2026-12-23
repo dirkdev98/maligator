@@ -77,8 +77,8 @@ export interface AnalysisReport {
 	readonly questions: Readonly<Record<Question, QuestionCounts>>;
 	readonly ended: AnswerLoss | "handed over";
 	/**
-	 * Bytes of columns this worker held when the consumer was done: in the buffer, taken
-	 * over by this consumer, and waiting for another one.
+	 * Bytes this worker held for columns when the consumer was done: those in its buffer, and
+	 * the buffers that this consumer took over and that wait for another one.
 	 */
 	readonly liveBytes: number;
 	/** The first question computed again after its answer was lost, and to what. */
@@ -186,11 +186,12 @@ function noAnswers(): Answers {
 
 interface Waiting {
 	readonly answers: Answers;
+	/** The size of the buffers that the columns keep alive, however little they use of them. */
 	readonly bytes: number;
 }
 
 /**
- * Bounds the columns that wait for a next consumer. In a cold build most families wait
+ * Bounds the buffers that wait for a next consumer. In a cold build most families wait
  * from their module's outline until every module has one; a few thousand families stay
  * below this, and what a larger application loses is computed again.
  */
@@ -200,55 +201,15 @@ const MAX_WAITING_BYTES = 8 * 1024 * 1024;
 let waiting = new WeakMap<FamilyIr, Waiting>();
 let waitingBytes = 0;
 
-/**
- * Thousands of small columns wait at once, and each allocation of its own would cost
- * more than its copy. They share chunks, each of which goes with the last view of it.
- */
-const CHUNK_BYTES = 64 * 1024;
-let chunk = new ArrayBuffer(0);
-let chunkUsed = 0;
-
-/** The offset of a view of `bytes` in the current chunk, or in a new one. */
-function chunkRoom(bytes: number): number {
-	const aligned = (bytes + 7) & ~7;
-	if (chunkUsed + aligned > chunk.byteLength) {
-		chunk = new ArrayBuffer(CHUNK_BYTES);
-		chunkUsed = 0;
-	}
-	chunkUsed += aligned;
-	return chunkUsed - aligned;
-}
-
-function int32Copy(view: Int32Array): Int32Array {
-	if (view.byteLength > CHUNK_BYTES / 4) return view.slice();
-	const offset = chunkRoom(view.byteLength);
-	const copy = new Int32Array(chunk, offset, view.length);
-	copy.set(view);
-	return copy;
-}
-
-function uint8Copy(view: Uint8Array): Uint8Array {
-	if (view.byteLength > CHUNK_BYTES / 4) return view.slice();
-	const offset = chunkRoom(view.byteLength);
-	const copy = new Uint8Array(chunk, offset, view.length);
-	copy.set(view);
-	return copy;
-}
-
-function wait(ir: FamilyIr, answers: Answers): void {
-	let bytes = 0;
-	// What an earlier consumer handed over is off the buffer already.
-	const int32 = (view: Int32Array): Int32Array => {
-		bytes += view.byteLength;
-		return buffer.owns(view) ? int32Copy(view) : view;
-	};
-	const solved = ({ kinds, revisits }: SolvedTypes): SolvedTypes => {
-		bytes += kinds.byteLength;
-		return { kinds: buffer.owns(kinds) ? uint8Copy(kinds) : kinds, revisits };
-	};
+/** `answers` with what `int32` and `uint8` make of each column, the bytes after the words. */
+function mapColumns(
+	answers: Answers,
+	int32: (view: Int32Array) => Int32Array,
+	uint8: (view: Uint8Array) => Uint8Array,
+): Answers {
 	const { phis, uses, takers, blocks, predecessors, dominators, loopChecks } = answers;
 	const { types, speculativeTypes } = answers;
-	const kept: Answers = {
+	return {
 		phis: phis && {
 			phiStart: int32(phis.phiStart),
 			phiValues: int32(phis.phiValues),
@@ -278,14 +239,56 @@ function wait(ir: FamilyIr, answers: Answers): void {
 			extra: int32(loopChecks.extra),
 			steps: loopChecks.steps,
 		},
-		types: types && solved(types),
-		speculativeTypes: speculativeTypes && solved(speculativeTypes),
+		types: types && { kinds: uint8(types.kinds), revisits: types.revisits },
+		speculativeTypes: speculativeTypes && {
+			kinds: uint8(speculativeTypes.kinds),
+			revisits: speculativeTypes.revisits,
+		},
 	};
+}
+
+/**
+ * Keeps `answers` for the next consumer of `ir`. Each column in the worker's buffer is
+ * copied into one new buffer of exactly their size, since thousands of small columns wait at
+ * once and an allocation of its own would cost more than its copy. No two revisions share a
+ * buffer, so taking the answers of one gives back all that they were charged for.
+ */
+function wait(ir: FamilyIr, answers: Answers): void {
+	let copied = 0;
+	// What an earlier consumer handed over is off the buffer already.
+	const held = new Set<ArrayBufferLike>();
+	const measure = <Column extends Int32Array | Uint8Array>(view: Column): Column => {
+		if (buffer.owns(view)) copied += view.byteLength;
+		else held.add(view.buffer);
+		return view;
+	};
+	mapColumns(answers, measure, measure);
+	let bytes = copied;
+	for (const { byteLength } of held) bytes += byteLength;
 	if (bytes === 0 || bytes > MAX_WAITING_BYTES) return;
 	if (waitingBytes + bytes > MAX_WAITING_BYTES) {
 		waiting = new WeakMap();
 		waitingBytes = 0;
 	}
+	const copies = new ArrayBuffer(copied);
+	let used = 0;
+	const kept = mapColumns(
+		answers,
+		(view) => {
+			if (!buffer.owns(view)) return view;
+			const copy = new Int32Array(copies, used, view.length);
+			copy.set(view);
+			used += view.byteLength;
+			return copy;
+		},
+		(view) => {
+			if (!buffer.owns(view)) return view;
+			const copy = new Uint8Array(copies, used, view.length);
+			copy.set(view);
+			used += view.byteLength;
+			return copy;
+		},
+	);
 	waiting.set(ir, { answers: kept, bytes });
 	waitingBytes += bytes;
 }
