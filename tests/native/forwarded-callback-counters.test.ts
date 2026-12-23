@@ -18,7 +18,7 @@ describe("forwarded callback counter windows", () => {
 			fixture: "tests/local/forwarded-sort-callback.js",
 			mode: "FORWARDED_SORT_KIND",
 			realms: false,
-			nominations: [0, 0],
+			nominations: 0,
 		},
 		{
 			scope: "generic",
@@ -26,7 +26,7 @@ describe("forwarded callback counter windows", () => {
 			fixture: "tests/local/forwarded-from-mapper.js",
 			mode: "FROM_KIND",
 			realms: false,
-			nominations: [0, 0],
+			nominations: 0,
 		},
 		{
 			scope: "cross-realm",
@@ -34,7 +34,7 @@ describe("forwarded callback counter windows", () => {
 			fixture: "tests/local/forwarded-sort-realms.js",
 			mode: undefined,
 			realms: true,
-			nominations: [1, 1],
+			nominations: 1,
 		},
 		{
 			scope: "cross-realm",
@@ -42,7 +42,7 @@ describe("forwarded callback counter windows", () => {
 			fixture: "tests/local/forwarded-from-realms.js",
 			mode: undefined,
 			realms: true,
-			nominations: [1, 1],
+			nominations: 1,
 		},
 	])(
 		"excludes Function compilation from $scope $kind counters",
@@ -86,14 +86,10 @@ describe("forwarded callback counter windows", () => {
 			expect(result.status, result.stderr).toBe(0);
 			expect(result.stdout).toBe(expected);
 			const counters = result.stderr.match(
-				new RegExp(
-					`\\[perf-${
-						kind
-					}-callback-stats\\] array_nominations=(\\d+) typed_nominations=(\\d+)`,
-				),
+				new RegExp(`\\[perf-${kind}-callback-stats\\] typed_nominations=(\\d+)`),
 			);
 			if (counters === null) throw new Error(result.stderr);
-			expect(counters.slice(1).map(Number)).toEqual(nominations);
+			expect(Number(counters[1])).toBe(nominations);
 		},
 	);
 });

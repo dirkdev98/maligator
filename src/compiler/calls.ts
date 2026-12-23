@@ -159,6 +159,11 @@ export interface FamilyCalls {
 	/** It runs direct `eval`, which can store to any binding of the module. */
 	readonly evaluates?: true;
 	readonly requests?: ReadonlyArray<CallRequest>;
+	/**
+	 * What builtins ask of the callbacks it passes them. No call here depends on the answer,
+	 * since a builtin finds the entries of a callback through its definition row.
+	 */
+	readonly callbacks?: ReadonlyArray<CallRequest>;
 	readonly result?: FamilyResult;
 	/** In a class without a parent: the fields each instance has once constructed. */
 	readonly instance?: Readonly<Record<string, number>>;
@@ -280,10 +285,12 @@ export function describeCalls(
 			: (suspendedResult(ir) ?? resultOf(reader, body, analysis));
 		const instance = isClass ? instanceOf(analysis) : undefined;
 		analysis.handOver();
+		const callbacks = callbacksOf(reader, body);
 		const calls: Description["calls"] = {
 			needsNew: isClass ? true : undefined,
 			evaluates: body.evaluates ? true : undefined,
 			requests: requests.length > 0 ? requests : undefined,
+			callbacks: callbacks.length > 0 ? callbacks : undefined,
 			result,
 			instance,
 			numeric,
@@ -292,6 +299,7 @@ export function describeCalls(
 		};
 		described.set(body.name, { calls, sites });
 		for (const request of requests) requested.push(request);
+		for (const request of callbacks) requested.push(request);
 	}
 	const definitions = reader.definitions(requested);
 	const [first] = described.values();
@@ -923,6 +931,48 @@ function requestsOf(
 	};
 }
 
+/**
+ * How many Numbers a builtin passes its callback first when the elements are Numbers, for
+ * those that take a Number back. Any other gains nothing from an entry of its own kind:
+ * every function takes its first arguments in registers.
+ */
+const NUMBER_CALLBACKS: ReadonlyMap<string, number> = new Map([
+	["reduce", 3],
+	["reduceRight", 3],
+	["sort", 2],
+	["toSorted", 2],
+]);
+
+/** One request per call that passes its first argument to a method of `NUMBER_CALLBACKS`. */
+function callbacksOf(reader: OriginReader, body: Body): Array<CallRequest> {
+	const { ir } = body;
+	const requests: Array<CallRequest> = [];
+	for (const index of body.calls) {
+		if (ir.op[index] !== Op.CallMethod || ir.c[index]! < 2) continue;
+		const method = ir.a[index]!;
+		if (ir.op[method] !== Op.GetNamed) continue;
+		const numbers = NUMBER_CALLBACKS.get(ir.names[ir.b[method]!]!);
+		if (numbers === undefined) continue;
+		const callee = reader.originOf(body, ir.operands[ir.b[index]! + 1]!);
+		if (callee === SEVERAL || callee.length === 0) continue;
+		requests.push({
+			callee,
+			consumes: { kinds: true },
+			numbers: new Array<ParameterSet>(numbers).fill(0),
+		});
+	}
+	return requests;
+}
+
+/** Whether an entry takes what a builtin of `NUMBER_CALLBACKS` passes and gives it a Number. */
+function takesNumbers({ parameters, returns }: Signature): boolean {
+	return (
+		(parameters.length === 2 || parameters.length === 3) &&
+		parameters.every((kinds) => kinds === Type.number) &&
+		returns === Type.number
+	);
+}
+
 /** How many operations a value is followed through before it counts as no Number. */
 const NUMBER_TRACE = 32;
 /** The operations that a family's values may be followed through together, at least. */
@@ -1151,6 +1201,8 @@ export interface PrivateEntry {
 	readonly fields: ReadonlyArray<string>;
 	/** Left out when it takes an argument vector like the public entry. */
 	readonly signature?: Signature;
+	/** A builtin that the function is passed to calls it with Numbers. */
+	readonly callback?: true;
 }
 
 /**
@@ -1252,6 +1304,8 @@ function sizeOf(set: ParameterSet): number {
 interface Votes {
 	/** Requests by `2 * useful parameters`, plus one when they use the result's kind. */
 	readonly tally: Array<number>;
+	/** Whether a builtin is one of those that ask. */
+	callback: boolean;
 	readonly recursive: Array<CallRequest>;
 }
 
@@ -1276,9 +1330,18 @@ function numericEntries(
 	/** What every caller of a record's entry passes, since each has to be able to call it. */
 	const shared = new Map<string, ParameterSet>();
 	const usesKind = ({ consumes }: CallRequest) => (consumes?.kinds === true ? 1 : 0);
+	const votesOf = (callee: string) => {
+		let found = votes.get(callee);
+		if (found === undefined) {
+			const tally = new Array<number>(2 << SIGNATURE_PARAMETERS).fill(0);
+			found = { tally, recursive: [], callback: false };
+			votes.set(callee, found);
+		}
+		return found;
+	};
 	const cast = (callee: string, request: CallRequest, known: ParameterSet) => {
 		const set = useful(uses.get(callee)!, numbersOf(request, known));
-		votes.get(callee)!.tally[2 * set + usesKind(request)]!++;
+		votesOf(callee).tally[2 * set + usesKind(request)]!++;
 	};
 	if (uses.size > 0)
 		for (const { name: from, calls } of families)
@@ -1291,16 +1354,30 @@ function numericEntries(
 				if (request.numbers === undefined && usesKind(request) === 0) continue;
 				const callee = calleeOf(request);
 				if (callee === undefined || !uses.has(callee)) continue;
-				if (!votes.has(callee))
-					votes.set(callee, {
-						tally: new Array<number>(2 << SIGNATURE_PARAMETERS).fill(0),
-						recursive: [],
-					});
 				cast(callee, request, 0);
-				if (from === callee) votes.get(callee)!.recursive.push(request);
+				if (from === callee) votesOf(callee).recursive.push(request);
 				const others = made.get(from);
 				if (others === undefined) made.set(from, [[callee, request]]);
 				else others.push([callee, request]);
+			}
+
+	if (uses.size > 0)
+		for (const { calls } of families)
+			for (const request of calls?.callbacks ?? []) {
+				const callee = calleeOf(request);
+				const use = callee === undefined ? undefined : uses.get(callee);
+				if (use === undefined) continue;
+				// Nothing says what the elements are but what the callback computes with them.
+				const { converts, parameters, operations } = use;
+				const all = (1 << parameters) - 1;
+				if (
+					parameters < 2 ||
+					useful({ converts, parameters, operations }, 0b111) !== all ||
+					!returnsNumber(use, all)
+				)
+					continue;
+				cast(callee!, request, 0);
+				votesOf(callee!).callback = true;
 			}
 
 	const decide = (name: string): ParameterSet | undefined => {
@@ -1363,7 +1440,9 @@ function numericEntries(
 			),
 			returns: fields.length === 0 && returnsNumber(use, known) ? Type.number : ANY,
 		};
-		return [{ family: name, fields, signature }];
+		const callback =
+			fields.length === 0 && votes.get(name)?.callback && takesNumbers(signature);
+		return [{ family: name, fields, signature, ...(callback ? { callback: true } : {}) }];
 	});
 }
 

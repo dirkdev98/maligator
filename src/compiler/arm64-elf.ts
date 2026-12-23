@@ -8,6 +8,7 @@ import {
 import { isAddImm, isAdrp, isBl } from "./arm64.ts";
 import type { Relocation } from "./arm64.ts";
 import type { MachineFunction } from "./codegen.ts";
+import type { RowTargets } from "./verify.ts";
 import {
 	rowPointers,
 	VerificationError,
@@ -37,7 +38,7 @@ export function writeArm64FamilyObject(
 	machine: MachineFunction,
 	row: Uint8Array,
 	names: FamilySymbols,
-	copied: ReadonlyArray<string>,
+	targets: RowTargets,
 ) {
 	const { symbol, definition } = names;
 	const sites = machine.sites.length > 0;
@@ -55,7 +56,7 @@ export function writeArm64FamilyObject(
 		data: {
 			name: ELF_DEFINITION_SECTION,
 			bytes: row,
-			relocations: rowPointers(row.length, symbol, copied).map((pointer) => ({
+			relocations: rowPointers(row.length, symbol, targets).map((pointer) => ({
 				...pointer,
 				kind: "pointer64" as const,
 				addend: 0,
@@ -97,7 +98,7 @@ export function verifyArm64ElfObject(
 	bytes: Uint8Array,
 	names: FamilySymbols,
 	machine: MachineFunction,
-	copied: ReadonlyArray<string>,
+	targets: RowTargets,
 ): void {
 	const { symbol, definition, references } = names;
 	const fail = (message: string): never => {
@@ -170,7 +171,7 @@ export function verifyArm64ElfObject(
 			fail(`unresolvable reference to ${entry.name}`);
 	}
 	const rows = file.relocations(row.index);
-	const pointers = rowPointers(row.size, symbol, copied);
+	const pointers = rowPointers(row.size, symbol, targets);
 	if (
 		rows.length !== pointers.length ||
 		pointers.some(
@@ -181,7 +182,7 @@ export function verifyArm64ElfObject(
 				rows[index]!.addend !== 0,
 		)
 	)
-		fail("definition row does not point at the family and what it copied");
+		fail("definition row does not point at the family and the rows it names");
 
 	const relocations = file.relocations(text.index);
 	const byOffset = new Map(relocations.map((entry) => [entry.offset, entry]));

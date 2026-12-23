@@ -310,30 +310,33 @@ static bool mal_builtin_array_delete_index_or_throw(MalVm *vm, MalValue receiver
 }
 
 /**
- * Call a (element, index, array) style callback on the given this, propagating
- * abnormal completions to the VM.
+ * Calls the `numbers` entry of a prepared callback, for a call whose first two arguments
+ * are Numbers. A builtin that passes two gives any third, which no parameter reads.
  */
-static bool mal_builtin_array_invoke_wide(MalVm *vm, MalValue callback, MalValue this_arg, MalValue element, f64 index, MalValue this_value, MalValue *out) {
-    MalValue args[] = {element, mal_ops_number_value(index), this_value};
-    // The callback can trigger a collection (directly, or via a getter/coercion
-    // it performs); `element` may be a fresh getter result the caller no longer
-    // roots, so make the argument buffer a scanned root across the call.
-    MalRootSpan span;
-    mal_gc_root(&span, args, 3);
-    MalCompletion completion = mal_vm_call_builtin_callback(
-        vm, callback, this_arg, args, 3);
-    mal_gc_unroot(&span);
-    if (completion.kind != MAL_COMPLETION_NORMAL) {
-        vm->completion = completion;
-        return false;
-    }
-
-    *out = completion.value;
-    return true;
+static inline bool mal_builtin_array_invoke_numbers(
+    MalVm *vm, const MalPreparedCallback *prepared, f64 first, f64 second, u32 third, f64 *result
+) {
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
+#if defined(__aarch64__)
+    *result = prepared->numbers(
+        vm, prepared->this_value, nullptr, 0, MAL_VALUE_UNDEFINED, prepared->env, prepared->callee,
+        nullptr, first, second, third);
+#else
+    (void) third;
+    MalValue returned = prepared->numbers(
+        vm, prepared->this_value, (const MalValue *) (uintptr_t) mal_ops_number_value(first), ~2,
+        mal_ops_number_value(second), prepared->env, prepared->callee, nullptr);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
+    *result = mal_ops_number_as_f64(returned);
+#endif
+    return vm->completion.kind != MAL_COMPLETION_THROW;
 }
 
-static bool mal_builtin_array_invoke(MalVm *vm, MalValue callback, MalValue this_arg, MalValue element, u32 index, MalValue this_value, MalValue *out) {
-    return mal_builtin_array_invoke_wide(vm, callback, this_arg, element, (f64) index, this_value, out);
+/** Calls a prepared (element, index, array) callback. Returns false after throwing. */
+static inline __attribute__((always_inline)) bool mal_builtin_array_invoke(
+    MalVm *vm, MalPreparedCallback *callback, MalValue element, MalValue index, MalValue this_value, MalValue *out
+) {
+    return mal_vm_call_prepared_callback(vm, callback, element, index, this_value, MAL_VALUE_UNDEFINED, out);
 }
 
 /**
@@ -851,28 +854,11 @@ done:
 }
 
 static bool mal_builtin_array_from_map(
-    MalVm *vm,
-    MalValue map_fn,
-    MalValue this_arg,
-    MalValue index,
-    MalValue *element
+    MalVm *vm, MalPreparedCallback *mapper, MalValue index, MalValue *element
 ) {
-    if (mal_value_is_undefined(map_fn)) {
-        return true;
-    }
-
-    MalValue mapped_args[] = {*element, index};
-    MalCompletion completion = vm->exact_script_call != nullptr &&
-        vm->exact_script_call->callee == map_fn
-        ? mal_vm_call_builtin_callback(vm, map_fn, this_arg, mapped_args, 2)
-        : mal_vm_call_cached_checked(vm, map_fn, this_arg, mapped_args, 2);
-    if (completion.kind != MAL_COMPLETION_NORMAL) {
-        vm->completion = completion;
-        return false;
-    }
-
-    *element = completion.value;
-    return true;
+    return mal_value_is_undefined(mapper->callee) ||
+        mal_vm_call_prepared_callback(
+            vm, mapper, *element, index, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, element);
 }
 
 /**
@@ -968,8 +954,7 @@ static MalValue mal_builtin_array_from(MalVm *vm, MalValue this_value, const Mal
     direct_array_copy = direct_array_copy &&
         mal_value_to_native_function_object(method)->realm == vm->current_realm;
 #endif
-    MalExactScriptCall runtime_callback;
-    bool nominated = false;
+    MalPreparedCallback mapper;
 
     if (mal_value_is_callable(method) && !direct_array_copy) {
         MalRootSpan method_span;
@@ -1024,13 +1009,7 @@ static MalValue mal_builtin_array_from(MalVm *vm, MalValue this_value, const Mal
             }
         }
 
-        nominated = (vm->exact_script_call == nullptr ||
-            vm->exact_script_call->callee != map_fn) &&
-            mal_vm_prepare_builtin_callback(vm, map_fn, &runtime_callback);
-        if (nominated) {
-            vm->exact_script_call = &runtime_callback;
-            MAL_PERF_COUNT(array_from_runtime_callback_nominations);
-        }
+        mal_vm_prepare_callback(vm, map_fn, this_arg, 2, &mapper);
         MalValue ret = mal_value_new_undefined();
         u32 index = 0;
         while (true) {
@@ -1052,7 +1031,7 @@ static MalValue mal_builtin_array_from(MalVm *vm, MalValue this_value, const Mal
 
             roots[1] = element;
             if (!mal_builtin_array_from_map(
-                    vm, map_fn, this_arg, mal_value_from_u32(index), &element)) {
+                    vm, &mapper, mal_value_from_u32(index), &element)) {
                 mal_vm_iterator_close(vm, &record);
                 goto iter_done;
             }
@@ -1079,7 +1058,7 @@ static MalValue mal_builtin_array_from(MalVm *vm, MalValue this_value, const Mal
         }
 
     iter_done:
-        if (nominated) vm->exact_script_call = runtime_callback.previous;
+        mal_vm_release_callback(&mapper);
         mal_gc_native_rooted_end(vm);
         mal_gc_unroot(&span);
         mal_gc_unroot(&rec_span);
@@ -1129,13 +1108,7 @@ static MalValue mal_builtin_array_from(MalVm *vm, MalValue this_value, const Mal
     MalRootSpan span;
     mal_gc_root(&span, roots, 2);
     mal_gc_native_rooted_begin(vm);
-    nominated = (vm->exact_script_call == nullptr ||
-        vm->exact_script_call->callee != map_fn) &&
-        mal_vm_prepare_builtin_callback(vm, map_fn, &runtime_callback);
-    if (nominated) {
-        vm->exact_script_call = &runtime_callback;
-        MAL_PERF_COUNT(array_from_runtime_callback_nominations);
-    }
+    mal_vm_prepare_callback(vm, map_fn, this_arg, 2, &mapper);
     MalValue ret = mal_value_new_undefined();
     for (f64 index = 0; index < length; index++) {
         MalValue element = mal_builtin_array_like_has_no_elements(vm, source)
@@ -1143,7 +1116,7 @@ static MalValue mal_builtin_array_from(MalVm *vm, MalValue this_value, const Mal
         roots[1] = element;
 
         if (!mal_builtin_array_from_map(
-                vm, map_fn, this_arg, mal_ops_number_value(index), &element)) {
+                vm, &mapper, mal_ops_number_value(index), &element)) {
             goto done;
         }
         roots[1] = element;
@@ -1167,7 +1140,7 @@ static MalValue mal_builtin_array_from(MalVm *vm, MalValue this_value, const Mal
     ret = roots[0];
 
 done:
-    if (nominated) vm->exact_script_call = runtime_callback.previous;
+    mal_vm_release_callback(&mapper);
     mal_gc_native_rooted_end(vm);
     mal_gc_unroot(&span);
     return ret;
@@ -1559,6 +1532,8 @@ static MalValue mal_builtin_array_map(MalVm *vm, MalValue this_value, const MalV
     MalRootSpan span;
     mal_gc_root(&span, roots, 3);
     mal_gc_native_rooted_begin(vm);
+    MalPreparedCallback callback;
+    mal_vm_prepare_callback(vm, args[0], mal_builtin_array_this_arg(args, arg_count), 3, &callback);
     MalValue ret = mal_value_new_undefined();
 
     if (dense_default) {
@@ -1582,9 +1557,7 @@ static MalValue mal_builtin_array_map(MalVm *vm, MalValue this_value, const MalV
 
             MalValue mapped = mal_value_new_array_hole();
             if (present &&
-                !mal_builtin_array_invoke(
-                    vm, args[0], mal_builtin_array_this_arg(args, arg_count),
-                    element, index, this_value, &mapped)) {
+                !mal_builtin_array_invoke(vm, &callback, element, mal_value_from_u32(index), this_value, &mapped)) {
                 goto done;
             }
             roots[1] = mapped;
@@ -1606,7 +1579,7 @@ static MalValue mal_builtin_array_map(MalVm *vm, MalValue this_value, const MalV
         }
 
         MalValue mapped;
-        if (!mal_builtin_array_invoke_wide(vm, args[0], mal_builtin_array_this_arg(args, arg_count), element, index, this_value, &mapped)) {
+        if (!mal_builtin_array_invoke(vm, &callback, element, mal_ops_number_value(index), this_value, &mapped)) {
             goto done;
         }
         roots[1] = mapped;
@@ -1619,6 +1592,7 @@ static MalValue mal_builtin_array_map(MalVm *vm, MalValue this_value, const MalV
     ret = result;
 
 done:
+    mal_vm_release_callback(&callback);
     mal_gc_native_rooted_end(vm);
     mal_gc_unroot(&span);
     return ret;
@@ -1638,17 +1612,21 @@ static MalValue mal_builtin_array_for_each(MalVm *vm, MalValue this_value, const
     MalRootSpan this_span;
     mal_gc_root(&this_span, &this_value, 1);
     mal_gc_native_rooted_begin(vm);
+    MalPreparedCallback callback;
+    mal_vm_prepare_callback(vm, args[0], mal_builtin_array_this_arg(args, arg_count), 3, &callback);
     for (u32 index = 0; index < length; index++) {
         MalValue element;
         if (!mal_builtin_array_try_get(vm, this_value, index, &element)) {
+            if (vm->completion.kind == MAL_COMPLETION_THROW) break;
             continue;
         }
 
         MalValue ignored;
-        if (!mal_builtin_array_invoke(vm, args[0], mal_builtin_array_this_arg(args, arg_count), element, index, this_value, &ignored)) {
+        if (!mal_builtin_array_invoke(vm, &callback, element, mal_value_from_u32(index), this_value, &ignored)) {
             break;
         }
     }
+    mal_vm_release_callback(&callback);
     mal_gc_native_rooted_end(vm);
     mal_gc_unroot(&this_span);
 
@@ -1718,6 +1696,8 @@ static MalValue mal_builtin_array_filter(MalVm *vm, MalValue this_value, const M
     MalRootSpan span;
     mal_gc_root(&span, roots, 3);
     mal_gc_native_rooted_begin(vm);
+    MalPreparedCallback callback;
+    mal_vm_prepare_callback(vm, args[0], mal_builtin_array_this_arg(args, arg_count), 3, &callback);
     MalValue ret = mal_value_new_undefined();
 
     for (u32 index = 0; index < length; index++) {
@@ -1731,7 +1711,7 @@ static MalValue mal_builtin_array_filter(MalVm *vm, MalValue this_value, const M
         roots[1] = element;
 
         MalValue selected;
-        if (!mal_builtin_array_invoke(vm, args[0], mal_builtin_array_this_arg(args, arg_count), element, index, this_value, &selected)) {
+        if (!mal_builtin_array_invoke(vm, &callback, element, mal_value_from_u32(index), this_value, &selected)) {
             goto done;
         }
 
@@ -1745,6 +1725,7 @@ static MalValue mal_builtin_array_filter(MalVm *vm, MalValue this_value, const M
     ret = result;
 
 done:
+    mal_vm_release_callback(&callback);
     mal_gc_native_rooted_end(vm);
     mal_gc_unroot(&span);
     return ret;
@@ -1763,14 +1744,11 @@ static MalValue mal_builtin_array_reduce_impl(
     MalRootSpan span;
     mal_gc_root(&span, roots, 3);
     mal_gc_native_rooted_begin(vm);
+    MalPreparedCallback callback;
+    mal_vm_prepare_callback(vm, args[0], MAL_VALUE_UNDEFINED, 4, &callback);
     MalValue ret = MAL_VALUE_UNDEFINED;
-    const MalExactScriptCall *exact = vm->exact_script_call;
-    if (exact == nullptr || exact->callee != args[0] || exact->numeric_reduce_callback == nullptr)
-        exact = nullptr;
-    bool numeric = exact != nullptr && mal_ops_is_number(roots[0]);
-    f64 accumulator = numeric ? mal_ops_number_as_f64(roots[0]) : 0;
 
-    if (exact == nullptr && mal_value_is_array_object(this_value)) {
+    if (mal_value_is_array_object(this_value)) {
         // An Array's length fits u32. Each step rereads the element: a present dense
         // element answers HasProperty and Get, and a hole, an index past a shrunken dense
         // region or table storage takes the general probe.
@@ -1789,15 +1767,25 @@ static MalValue mal_builtin_array_reduce_impl(
                 has_accumulator = true;
                 continue;
             }
-            roots[1] = element;
-            MalValue callback_args[] = {roots[0], element, mal_value_from_u32(index), this_value};
-            MalCompletion completion = mal_vm_call_builtin_callback(
-                vm, args[0], MAL_VALUE_UNDEFINED, callback_args, 4);
-            if (completion.kind != MAL_COMPLETION_NORMAL) {
-                vm->completion = completion;
-                goto done;
+            if (callback.numbers != nullptr && mal_ops_is_number(roots[0]) && mal_ops_is_number(element)) {
+                f64 accumulator = mal_ops_number_as_f64(roots[0]);
+                // The accumulator stays unboxed for as long as the next element is a Number too.
+                for (;;) {
+                    if (!mal_builtin_array_invoke_numbers(
+                            vm, &callback, accumulator, mal_ops_number_as_f64(element), index, &accumulator))
+                        goto done;
+                    if (step + 1 == count) break;
+                    index = right ? count - step - 2 : step + 1;
+                    if (!mal_array_object_dense_get(array, index, &element) || !mal_ops_is_number(element)) break;
+                    step++;
+                }
+                roots[0] = mal_ops_number_value(accumulator);
+                continue;
             }
-            roots[0] = completion.value;
+            MalValue result;
+            if (!mal_vm_call_prepared_callback(
+                    vm, &callback, roots[0], element, mal_value_from_u32(index), this_value, &result)) goto done;
+            roots[0] = result;
         }
     } else {
         for (f64 cursor = 0; cursor < length; cursor++) {
@@ -1811,39 +1799,22 @@ static MalValue mal_builtin_array_reduce_impl(
             if (!has_accumulator) {
                 roots[0] = element;
                 has_accumulator = true;
-            } else if (numeric && mal_ops_is_number(element)) {
-                if (!mal_vm_call_numeric_reduce_callback(
-                        vm, exact, accumulator, mal_ops_number_as_f64(element), index,
-                        this_value, &accumulator)) goto done;
                 continue;
-            } else {
-                // Resume with the current accumulator and element; neither the getter nor callback is replayed.
-                MalValue callback_args[] = {
-                    numeric ? mal_ops_number_value(accumulator) : roots[0],
-                    element, mal_ops_number_value(index), this_value,
-                };
-                MalCompletion completion = mal_vm_call_builtin_callback(
-                    vm, args[0], MAL_VALUE_UNDEFINED, callback_args, 4);
-                if (completion.kind != MAL_COMPLETION_NORMAL) {
-                    vm->completion = completion;
-                    goto done;
-                }
-                roots[0] = completion.value;
             }
-            numeric = exact != nullptr && mal_ops_is_number(roots[0]);
-            if (numeric) {
-                accumulator = mal_ops_number_as_f64(roots[0]);
-                roots[0] = MAL_VALUE_UNDEFINED;
-            }
+            MalValue result;
+            if (!mal_vm_call_prepared_callback(
+                    vm, &callback, roots[0], element, mal_ops_number_value(index), this_value, &result)) goto done;
+            roots[0] = result;
         }
     }
     if (!has_accumulator) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Reduce of empty array with no initial value");
         goto done;
     }
-    ret = numeric ? mal_ops_number_value(accumulator) : roots[0];
+    ret = roots[0];
 
 done:
+    mal_vm_release_callback(&callback);
     mal_gc_native_rooted_end(vm);
     mal_gc_unroot(&span);
     return ret;
@@ -1865,19 +1836,20 @@ static MalValue mal_builtin_array_find(MalVm *vm, MalValue this_value, const Mal
     if (!mal_builtin_array_this_length(vm, this_value, &length) || !mal_builtin_array_callback_arg(vm, args, arg_count)) {
         return mal_value_new_undefined();
     }
-    // No own scratch survives an iteration: the per-call element/receiver are
-    // rooted by the invoke helper and the call seam, and a found element is
-    // returned with no intervening allocation. Lifting GC suppression suffices,
-    // plus rooting a boxed primitive receiver the call seam does not track.
-    MalRootSpan this_span;
-    mal_gc_root(&this_span, &this_value, 1);
+    // The receiver, then the element, which the callback can drop before it is returned.
+    MalValue roots[2] = {this_value, MAL_VALUE_UNDEFINED};
+    MalRootSpan span;
+    mal_gc_root(&span, roots, 2);
     mal_gc_native_rooted_begin(vm);
+    MalPreparedCallback callback;
+    mal_vm_prepare_callback(vm, args[0], mal_builtin_array_this_arg(args, arg_count), 3, &callback);
     MalValue ret = mal_value_new_undefined();
     for (u32 index = 0; index < length; index++) {
         MalValue element = mal_builtin_array_get(vm, this_value, index);
+        roots[1] = element;
 
         MalValue matched;
-        if (!mal_builtin_array_invoke(vm, args[0], mal_builtin_array_this_arg(args, arg_count), element, index, this_value, &matched)) {
+        if (!mal_builtin_array_invoke(vm, &callback, element, mal_value_from_u32(index), this_value, &matched)) {
             goto done;
         }
 
@@ -1888,8 +1860,9 @@ static MalValue mal_builtin_array_find(MalVm *vm, MalValue this_value, const Mal
     }
 
 done:
+    mal_vm_release_callback(&callback);
     mal_gc_native_rooted_end(vm);
-    mal_gc_unroot(&this_span);
+    mal_gc_unroot(&span);
     return ret;
 }
 
@@ -1905,11 +1878,13 @@ static MalValue mal_builtin_array_find_index(MalVm *vm, MalValue this_value, con
         goto done;
     }
     mal_gc_native_rooted_begin(vm);
+    MalPreparedCallback callback;
+    mal_vm_prepare_callback(vm, args[0], mal_builtin_array_this_arg(args, arg_count), 3, &callback);
     for (f64 index = 0; index < length; index++) {
         MalValue element = mal_builtin_array_get_wide(vm, this_value, index);
 
         MalValue matched;
-        if (!mal_builtin_array_invoke_wide(vm, args[0], mal_builtin_array_this_arg(args, arg_count), element, index, this_value, &matched)) {
+        if (!mal_builtin_array_invoke(vm, &callback, element, mal_ops_number_value(index), this_value, &matched)) {
             goto loop_done;
         }
 
@@ -1922,6 +1897,7 @@ static MalValue mal_builtin_array_find_index(MalVm *vm, MalValue this_value, con
     ret = mal_value_from_i32(-1);
 
 loop_done:
+    mal_vm_release_callback(&callback);
     mal_gc_native_rooted_end(vm);
 done:
     mal_gc_unroot(&this_span);
@@ -1939,15 +1915,18 @@ static MalValue mal_builtin_array_some(MalVm *vm, MalValue this_value, const Mal
     MalRootSpan this_span;
     mal_gc_root(&this_span, &this_value, 1);
     mal_gc_native_rooted_begin(vm);
+    MalPreparedCallback callback;
+    mal_vm_prepare_callback(vm, args[0], mal_builtin_array_this_arg(args, arg_count), 3, &callback);
     MalValue ret = mal_value_new_undefined();
     for (u32 index = 0; index < length; index++) {
         MalValue element;
         if (!mal_builtin_array_try_get(vm, this_value, index, &element)) {
+            if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
             continue;
         }
 
         MalValue matched;
-        if (!mal_builtin_array_invoke(vm, args[0], mal_builtin_array_this_arg(args, arg_count), element, index, this_value, &matched)) {
+        if (!mal_builtin_array_invoke(vm, &callback, element, mal_value_from_u32(index), this_value, &matched)) {
             goto done;
         }
 
@@ -1960,6 +1939,7 @@ static MalValue mal_builtin_array_some(MalVm *vm, MalValue this_value, const Mal
     ret = mal_value_new_boolean(false);
 
 done:
+    mal_vm_release_callback(&callback);
     mal_gc_native_rooted_end(vm);
     mal_gc_unroot(&this_span);
     return ret;
@@ -1976,15 +1956,18 @@ static MalValue mal_builtin_array_every(MalVm *vm, MalValue this_value, const Ma
     MalRootSpan this_span;
     mal_gc_root(&this_span, &this_value, 1);
     mal_gc_native_rooted_begin(vm);
+    MalPreparedCallback callback;
+    mal_vm_prepare_callback(vm, args[0], mal_builtin_array_this_arg(args, arg_count), 3, &callback);
     MalValue ret = mal_value_new_undefined();
     for (u32 index = 0; index < length; index++) {
         MalValue element;
         if (!mal_builtin_array_try_get(vm, this_value, index, &element)) {
+            if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
             continue;
         }
 
         MalValue matched;
-        if (!mal_builtin_array_invoke(vm, args[0], mal_builtin_array_this_arg(args, arg_count), element, index, this_value, &matched)) {
+        if (!mal_builtin_array_invoke(vm, &callback, element, mal_value_from_u32(index), this_value, &matched)) {
             goto done;
         }
 
@@ -1997,6 +1980,7 @@ static MalValue mal_builtin_array_every(MalVm *vm, MalValue this_value, const Ma
     ret = mal_value_new_boolean(true);
 
 done:
+    mal_vm_release_callback(&callback);
     mal_gc_native_rooted_end(vm);
     mal_gc_unroot(&this_span);
     return ret;
@@ -3557,20 +3541,25 @@ static MalValue mal_builtin_array_find_last(MalVm *vm, MalValue this_value, cons
     if (!mal_builtin_array_to_object(vm, &this_value)) {
         return mal_value_new_undefined();
     }
-    MalRootSpan this_span;
-    mal_gc_root(&this_span, &this_value, 1);
+    // The receiver, then the element, which the callback can drop before it is returned.
+    MalValue roots[2] = {this_value, MAL_VALUE_UNDEFINED};
+    MalRootSpan span;
+    mal_gc_root(&span, roots, 2);
     MalValue ret = mal_value_new_undefined();
     f64 length;
     if (!mal_builtin_array_length_of_array_like(vm, this_value, &length) || !mal_builtin_array_callback_arg(vm, args, arg_count)) {
         goto done;
     }
     mal_gc_native_rooted_begin(vm);
+    MalPreparedCallback callback;
+    mal_vm_prepare_callback(vm, args[0], mal_builtin_array_this_arg(args, arg_count), 3, &callback);
     // The length can exceed 2^32 for an array-like, up to 2^53-1.
     for (f64 index = length - 1; index >= 0; index--) {
         MalValue element = mal_builtin_array_get_wide(vm, this_value, index);
+        roots[1] = element;
 
         MalValue matched;
-        if (!mal_builtin_array_invoke_wide(vm, args[0], mal_builtin_array_this_arg(args, arg_count), element, index, this_value, &matched)) {
+        if (!mal_builtin_array_invoke(vm, &callback, element, mal_ops_number_value(index), this_value, &matched)) {
             goto loop_done;
         }
 
@@ -3580,9 +3569,10 @@ static MalValue mal_builtin_array_find_last(MalVm *vm, MalValue this_value, cons
         }
     }
 loop_done:
+    mal_vm_release_callback(&callback);
     mal_gc_native_rooted_end(vm);
 done:
-    mal_gc_unroot(&this_span);
+    mal_gc_unroot(&span);
     return ret;
 }
 
@@ -3598,12 +3588,14 @@ static MalValue mal_builtin_array_find_last_index(MalVm *vm, MalValue this_value
         goto done;
     }
     mal_gc_native_rooted_begin(vm);
+    MalPreparedCallback callback;
+    mal_vm_prepare_callback(vm, args[0], mal_builtin_array_this_arg(args, arg_count), 3, &callback);
     // The length can exceed 2^32 for an array-like, up to 2^53-1.
     for (f64 index = length - 1; index >= 0; index--) {
         MalValue element = mal_builtin_array_get_wide(vm, this_value, index);
 
         MalValue matched;
-        if (!mal_builtin_array_invoke_wide(vm, args[0], mal_builtin_array_this_arg(args, arg_count), element, index, this_value, &matched)) {
+        if (!mal_builtin_array_invoke(vm, &callback, element, mal_ops_number_value(index), this_value, &matched)) {
             goto loop_done;
         }
 
@@ -3614,6 +3606,7 @@ static MalValue mal_builtin_array_find_last_index(MalVm *vm, MalValue this_value
     }
     ret = mal_value_from_i32(-1);
 loop_done:
+    mal_vm_release_callback(&callback);
     mal_gc_native_rooted_end(vm);
 done:
     mal_gc_unroot(&this_span);
@@ -3913,6 +3906,8 @@ static MalValue mal_builtin_array_flat_map(MalVm *vm, MalValue this_value, const
     MalRootSpan roots_span;
     mal_gc_root(&roots_span, roots, 2);
     mal_gc_native_rooted_begin(vm);
+    MalPreparedCallback callback;
+    mal_vm_prepare_callback(vm, args[0], mal_builtin_array_this_arg(args, arg_count), 3, &callback);
 
     for (u32 index = 0; index < length; index++) {
         MalValue element;
@@ -3924,7 +3919,7 @@ static MalValue mal_builtin_array_flat_map(MalVm *vm, MalValue this_value, const
         }
 
         MalValue mapped;
-        if (!mal_builtin_array_invoke(vm, args[0], mal_builtin_array_this_arg(args, arg_count), element, index, this_value, &mapped)) {
+        if (!mal_builtin_array_invoke(vm, &callback, element, mal_value_from_u32(index), this_value, &mapped)) {
             goto loop_done;
         }
         roots[1] = mapped;
@@ -3935,6 +3930,7 @@ static MalValue mal_builtin_array_flat_map(MalVm *vm, MalValue this_value, const
     }
     ret = result;
 loop_done:
+    mal_vm_release_callback(&callback);
     mal_gc_native_rooted_end(vm);
     mal_gc_unroot(&roots_span);
 done:
@@ -3947,35 +3943,30 @@ done:
  * elements and holes up front. A NaN comparator result counts as equal.
  */
 static bool mal_builtin_array_sort_order(
-    MalVm *vm, MalValue comparator, MalValue left, MalValue right,
+    MalVm *vm, MalPreparedCallback *comparator, MalValue left, MalValue right,
     f64 *order_out
 ) {
-    // Both sort entry points validate the comparator once before collecting elements.
-    if (!mal_value_is_undefined(comparator)) {
-        MalNumericSortComparison direct = mal_vm_try_numeric_sort_comparison(
-            vm, comparator, left, right, order_out);
-        if (direct != MAL_NUMERIC_SORT_FALLBACK) return direct == MAL_NUMERIC_SORT_COMPLETE;
-        MalValue args[] = {left, right};
-        MalRootSpan args_span;
-        mal_gc_root(&args_span, args, 2);
-        MalExactScriptCall *exact = vm->exact_script_call;
-        MalCompletion completion = exact != nullptr && exact->callee == comparator
-            ? mal_vm_call_builtin_callback(vm, comparator, mal_value_new_undefined(), args, 2)
-            : mal_vm_call_cached_checked(
-                vm, comparator, mal_value_new_undefined(), args, 2);
-        if (completion.kind != MAL_COMPLETION_NORMAL) {
-            mal_gc_unroot(&args_span);
-            vm->completion = completion;
-            return false;
+    if (comparator != nullptr) {
+        if (comparator->numbers != nullptr && mal_ops_is_number(left) && mal_ops_is_number(right)) {
+            f64 raw;
+            if (!mal_builtin_array_invoke_numbers(
+                    vm, comparator, mal_ops_number_as_f64(left), mal_ops_number_as_f64(right), 0, &raw)) return false;
+            *order_out = raw != raw ? 0 : raw;
+            return true;
         }
-
-        args[0] = completion.value;
+        MalValue order;
+        if (!mal_vm_call_prepared_callback(
+                vm, comparator, left, right, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, &order)) return false;
         f64 raw;
-        if (!mal_vm_to_number(vm, completion.value, &raw)) {
-            mal_gc_unroot(&args_span);
-            return false;
+        if (mal_ops_is_number(order)) {
+            raw = mal_ops_number_as_f64(order);
+        } else {
+            MalRootSpan span;
+            mal_gc_root(&span, &order, 1);
+            bool converted = mal_vm_to_number(vm, order, &raw);
+            mal_gc_unroot(&span);
+            if (!converted) return false;
         }
-        mal_gc_unroot(&args_span);
         *order_out = raw != raw ? 0 : raw;
         return true;
     }
@@ -4010,7 +4001,7 @@ static bool mal_builtin_array_sort_order(
 }
 
 static bool mal_builtin_array_sort_pair_order(
-    MalVm *vm, MalValue comparator, bool keyed,
+    MalVm *vm, MalPreparedCallback *comparator, bool keyed,
     MalValue left, MalValue left_key, MalValue right, MalValue right_key, f64 *order_out
 ) {
     if (keyed) {
@@ -4208,16 +4199,9 @@ static bool mal_builtin_array_sort_values(
     }
     bool ok = true;
     bool keyed = default_keys != nullptr;
-    // Compiled comparators dispatch directly; every other callable keeps generic [[Call]].
-
-    MalExactScriptCall runtime_callback;
-    bool nominated = (vm->exact_script_call == nullptr ||
-        vm->exact_script_call->callee != comparator) &&
-        mal_vm_prepare_builtin_callback(vm, comparator, &runtime_callback);
-    if (nominated) {
-        vm->exact_script_call = &runtime_callback;
-        MAL_PERF_COUNT(array_sort_runtime_callback_nominations);
-    }
+    MalPreparedCallback callback;
+    MalPreparedCallback *prepared = mal_value_is_undefined(comparator) ? nullptr : &callback;
+    if (prepared != nullptr) mal_vm_prepare_callback(vm, comparator, MAL_VALUE_UNDEFINED, 2, prepared);
     MalExactScriptCall *numeric_leaf = vm->exact_script_call;
     if (numeric_leaf == nullptr || numeric_leaf->callee != comparator ||
         (numeric_leaf->numeric_sort_kernel == nullptr && numeric_leaf->record_sort_kernel == nullptr)) {
@@ -4279,14 +4263,14 @@ static bool mal_builtin_array_sort_values(
             }
             f64 order;
             ok = mal_builtin_array_sort_pair_order(
-                vm, comparator, keyed, values[low],
+                vm, prepared, keyed, values[low],
                 keyed ? default_keys[low] : mal_value_new_undefined(), values[sorted],
                 keyed ? default_keys[sorted] : mal_value_new_undefined(), &order);
             if (!ok) break;
             bool descending = order > 0;
             for (sorted++; sorted < high; sorted++) {
                 ok = mal_builtin_array_sort_pair_order(
-                    vm, comparator, keyed, values[sorted - 1],
+                    vm, prepared, keyed, values[sorted - 1],
                     keyed ? default_keys[sorted - 1] : mal_value_new_undefined(), values[sorted],
                     keyed ? default_keys[sorted] : mal_value_new_undefined(), &order);
                 if (!ok || (order > 0) != descending) break;
@@ -4296,7 +4280,7 @@ static bool mal_builtin_array_sort_values(
             if (descending_blocks && low > 0) {
                 // Reversal left the prior run's original last element at its first slot.
                 ok = mal_builtin_array_sort_pair_order(
-                    vm, comparator, keyed, values[low - insertion_block],
+                    vm, prepared, keyed, values[low - insertion_block],
                     keyed ? default_keys[low - insertion_block] : mal_value_new_undefined(), values[low],
                     keyed ? default_keys[low] : mal_value_new_undefined(), &order);
                 if (!ok) break;
@@ -4323,7 +4307,7 @@ static bool mal_builtin_array_sort_values(
                     while (hole > low) {
                         f64 order;
                         ok = mal_builtin_array_sort_pair_order(
-                            vm, comparator, keyed, values[hole - 1],
+                            vm, prepared, keyed, values[hole - 1],
                             keyed ? default_keys[hole - 1] : mal_value_new_undefined(), scratch[index],
                             keyed ? key_scratch[index] : mal_value_new_undefined(), &order);
                         if (!ok || order <= 0) break;
@@ -4338,7 +4322,7 @@ static bool mal_builtin_array_sort_values(
                 }
                 f64 order;
                 ok = mal_builtin_array_sort_pair_order(
-                    vm, comparator, keyed, values[index - 1],
+                    vm, prepared, keyed, values[index - 1],
                     keyed ? default_keys[index - 1] : mal_value_new_undefined(), scratch[index],
                     keyed ? key_scratch[index] : mal_value_new_undefined(), &order);
                 if (!ok) break;
@@ -4347,7 +4331,7 @@ static bool mal_builtin_array_sort_values(
                 while (ok && lower < upper) {
                     u32 middle = lower + (upper - lower) / 2;
                     ok = mal_builtin_array_sort_pair_order(
-                        vm, comparator, keyed, values[middle],
+                        vm, prepared, keyed, values[middle],
                         keyed ? default_keys[middle] : mal_value_new_undefined(), scratch[index],
                         keyed ? key_scratch[index] : mal_value_new_undefined(), &order);
                     if (!ok) break;
@@ -4383,7 +4367,7 @@ static bool mal_builtin_array_sort_values(
                 high = count - middle > width ? middle + width : count;
                 f64 order;
                 ok = mal_builtin_array_sort_pair_order(
-                    vm, comparator, keyed, values[middle - 1],
+                    vm, prepared, keyed, values[middle - 1],
                     keyed ? default_keys[middle - 1] : mal_value_new_undefined(), values[middle],
                     keyed ? default_keys[middle] : mal_value_new_undefined(), &order);
                 if (!ok || order <= 0) continue;
@@ -4395,7 +4379,7 @@ static bool mal_builtin_array_sort_values(
                 u32 out = low;
                 while (left < length && right < high) {
                     ok = mal_builtin_array_sort_pair_order(
-                        vm, comparator, keyed, scratch[left],
+                        vm, prepared, keyed, scratch[left],
                         keyed ? key_scratch[left] : mal_value_new_undefined(), values[right],
                         keyed ? default_keys[right] : mal_value_new_undefined(), &order);
                     if (!ok) break;
@@ -4422,7 +4406,7 @@ static bool mal_builtin_array_sort_values(
     }
 
     free(keys);
-    if (nominated) vm->exact_script_call = runtime_callback.previous;
+    if (prepared != nullptr) mal_vm_release_callback(prepared);
 
     if (default_keys != nullptr) {
         mal_gc_unroot(&key_scratch_span);
@@ -5510,7 +5494,6 @@ static MalCompletion mal_from_async_map(
                 .numeric_sort_comparator = nullptr,
                 .numeric_sort_kernel = nullptr,
                 .env = mal_value_to_function_object(mapper)->creation_env,
-                .numeric_reduce_callback = nullptr,
             };
             vm->exact_script_call = &callback;
             resumed = true;
@@ -5893,194 +5876,6 @@ bool mal_builtin_array_default_map_guard(MalVm *vm, MalValue receiver) {
         mal_array_method_is_default_builtin(
             vm, receiver, (const byte *) "map", mal_builtin_array_map) &&
         mal_array_default_species(vm, receiver);
-}
-
-static MalCompletion mal_builtin_array_iteration_direct_impl(
-    MalVm *vm,
-    MalBuiltinArrayIterationOp operation,
-    i32 callback_function_index,
-    MalCompiledFunction compiled_callback,
-    MalNumericReduceCallback numeric_reduce_callback,
-    MalValue callee,
-    MalValue this_value,
-    const MalValue *args,
-    i32 arg_count
-) {
-    MalNativeFunctionCallback expected = nullptr;
-    MalNativeFunctionCallback alternate = nullptr;
-    switch (operation) {
-        case MAL_BUILTIN_MAP_FOR_EACH:
-            expected = mal_builtin_map_prototype_for_each;
-            break;
-        case MAL_BUILTIN_SET_FOR_EACH:
-            expected = mal_builtin_set_prototype_for_each;
-            break;
-        case MAL_BUILTIN_ARRAY_ITERATION_FOR_EACH:
-            expected = mal_builtin_array_for_each;
-            break;
-        case MAL_BUILTIN_ARRAY_ITERATION_SOME:
-            expected = mal_builtin_array_some;
-            break;
-        case MAL_BUILTIN_ARRAY_ITERATION_EVERY:
-            expected = mal_builtin_array_every;
-            break;
-        case MAL_BUILTIN_ARRAY_ITERATION_FIND:
-            expected = mal_builtin_array_find;
-            break;
-        case MAL_BUILTIN_ARRAY_ITERATION_FIND_INDEX:
-            expected = mal_builtin_array_find_index;
-            break;
-        case MAL_BUILTIN_ARRAY_ITERATION_MAP:
-            expected = mal_builtin_array_map;
-            break;
-        case MAL_BUILTIN_ARRAY_ITERATION_FILTER:
-            expected = mal_builtin_array_filter;
-            break;
-        case MAL_BUILTIN_ARRAY_ITERATION_REDUCE:
-            expected = mal_builtin_array_reduce;
-            break;
-        case MAL_BUILTIN_ARRAY_ITERATION_REDUCE_RIGHT:
-            expected = mal_builtin_array_reduce_right;
-            break;
-        case MAL_BUILTIN_TYPED_ARRAY_FOR_EACH:
-        case MAL_BUILTIN_TYPED_ARRAY_SOME:
-        case MAL_BUILTIN_TYPED_ARRAY_EVERY:
-        case MAL_BUILTIN_TYPED_ARRAY_FIND:
-        case MAL_BUILTIN_TYPED_ARRAY_FIND_INDEX:
-        case MAL_BUILTIN_TYPED_ARRAY_MAP:
-        case MAL_BUILTIN_TYPED_ARRAY_FILTER:
-        case MAL_BUILTIN_TYPED_ARRAY_FIND_LAST:
-        case MAL_BUILTIN_TYPED_ARRAY_FIND_LAST_INDEX:
-        case MAL_BUILTIN_TYPED_ARRAY_REDUCE:
-        case MAL_BUILTIN_TYPED_ARRAY_REDUCE_RIGHT:
-            expected = mal_builtin_typed_array_iteration_callback(operation);
-            break;
-        case MAL_BUILTIN_COLLECTION_FOR_EACH:
-            expected = mal_builtin_array_for_each;
-            alternate = mal_builtin_typed_array_iteration_callback(MAL_BUILTIN_TYPED_ARRAY_FOR_EACH);
-            break;
-        case MAL_BUILTIN_ARRAY_OR_TYPED_ARRAY_SOME:
-            expected = mal_builtin_array_some;
-            alternate = mal_builtin_typed_array_iteration_callback(MAL_BUILTIN_TYPED_ARRAY_SOME);
-            break;
-        case MAL_BUILTIN_ARRAY_OR_TYPED_ARRAY_EVERY:
-            expected = mal_builtin_array_every;
-            alternate = mal_builtin_typed_array_iteration_callback(MAL_BUILTIN_TYPED_ARRAY_EVERY);
-            break;
-        case MAL_BUILTIN_ARRAY_OR_TYPED_ARRAY_FIND:
-            expected = mal_builtin_array_find;
-            alternate = mal_builtin_typed_array_iteration_callback(MAL_BUILTIN_TYPED_ARRAY_FIND);
-            break;
-        case MAL_BUILTIN_ARRAY_OR_TYPED_ARRAY_FIND_INDEX:
-            expected = mal_builtin_array_find_index;
-            alternate = mal_builtin_typed_array_iteration_callback(MAL_BUILTIN_TYPED_ARRAY_FIND_INDEX);
-            break;
-        case MAL_BUILTIN_ARRAY_OR_TYPED_ARRAY_MAP:
-            expected = mal_builtin_array_map;
-            alternate = mal_builtin_typed_array_iteration_callback(MAL_BUILTIN_TYPED_ARRAY_MAP);
-            break;
-        case MAL_BUILTIN_ARRAY_OR_TYPED_ARRAY_FILTER:
-            expected = mal_builtin_array_filter;
-            alternate = mal_builtin_typed_array_iteration_callback(MAL_BUILTIN_TYPED_ARRAY_FILTER);
-            break;
-        case MAL_BUILTIN_ARRAY_OR_TYPED_ARRAY_FIND_LAST:
-            expected = mal_builtin_array_find_last;
-            alternate = mal_builtin_typed_array_iteration_callback(MAL_BUILTIN_TYPED_ARRAY_FIND_LAST);
-            break;
-        case MAL_BUILTIN_ARRAY_OR_TYPED_ARRAY_FIND_LAST_INDEX:
-            expected = mal_builtin_array_find_last_index;
-            alternate = mal_builtin_typed_array_iteration_callback(MAL_BUILTIN_TYPED_ARRAY_FIND_LAST_INDEX);
-            break;
-        case MAL_BUILTIN_ARRAY_OR_TYPED_ARRAY_REDUCE:
-            expected = mal_builtin_array_reduce;
-            alternate = mal_builtin_typed_array_iteration_callback(MAL_BUILTIN_TYPED_ARRAY_REDUCE);
-            break;
-        case MAL_BUILTIN_ARRAY_OR_TYPED_ARRAY_REDUCE_RIGHT:
-            expected = mal_builtin_array_reduce_right;
-            alternate = mal_builtin_typed_array_iteration_callback(MAL_BUILTIN_TYPED_ARRAY_REDUCE_RIGHT);
-            break;
-        case MAL_BUILTIN_ARRAY_ITERATION_FIND_LAST:
-            expected = mal_builtin_array_find_last;
-            break;
-        case MAL_BUILTIN_ARRAY_ITERATION_FIND_LAST_INDEX:
-            expected = mal_builtin_array_find_last_index;
-            break;
-        case MAL_BUILTIN_ARRAY_ITERATION_FLAT_MAP:
-            expected = mal_builtin_array_flat_map;
-            break;
-        default:
-            abort();
-    }
-
-    MalNativeFunctionCallback actual = mal_value_is_native_function_object(callee)
-        ? mal_native_function_object_callback(mal_value_to_native_function_object(callee))
-        : nullptr;
-    if (operation == MAL_BUILTIN_COLLECTION_FOR_EACH &&
-        (actual == mal_builtin_map_prototype_for_each ||
-         actual == mal_builtin_set_prototype_for_each)) {
-        expected = actual;
-    }
-    if (alternate != nullptr && actual == alternate) expected = alternate;
-    bool exact = arg_count >= 0 && actual != nullptr && actual == expected;
-#if MAL_REALMS
-    exact = exact && mal_vm_callee_realm(vm, callee) == vm->current_realm;
-#endif
-    if (exact) {
-        MAL_PERF_COUNT(array_iteration_direct_hits);
-        MalExactScriptCall callback_call = {
-            .previous = vm->exact_script_call,
-            .callee = arg_count > 0 ? args[0] : MAL_VALUE_UNDEFINED,
-            .function_index = callback_function_index,
-            .compiled_callback = compiled_callback,
-            .numeric_reduce_callback = numeric_reduce_callback,
-            .env = nullptr,
-        };
-        if (callback_function_index >= 0 && compiled_callback != nullptr) {
-            callback_call.env =
-                mal_value_to_function_object(callback_call.callee)->creation_env;
-        }
-        // The builtins dispatched here call a runtime nomination only through
-        // mal_vm_call_builtin_callback, which enters a bound one's target with its receiver.
-        if (callback_function_index < 0 &&
-            (mal_vm_prepare_builtin_callback(vm, callback_call.callee, &callback_call) ||
-             mal_vm_prepare_bound_builtin_callback(vm, callback_call.callee, &callback_call))) {
-            MAL_PERF_COUNT(array_iteration_runtime_callback_nominations);
-        }
-        if (callback_call.function_index >= 0) {
-            vm->exact_script_call = &callback_call;
-        }
-        MalCompletion completion = mal_vm_call_exact_native(
-            vm, expected, callee, this_value, args, arg_count);
-        if (callback_call.function_index >= 0) {
-            vm->exact_script_call = callback_call.previous;
-        }
-        return completion;
-    }
-
-    MAL_PERF_COUNT(array_iteration_direct_fallbacks);
-    return mal_vm_call_cached_checked(
-        vm, callee, this_value, args, arg_count);
-}
-
-MalCompletion mal_builtin_array_iteration_direct(
-    MalVm *vm, MalBuiltinArrayIterationOp operation,
-    i32 callback_function_index, MalCompiledFunction compiled_callback,
-    MalValue callee, MalValue this_value, const MalValue *args, i32 arg_count
-) {
-    return mal_builtin_array_iteration_direct_impl(
-        vm, operation, callback_function_index, compiled_callback,
-        nullptr, callee, this_value, args, arg_count);
-}
-
-MalCompletion mal_builtin_array_numeric_reduce_direct(
-    MalVm *vm, MalBuiltinArrayIterationOp operation,
-    i32 callback_function_index, MalCompiledFunction compiled_callback,
-    MalNumericReduceCallback numeric_reduce_callback,
-    MalValue callee, MalValue this_value, const MalValue *args, i32 arg_count
-) {
-    return mal_builtin_array_iteration_direct_impl(
-        vm, operation, callback_function_index, compiled_callback,
-        numeric_reduce_callback, callee, this_value, args, arg_count);
 }
 
 /**

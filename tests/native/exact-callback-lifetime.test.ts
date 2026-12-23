@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +8,6 @@ import {
 	HOST_MAIN,
 	runToStdout,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/exact-callback-lifetime.js";
@@ -28,33 +26,14 @@ describe("exact callback contexts across runtime compilation", () => {
 				config: resolveBuildConfig({
 					engine: { eval: true, realms: true, primordials },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const kind of ["boxed", "reduce", "sort"]) {
 				const env = { EXACT_CALLBACK_KIND: kind, MAL_HOST_GC: "1" };
 				const expected = nodeReferenceOutput([fixture], {
 					env: { ...process.env, ...env },
 				});
-				const compiled = spawnSync(pair.compiled, [], {
-					encoding: "utf8",
-					timeout: 60_000,
-					env: { ...process.env, ...env, MAL_PERF_STATS: "1" },
-				});
-				expect(compiled.status, compiled.stderr).toBe(0);
-				expect(compiled.stdout).toBe(expected);
-				const counter =
-					kind === "sort"
-						? "numeric_sort_callback_calls"
-						: "iteration_exact_compiled_callback_calls";
-				expectMissingOptimization(
-					"call known functions without the generic entry",
-					() => {
-						expect(
-							Number(compiled.stderr.match(new RegExp(`${counter}=(\\d+)`))?.[1] ?? 0),
-						).toBeGreaterThan(0);
-					},
-				);
-				expect(runToStdout(pair.interpreted, { env, timeoutMs: 60_000 })).toBe(expected);
+				for (const binary of [pair.compiled, pair.interpreted])
+					expect(runToStdout(binary, { env, timeoutMs: 60_000 })).toBe(expected);
 			}
 			const expected = nodeReferenceOutput([fixture]);
 			for (const binary of [pair.compiled, pair.interpreted])

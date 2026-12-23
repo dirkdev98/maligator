@@ -1596,17 +1596,14 @@ static void mal_perf_stats_print(void) {
         (unsigned long long) mal_perf_stats.numeric_sort_radix_passes);
     fprintf(stderr, "[perf-typed-array-sort-stats] inline_snapshots=%llu\n",
         (unsigned long long) mal_perf_stats.typed_array_sort_inline_snapshots);
-    fprintf(stderr,
-        "[perf-sort-callback-stats] array_nominations=%llu typed_nominations=%llu\n",
-        (unsigned long long) mal_perf_stats.array_sort_runtime_callback_nominations,
+    fprintf(stderr, "[perf-sort-callback-stats] typed_nominations=%llu\n",
         (unsigned long long) mal_perf_stats.typed_array_sort_runtime_callback_nominations);
     fprintf(stderr,
         "[perf-replace-callback-stats] string_nominations=%llu regexp_nominations=%llu inline_results=%llu\n",
         (unsigned long long) mal_perf_stats.string_replace_runtime_callback_nominations,
         (unsigned long long) mal_perf_stats.regexp_replace_runtime_callback_nominations,
         (unsigned long long) mal_perf_stats.string_replace_callback_inline_results);
-    fprintf(stderr, "[perf-from-callback-stats] array_nominations=%llu typed_nominations=%llu\n",
-        (unsigned long long) mal_perf_stats.array_from_runtime_callback_nominations,
+    fprintf(stderr, "[perf-from-callback-stats] typed_nominations=%llu\n",
         (unsigned long long) mal_perf_stats.typed_array_from_runtime_callback_nominations);
     fprintf(stderr, "[perf-group-by-callback-stats] object_nominations=%llu map_nominations=%llu\n",
         (unsigned long long) mal_perf_stats.object_group_by_runtime_callback_nominations,

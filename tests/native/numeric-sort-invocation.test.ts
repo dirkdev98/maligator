@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,7 +9,6 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/numeric-sort-invocation.mjs";
@@ -29,7 +27,6 @@ describe("numeric sort invocation contracts", () => {
 			outDir,
 			mainFile: HOST_MAIN,
 			config: resolveBuildConfig({ engine: { primordials: "mutable" } }),
-			environment: { ...process.env, MAL_PERF_STATS: "1" },
 		});
 		({ compiled, interpreted } = pair);
 	}, 600_000);
@@ -45,20 +42,5 @@ describe("numeric sort invocation contracts", () => {
 				).toBe(expected);
 			}
 		}
-	});
-
-	it("executes selected comparator entries", () => {
-		const result = spawnSync(compiled, [], {
-			encoding: "utf8",
-			timeout: 60_000,
-			env: { ...process.env, MAL_HOST_GC: "1", MAL_PERF_STATS: "1" },
-		});
-		expect(result.status, result.stderr).toBe(0);
-		expect(result.stdout).toBe(expected);
-		expectMissingOptimization("call known functions without the generic entry", () => {
-			expect(
-				Number(result.stderr.match(/numeric_sort_callback_calls=(\d+)/)?.[1] ?? 0),
-			).toBeGreaterThan(0);
-		});
 	});
 });

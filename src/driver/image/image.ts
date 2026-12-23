@@ -11,6 +11,7 @@ import {
 import {
 	DEFINITION_SECTION,
 	DEFINITION_SEGMENT,
+	DefinitionField,
 	definitionSymbol,
 	SITE_SECTION,
 	SITE_SEGMENT,
@@ -18,6 +19,7 @@ import {
 } from "../../compiler/abi.ts";
 import { readMachO, relocationsOf, RelocationType } from "../../compiler/macho.ts";
 import { rowPointers } from "../../compiler/verify.ts";
+import type { RowTargets } from "../../compiler/verify.ts";
 import { fileIdentity, identityOf, sameIdentity } from "../../store/store.ts";
 import type { FileIdentity, Store } from "../../store/store.ts";
 import { launch } from "../tools.ts";
@@ -289,8 +291,8 @@ interface FamilyObject {
 	}>;
 	/** A closure family's definition row. */
 	readonly definition: Uint8Array | undefined;
-	/** The definition rows that its last entries point to; see `COPIED_ROW_SIZE`. */
-	readonly copied: ReadonlyArray<string>;
+	/** The other definition rows its own points at. */
+	readonly rows: RowTargets;
 	readonly sites: Uint8Array | undefined;
 }
 
@@ -299,7 +301,7 @@ function parseFamily(bytes: Uint8Array, symbol: string): FamilyObject {
 	const object = readMachO(bytes);
 	let text: Pick<FamilyObject, "text" | "relocations"> | undefined;
 	let definition: Uint8Array | undefined;
-	let copied: ReadonlyArray<string> = [];
+	let rows: RowTargets = { copied: [] };
 	let sites: Uint8Array | undefined;
 	for (const section of object.sections) {
 		const content = bytes.subarray(section.offset, section.offset + section.size);
@@ -321,10 +323,15 @@ function parseFamily(bytes: Uint8Array, symbol: string): FamilyObject {
 		) {
 			// A section lists its relocations from its end, so the row's entry comes last.
 			const placed = relocations.toReversed();
-			copied = placed.slice(1).map((relocation) => relocation.symbol!);
+			const others = placed.slice(1);
+			const numbers =
+				others[0]?.address === DefinitionField.numbers
+					? others.shift()!.symbol
+					: undefined;
+			rows = { copied: others.map((relocation) => relocation.symbol!), numbers };
 			if (
 				placed.length === 0 ||
-				rowPointers(content.length, symbol, copied).some(
+				rowPointers(content.length, symbol, rows).some(
 					(pointer, index) =>
 						placed[index]!.address !== pointer.offset ||
 						placed[index]!.symbol !== pointer.symbol ||
@@ -339,7 +346,7 @@ function parseFamily(bytes: Uint8Array, symbol: string): FamilyObject {
 		} else decline(`${symbol} has a ${section.segment},${section.name} section`);
 	}
 	if (text === undefined) decline(`${symbol} has no text`);
-	return { ...text, definition, copied, sites };
+	return { ...text, definition, rows, sites };
 }
 
 /**
@@ -1390,8 +1397,8 @@ class PatchPlan {
 	 * Rewrites a changed closure's definition row in place: its entry when it moved,
 	 * and its `length`, parameters and name. Rows hold the name, so they differ in
 	 * size, and the pack walks the section row by row; a row that changes size needs a
-	 * link. So does one whose copied positions come from other functions, since a pointer
-	 * is a link of the image's fixup chain. Returns 1 when it wrote the row.
+	 * link. So does one that names other rows than before, since a pointer is a link of
+	 * the image's fixup chain. Returns 1 when it wrote the row.
 	 */
 	#rewriteDefinition(change: ChangedFamily, from: number): number {
 		const { symbol, previous, next, family } = change;
@@ -1407,15 +1414,16 @@ class PatchPlan {
 		if (previous.definition.length !== size)
 			decline(`${symbol} changed the size of its definition row`);
 		if (
-			previous.copied.length !== next.copied.length ||
-			previous.copied.some((from, index) => from !== next.copied[index])
+			previous.rows.numbers !== next.rows.numbers ||
+			previous.rows.copied.length !== next.rows.copied.length ||
+			previous.rows.copied.some((from, index) => from !== next.rows.copied[index])
 		)
-			decline(`${symbol} copies the bodies of other functions`);
+			decline(`the definition row of ${symbol} names other rows`);
 		const at = this.#offset(row.address, size);
 		const current = this.#pages.read(at, size);
 		const pointed = this.#repoint(symbol, at, current, from, this.#start(family));
 		const tail = Buffer.from(next.definition.subarray(8));
-		for (const { offset } of rowPointers(size, symbol, next.copied).slice(1))
+		for (const { offset } of rowPointers(size, symbol, next.rows).slice(1))
 			current.copy(tail, offset - 8, offset, offset + 8);
 		if (current.subarray(8).equals(tail)) return pointed;
 		this.#pages.write(at + 8, tail);

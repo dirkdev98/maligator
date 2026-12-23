@@ -157,6 +157,28 @@ describe.skipIf(!patchesMachO)("watch patches the previous executable", () => {
 		});
 	});
 
+	test("an edit of a callback is patched in the entry for Numbers that a builtin calls", async () => {
+		const order = (by: string) =>
+			`const by = (a, b) => ${by};
+const down = (a, b) => b - a;
+export const order = (list) => list.toSorted(down).concat(list.sort(by)).join();\n`;
+		const target = sourceProject({
+			"main.js": `import { order } from "./order.js";
+const n = Number(process.argv[2]);
+console.log(order([n, 5, 1, -4, 12]), order(["3", n, "1"]));
+`,
+			"order.js": order("a - b"),
+		});
+		await withWatch(target, pack, async (watcher) => {
+			const grown = order("a > b ? a * 3 - b * 3 : a - b");
+			const report = await save(watcher, target, "order.js", grown);
+			expect(report.publication.path).toBe("patch");
+			expect(isValidlySigned(target)).toBe(true);
+			expect(matchesNode(target)).toBe(true);
+			expect(behavesLikeCleanBuild(target, pack)).toBe(true);
+		});
+	});
+
 	test("a function that outgrows its place moves and its callers follow it", async () => {
 		const target = program();
 		await withWatch(target, pack, async (watcher) => {

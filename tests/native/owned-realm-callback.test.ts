@@ -58,7 +58,7 @@ describe("VM-owned foreign callback realms", () => {
 							/\[perf-callback-realm-stats\] foreign_nominations=(\d+)/,
 						)?.[1] ?? -1,
 					),
-				).toBe(8);
+				).toBe(5);
 				const lazy = measured.stderr.match(
 					/\[perf-iterator-lazy-callback-stats\] nominations=(\d+) resumes=(\d+)/,
 				);

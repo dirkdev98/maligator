@@ -615,7 +615,6 @@ static bool mal_ih_advance(
                 .numeric_sort_comparator = nullptr,
                 .numeric_sort_kernel = nullptr,
                 .env = mal_value_to_function_object(self->callback)->creation_env,
-                .numeric_reduce_callback = nullptr,
             };
             vm->exact_script_call = &callback;
             resumed = true;

@@ -181,7 +181,7 @@ static_assert(
 static_assert(sizeof(((MalVm *) nullptr)->semantic_epochs.primordial_bindings) == 8, "mal_poc.h primordial epoch size");
 static_assert(MAL_POC_SEMANTIC_EPOCH_INITIAL == MAL_SEMANTIC_EPOCH_INITIAL, "mal_poc.h initial epoch");
 static_assert(_Generic((MalPocEntry) nullptr, MalCompiledFunction: true, default: false), "mal_poc.h entry signature");
-static_assert(sizeof(MalPocDefinition) == 64, "mal_poc.h definition row size");
+static_assert(sizeof(MalPocDefinition) == 72, "mal_poc.h definition row size");
 static_assert(_Alignof(MalPocDefinition) == 8, "mal_poc.h definition row alignment");
 static_assert(offsetof(MalPocDefinition, length) == 8, "mal_poc.h definition length");
 static_assert(offsetof(MalPocDefinition, parameter_count) == 12, "mal_poc.h definition parameters");
@@ -194,6 +194,7 @@ static_assert(offsetof(MalPocDefinition, file_length) == 36, "mal_poc.h definiti
 static_assert(offsetof(MalPocDefinition, line) == 40, "mal_poc.h definition line");
 static_assert(offsetof(MalPocDefinition, column) == 44, "mal_poc.h definition column");
 static_assert(offsetof(MalPocDefinition, copied_count) == 60, "mal_poc.h definition copied count");
+static_assert(offsetof(MalPocDefinition, numbers) == 64, "mal_poc.h definition numbers");
 static_assert(sizeof(MalPocCopiedPosition) == 16 && offsetof(MalPocCopiedPosition, caller) == 8,
     "mal_poc.h copied position");
 static_assert(offsetof(MalPocDefinition, site_count) == 48, "mal_poc.h definition site count");
@@ -286,7 +287,6 @@ static usize mal_poc_padded(usize bytes) {
 
 static bool mal_poc_row_well_formed(const MalPocDefinition *row) {
     return row->name_length >= 0 &&
-        row->flags >= 0 &&
         (!(row->flags >> MAL_POC_DEFINITION_MODULE_CELL_SHIFT) ||
             !(row->flags & MAL_POC_DEFINITION_CONSTRUCTOR)) &&
         (!(row->flags & (MAL_POC_DEFINITION_ASYNC | MAL_POC_DEFINITION_GENERATOR)) ||
@@ -639,6 +639,10 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
             .has_prototype = (row->flags & (MAL_POC_DEFINITION_CONSTRUCTOR | MAL_POC_DEFINITION_GENERATOR)) != 0,
             .is_class_constructor = (row->flags & MAL_POC_DEFINITION_CLASS) != 0,
             .is_derived_constructor = (row->flags & MAL_POC_DEFINITION_DERIVED) != 0,
+            // A launch row's code is the portable executor's, which reads a vector.
+            .takes_register_arguments = index <= linked,
+            .ignores_further_arguments = (row->flags & MAL_POC_DEFINITION_READS_REGISTERS_ALONE) != 0,
+            .numbers = row->numbers != nullptr ? (MalNumbersFunction) row->numbers->entry : nullptr,
         };
     }
     if (mal_runtime_image.global_count != 0) abort();

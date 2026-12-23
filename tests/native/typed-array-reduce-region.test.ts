@@ -73,7 +73,7 @@ describe("TypedArray reduction invocation", () => {
 			});
 			expect(measured.status, measured.stderr).toBe(0);
 			expect(measured.stdout).toBe(expected);
-			expectMissingOptimization("reduce numeric arrays without boxed callbacks", () => {
+			expectMissingOptimization("reduce TypedArrays without boxed callbacks", () => {
 				expect(
 					Number(measured.stderr.match(/iteration_numeric_reduce_calls=(\d+)/)?.[1] ?? 0),
 				).toBeGreaterThan(0);

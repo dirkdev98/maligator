@@ -250,6 +250,12 @@ export function use(i) { return scale(${passed}, 2) + 1 }
 export function label(i) { return [scale(i, 2)] }
 export function noise() { return ${noise} }
 `;
+	const sorting = (order: string, passed = "ascending", noise = 1) => `
+function ascending(a, b) { return ${order} }
+function descending(a, b) { return b - a }
+export function use(list) { return list.sort(${passed}).join() }
+export function noise() { return ${noise} }
+`;
 	const copying = (result: string, noise = 1) => `export function scale(a, b) {
 	return ${result}
 }
@@ -536,6 +542,36 @@ export function other(i) { return scale(i, 3) }
 					change: "the kind of its result again",
 					files: { "scale.js": scaling("a > 9 ? 'most' : a * b", undefined, 2) },
 					emitted: [],
+				},
+			],
+		},
+		"a callback that a builtin calls": {
+			files: {
+				"main.js": `import { use, noise } from "./order.js"
+console.log(use([10, 9, 1, 30]), use(["b", "a"]), noise())
+`,
+				"order.js": sorting("a - b"),
+			},
+			edits: [
+				{
+					change: "another function",
+					files: { "order.js": sorting("a - b", undefined, 2) },
+					emitted: ["order.js#noise"],
+				},
+				{
+					change: "its body with a result of the same kind",
+					files: { "order.js": sorting("a < b ? 1 : a > b ? -1 : 0", undefined, 2) },
+					emitted: ["order.js#ascending", "order.js#ascending:numbers"],
+				},
+				{
+					change: "the kind of its result",
+					files: { "order.js": sorting("a < b ? '1' : '-1'", undefined, 2) },
+					emitted: ["order.js#ascending"],
+				},
+				{
+					change: "another callback",
+					files: { "order.js": sorting("a < b ? '1' : '-1'", "descending", 2) },
+					emitted: ["order.js#descending", "order.js#descending:numbers", "order.js#use"],
 				},
 			],
 		},

@@ -1753,11 +1753,6 @@ static MalValue mal_ta_reduce_impl(MalVm *vm, MalValue this_value, const MalValu
     mal_gc_root(&span, roots, 3);
     mal_gc_native_rooted_begin(vm);
     MalValue ret = MAL_VALUE_UNDEFINED;
-    const MalExactScriptCall *exact = vm->exact_script_call;
-    if (exact == nullptr || exact->callee != callback || exact->numeric_reduce_callback == nullptr)
-        exact = nullptr;
-    bool numeric = exact != nullptr && mal_ops_is_number(roots[0]);
-    f64 accumulator = numeric ? mal_ops_number_as_f64(roots[0]) : 0;
 
     for (u32 step = 0; step < length; step++) {
         u32 i = from_right ? length - 1 - step : step;
@@ -1768,16 +1763,8 @@ static MalValue mal_ta_reduce_impl(MalVm *vm, MalValue this_value, const MalValu
         if (!has_accumulator) {
             roots[0] = element;
             has_accumulator = true;
-        } else if (numeric && mal_ops_is_number(element)) {
-            if (!mal_vm_call_numeric_reduce_callback(
-                    vm, exact, accumulator, mal_ops_number_as_f64(element), (f64) i,
-                    this_value, &accumulator)) goto done;
-            continue;
         } else {
-            MalValue call_args[] = {
-                numeric ? mal_ops_number_value(accumulator) : roots[0],
-                element, mal_ops_number_value((f64) i), this_value,
-            };
+            MalValue call_args[] = {roots[0], element, mal_ops_number_value((f64) i), this_value};
             MalCompletion completion = mal_vm_call_builtin_callback(
                 vm, callback, MAL_VALUE_UNDEFINED, call_args, 4);
             if (completion.kind != MAL_COMPLETION_NORMAL) {
@@ -1786,18 +1773,13 @@ static MalValue mal_ta_reduce_impl(MalVm *vm, MalValue this_value, const MalValu
             }
             roots[0] = completion.value;
         }
-        numeric = exact != nullptr && mal_ops_is_number(roots[0]);
-        if (numeric) {
-            accumulator = mal_ops_number_as_f64(roots[0]);
-            roots[0] = MAL_VALUE_UNDEFINED;
-        }
     }
 
     if (!has_accumulator) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Reduce of empty array with no initial value");
         goto done;
     }
-    ret = numeric ? mal_ops_number_value(accumulator) : roots[0];
+    ret = roots[0];
 
 done:
     mal_gc_native_rooted_end(vm);
@@ -1813,23 +1795,6 @@ static MalValue mal_ta_reduce(MalVm *vm, MalValue this_value, const MalValue *ar
 static MalValue mal_ta_reduce_right(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) new_target;
     return mal_ta_reduce_impl(vm, this_value, args, arg_count, true);
-}
-
-MalNativeFunctionCallback mal_builtin_typed_array_iteration_callback(MalBuiltinArrayIterationOp operation) {
-    switch (operation) {
-        case MAL_BUILTIN_TYPED_ARRAY_FOR_EACH: return mal_ta_for_each;
-        case MAL_BUILTIN_TYPED_ARRAY_SOME: return mal_ta_some;
-        case MAL_BUILTIN_TYPED_ARRAY_EVERY: return mal_ta_every;
-        case MAL_BUILTIN_TYPED_ARRAY_FIND: return mal_ta_find;
-        case MAL_BUILTIN_TYPED_ARRAY_FIND_INDEX: return mal_ta_find_index;
-        case MAL_BUILTIN_TYPED_ARRAY_MAP: return mal_ta_map;
-        case MAL_BUILTIN_TYPED_ARRAY_FILTER: return mal_ta_filter;
-        case MAL_BUILTIN_TYPED_ARRAY_FIND_LAST: return mal_ta_find_last;
-        case MAL_BUILTIN_TYPED_ARRAY_FIND_LAST_INDEX: return mal_ta_find_last_index;
-        case MAL_BUILTIN_TYPED_ARRAY_REDUCE: return mal_ta_reduce;
-        case MAL_BUILTIN_TYPED_ARRAY_REDUCE_RIGHT: return mal_ta_reduce_right;
-        default: return nullptr;
-    }
 }
 
 // Default TypedArray sort order over raw element bits: numeric ascending (NaN

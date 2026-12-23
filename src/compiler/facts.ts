@@ -1720,6 +1720,8 @@ export interface FamilyInputs {
 	readonly calls: ReadonlyArray<CallInput>;
 	/** Its calls whose callee or result is known, in the order of its requests. */
 	readonly targets?: ReadonlyArray<ResolvedCall>;
+	/** The symbol of its entry that a builtin calls with Numbers, which its row names. */
+	readonly numbers?: string;
 	readonly constants: ReadonlyArray<ConstantInput>;
 	readonly moduleReads?: ReadonlyArray<ModuleReadInput>;
 	readonly hostReads?: ReadonlyArray<{
@@ -1801,9 +1803,11 @@ export function localInputs(
 		});
 	}
 	const targets = resolveCalls(scope, outline, summary.calls, dependencies, keepCalls);
+	const second = keepCalls ? undefined : moduleCalls(outline).entries.get(summary.name);
 	return {
 		calls: [],
 		...(targets.length === 0 ? {} : { targets }),
+		...(second?.entry!.callback ? { numbers: second.symbol } : {}),
 		constants: [],
 		layout: summary.layout,
 		slots,

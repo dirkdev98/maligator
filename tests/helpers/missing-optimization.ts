@@ -58,7 +58,7 @@ export type MissingOptimization =
 	| "elide nonescaping observed objects"
 	| "read fields through guarded object layouts"
 	| "call RegExp test through guarded direct entries"
-	| "reduce numeric arrays without boxed callbacks"
+	| "reduce TypedArrays without boxed callbacks"
 	| "fill collections directly from owned slots"
 	| "omit Web Streams from byte-only Fetch programs"
 	| "pool suspendable-frame buffers";

@@ -6540,7 +6540,6 @@ bool mal_vm_prepare_builtin_callback(MalVm *vm, MalValue callback, MalExactScrip
         .numeric_sort_comparator = nullptr,
         .numeric_sort_kernel = nullptr,
         .env = closure->creation_env,
-        .numeric_reduce_callback = nullptr,
     };
 #if MAL_REALMS
     if (closure->realm != vm->current_realm) {
@@ -6550,25 +6549,58 @@ bool mal_vm_prepare_builtin_callback(MalVm *vm, MalValue callback, MalExactScrip
     return true;
 }
 
-bool mal_vm_prepare_bound_builtin_callback(
-    MalVm *vm, MalValue callback, MalExactScriptCall *exact
+void mal_vm_prepare_callback(
+    MalVm *vm, MalValue callback, MalValue this_value, i32 arg_count, MalPreparedCallback *out
 ) {
-    if (!mal_value_is_bound_function_object(callback)) return false;
-    // Each level calls the next with its own receiver, so the innermost one reaches the target.
     MalValue target = callback;
-    MalValue bound_this = MAL_VALUE_UNDEFINED;
-    do {
+    MalValue receiver = this_value;
+    // Each level calls the next with its own receiver, so the innermost one reaches the target.
+    while (mal_value_is_bound_function_object(target)) {
         const MalBoundFunctionObject *bound = mal_value_to_bound_function_object(target);
-        if (bound->bound_count != 0) return false;
-        bound_this = bound->bound_this;
+        if (bound->bound_count != 0) break;
+        receiver = bound->bound_this;
         target = bound->target;
-    } while (mal_value_is_bound_function_object(target));
-    if (!mal_vm_prepare_builtin_callback(vm, target, exact)) return false;
-    exact->callee = callback;
-    exact->bound = true;
-    exact->bound_target = target;
-    exact->bound_this = bound_this;
-    return true;
+    }
+    out->entry = nullptr;
+    out->numbers = nullptr;
+    out->callee = callback;
+    out->this_value = this_value;
+    out->arg_count = arg_count;
+    i32 index = mal_vm_compiled_call_index(vm, target);
+    if (index >= 0 && index < vm->runtime_image->function_count) {
+        const MalFunction *function = mal_vm_function(vm, index);
+        MalFunctionObject *closure = mal_value_to_function_object(target);
+        // A function that binds its receiver on the way in, or runs in another realm,
+        // needs the ordinary call around each entry.
+        if (function->compiled != nullptr && function->kind == MAL_FUNCTION_KIND_NORMAL &&
+            function->strict && !function->is_class_constructor
+#if MAL_REALMS
+            && closure->realm == vm->current_realm
+#endif
+        ) {
+            out->entry = function->compiled;
+            out->env = closure->creation_env;
+            out->callee = target;
+            out->this_value = receiver;
+            // A parameter without an argument is `undefined`, which is no Number.
+            if (function->parameter_count <= arg_count &&
+                function->parameter_count <= MAL_COMPILED_REGISTER_ARGUMENTS)
+                out->numbers = function->numbers;
+            if (function->takes_register_arguments) {
+                if (function->ignores_further_arguments &&
+                    function->parameter_count <= MAL_COMPILED_REGISTER_ARGUMENTS &&
+                    arg_count > MAL_COMPILED_REGISTER_ARGUMENTS) {
+                    out->arg_count = ~MAL_COMPILED_REGISTER_ARGUMENTS;
+                } else if (arg_count <= MAL_COMPILED_REGISTER_ARGUMENTS) {
+                    out->arg_count = ~arg_count;
+                }
+            }
+        }
+    }
+    if (out->arg_count < 0) return;
+    for (i32 argument = 0; argument < MAL_PREPARED_ARGUMENTS; argument++)
+        out->args[argument] = MAL_VALUE_UNDEFINED;
+    mal_gc_root(&out->span, out->args, MAL_PREPARED_ARGUMENTS);
 }
 
 MalCompletion mal_vm_call_exact_script(

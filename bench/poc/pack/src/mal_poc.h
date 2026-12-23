@@ -248,7 +248,7 @@ typedef struct MalPocDefinition {
     int32_t function;
     int32_t name_length;
     /* MalPocDefinitionFlag bits. */
-    int32_t flags;
+    uint32_t flags;
     /*
      * The rows of the function's position table, which starts `positions` bytes after
      * `entry`, or after the row itself for a row added at launch.
@@ -277,6 +277,11 @@ typedef struct MalPocDefinition {
      * the frame of the call it replaced.
      */
     int32_t copied_count;
+    /*
+     * The row of the function's entry that takes its two or three parameters as Numbers
+     * and returns one, which a builtin calls for a callback. Null when it has none.
+     */
+    const struct MalPocDefinition *numbers;
 } MalPocDefinition;
 
 /* What one copied position stands for, in the order of the position table. */
@@ -322,11 +327,13 @@ typedef enum MalPocDefinitionFlag {
     MAL_POC_DEFINITION_SLOPPY = 4096,
     /* A coroutine no resumption of which reads `this`, so a suspended activation drops it. */
     MAL_POC_DEFINITION_RELEASES_RECEIVER = 8192,
+    /* Nothing of its arguments is observable but the first three. */
+    MAL_POC_DEFINITION_READS_REGISTERS_ALONE = 16384,
     /*
      * Higher bits carry the number of binding cells owned by a module body, or the
      * number of module records of a MODULE_GRAPH launcher, which owns no cells.
      */
-    MAL_POC_DEFINITION_MODULE_CELL_SHIFT = 14,
+    MAL_POC_DEFINITION_MODULE_CELL_SHIFT = 15,
 } MalPocDefinitionFlag;
 
 typedef struct MalPocPosition {

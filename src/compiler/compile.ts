@@ -34,7 +34,15 @@ import {
 	MODULE_BODY,
 	scriptFile,
 } from "./graph.ts";
-import { compact, familyIr, mayThrow, Op, runtime, toGraph } from "./ir.ts";
+import {
+	compact,
+	familyIr,
+	mayThrow,
+	Op,
+	readsRegistersAlone,
+	runtime,
+	toGraph,
+} from "./ir.ts";
 import type { FamilyIr, PositionTable, RuntimeName } from "./ir.ts";
 import { writeObject } from "./macho.ts";
 import { optimize } from "./optimize.ts";
@@ -47,6 +55,7 @@ import type { AnalyzedModule } from "./source.ts";
 import { lowerSuspensions, releasesReceiver } from "./suspend.ts";
 import { Type } from "./types.ts";
 import { rowPointers, verifyObject, verifySsa } from "./verify.ts";
+import type { RowTargets } from "./verify.ts";
 import type { X64Features } from "./x64/codegen.ts";
 import { emitFamilyX64 } from "./x64/compile.ts";
 import { elfSymbol } from "./x64/elf.ts";
@@ -152,6 +161,8 @@ export interface FamilyPlan {
 	readonly reported: string;
 	/** The symbol of each entry of `ir.callees`. */
 	readonly callees: ReadonlyArray<string>;
+	/** The symbol of its entry that a builtin calls with Numbers. */
+	readonly numbers?: string | undefined;
 	/** What the positions of its operations name, those of copied bodies included. */
 	readonly positions: PositionTable;
 	/** The source offset that a diagnostic about the operation at a position names. */
@@ -263,6 +274,7 @@ export function planFamily(
 		symbol: familySymbol(id, role, name),
 		reported: familySymbol(id, role, entry?.family ?? name),
 		callees,
+		numbers: inputs.numbers,
 		positions: withCopiedPositions(module.positions(name), copied),
 		sourceOffset: (position) => sourcePosition(position, copied),
 	};
@@ -1015,7 +1027,7 @@ export function emitFamily(
 			throw sourceDiagnostic(module, plan.sourceOffset(error.position), error.message);
 		throw error;
 	}
-	const copied = copiedDefinitions(positions, references);
+	const targets = rowTargets(plan, references);
 	references.delete(symbol);
 	references.delete(definition);
 	lap("encode");
@@ -1047,7 +1059,7 @@ export function emitFamily(
 			: { symbol, definition, references };
 	const written =
 		target.format === "elf"
-			? writeArm64FamilyObject(machine, row, names, copied.map(elfSymbol))
+			? writeArm64FamilyObject(machine, row, names, elfTargets(targets))
 			: writeObject({
 					text: {
 						segment: "__TEXT",
@@ -1059,7 +1071,7 @@ export function emitFamily(
 						segment: DEFINITION_SEGMENT,
 						name: DEFINITION_SECTION,
 						bytes: row,
-						relocations: rowPointers(row.length, symbol, copied).map((pointer) => ({
+						relocations: rowPointers(row.length, symbol, targets).map((pointer) => ({
 							...pointer,
 							kind: "pointer64",
 						})),
@@ -1086,12 +1098,12 @@ export function emitFamily(
 				});
 	lap("object");
 	if (target.format === "elf")
-		verifyArm64ElfObject(written.bytes, names, machine, copied.map(elfSymbol));
+		verifyArm64ElfObject(written.bytes, names, machine, elfTargets(targets));
 	else
 		verifyObject(written.bytes, {
 			symbol,
 			definition,
-			copied,
+			rows: targets,
 			...(sites ? { sites: machine.sites.length } : {}),
 			references: new Set([...references, symbol]),
 			frameSize: machine.frameSize,
@@ -1106,7 +1118,7 @@ export function emitFamily(
 			written.textOffset + written.textSize,
 		),
 		origin: written.dataOffset! + DefinitionField.line,
-		relocations: machine.relocations.length + 1 + copied.length,
+		relocations: machine.relocations.length + 1 + targets.copied.length,
 		frameSize: machine.frameSize,
 		defines: [names.symbol, names.definition],
 		references: neededSymbols(names.references),
@@ -1114,18 +1126,29 @@ export function emitFamily(
 }
 
 /**
- * The definition row of the function each copied position came from, in the order of the
- * table. An object that names one needs that function, like a guarded call.
+ * The definition rows a family's own names. An object that names one needs that function,
+ * like a guarded call.
  */
-export function copiedDefinitions(
-	{ copied = [] }: PositionTable,
+export function rowTargets(
+	{ positions: { copied = [] }, numbers }: FamilyPlan,
 	references: Set<string>,
-): Array<string> {
-	return copied.map(({ symbol }) => {
+): RowTargets {
+	const rowOf = (symbol: string) => {
 		const row = definitionSymbol(symbol);
 		references.add(symbol).add(row);
 		return row;
-	});
+	};
+	return {
+		copied: copied.map(({ symbol }) => rowOf(symbol)),
+		numbers: numbers === undefined ? undefined : rowOf(numbers),
+	};
+}
+
+export function elfTargets({ copied, numbers }: RowTargets): RowTargets {
+	return {
+		copied: copied.map(elfSymbol),
+		numbers: numbers === undefined ? undefined : elfSymbol(numbers),
+	};
 }
 
 /** What a definition row says about the family's source besides its function. */
@@ -1180,6 +1203,9 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 	const copiedAt = aliasesAt + padded(aliases.length);
 	const row = new Uint8Array(copiedAt + copied.length * COPIED_ROW_SIZE);
 	const view = new DataView(row.buffer);
+	const cells = source.moduleRecords ?? source.moduleCells ?? 0;
+	if (cells >= 2 ** (32 - DefinitionFlag.moduleCellShift))
+		throw new Error(`unsupported module graph or module of ${cells} records or bindings`);
 	view.setInt32(DefinitionField.length, ir.functionLength, true);
 	view.setInt32(DefinitionField.parameterCount, ir.params, true);
 	view.setInt32(DefinitionField.nameLength, name.length, true);
@@ -1194,13 +1220,13 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 			(ir.generator ? DefinitionFlag.generator : 0) |
 			(ir.sloppy ? DefinitionFlag.sloppy : 0) |
 			(releasesReceiver(ir) ? DefinitionFlag.releasesReceiver : 0) |
+			(readsRegistersAlone(ir) ? DefinitionFlag.readsRegistersAlone : 0) |
 			(source.moduleRecords !== undefined ? DefinitionFlag.moduleGraph : 0) |
 			(ir.moduleEntry ? DefinitionFlag.moduleEntry : 0) |
 			(source.preciseRoots ? DefinitionFlag.preciseRoots : 0) |
 			(worker ? DefinitionFlag.workerEntry : 0) |
 			(worker && source.role === "pool" ? DefinitionFlag.poolEntry : 0) |
-			((source.moduleRecords ?? source.moduleCells ?? 0) <<
-				DefinitionFlag.moduleCellShift),
+			(cells << DefinitionFlag.moduleCellShift),
 		true,
 	);
 	view.setInt32(DefinitionField.positionCount, source.positionCount, true);

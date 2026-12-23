@@ -1,0 +1,137 @@
+import { describe, expect, test } from "vitest";
+import { Type } from "../../src/compiler/types.ts";
+import { analyzeProgram, planUse } from "./program.ts";
+
+/**
+ * Owner: G2, one call decision for the Array methods that take a callback. Every function
+ * takes its arguments in registers, so the compiler decides one thing: whether a callback
+ * that `use` passes gets an entry for Numbers, which its definition row then names.
+ */
+
+type Case = readonly [name: string, source: string];
+
+/** The kinds of the entry that the row of `callback` names, or nothing. */
+function numbersEntry(source: string, files: Readonly<Record<string, string>> = {}) {
+	const { symbolOf, planOf } = planUse({ "main.js": source, ...files });
+	const { numbers } = planOf(symbolOf("callback"));
+	const program = analyzeProgram(
+		new Map(Object.entries({ "main.js": source, ...files })),
+		"main.js",
+	);
+	// An entry that no row names would be code that nothing runs.
+	const entries = [...program.values()].flatMap(({ outline }) =>
+		outline.families.filter(({ entry }) => entry !== undefined),
+	);
+	expect(entries).toHaveLength(numbers === undefined ? 0 : 1);
+	if (numbers === undefined) return undefined;
+	const { ir, reported } = planOf(numbers);
+	expect(reported).toBe(symbolOf("callback"));
+	expect(ir.signature!.returns).toBe(Type.number);
+	return ir.signature!.parameters.map((kinds) => kinds === Type.number);
+}
+
+describe("a callback that computes with what it gets has an entry for Numbers", () => {
+	test.each<Case>([
+		[
+			"a function expression in place",
+			"export const use = (list) => list.reduce(function callback(sum, item) { return sum + item }, 0)",
+		],
+		[
+			"a declaration",
+			`function callback(p, q) { return p * 2 + q }
+export const use = (list) => list.reduceRight(callback)`,
+		],
+		[
+			"a constant",
+			`const callback = (left, right) => left - right
+export const use = (list) => list.toSorted(callback)`,
+		],
+		[
+			"a local that holds it",
+			`function callback(left, right) { return right - left }
+export function use(list) { const order = callback; return list.sort(order) }`,
+		],
+		[
+			"a method of an object",
+			`const orders = { callback(left, right) { return left < right ? -1 : left > right ? 1 : 0 } }
+export const use = (list) => list.sort(orders.callback)`,
+		],
+		[
+			"one that captures",
+			`export const use = (list, scale) => {
+	return list.reduce(function callback(sum, item) { return sum + item * +scale }, 0)
+}`,
+		],
+	])("%s", (_, source) => {
+		expect(numbersEntry(source)).toEqual([true, true]);
+	});
+
+	test("of the index too, which only a reduction passes", () => {
+		const source = (method: string) =>
+			`export const use = (list) => list.${method}(function callback(sum, item, at) { return sum + item * at }, 0)`;
+		expect(numbersEntry(source("reduce"))).toEqual([true, true, true]);
+		expect(numbersEntry(source("sort"))).toBeUndefined();
+	});
+});
+
+describe("a callback keeps its public entry alone", () => {
+	const passed = (method: string, callback: string): Case => [
+		callback,
+		`export const use = (list) => list.${method}(function callback${callback})`,
+	];
+	test.each<Case>([
+		passed("sort", "(left, right) { return left.at - right.at }"),
+		passed("reduce", "(all, item) { return `${all}${item}` }"),
+		passed(
+			"reduce",
+			"(longest, item) { return longest.size < item.size ? item : longest }",
+		),
+		passed("reduce", "(sum, item) { return item > 1 ? sum + item : 'none' }"),
+		passed("reduce", "(sum, item) { return sum + item + arguments.length }"),
+		passed("reduce", "(sum, ...items) { return sum + 1 + items.length }"),
+		passed("reduce", "(sum, item, at, list) { return sum + item * at * list.length }"),
+		passed("reduce", "(sum, item, unused) { return sum + item }"),
+		passed("map", "(item, at) { return item * at }"),
+	])("%s", (_, source) => {
+		expect(numbersEntry(source)).toBeUndefined();
+	});
+
+	test("when it is async", () => {
+		expect(
+			numbersEntry(
+				"export const use = (list) => list.reduce(async function callback(sum, item) { return sum + item })",
+			),
+		).toBeUndefined();
+	});
+
+	test("when it is large for the one call that asks", () => {
+		const steps = Array.from({ length: 12 }, (_, at) => `sum = sum * ${at + 2} + item`);
+		expect(
+			numbersEntry(
+				`export const use = (list) => list.reduce(function callback(sum, item) { ${steps.join("; ")}; return sum })`,
+			),
+		).toBeUndefined();
+	});
+
+	test("when nothing says that it is the one passed", () => {
+		const callback = "function callback(left, right) { return left - right }\n";
+		expect(
+			numbersEntry(`${callback}export const use = (list, order) => list.sort(order)
+export const order = callback`),
+		).toBeUndefined();
+		expect(
+			numbersEntry(`${callback}function other(left, right) { return right - left }
+export const use = (list, down) => list.sort(down ? other : callback)`),
+		).toBeUndefined();
+	});
+
+	test("when another module passes it, which the module that declares it can't see", () => {
+		expect(
+			numbersEntry(
+				`import { callback } from "./order.js"
+export const use = (list) => list.sort(callback)`,
+				{ "order.js": "export function callback(left, right) { return left - right }" },
+			),
+		).toBeUndefined();
+	});
+});

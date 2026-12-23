@@ -7,9 +7,10 @@ import {
 import { CodegenLimit } from "../codegen.ts";
 import {
 	calledSymbol,
-	copiedDefinitions,
 	definitionRow,
+	elfTargets,
 	neededSymbols,
+	rowTargets,
 	planFamily,
 	sourceDiagnostic,
 	sourceFile,
@@ -84,7 +85,7 @@ export function emitFamilyX64(
 		throw error;
 	}
 	const needed = new Set<string>();
-	const copied = copiedDefinitions(positions, needed).map(elfSymbol);
+	const targets = elfTargets(rowTargets(plan, needed));
 	for (const name of needed) references.add(elfSymbol(name));
 	references.delete(symbol);
 	references.delete(definition);
@@ -110,7 +111,7 @@ export function emitFamilyX64(
 		data: {
 			name: ELF_DEFINITION_SECTION,
 			bytes: row,
-			relocations: rowPointers(row.length, symbol, copied).map((pointer) => ({
+			relocations: rowPointers(row.length, symbol, targets).map((pointer) => ({
 				...pointer,
 				kind: "abs64" as const,
 				addend: 0,
@@ -137,7 +138,7 @@ export function emitFamilyX64(
 	verifyX64Object(written.bytes, {
 		symbol,
 		definition: { symbol: definition, section: ELF_DEFINITION_SECTION },
-		copied,
+		rows: targets,
 		...(sites ? { sites: machine.sites.length } : {}),
 		references: new Set([...references, symbol]),
 		frameSize: machine.frameSize,
@@ -155,7 +156,7 @@ export function emitFamilyX64(
 			written.textOffset + written.textSize,
 		),
 		origin: written.dataOffset! + DefinitionField.line,
-		relocations: machine.relocations.length + 1 + copied.length,
+		relocations: machine.relocations.length + 1 + targets.copied.length,
 		frameSize: machine.frameSize,
 		defines: [symbol, definition],
 		references: neededSymbols(references),

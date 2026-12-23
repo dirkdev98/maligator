@@ -992,16 +992,40 @@ typedef MalValue (*MalCompiledFunction)(
     void *entry_state
 );
 
+/**
+ * How many arguments a caller in C can pass in registers to a compiled entry whose
+ * function `takes_register_arguments`: the first in the place of `args`, the second of
+ * `new_target` and the third of `entry_state`, with the complement of their number, which
+ * is negative, as `arg_count`. Generated calls on x86-64 pass a third one too, in a
+ * register that C cannot name.
+ */
+#if defined(__aarch64__)
+#define MAL_COMPILED_REGISTER_ARGUMENTS 3
+#elif defined(__x86_64__)
+#define MAL_COMPILED_REGISTER_ARGUMENTS 2
+#else
+#define MAL_COMPILED_REGISTER_ARGUMENTS 0
+#endif
+
+/**
+ * A function's entry whose two or three parameters are Numbers, and so is its result. They
+ * are unboxed on arm64. On x86-64 they are boxed, in the registers that hold the arguments
+ * of any other entry.
+ */
+#if defined(__aarch64__)
+typedef f64 (*MalNumbersFunction)(
+    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target,
+    MalEnv *env, MalValue callee, void *entry_state, f64 first, f64 second, f64 third);
+#else
+typedef MalCompiledFunction MalNumbersFunction;
+#endif
+
 MalValue mal_vm_unreachable_native_entry(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count,
     MalValue new_target, MalEnv *env, MalValue callee, void *entry_state);
 
 typedef f64 (*MalNumericSortComparator)(
     MalVm *vm, MalValue this_value, f64 left, f64 right, MalEnv *env, MalValue callee);
-
-typedef f64 (*MalNumericReduceCallback)(
-    MalVm *vm, MalValue this_value, f64 accumulator, f64 value, f64 index,
-    MalValue receiver, MalEnv *env, MalValue callee);
 
 typedef union {
     f64 number;
@@ -1077,6 +1101,8 @@ typedef struct MalFunction {
     const i32 *gc_safepoints;
     const MalExceptionHandler *handlers;
     MalCompiledFunction compiled;
+    /** Its entry for Numbers, or null. */
+    MalNumbersFunction numbers;
     union {
         const MalLineEntry *positions;
         const u16 *native_positions;
@@ -1172,9 +1198,14 @@ typedef struct MalFunction {
 
     /** Interpreter calls that can adopt a value-stack window without allocating. */
     bool inline_interp_call;
+
+    /** The compiled entry also takes arguments in registers; see MAL_COMPILED_REGISTER_ARGUMENTS. */
+    bool takes_register_arguments;
+    /** No activation can tell whether arguments after the declared parameters were passed. */
+    bool ignores_further_arguments;
 } MalFunction;
 
-static_assert(sizeof(MalFunction) <= (MAL_PROFILE ? 168 : 160),
+static_assert(sizeof(MalFunction) <= (MAL_PROFILE ? 176 : 168),
               "function metadata outgrew its packed layout");
 
 /* The [root_count, roots..., clear_count, clears...] row for an exact safepoint at
@@ -2132,15 +2163,6 @@ typedef struct MalExactScriptCall {
     MalString *const *numeric_sort_keys;
     u32 numeric_sort_key_count;
     MalEnv *env;
-    MalNumericReduceCallback numeric_reduce_callback;
-    /**
-     * A bound `callee` without bound arguments. Sites still match the bound function,
-     * but calls enter `bound_target`, which the other facts describe, with `bound_this`
-     * as the receiver. The bound function keeps both reachable.
-     */
-    bool bound;
-    MalValue bound_target;
-    MalValue bound_this;
 } MalExactScriptCall;
 
 enum { MAL_LITERAL_CACHE_CAPACITY = 32, MAL_LITERAL_CACHE_MAX_WORDS = 16384 };
@@ -4113,14 +4135,6 @@ MalValue mal_vm_callee_this(MalVm *vm, const MalFunction *function, MalValue thi
 bool mal_vm_prepare_builtin_callback(MalVm *vm, MalValue callback, MalExactScriptCall *exact);
 
 /**
- * Nominate a bound callback without bound arguments, as `method.bind(receiver)`, for
- * its target. Only builtins that call through mal_vm_call_builtin_callback for the
- * duration of the nomination may use it: a function index alone loses the receiver.
- */
-bool mal_vm_prepare_bound_builtin_callback(
-    MalVm *vm, MalValue callback, MalExactScriptCall *exact);
-
-/**
  * Exact script call through a generated typed callback bridge. Keep this in the
  * header: the hot Array loop then folds the proved target setup into its callback
  * seam instead of adding a runtime helper frame between the loop and adapter.
@@ -4136,11 +4150,9 @@ mal_vm_call_exact_script_compiled_callback(
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
         return vm->completion;
     }
-    MalValue callee = exact->bound ? exact->bound_target : exact->callee;
-    if (exact->bound) this_value = exact->bound_this;
 #if MAL_REALMS
     MalRealm *saved_realm = vm->current_realm;
-    mal_vm_realm_switch_to(vm, mal_vm_callee_realm(vm, callee));
+    mal_vm_realm_switch_to(vm, mal_vm_callee_realm(vm, exact->callee));
 #endif
 
     MalValue value = exact->compiled_callback(
@@ -4150,7 +4162,7 @@ mal_vm_call_exact_script_compiled_callback(
         arg_count,
         MAL_VALUE_UNDEFINED,
         exact->env,
-        callee,
+        exact->callee,
         nullptr);
     MalCompletion completion = vm->completion.kind == MAL_COMPLETION_THROW
         ? vm->completion
@@ -4178,30 +4190,79 @@ static inline __attribute__((always_inline)) MalCompletion mal_vm_call_builtin_c
                 vm, exact, this_arg, args, arg_count);
         }
         return mal_vm_call_exact_script(
-            vm, exact->function_index, exact->bound ? exact->bound_target : callback,
-            exact->bound ? exact->bound_this : this_arg, args, arg_count);
+            vm, exact->function_index, callback, this_arg, args, arg_count);
     }
     return mal_vm_call_value(vm, callback, this_arg, args, arg_count);
 }
 
 
-static inline __attribute__((always_inline)) bool mal_vm_call_numeric_reduce_callback(
-    MalVm *vm, const MalExactScriptCall *exact, f64 accumulator, f64 value,
-    f64 index, MalValue receiver, f64 *result
+enum { MAL_PREPARED_ARGUMENTS = 4 };
+
+/**
+ * A callback resolved once for one builtin call. It belongs to that call alone: a nested
+ * builtin prepares its own, so no exit has anything to restore. It borrows the callback
+ * value and the receiver, which the caller keeps rooted.
+ */
+typedef struct MalPreparedCallback {
+    /** Null for a callback that takes the ordinary call, such as a Proxy. */
+    MalCompiledFunction entry;
+    /** Null unless the function has an entry for as many Numbers as the builtin passes. */
+    MalNumbersFunction numbers;
+    MalEnv *env;
+    MalValue callee;
+    MalValue this_value;
+    /** The complement of how many arguments go in registers, or how many the vector holds. */
+    i32 arg_count;
+    /** The vector and its root, which a register call leaves unused. */
+    MalRootSpan span;
+    MalValue args[MAL_PREPARED_ARGUMENTS];
+} MalPreparedCallback;
+
+/**
+ * Resolves `callback` for calls with `arg_count` arguments, of which those up to the third
+ * are Numbers when the first two are. Runs no JavaScript and cannot throw.
+ */
+void mal_vm_prepare_callback(
+    MalVm *vm, MalValue callback, MalValue this_value, i32 arg_count, MalPreparedCallback *out);
+
+/** Ends the preparation, on every exit of the builtin that made it. */
+static inline void mal_vm_release_callback(MalPreparedCallback *prepared) {
+    if (prepared->arg_count >= 0) mal_gc_unroot(&prepared->span);
+}
+
+/**
+ * Calls a prepared callback. The callee roots what comes in registers, so a caller that
+ * uses an argument afterwards roots it itself. Returns false when an exception is pending.
+ */
+static inline __attribute__((always_inline)) bool mal_vm_call_prepared_callback(
+    MalVm *vm, MalPreparedCallback *prepared, MalValue first, MalValue second, MalValue third,
+    MalValue fourth, MalValue *result
 ) {
     if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
-#if MAL_REALMS
-    MalRealm *saved_realm = vm->current_realm;
-    mal_vm_realm_switch_to(vm, mal_vm_callee_realm(vm, exact->callee));
-#endif
-    MAL_PERF_COUNT(array_iteration_numeric_reduce_calls);
-    *result = exact->numeric_reduce_callback(
-        vm, mal_vm_callee_this(vm, mal_vm_function(vm, exact->function_index), MAL_VALUE_UNDEFINED),
-        accumulator, value, index, receiver, exact->env, exact->callee);
-#if MAL_REALMS
-    mal_vm_realm_switch_to(vm, saved_realm);
-#endif
-    return vm->completion.kind != MAL_COMPLETION_THROW;
+    if (prepared->arg_count < 0) {
+        *result = prepared->entry(
+            vm, prepared->this_value, (const MalValue *) (uintptr_t) first, prepared->arg_count, second,
+            prepared->env, prepared->callee, (void *) (uintptr_t) third);
+        return vm->completion.kind != MAL_COMPLETION_THROW;
+    }
+    prepared->args[0] = first;
+    prepared->args[1] = second;
+    prepared->args[2] = third;
+    prepared->args[3] = fourth;
+    if (prepared->entry != nullptr) {
+        *result = prepared->entry(
+            vm, prepared->this_value, prepared->args, prepared->arg_count, MAL_VALUE_UNDEFINED,
+            prepared->env, prepared->callee, nullptr);
+        return vm->completion.kind != MAL_COMPLETION_THROW;
+    }
+    MalCompletion completion = mal_vm_call_value(
+        vm, prepared->callee, prepared->this_value, prepared->args, prepared->arg_count);
+    if (completion.kind != MAL_COMPLETION_NORMAL) {
+        vm->completion = completion;
+        return false;
+    }
+    *result = completion.value;
+    return true;
 }
 
 // The callback must match the guarded function index; keep it visible to C.

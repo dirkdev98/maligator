@@ -398,8 +398,8 @@ export interface ObjectExpectation {
 	readonly symbol: string;
 	/** The family's definition row symbol. */
 	readonly definition: string;
-	/** The definition row symbols its copied positions name. */
-	readonly copied?: ReadonlyArray<string>;
+	/** The definition rows its own points at. */
+	readonly rows?: RowTargets;
 	/** The size of the family's site section, when it has one. */
 	readonly sites?: number;
 	/** Symbols the family may reference besides the pack's helpers. */
@@ -555,11 +555,7 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 
 	verifyDefinitionRow(field, data!.size, fail);
 	// Mach-O lists the relocations of a section from its end.
-	const pointers = rowPointers(
-		data!.size,
-		expected.symbol,
-		expected.copied ?? [],
-	).reverse();
+	const pointers = rowPointers(data!.size, expected.symbol, expected.rows).reverse();
 	const rows = relocationsOf(image, data!);
 	if (
 		rows.length !== pointers.length ||
@@ -571,21 +567,29 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 				rows[index]!.symbol !== symbol,
 		)
 	)
-		fail("definition row does not point at the family and what it copied");
+		fail("definition row does not point at the family and the rows it names");
 }
 
-/**
- * Where a definition row of `size` bytes holds pointers: its function first, and at its
- * end, per copied position, the definition row of the function that came from.
- */
+/** The symbols of the definition rows that one points at. */
+export interface RowTargets {
+	/** Per copied position: the function that came from. */
+	readonly copied: ReadonlyArray<string>;
+	/** The function's entry that takes Numbers from C. */
+	readonly numbers?: string | undefined;
+}
+
+/** Where a definition row of `size` bytes holds pointers, in order: first to its function. */
 export function rowPointers(
 	size: number,
 	symbol: string,
-	copied: ReadonlyArray<string>,
+	{ copied, numbers }: RowTargets = { copied: [] },
 ): Array<{ readonly offset: number; readonly symbol: string }> {
 	const start = size - copied.length * COPIED_ROW_SIZE;
 	return [
 		{ offset: 0, symbol },
+		...(numbers === undefined
+			? []
+			: [{ offset: DefinitionField.numbers, symbol: numbers }]),
 		...copied.map((definition, index) => ({
 			offset: start + index * COPIED_ROW_SIZE,
 			symbol: definition,
@@ -657,7 +661,6 @@ export function verifyDefinitionRow(
 	const aliasBytes = field(DefinitionField.workerAliasBytes);
 	if (nameLength < 0) fail("definition row name");
 	if (
-		flags < 0 ||
 		(flags >>> DefinitionFlag.moduleCellShift > 0 &&
 			flags & DefinitionFlag.constructor) ||
 		(flags & DefinitionFlag.classConstructor && !(flags & DefinitionFlag.constructor)) ||

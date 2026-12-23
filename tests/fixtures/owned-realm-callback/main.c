@@ -49,7 +49,7 @@ static bool test_owned_callbacks(MalVm *vm, MalValue unowned, MalRealm *unowned_
         roots[1] = mal_vm_op_create_function(vm, index, nullptr);
         mal_realm_switch(vm, initial);
         if (!mal_vm_prepare_builtin_callback(vm, roots[1], &exact) ||
-            exact.function_index != index || exact.numeric_reduce_callback != nullptr ||
+            exact.function_index != index ||
             exact.numeric_sort_comparator != nullptr || exact.numeric_sort_kernel != nullptr) goto done;
         vm->exact_script_call = &exact;
         MalCompletion result = mal_vm_call_builtin_callback(vm, roots[1], mal_value_from_i32(7), nullptr, 0);

@@ -9,7 +9,7 @@
  * declaring another ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 92;
+export const PACK_ABI_VERSION = 93;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -374,14 +374,14 @@ export const DEFINITION_SECTION = "__mal_poc_defs";
  */
 export const ELF_DEFINITION_SECTION = "mal_poc_defs";
 /**
- * `sizeof(MalPocDefinition)`, the fixed part of a row: the entry pointer, then the
- * `int32_t` fields at `DefinitionField`. The function's `name` follows as Latin-1
- * bytes, or as UTF-16 units when any unit exceeds 0xFF, then the module's file as
- * UTF-8 and any worker entry URL aliases, each padded to `DEFINITION_ALIGNMENT`, and
- * last what its copied positions stand for.
+ * `sizeof(MalPocDefinition)`, the fixed part of a row: the entry pointer, the `int32_t`
+ * fields at `DefinitionField` and a pointer to a second entry's row. The function's
+ * `name` follows as Latin-1 bytes, or as UTF-16 units when any unit exceeds 0xFF, then
+ * the module's file as UTF-8 and any worker entry URL aliases, each padded to
+ * `DEFINITION_ALIGNMENT`, and last what its copied positions stand for.
  * The pack walks the variable-size rows to assign their function indices.
  */
-export const DEFINITION_HEADER_SIZE = 64;
+export const DEFINITION_HEADER_SIZE = 72;
 export const DEFINITION_ALIGNMENT = 8;
 export const DefinitionField = {
 	length: 8,
@@ -413,6 +413,8 @@ export const DefinitionField = {
 	workerAliasBytes: 56,
 	/** How many of the last position rows a copied body reports; see `COPIED_ROW_SIZE`. */
 	copiedCount: 60,
+	/** Points at the row of the function's entry that takes Numbers from C, or null. */
+	numbers: 64,
 } as const;
 
 /** `MalPocDefinitionFlag`: what a definition row says about its function besides its fields. */
@@ -445,11 +447,13 @@ export const DefinitionFlag = {
 	sloppy: 4096,
 	/** A coroutine no resumption of which reads `this`, so a suspended activation drops it. */
 	releasesReceiver: 8192,
+	/** Nothing of its arguments is observable but what a call can pass in registers. */
+	readsRegistersAlone: 16384,
 	/**
 	 * Higher bits carry the number of binding cells owned by a module body, or the
 	 * number of module records of a `moduleGraph` launcher, which owns no cells.
 	 */
-	moduleCellShift: 14,
+	moduleCellShift: 15,
 } as const;
 
 /**

@@ -61,32 +61,19 @@ describe("forwarded from mapper nomination", () => {
 				expect(measured.status, `${kind} compiled: ${measured.stderr}`).toBe(0);
 				expect(measured.stdout).toBe(expected);
 				const counters = measured.stderr.match(
-					/\[perf-from-callback-stats\] array_nominations=(\d+) typed_nominations=(\d+)/,
+					/\[perf-from-callback-stats\] typed_nominations=(\d+)/,
 				);
 				expect(counters, measured.stderr).not.toBeNull();
-				const array = Number(counters![1]);
-				const typed = Number(counters![2]);
-				if (kind === "fallbacks") expect([array, typed]).toEqual([0, 0]);
+				const typed = Number(counters![1]);
+				if (kind === "fallbacks") expect(typed).toBe(0);
 				else {
-					if (kind.startsWith("array-")) {
-						expect(array).toBeGreaterThan(0);
-						expect(typed).toBe(0);
-					}
-					if (kind.startsWith("typed-")) {
-						expect(typed).toBeGreaterThan(0);
-						expect(array).toBe(0);
-					}
-					if (kind === "reentry") {
-						expect(array).toBeGreaterThan(0);
-						expect(typed).toBeGreaterThan(0);
-					}
-					expect(
-						Number(
-							measured.stderr.match(
-								/iteration_exact_compiled_callback_calls=(\d+)/,
-							)?.[1] ?? 0,
-						),
-					).toBeGreaterThan(0);
+					// `Array.from` calls its mapper through an entry that no counter observes.
+					const nominated = !kind.startsWith("array-");
+					const calls = measured.stderr.match(
+						/iteration_exact_compiled_callback_calls=(\d+)/,
+					)?.[1];
+					expect(typed > 0).toBe(nominated);
+					expect(Number(calls ?? 0) > 0).toBe(nominated);
 				}
 				for (const [backend, binary] of [
 					["compiled", pair.compiled],
@@ -140,9 +127,7 @@ describe("forwarded from mapper nomination", () => {
 					name,
 				).toBeGreaterThan(0);
 			});
-		expect(measured.stderr).toMatch(
-			/\[perf-from-callback-stats\] array_nominations=2 typed_nominations=2/,
-		);
+		expect(measured.stderr).toMatch(/\[perf-from-callback-stats\] typed_nominations=2/);
 		expect(
 			runToStdout(pair.interpreted, {
 				env: { ...env, ...STRESS_ENV },
@@ -183,17 +168,17 @@ describe("forwarded from mapper nomination", () => {
 			expect(measured.status, measured.stderr).toBe(0);
 			expect(measured.stdout).toBe(expected);
 			const nominations = measured.stderr.match(
-				/\[perf-from-callback-stats\] array_nominations=(\d+) typed_nominations=(\d+)/,
+				/\[perf-from-callback-stats\] typed_nominations=(\d+)/,
 			);
 			expect(nominations, measured.stderr).not.toBeNull();
-			expect(nominations!.slice(1).map(Number)).toEqual([1, 1]);
+			expect(Number(nominations![1])).toBe(1);
 			expect(
 				Number(
 					measured.stderr.match(
 						/\[perf-callback-realm-stats\] foreign_nominations=(\d+)/,
 					)?.[1] ?? -1,
 				),
-			).toBe(2);
+			).toBe(1);
 		}
 	});
 });
