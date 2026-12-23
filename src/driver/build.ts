@@ -70,7 +70,6 @@ import {
 	refreshConstants,
 	requiresModules,
 	sameDefinition,
-	sameFact,
 	solveProgram,
 	usesTopLevelAwait,
 } from "../compiler/facts.ts";
@@ -2000,10 +1999,10 @@ class BuildRun {
 
 	/**
 	 * Re-solves the constants an edit can reach, starting from the facts of the
-	 * previous head: definitions and resolved reads that changed, then, round by round,
-	 * the constants of other modules that read a constant whose fact changed. Returns the
-	 * bindings whose facts changed or that are gone, or undefined when a module it has
-	 * to open has no record, which leaves the work to rediscovery.
+	 * previous head: definitions and resolved reads that changed, then the constants of
+	 * any module that read a constant whose fact changed. Returns the bindings whose facts
+	 * changed or that are gone, or undefined when a module it has to open has no record,
+	 * which leaves the work to rediscovery.
 	 */
 	#refreshConstants(
 		previous: ProductHead,
@@ -2015,7 +2014,7 @@ class BuildRun {
 		const open = new Map<string, ModuleOutline>();
 		const touched = new Set<string>();
 		const changed = new Set<string>();
-		let dirty = new Set<string>();
+		const dirty = new Set<string>();
 		for (const node of edited) {
 			const outline = node.outline!;
 			if (outline.constants.length > 0) open.set(node.id, outline);
@@ -2027,9 +2026,11 @@ class BuildRun {
 				touched.add(binding);
 				changed.add(binding);
 			}
-			const before = this.#priorRecord(node)?.outline.constants;
+			const before = new Map(
+				this.#priorRecord(node)?.outline.constants.map((entry) => [entry.name, entry]),
+			);
 			for (const constant of outline.constants) {
-				const old = before?.find((entry) => entry.name === constant.name);
+				const old = before.get(constant.name);
 				if (old && sameDefinition(old, constant)) continue;
 				const binding = bindingKey(node.id, constant.name);
 				dirty.add(binding);
@@ -2082,42 +2083,28 @@ class BuildRun {
 			}
 		}
 		if (touched.size === 0 && dirty.size === 0) return changed;
-		const newlyChanged = [...changed];
-		let diagnostics: ReadonlyArray<Diagnostic> = [];
-		for (;;) {
-			for (const binding of newlyChanged) {
-				for (const reader of own(previous.index.constantReaders, binding) ?? []) {
-					const module = bindingModule(reader);
-					if (!open.has(module)) {
-						const outline = loadOutline(module);
-						if (outline === undefined) return undefined;
-						open.set(module, outline);
-					}
-					// The solver already sees the changed binding's new value, so a reader that
-					// isn't dirty keeps its previous answer, also when its module is open.
-					dirty.add(reader);
-				}
-			}
-			if (dirty.size === 0) break;
-			const result = refreshConstants(
-				scope,
-				[...open.values()],
-				(b) => table.get(b),
-				dirty,
-			);
-			trace.count("solverVisits", result.visits);
-			diagnostics = result.diagnostics;
-			newlyChanged.length = 0;
-			for (const [binding, solved] of result.solved) {
-				const before = table.get(binding);
-				if (before === undefined || !sameFact(before.fact, solved.fact)) {
-					newlyChanged.push(binding);
-					changed.add(binding);
-				}
-				table.set(binding, solved);
-			}
-			dirty = new Set();
-		}
+		const readersOf = (binding: string) => own(index.constantReaders, binding) ?? [];
+		for (const binding of changed)
+			for (const reader of readersOf(binding)) dirty.add(reader);
+		const refreshed = refreshConstants(
+			{
+				...scope,
+				solved: (binding) => table.get(binding),
+				record: (binding, solved) => table.set(binding, solved),
+				readersOf,
+				outlineOf: (id) => {
+					const outline = open.get(id) ?? loadOutline(id);
+					if (outline !== undefined) open.set(id, outline);
+					return outline;
+				},
+			},
+			[...open.values()],
+			dirty,
+		);
+		if (refreshed === undefined) return undefined;
+		trace.count("solverVisits", refreshed.visits);
+		trace.count("constantsIndexed", refreshed.indexed);
+		for (const binding of refreshed.changed) changed.add(binding);
 		for (const outline of open.values()) {
 			const previous = this.#baseModule(outline.id)!;
 			const body = outline.families.find((family) => family.name === MODULE_BODY);
@@ -2130,7 +2117,7 @@ class BuildRun {
 				return undefined;
 			}
 		}
-		this.#diagnostics.push(...diagnostics);
+		this.#diagnostics.push(...refreshed.diagnostics);
 		return changed;
 	}
 
@@ -5187,6 +5174,8 @@ class Constants {
 	readonly #base: ProductHead | undefined;
 	/** Undefined for a constant this build removed. */
 	readonly #solved = new Map<string, SolvedConstant | undefined>();
+	/** The previous head's constants by name, for the modules looked up so far. */
+	readonly #named = new Map<string, ReadonlyMap<string, SolvedConstant>>();
 
 	constructor(base: ProductHead | undefined) {
 		this.#base = base;
@@ -5197,10 +5186,16 @@ class Constants {
 		if (this.#base === undefined) return undefined;
 		const module = bindingModule(binding);
 		const name = binding.slice(module.length + 1);
-		const found = headEntry(this.#base, module)?.constants.find(
-			(constant) => constant.name === name,
-		);
-		return found && { fact: found.fact, dependencies: found.dependencies };
+		let named = this.#named.get(module);
+		if (named === undefined) {
+			named = new Map(
+				headEntry(this.#base, module)?.constants.map(
+					({ name: constant, fact, dependencies }) => [constant, { fact, dependencies }],
+				),
+			);
+			this.#named.set(module, named);
+		}
+		return named.get(name);
 	}
 
 	set(binding: string, solved: SolvedConstant): void {

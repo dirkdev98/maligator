@@ -715,6 +715,232 @@ if (!isMainThread) parentPort.postMessage(both(2))
 		});
 	});
 
+	const LAST_MAIN = `import { LAST } from "./last.js"
+${kept}function last(n) { mark(); return n * LAST }
+console.log(last(3))
+`;
+	/** Modules that each add 1 to the constant of the module before. */
+	const moduleChain = (length: number): Record<string, string> => ({
+		"m1.js": "export const C1 = 1\n",
+		...Object.fromEntries(
+			Array.from({ length: length - 1 }, (_, index) => [
+				`m${index + 2}.js`,
+				`import { C${index + 1} } from "./m${index + 1}.js"
+export const C${index + 2} = C${index + 1} + 1
+`,
+			]),
+		),
+		"last.js": `export { C${length} as LAST } from "./m${length}.js"\n`,
+		"main.js": LAST_MAIN,
+	});
+	/**
+	 * `one.js` and `two.js` import each other, and `two.js` evaluates first. Each prints, since
+	 * an edit that changes whether a module has anything to evaluate discovers the graph again.
+	 */
+	const inCycle = (name: "ONE" | "TWO", initializer: string) => {
+		const other = name === "ONE" ? "TWO" : "ONE";
+		return {
+			[`${name.toLowerCase()}.js`]: `import { ${other} } from "./${other.toLowerCase()}.js"
+export const ${name} = ${initializer}
+console.log("${name}")
+`,
+		};
+	};
+
+	interface ConstantEdit {
+		readonly change: string;
+		readonly files: Readonly<Record<string, string>>;
+		/** Constants solved, and constants of the modules opened for it; absent when the build fails. */
+		readonly work?: { readonly solverVisits: number; readonly constantsIndexed: number };
+	}
+	const constantPrograms: Record<
+		string,
+		{
+			readonly files: Readonly<Record<string, string>>;
+			readonly edits: ReadonlyArray<ConstantEdit>;
+		}
+	> = {
+		...Object.fromEntries(
+			[8, 32, 128].map((length) => [
+				`a chain of ${length} modules`,
+				{
+					files: moduleChain(length),
+					edits: [
+						{
+							change: "the first",
+							files: { "m1.js": "export const C1 = 2\n" },
+							work: { solverVisits: length, constantsIndexed: length },
+						},
+					],
+				},
+			]),
+		),
+		"a chain within one module": {
+			files: {
+				"last.js":
+					"const A = 1\nconst B = A + 1\nconst C = B + 1\nexport const LAST = C + 1\n",
+				"main.js": LAST_MAIN,
+			},
+			edits: [
+				{
+					change: "the first",
+					files: {
+						"last.js":
+							"const A = 2\nconst B = A + 1\nconst C = B + 1\nexport const LAST = C + 1\n",
+					},
+					work: { solverVisits: 4, constantsIndexed: 4 },
+				},
+			],
+		},
+		"a diamond with arms of different lengths": {
+			files: {
+				"top.js": "export const TOP = 1\n",
+				"short.js": 'import { TOP } from "./top.js"\nexport const SHORT = TOP * 10\n',
+				"far.js": 'import { TOP } from "./top.js"\nexport const FAR = TOP + 1\n',
+				"near.js": 'import { FAR } from "./far.js"\nexport const NEAR = FAR + 1\n',
+				"last.js": `import { SHORT } from "./short.js"
+import { NEAR } from "./near.js"
+export const LAST = SHORT + NEAR
+`,
+				"main.js": LAST_MAIN,
+			},
+			edits: [
+				{
+					change: "the top",
+					files: { "top.js": "export const TOP = 2\n" },
+					work: { solverVisits: 5, constantsIndexed: 5 },
+				},
+			],
+		},
+		"a chain with an answer that can stay equal": {
+			files: {
+				"first.js": "export const FIRST = 4\n",
+				"large.js":
+					'import { FIRST } from "./first.js"\nexport const LARGE = FIRST > 2 ? 1 : 0\n',
+				"next.js": 'import { LARGE } from "./large.js"\nexport const NEXT = LARGE + 1\n',
+				"last.js": 'import { NEXT } from "./next.js"\nexport const LAST = NEXT + 1\n',
+				"main.js": LAST_MAIN,
+			},
+			edits: [
+				{
+					change: "one that leaves it equal",
+					files: { "first.js": "export const FIRST = 5\n" },
+					work: { solverVisits: 2, constantsIndexed: 2 },
+				},
+				{
+					change: "one that changes it",
+					files: { "first.js": "export const FIRST = 1\n" },
+					work: { solverVisits: 4, constantsIndexed: 4 },
+				},
+			],
+		},
+		"an alias passed on by another module": {
+			files: {
+				"values.js": "const A = 4\nconst B = 4\nexport { A as selected }\n",
+				"passed.js":
+					'import { selected } from "./values.js"\nexport const PASSED = selected\n',
+				"last.js":
+					'import { PASSED } from "./passed.js"\nexport const LAST = PASSED + 1\n',
+				"main.js": LAST_MAIN,
+			},
+			edits: [
+				{
+					change: "a switch to an equal constant",
+					files: {
+						"values.js": "const A = 4\nconst B = 4\nexport { B as selected }\n",
+					},
+					work: { solverVisits: 2, constantsIndexed: 4 },
+				},
+				{
+					change: "the constant switched to",
+					files: {
+						"values.js": "const A = 4\nconst B = 7\nexport { B as selected }\n",
+					},
+					work: { solverVisits: 3, constantsIndexed: 4 },
+				},
+			],
+		},
+		"a cycle of constants": {
+			files: {
+				...inCycle("ONE", "TWO + 1"),
+				...inCycle("TWO", "1"),
+				"last.js": `import { ONE } from "./one.js"
+import { TWO } from "./two.js"
+export const LAST = ONE * 10 + TWO
+console.log("LAST")
+`,
+				"main.js": LAST_MAIN,
+			},
+			edits: [
+				{
+					change: "a read that closes it but never happens",
+					files: inCycle("TWO", "1 > 2 ? ONE : 3"),
+					work: { solverVisits: 3, constantsIndexed: 3 },
+				},
+				{
+					change: "a read before initialization",
+					files: inCycle("TWO", "ONE + 1"),
+					work: { solverVisits: 4, constantsIndexed: 3 },
+				},
+				{
+					change: "a split that leaves that read",
+					files: inCycle("ONE", "5"),
+					work: { solverVisits: 3, constantsIndexed: 3 },
+				},
+				{
+					change: "a repair of that read",
+					files: inCycle("TWO", "6"),
+					work: { solverVisits: 2, constantsIndexed: 2 },
+				},
+				{
+					change: "a cycle without the export the other reads",
+					files: {
+						...inCycle("ONE", "TWO + 2"),
+						"two.js": 'import { ONE } from "./one.js"\nexport const OTHER = ONE\n',
+					},
+				},
+				{
+					change: "both ends again",
+					files: { ...inCycle("ONE", "TWO + 2"), ...inCycle("TWO", "7") },
+					work: { solverVisits: 3, constantsIndexed: 3 },
+				},
+			],
+		},
+	};
+
+	test.each(Object.entries(constantPrograms))(
+		"an edit of %s solves what it reaches as a clean build does",
+		(_, { files, edits }) => {
+			const run = (command: string, args: ReadonlyArray<string> = []) => {
+				const { status, stdout } = spawnSync(command, args, { encoding: "utf8" });
+				return { status, stdout };
+			};
+			const project = sourceProject(files);
+			rebuild(project, "seed");
+			for (const { change, files: edited, work } of edits) {
+				save(project, edited);
+				if (work === undefined) {
+					const { status, stderr } = build(project, pack);
+					const clean = build(cleanCopy(project), pack, [
+						"--workers",
+						"0",
+						"--persist",
+						"off",
+					]);
+					expect({ status, stderr }, change).toEqual({ status: 1, stderr: clean.stderr });
+					continue;
+				}
+				const trace = rebuild(project, change);
+				expect(run(project.output), change).toEqual(
+					run(process.execPath, [project.graph.entry]),
+				);
+				expectControlBytes(project, pack, change);
+				expect(graphWork(trace), change).toEqual(KEPT_GRAPH);
+				expect(trace.counters, change).toMatchObject(work);
+			}
+		},
+	);
+
 	test("an edit follows evaluation order where a worker's modules link in another", () => {
 		// The worker imports `base.js` back through `total.js`, which therefore links first.
 		const total = (value: number) => `import { BASE } from "./base.js"

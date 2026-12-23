@@ -517,9 +517,11 @@ interface ConstantProblem {
 	>;
 	/** For each open constant, every constant binding it reads, open or fixed. */
 	readonly dependencies: ReadonlyMap<string, ReadonlyArray<string>>;
+	/** Adds the constants of a module whose facts were fixed so far. */
+	open(module: ModuleOutline): void;
 	visits(): number;
-	/** The diagnostics of a solution: one per constant whose own initializer fails. */
-	diagnose(constants: FactSolution<ConstantLattice>): Array<Diagnostic>;
+	/** The diagnostics of solved constants: one per constant whose own initializer fails. */
+	diagnose(facts: ReadonlyMap<string, ConstantLattice>): Array<Diagnostic>;
 }
 
 /**
@@ -537,10 +539,7 @@ function constantProblem(
 		string,
 		{ module: ModuleOutline; constant: ModuleConstant }
 	>();
-	for (const module of open) {
-		for (const constant of module.constants)
-			definitions.set(bindingKey(module.id, constant.name), { module, constant });
-	}
+	const nodes: Array<string> = [];
 	const causes = new Map<string, string>();
 	let visits = 0;
 	const target = (module: ModuleOutline, specifier: string | null, name: string) =>
@@ -548,23 +547,35 @@ function constantProblem(
 
 	const graphDependencies = new Map<string, Array<string>>();
 	const dependencies = new Map<string, ReadonlyArray<string>>();
-	for (const [key, { module, constant }] of definitions) {
-		const inGraph: Array<string> = [];
-		const all = new Set<string>();
-		for (const read of readsOf(constant.expression)) {
-			const resolved = target(module, read.specifier, read.name);
-			if (resolved.kind !== "constant") continue;
-			if (definitions.has(resolved.key)) {
-				inGraph.push(resolved.key);
-				all.add(resolved.key);
-			} else if (fixed(resolved.key) !== undefined) all.add(resolved.key);
+	const add = (modules: Iterable<ModuleOutline>) => {
+		const known = nodes.length;
+		for (const module of modules) {
+			for (const constant of module.constants) {
+				const key = bindingKey(module.id, constant.name);
+				definitions.set(key, { module, constant });
+				nodes.push(key);
+			}
 		}
-		graphDependencies.set(key, inGraph);
-		dependencies.set(key, [...all]);
-	}
+		for (const key of nodes.slice(known)) {
+			const { module, constant } = definitions.get(key)!;
+			const inGraph: Array<string> = [];
+			const all = new Set<string>();
+			for (const read of readsOf(constant.expression)) {
+				const resolved = target(module, read.specifier, read.name);
+				if (resolved.kind !== "constant") continue;
+				if (definitions.has(resolved.key)) {
+					inGraph.push(resolved.key);
+					all.add(resolved.key);
+				} else if (fixed(resolved.key) !== undefined) all.add(resolved.key);
+			}
+			graphDependencies.set(key, inGraph);
+			dependencies.set(key, [...all]);
+		}
+	};
+	add(open);
 
 	const graph: FactGraph<ConstantLattice> = {
-		nodes: [...definitions.keys()],
+		nodes,
 		dependencies: (node) => graphDependencies.get(node) ?? [],
 		bottom: UNKNOWN,
 		join: (left, right) => {
@@ -664,15 +675,15 @@ function constantProblem(
 		},
 	};
 
-	const diagnose = (constants: FactSolution<ConstantLattice>): Array<Diagnostic> => {
+	const diagnose = (facts: ReadonlyMap<string, ConstantLattice>): Array<Diagnostic> => {
 		// A refresh skips the transfers of unchanged constants, so causes come from a
 		// fresh evaluation of every failing constant.
-		for (const [node, fact] of constants.values) {
+		for (const [node, fact] of facts) {
 			if (fact.kind === "error" && fact.origin === node && !causes.has(node))
-				graph.transfer(node, (dependency) => constants.values.get(dependency) ?? UNKNOWN);
+				graph.transfer(node, (dependency) => facts.get(dependency) ?? UNKNOWN);
 		}
 		const diagnostics: Array<Diagnostic> = [];
-		for (const [node, fact] of constants.values) {
+		for (const [node, fact] of facts) {
 			const { module, constant } = definitions.get(node)!;
 			if (fact.kind === "unknown") {
 				// Every cycle contains a read of a later binding, which fails first; this only
@@ -691,7 +702,14 @@ function constantProblem(
 		return diagnostics;
 	};
 
-	return { graph, definitions, dependencies, visits: () => visits, diagnose };
+	return {
+		graph,
+		definitions,
+		dependencies,
+		open: (module) => add([module]),
+		visits: () => visits,
+		diagnose,
+	};
 }
 
 /** Named imports and indirect exports must identify one binding before evaluation. */
@@ -801,7 +819,7 @@ export function solveProgram(
 	const constants = previous
 		? refreshFacts(graph, previous.constants, dirty, { reset: true })
 		: solveFacts(graph);
-	const diagnostics = problem.diagnose(constants);
+	const diagnostics = problem.diagnose(constants.values);
 	for (const module of outlines.values()) {
 		diagnostics.push(...moduleLinkDiagnostics(scope, module));
 		for (const family of module.families)
@@ -825,45 +843,103 @@ export function solveProgram(
 	};
 }
 
+/** The program around the constants a refresh solves again. */
+export interface ConstantProgram extends ProgramScope {
+	/** The fact last solved for a constant; undefined once no module defines it. */
+	solved(binding: string): SolvedConstant | undefined;
+	record(binding: string, solved: SolvedConstant): void;
+	/** The constants whose initializers read `binding`, as of the previous solution. */
+	readersOf(binding: string): Iterable<string>;
+	outlineOf(moduleId: string): ModuleOutline | undefined;
+}
+
 /**
- * Re-solves the constants of the `open` modules while every other module keeps the
- * facts `previous` holds. Constants in `dirty`, and those whose open dependencies
- * change, are recomputed; every other one keeps its previous fact. The caller opens
- * the modules that read a constant whose fact changed and solves again, so the work
- * follows the changed facts instead of the program.
+ * Solves the `dirty` constants of a solved program again, and every constant that reads
+ * one whose fact changes, which opens only the modules that define them. `dirty` holds
+ * each constant of the `edited` modules with a new definition, and each constant of any
+ * module that read one that is gone or whose reads resolve differently. Returns undefined
+ * when it reaches a module without an outline.
+ *
+ * A read yields a value only when its constant initializes first and fails whatever the
+ * value is otherwise, so facts only flow forward in initialization order, also around an
+ * import cycle. Solving in that order therefore gives each constant its final fact at
+ * once, the one the ascending iteration of `solveFacts` ends at.
  */
 export function refreshConstants(
-	scope: ProgramScope,
-	open: ReadonlyArray<ModuleOutline>,
-	previous: (binding: string) => SolvedConstant | undefined,
-	dirty: ReadonlySet<string>,
-): {
-	readonly solved: ReadonlyMap<string, SolvedConstant>;
-	readonly diagnostics: ReadonlyArray<Diagnostic>;
-	readonly visits: number;
-} {
-	const openIds = new Set(open.map((module) => module.id));
-	// A constant an open module no longer defines must not answer from its old fact.
-	const problem = constantProblem(scope, open, (binding) =>
-		openIds.has(bindingModule(binding)) ? undefined : previous(binding)?.fact,
+	program: ConstantProgram,
+	edited: ReadonlyArray<ModuleOutline>,
+	dirty: Iterable<string>,
+):
+	| {
+			/** The solved bindings whose facts differ from the previous ones. */
+			readonly changed: ReadonlyArray<string>;
+			readonly diagnostics: ReadonlyArray<Diagnostic>;
+			readonly visits: number;
+			/** How many constants the opened modules define. */
+			readonly indexed: number;
+	  }
+	| undefined {
+	const problem = constantProblem(
+		program,
+		edited,
+		(binding) => program.solved(binding)?.fact,
 	);
-	const values = new Map<string, ConstantLattice>();
-	for (const node of problem.graph.nodes) {
-		const before = previous(node);
-		if (before) values.set(node, before.fact);
-	}
-	const constants = refreshFacts(problem.graph, { values, groups: new Map() }, dirty, {
-		reset: true,
-	});
-	const diagnostics = problem.diagnose(constants);
-	const solved = new Map<string, SolvedConstant>();
-	for (const [node, fact] of constants.values) {
-		solved.set(node, {
+	const opened = new Set(edited.map(({ id }) => id));
+	const order = (binding: string): readonly [number, number] => {
+		const { module, constant } = problem.definitions.get(binding)!;
+		return [program.evaluation.get(module.id) ?? -1, constant.ordinal];
+	};
+	/** Last to initialize first, so the next constant to solve comes off the end. */
+	const waiting: Array<string> = [];
+	const reach = (binding: string): boolean => {
+		const id = bindingModule(binding);
+		if (!opened.has(id)) {
+			const outline = program.outlineOf(id);
+			if (outline === undefined) return false;
+			opened.add(id);
+			problem.open(outline);
+		}
+		// An edited module may no longer define a constant that read the changed one.
+		if (!problem.definitions.has(binding)) return true;
+		const [module, ordinal] = order(binding);
+		let low = 0;
+		let high = waiting.length;
+		while (low < high) {
+			const middle = (low + high) >> 1;
+			const [otherModule, otherOrdinal] = order(waiting[middle]!);
+			if (otherModule > module || (otherModule === module && otherOrdinal > ordinal))
+				low = middle + 1;
+			else high = middle;
+		}
+		if (waiting[low] !== binding) waiting.splice(low, 0, binding);
+		return true;
+	};
+	for (const binding of dirty) if (!reach(binding)) return undefined;
+	const changed: Array<string> = [];
+	const facts = new Map<string, ConstantLattice>();
+	while (waiting.length > 0) {
+		const binding = waiting.pop()!;
+		const before = program.solved(binding)?.fact;
+		const fact = problem.graph.transfer(
+			binding,
+			(dependency) => program.solved(dependency)?.fact ?? UNKNOWN,
+		);
+		facts.set(binding, fact);
+		// The reads may differ even when the answer doesn't.
+		program.record(binding, {
 			fact: fact as ConstantFact,
-			dependencies: problem.dependencies.get(node)!,
+			dependencies: problem.dependencies.get(binding)!,
 		});
+		if (before !== undefined && sameFact(before, fact)) continue;
+		changed.push(binding);
+		for (const reader of program.readersOf(binding)) if (!reach(reader)) return undefined;
 	}
-	return { solved, diagnostics, visits: problem.visits() };
+	return {
+		changed,
+		diagnostics: problem.diagnose(facts),
+		visits: problem.visits(),
+		indexed: problem.definitions.size,
+	};
 }
 
 /**
@@ -941,7 +1017,7 @@ function isLattice(value: ConstantLattice | ConstantValue): value is ConstantLat
 	return typeof value === "object" && value !== null;
 }
 
-export function sameFact(left: ConstantLattice, right: ConstantLattice): boolean {
+function sameFact(left: ConstantLattice, right: ConstantLattice): boolean {
 	if (left.kind !== right.kind) return false;
 	if (left.kind === "unknown" || right.kind === "unknown") return true;
 	if (left.origin !== right.origin) return false;

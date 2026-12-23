@@ -109,7 +109,8 @@ export interface JobSpan {
  * Work counters of one build. An edit is judged by them separately: `sourceChecks`
  * observations checked and `changedFiles` that differed; `bodyOpens` modules parsed,
  * `bodyLoads` declarations lowered and `lowerings` families lowered; `solverVisits`
- * fact evaluations; `emissions` families lowered to machine code,
+ * fact evaluations and `constantsIndexed` definitions an edit gave the solver to find the
+ * constants it reaches; `emissions` families lowered to machine code,
  * `portableEmissions` families encoded as portable records, and `objectsChanged`
  * against the previous product; `cachedObjectReads` stored objects read back to
  * assemble link inputs;
@@ -150,6 +151,7 @@ export const COUNTERS = [
 	"bodyLoads",
 	"lowerings",
 	"solverVisits",
+	"constantsIndexed",
 	"emissions",
 	"portableEmissions",
 	"objectsChanged",

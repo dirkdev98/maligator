@@ -1,8 +1,21 @@
 import { describe, expect, test } from "vitest";
 import { analyzeModule } from "../../src/compiler/compile.ts";
 import type { ModuleOutline } from "../../src/compiler/compile.ts";
-import { refreshFacts, resolveCalls, solveFacts } from "../../src/compiler/facts.ts";
-import type { FactGraph, FactSolution } from "../../src/compiler/facts.ts";
+import {
+	bindingKey,
+	refreshConstants,
+	refreshFacts,
+	resolveCalls,
+	solveFacts,
+	solveProgram,
+} from "../../src/compiler/facts.ts";
+import type {
+	ConstantFact,
+	FactGraph,
+	FactSolution,
+	ProgramFacts,
+	SolvedConstant,
+} from "../../src/compiler/facts.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import { Type } from "../../src/compiler/types.ts";
 import { sha256 } from "./program.ts";
@@ -191,4 +204,107 @@ test("an answer that a removed return left in a call cycle differs from what the
 	expect(resolvedKinds(after)).toBe(Type.number);
 	expect(refresh(true)).toBe(resolvedKinds(after));
 	expect(refresh(false)).toBe(old.values.get("pass"));
+});
+
+/**
+ * Every program of three modules that import each other, where each defines one constant:
+ * a literal, or a read of the others that always or only sometimes happens. The import
+ * cycle makes some of those reads come before the constant they name is initialized.
+ */
+const RING = { a: ["B", "C"], b: ["C", "A"], c: ["A", "B"] } as const;
+const MODULES = ["a", "b", "c"] as const;
+
+function ringPrograms(): Array<ProgramFacts> {
+	const analyzed = (id: string, role: "entry" | "dependency", source: string) =>
+		analyzeModule(id, role, source, { digest: sha256 }).outline;
+	const entry = analyzed(
+		"main.js",
+		"entry",
+		MODULES.map((id) => `import "./${id}.js"\n`).join(""),
+	);
+	const variants = MODULES.map((id) => {
+		const [next, last] = RING[id];
+		return ["1", next, last, `${next} + ${last}`, `${next} > 1 ? ${last} : 2`].map(
+			(initializer) =>
+				analyzed(
+					`${id}.js`,
+					"dependency",
+					`import { ${next} } from "./${next.toLowerCase()}.js"
+import { ${last} } from "./${last.toLowerCase()}.js"
+export const ${id.toUpperCase()} = ${initializer}
+`,
+				),
+		);
+	});
+	const [as, bs, cs] = variants as [
+		Array<ModuleOutline>,
+		Array<ModuleOutline>,
+		Array<ModuleOutline>,
+	];
+	return as.flatMap((a) =>
+		bs.flatMap((b) =>
+			cs.map((c) =>
+				solveProgram(
+					"main.js",
+					new Map([a, b, c, entry].map((outline) => [outline.id, outline])),
+					resolveSpecifier,
+				),
+			),
+		),
+	);
+}
+
+function solvedConstants(program: ProgramFacts): Map<string, SolvedConstant> {
+	return new Map(
+		[...program.constants.values].map(([binding, fact]) => [
+			binding,
+			{
+				fact: fact as ConstantFact,
+				dependencies: program.dependencies.get(binding)!,
+			},
+		]),
+	);
+}
+
+/** Edits `before` into `after`, two programs with the same modules, imports and exports. */
+function refreshedConstants(before: ProgramFacts, after: ProgramFacts) {
+	const edited = [...after.outlines.values()].filter(
+		(outline) => before.outlines.get(outline.id) !== outline,
+	);
+	const table = solvedConstants(before);
+	const readers = [...before.dependencies];
+	refreshConstants(
+		{
+			evaluation: after.evaluation,
+			exportsOf: (id) => after.outlines.get(id)?.exports,
+			resolve: after.resolve,
+			solved: (binding) => table.get(binding),
+			record: (binding, solved) => table.set(binding, solved),
+			readersOf: (binding) =>
+				readers.filter(([, reads]) => reads.includes(binding)).map(([reader]) => reader),
+			outlineOf: (id) => after.outlines.get(id),
+		},
+		edited,
+		edited.flatMap(({ id, constants }) =>
+			constants.map(({ name }) => bindingKey(id, name)),
+		),
+	);
+	return table;
+}
+
+test("refreshing the constants of any edit in an import cycle agrees with solving the program", () => {
+	const programs = ringPrograms();
+	const facts = programs.flatMap(({ constants }) => [...constants.values.values()]);
+	expect(new Set(facts.map(({ kind }) => kind))).toEqual(new Set(["value", "error"]));
+	const text = (table: ReadonlyMap<string, SolvedConstant>) =>
+		JSON.stringify(
+			MODULES.map((id) => table.get(bindingKey(`${id}.js`, id.toUpperCase()))),
+		);
+	const truth = programs.map((program) => text(solvedConstants(program)));
+	const wrong = programs.flatMap((before) =>
+		programs.filter(
+			(after, index) => text(refreshedConstants(before, after)) !== truth[index],
+		),
+	);
+	expect(wrong).toHaveLength(0);
 });
