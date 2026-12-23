@@ -283,6 +283,10 @@ export function noise() { return ${noise} }
 export function use(record) { return pick(record, "${name}") }
 export function other(record) { return record.to - 1 }
 `;
+	const zeroUse = (zero: string) => `import { inverse, same } from "./zero.js"
+export function use() { return inverse(${zero}) }
+export function back() { return same(${zero}) }
+`;
 	const wide = Array.from({ length: 12 }, (_, at) => `record.r${at}`).join(" + ");
 	const programs: Record<string, CallProgram> = {
 		"a body that a constant argument shortens": {
@@ -329,6 +333,34 @@ console.log(first(record), noise(), use(record), other(record))
 						"pick.js": picking('name === "kind" ? pick(record, "to") : record[name]', 2),
 					},
 					emitted: ["pick.js#first", "pick.js#pick"],
+				},
+			],
+		},
+		"a zero whose sign a copied body shows": {
+			files: {
+				"main.js": `import { back, use } from "./use.js"
+console.log(use(), Object.is(back(), -0))
+`,
+				"zero.js": `export function inverse(value) { if (value) return value; return 1 / value }
+export function same(value) { if (value) return 1; return value }
+`,
+				"use.js": zeroUse("0"),
+			},
+			edits: [
+				{
+					change: "zero to minus zero",
+					files: { "use.js": zeroUse("-0") },
+					emitted: ["use.js#back", "use.js#use"],
+				},
+				{
+					change: "minus zero to the quotient that is one",
+					files: { "use.js": zeroUse("0 / -3") },
+					emitted: ["use.js#back", "use.js#use"],
+				},
+				{
+					change: "minus zero back to zero",
+					files: { "use.js": zeroUse("0") },
+					emitted: [],
 				},
 			],
 		},
@@ -890,9 +922,12 @@ export function other(at) { return at + 1 }
 				const node = output(process.execPath, [project.graph.entry]);
 				expect(output(project.output, []), change).toBe(node);
 				const built = readFileSync(project.output);
-				for (const workers of ["0", "7"]) {
-					const clean = { ...project, store: path.join(project.root, change, workers) };
-					rebuild(clean, `${name}: ${change}, clean`, ["--workers", workers]);
+				for (const workers of [["0"], ["7", "--perturb", "3"]]) {
+					const clean = {
+						...project,
+						store: path.join(project.root, change, workers[0]!),
+					};
+					rebuild(clean, `${name}: ${change}, clean`, ["--workers", ...workers]);
 					expect(readFileSync(project.output).equals(built), change).toBe(true);
 				}
 				expect(

@@ -834,6 +834,11 @@ export function parametersLead(ir: FamilyIr): boolean {
 	return !ir.op.includes(Op.Param, lead);
 }
 
+/** A number as text that `Number` reads back, since JSON has no -0, NaN or infinities. */
+export function numberText(value: number): string {
+	return Object.is(value, -0) ? "-0" : String(value);
+}
+
 /** Whether code materializes a value where it is read, so that its operation leaves none. */
 export function isConstant(op: number): boolean {
 	return op === Op.Number || op === Op.Boolean || op === Op.Undefined || op === Op.Null;

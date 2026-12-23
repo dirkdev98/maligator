@@ -36,7 +36,7 @@ import {
 	withoutDataType,
 } from "./graph.ts";
 import type { ExportInterface, ImportResolver } from "./graph.ts";
-import { BINARY_OPERATORS, Op } from "./ir.ts";
+import { BINARY_OPERATORS, numberText, Op } from "./ir.ts";
 import type { Signature } from "./ir.ts";
 import {
 	canonicalHostSpecifier,
@@ -73,8 +73,7 @@ export type EncodedConstant =
 	| { readonly kind: "undefined" };
 
 export function encodeConstant(value: ConstantValue): EncodedConstant {
-	if (typeof value === "number")
-		return { kind: "number", value: Object.is(value, -0) ? "-0" : String(value) };
+	if (typeof value === "number") return { kind: "number", value: numberText(value) };
 	if (typeof value === "boolean") return { kind: "boolean", value };
 	if (typeof value === "string") return { kind: "string", value };
 	if (value === null) return { kind: "null" };

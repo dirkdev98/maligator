@@ -7019,6 +7019,15 @@ show(...use(n)); show(...use("4")); show(...use(-0))
 for (let i = 0; i < 3; i++) { let j = i; j = half(j) + step(j); show(i, j) }`,
 		],
 		[
+			"zeros of either sign, passed and returned",
+			`
+function inverse(value) { if (value) return value; return 1 / value }
+function same(value) { if (value) return 1; return value }
+function scaled(value, by) { if (by) return value * by; return [value, by, value * by].map(text).join(" ") }
+const use = (i) => [inverse(-0), inverse(0), inverse(0 / -3), inverse(0 * 5), inverse(0 * i), same(-0), same(0), same(0 / -3), scaled(i, -0), scaled(i, 0), scaled(-0, 1), scaled(-0, 0)]
+show(...use(n)); show(...use(-1)); show(1 / same(-0), 1 / same(0), Object.is(same(-0), -0), Object.is(same(0 / 3), -0))`,
+		],
+		[
 			"recursion of one function and of two",
 			`
 function down(i) { return i === 0 ? "ground" : down(i - 1) }

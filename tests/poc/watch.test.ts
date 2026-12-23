@@ -15,6 +15,7 @@ import {
 	preparedPack,
 	project,
 	removeProjects,
+	sourceProject,
 } from "./support.ts";
 import type { Project } from "./support.ts";
 
@@ -75,6 +76,26 @@ describe.skipIf(!buildsNative)("watch", () => {
 			const report = await watcher.next(sawChange(file), after, 30_000);
 			expect(report?.ok).toBe(true);
 			expect(matchesNode(target)).toBe(true);
+		});
+	});
+
+	test("the sign of a zero that a copied body receives follows an edit and its undoing", async () => {
+		const use = (zero: string) => `import { inverse } from "./inverse.js"
+console.log([1, 2].map(() => inverse(${zero})).join())
+`;
+		const target = sourceProject({
+			"main.js": use("0"),
+			"inverse.js":
+				"export function inverse(value) { if (value) return value; return 1 / value }\n",
+		});
+		await withWatch(target, pack, [], async (watcher) => {
+			for (const zero of ["-0", "0"]) {
+				const after = watcher.messages.length;
+				writeFileSync(target.graph.entry, use(zero));
+				const report = await watcher.next(sawChange(target.graph.entry), after, 30_000);
+				expect(report?.ok).toBe(true);
+				expect(matchesNode(target)).toBe(true);
+			}
 		});
 	});
 

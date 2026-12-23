@@ -14,6 +14,7 @@ import {
 	isConstant,
 	LAST_OP,
 	mayThrow,
+	numberText,
 	Op,
 	positionRow,
 	RUNTIME,
@@ -78,7 +79,7 @@ export interface CopyableBody extends Size {
 	readonly numberWith: ReadonlyArray<ParameterSet>;
 	readonly blockStart: ReadonlyArray<number>;
 	readonly operands: ReadonlyArray<number>;
-	/** As text, since JSON has no -0, NaN or infinities. */
+	/** By `numberText`. */
 	readonly constants: ReadonlyArray<string>;
 	readonly names: ReadonlyArray<string>;
 	readonly literals: ReadonlyArray<ReadonlyArray<LiteralProperty>>;
@@ -360,9 +361,7 @@ export function copyableBody(
 			const at = operation[column];
 			operation[column] =
 				name === "constants"
-					? tables.constants.add(
-							Object.is(ir.constants[at], -0) ? "-0" : String(ir.constants[at]),
-						)
+					? tables.constants.add(numberText(ir.constants[at]!))
 					: name === "names"
 						? tables.names.add(ir.names[at]!)
 						: tables.literals.add(ir.literals[at]!);
@@ -576,7 +575,8 @@ function argumentsOf(
 		const op = value === undefined ? Op.Undefined : ir.op[value]!;
 		if (op === Op.Number) numbers |= 1 << at;
 		if ((deciding & (1 << at)) !== 0) {
-			if (op === Op.Number) constants.set(at, [op, String(ir.constants[ir.a[value!]!])]);
+			if (op === Op.Number)
+				constants.set(at, [op, numberText(ir.constants[ir.a[value!]!]!)]);
 			else if (op === Op.String) constants.set(at, [op, ir.names[ir.a[value!]!]!]);
 			else if (isConstant(op))
 				constants.set(at, [op, value === undefined ? 0 : ir.a[value]!]);
