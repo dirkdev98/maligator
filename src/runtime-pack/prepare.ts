@@ -68,7 +68,7 @@ import {
 	RELEASE_MACOS_VERSION,
 } from "../prebuilt-runtime.ts";
 import { ensureNativeArtifacts, runtimeHeaderHash } from "../runtime-build.ts";
-import type { NativeArtifacts, RuntimeJobPolicy } from "../runtime-build.ts";
+import type { NativeArtifacts } from "../runtime-build.ts";
 import { PINNED_ZIG_VERSION, pinnedZigDownload } from "../toolchain-fetch.ts";
 import { requireToolchain, toolArguments } from "../toolchain.ts";
 import type { Toolchain } from "../toolchain.ts";
@@ -128,10 +128,6 @@ export interface PreparePackOptions {
 	readonly test262?: boolean;
 	readonly environment?: NodeJS.ProcessEnv;
 	readonly onBuildPhase?: NativeBuildContextOptions["onBuildPhase"];
-	readonly onCommand?: NativeBuildContextOptions["onCommand"];
-	readonly onCommandResource?: NativeBuildContextOptions["onCommandResource"];
-	/** How a cold runtime build divides its jobs; only the job-policy comparison sets it. */
-	readonly jobPolicy?: RuntimeJobPolicy;
 }
 
 interface PreparedPackOf<Pack> {
@@ -845,11 +841,8 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 			primordialsLocked: packPrimordials(options) === "locked",
 		},
 		onBuildPhase: options.onBuildPhase,
-		onCommand: options.onCommand,
-		measureCommandResources: options.onCommandResource !== undefined,
-		onCommandResource: options.onCommandResource,
 	});
-	const artifacts = ensureNativeArtifacts(context, false, options.jobPolicy);
+	const artifacts = ensureNativeArtifacts(context);
 	phase("runtimeArtifacts");
 
 	const sdk = {
@@ -1216,11 +1209,8 @@ export function prepareLinuxPack(
 			primordialsLocked: packPrimordials(options) === "locked",
 		},
 		onBuildPhase: options.onBuildPhase,
-		onCommand: options.onCommand,
-		measureCommandResources: options.onCommandResource !== undefined,
-		onCommandResource: options.onCommandResource,
 	});
-	const artifacts = ensureNativeArtifacts(context, false, options.jobPolicy);
+	const artifacts = ensureNativeArtifacts(context);
 	phase("runtimeArtifacts");
 
 	const { glibc, cpu } = linuxPackBaseline(target);

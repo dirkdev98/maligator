@@ -709,52 +709,6 @@ be added silently. Test262 manifests reject empty or unknown selections. WPT
 expectations and the committed fixture tree are validated against the complete
 curated manifest before partial selections are applied.
 
-## Clean bootstrap
-
-`npm run bootstrap:check` checks that a clean checkout builds the native seed from
-source alone. It exports `HEAD`, or the staged tree with `-- --index`, into a
-temporary directory and works there with an isolated home, empty Maligator, npm and
-Cargo caches, no network, and writes confined to that directory. It needs a Darwin
-arm64 builder, the pinned Node version, the pinned Rust toolchain and the crate
-archives in the local Cargo registry.
-
-Inside the export, the check:
-
-- deletes and regenerates the generated sources twice and requires identical bytes
-- type-checks consumers of the package entry, every public platform module and
-  every internal host module, generated from the platform catalog
-- prepares the runtime pack from cold caches, then compiles, links and runs a C
-  smoke program through its allocation and exception paths
-- prepares the pack again on the unchanged tree and requires zero rebuilt objects
-- records every module Node loads and fails on a file outside the export and its
-  dependencies, on the package resolving itself, or on compiler sources other than the
-  pack ABI
-- requires an unsupported compilation to fail with `MAL_COMPILER_UNAVAILABLE` and
-  leave its destination untouched
-
-The check reports the full seed from regeneration through the smoke runs and compares
-cold pack preparation at eight shared jobs with the
-[44.60 s Darwin arm64 median](../bench/poc/results/bootstrap/2026-12-20T12-44-46Z-darwin-arm64.json).
-It flags an increase above 5%. The comparison is indicative by default. Pass
-`--matched-pack-load` after establishing comparable host load. The check then fails on
-an overrun if the host, OS, toolchain and power also match. This single sample includes
-import auditing. Use repeated matched runs for performance acceptance.
-
-The command prints the path of its report, `.cache/bootstrap-check/<uuid>/report.json`,
-with each command's wall and CPU time, the cold pack's build timeline and load averages
-before and after preparation. `imports.jsonl` beside it lists every module resolution
-with its parent.
-
-`node bench/poc/bootstrap/compare.ts` compares the runtime job policies on the same
-cold pack preparation. It exports `HEAD`, optionally overlaid with working-tree files
-(`--overlay`) or patches (`--patch`), and prepares the pack from empty caches at one
-path, first as identical control pairs and then as alternating pairs of the shared
-job limit and the oversubscribed control. It stops once the wall-time interval
-excludes zero or at `--max-pairs`, and writes the paired medians and bootstrap
-intervals for wall and CPU time, peak RSS and the C and Cargo end times to
-`bench/poc/results/bootstrap/`, with each run's pack identity. `--trace <dir>` runs
-each policy once with Cargo's build analysis and keeps its unit timeline.
-
 ## Installed CLI
 
 `npm run selfhost:cli` builds the CLI with itself, lays it out as a platform package

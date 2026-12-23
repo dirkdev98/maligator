@@ -1,6 +1,5 @@
 // Runtime pack preparation binds host imports to the slots this table numbers, so
-// the bootstrap shares the module with the compiler. It must import no other
-// compiler module; the bootstrap import audit holds it to that.
+// it shares the module with the compiler. It must import no other compiler module.
 import {
 	NATIVE_NODE_MODULES,
 	NODE_PREFIX_ONLY_MODULES,

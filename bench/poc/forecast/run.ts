@@ -24,6 +24,7 @@ import {
 	captureRunManifest,
 	pairedSummary,
 	repositoryRoot,
+	resultDirectory,
 	writeResult,
 } from "../manifest.ts";
 import type { RunManifest } from "../manifest.ts";
@@ -107,7 +108,7 @@ const SAMPLES = [0.01, 0.1] as const;
 const SLOTS = [1, 4] as const;
 const INPUTS = [["7"], ["-3"], ["123456"]];
 const scratch = path.join(repositoryRoot, ".cache", "poc", "forecast");
-const resultDirectory = path.join(repositoryRoot, "bench", "poc", "results", "forecast");
+const forecastResults = resultDirectory("forecast");
 
 /** B1 and B4 limits on the reference host, in milliseconds and bytes. */
 const BUDGET = {
@@ -843,13 +844,13 @@ function manifest(phase: string, calibration: Calibration): RunManifest {
 }
 
 function latestProjection(): string {
-	const files = existsSync(resultDirectory)
-		? readdirSync(resultDirectory)
+	const files = existsSync(forecastResults)
+		? readdirSync(forecastResults)
 				.filter((file) => file.endsWith(".json"))
 				.sort()
 		: [];
 	for (const file of files.reverse()) {
-		const absolute = path.join(resultDirectory, file);
+		const absolute = path.join(forecastResults, file);
 		const data = JSON.parse(readFileSync(absolute, "utf8")) as {
 			data: { phase?: string };
 		};

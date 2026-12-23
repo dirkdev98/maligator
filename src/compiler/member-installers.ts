@@ -1,6 +1,5 @@
 // Which runtime installers a language member needs. Runtime pack preparation
-// derives installer rows from it, so it must import no compiler module; the
-// bootstrap import audit holds it to that.
+// derives installer rows from it, so it must import no compiler module.
 
 import { INTL_SERVICE_FEATURES } from "../build-flags.ts";
 

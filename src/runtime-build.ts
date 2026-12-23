@@ -663,14 +663,6 @@ function buildRuntimeArchives(
 	}
 }
 
-/**
- * How a cold runtime build divides its build jobs between Cargo and the runtime C
- * compile running beside it. `shared` keeps both within `MAL_BUILD_JOBS`.
- * `oversubscribed` gives Cargo the whole budget and the C compile half of it on
- * top; it remains as the control `bench/poc/bootstrap/compare.ts` measures against.
- */
-export type RuntimeJobPolicy = "shared" | "oversubscribed";
-
 interface OverlappedBuild {
 	/** Cargo's jobs while the C compile runs, its own process included. */
 	readonly rust: number;
@@ -722,29 +714,19 @@ function startJobServer(tokens: number): {
 }
 
 /**
- * The build jobs of a Cargo build and of the runtime C compile running beside it.
+ * The build jobs of a Cargo build and of the runtime C compile running beside it,
+ * which together stay within `MAL_BUILD_JOBS`.
  * A cold Cargo build is the longer of the two, and its final crate's code generation
  * can use every job once the C compile, bounded by its largest unit, has ended.
  * Cargo's job count is fixed when it starts and it ignores `CARGO_BUILD_JOBS` once it
- * has a jobserver, so under `shared` the pipe holds Cargo's jobs beyond its own
- * process, and the C compile's share joins it when the compile ends. The C batch's
- * lanes are fixed too, so a Cargo build that ends first leaves its jobs idle.
+ * has a jobserver, so the pipe holds Cargo's jobs beyond its own process, and the C
+ * compile's share joins it when the compile ends. The C batch's lanes are fixed too,
+ * so a Cargo build that ends first leaves its jobs idle.
  */
-function overlappedBuild(
-	environment: NodeJS.ProcessEnv,
-	policy: RuntimeJobPolicy,
-): OverlappedBuild | undefined {
+function overlappedBuild(environment: NodeJS.ProcessEnv): OverlappedBuild | undefined {
 	const jobs = nativeBuildJobs(environment);
 	if (jobs < 2) return undefined;
 	const cargoJobs = Math.min(jobs, cargoBuildJobs(environment));
-	if (policy === "oversubscribed")
-		return {
-			rust: cargoJobs,
-			c: Math.floor(jobs / 2),
-			cargoEnvironment: {},
-			finishC() {},
-			close() {},
-		};
 	// Cargo's dependency chain is the critical path. At eight jobs, three of them
 	// still end the C compile about ten seconds before Cargo, while two would make
 	// it the longer branch.
@@ -805,7 +787,6 @@ function publishRuntimeArchives(
 export function ensureNativeArtifacts(
 	context: NativeBuildContext,
 	verbose = false,
-	jobPolicy: RuntimeJobPolicy = "shared",
 ): NativeArtifacts {
 	const startedAt = performance.now();
 	const layout = runtimeLayout(context);
@@ -841,7 +822,7 @@ export function ensureNativeArtifacts(
 		hit: cacheHit,
 		path: cached?.outputs[0]?.path ?? layout.cacheKey,
 	});
-	const split = cacheHit ? undefined : overlappedBuild(context.environment, jobPolicy);
+	const split = cacheHit ? undefined : overlappedBuild(context.environment);
 	try {
 		const rustBuild =
 			split === undefined

@@ -17,7 +17,22 @@ import { matchesOracle, oracle, resolvePack } from "../scaling/harness.ts";
 
 export const editModule = "lib/m1.js";
 export const captureModule = "pair.js";
-const reference = "bench/poc/results/forecast/2026-12-19T22-12-23Z-darwin-arm64.json";
+/** Pinned, so runs from different revisions edit the same program. */
+const calibration: Calibration = {
+	base: [
+		{ operations: 6, blocks: 1 },
+		{ operations: 11, blocks: 1 },
+		{ operations: 16, blocks: 1 },
+		{ operations: 22, blocks: 1 },
+	],
+	arithmetic: 7,
+	branch: { operations: 13, blocks: 3 },
+	loop: { operations: 17, blocks: 4 },
+	guard: { operations: 5.95, blocks: 3 },
+	call: 4.05,
+	capture: 2,
+};
+const programSha256 = "4d5ce7e0bf776bb0776fe0804fb91173095e5ffb2540120c59ca6bb9fd978eae";
 const inputs = [["7"], ["-3"], ["123456"]];
 
 export function sourceFingerprint(roots: ReadonlyArray<string>) {
@@ -45,7 +60,7 @@ export function setup(experiment: "sequence" | "watch") {
 		"large-edits",
 		{
 			experiment,
-			forecast: reference,
+			calibration,
 			seed: 1,
 			fraction: 1,
 			inputs,
@@ -63,23 +78,17 @@ export function setup(experiment: "sequence" | "watch") {
 }
 
 export function fixture(scratch: string) {
-	const pinned = JSON.parse(
-		readFileSync(path.join(repositoryRoot, reference), "utf8"),
-	) as {
-		manifest: { extra: { calibration: Calibration } };
-		data: { full: { program: { sourceSha256: string } } };
-	};
 	const graph = readLegacyGraph(
 		path.join(repositoryRoot, "bench/poc/fixtures/legacy-graph/graph.json"),
 	);
 	const sample = drawSample(graph, 1, 1);
 	const program = synthesize(graph, sample, path.join(scratch, "program"), {
-		calibration: pinned.manifest.extra.calibration,
+		calibration,
 		inputs: inputs.length,
 	});
-	if (program.sourceSha256 !== pinned.data.full.program.sourceSha256)
+	if (program.sourceSha256 !== programSha256)
 		throw new Error(
-			`synthesized graph digest differs from forecast: ${program.sourceSha256}`,
+			`synthesized program differs from the pinned one: ${program.sourceSha256}`,
 		);
 	const module = path.join(program.root, editModule);
 	const pair = path.join(program.root, captureModule);

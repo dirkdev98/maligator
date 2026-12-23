@@ -59,7 +59,6 @@
 		"bench:poc:two-function": "node ./bench/poc/two-function/run.ts",
 		"bench:quick": "node ./scripts/bench-quick.ts",
 		"bench:size": "node ./scripts/binary-size.ts",
-		"bootstrap:check": "node ./scripts/bootstrap-check.ts",
 		"ci:status": "node ./scripts/ci-status.ts",
 		"driver": "node ./src/driver/cli.ts",
 		"env:check": "node ./scripts/agent-environment.ts",

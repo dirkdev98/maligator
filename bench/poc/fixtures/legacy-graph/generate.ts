@@ -23,7 +23,7 @@
  *     [--native [--jobs=4]]
  */
 import { spawn } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { getHeapStatistics } from "node:v8";
@@ -756,24 +756,25 @@ writeFileSync(
 	`${JSON.stringify(summary, null, "\t")}\n`,
 );
 rmSync(scratch, { recursive: true, force: true });
-// The committed fixture follows the repository's formatter like any other tracked file.
-const formatted = runCommand("oxfmt", [
-	path.join(repositoryRoot, "node_modules", ".bin", "oxfmt"),
-	path.join(output, "graph.json"),
-	path.join(output, "summary.json"),
-]);
-if (formatted.status !== 0) throw new Error(`oxfmt failed: ${formatted.stderr}`);
-
 const manifest = captureRunManifest("legacy-graph", {
 	legacyRevision,
 	heapLimitBytes: getHeapStatistics().heap_size_limit,
 });
-writeResult(manifest, {
+const result = writeResult(manifest, {
 	phases,
 	graphBytes: text.length,
 	peakRssBytes: process.resourceUsage().maxRSS * 1024,
 	summary,
 });
+copyFileSync(result, path.join(output, "generation.json"));
+// The committed fixture follows the repository's formatter like any other tracked file.
+const formatted = runCommand("oxfmt", [
+	path.join(repositoryRoot, "node_modules", ".bin", "oxfmt"),
+	path.join(output, "graph.json"),
+	path.join(output, "summary.json"),
+	path.join(output, "generation.json"),
+]);
+if (formatted.status !== 0) throw new Error(`oxfmt failed: ${formatted.stderr}`);
 process.stdout.write(
 	`${summary.functions} functions, ${summary.edges} edges, ${summary.components.cyclic} cyclic components; ` +
 		`graph.json ${text.length} bytes\n`,

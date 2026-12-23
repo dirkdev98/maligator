@@ -25,7 +25,10 @@ const summaryFile = path.join(
 	repositoryRoot,
 	"bench/poc/fixtures/legacy-graph/summary.json",
 );
-const generationResults = path.join(repositoryRoot, "bench/poc/results/legacy-graph");
+const generationFile = path.join(
+	repositoryRoot,
+	"bench/poc/fixtures/legacy-graph/generation.json",
+);
 
 function git(args: ReadonlyArray<string>): string {
 	return execFileSync("git", args, {
@@ -204,27 +207,21 @@ function checkModules(graph: LegacyGraph, tree: string) {
 	};
 }
 
-/** The generation run that wrote the committed fixture, matched by the graph's serialized size. */
+/** The run that generated the committed graph, if its serialized size is the graph's. */
 function generationRun(graph: LegacyGraph) {
-	if (!existsSync(generationResults)) return undefined;
 	const serializedBytes = Buffer.byteLength(`${JSON.stringify(graph)}\n`);
-	for (const file of readdirSync(generationResults).sort().reverse()) {
-		const result = JSON.parse(
-			readFileSync(path.join(generationResults, file), "utf8"),
-		) as {
-			manifest: { revision: string; extra: { legacyRevision?: string } };
-			data: { graphBytes: number; summary: Record<string, unknown> };
-		};
-		if (result.data.graphBytes !== serializedBytes) continue;
-		return {
-			file: path.relative(repositoryRoot, path.join(generationResults, file)),
-			generatorRevision: result.manifest.revision,
-			legacyRevision: result.manifest.extra.legacyRevision,
-			summary: result.data.summary,
-			serializedBytes,
-		};
-	}
-	return { file: undefined, serializedBytes };
+	const { manifest, data } = JSON.parse(readFileSync(generationFile, "utf8")) as {
+		manifest: { revision: string; extra: { legacyRevision?: string } };
+		data: { graphBytes: number; summary: Record<string, unknown> };
+	};
+	if (data.graphBytes !== serializedBytes) return undefined;
+	return {
+		file: path.relative(repositoryRoot, generationFile),
+		generatorRevision: manifest.revision,
+		legacyRevision: manifest.extra.legacyRevision,
+		summary: data.summary,
+		serializedBytes,
+	};
 }
 
 export function checkProvenance(tree = defaultLegacyTree) {
@@ -239,7 +236,7 @@ export function checkProvenance(tree = defaultLegacyTree) {
 	const summaryDifferences = jsonDifferences(derivable, recomputed);
 	const run = generationRun(graph);
 	const runDifferences =
-		run?.summary === undefined
+		run === undefined
 			? undefined
 			: jsonDifferences(
 					{ emission, native },
@@ -265,8 +262,7 @@ export function checkProvenance(tree = defaultLegacyTree) {
 			pinned: legacyRevision,
 			matches: recordedRevision === legacyRevision,
 			generationRun: run,
-			generationRunMatches:
-				run?.file !== undefined && run.legacyRevision === legacyRevision,
+			generationRunMatches: run?.legacyRevision === legacyRevision,
 		},
 		export: { tree: path.relative(repositoryRoot, tree), ...exported },
 		columns: checkColumns(graph),

@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { maligatorCacheBaseDirectory } from "../../src/cache-root.ts";
+import { compilerIdentity } from "../../src/driver/identity.ts";
 
 /** Version of `RunManifest`; a reader rejects any other. */
 export const RUN_MANIFEST_SCHEMA = 2;
@@ -225,39 +226,12 @@ function power(): RunManifest["power"] {
 	);
 }
 
-/**
- * Asked of a child process: the bootstrap check imports this module for
- * `repositoryRoot`, and its import audit rejects any compiler dependency.
- */
-function compilerIdentity(): string {
-	return (
-		run(process.execPath, [
-			"--input-type=module",
-			"-e",
-			'const { compilerIdentity } = await import("./src/driver/identity.ts"); console.log(compilerIdentity());',
-		]) ?? "unknown"
-	);
-}
-
-/** Captures the host and toolchain without loading the compiler or inspecting Git. */
-export function captureRunEnvironment(): Pick<
-	RunManifest,
-	"toolchain" | "host" | "power"
-> {
-	return {
-		toolchain: { node: process.version, v8: process.versions.v8, ...darwinToolchain() },
-		host: host(),
-		power: power(),
-	};
-}
-
 export function captureRunManifest(
 	experiment: string,
 	extra: Record<string, unknown> = {},
 	options: ManifestOptions = {},
 ): RunManifest {
 	const digest = dirtyDigest();
-	const { toolchain, host, power } = captureRunEnvironment();
 	return {
 		schema: RUN_MANIFEST_SCHEMA,
 		experiment,
@@ -270,11 +244,13 @@ export function captureRunManifest(
 		...(digest === undefined ? {} : { dirtyDigest: digest }),
 		compiler: compilerIdentity(),
 		toolchain: {
-			...toolchain,
+			node: process.version,
+			v8: process.versions.v8,
+			...darwinToolchain(),
 			...(options.pack === undefined ? {} : { pack: packIdentity(options.pack) }),
 		},
-		host,
-		power,
+		host: host(),
+		power: power(),
 		...(process.env.MALIGATOR_CACHE_DIR === undefined
 			? {}
 			: { cacheRoot: process.env.MALIGATOR_CACHE_DIR }),
@@ -417,11 +393,11 @@ export interface ResultFile {
 }
 
 export function resultDirectory(experiment: string): string {
-	return path.join(repositoryRoot, "bench", "poc", "results", experiment);
+	return path.join(repositoryRoot, ".cache", "poc", "results", experiment);
 }
 
 /**
- * Committed results name local directories by role rather than by absolute path,
+ * Results name local directories by role rather than by absolute path,
  * so they stay comparable across machines and checkouts. Each directory matches in
  * both its given and its resolved spelling (macOS reaches temporary files through
  * `/private`), the most specific directory wins, and only a whole path matches: a
@@ -467,10 +443,10 @@ export function withPortablePaths(value: unknown): unknown {
 }
 
 /**
- * Writes one raw result under `bench/poc/results/<experiment>/` and prints its path.
- * Results are committed evidence, so the file name orders runs by start time; a
- * `variant` suffix tells apart experiments that share a directory. The manifest is
- * validated first: a result that cannot be traced is not evidence.
+ * Writes one raw result under `.cache/poc/results/<experiment>/` and prints its path.
+ * The file name orders runs by start time; a `variant` suffix tells apart experiments
+ * that share a directory. The manifest is validated first: a result that cannot be
+ * traced is not evidence.
  */
 export function writeResult(
 	manifest: RunManifest,
@@ -522,7 +498,7 @@ export function pairedSummary(
 			? sorted[middle]!
 			: (sorted[middle - 1]! + sorted[middle]!) / 2;
 	};
-	// A fixed seed keeps the interval reproducible from the committed raw series.
+	// A fixed seed keeps the interval reproducible from the raw series.
 	let state = 0x9e3779b9;
 	const random = () => {
 		state = (Math.imul(state ^ (state >>> 15), 0x2c1b3c6d) + 0x297a2d39) >>> 0;

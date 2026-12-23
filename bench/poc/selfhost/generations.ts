@@ -1219,8 +1219,6 @@ writeResult(
 			hidden: [nodeInstallation, "every other build's state"],
 			pathStubs: STUBS,
 		},
-		control:
-			"bench/poc/results/selfhost/2026-12-21T07-20-38Z-darwin-arm64-native-driver.json: the pre-stripped JavaScript tree, kept as a separate control",
 		entries: results,
 	},
 	{ variant: "generations" },

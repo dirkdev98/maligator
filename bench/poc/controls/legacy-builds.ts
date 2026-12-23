@@ -35,7 +35,7 @@ const tree = legacyTreeFlag();
 const fixture = path.join(repositoryRoot, "bench", "poc", "fixtures", "two-function");
 const scratch = path.join(repositoryRoot, ".cache", "poc", "legacy", "builds");
 // Compiler warnings fill most of stderr; the parsed report lines keep what matters.
-const committedOutput = 16 * 1024;
+const recordedOutput = 16 * 1024;
 const oracleInputs = ["7", "0", "-3", "2.5", "x", "9007199254740993"];
 
 const singleSlot = {
@@ -176,7 +176,7 @@ function buildFixture(mode: "development" | "production", root: string) {
 		statSync(executable, { throwIfNoEntry: false })?.isFile() === true;
 	return {
 		target: `fixture-${mode}`,
-		command: withOutputTails(record, committedOutput),
+		command: withOutputTails(record, recordedOutput),
 		time: timeReport(record.stderr),
 		report: reportLines(record),
 		cache: cacheEvents(record),
@@ -227,7 +227,7 @@ function buildCli(root: string) {
 	).version;
 	return {
 		target: "cli",
-		command: withOutputTails(record, committedOutput),
+		command: withOutputTails(record, recordedOutput),
 		time: timeReport(record.stderr),
 		report: reportLines(record),
 		stages: progressStages(record.stderr),

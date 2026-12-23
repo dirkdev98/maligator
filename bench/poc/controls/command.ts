@@ -2,7 +2,7 @@ import { spawnSync, type SpawnSyncOptions } from "node:child_process";
 import * as path from "node:path";
 import { repositoryRoot } from "../manifest.ts";
 
-/** One executed command as committed evidence: what ran, where, how it ended and how long it took. */
+/** One executed command as evidence: what ran, where, how it ended and how long it took. */
 export interface CommandRecord {
 	readonly label: string;
 	readonly argv: ReadonlyArray<string>;

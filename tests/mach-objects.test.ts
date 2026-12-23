@@ -3,27 +3,11 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { comparePackTiming } from "../scripts/bootstrap-check.ts";
 import {
 	archiveMemberSegments,
 	verifyMachObjects,
 	withoutEmbeddedBitcode,
 } from "../src/runtime-pack/mach-objects.ts";
-
-test.each([
-	["within-limit", 44_599, [], false],
-	["within-limit", 46_828.95, [], false],
-	["regression", 46_829, [], true],
-	["indicative", 46_829, ["host load was not matched"], true],
-] as const)(
-	"reports %s for a cold pack sample of %f ms with mismatch %j",
-	(status, wallMs, mismatch, overLimit) => {
-		expect(comparePackTiming(wallMs, 44_599, mismatch)).toMatchObject({
-			status,
-			overLimit,
-		});
-	},
-);
 
 let directory: string;
 
