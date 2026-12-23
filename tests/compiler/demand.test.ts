@@ -153,6 +153,21 @@ ${each(callers, (i) => `export function other${i}(n) { return place(n + ${i}).li
 		expect(reached(large(0)).called.some(makesObject)).toBe(true);
 		expect(reached(large(12)).called.some(makesObject)).toBe(false);
 	});
+
+	test("nor does one of few operations that take much code", () => {
+		const reading = (
+			read: (at: number) => string,
+			callers: number,
+		) => `function ends(list) {
+	return { first: ${each(6, read).join(" + ")}, last: ${each(6, (at) => read(6 + at)).join(" + ")} }
+}
+${each(callers, (at) => `export function use${at || ""}(list) { return ends(list).first }`).join("\n")}`;
+		const makes = (read: (at: number) => string, callers: number) =>
+			reached(reading(read, callers)).called.some(makesObject);
+		expect(makes((at) => `list[${at}]`, 1)).toBe(true);
+		expect(makes((at) => `list[${at}]`, 2)).toBe(false);
+		expect(makes((at) => `list.p${at}`, 1)).toBe(false);
+	});
 });
 
 describe("keys and values that are only counted make no array", () => {

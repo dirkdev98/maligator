@@ -1,6 +1,6 @@
 import { FamilyAnalysis } from "./analysis.ts";
 import type { OptionalRevisits } from "./analysis.ts";
-import { FRAME_BYTES, operationBytes } from "./code-size.ts";
+import { familyBytes, FRAME_BYTES, operationBytes } from "./code-size.ts";
 import { refusedCopies, varyingArguments } from "./copies.ts";
 import type { CopyableBody } from "./copies.ts";
 import { demandOf, MAX_JOINED, onlyRefusesNullish } from "./demand.ts";
@@ -87,9 +87,10 @@ export interface FamilyResult extends ResultFact {
 	readonly constructs?: ReadonlyArray<Origin>;
 	/**
 	 * Every path returns an object literal of plain data properties that nothing else
-	 * reads or writes, so a private entry can return the fields alone.
+	 * reads or writes, so a private entry can return the fields alone. With the machine
+	 * code of such an entry, by estimate.
 	 */
-	readonly record?: true;
+	readonly record?: { readonly bytes: number };
 }
 
 /** What a call's own family does with the result, so that nothing else becomes a dependency. */
@@ -1416,7 +1417,9 @@ function resultOf(
 		...known,
 		...(calls.length > 0 ? { calls } : {}),
 		...(constructs.length > 0 ? { constructs } : {}),
-		...(record && known.kinds === Type.object ? { record } : {}),
+		...(record && known.kinds === Type.object
+			? { record: { bytes: familyBytes(ir) } }
+			: {}),
 	};
 }
 

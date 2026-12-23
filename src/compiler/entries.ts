@@ -42,12 +42,6 @@ export class EntryContradiction extends Error {
 	}
 }
 
-/**
- * The size of a body worth a second copy, per request that calls it instead of the
- * public one: such a call makes at most one small object less.
- */
-const OPERATIONS_PER_RECORD = 64;
-
 interface EntryCandidate {
 	readonly name: string;
 	readonly operations: number;
@@ -68,7 +62,7 @@ export function privateEntries(
 	limits: LimitsProfile,
 	isContradicted: (entry: PrivateEntry) => boolean = () => false,
 ): Array<PrivateEntry> {
-	const records = recordEntries(families);
+	const records = recordEntries(families, limits);
 	const numbers = numericEntries(families, records, calleeOf, limits);
 	const entries = families.flatMap(({ name }) => {
 		const fields = records.get(name) ?? [];
@@ -86,11 +80,15 @@ export function privateEntries(
 /** Per function that gets an entry for its fields: those fields. */
 function recordEntries(
 	families: ReadonlyArray<EntryCandidate>,
+	limits: LimitsProfile,
 ): Map<string, ReadonlyArray<string>> {
-	const records = new Map<string, { fields: Set<string>; requests: number }>();
+	const records = new Map<
+		string,
+		{ bytes: number; fields: Set<string>; requests: number }
+	>();
 	for (const { name, calls } of families)
-		if (calls?.result?.record === true)
-			records.set(name, { fields: new Set(), requests: 0 });
+		if (calls?.result?.record !== undefined)
+			records.set(name, { ...calls.result.record, fields: new Set(), requests: 0 });
 	const entries = new Map<string, ReadonlyArray<string>>();
 	if (records.size === 0) return entries;
 	const defined = new Map(
@@ -113,7 +111,8 @@ function recordEntries(
 		if (
 			record !== undefined &&
 			record.fields.size <= MAX_FIELDS &&
-			operations <= OPERATIONS_PER_RECORD * record.requests
+			operations <= limits.record * record.requests &&
+			record.bytes <= limits.record * MEAN_BYTES * record.requests
 		)
 			entries.set(name, [...record.fields].sort());
 	}

@@ -10,6 +10,8 @@ export interface LimitsProfile {
 	readonly growth: Share;
 	/** The size of an entry for Numbers, in operations of the usual size, per call that asks for it. */
 	readonly entry: number;
+	/** The same for an entry that returns fields, each call of which makes one small object less. */
+	readonly record: number;
 }
 
 interface Share {
@@ -23,12 +25,14 @@ export const LIMITS = {
 		revisits: { percent: 25, least: 8 },
 		growth: { percent: 10, least: 8 },
 		entry: 8,
+		record: 64,
 	},
 	/** Twice as much of everything, to see what a program would gain before `standard` changes. */
 	wide: {
 		revisits: { percent: 50, least: 16 },
 		growth: { percent: 20, least: 16 },
 		entry: 16,
+		record: 128,
 	},
 } as const satisfies Record<string, LimitsProfile>;
 

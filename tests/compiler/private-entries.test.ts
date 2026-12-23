@@ -155,13 +155,25 @@ describe("every limit follows the profile of the build", () => {
 		readonly [name: string, amount: (limits: LimitsName) => number]
 	> = [
 		[
-			"the operations an entry may have",
+			"the operations an entry for Numbers may have",
 			(limits) =>
 				many.filter(
 					(size) =>
 						entries(
 							`function run(n) { ${"n = n * 3 - 1; ".repeat(size)}return n }
 export const use = (n) => run(+n)`,
+							{ limits },
+						).length > 0,
+				).length,
+		],
+		[
+			"the operations an entry for fields may have",
+			(limits) =>
+				many.filter(
+					(size) =>
+						entries(
+							`function place(n) { ${"n = n * 3 - 1; ".repeat(size)}return { at: n } }
+export const use = (list) => place(list.length).at`,
 							{ limits },
 						).length > 0,
 				).length,
