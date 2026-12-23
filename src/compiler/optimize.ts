@@ -702,8 +702,8 @@ function countEnumerations(analysis: FamilyAnalysis): FamilyIr {
 			continue;
 		const name = names[ir.b[member]!];
 		if (name !== "keys" && name !== "values") continue;
-		const demand = demandOf(analysis, call);
-		if (demand?.length === 1 && demand[0] === "length") counted.push(call);
+		const demanded = demandOf(analysis, call)?.names;
+		if (demanded?.length === 1 && demanded[0] === "length") counted.push(call);
 	}
 	if (counted.length === 0) return ir;
 	const op = ir.op.slice();

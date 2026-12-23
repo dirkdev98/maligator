@@ -1,4 +1,5 @@
-import type { FamilyAnalysis } from "./analysis.ts";
+import type { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
+import { MOVE_BYTES, operationBytes } from "./code-size.ts";
 import { Op, runtime } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 
@@ -12,6 +13,13 @@ import type { FamilyIr } from "./ir.ts";
  * values of its fields, and nothing makes the object.
  */
 export type Demand = ReadonlyArray<string>;
+
+/** A demand with what stands between the value and its reads. */
+export interface Demanded {
+	readonly names: Demand;
+	readonly reads: number;
+	readonly phis: ReadonlyArray<number>;
+}
 
 /**
  * The most fields a record is taken apart into. Every caller of a function that returns
@@ -43,10 +51,11 @@ export function onlyRefusesNullish(
 export function demandOf(
 	{ ir, uses }: FamilyAnalysis,
 	value: number,
-): Demand | undefined {
+): Demanded | undefined {
 	const names = new Set<string>();
 	const seen = new Set([value]);
 	let joined = 0;
+	let reads = 0;
 	for (const item of seen)
 		for (let at = uses.userStart[item]!; at < uses.userStart[item + 1]!; at++) {
 			const user = uses.users[at]!;
@@ -56,6 +65,7 @@ export function demandOf(
 			switch (ir.op[user]) {
 				case Op.GetNamed:
 					names.add(ir.names[ir.b[user]!]!);
+					reads++;
 					break;
 				case Op.Runtime:
 					if (!onlyRefusesNullish(ir, user)) return undefined;
@@ -69,7 +79,47 @@ export function demandOf(
 					return undefined;
 			}
 		}
-	return names.size > MAX_FIELDS ? undefined : [...names].sort();
+	if (names.size > MAX_FIELDS) return undefined;
+	const [, ...phis] = seen;
+	return { names: [...names].sort(), reads, phis };
+}
+
+/**
+ * Decides whether a caller carries the fields of a split result through the phis it meets.
+ * Each phi of a record becomes one per field, whose every input is looked at. The caller
+ * pays for that from its own `revisits` when it asks for the fields, so an entry that
+ * returns them is only chosen for work that its callers can afford. Results that meet at a
+ * phi share it.
+ */
+export class CarriedFields {
+	readonly #analysis: FamilyAnalysis;
+	readonly #revisits: OptionalRevisits;
+	/** Per phi: the fields that a result before it paid for. */
+	readonly #paid = new Map<number, Set<string>>();
+
+	constructor(analysis: FamilyAnalysis, revisits: OptionalRevisits) {
+		this.#analysis = analysis;
+		this.#revisits = revisits;
+	}
+
+	/** Pays for the phis of `demanded`, unless they take more code than the reads they replace. */
+	pay({ names, reads, phis }: Demanded): boolean {
+		if (phis.length === 0) return true;
+		const { phiStart } = this.#analysis.phis;
+		let moves = 0;
+		let looks = 0;
+		for (const phi of phis) {
+			const inputs = phiStart[phi + 1]! - phiStart[phi]!;
+			const paid = this.#paid.get(phi);
+			moves += inputs * names.length;
+			looks += inputs * names.filter((name) => paid?.has(name) !== true).length;
+		}
+		if (moves * MOVE_BYTES > reads * operationBytes(Op.GetNamed, false)) return false;
+		if (!this.#revisits.spend(looks)) return false;
+		for (const phi of phis)
+			this.#paid.set(phi, new Set([...(this.#paid.get(phi) ?? []), ...names]));
+		return true;
+	}
 }
 
 /** Calls `visit` with each phi a jump passes a value to, and that value. */

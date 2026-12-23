@@ -233,6 +233,17 @@ describe("fields across many joins", () => {
 		expect(objects(ir)).toBe(1);
 		expect([...ir.op.entries()].filter(([, op]) => op === Op.GetNamed).length).toBe(1);
 	});
+
+	test("a record keeps its object when its phis would take more code", () => {
+		const updatedInOne = (paths: number, value = "go()") =>
+			objects(
+				optimized(`function f(go) { const p = { n: 0 };
+		switch (go()) { ${each(paths, (at) => `case ${at}: ${at === 0 ? "p.n = " : ""}${LONG}; break;`)} }
+		return ${value} + p.n }`),
+			);
+		expect(updatedInOne(40)).toBe(0);
+		expect(updatedInOne(80)).toBe(1);
+	});
 });
 
 describe("finding out about many records or fields looks at each of them a few times", () => {
@@ -252,7 +263,7 @@ describe("finding out about many records or fields looks at each of them a few t
 	 * How often taking records apart reads a property of a literal or a value passed on, or
 	 * looks up what it knows of a value.
 	 */
-	function looks(source: string, reads: number): number {
+	function looks(source: string, reads: number, quota?: number): number {
 		const ir = lowered(source);
 		let count = 0;
 		const look = () => count++;
@@ -265,7 +276,7 @@ describe("finding out about many records or fields looks at each of them a few t
 		const get = vi.spyOn(Map.prototype, "get");
 		try {
 			const { op } = takeLiteralsApart(analysis, {
-				revisits: new OptionalRevisits(ir.length),
+				revisits: new OptionalRevisits(quota ?? ir.length),
 			});
 			const total = count + get.mock.calls.length;
 			expect([...op].filter((code) => code === Op.GetNamed)).toHaveLength(reads);
@@ -315,5 +326,15 @@ describe("finding out about many records or fields looks at each of them a few t
 	])("%s", (_, source, reads) => {
 		const [half, whole] = [100, 200].map((count) => looks(source(count), reads(count)));
 		expect(whole).toBeLessThan(2.5 * half!);
+	});
+
+	test("a join is read no further than the quota goes", () => {
+		const records = 400;
+		const join = (use: string) =>
+			`function f(go) { let p; switch (go()) { ${many(records, (at) => `case ${at}: p = { n: go() }; break`, "; ")}; default: p = { n: 0 } } return ${use} }`;
+		const quota = 8;
+		// A record that is returned is refused before the uses of the others are looked at.
+		const refused = looks(join("p"), 0, quota);
+		expect(looks(join("p.n"), 1, quota) - refused).toBeLessThan(records + 10 * quota);
 	});
 });

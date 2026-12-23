@@ -1,4 +1,5 @@
 import type { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
+import { MOVE_BYTES, operationBytes } from "./code-size.ts";
 import { forEachPhi, onlyRefusesNullish } from "./demand.ts";
 import { dominates, immediateDominators } from "./dominators.ts";
 import type { DominatorTree } from "./dominators.ts";
@@ -75,8 +76,9 @@ export function takeLiteralsApart(
  * vector of the caller, which `Element` reads right after the call. With `returned`, the
  * family is such an entry, whose every return hands on a literal. The caller has shown
  * that nothing else observes these records, and the callee returns nothing else, so no
- * limit may keep one of them whole. One that can't be taken apart contradicts its entry:
- * that of the callee, or `symbol` for one the family returns.
+ * limit may keep one of them whole: both paid for their phis before the entry was chosen,
+ * and neither writes to them. One that can't be taken apart contradicts its entry: that of
+ * the callee, or `symbol` for one the family returns.
  */
 export function takeApart(
 	analysis: FamilyAnalysis,
@@ -184,8 +186,9 @@ interface NewOperation {
  * What goes beyond that is optional work, and `revisits` pays for it, one for each
  * definition of a field or block that is looked at again: the inputs of phis, a definition
  * that turns out not to hold somewhere, and the search for a second name. When none is
- * left, the groups that still need any keep their objects. The family changes after that,
- * in `rewrite`.
+ * left, the groups that still need any keep their objects. So do those whose phis would
+ * take more code than goes away with the object. The family changes after that, in
+ * `rewrite`.
  */
 class RecordFields {
 	readonly #analysis: FamilyAnalysis;
@@ -305,11 +308,11 @@ class RecordFields {
 		group.records.push(record);
 	}
 
-	/** Calls `visit` with what each edge into its block hands to a phi. */
+	/** Calls `visit` with what each edge into its block hands to a phi, until it returns false. */
 	#forEachInput(
 		phi: number,
 		block: number,
-		visit: (input: number, from: number, edge: number) => void,
+		visit: (input: number, from: number, edge: number) => boolean,
 	): void {
 		const { ir } = this.#analysis;
 		const { predecessorStart, predecessors } = this.#analysis.predecessors;
@@ -317,7 +320,8 @@ class RecordFields {
 		for (let at = first; at < predecessorStart[block + 1]!; at++) {
 			const from = predecessors[at]!;
 			const jump = ir.blockStart[from + 1]! - 1;
-			visit(ir.operands[ir.b[jump]! + phi - ir.blockStart[block]!]!, from, at - first);
+			const input = ir.operands[ir.b[jump]! + phi - ir.blockStart[block]!]!;
+			if (!visit(input, from, at - first)) return;
 		}
 	}
 
@@ -325,7 +329,10 @@ class RecordFields {
 		const { ir, blockOf, uses } = this.#analysis;
 		const { value, group } = record;
 		if (ir.op[value] === Op.Phi)
-			this.#forEachInput(value, record.home, (input) => this.#reach(input, group));
+			this.#forEachInput(value, record.home, (input) => {
+				this.#reach(input, group);
+				return !group.whole;
+			});
 		const end = uses.userStart[value + 1]!;
 		for (let at = uses.userStart[value]!; at < end && !group.whole; at++) {
 			const user = uses.users[at]!;
@@ -421,13 +428,13 @@ class RecordFields {
 			return field;
 		};
 		const field = define(record);
-		for (let at = first; at < phis.length; at++) {
+		const { group } = record;
+		for (let at = first; at < phis.length && !group.whole; at++) {
 			const phi = phis[at]!;
 			this.#forEachInput(phi.field.record.value, phi.block, (input, from, edge) => {
-				if (record.group.whole) return;
 				if (!this.#spend()) {
-					record.group.whole = true;
-					return;
+					group.whole = true;
+					return false;
 				}
 				const source = this.#records.get(input)!;
 				this.#decideLeaving(from, {
@@ -435,6 +442,7 @@ class RecordFields {
 					edge,
 					field: source.fields.get(name) ?? define(source),
 				});
+				return !group.whole;
 			});
 		}
 		return field;
@@ -540,7 +548,27 @@ class RecordFields {
 			for (const { phi, edge, field } of this.#leaving.get(block) ?? [])
 				if (!field.record.group.whole) phi.inputs[edge] = this.#valueIn(field, block);
 		}
+		if (this.#revisits !== undefined) this.#keepShorter();
 		return this.#groups.some(({ whole }) => !whole);
+	}
+
+	/** Leaves out the groups whose phis take more code than their objects and accesses. */
+	#keepShorter(): void {
+		const { ir } = this.#analysis;
+		const moves = new Map<Group, number>();
+		for (const { field, inputs } of this.#phis) {
+			const { group } = field.record;
+			moves.set(group, (moves.get(group) ?? 0) + inputs.length);
+		}
+		for (const [group, count] of moves) {
+			if (group.whole) continue;
+			let bytes = 0;
+			for (const { index } of group.accesses)
+				bytes += operationBytes(ir.op[index]!, false);
+			for (const { value } of group.records)
+				if (ir.op[value] !== Op.Phi) bytes += operationBytes(ir.op[value]!, false);
+			if (count * MOVE_BYTES > bytes) group.whole = true;
+		}
 	}
 
 	/** Leaves out what still needs its writes followed in `block` or after it. */

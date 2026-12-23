@@ -15,6 +15,8 @@ import { kindsByOperation, Type } from "./types.ts";
 
 /** What an operation that leaves code takes on average. */
 export const MEAN_BYTES = 88;
+/** What an edge takes at most to hand a value to a phi: a load and a store. */
+export const MOVE_BYTES = 8;
 /** What entering a function and leaving it by a throw take. */
 export const FRAME_BYTES = 200;
 

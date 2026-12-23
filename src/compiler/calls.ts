@@ -1,9 +1,9 @@
 import { FamilyAnalysis } from "./analysis.ts";
 import type { OptionalRevisits } from "./analysis.ts";
-import { familyBytes, FRAME_BYTES, operationBytes } from "./code-size.ts";
+import { familyBytes, FRAME_BYTES, MOVE_BYTES, operationBytes } from "./code-size.ts";
 import { refusedCopies, varyingArguments } from "./copies.ts";
 import type { CopyableBody } from "./copies.ts";
-import { demandOf, MAX_JOINED, onlyRefusesNullish } from "./demand.ts";
+import { CarriedFields, demandOf, MAX_JOINED, onlyRefusesNullish } from "./demand.ts";
 import type { Demand } from "./demand.ts";
 import { CommonJSParameter, COMMONJS_WRAPPER } from "./graph.ts";
 import { isBinary, isComparison, LAST_OP, Op, runtime } from "./ir.ts";
@@ -291,10 +291,11 @@ export function describeCalls(
 			analysis,
 			numbersIn,
 			numeric !== undefined && (numeric.converts.length > 0 || numeric.returns! > 0),
+			revisits,
 		);
 		const result = isClass
 			? undefined
-			: (suspendedResult(ir) ?? resultOf(reader, body, analysis));
+			: (suspendedResult(ir) ?? resultOf(reader, body, analysis, revisits));
 		const instance = isClass ? instanceOf(analysis) : undefined;
 		analysis.handOver();
 		const passed = callbacksOf(reader, body, revisits);
@@ -954,12 +955,14 @@ function requestsOf(
 	analysis: FamilyAnalysis,
 	numbersIn: NumberNeeds,
 	specializes: boolean,
+	revisits: OptionalRevisits,
 ): { requests: Array<CallRequest>; sites: Array<Array<number>> } {
 	const { ir } = body;
 	const requests: Array<CallRequest> = [];
 	const sites: Array<Array<number>> = [];
 	const known = new Map<string, Array<number>>();
 	const refuses = refusedCopies(ir);
+	const carried = new CarriedFields(analysis, revisits);
 	for (const index of body.calls) {
 		const exact = ir.op[index] === Op.Call;
 		const named = exact ? calledFamily(ir, index) : undefined;
@@ -969,7 +972,7 @@ function requestsOf(
 				: [named]
 			: reader.originOf(body, ir.a[index]!);
 		if (callee === SEVERAL || callee.length === 0) continue;
-		const consumes = consumedResult(analysis, index);
+		const consumes = consumedResult(analysis, index, carried);
 		const numbers = numbersPassed(ir, numbersIn, index, specializes);
 		// One answer serves every call of a request, so calls share one only when all they ask
 		// is equal, and whether they need a guard. The usual request is its one origin, which
@@ -1292,6 +1295,7 @@ function convertsOperands(op: number): boolean {
 function consumedResult(
 	analysis: FamilyAnalysis,
 	call: number,
+	carried: CarriedFields,
 ): ConsumedResult | undefined {
 	const { ir, uses } = analysis;
 	let kinds = false;
@@ -1313,18 +1317,19 @@ function consumedResult(
 				fields.push(name);
 	}
 	const reads = onlyFields && fields.length > 0;
-	const demand =
+	const demanded =
 		ir.op[call] === Op.Call && ir.callees[ir.a[call]!]!.kind === "local"
 			? demandOf(analysis, call)
 			: undefined;
-	const asks = demand !== undefined && demand.length > 0;
+	const asks =
+		demanded !== undefined && demanded.names.length > 0 && carried.pay(demanded);
 	if (!kinds && !reads && !asks) return undefined;
 	const others = [...names].filter((name) => !fields.includes(name));
 	return {
 		...(kinds ? { kinds: true } : {}),
 		...(reads ? { fields: fields.sort() } : {}),
 		...(reads && others.length > 0 ? { others: others.sort() } : {}),
-		...(asks ? { demand } : {}),
+		...(asks ? { demand: demanded.names } : {}),
 	};
 }
 
@@ -1359,12 +1364,15 @@ function resultOf(
 	reader: OriginReader,
 	body: Body,
 	analysis: FamilyAnalysis,
+	revisits: OptionalRevisits,
 ): FamilyResult | undefined {
 	const { ir } = body;
 	const calls: Array<Origin> = [];
 	const constructs: Array<Origin> = [];
 	const values: Array<number> = [];
 	const returned = new Set<number>();
+	/** The values that meet at phis before one is returned. */
+	let joined = 0;
 	for (let block = 0; block < ir.blocks; block++) {
 		const last = ir.blockStart[block + 1]! - 1;
 		if (ir.op[last] === Op.Return) returned.add(ir.a[last]!);
@@ -1375,6 +1383,7 @@ function resultOf(
 				const { phiStart, phiValues } = analysis.phis;
 				for (let entry = phiStart[value]!; entry < phiStart[value + 1]!; entry++)
 					returned.add(phiValues[entry]!);
+				joined += phiStart[value + 1]! - phiStart[value]!;
 				continue;
 			}
 			case Op.Call: {
@@ -1421,13 +1430,15 @@ function resultOf(
 	// Most functions return nothing, and no caller's code gets shorter for knowing it.
 	if (known.kinds === Type.undefined && calls.length + constructs.length === 0)
 		return undefined;
+	// An entry that returns the fields looks at each input of a phi once per field, which
+	// is paid here, since a chosen entry has to finish.
+	const carried = joined * Object.keys(known.fields ?? {}).length;
+	record &&= known.kinds === Type.object && revisits.spend(carried);
 	return {
 		...known,
 		...(calls.length > 0 ? { calls } : {}),
 		...(constructs.length > 0 ? { constructs } : {}),
-		...(record && known.kinds === Type.object
-			? { record: { bytes: familyBytes(ir) } }
-			: {}),
+		...(record ? { record: { bytes: familyBytes(ir) + carried * MOVE_BYTES } } : {}),
 	};
 }
 

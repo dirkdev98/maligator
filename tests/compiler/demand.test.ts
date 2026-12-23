@@ -141,6 +141,35 @@ ${each(fields - 1, (at) => `export function other${at}(n) { return place(n).p${a
 		expect(reached(joined(400)).called.some(makesObject)).toBe(true);
 	});
 
+	const CASES = 12;
+	/** `each` case of a switch, with `work` calls that make the function longer. */
+	const cases = (work: number, each: (at: number) => string) =>
+		Array.from(
+			{ length: CASES },
+			(_, at) => `case ${at}: ${"go(); ".repeat(work)} ${each(at)}; break;`,
+		).join("\n");
+
+	test("a function that joins many records for its length returns them whole", () => {
+		const joining = (work: number) => `function pick(n, go) {
+	let found
+	switch (n) { ${cases(work, (at) => `found = { size: n, at: ${at} }`)} default: found = { size: 0, at: -1 } }
+	return found
+}
+${each(8, (at) => `export function use${at || ""}(n, go) { return pick(n, go).size }`).join("\n")}`;
+		expect(reached(joining(4)).called.some(makesObject)).toBe(false);
+		expect(reached(joining(0)).called.some(makesObject)).toBe(true);
+	});
+
+	test("so does one for a caller that joins many of them for its length", () => {
+		const joining = (work: number) => `${place}export function use(n, go) {
+	let at
+	switch (n) { ${cases(work, (of) => `at = place(${of})`)} default: at = place(n) }
+	return at.line + at.column
+}`;
+		expect(reached(joining(4)).called.some(makesObject)).toBe(false);
+		expect(reached(joining(0)).called.some(makesObject)).toBe(true);
+	});
+
 	test("a large function gets no second body for one caller", () => {
 		const work = each(80, (i) => `sum = sum * ${i} + n`).join("\n");
 		const large = (callers: number) => `function place(n) {
