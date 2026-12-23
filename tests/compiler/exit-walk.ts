@@ -3,10 +3,12 @@ import {
 	FrameRecord,
 	HELPERS,
 	HIDDEN_FRAME,
+	Value,
 	VM_COMPLETION_KIND_OFFSET,
 	VM_ROOT_FRAME_HEAD_OFFSET,
 } from "../../src/compiler/abi.ts";
 import {
+	Assembler,
 	Cond,
 	cmpWImm,
 	decodeLocalBranch,
@@ -25,6 +27,7 @@ import {
 } from "../../src/compiler/arm64.ts";
 import { exitOf, publishesRoots } from "../../src/compiler/exits.ts";
 import { readMachO, relocationsOf } from "../../src/compiler/macho.ts";
+import { readElf } from "../../src/compiler/x64/elf.ts";
 import { disassemble } from "./x64-disassembler.ts";
 
 /** One instruction, as far as it takes part in an exit. */
@@ -43,6 +46,8 @@ interface Step {
 	/** Compares whether an exception is pending, or the flag that a call returned. */
 	readonly tests?: "exception" | "flag";
 	readonly returns?: boolean;
+	/** Puts undefined where the function returns its result. */
+	readonly clearsResult?: boolean;
 	/** Takes down the function's frame, also from inside a shared body. */
 	readonly unwinds?: boolean;
 	/** The instruction it can go to besides the next one. */
@@ -60,6 +65,9 @@ interface Code {
 	/** Where each `Step` is found, by the address that branches name. */
 	readonly step: (at: number) => Step;
 	readonly next: (at: number) => number;
+	readonly places: ReadonlyArray<number>;
+	/** The byte of the object whose lowest bit turns the condition of a branch around. */
+	readonly conditionByte: (at: number) => number;
 }
 
 /** The registers that code of either backend keeps the VM in and copies roots through. */
@@ -81,15 +89,20 @@ function arm64Code(object: Uint8Array): Code {
 	const storePassed = sturW(ARM64.passed, FP, FrameRecord.position);
 	const hide = sturW(ARM64.scratch, FP, FrameRecord.function);
 	const unwind = movSp(SP, FP);
+	const undefinedResult = constant(0, Value.undefined);
 	/** What a MOVZ of a small number into w<to> puts there. */
 	const small = (word: number, to: number) =>
 		(word & 0xffe0001f) >>> 0 === movzW(to, 0) ? (word >>> 5) & 0xffff : undefined;
 	return {
+		places: [...words.keys()],
+		conditionByte: (at) => text.offset + 4 * at,
 		next: (at) => at + 1,
 		step(at) {
 			const word = words[at]!;
 			if (word === RET) return { returns: true, ends: true };
 			if (word === unwind) return { unwinds: true };
+			if (undefinedResult.every((each, index) => words[at - index] === each))
+				return { clearsResult: true };
 			// Leaving restores the previous frame from memory, entering takes an address.
 			if (word === setHead)
 				return { roots: isAddImm(words[at - 1]!) ? "publish" : "withdraw" };
@@ -124,12 +137,23 @@ function arm64Code(object: Uint8Array): Code {
 	};
 }
 
+/** The instructions that put a value in a register, the last one first. */
+function constant(register: number, value: bigint): ReadonlyArray<number> {
+	const asm = new Assembler();
+	asm.movConstant(register, value);
+	return [...new Uint32Array(asm.finish().code.slice().buffer)].toReversed();
+}
+
+/** A constant above the signed range as objdump writes it. */
+const negativeHex = (value: bigint) => `-0x${(-BigInt.asIntN(64, value)).toString(16)}`;
+
 function x64Code(object: Uint8Array): Code {
 	const { instructions, relocations } = disassemble(object);
 	const symbols = new Map(
 		relocations.get(".text")!.map(({ offset, symbol }) => [offset, `_${symbol}`]),
 	);
 	const places = new Map(instructions.map(({ offset }, index) => [offset, index]));
+	const text = readElf(object).sections.find(({ name }) => name === ".text")!.offset;
 	const head = `qword ptr [rbx + 0x${VM_ROOT_FRAME_HEAD_OFFSET.toString(16)}]`;
 	const inRecord = (field: number) => `dword ptr [rbp - 0x${(-field).toString(16)}]`;
 	const position = inRecord(FrameRecord.position);
@@ -138,6 +162,9 @@ function x64Code(object: Uint8Array): Code {
 	const entry = instructions.find(({ operands }) => operands[0] === position);
 	const after = (at: number) => instructions[places.get(at)! + 1]?.offset ?? -1;
 	return {
+		places: [...places.keys()],
+		// A branch out of reach of the short form has an escape byte in front.
+		conditionByte: (at) => text + at + (object[text + at] === 0x0f ? 1 : 0),
 		next: after,
 		step(at) {
 			const index = places.get(at)!;
@@ -145,6 +172,8 @@ function x64Code(object: Uint8Array): Code {
 			const { mnemonic, operands, target } = instruction;
 			if (mnemonic === "ret") return { returns: true, ends: true };
 			if (mnemonic === "leave") return { unwinds: true };
+			if (operands[0] === "rax" && operands[1] === negativeHex(Value.undefined))
+				return { clearsResult: true };
 			if (operands[0] === head)
 				return {
 					roots: instructions[index - 1]!.mnemonic === "lea" ? "publish" : "withdraw",
@@ -188,9 +217,14 @@ interface State {
 	readonly pending: Pending | undefined;
 	/** Where the shared body that this is part of goes back to. */
 	readonly returnsTo: number | undefined;
-	/** The position that a trace would show, and the one passed to a shared body. */
+	/** The jump that led to the shared body that this is part of, when it doesn't go back. */
+	readonly jumpedFrom: number | undefined;
+	/** The position that a trace would show. */
 	readonly position: number | undefined;
+	/** The position that the instruction before this one passes to a shared body. */
 	readonly passed: number | undefined;
+	/** Whether the function would return undefined. */
+	readonly isCleared: boolean;
 }
 
 /** Whether a handler of the function may catch what the call throws. */
@@ -198,9 +232,10 @@ const isCaught = ({ call }: Pending) =>
 	exitOf(call).answer === "test" || exitOf(call).answer === "leave";
 
 /** The states that differ in what the code has to do next. */
-function kindOf({ pending }: State): string {
+function kindOf({ pending, isCleared }: State): string {
 	if (pending === undefined) return "none";
-	if (pending.known === "thrown") return isCaught(pending) ? "caught" : "ending";
+	if (pending.known === "thrown")
+		return `${isCaught(pending) ? "caught" : "ending"}${isCleared ? ", cleared" : ""}`;
 	return `${pending.known} ${exitOf(pending.call).answer}`;
 }
 
@@ -221,8 +256,9 @@ export interface WalkedCall {
  * itself: what the call's description asks for is done before the next call, a return or a
  * throw, so nothing later can hide what an exit left behind. The two edges of a test are
  * different paths: only one with an exception may reach a handler, and it may reach nothing
- * else but the end of the function. A shared body continues in the state of its site, and
- * the site in that of the body. Returns the calls it met.
+ * else but the end of the function, which then returns undefined. A shared body continues
+ * in the state of each site that calls it or jumps there, and the site in that of the body.
+ * Returns the calls it met.
  */
 export function walkExits(
 	arch: "arm64" | "x86-64",
@@ -237,14 +273,14 @@ export function walkExits(
 		return known;
 	};
 	const calls = new Map<string, WalkedCall>();
-	/** By instruction and the site of a shared body, what each kind of path left there. */
+	/** By instruction and the site that a shared body has it for, what each kind of path left there. */
 	const states = new Map<string, Map<string, State>>();
 	const open: Array<readonly [at: number, state: State]> = [];
 	const refuse = (at: number, reason: string): never => {
 		throw new Error(`the instruction at ${at.toString(16)} ${reason}`);
 	};
 	const reach = (at: number, state: State) => {
-		const place = `${at} ${state.returnsTo}`;
+		const place = `${at} ${state.returnsTo} ${state.jumpedFrom}`;
 		const known = states.get(place) ?? new Map<string, State>();
 		states.set(place, known);
 		const kind = kindOf(state);
@@ -252,7 +288,7 @@ export function walkExits(
 			if (
 				published !== state.published ||
 				// What a handler may catch and what passes every handler leave by one exit.
-				(kind !== other && ![kind, other].every((each) => /^(caught|ending)$/.test(each)))
+				(kind !== other && ![kind, other].every((each) => /^(caught|ending)/.test(each)))
 			)
 				refuse(at, "is reached with different roots or exceptions");
 		if (known.has(kind)) return;
@@ -264,12 +300,14 @@ export function walkExits(
 		published: false,
 		pending: undefined,
 		returnsTo: undefined,
+		jumpedFrom: undefined,
 		position: undefined,
 		passed: undefined,
+		isCleared: false,
 	});
 	for (let path = open.pop(); path !== undefined; path = open.pop()) {
 		const [at, state] = path;
-		let { published, pending, returnsTo, position, passed } = state;
+		let { published, pending, returnsTo, jumpedFrom, position, isCleared } = state;
 		const answer = pending && exitOf(pending.call).answer;
 		const step = stepAt(at);
 		if (pending?.known === "compared" && step.on === undefined)
@@ -278,12 +316,15 @@ export function walkExits(
 			if (published === (step.roots === "publish")) refuse(at, `${step.roots}s twice`);
 			published = !published;
 		}
-		passed = step.passes ?? passed;
+		if (step.clearsResult === true) isCleared = true;
+		const jumps = step.ends === true && step.target !== undefined;
+		const passed = step.passes ?? (jumps ? state.passed : undefined);
 		if (step.names !== undefined)
-			position = step.names === "passed" ? passed : step.names;
+			position = step.names === "passed" ? state.passed : step.names;
 		if (step.enters !== undefined) {
 			if (pending !== undefined) refuse(at, `calls on after ${pending.call}`);
-			if (returnsTo !== undefined) refuse(at, "calls a shared body from another");
+			if (returnsTo !== undefined || jumpedFrom !== undefined)
+				refuse(at, "calls a shared body from another");
 			reach(step.enters, { ...state, published, returnsTo: code.next(at) });
 			continue;
 		}
@@ -304,7 +345,8 @@ export function walkExits(
 			if (exit.traces && position === undefined)
 				refuse(at, `calls ${symbol} without its position`);
 			const after = code.next(at);
-			calls.set(`${at} ${returnsTo}`, {
+			isCleared = false;
+			calls.set(`${at} ${returnsTo} ${jumpedFrom}`, {
 				symbol,
 				position: exit.traces ? position : undefined,
 				handledAt: () =>
@@ -326,15 +368,23 @@ export function walkExits(
 		// Helpers return flags of other kinds too.
 		if (step.tests === "flag" && answer === "flag" && pending!.known === "unknown")
 			pending = { ...pending!, known: "compared" };
-		if (step.unwinds) returnsTo = undefined;
+		if (step.unwinds) returnsTo = jumpedFrom = undefined;
 		if (step.returns) {
 			if (published) refuse(at, "returns with a root frame");
 			if (pending !== undefined && pending.known !== "thrown" && answer !== "return")
 				refuse(at, `returns after ${pending.call}`);
+			if (pending?.known === "thrown" && !isCleared)
+				refuse(at, `returns a value next to an exception of ${pending.call}`);
 			if (returnsTo !== undefined) {
 				if (pending !== undefined)
 					refuse(at, `goes back to a site with an exception of ${pending.call}`);
-				reach(returnsTo, { ...state, published, returnsTo: undefined, position });
+				reach(returnsTo, {
+					...state,
+					published,
+					returnsTo: undefined,
+					position,
+					passed: undefined,
+				});
 			}
 			continue;
 		}
@@ -346,12 +396,40 @@ export function walkExits(
 						? found
 						: undefined
 					: pending;
-			reach(to, { published, pending: left, returnsTo, position, passed });
+			reach(to, {
+				published,
+				pending: left,
+				returnsTo,
+				jumpedFrom,
+				position,
+				passed,
+				isCleared,
+			});
 		};
+		// Only a site that jumps to a shared body passes it anything.
+		if (jumps && passed !== undefined) jumpedFrom = at;
 		if (step.target !== undefined) go(step.target, step.on);
 		if (!step.ends) go(code.next(at), step.on === "equal" ? "unequal" : "equal");
 	}
 	return [...calls.values()];
+}
+
+/**
+ * The function with one of its tests for an exception turned around, for each of them. Both
+ * backends encode a condition and its opposite with a difference of one bit.
+ */
+export function invertedTests(
+	arch: "arm64" | "x86-64",
+	object: Uint8Array,
+): ReadonlyArray<Uint8Array> {
+	const code = arch === "arm64" ? arm64Code(object) : x64Code(object);
+	return code.places
+		.filter((at) => code.step(at).tests === "exception")
+		.map((at) => {
+			const inverted = object.slice();
+			inverted[code.conditionByte(code.next(at))]! ^= 1;
+			return inverted;
+		});
 }
 
 /** Where exceptions go, read from the branches alone. */

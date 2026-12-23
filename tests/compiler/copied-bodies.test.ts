@@ -4,7 +4,6 @@ import { bodyRejection, chooseCopies, observeCopies } from "../../src/compiler/c
 import type { CopyDecision } from "../../src/compiler/copies.ts";
 import { familySymbol } from "../../src/compiler/graph.ts";
 import { Op, OP_NAMES } from "../../src/compiler/ir.ts";
-import { LIMITS } from "../../src/compiler/limits.ts";
 import { analyzeProgram, planUse, watched } from "./program.ts";
 
 /**
@@ -442,7 +441,7 @@ export function use(record) { return [${names.join(", ")}] }`),
 					isGuarded: () => false,
 					calleeOf: String,
 					callbacks: () => [],
-					limits: LIMITS.standard,
+					growth: module.growth("use"),
 				},
 				new OptionalRevisits(revisits),
 			);

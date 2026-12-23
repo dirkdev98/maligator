@@ -15,7 +15,8 @@ import type { SourceOrigin } from "./abi.ts";
 import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { verifyArm64ElfObject, writeArm64FamilyObject } from "./arm64-elf.ts";
 import type { CallSites, ResultFact } from "./calls.ts";
-import { familyBytes, growthLimit } from "./code-size.ts";
+import { familyBytes } from "./code-size.ts";
+import type { Growth } from "./code-size.ts";
 import { CodegenLimit, generate, GUARDED_READ_BYTES } from "./codegen.ts";
 import {
 	chooseCopies,
@@ -239,7 +240,7 @@ export function planFamily(
 					isGuarded: (target, at) => isGuarded(module, body, inputs, target, at),
 					calleeOf: (index) => symbolOf(body.callees[index]!),
 					callbacks: () => passedCallbacks(module, name, sites),
-					limits: module.limits,
+					growth: module.growth(name),
 				},
 				revisits,
 			);
@@ -298,7 +299,7 @@ export function planFamily(
 		...(entry === undefined ? {} : { returns: resultsOf(module, entry) }),
 		positions: withCopiedPositions(module.positions(name), copied),
 		sourceOffset: (position) => sourcePosition(position, copied),
-		guards: () => guardsLeft(growthLimit(body, module.limits), linked, called),
+		guards: () => guardsLeft(module.growth(name), linked, called),
 		revisits: revisits.left,
 	};
 }
@@ -367,11 +368,7 @@ export function checkEntries({ ir, symbol, returns = [] }: FamilyPlan): void {
  * How many guards a family's code may get after copies of other functions made `linked`
  * into `called`, which count against the same limit.
  */
-function guardsLeft(
-	limit: ReturnType<typeof growthLimit>,
-	linked: FamilyIr,
-	called: FamilyIr,
-): number {
+function guardsLeft(limit: Growth, linked: FamilyIr, called: FamilyIr): number {
 	const copied = called === linked ? 0 : familyBytes(called) - familyBytes(linked);
 	return Math.min(
 		limit.operations - (called.length - linked.length),

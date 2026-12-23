@@ -8,6 +8,8 @@ import type { SourceOrigin } from "./abi.ts";
 import { OptionalRevisits } from "./analysis.ts";
 import { describeCalls } from "./calls.ts";
 import type { CallSites, DeclaredFamily, FamilyCalls } from "./calls.ts";
+import { growthLimit } from "./code-size.ts";
+import type { Growth } from "./code-size.ts";
 import { stripCompactTypes, TypeScriptStripError } from "./compact-type-strip.ts";
 import { copyableBody } from "./copies.ts";
 import { CompileError } from "./diagnostics.ts";
@@ -67,7 +69,7 @@ import type {
 import { globalObjectMembers, languageMembers } from "./language-members.ts";
 import { bindingAt, boundNames, isReference, variableAt } from "./lexical-binding.ts";
 import { LIMITS } from "./limits.ts";
-import type { LimitsName, LimitsProfile } from "./limits.ts";
+import type { LimitsName } from "./limits.ts";
 import { GLOBAL_OBJECT } from "./member-installers.ts";
 import type { LanguageMember } from "./member-installers.ts";
 import {
@@ -314,9 +316,10 @@ export interface AnalyzedModule {
 	positions(name: string): PositionTable;
 	/** The operations of `family(name)` that make each call its summary describes. */
 	callSites(name: string): CallSites;
-	readonly limits: LimitsProfile;
 	/** How many `OptionalRevisits` of a family are left for its plan. */
 	revisits(name: string): number;
+	/** What the plan of a family and its machine code may add to it. */
+	growth(name: string): Growth;
 	/** What a family returns when it is the private entry of another one. */
 	entry(name: string): PrivateEntry | undefined;
 	/** Where the declaration that lowers a family starts in this revision. */
@@ -430,6 +433,7 @@ interface LoweringUnit {
 	positions: ReadonlyMap<string, PositionTable> | undefined;
 	callSites: ReadonlyMap<string, CallSites> | undefined;
 	revisits: ReadonlyMap<string, number> | undefined;
+	growth: ReadonlyMap<string, Growth> | undefined;
 }
 
 /** A property reference whose object, and computed key, are already evaluated. */
@@ -1714,7 +1718,6 @@ export function analyzeModule(
 		outline,
 		text: input,
 		work,
-		limits,
 		family,
 		positions(name: string): PositionTable {
 			family(name);
@@ -1727,6 +1730,10 @@ export function analyzeModule(
 		revisits(name: string): number {
 			family(name);
 			return unitOf.get(name)!.revisits!.get(bodyOf(name))!;
+		},
+		growth(name: string): Growth {
+			family(name);
+			return unitOf.get(name)!.growth!.get(bodyOf(name))!;
 		},
 		entry(name: string): PrivateEntry | undefined {
 			return entries.get(name);
@@ -1819,6 +1826,7 @@ export function analyzeModule(
 			positions: undefined,
 			callSites: undefined,
 			revisits: undefined,
+			growth: undefined,
 		};
 	}
 
@@ -1904,6 +1912,7 @@ export function analyzeModule(
 			unit.positions = optimized.positions;
 			unit.callSites = optimized.callSites;
 			unit.revisits = optimized.revisits;
+			unit.growth = optimized.growth;
 		});
 		lap("summarize");
 	}
@@ -1922,15 +1931,18 @@ export function analyzeModule(
 		positions: Map<string, PositionTable>;
 		callSites: Map<string, CallSites>;
 		revisits: Map<string, number>;
+		growth: Map<string, Growth>;
 	} {
 		const optimized = new Map<string, FamilyIr>();
 		const optional = new Map<string, OptionalRevisits>();
+		const growth = new Map<string, Growth>();
 		for (const [name, { ir }] of context.lowered) {
 			lap("ssa");
 			verifySsa(ir);
 			lap("verify");
 			const revisits = OptionalRevisits.of(ir, limits);
 			optional.set(name, revisits);
+			growth.set(name, growthLimit(ir, limits));
 			const result = optimize(ir, { revisits });
 			lap("optimize");
 			verifySsa(result);
@@ -2002,6 +2014,7 @@ export function analyzeModule(
 			positions,
 			callSites,
 			revisits: new Map([...kept].map(([name, { revisits }]) => [name, revisits.left])),
+			growth,
 		};
 	}
 

@@ -92,16 +92,18 @@ export function familyBytes(ir: FamilyIr): number {
 	return bytes;
 }
 
+export interface Growth {
+	readonly operations: number;
+	readonly bytes: number;
+}
+
 /**
  * What copies of other functions and guards in front of runtime calls may add to a family
- * together: a share of it, in operations and in their code, or a few operations of the
- * usual size. All operations count, also those that leave no code, and so does what stays
- * behind a guard.
+ * together: a share of it as it was lowered, in operations and in their code, or a few
+ * operations of the usual size. All operations count, also those that leave no code, and
+ * so does what stays behind a guard.
  */
-export function growthLimit(
-	ir: FamilyIr,
-	{ growth }: LimitsProfile,
-): { operations: number; bytes: number } {
+export function growthLimit(ir: FamilyIr, { growth }: LimitsProfile): Growth {
 	return {
 		operations: shareOf(growth, ir.length),
 		bytes: Math.max(

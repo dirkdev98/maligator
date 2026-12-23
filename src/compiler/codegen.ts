@@ -861,8 +861,10 @@ function truthinessCalls(type: number): boolean {
 
 /**
  * The private reads of `runs` that get one of `count` guards: the first in the source, so
- * that the order of the blocks doesn't decide. The next one is at the head of some run, and
- * `revisits` pay for the look at each head. When they run out, the other reads get none.
+ * that the order of the blocks doesn't decide. No two have the same position, and none is
+ * from a copied body, since reading the private name captures it. The next one is at the head
+ * of some run, and `revisits` pay for the look at each head. When they run out, the other
+ * reads get none.
  */
 function firstPrivateReads(
 	runs: Body["privateReads"],
@@ -1089,20 +1091,26 @@ function emit(
 	const leavePoll = pollsOnReturn(ir) ? asm.label() : -1;
 	const returnsDouble = ir.signature?.returns === Type.number;
 	let current = first;
+	/** Marks the blocks that the current version has, when it doesn't have all of them. */
+	let emittedBlocks: Uint8Array | undefined;
 	/** The guards left for the operations after this one, once something asks for any. */
 	let guards: number | undefined;
-	let guarded:
-		| { readonly version: Plan; readonly reads: ReadonlySet<number> }
-		| undefined;
+	/** The private reads of the current version that get one. */
+	let guarded: ReadonlySet<number> | undefined;
 	/** Whether the private read at `index` gets a guard. A version gets what earlier ones left. */
 	const takesGuard = (index: number): boolean => {
 		guards ??= Math.max(0, inputs.guards());
-		if (guarded?.version !== current)
-			guarded = {
-				version: current,
-				reads: firstPrivateReads(body.privateReads, ir.position, guards, optional),
-			};
-		if (guards === 0 || !guarded.reads.has(index)) return false;
+		guarded ??= firstPrivateReads(
+			emittedBlocks === undefined
+				? body.privateReads
+				: body.privateReads.map((run) =>
+						run.filter((read) => emittedBlocks![analysis.blockOf[read]!] === 1),
+					),
+			ir.position,
+			guards,
+			optional,
+		);
+		if (guards === 0 || !guarded.has(index)) return false;
 		guards--;
 		return true;
 	};
@@ -1308,10 +1316,9 @@ function emit(
 	 *
 	 * `named` and `string` call the runtime for a miss, where `exitIsShared` lets the
 	 * site: it passes its row, position and operands and gets the result in x0. `named`
-	 * leaves for the exception exit itself. `fields` is a leaf: it finishes a hit that
-	 * the site's own code does not cover.
+	 * leaves for the exception exit itself. A hit never gets here.
 	 */
-	const sharedBody = (helper: string | undefined) => ({
+	const sharedBody = (helper: string) => ({
 		helper,
 		label: asm.label(),
 		sites: 0,
@@ -1321,45 +1328,43 @@ function emit(
 		named: sharedBody(HELPERS.getNamed),
 		string: sharedBody(HELPERS.string),
 		uninitialized: sharedBody(HELPERS.throwUninitialized),
-		fields: sharedBody(undefined),
 	};
 	type SharedBody = typeof shared.named;
 	/** Whether enough sites came before this code, which runs behind the blocks. */
 	const isShared = ({ helper, sites }: SharedBody) =>
 		sites >= SHARED_SITES &&
-		(helper === undefined ||
-			exitIsShared(helper, {
-				leavesFunction: handler === exceptionExit,
-				preciseRoots: exitRoots !== undefined,
-			}));
+		exitIsShared(helper, {
+			leavesFunction: handler === exceptionExit,
+			preciseRoots: exitRoots !== undefined,
+		});
 	const callShared = (body: SharedBody) => {
 		requireAnswered();
 		body.used = true;
-		const exit = body.helper === undefined ? undefined : exitOf(body.helper);
-		if (exit !== undefined) exitRead(ir, site, exit);
-		if (exit?.traces)
+		const exit = exitOf(body.helper);
+		exitRead(ir, site, exit);
+		if (exit.traces)
 			asm.movInt32(3, positionRow(inputs.positions, ir.position[site]!) + 1);
-		if (exit?.answer === "leave") asm.b(body.label);
+		if (exit.answer === "leave") asm.b(body.label);
 		else asm.blLocal(body.label);
 	};
 	/** A shared call of `helper`, whose site passed its position in w3 if the exit traces. */
 	const emitSharedCall = ({ label, helper }: SharedBody, passOperands: () => void) => {
 		requireAnswered();
 		asm.bind(label);
-		const exit = exitOf(helper!);
+		const exit = exitOf(helper);
 		if (exit.traces) asm.emit(sturW(3, FP, FrameRecord.position));
 		passOperands();
 		asm.emit(mov(0, VM));
 		if (exit.answer === "leave") {
-			asm.bl(helper!);
-			endExit(helper!);
+			asm.bl(helper);
+			endExit(helper);
 			leaveWithException(exceptionExit);
 			return;
 		}
 		asm.emit(stpPre(FP, LR, SP, -16));
-		asm.bl(helper!);
+		asm.bl(helper);
 		asm.emit(ldpPost(FP, LR, SP, 16));
-		endExit(helper!);
+		endExit(helper);
 		if (exit.answer !== "none") {
 			answer("test");
 			testException();
@@ -1391,11 +1396,6 @@ function emit(
 		if (shared.uninitialized.used)
 			// In: x1 the name.
 			emitSharedCall(shared.uninitialized, () => {});
-		if (shared.fields.used) {
-			asm.bind(shared.fields.label);
-			storedFields();
-			asm.emit(RET);
-		}
 	};
 	/** Emits `code` after the current version's blocks, for the same operation and handler. */
 	const later = (code: () => void) => {
@@ -3194,6 +3194,8 @@ function emit(
 	let firstLabels: Array<number> = [];
 	const emitVersion = (version: Plan, region?: Uint8Array) => {
 		current = version;
+		emittedBlocks = region;
+		guarded = undefined;
 		blockLabels = new Array<number>(ir.blocks);
 		for (let block = 0; block < ir.blocks; block++)
 			blockLabels[block] =
@@ -3294,24 +3296,11 @@ function emit(
 		branchTo(Cond.NE, miss);
 	};
 	/**
-	 * `fieldBase` for an object whose fields are not in its cell. A shape with fields
-	 * never sits on deferred storage, which leaves embedded storage, whose record begins
-	 * after the prefix, and external storage, which points at its record there.
-	 */
-	const storedFields = () => {
-		const record = asm.label();
-		asm.emit(addImm(CELL, CELL, OBJECT_STORAGE_OFFSET));
-		asm.tbz(TAG, Math.log2(OBJECT_EXTERNAL_STORAGE), record);
-		asm.emit(ldr(CELL, CELL, 0));
-		asm.bind(record);
-		asm.emit(
-			ldr(CELL, CELL, STORAGE_FIELDS_OFFSET),
-			subImm(CELL, CELL, OBJECT_COMPACT_FIELDS_OFFSET),
-		);
-	};
-	/**
 	 * Moves x<CELL>, an object with at least one field and its flags in w<TAG>, so that
-	 * `OBJECT_COMPACT_FIELDS_OFFSET` from it reaches the first field.
+	 * `OBJECT_COMPACT_FIELDS_OFFSET` from it reaches the first field. A shape with fields
+	 * never sits on deferred storage. When they aren't in the cell, that leaves embedded
+	 * storage, whose record begins after the prefix, and external storage, which points at
+	 * its record there.
 	 */
 	const fieldBase = () => {
 		const stored = asm.label();
@@ -3319,11 +3308,17 @@ function emit(
 		asm.emit(tstWImm(TAG, OBJECT_STORAGE_MASK));
 		branchTo(Cond.NE, stored);
 		asm.bind(fields);
-		shared.fields.sites++;
 		later(() => {
+			const record = asm.label();
 			asm.bind(stored);
-			if (isShared(shared.fields)) callShared(shared.fields);
-			else storedFields();
+			asm.emit(addImm(CELL, CELL, OBJECT_STORAGE_OFFSET));
+			asm.tbz(TAG, Math.log2(OBJECT_EXTERNAL_STORAGE), record);
+			asm.emit(ldr(CELL, CELL, 0));
+			asm.bind(record);
+			asm.emit(
+				ldr(CELL, CELL, STORAGE_FIELDS_OFFSET),
+				subImm(CELL, CELL, OBJECT_COMPACT_FIELDS_OFFSET),
+			);
 			asm.b(fields);
 		});
 	};

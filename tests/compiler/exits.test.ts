@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import {
 	COMPLETION_THROW,
 	FrameRecord,
@@ -35,7 +35,7 @@ import {
 	MIXED_RATES,
 	MIXED_READS,
 } from "./exit-programs.ts";
-import { walkExits } from "./exit-walk.ts";
+import { invertedTests, walkExits } from "./exit-walk.ts";
 import type { WalkedCall } from "./exit-walk.ts";
 import { analyzeProgram, repositoryRoot } from "./program.ts";
 import { disassemble, objdump } from "./x64-disassembler.ts";
@@ -385,6 +385,53 @@ console.log(outer({}, () => {})())`,
 		},
 	);
 
+	readsCode("empty bindings throw from one body, each with its own position", () => {
+		const names = ["one", "two", "three", "four", "five", "kept"];
+		const source = `function outer(g) {
+	const f = function f() {
+		g(one); g(two); g(three); g(four); g(five)
+		try { return g(kept) } catch { return g() }
+	}
+	g(f)
+	let ${names.map((name) => `${name} = g("${name}")`).join(", ")}
+	return f
+}
+console.log(outer(() => {})())
+`;
+		for (const preciseRoots of [true, false]) {
+			const { object, sourceAt } = compiledFunctions(
+				arch,
+				{ "main.js": source },
+				preciseRoots,
+				["outer/f"],
+			).get("outer/f")!;
+			const throwing = walkExits(arch, object, preciseRoots).filter(
+				({ symbol }) => symbol === HELPERS.throwUninitialized,
+			);
+			const nameOf = ({ position }: WalkedCall) => /\w+/.exec(sourceAt(position!))![0];
+			expect(throwing.map(nameOf).toSorted()).toEqual(names.toSorted());
+			expect(throwing.filter((call) => call.handledAt().length > 0).map(nameOf)).toEqual([
+				"kept",
+			]);
+		}
+	});
+
+	readsCode("a call that ends the function gives its result or the exception", () => {
+		for (const preciseRoots of [true, false]) {
+			const { object } = compiledFunctions(
+				arch,
+				{ "main.js": "function f(g) { return g() }\nconsole.log(f(() => 1))\n" },
+				preciseRoots,
+				["f"],
+			).get("f")!;
+			const walk = (code: Uint8Array) => () => walkExits(arch, code, preciseRoots);
+			expect(walk(object)).not.toThrow();
+			const inverted = invertedTests(arch, object);
+			expect(inverted).not.toHaveLength(0);
+			for (const broken of inverted) expect(walk(broken)).toThrow("next to an exception");
+		}
+	});
+
 	readsCode("what ends the program passes every handler of the function", () => {
 		const body =
 			"g(o.first); try { while (g()) g(o.inside) } catch { return g(o.caught) } return o";
@@ -590,6 +637,51 @@ test("an exit that does more than the passes were told stops the build", () => {
 		expect(allowed).not.toThrow();
 });
 
+describe("a call that does more than its operation may", () => {
+	afterEach(() => {
+		vi.doUnmock("../../src/compiler/effects.ts");
+		vi.resetModules();
+	});
+
+	/** Emits `f` with a compiler whose passes are told that a string never collects. */
+	const emitting = async (arch: Arch, body: string) => {
+		vi.resetModules();
+		vi.doMock(import("../../src/compiler/effects.ts"), async (original) => {
+			const effects = await original();
+			return {
+				...effects,
+				mayCollect: (op) => op !== Op.String && effects.mayCollect(op),
+			};
+		});
+		const { analyzeProgram } = await import("./program.ts");
+		const compiler = await import("../../src/compiler/compile.ts");
+		const source = `function f(g) { ${body} }\nconsole.log(f(() => {}))\n`;
+		const module = analyzeProgram(new Map([["main.js", source]]), "main.js").get(
+			"main.js",
+		)!;
+		const program = compiler.solveProgram(
+			"main.js",
+			new Map([["main.js", module.outline]]),
+			() => undefined,
+		);
+		const summary = module.outline.families.find(({ name }) => name === "f")!;
+		const inputs = compiler.familyInputs(program, module.outline, summary);
+		return () => compiler.emitFamily(module, "f", inputs, TARGETS[arch]);
+	};
+
+	test.each([
+		["arm64", "of its own", "g('a')"],
+		["arm64", "that sites share", "g('a'); g('b'); g('c'); g('d'); g('e')"],
+		["x86-64", "of its own", "g('a')"],
+	] as const)(
+		"stops the build on %s, also with conservative roots: a call %s",
+		async (arch, _, body) => {
+			expect(await emitting(arch, body)).toThrow("may collect");
+			expect(await emitting(arch, "g(1); g(2)")).not.toThrow();
+		},
+	);
+});
+
 describe("guards in front of a private read", () => {
 	const method = (reads: number, body = "") => {
 		const names = Array.from({ length: reads }, (_, at) => `#f${at}`);
@@ -627,12 +719,21 @@ console.log(new Box().read(() => {}, sum({}), sum([])))
 		);
 	});
 
+	test("follow the size that the function was lowered to", () => {
+		const number = "const n = +a;";
+		const removed = "n * 3 + n;".repeat(200);
+		expect(unguarded(16, number + removed)).toBeLessThan(unguarded(16, number));
+	});
+
 	/**
-	 * The private reads of a loop that call the runtime without looking themselves, in both
-	 * versions of its code when it counts, by their place in the source. The update of a
-	 * loop comes before its body in the source and after it in the code.
+	 * The private reads of a method that call the runtime without looking themselves, in
+	 * every version of its code, by their place in the source.
 	 */
-	const unguardedInLoop = (reads: number, counts = "", revisits?: number) => {
+	const unguardedReads = (
+		reads: number,
+		body: (values: (from: number, to: number) => string) => string,
+		revisits?: number,
+	) => {
 		const names = Array.from({ length: reads }, (_, at) => `#f${at}`);
 		const values = (from: number, to: number) =>
 			names
@@ -641,7 +742,7 @@ console.log(new Box().read(() => {}, sum({}), sum([])))
 				.join(", ");
 		const source = `class Box {
 	${names.map((name) => `${name} = 1;`).join(" ")}
-	read(g) { let i = 0; for (; g(); g(${values(0, reads / 2)})) { ${counts} g(${values(reads / 2, reads)}) } }
+	read(g) { let i = 0; ${body(values)} }
 }
 new Box().read(() => {})
 `;
@@ -657,6 +758,14 @@ new Box().read(() => {})
 			.map(({ position }) => names.indexOf(/#f\d+/.exec(sourceAt(position!))![0]))
 			.sort((a, b) => a - b);
 	};
+	/** The update of a loop comes before its body in the source and after it in the code. */
+	const unguardedInLoop = (reads: number, counts = "", revisits?: number) =>
+		unguardedReads(
+			reads,
+			(values) =>
+				`for (; g(); g(${values(0, reads / 2)})) { ${counts} g(${values(reads / 2, reads)}) }`,
+			revisits,
+		);
 
 	test.each([
 		["the first reads in the source, in whatever order their blocks are", 16, ""],
@@ -672,6 +781,40 @@ new Box().read(() => {})
 		expect(unguarded).toEqual(
 			Array.from({ length: unguarded.length }, (_, at) => reads - unguarded.length + at),
 		);
+	});
+
+	test("go to the reads that a second version has, not to those before its loop", () => {
+		const reads = (counts: string) =>
+			unguardedReads(
+				10,
+				(values) =>
+					`g(${values(0, 8)}); ${"g(g[0]);".repeat(30)} while (g()) { ${counts} g(i, ${values(8, 10)}) }`,
+			);
+		expect(reads("")).toEqual([]);
+		expect(reads("i = i + 1;")).toEqual([]);
+	});
+
+	test("never have to choose between a read and one of a copied body", () => {
+		const { families } = analyzeProgram(
+			new Map([
+				[
+					"main.js",
+					`class Box {
+	#hidden = 1
+	shown = 1
+	static hidden(box) { return box.#hidden }
+	static shown(box) { return box.shown }
+}
+console.log(Box.hidden(new Box()), Box.shown(new Box()))
+`,
+				],
+			]),
+			"main.js",
+		).get("main.js")!.outline;
+		const isCopyable = (name: string) =>
+			families.find((family) => family.name.includes(name))!.calls?.copy !== undefined;
+		expect(isCopyable("shown")).toBe(true);
+		expect(isCopyable("hidden")).toBe(false);
 	});
 
 	test("are chosen with looks that the function has left, or not at all", () => {

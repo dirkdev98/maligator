@@ -1,7 +1,8 @@
 import { FamilyAnalysis } from "./analysis.ts";
 import type { OptionalRevisits } from "./analysis.ts";
 import type { CallSites } from "./calls.ts";
-import { converts, growthLimit, operationBytes } from "./code-size.ts";
+import { converts, operationBytes } from "./code-size.ts";
+import type { Growth } from "./code-size.ts";
 import type { ResolvedCall } from "./facts.ts";
 import { COMMONJS_WRAPPER } from "./graph.ts";
 import {
@@ -28,7 +29,6 @@ import type {
 	PositionTable,
 	RuntimeName,
 } from "./ir.ts";
-import type { LimitsProfile } from "./limits.ts";
 import { foldBinary, foldUnary, optimize, sameValue } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
 import type { SplitResult, SplitResults } from "./records.ts";
@@ -524,14 +524,15 @@ export function chooseCopies(
 		isGuarded,
 		calleeOf,
 		callbacks,
-		limits,
+		growth: limit,
 	}: {
 		readonly isGuarded: (target: ResolvedCall, at: number) => boolean;
 		/** The symbol that an entry of the family's `callees` links to. */
 		readonly calleeOf: (index: number) => string;
 		/** The functions that the family passes to builtins, and the calls that do. */
 		readonly callbacks: () => ReadonlyArray<readonly [symbol: string, at: number]>;
-		readonly limits: LimitsProfile;
+		/** What the copies may add to the family together. */
+		readonly growth: Growth;
 	},
 	revisits: OptionalRevisits,
 ): ReadonlyMap<number, Copy> {
@@ -608,7 +609,7 @@ export function chooseCopies(
 		worth.push({ growth, at, copy: { symbol, body, guarded, constants } });
 	}
 	if (worth.length === 0) return copies;
-	const left = growthLimit(ir, limits);
+	const left = { ...limit };
 	worth.sort(
 		(one, other) => one.growth.operations - other.growth.operations || one.at - other.at,
 	);
