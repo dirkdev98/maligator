@@ -14,9 +14,9 @@ import type { LeafLocation } from "../../bench/poc/scaling/graph.ts";
 import {
 	build,
 	buildsNative,
-	cleanCopy,
 	damagedLinkInputs,
 	executableDigest,
+	expectControlBytes,
 	linkCommand,
 	matchesNode,
 	preparedPack,
@@ -118,9 +118,7 @@ describe.skipIf(!buildsNative)("restart reuse", () => {
 		expect(trace!.counters.bodyOpens).toBe(1);
 		expect(trace!.counters.workerLaunches).toBe(0);
 		expect(matchesNode(target)).toBe(true);
-		const clean = cleanCopy(target);
-		expect(build(clean, pack).status).toBe(0);
-		expect(executableDigest(clean)).toBe(executableDigest(target));
+		expectControlBytes(target, pack);
 	});
 
 	test("a same-size edit whose timestamps are restored is still rebuilt", () => {
@@ -297,8 +295,6 @@ describe.skipIf(!buildsNative)("file identities", () => {
 		const result = build(target, pack);
 		expect(result.status).toBe(0);
 		expect(damagedLinkInputs(linkCommand(result, target.store)!)).toEqual([]);
-		const clean = cleanCopy(target);
-		expect(build(clean, pack).status).toBe(0);
-		expect(executableDigest(target)).toBe(executableDigest(clean));
+		expectControlBytes(target, pack);
 	});
 });

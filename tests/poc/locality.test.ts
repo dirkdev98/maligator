@@ -7,8 +7,7 @@ import type { TraceDocument } from "../../bench/poc/scaling/harness.ts";
 import {
 	build,
 	buildsNative,
-	cleanCopy,
-	executableDigest,
+	expectControlBytes,
 	matchesNode,
 	preparedPack,
 	project,
@@ -182,9 +181,7 @@ describe.skipIf(!buildsNative)("R10 edit locality on 32 modules", () => {
 			// Keys are computed for the edited module's families only, never the program's.
 			expect(edit.counters.familyVisits).toBeLessThanOrEqual(perModule + 1);
 
-			const clean = cleanCopy(target);
-			expect(build(clean, pack).status).toBe(0);
-			expect(executableDigest(clean)).toBe(executableDigest(target));
+			expectControlBytes(target, pack);
 		},
 	);
 
@@ -213,9 +210,7 @@ describe.skipIf(!buildsNative)("R10 edit locality on 32 modules", () => {
 		const reused = edit.families.filter((family) => family.action !== "emitted").length;
 		expect(reused / edit.families.length).toBeGreaterThanOrEqual(0.99);
 
-		const clean = cleanCopy(target);
-		expect(build(clean, pack).status).toBe(0);
-		expect(executableDigest(clean)).toBe(executableDigest(target));
+		expectControlBytes(target, pack);
 	});
 
 	test("an edit beside a loop whose closures each capture their iteration reuses the loop and its closures", () => {
@@ -304,9 +299,7 @@ describe.skipIf(!buildsNative)("R10 edit work as the module graph grows", () => 
 				const edit = traced(target, pack, brief);
 				expect(matchesNode(target)).toBe(true);
 
-				const clean = cleanCopy(target);
-				expect(build(clean, pack).status).toBe(0);
-				expect(executableDigest(target)).toBe(executableDigest(clean));
+				expectControlBytes(target, pack);
 				return { cold: graphWork(cold), edit: { ...graphWork(edit), ...editWork(edit) } };
 			});
 			expect(runs.map((run) => run.edit)).toEqual(runs.map(() => runs[0]!.edit));

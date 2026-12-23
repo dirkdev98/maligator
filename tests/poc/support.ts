@@ -2,11 +2,15 @@ import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import {
+	closeSync,
+	constants,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	openSync,
 	readdirSync,
 	readFileSync,
+	readSync,
 	renameSync,
 	rmSync,
 	writeFileSync,
@@ -360,13 +364,24 @@ export function controlBuild(
 	target: Project,
 	pack: string,
 	args: ReadonlyArray<string> = [],
-): { readonly trace: TraceDocument; readonly executable: Buffer } {
+): {
+	readonly trace: TraceDocument;
+	readonly output: string;
+	readonly executable: Buffer;
+} {
 	const control = cleanCopy(target);
 	const trace = requireBuild(
 		"control",
 		build(control, pack, [...args, "--workers", "0", "--persist", "off"]),
 	);
-	return { trace, executable: readFileSync(control.output) };
+	const { output } = control;
+	return { trace, output, executable: readFileSync(output) };
+}
+
+/** Fails unless the product of `target` is, byte for byte, the one a `controlBuild` makes. */
+export function expectControlBytes(target: Project, pack: string, step?: string): void {
+	const { executable } = controlBuild(target, pack);
+	expect(readFileSync(target.output).equals(executable), step).toBe(true);
 }
 
 /**
@@ -385,37 +400,125 @@ export function save(target: Project, edits: Readonly<Record<string, string>>): 
 	return last;
 }
 
+/**
+ * The source of `lib.js` for a program with the entry `LEAF_MAIN`. The private `step`
+ * throws at 0 and calls the private `check`, which throws at -3; a call in each keeps it
+ * from being copied. `step` comes last, so that its extra `statements` move only its own
+ * lines.
+ */
+export function leafModule(statements = 0): string {
+	const work = Array.from(
+		{ length: statements },
+		(_, index) => `\tsum = (sum * 3 + ${index + 2}) % 1000003;\n`,
+	).join("");
+	return `function mark() {}
+function check(n) {
+	mark();
+	if (n === -3) throw new RangeError("check " + n);
+	return n * 2;
+}
+export function probe(n) {
+	mark();
+	return step(n) + step(n + 1);
+}
+function step(n) {
+	let sum = n;
+${work}	if (n === 0) throw new TypeError("step " + n);
+	return check(n) + sum;
+}
+`;
+}
+
+/** Prints what `probe` of `leafModule` returns, or the stack of what it throws. */
+export const LEAF_MAIN = `import { probe } from "./lib.js";
+try {
+	console.log(probe(Number(process.argv[2])));
+} catch (error) {
+	console.log(error.stack);
+}
+`;
+
+/** Arguments of `LEAF_MAIN` for a result, an error of `check` and one of `step`. */
+export const LEAF_INPUTS = ["7", "-3", "0"];
+
 /** Runs `edit`, which returns a path that the build after it reports as changed, and rebuilds. */
 export type Rebuild = (edit: () => string) => TraceDocument | Promise<TraceDocument>;
 
+type SessionTrace = TraceDocument & { readonly generation: number };
+
+/**
+ * Collects the trace of every build of a watch session in `file`. The session writes
+ * each trace over the last one, and a late file event can start another build before a
+ * test has read the trace it asked for. A FIFO hands over all of them.
+ */
+function sessionTraces(file: string) {
+	const made = spawnSync("mkfifo", [file], { encoding: "utf8" });
+	if (made.status !== 0) throw new Error(`mkfifo failed: ${made.stderr}`);
+	const traces = new Map<number, SessionTrace>();
+	// Open for writing as well, or a read between two traces would report the end.
+	const fd = openSync(file, constants.O_RDWR | constants.O_NONBLOCK);
+	const chunk = Buffer.alloc(1 << 16);
+	const decoder = new TextDecoder();
+	let text = "";
+	const drain = () => {
+		try {
+			for (;;) {
+				const size = readSync(fd, chunk);
+				text += decoder.decode(chunk.subarray(0, size), { stream: true });
+			}
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EAGAIN") throw error;
+		}
+		// Only the brace that closes a document starts a line.
+		const documents = text.split(/(?<=\n\}\n)/);
+		text = documents.at(-1)!.endsWith("\n}\n") ? "" : documents.pop()!;
+		for (const document of documents) {
+			const trace = JSON.parse(document) as SessionTrace;
+			traces.set(trace.generation, trace);
+		}
+	};
+	// The session waits while the FIFO is full, so it is emptied without being asked.
+	const timer = setInterval(drain, 5);
+	const close = () => {
+		clearInterval(timer);
+		closeSync(fd);
+	};
+	return { traces, close };
+}
+
 /**
  * Builds `target` cold, then gives `use` a way to edit and rebuild it: with a new process
- * for every build, or in one watch session.
+ * for every build, or in one watch session. A session may also build for a late event of
+ * an edit, as long as that build finds nothing to do.
  */
 export async function withRebuilds(
 	mode: "restart" | "watch",
 	target: Project,
 	pack: string,
 	use: (rebuild: Rebuild) => Promise<void>,
+	args: ReadonlyArray<string> = mode === "watch" ? ["--placement", "production"] : [],
 ): Promise<void> {
 	if (mode === "restart") {
-		requireBuild("cold build", build(target, pack));
+		requireBuild("cold build", build(target, pack, args));
 		await use((edit) => {
 			const changed = edit();
-			return requireBuild(changed, build(target, pack));
+			return requireBuild(changed, build(target, pack, args));
 		});
 		return;
 	}
 	const traceFile = path.join(target.root, "watch.json");
+	const session = sessionTraces(traceFile);
 	const watcher = new WatchProcess({
 		entry: target.graph.entry,
 		output: target.output,
 		store: target.store,
 		pack,
-		args: ["--placement", "production", "--trace", traceFile],
+		args: [...args, "--trace", traceFile],
 	});
 	try {
-		expect((await watcher.build(0, 60_000)).ok).toBe(true);
+		const cold = await watcher.build(0, 60_000);
+		expect(cold.ok).toBe(true);
+		const requested = new Set([cold]);
 		await use(async (edit) => {
 			const after = watcher.messages.length;
 			const changed = edit();
@@ -427,17 +530,26 @@ export async function withRebuilds(
 				30_000,
 			);
 			expect(report?.ok, `the watch session rebuilds for ${changed}`).toBe(true);
-			// The report is printed before its trace file is written.
+			requested.add(report!);
+			// The report is printed before its trace is written.
 			return await vi.waitFor(() => {
-				const trace = JSON.parse(readFileSync(traceFile, "utf8")) as TraceDocument & {
-					generation: number;
-				};
-				expect(trace.generation).toBe(report!.generation);
+				const trace = session.traces.get(report!.generation!);
+				if (trace === undefined)
+					throw new Error(`no trace of generation ${report!.generation}`);
 				return trace;
-			});
+			}, 10_000);
 		});
+		const unexpected = watcher.messages.filter(
+			(message) =>
+				message.type === "build" &&
+				!requested.has(message) &&
+				(message.mode !== "unchanged" ||
+					(message.changedInputs as Array<string>).length > 0),
+		);
+		expect(unexpected, "builds that no edit asked for").toEqual([]);
 	} finally {
 		await watcher.quit();
+		session.close();
 	}
 }
 

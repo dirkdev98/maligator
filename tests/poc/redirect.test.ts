@@ -7,8 +7,7 @@ import { run } from "../compiler/program.ts";
 import {
 	build,
 	buildsNative,
-	cleanCopy,
-	executableDigest,
+	expectControlBytes,
 	preparedPack,
 	removeProjects,
 	save,
@@ -42,12 +41,10 @@ describe.skipIf(!buildsNative)("R09 equal-value redirects", () => {
 
 		function checkBuild(step: string, value: number) {
 			const trace = requireBuild(step, build(target, pack));
-			const clean = cleanCopy(target);
-			requireBuild(`${step} (clean)`, build(clean, pack));
 			const expected = { stdout: `${value}\n`, status: 0 };
 			expect(oracle(target.graph.entry, [[]])[0], step).toMatchObject(expected);
-			expect(run(clean.output), `${step} (clean)`).toMatchObject(expected);
 			expect(run(target.output), step).toMatchObject(expected);
+			expectControlBytes(target, pack, step);
 			return trace;
 		}
 
@@ -99,9 +96,7 @@ describe.skipIf(!buildsNative)("R09 equal-value redirects", () => {
 			const expectPrinted = (stdout: string) => {
 				expect(oracle(target.graph.entry, [[]])[0]).toMatchObject({ stdout, status: 0 });
 				expect(run(target.output)).toMatchObject({ stdout, status: 0 });
-				const clean = cleanCopy(target);
-				requireBuild("clean build", build(clean, pack));
-				expect(executableDigest(target)).toBe(executableDigest(clean));
+				expectControlBytes(target, pack);
 			};
 			const dependencies = ({ details, families }: TraceDocument) => ({
 				changed: (details.changedInputs as Array<string>).map((file) =>
