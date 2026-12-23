@@ -207,6 +207,16 @@ export function planFamily(
 			? body
 			: familyIr({ ...body, signature: entry.signature }, body);
 	const sites = module.callSites(name);
+	const symbolOf = (callee: FamilyIr["callees"][number]): string => {
+		if (callee.kind === "local") return familySymbol(id, role, callee.family);
+		if (callee.kind === "symbol") return callee.symbol;
+		const input = inputs.calls.find(
+			(entry) =>
+				entry.specifier === callee.specifier && entry.imported === callee.imported,
+		);
+		if (!input) throw new Error(`${id}#${name}: no input for call of ${callee.imported}`);
+		return input.symbol;
+	};
 	const separable = separateCalls(analyzed, sites, inputs);
 	const revisits = new OptionalRevisits(module.revisits(name));
 	const copies = keepCalls
@@ -217,7 +227,7 @@ export function planFamily(
 				inputs.targets ?? [],
 				{
 					isGuarded: (target, at) => isGuarded(module, body, inputs, target, at),
-					symbolOf: (family) => familySymbol(id, role, family),
+					calleeOf: (index) => symbolOf(body.callees[index]!),
 				},
 				revisits,
 			);
@@ -267,21 +277,11 @@ export function planFamily(
 		verifySsa(ir);
 		lap("verify");
 	}
-	const callees = ir.callees.map((callee) => {
-		if (callee.kind === "local") return familySymbol(id, role, callee.family);
-		if (callee.kind === "symbol") return callee.symbol;
-		const input = inputs.calls.find(
-			(entry) =>
-				entry.specifier === callee.specifier && entry.imported === callee.imported,
-		);
-		if (!input) throw new Error(`${id}#${name}: no input for call of ${callee.imported}`);
-		return input.symbol;
-	});
 	return {
 		ir,
 		symbol: familySymbol(id, role, name),
 		reported: familySymbol(id, role, entry?.family ?? name),
-		callees,
+		callees: ir.callees.map(symbolOf),
 		numbers: inputs.numbers,
 		positions: withCopiedPositions(module.positions(name), copied),
 		sourceOffset: (position) => sourcePosition(position, copied),

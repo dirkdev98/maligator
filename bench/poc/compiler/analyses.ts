@@ -71,10 +71,10 @@ observeAnalyses(({ ir, consumer, questions, rebuilt, liveBytes }) => {
 });
 
 const decisions: Array<CopyDecision> = [];
-const kept = new Map<string, CopyRejection>();
+const bodies = new Map<string, CopyRejection | undefined>();
 observeCopies({
 	call: (decision) => decisions.push(decision),
-	kept: (symbol, reason) => kept.set(symbol, reason),
+	body: (symbol, reason) => bodies.set(symbol, reason),
 });
 
 const directory = mkdtempSync(path.join(tmpdir(), "mal-analyses-"));
@@ -97,7 +97,8 @@ console.table(rebuilds);
 console.log(`peak live bytes: ${peakLiveBytes}`);
 const outcomes: Record<string, number> = {};
 for (const { caller, callee, position, outcome } of decisions) {
-	const reason = outcome ?? kept.get(callee) ?? "not analyzed";
+	const reason =
+		outcome ?? (bodies.has(callee) ? (bodies.get(callee) ?? "no gain") : "not analyzed");
 	outcomes[reason] = (outcomes[reason] ?? 0) + 1;
 	if (values.copies) console.log(`${caller} @${position} ${callee}: ${reason}`);
 }

@@ -212,6 +212,7 @@ export function analyzeProgram(
 }
 
 export interface UsePlan extends FamilyPlan {
+	readonly inputs: FamilyInputs;
 	/** The symbol of the only function of the program with this name. */
 	readonly symbolOf: (functionName: string) => string;
 	/** The plan of the family a call reaches by `symbol`. */
@@ -263,15 +264,13 @@ export function planUse(
 			({ module, summary }) =>
 				summary.entry === undefined && module.family(summary.name).functionName === name,
 		);
-	const plan = ({ module, summary }: (typeof families)[number]) =>
-		planFamily(
-			module,
-			summary.name,
-			familyInputs(program, module.outline, summary),
-			options,
-		);
+	const inputsOf = ({ module, summary }: (typeof families)[number]) =>
+		familyInputs(program, module.outline, summary);
+	const plan = (family: (typeof families)[number]) =>
+		planFamily(family.module, family.summary.name, inputsOf(family), options);
 	return {
 		...plan(named("use")),
+		inputs: inputsOf(named("use")),
 		symbolOf: (name) => named(name).summary.symbol,
 		planOf: (symbol) =>
 			plan(only(`with symbol ${symbol}`, ({ summary }) => summary.symbol === symbol)),

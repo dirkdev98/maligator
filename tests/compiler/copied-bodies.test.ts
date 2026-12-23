@@ -38,16 +38,20 @@ function calls(files: Readonly<Record<string, string>>): Array<string> {
 /** What became of the calls in a family of functions the compiler resolved, in order. */
 function outcomes(source: string, family = "use"): Array<CopyDecision["outcome"]> {
 	const decisions: Array<CopyDecision> = [];
-	const { planOf } = planUse(main(source));
-	observeCopies({ call: (decision) => decisions.push(decision) });
+	const bodies = new Map<string, CopyDecision["outcome"]>();
+	const body = (symbol: string, reason: CopyDecision["outcome"]) =>
+		bodies.set(symbol, reason);
+	observeCopies({ call: () => {}, body });
 	try {
+		const { planOf } = planUse(main(source));
+		observeCopies({ call: (decision) => decisions.push(decision) });
 		planOf(familySymbol("main.js", "entry", family));
 	} finally {
 		observeCopies(undefined);
 	}
 	return decisions
 		.toSorted((one, other) => one.position - other.position)
-		.map(({ outcome }) => outcome);
+		.map(({ callee, outcome }) => outcome ?? bodies.get(callee) ?? "no gain");
 }
 
 const main = (source: string) => ({ "main.js": source });
@@ -258,6 +262,29 @@ export function use(value, record) { return scale(+value, record) + 1 }`),
 	});
 });
 
+describe("the inputs of a caller hold a body only when one of its calls can take it", () => {
+	const reads = (...names: ReadonlyArray<string>) =>
+		main(`${readField}export function use(record, name) {
+	return [${names.map((name) => `readField(record, ${name})`).join(", ")}]
+}`);
+	const bodies = (files: Readonly<Record<string, string>>) =>
+		(planUse(files).inputs.targets ?? []).filter(({ copy }) => copy !== undefined).length;
+
+	test("so not when no argument decides a branch", () => {
+		expect(bodies(reads("name", "name"))).toBe(0);
+	});
+
+	test("but for one constant among them, or a body that any call can take", () => {
+		expect(bodies(reads("name", '"end"'))).toBe(1);
+		expect(
+			bodies(
+				main(`function read(record, name) { return record[name] }
+export function use(record, name) { return read(record, name) }`),
+			),
+		).toBe(1);
+	});
+});
+
 describe("a caller grows by eight operations or a tenth, all that a copy brings included", () => {
 	const several = (call: (name: string) => string) =>
 		`[${["one", "two", "three"].map(call).join(", ")}]`;
@@ -336,17 +363,34 @@ describe("finding out what is left of a body takes a share of the caller's own s
 			outcomes(
 				`${compares(6)}export function use(record) { return pick(record, ${count - 1}) }`,
 			);
-		expect(last(3)).toEqual(["copied"]);
-		expect(last(4)).toEqual(["work"]);
+		expect(last(2)).toEqual(["copied"]);
+		expect(last(3)).toEqual(["work"]);
 	});
 
 	test("and a longer one doesn't", () => {
-		const own = Array.from({ length: 48 }, (_, at) => `record.own${at}`).join(", ");
+		const own = Array.from({ length: 64 }, (_, at) => `record.own${at}`).join(", ");
 		expect(
 			outcomes(
 				`${compares(6)}export function use(record) { return [${own}, pick(record, 3)] }`,
 			),
 		).toEqual(["copied"]);
+	});
+
+	test("a body's constants included", () => {
+		const own = Array.from({ length: 24 }, (_, at) => `record.own${at}`).join(", ");
+		const picking = (constants: number) => {
+			const numbers = Array.from({ length: constants }, (_, at) => `n${at} = ${at}.5`);
+			const names = Array.from({ length: constants }, (_, at) => `n${at}`).join(", ");
+			return `function pick(record, name) {
+	const none = null${numbers.map((number) => `, ${number}`).join("")}
+	if (name === "first") return record.first
+	if (name === "second") return record.second
+	return [record.third, record.fourth, record.fifth, record.sixth, none, ${names}]
+}
+export function use(record) { return [${own}, pick(record, "first")] }`;
+		};
+		expect(outcomes(picking(2))).toEqual(["copied"]);
+		expect(outcomes(picking(20))).toEqual(["work"]);
 	});
 
 	test("which the records it takes apart itself use first", () => {
@@ -386,7 +430,7 @@ describe("finding out what is left of a body takes a share of the caller's own s
 				module.family("use"),
 				module.callSites("use"),
 				[{ request: 0, symbol, guarded: false, copy: { ...calls!.copy!, op } }],
-				{ isGuarded: () => false, symbolOf: String },
+				{ isGuarded: () => false, calleeOf: String },
 				new OptionalRevisits(revisits),
 			);
 			return count;

@@ -283,6 +283,14 @@ export function noise() { return ${noise} }
 export function use(record) { return pick(record, "${name}") }
 export function other(record) { return record.to - 1 }
 `;
+	/** One call that a constant shortens, among as many as an edit could reach in vain. */
+	const passing = Array.from({ length: 64 }, (_, at) => `by${at}`);
+	const passingUse = `import { pick } from "./pick.js"
+export function to(record) { return pick(record, "to") }
+${passing
+	.map((name) => `export function ${name}(record, key) { return pick(record, key) }`)
+	.join("\n")}
+`;
 	const zeroUse = (zero: string) => `import { inverse, same } from "./zero.js"
 export function use() { return inverse(${zero}) }
 export function back() { return same(${zero}) }
@@ -333,6 +341,53 @@ console.log(first(record), noise(), use(record), other(record))
 						"pick.js": picking('name === "kind" ? pick(record, "to") : record[name]', 2),
 					},
 					emitted: ["pick.js#first", "pick.js#pick"],
+				},
+			],
+		},
+		"a body that one of many calls copies": {
+			files: {
+				"main.js": `import * as calls from "./use.js"
+import { pass } from "./pass.js"
+const record = { from: 3, to: 7, alt: 9, rest: { kind: 11 }, kind: 5 }
+console.log(calls.to(record), pass(record, "to"))
+for (const name in calls) console.log(name, calls[name](record, "kind"))
+`,
+				"pass.js": `import { pick } from "./pick.js"
+export function pass(record, key) { return pick(record, key) }
+`,
+				"pick.js": picking("record.rest[name]"),
+				"use.js": passingUse,
+			},
+			edits: [
+				{
+					change: "the field that a constant argument picks",
+					files: {
+						"pick.js": picking("record.rest[name]").replace(
+							"return record.to",
+							"return record.alt",
+						),
+					},
+					emitted: ["pick.js#first", "pick.js#pick", "use.js#to"],
+				},
+				{
+					change: "the body into one that every call copies",
+					files: {
+						"pick.js": `export function pick(record, name) { return record[name] }
+export function first(record) { return pick(record, "from") }
+export function noise() { return 1 }
+`,
+					},
+					emitted: [
+						"pass.js#pass",
+						"pick.js#first",
+						"pick.js#pick",
+						...["to", ...passing].map((name) => `use.js#${name}`).toSorted(),
+					],
+				},
+				{
+					change: "the body back to one that only a constant shortens",
+					files: { "pick.js": picking("record.rest[name]") },
+					emitted: [],
 				},
 			],
 		},

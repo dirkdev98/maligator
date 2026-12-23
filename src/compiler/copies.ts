@@ -58,8 +58,15 @@ interface Size {
 	 * of twice, since their code takes both paths into account.
 	 */
 	readonly operations: number;
-	/** Per conversion counted once in `operations`: the parameters that have to be Numbers. */
-	readonly converts: ReadonlyArray<ParameterSet>;
+	/** The estimated code of all of it, with every conversion that depends on the arguments. */
+	readonly bytes: number;
+	/**
+	 * Per conversion counted once in `operations`: the parameters that have to be Numbers for
+	 * it to go, and the code it takes along.
+	 */
+	readonly converts: ReadonlyArray<readonly [needs: ParameterSet, bytes: number]>;
+	/** The reads of an element, which read a code unit too where one is compared. */
+	readonly elements: number;
 	/** Per branch: the parameters that decide it when they are constant. */
 	readonly decides: ReadonlyArray<ParameterSet>;
 }
@@ -123,6 +130,8 @@ const CALL_OPERATIONS = 8;
 const OFFERED_OPERATIONS = 32;
 /** Bounds the scan of a function that offers nothing. */
 const OFFERED_LENGTH = 96;
+/** The parameters that have a bit in a set. */
+const OFFERED_PARAMS = 30;
 
 const LEAVES_CODE = new Uint8Array(LAST_OP + 1).fill(1);
 for (const op of [
@@ -247,14 +256,16 @@ function union(one: ParameterSet, other: ParameterSet): ParameterSet {
 	return one === NEVER || other === NEVER ? NEVER : one | other;
 }
 
-function sizeOf(ir: FamilyIr): Size & Pick<CopyableBody, "numberWith"> {
+function sizeOf(ir: FamilyIr, head: number): Size & Pick<CopyableBody, "numberWith"> {
 	/** Per value: the parameters it is computed from without reading any state. */
 	const computedFrom: Array<ParameterSet> = [];
 	/** Per value: the parameters that have to be Numbers for it to be one. */
 	const numberWith: Array<ParameterSet> = [];
-	const conversions: Array<ParameterSet> = [];
+	const conversions: Array<readonly [ParameterSet, number]> = [];
 	const decides = new Set<ParameterSet>();
 	let operations = 0;
+	let bytes = 0;
+	let elements = 0;
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
 		const a = ir.a[index]!;
@@ -267,16 +278,26 @@ function sizeOf(ir: FamilyIr): Size & Pick<CopyableBody, "numberWith"> {
 			from = joined(ir, index, computedFrom);
 		if (converts(op)) {
 			const needs = joined(ir, index, numberWith);
+			const converting = placedBytes(op, false);
 			if (needs === NEVER) operations++;
-			else if (needs !== 0) conversions.push(needs);
+			else if (needs !== 0) conversions.push([needs, converting - placedBytes(op, true)]);
 			if (!isComparison(op)) numeric = needs;
-		}
+			bytes += needs === 0 ? placedBytes(op, true) : converting;
+		} else if (index >= head) bytes += placedBytes(op, false);
+		if (op === Op.GetElement) elements++;
 		if (kindsByOperation(ir, index) === Type.number) numeric = 0;
 		computedFrom.push(from);
 		numberWith.push(numeric);
 		if (op === Op.Branch && computedFrom[a]! > 0) decides.add(computedFrom[a]!);
 	}
-	return { operations, converts: conversions, decides: [...decides], numberWith };
+	return {
+		operations,
+		bytes,
+		converts: conversions,
+		elements,
+		decides: [...decides],
+		numberWith,
+	};
 }
 
 /** What an operation takes from its operands, all of which come before it. */
@@ -293,9 +314,32 @@ function joined(
 /** What a body costs once `numbers` are Numbers. */
 function operationsWith({ operations, converts }: Size, numbers: ParameterSet): number {
 	return converts.reduce(
-		(sum, needs) => ((needs & ~numbers) === 0 ? sum : sum + 1),
+		(sum, [needs]) => ((needs & ~numbers) === 0 ? sum : sum + 1),
 		operations,
 	);
+}
+
+/**
+ * Whether a call can take a copy when some parameters get something else than a constant,
+ * for all that can be told without the types of its caller. A call that can't doesn't
+ * get the body as an input, so an edit that leaves it that way doesn't reach the caller.
+ */
+export function mayCopy(body: Size, varying: ParameterSet): boolean {
+	return body.operations <= CALL_OPERATIONS || decidesBranch(body, varying);
+}
+
+/** Whether constants for all but the `varying` parameters decide a branch of a body. */
+function decidesBranch({ decides }: Size, varying: ParameterSet): boolean {
+	return decides.some((needs) => (needs & varying) === 0);
+}
+
+/** All of a body that `mayCopy` reads. */
+export function copyTerms(
+	body: Size | undefined,
+): "always" | ReadonlyArray<ParameterSet> | undefined {
+	return body !== undefined && body.operations <= CALL_OPERATIONS
+		? "always"
+		: body?.decides;
 }
 
 /** Per operation with one: the column that is an index into a side table. */
@@ -329,14 +373,15 @@ export function copyableBody(
 	symbol: () => string,
 ): CopyableBody | undefined {
 	const keep = (reason: CopyRejection) => {
-		observer?.kept?.(symbol(), reason);
+		observer?.body?.(symbol(), reason);
 		return undefined;
 	};
-	if (ir.length > OFFERED_LENGTH || ir.params > 30)
+	if (ir.length > OFFERED_LENGTH || ir.params > OFFERED_PARAMS)
 		return keep((observer && bodyRejection(ir)) ?? "size");
 	const rejection = bodyRejection(ir);
 	if (rejection !== undefined) return keep(rejection);
-	const size = sizeOf(ir);
+	const head = ir.op.findIndex((op) => op !== Op.Param && op !== Op.This);
+	const size = sizeOf(ir, head);
 	if (
 		size.operations > OFFERED_OPERATIONS ||
 		(size.operations > CALL_OPERATIONS && size.decides.length === 0)
@@ -378,7 +423,7 @@ export function copyableBody(
 		c.push(operation.c);
 		row.push(reported);
 	}
-	const head = ir.op.findIndex((op) => op !== Op.Param && op !== Op.This);
+	observer?.body?.(symbol(), undefined);
 	return {
 		...size,
 		params: ir.params,
@@ -425,15 +470,18 @@ export interface CopyDecision {
 	readonly callee: string;
 	/** Its source offset. */
 	readonly position: number;
-	/** Undefined when the callee offers no body, for the reason its module reported. */
+	/**
+	 * Undefined when the caller's inputs have no body for the call: the callee offers none,
+	 * for the reason its module reported, or nothing about the arguments shortens it.
+	 */
 	readonly outcome: "copied" | CopyRejection | undefined;
 }
 
 export interface CopyObserver {
 	/** Every resolved call of a family that is planned. */
 	readonly call: (decision: CopyDecision) => void;
-	/** Every function of an analyzed module that offers no body. */
-	readonly kept?: (symbol: string, reason: CopyRejection) => void;
+	/** Every function of an analyzed module: why it offers no body, if it doesn't. */
+	readonly body?: (symbol: string, reason: CopyRejection | undefined) => void;
 }
 
 let observer: CopyObserver | undefined;
@@ -457,11 +505,11 @@ export function chooseCopies(
 	targets: ReadonlyArray<ResolvedCall>,
 	{
 		isGuarded,
-		symbolOf,
+		calleeOf,
 	}: {
 		readonly isGuarded: (target: ResolvedCall, at: number) => boolean;
-		/** The symbol of a function of the module, by the name of its family. */
-		readonly symbolOf: (family: string) => string;
+		/** The symbol that an entry of the family's `callees` links to. */
+		readonly calleeOf: (index: number) => string;
 	},
 	revisits: OptionalRevisits,
 ): ReadonlyMap<number, Copy> {
@@ -470,12 +518,11 @@ export function chooseCopies(
 		observer?.call({ caller: ir.name, callee, position: ir.position[at]!, outcome });
 	const refuses = refusedCopies(ir);
 	if (observer !== undefined) {
-		// A call by name whose callee offers nothing has no target.
+		// A call by name without a body to copy has no target.
 		const named = new Set(targets.flatMap(({ request }) => sites[request]!));
 		for (let at = 0; at < ir.length; at++) {
 			if (ir.op[at] !== Op.Call || named.has(at)) continue;
-			const callee = ir.callees[ir.a[at]!]!;
-			if (callee.kind === "local") report(at, symbolOf(callee.family), refuses(at));
+			report(at, calleeOf(ir.a[at]!), refuses(at));
 		}
 	}
 	const candidates: Array<Omit<Copy, "constants"> & { at: number; given: Given }> = [];
@@ -509,24 +556,19 @@ export function chooseCopies(
 	// revisits run out, so neither workers nor kept records can change the choice.
 	candidates.sort((one, other) => one.at - other.at);
 	const measured = new Map<string, ReturnType<typeof measure>>();
-	const whole = new Map<string, Placed>();
 	const worth: Array<{ growth: Placed; at: number; copy: Copy }> = [];
 	for (const { at, given, symbol, body, guarded } of candidates) {
 		const { numbers, constants } = given;
 		let placed: Placed;
 		const operations = operationsWith(body, numbers);
 		if (operations > CALL_OPERATIONS) {
-			const known = [...constants.keys()].reduce((all, at) => all | (1 << at), 0);
-			if (body.decides.every((needs) => (needs & ~known) !== 0)) {
+			if (!decidesBranch(body, varyingArguments(ir, at))) {
 				const shorter = operations < operationsWith(body, 0);
 				report(at, symbol, shorter ? "size" : "no gain");
 				continue;
 			}
 			const key = JSON.stringify([symbol, numbers, [...constants]]);
-			const left =
-				measured.get(key) ??
-				// Reading the body's constants is no revisit, so don't start on it for nothing.
-				(revisits.left === 0 ? "work" : measure(body, given, revisits));
+			const left = measured.get(key) ?? measure(body, given, revisits);
 			measured.set(key, left);
 			if (typeof left === "string") {
 				report(at, symbol, left);
@@ -537,9 +579,7 @@ export function chooseCopies(
 			const comparesUnit = [...constants.values()].some((constant) =>
 				isUnit(constantValue(...constant)),
 			);
-			const key = JSON.stringify([symbol, numbers, comparesUnit]);
-			placed = whole.get(key) ?? wholeBody(body, numbers, comparesUnit);
-			whole.set(key, placed);
+			placed = wholeBody(body, numbers, comparesUnit);
 		}
 		const growth = growthOf(ir, at, body, placed, guarded);
 		worth.push({ growth, at, copy: { symbol, body, guarded, constants } });
@@ -577,7 +617,7 @@ function argumentsOf(
 ): Given {
 	const start = ir.b[call]! + (ir.op[call] === Op.CallMethod ? 1 : 0);
 	const end = ir.b[call]! + ir.c[call]!;
-	const converted = converts.reduce((all, needs) => all | needs, 0);
+	const converted = converts.reduce((all, [needs]) => all | needs, 0);
 	const deciding = decides.reduce((all, needs) => all | needs, 0);
 	const constants = new Map<number, readonly [number, number | string]>();
 	let numbers = 0;
@@ -598,6 +638,21 @@ function argumentsOf(
 	return { numbers, constants };
 }
 
+/**
+ * The parameters that a call gives something else than a constant. No branch that one of
+ * them decides goes from a copy in its place.
+ */
+export function varyingArguments(ir: FamilyIr, call: number): ParameterSet {
+	const start = ir.b[call]! + (ir.op[call] === Op.CallMethod ? 1 : 0);
+	const end = Math.min(ir.b[call]! + ir.c[call]!, start + OFFERED_PARAMS);
+	let varying = 0;
+	for (let at = start; at < end; at++) {
+		const op = ir.op[ir.operands[at]!]!;
+		if (!isConstant(op) && op !== Op.String) varying |= 1 << (at - start);
+	}
+	return varying;
+}
+
 /** Operations of a copy, its returns counted as the jumps they become, and their code. */
 interface Placed {
 	readonly operations: number;
@@ -606,25 +661,18 @@ interface Placed {
 
 /** All of a body, for one that is short enough as it is. */
 function wholeBody(
-	{ op, head, a, b, numberWith }: CopyableBody,
+	{ op, head, bytes, converts, elements }: CopyableBody,
 	numbers: ParameterSet,
 	comparesUnit: boolean,
 ): Placed {
-	const isNumber = (value: number) =>
-		numberWith[value] !== NEVER && (numberWith[value]! & ~numbers) === 0;
-	let operations = op.length - head;
-	let bytes = 0;
-	for (let index = head; index < op.length; index++) {
-		if (comparesUnit && op[index] === Op.GetElement) {
-			operations++;
-			bytes += operationBytes(Op.CodeUnit, false);
-		}
-		bytes += placedBytes(
-			op[index]!,
-			isNumber(a[index]!) && (!isBinary(op[index]!) || isNumber(b[index]!)),
-		);
-	}
-	return { operations, bytes };
+	const units = comparesUnit ? elements : 0;
+	return {
+		operations: op.length - head + units,
+		bytes: converts.reduce(
+			(sum, [needs, less]) => ((needs & ~numbers) === 0 ? sum - less : sum),
+			bytes + units * operationBytes(Op.CodeUnit, false),
+		),
+	};
 }
 
 /** Whether a comparison with a constant is one of code units, which another operation reads. */
@@ -739,10 +787,10 @@ function measure(
 			index < end;
 			index++
 		) {
+			if (!revisits.spend()) return "work";
 			const op = body.op[index]!;
 			// What reads a constant sees which it is.
 			if (isConstant(op) || op === Op.String) continue;
-			if (!revisits.spend()) return "work";
 			const a = body.a[index]!;
 			const operands: Array<number> = [];
 			if (op === Op.Phi) operands.push(...passed.get(index)!);

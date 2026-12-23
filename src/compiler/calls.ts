@@ -1,6 +1,6 @@
 import { FamilyAnalysis } from "./analysis.ts";
 import type { OptionalRevisits } from "./analysis.ts";
-import { refusedCopies } from "./copies.ts";
+import { refusedCopies, varyingArguments } from "./copies.ts";
 import type { CopyableBody } from "./copies.ts";
 import { demandOf, MAX_FIELDS, MAX_JOINED, onlyRefusesNullish } from "./demand.ts";
 import type { Demand } from "./demand.ts";
@@ -118,6 +118,8 @@ export interface CallRequest {
 	readonly numbers?: ReadonlyArray<ParameterSet>;
 	/** None of its calls can take a copy of the callee's body, so none depends on it. */
 	readonly kept?: true;
+	/** The parameters that get a constant from none of the calls that can. */
+	readonly varying?: ParameterSet;
 }
 
 /** Parameters of a family, a bit each. */
@@ -926,9 +928,12 @@ function requestsOf(
 			...(numbers === undefined ? {} : { numbers }),
 		});
 	}
-	for (const [index, at] of sites.entries())
-		if (at.every((call) => refuses(call) !== undefined))
-			requests[index] = { ...requests[index]!, kept: true };
+	for (const [index, at] of sites.entries()) {
+		const taking = at.filter((call) => refuses(call) === undefined);
+		const varying = taking.reduce((all, call) => all & varyingArguments(ir, call), -1);
+		if (taking.length === 0) requests[index] = { ...requests[index]!, kept: true };
+		else if (varying !== 0) requests[index] = { ...requests[index]!, varying };
+	}
 	const asks = requests.map(
 		({ exact, consumes, numbers, kept }) =>
 			!(exact && kept && consumes === undefined && numbers === undefined),

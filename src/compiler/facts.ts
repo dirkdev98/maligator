@@ -23,6 +23,7 @@ import type {
 	ResultFact,
 	Step,
 } from "./calls.ts";
+import { copyTerms, mayCopy } from "./copies.ts";
 import type { CopyableBody } from "./copies.ts";
 import { formatDiagnostic } from "./diagnostics.ts";
 import type { Diagnostic } from "./diagnostics.ts";
@@ -1328,7 +1329,7 @@ interface ResolvedTarget {
 		readonly fields: ReadonlyArray<readonly [name: string, kinds: number]>;
 		readonly signature?: Signature;
 	};
-	/** The callee's body, when it offers one. */
+	/** The callee's body, when it offers one that a call of the family can take. */
 	readonly copy?: CopyableBody;
 }
 
@@ -1346,7 +1347,7 @@ export function storesBinding(moduleId: string): string {
 /**
  * The binding of one part of what a call of a family can rely on: the kinds of its
  * result, a field, `from`, the calls and classes that decide the rest of it, `entry`,
- * its private entry, or `copy`, the body it offers.
+ * its private entry, `copy`, the body it offers, or `terms`, which calls can take that.
  */
 function resultBinding(moduleId: string, family: string, part: string): string {
 	return `${moduleId}#<result ${family} ${part}>`;
@@ -1412,16 +1413,23 @@ function resolveRequest(
 	request: CallRequest,
 	dependencies?: Set<string>,
 ): ResolvedTarget | undefined {
-	const { callee, exact, consumes, numbers, kept } = request;
+	const { callee, exact, consumes, numbers, kept, varying = 0 } = request;
 	const target = exact
 		? resolver.exactFunctionOf(module, callee[0]!)
 		: resolver.functionOf(module, callee);
 	if (target === undefined) return undefined;
 	const { calls, symbol } = target.module.families.get(target.family)!;
 	if (calls?.needsNew === true) return undefined;
-	const copy = kept ? undefined : calls?.copy;
+	const offered = kept ? undefined : calls?.copy;
+	const copy = offered !== undefined && mayCopy(offered, varying) ? offered : undefined;
 	if (target.module !== module && !kept)
-		dependencies?.add(resultBinding(target.module.outline.id, target.family, "copy"));
+		dependencies?.add(
+			resultBinding(
+				target.module.outline.id,
+				target.family,
+				copy === undefined ? "terms" : "copy",
+			),
+		);
 	const entry = entryFor(target.module, target.family, request);
 	if (
 		target.module !== module &&
@@ -1643,6 +1651,9 @@ export function changedCalls(before: ModuleOutline, after: ModuleOutline): Set<s
 			changed.add(resultBinding(id, family, "from"));
 		if (JSON.stringify(left?.copy) !== JSON.stringify(right?.copy))
 			changed.add(resultBinding(id, family, "copy"));
+		const [termsBefore, termsAfter] = [copyTerms(left?.copy), copyTerms(right?.copy)];
+		if (JSON.stringify(termsBefore) !== JSON.stringify(termsAfter))
+			changed.add(resultBinding(id, family, "terms"));
 		if (was.kinds !== is.kinds) changed.add(resultBinding(id, family, "kinds"));
 		const fieldsBefore = left?.instance ?? was.fields ?? {};
 		const fieldsAfter = right?.instance ?? is.fields ?? {};
