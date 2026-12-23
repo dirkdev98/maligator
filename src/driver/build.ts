@@ -1372,8 +1372,11 @@ interface RunContext {
 /**
  * One build. The previous head selects the least work its evidence supports:
  * nothing, a relink, the changed modules only, or a rediscovery of the graph that
- * still reuses every record whose key matches. Families are resolved as soon as the
- * interfaces they read are known, so no barrier waits for the whole graph.
+ * still reuses every record whose key matches. A module resolves its families as soon
+ * as the interfaces they read are known, unless they need facts of the program, such as
+ * a constant's value or the target of a call into another module; see `#needsProgram`.
+ * Those modules wait until every outline has arrived, then resolve in one stretch on the
+ * coordinator, which the `resolve-deferred` stage times.
  */
 class BuildRun {
 	readonly #c: RunContext;
@@ -3143,18 +3146,21 @@ class BuildRun {
 			else this.#compile(node, { want: [] });
 		}
 		if (this.#work.size > 0) return;
+		const { trace } = this.#c;
 		const nodes = [...this.#nodes.values()];
-		const program = solveProgram(
-			nodes.find((node) => isEntryRole(node.role))!.id,
-			new Map(nodes.map((node) => [node.id, node.outline!])),
-			this.#resolver,
-			undefined,
-			this.#importErrors,
+		const program = trace.stage("solve", () =>
+			solveProgram(
+				nodes.find((node) => isEntryRole(node.role))!.id,
+				new Map(nodes.map((node) => [node.id, node.outline!])),
+				this.#resolver,
+				undefined,
+				this.#importErrors,
+			),
 		);
 		this.#program = program;
 		this.#cyclic = new Set(program.cyclic);
-		this.#c.trace.count("programSolves");
-		this.#c.trace.count("solverVisits", program.visits);
+		trace.count("programSolves");
+		trace.count("solverVisits", program.visits);
 		this.#diagnostics.push(...program.diagnostics);
 		this.#rethrow();
 		const constants = new Constants(undefined);
@@ -3166,7 +3172,9 @@ class BuildRun {
 		this.#constants = constants;
 		const deferred = [...this.#deferred];
 		this.#deferred.clear();
-		for (const node of deferred) this.#resolve(node);
+		trace.stage("resolve-deferred", () => {
+			for (const node of deferred) this.#resolve(node);
+		});
 	}
 
 	#moduleRecord(node: Node): ModuleRecord | undefined {
