@@ -1,4 +1,4 @@
-import { appendFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
@@ -6,8 +6,10 @@ import {
 	build,
 	buildsNative,
 	cleanCopy,
+	controlBuild,
 	executableDigest,
 	outputs,
+	patchesMachO,
 	preparedPack,
 	recordFiles,
 	removeProjects,
@@ -156,6 +158,46 @@ console.log(execution.config.engine.temporal, double(21));
 		expect(again).toContain("maligator:process");
 		expect(again).not.toContain("double.js");
 	});
+
+	test.skipIf(!patchesMachO).each([
+		["production", "development"],
+		["development", "production"],
+	])(
+		"a program that reads its execution follows a %s build with a %s one at the same output",
+		(...placements) => {
+			const target = sourceProject({
+				"main.js": `import { execution } from "maligator:process";
+console.log(execution.production, execution.optimization);
+`,
+			});
+			for (const placement of placements) {
+				const args = ["--placement", placement];
+				const { status, stderr } = build(target, pack, args);
+				expect(status, stderr).toBe(0);
+				expect(outputs(target).product).toBe(
+					placement === "production" ? "true full\n" : "false development\n",
+				);
+			}
+			const { executable } = controlBuild(target, pack, ["--placement", "production"]);
+			expect(build(target, pack, ["--placement", "production"]).status).toBe(0);
+			expect(readFileSync(target.output).equals(executable)).toBe(true);
+		},
+	);
+
+	test.skipIf(!patchesMachO)(
+		"a program that does not read its execution emits nothing for another placement",
+		() => {
+			const target = sourceProject({ "main.js": "console.log(1);\n" });
+			const rebuild = (placement: string) =>
+				build(target, pack, ["--placement", placement]).trace!;
+			expect(rebuild("development").counters.emissions).toBeGreaterThan(0);
+			expect(rebuild("production").counters).toMatchObject({
+				emissions: 0,
+				linkJobs: 1,
+			});
+			expect(rebuild("development").mode).toBe("unchanged");
+		},
+	);
 
 	test("a module record whose constant changed on disk is recomputed when rediscovery reads it", () => {
 		const target = sourceProject({

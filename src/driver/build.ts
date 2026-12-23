@@ -1590,6 +1590,13 @@ class BuildRun {
 				trace.details.rediscoverBecause = `${COMPILER_IDENTITY_MODULE} is generated`;
 				return await this.#rediscover();
 			}
+			// The product key leaves out what this module says about the placement, since most
+			// programs don't read it and keep their families across placements.
+			const execution = headEntry(previous, PROCESS_MODULE);
+			if (execution !== undefined && execution.digest !== sha256(this.#processSource())) {
+				trace.details.rediscoverBecause = `${PROCESS_MODULE} changed`;
+				return await this.#rediscover();
+			}
 			// Discover the current declarations before running a command that might write
 			// inputs. A previous head can name a producer the source has since removed.
 			if (
