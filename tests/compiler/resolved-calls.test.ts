@@ -310,6 +310,13 @@ describe("a caller adds Numbers only when every return or writer makes one", () 
 			),
 		],
 		[
+			"a field after a read of another the object defines",
+			program(
+				'class Token { end = 1; kind = "a" } function token() { return new Token() }',
+				"export function use() { const t = token(); t.kind; return t.end + 1 }",
+			),
+		],
+		[
 			"a field of two classes",
 			program(
 				"class A { end = 0 } class B { end = 1; kind = 2 }",
@@ -359,6 +366,20 @@ describe("a caller adds Numbers only when every return or writer makes one", () 
 			program(
 				"function token() { return { end: 1 } }",
 				"export function use(s) { const t = token(); s(t); return t.end + 1 }",
+			),
+		],
+		[
+			"a field after a read that runs a getter of the class",
+			program(
+				"class Token { end = 1; get next() { return 0 } } function token() { return new Token() }",
+				"export function use() { const t = token(); t.next; return t.end + 1 }",
+			),
+		],
+		[
+			"a field next to a name the object may inherit a getter for",
+			program(
+				"function token() { return { end: 1 } }",
+				"export function use() { const t = token(); return t.next ? 0 : t.end + 1 }",
 			),
 		],
 		[

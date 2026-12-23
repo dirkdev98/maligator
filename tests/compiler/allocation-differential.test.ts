@@ -283,6 +283,26 @@ describe.skipIf(!canLink)("mutable primordials", () => {
 		`,
 		],
 		[
+			"runs an inherited getter that changes a field of a returned object once",
+			`
+			const token = () => ({ end: 1 })
+			const find = () => {
+				const made = token()
+				made.next
+				return made.end + 1
+			}
+			console.log(find())
+			let reads = 0
+			Object.defineProperty(Object.prototype, "next", {
+				get() {
+					reads++
+					this.end = "Juniper"
+				}
+			})
+			console.log(find(), reads)
+		`,
+		],
+		[
 			"throws when a previously resolved Math global is deleted",
 			`
 			const find = () => Math.max(12, 21)
@@ -6065,6 +6085,10 @@ const use = (i) => store.at(i);
 			[
 				"an object that escaped",
 				"let kept; function token() { const t = { end: 1 }; kept = t; return t } function use(f) { const t = token(); f(); return t.end + 1 } console.log(use(() => {}), use(() => { kept.end = `kept` }))",
+			],
+			[
+				"a getter that changes a field between the call and its read",
+				"let runs = 0; class Token { end = 1; get next() { runs++; this.end = `next`; return 0 } } function token() { return new Token() } class Maker { token() { return new Token() } } const maker = new Maker(); function exact() { const t = token(); t.next; return t.end + 1 } function guarded() { const t = maker.token(); return [t.end + 1, t.next, t.end + 1] } function looped() { const t = token(); let sum = 0; for (let i = 0; i < 3; i++) { sum += t.end + 1; t.next } return sum } console.log(exact(), guarded(), looped(), runs)",
 			],
 			[
 				"a subclass that adds and redefines a field",

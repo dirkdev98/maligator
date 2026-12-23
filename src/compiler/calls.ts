@@ -85,6 +85,12 @@ export interface FamilyResult extends ResultFact {
 export interface ConsumedResult {
 	readonly kinds?: true;
 	readonly fields?: ReadonlyArray<string>;
+	/**
+	 * The other names it reads of the result. Reading one the object doesn't define itself
+	 * may run a getter, which gets the object and can change any of its fields. So the kinds
+	 * of `fields` hold only while the object defines every name that is read.
+	 */
+	readonly others?: ReadonlyArray<string>;
 }
 
 /** The calls of a family that ask the same: one callee, and one use of its result. */
@@ -874,6 +880,7 @@ function consumedResult(
 	let kinds = false;
 	let onlyFields = true;
 	const fields: Array<string> = [];
+	const names = new Set<string>();
 	for (let at = uses.userStart[call]!; at < uses.userStart[call + 1]!; at++) {
 		const user = uses.users[at]!;
 		if (convertsOperands(ir.op[user]!)) kinds = true;
@@ -882,15 +889,18 @@ function consumedResult(
 			continue;
 		}
 		const name = ir.names[ir.b[user]!]!;
+		names.add(name);
 		for (let read = uses.userStart[user]!; read < uses.userStart[user + 1]!; read++)
 			if (convertsOperands(ir.op[uses.users[read]!]!) && !fields.includes(name))
 				fields.push(name);
 	}
 	const reads = onlyFields && fields.length > 0;
 	if (!kinds && !reads) return undefined;
+	const others = [...names].filter((name) => !fields.includes(name));
 	return {
 		...(kinds ? { kinds: true } : {}),
 		...(reads ? { fields: fields.sort() } : {}),
+		...(reads && others.length > 0 ? { others: others.sort() } : {}),
 	};
 }
 

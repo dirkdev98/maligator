@@ -210,6 +210,9 @@ ${rest}`;
 	const token = (body: string) => `export const kept = []
 export function token(s) { ${body} }
 `;
+	const member = (next: string) => `class Token { end = 1; ${next} }
+export function token() { return new Token() }
+`;
 	const place = (line: string, made = "new Place(at)") => `class Place {
 	line = 0
 	column = 0
@@ -451,6 +454,50 @@ export function other(s) { return s + 1 }
 						),
 					},
 					emitted: ["readers.js#end", "readers.js#start", "token.js#token"],
+				},
+			],
+		},
+		"a field read after another member": {
+			files: {
+				"main.js": `import { end, other } from "./readers.js"
+console.log(end(), other(7))
+`,
+				"token.js": member("next = 0"),
+				"readers.js": `import { token } from "./token.js"
+export function end() { const made = token(); made.next; return made.end + 1 }
+export function other(s) { return s + 1 }
+`,
+			},
+			edits: [
+				{
+					change: "another value of the member",
+					files: { "token.js": member('next = "a"') },
+					emitted: ["token.js#<module>/<class Token>"],
+				},
+				{
+					change: "a getter in place of the member",
+					files: { "token.js": member("get next() { return 0 }") },
+					emitted: [
+						"readers.js#end",
+						"token.js#<module>",
+						"token.js#<module>/<class Token>",
+						"token.js#<module>/<get next>",
+					],
+				},
+				{
+					change: "a getter that changes the field",
+					files: { "token.js": member('get next() { this.end = "next"; return 0 }') },
+					emitted: ["token.js#<module>/<get next>"],
+				},
+				{
+					change: "a getter that leaves the field alone again",
+					files: { "token.js": member("get next() { return 0 }") },
+					emitted: [],
+				},
+				{
+					change: "the member as a value again",
+					files: { "token.js": member("next = 0") },
+					emitted: [],
 				},
 			],
 		},

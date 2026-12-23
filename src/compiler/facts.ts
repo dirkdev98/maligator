@@ -1388,34 +1388,45 @@ function resolveRequest(
 	};
 }
 
-function consumedParts({ kinds, fields = [] }: ConsumedResult): Array<string> {
-	return ["from", ...(kinds ? ["kinds"] : []), ...fields.map((name) => `.${name}`)];
+function consumedParts({
+	kinds,
+	fields = [],
+	others = [],
+}: ConsumedResult): Array<string> {
+	return [
+		"from",
+		...(kinds ? ["kinds"] : []),
+		...fields.map((name) => `.${name}`),
+		...others.map((name) => `has ${name}`),
+	];
 }
 
 function consumedPart(
 	fact: ResultFact,
-	consumes: ConsumedResult,
+	{ kinds: asksKinds, fields: converted = [], others = [] }: ConsumedResult,
 ): ResultFact | undefined {
-	const kinds = consumes.kinds ? fact.kinds : ANY;
-	const fields: Record<string, number> = {};
-	for (const name of consumes.fields ?? [])
-		if (
-			fact.fields !== undefined &&
-			Object.hasOwn(fact.fields, name) &&
-			fact.fields[name] !== ANY
-		)
-			fields[name] = fact.fields[name]!;
-	const known = Object.keys(fields).length > 0;
-	return kinds === ANY && !known ? undefined : { kinds, ...(known ? { fields } : {}) };
+	const kinds = asksKinds ? fact.kinds : ANY;
+	const defined = fact.fields ?? {};
+	const defines = (name: string) => Object.hasOwn(defined, name);
+	const known = [...converted, ...others].every(defines)
+		? converted.filter((name) => defined[name] !== ANY)
+		: [];
+	if (kinds === ANY && known.length === 0) return undefined;
+	return {
+		kinds,
+		...(known.length === 0
+			? {}
+			: { fields: Object.fromEntries(known.map((name) => [name, defined[name]!])) }),
+	};
 }
 
 /** What a request can use of a result, which leaves out all other fields. */
 function restrict(
 	{ kinds, fields }: ResultFact,
-	{ fields: names = [] }: ConsumedResult,
+	{ fields: converted = [], others = [] }: ConsumedResult,
 ): ResultFact {
 	if (fields === undefined) return { kinds };
-	const known = names.filter((name) => Object.hasOwn(fields, name));
+	const known = [...converted, ...others].filter((name) => Object.hasOwn(fields, name));
 	return {
 		kinds,
 		fields: Object.fromEntries(known.map((name) => [name, fields[name]!])),
@@ -1535,9 +1546,12 @@ export function changedCalls(before: ModuleOutline, after: ModuleOutline): Set<s
 		if (was.kinds !== is.kinds) changed.add(resultBinding(id, family, "kinds"));
 		const fieldsBefore = left?.instance ?? was.fields ?? {};
 		const fieldsAfter = right?.instance ?? is.fields ?? {};
-		for (const name of Object.keys({ ...fieldsBefore, ...fieldsAfter }))
+		for (const name of Object.keys({ ...fieldsBefore, ...fieldsAfter })) {
 			if (fieldsBefore[name] !== fieldsAfter[name])
 				changed.add(resultBinding(id, family, `.${name}`));
+			if (Object.hasOwn(fieldsBefore, name) !== Object.hasOwn(fieldsAfter, name))
+				changed.add(resultBinding(id, family, `has ${name}`));
+		}
 	}
 	return changed;
 }
