@@ -20,9 +20,10 @@ import {
 	cliBuild,
 	matchesOracle,
 	oracle,
+	requireBuild,
 	resolvePack,
 } from "../../bench/poc/scaling/harness.ts";
-import type { CliBuild } from "../../bench/poc/scaling/harness.ts";
+import type { CliBuild, TraceDocument } from "../../bench/poc/scaling/harness.ts";
 import { sanitizerMode } from "../../src/build-flags.ts";
 import { maligatorCacheDirectory } from "../../src/cache-root.ts";
 import {
@@ -345,6 +346,23 @@ export function cleanCopy(target: Project): Project {
 		store: path.join(root, "store"),
 		output: path.join(root, "out", "app"),
 	};
+}
+
+/**
+ * What any other build of the same sources has to equal: compiled by one participant
+ * that reads and leaves no records, so a fault in sharing or keeping work can't be in
+ * both. A cold build with records, which `cleanCopy` is for, goes through that code.
+ */
+export function controlBuild(
+	target: Project,
+	pack: string,
+): { readonly trace: TraceDocument; readonly executable: Buffer } {
+	const control = cleanCopy(target);
+	const trace = requireBuild(
+		"control",
+		build(control, pack, ["--workers", "0", "--persist", "off"]),
+	);
+	return { trace, executable: readFileSync(control.output) };
 }
 
 export function matchesNode(target: Project): boolean {

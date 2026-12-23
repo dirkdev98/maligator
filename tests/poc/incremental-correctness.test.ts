@@ -9,6 +9,8 @@ import { prepareRunner, runnerForImage } from "../../src/runtime-pack/runner.ts"
 import {
 	build,
 	buildsNative,
+	cleanCopy,
+	controlBuild,
 	preparedPack,
 	recordFiles,
 	recordValue,
@@ -123,10 +125,7 @@ console.log(new Box().read(process.argv[2]).length)
 		rebuild(project, "seed");
 		edit(project, "box.js", box(unused));
 		const edited = rebuild(project, "edited");
-		const clean = rebuild(
-			sourceProject({ "box.js": box(unused), "main.js": main }),
-			"clean",
-		);
+		const { trace: clean } = controlBuild(project, pack);
 		const objects = ({ families }: TraceDocument) =>
 			families.map(({ id, object }) => ({ id, object }));
 		expect(objects(edited)).toEqual(objects(clean));
@@ -1014,15 +1013,16 @@ export function other(at) { return at + 1 }
 				const trace = rebuild(project, `${name}: ${change}`);
 				const node = output(process.execPath, [project.graph.entry]);
 				expect(output(project.output, []), change).toBe(node);
-				const built = readFileSync(project.output);
-				for (const workers of [["0"], ["7", "--perturb", "3"]]) {
-					const clean = {
-						...project,
-						store: path.join(project.root, change, workers[0]!),
-					};
-					rebuild(clean, `${name}: ${change}, clean`, ["--workers", ...workers]);
-					expect(readFileSync(project.output).equals(built), change).toBe(true);
-				}
+				const { executable } = controlBuild(project, pack);
+				expect(readFileSync(project.output).equals(executable), change).toBe(true);
+				const shuffled = cleanCopy(project);
+				rebuild(shuffled, `${name}: ${change}, shuffled`, [
+					"--workers",
+					"7",
+					"--perturb",
+					"3",
+				]);
+				expect(readFileSync(shuffled.output).equals(executable), change).toBe(true);
 				expect(
 					trace.families
 						.filter(({ action }) => action === "emitted")
