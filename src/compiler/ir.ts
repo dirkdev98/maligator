@@ -1003,6 +1003,16 @@ export interface UseIndex {
 	readonly users: Int32Array;
 }
 
+export interface TakerIndex {
+	/**
+	 * Per value: the phis that jumps hand it to and the slots that are restored from it,
+	 * increasing, once per time. It leads from a value to what follows from it without a
+	 * look at all the others that the same jump or suspension passes.
+	 */
+	readonly takerStart: Int32Array;
+	readonly takers: Int32Array;
+}
+
 export interface PredecessorIndex {
 	/** Per block: the block of each edge into it, so a branch with one target twice counts twice. */
 	readonly predecessorStart: Int32Array;
@@ -1067,6 +1077,47 @@ export function indexUses(ir: FamilyIr, alloc: Allocator = fresh): UseIndex {
 				users[userStart[operands[entry]! + 1]!++] = index;
 	}
 	return { userStart, users };
+}
+
+export function indexTakers(
+	ir: FamilyIr,
+	{ phiStart, phiValues }: PhiIndex,
+	alloc: Allocator = fresh,
+): TakerIndex {
+	const count = ir.length;
+	const saved = savedOperands(ir);
+	const takerStart = alloc.int32(count + 2);
+	for (const value of phiValues) takerStart[value + 2]!++;
+	if (saved !== undefined)
+		for (let index = 0; index < count; index++)
+			if (ir.op[index] === Op.Restore) takerStart[savedValue(ir, saved, index) + 2]!++;
+	for (let value = 2; value <= count + 1; value++)
+		takerStart[value] = takerStart[value]! + takerStart[value - 1]!;
+	const takers = alloc.int32(takerStart[count + 1]!);
+	for (let index = 0; index < count; index++) {
+		for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++)
+			takers[takerStart[phiValues[entry]! + 1]!++] = index;
+		if (saved !== undefined && ir.op[index] === Op.Restore)
+			takers[takerStart[savedValue(ir, saved, index) + 1]!++] = index;
+	}
+	return { takerStart, takers };
+}
+
+/** Per suspension point of a resumable body: where the operands that it saves start. */
+export type SavedOperands = ReadonlyArray<number>;
+
+export function savedOperands(ir: FamilyIr): SavedOperands | undefined {
+	if (ir.op[0] !== Op.Resuming) return undefined;
+	const start: Array<number> = [];
+	for (let index = 0; index < ir.length; index++)
+		if (ir.op[index] === Op.Suspend)
+			start[ir.a[index]! >>> Suspension.kindBits] = ir.b[index]! + 2;
+	return start;
+}
+
+/** The value that the slot `restore` reads had when its suspension saved it. */
+export function savedValue(ir: FamilyIr, saved: SavedOperands, restore: number): number {
+	return ir.operands[saved[ir.c[restore]!]! + ir.b[restore]!]!;
 }
 
 export function indexPredecessors(

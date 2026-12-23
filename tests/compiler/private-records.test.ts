@@ -1,10 +1,15 @@
 import { describe, expect, test } from "vitest";
-import { FamilyAnalysis } from "../../src/compiler/analysis.ts";
+import {
+	FamilyAnalysis,
+	observeAnalyses,
+	OptionalRevisits,
+} from "../../src/compiler/analysis.ts";
 import { analyzeModule } from "../../src/compiler/compile.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
+import { takeLiteralsApart } from "../../src/compiler/records.ts";
 import { verifySsa } from "../../src/compiler/verify.ts";
-import { sha256 } from "./program.ts";
+import { sha256, watched } from "./program.ts";
 
 /**
  * Owner: J, private record fields across writes and joins. An object that only its own
@@ -227,5 +232,56 @@ describe("fields across many joins", () => {
 		const p = { n: 0 }; ${updates("p", 40, "go()")} return p.n }`);
 		expect(objects(ir)).toBe(1);
 		expect([...ir.op.entries()].filter(([, op]) => op === Op.GetNamed).length).toBe(1);
+	});
+});
+
+describe("finding out about many records or fields looks at each of them a few times", () => {
+	/** `f` as it was lowered, with its records still objects. */
+	function lowered(source: string): FamilyIr {
+		const revisions: Array<FamilyIr> = [];
+		observeAnalyses(({ ir }) => revisions.push(ir));
+		try {
+			optimized(source);
+		} finally {
+			observeAnalyses(undefined);
+		}
+		return revisions.find(({ name }) => name === "f")!;
+	}
+
+	/** How often taking records apart reads a property of a literal or a value passed on. */
+	function looks(source: string): number {
+		const ir = lowered(source);
+		let count = 0;
+		const look = () => count++;
+		const seen = {
+			...ir,
+			literals: ir.literals.map((literal) => watched(literal, look)),
+			operands: watched(ir.operands, look),
+		};
+		const analysis = FamilyAnalysis.begin(seen, "optimize");
+		const apart = takeLiteralsApart(analysis, {
+			revisits: new OptionalRevisits(ir.length),
+		});
+		analysis.finish();
+		expect([...apart.op]).not.toContain(Op.GetNamed);
+		return count;
+	}
+
+	const many = (count: number, text: (at: number) => string, by = ", ") =>
+		Array.from({ length: count }, (_, at) => text(at)).join(by);
+
+	test.each<readonly [string, (count: number) => string]>([
+		[
+			"a wide literal whose every field is read",
+			(count) =>
+				`function f(a) { const p = { ${many(count, (at) => `k${at}: a`)} }; return [${many(count, (at) => `p.k${at}`)}] }`,
+		],
+		[
+			"records that meet at one join",
+			(count) =>
+				`function f(go) { let ${many(count, (at) => `p${at}`)}; if (go()) { ${many(count, (at) => `p${at} = { n: go() }`, "; ")} } else { ${many(count, (at) => `p${at} = { n: ${at} }`, "; ")} } return [${many(count, (at) => `p${at}.n`)}] }`,
+		],
+	])("%s", (_, source) => {
+		expect(looks(source(200))).toBeLessThan(2.5 * looks(source(100)));
 	});
 });

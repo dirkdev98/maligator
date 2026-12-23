@@ -1,7 +1,7 @@
 import { dominatorTree } from "./dominators.ts";
 import type { DominatorTree } from "./dominators.ts";
-import { blockOf, indexPhis, indexPredecessors, indexUses } from "./ir.ts";
-import type { FamilyIr, PhiIndex, PredecessorIndex, UseIndex } from "./ir.ts";
+import { blockOf, indexPhis, indexPredecessors, indexTakers, indexUses } from "./ir.ts";
+import type { FamilyIr, PhiIndex, PredecessorIndex, TakerIndex, UseIndex } from "./ir.ts";
 import { analyzeLoopChecks } from "./loops.ts";
 import type { LoopChecks } from "./loops.ts";
 import { Scratch } from "./scratch.ts";
@@ -12,6 +12,7 @@ import { inferTypes, guessesResults } from "./types.ts";
 export type Question =
 	| "phis"
 	| "uses"
+	| "takers"
 	| "blocks"
 	| "predecessors"
 	| "dominators"
@@ -102,6 +103,7 @@ function openDiary(
 		questions: {
 			phis: none(),
 			uses: none(),
+			takers: none(),
 			blocks: none(),
 			predecessors: none(),
 			dominators: none(),
@@ -125,6 +127,7 @@ let live: FamilyAnalysis | undefined;
 interface Answers {
 	phis: PhiIndex | undefined;
 	uses: UseIndex | undefined;
+	takers: TakerIndex | undefined;
 	blocks: Int32Array | undefined;
 	predecessors: PredecessorIndex | undefined;
 	dominators: DominatorTree | undefined;
@@ -137,6 +140,7 @@ function noAnswers(): Answers {
 	return {
 		phis: undefined,
 		uses: undefined,
+		takers: undefined,
 		blocks: undefined,
 		predecessors: undefined,
 		dominators: undefined,
@@ -208,7 +212,7 @@ function wait(ir: FamilyIr, answers: Answers): void {
 		bytes += view.byteLength;
 		return buffer.owns(view) ? uint8Copy(view) : view;
 	};
-	const { phis, uses, blocks, predecessors, dominators, loopChecks } = answers;
+	const { phis, uses, takers, blocks, predecessors, dominators, loopChecks } = answers;
 	const { types, speculativeTypes } = answers;
 	const kept: Answers = {
 		phis: phis && {
@@ -217,6 +221,10 @@ function wait(ir: FamilyIr, answers: Answers): void {
 			phiJumps: int32(phis.phiJumps),
 		},
 		uses: uses && { userStart: int32(uses.userStart), users: int32(uses.users) },
+		takers: takers && {
+			takerStart: int32(takers.takerStart),
+			takers: int32(takers.takers),
+		},
 		blocks: blocks && int32(blocks),
 		predecessors: predecessors && {
 			predecessorStart: int32(predecessors.predecessorStart),
@@ -410,6 +418,22 @@ export class FamilyAnalysis {
 			);
 		}
 		return this.#answers.uses;
+	}
+
+	get takers(): TakerIndex {
+		if (this.#diary !== undefined) this.#diary.questions.takers.requests++;
+		if (this.#answers.takers === undefined) {
+			this.#begin("takers");
+			const { phis } = this;
+			const takers = indexTakers(this.ir, phis, buffer);
+			this.#answers.takers = takers;
+			this.#computed(
+				"takers",
+				2 * (this.ir.length + phis.phiValues.length),
+				takers.takerStart.byteLength + takers.takers.byteLength,
+			);
+		}
+		return this.#answers.takers;
 	}
 
 	/** The block of each operation. */

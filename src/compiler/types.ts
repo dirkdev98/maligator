@@ -7,10 +7,11 @@ import {
 	isGuardedCall,
 	Op,
 	RUNTIME,
-	Suspension,
+	savedOperands,
+	savedValue,
 } from "./ir.ts";
 import type { RuntimeName } from "./ir.ts";
-import type { FamilyIr, PhiIndex, PredecessorIndex } from "./ir.ts";
+import type { FamilyIr, PhiIndex, PredecessorIndex, SavedOperands } from "./ir.ts";
 import { fresh } from "./scratch.ts";
 import type { Allocator } from "./scratch.ts";
 
@@ -184,11 +185,12 @@ export function inferTypes(
 	const types = alloc.uint8(ir.length);
 	work.bytes += types.byteLength;
 	const { phis } = indices;
-	const slots = ir.op[0] === Op.Resuming ? savedSlots(ir, work) : NO_SLOTS;
+	const saved = savedOperands(ir);
 	for (let index = 0; index < ir.length; index++)
-		types[index] = kindsOf(ir, index, phis, slots, types, speculate);
-	work.visits += ir.length;
-	widen(ir, indices, slots, types, speculate, alloc, work);
+		types[index] = kindsOf(ir, index, phis, saved, types, speculate);
+	work.visits += phis.phiValues.length;
+	work.visits += saved === undefined ? ir.length : 2 * ir.length;
+	widen(ir, indices, saved, types, speculate, alloc, work);
 	return types;
 }
 
@@ -201,42 +203,15 @@ export interface SolverWork {
 	bytes: number;
 }
 
-/** What type inference asks of a family's analysis, the uses only when a type widens. */
-export type Indices = Pick<FamilyAnalysis, "phis" | "uses">;
-
-/** Per suspension of a resumed body: who restores a slot, and where the operands it saves start. */
-interface SavedSlots {
-	readonly restores: ReadonlyArray<ReadonlyArray<number>>;
-	readonly start: ReadonlyArray<number>;
-}
-
-const NO_SLOTS: SavedSlots = { restores: [], start: [] };
-
-function savedSlots(ir: FamilyIr, work: SolverWork): SavedSlots {
-	const restores: Array<Array<number>> = [];
-	const start: Array<number> = [];
-	for (let index = 0; index < ir.length; index++) {
-		if (ir.op[index] === Op.Suspend) {
-			const suspension = ir.a[index]! >>> Suspension.kindBits;
-			restores[suspension] ??= [];
-			start[suspension] = ir.b[index]! + 2;
-		} else if (ir.op[index] === Op.Restore) (restores[ir.c[index]!] ??= []).push(index);
-	}
-	work.visits += ir.length;
-	return { restores, start };
-}
-
-/** The value that the slot `restore` reads had when its suspension saved it. */
-function savedValue(ir: FamilyIr, { start }: SavedSlots, restore: number): number {
-	return ir.operands[start[ir.c[restore]!]! + ir.b[restore]!]!;
-}
+/** What type inference asks of a family's analysis, the last two only when a type widens. */
+export type Indices = Pick<FamilyAnalysis, "phis" | "uses" | "takers">;
 
 /** The kinds of the value of operation `index`, given the `types` of what it reads. */
 function kindsOf(
 	ir: FamilyIr,
 	index: number,
 	{ phiStart, phiValues }: PhiIndex,
-	slots: SavedSlots,
+	saved: SavedOperands | undefined,
 	types: Uint8Array,
 	speculate: boolean,
 ): number {
@@ -247,13 +222,8 @@ function kindsOf(
 			kinds |= types[phiValues[entry]!]!;
 		return kinds;
 	}
-	if (op === Op.Restore) return types[savedValue(ir, slots, index)]!;
+	if (op === Op.Restore) return types[savedValue(ir, saved!, index)]!;
 	return typeOf(ir, index, types, speculate);
-}
-
-/** Whether an operation hands its operands to phis or restored slots. */
-function passesValues(op: number): boolean {
-	return op === Op.Jump || op === Op.Suspend;
 }
 
 /**
@@ -265,7 +235,7 @@ function passesValues(op: number): boolean {
 function widen(
 	ir: FamilyIr,
 	indices: Indices,
-	slots: SavedSlots,
+	saved: SavedOperands | undefined,
 	types: Uint8Array,
 	speculate: boolean,
 	alloc: Allocator,
@@ -282,37 +252,25 @@ function widen(
 		list[word]! |= 1 << index;
 		if (listed++ === 0 || word < first) first = word;
 	};
-	/** Lists the phis or restored slots that a jump or suspension passes a type they lack. */
-	const pass = (index: number) => {
-		if (ir.op[index] === Op.Jump) {
-			const phi = ir.blockStart[ir.a[index]!]!;
-			for (let entry = 0; entry < ir.c[index]!; entry++) {
-				const value = ir.operands[ir.b[index]! + entry]!;
-				if ((types[value]! & ~types[phi + entry]!) !== 0) revisit(phi + entry);
-			}
-			work.visits += ir.c[index]!;
-			return;
-		}
-		const restores = slots.restores[ir.a[index]! >>> Suspension.kindBits]!;
-		for (const restore of restores)
-			if ((types[savedValue(ir, slots, restore)]! & ~types[restore]!) !== 0)
-				revisit(restore);
-		work.visits += restores.length;
-	};
-	/** Whether a jump or suspension passes `value` on to a place between the two. */
-	const passesBack = (value: number, index: number): boolean => {
-		if (ir.op[index] === Op.Jump) {
-			const phi = ir.blockStart[ir.a[index]!]!;
-			return phi < index && phi + ir.c[index]! - 1 > value;
-		}
-		const restores = slots.restores[ir.a[index]! >>> Suspension.kindBits]!;
-		return restores.length > 0 && restores[0]! < index && restores.at(-1)! > value;
+	/** Lists a phi or restored slot when it lacks a type of the value it takes. */
+	const take = (value: number, taker: number) => {
+		if ((types[value]! & ~types[taker]!) !== 0) revisit(taker);
 	};
 
+	// What came before the value it takes had yet to see its type.
 	work.visits += ir.blocks;
 	for (let block = 0; block < ir.blocks; block++) {
 		const last = ir.blockStart[block + 1]! - 1;
-		if (passesValues(ir.op[last]!) && passesBack(-1, last)) pass(last);
+		if (ir.op[last] !== Op.Jump || ir.a[last]! > block) continue;
+		const phi = ir.blockStart[ir.a[last]!]!;
+		for (let entry = 0; entry < ir.c[last]!; entry++)
+			take(ir.operands[ir.b[last]! + entry]!, phi + entry);
+		work.visits += ir.c[last]!;
+	}
+	if (saved !== undefined) {
+		work.visits += ir.length;
+		for (let index = 0; index < ir.length; index++)
+			if (ir.op[index] === Op.Restore) take(savedValue(ir, saved, index), index);
 	}
 	while (listed > 0) {
 		let word = first;
@@ -327,23 +285,19 @@ function widen(
 				list[word]! &= ~(1 << bit);
 				listed--;
 				const index = 32 * word + bit;
-				work.visits++;
-				if (passesValues(ir.op[index]!)) {
-					pass(index);
-					continue;
-				}
-				const kinds = kindsOf(ir, index, indices.phis, slots, types, speculate);
+				const { phiStart } = indices.phis;
+				work.visits += 1 + phiStart[index + 1]! - phiStart[index]!;
+				const kinds = kindsOf(ir, index, indices.phis, saved, types, speculate);
 				if ((kinds & ~types[index]!) === 0) continue;
 				types[index]! |= kinds;
 				const { userStart, users } = indices.uses;
-				const end = userStart[index + 1]!;
-				work.visits += end - userStart[index]!;
-				for (let entry = userStart[index]!; entry < end; entry++) {
-					const user = users[entry]!;
-					// A jump passes all its values at its own turn, unless one comes back before it.
-					if (passesValues(ir.op[user]!) && passesBack(index, user)) pass(user);
-					else if (passesValues(ir.op[user]!) || readsKinds(ir, user)) revisit(user);
-				}
+				for (let entry = userStart[index]!; entry < userStart[index + 1]!; entry++)
+					if (readsKinds(ir, users[entry]!)) revisit(users[entry]!);
+				const { takerStart, takers } = indices.takers;
+				for (let entry = takerStart[index]!; entry < takerStart[index + 1]!; entry++)
+					take(index, takers[entry]!);
+				work.visits += userStart[index + 1]! - userStart[index]!;
+				work.visits += takerStart[index + 1]! - takerStart[index]!;
 			}
 		}
 	}
@@ -403,16 +357,12 @@ export function inferInt32(
 	}
 	if (removed.length === 0) return int32;
 	const { userStart, users } = indices.uses;
+	const { takerStart, takers } = indices.takers;
 	for (let value = removed.pop(); value !== undefined; value = removed.pop()) {
-		for (let entry = userStart[value]!; entry < userStart[value + 1]!; entry++) {
-			const user = users[entry]!;
-			if (needsInt32Inputs(ir.op[user]!)) remove(user);
-			else if (ir.op[user] === Op.Jump) {
-				const phi = ir.blockStart[ir.a[user]!]!;
-				for (let passed = 0; passed < ir.c[user]!; passed++)
-					if (ir.operands[ir.b[user]! + passed] === value) remove(phi + passed);
-			}
-		}
+		for (let entry = userStart[value]!; entry < userStart[value + 1]!; entry++)
+			if (needsInt32Inputs(ir.op[users[entry]!]!)) remove(users[entry]!);
+		for (let entry = takerStart[value]!; entry < takerStart[value + 1]!; entry++)
+			remove(takers[entry]!);
 	}
 	return int32;
 }

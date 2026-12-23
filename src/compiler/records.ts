@@ -187,6 +187,8 @@ class RecordFields {
 	readonly #groups: Array<Group> = [];
 	readonly #phis: Array<FieldPhi> = [];
 	readonly #created: Array<NewOperation> = [];
+	/** Per maker: which of its values has a name, the last one when a literal repeats it. */
+	readonly #entries = new Map<number, ReadonlyMap<string, number>>();
 	/** Per call: the reads of its other fields. */
 	readonly #elements = new Map<number, Array<number>>();
 	/** Per block: the inputs its end decides. */
@@ -342,14 +344,15 @@ class RecordFields {
 					}
 					record.lastTaken = Math.max(record.lastTaken, block);
 					record.takenIn.add(ir.a[user]!);
-					forEachPhi(ir, user, (phi, input) => {
-						if (input === value) this.#reach(phi, group);
-					});
 					break;
 				default:
 					group.whole = true;
 			}
 		}
+		if (group.whole || record.takenIn.size === 0) return;
+		const { takerStart, takers } = this.#analysis.takers;
+		for (let at = takerStart[value]!; at < takerStart[value + 1]!; at++)
+			this.#reach(takers[at]!, group);
 	}
 
 	/**
@@ -361,14 +364,16 @@ class RecordFields {
 		for (const { home, usedIn, takenIn, doubled } of records) {
 			if (doubled) return true;
 			// Nothing uses a record past a block that its own does not dominate.
-			const joins = [...takenIn].filter(
-				(block) => block !== home && dominates(this.#dominators, home, block),
+			const joins = new Set(
+				[...takenIn].filter(
+					(block) => block !== home && dominates(this.#dominators, home, block),
+				),
 			);
-			if (joins.length === 0) continue;
+			if (joins.size === 0) continue;
 			/** The blocks that start with a use of the record still to come. */
 			const live = new Set(usedIn);
 			for (const block of live) {
-				if (joins.includes(block)) return true;
+				if (joins.has(block)) return true;
 				for (let at = predecessorStart[block]!; at < predecessorStart[block + 1]!; at++) {
 					if (!this.#spend()) return true;
 					if (predecessors[at] !== home) live.add(predecessors[at]!);
@@ -430,21 +435,26 @@ class RecordFields {
 	#madeValue(maker: number, name: string): number | undefined {
 		const { ir } = this.#analysis;
 		// A copied body leaves the literal it returned where the call was.
-		if (ir.op[maker] === Op.Object) {
-			const literal = ir.literals[ir.a[maker]!]!;
-			const entry = literal.findLastIndex((property) => property.name === name);
-			return entry < 0 ? undefined : ir.operands[ir.b[maker]! + entry]!;
+		const isLiteral = ir.op[maker] === Op.Object;
+		let entries = this.#entries.get(maker);
+		if (entries === undefined) {
+			const names = isLiteral
+				? ir.literals[ir.a[maker]!]!.map((property) => property.name)
+				: this.#calls.get(maker)!;
+			entries = new Map(names.map((of, entry) => [of, entry]));
+			this.#entries.set(maker, entries);
 		}
-		const names = this.#calls.get(maker)!;
+		const entry = entries.get(name);
+		if (isLiteral)
+			return entry === undefined ? undefined : ir.operands[ir.b[maker]! + entry]!;
 		let elements = this.#elements.get(maker);
 		if (elements === undefined) {
-			elements = names
-				.slice(1)
-				.map((_, at) => this.#create(Op.Element, ir.position[maker]!, maker, at + 1));
+			elements = Array.from({ length: entries.size - 1 }, (_, at) =>
+				this.#create(Op.Element, ir.position[maker]!, maker, at + 1),
+			);
 			this.#elements.set(maker, elements);
 		}
-		const entry = names.indexOf(name);
-		return entry === 0 ? maker : elements[entry - 1];
+		return entry === 0 ? maker : elements[entry! - 1];
 	}
 
 	#decideLeaving(block: number, input: Input): void {

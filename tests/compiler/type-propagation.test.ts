@@ -6,7 +6,7 @@ import { Op } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { lowerSuspensions } from "../../src/compiler/suspend.ts";
 import { inferInt32, Type } from "../../src/compiler/types.ts";
-import { sha256 } from "./program.ts";
+import { sha256, watched } from "./program.ts";
 import { solvedInt32, solvedTypes } from "./type-oracle.ts";
 
 /**
@@ -27,12 +27,13 @@ interface Solved {
 	readonly revisits: number;
 }
 
-/** How many values the jumps back to a loop's start pass. */
-function loopArguments(ir: FamilyIr): number {
+/** How many values the jumps pass, those back to a loop's start counted twice. */
+function passedOnce(ir: FamilyIr): number {
 	let passed = 0;
 	for (let block = 0; block < ir.blocks; block++) {
 		const last = ir.blockStart[block + 1]! - 1;
-		if (ir.op[last] === Op.Jump && ir.a[last]! <= block) passed += ir.c[last]!;
+		if (ir.op[last] !== Op.Jump) continue;
+		passed += ir.a[last]! <= block ? 2 * ir.c[last]! : ir.c[last]!;
 	}
 	return passed;
 }
@@ -45,8 +46,9 @@ function solve(ir: FamilyIr): Solved {
 		const types = analysis.types.slice();
 		const speculativeTypes = analysis.speculativeTypes.slice();
 		analysis.finish();
-		const suspensions = ir.op[0] === Op.Resuming ? ir.length : 0;
-		const once = ir.length + ir.blocks + suspensions + loopArguments(ir);
+		// A resumable body is also searched for what it saves and for what it restores.
+		const walks = ir.op[0] === Op.Resuming ? 3 : 1;
+		const once = walks * ir.length + ir.blocks + passedOnce(ir);
 		return {
 			types,
 			speculativeTypes,
@@ -178,12 +180,7 @@ describe("a value that is no int32 stops the speculation on what reads it", () =
 	/** What is speculated int32 in `ir`, and how often that looked at an operation. */
 	const speculate = (ir: FamilyIr) => {
 		let looks = 0;
-		const op = new Proxy(ir.op, {
-			get: (ops, key): unknown => {
-				looks++;
-				return Reflect.get(ops, key);
-			},
-		});
+		const op = watched(ir.op, () => looks++);
 		const analysis = FamilyAnalysis.begin(ir, "arm64");
 		const int32 = inferInt32({ ...ir, op }, analysis).slice();
 		analysis.finish();
@@ -210,5 +207,55 @@ describe("a value that is no int32 stops the speculation on what reads it", () =
 		const { int32, looks } = speculate(ir);
 		expect([...int32]).toEqual([...solvedInt32(ir)]);
 		expect(looks).toBeLessThan(5 * ir.length);
+	});
+});
+
+describe("a change that one variable hands to the next in every round follows that variable alone", () => {
+	/** Variables that take each other's value in a loop, the last one something else. */
+	const shifted = (count: number, late: string, kind = "function") => {
+		const names = Array.from({ length: count }, (_, index) => `v${index}`);
+		return family(
+			`${kind} f(go) { let ${names.map((name) => `${name} = 0`).join()}; while (go()) { ${
+				kind === "function" ? "" : "yield 1;"
+			} ${names.map((name, index) => `${name} = ${names[index + 1] ?? late};`).join(" ")} } return ${names.join(" + ")} }`,
+		);
+	};
+	/** How often `answer` reads an operation of `ir` or what one passes on. */
+	const looksOf = (
+		ir: FamilyIr,
+		answer: (ir: FamilyIr, analysis: FamilyAnalysis) => void,
+	) => {
+		let looks = 0;
+		const look = () => looks++;
+		const seen = {
+			...ir,
+			op: watched(ir.op, look),
+			operands: watched(ir.operands, look),
+		};
+		const analysis = FamilyAnalysis.begin(seen, "arm64");
+		answer(seen, analysis);
+		analysis.finish();
+		return looks;
+	};
+
+	test.each<
+		readonly [
+			name: string,
+			late: string,
+			kind: string,
+			answer: (ir: FamilyIr, analysis: FamilyAnalysis) => void,
+		]
+	>([
+		["for its type", "'late'", "function", (_, analysis) => analysis.types],
+		["for its type across a yield", "'late'", "function*", (_, { types }) => types],
+		["for int32", "0.5", "function", (ir, analysis) => inferInt32(ir, analysis)],
+	])("%s", (_, late, kind, answer) => {
+		const [half, whole] = [100, 200].map((count) => shifted(count, late, kind));
+		expect(looksOf(whole!, answer)).toBeLessThan(2.5 * looksOf(half!, answer));
+		expectFullSolution(whole!, solve(whole!));
+		const analysis = FamilyAnalysis.begin(whole!, "arm64");
+		const int32 = [...inferInt32(whole!, analysis)];
+		analysis.finish();
+		expect(int32).toEqual([...solvedInt32(whole!)]);
 	});
 });

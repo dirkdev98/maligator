@@ -4,7 +4,7 @@ import { bodyRejection, chooseCopies, observeCopies } from "../../src/compiler/c
 import type { CopyDecision } from "../../src/compiler/copies.ts";
 import { familySymbol } from "../../src/compiler/graph.ts";
 import { Op, OP_NAMES } from "../../src/compiler/ir.ts";
-import { analyzeProgram, planUse } from "./program.ts";
+import { analyzeProgram, planUse, watched } from "./program.ts";
 
 /**
  * Owner: G, inlining from the shared call analysis. A call of a resolved function gets a
@@ -381,12 +381,7 @@ describe("finding out what is left of a body takes a share of the caller's own s
 		)!;
 		const looks = (revisits: number) => {
 			let count = 0;
-			const op = new Proxy(calls!.copy!.op, {
-				get: (ops, key): unknown => {
-					count++;
-					return Reflect.get(ops, key);
-				},
-			});
+			const op = watched(calls!.copy!.op, () => count++);
 			chooseCopies(
 				module.family("use"),
 				module.callSites("use"),

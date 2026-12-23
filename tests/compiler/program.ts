@@ -278,6 +278,20 @@ export function planUse(
 	};
 }
 
+/** `column`, with a call of `look` for each entry that something reads of it. */
+export function watched<Column extends object>(column: Column, look: () => void): Column {
+	return new Proxy(column, {
+		get(target, key): unknown {
+			if (typeof key === "string" && Number.isInteger(+key)) look();
+			const value: unknown = Reflect.get(target, key);
+			// The methods of a typed array refuse a Proxy as their receiver.
+			return typeof value === "function" && ArrayBuffer.isView(target)
+				? value.bind(target)
+				: value;
+		},
+	});
+}
+
 export function run(
 	executable: string,
 	args: ReadonlyArray<string> = [],
