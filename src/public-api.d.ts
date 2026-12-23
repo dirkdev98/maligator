@@ -489,7 +489,8 @@ export interface MaligatorBuildConfig {
 	/** Binary name; otherwise inferred from the unscoped package name or project directory. */
 	outputName?: string;
 	modules?: {
-		/** Exact specifier replacements applied before module resolution. Defaults to an empty map. */
+		/** Exact specifier replacements applied before module resolution. Not available in this
+		 * version: a build stops when the map has entries. Defaults to an empty map. */
 		aliases?: Record<string, string>;
 		/** Package `exports` conditions to resolve with. Omit `import`, `require`, and `default`.
 		 * The first two follow the dependency edge and `default` always matches.

@@ -14,7 +14,6 @@ export interface BuildCommand extends ApplicationCompileOptions {
 	production: boolean;
 	compileConcurrency?: number;
 	profile: boolean;
-	profileCompiler?: boolean;
 	name?: string;
 	verbose: boolean;
 }
@@ -25,7 +24,6 @@ export interface RunCommand extends ApplicationCompileOptions {
 	configPath?: string;
 	verbose: boolean;
 	profile: boolean;
-	profileCompiler?: boolean;
 	programArgs: Array<string>;
 }
 
@@ -36,7 +34,6 @@ export interface DevCommand {
 	verbose: boolean;
 	status?: boolean;
 	profile: boolean;
-	profileCompiler?: boolean;
 	programArgs: Array<string>;
 }
 
@@ -57,7 +54,6 @@ export interface TestCommand {
 	status?: boolean;
 	verbose?: boolean;
 	profile: boolean;
-	profileCompiler?: boolean;
 }
 
 export interface CacheCommand {
@@ -204,15 +200,13 @@ const config = value(
 	{ default: "maligator.build.ts if present" },
 );
 
-const profile = flag(
-	"--profile",
-	"Sample production code. Compiler mode adds counters",
-	(command: { profile: boolean; profileCompiler?: boolean }, argument) => {
-		command.profile = true;
-		if (argument === "--profile=compiler") command.profileCompiler = true;
-	},
-	{ alias: "--profile=compiler", label: "--profile[=compiler]" },
-);
+const profile = (description: string) =>
+	flag(
+		"--profile",
+		description,
+		(command: { profile: boolean }) => (command.profile = true),
+	);
+const UNAVAILABLE = "Not available in this version";
 
 type DoctorCommand = Extract<CliCommand, { kind: "doctor" }>;
 type CacheOptions = CacheCommand & { all?: true };
@@ -264,7 +258,7 @@ const applicationCompileOptions: ReadonlyArray<CliOption<ApplicationCompileOptio
 
 const runOptions: ReadonlyArray<CliOption<RunOptions>> = [
 	config,
-	profile,
+	profile(UNAVAILABLE),
 	flag("--verbose", "Show compiler diagnostics", (command) => (command.verbose = true)),
 ];
 
@@ -442,15 +436,10 @@ const COMMAND_HELP = {
 				{ default: 1 },
 			),
 			...applicationCompileOptions,
-			value(
-				"--artifact",
-				"directory",
-				"Write a deployable production artifact",
-				(command, directory) => {
-					command.artifactDirectory = directory;
-				},
-			),
-			profile,
+			value("--artifact", "directory", UNAVAILABLE, (command, directory) => {
+				command.artifactDirectory = directory;
+			}),
+			profile("Build with the sampling profiler"),
 			flag("--verbose", "Show compiler diagnostics", (command) => {
 				command.verbose = true;
 			}),
@@ -548,7 +537,7 @@ const COMMAND_HELP = {
 			flag("--bail", "Stop after the first failure", (command) => {
 				command.bail = true;
 			}),
-			profile,
+			profile(UNAVAILABLE),
 			flag("--verbose", "Show compiler diagnostics (requires --profile)", (command) => {
 				command.verbose = true;
 			}),

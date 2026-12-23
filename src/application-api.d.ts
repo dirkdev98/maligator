@@ -6,10 +6,8 @@
  */
 declare module "maligator:application" {
 	/**
-	 * Call once your application is accepting work. Returns true in a supervised
-	 * application and false in a standalone application or ordinary worker. The
-	 * in-process supervisor receives a readiness notification. In the process runner,
-	 * the return value indicates supervision. Repeated calls are harmless.
+	 * Call once your application is accepting work. Returns true under maligator dev and
+	 * false in a standalone application or worker. Repeated calls are harmless.
 	 *
 	 * @example
 	 * import { ready } from "maligator:application";

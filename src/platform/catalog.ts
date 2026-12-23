@@ -108,8 +108,8 @@ const property = (
 const executionTypes: ReadonlyArray<PlatformTypeDefinition> = [
 	property(
 		"ExecutionProfile",
-		union(literal("none"), literal("sampling"), literal("compiler")),
-		"Profiling instrumentation: none by default; sampling for --profile; compiler for --profile=compiler. Both profiling modes select full optimization without selecting production application behavior.",
+		union(literal("none"), literal("sampling")),
+		"Profiling instrumentation: none by default, sampling for --profile. Profiling does not select production application behavior.",
 	),
 	property(
 		"ExecutionTarget",
@@ -255,17 +255,17 @@ const executionTypes: ReadonlyArray<PlatformTypeDefinition> = [
 			property(
 				"production",
 				boolean,
-				"Explicit production application intent. True only when production was selected for the application; independent of NODE_ENV, profiling, and optimization. Currently --production is a build option. Defaults to false.",
+				"Explicit production application intent. True only when production was selected for the application; independent of NODE_ENV and profiling. --production is a build option. Defaults to false.",
 			),
 			property(
 				"compiled",
 				boolean,
-				"Whether the application image executes as native compiled code. A native executable hosting an interpreted image reports false. This is fixed for the image, not a query about the current stack frame or an eval-created function.",
+				"Whether the application image executes as native compiled code. False in a portable image, which the runtime interprets. This is fixed for the image, not a query about the current stack frame or an eval-created function.",
 			),
 			property(
 				"optimization",
 				union(literal("development"), literal("full")),
-				"Actual selected frontend optimization policy. Ordinary commands currently use development; production builds and profiling use full. Backend choice is independent.",
+				"Full for a build with --production, development otherwise. Every build compiles the same way.",
 			),
 			property(
 				"target",
@@ -938,7 +938,7 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 				name: "ready",
 				type: { kind: "signature", source: "() => boolean" },
 				description:
-					"Call once your application is accepting work. Returns true in a supervised application and false in a standalone application or ordinary worker. The in-process supervisor receives a readiness notification. In the process runner, the return value indicates supervision. Repeated calls are harmless.",
+					"Call once your application is accepting work. Returns true under maligator dev and false in a standalone application or worker. Repeated calls are harmless.",
 				examples: [
 					'import { ready } from "maligator:application";\nimport { createServer } from "node:http";\n\ncreateServer((_request, response) => response.end("hello")).listen(3000, () => ready());',
 				],

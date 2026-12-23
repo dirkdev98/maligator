@@ -6,13 +6,12 @@
  */
 declare module "maligator:process" {
 	/**
-	 * Profiling instrumentation: none by default; sampling for --profile; compiler for
-	 * --profile=compiler. Both profiling modes select full optimization without
-	 * selecting production application behavior.
+	 * Profiling instrumentation: none by default, sampling for --profile. Profiling does
+	 * not select production application behavior.
 	 *
 	 * @see https://maligator.ddv.tools/api/process#ExecutionProfile
 	 */
-	export type ExecutionProfile = "none" | "sampling" | "compiler";
+	export type ExecutionProfile = "none" | "sampling";
 
 	/**
 	 * The fixed platform contract of the application image.
@@ -172,20 +171,19 @@ declare module "maligator:process" {
 	export type ExecutionCommon = {
 		/**
 		 * Explicit production application intent. True only when production was selected
-		 * for the application; independent of NODE_ENV, profiling, and optimization.
-		 * Currently --production is a build option. Defaults to false.
+		 * for the application; independent of NODE_ENV and profiling. --production is a
+		 * build option. Defaults to false.
 		 */
 		readonly production: boolean;
 		/**
-		 * Whether the application image executes as native compiled code. A native
-		 * executable hosting an interpreted image reports false. This is fixed for the
-		 * image, not a query about the current stack frame or an eval-created function.
+		 * Whether the application image executes as native compiled code. False in a
+		 * portable image, which the runtime interprets. This is fixed for the image, not a
+		 * query about the current stack frame or an eval-created function.
 		 */
 		readonly compiled: boolean;
 		/**
-		 * Actual selected frontend optimization policy. Ordinary commands currently use
-		 * development; production builds and profiling use full. Backend choice is
-		 * independent.
+		 * Full for a build with --production, development otherwise. Every build compiles
+		 * the same way.
 		 */
 		readonly optimization: "development" | "full";
 		/**

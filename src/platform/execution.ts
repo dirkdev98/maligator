@@ -41,25 +41,17 @@ export function executionData(execution: Execution): PlatformData {
 
 export function resolveExecution(
 	command:
-		| Pick<BuildCommand, "kind" | "production" | "profile" | "profileCompiler">
-		| Pick<RunCommand | DevCommand, "kind" | "profile" | "profileCompiler">
+		| Pick<BuildCommand, "kind" | "production" | "profile">
+		| Pick<RunCommand | DevCommand, "kind" | "profile">
 		| Pick<
 				TestCommand,
-				| "kind"
-				| "profile"
-				| "profileCompiler"
-				| "shuffle"
-				| "nameFilter"
-				| "repeat"
-				| "bail"
-				| "timeoutMs"
+				"kind" | "profile" | "shuffle" | "nameFilter" | "repeat" | "bail" | "timeoutMs"
 		  >,
 	config: ResolvedBuildConfig,
 	plan: ExecutionPlan,
 	shuffleSeed: number | null = null,
 ): Execution {
-	const profile =
-		command.profileCompiler === true ? "compiler" : command.profile ? "sampling" : "none";
+	const profile = command.profile ? "sampling" : "none";
 	const common = {
 		production: command.kind === "build" && command.production,
 		compiled: plan.compiled,

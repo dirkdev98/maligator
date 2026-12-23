@@ -289,12 +289,11 @@ export async function withApplicationBuildErrors<T>(
 	}
 }
 
-/** Command-line options whose output the driver has no equivalent for yet. */
+/** Command-line options whose output the driver has no equivalent for. */
 function rejectUnsupportedOptions(command: ApplicationBuildRequest["command"]): void {
 	const rejected = (option: string) =>
 		new CompilerUnavailableError(`${command.kind} ${option}`);
-	if (command.profile && (command.kind !== "build" || command.profileCompiler === true))
-		throw rejected(command.profileCompiler === true ? "--profile=compiler" : "--profile");
+	if (command.profile && command.kind !== "build") throw rejected("--profile");
 	if (command.kind === "build" && command.artifactDirectory !== undefined)
 		throw rejected("--artifact");
 }

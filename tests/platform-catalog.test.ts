@@ -43,13 +43,11 @@ describe("platform execution catalog", () => {
 			resolveExecution(command(["build", "--production", "--profile"]), config, plan)
 				.production,
 		).toBe(true);
-		expect(
-			resolveExecution(command(["dev", "--profile=compiler"]), config, plan),
-		).toMatchObject({
+		expect(resolveExecution(command(["dev", "--profile"]), config, plan)).toMatchObject({
 			command: "dev",
 			production: false,
 			compiled: true,
-			options: { profile: "compiler" },
+			options: { profile: "sampling" },
 		});
 	});
 

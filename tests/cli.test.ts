@@ -265,19 +265,6 @@ describe("parseCliArgs", () => {
 		expect(() => parseCliArgs(["test", "--verbose"])).toThrow("requires --profile");
 	});
 
-	it("keeps exact compiler counters behind an explicit profile mode", () => {
-		for (const command of ["build", "run", "dev", "test"]) {
-			expect(parseCliArgs([command, "src/main.ts", "--profile=compiler"])).toMatchObject({
-				kind: command,
-				profile: true,
-				profileCompiler: true,
-			});
-		}
-		expect(() => parseCliArgs(["run", "src/main.ts", "--profile=unknown"])).toThrow(
-			CliUsageError,
-		);
-	});
-
 	it("parses verbose doctor output", () => {
 		expect(parseCliArgs(["doctor"])).toEqual({ kind: "doctor", verbose: false });
 		expect(parseCliArgs(["doctor", "--verbose"])).toEqual({
@@ -387,7 +374,7 @@ describe("command shell", () => {
 			const result = invokeCli(["dev", "--profile", "entry.mjs"], dir);
 			expect(result.status).toBe(1);
 			expect(result.stderr).toContain(
-				`dev --profile is not available with the new compiler yet (${COMPILER_UNAVAILABLE})`,
+				`dev --profile is not available in this version (${COMPILER_UNAVAILABLE})`,
 			);
 			expect(readdirSync(dir)).toEqual(["entry.mjs"]);
 		} finally {
@@ -406,7 +393,7 @@ describe("command shell", () => {
 		}
 	});
 
-	it("rejects build --artifact, which the new compiler cannot honor, before touching the project", () => {
+	it("rejects build --artifact before touching the project", () => {
 		const dir = tmpdir();
 		try {
 			writeFileSync(path.join(dir, "entry.mjs"), 'console.log("unreached");\n');
@@ -419,7 +406,7 @@ describe("command shell", () => {
 			expect(result.stdout).toBe("");
 			// Node may add its own warnings around the one-line error.
 			expect(result.stderr.split("\n")).toContain(
-				`error: build --artifact is not available with the new compiler yet (${COMPILER_UNAVAILABLE})`,
+				`error: build --artifact is not available in this version (${COMPILER_UNAVAILABLE})`,
 			);
 			expect(readdirSync(dir).sort()).toEqual(before);
 		} finally {
