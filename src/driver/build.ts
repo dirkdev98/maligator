@@ -157,6 +157,7 @@ import {
 	PUBLISH_FAULTS,
 	republish,
 	sourceRoot,
+	staleInput,
 	writeAndPublish,
 } from "./link.ts";
 import type {
@@ -614,6 +615,19 @@ class Observer {
 		return true;
 	}
 
+	/**
+	 * The first of `files`, or without them of every input, that this build read and
+	 * that no longer holds what it read. A path that now resolves elsewhere is left to
+	 * the recheck before publication.
+	 */
+	changedInput(files: Iterable<string> = this.#seen.keys()): string | undefined {
+		for (const file of files) {
+			const seen = this.#seen.get(file);
+			if (seen !== undefined && !this.holds(file, seen.digest)) return file;
+		}
+		return undefined;
+	}
+
 	#readInput(file: string): InputState {
 		const state = readInputState(file);
 		this.#inputs.set(file, state);
@@ -657,6 +671,7 @@ export class BuildSession {
 	unreservedTextBytes: number | undefined;
 	#scheduler: Scheduler | undefined;
 	#scratch: string | undefined;
+	#notified: Set<string> | "any" | undefined;
 
 	/** The head of the product this session last committed. */
 	get stored(): StoredHead | undefined {
@@ -675,6 +690,24 @@ export class BuildSession {
 
 	commit(key: string, stored: StoredHead | undefined): void {
 		this.#committed = stored && { key, stored };
+	}
+
+	/**
+	 * Tells the running build that `files`, or any input when the list is empty, may have
+	 * changed, so it stops at its next checkpoint if it read something else there. Only a
+	 * hint: the recheck before publication is what keeps a stale product out.
+	 */
+	notify(files: ReadonlyArray<string>): void {
+		if (files.length === 0) this.#notified = "any";
+		else if (this.#notified !== "any")
+			this.#notified = new Set([...(this.#notified ?? []), ...files]);
+	}
+
+	/** What `notify` named since the last call, for the build to check. */
+	takeNotified(): Iterable<string> | "any" | undefined {
+		const notified = this.#notified;
+		this.#notified = undefined;
+		return notified;
 	}
 
 	/** Whether the committed product read `file`, or resolved a path through or at it. */
@@ -795,6 +828,8 @@ export async function build(
 	);
 	const ownSession = session === undefined;
 	const active = session ?? new BuildSession();
+	// This build has read nothing yet, so what an earlier one was told says nothing to it.
+	active.takeNotified();
 	let options = request;
 	let changedConfig: RunContext["changedConfig"];
 	const configPath = request.config;
@@ -3314,6 +3349,7 @@ class BuildRun {
 		for (;;) {
 			while (this.#work.size > 0) await Promise.all([...this.#work]);
 			this.#rethrow();
+			this.#stopIfStale();
 			if (this.#observations === undefined && this.#constants === undefined) {
 				const discovered = this.#discoverWorkers();
 				this.#rethrow();
@@ -3326,6 +3362,32 @@ class BuildRun {
 			if (this.#deferred.size === 0) return;
 			this.#resolveDeferred();
 		}
+	}
+
+	/**
+	 * Stops a build whose product nobody would keep: a newer build asked for the
+	 * destination, or an input it read has changed since, as far as the session was
+	 * told. What it finished stays useful, so the records of its modules are written
+	 * first. Runs only while no job is outstanding, since a job's reply belongs to this
+	 * build alone.
+	 */
+	#stopIfStale(): void {
+		const { destination, session, output, trace } = this.#c;
+		const stale = () => {
+			const superseded = destination.superseded();
+			if (superseded !== undefined) return superseded;
+			const notified = session.takeNotified();
+			if (notified === undefined) return undefined;
+			const changed =
+				(notified === "any"
+					? this.#observer.changedInput()
+					: this.#observer.changedInput(notified)) ?? this.#c.changedConfig?.();
+			return changed === undefined ? undefined : staleInput(changed, output);
+		};
+		const reason = stale();
+		if (reason === undefined) return;
+		trace.stage("persist-modules", () => this.#persistModules());
+		throw reason;
 	}
 
 	/**
@@ -3426,6 +3488,7 @@ class BuildRun {
 		trace.stage("release", () => scheduler.releaseAll());
 		this.#order = this.#linkOrder();
 		await this.#prepareAssets();
+		this.#stopIfStale();
 		// Nothing links, publishes or persists unless every reference resolves.
 		trace.stage("symbol-check", () => this.#checkSymbols());
 		this.#countChangedObjects();

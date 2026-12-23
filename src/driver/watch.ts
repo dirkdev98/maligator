@@ -73,8 +73,9 @@ const RESCAN_MS = 1000;
  * validates all observed inputs, so a lost, late or spurious event can delay a
  * rebuild but never make it publish stale output. Events that arrive while a build
  * runs coalesce into the next one, and builds never overlap, so a newer generation is
- * always published after an older one. Events whose files all still hold what the
- * published product was built from settle without a build.
+ * always published after an older one. The running build hears of them too, and stops
+ * at its next checkpoint when it read one of the files before the edit. Events whose
+ * files all still hold what the published product was built from settle without a build.
  *
  * A recursive FSEvents watcher sees every file under the package root, new ones
  * included, but delivers tens of milliseconds late and coalesces. Each observed input
@@ -146,7 +147,8 @@ export function watchBuilds(context: WatchContext, signal: AbortSignal) {
 		if (signal.aborted) return;
 		if (pending) pending.events.push(...trigger.events);
 		else pending = trigger;
-		if (!running) setImmediate(start);
+		if (running) for (const active of sessions()) active.notify(trigger.events);
+		else setImmediate(start);
 	};
 
 	const notify = (file: string, at: number) => {

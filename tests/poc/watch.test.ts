@@ -4,7 +4,12 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { editLeaf, leafConstants } from "../../bench/poc/scaling/graph.ts";
 import { WatchProcess } from "../../bench/poc/scaling/harness.ts";
 import type { WatchMessage } from "../../bench/poc/scaling/harness.ts";
+import { CommandProducers } from "../../src/asset-producers.ts";
+import { build as driverBuild, BuildSession } from "../../src/driver/build.ts";
+import type { BuildOptions } from "../../src/driver/build.ts";
 import { isLinuxPackTarget } from "../../src/driver/pack.ts";
+import { Trace } from "../../src/driver/trace.ts";
+import { watchBuilds } from "../../src/driver/watch.ts";
 import {
 	build,
 	buildsNative,
@@ -13,9 +18,11 @@ import {
 	hostTarget,
 	matchesNode,
 	preparedPack,
+	processNaming,
 	project,
 	removeProjects,
 	sourceProject,
+	stopped,
 } from "./support.ts";
 import type { Project } from "./support.ts";
 
@@ -67,6 +74,66 @@ async function withWatch(
 	}
 }
 
+test("a build whose source is edited while an asset is produced writes no image", async () => {
+	const program = (prefix: string) => `import { embedFile } from "maligator:assets";
+console.log("${prefix}", embedFile("./label.txt").text());
+`;
+	const target = sourceProject({ "main.js": program("first"), "label.txt": "label" });
+	const seen = Promise.withResolvers<void>();
+	let edited = false;
+	const assetProducers = new (class extends CommandProducers {
+		override async prepare(): Promise<void> {
+			if (edited) return;
+			edited = true;
+			save(target.graph.entry, program("second"));
+			await seen.promise;
+		}
+	})("build", () => {});
+	const session = new BuildSession();
+	const options: BuildOptions = {
+		entry: target.graph.entry,
+		output: target.output,
+		product: "portable",
+		store: target.store,
+		schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },
+		persistence: "full",
+		assetProducers,
+	};
+	const controller = new AbortController();
+	const builds: Array<{ trace: Trace; error?: unknown }> = [];
+	const watching = watchBuilds(
+		{
+			options,
+			session,
+			acceptEvent: () => {
+				// Events of the files' creation can still arrive before the edit.
+				if (edited) seen.resolve();
+				return true;
+			},
+			async rebuild() {
+				const trace = new Trace();
+				try {
+					await driverBuild(options, trace, session);
+					builds.push({ trace });
+					controller.abort();
+					return true;
+				} catch (error) {
+					builds.push({ trace, error });
+					return false;
+				}
+			},
+		},
+		controller.signal,
+	);
+	await watching.done;
+	expect(builds.map(({ trace }) => trace.counters.imageWrites)).toEqual([0, 1]);
+	expect(String(builds[0]!.error)).toContain("main.js changed during the build");
+	// The second build compiles the edited entry and keeps the module of the asset.
+	expect(builds[1]!.trace.counters.portableEmissions).toBeLessThan(
+		builds[0]!.trace.counters.portableEmissions,
+	);
+});
+
 /** Link arguments that change the executable's bytes but not what it does. */
 const RELAYOUT = isLinuxPackTarget(hostTarget)
 	? ["--build-id=sha1"]
@@ -107,6 +174,46 @@ console.log([1, 2].map(() => inverse(${zero})).join())
 				expect(matchesNode(target)).toBe(true);
 			}
 		});
+	});
+
+	test("a build overtaken by an edit stops before it links, and the next build keeps what it compiled", async () => {
+		const target = project();
+		const watcher = new WatchProcess({
+			entry: target.graph.entry,
+			output: target.output,
+			store: target.store,
+			pack,
+			args: ["--workers", "2", "--fault", "stop-in-dispatch"],
+		});
+		try {
+			// Stopped with the entry read and its compile job posted.
+			const pid = processNaming(target.output);
+			await stopped({ pid }, 30_000);
+			save(
+				target.graph.entry,
+				`${readFileSync(target.graph.entry, "utf8")}console.log("edited");\n`,
+			);
+			// In its input before it continues, so it hears of the edit before any reply.
+			const told = watcher.command("rebuild");
+			process.kill(pid, "SIGCONT");
+			await told;
+
+			const stale = await watcher.build(0, 60_000);
+			expect(stale.ok).toBe(false);
+			expect(stale.error).toContain(`${target.graph.entry} changed during the build`);
+			expect(stale.counters!.linkJobs).toBe(0);
+			expect(stale.counters!.emissions).toBeGreaterThan(0);
+
+			const next = await watcher.build(watcher.messages.indexOf(stale) + 1, 60_000);
+			expect(next.ok).toBe(true);
+			expect(matchesNode(target)).toBe(true);
+			const clean = build(cleanCopy(target), pack);
+			expect(stale.counters!.emissions! + next.counters!.emissions!).toBe(
+				clean.trace!.counters.emissions,
+			);
+		} finally {
+			await watcher.quit();
+		}
 	});
 
 	test("an edit whose file event is dropped is built with the next event", async () => {

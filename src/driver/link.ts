@@ -117,8 +117,18 @@ export class DestinationRequest {
 
 	/** Under the destination's lock: throws `Superseded` unless this is the latest request. */
 	verify(): void {
+		const superseded = this.superseded();
+		if (superseded !== undefined) throw superseded;
+	}
+
+	/**
+	 * Why this request can no longer publish, if it is not the latest. Without the lock
+	 * the answer can only miss a newer request, never invent one: nobody but this build
+	 * and newer ones writes or removes the file once it names this request.
+	 */
+	superseded(): Superseded | undefined {
 		const latest = this.#latest();
-		if (latest !== this.#token) throw new Superseded(this.output, latest);
+		return latest === this.#token ? undefined : new Superseded(this.output, latest);
 	}
 
 	/**
@@ -177,6 +187,13 @@ export class Superseded extends Error {
 		);
 		this.name = "Superseded";
 	}
+}
+
+/** The failure of a build whose input changed after it read it. */
+export function staleInput(input: string, output: string): Error {
+	return new Error(
+		`${input} changed during the build; ${output} was not replaced, build again to publish the change`,
+	);
 }
 
 /**
@@ -454,11 +471,7 @@ async function publish(
 				// First: it alone decides, and it spares a superseded build the input reads.
 				request.destination.verify();
 				const changed = request.changedInput();
-				if (changed !== undefined) {
-					throw new Error(
-						`${changed} changed during the build; ${request.output} was not replaced, build again to publish the change`,
-					);
-				}
+				if (changed !== undefined) throw staleInput(changed, request.output);
 				if (patch) {
 					const current = identityOf(request.output);
 					if (current === undefined || !sameIdentity(current, patch.previous))

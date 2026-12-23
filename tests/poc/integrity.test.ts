@@ -197,6 +197,25 @@ describe.skipIf(!buildsNative)("publication", () => {
 		expect(matchesNode(newer)).toBe(true);
 	});
 
+	test("an older build that a newer one overtook while it compiled stops without linking", async () => {
+		const older = project();
+		const newer = otherEntry(older);
+		const stale = startBuild(older, pack, [
+			"--workers",
+			"2",
+			"--fault",
+			"stop-in-dispatch",
+		]);
+		await stopped(stale.child);
+		const published = build(newer, pack);
+		expect(published.status, published.stderr).toBe(0);
+		stale.child.kill("SIGCONT");
+		expect((await exited(stale.child)).code).toBe(1);
+		expect(traceOf(stale).superseded).toBe(true);
+		expect(traceOf(stale).counters.linkJobs).toBe(0);
+		expect(matchesNode(newer)).toBe(true);
+	});
+
 	test("an older build of another program never replaces a product a newer build found unchanged", async () => {
 		const older = project();
 		const newer = otherEntry(older);
