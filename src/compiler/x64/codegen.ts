@@ -45,15 +45,13 @@ import { FamilyAnalysis } from "../analysis.ts";
 import { CodegenLimit, positionTableBytes } from "../codegen.ts";
 import {
 	describeExitRoots,
-	exitCollects,
-	exitLeaves,
-	exitThrows,
-	exitTraces,
+	exitOf,
 	NO_READ,
 	operationRead,
 	pollPosition,
+	publishesRoots,
 } from "../exits.ts";
-import type { ExitSite } from "../exits.ts";
+import type { Exit, ExitSite } from "../exits.ts";
 import { ENTRY_LAUNCHER } from "../graph.ts";
 import {
 	isConstant,
@@ -513,21 +511,29 @@ export function generateX64(
 		asm.load(64, TAG, at(rootBase + RootFrame.prev));
 		asm.mov(64, memory(VM, VM_ROOT_FRAME_HEAD_OFFSET), TAG);
 	};
-	/** The last helper or function called whose exception the code after it has yet to test. */
-	let untested: string | undefined;
-	const requireTested = () => {
-		if (untested !== undefined)
-			throw new Error(`${ir.name}: v${site} ignores an exception of ${untested}`);
+	/** The last helper or function called whose exception the code after it has yet to answer. */
+	let unanswered: string | undefined;
+	const requireAnswered = () => {
+		if (unanswered !== undefined)
+			throw new Error(`${ir.name}: v${site} ignores an exception of ${unanswered}`);
+	};
+	/** Refuses code that answers an exception in another way than its exit describes. */
+	const answer = (as: Exit["answer"]) => {
+		if (unanswered === undefined || exitOf(unanswered).answer !== as)
+			throw new Error(`${ir.name}: v${site} has no exception to ${as}`);
+		unanswered = undefined;
 	};
 	/** What an exit asks before the call of `symbol`: from the current operation or at `read`. */
-	const beginExit = (symbol: string, read?: number, exit?: ExitSite) => {
-		requireTested();
-		if (exitTraces(symbol)) storePosition();
-		if (exitCollects(symbol)) publishRoots(read ?? operationRead(ir, site), exit);
+	const beginExit = (symbol: string, read?: number, from?: ExitSite) => {
+		requireAnswered();
+		const exit = exitOf(symbol);
+		if (exit.traces) storePosition();
+		if (publishesRoots(exit)) publishRoots(read ?? operationRead(ir, site, exit), from);
 	};
 	const endExit = (symbol: string) => {
-		if (exitCollects(symbol)) unpublishRoots();
-		if (exitThrows(symbol)) untested = symbol;
+		const exit = exitOf(symbol);
+		if (publishesRoots(exit)) unpublishRoots();
+		if (exit.answer !== "none") unanswered = symbol;
 	};
 	const callHelper = (role: keyof typeof HELPERS, read?: number, exit?: ExitSite) => {
 		beginExit(HELPERS[role], read, exit);
@@ -537,9 +543,7 @@ export function generateX64(
 	};
 	/** Leaves the block after a call that always throws. */
 	const leaveWithException = (to: number) => {
-		if (untested === undefined || !exitLeaves(untested))
-			throw new Error(`${ir.name}: v${site} leaves after a call that may return`);
-		untested = undefined;
+		answer("leave");
 		asm.jmp(to);
 	};
 	/**
@@ -554,15 +558,25 @@ export function generateX64(
 		asm.movImm(R9, 0n);
 		asm.storeImm(64, at(8), 0);
 	};
+	/** Whether an exception is pending, in the flags. */
+	const testException = () => {
+		asm.aluImm("cmp", 8, memory(VM, VM_COMPLETION_KIND_OFFSET), COMPLETION_THROW);
+	};
 	/** Leaves for the handler when an exception is pending. */
 	const checkException = () => {
 		// Lowering ends a protected block only after operations that may throw, so an
 		// exception it does not expect would skip the handler.
-		if (untested === undefined || exitLeaves(untested) || !mayThrow(ir.op[site]!))
+		if (!mayThrow(ir.op[site]!))
 			throw new Error(`${ir.name}: v${site} tests for an exception it cannot throw`);
-		untested = undefined;
-		asm.aluImm("cmp", 8, memory(VM, VM_COMPLETION_KIND_OFFSET), COMPLETION_THROW);
+		answer("test");
+		testException();
 		asm.jcc(Cc.e, handler);
+	};
+	/** Ends the function past its handlers unless the flag in RAX says that it goes on. */
+	const leaveUnlessEntered = () => {
+		answer("flag");
+		asm.test(8, RAX, RAX);
+		asm.jcc(Cc.e, exceptionExit);
 	};
 	const helperResult = (value: number) => {
 		storeResult(value, RAX);
@@ -2069,8 +2083,8 @@ export function generateX64(
 			}
 			case Op.Exception:
 				callHelper("catch");
-				// A termination stays pending and leaves the function past every handler.
-				asm.aluImm("cmp", 8, memory(VM, VM_COMPLETION_KIND_OFFSET), COMPLETION_THROW);
+				answer("terminated");
+				testException();
 				asm.jcc(Cc.e, exceptionExit);
 				storeResult(value, RAX);
 				return;
@@ -2138,7 +2152,7 @@ export function generateX64(
 
 	/** Returns, which leaves a pending exception to the caller's own test. */
 	function epilogue(): void {
-		untested = undefined;
+		if (unanswered !== undefined) answer("return");
 		asm.storeImm(64, record(FrameRecord.descriptor), 0);
 		asm.load(64, RBX, at(saveBase));
 		asm.leave();
@@ -2156,7 +2170,10 @@ export function generateX64(
 		asm.aluImm("add", 64, RAX, frameSize);
 		asm.alu("cmp", 64, RSP, RAX);
 		asm.jcc(Cc.ae, fits);
+		beginExit(HELPERS.stackOverflow);
 		asm.call(helper("stackOverflow"));
+		endExit(HELPERS.stackOverflow);
+		answer("leave");
 		asm.movImm(RAX, Value.undefined);
 		asm.leave();
 		asm.ret();
@@ -2253,8 +2270,7 @@ export function generateX64(
 		later(() => {
 			asm.bind(slow);
 			callHelper("enter", 2 * pollPosition(ir, block));
-			asm.test(8, RAX, RAX);
-			asm.jcc(Cc.e, exceptionExit);
+			leaveUnlessEntered();
 			asm.jmp(resume);
 		});
 	};
@@ -2268,7 +2284,7 @@ export function generateX64(
 		const next = block + 1 < ir.blocks ? blockLabels[block + 1] : undefined;
 		for (let value = ir.blockStart[block]!; value <= last; value++) {
 			emitOperation(value, next);
-			requireTested();
+			requireAnswered();
 		}
 	}
 	while (deferred.length > 0) {
@@ -2276,7 +2292,7 @@ export function generateX64(
 		deferred = [];
 		for (const code of pending) {
 			code();
-			requireTested();
+			requireAnswered();
 		}
 	}
 
@@ -2289,8 +2305,7 @@ export function generateX64(
 			? { words: parameters.map((value) => slotBase + 8 * value) }
 			: undefined,
 	);
-	asm.test(8, RAX, RAX);
-	asm.jcc(Cc.e, exceptionExit);
+	leaveUnlessEntered();
 	asm.jmp(entered);
 
 	// Only what it returns is live, and the helper roots that.
@@ -2303,7 +2318,10 @@ export function generateX64(
 			asm.load(64, RDX, at(argsSlot));
 			asm.movImm(RCX, BigInt(further));
 		}
-		asm.call(helper(further > 0 ? "leaveFields" : "leave"));
+		const leave = further > 0 ? "leaveFields" : "leave";
+		beginExit(HELPERS[leave]);
+		asm.call(helper(leave));
+		endExit(HELPERS[leave]);
 		epilogue();
 	}
 

@@ -9,9 +9,13 @@ let effects = 0;
 const effect = (name) => {
 	log.push(name + " " + ++effects);
 };
+// The native test defines this to see that the garbage in between is collected.
+const churning = globalThis.churning ?? (() => {});
 const churn = () => {
 	let last;
+	churning(false);
 	for (let i = 0; i < 12; i++) last = { i, list: [i, "s" + i] };
+	churning(true);
 	return last.list.length;
 };
 class Source {

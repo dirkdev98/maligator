@@ -9,7 +9,7 @@ import {
 } from "../../src/compiler/abi.ts";
 import { familyInputs, solveProgram } from "../../src/compiler/compile.ts";
 import type { EmittedFamily } from "../../src/compiler/compile.ts";
-import { exitTraces } from "../../src/compiler/exits.ts";
+import { exitOf } from "../../src/compiler/exits.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import type { X64Features } from "../../src/compiler/x64/codegen.ts";
 import { emitFamilyX64 } from "../../src/compiler/x64/compile.ts";
@@ -25,7 +25,7 @@ const SITES = elfName(SITE_SYMBOL);
 const FRAMES = elfName(FRAMES_SYMBOL);
 const TRACELESS_HELPERS = new Set(
 	Object.values(HELPERS)
-		.filter((helper) => !exitTraces(helper))
+		.filter((helper) => !exitOf(helper).traces)
 		.map(elfName),
 );
 const DEFINITION_SECTION = "mal_poc_defs";

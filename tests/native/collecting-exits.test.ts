@@ -18,7 +18,7 @@ afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 const PROGRAM = "tests/local/collecting-exits.js";
 
 test.each(["conservative", "precise"] as const)(
-	"every call has its effects once and leaves the root stacks as it found them with %s roots",
+	"every exit collects, has its effects once and leaves the root stacks as it found them with %s roots",
 	(nativeStackRoots) => {
 		const { binaryPath } = buildNativeBinaryResult({
 			fixture: PROGRAM,
@@ -30,7 +30,8 @@ test.each(["conservative", "precise"] as const)(
 		});
 		// The program numbers its effects.
 		const expected = nodeReferenceOutput([PROGRAM]);
-		for (const env of [{}, STRESS_ENV])
+		// The runtime counts its collections only for its statistics.
+		for (const env of [{}, { ...STRESS_ENV, MAL_GC_STATS: "1" }])
 			expect(runToStdout(binaryPath, { env, timeoutMs: 120_000 })).toBe(expected);
 	},
 );

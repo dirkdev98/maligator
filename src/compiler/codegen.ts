@@ -227,16 +227,14 @@ import { effectsOf, OBSERVABLE } from "./effects.ts";
 import type { EffectFacts } from "./effects.ts";
 import {
 	describeExitRoots,
-	exitCollects,
-	exitLeaves,
 	exitIsShared,
-	exitThrows,
-	exitTraces,
+	exitOf,
 	NO_READ,
 	operationRead,
 	pollPosition,
+	publishesRoots,
 } from "./exits.ts";
-import type { ExitSite } from "./exits.ts";
+import type { Exit, ExitSite } from "./exits.ts";
 import { ENTRY_LAUNCHER } from "./graph.ts";
 import {
 	isConstant,
@@ -853,6 +851,20 @@ function truthinessCalls(type: number): boolean {
 	);
 }
 
+/**
+ * The private reads among which `count` guards go: the first in the source, so that neither
+ * the order of the blocks nor that of the versions decides.
+ */
+function firstPrivateReads(ir: FamilyIr, count: number): ReadonlySet<number> {
+	const reads: Array<number> = [];
+	for (let index = 0; index < ir.length; index++)
+		if (ir.op[index] === Op.Runtime && RUNTIME[ir.a[index]!]!.name === "loadPrivate")
+			reads.push(index);
+	if (reads.length > count)
+		reads.sort((a, b) => ir.position[a]! - ir.position[b]! || a - b);
+	return new Set(reads.slice(0, count));
+}
+
 export function generate(
 	ir: FamilyIr,
 	inputs: CodegenInputs,
@@ -1055,7 +1067,18 @@ function emit(
 	const returnsDouble = ir.signature?.returns === Type.number;
 	let current = first;
 	/** The guards left for the operations after this one, in every version together. */
-	let guards: number | undefined;
+	let guards = 0;
+	let guarded: ReadonlySet<number> | undefined;
+	/** Whether the private read at `index` gets a guard. */
+	const takesGuard = (index: number): boolean => {
+		if (guarded === undefined) {
+			guards = Math.max(0, inputs.guards());
+			guarded = firstPrivateReads(ir, guards);
+		}
+		if (guards === 0 || !guarded.has(index)) return false;
+		guards--;
+		return true;
+	};
 	let blockLabels: Array<number> = [];
 	/** The block emitted after the current one in the current version, or -1. */
 	let following = -1;
@@ -1186,21 +1209,29 @@ function emit(
 		load(TAG, rootBase + RootFrame.prev);
 		asm.emit(str(TAG, VM, VM_ROOT_FRAME_HEAD_OFFSET));
 	};
-	/** The last helper or function called whose exception the code after it has yet to test. */
-	let untested: string | undefined;
-	const requireTested = () => {
-		if (untested !== undefined)
-			throw new Error(`${ir.name}: v${site} ignores an exception of ${untested}`);
+	/** The last helper or function called whose exception the code after it has yet to answer. */
+	let unanswered: string | undefined;
+	const requireAnswered = () => {
+		if (unanswered !== undefined)
+			throw new Error(`${ir.name}: v${site} ignores an exception of ${unanswered}`);
+	};
+	/** Refuses code that answers an exception in another way than its exit describes. */
+	const answer = (as: Exit["answer"]) => {
+		if (unanswered === undefined || exitOf(unanswered).answer !== as)
+			throw new Error(`${ir.name}: v${site} has no exception to ${as}`);
+		unanswered = undefined;
 	};
 	/** What an exit asks before the call of `symbol`: from the current operation or at `read`. */
-	const beginExit = (symbol: string, read?: number, exit?: ExitSite) => {
-		requireTested();
-		if (exitTraces(symbol)) storePosition();
-		if (exitCollects(symbol)) publishRoots(read ?? operationRead(ir, site), exit);
+	const beginExit = (symbol: string, read?: number, from?: ExitSite) => {
+		requireAnswered();
+		const exit = exitOf(symbol);
+		if (exit.traces) storePosition();
+		if (publishesRoots(exit)) publishRoots(read ?? operationRead(ir, site, exit), from);
 	};
 	const endExit = (symbol: string) => {
-		if (exitCollects(symbol)) unpublishRoots();
-		if (exitThrows(symbol)) untested = symbol;
+		const exit = exitOf(symbol);
+		if (publishesRoots(exit)) unpublishRoots();
+		if (exit.answer !== "none") unanswered = symbol;
 	};
 	const callHelper = (symbol: string, read?: number, exit?: ExitSite) => {
 		beginExit(symbol, read, exit);
@@ -1210,20 +1241,28 @@ function emit(
 	};
 	/** Leaves the block after a call that always throws. */
 	const leaveWithException = (to: number) => {
-		if (untested === undefined || !exitLeaves(untested))
-			throw new Error(`${ir.name}: v${site} leaves after a call that may return`);
-		untested = undefined;
+		answer("leave");
 		asm.b(to);
+	};
+	/** Whether an exception is pending, in the flags. Clobbers x16. */
+	const testException = () => {
+		asm.emit(ldrb(TAG, VM, VM_COMPLETION_KIND_OFFSET), cmpWImm(TAG, COMPLETION_THROW));
 	};
 	/** Leaves for the handler when an exception is pending. Clobbers x16. */
 	const checkException = () => {
 		// Lowering ends a protected block only after operations that may throw, so an
 		// exception it does not expect would skip the handler.
-		if (untested === undefined || exitLeaves(untested) || !mayThrow(ir.op[site]!))
+		if (!mayThrow(ir.op[site]!))
 			throw new Error(`${ir.name}: v${site} tests for an exception it cannot throw`);
-		untested = undefined;
-		asm.emit(ldrb(TAG, VM, VM_COMPLETION_KIND_OFFSET), cmpWImm(TAG, COMPLETION_THROW));
+		answer("test");
+		testException();
 		branchTo(Cond.EQ, handler);
+	};
+	/** Ends the function past its handlers unless the flag in w0 says that it goes on. */
+	const leaveUnlessEntered = () => {
+		answer("flag");
+		asm.emit(tstByte(0));
+		branchTo(Cond.EQ, exceptionExit);
 	};
 	/**
 	 * Code out of line that is the same at every site of its kind, emitted once behind
@@ -1258,28 +1297,35 @@ function emit(
 				preciseRoots: exitRoots !== undefined,
 			}));
 	const callShared = (body: SharedBody) => {
+		requireAnswered();
 		body.used = true;
-		if (body.helper !== undefined && exitTraces(body.helper))
+		const exit = body.helper === undefined ? undefined : exitOf(body.helper);
+		if (exit?.traces)
 			asm.movInt32(3, positionRow(inputs.positions, ir.position[site]!) + 1);
-		if (body.helper !== undefined && exitLeaves(body.helper)) asm.b(body.label);
+		if (exit?.answer === "leave") asm.b(body.label);
 		else asm.blLocal(body.label);
 	};
 	/** A shared call of `helper`, whose site passed its position in w3 if the exit traces. */
 	const emitSharedCall = ({ label, helper }: SharedBody, passOperands: () => void) => {
+		requireAnswered();
 		asm.bind(label);
-		if (exitTraces(helper!)) asm.emit(sturW(3, FP, FrameRecord.position));
+		const exit = exitOf(helper!);
+		if (exit.traces) asm.emit(sturW(3, FP, FrameRecord.position));
 		passOperands();
-		if (exitLeaves(helper!)) {
-			asm.emit(mov(0, VM));
+		asm.emit(mov(0, VM));
+		if (exit.answer === "leave") {
 			asm.bl(helper!);
-			asm.b(exceptionExit);
+			endExit(helper!);
+			leaveWithException(exceptionExit);
 			return;
 		}
-		asm.emit(mov(0, VM), stpPre(FP, LR, SP, -16));
+		asm.emit(stpPre(FP, LR, SP, -16));
 		asm.bl(helper!);
 		asm.emit(ldpPost(FP, LR, SP, 16));
-		if (exitThrows(helper!)) {
-			asm.emit(ldrb(TAG, VM, VM_COMPLETION_KIND_OFFSET), cmpWImm(TAG, COMPLETION_THROW));
+		endExit(helper!);
+		if (exit.answer !== "none") {
+			answer("test");
+			testException();
 			// The exit follows the shared bodies, whatever the size of the function.
 			asm.bcond(Cond.EQ, exceptionExit);
 		}
@@ -3098,8 +3144,7 @@ function emit(
 				if (at >= DOUBLE_BASE) loadDouble(at - DOUBLE_BASE, offset);
 				else load(at, offset);
 			}
-			asm.emit(tstByte(0));
-			branchTo(Cond.EQ, exceptionExit);
+			leaveUnlessEntered();
 			asm.b(resume);
 		});
 	};
@@ -3140,7 +3185,7 @@ function emit(
 				while (entry < entries.length && entries[entry]!.after + 1 === index)
 					asm.bind(entries[entry++]!.label);
 				emitOperation(block, index);
-				requireTested();
+				requireAnswered();
 			}
 		}
 		while (deferred.length > 0) {
@@ -3148,7 +3193,7 @@ function emit(
 			deferred = [];
 			for (const code of pending) {
 				code();
-				requireTested();
+				requireAnswered();
 			}
 		}
 	};
@@ -4285,8 +4330,7 @@ function emit(
 						return;
 					}
 				}
-				if (name === "loadPrivate" && (guards ??= inputs.guards()) > 0) {
-					guards--;
+				if (name === "loadPrivate" && takesGuard(index)) {
 					const miss = asm.label();
 					const done = asm.label();
 					const object = readBoxed(ir.operands[b]!, T0);
@@ -4869,11 +4913,8 @@ function emit(
 			}
 			case Op.Exception:
 				callHelper(HELPERS.catch);
-				// A termination stays pending and leaves the function past every handler.
-				asm.emit(
-					ldrb(TAG, VM, VM_COMPLETION_KIND_OFFSET),
-					cmpWImm(TAG, COMPLETION_THROW),
-				);
+				answer("terminated");
+				testException();
 				branchTo(Cond.EQ, exceptionExit);
 				resultBoxed(index, 0);
 				return;
@@ -4894,7 +4935,10 @@ function emit(
 		if ((frameSize & 0xfff) !== 0) asm.emit(addImm(TAG, TAG, frameSize & 0xfff));
 		asm.emit(movSp(T0, SP), cmp(T0, TAG));
 		asm.bcond(Cond.HS, fits);
+		beginExit(HELPERS.stackOverflow);
 		asm.bl(HELPERS.stackOverflow);
+		endExit(HELPERS.stackOverflow);
+		answer("leave");
 		asm.movConstant(0, Value.undefined);
 		asm.emit(movSp(SP, FP), ldpPost(FP, LR, SP, 16), RET);
 		asm.bind(fits);
@@ -4983,8 +5027,7 @@ function emit(
 		0,
 		ir.signature === undefined ? { words: parameters.map(slot) } : undefined,
 	);
-	asm.emit(tstByte(0));
-	branchTo(Cond.EQ, exceptionExit);
+	leaveUnlessEntered();
 	if (inRegisters) spillParameters(load, loadDouble);
 	asm.b(entered);
 
@@ -5001,7 +5044,10 @@ function emit(
 			load(2, argsSlot);
 			asm.movInt32(3, further);
 		}
-		asm.bl(further > 0 ? HELPERS.leaveFields : HELPERS.leave);
+		const leave = further > 0 ? HELPERS.leaveFields : HELPERS.leave;
+		beginExit(leave);
+		asm.bl(leave);
+		endExit(leave);
 		if (returnsDouble) loadDouble(D0, slot(0));
 		epilogue();
 	}
@@ -5035,7 +5081,7 @@ function emit(
 
 	/** Returns, which leaves a pending exception to the caller's own test. */
 	function epilogue(): void {
-		untested = undefined;
+		if (unanswered !== undefined) answer("return");
 		asm.emit(stur(ZR, FP, FrameRecord.descriptor));
 		savedGeneral.forEach((reg, entry) => load(reg, saveBase + entry * 8));
 		savedDouble.forEach((reg, entry) =>

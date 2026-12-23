@@ -1,6 +1,6 @@
 import { HELPERS } from "./abi.ts";
 import type { FamilyAnalysis } from "./analysis.ts";
-import { mayCollect } from "./effects.ts";
+import { mayCollect, mayReenter } from "./effects.ts";
 import { Op, successors } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { liveAfter } from "./regalloc.ts";
@@ -13,83 +13,111 @@ import {
 } from "./root-map.ts";
 import type { RootInputs } from "./root-map.ts";
 
-/**
- * What a call out of compiled code asks of the code that makes it. Both backends
- * publish roots, store a position and test for an exception by this one description,
- * so an exit cannot be a leaf in one of them and collect in the other.
- */
-const Exit = {
+/** What the code after a call does about an exception that is pending then. */
+type Answer =
+	/** Nothing: a call of this kind leaves none behind. */
+	| "none"
+	/** It tests for one and leaves for the site's own handler. */
+	| "test"
+	/** There always is one, so it leaves for the handler without a test. */
+	| "leave"
 	/**
-	 * May allocate or run code that does, and the collector runs then: what the function
-	 * still needs has to be a root.
+	 * The call returned a flag. When that is false, the program is being stopped or the
+	 * function had no stack to start on, and it ends past every handler of its own.
 	 */
-	collects: 1,
+	| "flag"
+	/** It tests, but only the end of the program is pending, which passes every handler. */
+	| "terminated"
+	/** The function returns with what the call made of it, and its caller tests. */
+	| "return";
+
+/**
+ * What a call out of compiled code does and asks of the code that makes it. Both backends
+ * publish roots, store a position and look for an exception by this one description, so
+ * an exit cannot be a leaf in one of them and collect in the other.
+ */
+export interface Exit {
+	/** The collector may run during the call. */
+	readonly collects: boolean;
+	/** Code of the program may run during the call and change every object it reaches. */
+	readonly reenters: boolean;
+	/**
+	 * What the function still needs is a root without its help. Otherwise it publishes
+	 * what is live across a call that collects.
+	 */
+	readonly rooted: boolean;
 	/**
 	 * May capture a stack trace, in code of the program or for an error it creates: the
 	 * frame has to name the site's position.
 	 */
-	traces: 2,
-	/** May come back with an exception pending, which goes to the site's own handler. */
-	throws: 4,
-	/**
-	 * Always comes back with an exception pending, so the code after it leaves for the
-	 * handler without a test, and a shared body for it never returns to a site.
-	 */
-	leaves: 8,
-} as const;
+	readonly traces: boolean;
+	readonly answer: Answer;
+}
 
+const LEAF: Exit = {
+	collects: false,
+	reenters: false,
+	rooted: false,
+	traces: false,
+	answer: "none",
+};
 /** What a call nobody described asks, and so does every call of a function. */
-const ANYTHING = Exit.collects | Exit.traces | Exit.throws;
+const ANYTHING: Exit = {
+	collects: true,
+	reenters: true,
+	rooted: false,
+	traces: true,
+	answer: "test",
+};
+/** Makes an object, or an error when that fails, and runs no code of the program. */
+const CREATES: Exit = { ...ANYTHING, reenters: false };
+/** Interns or creates a value the program does not see being made. */
+const INTERNS: Exit = { ...LEAF, collects: true };
 
-const HELPER_EXITS: ReadonlyMap<string, number> = new Map([
-	[HELPERS.toBoolean, 0],
+const HELPER_EXITS: ReadonlyMap<string, Exit> = new Map([
+	[HELPERS.toBoolean, LEAF],
 	// Flattening a string takes memory that the collector does not hand out.
-	[HELPERS.strictEquals, 0],
-	[HELPERS.stringEqualsCodeUnit, 0],
-	[HELPERS.codeUnit, 0],
-	[HELPERS.cachedCodeUnit, 0],
-	[HELPERS.captureStore, 0],
-	[HELPERS.catch, 0],
-	[HELPERS.resume, 0],
+	[HELPERS.strictEquals, LEAF],
+	[HELPERS.stringEqualsCodeUnit, LEAF],
+	[HELPERS.codeUnit, LEAF],
+	[HELPERS.cachedCodeUnit, LEAF],
+	[HELPERS.captureStore, LEAF],
+	[HELPERS.catch, { ...LEAF, answer: "terminated" }],
+	[HELPERS.resume, LEAF],
 	// The value it throws has its trace already.
-	[HELPERS.throw, Exit.throws | Exit.leaves],
+	[HELPERS.throw, { ...LEAF, answer: "leave" }],
 	// Code asks for these once it found the binding empty.
-	[HELPERS.throwUninitialized, ANYTHING | Exit.leaves],
-	[HELPERS.moduleRead, ANYTHING | Exit.leaves],
-	// These intern or create a value the program does not see being made.
-	[HELPERS.string, Exit.collects],
-	[HELPERS.functionValue, Exit.collects],
-	[HELPERS.typeof, Exit.collects],
-	// The prologue stored the position that an overflow at the entry is traced to. The
-	// answer is a flag, and a refusal leaves the function past every handler.
-	[HELPERS.enter, Exit.collects],
-	// These two collect, but nothing of the function needs a root: one runs before there
-	// is a frame, the other once only the result is left, which it roots itself.
-	[HELPERS.stackOverflow, Exit.throws | Exit.leaves],
-	[HELPERS.leave, 0],
-	[HELPERS.leaveFields, 0],
+	[HELPERS.throwUninitialized, { ...CREATES, answer: "leave" }],
+	[HELPERS.moduleRead, { ...CREATES, answer: "leave" }],
+	[HELPERS.moduleBinding, CREATES],
+	[HELPERS.string, INTERNS],
+	[HELPERS.functionValue, INTERNS],
+	[HELPERS.typeof, INTERNS],
+	[HELPERS.captures, CREATES],
+	[HELPERS.closure, CREATES],
+	[HELPERS.array, CREATES],
+	[HELPERS.object, CREATES],
+	[HELPERS.newContext, CREATES],
+	[HELPERS.copyContext, CREATES],
+	// The prologue stored the position that an overflow at the entry is traced to.
+	[HELPERS.enter, { ...INTERNS, answer: "flag" }],
+	// Runs before the function has a frame, and nothing of it is live then.
+	[HELPERS.stackOverflow, { ...INTERNS, rooted: true, answer: "leave" }],
+	// Only the result is left, which these root themselves.
+	[HELPERS.leave, { ...INTERNS, rooted: true, answer: "return" }],
+	[HELPERS.leaveFields, { ...INTERNS, rooted: true, answer: "return" }],
+	[HELPERS.await, { ...ANYTHING, answer: "return" }],
+	[HELPERS.generatorComplete, { ...ANYTHING, answer: "return" }],
 ]);
 
-const exitOf = (helper: string): number => HELPER_EXITS.get(helper) ?? ANYTHING;
-
-/** Whether what is live across a call of `helper` has to be published first. */
-export function exitCollects(helper: string): boolean {
-	return (exitOf(helper) & Exit.collects) !== 0;
+/** The description of a call of `symbol`, which is a helper or a function. */
+export function exitOf(symbol: string): Exit {
+	return HELPER_EXITS.get(symbol) ?? ANYTHING;
 }
 
-/** Whether a stack trace may name the site of a call of `helper`. */
-export function exitTraces(helper: string): boolean {
-	return (exitOf(helper) & Exit.traces) !== 0;
-}
-
-/** Whether the code after a call of `helper` has to test for a pending exception. */
-export function exitThrows(helper: string): boolean {
-	return (exitOf(helper) & Exit.throws) !== 0;
-}
-
-/** Whether a call of `helper` always throws, so nothing after it runs. */
-export function exitLeaves(helper: string): boolean {
-	return (exitOf(helper) & Exit.leaves) !== 0;
+/** Whether the function has to publish what is live across the call. */
+export function publishesRoots({ collects, rooted }: Exit): boolean {
+	return collects && !rooted;
 }
 
 /**
@@ -102,7 +130,9 @@ export function exitIsShared(
 	helper: string,
 	site: { readonly leavesFunction: boolean; readonly preciseRoots: boolean },
 ): boolean {
-	return !site.preciseRoots && (site.leavesFunction || !exitThrows(helper));
+	const exit = exitOf(helper);
+	if (site.preciseRoots && publishesRoots(exit)) return false;
+	return site.leavesFunction || exit.answer === "none";
 }
 
 /** One reference the collector has to find while an exit is taken. */
@@ -141,10 +171,21 @@ export interface ExitRoots {
 /** The read position of an exit that belongs to no operation. */
 export const NO_READ = -1;
 
-/** The read position of the exits of operation `index`, which has to expect a collection. */
-export function operationRead(ir: FamilyIr, index: number): number {
-	if (!mayCollect(ir.op[index]!))
+/**
+ * The read position of an exit of operation `index`. The passes before this one moved and
+ * dropped code by what the operation may do, so its code may not call anything that does
+ * more.
+ */
+export function operationRead(
+	ir: FamilyIr,
+	index: number,
+	{ collects, reenters }: Exit,
+): number {
+	const op = ir.op[index]!;
+	if (collects && !mayCollect(op))
 		throw new Error(`${ir.name}: v${index} calls a helper that may collect`);
+	if (reenters && !mayReenter(op))
+		throw new Error(`${ir.name}: v${index} calls a helper that may run other code`);
 	return 2 * index;
 }
 

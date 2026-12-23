@@ -135,6 +135,11 @@ export function mayCollect(op: number): boolean {
 	return (EFFECTS[op]! & Effect.collects) !== 0;
 }
 
+/** Whether an operation's code may run code of the program, on its fast or its slow path. */
+export function mayReenter(op: number): boolean {
+	return (EFFECTS[op]! & Effect.reenters) !== 0;
+}
+
 /** What the caller knows about the values and accesses of the family. */
 export interface EffectFacts {
 	/** Whether converting `value` neither runs code nor throws, which rules out BigInts. */
