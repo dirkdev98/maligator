@@ -11,6 +11,7 @@ import type {
 	AnalysisReport,
 	Question,
 } from "../../src/compiler/analysis.ts";
+import { describeCalls } from "../../src/compiler/calls.ts";
 import { GUARDED_READ_BYTES } from "../../src/compiler/code-size.ts";
 import { emitFamily } from "../../src/compiler/compile.ts";
 import type { TargetOptions } from "../../src/compiler/compile.ts";
@@ -38,6 +39,7 @@ const QUESTIONS: ReadonlyArray<Question> = [
 	"blocks",
 	"predecessors",
 	"dominators",
+	"repeats",
 	"loopChecks",
 	"types",
 	"speculativeTypes",
@@ -392,6 +394,22 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 		const module = lower(SOURCE);
 		emit(module, "f", ARM64);
 		expect(emit(module, "g", ARM64)).toBe(alone);
+	});
+
+	test("both decisions about the copies in a module body share its loops", () => {
+		const source =
+			"const one = (x) => x + 1; let sum = one(globalThis.start); for (let at = 0; at < 9; at++) sum = one(sum); export { sum }";
+		let module!: AnalyzedModule;
+		const reports = observed(() => {
+			module = lower(source);
+			emit(module, "<module>", ARM64);
+		});
+		const readers = reports.filter(
+			({ ir, questions }) =>
+				ir === module.family("<module>") && questions.repeats.requests > 0,
+		);
+		expect(readers.length).toBeGreaterThan(1);
+		expect(computations(readers, "repeats")).toBe(1);
 	});
 
 	test("a backend asks again about SSA that a suspension rewrote", () => {
@@ -765,6 +783,172 @@ describe("ordered uses and phi inputs", () => {
 		expect(forwarded.a[forwarded.op.indexOf(Op.Param)]).toBe(2);
 		const folded = foldedWithout("function f(c, x) { return (c ? x : 1) + 1 }");
 		expect(opNames(folded)).not.toContain("Add");
+	});
+});
+
+describe("phis of a family that another one reads", () => {
+	/** `f` and `g` reach the nested functions through phis of `make`. */
+	const JOINED = `export function make(c, a, b) {
+	const up = (l, r) => l - r, down = (l, r) => r - l;
+	const f = c ? up : down, g = a ? b : c ? down : up;
+	return [(list) => list.sort(f), (x) => f(x, 1) + g(1, x) + 1, (x) => g(x, 2) - 1];
+}
+export class Pair {
+	constructor(x) { this.box = x ? new Pair(0) : new Map() }
+	get() { return this.box.get() }
+}`;
+	const parent = family(JOINED, "make");
+	const child = family("function f(n) { let a = 0; while (a < n) a = a + 1; return a }");
+	/** Its phi index takes a quarter of what a worker keeps. */
+	const huge = lengthened(family("function f(x) { return x }"), 500_000);
+
+	/** Reports what `work` computes, and has the worker drop every answer that waits by then. */
+	function evicting(work: () => void): Array<AnalysisReport> {
+		const reports: Array<AnalysisReport> = [];
+		let isEvicting = false;
+		observeAnalyses((report) => {
+			if (isEvicting) return;
+			reports.push(report);
+			isEvicting = true;
+			// Without an analysis of its own, since the reader's may be live.
+			for (let other = 0; other < 5; other++)
+				FamilyAnalysis.visitPhi(unanswered(huge), "calls", 0, () => true);
+			isEvicting = false;
+		});
+		try {
+			work();
+		} finally {
+			observeAnalyses(undefined);
+		}
+		return reports;
+	}
+
+	function visitedPhis(ir: FamilyIr): Array<Array<[value: number, jump: number]>> {
+		return Array.from({ length: ir.length }, (_, phi) => {
+			const inputs: Array<[number, number]> = [];
+			FamilyAnalysis.visitPhi(ir, "calls", phi, (value, jump, edge) => {
+				expect(edge).toBe(inputs.length);
+				return inputs.push([value, jump]) > 0;
+			});
+			return inputs;
+		});
+	}
+
+	function phisComputedOf(ir: FamilyIr, reports: ReadonlyArray<AnalysisReport>): number {
+		return computations(
+			reports.filter((report) => report.ir === ir),
+			"phis",
+		);
+	}
+
+	test("are computed once while they are kept, and leave the reader's analysis usable", () => {
+		const ir = unanswered(parent);
+		const reports = observed(() => {
+			for (const reader of [unanswered(child), unanswered(child)]) {
+				const analysis = FamilyAnalysis.begin(reader, "calls");
+				const { uses } = analysis;
+				expect(visitedPhis(ir)).toEqual(walkedPhis(ir));
+				expect(visitedPhis(reader)).toEqual(walkedPhis(reader));
+				expect(analysis.uses).toBe(uses);
+				expect(columnUses(analysis)).toEqual(walkedUses(reader));
+				expect([...analysis.types]).toEqual([...solvedTypes(reader)]);
+				analysis.finish();
+			}
+			const next = FamilyAnalysis.begin(ir, "arm64");
+			expect(columnPhis(next)).toEqual(walkedPhis(ir));
+			next.finish();
+		});
+		expect(phisComputedOf(ir, reports)).toBe(1);
+	});
+
+	test("join the answers that wait for that family already", () => {
+		const ir = unanswered(parent);
+		const reports = observed(() => {
+			const first = FamilyAnalysis.begin(ir, "calls");
+			expect(columnUses(first)).toEqual(walkedUses(ir));
+			first.handOver();
+			visitedPhis(ir);
+			const next = FamilyAnalysis.begin(ir, "arm64");
+			expect(columnUses(next)).toEqual(walkedUses(ir));
+			next.finish();
+		});
+		expect(computations(reports, "uses")).toBe(1);
+	});
+
+	test("are visited until the reader has seen enough", () => {
+		let seen = 0;
+		FamilyAnalysis.visitPhi(parent, "calls", parent.op.indexOf(Op.Phi), () => {
+			seen++;
+			return false;
+		});
+		expect(seen).toBe(1);
+	});
+
+	/** Describes the calls of `JOINED` with `quota` revisits for each of its families. */
+	const describeWith = (quota: number) => {
+		const module = lower(JOINED);
+		const families = new Map(
+			module.outline.families
+				.filter(({ name, owner }) => (owner ?? name) === "make")
+				.map(({ name, owner }) => [
+					name,
+					{
+						ir: unanswered(module.family(name)),
+						owner,
+						revisits: new OptionalRevisits(quota),
+					},
+				]),
+		);
+		return {
+			ir: families.get("make")!.ir,
+			run: () => ({
+				described: describeCalls(families),
+				left: [...families.values()].map(({ revisits }) => revisits.left),
+			}),
+		};
+	};
+
+	test("serve all its nested functions from one computation", () => {
+		const { ir, run } = describeWith(1_000);
+		expect(phisComputedOf(ir, observed(run))).toBe(1);
+	});
+
+	test("cost a search the same whether they waited, were dropped or were never asked for", () => {
+		const found = new Set<string>();
+		for (let quota = 0; quota <= 40; quota += 4) {
+			const asked = describeWith(quota);
+			visitedPhis(asked.ir);
+			const waited = asked.run();
+			expect(describeWith(quota).run(), `with ${quota}`).toEqual(waited);
+			const { ir, run } = describeWith(quota);
+			let dropped: typeof waited | undefined;
+			const reports = evicting(() => (dropped = run()));
+			expect(phisComputedOf(ir, reports)).toBeGreaterThan(1);
+			expect(dropped, `with ${quota}`).toEqual(waited);
+			found.add(JSON.stringify([...waited.described]));
+		}
+		expect(found.size).toBeGreaterThan(1);
+	});
+
+	test.each<[string, TargetOptions]>([
+		["arm64", ARM64],
+		["x64", { arch: "x86-64", sse41: true }],
+	])("give the same %s code when the worker dropped them", (_, target) => {
+		const compiled = () => {
+			const module = lower(JOINED);
+			return module.outline.families.map((summary) => [
+				summary.name,
+				module.revisits(summary.name),
+				sha256(
+					emitFamily(module, summary.name, localInputs(module.outline, summary), target)
+						.object,
+				),
+			]);
+		};
+		const kept = compiled();
+		let dropped: typeof kept | undefined;
+		evicting(() => (dropped = compiled()));
+		expect(dropped).toEqual(kept);
 	});
 });
 

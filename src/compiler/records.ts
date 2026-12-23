@@ -316,28 +316,11 @@ class RecordFields {
 		group.records.push(record);
 	}
 
-	/** Calls `visit` with what each edge into its block hands to a phi, until it returns false. */
-	#forEachInput(
-		phi: number,
-		block: number,
-		visit: (input: number, from: number, edge: number) => boolean,
-	): void {
-		const { ir } = this.#analysis;
-		const { predecessorStart, predecessors } = this.#analysis.predecessors;
-		const first = predecessorStart[block]!;
-		for (let at = first; at < predecessorStart[block + 1]!; at++) {
-			const from = predecessors[at]!;
-			const jump = ir.blockStart[from + 1]! - 1;
-			const input = ir.operands[ir.b[jump]! + phi - ir.blockStart[block]!]!;
-			if (!visit(input, from, at - first)) return;
-		}
-	}
-
 	#collectUses(record: PrivateRecord): void {
 		const { ir, blockOf, uses } = this.#analysis;
 		const { value, group } = record;
 		if (ir.op[value] === Op.Phi)
-			this.#forEachInput(value, record.home, (input) => {
+			this.#analysis.visitPhi(value, (input) => {
 				this.#reach(input, group);
 				return !group.whole;
 			});
@@ -439,13 +422,13 @@ class RecordFields {
 		const { group } = record;
 		for (let at = first; at < phis.length && !group.whole; at++) {
 			const phi = phis[at]!;
-			this.#forEachInput(phi.field.record.value, phi.block, (input, from, edge) => {
+			this.#analysis.visitPhi(phi.field.record.value, (input, jump, edge) => {
 				if (!this.#spend()) {
 					group.whole = true;
 					return false;
 				}
 				const source = this.#records.get(input)!;
-				this.#decideLeaving(from, {
+				this.#decideLeaving(this.#analysis.blockOf[jump]!, {
 					phi,
 					edge,
 					field: source.fields.get(name) ?? define(source),

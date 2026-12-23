@@ -19,7 +19,6 @@ import {
 	Op,
 	positionRow,
 	RUNTIME,
-	successors,
 	toGraph,
 } from "./ir.ts";
 import type {
@@ -539,7 +538,9 @@ export function chooseCopies(
 	const copies = new Map<number, Copy>();
 	const report = (at: number, callee: string, outcome: CopyDecision["outcome"]) =>
 		observer?.call({ caller: ir.name, callee, position: ir.position[at]!, outcome });
-	const refuses = refusedCopies(ir);
+	let analysis: FamilyAnalysis | undefined;
+	const asked = () => (analysis ??= FamilyAnalysis.begin(ir, "calls", revisits));
+	const refuses = refusedCopies(ir, asked);
 	if (observer !== undefined) {
 		// A call by name without a body to copy has no target.
 		const named = new Set(targets.flatMap(({ request }) => sites[request]!));
@@ -550,13 +551,8 @@ export function chooseCopies(
 		for (const [symbol, at] of callbacks()) report(at, symbol, "builtin");
 	}
 	const candidates: Array<Omit<Copy, "constants"> & { at: number; given: Given }> = [];
-	let analysis: FamilyAnalysis | undefined;
-	const isNumber = (value: number) => {
-		const kinds = kindsByOperation(ir, value);
-		if (kinds !== undefined) return kinds === Type.number;
-		analysis ??= FamilyAnalysis.begin(ir, "calls", revisits);
-		return analysis.types[value] === Type.number;
-	};
+	const isNumber = (value: number) =>
+		(kindsByOperation(ir, value) ?? asked().types[value]) === Type.number;
 	for (const target of targets)
 		for (const at of sites[target.request]!) {
 			const { copy: body, symbol } = target;
@@ -910,23 +906,13 @@ function constantValue(op: number, value: number | string): ConstantValue {
  */
 export function refusedCopies(
 	ir: FamilyIr,
+	analysis: () => FamilyAnalysis,
 ): (at: number) => "handler" | "no gain" | undefined {
-	const isChecked = (block: number) => ir.op[ir.blockStart[block + 1]! - 1] === Op.Check;
-	if (ir.kind !== "module" && ir.name !== COMMONJS_WRAPPER)
-		return (at) => (isChecked(blockHolding(ir, at)) ? "handler" : undefined);
-	// A loop lies between its header and the last block that jumps back to it.
-	const end = new Int32Array(ir.blocks).fill(-1);
-	for (let block = 0; block < ir.blocks; block++)
-		for (const target of successors(ir, block)) end[target] = block;
-	const repeats = new Uint8Array(ir.blocks);
-	for (let block = 0, last = -1; block < ir.blocks; block++) {
-		if (end[block]! >= block) last = Math.max(last, end[block]!);
-		if (block <= last) repeats[block] = 1;
-	}
+	const runsOnce = ir.kind === "module" || ir.name === COMMONJS_WRAPPER;
 	return (at) => {
 		const block = blockHolding(ir, at);
-		if (isChecked(block)) return "handler";
-		return repeats[block] === 0 ? "no gain" : undefined;
+		if (ir.op[ir.blockStart[block + 1]! - 1] === Op.Check) return "handler";
+		return runsOnce && analysis().repeats[block] === 0 ? "no gain" : undefined;
 	};
 }
 

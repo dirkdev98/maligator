@@ -11,7 +11,7 @@ import {
 import type { FamilyIr, PhiIndex, PredecessorIndex, TakerIndex, UseIndex } from "./ir.ts";
 import { LIMITS, shareOf } from "./limits.ts";
 import type { LimitsProfile } from "./limits.ts";
-import { analyzeLoopChecks } from "./loops.ts";
+import { analyzeLoopChecks, repeatedBlocks } from "./loops.ts";
 import type { LoopChecks } from "./loops.ts";
 import { Scratch } from "./scratch.ts";
 import type { Allocator } from "./scratch.ts";
@@ -26,6 +26,8 @@ export type Question =
 	| "blocks"
 	| "predecessors"
 	| "dominators"
+	/** Which blocks a loop may run again. */
+	| "repeats"
 	| "loopChecks"
 	/** The types that hold whatever `Math` calls return. */
 	| "types"
@@ -131,6 +133,7 @@ function openDiary(
 			blocks: none(),
 			predecessors: none(),
 			dominators: none(),
+			repeats: none(),
 			loopChecks: none(),
 			types: none(),
 			speculativeTypes: none(),
@@ -157,10 +160,17 @@ interface Answers {
 	blocks: Int32Array | undefined;
 	predecessors: PredecessorIndex | undefined;
 	dominators: DominatorTree | undefined;
+	repeats: Uint8Array | undefined;
 	loopChecks: LoopChecks | undefined;
 	types: SolvedTypes | undefined;
 	speculativeTypes: SolvedTypes | undefined;
 }
+
+/**
+ * Gets a value that a phi receives, the jump that passes it, and which of the edges into the
+ * phi's block that is, in the order of the blocks they come from. Returns whether to go on.
+ */
+type VisitInput = (value: number, jump: number, edge: number) => boolean;
 
 const NO_REVISITS = { revisits: 0, safety: 0 };
 
@@ -178,6 +188,7 @@ function noAnswers(): Answers {
 		blocks: undefined,
 		predecessors: undefined,
 		dominators: undefined,
+		repeats: undefined,
 		loopChecks: undefined,
 		types: undefined,
 		speculativeTypes: undefined,
@@ -208,7 +219,7 @@ function mapColumns(
 	uint8: (view: Uint8Array) => Uint8Array,
 ): Answers {
 	const { phis, uses, takers, blocks, predecessors, dominators, loopChecks } = answers;
-	const { types, speculativeTypes } = answers;
+	const { types, speculativeTypes, repeats } = answers;
 	return {
 		phis: phis && {
 			phiStart: int32(phis.phiStart),
@@ -244,6 +255,7 @@ function mapColumns(
 			kinds: uint8(speculativeTypes.kinds),
 			revisits: speculativeTypes.revisits,
 		},
+		repeats: repeats && uint8(repeats),
 	};
 }
 
@@ -303,6 +315,28 @@ function takeWaiting(ir: FamilyIr): Waiting {
 	waiting.delete(ir);
 	waitingBytes -= found.bytes;
 	return found;
+}
+
+function phiWork(
+	{ length, blocks }: FamilyIr,
+	{ phiStart, phiValues, phiJumps }: PhiIndex,
+): Pick<QuestionCounts, "visits" | "bytes"> {
+	return {
+		visits: 2 * blocks + length,
+		bytes: phiStart.byteLength + phiValues.byteLength + phiJumps.byteLength,
+	};
+}
+
+/** Calls `visit` with the inputs of `phi` until it returns false. */
+function visitInputs(
+	{ phiStart, phiValues, phiJumps }: PhiIndex,
+	phi: number,
+	visit: VisitInput,
+): void {
+	const first = phiStart[phi]!;
+	const end = phiStart[phi + 1]!;
+	for (let at = first; at < end; at++)
+		if (!visit(phiValues[at]!, phiJumps[at]!, at - first)) return;
 }
 
 /** Whether two equally long revisions read the same values at every operation. */
@@ -436,6 +470,51 @@ export class FamilyAnalysis {
 		wait(to, answers);
 	}
 
+	/**
+	 * Visits the inputs of a phi in any revision, for a consumer that follows a value out of
+	 * the family it works on. The analysis that is live stays so: phis that nobody left are
+	 * computed off its buffer and wait for the next consumer of `ir`. Only those are reported.
+	 */
+	static visitPhi(
+		ir: FamilyIr,
+		consumer: AnalysisConsumer,
+		phi: number,
+		visit: VisitInput,
+	): void {
+		const phis =
+			live?.ir === ir
+				? live.phis
+				: (waiting.get(ir)?.answers.phis ?? FamilyAnalysis.#leavePhis(ir, consumer));
+		visitInputs(phis, phi, visit);
+	}
+
+	static #leavePhis(ir: FamilyIr, consumer: AnalysisConsumer): PhiIndex {
+		const { answers } = takeWaiting(ir);
+		const phis = indexPhis(ir);
+		answers.phis = phis;
+		wait(ir, answers);
+		if (observer === undefined) return phis;
+		const diary = openDiary(observer, losses.get(ir));
+		const because = diary.lost.get("phis");
+		Object.assign(diary.questions.phis, {
+			requests: 1,
+			computations: 1,
+			...phiWork(ir, phis),
+		});
+		diary.lost.set("phis", "evicted");
+		losses.set(ir, diary.lost);
+		observer({
+			ir,
+			consumer,
+			questions: diary.questions,
+			ended: "handed over",
+			liveBytes:
+				buffer.bytes + (live === undefined ? 0 : live.#takenBytes) + waitingBytes,
+			...(because === undefined ? {} : { rebuilt: { question: "phis", because } }),
+		});
+		return phis;
+	}
+
 	/** Continues with what a pass returned: the same analysis when it changed nothing. */
 	replace(ir: FamilyIr): FamilyAnalysis {
 		if (ir === this.ir) return this;
@@ -480,16 +559,17 @@ export class FamilyAnalysis {
 		if (this.#diary !== undefined) this.#diary.questions.phis.requests++;
 		if (this.#answers.phis === undefined) {
 			this.#begin("phis");
-			const { length, blocks } = this.ir;
 			const phis = indexPhis(this.ir, buffer);
 			this.#answers.phis = phis;
-			this.#computed(
-				"phis",
-				2 * blocks + length,
-				phis.phiStart.byteLength + phis.phiValues.byteLength + phis.phiJumps.byteLength,
-			);
+			const { visits, bytes } = phiWork(this.ir, phis);
+			this.#computed("phis", visits, bytes);
 		}
 		return this.#answers.phis;
+	}
+
+	/** Visits the inputs of a phi in this revision. */
+	visitPhi(phi: number, visit: VisitInput): void {
+		visitInputs(this.phis, phi, visit);
 	}
 
 	get uses(): UseIndex {
@@ -560,6 +640,18 @@ export class FamilyAnalysis {
 			this.#computed("dominators", 6 * blocks, 4 * (9 * blocks + 3 * tree.reachable));
 		}
 		return this.#answers.dominators;
+	}
+
+	/** Per block: 1 when a loop may run it again. */
+	get repeats(): Uint8Array {
+		if (this.#diary !== undefined) this.#diary.questions.repeats.requests++;
+		if (this.#answers.repeats === undefined) {
+			this.#begin("repeats");
+			const repeats = repeatedBlocks(this, buffer);
+			this.#answers.repeats = repeats;
+			this.#computed("repeats", this.ir.blocks, repeats.byteLength);
+		}
+		return this.#answers.repeats;
 	}
 
 	/** Which checks of element accesses a guard before their loop can answer. */

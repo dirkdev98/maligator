@@ -251,7 +251,8 @@ interface Body {
 	/** Its call operations. */
 	readonly calls: Array<number>;
 	evaluates: boolean;
-	phis: ReadonlyMap<number, ReadonlyArray<number>> | undefined;
+	/** Whether its phis count as looked at, which the first search that meets one pays for. */
+	joinsRead: boolean;
 }
 
 interface Store {
@@ -399,7 +400,7 @@ class OriginReader {
 				captures: new Map(),
 				calls: [],
 				evaluates: false,
-				phis: undefined,
+				joinsRead: false,
 			});
 		this.bodies = [...this.#byName.values()];
 		for (const body of this.bodies) this.#collect(body);
@@ -543,9 +544,13 @@ class OriginReader {
 				if (a === CommonJSParameter.exports) return [EXPORTS];
 				return a === CommonJSParameter.module ? [Root.module] : NONE;
 			case Op.Phi: {
-				if (body.phis === undefined && !this.#mayLook(ir.blocks)) return NONE;
+				if (!body.joinsRead && !this.#mayLook(ir.blocks)) return NONE;
+				body.joinsRead = true;
+				// Followed after the visit, so that a chain of phis takes no more stack.
+				const inputs: Array<number> = [];
+				FamilyAnalysis.visitPhi(ir, "calls", value, (input) => inputs.push(input) > 0);
 				let found: Found = NONE;
-				for (const input of phiInputs(body).get(value)!) {
+				for (const input of inputs) {
 					if (found === SEVERAL || this.#stopped) break;
 					found = join(found, this.originOf(body, input));
 				}
@@ -888,38 +893,17 @@ class OriginReader {
 /** Whether `value` is, or may be through a phi, the result of a `new`. */
 function isConstructed(body: Body, value: number, depth: number): boolean {
 	const { ir } = body;
-	if (ir.op[value] === Op.Phi)
-		return (
-			depth < 3 &&
-			phiInputs(body)
-				.get(value)!
-				.some((input) => isConstructed(body, input, depth + 1))
-		);
-	return ir.op[value] === Op.Runtime && ir.a[value] === Runtime.construct;
-}
-
-/** The inputs of a family's phis, read while the analysis of another family is live. */
-function phiInputs(body: Body): ReadonlyMap<number, ReadonlyArray<number>> {
-	if (body.phis !== undefined) return body.phis;
-	const { ir } = body;
-	const lists = new Map<number, Array<number>>();
-	const phisOf = (block: number) => {
-		const found: Array<Array<number>> = [];
-		for (let index = ir.blockStart[block]!; ir.op[index] === Op.Phi; index++) {
-			const list = lists.get(index) ?? [];
-			lists.set(index, list);
-			found.push(list);
-		}
+	if (ir.op[value] === Op.Phi) {
+		if (depth === 3) return false;
+		body.joinsRead = true;
+		let found = false;
+		FamilyAnalysis.visitPhi(ir, "calls", value, (input) => {
+			found = isConstructed(body, input, depth + 1);
+			return !found;
+		});
 		return found;
-	};
-	for (let block = 0; block < ir.blocks; block++) {
-		const last = ir.blockStart[block + 1]! - 1;
-		if (ir.op[last] !== Op.Jump || ir.c[last] === 0) continue;
-		phisOf(ir.a[last]!).forEach((list, entry) =>
-			list.push(ir.operands[ir.b[last]! + entry]!),
-		);
 	}
-	return (body.phis = lists);
+	return ir.op[value] === Op.Runtime && ir.a[value] === Runtime.construct;
 }
 
 /** Whether a specifier names a runtime module, which has no compiled family to call. */
@@ -961,7 +945,7 @@ function requestsOf(
 	const requests: Array<CallRequest> = [];
 	const sites: Array<Array<number>> = [];
 	const known = new Map<string, Array<number>>();
-	const refuses = refusedCopies(ir);
+	const refuses = refusedCopies(ir, () => analysis);
 	const demands = new Demands(analysis, revisits);
 	for (const index of body.calls) {
 		const exact = ir.op[index] === Op.Call;

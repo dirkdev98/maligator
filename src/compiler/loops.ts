@@ -90,6 +90,24 @@ function isNoView(op: number): boolean {
 }
 
 /**
+ * Per block: 1 when it lies between the header of a loop and the last block that jumps back
+ * to it. Blocks are in reverse postorder, so every block of a loop does, however it is entered.
+ */
+export function repeatedBlocks(
+	{ ir, predecessors: { predecessorStart, predecessors } }: FamilyAnalysis,
+	alloc: Allocator = fresh,
+): Uint8Array {
+	const repeats = alloc.uint8(ir.blocks);
+	for (let block = 0, last = -1; block < ir.blocks; block++) {
+		const end = predecessorStart[block + 1]!;
+		// Predecessors are in order, so the last one is the furthest that jumps back.
+		if (end > predecessorStart[block]!) last = Math.max(last, predecessors[end - 1]!);
+		if (block <= last) repeats[block] = 1;
+	}
+	return repeats;
+}
+
+/**
  * The natural loops of a family. `innermost` and `parent` hold one more than a header's
  * block, or 0: per block, for the smallest loop it is in, a header's own included, and
  * per header, for the loop around that. The loops are numbered so that a loop and those
