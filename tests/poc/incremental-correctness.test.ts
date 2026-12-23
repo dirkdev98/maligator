@@ -1876,15 +1876,15 @@ export function other(at) { return at + 1 }
 	);
 
 	test("a build that lost a reader from its records differs from the control", () => {
+		const values = (value: number) => `export const value = ${value}\n`;
 		const project = sourceProject({
-			"main.js": `import { missing } from "./reader.js"
-for (const s of [7, -1]) console.log(missing(s))
+			"main.js": `import { consume } from "./consumer.js"
+console.log(consume(3))
 `,
-			"pass.js": passingOn(""),
-			"reader.js": `import { pass } from "./pass.js"
-export function missing(s) { return pass(s).end === undefined }
+			"consumer.js": `import { value } from "./values.js"
+${kept}export function consume(x) { mark(); return x * value }
 `,
-			"token.js": token("return { start: s | 0, end: s + 1 | 0 }"),
+			"values.js": values(4),
 		});
 		rebuild(project, "seed");
 		expectControlBytes(project, pack, "seed");
@@ -1897,19 +1897,19 @@ export function missing(s) { return pass(s).end === undefined }
 			};
 		}>(readFileSync(record!.file))!;
 		const { positions, readers } = head.index;
-		const position = positions["reader.js"]!;
+		const position = positions["consumer.js"]!;
 		const filed = Object.entries(readers).filter(([, by]) => by.includes(position));
 		expect(filed.length).toBeGreaterThan(0);
 		for (const [binding, by] of filed)
 			readers[binding] = by.filter((other) => other !== position);
 		new Store(project.store).putRecord("product", key, head);
 
-		edit(project, "pass.js", passingOn("if (s < 0) return { start: 0 }"));
+		edit(project, "values.js", values(8));
 		const stale = rebuild(project, "without the reader");
-		expect(emittedFamilies(stale)).toEqual(["pass.js#pass"]);
+		expect(emittedFamilies(stale)).toEqual([]);
 		const control = controlBuild(project, pack);
-		expect(output(control.output, [])).toBe("false\ntrue\n");
-		expect(output(project.output, [])).toBe("false\nfalse\n");
+		expect(output(control.output, [])).toBe("24\n");
+		expect(output(project.output, [])).toBe("12\n");
 		expect(readFileSync(project.output).equals(control.executable)).toBe(false);
 	});
 });
