@@ -1,4 +1,4 @@
-import { cpSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { editLeaf, leafConstants } from "../../bench/poc/scaling/graph.ts";
@@ -28,6 +28,16 @@ function editFirstLeafOf(target: Project, file: string, offset: number): string 
 	values[0] = offset;
 	editLeaf(target.graph, leaf, values);
 	return path.join(target.graph.root, file);
+}
+
+/**
+ * Saves `text` in one step, as most editors do. A watcher on Linux also reports a file that
+ * was emptied to be written, and a build that reads it then refuses to publish.
+ */
+function save(file: string, text: string): void {
+	const staged = `${file}.saving`;
+	writeFileSync(staged, text);
+	renameSync(staged, file);
 }
 
 function sawChange(file: string) {
@@ -91,7 +101,7 @@ console.log([1, 2].map(() => inverse(${zero})).join())
 		await withWatch(target, pack, [], async (watcher) => {
 			for (const zero of ["-0", "0"]) {
 				const after = watcher.messages.length;
-				writeFileSync(target.graph.entry, use(zero));
+				save(target.graph.entry, use(zero));
 				const report = await watcher.next(sawChange(target.graph.entry), after, 30_000);
 				expect(report?.ok).toBe(true);
 				expect(matchesNode(target)).toBe(true);
