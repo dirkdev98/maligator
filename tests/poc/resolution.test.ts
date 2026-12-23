@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import {
 	existsSync,
 	mkdirSync,
+	readFileSync,
 	realpathSync,
 	renameSync,
 	symlinkSync,
@@ -16,12 +17,17 @@ import type { CliBuild, TraceDocument } from "../../bench/poc/scaling/harness.ts
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 import {
 	build,
+	buildsNative,
 	canLink,
 	cleanCopy,
+	controlBuild,
+	outputs,
 	preparedPack,
 	removeProjects,
+	save,
 	scratchRoot,
 	sourceProject,
+	withRebuilds,
 } from "./support.ts";
 import type { Project } from "./support.ts";
 
@@ -374,5 +380,109 @@ describe.skipIf(!canLink)("R09 module resolution by real path", () => {
 		expect(behaviour(target.output, [], workspace)).toEqual(
 			behaviour(process.execPath, [target.graph.entry], workspace),
 		);
+	});
+});
+
+/** A package whose `exports` names `file`, one of the two it has. */
+function fixturePackage(file: "a.js" | "b.js"): string {
+	return `${JSON.stringify({ name: "fixture-pkg", type: "module", exports: `./${file}` })}\n`;
+}
+
+const MANIFEST = "node_modules/fixture-pkg/package.json";
+
+/** Prints where the package lies, or why it is not found. */
+const QUERY = `try {
+	console.log(import.meta.resolve("fixture-pkg"))
+} catch (error) {
+	console.log(error.code)
+}
+`;
+
+describe.skipIf(!buildsNative)("inputs that an edit adds or drops", () => {
+	let pack = "";
+	beforeAll(() => {
+		pack = preparedPack();
+	}, 30 * 60_000);
+
+	function expectCorrect(target: Project): void {
+		const { product, node } = outputs(target);
+		expect(product).toBe(node);
+		expect(
+			readFileSync(target.output).equals(controlBuild(target, pack).executable),
+		).toBe(true);
+	}
+
+	const queried = (main: string) =>
+		sourceProject({
+			"main.js": main,
+			[MANIFEST]: fixturePackage("a.js"),
+			"node_modules/fixture-pkg/a.js": "",
+			"node_modules/fixture-pkg/b.js": "",
+		});
+
+	test.each(["restart", "watch"] as const)(
+		"on %s, a package query that an edit adds follows a later edit of the manifest",
+		async (mode) => {
+			const target = queried("console.log(0)\n");
+			await withRebuilds(mode, target, pack, async (rebuild) => {
+				await rebuild(() => save(target, { "main.js": QUERY }));
+				expectCorrect(target);
+				await rebuild(() => save(target, { [MANIFEST]: fixturePackage("b.js") }));
+				expect(outputs(target).product).toContain("/fixture-pkg/b.js");
+				expectCorrect(target);
+			});
+		},
+	);
+
+	test.each(["restart", "watch"] as const)(
+		"on %s, a query that an edit adds for a missing package finds it once it appears",
+		async (mode) => {
+			const target = sourceProject({
+				"main.js": "console.log(0)\n",
+				"staged/fixture-pkg/package.json": fixturePackage("a.js"),
+				"staged/fixture-pkg/a.js": "",
+			});
+			await withRebuilds(mode, target, pack, async (rebuild) => {
+				await rebuild(() => save(target, { "main.js": QUERY }));
+				expect(outputs(target).product).toBe("ERR_MODULE_NOT_FOUND\n");
+				await rebuild(() => {
+					const packages = path.join(target.graph.root, "node_modules");
+					renameSync(path.join(target.graph.root, "staged"), packages);
+					return path.join(packages, "fixture-pkg");
+				});
+				expect(outputs(target).product).toContain("/fixture-pkg/a.js");
+				expectCorrect(target);
+			});
+		},
+	);
+
+	test("a query that an edit removed costs one rediscovery and is no input after it", async () => {
+		const target = queried(QUERY);
+		await withRebuilds("restart", target, pack, async (rebuild) => {
+			await rebuild(() => save(target, { "main.js": "console.log(0)\n" }));
+			const dropped = await rebuild(() =>
+				save(target, { [MANIFEST]: fixturePackage("b.js") }),
+			);
+			expect(dropped.counters).toMatchObject({ emissions: 0, linkJobs: 0 });
+			expectCorrect(target);
+			const later = await rebuild(() =>
+				save(target, { [MANIFEST]: fixturePackage("a.js") }),
+			);
+			expect(later.mode).toBe("unchanged");
+			expectCorrect(target);
+		});
+	});
+
+	test("a queried manifest stays an input when a module turns out to be a worker's entry too", async () => {
+		const target = queried(`import { Worker } from "node:worker_threads";
+import "./job.js";
+new Worker(new URL("./job.js", import.meta.url));
+`);
+		save(target, { "job.js": QUERY });
+		await withRebuilds("restart", target, pack, async (rebuild) => {
+			await rebuild(() => save(target, { [MANIFEST]: fixturePackage("b.js") }));
+			expect(outputs(target).product).toContain("/fixture-pkg/b.js");
+			expectCorrect(target);
+		});
 	});
 });

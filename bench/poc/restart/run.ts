@@ -263,7 +263,10 @@ function step(build: CliBuild, withRecord = true) {
 				: round(trace.timings.exit - trace.timings.buildStart!),
 		recordsMs:
 			trace?.timings.records === undefined ? undefined : round(trace.timings.records),
-		validateInputsMs: round(stage("validate-inputs") ?? 0, 2),
+		validateInputsMs: round(
+			(stage("validate-inputs") ?? 0) + (stage("validate-resolutions") ?? 0),
+			2,
+		),
 		counters: Object.fromEntries(
 			COUNTERS.map((name) => [name, trace?.counters[name] ?? 0]),
 		),

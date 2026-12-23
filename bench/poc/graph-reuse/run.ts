@@ -97,6 +97,7 @@ const STAGE_GROUPS: Readonly<Record<string, ReadonlyArray<string>>> = {
 	validation: [
 		"head",
 		"validate-inputs",
+		"validate-resolutions",
 		"verify-archives",
 		"verify-product",
 		"recheck-inputs",

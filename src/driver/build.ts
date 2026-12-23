@@ -507,9 +507,12 @@ interface InputState {
 type ObservedSource = Pick<InputState, "bytes" | "digest">;
 
 /**
- * Reads each input and resolves each path at most once per build, and remembers
- * which ones the product depends on. An input a resident session read before is
- * trusted without reading it while its identity is unchanged, by the rule
+ * Reads each input and resolves each path at most once per build, and is the one record
+ * of which ones the product rests on: what is rechecked before publication and what the
+ * next build validates. Validating the previous head reads its inputs, so a build that
+ * keeps the head's graph rests on them besides what it reads itself, and one that
+ * discovers the graph again calls `forget` first. An input a resident session read
+ * before is trusted without reading it while its identity is unchanged, by the rule
  * `unchangedSince` documents.
  */
 class Observer {
@@ -538,8 +541,9 @@ class Observer {
 		this.#resolved = resolved;
 	}
 
-	/** Validates a resolution without making it part of the new product. */
-	peekResolution(file: string, membership = false): Resolution {
+	/** Resolves `file` to its real path, with the entries of a directory when `membership`. */
+	resolve(file: string, membership = false): Resolution {
+		this.#usedResolutions.add(file);
 		let walked = this.#walked.get(file);
 		if (walked && (!membership || walked.members !== undefined)) return walked;
 		walked = this.#walk(this.#paths, file, membership);
@@ -548,10 +552,13 @@ class Observer {
 		return walked;
 	}
 
-	/** Resolves `file` to its real path as part of the product. */
-	resolve(file: string): Resolution {
-		this.#usedResolutions.add(file);
-		return this.peekResolution(file);
+	/**
+	 * Starts the product's inputs over. What was read stays known, so reading it again
+	 * costs nothing, but whoever caches what it derived from a read has to read again.
+	 */
+	forget(): void {
+		this.#used.clear();
+		this.#usedResolutions.clear();
 	}
 
 	observeDirectory(file: string, entries: ReadonlyArray<Dirent>): void {
@@ -566,17 +573,6 @@ class Observer {
 		this.#resolved.set(file, walked);
 	}
 
-	/**
-	 * Whether `recorded` still resolves alike, walking its path afresh with `paths`,
-	 * which one recheck shares across its resolutions.
-	 */
-	holdsResolution(recorded: Resolution, paths: RealPaths): boolean {
-		return sameResolution(
-			this.#walk(paths, recorded.path, recorded.members !== undefined),
-			recorded,
-		);
-	}
-
 	#walk(paths: RealPaths, file: string, membership: boolean): Resolution {
 		const before = paths.lookups;
 		const walked = paths.resolve(file, membership);
@@ -589,8 +585,8 @@ class Observer {
 		return [...this.#usedResolutions].sort().map((file) => this.#walked.get(file)!);
 	}
 
-	/** Validates an observation without making it part of the new product. */
-	peek(file: string): ObservedSource {
+	read(file: string): ObservedSource {
+		this.#used.add(file);
 		let seen = this.#seen.get(file);
 		if (seen) return seen;
 		const known = this.#inputs.get(file);
@@ -607,7 +603,7 @@ class Observer {
 	 * Other bytes found here are not what the build read, so they are not recorded:
 	 * the session keeps them pending for a build that reads them.
 	 */
-	holds(file: string, digest: string | null): boolean {
+	#holds(file: string, digest: string | null): boolean {
 		const known = this.#inputs.get(file);
 		if (known && known.digest === digest && unchangedInput(file, known)) return true;
 		const state = readInputState(file);
@@ -615,6 +611,26 @@ class Observer {
 		if (state.digest !== digest) return false;
 		this.#inputs.set(file, state);
 		return true;
+	}
+
+	/** The first file of the product that no longer holds what this build read. */
+	changedFile(): string | undefined {
+		for (const file of this.#used) {
+			this.#trace.count("inputsRechecked");
+			if (!this.#holds(file, this.#seen.get(file)!.digest)) return file;
+		}
+		return undefined;
+	}
+
+	/** The first path of the product whose links now lead elsewhere. */
+	changedLink(): string | undefined {
+		const paths = new RealPaths();
+		for (const file of this.#usedResolutions) {
+			const walked = this.#walked.get(file)!;
+			if (!sameResolution(this.#walk(paths, file, walked.members !== undefined), walked))
+				return file;
+		}
+		return undefined;
 	}
 
 	/**
@@ -625,7 +641,7 @@ class Observer {
 	changedInput(files: Iterable<string> = this.#seen.keys()): string | undefined {
 		for (const file of files) {
 			const seen = this.#seen.get(file);
-			if (seen !== undefined && !this.holds(file, seen.digest)) return file;
+			if (seen !== undefined && !this.#holds(file, seen.digest)) return file;
 		}
 		return undefined;
 	}
@@ -636,11 +652,6 @@ class Observer {
 		this.#trace.count("sourceChecks");
 		this.#trace.count("sourceBytesRead", state.bytes?.length ?? 0);
 		return state;
-	}
-
-	read(file: string): ObservedSource {
-		this.#used.add(file);
-		return this.peek(file);
 	}
 
 	observations(): Array<Observation> {
@@ -1488,8 +1499,8 @@ class BuildRun {
 	readonly #checkoutIdentities = new Map<string, string>();
 	/** Whether discovery has placed each early error in the static graph or a dynamic load. */
 	#linksPrepared = false;
-	readonly #packages: Packages;
-	readonly #requiredPackages: Packages;
+	#packages: Packages;
+	#requiredPackages: Packages;
 	readonly #erasedSources = new WeakMap<Uint8Array, string>();
 	readonly #commonJSScans = new Map<
 		string,
@@ -1517,9 +1528,6 @@ class BuildRun {
 	readonly #deferred = new Set<Node>();
 	/** Modules whose calls this build needed and whose record is gone. */
 	readonly #unreadOutlines = new Set<string>();
-	#observations: ReadonlyArray<Observation> | undefined;
-	/** The previous head's resolutions, all still valid, while an incremental build reuses its graph. */
-	#resolutions: ReadonlyArray<Resolution> | undefined;
 	/** Each import list can resolve the same specifier through both module loaders. */
 	readonly #importTargets = new WeakMap<
 		ReadonlyArray<ImportEdge>,
@@ -1534,7 +1542,7 @@ class BuildRun {
 	/**
 	 * The previous head while an incremental build reuses its graph: a module this
 	 * build has no node for is that head's entry, unchanged, so the build creates nodes
-	 * only for the modules its edit reaches.
+	 * only for the modules its edit reaches. Undefined while a build discovers its graph.
 	 */
 	#base: ProductHead | undefined;
 	#program: ProgramFacts | undefined;
@@ -1592,67 +1600,78 @@ class BuildRun {
 				).length > 0
 			)
 				return await this.#rediscover();
-			const { observations, changed, moved } = trace.stage("validate-inputs", () => {
-				const changed: Array<Observation> = [];
-				const observations = previous.observations.map((entry) => {
-					const { digest } = this.#observer.peek(entry.path);
-					if (digest === entry.digest) return entry;
-					changed.push(entry);
-					return { path: entry.path, digest };
-				});
-				const moved = previous.resolutions
-					.filter(
-						(entry) =>
-							!sameResolution(
-								entry,
-								this.#observer.peekResolution(entry.path, entry.members !== undefined),
-							),
-					)
-					.map((entry) => entry.path);
-				return { observations, changed, moved };
-			});
-			trace.details.changedInputs = [...changed.map((entry) => entry.path), ...moved];
-			if (moved.length > 0) trace.details.changedResolutions = moved;
+			const changed = trace.stage("validate-inputs", () =>
+				previous.observations
+					.filter(({ path, digest }) => this.#observer.read(path).digest !== digest)
+					.map((entry) => entry.path),
+			);
 			trace.count("changedFiles", changed.length);
-			// A module whose real path moved has another identity, so its importers load
-			// another module even where no byte changed: only rediscovery rebuilds edges.
-			if (moved.length > 0) {
-				trace.details.rediscoverBecause = moved;
-				return await this.#rediscover();
-			}
+			const resolveAgain = () =>
+				trace.stage("validate-resolutions", () =>
+					previous.resolutions
+						.filter(
+							(entry) =>
+								!sameResolution(
+									entry,
+									this.#observer.resolve(entry.path, entry.members !== undefined),
+								),
+						)
+						.map((entry) => entry.path),
+				);
 			// A production build relinks a development product, so its output stays the
 			// one a clean link produces.
-			if (
+			const verified =
 				changed.length === 0 &&
 				(this.#c.product.placement === "development" ||
 					previous.product.placement === "production")
-			) {
-				const verified = trace.stage("verify-product", () => this.#verifiedProduct());
-				if (verified) {
-					confirmUnchanged(trace, this.#c.destination, verified.product, () =>
-						this.#changedExternalInput(),
-					);
-					const stored = this.#c.previous;
-					// A product whose bytes still match under a new identity, such as after a
-					// `touch`, gets the new one recorded, so the next build need not hash it.
-					if (verified.hashed)
-						this.#recordIdentities(
-							stored.head,
+					? trace.stage("verify-product", () => this.#verifiedProduct())
+					: undefined;
+			// What an unchanged product rests on has to hold under the destination's lock. Its
+			// paths are resolved only there: a second walk costs as much as reading every input.
+			const moved =
+				verified === undefined
+					? resolveAgain()
+					: confirmUnchanged(
+							trace,
+							{
+								destination: this.#c.destination,
+								changedInput: () =>
+									trace.stage("recheck-inputs", () => this.#observer.changedFile()) ??
+									this.#changedExternalInput(),
+								...selectFault(PUBLISH_FAULTS, this.#c.options.fault),
+							},
 							verified.product,
-							stored.identities?.value.archives ?? {},
+							resolveAgain,
 						);
-					else this.committed = stored;
-					trace.mark("records");
-					trace.mark("published");
-					return this.#finish("unchanged", verified.product);
-				}
+			trace.details.changedInputs = [...changed, ...moved];
+			// A module whose real path moved has another identity, so its importers load
+			// another module even where no byte changed: only rediscovery rebuilds edges.
+			if (moved.length > 0) {
+				trace.details.changedResolutions = moved;
+				trace.details.rediscoverBecause = moved;
+				return await this.#rediscover();
 			}
-			const dirty = changed.map((entry) => modulesAt(previous, entry.path));
+			if (verified !== undefined) {
+				const stored = this.#c.previous;
+				// A product whose bytes still match under a new identity, such as after a
+				// `touch`, gets the new one recorded, so the next build need not hash it.
+				if (verified.hashed)
+					this.#recordIdentities(
+						stored.head,
+						verified.product,
+						stored.identities?.value.archives ?? {},
+					);
+				else this.committed = stored;
+				trace.mark("records");
+				trace.mark("published");
+				return this.#finish("unchanged", verified.product);
+			}
+			const dirty = changed.map((file) => modulesAt(previous, file));
 			if (dirty.every((modules) => modules.length > 0))
-				return await this.#incremental(previous, observations, dirty.flat());
-			trace.details.rediscoverBecause = changed
-				.filter((_, index) => dirty[index]!.length === 0)
-				.map((entry) => entry.path);
+				return await this.#incremental(previous, dirty.flat());
+			trace.details.rediscoverBecause = changed.filter(
+				(_, index) => dirty[index]!.length === 0,
+			);
 		}
 		return await this.#rediscover();
 	}
@@ -1668,7 +1687,6 @@ class BuildRun {
 	 */
 	async #incremental(
 		previous: ProductHead,
-		observations: ReadonlyArray<Observation>,
 		dirty: ReadonlyArray<HeadModule>,
 	): Promise<BuildOutcome> {
 		const { trace } = this.#c;
@@ -1697,14 +1715,12 @@ class BuildRun {
 			}
 		}
 		this.#rootDirectory = previous.root;
-		this.#observations = observations;
-		this.#resolutions = previous.resolutions;
 		this.#base = previous;
 		this.#cyclic = new Set(previous.cyclicModules);
 		this.#constants = new Constants(previous);
 		const edited: Array<Node> = [];
 		for (const prior of dirty) {
-			const observed = this.#observer.peek(prior.path);
+			const observed = this.#observer.read(prior.path);
 			if (observed.bytes === null || observed.digest === null)
 				return await this.#rediscover();
 			// An edit adds or removes the module syntax that decides an untyped file's format.
@@ -2018,7 +2034,7 @@ class BuildRun {
 			prior.id,
 			prior.path,
 			prior.role,
-			this.#moduleSource(prior.id, () => this.#observer.peek(prior.path)),
+			this.#moduleSource(prior.id, () => this.#observer.read(prior.path)),
 			prior,
 		);
 		node.exports = prior.exports;
@@ -2052,9 +2068,11 @@ class BuildRun {
 		this.#identityImporters.clear();
 		this.#checkoutIdentities.clear();
 		this.#linksPrepared = false;
-		this.#observations = undefined;
-		this.#resolutions = undefined;
 		this.#base = undefined;
+		this.#observer.forget();
+		// They keep the manifests they read, which the observer then would not see again.
+		this.#packages = new Packages(this.#c.options.conditions);
+		this.#requiredPackages = new Packages(this.#c.options.conditions, "require");
 		this.#headGraph = false;
 		// Node runs the entry from its real path too, unless `--preserve-symlinks-main`.
 		const entry = this.#observer.resolve(this.#c.entry).real ?? this.#c.entry;
@@ -2252,7 +2270,7 @@ class BuildRun {
 		node.exports = shape.exports;
 		// On the previous head's graph the head holds every resolution, validated; an
 		// edited module that imports anything else sends the build to rediscovery.
-		const discovering = this.#observations === undefined;
+		const discovering = this.#base === undefined;
 		const imports: Array<ImportEdge> = [];
 		for (const [index, record] of shape.imports.entries()) {
 			const at = {
@@ -2646,7 +2664,7 @@ class BuildRun {
 		if (outline.workerRequests !== undefined) this.#workerRequestNodes.add(node);
 		this.#nodeWorkers ||= outline.nodeWorkers === true;
 		if (!shaped) this.#adoptShape(node, outline);
-		if (this.#observations === undefined) this.#resolve(node);
+		if (this.#base === undefined) this.#resolve(node);
 	}
 
 	#compile(
@@ -2690,7 +2708,7 @@ class BuildRun {
 				},
 				(error: unknown) => {
 					if (
-						this.#observations !== undefined ||
+						this.#base !== undefined ||
 						node.outline !== undefined ||
 						!(error instanceof CompileError) ||
 						error.diagnostics.some(({ earlyError }) => earlyError === undefined)
@@ -2865,7 +2883,7 @@ class BuildRun {
 		for (const summary of node.outline.families)
 			diagnostics.push(...familyDiagnostics(scope, node.outline, summary));
 		if (diagnostics.length > 0) {
-			if (this.#observations === undefined && this.#constants === undefined) {
+			if (this.#base === undefined && this.#constants === undefined) {
 				node.resolving = false;
 				this.#deferred.add(node);
 				return;
@@ -3405,7 +3423,7 @@ class BuildRun {
 			while (this.#work.size > 0) await Promise.all([...this.#work]);
 			this.#rethrow();
 			this.#stopIfStale();
-			if (this.#observations === undefined && this.#constants === undefined) {
+			if (this.#base === undefined && this.#constants === undefined) {
 				const discovered = this.#discoverWorkers();
 				this.#rethrow();
 				if (discovered || this.#work.size > 0) continue;
@@ -3496,6 +3514,17 @@ class BuildRun {
 		}
 	}
 
+	/** The first input of the product, whatever read it, that no longer holds what this build found. */
+	#changedInput(): string | undefined {
+		return (
+			this.#c.trace.stage(
+				"recheck-inputs",
+				() => this.#observer.changedFile() ?? this.#observer.changedLink(),
+			) ?? this.#changedExternalInput()
+		);
+	}
+
+	/** The first input that the observer doesn't read which changed. */
 	#changedExternalInput(): string | undefined {
 		return (
 			this.#c.changedConfig?.() ??
@@ -3547,20 +3576,12 @@ class BuildRun {
 		// Nothing links, publishes or persists unless every reference resolves.
 		trace.stage("symbol-check", () => this.#checkSymbols());
 		this.#countChangedObjects();
-		const observations = this.#observations ?? this.#observer.observations();
-		const resolutions = this.#resolutions ?? this.#observer.resolutions();
 		const publication: Publication = {
 			output: this.#c.output,
 			destination: this.#c.destination,
-			changedInput: () =>
-				trace.stage("recheck-inputs", () =>
-					this.#changedInput(observations, resolutions),
-				) ?? this.#changedExternalInput(),
+			changedInput: () => this.#changedInput(),
 			prepare: () => trace.stage("persist-modules", () => this.#persistModules()),
-			commit: (product) =>
-				trace.stage("persist", () =>
-					this.#persistHead(observations, resolutions, product),
-				),
+			commit: (product) => trace.stage("persist", () => this.#persistHead(product)),
 			published: (product) =>
 				trace.stage("record-identities", () => this.#published(product)),
 			...selectFault(PUBLISH_FAULTS, this.#c.options.fault),
@@ -4071,26 +4092,6 @@ class BuildRun {
 		return ordered;
 	}
 
-	/**
-	 * The first observed input whose bytes on disk differ from what this build read,
-	 * or the first resolved path whose links now lead elsewhere.
-	 */
-	#changedInput(
-		observations: ReadonlyArray<Observation>,
-		resolutions: ReadonlyArray<Resolution>,
-	): string | undefined {
-		for (const observation of observations) {
-			this.#c.trace.count("inputsRechecked");
-			if (!this.#observer.holds(observation.path, observation.digest))
-				return observation.path;
-		}
-		const paths = new RealPaths();
-		for (const resolution of resolutions) {
-			if (!this.#observer.holdsResolution(resolution, paths)) return resolution.path;
-		}
-		return undefined;
-	}
-
 	#symbols(module: Linked): ReadonlyArray<string> {
 		if (!isNode(module)) return module.symbols;
 		if (module.families)
@@ -4417,11 +4418,7 @@ class BuildRun {
 	 * head's graph writes new entries for its nodes only and updates the index lists
 	 * they change; any other build indexes the graph it discovered.
 	 */
-	#persistHead(
-		observations: ReadonlyArray<Observation>,
-		resolutions: ReadonlyArray<Resolution>,
-		product: CommittedProduct,
-	): void {
+	#persistHead(product: CommittedProduct): void {
 		const { options, productKey, trace } = this.#c;
 		if (options.persistence === "off") return;
 		const entries = new Map<string, HeadModule>();
@@ -4480,8 +4477,8 @@ class BuildRun {
 			...(this.#cyclic.size > 0 ? { cyclicModules: [...this.#cyclic] } : {}),
 			root: this.#rootDirectory,
 			entry: this.#c.entry,
-			observations,
-			resolutions,
+			observations: this.#observer.observations(),
+			resolutions: this.#observer.resolutions(),
 			modules,
 			index,
 			product: {

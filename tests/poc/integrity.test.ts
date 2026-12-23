@@ -7,6 +7,7 @@ import {
 	readdirSync,
 	readFileSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import * as path from "node:path";
@@ -23,10 +24,12 @@ import {
 	exited,
 	linkCommand,
 	matchesNode,
+	outputs,
 	preparedPack,
 	project,
 	recordValue,
 	removeProjects,
+	sourceProject,
 	startBuild,
 	stopped,
 } from "./support.ts";
@@ -180,6 +183,46 @@ describe.skipIf(!buildsNative)("publication", () => {
 		expect(matchesOracle(target.output, expected).ok).toBe(true);
 		expect(build(target, pack).status).toBe(0);
 		expect(matchesNode(target)).toBe(true);
+	});
+
+	/** A build of an unchanged program, paused before it takes the lock to confirm the product. */
+	async function pausedUnchanged(target: Project) {
+		expect(build(target, pack).status).toBe(0);
+		const paused = startBuild(target, pack, ["--fault", "stop-before-publish"]);
+		await stopped(paused.child);
+		return paused;
+	}
+
+	test("an unchanged build whose source changed before it confirmed fails and leaves the product to the next build", async () => {
+		const target = project();
+		const expected = oracle(target.graph.entry, INPUTS);
+		const stale = await pausedUnchanged(target);
+		editSameSize(target, "lib/m03.js");
+		stale.child.kill("SIGCONT");
+		expect((await exited(stale.child)).code).toBe(1);
+		expect(traceOf(stale).error).toContain(path.join(target.graph.root, "lib/m03.js"));
+		expect(matchesOracle(target.output, expected).ok).toBe(true);
+		expect(build(target, pack).status).toBe(0);
+		expect(matchesNode(target)).toBe(true);
+	});
+
+	test("an unchanged build whose link moved before it confirmed builds what the link names now", async () => {
+		const target = sourceProject({
+			"value.js": "export const value = 1\n",
+			"other.js": "export const value = 2\n",
+			"main.js": 'import { value } from "./link.js"\nconsole.log(value)\n',
+		});
+		const link = path.join(target.graph.root, "link.js");
+		symlinkSync("value.js", link);
+		const rebuilt = await pausedUnchanged(target);
+		rmSync(link);
+		symlinkSync("other.js", link);
+		rebuilt.child.kill("SIGCONT");
+		// It pauses again before it publishes the program it now builds.
+		await stopped(rebuilt.child);
+		rebuilt.child.kill("SIGCONT");
+		expect((await exited(rebuilt.child)).code).toBe(0);
+		expect(outputs(target).product).toBe("2\n");
 	});
 
 	test("an older build of another program never replaces what a newer build published", async () => {

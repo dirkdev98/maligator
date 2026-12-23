@@ -257,6 +257,7 @@ function partsOf(report: WatchMessage, writtenAt: number): Record<Part, number> 
 		pack: "discovery",
 		head: "discovery",
 		"validate-inputs": "discovery",
+		"validate-resolutions": "discovery",
 		"verify-product": "discovery",
 		discover: "discovery",
 		"refresh-constants": "facts",

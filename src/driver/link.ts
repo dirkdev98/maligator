@@ -36,8 +36,8 @@ import { launch, launchAsync } from "./tools.ts";
 import type { Trace } from "./trace.ts";
 
 /**
- * Test-only: stop the build once it linked, so a test can resume, race or cancel it,
- * or kill it right before or right after the executable is replaced.
+ * Test-only: stop the build once it linked or found its product unchanged, so a test can
+ * resume, race or cancel it, or kill it right before or right after the executable is replaced.
  */
 export const PUBLISH_FAULTS = [
 	"stop-before-publish",
@@ -387,21 +387,30 @@ export function republish(
 }
 
 /**
- * Settles a build that found its product at the destination and changed nothing:
- * like any publication it holds only while the build's request is the latest, and
- * the destination must still be the file the build verified.
+ * Settles a build that found its product at the destination and changed nothing: like
+ * any publication it holds only while the build's request is the latest and its inputs
+ * hold what the build read, and the destination must still be the file the build
+ * verified. `resolveAgain` returns the inputs whose path now leads elsewhere. If there
+ * are any, the product isn't confirmed and they are returned for the build to follow.
  */
 export function confirmUnchanged(
 	trace: Trace,
-	destination: DestinationRequest,
+	{
+		destination,
+		changedInput,
+		fault,
+	}: Pick<Publication, "destination" | "changedInput" | "fault">,
 	current: PublishedProduct,
-	changedInput: () => string | undefined,
-): void {
+	resolveAgain: () => ReadonlyArray<string>,
+): ReadonlyArray<string> {
 	const { output } = destination;
-	trace.stage("publish", () => {
+	return trace.stage("publish", () => {
+		if (fault === "stop-before-publish") process.kill(process.pid, "SIGSTOP");
 		const unlock = lockDestination(path.dirname(output), path.basename(output), trace);
 		try {
 			destination.verify();
+			const moved = resolveAgain();
+			if (moved.length > 0) return moved;
 			const changed = changedInput();
 			if (changed !== undefined)
 				throw new Error(`${changed} changed during the build; build again`);
@@ -409,6 +418,7 @@ export function confirmUnchanged(
 			if (identity === undefined || !sameIdentity(identity, current.identity))
 				throw new Error(`${output} changed during the build; build again`);
 			destination.settle();
+			return moved;
 		} finally {
 			unlock();
 		}

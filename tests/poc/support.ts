@@ -7,12 +7,14 @@ import {
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	renameSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { expect, vi } from "vitest";
 import { writeGraph } from "../../bench/poc/scaling/graph.ts";
 import type { GeneratedGraph, GraphOptions } from "../../bench/poc/scaling/graph.ts";
 import {
@@ -22,6 +24,7 @@ import {
 	oracle,
 	requireBuild,
 	resolvePack,
+	WatchProcess,
 } from "../../bench/poc/scaling/harness.ts";
 import type { CliBuild, TraceDocument } from "../../bench/poc/scaling/harness.ts";
 import { sanitizerMode } from "../../src/build-flags.ts";
@@ -363,6 +366,78 @@ export function controlBuild(
 		build(control, pack, ["--workers", "0", "--persist", "off"]),
 	);
 	return { trace, executable: readFileSync(control.output) };
+}
+
+/**
+ * Saves `edits` (path to text) in the sources of `target`, each in one step, and returns
+ * the last file's absolute path. A write in place is several events on Linux. A late one
+ * for a file outside the graph starts another build, whose trace replaces the one a test
+ * is about to read.
+ */
+export function save(target: Project, edits: Readonly<Record<string, string>>): string {
+	let last = "";
+	for (const [file, text] of Object.entries(edits)) {
+		last = path.join(target.graph.root, file);
+		writeFileSync(`${last}.saved`, text);
+		renameSync(`${last}.saved`, last);
+	}
+	return last;
+}
+
+/** Runs `edit`, which returns a path that the build after it reports as changed, and rebuilds. */
+export type Rebuild = (edit: () => string) => TraceDocument | Promise<TraceDocument>;
+
+/**
+ * Builds `target` cold, then gives `use` a way to edit and rebuild it: with a new process
+ * for every build, or in one watch session.
+ */
+export async function withRebuilds(
+	mode: "restart" | "watch",
+	target: Project,
+	pack: string,
+	use: (rebuild: Rebuild) => Promise<void>,
+): Promise<void> {
+	if (mode === "restart") {
+		requireBuild("cold build", build(target, pack));
+		await use((edit) => {
+			const changed = edit();
+			return requireBuild(changed, build(target, pack));
+		});
+		return;
+	}
+	const traceFile = path.join(target.root, "watch.json");
+	const watcher = new WatchProcess({
+		entry: target.graph.entry,
+		output: target.output,
+		store: target.store,
+		pack,
+		args: ["--placement", "production", "--trace", traceFile],
+	});
+	try {
+		expect((await watcher.build(0, 60_000)).ok).toBe(true);
+		await use(async (edit) => {
+			const after = watcher.messages.length;
+			const changed = edit();
+			const report = await watcher.next(
+				({ type, changedInputs }) =>
+					type === "build" &&
+					((changedInputs as Array<string> | undefined) ?? []).includes(changed),
+				after,
+				30_000,
+			);
+			expect(report?.ok, `the watch session rebuilds for ${changed}`).toBe(true);
+			// The report is printed before its trace file is written.
+			return await vi.waitFor(() => {
+				const trace = JSON.parse(readFileSync(traceFile, "utf8")) as TraceDocument & {
+					generation: number;
+				};
+				expect(trace.generation).toBe(report!.generation);
+				return trace;
+			});
+		});
+	} finally {
+		await watcher.quit();
+	}
 }
 
 export function matchesNode(target: Project): boolean {
