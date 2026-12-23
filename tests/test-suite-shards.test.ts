@@ -7,29 +7,16 @@ import {
 	partitionShards,
 	readShardDurations,
 } from "../scripts/test-suite-shards.ts";
-import type { ShardItem, ShardSeconds } from "../scripts/test-suite-shards.ts";
+import type { ShardItem } from "../scripts/test-suite-shards.ts";
 
-function item(id: string, seconds: number, preparations: Array<string> = []): ShardItem {
-	return { id, seconds: { typical: seconds, rebuild: seconds }, preparations };
+function item(id: string, seconds: number): ShardItem {
+	return { id, seconds: { typical: seconds, rebuild: seconds } };
 }
 
-const preparation = (seconds: number) => (): ShardSeconds => ({
-	typical: seconds,
-	rebuild: seconds,
-});
-const free = preparation(0);
-
-function load(
-	shard: Array<string>,
-	items: ReadonlyArray<ShardItem>,
-	preparationSeconds = 0,
-): number {
-	const selected = items.filter((entry) => shard.includes(entry.id));
-	const preparations = new Set(selected.flatMap((entry) => entry.preparations));
-	return (
-		selected.reduce((total, entry) => total + entry.seconds.typical, 0) +
-		preparations.size * preparationSeconds
-	);
+function load(shard: Array<string>, items: ReadonlyArray<ShardItem>): number {
+	return items
+		.filter((entry) => shard.includes(entry.id))
+		.reduce((total, entry) => total + entry.seconds.typical, 0);
 }
 
 describe("test suite shards", () => {
@@ -45,13 +32,13 @@ describe("test suite shards", () => {
 	];
 
 	it("assigns every item to exactly one shard", () => {
-		const shards = partitionShards(items, 3, free);
+		const shards = partitionShards(items, 3);
 		expect(shards).toHaveLength(3);
 		expect(shards.flat().sort()).toEqual(items.map((entry) => entry.id).sort());
 	});
 
 	it("balances recorded durations across shards", () => {
-		const loads = partitionShards(items, 3, free).map((shard) => load(shard, items));
+		const loads = partitionShards(items, 3).map((shard) => load(shard, items));
 		expect(Math.max(...loads) - Math.min(...loads)).toBeLessThanOrEqual(150);
 	});
 
@@ -59,70 +46,29 @@ describe("test suite shards", () => {
 		const equalFiles = Array.from({ length: 10 }, (_, index) =>
 			item(`file-${index}`, 10),
 		);
-		const shards = partitionShards(equalFiles, 2, free, [4, 1]);
+		const shards = partitionShards(equalFiles, 2, [4, 1]);
 		expect(shards.map((shard) => load(shard, equalFiles))).toEqual([80, 20]);
 	});
 
 	it("selects the same partition regardless of input order", () => {
-		expect(partitionShards([...items].reverse(), 3, free)).toEqual(
-			partitionShards(items, 3, free),
-		);
+		expect(partitionShards([...items].reverse(), 3)).toEqual(partitionShards(items, 3));
 	});
 
 	it("balances the rebuild duration as well as the typical one", () => {
 		const files = [
 			item("typical", 120),
 			item("short", 60),
-			{ id: "rebuilds-1", seconds: { typical: 60, rebuild: 300 }, preparations: [] },
-			{ id: "rebuilds-2", seconds: { typical: 60, rebuild: 300 }, preparations: [] },
+			{ id: "rebuilds-1", seconds: { typical: 60, rebuild: 300 } },
+			{ id: "rebuilds-2", seconds: { typical: 60, rebuild: 300 } },
 		];
-		const shards = partitionShards(files, 2, free);
+		const shards = partitionShards(files, 2);
 		expect(
 			shards.map((shard) => shard.filter((id) => id.startsWith("rebuilds-")).length),
 		).toEqual([1, 1]);
 	});
 
-	it("prepares a shared runtime once when its files fit in one shard", () => {
-		const prepared = [
-			item("perf-1", 50, ["perf"]),
-			item("perf-2", 50, ["perf"]),
-			item("perf-3", 50, ["perf"]),
-			item("plain-1", 200),
-			item("plain-2", 200),
-			item("plain-3", 200),
-		];
-		const shards = partitionShards(prepared, 2, preparation(300));
-		const owners = shards.filter((shard) => shard.some((id) => id.startsWith("perf-")));
-		expect(owners).toHaveLength(1);
-		expect(Math.max(...shards.map((shard) => load(shard, prepared, 300)))).toBe(600);
-	});
-
-	it("keeps files linked through a shared preparation on one shard", () => {
-		const prepared = [
-			item("stats", 100, ["stats"]),
-			item("locked-stats", 100, ["locked-stats", "stats"]),
-			item("plain-1", 150),
-			item("plain-2", 150),
-			item("plain-3", 150),
-		];
-		const shards = partitionShards(prepared, 2, preparation(100));
-		const owners = shards.filter((shard) =>
-			shard.some((id) => id === "stats" || id === "locked-stats"),
-		);
-		expect(owners).toHaveLength(1);
-		expect(owners[0]).toEqual(expect.arrayContaining(["stats", "locked-stats"]));
-	});
-
-	it("spreads a preparation group that exceeds one shard's share", () => {
-		const prepared = Array.from({ length: 6 }, (_, index) =>
-			item(`perf-${index}`, 300, ["perf"]),
-		);
-		const shards = partitionShards(prepared, 2, preparation(100));
-		expect(shards.map((shard) => shard.length)).toEqual([3, 3]);
-	});
-
 	it("leaves surplus shards empty instead of splitting an item", () => {
-		expect(partitionShards([item("only", 5)], 3, free)).toEqual([["only"], [], []]);
+		expect(partitionShards([item("only", 5)], 3)).toEqual([["only"], [], []]);
 	});
 
 	it.each(["0/2", "3/2", "1/0", "1", "a/b", "1/2/3"])("rejects shard %j", (value) => {
@@ -147,7 +93,7 @@ describe("test suite shards", () => {
 		}
 	}
 
-	it("reads the host platform's file, file-less stage and preparation weights", () => {
+	it("reads the host platform's file and file-less stage weights", () => {
 		const durations = withTable(
 			{
 				schema: 5,
@@ -155,9 +101,8 @@ describe("test suite shards", () => {
 					darwin: {
 						files: { "a.test.ts": [3, 30] },
 						stages: { "full: leak audit": [500, 600] },
-						preparations: { "perf-stats": [5, 450] },
 					},
-					linux: { files: { "a.test.ts": [1, 10] }, stages: {}, preparations: {} },
+					linux: { files: { "a.test.ts": [1, 10] }, stages: {} },
 				},
 			},
 			(root) => readShardDurations(root, "darwin"),
@@ -166,10 +111,6 @@ describe("test suite shards", () => {
 		expect(durations.stages.get("full: leak audit")).toEqual({
 			typical: 500,
 			rebuild: 600,
-		});
-		expect(durations.preparations.get("perf-stats")).toEqual({
-			typical: 5,
-			rebuild: 450,
 		});
 	});
 
@@ -209,7 +150,7 @@ describe("test suite shards", () => {
 		{ schema: 5, platforms: { linux: { files: { "a.test.ts": [1, -1] } } } },
 		{ schema: 5, platforms: { linux: { files: { "a.test.ts": [1, 2, 3] } } } },
 		{ schema: 5, platforms: { linux: { files: "a.test.ts" } } },
-		{ schema: 5, platforms: { linux: { preparations: { "perf-stats": [1, "slow"] } } } },
+		{ schema: 5, platforms: { linux: { stages: { "full: leak audit": [1, "slow"] } } } },
 	])("rejects an invalid duration table %j", (document) => {
 		expect(() =>
 			withTable(document, (root) => readShardDurations(root, "linux")),

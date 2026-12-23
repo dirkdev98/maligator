@@ -238,9 +238,8 @@ excluded coverage and cannot stand in for the complete gate. `--shard INDEX/COUN
 divides a selected lane's test files by the recorded wall time in
 `tests/test-suite-durations.json`. Add `--shard-weights` with one relative weight per
 shard when a runner becomes available later. CI prepares the target's runtime pack
-before the Linux lanes and macOS smoke. The shard planner also uses historical
-preparation groups in the timing table alongside the file durations. Stages without test
-files, such as the macOS leak audit, stay whole and carry their own recorded duration.
+before the Linux lanes and macOS smoke. Stages without test files, such as the macOS
+leak audit, stay whole and carry their own recorded duration.
 Every entry holds a typical duration and a long one, for a push that rebuilt the runtime
 pack. The table holds separate Linux and macOS weights because the hosts differ in
 relative cost, and separate sanitizer weights because the sanitizers slow files

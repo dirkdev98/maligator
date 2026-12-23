@@ -28,10 +28,6 @@ import {
 	workerEnvironment,
 } from "../src/worker-budget.ts";
 import {
-	nativeShardPreparations,
-	selectedNativePreparations,
-} from "../tests/helpers/native-preparations.ts";
-import {
 	commandEnvironmentPlan,
 	mergeCommandRequirements,
 	requirementsForCommand,
@@ -853,29 +849,6 @@ function median(values: Iterable<ShardSeconds>): ShardSeconds {
 function shardCommands(commands: Array<Command>, request: ShardRequest): Array<Command> {
 	const durations = readShardDurations(root, process.platform, lane);
 	const fallbackSeconds = median(durations.files.values());
-	const fallbackPreparationSeconds = median(durations.preparations.values());
-	// File weights are per test process, while native global setup builds every
-	// preparation before any process starts, so each preparation idles them all. The
-	// count ignores --sanitizer-workers: workflows pass it to the run but not to the
-	// plan that picks the shard's prerequisites, and both must select the same files.
-	const testProcesses = Math.max(
-		1,
-		...commands
-			.filter((command) => testFiles(command).some(isNativeTest))
-			.map(
-				(command) =>
-					nestedTestWorkerAllocation(workers, testFiles(command).length, true)
-						.testWorkers,
-			),
-	);
-	const preparationSeconds = (preparation: string): ShardSeconds => {
-		const recorded =
-			durations.preparations.get(preparation) ?? fallbackPreparationSeconds;
-		return {
-			typical: recorded.typical * testProcesses,
-			rebuild: recorded.rebuild * testProcesses,
-		};
-	};
 	const items: Array<ShardItem> = commands.flatMap((command, stage) => {
 		const files = testFiles(command);
 		if (files.length === 0) {
@@ -883,23 +856,16 @@ function shardCommands(commands: Array<Command>, request: ShardRequest): Array<C
 				{
 					id: `${stage}`,
 					seconds: durations.stages.get(command.name) ?? fallbackSeconds,
-					preparations: [],
 				},
 			];
 		}
 		return files.map((file) => ({
 			id: `${stage}:${file}`,
 			seconds: durations.files.get(file) ?? fallbackSeconds,
-			preparations:
-				command.env?.MAL_NATIVE_PREWARM !== "0" && isNativeTest(file)
-					? nativeShardPreparations(root, file)
-					: [],
 		}));
 	});
 	const selected = new Set(
-		partitionShards(items, request.count, preparationSeconds, request.weights)[
-			request.index - 1
-		],
+		partitionShards(items, request.count, request.weights)[request.index - 1],
 	);
 	return commands.flatMap((command, stage) => {
 		const files = testFiles(command);
@@ -991,10 +957,6 @@ if (jsonPlan) {
 					name: command.name,
 					parent: command.parent ?? command.name,
 					files: testFiles(command),
-					nativePreparations:
-						command.kind !== "native" || command.env?.MAL_NATIVE_PREWARM === "0"
-							? []
-							: selectedNativePreparations(root, testFiles(command)),
 					invocation: formatCommand(command),
 					requirements: command.requirements,
 					workers: stageWorkers(command),
