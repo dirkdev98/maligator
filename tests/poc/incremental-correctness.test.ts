@@ -202,6 +202,25 @@ export function read(s) { return ${read}(s) }
 	noise() { return ${noise} }
 }
 `;
+	const parsing = (rest = "") => `function A(s) { return s | 0 }
+function B(s) { return \`b\${s}\` }
+exports.read = A
+exports.settle = function settle() {}
+${rest}`;
+	const token = (body: string) => `export const kept = []
+export function token(s) { ${body} }
+`;
+	const place = (line: string, made = "new Place(at)") => `class Place {
+	line = 0
+	column = 0
+	constructor(at) { this.line = ${line}; this.column = at | 0 }
+}
+class Mark {
+	line = 1
+	column = "none"
+}
+export function place(at) { return ${made} }
+`;
 	const programs: Record<string, CallProgram> = {
 		"a CommonJS export": {
 			files: {
@@ -299,6 +318,169 @@ export function other(s) { return s + 1 }
 						"store.js": `${store("`at ${i}`", 2)}Store.prototype.at = Store.prototype.noise\n`,
 					},
 					emitted: ["store.js#<module>", "use.js#use"],
+				},
+			],
+		},
+		"an export that other code can replace": {
+			files: {
+				"main.js": `import "./patch.cjs"
+import { use, other, settle } from "./use.cjs"
+console.log(use(7), other(7))
+settle()
+console.log(use(7), other(7))
+`,
+				"patch.cjs": "",
+				"parse.cjs": parsing(),
+				"use.cjs": `const parse = require("./parse.cjs")
+exports.use = function use(s) { return parse.read(s) + 1 }
+exports.other = function other(s) { return s + 1 }
+exports.settle = function settle() { parse.settle() }
+`,
+			},
+			edits: [
+				{
+					change: "a writer that runs later",
+					files: {
+						"parse.cjs": parsing("exports.settle = () => { exports.read = B }\n"),
+					},
+					emitted: [
+						"parse.cjs#<commonjs>",
+						"parse.cjs#<commonjs>/<arrow 1>",
+						"use.cjs#<commonjs>/settle",
+						"use.cjs#<commonjs>/use",
+					],
+				},
+				{
+					change: "one writer again",
+					files: { "parse.cjs": parsing() },
+					emitted: [],
+				},
+				{
+					change: "another object as the exports",
+					files: { "parse.cjs": parsing("module.exports = { read: B, settle: A }\n") },
+					emitted: [
+						"parse.cjs#<commonjs>",
+						"use.cjs#<commonjs>/settle",
+						"use.cjs#<commonjs>/use",
+					],
+				},
+				{
+					change: "another function in that object",
+					files: { "parse.cjs": parsing("module.exports = { read: A, settle: A }\n") },
+					emitted: ["parse.cjs#<commonjs>"],
+				},
+				{
+					change: "a cycle that reads the exports before they are complete",
+					files: {
+						"parse.cjs": `const { use } = require("./use.cjs")\n${parsing("exports.settle = () => { console.log(typeof use) }\n")}`,
+					},
+					emitted: [
+						"parse.cjs#<commonjs>",
+						"parse.cjs#<commonjs>/<arrow 1>",
+						"parse.cjs#<commonjs>/A",
+						"parse.cjs#<commonjs>/B",
+						"parse.cjs#<commonjs>/settle",
+					],
+				},
+				{
+					change: "a write through an alias in a third module",
+					files: {
+						"parse.cjs": parsing(),
+						"patch.cjs":
+							'const alias = require("./parse.cjs")\nalias["re" + "ad"] = (s) => `patched ${s}`\n',
+					},
+					emitted: ["patch.cjs#<commonjs>", "patch.cjs#<commonjs>/<arrow 1>"],
+				},
+				{
+					change: "that alias writing another property",
+					files: {
+						"patch.cjs":
+							'const alias = require("./parse.cjs")\nalias["re" + "st"] = (s) => `patched ${s}`\n',
+					},
+					emitted: ["patch.cjs#<commonjs>"],
+				},
+			],
+		},
+		"a field of a returned object": {
+			files: {
+				"main.js": `import { end, start, other } from "./readers.js"
+import { kept } from "./token.js"
+console.log(end(7), start(7), other(7), end(-1), start(-1), kept)
+`,
+				"token.js": token("return { start: s | 0, end: s + 1 | 0 }"),
+				"readers.js": `import { token } from "./token.js"
+export function end(s) { return token(s).end + 1 }
+export function start(s) { return token(s).start + 1 }
+export function other(s) { return s + 1 }
+`,
+			},
+			edits: [
+				{
+					change: "a value of the same kind",
+					files: { "token.js": token("return { start: s | 0, end: s + 2 | 0 }") },
+					emitted: ["token.js#token"],
+				},
+				{
+					change: "a string writer of one field",
+					files: { "token.js": token("return { start: s | 0, end: `${s}` }") },
+					emitted: ["readers.js#end", "token.js#token"],
+				},
+				{
+					change: "a second constructor that disagrees on the other field",
+					files: {
+						"token.js": token(
+							"return s < 0 ? { start: `${s}`, end: `${s}` } : { start: s | 0, end: `${s}` }",
+						),
+					},
+					emitted: ["readers.js#start", "token.js#token"],
+				},
+				{
+					change: "Numbers from both constructors",
+					files: {
+						"token.js": token(
+							"return s < 0 ? { start: 0, end: 1 } : { start: s | 0, end: s | 0 }",
+						),
+					},
+					emitted: ["token.js#token"],
+				},
+				{
+					change: "an escape before the return",
+					files: {
+						"token.js": token(
+							"const made = { start: s | 0, end: s | 0 }; kept.push(made); return made",
+						),
+					},
+					emitted: ["readers.js#end", "readers.js#start", "token.js#token"],
+				},
+			],
+		},
+		"a field that a constructor writes": {
+			files: {
+				"main.js": `import { line, column, other } from "./readers.js"
+console.log(line(7), column(7), other(7), line(-1), column(-1))
+`,
+				"place.js": place("at | 0"),
+				"readers.js": `import { place } from "./place.js"
+export function line(at) { return place(at).line + 1 }
+export function column(at) { return place(at).column + 1 }
+export function other(at) { return at + 1 }
+`,
+			},
+			edits: [
+				{
+					change: "a value of the same kind",
+					files: { "place.js": place("at - 1 | 0") },
+					emitted: ["place.js#<module>/<class Place>"],
+				},
+				{
+					change: "a string writer",
+					files: { "place.js": place("`${at}`") },
+					emitted: ["place.js#<module>/<class Place>", "readers.js#line"],
+				},
+				{
+					change: "a second class that disagrees on the other field",
+					files: { "place.js": place("`${at}`", "at < 0 ? new Mark() : new Place(at)") },
+					emitted: ["place.js#<module>", "place.js#place", "readers.js#column"],
 				},
 			],
 		},
