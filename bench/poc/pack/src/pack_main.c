@@ -55,8 +55,9 @@
 #endif
 
 /*
- * Check both layouts against abi.ts. Realm packs indirect through the active
- * realm's intrinsic table; the default runtime embeds that table in the VM.
+ * The runtime against mal_poc.h, then the compiler's own tables against both. The
+ * header states the layout of a runtime without realms. Realm packs have other heap
+ * tags and VM offsets, which only the compiler's tables state.
  */
 static_assert(MAL_POC_NULL == MAL_VALUE_NULL, "mal_poc.h null encoding");
 static_assert(MAL_POC_UNDEFINED == MAL_VALUE_UNDEFINED, "mal_poc.h undefined encoding");
@@ -69,14 +70,14 @@ static_assert(MAL_POC_PAYLOAD_MASK == MAKS_PTR, "mal_poc.h heap payload mask");
 static_assert(MAL_POC_HEAP_TYPE_OFFSET == offsetof(MalHeapHeader, type), "mal_poc.h heap type offset");
 static_assert(sizeof(MalHeapType) == 1, "mal_poc.h heap type size");
 static_assert(MAL_POC_HEAP_TYPE_OBJECT == MAL_HEAP_OBJECT, "mal_poc.h object heap type");
-static_assert((MAL_REALMS ? 7 : MAL_POC_HEAP_TYPE_FUNCTION) == MAL_HEAP_FUNCTION_OBJECT, "mal_poc.h function type");
+static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_FUNCTION == MAL_HEAP_FUNCTION_OBJECT, "mal_poc.h function type");
 static_assert(MAL_POC_FUNCTION_INDEX_OFFSET == offsetof(MalFunctionObject, function_index), "mal_poc.h function index");
 static_assert(
     MAL_POC_FUNCTION_ENVIRONMENT_OFFSET == offsetof(MalFunctionObject, creation_env), "mal_poc.h function environment");
-static_assert((MAL_REALMS ? 8 : MAL_POC_HEAP_TYPE_NATIVE_FUNCTION) == MAL_HEAP_NATIVE_FUNCTION_OBJECT, "mal_poc.h native function type");
+static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_NATIVE_FUNCTION == MAL_HEAP_NATIVE_FUNCTION_OBJECT, "mal_poc.h native function type");
 static_assert(MAL_POC_NATIVE_CALLBACK_OFFSET == offsetof(MalNativeFunctionObject, callback), "mal_poc.h native callback");
 static_assert(MAL_POC_OBJECT_EXTERNAL_STORAGE == (MAL_OBJECT_EXTERNAL << 14), "mal_poc.h external storage flags");
-static_assert((MAL_REALMS ? 10 : MAL_POC_HEAP_TYPE_ARRAY) == MAL_HEAP_ARRAY_OBJECT, "mal_poc.h array heap type");
+static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_ARRAY == MAL_HEAP_ARRAY_OBJECT, "mal_poc.h array heap type");
 static_assert(MAL_POC_OBJECT_SHAPE_OFFSET == offsetof(MalObject, shape), "mal_poc.h object shape");
 static_assert(MAL_POC_OBJECT_FLAGS_OFFSET == offsetof(MalObject, header) + sizeof(MalHeapHeader), "mal_poc.h object flags");
 static_assert(
@@ -111,7 +112,7 @@ static_assert(MAL_POC_ARRAY_DENSE_COUNT_OFFSET == offsetof(MalArrayObject, dense
 static_assert(sizeof(((MalArrayObject *) nullptr)->dense_count) == 4, "mal_poc.h dense count size");
 static_assert(
     MAL_POC_ARRAY_FLAGS_OFFSET == offsetof(MalArrayObject, dense_count) + sizeof(u32), "mal_poc.h array flags");
-static_assert((MAL_REALMS ? 17 : MAL_POC_HEAP_TYPE_TYPED_ARRAY) == MAL_HEAP_TYPED_ARRAY_OBJECT, "mal_poc.h heap_type_typed_array");
+static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_TYPED_ARRAY == MAL_HEAP_TYPED_ARRAY_OBJECT, "mal_poc.h heap_type_typed_array");
 static_assert(MAL_POC_TYPED_ARRAY_BUFFER_OFFSET == offsetof(MalTypedArrayObject, buffer), "mal_poc.h typed_array_buffer_offset");
 static_assert(MAL_POC_TYPED_ARRAY_KIND_OFFSET == offsetof(MalTypedArrayObject, kind), "mal_poc.h typed_array_kind_offset");
 static_assert(MAL_POC_TYPED_ARRAY_BYTE_OFFSET == offsetof(MalTypedArrayObject, byte_offset), "mal_poc.h typed_array_byte_offset");
@@ -142,20 +143,12 @@ static_assert(MAL_POC_HEAP_OLD == MAL_MARK_OLD, "mal_poc.h old heap mark");
 static_assert(MAL_POC_HEAP_REMEMBERED == MAL_REMEMBERED_FULL, "mal_poc.h remembered heap state");
 static_assert(MAL_POC_CAPTURE_SLOTS_OFFSET == offsetof(MalEnv, slots), "mal_poc.h capture slots");
 static_assert(MAL_POC_ITERATOR_RECORD_COUNT_OFFSET == offsetof(MalEnv, slot_count), "mal_poc.h iterator record count");
-#if MAL_REALMS
-static_assert(22232 == offsetof(MalVm, intrinsics), "realm VM intrinsics pointer offset");
-static_assert(32 == offsetof(MalRealm, intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]) - offsetof(MalRealm, intrinsics),
-    "realm array prototype offset");
-static_assert(48 == offsetof(MalRealm, intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_PUSH]) - offsetof(MalRealm, intrinsics),
-    "realm array push offset");
-static_assert(2800 == offsetof(MalRealm, intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_POP]) - offsetof(MalRealm, intrinsics),
-    "realm array pop offset");
-#else
+#if !MAL_REALMS
 static_assert(MAL_POC_VM_ARRAY_PROTOTYPE_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), "mal_poc.h vm_array_prototype_offset");
 static_assert(MAL_POC_VM_ARRAY_PUSH_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_PUSH]), "mal_poc.h vm_array_push_offset");
 static_assert(MAL_POC_VM_ARRAY_POP_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_POP]), "mal_poc.h vm_array_pop_offset");
 #endif
-static_assert((MAL_REALMS ? 74264 : MAL_POC_VM_ARRAY_ELEMENTS_EPOCH_OFFSET) == offsetof(MalVm, semantic_epochs.array_elements), "mal_poc.h vm_array_elements_epoch_offset");
+static_assert(MAL_REALMS || MAL_POC_VM_ARRAY_ELEMENTS_EPOCH_OFFSET == offsetof(MalVm, semantic_epochs.array_elements), "mal_poc.h vm_array_elements_epoch_offset");
 static_assert(MAL_POC_OBJECT_PROTOTYPE_OFFSET == sizeof(MalObject), "mal_poc.h object_prototype_offset");
 static_assert(MAL_POC_ARRAY_LENGTH_OFFSET == offsetof(MalArrayObject, length), "mal_poc.h array_length_offset");
 static_assert(MAL_POC_ARRAY_CAPACITY_OFFSET == offsetof(MalArrayObject, capacity), "mal_poc.h array_capacity_offset");
@@ -167,7 +160,7 @@ static_assert(MAL_POC_CACHE_POLY_COUNT_OFFSET == offsetof(MalInlineCache, poly_c
 static_assert(MAL_POC_CACHE_RECEIVER_TYPE_OFFSET == offsetof(MalInlineCache, receiver_type), "mal_poc.h cache_receiver_type_offset");
 static_assert(MAL_POC_CACHE_MODE_INHERITED_VALUE == MAL_IC_MODE_INHERITED_VALUE, "mal_poc.h cache_mode_inherited_value");
 static_assert(MAL_POC_CACHE_MODE_WATCHED_VALUE == MAL_IC_MODE_WATCHED_VALUE, "mal_poc.h cache_mode_watched_value");
-static_assert((MAL_REALMS ? 74280 : MAL_POC_VM_WATCHED_METHODS_EPOCH_OFFSET) == offsetof(MalVm, semantic_epochs.watched_methods), "mal_poc.h vm_watched_methods_epoch_offset");
+static_assert(MAL_REALMS || MAL_POC_VM_WATCHED_METHODS_EPOCH_OFFSET == offsetof(MalVm, semantic_epochs.watched_methods), "mal_poc.h vm_watched_methods_epoch_offset");
 static_assert(MAL_POC_VM_COMPLETION_KIND_OFFSET == offsetof(MalVm, completion.kind), "mal_poc.h completion kind");
 static_assert(sizeof(((MalVm *) nullptr)->completion.kind) == 1, "mal_poc.h completion kind size");
 static_assert(MAL_POC_COMPLETION_THROW == MAL_COMPLETION_THROW, "mal_poc.h throw completion");
@@ -183,47 +176,16 @@ static_assert(
         MAL_POC_STATE_MODULE_CELLS_OFFSET,
     "mal_poc.h module cells offset");
 static_assert(
-    (MAL_REALMS ? 74328 : MAL_POC_VM_PRIMORDIAL_EPOCH_OFFSET) == offsetof(MalVm, semantic_epochs.primordial_bindings),
+    MAL_REALMS || MAL_POC_VM_PRIMORDIAL_EPOCH_OFFSET == offsetof(MalVm, semantic_epochs.primordial_bindings),
     "mal_poc.h primordial epoch"
 );
 static_assert(sizeof(((MalVm *) nullptr)->semantic_epochs.primordial_bindings) == 8, "mal_poc.h primordial epoch size");
 static_assert(MAL_POC_SEMANTIC_EPOCH_INITIAL == MAL_SEMANTIC_EPOCH_INITIAL, "mal_poc.h initial epoch");
 static_assert(_Generic((MalPocEntry) nullptr, MalCompiledFunction: true, default: false), "mal_poc.h entry signature");
-static_assert(sizeof(MalPocDefinition) == 72, "mal_poc.h definition row size");
-static_assert(_Alignof(MalPocDefinition) == 8, "mal_poc.h definition row alignment");
-static_assert(offsetof(MalPocDefinition, length) == 8, "mal_poc.h definition length");
-static_assert(offsetof(MalPocDefinition, parameter_count) == 12, "mal_poc.h definition parameters");
-static_assert(offsetof(MalPocDefinition, function) == 16, "mal_poc.h definition function");
-static_assert(offsetof(MalPocDefinition, name_length) == 20, "mal_poc.h definition name length");
-static_assert(offsetof(MalPocDefinition, flags) == 24, "mal_poc.h definition flags");
-static_assert(offsetof(MalPocDefinition, position_count) == 28, "mal_poc.h definition position count");
-static_assert(offsetof(MalPocDefinition, positions) == 32, "mal_poc.h definition positions");
-static_assert(offsetof(MalPocDefinition, file_length) == 36, "mal_poc.h definition file length");
-static_assert(offsetof(MalPocDefinition, line) == 40, "mal_poc.h definition line");
-static_assert(offsetof(MalPocDefinition, column) == 44, "mal_poc.h definition column");
-static_assert(offsetof(MalPocDefinition, copied_count) == 60, "mal_poc.h definition copied count");
-static_assert(offsetof(MalPocDefinition, numbers) == 64, "mal_poc.h definition numbers");
-static_assert(sizeof(MalPocCopiedPosition) == 16 && offsetof(MalPocCopiedPosition, caller) == 8,
-    "mal_poc.h copied position");
-static_assert(offsetof(MalPocDefinition, site_count) == 48, "mal_poc.h definition site count");
-static_assert(offsetof(MalPocDefinition, key_count) == 52, "mal_poc.h definition key count");
-static_assert(sizeof(MalPocPosition) == 8, "mal_poc.h position row size");
+static_assert(offsetof(MalPocCopiedPosition, caller) == 8, "mal_poc.h copied position caller");
 #if !MAL_NATIVE_FRAME_WALK
 #error "compiled frames name themselves through frame records, which this target's stack walk does not read"
 #endif
-static_assert(offsetof(MalVm, root_frame_head) == 64, "root chain head offset");
-static_assert(offsetof(MalRootFrame, prev) == 0, "root frame link offset");
-static_assert(offsetof(MalRootFrame, desc) == 8, "root frame descriptor offset");
-static_assert(offsetof(MalRootFrame, slots) == 16, "root frame slots offset");
-static_assert(offsetof(MalRootFrame, inactive_slots) == 24, "root frame inactive bits offset");
-static_assert(offsetof(MalRootFrame, inactive_slot_words) == 32, "root frame inactive tail offset");
-static_assert(offsetof(MalRootFrame, inactive_slot_word_count) == 40, "root frame inactive count offset");
-static_assert(offsetof(MalRootFrame, env) == 48, "root frame env offset");
-static_assert(offsetof(MalRootFrame, arguments) == 56, "root frame arguments offset");
-static_assert(offsetof(MalRootFrame, argument_count) == 64, "root frame argument count offset");
-static_assert(sizeof(MalRootFrame) == 72, "root frame descriptor placement");
-static_assert(offsetof(MalFrameDescriptor, slot_count) == 4 &&
-              sizeof(MalFrameDescriptor) == 8, "root frame slots placement");
 static_assert(sizeof(MalPocFrameDescriptor) == sizeof(MalCompiledFrameDesc), "mal_poc.h frame descriptor size");
 static_assert(offsetof(MalPocFrameDescriptor, code) == offsetof(MalCompiledFrameDesc, code), "mal_poc.h descriptor code");
 static_assert(
@@ -241,15 +203,13 @@ static_assert(offsetof(MalPocFrame, frame) == offsetof(MalNativeFrame, frame), "
 static_assert(offsetof(MalPocFrame, function) == offsetof(MalNativeFrame, function_index), "mal_poc.h record function");
 static_assert(
     offsetof(MalPocFrame, position) == offsetof(MalNativeFrame, position_entry), "mal_poc.h record position");
-static_assert(sizeof(MalPocName) == 8, "mal_poc.h name row size");
 static_assert(sizeof(((MalPocSite *) nullptr)->cache) == sizeof(MalInlineCache), "mal_poc.h site cache size");
 static_assert(_Alignof(MalInlineCache) <= _Alignof(uint64_t), "mal_poc.h site cache alignment");
-static_assert(sizeof(MalPocSite) == 88, "mal_poc.h site size");
 static_assert(MAL_POC_SITE_CONSTANT_OFFSET == offsetof(MalPocSite, constant), "mal_poc.h site constant");
-static_assert(sizeof(MalPocLiteral) == 8, "mal_poc.h literal header size");
-static_assert(sizeof(MalPocLiteralEntry) == 16, "mal_poc.h literal entry size");
 static_assert(sizeof(MalPocLiteralState) == sizeof(MalValue), "mal_poc.h literal state size");
 static_assert(MAL_POC_EMPTY == MAL_VALUE_EMPTY, "mal_poc.h empty encoding");
+
+#include "compiler_abi.h"
 
 /*
  * The descriptor every compiled frame record names. A walk attributes a return

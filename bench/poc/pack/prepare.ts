@@ -78,6 +78,7 @@ import type { Toolchain } from "../../../src/toolchain.ts";
 import { repositoryRoot } from "../manifest.ts";
 import { operationsHeader } from "../runner/prepare.ts";
 import { archiveMembers } from "./archive.ts";
+import { compilerAbiAssertions } from "./compiler-abi.ts";
 import {
 	copyWithoutEmbeddedBitcode,
 	verifyElfObjects,
@@ -529,9 +530,13 @@ function packSourceDigests(): Array<[string, string]> {
  */
 const recipeModules = [
 	import.meta.filename,
-	...["archive.ts", "elf-objects.ts", "glibc-link.ts", "mach-objects.ts"].map((name) =>
-		path.join(import.meta.dirname, name),
-	),
+	...[
+		"archive.ts",
+		"compiler-abi.ts",
+		"elf-objects.ts",
+		"glibc-link.ts",
+		"mach-objects.ts",
+	].map((name) => path.join(import.meta.dirname, name)),
 	path.join(repositoryRoot, "src", "driver", "pack.ts"),
 	path.join(repositoryRoot, "bench", "poc", "runner", "prepare.ts"),
 	path.join(repositoryRoot, "src", "driver", "image", "installers.ts"),
@@ -539,6 +544,13 @@ const recipeModules = [
 	path.join(repositoryRoot, "src", "compiler", "node-host.ts"),
 	path.join(repositoryRoot, "contracts", "runtime", "host-modules.ts"),
 ];
+
+/** What `pack_main.c` includes to hold the pack to the tables of this checkout's compiler. */
+function compilerAbiHeader(): string {
+	return compilerAbiAssertions(
+		readFileSync(path.join(sourceDirectory, "mal_poc.h"), "utf8"),
+	);
+}
 
 function recipeDigests(): Array<[string, string]> {
 	return recipeModules.map((file) => [
@@ -583,6 +595,7 @@ function compileShim(
 	compile: (source: string, object: string, defines?: ReadonlyArray<string>) => void,
 	staging: string,
 	environment: NodeJS.ProcessEnv,
+	compilerAbi: string,
 ): void {
 	const { ar } = context.toolchain.tools;
 	const builtinNamespaces = HOST_IMPORTS.flatMap(({ specifier, imported }, slot) =>
@@ -590,10 +603,16 @@ function compileShim(
 			? sourceBuiltinNames(specifier).map((name) => `{${JSON.stringify(name)},${slot}}`)
 			: [],
 	);
+	const generated = path.join(staging, ".compiler-abi");
+	mkdirSync(generated);
+	writeFileSync(path.join(generated, "compiler_abi.h"), compilerAbi);
 	compile("pack_main.c", path.join(staging, "objects", "pack_main.o"), [
+		"-I",
+		generated,
 		`-DMAL_POC_TOTAL_HOST_SLOTS=${HOST_IMPORTS.length}`,
 		`-DMAL_POC_BUILTIN_NAMESPACES={${builtinNamespaces.join(",")}}`,
 	]);
+	rmSync(generated, { recursive: true });
 	const archive = (name: string, members: ReadonlyArray<[string, string, string[]?]>) => {
 		const scratch = path.join(staging, `.${name}`);
 		mkdirSync(scratch);
@@ -868,6 +887,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 		`-ffile-prefix-map=${repositoryRoot}=.`,
 		...packIncludeArguments,
 	];
+	const compilerAbi = compilerAbiHeader();
 	const identity = sha256(
 		JSON.stringify({
 			schema: PACK_SCHEMA,
@@ -875,6 +895,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 			target: "aarch64-apple-darwin",
 			sources: packSourceDigests(),
 			recipe: recipeDigests(),
+			compilerAbi: sha256(compilerAbi),
 			runtimeHeaders: runtimeHeaderHash(runtimeDirectory, context.cacheDirectory),
 			inputs: inputs.map(({ name, digest }) => [name, digest]),
 			compiler: context.toolchain.ccFingerprint,
@@ -942,7 +963,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 				]),
 				environment,
 			);
-		compileShim(context, compile, staging, environment);
+		compileShim(context, compile, staging, environment, compilerAbi);
 		phase("compileShim");
 		const runtimeCompiler = options.runtimeCompiler
 			? prepareRuntimeCompiler(context, compile, staging, environment, options)
@@ -1212,6 +1233,7 @@ export function prepareLinuxPack(
 		`-ffile-prefix-map=${repositoryRoot}=.`,
 		...packIncludeArguments,
 	];
+	const compilerAbi = compilerAbiHeader();
 	// Zig's driver chooses the glibc link from its version and the runtime's `-l`
 	// flags, both keyed here, so preparation asks it only on a miss.
 	const identity = sha256(
@@ -1223,6 +1245,7 @@ export function prepareLinuxPack(
 			cpu,
 			sources: packSourceDigests(),
 			recipe: recipeDigests(),
+			compilerAbi: sha256(compilerAbi),
 			runtimeHeaders: runtimeHeaderHash(runtimeDirectory, context.cacheDirectory),
 			inputs: runtime.inputs.map(({ name, digest }) => [name, digest]),
 			compiler: toolchain.ccFingerprint,
@@ -1270,7 +1293,7 @@ export function prepareLinuxPack(
 				]),
 				context.environment,
 			);
-		compileShim(context, compile, staging, context.environment);
+		compileShim(context, compile, staging, context.environment, compilerAbi);
 		phase("compileShim");
 		const runtimeCompiler = options.runtimeCompiler
 			? prepareRuntimeCompiler(context, compile, staging, context.environment, options)

@@ -4,9 +4,10 @@
  * Both runtime variants use the same layouts on every target. Realm packs have
  * their own heap tags and VM offsets so default packs can keep their inline
  * intrinsics and avoid allocating realm state.
- * The pack checks each layout constant with a static assertion when it is prepared,
- * or at startup for bitfields, which C cannot assert statically, and a pack
- * declaring another ABI version is rejected before anything links.
+ * Preparing a pack asserts each constant here against that header and the runtime
+ * (`bench/poc/pack/compiler-abi.ts`), except the positions of bitfields, which C
+ * cannot assert statically and the pack checks at startup. A pack declaring another
+ * ABI version is rejected before anything links.
  */
 
 export const PACK_ABI_VERSION = 94;

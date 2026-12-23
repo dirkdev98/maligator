@@ -14,9 +14,10 @@
  * only the words below and otherwise passes on the pointer the pack hands it. Of
  * heap cells it reads only the object, array and inline cache fields below, to
  * take a property access's monomorphic cache hit without a call.
- * src/compiler/abi.ts mirrors every constant and layout here. The layouts are those
- * of the pack's runtime, which is built without realms and is the same on every
- * target.
+ * The compiler has its own table of every constant and layout here, and preparing a
+ * pack fails unless the two agree (bench/poc/pack/compiler-abi.ts). The layouts are
+ * those of the pack's runtime, which is built without realms and is the same on
+ * every target.
  *
  * Every helper may allocate, collect and run JavaScript unless it says otherwise. A
  * helper that throws leaves the exception pending and returns undefined; the caller

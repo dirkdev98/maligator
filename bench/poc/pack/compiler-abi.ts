@@ -1,0 +1,263 @@
+import * as abi from "../../../src/compiler/abi.ts";
+import { Op, ResumeMode, RUNTIME, Suspension } from "../../../src/compiler/ir.ts";
+
+type Constant = number | bigint;
+
+/** `snapshotCommonJSExport` as the header spells it, `SNAPSHOT_COMMON_JS_EXPORT`. */
+function upperSnake(name: string): string {
+	return name
+		.replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+		.replace(/([A-Z])([A-Z][a-z])/g, "$1_$2")
+		.toUpperCase();
+}
+
+/** Members the header names with `prefix`, spelled its own way where `spellings` says so. */
+function prefixed(prefix: string, spellings: Readonly<Record<string, string>> = {}) {
+	// A table may have a member called `constructor`, which every object inherits.
+	return (member: string) =>
+		prefix + (Object.hasOwn(spellings, member) ? spellings[member] : upperSnake(member));
+}
+
+/** Members that each have their own C expression. */
+function expressions(byMember: Readonly<Record<string, string>>) {
+	return (member: string) => byMember[member];
+}
+
+/** The C expression each member of the compiler's tables equals. */
+const TABLES: Readonly<Record<string, (member: string) => string | undefined>> = {
+	BinaryCode: prefixed("MAL_POC_", {
+		shiftLeft: "SHL",
+		shiftRight: "SHR",
+		shiftRightUnsigned: "USHR",
+	}),
+	UnaryCode: prefixed("MAL_POC_", { typeOf: "TYPEOF" }),
+	Value: expressions({
+		null: "MAL_POC_NULL",
+		undefined: "MAL_POC_UNDEFINED",
+		true: "MAL_POC_TRUE",
+		false: "MAL_POC_FALSE",
+		nan: "MAL_VALUE_NAN",
+		int32Tag: "MAL_POC_INT32_TAG",
+		hole: "MAL_POC_ARRAY_HOLE",
+		heapLow: "MAL_POC_HEAP_LOW",
+		objectClass: "MAL_VALUE_OBJECT >> 48",
+		empty: "MAL_POC_EMPTY",
+		payload: "MAL_POC_PAYLOAD_MASK",
+	}),
+	HeapType: prefixed("MAL_POC_HEAP_TYPE_"),
+	TypedArrayKind: prefixed("MAL_POC_TA_", { clamped: "UINT8_CLAMPED" }),
+	DefinitionField: (member) =>
+		`offsetof(MalPocDefinition, ${upperSnake(member).toLowerCase()})`,
+	DefinitionFlag: prefixed("MAL_POC_DEFINITION_", {
+		classConstructor: "CLASS",
+		derivedConstructor: "DERIVED",
+		commonJS: "COMMONJS",
+	}),
+	AwaitWord: prefixed("MAL_POC_AWAIT_"),
+	ScriptDeclaration: prefixed("MAL_POC_SCRIPT_"),
+	LiteralKind: prefixed("MAL_POC_LITERAL_"),
+	// The record lies directly below the frame pointer its fields are addressed from.
+	FrameRecord: (member) =>
+		`(int) offsetof(MalPocFrame, ${member}) - (int) sizeof(MalPocFrame)`,
+	RootFrame: expressions({
+		prev: "offsetof(MalRootFrame, prev)",
+		descriptor: "offsetof(MalRootFrame, desc)",
+		slots: "offsetof(MalRootFrame, slots)",
+		inactive: "offsetof(MalRootFrame, inactive_slots)",
+		inactiveTail: "offsetof(MalRootFrame, inactive_slot_words)",
+		inactiveCount: "offsetof(MalRootFrame, inactive_slot_word_count)",
+		env: "offsetof(MalRootFrame, env)",
+		args: "offsetof(MalRootFrame, arguments)",
+		argc: "offsetof(MalRootFrame, argument_count)",
+		descriptorOffset: "sizeof(MalRootFrame)",
+		slotCount: "sizeof(MalRootFrame) + offsetof(MalFrameDescriptor, slot_count)",
+		values: "sizeof(MalRootFrame) + sizeof(MalFrameDescriptor)",
+	}),
+	Suspension: prefixed("MAL_POC_SUSPENSION_"),
+	ResumeMode: expressions({
+		next: "MAL_POC_RESUME_NEXT",
+		throw: "MAL_POC_RESUME_THROW",
+		// Only a generator is resumed this way, by the runtime rather than through the pack.
+		return: "MAL_GENERATOR_RESUME_RETURN",
+	}),
+	ModuleOperation: prefixed("MAL_POC_MODULE_"),
+};
+
+/** The same for tables that hold in realm packs alone, which the header leaves out. */
+const REALM_TABLES: typeof TABLES = {
+	RealmHeapType: expressions({
+		object: "MAL_HEAP_OBJECT",
+		function: "MAL_HEAP_FUNCTION_OBJECT",
+		nativeFunction: "MAL_HEAP_NATIVE_FUNCTION_OBJECT",
+		array: "MAL_HEAP_ARRAY_OBJECT",
+		typedArray: "MAL_HEAP_TYPED_ARRAY_OBJECT",
+	}),
+	RealmVm: expressions({
+		primordialEpoch: "offsetof(MalVm, semantic_epochs.primordial_bindings)",
+		watchedMethodsEpoch: "offsetof(MalVm, semantic_epochs.watched_methods)",
+		arrayElementsEpoch: "offsetof(MalVm, semantic_epochs.array_elements)",
+		intrinsics: "offsetof(MalVm, intrinsics)",
+		arrayPrototype: realmIntrinsic("MAL_INTRINSIC_ARRAY_PROTOTYPE"),
+		arrayPush: realmIntrinsic("MAL_INTRINSIC_ARRAY_PROTOTYPE_PUSH"),
+		arrayPop: realmIntrinsic("MAL_INTRINSIC_ARRAY_PROTOTYPE_POP"),
+	}),
+};
+
+function realmIntrinsic(intrinsic: string): string {
+	return `offsetof(MalRealm, intrinsics[${intrinsic}]) - offsetof(MalRealm, intrinsics)`;
+}
+
+/** The constants of `abi.ts` that the header has no `MAL_POC_` macro of the same name for. */
+const EXPRESSIONS: Readonly<Record<string, string>> = {
+	INT32_CLASS: "(int64_t) MAL_POC_INT32_TAG >> 48",
+	STATIC_CLASS_HIGH: "MAL_VALUE_STATIC >> 48",
+	STRING_CLASS: "(int64_t) MAL_VALUE_STRING >> 48",
+	VM_ROOT_FRAME_HEAD_OFFSET: "offsetof(MalVm, root_frame_head)",
+	DEFINITION_HEADER_SIZE: "sizeof(MalPocDefinition)",
+	DEFINITION_ALIGNMENT: "_Alignof(MalPocDefinition)",
+	POSITION_ROW_SIZE: "sizeof(MalPocPosition)",
+	COPIED_ROW_SIZE: "sizeof(MalPocCopiedPosition)",
+	FRAME_RECORD_SIZE: "sizeof(MalPocFrame)",
+	NAME_SIZE: "sizeof(MalPocName)",
+	LITERAL_HEADER_SIZE: "sizeof(MalPocLiteral)",
+	LITERAL_STATE_SIZE: "sizeof(MalPocLiteralState)",
+	LITERAL_ENTRY_SIZE: "sizeof(MalPocLiteralEntry)",
+	SITE_SIZE: "sizeof(MalPocSite)",
+	KEY_SIZE: "sizeof(MalValue)",
+};
+
+/** What `abi.ts` exports that no C constant states. */
+const COMPILER_ONLY: ReadonlySet<string> = new Set([
+	// Goes into the manifest of the pack, which the driver compares.
+	"PACK_ABI_VERSION",
+	// Any index outside the definition rows hides a frame.
+	"HIDDEN_FRAME",
+	// Bounds what the compiler writes; the runtime reads whole words.
+	"POSITION_LIMIT",
+	// Names of symbols, segments and sections, which the linker resolves.
+	"MATH_CALLBACKS",
+	"HELPER_SYMBOLS",
+	"DEFINITION_SEGMENT",
+	"DEFINITION_SECTION",
+	"ELF_DEFINITION_SECTION",
+	"FRAMES_SYMBOL",
+	"SOURCE_ROOT_SYMBOL",
+	"SITE_SEGMENT",
+	"SITE_SECTION",
+	"SITE_SYMBOL",
+]);
+
+/** What `mal_poc.h` defines that the compiler has no name for. */
+const HEADER_ONLY: ReadonlySet<string> = new Set([
+	// The section of the pack's own frame descriptor, which code reaches by its symbol.
+	"MAL_POC_FRAMES_SECTION",
+]);
+
+/** The macros and enumerators `header` defines. */
+function headerConstants(header: string): Set<string> {
+	const code = header.replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, "");
+	const names = [...code.matchAll(/^#define (MAL_POC_\w+)/gm)].map(([, name]) => name!);
+	for (const [, body] of code.matchAll(/\benum\b[^{;]*\{([^}]*)\}/g))
+		for (const [, name] of body!.matchAll(/(?:^|,)\s*(\w+)/g)) names.push(name!);
+	return new Set(names);
+}
+
+function difference(left: ReadonlySet<string>, right: ReadonlySet<string>) {
+	return [...left].filter((name) => !right.has(name));
+}
+
+/**
+ * The static assertions that hold a pack to the compiler's own tables, as a C header
+ * for a source file that includes `header`, the text of `mal_poc.h`, and the runtime's
+ * headers. Throws for a constant that only one side has, unless it is listed here as
+ * one: an unrelated constant would otherwise go unchecked without anyone deciding so.
+ */
+export function compilerAbiAssertions(header: string): string {
+	const declared = headerConstants(header);
+	const asserted = new Set<string>();
+	const problems: Array<string> = [];
+
+	function assertion(name: string, value: Constant, expression: string | undefined) {
+		if (expression === undefined) {
+			problems.push(`${name} has no C expression`);
+			return "";
+		}
+		for (const [constant] of expression.matchAll(/\bMAL_POC_\w+/g)) {
+			asserted.add(constant);
+			if (!declared.has(constant)) problems.push(`${name} needs ${constant}`);
+		}
+		const literal = `0x${BigInt.asUintN(64, BigInt(value)).toString(16)}ull`;
+		return `static_assert((uint64_t) (${expression}) == ${literal}, "the compiler's ${name}");`;
+	}
+	function table(
+		tables: typeof TABLES,
+		name: string,
+		values: Readonly<Record<string, Constant>>,
+	) {
+		return Object.entries(values).map(([member, value]) =>
+			assertion(`${name}.${member}`, value, tables[name]!(member)),
+		);
+	}
+
+	const always: Array<string> = [];
+	const realms: Array<string> = [];
+	const unrelated = new Set<string>();
+	for (const [name, value] of Object.entries(abi) as Array<[string, unknown]>) {
+		if (typeof value === "function") continue;
+		if (name === "HELPERS") {
+			for (const symbol of Object.values(value as typeof abi.HELPERS))
+				always.push(
+					`static_assert(sizeof(&${symbol.slice(1)}) != 0, "the compiler's helper");`,
+				);
+		} else if (name in TABLES) {
+			always.push(...table(TABLES, name, value as Record<string, Constant>));
+		} else if (name in REALM_TABLES) {
+			realms.push(...table(REALM_TABLES, name, value as Record<string, Constant>));
+		} else if (
+			(typeof value === "number" || typeof value === "bigint") &&
+			(name in EXPRESSIONS || declared.has(`MAL_POC_${name}`))
+		) {
+			always.push(assertion(name, value, EXPRESSIONS[name] ?? `MAL_POC_${name}`));
+		} else {
+			unrelated.add(name);
+		}
+	}
+	always.push(
+		...table(TABLES, "Suspension", Suspension),
+		...table(TABLES, "ResumeMode", ResumeMode),
+		// Generated code passes the distance from the first of these operations.
+		...table(TABLES, "ModuleOperation", {
+			read: 0,
+			initialize: Op.ModuleInitialize - Op.ModuleRead,
+			assign: Op.ModuleAssign - Op.ModuleRead,
+		}),
+		...RUNTIME.map(({ name }, index) =>
+			assertion(`RUNTIME.${name}`, index, `MAL_POC_RUNTIME_${upperSnake(name)}`),
+		),
+		assertion("RUNTIME.length", RUNTIME.length, "MAL_POC_RUNTIME_FUNCTION_COUNT"),
+	);
+
+	for (const name of difference(unrelated, COMPILER_ONLY))
+		problems.push(`${name} of abi.ts has no counterpart in mal_poc.h`);
+	for (const name of difference(COMPILER_ONLY, unrelated))
+		problems.push(`${name} is listed as the compiler's alone, but it is not`);
+	const headerAlone = new Set(difference(declared, asserted));
+	for (const name of difference(headerAlone, HEADER_ONLY))
+		problems.push(`${name} of mal_poc.h has no counterpart in the compiler`);
+	for (const name of difference(HEADER_ONLY, headerAlone))
+		problems.push(`${name} is listed as the header's alone, but it is not`);
+	if (problems.length > 0)
+		throw new Error(
+			`the compiler and mal_poc.h disagree; relate each constant in bench/poc/pack/compiler-abi.ts:\n${problems.join("\n")}`,
+		);
+
+	return [
+		"/* Generated by bench/poc/pack/compiler-abi.ts from the compiler's tables. */",
+		"#pragma once",
+		...always,
+		"#if MAL_REALMS",
+		...realms,
+		"#endif",
+		"",
+	].join("\n");
+}

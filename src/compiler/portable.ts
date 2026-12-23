@@ -1,4 +1,4 @@
-import { DefinitionField } from "./abi.ts";
+import { DefinitionField, LiteralKind } from "./abi.ts";
 import { FamilyAnalysis } from "./analysis.ts";
 import { positionTableBytes } from "./codegen.ts";
 import { definitionRow, planFamily, sourceFile } from "./compile.ts";
@@ -6,7 +6,7 @@ import type { FamilyInputs } from "./facts.ts";
 import { MODULE_BODY } from "./graph.ts";
 import { familySymbol } from "./graph.ts";
 import { definesValue, MATH_INTRINSICS, Op, positionRow } from "./ir.ts";
-import type { FamilyIr, LiteralProperty } from "./ir.ts";
+import type { FamilyIr } from "./ir.ts";
 import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
 import { liveness, RegClass } from "./regalloc.ts";
@@ -68,14 +68,6 @@ export const PortableEngineFlag = {
 	realms: 2,
 	assets: 4,
 } as const;
-
-/** The order of `MalPocLiteralKind`, which the runner hands to the runtime unchanged. */
-const LITERAL_KINDS: ReadonlyArray<LiteralProperty["kind"]> = [
-	"data",
-	"getter",
-	"setter",
-	"prototype",
-];
 
 /** Implicit operation inputs follow the SSA values and precede the region words. */
 export const PortableRoot = {
@@ -247,7 +239,8 @@ export function emitPortableFamily(
 	for (const literal of ir.literals) {
 		out.u32(literal.length);
 		for (const property of literal) {
-			out.u32(LITERAL_KINDS.indexOf(property.kind));
+			// The runner hands the kind to the runtime unchanged.
+			out.u32(LiteralKind[property.kind]);
 			out.string(property.name);
 		}
 	}
