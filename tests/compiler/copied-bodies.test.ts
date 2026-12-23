@@ -200,9 +200,21 @@ export function use(left, right) { return ratio(left, right, "all") }`,
 export function use(record) { try { return end(record) } catch { return 0 } }`,
 			"handler",
 		],
+		[
+			"a builtin that makes it for each element",
+			`function add(sum, item) { return sum + item }
+export function use(list) { return list.reduce(add, 0) }`,
+			"builtin",
+		],
 	])("%s", (_, source, reason) => {
 		expect(calls(main(source))).not.toEqual([]);
 		expect(outcomes(source)).toEqual([reason]);
+	});
+
+	test("a function that a builtin calls too is copied to the calls its caller makes", () => {
+		const source = `const add = (sum, item) => sum + item
+export function use(list, of) { return add(+list.length, +list.reduceRight(add, 0)) + of(add) }`;
+		expect(outcomes(source)).toEqual(["copied", "builtin"]);
 	});
 
 	test("a module body copies only into its loops", () => {
@@ -426,7 +438,12 @@ export function use(record) { return [${names.join(", ")}] }`),
 				module.family("use"),
 				module.callSites("use"),
 				[{ request: 0, symbol, guarded: false, copy: { ...calls!.copy!, op } }],
-				{ isGuarded: () => false, calleeOf: String, limits: LIMITS.standard },
+				{
+					isGuarded: () => false,
+					calleeOf: String,
+					callbacks: () => [],
+					limits: LIMITS.standard,
+				},
 				new OptionalRevisits(revisits),
 			);
 			return count;

@@ -26,7 +26,7 @@ import {
 import { CompileError } from "./diagnostics.ts";
 import { EntryContradiction } from "./entries.ts";
 import type { PrivateEntry } from "./entries.ts";
-import { decodeConstant } from "./facts.ts";
+import { calleesWithin, decodeConstant } from "./facts.ts";
 import type { FamilyInputs, ResolvedCall } from "./facts.ts";
 import type { ModuleRole } from "./graph.ts";
 import {
@@ -237,6 +237,7 @@ export function planFamily(
 				{
 					isGuarded: (target, at) => isGuarded(module, body, inputs, target, at),
 					calleeOf: (index) => symbolOf(body.callees[index]!),
+					callbacks: () => passedCallbacks(module, name, sites),
 					limits: module.limits,
 				},
 				revisits,
@@ -434,6 +435,25 @@ function separateCalls(
 					entry.fields.map(([name]) => name),
 				);
 	return calls.size === 0 ? calls : separableCalls(ir, calls);
+}
+
+/** The functions of its module that a family passes to builtins, by the call that does. */
+function passedCallbacks(
+	{ outline }: AnalyzedModule,
+	name: string,
+	sites: CallSites,
+): Array<readonly [symbol: string, at: number]> {
+	const { calls } = outline.families.find((family) => family.name === name)!;
+	const calleeOf = calleesWithin(outline);
+	const first = calls?.requests?.length ?? 0;
+	return (calls?.callbacks ?? []).flatMap((request, index) => {
+		const family = calleeOf(request);
+		return family === undefined
+			? []
+			: sites[first + index]!.map(
+					(at) => [familySymbol(outline.id, outline.role, family), at] as const,
+				);
+	});
 }
 
 /**

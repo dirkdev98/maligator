@@ -143,8 +143,9 @@ export interface NumericUse {
 }
 
 /**
- * Per request of a family, the operations in its optimized SSA that make the call. They
- * stay with that SSA: an outline holds what other modules or a later build may ask.
+ * Per request of a family, those for callbacks last, the operations in its optimized SSA
+ * that make the call. They stay with that SSA: an outline holds what other modules or a
+ * later build may ask.
  */
 export type CallSites = ReadonlyArray<ReadonlyArray<number>>;
 
@@ -296,7 +297,8 @@ export function describeCalls(
 			: (suspendedResult(ir) ?? resultOf(reader, body, analysis));
 		const instance = isClass ? instanceOf(analysis) : undefined;
 		analysis.handOver();
-		const callbacks = callbacksOf(reader, body, revisits);
+		const passed = callbacksOf(reader, body, revisits);
+		const callbacks = passed.map(({ request }) => request);
 		const calls: Description["calls"] = {
 			needsNew: isClass ? true : undefined,
 			evaluates: body.evaluates ? true : undefined,
@@ -308,7 +310,10 @@ export function describeCalls(
 			copy: undefined,
 			definitions: undefined,
 		};
-		described.set(body.name, { calls, sites });
+		described.set(body.name, {
+			calls,
+			sites: [...sites, ...passed.map(({ at }) => [at])],
+		});
 		for (const request of requests) requested.push(request);
 		for (const request of callbacks) requested.push(request);
 	}
@@ -1027,9 +1032,9 @@ function callbacksOf(
 	reader: OriginReader,
 	body: Body,
 	revisits: OptionalRevisits,
-): Array<CallRequest> {
+): Array<{ readonly at: number; readonly request: CallRequest }> {
 	const { ir } = body;
-	const requests: Array<CallRequest> = [];
+	const passed: Array<{ at: number; request: CallRequest }> = [];
 	for (const index of body.calls) {
 		if (ir.op[index] !== Op.CallMethod || ir.c[index]! < 2) continue;
 		const method = ir.a[index]!;
@@ -1039,13 +1044,16 @@ function callbacksOf(
 		if (revisits.left === 0) break;
 		const callee = reader.originWithin(body, ir.operands[ir.b[index]! + 1]!, revisits);
 		if (callee === undefined || callee === SEVERAL || callee.length === 0) continue;
-		requests.push({
-			callee,
-			consumes: { kinds: true },
-			numbers: new Array<ParameterSet>(numbers).fill(0),
+		passed.push({
+			at: index,
+			request: {
+				callee,
+				consumes: { kinds: true },
+				numbers: new Array<ParameterSet>(numbers).fill(0),
+			},
 		});
 	}
-	return requests;
+	return passed;
 }
 
 /** How many operations a value is followed through before it counts as no Number. */

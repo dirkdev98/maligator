@@ -125,7 +125,13 @@ export type CopyRejection =
 	/** The body catches, or the caller has a handler around the call. */
 	| "handler"
 	/** The body can be left and resumed. */
-	| "suspension";
+	| "suspension"
+	/**
+	 * A builtin makes the call, from its own loop. The caller has no place for a copy
+	 * without a loop that repeats all that the builtin observes, so the builtin calls the
+	 * entry that the function has for it.
+	 */
+	| "builtin";
 
 /**
  * What a direct call costs, in operations: moving the arguments, both frame records, the
@@ -474,7 +480,7 @@ interface Copy {
 	readonly constants: Given["constants"];
 }
 
-/** What became of one call of a resolved function. */
+/** What became of one call of a resolved function, or of one that passes it to a builtin. */
 export interface CopyDecision {
 	readonly caller: string;
 	readonly callee: string;
@@ -488,7 +494,7 @@ export interface CopyDecision {
 }
 
 export interface CopyObserver {
-	/** Every resolved call of a family that is planned. */
+	/** Every resolved call of a family that is planned, those a builtin makes included. */
 	readonly call: (decision: CopyDecision) => void;
 	/** Every function of an analyzed module: why it offers no body, if it doesn't. */
 	readonly body?: (symbol: string, reason: CopyRejection | undefined) => void;
@@ -516,11 +522,14 @@ export function chooseCopies(
 	{
 		isGuarded,
 		calleeOf,
+		callbacks,
 		limits,
 	}: {
 		readonly isGuarded: (target: ResolvedCall, at: number) => boolean;
 		/** The symbol that an entry of the family's `callees` links to. */
 		readonly calleeOf: (index: number) => string;
+		/** The functions that the family passes to builtins, and the calls that do. */
+		readonly callbacks: () => ReadonlyArray<readonly [symbol: string, at: number]>;
 		readonly limits: LimitsProfile;
 	},
 	revisits: OptionalRevisits,
@@ -536,6 +545,7 @@ export function chooseCopies(
 			if (ir.op[at] !== Op.Call || named.has(at)) continue;
 			report(at, calleeOf(ir.a[at]!), refuses(at));
 		}
+		for (const [symbol, at] of callbacks()) report(at, symbol, "builtin");
 	}
 	const candidates: Array<Omit<Copy, "constants"> & { at: number; given: Given }> = [];
 	let analysis: FamilyAnalysis | undefined;

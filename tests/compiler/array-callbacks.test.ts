@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { OptionalRevisits } from "../../src/compiler/analysis.ts";
 import { describeCalls } from "../../src/compiler/calls.ts";
+import { Op } from "../../src/compiler/ir.ts";
 import { Type } from "../../src/compiler/types.ts";
 import { analyzeProgram, planUse, watched } from "./program.ts";
 
@@ -74,6 +75,15 @@ export const use = (list) => list.sort(orders.callback)`,
 		expect(numbersEntry(source("reduce"))).toEqual([true, true, true]);
 		expect(numbersEntry(source("sort"))).toBeUndefined();
 	});
+});
+
+test("an entry for Numbers copies a small function that its callback calls", () => {
+	const { symbolOf, planOf } = planUse({
+		"main.js": `const square = (value) => value * value
+export const use = (list) => list.reduce(function callback(sum, item) { return sum - item + +square(item) }, 0)`,
+	});
+	const { op } = planOf(planOf(symbolOf("callback")).numbers!).ir;
+	expect([...op].filter((one) => one === Op.Call || one === Op.Mul)).toEqual([Op.Mul]);
 });
 
 describe("a callback keeps its public entry alone", () => {
