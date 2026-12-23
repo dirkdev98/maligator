@@ -145,7 +145,7 @@ describe.skipIf(!buildsNative)("R10 graph reuse under import changes", () => {
 		rewrite(target, "lib/b.js", "return x * 3", "return x * 5");
 		expect(graph(traced(target, pack))).toEqual({
 			mode: "built",
-			emitted: ["lib/b.js#leaf"],
+			emitted: ["lib/b.js#leaf", "lib/b.js#leaf:numbers"],
 			modulesReopened: 0,
 			nodesCreated: 1,
 			importEdgesCopied: 0,
@@ -218,7 +218,7 @@ describe.skipIf(!buildsNative)("R10 graph reuse under import changes", () => {
 		rewrite(target, "lib/b.js", "return x * 3", "return x * 5");
 		expect(graph(traced(target, pack))).toEqual({
 			mode: "built",
-			emitted: ["lib/b.js#leaf"],
+			emitted: ["lib/b.js#leaf", "lib/b.js#leaf:numbers"],
 			modulesReopened: 0,
 			nodesCreated: 1,
 			importEdgesCopied: 0,
@@ -269,7 +269,7 @@ describe.skipIf(!buildsNative)("R10 graph reuse under import changes", () => {
 
 		rewrite(target, "lib/b.js", "return x * 3", "return x * 5");
 		expect(graph(traced(target, pack))).toMatchObject({
-			emitted: ["lib/b.js#leaf"],
+			emitted: ["lib/b.js#leaf", "lib/b.js#leaf:numbers"],
 			nodesCreated: 1,
 			rediscoverBecause: null,
 		});
@@ -330,7 +330,7 @@ describe.skipIf(!buildsNative)("R10 graph reuse with module namespaces", () => {
 			// edit's work does not grow with the module's place in the graph.
 			expect(edit.counters.reachabilitySteps).toBe(0);
 			expect(graph(edit)).toMatchObject({
-				emitted: ["lib/b.js#leaf"],
+				emitted: ["lib/b.js#leaf", "lib/b.js#leaf:numbers"],
 				nodesCreated: 1,
 				rediscoverBecause: null,
 			});
@@ -452,7 +452,7 @@ describe.skipIf(!buildsNative)(
 			traced(target, pack, args);
 			rewrite(target, "lib/b.js", "return x * 3", "return x * 5");
 			expect(graph(traced(target, pack, args))).toMatchObject({
-				emitted: ["lib/b.js#leaf"],
+				emitted: ["lib/b.js#leaf", "lib/b.js#leaf:numbers"],
 				nodesCreated: 1,
 				rediscoverBecause: null,
 			});

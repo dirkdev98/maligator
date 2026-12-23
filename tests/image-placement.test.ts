@@ -144,7 +144,7 @@ describe.skipIf(!patchesMachO)("development placement", () => {
 		const writeLeft = (statements: number) =>
 			writeFileSync(
 				path.join(source, "lib.js"),
-				"export function forward(n) {\n\treturn right(n) + 1;\n}\n" +
+				"export function forward(n) {\n\treturn right(n);\n}\n" +
 					`export function left(n) {\n\t${"n = n * 3 + 1; ".repeat(statements)}\n\treturn n % 1000003;\n}\n` +
 					"export function right(n) {\n\treturn (n * 7 + 2) % 1000003;\n}\n",
 			);

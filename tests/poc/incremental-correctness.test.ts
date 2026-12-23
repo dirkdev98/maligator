@@ -240,7 +240,7 @@ export function noise() { return ${noise} }
 		passed = "+i",
 		noise = 1,
 	) => `export function scale(a, b) { return ${result} }
-export function use(i) { return scale(${passed}, 2) - 1 }
+export function use(i) { return scale(${passed}, 2) + 1 }
 export function label(i) { return [scale(i, 2)] }
 export function noise() { return ${noise} }
 `;
@@ -368,11 +368,11 @@ console.log(use(7), other(7))
 			files: {
 				"main.js": `import { label, use } from "./scale.js"
 import { area, other } from "./use.js"
-console.log(use(7), label(7), area(7), other(7))
+for (const i of [7, 12]) console.log(use(i), label(i), area(i), other(i))
 `,
 				"scale.js": scaling("a * b - 1"),
 				"use.js": `import { scale } from "./scale.js"
-export function area(i) { return scale(+i, 3) - 1 }
+export function area(i) { return scale(+i, 3) + 1 }
 export function other(i) { return scale(i, 3) }
 `,
 			},
@@ -401,6 +401,16 @@ export function other(i) { return scale(i, 3) }
 					change: "the only caller in its module that passes Numbers",
 					files: { "scale.js": scaling("a > 9 ? 'most' : a * b", "i", 2) },
 					emitted: ["scale.js#use", "use.js#area"],
+				},
+				{
+					change: "both back to a result that is always a Number",
+					files: { "scale.js": scaling("a * b - 2", undefined, 2) },
+					emitted: [],
+				},
+				{
+					change: "the kind of its result again",
+					files: { "scale.js": scaling("a > 9 ? 'most' : a * b", undefined, 2) },
+					emitted: [],
 				},
 			],
 		},

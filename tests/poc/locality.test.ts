@@ -269,7 +269,7 @@ console.log(Number(capture() + unrelated(Number(process.argv[2]))));
 			edit.families
 				.filter((family) => family.action === "emitted")
 				.map((family) => family.id),
-		).toEqual(["lib.js#Number", "lib.js#next"]);
+		).toEqual(["lib.js#Number", "lib.js#next", "lib.js#Number:numbers"]);
 	});
 });
 
@@ -320,7 +320,8 @@ describe.skipIf(!buildsNative)("R10 edit work as the module graph grows", () => 
 				moduleVisits: 0,
 				bodyOpens: 1,
 				moduleRecordReads: 1,
-				emissions: 1,
+				// The leaf and its private entry for Numbers.
+				emissions: 2,
 			});
 			// The same counters grow with a cold build's graph, so the edit's stay put by reusing it.
 			for (const counter of [
