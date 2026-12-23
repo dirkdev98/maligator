@@ -186,6 +186,20 @@ export function use(n) { return limit(+n, 9) }`),
 		).toEqual(["0+1 -> boxed"]);
 	});
 
+	test("variables that a loop passes around box the result once following them takes too long", () => {
+		const turning = (count: number) => {
+			const names = Array.from({ length: count }, (_, at) => `v${at}`);
+			return `function turn(value, times) {
+	let ${names.map((name) => `${name} = value`).join(", ")}
+	while (times-- > 0) { const first = v0; ${names.map((name, at) => `${name} = ${names[at + 1] ?? "first"}`).join("; ")} }
+	return ${names.join(" + ")}
+}
+${often("turn(+n, 3)")}`;
+		};
+		expect(conventions(turning(2))).toEqual(["0+1 -> number"]);
+		expect(conventions(turning(12))).toEqual([expect.stringMatching(/boxed$/)]);
+	});
+
 	test("a path that returns an argument of another kind boxes the result", () => {
 		expect(
 			conventions(`function pick(value, text) { if (value > 3) return text; return value * 2 }

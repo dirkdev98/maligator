@@ -260,11 +260,13 @@ export function describeCalls(
 		const { ir } = body;
 		const isClass = ir.classConstructor !== undefined;
 		const analysis = FamilyAnalysis.begin(ir, "calls");
-		const numeric = numericUseOf(body, analysis);
+		const numbersIn = new NumberNeeds(analysis, body.name);
+		const numeric = numericUseOf(body, numbersIn);
 		const { requests, sites } = requestsOf(
 			reader,
 			body,
 			analysis,
+			numbersIn,
 			numeric !== undefined && (numeric.converts.length > 0 || numeric.returns! > 0),
 		);
 		const result = isClass
@@ -858,6 +860,7 @@ function requestsOf(
 	reader: OriginReader,
 	body: Body,
 	analysis: FamilyAnalysis,
+	numbersIn: NumberNeeds,
 	specializes: boolean,
 ): { requests: Array<CallRequest>; sites: Array<Array<number>> } {
 	const { ir } = body;
@@ -874,7 +877,7 @@ function requestsOf(
 			: reader.originOf(body, ir.a[index]!);
 		if (callee === SEVERAL || callee.length === 0) continue;
 		const consumes = consumedResult(analysis, index);
-		const numbers = numbersPassed(analysis, index, specializes);
+		const numbers = numbersPassed(ir, numbersIn, index, specializes);
 		if (exact && consumes === undefined && numbers === undefined) continue;
 		// One answer serves every call of a request, so calls share one only when all they ask
 		// is equal. The usual request is its one origin, which never starts with a bracket.
@@ -902,61 +905,83 @@ function requestsOf(
 
 /** How many operations a value is followed through before it counts as no Number. */
 const NUMBER_TRACE = 32;
+/** The operations that a family's values may be followed through together, at least. */
+const LEAST_REVISITS = 8;
 /** The set of a value that is a Number when the family's own result is. */
 const OWN_RESULT: ParameterSet = 1 << 30;
 const TO_NUMERIC = runtime("toNumeric");
 const NUMERIC_UPDATE = runtime("numericUpdate");
 
-function isNumber(ir: FamilyIr, value: number): boolean {
-	return kindsByOperation(ir, value) === Type.number;
-}
-
 /**
- * The parameters that have to be Numbers for `value` to be one: the union of what the
- * operations it is computed from need. The types of the family once those parameters are
- * known say at least as much, since each rule here is one of `typeOf` or weaker.
+ * The parameters that have to be Numbers for a value of a family to be one: the union of
+ * what the operations it is computed from need. The types of the family once those
+ * parameters are known say at least as much, since each rule here is one of `typeOf` or
+ * weaker.
+ *
+ * Each value is asked about once. Following it through the operations it comes from
+ * visits those again, for an entry that is optional: together the values of a family get
+ * a quarter of its operations for that, and one that needs more counts as no Number.
  */
-function numberNeeds(
-	analysis: FamilyAnalysis,
-	value: number,
-	own?: { readonly parameters: true; readonly result?: string },
-): ParameterSet {
-	const { ir } = analysis;
-	let needs = 0;
-	const pending = [value];
-	const follow = (input: number) => {
-		if (!pending.includes(input)) pending.push(input);
-	};
-	for (const item of pending) {
-		if (pending.length > NUMBER_TRACE) return NEVER;
-		const op = ir.op[item]!;
-		const a = ir.a[item]!;
-		const b = ir.b[item]!;
-		if (op === Op.Param) {
-			if (own === undefined) return NEVER;
-			needs |= 1 << a;
-		} else if (op === Op.Phi) {
-			const { phiStart, phiValues } = analysis.phis;
-			const end = phiStart[item + 1]!;
-			if (end - phiStart[item]! > NUMBER_TRACE) return NEVER;
-			for (let entry = phiStart[item]!; entry < end; entry++) follow(phiValues[entry]!);
-		} else if (op === Op.Neg || op === Op.BitNot) follow(a);
-		else if (op === Op.Runtime && (a === TO_NUMERIC || a === NUMERIC_UPDATE))
-			follow(ir.operands[b]!);
-		else if (
-			op === Op.Call &&
-			own?.result !== undefined &&
-			callsFamily(ir, item, own.result)
-		)
-			needs |= OWN_RESULT;
-		else if (isBinary(op) && !isComparison(op) && op !== Op.ShiftRightUnsigned) {
-			// `-` and the others throw for a Number and a BigInt, so one Number decides it.
-			if (op !== Op.Add && (isNumber(ir, a) || isNumber(ir, b))) continue;
-			follow(a);
-			follow(b);
-		} else if (!isNumber(ir, item)) return NEVER;
+class NumberNeeds {
+	readonly #analysis: FamilyAnalysis;
+	readonly #family: string;
+	readonly #known = new Map<number, ParameterSet>();
+	#revisits: number;
+
+	constructor(analysis: FamilyAnalysis, family: string) {
+		this.#analysis = analysis;
+		this.#family = family;
+		this.#revisits = Math.max(LEAST_REVISITS, analysis.ir.length >> 2);
 	}
-	return needs;
+
+	of(value: number): ParameterSet {
+		let needs = this.#known.get(value);
+		if (needs === undefined) this.#known.set(value, (needs = this.#follow(value)));
+		return needs;
+	}
+
+	#follow(value: number): ParameterSet {
+		const { ir, phis } = this.#analysis;
+		const isNumber = (item: number) => kindsByOperation(ir, item) === Type.number;
+		let needs = 0;
+		const pending = [value];
+		const follow = (input: number) => {
+			if (!pending.includes(input)) pending.push(input);
+		};
+		for (const item of pending) {
+			if (item !== value) {
+				const known = this.#known.get(item);
+				if (known === NEVER) return NEVER;
+				if (known !== undefined) {
+					needs |= known;
+					continue;
+				}
+				if (this.#revisits === 0) return NEVER;
+				this.#revisits--;
+			}
+			if (pending.length > NUMBER_TRACE) return NEVER;
+			const op = ir.op[item]!;
+			const a = ir.a[item]!;
+			const b = ir.b[item]!;
+			if (op === Op.Param) needs |= 1 << a;
+			else if (op === Op.Phi) {
+				const { phiStart, phiValues } = phis;
+				const end = phiStart[item + 1]!;
+				if (end - phiStart[item]! > NUMBER_TRACE) return NEVER;
+				for (let entry = phiStart[item]!; entry < end; entry++) follow(phiValues[entry]!);
+			} else if (op === Op.Neg || op === Op.BitNot) follow(a);
+			else if (op === Op.Runtime && (a === TO_NUMERIC || a === NUMERIC_UPDATE))
+				follow(ir.operands[b]!);
+			else if (op === Op.Call && callsFamily(ir, item, this.#family)) needs |= OWN_RESULT;
+			else if (isBinary(op) && !isComparison(op) && op !== Op.ShiftRightUnsigned) {
+				// `-` and the others throw for a Number and a BigInt, so one Number decides it.
+				if (op !== Op.Add && (isNumber(a) || isNumber(b))) continue;
+				follow(a);
+				follow(b);
+			} else if (!isNumber(item)) return NEVER;
+		}
+		return needs;
+	}
 }
 
 function callsFamily(ir: FamilyIr, call: number, family: string): boolean {
@@ -966,21 +991,25 @@ function callsFamily(ir: FamilyIr, call: number, family: string): boolean {
 
 /** Per argument of a call, what makes it a Number; undefined when nothing does. */
 function numbersPassed(
-	analysis: FamilyAnalysis,
+	ir: FamilyIr,
+	numbersIn: NumberNeeds,
 	call: number,
 	specializes: boolean,
 ): Array<ParameterSet> | undefined {
-	const { ir } = analysis;
 	const receiver = ir.op[call] === Op.CallMethod ? 1 : 0;
 	const count = Math.min(ir.c[call]! - receiver, SIGNATURE_PARAMETERS);
-	const own = specializes ? ({ parameters: true } as const) : undefined;
 	let passed: Array<ParameterSet> | undefined;
 	for (let entry = 0; entry < count; entry++) {
-		const argument = ir.operands[ir.b[call]! + receiver + entry]!;
-		const needs = numberNeeds(analysis, argument, own);
-		if (needs !== NEVER) (passed ??= new Array(count).fill(NEVER))[entry] = needs;
+		const needs = numbersIn.of(ir.operands[ir.b[call]! + receiver + entry]!);
+		if (needs === 0 || (specializes && passesOn(needs)))
+			(passed ??= new Array(count).fill(NEVER))[entry] = needs;
 	}
 	return passed;
+}
+
+/** Whether a value is a Number once some parameters are, whatever the family returns. */
+function passesOn(needs: ParameterSet): boolean {
+	return needs !== NEVER && (needs & OWN_RESULT) === 0;
 }
 
 /** An entry has a register for this many arguments on every target. */
@@ -1006,7 +1035,7 @@ for (const op of [
  */
 function numericUseOf(
 	{ name, ir, evaluates }: Body,
-	analysis: FamilyAnalysis,
+	numbersIn: NumberNeeds,
 ): NumericUse | undefined {
 	if (
 		ir.length > NUMERIC_OPERATIONS ||
@@ -1019,7 +1048,6 @@ function numericUseOf(
 		name === COMMONJS_WRAPPER
 	)
 		return undefined;
-	const own = { parameters: true, result: name } as const;
 	const converts = new Set<ParameterSet>();
 	const calls: Array<number> = [];
 	let operations = 0;
@@ -1030,19 +1058,16 @@ function numericUseOf(
 		if (LEAVES_CODE[op] === 1) operations++;
 		if (op === Op.Call && callsFamily(ir, index, name)) calls.push(index);
 		if (op === Op.Return) {
-			if (returns !== NEVER)
-				returns = union(returns, numberNeeds(analysis, ir.a[index]!, own));
+			if (returns !== NEVER) returns = union(returns, numbersIn.of(ir.a[index]!));
 		} else if (convertsOperands(op)) {
-			const left = numberNeeds(analysis, ir.a[index]!, own);
+			const left = numbersIn.of(ir.a[index]!);
 			const needs =
-				left !== NEVER && isBinary(op)
-					? union(left, numberNeeds(analysis, ir.b[index]!, own))
-					: left;
+				left !== NEVER && isBinary(op) ? union(left, numbersIn.of(ir.b[index]!)) : left;
 			if (needs > 0) converts.add(needs);
 		}
 	}
 	if (returns !== NEVER && (returns & OWN_RESULT) !== 0)
-		returns = closeOverCalls(analysis, returns & ~OWN_RESULT, calls, [...converts]);
+		returns = closeOverCalls(ir, numbersIn, returns & ~OWN_RESULT, calls, [...converts]);
 	const known = new Set<ParameterSet>();
 	for (const needs of converts)
 		if ((needs & OWN_RESULT) === 0) known.add(needs);
@@ -1065,16 +1090,17 @@ function union(left: ParameterSet, right: ParameterSet): ParameterSet {
  * where the family was given them, so that its own entry answers those calls too.
  */
 function closeOverCalls(
-	analysis: FamilyAnalysis,
+	ir: FamilyIr,
+	numbersIn: NumberNeeds,
 	needs: ParameterSet,
 	calls: ReadonlyArray<number>,
 	converts: ReadonlyArray<ParameterSet>,
 ): ParameterSet {
-	const { ir } = analysis;
-	const argument = (call: number, at: number) =>
-		at < ir.c[call]!
-			? numberNeeds(analysis, ir.operands[ir.b[call]! + at]!, { parameters: true })
-			: NEVER;
+	const argument = (call: number, at: number) => {
+		const passed =
+			at < ir.c[call]! ? numbersIn.of(ir.operands[ir.b[call]! + at]!) : NEVER;
+		return passesOn(passed) ? passed : NEVER;
+	};
 	let closed = needs;
 	for (let before = 0; before !== closed;) {
 		before = closed;
