@@ -34,7 +34,7 @@ function calls(files: Readonly<Record<string, string>>): Array<string> {
 	return operations(files, [...CALLS]);
 }
 
-/** What became of the calls in a family of functions the compiler resolved. */
+/** What became of the calls in a family of functions the compiler resolved, in order. */
 function outcomes(source: string, family = "use"): Array<CopyDecision["outcome"]> {
 	const decisions: Array<CopyDecision> = [];
 	const { planOf } = planUse(main(source));
@@ -44,7 +44,9 @@ function outcomes(source: string, family = "use"): Array<CopyDecision["outcome"]
 	} finally {
 		observeCopies(undefined);
 	}
-	return decisions.map(({ outcome }) => outcome);
+	return decisions
+		.toSorted((one, other) => one.position - other.position)
+		.map(({ outcome }) => outcome);
 }
 
 const main = (source: string) => ({ "main.js": source });
@@ -179,11 +181,11 @@ describe("a call stays a call, for one reason", () => {
 		],
 		[
 			"a body over the size of a call after its branches are gone",
-			`function total(record, name) {
+			`function ratio(left, right, name) {
 	if (name === "none") return 0
-	return record.a + record.b + record.c + record.d + record.e + record.f
+	return ((left - right) * (left + right)) / (left % right)
 }
-export function use(record) { return total(record, "all") }`,
+export function use(left, right) { return ratio(left, right, "all") }`,
 			"size",
 		],
 		[
@@ -221,12 +223,6 @@ export function use(value, record) { return scale(+value, record) + 1 }`),
 		for (const entry of entries) expect(planOf(entry).positions).toEqual(positions);
 	});
 
-	test("a caller grows by its share alone", () => {
-		const source = `function sum(record) { return record.a + record.b + record.c }
-export function use(one, two, three) { return [sum(one), sum(two), sum(three)] }`;
-		expect(outcomes(source).toSorted()).toEqual(["budget", "budget", "copied"]);
-	});
-
 	test.each<readonly [string, string, ReturnType<typeof bodyRejection>]>([
 		[
 			"recursion",
@@ -258,5 +254,62 @@ export function use(one, two, three) { return [sum(one), sum(two), sum(three)] }
 	])("%s keeps a body from being offered", (_, source, reason) => {
 		const module = analyzeProgram(new Map(Object.entries(main(source))), "main.js");
 		expect(bodyRejection(module.get("main.js")!.family("use"))).toBe(reason);
+	});
+});
+
+describe("a caller grows by eight operations or a tenth, all that a copy brings included", () => {
+	const several = (call: (name: string) => string) =>
+		`[${["one", "two", "three"].map(call).join(", ")}]`;
+	test.each<readonly [string, string]>([
+		[
+			"calls of a function by its name",
+			`function sum(record) { return record.a + record.b + record.c }
+export function use(one, two, three) { return ${several((name) => `sum(${name})`)} }`,
+		],
+		[
+			"methods, whose calls stay behind a test of the function",
+			`const reader = { end(record) { return record.end } }
+export function use(one, two, three) { return ${several((name) => `reader.end(${name})`)} }`,
+		],
+		[
+			"branches, which join where the call was",
+			`function first(record) { return record.a ? record.b : record.c }
+export function use(one, two, three) { return ${several((name) => `first(${name})`)} }`,
+		],
+	])("%s", (_, source) => {
+		const before = planUse(main(source), { keepCalls: true }).ir.length;
+		const after = planUse(main(source)).ir.length;
+		expect(after - before).toBeLessThanOrEqual(Math.max(8, before / 10));
+		expect(new Set(outcomes(source))).toEqual(new Set(["copied", "budget"]));
+	});
+});
+
+describe("finding out what is left of a body takes a share of the caller's own size", () => {
+	const reading = (...names: ReadonlyArray<string>) =>
+		names.map((name) => `readField(record, "${name}")`).join(", ");
+	const use = (body: string) => `${readField}export function use(record) { ${body} }`;
+
+	test("so a small caller gives up on a name that is compared late", () => {
+		expect(outcomes(use(`return ${reading("end")}`))).toEqual(["copied"]);
+		expect(outcomes(use(`return ${reading("kind")}`))).toEqual(["work"]);
+	});
+
+	test("and a longer one doesn't", () => {
+		const own = Array.from({ length: 48 }, (_, at) => `record.own${at}`);
+		expect(outcomes(use(`return [${own.join(", ")}, ${reading("kind")}]`))).toEqual([
+			"copied",
+		]);
+	});
+
+	test("earlier calls first, and a question answered before is free", () => {
+		expect(outcomes(use(`return [${reading("start", "start", "end")}]`))).toEqual([
+			"copied",
+			"copied",
+			"work",
+		]);
+		expect(outcomes(use(`return [${reading("end", "start")}]`))).toEqual([
+			"copied",
+			"work",
+		]);
 	});
 });

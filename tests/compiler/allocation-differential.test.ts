@@ -7121,7 +7121,11 @@ function count(to) { let at = 0; while (at < to) at++; return at }
 const once = (i) => count(i)
 const nested = (i) => { let sum = 0; for (let j = 0; j < i; j++) sum += count(j); return sum }
 show(once(n), once("4"), once(-1), once(null), nested(n), nested(3))
-show(attempt(() => once({ valueOf() { throw new RangeError("to") } })), attempt(() => once(1n)))`,
+show(attempt(() => once({ valueOf() { throw new RangeError("to") } })), attempt(() => once(1n)))
+function last(node) { while (node.next) node = node.next; return node }
+const end = (node) => last(node)
+const broken = { get next() { throw new RangeError("next") } }
+show(end({ next: { next: { at: n } } }).at, end({ at: 1 }).at, attempt(() => end({ next: broken })), attempt(() => end(null)))`,
 		],
 		[
 			"several copies of one body in a caller, which keep their own values",

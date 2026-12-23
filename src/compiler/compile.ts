@@ -216,9 +216,8 @@ export function planFamily(
 		ir: called,
 		positions: copied,
 		separate,
-		simplifies,
 	} = copies.size === 0
-		? { ir: linked, positions: [], separate: separable, simplifies: false }
+		? { ir: linked, positions: [], separate: separable }
 		: copyBodies(linked, copies, separable);
 	const returned =
 		entry !== undefined && entry.fields.length > 0 ? entry.fields : undefined;
@@ -229,8 +228,7 @@ export function planFamily(
 	let ir = linkInputs(apart, inputs);
 	if (ir === linked && analyzed === body && ir !== body) FamilyAnalysis.relink(body, ir);
 	// The kinds of its parameters let an entry drop the conversions its body has.
-	const shortens =
-		simplifies || (ir === apart && (apart !== called || analyzed !== body));
+	const shortens = ir === apart && (apart !== called || analyzed !== body);
 	if (ir.constantRefs.length === 0 && (shortens || copies.size > 0)) {
 		if (shortens) {
 			ir = optimize(ir);
