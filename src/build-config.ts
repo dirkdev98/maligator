@@ -1,3 +1,4 @@
+import { INTL_SERVICE_FEATURES } from "../contracts/runtime/intl-services.ts";
 import { resolveBuildConfig } from "./build-config-values.ts";
 import type { ResolvedBuildConfig } from "./build-config-values.ts";
 export { resolveBuildConfig } from "./build-config-values.ts";
@@ -6,7 +7,7 @@ import { hash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import { BuildConfigError } from "./build-config-error.ts";
-import { INTL_SERVICE_FEATURES, normalizeNativeFeatures } from "./build-flags.ts";
+import { normalizeNativeFeatures } from "./build-flags.ts";
 import type { NativeFeatureSpec, NativeHostFeatures } from "./build-flags.ts";
 import type { BuildConfigTypeStripper, Leaf, ObjectSchema } from "./definition-module.ts";
 import {

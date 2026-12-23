@@ -33,15 +33,7 @@ import {
 	isCommonJSNamedExport,
 } from "../compiler/commonjs-exports.ts";
 import { stripCompactTypes } from "../compiler/compact-type-strip.ts";
-import type {
-	AllocationMode,
-	FamilyInputs,
-	FamilySummary,
-	ModuleOutline,
-	ModuleShape,
-	TargetOptions,
-} from "../compiler/compile.ts";
-import { detectsModuleSyntax, moduleFile } from "../compiler/compile.ts";
+import type { TargetOptions } from "../compiler/compile.ts";
 import { CompileError } from "../compiler/diagnostics.ts";
 import type { Diagnostic } from "../compiler/diagnostics.ts";
 import {
@@ -73,7 +65,12 @@ import {
 	solveProgram,
 	usesTopLevelAwait,
 } from "../compiler/facts.ts";
-import type { ProgramFacts, ProgramScope, SolvedConstant } from "../compiler/facts.ts";
+import type {
+	FamilyInputs,
+	ProgramFacts,
+	ProgramScope,
+	SolvedConstant,
+} from "../compiler/facts.ts";
 import {
 	DATA_TYPES,
 	familySymbol,
@@ -100,8 +97,14 @@ import {
 	WORKERS_MODULE,
 } from "../compiler/node-host.ts";
 import { assembleImage } from "../compiler/portable.ts";
-import { isTypeScript } from "../compiler/source.ts";
-import type { ImportRecord } from "../compiler/source.ts";
+import type { AllocationMode } from "../compiler/regalloc.ts";
+import { detectsModuleSyntax, isTypeScript, moduleFile } from "../compiler/source.ts";
+import type {
+	FamilySummary,
+	ImportRecord,
+	ModuleOutline,
+	ModuleShape,
+} from "../compiler/source.ts";
 import { verifySymbolClosure } from "../compiler/verify.ts";
 import { elfSymbol } from "../compiler/x64/elf.ts";
 import {

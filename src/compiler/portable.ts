@@ -1,16 +1,22 @@
 import { DefinitionField, LiteralKind } from "./abi.ts";
 import { FamilyAnalysis } from "./analysis.ts";
-import { positionTableBytes } from "./codegen.ts";
-import { definitionRow, planFamily, sourceFile } from "./compile.ts";
 import type { FamilyInputs } from "./facts.ts";
 import { MODULE_BODY } from "./graph.ts";
 import { familySymbol } from "./graph.ts";
-import { definesValue, MATH_INTRINSICS, Op, positionRow } from "./ir.ts";
+import {
+	definesValue,
+	MATH_INTRINSICS,
+	Op,
+	positionRow,
+	positionTableBytes,
+} from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
+import { liveness, RegClass } from "./liveness.ts";
+import { definitionRow, planFamily } from "./plan.ts";
 import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
-import { liveness, RegClass } from "./regalloc.ts";
 import { frameInputRoots, liveRootCandidates, exactRootCandidates } from "./root-map.ts";
+import { sourceFile } from "./source.ts";
 import type { AnalyzedModule } from "./source.ts";
 
 /**

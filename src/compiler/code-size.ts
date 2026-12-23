@@ -19,6 +19,8 @@ export const MEAN_BYTES = 88;
 export const MOVE_BYTES = 8;
 /** What entering a function and leaving it by a throw take. */
 export const FRAME_BYTES = 200;
+/** The most a guarded hit adds to the code of a private read, its cold arm included. */
+export const GUARDED_READ_BYTES = 144;
 
 const BYTES = new Uint16Array(LAST_OP + 1).fill(64);
 for (const [bytes, ops] of [

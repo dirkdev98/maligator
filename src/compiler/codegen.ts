@@ -264,18 +264,13 @@ import {
 	RUNTIME,
 	runtime,
 	successors,
+	positionTableBytes,
 } from "./ir.ts";
 import type { FamilyIr, PositionTable, Signature } from "./ir.ts";
-import {
-	allocate,
-	DOUBLE_BASE,
-	IN_SLOT,
-	liveAfter,
-	liveness,
-	NO_LOCATION,
-	RegClass,
-} from "./regalloc.ts";
-import type { AllocationMode, Liveness } from "./regalloc.ts";
+import { liveAfter, liveness, RegClass } from "./liveness.ts";
+import type { Liveness } from "./liveness.ts";
+import { allocate, DOUBLE_BASE, IN_SLOT, NO_LOCATION } from "./regalloc.ts";
+import type { AllocationMode } from "./regalloc.ts";
 import type { Allocator } from "./scratch.ts";
 import { layoutSites } from "./sites.ts";
 import {
@@ -395,8 +390,6 @@ const SCRATCH = 17;
 /** From how many sites on a function's code out of line shares a body. */
 const SHARED_SITES = 4;
 const LOAD_PRIVATE = runtime("loadPrivate");
-/** The most a guarded hit adds to the code of a private read, its cold arm included. */
-export const GUARDED_READ_BYTES = 144;
 /**
  * Where a private entry takes its parameters by position: a Number in the double register
  * of that number, anything else in one of these. No value lives in any of them.
@@ -5221,14 +5214,6 @@ function encode(
 		);
 		asm.emit(movSp(SP, FP), ldpPost(FP, LR, SP, 16), RET);
 	}
-}
-
-/** A position table as `MalPocPosition` rows. */
-export function positionTableBytes(table: PositionTable): Uint8Array {
-	const bytes = new Uint8Array(table.rows.length * 4);
-	const view = new DataView(bytes.buffer);
-	table.rows.forEach((value, index) => view.setInt32(index * 4, value, true));
-	return bytes;
 }
 
 /**

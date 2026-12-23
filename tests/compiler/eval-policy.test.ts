@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { analyzeModule } from "../../src/compiler/compile.ts";
+import { analyzeModule } from "../../src/compiler/source.ts";
 import { sha256 } from "../../src/store/store.ts";
 
 function check(source: string, script?: "sloppy") {

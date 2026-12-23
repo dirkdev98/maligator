@@ -20,11 +20,12 @@ import {
 	sturW,
 	tstByte,
 } from "../../src/compiler/arm64.ts";
-import { GUARDED_READ_BYTES } from "../../src/compiler/codegen.ts";
-import { emitFamily, familyInputs, solveProgram } from "../../src/compiler/compile.ts";
+import { GUARDED_READ_BYTES } from "../../src/compiler/code-size.ts";
+import { emitFamily } from "../../src/compiler/compile.ts";
 import type * as effects from "../../src/compiler/effects.ts";
 import { exitOf, exitRead } from "../../src/compiler/exits.ts";
 import type { Taker } from "../../src/compiler/exits.ts";
+import { familyInputs, solveProgram } from "../../src/compiler/facts.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import { Op, runtime } from "../../src/compiler/ir.ts";
 import type { Signature } from "../../src/compiler/ir.ts";
@@ -724,13 +725,13 @@ describe("a call that does more than its operation may", () => {
 		const module = analyzeProgram(new Map([["main.js", source]]), "main.js").get(
 			"main.js",
 		)!;
-		const program = compiler.solveProgram(
+		const program = solveProgram(
 			"main.js",
 			new Map([["main.js", module.outline]]),
 			() => undefined,
 		);
 		const summary = module.outline.families.find(({ name }) => name === "f")!;
-		const inputs = compiler.familyInputs(program, module.outline, summary);
+		const inputs = familyInputs(program, module.outline, summary);
 		return () => compiler.emitFamily(module, "f", inputs, TARGETS[arch]);
 	};
 

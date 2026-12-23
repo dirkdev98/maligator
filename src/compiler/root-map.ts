@@ -1,6 +1,6 @@
 import { forEachValueOperand, mayThrow, Op, successors, Suspension } from "./ir.ts";
 import type { FamilyIr, PhiIndex } from "./ir.ts";
-import type { Liveness } from "./regalloc.ts";
+import type { Liveness } from "./liveness.ts";
 
 /** Project allocation ranges onto the read positions at which a family may collect. */
 export function liveRootCandidates(

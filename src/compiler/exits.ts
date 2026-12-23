@@ -3,8 +3,8 @@ import type { FamilyAnalysis } from "./analysis.ts";
 import { mayCollect, mayReenter } from "./effects.ts";
 import { Op, RUNTIME, successors } from "./ir.ts";
 import type { FamilyIr, RuntimeName } from "./ir.ts";
-import { liveAfter } from "./regalloc.ts";
-import type { Liveness } from "./regalloc.ts";
+import { liveAfter } from "./liveness.ts";
+import type { Liveness } from "./liveness.ts";
 import {
 	captureVectors,
 	exactRootCandidates,

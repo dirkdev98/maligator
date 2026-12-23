@@ -5,21 +5,15 @@ import {
 	SITE_SYMBOL,
 } from "../abi.ts";
 import { CodegenLimit } from "../codegen.ts";
-import {
-	calledSymbol,
-	checkEntries,
-	definitionRow,
-	elfTargets,
-	neededSymbols,
-	rowTargets,
-	planFamily,
-	sourceDiagnostic,
-	sourceFile,
-} from "../compile.ts";
-import type { EmittedFamily, FamilyInputs, StageProfile } from "../compile.ts";
+import { elfTargets, neededSymbols, rowTargets, sourceDiagnostic } from "../compile.ts";
+import type { EmittedFamily } from "../compile.ts";
+import type { FamilyInputs } from "../facts.ts";
 import { MODULE_BODY } from "../graph.ts";
 import { familySymbol } from "../graph.ts";
+import { calledSymbol, checkEntries, definitionRow, planFamily } from "../plan.ts";
+import type { StageProfile } from "../profile.ts";
 import { stageTimer } from "../profile.ts";
+import { sourceFile } from "../source.ts";
 import type { AnalyzedModule } from "../source.ts";
 import { rowPointers } from "../verify.ts";
 import { generateX64 } from "./codegen.ts";

@@ -7,9 +7,9 @@ import {
 	HELPERS,
 	SITE_SYMBOL,
 } from "../../src/compiler/abi.ts";
-import { familyInputs, solveProgram } from "../../src/compiler/compile.ts";
 import type { EmittedFamily } from "../../src/compiler/compile.ts";
 import { exitOf } from "../../src/compiler/exits.ts";
+import { familyInputs, solveProgram } from "../../src/compiler/facts.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import type { X64Features } from "../../src/compiler/x64/codegen.ts";
 import { emitFamilyX64 } from "../../src/compiler/x64/compile.ts";

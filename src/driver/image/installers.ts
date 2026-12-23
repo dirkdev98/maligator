@@ -1,5 +1,5 @@
+import { INTL_SERVICE_FEATURES } from "../../../contracts/runtime/intl-services.ts";
 import type { EvalPolicy } from "../../build-config-values.ts";
-import { INTL_SERVICE_FEATURES } from "../../build-flags.ts";
 import {
 	FETCH_BODY,
 	GLOBAL_OBJECT,

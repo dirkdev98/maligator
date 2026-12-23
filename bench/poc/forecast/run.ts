@@ -3,19 +3,13 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
-import {
-	analyzeModule,
-	emitFamily,
-	familyInputs,
-	solveProgram,
-} from "../../../src/compiler/compile.ts";
-import type {
-	AnalyzedModule,
-	ModuleOutline,
-	StageProfile,
-	TargetOptions,
-} from "../../../src/compiler/compile.ts";
+import { emitFamily } from "../../../src/compiler/compile.ts";
+import type { TargetOptions } from "../../../src/compiler/compile.ts";
+import { familyInputs, solveProgram } from "../../../src/compiler/facts.ts";
 import { resolveSpecifier } from "../../../src/compiler/graph.ts";
+import type { StageProfile } from "../../../src/compiler/profile.ts";
+import { analyzeModule } from "../../../src/compiler/source.ts";
+import type { AnalyzedModule, ModuleOutline } from "../../../src/compiler/source.ts";
 import type { JobSpan, ToolLaunch } from "../../../src/driver/trace.ts";
 import { buildRecord } from "../build-record.ts";
 import type { BuildRecord } from "../build-record.ts";

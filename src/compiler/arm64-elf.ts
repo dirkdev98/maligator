@@ -8,13 +8,9 @@ import {
 import { isAddImm, isAdrp, isBl } from "./arm64.ts";
 import type { Relocation } from "./arm64.ts";
 import type { MachineFunction } from "./codegen.ts";
+import { VerificationError } from "./verify-ssa.ts";
 import type { RowTargets } from "./verify.ts";
-import {
-	rowPointers,
-	VerificationError,
-	verifyArm64Text,
-	verifyDefinitionRow,
-} from "./verify.ts";
+import { rowPointers, verifyArm64Text, verifyDefinitionRow } from "./verify.ts";
 import {
 	Arm64RelocationType,
 	EM_AARCH64,

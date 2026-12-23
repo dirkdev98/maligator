@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { requireBuild } from "../../bench/poc/scaling/harness.ts";
 import type { TraceDocument } from "../../bench/poc/scaling/harness.ts";
-import type { ModuleOutline } from "../../src/compiler/compile.ts";
+import type { ModuleOutline } from "../../src/compiler/source.ts";
 import { prepareRunner, runnerForImage } from "../../src/runtime-pack/runner.ts";
 import { decodeRecord, Store } from "../../src/store/store.ts";
 import {

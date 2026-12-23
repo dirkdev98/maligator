@@ -42,12 +42,13 @@ import {
 	VM_STACK_LIMIT_OFFSET,
 } from "../abi.ts";
 import { FamilyAnalysis } from "../analysis.ts";
-import { CodegenLimit, positionTableBytes } from "../codegen.ts";
+import { CodegenLimit } from "../codegen.ts";
 import { pollsOnReturn } from "../effects.ts";
 import { describeExitRoots, exitOf, exitRead, publishesRoots } from "../exits.ts";
 import type { Exit, ExitSite } from "../exits.ts";
 import { ENTRY_LAUNCHER } from "../graph.ts";
 import {
+	positionTableBytes,
 	isConstant,
 	argumentVectorReads,
 	calledSignature,
@@ -75,7 +76,7 @@ import {
 	successors,
 } from "../ir.ts";
 import type { FamilyIr, PositionTable, Signature } from "../ir.ts";
-import { liveness } from "../regalloc.ts";
+import { liveness } from "../liveness.ts";
 import { layoutSites } from "../sites.ts";
 import { Type } from "../types.ts";
 import {

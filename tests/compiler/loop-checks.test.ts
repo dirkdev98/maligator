@@ -1,10 +1,10 @@
 import { describe, expect, test } from "vitest";
 import { FamilyAnalysis } from "../../src/compiler/analysis.ts";
-import { analyzeModule } from "../../src/compiler/compile.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
+import { analyzeModule } from "../../src/compiler/source.ts";
 import { lowerSuspensions } from "../../src/compiler/suspend.ts";
-import { verifySsa } from "../../src/compiler/verify.ts";
+import { verifySsa } from "../../src/compiler/verify-ssa.ts";
 import { sha256 } from "./program.ts";
 
 /**

@@ -1,14 +1,14 @@
 import { globSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import { describe, expect, test } from "vitest";
+import type { ProgramFacts } from "../../src/compiler/facts.ts";
 import {
+	encodeConstant,
 	familyInputs,
 	localInputs,
 	needsProgramFacts,
 	solveProgram,
-} from "../../src/compiler/compile.ts";
-import type { ProgramFacts } from "../../src/compiler/compile.ts";
-import { encodeConstant } from "../../src/compiler/facts.ts";
+} from "../../src/compiler/facts.ts";
 import { MODULE_BODY, resolveSpecifier } from "../../src/compiler/graph.ts";
 import { analyzeProgram, repositoryRoot } from "./program.ts";
 

@@ -11,16 +11,10 @@ import type {
 	AnalysisReport,
 	Question,
 } from "../../src/compiler/analysis.ts";
-import { GUARDED_READ_BYTES } from "../../src/compiler/codegen.ts";
-import {
-	analyzeModule,
-	emitFamily,
-	familyInputs,
-	localInputs,
-	planFamily,
-	solveProgram,
-} from "../../src/compiler/compile.ts";
-import type { AnalyzedModule, TargetOptions } from "../../src/compiler/compile.ts";
+import { GUARDED_READ_BYTES } from "../../src/compiler/code-size.ts";
+import { emitFamily } from "../../src/compiler/compile.ts";
+import type { TargetOptions } from "../../src/compiler/compile.ts";
+import { familyInputs, localInputs, solveProgram } from "../../src/compiler/facts.ts";
 import {
 	canonicalBytes,
 	forEachValueOperand,
@@ -30,6 +24,9 @@ import {
 } from "../../src/compiler/ir.ts";
 import type { FamilyHeader, FamilyIr } from "../../src/compiler/ir.ts";
 import { optimize } from "../../src/compiler/optimize.ts";
+import { planFamily } from "../../src/compiler/plan.ts";
+import { analyzeModule } from "../../src/compiler/source.ts";
+import type { AnalyzedModule } from "../../src/compiler/source.ts";
 import { lowerSuspensions } from "../../src/compiler/suspend.ts";
 import { analyzeInt32, inferInt32, Type } from "../../src/compiler/types.ts";
 import { repositoryRoot, sha256 } from "./program.ts";

@@ -7,7 +7,8 @@ import {
 	POSITION_ROW_SIZE,
 	SITE_SYMBOL,
 } from "../abi.ts";
-import { rowPointers, VerificationError, verifyDefinitionRow } from "../verify.ts";
+import { VerificationError } from "../verify-ssa.ts";
+import { rowPointers, verifyDefinitionRow } from "../verify.ts";
 import type { RowTargets } from "../verify.ts";
 import { decode, Opcode, RBP, RBX, RDI, RDX, RAX, RIP, RSP } from "./assembler.ts";
 import type { Decoded } from "./assembler.ts";

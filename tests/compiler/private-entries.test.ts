@@ -1,11 +1,11 @@
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
 import { describe, expect, test } from "vitest";
-import { checkEntries } from "../../src/compiler/compile.ts";
 import { EntryContradiction, privateEntries } from "../../src/compiler/entries.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import type { LimitsName } from "../../src/compiler/limits.ts";
 import { LIMITS } from "../../src/compiler/limits.ts";
+import { checkEntries } from "../../src/compiler/plan.ts";
 import type { AnalyzeOptions } from "../../src/compiler/source.ts";
 import { Type } from "../../src/compiler/types.ts";
 import { analyzeProgram, planUse, repositoryRoot } from "./program.ts";

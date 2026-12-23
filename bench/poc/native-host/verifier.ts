@@ -19,11 +19,12 @@ import {
 } from "../../../src/compiler/abi.ts";
 import { OptionalRevisits } from "../../../src/compiler/analysis.ts";
 import { generate } from "../../../src/compiler/codegen.ts";
-import { definitionRow } from "../../../src/compiler/compile.ts";
 import { Op } from "../../../src/compiler/ir.ts";
 import type { CalleeRef, FamilyIr } from "../../../src/compiler/ir.ts";
 import { writeObject } from "../../../src/compiler/macho.ts";
-import { verifyObject, verifySsa } from "../../../src/compiler/verify.ts";
+import { definitionRow } from "../../../src/compiler/plan.ts";
+import { verifySsa } from "../../../src/compiler/verify-ssa.ts";
+import { verifyObject } from "../../../src/compiler/verify.ts";
 import { readLegacyGraph } from "../fixtures/legacy-graph/graph.ts";
 
 const functionCount = Number(process.argv[2] ?? "20000");

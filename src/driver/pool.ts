@@ -1,10 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { availableParallelism, totalmem } from "node:os";
 import { helperHost } from "#driver/helper-host";
-import type { ModuleShape } from "../compiler/compile.ts";
 import { CompileError } from "../compiler/diagnostics.ts";
 import { EntryContradiction } from "../compiler/entries.ts";
-import { VerificationError } from "../compiler/verify.ts";
+import type { ModuleShape } from "../compiler/source.ts";
+import { VerificationError } from "../compiler/verify-ssa.ts";
 import type { StagedSegments } from "../store/store.ts";
 import { describeError } from "./helper-host.ts";
 import type { HelperInbound, HelperOutbound, HelperThread } from "./helper-host.ts";

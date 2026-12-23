@@ -4,8 +4,10 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
-import { analyzeModule, emitFamily, localInputs } from "../../../src/compiler/compile.ts";
-import type { StageProfile } from "../../../src/compiler/compile.ts";
+import { emitFamily } from "../../../src/compiler/compile.ts";
+import { localInputs } from "../../../src/compiler/facts.ts";
+import type { StageProfile } from "../../../src/compiler/profile.ts";
+import { analyzeModule } from "../../../src/compiler/source.ts";
 import { readLegacyGraph } from "../fixtures/legacy-graph/graph.ts";
 import { captureRunManifest, repositoryRoot, writeResult } from "../manifest.ts";
 

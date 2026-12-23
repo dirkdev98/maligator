@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { analyzeModule } from "../../../src/compiler/compile.ts";
+import { analyzeModule } from "../../../src/compiler/source.ts";
 import type { LegacyGraph } from "../fixtures/legacy-graph/graph.ts";
 import { seededRandom } from "./sample.ts";
 import type { GraphSample } from "./sample.ts";

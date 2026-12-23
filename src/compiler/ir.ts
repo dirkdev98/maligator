@@ -687,6 +687,14 @@ export function positionRow(table: PositionTable, offset: number): number {
 	return table.offsets[low] === offset ? low : -1;
 }
 
+/** A position table as `MalPocPosition` rows. */
+export function positionTableBytes(table: PositionTable): Uint8Array {
+	const bytes = new Uint8Array(table.rows.length * 4);
+	const view = new DataView(bytes.buffer);
+	table.rows.forEach((value, index) => view.setInt32(index * 4, value, true));
+	return bytes;
+}
+
 export function isTerminator(op: number): boolean {
 	return (
 		op === Op.Return ||

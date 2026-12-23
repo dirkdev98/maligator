@@ -13,7 +13,7 @@ import { Worker } from "node:worker_threads";
 import { isCompileError } from "../compiler/diagnostics.ts";
 import { SCRIPT_MODULE_PREFIX } from "../compiler/graph.ts";
 import { portableImageCode } from "../compiler/portable.ts";
-import { VerificationError } from "../compiler/verify.ts";
+import { VerificationError } from "../compiler/verify-ssa.ts";
 import { build } from "../driver/build.ts";
 import type { BuildSession } from "../driver/build.ts";
 import type { EngineSelection } from "../driver/image/installers.ts";

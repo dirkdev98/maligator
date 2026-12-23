@@ -1,16 +1,14 @@
-import {
-	analyzeModule,
-	emitFamily,
-	localInputs,
-	needsProgramFacts,
-} from "../compiler/compile.ts";
-import type { AnalyzedModule, FamilyInputs, ModuleShape } from "../compiler/compile.ts";
+import { emitFamily } from "../compiler/compile.ts";
 import { isCompileError } from "../compiler/diagnostics.ts";
 import { EntryContradiction } from "../compiler/entries.ts";
+import { localInputs, needsProgramFacts } from "../compiler/facts.ts";
+import type { FamilyInputs } from "../compiler/facts.ts";
 import { familySymbol } from "../compiler/graph.ts";
 import { emitPortableFamily } from "../compiler/portable.ts";
+import { analyzeModule } from "../compiler/source.ts";
+import type { AnalyzedModule, ModuleShape } from "../compiler/source.ts";
 import { ANY } from "../compiler/types.ts";
-import { VerificationError } from "../compiler/verify.ts";
+import { VerificationError } from "../compiler/verify-ssa.ts";
 import type { StagedSegments } from "../store/store.ts";
 import { sha256, Store, StoreFullError } from "../store/store.ts";
 import { keepsCalls } from "./protocol.ts";

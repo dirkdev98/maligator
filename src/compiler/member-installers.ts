@@ -1,7 +1,7 @@
 // Which runtime installers a language member needs. Runtime pack preparation
 // derives installer rows from it, so it must import no compiler module.
 
-import { INTL_SERVICE_FEATURES } from "../build-flags.ts";
+import { INTL_SERVICE_FEATURES } from "../../contracts/runtime/intl-services.ts";
 
 /** Used as a whole, the global object stands for every global it holds. */
 export const GLOBAL_OBJECT = "globalThis";

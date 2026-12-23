@@ -1,8 +1,8 @@
 import { readFileSync, rmSync } from "node:fs";
 import * as path from "node:path";
 import { deserialize, serialize } from "node:v8";
-import { analyzeModule } from "../../../src/compiler/compile.ts";
 import type { TargetOptions } from "../../../src/compiler/compile.ts";
+import { analyzeModule } from "../../../src/compiler/source.ts";
 import { JobHandler } from "../../../src/driver/job.ts";
 import type { CompileRequest, JobReply } from "../../../src/driver/protocol.ts";
 import { segmentPayload, sha256, Store } from "../../../src/store/store.ts";

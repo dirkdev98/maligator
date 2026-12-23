@@ -1,12 +1,9 @@
 import { expect, test } from "vitest";
 import { familyBytes } from "../../src/compiler/code-size.ts";
-import {
-	emitFamily,
-	familyInputs,
-	planFamily,
-	solveProgram,
-} from "../../src/compiler/compile.ts";
+import { emitFamily } from "../../src/compiler/compile.ts";
+import { familyInputs, solveProgram } from "../../src/compiler/facts.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
+import { planFamily } from "../../src/compiler/plan.ts";
 import { analyzeProgram } from "./program.ts";
 
 /** What code is estimated to take and what the backend emits for the function `f`. */

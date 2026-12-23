@@ -89,7 +89,7 @@ import type { ConstantValue } from "./optimize.ts";
 import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
 import { SsaBuilder } from "./ssa.ts";
-import { verifySsa } from "./verify.ts";
+import { verifySsa } from "./verify-ssa.ts";
 
 /**
  * Parses one module and lowers its top-level declarations to SSA, optimizes each

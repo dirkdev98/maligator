@@ -3,26 +3,21 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import {
-	analyzeModule,
-	emitFamily,
-	familyInputs,
-	planFamily,
-	solveProgram,
-} from "../../src/compiler/compile.ts";
-import type {
-	AnalyzedModule,
-	FamilyInputs,
-	FamilyPlan,
-	FamilySummary,
-	PlanOptions,
-	ProgramFacts,
-	TargetOptions,
-} from "../../src/compiler/compile.ts";
+import { emitFamily } from "../../src/compiler/compile.ts";
+import type { TargetOptions } from "../../src/compiler/compile.ts";
 import { CompileError } from "../../src/compiler/diagnostics.ts";
+import { familyInputs, solveProgram } from "../../src/compiler/facts.ts";
+import type { FamilyInputs, ProgramFacts } from "../../src/compiler/facts.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import type { ModuleRole } from "../../src/compiler/graph.ts";
-import type { AnalyzeOptions } from "../../src/compiler/source.ts";
+import { planFamily } from "../../src/compiler/plan.ts";
+import type { FamilyPlan, PlanOptions } from "../../src/compiler/plan.ts";
+import { analyzeModule } from "../../src/compiler/source.ts";
+import type {
+	AnalyzedModule,
+	AnalyzeOptions,
+	FamilySummary,
+} from "../../src/compiler/source.ts";
 import { mergeGlobals, selectInstallers } from "../../src/driver/image/installers.ts";
 import { installerTableObject } from "../../src/driver/link.ts";
 import { readPack } from "../../src/driver/pack.ts";
