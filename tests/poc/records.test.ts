@@ -93,6 +93,70 @@ registerHooks({
 		}
 	});
 
+	test("an engine option that only selects what a link installs compiles nothing again", () => {
+		const target = sourceProject({
+			"main.js": `import { engine } from "./engine.js";\nconsole.log(engine());\n`,
+			"engine.js": `export function engine() {
+	let matches;
+	try { matches = /a/.test("cat"); } catch { matches = "no"; }
+	return ["RegExp", matches, "Temporal", typeof Temporal, "Intl", typeof Intl].join(" ");
+}
+`,
+		});
+		const config = path.join(target.root, "engine.config.mjs");
+		const buildWith = (engine: object, output: string) => {
+			writeFileSync(config, `export default ${JSON.stringify({ engine })};\n`);
+			const { status, stderr, trace } = build(target, pack, ["--config", config]);
+			expect(status, stderr).toBe(0);
+			expect(outputs(target).product).toBe(`${output}\n`);
+			return trace!.counters;
+		};
+		const compiled = buildWith({}, "RegExp true Temporal undefined Intl undefined");
+		expect(compiled.emissions).toBeGreaterThan(0);
+		for (const [engine, output] of [
+			[{ temporal: true }, "RegExp true Temporal object Intl undefined"],
+			[
+				{ intl: { enabled: true, features: ["collator"] } },
+				"RegExp true Temporal undefined Intl object",
+			],
+			[{ regexp: false }, "RegExp no Temporal undefined Intl undefined"],
+		] as const)
+			expect(buildWith(engine, output)).toMatchObject({
+				parses: 0,
+				emissions: 0,
+				linkJobs: 1,
+			});
+	});
+
+	test("an engine option that the program reads compiles again only what holds it", () => {
+		const target = sourceProject({
+			"main.js": `import { execution } from "maligator:process";
+import { double } from "./double.js";
+console.log(execution.config.engine.temporal, double(21));
+`,
+			"double.js": "export function double(n) { return n * 2; }\n",
+		});
+		const config = path.join(target.root, "engine.config.mjs");
+		const emitted = (temporal: boolean) => {
+			writeFileSync(
+				config,
+				`export default ${JSON.stringify({ engine: { temporal } })};\n`,
+			);
+			const { status, stderr, trace } = build(target, pack, ["--config", config]);
+			expect(status, stderr).toBe(0);
+			expect(outputs(target).product).toBe(`${temporal} 42\n`);
+			return new Set(
+				trace!.families
+					.filter(({ action }) => action === "emitted")
+					.map(({ id }) => id.split("#", 1)[0]),
+			);
+		};
+		expect(emitted(false)).toContain("double.js");
+		const again = emitted(true);
+		expect(again).toContain("maligator:process");
+		expect(again).not.toContain("double.js");
+	});
+
 	test("a module record whose constant changed on disk is recomputed when rediscovery reads it", () => {
 		const target = sourceProject({
 			"main.js":

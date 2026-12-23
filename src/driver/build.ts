@@ -860,19 +860,11 @@ export async function build(
 		const primordialCompiler = product.request.mutablePrimordials
 			? recordKey(producer, "primordials", "mutable")
 			: producer;
-		const engine = options.engine;
-		const engineCompiler =
-			engine === undefined
-				? primordialCompiler
-				: recordKey(primordialCompiler, "engine", {
-						regexp: engine.regexp,
-						temporal: engine.temporal,
-						intl: engine.intl.enabled ? [...new Set(engine.intl.features)].sort() : false,
-					});
 		const compiler =
 			product.request.evalPolicy !== undefined
-				? recordKey(engineCompiler, "eval", product.request.evalPolicy)
-				: engineCompiler;
+				? recordKey(primordialCompiler, "eval", product.request.evalPolicy)
+				: primordialCompiler;
+		const { engine } = options;
 		const entry = path.resolve(options.entry);
 		const productKey = recordKey(
 			compiler,
@@ -896,6 +888,12 @@ export async function build(
 						...(product.request.realms ? ["realms"] : []),
 						...(product.hidesShadowRealm ? [SHADOW_REALM_DISABLED] : []),
 					],
+			// These decide which installers a link names. No compile job receives them, and a
+			// program that reads them gets a `maligator:process` source that holds them, which
+			// keys itself, so they belong to no other module or family.
+			...(engine === undefined
+				? []
+				: [{ regexp: engine.regexp, temporal: engine.temporal, intl: engine.intl }]),
 			...(options.conditions === undefined ? [] : [options.conditions]),
 			...(options.scriptGoals === undefined ? [] : [options.scriptGoals]),
 			...(options.ffi === undefined ? [] : [options.ffi.identity]),
