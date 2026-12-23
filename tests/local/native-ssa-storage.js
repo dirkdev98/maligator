@@ -2647,8 +2647,11 @@ function* retainOccupant(value) {
 	const object = { value };
 	globalThis.occupantReference = new WeakRef(value);
 	yield "parked";
+	// The read is what keeps the occupant alive: an object that only a WeakRef can still
+	// observe may be collected while the generator is parked.
+	const occupant = object.value;
 	object.value = 0;
-	return 1;
+	return occupant.value + object.value;
 }
 globalThis.occupantIterator = retainOccupant({ value: 789 });
 globalThis.occupantIterator.next();
