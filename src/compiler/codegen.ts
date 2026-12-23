@@ -332,6 +332,8 @@ export interface CodegenInputs {
 	readonly definition: (index: number) => string;
 	/** The definition row symbol of each `callees` entry, which names its function object. */
 	readonly calleeRow: (index: number) => string;
+	/** How many runtime calls may get a guarded hit in front of them. */
+	readonly guards: () => number;
 	/** In an owner: the binding held by each capture vector slot. */
 	readonly layout: ReadonlyArray<string>;
 	/** In a closure: the vector slot of each owner binding it reads. */
@@ -392,6 +394,8 @@ const VM = 19;
 const SCRATCH = 17;
 /** From how many sites on a function's code out of line shares a body. */
 const SHARED_SITES = 4;
+/** The most a guarded hit adds to the code of a private read, its cold arm included. */
+export const GUARDED_READ_BYTES = 144;
 /**
  * Where a private entry takes its parameters by position: a Number in the double register
  * of that number, anything else in one of these. No value lives in any of them.
@@ -1044,6 +1048,8 @@ function emit(
 	const leavePoll = pollsOnReturn(ir) ? asm.label() : -1;
 	const returnsDouble = ir.signature?.returns === Type.number;
 	let current = first;
+	/** The guards left for the operations after this one, in every version together. */
+	let guards: number | undefined;
 	let blockLabels: Array<number> = [];
 	/** The block emitted after the current one in the current version, or -1. */
 	let following = -1;
@@ -4265,7 +4271,8 @@ function emit(
 						return;
 					}
 				}
-				if (name === "loadPrivate") {
+				if (name === "loadPrivate" && (guards ??= inputs.guards()) > 0) {
+					guards--;
 					const miss = asm.label();
 					const done = asm.label();
 					const object = readBoxed(ir.operands[b]!, T0);

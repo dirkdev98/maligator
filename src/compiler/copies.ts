@@ -1,7 +1,7 @@
 import { FamilyAnalysis } from "./analysis.ts";
 import type { OptionalRevisits } from "./analysis.ts";
 import type { CallSites } from "./calls.ts";
-import { converts, familyBytes, MEAN_BYTES, operationBytes } from "./code-size.ts";
+import { converts, growthLimit, operationBytes } from "./code-size.ts";
 import type { ResolvedCall } from "./facts.ts";
 import { COMMONJS_WRAPPER } from "./graph.ts";
 import {
@@ -122,13 +122,6 @@ const CALL_OPERATIONS = 8;
 const OFFERED_OPERATIONS = 32;
 /** Bounds the scan of a function that offers nothing. */
 const OFFERED_LENGTH = 96;
-/**
- * Copies may add this many operations to every caller, and a tenth to a longer one. All
- * operations count, also those that leave no code, and so does the call behind a guard.
- * The same goes for the code they are estimated to take, with that of so many operations
- * of the usual size.
- */
-const GROWTH = 8;
 
 const LEAVES_CODE = new Uint8Array(LAST_OP + 1).fill(1);
 for (const op of [
@@ -542,10 +535,7 @@ export function chooseCopies(
 		worth.push({ growth, at, copy: { symbol, body, guarded, constants } });
 	}
 	if (worth.length === 0) return copies;
-	const left = {
-		operations: Math.max(GROWTH, Math.floor(ir.length / 10)),
-		bytes: Math.max(GROWTH * MEAN_BYTES, Math.floor(familyBytes(ir) / 10)),
-	};
+	const left = growthLimit(ir);
 	worth.sort(
 		(one, other) => one.growth.operations - other.growth.operations || one.at - other.at,
 	);

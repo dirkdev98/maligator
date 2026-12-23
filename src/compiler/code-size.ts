@@ -12,7 +12,7 @@ import { kindsByOperation, Type } from "./types.ts";
  */
 
 /** What an operation that leaves code takes on average. */
-export const MEAN_BYTES = 88;
+const MEAN_BYTES = 88;
 /** What entering a function and leaving it by a throw take. */
 const FRAME_BYTES = 200;
 
@@ -86,4 +86,20 @@ export function familyBytes(ir: FamilyIr): number {
 		bytes += operationBytes(op, numeric);
 	}
 	return bytes;
+}
+
+/** The operations that copies and guards may add to a small family. */
+const LEAST_GROWTH = 8;
+
+/**
+ * What copies of other functions and guards in front of runtime calls may add to a family
+ * together: a tenth, in operations and in their code, or eight operations of the usual
+ * size. All operations count, also those that leave no code, and so does what stays
+ * behind a guard.
+ */
+export function growthLimit(ir: FamilyIr): { operations: number; bytes: number } {
+	return {
+		operations: Math.max(LEAST_GROWTH, Math.floor(ir.length / 10)),
+		bytes: Math.max(LEAST_GROWTH * MEAN_BYTES, Math.floor(familyBytes(ir) / 10)),
+	};
 }

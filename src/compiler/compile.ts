@@ -15,7 +15,8 @@ import type { SourceOrigin } from "./abi.ts";
 import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { verifyArm64ElfObject, writeArm64FamilyObject } from "./arm64-elf.ts";
 import type { CallSites, ResultFact } from "./calls.ts";
-import { CodegenLimit, generate } from "./codegen.ts";
+import { familyBytes, growthLimit } from "./code-size.ts";
+import { CodegenLimit, generate, GUARDED_READ_BYTES } from "./codegen.ts";
 import {
 	chooseCopies,
 	copyBodies,
@@ -167,6 +168,8 @@ export interface FamilyPlan {
 	readonly positions: PositionTable;
 	/** The source offset that a diagnostic about the operation at a position names. */
 	readonly sourceOffset: (position: number) => number;
+	/** How many runtime calls a backend may put a guarded hit in front of. */
+	readonly guards: () => number;
 }
 
 export interface PlanOptions {
@@ -282,7 +285,21 @@ export function planFamily(
 		numbers: inputs.numbers,
 		positions: withCopiedPositions(module.positions(name), copied),
 		sourceOffset: (position) => sourcePosition(position, copied),
+		guards: () => guardsLeft(body, linked, called),
 	};
+}
+
+/**
+ * How many guards the code of `body` may get after copies of other functions made
+ * `linked` into `called`, which count against the same limit.
+ */
+function guardsLeft(body: FamilyIr, linked: FamilyIr, called: FamilyIr): number {
+	const limit = growthLimit(body);
+	const copied = called === linked ? 0 : familyBytes(called) - familyBytes(linked);
+	return Math.min(
+		limit.operations - (called.length - linked.length),
+		Math.floor((limit.bytes - copied) / GUARDED_READ_BYTES),
+	);
 }
 
 function takeRecordsApart(
@@ -1021,6 +1038,7 @@ export function emitFamily(
 					references.add(row);
 					return row;
 				},
+				guards: plan.guards,
 				layout: inputs.layout,
 				slots: new Map(inputs.slots),
 			},

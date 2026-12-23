@@ -17,6 +17,7 @@ import {
 	str,
 	sturW,
 } from "../../src/compiler/arm64.ts";
+import { GUARDED_READ_BYTES } from "../../src/compiler/codegen.ts";
 import { emitFamily, familyInputs, solveProgram } from "../../src/compiler/compile.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import { readMachO, relocationsOf } from "../../src/compiler/macho.ts";
@@ -121,12 +122,13 @@ function x64Exits(object: Uint8Array): Array<Exit> {
 	});
 }
 
-/** The exits of `f` in the machine code of a program, in the order of the code. */
-function exitsOf(
+/** The machine code of a function of a program. */
+function objectOf(
 	arch: Arch,
 	files: Readonly<Record<string, string>>,
 	preciseRoots = true,
-): Array<Exit> {
+	family = "f",
+): Uint8Array {
 	const modules = analyzeProgram(new Map(Object.entries(files)), "main.js");
 	const program = solveProgram(
 		"main.js",
@@ -135,12 +137,22 @@ function exitsOf(
 	);
 	expect(program.diagnostics).toEqual([]);
 	const module = modules.get("main.js")!;
-	const summary = module.outline.families.find(({ name }) => name === "f")!;
+	const summary = module.outline.families.find(({ name }) => name === family)!;
 	const inputs = familyInputs(program, module.outline, summary);
-	const { object } = emitFamily(module, "f", inputs, {
+	const { object } = emitFamily(module, family, inputs, {
 		...TARGETS[arch],
 		...(preciseRoots && { preciseRoots }),
 	});
+	return object;
+}
+
+/** The exits of `f` in the machine code of a program, in the order of the code. */
+function exitsOf(
+	arch: Arch,
+	files: Readonly<Record<string, string>>,
+	preciseRoots?: boolean,
+): Array<Exit> {
+	const object = objectOf(arch, files, preciseRoots);
 	return arch === "arm64" ? arm64Exits(object) : x64Exits(object);
 }
 
@@ -245,4 +257,50 @@ describe.each(["arm64", "x86-64"] as const)("exits on %s", (arch) => {
 			expect(summary(false)).toEqual(summary(true));
 		},
 	);
+});
+
+describe("guards in front of a private read", () => {
+	const method = (reads: number, body = "") => {
+		const names = Array.from({ length: reads }, (_, at) => `#f${at}`);
+		return objectOf(
+			"arm64",
+			{
+				"main.js": `const sum = (record) => record.left + record.right
+class Box {
+	${names.map((name) => `${name} = [];`).join(" ")}
+	read(g, a, b) { ${body} return [${names.map((name) => `this.${name}`).join(", ")}] }
+}
+console.log(new Box().read(() => {}, sum({}), sum([])))
+`,
+			},
+			false,
+			"<module>/<read>",
+		);
+	};
+	/** How many private reads of the method call the runtime without looking themselves. */
+	const unguarded = (reads: number, body?: string) =>
+		arm64Exits(method(reads, body)).filter(
+			({ helper, outOfLine }) => helper === HELPERS.runtime && !outOfLine,
+		).length;
+
+	test("add no more code than the share of the function they are in", () => {
+		expect(unguarded(4)).toBe(0);
+		expect(unguarded(16)).toBeGreaterThan(0);
+		expect(unguarded(16, "g(a[b], b[a]);".repeat(40))).toBe(0);
+	});
+
+	test("share what a function may grow with the bodies copied into it", () => {
+		const calls = "g(sum(a), sum(b));";
+		expect(unguarded(16, calls)).toBeGreaterThan(
+			unguarded(16, calls.replaceAll("sum", "g")),
+		);
+	});
+
+	test("take no more code than the limit counts for one", () => {
+		const size = (reads: number) => readMachO(method(reads)).sections[0]!.size;
+		const added = (reads: number) => size(reads) - size(reads - 1);
+		expect(unguarded(20) - unguarded(19)).toBe(1);
+		for (const reads of [2, 3, 4])
+			expect(added(reads) - added(20)).toBeLessThanOrEqual(GUARDED_READ_BYTES);
+	});
 });

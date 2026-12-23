@@ -198,6 +198,7 @@ const objects = families.map((ir) => {
 		calleeRow: () => {
 			throw new Error("synthetic families create no function values");
 		},
+		guards: () => 0,
 		layout: [],
 		slots: new Map(),
 	});
