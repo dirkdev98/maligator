@@ -242,15 +242,34 @@ function widen(
 	work: SolverWork,
 ): void {
 	const list = alloc.int32((ir.length + 31) >>> 5);
-	work.bytes += list.byteLength;
-	/** How many operations the list holds, and the first of its words that has one. */
-	let listed = 0;
-	let first = 0;
+	/** A bit per word of the list that holds any, so that a round skips the others. */
+	const words = alloc.int32((list.length + 31) >>> 5);
+	work.bytes += list.byteLength + words.byteLength;
 	const revisit = (index: number) => {
 		const word = index >>> 5;
-		if ((list[word]! & (1 << index)) !== 0) return;
 		list[word]! |= 1 << index;
-		if (listed++ === 0 || word < first) first = word;
+		words[word >>> 5]! |= 1 << word;
+	};
+	/** Takes the first operation from `from` on off the list. Returns -1 without one. */
+	const next = (from: number): number => {
+		let word = from >>> 5;
+		let listed = word < list.length ? list[word]! & (-1 << from) : 0;
+		work.visits++;
+		if (listed === 0) {
+			let group = ++word >>> 5;
+			let filled = group < words.length ? words[group]! & (-1 << word) : 0;
+			while (filled === 0) {
+				if (++group >= words.length) return -1;
+				filled = words[group]!;
+				work.visits++;
+			}
+			word = 32 * group + lowestBit(filled);
+			listed = list[word]!;
+		}
+		const bit = lowestBit(listed);
+		list[word]! &= ~(1 << bit);
+		if (list[word] === 0) words[word >>> 5]! &= ~(1 << word);
+		return 32 * word + bit;
 	};
 	/** Lists a phi or restored slot when it lacks a type of the value it takes. */
 	const take = (value: number, taker: number) => {
@@ -272,35 +291,30 @@ function widen(
 		for (let index = 0; index < ir.length; index++)
 			if (ir.op[index] === Op.Restore) take(savedValue(ir, saved, index), index);
 	}
-	while (listed > 0) {
-		let word = first;
-		first = list.length;
-		for (; listed > 0 && word < list.length; word++) {
-			work.visits++;
-			// What this word lists behind the operation at hand waits for the next round.
-			let ahead = -1;
-			for (let bits; (bits = list[word]! & ahead) !== 0;) {
-				const bit = 31 - Math.clz32(bits & -bits);
-				ahead = -2 << bit;
-				list[word]! &= ~(1 << bit);
-				listed--;
-				const index = 32 * word + bit;
-				const { phiStart } = indices.phis;
-				work.visits += 1 + phiStart[index + 1]! - phiStart[index]!;
-				const kinds = kindsOf(ir, index, indices.phis, saved, types, speculate);
-				if ((kinds & ~types[index]!) === 0) continue;
-				types[index]! |= kinds;
-				const { userStart, users } = indices.uses;
-				for (let entry = userStart[index]!; entry < userStart[index + 1]!; entry++)
-					if (readsKinds(ir, users[entry]!)) revisit(users[entry]!);
-				const { takerStart, takers } = indices.takers;
-				for (let entry = takerStart[index]!; entry < takerStart[index + 1]!; entry++)
-					take(index, takers[entry]!);
-				work.visits += userStart[index + 1]! - userStart[index]!;
-				work.visits += takerStart[index + 1]! - takerStart[index]!;
-			}
+	const { phis } = indices;
+	const { phiStart } = phis;
+	for (let index = next(0); index >= 0;) {
+		work.visits += 1 + phiStart[index + 1]! - phiStart[index]!;
+		const kinds = kindsOf(ir, index, phis, saved, types, speculate);
+		if ((kinds & ~types[index]!) !== 0) {
+			types[index]! |= kinds;
+			const { userStart, users } = indices.uses;
+			for (let entry = userStart[index]!; entry < userStart[index + 1]!; entry++)
+				if (readsKinds(ir, users[entry]!)) revisit(users[entry]!);
+			const { takerStart, takers } = indices.takers;
+			for (let entry = takerStart[index]!; entry < takerStart[index + 1]!; entry++)
+				take(index, takers[entry]!);
+			work.visits += userStart[index + 1]! - userStart[index]!;
+			work.visits += takerStart[index + 1]! - takerStart[index]!;
 		}
+		// What was listed behind this operation waits for the next round.
+		index = next(index + 1);
+		if (index < 0) index = next(0);
 	}
+}
+
+function lowestBit(bits: number): number {
+	return 31 - Math.clz32(bits & -bits);
 }
 
 /**

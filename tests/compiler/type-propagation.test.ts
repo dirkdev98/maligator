@@ -48,7 +48,8 @@ function solve(ir: FamilyIr): Solved {
 		analysis.finish();
 		// A resumable body is also searched for what it saves and for what it restores.
 		const walks = ir.op[0] === Op.Resuming ? 3 : 1;
-		const once = walks * ir.length + ir.blocks + passedOnce(ir);
+		const emptyList = 1;
+		const once = walks * ir.length + ir.blocks + passedOnce(ir) + emptyList;
 		return {
 			types,
 			speculativeTypes,
