@@ -649,7 +649,7 @@ function planVersions(
 	const count = ir.length;
 	const { analysis } = body;
 	const types = analysis.speculativeTypes;
-	const int32 = inferInt32(ir, analysis.phis, alloc);
+	const int32 = inferInt32(ir, analysis, alloc);
 	const { hazards, nonNegative } = analyzeInt32(ir, analysis, int32, alloc);
 	// A bitwise operator's helper returns a BigInt for an operand whose ToNumeric is
 	// one, which only an object or a BigInt can produce; `>>>` throws for it instead.

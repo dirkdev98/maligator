@@ -362,57 +362,75 @@ function widen(
  */
 export function inferInt32(
 	ir: FamilyIr,
-	{ phiStart, phiValues }: PhiIndex,
+	indices: Indices,
 	alloc: Allocator = fresh,
 ): Uint8Array {
 	const int32 = alloc.uint8(ir.length);
 	for (let index = 0; index < ir.length; index++) {
-		switch (ir.op[index]) {
-			case Op.Number: {
-				const value = ir.constants[ir.a[index]!]!;
-				int32[index] = (value | 0) === value && !Object.is(value, -0) ? 1 : 0;
-				break;
-			}
-			case Op.Add:
-			case Op.Sub:
-			case Op.Mul:
-			case Op.Mod:
-			case Op.Neg:
-			case Op.ToNumber:
-			case Op.Phi:
-			case Op.BitNot:
-				int32[index] = 1;
-				break;
-			default:
-				if (isBitwise(ir.op[index]!)) int32[index] = 1;
-		}
+		const op = ir.op[index]!;
+		if (op === Op.Number) {
+			const value = ir.constants[ir.a[index]!]!;
+			int32[index] = (value | 0) === value && !Object.is(value, -0) ? 1 : 0;
+		} else if (needsInt32Inputs(op) || op === Op.BitNot || isBitwise(op))
+			int32[index] = 1;
 	}
-	for (let changed = true; changed;) {
-		changed = false;
-		for (let index = 0; index < ir.length; index++) {
-			const op = ir.op[index]!;
-			if (int32[index] === 0 || op === Op.Number || op === Op.BitNot || isBitwise(op))
-				continue;
-			let keep = true;
-			switch (ir.op[index]) {
-				case Op.Phi:
-					for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++)
-						if (int32[phiValues[entry]!] === 0) keep = false;
-					break;
-				case Op.Neg:
-				case Op.ToNumber:
-					keep = int32[ir.a[index]!] === 1;
-					break;
-				default:
-					keep = int32[ir.a[index]!] === 1 && int32[ir.b[index]!] === 1;
-			}
-			if (!keep) {
-				int32[index] = 0;
-				changed = true;
+	const { phiStart, phiValues } = indices.phis;
+	for (let index = 0; index < ir.length; index++) {
+		const op = ir.op[index]!;
+		if (int32[index] === 0 || !needsInt32Inputs(op)) continue;
+		if (op === Op.Phi) {
+			for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++)
+				if (int32[phiValues[entry]!] === 0) int32[index] = 0;
+		} else if (int32[ir.a[index]!] === 0) int32[index] = 0;
+		else if (op !== Op.Neg && op !== Op.ToNumber && int32[ir.b[index]!] === 0)
+			int32[index] = 0;
+	}
+	// Definitions come before their uses except over a jump back, so only a loop's phi can
+	// have read an input that was removed after it. Each value is removed once, so what
+	// follows looks at each use at most once.
+	const removed: Array<number> = [];
+	const remove = (value: number) => {
+		if (int32[value] === 0) return;
+		int32[value] = 0;
+		removed.push(value);
+	};
+	for (let block = 0; block < ir.blocks; block++) {
+		const last = ir.blockStart[block + 1]! - 1;
+		if (ir.op[last] !== Op.Jump || ir.a[last]! > block) continue;
+		const phi = ir.blockStart[ir.a[last]!]!;
+		for (let passed = 0; passed < ir.c[last]!; passed++)
+			if (int32[ir.operands[ir.b[last]! + passed]!] === 0) remove(phi + passed);
+	}
+	if (removed.length === 0) return int32;
+	const { userStart, users } = indices.uses;
+	for (let value = removed.pop(); value !== undefined; value = removed.pop()) {
+		for (let entry = userStart[value]!; entry < userStart[value + 1]!; entry++) {
+			const user = users[entry]!;
+			if (needsInt32Inputs(ir.op[user]!)) remove(user);
+			else if (ir.op[user] === Op.Jump) {
+				const phi = ir.blockStart[ir.a[user]!]!;
+				for (let passed = 0; passed < ir.c[user]!; passed++)
+					if (ir.operands[ir.b[user]! + passed] === value) remove(phi + passed);
 			}
 		}
 	}
 	return int32;
+}
+
+/** Whether a result of `op` can only be speculated int32 when every input is. */
+function needsInt32Inputs(op: number): boolean {
+	switch (op) {
+		case Op.Add:
+		case Op.Sub:
+		case Op.Mul:
+		case Op.Mod:
+		case Op.Neg:
+		case Op.ToNumber:
+		case Op.Phi:
+			return true;
+		default:
+			return false;
+	}
 }
 
 /** The exits a speculated int32 operation may need, as bits of `Int32Facts.hazards`. */

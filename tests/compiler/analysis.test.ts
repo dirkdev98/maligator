@@ -19,9 +19,9 @@ import {
 import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { optimize } from "../../src/compiler/optimize.ts";
 import { lowerSuspensions } from "../../src/compiler/suspend.ts";
-import { Type } from "../../src/compiler/types.ts";
+import { inferInt32, Type } from "../../src/compiler/types.ts";
 import { repositoryRoot, sha256 } from "./program.ts";
-import { solvedTypes } from "./type-oracle.ts";
+import { solvedInt32, solvedTypes } from "./type-oracle.ts";
 
 const QUESTIONS: ReadonlyArray<Question> = [
 	"phis",
@@ -590,7 +590,8 @@ test.each([
 			JSON.stringify(columnUses(analysis)) === JSON.stringify(walkedUses(ir)) &&
 			JSON.stringify(columnPhis(analysis)) === JSON.stringify(walkedPhis(ir)) &&
 			Buffer.compare(analysis.speculativeTypes, solvedTypes(ir, true)) === 0 &&
-			Buffer.compare(analysis.types, solvedTypes(ir)) === 0;
+			Buffer.compare(analysis.types, solvedTypes(ir)) === 0 &&
+			Buffer.compare(inferInt32(ir, analysis), solvedInt32(ir)) === 0;
 		expect(agree, ir.name).toBe(true);
 	};
 	for (const [at, ir] of irs.entries()) {

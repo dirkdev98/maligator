@@ -5,9 +5,9 @@ import { analyzeModule } from "../../src/compiler/compile.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { lowerSuspensions } from "../../src/compiler/suspend.ts";
-import { Type } from "../../src/compiler/types.ts";
+import { inferInt32, Type } from "../../src/compiler/types.ts";
 import { sha256 } from "./program.ts";
-import { solvedTypes } from "./type-oracle.ts";
+import { solvedInt32, solvedTypes } from "./type-oracle.ts";
 
 /**
  * Owner: I, types updated from changed definitions. Every operation is evaluated once, in
@@ -172,4 +172,43 @@ test("a guess about a call widens only the types that assume nothing", () => {
 	expect(returned(ir, solved.speculativeTypes)).toBe(Type.number);
 	expect(returned(ir, solved.types) & Type.string).toBe(Type.string);
 	expectFullSolution(ir, solved);
+});
+
+describe("a value that is no int32 stops the speculation on what reads it", () => {
+	/** What is speculated int32 in `ir`, and how often that looked at an operation. */
+	const speculate = (ir: FamilyIr) => {
+		let looks = 0;
+		const op = new Proxy(ir.op, {
+			get: (ops, key): unknown => {
+				looks++;
+				return Reflect.get(ops, key);
+			},
+		});
+		const analysis = FamilyAnalysis.begin(ir, "arm64");
+		const int32 = inferInt32({ ...ir, op }, analysis).slice();
+		analysis.finish();
+		return { int32, looks };
+	};
+
+	test("in a loop, and leaves the loop's counter alone", () => {
+		const ir = family(
+			"function f(n) { let i = 0, x = 0; for (; i < n; i++) x = x * 2 + 0.5; return x - i }",
+		);
+		const { int32 } = speculate(ir);
+		expect([...int32]).toEqual([...solvedInt32(ir)]);
+		const phis = [...ir.op.keys()].filter((index) => ir.op[index] === Op.Phi);
+		expect(phis.map((phi) => int32[phi]).toSorted()).toEqual([0, 1]);
+	});
+
+	test("without another sweep for every variable it passes through", () => {
+		const names = Array.from({ length: 50 }, (_, index) => `v${index}`);
+		const ir = family(
+			`function f(go) { let ${names.map((name) => `${name} = 0`).join()}; while (go()) { ${names
+				.map((name, index) => `${name} = ${names[index + 1] ?? 0.5};`)
+				.join(" ")} } return ${names.join(" + ")} }`,
+		);
+		const { int32, looks } = speculate(ir);
+		expect([...int32]).toEqual([...solvedInt32(ir)]);
+		expect(looks).toBeLessThan(5 * ir.length);
+	});
 });
