@@ -3,12 +3,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { maligatorCacheDirectory } from "../src/cache-root.ts";
 import { CommandProgress } from "../src/command-progress.ts";
-import {
-	assertWptBackendAvailable,
-	buildWptTest,
-	failedWptBuild,
-	runWptTest,
-} from "../tests/wpt/execute.ts";
+import { buildWptTest, failedWptBuild, runWptTest } from "../tests/wpt/execute.ts";
 import type { WptExecutionReport } from "../tests/wpt/execute.ts";
 import {
 	loadPinnedWptTest,
@@ -46,7 +41,7 @@ let requestedPolicy: string | undefined;
 let canonical = false;
 let keepArtifacts = false;
 const usage =
-	"usage: npm run test:wpt -- [--canonical] [--keep-artifacts] [--test <curated-path>]... [--mode normal|gc-stress]... [--backend compiled|interpreted|wire]... [--policy bail|complete]";
+	"usage: npm run test:wpt -- [--canonical] [--keep-artifacts] [--test <curated-path>]... [--mode normal|gc-stress]... [--backend compiled|interpreted]... [--policy bail|complete]";
 for (let index = 2; index < process.argv.length; index++) {
 	const option = process.argv[index];
 	if (option === "-h" || option === "--help") {
@@ -98,9 +93,6 @@ const dimensions = new Map(
 		selectWptExecutionDimensions(entry, requestedModes, requestedBackends),
 	]),
 );
-
-for (const { backend } of [...dimensions.values()].flat())
-	assertWptBackendAvailable(backend);
 
 function expectationsFor(execution: WptExecutionKey) {
 	return allExpectations.filter(

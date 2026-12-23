@@ -289,10 +289,9 @@ queues so a push cannot replace them while they wait.
 
 Extended CI also runs on pushes to `main` and manual dispatch. Independent Linux jobs
 run the full-only unit tests, the installed CLI check and compiled WPT. The short checks
-run the strip differential, Rust runtime tests, the notice and clang profile checks,
-focused Test262 and WPT GC coverage, and the GC helper race check under ThreadSanitizer.
-The full Test262 corpus runs in its own workflow after CI; these jobs do not update
-either baseline.
+run Rust runtime tests, the notice and clang profile checks, focused Test262 and WPT GC
+coverage, and the GC helper race check under ThreadSanitizer. The full Test262 corpus
+runs in its own workflow after CI; these jobs do not update either baseline.
 
 The **Primordial catalog** workflow runs on manual dispatch. Four Linux shards capture
 every descriptor inventory mode of the newest `main` and compare the digests with the

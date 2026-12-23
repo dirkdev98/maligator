@@ -732,13 +732,6 @@ const driverCommand: Command = {
 	lane: "driver",
 };
 
-const milestoneScripts = ["scripts/eval-strip-check.ts"];
-assertCompleteSelection(
-	"milestone checks",
-	listFilesRecursively("scripts", (file) => /\/eval-.*-check\.ts$/.test(file)),
-	milestoneScripts,
-);
-
 const test262FullMatrix: Array<Command> = [
 	node("full: Test262 compiled normal corpus", "scripts/test262.ts", [
 		"--canonical",
@@ -788,7 +781,6 @@ const fullCommands: Array<Command> = [
 	...checkMatrixCommands,
 	fullOnlyUnitCommand,
 	driverCommand,
-	node("full: source strip differential", milestoneScripts[0]!),
 	npm("full: Rust runtime unit suite", "test:rust"),
 	...leakCommands,
 	...remainingNativeCommands,

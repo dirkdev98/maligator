@@ -1,7 +1,6 @@
 import { execFile } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { CompilerUnavailableError } from "../../src/compiler-unavailable.ts";
 import {
 	buildNativeBinary,
 	HOST_MAIN,
@@ -47,15 +46,6 @@ export interface WptExecutionReport extends WptExecutionKey {
 	missingExpectations: Array<WptExpectation>;
 }
 
-/** Rejects a backend this compiler has no product for, before a run starts. */
-export function assertWptBackendAvailable(backend: WptBackend): void {
-	if (backend === "wire")
-		throw new CompilerUnavailableError(
-			"the WPT wire backend",
-			"use --backend interpreted for the portable image",
-		);
-}
-
 /** Builds one variant with the application compiler and returns its executable. */
 export function buildWptTest(
 	entry: WptManifestEntry,
@@ -67,7 +57,6 @@ export function buildWptTest(
 		subtestTimeoutMs?: number;
 	},
 ): string {
-	assertWptBackendAvailable(options.backend);
 	mkdirSync(options.directory, { recursive: true });
 	const fixture = path.join(options.directory, "test.js");
 	writeFileSync(

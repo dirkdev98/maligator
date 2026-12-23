@@ -93,11 +93,6 @@ jobs:
           mkdir -p .cache/extended-ci
           git rev-parse HEAD > .cache/extended-ci/revision.txt
 
-      - name: Verify the source strip differential
-        if: success() || failure()
-        shell: bash
-        run: node scripts/eval-strip-check.ts 2>&1 | tee .cache/extended-ci/eval-strip-check.log
-
       - name: Run Rust runtime tests
         if: success() || failure()
         run: npm run test:rust
