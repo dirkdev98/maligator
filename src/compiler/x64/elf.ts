@@ -97,23 +97,43 @@ function compare(left: string, right: string): number {
 }
 
 class StringTable {
-	readonly #bytes: Array<number> = [0];
+	#bytes = new Uint8Array(128);
+	#size = 1;
 	readonly #offsets = new Map<string, number>();
 	readonly #encoder = new TextEncoder();
 
 	add(name: string): number {
-		let offset = this.#offsets.get(name);
-		if (offset === undefined) {
-			offset = this.#bytes.length;
-			this.#bytes.push(...this.#encoder.encode(name), 0);
-			this.#offsets.set(name, offset);
+		const previous = this.#offsets.get(name);
+		if (previous !== undefined) return previous;
+		const encoded = this.#encoder.encode(name);
+		const offset = this.#size;
+		this.#size += encoded.length + 1;
+		if (this.#size > this.#bytes.length) {
+			const grown = new Uint8Array(Math.max(this.#size, 2 * this.#bytes.length));
+			grown.set(this.#bytes);
+			this.#bytes = grown;
 		}
+		this.#bytes.set(encoded, offset);
+		this.#offsets.set(name, offset);
 		return offset;
 	}
 
 	bytes(): Uint8Array {
-		return Uint8Array.from(this.#bytes);
+		return this.#bytes.subarray(0, this.#size);
 	}
+}
+
+/** For fresh ELF slots, a 32-bit value leaves the high half already zeroed. */
+function writeU64(view: DataView, at: number, value: number): void {
+	if (value >>> 0 === value) view.setUint32(at, value, true);
+	else view.setBigUint64(at, BigInt(value), true);
+}
+
+function writeI64(view: DataView, at: number, value: number): void {
+	if ((value | 0) === value) {
+		view.setInt32(at, value, true);
+		if (value < 0) view.setInt32(at + 4, -1, true);
+	} else view.setBigInt64(at, BigInt(value), true);
 }
 
 interface PlannedSection {
@@ -159,15 +179,11 @@ export function writeElfObject(
 	const definedNames = new Set(spec.symbols.map((symbol) => symbol.name));
 	// A reference to a symbol the object defines, such as a recursive call, resolves
 	// to that definition like any other reference.
-	const undefinedNames = [
-		...new Set(
-			roles.flatMap((role) =>
-				spec[role]!.relocations.map((relocation) => relocation.symbol),
-			),
-		),
-	]
-		.filter((name) => !definedNames.has(name))
-		.sort(compare);
+	const unresolved = new Set<string>();
+	for (const role of roles)
+		for (const { symbol } of spec[role]!.relocations)
+			if (!definedNames.has(symbol)) unresolved.add(symbol);
+	const undefinedNames = [...unresolved].sort(compare);
 	const strings = new StringTable();
 	const symbolIndex = new Map<string, number>();
 	const symtab = new Uint8Array(24 * (1 + spec.symbols.length + undefinedNames.length));
@@ -185,8 +201,8 @@ export function writeElfObject(
 		symbols.setUint32(at, strings.add(name), true);
 		symbols.setUint8(at + 4, (binding << 4) | type);
 		symbols.setUint16(at + 6, section, true);
-		symbols.setBigUint64(at + 8, BigInt(value), true);
-		symbols.setBigUint64(at + 16, BigInt(size), true);
+		writeU64(symbols, at + 8, value);
+		writeU64(symbols, at + 16, size);
 		symbolIndex.set(name, symbolCount++);
 	};
 	const typeOf = (symbol: ElfObjectSpec["symbols"][number]) =>
@@ -222,17 +238,16 @@ export function writeElfObject(
 		const relocations = spec[role]!.relocations;
 		const bytes = new Uint8Array(24 * relocations.length);
 		const view = new DataView(bytes.buffer);
-		relocations.forEach((relocation, index) => {
+		for (let index = 0; index < relocations.length; index++) {
+			const relocation = relocations[index]!;
 			const symbol = symbolIndex.get(relocation.symbol);
 			if (symbol === undefined) throw new Error(`no symbol ${relocation.symbol}`);
-			view.setBigUint64(24 * index, BigInt(relocation.offset), true);
-			view.setBigUint64(
-				24 * index + 8,
-				(BigInt(symbol) << 32n) | BigInt(OBJECT_RELOCATIONS[relocation.kind]),
-				true,
-			);
-			view.setBigInt64(24 * index + 16, BigInt(relocation.addend), true);
-		});
+			const at = 24 * index;
+			writeU64(view, at, relocation.offset);
+			view.setUint32(at + 8, OBJECT_RELOCATIONS[relocation.kind], true);
+			view.setUint32(at + 12, symbol, true);
+			writeI64(view, at + 16, relocation.addend);
+		}
 		sections.push({
 			name: `.rela${names[role]}`,
 			type: SectionType.rela,
@@ -298,7 +313,7 @@ export function writeElfObject(
 	view.setUint16(16, ET_REL, true);
 	view.setUint16(18, spec.machine ?? EM_X86_64, true);
 	view.setUint32(20, 1, true);
-	view.setBigUint64(40, BigInt(headerOffset), true);
+	writeU64(view, 40, headerOffset);
 	view.setUint16(52, 64, true);
 	view.setUint16(58, 64, true);
 	view.setUint16(60, sectionCount, true);
@@ -308,13 +323,13 @@ export function writeElfObject(
 		const at = headerOffset + 64 * (index + 1);
 		view.setUint32(at, nameOffsets[index]!, true);
 		view.setUint32(at + 4, section.type, true);
-		view.setBigUint64(at + 8, BigInt(section.flags), true);
-		view.setBigUint64(at + 24, BigInt(offsets[index]!), true);
-		view.setBigUint64(at + 32, BigInt(section.bytes.length), true);
+		writeU64(view, at + 8, section.flags);
+		writeU64(view, at + 24, offsets[index]!);
+		writeU64(view, at + 32, section.bytes.length);
 		view.setUint32(at + 40, section.link ?? 0, true);
 		view.setUint32(at + 44, section.info ?? 0, true);
-		view.setBigUint64(at + 48, BigInt(section.align), true);
-		view.setBigUint64(at + 56, BigInt(section.entrySize ?? 0), true);
+		writeU64(view, at + 48, section.align);
+		writeU64(view, at + 56, section.entrySize ?? 0);
 	});
 	const data = roles.indexOf("data");
 	return {
@@ -368,88 +383,180 @@ export interface ElfImage {
 
 const decoder = new TextDecoder();
 
-export function readElf(bytes: Uint8Array): ElfImage {
-	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-	const fail = (message: string): never => {
-		throw new Error(`not a readable ELF64 object: ${message}`);
-	};
-	if (bytes.length < 64 || view.getUint32(0, false) !== 0x7f454c46) fail("magic");
-	if (bytes[4] !== 2 || bytes[5] !== 1) fail("class or byte order");
-	const number = (at: number) => Number(view.getBigUint64(at, true));
-	const headerOffset = number(40);
-	const sectionCount = view.getUint16(60, true);
-	const shstrndx = view.getUint16(62, true);
-	if (view.getUint16(58, true) !== 64 || headerOffset + 64 * sectionCount > bytes.length)
-		fail("section header table");
-	const raw = Array.from({ length: sectionCount }, (_, index) => {
-		const at = headerOffset + 64 * index;
-		const offset = number(at + 24);
-		const size = number(at + 32);
-		const type = view.getUint32(at + 4, true);
-		if (type !== 8 && offset + size > bytes.length) fail(`section ${index} bounds`);
-		return {
-			index,
-			nameOffset: view.getUint32(at, true),
-			type,
-			flags: number(at + 8),
-			offset,
-			size,
-			link: view.getUint32(at + 40, true),
-			info: view.getUint32(at + 44, true),
-			align: number(at + 48),
-		};
-	});
-	const cString = (start: number) => {
-		const end = bytes.indexOf(0, start);
-		if (end < 0) fail("unterminated string");
-		return decoder.decode(bytes.subarray(start, end));
-	};
-	const names = raw[shstrndx] ?? fail("no section name table");
-	const sections: Array<ElfSection> = raw.map(({ nameOffset, ...section }) => ({
-		...section,
-		name: cString(names.offset + nameOffset),
-	}));
-	const symtab = sections.find((section) => section.type === SectionType.symtab);
-	const symbols: Array<ElfSymbol> = [];
-	if (symtab) {
-		const strtab = sections[symtab.link] ?? fail("symbol string table");
-		for (let at = symtab.offset; at < symtab.offset + symtab.size; at += 24) {
-			const info = view.getUint8(at + 4);
-			symbols.push({
-				name: cString(strtab.offset + view.getUint32(at, true)),
-				binding: info >>> 4,
-				type: info & 0xf,
-				section: view.getUint16(at + 6, true),
-				value: number(at + 8),
-				size: number(at + 16),
+function unreadable(message: string): never {
+	throw new Error(`not a readable ELF64 object: ${message}`);
+}
+
+function readU64(view: DataView, at: number): number {
+	const low = view.getUint32(at, true);
+	const high = view.getUint32(at + 4, true);
+	return high * 2 ** 32 + low;
+}
+
+function readI64(view: DataView, at: number): number {
+	const low = view.getUint32(at, true);
+	const high = view.getInt32(at + 4, true);
+	return high * 2 ** 32 + low;
+}
+
+type VisitRelocation = (
+	offset: number,
+	name: string,
+	type: number,
+	addend: number,
+	symbolIndex: number,
+) => void;
+
+/** Reads the ELF tables directly from the object, without materializing relocation rows. */
+export class ElfTables {
+	readonly #bytes: Uint8Array;
+	readonly #view: DataView;
+	readonly type: number;
+	readonly machine: number;
+	readonly sections: ReadonlyArray<ElfSection>;
+	readonly firstGlobal: number;
+	readonly #symbolNames: Array<string> = [];
+	readonly #symbolsAt: number;
+
+	constructor(bytes: Uint8Array) {
+		this.#bytes = bytes;
+		const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+		this.#view = view;
+		if (bytes.length < 64 || view.getUint32(0, false) !== 0x7f454c46) unreadable("magic");
+		if (bytes[4] !== 2 || bytes[5] !== 1) unreadable("class or byte order");
+		this.type = view.getUint16(16, true);
+		this.machine = view.getUint16(18, true);
+		const headerOffset = readU64(view, 40);
+		const sectionCount = view.getUint16(60, true);
+		const shstrndx = view.getUint16(62, true);
+		if (
+			view.getUint16(58, true) !== 64 ||
+			headerOffset + 64 * sectionCount > bytes.length
+		)
+			unreadable("section header table");
+
+		const sections: Array<ElfSection & { name: string }> = [];
+		for (let index = 0; index < sectionCount; index++) {
+			const at = headerOffset + 64 * index;
+			const offset = readU64(view, at + 24);
+			const size = readU64(view, at + 32);
+			const type = view.getUint32(at + 4, true);
+			if (type !== 8 && offset + size > bytes.length)
+				unreadable(`section ${index} bounds`);
+			sections.push({
+				index,
+				name: "",
+				type,
+				flags: readU64(view, at + 8),
+				offset,
+				size,
+				link: view.getUint32(at + 40, true),
+				info: view.getUint32(at + 44, true),
+				align: readU64(view, at + 48),
 			});
 		}
+		const names = sections[shstrndx] ?? unreadable("no section name table");
+		for (const section of sections) {
+			const nameAt = view.getUint32(headerOffset + 64 * section.index, true);
+			section.name = this.#string(names.offset + nameAt);
+		}
+		this.sections = sections;
+
+		const symtab = sections.find((section) => section.type === SectionType.symtab);
+		this.firstGlobal = symtab?.info ?? 0;
+		this.#symbolsAt = symtab?.offset ?? 0;
+		if (symtab) {
+			const strtab = sections[symtab.link] ?? unreadable("symbol string table");
+			for (let at = symtab.offset; at < symtab.offset + symtab.size; at += 24) {
+				const name = this.#string(strtab.offset + view.getUint32(at, true));
+				// A partial symbol at the end of the object must fail even when
+				// the consumer never asks for its type, value or size.
+				if (at + 24 > bytes.length) view.getUint32(at + 20, true);
+				this.#symbolNames.push(name);
+			}
+		}
+	}
+
+	#string(start: number): string {
+		const end = this.#bytes.indexOf(0, start);
+		if (end < 0) unreadable("unterminated string");
+		return decoder.decode(this.#bytes.subarray(start, end));
+	}
+
+	get symbolCount(): number {
+		return this.#symbolNames.length;
+	}
+
+	symbolName(index: number): string {
+		return this.#symbolNames[index] ?? unreadable("relocation symbol index");
+	}
+
+	symbolInfo(index: number): number {
+		return this.#view.getUint8(this.#symbolsAt + 24 * index + 4);
+	}
+
+	symbolSection(index: number): number {
+		return this.#view.getUint16(this.#symbolsAt + 24 * index + 6, true);
+	}
+
+	symbolValue(index: number): number {
+		return readU64(this.#view, this.#symbolsAt + 24 * index + 8);
+	}
+
+	symbolSize(index: number): number {
+		return readU64(this.#view, this.#symbolsAt + 24 * index + 16);
+	}
+
+	forEachRelocation(index: number, visit: VisitRelocation): void {
+		const table = this.sections.find(
+			(section) => section.type === SectionType.rela && section.info === index,
+		);
+		if (!table) return;
+		const view = this.#view;
+		const end = table.offset + table.size;
+		for (let at = table.offset; at < end; at += 24) {
+			const offset = readU64(view, at);
+			const symbol = view.getUint32(at + 12, true);
+			const name = this.symbolName(symbol);
+			visit(offset, name, view.getUint32(at + 8, true), readI64(view, at + 16), symbol);
+		}
+	}
+
+	content(section: ElfSection): Uint8Array {
+		return this.#bytes.subarray(section.offset, section.offset + section.size);
+	}
+}
+
+export function readElf(bytes: Uint8Array): ElfImage {
+	const tables = new ElfTables(bytes);
+	const { type, machine, firstGlobal, sections } = tables;
+	const symbols: Array<ElfSymbol> = [];
+	for (let index = 0; index < tables.symbolCount; index++) {
+		const info = tables.symbolInfo(index);
+		symbols.push({
+			name: tables.symbolName(index),
+			binding: info >>> 4,
+			type: info & 0xf,
+			section: tables.symbolSection(index),
+			value: tables.symbolValue(index),
+			size: tables.symbolSize(index),
+		});
 	}
 	return {
-		type: view.getUint16(16, true),
-		machine: view.getUint16(18, true),
+		type,
+		machine,
 		sections,
 		symbols,
-		firstGlobal: symtab?.info ?? 0,
+		firstGlobal,
 		relocations(index) {
-			const table = sections.find(
-				(section) => section.type === SectionType.rela && section.info === index,
-			);
-			if (!table) return [];
 			const out: Array<ElfRelocation> = [];
-			for (let at = table.offset; at < table.offset + table.size; at += 24) {
-				const info = view.getBigUint64(at + 8, true);
-				out.push({
-					offset: number(at),
-					symbol: symbols[Number(info >> 32n)] ?? fail("relocation symbol index"),
-					type: Number(info & 0xffff_ffffn),
-					addend: Number(view.getBigInt64(at + 16, true)),
-				});
-			}
+			tables.forEachRelocation(index, (offset, _name, type, addend, symbol) => {
+				out.push({ offset, symbol: symbols[symbol]!, type, addend });
+			});
 			return out;
 		},
 		content(section) {
-			return bytes.subarray(section.offset, section.offset + section.size);
+			return tables.content(section);
 		},
 	};
 }

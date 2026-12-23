@@ -2,7 +2,11 @@ import { readFileSync } from "node:fs";
 import * as path from "node:path";
 import { beforeAll, describe, expect, test } from "vitest";
 import {
+	DEFINITION_HEADER_SIZE,
 	DefinitionField,
+	ELF_DEFINITION_SECTION,
+	FrameRecord,
+	POSITION_ROW_SIZE,
 	FRAMES_SYMBOL,
 	HELPERS,
 	SITE_SYMBOL,
@@ -11,9 +15,20 @@ import type { EmittedFamily } from "../../src/compiler/compile.ts";
 import { exitOf } from "../../src/compiler/exits.ts";
 import { familyInputs, solveProgram } from "../../src/compiler/facts.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
+import {
+	Assembler,
+	memory,
+	RAX,
+	RBP,
+	RBX,
+	RCX,
+	RDI,
+	RSP,
+} from "../../src/compiler/x64/assembler.ts";
 import type { X64Features } from "../../src/compiler/x64/codegen.ts";
 import { emitFamilyX64 } from "../../src/compiler/x64/compile.ts";
-import { readElf } from "../../src/compiler/x64/elf.ts";
+import { readElf, RelocationType, writeElfObject } from "../../src/compiler/x64/elf.ts";
+import { verifyX64Object } from "../../src/compiler/x64/verify.ts";
 import { analyzeProgram, repositoryRoot } from "./program.ts";
 import { disassemble, objdump } from "./x64-disassembler.ts";
 import type { Disassembly, Instruction } from "./x64-disassembler.ts";
@@ -839,4 +854,458 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 		expect(uses(false)).toBe(false);
 		expect(uses(true)).toBe(true);
 	});
+});
+
+function verifierFixture() {
+	const asm = new Assembler();
+	const incoming = asm.label();
+	const emit = (instruction: () => void) => {
+		const at = asm.offset;
+		instruction();
+		return at;
+	};
+	const at = {
+		entry: emit(() => asm.push(RBP)),
+		setFrame: emit(() => asm.mov(64, RBP, RSP)),
+		frame: emit(() => asm.aluImm("sub", 64, RSP, 32)),
+		save: emit(() => asm.mov(64, memory(RSP, 8), RBX)),
+		vm: emit(() => asm.mov(64, RBX, RDI)),
+		call: emit(() => asm.call("callee")),
+		address: emit(() => asm.leaSymbol(RCX, SITES, 0)),
+		branch: emit(() => asm.jmp(incoming)),
+		incoming: emit(() => {
+			asm.bind(incoming);
+			asm.load(64, RAX, memory(RBP, 16));
+		}),
+		entryState: emit(() => asm.load(64, RAX, memory(RBP, 24))),
+		read: emit(() => asm.load(64, RAX, memory(RSP, 16))),
+		register: emit(() => asm.mov(64, RAX, RCX)),
+		clear: emit(() => asm.storeImm(64, memory(RBP, FrameRecord.descriptor), 0)),
+		restore: emit(() => asm.load(64, RBX, memory(RSP, 8))),
+		leave: emit(() => asm.leave()),
+		ret: emit(() => asm.ret()),
+	};
+	const { code, relocations } = asm.finish();
+	const codeSize = code.length + 2;
+	const text = new Uint8Array(codeSize + POSITION_ROW_SIZE);
+	text.set(code);
+	text.fill(0xcc, code.length, codeSize);
+	new DataView(text.buffer).setInt32(codeSize + 4, 1, true);
+	const row = new Uint8Array(DEFINITION_HEADER_SIZE);
+	const fields = new DataView(row.buffer);
+	fields.setInt32(DefinitionField.positions, codeSize, true);
+	fields.setInt32(DefinitionField.positionCount, 1, true);
+	fields.setInt32(DefinitionField.line, 1, true);
+	const expected = {
+		symbol: "family",
+		definition: { symbol: "definition", section: ELF_DEFINITION_SECTION },
+		sites: 8,
+		references: new Set(["callee"]),
+		frameSize: 32,
+		savedRbx: 8,
+		incomingCallee: true,
+		incomingEntryState: true,
+	};
+	const { bytes, textOffset, dataOffset } = writeElfObject({
+		text: { bytes: text, relocations },
+		data: {
+			name: expected.definition.section,
+			bytes: row,
+			relocations: [{ kind: "abs64", offset: 0, symbol: expected.symbol, addend: 0 }],
+		},
+		sites: { bytes: new Uint8Array(expected.sites), relocations: [] },
+		symbols: [
+			{ name: expected.symbol, section: "text", offset: 0, size: codeSize },
+			{ name: expected.definition.symbol, section: "data", offset: 0, size: row.length },
+			{ name: SITES, section: "sites", offset: 0, size: expected.sites, local: true },
+		],
+	});
+	const view = new DataView(bytes.buffer);
+	const image = readElf(bytes);
+	const sectionHeader = (name: string) =>
+		Number(view.getBigUint64(40, true)) +
+		image.sections.find((section) => section.name === name)!.index * 64;
+	const sectionOffset = (name: string) =>
+		image.sections.find((section) => section.name === name)!.offset;
+	const symbolIndex = (name: string) =>
+		image.symbols.findIndex((symbol) => symbol.name === name);
+	const symbolRow = (name: string) => sectionOffset(".symtab") + symbolIndex(name) * 24;
+	const writeCode = (offset: number, ...replacement: Array<number>) =>
+		bytes.set(replacement, textOffset + offset);
+	return {
+		bytes,
+		expected,
+		view,
+		textOffset,
+		dataOffset: dataOffset!,
+		codeSize,
+		at,
+		sectionHeader,
+		sectionOffset,
+		symbolIndex,
+		symbolRow,
+		writeCode,
+	};
+}
+
+type VerifierFixture = ReturnType<typeof verifierFixture>;
+
+test("the x64 verifier accepts a complete family with frame, symbols and relocations", () => {
+	const { bytes, expected } = verifierFixture();
+	expect(() => verifyX64Object(bytes, expected)).not.toThrow();
+});
+
+test.each<[string, (fixture: VerifierFixture) => void, string]>([
+	[
+		"rejects another ELF machine",
+		({ view }) => view.setUint16(18, 183, true),
+		"not an x86-64 relocatable object",
+	],
+	[
+		"requires text first",
+		({ view, sectionHeader }) => view.setUint32(sectionHeader(".text") + 4, 0, true),
+		"first section is not .text",
+	],
+	[
+		"requires the definition section",
+		({ view, sectionHeader }) =>
+			view.setUint32(sectionHeader(ELF_DEFINITION_SECTION), 0, true),
+		"missing the definition section",
+	],
+	[
+		"requires the definition header",
+		({ view, sectionHeader }) =>
+			view.setUint32(sectionHeader(ELF_DEFINITION_SECTION) + 32, 32, true),
+		"definition row is truncated",
+	],
+	[
+		"checks shared definition fields",
+		({ view, dataOffset }) =>
+			view.setInt32(dataOffset + DefinitionField.function, 2, true),
+		"definition row carries a function index",
+	],
+	[
+		"requires a positive code size",
+		({ view, dataOffset }) =>
+			view.setInt32(dataOffset + DefinitionField.positions, 0, true),
+		"code size 0 with 1 positions",
+	],
+	[
+		"checks the text size including positions",
+		({ view, dataOffset, codeSize }) =>
+			view.setInt32(dataOffset + DefinitionField.positions, codeSize - 1, true),
+		"bytes for",
+	],
+	[
+		"checks the site section presence",
+		({ view, sectionHeader }) => view.setUint32(sectionHeader(".data"), 0, true),
+		"site section presence",
+	],
+	[
+		"checks the site section size",
+		({ view, sectionHeader }) => view.setUint32(sectionHeader(".data") + 32, 7, true),
+		"site section of 7 bytes",
+	],
+	[
+		"rejects relocations in sites",
+		({ view, sectionHeader }) =>
+			view.setUint32(sectionHeader(".rela.text") + 44, 3, true),
+		"relocations in the site section",
+	],
+	[
+		"requires a non-executable stack",
+		({ view, sectionHeader }) =>
+			view.setUint32(sectionHeader(".note.GNU-stack") + 8, 4, true),
+		"no non-executable stack note",
+	],
+	[
+		"checks symbol binding order",
+		({ view, sectionHeader }) => view.setUint32(sectionHeader(".symtab") + 44, 1, true),
+		"out of order",
+	],
+	[
+		"rejects an undefined local",
+		({ view, symbolRow }) => view.setUint16(symbolRow(SITES) + 6, 0, true),
+		"undefined local",
+	],
+	[
+		"rejects an undeclared reference",
+		({ view, symbolRow }) =>
+			view.setUint32(
+				symbolRow("callee"),
+				view.getUint32(symbolRow("family"), true),
+				true,
+			),
+		"unresolvable reference to family",
+	],
+	[
+		"checks the family symbol covers the code",
+		({ view, symbolRow }) => view.setUint32(symbolRow("family") + 16, 1, true),
+		"family symbol does not cover its code",
+	],
+	[
+		"checks the definition symbol points at its row",
+		({ view, symbolRow }) => view.setUint32(symbolRow("definition") + 8, 1, true),
+		"definition symbol is not at its row",
+	],
+	[
+		"checks that the local site symbol points at its section",
+		({ view, symbolRow }) => view.setUint32(symbolRow(SITES) + 8, 1, true),
+		"site symbol is not a local symbol at its section",
+	],
+	[
+		"rejects another defined symbol",
+		({ view, symbolRow }) => view.setUint16(symbolRow("callee") + 6, 1, true),
+		"unexpected defined symbol callee",
+	],
+	[
+		"requires the family symbol",
+		({ view, symbolRow, expected }) => {
+			expected.references.add("family");
+			view.setUint16(symbolRow("family") + 6, 0, true);
+		},
+		"family symbol is not defined",
+	],
+	[
+		"requires the site symbol",
+		({ view, symbolRow, sectionHeader, expected }) => {
+			expected.references.add(SITES);
+			view.setUint32(sectionHeader(".symtab") + 44, 1, true);
+			view.setUint8(symbolRow(SITES) + 4, 0x10);
+			view.setUint16(symbolRow(SITES) + 6, 0, true);
+		},
+		"site symbol is not defined",
+	],
+	[
+		"requires the definition symbol",
+		({ view, symbolRow, expected }) => {
+			expected.references.add("definition");
+			view.setUint16(symbolRow("definition") + 6, 0, true);
+		},
+		"definition symbol is not defined",
+	],
+	[
+		"checks the definition relocation",
+		({ view, sectionOffset }) =>
+			view.setUint32(
+				sectionOffset(`.rela${ELF_DEFINITION_SECTION}`) + 8,
+				RelocationType.pc32,
+				true,
+			),
+		"definition row does not point at the family and the rows it names",
+	],
+	[
+		"checks source positions",
+		({ view, textOffset, codeSize }) => view.setInt32(textOffset + codeSize + 4, 0, true),
+		"position row 0 is 0:0",
+	],
+	[
+		"checks the padding bytes",
+		({ writeCode, codeSize }) => writeCode(codeSize - 1, 0xc3),
+		"is not a run of int3",
+	],
+	[
+		"rejects undecodable bytes",
+		({ writeCode, at }) => writeCode(at.register, 0x06),
+		"unknown opcode 6",
+	],
+	[
+		"rejects a truncated instruction",
+		({ writeCode, codeSize }) => writeCode(codeSize - 2, 0x66, 0x0f),
+		"truncated instruction",
+	],
+	[
+		"rejects an unknown opcode extension",
+		({ writeCode, at }) => writeCode(at.frame + 2, 0xd4),
+		"unknown /digit",
+	],
+	[
+		"rejects a base-less SIB operand",
+		({ writeCode, at }) => writeCode(at.read + 2, 0x04, 0x25),
+		"base-less SIB",
+	],
+	[
+		"checks relocation symbol indices",
+		({ view, sectionOffset }) =>
+			view.setUint32(sectionOffset(".rela.text") + 12, 0xffff_ffff, true),
+		"relocation symbol index",
+	],
+	[
+		"checks relocation bounds",
+		({ view, sectionOffset, codeSize }) =>
+			view.setUint32(sectionOffset(".rela.text"), codeSize, true),
+		"is outside the code",
+	],
+	[
+		"checks a call relocation's addend",
+		({ view, sectionOffset }) =>
+			view.setBigInt64(sectionOffset(".rela.text") + 16, 0n, true),
+		"has addend 0",
+	],
+	[
+		"rejects a call into data",
+		({ view, sectionOffset, symbolIndex }) =>
+			view.setUint32(sectionOffset(".rela.text") + 12, symbolIndex(SITES), true),
+		"call into data",
+	],
+	[
+		"checks a site relocation's addend",
+		({ view, sectionOffset }) =>
+			view.setBigInt64(sectionOffset(".rela.text") + 40, 8n, true),
+		"points outside",
+	],
+	[
+		"rejects other relocation types in code",
+		({ view, sectionOffset }) =>
+			view.setUint32(sectionOffset(".rela.text") + 8, RelocationType.abs64, true),
+		"relocation type 1 in code",
+	],
+	[
+		"requires a call's displacement to be relocated",
+		({ view, sectionHeader }) =>
+			view.setUint32(sectionHeader(".rela.text") + 44, 0, true),
+		"has no PLT32 relocation",
+	],
+	[
+		"requires a relocated RIP-relative LEA",
+		({ writeCode, at }) => writeCode(at.address + 1, 0x8b),
+		"is not a relocated LEA",
+	],
+	[
+		"rejects a relocation on a local branch",
+		({ writeCode, at }) => writeCode(at.call, 0xe9),
+		"relocation inside a branch",
+	],
+	[
+		"requires branches to land at an instruction start",
+		({ writeCode, at }) => writeCode(at.branch + 1, 1),
+		"leaves the function or splits an instruction",
+	],
+	[
+		"requires relocations to match a displacement",
+		({ writeCode, at }) => writeCode(at.call, 0xb8),
+		"a relocation is not on an instruction's displacement",
+	],
+	[
+		"requires the frame pointer prologue",
+		({ writeCode, at }) => writeCode(at.entry, 0x50),
+		"prologue does not set up the frame pointer",
+	],
+	[
+		"checks the total frame reservation",
+		({ writeCode, at }) => writeCode(at.frame + 3, 16),
+		"prologue reserves 16 bytes, expected 32",
+	],
+	[
+		"requires aligned frames",
+		({ writeCode, at, expected }) => {
+			expected.frameSize = 31;
+			writeCode(at.frame + 3, 31);
+		},
+		"frame size 31 breaks 16-byte stack alignment",
+	],
+	[
+		"requires the first frame store to save rbx",
+		({ writeCode, at }) => writeCode(at.save + 4, 0),
+		"rbx is not saved first",
+	],
+	[
+		"requires rbx to take the VM argument",
+		({ writeCode, at }) => writeCode(at.vm + 2, 0xc3),
+		"rbx does not take the VM",
+	],
+	[
+		"requires leave before return",
+		({ writeCode, at }) => {
+			writeCode(at.restore + 2, 0x44);
+			writeCode(at.leave, 0xc3);
+		},
+		"without the epilogue",
+	],
+	[
+		"requires restoring rbx in the epilogue",
+		({ writeCode, at }) => writeCode(at.restore + 2, 0x44),
+		"does not restore rbx",
+	],
+	[
+		"requires clearing the frame record",
+		({ writeCode, at }) => writeCode(at.clear + 4, 1),
+		"leaves its frame record",
+	],
+	[
+		"bounds frame pointer accesses",
+		({ writeCode, at }) => writeCode(at.incoming + 3, 8),
+		"outside the frame record",
+	],
+	[
+		"bounds stack pointer accesses",
+		({ writeCode, at }) => writeCode(at.read + 4, 32),
+		"reaches 40 of a 32-byte frame",
+	],
+	[
+		"rejects writes to rsp",
+		({ writeCode, at }) => writeCode(at.register + 2, 0xcc),
+		"RSP written",
+	],
+	[
+		"rejects other writes to rbx",
+		({ writeCode, at }) => writeCode(at.register + 2, 0xcb),
+		"rbx written",
+	],
+	[
+		"rejects writes to other callee-saved registers",
+		({ writeCode, at }) => writeCode(at.register + 2, 0xcd),
+		"callee-saved register 5 written",
+	],
+	[
+		"rejects restoring rbx outside the epilogue",
+		({ writeCode, at }) => writeCode(at.leave, 0x50),
+		"outside an epilogue",
+	],
+	[
+		"requires the incoming callee load",
+		({ writeCode, at }) => writeCode(at.incoming, 0x48, 0x83, 0xc0, 0),
+		"incoming callee load",
+	],
+	[
+		"requires the incoming entry state load",
+		({ at, writeCode }) => writeCode(at.entryState, 0x48, 0x83, 0xc0, 0),
+		"incoming entry state load",
+	],
+])("the x64 verifier %s", (_rule, corrupt, error) => {
+	const fixture = verifierFixture();
+	corrupt(fixture);
+	expect(() => verifyX64Object(fixture.bytes, fixture.expected)).toThrow(error);
+});
+
+test("ELF symbol values and signed relocation addends retain their high words", () => {
+	const name = "définition";
+	const value = 0x1_0000_0001;
+	const addends = [-value, -4, value];
+	const { bytes } = writeElfObject({
+		text: {
+			bytes: new Uint8Array(8 * addends.length),
+			relocations: addends.map((addend, index) => ({
+				kind: "abs64",
+				symbol: name,
+				offset: 8 * index,
+				addend,
+			})),
+		},
+		symbols: [{ name, section: "text", offset: value, size: 0 }],
+	});
+	const image = readElf(bytes);
+	const [symbol] = image.symbols.slice(1);
+	expect(symbol?.name).toBe(name);
+	expect(symbol?.value).toBe(value);
+	const view = new DataView(bytes.buffer);
+	const symtab = image.sections.find((section) => section.name === ".symtab")!;
+	expect(view.getBigUint64(symtab.offset + 24 + 8, true)).toBe(BigInt(value));
+	const relocations = image.sections.find((section) => section.name === ".rela.text")!;
+	expect(
+		addends.map((_, index) =>
+			view.getBigInt64(relocations.offset + 24 * index + 16, true),
+		),
+	).toEqual(addends.map(BigInt));
+	expect(image.relocations(1).map((relocation) => relocation.addend)).toEqual(addends);
 });

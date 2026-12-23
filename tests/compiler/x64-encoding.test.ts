@@ -16,6 +16,7 @@ import {
 	RBX,
 	RCX,
 	RDI,
+	RIP,
 	RSI,
 	RSP,
 	Rounding,
@@ -134,14 +135,25 @@ function cases(): Array<Case> {
 		for (const width of [32, 64] as const)
 			for (const operand of MEMORY)
 				add(`${op} ${name(R13, width)}, ${address(operand, width)}`, (asm) =>
-					asm.aluLoad(op, width, R13, operand),
+					asm.aluLoadAt(
+						op,
+						width,
+						R13,
+						operand.base,
+						operand.disp,
+						operand.index,
+						operand.scale,
+					),
 				);
 		for (const value of [1, -1, 0x7f, -0x80, 0x80, 0x1000, -(2 ** 31), 2 ** 31 - 1])
 			for (const width of [32, 64] as const)
 				for (const operand of [RAX, RSP, R12, memory(RBX, 8)])
 					add(
 						`${op} ${typeof operand === "number" ? name(operand, width) : address(operand, width)}, ${immediate(value, width, aluField(value))}`,
-						(asm) => asm.aluImm(op, width, operand, value),
+						(asm) =>
+							typeof operand === "number"
+								? asm.aluImm(op, width, operand, value)
+								: asm.aluImmAt(op, width, operand.base, operand.disp, value),
 					);
 		for (const operand of [RAX, RSI, R9, memory(RBX)])
 			add(
@@ -157,18 +169,26 @@ function cases(): Array<Case> {
 			);
 		for (const operand of MEMORY)
 			add(`mov ${address(operand, width)}, ${name(RDI, width)}`, (asm) =>
-				asm.mov(width, operand, RDI),
+				asm.storeAt(width, operand.base, operand.disp, RDI, operand.index, operand.scale),
 			);
 		for (const operand of MEMORY)
 			add(
 				`mov ${address(operand, width)}, ${immediate(width === 8 ? 0xff : -2, width)}`,
-				(asm) => asm.storeImm(width, operand, width === 8 ? 0xff : -2),
+				(asm) =>
+					asm.storeImmAt(
+						width,
+						operand.base,
+						operand.disp,
+						width === 8 ? 0xff : -2,
+						operand.index,
+						operand.scale,
+					),
 			);
 	}
 	for (const width of [32, 64] as const)
 		for (const operand of MEMORY)
 			add(`mov ${name(R14, width)}, ${address(operand, width)}`, (asm) =>
-				asm.load(width, R14, operand),
+				asm.loadAt(width, R14, operand.base, operand.disp, operand.index, operand.scale),
 			);
 
 	const constants: Array<[bigint, (register: number) => string]> = [
@@ -203,11 +223,15 @@ function cases(): Array<Case> {
 		}
 	}
 	for (const operand of MEMORY) {
-		add(`lea r10, ${address(operand)}`, (asm) => asm.lea(10, operand));
+		add(`lea r10, ${address(operand)}`, (asm) =>
+			asm.leaAt(10, operand.base, operand.disp, operand.index, operand.scale),
+		);
 		add(`movzx eax, ${address(operand, 8)}`, (asm) => asm.movzxByte(RAX, operand));
 		add(`cmovl ecx, ${address(operand, 32)}`, (asm) => asm.cmov(Cc.l, 32, RCX, operand));
 		add(`imul r11, ${address(operand, 64)}`, (asm) => asm.imul(64, 11, operand));
-		add(`test ${address(operand, 8)}, 0x1`, (asm) => asm.testImm(8, operand, 1));
+		add(`test ${address(operand, 8)}, 0x1`, (asm) =>
+			asm.testImmAt(8, operand.base, operand.disp, 1, operand.index, operand.scale),
+		);
 		add(`test ${address(operand, 64)}, r8`, (asm) => asm.test(64, operand, 8));
 	}
 
@@ -341,6 +365,30 @@ test("the verifier's decoder splits code at the instructions the assembler emitt
 	const decoded: Array<number> = [];
 	for (let at = 0; at < code.length; at += decode(code, at).length) decoded.push(at);
 	expect(decoded).toEqual(starts);
+});
+
+test.each<[string, (asm: Assembler) => void, string]>([
+	["a register outside the register file", (asm) => asm.mov(64, RAX, 16), "register 16"],
+	["an unencodable memory base", (asm) => asm.loadAt(64, RAX, 17), "register 17"],
+	["rsp as a SIB index", (asm) => asm.storeAt(64, RBP, 0, RAX, RSP), "RSP as an index"],
+	[
+		"a RIP-relative operand with an index",
+		(asm) => asm.loadAt(64, RAX, RIP, 0, RCX),
+		"RIP-relative operand with an index",
+	],
+	[
+		"a displacement beyond signed imm32",
+		(asm) => asm.loadAt(64, RAX, RBP, 2 ** 31),
+		"displacement",
+	],
+	[
+		"an ALU immediate beyond signed imm32",
+		(asm) => asm.aluImmAt("add", 64, RBP, 0, 2 ** 31),
+		"immediate",
+	],
+	["a byte store immediate beyond imm8", (asm) => asm.storeImmAt(8, RBP, 0, 256), "imm8"],
+])("the assembler rejects %s", (_operand, emit, error) => {
+	expect(() => emit(new Assembler())).toThrow(error);
 });
 
 test.skipIf(!objdump)(
