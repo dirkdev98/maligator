@@ -177,7 +177,13 @@ import { LostJob, SCHEDULER_FAULTS, Scheduler } from "./pool.ts";
 import type { JobPlacement, JobResult, SchedulePolicy, SchedulerFault } from "./pool.ts";
 import { bucketRecords } from "./portable.ts";
 import { keepsCalls } from "./protocol.ts";
-import type { FamilyOutput, JobRequest, OutputRequest, ProductKind } from "./protocol.ts";
+import type {
+	CompileRequest,
+	FamilyOutput,
+	JobRequest,
+	OutputRequest,
+	ProductKind,
+} from "./protocol.ts";
 import {
 	directoryMembership,
 	importCandidate,
@@ -494,6 +500,9 @@ interface InputState {
 	readonly takenNs: bigint;
 }
 
+/** Bytes read for a module or another input, with their digest; null when nothing is there. */
+type ObservedSource = Pick<InputState, "bytes" | "digest">;
+
 /**
  * Reads each input and resolves each path at most once per build, and remembers
  * which ones the product depends on. An input a resident session read before is
@@ -503,7 +512,7 @@ interface InputState {
 class Observer {
 	readonly #trace: Trace;
 	readonly #inputs: Map<string, InputState>;
-	readonly #seen = new Map<string, { bytes: Uint8Array | null; digest: string | null }>();
+	readonly #seen = new Map<string, ObservedSource>();
 	readonly #used = new Set<string>();
 	/**
 	 * Every build walks its resolutions again rather than trusting a session's: a walk
@@ -578,7 +587,7 @@ class Observer {
 	}
 
 	/** Validates an observation without making it part of the new product. */
-	peek(file: string): { bytes: Uint8Array | null; digest: string | null } {
+	peek(file: string): ObservedSource {
 		let seen = this.#seen.get(file);
 		if (seen) return seen;
 		const known = this.#inputs.get(file);
@@ -613,7 +622,7 @@ class Observer {
 		return state;
 	}
 
-	read(file: string): { bytes: Uint8Array | null; digest: string | null } {
+	read(file: string): ObservedSource {
 		this.#used.add(file);
 		return this.peek(file);
 	}
@@ -1927,7 +1936,7 @@ class BuildRun {
 			prior.id,
 			prior.path,
 			prior.role,
-			this.#assetSource(prior.id) ?? this.#observer.peek(prior.path),
+			this.#moduleSource(prior.id, () => this.#observer.peek(prior.path)),
 			prior,
 		);
 		node.exports = prior.exports;
@@ -1987,7 +1996,7 @@ class BuildRun {
 		id: string,
 		file: string,
 		role: ModuleRole,
-		observed: { bytes: Uint8Array | null; digest: string | null },
+		observed: ObservedSource,
 		prior: HeadModule | undefined,
 		commonJS: boolean | undefined = prior?.commonJS,
 	): Node {
@@ -2043,35 +2052,11 @@ class BuildRun {
 		if (this.#nodes.has(id)) return;
 		if (role === "dependency") role = this.#workerRoles.get(id) ?? role;
 		this.#c.trace.count("moduleVisits");
-		const data = /^maligator:data:(json|text|bytes):([^]*)$/u.exec(id);
-		const fileId = data?.[2] ?? scriptFile(id) ?? id;
+		const data = dataModule(id);
+		const fileId = data?.file ?? scriptFile(id) ?? id;
 		const file = path.join(this.#rootDirectory, fileId);
 		const at = importer ?? { id, line: 1, column: 1, specifier: fileId };
-		const generated =
-			id === PROCESS_MODULE
-				? { source: this.#processSource() }
-				: id === COMPILER_IDENTITY_MODULE
-					? this.#compilerIdentitySource(at.id)
-					: this.#c.options.ffi?.modules.get(id);
-		const asset = this.#assetSource(id);
-		let observed =
-			asset ??
-			(generated
-				? { bytes: generated.source, digest: sha256(generated.source) }
-				: this.#observer.read(file));
-		if (data !== null && observed.bytes !== null) {
-			const type = data[1];
-			const bytes = Buffer.from(observed.bytes);
-			const text = JSON.stringify(bytes.toString("utf8").replace(/^\uFEFF/u, ""));
-			const value =
-				type === "bytes"
-					? `__maligator_bytes(${JSON.stringify(bytes.toString("base64"))})`
-					: type === "json"
-						? `__maligator_json(${text})`
-						: text;
-			const module = new TextEncoder().encode(`export default ${value};`);
-			observed = { bytes: module, digest: sha256(module) };
-		}
+		const observed = this.#moduleSource(id, () => this.#observer.read(file), at.id);
 		if (observed.bytes === null || observed.digest === null) {
 			const missing = notFound(at, `cannot find module ${JSON.stringify(at.specifier)}`);
 			if (importer === undefined) this.#diagnostics.push(missing);
@@ -2079,13 +2064,8 @@ class BuildRun {
 			return;
 		}
 		const json = file.endsWith(".json") && importer?.require === true;
-		if (
-			data === null &&
-			!generated &&
-			!asset &&
-			!json &&
-			!/\.(?:[cm]?js|m?ts)$/.test(file)
-		) {
+		const sourceFile = data === undefined && !observed.generated;
+		if (sourceFile && !json && !/\.(?:[cm]?js|m?ts)$/.test(file)) {
 			this.#diagnostics.push({
 				file: at.id,
 				line: at.line,
@@ -2094,12 +2074,7 @@ class BuildRun {
 			});
 			return;
 		}
-		const commonJS =
-			json ||
-			(data === null &&
-				!generated &&
-				!asset &&
-				this.#loadsCommonJS(file, observed.bytes));
+		const commonJS = json || (sourceFile && this.#loadsCommonJS(file, observed.bytes));
 		const previous = this.#c.previous && headEntry(this.#c.previous.head, id);
 		const prior =
 			previous?.role === role && (previous.commonJS === true) === commonJS
@@ -2359,15 +2334,46 @@ class BuildRun {
 			this.#workerRoleChanged = true;
 	}
 
-	#assetSource(id: string): { bytes: Uint8Array; digest: string } | undefined {
+	/**
+	 * What the compiler reads for module `id`: the source the build generates for it, the
+	 * module a data file is wrapped in, or the bytes `observe` finds in its file. Every
+	 * path that compiles a module takes its source here, since a record holds the digest
+	 * of exactly this text.
+	 */
+	#moduleSource(
+		id: string,
+		observe: () => ObservedSource,
+		importer = id,
+	): ObservedSource & { readonly generated?: true } {
+		const generated = this.#generatedSource(id, importer);
+		if (generated !== undefined)
+			return { bytes: generated, digest: sha256(generated), generated: true };
+		const observed = observe();
+		const data = dataModule(id);
+		if (data === undefined || observed.bytes === null) return observed;
+		const contents = Buffer.from(observed.bytes);
+		const text = JSON.stringify(contents.toString("utf8").replace(/^\uFEFF/u, ""));
+		const value =
+			data.type === "bytes"
+				? `__maligator_bytes(${JSON.stringify(contents.toString("base64"))})`
+				: data.type === "json"
+					? `__maligator_json(${text})`
+					: text;
+		const bytes = new TextEncoder().encode(`export default ${value};`);
+		return { bytes, digest: sha256(bytes) };
+	}
+
+	/** The source of a module that has no file. */
+	#generatedSource(id: string, importer: string): Uint8Array | undefined {
+		if (id === PROCESS_MODULE) return this.#processSource();
+		if (id === COMPILER_IDENTITY_MODULE) return this.#compilerIdentitySource(importer);
 		const asset = assetDeclaration(id);
-		if (asset === undefined) return undefined;
+		if (asset === undefined) return this.#c.options.ffi?.modules.get(id)?.source;
 		const { kind, name, path, include, exclude, dot, proxy } = asset;
 		const data = JSON.stringify({ kind, name, path, include, exclude, dot, proxy });
-		const bytes = new TextEncoder().encode(
+		return new TextEncoder().encode(
 			`export default __maligator_asset(${JSON.stringify(data)});`,
 		);
-		return { bytes, digest: sha256(bytes) };
 	}
 
 	/**
@@ -2376,14 +2382,12 @@ class BuildRun {
 	 * of the importer discovery reached first; `#checkIdentityImporters` rejects the
 	 * build when another importer belongs to a different one.
 	 */
-	#compilerIdentitySource(importer: string): { source: Uint8Array } {
+	#compilerIdentitySource(importer: string): Uint8Array {
 		// `#locate` hashes the checkout of every importer before discovery visits this.
 		const { checkout } = this.#identityImporters.get(importer)!;
-		return {
-			source: new TextEncoder().encode(
-				`export const compilerIdentity = ${JSON.stringify(this.#checkoutIdentities.get(checkout)!)};`,
-			),
-		};
+		return new TextEncoder().encode(
+			`export const compilerIdentity = ${JSON.stringify(this.#checkoutIdentities.get(checkout)!)};`,
+		);
 	}
 
 	#processSource(): Uint8Array {
@@ -2577,26 +2581,7 @@ class BuildRun {
 		let shaped = false;
 		this.#track(
 			this.#run(
-				{
-					type: "compile",
-					job,
-					moduleId: node.id,
-					role: node.role,
-					...(node.script ? { script: node.script } : {}),
-					commonJS: node.commonJSExports,
-					sourceBuiltin: sourceBuiltins.get(node.path),
-					...(this.#c.options.ffi?.modules.has(node.id)
-						? { ffiModule: true as const }
-						: {}),
-					digest: node.digest,
-					source: node.source,
-					erasedSource: this.#erasedSources.get(node.source),
-					previous: this.#previousSummaries(node),
-					want: request.want,
-					facts: request.facts ?? {},
-					output: this.#c.product.request,
-					reportShape: node.outline === undefined,
-				},
+				this.#compileRequest(node, job, request.want, request.facts),
 				{
 					costUs: estimateCompileUs(node.source.length),
 					...(parent === undefined ? {} : { parent }),
@@ -2636,6 +2621,33 @@ class BuildRun {
 				},
 			),
 		);
+	}
+
+	/** Asks for the shape too, unless an earlier job or a record gave the module's outline. */
+	#compileRequest(
+		node: Node,
+		job: number,
+		want: ReadonlyArray<string> | null,
+		facts: Readonly<Record<string, FamilyInputs>> = {},
+	): CompileRequest {
+		return {
+			type: "compile",
+			job,
+			moduleId: node.id,
+			role: node.role,
+			...(node.script ? { script: node.script } : {}),
+			commonJS: node.commonJSExports,
+			sourceBuiltin: sourceBuiltins.get(node.path),
+			...(this.#c.options.ffi?.modules.has(node.id) ? { ffiModule: true as const } : {}),
+			digest: node.digest,
+			source: node.source,
+			erasedSource: this.#erasedSources.get(node.source),
+			previous: this.#previousSummaries(node),
+			want,
+			facts,
+			output: this.#c.product.request,
+			reportShape: node.outline === undefined,
+		};
 	}
 
 	/**
@@ -2862,26 +2874,9 @@ class BuildRun {
 		const job = this.#c.scheduler.nextJob();
 		node.compileJob = job;
 		this.#track(
-			this.#run(
-				{
-					type: "compile",
-					job,
-					moduleId: node.id,
-					role: node.role,
-					...(node.script ? { script: node.script } : {}),
-					commonJS: node.commonJSExports,
-					sourceBuiltin: sourceBuiltins.get(node.path),
-					digest: node.digest,
-					source: node.source,
-					erasedSource: this.#erasedSources.get(node.source),
-					previous: this.#previousSummaries(node),
-					want: names,
-					facts: missing,
-					output,
-					reportShape: false,
-				},
-				{ costUs: estimateCompileUs(node.source.length) },
-			).then((result) => {
+			this.#run(this.#compileRequest(node, job, names, missing), {
+				costUs: estimateCompileUs(node.source.length),
+			}).then((result) => {
 				node.owner = result.participant;
 				complete(result.reply.emitted);
 			}),
@@ -3269,24 +3264,13 @@ class BuildRun {
 			request.type === "compile"
 				? request
 				: {
-						type: "compile",
-						job: request.job,
-						moduleId: node.id,
-						role: node.role,
-						...(node.script ? { script: node.script } : {}),
-						commonJS: node.commonJSExports,
-						sourceBuiltin: sourceBuiltins.get(node.path),
-						...(this.#c.options.ffi?.modules.has(node.id)
-							? { ffiModule: true as const }
-							: {}),
-						digest: node.digest,
-						source: node.source,
-						previous: this.#previousSummaries(node),
-						want: Object.keys(request.facts),
-						facts: request.facts,
-						output: request.output,
+						...this.#compileRequest(
+							node,
+							request.job,
+							Object.keys(request.facts),
+							request.facts,
+						),
 						...(request.storePin === undefined ? {} : { storePin: request.storePin }),
-						reportShape: false,
 					};
 		try {
 			const result = await this.#c.scheduler.run(
@@ -4791,6 +4775,12 @@ function createdRequirePath(
 		// The runtime reports an invalid createRequire argument when the call executes.
 	}
 	return undefined;
+}
+
+/** What the id of a module that wraps a data file names. */
+function dataModule(id: string): { type: string; file: string } | undefined {
+	const match = /^maligator:data:(json|text|bytes):([^]*)$/u.exec(id);
+	return match === null ? undefined : { type: match[1]!, file: match[2]! };
 }
 
 /** The id of the module at the real path `file`; see graph.ts. */

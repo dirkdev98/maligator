@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterAll, expect, test } from "vitest";
+import { afterAll, describe, expect, test } from "vitest";
 import { cli } from "../../bench/poc/scaling/harness.ts";
 import {
 	inspectMaligatorCache,
@@ -20,11 +20,14 @@ import {
 import type { CachePruneOptions } from "../../src/cache-management.ts";
 import type { Project } from "./support.ts";
 import {
+	buildsNative,
+	preparedPack,
 	recordFiles,
 	recordValue,
 	removeProjects,
 	sourceProject,
 	stopped,
+	withSharedZigCache,
 } from "./support.ts";
 
 afterAll(removeProjects);
@@ -114,6 +117,10 @@ function bucketPath(project: Project, id: string): string {
 	return path.join(project.store, "segments", digest.slice(0, 2), digest.slice(2));
 }
 
+function removeArchives(store: string): void {
+	rmSync(path.join(store, "segments"), { recursive: true });
+}
+
 const canStop = process.platform !== "win32";
 
 async function withStoppedProcess(
@@ -170,6 +177,89 @@ test("pruning to a size target evicts the least recently used archive and re-emi
 			.map((family) => family.id),
 	).toEqual(producers);
 	expect(readFileSync(project.output).equals(coldImage(project))).toBe(true);
+});
+
+describe.each([
+	["JSON", 'import value from "./value.json" with { type: "json" };'],
+	["text", 'import value from "./value.json" with { type: "text" };'],
+	["bytes", 'import value from "./value.json" with { type: "bytes" };'],
+	["process", 'import { execution as value } from "maligator:process";'],
+])("a %s module whose archive was evicted", (_kind, statement) => {
+	const program = (prefix: string) =>
+		`${statement}\nconsole.log("${prefix}", JSON.stringify(value));\n`;
+	const evicted = () => {
+		const project = sourceProject({
+			"main.js": program("first"),
+			"value.json": '{ "answer": 42 }\n',
+		});
+		build(project);
+		removeArchives(project.store);
+		return project;
+	};
+
+	test("is made again for a build that edits its importer", () => {
+		const project = evicted();
+		writeFileSync(project.graph.entry, program("second"));
+		build(project);
+		expect(readFileSync(project.output).equals(coldImage(project))).toBe(true);
+	});
+
+	test("is made again for a build that only misses its image", () => {
+		const project = evicted();
+		rmSync(project.output);
+		build(project);
+		expect(readFileSync(project.output).equals(coldImage(project))).toBe(true);
+	});
+});
+
+describe.skipIf(!buildsNative)("an FFI module whose archive was evicted", () => {
+	const program = (prefix: string) =>
+		`import { reading } from "maligator:ffi/readings";\nconsole.log("${prefix}", reading());\n`;
+	const evicted = () => {
+		const { graph, root } = sourceProject({
+			"main.js": program("first"),
+			"readings.ffi.ts": 'export default { headers: ["reading.h"] };\n',
+			"reading.h": "int reading(void);\n",
+			"reading.c": "int reading(void) { return 42; }\n",
+			"maligator.build.ts": `export default {
+	entry: "main.js",
+	engine: { eval: false, realms: false },
+	ffi: { readings: { contract: "readings.ffi.ts", find: { includeDirs: ["."], sources: ["reading.c"] } } },
+};\n`,
+		});
+		const cache = path.join(root, "cache");
+		const env = {
+			...withSharedZigCache(environment),
+			MALIGATOR_CACHE_DIR: cache,
+			MALIGATOR_RUNTIME_PACK: preparedPack(),
+		};
+		const product = () => {
+			const built = spawnSync(
+				process.execPath,
+				[path.resolve(import.meta.dirname, "../../src/index.ts"), "build", "--persist"],
+				{ cwd: graph.root, env, encoding: "utf8" },
+			);
+			expect(built.status, built.stderr).toBe(0);
+			return built.stdout.trim();
+		};
+		const executable = product();
+		removeArchives(path.join(cache, "v1", "compiler-store"));
+		return { entry: graph.entry, executable, product };
+	};
+	const output = (executable: string) =>
+		spawnSync(executable, { encoding: "utf8" }).stdout;
+
+	test("is made again for a build that edits its importer", () => {
+		const { entry, product } = evicted();
+		writeFileSync(entry, program("second"));
+		expect(output(product())).toBe("second 42\n");
+	});
+
+	test("is made again for a build that only misses its executable", () => {
+		const { executable, product } = evicted();
+		rmSync(executable);
+		expect(output(product())).toBe("first 42\n");
+	});
 });
 
 test.skipIf(!canStop)(
