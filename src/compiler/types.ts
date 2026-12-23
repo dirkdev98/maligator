@@ -1184,7 +1184,10 @@ export function typeOf(
 			if ((left & ~NUMBER_LIKE) === 0 && (right & ~NUMBER_LIKE) === 0) return NUMBER;
 			// A string on either side makes `+` concatenate whatever the other converts to.
 			if (left === Type.string || right === Type.string) return Type.string;
-			return NUMBER | Type.string | Type.bigint;
+			// A BigInt comes from a BigInt operand, or from what an object converts to.
+			return ((left | right) & ~NOT_NUMERIC_BIGINT) === 0
+				? NUMBER | Type.string
+				: NUMBER | Type.string | Type.bigint;
 		case Op.Sub:
 		case Op.Mul:
 		case Op.Div:
@@ -1199,6 +1202,9 @@ export function typeOf(
 			return (left & ~NOT_NUMERIC_BIGINT) === 0 || (right & ~NOT_NUMERIC_BIGINT) === 0
 				? NUMBER
 				: NUMBER | Type.bigint;
+		case Op.ConstantRead:
+			// Only a primitive initializer makes a constant that its own module reads this way.
+			return ir.constantRefs[ir.a[index]!]!.specifier === null ? PRIMITIVE : ANY;
 		case Op.MathCall:
 			return speculate ? NUMBER : ANY;
 		case Op.Call:

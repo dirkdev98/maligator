@@ -21,7 +21,7 @@ import {
 } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { takeLiteralsApart } from "./records.ts";
-import { Type } from "./types.ts";
+import { kindsByOperation, PRIMITIVE, Type } from "./types.ts";
 
 /** A compile-time JavaScript value: a primitive that is no symbol or BigInt. */
 export type ConstantValue = number | boolean | undefined | null | string;
@@ -286,11 +286,6 @@ function rewrite(
 	const reachable = (index: number) => executable[block[index]!] === 1;
 	const typeOf = (index: number) => analysis.types[index]!;
 
-	const primitive = primitiveValues(
-		analysis,
-		(index) => state[index] === CONSTANT,
-		reachable,
-	);
 	// A numeric substitution needs no prefix check if all preceding parts are bounded.
 	const templateLengthBounds = new Map<number, number>();
 	for (let index = 0; index < ir.length; index++) {
@@ -419,7 +414,6 @@ function rewrite(
 			}
 			if (name !== "toNumeric" && name !== "numericUpdate") continue;
 			if (typeOf(input) !== Type.number) continue;
-			primitive[input] = primitive[index] = 1;
 			if (name === "toNumeric") forward[index] = find(input);
 			else {
 				graph.op[index] = Op.Add;
@@ -431,7 +425,8 @@ function rewrite(
 	}
 
 	const operandFacts = {
-		isPrimitive: (operand: number) => primitive[operand] === 1,
+		isPrimitive: (operand: number) =>
+			state[operand] === CONSTANT || convertsSilently(analysis, operand),
 		mayBeString: (operand: number) => (typeOf(operand) & Type.string) !== 0,
 	};
 	const ownDataFacts = { ...operandFacts, isOwnData: () => true };
@@ -535,68 +530,12 @@ function rewrite(
 }
 
 /**
- * Which values are primitives whose coercion neither runs user code nor throws:
- * numbers, booleans, undefined and strings, never a BigInt or a Symbol. A known
- * constant is one, and so is the result of a comparison, `typeof` or conversion to a
- * number. Arithmetic yields one when its operands are, since a BigInt operand gives a
- * BigInt result, and so does a phi when every input that reaches it is one.
+ * Whether converting `value` neither runs code nor throws. Most operations decide that
+ * alone, so a function whose conversions read only those needs no solve.
  */
-function primitiveValues(
-	analysis: FamilyAnalysis,
-	isKnown: (index: number) => boolean,
-	reachable: (index: number) => boolean,
-): Uint8Array {
-	const { ir } = analysis;
-	const primitive = new Uint8Array(ir.length);
-	for (let index = 0; index < ir.length; index++) {
-		const op = ir.op[index]!;
-		primitive[index] =
-			isKnown(index) ||
-			op === Op.Phi ||
-			op === Op.Number ||
-			op === Op.Boolean ||
-			op === Op.Undefined ||
-			op === Op.Null ||
-			op === Op.IsNullish ||
-			isBinary(op) ||
-			op === Op.Neg ||
-			op === Op.BitNot ||
-			op === Op.Not ||
-			op === Op.TypeOf ||
-			op === Op.ToNumber ||
-			op === Op.String ||
-			op === Op.ToString ||
-			(op === Op.ConstantRead && ir.constantRefs[ir.a[index]!]!.specifier === null)
-				? 1
-				: 0;
-	}
-	for (let changed = true; changed;) {
-		changed = false;
-		for (let index = 0; index < ir.length; index++) {
-			if (primitive[index] === 0 || isKnown(index)) continue;
-			const op = ir.op[index]!;
-			let operandsPrimitive = true;
-			if (op === Op.Phi) {
-				if (!reachable(index)) continue;
-				const { phiStart, phiValues, phiJumps } = analysis.phis;
-				for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++)
-					if (reachable(phiJumps[entry]!) && primitive[phiValues[entry]!] === 0) {
-						operandsPrimitive = false;
-						break;
-					}
-			} else if (op === Op.Neg || op === Op.BitNot)
-				operandsPrimitive = primitive[ir.a[index]!] === 1;
-			// `>>>` throws for a BigInt operand, so its result is always a Number.
-			else if (isBinary(op) && !isComparison(op) && op !== Op.ShiftRightUnsigned)
-				operandsPrimitive =
-					primitive[ir.a[index]!] === 1 && primitive[ir.b[index]!] === 1;
-			if (!operandsPrimitive) {
-				primitive[index] = 0;
-				changed = true;
-			}
-		}
-	}
-	return primitive;
+function convertsSilently(analysis: FamilyAnalysis, value: number): boolean {
+	const kinds = kindsByOperation(analysis.ir, value) ?? analysis.types[value]!;
+	return (kinds & ~PRIMITIVE) === 0;
 }
 
 /**
@@ -616,14 +555,8 @@ function fuseMathCalls(analysis: FamilyAnalysis): FamilyIr {
 		const { userStart } = analysis.uses;
 		return userStart[value + 1]! - userStart[value]!;
 	};
-	const primitive = primitiveValues(
-		analysis,
-		// The rewrite before this left every constant as its own operation.
-		() => false,
-		() => true,
-	);
 	const facts = {
-		isPrimitive: (value: number) => primitive[value] === 1,
+		isPrimitive: (value: number) => convertsSilently(analysis, value),
 		mayBeString: (value: number) => (analysis.types[value]! & Type.string) !== 0,
 	};
 

@@ -451,6 +451,24 @@ describe("a handler sees only what its protected block had finished", () => {
 describe("an operation whose value nothing reads", () => {
 	test.each<Case>([
 		["arithmetic on Numbers", "export function f(x) { const a = +x; a * a }", "Mul", 0],
+		[
+			"arithmetic on a difference with a Number, which throws rather than give a BigInt",
+			"export function f(x) { const a = x - 1; a * 2 }",
+			"Mul",
+			0,
+		],
+		[
+			"arithmetic on a sum of Numbers or strings",
+			'export function f(c) { const a = (c ? 1 : "2") + 1; a * 2 }',
+			"Mul",
+			0,
+		],
+		[
+			"arithmetic on a sum that may be a BigInt",
+			"export function f(x) { const a = x + x; a * 2 }",
+			"Mul",
+			1,
+		],
 		["arithmetic that may call valueOf", "export function f(x) { x * 2 }", "Mul", 1],
 		[
 			"the same with the constant on the left",

@@ -159,17 +159,19 @@ describe("types are solved on first use", () => {
 	});
 
 	test.each([
-		["with the literal last", 'function f(a, i) { return a[i] === "*" }', "UnitEq"],
-		["with the literal first", 'function f(a, i) { return "*" !== a[i] }', "UnitNe"],
+		["with the literal last", 'function f(a, i) { return a[i] === "*" }', "UnitEq", 1],
+		["with the literal first", 'function f(a, i) { return "*" !== a[i] }', "UnitNe", 1],
 		[
+			// The rewrite before the fusion asks whether adding to `i` can run code.
 			"in a scanning loop",
 			'function f(text, n) { let i = 0; while (text[i] === " ") i = i + n; return i }',
 			"UnitEq",
+			2,
 		],
 	])(
-		"a character comparison %s solves once and keeps the element read",
-		(_, source, test) => {
-			expect(optimizerSolves(source)).toBe(1);
+		"a character comparison %s solves once per revision and keeps the element read",
+		(_, source, test, solves) => {
+			expect(optimizerSolves(source)).toBe(solves);
 			expect(opNames(family(source))).toEqual(
 				expect.arrayContaining(["CodeUnit", "UnitElement", test]),
 			);
