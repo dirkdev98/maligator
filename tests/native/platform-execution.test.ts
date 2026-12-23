@@ -42,4 +42,22 @@ describe("prepared platform execution data", () => {
 		);
 		expect(defined).toEqual(["main"]);
 	});
+
+	it("is one deeply frozen value for static, namespace and dynamic imports", () => {
+		const binary = buildNativeBinary({
+			fixture: "tests/local/platform-execution.mjs",
+			name: "execution-snapshot",
+			compiled: true,
+			config,
+			mainFile: HOST_MAIN,
+			outDir: root,
+		});
+		const result = spawnSync(binary, [], { encoding: "utf8", timeout: 30_000 });
+		expect(result.status, result.stderr || result.stdout).toBe(0);
+		expect(JSON.parse(result.stdout.replace("SNAPSHOT ", ""))).toMatchObject({
+			command: "test",
+			compiled: true,
+			config: { engine: { primordials: "mutable", regexp: false } },
+		});
+	}, 300_000);
 });

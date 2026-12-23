@@ -50,6 +50,24 @@ it("executes setup once whether the module loop runs or skips", () => {
 	}
 });
 
+it("keeps the state of a module loop whose steps throw and are caught", () => {
+	const fixture = "tests/local/native-run-once-init.mjs";
+	const outDir = mkdtempSync(join(tmpdir(), "mal-run-once-throws-"));
+	try {
+		const invocation = resolveHarnessExecutionInvocation(
+			buildRunOnceBinary(fixture, "run-once-throws", outDir),
+		);
+		expect(
+			execFileSync(invocation.executable, [...invocation.args, "6"], {
+				encoding: "utf8",
+				env: { ...process.env, ...STRESS_ENV },
+			}),
+		).toBe(nodeReferenceOutput([fixture, "6"]));
+	} finally {
+		rmSync(outDir, { recursive: true, force: true });
+	}
+});
+
 it("preserves getter order and throws in one-time literal initialization", () => {
 	const fixture = "tests/local/native-run-once-literals.mjs";
 	const outDir = mkdtempSync(join(tmpdir(), "mal-run-once-literals-"));
