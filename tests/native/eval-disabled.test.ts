@@ -2,9 +2,9 @@ import { mkdtempSync, statSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-import { preparePack } from "../../bench/poc/pack/prepare.ts";
 import { sanitizerMode } from "../../src/build-flags.ts";
 import { supportsRuntimeCompiler } from "../../src/driver/pack.ts";
+import { preparePack } from "../../src/runtime-pack/prepare.ts";
 import {
 	assertResultPass,
 	buildNativeBinary,

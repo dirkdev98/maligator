@@ -23,11 +23,11 @@ const usage = `usage: node src/driver/cli.ts build <entry> -o <exe> [options]
   --product <kind>         native (default) links an executable against the runtime
                            pack; portable writes an image that a prebuilt runner
                            executes as \`<runner> <image> [arguments...]\`
-                           (\`node bench/poc/runner/prepare.ts\` prints one), and
+                           (\`node src/runtime-pack/runner.ts\` prints one), and
                            reads the pack only for the runtime compiler that an
                            eval-enabled image runs with; build only
-  --pack <pack.json>       prepared runtime pack manifest (default: $MALIGATOR_POC_PACK);
-                           \`node bench/poc/pack/prepare.ts\` prints one
+  --pack <pack.json>       prepared runtime pack manifest (default: $MALIGATOR_DRIVER_PACK);
+                           \`node src/runtime-pack/prepare.ts\` prints one
   --primordials <policy>   locked or mutable; defaults to the native pack policy or
                            locked for a portable image
   --realms                enable realms in portable images; native builds use the pack's
@@ -162,7 +162,7 @@ async function main(): Promise<number> {
 		return 0;
 	}
 	const [command, entry, ...extra] = positionals;
-	const pack = values.pack ?? process.env.MALIGATOR_POC_PACK;
+	const pack = values.pack ?? process.env.MALIGATOR_DRIVER_PACK;
 	const workers = values.workers === "auto" ? "auto" : Number(values.workers);
 	const memoryMb = values.memory === undefined ? undefined : Number(values.memory);
 	const persistence = PERSISTENCE.find((mode) => mode === values.persist);
@@ -219,7 +219,7 @@ async function main(): Promise<number> {
 		target !== "aarch64-unknown-linux-gnu"
 	) {
 		process.stderr.write(
-			"no runtime pack: pass --pack <pack.json> or set MALIGATOR_POC_PACK\n",
+			"no runtime pack: pass --pack <pack.json> or set MALIGATOR_DRIVER_PACK\n",
 		);
 		return 2;
 	}

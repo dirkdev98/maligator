@@ -25,14 +25,7 @@ export function installCli(root: string): CliInstallation {
 		runtimeCompiler: true,
 	}).packJson;
 	const checkout = path.join(root, "checkout");
-	for (const entry of [
-		"package.json",
-		"src",
-		"contracts",
-		"bench/poc/manifest.ts",
-		"bench/poc/pack",
-		"bench/poc/runner",
-	])
+	for (const entry of ["package.json", "src", "contracts", "runtime/pack"])
 		cpSync(path.join(repositoryRoot, entry), path.join(checkout, entry), {
 			recursive: true,
 		});

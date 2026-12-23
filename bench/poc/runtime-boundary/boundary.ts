@@ -4,11 +4,11 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
 import type { SanitizerMode } from "../../../src/build-flags.ts";
+import { preparePack } from "../../../src/runtime-pack/prepare.ts";
+import type { PreparedPack } from "../../../src/runtime-pack/prepare.ts";
 import { captureRunManifest, writeResult } from "../manifest.ts";
 import { compileCFixture, linkWithPack } from "../pack/link.ts";
 import type { PackLink } from "../pack/link.ts";
-import { preparePack } from "../pack/prepare.ts";
-import type { PreparedPack } from "../pack/prepare.ts";
 
 export type BoundaryVariant = "return" | "throw" | "uncaught" | "unrooted";
 export type BoundaryRoots = "precise" | "conservative";

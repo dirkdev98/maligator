@@ -2,10 +2,10 @@ import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { prepareRunner, runnerForImage } from "../../bench/poc/runner/prepare.ts";
 import { requireBuild } from "../../bench/poc/scaling/harness.ts";
 import type { TraceDocument } from "../../bench/poc/scaling/harness.ts";
 import type { ModuleOutline } from "../../src/compiler/compile.ts";
+import { prepareRunner, runnerForImage } from "../../src/runtime-pack/runner.ts";
 import {
 	build,
 	buildsNative,

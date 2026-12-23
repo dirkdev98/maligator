@@ -57,7 +57,7 @@ export async function prepareNativeFfi(
 	};
 	const linux = darwin
 		? undefined
-		: (await import("../../bench/poc/pack/prepare.ts")).linuxPackCompiler(
+		: (await import("../runtime-pack/prepare.ts")).linuxPackCompiler(
 				pack.target,
 				environment,
 			);

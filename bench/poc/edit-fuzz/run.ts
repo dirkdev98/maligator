@@ -22,7 +22,7 @@ at the first divergence and writes a reproducer next to report.json.
   --no-resolution     leave out the classes that need real-path resolution
   --until-covered     continue past --steps until every class ran once
   --minutes <n>       stop starting new edits after this long
-  --pack <pack.json>  prepared runtime pack (default: $MALIGATOR_POC_PACK, else prepared now)
+  --pack <pack.json>  prepared runtime pack (default: $MALIGATOR_DRIVER_PACK, else prepared now)
   --out <dir>         run directory (default .cache/edit-fuzz/<time>-seed<n>)
   --keep-work         keep the program, stores and executables after a clean run
   --replay <dir>      replay a reproducer's single step on its before/ program

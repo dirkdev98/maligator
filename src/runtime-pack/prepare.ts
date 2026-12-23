@@ -13,20 +13,17 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
-import { SOURCE_NODE_MODULES } from "../../../contracts/runtime/host-modules.ts";
+import { SOURCE_NODE_MODULES } from "../../contracts/runtime/host-modules.ts";
 import {
 	artifactFileDigest,
 	artifactIdentity,
 	copyPrivately,
-} from "../../../src/artifact-store.ts";
-import {
-	ccExtraFlags,
-	perfStatsEnabled,
-	sanitizerMode,
-} from "../../../src/build-flags.ts";
-import type { SanitizerMode } from "../../../src/build-flags.ts";
-import { maligatorCacheDirectory } from "../../../src/cache-root.ts";
-import { PACK_ABI_VERSION } from "../../../src/compiler/abi.ts";
+} from "../artifact-store.ts";
+import { ccExtraFlags, perfStatsEnabled, sanitizerMode } from "../build-flags.ts";
+import type { SanitizerMode } from "../build-flags.ts";
+import { touchCacheEntry } from "../cache-management.ts";
+import { maligatorCacheDirectory } from "../cache-root.ts";
+import { PACK_ABI_VERSION } from "../compiler/abi.ts";
 import {
 	HOST_IMPORTS,
 	hostImportSlot,
@@ -36,10 +33,10 @@ import {
 	WORKERS_HOST_MODULE,
 	NODE_HOST_NAMESPACE,
 	sourceBuiltinNames,
-} from "../../../src/compiler/node-host.ts";
-import { portableImageHeader } from "../../../src/compiler/portable.ts";
-import { compilerIdentity } from "../../../src/driver/identity.ts";
-import { INSTALLERS } from "../../../src/driver/image/installers.ts";
+} from "../compiler/node-host.ts";
+import { portableImageHeader } from "../compiler/portable.ts";
+import { compilerIdentity } from "../driver/identity.ts";
+import { INSTALLERS } from "../driver/image/installers.ts";
 import {
 	isLinuxPackTarget,
 	linuxPackBaseline,
@@ -50,7 +47,7 @@ import {
 	readPackManifest,
 	resolvePack,
 	supportsPackSanitizer,
-} from "../../../src/driver/pack.ts";
+} from "../driver/pack.ts";
 import type {
 	DarwinPackManifest,
 	LinuxPackManifest,
@@ -58,25 +55,23 @@ import type {
 	PrimordialPolicy,
 	ResolvedPack,
 	RuntimeCompilerComponent,
-} from "../../../src/driver/pack.ts";
-import { resolveNativeBuildContext } from "../../../src/native-build-context.ts";
+} from "../driver/pack.ts";
+import { resolveNativeBuildContext } from "../native-build-context.ts";
 import type {
 	NativeBuildContext,
 	NativeBuildContextOptions,
-} from "../../../src/native-build-context.ts";
-import { runNativeCommand, runNativeCommands } from "../../../src/native-command.ts";
+} from "../native-build-context.ts";
+import { runNativeCommand, runNativeCommands } from "../native-command.ts";
 import {
 	PREBUILT_RUNTIME_CC_FLAGS,
 	prebuiltRuntimeTarget,
 	RELEASE_MACOS_VERSION,
-} from "../../../src/prebuilt-runtime.ts";
-import { ensureNativeArtifacts, runtimeHeaderHash } from "../../../src/runtime-build.ts";
-import type { NativeArtifacts, RuntimeJobPolicy } from "../../../src/runtime-build.ts";
-import { PINNED_ZIG_VERSION, pinnedZigDownload } from "../../../src/toolchain-fetch.ts";
-import { requireToolchain, toolArguments } from "../../../src/toolchain.ts";
-import type { Toolchain } from "../../../src/toolchain.ts";
-import { repositoryRoot } from "../manifest.ts";
-import { operationsHeader } from "../runner/prepare.ts";
+} from "../prebuilt-runtime.ts";
+import { ensureNativeArtifacts, runtimeHeaderHash } from "../runtime-build.ts";
+import type { NativeArtifacts, RuntimeJobPolicy } from "../runtime-build.ts";
+import { PINNED_ZIG_VERSION, pinnedZigDownload } from "../toolchain-fetch.ts";
+import { requireToolchain, toolArguments } from "../toolchain.ts";
+import type { Toolchain } from "../toolchain.ts";
 import { archiveMembers } from "./archive.ts";
 import { compilerAbiAssertions } from "./compiler-abi.ts";
 import {
@@ -90,6 +85,7 @@ import {
 	verifyMachObjects,
 	withoutEmbeddedBitcode,
 } from "./mach-objects.ts";
+import { operationsHeader } from "./runner.ts";
 
 interface PreparedPackMetadata {
 	readonly objectCount: number;
@@ -157,9 +153,10 @@ export interface PreparedPack extends PreparedPackOf<RuntimePack> {
 	readonly fixtureCompileArguments: ReadonlyArray<string>;
 }
 
-const PACK_SCHEMA = `maligator-poc-runtime-pack-${PACK_ABI_VERSION}-machine-objects-${PACK_MANIFEST_SCHEMA}`;
-const sourceDirectory = path.join(import.meta.dirname, "src");
+const repositoryRoot = path.resolve(import.meta.dirname, "../..");
+const PACK_SCHEMA = `maligator-runtime-pack-${PACK_ABI_VERSION}-machine-objects-${PACK_MANIFEST_SCHEMA}`;
 const runtimeDirectory = path.join(repositoryRoot, "runtime");
+const sourceDirectory = path.join(runtimeDirectory, "pack");
 
 function sha256(value: string | Uint8Array): string {
 	return createHash("sha256").update(value).digest("hex");
@@ -435,6 +432,7 @@ function readHit<Pack extends RuntimePack | LinuxRuntimePack>(
 			!Number.isSafeInteger(pack.objectCount)
 		)
 			throw new Error(`${packJson}: not a manifest this preparation writes`);
+		touchCacheEntry(directory);
 		return pack;
 	} catch (error) {
 		process.stderr.write(
@@ -451,7 +449,7 @@ function readHit<Pack extends RuntimePack | LinuxRuntimePack>(
 
 const nativeModuleInstallers = new Map(
 	[...NODE_HOST_MODULES, ...PLATFORM_HOST_MODULES].map((module) => [
-		module.installer as string,
+		module.installer,
 		module,
 	]),
 );
@@ -536,9 +534,9 @@ const recipeModules = [
 		"elf-objects.ts",
 		"glibc-link.ts",
 		"mach-objects.ts",
+		"runner.ts",
 	].map((name) => path.join(import.meta.dirname, name)),
 	path.join(repositoryRoot, "src", "driver", "pack.ts"),
-	path.join(repositoryRoot, "bench", "poc", "runner", "prepare.ts"),
 	path.join(repositoryRoot, "src", "driver", "image", "installers.ts"),
 	path.join(repositoryRoot, "src", "compiler", "graph.ts"),
 	path.join(repositoryRoot, "src", "compiler", "node-host.ts"),
@@ -613,7 +611,10 @@ function compileShim(
 		`-DMAL_POC_BUILTIN_NAMESPACES={${builtinNamespaces.join(",")}}`,
 	]);
 	rmSync(generated, { recursive: true });
-	const archive = (name: string, members: ReadonlyArray<[string, string, string[]?]>) => {
+	const archive = (
+		name: string,
+		members: ReadonlyArray<[string, string, Array<string>?]>,
+	) => {
 		const scratch = path.join(staging, `.${name}`);
 		mkdirSync(scratch);
 		const objects = members.map(([source, member, defines]) => {
@@ -817,7 +818,7 @@ function publishPack(
  */
 export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 	if (process.platform !== "darwin" || process.arch !== "arm64") {
-		throw new Error("the PoC runtime pack targets Darwin arm64 only");
+		throw new Error("this runtime pack targets Darwin arm64 only");
 	}
 	const phasesMs: Record<string, number> = {};
 	let lap = performance.now();
@@ -913,7 +914,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 
 	const store = path.resolve(
 		options.store ??
-			path.join(maligatorCacheDirectory(undefined, environment), "poc-runtime-packs"),
+			path.join(maligatorCacheDirectory(undefined, environment), "runtime-packs"),
 	);
 	const directory = path.join(store, identity);
 	const packJson = path.join(directory, "pack.json");
@@ -1262,7 +1263,7 @@ export function prepareLinuxPack(
 
 	const store = path.resolve(
 		options.store ??
-			path.join(maligatorCacheDirectory(undefined, environment), "poc-runtime-packs"),
+			path.join(maligatorCacheDirectory(undefined, environment), "runtime-packs"),
 	);
 	const directory = path.join(store, identity);
 	const packJson = path.join(directory, "pack.json");
@@ -1417,7 +1418,7 @@ export function compilePackEntry(
 	manifest: string,
 	source: string,
 	output: string,
-	extraArguments: readonly string[] = [],
+	extraArguments: ReadonlyArray<string> = [],
 ): void {
 	const pack = readPackManifest(manifest);
 	const environment = packEnvironment(

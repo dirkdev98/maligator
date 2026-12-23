@@ -3,7 +3,6 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { prepareRunner, runnerForImage } from "../../bench/poc/runner/prepare.ts";
 import {
 	analyzeModule,
 	emitFamily,
@@ -11,6 +10,7 @@ import {
 	planFamily,
 } from "../../src/compiler/compile.ts";
 import { verifySsa } from "../../src/compiler/verify.ts";
+import { prepareRunner, runnerForImage } from "../../src/runtime-pack/runner.ts";
 import { buildsNative, preparedPack } from "../poc/support.ts";
 import { repositoryRoot, sha256 } from "./program.ts";
 

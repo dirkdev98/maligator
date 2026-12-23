@@ -46,15 +46,15 @@ export function sha256(bytes: Uint8Array | string): string {
 export type { RuntimePack };
 
 /**
- * Prepares (or reuses) the PoC runtime pack, honoring `MALIGATOR_POC_PACK`. A pack
+ * Prepares (or reuses) the PoC runtime pack, honoring `MALIGATOR_DRIVER_PACK`. A pack
  * for another ABI version is rejected: objects would misread its layouts.
  */
 export function preparedPack(): RuntimePack {
 	const file =
-		process.env.MALIGATOR_POC_PACK ??
+		process.env.MALIGATOR_DRIVER_PACK ??
 		spawnSync(
 			process.execPath,
-			[path.join(repositoryRoot, "bench/poc/pack/prepare.ts")],
+			[path.join(repositoryRoot, "src/runtime-pack/prepare.ts")],
 			{
 				encoding: "utf8",
 			},

@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { compileCFixture } from "../../bench/poc/pack/link.ts";
-import { preparePack } from "../../bench/poc/pack/prepare.ts";
+import { preparePack } from "../../src/runtime-pack/prepare.ts";
 import { ProgramHarness, repositoryRoot, runNode } from "../compiler/program.ts";
 import { canLink } from "./support.ts";
 

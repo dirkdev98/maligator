@@ -3,9 +3,9 @@ import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
+import { preparePack } from "../../../src/runtime-pack/prepare.ts";
 import { captureRunManifest, writeResult } from "../manifest.ts";
 import { compileCApplication, linkWithPack } from "./link.ts";
-import { preparePack } from "./prepare.ts";
 
 /*
  * Measures the pack the way an application build meets it: `prepare.ts` as its own

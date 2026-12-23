@@ -5,8 +5,8 @@ import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { compileCApplication, linkWithPack } from "../../bench/poc/pack/link.ts";
 import type { PackLink } from "../../bench/poc/pack/link.ts";
-import { preparePack } from "../../bench/poc/pack/prepare.ts";
-import type { PreparedPack } from "../../bench/poc/pack/prepare.ts";
+import { preparePack } from "../../src/runtime-pack/prepare.ts";
+import type { PreparedPack } from "../../src/runtime-pack/prepare.ts";
 import { hostTarget } from "./support.ts";
 
 const pocDirectory = path.resolve(import.meta.dirname, "../../bench/poc");

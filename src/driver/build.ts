@@ -791,7 +791,7 @@ export class BuildSession {
 
 	storeRoot(options: BuildOptions): string {
 		if (options.persistence === "full") return options.store;
-		this.#scratch ??= mkdtempSync(path.join(tmpdir(), "mal-poc-build-"));
+		this.#scratch ??= mkdtempSync(path.join(tmpdir(), "mal-build-"));
 		return this.#scratch;
 	}
 

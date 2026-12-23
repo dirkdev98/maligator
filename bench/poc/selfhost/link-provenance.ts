@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
+import { archiveMembers } from "../../../src/runtime-pack/archive.ts";
 import { sha256 } from "../../../src/store/store.ts";
-import { archiveMembers } from "../pack/archive.ts";
 import type { TraceDocument } from "../scaling/harness.ts";
 
 type LinkTrace = {
@@ -50,7 +50,7 @@ export function linkedObjects(trace: LinkTrace, store: string, pack: string) {
 		(file) =>
 			!file.startsWith(`${runtime}/`) &&
 			(file.startsWith(`${store}/segments/`) ||
-				/\/mal-poc-build-[^/]+\/(link-\d+\.a|segments\/[^/]+\/[^/]+)$/.test(file)),
+				/\/mal-build-[^/]+\/(link-\d+\.a|segments\/[^/]+\/[^/]+)$/.test(file)),
 	);
 	const attribute = (object: string, archive: string | null, bytes?: Uint8Array) => {
 		const matching = families[object] ?? [];
@@ -104,8 +104,7 @@ export function linkedObjects(trace: LinkTrace, store: string, pack: string) {
 			path: file,
 			supplier: file.startsWith(`${runtime}/`)
 				? "runtime-pack"
-				: file.startsWith(`${store}/blobs/`) ||
-					  /\/mal-poc-build-[^/]+\/blobs\//.test(file)
+				: file.startsWith(`${store}/blobs/`) || /\/mal-build-[^/]+\/blobs\//.test(file)
 					? "coordinator-link-metadata"
 					: "unattributed",
 		}));

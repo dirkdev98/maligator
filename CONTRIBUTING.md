@@ -67,6 +67,8 @@ Unit commands run once by default; pass `-- --watch` for a watch loop.
 - `src/cli-commands.ts`: installation-aware command orchestration.
 - `src/native-build-context.ts`, `src/runtime-build.ts`: native build context and
   reusable runtime artifacts.
+- `src/runtime-pack`: prepares the runtime pack a program links against and the runner of
+  portable images, from the C in `runtime/pack`.
 - `src/platform/catalog.ts` and `src/public-api.d.ts`: public modules, build
   configuration, and globals. The website reference is generated from them.
 - `runtime`: the C runtime and its Rust crate.

@@ -3,7 +3,6 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { LINUX_PACK_TARGET, prepareLinuxPack } from "../../bench/poc/pack/prepare.ts";
 import { maligatorCacheDirectory } from "../../src/cache-root.ts";
 import { readPack } from "../../src/driver/pack.ts";
 import type { RuntimePack } from "../../src/driver/pack.ts";
@@ -25,6 +24,7 @@ import {
 	standaloneTemplateRoot,
 } from "../../src/driver/standalone/template.ts";
 import { writeStandaloneExecutable } from "../../src/driver/standalone/writer.ts";
+import { LINUX_PACK_TARGET, prepareLinuxPack } from "../../src/runtime-pack/prepare.ts";
 import { encodeSegment, sha256 } from "../../src/store/store.ts";
 import { pinnedZigDownload } from "../../src/toolchain-fetch.ts";
 

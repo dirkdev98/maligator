@@ -48,10 +48,10 @@ const { values } = parseArgs({
 		"max-rounds": { type: "string", default: "100" },
 	},
 });
-const pack = values.pack ?? process.env.MALIGATOR_POC_PACK;
+const pack = values.pack ?? process.env.MALIGATOR_DRIVER_PACK;
 if (pack === undefined)
 	throw new Error(
-		"--pack <pack.json> or $MALIGATOR_POC_PACK is required; `node bench/poc/pack/prepare.ts` prints one",
+		"--pack <pack.json> or $MALIGATOR_DRIVER_PACK is required; `node src/runtime-pack/prepare.ts` prints one",
 	);
 if (process.platform !== "darwin")
 	throw new Error("the probe reads rusage counters from Darwin's /usr/bin/time -l");

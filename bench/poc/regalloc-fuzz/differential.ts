@@ -5,8 +5,8 @@ import { isCompileError } from "../../../src/compiler/diagnostics.ts";
 import { build, BuildSession } from "../../../src/driver/build.ts";
 import type { BuildOptions } from "../../../src/driver/build.ts";
 import { Trace } from "../../../src/driver/trace.ts";
-import { runnerForImage } from "../runner/prepare.ts";
-import type { PreparedRunner } from "../runner/prepare.ts";
+import { runnerForImage } from "../../../src/runtime-pack/runner.ts";
+import type { PreparedRunner } from "../../../src/runtime-pack/runner.ts";
 
 /**
  * Builds one program per allocation mode in-process through the driver and runs

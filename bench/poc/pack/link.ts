@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import type { PreparedPack, RuntimePack } from "./prepare.ts";
+import type { PreparedPack, RuntimePack } from "../../../src/runtime-pack/prepare.ts";
 
 /** The `ld` argument vector contract v1 prescribes: application objects, then the pack. */
 export function packLinkArguments(

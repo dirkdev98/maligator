@@ -2,7 +2,6 @@ import { spawnSync } from "node:child_process";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { prepareRunner } from "../../bench/poc/runner/prepare.ts";
 import { WatchProcess } from "../../bench/poc/scaling/harness.ts";
 import { SOURCE_NODE_MODULES } from "../../contracts/runtime/host-modules.ts";
 import { locatePack } from "../../src/application-build.ts";
@@ -12,6 +11,7 @@ import { build as buildProduct } from "../../src/driver/build.ts";
 import { readPackManifest } from "../../src/driver/pack.ts";
 import type { JobSpan } from "../../src/driver/trace.ts";
 import { developmentInstallation } from "../../src/installation-node.ts";
+import { prepareRunner } from "../../src/runtime-pack/runner.ts";
 import {
 	RUNTIME_COMPILER_SYMBOLS,
 	runtimeCompilerSymbols,

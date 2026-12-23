@@ -364,7 +364,7 @@ npm run test:full -- --workers 3 --policy complete --lane driver   # macOS ARM
 ```
 
 Before the lane, the local `runtime-pack` action prepares the host's pack with
-`bench/poc/pack/prepare.ts` and exports its manifest as `MALIGATOR_POC_PACK`. On Linux
+`src/runtime-pack/prepare.ts` and exports its manifest as `MALIGATOR_DRIVER_PACK`. On Linux
 it also installs the pinned Zig, Rust's `x86_64-unknown-linux-gnu` target and
 `ld.lld`, which `tests/linux-pack.test.ts` needs to link and run its executables
 instead of skipping them. Most driver tests build Mach-O executables and skip on Linux,

@@ -28,8 +28,7 @@ export function developmentInstallation(
 			profileEnabled,
 			runtimeCompiler,
 		) {
-			const { prepareLinuxPack, preparePack } =
-				await import("../bench/poc/pack/prepare.ts");
+			const { prepareLinuxPack, preparePack } = await import("./runtime-pack/prepare.ts");
 			let compiling = false;
 			const options = {
 				sanitizer,

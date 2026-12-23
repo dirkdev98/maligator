@@ -2,7 +2,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { preparePack } from "../../bench/poc/pack/prepare.ts";
 import {
 	boundaryCases,
 	buildBoundaryCaller,
@@ -13,6 +12,7 @@ import {
 } from "../../bench/poc/runtime-boundary/boundary.ts";
 import type { BoundaryOracle } from "../../bench/poc/runtime-boundary/boundary.ts";
 import type { SanitizerMode } from "../../src/build-flags.ts";
+import { preparePack } from "../../src/runtime-pack/prepare.ts";
 import { hostTarget } from "./support.ts";
 
 // Preparation compiles the runtime, sanitized or not, when the artifact cache lacks it.

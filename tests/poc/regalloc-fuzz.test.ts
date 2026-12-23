@@ -6,7 +6,7 @@ import { Differential } from "../../bench/poc/regalloc-fuzz/differential.ts";
 import { generate, render } from "../../bench/poc/regalloc-fuzz/program.ts";
 import type { Program, Size } from "../../bench/poc/regalloc-fuzz/program.ts";
 import { reduce } from "../../bench/poc/regalloc-fuzz/reduce.ts";
-import { prepareRunner } from "../../bench/poc/runner/prepare.ts";
+import { prepareRunner } from "../../src/runtime-pack/runner.ts";
 import { canLink, preparedPack } from "./support.ts";
 
 /**

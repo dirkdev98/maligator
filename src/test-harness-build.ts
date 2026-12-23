@@ -1,8 +1,6 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { compilePackEntry } from "../bench/poc/pack/prepare.ts";
-import { prepareRunner, runnerForImage } from "../bench/poc/runner/prepare.ts";
 import { locatePack, rejectUnsupportedConfiguration } from "./application-build.ts";
 import type { ResolvedBuildConfig } from "./build-config.ts";
 import { compilerStoreDirectory } from "./cache-root.ts";
@@ -16,6 +14,8 @@ import { FFI_NATIVE_LINK_REQUIRED } from "./ffi/module-contract.ts";
 import { prepareNativeFfi } from "./ffi/native.ts";
 import { developmentInstallation } from "./installation-node.ts";
 import { executionTarget, resolveExecution } from "./platform/execution.ts";
+import { compilePackEntry } from "./runtime-pack/prepare.ts";
+import { prepareRunner, runnerForImage } from "./runtime-pack/runner.ts";
 import type { FixtureBuildResponse } from "./test-harness-measurement.ts";
 import { nativeRustTarget } from "./toolchain.ts";
 
@@ -142,7 +142,7 @@ try {
 			source === undefined
 				? undefined
 				: compileEntry(
-						path.resolve(import.meta.dirname, "../bench/poc/runner/fixture_entry.c"),
+						path.resolve(import.meta.dirname, "../runtime/pack/fixture_entry.c"),
 						source,
 					);
 		runner = runnerForImage(prepareRunner(pack, fixtureEntry), readFileSync(output));

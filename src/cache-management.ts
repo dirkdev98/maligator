@@ -134,6 +134,8 @@ const CACHE_FAMILIES: Array<CacheFamilyPolicy> = [
 	{ path: "test262-program-images", keep: 1 },
 	{ path: "test262-wires", keep: 512, entryKind: "grandchildren" },
 	{ path: "toolchains", keep: 8 },
+	{ path: "runtime-packs", keep: 16 },
+	{ path: "portable-runners", keep: 16 },
 	{ path: "source-digests", keep: 8 },
 	// The linker's ThinLTO cache; its files are independent and safe to remove between links.
 	{ path: "thinlto", keep: 0, entryKind: "grandchildren" },

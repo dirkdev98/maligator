@@ -98,7 +98,7 @@ function textSection(file: string, section: string): number {
 }
 
 function preparePack(): string {
-	const preset = process.env.MALIGATOR_POC_PACK;
+	const preset = process.env.MALIGATOR_DRIVER_PACK;
 	if (preset !== undefined) return preset;
 	const record = runCommand("prepare pack", [
 		process.execPath,

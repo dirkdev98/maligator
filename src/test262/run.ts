@@ -10,8 +10,6 @@ import {
 import { constants } from "node:os";
 import * as path from "node:path";
 import { Worker } from "node:worker_threads";
-import { runnerForImage } from "../../bench/poc/runner/prepare.ts";
-import type { PreparedRunner } from "../../bench/poc/runner/prepare.ts";
 import { isCompileError } from "../compiler/diagnostics.ts";
 import { SCRIPT_MODULE_PREFIX } from "../compiler/graph.ts";
 import { portableImageCode } from "../compiler/portable.ts";
@@ -22,6 +20,8 @@ import type { EngineSelection } from "../driver/image/installers.ts";
 import { LinkerUnavailable } from "../driver/link.ts";
 import type { ProductKind } from "../driver/protocol.ts";
 import { Trace } from "../driver/trace.ts";
+import { runnerForImage } from "../runtime-pack/runner.ts";
+import type { PreparedRunner } from "../runtime-pack/runner.ts";
 import { test262LoadInputs } from "./cache.ts";
 import type { Test262Measurements } from "./inventory.ts";
 import { test262MainAgentCanBlock, test262ScriptStrictness } from "./policy.ts";

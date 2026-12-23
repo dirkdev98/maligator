@@ -1,7 +1,7 @@
 name: Prepare a runtime pack
 description: >-
   Prepare the driver's runtime pack for a target from cached runtime libraries, export
-  its manifest as MALIGATOR_POC_PACK and publish the libraries when they changed. Runs
+  its manifest as MALIGATOR_DRIVER_PACK and publish the libraries when they changed. Runs
   after setup-linux or setup-macos.
 
 inputs:
@@ -112,14 +112,14 @@ runs:
         SANITIZER: ${{ inputs.sanitizer }}
         SANITIZERS: ${{ inputs.sanitizers }}
       run: |
-        pack_json="$(node bench/poc/pack/prepare.ts --target "$TARGET" --sanitizer "$SANITIZER" --report)"
+        pack_json="$(node src/runtime-pack/prepare.ts --target "$TARGET" --sanitizer "$SANITIZER" --report)"
         pack_json="${pack_json##*$'\n'}"
         test -f "$pack_json"
         for sanitizer in $SANITIZERS; do
-          node bench/poc/pack/prepare.ts --target "$TARGET" --sanitizer "$sanitizer" --report
+          node src/runtime-pack/prepare.ts --target "$TARGET" --sanitizer "$sanitizer" --report
         done
         echo "pack-json=$pack_json" >> "$GITHUB_OUTPUT"
-        echo "MALIGATOR_POC_PACK=$pack_json" >> "$GITHUB_ENV"
+        echo "MALIGATOR_DRIVER_PACK=$pack_json" >> "$GITHUB_ENV"
 
     - name: Save the pinned Zig and its library builds
       if: inputs.cache == 'true' && inputs.target == 'x86_64-unknown-linux-gnu' && steps.restore-zig.outputs.cache-hit != 'true'

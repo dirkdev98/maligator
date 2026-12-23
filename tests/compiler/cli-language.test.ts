@@ -196,10 +196,10 @@ describe.skipIf(!canLink)("compiled language through the CLI", () => {
 	let pack = "";
 	beforeAll(() => {
 		pack =
-			process.env.MALIGATOR_POC_PACK ??
+			process.env.MALIGATOR_DRIVER_PACK ??
 			spawnSync(
 				process.execPath,
-				[path.join(repositoryRoot, "bench/poc/pack/prepare.ts")],
+				[path.join(repositoryRoot, "src/runtime-pack/prepare.ts")],
 				{
 					encoding: "utf8",
 				},

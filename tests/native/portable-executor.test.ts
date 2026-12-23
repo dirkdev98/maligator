@@ -2,9 +2,9 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
-import { compilePackEntry } from "../../bench/poc/pack/prepare.ts";
-import { prepareRunner } from "../../bench/poc/runner/prepare.ts";
 import { PortableEngineFlag, portableImageHeader } from "../../src/compiler/portable.ts";
+import { compilePackEntry } from "../../src/runtime-pack/prepare.ts";
+import { prepareRunner } from "../../src/runtime-pack/runner.ts";
 import {
 	buildsNative,
 	prepareHostPack,

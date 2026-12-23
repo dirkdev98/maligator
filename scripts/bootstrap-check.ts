@@ -19,8 +19,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { captureRunEnvironment } from "../bench/poc/manifest.ts";
-import type { PreparedPack } from "../bench/poc/pack/prepare.ts";
 import type { RuntimeJobPolicy } from "../src/runtime-build.ts";
+import type { PreparedPack } from "../src/runtime-pack/prepare.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
 const seedNodeVersion = "26.13.0";
@@ -294,7 +294,7 @@ function snapshot(root: string, files: ReadonlyArray<string>): Record<string, st
 }
 
 async function prepareSeed(output: string, jobPolicy?: RuntimeJobPolicy): Promise<void> {
-	const { preparePack } = await import("../bench/poc/pack/prepare.ts");
+	const { preparePack } = await import("../src/runtime-pack/prepare.ts");
 	const started = performance.now();
 	const buildPhases: PackReport["buildPhases"] = [];
 	let cObjectsBuilt = 0;

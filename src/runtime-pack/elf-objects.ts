@@ -1,5 +1,5 @@
 import { readFileSync, writeFileSync } from "node:fs";
-import type { LinuxPackTarget } from "../../../src/driver/pack.ts";
+import type { LinuxPackTarget } from "../driver/pack.ts";
 import { archiveMembers } from "./archive.ts";
 
 const relocatable = 1;

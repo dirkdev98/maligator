@@ -25,7 +25,7 @@ describe.skipIf(!buildsNative)("a relocated runtime pack", () => {
 
 	beforeAll(() => {
 		const scratch = scratchRoot();
-		const prepared = process.env.MALIGATOR_POC_PACK;
+		const prepared = process.env.MALIGATOR_DRIVER_PACK;
 		let producer: string;
 		if (prepared === undefined) {
 			producer = path.dirname(

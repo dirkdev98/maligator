@@ -3,12 +3,12 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import { comparePackTiming } from "../scripts/bootstrap-check.ts";
 import {
 	archiveMemberSegments,
 	verifyMachObjects,
 	withoutEmbeddedBitcode,
-} from "../bench/poc/pack/mach-objects.ts";
-import { comparePackTiming } from "../scripts/bootstrap-check.ts";
+} from "../src/runtime-pack/mach-objects.ts";
 
 test.each([
 	["within-limit", 44_599, [], false],

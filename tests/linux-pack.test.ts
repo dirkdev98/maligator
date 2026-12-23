@@ -3,9 +3,9 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { LINUX_PACK_TARGET, prepareLinuxPack } from "../bench/poc/pack/prepare.ts";
-import type { PreparedLinuxPack } from "../bench/poc/pack/prepare.ts";
 import { readPack } from "../src/driver/pack.ts";
+import { LINUX_PACK_TARGET, prepareLinuxPack } from "../src/runtime-pack/prepare.ts";
+import type { PreparedLinuxPack } from "../src/runtime-pack/prepare.ts";
 import { canLinkLinuxPack } from "./poc/support.ts";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "..");

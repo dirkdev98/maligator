@@ -1,8 +1,8 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
+import { prepareRunner } from "../../../src/runtime-pack/runner.ts";
 import { captureRunManifest, repositoryRoot } from "../manifest.ts";
-import { prepareRunner } from "../runner/prepare.ts";
 import { resolvePack } from "../scaling/harness.ts";
 import { Differential, MODES } from "./differential.ts";
 import type { Verdict } from "./differential.ts";
@@ -25,7 +25,7 @@ seed, the original and reduced programs and their verdicts.
                          0 skips it (default 1)
   --reduce-minutes <n>   time to reduce each mismatch; 0 keeps it unreduced (default 10)
   --print                print the program of --seed and --size, then exit
-  --pack <pack.json>     prepared runtime pack (default: $MALIGATOR_POC_PACK, else prepared now)
+  --pack <pack.json>     prepared runtime pack (default: $MALIGATOR_DRIVER_PACK, else prepared now)
   --out <dir>            run directory (default .cache/regalloc-fuzz/<time>)`;
 
 const { values } = parseArgs({

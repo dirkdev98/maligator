@@ -15,7 +15,7 @@
  * heap cells it reads only the object, array and inline cache fields below, to
  * take a property access's monomorphic cache hit without a call.
  * The compiler has its own table of every constant and layout here, and preparing a
- * pack fails unless the two agree (bench/poc/pack/compiler-abi.ts). The layouts are
+ * pack fails unless the two agree (src/runtime-pack/compiler-abi.ts). The layouts are
  * those of the pack's runtime, which is built without realms and is the same on
  * every target.
  *

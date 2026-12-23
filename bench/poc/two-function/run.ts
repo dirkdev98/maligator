@@ -86,7 +86,7 @@ function preparePack(): { packJson: string; preparation: unknown } {
 	const started = performance.now();
 	const result = spawnSync(
 		process.execPath,
-		[path.join(repositoryRoot, "bench/poc/pack/prepare.ts"), "--report"],
+		[path.join(repositoryRoot, "src/runtime-pack/prepare.ts"), "--report"],
 		{ encoding: "utf8", maxBuffer: 64 * 1024 ** 2 },
 	);
 	const wallMs = performance.now() - started;

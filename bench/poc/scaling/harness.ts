@@ -112,14 +112,14 @@ export function requireBuild(label: string, build: CliBuild): TraceDocument {
 	return build.trace;
 }
 
-/** The prepared runtime pack: `--pack`, then `$MALIGATOR_POC_PACK`, else prepared now. */
+/** The prepared runtime pack: `--pack`, then `$MALIGATOR_DRIVER_PACK`, else prepared now. */
 export function resolvePack(value: string | undefined): string {
 	const pack =
 		value ??
-		process.env.MALIGATOR_POC_PACK ??
+		process.env.MALIGATOR_DRIVER_PACK ??
 		spawnSync(
 			process.execPath,
-			[path.join(repositoryRoot, "bench/poc/pack/prepare.ts")],
+			[path.join(repositoryRoot, "src/runtime-pack/prepare.ts")],
 			{
 				encoding: "utf8",
 				stdio: ["ignore", "pipe", "inherit"],

@@ -14,10 +14,10 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { prepareRunner, runnerForImage } from "../../bench/poc/runner/prepare.ts";
 import { WatchProcess } from "../../bench/poc/scaling/harness.ts";
 import { build as buildApplication } from "../../src/driver/build.ts";
 import { WEB_GLOBAL_INSTALLERS } from "../../src/driver/image/optional-globals.generated.ts";
+import { prepareRunner, runnerForImage } from "../../src/runtime-pack/runner.ts";
 import {
 	buildsNative,
 	canLink,

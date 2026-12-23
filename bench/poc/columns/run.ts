@@ -48,7 +48,7 @@ const columnCases = columnTypes.flatMap((type) =>
 		})),
 	),
 );
-const packFlag = values.pack ?? process.env.MALIGATOR_POC_PACK;
+const packFlag = values.pack ?? process.env.MALIGATOR_DRIVER_PACK;
 const buildFlags = [
 	"--target",
 	"aarch64-apple-darwin",
@@ -92,7 +92,7 @@ if (values.plan !== undefined) {
 	);
 	process.exit(0);
 }
-if (!packFlag) throw new Error("--pack <pack.json> or MALIGATOR_POC_PACK is required");
+if (!packFlag) throw new Error("--pack <pack.json> or MALIGATOR_DRIVER_PACK is required");
 if (process.platform !== "darwin" || process.arch !== "arm64")
 	throw new Error("this comparison needs Apple arm64 and Darwin's /usr/bin/time -l");
 

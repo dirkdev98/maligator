@@ -13,12 +13,6 @@ import {
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import {
-	linuxPackCompiler,
-	prepareLinuxPack,
-	preparePack,
-} from "../../bench/poc/pack/prepare.ts";
-import type { PreparePackOptions } from "../../bench/poc/pack/prepare.ts";
 import { writeGraph } from "../../bench/poc/scaling/graph.ts";
 import type { GeneratedGraph, GraphOptions } from "../../bench/poc/scaling/graph.ts";
 import {
@@ -37,6 +31,12 @@ import {
 	supportsRuntimeCompiler,
 } from "../../src/driver/pack.ts";
 import type { LinuxPackTarget, PrimordialPolicy } from "../../src/driver/pack.ts";
+import {
+	linuxPackCompiler,
+	prepareLinuxPack,
+	preparePack,
+} from "../../src/runtime-pack/prepare.ts";
+import type { PreparePackOptions } from "../../src/runtime-pack/prepare.ts";
 import { decodeRecord, sha256 } from "../../src/store/store.ts";
 import { pinnedZigDownload } from "../../src/toolchain-fetch.ts";
 import { nativeRustTarget } from "../../src/toolchain.ts";
@@ -79,13 +79,14 @@ export const patchesMachO = hostTarget === "aarch64-apple-darwin";
 export const canLink = hostTarget === "aarch64-apple-darwin";
 
 /**
- * The host target's pack: `$MALIGATOR_POC_PACK`, else prepared now. Preparing
+ * The host target's pack: `$MALIGATOR_DRIVER_PACK`, else prepared now. Preparing
  * compiles the runtime once per checkout; builds only link against it.
  */
 export function preparedPack(): string {
 	if (isLinuxPackTarget(hostTarget))
 		return (
-			process.env.MALIGATOR_POC_PACK ?? prepareLinuxPack({ target: hostTarget }).packJson
+			process.env.MALIGATOR_DRIVER_PACK ??
+			prepareLinuxPack({ target: hostTarget }).packJson
 		);
 	return resolvePack(undefined);
 }

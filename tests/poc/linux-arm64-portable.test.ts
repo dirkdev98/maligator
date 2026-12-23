@@ -2,8 +2,6 @@ import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { prepareLinuxPack } from "../../bench/poc/pack/prepare.ts";
-import { prepareRunner, runnerForImage } from "../../bench/poc/runner/prepare.ts";
 import { maligatorBuildDirectory } from "../../src/cache-root.ts";
 import { PACK_ABI_VERSION } from "../../src/compiler/abi.ts";
 import { PACK_MANIFEST_SCHEMA, readPack } from "../../src/driver/pack.ts";
@@ -21,6 +19,8 @@ import {
 	standaloneTemplateRoot,
 } from "../../src/driver/standalone/template.ts";
 import type { ToolLaunch } from "../../src/driver/trace.ts";
+import { prepareLinuxPack } from "../../src/runtime-pack/prepare.ts";
+import { prepareRunner, runnerForImage } from "../../src/runtime-pack/runner.ts";
 import { ProgramHarness, preparedPack } from "../compiler/program.ts";
 import { canLinkLinuxPack, removeProjects, scratchRoot } from "./support.ts";
 

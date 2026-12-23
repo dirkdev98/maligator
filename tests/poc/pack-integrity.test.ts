@@ -20,7 +20,6 @@ import {
 	expect,
 	test,
 } from "vitest";
-import { prepareRunner } from "../../bench/poc/runner/prepare.ts";
 import { WatchProcess } from "../../bench/poc/scaling/harness.ts";
 import type { TraceDocument } from "../../bench/poc/scaling/harness.ts";
 import { PACK_ABI_VERSION } from "../../src/compiler/abi.ts";
@@ -30,6 +29,7 @@ import { Assembler as X64Assembler, RAX } from "../../src/compiler/x64/assembler
 import { EM_AARCH64, writeElfObject } from "../../src/compiler/x64/elf.ts";
 import { PACK_MANIFEST_SCHEMA, packFile, readPack } from "../../src/driver/pack.ts";
 import type { PackFile, RuntimePack } from "../../src/driver/pack.ts";
+import { prepareRunner } from "../../src/runtime-pack/runner.ts";
 import { Store } from "../../src/store/store.ts";
 import {
 	build,

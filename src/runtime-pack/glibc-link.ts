@@ -1,8 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { statSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import type { ToolExecutable } from "../../../src/toolchain.ts";
-import { toolArguments } from "../../../src/toolchain.ts";
+import type { ToolExecutable } from "../toolchain.ts";
+import { toolArguments } from "../toolchain.ts";
 
 /**
  * What a compiler driver adds to a glibc executable's link: the startup object, the

@@ -1,7 +1,7 @@
-import { prepareLinuxPack, preparePack } from "../../bench/poc/pack/prepare.ts";
-import { prepareRunner } from "../../bench/poc/runner/prepare.ts";
-import type { PreparedRunner } from "../../bench/poc/runner/prepare.ts";
 import { PACK_TARGETS } from "../driver/pack.ts";
+import { prepareLinuxPack, preparePack } from "../runtime-pack/prepare.ts";
+import { prepareRunner } from "../runtime-pack/runner.ts";
+import type { PreparedRunner } from "../runtime-pack/runner.ts";
 import { nativeRustTarget } from "../toolchain.ts";
 
 export interface Test262Product {

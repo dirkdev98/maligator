@@ -68,11 +68,11 @@ a `pack.json` that lists the link inputs and flags. Prepare one and print its
 `pack.json` with:
 
 ```shell
-node bench/poc/pack/prepare.ts                                     # Darwin arm64, on an Apple silicon Mac
-node bench/poc/pack/prepare.ts --target aarch64-unknown-linux-gnu   # arm64 Linux
-node bench/poc/pack/prepare.ts --target x86_64-unknown-linux-gnu    # x86-64 Linux
-node bench/poc/pack/prepare.ts --sanitizer ubsan                   # Darwin UBSan
-node bench/poc/pack/prepare.ts --target x86_64-unknown-linux-gnu --sanitizer asan
+node src/runtime-pack/prepare.ts                                    # Darwin arm64, on an Apple silicon Mac
+node src/runtime-pack/prepare.ts --target aarch64-unknown-linux-gnu # arm64 Linux
+node src/runtime-pack/prepare.ts --target x86_64-unknown-linux-gnu  # x86-64 Linux
+node src/runtime-pack/prepare.ts --sanitizer ubsan                  # Darwin UBSan
+node src/runtime-pack/prepare.ts --target x86_64-unknown-linux-gnu --sanitizer asan
 ```
 
 `--realms --runtime-compiler` adds the runtime compiler component to a pack. It is
@@ -104,7 +104,7 @@ compiler-rt runtime statically: ASan with UBSan, or ThreadSanitizer. Install the
 Linux compiler-rt archives alongside Clang. When preparing such a pack on macOS, set
 `MALIGATOR_LINUX_SANITIZER_RUNTIME_DIR` to the Linux compiler-rt library directory.
 
-Each pack lives under `<user-cache>/maligator/v1/poc-runtime-packs/<identity>/`, and
+Each pack lives under `<user-cache>/maligator/v1/runtime-packs/<identity>/`, and
 preparation reuses the pack whose identity matches the sources and toolchain. The
 identity covers the digest of each runtime archive, so archives record no member
 dates or owners, and the Rust build maps the checkout, Cargo home and toolchain
@@ -148,8 +148,8 @@ pack. A portable product is an image that a prebuilt runner loads and interprets
 use it to compare the interpreter with native code, and only the driver builds it:
 
 ```shell
-npm run poc -- build entry.ts --product portable -o entry.image
-node bench/poc/runner/prepare.ts --pack <pack.json>
+npm run driver -- build entry.ts --product portable -o entry.image
+node src/runtime-pack/runner.ts --pack <pack.json>
 ```
 
 The second command prints the runner. Start the image with `<runner> entry.image
@@ -244,8 +244,8 @@ Maligator keeps reusable inputs separate from project outputs:
 <user-cache>/maligator/v1/artifact-store-v3/actions/     producer/action result manifests
 <user-cache>/maligator/v1/artifact-store-v3/blobs/sha256/ immutable content-addressed outputs
 <user-cache>/maligator/v1/compiler-store/                the compiler's records, objects and product heads
-<user-cache>/maligator/v1/poc-runtime-packs/             prepared runtime packs
-<user-cache>/maligator/v1/poc-portable-runners/          prepared runners for portable images
+<user-cache>/maligator/v1/runtime-packs/                 prepared runtime packs
+<user-cache>/maligator/v1/portable-runners/              prepared runners for portable images
 <user-cache>/maligator/v1/toolchains/                    tool identity and capability probes
 <user-cache>/maligator/v1/work/                          disposable compiler/Cargo scratch
 <user-cache>/maligator/v1/zig/local/                     Zig cross-build objects and manifests
@@ -269,7 +269,7 @@ The compiler keeps a content-addressed record per module, function and object in
 `compiler-store`. `dev` and `test` always keep records; `build` and `run` do with
 `--persist`, and otherwise use a temporary store. An edit compiles again only what its
 input records changed. A key covers the compiler's own sources, so another version never
-reads old records. `npm run poc -- build --store <dir> --persist full|keys|off --trace
+reads old records. `npm run driver -- build --store <dir> --persist full|keys|off --trace
 <file.json>` shows what a build reused.
 
 ## Compiler helpers

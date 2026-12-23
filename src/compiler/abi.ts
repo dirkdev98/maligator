@@ -1,11 +1,11 @@
 /**
  * The runtime pack contract generated code is written against: helper symbols,
- * operator codes, value encodings and layouts from `bench/poc/pack/src/mal_poc.h`.
+ * operator codes, value encodings and layouts from `runtime/pack/mal_poc.h`.
  * Both runtime variants use the same layouts on every target. Realm packs have
  * their own heap tags and VM offsets so default packs can keep their inline
  * intrinsics and avoid allocating realm state.
  * Preparing a pack asserts each constant here against that header and the runtime
- * (`bench/poc/pack/compiler-abi.ts`), except the positions of bitfields, which C
+ * (`src/runtime-pack/compiler-abi.ts`), except the positions of bitfields, which C
  * cannot assert statically and the pack checks at startup. A pack declaring another
  * ABI version is rejected before anything links.
  */

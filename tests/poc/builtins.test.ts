@@ -2,9 +2,9 @@ import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { LINUX_PACK_TARGET, prepareLinuxPack } from "../../bench/poc/pack/prepare.ts";
-import { prepareRunner } from "../../bench/poc/runner/prepare.ts";
 import { maligatorCacheDirectory } from "../../src/cache-root.ts";
+import { LINUX_PACK_TARGET, prepareLinuxPack } from "../../src/runtime-pack/prepare.ts";
+import { prepareRunner } from "../../src/runtime-pack/runner.ts";
 import { pinnedZigDownload } from "../../src/toolchain-fetch.ts";
 import {
 	build,
