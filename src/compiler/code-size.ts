@@ -1,0 +1,89 @@
+import { isBinary, isBitwise, isComparison, LAST_OP, Op } from "./ir.ts";
+import type { FamilyIr } from "./ir.ts";
+import { kindsByOperation, Type } from "./types.ts";
+
+/**
+ * Estimates the machine code of operations before any is emitted, for limits on how much
+ * a pass may add. Each operation counts with the paths it leaves the function's straight
+ * line for, since code that rarely runs takes space too.
+ *
+ * The sizes are means of what the arm64 backend emits for real programs, whatever its
+ * target, so every backend and host decides the same.
+ */
+
+/** What an operation that leaves code takes on average. */
+export const MEAN_BYTES = 88;
+/** What entering a function and leaving it by a throw take. */
+const FRAME_BYTES = 200;
+
+const BYTES = new Uint16Array(LAST_OP + 1).fill(64);
+for (const [bytes, ops] of [
+	[
+		0,
+		[
+			Op.Phi,
+			Op.Number,
+			Op.Boolean,
+			Op.Undefined,
+			Op.Null,
+			Op.Check,
+			// Counted with the branch on it.
+			Op.IsCallee,
+		],
+	],
+	[8, [Op.Param, Op.This, Op.Jump, Op.CaptureRead, Op.Element, Op.Restore]],
+	[
+		32,
+		[
+			Op.String,
+			Op.StrictEq,
+			Op.StrictNe,
+			Op.IsNullish,
+			Op.IsEmpty,
+			Op.TypeOf,
+			Op.Throw,
+			Op.Captures,
+			Op.Exception,
+		],
+	],
+	[96, [Op.Branch, Op.CaptureStore, Op.ModuleRead]],
+	[144, [Op.GetNamed, Op.GuardedCallValue, Op.GuardedCallMethod, Op.CodeUnit]],
+	[176, [Op.SetNamed, Op.SetNamedSloppy, Op.Not]],
+	[560, [Op.GetElement, Op.SetElement, Op.SetElementSloppy, Op.UnitElement]],
+] as const)
+	for (const op of ops) BYTES[op] = bytes;
+
+/** Whether an operation's code converts its operands unless they are Numbers. */
+export function converts(op: number): boolean {
+	return (
+		(isBinary(op) && op !== Op.StrictEq && op !== Op.StrictNe) ||
+		op === Op.Neg ||
+		op === Op.BitNot ||
+		op === Op.ToNumber
+	);
+}
+
+/** The code of an operation, `numeric` when all its operands are known to be Numbers. */
+export function operationBytes(op: number, numeric: boolean): number {
+	if (!converts(op)) return BYTES[op]!;
+	if (isComparison(op)) return numeric ? 16 : 72;
+	if (!numeric) return 160;
+	return isBitwise(op) || op === Op.BitNot ? 112 : 48;
+}
+
+/** The code of a family, as far as its operations tell without solving its types. */
+export function familyBytes(ir: FamilyIr): number {
+	const isNumber = new Uint8Array(ir.length);
+	let bytes = FRAME_BYTES;
+	for (let index = 0; index < ir.length; index++) {
+		const op = ir.op[index]!;
+		const numeric =
+			converts(op) &&
+			isNumber[ir.a[index]!] === 1 &&
+			(!isBinary(op) || isNumber[ir.b[index]!] === 1);
+		if ((numeric && !isComparison(op)) || kindsByOperation(ir, index) === Type.number)
+			isNumber[index] = 1;
+		bytes += operationBytes(op, numeric);
+	}
+	return bytes;
+}

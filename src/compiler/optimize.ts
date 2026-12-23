@@ -1,4 +1,4 @@
-import { FamilyAnalysis } from "./analysis.ts";
+import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { reuseAvailableValues, Taken } from "./available.ts";
 import { demandOf } from "./demand.ts";
 import { effectsOf, OBSERVABLE } from "./effects.ts";
@@ -29,6 +29,8 @@ export type ConstantValue = number | boolean | undefined | null | string;
 export interface OptimizeOptions {
 	/** The value of each `constantRefs` entry, when facts resolved it. */
 	readonly constants?: ReadonlyArray<ConstantValue>;
+	/** What earlier passes left of the family's; all of it when this is its first. */
+	readonly revisits?: OptionalRevisits;
 }
 
 const TOP = 0;
@@ -44,7 +46,8 @@ const MAX_NUMBER_TEXT_LENGTH = 32;
  * form. Each pass asks the analysis of its own input, and one that changes nothing
  * leaves that analysis to the next.
  */
-export function optimize(ir: FamilyIr, options: OptimizeOptions = {}): FamilyIr {
+export function optimize(ir: FamilyIr, given: OptimizeOptions = {}): FamilyIr {
+	const options = { ...given, revisits: given.revisits ?? OptionalRevisits.of(ir) };
 	let analysis = FamilyAnalysis.begin(ir, "optimize");
 	for (const pass of [
 		takeLiteralsApart,

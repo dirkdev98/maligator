@@ -1,5 +1,7 @@
-import { FamilyAnalysis, optionalRevisits } from "./analysis.ts";
+import { FamilyAnalysis } from "./analysis.ts";
+import type { OptionalRevisits } from "./analysis.ts";
 import type { CallSites } from "./calls.ts";
+import { converts, familyBytes, MEAN_BYTES, operationBytes } from "./code-size.ts";
 import type { ResolvedCall } from "./facts.ts";
 import { COMMONJS_WRAPPER } from "./graph.ts";
 import {
@@ -100,7 +102,7 @@ export type CopyRejection =
 	| "no gain"
 	/** The caller has grown by its share. */
 	| "budget"
-	/** Finding out how short the copy gets takes more than the caller's share of work. */
+	/** Finding out how short the copy gets takes more revisits than the caller has left. */
 	| "work"
 	/** The body reads or creates state of the module or function it is in. */
 	| "captures"
@@ -123,6 +125,8 @@ const OFFERED_LENGTH = 96;
 /**
  * Copies may add this many operations to every caller, and a tenth to a longer one. All
  * operations count, also those that leave no code, and so does the call behind a guard.
+ * The same goes for the code they are estimated to take, with that of so many operations
+ * of the usual size.
  */
 const GROWTH = 8;
 
@@ -242,16 +246,6 @@ function returnsJoinedRecord(ir: FamilyIr): boolean {
 				records ||= ir.op[value] === Op.Object;
 	}
 	return joins && records;
-}
-
-/** Whether an operation's code converts its operands unless they are Numbers. */
-function converts(op: number): boolean {
-	return (
-		(isBinary(op) && op !== Op.StrictEq && op !== Op.StrictNe) ||
-		op === Op.Neg ||
-		op === Op.BitNot ||
-		op === Op.ToNumber
-	);
 }
 
 /** The union of two sets, for a value that depends on both. */
@@ -477,6 +471,7 @@ export function chooseCopies(
 		/** The symbol of a function of the module, by the name of its family. */
 		readonly symbolOf: (family: string) => string;
 	},
+	revisits: OptionalRevisits,
 ): ReadonlyMap<number, Copy> {
 	const copies = new Map<number, Copy>();
 	const report = (at: number, callee: string, outcome: CopyDecision["outcome"]) =>
@@ -519,14 +514,13 @@ export function chooseCopies(
 	if (candidates.length === 0) return copies;
 
 	// The place of a call in its caller decides which copies are measured before the
-	// visits run out, so neither workers nor kept records can change the choice.
+	// revisits run out, so neither workers nor kept records can change the choice.
 	candidates.sort((one, other) => one.at - other.at);
-	const visits = { left: optionalRevisits(ir) };
 	const measured = new Map<string, ReturnType<typeof measure>>();
-	const worth: Array<{ growth: number; at: number; copy: Copy }> = [];
+	const worth: Array<{ growth: Placed; at: number; copy: Copy }> = [];
 	for (const { at, given, symbol, body, guarded } of candidates) {
 		const { numbers, constants } = given;
-		let placed = body.op.length - body.head;
+		let placed: Placed | undefined;
 		const operations = operationsWith(body, numbers);
 		if (operations > CALL_OPERATIONS) {
 			const known = [...constants.keys()].reduce((all, at) => all | (1 << at), 0);
@@ -537,24 +531,31 @@ export function chooseCopies(
 			}
 			const key = JSON.stringify([symbol, numbers, [...constants]]);
 			let left = measured.get(key);
-			if (left === undefined) measured.set(key, (left = measure(body, given, visits)));
+			if (left === undefined) measured.set(key, (left = measure(body, given, revisits)));
 			if (typeof left === "string") {
 				report(at, symbol, left);
 				continue;
 			}
 			placed = left;
 		}
-		const growth = growthOf(ir, at, body, placed, guarded);
+		const growth = growthOf(ir, at, body, placed ?? wholeBody(body, given), guarded);
 		worth.push({ growth, at, copy: { symbol, body, guarded, constants } });
 	}
-	let left = Math.max(GROWTH, Math.floor(ir.length / 10));
-	worth.sort((one, other) => one.growth - other.growth || one.at - other.at);
+	if (worth.length === 0) return copies;
+	const left = {
+		operations: Math.max(GROWTH, Math.floor(ir.length / 10)),
+		bytes: Math.max(GROWTH * MEAN_BYTES, Math.floor(familyBytes(ir) / 10)),
+	};
+	worth.sort(
+		(one, other) => one.growth.operations - other.growth.operations || one.at - other.at,
+	);
 	for (const { growth, at, copy } of worth) {
-		if (growth > left) {
+		if (growth.operations > left.operations || growth.bytes > left.bytes) {
 			report(at, copy.symbol, "budget");
 			continue;
 		}
-		left -= growth;
+		left.operations -= growth.operations;
+		left.bytes -= growth.bytes;
 		copies.set(at, copy);
 		report(at, copy.symbol, "copied");
 	}
@@ -596,34 +597,85 @@ function argumentsOf(
 	return { numbers, constants };
 }
 
-/**
- * How many operations `copyBodies` adds to a family for `placed` ones of a body, which
- * count its returns.
- */
+/** Operations of a copy, its returns counted as the jumps they become, and their code. */
+interface Placed {
+	readonly operations: number;
+	readonly bytes: number;
+}
+
+/** All of a body, for one that is short enough as it is. */
+function wholeBody(
+	{ op, head, a, b, numberWith }: CopyableBody,
+	{ numbers, constants }: Given,
+): Placed {
+	const comparesUnit = [...constants.values()].some((constant) =>
+		isUnit(constantValue(...constant)),
+	);
+	const isNumber = (value: number) =>
+		numberWith[value] !== NEVER && (numberWith[value]! & ~numbers) === 0;
+	let operations = op.length - head;
+	let bytes = 0;
+	for (let index = head; index < op.length; index++) {
+		if (comparesUnit && op[index] === Op.GetElement) {
+			operations++;
+			bytes += operationBytes(Op.CodeUnit, false);
+		}
+		bytes += placedBytes(
+			op[index]!,
+			isNumber(a[index]!) && (!isBinary(op[index]!) || isNumber(b[index]!)),
+		);
+	}
+	return { operations, bytes };
+}
+
+/** Whether a comparison with a constant is one of code units, which another operation reads. */
+function isUnit(constant: ConstantValue): boolean {
+	return typeof constant === "string" && constant.length === 1;
+}
+
+function placedBytes(op: number, numeric: boolean): number {
+	return operationBytes(op === Op.Return ? Op.Jump : op, numeric);
+}
+
+/** What `copyBodies` adds to a family for what is placed of a body. */
 function growthOf(
 	ir: FamilyIr,
 	call: number,
 	{ params, head, op, blockStart }: CopyableBody,
-	placed: number,
+	{ operations: placed, bytes }: Placed,
 	guarded: boolean,
-): number {
+): Placed {
 	const isMethod = ir.op[call] === Op.CallMethod;
 	const lacks =
 		ir.c[call]! - (isMethod ? 1 : 0) < params ||
 		(!isMethod && op.slice(0, head).includes(Op.This));
 	// Whatever the call doesn't pass is one `undefined` in the caller.
 	const missing = lacks ? 1 : 0;
-	// The test, its branch, the jump after the call that a miss makes, and the join.
-	if (guarded) return placed + missing + 4;
-	// The join takes the place of the call, and each return is a jump to it.
-	if (blockStart.length > 2) return placed + missing;
-	return Math.max(0, placed + missing - 2);
+	// The test, its branch, the jump after the call that a miss makes, and the join. The
+	// call itself stays, and no longer has a test of its own.
+	if (guarded)
+		return {
+			operations: placed + missing + 4,
+			bytes: Math.max(
+				0,
+				bytes +
+					operationBytes(Op.Branch, false) +
+					operationBytes(Op.Jump, false) +
+					operationBytes(ir.op[call]!, false) -
+					operationBytes(isMethod ? Op.GuardedCallMethod : Op.GuardedCallValue, false),
+			),
+		};
+	return {
+		// The join takes the place of the call, and each return is a jump to it.
+		operations:
+			blockStart.length > 2 ? placed + missing : Math.max(0, placed + missing - 2),
+		bytes: Math.max(0, bytes - operationBytes(ir.op[call]!, false)),
+	};
 }
 
 /**
- * The operations left of a body with the branches gone that its constant arguments
- * decide, or why a call of it stays one: more is left than the call costs, or `visits`
- * ran out.
+ * What is left of a body with the branches gone that its constant arguments decide, or
+ * why a call of it stays one: more is left than the call costs, or no revisits are.
  *
  * One walk in layout order over the blocks that those constants leave, which ends as soon
  * as the answer is known. Where it differs from what `optimize` leaves of the body it says
@@ -633,8 +685,8 @@ function growthOf(
 function measure(
 	body: CopyableBody,
 	{ numbers, constants }: Given,
-	visits: { left: number },
-): number | "size" | "work" {
+	revisits: OptionalRevisits,
+): Placed | "size" | "work" {
 	const known = new Map<number, ConstantValue>();
 	const numeric = new Set<number>();
 	/** Per phi: the values that the jumps so far pass it. */
@@ -654,14 +706,19 @@ function measure(
 		return numeric.has(value) || (needs !== NEVER && (needs & ~numbers) === 0);
 	};
 	const written = new Set<number>();
+	/** The reads of an element that also read a code unit. */
+	const split = new Set<number>();
 	let operations = 0;
 	let placed = 0;
+	let bytes = 0;
 	/** A constant is an operation once something reads it. */
 	const read = (value: number) => {
 		if (!isKnown(value) || written.has(value)) return;
 		written.add(value);
 		placed++;
-		if (typeof known.get(value) === "string") operations++;
+		if (typeof known.get(value) !== "string") return;
+		operations++;
+		bytes += operationBytes(Op.String, false);
 	};
 	const reached = new Set([0]);
 	while (reached.size > 0) {
@@ -673,8 +730,7 @@ function measure(
 			index < end;
 			index++
 		) {
-			if (visits.left === 0) return "work";
-			visits.left--;
+			if (!revisits.spend()) return "work";
 			const op = body.op[index]!;
 			const a = body.a[index]!;
 			if (isConstant(op) || op === Op.String) {
@@ -713,10 +769,12 @@ function measure(
 					passed.set(phi, [...(passed.get(phi) ?? []), value]);
 				});
 				placed++;
+				bytes += placedBytes(Op.Jump, false);
 				continue;
 			} else if (op === Op.Branch && isKnown(first!)) {
 				reached.add(known.get(first!) ? body.b[index]! : body.c[index]!);
 				placed++;
+				bytes += placedBytes(Op.Jump, false);
 				continue;
 			} else if (op === Op.Branch) reached.add(body.b[index]!).add(body.c[index]!);
 			else if (folds(op) && operands.every(isKnown)) {
@@ -730,15 +788,28 @@ function measure(
 			}
 			placed++;
 			operations += LEAVES_CODE[op]!;
+			const isNumeric = operands.every(isNumber);
+			bytes += placedBytes(op, isNumeric);
 			if (converts(op)) {
-				if (!operands.every(isNumber)) operations++;
+				if (!isNumeric) operations++;
 				else if (!isComparison(op)) numeric.add(index);
 			}
+			if (
+				(op === Op.StrictEq || op === Op.StrictNe) &&
+				operands.some((value) => isKnown(value) && isUnit(known.get(value)))
+			)
+				for (const value of operands)
+					if (body.op[value] === Op.GetElement && !split.has(value)) {
+						split.add(value);
+						placed++;
+						operations++;
+						bytes += operationBytes(Op.CodeUnit, false);
+					}
 			operands.forEach(read);
 			if (operations > CALL_OPERATIONS) return "size";
 		}
 	}
-	return placed;
+	return { operations: placed, bytes };
 }
 
 /** Whether an operation with constant operands is a constant. */
@@ -835,9 +906,10 @@ function decode(body: CopyableBody): FamilyIr {
 
 /**
  * The body of a copy without the branches that its constant arguments decide. It gets its
- * walk here, before it is in place, so that its caller doesn't need another one.
+ * walk here, before it is in place, so that its caller doesn't need another one, and what
+ * that looks at again counts as the caller's.
  */
-function shortened({ body, constants }: Copy): FamilyIr {
+function shortened({ body, constants }: Copy, revisits: OptionalRevisits): FamilyIr {
 	const ir = decode(body);
 	if (constants.size === 0) return ir;
 	const graph = toGraph(ir);
@@ -853,7 +925,7 @@ function shortened({ body, constants }: Copy): FamilyIr {
 					? graph.names.push(String(value)) - 1
 					: Number(value);
 	}
-	return optimize(compact(graph));
+	return optimize(compact(graph), { revisits });
 }
 
 /** Positions of copied operations count from here, above every offset of a source file. */
@@ -883,6 +955,7 @@ export function copyBodies(
 	ir: FamilyIr,
 	copies: ReadonlyMap<number, Copy>,
 	separate: ReadonlyMap<number, ReadonlyArray<string>>,
+	revisits: OptionalRevisits,
 ): CopiedFamily {
 	const graph = toGraph(ir);
 	const positions: Array<CopiedPosition> = [];
@@ -922,7 +995,7 @@ export function copyBodies(
 			const missing = operation(Op.Undefined, position);
 			const passed = Array.from(ir.operands.subarray(start, start + ir.c[call]!));
 			const receiver = isMethod ? passed.shift()! : missing;
-			const callee = shortened(copy);
+			const callee = shortened(copy, revisits);
 			if (
 				callee.op.some((op, at) =>
 					op === Op.This ? !isMethod : op === Op.Param && callee.a[at]! >= passed.length,

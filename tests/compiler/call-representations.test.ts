@@ -204,6 +204,24 @@ ${often("turn(+n, 3)")}`;
 		expect(conventions(turning(12))).toEqual([expect.stringMatching(/boxed$/)]);
 	});
 
+	test("following a result and taking records apart share what a function may spend on them", () => {
+		const summing = (records: string) => `function sum(a, b, c) {
+	${records}
+	return a * b + b * c + c * a
+}
+${often("sum(+n, 2, 3)")}`;
+		expect(
+			conventions(summing("let x = 0; if (a > b) x = 1; if (b > c) x = 2; if (x) b = 2")),
+		).toEqual(["0+1+2 -> number"]);
+		expect(
+			conventions(
+				summing(
+					"const p = { x: 0 }; if (a > b) p.x = 1; if (b > c) p.x = 2; if (p.x) b = 2",
+				),
+			),
+		).toEqual([expect.stringMatching(/boxed$/)]);
+	});
+
 	test("a path that returns an argument of another kind boxes the result", () => {
 		expect(
 			conventions(`function pick(value, text) { if (value > 3) return text; return value * 2 }

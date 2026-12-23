@@ -5,8 +5,9 @@ import { ffiExportSymbol, ffiModuleName } from "../ffi/module-contract.ts";
 import { publicPlatformModuleIds } from "../platform/catalog.ts";
 import { POSITION_LIMIT, ScriptDeclaration } from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
+import { OptionalRevisits } from "./analysis.ts";
 import { describeCalls, privateEntries, requestsWithin } from "./calls.ts";
-import type { CallSites, FamilyCalls, PrivateEntry } from "./calls.ts";
+import type { CallSites, DeclaredFamily, FamilyCalls, PrivateEntry } from "./calls.ts";
 import { stripCompactTypes, TypeScriptStripError } from "./compact-type-strip.ts";
 import { copyableBody } from "./copies.ts";
 import { CompileError } from "./diagnostics.ts";
@@ -305,6 +306,8 @@ export interface AnalyzedModule {
 	positions(name: string): PositionTable;
 	/** The operations of `family(name)` that make each call its summary describes. */
 	callSites(name: string): CallSites;
+	/** How many `OptionalRevisits` of a family are left for its plan. */
+	revisits(name: string): number;
 	/** What a family returns when it is the private entry of another one. */
 	entry(name: string): PrivateEntry | undefined;
 	/** Where the declaration that lowers a family starts in this revision. */
@@ -417,6 +420,7 @@ interface LoweringUnit {
 	lowered: ReadonlyMap<string, FamilyIr> | undefined;
 	positions: ReadonlyMap<string, PositionTable> | undefined;
 	callSites: ReadonlyMap<string, CallSites> | undefined;
+	revisits: ReadonlyMap<string, number> | undefined;
 }
 
 /** A property reference whose object, and computed key, are already evaluated. */
@@ -1701,6 +1705,10 @@ export function analyzeModule(
 			family(name);
 			return unitOf.get(name)!.callSites!.get(bodyOf(name)) ?? [];
 		},
+		revisits(name: string): number {
+			family(name);
+			return unitOf.get(name)!.revisits!.get(bodyOf(name))!;
+		},
 		entry(name: string): PrivateEntry | undefined {
 			return entries.get(name);
 		},
@@ -1791,6 +1799,7 @@ export function analyzeModule(
 			lowered: undefined,
 			positions: undefined,
 			callSites: undefined,
+			revisits: undefined,
 		};
 	}
 
@@ -1875,6 +1884,7 @@ export function analyzeModule(
 			unit.lowered = optimized.lowered;
 			unit.positions = optimized.positions;
 			unit.callSites = optimized.callSites;
+			unit.revisits = optimized.revisits;
 		});
 		lap("summarize");
 	}
@@ -1892,13 +1902,17 @@ export function analyzeModule(
 		lowered: Map<string, FamilyIr>;
 		positions: Map<string, PositionTable>;
 		callSites: Map<string, CallSites>;
+		revisits: Map<string, number>;
 	} {
 		const optimized = new Map<string, FamilyIr>();
+		const optional = new Map<string, OptionalRevisits>();
 		for (const [name, { ir }] of context.lowered) {
 			lap("ssa");
 			verifySsa(ir);
 			lap("verify");
-			const result = optimize(ir);
+			const revisits = OptionalRevisits.of(ir);
+			optional.set(name, revisits);
+			const result = optimize(ir, { revisits });
 			lap("optimize");
 			verifySsa(result);
 			lap("verify");
@@ -1917,11 +1931,11 @@ export function analyzeModule(
 			}
 		}
 
-		const kept = new Map<string, { ir: FamilyIr; owner: string | null }>();
+		const kept = new Map<string, DeclaredFamily>();
 		for (const [name, { lowering }] of context.lowered) {
 			const ir = optimized.get(name)!;
 			if (ir.kind === "closure" && !created.has(name)) continue;
-			kept.set(name, { ir, owner: lowering.owner });
+			kept.set(name, { ir, owner: lowering.owner, revisits: optional.get(name)! });
 		}
 		const described = describeCalls(kept);
 
@@ -1963,7 +1977,13 @@ export function analyzeModule(
 				),
 			);
 		}
-		return { summaries, lowered: optimized, positions, callSites };
+		return {
+			summaries,
+			lowered: optimized,
+			positions,
+			callSites,
+			revisits: new Map([...kept].map(([name, { revisits }]) => [name, revisits.left])),
+		};
 	}
 
 	function collectImport(statement: ESTree.ImportDeclaration): void {

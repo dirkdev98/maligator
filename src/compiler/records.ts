@@ -1,5 +1,4 @@
-import { optionalRevisits } from "./analysis.ts";
-import type { FamilyAnalysis } from "./analysis.ts";
+import type { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { forEachPhi, onlyRefusesNullish } from "./demand.ts";
 import { dominates, immediateDominators } from "./dominators.ts";
 import type { DominatorTree } from "./dominators.ts";
@@ -55,13 +54,16 @@ export function separableCalls(ir: FamilyIr, calls: Makers): Makers {
  * prototype runs other code, and so may a name it does not define itself, which its
  * prototype can answer.
  */
-export function takeLiteralsApart(analysis: FamilyAnalysis): FamilyIr {
+export function takeLiteralsApart(
+	analysis: FamilyAnalysis,
+	{ revisits }: { readonly revisits: OptionalRevisits },
+): FamilyIr {
 	const { ir } = analysis;
 	const literals: Array<number> = [];
 	for (let index = 0; index < ir.length; index++)
 		if (ir.op[index] === Op.Object) literals.push(index);
 	if (literals.length === 0) return ir;
-	const fields = new RecordFields(analysis, optionalRevisits(ir));
+	const fields = new RecordFields(analysis, revisits);
 	for (const literal of literals) fields.add(literal);
 	return fields.follow() ? fields.rewrite() : ir;
 }
@@ -80,7 +82,7 @@ export function takeApart(
 	returned?: ReadonlyArray<string>,
 ): FamilyIr {
 	const { ir } = analysis;
-	const fields = new RecordFields(analysis, Infinity, { calls, returned });
+	const fields = new RecordFields(analysis, undefined, { calls, returned });
 	const makers = [...calls.keys()];
 	if (returned !== undefined)
 		for (const value of returnedValues(ir))
@@ -171,11 +173,11 @@ interface NewOperation {
  * at once, to find the groups, and then one walk over the blocks in order gives every read
  * the value of the last write on its path.
  *
- * What goes beyond that is optional work, and `room` pays for it, a step for each
+ * What goes beyond that is optional work, and `revisits` pays for it, one for each
  * definition of a field or block that is looked at again: the inputs of phis, a definition
- * that turns out not to hold somewhere, and the search for a second name. When the room is
- * used up, the groups that still need any of it keep their objects. The family changes
- * after that, in `rewrite`.
+ * that turns out not to hold somewhere, and the search for a second name. When none is
+ * left, the groups that still need any keep their objects. The family changes after that,
+ * in `rewrite`.
  */
 class RecordFields {
 	readonly #analysis: FamilyAnalysis;
@@ -193,20 +195,20 @@ class RecordFields {
 	readonly #definitions: Array<{ readonly field: Field; readonly block: number }> = [];
 	/** Per read of a field, and per return of a record, the values it gets. */
 	readonly #answers = new Map<number, ReadonlyArray<number>>();
-	#room: number;
-	/** Whether the room was used up, after which no block joins what its edges bring. */
+	readonly #revisits: OptionalRevisits | undefined;
+	/** Whether the revisits ran out, after which no block joins what its edges bring. */
 	#closed = false;
 
 	constructor(
 		analysis: FamilyAnalysis,
-		room: number,
+		revisits: OptionalRevisits | undefined,
 		split: {
 			readonly calls?: ReadonlyMap<number, ReadonlyArray<string>>;
 			readonly returned?: ReadonlyArray<string> | undefined;
 		} = {},
 	) {
 		this.#analysis = analysis;
-		this.#room = room;
+		this.#revisits = revisits;
 		this.#calls = split.calls ?? new Map();
 		this.#returned = split.returned;
 	}
@@ -216,9 +218,7 @@ class RecordFields {
 	}
 
 	#spend(): boolean {
-		if (this.#room === 0) return false;
-		this.#room--;
-		return true;
+		return this.#revisits === undefined || this.#revisits.spend();
 	}
 
 	/**

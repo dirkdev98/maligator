@@ -282,6 +282,42 @@ export function use(one, two, three) { return ${several((name) => `first(${name}
 		expect(after - before).toBeLessThanOrEqual(Math.max(8, before / 10));
 		expect(new Set(outcomes(source))).toEqual(new Set(["copied", "budget"]));
 	});
+
+	const elements = (count: number) =>
+		Array.from({ length: count }, (_, at) => `text[${at % 2 ? "a" : "b"}]`).join(", ");
+	test.each<readonly [string, string]>([
+		[
+			"a short body",
+			`function marks(text, a, b, mark) { return mark ? [text[a] === mark, text[b] === mark, text[0] === mark] : false }`,
+		],
+		[
+			"what a constant leaves of a longer one",
+			`function marks(text, a, b, mark) {
+	if (mark === "") return [text.a, text.b, text.c, text.d]
+	return [text[a] === mark, text[b] === mark]
+}`,
+		],
+	])(
+		"%s that compares characters gets an operation more for each, whatever the size of its caller",
+		(_, marks) => {
+			const growth = Array.from({ length: 40 }, (_, at) => 5 * at).map((count) => {
+				const files = main(`${marks}
+export function use(text, a, b) { return [${elements(count)}, marks(text, a, b, "(")] }`);
+				const before = planUse(files, { keepCalls: true }).ir.length;
+				return (planUse(files).ir.length - before) / Math.max(8, before / 10);
+			});
+			expect(Math.max(...growth)).toBeGreaterThan(0);
+			expect(Math.max(...growth)).toBeLessThanOrEqual(1);
+		},
+	);
+
+	test("and so does its code, with the paths that rarely run", () => {
+		const read = (body: string) =>
+			outcomes(`function read(list, at) { return ${body} }
+export function use(one, two, three) { return ${several((name) => `read(${name}, 0)`)} }`);
+		expect(read("list.at")).toEqual(["copied", "copied", "copied"]);
+		expect(read("list[at]")).toEqual(["copied", "budget", "budget"]);
+	});
 });
 
 describe("finding out what is left of a body takes a share of the caller's own size", () => {
@@ -299,6 +335,15 @@ describe("finding out what is left of a body takes a share of the caller's own s
 		expect(outcomes(use(`return [${own.join(", ")}, ${reading("kind")}]`))).toEqual([
 			"copied",
 		]);
+	});
+
+	test("which the records it takes apart itself use first", () => {
+		const updated = (record: string, field: string) =>
+			use(
+				`let ${record}; if (record.other) ${field} = 1; return [${field}, ${reading("end")}]`,
+			);
+		expect(outcomes(updated("n = 0", "n"))).toEqual(["copied"]);
+		expect(outcomes(updated("p = { n: 0 }", "p.n"))).toEqual(["work"]);
 	});
 
 	test("earlier calls first, and a question answered before is free", () => {

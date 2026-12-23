@@ -1,4 +1,5 @@
-import { FamilyAnalysis, optionalRevisits } from "./analysis.ts";
+import { FamilyAnalysis } from "./analysis.ts";
+import type { OptionalRevisits } from "./analysis.ts";
 import { refusedCopies } from "./copies.ts";
 import type { CopyableBody } from "./copies.ts";
 import { demandOf, MAX_FIELDS, MAX_JOINED, onlyRefusesNullish } from "./demand.ts";
@@ -221,10 +222,13 @@ function onlyOrigin(found: Found): Origin | undefined {
 }
 
 /** The families of one top-level declaration, by name, and the family creating each closure. */
-export type Declaration = ReadonlyMap<
-	string,
-	{ readonly ir: FamilyIr; readonly owner: string | null }
->;
+export type Declaration = ReadonlyMap<string, DeclaredFamily>;
+
+export interface DeclaredFamily {
+	readonly ir: FamilyIr;
+	readonly owner: string | null;
+	readonly revisits: OptionalRevisits;
+}
 
 /** What the reader keeps about one family of the declaration. */
 interface Body {
@@ -271,7 +275,11 @@ export function describeCalls(
 		const { ir } = body;
 		const isClass = ir.classConstructor !== undefined;
 		const analysis = FamilyAnalysis.begin(ir, "calls");
-		const numbersIn = new NumberNeeds(analysis, body.name);
+		const numbersIn = new NumberNeeds(
+			analysis,
+			body.name,
+			declaration.get(body.name)!.revisits,
+		);
 		const numeric = numericUseOf(body, numbersIn);
 		const { requests, sites } = requestsOf(
 			reader,
@@ -987,19 +995,19 @@ const NUMERIC_UPDATE = runtime("numericUpdate");
  * weaker.
  *
  * Each value is asked about once. Following it through the operations it comes from
- * visits those again, for an entry that is optional: together the values of a family get
- * a quarter of its operations for that, and one that needs more counts as no Number.
+ * visits those again, for an entry that is optional, so a value that needs more than is
+ * left of the family's revisits counts as no Number.
  */
 class NumberNeeds {
 	readonly #analysis: FamilyAnalysis;
 	readonly #family: string;
 	readonly #known = new Map<number, ParameterSet>();
-	#revisits: number;
+	readonly #revisits: OptionalRevisits;
 
-	constructor(analysis: FamilyAnalysis, family: string) {
+	constructor(analysis: FamilyAnalysis, family: string, revisits: OptionalRevisits) {
 		this.#analysis = analysis;
 		this.#family = family;
-		this.#revisits = optionalRevisits(analysis.ir);
+		this.#revisits = revisits;
 	}
 
 	of(value: number): ParameterSet {
@@ -1024,8 +1032,7 @@ class NumberNeeds {
 					needs |= known;
 					continue;
 				}
-				if (this.#revisits === 0) return NEVER;
-				this.#revisits--;
+				if (!this.#revisits.spend()) return NEVER;
 			}
 			if (pending.length > NUMBER_TRACE) return NEVER;
 			const op = ir.op[item]!;

@@ -12,7 +12,7 @@ import {
 	SITE_SYMBOL,
 } from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
-import { FamilyAnalysis } from "./analysis.ts";
+import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { verifyArm64ElfObject, writeArm64FamilyObject } from "./arm64-elf.ts";
 import type { CallSites, ResultFact } from "./calls.ts";
 import { CodegenLimit, generate } from "./codegen.ts";
@@ -205,12 +205,19 @@ export function planFamily(
 			: familyIr({ ...body, signature: entry.signature }, body);
 	const sites = module.callSites(name);
 	const separable = separateCalls(analyzed, sites, inputs);
+	const revisits = new OptionalRevisits(module.revisits(name));
 	const copies = keepCalls
 		? new Map()
-		: chooseCopies(body, sites, inputs.targets ?? [], {
-				isGuarded: (target, at) => isGuarded(module, body, inputs, target, at),
-				symbolOf: (family) => familySymbol(id, role, family),
-			});
+		: chooseCopies(
+				body,
+				sites,
+				inputs.targets ?? [],
+				{
+					isGuarded: (target, at) => isGuarded(module, body, inputs, target, at),
+					symbolOf: (family) => familySymbol(id, role, family),
+				},
+				revisits,
+			);
 	const linked = linkTargets(module, analyzed, sites, inputs, separable, copies);
 	const {
 		ir: called,
@@ -218,20 +225,20 @@ export function planFamily(
 		separate,
 	} = copies.size === 0
 		? { ir: linked, positions: [], separate: separable }
-		: copyBodies(linked, copies, separable);
+		: copyBodies(linked, copies, separable, revisits);
 	const returned =
 		entry !== undefined && entry.fields.length > 0 ? entry.fields : undefined;
 	const apart =
 		separate.size === 0 && returned === undefined
 			? called
 			: takeRecordsApart(called, separate, returned);
-	let ir = linkInputs(apart, inputs);
+	let ir = linkInputs(apart, inputs, revisits);
 	if (ir === linked && analyzed === body && ir !== body) FamilyAnalysis.relink(body, ir);
 	// The kinds of its parameters let an entry drop the conversions its body has.
 	const shortens = ir === apart && (apart !== called || analyzed !== body);
 	if (ir.constantRefs.length === 0 && (shortens || copies.size > 0)) {
 		if (shortens) {
-			ir = optimize(ir);
+			ir = optimize(ir, { revisits });
 			lap("optimize");
 		}
 		verifySsa(ir);
@@ -245,7 +252,7 @@ export function planFamily(
 			if (!input) throw new Error(`${id}#${name}: no input for constant ${ref.name}`);
 			return decodeConstant(input.value);
 		});
-		ir = optimize(ir, { constants });
+		ir = optimize(ir, { constants, revisits });
 		lap("optimize");
 		verifySsa(ir);
 		lap("verify");
@@ -468,7 +475,11 @@ function linkTargets(
 }
 
 /** Resolves reads and inserts the dependency bodies ahead of the entry's own evaluation. */
-function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
+function linkInputs(
+	ir: FamilyIr,
+	inputs: FamilyInputs,
+	revisits: OptionalRevisits,
+): FamilyIr {
 	if (!resolvesReads(inputs)) return ir;
 	const graph = toGraph(ir);
 	const operation = (op: number, position: number, a: number, b = 0, c = 0) => {
@@ -940,7 +951,7 @@ function linkInputs(ir: FamilyIr, inputs: FamilyInputs): FamilyIr {
 		graph.blocks[0] = [...prefix, ...graph.blocks[0]!];
 		endAtThrows(0);
 	}
-	return optimize(compact(graph));
+	return optimize(compact(graph), { revisits });
 }
 
 /** A diagnostic at a source offset of the module. */

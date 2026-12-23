@@ -260,15 +260,36 @@ function takeWaiting(ir: FamilyIr): Waiting {
 	return found;
 }
 
-/** The operations a pass may look at again for its optional work, at least. */
+/** The operations that optional work may look at again in a small family. */
 const LEAST_REVISITS = 8;
 
 /**
- * How many operations of a family a pass may look at again for work that it can leave out.
- * It follows from the family alone, so neither workers nor caches can change the outcome.
+ * What the passes may look at again in one family for work that they can leave out: a
+ * quarter of the operations it was lowered to. They share it in the order they run, from
+ * lowering to the plan of the family, so a pass gets what those before it left. That
+ * follows from the family alone, so neither workers nor caches can change the outcome.
  */
-export function optionalRevisits(ir: Pick<FamilyIr, "length">): number {
-	return Math.max(LEAST_REVISITS, ir.length >> 2);
+export class OptionalRevisits {
+	#left: number;
+
+	constructor(left: number) {
+		this.#left = left;
+	}
+
+	static of(ir: Pick<FamilyIr, "length">): OptionalRevisits {
+		return new OptionalRevisits(Math.max(LEAST_REVISITS, ir.length >> 2));
+	}
+
+	get left(): number {
+		return this.#left;
+	}
+
+	/** Takes one. Returns false when none is left. */
+	spend(): boolean {
+		if (this.#left === 0) return false;
+		this.#left--;
+		return true;
+	}
 }
 
 /**
