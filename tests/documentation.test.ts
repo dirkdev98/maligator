@@ -109,7 +109,9 @@ describe("public documentation contracts", () => {
 			"/guides/testing",
 			"/guides/assets",
 		]);
-		expect(linkUrls(sequence("/guides/troubleshooting")!)).toEqual(["/guides/profiling"]);
+		expect(linkUrls(sequence("/guides/troubleshooting")!)).toEqual([
+			"/guides/c-libraries/values",
+		]);
 		expect(sequence("/guides/contributing")).toBeUndefined();
 		expect(
 			linkUrls(renderPage("/docs").match(/<article\b[^>]*>([\s\S]*?)<\/article>/)![1]!),

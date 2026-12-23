@@ -28,13 +28,13 @@ createServer((_request, response) => response.end("hello")).listen(
 );
 ```
 
-`ready()` returns `true` under the development supervisor and `false` in a standalone application or ordinary worker. Repeated calls are harmless.
+`ready()` returns `true` under `maligator dev` and `false` in a standalone application or ordinary worker. Repeated calls are harmless.
 
-In the process runner, `ready()` reports that the process is supervised. The process opens and closes its own listeners.
+Your process opens and closes its own listeners.
 
 ## Connections during a restart
 
-The process runner closes the old application's listeners when it stops the process. Requests in progress end with it. Clients can see refused connections until the next process starts listening.
+`dev` stops the old process, and its listeners with it, before it starts the new one. Requests in progress end with it. Clients can see refused connections until the next process starts listening.
 
 ## Inspect a restart
 

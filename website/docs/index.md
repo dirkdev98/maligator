@@ -19,7 +19,7 @@ maligator run
 - [Run tasks in a pool](/guides/workers) with bounded queues and explicit cleanup.
 - [Serve HTTP](/guides/http), [read and write files](/guides/files), or [embed files](/guides/assets).
 - [Bind a library](/guides/c-libraries) through its C headers.
-- [Build for production](/guides/production) and [profile a workload](/guides/profiling).
+- [Build for production](/guides/production).
 
 ## Look up a contract
 

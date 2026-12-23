@@ -33,12 +33,10 @@ for focused work, and `--preset confirm --case ID` for deeper selected evidence.
 
 The JavaScript benchmark's compiled modes build native executables. Its interpreted
 modes run portable images. Open mode uses mutable primordials and realms, with eval
-disabled. Bench snapshots record the configuration and the build measurements for
-each mode. Use `--compare REF --mode MODE` to compare revisions with the same workload
-and named mode. Each revision builds with its own compiler, so inspect its recorded
-configuration when comparing across compiler generations. The full self-compile
-lane requires the native runtime to support the Node APIs used by the compiler
-CLI. Its plan reports when that prerequisite is unavailable.
+disabled. Bench snapshots record the configuration and the build measurements for each
+mode. Use `--compare REF --mode MODE` to compare revisions with the same workload and
+named mode. Each revision builds with its own compiler, so inspect its recorded
+configuration when comparing across compiler generations.
 
 ### Executable size
 
@@ -183,16 +181,15 @@ portfolio, and website publication continue using v1. V2 comparisons require a
 baseline revision containing the v2 runner and workload.
 
 The runner exports the requested Git revision to a temporary directory, shares
-dependencies when the lockfiles match, and otherwise installs the baseline with
-`npm ci` from its own lockfile. It records both lockfile hashes, warms both trees,
-and alternates the base/head execution order. A historical comparison includes
-dependency changes as part of the revision. `--changed` maps the Git diff to the smallest relevant
-benchmark lanes. It starts with the requested number of pairs and may collect up to
-15 while a result remains uncertain. The JavaScript family runs one deterministic
-ES module through the probed production native plan across the closed/open x
-compiled/interpreted matrix and records the exact compiler, target, optimization
-flags, LTO, and strip decisions in its snapshot. The HTTP family runs the fully
-closed compiled bare and Express servers.
+dependencies when the lockfiles match, and otherwise installs the baseline with `npm ci`
+from its own lockfile. It records both lockfile hashes, warms both trees, and alternates
+the base/head execution order. A historical comparison includes dependency changes as
+part of the revision. `--changed` maps the Git diff to the smallest relevant benchmark
+lanes. It starts with the requested number of pairs and may collect up to 15 while a
+result remains uncertain. The JavaScript family runs one deterministic ES module in the
+closed and open modes, compiled and interpreted, and records the target and runtime pack
+in its snapshot. The HTTP family runs the fully closed compiled bare and Express
+servers.
 
 Every classified metric reports the paired median change and a bootstrapped 95%
 confidence interval. Wall time and throughput have no minimum effect size: a
@@ -220,11 +217,11 @@ For Express JavaScript profiles without sockets or HTTP parsing, run
 JSON timings and response oracles. The mix is 60% routes, 20% JSON, and 20% forms.
 
 ```sh
-node src/index.ts build bench/http/express-in-process.cjs --production \
-  --config bench/http/express.config.mts --artifact .cache/express-in-process
+app=$(node src/index.ts build bench/http/express-in-process.cjs --production \
+  --config bench/http/express.config.mts --name express-in-process)
 EXPRESS_REQUESTS=100000 node bench/http/express-in-process.cjs
-EXPRESS_REQUESTS=100000 .cache/express-in-process/bin/maligator
-EXPRESS_IN_PROCESS_MODE=raw EXPRESS_REQUESTS=100000 .cache/express-in-process/bin/maligator
+EXPRESS_REQUESTS=100000 "$app"
+EXPRESS_IN_PROCESS_MODE=raw EXPRESS_REQUESTS=100000 "$app"
 ```
 
 The default `parsed` mode supplies pre-parsed bodies; `raw` feeds JSON and form
@@ -276,16 +273,15 @@ For a merged change, dispatch `Native performance` with exact `baseline` and
 `candidate` commits. It runs one comparison against that baseline, without the
 duplicate cumulative job.
 
-Every family compares the candidate with `git merge-base HEAD PR_BASE_SHA` and,
-when different, with `git merge-base HEAD origin/main` for cumulative stacked-PR
-evidence. The jobs have 55-minute ceilings. These checks complement
-the ordinary test gate. Use the raw variability and completeness records when
-assessing a change.
-Classified metrics absent from any source/sample, such as native-build RSS on cache hits,
-are listed under `unpairedMetrics` and excluded rather than treated as zero.
-Captured source changes during execution invalidate resumption, even if later reverted.
-Run `env:check` and inspect cache activity before each resume, since power and CPU
-load can change between invocations.
+Every family compares the candidate with `git merge-base HEAD PR_BASE_SHA` and, when
+different, with `git merge-base HEAD origin/main` for cumulative stacked-PR evidence.
+The jobs have 55-minute ceilings. These checks complement the ordinary test gate. Use
+the raw variability and completeness records when assessing a change. Classified metrics
+absent from any source/sample, such as build RSS when the build was reused, are listed
+under `unpairedMetrics` and excluded rather than treated as zero. Captured source
+changes during execution invalidate resumption, even if later reverted. Run `env:check`
+and inspect cache activity before each resume, since power and CPU load can change
+between invocations.
 
 On completion the runner removes both source copies and their dependencies while
 retaining reports and snapshots. Interrupted runs, including incomplete HTTP GC
@@ -308,12 +304,10 @@ generated project and optional fresh cache are removed afterward; `--keep` retai
 the project. Add `--assets` after the binary to also `run` a program that reads a
 100-file directory in place through `maligator:assets`.
 
-Each sample also reports peak resident set sizes: the CLI process, which holds the
-compiler and an in-process application, descendants running another executable,
-such as the packaged development runner, and the whole process tree including
-compiler workers. The script polls `ps` every 100 ms, so the peaks are lower bounds
-and an application that exits between polls reports 0 MB. `--json-out PATH` keeps
-every sample with its output and memory.
+Each sample also reports peak resident set sizes: the CLI process, the application
+process, and the whole process tree. The script polls `ps` every 100 ms, so the peaks
+are lower bounds and an application that exits between polls reports 0 MB. `--json-out
+PATH` keeps every sample with its output and memory.
 
 The exercise records measurements rather than enforcing machine-specific timing
 thresholds. Performance changes should compare the same binary, host, and cache

@@ -53,13 +53,12 @@ intact. Select the registered derived commit with the same `--corpus` option; re
 caches identify the complete composed tree rather than either upstream parent.
 
 The native harness builds fixtures through the pack driver. A native output links
-against the pack, and a portable output runs through the pack's portable runner.
-Use `buildBackendPairFromOneProgramImage` for compiled and portable parity and
-`nodeReferenceOutput` in `tests/helpers/node-reference.ts` for the expected output.
-The harness reports unsupported build settings and compiler diagnostics at the
-fixture. A native fixture can supply a C entry point through `mainFile`. It links
-against the pack and can use the runtime's C interfaces. Tests that inspect legacy
-build artifacts still require migration.
+against the pack, and a portable output runs through the pack's portable runner. Use
+`buildBackendPairFromOneProgramImage` for compiled and portable parity and
+`nodeReferenceOutput` in `tests/helpers/node-reference.ts` for the expected output. The
+harness reports unsupported build settings and compiler diagnostics at the fixture. A
+native fixture can supply a C entry point through `mainFile`. It links against the pack
+and can use the runtime's C interfaces.
 
 Native tests in `tests/test-suite-native-loopback.txt` require permission to bind
 an ephemeral loopback port. The Vitest wrapper probes `127.0.0.1:0` before those
@@ -87,52 +86,52 @@ snapshots and reporter APIs are outside this runner's supported surface.
 
 ## Test Placement
 
-| Behavior under test                                                                | Add coverage here                                                                                                                           |
-| ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| Pure compiler, optimizer, serializer, planner, runner policy, or harness logic     | `tests/**/*.test.ts` outside `tests/native/`, in the Vitest `unit` project                                                                  |
-| Generated C, VM/runtime behavior, host integration, backend parity, or GC lifetime | `tests/native/**/*.test.ts` with source fixtures in `tests/local/` or a named `tests/fixtures/` subtree                                     |
-| ECMAScript behavior already represented upstream                                   | Rely on the full Test262 corpus; add the exact path to the check manifest only when it is a durable, high-signal regression                 |
-| Small Test262 fuse coverage                                                        | Move a durable check path to `tests/test-suite-test262-smoke.txt`; smoke and check must remain disjoint                                     |
-| Applicable upstream web behavior                                                   | Pin it in `tests/wpt/curated.json`, add exact expectations when necessary, and commit the unmodified source under `tests/wpt/fixtures/wpt/` |
-| Host behavior not expressible by the curated WPT adapter                           | Add a native test, even when related WPT coverage also exists                                                                               |
-| Sanitizer-sensitive native bug                                                     | Add a native fixture that can run through `npm run test:sanitize -- <file>`                                                                 |
-| Shutdown, finalizer, or process leak                                               | Add focused opt-in coverage to `tests/native/leak.test.ts`                                                                                  |
-| Commands of an installed CLI                                                       | Add a check to `scripts/selfhost-cli-check.ts`; what it builds belongs in `tests/poc/installed-cli.test.ts`                                 |
-| Slow milestone differential                                                        | Add or extend a focused `scripts/eval-*-check.ts` leaf command                                                                              |
+| Behavior under test                                                                  | Add coverage here                                                                                                                           |
+| ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Pure compiler, optimizer, serializer, planner, runner policy, or harness logic       | `tests/**/*.test.ts` outside `tests/native/`, in the Vitest `unit` project                                                                  |
+| Compiled code, VM/runtime behavior, host integration, backend parity, or GC lifetime | `tests/native/**/*.test.ts` with source fixtures in `tests/local/` or a named `tests/fixtures/` subtree                                     |
+| ECMAScript behavior already represented upstream                                     | Rely on the full Test262 corpus; add the exact path to the check manifest only when it is a durable, high-signal regression                 |
+| Small Test262 fuse coverage                                                          | Move a durable check path to `tests/test-suite-test262-smoke.txt`; smoke and check must remain disjoint                                     |
+| Applicable upstream web behavior                                                     | Pin it in `tests/wpt/curated.json`, add exact expectations when necessary, and commit the unmodified source under `tests/wpt/fixtures/wpt/` |
+| Host behavior not expressible by the curated WPT adapter                             | Add a native test, even when related WPT coverage also exists                                                                               |
+| Sanitizer-sensitive native bug                                                       | Add a native fixture that can run through `npm run test:sanitize -- <file>`                                                                 |
+| Shutdown, finalizer, or process leak                                                 | Add focused opt-in coverage to `tests/native/leak.test.ts`                                                                                  |
+| Commands of an installed CLI                                                         | Add a check to `scripts/selfhost-cli-check.ts`; what it builds belongs in `tests/poc/installed-cli.test.ts`                                 |
 
 Pure tests belong under `tests/`, not beside `src/`; unit and native discovery are
-recursive and non-overlapping. A package under `packages/` keeps its tests in
-`packages/<name>/tests/` and its native tests in `packages/<name>/tests/native/`, so
-the package can be published on its own. A new native test enters the full tier by default.
-Add it to a smoke or check manifest only when its signal and runtime fit that
-tier's fixed budget. Add an unusually slow unit or subprocess integration test to
+recursive and non-overlapping. Compiler tests live in `tests/compiler`, and those of the
+driver and its store in `tests/poc`, which run one at a time with `npm run
+test:unit:full-only -- tests/poc/<file>`. A package under `packages/` keeps its tests in
+`packages/<name>/tests/` and its native tests in `packages/<name>/tests/native/`, so the
+package can be published on its own. A new native test enters the full tier by default.
+Add it to a smoke or check manifest only when its signal and runtime fit that tier's
+fixed budget. Add an unusually slow unit or subprocess integration test to
 `tests/test-suite-unit-full-only.txt`; ordinary unit tests run in smoke/check.
 
 Optimization regressions must establish that their fixture selects or executes the
 intended path, then verify observable behavior and relevant fallback cases. Prefer
-named function/plan identities and executed-path counters over incidental function
-indices or generated text. Require a counter to be positive when it proves coverage;
-assert exact counts only when the count itself is the contract, such as a handcrafted
-cache probe sequence. Semantic output checks already verify loop results.
+executed-path counters over instruction order or register numbers. Require a counter to
+be positive when it proves coverage; assert exact counts only when the count itself is
+the contract, such as a handcrafted cache probe sequence. Semantic output checks already
+verify loop results.
 
-Native global setup resolves the new driver's runtime pack before timed hooks. CI
-provides the manifest, and local Vitest runs prepare or reuse a pack for the host.
-A fixture compiles inside its own test or hook so its diagnostics reach that file.
-Darwin arm64 uses a UBSan pack and Linux x86-64 uses an ASan+UBSan pack. The packs
-instrument runtime C. Both native and portable programs execute against that runtime.
-Fixtures that opt into compile-time performance counters use their own pack variant.
-Generated native code relies on conservative stack scanning.
-Native Vitest tests
-and hooks default to a 20-minute cold-build budget, because which file first builds a
-runtime variant depends on scheduling and sharding. Child execution deadlines stay
-bounded and scale for sanitizer and GC stress; distinguish runtime preparation,
-fixture compilation, and execution in failure reports.
+Native global setup resolves the driver's runtime pack before timed hooks. CI provides
+the manifest, and local Vitest runs prepare or reuse a pack for the host. A fixture
+compiles inside its own test or hook so its diagnostics reach that file. Darwin arm64
+uses a UBSan pack and Linux x86-64 uses an ASan+UBSan pack. The packs instrument runtime
+C. Both native and portable programs execute against that runtime. Fixtures that opt
+into compile-time performance counters use their own pack variant. Compiled code relies
+on conservative stack scanning. Native Vitest tests and hooks default to a 20-minute
+cold-build budget, because which file first builds a runtime variant depends on
+scheduling and sharding. Child execution deadlines stay bounded and scale for sanitizer
+and GC stress; distinguish runtime preparation, fixture compilation, and execution in
+failure reports.
 
 Do not guess when a regression plausibly belongs in more than one lane, such as
 Test262 versus native or WPT versus native. Ask the user which acceptance boundary
 they want before adding the test.
 
-## Focused optimizer verification
+## Focused compiler verification
 
 Run the native fixture that observes the affected behavior.
 
@@ -152,21 +151,16 @@ for the pushed checkpoint instead of running the gate locally. Without push auth
 report which focused lanes ran and what remains for CI. Focused full-tier fixtures
 still run when relevant; a check pass does not replace them.
 
-Product compiles skip the Core and execution IR verifiers; they never change the
-output, only turn a compiler bug into a loud failure. The test runners and CI set
-`MAL_VERIFY=1`, so every test compile verifies between stages. Set it yourself to verify
-a CLI build or a benchmark run. For a compiler representation failure, use the product
-CLI with `MAL_DEBUG=true`, which also verifies after every pass, and a self-contained
-fixture. A raw Test262 file may require harness includes;
-reproduce it through `scripts/test262.ts --filter <path> --variant strict --policy bail`
-instead of assuming it can be built as a standalone program. Select the intended
-dimensions with explicit `--backend` and `--mode` arguments.
+A raw Test262 file may require harness includes; reproduce it through
+`scripts/test262.ts --filter <path> --variant strict --policy bail` instead of assuming
+it can be built as a standalone program. Select the intended dimensions with explicit
+`--backend` and `--mode` arguments.
 
 ## Tiers
 
 | Tier  | Command              | Policy                                 | Intended use                                                                                     |
 | ----- | -------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| Smoke | `npm run test:smoke` | Bail, 20s warm / 15m cold at 4 workers | Minimal compiler, packaged development, Test262, and WPT capability proof                        |
+| Smoke | `npm run test:smoke` | Bail, 20s warm / 15m cold at 4 workers | Minimal compiler, Test262, and WPT capability proof                                              |
 | Check | `npm run test:check` | Bail                                   | All regular unit tests, curated normal-mode standards, and disjoint normal/UBSan native coverage |
 | Full  | `npm run test:full`  | Bail, unbounded                        | Self-hosting, remaining partitioned native coverage, standards, collectors, and leaks            |
 
@@ -176,24 +170,21 @@ the complete regular-unit complement. `test:check` excludes every entry in
 `tests/test-suite-unit-full-only.txt`; select those slower tests explicitly when
 relevant, or through the full gate.
 
-The standalone smoke fuse measures its cumulative stages and fails if they exceed
-20 seconds on a warm four-worker run. It allows fifteen minutes when the reusable
-native or Test262 cache roots are missing. Cold CI must build separate development
-and eval-enabled Test262 runtimes before reaching WPT.
-Both limits scale inversely when fewer than four workers are selected and stay
-fixed above four workers. The cumulative
-check and full gates always use the scaled cold smoke completion budget because
-preceding benchmark work can evict an exact artifact while leaving the coarse cache
-roots intact. The fuse does not kill a native build in progress because terminating
-an npm wrapper can orphan compiler descendants. Both budgets include cache
-population rather than silently excluding it from the measurement.
+The standalone smoke fuse measures its cumulative stages and fails if they exceed 20
+seconds on a warm four-worker run. It allows fifteen minutes when the runtime pack or
+Test262 caches are missing. Both limits scale inversely when fewer than four workers are
+selected and stay fixed above four workers. The cumulative check and full gates always
+use the scaled cold smoke completion budget because preceding benchmark work can evict
+an exact artifact while leaving the coarse cache roots intact. The fuse does not kill a
+native build in progress because terminating an npm wrapper can orphan compiler
+descendants. Both budgets include cache population rather than silently excluding it
+from the measurement.
 
-Smoke and check compile their standards selections to cached MalW and execute
-them in reusable standard runtimes. Full reruns the complete Test262 corpus and
-curated WPT set through the authoritative compiled/normal path, then applies GC
-stress only to representative curated selections. Manifest validation rejects
-overlap, unknown paths, omissions from the curated WPT set, and duplicate stage
-invocations.
+Smoke and check compile their standards selections and run them on the target's runtime
+pack. Full reruns the complete Test262 corpus and curated WPT set through the
+authoritative compiled/normal path, then applies GC stress only to representative
+curated selections. Manifest validation rejects overlap, unknown paths, omissions from
+the curated WPT set, and duplicate stage invocations.
 
 Native coverage is also deliberately non-Cartesian. The explicit
 `tests/test-suite-native-sanitizer.txt` manifest owns files with elevated C/Rust UB
@@ -242,34 +233,27 @@ npm run test:check -- --workers 4 --lane sanitizer --shard 1/4  # and 2/4, 3/4, 
 ```
 
 `quality` includes type-check, lint, and both unit selections. `native` and `sanitizer`
-run their owning dimensions; `standards` includes Test262 and WPT. Each lane records
-its excluded coverage and cannot stand in for the complete gate. `--shard INDEX/COUNT`
+run their owning dimensions; `standards` includes Test262 and WPT. Each lane records its
+excluded coverage and cannot stand in for the complete gate. `--shard INDEX/COUNT`
 divides a selected lane's test files by the recorded wall time in
-`tests/test-suite-durations.json`. Add `--shard-weights` with one relative weight
-per shard when a runner becomes available later. CI prepares the target's runtime pack before the Linux lanes and macOS smoke.
-The shard planner also uses historical preparation groups in the timing table
-alongside the file durations. Stages without test files, such as the
-macOS leak audit, stay whole and carry their own recorded duration. Every entry holds
-two durations: a typical one for pushes that find the native compile cache and eval
-runtimes warm, and a rebuild one for pushes whose compiler or runtime change rebuilds
-them, which slows files unevenly. A plan cannot tell which kind of push it serves, so
-it balances both at once. The table holds separate Linux and macOS weights because
-the hosts differ in relative cost, and separate sanitizer weights because the
-sanitizers slow files unevenly; a file takes its weight from the most specific table
-that recorded it, and other hosts use Linux's. It only affects balance; refresh it
-from downloaded run logs of recent passing runs with
-`node scripts/test-suite-durations.ts <log>...`, which records each median as the
-typical duration and each longest observation as the rebuild one. Include runs whose
-compiler change rebuilt the compiled fixtures and whose runtime or primordial catalog
-change rebaked the eval runtimes, or the rebuild durations stay close to the typical
-ones. Leave out the weekly cold run, which also rebuilds the runtime libraries. Each
-shard keeps its own cache of compiled fixtures, so a refresh that moves files between
-shards costs their next run a rebuild of the moved fixtures. The
-`Linux check` job requires all jobs to succeed, then combines their retained reports only when source, environment,
-selections, and executed stages match the current canonical plan exactly. A sharded
-lane must contribute every shard, each matching the planner's shard selection, and
-their files must partition each canonical stage. Missing, duplicate, failed, or
-incomplete reports fail aggregation.
+`tests/test-suite-durations.json`. Add `--shard-weights` with one relative weight per
+shard when a runner becomes available later. CI prepares the target's runtime pack
+before the Linux lanes and macOS smoke. The shard planner also uses historical
+preparation groups in the timing table alongside the file durations. Stages without test
+files, such as the macOS leak audit, stay whole and carry their own recorded duration.
+Every entry holds a typical duration and a long one, for a push that rebuilt the runtime
+pack. The table holds separate Linux and macOS weights because the hosts differ in
+relative cost, and separate sanitizer weights because the sanitizers slow files
+unevenly; a file takes its weight from the most specific table that recorded it, and
+other hosts use Linux's. It only affects balance; refresh it from downloaded run logs of
+recent passing runs with `node scripts/test-suite-durations.ts <log>...`, which records
+each median as the typical duration and each longest observation as the long one.
+Include runs that rebuilt the runtime pack. Leave out the weekly cold run, which also
+rebuilds the runtime libraries. The `Linux check` job requires all jobs to succeed, then
+combines their retained reports only when source, environment, selections, and executed
+stages match the current canonical plan exactly. A sharded lane must contribute every
+shard, each matching the planner's shard selection, and their files must partition each
+canonical stage. Missing, duplicate, failed, or incomplete reports fail aggregation.
 `--lane compiler`, `--lane rust` and `--lane driver` select those full-tier dimensions
 when authorized; selecting a lane absent from a tier fails before execution. Partial
 smoke selections never publish the full smoke cache stamp.
@@ -304,26 +288,24 @@ live postgres.js suites. Scheduled and explicitly dispatched runs have their own
 queues so a push cannot replace them while they wait.
 
 Extended CI also runs on pushes to `main` and manual dispatch. Independent Linux jobs
-run the full-only unit tests, build Wasm, and run the installed CLI check and compiled
-WPT. The short checks run the strip differential, Rust runtime tests, the notice and
-clang profile checks, focused Test262 and WPT GC coverage, and the GC helper race check
-under ThreadSanitizer. The slow-unit and Wasm jobs
-install WASI SDK 34. The full Test262 corpus runs in
-its own workflow after CI; these jobs do not update either baseline.
+run the full-only unit tests, the installed CLI check and compiled WPT. The short checks
+run the strip differential, Rust runtime tests, the notice and clang profile checks,
+focused Test262 and WPT GC coverage, and the GC helper race check under ThreadSanitizer.
+The full Test262 corpus runs in its own workflow after CI; these jobs do not update
+either baseline.
 
-The **Primordial catalog** workflow runs on manual dispatch. Four
-Linux shards capture every descriptor inventory mode of the newest `main` and compare the
-digests with the recorded Linux audit. A changed graph, or a dispatch with `force`, adds
-four macOS shards and a job that regenerates the catalog and its generated files from
-both captures, runs the catalog unit tests, commits the refresh to `main` and dispatches
-CI for it. Runs queue instead of cancelling each other. A refresh of an older revision
-is rebased onto `main`, and the queued run captures whatever changed since. Captures are
+The **Primordial catalog** workflow runs on manual dispatch. Four Linux shards capture
+every descriptor inventory mode of the newest `main` and compare the digests with the
+recorded Linux audit. A changed graph, or a dispatch with `force`, adds four macOS
+shards and a job that regenerates the catalog and its generated files from both
+captures, runs the catalog unit tests, commits the refresh to `main` and dispatches CI
+for it. Runs queue instead of cancelling each other. A refresh of an older revision is
+rebased onto `main`, and the queued run captures whatever changed since. Captures are
 retained for fourteen days. Linux captures cannot see a change that only the macOS
 runtime installs, such as a platform-specific host constant, so such a change needs a
-`force` dispatch. A capture compiles its inventory program, which the new compiler
-cannot do yet, so the capture jobs stop with `MAL_COMPILER_UNAVAILABLE` and the tracked
-captures under `contracts/primordials/` stay the generators' input.
-[Inventory captures](#inventory-captures) covers the same steps locally.
+`force` dispatch. The captures under `contracts/primordials/` are the generators' input.
+No build produces the inventory program, so the capture jobs stop with
+`MAL_COMPILER_UNAVAILABLE`.
 
 Linux jobs run on Ubuntu 26.04 with its Clang 21. The workflows use four workers per
 Linux job and three macOS workers
@@ -331,78 +313,36 @@ to match the hosted CPU allocations. External actions are pinned to immutable co
 SHAs; local setup actions install Node 26, the repository-pinned Rust toolchain, and
 the platform compiler before running `env:check`.
 
-CI caches npm downloads, the pinned Test262 corpus, and the content-addressed native
-actions a job built: Rust runtime libraries, eval-compiler overlay objects, runtime C
-objects and the archives linked from them, generated C objects, the Wasm runtime's Rust library, objects, archive
-and link, and the Test262 input index. Eval-compiler bakes travel with them. The
-packaged CLI check reuses a portable wire keyed by the eval
-compiler sources and the bootstrap compiler that produces it. The ThinLTO cache
-rides along after the bakes, newest entries first, because a production link
-otherwise recompiles every module. The Rust sources rarely change
-while every native job otherwise rebuilds each Cargo feature set with fat LTO. The
-overlay partitions functions into translation units: image indices live in separate
-link-table units, so a compiler edit recompiles the units it touches. Test fixtures
-emit the same C until the compiler
-changes what they compile to, so their objects survive most commits as well.
-`scripts/ci-native-cache.ts` moves only those entries. The Rust libraries, runtime
-objects and archives, overlay objects and bakes are the same for every job of a lane,
-so each lane (sanitizer or ordinary, per platform) keeps them in one shared snapshot:
-every job restores it, and one job per lane saves it (the first Linux native and
-sanitizer check shards, the macOS smoke job, and the first macOS remainder sanitizer
-shard). Each job also restores the newest snapshot of its own line, which holds only
-what the shared snapshot lacks: fixture objects, Wasm stages, ThinLTO entries, the
-linked product CLI, and the library variants peculiar to that job. The owner
-compares against the shared snapshot it just exported, so libraries over the
-shared budget can still fit in its job line. On `main`, a job saves its line when
-the set changed, within 3 GiB. Bakes
-and actions the job read come first, followed by the member objects of the runtime
-and eval archives it used. An archive hit skips those object lookups, but a later C
-edit can reuse the unchanged members. Next come ThinLTO entries in a line or other
-recent bakes in a shared snapshot, then older actions. A job that succeeded read
-everything its next run needs, so its snapshots keep only what it read or built:
-the previous job's reads, bakes of earlier compiler revisions and, where the file
-system records reads as on Linux, ThinLTO entries no link read are dropped. A job
-that restored the linked product CLI keeps its recent ThinLTO entries for the next
-link. A failed job keeps unread entries, so the run after it starts warm. The export
-log reports the bytes in each group and stage, and how much of the ThinLTO cache the
-job read and wrote. The newest compressed snapshot of every line and lane has to fit the repository's cache
-allowance: when it does not, GitHub evicts whole lines and their jobs start cold.
-After saving, a job deletes every older snapshot of its line: GitHub evicts the least
-recently used entries, and a superseded snapshot counts as used when it was saved or
-restored, so keeping it would evict the newest snapshot of a line that runs less
-often. Overlapping runs of one line each save one, so the job removes them all, not
-only the one it restored, once it has confirmed its replacement exists. Cancelled
-runs save nothing.
-A restored action that no longer matches is simply never read; the weekly
-native-remainder run stays cold so cache identity defects still surface. Native linked binaries, frontend artifacts, Zig outputs, and
-the managed cache are not stored: a test binary is tens of megabytes, and a developer
-cache can exceed the repository's 10 GB Actions allowance.
-Gate reports are retained on success and failure for seven days,
-including their tested source identity. The standards lane alone prepares the
-Test262 corpus. Release workflows remain separate.
+CI caches npm downloads, the pinned Test262 corpus, and the runtime pack's Rust
+libraries, C objects and archives. `scripts/ci-native-cache.ts` keeps one shared
+snapshot per lane and platform, and a snapshot per job line with what the shared one
+lacks. After saving, a job deletes older snapshots of its line, because GitHub evicts
+the least recently used entry. The weekly native-remainder run stays cold so cache
+identity defects still surface. Test binaries and the managed cache are not stored: a
+developer cache can exceed the repository's 10 GB Actions allowance. Gate reports are
+retained on success and failure for seven days, including their tested source identity.
+The standards lane alone prepares the Test262 corpus. Release workflows remain separate.
 
-Every push to `main` whose CI run passes also runs the complete compiled/normal
-Test262 corpus in the Test262 workflow, started after CI so its jobs never queue the
-gate. Four jobs each run both language variants over an interleaved quarter of the
-corpus (`scripts/test262.ts --shard INDEX/COUNT`) and check it against the committed
-baseline. A report job then merges the four combined reports with
-`scripts/test262-merge.ts`, which refuses a missing, repeated or overlapping quarter
-and quarters with different plans or frozen inputs, into the same complete report
-a full run writes with every quarter's inventory listed, and retains it for fourteen days.
-It then audits the four quarters with `scripts/test262-audit.ts`; a failed audit fails
-the run and blocks a baseline refresh.
-The shard jobs prepare the runtime pack with the pinned toolchain, restore the
-standards lane's native cache line without saving their own, because that lane
-prepares the same eval-enabled runtime, and use every runner core instead of the
-default half. A manually dispatched run has its own concurrency group per branch, so
-it never replaces `main`'s waiting run. For push-triggered runs the report job maintains
-one open issue named `Automated Test262 regressions` that lists every current
-regression. It closes the issue after the next regression-free run and never
-reopens a closed one: a later regression opens a new issue. It also commits
-`scripts/test262.json` when the complete report has no regressions and newly passing
-tests, as long as the tested revision is still `main`. Regressions are never accepted
-into the baseline. Manually dispatched runs check the existing baseline without
-changing it or touching the issue.
+Every push to `main` whose CI run passes also runs the complete compiled/normal Test262
+corpus in the Test262 workflow, started after CI so its jobs never queue the gate. Four
+jobs each run both language variants over an interleaved quarter of the corpus
+(`scripts/test262.ts --shard INDEX/COUNT`) and check it against the committed baseline.
+A report job then merges the four combined reports with `scripts/test262-merge.ts`,
+which refuses a missing, repeated or overlapping quarter and quarters with different
+plans or frozen inputs, into the same complete report a full run writes with every
+quarter's inventory listed, and retains it for fourteen days. It then audits the four
+quarters with `scripts/test262-audit.ts`; a failed audit fails the run and blocks a
+baseline refresh. The shard jobs prepare the runtime pack with the pinned toolchain,
+restore the standards lane's native cache line without saving their own, because that
+lane prepares the same runtime pack, and use every runner core instead of the default
+half. A manually dispatched run has its own concurrency group per branch, so it never
+replaces `main`'s waiting run. For push-triggered runs the report job maintains one open
+issue named `Automated Test262 regressions` that lists every current regression. It
+closes the issue after the next regression-free run and never reopens a closed one: a
+later regression opens a new issue. It also commits `scripts/test262.json` when the
+complete report has no regressions and newly passing tests, as long as the tested
+revision is still `main`. Regressions are never accepted into the baseline. Manually
+dispatched runs check the existing baseline without changing it or touching the issue.
 
 A run is named after the commit it tested, because a run started after CI records the
 `main` of that moment as its head, and the report job annotates it with the regression
@@ -491,28 +431,20 @@ artifact identities or permit reuse of previous test verdicts.
 
 Each test-suite execution prints a retained machine-readable report at
 `.cache/mal-build/test-suite/runs/<run-id>/report.json`. In-progress reports are updated
-in that run directory; completed reports are retained across subsequent runs. The
-latest report is also published atomically at `report-<tier>[-<lane>].json` for discovery.
+in that run directory; completed reports are retained across subsequent runs. The latest
+report is also published atomically at `report-<tier>[-<lane>].json` for discovery.
 Native-remainder runs use `report-full-native-remainder[-<lane>].json` so they never
-replace the latest complete full-gate report.
-Reports record the Git revision, dirty state, a content digest of tracked and
-non-ignored untracked files, host/Node/compiler versions, exact selection, completion,
-and verdict. The source is captured before and after execution; changed content
-returns a failure and cannot establish acceptance. Git checkout roots are required.
-Reports record exact stage wall times,
-exit status, and native fixture spans for frontend work, C/Rust artifacts, generated
-objects, linking, and execution, including cache hit/miss counts and the 20 slowest
-spans. Vitest forks write process-local JSONL while running, so telemetry does not
-serialize the native suite; reports count the contributing processes explicitly.
-Test verdicts and program output are recomputed. Test262 keeps the pack and its
-runner in the shared cache. Each invocation uses a temporary compiler store shared
-by its workers and removes the store and generated products when it finishes.
-
-Generated-object telemetry records each generated C unit and driver independently:
-source bytes, compile wall and CPU time, peak compiler RSS when the host exposes it,
-object bytes, and shared-cache hit or miss. The enclosing native phases report the
-parallel C-to-object wall time and final-link wall time separately; a cache hit has no
-compile-resource sample rather than attributing cached work to the current build.
+replace the latest complete full-gate report. Reports record the Git revision, dirty
+state, a content digest of tracked and non-ignored untracked files, host/Node/compiler
+versions, exact selection, completion, and verdict. The source is captured before and
+after execution; changed content returns a failure and cannot establish acceptance. Git
+checkout roots are required. Reports record exact stage wall times, exit status, and
+native fixture spans for building and running, including the 20 slowest spans. Vitest
+forks write process-local JSONL while running, so telemetry does not serialize the
+native suite; reports count the contributing processes explicitly. Test verdicts and
+program output are recomputed. Test262 keeps the pack and its runner in the shared
+cache. Each invocation uses a temporary compiler store shared by its workers and removes
+the store and generated products when it finishes.
 
 ## Policies
 
@@ -707,26 +639,24 @@ isolation between consecutive cases, and realms and agents on both backends.
 
 The full gate uses these deliberately non-Cartesian standards dimensions:
 
-| Selection                   | Backend  | Runtime mode                      |
-| --------------------------- | -------- | --------------------------------- |
-| Complete Test262 corpus     | Compiled | Normal                            |
-| GC high-risk strict/default | Compiled | `MAL_GC_STRESS=1 MAL_GC_VERIFY=1` |
-| GC sloppy eval/environment  | Compiled | `MAL_GC_STRESS=1 MAL_GC_VERIFY=1` |
-| Complete curated WPT set    | Compiled | Normal                            |
-| WPT smoke cross-section     | Wire     | `MAL_GC_STRESS=1 MAL_GC_VERIFY=1` |
+| Selection                   | Backend     | Runtime mode                      |
+| --------------------------- | ----------- | --------------------------------- |
+| Complete Test262 corpus     | Compiled    | Normal                            |
+| GC high-risk strict/default | Compiled    | `MAL_GC_STRESS=1 MAL_GC_VERIFY=1` |
+| GC sloppy eval/environment  | Compiled    | `MAL_GC_STRESS=1 MAL_GC_VERIFY=1` |
+| Complete curated WPT set    | Compiled    | Normal                            |
+| WPT smoke cross-section     | Interpreted | `MAL_GC_STRESS=1 MAL_GC_VERIFY=1` |
 
-Wire executions cache compiler artifacts but always execute every selected test
-in a fork-isolated standard runtime. The full gate additionally runs the macOS leak
-audit. Native sanitizer coverage is already part of the disjoint smoke/check/full
-partition. "Full WPT" means every test in the pinned server-runtime curated corpus,
-not the complete browser WPT repository.
+The full gate additionally runs the macOS leak audit. Native sanitizer coverage is
+already part of the disjoint smoke/check/full partition. "Full WPT" means every test in
+the pinned server-runtime curated corpus, not the complete browser WPT repository.
 
-The Test262 GC dimensions preserve collection at every gated safepoint in the
-selected program. While that program invokes runtime compilation, the self-hosted
-compiler uses `MAL_EVAL_GC_STRESS_INTERVAL=1000`; native fixtures inherit the same
-cadence from the harness `STRESS_ENV`, and the dedicated native root-safety test
-uses it too. This avoids thousands of full heap verifications per eval without
-weakening stress once the generated entry starts executing.
+The Test262 GC dimensions preserve collection at every gated safepoint in the selected
+program. While that program invokes runtime compilation, the runtime compiler uses
+`MAL_EVAL_GC_STRESS_INTERVAL=1000`; native fixtures inherit the same cadence from the
+harness `STRESS_ENV`, and the dedicated native root-safety test uses it too. This avoids
+thousands of full heap verifications per eval without weakening stress once the
+generated entry starts executing.
 
 A process grants at most two GC helper threads at once, fewer on a host with fewer
 spare CPUs. `MAL_GC_HELPERS=N` lowers that bound, and `0` leaves all marking to the
@@ -736,15 +666,14 @@ every safepoint leaves the rest of a shared runner to the tests beside it. Races
 several helpers stay with unstressed runs, including the GC suite's helper fixtures,
 which Extended CI also runs under ThreadSanitizer.
 
-The Test262 GC spine is risk-based rather than a second semantic regression pass.
-Its manifest names async/suspended frames, iterator cleanup, eval/private/super
-environments, realm wrappers, detachable/resizable backing stores, weak and
-finalization edges, re-entrant callbacks, and Rust-backed RegExp/Intl/Temporal
-handles. Default cases run once under strict parsing; a separate three-case sloppy
-manifest pays for the second frontend only where eval/environment semantics differ.
-The broader smoke+check stress matrix remains available on demand as
-`npm run test262:gc:broad`; run it after changing the collector or root contracts
-and before deliberately revising the spine.
+The Test262 GC spine is risk-based rather than a second semantic regression pass. Its
+manifest names async/suspended frames, iterator cleanup, eval/private/super
+environments, realm wrappers, detachable/resizable backing stores, weak and finalization
+edges, re-entrant callbacks, and Rust-backed RegExp/Intl/Temporal handles. Default cases
+run once under strict parsing; a separate three-case sloppy manifest pays for a second
+parse only where eval/environment semantics differ. The broader smoke+check stress
+matrix remains available on demand as `npm run test262:gc:broad`; run it after changing
+the collector or root contracts and before deliberately revising the spine.
 
 "Complete native coverage" means every authored `tests/native/**/*.test.ts` file
 in its owning normal or sanitizer-primary dimension, the Rust runtime unit suite
@@ -800,8 +729,8 @@ Inside the export, the check:
   smoke program through its allocation and exception paths
 - prepares the pack again on the unchanged tree and requires zero rebuilt objects
 - records every module Node loads and fails on a file outside the export and its
-  dependencies, on the package resolving itself, on compiler sources other than the
-  pack ABI, or on a source the old compiler's removal deleted
+  dependencies, on the package resolving itself, or on compiler sources other than the
+  pack ABI
 - requires an unsupported compilation to fail with `MAL_COMPILER_UNAVAILABLE` and
   leave its destination untouched
 
@@ -857,9 +786,9 @@ invocation and remove it on success, failure, or handled interruption. Locally i
 under `test-tmp/` in the Maligator cache base directory, beside the layout generations
 `cache clear --all` removes, so a crashed run leaves its scratch in one known place; on
 CI it uses the runner's temporary directory. Fixtures stay outside every project so
-module resolution cannot reach the repository's `package.json` or `node_modules`. Use `--keep-artifacts` to retain generated
-sources and binaries for diagnosis; the runner prints the path.
-Reports and the shared build cache remain outside that disposable directory.
+module resolution cannot reach the repository's `package.json` or `node_modules`. Use
+`--keep-artifacts` to retain binaries for diagnosis; the runner prints the path. Reports
+and the shared build cache remain outside that disposable directory.
 
 Each native test file owns nested scratch for temporary files and default harness
 outputs. Cleanup runs after that file's teardown, so completed files do not accumulate
@@ -890,28 +819,16 @@ cache (free space plus its own size) it is 100 GiB, pruned back to 40 GiB.
 (`CI=true`) skip it, since they are discarded after each job and save their cache
 explicitly.
 
-Maintenance runs beside other commands, including long-running `dev` and `run`
-processes in other projects. It never removes an entry used in the last hour (ten
-minutes on a nearly full volume) or scratch that belongs to a running process, and a
-read that races removal before it pins a path sees a cache miss. Artifact-store blobs,
-frontend images, and worker manifests live in versioned directories outside older
-sweepers' managed families. Publication pins keep a manifest and its backing files
-available to a concurrent sweep until its next inventory. Development rebuilds keep
-the last good generation pinned until it is replaced and its application has stopped.
-Generations that share a path keep its pin until the last consumer has stopped. Test
-sessions release pins after closing the images they retire. Other commands hold
-paths through process exit so a linker or runner can still open them.
-Linked binaries use a shorter recency window: each native test links its own, about 100 MB, and a source change makes a
-tree's earlier ones unreachable, so maintenance evicts them least recently used first,
-before other actions, once they have been unused for two minutes. Rerunning a test
-file soon after keeps its binaries; relinking one costs about half a second. A process
-removes its own scratch, such as the development runners it links under
-`work/local-runner/<pid>-…`, when it exits or a termination signal ends it. Scratch
-left behind by a killed or crashed process is removed by every maintenance run and
-prune, regardless of the budget. The sweep also reclaims temporary publication files
-left by finished publishers. The linker's ThinLTO cache and
-[Zig's local cross-build cache](native-builds.md#cache-layout) are managed families.
-Zig's local outputs are eligible when no cross build holds their lease.
+Maintenance runs beside other commands, including long-running `dev` and `run` processes
+in other projects. It never removes an entry used in the last hour (ten minutes on a
+nearly full volume) or scratch that belongs to a running process, and a read that races
+removal before it pins a path sees a cache miss. Artifact-store blobs and worker
+manifests live in versioned directories. Other commands hold paths through process exit
+so a linker or runner can still open them. Scratch left behind by a killed or crashed
+process is removed by every maintenance run and prune, regardless of the budget. The
+sweep also reclaims temporary publication files left by finished publishers. [Zig's
+local cross-build cache](native-builds.md#cache-layout) is a managed family. Zig's local
+outputs are eligible when no cross build holds their lease.
 
 Inspect usage, the budget and the last maintenance with `maligator cache status`;
 preview or apply reclamation with `maligator cache prune --dry-run` and
@@ -927,22 +844,20 @@ Build, test, standards, benchmark, and quality commands hold process leases, whi
 `maligator cache status` lists. Stale lease files are removed only after confirming
 their process is gone, and test verdicts are never cached. Cache hits touch their
 artifact directory so retention follows actual reuse. `maligator cache clear --all`
-removes every Maligator cache-layout generation, refuses to run while a command holds
-a lease, and retains no readers for old formats.
-WPT removes its per-run native scratch tree on exit; pass
-`--keep-artifacts` only when debugging generated sources or binaries.
+removes every Maligator cache-layout generation, refuses to run while a command holds a
+lease, and retains no readers for old formats. WPT removes its per-run native scratch
+tree on exit; pass `--keep-artifacts` only when debugging binaries.
 
 ## Differential fuzzing
 
-The [nightly workflow](../.github/workflows/fuzz.yml) replays open fuzz issues
-while it compares deterministic JavaScript programs under Node and a production
-Maligator build. A different value, or a production build or run that fails where Node
-completes, triggers production interpreted and development builds that classify
-it. Each case records labeled values and the configurations that agree. The
-workflow keeps the observations and incomplete stages in its artifacts.
-A crash signal in a production build or run is a finding like a different value.
-SIGKILL, SIGTERM, SIGINT and SIGHUP come from the runner, such as the OOM killer,
-so they count as infrastructure.
+The [nightly workflow](../.github/workflows/fuzz.yml) replays open fuzz issues while it
+compares deterministic JavaScript programs under Node and a production Maligator build.
+A different value, or a production build or run that fails where Node completes,
+triggers an interpreted portable image and a development build that classify it. Each
+case records labeled values and the configurations that agree. The workflow keeps the
+observations and incomplete stages in its artifacts. A crash signal in a production
+build or run is a finding like a different value. SIGKILL, SIGTERM, SIGINT and SIGHUP
+come from the runner, such as the OOM killer, so they count as infrastructure.
 
 Each program builds in its own directory. Cases that replace a built-in method
 or override an array's iterator use `engine.primordials: "mutable"`. They restore
@@ -999,10 +914,10 @@ like an application than a benchmark:
   declaring it, a named function expression that recurses through its own name, or a
   block that declares a new class whose method evaluates the operation, or a read
   function that first runs deterministic scaffolding: branches over a counter, local
-  records, a short bounded loop and a nested helper call, enough to cross Core's
+  records, a short bounded loop and a nested helper call, enough to cross the compiler's
   inline limit. Half the time some of these statements instead call distinct small
-  helpers that Core inlines one by one, and at the largest sizes their inlines pass
-  Core's per-caller budget for generated code. Independently, half the time the
+  helpers that the compiler inlines one by one, and at the largest sizes their inlines
+  pass its budget per caller. Independently, half the time the
   scaffolding moves values between representations the way application code does: a
   double accumulator with fractional steps folded back into the integer checksum, a
   value that is an integer on some passes and a fraction or `-0` on others, a local
@@ -1037,7 +952,7 @@ like an application than a benchmark:
   alternates between two helpers that read in different statement contexts, a call site
   picked by the previous read's result, a helper that runs the same kind of scaffolding
   before it reads, or a method call site that cycles through more classes and object
-  literal shapes than Core inlines candidates for or a cache row keeps layouts of;
+  literal shapes than the compiler inlines candidates for or a cache row keeps layouts of;
 - for asynchronous operations, a call through an await loop, a `try` with an awaited
   `finally`, two async frames, or a promise chain that calls `read()`. The phase
   records how often execution resumes on the chosen path;
@@ -1149,32 +1064,29 @@ eight `fuzz-perf` issues are open. Closing a recovered slowdown frees a slot in 
 Before closing an issue, reconciliation posts the replay results, the relevant commits
 since the last recorded failure and a link to the replay run.
 
-Run the replay command in the issue from a trusted checkout with full main
-history. It regenerates and checks the recorded source. Performance replays
-use `--perf --iterations BEFORE,AFTER` to confirm at the original loop counts.
-A manual dispatch accepts `scope`, `cases`, `seed_base` and `dry_run`. The
-default `discover` scope only looks for new cases and closes nothing; `full`
-also replays open issues and checks CLI replay across configurations. Replay
-installs the native toolchain only when an issue is open. Each batch builds its selected
-eval runtime configurations before starting the case budget. Discovery groups cases that
-need the same eval runtime on one shard and fills the remaining capacity with ordinary
-cases. The summary lists cases
-the batch deadline cut short. Engine timeouts still fail the batch or produce findings.
-Keep dry run enabled
-to preview issue decisions. The summary shows family coverage and
-the largest measurable screen ratios. Each shard's JSONL artifact retains
-the case seed, build times, phase timings and confirmation samples.
+Run the replay command in the issue from a trusted checkout with full main history. It
+regenerates and checks the recorded source. Performance replays use `--perf --iterations
+BEFORE,AFTER` to confirm at the original loop counts. A manual dispatch accepts `scope`,
+`cases`, `seed_base` and `dry_run`. The default `discover` scope only looks for new
+cases and closes nothing; `full` also replays open issues and checks CLI replay across
+configurations. Replay installs the native toolchain only when an issue is open. Each
+batch builds its selected eval runtime packs before starting the case budget. Discovery
+groups cases that need the same eval runtime pack on one shard and fills the remaining
+capacity with ordinary cases. The summary lists cases the batch deadline cut short.
+Engine timeouts still fail the batch or produce findings. Keep dry run enabled to
+preview issue decisions. The summary shows family coverage and the largest measurable
+screen ratios. Each shard's JSONL artifact retains the case seed, build times, phase
+timings and confirmation samples.
 
-The new compiler's register allocator has a fuzzer of its own. It generates seeded
-programs that keep more values live than there are registers, across calls with up to
-twelve arguments, recursion, closures over mutable locals, handlers around
-throwing callees and allocation in loops. Each program builds in-process through the
-driver as an arm64 executable with allocated registers, a spill-only executable and a
-portable image, and each must print what Node prints and exit alike, also under
-`MAL_GC_STRESS`. A mismatch is reduced while it persists, and the run directory under
-`.cache/regalloc-fuzz/` keeps its seed with the original and reduced programs.
-`--print` shows the program of a seed, and `tests/poc/regalloc-fuzz.test.ts` keeps a
-fixed sample in the driver lane.
+The register allocator has a fuzzer of its own. It generates seeded programs that keep
+more values live than there are registers, across calls with up to twelve arguments,
+recursion, closures over mutable locals, handlers around throwing callees and allocation
+in loops. Each program builds in-process through the driver as an arm64 executable with
+allocated registers, a spill-only executable and a portable image, and each must print
+what Node prints and exit alike, also under `MAL_GC_STRESS`. A mismatch is reduced while
+it persists, and the run directory under `.cache/regalloc-fuzz/` keeps its seed with the
+original and reduced programs. `--print` shows the program of a seed, and
+`tests/poc/regalloc-fuzz.test.ts` keeps a fixed sample in the driver lane.
 
 ```sh
 node bench/poc/regalloc-fuzz/run.ts --seed 42 --count 200
@@ -1196,33 +1108,16 @@ correctness work instead of hand-maintained counts.
 
 ## Inventory captures
 
-To see whether a local change alters the descriptor graph, capture every mode and
-compare it with the recorded audit for the host target:
+`contracts/primordials/` holds the captured descriptor graph per platform, which the
+catalog is generated from. No build produces the inventory program that takes a new
+capture. Audit the existing captures and generate the catalog from a capture directory
+with:
 
 ```sh
-node scripts/primordial-inventory.ts --all .cache/primordial-inventory
-node scripts/primordial-inventory-audit.ts --check .cache/primordial-inventory
+node scripts/primordial-inventory-audit.ts --check <captures>
+node scripts/generate-primordial-catalog.ts <captures>
 ```
 
-A single mode or `--shard=INDEX/COUNT` replaces `--all` for a partial capture. A
-complete capture on the catalog target (macOS ARM) regenerates the catalog as the
-workflow does. Generation rejects captures whose source digest differs from the
-checkout, so capture and regenerate before any other edit:
-
-```sh
-node scripts/generate-primordial-catalog.ts .cache/primordial-inventory
-```
-
-Generated C embeds catalog node indices, so generation keeps the
-numbering of the checkout's committed catalog: new nodes take the next indices and a
-removed node leaves an unavailable row, which generation counts. A refresh then
-recompiles only the generated units that use what changed. `--renumber` numbers the
-nodes without unavailable rows, which recompiles every generated unit once.
-
-`configurations.json` keeps a separate audit per platform and architecture. Importing
-a target's captures records its audit without regenerating the catalog, and keeps the
-audits of other targets:
-
-```sh
-node scripts/primordial-inventory-audit.ts .cache/primordial-inventory
-```
+Generation keeps the numbering of the committed catalog: new nodes take the next indices
+and a removed node leaves an unavailable row, which generation counts. `--renumber`
+numbers the nodes without unavailable rows.

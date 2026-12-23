@@ -57,7 +57,7 @@ const site = serveAsset(embedDirectory("../public"), {
 serve({ port: 3000, fetch: site });
 ```
 
-`fallback` answers paths that name no file, as a client-side router expects. `immutable` marks content-hashed files as cacheable forever; other files revalidate. `prefix` serves the directory below a path, such as `/static`. A production build stores Brotli and gzip copies of the text files a program serves and picks one by `Accept-Encoding`.
+`fallback` answers paths that name no file, as a client-side router expects. `immutable` marks content-hashed files as cacheable forever; other files revalidate. `prefix` serves the directory below a path, such as `/static`. A build stores Brotli and gzip copies of the text files a program serves and picks one by `Accept-Encoding`.
 
 When `serveAsset` is the whole handler, the server answers in native code without running JavaScript for each request. Call the handler from your own `fetch` to combine it with routes:
 

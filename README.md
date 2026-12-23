@@ -2,10 +2,10 @@
 
 # Maligator
 
-An ahead-of-time JavaScript compiler and native runtime. Maligator compiles
-JavaScript and erasable TypeScript to C and links it with its runtime into a
-standalone executable. Configure language features such as eval and Intl.
-Production builds link supported Web APIs and Node.js modules by use.
+An ahead-of-time JavaScript compiler and native runtime. Maligator compiles JavaScript
+and erasable TypeScript to machine code and links it with its runtime into a standalone
+executable. Configure language features such as eval and Intl. Builds link supported Web
+APIs and Node.js modules by use.
 
 Maligator is an experimental alpha. Check
 [compatibility](https://maligator.ddv.tools/compatibility) before relying on a Web
@@ -33,23 +33,17 @@ maligator build --production
 ```
 
 `init` creates `maligator.build.ts` and, when no entry point exists yet, a starter
-`src/index.ts`. `run` compiles a development image and executes it. `build` produces
-a native executable and prints its path. See
-[Getting started](https://maligator.ddv.tools/guides/getting-started) for the full
-walkthrough.
+`src/index.ts`. `run` builds the application and runs it. `build` produces a native
+executable and prints its path. See [Getting
+started](https://maligator.ddv.tools/guides/getting-started) for the full walkthrough.
 
-## Native toolchain
+## Linker
 
-The npm platform package includes runners for `run`, `dev`, and `test`. Projects
-with a matching configuration and no C bindings can use them without a local
-toolchain.
-
-`build --production` compiles C on the build host and uses the packaged Rust
-archives when they match the target and configuration. It downloads a pinned Zig
-release if it cannot use the host compiler or an existing Zig installation.
-`maligator doctor --verbose` reports the selected compiler or planned download.
-See [Set up native builds](https://maligator.ddv.tools/guides/native-toolchain)
-for local runtime builds and cross-builds.
+The npm platform package includes the prebuilt runtime. Builds link your program against
+it, with Apple's `ld` on macOS and `ld.lld` on Linux. Install Apple's command-line tools
+or LLD first. See [Set up native
+builds](https://maligator.ddv.tools/guides/native-toolchain) for the linker and for
+other targets.
 
 ## Documentation
 

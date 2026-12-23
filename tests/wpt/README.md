@@ -52,11 +52,10 @@ npm run test:wpt -- \
   --backend interpreted
 ```
 
-Accepted modes are `normal` and `gc-stress`; accepted backends are `compiled`,
-`interpreted`, and `wire`. An explicitly requested mode that a selected manifest entry
-does not declare is an error. `compiled` links a native executable; `interpreted` builds
-a portable image and runs it through the runtime's image runner. No product exists for
-`wire`, so requesting it fails before anything is built.
+Accepted modes are `normal` and `gc-stress`; accepted backends are `compiled` and
+`interpreted`. An explicitly requested mode that a selected manifest entry does not
+declare is an error. `compiled` links a native executable; `interpreted` builds a
+portable image and runs it through the runtime's image runner.
 
 `--policy bail` stops after the first unexpected execution and writes a partial
 report. `--policy complete` is the default for the leaf runner and always writes
@@ -121,7 +120,6 @@ numbers while reporting the upstream harness error, and correlates
 `WPT_START`/`WPT_RESULT` records by numeric ID. It does not attempt full browser
 harness emulation.
 
-Uncurated candidates are tracked in [TODO.md](../../TODO.md). Assess each against the
-current runtime and runner before adding it. Adding a curated path requires reviewing
-server-main applicability, metadata and support dependencies, fixture hashes,
-declared modes, variant behavior, and adapter API use.
+Assess a candidate against the current runtime and runner before adding it. Adding a
+curated path requires reviewing server-main applicability, metadata and support
+dependencies, fixture hashes, declared modes, variant behavior, and adapter API use.

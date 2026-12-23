@@ -74,13 +74,9 @@ export const guideGroups: ReadonlyArray<DocGroup> = [
 			[
 				"native-toolchain",
 				"Set up native builds",
-				"Check compiler selection and set up local runtime builds and cross-builds.",
+				"Install the linker and build for another target.",
 			],
-			[
-				"production",
-				"Build for production",
-				"Create a native executable or deployable artifact.",
-			],
+			["production", "Build for production", "Create a native executable and deploy it."],
 		],
 	},
 	{
@@ -146,11 +142,6 @@ export const guideGroups: ReadonlyArray<DocGroup> = [
 		label: "Diagnose",
 		entries: [
 			[
-				"profiling",
-				"Profile an application",
-				"Capture CPU, allocation, and GC evidence.",
-			],
-			[
 				"troubleshooting",
 				"Troubleshooting",
 				"Diagnose configuration, build, and runtime failures.",
@@ -184,7 +175,7 @@ export const referenceGroups: ReadonlyArray<DocGroup> = [
 			[
 				"application",
 				"maligator:application",
-				"Notify the development supervisor when startup is complete.",
+				"Tell `maligator dev` when startup is complete.",
 			],
 			[
 				"workers",

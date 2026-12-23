@@ -24,18 +24,17 @@ For a project-local installation, use `npm install --save-dev @maligator/cli@alp
 maligator run src/index.ts
 ```
 
-The starter prints `Hello, Maligator`. By default, `run` leaves stdout for the program's output. Edit `src/index.ts` to change it, or omit the path to use the entry from the build config. The npm package can run projects with the default configuration without a local toolchain.
+The starter prints `Hello, Maligator`. By default, `run` leaves stdout for the program's output. Edit `src/index.ts` to change it, or omit the path to use the entry from the build config. Linking needs Apple's command-line tools on macOS, or `ld.lld` on Linux.
 
 Run commands from this directory. Entries and config paths resolve from the working directory; Maligator does not look for configuration in parent directories.
 
 ## Build a native executable
 
 ```shell
-maligator doctor --verbose
 maligator build --production
 ```
 
-`doctor` reports the production compiler or the Zig download it plans to use. See [Set up native builds](/guides/native-toolchain) for toolchain selection and when to install local tools. A successful build prints the executable path. Launch that path directly.
+See [Set up native builds](/guides/native-toolchain) to install the linker. A successful build prints the executable path. Launch that path directly.
 
 If `run` reports a missing entry, check `entry` in `maligator.build.ts` or pass it explicitly: `maligator run src/index.ts`.
 

@@ -26,15 +26,15 @@ Use supported Web APIs and `node:` or `maligator:` modules directly. Maligator c
 
 By default, an unhandled promise rejection is reported. It exits with status 1 under the Node personality. With the Web personality or no personality, the rejection alone leaves the exit status at 0.
 
-Built-ins and their global bindings are locked by default. Assigning to a locked binding throws a `TypeError`, including in non-strict code. Set `engine.primordials: "mutable"` if your application replaces global bindings or modifies built-in objects and prototypes. The CLI prepares a runtime pack for the chosen policy.
+Built-ins and their global bindings are locked by default. Assigning to a locked binding throws a `TypeError`, including in non-strict code. Set `engine.primordials: "mutable"` if your application replaces global bindings or modifies built-in objects and prototypes. This needs a CLI from a source checkout, since the npm package ships locked built-ins only.
 
 RegExp is enabled by default. With `engine.regexp: false`, the RegExp constructor is unavailable and using a regular expression literal, `match`, `matchAll`, or `search` where a regular expression is needed throws a `TypeError` at runtime. String-only operations and custom symbol methods remain available.
 
 Set `engine.temporal: true` or `engine.intl.enabled: true` to allow those globals. An empty `engine.intl.features` list allows all services. With a nonempty list, the namespace exposes `Intl.Locale` and the selected services that the program can reach. Locale-sensitive methods use their built-in fallback if the corresponding service is unavailable.
 
-Set `engine.eval: true` to compile source at run time with `eval`, `Function`, and the other function constructors, on every build target. The executable then carries the runtime compiler: a macOS arm64 executable is about 37 MB, the first eval takes about 30 ms, and it raises peak memory by about 100 MB. The runtime compiler works in a private realm, so an eval-enabled program runs on the realms runtime. That runtime skips some fast paths for built-ins, so hot code that calls global built-ins can run noticeably slower. `ShadowRealm` stays hidden unless `engine.realms: true` exposes it. `engine.eval: "compile-check"` keeps eval off at run time and fails the build where the source calls the global `eval` or `Function`, or constructs with `new Function`.
+Set `engine.eval: true` to compile source at run time with `eval`, `Function`, and the other function constructors, on every build target. The executable then carries the runtime compiler: a macOS arm64 executable is about 37 MB, the first eval takes about 30 ms, and it raises peak memory by about 100 MB. The runtime compiler works in a private realm, so an eval-enabled program runs on the realms runtime. That runtime skips some fast paths for built-ins, so hot code that calls global built-ins can run noticeably slower. `ShadowRealm` stays hidden unless `engine.realms: true` exposes it, which also needs a CLI from a source checkout. `engine.eval: "compile-check"` keeps eval off at run time and fails the build where the source calls the global `eval` or `Function`, or constructs with `new Function`.
 
-Production builds link language and host components by use, including the RegExp matcher, Unicode normalization, Temporal, Intl services, TLS, and compression. They also link Ada and the C++ runtime when a retained API needs the URL parser. Shared runners and the GNU linker fallback include Ada so they can resolve additional references. See the [native build reference](https://github.com/dirkdev98/maligator/blob/main/docs/native-builds.md#rust-archive).
+Builds link language and host components by use, including the RegExp matcher, Unicode normalization, Temporal, Intl services, TLS, and compression. They also link Ada and the C++ runtime when a retained API needs the URL parser. See the [native build reference](https://github.com/dirkdev98/maligator/blob/main/docs/native-builds.md#rust-archive).
 
 Reflective access such as `Object.keys(globalThis)` or `globalThis[name]` keeps globals that the compiler cannot rule out. Enabling runtime compilation also retains global APIs such as `URL` and `Buffer`, and the allowed language components, even if the entry only calls `ShadowRealm.evaluate`. A ShadowRealm evaluates source against its own global object.
 
@@ -42,23 +42,12 @@ Code from `new Function`, indirect eval such as `(0, eval)(source)`, and the oth
 
 The [configuration reference](/api/build#MaligatorBuildConfig) lists each default and interaction. [Compatibility](/compatibility) lists supported Web and Node APIs.
 
-## Replace a module specifier
-
-```typescript maligator.build.ts
-import { defineBuild } from "@maligator/cli";
-
-export default defineBuild({
-	entry: "src/index.ts",
-	modules: { aliases: { "app-store": "./src/store.ts" } },
-});
-```
+## Choose package export conditions
 
 Package exports match the conditions `maligator` and `node`, the importing syntax’s `import` or `require` condition, and `default`. Set `modules.conditions` to replace the leading conditions.
-
-Aliases replace exact specifiers before resolution. They are not prefix mappings or TypeScript `paths` configuration. Create the replacement module before building.
 
 ## Check a configuration failure
 
 For `config file not found`, verify the working directory and `--config` path. For an unknown field, check the full field path in the diagnostic against [the reference](/api/build). Locale-data filtering is not implemented: `engine.intl.languages` must remain empty.
 
-Assets are declared in source; follow [Embed files](/guides/assets). See [Build for production](/guides/production) for target and artifact options.
+Assets are declared in source; follow [Embed files](/guides/assets). See [Build for production](/guides/production) for target options.

@@ -30,12 +30,15 @@ and a resource manifest are generated under `.cache/documentation/plain`. All
 internal links and fragments are checked during generation. Plain previews support
 symbol lookup; they contain neither Shiki markup nor a Pagefind index.
 
-`npm run site:update` also updates Overview and Compatibility HTML. Those
-tracked outputs remain owned by `templates/` and `scripts/site-data.ts`.
-Documentation HTML is generated only in ignored staging. Do not restore the retired
-`maligator-*.html` outputs or commit a search index.
+`npm run site:update` also updates Overview and Compatibility HTML. Those tracked
+outputs remain owned by `templates/` and `scripts/site-data.ts`. Documentation HTML is
+generated only in ignored staging. Don't commit generated documentation or a search
+index.
 
 ## Prepare the container
+
+`site:build` and `site:container` stop with `MAL_COMPILER_UNAVAILABLE`, because the
+build script doesn't use the current compiler.
 
 ```shell
 npm run site:container
@@ -53,10 +56,6 @@ Use `npm run site:container -- --target aarch64-unknown-linux-gnu` for an ARM64 
 container. The prepared Docker context is printed at completion. Build the image
 from that context with the matching Docker platform. Container preparation does not
 publish or deploy it.
-
-Building the server is not available with the new compiler yet, so `site:build` and
-`site:container` stop with `MAL_COMPILER_UNAVAILABLE` before they refresh any
-generated site data.
 
 The [**Deploy website** workflow](../.github/workflows/website-build.yml) checks
 pushes to `main` that change website inputs. It fingerprints

@@ -4,13 +4,13 @@ Start with the diagnostic and the command that produced it. Keep the entry, conf
 
 Run `maligator init` to create a config, or pass an existing entry explicitly: `maligator run src/index.ts`. For `config file not found`, verify the path relative to the current directory. Maligator does not search ancestors. See [configuration resolution](/guides/build-configuration).
 
-## Toolchain is not ready
+## The linker is missing
 
-```shell
-maligator doctor --verbose
-```
+`ld.lld is not on PATH` means LLD isn't installed. `xcrun could not find ld` means Apple's command-line tools are missing. See [Set up native builds](/guides/native-toolchain).
 
-Check the selected compiler and target against the [toolchain guide](/guides/native-toolchain). A planned Zig download happens on the next production build, or on the next build for a `--target`. If `doctor` reports missing Rust tools, check whether a matching archive is available for the target and configuration. To diagnose a cross-build, pass `--target` to `doctor` too.
+## An option or setting is not available
+
+An error with `MAL_COMPILER_UNAVAILABLE` names an option or setting this version can't build. Some of them, such as [C libraries](/guides/c-libraries) and mutable built-ins, work with a CLI from a [source checkout](/guides/native-toolchain#build-from-a-source-checkout).
 
 ## Unknown import or missing global
 

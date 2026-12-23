@@ -7,12 +7,11 @@ Node.js launcher with exact-version optional dependencies on the native packages
 - `@maligator/cli-linux-arm64`
 - `@maligator/cli-linux-x64`
 
-The launcher requires a supported host and its optional platform package. The
-native CLI in that package embeds the runtime sources for local application
-builds. The native host and runtime use POSIX APIs. The alpha binaries are unsigned,
-and macOS artifacts are not notarized. macOS builds target macOS 15 or newer.
-Linux builds target glibc 2.31 and kernel 5.10 or newer. CI checks compatibility on
-clean hosts.
+The launcher requires a supported host and its optional platform package. That package
+holds the native CLI and the runtime packs it links applications against. The native
+host and runtime use POSIX APIs. The alpha binaries are unsigned, and macOS artifacts
+are not notarized. macOS builds target macOS 15 or newer. Linux builds target glibc 2.31
+and kernel 5.10 or newer. CI checks compatibility on clean hosts.
 
 ## Versions and channels
 
@@ -21,33 +20,29 @@ and checked before building or publishing. Every prerelease is published explici
 under the npm `alpha` dist-tag. The release automation does not attempt to change or
 remove the registry's `latest` tag.
 
-Prepare the next numeric alpha with `npm run version:alpha`. It also pins the CLI and
-self-compile clang profiles the newest release attached in `profile/profiles.json`,
-reading the releases through `gh`, so the new CLI compiles with them. Write its release notes in
+`release:build` stops with `MAL_COMPILER_UNAVAILABLE`: it doesn't build the CLI with the
+current compiler, nor stage the runtime packs an installed CLI links against.
+
+Prepare the next numeric alpha with `npm run version:alpha`. Write its release notes in
 `docs/releases/<version>.md`, and run `npm run site:update` so the website shows the new
 version. Commit that as `release: prepare alpha.<n>` and push that exact commit to
 `main` before dispatching the workflow. The notes become the GitHub release body.
 
 ## Prepare the packages
 
-Every package, release archive and `--artifact` output carries `LICENSE` and
-`THIRD_PARTY_NOTICES.md`, and the embedded runtime sources include the vendored
-license files. Run `npm run generate:third-party-notices` after changing
-`runtime/rust/Cargo.lock`, vendored code, or a runtime file ported from Node.js or
-libuv, and commit the result. Extended CI fails while the committed file is stale,
-while a derived runtime file is missing from the generator's list, and while a linked
-crate has no license text; a crate that publishes none gets its repository's
-`LICENSE` under `runtime/vendor/crate-licenses`.
+Every package and release archive carries `LICENSE` and `THIRD_PARTY_NOTICES.md`. Run
+`npm run generate:third-party-notices` after changing `runtime/rust/Cargo.lock`,
+vendored code, or a runtime file ported from Node.js or libuv, and commit the result.
+Extended CI fails while the committed file is stale, while a derived runtime file is
+missing from the generator's list, and while a linked crate has no license text; a crate
+that publishes none gets its repository's `LICENSE` under
+`runtime/vendor/crate-licenses`.
 
-The `Prepare release packages` GitHub Actions workflow is the preferred packaging
-path. Dispatch it on the exact release commit. It builds each of the three targets,
-including the development runtime archives and runner for its platform package, on a
-runner of the target's platform, and assembles and packs them in one workspace. macOS
-builds with the host's Apple clang. Linux builds through Zig, which links against the
-oldest supported glibc, with the `llvm-profdata` of Zig's LLVM release, so Zig's clang
-reads the runtime profile and the pinned CLI profile. Next to the builds, the workflow
-trains the CLI and self-compile clang profiles on Linux and macOS and merges each
-profile's platforms into one gzipped LLVM text profile.
+The `Prepare release packages` GitHub Actions workflow is the preferred packaging path.
+Dispatch it on the exact release commit. It builds each of the three targets on a runner
+of the target's platform, and assembles and packs them in one workspace. macOS builds
+with the host's Apple clang. Linux builds through Zig, which links against the oldest
+supported glibc.
 
 Packing checks each compressed npm tarball against its package budget in
 [`scripts/release.ts`](../scripts/release.ts). To investigate growth, run
@@ -55,11 +50,11 @@ Packing checks each compressed npm tarball against its package budget in
 Use [`npm run bench:size`](benchmarking.md#executable-size) to see what production
 applications link.
 
-On each host the smoke matrix checks `run` and `test` with Intl enabled on a
-Node-only `PATH`, then builds an application with the packaged archives. The workflow
-retains the validated tarballs, `packages.json`, the release archives and the trained
-profiles for seven days, and deletes the intermediate builds and workspace after the
-smoke matrix passes.
+On each host the smoke matrix checks `run` and `test` with Intl enabled on a Node-only
+`PATH`, then builds an application with the packaged runtime pack. The workflow retains
+the validated tarballs, `packages.json`, the release archives and the trained profiles
+for seven days, and deletes the intermediate builds and workspace after the smoke matrix
+passes.
 
 Build the development archives and runner with the Zig version pinned in the
 workflow. The Rust toolchain needs the target's standard library installed.
@@ -147,8 +142,6 @@ The local single-target build remains available when the workflow cannot run:
 npm run release:build -- --target aarch64-apple-darwin
 npm run release:smoke
 npm run release:pack -- --target aarch64-apple-darwin
-node scripts/clang-profiles.ts train cli --output dist/release/profiles/darwin-cli.proftext
-node scripts/clang-profiles.ts train self-compile --output dist/release/profiles/darwin-self-compile.proftext
 node scripts/clang-profiles.ts release dist/release/profiles dist/release/packs
 git push origin main
 npm run release:create-github -- --confirm "$(node -p "require('./package.json').version")"

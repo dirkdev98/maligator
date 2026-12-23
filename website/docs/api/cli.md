@@ -16,34 +16,35 @@ Creates `maligator.build.ts` and uses an existing entry or writes a starter. Set
 maligator doctor [--verbose] [--target rust-triple]
 ```
 
-Reports the compiler, planned Zig download, and packaged Rust archive availability for a production build. `--verbose` adds tool paths, versions, target capabilities, and probe-cache status. `--target` selects a cross-build target. See [toolchain setup](/guides/native-toolchain).
+Reports the compiler, planned Zig download, and Rust tools for preparing the runtime. Needs a source checkout. `--verbose` adds tool paths, versions, target capabilities, and probe-cache status. `--target` selects a cross-build target. See [toolchain setup](/guides/native-toolchain).
 
 ## build {#build}
 
 ```shell
 maligator build [entry] [--config path] [--name name]
   [--target rust-triple] [--production] [--compile-concurrency 1..3]
-  [--compile-auto] [--persist] [--verbose]
+  [--compile-auto] [--persist] [--profile] [--verbose]
 ```
 
 Compiles a native executable and prints its path on stdout. Progress goes to stderr. An explicit entry overrides `config.entry`, and `--name` overrides `outputName`. Without either name, uses the unscoped package name or project directory. The executable is `.cache/mal-build/production/<name>` in the project root, or `.cache/mal-build/production/<rust-triple>/<name>` for a target other than the host.
 
-A program outside the subset the compiler supports fails with exit status 1 and one `file:line:column: message` line per diagnostic on stderr, and publishes no executable. Diagnostic paths are relative to the package root.
+A program the compiler rejects fails with exit status 1 and one `file:line:column: message` line per diagnostic on stderr, and publishes no executable. Diagnostic paths are relative to the package root.
 
 | Flag                    | Behavior                                                                                                                                                   |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--target`              | `aarch64-apple-darwin`, `aarch64-unknown-linux-gnu` or `x86_64-unknown-linux-gnu`. Defaults to the host. Linux executables link with `ld.lld` from `PATH`. |
-| `--production`          | Accepted for compatibility. Every build uses production placement.                                                                                         |
+| `--production`          | Record production intent in `execution`. Required by `--compile-concurrency`.                                                                              |
 | `--compile-concurrency` | Use 1..3 compiler participants, including the coordinator. Requires `--production`.                                                                        |
 | `--compile-auto`        | Start up to three helpers, seven natively, once there is enough queued work and CPU capacity. Mutually exclusive with `--compile-concurrency`.             |
 | `--persist`             | Read and write compiler records for reuse across invocations.                                                                                              |
+| `--profile`             | Link the sampling runtime. Needs a source checkout. See the [profiling reference](https://github.com/dirkdev98/maligator/blob/main/docs/profiling.md).     |
 | `--verbose`             | Report the build outcome, driver time, and compiler helpers started.                                                                                       |
 
 By default the coordinator compiles alone and the compiler uses temporary storage. To time a complete build from process entry through exit, use `/usr/bin/time -p maligator build [entry]`. The verbose driver time starts after runtime-pack lookup and module loading.
 
-Use `engine.primordials` to choose locked or mutable built-ins and `engine.regexp`, `engine.temporal`, and `engine.intl` to choose [language components](/guides/build-configuration#select-features-and-host-apis). The new compiler rejects `modules.aliases`, `ffi` libraries, and `--artifact` with `MAL_COMPILER_UNAVAILABLE` before reading the program.
+Use `engine.primordials` to choose locked or mutable built-ins and `engine.regexp`, `engine.temporal`, and `engine.intl` to choose [language components](/guides/build-configuration#select-features-and-host-apis). `modules.aliases` and `--artifact` stop with `MAL_COMPILER_UNAVAILABLE` before the compiler reads the program. So do `ffi` libraries with the npm package.
 
-Builds link against a runtime pack prepared for the target. The CLI in a source checkout prepares it from the checkout's runtime sources and reuses it from the user cache, so only the first build after a runtime change compiles the runtime. `MALIGATOR_RUNTIME_PACK` names a prepared `pack.json` to link against instead; the manifest must exist and match the build target and primordial policy, and it must carry the runtime compiler component exactly when `engine.eval` is `true`.
+Builds link against a runtime pack prepared for the target. The CLI in a source checkout prepares it from the checkout's runtime sources and reuses it from the user cache, so only the first build after a runtime change compiles the runtime. The npm package ships packs with locked built-ins, with and without the runtime compiler. `MALIGATOR_RUNTIME_PACK` names a prepared `pack.json` to link against instead; the manifest must exist and match the build target and primordial policy, and it must carry the runtime compiler component exactly when `engine.eval` is `true`.
 
 ## run {#run}
 
@@ -51,7 +52,7 @@ Builds link against a runtime pack prepared for the target. The CLI in a source 
 maligator run [entry] [--config path] [--compile-auto] [--persist] [--verbose] [-- args...]
 ```
 
-Uses the same compiler defaults as `build` and runs the executable in the current directory with the arguments after `--`. `run` propagates the application's exit status or terminating signal and reports unsuccessful exits on stderr. It runs host executables only, on macOS arm64 and Linux x64. A config is optional when you pass the entry explicitly. External timing of `run` includes application execution.
+Uses the same compiler defaults as `build` and runs the executable in the current directory with the arguments after `--`. `run` propagates the application's exit status or terminating signal and reports unsuccessful exits on stderr. It runs host executables only, on macOS arm64 and Linux arm64 and x64. A config is optional when you pass the entry explicitly. External timing of `run` includes application execution.
 
 ## dev {#dev}
 
@@ -69,15 +70,10 @@ Builds the entry and runs it as a child process with the current directory and t
 maligator test [path ...] [--config path] [--run name]
   [--shuffle [seed]] [--repeat count] [--timeout milliseconds] [--bail]
   [--isolate] [--compile-concurrency count] [--concurrency count]
-  [--watch] [--watch-failed] [--status] [--profile[=compiler]]
-  [--verbose]
+  [--watch] [--watch-failed] [--status] [--verbose]
 ```
 
 Discovers application tests, builds them with the native driver, and reports their results. Import test registration and assertions from `maligator:test`. See [Test an application](/guides/testing) for discovery, watch and isolation.
-
-## --profile {#profile}
-
-Profiling instrumentation is unavailable with the new compiler. `run --profile`, `dev --profile` and `build --profile=compiler` stop with `MAL_COMPILER_UNAVAILABLE`. `test --profile` runs the suite and reports that capture is unavailable.
 
 ## cache {#cache}
 
@@ -100,7 +96,7 @@ The user cache lives in `~/Library/Caches/maligator` on macOS and `$XDG_CACHE_HO
 maligator ffi inspect <library> [--json] [--config path] [--target rust-triple]
 ```
 
-Finds a C library declared under `ffi` in the build config, reads its headers with the target's clang, and reports how each declaration maps to JavaScript. Declarations that cannot map list the fact they need, and the report suggests facts that make more of them bind, in contract syntax. Requires clang, or Zig with `--target`.
+The `ffi` commands need a source checkout. This one finds a C library declared under `ffi` in the build config, reads its headers with the target's clang, and reports how each declaration maps to JavaScript. Declarations that cannot map list the fact they need, and the report suggests facts that make more of them bind, in contract syntax. Requires clang, or Zig with `--target`.
 
 | Flag       | Behavior                                                                                                 |
 | ---------- | -------------------------------------------------------------------------------------------------------- |

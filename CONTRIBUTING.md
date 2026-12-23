@@ -62,16 +62,15 @@ Unit commands run once by default; pass `-- --watch` for a watch loop.
 
 ## Repository layout
 
-- `src/compiler`, `src/driver` and `src/store`: the compiler, from source to arm64
-  Mach-O objects, the driver that schedules and links its jobs, and the artifact store.
+- `src/compiler`, `src/driver` and `src/store`: the compiler, which writes object files
+  for macOS and Linux, the driver that schedules and links its jobs, and the record store.
 - `src/cli-commands.ts`: installation-aware command orchestration.
 - `src/native-build-context.ts`, `src/runtime-build.ts`: native build context and
   reusable runtime artifacts.
 - `src/platform/catalog.ts` and `src/public-api.d.ts`: public modules, build
   configuration, and globals. The website reference is generated from them.
 - `runtime`: the C runtime and its Rust crate.
-- `profile/profiles.json`: the clang profiles a release attached, which CLI and
-  self-compile builds download; see [native builds](docs/native-builds.md).
+- `profile/profiles.json`: the clang profiles attached to a release.
 - `packages`: packages that can be published on their own, such as the Oxlint plugin
   in `packages/lint-rules`. Each keeps its tests in its own `tests` directory.
 - `tests`: unit and native integration coverage.
@@ -80,14 +79,13 @@ Unit commands run once by default; pass `-- --watch` for a watch loop.
 
 ## Further reading
 
-- [docs/native-builds.md](docs/native-builds.md): toolchain discovery, build modes,
-  and the cache layout.
+- [docs/native-builds.md](docs/native-builds.md): toolchain discovery,
+  runtime packs, and the cache layout.
 - [docs/testing.md](docs/testing.md), [docs/benchmarking.md](docs/benchmarking.md),
   and [docs/profiling.md](docs/profiling.md): test selection, performance comparisons,
   and application investigation.
 - [website/README.md](website/README.md): generating and previewing the website.
 - [docs/releasing.md](docs/releasing.md): preparing and publishing an alpha.
-- [TODO.md](TODO.md): unfinished project work.
 
 [AGENTS.md](AGENTS.md) is the working policy for coding agents in this repository. It
 is also the most complete description of how changes here are verified, scoped, and

@@ -1,56 +1,25 @@
-The npm platform package includes a prebuilt development runner and runtime archives.
-With locked primordials and realms disabled, `run`, `dev`, and `test` can use the
-packaged runner without a local toolchain if the project has no C bindings.
-`build --production` compiles C on the build host and uses matching Rust archives
-without Rustup, Cargo, or rustc.
+Maligator writes machine code itself and links it with the runtime in its npm package. You need a linker, not a C compiler.
 
-## Check the toolchain
+## Install the linker
+
+On macOS, install Apple's command-line tools:
 
 ```shell
-maligator doctor --verbose
+xcode-select --install
 ```
 
-`doctor` reports the selected C compiler or a planned Zig download. It reports
-whether it found matching Rust archives. `--verbose` adds tool paths, versions,
-target information, and probe results. `doctor` leaves installation to the build.
+On Linux, install LLD from your distribution and check that `ld.lld` is on `PATH`.
 
-## Compiler selection
-
-The production build uses `cc` from `PATH` when it can compile and link the runtime.
-Set `CC` and `CXX` to select a specific compiler. On macOS, Apple's command-line
-tools provide both compilers. On Linux, install a recent Clang from your distribution.
-
-When the default C toolchain is unavailable or lacks the required compiler features,
-a production build uses an existing Zig installation. Set `ZIG` to select its
-executable. If Zig is absent, the build downloads the pinned host release, verifies
-its checksum and stores it in the Maligator cache. The download uses the system
-`curl` and `tar` with xz support. Use `doctor` to see the download destination before
-the first build.
-
-## Local runtime builds
-
-Install a C23-capable C compiler and archiver, a C++ compiler, and
-[Rustup](https://rustup.rs) to build the runtime locally. The CLI needs these tools
-for a source checkout and when the packaged archives do not match the requested
-target. Mutable primordials and realms can require a local C runtime. That build
-reuses matching Rust archives from the platform package.
-[C bindings](/guides/c-libraries) need a native compiler even
-when development uses a packaged runner.
-
-## Cross-build for another target
-
-Pass a Rust target triple to `build` to cross-compile through [Zig](https://ziglang.org).
-Maligator supports ARM64 macOS and ARM64 and x86-64 glibc Linux targets. Development
-and production builds for a target both use Zig, and download the pinned release
-when `ZIG` and `PATH` provide none.
+## Build for another target
 
 ```shell
-maligator doctor --target x86_64-unknown-linux-gnu --verbose
-maligator build --production --target x86_64-unknown-linux-gnu
+maligator build --target x86_64-unknown-linux-gnu
 ```
 
-If the selected platform package matches the build host, a different target can
-require a local Rust build. Install the Rust standard library for that target in
-the pinned toolchain, with the `rustup` command `doctor --target` suggests, or set
-`MALIGATOR_PREBUILT_RUNTIME_DIR` to a matching runtime archive directory. Test the
-executable on the intended host.
+The targets are `aarch64-apple-darwin`, `aarch64-unknown-linux-gnu` and `x86_64-unknown-linux-gnu`. A Linux target links with `ld.lld` on any host. The npm package holds the runtime for its own platform, so building for another target needs a CLI from a source checkout. Test the executable on the machine it's meant for.
+
+## Build from a source checkout
+
+The CLI in a checkout prepares the runtime itself, so the first build takes minutes. That needs a C23 compiler, a C++ compiler and [Rustup](https://rustup.rs), and Zig for a Linux target. Run `node ./src/index.ts doctor --verbose` to check them.
+
+[C libraries](/guides/c-libraries), mutable built-ins, `engine.realms` and `build --profile` also need a checkout.

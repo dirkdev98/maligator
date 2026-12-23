@@ -1,4 +1,4 @@
-Declare the files an application ships with in its source, with `maligator:assets`. `maligator build` embeds them in the executable; `run`, `dev` and `test` read them from disk, so edits show up without a rebuild.
+Declare the files an application ships with in its source, with `maligator:assets`. `build` and `test` embed them in the executable; `run` and `dev` read them from disk, so edits show up without a rebuild.
 
 ## Embed a file and a directory
 
@@ -23,7 +23,7 @@ application=$(maligator build --production src/index.ts)
 
 The development run and the built executable print the message, the template list and the home page. The built executable keeps working after you delete the source files because it carries embedded copies.
 
-Specifiers resolve like imports from the declaring module. A relative or absolute specifier names a path; a package specifier such as `ui-kit/dist` names a path inside that package. [Module aliases](/api/build#MaligatorBuildConfig) apply too, which suits a file a build step writes to a location the config chooses.
+Specifiers resolve like imports from the declaring module. A relative or absolute specifier names a path; a package specifier such as `ui-kit/dist` names a path inside that package.
 
 ## Write declarations the build can see
 
@@ -104,4 +104,4 @@ console.log(message.trim(), logo.length, settings);
 
 A `text` import is the file decoded as UTF-8, without a byte order mark. A `bytes` import is a `Uint8Array` over an immutable `ArrayBuffer`.
 
-Treat embedded files as application inputs. Use a separate location for data that must survive rebuilding or replacement. Portable `--serialize` output and the Wasm reactor cannot embed assets. See [the API reference](/api/assets) for every handle member.
+Treat embedded files as application inputs. Use a separate location for data that must survive rebuilding or replacement. See [the API reference](/api/assets) for every handle member.

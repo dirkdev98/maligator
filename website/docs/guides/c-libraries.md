@@ -1,4 +1,4 @@
-Call a C library from your application by declaring it in the build config. Maligator reads the library's headers with clang and compiles a binding into the application, so the C compiler handles calling conventions, structs passed by value, and macros. You need the library's headers, clang (or Zig for a `--target` build), and the library itself as an archive, a shared library, or sources.
+Call a C library from your application by declaring it in the build config. Maligator reads the library's headers with clang and compiles a binding into the application, so the C compiler handles calling conventions, structs passed by value, and macros. You need the library's headers, clang (or Zig for a `--target` build), and the library itself as an archive, a shared library, or sources. This needs a CLI from a source checkout. The npm package stops with `MAL_COMPILER_UNAVAILABLE`.
 
 Maligator hosts the application. Embedding the Maligator runtime in a C application is
 outside the supported API.
@@ -168,7 +168,7 @@ maligator ffi types
 toolchain and link the libraries into the executable. `maligator dev` restarts the
 application when a contract, header, C source, or library file changes.
 
-Production builds with a closed module graph generate wrappers for the exports the
+Builds generate wrappers for the exports the
 application and its workers use, and for the handle types, fields, views, and callable
 signatures those exports reach. When none of them registers a callback, wrappers skip
 the rooting and pinning that callback reentry needs. Namespace access retains its

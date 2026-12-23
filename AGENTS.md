@@ -1,15 +1,14 @@
 # Working on Maligator
 
 Maligator is an ahead-of-time JavaScript compiler and native runtime. Use current
-source, command help, and test manifests to establish behavior. Saved memories and
-old reports provide context, not proof about the current tree.
-[TODO.md](TODO.md) owns unfinished project work. Read topic references when needed:
-[contributing](CONTRIBUTING.md) for setup and the repository layout,
+source, command help, and test manifests to establish behavior. Saved memories and old
+reports provide context, not proof about the current tree. Read topic references when
+needed: [contributing](CONTRIBUTING.md) for setup and the repository layout,
 [testing](docs/testing.md) for runner details and evidence,
-[benchmarking](docs/benchmarking.md) for performance,
-[native builds](docs/native-builds.md) for toolchain and cache internals,
-[releasing](docs/releasing.md) for the release runbook, and
-[website](website/README.md) for documentation generation and previews.
+[benchmarking](docs/benchmarking.md) for performance, [native
+builds](docs/native-builds.md) for toolchain and cache internals,
+[releasing](docs/releasing.md) for the release runbook, and [website](website/README.md)
+for documentation generation and previews.
 
 ## Scope and authority
 
@@ -101,40 +100,34 @@ changes also need relevant generation, routes, and behavior. Do not rebuild the
 runtime for prose edits.
 
 CI owns acceptance. Every pull request and push runs the canonical check gate; every
-push to `main` also runs the native remainder, Extended CI (self-hosted checks, Wasm,
-slow unit tests, the primordial inventory), the website deploy when the push changes
-what it builds, and, once CI passes, the full Test262 corpus. Continue independent
-work while checks run. Acceptance stays pending until the required coverage
-succeeds. A red run doesn't hold back a push: keep watching CI and make the failure
-the next fix. A push to `main` replaces only a waiting run, never a running one.
-Check acceptance of a pushed commit with `npm run ci:status -- <sha>`, and wait on
-one in the background with `npm run ci:status -- <sha> --wait` instead of a
-hand-written watcher. Open logs or artifacts only for a failure; don't download,
-hash or re-verify artifacts of green runs. Without push authority, report
-what ran locally and what remains for CI instead of substituting a local gate. Check
-is a curated gate, not every native fixture or the full standards corpus; use
-`test:help`, tier `--list`/`--plan=json`, the manifests and
-[CI coverage](docs/testing.md#github-actions) for exact coverage.
-
-Captures run on CI too. The Primordial catalog workflow runs on dispatch and commits a
-refreshed catalog when the descriptor graph changed. Dispatch it when authorized to
-after a change to that graph, with `force` for a change only the macOS runtime
-installs; see [inventory captures](docs/testing.md#inventory-captures).
+push to `main` also runs the native remainder, Extended CI (self-hosted checks and slow
+unit tests), the website deploy when the push changes what it builds, and, once CI
+passes, the full Test262 corpus. Continue independent work while checks run. Acceptance
+stays pending until the required coverage succeeds. A red run doesn't hold back a push:
+keep watching CI and make the failure the next fix. A push to `main` replaces only a
+waiting run, never a running one. Check acceptance of a pushed commit with `npm run
+ci:status -- <sha>`, and wait on one in the background with `npm run ci:status -- <sha>
+--wait` instead of a hand-written watcher. Open logs or artifacts only for a failure;
+don't download, hash or re-verify artifacts of green runs. Without push authority,
+report what ran locally and what remains for CI instead of substituting a local gate.
+Check is a curated gate, not every native fixture or the full standards corpus; use
+`test:help`, tier `--list`/`--plan=json`, the manifests and [CI
+coverage](docs/testing.md#github-actions) for exact coverage.
 
 Follow [test placement](docs/testing.md#test-placement) when adding tests. Ask if the
 acceptance boundary could reasonably belong in multiple lanes. Slow unit/subprocess
-tests belong in `tests/test-suite-unit-full-only.txt`. For Core changes, use the
-[focused optimizer workflow](docs/testing.md#focused-optimizer-verification).
+tests belong in `tests/test-suite-unit-full-only.txt`. For compiler changes, use the
+[focused compiler workflow](docs/testing.md#focused-compiler-verification).
 
 ## Standards and baselines
 
-The full Test262 corpus runs only on CI: the Test262 workflow runs it after CI
-passes on every push to `main`. Do not run it locally (unfiltered `npm run test262`,
-`test262:report`, `test:full`, or `test:full:report`); filtered runs and the
-regression manifests remain normal development tools. Reproduce Test262 cases
-through its runner so harness includes and variants are honored. Use explicit
-`--backend` and `--mode` flags: canonical runners remove ambient runtime overrides
-such as `MAL_INTERP`. Keep self-hosted checks early in the full gate.
+The full Test262 corpus runs only on CI: the Test262 workflow runs it after CI passes on
+every push to `main`. Do not run it locally (unfiltered `npm run test262`,
+`test262:report`, `test:full`, or `test:full:report`); filtered runs and the regression
+manifests remain normal development tools. Reproduce Test262 cases through its runner so
+harness includes and variants are honored. Use explicit `--backend` and `--mode` flags:
+canonical runners remove ambient `MAL_*` runtime settings. Keep self-hosted checks early
+in the full gate.
 
 Test262 checks the resolved HEAD baseline without rewriting it; inspect completeness
 and exact `PASSED -> FAILED` transitions, not just totals. The workflow maintains the
@@ -177,10 +170,10 @@ environment; changed source or incomplete coverage cannot establish acceptance.
   adopt an old experiment output as a baseline. Baseline replacement remains an
   explicit action.
 - Do not commit experiment journals, rejected-candidate reports, slice snapshots,
-  or one-off profiling scripts. Keep reusable tools in `scripts/`, regression
-  coverage in `tests/`, and unfinished work in `TODO.md`. Design rationale goes in
-  the commit message and in comments at the owning code, not in design documents.
-  Remove scratch helpers when their investigation ends.
+  or one-off profiling scripts. Keep reusable tools in `scripts/` and regression
+  coverage in `tests/`. Design rationale goes in the commit message and in comments at
+  the owning code, not in design documents. Remove scratch helpers when their
+  investigation ends.
 - Before finishing a task, remove its disposable builds and superseded outputs.
   Retain only evidence supporting the result or an unresolved failure, and report
   its location. Never force-add `.cache/` contents or delete another task's artifacts.

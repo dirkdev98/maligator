@@ -55,7 +55,6 @@ Changing a native input rebuilds its bindings before the next run.
 
 Selected files normally share one application isolate, including module singletons and globals. `--isolate` gives each file separate application state; `--compile-concurrency` and `--concurrency` bound compilation and execution separately. The supervisor stops the application process group at the end of each run.
 
-`--profile` is available for one-shot, shared runs. The new compiler runs the
-suite and reports that profiling instrumentation is unavailable. See [CLI test flags](/api/cli#test).
+See [CLI test flags](/api/cli#test) for every option.
 
 For tests of the compiler repository itself, follow [Develop Maligator](/guides/contributing).

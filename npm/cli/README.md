@@ -1,8 +1,8 @@
 # @maligator/cli
 
-[Maligator](https://github.com/dirkdev98/maligator) is a lean
-ahead-of-time JavaScript-to-C compiler and native runtime. It turns a JavaScript or
-erasable TypeScript entry point into a standalone native executable.
+[Maligator](https://github.com/dirkdev98/maligator) is a lean ahead-of-time JavaScript
+compiler and native runtime. It turns a JavaScript or erasable TypeScript entry point
+into a standalone native executable.
 
 This package is the npm launcher for the prebuilt Maligator CLI. The project is
 pre-1.0; install prereleases through the `alpha` channel.
@@ -31,15 +31,13 @@ From the root of an application project:
 
 ```shell
 maligator init
-maligator doctor
 maligator build
 maligator run -- first-argument "two words"
 ```
 
 `maligator init` creates `maligator.build.ts`. If it cannot find an existing entry
-point, it also creates `src/index.ts`. `doctor` checks the native build toolchain,
-`build` produces a development executable, and `run` compiles a development image and executes it while
-forwarding everything after `--` to the application.
+point, it also creates `src/index.ts`. `build` links a native executable and prints its
+path. `run` builds the application and runs it, forwarding everything after `--`.
 
 Useful commands:
 
@@ -47,8 +45,7 @@ Useful commands:
 maligator --help
 maligator --version
 maligator init
-maligator doctor [--verbose] [--target rust-triple]
-maligator build [entry] [--production] [--artifact directory] [--target rust-triple] [--config path]
+maligator build [entry] [--production] [--target rust-triple] [--config path]
 maligator run [entry] [--config path] [-- args...]
 maligator dev [entry] [--config path] [-- args...]
 maligator test [path ...] [--run name] [--shuffle [seed]] [--repeat count] [--bail]
@@ -57,11 +54,9 @@ maligator test [path ...] [--run name] [--shuffle [seed]] [--repeat count] [--ba
 Run commands from the project root. Maligator does not search parent directories
 for configuration.
 
-`run`, `dev`, and `test` use a packaged runtime when it matches your configuration.
-The default flavour includes Intl and Temporal and works without a native toolchain.
-Projects with mutable primordials build a local runner on first use. `dev` retains
-compiler identities between edits and starts a fresh application VM after every
-successful rebuild. Build failures keep the watcher alive for recovery on the next edit.
+Every command links against the runtime in the platform package, which includes Intl and
+Temporal. `dev` keeps the compiler running between edits and starts a new process after
+each successful rebuild. A failed build leaves the last working process running.
 
 ## Documentation
 
@@ -76,8 +71,7 @@ the [API reference](https://maligator.ddv.tools/api) for exact contracts.
 - [Build configuration](https://maligator.ddv.tools/guides/build-configuration)
 - [Embedded files](https://maligator.ddv.tools/guides/assets) and
   [HTTP](https://maligator.ddv.tools/guides/http)
-- [Production](https://maligator.ddv.tools/guides/production) and
-  [profiling](https://maligator.ddv.tools/guides/profiling)
+- [Production](https://maligator.ddv.tools/guides/production)
 - [CLI commands and flags](https://maligator.ddv.tools/api/cli)
 
 The package ships types for configuration, runtime globals, and public `maligator:`
@@ -89,24 +83,11 @@ Every page has a Markdown counterpart. The
 [public symbol index](https://maligator.ddv.tools/reference.json) provides signatures,
 defaults, availability, and direct links.
 
-## Build toolchain
+## Linker
 
-`build`, profiling, and configurations that need a locally linked runner require:
-
-- A C23 compiler and archive tool: Apple clang, clang 19 or newer, or GCC 15 or
-  newer
-- Rustup with the `cargo` and `rustc` toolchain selected by Maligator
-- A C++ compiler and runtime for local native runtime builds
-
-Projects with C library bindings also need Clang and a linker to build their
-development shims. Set `CC` to Clang's executable if the CLI cannot find it.
-
-On macOS, install Apple command-line tools with `xcode-select --install`. On Linux,
-install a recent compiler and set `CC` and `CXX` when it is not your system default.
-Run `maligator doctor --verbose` for resolved tool paths, versions, capabilities,
-and installation hints.
-[Set up native builds](https://maligator.ddv.tools/guides/native-toolchain) has the
-full requirements and cross-compilation instructions.
+Builds need a linker. On macOS, install Apple's command-line tools with `xcode-select
+--install`. On Linux, and for Linux targets, put LLD's `ld.lld` on `PATH`. [Set up
+native builds](https://maligator.ddv.tools/guides/native-toolchain) has the details.
 
 ## Alpha support
 

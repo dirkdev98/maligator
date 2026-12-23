@@ -49,8 +49,8 @@ second isolate drains the transferred port. Choose `up` for worker to main or
 and a message count. Transfers detach a 64-byte ArrayBuffer per post.
 
 ```sh
-node src/index.ts build bench/workers/worker-burst.mjs --production --artifact .cache/worker-burst
-nice -n 15 .cache/worker-burst/bin/maligator up transfer 1000000
+app=$(node src/index.ts build bench/workers/worker-burst.mjs --production --name worker-burst)
+nice -n 15 "$app" up transfer 1000000
 nice -n 15 node bench/workers/worker-burst.mjs up transfer 1000000
 nice -n 15 bun bench/workers/worker-burst.mjs up transfer 1000000
 ```
