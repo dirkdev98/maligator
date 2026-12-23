@@ -309,10 +309,6 @@ typedef struct MalHeap {
     bool fail_next_raw_allocation;
     bool fail_next_chunk_allocation;
 #endif
-#if MAL_PROFILE && MAL_PERF_STATS
-    /** Exact-profile category stamped onto native functions created in this scope. */
-    u8 profile_native_category;
-#endif
     /** Incremental-sweep cursor: the chunk + in-chunk block
      * index the lazy per-safepoint sweep has reached, and the survivor-byte total
      * accumulated so far this sweep. Set by mal_heap_sweep_begin; advanced by

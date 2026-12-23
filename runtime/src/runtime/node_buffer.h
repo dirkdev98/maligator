@@ -147,21 +147,6 @@ MalValue mal_node_buffer_read_number(
 MalValue mal_node_buffer_write_number(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee);
 
-/**
- * Whether a loaded callee is the Buffer accessor `callback` with descriptor `access`.
- * Aliases such as readUint16BE are the same function objects, and every realm's
- * accessors share these callbacks and perform the same direct access.
- */
-static inline __attribute__((always_inline)) bool mal_node_buffer_accessor_is(
-    MalValue callee, MalNativeFunctionCallback callback, i32 access
-) {
-    if (!mal_value_is_heap_type(callee, MAL_HEAP_NATIVE_FUNCTION_OBJECT)) return false;
-    const MalNativeFunctionObject *function =
-        (const MalNativeFunctionObject *) mal_value_to_heap(callee);
-    // Both callbacks are only installed with their two slots, which never change.
-    return function->callback == callback && function->slots[1] == mal_value_from_i32(access);
-}
-
 /*
  * The field a fixed-width number access of `width` bytes at `offset_value` covers,
  * when the receiver is a Uint8Array over attached, unshared, fixed-size storage and

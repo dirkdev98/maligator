@@ -436,22 +436,12 @@ MalShape *mal_shape_add_property(MalShape *shape, MalKey key, u8 attrs) {
         if (mal_perf_stats_enabled) {
             mal_perf_stats.shape_transition_calls++;
             mal_perf_stats.shape_transition_hits++;
-            mal_perf_stats.shape_transition_comparisons += comparisons;
-            if (comparisons > mal_perf_stats.shape_transition_max_comparisons) {
-                mal_perf_stats.shape_transition_max_comparisons = comparisons;
-            }
-            if (match->key == key.value) mal_perf_stats.shape_transition_pointer_hits++;
-            else mal_perf_stats.shape_transition_content_hits++;
         }
         return match->child;
     }
     if (mal_perf_stats_enabled) {
         mal_perf_stats.shape_transition_calls++;
         mal_perf_stats.shape_transition_creates++;
-        mal_perf_stats.shape_transition_comparisons += comparisons;
-        if (comparisons > mal_perf_stats.shape_transition_max_comparisons) {
-            mal_perf_stats.shape_transition_max_comparisons = comparisons;
-        }
     }
 
     MalShape *child = malloc(sizeof(MalShape));

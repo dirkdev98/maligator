@@ -80,7 +80,6 @@ static bool retains_prefix_and_allocation(MalVm *vm) {
         CHECK(getter_calls == mode);
 #if MAL_PERF_STATS
         CHECK(mal_perf_stats.json_plain_fallbacks == mode);
-        CHECK(mal_perf_stats.json_plain_discarded_code_units == 0);
         CHECK(mal_perf_stats.json_quote_latin1_code_units == sizeof(bytes) + 5);
 #endif
     }

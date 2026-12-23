@@ -856,9 +856,6 @@ void mal_heap_init(MalHeap *heap, usize capacity) {
     heap->fail_next_raw_allocation = false;
     heap->fail_next_chunk_allocation = false;
 #endif
-#if MAL_PROFILE && MAL_PERF_STATS
-    heap->profile_native_category = 0;
-#endif
     heap->sweep_chunk = nullptr;
     heap->sweep_block = 0;
     heap->sweep_large = nullptr;
@@ -1617,7 +1614,6 @@ void mal_heap_sweep(MalHeap *heap, MalHeapFinalizeFn finalize) {
     // A cell may be freed (below) and its address later reused, so any identity cache
     // keyed on a raw cell pointer is only valid within one epoch (see MalHeap.epoch).
     heap->epoch++;
-    mal_perf_collection_epoch(heap->epoch);
     mal_gc_clear_young_blocks(heap);
     mal_gc_clear_young_large(heap);
     mal_gc_clear_cell_avail(heap);
@@ -1657,7 +1653,6 @@ static void mal_gc_place_swept_block(MalHeap *heap, MalGcBlock *block, bool free
 void mal_heap_sweep_minor(MalHeap *heap, MalHeapFinalizeFn finalize) {
     mal_heap_retire_cursors(heap);
     heap->epoch++;
-    mal_perf_collection_epoch(heap->epoch);
     // Observers of every death expect to see it at the collection.
     bool defer = !mal_heap_finalizes_every_dead_cell(heap);
     MalGcBlock *block = heap->young_blocks;
@@ -1740,7 +1735,6 @@ void mal_heap_sweep_begin(MalHeap *heap) {
     // lists; the incremental step re-populates them per block as it sweeps. During
     // the gap the allocator carves fresh blocks (whose cells are black-allocated).
     heap->epoch++;
-    mal_perf_collection_epoch(heap->epoch);
     if (++heap->sweep_epoch == 0) {
         for (MalGcChunk *chunk = heap->chunks; chunk != nullptr; chunk = chunk->next) {
             chunk->sweep_epoch = 0;

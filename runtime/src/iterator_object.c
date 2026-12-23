@@ -55,7 +55,6 @@ MalIteratorObject *mal_iterator_object_new(
 ) {
     MalIteratorObject *iterator = mal_heap_alloc(heap, sizeof(MalIteratorObject), MAL_HEAP_ITERATOR_OBJECT);
     mal_iterator_object_init(heap, iterator, prototype, kind, target);
-    MAL_PERF_COUNT(iterator_objects);
 
     return iterator;
 }

@@ -31,7 +31,3 @@ export function planTest262SharedHelpers(
 		testSource: file.content,
 	};
 }
-
-export function test262SourcePlanCacheInput(plan: Test262SourcePlan): string {
-	return JSON.stringify(plan);
-}

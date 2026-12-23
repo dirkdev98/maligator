@@ -386,17 +386,6 @@ void mal_object_init_embedded_stack(
     MalShape *shape, MalValue *slots);
 
 /**
- * Box a stack object of a compiled frame without reading its header. Compiled code
- * compares values against a stack object's identity at joins, including paths that
- * never initialized it. An uninitialized header read there lets the C compiler treat
- * those paths as unreachable, so the tag is fixed: stack objects are always ordinary
- * objects.
- */
-static inline MalValue mal_value_from_stack_object(MalObject *object) {
-    return MAL_VALUE_OBJECT | ((uptr) object & MAKS_PTR);
-}
-
-/**
  * Box an object allocated as `MAL_HEAP_OBJECT` without reading its header. Right after
  * allocation that read follows the header's release store, which the C compiler does
  * not forward, so the general box would dispatch on the type it just wrote.

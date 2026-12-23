@@ -65,7 +65,6 @@ static inline bool mal_ops_string_try_small_decimal(const MalString *string, i32
     } else {
         *out = (i32) magnitude;
     }
-    MAL_PERF_COUNT(string_small_decimal_numbers);
     return true;
 }
 
@@ -217,24 +216,6 @@ static inline f64 mal_ops_number_as_f64(MalValue value) {
         ? mal_value_to_f64(value) : (f64) (i32) (u32) (value & MASK_INT32);
 }
 
-static inline bool mal_ops_try_bigint_wrap_f64(f64 number, u64 *bits) {
-    /* Check the range before the signed cast; NaN fails the same comparisons. */
-    if (!(number > -0x1p63 && number < 0x1p63)) return false;
-    i64 integer = (i64) number;
-    if ((f64) integer != number) return false;
-    *bits = (u64) integer;
-    return true;
-}
-
-static inline bool mal_ops_try_bigint_wrap_value(MalValue value, u64 *bits) {
-    if (mal_value_is_int32(value)) {
-        *bits = (u64) (i64) mal_value_to_i32(value);
-        return true;
-    }
-    return mal_ops_is_number(value) &&
-        mal_ops_try_bigint_wrap_f64(mal_value_to_f64(value), bits);
-}
-
 typedef struct {
     MalValue number;
     MalValue double_value;
@@ -244,16 +225,6 @@ static const MalNumberTagLimits MAL_NUMBER_TAG_LIMITS = {
     .number = MAL_VALUE_STATIC,
     .double_value = MAL_VALUE_TAG_BASE,
 };
-
-static inline MalNumberTagLimits mal_ops_loop_number_tag_limits(void) {
-    MalNumberTagLimits limits = MAL_NUMBER_TAG_LIMITS;
-#if defined(__clang__) && defined(__aarch64__)
-    // AArch64 Clang can rematerialize these compare operands on every iteration.
-    // Make their values opaque once at loop entry so the compares reuse registers.
-    __asm__("" : "+r"(limits.number), "+r"(limits.double_value));
-#endif
-    return limits;
-}
 
 static inline __attribute__((always_inline)) bool mal_ops_try_number_as_f64_with_limits(
     MalValue value, f64 *out, MalNumberTagLimits limits
@@ -278,110 +249,6 @@ static inline i32 mal_ops_u32_to_i32(u32 value) {
 // Number.MAX_SAFE_INTEGER and is never -0, where integer and double results agree.
 // A helper that returns false leaves the result to the double path.
 #define MAL_SAFE_INTEGER_MAX INT64_C(9007199254740991)
-
-static inline bool mal_safe_integer_admit(f64 value, i64 *out) {
-    if (!(value >= -9007199254740991.0 && value <= 9007199254740991.0)) return false;
-    i64 integer = (i64) value;
-    if ((f64) integer != value || (integer == 0 && signbit(value))) return false;
-    *out = integer;
-    return true;
-}
-
-/** Admit without coercion, retaining an int32 payload instead of widening it first. */
-static inline bool mal_safe_integer_value_admit(MalValue value, i64 *out) {
-    if (value >= MAL_VALUE_TAG_BASE) {
-        if (value >= MAL_VALUE_STATIC) return false;
-        *out = mal_value_to_i32(value);
-        return true;
-    }
-    return mal_safe_integer_admit(mal_value_to_f64(value), out);
-}
-
-/**
- * Admit a loaded element holding a signed or unsigned 32-bit integer, the values
- * ToInt32 and ToUint32 produce. Unlike a wider safe integer, its bounded range spares
- * the sums and differences it feeds their overflow checks.
- */
-static inline __attribute__((always_inline)) bool mal_integer_element_admit(
-    MalValue value, i64 *out
-) {
-    if (__builtin_expect(mal_value_is_int32(value), 1)) {
-        *out = mal_value_to_i32(value);
-        return true;
-    }
-    // Boxing gives int32-range integers int32 tags, which leaves the unsigned range above
-    // them to doubles; any other double restarts the iteration.
-    f64 number = mal_value_to_f64(value);
-    if (!(value < MAL_VALUE_TAG_BASE && number >= 2147483648.0 && number <= 4294967295.0 &&
-            number == trunc(number))) {
-        return false;
-    }
-    *out = (i64) (u32) number;
-    return true;
-}
-
-static inline bool mal_safe_integer_fits(i64 value, i64 *out) {
-    if (value > MAL_SAFE_INTEGER_MAX || value < -MAL_SAFE_INTEGER_MAX) return false;
-    *out = value;
-    return true;
-}
-
-static inline bool mal_safe_integer_add(i64 left, i64 right, i64 *out) {
-    return mal_safe_integer_fits(left + right, out);
-}
-
-static inline bool mal_safe_integer_sub(i64 left, i64 right, i64 *out) {
-    return mal_safe_integer_fits(left - right, out);
-}
-
-static inline bool mal_safe_integer_mul(i64 left, i64 right, i64 *out) {
-    i64 product;
-    // A zero product with a negative factor is -0.
-    if (__builtin_mul_overflow(left, right, &product) ||
-        (product == 0 && (left < 0 || right < 0))) {
-        return false;
-    }
-    return mal_safe_integer_fits(product, out);
-}
-
-static inline bool mal_safe_integer_div(i64 left, i64 right, i64 *out) {
-    if (right == 0 || left % right != 0 || (left == 0 && right < 0)) return false;
-    *out = left / right;
-    return true;
-}
-
-static inline bool mal_safe_integer_rem(i64 left, i64 right, i64 *out) {
-    if (right == 0) return false;
-    i64 remainder = left % right;
-    if (remainder == 0 && left < 0) return false;
-    *out = remainder;
-    return true;
-}
-
-/* The caller proves the exact product is within +/-2^52 and cannot be negative zero.
- * Every signed 54-bit integer is exactly representable as a double, so the C
- * optimizer can cancel a later conversion back to integer. */
-static inline f64 mal_exact_i32_product(i32 left, i32 right) {
-#if defined(__BITINT_MAXWIDTH__) && __BITINT_MAXWIDTH__ >= 54
-    return (f64) ((_BitInt(54)) left * right);
-#else
-    return (f64) ((i64) left * right);
-#endif
-}
-
-/** ToInt32 of a safe integer: its value modulo 2^32 in two's complement. */
-static inline i32 mal_safe_integer_to_i32(i64 value) {
-    return mal_ops_u32_to_i32((u32) (u64) value);
-}
-
-/** ToInt32 of a Number proven to be an exact safe integer. */
-static inline i32 mal_safe_integer_number_to_i32(f64 number) {
-#if defined(__ARM_FEATURE_JCVT)
-    return __jcvt(number);
-#else
-    return mal_safe_integer_to_i32((i64) number);
-#endif
-}
 
 /** ToInt32 for a value already known to be a JS Number. */
 static inline i32 mal_ops_number_to_i32(f64 number) {
@@ -452,16 +319,6 @@ static inline __attribute__((always_inline)) MalValue mal_ops_number_value(f64 v
     return mal_value_from_f64_convert_nan(value);
 }
 
-/** Number::remainder of an int32 dividend by a positive int32 divisor, which cannot
- * overflow. A zero result keeps the dividend's sign, so -4 % 4 is -0. */
-static inline __attribute__((always_inline)) MalValue mal_ops_int32_remainder_by_positive(
-    i32 dividend, i32 divisor
-) {
-    i32 remainder = dividend % divisor;
-    return remainder != 0 || dividend >= 0
-        ? mal_value_from_i32(remainder) : mal_value_from_f64(-0.0);
-}
-
 /** Add two values already proven to be JS Numbers without coercion. */
 static inline MalValue mal_ops_add_numbers(MalValue left, MalValue right) {
     if (mal_value_is_int32(left) && mal_value_is_int32(right)) {
@@ -513,15 +370,6 @@ static inline bool mal_ops_strict_equal_boxed(MalValue left, MalValue right) {
         return mal_string_equals(mal_value_to_string(left), mal_value_to_string(right));
     }
     return mal_ops_strict_equal_distinct(left, right);
-}
-
-// The caller proves constant is a String of length units; value can have any kind.
-static inline __attribute__((always_inline)) bool mal_ops_strict_equal_string_constant(
-    MalValue value, MalValue constant, u32 length
-) {
-    if (!mal_value_is_string(value)) return false;
-    return mal_string_equals_constant(
-        mal_value_to_string(value), mal_value_to_string(constant), length);
 }
 
 /** Returns false without allocating when string concatenation exceeds the engine limit. */

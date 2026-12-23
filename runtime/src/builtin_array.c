@@ -2270,11 +2270,9 @@ MalValue mal_builtin_array_push_known(
         if (mal_value_is_array_object(prototype_value) &&
             mal_object_prototype(&array->object) == mal_value_to_object(prototype_value) &&
             mal_array_object_dense_append_many(array, args, (u32) arg_count)) {
-            MAL_PERF_COUNT(array_push_direct_hits);
             return mal_ops_number_value((f64) array->length);
         }
     }
-    MAL_PERF_COUNT(array_push_direct_fallbacks);
     return mal_builtin_array_push(
         vm, this_value, args, arg_count, MAL_VALUE_UNDEFINED,
         vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_PUSH]);
@@ -2286,14 +2284,12 @@ MalValue mal_builtin_array_push_contained(
     assert(arg_count >= 0);
     MalArrayObject *array = mal_value_to_array_object(this_value);
     if (mal_array_object_contained_dense_push(array, args, (u32) arg_count)) {
-        MAL_PERF_COUNT(array_contained_pushes);
         return mal_ops_number_value((f64) array->length);
     }
 
     // The only rejected exact state is the uint32 Array-length boundary. Run the
     // intrinsic algorithm directly to preserve its partial writes and RangeError;
     // property resolution and dynamic call dispatch remain statically erased.
-    MAL_PERF_COUNT(array_contained_push_overflows);
     return mal_builtin_array_push(
         vm, this_value, args, arg_count, MAL_VALUE_UNDEFINED,
         vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_PUSH]);
@@ -2435,14 +2431,12 @@ MalCompletion mal_builtin_array_push_direct(
     if (mal_builtin_array_push_try_direct(
             vm, callee, this_value, args, arg_count, &result)) {
         if (exact_hit_out != nullptr) *exact_hit_out = true;
-        MAL_PERF_COUNT(array_push_direct_hits);
         return (MalCompletion) {
             .kind = MAL_COMPLETION_NORMAL,
             .value = result,
         };
     }
 
-    MAL_PERF_COUNT(array_push_direct_fallbacks);
     return mal_vm_call_cached_checked(
         vm, callee, this_value, args, arg_count);
 }
@@ -2703,10 +2697,8 @@ MalCompletion mal_builtin_array_deque_direct(
     MalValue result;
     if (mal_builtin_array_deque_try_direct(
             vm, operation, callee, this_value, args, arg_count, &result)) {
-        MAL_PERF_COUNT(array_deque_direct_hits);
         return (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = result};
     }
-    MAL_PERF_COUNT(array_deque_direct_fallbacks);
     return mal_vm_call_cached_checked(vm, callee, this_value, args, arg_count);
 }
 
@@ -4064,7 +4056,6 @@ bool mal_numeric_radix_sort(
             u32 shift = 8 * digit;
             // A byte every key shares cannot reorder anything.
             if (bucket[(radix[0] >> shift) & 0xff] == count) continue;
-            MAL_PERF_COUNT(numeric_sort_radix_passes);
             for (u32 value = 0, offset = 0; value < 256; value++) {
                 u32 size = bucket[value];
                 bucket[value] = offset;
@@ -4086,7 +4077,6 @@ bool mal_numeric_radix_sort(
     for (u32 index = 0; index < count; index++) scratch[index] = values[order[index]];
     memcpy(values, scratch, sizeof(MalValue) * count);
     free(storage);
-    MAL_PERF_COUNT(numeric_sort_radix_runs);
     return true;
 }
 
@@ -4244,10 +4234,7 @@ static bool mal_builtin_array_sort_values(
         }
         mal_vm_leave_compiled(vm);
     }
-    if (sorted) {
-        MAL_PERF_COUNT(numeric_sort_kernel_runs);
-        if (numeric_leaf->numeric_sort_key_count > 0) MAL_PERF_COUNT(record_sort_kernel_runs);
-    } else {
+    if (!sorted) {
         // The decisions mirror mal_numeric_leaf_merge_sort, so a leaf comparator orders
         // the same way on either path. An element awaiting its place stays in its rooted
         // scratch slot while comparators run.
@@ -5497,7 +5484,6 @@ static MalCompletion mal_from_async_map(
             };
             vm->exact_script_call = &callback;
             resumed = true;
-            MAL_PERF_COUNT(array_from_async_callback_resumes);
         }
     }
     MalCompletion completion = mal_vm_call_builtin_callback(
@@ -5673,7 +5659,6 @@ static MalValue mal_builtin_array_from_async(MalVm *vm, MalValue this_value, con
     bool nominated = mapping && mal_vm_prepare_builtin_callback(vm, mapfn, &candidate);
     mal_native_function_object_set_slot(step, MAL_FROM_ASYNC_SLOT_CALLBACK_INDEX,
         mal_value_from_i32(nominated ? candidate.function_index : -1));
-    if (nominated) MAL_PERF_COUNT(array_from_async_callback_nominations);
 
     // GetMethod(@@asyncIterator); on undefined, GetMethod(@@iterator); each at
     // most once, then dispatch to the iterator or array-like path.

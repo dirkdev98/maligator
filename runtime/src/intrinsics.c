@@ -277,7 +277,6 @@ MalString *mal_intrinsic_ascii(MalVm *vm, const byte *name) {
     MalAsciiAtomCacheEntry *cache = &vm->ascii_atom_cache[mal_ascii_atom_cache_slot(name)];
     if (cache->name == name && mal_ascii_atom_cache_matches(cache->atom, name)) {
         MAL_PERF_COUNT(intrinsic_ascii_calls);
-        MAL_PERF_ADD(intrinsic_ascii_bytes, cache->atom->length);
         mal_perf_intrinsic_name(name, cache->atom->length);
         MAL_PERF_COUNT(intrinsic_ascii_cache_hits);
         return cache->atom;
@@ -285,7 +284,6 @@ MalString *mal_intrinsic_ascii(MalVm *vm, const byte *name) {
 
     usize length = strlen((const char *) name);
     MAL_PERF_COUNT(intrinsic_ascii_calls);
-    MAL_PERF_ADD(intrinsic_ascii_bytes, length);
     mal_perf_intrinsic_name(name, length);
 
     MalHotIntrinsicKey hot_key = mal_hot_intrinsic_key(name, length);
@@ -381,7 +379,6 @@ MalString *mal_intrinsic_static_ascii(MalVm *vm, const byte *name) {
     MalAsciiAtomCacheEntry *cache = &vm->ascii_atom_cache[mal_ascii_atom_cache_slot(name)];
     if (cache->name != name) return mal_intrinsic_ascii(vm, name);
     MAL_PERF_COUNT(intrinsic_ascii_calls);
-    MAL_PERF_ADD(intrinsic_ascii_bytes, cache->atom->length);
     mal_perf_intrinsic_name(name, cache->atom->length);
     MAL_PERF_COUNT(intrinsic_ascii_cache_hits);
     return cache->atom;
@@ -695,13 +692,7 @@ void mal_intrinsics_init(MalVm *vm) {
     mal_builtin_error_install(vm);
     mal_language_components_install(
         vm, MAL_LANGUAGE_COMPONENT_DISPOSABLE_STACK, MAL_LANGUAGE_COMPONENT_DISPOSABLE_STACK);
-#if MAL_PROFILE && MAL_PERF_STATS
-    vm->heap.profile_native_category = MAL_PROFILE_SITE_RUNTIME_STRING;
-#endif
     mal_builtin_string_install(vm);
-#if MAL_PROFILE && MAL_PERF_STATS
-    vm->heap.profile_native_category = 0;
-#endif
     mal_builtin_number_install(vm);
     mal_builtin_boolean_install(vm);
     mal_language_components_install(
@@ -713,16 +704,10 @@ void mal_intrinsics_init(MalVm *vm) {
     mal_builtin_promise_install(vm);
     mal_language_components_install(
         vm, MAL_LANGUAGE_COMPONENT_DATE, MAL_LANGUAGE_COMPONENT_TEMPORAL);
-#if MAL_PROFILE && MAL_PERF_STATS
-    vm->heap.profile_native_category = MAL_PROFILE_SITE_RUNTIME_REGEXP;
-#endif
     if ((vm->engine_policy & MAL_ENGINE_POLICY_NO_REGEXP) == 0) {
         const MalRegExpEngine *engine = atomic_load_explicit(&mal_regexp_engine, memory_order_relaxed);
         if (engine != nullptr) engine->install_intrinsics(vm);
     }
-#if MAL_PROFILE && MAL_PERF_STATS
-    vm->heap.profile_native_category = 0;
-#endif
     mal_language_components_install(
         vm, MAL_LANGUAGE_COMPONENT_INTL, MAL_LANGUAGE_COMPONENT_COUNT - 1);
     mal_builtin_uri_install(vm);

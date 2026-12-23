@@ -73,7 +73,6 @@ static bool mal_table_key_equals(const MalTableEntry *entry, u64 key, bool hashe
     MAL_PERF_COUNT(key_equals_calls);
     u64 candidate = entry->key & MAL_TABLE_IDENTITY_MASK;
     if (candidate == key) {
-        MAL_PERF_COUNT(key_pointer_hits);
         return true;
     }
     if ((candidate & MAL_TABLE_KIND_MASK) != MAL_TABLE_STRING ||
@@ -123,7 +122,6 @@ static u32 mal_table_find_slot(const MalTable *table, u64 key, u64 hash) {
             while (matches != 0) {
                 u32 slot = probe.group + mal_hash_mask_first(matches);
                 const MalTableEntry *entry = &table->entries[table->slots[slot]];
-                MAL_PERF_COUNT(hash_index_candidates);
                 probes++;
                 if ((entry->key & MAL_TABLE_HASH_MASK) == mal_table_hash_fingerprint(hash) &&
                     mal_table_key_equals(entry, key, true)) {
@@ -178,7 +176,6 @@ static i32 mal_table_lookup_entry(const MalTable *table, u64 key, u64 hash) {
             while (matches != 0) {
                 i32 index = table->slots[probe.group + mal_hash_mask_first(matches)];
                 const MalTableEntry *entry = &table->entries[index];
-                MAL_PERF_COUNT(hash_index_candidates);
                 probes++;
                 if ((entry->key & MAL_TABLE_HASH_MASK) == fingerprint &&
                     mal_table_key_equals(entry, key, true)) {

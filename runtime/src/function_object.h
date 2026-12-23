@@ -165,10 +165,6 @@ typedef struct MalNativeFunctionObject {
     bool is_async : 1;
     bool has_getter_leaf : 1;
 
-#if MAL_PROFILE && MAL_PERF_STATS
-    /** Exact-profile subsystem owning this native callback, or zero for core runtime. */
-    u8 profile_category;
-#endif
 
 #if MAL_REALMS
     /**

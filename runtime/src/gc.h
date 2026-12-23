@@ -265,22 +265,10 @@ static inline void mal_gc_card(MalHeapHeader *owner, MalValue new_value) {
 
 #include "gc_root_frame.h"
 
-static inline void mal_gc_root_frame_set_inactive(
-    MalRootFrame *frame, u64 first_word, const u64 *tail_words, i32 tail_count) {
-    frame->inactive_slots = first_word;
-    frame->inactive_slot_words = tail_words;
-    frame->inactive_slot_word_count = tail_count;
-}
-
 static inline u64 mal_gc_root_frame_inactive_word(const MalRootFrame *frame, i32 word) {
     return word == 0 ? frame->inactive_slots :
         frame->inactive_slot_words != nullptr && word <= frame->inactive_slot_word_count ?
             frame->inactive_slot_words[word - 1] : 0;
-}
-
-static inline bool mal_gc_root_frame_slot_is_inactive(const MalRootFrame *frame, i32 slot) {
-    u64 inactive = mal_gc_root_frame_inactive_word(frame, slot / 64);
-    return (inactive & (UINT64_C(1) << (slot % 64))) != 0;
 }
 
 /* Suspended native frames trace retained slots, so clear dead roots before transferring ownership. */

@@ -6,7 +6,6 @@
 #include "builtin_iterator.h"
 #include "heap_string.h"
 #include "heap_symbol.h"
-#include "perf_stats.h"
 #include "set_object.h"
 #include "weak_collection.h"
 #include "value_ops.h"
@@ -208,8 +207,6 @@ static MalValue mal_builtin_set_construct(
         mal_vm_prepare_builtin_callback(vm, roots[1], &runtime_callback);
     if (nominated) {
         vm->exact_script_call = &runtime_callback;
-        if (weak) MAL_PERF_COUNT(collection_constructor_weak_set_nominations);
-        else MAL_PERF_COUNT(collection_constructor_set_nominations);
     }
 
     MalIteratorObject *dense_array_cursor = direct_set_adder
@@ -613,7 +610,6 @@ static void mal_builtin_set_execution_begin(
         mal_vm_prepare_builtin_callback(vm, record->has, &execution->has_callback);
     if (execution->nominated_has) {
         vm->exact_script_call = &execution->has_callback;
-        MAL_PERF_COUNT(set_algebra_has_callback_nominations);
     }
 }
 

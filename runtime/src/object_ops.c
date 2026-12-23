@@ -392,9 +392,7 @@ static void mal_object_dictionarize(MalObject *object) {
         object->overflow_private_only = false;
         return;
     }
-    if (mal_object_note_prototype_mutation(object)) {
-        MAL_PERF_COUNT(prototype_epoch_dictionary_invalidations);
-    }
+    mal_object_note_prototype_mutation(object);
     MalShape *shape = object->shape;
     MalTable *table = mal_object_ensure_overflow(object);
     MalTable *destination = mal_object_has_public_overflow(object)
@@ -455,10 +453,7 @@ static bool mal_object_evict_shaped_private(MalObject *object) {
             mal_value_to_symbol(shape->props[i].key)->is_private;
     }
     if (!shaped_private || shape->tree_root == nullptr) return false;
-    MAL_PERF_COUNT(shape_private_evictions);
-    if (mal_object_note_prototype_mutation(object)) {
-        MAL_PERF_COUNT(prototype_epoch_define_invalidations);
-    }
+    mal_object_note_prototype_mutation(object);
     // The table may already hold public symbols that a shaped string followed.
     bool private_only = !mal_object_has_public_overflow(object);
     MalTable *table = mal_object_ensure_overflow(object);
@@ -562,9 +557,6 @@ void mal_object_set_integrity_level(MalObject *object, bool clear_writable) {
             mal_invalidate_watched_attributes();
         }
         noted_prototype_mutation = mal_object_note_prototype_mutation(object);
-        if (noted_prototype_mutation) {
-            MAL_PERF_COUNT(prototype_epoch_define_invalidations);
-        }
     }
     if (!has_shape_properties && !has_overflow_properties) return;
 
@@ -577,7 +569,6 @@ void mal_object_set_integrity_level(MalObject *object, bool clear_writable) {
         // allocating a per-object dictionary or moving any values.
         if (!noted_prototype_mutation &&
             mal_object_note_prototype_mutation(object)) {
-            MAL_PERF_COUNT(prototype_epoch_define_invalidations);
         }
         object->shape = mal_shape_set_integrity(object->shape, clear_writable);
         return;
@@ -586,7 +577,6 @@ void mal_object_set_integrity_level(MalObject *object, bool clear_writable) {
         mal_object_dictionarize(object);
     } else if (!noted_prototype_mutation &&
                mal_object_note_prototype_mutation(object)) {
-        MAL_PERF_COUNT(prototype_epoch_define_invalidations);
     }
 
     MalTableIter iter;
@@ -683,9 +673,7 @@ bool mal_object_set_prototype(MalObject *object, MalObject *prototype) {
     if (object->watched_method_proto) {
         mal_invalidate_watched_protectors();
     }
-    if (mal_object_note_prototype_mutation(object)) {
-        MAL_PERF_COUNT(prototype_epoch_reparent_invalidations);
-    }
+    mal_object_note_prototype_mutation(object);
 
     // SATB: reparenting overwrites the traced prototype edge; shade the old
     // prototype (boxed, since prototype is a MalObject* not a MalValue) before it
@@ -860,9 +848,7 @@ static bool mal_object_shapes_attributed_data(
 }
 
 MalDefineOwnStatus mal_object_define_own(MalObject *object, MalKey key, const MalPropertyDesc *desc) {
-    if (mal_object_note_prototype_mutation(object)) {
-        MAL_PERF_COUNT(prototype_epoch_define_invalidations);
-    }
+    mal_object_note_prototype_mutation(object);
     // Defining an integer-index property on a watched prototype (%Array.prototype% or
     // %Object.prototype%) dirties the fast-elements protector — an inherited indexed
     // property could now intercept an array's fresh-index store.
@@ -1133,9 +1119,7 @@ bool mal_object_try_append_shaped_values(
             mal_invalidate_watched_key(object, mal_key_from_value(plan->final->props[i].key));
         }
     }
-    if (mal_object_note_prototype_mutation(object)) {
-        MAL_PERF_COUNT(prototype_epoch_append_invalidations);
-    }
+    mal_object_note_prototype_mutation(object);
     mal_object_grow_slots(object, source_count, final_count);
     for (u32 i = 0; i < count; ++i) {
         const MalShapeProp *prop = &plan->final->props[source_count + i];
@@ -1185,9 +1169,7 @@ bool mal_object_try_delete_shaped_field(MalObject *object, MalKey key, u32 field
 }
 
 bool mal_object_delete_own(MalObject *object, MalKey key) {
-    if (mal_object_note_prototype_mutation(object)) {
-        MAL_PERF_COUNT(prototype_epoch_delete_invalidations);
-    }
+    mal_object_note_prototype_mutation(object);
     if (object->watched_method_proto) {
         mal_invalidate_watched_key(object, key);
     }
@@ -1308,21 +1290,17 @@ static inline __attribute__((always_inline)) bool mal_object_try_cached_set(
     if (sites == nullptr || isolate->prototype_chain_epoch == 0) return false;
     const MalObjectSetSite *site = mal_object_set_entry(sites, object->shape, key.value);
     if (site->shape != object->shape || site->key != key.value) {
-        if (!additions_only) MAL_PERF_COUNT(object_set_cache_misses);
         return false;
     }
     if (site->child == nullptr) {
         if (additions_only) return false;
-        MAL_PERF_COUNT(object_set_cache_hits);
         mal_object_field_store_shaped(object, site->slot, value);
         return true;
     }
     if (site->prototype != mal_object_prototype(object) ||
         site->epoch != isolate->prototype_chain_epoch) {
-        MAL_PERF_COUNT(object_set_cache_misses);
         return false;
     }
-    MAL_PERF_COUNT(object_set_cache_hits);
     mal_object_append_shaped_field(object, site->child, value);
     return true;
 }
@@ -1343,7 +1321,6 @@ static void mal_object_record_add(
             return;
         }
     }
-    MAL_PERF_COUNT(object_set_cache_fills);
     *mal_object_set_site(shape, key.value) = (MalObjectSetSite) {
         .shape = shape,
         .key = key.value,
@@ -1461,7 +1438,6 @@ static __attribute__((noinline)) bool mal_object_set_slow(MalObject *object, Mal
             u32 slot = object->shape->props[idx].slot;
             mal_object_field_store(object, slot, value);
             if (mal_object_set_is_cacheable(object, key)) {
-                MAL_PERF_COUNT(object_set_cache_fills);
                 *mal_object_set_site(object->shape, key.value) = (MalObjectSetSite) {
                     .shape = object->shape,
                     .key = key.value,

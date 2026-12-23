@@ -13,9 +13,7 @@ describe("production profile recorder", () => {
 	let binary: string;
 	let deepStackBinary: string;
 	let longRunningBinary: string;
-	let compilerBinary: string;
 	let phaseBinary: string;
-	let runtimeBinary: string;
 	let backgroundWorkersBinary: string;
 	let dnsWorkersBinary: string;
 	let sqliteWorkersBinary: string;
@@ -43,27 +41,11 @@ describe("production profile recorder", () => {
 			mainFile: HOST_MAIN,
 			outDir: directory,
 		});
-		compilerBinary = buildNativeBinary({
-			fixture: "tests/local/profile.js",
-			name: "profile-compiler-counters",
-			compiled: true,
-			profileEnabled: true,
-			environment: { ...process.env, MAL_PERF_STATS: "1" },
-			outDir: directory,
-		});
 		phaseBinary = buildNativeBinary({
 			fixture: "tests/local/profile-phases.js",
 			name: "profile-phases",
 			compiled: true,
 			profileEnabled: true,
-			outDir: directory,
-		});
-		runtimeBinary = buildNativeBinary({
-			fixture: "tests/local/profile-runtime.mjs",
-			name: "profile-runtime-attribution",
-			compiled: true,
-			profileEnabled: true,
-			environment: { ...process.env, MAL_PERF_STATS: "1" },
 			outDir: directory,
 		});
 		backgroundWorkersBinary = buildNativeBinary({
@@ -105,9 +87,9 @@ describe("production profile recorder", () => {
 		expect(result.status).toBe(0);
 		expect(existsSync(capture)).toBe(true);
 		const bytes = readFileSync(capture);
-		expect(bytes.subarray(0, 8).toString()).toBe("MALPROF6");
+		expect(bytes.subarray(0, 8).toString()).toBe("MALPROF7");
 		const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-		expect(view.getUint32(8, true)).toBe(6);
+		expect(view.getUint32(8, true)).toBe(7);
 		const recordCount = view.getUint32(12, true);
 		const frameCount = view.getUint32(16, true);
 		expect(recordCount).toBeGreaterThan(0);
@@ -120,7 +102,7 @@ describe("production profile recorder", () => {
 			view.getUint8(84 + index * 40),
 		);
 		expect(kinds).toContain(1);
-		expect(bytes.byteLength).toBe(84 + recordCount * 40 + frameCount * 12);
+		expect(bytes.byteLength).toBe(84 + recordCount * 40 + frameCount * 8);
 	});
 
 	it("accounts for every omitted frame in a deep logical stack", () => {
@@ -206,21 +188,7 @@ describe("production profile recorder", () => {
 		child.kill("SIGTERM");
 		const signal = await exited;
 		expect(signal).toBe("SIGTERM");
-		expect(readFileSync(capture).subarray(0, 8).toString()).toBe("MALPROF6");
-	});
-
-	it("publishes exact source-site compiler counters in a separate artifact", () => {
-		const capture = path.join(directory, "compiler.bin");
-		const result = spawnSync(compilerBinary, [], {
-			env: {
-				...process.env,
-				MAL_PROFILE_CAPTURE: capture,
-				MAL_PROFILE_COMPILER: "1",
-				MAL_PROFILE_IDENTITY: captureIdentity,
-			},
-			encoding: "utf-8",
-		});
-		expect(result.status).toBe(0);
+		expect(readFileSync(capture).subarray(0, 8).toString()).toBe("MALPROF7");
 	});
 
 	it("records explicitly nested phase boundaries on the monotonic timeline", () => {
@@ -229,20 +197,6 @@ describe("production profile recorder", () => {
 			env: {
 				...process.env,
 				MAL_PROFILE_CAPTURE: capture,
-				MAL_PROFILE_IDENTITY: captureIdentity,
-			},
-			encoding: "utf-8",
-		});
-		expect(result.status).toBe(0);
-	});
-
-	it("attributes native dispatch, string, regexp, and host entries to exact sites", () => {
-		const capture = path.join(directory, "runtime-attribution.bin");
-		const result = spawnSync(runtimeBinary, [], {
-			env: {
-				...process.env,
-				MAL_PROFILE_CAPTURE: capture,
-				MAL_PROFILE_COMPILER: "1",
 				MAL_PROFILE_IDENTITY: captureIdentity,
 			},
 			encoding: "utf-8",

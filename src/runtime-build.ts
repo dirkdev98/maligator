@@ -30,7 +30,6 @@ import {
 	runtimeOptimizationFlags,
 	runtimeSectionFlags,
 } from "./build-flags.ts";
-import { compileArgumentsEmitDebugInfo } from "./c-declaration-slice.ts";
 import { hashDirectoryTrees, hashDirectoryTreesCached } from "./file-tree.ts";
 import type { NativeBuildContext } from "./native-build-context.ts";
 import { normalizeRuntimeBuildArgument } from "./native-cache-identity.ts";
@@ -293,6 +292,11 @@ function runtimeLayout(context: NativeBuildContext): RuntimeLayout {
 		sourceDigest: source.digest,
 		sourceVersion: source.version,
 	};
+}
+
+/** Debug line tables encode source positions that a `-P` expansion no longer carries. */
+function compileArgumentsEmitDebugInfo(argumentsList: ReadonlyArray<string>): boolean {
+	return argumentsList.some((argument) => /^-g/.test(argument) && argument !== "-g0");
 }
 
 export function runtimeReleaseArchiveIdentity(

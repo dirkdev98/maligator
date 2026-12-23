@@ -1093,7 +1093,6 @@ static MalNodeHttpRequestState *http_response_state(MalValue receiver) {
         probes++;
         if (mal_value_to_object(state->response) == object) {
             MAL_PERF_COUNT(http_response_index_hits);
-            MAL_PERF_ADD(http_response_index_probes, probes);
 #if MAL_PERF_STATS
             if (mal_perf_stats_enabled
                 && probes > mal_perf_stats.http_response_index_max_probes) {
@@ -1104,7 +1103,6 @@ static MalNodeHttpRequestState *http_response_state(MalValue receiver) {
         }
     }
     MAL_PERF_COUNT(http_response_index_misses);
-    MAL_PERF_ADD(http_response_index_probes, probes);
 #if MAL_PERF_STATS
     if (mal_perf_stats_enabled
         && probes > mal_perf_stats.http_response_index_max_probes) {
@@ -3148,7 +3146,6 @@ static bool http_outgoing_insert_header(
     }
     (void) mal_array_object_store(record, mal_key_index(index), name);
     (void) mal_array_object_store(record, mal_key_index(index + 1), value);
-    MAL_PERF_COUNT(http_response_header_insertions);
     u32 count = (index - HTTP_OUTGOING_ENTRIES) / 2 + 1;
     if (mal_perf_stats_enabled && count > mal_perf_stats.http_response_header_max_count)
         mal_perf_stats.http_response_header_max_count = count;
@@ -8654,7 +8651,6 @@ static u64 http_ready_peek(MalVm *vm) {
 }
 
 static bool http_server_drain(MalVm *vm) {
-    MAL_PERF_COUNT(http_drain_calls);
     return http_server_drain_events(vm);
 }
 
@@ -8664,7 +8660,6 @@ static bool http_server_drain(MalVm *vm) {
  * connection. They also get a turn of their own while no request waits.
  */
 static bool http_ready_drain(MalVm *vm) {
-    MAL_PERF_COUNT(http_drain_calls);
     if (http_server_drain_events(vm)) return true;
     MalHost *host = mal_host(vm);
     MalNodeHttpRequestState *request = host->ready_http_requests;

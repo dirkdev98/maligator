@@ -288,7 +288,7 @@ static inline void mal_array_object_remove_dense_tail(MalArrayObject *array, u32
     array->elements[index] = MAL_VALUE_ARRAY_HOLE;
     array->dense_count = index;
     array->length = index;
-    mal_perf_collection_mutation(array, index);
+    mal_perf_collection_mutation(array);
 }
 
 /**
@@ -418,8 +418,7 @@ static inline __attribute__((always_inline)) void mal_array_object_fresh_dense_a
     array->dense_count = index + 1;
     array->length = index + 1;
     mal_array_object_card(array, index, value);
-    mal_perf_collection_mutation(array, array->length);
-    MAL_PERF_COUNT(array_fresh_dense_stores);
+    mal_perf_collection_mutation(array);
 }
 
 /** Delete a dense element (mark it a hole). No-op if `index` is out of the region. */
@@ -600,7 +599,3 @@ bool mal_array_object_store(MalArrayObject *array, MalKey key, MalValue value);
  * rejects it) and grows the length field. Use for spec Set on a user array.
  */
 bool mal_array_object_set(MalArrayObject *array, MalKey key, MalValue value);
-
-#if MAL_PERF_STATS
-u8 mal_array_object_perf_element_mask(const MalArrayObject *array);
-#endif

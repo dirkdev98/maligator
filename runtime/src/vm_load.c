@@ -1898,58 +1898,6 @@ static const MalInstruction *mal_loaded_latest_definition(
     return nullptr;
 }
 
-static bool mal_loaded_static_property_matches(
-    const MalFunction *fn,
-    const MalString *strings,
-    u32 string_count,
-    i32 ip,
-    i32 object,
-    const char *name
-) {
-    if (ip < 0 || ip >= fn->instruction_count) return false;
-    const MalInstruction *property = &fn->instructions[ip];
-    if (property->opcode != MAL_OP_LOAD_PROPERTY_STATIC ||
-        property->as.load_property_static.object != object) return false;
-    i32 string_index = property->as.load_property_static.string_index;
-    if (string_index < 0 || string_index >= (i32) string_count) return false;
-    const MalString *string = &strings[string_index];
-    usize length = strlen(name);
-    if (string->length != length) return false;
-    for (usize index = 0; index < length; index++) {
-        if (mal_string_flat_code_unit_at(string, index) != (u8) name[index]) return false;
-    }
-    return true;
-}
-
-/*
- * Re-check a region's Core property placement. Placement is Core metadata: only a
- * compiled backend acts on it by skipping the load on the fast path, so the
- * interpreter needs no behavior here. What the image must still prove is what
- * corruption or a stale writer could break — a deferred load produces the call's
- * callee and shares its handler coverage, so its throw is caught where it was.
- */
-static bool mal_loaded_property_placement_holds(
-    const MalFunction *fn, u8 placement, i32 property_ip, i32 call_ip
-) {
-    if (placement == 0) return true;
-    if (placement != 1) return false;
-    if (property_ip < 0 || property_ip >= fn->instruction_count) return false;
-    if (call_ip < 0 || call_ip >= fn->instruction_count) return false;
-    const MalInstruction *property = &fn->instructions[property_ip];
-    const MalInstruction *call = &fn->instructions[call_ip];
-    if (property->opcode != MAL_OP_LOAD_PROPERTY_STATIC || call->opcode != MAL_OP_CALL) {
-        return false;
-    }
-    if (call->as.call.callee != property->as.load_property_static.dst) return false;
-    for (i32 handler = 0; handler < fn->handler_count; handler++) {
-        const MalExceptionHandler *entry = &fn->handlers[handler];
-        bool covers_property = property_ip >= entry->start_ip && property_ip < entry->end_ip;
-        bool covers_call = call_ip >= entry->start_ip && call_ip < entry->end_ip;
-        if (covers_property != covers_call) return false;
-    }
-    return true;
-}
-
 static i32 argument_retention_limit(const MalFunction *fn) {
     i32 limit = -1;
     for (i32 i = fn->argument_snapshot_count; i < fn->instruction_count; i++) {

@@ -618,7 +618,6 @@ static bool mal_ih_advance(
             };
             vm->exact_script_call = &callback;
             resumed = true;
-            MAL_PERF_COUNT(iterator_lazy_callback_resumes);
         }
     }
     bool ok;
@@ -865,7 +864,6 @@ static MalValue mal_ih_new(MalVm *vm, MalIteratorHelperKind kind, const MalItera
         MalExactScriptCall candidate;
         bool nominated = mal_vm_prepare_builtin_callback(vm, callback, &candidate);
         helper->state.callback_function_index = nominated ? candidate.function_index : -1;
-        if (nominated) MAL_PERF_COUNT(iterator_lazy_callback_nominations);
     }
     helper->inner_iterator = mal_value_new_undefined();
     helper->inner_next = mal_value_new_undefined();
@@ -1264,7 +1262,6 @@ static MalValue mal_ih_method_for_each(MalVm *vm, MalValue this_value, const Mal
         mal_vm_prepare_builtin_callback(vm, callback, &runtime_callback);
     if (nominated) {
         vm->exact_script_call = &runtime_callback;
-        MAL_PERF_COUNT(iterator_for_each_runtime_callback_nominations);
     }
     f64 index = 0;
     while (true) {
@@ -1314,7 +1311,6 @@ static MalValue mal_ih_method_reduce(MalVm *vm, MalValue this_value, const MalVa
         mal_vm_prepare_builtin_callback(vm, callback, &runtime_callback);
     if (nominated) {
         vm->exact_script_call = &runtime_callback;
-        MAL_PERF_COUNT(iterator_reduce_runtime_callback_nominations);
     }
     MalValue ret = mal_value_new_undefined();
 
@@ -1386,7 +1382,6 @@ static MalValue mal_ih_predicate(MalVm *vm, MalValue this_value, const MalValue 
         mal_vm_prepare_builtin_callback(vm, callback, &runtime_callback);
     if (nominated) {
         vm->exact_script_call = &runtime_callback;
-        MAL_PERF_COUNT(iterator_predicate_runtime_callback_nominations);
     }
     MalValue ret = mal_value_new_undefined();
     f64 index = 0;

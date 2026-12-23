@@ -53,19 +53,6 @@ MalValue mal_agen_next(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target,
     MalValue callee);
 
-/**
- * Whether `next_method` is an intrinsic next() whose for-await form
- * mal_async_iterator_next_awaited has, so compiled for-await skips that call for
- * other iterators.
- */
-static inline bool mal_async_iterator_next_may_bind(const MalVm *vm, MalValue next_method) {
-    if (!mal_value_is_native_function_object(next_method)) return false;
-    MalNativeFunctionCallback callback =
-        mal_native_function_object_callback(mal_value_to_native_function_object(next_method));
-    return callback == mal_agen_next || callback == vm->readable_stream_iterator_next ||
-        callback == vm->node_stream_iterator_next;
-}
-
 /** What mal_async_iterator_next_awaited did with a for-await's next(). */
 typedef enum MalAwaitedNextKind : u8 {
     /** Nothing: the loop calls next() itself. */

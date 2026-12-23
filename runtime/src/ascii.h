@@ -20,10 +20,6 @@ static inline c16 mal_ascii_to_lower(c16 unit) {
     return unit >= 'A' && unit <= 'Z' ? (c16) (unit + ('a' - 'A')) : unit;
 }
 
-static inline c16 mal_ascii_to_upper(c16 unit) {
-    return unit >= 'a' && unit <= 'z' ? (c16) (unit - ('a' - 'A')) : unit;
-}
-
 static inline bool mal_ascii_units_equal(
     const c16 *units, usize length, const char *ascii
 ) {

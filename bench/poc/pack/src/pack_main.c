@@ -1393,7 +1393,6 @@ MalValue mal_poc_call(MalVm *vm, MalValue callee, const MalValue *args, int32_t 
 }
 
 static MalEnv *mal_poc_new_captures(MalVm *vm, int32_t count) {
-    MAL_PERF_COUNT(capture_environments);
     return mal_env_new_detached(vm, count, MAL_VALUE_UNDEFINED);
 }
 
@@ -1716,7 +1715,6 @@ static __attribute__((noinline)) MalValue mal_poc_get_slow(
     if (cache->mode == MAL_IC_MODE_INHERITED_GETTER &&
         mal_vm_inherited_accessor_row_holds(object, cache->key, cache, &getter) &&
         mal_value_is_function_object(getter)) {
-        MAL_PERF_COUNT(ic_load_inherited_getter_hits);
         MalCompletion completion = mal_vm_call_value(vm, getter, object, nullptr, 0);
         return completion.kind == MAL_COMPLETION_NORMAL ? completion.value : MAL_VALUE_UNDEFINED;
     }
@@ -1777,7 +1775,6 @@ MalValue mal_poc_get(MalVm *vm, MalValue object, const MalPocName *name, MalPocS
             MalTypedArrayObject *array;
             u32 length;
             if (mal_vm_try_typed_array_length(object, cache, &array, &length)) {
-                mal_perf_ic_load_typed_array_length_hit();
                 return mal_value_from_u32(length);
             }
             break;
@@ -1787,7 +1784,6 @@ MalValue mal_poc_get(MalVm *vm, MalValue object, const MalPocName *name, MalPocS
             const MalObject *own = callable ? (const MalObject *) mal_value_to_heap(object)
                                             : mal_vm_as_object(object);
             if (own != nullptr && mal_vm_own_table_row_try_load(own, cache, true, &out)) {
-                if (callable) MAL_PERF_COUNT(ic_load_callable_own_table_hits);
                 return out;
             }
             break;

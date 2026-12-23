@@ -364,7 +364,6 @@ void mal_async_generator_await_yield(MalVm *vm, MalGeneratorObject *agen) {
     agen->activation.yielded_value = mal_value_new_undefined();
     agen->activation.await_yields = true;
     if (!mal_value_is_object(awaited)) {
-        MAL_PERF_COUNT(promise_await_typed_continuations);
         mal_vm_enqueue_await_job(vm, mal_value_from_heap(&agen->object.header), false, awaited);
         return;
     }

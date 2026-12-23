@@ -170,10 +170,6 @@ int mal_generator_try_iterator_resume(
     }
 #endif
 
-#if MAL_PROFILE && MAL_PERF_STATS
-    i32 saved_profile_site = vm->profile_current_site_id;
-#endif
-    MAL_PROFILE_NATIVE_CALL(vm, native);
     // The intrinsic method is not read after the resume, so only the generator needs a root.
     MalValue root = iterator;
     MalRootSpan root_span;
@@ -184,9 +180,6 @@ int mal_generator_try_iterator_resume(
         vm, generator, mal_value_new_undefined(), closing, value_out, done_out, &result);
     vm->gc_native_frames--;
     mal_gc_unroot(&root_span);
-#if MAL_PROFILE && MAL_PERF_STATS
-    vm->profile_current_site_id = saved_profile_site;
-#endif
     if (!ok) return -1;
     return result ? 2 : 1;
 }

@@ -120,7 +120,6 @@ static inline u32 mal_key_index_value(MalKey key) {
 static inline bool mal_key_value_equals(MalValue left, MalValue right) {
     MAL_PERF_COUNT(key_equals_calls);
     if (left == right) {
-        MAL_PERF_COUNT(key_pointer_hits);
         return true;
     }
     if (mal_value_is_string(left) && mal_value_is_string(right)) {

@@ -54,8 +54,6 @@ extern uint8_t *getsectiondata(
 #define g_coroutine_buffer_frees (mal_isolate_locals()->coroutine_buffer_frees)
 #define g_coroutine_buffer_peak_retained_bytes \
     (mal_isolate_locals()->coroutine_buffer_peak_retained_bytes)
-static MAL_ISOLATE_LOCAL u64 g_loaded_instruction_count = 0;
-static MAL_ISOLATE_LOCAL u64 g_loaded_instruction_data_count = 0;
 
 static MalShape **mal_vm_ensure_literal_shape_cache(
     MalVm *vm, i32 function_index
@@ -65,10 +63,6 @@ static MalShape **mal_vm_ensure_literal_shape_cache(
         && vm->literal_shape_cache[function_index] == nullptr) {
         vm->literal_shape_cache[function_index] = calloc(
             (usize) function->literal_shape_count, sizeof(MalShape *));
-        MAL_PERF_COUNT(function_literal_cache_allocations);
-        MAL_PERF_ADD(
-            function_literal_cache_bytes,
-            (u64) function->literal_shape_count * sizeof(MalShape *));
     }
     return vm->literal_shape_cache[function_index];
 }
@@ -148,10 +142,6 @@ void mal_vm_ensure_function_caches(MalVm *vm, i32 function_index) {
     if (property_count > 0 && pool->sites == nullptr) {
         pool->sites = calloc((usize) property_count, sizeof(MalInlineCache));
         created_property_cache = true;
-        MAL_PERF_COUNT(function_property_cache_allocations);
-        MAL_PERF_ADD(
-            function_property_cache_bytes,
-            (u64) property_count * sizeof(MalInlineCache));
     }
     mal_vm_ensure_literal_shape_cache(vm, function_index);
     if (!created_property_cache) return;
@@ -195,14 +185,6 @@ static_assert(
         MAL_COROUTINE_POOL_MAX_BUFFER_BYTES,
     "coroutine power classes must fit the per-buffer limit"
 );
-
-u64 mal_vm_loaded_instruction_count(void) {
-    return g_loaded_instruction_count;
-}
-
-u64 mal_vm_loaded_instruction_data_count(void) {
-    return g_loaded_instruction_data_count;
-}
 
 u64 mal_coroutine_buffer_request_count(void) {
     return g_coroutine_buffer_requests;
@@ -295,10 +277,6 @@ MalValue *mal_vm_alloc_coroutine_buffer(MalVm *vm, i32 slot_count) {
     buffer->used = (u32) required;
     // Release leaves every previously exposed slot undefined. Preserve that cleared
     // prefix across smaller/equal reuses and initialize only a newly exposed suffix.
-    MAL_PERF_ADD(
-        coroutine_buffer_allocation_init_slots,
-        required > buffer->initialized ? required - buffer->initialized : 0
-    );
     for (usize i = buffer->initialized; i < required; i++) {
         buffer->values[i] = mal_value_new_undefined();
     }
@@ -363,7 +341,6 @@ static void mal_vm_release_coroutine_buffer_impl(
     }
     MalCoroutineBuffer *buffer = mal_coroutine_buffer_from_values(values);
     g_coroutine_buffer_releases++;
-    MAL_PERF_ADD(coroutine_buffer_release_clear_slots, buffer->used);
     for (usize i = 0; i < buffer->used; i++) {
         if (record_satb) {
             mal_gc_write_barrier(buffer->values[i]);
@@ -500,10 +477,7 @@ static MalEnv *mal_env_new_storage(
         atomic_init(&env->slots[i], value);
 #endif
     }
-    if (function_index >= 0) MAL_PERF_COUNT(capture_environments);
-    else MAL_PERF_COUNT(scope_environments);
     if (values != nullptr) {
-        MAL_PERF_COUNT(deferred_capture_environments);
         // A cell allocated black during marking is old and may now hold young values.
         mal_gc_remember_if_old(&env->header);
     }
@@ -710,10 +684,6 @@ static void mal_vm_adopt_program_image(MalVm *vm, const MalRuntimeImage *program
     }
     vm->live_runtime_image.functions = functions;
     vm->live_runtime_image.native_function_rows = false;
-    for (i32 i = 0; i < function_count; i++) {
-        g_loaded_instruction_count += (u64) functions[i].instruction_count;
-        g_loaded_instruction_data_count += (u64) functions[i].instruction_data_count;
-    }
 
     i32 string_count = program->string_constant_count;
     vm->initial_string_constants = program->string_constants;
@@ -921,7 +891,6 @@ static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *progra
     vm->native_frame_capacity = 0;
     vm->root_frame_head = nullptr;
 #if MAL_PROFILE
-    vm->profile_current_site_id = -1;
 #endif
     vm->frame_seq = 0;
     vm->captured_traces = nullptr;
@@ -2172,8 +2141,6 @@ i32 mal_vm_splice_runtime_image(MalVm *vm, const MalRuntimeImage *loaded) {
     MalFunction *functions = (MalFunction *) live->functions;
     for (i32 f = 0; f < loaded->function_count; f++) {
         MalFunction fn = loaded->functions[f];
-        g_loaded_instruction_count += (u64) fn.instruction_count;
-        g_loaded_instruction_data_count += (u64) fn.instruction_data_count;
         fn.compiled = nullptr;
         if (fn.position_count > 0) {
             fn.file_index += file_base;
@@ -2484,7 +2451,6 @@ bool mal_vm_constructor_prototype_data(MalVm *vm, const MalObject *constructor, 
             if (mal_table_named_hint_read(table, heap->constructor_prototype_rows[i],
                     mal_value_from_string(atom), out, &flags)) {
                 if (flags & MAL_PROPERTY_ACCESSOR) return false;
-                MAL_PERF_COUNT(constructor_prototype_hits);
                 return true;
             }
         }
@@ -2606,7 +2572,6 @@ static void mal_vm_execute_argument_snapshot_plan(
     bool aliases_arguments
 ) {
     MalValue scratch = mal_value_new_undefined();
-    MAL_PERF_ADD(argument_snapshot_logical_values, function->argument_snapshot_count);
     for (i32 i = 0; i < function->argument_snapshot_plan_count; i++) {
         const MalArgumentSnapshotMove *move = &function->argument_snapshot_plan[i];
         if (move->destination < 0) {
@@ -2632,7 +2597,6 @@ static void mal_vm_execute_argument_snapshot_plan(
             value = mal_value_new_undefined();
         }
         registers[move->destination] = value;
-        MAL_PERF_COUNT(argument_snapshot_destination_writes);
     }
 }
 
@@ -2909,38 +2873,12 @@ static bool mal_vm_prepare_interpreter_safepoint(MalVmFrame *frame, i32 instruct
     return mal_vm_prepare_interpreter_safepoint_except(frame, instruction_ip, -1);
 }
 
-// Direct leaves write through the frame's published register buffer, so only the
-// shadow instruction pointer needs publishing before a helper, throw, or GC seam.
-#define MAL_VM_INTERPRETER_DIRECT_LEAF() \
-    MAL_PERF_COUNT(interpreter_direct_leaf_executions)
-
-#if MAL_PROFILE && MAL_PERF_STATS
-#define MAL_VM_INTERPRETER_ATTRIBUTE_FUSED_LEAF(fused_instruction) \
-    do { \
-        i32 fused_profile_site_id = frame->function->profile_site_ids == nullptr \
-            ? -1 \
-            : frame->function->profile_site_ids[(fused_instruction) - instructions]; \
-        vm->profile_current_site_id = fused_profile_site_id; \
-        MAL_PROFILE_SITE_EVENT( \
-            vm, fused_profile_site_id, MAL_PROFILE_SITE_EXECUTION, 1); \
-        MAL_VM_INTERPRETER_DIRECT_LEAF(); \
-    } while (0)
-#else
-#define MAL_VM_INTERPRETER_ATTRIBUTE_FUSED_LEAF(fused_instruction) \
-    do { \
-        (void) (fused_instruction); \
-        MAL_VM_INTERPRETER_DIRECT_LEAF(); \
-    } while (0)
-#endif
-
 #define MAL_VM_INTERPRETER_ACTIVATION_BOUNDARY(call) \
     do { \
         i32 resume_ip = next_instruction - instructions; \
         mal_vm_prepare_interpreter_safepoint(frame, resume_ip - 1); \
         frame->instruction_pointer = resume_ip; \
         frame->gc_safepoint_ip = resume_ip - 1; \
-        MAL_PERF_COUNT(interpreter_state_syncs); \
-        MAL_PERF_COUNT(interpreter_boundary_dispatches); \
         call; \
     } while (0)
 
@@ -2950,7 +2888,6 @@ static bool mal_vm_prepare_interpreter_safepoint(MalVmFrame *frame, i32 instruct
         instructions = frame->function->instructions; \
         registers = frame->registers; \
         next_instruction = instructions + frame->instruction_pointer; \
-        MAL_PERF_COUNT(interpreter_normal_helper_continuations); \
         goto mal_vm_interpreter_dispatch; \
     } while (0)
 
@@ -2961,8 +2898,6 @@ static bool mal_vm_prepare_interpreter_safepoint(MalVmFrame *frame, i32 instruct
         mal_vm_prepare_interpreter_safepoint(frame, resume_ip - 1); \
         frame->instruction_pointer = resume_ip; \
         frame->gc_safepoint_ip = resume_ip - 1; \
-        MAL_PERF_COUNT(interpreter_state_syncs); \
-        MAL_PERF_COUNT(interpreter_boundary_dispatches); \
         call; \
         if (mal_vm_interpreter_activation_is_current(vm, activation)) { \
             MAL_VM_INTERPRETER_RELOAD_AND_CONTINUE(activation); \
@@ -2978,8 +2913,6 @@ static bool mal_vm_prepare_interpreter_safepoint(MalVmFrame *frame, i32 instruct
         bool can_poll = mal_vm_prepare_interpreter_safepoint(frame, resume_ip - 1); \
         frame->instruction_pointer = resume_ip; \
         frame->gc_safepoint_ip = resume_ip - 1; \
-        MAL_PERF_COUNT(interpreter_state_syncs); \
-        MAL_PERF_COUNT(interpreter_boundary_dispatches); \
         call; \
         if (can_poll && mal_vm_interpreter_activation_is_current(vm, activation) && mal_vm_gc_poll_requested(vm)) { \
             mal_gc_safepoint(vm); \
@@ -2994,7 +2927,6 @@ static bool mal_vm_prepare_interpreter_safepoint(MalVmFrame *frame, i32 instruct
         mal_vm_prepare_interpreter_safepoint(frame, (safepoint_ip)); \
         frame->instruction_pointer = next_instruction - instructions; \
         frame->gc_safepoint_ip = (safepoint_ip); \
-        MAL_PERF_COUNT(interpreter_state_syncs); \
     } while (0)
 
 #define MAL_VM_INTERPRETER_SYNC() \
@@ -3070,18 +3002,9 @@ void mal_vm_interpret(
         const MalInstruction *instructions = frame->function->instructions;
         MalValue *registers = frame->registers;
         const MalInstruction *next_instruction = instructions + frame->instruction_pointer;
-        MAL_PERF_COUNT(interpreter_state_reloads);
 
         while (true) {
         mal_vm_interpreter_dispatch:
-#if MAL_PROFILE && MAL_PERF_STATS
-            i32 profile_site_id = frame->function->profile_site_ids == nullptr
-                ? -1
-                : frame->function->profile_site_ids[next_instruction - instructions];
-            vm->profile_current_site_id = profile_site_id;
-            MAL_PROFILE_SITE_EVENT(
-                vm, profile_site_id, MAL_PROFILE_SITE_EXECUTION, 1);
-#endif
             const MalInstruction *instruction = next_instruction++;
 #if MAL_VM_THREADED_DISPATCH
             goto *mal_vm_dispatch_table[instruction->opcode];
@@ -3094,7 +3017,6 @@ void mal_vm_interpret(
 
             MAL_VM_CASE(MOVE)
                 registers[instruction->as.move.dst] = registers[instruction->as.move.src];
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
 
             MAL_VM_CASE(BASE_CONSTRUCT_RESULT) {
@@ -3103,14 +3025,12 @@ void mal_vm_interpret(
                     mal_value_is_object(value)
                     ? value
                     : registers[instruction->as.base_construct_result.receiver];
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             }
 
             MAL_VM_CASE(CREATE_NUMBER)
                 registers[instruction->as.create_number.dst] =
                     mal_value_from_i32(instruction->as.create_number.value);
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             MAL_VM_CASE(CREATE_F64) {
                 u64 bits = (u64) instruction->as.create_f64.bits_low |
@@ -3118,23 +3038,19 @@ void mal_vm_interpret(
                 f64 value;
                 memcpy(&value, &bits, sizeof(value));
                 registers[instruction->as.create_f64.dst] = mal_value_from_f64_convert_nan(value);
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             }
             MAL_VM_CASE(CREATE_BOOLEAN)
                 registers[instruction->as.create_boolean.dst] =
                     mal_value_new_boolean(instruction->as.create_boolean.value != 0);
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             MAL_VM_CASE(CREATE_STRING)
                 registers[instruction->as.create_string.dst] = mal_value_from_string(
                     mal_vm_string_constant(vm, instruction->as.create_string.string_index));
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             MAL_VM_CASE(CREATE_BIGINT)
                 registers[instruction->as.create_bigint.dst] = mal_value_from_bigint(
                     mal_vm_bigint_constant(vm, instruction->as.create_bigint.bigint_index));
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             MAL_VM_CASE(CREATE_OBJECT)
                 MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_create_object(frame, instruction));
@@ -3154,12 +3070,9 @@ void mal_vm_interpret(
                     const MalInstruction *jump = next_instruction;
                     if (jump->opcode == MAL_OP_JUMP &&
                         instructions + jump->as.jump.target_ip > next_instruction) {
-                        MAL_VM_INTERPRETER_ATTRIBUTE_FUSED_LEAF(next_instruction);
                         next_instruction = instructions + jump->as.jump.target_ip;
-                        MAL_PERF_COUNT(interpreter_create_object_shaped_jump_fusions);
                     }
                 }
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             MAL_VM_CASE(CREATE_ARRAY)
                 MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_create_array(frame, instruction));
@@ -3192,7 +3105,6 @@ void mal_vm_interpret(
                     frame->env, instruction->as.with_capture_object.function_index,
                     instruction->as.with_capture_object.scope_index,
                     instruction->as.with_capture_object.record_kind);
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             MAL_VM_CASE(WITH_EXIT)
                 MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_with_exit(frame, instruction));
@@ -3209,19 +3121,15 @@ void mal_vm_interpret(
             MAL_VM_CASE(IS_EMPTY)
                 registers[instruction->as.is_empty.dst] = mal_value_new_boolean(
                     mal_value_is_empty(registers[instruction->as.is_empty.src]));
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             MAL_VM_CASE(CREATE_UNDEFINED)
                 registers[instruction->as.create_undefined.dst] = mal_value_new_undefined();
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             MAL_VM_CASE(CREATE_EMPTY)
                 registers[instruction->as.create_empty.dst] = mal_value_new_empty();
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             MAL_VM_CASE(CREATE_NULL)
                 registers[instruction->as.create_null.dst] = mal_value_new_null();
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             MAL_VM_CASE(CREATE_FUNCTION)
                 MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_create_function(frame, instruction));
@@ -3232,7 +3140,6 @@ void mal_vm_interpret(
             MAL_VM_CASE(LOAD_ARGUMENT_COUNT)
                 registers[instruction->as.load_argument_count.dst] =
                     mal_value_from_i32(frame->argument_count);
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             MAL_VM_CASE(LOAD_ARGUMENT) {
                 i32 index = instruction->as.load_argument.index;
@@ -3240,14 +3147,12 @@ void mal_vm_interpret(
                     index >= 0 && index < frame->argument_count
                     ? frame->arguments[index]
                     : mal_value_new_undefined();
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             }
             MAL_VM_CASE(LOAD_DYNAMIC_ARGUMENT)
                 registers[instruction->as.load_dynamic_argument.dst] =
                     mal_vm_load_dynamic_argument(frame->arguments, frame->argument_count,
                         registers[instruction->as.load_dynamic_argument.key]);
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             MAL_VM_CASE(LOAD_STATIC_ARGUMENT) {
                 i32 index = instruction->as.load_static_argument.index;
@@ -3256,7 +3161,6 @@ void mal_vm_interpret(
                     registers[instruction->as.load_static_argument.dst] = direct >= 0
                         ? registers[direct]
                         : frame->arguments[index];
-                    MAL_VM_INTERPRETER_DIRECT_LEAF();
                     continue;
                 }
                 MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(
@@ -3269,11 +3173,9 @@ void mal_vm_interpret(
                 break;
             MAL_VM_CASE(LOAD_CALLEE)
                 registers[instruction->as.load_callee.dst] = frame->callee;
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             MAL_VM_CASE(LOAD_NEW_TARGET)
                 registers[instruction->as.load_new_target.dst] = frame->new_target;
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             MAL_VM_CASE(BINARY_ADD_ADD) {
                 MalValue result;
@@ -3283,14 +3185,11 @@ void mal_vm_interpret(
                     goto mal_vm_interpreter_binary_slow;
                 }
                 registers[instruction->as.binary.dst] = result;
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 // Coercion on the second ADD must use its ordinary safepoint.
                 const MalInstruction *second = next_instruction;
                 if (mal_vm_try_binary_number_fast(
                         MAL_BIN_ADD, registers[second->as.binary.left],
                         registers[second->as.binary.right], &result)) {
-                    MAL_PERF_COUNT(interpreter_add_add_fusions);
-                    MAL_VM_INTERPRETER_ATTRIBUTE_FUSED_LEAF(second);
                     registers[second->as.binary.dst] = result;
                     next_instruction++;
                 }
@@ -3313,15 +3212,12 @@ void mal_vm_interpret(
                         bool truthy = mal_value_is_boolean(result)
                             ? mal_value_to_boolean(result)
                             : mal_value_is_truthy(result);
-                        MAL_VM_INTERPRETER_ATTRIBUTE_FUSED_LEAF(next_instruction);
                         next_instruction++;
                         if (truthy != (branch->as.jump_if.negate != 0)) {
                             next_instruction = instructions + branch->as.jump_if.target_ip;
                         }
-                        MAL_PERF_COUNT(interpreter_binary_branch_fusions);
                     }
                 }
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             }
             // Every BINARY form leaves through here when its operands need the generic
@@ -3330,7 +3226,6 @@ void mal_vm_interpret(
                 MalBinaryOp op = instruction->as.binary.op;
                 MalValue left = registers[instruction->as.binary.left];
                 MalValue right = registers[instruction->as.binary.right];
-                mal_perf_binary_number_fallback(op);
                 MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(
                     frame->registers[instruction->as.binary.dst] =
                         mal_vm_binary_op(frame->vm, op, left, right));
@@ -3346,7 +3241,6 @@ void mal_vm_interpret(
                     goto mal_vm_interpreter_binary_slow; \
                 } \
                 registers[instruction->as.binary.dst] = result; \
-                MAL_VM_INTERPRETER_DIRECT_LEAF(); \
                 continue; \
             }
 // Comparisons and `in` produce a Boolean, so the fused JUMP_IF tests it without truthiness.
@@ -3359,14 +3253,11 @@ void mal_vm_interpret(
                     goto mal_vm_interpreter_binary_slow; \
                 } \
                 registers[instruction->as.binary.dst] = result; \
-                MAL_VM_INTERPRETER_ATTRIBUTE_FUSED_LEAF(next_instruction); \
-                MAL_PERF_COUNT(interpreter_binary_branch_fusions); \
                 next_instruction = \
                     (result == MAL_VALUE_TRUE) != \
                         (next_instruction->as.jump_if.negate != 0) \
                     ? instructions + next_instruction->as.jump_if.target_ip \
                     : next_instruction + 1; \
-                MAL_VM_INTERPRETER_DIRECT_LEAF(); \
                 continue; \
             }
             MAL_VM_QUICK_BINARY(ADD)
@@ -3406,7 +3297,6 @@ void mal_vm_interpret(
                 if (op == MAL_UNARY_NOT) {
                     registers[instruction->as.unary.dst] = mal_value_new_boolean(
                         !mal_value_is_truthy(value));
-                    MAL_VM_INTERPRETER_DIRECT_LEAF();
                     continue;
                 }
                 // A Number operand converts nothing, so these match `mal_vm_unary_op`
@@ -3443,8 +3333,6 @@ void mal_vm_interpret(
                             goto mal_vm_interpreter_unary_slow;
                     }
                     registers[instruction->as.unary.dst] = result;
-                    MAL_PERF_COUNT(interpreter_number_unary_hits);
-                    MAL_VM_INTERPRETER_DIRECT_LEAF();
                     continue;
                 }
             mal_vm_interpreter_unary_slow:
@@ -3457,7 +3345,6 @@ void mal_vm_interpret(
                     mal_builtin_math_unary_number_known(
                         (MalMathUnaryOp) instruction->as.math_unary_number.operation,
                         mal_ops_number_as_f64(value)));
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             }
             MAL_VM_CASE(MATH_BINARY_NUMBER) {
@@ -3468,7 +3355,6 @@ void mal_vm_interpret(
                         (MalMathBinaryOp) instruction->as.math_binary_number.operation,
                         mal_ops_number_as_f64(left),
                         mal_ops_number_as_f64(right)));
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             }
             MAL_VM_CASE(TYPEOF_COMPARE) {
@@ -3477,7 +3363,6 @@ void mal_vm_interpret(
                     instruction->as.typeof_compare.expected);
                 registers[instruction->as.typeof_compare.dst] = mal_value_new_boolean(
                     instruction->as.typeof_compare.negated ? !result : result);
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             }
 
@@ -3485,7 +3370,6 @@ void mal_vm_interpret(
                 MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_store_global(frame, instruction));
                 break;
             MAL_VM_CASE(LOAD_GLOBAL_INDEX)
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 registers[instruction->as.load_global_index.dst] = mal_value_from_i32(instruction->as.load_global_index.index);
                 continue;
             MAL_VM_CASE(LOAD_GLOBAL) {
@@ -3497,12 +3381,9 @@ void mal_vm_interpret(
                     const MalInstruction *tdz_check = next_instruction;
                     if (tdz_check->opcode == MAL_OP_THROW_IF_TDZ &&
                         tdz_check->as.throw_if_tdz.src == dst) {
-                        MAL_VM_INTERPRETER_ATTRIBUTE_FUSED_LEAF(next_instruction);
                         next_instruction++;
-                        MAL_PERF_COUNT(interpreter_global_tdz_fusions);
                     }
                 }
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             }
             MAL_VM_CASE(LOAD_PRIMORDIAL)
@@ -3511,7 +3392,6 @@ void mal_vm_interpret(
             MAL_VM_CASE(LOAD_INTRINSIC)
                 registers[instruction->as.load_intrinsic.dst] =
                     vm->intrinsics[instruction->as.load_intrinsic.intrinsic];
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             MAL_VM_CASE(LOAD_PROPERTY) {
                 MalValue object = registers[instruction->as.load_property.object];
@@ -3524,7 +3404,6 @@ void mal_vm_interpret(
                                 (const MalArrayObject *) mal_value_to_heap(object), index, &result)
                             : mal_vm_typed_array_try_get_index(object, index, &result)) {
                         registers[instruction->as.load_property.dst] = result;
-                        MAL_VM_INTERPRETER_DIRECT_LEAF();
                         continue;
                     }
                 }
@@ -3538,11 +3417,8 @@ void mal_vm_interpret(
                 }
                 if (cache_hit) {
                     registers[instruction->as.load_property.dst] = result;
-                    MAL_PERF_COUNT(interpreter_local_load_ic_hits);
-                    MAL_VM_INTERPRETER_DIRECT_LEAF();
                     continue;
                 }
-                MAL_PERF_COUNT(interpreter_load_ic_sync_fallbacks);
                 MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_load_property(frame, instruction));
                 break;
             }
@@ -3561,8 +3437,6 @@ void mal_vm_interpret(
                     mal_perf_ic_load_mono_hit();
                     registers[instruction->as.load_property_static.dst] =
                         mal_object_field_load_shaped(plain_object, ic->slot);
-                    MAL_PERF_COUNT(interpreter_local_load_ic_hits);
-                    MAL_VM_INTERPRETER_DIRECT_LEAF();
                     if (instruction->opcode == MAL_OP_LOAD_PROPERTY_STATIC_OWN_TRIPLE) {
                         // The loader proved the first two writes leave the receiver register intact.
                         const MalInstruction *second = next_instruction;
@@ -3577,17 +3451,12 @@ void mal_vm_interpret(
                             second_site->shape == ic->shape &&
                             third_site->mode == MAL_IC_MODE_SHAPE &&
                             third_site->shape == ic->shape) {
-                            MAL_PERF_COUNT(interpreter_own_slot_triple_fusions);
                             const MalValue *fields = mal_object_fields_nonempty(plain_object);
-                            MAL_VM_INTERPRETER_ATTRIBUTE_FUSED_LEAF(second);
                             registers[second->as.load_property_static.dst] = fields[second_site->slot];
                             mal_perf_ic_load_mono_hit();
-                            MAL_PERF_COUNT(interpreter_local_load_ic_hits);
 
-                            MAL_VM_INTERPRETER_ATTRIBUTE_FUSED_LEAF(third);
                             registers[third->as.load_property_static.dst] = fields[third_site->slot];
                             mal_perf_ic_load_mono_hit();
-                            MAL_PERF_COUNT(interpreter_local_load_ic_hits);
                             next_instruction = third + 1;
                         }
                     }
@@ -3595,17 +3464,14 @@ void mal_vm_interpret(
                 }
                 bool cache_hit = (ic->mode == MAL_IC_MODE_INHERITED_VALUE &&
                         mal_vm_inherited_value_try_load(vm, object, ic, &result)) ||
-                    mal_vm_typed_array_length_try_load(vm, object, ic, &result, true) ||
+                    mal_vm_typed_array_length_try_load(vm, object, ic, &result) ||
                     (__builtin_expect(ic->mode == MAL_IC_MODE_FUNCTION_METADATA, 0) &&
                      mal_vm_function_metadata_try_load(object, ic, &result)) ||
                     mal_vm_property_try_load_length_static(vm, object, ic, &result);
                 if (cache_hit) {
                     registers[instruction->as.load_property_static.dst] = result;
-                    MAL_PERF_COUNT(interpreter_local_load_ic_hits);
-                    MAL_VM_INTERPRETER_DIRECT_LEAF();
                     continue;
                 }
-                MAL_PERF_COUNT(interpreter_load_ic_sync_fallbacks);
                 MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_load_property_static(frame, instruction));
                 break;
             }
@@ -3616,7 +3482,6 @@ void mal_vm_interpret(
                         (const MalArrayObject *) mal_value_to_heap(object);
                     registers[instruction->as.load_property_static.dst] =
                         mal_value_from_u32(mal_array_object_length(array));
-                    MAL_VM_INTERPRETER_DIRECT_LEAF();
                     continue;
                 }
                 MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(
@@ -3634,7 +3499,6 @@ void mal_vm_interpret(
                 if (mal_vm_try_load_known_own_slots(
                         vm, object, ic, data[1], &data[2], &result)) {
                     registers[instruction->as.load_property_static_known_own_slot.dst] = result;
-                    MAL_VM_INTERPRETER_DIRECT_LEAF();
                     continue;
                 }
                 MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(
@@ -3652,7 +3516,6 @@ void mal_vm_interpret(
                     data);
                 registers[instruction->as.select_shape_case.dst] =
                     mal_value_from_i32(shape_case);
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             }
             MAL_VM_CASE(LOAD_PROPERTY_STATIC_SHAPE_CASE) {
@@ -3669,7 +3532,6 @@ void mal_vm_interpret(
                 if (mal_vm_try_load_shape_case(
                         object, shape_case, data[2], &data[3], &result)) {
                     registers[instruction->as.load_property_static_shape_case.dst] = result;
-                    MAL_VM_INTERPRETER_DIRECT_LEAF();
                     continue;
                 }
                 MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(
@@ -3686,18 +3548,14 @@ void mal_vm_interpret(
                             ? mal_vm_array_try_store(
                                 (MalArrayObject *) mal_value_to_heap(object), index, value)
                             : mal_vm_typed_array_try_set_index(object, index, value)) {
-                        MAL_VM_INTERPRETER_DIRECT_LEAF();
                         continue;
                     }
                 }
                 MalInlineCache *ic = mal_vm_property_ic_at(
                     frame, instruction->as.store_property.ic_index);
                 if (mal_vm_property_try_store(object, key, value, ic)) {
-                    MAL_PERF_COUNT(interpreter_local_store_ic_hits);
-                    MAL_VM_INTERPRETER_DIRECT_LEAF();
                     continue;
                 }
-                MAL_PERF_COUNT(interpreter_store_ic_sync_fallbacks);
                 MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_store_property(frame, instruction));
                 break;
             }
@@ -3707,11 +3565,8 @@ void mal_vm_interpret(
                 MalInlineCache *ic = mal_vm_property_ic_at(
                     frame, instruction->as.store_property_static.ic_index);
                 if (mal_vm_property_try_store_static(vm, object, value, ic)) {
-                    MAL_PERF_COUNT(interpreter_local_store_ic_hits);
-                    MAL_VM_INTERPRETER_DIRECT_LEAF();
                     continue;
                 }
-                MAL_PERF_COUNT(interpreter_store_ic_sync_fallbacks);
                 MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_store_property_static(frame, instruction));
                 break;
             }
@@ -3726,7 +3581,6 @@ void mal_vm_interpret(
                     frame, instruction->as.store_property_static_known_own_slot.ic_index);
                 if (mal_vm_try_store_known_own_slots(
                         vm, object, value, ic, data[1], &data[2])) {
-                    MAL_VM_INTERPRETER_DIRECT_LEAF();
                     continue;
                 }
                 MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(
@@ -3813,11 +3667,8 @@ void mal_vm_interpret(
                 if (mal_vm_iterator_try_dense_array_step(&record, &value, &done)) {
                     registers[instruction->as.iterator_step.value_dst] = value;
                     registers[instruction->as.iterator_step.done_dst] = mal_value_new_boolean(done);
-                    MAL_PERF_COUNT(interpreter_iterator_dense_hits);
-                    MAL_VM_INTERPRETER_DIRECT_LEAF();
                     continue;
                 }
-                MAL_PERF_COUNT(interpreter_iterator_sync_fallbacks);
                 MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_iterator_step(frame, instruction));
                 break;
             }
@@ -3833,7 +3684,6 @@ void mal_vm_interpret(
 
             MAL_VM_CASE(GENERATOR_START) {
                 MAL_VM_INTERPRETER_SYNC();
-                MAL_PERF_COUNT(interpreter_boundary_dispatches);
                 // The parameter prologue has run; capture this activation into a
                 // generator object, suspend it, and hand the generator back to
                 // the caller like a return. The instance inherits the generator
@@ -3886,7 +3736,6 @@ void mal_vm_interpret(
                 MalRootSpan transfer_root_span;
                 mal_gc_root(&transfer_root_span, transfer_roots, 2);
                 MAL_VM_INTERPRETER_SYNC();
-                MAL_PERF_COUNT(interpreter_boundary_dispatches);
                 // SATB: yielded_value + frame.env are traced heap fields overwritten
                 // here; shade the previous contents (a re-suspend replaces the env
                 // from the last suspend). The register buffer is mutated in place
@@ -3932,7 +3781,6 @@ void mal_vm_interpret(
 
             MAL_VM_CASE(TERMINAL_YIELD) {
                 MAL_VM_INTERPRETER_SYNC();
-                MAL_PERF_COUNT(interpreter_boundary_dispatches);
                 MalGeneratorObject *generator = frame->generator;
                 mal_gc_write_barrier(generator->activation.yielded_value);
                 generator->activation.yielded_value = frame->registers[instruction->as.terminal_yield.yielded_src];
@@ -3972,7 +3820,6 @@ void mal_vm_interpret(
                 MalRootSpan transfer_root_span;
                 mal_gc_root(&transfer_root_span, transfer_roots, 2);
                 MAL_VM_INTERPRETER_SYNC();
-                MAL_PERF_COUNT(interpreter_boundary_dispatches);
                 frame->registers[instruction->as.await.value_dst] = mal_value_new_undefined();
                 frame->registers[instruction->as.await.mode_dst] = mal_value_new_undefined();
                 activation->resume_value_register = instruction->as.await.value_dst;
@@ -4032,11 +3879,9 @@ void mal_vm_interpret(
                 break;
             MAL_VM_CASE(GUARD_SERVICE_EPOCH)
                 registers[instruction->as.guard_service_epoch.dst] = mal_value_new_boolean(mal_vm_guard_service_epoch(vm, mal_ops_number_as_f64(registers[instruction->as.guard_service_epoch.epoch])));
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             MAL_VM_CASE(READ_SERVICE_EPOCH)
                 registers[instruction->as.read_service_epoch.dst] = mal_ops_number_value(mal_vm_read_service_epoch(vm));
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             MAL_VM_CASE(GUARD_CLOSURE_ENVIRONMENT)
                 registers[instruction->as.guard_closure_environment.dst] = mal_value_new_boolean(
@@ -4048,25 +3893,21 @@ void mal_vm_interpret(
                         mal_vm_capture_owner(
                             frame->env,
                             instruction->as.guard_closure_environment.owner_function_index)));
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             MAL_VM_CASE(GUARD_BOUND_FUNCTION)
                 registers[instruction->as.guard_bound_function.dst] = mal_value_new_boolean(
                     mal_vm_guard_bound_function(
                         registers[instruction->as.guard_bound_function.callee],
                         instruction->as.guard_bound_function.bound_argument_count));
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             MAL_VM_CASE(LOAD_BOUND_FUNCTION_SLOT)
                 registers[instruction->as.load_bound_function_slot.dst] =
                     mal_vm_load_bound_function_slot(
                         registers[instruction->as.load_bound_function_slot.callee],
                         instruction->as.load_bound_function_slot.slot);
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             MAL_VM_CASE(GUARD_SEMANTIC_EPOCH)
                 registers[instruction->as.guard_semantic_epoch.dst] = mal_value_new_boolean(mal_vm_guard_semantic_epoch(vm, instruction->as.guard_semantic_epoch.dependencies));
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             MAL_VM_CASE(CHECKED_INT32_ADD) {
                 MalValue left = registers[instruction->as.checked_int32_add.left];
@@ -4076,7 +3917,6 @@ void mal_vm_interpret(
                     !__builtin_add_overflow(mal_value_to_i32(left), mal_value_to_i32(right), &result);
                 registers[instruction->as.checked_int32_add.dst] = mal_value_from_i32(result);
                 registers[instruction->as.checked_int32_add.success] = mal_value_new_boolean(success);
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             }
             MAL_VM_CASE(PROBE_READ) {
@@ -4089,7 +3929,6 @@ void mal_vm_interpret(
                     &value);
                 registers[instruction->as.probe_read.dst] = value;
                 registers[instruction->as.probe_read.success] = success ? MAL_VALUE_TRUE : MAL_VALUE_FALSE;
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             }
             MAL_VM_CASE(STORE_PRIVATE)
@@ -4122,7 +3961,6 @@ void mal_vm_interpret(
             MAL_VM_CASE(THROW_IF_TDZ)
                 if (!mal_value_is_empty(
                         registers[instruction->as.throw_if_tdz.src])) {
-                    MAL_VM_INTERPRETER_DIRECT_LEAF();
                     continue;
                 }
                 MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_throw_if_tdz(frame, instruction));
@@ -4166,7 +4004,6 @@ void mal_vm_interpret(
                     frame->env,
                     instruction->as.load_captured.owner_function_index,
                     instruction->as.load_captured.index);
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             MAL_VM_CASE(GUARD_FUNCTION_INDEX) {
                 bool matches = mal_vm_callee_has_index(
@@ -4180,15 +4017,12 @@ void mal_vm_interpret(
                     if (branch->opcode == MAL_OP_JUMP_IF &&
                         branch->as.jump_if.cond == instruction->as.guard_function_index.dst &&
                         instructions + branch->as.jump_if.target_ip > next_instruction) {
-                        MAL_VM_INTERPRETER_ATTRIBUTE_FUSED_LEAF(next_instruction);
                         next_instruction++;
                         if (matches != (branch->as.jump_if.negate != 0)) {
                             next_instruction = instructions + branch->as.jump_if.target_ip;
                         }
-                        MAL_PERF_COUNT(interpreter_guard_branch_fusions);
                     }
                 }
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             }
             MAL_VM_CASE(GUARD_BASE_CONSTRUCTOR_LAYOUT) {
@@ -4208,15 +4042,12 @@ void mal_vm_interpret(
                         branch->as.jump_if.cond ==
                             instruction->as.guard_base_constructor_layout.dst &&
                         instructions + branch->as.jump_if.target_ip > next_instruction) {
-                        MAL_VM_INTERPRETER_ATTRIBUTE_FUSED_LEAF(next_instruction);
                         next_instruction++;
                         if (matches != (branch->as.jump_if.negate != 0)) {
                             next_instruction = instructions + branch->as.jump_if.target_ip;
                         }
-                        MAL_PERF_COUNT(interpreter_guard_branch_fusions);
                     }
                 }
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             }
             MAL_VM_CASE(STORE_CAPTURED)
@@ -4233,7 +4064,6 @@ void mal_vm_interpret(
                 break;
             MAL_VM_CASE(ENV_SAVE)
                 registers[instruction->as.env_save.dst] = mal_vm_env_save(frame->env);
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
             MAL_VM_CASE(ENV_RESTORE)
                 MAL_VM_INTERPRETER_SYNCHRONIZED_HELPER(mal_op_env_restore(frame, instruction));
@@ -4246,12 +4076,10 @@ void mal_vm_interpret(
                 if ((guarded_tag < 0 ||
                      (guarded_tag > 0 && guarded_tag <= MAL_MATH_UNARY_ROUND)) &&
                     mal_op_call_guarded_math(frame, instruction)) {
-                    MAL_VM_INTERPRETER_DIRECT_LEAF();
                     continue;
                 }
                 if (guarded_tag > MAL_MATH_UNARY_ROUND &&
                     mal_op_call_guarded_builtin(frame, instruction)) {
-                    MAL_VM_INTERPRETER_DIRECT_LEAF();
                     if (!mal_vm_gc_poll_requested(vm)) continue;
                     MalVmInterpreterActivation activation =
                         mal_vm_interpreter_activation(vm, frame);
@@ -4260,8 +4088,6 @@ void mal_vm_interpret(
                         frame, resume_ip - 1, instruction->as.call.dst)) continue;
                     frame->instruction_pointer = resume_ip;
                     frame->gc_safepoint_ip = resume_ip - 1;
-                    MAL_PERF_COUNT(interpreter_state_syncs);
-                    MAL_PERF_COUNT(interpreter_boundary_dispatches);
                     mal_gc_safepoint(vm);
                     if (mal_vm_interpreter_activation_is_current(vm, activation)) {
                         MAL_VM_INTERPRETER_RELOAD_AND_CONTINUE(activation);
@@ -4273,7 +4099,6 @@ void mal_vm_interpret(
                 if (receiver >= 0 &&
                     mal_value_is_heap_type(registers[receiver], MAL_HEAP_DATA_VIEW_OBJECT) &&
                     mal_op_call_data_view(frame, instruction, call_data, registers[receiver])) {
-                    MAL_VM_INTERPRETER_DIRECT_LEAF();
                     continue;
                 }
                 MalValue callee = mal_op_value_operand(frame, instruction->as.call.callee);
@@ -4314,8 +4139,6 @@ void mal_vm_interpret(
                 }
                 frame->instruction_pointer = resume_ip;
                 frame->gc_safepoint_ip = resume_ip - 1;
-                MAL_PERF_COUNT(interpreter_state_syncs);
-                MAL_PERF_COUNT(interpreter_boundary_dispatches);
                 const i32 *operands = &call_data[3 + call_data[2]];
                 MalValue *callee_registers = &vm->value_stack[base];
                 i32 present = arg_count < function->parameter_count
@@ -4343,8 +4166,6 @@ void mal_vm_interpret(
                 instructions = function->instructions;
                 registers = callee_registers;
                 next_instruction = instructions;
-                MAL_PERF_COUNT(interpreter_inline_call_entries);
-                MAL_PERF_COUNT(interpreter_state_reloads);
                 continue;
 
             mal_vm_interpreter_call_slow:
@@ -4356,8 +4177,6 @@ void mal_vm_interpret(
             MAL_VM_CASE(CALL_KNOWN)
 #if !MAL_REALMS
                 if (mal_op_call_known_math(frame, instruction)) {
-                    MAL_PERF_COUNT(interpreter_known_math_hits);
-                    MAL_VM_INTERPRETER_DIRECT_LEAF();
                     continue;
                 }
 #endif
@@ -4377,14 +4196,12 @@ void mal_vm_interpret(
             MAL_VM_CASE(TRY_BEGIN)
             MAL_VM_CASE(TRY_END)
                 // Markers only; protected ranges live in the handler table.
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 continue;
 
             MAL_VM_CASE(JUMP) {
                 const MalInstruction *target = instructions + instruction->as.jump.target_ip;
                 bool backedge = target < next_instruction;
                 next_instruction = target;
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 if (backedge && mal_vm_gc_poll_requested(vm)) {
                     MAL_VM_INTERPRETER_SYNC_AT(instruction - instructions);
                     mal_gc_safepoint(vm);
@@ -4392,7 +4209,6 @@ void mal_vm_interpret(
                     instructions = frame->function->instructions;
                     registers = frame->registers;
                     next_instruction = instructions + frame->instruction_pointer;
-                    MAL_PERF_COUNT(interpreter_state_reloads);
                     if (mal_gc_poll_termination(vm)) break;
                 }
                 continue;
@@ -4408,7 +4224,6 @@ void mal_vm_interpret(
                 if (taken) {
                     next_instruction = instructions + instruction->as.jump_if.target_ip;
                 }
-                MAL_VM_INTERPRETER_DIRECT_LEAF();
                 if (backedge && mal_vm_gc_poll_requested(vm)) {
                     MAL_VM_INTERPRETER_SYNC_AT(instruction - instructions);
                     mal_gc_safepoint(vm);
@@ -4416,7 +4231,6 @@ void mal_vm_interpret(
                     instructions = frame->function->instructions;
                     registers = frame->registers;
                     next_instruction = instructions + frame->instruction_pointer;
-                    MAL_PERF_COUNT(interpreter_state_reloads);
                     if (mal_gc_poll_termination(vm)) break;
                 }
                 continue;
@@ -4432,8 +4246,6 @@ void mal_vm_interpret(
                     frame--;
                     frame->registers[return_register] = return_value;
                     vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = return_value};
-                    MAL_PERF_COUNT(interpreter_inline_call_returns);
-                    MAL_PERF_COUNT(interpreter_boundary_dispatches);
                     if (mal_vm_gc_poll_requested(vm)) {
                         mal_gc_safepoint(vm);
                         break;
@@ -4441,12 +4253,10 @@ void mal_vm_interpret(
                     instructions = frame->function->instructions;
                     registers = frame->registers;
                     next_instruction = instructions + frame->instruction_pointer;
-                    MAL_PERF_COUNT(interpreter_state_reloads);
                     continue;
                 }
 #endif
                 MAL_VM_INTERPRETER_SYNC();
-                MAL_PERF_COUNT(interpreter_boundary_dispatches);
                 MalValue return_value = frame->registers[instruction->as.ret.value];
                 if (frame->is_construct && !mal_value_is_object(return_value)) {
                     // ECMA-262 [[Construct]] step 13: a return statement whose value
@@ -5366,12 +5176,9 @@ usize mal_vm_profile_frames(MalVm *vm, MalProfileFrame *frames, usize capacity, 
                 mal_vm_frame_native_positions(vm)[interpreted] <= native[next_native].frame)) {
             const MalVmFrame *frame = &vm->frames[interpreted--];
             i32 ip = frame->instruction_pointer - 1;
-            i32 site = frame->function->profile_site_ids != nullptr && ip >= 0 &&
-                ip < frame->function->instruction_count ? frame->function->profile_site_ids[ip] : -1;
             row = (MalProfileFrame) {
                 .function_index = frame->function_index,
                 .position_id = mal_vm_position_for(frame->function, ip),
-                .site_id = site,
             };
         } else if (have_native) {
             const MalNativeFrame *frame = &native[next_native++].row;
@@ -5380,7 +5187,6 @@ usize mal_vm_profile_frames(MalVm *vm, MalProfileFrame *frames, usize capacity, 
             row = (MalProfileFrame) {
                 .function_index = frame->function_index,
                 .position_id = position,
-                .site_id = position,
             };
         } else {
             break;
@@ -6078,16 +5884,10 @@ static __attribute__((noinline)) MalCompletion mal_vm_call_value_general(
     const MalValue *args,
     i32 arg_count
 ) {
-#if MAL_PROFILE && MAL_PERF_STATS
-    i32 saved_profile_site = vm->profile_current_site_id;
-#endif
     // A callable proxy routes [[Call]] through its apply trap.
     if (mal_value_is_proxy_object(callee)) {
         MalCompletion proxy_completion =
             mal_proxy_traps.apply(vm, mal_value_to_proxy_object(callee), this_value, args, arg_count);
-#if MAL_PROFILE && MAL_PERF_STATS
-        vm->profile_current_site_id = saved_profile_site;
-#endif
         return proxy_completion;
     }
 
@@ -6101,9 +5901,6 @@ static __attribute__((noinline)) MalCompletion mal_vm_call_value_general(
             vm, mal_value_to_proxy_object(resolution.callee), resolution.this_value,
             resolution.args, resolution.arg_count);
         free(resolution.owned_args);
-#if MAL_PROFILE && MAL_PERF_STATS
-        vm->profile_current_site_id = saved_profile_site;
-#endif
         return proxy_completion;
     }
     MalCompletion completion = {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
@@ -6122,7 +5919,6 @@ static __attribute__((noinline)) MalCompletion mal_vm_call_value_general(
     if (mal_value_is_native_function_object(resolution.callee)) {
         MalNativeFunctionObject *native_function =
             mal_value_to_native_function_object(resolution.callee);
-        MAL_PROFILE_NATIVE_CALL(vm, native_function);
         MalNativeFunctionCallback callback = mal_native_function_object_callback(native_function);
         // A native builtin holds its MalValue scratch (receiver, partial results)
         // in C locals the root scan cannot see, and many re-enter JS for callbacks
@@ -6182,9 +5978,6 @@ static __attribute__((noinline)) MalCompletion mal_vm_call_value_general(
     mal_vm_realm_switch_to(vm, saved_realm);
 #endif
     free(resolution.owned_args);
-#if MAL_PROFILE && MAL_PERF_STATS
-    vm->profile_current_site_id = saved_profile_site;
-#endif
     return completion;
 }
 
@@ -6194,7 +5987,6 @@ static inline __attribute__((always_inline)) MalValue mal_vm_invoke_native(
     MalNativeFunctionCallback callback
 ) {
     MalNativeFunctionObject *native_function = mal_value_to_native_function_object(callee);
-    MAL_PROFILE_NATIVE_CALL(vm, native_function);
     if (mal_perf_stats_enabled) {
         MalString *native_name = mal_native_function_object_name(native_function);
         if (native_name != nullptr) mal_perf_native_call_name(native_name);
@@ -6204,13 +5996,7 @@ static inline __attribute__((always_inline)) MalValue mal_vm_invoke_native(
     mal_vm_realm_switch_to(vm, mal_vm_callee_realm(vm, callee));
 #endif
     vm->gc_native_frames++;
-#if MAL_PROFILE && MAL_PERF_STATS
-    i32 saved_profile_site = vm->profile_current_site_id;
-#endif
     MalValue value = callback(vm, this_value, args, arg_count, mal_value_new_undefined(), callee);
-#if MAL_PROFILE && MAL_PERF_STATS
-    vm->profile_current_site_id = saved_profile_site;
-#endif
     vm->gc_native_frames--;
 #if MAL_REALMS
     mal_vm_realm_switch_to(vm, saved_realm);
@@ -6468,9 +6254,6 @@ static inline __attribute__((always_inline)) MalValue mal_vm_dispatch_cached_val
             const MalFunction *function = mal_vm_function(vm, function_index);
             if (function->compiled != nullptr && !function->is_class_constructor) {
                 MAL_PERF_COUNT(call_cache_compiled_dispatches);
-#if MAL_PROFILE && MAL_PERF_STATS
-                i32 saved_profile_site = vm->profile_current_site_id;
-#endif
 #if MAL_REALMS
                 MalRealm *saved_realm = vm->current_realm;
                 mal_vm_realm_switch_to(vm, mal_vm_callee_realm(vm, callee));
@@ -6480,9 +6263,6 @@ static inline __attribute__((always_inline)) MalValue mal_vm_dispatch_cached_val
                     mal_value_new_undefined(), function_object->creation_env, callee, nullptr);
 #if MAL_REALMS
                 mal_vm_realm_switch_to(vm, saved_realm);
-#endif
-#if MAL_PROFILE && MAL_PERF_STATS
-                vm->profile_current_site_id = saved_profile_site;
 #endif
                 return value;
             }
@@ -6541,11 +6321,6 @@ bool mal_vm_prepare_builtin_callback(MalVm *vm, MalValue callback, MalExactScrip
         .numeric_sort_kernel = nullptr,
         .env = closure->creation_env,
     };
-#if MAL_REALMS
-    if (closure->realm != vm->current_realm) {
-        MAL_PERF_COUNT(builtin_callback_foreign_realm_nominations);
-    }
-#endif
     return true;
 }
 
@@ -6655,9 +6430,6 @@ MalCompletion mal_vm_call_exact_native(
     const MalValue *args,
     i32 arg_count
 ) {
-#if MAL_PROFILE && MAL_PERF_STATS
-    i32 saved_profile_site = vm->profile_current_site_id;
-#endif
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
         return vm->completion;
     }
@@ -6669,7 +6441,6 @@ MalCompletion mal_vm_call_exact_native(
 
     MalNativeFunctionObject *native_function =
         mal_value_to_native_function_object(callee);
-    MAL_PROFILE_NATIVE_CALL(vm, native_function);
     if (mal_perf_stats_enabled) {
         MalString *native_name = mal_native_function_object_name(native_function);
         if (native_name != nullptr) {
@@ -6688,9 +6459,6 @@ MalCompletion mal_vm_call_exact_native(
 
 #if MAL_REALMS
     mal_vm_realm_switch_to(vm, saved_realm);
-#endif
-#if MAL_PROFILE && MAL_PERF_STATS
-    vm->profile_current_site_id = saved_profile_site;
 #endif
     return vm->completion.kind == MAL_COMPLETION_THROW
         ? vm->completion
@@ -6911,16 +6679,10 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
     MalVm *vm, MalValue callee, const MalValue *args, i32 arg_count, MalValue new_target,
     MalNativeFunctionCallback exact_callback
 ) {
-#if MAL_PROFILE && MAL_PERF_STATS
-    i32 saved_profile_site = vm->profile_current_site_id;
-#endif
     // A constructable proxy routes [[Construct]] through its construct trap.
     if (mal_value_is_proxy_object(callee)) {
         MalCompletion proxy_completion =
             mal_proxy_traps.construct(vm, mal_value_to_proxy_object(callee), args, arg_count, new_target);
-#if MAL_PROFILE && MAL_PERF_STATS
-        vm->profile_current_site_id = saved_profile_site;
-#endif
         return proxy_completion;
     }
 
@@ -6941,9 +6703,6 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
             resolution.args, resolution.arg_count, effective_new_target);
         mal_gc_callee_roots_end(vm, &roots);
         free(resolution.owned_args);
-#if MAL_PROFILE && MAL_PERF_STATS
-        vm->profile_current_site_id = saved_profile_site;
-#endif
         return completion;
     }
 
@@ -6952,9 +6711,6 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
     if (!mal_vm_is_constructor(vm, resolution.callee)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Value is not a constructor");
         free(resolution.owned_args);
-#if MAL_PROFILE && MAL_PERF_STATS
-        vm->profile_current_site_id = saved_profile_site;
-#endif
         return vm->completion;
     }
 
@@ -6973,7 +6729,6 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
         // Native constructors allocate their own this; new_target signals construct.
         MalNativeFunctionObject *native_function =
             mal_value_to_native_function_object(resolution.callee);
-        MAL_PROFILE_NATIVE_CALL(vm, native_function);
         MalNativeFunctionCallback callback = exact_callback != nullptr
             ? exact_callback : mal_native_function_object_callback(native_function);
         MalCalleeRoots ncr;
@@ -6992,9 +6747,6 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
             mal_vm_realm_switch_to(vm, saved_realm);
 #endif
             free(resolution.owned_args);
-#if MAL_PROFILE && MAL_PERF_STATS
-            vm->profile_current_site_id = saved_profile_site;
-#endif
             return vm->completion;
         }
 
@@ -7036,9 +6788,6 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
                     mal_vm_realm_switch_to(vm, saved_realm);
 #endif
                     free(resolution.owned_args);
-#if MAL_PROFILE && MAL_PERF_STATS
-                    vm->profile_current_site_id = saved_profile_site;
-#endif
                     return vm->completion;
                 }
                 mal_object_set_prototype(value_object, derived_prototype);
@@ -7080,9 +6829,6 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
                     mal_vm_realm_switch_to(vm, saved_realm);
 #endif
                     free(resolution.owned_args);
-#if MAL_PROFILE && MAL_PERF_STATS
-                    vm->profile_current_site_id = saved_profile_site;
-#endif
                     return vm->completion;
                 }
             }
@@ -7159,9 +6905,6 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
     mal_vm_realm_switch_to(vm, saved_realm);
 #endif
     free(resolution.owned_args);
-#if MAL_PROFILE && MAL_PERF_STATS
-    vm->profile_current_site_id = saved_profile_site;
-#endif
     return completion;
 }
 
@@ -7172,9 +6915,6 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_native_self(
     MalNativeFunctionCallback exact_callback
 ) {
     MalValue new_target = callee;
-#if MAL_PROFILE && MAL_PERF_STATS
-    i32 saved_profile_site = vm->profile_current_site_id;
-#endif
     MalNativeFunctionObject *native_function = mal_value_to_native_function_object(callee);
     if (!mal_native_function_object_is_constructor(native_function)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Value is not a constructor");
@@ -7184,7 +6924,6 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_native_self(
     MalRealm *saved_realm = vm->current_realm;
     mal_vm_realm_switch_to(vm, mal_vm_callee_realm(vm, callee));
 #endif
-    MAL_PROFILE_NATIVE_CALL(vm, native_function);
     MalNativeFunctionCallback callback = exact_callback != nullptr
         ? exact_callback : mal_native_function_object_callback(native_function);
     MalCalleeRoots ncr;
@@ -7195,9 +6934,6 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_native_self(
     mal_gc_callee_roots_end(vm, &ncr);
 #if MAL_REALMS
     mal_vm_realm_switch_to(vm, saved_realm);
-#endif
-#if MAL_PROFILE && MAL_PERF_STATS
-    vm->profile_current_site_id = saved_profile_site;
 #endif
     return vm->completion.kind == MAL_COMPLETION_THROW
         ? vm->completion
@@ -7217,15 +6953,9 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_with_native_targ
     // the direct path with its own index; that path sends a non-constructor back to
     // the general one for the TypeError.
     if (mal_value_is_function_object(callee)) {
-#if MAL_PROFILE && MAL_PERF_STATS
-        i32 saved_profile_site = vm->profile_current_site_id;
-#endif
         MalCompletion completion = mal_vm_construct_direct_with_target(
             vm, mal_function_object_function_index(mal_value_to_function_object(callee)),
             callee, args, arg_count, new_target);
-#if MAL_PROFILE && MAL_PERF_STATS
-        vm->profile_current_site_id = saved_profile_site;
-#endif
         return completion;
     }
     return mal_vm_construct_general(vm, callee, args, arg_count, new_target, exact_callback);

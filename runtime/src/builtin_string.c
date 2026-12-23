@@ -122,18 +122,6 @@ static bool mal_builtin_string_throw_length(MalVm *vm) {
     return false;
 }
 
-static MalValue mal_builtin_string_add(MalVm *vm, MalValue left, MalValue right) {
-    if (vm->completion.kind == MAL_COMPLETION_THROW) {
-        return mal_value_new_undefined();
-    }
-    MalValue result;
-    if (!mal_ops_add_checked(&vm->heap, left, right, &result)) {
-        mal_builtin_string_throw_length(vm);
-        return mal_value_new_undefined();
-    }
-    return result;
-}
-
 static MalValue mal_builtin_string_from_units(MalVm *vm, const c16 *code_units, usize length) {
     if (length > MAL_STRING_MAX_CODE_UNITS) {
         mal_builtin_string_throw_length(vm);
@@ -607,7 +595,6 @@ static c16 mal_builtin_string_copy_cursor_read(MalBuiltinStringCopyCursor *curso
 }
 
 static i64 mal_builtin_string_find(const MalString *string, const MalString *search, usize from, usize length) {
-    MAL_PERF_COUNT(string_search_calls);
     usize search_length = mal_string_length(search);
     if (search_length > length || from > length - search_length) return -1;
     if (search_length == 0) return (i64) from;
@@ -618,12 +605,9 @@ static i64 mal_builtin_string_find(const MalString *string, const MalString *sea
         segment.length = length;
         usize candidate = mal_builtin_string_segment_find_unit(
             &segment, from, mal_string_code_unit_at((MalString *) search, 0));
-        MAL_PERF_ADD(string_search_candidates, candidate - from + (candidate != length));
-        MAL_PERF_ADD(string_search_first_unit_rejects, candidate - from);
         return candidate == length ? -1 : (i64) candidate;
     }
 
-    if (search_length > 1) MAL_PERF_COUNT(string_search_multi_unit_calls);
     if (search_length >= MAL_STRING_SEARCH_INLINE_UNITS) {
         MalBuiltinStringSearch cursor;
         mal_builtin_string_search_cursor_init(&cursor, string, search, from, false, 0, length);
@@ -651,8 +635,6 @@ static i64 mal_builtin_string_find(const MalString *string, const MalString *sea
         usize local = 0;
         while (local < candidates.length) {
             usize candidate = mal_builtin_string_segment_find_unit(&candidates, local, first);
-            MAL_PERF_ADD(string_search_candidates, candidate - local + (candidate != candidates.length));
-            MAL_PERF_ADD(string_search_first_unit_rejects, candidate - local);
             if (candidate == candidates.length) break;
             usize position = offset + candidate;
             if (search_length == 1) {
@@ -670,13 +652,10 @@ static i64 mal_builtin_string_find(const MalString *string, const MalString *sea
             }
             c16 actual_last = mal_string_segment_code_unit_at(
                 &segment, candidate + search_length - 1);
-            if (actual_last != last) {
-                MAL_PERF_COUNT(string_search_last_unit_rejects);
-            } else {
+            if (actual_last == last) {
                 usize interior_length = search_length - 2;
                 bool equal = interior_length == 0;
                 if (!equal) {
-                    MAL_PERF_COUNT(string_search_memcmp_calls);
                     MAL_PERF_ADD(string_search_memcmp_code_units, interior_length);
                     equal = mal_builtin_string_segments_equal(
                         &segment, candidate + 1, &needle, 1, interior_length);
@@ -746,7 +725,6 @@ static i64 mal_builtin_string_reverse_find(
                 goto done;
             }
             MAL_PERF_COUNT(string_reverse_search_memcmp_calls);
-            MAL_PERF_ADD(string_reverse_search_memcmp_code_units, search_length - 1);
             if (mal_builtin_string_segments_equal(
                     &segment, position + 1, &needle, 1, search_length - 1)) {
                 result = (i64) (offset + position);
@@ -1253,7 +1231,6 @@ bool mal_builtin_string_char_code_at_try(
         MalValue result;
         if (position < 0 || position >= (f64) mal_string_length(mal_value_to_string(this_value))) {
             result = mal_value_new_nan();
-            MAL_PERF_COUNT(string_char_code_at_direct_hits);
         } else {
             result = mal_builtin_string_char_code_at_cached_in_bounds(
                 vm, leaf_cache, this_value, (usize) position);
@@ -1275,7 +1252,6 @@ MalCompletion mal_builtin_string_char_code_at_direct_slow(
             vm, callee, this_value, args, arg_count, leaf_cache, &result)) {
         return (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = result};
     }
-    MAL_PERF_COUNT(string_char_code_at_direct_fallbacks);
     return mal_vm_call_cached_checked(vm, callee, this_value, args, arg_count);
 }
 
@@ -1303,7 +1279,6 @@ MalCompletion mal_builtin_string_char_code_at_direct_in_bounds(
         };
     }
 
-    MAL_PERF_COUNT(string_char_code_at_direct_fallbacks);
     return mal_vm_call_cached_checked(
         vm, callee, this_value, args, arg_count);
 }
@@ -1360,7 +1335,6 @@ MalValue mal_builtin_string_char_code_at_rope_in_bounds(
     }
     MalValue result = mal_value_from_i32(mal_string_flat_code_unit_at(
         cache->leaf, cache->leaf_offset + position - cache->start));
-    MAL_PERF_COUNT(string_char_code_at_direct_hits);
     return result;
 }
 
@@ -1369,7 +1343,6 @@ MalValue mal_builtin_string_char_code_at_cached_number_slow(
 ) {
     position = mal_ops_number_to_integer_or_infinity(position);
     if (position < 0 || position >= (f64) mal_string_length(mal_value_to_string(this_value))) {
-        MAL_PERF_COUNT(string_char_code_at_direct_hits);
         return mal_value_new_nan();
     }
     return mal_builtin_string_char_code_at_rope_in_bounds(vm, cache, this_value, (usize) position);
@@ -1378,7 +1351,6 @@ MalValue mal_builtin_string_char_code_at_cached_number_slow(
 MalValue mal_builtin_string_char_code_at_known_generic(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count
 ) {
-    MAL_PERF_COUNT(string_char_code_at_direct_fallbacks);
     return mal_builtin_string_prototype_char_code_at(
         vm, this_value, args, arg_count, MAL_VALUE_UNDEFINED,
         MAL_VALUE_UNDEFINED);
@@ -1806,12 +1778,6 @@ bool mal_builtin_string_span_character(
         !mal_ops_try_primitive_to_number(position, &offset)) return false;
     *out = mal_builtin_string_character_numeric(vm, mal_value_to_string(subject), start, end,
         offset, operation);
-    switch (operation) {
-        case MAL_STRING_CHARACTER_AT: MAL_PERF_COUNT(string_span_at_reads); break;
-        case MAL_STRING_CHARACTER_CHAR_AT: MAL_PERF_COUNT(string_span_char_at_reads); break;
-        case MAL_STRING_CHARACTER_CODE_POINT_AT: MAL_PERF_COUNT(string_span_code_point_reads); break;
-        case MAL_STRING_CHARACTER_CHAR_CODE_AT: MAL_PERF_COUNT(string_span_character_reads); break;
-    }
     return true;
 }
 
@@ -1877,19 +1843,10 @@ bool mal_builtin_string_span_search(
                    vm, subject, start, end, needle, position, operation, out)) {
         return true;
     }
-    switch (operation) {
-        case MAL_STRING_SEARCH_INDEX_OF: MAL_PERF_COUNT(string_span_index_of_searches); break;
-        case MAL_STRING_SEARCH_LAST_INDEX_OF: MAL_PERF_COUNT(string_span_last_index_of_searches); break;
-        case MAL_STRING_SEARCH_INCLUDES: MAL_PERF_COUNT(string_span_includes_searches); break;
-        case MAL_STRING_SEARCH_STARTS_WITH: MAL_PERF_COUNT(string_span_starts_with_searches); break;
-        case MAL_STRING_SEARCH_ENDS_WITH: MAL_PERF_COUNT(string_span_ends_with_searches); break;
-        default: abort();
-    }
     return true;
 }
 
 bool mal_builtin_string_span_equal(MalValue subject_value, usize start, usize end, MalValue other_value) {
-    MAL_PERF_COUNT(string_span_equal_calls);
     if (!mal_value_is_string(other_value)) return false;
     MalString *other = mal_value_to_string(other_value);
     usize length = end - start;
@@ -1969,7 +1926,6 @@ bool mal_builtin_string_span_locale_compare(
     if (!locked && mal_vm_callee_realm(vm, callee) != vm->current_realm) return false;
 #endif
     if (!mal_value_is_string(subject) || start > end || end > mal_string_length(mal_value_to_string(subject))) return false;
-    MAL_PERF_COUNT(string_span_locale_compare_calls);
     *out = mal_intl_locale_compare_range(vm, subject, start, end - start, that, locales, options);
     return true;
 }
@@ -1978,7 +1934,6 @@ bool mal_builtin_string_span_locale_compare_prepared(
     MalVm *vm, MalValue subject, usize start, usize end, MalValue that,
     const byte *locale, usize locale_length, u8 options, MalValue *out) {
     if (!mal_value_is_string(subject) || start > end || end > mal_string_length(mal_value_to_string(subject))) return false;
-    MAL_PERF_COUNT(string_span_locale_compare_prepared_calls);
     *out = mal_intl_locale_compare_prepared_range(vm, subject, start, end - start, that, locale, locale_length, options);
     return true;
 }
@@ -2117,7 +2072,6 @@ bool mal_builtin_string_span_normalize(
 #endif
     if (!mal_value_is_string(subject) || start > end ||
         end > mal_string_length(mal_value_to_string(subject))) return false;
-    MAL_PERF_COUNT(string_span_normalize_calls);
     *out = mal_builtin_string_normalize_range(vm, mal_value_to_string(subject), start, end - start, form);
     return true;
 }
@@ -2266,7 +2220,6 @@ bool mal_builtin_string_span_concat(
     for (i32 i = 0; i < arg_count; i++) roots[i + 1] = args[i];
     MalRootSpan span;
     mal_gc_root(&span, roots, arg_count + 1);
-    MAL_PERF_COUNT(string_span_concat_calls);
     *out = MAL_VALUE_UNDEFINED;
     usize total = end - start;
     for (i32 i = 0; i < arg_count; i++) {
@@ -2587,7 +2540,6 @@ bool mal_builtin_string_span_repeat(
     if (!mal_value_is_string(subject) || start > end ||
         end > mal_string_length(mal_value_to_string(subject)) ||
         !mal_ops_try_primitive_to_number(count_value, &count)) return false;
-    MAL_PERF_COUNT(string_span_repeat_calls);
     *out = mal_builtin_string_repeat_range_numeric(vm, mal_value_to_string(subject), start, end, count);
     return true;
 }
@@ -2716,18 +2668,10 @@ bool mal_builtin_string_range_span_init(
     if (operation == MAL_STRING_RANGE_TO_STRING || operation == MAL_STRING_RANGE_VALUE_OF) {
         *start_out = source_start;
         *end_out = source_end;
-        if (operation == MAL_STRING_RANGE_TO_STRING) MAL_PERF_COUNT(string_span_to_string_admissions);
-        else MAL_PERF_COUNT(string_span_value_of_admissions);
     } else if (trim) {
         mal_builtin_string_trim_bounds(subject, source_start, source_end,
             operation != MAL_STRING_RANGE_TRIM_END, operation != MAL_STRING_RANGE_TRIM_START,
             start_out, end_out);
-        switch (operation) {
-            case MAL_STRING_RANGE_TRIM: MAL_PERF_COUNT(string_span_trim_admissions); break;
-            case MAL_STRING_RANGE_TRIM_START: MAL_PERF_COUNT(string_span_trim_start_admissions); break;
-            case MAL_STRING_RANGE_TRIM_END: MAL_PERF_COUNT(string_span_trim_end_admissions); break;
-            default: abort();
-        }
     } else {
         usize length = source_end - source_start;
         f64 start_number, end_number;
@@ -2737,10 +2681,6 @@ bool mal_builtin_string_range_span_init(
         *end_out += source_start;
     }
     *subject_out = receiver;
-    if (nested) MAL_PERF_COUNT(string_span_nested_admissions);
-    MAL_PERF_COUNT(string_span_admissions);
-    if (operation == MAL_STRING_RANGE_SUBSTRING) MAL_PERF_COUNT(string_span_substring_admissions);
-    if (operation == MAL_STRING_RANGE_SUBSTR) MAL_PERF_COUNT(string_span_substr_admissions);
     return true;
 }
 
@@ -2919,7 +2859,6 @@ static MalValue mal_builtin_string_root_case_utf16(
         MAL_PERF_COUNT(string_case_reuses);
         return mal_builtin_string_slice(vm, string, start, length);
     }
-    MAL_PERF_COUNT(string_case_fixed_results);
     MAL_PERF_COUNT(string_case_changed_allocations);
     MAL_PERF_ADD(string_case_changed_code_units, length);
     if (aggregate > 0xff) {
@@ -3121,7 +3060,6 @@ MalValue mal_builtin_string_case_known(MalVm *vm, MalString *string, bool upper,
         typeof(vm->string_case_cache[0]) *entry =
             &vm->string_case_cache[mal_builtin_string_case_slot(vm, string, upper)];
         if (entry->input == string && entry->upper == upper) {
-            MAL_PERF_COUNT(string_case_atom_hits);
             return mal_value_from_string(entry->result);
         }
     }
@@ -3187,8 +3125,6 @@ bool mal_builtin_string_span_case(
 #endif
     if (!mal_value_is_string(subject) || start > end ||
         end > mal_string_length(mal_value_to_string(subject))) return false;
-    if (upper) MAL_PERF_COUNT(string_span_upper_case_calls);
-    else MAL_PERF_COUNT(string_span_lower_case_calls);
     *out = mal_builtin_string_case_range(vm, mal_value_to_string(subject), start, end - start, upper, MAL_UNICODE_LOCALE_ROOT);
     return true;
 }
@@ -3196,7 +3132,6 @@ bool mal_builtin_string_span_case(
 static inline MalValue string_guarded_method_fallback(
     MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, i32 arg_count
 ) {
-    MAL_PROFILE_SITE_EVENT(vm, vm->profile_current_site_id, MAL_PROFILE_SITE_FALLBACK, 1);
     return mal_vm_call_cached_value(vm, callee, receiver, args, arg_count);
 }
 
@@ -3339,8 +3274,6 @@ bool mal_builtin_string_span_locale_case(
 #endif
     if (!mal_value_is_string(subject) || start > end ||
         end > mal_string_length(mal_value_to_string(subject))) return false;
-    if (upper) MAL_PERF_COUNT(string_span_locale_upper_case_calls);
-    else MAL_PERF_COUNT(string_span_locale_lower_case_calls);
     *out = mal_builtin_string_locale_case_range(vm, mal_value_to_string(subject), start, end - start, upper, locales);
     return true;
 }
@@ -3525,10 +3458,8 @@ bool mal_builtin_string_span_well_formed(
         end > mal_string_length(mal_value_to_string(subject))) return false;
     MalString *string = mal_value_to_string(subject);
     if (repair) {
-        MAL_PERF_COUNT(string_span_to_well_formed_calls);
         *out = mal_builtin_string_to_well_formed_range(vm, string, start, end - start);
     } else {
-        MAL_PERF_COUNT(string_span_is_well_formed_calls);
         *out = mal_value_new_boolean(mal_builtin_string_find_invalid_utf16(string, start, end - start) == end - start);
     }
     return true;
@@ -3844,12 +3775,10 @@ static bool mal_builtin_string_split_plan_matches(
                 usize match = mal_builtin_string_segment_find_unit(&segment, from, unit);
                 if (match == segment.length) return true;
                 if (*match_count == MAL_STRING_SPLIT_MATCH_PLAN_CAPACITY) {
-                    MAL_PERF_COUNT(string_split_plan_overflows);
                     *overflow_match_position = match;
                     return false;
                 }
                 match_offsets[(*match_count)++] = match;
-                MAL_PERF_COUNT(string_split_planned_matches);
                 if (*match_count == limit) return true;
                 from = match + 1;
             }
@@ -3863,13 +3792,11 @@ static bool mal_builtin_string_split_plan_matches(
         i64 match_position = mal_builtin_string_search_cursor_next(&cursor);
         if (match_position < 0) break;
         if (*match_count == MAL_STRING_SPLIT_MATCH_PLAN_CAPACITY) {
-            MAL_PERF_COUNT(string_split_plan_overflows);
             *overflow_match_position = (usize) match_position;
             complete = false;
             break;
         }
         match_offsets[(*match_count)++] = (usize) match_position;
-        MAL_PERF_COUNT(string_split_planned_matches);
         if (*match_count == limit) break;
     }
     mal_builtin_string_search_cursor_dispose(&cursor);
@@ -3996,8 +3923,6 @@ static MalValue mal_builtin_string_split_flat(
         ends[match_count++] = (u32) match;
         from = match + separator_length;
     }
-    MAL_PERF_COUNT(string_split_flat_results);
-    MAL_PERF_ADD(string_split_planned_matches, match_count);
     usize piece_count = match_count == limit ? limit : match_count + 1;
     if (piece_count > MAL_STRING_SPLIT_FLAT_INLINE_PIECES) {
         pieces = malloc(piece_count * sizeof(MalValue));
@@ -4645,7 +4570,6 @@ static MalValue mal_builtin_string_replace_flat(
         position += length - kept;
     }
     if (position != result_length) abort();
-    MAL_PERF_COUNT(string_replace_flat_results);
     if (cell != nullptr) result = mal_value_from_string(cell);
     else if (latin1) result = mal_value_from_string(mal_string_new_latin1_owned(&vm->heap, output, result_length));
     else if (output == stack) result = mal_value_from_string(mal_string_new_copy(&vm->heap, stack, result_length));
@@ -4787,7 +4711,6 @@ static MalValue mal_builtin_string_replace_range_known(
         mal_vm_prepare_builtin_callback(vm, roots[2], &runtime_callback);
     if (nominated) {
         vm->exact_script_call = &runtime_callback;
-        MAL_PERF_COUNT(string_replace_runtime_callback_nominations);
     }
 
     usize seg_start = 0;
@@ -4869,7 +4792,6 @@ static MalValue mal_builtin_string_replace_range_known(
         }
     }
 
-    if (out.borrowed) MAL_PERF_COUNT(string_replace_callback_inline_results);
     result = mal_builtin_string_finish_text(vm, &out);
 
 done:
@@ -4985,8 +4907,6 @@ bool mal_builtin_string_span_replace(
         end > mal_string_length(mal_value_to_string(subject)) ||
         mal_value_is_object(search) || mal_value_is_symbol(search) ||
         mal_value_is_object(replacement) || mal_value_is_symbol(replacement)) return false;
-    if (all) MAL_PERF_COUNT(string_span_replace_all_calls);
-    else MAL_PERF_COUNT(string_span_replace_calls);
     MalValue roots[3] = {subject, search, replacement};
     MalRootSpan span;
     bool converting = !mal_value_is_string(search);
@@ -5152,8 +5072,6 @@ bool mal_builtin_string_span_pad(
     if (!mal_value_is_string(subject) || start > end ||
         end > mal_string_length(mal_value_to_string(subject)) ||
         !mal_ops_try_primitive_to_number(target_value, &target)) return false;
-    if (pad_start) MAL_PERF_COUNT(string_span_pad_start_calls);
-    else MAL_PERF_COUNT(string_span_pad_end_calls);
     MalString *string = mal_value_to_string(subject);
     *out = start == 0 && end == mal_string_length(string)
         ? mal_builtin_string_pad_numeric(vm, string, target, filler, pad_start)
@@ -5360,7 +5278,6 @@ MalValue mal_builtin_string_span_materialize(
     MalString *subject = mal_value_to_string(subject_value);
     usize length = mal_string_length(subject);
     if (start > end || end > length) return MAL_VALUE_UNDEFINED;
-    MAL_PERF_COUNT(string_span_materializations);
     return mal_builtin_string_slice(vm, subject, start, end - start);
 }
 

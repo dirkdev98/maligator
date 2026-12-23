@@ -84,7 +84,6 @@ bool mal_vm_class_cell_learn(MalVm *vm, MalClassLayoutCell *cell, MalValue recei
     // templates. Keep the published methods intact until every member matches again.
     if (!mal_class_layout_admits(vm, desc, object, prototype, replacing ? nullptr : cell->methods)) {
         cell->attempts++;
-        MAL_PERF_COUNT(class_layout_rejections);
         return false;
     }
     // A layout without methods only licenses own slots, which the shape alone decides.
@@ -101,7 +100,6 @@ bool mal_vm_class_cell_learn(MalVm *vm, MalClassLayoutCell *cell, MalValue recei
     cell->ic.shape = object->shape;
     cell->ic.obj = prototype;
     cell->ic.key = desc->key_count > 0 ? mal_class_layout_key(vm, desc->keys[0]) : MAL_VALUE_UNDEFINED;
-    MAL_PERF_COUNT(class_layout_admissions);
     return true;
 }
 

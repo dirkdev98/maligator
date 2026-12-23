@@ -20,35 +20,6 @@ static void mal_string_require_valid_length(usize length) {
     }
 }
 
-#if MAL_PERF_STATS
-static void mal_perf_string_allocation(usize length) {
-    if (!mal_perf_stats_enabled) return;
-    mal_perf_stats.string_allocations++;
-    mal_perf_stats.string_code_units += length;
-    if (length == 0) {
-        mal_perf_stats.string_length_0_allocations++;
-    } else if (length == 1) {
-        mal_perf_stats.string_length_1_allocations++;
-    } else if (length <= 4) {
-        mal_perf_stats.string_length_2_4_allocations++;
-    } else if (length <= 8) {
-        mal_perf_stats.string_length_5_8_allocations++;
-    } else if (length <= 16) {
-        mal_perf_stats.string_length_9_16_allocations++;
-    } else if (length <= 32) {
-        mal_perf_stats.string_length_17_32_allocations++;
-    } else if (length <= 64) {
-        mal_perf_stats.string_length_33_64_allocations++;
-    } else {
-        mal_perf_stats.string_length_65_plus_allocations++;
-    }
-}
-#else
-static inline void mal_perf_string_allocation(usize length) {
-    (void) length;
-}
-#endif
-
 // The header belongs to the allocator, which already set its type and initial mark.
 /* Owned code units and UTF-8 caches are released by the string's finalizer. */
 static void mal_string_set_storage(MalString *string, MalStringStorage storage) {
@@ -85,7 +56,6 @@ static MalString *mal_string_new_cell(MalHeap *heap, usize length, bool latin1) 
             MAL_HEAP_STRING);
     mal_string_init_flat(string, MAL_STRING_STORAGE_INLINE, latin1, length);
     MAL_PERF_COUNT(string_inline_allocations);
-    MAL_PERF_ADD(string_inline_code_units, length);
     return string;
 }
 
@@ -115,7 +85,6 @@ static void mal_string_init_inline(
         memcpy(mal_string_inline_utf16(string), code_units, sizeof(c16) * length);
     }
     MAL_PERF_COUNT(string_inline_allocations);
-    MAL_PERF_ADD(string_inline_code_units, length);
 }
 
 #define MAL_STRING_LONG_HASH_THRESHOLD 64
@@ -278,14 +247,9 @@ static MalTinyStringCacheResult mal_string_tiny_cache_get_or_create(
     usize index = mal_string_tiny_cache_index_utf16(code_units, length);
     MalString *cached = cache[index];
     if (mal_string_tiny_cache_matches(cached, code_units, length)) {
-        MAL_PERF_COUNT(string_tiny_cache_hits);
         return (MalTinyStringCacheResult) {.string = cached, .hit = true};
     }
 
-    MAL_PERF_COUNT(string_tiny_cache_misses);
-    if (cached != nullptr) {
-        MAL_PERF_COUNT(string_tiny_cache_replacements);
-    }
     MalString *string = mal_heap_alloc(heap, sizeof(MalString), MAL_HEAP_STRING);
     mal_string_init_inline(string, code_units, length);
     string->hash = mal_string_hash_code_units(code_units, length);
@@ -347,12 +311,9 @@ static MalTinyStringCacheResult mal_string_tiny_cache_get_latin1(
             }
         }
         if (equal) {
-            MAL_PERF_COUNT(string_tiny_cache_hits);
             return (MalTinyStringCacheResult) {.string = cached, .hit = true};
         }
     }
-    MAL_PERF_COUNT(string_tiny_cache_misses);
-    if (cached != nullptr) MAL_PERF_COUNT(string_tiny_cache_replacements);
     MalString *string = fallible
         ? mal_heap_try_alloc(heap, sizeof(MalString), MAL_HEAP_STRING)
         : mal_heap_alloc(heap, sizeof(MalString), MAL_HEAP_STRING);
@@ -360,7 +321,6 @@ static MalTinyStringCacheResult mal_string_tiny_cache_get_latin1(
     mal_string_init_flat(string, MAL_STRING_STORAGE_INLINE, true, length);
     mal_string_copy_inline_latin1(mal_string_inline_latin1(string), units, length);
     MAL_PERF_COUNT(string_inline_allocations);
-    MAL_PERF_ADD(string_inline_code_units, length);
     u64 hash = 0xcbf29ce484222325;
     // Each Latin-1 unit hashes its byte followed by a zero UTF-16 high byte.
     MAL_PERF_ADD(string_hash_code_units, length);
@@ -388,7 +348,6 @@ void mal_string_tiny_cache_promote(MalHeap *heap, const MalString *entry, MalStr
         : mal_string_tiny_cache_index_utf16(segment.utf16_units, segment.length);
     if (cache[index] != entry) return;
     mal_string_tiny_cache_store(heap, index, atom);
-    MAL_PERF_COUNT(string_tiny_cache_promotions);
 }
 
 void mal_string_init_copy(MalHeap *heap, MalString *string, const c16 *code_units, usize length) {
@@ -491,13 +450,13 @@ MalString *mal_string_new_copy(MalHeap *heap, const c16 *code_units, usize lengt
         MalTinyStringCacheResult result =
             mal_string_tiny_cache_get_or_create(heap, code_units, length);
         if (!result.hit) {
-            mal_perf_string_allocation(length);
+            MAL_PERF_COUNT(string_allocations);
             MAL_PERF_COUNT(string_copy_allocations);
             MAL_PERF_ADD(string_copy_code_units, length);
         }
         return result.string;
     }
-    mal_perf_string_allocation(length);
+    MAL_PERF_COUNT(string_allocations);
     MAL_PERF_COUNT(string_copy_allocations);
     MAL_PERF_ADD(string_copy_code_units, length);
     MalString *string = mal_string_new_cell_copy(heap, code_units, length);
@@ -510,9 +469,7 @@ MalString *mal_string_new_copy(MalHeap *heap, const c16 *code_units, usize lengt
 
 MalString *mal_string_new_external(MalHeap *heap, const c16 *code_units, usize length) {
     mal_string_require_valid_length(length);
-    mal_perf_string_allocation(length);
-    MAL_PERF_COUNT(string_external_allocations);
-    MAL_PERF_ADD(string_external_code_units, length);
+    MAL_PERF_COUNT(string_allocations);
     MalString *string = mal_heap_alloc(heap, sizeof(MalString), MAL_HEAP_STRING);
     mal_string_init_external_units(string, code_units, length);
 
@@ -906,7 +863,7 @@ static MalString *mal_string_copy_numbered_parts(
         }
     }
     if (cell != nullptr) {
-        mal_perf_string_allocation(length);
+        MAL_PERF_COUNT(string_allocations);
         MAL_PERF_COUNT(string_inline_concat_results);
         return cell;
     }
@@ -992,7 +949,7 @@ static bool mal_string_build_parts(
                 mal_string_copy_range_to(parts[i], 0, mal_string_length(parts[i]), mal_string_inline_utf16(string) + offset);
             offset += mal_string_length(parts[i]);
         }
-        mal_perf_string_allocation(length);
+        MAL_PERF_COUNT(string_allocations);
         MAL_PERF_COUNT(string_inline_concat_results);
         *out = string;
         return true;
@@ -1039,7 +996,7 @@ MalString *mal_string_new_utf16_owned(MalHeap *heap, const c16 *units, usize len
         gc_free_raw(heap, (void *) units);
         return string;
     }
-    mal_perf_string_allocation(length);
+    MAL_PERF_COUNT(string_allocations);
     MAL_PERF_COUNT(string_owned_allocations);
     MAL_PERF_ADD(string_owned_code_units, length);
     MalString *string = mal_heap_alloc(heap, sizeof(MalString), MAL_HEAP_STRING);
@@ -1065,7 +1022,7 @@ static MalString *mal_string_copy_range(
     bool latin1 = mal_string_range_is_latin1(parent, offset, length);
     MalString *cell = mal_string_new_cell(heap, length, latin1);
     if (cell != nullptr) {
-        mal_perf_string_allocation(length);
+        MAL_PERF_COUNT(string_allocations);
         MAL_PERF_COUNT(string_copy_allocations);
         MAL_PERF_ADD(string_copy_code_units, length);
         if (latin1) mal_string_copy_narrow_range_to(parent, offset, length, mal_string_inline_latin1(cell));
@@ -1087,10 +1044,7 @@ static MalString *mal_string_new_dependent_resolved(
 ) {
     if (parent->storage == MAL_STRING_STORAGE_CONS ||
         parent->storage == MAL_STRING_STORAGE_DEPENDENT) abort();
-    mal_perf_string_allocation(length);
-    MAL_PERF_COUNT(string_dependent_allocations);
-    MAL_PERF_ADD(string_dependent_code_units, length);
-    MAL_PERF_ADD(string_dependent_retained_code_units, parent->length);
+    MAL_PERF_COUNT(string_allocations);
     MalString *string = mal_heap_alloc(heap, sizeof(MalString), MAL_HEAP_STRING);
     mal_string_init_flat(string, MAL_STRING_STORAGE_DEPENDENT, parent->latin1, length);
     string->parent = parent;
@@ -1103,19 +1057,15 @@ static MalString *mal_string_new_dependent_resolved(
 MalString *mal_string_new_slice(MalHeap *heap, MalString *parent, usize offset, usize length) {
     if (parent == nullptr) abort();
     MAL_PERF_COUNT(string_slice_calls);
-    MAL_PERF_ADD(string_slice_requested_code_units, length);
     usize end;
     if (!mal_checked_size_add(offset, length, parent->length, &end)) abort();
     if (length == 0) {
-        MAL_PERF_COUNT(string_slice_empty_results);
         return mal_string_new_ascii(heap, "", 0);
     }
     if (offset == 0 && length == parent->length) {
-        MAL_PERF_COUNT(string_slice_full_reuses);
         return parent;
     }
     if (length <= MAL_STRING_INLINE_LATIN1_CODE_UNITS) {
-        MAL_PERF_COUNT(string_slice_copy_results);
         return mal_string_copy_range(heap, parent, offset, length);
     }
 
@@ -1140,13 +1090,11 @@ MalString *mal_string_new_slice(MalHeap *heap, MalString *parent, usize offset, 
         }
     }
     if (offset == 0 && length == parent->length && parent->storage != MAL_STRING_STORAGE_BUILDER) {
-        MAL_PERF_COUNT(string_slice_full_reuses);
         return parent;
     }
     // A cross-leaf view could retain arbitrarily many earlier slices despite a
     // bounded logical parent length, as in repeated append-and-trim windows.
     if (parent->storage == MAL_STRING_STORAGE_CONS) {
-        MAL_PERF_COUNT(string_slice_copy_results);
         return mal_string_copy_range(heap, parent, offset, length);
     }
     usize retained_units = parent->length;
@@ -1159,7 +1107,6 @@ MalString *mal_string_new_slice(MalHeap *heap, MalString *parent, usize offset, 
     bool use_dependent = parent->storage == MAL_STRING_STORAGE_EXTERNAL ||
         retained_units <= MAL_STRING_SLICE_SMALL_PARENT_CODE_UNITS || length >= minimum_dependent_length;
     if (!use_dependent) {
-        MAL_PERF_COUNT(string_slice_copy_results);
         return mal_string_copy_range(heap, parent, offset, length);
     }
     MAL_PERF_COUNT(string_slice_dependent_results);
@@ -1171,8 +1118,7 @@ static u64 mal_string_hash_continue(u64 hash, const MalString *string, bool long
 static MalString *mal_string_new_cons_node(MalHeap *heap, MalString *left, MalString *right) {
     usize length = left->length + right->length;
     MAL_PERF_COUNT(string_cons_allocations);
-    MAL_PERF_ADD(string_cons_code_units, length);
-    mal_perf_string_allocation(length);
+    MAL_PERF_COUNT(string_allocations);
     MalString *string = mal_heap_alloc(heap, sizeof(MalString), MAL_HEAP_STRING);
     mal_string_init_flat(string, MAL_STRING_STORAGE_CONS, left->latin1 && right->latin1, length);
     string->left = left;
@@ -1395,10 +1341,9 @@ static __attribute__((noinline)) bool mal_string_new_inline_concat(
     mal_string_copy_segment_to(&right_segment, units + left->length);
     MalString *string = mal_heap_alloc(heap, sizeof(MalString), MAL_HEAP_STRING);
     mal_string_init_inline(string, units, length);
-    mal_perf_string_allocation(length);
+    MAL_PERF_COUNT(string_allocations);
     MAL_PERF_COUNT(string_inline_concat_results);
     MAL_PERF_COUNT(string_inline_allocations);
-    MAL_PERF_ADD(string_inline_code_units, length);
     *out = string;
     return true;
 }
@@ -1483,7 +1428,6 @@ static MalString *mal_string_new_latin1(
             memcpy(mal_string_inline_latin1(string), units, length);
         if (owned) gc_free_raw(heap, (void *) units);
         MAL_PERF_COUNT(string_inline_allocations);
-        MAL_PERF_ADD(string_inline_code_units, length);
     } else {
         string = mal_heap_alloc(heap, sizeof(MalString), MAL_HEAP_STRING);
         mal_string_init_flat(string, MAL_STRING_STORAGE_OWNED, true, length);
@@ -1495,10 +1439,9 @@ static MalString *mal_string_new_latin1(
             string->latin1_units = copy;
         }
     }
-    mal_perf_string_allocation(length);
+    MAL_PERF_COUNT(string_allocations);
     if (ascii) {
         MAL_PERF_COUNT(string_ascii_allocations);
-        MAL_PERF_ADD(string_ascii_code_units, length);
     } else if (owned) {
         MAL_PERF_COUNT(string_owned_allocations);
         MAL_PERF_ADD(string_owned_code_units, length);
@@ -1514,23 +1457,22 @@ MalString *mal_string_new_inline_latin1(MalHeap *heap, const u8 *units, usize le
     MalString *string = mal_heap_alloc(heap, sizeof(MalString), MAL_HEAP_STRING);
     mal_string_init_flat(string, MAL_STRING_STORAGE_INLINE, true, length);
     mal_string_copy_inline_latin1(mal_string_inline_latin1(string), units, length);
-    mal_perf_string_allocation(length);
+    MAL_PERF_COUNT(string_allocations);
     MAL_PERF_COUNT(string_inline_allocations);
-    MAL_PERF_ADD(string_inline_code_units, length);
     return string;
 }
 
 MalString *mal_string_new_latin1_cell(MalHeap *heap, usize length) {
     MalString *string = mal_string_new_cell(heap, length, true);
     if (string == nullptr) abort();
-    mal_perf_string_allocation(length);
+    MAL_PERF_COUNT(string_allocations);
     return string;
 }
 
 MalString *mal_string_new_utf16_cell(MalHeap *heap, usize length) {
     MalString *string = mal_string_new_cell(heap, length, false);
     if (string == nullptr) abort();
-    mal_perf_string_allocation(length);
+    MAL_PERF_COUNT(string_allocations);
     return string;
 }
 
@@ -1549,7 +1491,7 @@ MalString *mal_string_new_owned(MalHeap *heap, const c16 *code_units, usize leng
         MalTinyStringCacheResult result = mal_string_tiny_cache_get_or_create(heap, code_units, length);
         gc_free_raw(heap, (void *) code_units);
         if (!result.hit) {
-            mal_perf_string_allocation(length);
+            MAL_PERF_COUNT(string_allocations);
             MAL_PERF_COUNT(string_owned_allocations);
             MAL_PERF_ADD(string_owned_code_units, length);
         }
@@ -1559,7 +1501,7 @@ MalString *mal_string_new_owned(MalHeap *heap, const c16 *code_units, usize leng
         MalString *string = mal_string_new_cell_copy(heap, code_units, length);
         if (string != nullptr) {
             gc_free_raw(heap, (void *) code_units);
-            mal_perf_string_allocation(length);
+            MAL_PERF_COUNT(string_allocations);
             MAL_PERF_COUNT(string_owned_allocations);
             MAL_PERF_ADD(string_owned_code_units, length);
             return string;
@@ -1599,12 +1541,10 @@ MalString *mal_string_try_new_ascii(MalHeap *heap, const byte *bytes, usize leng
             mal_string_init_flat(string, MAL_STRING_STORAGE_INLINE, true, length);
             mal_string_copy_inline_latin1(mal_string_inline_latin1(string), (const u8 *) bytes, length);
             MAL_PERF_COUNT(string_inline_allocations);
-            MAL_PERF_ADD(string_inline_code_units, length);
         }
     }
-    mal_perf_string_allocation(length);
+    MAL_PERF_COUNT(string_allocations);
     MAL_PERF_COUNT(string_ascii_allocations);
-    MAL_PERF_ADD(string_ascii_code_units, length);
     return string;
 }
 
@@ -1680,7 +1620,6 @@ static void mal_string_flatten_cons_into(MalString *mutable, void *destination, 
     while (count > 0) {
         MalStringFlattenTask task = stack[--count];
         if (task.string == nullptr) {
-            MAL_PERF_COUNT(string_flatten_shared_copies);
             // The shared child has just filled [source_offset, offset); duplicate
             // that completed range instead of traversing the same DAG again.
             if (task.source_offset > offset) abort();
@@ -1697,7 +1636,6 @@ static void mal_string_flatten_cons_into(MalString *mutable, void *destination, 
 
         MalString *part = task.string;
         if (part->storage != MAL_STRING_STORAGE_CONS) {
-            MAL_PERF_COUNT(string_flatten_flat_leaves);
             usize next_offset;
             if (!mal_checked_size_add(offset, part->length, mutable->length, &next_offset)) {
                 abort();
@@ -1838,11 +1776,8 @@ static u64 mal_string_hash_continue(u64 hash, const MalString *string, bool long
 
 u64 mal_string_hash_slow(const MalString *string) {
     if (string->hash_valid) {
-        MAL_PERF_COUNT(string_hash_cached_hits);
         return string->hash;
     }
-    MAL_PERF_COUNT(string_hash_computes);
-    if (string->storage == MAL_STRING_STORAGE_DEPENDENT) MAL_PERF_COUNT(string_hash_dependent_computes);
     bool long_hash = string->length >= MAL_STRING_LONG_HASH_THRESHOLD;
     u64 hash = long_hash ? MAL_STRING_HASH_LONG_SEED : UINT64_C(0xcbf29ce484222325);
     const MalString *suffix = string;
@@ -2115,7 +2050,6 @@ static inline const u8 *mal_string_flat_latin1_units(const MalString *string) {
 bool mal_string_equals_same_length(const MalString *left, const MalString *right) {
     // Computing a missing hash adds an unnecessary full pass before comparison.
     if (left->hash_valid && right->hash_valid && left->hash != right->hash) {
-        MAL_PERF_COUNT(string_hash_misses);
         return false;
     }
     // Empty wire constants have no payload pointer; memcmp requires one.

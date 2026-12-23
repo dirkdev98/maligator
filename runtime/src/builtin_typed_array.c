@@ -1892,7 +1892,6 @@ static void mal_ta_sort_default(MalTypedArrayObject *array) {
         for (u32 i = 0; i < target.length; i++) {
             mal_typed_array_span_store_bits(&target, i, sorted[i]);
         }
-        MAL_PERF_COUNT(typed_array_sort_inline_snapshots);
         return;
     }
 
@@ -2018,7 +2017,6 @@ MalValue mal_builtin_typed_array_sort(MalVm *vm, MalValue this_value, const MalV
         mal_vm_prepare_builtin_callback(vm, compare, &runtime_callback);
     if (nominated) {
         vm->exact_script_call = &runtime_callback;
-        MAL_PERF_COUNT(typed_array_sort_runtime_callback_nominations);
     }
     MalValue *source = values;
     MalValue *destination = scratch;
@@ -2056,7 +2054,6 @@ MalValue mal_builtin_typed_array_sort(MalVm *vm, MalValue this_value, const MalV
         leaf->numeric_sort_kernel(values, scratch, keys, length);
         mal_vm_leave_compiled(vm);
         free(keys);
-        MAL_PERF_COUNT(numeric_sort_kernel_runs);
         goto writeback;
     }
     u32 width = 1;
@@ -2455,7 +2452,6 @@ static MalValue mal_ta_from(MalVm *vm, MalValue this_value, const MalValue *args
             mal_vm_prepare_builtin_callback(vm, map_fn, &runtime_callback);
         if (nominated) {
             vm->exact_script_call = &runtime_callback;
-            MAL_PERF_COUNT(typed_array_from_runtime_callback_nominations);
         }
         MalTypedArrayObject *array = mal_value_to_typed_array_object(result);
         for (u32 i = 0; i < length; i++) {
@@ -2495,7 +2491,6 @@ static MalValue mal_ta_from(MalVm *vm, MalValue this_value, const MalValue *args
         mal_vm_prepare_builtin_callback(vm, map_fn, &runtime_callback);
     if (nominated) {
         vm->exact_script_call = &runtime_callback;
-        MAL_PERF_COUNT(typed_array_from_runtime_callback_nominations);
     }
     MalTypedArrayObject *array = mal_value_to_typed_array_object(result);
     usize i = mal_value_is_undefined(map_fn)

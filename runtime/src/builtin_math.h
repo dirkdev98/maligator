@@ -96,19 +96,6 @@ f64 mal_builtin_math_binary_number_known(
 extern const MalNativeFunctionCallback mal_builtin_math_unary_callbacks[MAL_MATH_UNARY_ROUND + 1];
 extern const MalNativeFunctionCallback mal_builtin_math_binary_callbacks[MAL_MATH_BINARY_MAX + 1];
 
-// A matching callee runs its kernel on Number arguments without coercion or allocation.
-static inline bool mal_builtin_math_unary_callee_matches(MalMathUnaryOp operation, MalValue callee) {
-    return mal_value_is_native_function_object(callee) &&
-        mal_value_to_native_function_object(callee)->callback ==
-            mal_builtin_math_unary_callbacks[operation];
-}
-
-static inline bool mal_builtin_math_binary_callee_matches(MalMathBinaryOp operation, MalValue callee) {
-    return mal_value_is_native_function_object(callee) &&
-        mal_value_to_native_function_object(callee)->callback ==
-            mal_builtin_math_binary_callbacks[operation];
-}
-
 /** Exact-callback fast path for two-number Math.min/Math.max calls. */
 bool mal_builtin_math_binary_fast(
     MalValue callee, MalMathBinaryOp *cached_op, MalValue left, MalValue right, MalValue *result

@@ -105,7 +105,6 @@ static int codec_message_begin(llhttp_t *parser) {
         if (codec->head == nullptr) {
             return codec_fail(parser, "HTTP head allocation failed");
         }
-        MAL_PERF_COUNT(http_codec_head_allocations);
     }
     // The inline field and arena storage is only read up to its recorded lengths.
     memset(codec->head, 0, offsetof(MalHttpCodecHead, inline_fields));
@@ -272,7 +271,6 @@ static int codec_body(llhttp_t *parser, const char *at, size_t length) {
         }
         codec->event_body = body;
         codec->event_body_capacity = capacity;
-        MAL_PERF_COUNT(http_codec_body_growths);
     }
     memcpy(codec->event_body + codec->event_body_length, at, length);
     codec->event_body_length = required;

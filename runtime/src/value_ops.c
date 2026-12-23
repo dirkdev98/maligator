@@ -282,7 +282,6 @@ static __attribute__((noinline)) MalString *mal_ops_to_string_uncached(
                     sizeof(*owner->small_uint_string_cache));
                 if (owner->small_uint_string_cache == nullptr) abort();
             }
-            MAL_PERF_COUNT(string_small_uint_cache_misses);
         }
         u8 buffer[11];
         u8 *end = buffer + sizeof(buffer);
@@ -405,7 +404,6 @@ __attribute__((noinline)) MalString *mal_ops_to_string(MalHeap *heap, MalValue v
         (u32) mal_value_to_i32(value) < MAL_SMALL_UINT_STRING_CACHE_CAPACITY) {
         MalString *const *cache = mal_vm_from_heap(heap)->small_uint_string_cache;
         if (cache != nullptr && cache[mal_value_to_i32(value)] != nullptr) {
-            MAL_PERF_COUNT(string_small_uint_cache_hits);
             return cache[mal_value_to_i32(value)];
         }
     }

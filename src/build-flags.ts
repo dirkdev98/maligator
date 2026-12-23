@@ -342,30 +342,6 @@ export function perfStatsDefines(env: NodeJS.ProcessEnv = process.env): Array<st
 }
 
 /**
- * Binary suffix for the current sanitizer/GC/instrumentation mode. Native
- * archives carry these exact compiler flags in their content-addressed identity.
- * Empty for the normal build.
- *
- * `cacheSuffix` is a human-facing build-config decoration only. It does not select
- * or identify C/Rust archives. Empty (the default) keeps the unsuffixed binary name.
- */
-export function buildSuffix(
-	cacheSuffix = "",
-	env: NodeJS.ProcessEnv = process.env,
-): string {
-	const mode = sanitizerMode(env);
-	let suffix = mode === "none" ? "" : `-${mode}`;
-	rejectObsoleteGcModes(env);
-	if (perfStatsEnabled(env)) {
-		suffix += "-perf";
-	}
-	if (cacheSuffix) {
-		suffix += `-${cacheSuffix}`;
-	}
-	return suffix;
-}
-
-/**
  * Optimisation/debug flags for the current mode. Normal: -O2 -g0. The explicit
  * debug disable keeps cross builds from inheriting Zig's DWARF default; generated
  * production units can otherwise spend minutes building metadata that the final
@@ -437,17 +413,6 @@ export function ccExtraFlags(
 }
 
 /**
- * Just the sanitizer flags (`-fsanitize=…`) for the current mode, without the
- * opt/gc flags. The test262 runner keeps its own `-O0` (fast compile) but must
- * still add these to EVERY cc — the generated-C object, the harness mains, and
- * the final link — or an ASan/UBSan-instrumented archive links with undefined
- * sanitizer-runtime symbols. Empty for a normal build.
- */
-export function sanitizerCcFlags(): Array<string> {
-	return SANITIZER_FLAGS[sanitizerMode()];
-}
-
-/**
  * Platform feature-test macros and threading flags that must reach EVERY C
  * translation unit linked into a runtime binary. glibc gates POSIX/GNU
  * declarations (clock_gettime, kill, usleep, pthread_getattr_np, …) behind
@@ -503,24 +468,4 @@ export function sanitizerTestEnvironment(
 /** True when the binary should be run under Guard Malloc (`MAL_GMALLOC=1`). */
 export function gmallocEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
 	return envOn("MAL_GMALLOC", env);
-}
-
-/**
- * Environment for running a built binary. Under `MAL_GMALLOC=1` this injects
- * Guard Malloc (the working macOS UAF instrument) plus scribble/guard-edge knobs
- * so freed and just-allocated memory is poisoned and small overruns are caught.
- * Otherwise returns `base` unchanged.
- */
-export function runEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-	if (!gmallocEnabled(base)) {
-		return base;
-	}
-	const existing = base.DYLD_INSERT_LIBRARIES;
-	return {
-		...base,
-		DYLD_INSERT_LIBRARIES: existing ? `${GMALLOC_PATH}:${existing}` : GMALLOC_PATH,
-		MallocScribble: "1",
-		MallocPreScribble: "1",
-		MallocGuardEdges: "1",
-	};
 }

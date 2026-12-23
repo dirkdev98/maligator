@@ -10,7 +10,6 @@ const fixture = "tests/local/static-property-projection.js";
 
 describe("native static-property projections", () => {
 	let binary: string;
-	let contractBinary: string;
 
 	beforeAll(() => {
 		const result = buildNativeBinaryResult({
@@ -19,17 +18,7 @@ describe("native static-property projections", () => {
 			compiled: true,
 		});
 		binary = result.binaryPath;
-		contractBinary = buildNativeBinaryResult({
-			fixture,
-			name: "static-property-projection-contract",
-			compiled: true,
-			mainFile: "runtime/static_property_projection_test_main.c",
-		}).binaryPath;
 	}, 600_000);
-
-	it("preserves builtin field encodings and untouched outputs on projection misses", () => {
-		assertExactLines(runToStdout(contractBinary), ["numeric-projection-contract PASS"]);
-	});
 
 	it("shares the warmed shape guard for adjacent ordinary and builtin own-slot reads", () => {
 		assertExactLines(runToStdout(binary), ["static-property-projection PASS"]);

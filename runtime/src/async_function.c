@@ -118,7 +118,6 @@ void mal_async_function_await(MalVm *vm, MalHeapHeader *state, MalValue awaited)
     // identity cannot escape Await. Preserve the mandatory asynchronous turn
     // by queueing the already-typed continuation directly.
     if (!mal_value_is_object(awaited)) {
-        MAL_PERF_COUNT(promise_await_typed_continuations);
         mal_vm_enqueue_await_job(
             vm,
             mal_value_from_heap(state),

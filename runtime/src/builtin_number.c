@@ -392,8 +392,6 @@ bool mal_builtin_number_span_parse(
     if (integer && !mal_ops_try_primitive_to_number(radix, &number)) return false;
     *result = integer ? mal_builtin_parse_int_range(source, start, end - start, number)
                       : mal_builtin_parse_float_range(source, start, end - start);
-    if (integer) MAL_PERF_COUNT(string_span_parse_int_calls);
-    else MAL_PERF_COUNT(string_span_parse_float_calls);
     return true;
 }
 

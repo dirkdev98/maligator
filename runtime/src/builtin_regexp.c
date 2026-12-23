@@ -1255,11 +1255,6 @@ static __attribute__((noinline)) int32_t regexp_matcher_exec_general(
         }
     } else {
         MAL_PERF_COUNT(regexp_utf16_exec_calls);
-        if ((execution_flags & MAL_REGEXP_EXEC_CACHE_HIT) != 0) {
-            MAL_PERF_COUNT(regexp_utf16_cache_hits);
-        } else if ((execution_flags & MAL_REGEXP_EXEC_CACHE_FILL) != 0) {
-            MAL_PERF_COUNT(regexp_utf16_cache_fills);
-        }
     }
     if (ngroups < 0) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "regular expression execution failed");
@@ -1940,7 +1935,6 @@ MalValue mal_regexp_try_test_call(MalVm *vm, MalValue callee, MalValue receiver,
         !regexp_canonical_last_index_is_number(canonical)) {
         return MAL_VALUE_EMPTY;
     }
-    MAL_PERF_COUNT(regexp_direct_test_calls);
     return regexp_canonical_test(vm, canonical, receiver, mal_value_to_string(argument));
 }
 
@@ -1968,7 +1962,6 @@ bool mal_regexp_literal_bind(
         site->flags = flags_string;
     }
     site->matcher = site->template_matcher;
-    MAL_PERF_COUNT(regexp_literal_bindings);
     return true;
 }
 
@@ -2003,7 +1996,6 @@ MalValue mal_regexp_literal_test(MalVm *vm, const MalRegExpLiteralSite *site, Ma
     // ToString can run code, and test() looks up `exec` only after it. A fresh object
     // owns no `exec`, so the lookup finds the realm's own while the protector holds.
     if (!mal_vm_watched_methods_intact(vm)) return regexp_literal_test_generic(vm, site, s);
-    MAL_PERF_COUNT(regexp_literal_direct_calls);
     // A fresh object's lastIndex is 0, and its g or y update is never read.
     if (site->first_units != nullptr && !regexp_first_units_admit(site->first_units, s)) {
         return mal_value_new_boolean(false);
@@ -2015,7 +2007,6 @@ MalValue mal_regexp_literal_test(MalVm *vm, const MalRegExpLiteralSite *site, Ma
 MalValue mal_regexp_literal_exec(MalVm *vm, const MalRegExpLiteralSite *site, MalValue subject) {
     MalString *s;
     if (!regexp_literal_subject(vm, subject, &s)) return mal_value_new_undefined();
-    MAL_PERF_COUNT(regexp_literal_direct_calls);
     if (site->first_units != nullptr && !regexp_first_units_admit(site->first_units, s)) {
         return mal_value_new_null();
     }
@@ -2307,15 +2298,6 @@ static MalValue regexp_species_constructor(MalVm *vm, MalValue rx, bool *ok) {
     return species;
 }
 
-// Generic Get(obj, "name") -> ToString.
-static bool regexp_get_string_prop(MalVm *vm, MalValue obj, const byte *name, MalString **out) {
-    MalValue value;
-    if (!mal_vm_get_property(vm, obj, mal_intrinsic_string_key(vm, name), &value)) {
-        return false;
-    }
-    return mal_vm_to_string(vm, value, out);
-}
-
 // Get(obj, index) -> ToString, using a canonical integer-index key (the result
 // array stores elements under index keys, so a string "0" key would miss).
 static bool regexp_get_index_string(MalVm *vm, MalValue obj, i32 index, MalString **out) {
@@ -2456,8 +2438,6 @@ static int regexp_collect_fast(
             offsets->pairs + offsets->count, offsets->capacity - offsets->count,
             &slots, &next, &attempts);
         if (groups == 0) return 0;
-        MAL_PERF_COUNT(regexp_collect_batches);
-        MAL_PERF_ADD(regexp_collect_matches, slots / (2 * (usize) groups));
         MAL_PERF_ADD(regexp_exec_calls, attempts);
         MAL_PERF_ADD(regexp_fast_exec_calls, attempts);
         if (subject.latin1) MAL_PERF_ADD(regexp_latin1_exec_calls, attempts);
@@ -2928,7 +2908,6 @@ static MalValue regexp_canonical_replace_function(
         mal_vm_prepare_builtin_callback(vm, replacer, &runtime_callback);
     if (nominated) {
         vm->exact_script_call = &runtime_callback;
-        MAL_PERF_COUNT(regexp_replace_runtime_callback_nominations);
     }
     mal_gc_native_rooted_begin(vm);
 
@@ -3106,7 +3085,6 @@ static MalValue regexp_proto_replace(MalVm *vm, MalValue this_value, const MalVa
         mal_vm_prepare_builtin_callback(vm, replace_value, &runtime_callback);
     if (nominated) {
         vm->exact_script_call = &runtime_callback;
-        MAL_PERF_COUNT(regexp_replace_runtime_callback_nominations);
     }
 
     i64 next_source_position = 0;
@@ -3750,7 +3728,6 @@ bool mal_regexp_try_exact_string_dispatch(
         (canonical->flag_bits & MAL_REGEXP_JS_GLOBAL) == 0 && mal_value_is_string(string)) {
         i64 last_index;
         if (regexp_plain_last_index(vm, regexp, &last_index)) {
-            MAL_PROFILE_NATIVE_CALL(vm, mal_value_to_native_function_object(method));
             *out = regexp_builtin_exec_at(vm, canonical, regexp, mal_value_to_string(string),
                 REGEXP_BUILTIN_EXEC_RESULT, last_index, nullptr);
             return true;
@@ -3765,7 +3742,6 @@ bool mal_regexp_try_exact_string_dispatch(
         if (s->storage < MAL_STRING_STORAGE_DEPENDENT && s->latin1 && s->length <= 64 &&
             mal_regexp_require_engine()->lacks_prefix_byte(
                 canonical->matcher, mal_string_flat_segment(s).latin1_units, s->length)) {
-            MAL_PROFILE_NATIVE_CALL(vm, mal_value_to_native_function_object(method));
             MAL_PERF_COUNT(regexp_exec_calls);
             MAL_PERF_COUNT(regexp_fast_exec_calls);
             MAL_PERF_COUNT(regexp_latin1_exec_calls);
@@ -3812,7 +3788,6 @@ bool mal_regexp_try_exact_string_dispatch(
     MalCalleeRoots roots;
     mal_gc_callee_roots_begin(vm,
         &roots, regexp, mal_value_new_undefined(), method, args, arg_count);
-    MAL_PROFILE_NATIVE_CALL(vm, mal_value_to_native_function_object(method));
     vm->gc_native_frames++;
     MalValue result = callback(
         vm, regexp, args, arg_count, mal_value_new_undefined(), method);
@@ -4453,9 +4428,6 @@ MalValue mal_string_match_result_projection(
             MalValue result = regexp_builtin_exec_at(
                 vm, canonical, regexp, mal_value_to_string(string),
                 REGEXP_BUILTIN_EXEC_MATCH_ONLY, last_index, nullptr);
-            if (!regexp_threw(vm) && mal_value_is_boolean(result)) {
-                MAL_PERF_COUNT(regexp_exec_result_elisions);
-            }
             return result;
         }
     }
@@ -4500,9 +4472,6 @@ MalValue mal_regexp_exec_result_projection(
         }
         vm->gc_native_frames--;
         mal_gc_callee_roots_end(vm, &roots);
-    }
-    if (!regexp_threw(vm) && mal_value_is_boolean(result)) {
-        MAL_PERF_COUNT(regexp_exec_result_elisions);
     }
     return result;
 }

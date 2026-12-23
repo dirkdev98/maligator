@@ -1107,10 +1107,6 @@ typedef struct MalFunction {
         const MalLineEntry *positions;
         const u16 *native_positions;
     };
-#if MAL_PROFILE
-    /** Profile-only dense site id parallel to instructions. */
-    const i32 *profile_site_ids;
-#endif
 
     i32 name_string_index;
     MalFunctionKind kind;
@@ -1794,9 +1790,6 @@ typedef struct MalNativeFrame {
     i32 function_index;
     /** One past the entry in the function's position table; zero means no position. */
     i32 position_entry;
-#if MAL_PROFILE && !MAL_NATIVE_FRAME_WALK
-    i32 site_id;
-#endif
 } MalNativeFrame;
 
 #if MAL_NATIVE_FRAME_WALK
@@ -2866,13 +2859,6 @@ typedef struct MalVm {
     /** Resolves source-built modules linked into the active image. */
     MalValue (*linked_source_builtin)(struct MalVm *vm, MalString *name);
 
-#if MAL_PROFILE
-    /**
-     * The last site published by a backend that carries instruction site IDs.
-     * Keep profile-only storage after every field the pack can address.
-     */
-    i32 profile_current_site_id;
-#endif
     MalDynamicCode **dynamic_functions;
     i32 dynamic_function_count;
     i32 dynamic_function_capacity;
@@ -3086,7 +3072,6 @@ static inline __attribute__((always_inline)) bool mal_vm_try_constructor_prototy
     const MalShape *shape = constructor->shape;
     for (usize i = 0; i < countof(heap->constructor_prototype_shapes); i++) {
         if (heap->constructor_prototype_shapes[i].shape == shape) {
-            MAL_PERF_COUNT(constructor_prototype_hits);
             *out = mal_object_field_load_shaped(
                 constructor, heap->constructor_prototype_shapes[i].slot);
             return true;
@@ -3272,14 +3257,10 @@ static inline uptr mal_vm_native_stack_address(void) {
 static inline MalNativeFrame *mal_vm_push_native_frame(
     MalVm *vm, i32 count, i32 function_index
 ) {
-    MAL_PERF_COUNT(compiled_debug_frame_entries);
     MalNativeFrame *row = &vm->native_frames[count];
     *row = (MalNativeFrame) {
         .function_index = function_index,
         .position_entry = 0,
-#if MAL_PROFILE && !MAL_NATIVE_FRAME_WALK
-        .site_id = -1,
-#endif
     };
     vm->native_frame_count = count + 1;
     return row;
@@ -3302,31 +3283,6 @@ static inline bool mal_vm_enter_compiled(MalVm *vm, i32 function_index) {
 }
 
 #if MAL_NATIVE_FRAME_WALK
-/** The caller-owned record of a walked frame, or nullptr after recording a RangeError. */
-static inline __attribute__((always_inline)) MalNativeFrame *mal_vm_enter_compiled_frame(
-    MalVm *vm, MalNativeFrame *record, const MalCompiledFrameDesc *desc, void *frame_address
-) {
-    MAL_PERF_COUNT(compiled_enter_calls);
-    // Written before the stack check: the overflow's own capture walks this frame.
-    record->desc = desc;
-    record->frame = (uptr) frame_address;
-    record->position_entry = 0;
-    // A zero limit admits every address.
-    if (__builtin_expect(mal_vm_native_stack_address() < mal_vm_entry_stack_limit(vm), 0) &&
-            !mal_vm_enter_compiled_frame_limit(vm, record)) {
-        return nullptr;
-    }
-    return record;
-}
-
-/** mal_vm_enter_compiled_frame for a descriptor whose records carry the function index. */
-static inline __attribute__((always_inline)) MalNativeFrame *mal_vm_enter_compiled_frame_index(
-    MalVm *vm, MalNativeFrame *record, const MalCompiledFrameDesc *desc, i32 function_index,
-    void *frame_address
-) {
-    record->function_index = function_index;
-    return mal_vm_enter_compiled_frame(vm, record, desc, frame_address);
-}
 #endif
 
 /** The innermost visible compiled JavaScript function on the running stack, or -1. */
@@ -3353,10 +3309,6 @@ static inline i32 mal_vm_native_frame_pos_id(const MalVm *vm, const MalNativeFra
 
 static inline void mal_vm_leave_compiled(MalVm *vm) {
     vm->native_frame_count--;
-}
-/** Compiled entries enter themselves; this cleanup pops that frame on every return. */
-static inline void mal_vm_leave_compiled_scope(MalVm *const *vm) {
-    mal_vm_leave_compiled(*vm);
 }
 // A numeric leaf cannot throw, call or poll, so only the sampling profiler sees its frame.
 static inline bool mal_vm_leaf_unobserved(const MalVm *vm) {
@@ -3560,10 +3512,6 @@ bool mal_vm_register_runtime_cleanup(MalVm *vm, MalRuntimeCleanup cleanup);
 // Close native producers while their reactor and mutator-owned roots still exist.
 void mal_vm_run_runtime_cleanups(MalVm *vm);
 
-/** Process-wide loaded bytecode footprint used by benchmark telemetry. */
-u64 mal_vm_loaded_instruction_count(void);
-u64 mal_vm_loaded_instruction_data_count(void);
-
 /** Native suspendable-frame allocation counters used by benchmark telemetry. */
 u64 mal_coroutine_buffer_request_count(void);
 u64 mal_coroutine_buffer_allocation_count(void);
@@ -3593,14 +3541,7 @@ static inline void mal_vm_run_program_host_installs(
     for (i32 i = 0; i < program->host_install_count; i++) {
         const MalHostInstall *install = &program->host_installs[i];
         if (install->installer != nullptr) {
-#if MAL_PROFILE && MAL_PERF_STATS
-            u8 previous_profile_category = vm->heap.profile_native_category;
-            vm->heap.profile_native_category = MAL_PROFILE_SITE_RUNTIME_HOST;
-#endif
             install->installer(vm, install->slots, install->slot_count, launch);
-#if MAL_PROFILE && MAL_PERF_STATS
-            vm->heap.profile_native_category = previous_profile_category;
-#endif
         }
     }
 }
@@ -3650,33 +3591,6 @@ static inline u16 mal_env_block_chain_length(const MalEnv *parent) {
             length < UINT16_MAX ? (u16) (length + 1) : 0;
 }
 
-/** mal_env_new for a per-iteration block scope of compiled code, whose constant
- * slot count selects the cell's size class at compile time. Same contract. */
-static inline __attribute__((always_inline)) MalEnv *mal_env_new_block(
-    MalVm *vm, MalEnv *parent, i32 scope_id, i32 count
-) {
-    MalHeapHeader *cell = mal_heap_cell_take_storage(
-        &vm->heap, sizeof(MalEnv) + sizeof(MalValue) * (usize) count, MAL_HEAP_ENV, false);
-    if (__builtin_expect(cell == nullptr, 0)) return mal_env_new(vm, parent, scope_id, count);
-    MalEnv *env = (MalEnv *) cell;
-    bool compact = parent != nullptr &&
-        (mal_env_is_single_owner(parent) || parent->compact_parent || mal_env_is_capture_display(parent));
-    env->parent = parent;
-    env->function_index = scope_id;
-    env->slot_count = count;
-    env->compact_parent = compact;
-    env->compact_chain_length = compact ? mal_env_block_chain_length(parent) : 0;
-    for (i32 i = 0; i < count; i++) {
-#if defined(__wasi__)
-        env->slots[i] = mal_value_new_undefined();
-#else
-        atomic_init(&env->slots[i], mal_value_new_undefined());
-#endif
-    }
-    MAL_PERF_COUNT(scope_environments);
-    return env;
-}
-
 /**
  * A parentless environment of compiled code, such as a lexical cell or a closure's
  * capture vector, with every slot holding `value`. Its negative scope id matches no
@@ -3703,7 +3617,6 @@ static inline __attribute__((always_inline)) MalEnv *mal_env_new_detached(
         atomic_store_explicit(&env->slots[i], value, memory_order_relaxed);
 #endif
     }
-    MAL_PERF_COUNT(scope_environments);
     // A cell allocated black during marking is old and may now hold a young value.
     if (mal_value_is_heap(value)) mal_gc_remember_if_old(&env->header);
     return env;
@@ -3935,29 +3848,6 @@ static inline MalCompletion mal_vm_call_host_callback(MalVm *vm, MalValue callee
     return mal_vm_call_prepared(vm, callee, receiver, args, argc, index);
 }
 
-static inline MalCompletion mal_vm_call_forwarded(MalVm *vm, MalValue callee, MalValue receiver,
-    const MalValue *args, i32 argc, MalHostCallback *scope, i32 first_argument, i32 completion_argument) {
-    if (scope == nullptr || !scope->handled) return mal_vm_call_prepared(vm, callee, receiver, args, argc, mal_vm_compiled_call_index(vm, callee));
-    if (scope->try_call != nullptr) {
-        MalValue result = scope->try_call(scope, vm, callee, receiver, args, argc);
-        if (!mal_value_is_empty(result)) return (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = result};
-    }
-    MalHostForwarding *forwarding = scope->forwarding;
-    scope->forwarding = nullptr;
-    MalCompletion value = mal_vm_call_host_callback(vm, callee, receiver, args, argc, scope);
-    scope->forwarding = forwarding;
-    if (forwarding != nullptr && scope->numeric_leaf && first_argument >= 0) {
-        i32 index = mal_vm_compiled_call_index(vm, callee);
-        if (index >= 0) *forwarding = (MalHostForwarding) {
-            .entry = vm->call_entries[index], .callee = callee, .first_argument = first_argument,
-            .argument_count = argc, .completion_argument = completion_argument
-        };
-    }
-    scope->numeric_leaf = false;
-    scope->terminal_argument = 0;
-    return value;
-}
-
 static inline __attribute__((always_inline)) MalCompletion mal_vm_call_cached_dispatch(
     MalVm *vm, MalValue callee, MalValue this_value, const MalValue *args, i32 arg_count,
     bool check_completion
@@ -4183,7 +4073,6 @@ static inline __attribute__((always_inline)) MalCompletion mal_vm_call_builtin_c
 ) {
     MalExactScriptCall *exact = vm->exact_script_call;
     if (exact != nullptr && exact->callee == callback) {
-        MAL_PERF_COUNT(array_iteration_exact_callback_calls);
         if (exact->compiled_callback != nullptr) {
             MAL_PERF_COUNT(array_iteration_exact_compiled_callback_calls);
             return mal_vm_call_exact_script_compiled_callback(
@@ -4263,39 +4152,6 @@ static inline __attribute__((always_inline)) bool mal_vm_call_prepared_callback(
     }
     *result = completion.value;
     return true;
-}
-
-// The callback must match the guarded function index; keep it visible to C.
-static inline __attribute__((always_inline)) MalCompletion
-mal_vm_call_function_call_direct_compiled(
-    MalVm *vm,
-    i32 expected_function_index,
-    MalCompiledFunction callback,
-    MalValue call_method,
-    MalValue target,
-    const MalValue *args,
-    i32 arg_count
-) {
-    if (vm->completion.kind == MAL_COMPLETION_THROW) return vm->completion;
-    if (call_method == vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_CALL] &&
-        mal_value_is_native_function_object(call_method) &&
-        mal_value_is_function_object(target) &&
-        expected_function_index >= 0 &&
-        expected_function_index < vm->runtime_image->function_count &&
-        mal_function_object_function_index(mal_value_to_function_object(target)) == expected_function_index &&
-        !mal_vm_function(vm, expected_function_index)->is_class_constructor) {
-        const MalExactScriptCall exact = {
-            .callee = target,
-            .function_index = expected_function_index,
-            .compiled_callback = callback,
-            .env = mal_value_to_function_object(target)->creation_env,
-        };
-        return mal_vm_call_exact_script_compiled_callback(
-            vm, &exact, arg_count > 0 ? args[0] : MAL_VALUE_UNDEFINED,
-            arg_count > 1 ? args + 1 : nullptr, arg_count > 1 ? arg_count - 1 : 0);
-    }
-    return mal_vm_call_function_call_direct(
-        vm, expected_function_index, call_method, target, args, arg_count);
 }
 
 /**

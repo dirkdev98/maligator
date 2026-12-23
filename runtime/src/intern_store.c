@@ -44,7 +44,6 @@ static u32 mal_atom_store_slot(const MalAtomStore *store, const MalString *probe
         MalHashMask matches = mal_hash_group_match(controls + probe_state.group, mal_hash_tag(hash));
         while (matches != 0) {
             u32 slot = probe_state.group + mal_hash_mask_first(matches);
-            MAL_PERF_COUNT(hash_index_candidates);
             MAL_PERF_COUNT(intern_stores[MAL_PERF_INTERN_ATOMS].candidates);
             MalString *candidate = store->buckets[slot];
             if (candidate == probe || mal_string_equals(candidate, probe)) return slot;
@@ -187,7 +186,6 @@ static u32 mal_symbol_registry_slot(const MalSymbolRegistry *store, const MalStr
         MalHashMask matches = mal_hash_group_match(controls + probe_state.group, mal_hash_tag(hash));
         while (matches != 0) {
             u32 slot = probe_state.group + mal_hash_mask_first(matches);
-            MAL_PERF_COUNT(hash_index_candidates);
             MAL_PERF_COUNT(intern_stores[MAL_PERF_INTERN_SYMBOL_REGISTRY].candidates);
             MalString *candidate = store->buckets[slot]->description;
             if (candidate == description || mal_string_equals(candidate, description)) return slot;
@@ -298,7 +296,6 @@ static u32 mal_native_source_cache_slot(const MalNativeSourceCache *store, const
         MalHashMask matches = mal_hash_group_match(controls + probe_state.group, mal_hash_tag(hash));
         while (matches != 0) {
             u32 slot = probe_state.group + mal_hash_mask_first(matches);
-            MAL_PERF_COUNT(hash_index_candidates);
             MAL_PERF_COUNT(intern_stores[MAL_PERF_INTERN_NATIVE_SOURCE_CACHE].candidates);
             MalString *candidate = store->buckets[slot].name;
             if (candidate == name || mal_string_equals(candidate, name)) return slot;

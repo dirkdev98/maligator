@@ -145,7 +145,6 @@ static inline __attribute__((always_inline)) u32 mal_map_probe_in(
         while (matches != 0) {
             u32 slot = probe.group + mal_hash_mask_first(matches);
             u32 index = (u32) storage->slots[slot];
-            MAL_PERF_COUNT(hash_index_candidates);
             if (domain == MAL_MAP_KEYS_INT32) {
                 if (((const i32 *) storage->payload)[index] == int_key) return slot;
             } else {
@@ -419,7 +418,7 @@ static bool mal_map_object_release_empty(MalMapObject *map) {
 void mal_map_object_init(MalHeap *heap, MalMapObject *map, MalObject *prototype) {
     mal_object_init_deferred(heap, &map->object, prototype);
     map->entries = nullptr;
-    mal_perf_collection_new(map, MAL_PERF_COLLECTION_MAP, heap->epoch);
+    mal_perf_collection_new(map, MAL_PERF_COLLECTION_MAP);
 }
 
 MalMapObject *mal_map_object_new(MalHeap *heap, MalObject *prototype) {
@@ -694,7 +693,6 @@ MalValue mal_map_object_get_hinted(MalMapObject *map, MalValue key) {
     if (storage != nullptr && storage->entry_hint != 0 && storage->hint_key == canonical) {
         MAL_PERF_COUNT(map_get_set_cache_checks);
         MAL_PERF_COUNT(map_get_set_cache_hits);
-        MAL_PERF_COUNT(map_direct_hint_gets);
         if (mal_map_storage_finds_int32(storage, key)) MAL_PERF_COUNT(map_storage_int32_lookups);
         return mal_map_value_at(storage, storage->entry_hint - 1);
     }
@@ -728,11 +726,9 @@ void mal_map_object_set_borrowed(MalMapObject *map, MalValue key, MalValue value
         matches = candidate == key || mal_map_key_equals_slow(storage->domain, candidate, key);
     }
     if (matches) {
-        MAL_PERF_COUNT(map_region_entry_hits);
         mal_map_object_update_entry(map, entry, key, value);
         mal_map_storage_remember_entry(storage, entry);
     } else {
-        MAL_PERF_COUNT(map_region_entry_misses);
         mal_map_object_set_hinted(map, key, value);
     }
 }
@@ -746,8 +742,6 @@ static u32 mal_map_insert_canonical(
     bool known_slot, u32 missing_slot, u64 hash
 ) {
     MalMapKeyDomain domain = mal_map_join_domain(storage->domain, key_domain);
-    if (storage->domain == MAL_MAP_KEYS_EMPTY) MAL_PERF_COUNT(map_storage_domain_selections[domain]);
-    else if (storage->domain != domain) MAL_PERF_COUNT(map_storage_domain_widenings[domain]);
 #if MAL_PERF_STATS
     mal_perf_collection_key_value(map, mal_map_key_domain(key) == MAL_MAP_KEYS_INT32
         ? mal_value_from_i32((i32) mal_value_to_f64(key)) : key);
@@ -853,7 +847,7 @@ void mal_map_object_update_entry(MalMapObject *map, u32 entry, MalValue key, Mal
         }
     }
     mal_gc_card(&map->object.header, value);
-    mal_perf_collection_mutation(map, storage->size);
+    mal_perf_collection_mutation(map);
 }
 
 /*
@@ -895,7 +889,7 @@ static __attribute__((noinline)) void mal_map_object_insert_probed(
     storage->hint_key = key;
     storage->entry_hint = entry;
     mal_gc_card(&map->object.header, value);
-    mal_perf_collection_mutation(map, storage->size);
+    mal_perf_collection_mutation(map);
 }
 
 /*
@@ -936,7 +930,7 @@ static inline __attribute__((always_inline)) void mal_map_object_set_probed_in(
         storage->hint_key = key;
         storage->entry_hint = entry;
     }
-    mal_perf_collection_mutation(map, storage->size);
+    mal_perf_collection_mutation(map);
     mal_gc_card(&map->object.header, value);
 }
 
@@ -970,7 +964,7 @@ static __attribute__((noinline)) void mal_map_object_set_hinted_general(
         // needs a barrier or compaction.
         *mal_map_value_slot(storage, entry - 1) = value;
         mal_gc_card(&map->object.header, value);
-        mal_perf_collection_mutation(map, storage->size);
+        mal_perf_collection_mutation(map);
     } else {
         mal_map_object_update_entry(map, entry, key, value);
     }
@@ -1004,7 +998,7 @@ static inline __attribute__((always_inline)) bool mal_map_object_set_small(
     }
     storage->hint_key = key;
     storage->entry_hint = index + 1;
-    mal_perf_collection_mutation(map, storage->size);
+    mal_perf_collection_mutation(map);
     mal_gc_card(&map->object.header, value);
     return true;
 }
@@ -1051,7 +1045,7 @@ __attribute__((noinline)) void mal_map_object_set_hinted(
         MalValue *value_slot = mal_map_value_slot(storage, storage->entry_hint - 1);
         mal_gc_write_barrier(*value_slot);
         *value_slot = value;
-        mal_perf_collection_mutation(map, storage->size);
+        mal_perf_collection_mutation(map);
         mal_gc_card(&map->object.header, value);
         return;
     }
@@ -1092,7 +1086,7 @@ bool mal_map_object_delete_canonical(MalMapObject *map, MalValue key) {
     if (storage->payload == nullptr) storage->small[index] = MAL_VALUE_EMPTY;
     *value_slot = MAL_VALUE_EMPTY;
     storage->size--;
-    mal_perf_collection_mutation(map, storage->size);
+    mal_perf_collection_mutation(map);
     if (!mal_map_object_release_empty(map) && mal_map_should_compact(storage)) mal_map_compact(storage);
     return true;
 }
@@ -1138,7 +1132,7 @@ void mal_map_object_clear(MalMapObject *map) {
         if (storage->slot_capacity != 0) mal_hash_index_reset(storage->slots, storage->slot_capacity);
         storage->deleted_slots = 0;
     }
-    if (mutated) mal_perf_collection_mutation(map, 0);
+    if (mutated) mal_perf_collection_mutation(map);
 }
 
 bool mal_map_object_reserve(MalMapObject *map, usize desired_size) {

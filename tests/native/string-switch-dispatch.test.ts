@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
 	buildBackendPairFromOneProgramImage,
-	buildNativeBinaryResult,
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
@@ -42,26 +41,4 @@ describe("literal string switch dispatch", () => {
 			rmSync(outDir, { recursive: true, force: true });
 		}
 	});
-
-	it("records the executed strict comparisons when profiling retains generic dispatch", () => {
-		const outDir = mkdtempSync(join(tmpdir(), "mal-string-switch-profile-"));
-		const { binaryPath } = buildNativeBinaryResult({
-			fixture: "tests/local/string-switch-dispatch.js",
-			name: "string-switch-profile",
-			profileEnabled: true,
-			environment: { ...process.env, MAL_PERF_STATS: "1" },
-			outDir,
-			evalEnabled: true,
-		});
-		const capture = join(outDir, "capture.bin");
-		expect(
-			runToStdout(binaryPath, {
-				env: {
-					MAL_PROFILE_CAPTURE: capture,
-					MAL_PROFILE_COMPILER: "1",
-					MAL_PROFILE_IDENTITY: "a".repeat(64),
-				},
-			}),
-		).toBe("string-switch-dispatch PASS\n");
-	}, 600_000);
 });

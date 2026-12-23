@@ -261,9 +261,3 @@ const MalFfiShimBinding *mal_ffi_shim_register(
 		})
 	);
 }
-
-export function developmentShimArguments(shims: ReadonlyArray<string>): Array<string> {
-	return shims.length === 0
-		? []
-		: ["--maligator-internal-ffi-shims", String(shims.length), ...shims];
-}

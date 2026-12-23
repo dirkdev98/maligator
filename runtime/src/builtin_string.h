@@ -26,7 +26,6 @@ static inline MalValue mal_builtin_string_char_code_at_number(
     MalValue result = position < 0 || position >= (f64) mal_string_length(string)
         ? mal_value_new_nan()
         : mal_value_from_i32(mal_string_code_unit_at(string, (usize) position));
-    MAL_PERF_COUNT(string_char_code_at_direct_hits);
     return result;
 }
 
@@ -37,7 +36,6 @@ static inline MalValue mal_builtin_string_char_code_at_in_bounds(
 ) {
     MalString *string = mal_value_to_string(this_value);
     MalValue result = mal_value_from_i32(mal_string_code_unit_at(string, position));
-    MAL_PERF_COUNT(string_char_code_at_direct_hits);
     return result;
 }
 
@@ -101,10 +99,6 @@ static inline bool mal_string_unit_span(MalValue value, MalStringUnitSpan *span)
     return true;
 }
 
-static inline u32 mal_string_unit_span_at(const MalStringUnitSpan *span, u32 index) {
-    return span->latin1 != nullptr ? span->latin1[index] : span->units[index];
-}
-
 /** Flat in-range reads stay in generated code, which compilers otherwise call out
  * of line once a kernel carries its rope and conversion paths inline. */
 static inline __attribute__((always_inline)) bool mal_builtin_string_char_code_at_flat(
@@ -114,7 +108,6 @@ static inline __attribute__((always_inline)) bool mal_builtin_string_char_code_a
     // Truncating a non-negative in-range position is its ToIntegerOrInfinity.
     if (string->storage < MAL_STRING_STORAGE_DEPENDENT && position >= 0 &&
         position < (f64) string->length) {
-        MAL_PERF_COUNT(string_char_code_at_direct_hits);
         *out = mal_value_from_i32(mal_string_flat_code_unit_at(string, (usize) position));
         return true;
     }
@@ -131,7 +124,6 @@ static inline __attribute__((always_inline)) bool mal_builtin_string_char_code_a
         position < cache->start || position >= cache->end) {
         return false;
     }
-    MAL_PERF_COUNT(string_char_code_at_direct_hits);
     *out = mal_value_from_i32(mal_string_flat_code_unit_at(
         cache->leaf, cache->leaf_offset + position - cache->start));
     return true;
@@ -235,25 +227,6 @@ MalCompletion mal_builtin_string_char_code_at_direct_in_bounds(
 MalValue mal_builtin_string_char_code_at_known_generic(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count
 );
-
-/** Exact %String.prototype.charCodeAt% invocation after locked primitive-String
- * property resolution was erased. Numeric positions use the semantic kernel inline;
- * coercive positions retain the complete builtin algorithm. */
-static inline __attribute__((always_inline)) MalValue mal_builtin_string_char_code_at_known(
-    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count,
-    MalStringLeafReadCache *leaf_cache
-) {
-    if (arg_count >= 1 && mal_value_is_string(this_value) && mal_ops_is_number(args[0])) {
-        return mal_builtin_string_char_code_at_cached_number(
-            vm, leaf_cache, this_value, mal_ops_number_as_f64(args[0]));
-    }
-    if (arg_count >= 0 && mal_value_is_string(this_value) &&
-        (arg_count == 0 || mal_ops_is_number(args[0]))) {
-        return mal_builtin_string_char_code_at_cached_number_slow(
-            vm, leaf_cache, this_value, arg_count == 0 ? 0 : mal_ops_number_as_f64(args[0]));
-    }
-    return mal_builtin_string_char_code_at_known_generic(vm, this_value, args, arg_count);
-}
 
 typedef enum MalStringSearchOp {
     MAL_STRING_SEARCH_INDEX_OF,

@@ -152,12 +152,6 @@ static void dgram_unlink(MalDgramSocket *state) {
     if (*link == state) *link = state->next;
 }
 
-static MalValue dgram_take_error(MalVm *vm) {
-    MalValue error = vm->completion.value;
-    vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
-    return error;
-}
-
 static bool dgram_throw(MalVm *vm, MalIntrinsic prototype, const char *message, const char *code) {
     mal_node_throw_code(vm, prototype, message, code);
     return false;

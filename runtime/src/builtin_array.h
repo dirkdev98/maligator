@@ -20,198 +20,13 @@ void mal_builtin_array_install(MalVm *vm);
 bool mal_builtin_array_dense_numeric_includes(
     const MalArrayObject *array, MalValue search, u32 start);
 
-/**
- * An exact loaded includes method can search an ordinary dense Array without a
- * native call frame. Numeric fromIndex cannot reenter; all coercing inputs and
- * indexed prototype changes retain the generic algorithm.
- */
-static inline bool mal_builtin_array_includes_try(
-    MalVm *vm, MalValue callee, MalValue receiver, MalValue search,
-    MalValue from_index, bool *out
-) {
-    if (callee != vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_INCLUDES] ||
-        !mal_value_is_array_object(receiver) ||
-        vm->semantic_epochs.array_elements != MAL_SEMANTIC_EPOCH_INITIAL) {
-        MAL_PERF_COUNT(array_includes_direct_fallbacks);
-        return false;
-    }
-    const MalArrayObject *array = mal_value_to_array_object(receiver);
-    if (array->dense_deopted || mal_object_prototype(&array->object) !=
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE])) {
-        MAL_PERF_COUNT(array_includes_direct_fallbacks);
-        return false;
-    }
-    u32 length = array->length;
-    // Includes returns before coercing fromIndex when the snapped length is zero.
-    if (length == 0) {
-        *out = false;
-        MAL_PERF_COUNT(array_includes_direct_hits);
-        return true;
-    }
-    f64 relative = 0;
-    if (!mal_value_is_undefined(from_index)) {
-        if (!mal_ops_is_number(from_index)) {
-            MAL_PERF_COUNT(array_includes_direct_fallbacks);
-            return false;
-        }
-        relative = trunc(mal_ops_number_as_f64(from_index));
-    }
-    MAL_PERF_COUNT(array_includes_direct_hits);
-    if (relative >= (f64) length) {
-        *out = false;
-        return true;
-    }
-    if (relative < 0) relative += (f64) length;
-    u32 start = relative > 0 ? (u32) relative : 0;
-    if (mal_ops_is_number(search) && array->dense_count >= 8) {
-        *out = mal_builtin_array_dense_numeric_includes(array, search, start);
-        return true;
-    }
-    u32 end = array->dense_count < length ? array->dense_count : length;
-    for (u32 index = start; index < end; index++) {
-        MalValue element = array->elements[index];
-        if (mal_value_is_array_hole(element)) element = MAL_VALUE_UNDEFINED;
-        if (mal_ops_strict_equal_bool(element, search) ||
-            (mal_value_is_nan(element) && mal_value_is_nan(search))) {
-            *out = true;
-            return true;
-        }
-    }
-    *out = end < length && mal_value_is_undefined(search);
-    return true;
-}
-
 /** Strict numeric search using the runtime's vectorized word scan; -1 when absent. */
 MalValue mal_builtin_array_dense_numeric_index_of(
     const MalArrayObject *array, MalValue search, u32 start);
 
-/**
- * An exact loaded indexOf method can search an ordinary dense Array without a native
- * call frame, as includes does. Holes are absent while the prototype chain holds no
- * elements, so they are skipped; a coercing fromIndex keeps the generic algorithm.
- */
-static inline bool mal_builtin_array_index_of_try(
-    MalVm *vm, MalValue callee, MalValue receiver, MalValue search,
-    MalValue from_index, MalValue *out
-) {
-    if (callee != vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_INDEX_OF] ||
-        !mal_value_is_array_object(receiver) ||
-        vm->semantic_epochs.array_elements != MAL_SEMANTIC_EPOCH_INITIAL) {
-        MAL_PERF_COUNT(array_index_of_direct_fallbacks);
-        return false;
-    }
-    const MalArrayObject *array = mal_value_to_array_object(receiver);
-    if (array->dense_deopted || mal_object_prototype(&array->object) !=
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE])) {
-        MAL_PERF_COUNT(array_index_of_direct_fallbacks);
-        return false;
-    }
-    u32 length = array->length;
-    // indexOf returns before coercing fromIndex when the snapped length is zero.
-    if (length == 0) {
-        *out = mal_value_from_i32(-1);
-        MAL_PERF_COUNT(array_index_of_direct_hits);
-        return true;
-    }
-    f64 relative = 0;
-    if (!mal_value_is_undefined(from_index)) {
-        if (!mal_ops_is_number(from_index)) {
-            MAL_PERF_COUNT(array_index_of_direct_fallbacks);
-            return false;
-        }
-        f64 number = mal_ops_number_as_f64(from_index);
-        relative = number != number ? 0 : trunc(number);
-    }
-    MAL_PERF_COUNT(array_index_of_direct_hits);
-    if (relative >= (f64) length) {
-        *out = mal_value_from_i32(-1);
-        return true;
-    }
-    if (relative < 0) relative += (f64) length;
-    u32 start = relative > 0 ? (u32) relative : 0;
-    if (mal_ops_is_number(search) && array->dense_count >= 8) {
-        *out = mal_builtin_array_dense_numeric_index_of(array, search, start);
-        return true;
-    }
-    u32 end = array->dense_count < length ? array->dense_count : length;
-    for (u32 index = start; index < end; index++) {
-        MalValue element = array->elements[index];
-        if (!mal_value_is_array_hole(element) && mal_ops_strict_equal_bool(element, search)) {
-            *out = mal_value_from_u32(index);
-            return true;
-        }
-    }
-    *out = mal_value_from_i32(-1);
-    return true;
-}
-
 /** Strict reverse numeric search through the runtime's vectorized word scan. */
 MalValue mal_builtin_array_dense_numeric_last_index_of(
     const MalArrayObject *array, MalValue search, u32 start);
-
-/**
- * The captured intrinsic can search an ordinary Array without a native frame.
- * Presence of fromIndex matters: omission starts at the end, undefined at zero.
- */
-static inline bool mal_builtin_array_last_index_of_try(
-    MalVm *vm, MalValue callee, MalValue receiver, MalValue search,
-    MalValue from_index, bool has_from_index, MalValue *out
-) {
-    if (callee != vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_LAST_INDEX_OF] ||
-        !mal_value_is_array_object(receiver) ||
-        vm->semantic_epochs.array_elements != MAL_SEMANTIC_EPOCH_INITIAL) {
-        MAL_PERF_COUNT(array_last_index_of_direct_fallbacks);
-        return false;
-    }
-    const MalArrayObject *array = mal_value_to_array_object(receiver);
-    if (array->dense_deopted || mal_object_prototype(&array->object) !=
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE])) {
-        MAL_PERF_COUNT(array_last_index_of_direct_fallbacks);
-        return false;
-    }
-    u32 length = array->length;
-    if (length == 0) {
-        *out = mal_value_from_i32(-1);
-        MAL_PERF_COUNT(array_last_index_of_direct_hits);
-        return true;
-    }
-    f64 relative = (f64) length - 1;
-    if (has_from_index) {
-        if (mal_value_is_undefined(from_index)) relative = 0;
-        else {
-            if (!mal_ops_is_number(from_index)) {
-                MAL_PERF_COUNT(array_last_index_of_direct_fallbacks);
-                return false;
-            }
-            f64 number = mal_ops_number_as_f64(from_index);
-            relative = number != number ? 0 : trunc(number);
-        }
-    }
-    MAL_PERF_COUNT(array_last_index_of_direct_hits);
-    if (relative < 0) relative += (f64) length;
-    if (relative < 0 || array->dense_count == 0) {
-        *out = mal_value_from_i32(-1);
-        return true;
-    }
-    u32 start = relative < (f64) length ? (u32) relative : length - 1;
-    if (mal_ops_is_number(search) && array->dense_count >= 8) {
-        *out = mal_builtin_array_dense_numeric_last_index_of(array, search, start);
-        return true;
-    }
-    u32 end = array->dense_count < length ? array->dense_count : length;
-    u32 index = start < end ? start : end - 1;
-    for (;;) {
-        MalValue element = array->elements[index];
-        if (!mal_value_is_array_hole(element) && mal_ops_strict_equal_bool(element, search)) {
-            *out = mal_value_from_u32(index);
-            return true;
-        }
-        if (index == 0) break;
-        index--;
-    }
-    *out = mal_value_from_i32(-1);
-    return true;
-}
 
 /**
  * Spec-flavored HasProperty + Get for an element, walking the prototype chain
@@ -307,26 +122,11 @@ static inline __attribute__((always_inline)) bool mal_builtin_array_pop_dense(
         MalValue value = array->elements[index];
         if (!mal_value_is_array_hole(value)) {
             mal_array_object_remove_dense_tail(array, index, value);
-            MAL_PERF_COUNT(array_deque_direct_hits);
             *out = value;
             return true;
         }
     }
     return false;
-}
-
-static inline __attribute__((always_inline)) MalCompletion mal_builtin_array_pop_direct(
-    MalVm *vm, MalValue callee, MalValue receiver,
-    const MalValue *args, i32 count
-) {
-    MalValue out;
-    if (mal_value_is_array_object(receiver) &&
-        mal_value_is_native_function_object(callee) &&
-        mal_native_function_object_callback(mal_value_to_native_function_object(callee)) == mal_builtin_array_pop &&
-        mal_builtin_array_pop_dense(mal_value_to_array_object(receiver), &out)) {
-        return (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = out};
-    }
-    return mal_builtin_array_deque_direct(vm, MAL_GUARDED_BUILTIN_ARRAY_POP, callee, receiver, args, count);
 }
 
 /**
@@ -426,20 +226,6 @@ MalValue mal_builtin_array_push_known(
 MalValue mal_builtin_array_push_contained(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count
 );
-static inline __attribute__((always_inline)) MalValue mal_builtin_array_pop_contained(MalVm *vm, MalValue this_value) {
-    (void) vm;
-    MalArrayObject *array = mal_value_to_array_object(this_value);
-    if (array->length == 0) {
-        MAL_PERF_COUNT(array_contained_empty_pops);
-        return MAL_VALUE_UNDEFINED;
-    }
-    u32 index = array->length - 1;
-    MalValue result = array->elements[index];
-    mal_array_object_remove_dense_tail(array, index, result);
-    MAL_PERF_COUNT(array_contained_pops);
-    return result;
-}
-
 /**
  * Whether an ordinary Array can execute the intrinsic push algorithm without
  * observing prototype mutation. Direct builtin dispatch rechecks this at the

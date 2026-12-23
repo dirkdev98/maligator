@@ -15,29 +15,12 @@
 #define MAL_ARRAY_DENSE_PREALLOCATED_MAX_BYTES (512u * 1024u)
 
 #if MAL_PERF_STATS
-static usize mal_array_object_perf_value_kind(MalValue value) {
-    if (mal_value_is_int32(value)) return 0;
-    if (mal_value_is_f64(value)) return 1;
-    return 2;
-}
-
 static void mal_array_object_perf_observe_value(
     MalArrayObject *array, MalValue value
 ) {
     if (!mal_value_is_array_hole(value)) {
         mal_perf_array_element_write(array, value);
     }
-}
-
-u8 mal_array_object_perf_element_mask(const MalArrayObject *array) {
-    u8 mask = 0;
-    if (array->elements == nullptr) return mask;
-    for (u32 index = 0; index < array->dense_count; index++) {
-        MalValue value = array->elements[index];
-        if (mal_value_is_array_hole(value)) continue;
-        mask |= (u8) (1u << mal_array_object_perf_value_kind(value));
-    }
-    return mask;
 }
 #else
 #define mal_array_object_perf_observe_value(array, value) ((void) 0)
@@ -60,7 +43,7 @@ void mal_array_object_init(MalHeap *heap, MalArrayObject *array, MalObject *prot
     array->dense_elements_writable = true;
     array->dense_elements_configurable = true;
     array->dense_pointer_free = true;
-    mal_perf_collection_new(array, MAL_PERF_COLLECTION_ARRAY, heap->epoch);
+    mal_perf_collection_new(array, MAL_PERF_COLLECTION_ARRAY);
 }
 
 bool mal_array_object_dense_pair(
@@ -197,19 +180,6 @@ bool mal_array_object_fresh_dense_reserve_exact(MalArrayObject *array, u32 neede
         return false;
     }
 
-    MAL_PERF_COUNT(array_fresh_dense_exact_reserves);
-    MAL_PERF_ADD(array_fresh_dense_reserved_slots, needed);
-#if MAL_PERF_STATS
-    u64 geometric_capacity = 0;
-    u64 geometric_growths = 0;
-    if (mal_perf_stats_enabled) {
-        while (geometric_capacity < needed) {
-            geometric_capacity = geometric_capacity == 0 ? 4 : geometric_capacity * 2;
-            geometric_growths++;
-        }
-    }
-    MAL_PERF_ADD(array_fresh_dense_growths_avoided, geometric_growths);
-#endif
     return true;
 }
 
@@ -245,19 +215,6 @@ bool mal_array_object_try_fresh_dense_reserve_exact(
         mal_heap_layout_end(&array->object.header, layout);
     }
 
-    MAL_PERF_COUNT(array_fresh_dense_exact_reserves);
-    MAL_PERF_ADD(array_fresh_dense_reserved_slots, needed);
-#if MAL_PERF_STATS
-    u64 geometric_capacity = 0;
-    u64 geometric_growths = 0;
-    if (mal_perf_stats_enabled) {
-        while (geometric_capacity < needed) {
-            geometric_capacity = geometric_capacity == 0 ? 4 : geometric_capacity * 2;
-            geometric_growths++;
-        }
-    }
-    MAL_PERF_ADD(array_fresh_dense_growths_avoided, geometric_growths);
-#endif
     return true;
 }
 
@@ -265,17 +222,11 @@ bool mal_array_object_fresh_dense_append(MalArrayObject *array, MalValue value) 
     u32 index = array->dense_count;
     if (array->dense_deopted || !array->object.extensible || !array->length_writable ||
         array->length != index) {
-        MAL_PERF_COUNT(array_fresh_dense_fallbacks);
         return false;
     }
 
-    bool grows = index == array->capacity;
     if (!mal_array_object_dense_reserve(array, index + 1)) {
-        MAL_PERF_COUNT(array_fresh_dense_fallbacks);
         return false;
-    }
-    if (grows) {
-        MAL_PERF_COUNT(array_fresh_dense_growths);
     }
 
     // This slot was outside the traced [0, dense_count) region, so no SATB deletion
@@ -285,8 +236,7 @@ bool mal_array_object_fresh_dense_append(MalArrayObject *array, MalValue value) 
     array->dense_count = index + 1;
     array->length = index + 1;
     mal_array_object_card(array, index, value);
-    mal_perf_collection_mutation(array, array->length);
-    MAL_PERF_COUNT(array_fresh_dense_stores);
+    mal_perf_collection_mutation(array);
     return true;
 }
 
@@ -315,7 +265,7 @@ bool mal_array_object_dense_append_many(
     }
     array->dense_count = end;
     array->length = end;
-    mal_perf_collection_mutation(array, array->length);
+    mal_perf_collection_mutation(array);
     return true;
 }
 
@@ -347,7 +297,7 @@ bool mal_array_object_contained_dense_push(
     }
     array->dense_count = end;
     array->length = end;
-    mal_perf_collection_mutation(array, array->length);
+    mal_perf_collection_mutation(array);
     return true;
 }
 
@@ -397,7 +347,7 @@ static void mal_array_object_dense_build_values_reserved(
     if (array->length < array->dense_count) {
         array->length = array->dense_count;
     }
-    mal_perf_collection_mutation(array, array->length);
+    mal_perf_collection_mutation(array);
 }
 
 bool mal_array_object_dense_build_values(
@@ -428,7 +378,7 @@ bool mal_array_object_dense_build_fill(
     if (array->length < array->dense_count) {
         array->length = array->dense_count;
     }
-    mal_perf_collection_mutation(array, array->length);
+    mal_perf_collection_mutation(array);
     return true;
 }
 
@@ -464,7 +414,7 @@ bool mal_array_object_dense_build_range(
     if (array->length < array->dense_count) {
         array->length = array->dense_count;
     }
-    mal_perf_collection_mutation(array, array->length);
+    mal_perf_collection_mutation(array);
     return true;
 }
 
@@ -507,7 +457,7 @@ void mal_array_object_dense_shift(MalArrayObject *array) {
         mal_heap_layout_end(&array->object.header, layout);
     }
     array->length--;
-    mal_perf_collection_mutation(array, array->length);
+    mal_perf_collection_mutation(array);
 }
 
 bool mal_array_object_dense_unshift_many(
@@ -556,7 +506,7 @@ bool mal_array_object_dense_unshift_many(
     array->length += count;
     mal_heap_layout_end(&array->object.header, layout);
     mal_array_object_dense_card_range(array, 0, card_count);
-    mal_perf_collection_mutation(array, array->length);
+    mal_perf_collection_mutation(array);
     return true;
 }
 
@@ -575,7 +525,7 @@ void mal_array_object_dense_reverse(MalArrayObject *array) {
     // A range card holds young elements only from the scan frontier up; reversing moves
     // them below it, so the next minor scans the whole array.
     if (array->object.header.dirty == MAL_REMEMBERED_ARRAY_RANGE) array->minor_scan_start = 0;
-    mal_perf_collection_mutation(array, array->length);
+    mal_perf_collection_mutation(array);
 }
 
 void mal_array_object_dense_fill(
@@ -590,7 +540,7 @@ void mal_array_object_dense_fill(
         mal_array_object_note_element(array, value);
         mal_gc_card(&array->object.header, value);
     }
-    mal_perf_collection_mutation(array, array->length);
+    mal_perf_collection_mutation(array);
 }
 
 void mal_array_object_dense_copy_within(
@@ -605,7 +555,7 @@ void mal_array_object_dense_copy_within(
         sizeof(MalValue) * (usize) count);
     mal_heap_layout_end(&array->object.header, layout);
     mal_array_object_dense_card_range(array, target, target + count);
-    mal_perf_collection_mutation(array, array->length);
+    mal_perf_collection_mutation(array);
 }
 
 bool mal_array_object_dense_splice(
@@ -652,7 +602,7 @@ bool mal_array_object_dense_splice(
     }
     mal_heap_layout_end(&array->object.header, layout);
     mal_array_object_dense_card_range(array, start, shifts ? new_length : start + insert_count);
-    mal_perf_collection_mutation(array, array->length);
+    mal_perf_collection_mutation(array);
     return true;
 }
 
@@ -663,7 +613,7 @@ MalArrayDenseStore mal_array_object_dense_store_general(MalArrayObject *array, u
         array->elements[index] = value;
         mal_array_object_perf_observe_value(array, value);
         mal_array_object_card(array, index, value);
-        mal_perf_collection_mutation(array, array->length);
+        mal_perf_collection_mutation(array);
         return MAL_ARRAY_DENSE_APPLIED;
     }
 
@@ -704,7 +654,7 @@ MalArrayDenseStore mal_array_object_dense_store_general(MalArrayObject *array, u
     mal_array_object_perf_observe_value(array, value);
     array->dense_count = index + 1;
     mal_array_object_card(array, index, value);
-    mal_perf_collection_mutation(array, array->length > index ? array->length : index + 1);
+    mal_perf_collection_mutation(array);
     return MAL_ARRAY_DENSE_APPLIED;
 }
 
@@ -715,7 +665,7 @@ void mal_array_object_dense_delete(MalArrayObject *array, u32 index) {
     mal_gc_write_barrier(array->elements[index]);
     array->elements[index] = mal_value_new_array_hole();
     array->dense_maybe_holey = true;
-    mal_perf_collection_mutation(array, array->length);
+    mal_perf_collection_mutation(array);
 }
 
 // An empty array's first push reserves four slots, so its cell carries them.
@@ -980,7 +930,7 @@ void mal_array_object_set_length(MalArrayObject *array, u32 length) {
 
     array->length = length;
     if (length != previous_length) {
-        mal_perf_collection_mutation(array, array->length);
+        mal_perf_collection_mutation(array);
     }
 }
 

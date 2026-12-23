@@ -597,9 +597,6 @@ struct MalGcState {
     bool stats_enabled;
     u32 major_every; // MAL_GC_MAJOR_EVERY
     bool major_cadence_fixed;
-    // Assist ratio (MAL_GC_ASSIST): grey/SATB entries traced per byte allocated
-    // since the last mark step, so marking outruns allocation.
-    u32 assist;
     usize nursery_max_bytes;
     usize memory_trace_interval;
     u64 memory_sample;
@@ -883,6 +880,8 @@ static void mal_gc_register_fin_reg(MalFinalizationRegistryObject *reg) {
 }
 
 #define MAL_GC_SATB_BATCH_CAPACITY 4096
+// Entries traced per 64 bytes allocated since the last mark step, so marking outruns allocation.
+#define MAL_GC_ASSIST_RATIO 4u
 
 void mal_gc_satb_record(MalValue old_value) {
     if (!mal_value_is_heap(old_value)) {
@@ -1211,22 +1210,6 @@ static void mal_gc_print_stats_now(void) {
             (unsigned long long) mal_coroutine_buffer_pooled_count(),
             (unsigned long long) mal_coroutine_buffer_dropped_count(),
             (unsigned long long) mal_coroutine_buffer_peak_retained_bytes()
-        );
-    }
-    if (getenv("MAL_VM_STATS") != nullptr) {
-        u64 instruction_count = mal_vm_loaded_instruction_count();
-        u64 instruction_data_count = mal_vm_loaded_instruction_data_count();
-        u64 instruction_bytes = instruction_count * sizeof(MalInstruction);
-        u64 instruction_data_bytes = instruction_data_count * sizeof(i32);
-        fprintf(
-            stderr,
-            "[vm-stats] instruction_size=%zu instruction_count=%llu "
-            "instruction_bytes=%llu instruction_data_bytes=%llu bytecode_bytes=%llu\n",
-            sizeof(MalInstruction),
-            (unsigned long long) instruction_count,
-            (unsigned long long) instruction_bytes,
-            (unsigned long long) instruction_data_bytes,
-            (unsigned long long) (instruction_bytes + instruction_data_bytes)
         );
     }
 }
@@ -1610,14 +1593,6 @@ void mal_gc_init(MalVm *vm) {
     mal_perf_stats_init();
     g->major_every = 8;
     g->phase = MAL_GC_PHASE_IDLE;
-    g->assist = 4; // grey/SATB entries traced per byte allocated since the last step
-    const char *assist = getenv("MAL_GC_ASSIST");
-    if (assist != nullptr && assist[0] != '\0') {
-        unsigned long v = strtoul(assist, nullptr, 10);
-        if (v >= 1) {
-            g->assist = (u32) v;
-        }
-    }
     vm->gc_stress_enabled = false;
     const char *stress = getenv("MAL_GC_STRESS");
     if (stress != nullptr && stress[0] != '\0' && stress[0] != '0') {
@@ -3211,16 +3186,7 @@ static __attribute__((noinline)) void mal_gc_finalize_cell_owned(MalHeapHeader *
     switch (cell->type) {
         case MAL_HEAP_ARRAY_OBJECT: {
             MalArrayObject *array = (MalArrayObject *) cell;
-#if MAL_PERF_STATS
-            mal_perf_collection_finalize(
-                array,
-                MAL_PERF_COLLECTION_ARRAY,
-                g_gc_vm->heap.epoch,
-                array->length,
-                mal_array_object_perf_element_mask(array),
-                0,
-                array->dense_deopted);
-#endif
+            mal_perf_collection_finalize(array, MAL_PERF_COLLECTION_ARRAY, 0);
             if (array->elements != nullptr && !mal_array_object_elements_inline(array)) {
                 gc_free_raw(&g_gc_vm->heap, mal_array_object_elements_base(array));
                 array->elements = nullptr;
@@ -3234,15 +3200,8 @@ static __attribute__((noinline)) void mal_gc_finalize_cell_owned(MalHeapHeader *
         {
             MalMapObject *map = (MalMapObject *) cell;
 #if MAL_PERF_STATS
-            MalPerfCollectionKind kind = MAL_PERF_COLLECTION_MAP;
-            mal_perf_collection_finalize(
-                map,
-                kind,
-                g_gc_vm->heap.epoch,
-                mal_map_object_size(map),
-                0,
-                map->entries == nullptr ? 0 : mal_map_object_perf_key_mask(map),
-                false);
+            mal_perf_collection_finalize(map, MAL_PERF_COLLECTION_MAP,
+                map->entries == nullptr ? 0 : mal_map_object_perf_key_mask(map));
 #endif
             if (map->entries != nullptr) {
                 mal_map_storage_release_owner(map->entries);
@@ -3253,10 +3212,8 @@ static __attribute__((noinline)) void mal_gc_finalize_cell_owned(MalHeapHeader *
         case MAL_HEAP_SET_OBJECT: {
             MalSetObject *set = (MalSetObject *) cell;
 #if MAL_PERF_STATS
-            mal_perf_collection_finalize(
-                set, MAL_PERF_COLLECTION_SET,
-                g_gc_vm->heap.epoch, mal_set_object_size(set), 0,
-                mal_set_object_perf_key_mask(set), false);
+            mal_perf_collection_finalize(set, MAL_PERF_COLLECTION_SET,
+                mal_set_object_perf_key_mask(set));
 #endif
             mal_set_storage_release_owner(set->entries);
             set->entries = nullptr;
@@ -3266,8 +3223,7 @@ static __attribute__((noinline)) void mal_gc_finalize_cell_owned(MalHeapHeader *
             MalWeakMapObject *map = (MalWeakMapObject *) cell;
 #if MAL_PERF_STATS
             mal_perf_collection_finalize(map, MAL_PERF_COLLECTION_WEAK_MAP,
-                g_gc_vm->heap.epoch, mal_weak_map_object_size(map), 0,
-                mal_weak_map_object_perf_key_mask(map), false);
+                mal_weak_map_object_perf_key_mask(map));
 #endif
             mal_weak_storage_free(map->entries);
             map->entries = nullptr;
@@ -3277,8 +3233,7 @@ static __attribute__((noinline)) void mal_gc_finalize_cell_owned(MalHeapHeader *
             MalWeakSetObject *set = (MalWeakSetObject *) cell;
 #if MAL_PERF_STATS
             mal_perf_collection_finalize(set, MAL_PERF_COLLECTION_WEAK_SET,
-                g_gc_vm->heap.epoch, mal_weak_set_object_size(set), 0,
-                mal_weak_set_object_perf_key_mask(set), false);
+                mal_weak_set_object_perf_key_mask(set));
 #endif
             mal_weak_storage_free(set->entries);
             set->entries = nullptr;
@@ -3396,7 +3351,6 @@ static __attribute__((noinline)) void mal_gc_finalize_cell_owned(MalHeapHeader *
     if (object->is_prototype) {
         mal_object_invalidate_prototype_dependents(object);
         mal_object_bump_prototype_chain_epoch();
-        MAL_PERF_COUNT(prototype_epoch_finalize_invalidations);
     }
     if (
 #if MAL_REALMS
@@ -4277,7 +4231,6 @@ static void mal_gc_ephemeron_fixpoint(void) {
     while (indexed_maps < g_gc->weak_maps_count || g_gc->grey_count > 0) {
         while (indexed_maps < g_gc->weak_maps_count) {
             MalWeakStorage *entries = g_gc->weak_maps[indexed_maps++]->entries;
-            MAL_PERF_ADD(weak_storage_gc_scan_slots[1], mal_weak_storage_scan_slots(entries));
             MalWeakMapIter iter;
             mal_weak_map_iter_init(&iter, entries);
             MalValue key, value;
@@ -5302,7 +5255,7 @@ static MalGcPauseReason mal_gc_cycle_advance(MalVm *vm, usize mark_budget) {
  * marking). A floor keeps progress even under a quiet mutator. */
 static usize mal_gc_mark_budget(MalVm *vm) {
     usize delta = vm->heap.bytes_allocated - g_gc->bytes_at_last_step;
-    usize budget = (delta / 64) * g_gc->assist;
+    usize budget = (delta / 64) * MAL_GC_ASSIST_RATIO;
     if (budget < 4096) {
         budget = 4096; // floor: always make real progress per gated safepoint
     }

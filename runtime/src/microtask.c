@@ -288,8 +288,7 @@ void mal_vm_enqueue_pending_job(MalVm *vm, MalJob *job, bool is_reject, MalValue
     job->as.reaction.argument = argument;
     job->is_reject = is_reject;
     job->next = nullptr;
-    if (job->kind == MAL_JOB_ASYNC_AWAIT) MAL_PERF_COUNT(promise_await_typed_jobs);
-    else if (job->kind == MAL_JOB_PROMISE_COMBINATOR) MAL_PERF_COUNT(promise_combinator_typed_jobs);
+    if (job->kind == MAL_JOB_PROMISE_COMBINATOR) MAL_PERF_COUNT(promise_combinator_typed_jobs);
     mal_job_enqueue(&vm->microtasks, job);
 }
 
@@ -355,7 +354,6 @@ static void mal_enqueue_await_job(
     job->as.reaction.argument = argument;
     job->is_reject = is_reject;
     job->await_iterator_value = iterator_value;
-    MAL_PERF_COUNT(promise_await_typed_jobs);
     mal_job_enqueue(&vm->microtasks, job);
 }
 
@@ -603,7 +601,6 @@ static bool mal_vm_run_await_job(MalVm *vm, MalJob *job) {
                     job->await_iterator_value = true;
                     job->next = nullptr;
                     vm->active_job = nullptr;
-                    MAL_PERF_COUNT(promise_await_typed_jobs);
                     mal_job_enqueue(&vm->microtasks, job);
                     return true;
                 }
@@ -722,7 +719,6 @@ static void mal_vm_run_thenable_job(MalVm *vm, MalJob *job) {
 
         // Promise Resolve Functions captured `then` before this job was queued,
         // but constructor/species mutations before execution remain observable.
-        MAL_PERF_COUNT(promise_native_adoption_guard_fallbacks);
         MalValue resolve_fn;
         MalValue reject_fn;
 #if MAL_REALMS

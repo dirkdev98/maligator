@@ -861,18 +861,6 @@ typedef struct {
 } StreamFieldsSite;
 
 
-static void stream_set_fields(
-    MalVm *vm, MalValue object, StreamFieldsSite *site, const char *const *names,
-    const MalValue *values, u32 count) {
-    assert(count <= countof(site->keys));
-    if (site->names != names || site->heap_identity != vm->heap.identity) {
-        for (u32 index = 0; index < count; index++) site->keys[index] = stream_static_key(vm, names[index]);
-        site->names = names;
-        site->heap_identity = vm->heap.identity;
-    }
-    mal_object_set_fields(&vm->heap, mal_value_to_object(object), &site->cache, site->keys, values, count);
-}
-
 static bool stream_truthy_own(MalVm *vm, MalValue object, const char *name) {
     MalValue value = stream_own(vm, object, name);
     return mal_value_is_boolean(value) && mal_value_to_boolean(value);
@@ -2257,7 +2245,6 @@ static MalValue stream_readable_destroyed_get(MalVm *vm, MalValue self, const Ma
     MalValue nt, MalValue callee);
 static MalValue stream_duplex_destroyed_get(MalVm *vm, MalValue self, const MalValue *args, i32 argc,
     MalValue nt, MalValue callee);
-static i32 stream_readable_bytes(MalVm *vm, MalValue receiver, MalValue chunk);
 static i32 stream_chunk_length(MalValue chunk);
 static void stream_schedule_pull(MalVm *vm, MalValue receiver);
 static void stream_start_pull(MalVm *vm, MalValue receiver, bool resumed);
@@ -4179,25 +4166,12 @@ static void stream_start_pull(MalVm *vm, MalValue receiver, bool resumed) {
     mal_gc_unroot(&root);
 }
 
-// The writable side's buffered byte count lives only in `_writableState.length`, as in Node.
-static i32 stream_buffered_length(MalVm *vm, MalValue state) {
-    return stream_i32_own(vm, state, "length", 0);
-}
-
 static void stream_set_buffered_length(MalVm *vm, MalValue state, i32 length) {
     if (mal_value_is_object(state)) stream_set(vm, state, "length", mal_value_from_i32(length < 0 ? 0 : length));
 }
 
-static bool stream_writing(MalVm *vm, MalValue receiver) {
-    return stream_truthy_own(vm, stream_own(vm, receiver, "_writableState"), "writing");
-}
-
 static void stream_set_writing(MalVm *vm, MalValue state, bool writing) {
     if (mal_value_is_object(state)) stream_set(vm, state, "writing", mal_value_new_boolean(writing));
-}
-
-static bool stream_corked(MalVm *vm, MalValue receiver) {
-    return stream_i32_own(vm, stream_own(vm, receiver, "_writableState"), "corked", 0) > 0;
 }
 
 static i32 stream_chunk_size(MalVm *vm, bool object_mode, MalValue chunk) {
@@ -8539,11 +8513,6 @@ static i32 stream_chunk_length(MalValue chunk) {
     usize length = mal_value_is_typed_array_object(chunk) ? stream_chunk_bytes(mal_value_to_typed_array_object(chunk))
         : mal_value_is_string(chunk) ? mal_string_length(mal_value_to_string(chunk)) : 1;
     return length > INT32_MAX ? INT32_MAX : (i32) length;
-}
-
-static i32 stream_readable_bytes(MalVm *vm, MalValue receiver, MalValue chunk) {
-    if (stream_truthy_own(vm, stream_own(vm, receiver, "_readableState"), "objectMode")) return 1;
-    return stream_chunk_length(chunk);
 }
 
 static i32 stream_readable_capacity(MalVm *vm, StreamView *state) {

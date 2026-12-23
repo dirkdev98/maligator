@@ -192,58 +192,6 @@ export function settledFileIdentity(stats: Stats, hashedAtMs: number): boolean {
 	return hashedAtMs - Math.max(stats.mtimeMs, stats.ctimeMs) > SETTLED_TIMESTAMP_MS;
 }
 
-// A lazy read can reject a revision whose stat still matches its manifest.
-const rejectedArtifacts = new Map<string, string>();
-
-export function artifactRevisionRejected(file: string, stats: Stats): boolean {
-	const rejected = rejectedArtifacts.get(file);
-	if (rejected === undefined) return false;
-	if (rejected === fileIdentity(stats)) return true;
-	rejectedArtifacts.delete(file);
-	return false;
-}
-
-export function acceptVerifiedArtifact(file: string): void {
-	rejectedArtifacts.delete(file);
-}
-
-export class ArtifactReadError extends Error {
-	constructor(file: string, cause?: unknown) {
-		super(`could not read verified artifact: ${file}`, { cause });
-	}
-}
-
-function consumeArtifact<T>(file: string, read: () => T | undefined): T {
-	let identity: string | undefined;
-	try {
-		const stats = lstatSync(file);
-		if (stats.isFile()) {
-			identity = fileIdentity(stats);
-			const value = read();
-			if (value !== undefined) return value;
-		}
-	} catch (error) {
-		if (identity !== undefined) rejectedArtifacts.set(file, identity);
-		throw new ArtifactReadError(file, error);
-	}
-	if (identity !== undefined) rejectedArtifacts.set(file, identity);
-	throw new ArtifactReadError(file);
-}
-
-/** Verify the exact bytes returned to a memory consumer. */
-export function readVerifiedArtifact(file: string, digest: string): Uint8Array {
-	return consumeArtifact(file, () => {
-		const contents = readFileSync(file);
-		if (artifactDigest(contents) !== digest) return undefined;
-		return new Uint8Array(contents.buffer, contents.byteOffset, contents.byteLength);
-	});
-}
-
-/** Verify a file destined for a separate process without keeping the contents in memory. */
-export function verifyArtifactFile(file: string, digest: string): void {
-	consumeArtifact(file, () => (artifactFileDigest(file) === digest ? true : undefined));
-}
-
 // Every action read validates its blobs, and a process reads the runtime archive and
 // Rust library for each build, so settled blobs are hashed once per process.
 const hashedBlobs = new Map<string, string>();

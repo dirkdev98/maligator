@@ -546,18 +546,12 @@ MalIteratorObject *mal_vm_iterator_protocol_cursor(
                 iterator->kind >= MAL_ITERATOR_MAP_KEYS &&
                 iterator->kind <= MAL_ITERATOR_MAP_ENTRIES &&
                 mal_value_is_map_object(iterator->target)) {
-                if (protocol == MAL_ITERATOR_CURSOR_MAP_OR_SET) {
-                    MAL_PERF_COUNT(iterator_retained_map_cursors);
-                }
                 return iterator;
             }
             if (protocol != MAL_ITERATOR_CURSOR_MAP &&
                 iterator->kind >= MAL_ITERATOR_SET_VALUES &&
                 iterator->kind <= MAL_ITERATOR_SET_ENTRIES &&
                 mal_value_is_set_object(iterator->target)) {
-                if (protocol == MAL_ITERATOR_CURSOR_MAP_OR_SET) {
-                    MAL_PERF_COUNT(iterator_retained_set_cursors);
-                }
                 return iterator;
             }
             return nullptr;
@@ -653,7 +647,6 @@ bool mal_vm_deferred_iterable_values_begin_slow(
     cursor->collection = true;
     cursor->pinned = false;
     cursor->active = true;
-    MAL_PERF_COUNT(iterator_deferred_collection_begins);
     mal_perf_collection_iteration_start(mal_value_to_object(source));
     return true;
 }
@@ -778,7 +771,6 @@ bool mal_vm_deferred_values_close(
             mal_vm_deferred_collection_release(source, cursor);
             return true;
         }
-        MAL_PERF_COUNT(iterator_deferred_collection_materializations);
         MalValue roots[1] = {mal_vm_new_builtin_iterator(
             vm,
             mal_value_is_set_object(source) ? MAL_ITERATOR_SET_VALUES : MAL_ITERATOR_MAP_ENTRIES,
@@ -1376,7 +1368,6 @@ bool mal_vm_iterator_drain_collection_scalars(
             mal_array_object_fresh_dense_append_reserved(array, keys ? mal_collection_member_value(key) : value);
             mal_perf_collection_iteration_step(map);
         }
-        MAL_PERF_COUNT(iterator_map_scalar_drains);
     } else if (cursor->kind == MAL_ITERATOR_SET_VALUES && mal_value_is_set_object(cursor->target)) {
         MalSetObject *set = mal_value_to_set_object(cursor->target);
         usize size = mal_set_object_size(set);

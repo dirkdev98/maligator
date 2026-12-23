@@ -46,19 +46,6 @@ export type FfiViewArray =
 	| "Float32Array"
 	| "Float64Array";
 
-const FFI_VIEW_ARRAYS: ReadonlySet<string> = new Set<FfiViewArray>([
-	"Int8Array",
-	"Uint8Array",
-	"Int16Array",
-	"Uint16Array",
-	"Int32Array",
-	"Uint32Array",
-	"BigInt64Array",
-	"BigUint64Array",
-	"Float32Array",
-	"Float64Array",
-]);
-
 /**
  * A typed array whose storage the scalar entry receives as its data pointer and
  * element count. Callers check the view where they call and take the checked entry
@@ -97,79 +84,6 @@ export function ffiScalarCType(type: FfiScalarEntry["result"]): string {
 		case "integer":
 			return type.signed ? "int32_t" : "uint32_t";
 	}
-}
-
-function isFfiScalarValue(value: unknown, result: boolean): boolean {
-	if (typeof value !== "object" || value === null || !("kind" in value)) return false;
-	if (value.kind === "number" || value.kind === "boolean") return true;
-	if (value.kind === "undefined") return result;
-	return (
-		value.kind === "integer" &&
-		"bits" in value &&
-		typeof value.bits === "number" &&
-		Number.isInteger(value.bits) &&
-		value.bits >= 1 &&
-		value.bits <= 32 &&
-		"signed" in value &&
-		typeof value.signed === "boolean"
-	);
-}
-
-function isFfiScalarView(
-	value: unknown,
-	index: number,
-	parameters: ReadonlyArray<unknown>,
-): boolean {
-	if (
-		typeof value !== "object" ||
-		value === null ||
-		!("kind" in value) ||
-		value.kind !== "view" ||
-		!("array" in value) ||
-		typeof value.array !== "string" ||
-		!FFI_VIEW_ARRAYS.has(value.array) ||
-		!("writable" in value) ||
-		typeof value.writable !== "boolean"
-	)
-		return false;
-	if (!("sameLength" in value) || value.sameLength === undefined) return true;
-	const shared = value.sameLength;
-	if (
-		typeof shared !== "number" ||
-		!Number.isInteger(shared) ||
-		shared < 0 ||
-		shared >= index
-	)
-		return false;
-	const earlier: unknown = parameters[shared];
-	return (
-		typeof earlier === "object" &&
-		earlier !== null &&
-		"kind" in earlier &&
-		earlier.kind === "view"
-	);
-}
-
-export function isFfiScalarEntry(
-	value: unknown,
-	symbol: string,
-	arity: number,
-): value is FfiScalarEntry {
-	return (
-		typeof value === "object" &&
-		value !== null &&
-		"symbol" in value &&
-		value.symbol === ffiScalarSymbol(symbol) &&
-		"parameters" in value &&
-		Array.isArray(value.parameters) &&
-		value.parameters.length === arity &&
-		value.parameters.every(
-			(type: unknown, index: number, parameters: ReadonlyArray<unknown>) =>
-				isFfiScalarValue(type, false) || isFfiScalarView(type, index, parameters),
-		) &&
-		"result" in value &&
-		isFfiScalarValue(value.result, true)
-	);
 }
 
 /** The entry of a binding that writes a struct result into a caller's stack object. */

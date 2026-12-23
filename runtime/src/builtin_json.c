@@ -38,11 +38,6 @@ static bool mal_json_throw_string_length(MalVm *vm) {
     return false;
 }
 
-static bool mal_json_builder_reserve(MalJsonBuilder *builder, usize extra) {
-    return mal_text_buffer_reserve(&builder->buffer, extra) == MAL_TEXT_BUFFER_OK ||
-        mal_json_throw_string_length(builder->vm);
-}
-
 static bool mal_json_builder_push(MalJsonBuilder *builder, c16 code_unit) {
     return mal_text_buffer_push(&builder->buffer, code_unit) == MAL_TEXT_BUFFER_OK ||
         mal_json_throw_string_length(builder->vm);
@@ -164,7 +159,6 @@ static usize mal_json_utf16_safe_run(const c16 *units, usize length) {
     // Short and escape-heavy runs stay scalar. Long ordinary runs inspect four
     // code units at once, stopping before any surrogate needs pair handling.
     while (position < length && position < 4) {
-        MAL_PERF_COUNT(json_quote_utf16_scalar_probes);
         c16 unit = units[position];
         if (unit < 0x20 || unit == '"' || unit == '\\' ||
             mal_utf16_is_surrogate(unit)) return position;
@@ -178,7 +172,6 @@ static usize mal_json_utf16_safe_run(const c16 *units, usize length) {
         position += sizeof(u64) / sizeof(c16);
     }
     while (position < length) {
-        MAL_PERF_COUNT(json_quote_utf16_scalar_probes);
         c16 unit = units[position];
         if (unit < 0x20 || unit == '"' || unit == '\\' ||
             mal_utf16_is_surrogate(unit)) break;
@@ -192,7 +185,6 @@ static bool mal_json_builder_push_quoted_segment(
     MalJsonBuilder *builder, const MalStringSegment *segment, c16 *pending_high
 ) {
     if (segment->latin1) MAL_PERF_ADD(json_quote_latin1_code_units, segment->length);
-    else MAL_PERF_ADD(json_quote_utf16_code_units, segment->length);
     usize position = 0;
     if (*pending_high != 0) {
         c16 first = mal_string_segment_code_unit_at(segment, 0);
@@ -1196,7 +1188,6 @@ static bool mal_json_plain_shape(
     state->call_shapes++;
     MalJsonPointerEntry *cached = mal_json_pointer_find(state->shapes, object->shape);
     if (cached != nullptr && cached->value != nullptr) {
-        MAL_PERF_COUNT(json_shape_plan_hits);
         frame->plan = cached->value;
         frame->count = frame->plan->count;
         frame->cached_plan = true;
@@ -1241,8 +1232,6 @@ static bool mal_json_plain_shape(
     if (plan == nullptr) abort();
     state->cache_data_bytes += bytes;
     state->plan_bytes += bytes;
-    MAL_PERF_COUNT(json_shape_plans);
-    MAL_PERF_ADD(json_shape_plan_bytes, bytes);
     plan->escaped_keys.vm = state->vm;
     for (u32 i = 0; i < shape->inline_count; i++) {
         const MalShapeProp *prop = &shape->props[i];
@@ -1269,7 +1258,6 @@ static bool mal_json_plain_shared_key(
     MalJsonPointerEntry *cached = cache ? mal_json_pointer_find(&state->keys, key->key) : nullptr;
     MalJsonEscapedKey *escaped = cached == nullptr ? nullptr : cached->value;
     if (escaped != nullptr) {
-        MAL_PERF_COUNT(json_escaped_key_reuses);
         MalTextBuffer *keys = &state->shared_escaped_keys;
         MalTextBufferStatus status = keys->utf16
             ? mal_text_buffer_append_units(
@@ -1345,7 +1333,6 @@ static bool mal_json_plain_shared_key(
     *escaped = (MalJsonEscapedKey) {.offset = required - length, .length = length};
     cached->value = escaped;
     state->cache_data_bytes += sizeof(*escaped);
-    MAL_PERF_ADD(json_escaped_key_code_units, length);
     return true;
 }
 
@@ -1355,7 +1342,6 @@ static bool mal_json_plain_key(
 ) {
     if (plan == nullptr) return mal_json_plain_shared_key(state, builder, key);
     if (key->length != 0) {
-        MAL_PERF_COUNT(json_escaped_key_reuses);
         MalTextBuffer *keys = &plan->escaped_keys.buffer;
         MalTextBufferStatus status = keys->utf16
             ? mal_text_buffer_append_units(
@@ -1421,7 +1407,6 @@ static bool mal_json_plain_key(
     state->plan_bytes += grown;
     key->offset = required - length;
     key->length = length;
-    MAL_PERF_ADD(json_escaped_key_code_units, length);
     return true;
 }
 
@@ -1758,7 +1743,6 @@ static bool mal_json_plain_flat_record(
         }
         mal_text_buffer_copy_bytes(out, format->bytes + format->offsets[count],
             format->offsets[count + 1] - format->offsets[count]);
-        MAL_PERF_COUNT(json_formatted_records);
     } else if (state->gap_length == 0) {
         mal_json_write_flat_record(out, plan, keys, members, nullptr, nullptr, 0, 0);
     } else {
@@ -2049,8 +2033,6 @@ static void mal_json_shape_plans_free(MalJsonPointerMap *shapes) {
         MalJsonPointerEntry *entry = &shapes->entries[i];
         if (entry->key != nullptr && entry->value != nullptr) {
             MalJsonShapePlan *plan = entry->value;
-            MAL_PERF_ADD(json_escaped_key_capacity_bytes,
-                plan->escaped_keys.buffer.capacity * (plan->escaped_keys.buffer.utf16 ? 2 : 1));
             mal_text_buffer_dispose(&plan->escaped_keys.buffer);
             free(plan);
         }
@@ -2112,12 +2094,8 @@ static void mal_json_plain_dispose(MalJsonPlainState *state) {
         mal_json_shape_plans_free(&state->own_shapes);
     }
     for (usize i = 0; i < state->keys.capacity; i++) free(state->keys.entries[i].value);
-    MAL_PERF_ADD(json_escaped_key_capacity_bytes,
-        state->shared_escaped_keys.capacity * (state->shared_escaped_keys.utf16 ? 2 : 1));
     mal_text_buffer_dispose(&state->shared_escaped_keys);
     mal_json_pointer_dispose(&state->keys);
-    MAL_PERF_ADD(json_plan_table_bytes,
-        (state->shapes->capacity + state->prototypes.capacity + state->keys.capacity) * sizeof(MalJsonPointerEntry));
     mal_json_pointer_dispose(&state->own_shapes);
     mal_json_pointer_dispose(&state->prototypes);
     mal_json_pointer_dispose(&state->active);
@@ -2499,7 +2477,6 @@ static MalValue mal_builtin_json_stringify(MalVm *vm, MalValue this_value, const
         mal_vm_prepare_builtin_callback(vm, state.replacer_fn, &runtime_callback);
     if (nominated) {
         vm->exact_script_call = &runtime_callback;
-        MAL_PERF_COUNT(json_stringify_runtime_callback_nominations);
     }
     MalValue empty_key = mal_value_from_string(mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_EMPTY));
     MalJsonBuilder builder = {.vm = vm, .buffer = {.heap = &vm->heap}};
@@ -2606,7 +2583,6 @@ static void mal_json_parser_init(MalJsonParser *parser) {
 __attribute__((noinline))
 static c16 mal_json_parser_unit_slow(MalJsonParser *parser, usize position) {
     if (position < parser->segment_start) {
-        MAL_PERF_COUNT(json_parser_backward_seeks);
         mal_string_iterator_dispose(&parser->iterator);
         mal_string_iterator_init(
             &parser->iterator, parser->source, position, parser->length - position);
@@ -3993,12 +3969,10 @@ static MalJsonParseNode *mal_json_parse_object_child(
         node->key_index = calloc(capacity, sizeof(*node->key_index));
         if (node->key_index == nullptr) abort();
         node->key_index_capacity = capacity;
-        MAL_PERF_ADD(json_reviver_index_entries, node->child_count);
         for (usize i = 0; i < node->child_count; i++) {
             MalJsonParseChild *child = &node->children[i];
             usize slot = mal_json_parse_key_hash(child->key) & (capacity - 1);
             for (;;) {
-                MAL_PERF_COUNT(json_reviver_index_probes);
                 if (node->key_index[slot] == 0 ||
                     mal_json_parse_child_key_equals(state,
                         &node->children[node->key_index[slot] - 1], child->key)) break;
@@ -4011,7 +3985,6 @@ static MalJsonParseNode *mal_json_parse_object_child(
     usize mask = node->key_index_capacity - 1;
     usize slot = mal_json_parse_key_hash(key) & mask;
     for (;;) {
-        MAL_PERF_COUNT(json_reviver_index_probes);
         if (node->key_index[slot] == 0) break;
         MalJsonParseChild *child = &node->children[node->key_index[slot] - 1];
         if (mal_json_parse_child_key_equals(state, child, key)) return child->node;
@@ -4380,7 +4353,6 @@ static __attribute__((aligned(32))) MalValue mal_builtin_json_parse(MalVm *vm, M
             mal_vm_prepare_builtin_callback(vm, reviver, &runtime_callback);
         if (nominated) {
             vm->exact_script_call = &runtime_callback;
-            MAL_PERF_COUNT(json_parse_runtime_callback_nominations);
         }
         MalValue revived;
         bool revived_ok = mal_json_internalize(

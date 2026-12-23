@@ -117,7 +117,6 @@ static inline __attribute__((always_inline)) u32 mal_set_probe_in(
         while (matches != 0) {
             u32 slot = probe.group + mal_hash_mask_first(matches);
             u32 index = (u32) storage->slots[slot];
-            MAL_PERF_COUNT(hash_index_candidates);
             if (domain == MAL_SET_KEYS_INT32) {
                 if (((const i32 *) storage->payload)[index] == int_key) return slot;
             } else {
@@ -291,7 +290,6 @@ static void mal_set_free(MalSetStorage *storage) {
 
 static void mal_set_compact(MalSetStorage *storage) {
     if (storage->pins != 0) return;
-    MAL_PERF_COUNT(set_storage_compactions);
     u32 count = 0;
     if (storage->payload != nullptr && storage->domain == MAL_SET_KEYS_INT32) {
         i32 *keys = storage->payload;
@@ -387,8 +385,7 @@ MalSetObject *mal_set_object_new(MalHeap *heap, MalObject *prototype) {
     MalSetObject *set = mal_heap_alloc(heap, sizeof(MalSetObject), MAL_HEAP_SET_OBJECT);
     mal_object_init_deferred(heap, &set->object, prototype);
     set->entries = nullptr;
-    mal_perf_collection_new(
-        set, MAL_PERF_COLLECTION_SET, heap->epoch);
+    mal_perf_collection_new(set, MAL_PERF_COLLECTION_SET);
     return set;
 }
 
@@ -555,7 +552,7 @@ static void mal_set_insert_absent(
     }
     storage->size++;
     mal_gc_card(&set->object.header, key);
-    mal_perf_collection_mutation(set, storage->size);
+    mal_perf_collection_mutation(set);
 }
 
 static __attribute__((noinline)) void mal_set_object_add_general(MalSetObject *set, MalValue key) {
@@ -612,7 +609,7 @@ static __attribute__((noinline)) void mal_set_object_insert_probed(
     storage->reserve_size = 0;
     storage->size++;
     mal_gc_card(&set->object.header, key);
-    mal_perf_collection_mutation(set, storage->size);
+    mal_perf_collection_mutation(set);
 }
 
 // The string probe calls the string comparison, which would give every add a frame.
@@ -683,7 +680,7 @@ __attribute__((noinline)) void mal_set_object_add(MalSetObject *set, MalValue va
             storage->size++;
             MAL_PERF_COUNT(set_storage_small_inserts);
             mal_perf_collection_key_value(set, value);
-            mal_perf_collection_mutation(set, storage->size);
+            mal_perf_collection_mutation(set);
             return;
         }
         mal_set_object_add_general(set, canonical);
@@ -712,7 +709,7 @@ bool mal_set_object_delete_canonical(MalSetObject *set, MalValue key) {
     mal_gc_write_barrier(mal_set_key_at(storage, index));
     mal_set_mark_deleted(storage, index);
     storage->size--;
-    mal_perf_collection_mutation(set, storage->size);
+    mal_perf_collection_mutation(set);
     if (!mal_set_object_release_empty(set) && mal_set_should_compact(storage)) mal_set_compact(storage);
     return true;
 }
@@ -745,7 +742,7 @@ void mal_set_object_clear(MalSetObject *set) {
     if (storage->slot_capacity != 0) mal_hash_index_reset(storage->slots, storage->slot_capacity);
     storage->deleted_slots = 0;
     if (!mal_set_object_release_empty(set) && mal_set_should_compact(storage)) mal_set_compact(storage);
-    if (mutated) mal_perf_collection_mutation(set, 0);
+    if (mutated) mal_perf_collection_mutation(set);
 }
 
 bool mal_set_object_reserve(MalSetObject *set, usize desired_size) {

@@ -184,7 +184,6 @@ static MalValue mal_builtin_function_prototype_bind(MalVm *vm, MalValue this_val
     const MalValue *bound_args = arg_count > 1 ? args + 1 : nullptr;
     MalClosureMetadata *row = mal_builtin_function_pristine_row(vm, this_value);
     if (row != nullptr) {
-        MAL_PERF_COUNT(bound_function_pristine_binds);
         MalString *name = mal_builtin_function_row_bound_name(vm, row);
         if (name == nullptr) return mal_value_new_undefined();
         MalBoundFunctionObject *bound = mal_bound_function_object_new(

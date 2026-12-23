@@ -111,8 +111,6 @@ MalPropertyEnsure mal_property_ensure(
     if (inserted) {
         mal_property_entry_write(table, entry, initial);
         MAL_PERF_COUNT(property_ensure_inserts);
-    } else {
-        MAL_PERF_COUNT(property_ensure_hits);
     }
     return (MalPropertyEnsure) {
         .inserted = inserted,

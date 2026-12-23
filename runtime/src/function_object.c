@@ -82,9 +82,6 @@ static inline __attribute__((always_inline)) MalNativeFunctionObject *mal_native
     function->handles_new_target_prototype = false;
     function->is_async = false;
     function->has_getter_leaf = false;
-#if MAL_PROFILE && MAL_PERF_STATS
-    function->profile_category = heap->profile_native_category;
-#endif
     function->slots = nullptr;
     function->slot_count = 0;
     function->slots_inline = false;

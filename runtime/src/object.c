@@ -152,7 +152,6 @@ void mal_object_unregister_prototype_cache(void *cache) {
         MAL_PERF_COUNT(prototype_dependency_unregister_scan_steps);
         MalPrototypeCacheDependency *next = dependency->cache_next;
         if (dependency->cache == cache) {
-            MAL_PERF_COUNT(prototype_dependency_unregister_removed);
             mal_prototype_dependency_unlink(dependency);
         }
         dependency = next;
@@ -160,7 +159,6 @@ void mal_object_unregister_prototype_cache(void *cache) {
 }
 
 void mal_object_invalidate_prototype_dependents(MalObject *object) {
-    MAL_PERF_COUNT(prototype_dependency_invalidate_calls);
     if (g_prototype_object_dependencies == nullptr) {
         return;
     }
@@ -169,16 +167,13 @@ void mal_object_invalidate_prototype_dependents(MalObject *object) {
         MalPrototypeCacheDependency *dependency =
             g_prototype_object_dependencies[bucket];
         while (dependency != nullptr && dependency->object != object) {
-            MAL_PERF_COUNT(prototype_dependency_invalidate_scan_steps);
             dependency = dependency->object_next;
         }
         if (dependency == nullptr) {
             break;
         }
-        MAL_PERF_COUNT(prototype_dependency_invalidate_scan_steps);
         void *cache = dependency->cache;
         mal_vm_property_cache_invalidate(cache);
-        MAL_PERF_COUNT(prototype_dependency_invalidate_removed);
         // Remove the complete registration, not only the node for `object`.
         // Otherwise sibling prototype nodes could later invalidate a reused row.
         mal_object_unregister_prototype_cache(cache);
@@ -209,7 +204,6 @@ bool mal_object_register_prototype_cache(
             include_receiver ? receiver : mal_object_prototype(receiver), holder, cache)) {
         return true;
     }
-    MAL_PERF_COUNT(prototype_dependency_register_failures);
     mal_object_unregister_prototype_cache(cache);
     return false;
 }
@@ -219,7 +213,6 @@ bool mal_object_extend_prototype_cache(MalObject *receiver, MalObject *holder, v
     if (mal_prototype_dependency_link_chain(mal_object_prototype(receiver), holder, cache)) {
         return true;
     }
-    MAL_PERF_COUNT(prototype_dependency_register_failures);
     mal_object_unregister_prototype_cache(cache);
     return false;
 }
@@ -587,9 +580,7 @@ void mal_object_set_shaped_values(
     assert(mal_object_fields(object) == nullptr);
     assert(mal_object_overflow(object) == nullptr);
     assert(shape->inline_count == count);
-    if (mal_object_note_prototype_mutation(object)) {
-        MAL_PERF_COUNT(prototype_epoch_shaped_invalidations);
-    }
+    mal_object_note_prototype_mutation(object);
     if (count == 0) {
         object->shape = shape;
         return;

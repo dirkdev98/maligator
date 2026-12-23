@@ -190,36 +190,7 @@ static inline bool mal_vm_semantic_dependencies_hold(
  * `dependencies` holds, so the speculation may run instead of its generic twin.
  */
 static inline bool mal_vm_guard_semantic_epoch(const MalVm *vm, u8 dependencies) {
-    bool holds = mal_vm_semantic_dependencies_hold(vm, dependencies);
-    if (holds) {
-        MAL_PERF_COUNT(semantic_guard_admissions);
-        if (dependencies == MAL_SEMANTIC_DEPENDENCY_PRIMORDIAL_BINDINGS) {
-            MAL_PERF_COUNT(primordial_binding_guard_admissions);
-        }
-    } else {
-        MAL_PERF_COUNT(semantic_guard_rejections);
-        if (dependencies == MAL_SEMANTIC_DEPENDENCY_PRIMORDIAL_BINDINGS) {
-            MAL_PERF_COUNT(primordial_binding_guard_rejections);
-        }
-    }
-    return holds;
-}
-
-static inline bool mal_vm_semantic_dependencies_admit(
-    const MalVm *vm, u8 dependencies, u64 *activity_epoch_out
-) {
-    if (!mal_vm_semantic_dependencies_hold(vm, dependencies)) return false;
-    if (activity_epoch_out == nullptr) return true;
-    *activity_epoch_out = vm->semantic_epochs.activity;
-    return *activity_epoch_out != 0;
-}
-
-static inline bool mal_vm_semantic_dependencies_validate(
-    const MalVm *vm, u8 dependencies, u64 activity_epoch
-) {
-    return activity_epoch != 0 &&
-        activity_epoch == vm->semantic_epochs.activity &&
-        mal_vm_semantic_dependencies_hold(vm, dependencies);
+    return mal_vm_semantic_dependencies_hold(vm, dependencies);
 }
 
 static inline bool mal_vm_try_capture_collection_method(
@@ -382,17 +353,6 @@ static inline bool mal_vm_has_deferred_intrinsic_prototype(
         mal_object_prototype(object) == mal_value_to_object(vm->intrinsics[prototype]);
 }
 
-static inline bool mal_vm_try_capture_array_method(
-    const MalVm *vm, MalValue receiver, MalIntrinsic method, MalValue *out
-) {
-    if (!mal_value_is_array_object(receiver) ||
-        !mal_vm_has_deferred_intrinsic_prototype(vm, mal_value_to_object(receiver), MAL_INTRINSIC_ARRAY_PROTOTYPE) ||
-        !mal_value_is_native_function_object(vm->intrinsics[method])) return false;
-    *out = vm->intrinsics[method];
-    MAL_PERF_COUNT(array_method_captures);
-    return true;
-}
-
 /**
  * `mal_vm_try_capture_collection_method` for a receiver the compiler proved has the
  * collection brand whose `prototype_intrinsic` and `method_intrinsic` the site names.
@@ -410,10 +370,8 @@ static inline bool mal_vm_try_capture_exact_collection_method(
 ) {
     const MalObject *collection = mal_value_to_object(receiver);
     if (!mal_vm_has_deferred_intrinsic_prototype(vm, collection, prototype_intrinsic)) {
-        MAL_PERF_COUNT(collection_exact_capture_misses);
         return false;
     }
-    MAL_PERF_COUNT(collection_exact_capture_hits);
     *method_out = vm->intrinsics[method_intrinsic];
     return true;
 }
@@ -464,14 +422,8 @@ static inline __attribute__((always_inline)) bool mal_vm_guard_closure_environme
  * whoever produced it.
  */
 static inline bool mal_vm_guard_bound_function(MalValue callee, i32 bound_count) {
-    bool matches = mal_value_is_bound_function_object(callee) &&
+    return mal_value_is_bound_function_object(callee) &&
         mal_value_to_bound_function_object(callee)->bound_count == bound_count;
-    if (matches) {
-        MAL_PERF_COUNT(bound_function_guard_hits);
-    } else {
-        MAL_PERF_COUNT(bound_function_guard_misses);
-    }
-    return matches;
 }
 
 /**
@@ -683,84 +635,15 @@ static inline void mal_local_string_builder_clear(MalLocalStringBuilder *builder
 
 bool mal_local_string_builder_adopt_string(MalLocalStringBuilder *builder, MalString *string);
 
-/**
- * Activate an inactive builder from the String VALUE its register holds, unless it is
- * too long to keep outside the heap.
- */
-static inline bool mal_local_string_builder_adopt(MalLocalStringBuilder *builder, MalValue value) {
-    MalString *string = mal_value_to_string(value);
-    return string->length <= MAL_LOCAL_STRING_BUILDER_CAPACITY &&
-        mal_local_string_builder_adopt_string(builder, string);
-}
-
 bool mal_local_string_builder_append_string(MalLocalStringBuilder *builder, MalString *string);
-
-/**
- * Append VALUE to an active builder. A value that is not a String, or that would not fit,
- * returns false without changing the builder: the caller then takes the ordinary `+`.
- */
-static inline bool mal_local_string_builder_append(MalLocalStringBuilder *builder, MalValue value) {
-    if (!mal_value_is_string(value)) return false;
-    MalString *string = mal_value_to_string(value);
-    if (string->length == 1 && string->storage < MAL_STRING_STORAGE_DEPENDENT &&
-        builder->length < MAL_LOCAL_STRING_BUILDER_CAPACITY) {
-        c16 unit = mal_string_flat_code_unit_at(string, 0);
-        if (builder->wide) {
-            builder->units.utf16[builder->length++] = unit;
-        } else if (unit <= UINT8_MAX) {
-            builder->units.latin1[builder->length++] = (u8) unit;
-        } else {
-            return mal_local_string_builder_append_string(builder, string);
-        }
-        builder->synced = false;
-        MAL_PERF_COUNT(string_builder_appends);
-        return true;
-    }
-    return mal_local_string_builder_append_string(builder, string);
-}
 
 /** The builder's value as a heap string, which the caller stores in the live register. */
 MalValue mal_local_string_builder_materialize(MalVm *vm, MalLocalStringBuilder *builder);
-
-/** Append an iterator's scalar while preserving lone surrogates and paired units. */
-static inline bool mal_local_string_builder_append_code_point(
-    MalLocalStringBuilder *builder, u32 point
-) {
-    u32 width = point > UINT16_MAX ? 2 : 1;
-    if (builder->length > MAL_LOCAL_STRING_BUILDER_CAPACITY - width) return false;
-    if (!builder->wide && point > UINT8_MAX) {
-        for (u32 index = builder->length; index > 0; index--)
-            builder->units.utf16[index - 1] = builder->units.latin1[index - 1];
-        builder->wide = true;
-    }
-    if (!builder->wide) {
-        builder->units.latin1[builder->length] = (u8) point;
-    } else if (width == 1) {
-        builder->units.utf16[builder->length] = (c16) point;
-    } else {
-        mal_utf16_emit_pair(point, builder->units.utf16 + builder->length);
-    }
-    builder->length += width;
-    builder->synced = false;
-    MAL_PERF_COUNT(string_builder_appends);
-    return true;
-}
 
 MalValue mal_vm_string_from_code_point(MalVm *vm, u32 point);
 
 bool mal_local_string_builder_equals_string(
     const MalLocalStringBuilder *builder, MalString *string);
-
-/** Strict equality of the builder's value with VALUE, without materializing it. */
-static inline bool mal_local_string_builder_equals(
-    const MalLocalStringBuilder *builder, MalValue value
-) {
-    MAL_PERF_COUNT(string_builder_projections);
-    if (!mal_value_is_string(value)) return false;
-    MalString *string = mal_value_to_string(value);
-    return string->length == builder->length &&
-        mal_local_string_builder_equals_string(builder, string);
-}
 
 /**
  * Spec InstanceofOperator(value, target): `value instanceof target`, deciding by
@@ -887,32 +770,6 @@ MAL_PRESERVE_MOST bool mal_op_call_data_view(
 #include "generated/known_native_entries.inc"
 MalValue mal_vm_call_known_dispatch(MalVm *vm, MalNativeFunctionCallback callback, i32 node, MalValue receiver, const MalValue *args, i32 count, i32 flags);
 
-/**
- * A compiled plain call names the exact callback and its locked primordial. The
- * primordial graph retains the callee, so one span over the receiver and arguments
- * covers every operand across user code or an explicit collection inside the builtin.
- */
-static inline MalValue mal_vm_call_known_native(
-    MalVm *vm, MalNativeFunctionCallback callback, i32 node, MalValue *operands, i32 count, i32 flags
-) {
-    const MalValue *args = count == 0 ? nullptr : operands + 1;
-#if MAL_VM_LOCKED_PRIMORDIAL_FAST_PATHS && !(MAL_PROFILE && MAL_PERF_STATS)
-    if (flags == 0 && !mal_perf_stats_enabled) {
-        MalValue callee = vm->known_primordial_values[node];
-        if (callee != 0 && vm->completion.kind != MAL_COMPLETION_THROW) {
-            MalIsolateLocals *isolate = vm->isolate;
-            MalRootSpan roots = {.slots = operands, .count = count + 1, .prev = isolate->root_span_head};
-            isolate->root_span_head = &roots;
-            vm->gc_native_frames++;
-            MalValue result = callback(vm, operands[0], args, count, MAL_VALUE_UNDEFINED, callee);
-            vm->gc_native_frames--;
-            isolate->root_span_head = roots.prev;
-            return vm->completion.kind == MAL_COMPLETION_THROW ? vm->completion.value : result;
-        }
-    }
-#endif
-    return mal_vm_call_known_dispatch(vm, callback, node, operands[0], args, count, flags);
-}
 MalValue mal_vm_call_known(MalVm *vm, i32 operation, MalValue receiver, const MalValue *args, i32 count, i32 flags);
 void mal_op_call_known(MalCallable *callable, const MalInstruction *instruction);
 #if !MAL_REALMS
@@ -985,14 +842,12 @@ static inline bool mal_vm_try_binary_number_fast(
     MalBinaryOp op, MalValue left, MalValue right, MalValue *out
 ) {
     if (op == MAL_BIN_ADD && mal_value_is_int32(left) && mal_value_is_int32(right)) {
-        MAL_PERF_COUNT(binary_number_arithmetic_hits);
         *out = mal_ops_add_numbers(left, right);
         return true;
     }
 
     if (op == MAL_BIN_SUB && mal_value_is_int32(left) && mal_value_is_int32(right)) {
         i64 result = (i64) mal_value_to_i32(left) - (i64) mal_value_to_i32(right);
-        MAL_PERF_COUNT(binary_number_arithmetic_hits);
         *out = result >= INT32_MIN && result <= INT32_MAX
             ? mal_value_from_i32((i32) result)
             : mal_ops_number_value((f64) result);
@@ -1002,7 +857,6 @@ static inline bool mal_vm_try_binary_number_fast(
     if (op == MAL_BIN_MUL && mal_value_is_int32(left) && mal_value_is_int32(right)) {
         i32 l = mal_value_to_i32(left);
         i32 r = mal_value_to_i32(right);
-        MAL_PERF_COUNT(binary_number_arithmetic_hits);
         if ((l == 0 || r == 0) && ((l < 0) != (r < 0))) {
             *out = MAL_VALUE_NEGATIVE_ZERO;
             return true;
@@ -1017,7 +871,6 @@ static inline bool mal_vm_try_binary_number_fast(
     if (op == MAL_BIN_DIV && mal_value_is_int32(left) && mal_value_is_int32(right)) {
         i32 l = mal_value_to_i32(left);
         i32 r = mal_value_to_i32(right);
-        MAL_PERF_COUNT(binary_number_arithmetic_hits);
         // An exact quotient stays int32 unless it is -0 (zero dividend, negative
         // divisor) or 2^31 (INT32_MIN / -1); those, a zero divisor and inexact
         // quotients take the double division. Excluding -1 keeps C `/` defined.
@@ -1041,7 +894,6 @@ static inline bool mal_vm_try_binary_number_fast(
         i32 r = mal_value_to_i32(right);
         if (r != 0 && r != -1) {
             i32 result = l % r;
-            MAL_PERF_COUNT(binary_number_arithmetic_hits);
             *out = result == 0 && l < 0 ? MAL_VALUE_NEGATIVE_ZERO : mal_value_from_i32(result);
             return true;
         }
@@ -1063,10 +915,6 @@ static inline bool mal_vm_try_binary_number_fast(
             case MAL_BIN_STRICT_NEQ: result = l != r; break;
             default: return false;
         }
-        MAL_PERF_COUNT(binary_number_comparison_hits);
-        if (op == MAL_BIN_STRICT_EQ || op == MAL_BIN_STRICT_NEQ) {
-            MAL_PERF_COUNT(interpreter_strict_direct_hits);
-        }
         *out = mal_value_new_boolean(result);
         return true;
     }
@@ -1076,7 +924,6 @@ static inline bool mal_vm_try_binary_number_fast(
     }
 
     if (op == MAL_BIN_BIT_AND && mal_value_is_int32(left) && mal_value_is_int32(right)) {
-        MAL_PERF_COUNT(binary_number_bitwise_hits);
         *out = mal_value_from_i32(mal_value_to_i32(left) & mal_value_to_i32(right));
         return true;
     }
@@ -1085,90 +932,68 @@ static inline bool mal_vm_try_binary_number_fast(
     f64 r = mal_ops_number_as_f64(right);
     switch (op) {
         case MAL_BIN_ADD:
-            MAL_PERF_COUNT(binary_number_arithmetic_hits);
             *out = mal_ops_add_numbers(left, right);
             return true;
         case MAL_BIN_SUB:
-            MAL_PERF_COUNT(binary_number_arithmetic_hits);
             *out = mal_ops_number_value(l - r);
             return true;
         case MAL_BIN_MUL:
-            MAL_PERF_COUNT(binary_number_arithmetic_hits);
             *out = mal_ops_number_value(l * r);
             return true;
         case MAL_BIN_DIV:
-            MAL_PERF_COUNT(binary_number_arithmetic_hits);
             *out = mal_ops_number_value(l / r);
             return true;
         case MAL_BIN_REM:
-            MAL_PERF_COUNT(binary_number_arithmetic_hits);
             *out = mal_ops_number_value(mal_number_remainder(l, r));
             return true;
         case MAL_BIN_POW:
-            MAL_PERF_COUNT(binary_number_arithmetic_hits);
             *out = mal_ops_number_value(mal_number_exponentiate(l, r));
             return true;
         case MAL_BIN_BIT_AND:
-            MAL_PERF_COUNT(binary_number_bitwise_hits);
             *out = mal_value_from_i32(mal_ops_number_to_i32(l) & mal_ops_number_to_i32(r));
             return true;
         case MAL_BIN_BIT_OR:
-            MAL_PERF_COUNT(binary_number_bitwise_hits);
             *out = mal_value_from_i32(mal_ops_number_to_i32(l) | mal_ops_number_to_i32(r));
             return true;
         case MAL_BIN_BIT_XOR:
-            MAL_PERF_COUNT(binary_number_bitwise_hits);
             *out = mal_value_from_i32(mal_ops_number_to_i32(l) ^ mal_ops_number_to_i32(r));
             return true;
         case MAL_BIN_SHL: {
-            MAL_PERF_COUNT(binary_number_bitwise_hits);
             u32 result = (u32) mal_ops_number_to_i32(l) << (mal_ops_number_to_i32(r) & 0x1F);
             *out = mal_value_from_i32(mal_ops_u32_to_i32(result));
             return true;
         }
         case MAL_BIN_SHR:
-            MAL_PERF_COUNT(binary_number_bitwise_hits);
             *out = mal_value_from_i32(
                 mal_ops_number_to_i32(l) >> (mal_ops_number_to_i32(r) & 0x1F));
             return true;
         case MAL_BIN_USHR: {
-            MAL_PERF_COUNT(binary_number_bitwise_hits);
             u32 result = (u32) mal_ops_number_to_i32(l) >> (mal_ops_number_to_i32(r) & 0x1F);
             *out = result <= INT32_MAX ? mal_value_from_i32((i32) result) : mal_ops_number_value((f64) result);
             return true;
         }
         case MAL_BIN_LT:
-            MAL_PERF_COUNT(binary_number_comparison_hits);
             *out = mal_value_new_boolean(l < r);
             return true;
         case MAL_BIN_LTE:
-            MAL_PERF_COUNT(binary_number_comparison_hits);
             *out = mal_value_new_boolean(l <= r);
             return true;
         case MAL_BIN_GT:
-            MAL_PERF_COUNT(binary_number_comparison_hits);
             *out = mal_value_new_boolean(l > r);
             return true;
         case MAL_BIN_GTE:
-            MAL_PERF_COUNT(binary_number_comparison_hits);
             *out = mal_value_new_boolean(l >= r);
             return true;
         case MAL_BIN_EQ:
-            MAL_PERF_COUNT(binary_number_comparison_hits);
             *out = mal_value_new_boolean(l == r);
             return true;
         case MAL_BIN_STRICT_EQ:
-            MAL_PERF_COUNT(binary_number_comparison_hits);
-            MAL_PERF_COUNT(interpreter_strict_direct_hits);
             *out = mal_value_new_boolean(l == r);
             return true;
         case MAL_BIN_NEQ:
-            MAL_PERF_COUNT(binary_number_comparison_hits);
             *out = mal_value_new_boolean(l != r);
             return true;
         case MAL_BIN_STRICT_NEQ:
-            MAL_PERF_COUNT(binary_number_comparison_hits);
-            MAL_PERF_COUNT(interpreter_strict_direct_hits);
             *out = mal_value_new_boolean(l != r);
             return true;
         case MAL_BIN_IN:
@@ -1198,49 +1023,12 @@ static inline bool mal_vm_try_binary_equality_fast(
         return false;
     }
     if (left != right && mal_value_is_string(left) && mal_value_is_string(right)) {
-        MAL_PERF_COUNT(interpreter_strict_string_fallbacks);
         return false;
     }
 
     bool equal = mal_ops_strict_equal_bool(left, right);
-    MAL_PERF_COUNT(interpreter_strict_direct_hits);
     *out = mal_value_new_boolean(op == MAL_BIN_STRICT_EQ ? equal : !equal);
     return true;
-}
-
-static inline void mal_perf_binary_number_fallback(MalBinaryOp op) {
-    switch (op) {
-        case MAL_BIN_ADD:
-        case MAL_BIN_SUB:
-        case MAL_BIN_MUL:
-        case MAL_BIN_DIV:
-        case MAL_BIN_REM:
-        case MAL_BIN_POW:
-            MAL_PERF_COUNT(binary_number_arithmetic_fallbacks);
-            return;
-        case MAL_BIN_LT:
-        case MAL_BIN_LTE:
-        case MAL_BIN_GT:
-        case MAL_BIN_GTE:
-        case MAL_BIN_EQ:
-        case MAL_BIN_NEQ:
-        case MAL_BIN_STRICT_EQ:
-        case MAL_BIN_STRICT_NEQ:
-            MAL_PERF_COUNT(binary_number_comparison_fallbacks);
-            return;
-        case MAL_BIN_BIT_AND:
-        case MAL_BIN_BIT_OR:
-        case MAL_BIN_BIT_XOR:
-        case MAL_BIN_SHL:
-        case MAL_BIN_SHR:
-        case MAL_BIN_USHR:
-            MAL_PERF_COUNT(binary_number_bitwise_fallbacks);
-            return;
-        case MAL_BIN_IN:
-        case MAL_BIN_INSTANCEOF:
-            MAL_PERF_COUNT(binary_number_other_fallbacks);
-            return;
-    }
 }
 
 /**
@@ -1262,7 +1050,6 @@ static inline __attribute__((always_inline)) bool mal_vm_default_instanceof_walk
 ) {
     // OrdinaryHasInstance answers a primitive before it reads `prototype`.
     if (!mal_value_is_object(value)) {
-        MAL_PERF_COUNT(instanceof_default_hits);
         *out = MAL_VALUE_FALSE;
         return true;
     }
@@ -1275,7 +1062,6 @@ static inline __attribute__((always_inline)) bool mal_vm_default_instanceof_walk
         if (link->header.type == MAL_HEAP_PROXY_OBJECT) return false;
         link = mal_object_prototype(link);
         if (link == prototype || link == nullptr) {
-            MAL_PERF_COUNT(instanceof_default_hits);
             *out = mal_value_new_boolean(link != nullptr);
             return true;
         }
@@ -1476,23 +1262,6 @@ static inline MalValue mal_vm_load_captured(MalEnv *env, i32 owner_function_inde
     return mal_vm_load_captured_slow(env, owner_function_index, index);
 }
 
-static inline MalValue mal_vm_load_captured_value_at(
-    MalEnv *env, i32 owner_function_index, i32 index, i32 capture_index
-) {
-    if (mal_env_is_single_owner(env)) {
-        MalEnv *owner = mal_env_untag_single_owner(env);
-        return owner->function_index == owner_function_index && index >= 0 && index < owner->slot_count
-            ? mal_env_slot_load(owner, index) : MAL_VALUE_UNDEFINED;
-    }
-    if (env != nullptr && env->function_index == MAL_ENV_CAPTURE_VALUES &&
-            capture_index >= 0 && capture_index < env->slot_count) {
-        const MalClosureCaptureValue *capture = &mal_env_capture_values_layout(env)[capture_index];
-        if (capture->owner_function_index == owner_function_index && capture->captured_index == index)
-            return mal_env_slot_load(env, capture_index + 1);
-    }
-    return mal_vm_load_captured(env, owner_function_index, index);
-}
-
 // The old slot is atomic. Load it only while the snapshot-at-the-beginning barrier needs it.
 static inline void mal_vm_replace_capture(MalEnv *scope, i32 index, MalValue value) {
     if (mal_gc_marking_active) mal_gc_satb_record(mal_env_slot_load(scope, index));
@@ -1515,12 +1284,6 @@ static inline void mal_vm_store_captured(
     MalEnv *env, i32 owner_function_index, i32 index, MalValue value
 ) {
     mal_vm_store_captured_kernel(env, owner_function_index, index, value, true);
-}
-
-static inline void mal_vm_store_captured_non_heap(
-    MalEnv *env, i32 owner_function_index, i32 index, MalValue value
-) {
-    mal_vm_store_captured_kernel(env, owner_function_index, index, value, false);
 }
 
 void mal_op_load_property(MalCallable *callable, const MalInstruction *instruction);
@@ -1783,31 +1546,6 @@ static inline void mal_ic_set_recorded_prototype_epoch(MalInlineCache *ic, u64 e
 #define MAL_IC_MISSING_EXACT_CHAIN 1u
 #define MAL_IC_RECEIVER_DICTIONARY UINT8_MAX
 
-/*
- * A constructor-layout guard whose row already watches this callee. The row is filled
- * only after its site's function-index and chain checks pass, and a mutation of the
- * constructor or its prototype chain clears it, so a hit needs neither check again.
- * A guard that also proves a prototype method still compares the callee's realm, which
- * the row does not record and the out-of-line guard checks before its own hit.
- */
-static inline __attribute__((always_inline)) bool mal_vm_guard_base_constructor_layout_hit(
-    MalVm *vm, MalValue callee, i32 function_index, bool proves_method, const MalInlineCache *ic
-) {
-    if (ic->mode != MAL_IC_MODE_CONSTRUCTOR_LAYOUT ||
-        !mal_vm_callee_has_index(vm, callee, function_index) ||
-        ic->obj != &mal_value_to_function_object(callee)->object) {
-        return false;
-    }
-#if MAL_REALMS
-    if (proves_method && mal_value_to_function_object(callee)->realm != vm->current_realm) {
-        return false;
-    }
-#else
-    (void) proves_method;
-#endif
-    return true;
-}
-
 // Primitive kinds for MAL_IC_MODE_PRIMITIVE_VALUE (0 = not cacheable).
 enum {
     MAL_PRIM_KIND_STRING = 1,
@@ -1898,10 +1636,6 @@ static inline u32 mal_inherited_stub_hash(
  * and cache refill. Stores remain limited to plain shaped data slots.
  */
 MalValue mal_vm_op_load_property_ic(MalVm *vm, MalValue object_value, MalValue key_value, MalInlineCache *ic);
-#if MAL_PROFILE && MAL_PERF_STATS
-MalValue mal_vm_op_load_property_ic_profiled(
-    MalVm *vm, MalValue object_value, MalValue key_value, MalInlineCache *ic, i32 profile_site_id);
-#endif
 /**
  * [[Get]] of the C string literal `name` through a per-VM inline cache keyed by
  * the literal's address, for runtime code that reads the same names, such as a
@@ -1916,10 +1650,6 @@ bool mal_vm_get_static(MalVm *vm, MalValue receiver, const byte *name, MalValue 
  */
 MalValue mal_vm_op_load_property_ic_static_miss(
     MalVm *vm, MalValue object_value, i32 atom, MalInlineCache *ic);
-#if MAL_PROFILE && MAL_PERF_STATS
-MalValue mal_vm_op_load_property_ic_static_miss_profiled(
-    MalVm *vm, MalValue object_value, i32 atom, MalInlineCache *ic, i32 profile_site_id);
-#endif
 
 void mal_vm_op_store_property_ic(MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, bool strict, MalInlineCache *ic);
 
@@ -2009,10 +1739,8 @@ static inline MalObject *mal_vm_as_own_slot_object(MalValue v) {
 static inline i32 mal_vm_select_shape_case(
     MalVm *vm, MalValue receiver, i32 candidate_count, const i32 *candidates
 ) {
-    MAL_PERF_COUNT(shape_case_probes);
     MalObject *object = mal_vm_as_object(receiver);
     if (object == nullptr) {
-        MAL_PERF_COUNT(shape_case_fallbacks);
         return -1;
     }
     for (i32 index = 0; index < candidate_count; index++) {
@@ -2028,11 +1756,9 @@ static inline i32 mal_vm_select_shape_case(
         MalShape **row = vm->literal_shape_cache[function_index];
         MalShape *shape = row == nullptr ? nullptr : row[shape_cache_index];
         if (shape != nullptr && object->shape == shape) {
-            MAL_PERF_COUNT(shape_case_hits);
             return index;
         }
     }
-    MAL_PERF_COUNT(shape_case_fallbacks);
     return -1;
 }
 
@@ -2044,23 +1770,18 @@ static inline bool mal_vm_try_load_shape_case(
     const i32 *slots,
     MalValue *out
 ) {
-    MAL_PERF_COUNT(shape_case_load_probes);
     if (shape_case < 0 || shape_case >= slot_count) {
-        MAL_PERF_COUNT(shape_case_load_fallbacks);
         return false;
     }
     MalObject *object = mal_vm_as_object(receiver);
     if (object == nullptr) {
-        MAL_PERF_COUNT(shape_case_load_fallbacks);
         return false;
     }
     i32 slot = slots[shape_case];
     if (slot < 0 || (u32) slot >= object->shape->inline_count) {
-        MAL_PERF_COUNT(shape_case_load_fallbacks);
         return false;
     }
     *out = mal_object_field_load_shaped(object, slot);
-    MAL_PERF_COUNT(shape_case_load_hits);
     return true;
 }
 
@@ -2135,12 +1856,10 @@ static inline __attribute__((always_inline)) bool mal_vm_try_load_known_own_slot
     const i32 *candidates,
     MalValue *out
 ) {
-    MAL_PERF_COUNT(known_own_slot_load_probes);
     MalObject *object = mal_vm_as_object(receiver);
     if (object != nullptr && ic->mode == MAL_IC_MODE_SHAPE && object->shape == ic->shape) {
         *out = mal_object_field_load_shaped(object, ic->slot);
         mal_perf_ic_load_mono_hit();
-        MAL_PERF_COUNT(known_own_slot_load_hits);
         return true;
     }
     return mal_vm_load_known_own_slot_miss(vm, object, ic, candidate_count, candidates, out);
@@ -2268,14 +1987,6 @@ static inline bool mal_vm_object_try_load_static(const MalObject *object,
 
 MalValue mal_vm_load_known_own_data_miss(MalObject *object, MalValue key, MalInlineCache *ic);
 
-// Core proves own data presence; neither a cache miss nor an unknown value kind licenses user code.
-static inline MalValue mal_vm_load_known_own_data(MalValue receiver, MalValue key, MalInlineCache *ic) {
-    MalObject *object = mal_value_to_object(receiver);
-    MalValue value;
-    if (ic != nullptr && mal_vm_object_try_load_static(object, ic, &value)) return value;
-    return mal_vm_load_known_own_data_miss(object, key, ic);
-}
-
 // Every inherited-method hit outside the inline probe runs this check. The inherited
 // value rows keep the plain public-overflow test instead of the key-aware
 // `mal_object_overflow_may_hold`: inlined into every hit, the key check measurably slows
@@ -2292,67 +2003,6 @@ static inline __attribute__((always_inline)) bool mal_vm_local_inherited_value_t
     }
     *out = ic->value;
     mal_perf_ic_load_inherited_hit();
-    return true;
-}
-
-/**
- * Static-name loop probe for one watched inherited value. The compiler admits the
- * protector once at function entry and supplies its family epoch; the row must have
- * been filled under that epoch, and any intervening JavaScript mutation bumps it and
- * makes this probe fail closed.
- */
-static inline bool mal_vm_local_watched_inherited_value_try_load_static(
-    const MalVm *vm, u64 watched_methods_epoch, MalValue receiver,
-    const MalInlineCache *ic, MalValue *out
-) {
-    if (watched_methods_epoch == 0 ||
-        watched_methods_epoch != vm->semantic_epochs.watched_methods ||
-        ic->mode != MAL_IC_MODE_INHERITED_VALUE || ic->poly_count != 0 ||
-        ic->watched_epoch != watched_methods_epoch || !mal_value_is_object(receiver)) {
-        return false;
-    }
-    const MalObject *object = (const MalObject *) mal_value_to_heap(receiver);
-    if ((u8) object->header.type != ic->receiver_type || object->shape != ic->shape ||
-        mal_object_prototype(object) != ic->obj || mal_object_has_public_overflow(object)) {
-        return false;
-    }
-    *out = ic->value;
-    mal_perf_ic_load_inherited_hit();
-    return true;
-}
-
-/**
- * Static-name proof for a watched primitive method inside compiled optimistic
- * regions. The function-entry snapshot is zero unless the watched-methods protector
- * was intact, and the row must have been filled under it; every later watched-method
- * mutation bumps the family epoch. Exact Realm and prototype identity keep a cache
- * row from crossing intrinsic families.
- *
- * `expected_kind` is supplied by compiler metadata for the fused builtin
- * protocol. The receiver is deliberately not inspected here: a region may
- * process many primitive values under the same licensed method row, and its
- * per-operation brand proof/check remains separate.
- */
-static inline bool mal_vm_local_watched_primitive_value_try_load_static(
-    const MalVm *vm, u64 watched_methods_epoch, u8 expected_kind,
-    const MalInlineCache *ic, MalValue *out
-) {
-    if (watched_methods_epoch == 0 ||
-        watched_methods_epoch != vm->semantic_epochs.watched_methods ||
-        ic->mode != MAL_IC_MODE_PRIMITIVE_VALUE || ic->prim_kind != expected_kind ||
-        ic->watched_epoch != watched_methods_epoch
-#if MAL_REALMS
-        || ic->realm != vm->current_realm
-#endif
-    ) {
-        return false;
-    }
-    MalIntrinsic slot = mal_vm_primitive_method_proto_slot(expected_kind);
-    if (ic->prototype != (const MalObject *) mal_value_to_heap(vm->intrinsics[slot])) {
-        return false;
-    }
-    *out = ic->value;
-    mal_perf_ic_load_primitive_hit();
     return true;
 }
 
@@ -2492,25 +2142,6 @@ typedef struct MalDataViewSpan {
 } MalDataViewSpan;
 
 /**
- * A fixed DataView's bytes, borrowed like typed-array bytes until a poll. The same
- * conditions that make `byteLength` the intrinsic getter make every accessor the
- * intrinsic method, and a numeric region runs no code that could change either.
- */
-static inline bool mal_vm_fixed_data_view_storage(
-    const MalVm *vm, MalValue receiver, bool writable, MalDataViewSpan *span
-) {
-    u32 length;
-    if (!mal_vm_admit_data_view_byte_length(vm, receiver, &length)) return false;
-    const MalDataViewObject *view = (const MalDataViewObject *) mal_value_to_heap(receiver);
-    if ((writable && view->buffer->immutable) || view->buffer->data == nullptr) return false;
-    *span = (MalDataViewSpan) {
-        .data = view->buffer->data + view->byte_offset,
-        .length = length,
-    };
-    return true;
-}
-
-/**
  * A Map or Set whose `size` resolves to the intact intrinsic getter: the watched
  * prototype protector holds, the receiver uses its intrinsic prototype, and an
  * empty own-property layout cannot shadow the accessor.
@@ -2609,7 +2240,6 @@ static inline bool mal_vm_special_try_load(MalVm *vm, MalValue receiver, MalValu
         u32 length;
         if (mal_vm_try_typed_array_length(receiver, ic, &array, &length)) {
             *out = mal_value_from_u32(length);
-            mal_perf_ic_load_typed_array_length_hit();
             return true;
         }
     }
@@ -2624,7 +2254,6 @@ static inline bool mal_vm_special_try_load(MalVm *vm, MalValue receiver, MalValu
         usize size;
         if (mal_vm_admit_collection_size(vm, receiver, &size)) {
             *out = mal_value_from_i32((i32) size);
-            MAL_PERF_COUNT(ic_load_collection_size_hits);
             return true;
         }
     }
@@ -2789,40 +2418,6 @@ MalValue mal_vm_loop_invariant_load_miss(
 );
 
 /**
- * A numeric loop region's entry load of a named property from an object its loop never
- * replaces. Only reads that run no code answer, and nothing in a region runs JavaScript
- * or stores a named property, so every iteration would read this value. Anything else,
- * including a receiver still in its temporal dead zone, answers empty, and the region
- * declines.
- */
-static inline MalValue mal_vm_loop_invariant_load(
-    MalVm *vm, MalValue receiver, i32 atom, MalInlineCache *ic
-) {
-    MalValue value;
-    if (mal_value_is_empty(receiver)) return MAL_VALUE_EMPTY;
-    if (mal_vm_property_try_load_static(vm, receiver, ic, &value)) return value;
-    return mal_vm_loop_invariant_load_miss(vm, receiver, atom, ic);
-}
-
-/**
- * The static probe for a method whose call dispatches over several classes: each
- * class's row lives in the shared stub, so both banks are probed inline before
- * the out-of-line remainder. Ordinary sites leave the stub out of line, since
- * every static load inlining it made the self-compile binary 11% larger.
- */
-static inline __attribute__((always_inline)) bool mal_vm_property_try_load_static_polymorphic(
-    MalVm *vm, MalValue receiver, MalInlineCache *ic, MalValue *out
-) {
-    const MalObject *object = mal_vm_as_object(receiver);
-    if (object != nullptr && ic->mode == MAL_IC_MODE_INHERITED_VALUE && ic->poly_count > 0 &&
-        vm->inherited_property_stub != nullptr &&
-        mal_vm_inherited_stub_value_try_load(vm, object, ic->key, out)) {
-        return true;
-    }
-    return mal_vm_property_try_load_static(vm, receiver, ic, out);
-}
-
-/**
  * A typed-array `length` row: a view whose prototype is its kind's prototype or this
  * site's registered intermediate prototype answers when it has no own named
  * properties. Only a dispatch site shared by every static load inlines it; a site
@@ -2830,8 +2425,7 @@ static inline __attribute__((always_inline)) bool mal_vm_property_try_load_stati
  * Array row may grow every such site.
  */
 static inline __attribute__((always_inline)) bool mal_vm_typed_array_length_try_load(
-    MalVm *vm, MalValue receiver, const MalInlineCache *ic, MalValue *out,
-    bool in_interpreter_loop
+    MalVm *vm, MalValue receiver, const MalInlineCache *ic, MalValue *out
 ) {
     if (ic->mode != MAL_IC_MODE_TYPED_ARRAY_LENGTH || !mal_vm_watched_methods_intact(vm) ||
         !mal_value_is_typed_array_object(receiver)) {
@@ -2853,8 +2447,6 @@ static inline __attribute__((always_inline)) bool mal_vm_typed_array_length_try_
         return false;
     }
     *out = mal_value_from_u32(array->length);
-    mal_perf_ic_load_typed_array_length_hit();
-    if (in_interpreter_loop) MAL_PERF_COUNT(interpreter_typed_array_length_hits);
     return true;
 }
 
@@ -2890,301 +2482,14 @@ typedef struct MalNativePropertyReadRegion {
     bool active;
 } MalNativePropertyReadRegion;
 
-static inline __attribute__((always_inline)) MalNativePropertyReadRegion
-mal_vm_property_read_region_begin(MalValue receiver) {
-    const MalObject *object = mal_vm_as_own_slot_object(receiver);
-    if (object == nullptr) {
-        return (MalNativePropertyReadRegion) {0};
-    }
-    const void *fields = mal_object_fields(object);
-    // Scalar-backed stack objects have no field buffer until materialization.
-    if (fields == nullptr && object->shape->inline_count != 0) {
-        return (MalNativePropertyReadRegion) {0};
-    }
-    MAL_PERF_COUNT(property_read_region_admissions);
-    return (MalNativePropertyReadRegion) {
-        .object = object,
-        .shape = object->shape,
-        .fields = fields,
-        .active = true,
-    };
-}
-
-/**
- * A miss ends this admission before its generic twin can collect or reenter.
- * Callers retain the same state through the remaining original instructions;
- * they must not begin another admission inside that continuation.
- */
-static inline __attribute__((always_inline)) bool mal_vm_property_read_region_try_load(
-    MalNativePropertyReadRegion *region, const MalInlineCache *ic, MalValue *out
-) {
-    // The borrowed object and storage must not be inspected after a generic continuation.
-    if (!region->active) return false;
-    if (region->shape == ic->shape) {
-        // Keep own-slot hits on the mode-dispatch fallthrough.
-        if (__builtin_expect(ic->mode == MAL_IC_MODE_SHAPE, 1)) {
-            *out = ((const MalValue *) region->fields)[ic->slot];
-            MAL_PERF_COUNT(property_read_region_hits);
-            mal_perf_ic_load_mono_hit();
-            return true;
-        } else if (ic->mode == MAL_IC_MODE_INHERITED_VALUE && ic->poly_count > 0 &&
-            ic->receiver_type == MAL_HEAP_OBJECT && region->object->header.type == MAL_HEAP_OBJECT &&
-            !mal_object_has_public_overflow(region->object) &&
-            mal_object_prototype(region->object) == ic->proto_object[0]) {
-            *out = ic->value;
-            MAL_PERF_COUNT(property_read_region_hits);
-            mal_perf_ic_load_inherited_hit();
-            return true;
-        }
-    }
-    if (ic->mode == MAL_IC_MODE_SHAPE) {
-        for (u8 index = 0; index < ic->poly_count; index++) {
-            if (region->shape == ic->poly_shape[index]) {
-                *out = ((const MalValue *) region->fields)[mal_ic_poly_slot(ic, index)];
-                MAL_PERF_COUNT(property_read_region_hits);
-                MAL_PERF_COUNT(property_read_region_poly_hits);
-                MAL_PERF_COUNT(ic_load_poly_hits);
-                return true;
-            }
-        }
-    }
-    region->active = false;
-    MAL_PERF_COUNT(property_read_region_continuations);
-    return false;
-}
-
-/**
- * One field of a static projection whose receiver already matched the row's shape: an
- * own slot, or an ordinary receiver's dependency-registered prototype data value. Both
- * row kinds key on the receiver's shape, so one shape guard covers a mix of them.
- */
-static inline __attribute__((always_inline)) bool mal_vm_static_projection_field(
-    const MalObject *object, const MalValue *slots, const MalInlineCache *ic, MalValue *out
-) {
-    if (__builtin_expect(ic->mode == MAL_IC_MODE_SHAPE, 1)) {
-        *out = slots[ic->slot];
-        mal_perf_ic_load_mono_hit();
-        return true;
-    }
-    return (u8) object->header.type == MAL_HEAP_OBJECT &&
-        mal_vm_local_inherited_value_try_load_static(object, ic, out);
-}
-
-/** Fixed-name reads of one receiver share its shape guard and field storage. */
-static inline __attribute__((always_inline)) bool mal_vm_static_projection_load(
-    MalValue receiver, const MalInlineCache *const *ics, u32 count, MalValue *out
-) {
-    MalObject *object = mal_vm_as_own_slot_object(receiver);
-    if (object == nullptr) return false;
-    for (u32 i = 0; i < count; i++) {
-        if (object->shape != ics[i]->shape) return false;
-    }
-    const MalValue *slots = mal_object_fields_nonempty(object);
-    if (slots == nullptr) return false;
-    for (u32 i = 0; i < count; i++) {
-        if (!mal_vm_static_projection_field(object, slots, ics[i], &out[i])) return false;
-    }
-    return true;
-}
-
-/** Two adjacent fixed-name reads can share one receiver and shape guard. */
-static inline __attribute__((always_inline)) bool mal_vm_property_try_load_static_pair(
-    MalValue receiver,
-    const MalInlineCache *first,
-    const MalInlineCache *second,
-    MalValue *first_out,
-    MalValue *second_out
-) {
-    MalValue values[2];
-    if (!mal_vm_static_projection_load(receiver, (const MalInlineCache *[]) {first, second}, 2, values)) {
-        return false;
-    }
-    *first_out = values[0];
-    *second_out = values[1];
-    return true;
-}
-
-/**
- * A closure still borrowing its definition has only own length and name, and its
- * original function-kind prototype chain. All those chains inherit the realm's call.
- */
-static inline bool mal_vm_locked_function_call_try_load(MalVm *vm, MalValue receiver, MalValue *out) {
-#if MAL_VM_LOCKED_PRIMORDIAL_FAST_PATHS
-    if (mal_value_is_function_object(receiver) &&
-        mal_object_storage_is_borrowed(&mal_value_to_function_object(receiver)->object)) {
-        *out = vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_CALL];
-        return true;
-    }
-#else
-    (void) vm;
-    (void) receiver;
-    (void) out;
-#endif
-    return false;
-}
-
 __attribute__((noinline)) MAL_PRESERVE_MOST bool mal_vm_learn_prototype_member(
     MalVm *vm, MalValue receiver, i32 member_index, MalInlineCache *ic,
     MalValue *prototype, MalValue *member
 );
 
-static inline __attribute__((always_inline)) bool mal_vm_try_load_prototype_member(
-    MalVm *vm, MalValue receiver, i32 member_index, MalInlineCache *ic,
-    MalValue *prototype, MalValue *member
-) {
-    if (ic->mode == MAL_IC_MODE_PROTOTYPE_MEMBER) {
-        if (receiver == mal_value_from_function_object((MalFunctionObject *) ic->obj)) {
-            *prototype = mal_value_from_object((MalObject *) ic->proto_object[0]);
-            *member = ic->value;
-            return true;
-        }
-        // Polymorphic sites fall back to the independent property caches.
-        if (ic->poly_count >= MAL_IC_POLY_EXTRA + 1) return false;
-    } else if (ic->mode != MAL_IC_MODE_SHAPE || ic->shape != nullptr) {
-        return false;
-    }
-    return mal_vm_learn_prototype_member(vm, receiver, member_index, ic, prototype, member);
-}
-
-/** Integer records are the common case, so all-int32 fields decode behind one branch. */
-static inline __attribute__((always_inline)) bool mal_vm_try_load_number_fields(
-    const MalValue *values, u32 count, f64 *out
-) {
-    bool integers = true;
-    for (u32 i = 0; i < count; i++) integers &= mal_value_is_int32(values[i]);
-    if (__builtin_expect(integers, 1)) {
-        for (u32 i = 0; i < count; i++) out[i] = (f64) mal_value_to_i32(values[i]);
-        return true;
-    }
-    for (u32 i = 0; i < count; i++) {
-        if (!mal_ops_try_number_as_f64(values[i], &out[i])) return false;
-    }
-    return true;
-}
-
-/** Share one shape guard and keep numeric field values unboxed. */
-static inline __attribute__((always_inline)) bool mal_vm_static_projection_load_numbers(
-    MalValue receiver, const MalInlineCache *const *ics, u32 count, f64 *out
-) {
-    MalValue boxed[4];
-    return mal_vm_static_projection_load(receiver, ics, count, boxed) &&
-        mal_vm_try_load_number_fields(boxed, count, out);
-}
-
-static inline __attribute__((always_inline)) bool mal_vm_property_try_load_static_number_pair(
-    MalValue receiver,
-    const MalInlineCache *first,
-    const MalInlineCache *second,
-    f64 *first_out,
-    f64 *second_out
-) {
-    f64 values[2];
-    if (!mal_vm_static_projection_load_numbers(
-            receiver, (const MalInlineCache *[]) {first, second}, 2, values)) {
-        return false;
-    }
-    *first_out = values[0];
-    *second_out = values[1];
-    return true;
-}
-
-static inline __attribute__((always_inline)) bool mal_vm_property_try_load_static_number_triple(
-    MalValue receiver,
-    const MalInlineCache *first,
-    const MalInlineCache *second,
-    const MalInlineCache *third,
-    f64 *first_out,
-    f64 *second_out,
-    f64 *third_out
-) {
-    f64 values[3];
-    if (!mal_vm_static_projection_load_numbers(
-            receiver, (const MalInlineCache *[]) {first, second, third}, 3, values)) {
-        return false;
-    }
-    *first_out = values[0];
-    *second_out = values[1];
-    *third_out = values[2];
-    return true;
-}
-
-static inline __attribute__((always_inline)) bool mal_vm_property_try_load_static_number_quad(
-    MalValue receiver,
-    const MalInlineCache *first,
-    const MalInlineCache *second,
-    const MalInlineCache *third,
-    const MalInlineCache *fourth,
-    f64 *first_out,
-    f64 *second_out,
-    f64 *third_out,
-    f64 *fourth_out
-) {
-    f64 values[4];
-    if (!mal_vm_static_projection_load_numbers(
-            receiver, (const MalInlineCache *[]) {first, second, third, fourth}, 4, values)) {
-        return false;
-    }
-    *first_out = values[0];
-    *second_out = values[1];
-    *third_out = values[2];
-    *fourth_out = values[3];
-    return true;
-}
-
 typedef struct MalNativeNumericFieldUpdate {
     MalValue *field;
 } MalNativeNumericFieldUpdate;
-
-static inline bool mal_vm_property_numeric_update_begin_same(
-    MalValue receiver, const MalInlineCache *store,
-    MalNativeNumericFieldUpdate *update, f64 *old_value
-) {
-    MalObject *object = mal_vm_as_object(receiver);
-    if (object == nullptr || object->storage_kind != MAL_OBJECT_COMPACT ||
-        object->is_prototype || object->watched_method_proto ||
-        object->primordial_locked || store->mode != MAL_IC_MODE_SHAPE ||
-        store->shape != object->shape) {
-        return false;
-    }
-    void *fields = mal_object_fields_nonempty(object);
-    if (!mal_ops_try_number_as_f64(((const MalValue *) fields)[store->slot], old_value)) return false;
-    *update = (MalNativeNumericFieldUpdate) {
-        .field = (MalValue *) fields + store->slot,
-    };
-    return true;
-}
-
-static inline bool mal_vm_property_numeric_update_begin(
-    MalValue receiver, const MalInlineCache *load, const MalInlineCache *store,
-    MalNativeNumericFieldUpdate *update, f64 *old_value
-) {
-    // A shape-mode store row is filled only for a default writable data field.
-    MalObject *object = mal_vm_as_object(receiver);
-    if (object == nullptr || object->storage_kind != MAL_OBJECT_COMPACT ||
-        object->is_prototype || object->watched_method_proto ||
-        object->primordial_locked ||
-        load->mode != MAL_IC_MODE_SHAPE || store->mode != MAL_IC_MODE_SHAPE ||
-        load->shape != object->shape || store->shape != object->shape) {
-        return false;
-    }
-    void *fields = mal_object_fields_nonempty(object);
-    if (!mal_ops_try_number_as_f64(((const MalValue *) fields)[load->slot], old_value)) return false;
-    *update = (MalNativeNumericFieldUpdate) {
-        .field = (MalValue *) fields + store->slot,
-    };
-    return true;
-}
-
-static inline bool mal_vm_property_numeric_update_commit(
-    const MalNativeNumericFieldUpdate *update, f64 number, MalValue *out
-) {
-    MalValue result = mal_ops_number_value(number);
-    *update->field = result;
-    if (out != nullptr) *out = result;
-    mal_perf_ic_load_mono_hit();
-    mal_perf_ic_store_mono_hit();
-    return true;
-}
 
 /**
  * One receiver admitted for a bounded run of number field reads and writes.
@@ -3201,134 +2506,6 @@ typedef struct MalNumberRecordField {
     u8 slot;
 } MalNumberRecordField;
 
-static inline __attribute__((always_inline)) bool mal_vm_number_record_begin(
-    MalValue receiver, bool writable, MalNumberRecord *record
-) {
-    MAL_PERF_COUNT(number_record_attempts);
-    MalObject *object = writable ? mal_vm_as_object(receiver) : mal_vm_as_own_slot_object(receiver);
-    // Write-back skips the prototype-epoch and watched-method notifications.
-    if (object == nullptr ||
-        (writable && (object->storage_kind == MAL_OBJECT_EMBEDDED ||
-                      object->is_prototype || object->watched_method_proto ||
-                      object->primordial_locked))) {
-        return false;
-    }
-    void *fields = mal_object_fields_nonempty(object);
-    if (fields == nullptr) return false;
-    *record = (MalNumberRecord) {
-        .object = object,
-        .shape = object->shape,
-        .fields = fields,
-    };
-    return true;
-}
-
-/** Resolve a loop's own data slot without needing an earlier load or store at its site. */
-static inline bool mal_vm_number_record_own_field(
-    const MalNumberRecord *record, MalValue key, bool writable,
-    MalNumberRecordField *field, f64 *value
-) {
-    MAL_PERF_COUNT(number_record_field_checks);
-    if (record->object->header.type != MAL_HEAP_OBJECT ||
-        mal_object_has_public_overflow(record->object)) {
-        return false;
-    }
-    i32 found = mal_shape_find(record->shape, mal_key_from_value(key), MAL_SHAPE_FIND_GET_OWN);
-    if (found < 0) return false;
-    const MalShapeProp *prop = &record->shape->props[found];
-    if ((prop->attrs & MAL_PROPERTY_ACCESSOR) ||
-        (writable && !(prop->attrs & MAL_PROPERTY_WRITABLE)) ||
-        prop->slot > UINT8_MAX) {
-        return false;
-    }
-    *field = (MalNumberRecordField) {.slot = (u8) prop->slot};
-    return mal_ops_try_number_as_f64(((const MalValue *) record->fields)[prop->slot], value);
-}
-
-/** A shape-mode row proves an own data field, and a store row also proves it writable. */
-static inline __attribute__((always_inline)) bool mal_vm_number_record_field_value(
-    const MalNumberRecord *record, const MalInlineCache *ic, MalShapeSnapshot *snapshot,
-    MalNumberRecordField *field, MalValue *value
-) {
-    MAL_PERF_COUNT(number_record_field_checks);
-    u8 slot;
-    bool polymorphic = false;
-    if (snapshot->shape != nullptr && snapshot->shape == record->shape) {
-        MAL_PERF_COUNT(ic_snapshot_hits);
-        slot = snapshot->slot;
-    } else {
-        if (ic->mode != MAL_IC_MODE_SHAPE || ic->shape == nullptr) {
-            return false;
-        }
-        slot = ic->slot;
-        if (__builtin_expect(ic->shape != record->shape, 0)) {
-            bool found = false;
-            for (u8 index = 0; index < ic->poly_count; index++) {
-                if (record->shape == ic->poly_shape[index]) {
-                    slot = mal_ic_poly_slot(ic, index);
-                    found = true;
-                    break;
-                }
-            }
-            if (!found) return false;
-            polymorphic = true;
-        }
-        *snapshot = (MalShapeSnapshot) {.shape = record->shape, .slot = slot};
-    }
-    *value = ((const MalValue *) record->fields)[slot];
-    *field = (MalNumberRecordField) {.slot = slot};
-    if (polymorphic) MAL_PERF_COUNT(number_record_poly_fields);
-    return true;
-}
-
-static inline __attribute__((always_inline)) bool mal_vm_number_record_field(
-    const MalNumberRecord *record, const MalInlineCache *ic, MalShapeSnapshot *snapshot,
-    MalNumberRecordField *field, f64 *value
-) {
-    MalValue boxed;
-    return mal_vm_number_record_field_value(record, ic, snapshot, field, &boxed) &&
-        mal_ops_try_number_as_f64(boxed, value);
-}
-
-/**
- * A read-only field can reuse a proven data slot on another shape or an
- * inherited data row. Only the own slot survives in the shape snapshot:
- * prototype answers must check the live cache row on each read.
- */
-static inline __attribute__((always_inline)) bool mal_vm_number_record_read_field(
-    const MalVm *vm, const MalNumberRecord *record, const MalInlineCache *ic,
-    MalShapeSnapshot *snapshot, MalNumberRecordField *field, f64 *value
-) {
-    MalValue boxed;
-    if (!mal_vm_number_record_field_value(record, ic, snapshot, field, &boxed)) {
-        if (record->object->header.type != MAL_HEAP_OBJECT) return false;
-        if (mal_vm_object_try_load_slot_key(record->object, ic, &boxed)) {
-            *snapshot = (MalShapeSnapshot) {.shape = record->shape, .slot = ic->slot};
-            field->slot = ic->slot;
-        } else if (!mal_vm_local_inherited_value_try_load_static(record->object, ic, &boxed) &&
-                   !mal_vm_inherited_stub_try_load_static(vm, mal_value_from_object(record->object),
-                       record->object, ic, &boxed)) {
-            return false;
-        }
-    }
-    return mal_ops_try_number_as_f64(boxed, value);
-}
-
-static inline void mal_vm_number_record_admitted(const MalNumberRecord *record) {
-    MAL_PERF_COUNT(number_record_admissions);
-    if (record->object->storage_kind == MAL_OBJECT_EXTERNAL) {
-        MAL_PERF_COUNT(number_record_external_admissions);
-    }
-}
-
-static inline __attribute__((always_inline)) void mal_vm_number_record_store(
-    const MalNumberRecord *record, MalNumberRecordField field, f64 value
-) {
-    // Admission read a Number from this field, so neither the overwritten nor the
-    // stored value is a reference: SATB and card barriers have nothing to record.
-    ((MalValue *) record->fields)[field.slot] = mal_ops_number_value(value);
-}
-
 /**
  * Monomorphic shape-slot overwrite or proven fresh-property shape transition.
  * Returns true when applied; false leaves the store to the general [[Set]].
@@ -3339,20 +2516,15 @@ static inline bool mal_vm_object_try_store(MalObject *object, MalValue key, MalV
                                            MalInlineCache *ic) {
     if (ic->mode == MAL_IC_MODE_SHAPE && object->shape == ic->shape && key == ic->key) {
         mal_perf_ic_store_mono_hit();
-        if (mal_object_note_prototype_mutation(object)) {
-            MAL_PERF_COUNT(prototype_epoch_define_invalidations);
-        }
+        mal_object_note_prototype_mutation(object);
         mal_object_field_store_shaped(object, ic->slot, value);
         return true;
     }
     if (ic->mode == MAL_IC_MODE_SHAPE && ic->poly_count > 0 && key == ic->key) {
         for (u8 i = 0; i < ic->poly_count; i++) {
             if (object->shape == ic->poly_shape[i]) {
-                MAL_PERF_COUNT(ic_store_poly_hits);
                 u8 slot = mal_ic_poly_slot(ic, i);
-                if (mal_object_note_prototype_mutation(object)) {
-                    MAL_PERF_COUNT(prototype_epoch_define_invalidations);
-                }
+                mal_object_note_prototype_mutation(object);
                 mal_object_field_store_shaped(object, slot, value);
                 return true;
             }
@@ -3367,9 +2539,7 @@ static inline bool mal_vm_object_try_store(MalObject *object, MalValue key, MalV
         if (object->watched_method_proto) {
             mal_invalidate_watched_key(object, mal_key_from_value(key));
         }
-        if (mal_object_note_prototype_mutation(object)) {
-            MAL_PERF_COUNT(prototype_epoch_define_invalidations);
-        }
+        mal_object_note_prototype_mutation(object);
         mal_object_append_shaped_field(object, (MalShape *) ic->poly_shape[0], value);
         MAL_PERF_COUNT(ic_store_transition_hits);
         return true;
@@ -3445,18 +2615,6 @@ static inline __attribute__((always_inline)) bool mal_vm_object_try_store_static
     return mal_vm_object_try_store_static_remaining(object, value, ic);
 }
 
-/** The static store probe for a value the compiler proves is never a heap reference. */
-static inline __attribute__((always_inline)) bool mal_vm_object_try_store_static_primitive(
-    const MalVm *vm, MalObject *object, MalValue value, MalInlineCache *ic
-) {
-    if (ic->mode == MAL_IC_MODE_SHAPE && object->shape == ic->shape && !object->is_prototype) {
-        mal_perf_ic_store_mono_hit();
-        mal_vm_object_store_hit_primitive(vm, object, ic->slot, value);
-        return true;
-    }
-    return mal_vm_object_try_store_static_remaining(object, value, ic);
-}
-
 /**
  * The static store probe's tier for a callable receiver, such as a class constructor
  * whose static field is updated. Functions keep named own properties under their shape
@@ -3502,80 +2660,8 @@ static inline __attribute__((always_inline)) void mal_vm_object_slot_store(
     mal_vm_object_store_hit(vm, object, slot, value);
 }
 
-/** The slot store of a value the compiler proves is never a heap reference. */
-static inline __attribute__((always_inline)) void mal_vm_object_slot_store_primitive(
-    const MalVm *vm, MalObject *object, u32 slot, MalValue value
-) {
-    if (__builtin_expect(object->is_prototype, 0)) mal_vm_object_slot_store_prototype(object);
-    mal_vm_object_store_hit_primitive(vm, object, slot, value);
-}
-
 void mal_vm_store_known_own_data_miss(
     const MalVm *vm, MalObject *object, MalValue key, MalValue value, MalInlineCache *ic);
-
-// Core proves writability and own presence; cache misses only resolve the physical slot.
-static inline void mal_vm_store_known_own_data(
-    const MalVm *vm, MalValue receiver, MalValue key, MalValue value, MalInlineCache *ic
-) {
-    MalObject *object = mal_value_to_object(receiver);
-    if (ic != nullptr && ic->mode == MAL_IC_MODE_SHAPE && mal_vm_object_try_store_static(vm, object, value, ic)) return;
-    mal_vm_store_known_own_data_miss(vm, object, key, value, ic);
-}
-
-static inline bool mal_vm_constructor_try_begin_initialization(
-    MalObject *object,
-    const MalInlineCache *const *sites,
-    u32 site_count
-) {
-    if (site_count < 2 || mal_object_has_public_overflow(object) ||
-        !object->extensible || object->is_prototype || object->watched_method_proto) {
-        return false;
-    }
-    const MalShape *shape = object->shape;
-    for (u32 index = 0; index < site_count; index++) {
-        const MalInlineCache *site = sites[index];
-        if (site->mode == MAL_IC_MODE_TRANSITION &&
-            site->shape == shape &&
-            site->obj == mal_object_prototype(object) &&
-            site->poly_shape[0] != nullptr &&
-            site->slot != MAL_IC_VALUE_SLOT) {
-            shape = site->poly_shape[0];
-            continue;
-        }
-        if (site->mode != MAL_IC_MODE_SHAPE || site->shape != shape) {
-            return false;
-        }
-    }
-    u32 old_count = object->shape->inline_count;
-    u32 final_count = shape->inline_count;
-    if (final_count > object->slot_capacity) return false;
-    // The new slots held no property value, so overwriting them needs no SATB record,
-    // and undefined is not a heap reference, so they need no card.
-    MalValue *fields = (MalValue *) mal_object_fields_nonempty(object);
-    for (u32 slot = old_count; slot < final_count; slot++) fields[slot] = MAL_VALUE_UNDEFINED;
-    object->shape = (MalShape *) shape;
-    return true;
-}
-
-/*
- * A store of an admitted constructor initialization. Admission checked every site
- * against the shape chain it published and rejected prototype receivers, and the
- * region between the stores runs no user code or safepoint, so the slot is within
- * the receiver's shape and the receiver is still no prototype. The barriers stay: the
- * receiver may have been promoted, or marking started, before admission.
- */
-static inline __attribute__((always_inline)) void mal_vm_constructor_initialization_store(
-    const MalVm *vm, MalObject *object, const MalInlineCache *site, MalValue value
-) {
-    mal_vm_object_store_hit(vm, object, site->slot, value);
-}
-
-/** An admitted constructor store of a value the compiler proves is never a heap reference. */
-static inline __attribute__((always_inline)) void mal_vm_constructor_initialization_store_primitive(
-    const MalVm *vm, MalObject *object, const MalInlineCache *site, MalValue value
-) {
-    mal_vm_object_store_hit_primitive(vm, object, site->slot, value);
-}
 
 /** Exact shaped-literal writable-slot overwrite with the ordinary store as fallback. */
 static inline bool mal_vm_try_store_known_own_slots(
@@ -3586,10 +2672,8 @@ static inline bool mal_vm_try_store_known_own_slots(
     i32 candidate_count,
     const i32 *candidates
 ) {
-    MAL_PERF_COUNT(known_own_slot_store_probes);
     MalObject *object = mal_vm_as_object(receiver);
     if (object != nullptr && mal_vm_object_try_store_static(vm, object, value, ic)) {
-        MAL_PERF_COUNT(known_own_slot_store_hits);
         return true;
     }
     if (object != nullptr) {
@@ -3602,11 +2686,9 @@ static inline bool mal_vm_try_store_known_own_slots(
             if (expected == nullptr || object->shape != expected) continue;
             mal_vm_object_slot_store(vm, object, (u32) slot, value);
             mal_vm_record_own_slot(ic, object->shape, expected->props[slot].key, (u32) slot);
-            MAL_PERF_COUNT(known_own_slot_store_hits);
             return true;
         }
     }
-    MAL_PERF_COUNT(known_own_slot_store_fallbacks);
     return false;
 }
 
@@ -3628,56 +2710,6 @@ static inline u32 mal_vm_typed_array_numeric_index(f64 index) {
         if ((f64) integer == index) return integer;
     }
     return UINT32_MAX;
-}
-
-// A negative int32 wraps above INT32_MAX. With u32 byte lengths it can only
-// alias a valid index in a one-byte view.
-static inline u32 mal_vm_typed_array_int32_index(i32 index, u32 element_size) {
-    return element_size == 1 && index < 0 ? UINT32_MAX : (u32) index;
-}
-
-static inline u32 mal_vm_typed_array_boxed_numeric_index(MalValue key, u32 element_size) {
-    return mal_value_is_int32(key) ? mal_vm_typed_array_int32_index(mal_value_to_i32(key), element_size) :
-        mal_vm_typed_array_numeric_index(mal_ops_number_as_f64(key));
-}
-
-// Borrowed bytes are used only until a poll; the numeric region cannot collect or re-enter JS.
-static inline bool mal_vm_fixed_numeric_storage_span(
-    MalValue receiver, u32 count, bool writable, bool allow_shared, MalTypedArraySpan *span
-) {
-    if (!mal_value_is_typed_array_object(receiver)) return false;
-    MalTypedArrayObject *array = mal_value_to_typed_array_object(receiver);
-    const MalArrayBufferObject *buffer = array->buffer;
-    if (mal_typed_array_is_bigint(array->kind) || array->length_tracking ||
-        buffer == nullptr || buffer->detached || buffer->resizable ||
-        (!allow_shared && (buffer->shared || buffer->shared_memory != nullptr)) ||
-        (writable && buffer->immutable) || count > array->length ||
-        buffer->data == nullptr)
-        return false;
-    u32 size = mal_typed_array_element_size(array->kind);
-    if ((u64) array->byte_offset + (u64) array->length * size > buffer->byte_length)
-        return false;
-    *span = (MalTypedArraySpan) {
-        .data = buffer->data + array->byte_offset,
-        .length = array->length,
-        .kind = array->kind,
-        .element_size = size,
-        .shared = buffer->shared_memory != nullptr,
-    };
-    return true;
-}
-
-static inline bool mal_vm_fixed_numeric_storage(
-    MalValue receiver, u32 count, bool writable, MalTypedArraySpan *span
-) {
-    return mal_vm_fixed_numeric_storage_span(receiver, count, writable, false, span);
-}
-
-/** The caller uses the span's sharing mode for every element access. */
-static inline bool mal_vm_fixed_numeric_region_storage(
-    MalValue receiver, bool writable, MalTypedArraySpan *span
-) {
-    return mal_vm_fixed_numeric_storage_span(receiver, 0, writable, true, span);
 }
 
 /**
@@ -3703,109 +2735,6 @@ static inline bool mal_vm_dense_number_storage(
             : array->dense_count < array->length ? array->dense_count : array->length,
     };
     return true;
-}
-
-// Until the next poll, an int32-only region can overwrite these immediates
-// without either side of the GC write barrier.
-static inline bool mal_vm_dense_int32_prefix(const MalDenseNumberSpan *span, u32 length) {
-    if (length > span->count) return false;
-    for (u32 i = 0; i < length; i++) {
-        if (!mal_value_is_int32(span->elements[i])) return false;
-    }
-    return true;
-}
-
-static inline bool mal_vm_dense_number_store(
-    const MalDenseNumberSpan *span, u32 index, f64 value
-) {
-    if (index >= span->count) return false;
-    MalValue *slot = &span->elements[index];
-    MalValue previous = *slot;
-    if (mal_value_is_array_hole(previous)) return false;
-    // Number stores introduce no young edge, but replaced heap values still need SATB.
-    mal_gc_write_barrier(previous);
-    *slot = mal_ops_number_value(value);
-    MAL_PERF_COUNT(dense_array_number_region_stores);
-    return true;
-}
-
-// Each width scales the index by a constant, which keeps a multiply by the span's
-// element size out of every element address.
-static inline f64 mal_vm_fixed_numeric_load(const MalTypedArraySpan *span, u32 index) {
-    if (span->kind == MAL_TA_FLOAT64)
-        return mal_scalar_f64_from_bits(
-            mal_typed_array_load_bits(span->data + (usize) index * 8, 8, span->shared));
-    if (span->element_size == 1) {
-        u8 bits = (u8) mal_typed_array_load_bits(span->data + index, 1, span->shared);
-        return span->kind == MAL_TA_INT8 ? (f64) mal_scalar_i8_from_bits(bits) : (f64) bits;
-    }
-    if (span->element_size == 2) {
-        u16 bits = (u16) mal_typed_array_load_bits(span->data + (usize) index * 2, 2, span->shared);
-        if (span->kind == MAL_TA_FLOAT16) return mal_float16_bits_to_f64(bits);
-        return span->kind == MAL_TA_INT16 ? (f64) mal_scalar_i16_from_bits(bits) : (f64) bits;
-    }
-    u32 bits = (u32) mal_typed_array_load_bits(span->data + (usize) index * 4, 4, span->shared);
-    if (span->kind == MAL_TA_FLOAT32) return (f64) mal_scalar_f32_from_bits(bits);
-    return span->kind == MAL_TA_INT32 ? (f64) mal_scalar_i32_from_bits(bits) : (f64) bits;
-}
-
-/**
- * Requires an integer kind below MAL_TA_FLOAT32. Each width scales the index by a
- * constant, which keeps a multiply off loop-carried chains such as table lookups.
- */
-static inline i64 mal_vm_fixed_integer_load(const MalTypedArraySpan *span, u32 index) {
-    if (span->element_size == 1) {
-        u8 bits = (u8) mal_typed_array_load_bits(span->data + index, 1, span->shared);
-        return span->kind == MAL_TA_INT8 ? (i64) mal_scalar_i8_from_bits(bits) : (i64) bits;
-    }
-    if (span->element_size == 2) {
-        u16 bits = (u16) mal_typed_array_load_bits(span->data + (usize) index * 2, 2, span->shared);
-        return span->kind == MAL_TA_INT16 ? (i64) mal_scalar_i16_from_bits(bits) : (i64) bits;
-    }
-    u32 bits = (u32) mal_typed_array_load_bits(span->data + (usize) index * 4, 4, span->shared);
-    return span->kind == MAL_TA_INT32 ? (i64) mal_scalar_i32_from_bits(bits) : (i64) bits;
-}
-
-static inline void mal_vm_fixed_numeric_store(
-    const MalTypedArraySpan *span, u32 index, f64 number
-) {
-    if (span->kind == MAL_TA_FLOAT64) {
-        mal_typed_array_store_bits(span->data + (usize) index * 8, 8, span->shared, mal_scalar_f64_to_bits(number));
-    } else if (span->kind == MAL_TA_FLOAT16) {
-        mal_typed_array_store_bits(span->data + (usize) index * 2, 2, span->shared, mal_float16_f64_to_bits((f64) number));
-    } else if (span->kind == MAL_TA_UINT8_CLAMPED) {
-        mal_typed_array_store_bits(span->data + index, 1, span->shared, mal_typed_array_to_uint8_clamp(number));
-    } else {
-        u32 bits = span->kind == MAL_TA_FLOAT32
-            ? mal_scalar_f32_to_bits((f32) number)
-            : mal_ops_number_to_uint32(number);
-        if (span->element_size == 1) mal_typed_array_store_bits(span->data + index, 1, span->shared, (u8) bits);
-        else if (span->element_size == 2)
-            mal_typed_array_store_bits(span->data + (usize) index * 2, 2, span->shared, (u16) bits);
-        else mal_typed_array_store_bits(span->data + (usize) index * 4, 4, span->shared, bits);
-    }
-}
-
-/** A safe integer stores modulo the integer element width; floating views convert once. */
-static inline void mal_vm_fixed_integer_store(
-    const MalTypedArraySpan *span, u32 index, i64 number
-) {
-    if (span->kind == MAL_TA_FLOAT64) {
-        mal_typed_array_store_bits(span->data + (usize) index * 8, 8, span->shared, mal_scalar_f64_to_bits((f64) number));
-    } else if (span->kind == MAL_TA_FLOAT16) {
-        mal_typed_array_store_bits(span->data + (usize) index * 2, 2, span->shared, mal_float16_f64_to_bits((f64) number));
-    } else if (span->kind == MAL_TA_UINT8_CLAMPED) {
-        mal_typed_array_store_bits(span->data + index, 1, span->shared,
-            (u8) (number <= 0 ? 0 : number >= 255 ? 255 : number));
-    } else {
-        u32 bits = span->kind == MAL_TA_FLOAT32
-            ? mal_scalar_f32_to_bits((f32) number)
-            : (u32) (u64) number;
-        if (span->element_size == 1) mal_typed_array_store_bits(span->data + index, 1, span->shared, (u8) bits);
-        else if (span->element_size == 2)
-            mal_typed_array_store_bits(span->data + (usize) index * 2, 2, span->shared, (u16) bits);
-        else mal_typed_array_store_bits(span->data + (usize) index * 4, 4, span->shared, bits);
-    }
 }
 
 bool mal_vm_resolve_typed_array_length(
@@ -3834,25 +2763,6 @@ static inline bool mal_vm_admit_typed_array_length(
 ) {
     return mal_vm_try_typed_array_length(receiver, ic, out, length) ||
         mal_vm_resolve_typed_array_length(vm, receiver, ic, out, length);
-}
-
-static inline bool mal_vm_admit_numeric_typed_array_length(
-    MalVm *vm, MalValue receiver, MalInlineCache *ic,
-    MalTypedArrayObject **out, u32 *length
-) {
-    return mal_vm_admit_typed_array_length(vm, receiver, ic, out, length) &&
-        !mal_typed_array_is_bigint((*out)->kind);
-}
-
-/**
- * mal_vm_admit_numeric_typed_array_length for code that may not allocate: it declines
- * instead of resolving a cache the receiver's `length` has not filled yet.
- */
-static inline bool mal_vm_try_numeric_typed_array_length(
-    MalValue receiver, const MalInlineCache *ic, MalTypedArrayObject **out, u32 *length
-) {
-    return mal_vm_try_typed_array_length(receiver, ic, out, length) &&
-        !mal_typed_array_is_bigint((*out)->kind);
 }
 
 static inline void mal_vm_numeric_typed_array_store_at(
@@ -3887,28 +2797,6 @@ static inline void mal_vm_numeric_typed_array_store_at(
     }
 }
 
-static inline void mal_vm_numeric_typed_array_store_known_receiver(
-    MalVm *vm, MalTypedArrayObject *array, u32 index, MalValue value, bool strict,
-    MalTypedArrayKind kind
-) {
-    if (!array->fixed_element_bounds && array->buffer->immutable) {
-        if (strict) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot assign to read only property");
-        }
-        return;
-    }
-    if (mal_ops_is_number(value)) {
-        byte *data = mal_typed_array_element_base(array, index);
-        if (data != nullptr) {
-            mal_vm_numeric_typed_array_store_at(
-                data, index, kind, value, array->buffer->shared_memory != nullptr);
-        }
-        return;
-    }
-    // Coercion can run JavaScript and change the extent before the write.
-    mal_typed_array_object_set(vm, array, index, value);
-}
-
 /** A proven numeric kind selects the native load width even when the view escaped. */
 static inline MalValue mal_vm_exact_numeric_typed_array_load(
     const MalTypedArrayObject *array, u32 index, MalTypedArrayKind kind,
@@ -3917,16 +2805,6 @@ static inline MalValue mal_vm_exact_numeric_typed_array_load(
     const byte *data = mal_typed_array_element_base(array, index);
     return data == nullptr ? MAL_VALUE_UNDEFINED : mal_vm_numeric_typed_array_load_at(
         data + (usize) index * element_size, 0, kind, array->buffer->shared_memory != nullptr);
-}
-
-static inline MalValue mal_vm_contained_fixed_numeric_typed_array_load(
-    const MalTypedArrayObject *array, u32 index, MalTypedArrayKind kind,
-    u32 element_size
-) {
-    // Core containment excludes external buffers, detachment, resizing, and escape.
-    if (index >= array->length) return MAL_VALUE_UNDEFINED;
-    return mal_vm_numeric_typed_array_load_at(
-        array->buffer->data + array->byte_offset + (usize) index * element_size, 0, kind, false);
 }
 
 /** Read an in-bounds UTF-16 code unit. An uncached unit can allocate. */
@@ -4094,7 +2972,6 @@ static inline __attribute__((always_inline)) MalValue mal_vm_indexed_fast_load(
                     mal_ic_key_is_stable_string(key_value)) {
                     ic->key = key_value;
                     ic->slot = (u8) next;
-                    MAL_PERF_COUNT(ic_load_sequential_slot_hits);
                     return mal_object_field_load_shaped(object, next);
                 }
             }
@@ -4255,101 +3132,6 @@ static inline __attribute__((always_inline)) i32 mal_value_leaf_truthiness(MalVa
     return mal_value_is_bigint(value) ? -1 : 1;
 }
 
-/** `mal_object_field_load_shaped` with embedded and external storage read inline. */
-static inline __attribute__((always_inline)) MalValue mal_object_leaf_field_load_shaped(
-    const MalObject *object, u32 ordinal
-) {
-    if (object->storage_kind == MAL_OBJECT_COMPACT) {
-        return ((const MalValue *) ((const u8 *) (object + 1) + sizeof(void *)))[ordinal];
-    }
-    const MalObjectStorage *storage;
-    if (object->storage_kind == MAL_OBJECT_EMBEDDED) {
-        storage = (const MalObjectStorage *) (object + 1);
-    } else {
-        memcpy(&storage, object + 1, sizeof(storage));
-    }
-    return ((const MalValue *) storage->fields)[ordinal];
-}
-
-/**
- * `mal_vm_array_try_get_proven_index` with the absent element's proof inline. On macOS
- * the isolate record is read only while it is the sole one, since the per-thread lookup
- * is a call.
- */
-static inline __attribute__((always_inline)) bool mal_vm_array_leaf_get_proven_index(
-    const MalArrayObject *arr, u32 index, MalValue *out
-) {
-    if (mal_array_object_dense_get(arr, index, out)) return true;
-#if defined(__APPLE__) && !defined(__wasi__)
-    const MalIsolateLocals *isolate =
-        atomic_load_explicit(&mal_sole_isolate, memory_order_relaxed);
-    if (isolate == nullptr) return false;
-#else
-    const MalIsolateLocals *isolate = mal_isolate_locals();
-#endif
-    if (arr->dense_deopted || !isolate->array_elements_protector ||
-        isolate->array_prototype_object == nullptr ||
-        arr->object.storage_kind == MAL_OBJECT_EXTERNAL) {
-        return false;
-    }
-    MalObject *prototype;
-    memcpy(&prototype, &arr->object + 1, sizeof(prototype));
-    if (prototype != isolate->array_prototype_object) return false;
-    *out = MAL_VALUE_UNDEFINED;
-    return true;
-}
-
-static inline __attribute__((always_inline)) bool mal_vm_array_leaf_get_index(
-    const MalArrayObject *arr, f64 index, MalValue *out
-) {
-    if (!(index >= 0 && index < (f64) UINT32_MAX)) return false;
-    u32 integer = (u32) index;
-    return (f64) integer == index && mal_vm_array_leaf_get_proven_index(arr, integer, out);
-}
-
-/**
- * `mal_vm_property_try_load_static` with its own-slot rows read inline. The remaining
- * rows are out-of-line calls that preserve the caller's registers, so a leaf entry
- * pays for a frame only on those rows.
- */
-static inline __attribute__((always_inline)) bool mal_vm_property_leaf_try_load_static(
-    MalVm *vm, MalValue receiver, MalInlineCache *ic, MalValue *out
-) {
-    const MalObject *object = mal_vm_as_object(receiver);
-    if (object != nullptr && ic->mode == MAL_IC_MODE_SHAPE) {
-        if (object->shape == ic->shape) {
-            mal_perf_ic_load_mono_hit();
-            *out = mal_object_leaf_field_load_shaped(object, ic->slot);
-            return true;
-        }
-        if (ic->prim_kind == 0 &&
-            mal_shape_slot_holds_data_key(object->shape, ic->slot, ic->key)) {
-            MAL_PERF_COUNT(ic_load_slot_key_hits);
-            *out = mal_object_leaf_field_load_shaped(object, ic->slot);
-            return true;
-        }
-    }
-    if (ic->mode == MAL_IC_MODE_INHERITED_VALUE &&
-        mal_vm_inherited_value_try_load(vm, receiver, ic, out)) {
-        return true;
-    }
-    MalStaticPropertyProbeResult result =
-        mal_vm_property_try_load_static_remaining(vm, receiver, object, ic);
-    if (!result.hit) return false;
-    *out = result.value;
-    return true;
-}
-
-/** A boxed Number key tests the int32 tag before any conversion through double. */
-static inline __attribute__((always_inline)) bool mal_vm_array_leaf_get_value_index(
-    const MalArrayObject *arr, MalValue key, MalValue *out
-) {
-    u32 index;
-    if (mal_vm_int32_index(key, &index)) return mal_vm_array_leaf_get_proven_index(arr, index, out);
-    return mal_ops_is_number(key) &&
-        mal_vm_array_leaf_get_index(arr, mal_ops_number_as_f64(key), out);
-}
-
 static inline bool mal_vm_private_array_try_get_proven_index(
     const MalArrayObject *arr, u32 index, MalValue *out
 ) {
@@ -4372,49 +3154,6 @@ static inline bool mal_vm_private_array_try_get_index(
     u32 integer = (u32) index;
     return (f64) integer == index &&
            mal_vm_private_array_try_get_proven_index(arr, integer, out);
-}
-
-/** Return 0/1 when dense storage and the indexed-prototype protector prove the
- * membership result; return -1 when the caller must preserve generic `in` semantics. */
-static inline i32 mal_vm_array_try_has(const MalArrayObject *arr, f64 index) {
-    if (arr == nullptr || !(index >= 0 && index < (f64) UINT32_MAX)) {
-        return -1;
-    }
-    u32 i = (u32) index;
-    if ((f64) i != index) {
-        return -1;
-    }
-    if (mal_array_object_dense_has(arr, i)) {
-        return 1;
-    }
-    if (!arr->dense_deopted && mal_array_elements_protector &&
-        mal_array_prototype_object != nullptr &&
-        mal_object_prototype(&arr->object) == mal_array_prototype_object) {
-        return 0;
-    }
-    return -1;
-}
-
-/** Return presence and the dense value under the same indexed-prototype proof. */
-static inline i32 mal_vm_array_try_get_present_proven_index(
-    const MalArrayObject *arr, u32 index, MalValue *out
-) {
-    if (arr == nullptr) return -1;
-    if (mal_array_object_dense_get(arr, index, out)) return 1;
-    if (!arr->dense_deopted && mal_array_elements_protector &&
-        mal_array_prototype_object != nullptr &&
-        mal_object_prototype(&arr->object) == mal_array_prototype_object) {
-        return 0;
-    }
-    return -1;
-}
-
-static inline i32 mal_vm_array_try_get_present_index(
-    const MalArrayObject *arr, f64 index, MalValue *out
-) {
-    if (!(index >= 0 && index < (f64) UINT32_MAX)) return -1;
-    u32 integer = (u32) index;
-    return (f64) integer == index ? mal_vm_array_try_get_present_proven_index(arr, integer, out) : -1;
 }
 
 bool mal_vm_array_prototype_allows_index(
@@ -4517,59 +3256,8 @@ static inline __attribute__((always_inline)) bool mal_vm_array_push_try(
     }
     arr->dense_count = start + count;
     arr->length = start + count;
-    MAL_PERF_COUNT(array_push_direct_hits);
     *out = mal_ops_number_value((f64) arr->length);
     return true;
-}
-
-/**
- * Append to a contained Array (dense, extensible, with a writable length)
- * that has spare capacity; growth and the length boundary stay with the builtin.
- */
-static inline __attribute__((always_inline)) bool mal_vm_array_contained_push_reserved(
-    MalValue receiver, const MalValue *values, u32 count
-) {
-#if MAL_PERF_STATS
-    // The out-of-line push records element kinds for the perf report.
-    if (mal_perf_stats_enabled) return false;
-#endif
-    MalArrayObject *arr = mal_value_to_array_object(receiver);
-    u32 index = arr->length;
-    MalValue *restrict elements = arr->elements;
-    if (elements == nullptr || (u64) index + count > arr->capacity) return false;
-    for (u32 i = 0; i < count; i++) {
-        MalValue value = values[i];
-        elements[index + i] = value;
-        mal_array_object_card(arr, index + i, value);
-    }
-    arr->dense_count = index + count;
-    arr->length = index + count;
-    MAL_PERF_COUNT(array_contained_pushes);
-    return true;
-}
-
-/** Map defines present elements in increasing order on a private result with its final length. */
-static inline __attribute__((always_inline)) bool mal_vm_array_private_define_index(
-    MalValue receiver, u32 index, MalValue value
-) {
-    MalArrayObject *array = mal_value_to_array_object(receiver);
-    if (array->dense_deopted) return false;
-#if !MAL_PERF_STATS
-    if (index < array->capacity) {
-        assert(index < array->length);
-        mal_array_object_define_reserved_tail(array, index, value);
-        return true;
-    }
-#endif
-    return mal_array_object_dense_store_general(array, index, value) == MAL_ARRAY_DENSE_APPLIED;
-}
-
-/** Growth may decline without changing the result, preserving the ordinary define fallback. */
-static inline __attribute__((always_inline)) bool mal_vm_array_private_append(
-    MalValue receiver, MalValue value
-) {
-    return mal_vm_array_contained_push_reserved(receiver, &value, 1) ||
-        mal_array_object_fresh_dense_append(mal_value_to_array_object(receiver), value);
 }
 
 /**
@@ -4591,65 +3279,8 @@ static inline bool mal_vm_array_try_define_index(MalArrayObject *arr, f64 index,
     return true;
 }
 
-/** %Array% as constructor and new.target uses the running realm's Array prototype. */
-static inline __attribute__((always_inline)) bool mal_vm_array_construct_count_try(
-    MalVm *vm, MalValue new_target, u32 count, MalValue *out
-) {
-    if (new_target != vm->intrinsics[MAL_INTRINSIC_ARRAY_CONSTRUCTOR]) return false;
-    *out = mal_value_from_array_object(mal_array_object_new_with_length(
-        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), count));
-    return true;
-}
-
-static inline __attribute__((always_inline)) bool mal_vm_array_construct_length_try(
-    MalVm *vm, MalValue new_target, MalValue length, MalValue *out
-) {
-    u32 count;
-    return mal_vm_int32_index(length, &count) && mal_vm_array_construct_count_try(vm, new_target, count, out);
-}
-
-static inline __attribute__((always_inline)) bool mal_vm_array_construct_number_length_try(
-    MalVm *vm, MalValue new_target, f64 length, MalValue *out
-) {
-    if (!(length >= 0 && length <= UINT32_MAX)) return false;
-    u32 count = (u32) length;
-    return (f64) count == length && mal_vm_array_construct_count_try(vm, new_target, count, out);
-}
-
 /** Reserve the final capacity of a compiler-proven pristine indexed-fill Array. */
 bool mal_vm_try_fresh_dense_indexed_fill_reserve(MalVm *vm, MalValue array_value, u32 needed);
-
-/**
- * Numeric-index variants of the fast load/store, for an `obj[i]` site whose index
- * the native backend holds as a raw f64 (number-rep). They take the index UNBOXED
- * so a dense-array access does not box it into a MalValue only for the boxed fast
- * path to unbox it again — the boxing round-trip that dominates a tight
- * element-access loop. The dense test accepts any array index (integral, 0..2^32-1);
- * anything else (a non-array object, a fractional/out-of-range index, a dense miss)
- * boxes the index once and defers to the boxed fast path, which is observably
- * identical (`mal_ops_number_value` canonicalizes exactly as the interpreter's key
- * boxing, so `obj[0]`-on-a-plain-object still services the monomorphic object IC).
- */
-static inline MalValue mal_vm_indexed_fast_load_index(MalVm *vm, MalValue object_value, f64 index,
-                                                      MalInlineCache *ic) {
-    MalArrayObject *array = mal_vm_as_array(object_value);
-    MalValue out;
-    if (array != nullptr && mal_vm_array_try_get_index(array, index, &out)) {
-        return out;
-    }
-    if (mal_vm_typed_array_try_get_index(object_value, index, &out)) return out;
-    return mal_vm_indexed_fast_load(vm, object_value, mal_ops_number_value(index), ic);
-}
-
-static inline void mal_vm_indexed_fast_store_index(MalVm *vm, MalValue object_value, f64 index, MalValue value,
-                                                   bool strict, MalInlineCache *ic) {
-    MalArrayObject *array = mal_vm_as_array(object_value);
-    if (array != nullptr && mal_vm_array_try_store(array, index, value)) {
-        return;
-    }
-    if (mal_vm_typed_array_try_set_index(object_value, index, value)) return;
-    mal_vm_indexed_fast_store(vm, object_value, mal_ops_number_value(index), value, strict, ic);
-}
 
 /**
  * Non-calling dense Array-values step shared by native code and interpreter dispatch.
@@ -4752,56 +3383,6 @@ bool mal_vm_iterator_try_string_cursor_step_full(
     MalVm *vm, MalIteratorObject *iterator, MalValue *value_out, bool *done_out
 );
 
-// Caller validates the captured String protocol; misses cannot advance the frontier.
-// Cached Latin-1 characters within the current leaf stay inline in generated loops.
-static inline bool mal_vm_iterator_try_string_cursor_step(
-    MalVm *vm, MalIteratorObject *iterator, MalValue *value_out, bool *done_out
-) {
-    if (!iterator->done) {
-        const MalString *string = mal_value_to_string(iterator->target);
-        const MalStringCursor *cursor = iterator->string_cursor;
-        u64 index = iterator->index;
-        const MalString *leaf = nullptr;
-        usize offset = 0;
-        if (cursor == nullptr) {
-            if (index < string->length && string->storage < MAL_STRING_STORAGE_DEPENDENT) {
-                leaf = string;
-                offset = (usize) index;
-            }
-        } else if (cursor->iterator != nullptr &&
-                   cursor->local < cursor->iterator->current.length) {
-            leaf = cursor->iterator->current.string;
-            offset = cursor->iterator->current.offset + cursor->local;
-        }
-        if (leaf != nullptr) {
-            c16 unit = mal_string_flat_code_unit_at(leaf, offset);
-            MalString *character = mal_utf16_is_lead_surrogate(unit) ? nullptr : mal_vm_cached_code_unit(vm, unit);
-            if (character != nullptr) {
-                iterator->index = index + 1;
-                if (cursor != nullptr) {
-                    iterator->string_cursor->local++;
-                    iterator->string_cursor->position++;
-                }
-                *value_out = mal_value_from_string(character);
-                *done_out = false;
-                return true;
-            }
-        }
-    }
-    return mal_vm_iterator_try_string_cursor_step_full(vm, iterator, value_out, done_out);
-}
-
-static inline bool mal_vm_iterator_try_string_step(
-    MalVm *vm, const MalIteratorRecord *record, MalValue *value_out, bool *done_out
-) {
-    // Generators and other non-builtin iterators skip the out-of-line cursor probe each step.
-    if (!mal_value_is_iterator_object(record->iterator)) return false;
-    MalIteratorObject *iterator = mal_vm_iterator_protocol_cursor(
-        record, MAL_ITERATOR_CURSOR_STRING_VALUES);
-    return iterator != nullptr &&
-        mal_vm_iterator_try_string_cursor_step(vm, iterator, value_out, done_out);
-}
-
 /**
  * A Set value, Map key or value, or dense Array element step that allocates nothing
  * and is not the last; false leaves every other step to the protocol cursor, which
@@ -4869,48 +3450,6 @@ static inline bool mal_vm_iterator_step_dense_array_cursor(
         return true;
     }
     return mal_vm_iterator_step(vm, record, value_out, done_out);
-}
-
-/** Step a retained Map or Set cursor using its captured next and live storage. */
-static inline bool mal_vm_iterator_step_collection_cursor(
-    MalVm *vm, MalIteratorObject *cursor, const MalIteratorRecord *record,
-    MalValue *value_out, bool *done_out
-) {
-    if (mal_vm_iterator_try_step_in_place(cursor, value_out, done_out)) return true;
-    return mal_vm_iterator_step_protocol_cursor(vm, cursor, record, value_out, done_out);
-}
-
-// Admission has checked the String iterator protector and excluded ropes. The
-// cursor retains the original next method even if its prototype changes later.
-static inline void mal_vm_deferred_string_code_point_step(
-    MalValue source, MalDeferredValuesCursor *cursor, u32 *point, bool *done
-) {
-    const MalString *string = mal_value_to_string(source);
-    usize index = (usize) cursor->index;
-    usize length = string->length;
-    if (cursor->done || index >= length) {
-        cursor->done = true;
-        *done = true;
-        return;
-    }
-    usize offset = index;
-    if (string->storage == MAL_STRING_STORAGE_DEPENDENT) {
-        offset += string->slice_offset;
-        string = string->parent;
-    }
-    c16 first = mal_string_flat_code_unit_at(string, offset);
-    *point = first;
-    usize width = 1;
-    if (mal_utf16_is_lead_surrogate(first) && index + 1 < length) {
-        c16 second = mal_string_flat_code_unit_at(string, offset + 1);
-        if (mal_utf16_is_trail_surrogate(second)) {
-            *point = mal_utf16_compose_pair(first, second);
-            width = 2;
-        }
-    }
-    cursor->index = index + width;
-    *done = false;
-    MAL_PERF_COUNT(string_code_point_steps);
 }
 
 /**
@@ -5057,43 +3596,16 @@ static inline __attribute__((always_inline)) bool mal_vm_iterator_read_result(
             object->storage_kind == MAL_OBJECT_COMPACT) {
             const MalValue *fields = mal_object_fields_nonempty(object);
             if (fields[1] == MAL_VALUE_FALSE) {
-                MAL_PERF_COUNT(iterator_result_inline_reads);
                 *value_out = fields[0];
                 return true;
             }
             if (fields[1] == MAL_VALUE_TRUE) {
-                MAL_PERF_COUNT(iterator_result_inline_reads);
                 *done_out = true;
                 return true;
             }
         }
     }
     return mal_vm_iterator_read_result_general(vm, result, value_out, done_out);
-}
-
-/**
- * IteratorStep through the `next` that mal_vm_prepare_builtin_callback resolved when
- * the loop began. The caller checks that its record still holds that callee. GetIterator
- * only returns objects, so neither a strict nor a sloppy `next` coerces the receiver.
- */
-static inline __attribute__((always_inline)) bool mal_vm_iterator_step_exact(
-    MalVm *vm, const MalExactScriptCall *next, MalValue iterator,
-    MalValue *value_out, bool *done_out
-) {
-    *value_out = MAL_VALUE_UNDEFINED;
-    *done_out = false;
-    if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
-#if MAL_REALMS
-    MalRealm *saved_realm = vm->current_realm;
-    mal_vm_realm_switch_to(vm, mal_vm_callee_realm(vm, next->callee));
-#endif
-    MalValue result = next->compiled_callback(
-        vm, iterator, nullptr, 0, MAL_VALUE_UNDEFINED, next->env, next->callee, nullptr);
-#if MAL_REALMS
-    mal_vm_realm_switch_to(vm, saved_realm);
-#endif
-    if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
-    return mal_vm_iterator_read_result(vm, result, value_out, done_out);
 }
 
 /** Inline iterator step for native code, with the complete protocol as fallback. */
@@ -5296,46 +3808,6 @@ typedef struct MalDefinePropertyCache {
     u32 heap_epoch;
 } MalDefinePropertyCache;
 
-static inline bool mal_vm_try_define_property_static_cached(
-    MalVm *vm, MalDefinePropertyCache *cache, MalValue object_value,
-    MalValue value, bool enumerable, bool writable, bool configurable
-) {
-    if (!mal_value_is_heap_type(object_value, MAL_HEAP_OBJECT) ||
-        !enumerable || !writable || !configurable ||
-        cache->heap_identity != vm->heap.identity ||
-        cache->heap_epoch != vm->heap.epoch) {
-        return false;
-    }
-    MalObject *object = mal_value_to_object(object_value);
-    // A class field definition on its fresh receiver appends one default data slot the
-    // object already has room for, and nothing can watch the object yet. The general
-    // append below rechecks the whole plan and handles prototypes and growth.
-    const MalShapeAppendPlan *plan = &cache->append;
-    if (plan->source != nullptr && object->shape == plan->source && plan->final != nullptr &&
-        plan->final->inline_count == plan->source->inline_count + 1 &&
-        plan->final->inline_count <= object->slot_capacity && object->extensible &&
-        !object->is_prototype && !object->watched_method_proto &&
-        !mal_object_has_public_overflow(object) &&
-        (plan->source->inline_count > 0 || !object->slots_owned)) {
-        u32 slot = plan->source->inline_count;
-        ((MalValue *) mal_object_fields_nonempty(object))[slot] = value;
-        // Large generated functions call these helpers out of line. A receiver this fresh
-        // is nearly always young, and a young owner needs no card for either edge.
-        if (__builtin_expect(mal_heap_mark_is_old(mal_heap_mark_load(&object->header)), 0)) {
-            mal_gc_card(&object->header, value);
-            mal_gc_card(&object->header, plan->final->props[slot].key);
-        }
-        object->shape = plan->final;
-        MAL_PERF_COUNT(define_property_transition_hits);
-        return true;
-    }
-    if (!mal_object_try_append_shaped_values(object, &cache->append, &value, 1)) {
-        return false;
-    }
-    MAL_PERF_COUNT(define_property_transition_hits);
-    return true;
-}
-
 /** A construct site's shape for the fields its class declares, valid for one heap. */
 typedef struct MalReceiverFieldsCache {
     struct MalShape *shape;
@@ -5347,31 +3819,6 @@ typedef struct MalReceiverFieldsCache {
 void mal_vm_receiver_fields_define(
     MalVm *vm, MalValue receiver, MalReceiverFieldsCache *cache, struct MalString **keys,
     u32 count);
-
-/**
- * The receiver of a base-class construct with its declared fields defined as
- * `undefined`, in order, as the definitions that follow its creation would add them.
- * Nothing can observe the receiver in between, so the site's cached shape replaces
- * one transition per field.
- */
-static inline __attribute__((always_inline)) MalValue mal_vm_op_create_base_construct_receiver_fields(
-    MalVm *vm, MalValue new_target, u8 capacity, MalReceiverFieldsCache *cache,
-    struct MalString **keys, u32 count
-) {
-    MalValue receiver = mal_vm_op_create_base_construct_receiver(vm, new_target, capacity);
-    if (vm->completion.kind == MAL_COMPLETION_THROW) return receiver;
-    MalObject *object = mal_value_to_object(receiver);
-    if (cache->shape != nullptr && cache->heap_identity == vm->heap.identity &&
-        cache->heap_epoch == vm->heap.epoch && object->shape == mal_shape_root(&vm->heap) &&
-        count <= object->slot_capacity) {
-        MalValue *fields = mal_object_fields(object);
-        for (u32 index = 0; index < count; index++) fields[index] = MAL_VALUE_UNDEFINED;
-        object->shape = cache->shape;
-        return receiver;
-    }
-    mal_vm_receiver_fields_define(vm, receiver, cache, keys, count);
-    return receiver;
-}
 
 /** Define a static-name property through a VM-lifetime guarded shape transition. */
 void mal_vm_op_define_property_static_cached(
@@ -5609,12 +4056,6 @@ void mal_vm_op_create_private_names(
 /** AddPrivateName: install a private element on a new instance; dup install throws. */
 void mal_vm_op_define_private(MalVm *vm, MalValue object_value, MalValue key_value, MalValue value);
 
-static inline void mal_vm_reserve_private_elements(MalValue object_value, u32 count) {
-    if (mal_value_is_object(object_value)) {
-        (void) mal_object_reserve_private(mal_value_to_object(object_value), count);
-    }
-}
-
 /** Install an ordered run of undefined-valued private instance fields. */
 void mal_vm_op_init_private_fields(
     MalVm *vm, MalValue object_value, i32 count, const MalValue *keys
@@ -5648,19 +4089,16 @@ static inline i32 mal_vm_private_hint_slot(const MalObject *object, MalValue key
 static inline __attribute__((always_inline)) bool mal_vm_private_try_load(
     MalValue object_value, MalValue key_value, MalValue *out
 ) {
-    MAL_PERF_COUNT(private_load_attempts);
     if (!mal_value_is_object(object_value)) return false;
     const MalObject *object = mal_value_to_object(object_value);
     i32 slot = mal_vm_private_hint_slot(object, key_value);
     if (slot >= 0) {
-        MAL_PERF_COUNT(private_load_hint_hits);
         *out = mal_object_field_load_shaped(object, (u32) slot);
         return true;
     }
     const MalTable *table = mal_object_overflow(object);
     bool hit = table != nullptr && mal_table_private_hint_read(
         table, key_value, mal_value_to_symbol(key_value)->private_entry_hint, out);
-    if (hit) MAL_PERF_COUNT(private_load_hint_hits);
     return hit;
 }
 
@@ -5704,13 +4142,10 @@ static inline bool mal_vm_private_try_store(
 }
 
 static inline f64 mal_vm_read_service_epoch(MalVm *vm) {
-    MAL_PERF_COUNT(accessor_prefix_admissions);
     return vm->service_epoch == 9007199254740991ULL ? NAN : (f64) vm->service_epoch;
 }
 
 static inline bool mal_vm_count_service_epoch_check(bool valid) {
-    MAL_PERF_COUNT(accessor_prefix_checks);
-    if (!valid) MAL_PERF_COUNT(accessor_prefix_invalidations);
     return valid;
 }
 
@@ -5728,21 +4163,15 @@ static inline __attribute__((always_inline)) bool mal_vm_probe_private_read(
     MalValue receiver, MalValue key, MalValue *out
 ) {
     *out = MAL_VALUE_UNDEFINED;
-    MAL_PERF_COUNT(probe_read_attempts[0]);
     if (!mal_value_is_object(receiver) || !mal_value_is_symbol(key) ||
         !mal_value_to_symbol(key)->is_private) {
-        MAL_PERF_COUNT(probe_read_unsupported[0]);
         return false;
     }
     if (mal_vm_private_try_load(receiver, key, out)) {
-        MAL_PERF_COUNT(probe_read_private_hint_hits);
-        MAL_PERF_COUNT(probe_read_hits[0]);
         return true;
     }
-    MAL_PERF_COUNT(probe_read_private_searches);
     bool found = mal_object_get_private(
         mal_value_to_object(receiver), mal_value_to_symbol(key), out);
-    if (found) MAL_PERF_COUNT(probe_read_hits[0]);
     return found;
 }
 
@@ -5780,27 +4209,14 @@ static inline __attribute__((always_inline)) bool mal_vm_probe_indexed_element(
     MalValue receiver, u32 index, MalValue *out
 ) {
     *out = MAL_VALUE_UNDEFINED;
-    MAL_PERF_COUNT(probe_read_attempts[2]);
     bool array = mal_value_is_heap_type(receiver, MAL_HEAP_ARRAY_OBJECT);
     if (index == UINT32_MAX || (!array && !mal_value_is_typed_array_object(receiver))) {
-        MAL_PERF_COUNT(probe_read_unsupported[2]);
         return false;
     }
     bool found = array
         ? mal_array_object_dense_get(mal_value_to_array_object(receiver), index, out)
         : mal_vm_probe_typed_array_element(mal_value_to_typed_array_object(receiver), index, out);
-    if (found) MAL_PERF_COUNT(probe_read_hits[2]);
     return found;
-}
-
-static inline __attribute__((always_inline)) bool mal_vm_probe_array_length(
-    MalValue receiver, MalValue *out
-) {
-    if (!mal_value_is_heap_type(receiver, MAL_HEAP_ARRAY_OBJECT)) return false;
-    *out = mal_value_from_u32(mal_value_to_array_object(receiver)->length);
-    MAL_PERF_COUNT(probe_read_attempts[1]);
-    MAL_PERF_COUNT(probe_read_hits[1]);
-    return true;
 }
 
 static inline __attribute__((always_inline)) bool mal_vm_probe_indexed_read(
@@ -5819,30 +4235,22 @@ static inline __attribute__((always_inline)) bool mal_vm_probe_named_read(
     MalVm *vm, MalValue receiver, i32 string_index, MalInlineCache *ic, MalValue *out
 ) {
     *out = MAL_VALUE_UNDEFINED;
-    MAL_PERF_COUNT(probe_read_attempts[1]);
     if (!mal_value_is_heap_type(receiver, MAL_HEAP_OBJECT)) {
         if (mal_value_is_heap_type(receiver, MAL_HEAP_ARRAY_OBJECT) &&
                 vm->string_constant_atoms[string_index] == vm->heap.native_function_length_key) {
             // Array length is an own data property even with a custom prototype.
             *out = mal_value_from_u32(mal_value_to_array_object(receiver)->length);
-            MAL_PERF_COUNT(probe_read_hits[1]);
             return true;
         }
-        MAL_PERF_COUNT(probe_read_unsupported[1]);
         return false;
     }
     if (mal_value_to_object(receiver)->is_arguments) {
-        MAL_PERF_COUNT(probe_read_unsupported[1]);
         return false;
     }
     if (mal_vm_property_try_load_static(vm, receiver, ic, out)) {
-        MAL_PERF_COUNT(probe_read_named_cache_hits);
-        MAL_PERF_COUNT(probe_read_hits[1]);
         return true;
     }
-    MAL_PERF_COUNT(probe_read_named_searches);
     bool found = mal_vm_probe_named_read_miss(vm, receiver, string_index, ic, out);
-    if (found) MAL_PERF_COUNT(probe_read_hits[1]);
     return found;
 }
 
@@ -6003,7 +4411,6 @@ static inline __attribute__((always_inline)) bool mal_vm_probe_accessor_read(
     if (!setter && ic->mode == MAL_IC_MODE_SUPER_GETTER) {
         const MalObject *object = mal_value_is_object(receiver) ? mal_value_to_object(receiver) : nullptr;
         if (object != nullptr && object == ic->proto_object[0] && object->shape == ic->shape) {
-            MAL_PERF_COUNT(ic_accessor_probe_exact_hits);
             *out = ic->value;
             return true;
         }
@@ -6026,27 +4433,6 @@ static inline __attribute__((always_inline)) bool mal_vm_probe_accessor_read(
 bool mal_vm_probe_super_home_getter_miss(
     MalVm *vm, MalValue home, i32 string_index, MalInlineCache *ic, MalValue *out
 );
-
-/**
- * The getter probe of a `super` read, given the home object instead of its prototype.
- * Reading the base here lets a super getter row compare it unboxed. A hit then skips
- * the base's boxing, a dispatch over the row's mode and a receiver tag check, once per
- * level of a getter chain. Every other row probes the boxed base like the generic probe.
- */
-static inline __attribute__((always_inline)) bool mal_vm_probe_super_home_getter(
-    MalVm *vm, MalValue home, i32 string_index, MalInlineCache *ic, MalValue *out
-) {
-    if (ic->mode == MAL_IC_MODE_SUPER_GETTER && mal_value_is_object(home)) {
-        const MalObject *base = mal_object_prototype(mal_value_to_object(home));
-        if (base != nullptr && base == ic->proto_object[0] && base->shape == ic->shape) {
-            MAL_PERF_COUNT(ic_accessor_probe_exact_hits);
-            MAL_PERF_COUNT(ic_super_home_getter_hits);
-            *out = ic->value;
-            return true;
-        }
-    }
-    return mal_vm_probe_super_home_getter_miss(vm, home, string_index, ic, out);
-}
 
 // An ordinary script function's own data method is the entire GetMethod result.
 // A miss must leave the observable property access to InstanceofOperator.
@@ -6091,22 +4477,6 @@ MalCompletion mal_vm_op_call_spread(
     MalVm *vm, MalValue callee, MalValue this_value, MalValue arguments_array
 );
 
-/**
- * True when spreading `iterable` contributes no arguments and observes nothing: an
- * empty Array on this realm's intrinsic prototype without own properties iterates
- * through the intact ArrayIterator protocol, which finishes at once. Generated spread
- * calls then dispatch their prefix directly instead of marshalling a window.
- */
-static inline bool mal_vm_spread_is_empty_intrinsic_array(const MalVm *vm, MalValue iterable) {
-    if (!mal_value_is_array_object(iterable)) return false;
-    const MalArrayObject *array = mal_value_to_array_object(iterable);
-    // An empty own-property layout cannot hold an @@iterator override.
-    return array->length == 0 && mal_vm_array_iteration_intact(vm) &&
-        array->object.shape->inline_count == 0 && mal_object_overflow(&array->object) == nullptr &&
-        mal_object_prototype(&array->object) ==
-            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]);
-}
-
 /** Prefix values precede iterable expansion; iterator access may re-enter JS before dispatch. */
 MalCompletion mal_vm_op_call_spread_iterable(
     MalVm *vm, MalValue callee, MalValue this_value, MalValue iterable,
@@ -6137,7 +4507,6 @@ static inline MalValue mal_vm_op_load_super_property(
     if (ic != nullptr && base != nullptr && base == ic->proto_object[0] && key == ic->key) {
         switch (ic->mode) {
             case MAL_IC_MODE_SUPER_SLOT:
-                if (from_home) MAL_PERF_COUNT(ic_super_home_value_hits);
                 return mal_object_field_load(ic->proto_object[1], ic->slot);
             case MAL_IC_MODE_SUPER_TABLE: {
                 const MalTable *table = mal_object_overflow(ic->proto_object[1]);
@@ -6145,7 +4514,6 @@ static inline MalValue mal_vm_op_load_super_property(
                 u8 flags;
                 if (table != nullptr &&
                     mal_table_identity_hint_read(table, ic->entry, ic->table_key_identity, &value, &flags)) {
-                    if (from_home) MAL_PERF_COUNT(ic_super_home_value_hits);
                     return value;
                 }
                 break;
@@ -6185,30 +4553,6 @@ MalCompletion mal_vm_op_construct_super_explicit(
 );
 
 void mal_vm_throw_this_before_super(MalVm *vm);
-
-/**
- * GetThisBinding for a derived constructor: `this` is uninitialized (the EMPTY
- * sentinel) until super() binds it, and reading it before then is a ReferenceError.
- * Returns the binding, EMPTY on the throw path, which the caller ignores after
- * checking the completion. Inline, since every `this` read in a derived constructor
- * takes it.
- */
-static inline MalValue mal_vm_op_get_this(MalVm *vm, MalValue this_value) {
-    if (__builtin_expect(mal_value_is_empty(this_value), 0)) {
-        mal_vm_throw_this_before_super(vm);
-    }
-    return this_value;
-}
-
-/**
- * The raw outcome of a derived constructor's return for the compiled [[Construct]]
- * seam: an explicit object or primitive stays distinguishable, while undefined becomes
- * the bound `this`, or EMPTY when super() never ran. The construct path raises the
- * errors either case calls for, so this never throws.
- */
-static inline MalValue mal_vm_op_derived_construct_return(MalValue value, MalValue this_value) {
-    return mal_value_is_undefined(value) ? this_value : value;
-}
 
 // The SSA compiler retains boxed with objects as lexical values and resolves
 // each reference before performing GetBindingValue or SetMutableBinding.
@@ -6502,8 +4846,6 @@ static inline MalNumericSortComparison mal_vm_try_numeric_sort_comparison(
     MalRealm *saved_realm = vm->current_realm;
     mal_vm_realm_switch_to(vm, mal_vm_callee_realm(vm, compare));
 #endif
-    MAL_PERF_COUNT(direct_entry_hits);
-    MAL_PERF_COUNT(numeric_sort_callback_calls);
     f64 result = exact->numeric_sort_comparator(vm,
         mal_vm_callee_this(vm, &vm->runtime_image->functions[exact->function_index], MAL_VALUE_UNDEFINED),
         mal_ops_number_as_f64(left), mal_ops_number_as_f64(right), exact->env, compare);
@@ -6544,16 +4886,13 @@ MalCompletion mal_builtin_sort_numeric(
         high = count - low < insertion_block ? count : low + insertion_block; \
         u32 sorted = low + 1; \
         if (sorted == high) { descending_blocks = false; continue; } \
-        MAL_PERF_COUNT(numeric_sort_callback_calls); \
         bool descending = COMPARE(KEYS[low], KEYS[sorted]) > 0; \
         for (sorted++; sorted < high; sorted++) { \
-            MAL_PERF_COUNT(numeric_sort_callback_calls); \
             if ((COMPARE(KEYS[sorted - 1], KEYS[sorted]) > 0) != descending) break; \
         } \
         descending_blocks = descending_blocks && descending && sorted == high; \
         if (descending_blocks && low > 0) { \
             /* Reversal left the prior run's original last key at its first slot. */ \
-            MAL_PERF_COUNT(numeric_sort_callback_calls); \
             descending_blocks = COMPARE(KEYS[low - insertion_block], KEYS[low]) > 0; \
         } \
         if (descending) { \
@@ -6572,7 +4911,6 @@ MalCompletion mal_builtin_sort_numeric(
             if (!binary_insertion) { \
                 u32 hole = index; \
                 while (hole > low) { \
-                    MAL_PERF_COUNT(numeric_sort_callback_calls); \
                     if (!(COMPARE(KEYS[hole - 1], key) > 0)) break; \
                     values[hole] = values[hole - 1]; \
                     KEYS[hole] = KEYS[hole - 1]; \
@@ -6582,13 +4920,11 @@ MalCompletion mal_builtin_sort_numeric(
                 KEYS[hole] = key; \
                 continue; \
             } \
-            MAL_PERF_COUNT(numeric_sort_callback_calls); \
             /* A NaN order is a tie, including at the insertion boundary. */ \
             if (!(COMPARE(KEYS[index - 1], key) > 0)) continue; \
             u32 lower = low, upper = index - 1; \
             while (lower < upper) { \
                 u32 middle = lower + (upper - lower) / 2; \
-                MAL_PERF_COUNT(numeric_sort_callback_calls); \
                 if (COMPARE(KEYS[middle], key) > 0) upper = middle; \
                 else lower = middle + 1; \
             } \
@@ -6618,7 +4954,6 @@ MalCompletion mal_builtin_sort_numeric(
         for (u32 low = 0, high; count - low > width; low = high) { \
             u32 middle = low + width; \
             high = count - middle > width ? middle + width : count; \
-            MAL_PERF_COUNT(numeric_sort_callback_calls); \
             if (!(COMPARE(KEYS[middle - 1], KEYS[middle]) > 0)) continue; \
             u32 length = middle - low; \
             memcpy(scratch, values + low, sizeof(MalValue) * length); \
@@ -6627,7 +4962,6 @@ MalCompletion mal_builtin_sort_numeric(
             u32 right = middle; \
             u32 out = low; \
             while (left < length && right < high) { \
-                MAL_PERF_COUNT(numeric_sort_callback_calls); \
                 /* Merge decisions on unsorted input are unpredictable; select instead of branching. */ \
                 bool take_right = COMPARE(left_keys[left], KEYS[right]) > 0; \
                 values[out] = take_right ? values[right] : scratch[left]; \
@@ -6667,21 +5001,3 @@ typedef struct {
 bool mal_numeric_radix_sort(
     MalValue *values, MalValue *scratch, const f64 *keys, u32 count,
     u32 stride, const MalNumericSortKeyOrder *key_order, u32 key_count);
-
-/**
- * Sort kernel for a leaf that returns `a - b` (or `b - a`) of its two Numbers. Without
- * NaN keys that comparator is a consistent total preorder in which only equal Numbers
- * tie, so the stable radix order is the order the merge would produce.
- */
-static inline __attribute__((always_inline)) void mal_numeric_difference_sort(
-    MalValue *values, MalValue *scratch, f64 *keys, u32 count, bool descending,
-    f64 (*compare)(f64 left, f64 right)
-) {
-    for (u32 index = 0; index < count; index++) keys[index] = mal_ops_number_as_f64(values[index]);
-    MalNumericSortKeyOrder key_order = {.field = 0, .descending = descending};
-    if (count >= MAL_NUMERIC_RADIX_SORT_MIN &&
-        mal_numeric_radix_sort(values, scratch, keys, count, 1, &key_order, 1)) {
-        return;
-    }
-    MAL_LEAF_MERGE_SORT_BODY(f64, compare, keys);
-}

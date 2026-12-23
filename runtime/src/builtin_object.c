@@ -1429,8 +1429,6 @@ static bool mal_builtin_object_enumeration_observe(
     if (!admitted) goto done;
     for (u32 i = 0; i < capacity; i++) elements[i] = MAL_VALUE_UNDEFINED;
     *count_out = 0;
-    if (kind == MAL_OBJECT_ENUMERATION_VALUES) MAL_PERF_COUNT(object_values_snapshot_observed);
-    else MAL_PERF_COUNT(object_entries_snapshot_observed);
     // All original string keys survive; earlier getters may change a later key's enumerability.
     for (u32 i = 0; i < key_count; i++) {
         MalKey key;
@@ -1464,14 +1462,6 @@ bool mal_builtin_object_enumeration_snapshot(MalVm *vm, MalValue callee, MalValu
 #endif
     if (!mal_builtin_object_enumeration_capture(vm, target, kind, elements, capacity, count_out) &&
         !mal_builtin_object_enumeration_observe(vm, target, kind, elements, capacity, count_out)) return false;
-    switch (kind) {
-        case MAL_OBJECT_ENUMERATION_KEYS: MAL_PERF_COUNT(object_keys_snapshot_admissions); break;
-        case MAL_OBJECT_ENUMERATION_VALUES: MAL_PERF_COUNT(object_values_snapshot_admissions); break;
-        case MAL_OBJECT_ENUMERATION_ENTRIES: MAL_PERF_COUNT(object_entries_snapshot_admissions); break;
-        case MAL_OBJECT_ENUMERATION_NAMES: MAL_PERF_COUNT(object_names_snapshot_admissions); break;
-        case MAL_OBJECT_ENUMERATION_SYMBOLS: MAL_PERF_COUNT(object_symbols_snapshot_admissions); break;
-        case MAL_OBJECT_ENUMERATION_OWN_KEYS: MAL_PERF_COUNT(object_own_keys_snapshot_admissions); break;
-    }
     return true;
 }
 
@@ -1481,7 +1471,6 @@ MalValue mal_builtin_object_enumeration_entry(MalVm *vm, MalValue *elements, u32
     if (mal_value_is_string(entry[0])) {
         entry[0] = mal_value_from_array_object(mal_intrinsic_new_dense_pair(vm, entry[0], entry[1]));
         entry[1] = MAL_VALUE_UNDEFINED;
-        MAL_PERF_COUNT(object_entries_snapshot_pair_materializations);
     }
     return entry[0];
 }
@@ -1546,14 +1535,6 @@ static bool mal_builtin_object_enumeration_count_target(MalValue target, MalObje
 bool mal_builtin_object_enumeration_count(MalValue callee, MalValue target, bool locked, MalObjectEnumerationKind kind, u32 *count_out) {
     if (!mal_builtin_object_enumeration_callee_matches(callee, locked, kind) ||
         !mal_builtin_object_enumeration_count_target(target, kind, count_out)) return false;
-    switch (kind) {
-        case MAL_OBJECT_ENUMERATION_KEYS: MAL_PERF_COUNT(object_keys_count_admissions); break;
-        case MAL_OBJECT_ENUMERATION_VALUES: MAL_PERF_COUNT(object_values_count_admissions); break;
-        case MAL_OBJECT_ENUMERATION_ENTRIES: MAL_PERF_COUNT(object_entries_count_admissions); break;
-        case MAL_OBJECT_ENUMERATION_NAMES: MAL_PERF_COUNT(object_names_count_admissions); break;
-        case MAL_OBJECT_ENUMERATION_SYMBOLS: MAL_PERF_COUNT(object_symbols_count_admissions); break;
-        case MAL_OBJECT_ENUMERATION_OWN_KEYS: MAL_PERF_COUNT(object_own_keys_count_admissions); break;
-    }
     return true;
 }
 
@@ -2521,7 +2502,6 @@ static inline MalValue mal_builtin_object_to_string_common(MalVm *vm, MalValue v
     }
     MalValue result = mal_builtin_object_watched_tag_result(vm, prototype);
     if (mal_value_is_empty(result)) return MAL_VALUE_EMPTY;
-    MAL_PERF_COUNT(object_to_string_common_receivers);
     return mal_value_is_undefined(result)
         ? mal_value_from_string(mal_intrinsic_static_ascii(vm, tag))
         : result;
@@ -2678,9 +2658,7 @@ static MalValue mal_builtin_object_from_entries(MalVm *vm, MalValue this_value, 
             goto done;
         }
 
-        if (borrowed_pair) {
-            MAL_PERF_COUNT(object_from_entries_borrowed_pairs);
-        } else {
+        if (!borrowed_pair) {
             if (!mal_value_is_object(roots[1])) {
                 mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Iterator value is not an entry object");
                 mal_vm_iterator_close(vm, &record);
@@ -2768,7 +2746,6 @@ static MalValue mal_builtin_object_group_by(MalVm *vm, MalValue this_value, cons
         mal_vm_prepare_builtin_callback(vm, roots[1], &runtime_callback);
     if (nominated) {
         vm->exact_script_call = &runtime_callback;
-        MAL_PERF_COUNT(object_group_by_runtime_callback_nominations);
     }
     MalValue ret = mal_value_new_undefined();
     f64 index = 0.0;

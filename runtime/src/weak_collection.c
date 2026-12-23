@@ -78,7 +78,6 @@ static u32 mal_weak_find(const MalWeakStorage *storage, usize width, MalValue ke
         MalHashMask matches = mal_hash_group_match(storage->controls + probe.group, mal_hash_tag(hash));
         while (matches != 0) {
             u32 slot = probe.group + mal_hash_mask_first(matches);
-            MAL_PERF_COUNT(hash_index_candidates);
             if (mal_weak_row(storage, width, slot)[0] == key) return slot;
             matches &= matches - 1;
         }
@@ -101,7 +100,6 @@ static void mal_weak_rebuild(MalWeakStorage *storage, usize width, u32 capacity)
     u8 *controls = (u8 *) buckets + (usize) capacity * width;
     memset(controls, MAL_HASH_EMPTY, capacity);
     u32 limit = storage->buckets == nullptr ? storage->size : storage->capacity;
-    MAL_PERF_ADD(weak_storage_rebuild_scan_slots[width == MAL_WEAK_MAP_WIDTH], limit);
     for (u32 i = 0; i < limit; i++) {
         if (!mal_weak_live(storage, i)) continue;
         MalValue *row = mal_weak_row(storage, width, i);
@@ -132,7 +130,6 @@ static void mal_weak_maintain(MalWeakStorage *storage, usize width, bool after_f
             memcpy((u8 *) storage->small + (usize) next++ * width,
                 mal_weak_row(storage, width, scanned), width);
         }
-        MAL_PERF_ADD(weak_storage_demotion_scan_slots[width == MAL_WEAK_MAP_WIDTH], scanned);
         gc_free_raw(mal_gc_current_heap(), storage->buckets);
         storage->buckets = nullptr;
         storage->controls = nullptr;
@@ -234,8 +231,6 @@ static bool mal_weak_reserve(MalWeakStorage **entries, usize width, usize desire
 static usize mal_weak_retain(MalWeakStorage *storage, usize width, bool (*keep)(MalValue)) {
     if (storage == nullptr) return 0;
     usize before = storage->size;
-    MAL_PERF_ADD(weak_storage_filter_scan_slots[width == MAL_WEAK_MAP_WIDTH],
-        mal_weak_storage_scan_slots(storage));
     if (storage->buckets == nullptr) {
         for (u32 i = 0; i < storage->size;) {
             if (keep(mal_weak_row(storage, width, i)[0])) i++;
@@ -258,7 +253,7 @@ MalWeakMapObject *mal_weak_map_object_new(MalHeap *heap, MalObject *prototype) {
     MalWeakMapObject *map = mal_heap_alloc(heap, sizeof(MalWeakMapObject), MAL_HEAP_WEAK_MAP_OBJECT);
     mal_object_init_deferred(heap, &map->object, prototype);
     map->entries = nullptr;
-    mal_perf_collection_new(map, MAL_PERF_COLLECTION_WEAK_MAP, heap->epoch);
+    mal_perf_collection_new(map, MAL_PERF_COLLECTION_WEAK_MAP);
     return map;
 }
 
@@ -274,7 +269,7 @@ static MalValue mal_weak_map_store(MalWeakMapObject *map, MalValue key, MalValue
     mal_gc_card(&map->object.header, key);
     mal_gc_card(&map->object.header, value);
     if (inserted) mal_perf_collection_key_value(map, key);
-    mal_perf_collection_mutation(map, map->entries->size);
+    mal_perf_collection_mutation(map);
     return value;
 }
 
@@ -305,7 +300,7 @@ bool mal_weak_map_object_has(const MalWeakMapObject *map, MalValue key) {
 
 bool mal_weak_map_object_delete(MalWeakMapObject *map, MalValue key) {
     if (!mal_weak_delete(map->entries, MAL_WEAK_MAP_WIDTH, key)) return false;
-    mal_perf_collection_mutation(map, map->entries->size);
+    mal_perf_collection_mutation(map);
     return true;
 }
 
@@ -326,7 +321,7 @@ MalWeakSetObject *mal_weak_set_object_new(MalHeap *heap, MalObject *prototype, b
         set->entries->in_owner = true;
         MAL_PERF_COUNT(weak_storage_descriptors[0]);
     }
-    mal_perf_collection_new(set, MAL_PERF_COLLECTION_WEAK_SET, heap->epoch);
+    mal_perf_collection_new(set, MAL_PERF_COLLECTION_WEAK_SET);
     return set;
 }
 
@@ -338,7 +333,7 @@ void mal_weak_set_object_add(MalWeakSetObject *set, MalValue key) {
     if (!inserted) return;
     mal_gc_card(&set->object.header, key);
     mal_perf_collection_key_value(set, key);
-    mal_perf_collection_mutation(set, set->entries->size);
+    mal_perf_collection_mutation(set);
 }
 
 bool mal_weak_set_object_has(const MalWeakSetObject *set, MalValue key) {
@@ -348,7 +343,7 @@ bool mal_weak_set_object_has(const MalWeakSetObject *set, MalValue key) {
 
 bool mal_weak_set_object_delete(MalWeakSetObject *set, MalValue key) {
     if (!mal_weak_delete(set->entries, MAL_WEAK_SET_WIDTH, key)) return false;
-    mal_perf_collection_mutation(set, set->entries->size);
+    mal_perf_collection_mutation(set);
     return true;
 }
 

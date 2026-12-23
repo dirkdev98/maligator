@@ -141,10 +141,10 @@ describe("sanitizer runner", () => {
 		expect(
 			isCanonicalTestEnvironmentChild(
 				marker,
-				{ MAL_INTERP: "1" },
+				{ MAL_GC_STRESS: "1" },
 				{
 					[marker]: "1",
-					MAL_INTERP: "1",
+					MAL_GC_STRESS: "1",
 					PATH: "/bin",
 				},
 			),
@@ -155,7 +155,7 @@ describe("sanitizer runner", () => {
 				{},
 				{
 					[marker]: "1",
-					MAL_INTERP: "1",
+					MAL_GC_STRESS: "1",
 					PATH: "/bin",
 				},
 			),

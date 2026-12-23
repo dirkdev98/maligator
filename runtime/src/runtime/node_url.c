@@ -131,22 +131,6 @@ static MalValue url_constructor(
     return url_new_instance(vm, mal_value_from_object(prototype));
 }
 
-static bool url_get_string(MalVm *vm, MalValue object, const char *name, MalString **out) {
-    MalValue value;
-    if (!mal_vm_get_property(vm, object,
-            mal_intrinsic_string_key(vm, (const byte *) name), &value)) return false;
-    if (mal_value_is_null(value) || mal_value_is_undefined(value)) return true;
-    if (!mal_vm_to_string(vm, value, out)) return false;
-    return true;
-}
-
-static void url_append_property(
-    MalVm *vm, MalValue object, const char *name, UrlBuffer *buffer) {
-    MalString *string = nullptr;
-    if (!url_get_string(vm, object, name, &string) || string == nullptr) return;
-    url_buffer_append(buffer, mal_string_code_units(string), mal_string_length(string));
-}
-
 static MalValue url_parse(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee);

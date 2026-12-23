@@ -4358,8 +4358,6 @@ static MalValue intl_collator_locale_compare_prepared_range(MalVm *vm, MalValue 
         (const uint16_t *) left_units, length,
         (const uint16_t *) mal_string_code_units(right), mal_string_length(right), &hit);
     free(scratch);
-    if (hit) MAL_PERF_COUNT(intl_collation_cache_hits);
-    else MAL_PERF_COUNT(intl_collation_cache_misses);
     if (order < -1 || order > 1) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "could not create collator for locale");
         goto done;

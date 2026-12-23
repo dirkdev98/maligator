@@ -197,7 +197,6 @@ static bool mal_promise_settle_internal(
     if (mal_value_is_promise_object(roots[1])) {
         if (mal_value_is_callable(roots[2]) &&
             mal_promise_is_canonical_intrinsic(vm, roots[1], roots[2])) {
-            MAL_PERF_COUNT(promise_native_adoption_hits);
             mal_vm_enqueue_promise_adoption_job(
                 vm,
                 roots[2],
@@ -207,7 +206,6 @@ static bool mal_promise_settle_internal(
             mal_gc_unroot(&span);
             return false;
         }
-        MAL_PERF_COUNT(promise_native_adoption_guard_fallbacks);
     }
 
     if (!mal_value_is_callable(roots[2])) {
@@ -551,7 +549,6 @@ void mal_promise_perform_await(
     MalValue state_value = mal_value_from_heap(state);
 
     mal_promise_mark_handled(vm, promise);
-    MAL_PERF_COUNT(promise_await_typed_continuations);
 
     switch (promise->state) {
         case MAL_PROMISE_PENDING:
@@ -833,9 +830,7 @@ static MalValue mal_promise_prototype_then(MalVm *vm, MalValue this_value, const
     MalValue constructor;
     if (mal_promise_is_canonical_intrinsic(vm, this_value, callee)) {
         constructor = vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR];
-        MAL_PERF_COUNT(promise_intrinsic_species_hits);
     } else {
-        MAL_PERF_COUNT(promise_guarded_fallbacks);
         constructor = mal_promise_species_constructor(vm, this_value);
         if (vm->completion.kind == MAL_COMPLETION_THROW) {
             return mal_value_new_undefined();
@@ -927,7 +922,6 @@ static MalValue mal_promise_resolve_static(MalVm *vm, MalValue this_value, const
     if (mal_value_is_promise_object(x)) {
         if (this_value == vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR] &&
             mal_promise_is_canonical_intrinsic(vm, x, this_value)) {
-            MAL_PERF_COUNT(promise_resolve_identity_hits);
             return x;
         }
         MalValue x_constructor;
@@ -1141,11 +1135,9 @@ static bool mal_promise_invoke_then(
                 roots[2],
                 MAL_VALUE_EMPTY,
                 vm->intrinsics[MAL_INTRINSIC_PROMISE_CONSTRUCTOR]);
-            MAL_PERF_COUNT(promise_discarded_dependent_registrations);
             mal_gc_unroot(&span);
             return true;
         }
-        MAL_PERF_COUNT(promise_guarded_fallbacks);
     }
     if (!mal_vm_get_property(vm, roots[0], mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_THEN), &roots[3])) {
         mal_gc_unroot(&span);
@@ -1327,7 +1319,6 @@ void mal_promise_combinator_continue(
         mal_promise_fulfill(vm, promise, state->values);
     } else {
         // A then added after admission still participates in resolving the result Array.
-        MAL_PERF_COUNT(promise_guarded_fallbacks);
         mal_promise_settle_internal(vm, state->promise, false, state->values);
     }
 }

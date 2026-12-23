@@ -429,9 +429,7 @@ u64 mal_string_hash_slow(const MalString *string);
  * read at the call site; first hashes retain traversal out of line.
  */
 static inline u64 mal_string_hash(const MalString *string) {
-    MAL_PERF_COUNT(string_hash_calls);
     if (string->hash_valid) {
-        MAL_PERF_COUNT(string_hash_cached_hits);
         return string->hash;
     }
     return mal_string_hash_slow(string);
@@ -452,11 +450,9 @@ static inline __attribute__((always_inline)) bool mal_string_equals_constant_len
 ) {
     MAL_PERF_COUNT(string_equals_calls);
     if (left == right) {
-        MAL_PERF_COUNT(string_pointer_hits);
         return true;
     }
     if (left->length != right_length) {
-        MAL_PERF_COUNT(string_length_misses);
         return false;
     }
     // Interning keeps one atom per content, so two different atoms differ.
@@ -478,11 +474,9 @@ static inline __attribute__((always_inline)) bool mal_string_equals_constant(
 ) {
     MAL_PERF_COUNT(string_equals_calls);
     if (string->length != length) {
-        MAL_PERF_COUNT(string_length_misses);
         return false;
     }
     if (string == constant) {
-        MAL_PERF_COUNT(string_pointer_hits);
         return true;
     }
     // Interning keeps one atom per content, so two different atoms differ.
