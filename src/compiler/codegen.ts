@@ -634,7 +634,7 @@ function mayCalls(
 }
 
 /**
- * The versions of one body, as `emit` describes them, and how each places its
+ * The versions of one body, as `encode` describes them, and how each places its
  * values. The int32 and doubles versions differ only in the representation of the
  * speculated int32 values, so they share one allocation in which each such value
  * also gets a place for its double: every other value has the same place in both,
@@ -894,20 +894,19 @@ export function generate(
 	inputs: CodegenInputs,
 	options: CodegenOptions = {},
 ): MachineFunction {
-	const mode = options.allocation ?? "linear-scan";
 	const analysis = FamilyAnalysis.begin(ir, "arm64");
+	const plan = planFunction(ir, analysis, inputs, options);
+	let machine: MachineFunction;
 	try {
-		return emit(ir, analysis, inputs, mode, false, options);
+		machine = encode(ir, analysis, plan, inputs, false, options);
 	} catch (error) {
-		// Conditional branches reach 1 MiB; a body beyond that takes the far forms. The
-		// second attempt gets the buffer of the first one and keeps its answers.
-		if (error instanceof RangeError && error.message.includes("displacement")) {
-			analysis.handOver();
-			const retry = FamilyAnalysis.begin(ir, "arm64");
-			return emit(ir, retry, inputs, mode, true, options);
-		}
-		throw error;
+		// Conditional branches reach 1 MiB; a body beyond that takes the far forms.
+		if (!(error instanceof RangeError && error.message.includes("displacement")))
+			throw error;
+		machine = encode(ir, analysis, plan, inputs, true, options);
 	}
+	analysis.finish();
+	return machine;
 }
 
 interface ExitRequest {
@@ -918,41 +917,30 @@ interface ExitRequest {
 }
 
 /**
- * Up to three versions of the body share one frame: the first speculates int32
- * values and call results, the second only call results, the third nothing. A failed
- * int32 speculation exits to the second, a call that may have returned something else
- * to the third, so each exit lands in a version whose assumptions still hold. A
- * version is emitted only when an exit targets it.
- *
- * The doubles version holds only the blocks an exit reaches while a speculated
- * int32 value is live. Its edges into any other block rejoin the first version
- * there: no speculated value crosses them, and every other value has the same
- * place and representation in both, so the first version's code continues as is.
- * A loop counter that may overflow thus costs a second copy of its loop, not of
- * the function.
+ * Everything the code of a function follows from except how far its branches reach: the
+ * versions of the body, and where the frame that they share keeps what. Encoding only
+ * reads it, so a function that needs far branches is encoded again from the same plan.
  */
-function emit(
+type FunctionPlan = ReturnType<typeof planFunction>;
+
+function planFunction(
 	ir: FamilyIr,
 	analysis: FamilyAnalysis,
 	inputs: CodegenInputs,
-	mode: AllocationMode,
-	far: boolean,
 	options: CodegenOptions,
-): MachineFunction {
-	const baseline = options.baseline === true;
-	const realms = options.realms === true;
-	const heapType = realms ? RealmHeapType : HeapType;
+) {
 	const { scratch } = analysis;
 	const body = analyzeBody(ir, analysis);
 	const vectorReads = argumentVectorReads(ir, analysis.uses);
 	const optional = new OptionalRevisits(inputs.revisits);
-	const { first, doubles, generic, live, ...allocation } = planVersions(
+	const versions = planVersions(
 		ir,
 		body,
-		mode,
+		options.allocation ?? "linear-scan",
 		optional,
 		scratch,
 	);
+	const { first, doubles, generic, live } = versions;
 
 	const sites = layoutSites(ir);
 	const stateful = sites.siteCount + sites.keyCount > 0;
@@ -1010,8 +998,8 @@ function emit(
 	const takesVector = takes === undefined && (ir.kind !== "module" || resumable);
 	const regionBase = passedSlot + (takesVector ? REGISTER_ARGUMENTS * 8 : 0);
 	const capacity = resumable ? ir.a[ir.op.indexOf(Op.Resume)]! : 0;
-	const savedGeneral = [VM, ...allocation.savedGeneral];
-	const savedDouble = allocation.savedDouble;
+	const savedGeneral = [VM, ...versions.savedGeneral];
+	const savedDouble = versions.savedDouble;
 	// A loop that calls nothing never reaches a function entry, so each loop header
 	// polls the entry limit too. In reverse postorder, an edge that does not go
 	// forward enters a loop header.
@@ -1084,6 +1072,120 @@ function emit(
 				ir.position[0] ?? 0,
 			);
 	}
+
+	return {
+		/** How many `OptionalRevisits` are left, for each attempt to encode the function. */
+		revisits: optional.left,
+		body,
+		vectorReads,
+		first,
+		doubles,
+		generic,
+		live,
+		sites,
+		stateful,
+		regions,
+		argsSlot,
+		argcSlot,
+		envSlot,
+		thisSlot,
+		receiverSlot,
+		methodSlot,
+		stateSlot,
+		invocationSlot,
+		resumable,
+		invocation,
+		takes,
+		passedSlot,
+		takesVector,
+		regionBase,
+		capacity,
+		savedGeneral,
+		savedDouble,
+		loopHeader,
+		callerSaved,
+		pollSlot,
+		saveBase,
+		pollBase,
+		loopChecks,
+		proofBase,
+		slot,
+		rootBase,
+		enterStateSlot,
+		exitRoots,
+		rootCapacity,
+		frameSize,
+	};
+}
+
+/**
+ * Up to three versions of the body share one frame: the first speculates int32
+ * values and call results, the second only call results, the third nothing. A failed
+ * int32 speculation exits to the second, a call that may have returned something else
+ * to the third, so each exit lands in a version whose assumptions still hold. A
+ * version is emitted only when an exit targets it.
+ *
+ * The doubles version holds only the blocks an exit reaches while a speculated
+ * int32 value is live. Its edges into any other block rejoin the first version
+ * there: no speculated value crosses them, and every other value has the same
+ * place and representation in both, so the first version's code continues as is.
+ * A loop counter that may overflow thus costs a second copy of its loop, not of
+ * the function.
+ */
+function encode(
+	ir: FamilyIr,
+	analysis: FamilyAnalysis,
+	plan: FunctionPlan,
+	inputs: CodegenInputs,
+	far: boolean,
+	options: CodegenOptions,
+): MachineFunction {
+	const baseline = options.baseline === true;
+	const realms = options.realms === true;
+	const heapType = realms ? RealmHeapType : HeapType;
+	const { scratch } = analysis;
+	const optional = new OptionalRevisits(plan.revisits);
+	const {
+		body,
+		vectorReads,
+		first,
+		doubles,
+		generic,
+		live,
+		sites,
+		stateful,
+		regions,
+		argsSlot,
+		argcSlot,
+		envSlot,
+		thisSlot,
+		receiverSlot,
+		methodSlot,
+		stateSlot,
+		invocationSlot,
+		resumable,
+		invocation,
+		takes,
+		passedSlot,
+		takesVector,
+		regionBase,
+		capacity,
+		savedGeneral,
+		savedDouble,
+		loopHeader,
+		callerSaved,
+		pollSlot,
+		saveBase,
+		pollBase,
+		loopChecks,
+		proofBase,
+		slot,
+		rootBase,
+		enterStateSlot,
+		exitRoots,
+		rootCapacity,
+		frameSize,
+	} = plan;
 
 	const asm = new Assembler();
 	const exceptionExit = asm.label();
@@ -5094,7 +5196,6 @@ function emit(
 	epilogue();
 
 	const { code, relocations } = asm.finish();
-	analysis.finish();
 	const table = positionTableBytes(inputs.positions);
 	const text = new Uint8Array(code.length + table.length);
 	text.set(code);

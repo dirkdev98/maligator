@@ -11,6 +11,7 @@ import type {
 	AnalysisReport,
 	Question,
 } from "../../src/compiler/analysis.ts";
+import { GUARDED_READ_BYTES } from "../../src/compiler/codegen.ts";
 import {
 	analyzeModule,
 	emitFamily,
@@ -332,19 +333,61 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 		},
 	);
 
-	test("arm64 emits f again with far branches without asking again", () => {
-		let module!: AnalyzedModule;
-		const reports = observed(() => {
-			module = lower(
-				`export function f(g, c) { if (c) { ${"g.a; ".repeat(12_000)} } return c }`,
-			);
-			emit(module, "f", ARM64);
+	describe("arm64 encodes a function again when a branch in it can't reach", () => {
+		/** Makes the way around it longer than the 1 MiB that a conditional branch reaches. */
+		const FAR = "g.a; ".repeat(12_000);
+
+		test.each([
+			["one version", `export function f(g, c) { if (c) { ${FAR} } return c }`, []],
+			[
+				"versions for int32 values, doubles and any result",
+				`export function f(g, c, x) { let n = 0; while (g()) { n = n + 1; c = c + Math.sqrt(x) } if (c) { ${FAR} } return n }`,
+				["types", "speculativeTypes"],
+			],
+		] as const)("from the one plan of %s", (_, source, assumptions) => {
+			let object!: Uint8Array;
+			const reports = observed(() => {
+				const module = lower(source);
+				const summary = module.outline.families.find((entry) => entry.name === "f")!;
+				const inputs = localInputs(module.outline, summary);
+				({ object } = emitFamily(module, "f", inputs, ARM64));
+			});
+			expect(object.length).toBeGreaterThan(1024 * 1024);
+			const attempts = reports.filter(({ consumer }) => consumer === "arm64");
+			expect(attempts.map(({ ended }) => ended)).toEqual(["finished"]);
+			const { questions } = attempts[0]!;
+			for (const question of ["int32", "ranges"] as const)
+				expect(questions[question].computations, question).toBe(1);
+			for (const question of assumptions)
+				expect(questions[question].requests, question).toBe(1);
 		});
-		const attempts = reports.filter(({ consumer }) => consumer === "arm64");
-		expect(attempts.map(({ ended }) => ended)).toEqual(["handed over", "finished"]);
-		const shared = sharedComputations(reports, module.family("f"));
-		expect(shared).not.toEqual([]);
-		expect(new Set(shared)).toEqual(new Set([1]));
+
+		test("and gives it the guards that the first attempt had", () => {
+			/** Emits a method with more private reads than guards, with `revisits` to choose them. */
+			const guarded = (between: string, revisits: number) => {
+				const module = lower(
+					`export class Box { #p = 1; read(g, c) { if (c) { ${between} } ${"g(this.#p); ".repeat(8)} } }`,
+				);
+				const summary = module.outline.families.find(({ name }) =>
+					name.includes("read"),
+				)!;
+				const limited: AnalyzedModule = {
+					...module,
+					revisits: () => revisits,
+					growth: () => ({ operations: 4, bytes: 4 * GUARDED_READ_BYTES }),
+				};
+				const inputs = localInputs(module.outline, summary);
+				return sha256(emitFamily(limited, summary.name, inputs, ARM64).object);
+			};
+			const plenty = 1_000;
+			const all = guarded("", plenty);
+			let enough = 0;
+			while (guarded("", enough) !== all) enough++;
+			expect(enough).toBeGreaterThan(0);
+			const allFar = guarded(FAR, plenty);
+			expect(guarded(FAR, enough)).toBe(allFar);
+			expect(guarded(FAR, enough - 1)).not.toBe(allFar);
+		});
 	});
 
 	test("what one family left does not change another family's object", () => {

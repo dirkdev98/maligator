@@ -360,9 +360,8 @@ export class OptionalRevisits {
  * An analysis ends when a pass replaces its revision, when its consumer finishes or
  * hands over, and when the worker begins another one first. The optimizer hands over:
  * a backend starts with what was computed about the SSA it returned, also when other
- * families were compiled in between. So does a backend that emits a family again.
- * Linking replaces callees without moving an operation, so what it returns starts with what
- * that leaves true (`relink`).
+ * families were compiled in between. Linking replaces callees without moving an operation,
+ * so what it returns starts with what that leaves true (`relink`).
  *
  * A consumer that could do without the types passes the quota that they may take from. It
  * pays the same for types that an earlier consumer left, since whether those are still there
