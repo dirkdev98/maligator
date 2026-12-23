@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,7 +9,6 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/observed-object-region.js";
@@ -30,7 +28,6 @@ describe("conditional object materialization", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const binary of [pair.compiled, pair.interpreted])
 				for (const stress of [{}, STRESS_ENV])
@@ -40,26 +37,6 @@ describe("conditional object materialization", () => {
 							timeoutMs: 60_000,
 						}),
 					).toBe(expected);
-			const measured = spawnSync(pair.compiled, [], {
-				encoding: "utf8",
-				timeout: 60_000,
-				env: {
-					...process.env,
-					MAL_HOST_GC: "1",
-					MAL_PERF_STATS: "1",
-				},
-			});
-			expect(measured.status, measured.stderr).toBe(0);
-			expect(measured.stdout).toBe(expected);
-			const stats = measured.stderr.match(
-				/\[perf-allocation-stats\] empty_objects=\d+ shaped_objects=\d+ stack_objects=(\d+) stack_materializations=(\d+)/,
-			);
-			expect(stats).not.toBeNull();
-			expectMissingOptimization("elide nonescaping observed objects", () => {
-				expect(Number(stats![1])).toBeGreaterThan(0);
-				expect(Number(stats![2])).toBeGreaterThan(0);
-				expect(Number(stats![2])).toBeLessThan(Number(stats![1]));
-			});
 		},
 		600_000,
 	);

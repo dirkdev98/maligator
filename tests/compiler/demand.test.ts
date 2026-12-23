@@ -1,7 +1,9 @@
 import { describe, expect, test } from "vitest";
+import { OptionalRevisits } from "../../src/compiler/analysis.ts";
+import { describeCalls } from "../../src/compiler/calls.ts";
 import { isGuardedCall, Op } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
-import { planUse as planUseOf } from "./program.ts";
+import { analyzeProgram, planUse as planUseOf, watched } from "./program.ts";
 
 /**
  * What a family asks of a value decides what has to exist. Each case reads the
@@ -196,6 +198,86 @@ ${each(callers, (at) => `export function use${at || ""}(list) { return ends(list
 		expect(makes((at) => `list[${at}]`, 1)).toBe(true);
 		expect(makes((at) => `list[${at}]`, 2)).toBe(false);
 		expect(makes((at) => `list.p${at}`, 1)).toBe(false);
+	});
+});
+
+/**
+ * Owner: J. Many results can meet the same phis, and what is asked behind those has one
+ * answer for all of them.
+ */
+describe("what is asked of results that meet at phis is found out once", () => {
+	const place = "function place(n) { return { line: n | 0, column: n * 2 } }\n";
+	const each = (count: number, text: (at: number) => string) =>
+		Array.from({ length: count }, (_, at) => text(at)).join("\n");
+
+	/** The operations and phi inputs that describing the calls of `use` reads, and whether one asks for fields. */
+	function describing(source: string, revisits: number) {
+		const module = analyzeProgram(new Map([["main.js", source]]), "main.js").get(
+			"main.js",
+		)!;
+		const { owner } = module.outline.families.find(({ name }) => name === "use")!;
+		const ir = module.family("use");
+		let reads = 0;
+		const look = () => reads++;
+		const described = describeCalls(
+			new Map([
+				[
+					"use",
+					{
+						ir: { ...ir, op: watched(ir.op, look), operands: watched(ir.operands, look) },
+						owner,
+						revisits: new OptionalRevisits(revisits),
+					},
+				],
+			]),
+		);
+		const requests = described.get("use")?.calls.requests ?? [];
+		return { reads, asks: requests.some(({ consumes }) => consumes?.demand) };
+	}
+
+	const updated = (joins: number, value: (at: number) => string, use: string) =>
+		`${place}export function use(n) {
+	let at = ${value(0)}
+	${each(joins, (at) => `if (n === ${at}) at = ${value(at)}`)}
+	return ${use}
+}`;
+	const call = (at: number) => `place(${at})`;
+
+	test.each<readonly [name: string, source: (count: number) => string]>([
+		["read behind them", (count) => updated(count, call, "at.line")],
+		["returned behind them", (count) => updated(count, call, "at")],
+		[
+			"literals returned behind them",
+			(count) => updated(count, (at) => `{ line: ${at} }`, "at"),
+		],
+		[
+			"many phis of one join",
+			(count) => `${place}export function use(n) {
+	let ${Array.from({ length: count }, (_, at) => `p${at}`).join(", ")}
+	if (n) { ${each(count, (at) => `p${at} = place(${at})`)} } else { ${each(count, (at) => `p${at} = place(n)`)} }
+	return [${each(count, (at) => `p${at}.line,`)}]
+}`,
+		],
+	])("%s", (_, source) => {
+		const [half, whole] = [80, 160].map(
+			(count) => describing(source(count), Infinity).reads,
+		);
+		expect(whole).toBeLessThan(2.5 * half!);
+	});
+
+	test("nothing is followed to a phi once the function's quota is spent", () => {
+		const joins = 60;
+		const source = updated(joins, call, `[${each(2 * joins, () => "at.line,")}]`);
+		const none = describing(source, 0);
+		const all = describing(source, Infinity);
+		expect(none.asks).toBe(false);
+		expect(all.asks).toBe(true);
+		expect(all.reads - none.reads).toBeGreaterThan(joins);
+		for (const quota of [1, 8, 40]) {
+			const { asks, reads } = describing(source, quota);
+			expect(asks).toBe(false);
+			expect(reads - none.reads, `with ${quota} left`).toBeLessThanOrEqual(4 * quota);
+		}
 	});
 });
 

@@ -3,7 +3,7 @@ import type { OptionalRevisits } from "./analysis.ts";
 import { familyBytes, FRAME_BYTES, MOVE_BYTES, operationBytes } from "./code-size.ts";
 import { refusedCopies, varyingArguments } from "./copies.ts";
 import type { CopyableBody } from "./copies.ts";
-import { CarriedFields, demandOf, MAX_JOINED, onlyRefusesNullish } from "./demand.ts";
+import { Demands, onlyRefusesNullish } from "./demand.ts";
 import type { Demand } from "./demand.ts";
 import { CommonJSParameter, COMMONJS_WRAPPER } from "./graph.ts";
 import { isBinary, isComparison, LAST_OP, Op, runtime } from "./ir.ts";
@@ -962,7 +962,7 @@ function requestsOf(
 	const sites: Array<Array<number>> = [];
 	const known = new Map<string, Array<number>>();
 	const refuses = refusedCopies(ir);
-	const carried = new CarriedFields(analysis, revisits);
+	const demands = new Demands(analysis, revisits);
 	for (const index of body.calls) {
 		const exact = ir.op[index] === Op.Call;
 		const named = exact ? calledFamily(ir, index) : undefined;
@@ -972,7 +972,7 @@ function requestsOf(
 				: [named]
 			: reader.originOf(body, ir.a[index]!);
 		if (callee === SEVERAL || callee.length === 0) continue;
-		const consumes = consumedResult(analysis, index, carried);
+		const consumes = consumedResult(analysis, index, demands);
 		const numbers = numbersPassed(ir, numbersIn, index, specializes);
 		// One answer serves every call of a request, so calls share one only when all they ask
 		// is equal, and whether they need a guard. The usual request is its one origin, which
@@ -1295,7 +1295,7 @@ function convertsOperands(op: number): boolean {
 function consumedResult(
 	analysis: FamilyAnalysis,
 	call: number,
-	carried: CarriedFields,
+	demands: Demands,
 ): ConsumedResult | undefined {
 	const { ir, uses } = analysis;
 	let kinds = false;
@@ -1319,17 +1319,15 @@ function consumedResult(
 	const reads = onlyFields && fields.length > 0;
 	const demanded =
 		ir.op[call] === Op.Call && ir.callees[ir.a[call]!]!.kind === "local"
-			? demandOf(analysis, call)
+			? demands.carried(call)
 			: undefined;
-	const asks =
-		demanded !== undefined && demanded.names.length > 0 && carried.pay(demanded);
-	if (!kinds && !reads && !asks) return undefined;
+	if (!kinds && !reads && demanded === undefined) return undefined;
 	const others = [...names].filter((name) => !fields.includes(name));
 	return {
 		...(kinds ? { kinds: true } : {}),
 		...(reads ? { fields: fields.sort() } : {}),
 		...(reads && others.length > 0 ? { others: others.sort() } : {}),
-		...(asks ? { demand: demanded.names } : {}),
+		...(demanded === undefined ? {} : { demand: demanded }),
 	};
 }
 
@@ -1371,6 +1369,7 @@ function resultOf(
 	const constructs: Array<Origin> = [];
 	const values: Array<number> = [];
 	const returned = new Set<number>();
+	const returns = new Returns(analysis);
 	/** The values that meet at phis before one is returned. */
 	let joined = 0;
 	for (let block = 0; block < ir.blocks; block++) {
@@ -1388,12 +1387,12 @@ function resultOf(
 			}
 			case Op.Call: {
 				const callee = calledFamily(ir, value);
-				if (callee === undefined || !onlyReturned(analysis, value)) return undefined;
+				if (callee === undefined || !returns.only(value)) return undefined;
 				calls.push(callee);
 				continue;
 			}
 			case Op.Runtime: {
-				if (ir.a[value] !== Runtime.construct || !onlyReturned(analysis, value)) break;
+				if (ir.a[value] !== Runtime.construct || !returns.only(value)) break;
 				const callee = reader.exactOf(body, ir.operands[ir.b[value]!]!);
 				if (callee === undefined) break;
 				constructs.push(callee);
@@ -1402,7 +1401,7 @@ function resultOf(
 			// An imported callee is a value until the family is linked.
 			case Op.CallValue: {
 				const callee = reader.exactOf(body, ir.a[value]!);
-				if (callee === undefined || !onlyReturned(analysis, value)) return undefined;
+				if (callee === undefined || !returns.only(value)) return undefined;
 				calls.push(callee);
 				continue;
 			}
@@ -1423,7 +1422,7 @@ function resultOf(
 		const kinds = kindsOf(analysis, value);
 		if (kinds === ANY) return undefined;
 		const fields =
-			ir.op[value] === Op.Object ? literalFields(analysis, value) : undefined;
+			ir.op[value] === Op.Object ? literalFields(analysis, returns, value) : undefined;
 		record &&= fields !== undefined && isUnwritten(analysis, value);
 		known = joinResults(known, { kinds, ...(fields === undefined ? {} : { fields }) });
 	}
@@ -1451,23 +1450,57 @@ function isUnwritten({ ir, uses }: FamilyAnalysis, literal: number): boolean {
 	return true;
 }
 
-/** Whether nothing reads `value` before the family returns it, directly or through phis. */
-function onlyReturned(analysis: FamilyAnalysis, value: number): boolean {
-	const { ir, uses } = analysis;
-	const seen = new Set([value]);
-	let joined = 0;
-	for (const item of seen)
-		for (let at = uses.userStart[item]!; at < uses.userStart[item + 1]!; at++) {
-			const user = uses.users[at]!;
-			if (ir.op[user] === Op.Jump) {
-				joined += ir.c[user]!;
-				if (joined > MAX_JOINED) return false;
-				let phi = ir.blockStart[ir.a[user]!]!;
-				for (let entry = 0; entry < ir.c[user]!; entry++, phi++)
-					if (ir.operands[ir.b[user]! + entry] === item) seen.add(phi);
-			} else if (ir.op[user] !== Op.Return) return false;
+/**
+ * Which values the family only returns, directly or through phis. The first value that
+ * meets a phi has each use and input of the phis looked at once, and that answers for
+ * every other one.
+ */
+class Returns {
+	readonly #analysis: FamilyAnalysis;
+	/** The phis that something reads before they are returned, or that lead to one. */
+	#read: ReadonlySet<number> | undefined;
+
+	constructor(analysis: FamilyAnalysis) {
+		this.#analysis = analysis;
+	}
+
+	/** Whether nothing reads `value` before the family returns it. */
+	only(value: number): boolean {
+		const { ir, uses } = this.#analysis;
+		let isTaken = false;
+		for (let at = uses.userStart[value]!; at < uses.userStart[value + 1]!; at++) {
+			const op = ir.op[uses.users[at]!];
+			if (op === Op.Jump) isTaken = true;
+			else if (op !== Op.Return) return false;
 		}
-	return true;
+		return !isTaken || this.behind(value);
+	}
+
+	/** The same for what the phis that take `value` do with it. */
+	behind(value: number): boolean {
+		const { takerStart, takers } = this.#analysis.takers;
+		this.#read ??= this.#findRead();
+		for (let at = takerStart[value]!; at < takerStart[value + 1]!; at++)
+			if (this.#read.has(takers[at]!)) return false;
+		return true;
+	}
+
+	#findRead(): ReadonlySet<number> {
+		const { ir, uses, phis } = this.#analysis;
+		const read = new Set<number>();
+		for (let block = 0; block < ir.blocks; block++)
+			for (let phi = ir.blockStart[block]!; ir.op[phi] === Op.Phi; phi++)
+				for (let at = uses.userStart[phi]!; at < uses.userStart[phi + 1]!; at++) {
+					const op = ir.op[uses.users[at]!];
+					if (op === Op.Jump || op === Op.Return) continue;
+					read.add(phi);
+					break;
+				}
+		for (const phi of read)
+			for (let entry = phis.phiStart[phi]!; entry < phis.phiStart[phi + 1]!; entry++)
+				if (ir.op[phis.phiValues[entry]!] === Op.Phi) read.add(phis.phiValues[entry]!);
+		return read;
+	}
 }
 
 /**
@@ -1477,6 +1510,7 @@ function onlyReturned(analysis: FamilyAnalysis, value: number): boolean {
  */
 function literalFields(
 	analysis: FamilyAnalysis,
+	returns: Returns,
 	literal: number,
 ): Record<string, number> | undefined {
 	const { ir } = analysis;
@@ -1486,7 +1520,7 @@ function literalFields(
 		if (kind !== "data") return undefined;
 		fields[name] = kindsOf(analysis, ir.operands[ir.b[literal]! + entry]!);
 	}
-	return fieldsAfterStores(analysis, [literal], fields);
+	return fieldsAfterStores(analysis, returns, [literal], fields);
 }
 
 /**
@@ -1495,12 +1529,14 @@ function literalFields(
  */
 function fieldsAfterStores(
 	analysis: FamilyAnalysis,
+	returns: Returns,
 	objects: Iterable<number>,
 	fields: Record<string, number>,
 ): Record<string, number> | undefined {
 	const { ir, uses } = analysis;
 	const seen = new Set(objects);
-	for (const object of seen)
+	for (const object of seen) {
+		let isTaken = false;
 		for (let at = uses.userStart[object]!; at < uses.userStart[object + 1]!; at++) {
 			const user = uses.users[at]!;
 			switch (ir.op[user]) {
@@ -1523,18 +1559,15 @@ function fieldsAfterStores(
 					)
 						return undefined;
 					break;
-				case Op.Jump: {
-					let phi = ir.blockStart[ir.a[user]!]!;
-					for (let entry = 0; entry < ir.c[user]!; entry++, phi++)
-						if (ir.operands[ir.b[user]! + entry] === object) {
-							if (!onlyReturned(analysis, phi)) return undefined;
-						}
+				case Op.Jump:
+					isTaken = true;
 					break;
-				}
 				default:
 					return undefined;
 			}
 		}
+		if (isTaken && !returns.behind(object)) return undefined;
+	}
 	return fields;
 }
 
@@ -1562,5 +1595,5 @@ function instanceOf(analysis: FamilyAnalysis): Record<string, number> | undefine
 	}
 	return Object.keys(fields).length === 0
 		? undefined
-		: fieldsAfterStores(analysis, objects, fields);
+		: fieldsAfterStores(analysis, new Returns(analysis), objects, fields);
 }

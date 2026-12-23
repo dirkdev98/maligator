@@ -1,6 +1,6 @@
 import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { reuseAvailableValues, Taken } from "./available.ts";
-import { demandOf } from "./demand.ts";
+import { Demands } from "./demand.ts";
 import { effectsOf, OBSERVABLE } from "./effects.ts";
 import {
 	compact,
@@ -678,7 +678,10 @@ const COUNTED_CALL = runtime("countedCall");
  * the array than its length. The reads of `Object`, its member and the length stay where
  * they are, so the call can still be of any function and return anything.
  */
-function countEnumerations(analysis: FamilyAnalysis): FamilyIr {
+function countEnumerations(
+	analysis: FamilyAnalysis,
+	{ revisits }: { readonly revisits: OptionalRevisits },
+): FamilyIr {
 	const { ir } = analysis;
 	const { names } = ir;
 	const object = names.indexOf("Object");
@@ -688,6 +691,7 @@ function countEnumerations(analysis: FamilyAnalysis): FamilyIr {
 		!(names.includes("keys") || names.includes("values"))
 	)
 		return ir;
+	const demands = new Demands(analysis, revisits);
 	const counted: Array<number> = [];
 	for (let call = 0; call < ir.length; call++) {
 		if (ir.op[call] !== Op.CallMethod || ir.c[call] !== 2) continue;
@@ -702,7 +706,7 @@ function countEnumerations(analysis: FamilyAnalysis): FamilyIr {
 			continue;
 		const name = names[ir.b[member]!];
 		if (name !== "keys" && name !== "values") continue;
-		const demanded = demandOf(analysis, call)?.names;
+		const demanded = demands.of(call);
 		if (demanded?.length === 1 && demanded[0] === "length") counted.push(call);
 	}
 	if (counted.length === 0) return ir;

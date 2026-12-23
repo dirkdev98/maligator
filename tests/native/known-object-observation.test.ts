@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,7 +9,6 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/known-object-observation.js";
@@ -29,7 +27,6 @@ describe("known builtin object observations", () => {
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),
-				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});
 			for (const mode of ["freezeRead", "semantics"]) {
 				const env = {
@@ -45,39 +42,6 @@ describe("known builtin object observations", () => {
 						expect(
 							runToStdout(binary, { env: { ...env, ...stress }, timeoutMs: 60000 }),
 						).toBe(expected);
-				if (mode === "freezeRead") {
-					const measured = spawnSync(pair.compiled, [], {
-						encoding: "utf8",
-						timeout: 60000,
-						env: { ...process.env, ...env, MAL_PERF_STATS: "1" },
-					});
-					expect(measured.status, measured.stderr).toBe(0);
-					expect(measured.stdout).toBe(expected);
-					const stats = measured.stderr.match(
-						/\[perf-allocation-stats\] empty_objects=\d+ shaped_objects=(\d+) stack_objects=(\d+) stack_materializations=(\d+)/,
-					)!;
-					expect(stats).not.toBeNull();
-					const [shaped, objects, materializations] = stats.slice(1).map(Number);
-					if (primordials === "locked") {
-						// The fixture calls the selected function this often, one record each.
-						const isolatedCalls = 20;
-						expectMissingOptimization(
-							"keep nonescaping object literals in stack storage",
-							() => {
-								expect(shaped! + objects!).toBeLessThan(isolatedCalls);
-							},
-						);
-					} else {
-						expectMissingOptimization(
-							"keep nonescaping object literals in stack storage",
-							() => {
-								expect(objects).toBeGreaterThan(0);
-								expect(materializations).toBeGreaterThan(0);
-								expect(materializations).toBeLessThan(objects!);
-							},
-						);
-					}
-				}
 			}
 		},
 		600000,

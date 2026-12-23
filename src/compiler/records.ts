@@ -1,51 +1,54 @@
 import type { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { MOVE_BYTES, operationBytes } from "./code-size.ts";
-import { forEachPhi, onlyRefusesNullish } from "./demand.ts";
+import { onlyRefusesNullish } from "./demand.ts";
 import { dominates, immediateDominators } from "./dominators.ts";
 import type { DominatorTree } from "./dominators.ts";
 import { EntryContradiction } from "./entries.ts";
 import { compact, isTerminator, Op, toGraph } from "./ir.ts";
 import type { FamilyIr, Graph } from "./ir.ts";
 
-/** Per operation that makes a record: the names of its fields. */
-type Makers = Map<number, ReadonlyArray<string>>;
+/** A call that an entry answers with the values of some fields in place of their object. */
+export interface SplitResult {
+	/** The symbol of that entry, which goes when the result can't be taken apart. */
+	readonly entry: string;
+	readonly fields: ReadonlyArray<string>;
+}
+
+/** The split results of a family, by the operation that makes the record. */
+export type SplitResults = ReadonlyMap<number, SplitResult>;
 
 /**
  * Leaves out the calls whose record cannot be taken apart: one that meets another value
  * at a phi, and one that returns several fields where a handler may read what its block
  * held when the call threw, since only the call may be the last operation there.
  */
-export function separableCalls(ir: FamilyIr, calls: Makers): Makers {
+export function separableCalls(
+	analysis: FamilyAnalysis,
+	calls: Map<number, SplitResult>,
+): SplitResults {
+	const { ir } = analysis;
 	let checked = false;
 	for (let index = ir.length - 1; index >= 0; index--)
 		if (isTerminator(ir.op[index]!)) checked = ir.op[index] === Op.Check;
-		else if (checked && (calls.get(index)?.length ?? 1) > 1) calls.delete(index);
+		else if (checked && (calls.get(index)?.fields.length ?? 1) > 1) calls.delete(index);
 	if (calls.size === 0 || !ir.op.includes(Op.Phi)) return calls;
-	const inputs = new Map<number, Array<number>>();
-	const takers = new Map<number, Array<number>>();
-	const add = (lists: Map<number, Array<number>>, key: number, value: number) => {
-		const known = lists.get(key);
-		if (known === undefined) lists.set(key, [value]);
-		else known.push(value);
-	};
-	for (let index = 0; index < ir.length; index++)
-		if (ir.op[index] === Op.Jump)
-			forEachPhi(ir, index, (phi, input) => {
-				add(inputs, phi, input);
-				add(takers, input, phi);
-			});
+	const { phiStart, phiValues } = analysis.phis;
+	const { takerStart, takers } = analysis.takers;
+	const inputsOf = (value: number) =>
+		phiValues.subarray(phiStart[value], phiStart[value + 1]);
+	const takersOf = (value: number) =>
+		takers.subarray(takerStart[value], takerStart[value + 1]);
 	const joined = new Set<number>();
-	for (const call of calls.keys())
-		for (const phi of takers.get(call) ?? []) joined.add(phi);
-	for (const phi of joined) for (const next of takers.get(phi) ?? []) joined.add(next);
+	for (const call of calls.keys()) for (const phi of takersOf(call)) joined.add(phi);
+	for (const phi of joined) for (const next of takersOf(phi)) joined.add(next);
 	const whole = new Set<number>();
 	for (const phi of joined)
-		if (!inputs.get(phi)!.every((input) => calls.has(input) || joined.has(input)))
+		if (!inputsOf(phi).every((input) => calls.has(input) || joined.has(input)))
 			whole.add(phi);
 	for (const value of whole) {
 		calls.delete(value);
-		for (const input of inputs.get(value) ?? []) whole.add(input);
-		for (const phi of takers.get(value) ?? []) whole.add(phi);
+		for (const input of inputsOf(value)) whole.add(input);
+		for (const phi of takersOf(value)) whole.add(phi);
 	}
 	return calls;
 }
@@ -61,9 +64,14 @@ export function takeLiteralsApart(
 	{ revisits }: { readonly revisits: OptionalRevisits },
 ): FamilyIr {
 	const { ir } = analysis;
+	if (ir.literals.length === 0) return ir;
 	const literals: Array<number> = [];
-	for (let index = 0; index < ir.length; index++)
-		if (ir.op[index] === Op.Object) literals.push(index);
+	for (
+		let index = ir.op.indexOf(Op.Object);
+		index >= 0;
+		index = ir.op.indexOf(Op.Object, index + 1)
+	)
+		literals.push(index);
 	if (literals.length === 0) return ir;
 	const fields = new RecordFields(analysis, revisits);
 	for (const literal of literals) fields.add(literal);
@@ -83,20 +91,19 @@ export function takeLiteralsApart(
 export function takeApart(
 	analysis: FamilyAnalysis,
 	symbol: string,
-	calls: ReadonlyMap<number, ReadonlyArray<string>>,
+	calls: SplitResults,
 	returned?: ReadonlyArray<string>,
 ): FamilyIr {
 	const { ir } = analysis;
 	const fields = new RecordFields(analysis, undefined, { calls, returned });
 	const makers = [...calls.keys()];
 	if (returned !== undefined)
-		for (const value of returnedValues(ir))
+		for (const value of returnedValues(analysis))
 			if (ir.op[value] === Op.Object) makers.push(value);
 	for (const maker of makers) {
 		if (fields.add(maker)) continue;
-		const callee = calls.has(maker) ? ir.callees[ir.a[maker]!] : undefined;
 		throw new EntryContradiction(
-			callee?.kind === "symbol" ? callee.symbol : symbol,
+			calls.get(maker)?.entry ?? symbol,
 			`${ir.name}: v${maker} is no record of which only fields are used`,
 		);
 	}
@@ -179,9 +186,10 @@ interface NewOperation {
 }
 
 /**
- * Follows the fields of private records through a family. Each use of a record is looked
- * at once, to find the groups, and then one walk over the blocks in order gives every read
- * the value of the last write on its path.
+ * Follows the fields of private records through a family. The uses of the records are
+ * looked at to find the groups, and then in the order of the code, block by block, which
+ * gives every read the value of the last write on its path. Only a family that loses a
+ * record is written again.
  *
  * What goes beyond that is optional work, and `revisits` pays for it, one for each
  * definition of a field or block that is looked at again: the inputs of phis, a definition
@@ -192,7 +200,7 @@ interface NewOperation {
  */
 class RecordFields {
 	readonly #analysis: FamilyAnalysis;
-	readonly #calls: ReadonlyMap<number, ReadonlyArray<string>>;
+	readonly #calls: SplitResults;
 	readonly #returned: ReadonlyArray<string> | undefined;
 	readonly #records = new Map<number, PrivateRecord>();
 	/** What phis join records with and is no record itself. */
@@ -209,7 +217,7 @@ class RecordFields {
 	/** Every definition after a record's own, in the order of the walk. */
 	readonly #definitions: Array<{ readonly field: Field; readonly block: number }> = [];
 	/** Per read of a field, and per return of a record, the values it gets. */
-	readonly #answers = new Map<number, ReadonlyArray<number>>();
+	readonly #answers = new Map<number, Array<number>>();
 	readonly #revisits: OptionalRevisits | undefined;
 	/** Whether the revisits ran out, after which no block joins what its edges bring. */
 	#closed = false;
@@ -218,7 +226,7 @@ class RecordFields {
 		analysis: FamilyAnalysis,
 		revisits: OptionalRevisits | undefined,
 		split: {
-			readonly calls?: ReadonlyMap<number, ReadonlyArray<string>>;
+			readonly calls?: SplitResults;
 			readonly returned?: ReadonlyArray<string> | undefined;
 		} = {},
 	) {
@@ -461,7 +469,7 @@ class RecordFields {
 		if (entries === undefined) {
 			const names = isLiteral
 				? ir.literals[ir.a[maker]!]!.map((property) => property.name)
-				: this.#calls.get(maker)!;
+				: this.#calls.get(maker)!.fields;
 			entries = new Map(names.map((of, entry) => [of, entry]));
 			this.#entries.set(maker, entries);
 		}
@@ -486,22 +494,21 @@ class RecordFields {
 		else known.push(input);
 	}
 
-	/** Walks the family once. Returns whether any record is left to take apart. */
+	/** Walks the blocks once. Returns whether any record is left to take apart. */
 	follow(): boolean {
 		const { ir, blockOf } = this.#analysis;
 		if (this.#groups.length === 0) return false;
-		const writes: Array<{ readonly index: number; readonly field: Field }> = [];
-		for (const { accesses } of this.#groups)
-			for (const { index, record, name } of accesses)
-				if (isNamedWrite(ir.op[index]!))
-					writes.push({ index, field: record.fields.get(name)! });
-		writes.sort((left, right) => left.index - right.index);
+		const accesses = this.#groups
+			.flatMap((group) => group.accesses)
+			.sort((left, right) => left.index - right.index);
+		const writes = accesses.filter(({ index }) => isNamedWrite(ir.op[index]!));
 		const loopEnds = writes.length === 0 ? undefined : findLoopEnds(this.#analysis);
 		if (writes.length > 0 && loopEnds === undefined) this.#giveUp(0);
 		const parents =
 			loopEnds === undefined ? undefined : immediateDominators(this.#dominators);
 		const { predecessorStart } = this.#analysis.predecessors;
 		let nextWrite = 0;
+		let nextAccess = 0;
 		for (let block = 0; block < ir.blocks; block++) {
 			if (
 				parents !== undefined &&
@@ -515,9 +522,9 @@ class RecordFields {
 				const loopEnd = loopEnds!.get(block) ?? -1;
 				const defined = this.#definitions.length;
 				for (let at = nextWrite; at < writes.length && !this.#closed; at++) {
-					const { index, field } = writes[at]!;
+					const { index, record, name } = writes[at]!;
 					if (blockOf[index]! > loopEnd) break;
-					this.#join(field, block, loopEnd);
+					this.#join(record.fields.get(name)!, block, loopEnd);
 				}
 				for (let at = defined - 1; at >= 0 && !this.#closed; at--) {
 					const definition = this.#definitions[at]!;
@@ -525,25 +532,19 @@ class RecordFields {
 					this.#join(definition.field, block);
 				}
 			}
-			for (
-				let index = ir.blockStart[block]!;
-				index < ir.blockStart[block + 1]!;
-				index++
-			) {
-				const op = ir.op[index]!;
-				if (op !== Op.GetNamed && op !== Op.Return && !isNamedWrite(op)) continue;
-				const record = this.#records.get(ir.a[index]!);
-				if (record === undefined || record.group.whole) continue;
-				if (op === Op.Return) {
-					const values = this.#returned!.map((name) =>
-						this.#valueIn(record.fields.get(name)!, block),
-					);
-					this.#answers.set(index, values);
+			const end = ir.blockStart[block + 1]!;
+			for (; (accesses[nextAccess]?.index ?? end) < end; nextAccess++) {
+				const { index, record, name } = accesses[nextAccess]!;
+				if (record.group.whole) continue;
+				const field = record.fields.get(name)!;
+				if (isNamedWrite(ir.op[index]!)) {
+					this.#define(field, block, ir.c[index]!);
 					continue;
 				}
-				const field = record.fields.get(ir.names[ir.b[index]!]!)!;
-				if (op === Op.GetNamed) this.#answers.set(index, [this.#valueIn(field, block)]);
-				else this.#define(field, block, ir.c[index]!);
+				const value = this.#valueIn(field, block);
+				const answers = this.#answers.get(index);
+				if (answers === undefined) this.#answers.set(index, [value]);
+				else answers.push(value);
 			}
 			for (const { phi, edge, field } of this.#leaving.get(block) ?? [])
 				if (!field.record.group.whole) phi.inputs[edge] = this.#valueIn(field, block);
@@ -787,18 +788,16 @@ function isNamedWrite(op: number): boolean {
 }
 
 /** The values an entry returns, through phis. A literal it only reads keeps its object. */
-function returnedValues(ir: FamilyIr): ReadonlySet<number> {
-	const inputs = new Map<number, Array<number>>();
+function returnedValues(analysis: FamilyAnalysis): ReadonlySet<number> {
+	const { ir } = analysis;
+	const { phiStart, phiValues } = analysis.phis;
 	const returned = new Set<number>();
-	for (let index = 0; index < ir.length; index++)
-		if (ir.op[index] === Op.Return) returned.add(ir.a[index]!);
-		else if (ir.op[index] === Op.Jump)
-			forEachPhi(ir, index, (phi, input) => {
-				const known = inputs.get(phi);
-				if (known === undefined) inputs.set(phi, [input]);
-				else known.push(input);
-			});
+	for (let block = 0; block < ir.blocks; block++) {
+		const last = ir.blockStart[block + 1]! - 1;
+		if (ir.op[last] === Op.Return) returned.add(ir.a[last]!);
+	}
 	for (const value of returned)
-		for (const input of inputs.get(value) ?? []) returned.add(input);
+		for (let entry = phiStart[value]!; entry < phiStart[value + 1]!; entry++)
+			returned.add(phiValues[entry]!);
 	return returned;
 }

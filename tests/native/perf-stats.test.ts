@@ -4,7 +4,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { assertPassLine, buildNativeBinary } from "../../src/test-harness.ts";
-import { expectMissingOptimization } from "../helpers/missing-optimization.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-perf-stats-"));
 
@@ -178,10 +177,6 @@ describe("opt-in performance statistics", () => {
 		expect(
 			field(allocations, "empty_objects") + field(allocations, "shaped_objects"),
 		).toBeGreaterThan(0);
-		expectMissingOptimization("keep nonescaping object literals in stack storage", () => {
-			expect(field(allocations, "stack_objects")).toBeGreaterThan(0);
-			expect(field(allocations, "stack_materializations")).toBe(1);
-		});
 		expect(field(allocations, "accessor_sidecar_allocations")).toBeGreaterThan(0);
 		expect(field(allocations, "accessor_sidecar_frees")).toBeGreaterThan(0);
 

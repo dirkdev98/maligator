@@ -9,6 +9,7 @@ import { isCompileError } from "../compiler/diagnostics.ts";
 import { EntryContradiction } from "../compiler/entries.ts";
 import { familySymbol } from "../compiler/graph.ts";
 import { emitPortableFamily } from "../compiler/portable.ts";
+import { ANY } from "../compiler/types.ts";
 import { VerificationError } from "../compiler/verify.ts";
 import type { StagedSegments } from "../store/store.ts";
 import { sha256, Store, StoreFullError } from "../store/store.ts";
@@ -240,6 +241,8 @@ export class JobHandler {
 				familySymbol(module.outline.id, module.outline.role, name),
 				`test fault: ${name} contradicts its entry`,
 			);
+		if (this.#fault === "contradict-fields")
+			inputs = withKeptResultsSplit(module, inputs);
 		if (output.kind === "portable") {
 			const family = emitPortableFamily(
 				module,
@@ -282,4 +285,32 @@ export class JobHandler {
 			object: family.object,
 		};
 	}
+}
+
+/**
+ * For `contradict-fields`: lets the entry that returns the fields of an object also answer
+ * the calls whose caller keeps that object.
+ */
+function withKeptResultsSplit(
+	{ outline }: AnalyzedModule,
+	inputs: FamilyInputs,
+): FamilyInputs {
+	if (inputs.targets === undefined) return inputs;
+	const split = new Map(
+		outline.families.flatMap(({ symbol, entry }) =>
+			entry === undefined || entry.fields.length === 0
+				? []
+				: [[familySymbol(outline.id, outline.role, entry.family), { symbol, entry }]],
+		),
+	);
+	const targets = inputs.targets.map((target) => {
+		const found = target.entry === undefined ? split.get(target.symbol) : undefined;
+		if (found === undefined) return target;
+		const { symbol, entry } = found;
+		return {
+			...target,
+			entry: { symbol, fields: entry.fields.map((name) => [name, ANY] as const) },
+		};
+	});
+	return { ...inputs, targets };
 }

@@ -31,6 +31,7 @@ import type {
 import type { LimitsProfile } from "./limits.ts";
 import { foldBinary, foldUnary, optimize, sameValue } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
+import type { SplitResult, SplitResults } from "./records.ts";
 import { kindsByOperation, Type } from "./types.ts";
 
 /**
@@ -1016,14 +1017,14 @@ export interface CopiedFamily {
 	readonly ir: FamilyIr;
 	readonly positions: ReadonlyArray<CopiedPosition>;
 	/** `separate`, with the records the copies make in place of the calls that did. */
-	readonly separate: ReadonlyMap<number, ReadonlyArray<string>>;
+	readonly separate: SplitResults;
 }
 
 /** Puts each chosen body in the place of its call, whose operations are still unlinked. */
 export function copyBodies(
 	ir: FamilyIr,
 	copies: ReadonlyMap<number, Copy>,
-	separate: ReadonlyMap<number, ReadonlyArray<string>>,
+	separate: SplitResults,
 	revisits: OptionalRevisits,
 ): CopiedFamily {
 	const graph = toGraph(ir);
@@ -1089,10 +1090,10 @@ export function copyBodies(
 				forward,
 				positions,
 			});
-			const names = separate.get(call);
-			if (names !== undefined) {
+			const split = separate.get(call);
+			if (split !== undefined) {
 				records.delete(call);
-				for (const { value } of returned) records.set(value, names);
+				for (const { value } of returned) records.set(value, split);
 			}
 			const [only] = returned;
 			if (miss === undefined && callee.blocks === 1 && only !== undefined) {
@@ -1114,10 +1115,10 @@ export function copyBodies(
 			body.push(result);
 		}
 	}
-	const placed = new Map<number, ReadonlyArray<string>>();
+	const placed = new Map<number, SplitResult>();
 	const copied = compact(graph, find, (index) => {
-		for (const [value, names] of records)
-			if (index[value]! >= 0) placed.set(index[value]!, names);
+		for (const [value, split] of records)
+			if (index[value]! >= 0) placed.set(index[value]!, split);
 	});
 	return { ir: copied, positions, separate: placed };
 }

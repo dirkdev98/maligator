@@ -55,6 +55,7 @@ import type { ConstantValue } from "./optimize.ts";
 import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
 import { separableCalls, takeApart } from "./records.ts";
+import type { SplitResult, SplitResults } from "./records.ts";
 import type { AllocationMode } from "./regalloc.ts";
 import { moduleFile, sourceFile } from "./source.ts";
 import type { AnalyzedModule } from "./source.ts";
@@ -226,7 +227,7 @@ export function planFamily(
 		if (!input) throw new Error(`${id}#${name}: no input for call of ${callee.imported}`);
 		return input.symbol;
 	};
-	const separable = separateCalls(analyzed, sites, inputs);
+	const separable = separateCalls(body, sites, inputs);
 	const revisits = new OptionalRevisits(module.revisits(name));
 	const copies = keepCalls
 		? new Map()
@@ -381,7 +382,7 @@ function guardsLeft(
 function takeRecordsApart(
 	ir: FamilyIr,
 	symbol: string,
-	calls: ReadonlyMap<number, ReadonlyArray<string>>,
+	calls: SplitResults,
 	returned: ReadonlyArray<string> | undefined,
 ): FamilyIr {
 	const analysis = FamilyAnalysis.begin(ir, "calls");
@@ -425,16 +426,18 @@ function separateCalls(
 	ir: FamilyIr,
 	sites: CallSites,
 	{ targets }: FamilyInputs,
-): ReadonlyMap<number, ReadonlyArray<string>> {
-	const calls = new Map<number, ReadonlyArray<string>>();
+): SplitResults {
+	const calls = new Map<number, SplitResult>();
 	for (const { request, entry } of targets ?? [])
-		if (entry !== undefined && entry.fields.length > 0)
-			for (const at of sites[request]!)
-				calls.set(
-					at,
-					entry.fields.map(([name]) => name),
-				);
-	return calls.size === 0 ? calls : separableCalls(ir, calls);
+		if (entry !== undefined && entry.fields.length > 0) {
+			const result = { entry: entry.symbol, fields: entry.fields.map(([name]) => name) };
+			for (const at of sites[request]!) calls.set(at, result);
+		}
+	if (calls.size === 0) return calls;
+	const analysis = FamilyAnalysis.begin(ir, "calls");
+	const separable = separableCalls(analysis, calls);
+	analysis.handOver();
+	return separable;
 }
 
 /** The functions of its module that a family passes to builtins, by the call that does. */
@@ -494,7 +497,7 @@ function linkTargets(
 	ir: FamilyIr,
 	sites: CallSites,
 	inputs: FamilyInputs,
-	separate: ReadonlyMap<number, ReadonlyArray<string>>,
+	separate: SplitResults,
 	copies: ReadonlyMap<number, unknown>,
 ): FamilyIr {
 	const { targets } = inputs;

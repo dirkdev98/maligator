@@ -25,11 +25,14 @@ export type ProductKind = "native" | "portable";
  * Test-only. The encoder and the publication step of one output throw when a build enters
  * them, so a build of the other output proves it did no work for this one. With
  * `contradict-entries`, every private entry turns out not to keep what it was chosen for.
+ * With `contradict-fields`, an entry that returns the fields of an object is also called
+ * where the caller keeps the object, which only taking that object apart can find out.
  */
 export const OUTPUT_FAULTS = [
 	"refuse-native-output",
 	"refuse-portable-output",
 	"contradict-entries",
+	"contradict-fields",
 ] as const;
 export type OutputFault = (typeof OUTPUT_FAULTS)[number];
 

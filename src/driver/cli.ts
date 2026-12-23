@@ -93,7 +93,9 @@ const usage = `usage: node src/driver/cli.ts build <entry> -o <exe> [options]
                            refuse-portable-output (that output's encoder, pack reader,
                            linker or image writer throws when entered),
                            contradict-entries (no private entry keeps what it was chosen
-                           for, so the build does without)
+                           for, so the build does without), contradict-fields (an
+                           entry that returns fields also answers calls whose caller
+                           keeps the object)
 
 watch keeps workers warm, rebuilds after a change to any observed input, and prints
 one JSON report per generation on stdout, or a \`settled\` line for a file event that
@@ -116,6 +118,7 @@ const FAULTS = [
 	"refuse-native-output",
 	"refuse-portable-output",
 	"contradict-entries",
+	"contradict-fields",
 ] as const;
 const PRODUCTS = ["native", "portable"] as const;
 const PERSISTENCE = ["full", "keys", "off"] as const;
