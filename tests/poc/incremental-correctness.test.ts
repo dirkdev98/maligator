@@ -860,6 +860,33 @@ export const LAST = SHORT + NEAR
 				},
 			],
 		},
+		"a binding that is not always a constant": {
+			files: {
+				"any.js":
+					'import "./other.js"\nexport const ANY = Math.abs(5)\nconsole.log(ANY)\n',
+				"other.js": "export const OTHER = 1\n",
+				"last.js":
+					'import { ANY } from "./any.js"\nexport const LAST = ANY + 1\nconsole.log(LAST)\n',
+				"main.js": LAST_MAIN,
+			},
+			edits: [
+				{
+					change: "a constant initializer",
+					files: {
+						"any.js": 'import "./other.js"\nexport const ANY = 6\nconsole.log(ANY)\n',
+					},
+					work: { solverVisits: 2, constantsIndexed: 2 },
+				},
+				{
+					change: "one that runs code again",
+					files: {
+						"any.js":
+							'import "./other.js"\nexport const ANY = Math.abs(7)\nconsole.log(ANY)\n',
+					},
+					work: { solverVisits: 1, constantsIndexed: 1 },
+				},
+			],
+		},
 		"a cycle of constants": {
 			files: {
 				...inCycle("ONE", "TWO + 1"),

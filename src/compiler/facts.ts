@@ -980,15 +980,19 @@ export function familyDiagnostics(
 	return found;
 }
 
-/** The bindings a constant's initializer reads, whatever kind of binding they resolve to. */
+/**
+ * The constants a constant's initializer reads. A binding keeps its key when an edit
+ * turns it into a constant or back, so a read of anything else is left out.
+ */
 export function constantReads(
 	scope: Pick<ProgramScope, "exportsOf" | "resolve">,
 	module: ModuleOutline,
 	constant: ModuleConstant,
 ): Array<string> {
-	return readsOf(constant.expression).map(
-		(read) => readTarget(scope, module, read.specifier, read.name).key,
-	);
+	return readsOf(constant.expression)
+		.map((read) => readTarget(scope, module, read.specifier, read.name))
+		.filter(({ kind }) => kind === "constant")
+		.map(({ key }) => key);
 }
 
 /**

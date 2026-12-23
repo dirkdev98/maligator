@@ -5561,7 +5561,13 @@ function changedExports(
 		entry.kind === "constant"
 			? JSON.stringify([entry.kind, entry.local])
 			: entry.kind === "state"
-				? JSON.stringify([entry.kind, entry.symbol, entry.slot, entry.local])
+				? JSON.stringify([
+						entry.kind,
+						entry.symbol,
+						entry.slot,
+						entry.local,
+						entry.definitions !== undefined,
+					])
 				: JSON.stringify(entry);
 	const previous = new Map(before.map((entry) => [entry.name, shape(entry)]));
 	const names = new Set<string>();
