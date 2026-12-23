@@ -225,7 +225,7 @@ export function planFamily(
 	const apart =
 		separate.size === 0 && returned === undefined
 			? called
-			: takeApart(called, separate, returned);
+			: takeRecordsApart(called, separate, returned);
 	let ir = linkInputs(apart, inputs);
 	if (ir === linked && analyzed === body && ir !== body) FamilyAnalysis.relink(body, ir);
 	// The kinds of its parameters let an entry drop the conversions its body has.
@@ -278,6 +278,17 @@ export function planFamily(
 		positions: withCopiedPositions(module.positions(name), copied),
 		sourceOffset: (position) => sourcePosition(position, copied),
 	};
+}
+
+function takeRecordsApart(
+	ir: FamilyIr,
+	calls: ReadonlyMap<number, ReadonlyArray<string>>,
+	returned: ReadonlyArray<string> | undefined,
+): FamilyIr {
+	const analysis = FamilyAnalysis.begin(ir, "calls");
+	const apart = takeApart(analysis, calls, returned);
+	analysis.finish();
+	return apart;
 }
 
 /** Whether a plan reads another module's facts, or evaluates other modules first. */

@@ -1,6 +1,6 @@
 import { FamilyAnalysis } from "./analysis.ts";
 import { reuseAvailableValues, Taken } from "./available.ts";
-import { demandOf } from "./demand.ts";
+import { demandOf, privateRecords, takeApart } from "./demand.ts";
 import { effectsOf, OBSERVABLE } from "./effects.ts";
 import {
 	compact,
@@ -39,13 +39,14 @@ const MAX_STRING_LENGTH = 0x7fff_ffff;
 const MAX_NUMBER_TEXT_LENGTH = 32;
 
 /**
- * Folds and simplifies one family, then fuses the operations that have a combined
+ * Takes private records apart, folds and simplifies one family, then fuses the operations that have a combined
  * form. Each pass asks the analysis of its own input, and one that changes nothing
  * leaves that analysis to the next.
  */
 export function optimize(ir: FamilyIr, options: OptimizeOptions = {}): FamilyIr {
 	let analysis = FamilyAnalysis.begin(ir, "optimize");
 	for (const pass of [
+		takePrivateRecordsApart,
 		propagateConstants,
 		fuseMathCalls,
 		fuseCodeUnits,
@@ -54,6 +55,12 @@ export function optimize(ir: FamilyIr, options: OptimizeOptions = {}): FamilyIr 
 		analysis = analysis.replace(pass(analysis, options));
 	analysis.handOver();
 	return analysis.ir;
+}
+
+/** Keeps the fields of private object literals in SSA, so that nothing makes the objects. */
+function takePrivateRecordsApart(analysis: FamilyAnalysis): FamilyIr {
+	const records = privateRecords(analysis);
+	return records.size === 0 ? analysis.ir : takeApart(analysis, records);
 }
 
 /**
@@ -423,24 +430,6 @@ function rewrite(
 				graph.c[index] = 0;
 			}
 		}
-	}
-
-	// A literal that only serves own data-property reads cannot be observed or
-	// mutated through another reference. Its fields retain the original SSA values
-	// across calls, even if a field's value itself escapes.
-	for (let index = 0; index < ir.length; index++) {
-		if (!reachable(index) || ir.op[index] !== Op.Object) continue;
-		const { userStart, users } = analysis.uses;
-		const reads = users.subarray(userStart[index], userStart[index + 1]);
-		if (reads.length === 0 || !reads.every((use) => ir.op[use] === Op.GetNamed)) continue;
-		const literal = ir.literals[ir.a[index]!]!;
-		if (literal.some(({ kind }) => kind !== "data")) continue;
-		const fields = new Map<string, number>();
-		literal.forEach(({ name }, field) =>
-			fields.set(name, ir.operands[ir.b[index]! + field]!),
-		);
-		if (!reads.every((use) => fields.has(ir.names[ir.b[use]!]!))) continue;
-		for (const use of reads) forward[use] = fields.get(ir.names[ir.b[use]!]!)!;
 	}
 
 	const operandFacts = {

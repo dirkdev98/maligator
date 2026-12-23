@@ -1,0 +1,182 @@
+import { describe, expect, test } from "vitest";
+import { FamilyAnalysis } from "../../src/compiler/analysis.ts";
+import { analyzeModule } from "../../src/compiler/compile.ts";
+import { Op } from "../../src/compiler/ir.ts";
+import type { FamilyIr } from "../../src/compiler/ir.ts";
+import { verifySsa } from "../../src/compiler/verify.ts";
+import { sha256 } from "./program.ts";
+
+/**
+ * Owner: J, private record fields across writes and joins. An object that only its own
+ * function's reads and writes of its own fields can observe is never made: each read gets
+ * the value of the last write on its path, and a phi where paths bring different ones.
+ */
+
+function optimized(source: string): FamilyIr {
+	const module = analyzeModule("main.js", "dependency", source, { digest: sha256 });
+	const ir = module.family("f");
+	verifySsa(ir);
+	return ir;
+}
+
+const RECORD_OPERATIONS = new Set<number>([
+	Op.Object,
+	Op.GetNamed,
+	Op.SetNamed,
+	Op.SetNamedSloppy,
+]);
+const recordOperations = ({ op }: FamilyIr) =>
+	[...op].filter((code) => RECORD_OPERATIONS.has(code)).length;
+const objects = ({ op }: FamilyIr) => [...op].filter((code) => code === Op.Object).length;
+
+type Case = readonly [name: string, source: string];
+
+describe("a record that never leaves its function is no object", () => {
+	test.each<Case>([
+		["read", "function f(a, b) { return { start: a(), end: b() }.end }"],
+		[
+			"destructured",
+			"function f(a, b) { const { x, y } = { x: a(), y: b() }; return x - y }",
+		],
+		[
+			"updated",
+			"function f(a, b) { const p = { start: 0, end: a() }; p.end = b(); return p.end }",
+		],
+		[
+			"updated through a compound assignment, under other names",
+			"function f(first, next) { const cell = { sum: first() }; cell.sum += next(); cell.sum++; return cell.sum }",
+		],
+		[
+			"joined",
+			"function f(flag, a, b) { const p = flag ? { end: a() } : { end: b() }; return p.end }",
+		],
+		[
+			"joined with a record that has other fields too",
+			"function f(flag, a) { let at; if (flag) at = { to: a, from: 1 }; else at = { size: 3, from: a }; return at.from }",
+		],
+		[
+			"updated on one path",
+			"function f(flag, a) { const p = { end: 0 }; if (flag) p.end = a(); return p.end }",
+		],
+		[
+			"joined, then updated",
+			"function f(flag, a) { const p = flag ? { n: 1 } : { n: a }; p.n = p.n + 1; return p.n }",
+		],
+		[
+			"updated in a loop",
+			"function f(go) { const p = { n: 0, last: 1 }; while (go(p.n)) { p.last = p.n; p.n++ } return p.last }",
+		],
+		[
+			"replaced in every round of a loop",
+			"function f(go) { let p = { n: 0 }; while (go(p.n)) p = { n: p.n + 1 }; return p.n }",
+		],
+		[
+			"exchanged with another in a loop",
+			"function f(go) { let a = { n: 0 }, b = { n: 1 }; while (go()) { const t = a; a = b; b = t; a.n++ } return a.n - b.n }",
+		],
+		[
+			"updated before a throw that its handler sees",
+			"function f(a) { const p = { n: 0 }; try { p.n = 1; a(); p.n = 2; a() } catch { return p.n } return 3 }",
+		],
+		[
+			"updated across a suspension",
+			"async function f(a) { const p = { n: 0 }; while (p.n < 3) { p.n++; await a() } return p.n }",
+		],
+	])("%s", (_, source) => {
+		expect(recordOperations(optimized(source))).toBe(0);
+	});
+});
+
+describe("a record that something else may observe stays an object", () => {
+	test.each<Case>([
+		[
+			"a callback that receives it",
+			"function f(a) { const p = { n: 0 }; a(p); p.n = 1; return p.n }",
+		],
+		[
+			"a closure that keeps it",
+			"function f(a) { const p = { n: 0 }; a(() => p); p.n = 1; return p.n }",
+		],
+		["a return", "function f(a) { const p = { n: 0 }; p.n = a; return p }"],
+		[
+			"a comparison of its identity",
+			"function f(a) { const p = { n: a }; p.n = 1; return p === a || p.n }",
+		],
+		["itself as a field", "function f(a) { const p = { n: a }; p.n = p; return p.n }"],
+		[
+			"a second name that is still used after a join and a write",
+			"function f(flag) { const a = { n: 0 }; let p = { n: 1 }; if (flag) p = a; p.n = 7; return a.n }",
+		],
+		[
+			"two joined names of one record",
+			"function f(flag) { const a = { n: 0 }; let p = { n: 1 }, q = { n: 2 }; if (flag) { p = a; q = a } p.n = 7; return q.n }",
+		],
+		[
+			"a join with a value of unknown origin",
+			"function f(flag, other) { const p = flag ? { n: 1 } : other; return p.n }",
+		],
+		[
+			"a field that one of the joined records lacks",
+			"function f(flag) { const p = flag ? { n: 1 } : { m: 2 }; return p.n }",
+		],
+		["a field it inherits", "function f(a) { const p = { n: a }; return p.constructor }"],
+		[
+			"a write that adds a field",
+			"function f(a) { const p = { n: a }; p.m = 1; return p.n }",
+		],
+		["a getter", "function f(a) { const p = { get n() { return a() } }; return p.n }"],
+		[
+			"a setter",
+			"function f(a) { const p = { set n(v) { a(v) } }; p.n = 1; return p.n }",
+		],
+		["a prototype", "function f(a) { const p = { n: 1, __proto__: a }; return p.n }"],
+		["a computed key", "function f(key) { const p = { n: 1 }; p.n = 2; return p[key] }"],
+	])("%s", (_, source) => {
+		expect(objects(optimized(source))).toBeGreaterThan(0);
+	});
+});
+
+test("an updated record keeps both calls, in order, and the value of the second", () => {
+	const ir = optimized(
+		"function f(a, b) { const p = { start: 0, end: a() }; p.end = b(); return p.end }",
+	);
+	const calls = [...ir.op.entries()].flatMap(([index, op]) =>
+		op === Op.CallValue ? [index] : [],
+	);
+	expect(calls.map((call) => ir.a[ir.a[call]!])).toEqual([0, 1]);
+	expect(ir.a[ir.op.indexOf(Op.Return)]).toBe(calls[1]);
+});
+
+test("a joined record is one phi over the values of its arms", () => {
+	const ir = optimized(
+		"function f(flag, a, b) { const p = flag ? { end: a() } : { end: b() }; return p.end }",
+	);
+	const phi = ir.op.indexOf(Op.Phi);
+	const analysis = FamilyAnalysis.begin(ir, "arm64");
+	const { phiStart, phiValues } = analysis.phis;
+	const arms = [...phiValues.subarray(phiStart[phi], phiStart[phi + 1])];
+	expect(ir.a[ir.op.indexOf(Op.Return)]).toBe(phi);
+	expect(arms.map((value) => ir.op[value])).toEqual([Op.CallValue, Op.CallValue]);
+	expect(new Set(arms.map((value) => analysis.blockOf[value])).size).toBe(2);
+	analysis.finish();
+});
+
+describe("fields across many joins", () => {
+	const each = (count: number, text: (at: number) => string) =>
+		Array.from({ length: count }, (_, at) => text(at)).join(" ");
+	const wide = (fields: number, joins: number) =>
+		`function f(go) { const p = { ${each(fields, (i) => `p${i}: go(${i}),`)} };
+		${each(joins, (i) => `if (go()) p.p${i % fields} = go();`)}
+		return [${each(fields, (i) => `p.p${i},`)}] }`;
+
+	test("a record with a few fields is taken apart", () => {
+		expect(objects(optimized(wide(4, 40)))).toBe(0);
+	});
+
+	test("fields times joins do not multiply the function", () => {
+		const ir = optimized(wide(400, 400));
+		expect(objects(ir)).toBe(1);
+		const small = optimized(wide(40, 40));
+		expect(ir.length).toBeLessThan(20 * small.length);
+	});
+});

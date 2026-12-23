@@ -218,6 +218,14 @@ export function token(s) { mark(); ${body} }
 	const member = (next: string) => `class Token { end = 1; ${next} }
 export function token() { return new Token() }
 `;
+	const size = (
+		value: string,
+	) => `${kept}export function size(n) { mark(); return ${value} }
+`;
+	const observed = (update: string) => `import { size } from "./size.js"
+export function use(n) { const p = { start: 1, end: 0 }; ${update}; return p.end + 1 }
+export function other(n) { return n + 1 }
+`;
 	const place = (line: string, made = "new Place(at)") => `class Place {
 	line = 0
 	column = 0
@@ -794,6 +802,47 @@ export function other(s) { return s + 1 }
 				{
 					change: "the member as a value again",
 					files: { "token.js": member("next = 0") },
+					emitted: [],
+				},
+			],
+		},
+		"a record that only its own function observes": {
+			files: {
+				"main.js": `import { use, other } from "./use.js"
+console.log(use(7), use(-1), other(7))
+`,
+				"size.js": size("n | 0"),
+				"use.js": observed("p.end = size(n)"),
+			},
+			edits: [
+				{
+					change: "a string that reaches the field",
+					files: { "size.js": size("`${n}`") },
+					emitted: ["size.js#size", "use.js#use"],
+				},
+				{
+					change: "an update on one path",
+					files: { "use.js": observed("if (n > 0) p.end = size(n)") },
+					emitted: ["use.js#use"],
+				},
+				{
+					change: "a second name that is still used after a write",
+					files: {
+						"use.js": observed("let q = { end: 1 }; if (n > 0) q = p; q.end = size(n)"),
+					},
+					emitted: ["use.js#use"],
+				},
+				{
+					change: "a callback that receives it",
+					files: { "use.js": observed("[p].forEach((it) => { it.end = size(n) })") },
+					emitted: ["use.js#use", "use.js#use/<arrow 1>"],
+				},
+				{
+					change: "a private record with a Number again",
+					files: {
+						"size.js": size("n | 0"),
+						"use.js": observed("p.end = size(n)"),
+					},
 					emitted: [],
 				},
 			],

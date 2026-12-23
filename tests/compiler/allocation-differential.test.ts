@@ -282,6 +282,22 @@ describe.skipIf(!canLink)("mutable primordials", () => {
 		`,
 		],
 		[
+			"reads a field that a private record lacks from Object.prototype, and its own ones from itself",
+			`
+			const missing = (flag) => { const p = flag ? { end: 1 } : { size: 2 }; return p.end }
+			const own = (value) => { const p = { end: 0 }; p.end = value; return p.end }
+			const added = (value) => { const p = { size: 0 }; p.end = value; return p.end }
+			console.log(missing(true), missing(false), own(3), added(4))
+			let writes = 0
+			Object.defineProperty(Object.prototype, "end", {
+				configurable: true,
+				get() { return "inherited " + Object.keys(this) },
+				set(value) { writes += value },
+			})
+			console.log(missing(true), missing(false), own(3), added(4), writes)
+		`,
+		],
+		[
 			"looks up a replaced Math global even after the numeric kernel ran",
 			`
 			const find = () => Math.max(12, 21)
@@ -6650,6 +6666,74 @@ const keys = (value) => Object.keys(value).length
 const values = (value) => { const all = Object.values(value); return all.length }
 const attempt = (run) => { try { return run() } catch (error) { return error.name } }
 ${source}`);
+	});
+});
+
+describe.skipIf(!buildsNative)("records only their own function observes", () => {
+	const stress = { MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" };
+	const prelude = `
+const n = +process.argv[2];
+let log = [];
+const step = (name, value) => { log.push(name); if (value === "throw") throw new Error(name); return value };
+const show = (...values) => { console.log(...values, log.join()); log = [] };`;
+
+	test.each<[name: string, source: string]>([
+		[
+			"an update runs both initializers and its value in order",
+			`
+function updated(a, b) { const p = { start: 0, end: a() }; p.end = b(); return p.end }
+function renamed(first, next) { const cell = { end: first(), size: first() }; cell.size += next(); return cell.end + ":" + cell.size-- + ":" + cell.size }
+show(updated(() => step("a", 1), () => step("b", n)), renamed(() => step("c", n), () => step("d", "2")))`,
+		],
+		[
+			"a join runs one arm, whose other fields still take effect",
+			`
+function joined(flag, a, b) { const p = flag ? { end: a() } : { end: b() }; return p.end }
+function wider(flag) { const p = flag ? { end: step("x", 1), size: step("y", 2) } : { size: step("z", n), end: "s", size: step("again", 4) }; return p.size + p.end }
+show(joined(n > 1, () => step("a", 1), () => step("b", 2)), joined(n < 1, () => step("a", 1), () => step("b", 2)), wider(n > 1), wider(false))`,
+		],
+		[
+			"a handler sees the fields as the throw left them",
+			`
+function caught(values) { const p = { at: 0, seen: "none" }; try { for (const value of values) { p.at++; p.seen = step("v" + p.at, value); p.at += 10 } } catch (error) { return [error.message, p.at, p.seen] } finally { step("f" + p.at) } return [p.at, p.seen] }
+show(caught([n, "throw", 3]), caught([1, 2]), caught([]))`,
+		],
+		[
+			"loops update, replace and exchange records",
+			`
+function count(limit) { const p = { n: 0, last: "none" }; while (p.n < limit) { p.last = p.n; p.n++; if (p.n === 3) continue; if (p.n > 5) break } return [p.n, p.last] }
+function replace(limit) { let p = { n: 0, text: "" }; while (p.n < limit && p.n < 9) p = { text: p.text + p.n, n: p.n + 2 }; return p }
+function text(limit) { const { n: end, text: all } = replace(limit); let p = { n: 0, text: "" }; while (p.n < limit && p.n < 9) p = { text: p.text + p.n, n: p.n + 2 }; return [end, all, p.n, p.text] }
+function exchange(rounds) { let a = { n: 0 }, b = { n: 100 }; for (let i = 0; i < rounds && i < 9; i++) { const t = a; a = b; b = t; a.n++ } return a.n + "/" + b.n }
+show(count(n), text(n), exchange(n), exchange(2))`,
+		],
+		[
+			"a record stays one object under two names, for a caller and in a comparison",
+			`
+function names(flag) { const a = { n: 0 }; let p = { n: 1 }; if (flag) p = a; p.n = 7; return a.n }
+function twice(flag) { const a = { n: 0 }; let p = { n: 1 }, q = { n: 2 }; if (flag) { p = a; q = a } p.n = 7; return q.n + "," + (p === q) }
+function handed(use) { const p = { n: 1 }; use(p); p.n += 1; return p.n }
+show(names(true), names(false), twice(true), twice(false), handed((p) => { p.n = n }), handed((p) => { Object.defineProperty(p, "n", { get: () => step("get", 5), set() { step("set") } }) }))`,
+		],
+		[
+			"a missing field asks the prototype",
+			`
+function missing(flag, base) { const p = flag ? { end: 1 } : { __proto__: base, size: 2 }; return p.end }
+function inherited(value) { const p = { n: value }; return typeof p.toString + p.n }
+show(missing(true), missing(false, { get end() { return step("get", n) } }), missing(false), inherited(n))`,
+		],
+		[
+			"fields across suspensions",
+			`
+function* totals(start) { const p = { sum: start, count: 0 }; try { while (p.count < 4) { p.sum += yield p.sum; p.count++ } } catch (error) { p.count = error.message } finally { step("end" + p.count) } return p.sum + ":" + p.count }
+const run = (last) => { const it = totals(n), out = [it.next().value, it.next(1).value, it.next(2).value]; out.push(last(it)); return out };
+show(run((it) => it.throw(new Error("in")).value), run((it) => it.return(5).value), run((it) => { it.next(3); return it.next("s").value }))
+async function slow(times) { const p = { sum: 0, text: "" }; for (let i = 0; i < times; i++) { p.sum += await i; p.text = [p.text, i] } return [p.sum, String(p.text)] }
+slow(4).then((value) => show(value))`,
+		],
+	])("%s", (_, source) => {
+		agreeWithNode(prelude + source, undefined, [["7"], ["0"], ["abc"]]);
+		agreeWithNode(prelude + source, stress, [["7"]], undefined, true);
 	});
 });
 
