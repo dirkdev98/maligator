@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { oracle, requireBuild, WatchProcess } from "../../bench/poc/scaling/harness.ts";
@@ -38,8 +38,13 @@ async function withRebuilds(
 ): Promise<void> {
 	const write = (edits: Readonly<Record<string, string>>) => {
 		const files = Object.keys(edits).map((file) => path.join(target.graph.root, file));
-		for (const [index, text] of Object.values(edits).entries())
-			writeFileSync(files[index]!, text);
+		// A write in place is several events on Linux. A late one for a file outside the
+		// graph starts another build, whose trace replaces the one a test is about to read.
+		for (const [index, text] of Object.values(edits).entries()) {
+			const saved = `${files[index]!}.saved`;
+			writeFileSync(saved, text);
+			renameSync(saved, files[index]!);
+		}
 		return files.at(-1)!;
 	};
 	if (mode === "restart") {
