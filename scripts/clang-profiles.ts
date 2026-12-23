@@ -19,6 +19,7 @@ import {
 	clangProfileAssetName,
 	pinnedClangProfile,
 } from "../src/clang-profile-pins.ts";
+import { CompilerUnavailableError } from "../src/compiler-unavailable.ts";
 import { RUNTIME_PROFILE_FILE } from "../src/native-profile.ts";
 import { prepareProductCliBuild } from "../src/product-builder.ts";
 import { requireToolchain } from "../src/toolchain.ts";
@@ -252,18 +253,11 @@ function build(
 	program: Program,
 	work: string,
 	environment: NodeJS.ProcessEnv,
-	options: { readonly cli?: string; readonly args?: ReadonlyArray<string> } = {},
+	cli?: string,
 ): string {
 	const artifact = path.join(work, "artifacts", program.name);
 	rmSync(artifact, { recursive: true, force: true });
-	const args = [
-		"build",
-		program.entry(work),
-		"--production",
-		"--artifact",
-		artifact,
-		...(options.args ?? []),
-	];
+	const args = ["build", program.entry(work), "--production", "--artifact", artifact];
 	if (program.config !== undefined) {
 		let config = program.config;
 		if (typeof config !== "string") {
@@ -274,13 +268,13 @@ function build(
 	}
 	console.log(`building ${program.name}`);
 	const result =
-		options.cli === undefined
+		cli === undefined
 			? spawnSync(
 					process.execPath,
 					["--max-old-space-size=8192", path.join(root, "src/index.ts"), ...args],
 					{ cwd: root, env: environment, stdio: ["ignore", "inherit", "inherit"] },
 				)
-			: spawnSync(options.cli, args, {
+			: spawnSync(cli, args, {
 					cwd: root,
 					env: environment,
 					stdio: ["ignore", "ignore", "pipe"],
@@ -326,12 +320,7 @@ function* workloads(kind: ProfileKind, work: string): Generator<Workload> {
 		return;
 	}
 	if (kind === "self-compile") {
-		const subject = program("self-compile");
-		const binary = build(subject, work, cleanTestEnvironment(), {
-			args: ["--pgo-generate"],
-		});
-		yield { name: subject.name, run: (env) => subject.run(binary, work, env) };
-		return;
+		throw new CompilerUnavailableError("training the self-compile profile");
 	}
 	console.log("building the product CLI");
 	const cli = prepareProductCliBuild(root).build({
@@ -352,7 +341,7 @@ function* workloads(kind: ProfileKind, work: string): Generator<Workload> {
 		yield {
 			name: `build ${name}`,
 			run: (env) => {
-				build(subject, work, { ...env, MALIGATOR_CACHE_DIR: cache }, { cli });
+				build(subject, work, { ...env, MALIGATOR_CACHE_DIR: cache }, cli);
 			},
 		};
 	}

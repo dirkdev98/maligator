@@ -203,8 +203,6 @@ export interface NativeArtifacts {
 	rust: RustArtifacts;
 	/** Complete final-link order, including Rust and its platform libraries. */
 	linkArgs: Array<string>;
-	/** The profile the runtime compiled with, which generated units share when it covers them. */
-	profile: NativeProfile;
 }
 
 interface RuntimeLayout {
@@ -900,7 +898,6 @@ export function ensureNativeArtifacts(
 				...rust.linkArgs,
 				...profileLinkArguments(layout.profile),
 			],
-			profile: layout.profile,
 		};
 	} finally {
 		split?.close();

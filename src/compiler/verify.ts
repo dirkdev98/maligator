@@ -878,36 +878,6 @@ function verifyInstructions(
 }
 
 /**
- * Checks that a set of family objects links: every symbol one of them references is
- * defined by exactly one of them or by the pack, and no symbol is defined twice.
- */
-export function verifyLinkSet(
-	objects: ReadonlyArray<{ readonly name: string; readonly bytes: Uint8Array }>,
-): void {
-	const defined = new Map<string, string>();
-	const referenced: Array<{ name: string; symbol: string }> = [];
-	for (const object of objects) {
-		for (const symbol of readMachO(object.bytes).symbols) {
-			// A local symbol never resolves a reference from another object.
-			if ((symbol.type & 0x0f) === 0x0e) continue;
-			if ((symbol.type & 0x0e) === 0x0e) {
-				const other = defined.get(symbol.name);
-				if (other !== undefined)
-					throw new VerificationError(
-						object.name,
-						`${symbol.name} is also defined by ${other}`,
-					);
-				defined.set(symbol.name, object.name);
-			} else referenced.push({ name: object.name, symbol: symbol.name });
-		}
-	}
-	for (const { name, symbol } of referenced) {
-		if (!defined.has(symbol) && !HELPER_SYMBOLS.has(symbol) && symbol !== FRAMES_SYMBOL)
-			throw new VerificationError(name, `unresolved symbol ${symbol}`);
-	}
-}
-
-/**
  * Checks a product's families against each other before anything links: every
  * symbol is defined once, and every reference resolves to a family definition or to
  * `external`, the symbols of link inputs verified by an earlier build. Helper

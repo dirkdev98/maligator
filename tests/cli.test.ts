@@ -171,57 +171,6 @@ describe("parseCliArgs", () => {
 		});
 	});
 
-	it("parses profile-guided training and profiled production builds", () => {
-		expect(
-			parseCliArgs(["build", "app.ts", "--production", "--pgo-generate"]),
-		).toMatchObject({
-			pgo: { kind: "generate" },
-		});
-		expect(
-			parseCliArgs(["build", "app.ts", "--production", "--pgo", "profiles"]),
-		).toMatchObject({ pgo: { kind: "use", path: "profiles" } });
-		expect(
-			parseCliArgs([
-				"build",
-				"app.ts",
-				"--production",
-				"--pgo",
-				"profiles",
-				"--target",
-				"aarch64-unknown-linux-gnu",
-			]),
-		).toMatchObject({
-			pgo: { kind: "use", path: "profiles" },
-			target: "aarch64-unknown-linux-gnu",
-		});
-	});
-
-	it("rejects profile-guided builds other than one kind of production build", () => {
-		expect(() => parseCliArgs(["build", "app.ts", "--pgo", "profiles"])).toThrow(
-			"requires --production",
-		);
-		expect(() =>
-			parseCliArgs([
-				"build",
-				"app.ts",
-				"--production",
-				"--pgo-generate",
-				"--pgo",
-				"profiles",
-			]),
-		).toThrow("cannot be combined");
-		expect(() =>
-			parseCliArgs([
-				"build",
-				"app.ts",
-				"--production",
-				"--pgo-generate",
-				"--target",
-				"x86_64-unknown-linux-gnu",
-			]),
-		).toThrow("drop --target");
-	});
-
 	it("preserves run arguments after the separator verbatim", () => {
 		expect(
 			parseCliArgs(["run", "src/main.ts", "--", "--flag", "two words", "-x"]),
@@ -381,25 +330,6 @@ describe("parseCliArgs", () => {
 		);
 	});
 
-	it("accepts the internal build diagnostics through the strict parser", () => {
-		const command = parseCliArgs([
-			"build",
-			"fixture.js",
-			"--serialize",
-			"fixture.malw",
-			"--no-compiled",
-			"--dump-core",
-		]);
-		expect(command).toMatchObject({
-			kind: "build",
-			internal: {
-				serializePath: "fixture.malw",
-				compiled: false,
-				dumpCore: true,
-			},
-		});
-	});
-
 	it.each([
 		[[], "missing command"],
 		[["compile"], "unknown command 'compile'"],
@@ -425,7 +355,7 @@ describe("command shell", () => {
 
 	it.each([
 		{ command: ["build"], option: "--artifact", otherOption: "--watch-failed" },
-		{ command: ["test"], option: "--timeout", otherOption: "--core-report" },
+		{ command: ["test"], option: "--timeout", otherOption: "--artifact" },
 		{ command: ["cache", "prune"], option: "--dry-run", otherOption: "--all" },
 		{ command: ["ffi", "types"], option: "--out", otherOption: "--update" },
 	])("shows options specific to $command in help", ({ command, option, otherOption }) => {

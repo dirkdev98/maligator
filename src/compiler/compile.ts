@@ -82,7 +82,6 @@ export type {
 } from "./source.ts";
 export { familyInputs, localInputs, needsProgramFacts, solveProgram } from "./facts.ts";
 export type { FamilyInputs, ProgramFacts } from "./facts.ts";
-export { verifyLinkSet, verifySymbolClosure } from "./verify.ts";
 export type { StageProfile } from "./profile.ts";
 export type { AllocationMode } from "./regalloc.ts";
 

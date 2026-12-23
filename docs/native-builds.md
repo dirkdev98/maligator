@@ -214,17 +214,10 @@ compiler reads the result, and caches both outcomes. A Zig cross build looks for
 the check fails, the runtime compiles as it would without a profile; `doctor` lists
 the missing tool.
 
-An application's own profile, from `build --pgo`, replaces the runtime's and covers
-its generated units as well. It is converted and checked the same way, but a profile
-the compiler cannot read fails the build, because the application asked for it.
-`build --pgo-generate` instruments the runtime and the generated units together.
-
 Clang names a static function's profile record after the file it compiles. The
 runtime compiles each preprocessed source under a name derived from its logical
-path, the same in every installation. Generated files carry the executable's name,
-so a profiled build compiles each generated unit from a copy named after its unit
-id. Functions edited since training keep their static heuristics until the profile
-is retrained.
+path, the same in every installation. Functions edited since training keep their
+static heuristics until the profile is retrained.
 
 `MAL_RUNTIME_PROFILE=off` builds without the runtime's profile, for comparisons.
 `MAL_RUNTIME_PROFILE=generate` instruments only the runtime of a production build,

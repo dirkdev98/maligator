@@ -922,8 +922,6 @@ function workerExport(
 	};
 }
 
-export const PLATFORM_CATALOG_VERSION = 3;
-
 export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 	{
 		kind: "native",

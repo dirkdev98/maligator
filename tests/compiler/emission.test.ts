@@ -1,12 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { definitionSymbol, FrameRecord, NAME_SIZE } from "../../src/compiler/abi.ts";
 import { decodeLocalBranch, FP, stur, ZR } from "../../src/compiler/arm64.ts";
-import {
-	emitFamily,
-	familyInputs,
-	solveProgram,
-	verifySymbolClosure,
-} from "../../src/compiler/compile.ts";
+import { emitFamily, familyInputs, solveProgram } from "../../src/compiler/compile.ts";
 import type {
 	AnalyzedModule,
 	EmittedFamily,
@@ -16,7 +11,11 @@ import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import { readMachO, relocationsOf } from "../../src/compiler/macho.ts";
 import { exactRootCandidates } from "../../src/compiler/root-map.ts";
-import { verifyObject, verifySsa } from "../../src/compiler/verify.ts";
+import {
+	verifyObject,
+	verifySsa,
+	verifySymbolClosure,
+} from "../../src/compiler/verify.ts";
 import { analyzeProgram } from "./program.ts";
 
 const TARGET = { arch: "arm64", minimumOs: "15.0", sdk: "15.0" } as const;

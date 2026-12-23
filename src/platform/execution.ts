@@ -1,11 +1,7 @@
 import type { Execution, ExecutionTarget } from "maligator:process";
 import type { ResolvedBuildConfig } from "../build-config-values.ts";
 import type { BuildCommand, DevCommand, RunCommand, TestCommand } from "../cli.ts";
-import {
-	lookupPlatformModule,
-	PLATFORM_CATALOG_VERSION,
-	validatePlatformValue,
-} from "./catalog.ts";
+import { lookupPlatformModule, validatePlatformValue } from "./catalog.ts";
 import type { PlatformData } from "./catalog.ts";
 
 export type { Execution, ExecutionTarget } from "maligator:process";
@@ -41,13 +37,6 @@ export function executionData(execution: Execution): PlatformData {
 		throw new Error("Invalid application execution description");
 	}
 	return canonicalData(execution);
-}
-
-export function executionIdentity(execution: Execution | undefined): string {
-	return JSON.stringify([
-		PLATFORM_CATALOG_VERSION,
-		execution === undefined ? null : executionData(execution),
-	]);
 }
 
 export function resolveExecution(

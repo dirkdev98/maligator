@@ -30,27 +30,20 @@ import { toolArguments } from "./toolchain.ts";
 export const RUNTIME_PROFILE_FILE = "profile/runtime.proftext";
 
 /**
- * The profile an application asks for: `generate` instruments the whole program, and
- * `use` compiles it with counts from files or a directory of them in any format
+ * The profile a build of the runtime for one program asks for: `generate` instruments
+ * it, and `use` compiles it with counts from files or a directory of them in any format
  * `llvm-profdata` reads.
  */
 export type ProgramProfileRequest =
 	| { readonly kind: "generate" }
 	| { readonly kind: "use"; readonly path: string };
 
-/**
- * The code a profile covers. The committed profile holds counts for the handwritten
- * runtime only; an application's profile covers the runtime and its generated code.
- */
-export type ProfileScope = "runtime" | "program";
-
 /** How a build compiles with respect to a clang profile. */
 export type NativeProfile =
 	| { readonly kind: "none" }
-	| { readonly kind: "generate"; readonly scope: ProfileScope }
+	| { readonly kind: "generate" }
 	| {
 			readonly kind: "use";
-			readonly scope: ProfileScope;
 			readonly path: string;
 			readonly digest: string;
 	  };
@@ -76,11 +69,10 @@ export function resolveNativeProfile(context: NativeBuildContext): NativeProfile
 			"profile-guided builds require a production build without sanitizers",
 		);
 	if (!profiled) return NO_PROFILE;
-	if (request?.kind === "generate")
-		return Object.freeze({ kind: "generate", scope: "program" });
+	if (request?.kind === "generate") return Object.freeze({ kind: "generate" });
 	if (request?.kind === "use") return programProfile(context, request.path);
 	const mode = runtimeProfileMode(context.environment);
-	if (mode === "generate") return Object.freeze({ kind: "generate", scope: "runtime" });
+	if (mode === "generate") return Object.freeze({ kind: "generate" });
 	const source = path.join(context.runtimeDirectory, RUNTIME_PROFILE_FILE);
 	if (
 		mode === "off" ||
@@ -94,7 +86,6 @@ export function resolveNativeProfile(context: NativeBuildContext): NativeProfile
 		? NO_PROFILE
 		: Object.freeze({
 				kind: "use",
-				scope: "runtime",
 				path: indexed.path,
 				digest: indexed.digest,
 			});
@@ -127,7 +118,6 @@ function programProfile(context: NativeBuildContext, input: string): NativeProfi
 	}
 	return Object.freeze({
 		kind: "use",
-		scope: "program",
 		path: indexed.path,
 		digest: indexed.digest,
 	});
@@ -238,16 +228,6 @@ export function profileCompileArguments(
 		case "use":
 			return profileUseArguments(identity ? `<profile:${profile.digest}>` : profile.path);
 	}
-}
-
-/** Generated application units take only a profile that covers the whole program. */
-export function generatedProfileCompileArguments(
-	profile: NativeProfile,
-	identity = false,
-): Array<string> {
-	return profile.kind !== "none" && profile.scope === "program"
-		? profileCompileArguments(profile, identity)
-		: [];
 }
 
 function profileUseArguments(file: string): Array<string> {

@@ -223,11 +223,6 @@ export function movW(d: Register, m: Register): number {
 	return (0x2a0003e0 | (register(m) << 16) | register(d)) >>> 0;
 }
 
-/** ORR x<d>, x<n>, x<m> */
-export function orr(d: Register, n: Register, m: Register): number {
-	return (0xaa000000 | (register(m) << 16) | (register(n) << 5) | register(d)) >>> 0;
-}
-
 /** ORR w<d>, w<n>, w<m> */
 export function orrW(d: Register, n: Register, m: Register): number {
 	return (0x2a000000 | (register(m) << 16) | (register(n) << 5) | register(d)) >>> 0;
@@ -397,11 +392,6 @@ export function cset(d: Register, cond: Condition): number {
 export function lsr(d: Register, n: Register, shift: number): number {
 	unsigned(shift, 6, "lsr shift");
 	return (0xd340fc00 | (shift << 16) | (register(n) << 5) | register(d)) >>> 0;
-}
-
-/** EOR x<d>, x<n>, #1 */
-export function eorOne(d: Register, n: Register): number {
-	return (0xd2400000 | (register(n) << 5) | register(d)) >>> 0;
 }
 
 /** MOV to or from SP, which the ORR form of MOV cannot name: ADD x<d>, x<n>, #0. */

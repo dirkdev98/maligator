@@ -41,7 +41,7 @@ A program outside the subset the compiler supports fails with exit status 1 and 
 
 By default the coordinator compiles alone and the compiler uses temporary storage. To time a complete build from process entry through exit, use `/usr/bin/time -p maligator build [entry]`. The verbose driver time starts after runtime-pack lookup and module loading.
 
-Use `engine.primordials` to choose locked or mutable built-ins and `engine.regexp`, `engine.temporal`, and `engine.intl` to choose [language components](/guides/build-configuration#select-features-and-host-apis). The new compiler rejects `modules.aliases`, `ffi` libraries, and undocumented build options with `MAL_COMPILER_UNAVAILABLE` before reading the program.
+Use `engine.primordials` to choose locked or mutable built-ins and `engine.regexp`, `engine.temporal`, and `engine.intl` to choose [language components](/guides/build-configuration#select-features-and-host-apis). The new compiler rejects `modules.aliases`, `ffi` libraries, and `--artifact` with `MAL_COMPILER_UNAVAILABLE` before reading the program.
 
 Builds link against a runtime pack prepared for the target. The CLI in a source checkout prepares it from the checkout's runtime sources and reuses it from the user cache, so only the first build after a runtime change compiles the runtime. `MALIGATOR_RUNTIME_PACK` names a prepared `pack.json` to link against instead; the manifest must exist and match the build target and primordial policy, and it must carry the runtime compiler component exactly when `engine.eval` is `true`.
 
@@ -77,7 +77,7 @@ Discovers application tests, builds them with the native driver, and reports the
 
 ## --profile {#profile}
 
-Profiling instrumentation is unavailable with the new compiler. `build --profile` and `run --profile` stop with `MAL_COMPILER_UNAVAILABLE`. `test --profile` runs the suite and reports that capture is unavailable.
+Profiling instrumentation is unavailable with the new compiler. `run --profile`, `dev --profile` and `build --profile=compiler` stop with `MAL_COMPILER_UNAVAILABLE`. `test --profile` runs the suite and reports that capture is unavailable.
 
 ## cache {#cache}
 
@@ -172,7 +172,3 @@ test summary and captured output. `--json` includes this report and its path.
 Header code and configured C sources receive sanitizer flags. Use an instrumented
 build of a prebuilt library to check its internals. Run these checks in CI alongside
 the application's tests; builds do not run them automatically.
-
-## Diagnostic build options {#diagnostic-build-options}
-
-`build --serialize`, `--no-compiled`, `--render-native-c` (or `--print`), `--dump-core` and `--core-report` belong to the previous compiler. They stop with `MAL_COMPILER_UNAVAILABLE`.

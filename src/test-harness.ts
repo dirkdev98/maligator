@@ -13,7 +13,6 @@ import type {
 	NativeBuildContext,
 	NativeBuildPhaseEvent,
 } from "./native-build-context.ts";
-import type { ProgramProfileRequest } from "./native-profile.ts";
 import type { MaligatorIntlFeature } from "./public-api.d.ts";
 import type { NativeArtifacts } from "./runtime-build.ts";
 import type {
@@ -101,8 +100,6 @@ export interface BuildOptions {
 	profileEnabled?: boolean;
 	/** Use the probed production native plan (LTO and stripping where supported). */
 	production?: boolean;
-	/** Compile a production build with the program's own clang profile. */
-	programProfile?: ProgramProfileRequest;
 	/** Include the toolchain bridge exposed to the internal test drivers. */
 	toolchainBridge?: boolean;
 	/** Select the collector's root policy for the fixture. */
@@ -180,7 +177,6 @@ function fixtureBuild(
 				: "strict"
 			: undefined;
 	if (options.toolchainBridge) unsupported("toolchain bridge");
-	if (options.programProfile !== undefined) unsupported("native profiling");
 	if (options.cacheDirectory !== undefined)
 		unsupported("native artifact cache overrides");
 	if (

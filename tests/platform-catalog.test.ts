@@ -10,7 +10,6 @@ import {
 } from "../src/platform/catalog.ts";
 import {
 	executionData,
-	executionIdentity,
 	executionTarget,
 	resolveExecution,
 } from "../src/platform/execution.ts";
@@ -101,16 +100,15 @@ describe("platform execution catalog", () => {
 			resolveBuildConfig({ modules: { aliases: { b: "y", a: "x" } } }),
 			plan,
 		);
-		expect(executionIdentity(first)).toBe(executionIdentity(reordered));
-		expect(executionIdentity({ ...first, compiled: false })).not.toBe(
-			executionIdentity(first),
-		);
+		const key = (execution: typeof first) => JSON.stringify(executionData(execution));
+		expect(key(first)).toBe(key(reordered));
+		expect(key({ ...first, compiled: false })).not.toBe(key(first));
 		expect(
-			executionIdentity({
+			key({
 				...first,
 				target: executionTarget("x86_64-unknown-linux-gnu"),
 			}),
-		).not.toBe(executionIdentity(first));
+		).not.toBe(key(first));
 	});
 
 	it("validates provider values against the documented schema", () => {

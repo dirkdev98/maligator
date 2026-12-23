@@ -9,7 +9,6 @@ import {
 	familyInputs,
 	planFamily,
 	solveProgram,
-	verifyLinkSet,
 } from "../../src/compiler/compile.ts";
 import type {
 	AnalyzedModule,
@@ -144,7 +143,6 @@ export class ProgramHarness {
 				objects.push({ name: `${id}#${summary.name}`, bytes: object });
 			}
 		}
-		verifyLinkSet(objects);
 		const installers = selectInstallers(
 			[...modules.values()].map(({ outline }) => ({
 				id: outline.id,

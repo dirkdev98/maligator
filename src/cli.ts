@@ -1,17 +1,5 @@
 export { MALIGATOR_VERSION } from "./version.ts";
 
-import type { ProgramProfileRequest } from "./native-profile.ts";
-
-export interface InternalBuildOptions {
-	name?: string;
-	serializePath?: string;
-	emitC: boolean;
-	verbose: boolean;
-	compiled: boolean;
-	dumpCore: boolean;
-	coreReport?: "phases" | "counters" | "full";
-}
-
 interface ApplicationCompileOptions {
 	compileAuto?: boolean;
 	persist?: boolean;
@@ -25,10 +13,10 @@ export interface BuildCommand extends ApplicationCompileOptions {
 	artifactDirectory?: string;
 	production: boolean;
 	compileConcurrency?: number;
-	pgo?: ProgramProfileRequest;
 	profile: boolean;
 	profileCompiler?: boolean;
-	internal: InternalBuildOptions;
+	name?: string;
+	verbose: boolean;
 }
 
 export interface RunCommand extends ApplicationCompileOptions {
@@ -425,7 +413,7 @@ const COMMAND_HELP = {
 		[
 			config,
 			value("--name", "name", "Override the executable name", (command, name) => {
-				command.internal.name = name;
+				command.name = name;
 			}),
 			value(
 				"--target",
@@ -462,57 +450,9 @@ const COMMAND_HELP = {
 					command.artifactDirectory = directory;
 				},
 			),
-			flag(
-				"--pgo-generate",
-				"Instrument a production build to record a clang profile",
-				(command) => {
-					if (command.pgo !== undefined)
-						throw new CliUsageError("--pgo-generate cannot be combined with --pgo");
-					command.pgo = { kind: "generate" };
-				},
-			),
-			value(
-				"--pgo",
-				"path",
-				"Compile a production build with a clang profile file or directory",
-				(command, file) => {
-					if (command.pgo !== undefined)
-						throw new CliUsageError("--pgo cannot be combined with --pgo-generate");
-					command.pgo = { kind: "use", path: file };
-				},
-			),
 			profile,
 			flag("--verbose", "Show compiler diagnostics", (command) => {
-				command.internal.verbose = true;
-			}),
-			value(
-				"--core-report",
-				"mode",
-				"Show phases, counters, or full Core diagnostics",
-				(command, mode) => {
-					if (mode !== "phases" && mode !== "counters" && mode !== "full") {
-						throw new CliUsageError("--core-report requires phases, counters, or full");
-					}
-					command.internal.coreReport = mode;
-					command.internal.verbose = true;
-				},
-			),
-			value("--serialize", "file", "Write a portable program image", (command, file) => {
-				command.internal.serializePath = file;
-			}),
-			flag(
-				"--render-native-c",
-				"Print generated C",
-				(command) => {
-					command.internal.emitC = true;
-				},
-				{ alias: "--print" },
-			),
-			flag("--no-compiled", "Use the interpreted native backend", (command) => {
-				command.internal.compiled = false;
-			}),
-			flag("--dump-core", "Print the Core program", (command) => {
-				command.internal.dumpCore = true;
+				command.verbose = true;
 			}),
 		],
 	),
@@ -711,12 +651,7 @@ function parseBuild(args: Array<string>): CliCommand {
 		kind: "build",
 		production: false,
 		profile: false,
-		internal: {
-			emitC: false,
-			verbose: false,
-			compiled: true,
-			dumpCore: false,
-		},
+		verbose: false,
 		entry: undefined,
 	};
 
@@ -751,12 +686,6 @@ function parseBuild(args: Array<string>): CliCommand {
 		);
 	if (command.compileConcurrency !== undefined && !command.production)
 		throw new CliUsageError("build --compile-concurrency requires --production");
-	if (command.pgo !== undefined && !command.production)
-		throw new CliUsageError(
-			`build ${command.pgo.kind === "generate" ? "--pgo-generate" : "--pgo"} requires --production`,
-		);
-	if (command.pgo?.kind === "generate" && command.target !== undefined)
-		throw new CliUsageError("training builds run on the host; drop --target");
 	if ((command.compileConcurrency ?? 1) > 1 && (!command.production || command.profile))
 		throw new CliUsageError(
 			"parallel build compilation requires --production without --profile",

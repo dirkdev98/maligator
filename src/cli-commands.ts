@@ -126,7 +126,7 @@ export async function runCli(
 		}
 		verbose =
 			(command.kind === "doctor" && command.verbose) ||
-			(command.kind === "build" && command.internal.verbose) ||
+			(command.kind === "build" && command.verbose) ||
 			((command.kind === "run" || command.kind === "dev" || command.kind === "test") &&
 				command.verbose === true);
 		if (command.kind === "help") {

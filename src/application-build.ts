@@ -79,8 +79,8 @@ export async function prepareApplicationBuild(
 	const entry = resolveEntry(command, config, projectRoot);
 	const { host, target } = await applicationTarget(command);
 	const name =
-		command.kind === "build" && command.internal.name !== undefined
-			? assertSafeOutputName(command.internal.name, "build --name")
+		command.kind === "build" && command.name !== undefined
+			? assertSafeOutputName(command.name, "build --name")
 			: resolveOutputName(config, projectRoot);
 	// One-shot builds share the production executable. The watch session can patch its own.
 	const output = path.join(
@@ -218,8 +218,7 @@ export function printApplicationBuildSummary(
 	outcome: BuildOutcome,
 	report: ApplicationBuildRequest["report"],
 ): void {
-	const verbose = command.kind === "build" ? command.internal.verbose : command.verbose;
-	if (verbose) {
+	if (command.verbose) {
 		const { marks, workers } = outcome.trace;
 		const elapsed = Math.round(marks.published! - marks.buildStart!);
 		const automatic = command.kind !== "dev" && command.compileAuto;
@@ -296,16 +295,8 @@ function rejectUnsupportedOptions(command: ApplicationBuildRequest["command"]): 
 		new CompilerUnavailableError(`${command.kind} ${option}`);
 	if (command.profile && (command.kind !== "build" || command.profileCompiler === true))
 		throw rejected(command.profileCompiler === true ? "--profile=compiler" : "--profile");
-	if (command.kind !== "build") return;
-	const { internal } = command;
-	if (command.artifactDirectory !== undefined) throw rejected("--artifact");
-	if (command.pgo !== undefined)
-		throw rejected(command.pgo.kind === "generate" ? "--pgo-generate" : "--pgo");
-	if (internal.serializePath !== undefined) throw rejected("--serialize");
-	if (internal.emitC) throw rejected("--render-native-c");
-	if (!internal.compiled) throw rejected("--no-compiled");
-	if (internal.dumpCore) throw rejected("--dump-core");
-	if (internal.coreReport !== undefined) throw rejected("--core-report");
+	if (command.kind === "build" && command.artifactDirectory !== undefined)
+		throw rejected("--artifact");
 }
 
 export function rejectUnsupportedConfiguration(config: ResolvedBuildConfig): void {

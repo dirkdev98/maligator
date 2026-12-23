@@ -35,7 +35,6 @@ const ENCODINGS: ReadonlyArray<readonly [number, string]> = [
 	[A.lsr(5, 6, 63), "lsr x5, x6, #63"],
 	[A.mov(7, 8), "mov x7, x8"],
 	[A.movW(7, 8), "mov w7, w8"],
-	[A.orr(1, 2, 3), "orr x1, x2, x3"],
 	[A.orrW(1, 2, 3), "orr w1, w2, w3"],
 	[A.andW(1, 2, 3), "and w1, w2, w3"],
 	[A.eorW(1, 2, 3), "eor w1, w2, w3"],
@@ -55,7 +54,6 @@ const ENCODINGS: ReadonlyArray<readonly [number, string]> = [
 	[A.sdivW(1, 2, 3), "sdiv w1, w2, w3"],
 	[A.msubW(4, 1, 3, 2), "msub w4, w1, w3, w2"],
 	[A.cset(0, A.Cond.LT), "cset w0, lt"],
-	[A.eorOne(0, 0), "eor x0, x0, #0x1"],
 	[A.ldpPost(A.FP, A.LR, A.SP, 16), "ldp x29, x30, [sp], #0x10"],
 	[A.RET, "ret"],
 ];
