@@ -145,10 +145,13 @@ describe("a type that arrives late reaches what reads it", () => {
 });
 
 test.each([
-	["without a loop", "function f(a) { let x = 0; if (a) x = 'b'; return -x }"],
+	[
+		"without a loop",
+		"function f(go, a) { let x = 0; if (a) x = 'b'; go(x, a - 1, a - 2, a - 3); return -x }",
+	],
 	[
 		"when a loop only makes types it started with",
-		"function f(n) { let x = 0; for (let i = 0; i < n; i++) x += i; return x }",
+		"function f(go, n) { let x = 0; for (let i = 0; i < n; i++) x += i; go(n - 1, n - 2, n - 3); return x }",
 	],
 ])("nothing is evaluated twice %s", (_, source) => {
 	const ir = family(source);
