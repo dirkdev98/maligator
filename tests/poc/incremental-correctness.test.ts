@@ -105,6 +105,34 @@ describe.skipIf(!buildsNative)("incremental correctness across CLI restarts", ()
 		},
 	);
 
+	test("an edit that only moves a function's limits compiles it as a clean build does", () => {
+		const fields = Array.from({ length: 16 }, (_, index) => `#f${index}`);
+		const box = (unused: string) => `export class Box {
+	${fields.map((field) => `${field} = 1`).join("; ")}
+	read(a) { const n = +a; ${unused} return [${fields.map((field) => `this.${field}`).join(", ")}] }
+}
+`;
+		const main = `import { Box } from "./box.js"
+console.log(new Box().read(process.argv[2]).length)
+`;
+		// Optimization removes it, so what is left of the function stays the same. Blanks of
+		// the same length keep every source position where it was.
+		const unused = "n * n + n;".repeat(160);
+		const blank = " ".repeat(unused.length);
+		const project = sourceProject({ "box.js": box(blank), "main.js": main });
+		rebuild(project, "seed");
+		edit(project, "box.js", box(unused));
+		const edited = rebuild(project, "edited");
+		const clean = rebuild(
+			sourceProject({ "box.js": box(unused), "main.js": main }),
+			"clean",
+		);
+		const objects = ({ families }: TraceDocument) =>
+			families.map(({ id, object }) => ({ id, object }));
+		expect(objects(edited)).toEqual(objects(clean));
+		expect(output(project.output, ["3"])).toBe("16\n");
+	});
+
 	test.each(["native", "portable"])(
 		"a %s build updates an unchanged closure when a sibling edit moves its capture slot",
 		(product) => {

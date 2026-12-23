@@ -2005,6 +2005,7 @@ export function analyzeModule(
 					table,
 					copy === undefined ? calls?.calls : { ...calls?.calls, copy },
 					calls?.sites ?? [],
+					{ revisits: optional.get(name)!.left, growth: growth.get(name)! },
 				),
 			);
 		}
@@ -2523,6 +2524,7 @@ export function analyzeModule(
 		positions: PositionTable,
 		calls: FamilyCalls | undefined,
 		callSites: CallSites,
+		left: OptionalWork,
 	): LoweredSummary {
 		const consumes: Array<{ specifier: string; imported: string }> = [];
 		const reads: Array<FamilySummary["reads"][number]> = [];
@@ -2639,7 +2641,13 @@ export function analyzeModule(
 				? { initializesImports: true }
 				: {}),
 			body: options.digest(
-				codeInputs(ir, positions, callSites, ir.kind === "module" ? moduleCells : 0),
+				codeInputs(
+					ir,
+					positions,
+					callSites,
+					left,
+					ir.kind === "module" ? moduleCells : 0,
+				),
 			),
 			declaration,
 			consumes,
@@ -2658,16 +2666,24 @@ export function analyzeModule(
 	}
 }
 
+/** What a family may still spend on optional work once its declaration is optimized. */
+interface OptionalWork {
+	readonly revisits: number;
+	readonly growth: Growth;
+}
+
 /**
  * A family's canonical body followed by its position table, the row each operation
- * that may throw reports, and the operations of each described call, which together
- * decide its code. The calls belong here because another family of the declaration can
- * change which of them ask for the same callee.
+ * that may throw reports, the operations of each described call, and the optional work it
+ * has left, which together decide its code. The calls belong here because another family of
+ * the declaration can change which of them ask for the same callee. What is left follows
+ * from the family's size before optimization, which the body no longer shows.
  */
 function codeInputs(
 	ir: FamilyIr,
 	table: PositionTable,
 	callSites: CallSites,
+	{ revisits, growth }: OptionalWork,
 	moduleCells: number,
 ): Uint8Array {
 	const canonical = canonicalBytes(ir);
@@ -2676,6 +2692,9 @@ function codeInputs(
 		if (mayThrow(ir.op[index]!)) reported.push(positionRow(table, ir.position[index]!));
 	const words = Int32Array.from([
 		moduleCells,
+		revisits,
+		growth.operations,
+		growth.bytes,
 		table.rows.length,
 		...table.rows,
 		...reported,
