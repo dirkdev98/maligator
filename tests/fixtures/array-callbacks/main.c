@@ -1,3 +1,4 @@
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,8 +14,11 @@
  * code never enters a function through these pointers, so only a builtin is noted.
  */
 
-/* How a call came: `PREPARED` with a vector, by a builtin that resolved the callback once. */
-enum { NUMBERS = 1, REGISTERS = 2, PREPARED = 4, VECTOR = 8 };
+/*
+ * How a call came. Two of them pass a vector: `PREPARED` through the entry that a builtin
+ * resolved once, `ORDINARY` through the dispatch that any call of a value takes.
+ */
+enum { NUMBERS = 1, REGISTERS = 2, PREPARED = 4, ORDINARY = 8 };
 
 static MalFunction *own;
 static u8 *noted;
@@ -25,12 +29,26 @@ static i32 index_of(MalValue callee, i32 how) {
     return index;
 }
 
+/*
+ * A preparation roots the vector it calls with, so the roots lead from the vector back to it.
+ * A callback that it found no entry for takes the ordinary dispatch with that same vector.
+ */
+static bool comes_from_preparation(const MalValue *args) {
+    const MalRootSpan *span = mal_isolate_locals()->root_span_head;
+    while (span != nullptr && span->slots != args) span = span->prev;
+    if (span == nullptr || span->count != MAL_PREPARED_ARGUMENTS) return false;
+    const MalPreparedCallback *prepared =
+        (const MalPreparedCallback *) ((const char *) span - offsetof(MalPreparedCallback, span));
+    return prepared->args == args && prepared->entry != nullptr;
+}
+
 static MalValue probe(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalEnv *env,
     MalValue callee, void *entry_state
 ) {
-    bool prepared = vm->exact_script_call != nullptr && vm->exact_script_call->callee == callee;
-    i32 index = index_of(callee, arg_count < 0 ? REGISTERS : prepared ? PREPARED : VECTOR);
+    bool prepared = comes_from_preparation(args) ||
+                    (vm->exact_script_call != nullptr && vm->exact_script_call->callee == callee);
+    i32 index = index_of(callee, arg_count < 0 ? REGISTERS : prepared ? PREPARED : ORDINARY);
     return own[index].compiled(vm, this_value, args, arg_count, new_target, env, callee, entry_state);
 }
 
@@ -78,6 +96,6 @@ int main(int argc, char **argv) {
         if (noted[index] != 0)
             printf("%s:%s%s%s%s\n", names[index], noted[index] & NUMBERS ? " numbers" : "",
                 noted[index] & REGISTERS ? " registers" : "", noted[index] & PREPARED ? " prepared" : "",
-                noted[index] & VECTOR ? " vector" : "");
+                noted[index] & ORDINARY ? " ordinary" : "");
     return status;
 }

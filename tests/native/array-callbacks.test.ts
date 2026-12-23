@@ -95,7 +95,7 @@ describe.each(["mutable", "locked"] as const)(
 		test.each([...VISITS, ...NUMBERS, "fromAsync"])(
 			"%s leaves a Proxy to the ordinary call",
 			(method) => {
-				expect(entries.get(`${method}_proxied`)).toBe("vector");
+				expect(entries.get(`${method}_proxied`)).toBe("ordinary");
 			},
 		);
 
@@ -103,22 +103,22 @@ describe.each(["mutable", "locked"] as const)(
 			"a builtin that was replaced calls nothing through a prepared entry",
 			() => {
 				expect(printed).toBe(nodeReferenceOutput([SELECTION]));
-				expect(entries.get("replaced_callback")).toBe("vector");
+				expect(entries.get("replaced_callback")).toBe("ordinary");
 			},
 		);
 
 		test.each([
-			["map_readsThree", threeRegisters ? "registers" : "vector"],
-			["map_readsArguments", threeRegisters ? "registers" : "vector"],
-			["map_rest", threeRegisters ? "registers" : "vector"],
+			["map_readsThree", threeRegisters ? "registers" : "prepared"],
+			["map_readsArguments", threeRegisters ? "registers" : "prepared"],
+			["map_rest", threeRegisters ? "registers" : "prepared"],
 			["map_bound", "registers"],
-			["reduce_readsFour", "vector"],
+			["reduce_readsFour", "prepared"],
 			["reduce_strings", "registers"],
 			["reduce_mixed", "numbers registers"],
-			["reduce_index", threeRegisters ? "numbers" : "vector"],
+			["reduce_index", threeRegisters ? "numbers" : "prepared"],
 			["sort_fields", "registers"],
-			["map_async", "vector"],
-			["map_generator", "vector"],
+			["map_async", "ordinary"],
+			["map_generator", "ordinary"],
 			["map_sloppy", "registers"],
 			["sort_sloppy", "numbers"],
 		])("%s is called with %s", (name, entry) => {
@@ -126,8 +126,8 @@ describe.each(["mutable", "locked"] as const)(
 		});
 
 		test("a TypedArray method keeps its own call", () => {
-			expect(entries.get("typed_map")).toBe("vector");
-			expect(entries.get("typed_reduce")).toBe("vector");
+			expect(entries.get("typed_map")).toBe("ordinary");
+			expect(entries.get("typed_reduce")).toBe("ordinary");
 		});
 	},
 );
