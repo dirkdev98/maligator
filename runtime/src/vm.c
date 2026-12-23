@@ -4898,6 +4898,20 @@ __attribute__((cold, noinline)) bool mal_vm_leave_compiled_limit(MalVm *vm) {
     return true;
 }
 
+MalValue mal_vm_leave_with_result(MalVm *vm, MalValue result) {
+    MalRootSpan span;
+    mal_gc_root(&span, &result, 1);
+    bool alive = mal_vm_leave_compiled_limit(vm);
+    mal_gc_unroot(&span);
+    return alive ? result : MAL_VALUE_UNDEFINED;
+}
+
+__attribute__((cold, noinline)) MalValue mal_vm_poll_returned_slow(MalVm *vm, MalValue result) {
+    // A builtin with unrooted values keeps the collector off, so its request stays
+    // pending and every call it makes would take the whole service for nothing.
+    return vm->gc_native_frames != 0 ? result : mal_vm_leave_with_result(vm, result);
+}
+
 __attribute__((cold, noinline)) bool mal_vm_enter_compiled_limit(MalVm *vm) {
     if (mal_vm_native_stack_address() < vm->stack_limit) {
         mal_vm_throw_stack_overflow(vm);
@@ -5795,14 +5809,22 @@ static inline __attribute__((always_inline)) MalValue mal_vm_call_native_value(
 static MalValue mal_vm_call_bound_value(
     MalVm *vm, MalValue callee, MalValue this_value, const MalValue *args, i32 arg_count);
 
+/** The completion of a call that C made and that returned `value`. */
+static inline __attribute__((always_inline)) MalCompletion mal_vm_returned_completion(
+    MalVm *vm, MalValue value
+) {
+    value = mal_vm_poll_returned(vm, value);
+    return vm->completion.kind == MAL_COMPLETION_THROW
+        ? vm->completion
+        : (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = value};
+}
+
 // Out of line so its callee roots stay out of the compiled front's frame.
 __attribute__((noinline)) MalCompletion mal_vm_call_native_prepared(
     MalVm *vm, MalValue callee, MalValue this_value, const MalValue *args, i32 arg_count
 ) {
-    MalValue value = mal_vm_call_native_value(vm, callee, this_value, args, arg_count);
-    return vm->completion.kind == MAL_COMPLETION_THROW
-        ? vm->completion
-        : (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = value};
+    return mal_vm_returned_completion(
+        vm, mal_vm_call_native_value(vm, callee, this_value, args, arg_count));
 }
 
 __attribute__((noinline)) MalValue mal_vm_call_native_result(
@@ -5851,9 +5873,7 @@ __attribute__((noinline)) MalCompletion mal_vm_call_value(
 #if MAL_REALMS
                 mal_vm_realm_switch_to(vm, saved_realm);
 #endif
-                return vm->completion.kind == MAL_COMPLETION_THROW
-                    ? vm->completion
-                    : (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = value};
+                return mal_vm_returned_completion(vm, value);
             }
         }
     }
@@ -5863,12 +5883,9 @@ __attribute__((noinline)) MalCompletion mal_vm_call_value(
     // A bound callback, such as `method.bind(receiver)` handed to a builtin, takes the
     // cached dispatch's bound tier, which merges a short prefix on the stack and enters
     // the target without the generic resolution.
-    if (mal_value_is_bound_function_object(callee)) {
-        MalValue value = mal_vm_call_bound_value(vm, callee, this_value, args, arg_count);
-        return vm->completion.kind == MAL_COMPLETION_THROW
-            ? vm->completion
-            : (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = value};
-    }
+    if (mal_value_is_bound_function_object(callee))
+        return mal_vm_returned_completion(
+            vm, mal_vm_call_bound_value(vm, callee, this_value, args, arg_count));
 #endif
     return mal_vm_call_value_general(vm, callee, this_value, args, arg_count);
 }
@@ -5974,7 +5991,7 @@ static __attribute__((noinline)) MalCompletion mal_vm_call_value_general(
     mal_vm_realm_switch_to(vm, saved_realm);
 #endif
     free(resolution.owned_args);
-    return completion;
+    return mal_vm_returned_completion(vm, completion.value);
 }
 
 // Capture the callback before publishing roots so the compiler can reuse the dispatch check.

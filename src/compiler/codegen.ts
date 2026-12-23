@@ -223,7 +223,7 @@ import {
 } from "./arm64.ts";
 import type { Condition, FRegister, Register, Relocation } from "./arm64.ts";
 import { dominates } from "./dominators.ts";
-import { effectsOf, OBSERVABLE } from "./effects.ts";
+import { effectsOf, OBSERVABLE, pollsOnReturn } from "./effects.ts";
 import type { EffectFacts } from "./effects.ts";
 import {
 	describeExitRoots,
@@ -258,7 +258,6 @@ import {
 	mayThrow,
 	Op,
 	furtherFields,
-	pollsOnReturn,
 	returnedFields,
 	Suspension,
 	positionRow,
@@ -301,7 +300,8 @@ import {
  * compares SP with the VM's entry limit once the frame is allocated: below it, the
  * runtime throws a stack overflow or services a collection or termination that
  * waits for the next entry. Loop headers poll the same limit, and so does the return
- * of a family that calls anything, so between two safepoints runs at most one path
+ * of a family that calls another. The runtime polls after the calls it makes for an
+ * operation, such as a getter's, so between two safepoints runs at most one path
  * through one body, however deep the recursion it unwinds.
  *
  * Values inferred to be Numbers live unboxed in double registers; every other value
@@ -1264,8 +1264,8 @@ function emit(
 	/** What an exit asks before the call of `symbol`. */
 	const beginExit = (symbol: string, from: ExitSite = {}) => {
 		requireAnswered();
-		const exit = exitOf(symbol);
-		const read = exitRead(ir, from.taker ?? site, exit);
+		const exit = exitOf(symbol, { ir, index: site });
+		const read = exitRead(ir, from.taker ?? site, exit, leavePoll >= 0);
 		if (exit.traces) {
 			if (from.taker === "end") hideFrame();
 			else storePosition();
@@ -1273,7 +1273,7 @@ function emit(
 		if (publishesRoots(exit)) publishRoots(read, from);
 	};
 	const endExit = (symbol: string) => {
-		const exit = exitOf(symbol);
+		const exit = exitOf(symbol, { ir, index: site });
 		if (publishesRoots(exit)) unpublishRoots();
 		if (exit.answer !== "none") unanswered = symbol;
 	};
@@ -1341,7 +1341,7 @@ function emit(
 		requireAnswered();
 		body.used = true;
 		const exit = exitOf(body.helper);
-		exitRead(ir, site, exit);
+		exitRead(ir, site, exit, leavePoll >= 0);
 		if (exit.traces)
 			asm.movInt32(3, positionRow(inputs.positions, ir.position[site]!) + 1);
 		if (exit.answer === "leave") asm.b(body.label);

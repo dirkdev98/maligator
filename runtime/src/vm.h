@@ -3224,6 +3224,23 @@ void mal_vm_detach_entry_stack_limit(MalVm *vm);
 bool mal_vm_enter_compiled_limit(MalVm *vm);
 /** The same service on the way out, where the stack is known to fit: false after a termination. */
 bool mal_vm_leave_compiled_limit(MalVm *vm);
+/** mal_vm_leave_compiled_limit with `result` rooted: undefined after a termination. */
+MalValue mal_vm_leave_with_result(MalVm *vm, MalValue result);
+/** The service of mal_vm_poll_returned. */
+MalValue mal_vm_poll_returned_slow(MalVm *vm, MalValue result);
+
+/**
+ * Polls once a call that C made has returned, and hands on its result. Compiled code
+ * polls after its own calls, but not after a getter, a setter or a conversion that the
+ * runtime called for it, so a deep recursion through those would unwind without a poll.
+ * May collect, as the call before it could, and may leave a termination pending.
+ */
+static inline __attribute__((always_inline)) MalValue mal_vm_poll_returned(
+    MalVm *vm, MalValue result
+) {
+    return __builtin_expect(mal_vm_entry_stack_limit(vm) == UINTPTR_MAX, 0)
+        ? mal_vm_poll_returned_slow(vm, result) : result;
+}
 #if MAL_NATIVE_FRAME_WALK
 /**
  * mal_vm_enter_compiled_limit for a walked frame. Only walks read a frame record,

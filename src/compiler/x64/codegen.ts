@@ -43,6 +43,7 @@ import {
 } from "../abi.ts";
 import { FamilyAnalysis } from "../analysis.ts";
 import { CodegenLimit, positionTableBytes } from "../codegen.ts";
+import { pollsOnReturn } from "../effects.ts";
 import { describeExitRoots, exitOf, exitRead, publishesRoots } from "../exits.ts";
 import type { Exit, ExitSite } from "../exits.ts";
 import { ENTRY_LAUNCHER } from "../graph.ts";
@@ -67,7 +68,6 @@ import {
 	mayThrow,
 	Op,
 	furtherFields,
-	pollsOnReturn,
 	returnedFields,
 	RUNTIME,
 	Suspension,
@@ -519,8 +519,8 @@ export function generateX64(
 	/** What an exit asks before the call of `symbol`. */
 	const beginExit = (symbol: string, from: ExitSite = {}) => {
 		requireAnswered();
-		const exit = exitOf(symbol);
-		const read = exitRead(ir, from.taker ?? site, exit);
+		const exit = exitOf(symbol, { ir, index: site });
+		const read = exitRead(ir, from.taker ?? site, exit, leavePoll >= 0);
 		if (exit.traces) {
 			// A trace captured after the last operation leaves the function out.
 			if (from.taker === "end")
@@ -530,7 +530,7 @@ export function generateX64(
 		if (publishesRoots(exit)) publishRoots(read, from);
 	};
 	const endExit = (symbol: string) => {
-		const exit = exitOf(symbol);
+		const exit = exitOf(symbol, { ir, index: site });
 		if (publishesRoots(exit)) unpublishRoots();
 		if (exit.answer !== "none") unanswered = symbol;
 	};

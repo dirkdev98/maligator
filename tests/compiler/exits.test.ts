@@ -22,10 +22,11 @@ import {
 } from "../../src/compiler/arm64.ts";
 import { GUARDED_READ_BYTES } from "../../src/compiler/codegen.ts";
 import { emitFamily, familyInputs, solveProgram } from "../../src/compiler/compile.ts";
+import type * as effects from "../../src/compiler/effects.ts";
 import { exitOf, exitRead } from "../../src/compiler/exits.ts";
 import type { Taker } from "../../src/compiler/exits.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
-import { Op } from "../../src/compiler/ir.ts";
+import { Op, runtime } from "../../src/compiler/ir.ts";
 import type { Signature } from "../../src/compiler/ir.ts";
 import { readMachO, relocationsOf } from "../../src/compiler/macho.ts";
 import { Type } from "../../src/compiler/types.ts";
@@ -307,6 +308,35 @@ describe.each(["arm64", "x86-64"] as const)("exits on %s", (arch) => {
 				expect(exit.handler).toBeDefined();
 			}
 	});
+
+	readsCode(
+		"a function polls as it returns if it calls code of the program itself",
+		() => {
+			const polls = (body: string) =>
+				exits(body).some(({ helper }) => helper === HELPERS.leave);
+			for (const body of [
+				"return g(o)",
+				"return o.text(g)",
+				"return Math.max(o, g)",
+				"return o.charCodeAt(g)",
+				"return new g(o)",
+				"for (const each of o) count++",
+			])
+				expect(polls(body), body).toBe(true);
+			for (const body of [
+				"return o === g",
+				"return [o, count]",
+				"return o.text",
+				"return o[g]",
+				"o.text = g",
+				"return o + g",
+				"return -o",
+				"const [first] = o; return first",
+				"return missing",
+			])
+				expect(polls(body), body).toBe(false);
+		},
+	);
 
 	readsCode("a call that always throws leaves for the handler without a test", () => {
 		const names = ["a", "b", "c", "d", "e"];
@@ -618,18 +648,51 @@ describe.each(["arm64", "x86-64"] as const)(
 );
 
 test("an exit that does more than the passes were told stops the build", () => {
-	const op = Uint8Array.of(Op.CaptureRead, Op.String, Op.GetNamed);
-	const ir = { name: "f", op, blockStart: Int32Array.of(0, 3) };
-	const take = (taker: Taker, helper: string) => () =>
-		exitRead(ir, taker, exitOf(helper));
+	const context = [
+		runtime("rawContext"),
+		runtime("readContext"),
+		runtime("assignContext"),
+		runtime("newContext"),
+	];
+	const op = Uint8Array.of(
+		Op.CaptureRead,
+		Op.String,
+		Op.GetNamed,
+		...context.map(() => Op.Runtime),
+	);
+	const ir = {
+		name: "f",
+		op,
+		a: Int32Array.of(0, 0, 0, ...context),
+		blockStart: Int32Array.of(0, op.length),
+	};
+	const take =
+		(taker: Taker, helper: string, leavePolls = true) =>
+		() =>
+			exitRead(
+				ir,
+				taker,
+				exitOf(helper, typeof taker === "number" ? { ir, index: taker } : undefined),
+				leavePolls,
+			);
 	expect(take(0, HELPERS.string)).toThrow("may collect");
 	expect(take(1, HELPERS.getNamed)).toThrow("may run other code");
+	expect(take(2, HELPERS.callMethod, false)).toThrow("nothing polls after it");
+	expect(take(2, "a helper nobody described", false)).toThrow("nothing polls after it");
+	expect(take(3, HELPERS.throwUninitialized)).toThrow("may collect");
+	for (const slotAccess of [4, 5, 6])
+		expect(take(slotAccess, HELPERS.getNamed)).toThrow("may run other code");
 	expect(take({ poll: 0 }, HELPERS.getNamed)).toThrow("may do more");
 	expect(take("entry", HELPERS.captures)).toThrow("may do more");
 	for (const allowed of [
 		take(0, HELPERS.toBoolean),
 		take(1, HELPERS.string),
-		take(2, HELPERS.getNamed),
+		take(2, HELPERS.getNamed, false),
+		take(2, HELPERS.callMethod),
+		take(3, HELPERS.runtime, false),
+		take(4, HELPERS.throwUninitialized, false),
+		take(5, HELPERS.runtime, false),
+		take(6, HELPERS.newContext, false),
 		take({ poll: 0 }, HELPERS.enter),
 		take("entry", HELPERS.enter),
 		take("end", HELPERS.generatorComplete),
@@ -643,15 +706,17 @@ describe("a call that does more than its operation may", () => {
 		vi.resetModules();
 	});
 
-	/** Emits `f` with a compiler whose passes are told that a string never collects. */
-	const emitting = async (arch: Arch, body: string) => {
+	type Effects = typeof effects;
+	/** Emits `f` with a compiler that is told something else about what operations do. */
+	const emitting = async (
+		arch: Arch,
+		body: string,
+		told: (effects: Effects) => Partial<Effects>,
+	) => {
 		vi.resetModules();
 		vi.doMock(import("../../src/compiler/effects.ts"), async (original) => {
 			const effects = await original();
-			return {
-				...effects,
-				mayCollect: (op) => op !== Op.String && effects.mayCollect(op),
-			};
+			return { ...effects, ...told(effects) };
 		});
 		const { analyzeProgram } = await import("./program.ts");
 		const compiler = await import("../../src/compiler/compile.ts");
@@ -676,8 +741,24 @@ describe("a call that does more than its operation may", () => {
 	] as const)(
 		"stops the build on %s, also with conservative roots: a call %s",
 		async (arch, _, body) => {
-			expect(await emitting(arch, body)).toThrow("may collect");
-			expect(await emitting(arch, "g(1); g(2)")).not.toThrow();
+			const stringsNeverCollect = (effects: Effects) => ({
+				mayCollect: ((ir, index) =>
+					ir.op[index] !== Op.String &&
+					effects.mayCollect(ir, index)) satisfies Effects["mayCollect"],
+			});
+			expect(await emitting(arch, body, stringsNeverCollect)).toThrow("may collect");
+			expect(await emitting(arch, "g(1); g(2)", stringsNeverCollect)).not.toThrow();
+		},
+	);
+
+	test.each(["arm64", "x86-64"] as const)(
+		"stops the build on %s when it calls other code and nothing polls after it",
+		async (arch) => {
+			const neverPolls = () => ({ pollsOnReturn: () => false });
+			expect(await emitting(arch, "return g(1)", neverPolls)).toThrow(
+				"nothing polls after it",
+			);
+			expect(await emitting(arch, "return g.text", neverPolls)).not.toThrow();
 		},
 	);
 });

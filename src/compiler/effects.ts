@@ -1,4 +1,4 @@
-import { isBinary, LAST_OP, Op, RUNTIME } from "./ir.ts";
+import { isBinary, isGuardedCall, LAST_OP, Op, RUNTIME } from "./ir.ts";
 import type { FamilyIr, Graph, RuntimeName } from "./ir.ts";
 
 /**
@@ -7,8 +7,8 @@ import type { FamilyIr, Graph, RuntimeName } from "./ir.ts";
  * definition. The bits are independent: an array literal collects and does nothing
  * else, and a closure's write to a binding never collects.
  *
- * `mayThrow` and `mayCollect` ask about an operation's code instead, which may take a
- * path that its operands rule out.
+ * `mayThrow`, `mayCollect` and `mayReenter` ask about an operation's code instead, which
+ * may take a path that its operands rule out.
  */
 export const Effect = {
 	/** May end in an exception without running other code first. */
@@ -126,18 +126,55 @@ const EFFECTS = (() => {
 	return effects;
 })();
 
-/**
- * Whether an operation's code may call a helper that collects, on its fast or its slow
- * path. Every value live across one that may is a root there, so the backends keep a
- * root row for exactly these and refuse such a call in any other operation.
- */
-export function mayCollect(op: number): boolean {
-	return (EFFECTS[op]! & Effect.collects) !== 0;
+/** What the code of operation `index` may do, whatever its operands are. */
+function codeEffects(ir: Pick<FamilyIr, "op" | "a">, index: number): number {
+	const op = ir.op[index]!;
+	return op === Op.Runtime ? runtimeEffects[ir.a[index]!]! : EFFECTS[op]!;
 }
 
-/** Whether an operation's code may run code of the program, on its fast or its slow path. */
-export function mayReenter(op: number): boolean {
-	return (EFFECTS[op]! & Effect.reenters) !== 0;
+/**
+ * Whether the code of operation `index` may call a helper that collects, on its fast or
+ * its slow path. Every value live across one that may is a root there, so the backends
+ * keep a root row for exactly these and refuse such a call in any other operation.
+ */
+export function mayCollect(ir: Pick<FamilyIr, "op" | "a">, index: number): boolean {
+	return (codeEffects(ir, index) & Effect.collects) !== 0;
+}
+
+/**
+ * Whether the code of operation `index` may run code of the program, on its fast or its
+ * slow path.
+ */
+export function mayReenter(ir: Pick<FamilyIr, "op" | "a">, index: number): boolean {
+	return (codeEffects(ir, index) & Effect.reenters) !== 0;
+}
+
+/**
+ * Whether an activation polls for a waiting collection when it returns. Entries and
+ * loop headers poll already, but a deep recursion that unwinds reaches neither, so the
+ * garbage its frames make on the way up would grow with its depth and its data. An
+ * activation is only part of such a recursion while it waits for code of the program,
+ * so what counts is whether it calls any, however little it allocates itself.
+ *
+ * Other operations reach such code through the runtime, for a getter or a conversion.
+ * The runtime polls when that returns, so the function needs no poll for them and its
+ * paths without one pay nothing. `exitRead` checks which of the two holds per helper.
+ */
+export function pollsOnReturn(ir: Pick<FamilyIr, "op" | "a" | "length">): boolean {
+	for (let index = 0; index < ir.length; index++) {
+		const op = ir.op[index]!;
+		if (
+			op === Op.Call ||
+			op === Op.CallValue ||
+			op === Op.CallMethod ||
+			isGuardedCall(op) ||
+			// Calls what the program put in the place of a `Math` method.
+			op === Op.MathCall ||
+			(op === Op.Runtime && mayReenter(ir, index))
+		)
+			return true;
+	}
+	return false;
 }
 
 /** What the caller knows about the values and accesses of the family. */

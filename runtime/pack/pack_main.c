@@ -1450,6 +1450,9 @@ static inline __attribute__((always_inline)) void mal_poc_destructure_steps(
         }
         if (!done) (void) mal_vm_iterator_close_normal(vm, &record);
     }
+    // The cached dispatch that calls the iterator's methods is also that of compiled
+    // calls, whose caller polls, so it doesn't poll itself.
+    (void) mal_vm_poll_returned(vm, MAL_VALUE_UNDEFINED);
     mal_gc_unroot(&outputs);
     mal_gc_unroot(&span);
 }
@@ -2048,11 +2051,7 @@ bool mal_poc_enter(MalVm *vm) {
 }
 
 MalValue mal_poc_leave(MalVm *vm, MalValue result) {
-    MalRootSpan span;
-    mal_gc_root(&span, &result, 1);
-    bool alive = mal_vm_leave_compiled_limit(vm);
-    mal_gc_unroot(&span);
-    return alive ? result : MAL_VALUE_UNDEFINED;
+    return mal_vm_leave_with_result(vm, result);
 }
 
 MalValue mal_poc_leave_fields(MalVm *vm, MalValue result, MalValue *fields, int32_t count) {

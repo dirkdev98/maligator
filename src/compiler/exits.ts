@@ -1,8 +1,8 @@
 import { HELPERS } from "./abi.ts";
 import type { FamilyAnalysis } from "./analysis.ts";
 import { mayCollect, mayReenter } from "./effects.ts";
-import { Op, successors } from "./ir.ts";
-import type { FamilyIr } from "./ir.ts";
+import { Op, RUNTIME, successors } from "./ir.ts";
+import type { FamilyIr, RuntimeName } from "./ir.ts";
 import { liveAfter } from "./regalloc.ts";
 import type { Liveness } from "./regalloc.ts";
 import {
@@ -42,6 +42,11 @@ export interface Exit {
 	/** Code of the program may run during the call and change every object it reaches. */
 	readonly reenters: boolean;
 	/**
+	 * The runtime polls for a collection once that code returned to it. Otherwise the
+	 * function that makes the call has to, as it returns.
+	 */
+	readonly polls: boolean;
+	/**
 	 * What the function still needs is a root without its help. Otherwise it publishes
 	 * what is live across a call that collects.
 	 */
@@ -57,6 +62,7 @@ export interface Exit {
 const LEAF: Exit = {
 	collects: false,
 	reenters: false,
+	polls: false,
 	rooted: false,
 	traces: false,
 	answer: "none",
@@ -65,10 +71,13 @@ const LEAF: Exit = {
 const ANYTHING: Exit = {
 	collects: true,
 	reenters: true,
+	polls: false,
 	rooted: false,
 	traces: true,
 	answer: "test",
 };
+/** Runs code of the program only through `mal_vm_call_value` or a poll of its own. */
+const POLLS: Exit = { ...ANYTHING, polls: true };
 /** Makes an object, or an error when that fails, and runs no code of the program. */
 const CREATES: Exit = { ...ANYTHING, reenters: false };
 /** Interns or creates a value the program does not see being made. */
@@ -99,6 +108,25 @@ const HELPER_EXITS: ReadonlyMap<string, Exit> = new Map([
 	[HELPERS.object, CREATES],
 	[HELPERS.newContext, CREATES],
 	[HELPERS.copyContext, CREATES],
+	[HELPERS.binary, POLLS],
+	[HELPERS.negate, POLLS],
+	[HELPERS.unary, POLLS],
+	[HELPERS.toNumber, POLLS],
+	[HELPERS.number, POLLS],
+	[HELPERS.toString, POLLS],
+	[HELPERS.propertyKey, POLLS],
+	[HELPERS.global, POLLS],
+	[HELPERS.globalTypeof, POLLS],
+	[HELPERS.setGlobal, POLLS],
+	[HELPERS.setGlobalSloppy, POLLS],
+	[HELPERS.getNamed, POLLS],
+	[HELPERS.setNamed, POLLS],
+	[HELPERS.setNamedSloppy, POLLS],
+	[HELPERS.getElement, POLLS],
+	[HELPERS.setElement, POLLS],
+	[HELPERS.setElementSloppy, POLLS],
+	[HELPERS.destructure, POLLS],
+	[HELPERS.destructureSkipping, POLLS],
 	// The prologue stored the position that an overflow at the entry is traced to.
 	[HELPERS.enter, { ...INTERNS, answer: "flag" }],
 	// Runs before the function has a frame, and nothing of it is live then.
@@ -106,12 +134,31 @@ const HELPER_EXITS: ReadonlyMap<string, Exit> = new Map([
 	// Only the result is left, which these root themselves.
 	[HELPERS.leave, { ...INTERNS, rooted: true, answer: "return" }],
 	[HELPERS.leaveFields, { ...INTERNS, rooted: true, answer: "return" }],
-	[HELPERS.await, { ...ANYTHING, answer: "return" }],
-	[HELPERS.generatorComplete, { ...ANYTHING, answer: "return" }],
+	// Resolving a promise reads `constructor` or `then`, which can be getters.
+	[HELPERS.await, { ...POLLS, answer: "return" }],
+	[HELPERS.generatorComplete, { ...POLLS, answer: "return" }],
 ]);
 
-/** The description of a call of `symbol`, which is a helper or a function. */
-export function exitOf(symbol: string): Exit {
+/** What the runtime's dispatcher does for the operations that only access a context slot. */
+const SLOT_EXITS: ReadonlyMap<RuntimeName, Exit> = new Map([
+	["rawContext", { ...LEAF, answer: "test" }],
+	["initializeContext", { ...LEAF, answer: "test" }],
+	["readContext", CREATES],
+	["assignContext", CREATES],
+]);
+
+/**
+ * The description of a call of `symbol`, which is a helper or a function. For the
+ * dispatcher it depends on the operation that `caller` names.
+ */
+export function exitOf(
+	symbol: string,
+	caller?: { readonly ir: Pick<FamilyIr, "op" | "a">; readonly index: number },
+): Exit {
+	if (symbol === HELPERS.runtime && caller?.ir.op[caller.index] === Op.Runtime) {
+		const exit = SLOT_EXITS.get(RUNTIME[caller.ir.a[caller.index]!]!.name);
+		if (exit !== undefined) return exit;
+	}
 	return HELPER_EXITS.get(symbol) ?? ANYTHING;
 }
 
@@ -182,12 +229,15 @@ const NO_READ = -1;
 /**
  * The read position of an exit that `taker` takes. The passes before this one moved and
  * dropped code by what an operation may do, so its code may not call anything that does
- * more, however the call finds its roots.
+ * more, however the call finds its roots. `leavePolls` says whether the returns of the
+ * function poll for a collection, as they have to when it calls code of the program and
+ * the runtime doesn't poll for it.
  */
 export function exitRead(
-	ir: Pick<FamilyIr, "name" | "op" | "blockStart">,
+	ir: Pick<FamilyIr, "name" | "op" | "a" | "blockStart">,
 	taker: Taker,
-	{ collects, reenters, traces }: Exit,
+	{ collects, reenters, polls, traces }: Exit,
+	leavePolls: boolean,
 ): number {
 	if (taker === "end") return NO_READ;
 	if (typeof taker !== "number") {
@@ -195,11 +245,14 @@ export function exitRead(
 			throw new Error(`${ir.name}: a check of the stack calls a helper that may do more`);
 		return taker === "entry" ? 0 : 2 * pollPosition(ir, taker.poll);
 	}
-	const op = ir.op[taker]!;
-	if (collects && !mayCollect(op))
+	if (collects && !mayCollect(ir, taker))
 		throw new Error(`${ir.name}: v${taker} calls a helper that may collect`);
-	if (reenters && !mayReenter(op))
+	if (reenters && !mayReenter(ir, taker))
 		throw new Error(`${ir.name}: v${taker} calls a helper that may run other code`);
+	if (reenters && !polls && !leavePolls)
+		throw new Error(
+			`${ir.name}: v${taker} calls a helper that may run other code, but nothing polls after it`,
+		);
 	return 2 * taker;
 }
 
@@ -217,7 +270,7 @@ function collectingReads(ir: FamilyIr): ReadonlyArray<number> {
 		for (const target of successors(ir, block))
 			if (target <= block) reads.add(2 * pollPosition(ir, target));
 	for (let index = 0; index < ir.length; index++)
-		if (mayCollect(ir.op[index]!)) reads.add(2 * index);
+		if (mayCollect(ir, index)) reads.add(2 * index);
 	return [...reads].sort((a, b) => a - b);
 }
 

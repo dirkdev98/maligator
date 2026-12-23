@@ -87,8 +87,9 @@ static inline MalValue mal_poc_int32(int32_t value) {
  * words. Every function compares SP against the entry limit once its frame is
  * allocated, and again at each loop header, and calls mal_poc_enter when SP is below
  * it; the entry limit rises above every address while a collection or termination
- * waits for the next poll. A function that calls anything also tests for that raised
- * limit when it returns, and then calls mal_poc_leave with its result. A frame
+ * waits for the next poll. A function that calls another also tests for that raised
+ * limit when it returns, and then calls mal_poc_leave with its result. The runtime
+ * tests it after the calls it makes itself, such as a getter's or a conversion's. A frame
  * too large for the runtime's stack margin first checks that SP minus the frame
  * stays above the stack limit, or 0 when the stack's bounds are unknown, and calls
  * mal_poc_stack_overflow otherwise.
