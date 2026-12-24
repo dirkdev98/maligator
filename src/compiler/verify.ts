@@ -33,6 +33,8 @@ export interface ObjectExpectation {
 	readonly sites?: number;
 	/** Symbols the family may reference besides the pack's helpers. */
 	readonly references: ReadonlySet<string>;
+	/** The definition rows among `references`: data, which no code calls. */
+	readonly referencedRows?: ReadonlySet<string>;
 	readonly frameSize: number;
 }
 
@@ -159,7 +161,8 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 			type === RelocationType.branch26 &&
 			(symbol === SITE_SYMBOL ||
 				symbol === FRAMES_SYMBOL ||
-				symbol === expected.definition)
+				symbol === expected.definition ||
+				expected.referencedRows?.has(symbol) === true)
 		)
 			fail(`branch into data at ${address}`);
 		if (type === RelocationType.pageoff12)

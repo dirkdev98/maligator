@@ -269,6 +269,23 @@ console.log(preserve({ name: "plum" }, () => {}))`,
 		).toThrow(`unresolvable reference to ${callee}`);
 	});
 
+	test("a call of another function's definition row is rejected", () => {
+		const family = compile(pair("a + c")).emit("main.js", "<module>");
+		const expectation = {
+			symbol: family.symbol,
+			definition: definitionSymbol(family.symbol),
+			references: new Set(family.references),
+			frameSize: family.frameSize,
+		};
+		expect(() => verifyObject(family.object, expectation)).not.toThrow();
+		expect(() =>
+			verifyObject(family.object, {
+				...expectation,
+				referencedRows: new Set(family.references),
+			}),
+		).toThrow("branch into data");
+	});
+
 	test("a relocation aimed past the last instruction is rejected", () => {
 		const family = compile(pair("a + c")).emit("main.js", "<module>");
 		const object = family.object.slice();

@@ -246,10 +246,8 @@ const MAX_FRAME = 4095 * 4096;
  * its probes walk down toward the guard page.
  */
 const UNCHECKED_FRAME = 64 * 1024;
-/** Largest offset at which code loads a word from a base without adding to that first. */
-const DIRECT_OFFSET = 4095 * 8;
-/** The same for a byte. */
-const DIRECT_BYTE_OFFSET = 4095;
+/** Where a closure's capture vector ends that every machine can address. */
+const MAX_CAPTURE_OFFSET = 4095 * 8;
 /** From how many sites on a function's code out of line shares a body. */
 const SHARED_SITES = 4;
 const LOAD_PRIVATE = runtime("loadPrivate");
@@ -908,7 +906,7 @@ function planFunction(
 			ir.kind === "closure" ? inputs.slots.get(binding) : inputs.layout.indexOf(binding);
 		if (
 			vectorSlotIndex !== undefined &&
-			CAPTURE_SLOTS_OFFSET + vectorSlotIndex * 8 > DIRECT_OFFSET
+			CAPTURE_SLOTS_OFFSET + vectorSlotIndex * 8 > MAX_CAPTURE_OFFSET
 		)
 			throw new CodegenLimit(
 				`unsupported capture vector of ${vectorSlotIndex + 1} slots`,
@@ -2871,12 +2869,6 @@ function encode<Relocation>(
 		parallelMove(pending);
 	};
 
-	/**
-	 * Services a collection or termination that waits for the next function entry.
-	 * The stack pointer is the one the entry check passed, so the helper cannot throw a stack
-	 * overflow here; what it leaves pending is a termination, which leaves past
-	 * every handler, as `Op.Exception` sends it.
-	 */
 	// Live across a header's poll: a range holding the read position of the header's
 	// first operation after its phis. Headers are in position order, so each range
 	// finds the ones it covers by binary search.
@@ -2926,6 +2918,12 @@ function encode<Relocation>(
 		}
 		return kept.get(block) ?? new Set();
 	};
+	/**
+	 * Services a collection or termination that waits for the next function entry.
+	 * The stack pointer is the one the entry check passed, so the helper cannot throw a stack
+	 * overflow here; what it leaves pending is a termination, which leaves past
+	 * every handler, as `Op.Exception` sends it.
+	 */
 	const poll = (block: number) => {
 		const kept = keptAt(current, block);
 		const slow = asm.label();
@@ -3087,7 +3085,7 @@ function encode<Relocation>(
 		requireCell(CELL, object, heapType.object, miss);
 		// The state block's base reaches every cache field of the early sites directly.
 		let at = stateOffset + SITE_CACHE_OFFSET;
-		if (at + CACHE_MODE_OFFSET <= DIRECT_BYTE_OFFSET) asm.loadFrame(ROW, stateSlot);
+		if (at + CACHE_MODE_OFFSET <= target.reach.byte) asm.loadFrame(ROW, stateSlot);
 		else {
 			stateAddress(ROW, at);
 			at = 0;
@@ -3881,7 +3879,7 @@ function encode<Relocation>(
 				const slow = asm.label();
 				const done = asm.label();
 				const to = defGeneral(index);
-				if (key <= DIRECT_OFFSET) {
+				if (key <= target.reach.word) {
 					asm.loadFrame(T1, stateSlot);
 					asm.load64(to, T1, key);
 				} else {
@@ -3937,7 +3935,7 @@ function encode<Relocation>(
 				asm.load64(T1, T1, STATE_MODULE_CELLS_OFFSET);
 				asm.loadIndexed64(T1, T1, T0);
 				const offset = (c < 0 ? ~c : c) * 8;
-				if (offset <= DIRECT_OFFSET) asm.load64(to, T1, offset);
+				if (offset <= target.reach.word) asm.load64(to, T1, offset);
 				else {
 					asm.constant32(TAG, offset >>> 3);
 					asm.loadIndexed64(to, T1, TAG);
@@ -4046,7 +4044,7 @@ function encode<Relocation>(
 						? constantNumber(slotValue)
 						: -1;
 				const offset = CAPTURE_SLOTS_OFFSET + slot * 8;
-				if (slot < 0 || offset > DIRECT_OFFSET) {
+				if (slot < 0 || offset > target.reach.word) {
 					callRuntime(index, a, b, c);
 					return;
 				}
@@ -4325,6 +4323,8 @@ function encode<Relocation>(
 				return;
 			}
 			case Op.UnitElement: {
+				// The element is read after a call. Its operands survive that, since the
+				// `CodeUnit` before it reads the same ones and is a call too.
 				const read = asm.label();
 				const done = asm.label();
 				const unit = readUnit(c, T1);

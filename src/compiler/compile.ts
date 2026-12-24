@@ -126,8 +126,13 @@ export function emitFamily(
 			definitionSymbol(familySymbol(id, role, closure)),
 		);
 		const definition = definitionSymbol(symbol);
-		const reported = definitionSymbol(plan.reported);
-		references.add(reported);
+		const referencedRows = new Set<string>();
+		const referenceRow = (row: string): string => {
+			references.add(row);
+			referencedRows.add(row);
+			return row;
+		};
+		const reported = referenceRow(definitionSymbol(plan.reported));
 		let machine;
 		try {
 			machine = generate(
@@ -141,15 +146,8 @@ export function emitFamily(
 						references.add(called);
 						return called;
 					},
-					definition: (index) => {
-						references.add(definitions[index]!);
-						return definitions[index]!;
-					},
-					calleeRow: (index) => {
-						const row = definitionSymbol(callees[index]!);
-						references.add(row);
-						return row;
-					},
+					definition: (index) => referenceRow(definitions[index]!),
+					calleeRow: (index) => referenceRow(definitionSymbol(callees[index]!)),
 					guards: plan.guards,
 					revisits: plan.revisits,
 					layout: inputs.layout,
@@ -163,7 +161,10 @@ export function emitFamily(
 				throw sourceDiagnostic(module, plan.sourceOffset(error.position), error.message);
 			throw error;
 		}
-		const { copied, numbers } = rowTargets(plan, references);
+		const { copied, numbers } = rowTargets(plan, (target) => {
+			references.add(target);
+			return referenceRow(definitionSymbol(target));
+		});
 		references.delete(symbol);
 		references.delete(definition);
 		lap("encode");
@@ -188,6 +189,7 @@ export function emitFamily(
 			symbol: format.symbol(symbol),
 			definition: format.symbol(definition),
 			references: new Set([...references].map(format.symbol)),
+			referencedRows: new Set([...referencedRows].map(format.symbol)),
 			rows: {
 				copied: copied.map(format.symbol),
 				numbers: numbers === undefined ? undefined : format.symbol(numbers),
@@ -229,13 +231,8 @@ export function emitFamily(
  */
 function rowTargets(
 	{ positions: { copied = [] }, numbers }: FamilyPlan,
-	references: Set<string>,
+	rowOf: (symbol: string) => string,
 ): RowTargets {
-	const rowOf = (symbol: string) => {
-		const row = definitionSymbol(symbol);
-		references.add(symbol).add(row);
-		return row;
-	};
 	return {
 		copied: copied.map(({ symbol }) => rowOf(symbol)),
 		numbers: numbers === undefined ? undefined : rowOf(numbers),

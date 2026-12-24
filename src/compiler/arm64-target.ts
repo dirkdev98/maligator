@@ -6,7 +6,7 @@ import {
 	SITE_SYMBOL,
 } from "./abi.ts";
 import { verifyArm64ElfObject, writeArm64FamilyObject } from "./arm64-elf.ts";
-import { Arm64Machine, roles } from "./arm64-machine.ts";
+import { Arm64Machine, DIRECT_OFFSET, roles } from "./arm64-machine.ts";
 import type { Relocation } from "./arm64.ts";
 import { writeObject } from "./macho.ts";
 import { registerPool } from "./regalloc.ts";
@@ -78,13 +78,14 @@ function machO(minimumOs: string, sdk: string): Format {
 				sdk,
 			});
 		},
-		verify(bytes, code, { symbol, definition, references, rows }) {
+		verify(bytes, code, { symbol, definition, references, referencedRows, rows }) {
 			verifyObject(bytes, {
 				symbol,
 				definition,
 				rows,
 				...(code.sites.length > 0 ? { sites: code.sites.length } : {}),
 				references: new Set([...references, symbol]),
+				referencedRows,
 				frameSize: code.frameSize,
 			});
 		},
@@ -99,6 +100,7 @@ function arm64(format: Format, baseline: boolean): Target<Relocation> {
 		roles,
 		stackArguments: 0,
 		immediates: 0xfff,
+		reach: { word: DIRECT_OFFSET, byte: 0xfff },
 		float16: !baseline,
 		machine: (far) => new Arm64Machine(far, !baseline),
 	};

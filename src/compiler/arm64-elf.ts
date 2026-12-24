@@ -84,7 +84,7 @@ export function writeArm64FamilyObject(
 export function verifyArm64ElfObject(
 	bytes: Uint8Array,
 	machine: MachineFunction,
-	{ symbol, definition, references, rows: targets }: FamilySymbols,
+	{ symbol, definition, references, referencedRows, rows: targets }: FamilySymbols,
 ): void {
 	const fail = (message: string): never => {
 		throw new VerificationError(symbol, message);
@@ -180,6 +180,7 @@ export function verifyArm64ElfObject(
 			case Arm64RelocationType.branch26:
 				if (
 					!isBl(word) ||
+					referencedRows.has(symbol.name) ||
 					[SITES, elfSymbol(FRAMES_SYMBOL), definition].includes(symbol.name)
 				)
 					fail(`invalid CALL26 at ${offset}`);

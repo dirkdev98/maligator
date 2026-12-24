@@ -164,7 +164,7 @@ const UNBOX_DOUBLE = 30;
 const BOX_DOUBLE = 31;
 
 /** Largest offset the scaled 8-byte forms encode. */
-const DIRECT_OFFSET = 4095 * 8;
+export const DIRECT_OFFSET = 4095 * 8;
 const PROBE_STEP = 4096;
 /** Set in a label from `near`. */
 const NEAR = 2 ** 30;

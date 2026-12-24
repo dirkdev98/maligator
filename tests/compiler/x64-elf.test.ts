@@ -1003,6 +1003,14 @@ test.each<[string, (fixture: VerifierFixture) => void, string]>([
 	expect(() => verifyX64Object(fixture.bytes, fixture.expected)).toThrow(error);
 });
 
+test("the x64 verifier rejects a call of another function's definition row", () => {
+	const { bytes, expected } = verifierFixture();
+	const referencedRows = new Set(["callee"]);
+	expect(() => verifyX64Object(bytes, { ...expected, referencedRows })).toThrow(
+		"call into data",
+	);
+});
+
 const nothing: Step = () => {};
 /** `step`, then `more`. */
 const and =

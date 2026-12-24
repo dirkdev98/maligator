@@ -34,6 +34,8 @@ export interface FamilySymbols {
 	readonly definition: string;
 	/** Symbols of other families. The pack's own are not among them. */
 	readonly references: ReadonlySet<string>;
+	/** The definition rows among `references`: data, which no code calls. */
+	readonly referencedRows: ReadonlySet<string>;
 	/** The definition rows that the family's own points at. */
 	readonly rows: RowTargets;
 }
@@ -74,6 +76,11 @@ export interface Target<Relocation = unknown> extends ObjectFormat<
 	readonly stackArguments: number;
 	/** The largest immediate that the operations of the machine take. The smallest is 0. */
 	readonly immediates: number;
+	/**
+	 * The largest offsets at which the machine loads a word and a byte from a base, without
+	 * adding to the base first.
+	 */
+	readonly reach: { readonly word: number; readonly byte: number };
 	/** The machine loads and stores half-precision floats. */
 	readonly float16: boolean;
 	/** A machine for one function. `far` makes every branch reach any label. */

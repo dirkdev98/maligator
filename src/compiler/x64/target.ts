@@ -19,6 +19,7 @@ export const x64Elf: Target<X64Relocation> = {
 	roles,
 	stackArguments: 16,
 	immediates: 2 ** 31 - 1,
+	reach: { word: 2 ** 31 - 1, byte: 2 ** 31 - 1 },
 	float16: false,
 	machine: () => new X64Machine(),
 	symbol: elfSymbol,
@@ -59,13 +60,14 @@ export const x64Elf: Target<X64Relocation> = {
 			],
 		});
 	},
-	verify(bytes, code, { symbol, definition, references, rows }) {
+	verify(bytes, code, { symbol, definition, references, referencedRows, rows }) {
 		verifyX64Object(bytes, {
 			symbol,
 			definition: { symbol: definition, section: ELF_DEFINITION_SECTION },
 			rows,
 			...(code.sites.length > 0 ? { sites: code.sites.length } : {}),
 			references: new Set([...references, symbol]),
+			referencedRows,
 			frameSize: code.frameSize,
 		});
 	},

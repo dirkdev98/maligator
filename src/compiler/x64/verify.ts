@@ -42,6 +42,8 @@ export interface X64ObjectExpectation {
 	readonly sites?: number;
 	/** ELF symbols the family may reference besides the pack's helpers. */
 	readonly references: ReadonlySet<string>;
+	/** The definition rows among `references`: data, which no code calls. */
+	readonly referencedRows?: ReadonlySet<string>;
 	readonly frameSize: number;
 }
 
@@ -284,8 +286,8 @@ const Place = { unreserved: -2, function: -1 } as const;
  *   a shared body around its call.
  * - RBX takes the VM from RDI, which nothing wrote before.
  * - A callee-saved register is written only after the prologue saved it, its slot isn't
- *   written again, by a callee or as part of the frame record either, and every return
- *   restores all that were saved.
+ *   written again through RSP, by a callee or as part of the frame record either, and
+ *   every return restores all that were saved.
  * - The frame record is cleared right before each of those returns.
  * - A local call enters a body that no other code runs or branches into, which returns with
  *   the stack as it was, or drops its return address and jumps out.
@@ -313,7 +315,7 @@ class FrameCheck {
 	#shared = -1;
 	#sharedBytes = 0;
 	#below = 0;
-	/** The one branch out of each shared body. */
+	/** The branches out of shared bodies, each of which first drops the return address. */
 	readonly #leaving = new Set<number>();
 	/** Code that starts in the middle of a sequence, where no branch may land. */
 	readonly #closed: Uint32Array;
@@ -710,7 +712,12 @@ function verifyCode(
 			}
 			if (type === RelocationType.plt32) {
 				if (addend !== -4) relocationError = `PLT32 at ${offset} has addend ${addend}`;
-				else if (name === SITES || name === FRAMES || name === expected.definition.symbol)
+				else if (
+					name === SITES ||
+					name === FRAMES ||
+					name === expected.definition.symbol ||
+					expected.referencedRows?.has(name)
+				)
 					relocationError = `call into data at ${offset}`;
 			} else if (type === RelocationType.pc32) {
 				const limit = name === SITES ? (expected.sites ?? 0) : 0;
