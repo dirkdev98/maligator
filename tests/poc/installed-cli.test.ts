@@ -710,7 +710,7 @@ export function answer(_context, keys) {
 			const linker = path.resolve(cli, "../../libexec", LINKER_EXECUTABLE);
 			for (const found of [
 				`Linker: ${linker}`,
-				`Cache: ${path.join(cache, "cache/maligator/v1")}`,
+				`Cache: ${path.join(cache, linksMachO ? "Library/Caches" : "cache", "maligator/v1")}`,
 				`Runtime for ${hostTarget!}: ${runtime}`,
 				`Runtime with eval: ${runtime}`,
 				"C compiler: ",
