@@ -23,10 +23,14 @@ import {
 import { WatchProcess } from "../../bench/poc/scaling/harness.ts";
 import type { TraceDocument } from "../../bench/poc/scaling/harness.ts";
 import { PACK_ABI_VERSION } from "../../src/compiler/abi.ts";
-import { Assembler as ArmAssembler, movzW, RET } from "../../src/compiler/arm64.ts";
+import {
+	Assembler as ArmAssembler,
+	movzW,
+	RET,
+} from "../../src/compiler/arm64/assembler.ts";
+import { EM_AARCH64, writeElfObject } from "../../src/compiler/elf.ts";
 import { writeObject } from "../../src/compiler/macho.ts";
 import { Assembler as X64Assembler, RAX } from "../../src/compiler/x64/assembler.ts";
-import { EM_AARCH64, writeElfObject } from "../../src/compiler/x64/elf.ts";
 import { PACK_MANIFEST_SCHEMA, packFile, readPack } from "../../src/driver/pack.ts";
 import type { PackFile, RuntimePack } from "../../src/driver/pack.ts";
 import { prepareRunner } from "../../src/runtime-pack/runner.ts";

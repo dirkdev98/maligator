@@ -15,6 +15,7 @@ import {
 } from "../../src/compiler/abi.ts";
 import { emitFamily } from "../../src/compiler/compile.ts";
 import type { EmittedFamily } from "../../src/compiler/compile.ts";
+import { readElf, RelocationType, writeElfObject } from "../../src/compiler/elf.ts";
 import { familyInputs, programScope, solveProgram } from "../../src/compiler/facts.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import {
@@ -29,7 +30,6 @@ import {
 	R12,
 	R13,
 } from "../../src/compiler/x64/assembler.ts";
-import { readElf, RelocationType, writeElfObject } from "../../src/compiler/x64/elf.ts";
 import { verifyX64Object } from "../../src/compiler/x64/verify.ts";
 import { analyzeProgram, repositoryRoot } from "./program.ts";
 import { disassemble, objdump } from "./x64-disassembler.ts";

@@ -16,8 +16,8 @@ import {
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { SOURCE_ROOT_SYMBOL } from "../compiler/abi.ts";
+import { EM_AARCH64, elfSymbol, writeElfObject } from "../compiler/elf.ts";
 import { writeObject } from "../compiler/macho.ts";
-import { EM_AARCH64, elfSymbol, writeElfObject } from "../compiler/x64/elf.ts";
 import { identityOf, isAlive, isMissing, sameIdentity, sha256 } from "../store/store.ts";
 import type { FileIdentity, Store } from "../store/store.ts";
 import { productDigest } from "./image/image.ts";

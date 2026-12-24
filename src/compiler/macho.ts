@@ -1,4 +1,4 @@
-import type { Relocation } from "./arm64.ts";
+import type { Relocation } from "./arm64/assembler.ts";
 
 /**
  * A minimal arm64 Mach-O MH_OBJECT writer for one family per object, and a reader

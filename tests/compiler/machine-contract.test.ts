@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { boxNumber, Value } from "../../src/compiler/abi.ts";
-import { Arm64Machine, roles as arm64Roles } from "../../src/compiler/arm64-machine.ts";
-import type { Relocation } from "../../src/compiler/arm64.ts";
+import type { Relocation } from "../../src/compiler/arm64/assembler.ts";
+import { Arm64Machine, roles as arm64Roles } from "../../src/compiler/arm64/machine.ts";
 import type {
 	DoubleRelation,
 	Machine,

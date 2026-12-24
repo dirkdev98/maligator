@@ -17,7 +17,7 @@ import {
 	HELPERS,
 	HELPER_SYMBOLS,
 } from "../../compiler/abi.ts";
-import { elfSymbol } from "../../compiler/x64/elf.ts";
+import { elfSymbol } from "../../compiler/elf.ts";
 import { decodeRecord, isMissing, recordKey, sha256 } from "../../store/store.ts";
 import { INSTALLER_ROWS_OFFSET, installerSymbol } from "../image/installers.ts";
 import type { LinuxPack, RuntimePack } from "../pack.ts";

@@ -5,7 +5,7 @@
  * encoding instead of producing a different instruction.
  */
 
-import { BranchRange } from "./machine.ts";
+import { BranchRange } from "../machine.ts";
 
 export type Register = number;
 

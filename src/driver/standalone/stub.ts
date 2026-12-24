@@ -1,6 +1,6 @@
 import { ELF_DEFINITION_SECTION, SOURCE_ROOT_SYMBOL } from "../../compiler/abi.ts";
+import { elfSymbol } from "../../compiler/elf.ts";
 import { ENTRY_SYMBOL } from "../../compiler/graph.ts";
-import { elfSymbol } from "../../compiler/x64/elf.ts";
 import {
 	INSTALLER_COUNT_SYMBOL,
 	INSTALLER_ROWS_OFFSET,

@@ -1,4 +1,18 @@
-import { INT32_CLASS, STATIC_CLASS_HIGH, Value } from "./abi.ts";
+import { INT32_CLASS, STATIC_CLASS_HIGH, Value } from "../abi.ts";
+import { divisionMagic } from "../division.ts";
+import type {
+	Double,
+	DoubleRelation,
+	DoubleTest,
+	General,
+	IntegerKind,
+	Label,
+	Machine,
+	Relation,
+	Roles,
+	Rounding,
+	Shift,
+} from "../machine.ts";
 import {
 	add,
 	addImm,
@@ -110,22 +124,8 @@ import {
 	tstWImm,
 	ucvtfW,
 	ZR,
-} from "./arm64.ts";
-import type { Condition, Relocation } from "./arm64.ts";
-import { divisionMagic } from "./division.ts";
-import type {
-	Double,
-	DoubleRelation,
-	DoubleTest,
-	General,
-	IntegerKind,
-	Label,
-	Machine,
-	Relation,
-	Roles,
-	Rounding,
-	Shift,
-} from "./machine.ts";
+} from "./assembler.ts";
+import type { Condition, Relocation } from "./assembler.ts";
 
 /**
  * AAPCS64 passes the first eight arguments in x0 to x7, which leaves the roles of a

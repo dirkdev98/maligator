@@ -18,10 +18,10 @@ import {
 	definitionSymbol,
 } from "../../../src/compiler/abi.ts";
 import { OptionalRevisits } from "../../../src/compiler/analysis.ts";
-import { arm64MachO } from "../../../src/compiler/arm64-target.ts";
-import { generate } from "../../../src/compiler/codegen.ts";
+import { arm64MachO } from "../../../src/compiler/arm64/target.ts";
 import { Op } from "../../../src/compiler/ir.ts";
 import type { CalleeRef, FamilyIr } from "../../../src/compiler/ir.ts";
+import { generate } from "../../../src/compiler/lowering.ts";
 import { writeObject } from "../../../src/compiler/macho.ts";
 import { definitionRow } from "../../../src/compiler/plan.ts";
 import { verifySsa } from "../../../src/compiler/verify-ssa.ts";

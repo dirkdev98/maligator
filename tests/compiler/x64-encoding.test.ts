@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import { writeElfObject } from "../../src/compiler/elf.ts";
 import {
 	ALU,
 	Assembler,
@@ -29,7 +30,6 @@ import type {
 	SseOp,
 	UnaryOp,
 } from "../../src/compiler/x64/assembler.ts";
-import { writeElfObject } from "../../src/compiler/x64/elf.ts";
 import { disassemble, objdump } from "./x64-disassembler.ts";
 
 const R64 = ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi"];

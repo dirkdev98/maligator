@@ -1,10 +1,10 @@
 import { ELF_DEFINITION_SECTION, SITE_SYMBOL } from "../abi.ts";
+import { elfSymbol, writeElfObject } from "../elf.ts";
 import { registerPool } from "../regalloc.ts";
 import type { Target } from "../target.ts";
 import { rowPointers } from "../verify.ts";
 import { R12, R13, R14, R15 } from "./assembler.ts";
 import type { X64Relocation } from "./assembler.ts";
-import { elfSymbol, writeElfObject } from "./elf.ts";
 import { roles, X64Machine } from "./machine.ts";
 import { verifyX64Object } from "./verify.ts";
 

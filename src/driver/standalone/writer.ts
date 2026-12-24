@@ -1,6 +1,6 @@
 import { ELF_DEFINITION_SECTION } from "../../compiler/abi.ts";
-import { readElf } from "../../compiler/x64/elf.ts";
-import type { ElfImage, ElfSection, ElfSymbol } from "../../compiler/x64/elf.ts";
+import { readElf } from "../../compiler/elf.ts";
+import type { ElfImage, ElfSection, ElfSymbol } from "../../compiler/elf.ts";
 import { INSTALLER_ROWS_OFFSET, installerTable } from "../image/installers.ts";
 import {
 	LINKER_HINT,

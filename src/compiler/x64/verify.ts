@@ -8,6 +8,15 @@ import {
 	POSITION_ROW_SIZE,
 	SITE_SYMBOL,
 } from "../abi.ts";
+import {
+	ElfTables,
+	elfSymbol,
+	EM_X86_64,
+	RelocationType,
+	SectionType,
+	SymbolBinding,
+	SymbolType,
+} from "../elf.ts";
 import { VerificationError } from "../verify-ssa.ts";
 import { rowPointers, verifyDefinitionRow } from "../verify.ts";
 import type { RowTargets } from "../verify.ts";
@@ -21,15 +30,6 @@ import {
 	RIP,
 	RSP,
 } from "./assembler.ts";
-import {
-	ElfTables,
-	elfSymbol,
-	EM_X86_64,
-	RelocationType,
-	SectionType,
-	SymbolBinding,
-	SymbolType,
-} from "./elf.ts";
 
 export interface X64ObjectExpectation {
 	/** The family's ELF symbol, defined at the start of its code. */

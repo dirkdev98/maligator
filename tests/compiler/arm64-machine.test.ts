@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
-import { Arm64Machine, roles } from "../../src/compiler/arm64-machine.ts";
-import * as A from "../../src/compiler/arm64.ts";
+import * as A from "../../src/compiler/arm64/assembler.ts";
+import { Arm64Machine, roles } from "../../src/compiler/arm64/machine.ts";
 import { BranchRange } from "../../src/compiler/machine.ts";
 import type { Machine } from "../../src/compiler/machine.ts";
 

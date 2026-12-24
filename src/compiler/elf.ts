@@ -1,5 +1,5 @@
-import type { Relocation as Arm64Relocation } from "../arm64.ts";
-import type { X64Relocation } from "./assembler.ts";
+import type { Relocation as Arm64Relocation } from "./arm64/assembler.ts";
+import type { X64Relocation } from "./x64/assembler.ts";
 
 /**
  * A minimal ELF64 relocatable writer for one family per object, and a reader

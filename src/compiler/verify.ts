@@ -15,7 +15,16 @@ import {
 	SITE_SEGMENT,
 	SITE_SYMBOL,
 } from "./abi.ts";
-import { decodeLocalBranch, FP, isAddImm, isAdrp, isBl, RET, stur, ZR } from "./arm64.ts";
+import {
+	decodeLocalBranch,
+	FP,
+	isAddImm,
+	isAdrp,
+	isBl,
+	RET,
+	stur,
+	ZR,
+} from "./arm64/assembler.ts";
 import { forEachRelocation, readMachO, relocationsOf, RelocationType } from "./macho.ts";
 import type { RowTargets } from "./target.ts";
 import { VerificationError } from "./verify-ssa.ts";

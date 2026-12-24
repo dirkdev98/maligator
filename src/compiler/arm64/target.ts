@@ -4,15 +4,15 @@ import {
 	SITE_SECTION,
 	SITE_SEGMENT,
 	SITE_SYMBOL,
-} from "./abi.ts";
-import { verifyArm64ElfObject, writeArm64FamilyObject } from "./arm64-elf.ts";
-import { Arm64Machine, DIRECT_OFFSET, roles } from "./arm64-machine.ts";
-import type { Relocation } from "./arm64.ts";
-import { writeObject } from "./macho.ts";
-import { registerPool } from "./regalloc.ts";
-import type { MachineFunction, ObjectFormat, Target } from "./target.ts";
-import { rowPointers, verifyObject } from "./verify.ts";
-import { elfSymbol } from "./x64/elf.ts";
+} from "../abi.ts";
+import { elfSymbol } from "../elf.ts";
+import { writeObject } from "../macho.ts";
+import { registerPool } from "../regalloc.ts";
+import type { MachineFunction, ObjectFormat, Target } from "../target.ts";
+import { rowPointers, verifyObject } from "../verify.ts";
+import type { Relocation } from "./assembler.ts";
+import { verifyArm64ElfObject, writeArm64FamilyObject } from "./elf.ts";
+import { Arm64Machine, DIRECT_OFFSET, roles } from "./machine.ts";
 
 type Format = ObjectFormat<MachineFunction<Relocation>>;
 

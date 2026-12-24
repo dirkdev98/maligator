@@ -4,8 +4,8 @@ import {
 	isAdrp,
 	isBl,
 	signExtend,
-} from "../../compiler/arm64.ts";
-import { Arm64RelocationType } from "../../compiler/x64/elf.ts";
+} from "../../compiler/arm64/assembler.ts";
+import { Arm64RelocationType } from "../../compiler/elf.ts";
 import { StandaloneRejection } from "./application.ts";
 
 export const Arm64Rela = {

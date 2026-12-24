@@ -10,7 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
-import { decodeBranch26, isBl } from "../../../src/compiler/arm64.ts";
+import { decodeBranch26, isBl } from "../../../src/compiler/arm64/assembler.ts";
 import {
 	findSection,
 	readMachO,

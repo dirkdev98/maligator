@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { arm64Elf } from "../../src/compiler/arm64-target.ts";
+import { arm64Elf } from "../../src/compiler/arm64/target.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { RegClass } from "../../src/compiler/liveness.ts";

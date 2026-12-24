@@ -1,6 +1,6 @@
 import * as path from "node:path";
 import { loadBuildConfig } from "../../build-config.ts";
-import { elfSymbol } from "../../compiler/x64/elf.ts";
+import { elfSymbol } from "../../compiler/elf.ts";
 import { stripDefinitionTypes } from "../../definition-module.ts";
 import { ffiExportSymbol, ffiModuleName } from "../../ffi/module-contract.ts";
 import type { NativeFfi } from "../../ffi/native.ts";

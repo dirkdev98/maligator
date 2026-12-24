@@ -3,11 +3,11 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect } from "vitest";
-import type { Relocation } from "../../src/compiler/arm64.ts";
+import type { Relocation } from "../../src/compiler/arm64/assembler.ts";
+import { elfSymbol, writeElfObject } from "../../src/compiler/elf.ts";
 import type { MachineCode } from "../../src/compiler/machine.ts";
 import { writeObject } from "../../src/compiler/macho.ts";
 import type { X64Relocation } from "../../src/compiler/x64/assembler.ts";
-import { elfSymbol, writeElfObject } from "../../src/compiler/x64/elf.ts";
 
 export type Architecture = "x64" | "arm64";
 interface Address {

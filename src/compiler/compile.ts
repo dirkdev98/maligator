@@ -1,10 +1,10 @@
 import { DefinitionField, definitionSymbol } from "./abi.ts";
-import { narrowArm64 } from "./arm64-narrow.ts";
-import { arm64Elf, arm64MachO } from "./arm64-target.ts";
-import { CodegenLimit, generate } from "./codegen.ts";
+import { narrowArm64 } from "./arm64/narrow.ts";
+import { arm64Elf, arm64MachO } from "./arm64/target.ts";
 import { CompileError } from "./diagnostics.ts";
 import type { FamilyInputs } from "./facts.ts";
 import { familySymbol, MODULE_BODY } from "./graph.ts";
+import { CodegenLimit, generate } from "./lowering.ts";
 import { calledSymbol, checkEntries, definitionRow, planFamily } from "./plan.ts";
 import type { FamilyPlan } from "./plan.ts";
 import { stageTimer } from "./profile.ts";

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
-import * as A from "../../src/compiler/arm64.ts";
+import * as A from "../../src/compiler/arm64/assembler.ts";
 import { writeObject } from "../../src/compiler/macho.ts";
 
 const canDisassemble = process.platform === "darwin";

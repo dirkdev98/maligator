@@ -19,7 +19,7 @@ import {
 	str,
 	sturW,
 	tstByte,
-} from "../../src/compiler/arm64.ts";
+} from "../../src/compiler/arm64/assembler.ts";
 import { GUARDED_READ_BYTES } from "../../src/compiler/code-size.ts";
 import { emitFamily } from "../../src/compiler/compile.ts";
 import type * as effects from "../../src/compiler/effects.ts";

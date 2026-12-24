@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { definitionSymbol, FrameRecord, NAME_SIZE } from "../../src/compiler/abi.ts";
-import { decodeLocalBranch, FP, stur, ZR } from "../../src/compiler/arm64.ts";
+import { decodeLocalBranch, FP, stur, ZR } from "../../src/compiler/arm64/assembler.ts";
 import { emitFamily } from "../../src/compiler/compile.ts";
 import type { EmittedFamily } from "../../src/compiler/compile.ts";
 import { familyInputs, programScope, solveProgram } from "../../src/compiler/facts.ts";

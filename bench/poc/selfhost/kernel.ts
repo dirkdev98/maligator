@@ -27,7 +27,7 @@ import {
 	str,
 	subImm,
 	tstByte,
-} from "../../../src/compiler/arm64.ts";
+} from "../../../src/compiler/arm64/assembler.ts";
 import { writeObject } from "../../../src/compiler/macho.ts";
 
 // NaN-boxing tags of the shape the code generator materializes for value constants.

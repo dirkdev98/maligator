@@ -24,10 +24,10 @@ import {
 	sturW,
 	tstByte,
 	ZR,
-} from "../../src/compiler/arm64.ts";
+} from "../../src/compiler/arm64/assembler.ts";
+import { readElf } from "../../src/compiler/elf.ts";
 import { exitOf, publishesRoots } from "../../src/compiler/exits.ts";
 import { readMachO, relocationsOf } from "../../src/compiler/macho.ts";
-import { readElf } from "../../src/compiler/x64/elf.ts";
 import { disassemble } from "./x64-disassembler.ts";
 import type { Disassembly } from "./x64-disassembler.ts";
 

@@ -36,6 +36,7 @@ import { stripCompactTypes } from "../compiler/compact-type-strip.ts";
 import type { TargetOptions } from "../compiler/compile.ts";
 import { CompileError } from "../compiler/diagnostics.ts";
 import type { Diagnostic } from "../compiler/diagnostics.ts";
+import { elfSymbol } from "../compiler/elf.ts";
 import {
 	EMBED_MODULE_PREFIX,
 	EMBED_REQUEST_PREFIX,
@@ -105,7 +106,6 @@ import type {
 	ModuleShape,
 } from "../compiler/source.ts";
 import { verifySymbolClosure } from "../compiler/verify.ts";
-import { elfSymbol } from "../compiler/x64/elf.ts";
 import {
 	FFI_NATIVE_LINK_REQUIRED,
 	ffiExportSymbol,

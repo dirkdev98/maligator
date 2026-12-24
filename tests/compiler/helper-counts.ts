@@ -2,8 +2,8 @@ import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { HELPERS } from "../../src/compiler/abi.ts";
+import { ElfTables } from "../../src/compiler/elf.ts";
 import { RUNTIME } from "../../src/compiler/runtime-operations.ts";
-import { ElfTables } from "../../src/compiler/x64/elf.ts";
 
 type Helper = keyof typeof HELPERS;
 const privateHelpers = ["getNamed", "throw"] as const;

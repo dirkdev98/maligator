@@ -4,12 +4,7 @@ import {
 	FRAMES_SYMBOL,
 	HELPER_SYMBOLS,
 	SITE_SYMBOL,
-} from "./abi.ts";
-import { isAddImm, isAdrp, isBl } from "./arm64.ts";
-import type { Relocation } from "./arm64.ts";
-import type { FamilySymbols, MachineFunction } from "./target.ts";
-import { VerificationError } from "./verify-ssa.ts";
-import { rowPointers, verifyArm64Text, verifyDefinitionRow } from "./verify.ts";
+} from "../abi.ts";
 import {
 	Arm64RelocationType,
 	EM_AARCH64,
@@ -18,7 +13,12 @@ import {
 	elfSymbol,
 	readElf,
 	writeElfObject,
-} from "./x64/elf.ts";
+} from "../elf.ts";
+import type { FamilySymbols, MachineFunction } from "../target.ts";
+import { VerificationError } from "../verify-ssa.ts";
+import { rowPointers, verifyArm64Text, verifyDefinitionRow } from "../verify.ts";
+import { isAddImm, isAdrp, isBl } from "./assembler.ts";
+import type { Relocation } from "./assembler.ts";
 
 const ELF_HELPERS = new Set([...HELPER_SYMBOLS, FRAMES_SYMBOL].map(elfSymbol));
 const SITES = elfSymbol(SITE_SYMBOL);

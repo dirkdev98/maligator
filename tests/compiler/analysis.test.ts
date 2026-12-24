@@ -11,7 +11,7 @@ import type {
 	AnalysisReport,
 	Question,
 } from "../../src/compiler/analysis.ts";
-import * as arm64Target from "../../src/compiler/arm64-target.ts";
+import * as arm64Target from "../../src/compiler/arm64/target.ts";
 import { describeCalls } from "../../src/compiler/calls.ts";
 import { GUARDED_READ_BYTES } from "../../src/compiler/code-size.ts";
 import { emitFamily } from "../../src/compiler/compile.ts";

@@ -1,4 +1,4 @@
-import { EM_AARCH64, EM_X86_64 } from "../../compiler/x64/elf.ts";
+import { EM_AARCH64, EM_X86_64 } from "../../compiler/elf.ts";
 import type { LinuxPackTarget } from "../pack.ts";
 
 export { EM_AARCH64, EM_X86_64 };

@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { PACK_ABI_VERSION } from "../../src/compiler/abi.ts";
-import { readElf } from "../../src/compiler/x64/elf.ts";
+import { readElf } from "../../src/compiler/elf.ts";
 import { INSTALLERS } from "../../src/driver/image/installers.ts";
 import { PACK_MANIFEST_SCHEMA, linuxPackBaseline } from "../../src/driver/pack.ts";
 import { buildsNative, preparedPack } from "./support.ts";

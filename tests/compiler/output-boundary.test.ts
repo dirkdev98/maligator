@@ -3,7 +3,7 @@ import * as path from "node:path";
 import { describe, expect, test } from "vitest";
 
 const compiler = path.resolve(import.meta.dirname, "../../src/compiler");
-const ASSEMBLERS = ["arm64.ts", "x64/assembler.ts"];
+const ASSEMBLERS = ["arm64/assembler.ts", "x64/assembler.ts"];
 
 /** What a module imports or exports again from other modules of the compiler. */
 function importsOf(file: string) {
@@ -42,12 +42,12 @@ test.each([
 	["planning a family", "plan.ts"],
 	["the portable encoder", "portable.ts"],
 	["the compiler in executables that allow eval", "runtime-compiler.ts"],
-	["lowering for any machine", "codegen.ts"],
+	["lowering for any machine", "lowering.ts"],
 ])("%s reaches no emitter, assembler, verifier or object writer", (_, entry) => {
 	expect(chainsToAssemblers(entry)).toEqual([]);
 });
 
-describe.each(["arm64-machine.ts", "x64/machine.ts"])("%s", (machine) => {
+describe.each(["arm64/machine.ts", "x64/machine.ts"])("%s", (machine) => {
 	test("knows its instructions and nothing about operations, types, sites or objects", () => {
 		expect(
 			chains(machine, [
@@ -57,9 +57,9 @@ describe.each(["arm64-machine.ts", "x64/machine.ts"])("%s", (machine) => {
 				"regalloc.ts",
 				"sites.ts",
 				"exits.ts",
-				"codegen.ts",
+				"lowering.ts",
 				"macho.ts",
-				"x64/elf.ts",
+				"elf.ts",
 			]),
 		).toEqual([]);
 	});

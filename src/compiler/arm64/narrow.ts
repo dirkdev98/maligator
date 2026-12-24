@@ -1,6 +1,3 @@
-import { Arm64Machine } from "./arm64-machine.ts";
-import { FP, fmovImm, movk, movz } from "./arm64.ts";
-import type { Relocation } from "./arm64.ts";
 import type {
 	Double,
 	General,
@@ -9,9 +6,12 @@ import type {
 	Roles,
 	Rounding,
 	Shift,
-} from "./machine.ts";
-import { registerPool } from "./regalloc.ts";
-import type { Target } from "./target.ts";
+} from "../machine.ts";
+import { registerPool } from "../regalloc.ts";
+import type { Target } from "../target.ts";
+import { FP, fmovImm, movk, movz } from "./assembler.ts";
+import type { Relocation } from "./assembler.ts";
+import { Arm64Machine } from "./machine.ts";
 
 /**
  * As x64 has them, where one register plays several of these parts: x8 stands for rax, x0

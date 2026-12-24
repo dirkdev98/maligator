@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { decodeBranch26 } from "../../../src/compiler/arm64.ts";
+import { decodeBranch26 } from "../../../src/compiler/arm64/assembler.ts";
 import {
 	findSection,
 	readMachO,
