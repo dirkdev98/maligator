@@ -226,8 +226,9 @@ deadline uses the same factors. Outer test and CI job budgets remain separate.
 
 ## GitHub Actions
 
-Pull requests and pushes to `main` run the canonical check tier on Linux x64, the
-smoke tier on macOS ARM, and the full tier's [driver lane](#driver-lane) on both. The
+Pull requests and pushes to `main` run the canonical check tier on Linux x64 and
+Linux ARM64, the smoke tier on macOS ARM, and the full tier's [driver lane](#driver-lane)
+on all three. The
 macOS gate also verifies isolate ownership after Worker joins. The active `main` gate finishes while the newest push waits; newer pushes
 replace its pending successor. Pull request updates cancel superseded runs. The
 Linux quality lane runs first. Standards and the native shards start once it
@@ -256,7 +257,7 @@ other hosts use Linux's. It only affects balance; refresh it from downloaded run
 recent passing runs with `node scripts/test-suite-durations.ts <log>...`, which records
 each median as the typical duration and each longest observation as the long one.
 Include runs that rebuilt the runtime pack. Leave out the weekly cold run, which also
-rebuilds the runtime libraries. The `Linux check` job requires all jobs to succeed, then
+rebuilds the runtime libraries. A `Linux check` job per architecture requires all jobs to succeed, then
 combines their retained reports only when source, environment, selections, and executed
 stages match the current canonical plan exactly. A sharded lane must contribute every
 shard, each matching the planner's shard selection, and their files must partition each
@@ -369,21 +370,20 @@ a stage of their own instead of in the full-only stage. CI runs the lane on each
 a pack targets, in two shards beside the check gate:
 
 ```sh
-npm run test:full -- --workers 4 --policy complete --lane driver --shard 1/2   # Linux x64
+npm run test:full -- --workers 4 --policy complete --lane driver --shard 1/2   # Linux
 npm run test:full -- --workers 3 --policy complete --lane driver --shard 1/2   # macOS ARM
 ```
 
 Before the lane, the local `runtime-pack` action prepares the host's pack with
 `src/runtime-pack/prepare.ts` and exports its manifest as `MALIGATOR_DRIVER_PACK`. On Linux
-it also installs the pinned Zig and Rust's `x86_64-unknown-linux-gnu` target, which
+it also installs the pinned Zig and Rust's target of the pack, which
 `tests/linux-pack.test.ts` needs to run instead of skipping. Most driver tests build Mach-O executables and skip on Linux,
-where the lane exercises the Linux pack and the x86-64 build of the two-function
-fixture. On
+where the lane exercises the Linux pack and its build of the two-function fixture. On
 macOS the action also prepares the UBSan pack that the runtime-boundary test builds.
 
 `Linux check` combines the check tier only, so it neither waits for the driver jobs
 nor reads their reports, and their artifacts are named apart from its
-`linux-*-reports` pattern. Each driver job's result stands on its own. Its
+`linux-<arch>-*-reports` pattern. Each driver job's result stands on its own. Its
 source-bound report is retained for fourteen days as
 `driver-<host>-reports-<run>-<attempt>`.
 

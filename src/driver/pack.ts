@@ -69,10 +69,8 @@ export type PrimordialPolicy = "locked" | "mutable";
 export function supportsPackSanitizer(target: unknown, sanitizer: string): boolean {
 	return (
 		sanitizer === "none" ||
-		(target === "aarch64-apple-darwin" &&
-			(sanitizer === "ubsan" || sanitizer === "tsan")) ||
-		(target === "x86_64-unknown-linux-gnu" &&
-			(sanitizer === "asan" || sanitizer === "tsan"))
+		sanitizer === "tsan" ||
+		sanitizer === (target === "aarch64-apple-darwin" ? "ubsan" : "asan")
 	);
 }
 

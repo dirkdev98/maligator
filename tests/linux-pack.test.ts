@@ -15,7 +15,7 @@ const fixture = path.join(repositoryRoot, "bench/poc/fixtures/two-function/main.
 const PREPARE_TIMEOUT_MS = 20 * 60_000;
 
 const linkable = canLinkLinuxPack(LINUX_PACK_TARGET);
-const runnable = process.platform === "linux" && process.arch === "x64";
+const runnable = process.platform === "linux";
 
 interface ElfExecutable {
 	readonly type: number;
@@ -25,7 +25,7 @@ interface ElfExecutable {
 	readonly glibcVersions: ReadonlyArray<ReadonlyArray<number>>;
 }
 
-/** The loader contract of an x86-64 ELF executable: its program interpreter and glibc symbol versions. */
+/** The loader contract of an ELF executable: its program interpreter and glibc symbol versions. */
 function readElfExecutable(file: string): ElfExecutable {
 	const bytes = readFileSync(file);
 	const u64 = (at: number) => Number(bytes.readBigUInt64LE(at));
@@ -127,19 +127,18 @@ describe.skipIf(!linkable)(`${LINUX_PACK_TARGET} runtime pack`, () => {
 		expect(readPack(pack.packJson).target).toBe(LINUX_PACK_TARGET);
 	});
 
-	it("links a position-independent x86-64 executable for the glibc loader", () => {
+	it("links a position-independent executable for the glibc loader", () => {
 		const elf = readElfExecutable(executable);
 		const ET_DYN = 3;
-		const EM_X86_64 = 62;
+		const expected =
+			LINUX_PACK_TARGET === "x86_64-unknown-linux-gnu"
+				? { machine: 62, interpreter: "/lib64/ld-linux-x86-64.so.2" }
+				: { machine: 183, interpreter: "/lib/ld-linux-aarch64.so.1" };
 		expect({
 			type: elf.type,
 			machine: elf.machine,
 			interpreter: elf.interpreter,
-		}).toEqual({
-			type: ET_DYN,
-			machine: EM_X86_64,
-			interpreter: "/lib64/ld-linux-x86-64.so.2",
-		});
+		}).toEqual({ type: ET_DYN, ...expected });
 	});
 
 	it("needs no glibc symbol newer than the pack's glibc", () => {

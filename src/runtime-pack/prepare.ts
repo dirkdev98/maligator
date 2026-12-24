@@ -122,7 +122,11 @@ interface PreparedPackMetadata {
 
 interface PreparedDarwinManifest extends DarwinPackManifest, PreparedPackMetadata {}
 
-export const LINUX_PACK_TARGET = "x86_64-unknown-linux-gnu";
+/** The Linux target of this machine, or x86-64 where the host is another system. */
+export const LINUX_PACK_TARGET: LinuxPackTarget =
+	process.platform === "linux" && process.arch === "arm64"
+		? "aarch64-unknown-linux-gnu"
+		: "x86_64-unknown-linux-gnu";
 
 /**
  * The runtime archives carry DWARF that would make up most of an ELF executable's
