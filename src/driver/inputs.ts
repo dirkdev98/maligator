@@ -226,7 +226,9 @@ export class Observer {
 		} else {
 			state = readInputState(file);
 			this.#trace.count("sourceChecks");
-			this.#trace.count("sourceBytesRead", state.bytes?.length ?? 0);
+			// Without an identity these are the driver's own copy, which reads no file.
+			if (state.identity !== undefined)
+				this.#trace.count("sourceBytesRead", state.bytes?.length ?? 0);
 			// Other bytes than the build already relied on aren't recorded: the session keeps
 			// them pending for a build that starts from them.
 			if (seen && state.digest !== seen.digest) throw staleInput(file, this.#product);
