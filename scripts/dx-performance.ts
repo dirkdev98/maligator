@@ -596,7 +596,7 @@ function recordInvocation(
 		const message = diagnostic(failed);
 		if (
 			row === "test app.test.mts unchanged" &&
-			/✗ representative graph/.test(failed.stdout + failed.stderr)
+			/✗ .*representative graph/.test(failed.stdout + failed.stderr)
 		) {
 			record(row, { status: "invalid", message, invocations });
 			throw new Error(message);
@@ -746,7 +746,7 @@ const laneRows: Record<Lane, ReadonlyArray<Row>> = {
 const appOutput = (revision: number) =>
 	`function ok 0 feature revision ${revision} 30 module 29 revision 0`;
 const testOutput = (pass: "prime" | "measure") =>
-	new RegExp(`✓ representative graph ${pass}\\s+[\\s\\S]*\\b1 passed, 0 failed\\b`);
+	new RegExp(`✓ .*representative graph ${pass}\\s+[\\s\\S]*\\b1 passed, 0 failed\\b`);
 
 async function measureLane(
 	lane: Exclude<Lane, "availability" | "sequence">,
