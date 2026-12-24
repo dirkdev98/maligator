@@ -64,6 +64,14 @@ Clang and SDK for macOS, and the pinned Zig for Linux, with the arguments the pa
 runtime compiled with. On macOS it asks `xcode-select -p` for a developer directory
 before it starts `cc` or `xcrun`, whose shims open an installation dialog without one.
 
+A Linux distribution's own directories, such as `/usr/include/<triplet>` and
+`/usr/lib/<triplet>`, are missing from pkg-config's answers and unknown to Zig. A build
+for the machine itself searches them last, so that the headers of the pack's glibc win
+from the distribution's. Its archives can need functions that glibc lacks; only then does
+the program link the machine's own glibc
+([`src/ffi/glibc.ts`](../src/ffi/glibc.ts)). A build for another target refuses these
+directories.
+
 A later build starts no process for a library that didn't change. What Clang and
 pkg-config answered is stored with the files that decided the answer
 ([`src/ffi/recorded.ts`](../src/ffi/recorded.ts)), and a build compares those files

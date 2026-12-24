@@ -304,6 +304,7 @@ async function runFfiCommand(
 			environment: compilation.environment,
 			platform: compilation.platform,
 			cross: compilation.cross,
+			system: compilation.system,
 		};
 		if (command.action === "check") {
 			const names =

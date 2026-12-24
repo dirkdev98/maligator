@@ -18,6 +18,7 @@ export function ffiProducerIdentity(
 		| "ffi-header-model"
 		| "ffi-source-files"
 		| "ffi-discovery"
+		| "ffi-glibc"
 		| "ffi-object"
 		| "ffi-binding",
 	protocol: number,

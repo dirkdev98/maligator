@@ -3,19 +3,27 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import type { LibraryContract } from "../src/ffi/contract.ts";
+import type { DiscoveryOptions } from "../src/ffi/discovery.ts";
 import { resolveLibrary } from "../src/ffi/discovery.ts";
 import { FfiInputs } from "../src/ffi/inputs.ts";
 
 let root: string;
 let starts: string;
 let environment: NodeJS.ProcessEnv;
+/** Stands for `/usr`, whose libraries pkg-config names without a directory. */
+let system: { include: Array<string>; library: Array<string> };
 
 /** A pkg-config that logs each start and prints the flags of the first file it finds. */
 beforeEach(() => {
 	root = mkdtempSync(path.join(os.tmpdir(), "mal-ffi-discovery-"));
 	starts = path.join(root, "starts");
 	writeFileSync(starts, "");
-	for (const directory of ["early", "late", "bin"]) mkdirSync(path.join(root, directory));
+	system = {
+		include: [path.join(root, "include/triplet"), path.join(root, "include")],
+		library: [path.join(root, "lib")],
+	};
+	for (const directory of ["early", "late", "bin", "lib", "include"])
+		mkdirSync(path.join(root, directory));
 	const program = path.join(root, "bin/pkg-config");
 	writeFileSync(
 		program,
@@ -25,6 +33,7 @@ case "$1" in
 --variable=pc_path) echo '${path.join(root, "late")}'; exit;;
 --modversion) field=Version;;
 --cflags) field=Cflags;;
+--static) field=Libs.private;;
 *) field=Libs;;
 esac
 for name; do :; done
@@ -54,10 +63,21 @@ function describePackage(directory: string, name: string, text: string): void {
 	writeFileSync(path.join(root, directory, `${name}.pc`), text);
 }
 
-function resolve(find: ReadonlyArray<Partial<LibraryContract["find"][number]>>) {
+function installLibrary(file: string, content = "library"): string {
+	const installed = path.join(root, "lib", file);
+	writeFileSync(installed, content);
+	return installed;
+}
+
+function resolve(
+	find: ReadonlyArray<Partial<LibraryContract["find"][number]>>,
+	{ link, ...options }: Partial<DiscoveryOptions & Pick<LibraryContract, "link">> = {},
+) {
 	return resolveLibrary(
 		{
 			name: "gauge",
+			headers: ["gauge.h"],
+			link,
 			find: find.map((entry) => ({
 				includeDirs: [],
 				defines: {},
@@ -68,7 +88,14 @@ function resolve(find: ReadonlyArray<Partial<LibraryContract["find"][number]>>) 
 				...entry,
 			})),
 		} as unknown as LibraryContract,
-		{ environment, platform: process.platform, cross: false, inputs: new FfiInputs() },
+		{
+			environment,
+			platform: "linux",
+			cross: false,
+			system,
+			inputs: new FfiInputs(),
+			...options,
+		},
 	);
 }
 
@@ -81,6 +108,7 @@ function startsDuring(operation: () => void): number {
 }
 
 test("an answer of pkg-config holds until a description it read changes", () => {
+	installLibrary("libgauge.so");
 	describePackage(
 		"late",
 		"gauge",
@@ -91,12 +119,11 @@ test("an answer of pkg-config holds until a description it read changes", () => 
 	const find = [{ pkgConfig: "gauge" }];
 	expect(startsDuring(() => resolve(find))).toBeGreaterThan(0);
 	expect(
-		startsDuring(() =>
-			expect(resolve(find)).toMatchObject({
-				version: "1.2",
-				compileArguments: ["-DGAUGE=1"],
-			}),
-		),
+		startsDuring(() => {
+			const { version, compileArguments } = resolve(find);
+			expect(version).toBe("1.2");
+			expect(compileArguments).toContain("-DGAUGE=1");
+		}),
 	).toBe(0);
 
 	describePackage("late", "meter", "Version: 2.2\nCflags:\nLibs:\n");
@@ -105,6 +132,7 @@ test("an answer of pkg-config holds until a description it read changes", () => 
 });
 
 test("a description that comes earlier on the search path replaces a known answer", () => {
+	installLibrary("libgauge.so");
 	describePackage("late", "gauge", "Version: 1.2\nCflags:\nLibs: -lgauge\n");
 	const find = [{ pkgConfig: "gauge" }];
 	expect(resolve(find).version).toBe("1.2");
@@ -113,6 +141,7 @@ test("a description that comes earlier on the search path replaces a known answe
 });
 
 test("a package that was missing is found once it is installed", () => {
+	installLibrary("libgauge.so");
 	const source = path.join(root, "gauge.c");
 	writeFileSync(source, "");
 	const find = [{ pkgConfig: "gauge" }, { sources: [source] }];
@@ -123,6 +152,7 @@ test("a package that was missing is found once it is installed", () => {
 });
 
 test("requirements that pkg-config computes are asked for again", () => {
+	installLibrary("libgauge.so");
 	describePackage(
 		"late",
 		"gauge",
@@ -131,4 +161,89 @@ test("requirements that pkg-config computes are asked for again", () => {
 	const find = [{ pkgConfig: "gauge" }];
 	resolve(find);
 	expect(startsDuring(() => resolve(find))).toBeGreaterThan(0);
+});
+
+test("a package of the distribution is taken from the directories pkg-config leaves out", () => {
+	const shared = installLibrary("libgauge.so");
+	const archive = installLibrary("libgauge.a");
+	const [triplet, include] = system.include;
+	describePackage(
+		"late",
+		"gauge",
+		`Version: 1.2\nCflags: -I${triplet} -I${include}/gauge-1\nLibs: -lgauge -lpthread\nLibs.private: -lgauge -lpthread -lm\n`,
+	);
+	const find = [{ pkgConfig: "gauge" }];
+	expect(resolve(find, { link: "shared" })).toMatchObject({
+		compileArguments: [
+			`-I${include}/gauge-1`,
+			"-idirafter",
+			triplet,
+			"-idirafter",
+			include,
+		],
+		linkInputs: [
+			{ kind: "shared", name: "gauge", path: shared },
+			{ kind: "system", name: "pthread" },
+		],
+	});
+	expect(resolve(find, { link: "static" }).linkInputs).toEqual([
+		{ kind: "archive", path: archive },
+		{ kind: "system", name: "pthread" },
+		{ kind: "system", name: "m" },
+	]);
+});
+
+test("paths to the distribution's directories come after the compiler's own", () => {
+	installLibrary("libgauge.so");
+	const [triplet, include] = system.include;
+	const { compileArguments, linkInputs } = resolve([
+		{ includeDirs: [include!], libraryDirs: system.library, libraries: ["gauge"] },
+	]);
+	expect(compileArguments).toEqual(["-idirafter", triplet, "-idirafter", include]);
+	expect(linkInputs).toEqual([
+		{ kind: "shared", name: "gauge", path: path.join(root, "lib/libgauge.so") },
+	]);
+});
+
+test("a library links shared by default while its archive lacks a dependency", () => {
+	installLibrary("libgauge.so");
+	installLibrary("libgauge.a");
+	describePackage(
+		"late",
+		"gauge",
+		"Version: 1.2\nLibs: -lgauge\nLibs.private: -lgauge -ldial\n",
+	);
+	const find = [{ pkgConfig: "gauge" }];
+	expect(resolve(find).link).toBe("shared");
+	expect(() => resolve(find, { link: "static" })).toThrow("no library for -ldial in");
+	installLibrary("libdial.a");
+	expect(resolve(find).link).toBe("static");
+});
+
+test("a linker script stands for the libraries it names", () => {
+	installLibrary(
+		"libgauge.so",
+		"/* GNU ld script */\nINPUT(libgauge.so.6 AS_NEEDED(-ldial))\n",
+	);
+	const gauge = installLibrary("libgauge.so.6");
+	const dial = installLibrary("libdial.so");
+	expect(resolve([{ libraries: ["gauge"] }]).linkInputs).toEqual([
+		{ kind: "shared", name: "libgauge.so.6", path: gauge },
+		{ kind: "shared", name: "dial", path: dial },
+	]);
+});
+
+test("a build for another target refuses what this machine installed", () => {
+	installLibrary("libgauge.so");
+	describePackage("late", "gauge", "Version: 1.2\nLibs: -lgauge\n");
+	const remedy = "copy the target's headers and libraries into the project";
+	for (const find of [
+		{ pkgConfig: "gauge" },
+		{ includeDirs: [`${system.include[1]}/gauge-1`], libraries: ["gauge"] },
+		{ libraryDirs: system.library, libraries: ["gauge"] },
+	])
+		expect(() => resolve([find], { cross: true })).toThrow(remedy);
+	expect(() => resolve([{ libraries: ["gauge"] }], { cross: true })).toThrow(
+		"no library for -lgauge",
+	);
 });

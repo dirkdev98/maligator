@@ -12,9 +12,10 @@ import { describeBindingUnit, generateBindingUnit } from "./binding-unit.ts";
 import type { BindingUnit } from "./binding-unit.ts";
 import { FFI_C_STANDARD } from "./c-extract.ts";
 import type { CModel } from "./c-model.ts";
+import type { SystemDirectories } from "./compiler.ts";
 import { loadLibraryContract } from "./contract.ts";
 import type { LibraryContract } from "./contract.ts";
-import { resolveLibrary, sharedExtensions } from "./discovery.ts";
+import { resolveLibrary } from "./discovery.ts";
 import type { LinkInput, ResolvedLibrary } from "./discovery.ts";
 import { FfiError } from "./ffi-error.ts";
 import { FfiInputs } from "./inputs.ts";
@@ -52,6 +53,7 @@ export interface LibraryPreparation {
 	readonly environment: NodeJS.ProcessEnv;
 	readonly platform: NodeJS.Platform;
 	readonly cross: boolean;
+	readonly system?: SystemDirectories | undefined;
 }
 
 /** `inputs` receives what the library depends on, also when preparing it fails. */
@@ -80,13 +82,6 @@ export async function prepareLibrary(
 			...find.includeDirs,
 			...find.libraryDirs,
 			...find.sources,
-			...find.libraryDirs.flatMap((directory) =>
-				find.libraries.flatMap((library) =>
-					[".a", ...sharedExtensions(preparation.platform)].map((extension) =>
-						path.join(directory, `lib${library}${extension}`),
-					),
-				),
-			),
 			...contract.headers.flatMap((header) =>
 				path.isAbsolute(header)
 					? [header]
@@ -98,6 +93,7 @@ export async function prepareLibrary(
 		environment: preparation.environment,
 		platform: preparation.platform,
 		cross: preparation.cross,
+		system: preparation.system,
 		inputs,
 	});
 	inputs.observe(

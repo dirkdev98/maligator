@@ -28,6 +28,32 @@ export interface BindingCompiler {
 	readonly cross: boolean;
 	/** The macOS SDK, whose libraries a link takes. */
 	readonly sdk?: string;
+	/** Where a Linux machine keeps the C libraries it installed. */
+	readonly system?: SystemDirectories;
+}
+
+/**
+ * The directories that a Linux distribution's own compiler and linker search, in their
+ * order. pkg-config leaves them out of its answers, and Zig searches none of them.
+ */
+export interface SystemDirectories {
+	readonly include: ReadonlyArray<string>;
+	readonly library: ReadonlyArray<string>;
+}
+
+function systemDirectories(target: PackTarget): SystemDirectories {
+	const triplet = `${target.split("-")[0]}-linux-gnu`;
+	return {
+		include: [`/usr/include/${triplet}`, "/usr/include"],
+		library: [
+			`/usr/lib/${triplet}`,
+			`/lib/${triplet}`,
+			"/usr/lib64",
+			"/lib64",
+			"/usr/lib",
+			"/lib",
+		],
+	};
 }
 
 /**
@@ -42,7 +68,7 @@ export function bindingCompiler(
 	const cross = target !== nativeRustTarget(process.platform, process.arch);
 	return target === "aarch64-apple-darwin"
 		? { ...appleCompiler(environment), cross }
-		: { ...zigCompiler(target, environment), cross };
+		: { ...zigCompiler(target, environment), cross, system: systemDirectories(target) };
 }
 
 function appleCompiler(environment: NodeJS.ProcessEnv): Omit<BindingCompiler, "cross"> {

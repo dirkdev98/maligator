@@ -5,6 +5,7 @@ import { archiveMembers } from "./archive.ts";
 const relocatable = 1;
 const sharedObject = 3;
 const machines = { "x86_64-unknown-linux-gnu": 62, "aarch64-unknown-linux-gnu": 183 };
+const elfMagic = 0x7f454c46;
 const headerSize = 64;
 const sectionHeaderSize = 64;
 const symbolSize = 24;
@@ -14,7 +15,15 @@ const relSize = 16;
 const extendedSectionCount = 0;
 const extendedIndex = 0xffff;
 const reservedIndices = 0xff00;
-const SectionType = { symtab: 2, rela: 4, rel: 9, group: 17, symtabShndx: 18 } as const;
+const SectionType = {
+	symtab: 2,
+	rela: 4,
+	rel: 9,
+	dynsym: 11,
+	group: 17,
+	symtabShndx: 18,
+} as const;
+const globalBinding = 1;
 const SectionFlag = { infoLink: 0x40n, exclude: 0x80000000n } as const;
 const bitcodeSections = new Set([".llvmbc", ".llvmcmd"]);
 const profileSection = "__llvm_prf";
@@ -35,7 +44,7 @@ function checkHeader(
 ): void {
 	if (
 		bytes.length < headerSize ||
-		bytes.readUInt32BE(0) !== 0x7f454c46 ||
+		bytes.readUInt32BE(0) !== elfMagic ||
 		bytes[4] !== 2 ||
 		bytes[5] !== 1 ||
 		bytes.readUInt16LE(18) !== machines[target]
@@ -144,6 +153,46 @@ export function verifyElfObjects(
 	if (!instrumented)
 		reject((section) => section.startsWith(profileSection), "profile instrumentation");
 	return objects.length;
+}
+
+export interface ElfSymbols {
+	/** Global and weak symbols that the file defines. */
+	readonly defined: Set<string>;
+	/** Global symbols that it takes from elsewhere, without the weak ones it can miss. */
+	readonly required: Set<string>;
+}
+
+/**
+ * What a shared library or an archive offers to a link and needs from it. Members
+ * without machine code for the linker to read, such as bitcode, are left out.
+ */
+export function elfSymbols(file: string, target: LinuxPackTarget): ElfSymbols {
+	const symbols: ElfSymbols = { defined: new Set(), required: new Set() };
+	const contents = readFileSync(file);
+	const members = archiveMembers(contents, file);
+	for (const { name, bytes } of members ?? [{ name: file, bytes: contents }]) {
+		if (bytes.length < headerSize || bytes.readUInt32BE(0) !== elfMagic) continue;
+		const { sections } = sectionTable(
+			bytes,
+			members === undefined ? file : `${file}(${name})`,
+			target,
+			members === undefined ? sharedObject : relocatable,
+		);
+		const type = members === undefined ? SectionType.dynsym : SectionType.symtab;
+		for (const table of sections.filter((section) => section.type === type)) {
+			const strings = sections[table.link]!.offset;
+			const end = table.offset + table.size;
+			for (let at = table.offset + symbolSize; at < end; at += symbolSize) {
+				const binding = bytes[at + 4]! >> 4;
+				if (binding === 0) continue;
+				const start = strings + bytes.readUInt32LE(at);
+				const symbol = bytes.toString("latin1", start, bytes.indexOf(0, start));
+				if (bytes.readUInt16LE(at + 6) !== 0) symbols.defined.add(symbol);
+				else if (binding === globalBinding) symbols.required.add(symbol);
+			}
+		}
+	}
+	return symbols;
 }
 
 /**

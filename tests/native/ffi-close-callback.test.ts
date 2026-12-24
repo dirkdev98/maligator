@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -19,27 +19,49 @@ describe("one-shot C close completions", () => {
 		});
 	});
 	afterAll(() => rmSync(project, { recursive: true, force: true }));
-	it("closes real libuv timer storage from an active callback", () => {
-		const built = spawnSync(
-			process.execPath,
-			[path.join(repositoryRoot, "src/index.ts"), "build", "--production"],
-			{ cwd: uvProject, env: process.env, encoding: "utf8", timeout: 240_000 },
-		);
-		expect(built.status, built.stderr || built.stdout).toBe(0);
-		const executed = spawnSync(built.stdout.trim().split("\n").at(-1)!, [], {
-			cwd: uvProject,
-			encoding: "utf8",
-			timeout: 10_000,
-			env: {
-				...process.env,
-				MAL_GC_STRESS: "1",
-				MAL_GC_VERIFY: "1",
-				MAL_GC_AT_EXIT: "1",
-			},
-		});
-		expect(executed.status, executed.stderr || executed.stdout).toBe(0);
-		expect(executed.stdout.trim()).toBe("libuv close passed");
-	}, 300_000);
+	const triplet = `${process.arch === "arm64" ? "aarch64" : "x86_64"}-linux-gnu`;
+	const installed = {
+		includeDirs: ["/usr/include"],
+		libraryDirs: [`/usr/lib/${triplet}`],
+		libraries: ["uv"],
+	};
+	it.each([
+		{ from: "pkg-config's shared library", find: { pkgConfig: "libuv" }, link: "shared" },
+		...(process.platform === "linux"
+			? [
+					{ from: "the distribution's archive", find: installed, link: "static" },
+					{ from: "the distribution's shared library", find: installed, link: "shared" },
+				]
+			: []),
+	])(
+		"closes real libuv timer storage from an active callback with $from",
+		({ find, link }) => {
+			writeFileSync(
+				path.join(uvProject, "maligator.build.ts"),
+				`export default ${JSON.stringify({ entry: "main.ts", ffi: { uv: { contract: "uv.ffi.ts", find, link } } })};\n`,
+			);
+			const built = spawnSync(
+				process.execPath,
+				[path.join(repositoryRoot, "src/index.ts"), "build", "--production"],
+				{ cwd: uvProject, env: process.env, encoding: "utf8", timeout: 240_000 },
+			);
+			expect(built.status, built.stderr || built.stdout).toBe(0);
+			const executed = spawnSync(built.stdout.trim().split("\n").at(-1)!, [], {
+				cwd: uvProject,
+				encoding: "utf8",
+				timeout: 10_000,
+				env: {
+					...process.env,
+					MAL_GC_STRESS: "1",
+					MAL_GC_VERIFY: "1",
+					MAL_GC_AT_EXIT: "1",
+				},
+			});
+			expect(executed.status, executed.stderr || executed.stdout).toBe(0);
+			expect(executed.stdout.trim()).toBe("libuv close passed");
+		},
+		300_000,
+	);
 	for (const [entry, mode] of [
 		["main.ts", ""],
 		["combined.ts", ""],

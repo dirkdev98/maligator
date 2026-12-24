@@ -133,7 +133,11 @@ Spell headers the way C code includes them, such as `curl/curl.h`. Each `find` e
 
 A `find` in the build config replaces the contract's entries on one machine, and `link` chooses between `"static"` and `"shared"`. Without `link`, the build links statically when every library has an archive.
 
-Note that a static archive does not carry its own dependencies. The build adds the private libraries pkg-config lists; name any others in `libraries` or `frameworks`, as the raylib contract does for macOS.
+Note that a static archive does not carry its own dependencies. The build adds the private libraries pkg-config lists; name any others in `libraries` or `frameworks`, as the raylib contract does for macOS. Without `link`, the build takes the shared library when one of those private libraries isn't installed on Linux.
+
+On Linux, the build also finds what the distribution's packages installed, such as Debian's `libuv1-dev`, through pkg-config or by its name in `libraries`. A program with a shared library of the distribution runs where that library is installed. A static archive can need functions of the distribution's glibc; the program then needs that glibc or a newer one.
+
+A build for another `--target` can't use the libraries of the machine it runs on. Copy the target's headers and libraries into the project and name them in `includeDirs`, `libraryDirs`, and `libraries`.
 
 ## Call it
 

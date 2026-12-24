@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
+import type { SystemDirectories } from "./compiler.ts";
 import type { LibraryContract, ResolvedFind } from "./contract.ts";
 import { FfiError } from "./ffi-error.ts";
 import type { FfiInputs } from "./inputs.ts";
@@ -13,9 +14,13 @@ export type LinkInput =
 			readonly kind: "shared";
 			readonly path: string;
 			readonly name: string;
-			readonly directory: string;
+			/**
+			 * Where the program looks for it when it starts, unless the system's loader
+			 * finds it by itself.
+			 */
+			readonly directory?: string;
 	  }
-	/** A library the linker finds on its default search path, such as `m`. */
+	/** A library of the target's SDK, or on Linux one of glibc, which every program links. */
 	| { readonly kind: "system"; readonly name: string }
 	| { readonly kind: "framework"; readonly name: string }
 	/** A pkg-config linker flag passed through, such as `-pthread`. */
@@ -37,9 +42,11 @@ export interface ResolvedLibrary {
 export interface DiscoveryOptions {
 	readonly environment: NodeJS.ProcessEnv;
 	readonly platform: NodeJS.Platform;
-	/** Cross builds cannot use the host's pkg-config database. */
+	/** Whether the target is another machine, which has none of this one's libraries. */
 	readonly cross: boolean;
-	/** Receives the files that decide pkg-config's answers. */
+	/** Searched last on Linux, and refused in a cross build. */
+	readonly system?: SystemDirectories | undefined;
+	/** Receives the files that decide pkg-config's answers and where libraries were found. */
 	readonly inputs: FfiInputs;
 }
 
@@ -263,6 +270,39 @@ function parseLinkFlags(tokens: ReadonlyArray<string>): LinkFlags {
 	return parsed;
 }
 
+/**
+ * The arguments for pkg-config's flags and the contract's own, which search the system's
+ * directories when they name one or `linked` says that the library may be installed there.
+ * Those come after the compiler's own directories: the distribution's glibc headers
+ * declare what the target's glibc may lack.
+ */
+function compileArguments(
+	flags: ReadonlyArray<string>,
+	system: SystemDirectories | undefined,
+	linked: boolean,
+): Array<string> {
+	const args = compileArgumentsFromFlags(flags);
+	if (system === undefined) return args;
+	const isSystem = (directory: string) =>
+		system.include.includes(path.resolve(directory));
+	const own: Array<string> = [];
+	let searched = linked;
+	for (let index = 0; index < args.length; index++) {
+		const argument = args[index]!;
+		const paired = argument === "-isystem";
+		const directory = paired
+			? args[index + 1]
+			: /^-(?:I|isystem)(.+)$/.exec(argument)?.[1];
+		if (directory !== undefined && isSystem(directory)) {
+			searched = true;
+			if (paired) index++;
+		} else own.push(argument);
+	}
+	return searched
+		? [...own, ...system.include.flatMap((directory) => ["-idirafter", directory])]
+		: own;
+}
+
 function compileArgumentsFromFlags(tokens: ReadonlyArray<string>): Array<string> {
 	const result: Array<string> = [];
 	for (let index = 0; index < tokens.length; index++) {
@@ -282,94 +322,155 @@ function compileArgumentsFromFlags(tokens: ReadonlyArray<string>): Array<string>
 	return result;
 }
 
-export function sharedExtensions(platform: NodeJS.Platform): ReadonlyArray<string> {
+function sharedExtensions(platform: NodeJS.Platform): ReadonlyArray<string> {
 	return platform === "darwin" ? [".dylib", ".tbd"] : [".so"];
 }
 
-function findLibraryFile(
-	name: string,
-	directories: ReadonlyArray<string>,
-	extensions: ReadonlyArray<string>,
-): { path: string; directory: string } | undefined {
-	for (const directory of directories) {
-		for (const extension of extensions) {
-			const candidate = path.join(directory, `lib${name}${extension}`);
-			if (existsSync(candidate)) return { path: candidate, directory };
-		}
-	}
-	return undefined;
+/** glibc's libraries, which a runtime pack brings for the oldest glibc programs run on. */
+const GLIBC_LIBRARIES = new Set(["c", "dl", "m", "pthread", "resolv", "rt", "util"]);
+
+/**
+ * What a linker script names that stands in for a shared library, such as
+ * `INPUT(libncurses.so.6 -ltinfo)`, or undefined for a library.
+ */
+function linkerScriptNames(file: string): Array<string> | undefined {
+	const text = readFileSync(file, "latin1");
+	if (!/^\s*(?:\/\*|INPUT|GROUP|OUTPUT_FORMAT)/.test(text)) return undefined;
+	return text
+		.replaceAll(/\/\*[^]*?\*\/|OUTPUT_FORMAT\s*\([^)]*\)/g, " ")
+		.split(/[\s,()]+/)
+		.filter((word) => word !== "" && !["INPUT", "GROUP", "AS_NEEDED"].includes(word));
+}
+
+interface LinkRequest {
+	/** Libraries that the headers belong to. */
+	readonly primary: ReadonlyArray<string>;
+	/** What their archives need, which their shared libraries name themselves. */
+	readonly dependencies?: ReadonlyArray<string>;
+	readonly libraryDirs: ReadonlyArray<string>;
+	readonly frameworks: ReadonlyArray<string>;
+	readonly flags?: ReadonlyArray<string>;
+	readonly files?: ReadonlyArray<string>;
+	readonly link: "static" | "shared" | undefined;
 }
 
 function linkInputs(
-	primary: ReadonlyArray<string>,
-	dependencies: ReadonlyArray<string>,
-	libraryDirs: ReadonlyArray<string>,
-	frameworks: ReadonlyArray<string>,
-	flags: ReadonlyArray<string>,
-	files: ReadonlyArray<string>,
-	requested: "static" | "shared" | undefined,
-	platform: NodeJS.Platform,
+	{
+		primary,
+		dependencies = [],
+		libraryDirs,
+		frameworks,
+		flags = [],
+		files = [],
+		link: requested,
+	}: LinkRequest,
+	{ platform, system, inputs: observed }: DiscoveryOptions,
 ): { link: "static" | "shared"; inputs: Array<LinkInput> } {
-	const archives = new Map(
-		primary.map((name) => [name, findLibraryFile(name, libraryDirs, [".a"])] as const),
-	);
-	const shared = new Map(
-		primary.map(
-			(name) =>
-				[name, findLibraryFile(name, libraryDirs, sharedExtensions(platform))] as const,
-		),
-	);
-	const located = primary.filter(
-		(name) => archives.get(name) !== undefined || shared.get(name) !== undefined,
+	const systemDirs = system?.library ?? [];
+	const directories = [...new Set([...libraryDirs, ...systemDirs])];
+	const lookup = (extensions: ReadonlyArray<string>) => (name: string) => {
+		for (const directory of directories)
+			for (const extension of extensions) {
+				const candidate = path.join(directory, `lib${name}${extension}`);
+				observed.observe([candidate]);
+				if (existsSync(candidate)) return candidate;
+			}
+		return undefined;
+	};
+	const findArchive = lookup([".a"]);
+	const findShared = lookup(sharedExtensions(platform));
+	const inGlibc = (name: string) => platform === "linux" && GLIBC_LIBRARIES.has(name);
+	const own = primary.filter((name) => !inGlibc(name));
+	const withoutArchive = own.filter((name) => findArchive(name) === undefined);
+	// A Mac's linker searches the SDK for what isn't found here; the Linux link has no such place.
+	const unavailable = (names: ReadonlyArray<string>) =>
+		platform === "linux"
+			? names.filter(
+					(name) =>
+						!inGlibc(name) &&
+						findArchive(name) === undefined &&
+						findShared(name) === undefined,
+				)
+			: [];
+	const located = own.filter(
+		(name) => !withoutArchive.includes(name) || findShared(name) !== undefined,
 	);
 	const link =
 		requested ??
-		(located.length > 0 && located.every((name) => archives.get(name) !== undefined)
+		(located.length > 0 &&
+		located.every((name) => !withoutArchive.includes(name)) &&
+		unavailable(dependencies).length === 0
 			? "static"
 			: "shared");
-	if (link === "static") {
-		const missing = primary.filter((name) => archives.get(name) === undefined);
-		if (missing.length > 0) {
-			throw new Unresolved(
-				`no static archive for ${missing.map((name) => `lib${name}.a`).join(", ")} in ${libraryDirs.join(", ") || "the configured library directories"}`,
-			);
-		}
-	}
+	const searched = directories.join(", ") || "no directory; name one in 'libraryDirs'";
+	if (link === "static" && withoutArchive.length > 0)
+		throw new Unresolved(
+			`no static archive for ${withoutArchive.map((name) => `lib${name}.a`).join(", ")} in ${searched}`,
+		);
+	const missing = unavailable([...own, ...(link === "static" ? dependencies : [])]);
+	if (missing.length > 0)
+		throw new Unresolved(
+			`no library for ${missing.map((name) => `-l${name}`).join(", ")} in ${searched}`,
+		);
 	const inputs: Array<LinkInput> = [];
 	const seen = new Set<string>();
+	const addFile = (file: string, name = path.basename(file)): void => {
+		if (file.endsWith(".a")) {
+			inputs.push({ kind: "archive", path: file });
+			return;
+		}
+		const directory = path.dirname(file);
+		const names = platform === "linux" ? linkerScriptNames(file) : undefined;
+		if (names === undefined) {
+			inputs.push({
+				kind: "shared",
+				path: file,
+				name,
+				...(systemDirs.includes(directory) ? {} : { directory }),
+			});
+			return;
+		}
+		observed.observe([file]);
+		for (const entry of names)
+			if (entry.startsWith("-l")) add(entry.slice(2), false);
+			else addFile(path.resolve(directory, entry));
+	};
 	const add = (name: string, preferStatic: boolean): void => {
 		if (seen.has(name)) return;
 		seen.add(name);
-		const archive = preferStatic ? findLibraryFile(name, libraryDirs, [".a"]) : undefined;
-		if (archive !== undefined) {
-			inputs.push({ kind: "archive", path: archive.path });
-			return;
-		}
-		const library = findLibraryFile(name, libraryDirs, sharedExtensions(platform));
-		inputs.push(
-			library === undefined
-				? { kind: "system", name }
-				: { kind: "shared", path: library.path, name, directory: library.directory },
-		);
+		const file = inGlibc(name)
+			? undefined
+			: ((preferStatic ? findArchive(name) : undefined) ?? findShared(name));
+		if (file === undefined) inputs.push({ kind: "system", name });
+		else addFile(file, name);
 	};
 	for (const name of primary) add(name, link === "static");
 	// Shared libraries carry their own dependencies; archives need them on the link line.
 	if (link === "static") for (const name of dependencies) add(name, true);
-	for (const file of files) {
-		inputs.push(
-			file.endsWith(".a")
-				? { kind: "archive", path: file }
-				: {
-						kind: "shared",
-						path: file,
-						name: path.basename(file),
-						directory: path.dirname(file),
-					},
-		);
-	}
+	for (const file of files) addFile(file);
 	for (const name of frameworks) inputs.push({ kind: "framework", name });
 	for (const value of flags) inputs.push({ kind: "flag", value });
 	return { link, inputs };
+}
+
+const TARGET_LIBRARIES =
+	"copy the target's headers and libraries into the project and name them in 'includeDirs', 'libraryDirs' and 'libraries'";
+
+/** A cross build can't use what this machine installed for itself. */
+function refuseSystemDirectories(
+	files: ReadonlyArray<string>,
+	system: SystemDirectories,
+): void {
+	const own = [...system.include, ...system.library];
+	const found = files.find((file) =>
+		own.some(
+			(directory) => file === directory || file.startsWith(`${directory}${path.sep}`),
+		),
+	);
+	if (found !== undefined)
+		throw new Unresolved(
+			`${found} belongs to this machine, not to the target; ${TARGET_LIBRARIES}`,
+		);
 }
 
 function resolveAlternative(
@@ -398,7 +499,7 @@ function resolveAlternative(
 	if (find.pkgConfig !== undefined) {
 		if (options.cross) {
 			throw new Unresolved(
-				"pkg-config describes host libraries; cross builds need includeDirs and libraries or sources",
+				`pkg-config describes this machine's libraries, not the target's; ${TARGET_LIBRARIES}`,
 			);
 		}
 		const name = find.pkgConfig;
@@ -412,14 +513,20 @@ function resolveAlternative(
 		];
 		const primary = [...new Set([...libs.libraries, ...find.libraries])];
 		const resolved = linkInputs(
-			primary,
-			staticLibs.libraries.filter((entry) => !primary.includes(entry)),
-			libraryDirs,
-			[...new Set([...frameworks, ...libs.frameworks, ...staticLibs.frameworks])],
-			[...new Set([...libs.flags, ...staticLibs.flags])],
-			libs.files,
-			library.link,
-			options.platform,
+			{
+				primary,
+				dependencies: [...new Set(staticLibs.libraries)].filter(
+					(entry) => !primary.includes(entry),
+				),
+				libraryDirs,
+				frameworks: [
+					...new Set([...frameworks, ...libs.frameworks, ...staticLibs.frameworks]),
+				],
+				flags: [...new Set([...libs.flags, ...staticLibs.flags])],
+				files: libs.files,
+				link: library.link,
+			},
+			options,
 		);
 		if (find.sources.length > 0 && resolved.link === "shared") {
 			throw new Unresolved("sources always link statically");
@@ -429,7 +536,11 @@ function resolveAlternative(
 			method: "pkg-config",
 			package: name,
 			version,
-			compileArguments: [...compileArgumentsFromFlags(cflags), ...explicitCompile],
+			compileArguments: compileArguments(
+				[...cflags, ...explicitCompile],
+				options.system,
+				true,
+			),
 			link: resolved.link,
 			linkInputs: resolved.inputs,
 			sources: find.sources,
@@ -438,14 +549,13 @@ function resolveAlternative(
 
 	if (find.libraries.length > 0) {
 		const resolved = linkInputs(
-			find.libraries,
-			[],
-			find.libraryDirs,
-			frameworks,
-			[],
-			[],
-			library.link,
-			options.platform,
+			{
+				primary: find.libraries,
+				libraryDirs: find.libraryDirs,
+				frameworks,
+				link: library.link,
+			},
+			options,
 		);
 		if (find.sources.length > 0 && resolved.link === "shared") {
 			throw new Unresolved("sources always link statically");
@@ -453,7 +563,7 @@ function resolveAlternative(
 		return {
 			name: library.name,
 			method: "paths",
-			compileArguments: explicitCompile,
+			compileArguments: compileArguments(explicitCompile, options.system, true),
 			link: resolved.link,
 			linkInputs: resolved.inputs,
 			sources: find.sources,
@@ -464,7 +574,7 @@ function resolveAlternative(
 	return {
 		name: library.name,
 		method: "sources",
-		compileArguments: explicitCompile,
+		compileArguments: compileArguments(explicitCompile, options.system, false),
 		link: "static",
 		linkInputs: frameworks.map((framework) => ({ kind: "framework", name: framework })),
 		sources: find.sources,
@@ -479,7 +589,17 @@ export function resolveLibrary(
 	const failures: Array<string> = [];
 	for (const find of library.find) {
 		try {
-			return resolveAlternative(library, find, options);
+			if (options.cross && options.system !== undefined)
+				refuseSystemDirectories(
+					[
+						...library.headers.filter((header) => path.isAbsolute(header)),
+						...find.includeDirs,
+						...find.libraryDirs,
+					],
+					options.system,
+				);
+			const system = options.cross ? undefined : options.system;
+			return resolveAlternative(library, find, { ...options, system });
 		} catch (error) {
 			if (!(error instanceof Unresolved)) throw error;
 			failures.push(error.message);

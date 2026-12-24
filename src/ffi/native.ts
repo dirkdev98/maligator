@@ -20,6 +20,7 @@ import { hasBigInts } from "./binding-plan.ts";
 import { bindingCompiler } from "./compiler.ts";
 import type { LinkInput } from "./discovery.ts";
 import { FfiError } from "./ffi-error.ts";
+import { newerGlibc } from "./glibc.ts";
 import { FfiInputs } from "./inputs.ts";
 import { nativeLibraryInputs, prepareLibraries } from "./library.ts";
 import type { ExternalTranslationUnit } from "./library.ts";
@@ -75,7 +76,7 @@ export async function prepareNativeFfi(
 		MAL_UBSAN: pack.sanitizer === "ubsan" ? "1" : "0",
 		MAL_TSAN: pack.sanitizer === "tsan" ? "1" : "0",
 	});
-	const { tool, environment, platform, cross, sdk } = compiler;
+	const { tool, environment, platform, cross, sdk, system } = compiler;
 	const prepared = await prepareLibraries(
 		config,
 		{
@@ -85,6 +86,7 @@ export async function prepareNativeFfi(
 			environment,
 			platform,
 			cross,
+			system,
 		},
 		inputs,
 	);
@@ -106,17 +108,26 @@ export async function prepareNativeFfi(
 		]),
 	);
 	const flags = ["-std=c2x", ...ccExtraFlags(environment, platform), "-fPIC"];
-	// The ELF link names glibc's versioned stubs directly. Reuse those inputs
-	// when a contract names the same system library by its unversioned -l name.
-	const systemLibraries = new Set(
-		pack.linkArgs.flatMap((arg) => {
-			const name =
-				typeof arg !== "string" && "file" in arg
-					? /^lib(.+)\.so(?:\.[0-9]+)*$/.exec(path.basename(arg.file))?.[1]
-					: undefined;
-			return name === undefined ? [] : [name];
-		}),
-	);
+	const ownGlibc =
+		pack.target === "aarch64-apple-darwin" || cross || system === undefined
+			? []
+			: newerGlibc(
+					{
+						archives: prepared.libraries.flatMap(({ library }) =>
+							library.linkInputs.flatMap((input) =>
+								input.kind === "archive" ? [input.path] : [],
+							),
+						),
+						glibc: pack.linkArgs.flatMap((arg) =>
+							typeof arg !== "string" && "file" in arg
+								? [path.resolve(path.dirname(manifest), arg.file)]
+								: [],
+						),
+						target: pack.target,
+						system,
+					},
+					inputs,
+				);
 	const compiled = artifactIdentity({
 		bindings: prepared.identity,
 		compilation: compilation({ compiler: tool, compileArguments: flags, environment }),
@@ -158,7 +169,11 @@ export async function prepareNativeFfi(
 		return artifactOutput(published, "object.o").path;
 	};
 	return {
-		identity: artifactIdentity({ compiled, pack: pack.identity }),
+		identity: artifactIdentity({
+			compiled,
+			pack: pack.identity,
+			ownGlibc: ownGlibc.map((file) => [file, inputs.digest(file)]),
+		}),
 		modules,
 		changedInput: () => inputs.changed(),
 		async link(reached, publish) {
@@ -181,10 +196,19 @@ export async function prepareNativeFfi(
 					objects,
 					[
 						...linkInputs.flatMap((input) =>
-							input.kind === "system" && systemLibraries.has(input.name)
+							// A pack links glibc itself, and only the names in it are left here.
+							platform === "linux" && input.kind === "system"
 								? []
 								: directLinkArgs(input),
 						),
+						// Before the pack's: of the libraries with one soname, the linker takes the first.
+						...ownGlibc,
+						// A distribution's library may need a newer glibc than programs link, which
+						// is there wherever that library is.
+						...(platform === "linux" &&
+						(ownGlibc.length > 0 || linkInputs.some(({ kind }) => kind === "shared"))
+							? ["--allow-shlib-undefined"]
+							: []),
 						...(sdk === undefined
 							? []
 							: sdkLinkArguments(sdk, path.join(scratch, "sdk"), {
@@ -210,7 +234,9 @@ function directLinkArgs(input: LinkInput): Array<string> {
 		case "archive":
 			return [input.path];
 		case "shared":
-			return [input.path, "-rpath", input.directory];
+			return input.directory === undefined
+				? [input.path]
+				: [input.path, "-rpath", input.directory];
 		case "system":
 			return [`-l${input.name}`];
 		case "framework":
