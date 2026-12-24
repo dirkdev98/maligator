@@ -58,6 +58,17 @@ typedef struct MalTcpConnection {
     bool shutdown_complete;
     bool shutdown_notify;
     bool tls_close_queued;
+    /* An adopted connection's bytes from its previous owner. The session may hold plaintext
+     * and `tls_input` records no reader has seen, neither of which makes the socket ready;
+     * `tls_output` precedes every record the session still produces. */
+    bool tls_unread;
+    byte *tls_input;
+    usize tls_input_length;
+    byte *tls_output;
+    usize tls_output_length;
+    usize tls_output_offset;
+    /* The `flushed` target of writes the previous owner accepted, which nobody awaits. */
+    bool adopted_flushed;
     struct MalTcpConnection *previous;
     struct MalTcpConnection *next;
 } MalTcpConnection;
@@ -65,6 +76,7 @@ typedef struct MalTcpConnection {
 typedef struct MalTcpTls {
     typeof(mal_tls_client_from_config) *from_config;
     void (*read)(MalTcpConnection *, byte *, usize);
+    void (*read_unread)(MalTcpConnection *);
     bool (*flush)(MalTcpConnection *);
     void (*destroy)(MalTcpConnection *);
     typeof(mal_tls_session_info) *session_info;
@@ -169,6 +181,16 @@ static intptr_t tcp_tls_sink(void *context, const struct iovec *slices, int32_t 
 /* Sends the records rustls has queued, straight from its buffers. Returns the bytes sent, or -1
  * with errno set; what the socket did not take stays queued in rustls. */
 static ssize_t tcp_tls_send(MalTcpConnection *connection) {
+    if (connection->tls_output != nullptr) {
+        ssize_t count = mal_net_write(connection->fd, connection->tls_output + connection->tls_output_offset,
+            connection->tls_output_length - connection->tls_output_offset);
+        if (count > 0) connection->tls_output_offset += (usize) count;
+        if (connection->tls_output_offset == connection->tls_output_length) {
+            free(connection->tls_output);
+            connection->tls_output = nullptr;
+        }
+        return count;
+    }
     TcpTlsSink sink = {.fd = connection->fd};
     usize sent = 0;
     if (mal_tls_client_send_ciphertext(connection->tls, tcp_tls_sink, &sink, &sent) != MAL_TLS_STATUS_OK) {
@@ -176,6 +198,10 @@ static ssize_t tcp_tls_send(MalTcpConnection *connection) {
         return -1;
     }
     return (ssize_t) sent;
+}
+
+static bool tcp_tls_wants_write(MalTcpConnection *connection) {
+    return connection->tls_output != nullptr || mal_tls_client_wants_write(connection->tls) > 0;
 }
 
 /* Best effort: the peer learns why the handshake failed instead of seeing a bare close. */
@@ -203,6 +229,27 @@ static byte *tcp_fit(byte *bytes, usize length, usize capacity) {
  */
 static MAL_ISOLATE_LOCAL byte *tcp_read_scratch;
 
+/* Publishes the session's next plaintext chunk; `*produced` is 0 when it has none. */
+static int tcp_tls_publish_chunk(MalTcpConnection *connection, usize length, usize *produced) {
+    byte *plain = malloc(length);
+    if (plain == nullptr) return ENOMEM;
+    *produced = 0;
+    if (mal_tls_client_read_plaintext(connection->tls, plain, length, produced) != MAL_TLS_STATUS_OK) {
+        free(plain);
+        return EPROTO;
+    }
+    MalTcpProgress *progress = *produced == 0 ? nullptr : calloc(1, sizeof(MalTcpProgress));
+    if (progress == nullptr) {
+        free(plain);
+        return *produced == 0 ? 0 : ENOMEM;
+    }
+    progress->kind = MAL_TCP_DATA;
+    progress->decrypted = true;
+    progress->bytes = plain;
+    progress->length = *produced;
+    return tcp_progress(connection, progress) ? 0 : ENOMEM;
+}
+
 static int tcp_tls_publish_plaintext(MalTcpConnection *connection, usize available) {
     if (!connection->tls_connected_reported
         && mal_tls_client_is_handshaking(connection->tls) == 0) {
@@ -215,25 +262,10 @@ static int tcp_tls_publish_plaintext(MalTcpConnection *connection, usize availab
     }
     // Node limits each TLSSocket chunk to one maximum TLS plaintext record.
     while (available > 0) {
-        usize length = available < 16 * 1024 ? available : 16 * 1024;
-        byte *plain = malloc(length);
-        if (plain == nullptr) return ENOMEM;
-        usize produced = 0;
-        if (mal_tls_client_read_plaintext(connection->tls, plain, length, &produced) != MAL_TLS_STATUS_OK
-            || produced == 0) {
-            free(plain);
-            return EPROTO;
-        }
-        MalTcpProgress *progress = calloc(1, sizeof(MalTcpProgress));
-        if (progress == nullptr) {
-            free(plain);
-            return ENOMEM;
-        }
-        progress->kind = MAL_TCP_DATA;
-        progress->decrypted = true;
-        progress->bytes = plain;
-        progress->length = produced;
-        if (!tcp_progress(connection, progress)) return ENOMEM;
+        usize produced;
+        int error = tcp_tls_publish_chunk(connection, available < 16 * 1024 ? available : 16 * 1024, &produced);
+        if (error != 0) return error;
+        if (produced == 0) return EPROTO;
         available -= produced;
     }
     return 0;
@@ -321,8 +353,30 @@ static void tcp_read_tls(MalTcpConnection *connection, byte *bytes, usize count)
     }
 }
 
+/* Reads what an adopted connection's previous owner left behind the socket's own bytes. */
+static void tcp_read_tls_unread(MalTcpConnection *connection) {
+    connection->tls_unread = false;
+    usize produced;
+    int error;
+    do {
+        error = tcp_tls_publish_chunk(connection, 16 * 1024, &produced);
+    } while (error == 0 && produced > 0);
+    byte *input = connection->tls_input;
+    connection->tls_input = nullptr;
+    if (error == 0) {
+        tcp_read_tls(connection, input, connection->tls_input_length);
+        return;
+    }
+    free(input);
+    tcp_complete(connection, MAL_HOST_TERMINAL_ERROR, error);
+}
+
 static void tcp_read_ready(void *data) {
     MalTcpConnection *connection = data;
+    if (connection->tls_unread) {
+        connection->tls_operations->read_unread(connection);
+        return;
+    }
     bool copied = connection->copy_reads && connection->tls_operations == nullptr;
     if (copied && tcp_read_scratch == nullptr) tcp_read_scratch = malloc(MAL_TCP_READ_TURN);
     byte *bytes = copied ? tcp_read_scratch : malloc(MAL_TCP_READ_TURN);
@@ -384,6 +438,7 @@ static bool tcp_arm_read(MalTcpConnection *connection) {
         .unreferenced = connection->read_op.unreferenced,
         .waker = {.fn = tcp_read_ready, .data = connection},
     };
+    if (connection->tls_unread) return mal_reactor_defer_op(&connection->host->reactor, &connection->read_op);
     return mal_reactor_add_op(&connection->host->reactor, &connection->read_op);
 }
 
@@ -504,7 +559,7 @@ static bool tcp_flush_raw(MalTcpConnection *connection) {
 static bool tcp_flush_tls(MalTcpConnection *connection) {
     usize turn = 0;
     for (;;) {
-        if (mal_tls_client_wants_write(connection->tls) > 0) {
+        if (tcp_tls_wants_write(connection)) {
             if (turn >= MAL_TCP_IO_TURN) break;
             ssize_t count = tcp_tls_send(connection);
             if (count > 0) {
@@ -565,7 +620,7 @@ static bool tcp_flush_secure(MalTcpConnection *connection) {
 static usize tcp_try_write_tls(MalTcpConnection *connection, const byte *bytes, usize length) {
     if (connection->tls_deferred || connection->tls == nullptr || connection->tls_acceptor != nullptr
         || connection->awaiting_identity || mal_tls_client_is_handshaking(connection->tls) != 0
-        || mal_tls_client_wants_write(connection->tls) > 0)
+        || tcp_tls_wants_write(connection))
         return 0;
     usize consumed = 0;
     if (mal_tls_client_write_plaintext(connection->tls, bytes, length, &consumed) != MAL_TLS_STATUS_OK) return 0;
@@ -577,11 +632,14 @@ static usize tcp_try_write_tls(MalTcpConnection *connection, const byte *bytes, 
 static void tcp_destroy_tls(MalTcpConnection *connection) {
     mal_tls_client_free(&connection->tls);
     mal_tls_acceptor_free(&connection->tls_acceptor);
+    free(connection->tls_input);
+    free(connection->tls_output);
 }
 
 static const MalTcpTls tcp_tls_operations = {
     .from_config = mal_tls_client_from_config,
     .read = tcp_read_tls,
+    .read_unread = tcp_read_tls_unread,
     .flush = tcp_flush_secure,
     .destroy = tcp_destroy_tls,
     .session_info = mal_tls_session_info,
@@ -1030,30 +1088,99 @@ static MalTcpListener *tcp_listener_find(MalHost *host, MalHostHandle operation)
 
 static bool tcp_listener_arm(MalTcpListener *listener);
 
-static bool tcp_adopt(MalTcpListener *listener, int fd) {
-    MalHost *host = listener->host;
+/* Takes over a connected descriptor, closing it on failure. Reads start paused, so no data
+ * task can precede the adopter's socket state. */
+static MalTcpConnection *tcp_connection_from_fd(MalHost *host, int fd) {
     MalTcpConnection *connection = calloc(1, sizeof(MalTcpConnection));
-    MalTcpProgress *progress = calloc(1, sizeof(MalTcpProgress));
     MalHostHandle operation = 0;
-    if (connection == nullptr || progress == nullptr || !mal_host_operation_start(&host->tasks, &operation)) {
+    if (connection == nullptr || !mal_host_operation_start(&host->tasks, &operation)) {
         free(connection);
-        free(progress);
         mal_net_close(fd);
-        return false;
+        return nullptr;
     }
     connection->host = host;
     connection->operation = operation;
     connection->fd = fd;
-    // Paused until adopted, so no data task can precede the adopter's socket state.
     connection->read_paused = true;
     if (!mal_host_operation_bind(&host->tasks, operation, connection)
         || !mal_host_operation_activate(&host->tasks, operation)) {
-        free(progress);
         tcp_destroy(connection);
         (void) mal_host_operation_abort_start(&host->tasks, operation);
-        return false;
+        return nullptr;
     }
     tcp_link(connection);
+    host->tcp_shutdown = tcp_shutdown;
+    return connection;
+}
+
+static bool tcp_adopt_transfer(MalHost *host, MalNetTransfer *transfer, const MalTcpTls *tls,
+    MalHostHandle *operation) {
+    MalTcpWrite *write = nullptr;
+    if (transfer->pending_length > 0 && (write = calloc(1, sizeof(*write))) == nullptr) return false;
+    int fd = transfer->fd;
+    transfer->fd = -1;
+    MalTcpConnection *connection = tcp_connection_from_fd(host, fd);
+    if (connection == nullptr) {
+        free(write);
+        return false;
+    }
+    if (write != nullptr) {
+        write->bytes = transfer->pending;
+        write->length = transfer->pending_length;
+        write->flushed = &connection->adopted_flushed;
+        transfer->pending = nullptr;
+        connection->write_head = connection->write_tail = write;
+        connection->queued_write_bytes = write->length;
+        // The previous owner's own budget admitted these bytes, on top of what the adopter may queue.
+        connection->write_limit = MAL_TCP_WRITE_MAX + write->length;
+    }
+    if (tls != nullptr) {
+        connection->tls_operations = tls;
+        connection->tls = transfer->tls;
+        connection->tls_connected_reported = true;
+        connection->tls_unread = !transfer->socket_ended;
+        connection->tls_input = transfer->input;
+        connection->tls_input_length = transfer->input_length;
+        if (transfer->output_length > 0) {
+            connection->tls_output = transfer->output;
+            connection->tls_output_length = transfer->output_length;
+            transfer->output = nullptr;
+        }
+        transfer->tls = nullptr;
+        transfer->input = nullptr;
+    }
+    *operation = connection->operation;
+    // A refused write leaves its error to the socket's owner, as on any other connection.
+    if ((write != nullptr || tls != nullptr) && !tcp_arm_write(connection)) {
+        (void) mal_tcp_cancel(host, connection->operation);
+        return false;
+    }
+    return true;
+}
+
+bool mal_tcp_adopt(MalHost *host, MalNetTransfer *transfer, MalHostHandle *operation) {
+    return tcp_adopt_transfer(host, transfer, nullptr, operation);
+}
+
+bool mal_tcp_adopt_tls(MalHost *host, MalNetTransfer *transfer, MalHostHandle *operation) {
+    bool adopted = tcp_adopt_transfer(host, transfer, &tcp_tls_operations, operation);
+    mal_tls_client_free(&transfer->tls);
+    return adopted;
+}
+
+static bool tcp_adopt(MalTcpListener *listener, int fd) {
+    MalHost *host = listener->host;
+    MalTcpProgress *progress = calloc(1, sizeof(MalTcpProgress));
+    if (progress == nullptr) {
+        mal_net_close(fd);
+        return false;
+    }
+    MalTcpConnection *connection = tcp_connection_from_fd(host, fd);
+    if (connection == nullptr) {
+        free(progress);
+        return false;
+    }
+    MalHostHandle operation = connection->operation;
     progress->kind = MAL_TCP_ACCEPTED;
     progress->accepted = operation;
     if (!mal_host_operation_progress(&host->tasks, listener->operation, progress, mal_tcp_progress_free)) {

@@ -18,6 +18,12 @@ export const PROCESS_COMPUTED = "process.*";
 /** A use of the `performance` global beyond the clock it has without node:perf_hooks. */
 export const PERFORMANCE_ENTRIES = "performance.*";
 
+/**
+ * Something that may need a connection outside HTTP: an `upgrade` or `connect` event, or a
+ * response on a stream of the program's own.
+ */
+export const HTTP_SOCKETS = "http.sockets";
+
 /** The stream of a Fetch body, whose converted chunks Node hands out as Buffers. */
 export const FETCH_BODY = "body";
 

@@ -3,6 +3,7 @@ import type { EvalPolicy, IntlLanguages } from "../../build-config-values.ts";
 import {
 	FETCH_BODY,
 	GLOBAL_OBJECT,
+	HTTP_SOCKETS,
 	languageMemberInstallers,
 	OPTIONAL_MEMBERS,
 } from "../../compiler/member-installers.ts";
@@ -115,6 +116,8 @@ export const INSTALLERS: ReadonlyArray<Installer> = [
 		importOnly: true,
 		deferredInPortableRunner: true,
 	},
+	// Ahead of node:http, whose prototypes and servers take what this row adds.
+	{ name: "node_http_sockets", importOnly: true, deferredInPortableRunner: true },
 	// Ahead of `process`, whose node:process bindings read stdin as they install.
 	{
 		name: "process_stdin",
@@ -298,6 +301,7 @@ export function selectInstallers(
 			missing.set(installer, { read, module });
 	}
 	let readsBody = false;
+	let usesHttpSockets = false;
 	if (engine?.regexp === false)
 		requireInstaller("regexp_disabled", "the application", "engine.regexp: false");
 	for (const { id, globals, languageMembers, installers = [] } of modules) {
@@ -318,6 +322,7 @@ export function selectInstallers(
 		}
 		for (const member of languageMembers) {
 			readsBody ||= member === FETCH_BODY || member === null;
+			usesHttpSockets ||= member === HTTP_SOCKETS;
 			for (const requirement of languageMemberInstallers(member))
 				requireInstaller(
 					requirement,
@@ -331,6 +336,13 @@ export function selectInstallers(
 	// row gives the chunks its body stream hands out Node's class.
 	if (selected.has("fetch") && readsBody)
 		requireInstaller("node_buffer_global", "the application", "Fetch body streams", true);
+	if (usesHttpSockets && (selected.has("node_http") || selected.has("node_https")))
+		requireInstaller(
+			"node_http_sockets",
+			"the application",
+			"an HTTP connection's socket",
+			true,
+		);
 	if (selected.has("streams") && (selected.has("workers") || selected.has("basics")))
 		requireInstaller("stream_transfer", "the application", "transferable streams");
 	if (missing.size > 0) {

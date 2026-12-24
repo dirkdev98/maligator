@@ -2818,19 +2818,19 @@ void mal_host_install_node_events(
         roots[2] = ee_new_function(vm, methods[i].name, methods[i].length,
                                    methods[i].callback);
         mal_intrinsic_define_data(vm, prototype, (const byte *) methods[i].name,
-                                  roots[2], MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+                                  roots[2], EE_WEC);
     }
 
     roots[2] = ee_new_function(vm, "addListener", 2, mal_node_events_on);
     mal_intrinsic_define_data(vm, prototype, (const byte *) "addListener", roots[2],
-                              MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+                              EE_WEC);
     mal_intrinsic_define_data(vm, prototype, (const byte *) "on", roots[2],
-                              MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+                              EE_WEC);
     roots[3] = ee_new_function(vm, "removeListener", 2, mal_node_events_remove_listener);
     mal_intrinsic_define_data(vm, prototype, (const byte *) "removeListener", roots[3],
-                              MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+                              EE_WEC);
     mal_intrinsic_define_data(vm, prototype, (const byte *) "off", roots[3],
-                              MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+                              EE_WEC);
 
     MalValue static_count = ee_new_function(vm, "listenerCount", 2,
                                              ee_static_listener_count);

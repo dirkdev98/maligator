@@ -3,6 +3,7 @@
 #include "./defaults.h"
 #include "host_task.h"
 #include "net.h"
+#include "net_transfer.h"
 
 #include <sys/socket.h>
 
@@ -127,6 +128,12 @@ bool mal_tcp_start_tls_server(
 /* mal_tls_session_info for the connection's session, or -1 without one. */
 i64 mal_tcp_tls_info(
     MalHost *host, MalHostHandle operation, int kind, byte *output, usize output_length);
+/* Continues a connection another protocol owned, with reads paused until mal_tcp_read_resume.
+ * Takes the descriptor and everything the transport needs, and leaves `head` to the caller.
+ * False closes the connection; mal_net_transfer_drop frees what is left either way. */
+bool mal_tcp_adopt(MalHost *host, MalNetTransfer *transfer, MalHostHandle *operation);
+/* The same for an established TLS session, whose handshake is not reported again. */
+bool mal_tcp_adopt_tls(MalHost *host, MalNetTransfer *transfer, MalHostHandle *operation);
 bool mal_tcp_cancel(MalHost *host, MalHostHandle operation);
 /* Cancel like mal_tcp_cancel, but abort an open connection with an RST. */
 bool mal_tcp_reset(MalHost *host, MalHostHandle operation);

@@ -2180,12 +2180,14 @@ function requiredESModule<R extends Request>(
  * suspends importers, a worker starts from its entry's record, code compiled at run time
  * can import any module, an `import defer` evaluates its module whenever it is first read,
  * and `require` evaluates an ES module synchronously the first time it loads it, as Node's
- * EvaluateModuleSync does.
+ * EvaluateModuleSync does. A built-in with a JavaScript body is such a module too, found by
+ * its name.
  */
 export function needsModuleRecords<R extends Request>(
 	scope: LaunchScope<R>,
 	module: LaunchedModule<R>,
 ): boolean {
+	const commonJS = scope.moduleOf(module.id)?.commonJS;
 	return (
 		module.topLevelAwait === true ||
 		module.computedImports === true ||
@@ -2193,7 +2195,9 @@ export function needsModuleRecords<R extends Request>(
 		module.imports.some(
 			(record) =>
 				record.phase === "defer" ||
-				(record.dynamic && sourceNodeModule(record.specifier) !== undefined) ||
+				((record.dynamic || commonJS) &&
+					!record.resolveOnly &&
+					sourceNodeModule(record.specifier) !== undefined) ||
 				requiredESModule(scope, module.id, record) !== undefined,
 		)
 	);

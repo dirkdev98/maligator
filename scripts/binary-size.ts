@@ -80,6 +80,8 @@ const forbiddenComponents = {
 		/^_http_(?:client_(?:dispatch|request_constructor)|request_common)(?:$|\.)/.test(
 			symbol,
 		),
+	"HTTP connection handoff": ({ symbol }) =>
+		/^_mal_(?:host_install_node_http_sockets|node_net_adopt)(?:$|\.)/.test(symbol),
 	"complete Node module exports": ({ symbol }) =>
 		/^_mal_host_install_node_(?:net|os|path|util)(?:$|\.)/.test(symbol),
 	"asymmetric keys": ({ symbol }) => /^_mal_pkey_/.test(symbol),
@@ -276,6 +278,12 @@ const fixtures: Array<{
 		file: "bench/size/node-net.mjs",
 		bun: true,
 		forbidden: ["TLS", "sqlite3.o"],
+	},
+	{
+		name: "node-http",
+		file: "bench/size/node-http.mjs",
+		bun: true,
+		forbidden: ["HTTP connection handoff", "sqlite3.o"],
 	},
 	{
 		name: "express",

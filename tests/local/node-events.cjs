@@ -38,6 +38,9 @@ emitter.removeAllListeners();
 check(emitter.eventNames().length === 0, "remove all");
 check(emitter.setMaxListeners(Infinity).getMaxListeners() === Infinity, "max listeners");
 
+const visible = Object.keys(Events.prototype);
+check(visible.includes("on") && visible.includes("emit"), "enumerable methods");
+
 let handled = false;
 emitter.once("error", () => {
 	handled = true;

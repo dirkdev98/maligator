@@ -31,6 +31,7 @@ tests/native/node-http-client-error-transport.test.ts
 tests/native/node-http-client-information.test.ts
 tests/native/node-http-client-lifecycle.test.ts
 tests/native/node-http-client-raw-headers.test.ts
+tests/native/node-http-client-socket-options.test.ts
 tests/native/node-http-client-url.test.ts
 tests/native/node-http-client.test.ts
 tests/native/node-http-client-writes.test.ts
@@ -61,6 +62,7 @@ tests/native/node-http-request-framing.test.ts
 tests/native/node-http-request.test.ts
 tests/native/node-http-response-destroy.test.ts
 tests/native/node-http-response-head.test.ts
+tests/native/node-http-response-stream.test.ts
 tests/native/node-http-socket-close.test.ts
 tests/native/node-http-socket-end.test.ts
 tests/native/node-http-socket-error.test.ts
@@ -71,6 +73,7 @@ tests/native/node-http-supplied-socket.test.ts
 tests/native/node-http-transfer-encoding.test.ts
 tests/native/node-http-transport-socket.test.ts
 tests/native/node-http-unread-body.test.ts
+tests/native/node-http-upgrade.test.ts
 tests/native/node-http-writable-length.test.ts
 tests/native/node-http-write-callbacks.test.ts
 tests/native/node-http.test.ts

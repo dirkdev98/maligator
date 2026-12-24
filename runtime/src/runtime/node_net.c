@@ -87,6 +87,9 @@ typedef struct MalNodeNetSocketState {
     MalNativeFunctionObject *idle_timeout;
     /* The accepting net.Server for server-side sockets, else undefined. */
     MalValue server;
+    /* What the protocol that handed this connection over still has to learn. */
+    void (*closed)(void *);
+    void *closed_owner;
     MalNodeNetWrite *write_head;
     MalNodeNetWrite *write_tail;
     MalNodeNetWrite *tls_batch_cursor;
@@ -170,6 +173,7 @@ typedef struct MalNodeNetTls {
     void (*sessions)(MalVm *, MalNodeNetSocketState *, bool emit);
     typeof(mal_tcp_activate_tls) *activate;
     typeof(mal_tcp_tls_feed_owned) *feed_owned;
+    typeof(mal_tcp_adopt_tls) *adopt;
 } MalNodeNetTls;
 
 static void net_release_client_config(MalVm *vm, MalTlsClientConfig **config) {
@@ -2951,6 +2955,7 @@ static void net_server_maybe_close(MalVm *vm, MalNodeNetServerState *state) {
 }
 
 static void net_socket_server_release(MalVm *vm, MalNodeNetSocketState *socket) {
+    if (socket->closed != nullptr) socket->closed(socket->closed_owner);
     if (!mal_value_is_object(socket->server)) return;
     MalNodeNetServerState *server = net_server_state(socket->server);
     socket->server = mal_value_new_undefined();
@@ -3065,6 +3070,59 @@ static void net_server_accept(MalVm *vm, MalNodeNetServerState *server, MalHostH
     }
     if (vm->completion.kind != MAL_COMPLETION_THROW) net_emit(vm, roots[0], "connection", &roots[1], 1);
     mal_gc_unroot(&root);
+}
+
+bool mal_node_net_adopt(MalVm *vm, MalValue socket, const MalNodeNetAdoption *from) {
+    MalHost *host = mal_host(vm);
+    bool secure = from->transfer->tls != nullptr;
+    MalNodeNetSocketState *state = net_index_reserve() ? calloc(1, sizeof(MalNodeNetSocketState)) : nullptr;
+    MalHostHandle operation = 0;
+    if (state == nullptr || !(secure ? host->node_net_tls->adopt(host, from->transfer, &operation)
+                                     : mal_tcp_adopt(host, from->transfer, &operation))) {
+        free(state);
+        if (operation != 0) net_drop_connection(vm, operation);
+        if (from->closed != nullptr) from->closed(from->closed_owner);
+        mal_vm_throw_allocation_error(vm);
+        return false;
+    }
+    state->vm = vm;
+    state->receiver = socket;
+    state->async_context = mal_async_context_capture(vm);
+    state->destroy_error = mal_value_new_undefined();
+    state->server = from->server;
+    state->closed = from->closed;
+    state->closed_owner = from->closed_owner;
+    state->bytes_read = from->bytes_read;
+    state->bytes_written = from->bytes_written;
+    state->next_write_token = 1;
+    state->operation = operation;
+    state->connected = true;
+#if MAL_REALMS
+    state->realm = vm->current_realm;
+#endif
+    net_state_link(state);
+    mal_tcp_report_read_end(host, operation);
+    MalRootSpan root;
+    mal_gc_root(&root, &socket, 1);
+    net_set(vm, socket, "connecting", mal_value_new_boolean(false));
+    net_set(vm, socket, "pending", mal_value_new_boolean(false));
+    net_put(vm, socket, "destroyed", mal_value_new_boolean(false));
+    net_set_endpoints(vm, socket, operation);
+    net_sync_write_state(vm, state);
+    if (secure) {
+        state->tls_server = from->tls_server;
+        state->tls_options = from->tls_options;
+        state->tls_hostname = from->tls_hostname;
+        state->tls_sni = from->tls_sni;
+        state->tls_context = state->async_context;
+        state->secure = true;
+        net_put(vm, socket, "_controlReleased", mal_value_new_boolean(true));
+        net_set(vm, socket, "secureConnecting", mal_value_new_boolean(false));
+        host->node_net_tls->describe(vm, state);
+    }
+    (void) mal_tcp_read_resume(host, operation);
+    mal_gc_unroot(&root);
+    return vm->completion.kind != MAL_COMPLETION_THROW;
 }
 
 static void net_server_dispatch(MalVm *vm, MalNodeNetServerState *state, MalHostTask *task, void *data) {
@@ -3315,6 +3373,7 @@ void mal_node_net_install_tls(MalVm *vm) {
         .sessions = net_tls_emit_sessions,
         .activate = mal_tcp_activate_tls,
         .feed_owned = mal_tcp_tls_feed_owned,
+        .adopt = mal_tcp_adopt_tls,
     };
     MalHost *host = mal_host(vm);
     if (host != nullptr) host->node_net_tls = &tls;

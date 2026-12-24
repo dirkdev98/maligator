@@ -3,6 +3,7 @@
 #include "./defaults.h"
 #include "http_codec.h"
 #include "net.h"
+#include "net_transfer.h"
 
 typedef struct MalVm MalVm;
 typedef struct MalHttpConn MalHttpConn;
@@ -294,6 +295,23 @@ bool mal_http_conn_request_read_credit(MalHttpConn *conn, usize bytes);
  * limit is the consumer's responsibility. */
 void mal_http_conn_request_autoread(MalHttpConn *conn);
 void mal_http_conn_request_discard(MalHttpConn *conn);
+
+/* Hands every upgrade and CONNECT request to the handler, whose head says so. The
+ * connection then neither parses nor reads until mal_http_conn_decide_upgrade. A server
+ * that does not ask for this refuses such a request with 400. */
+void mal_http_server_decide_upgrades(MalHttpServer *server);
+/* A declined upgrade goes on as an ordinary request; a CONNECT request cannot. After an
+ * accepted one the connection delivers the request's own body and then stops: the bytes
+ * that follow it wait for mal_http_conn_detach. The part of the body that has arrived is
+ * delivered before this returns, whatever read credit the request has. */
+void mal_http_conn_decide_upgrade(MalHttpConn *conn, bool accept);
+/* Ends HTTP's part of a connection with an accepted upgrade whose request is complete, and
+ * moves the socket and every byte that is not HTTP's to `transfer`. `conn` is gone after
+ * this, without its context's close callback; raw writes count as sent. Returns the server,
+ * which keeps counting the connection, as Node's does, until
+ * mal_http_server_release_detached. Null leaves the connection as it was. */
+MalHttpServer *mal_http_conn_detach(MalHttpConn *conn, MalNetTransfer *transfer);
+void mal_http_server_release_detached(MalHttpServer *server);
 void mal_http_conn_request_release(MalHttpConn *conn);
 
 /* One handler-owned context per live connection; its close callback runs once
@@ -330,6 +348,9 @@ typedef struct MalHttpNodeHead {
     u32 keep_alive_timeout_ms;
 } MalHttpNodeHead;
 void mal_http_conn_set_node_head(MalHttpConn *conn, const MalHttpNodeHead *head);
+/* The trailer lines, each ended by CRLF, that end this response when its body is chunked.
+ * Takes `lines` and replaces earlier ones; null clears them. */
+void mal_http_conn_set_response_trailers(MalHttpConn *conn, byte *lines, usize length);
 /* Sends a response head the transport holds, after the writes queued before it. False
  * when the connection cannot schedule the write. */
 bool mal_http_conn_response_flush_head(MalHttpConn *conn);

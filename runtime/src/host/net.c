@@ -1,4 +1,5 @@
 #include "net.h"
+#include "net_transfer.h"
 
 #include <stdlib.h>
 
@@ -347,4 +348,13 @@ ssize_t mal_net_writev(int fd, const struct iovec *iov, int iov_count) {
 #else
     return sendmsg(fd, &message, 0);
 #endif
+}
+
+void mal_net_transfer_drop(MalNetTransfer *transfer) {
+    if (transfer->fd >= 0) mal_net_close(transfer->fd);
+    free(transfer->head);
+    free(transfer->input);
+    free(transfer->output);
+    free(transfer->pending);
+    *transfer = (MalNetTransfer) {.fd = -1};
 }

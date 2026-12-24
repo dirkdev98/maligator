@@ -3,6 +3,7 @@
 #include "vm.h"
 #include "node_dns_address.h"
 #include "net.h"
+#include "net_transfer.h"
 
 void mal_host_install_node_net(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count,
@@ -33,6 +34,27 @@ bool mal_node_net_reads_transport(MalValue socket);
 /* Has node:net deliver each read of `socket` as a copy of its own size, for a consumer that keeps
  * small slices of each chunk; see mal_tcp_set_copy_reads. Nothing for a socket it does not read. */
 void mal_node_net_copy_reads(MalValue socket);
+/* A connection another protocol opened, for a socket JavaScript already knows. */
+typedef struct MalNodeNetAdoption {
+    MalNetTransfer *transfer;
+    /* The server that accepted it, else undefined. */
+    MalValue server;
+    /* Called once when the connection has closed, unless null. */
+    void (*closed)(void *);
+    void *closed_owner;
+    u64 bytes_read;
+    u64 bytes_written;
+    /* For a transfer with a TLS session, as mal_node_net_tls_identity takes them. */
+    bool tls_server;
+    MalValue tls_options;
+    MalValue tls_hostname;
+    bool tls_sni;
+} MalNodeNetAdoption;
+
+/* Makes `socket`, an object with net.Socket's prototype and stream states, the owner of the
+ * transferred connection, and starts reading. The transfer's `head` stays with the caller.
+ * False, with a pending exception, closes the connection. */
+bool mal_node_net_adopt(MalVm *vm, MalValue socket, const MalNodeNetAdoption *from);
 void mal_node_net_tls_methods(MalVm *vm, MalObject *prototype);
 bool mal_node_net_tls_init_socket(MalVm *vm, MalValue socket, MalValue server, bool release_control);
 void mal_node_net_install_tls(MalVm *vm);

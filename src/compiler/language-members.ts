@@ -5,6 +5,7 @@ import {
 	affectsInstallers,
 	CONSOLE_JSON_FORMAT,
 	GLOBAL_OBJECT,
+	HTTP_SOCKETS,
 	languageMemberInstallers,
 	PERFORMANCE_ENTRIES,
 	PROCESS_COMPUTED,
@@ -74,7 +75,55 @@ export function languageMembers(ir: FamilyIr): ReadonlyArray<LanguageMember> {
 		if (name === null || !PERFORMANCE_CLOCK.has(name)) members.add(PERFORMANCE_ENTRIES);
 	if (consoles.size > 0 && mayFormatJson(ir, consoles)) members.add(CONSOLE_JSON_FORMAT);
 	for (const locale of literalLocales(ir)) members.add(locale);
+	if (mayUseHttpSockets(ir)) members.add(HTTP_SOCKETS);
 	return [...members];
+}
+
+/** The events that hand an HTTP connection to their listener. */
+const HTTP_SOCKET_EVENTS = new Set(["upgrade", "connect"]);
+
+/** Members of a response or a server that only matter outside HTTP's own connections. */
+const HTTP_SOCKET_MEMBERS = new Set([
+	"addTrailers",
+	"assignSocket",
+	"detachSocket",
+	"shouldUpgradeCallback",
+]);
+
+/** The classes a program can make a response of without a connection. */
+const HTTP_MESSAGES = new Set(["OutgoingMessage", "ServerResponse"]);
+
+/**
+ * Whether a body names something that may need a connection outside HTTP. A listener's event
+ * counts wherever its name appears as a string or a key, since a map of listeners reaches
+ * `on` through a variable. Frameworks inherit from a message class's prototype, which makes
+ * no message.
+ */
+function mayUseHttpSockets(ir: FamilyIr): boolean {
+	const messages = new Set<number>();
+	for (let index = 0; index < ir.length; index++) {
+		const op = ir.op[index]!;
+		const a = ir.a[index]!;
+		if (op === Op.String && HTTP_SOCKET_EVENTS.has(ir.names[a]!)) return true;
+		if (op === Op.GetNamed || op === Op.SetNamed || op === Op.SetNamedSloppy) {
+			const name = ir.names[ir.b[index]!]!;
+			if (HTTP_SOCKET_MEMBERS.has(name)) return true;
+			if (op === Op.GetNamed && HTTP_MESSAGES.has(name)) messages.add(index);
+		}
+		if (
+			op === Op.Object &&
+			ir.literals[a]!.some(
+				({ name }) => HTTP_SOCKET_EVENTS.has(name) || HTTP_SOCKET_MEMBERS.has(name),
+			)
+		)
+			return true;
+		const imported = hostImport(ir, index);
+		if (imported?.specifier === "node:http" && HTTP_MESSAGES.has(imported.imported))
+			messages.add(index);
+	}
+	if (messages.size === 0) return false;
+	const reads = namespaceReads(ir, messages);
+	return reads.size > 1 || (reads.size === 1 && !reads.has("prototype"));
 }
 
 /**
@@ -112,7 +161,6 @@ function readsGlobal(ir: FamilyIr, index: number, name: string): boolean {
  */
 function isProcess(ir: FamilyIr, index: number): boolean {
 	const op = ir.op[index]!;
-	const a = ir.a[index]!;
 	const b = ir.b[index]!;
 	if (readsGlobal(ir, index, "process")) return true;
 	if (op === Op.CallValue || op === Op.CallMethod) {
@@ -121,12 +169,18 @@ function isProcess(ir: FamilyIr, index: number): boolean {
 		const name = keyName(ir, ir.operands[b + receivers]!);
 		return name === "process" || name === "node:process";
 	}
-	if (op !== Op.Runtime || RUNTIME[a]?.name !== "hostRead") return false;
-	const { specifier, imported } = HOST_IMPORTS[ir.constants[ir.a[ir.operands[b]!]!]!]!;
+	const read = hostImport(ir, index);
 	return (
-		specifier === "node:process" &&
-		(imported === "default" || imported === NODE_HOST_NAMESPACE)
+		read?.specifier === "node:process" &&
+		(read.imported === "default" || read.imported === NODE_HOST_NAMESPACE)
 	);
+}
+
+/** The host export an instruction reads. */
+function hostImport(ir: FamilyIr, index: number) {
+	if (ir.op[index] !== Op.Runtime || RUNTIME[ir.a[index]!]?.name !== "hostRead")
+		return undefined;
+	return HOST_IMPORTS[ir.constants[ir.a[ir.operands[ir.b[index]!]!]!]!]!;
 }
 
 /**

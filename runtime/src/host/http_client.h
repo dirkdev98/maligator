@@ -5,6 +5,7 @@
 #include "./defaults.h"
 #include "dns.h"
 #include "net.h"
+#include "net_transfer.h"
 #include "host_task.h"
 #include "http_codec.h"
 
@@ -174,6 +175,7 @@ typedef struct MalHttpAgentConnect {
     u32 keep_alive_msecs;
     bool keep_alive;
     bool head_request;
+    bool connect_request;
     usize max_header_size;
     bool supplied_stream;
     bool insecure;
@@ -221,6 +223,10 @@ void mal_http_agent_socket_ref(MalHttpAgentSocket *, bool referenced);
 void mal_http_agent_socket_no_delay(MalHttpAgentSocket *, bool enabled);
 void mal_http_agent_socket_keep_alive(MalHttpAgentSocket *, MalNetKeepAlive options);
 bool mal_http_agent_endpoints(MalHost *, MalHostHandle, MalNetEndpoint *, MalNetEndpoint *);
+/* After a response head with `upgrade` set, moves the connection and every byte that is not
+ * HTTP's to `transfer`, whose descriptor is -1 for a supplied stream. Queued writes report
+ * completion, and the operation ends with an OK terminal. False means the exchange failed. */
+bool mal_http_agent_detach(MalHost *, MalHostHandle, MalNetTransfer *transfer);
 /* After upload and response consumption, finish the operation and optionally transfer
  * its connection to the Agent. The idle handle owns the socket until checkout or close. */
 MalHttpClientIdle *mal_http_agent_release(MalHost *, MalHostHandle, bool retain, void (*on_close)(void));
@@ -261,6 +267,9 @@ MalHttpClientWriteResult mal_http_client_write_borrowed(
 MalHttpClientWriteResult mal_http_client_write_frame(
     MalHost *, MalHostHandle, byte *, usize, u64, bool end_stream,
     usize frame_length, bool frame_end, bool borrowed);
+/* The trailer lines, each ended by CRLF, that end a chunked HTTP/1 upload. Takes `lines`,
+ * also when the exchange is over. */
+void mal_http_client_set_trailers(MalHost *, MalHostHandle, byte *lines, usize length);
 bool mal_http_client_read_credit(
     MalHost *host, MalHostHandle operation, usize bytes);
 /* After the upload ends, a response waiting for credit can let the loop exit.

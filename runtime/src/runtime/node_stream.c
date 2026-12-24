@@ -3275,6 +3275,74 @@ done:
     return result;
 }
 
+/* Puts a chunk back ahead of everything buffered. Unlike push() it passes the decoder by and
+ * is allowed after the source ended, as long as 'end' has not been emitted. */
+static __attribute__((cold, noinline)) MalValue stream_unshift(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue new_target, MalValue callee) {
+    MalValue roots[] = {argc > 0 ? args[0] : MAL_VALUE_UNDEFINED, stream_public_state(vm, receiver, false)};
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    if (mal_value_is_null(roots[0])) return stream_push(vm, receiver, args, 1, new_target, callee);
+    if (!mal_value_is_object(roots[1])) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Readable method called on incompatible receiver");
+        return MAL_VALUE_UNDEFINED;
+    }
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    StreamView self = stream_view(vm, receiver);
+    StreamView state = stream_view(vm, roots[1]);
+    MalValue result = MAL_VALUE_UNDEFINED;
+    i32 added = 1;
+    if (!stream_state_has(vm, roots[1], STREAM_FLAG_OBJECT_MODE)) {
+        if (mal_value_is_string(roots[0])) {
+            roots[0] = mal_node_buffer_from_value(vm, roots[0], argc > 1 ? args[1] : MAL_VALUE_UNDEFINED);
+            // A stream that decodes holds strings.
+            MalValue encoding = stream_own(vm, roots[1], "encoding");
+            if (vm->completion.kind != MAL_COMPLETION_THROW && mal_value_is_string(encoding))
+                roots[0] = stream_call_method(vm, roots[0], "toString", &encoding, 1).value;
+        } else if (stream_chunk_needs_buffer(roots[0])) {
+            roots[0] = mal_node_buffer_fixed_view(vm, roots[0]);
+        } else if (!mal_value_is_undefined(roots[0]) && !mal_value_is_typed_array_object(roots[0])) {
+            mal_node_throw_invalid_arg_type(
+                vm, "chunk", "of type string or an instance of Buffer, TypedArray, or DataView", roots[0]);
+            roots[0] = vm->completion.value;
+            stream_clear_completion(vm);
+            stream_error_or_destroy(vm, receiver, roots[0]);
+            result = MAL_VALUE_FALSE;
+            goto done;
+        }
+        if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+        added = mal_value_is_undefined(roots[0]) ? 0 : stream_chunk_length(roots[0]);
+    }
+    if (added > 0 && stream_state_has(vm, roots[1], STREAM_FLAG_END_EMITTED)) {
+        stream_error_or_destroy(vm, receiver, mal_node_code_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+            "stream.unshift() after end event", "ERR_STREAM_UNSHIFT_AFTER_END_EVENT"));
+    } else if (added > 0 && (stream_state_has(vm, roots[1], STREAM_FLAG_DESTROYED)
+                   || mal_value_is_truthy(stream_own(vm, roots[1], "errored")))) {
+        result = MAL_VALUE_FALSE;
+        goto done;
+    } else if (added > 0) {
+        stream_flow_materialize(vm, roots[1]);
+        i32 length = stream_view_i32(vm, &state, STREAM_FIELD_LENGTH, 0);
+        bool direct = length == 0 && stream_truthy_own(vm, roots[1], "flowing")
+            && !stream_state_has(vm, roots[1], STREAM_FLAG_SYNC);
+        if (direct) {
+            stream_deliver_chunk(vm, receiver, state.native, roots[0]);
+        } else {
+            stream_queue_unshift(vm, roots[1], roots[0]);
+            stream_view_set(vm, &state, STREAM_FIELD_LENGTH,
+                mal_value_from_i32(added > INT32_MAX - length ? INT32_MAX : length + added));
+            if (stream_state_has(vm, roots[1], STREAM_FLAG_NEED_READABLE)) stream_emit_readable_from(vm, receiver, &state);
+            stream_maybe_read_more_from(vm, receiver, &state);
+        }
+        if (vm->completion.kind != MAL_COMPLETION_THROW) stream_schedule_pull_from(vm, &self, &state, direct);
+    }
+    if (vm->completion.kind != MAL_COMPLETION_THROW) result = mal_value_new_boolean(stream_can_push_more(vm, &state));
+done:
+    mal_gc_unroot(&root);
+    return result;
+}
+
 static MalValue stream_pause(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
@@ -13031,6 +13099,7 @@ void mal_host_install_node_stream(
         {"resume", 0, stream_resume},
         {"setEncoding", 1, stream_set_encoding},
         {"unpipe", 1, stream_unpipe},
+        {"unshift", 2, stream_unshift},
     };
     static const StreamMethod writable_methods[] = {
         {"cork", 0, stream_cork},

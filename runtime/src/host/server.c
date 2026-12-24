@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include "host.h"
+#include "http_framing.h"
 #include "mal_tls.h"
 #include "net.h"
 #include "reactor.h"
@@ -54,6 +55,7 @@ typedef struct MalHttpServerTls {
     ssize_t (*writev)(MalHttpConn *c, const struct iovec *iov, int count);
     bool (*drain)(MalHttpConn *c);
     typeof(mal_tls_client_send_close_notify) *send_close_notify;
+    bool (*detach)(MalHttpConn *c, MalNetTransfer *transfer);
 } MalHttpServerTls;
 
 struct MalHttpServer {
@@ -82,6 +84,8 @@ struct MalHttpServer {
     MalHttpServerCloseCallback close_callback;
     void *close_data;
     bool (*response_ended_probe)(const void *);
+    /* The handler decides what an upgrade or CONNECT request becomes; others are refused. */
+    bool decides_upgrades;
     /* Owned; accepted connections then speak TLS in the server role. */
     MalTlsServerConfig *tls_config;
     /* Set together with tls_config. */
@@ -92,9 +96,7 @@ struct MalHttpServer {
     MalHttpServerClientErrorCallback client_error;
     void *client_error_data;
     /* The Date field of the current second, formatted once as Node caches it. */
-    i64 date_second;
-    char date[32];
-    usize date_length;
+    MalHttpDate date;
 };
 
 typedef struct MalHttpWireWrite {
@@ -156,6 +158,11 @@ typedef struct MalHttpConn {
     bool request_interim_allowed;
     /* The request carries Expect: 100-continue and no 100 has been queued for it. */
     bool continue_pending;
+    /* An upgrade or CONNECT request waits for the handler's decision; nothing is parsed or
+     * read meanwhile, because the decision settles what the bytes after the head are. */
+    bool upgrade_pending;
+    /* The bytes after this request belong to another protocol. */
+    bool upgrade_accepted;
     MalHttpRequestDataCallback request_data_callback;
     MalHttpRequestEndCallback request_end_callback;
     void *request_data;
@@ -187,6 +194,9 @@ typedef struct MalHttpConn {
     /* Set by mal_http_conn_set_node_head for the next response head only. */
     bool node_head_set;
     MalHttpNodeHead node_head;
+    /* Null unless mal_http_conn_set_response_trailers gave the current response some. */
+    byte *response_trailers;
+    usize response_trailers_length;
     bool awaiting_response;
     bool response_started;
     bool response_chunked;
@@ -440,6 +450,7 @@ static void conn_close(MalHttpConn *c) {
     free(c->rbuf);
     if (server->tls != nullptr) server->tls->conn_free(c);
     free(c->tls_out);
+    free(c->response_trailers);
     if (c->codec_initialized) mal_http_codec_free(&c->codec);
     bool ended = c->end_after_flush && c->write_head == nullptr && c->failure.syscall == nullptr;
     bool peer_ended = c->read_ended;
@@ -570,19 +581,6 @@ static bool conn_size_add(usize *total, usize added) {
     return true;
 }
 
-static usize conn_u64_decimal(byte *out, u64 value) {
-    byte reversed[20];
-    usize length = 0;
-    do {
-        reversed[length++] = (byte) ('0' + value % 10);
-        value /= 10;
-    } while (value != 0);
-    for (usize i = 0; i < length; i++) {
-        out[i] = reversed[length - i - 1];
-    }
-    return length;
-}
-
 /* Queues `write` and schedules the queue, which releases a held head ahead of it. A
  * write queued while conn_write_cb reports a sent one joins the writes it is sending. */
 static bool conn_queue_write(MalHttpConn *c, MalHttpWireWrite *write) {
@@ -638,50 +636,6 @@ static void conn_wire_write_free(MalHttpWireWrite *write) {
     free(write);
 }
 
-static void conn_framing_append(byte *framing, usize *length, const void *bytes, usize count) {
-    memcpy(framing + *length, bytes, count);
-    *length += count;
-}
-
-static void conn_framing_text(byte *framing, usize *length, const char *text) {
-    conn_framing_append(framing, length, text, strlen(text));
-}
-
-/* An IMF-fixdate (RFC 9110 section 5.6.7), as Date.prototype.toUTCString prints it. */
-static const char *conn_http_date(MalHttpServer *server) {
-    struct timespec now;
-    clock_gettime(CLOCK_REALTIME, &now);
-    if (server->date_length == 0 || (i64) now.tv_sec != server->date_second) {
-        static const char days[7][4] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
-        static const char months[12][4] = {
-            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-        time_t seconds = now.tv_sec;
-        struct tm parts;
-        gmtime_r(&seconds, &parts);
-        int length = snprintf(server->date, sizeof server->date, "%s, %02d %s %04d %02d:%02d:%02d GMT",
-            days[parts.tm_wday], parts.tm_mday, months[parts.tm_mon], parts.tm_year + 1900,
-            parts.tm_hour, parts.tm_min, parts.tm_sec);
-        server->date_length = length < 0 ? 0 : (usize) length < sizeof server->date ? (usize) length
-            : sizeof server->date - 1;
-        server->date_second = (i64) now.tv_sec;
-    }
-    return server->date;
-}
-
-/* A zero `keep_alive_timeout_ms` leaves out the Keep-Alive field. */
-static void conn_framing_connection(byte *framing, usize *length, bool keep_alive, u32 keep_alive_timeout_ms) {
-    if (!keep_alive) {
-        conn_framing_text(framing, length, "Connection: close\r\n");
-        return;
-    }
-    conn_framing_text(framing, length, "Connection: keep-alive\r\n");
-    if (keep_alive_timeout_ms != 0) {
-        conn_framing_text(framing, length, "Keep-Alive: timeout=");
-        *length += conn_u64_decimal(framing + *length, keep_alive_timeout_ms / 1000);
-        conn_framing_text(framing, length, "\r\n");
-    }
-}
-
 /* A non-null `body` completes the response in the head's own write: one allocation
  * and one queue entry instead of a head write plus an owned body write. */
 static bool conn_response_start(
@@ -712,37 +666,27 @@ static bool conn_response_start(
     // final answer, so the bytes after it cannot be framed: Node closes too.
     if (c->continue_pending && !c->request_message_complete) c->keep_alive = false;
     bool keep_alive = c->keep_alive && !c->server->closing;
-    byte status_prefix[] = "HTTP/1.1 000 ";
-    status_prefix[9] = (byte) ('0' + status / 100);
-    status_prefix[10] = (byte) ('0' + status / 10 % 10);
-    status_prefix[11] = (byte) ('0' + status % 10);
-    usize status_prefix_length = sizeof(status_prefix) - 1;
     usize reason_length = strlen(reason);
-    // Holds the longest field set: Date, Connection, Keep-Alive and a 20-digit length.
-    byte framing[192];
+    byte framing[MAL_HTTP_FRAME_FIELDS_MAX];
     usize framing_length = 0;
     if (node_head != nullptr && node_head->date) {
-        conn_framing_text(framing, &framing_length, "Date: ");
-        conn_framing_append(framing, &framing_length, conn_http_date(c->server), c->server->date_length);
-        conn_framing_text(framing, &framing_length, "\r\n");
+        mal_http_frame_date(framing, &framing_length, &c->server->date);
     }
     // Node names the connection's fate ahead of the body framing.
     if (node_head != nullptr && !node_head->connection)
-        conn_framing_connection(framing, &framing_length, keep_alive, node_head->keep_alive_timeout_ms);
+        mal_http_frame_connection(framing, &framing_length, keep_alive, node_head->keep_alive_timeout_ms);
     if (chunked) {
         if (node_head == nullptr || !node_head->transfer_encoding)
-            conn_framing_text(framing, &framing_length, "Transfer-Encoding: chunked\r\n");
+            mal_http_frame_chunked(framing, &framing_length);
     } else if (declared_content_length >= 0 && (node_head == nullptr || !node_head->content_length)) {
-        conn_framing_text(framing, &framing_length, "Content-Length: ");
-        framing_length += conn_u64_decimal(framing + framing_length, (u64) declared_content_length);
-        conn_framing_text(framing, &framing_length, "\r\n");
+        mal_http_frame_content_length(framing, &framing_length, (u64) declared_content_length);
     }
-    if (node_head == nullptr) conn_framing_connection(framing, &framing_length, keep_alive, 0);
-    conn_framing_text(framing, &framing_length, "\r\n");
+    if (node_head == nullptr) mal_http_frame_connection(framing, &framing_length, keep_alive, 0);
+    mal_http_frame_text(framing, &framing_length, "\r\n");
     const char *header_bytes = headers == nullptr ? default_ct : headers;
     usize header_length = headers == nullptr ? sizeof(default_ct) - 1 : headers_len;
     usize total = 0;
-    if (!conn_size_add(&total, status_prefix_length)
+    if (!conn_size_add(&total, MAL_HTTP_FRAME_STATUS)
         || !conn_size_add(&total, reason_length)
         || !conn_size_add(&total, 2)
         || !conn_size_add(&total, header_length)
@@ -757,8 +701,7 @@ static bool conn_response_start(
     write->bytes = (byte *) (write + 1);
     write->bytes_inline = true;
     usize offset = 0;
-    memcpy(write->bytes + offset, status_prefix, status_prefix_length);
-    offset += status_prefix_length;
+    mal_http_frame_status(write->bytes, &offset, status);
     memcpy(write->bytes + offset, reason, reason_length);
     offset += reason_length;
     memcpy(write->bytes + offset, "\r\n", 2);
@@ -836,43 +779,42 @@ static bool conn_response_queue_frame(
     }
     MalHttpWireWrite *write = calloc(1, sizeof(*write));
     if (write == nullptr) return false;
-    write->bytes = bytes;
     write->length = length;
+    byte *trailed = nullptr;
+    if (end_stream && c->response_trailers != nullptr && c->response_chunked) {
+        usize trailed_length;
+        trailed = mal_http_frame_trailers(bytes, length, frame_length, frame_end,
+            c->response_trailers, c->response_trailers_length, &trailed_length);
+        if (trailed == nullptr) {
+            free(write);
+            return false;
+        }
+        write->length = trailed_length;
+    }
+    write->bytes = trailed != nullptr ? trailed : bytes;
     write->plain_length = length;
     write->token = token;
     write->notify = !end_stream;
     write->final = end_stream;
-    write->borrowed = borrowed;
-    if (c->response_chunked) {
-        if (frame_length > 0) {
-            int prefix_length = snprintf(
-                (char *) write->prefix, sizeof(write->prefix), "%zx\r\n", frame_length);
-            if (prefix_length < 0 || (usize) prefix_length >= sizeof(write->prefix)) {
-                free(write);
-                return false;
-            }
-            write->prefix_length = (usize) prefix_length;
-        }
-        if (frame_end) {
-            const char *suffix = end_stream ? "\r\n0\r\n\r\n" : "\r\n";
-            write->suffix_length = end_stream ? 7 : 2;
-            memcpy(write->suffix, suffix, write->suffix_length);
-        } else if (end_stream) {
-            memcpy(write->suffix, "0\r\n\r\n", 5);
-            write->suffix_length = 5;
-        }
+    write->borrowed = borrowed && trailed == nullptr;
+    if (c->response_chunked && trailed == nullptr) {
+        if (frame_length > 0) write->prefix_length = mal_http_frame_chunk_prefix(write->prefix, frame_length);
+        write->suffix_length = mal_http_frame_chunk_suffix(write->suffix, frame_end, end_stream);
     }
-    c->queued_plain_bytes += length;
+    usize queued = length > 0 ? write->length : 0;
+    c->queued_plain_bytes += queued;
     if (c->response_remaining >= 0) c->response_remaining -= (i64) length;
     if (end_stream) c->response_ended = true;
     if (!conn_queue_write(c, write)) {
-        c->queued_plain_bytes -= length;
+        c->queued_plain_bytes -= queued;
         if (c->response_remaining >= 0) c->response_remaining += (i64) length;
         if (end_stream) c->response_ended = false;
         write->bytes = nullptr;
         free(write);
+        free(trailed);
         return false;
     }
+    if (trailed != nullptr && !borrowed) free(bytes);
     return true;
 }
 
@@ -934,7 +876,7 @@ bool mal_http_conn_write_interim(
     }
     if (!c->request_interim_allowed) return true;
     usize reason_length = strlen(reason);
-    usize total = 13;
+    usize total = MAL_HTTP_FRAME_STATUS;
     if (!conn_size_add(&total, reason_length) || !conn_size_add(&total, 2)
         || !conn_size_add(&total, headers_len) || !conn_size_add(&total, 2)
         || total > SIZE_MAX - sizeof(MalHttpWireWrite)) {
@@ -945,20 +887,12 @@ bool mal_http_conn_write_interim(
     write->bytes = (byte *) (write + 1);
     write->bytes_inline = true;
     write->length = total;
-    byte *cursor = write->bytes;
-    memcpy(cursor, "HTTP/1.1 ", 9);
-    cursor[9] = (byte) ('0' + status / 100);
-    cursor[10] = (byte) ('0' + status / 10 % 10);
-    cursor[11] = (byte) ('0' + status % 10);
-    cursor[12] = ' ';
-    cursor += 13;
-    memcpy(cursor, reason, reason_length);
-    cursor += reason_length;
-    memcpy(cursor, "\r\n", 2);
-    cursor += 2;
-    if (headers_len > 0) memcpy(cursor, headers, headers_len);
-    cursor += headers_len;
-    memcpy(cursor, "\r\n", 2);
+    usize offset = 0;
+    mal_http_frame_status(write->bytes, &offset, status);
+    mal_http_frame_append(write->bytes, &offset, reason, reason_length);
+    mal_http_frame_append(write->bytes, &offset, "\r\n", 2);
+    if (headers_len > 0) mal_http_frame_append(write->bytes, &offset, headers, headers_len);
+    mal_http_frame_append(write->bytes, &offset, "\r\n", 2);
     if (!conn_queue_write(c, write)) {
         conn_wire_write_free(write);
         return false;
@@ -969,6 +903,12 @@ bool mal_http_conn_write_interim(
 
 void mal_http_conn_close_after_response(MalHttpConn *c) {
     c->keep_alive = false;
+}
+
+void mal_http_conn_set_response_trailers(MalHttpConn *c, byte *lines, usize length) {
+    free(c->response_trailers);
+    c->response_trailers = lines;
+    c->response_trailers_length = length;
 }
 
 void mal_http_conn_set_node_head(MalHttpConn *c, const MalHttpNodeHead *head) {
@@ -1153,10 +1093,82 @@ void mal_http_conn_request_discard(MalHttpConn *c) {
     if (!c->in_handler) conn_process_stream(c);
 }
 
+void mal_http_server_decide_upgrades(MalHttpServer *server) {
+    server->decides_upgrades = true;
+}
+
+void mal_http_conn_decide_upgrade(MalHttpConn *c, bool accept) {
+    if (c == nullptr || !c->upgrade_pending) return;
+    c->upgrade_pending = false;
+    c->upgrade_accepted = accept;
+    if (!accept) c->codec.parser.upgrade = 0;
+    // The bytes already read hold all or part of the request's body.
+    if (accept && c->request_has_body && c->request_read_credit < c->rlen - c->rpos)
+        c->request_read_credit = c->rlen - c->rpos;
+    if (!c->in_handler) conn_process_stream(c);
+}
+
+/* Appends what is left of one piece of a queued write. */
+static byte *conn_take_piece(byte *out, const byte *bytes, usize offset, usize length) {
+    if (offset < length) memcpy(out, bytes + offset, length - offset);
+    return out + (length - offset);
+}
+
+MalHttpServer *mal_http_conn_detach(MalHttpConn *c, MalNetTransfer *transfer) {
+    *transfer = (MalNetTransfer) {.fd = -1};
+    if (c == nullptr || !c->upgrade_accepted || !c->request_message_complete || c->in_handler) return nullptr;
+    MalHttpServer *server = c->server;
+    conn_drop_held_head(c);
+    usize pending = 0;
+    for (MalHttpWireWrite *write = c->write_head; write != nullptr; write = write->next)
+        pending += write->prefix_length - write->prefix_offset + write->length - write->offset
+            + write->suffix_length - write->suffix_offset;
+    usize head = c->rlen - c->rpos;
+    if ((pending > 0 && (transfer->pending = malloc(pending)) == nullptr)
+        || (head > 0 && (transfer->head = malloc(head)) == nullptr)
+        || (c->tls != nullptr && !c->server->tls->detach(c, transfer))) {
+        free(transfer->pending);
+        free(transfer->head);
+        *transfer = (MalNetTransfer) {.fd = -1};
+        return nullptr;
+    }
+    if (head > 0) memcpy(transfer->head, c->rbuf + c->rpos, head);
+    transfer->head_length = head;
+    transfer->pending_length = pending;
+    conn_cancel_timeout(c);
+    conn_cancel_inactivity_timeout(c);
+    (void) mal_reactor_cancel_op(conn_reactor(c), &c->read_op);
+    (void) mal_reactor_cancel_op(conn_reactor(c), &c->write_op);
+    transfer->fd = c->fd;
+    MalHttpConn **link = &c->server->connections;
+    while (*link != c) link = &(*link)->next;
+    *link = c->next;
+    byte *out = transfer->pending;
+    while (c->write_head != nullptr) {
+        MalHttpWireWrite *write = c->write_head;
+        c->write_head = write->next;
+        out = conn_take_piece(out, write->prefix, write->prefix_offset, write->prefix_length);
+        out = conn_take_piece(out, write->bytes, write->offset, write->length);
+        out = conn_take_piece(out, write->suffix, write->suffix_offset, write->suffix_length);
+        if (write->notify && write->raw && c->raw_write_callback != nullptr)
+            c->raw_write_callback(c->raw_write_data, write->token);
+        conn_wire_write_free(write);
+    }
+    free(c->rbuf);
+    mal_http_codec_free(&c->codec);
+    free(c);
+    return server;
+}
+
+void mal_http_server_release_detached(MalHttpServer *server) {
+    server->connection_count--;
+    if (server->closing && server->connection_count == 0) server_finish_close(server);
+}
+
 void mal_http_conn_request_release(MalHttpConn *c) {
     if (c == nullptr || !c->request_message_complete) return;
     c->request_released = true;
-    if (c->client_error_status != 0) return;
+    if (c->client_error_status != 0 || c->upgrade_accepted) return;
     // From the request-end callback, the completion handler underneath moves the
     // connection on; continuing here would start the next request inside it.
     if (c->in_handler) return;
@@ -1371,11 +1383,12 @@ static bool conn_stream_handle_event(MalHttpConn *c) {
             return false;
         }
         MalHttpCodecHead *head = mal_http_codec_take_head(&c->codec);
-        if (head == nullptr || head->upgrade) {
+        if (head == nullptr || (head->upgrade && !c->server->decides_upgrades)) {
             mal_http_codec_head_free(head);
             conn_stream_error(c);
             return false;
         }
+        c->upgrade_pending = head->upgrade;
         c->keep_alive = head->keep_alive && !c->read_ended;
         c->request_interim_allowed = head->major_version > 1 || head->minor_version >= 1;
         c->continue_pending = c->request_interim_allowed && (head->chunked || head->content_length > 0)
@@ -1492,6 +1505,7 @@ static void conn_process_stream(MalHttpConn *c) {
             if (!conn_stream_handle_event(c)) return;
             continue;
         }
+        if (c->upgrade_pending || (c->upgrade_accepted && c->request_message_complete)) return;
         if (turn >= MAL_HTTP_READ_TURN) break;
         if (c->request_message_complete) {
             if ((c->rpos == c->rlen && !(c->read_ended && c->pipeline_head_started))
@@ -1736,6 +1750,27 @@ static void conn_tls_free(MalHttpConn *c) {
     mal_tls_acceptor_free(&c->tls_acceptor);
 }
 
+/* Moves the session and the records on either side of it. False leaves the connection as it was. */
+static bool conn_tls_detach(MalHttpConn *c, MalNetTransfer *transfer) {
+    usize input = c->tls_pending == nullptr ? 0 : c->tls_pending_length - c->tls_pending_offset;
+    if (input > 0) {
+        if ((transfer->input = malloc(input)) == nullptr) return false;
+        memcpy(transfer->input, c->tls_pending + c->tls_pending_offset, input);
+        transfer->input_length = input;
+    }
+    if (c->tls_out != nullptr) {
+        usize output = c->tls_out_length - c->tls_out_offset;
+        memmove(c->tls_out, c->tls_out + c->tls_out_offset, output);
+        transfer->output = c->tls_out;
+        transfer->output_length = output;
+    }
+    free(c->tls_pending);
+    transfer->tls = c->tls;
+    c->tls_pending = c->tls_out = nullptr;
+    c->tls = nullptr;
+    return true;
+}
+
 static int conn_tls_start(MalHttpServer *server, MalHttpConn *c) {
     return server->tls_hello != nullptr
         ? mal_tls_acceptor_create(&c->tls_acceptor)
@@ -1745,6 +1780,7 @@ static int conn_tls_start(MalHttpServer *server, MalHttpConn *c) {
 static const MalHttpServerTls server_tls = {
     .config_free = mal_tls_server_config_free,
     .conn_free = conn_tls_free,
+    .detach = conn_tls_detach,
     .conn_start = conn_tls_start,
     .read = conn_tls_read,
     .writev = conn_tls_writev,
@@ -1865,6 +1901,7 @@ static void conn_write_cb(void *data) {
             c->response_ended = false;
             c->response_remaining = 0;
             c->response_finished = true;
+            if (c->response_trailers != nullptr) mal_http_conn_set_response_trailers(c, nullptr, 0);
             MalHttpResponseCompleteCallback response_callback = c->response_callback;
             void *response_data = c->response_data;
             c->response_callback = nullptr;
@@ -2255,6 +2292,7 @@ void mal_http_server_set_response_ended_probe(
 }
 
 static bool conn_is_idle(const MalHttpConn *c) {
+    if (c->upgrade_accepted) return false;
     if (c->server->response_ended_probe != nullptr) {
         return !c->request_stream_open && !c->pipeline_head_started
             && c->codec.head == nullptr && c->client_error_status == 0
