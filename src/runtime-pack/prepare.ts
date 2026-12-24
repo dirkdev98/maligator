@@ -214,9 +214,8 @@ function runtimeLinkPlan(artifacts: NativeArtifacts): {
 			inputs.push({ name, source: argument, digest: inputDigest(argument) });
 		} else if (argument.startsWith("-Wl,")) {
 			flags.push(...argument.slice("-Wl,".length).split(","));
-		} else if (argument === "-lc++") {
-			// The pack's own stubs name what the runtime takes from the system's libraries.
-			continue;
+		} else if (argument.startsWith("-l")) {
+			flags.push(argument);
 		} else {
 			throw new Error(`runtime link argument has no ld equivalent: ${argument}`);
 		}
@@ -874,7 +873,12 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 	);
 	phase("toolchainQueries");
 
-	const runtime = runtimeLinkPlan(artifacts);
+	const plan = runtimeLinkPlan(artifacts);
+	const runtime = {
+		inputs: plan.inputs,
+		// The pack's own stubs name what the runtime takes from the system's libraries.
+		flags: plan.flags.filter((flag) => flag !== "-lc++"),
+	};
 	// The C driver always appends compiler-rt's builtins, which provide helpers such
 	// as the availability checks, so a direct link has to list them itself.
 	const toolchainInputs: Array<PackInput> = [
