@@ -64,6 +64,7 @@
 		"bench:quick": "node ./scripts/bench-quick.ts",
 		"bench:size": "node ./scripts/binary-size.ts",
 		"ci:status": "node ./scripts/ci-status.ts",
+		"corpus": "node ./scripts/corpus.ts",
 		"driver": "node ./src/driver/cli.ts",
 		"env:check": "node ./scripts/agent-environment.ts",
 		"format": "node ./scripts/quality.ts format",

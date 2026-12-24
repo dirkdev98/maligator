@@ -72,6 +72,7 @@ import {
 } from "../compiler/graph.ts";
 import type { DataType, ImportResolver, ModuleRole } from "../compiler/graph.ts";
 import type { LimitsName } from "../compiler/limits.ts";
+import { GLOBAL_OBJECT } from "../compiler/member-installers.ts";
 import type { LanguageMember } from "../compiler/member-installers.ts";
 import {
 	canonicalHostSpecifier,
@@ -297,6 +298,7 @@ export interface BuildOptions {
 	readonly measureTransport?: boolean;
 	/** Lists every family of the product in the trace, reading records of reused modules. */
 	readonly listFamilies?: boolean;
+	readonly explainLinking?: boolean;
 	/**
 	 * `development`, for a watch session: links leave free text before the program,
 	 * and an edit that only changes family code patches the previous executable
@@ -3906,6 +3908,16 @@ class BuildRun {
 			trace.count("linkInputBytes", statSync(input).size);
 		}
 		const installerUses = this.#installerUses();
+		if (options.explainLinking === true) {
+			trace.details.fullInstallerUses = [
+				...(native.runtimeCompiler === undefined ? [] : ["engine.eval"]),
+				...installerUses.flatMap(({ id, globals }) =>
+					globals.some(({ name }) => name === GLOBAL_OBJECT)
+						? [`${id} uses the global object`]
+						: [],
+				),
+			];
+		}
 		const development = native.placement === "development";
 		const reserve = development ? this.#reserveBytes() : undefined;
 		trace.details.publication = {

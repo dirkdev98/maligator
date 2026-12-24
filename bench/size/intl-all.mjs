@@ -1,0 +1,10 @@
+const locale = "en";
+console.log(["b", "a"].sort(new Intl.Collator(locale).compare).join());
+console.log(new Intl.NumberFormat(locale).format(1234.5));
+console.log(new Intl.DateTimeFormat(locale, { timeZone: "UTC" }).format(new Date(0)));
+console.log(new Intl.PluralRules(locale).select(1));
+console.log(new Intl.ListFormat(locale).format(["a", "b"]));
+console.log([...new Intl.Segmenter(locale).segment("ab")].length);
+console.log(new Intl.DisplayNames(locale, { type: "region" }).of("NL"));
+console.log(new Intl.RelativeTimeFormat(locale).format(-1, "day"));
+console.log(new Intl.DurationFormat(locale).format({ hours: 1 }));

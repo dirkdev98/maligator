@@ -14,7 +14,9 @@ import { readPackManifest } from "../src/driver/pack.ts";
 import { buildNativeBinaryResult } from "../src/test-harness.ts";
 import { cleanTestEnvironment } from "./test-environment.ts";
 
-const config = resolveBuildConfig({});
+const config = resolveBuildConfig({
+	engine: { intl: { enabled: true }, temporal: true },
+});
 
 interface LinkedSymbol {
 	object: string;
@@ -134,6 +136,8 @@ const fixtures: Array<{
 	name: string;
 	file: string;
 	bun: boolean;
+	/** What the executable may weigh on macOS ARM64. */
+	maxBytes?: number;
 	forbidden?: ReadonlyArray<ForbiddenComponent>;
 	forbiddenLibraries?: ReadonlyArray<ForbiddenLibrary>;
 }> = [
@@ -141,6 +145,7 @@ const fixtures: Array<{
 		name: "hello",
 		file: "bench/size/hello.mjs",
 		bun: true,
+		maxBytes: 1_770_000,
 		forbidden: [
 			"HTTP client",
 			"bytecode interpreter",
@@ -161,6 +166,24 @@ const fixtures: Array<{
 			"sqlite3.o",
 		],
 		forbiddenLibraries: ["C++ runtime"],
+	},
+	{
+		name: "global-cache",
+		file: "bench/size/global-cache.mjs",
+		bun: true,
+		maxBytes: 1_800_000,
+	},
+	{
+		name: "intl-date-amount",
+		file: "bench/size/intl-date-amount.mjs",
+		bun: true,
+		maxBytes: 3_300_000,
+	},
+	{
+		name: "intl-all",
+		file: "bench/size/intl-all.mjs",
+		bun: true,
+		maxBytes: 4_600_000,
 	},
 	{
 		name: "serve",
@@ -408,6 +431,15 @@ try {
 			linkMap: collectMap ? mapFile : undefined,
 		});
 		const binaryBytes = statSync(built.binaryPath).size;
+		if (
+			process.platform === "darwin" &&
+			process.arch === "arm64" &&
+			fixture.maxBytes !== undefined &&
+			binaryBytes > fixture.maxBytes
+		) {
+			console.error(`  ${name} is ${binaryBytes} bytes and may be ${fixture.maxBytes}`);
+			process.exitCode = 1;
+		}
 		const libraries = dynamicLibraries(built.binaryPath, env);
 		for (const library of fixture.forbiddenLibraries ?? []) {
 			const loaded = libraries.find((candidate) =>

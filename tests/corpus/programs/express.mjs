@@ -1,0 +1,10 @@
+import express from "express";
+const app = express();
+app.use(express.json());
+app.get("/a", (q, s) => s.json({ x: q.query.x }));
+const server = app.listen(0, "127.0.0.1");
+await new Promise((r) => server.once("listening", r));
+const { port } = server.address();
+const r = await fetch("http://127.0.0.1:" + port + "/a?x=1");
+console.log(r.status, await r.text());
+server.close();

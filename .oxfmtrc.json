@@ -10,6 +10,8 @@
 		"runtime/rust/target",
 		"runtime/rust/vendor",
 		"runtime/vendor",
+		"tests/corpus/programs",
+		"tests/corpus/package-lock.json",
 		"tests/wpt/fixtures",
 		"tests/fixtures/ffi-shapes/maligator-ffi.d.ts"
 	],

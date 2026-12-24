@@ -40,6 +40,9 @@ export const RUNTIME_PACK_OVERRIDE = "MALIGATOR_RUNTIME_PACK";
  */
 export const SOURCE_ROOT_OVERRIDE = "MALIGATOR_SOURCE_ROOT";
 
+export const EXPLAIN_LINKING = "MALIGATOR_EXPLAIN_LINKING";
+export const EXPLAIN_LINKING_PREFIX = "Linking: ";
+
 /** The one runtime pack that a build links, by everything that tells packs apart. */
 interface RuntimePackRequest {
 	readonly target: PackTarget;
@@ -168,6 +171,7 @@ export async function prepareApplicationBuild(
 			target,
 			store: command.kind === "dev" ? residentStore(command) : compilerStoreDirectory(),
 			schedule: automaticPolicy(command.jobs),
+			explainLinking: environment[EXPLAIN_LINKING] === "1",
 			persistence: command.kind !== "dev" && command.noCache ? "off" : "full",
 			// A C library is linked in, and an executable patched in place can't take one.
 			...(command.kind === "dev" && Object.keys(config.ffi).length === 0
@@ -267,6 +271,12 @@ export async function buildApplication(
 	const { build } = await import("./driver/build.ts");
 	const outcome = await withApplicationBuildErrors(() => build(options));
 	printApplicationBuildSummary(request.command, outcome, request.report);
+	const { fullInstallerUses } = outcome.trace.details;
+	if (Array.isArray(fullInstallerUses)) {
+		for (const use of fullInstallerUses) {
+			if (typeof use === "string") request.report(`${EXPLAIN_LINKING_PREFIX}${use}`);
+		}
+	}
 	const { command, environment, licensePaths } = request;
 	if (command.kind !== "build" || command.artifactDirectory === undefined)
 		return outcome.product.path;
