@@ -148,15 +148,46 @@ describe("Maligator cache management", () => {
 		for (const directory of recent) expect(existsSync(directory)).toBe(true);
 	});
 
-	it("counts managed and unmanaged cache roots without double-counting", () => {
+	it("counts every file of the cache once", () => {
 		const root = cacheRoot();
-		artifact(root, "compiler-wire", "managed", 100, 0);
-		artifact(root, "file-digests", "unmanaged", 40, 0);
+		artifact(root, "compiler-wire", "current", 100, 0);
+		artifact(root, "file-digests", "of-another-version", 40, 0);
+		writeFileSync(path.join(root, "test-suite-smoke.json"), "{}\n");
 
 		const status = inspectMaligatorCache(root);
 
-		expect(status.managedBytes).toBe(100);
-		expect(status.totalBytes).toBe(140);
+		expect(status.managedBytes).toBe(140);
+		expect(status.totalBytes).toBe(143);
+	});
+
+	it("removes what another version left once it is unused for a month, within budget too", () => {
+		const root = cacheRoot();
+		// The files' real creation time counts as a use, so it has to lie further back.
+		const nowMs = pruneNowMs + 10 * DAY;
+		const unusedFor = (days: number, family: string, name: string) => {
+			const directory = artifact(root, family, name, 40, 0);
+			const usedAt = new Date(nowMs - days * DAY);
+			for (const target of [path.join(directory, "artifact"), directory])
+				utimesSync(target, usedAt, usedAt);
+			return directory;
+		};
+		const retired = unusedFor(31, "file-digests", "retired");
+		const recent = unusedFor(29, "file-digests", "recent");
+		const owned = unusedFor(31, "compiler-wire", "owned");
+
+		const prune = (dryRun: boolean) =>
+			pruneMaligatorCache({ cacheRoot: root, nowMs, dryRun }).removed.map(
+				(entry) => entry.path,
+			);
+
+		expect(prune(true)).toEqual([retired]);
+		expect(existsSync(retired)).toBe(true);
+		expect(prune(false)).toEqual([retired]);
+		expect([retired, recent, owned].map((directory) => existsSync(directory))).toEqual([
+			false,
+			true,
+			true,
+		]);
 	});
 
 	it("previews without deleting", () => {

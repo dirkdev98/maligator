@@ -77,6 +77,13 @@ const PUBLICATION_SCRATCH = "publication-scratch";
 const ZIG_LOCAL = "zig/local";
 const ZIG_LOCAL_PRUNE = "zig-local";
 const TEST_SUITE_SMOKE_FILE = "test-suite-smoke.json";
+/** Prefixes the family of an entry in a directory that this version doesn't write. */
+const UNOWNED_FAMILY = "unowned/";
+/**
+ * Another version may still be in use in a project now and then, and this one knows
+ * nothing about how it uses its files, so they go by age alone, whatever the budget.
+ */
+const UNOWNED_AGE_MS = 30 * DAY;
 const GLOBAL_CLEAR_LOCK = ".clear-lock";
 const LEASE_HEARTBEAT_MS = 30_000;
 const LEASE_STALE_AFTER_MS = 10 * 60 * 1000;
@@ -385,11 +392,11 @@ function blobEntries(root: string, includePublicationScratch = false): Array<Cac
 	);
 }
 
-function zigOutputEntry(target: string): CacheEntry {
+/** An entry that was last used when any file in it was. */
+function treeEntry(target: string, family: string): CacheEntry {
 	let lastUsedMs = 0;
 	const bytes = treeSize(target, (stats) => {
-		// Scanning an output directory updates its access time. Zig's hits read
-		// the object files, so use their access times to distinguish those reads.
+		// This scan updates the access time of directories, but not of files.
 		lastUsedMs = Math.max(
 			lastUsedMs,
 			stats.mtimeMs,
@@ -397,7 +404,25 @@ function zigOutputEntry(target: string): CacheEntry {
 			stats.isFile() ? stats.atimeMs : 0,
 		);
 	});
-	return { path: target, family: ZIG_LOCAL, bytes, lastUsedMs };
+	return { path: target, family, bytes, lastUsedMs };
+}
+
+const zigOutputEntry = (target: string) => treeEntry(target, ZIG_LOCAL);
+
+/** What other versions left in directories that no family of this one owns. */
+function unownedEntries(root: string): Array<CacheEntry> {
+	if (!existsSync(root)) return [];
+	return visibleChildren(root)
+		.filter(
+			(directory) =>
+				!MANAGED_ROOTS.has(path.basename(directory)) &&
+				lstatSync(directory).isDirectory(),
+		)
+		.flatMap((directory) =>
+			readdirSync(directory).map((name) =>
+				treeEntry(path.join(directory, name), UNOWNED_FAMILY + path.basename(directory)),
+			),
+		);
 }
 
 function zigEntries(root: string): Array<CacheEntry> {
@@ -456,6 +481,7 @@ function managedEntries(root: string): Array<CacheEntry> {
 		...compilerStoreEntries(path.join(root, COMPILER_STORE_DIRECTORY)),
 		...CACHE_FAMILIES.flatMap((policy) => familyEntries(root, policy)),
 		...zigEntries(root),
+		...unownedEntries(root),
 		...actionEntries(root),
 		...blobEntries(root),
 		...ACTION_STORES.flatMap((name) => {
@@ -1161,14 +1187,13 @@ function unmanagedBytes(root: string): number {
 	if (!existsSync(root)) return 0;
 	const compiler = existsSync(path.join(root, COMPILER_STORE_MARKER));
 	// Dot entries are the cache's own leases, locks and usage records.
-	return readdirSync(root)
+	return readdirSync(root, { withFileTypes: true })
 		.filter(
-			(name) =>
-				!name.startsWith(".") &&
-				!MANAGED_ROOTS.has(name) &&
-				!(compiler && COMPILER_AREAS.includes(name)),
+			(item) =>
+				!item.name.startsWith(".") &&
+				(compiler ? !COMPILER_AREAS.includes(item.name) : !item.isDirectory()),
 		)
-		.reduce((total, name) => total + treeSize(path.join(root, name)), 0);
+		.reduce((total, { name }) => total + treeSize(path.join(root, name)), 0);
 }
 
 export function inspectMaligatorCache(cacheRootOverride?: string): CacheStatus {
@@ -1451,6 +1476,14 @@ function lastUsedMs(target: string): number {
 	}
 }
 
+/** When the entry that a scan found was last used by now. */
+function currentUseMs({ path: target, family }: CacheEntry): number {
+	if (family === PROGRAM_DIRECTORY) return programLastUsedMs(target);
+	return family.startsWith(UNOWNED_FAMILY)
+		? treeEntry(target, family).lastUsedMs
+		: lastUsedMs(target);
+}
+
 /** Scratch ownership stays with its process until the process exits. */
 function scratchOwner(candidate: CacheEntry): number | undefined {
 	if (candidate.family === PUBLICATION_SCRATCH)
@@ -1502,15 +1535,7 @@ function pruneLocked(
 	const remove = (candidate: CacheEntry): boolean => {
 		if (removedPaths.has(candidate.path)) return false;
 		const staged = candidate.family === PUBLICATION_SCRATCH;
-		if (
-			!staged &&
-			!dryRun &&
-			nowMs -
-				(candidate.family === PROGRAM_DIRECTORY ? programLastUsedMs : lastUsedMs)(
-					candidate.path,
-				) <
-				protectionMs(candidate)
-		)
+		if (!staged && !dryRun && nowMs - currentUseMs(candidate) < protectionMs(candidate))
 			return false;
 		if (
 			!staged &&
@@ -1540,6 +1565,12 @@ function pruneLocked(
 		)
 			remove(candidate);
 	}
+	for (const candidate of before.entries)
+		if (
+			candidate.family.startsWith(UNOWNED_FAMILY) &&
+			nowMs - candidate.lastUsedMs >= UNOWNED_AGE_MS
+		)
+			remove(candidate);
 
 	const blobs = before.entries.filter((candidate) => candidate.family === "blobs");
 	const blobByPath = new Map(blobs.map((candidate) => [candidate.path, candidate]));

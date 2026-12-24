@@ -783,7 +783,9 @@ nearly full volume) or scratch that belongs to a running process, and a read tha
 removal before it pins a path sees a cache miss. Artifact-store blobs and worker
 manifests live in versioned directories. Other commands hold paths through process exit
 so a linker or runner can still open them. Scratch left behind by a killed or crashed
-process is removed by every maintenance run and prune, regardless of the budget. The
+process is removed by every maintenance run and prune, regardless of the budget. So is
+what another version of Maligator wrote in directories that this one doesn't use, once
+nothing read it for 30 days. The
 sweep also reclaims temporary publication files left by finished publishers. [Zig's
 local cross-build cache](native-builds.md#cache-layout) is a managed family. Zig's local
 outputs are eligible when no cross build holds their lease.
