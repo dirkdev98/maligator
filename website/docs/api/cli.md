@@ -47,7 +47,9 @@ Use `engine.primordials` to choose locked or mutable built-ins and `engine.regex
 
 Artifacts include the executable in `bin/`, a manifest, checksums, and license files. See [Build for production](/guides/production#create-a-deployable-artifact).
 
-Builds link against a runtime pack prepared for the target. The CLI in a source checkout prepares it from the checkout's runtime sources and reuses it from the user cache, so only the first build after a runtime change compiles the runtime. The npm package ships packs with locked built-ins, with and without the runtime compiler. `MALIGATOR_RUNTIME_PACK` names a prepared `pack.json` to link against instead; the manifest must exist and match the build target and primordial policy, and it must carry the runtime compiler component exactly when `engine.eval` is `true`.
+Builds link against a runtime pack prepared for the target. `@maligator/runtime-<platform>` has the packs of one target, for every choice of `engine.primordials`, `engine.realms` and `engine.eval`. The CLI depends on the runtime of its own platform, and a build for another target [adds the one it needs](/guides/native-toolchain#build-for-another-target). The CLI in a source checkout prepares packs from the checkout's runtime sources instead and reuses them from the user cache, so only the first build after a runtime change compiles the runtime.
+
+`MALIGATOR_RUNTIME_PACK` names a prepared `pack.json` to link against instead; the manifest must exist and match the build target and primordial policy, and it must carry the runtime compiler component exactly when `engine.eval` is `true`.
 
 ## run {#run}
 

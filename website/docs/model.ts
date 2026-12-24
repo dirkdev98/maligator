@@ -74,7 +74,7 @@ export const guideGroups: ReadonlyArray<DocGroup> = [
 			[
 				"native-toolchain",
 				"Set up native builds",
-				"Install the linker and build for another target.",
+				"Check that a project can build, and build for another target.",
 			],
 			["production", "Build for production", "Create a native executable and deploy it."],
 		],

@@ -4,13 +4,13 @@ Start with the diagnostic and the command that produced it. Keep the entry, conf
 
 Run `maligator init` to create a config, or pass an existing entry explicitly: `maligator run src/index.ts`. For `config file not found`, verify the path relative to the current directory. Maligator does not search ancestors. See [configuration resolution](/guides/build-configuration).
 
-## The linker is missing
+## The installation is damaged
 
-`the installation is damaged` names a file of the npm package that is gone. Install `@maligator/cli` again.
+This error names a file of Maligator's own packages that is missing or changed. Install `@maligator/cli` again. If `@maligator/cli-<platform>` is not installed at all, your package manager skipped optional dependencies: install again with them.
 
-## An option or setting is not available
+## A build for another target needs a package
 
-An error with `MAL_COMPILER_UNAVAILABLE` names an option or setting this version can't build. Some of them, such as mutable built-ins, work with a CLI from a [source checkout](/guides/native-toolchain#build-from-a-source-checkout).
+`@maligator/runtime-<platform>` has to be in the project, at the version of your CLI. In CI, or when it isn't clear which package manager your project uses, the build doesn't add it and prints what to run instead. Do that once and commit the change. Maligator doesn't read packages under Yarn's Plug'n'Play, so set `nodeLinker: node-modules` in `.yarnrc.yml`.
 
 ## Unknown import or missing global
 

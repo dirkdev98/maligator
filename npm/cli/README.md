@@ -56,8 +56,8 @@ maligator test [path ...] [--run name] [--shuffle [seed]] [--repeat count] [--ba
 Run commands from the project root. Maligator does not search parent directories
 for configuration.
 
-Every command links against the runtime in the platform package, which includes Intl and
-Temporal. `dev` keeps the compiler running between edits and starts a new process after
+Every command links against the runtime for this platform, which includes Intl and
+Temporal and is installed with the CLI. `dev` keeps the compiler running between edits and starts a new process after
 each successful rebuild. A failed build leaves the last working process running.
 
 ## Documentation
@@ -85,9 +85,9 @@ Every page has a Markdown counterpart. The
 [public symbol index](https://maligator.ddv.tools/reference.json) provides signatures,
 defaults, availability, and direct links.
 
-The platform package includes the runtime and the linker, so builds need no compiler or
-other developer tools. [Set up native
-builds](https://maligator.ddv.tools/guides/native-toolchain) covers other targets.
+The linker comes with the CLI, so builds need no compiler or other developer tools. A
+build for another target adds that target's runtime package to your project. See [Set up
+native builds](https://maligator.ddv.tools/guides/native-toolchain).
 
 ## Alpha support
 

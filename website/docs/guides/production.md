@@ -6,7 +6,7 @@ Build a native executable, then launch the reported path directly. The runtime i
 maligator build --production
 ```
 
-The build links your program with the runtime from the npm package. See [Set up native builds](/guides/native-toolchain) for the linker.
+The build links your program with the runtime from the npm package. It needs [no other tools](/guides/native-toolchain).
 
 Every build compiles the same way. `--production` records the intent, which your program reads from [execution](/api/process#execution).
 
@@ -40,7 +40,7 @@ Configuration environment reads happen at build time. Runtime arguments and envi
 maligator build --production --target x86_64-unknown-linux-gnu
 ```
 
-The npm package holds the runtime for its own platform only, so [another target](/guides/native-toolchain#build-for-another-target) needs a source checkout. Test the executable on its intended host.
+The first build for [another target](/guides/native-toolchain#build-for-another-target) adds that target's runtime to your `devDependencies`. Test the executable on its intended host.
 
 ## Build on a shared machine
 

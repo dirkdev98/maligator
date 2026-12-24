@@ -1,15 +1,18 @@
 # Releasing
 
-Maligator ships as numbered alpha prereleases on npm. `@maligator/cli` is a small
-Node.js launcher with exact-version optional dependencies on the native packages:
+Maligator ships as numbered alpha prereleases on npm, in packages of one exact version:
 
-- `@maligator/cli-darwin-arm64`
-- `@maligator/cli-linux-arm64`
-- `@maligator/cli-linux-x64`
+- `@maligator/cli` is a small Node.js launcher. The packages of the platforms are its
+  optional dependencies.
+- `@maligator/cli-darwin-arm64`, `@maligator/cli-linux-arm64` and
+  `@maligator/cli-linux-x64` hold the native CLI and the linker. Each depends on the
+  runtime of its own platform.
+- `@maligator/runtime-darwin-arm64`, `@maligator/runtime-linux-arm64` and
+  `@maligator/runtime-linux-x64` hold the runtime packs that applications link. Any host
+  can install them, since every host builds for every target.
 
-The launcher requires a supported host and its optional platform package. That package
-holds the native CLI and the runtime packs it links applications against. The native
-host and runtime use POSIX APIs. The alpha binaries are unsigned, and macOS artifacts
+The GitHub release also has an archive per platform with the CLI, the linker and the
+runtime, for machines without npm. The native host and runtime use POSIX APIs. The alpha binaries are unsigned, and macOS artifacts
 are not notarized. macOS builds target macOS 15 or newer. Linux builds target glibc 2.31
 and kernel 5.10 or newer. CI checks compatibility on clean hosts.
 
@@ -19,9 +22,6 @@ and kernel 5.10 or newer. CI checks compatibility on clean hosts.
 and checked before building or publishing. Every prerelease is published explicitly
 under the npm `alpha` dist-tag. The release automation does not attempt to change or
 remove the registry's `latest` tag.
-
-`release:build` stops with `MAL_COMPILER_UNAVAILABLE`: it doesn't build the CLI with the
-current compiler, nor stage the runtime packs an installed CLI links against.
 
 Prepare the next numeric alpha with `npm run version:alpha`. Write its release notes in
 `docs/releases/<version>.md`, and run `npm run site:update` so the website shows the new
@@ -33,8 +33,7 @@ version. Commit that as `release: prepare alpha.<n>` and push that exact commit 
 Runtime packs compile their C with the execution counts in
 `runtime/profile/runtime.proftext`. Counts apply to a function until its control flow
 changes, so a runtime change can leave some behind. A checkout compiles those functions
-without counts. `node src/runtime-pack/prepare.ts --release` instead fails, and names
-them for a default pack.
+without counts. `release:build` instead fails, and names them for a default pack.
 
 Train the counts of all three targets on CI and commit the merged file:
 
@@ -66,34 +65,39 @@ document. Store license texts for toolchain inputs under
 `runtime/vendor/toolchain-licenses` and licenses for crates that publish without
 them under `runtime/vendor/crate-licenses`.
 
-The `Prepare release packages` GitHub Actions workflow is the preferred packaging path.
-Dispatch it on the exact release commit. It builds each of the three targets on a runner
-of the target's platform, and assembles and packs them in one workspace. macOS builds
-with the host's Apple clang. Linux builds through Zig, which links against the oldest
-supported glibc.
+Dispatch the `Prepare release packages` GitHub Actions workflow on the exact release
+commit. It publishes nothing. Its steps, which also run by hand:
 
-Packing checks each compressed npm tarball against its package budget in
-[`scripts/release.ts`](../scripts/release.ts). To investigate growth, run
-`npm pack --dry-run --json` from the staged package under `dist/release/npm/`.
+1. `release:build` prepares every runtime pack of a target with the trained profile and
+   compiles the CLI with the compiler of the checkout. The CLI and the packs take
+   `/maligator` for the checkout's directory, so they are the same from every checkout.
+   macOS compiles the runtime with the host's Apple clang, and Linux through Zig, for the
+   oldest supported glibc.
+2. `release:assemble` stages the launcher beside the packages of the targets.
+3. `release:pack` packs the npm tarballs and the archives, and lists them in
+   `packages.json`. It fails on a package above its size limit in
+   [`scripts/release.ts`](../scripts/release.ts), a file that names a path of the build
+   machine, one file twice in what one machine installs, or a file without a license.
+4. `release:check` compares the packed files with `packages.json`, in the order in which
+   npm gets them.
+
+Everything after that tests the packed files, installed from a registry on the same
+machine:
+
+- `release:smoke` installs them with npm, pnpm, Yarn and Bun and works in a new project.
+  It also builds the CLI with itself, alone and with compiler helpers, which has to give
+  the released file, and runs `scripts/selfhost-cli-check.ts` on the installed CLI.
+- `release:clean-machine` works with the archive and the npm package where nothing else
+  is installed. Linux runs in a container with the oldest supported glibc and no network,
+  and accounts for every program that starts and every file that opens. macOS runs in a
+  sandbox without a network or Xcode.
+- `release:combinations` builds one program for every target and engine setting and runs
+  the ones for the host. The workflow then requires the hosts' programs to be the same.
+
+To investigate a package's growth, look at its staged directory under `dist/release/npm/`.
 Use [`npm run bench:size`](benchmarking.md#executable-size) to see what production
-applications link.
-
-On each host the smoke matrix checks `run` and `test` with Intl enabled on a Node-only
-`PATH`, then builds an application with the packaged runtime pack. The workflow retains
-the validated tarballs, `packages.json` and the release archives
-for seven days, and deletes the intermediate builds and workspace after the smoke matrix
-passes.
-
-Build the development archives and runner with the Zig version pinned in the
-workflow. The Rust toolchain needs the target's standard library installed.
-
-```shell
-npm run release:prebuild-runtime -- --target aarch64-apple-darwin
-```
-
-The command writes to `.cache/prebuilt-runtime/<rust-triple>` unless you pass
-`--out <directory>`. The manifest records the portable keys and each file's
-SHA-256 digest and size.
+applications link. The workflow retains the packed files for seven days as one artifact,
+which only exists when every check passed.
 
 ## Create the GitHub release
 
@@ -157,19 +161,21 @@ permission. The CLI equivalent for each package is:
 npm trust github @maligator/cli --repo dirkdev98/maligator --file npm-release.yml --allow-publish --yes
 ```
 
-Repeat that command for the three `@maligator/cli-<platform>-<arch>` packages listed
-above. npm protects this one-time trust change with 2FA; subsequent workflow
+Repeat that command for the `@maligator/cli-<platform>` and `@maligator/runtime-<platform>`
+packages listed above. npm only accepts it for a package that exists, so publish the first
+version of a new package with web authentication. npm protects this one-time trust change with 2FA; subsequent workflow
 publishes use short-lived OIDC credentials and require neither an npm token nor an
 OTP.
 
 ## Local fallback
 
-The local single-target build remains available when the workflow cannot run:
+A single target can be built and released from a checkout when the workflow cannot run:
 
 ```shell
 npm run release:build -- --target aarch64-apple-darwin
-npm run release:smoke
 npm run release:pack -- --target aarch64-apple-darwin
+npm run release:smoke
+npm run release:clean-machine
 git push origin main
 npm run release:create-github -- --confirm "$(node -p "require('./package.json').version")"
 ```
@@ -177,13 +183,13 @@ npm run release:create-github -- --confirm "$(node -p "require('./package.json')
 `release:build` and `release:pack` default to `aarch64-apple-darwin` so a local
 release only builds Apple Silicon macOS. Pass `-- --all-targets` for the complete
 matrix or `-- --target <rust-triple>` for one explicit target. Build and pack must
-use the same selection. `release:assemble` stages the launcher for a selection whose
-targets were built separately and merged into `dist/release`, as the workflow does.
-Packing a native-host target also installs the two tarballs into a clean temporary
-project and verifies the installed launcher.
+use the same selection. `release:build` stages the launcher too. `release:assemble` does
+that for targets that were built separately and merged into `dist/release`, as the
+workflow does. Building the Linux packs with their profile needs the `llvm-profdata` of
+the LLVM release that Zig has.
 
-`release:publish` verifies every selected tarball against `packages.json`, publishes
-the platform packages first, and publishes `@maligator/cli` last under the `alpha`
+`release:publish` verifies every selected tarball against `packages.json` and publishes
+each package after the ones it depends on, `@maligator/cli` last, under the `alpha`
 dist-tag. Each publish is a plain synchronous `npm publish` with the terminal's
 stdin/stdout/stderr inherited, so enter the OTP directly when npm prompts. Build,
 pack, and publish log per-target progress and elapsed time.

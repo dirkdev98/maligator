@@ -34,7 +34,7 @@ Run commands from this directory. Entries and config paths resolve from the work
 maligator build --production
 ```
 
-See [Set up native builds](/guides/native-toolchain) to install the linker. A successful build prints the executable path. Launch that path directly.
+The build prints the path of the executable. Launch that path directly. It runs without Node.js or Maligator.
 
 If `run` reports a missing entry, check `entry` in `maligator.build.ts` or pass it explicitly: `maligator run src/index.ts`.
 
