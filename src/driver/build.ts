@@ -1037,7 +1037,7 @@ export async function build(
 									// The writer takes the smallest template that fits, so one that was
 									// added or removed can change the product.
 									preparedTemplates(product.pack, standaloneTemplateRoot()).map(
-										({ record }) => record.id,
+										({ record }) => record.image.sha256,
 									),
 								]
 							: []),

@@ -206,10 +206,10 @@ export function emitPortableFamily(
 	out.string(symbol);
 	out.string(reported === symbol ? "" : reported);
 	const rows = new Int32Array(ir.length);
-	// The family's key leaves out where an operation that can't throw sits, so the record
-	// can't depend on it.
+	// A suspension reports the await it came from. The family's key leaves out where any
+	// other operation that can't throw sits, so the record can't depend on it.
 	for (let index = 0; index < ir.length; index++)
-		if (mayThrow(ir.op[index]!))
+		if (mayThrow(ir.op[index]!) || ir.op[index] === Op.Suspend)
 			rows[index] = positionRow(positions, ir.position[index]!) + 1;
 	const table = positionTableBytes(positions);
 	const definition = definitionRow(ir, {

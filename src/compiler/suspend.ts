@@ -207,6 +207,8 @@ export function lowerSuspensions(ir: FamilyIr): FamilyIr {
 		const awaitBody = graph.blocks[exit.block === 0 ? call : exit.block]!;
 		awaitBody.splice(awaitBody.indexOf(at), 1);
 		graph.op[exit.last] = Op.Suspend;
+		// A trace through a suspended caller names the await, not the jump behind it.
+		graph.position[exit.last] = position;
 		graph.a[exit.last] = (point << Suspension.kindBits) | kind;
 		graph.b[exit.last] = graph.operands.length;
 		graph.c[exit.last] = 2 + saved.length;
