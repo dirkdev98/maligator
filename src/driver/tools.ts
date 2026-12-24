@@ -50,22 +50,24 @@ export function launch(
 	return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
-/** `launch` for a tool the build overlaps with its own work, such as the linker. */
-export function launchAsync(
+/**
+ * Starts a tool that the build overlaps with its own work, such as the linker, and
+ * writes its standard output to the open file `output`.
+ */
+export function launchInto(
 	trace: Trace,
 	purpose: string,
 	tool: string,
 	args: ReadonlyArray<string>,
-): Promise<LaunchResult> {
+	output: number,
+): Promise<Omit<LaunchResult, "stdout">> {
 	refuseCompilers(tool);
 	const startMs = trace.now();
 	return new Promise((resolve, reject) => {
-		const child = spawn(tool, args, { stdio: ["ignore", "pipe", "pipe"] });
+		const child = spawn(tool, args, { stdio: ["ignore", output, "pipe"] });
 		const ended = atProcessEnd(() => child.kill());
-		let stdout = "";
 		let stderr = "";
-		child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
-		child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
+		child.stderr!.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
 		child.on("error", (error) => {
 			ended();
 			reject(error);
@@ -73,7 +75,7 @@ export function launchAsync(
 		child.on("close", (status) => {
 			ended();
 			logLaunch(trace, purpose, [tool, ...args], startMs, status);
-			resolve({ status, stdout, stderr });
+			resolve({ status, stderr });
 		});
 	});
 }

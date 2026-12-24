@@ -1,7 +1,9 @@
 import {
 	accessSync,
+	closeSync,
 	constants,
 	mkdirSync,
+	openSync,
 	readFileSync,
 	realpathSync,
 	renameSync,
@@ -14,7 +16,11 @@ import { pinnedLinker } from "#driver/linker";
 import { SOURCE_ROOT_SYMBOL } from "../compiler/abi.ts";
 import { EM_AARCH64, elfSymbol, writeElfObject } from "../compiler/elf.ts";
 import { writeObject } from "../compiler/macho.ts";
-import { removeAtProcessEnd, removeBeforeProcessEnd } from "../process-scratch.ts";
+import {
+	pendingSignalsHandled,
+	removeAtProcessEnd,
+	removeBeforeProcessEnd,
+} from "../process-scratch.ts";
 import {
 	identityOf,
 	isMissing,
@@ -35,7 +41,7 @@ import {
 } from "./image/installers.ts";
 import { DEFAULT_PLACEMENT, planText } from "./image/placement.ts";
 import type { RuntimePack } from "./pack.ts";
-import { launchAsync } from "./tools.ts";
+import { launchInto } from "./tools.ts";
 import type { Trace } from "./trace.ts";
 
 /**
@@ -123,8 +129,9 @@ export interface PublishedProduct {
 
 /**
  * Links with the pinned linker, whatever the host and the target, and publishes
- * atomically. The linker writes into a private directory next to the destination under
- * the final file name, because a Mach-O executable's ad hoc signature embeds that name.
+ * atomically. The linker writes to its standard output: a file that it opens itself is
+ * mapped, and once LLD has signed a Mach-O executable there, it drops the file from
+ * memory, so that the first start of the program has to read it from disk again.
  */
 export function linkAndPublish(
 	trace: Trace,
@@ -155,29 +162,39 @@ export function linkAndPublish(
 	const installers = store.putBlob(installerTableObject(pack, request.installers)).path;
 	const linker = pinnedLinker().path;
 	return publish(trace, request, async (staged) => {
-		const result = await trace
-			.stageAsync("link", () => {
+		const output = openSync(staged, "wx", 0o777);
+		let result: Awaited<ReturnType<typeof launchInto>>;
+		try {
+			result = await trace.stageAsync("link", () => {
 				trace.count("linkJobs");
-				return launchAsync(trace, "link", linker, [
-					"-flavor",
-					darwin ? "darwin" : "gnu",
-					...(request.threads === undefined ? [] : [`--threads=${request.threads}`]),
-					"-o",
-					staged,
-					darwin ? "-order_file" : "--symbol-ordering-file",
-					orderFile.path,
-					...request.inputs,
-					...(request.linkArgs ?? []),
-					root,
-					installers,
-					...markers,
-					...pack.linkInputs,
-					...pack.linkArgs,
-				]);
-			})
-			.catch((error: unknown) => {
-				throw isMissing(error) ? new LinkerUnavailable(linker) : error;
+				return launchInto(
+					trace,
+					"link",
+					linker,
+					[
+						"-flavor",
+						darwin ? "darwin" : "gnu",
+						...(request.threads === undefined ? [] : [`--threads=${request.threads}`]),
+						"-o",
+						"-",
+						darwin ? "-order_file" : "--symbol-ordering-file",
+						orderFile.path,
+						...request.inputs,
+						...(request.linkArgs ?? []),
+						root,
+						installers,
+						...markers,
+						...pack.linkInputs,
+						...pack.linkArgs,
+					],
+					output,
+				);
 			});
+		} catch (error) {
+			throw isMissing(error) ? new LinkerUnavailable(linker) : error;
+		} finally {
+			closeSync(output);
+		}
 		if (result.status !== 0)
 			throw new Error(`the linker exited with ${result.status}:\n${result.stderr}`);
 		if (result.stderr.trim().length > 0)
@@ -371,9 +388,10 @@ async function publish(
 			throw error;
 		}
 		const digest = await producing;
-		return trace.stage("publish", () => {
-			if (request.fault === "stop-before-publish") process.kill(process.pid, "SIGSTOP");
-			return destination.activate(trace, () => {
+		if (request.fault === "stop-before-publish") process.kill(process.pid, "SIGSTOP");
+		await pendingSignalsHandled();
+		return trace.stage("publish", () =>
+			destination.activate(trace, () => {
 				const changed = request.changedInput();
 				if (changed !== undefined) throw staleInput(changed, destination.label);
 				if (patch) {
@@ -407,8 +425,8 @@ async function publish(
 				const product = { path: output, digest, size: identity.size, identity };
 				request.published(product);
 				return product;
-			});
-		});
+			}),
+		);
 	} finally {
 		removeBeforeProcessEnd(staging);
 	}
@@ -421,7 +439,11 @@ async function publish(
  * macOS's `/var` first.
  */
 export function sourceRoot(directory: string): string {
-	const url = pathToFileURL(realpathSync(directory)).href;
+	return directoryUrl(realpathSync(directory));
+}
+
+export function directoryUrl(directory: string): string {
+	const url = pathToFileURL(directory).href;
 	return url.endsWith("/") ? url : `${url}/`;
 }
 

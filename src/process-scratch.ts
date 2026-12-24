@@ -1,5 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import * as path from "node:path";
+import { setImmediate } from "node:timers/promises";
 
 const ends = new Set<() => void>();
 const removals = new Map<string, () => void>();
@@ -44,6 +45,18 @@ export function atProcessEnd(end: () => void): () => void {
 	}
 	ends.add(end);
 	return () => ends.delete(end);
+}
+
+/**
+ * Resolves once a signal that already reached this process has ended it, when nothing
+ * else listens for it. Synchronous work holds a signal's listener back, so a step that
+ * can't be undone waits for this first.
+ */
+export async function pendingSignalsHandled(): Promise<void> {
+	// The event loop reads signals in its poll phase, which comes before the second of two
+	// immediates wherever in the loop this starts.
+	await setImmediate();
+	await setImmediate();
 }
 
 /**
