@@ -1621,6 +1621,29 @@ static MalValue mal_ncp_slot_function(MalVm *vm, const char *name, i32 arity,
         mal_intrinsic_ascii(vm, (const byte *) name), arity, callback, slots, count));
 }
 
+/* A pending write holds the process open either way, as a request does in libuv. */
+static void mal_node_pipe_set_referenced(MalNodeChildPipe *pipe, bool referenced) {
+    if (!pipe->readable) return;
+    pipe->unreferenced = !referenced;
+    mal_reactor_op_set_referenced(&pipe->op, referenced);
+}
+
+static MalValue mal_node_pipe_ref(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) args; (void) argc; (void) nt;
+    MalNodeChildPipe *pipe = mal_node_pipe_from_callee(vm, callee);
+    if (pipe != nullptr) mal_node_pipe_set_referenced(pipe, true);
+    return self;
+}
+
+static MalValue mal_node_pipe_unref(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) args; (void) argc; (void) nt;
+    MalNodeChildPipe *pipe = mal_node_pipe_from_callee(vm, callee);
+    if (pipe != nullptr) mal_node_pipe_set_referenced(pipe, false);
+    return self;
+}
+
 /*
  * Wraps one parent channel end in a host-backed Readable or Writable. A child's
  * readable reads from the start; a descriptor reader waits for its first _read, so a
@@ -1660,6 +1683,16 @@ static bool mal_node_pipe_stream(
         roots[4] = stream.value;
         mal_object_set(mal_value_to_object(roots[4]), mal_ncp_name_key(vm,
             pipe->readable ? "_malAutoDestroyAfterEnd" : "_malAutoDestroyAfterFinish"), mal_value_new_boolean(true));
+        // A terminal's stream has these on its prototype.
+        if (mal_value_is_undefined(new_target)) {
+            static const struct { const char *name; MalNativeFunctionCallback callback; } methods[] = {
+                {"ref", mal_node_pipe_ref}, {"unref", mal_node_pipe_unref}};
+            for (usize i = 0; i < countof(methods); i++) {
+                roots[3] = mal_ncp_slot_function(vm, methods[i].name, 0, methods[i].callback, roots, 2);
+                mal_intrinsic_define_data(vm, mal_value_to_object(roots[4]), (const byte *) methods[i].name,
+                    roots[3], MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+            }
+        }
         if (pipe->readable) {
             if (child != nullptr) child->open_readables++;
             MalValue listen[2] = {mal_ncp_string(vm, child != nullptr ? "close" : "pause"),
@@ -2275,8 +2308,7 @@ void mal_node_fd_readable_set_referenced(MalVm *vm, MalValue stream, bool refere
     (void) vm;
     for (MalNodeChildPipe *reader = mal_node_readers; reader != nullptr; reader = reader->reader_next) {
         if (reader->stream != stream) continue;
-        reader->unreferenced = !referenced;
-        mal_reactor_op_set_referenced(&reader->op, referenced);
+        mal_node_pipe_set_referenced(reader, referenced);
         return;
     }
 }

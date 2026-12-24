@@ -1,6 +1,5 @@
 {
 	"better-sqlite3": "The package needs a native addon to open a database.",
-	"esbuild": "The service subprocess keeps the compiled program alive after printing its result.",
 	"koa": "A dependency tries to add a shim to a locked primordial.",
 	"library": "A dependency tries to add a shim to a locked primordial.",
 	"lint-plugins": "ESLint imports the workspace's configuration from disk at run time.",

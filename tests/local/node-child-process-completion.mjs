@@ -28,6 +28,17 @@ switch (process.env.MAL_CHILD_COMPLETION_CASE) {
 		referenced.on("exit", () => console.log("referenced child exited"));
 		break;
 	}
+	case "unref-pipes": {
+		const child = spawn("cat", [], { stdio: "pipe" });
+		child.stdout.on("data", (data) => console.log("child answered", String(data)));
+		child.stdout.on("end", () => console.log("child ended"));
+		child.unref();
+		for (const pipe of [child.stdin, child.stdout, child.stderr]) pipe.unref();
+		child.stdin.write("ready");
+		// Holds the process until the answer had time to arrive.
+		setTimeout(() => console.log("timer"), 100);
+		break;
+	}
 	case "signal": {
 		const child = spawn("sleep", ["10"], { stdio: "ignore" });
 		child.on("spawn", () => {

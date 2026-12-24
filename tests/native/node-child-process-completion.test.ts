@@ -27,6 +27,7 @@ afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 it.each([
 	["delivers the exit status and close for each parallel child", "parallel"],
 	["keeps the loop alive for a re-referenced child", "unref"],
+	["ends while a child whose pipes are unreferenced still runs", "unref-pipes"],
 	["reports the terminating signal and null exit code", "signal"],
 	["delivers all exec output before close", "output"],
 ])("%s", (_name, mode) => {
