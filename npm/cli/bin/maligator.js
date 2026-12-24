@@ -1,53 +1,59 @@
 #!/usr/bin/env node
 
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, resolve } from "node:path";
+import { isatty } from "node:tty";
 
-/** @type {Record<string, string>} */
-const packages = {
-	"darwin-arm64": "@maligator/cli-darwin-arm64",
-	"linux-arm64": "@maligator/cli-linux-arm64",
-	"linux-x64": "@maligator/cli-linux-x64",
+/** @param {string} message */
+function fail(message) {
+	console.error(`error: ${message}`);
+	process.exit(1);
+}
+
+// The program that starts a Linux executable. A missing one is reported as if the
+// executable itself was missing, so it is looked up first.
+/** @type {Record<string, string | undefined>} */
+const hosts = {
+	"darwin-arm64": undefined,
+	"linux-arm64": "/lib/ld-linux-aarch64.so.1",
+	"linux-x64": "/lib64/ld-linux-x86-64.so.2",
 };
 
-const platform = `${process.platform}-${process.arch}`;
-const packageName = packages[platform];
-if (packageName === undefined) {
-	console.error(
-		`Maligator does not provide a binary for ${platform}. ` +
-			"Supported platforms are macOS on arm64 and Linux on arm64 and x64.",
+const host = `${process.platform}-${process.arch}`;
+if (!(host in hosts))
+	fail(
+		`Maligator does not run on ${host}; it runs on macOS on arm64, and on Linux on arm64 and x64`,
 	);
-	process.exit(1);
-}
+const loader = hosts[host];
+if (loader !== undefined && !existsSync(loader))
+	fail(
+		"Maligator needs a Linux distribution with glibc 2.31 or later, such as Debian 11 or Ubuntu 20.04",
+	);
 
-const require = createRequire(import.meta.url);
-let binary;
+const packageName = `@maligator/cli-${host}`;
+let binary = "";
 try {
-	binary = require.resolve(`${packageName}/bin/maligator`);
+	binary = createRequire(import.meta.url).resolve(`${packageName}/bin/maligator`);
 } catch {
-	console.error(
-		`The optional package ${packageName} is missing. ` +
-			"Reinstall @maligator/cli with optional dependencies enabled.",
+	fail(
+		`${packageName} is not installed; install @maligator/cli again, with optional dependencies`,
 	);
-	process.exit(1);
 }
 
-// Native compiler workers have their own argv[0] and inherit this package location.
-const result = spawnSync(binary, process.argv.slice(2), {
-	stdio: "inherit",
-	env: {
-		...process.env,
-		MALIGATOR_PREBUILT_RUNTIME_DIR:
-			process.env.MALIGATOR_PREBUILT_RUNTIME_DIR ??
-			resolve(dirname(binary), "..", "runtime-libraries"),
-	},
+const args = process.argv.slice(2);
+// The CLI takes this process over, so its id, signals and exit status are its own.
+if (process.execve !== undefined) process.execve(binary, [binary, ...args], process.env);
+
+const child = spawn(binary, args, { stdio: "inherit" });
+for (const signal of /** @type {const} */ (["SIGINT", "SIGTERM", "SIGHUP"]))
+	process.on(signal, () => {
+		// The terminal sends Ctrl-C to the CLI too, which must not get it twice.
+		if (signal !== "SIGINT" || !isatty(0)) child.kill(signal);
+	});
+child.once("error", (error) => fail(`could not start ${binary}: ${error.message}`));
+child.once("exit", (status, signal) => {
+	if (signal === null) process.exit(status ?? 1);
+	process.removeAllListeners(signal);
+	process.kill(process.pid, signal);
 });
-if (result.error !== undefined) {
-	console.error(`Could not start Maligator: ${result.error.message}`);
-	process.exit(1);
-}
-if (result.signal !== null) {
-	process.kill(process.pid, result.signal);
-}
-process.exit(result.status ?? 1);
