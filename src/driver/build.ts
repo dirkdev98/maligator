@@ -271,8 +271,12 @@ export interface BuildOptions {
 	 * CLI's job.
 	 */
 	readonly config?: string;
-	/** A fixture entry object linked with the compiled program and runtime pack. */
-	readonly entryObject?: Uint8Array;
+	/** A fixture's own `main`, linked with the compiled program and runtime pack. */
+	readonly fixtureEntry?: {
+		readonly object: Uint8Array;
+		/** What it needs of the system besides the names the pack lists for itself. */
+		readonly linkArgs: ReadonlyArray<string>;
+	};
 	/** Publish the live values at collecting boundaries. */
 	readonly preciseRoots?: true;
 	/**
@@ -900,7 +904,9 @@ export async function build(
 						packKey(product.pack),
 						pinnedLinker().digest,
 						product.request.target,
-						...(options.entryObject === undefined ? [] : [sha256(options.entryObject)]),
+						...(options.fixtureEntry === undefined
+							? []
+							: [sha256(options.fixtureEntry.object)]),
 						...(product.runtimeCompiler === undefined ? [] : ["runtime-compiler"]),
 						...(product.hidesShadowRealm ? [SHADOW_REALM_DISABLED] : []),
 					]
@@ -1080,7 +1086,7 @@ function productOf(
 	if (options.ffi !== undefined && (kind === "portable" || placement !== "production"))
 		throw new Error(FFI_NATIVE_LINK_REQUIRED);
 	if (
-		options.entryObject !== undefined &&
+		options.fixtureEntry !== undefined &&
 		(kind !== "native" || placement !== "production")
 	)
 		throw new Error("a fixture entry object requires a native production link");
@@ -3861,8 +3867,8 @@ class BuildRun {
 		);
 		if (this.#assetTable !== undefined)
 			inputs.push(store.putBlob(assetTableObject(native.pack, this.#assetTable)).path);
-		if (options.entryObject !== undefined)
-			inputs.push(store.putBlob(options.entryObject).path);
+		if (options.fixtureEntry !== undefined)
+			inputs.push(store.putBlob(options.fixtureEntry.object).path);
 		if (native.runtimeCompiler !== undefined) inputs.push(native.runtimeCompiler.archive);
 		for (const input of [...inputs, ...native.pack.linkInputs]) {
 			trace.count("linkInputs");
@@ -3907,7 +3913,7 @@ class BuildRun {
 			});
 		const product =
 			ffi === undefined
-				? await publish([], [], false)
+				? await publish([], options.fixtureEntry?.linkArgs ?? [], false)
 				: await ffi.link(this.#ffiExports(ffi, modules), publish);
 		// Modeled now, so the next edit's patch does not pay for it.
 		if (development) trace.stage("model-image", () => this.#openImage(product.digest));
@@ -4197,7 +4203,7 @@ class BuildRun {
 		// the pack provides.
 		const reached = [
 			...modules,
-			...(options.entryObject === undefined
+			...(options.fixtureEntry === undefined
 				? []
 				: [
 						{ id: "the C entry object", globals: GLOBAL_OBJECT_USE, languageMembers: [] },

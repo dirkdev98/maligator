@@ -1,6 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { macosSdk, sdkLinkArguments } from "./apple-sdk.ts";
 import { locatePack } from "./application-build.ts";
 import { projectAliases } from "./build-config-values.ts";
 import type { ResolvedBuildConfig } from "./build-config.ts";
@@ -38,6 +39,9 @@ function report(line: string): void {
 
 // The native tests expose a synchronous harness. Isolate the asynchronous driver so
 // the parent never has to synchronize with its own compiler or linker callbacks.
+const scratch = mkdtempSync(
+	path.join(process.env.MAL_TEST_ARTIFACT_DIRECTORY ?? tmpdir(), "mal-fixture-entry-"),
+);
 try {
 	const {
 		fixture,
@@ -72,30 +76,26 @@ try {
 		profileEnabled,
 	});
 	function compileEntry(source: string, fixtureSource?: string): Uint8Array {
-		const scratch = mkdtempSync(
-			path.join(
-				process.env.MAL_TEST_ARTIFACT_DIRECTORY ?? tmpdir(),
-				"mal-fixture-entry-",
-			),
+		const object = path.join(scratch, "main.o");
+		compilePackEntry(
+			pack,
+			source,
+			object,
+			fixtureSource === undefined ? [] : [`-DMAL_POC_FIXTURE_SOURCE="${fixtureSource}"`],
 		);
-		try {
-			const object = path.join(scratch, "main.o");
-			compilePackEntry(
-				pack,
-				source,
-				object,
-				fixtureSource === undefined
-					? []
-					: [`-DMAL_POC_FIXTURE_SOURCE="${fixtureSource}"`],
-			);
-			return readFileSync(object);
-		} finally {
-			rmSync(scratch, { recursive: true, force: true });
-		}
+		return readFileSync(object);
 	}
 	const source = mainFile === undefined ? undefined : path.resolve(projectRoot, mainFile);
-	const entryObject =
-		product === "native" && source !== undefined ? compileEntry(source) : undefined;
+	const fixtureEntry =
+		product === "native" && source !== undefined
+			? {
+					object: compileEntry(source),
+					linkArgs:
+						process.platform === "darwin"
+							? sdkLinkArguments(macosSdk(process.env).path, path.join(scratch, "sdk"))
+							: [],
+				}
+			: undefined;
 	const ffi = await prepareNativeFfi(config, definitions, pack);
 	const testCommand = parseCliArgs(["test"]);
 	if (testCommand.kind !== "test") throw new Error("expected fixture test defaults");
@@ -114,7 +114,7 @@ try {
 		aliases: projectAliases(config, projectRoot),
 		output,
 		...(product === "native"
-			? { pack, target, entryObject }
+			? { pack, target, fixtureEntry }
 			: config.engine.eval === true
 				? { pack }
 				: {}),
@@ -129,14 +129,14 @@ try {
 	});
 	let runner: string | undefined;
 	if (product === "portable") {
-		const fixtureEntry =
+		const runnerEntry =
 			source === undefined
 				? undefined
 				: compileEntry(
 						path.resolve(import.meta.dirname, "../runtime/pack/fixture_entry.c"),
 						source,
 					);
-		runner = runnerForImage(prepareRunner(pack, fixtureEntry), readFileSync(output));
+		runner = runnerForImage(prepareRunner(pack, runnerEntry), readFileSync(output));
 	}
 	let measurement: FixtureBuildResponse["measurement"];
 	if (measure) {
@@ -160,4 +160,6 @@ try {
 		report(error instanceof Error ? error.message : String(error));
 	}
 	process.exitCode = 1;
+} finally {
+	rmSync(scratch, { recursive: true, force: true });
 }
