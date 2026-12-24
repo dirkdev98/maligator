@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import * as path from "node:path";
 import { LINKER_EXECUTABLE } from "../linker-release.ts";
+import { atProcessEnd } from "../process-scratch.ts";
 import type { Trace } from "./trace.ts";
 
 /**
@@ -60,12 +61,17 @@ export function launchAsync(
 	const startMs = trace.now();
 	return new Promise((resolve, reject) => {
 		const child = spawn(tool, args, { stdio: ["ignore", "pipe", "pipe"] });
+		const ended = atProcessEnd(() => child.kill());
 		let stdout = "";
 		let stderr = "";
 		child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
 		child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
-		child.on("error", reject);
+		child.on("error", (error) => {
+			ended();
+			reject(error);
+		});
 		child.on("close", (status) => {
+			ended();
 			logLaunch(trace, purpose, [tool, ...args], startMs, status);
 			resolve({ status, stdout, stderr });
 		});

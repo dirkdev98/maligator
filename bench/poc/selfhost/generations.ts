@@ -600,10 +600,9 @@ const PLANS: Record<EntryName, EntryPlan> = {
 					"--name",
 					build.name,
 					"--verbose",
-					...(build.helpers > 0
-						? ["--compile-concurrency", String(build.helpers + 1)]
-						: []),
-					...(build.persist === "full" ? ["--persist"] : []),
+					"--jobs",
+					String(build.helpers + 1),
+					...(build.persist === "full" ? [] : ["--no-cache"]),
 				],
 				// The public CLI builds the project in its working directory.
 				cwd: project,

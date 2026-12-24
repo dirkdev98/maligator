@@ -265,9 +265,10 @@ Maligator keeps reusable inputs separate from project outputs:
 <user-cache>/maligator/v1/work/                          disposable compiler/Cargo scratch
 <user-cache>/maligator/v1/zig/local/                     Zig cross-build objects and manifests
 <user-cache>/maligator/v1/zig/global/                    Zig's shared runtime and libraries
-<project>/.cache/mal-build/production/                   executables `build` and `run` link
-<project>/.cache/mal-build/development/                  executables `dev` links
-<project>/.cache/mal-build/definitions/                  programs of configs and contracts that compute their value
+<user-cache>/maligator/v1/programs/                      executables `run`, `dev`, `test` and computed configs start
+<project>/.cache/mal-build/production/                   executables `build` links
+<project>/.cache/mal-build/test/                         entries of test programs
+<project>/.cache/mal-build/definitions/                  entries of configs and contracts that compute their value
 ```
 
 The user cache follows the platform convention (`~/Library/Caches` on macOS,
@@ -282,17 +283,16 @@ recorded as metadata, not used as a blanket invalidation key.
 ## The record store
 
 The compiler keeps a content-addressed record per module, function and object in
-`compiler-store`. `dev` and `test` always keep records; `build` and `run` do with
-`--persist`, and otherwise use a temporary store. An edit compiles again only what its
-input records changed. A key covers the compiler's own sources, so another version never
-reads old records. `npm run driver -- build --store <dir> --persist full|keys|off --trace
+`compiler-store`, which every command shares; `--no-cache` uses a temporary store
+instead. An edit compiles again only what its input records changed. A key covers the
+compiler's own sources, so another version never reads old records. `npm run driver -- build --store <dir> --persist full|keys|off --trace
 <file.json>` shows what a build reused.
 
 ## Compiler helpers
 
-The coordinator compiles alone unless you ask for more. `--compile-concurrency 2` or `3`
-sets the number of participants, and `--compile-auto` starts helper threads once queued
-work outweighs their startup. Output doesn't depend on the number of helpers.
+The coordinator starts helper threads once queued work outweighs their startup, up to
+what `--jobs`, the cores and the memory allow. Output doesn't depend on the number of
+helpers.
 
 ## Runtime artifacts
 

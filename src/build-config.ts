@@ -112,48 +112,27 @@ const CONFIG_SCHEMA: ObjectSchema = {
 const DEFAULT_CONFIG_NAME = "maligator.build.ts";
 const CONFIG_KIND: DefinitionKind = { label: DEFAULT_CONFIG_NAME, helper: "defineBuild" };
 
-/** A resolved build config and what it was computed from. */
-export interface LoadedBuildConfig {
-	readonly config: ResolvedBuildConfig;
-	/**
-	 * The config file and every file its value was compiled from, empty without a
-	 * config; a watch loads the config again when one changes. Files the config opens
-	 * while it runs are not among them.
-	 */
-	readonly files: ReadonlyArray<string>;
-}
-
 /**
  * Load and resolve the build config, the one way every command does. With
  * `configPath`, that file must exist; otherwise `maligator.build.ts` in the project
  * root is used if present, and the product defaults apply without one. A config that
  * is not one literal object runs as a program on every call (see `loadDefinition`).
  * Throws `BuildConfigError` on a missing explicit path, a failed or invalid
- * definition, an unknown key, or a wrong value type.
+ * definition, an unknown key, or a wrong value type. `host.observe` hears of the
+ * default file's absence too, since creating it changes the config.
  */
 export async function loadBuildConfig(
 	configPath: string | undefined,
 	host: DefinitionHost,
-): Promise<LoadedBuildConfig> {
-	let resolvedPath: string | undefined;
-	if (configPath !== undefined) {
-		resolvedPath = path.resolve(host.projectRoot, configPath);
-		if (!existsSync(resolvedPath)) {
-			throw new BuildConfigError(`config file not found: ${resolvedPath}`);
-		}
-	} else {
-		const candidate = path.join(host.projectRoot, DEFAULT_CONFIG_NAME);
-		if (existsSync(candidate)) {
-			resolvedPath = candidate;
-		}
+): Promise<ResolvedBuildConfig> {
+	const file = path.resolve(host.projectRoot, configPath ?? DEFAULT_CONFIG_NAME);
+	if (!existsSync(file)) {
+		host.observe?.([{ path: file, digest: null }]);
+		if (configPath !== undefined)
+			throw new BuildConfigError(`config file not found: ${file}`);
+		return resolveBuildConfig({});
 	}
-
-	if (resolvedPath === undefined) {
-		return { config: resolveBuildConfig({}), files: [] };
-	}
-
-	const { value, files } = await loadDefinition(resolvedPath, CONFIG_KIND, host);
-	return { config: resolveConfigValue(value), files };
+	return resolveConfigValue(await loadDefinition(file, CONFIG_KIND, host));
 }
 
 /**

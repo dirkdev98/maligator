@@ -14,17 +14,30 @@ import {
 	ApplicationBuildError,
 	applicationTarget,
 	locatePack,
+	residentStore,
 	WatchedFfi,
 	withApplicationBuildErrors,
 } from "./application-build.ts";
 import type { ApplicationBuildContext } from "./application-build.ts";
 import { CommandProducers } from "./asset-producers.ts";
 import { projectAliases } from "./build-config-values.ts";
-import { compilerStoreDirectory, maligatorBuildDirectory } from "./cache-root.ts";
+import {
+	createCacheArtifactScope,
+	discardPrograms,
+	releaseCacheArtifactScope,
+	withCacheArtifactScope,
+} from "./cache-management.ts";
+import type { CacheArtifactScope } from "./cache-management.ts";
+import { maligatorBuildDirectory, maligatorCacheDirectory } from "./cache-root.ts";
 import type { TestCommand } from "./cli.ts";
 import { CompilerUnavailableError } from "./compiler-unavailable.ts";
 import type { BuildOptions, BuildSession } from "./driver/build.ts";
 import { executionTarget, resolveExecution } from "./platform/execution.ts";
+import {
+	atProcessEnd,
+	removeAtProcessEnd,
+	removeBeforeProcessEnd,
+} from "./process-scratch.ts";
 import { discoverTestFiles } from "./testing/discovery.ts";
 import type { TestFailure, TestRunResult } from "./testing/protocol.ts";
 import { scheduleTestJobs } from "./testing/scheduler.ts";
@@ -65,7 +78,7 @@ export interface TestProbe {
 }
 
 interface TestProduct {
-	readonly options: BuildOptions;
+	readonly options: Omit<BuildOptions, "schedule">;
 	readonly resultFile: string;
 }
 
@@ -135,6 +148,7 @@ async function executeTests(
 			if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
 		}
 	};
+	const ended = atProcessEnd(stop);
 	abort.addEventListener("abort", stop, { once: true });
 	if (abort.aborted) stop();
 	let timedOut = false;
@@ -182,6 +196,7 @@ async function executeTests(
 	} finally {
 		clearTimeout(deadline);
 		abort.removeEventListener("abort", stop);
+		ended();
 		stop();
 	}
 }
@@ -253,7 +268,8 @@ export async function runApplicationTests(request: TestRequest): Promise<number>
 	if (initialFiles.length === 0 && !command.watch)
 		throw new ApplicationBuildError("no test files found");
 	const { target } = await applicationTarget(command);
-	const { build, BuildSession: Session } = await import("./driver/build.ts");
+	const [{ build, BuildSession: Session }, { automaticPolicy, sharedPolicy }] =
+		await Promise.all([import("./driver/build.ts"), import("./driver/pool.ts")]);
 	const pack = await locatePack(request, target, config.engine);
 	const shuffleSeed =
 		command.shuffle === true ? randomInt(2 ** 32) : (command.shuffle ?? null);
@@ -262,18 +278,16 @@ export async function runApplicationTests(request: TestRequest): Promise<number>
 		config,
 		{
 			compiled: true,
-			optimization: command.profile ? "full" : "development",
+			optimization: "development",
 			target: executionTarget(target),
 		},
 		shuffleSeed,
 	);
 	if (shuffleSeed !== null) await writeOutput(`Shuffle seed: ${shuffleSeed}`);
 	const producers = new CommandProducers("test", report);
-	if (command.profile)
-		report(
-			"Running the native test executable with profiling instrumentation unavailable",
-		);
-	const options: Omit<BuildOptions, "entry" | "output"> = {
+	const cache = maligatorCacheDirectory();
+	const options: Omit<BuildOptions, "entry" | "schedule"> = {
+		output: { cache, program: "tests" },
 		pack,
 		projectRoot,
 		target,
@@ -283,22 +297,19 @@ export async function runApplicationTests(request: TestRequest): Promise<number>
 		primordials: config.engine.primordials,
 		realms: config.engine.realms,
 		engine: config.engine,
-		store: compilerStoreDirectory(),
+		store: residentStore(command),
 		persistence: "full",
-		schedule: {
-			helpers: command.isolation ? 0 : command.compileConcurrency - 1,
-			coordinatorCompiles: true,
-			spawn: "eager",
-		},
 		assetProducers: producers,
 	};
 	const directory = path.join(maligatorBuildDirectory(projectRoot), "test");
 	mkdirSync(directory, { recursive: true });
 	const scratch = mkdtempSync(path.join(directory, "session-"));
+	removeAtProcessEnd(scratch);
 	const controller = new AbortController();
-	const stop = () => controller.abort();
-	process.on("SIGINT", stop);
-	process.on("SIGTERM", stop);
+	const stop = () => {
+		controller.abort();
+		for (const session of sessions.values()) session.cancel();
+	};
 
 	const prepare = (
 		files: ReadonlyArray<string>,
@@ -316,21 +327,26 @@ export async function runApplicationTests(request: TestRequest): Promise<number>
 			options: {
 				...options,
 				entry,
-				output: path.join(scratch, id),
 				...(ffi === undefined ? {} : { ffi }),
 			},
 			resultFile: path.join(scratch, `${id}.json`),
 		};
 	};
 	const sessions = new Map<string, BuildSession>();
-	const compile = async (product: TestProduct) => {
+	const compile = async (
+		product: TestProduct,
+		schedule: BuildOptions["schedule"],
+		scope: CacheArtifactScope,
+	) => {
 		let session = sessions.get(product.options.entry);
 		if (session === undefined && (command.watch || probe !== undefined)) {
 			session = new Session();
 			sessions.set(product.options.entry, session);
 		}
 		const outcome = await withApplicationBuildErrors(() =>
-			build(product.options, undefined, session),
+			withCacheArtifactScope(scope, () =>
+				build({ ...product.options, schedule }, undefined, session),
+			),
 		);
 		if (command.verbose) report(`${outcome.mode}: ${outcome.product.path}`);
 		probe?.onBuilt(outcome.product.path, session?.stored?.head.observations ?? []);
@@ -340,17 +356,48 @@ export async function runApplicationTests(request: TestRequest): Promise<number>
 	try {
 		const libraries = new WatchedFfi(request, pack);
 		let failedFiles: ReadonlySet<string> = new Set();
-		const run = async (files: ReadonlyArray<string>, explicit = false) => {
+		/** Keeps the programs of one run until it ends. */
+		const inScope = async (work: (scope: CacheArtifactScope) => Promise<number>) => {
+			const scope = createCacheArtifactScope(cache);
+			try {
+				return await work(scope);
+			} finally {
+				releaseCacheArtifactScope(scope);
+			}
+		};
+		let replaced: ReadonlyArray<string> = [];
+		const run = async (
+			files: ReadonlyArray<string>,
+			explicit: boolean,
+			scope: CacheArtifactScope,
+		) => {
 			const start = performance.now();
 			const ffi = await libraries.current();
 			const groups = command.isolation === "file" ? files.map((file) => [file]) : [files];
 			const products = groups.map((group) => prepare(group, ffi));
-			const built = await scheduleTestJobs(
-				products,
-				command.isolation === "file" ? command.compileConcurrency : 1,
-				compile,
-				() => !controller.signal.aborted,
-			);
+			// The first program alone may use every core, and leaves the modules that all of
+			// them share in the store. Only then are the others worth building side by side.
+			const [first, ...others] = products;
+			const { concurrent, schedule } = sharedPolicy(others.length, command.jobs);
+			const programs = [
+				await compile(first!, automaticPolicy(command.jobs), scope),
+				...(
+					await scheduleTestJobs(
+						others,
+						concurrent,
+						(product) => compile(product, schedule, scope),
+						() => !controller.signal.aborted,
+					)
+				).values(),
+			];
+			if (command.watch) {
+				const built = new Set(programs.map(({ executable }) => executable));
+				discardPrograms(
+					cache,
+					replaced.filter((program) => !built.has(program)),
+				);
+				replaced = [...built];
+			}
 			if (!explicit && command.watch) {
 				const active = new Set(products.map((product) => product.options.entry));
 				for (const [entry, session] of sessions) {
@@ -361,7 +408,7 @@ export async function runApplicationTests(request: TestRequest): Promise<number>
 			}
 			let bailed = false;
 			const results = await scheduleTestJobs(
-				[...built.values()],
+				programs,
 				command.executionConcurrency ?? 1,
 				async ({ executable, resultFile }) => {
 					const result = await executeTests(
@@ -384,14 +431,18 @@ export async function runApplicationTests(request: TestRequest): Promise<number>
 			failedFiles = summary.failedFiles;
 			return summary.failed === 0 ? 0 : 1;
 		};
-		if (!command.watch) return await run(initialFiles);
+		// A signal ends this process, and `atProcessEnd` what it started.
+		if (!command.watch) return await inScope((scope) => run(initialFiles, false, scope));
+		// Once, so that a second Ctrl-C ends a shutdown that takes too long.
+		process.once("SIGINT", stop);
+		process.once("SIGTERM", stop);
 		const { watchBuilds } = await import("./driver/watch.ts");
 		const watch = watchBuilds(
 			{
 				options: {
 					store: options.store,
 					entry: path.join(projectRoot, "package.json"),
-					output: path.join(scratch, "watch"),
+					output: options.output,
 				},
 				additionalSessions: () => sessions.values(),
 				watchRoot: projectRoot,
@@ -411,7 +462,11 @@ export async function runApplicationTests(request: TestRequest): Promise<number>
 								failedFiles.has(path.relative(projectRoot, file)),
 							);
 						const status =
-							files.length > 0 ? await run(files, trigger.reason === "command") : 0;
+							files.length === 0
+								? 0
+								: await inScope((scope) =>
+										run(files, trigger.reason === "command", scope),
+									);
 						if (command.status)
 							report(
 								`Test watch generation ${generation}: ${status === 0 ? "passed" : "failed"}`,
@@ -449,7 +504,7 @@ export async function runApplicationTests(request: TestRequest): Promise<number>
 				...[...sessions.values()].map((session) => session.close()),
 			]);
 		} finally {
-			rmSync(scratch, { recursive: true, force: true });
+			removeBeforeProcessEnd(scratch);
 		}
 	}
 }

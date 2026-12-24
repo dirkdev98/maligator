@@ -7,7 +7,6 @@ import {
 	mkdtempSync,
 	openSync,
 	readFileSync,
-	rmSync,
 	statSync,
 } from "node:fs";
 import type { Dirent } from "node:fs";
@@ -124,6 +123,7 @@ import {
 	resolveExecution,
 } from "../platform/execution.ts";
 import type { Execution } from "../platform/execution.ts";
+import { removeAtProcessEnd, removeBeforeProcessEnd } from "../process-scratch.ts";
 import {
 	fileIdentity,
 	identityOf,
@@ -794,6 +794,7 @@ export class BuildSession {
 	#scheduler: Scheduler | undefined;
 	#scratch: string | undefined;
 	#notified: Set<string> | "any" | undefined;
+	#cancelled = false;
 
 	/** The head of the product this session last committed. */
 	get stored(): StoredHead | undefined {
@@ -823,6 +824,15 @@ export class BuildSession {
 		if (files.length === 0) this.#notified = "any";
 		else if (this.#notified !== "any")
 			this.#notified = new Set([...(this.#notified ?? []), ...files]);
+	}
+
+	/** Nobody waits for this session's builds anymore, so the running one stops at its next checkpoint. */
+	cancel(): void {
+		this.#cancelled = true;
+	}
+
+	get cancelled(): boolean {
+		return this.#cancelled;
 	}
 
 	/** What `notify` named since the last call, for the build to check. */
@@ -911,7 +921,10 @@ export class BuildSession {
 
 	storeRoot(options: BuildOptions): string {
 		if (options.persistence === "full") return options.store;
-		this.#scratch ??= mkdtempSync(path.join(tmpdir(), "mal-build-"));
+		if (this.#scratch === undefined) {
+			this.#scratch = mkdtempSync(path.join(tmpdir(), "mal-build-"));
+			removeAtProcessEnd(this.#scratch);
+		}
 		return this.#scratch;
 	}
 
@@ -930,7 +943,7 @@ export class BuildSession {
 
 	async close(): Promise<void> {
 		await this.#scheduler?.close();
-		if (this.#scratch) rmSync(this.#scratch, { recursive: true, force: true });
+		if (this.#scratch) removeBeforeProcessEnd(this.#scratch);
 	}
 }
 
@@ -3605,6 +3618,7 @@ class BuildRun {
 	#stopIfStale(): void {
 		const { destination, session, trace } = this.#c;
 		const stale = () => {
+			if (session.cancelled) return new Error(`${destination.label} was cancelled`);
 			const superseded = destination.superseded();
 			if (superseded !== undefined) return superseded;
 			const notified = session.takeNotified();
@@ -4018,6 +4032,7 @@ class BuildRun {
 				order: modules.flatMap((node) => this.#symbols(node)),
 				sourceRoot: sourceRoot(this.#rootDirectory),
 				store,
+				threads: options.schedule.linkerThreads,
 				...(reserve === undefined ? {} : { reserve }),
 			});
 		const product =

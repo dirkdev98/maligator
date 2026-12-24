@@ -22,26 +22,24 @@ Reports the compiler, planned Zig download, and Rust tools for preparing the run
 
 ```shell
 maligator build [entry] [--config path] [--name name]
-  [--target rust-triple] [--production] [--compile-concurrency 1..3]
-  [--artifact directory] [--compile-auto] [--persist] [--profile] [--verbose]
+  [--target rust-triple] [--production] [--artifact directory]
+  [--jobs count] [--no-cache] [--profile] [--verbose]
 ```
 
 Compiles a native executable. Stdout contains the executable path, or the artifact directory when you pass `--artifact`. Progress goes to stderr. An explicit entry overrides `config.entry`, and `--name` overrides `outputName`. Without either name, uses the unscoped package name or project directory. The executable is `.cache/mal-build/production/<name>` in the project root, or `.cache/mal-build/production/<rust-triple>/<name>` for a target other than the host.
 
 A program the compiler rejects fails with exit status 1 and one `file:line:column: message` line per diagnostic on stderr, and publishes no executable. Diagnostic paths are relative to the package root.
 
-| Flag                    | Behavior                                                                                                                                               |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `--target`              | `aarch64-apple-darwin`, `aarch64-unknown-linux-gnu` or `x86_64-unknown-linux-gnu`. Defaults to the host.                                               |
-| `--production`          | Record production intent in `execution`. Required by `--artifact` and `--compile-concurrency`.                                                         |
-| `--artifact`            | Write a deployable directory. Requires `--production` and an absent or empty destination.                                                              |
-| `--compile-concurrency` | Use 1..3 compiler participants, including the coordinator. Requires `--production`.                                                                    |
-| `--compile-auto`        | Start up to three helpers, seven natively, once there is enough queued work and CPU capacity. Mutually exclusive with `--compile-concurrency`.         |
-| `--persist`             | Read and write compiler records for reuse across invocations.                                                                                          |
-| `--profile`             | Link the sampling runtime. Needs a source checkout. See the [profiling reference](https://github.com/dirkdev98/maligator/blob/main/docs/profiling.md). |
-| `--verbose`             | Report the build outcome, driver time, and compiler helpers started.                                                                                   |
+| Flag                   | Behavior                                                                                                                                               |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--target`             | `aarch64-apple-darwin`, `aarch64-unknown-linux-gnu` or `x86_64-unknown-linux-gnu`. Defaults to the host.                                               |
+| `--production`         | Record production intent in `execution`. Required by `--artifact`.                                                                                     |
+| `--artifact`           | Write a deployable directory. Requires `--production` and an absent or empty destination.                                                              |
+| `--profile`            | Link the sampling runtime. Needs a source checkout. See the [profiling reference](https://github.com/dirkdev98/maligator/blob/main/docs/profiling.md). |
+| `--jobs`, `--no-cache` | See [compiler records and cores](#compile).                                                                                                            |
+| `--verbose`            | Report the build outcome, driver time, and compiler helpers started.                                                                                   |
 
-By default the coordinator compiles alone and the compiler uses temporary storage. To time a complete build from process entry through exit, use `/usr/bin/time -p maligator build [entry]`. The verbose driver time starts after runtime-pack lookup and module loading.
+To time a complete build from process entry through exit, use `/usr/bin/time -p maligator build [entry]`. The verbose driver time starts after runtime-pack lookup and module loading.
 
 Use `engine.primordials` to choose locked or mutable built-ins and `engine.regexp`, `engine.temporal`, and `engine.intl` to choose [language components](/guides/build-configuration#select-features-and-host-apis).
 
@@ -54,18 +52,30 @@ Builds link against a runtime pack prepared for the target. The CLI in a source 
 ## run {#run}
 
 ```shell
-maligator run [entry] [--config path] [--compile-auto] [--persist] [--verbose] [-- args...]
+maligator run [entry] [--config path] [--jobs count] [--no-cache] [--verbose] [-- args...]
 ```
 
-Uses the same compiler defaults as `build` and runs the executable in the current directory with the arguments after `--`. `run` propagates the application's exit status or terminating signal and reports unsuccessful exits on stderr. It runs host executables only, on macOS arm64 and Linux arm64 and x64. A config is optional when you pass the entry explicitly. External timing of `run` includes application execution.
+Compiles the entry like `build` and then becomes the application: it keeps the process id, environment, working directory and standard streams, and gets the arguments after `--`. Exit status and signals are therefore the application's own. A program that does not compile starts nothing. Nothing is written to the project except under `.cache`; the executable stays in the user cache while the application runs. A config is optional when you pass the entry explicitly.
+
+## Compiler records and cores {#compile}
+
+`build`, `run`, `dev` and `test` share what they compile through the user cache, so a command compiles only what changed since any of them last did. An unchanged application is not linked again either. The output is the same with an empty cache.
+
+| Flag             | Behavior                                                                                                                                                     |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--jobs <count>` | Compile and link with at most this many CPU cores. The default is every core; compiler threads start only for enough work. The output does not depend on it. |
+| `--no-cache`     | Compile everything again, without reading or keeping compiler records.                                                                                       |
 
 ## dev {#dev}
 
 ```shell
-maligator dev [entry] [--config path] [--status] [--verbose] [-- args...]
+maligator dev [entry] [--config path] [--jobs count] [--no-cache]
+  [--status] [--verbose] [-- args...]
 ```
 
 Builds the entry and runs it as a child process with the current directory and terminal streams. Everything after `--` reaches the application unchanged. The compiler stays active and rebuilds when an observed input changes. A successful rebuild restarts the process. A compile error prints its source location and leaves the last successful process running.
+
+The build config is loaded again when it, or a file it imports, changes. Editing the application never runs it again.
 
 `--status` streams generation states on stderr. `--verbose` includes the watched root and driver build summary. Ctrl+C and SIGTERM stop the watcher and application. See [development](/guides/development) for readiness and restarts.
 
@@ -74,7 +84,7 @@ Builds the entry and runs it as a child process with the current directory and t
 ```shell
 maligator test [path ...] [--config path] [--run name]
   [--shuffle [seed]] [--repeat count] [--timeout milliseconds] [--bail]
-  [--isolate] [--compile-concurrency count] [--concurrency count]
+  [--isolate] [--concurrency count] [--jobs count] [--no-cache]
   [--watch] [--watch-failed] [--status] [--verbose]
 ```
 

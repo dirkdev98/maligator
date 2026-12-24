@@ -104,7 +104,6 @@ try {
 	);
 	const testCommand = parseCliArgs(["test"]);
 	if (testCommand.kind !== "test") throw new Error("expected fixture test defaults");
-	testCommand.profile = profileEnabled === true;
 	const entry = path.resolve(projectRoot, fixture);
 	const optimization = production ? "full" : "development";
 	const { mode, trace } = await build({

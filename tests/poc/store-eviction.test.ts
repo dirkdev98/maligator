@@ -226,7 +226,7 @@ describe.skipIf(!buildsNative)("an FFI module whose archive was evicted", () => 
 		const product = () => {
 			const built = spawnSync(
 				process.execPath,
-				[path.resolve(import.meta.dirname, "../../src/index.ts"), "build", "--persist"],
+				[path.resolve(import.meta.dirname, "../../src/index.ts"), "build"],
 				{ cwd: graph.root, env, encoding: "utf8" },
 			);
 			expect(built.status, built.stderr).toBe(0);

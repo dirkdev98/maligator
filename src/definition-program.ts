@@ -6,7 +6,6 @@ import {
 	mkdtempSync,
 	readFileSync,
 	renameSync,
-	rmSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,11 +15,32 @@ import { locatePack, withApplicationBuildErrors } from "./application-build.ts";
 import type { RuntimePackLocator } from "./application-build.ts";
 import { BuildConfigError } from "./build-config-error.ts";
 import { resolveBuildConfig } from "./build-config-values.ts";
-import { compilerStoreDirectory, maligatorBuildDirectory } from "./cache-root.ts";
+import {
+	createCacheArtifactScope,
+	releaseCacheArtifactScope,
+	withCacheArtifactScope,
+} from "./cache-management.ts";
+import {
+	compilerStoreDirectory,
+	maligatorBuildDirectory,
+	maligatorCacheDirectory,
+} from "./cache-root.ts";
+import type { CompileOptions } from "./cli.ts";
 import { CompilerUnavailableError } from "./compiler-unavailable.ts";
 import type { DefinitionPath, DefinitionResult } from "./definition-program/deliver.ts";
 import { executionTarget, resolveExecution } from "./platform/execution.ts";
+import {
+	atProcessEnd,
+	removeAtProcessEnd,
+	removeBeforeProcessEnd,
+} from "./process-scratch.ts";
 import { nativeRustTarget } from "./toolchain.ts";
+
+/** A file a definition was computed from, with the digest it had, or null when absent. */
+export interface ObservedFile {
+	readonly path: string;
+	readonly digest: string | null;
+}
 
 /** What compiling and running a definition program takes from the command that loads it. */
 export interface DefinitionHost {
@@ -31,17 +51,16 @@ export interface DefinitionHost {
 	readonly environment: NodeJS.ProcessEnv;
 	/** Receives progress, such as a runtime pack being prepared, on stderr. */
 	readonly report: (line: string) => void;
-}
-
-/** A definition module's default export and the files it was computed from. */
-export interface LoadedDefinition {
-	readonly value: unknown;
+	/** How the command compiles, which includes a definition's program. */
+	readonly compile?: CompileOptions;
 	/**
-	 * Every file the value was compiled from, and each checked absence that would change
-	 * what an import resolves to. A watch loads the definition again when one changes.
-	 * Files the definition opens while it runs are not among them.
+	 * Receives every file a definition is computed from, and each checked absence that
+	 * would change what an import resolves to, also when loading it fails. Files that the
+	 * definition opens while it runs are not among them.
 	 */
-	readonly files: ReadonlyArray<string>;
+	readonly observe?: (files: ReadonlyArray<ObservedFile>) => void;
+	/** Ends a definition's program early. */
+	readonly signal?: AbortSignal;
 }
 
 /** The sources every definition program compiles besides the project's own. */
@@ -123,7 +142,7 @@ export async function runDefinitionProgram(
 	file: string,
 	label: string,
 	host: DefinitionHost,
-): Promise<LoadedDefinition> {
+): Promise<unknown> {
 	const target = await hostTarget();
 	const defaults = resolveBuildConfig({});
 	const pack = await locatePack(host, target, defaults.engine, {
@@ -139,18 +158,25 @@ export async function runDefinitionProgram(
 		writeFileSync(temporary, source);
 		renameSync(temporary, entry);
 	}
-	const { build, BuildSession } = await import("./driver/build.ts");
+	const [{ build, BuildSession }, { automaticPolicy }, { embeddedLibrarySource }] =
+		await Promise.all([
+			import("./driver/build.ts"),
+			import("./driver/pool.ts"),
+			import("#driver/embedded"),
+		]);
+	const cache = maligatorCacheDirectory();
+	const scope = createCacheArtifactScope(cache);
 	const session = new BuildSession();
-	const outcome = await withApplicationBuildErrors(() =>
+	const compile = () =>
 		build(
 			{
 				entry,
-				output: path.join(directory, id),
+				output: { cache, program: "definition" },
 				conditions: defaults.modules.conditions,
 				primordials: defaults.engine.primordials,
 				realms: defaults.engine.realms,
 				engine: defaults.engine,
-				execution: resolveExecution({ kind: "run", profile: false }, defaults, {
+				execution: resolveExecution({ kind: "run" }, defaults, {
 					compiled: true,
 					optimization: "development",
 					target: executionTarget(target),
@@ -158,37 +184,57 @@ export async function runDefinitionProgram(
 				pack,
 				target,
 				store: compilerStoreDirectory(),
-				schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },
-				persistence: "full",
+				schedule: automaticPolicy(host.compile?.jobs),
+				persistence: host.compile?.noCache ? "off" : "full",
 			},
 			undefined,
 			session,
-		),
-	);
-	const files = [
-		...new Set(
-			(session.stored?.head.observations ?? [])
-				.map((observation) => observation.path)
-				.filter(
-					(observed) => observed !== entry && !observed.startsWith(PROGRAM_SOURCES),
-				),
-		),
-	].sort();
-
+		);
 	const scratch = mkdtempSync(path.join(tmpdir(), "mal-definition-"));
+	removeAtProcessEnd(scratch);
 	try {
+		let files: Array<ObservedFile> = [];
+		let program: string;
+		try {
+			const outcome = await withApplicationBuildErrors(() =>
+				withCacheArtifactScope(scope, compile),
+			);
+			program = outcome.product.path;
+		} finally {
+			// A program that does not compile has no head, only what its session read so far.
+			const read =
+				session.stored?.head.observations ??
+				[...session.inputs].map(([observed, { digest }]) => ({ path: observed, digest }));
+			// Only the project's: what the compiler adds is not the user's to change, and an
+			// installed one has no such files.
+			files = read.filter(
+				(observed) =>
+					observed.path !== entry &&
+					!observed.path.startsWith(PROGRAM_SOURCES) &&
+					embeddedLibrarySource(observed.path) === undefined,
+			);
+			host.observe?.(files);
+			await session.close();
+		}
 		const resultFile = path.join(scratch, "result.json");
 		const exit = await new Promise<{
 			code: number | null;
 			signal: NodeJS.Signals | null;
 		}>((resolve, reject) => {
-			const child = spawn(outcome.product.path, [resultFile], {
+			const child = spawn(program, [resultFile], {
 				cwd: host.projectRoot,
 				env: host.environment,
 				stdio: ["ignore", 2, 2],
 			});
+			const stop = () => child.kill();
+			const ended = atProcessEnd(stop);
+			host.signal?.addEventListener("abort", stop);
 			child.once("error", reject);
 			child.once("exit", (code, signal) => resolve({ code, signal }));
+			child.once("close", () => {
+				ended();
+				host.signal?.removeEventListener("abort", stop);
+			});
 		});
 		let text: string | undefined;
 		try {
@@ -209,7 +255,11 @@ export async function runDefinitionProgram(
 				`${label}: ${formatPath(result.rejected.at)} is ${result.rejected.kind}, which a definition can't hold; use JSON data`,
 			);
 		if ("thrown" in result) {
-			const place = placeIn(result.thrown.stack, new Set(files), host.projectRoot);
+			const place = placeIn(
+				result.thrown.stack,
+				new Set(files.map((file) => file.path)),
+				host.projectRoot,
+			);
 			throw new BuildConfigError(
 				`${label}: ${result.thrown.message}${place === undefined ? "" : `\n    at ${place}`}`,
 			);
@@ -218,8 +268,9 @@ export async function runDefinitionProgram(
 		if (exit.code !== 0) throw new BuildConfigError(`${label}: stopped with ${status}`);
 		let value = result.value;
 		for (const at of result.undefinedAt) value = restoreUndefined(value, at);
-		return { value, files };
+		return value;
 	} finally {
-		rmSync(scratch, { recursive: true, force: true });
+		releaseCacheArtifactScope(scope);
+		removeBeforeProcessEnd(scratch);
 	}
 }

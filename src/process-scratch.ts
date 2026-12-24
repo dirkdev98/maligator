@@ -1,45 +1,68 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import * as path from "node:path";
 
-const owned = new Set<string>();
+const ends = new Set<() => void>();
+const removals = new Map<string, () => void>();
+let listening = false;
 
-function removeOwned(): void {
-	for (const directory of owned) rmSync(directory, { recursive: true, force: true });
-	owned.clear();
+function endAll(): void {
+	const pending = [...ends];
+	ends.clear();
+	for (const end of pending) {
+		try {
+			end();
+		} catch {
+			// The rest still has to go, and a process that is ending can't act on it.
+		}
+	}
 }
 
 // Test pools stop their workers with SIGTERM, which skips exit listeners. When no other
-// listener owns the shutdown, remove the scratch and re-raise the signal, so the process
-// still ends the way the signal asked; otherwise the exit listener removes it. This
+// listener owns the shutdown, end what this process owns and re-raise the signal, so the
+// process still ends the way the signal asked; otherwise the exit listener ends it. This
 // listener runs first, before an owner's `once` listener has removed itself, so the
 // count it sees still includes that owner. Node passes the signal name only when it
 // delivers a signal; a `process.emit(signal)` from program code has no default action,
 // so it must not end the process here either.
-function removeOwnedOnSignal(signal: NodeJS.Signals | undefined): void {
+function endOnSignal(signal: NodeJS.Signals | undefined): void {
 	if (signal === undefined || process.listenerCount(signal) > 1) return;
-	process.removeListener(signal, removeOwnedOnSignal);
-	removeOwned();
+	process.removeListener(signal, endOnSignal);
+	endAll();
 	process.kill(process.pid, signal);
 }
 
 /**
- * Removes `directory` when this process exits or a termination signal ends it. Only
- * SIGKILL and crashes skip the removal, so the directory's name must let cache
- * maintenance tell that its process is gone.
+ * Runs `end` when this process exits or a termination signal ends it, unless the function
+ * this returns is called first. Only SIGKILL and crashes skip it.
+ */
+export function atProcessEnd(end: () => void): () => void {
+	if (!listening) {
+		listening = true;
+		process.once("exit", endAll);
+		for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
+			process.prependListener(signal, endOnSignal);
+	}
+	ends.add(end);
+	return () => ends.delete(end);
+}
+
+/**
+ * Removes `directory` when this process ends. After SIGKILL or a crash it stays, so its
+ * name must let cache maintenance tell that its process is gone.
  */
 export function removeAtProcessEnd(directory: string): void {
-	if (owned.size === 0) {
-		process.once("exit", removeOwned);
-		for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
-			process.prependListener(signal, removeOwnedOnSignal);
-	}
-	owned.add(directory);
+	if (removals.has(directory)) return;
+	removals.set(
+		directory,
+		atProcessEnd(() => rmSync(directory, { recursive: true, force: true })),
+	);
 }
 
 /** Removes a path registered with `removeAtProcessEnd` now, and stops tracking it. */
 export function removeBeforeProcessEnd(directory: string): void {
 	rmSync(directory, { recursive: true, force: true });
-	owned.delete(directory);
+	removals.get(directory)?.();
+	removals.delete(directory);
 }
 
 /**

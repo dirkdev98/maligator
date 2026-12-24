@@ -25,7 +25,7 @@ function node(): string {
 function run(command: "run" | "build"): string {
 	const result = spawnSync(
 		process.execPath,
-		[path.join(repositoryRoot, "src/index.ts"), command, "entry.mjs", "--persist"],
+		[path.join(repositoryRoot, "src/index.ts"), command, "entry.mjs"],
 		{ cwd: directory, encoding: "utf-8", timeout: 300_000 },
 	);
 	expect(result.error, result.stderr).toBeUndefined();

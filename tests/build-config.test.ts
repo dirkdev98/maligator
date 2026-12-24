@@ -19,8 +19,8 @@ function tmpdir(): string {
 	return mkdtempSync(path.join(os.tmpdir(), "mal-cfg-"));
 }
 
-async function load(dir: string, configPath?: string) {
-	return (await loadBuildConfig(configPath, literalDefinitionHost(dir))).config;
+function load(dir: string, configPath?: string) {
+	return loadBuildConfig(configPath, literalDefinitionHost(dir));
 }
 
 function writeConfig(dir: string, contents: string): void {
@@ -89,10 +89,13 @@ import type { MaligatorBuildConfig } from "@maligator/cli";
 export default defineBuild({ entry: "src/main.ts", engine: { regexp: false } } satisfies MaligatorBuildConfig);
 `,
 		);
-		expect(await loadBuildConfig(undefined, literalDefinitionHost(dir))).toMatchObject({
-			config: { entry: "src/main.ts", engine: { regexp: false } },
-			files: [file],
+		const read: Array<string> = [];
+		const config = await loadBuildConfig(undefined, {
+			...literalDefinitionHost(dir),
+			observe: (files) => read.push(...files.map((observed) => observed.path)),
 		});
+		expect(config).toMatchObject({ entry: "src/main.ts", engine: { regexp: false } });
+		expect(read).toEqual([file]);
 	});
 
 	it("reads maligator.build.ts from cwd", async () => {

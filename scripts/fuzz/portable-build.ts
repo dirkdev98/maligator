@@ -16,7 +16,7 @@ if (entry === undefined) {
 	process.exit(2);
 }
 try {
-	const { config } = await loadBuildConfig(undefined, {
+	const config = await loadBuildConfig(undefined, {
 		projectRoot: process.cwd(),
 		runtimePack: developmentInstallation(path.join(import.meta.dirname, "../../src"))
 			.runtimePack,

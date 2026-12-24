@@ -291,7 +291,7 @@ it("exports a reduced eval and Intl program with the policy needed to build it",
 			directory,
 		]);
 		expect(
-			(await loadBuildConfig(undefined, literalDefinitionHost(directory))).config.engine,
+			(await loadBuildConfig(undefined, literalDefinitionHost(directory))).engine,
 		).toMatchObject({
 			primordials: "mutable",
 			eval: true,

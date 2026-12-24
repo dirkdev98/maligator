@@ -26,13 +26,16 @@ interface Trigger {
 
 interface WatchContext {
 	readonly options: Pick<BuildOptions, "entry" | "output" | "store">;
-	readonly session?: BuildSession;
+	/** The session of the watched program, which `rebuild` may replace. */
+	readonly session?: () => BuildSession | undefined;
 	readonly additionalSessions?: () => Iterable<BuildSession>;
 	readonly rebuild: (trigger: Trigger, generation: number) => Promise<boolean>;
 	readonly onWatch?: (root: string) => void;
 	readonly onSettled?: (trigger: Trigger, generation: number) => void;
 	readonly observedOnly?: boolean;
 	readonly watchRoot?: string;
+	/** Files besides those the sessions read whose change asks for a rebuild. */
+	readonly extraInputs?: () => ReadonlyArray<string>;
 	readonly extraChangedInputs?: () => ReadonlyArray<string>;
 	readonly acceptEvent?: (file: string) => boolean;
 	/** Keep the build result for the harness even when following the root changes no inputs. */
@@ -86,11 +89,14 @@ const RESCAN_MS = 1000;
  * a rebuild by about that long.
  */
 export function watchBuilds(context: WatchContext, signal: AbortSignal) {
-	const { options, session } = context;
-	const sessions = () => [
-		...(session === undefined ? [] : [session]),
-		...(context.additionalSessions?.() ?? []),
-	];
+	const { options } = context;
+	const sessions = () => {
+		const session = context.session?.();
+		return [
+			...(session === undefined ? [] : [session]),
+			...(context.additionalSessions?.() ?? []),
+		];
+	};
 	const { output } = options;
 	const published =
 		typeof output === "string"
@@ -147,6 +153,7 @@ export function watchBuilds(context: WatchContext, signal: AbortSignal) {
 			return false;
 		if (file.startsWith(`${store}${path.sep}`)) return false;
 		if (sessions().some((active) => active.observes(file))) return true;
+		if (context.extraInputs?.().includes(file)) return true;
 		if (context.observedOnly && built) return false;
 		const name = path.basename(file);
 		return name === "package.json" || /\.m?[jt]s$/.test(name);
@@ -199,7 +206,7 @@ export function watchBuilds(context: WatchContext, signal: AbortSignal) {
 	};
 
 	/**
-	 * Watches each input the committed product read, and only those. kqueue only
+	 * Watches each input the committed product read and each extra input, and only those. kqueue only
 	 * registers a watcher on the next turn of the event loop, so a file replaced before
 	 * then leaves it on an inode no write reaches again: a watcher whose inode the build
 	 * did not read is replaced.
@@ -207,16 +214,17 @@ export function watchBuilds(context: WatchContext, signal: AbortSignal) {
 	const followInputs = () => {
 		const active = sessions();
 		const inputs = new Set(
-			active
-				.flatMap(({ stored }) => [
+			[
+				...(context.extraInputs?.() ?? []),
+				...active.flatMap(({ stored }) => [
 					...(stored?.head.observations ?? [])
 						.filter((entry) => entry.digest !== null)
 						.map((entry) => entry.path),
 					...(stored?.head.resolutions ?? [])
 						.filter((entry) => entry.members !== undefined)
 						.map((entry) => entry.path),
-				])
-				.slice(0, FILE_WATCH_LIMIT),
+				]),
+			].slice(0, FILE_WATCH_LIMIT),
 		);
 		for (const file of fileWatchers.keys()) if (!inputs.has(file)) unwatchFile(file);
 		for (const file of inputs) {
@@ -276,7 +284,7 @@ export function watchBuilds(context: WatchContext, signal: AbortSignal) {
 				if (
 					follow(
 						context.watchRoot === undefined
-							? (session?.stored?.head.root ?? entryDirectory)
+							? (context.session?.()?.stored?.head.root ?? entryDirectory)
 							: entryDirectory,
 					)
 				) {
@@ -306,7 +314,7 @@ export function watchBuilds(context: WatchContext, signal: AbortSignal) {
 			watcher?.close();
 			for (const file of fileWatchers.keys()) unwatchFile(file);
 			await running;
-			await session?.close();
+			await context.session?.()?.close();
 		}
 	})();
 	return {
@@ -350,7 +358,7 @@ export async function watch(context: ProtocolContext): Promise<number> {
 	const watching = watchBuilds(
 		{
 			options: context.options,
-			session: context.session,
+			session: () => context.session,
 			rebuild,
 			onWatch: (root) => print({ type: "watching", root }),
 			onSettled: (trigger, generation) =>

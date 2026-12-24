@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import * as path from "node:path";
 import type { CommandProducers } from "./asset-producers.ts";
 import { assertArtifactDestination, createBuildArtifact } from "./build-artifact.ts";
@@ -7,14 +8,25 @@ import { assertSafeOutputName, resolveOutputName } from "./build-config.ts";
 import type { ResolvedBuildConfig } from "./build-config.ts";
 import { perfStatsEnabled, sanitizerMode } from "./build-flags.ts";
 import type { SanitizerMode } from "./build-flags.ts";
-import { compilerStoreDirectory, maligatorBuildDirectory } from "./cache-root.ts";
-import type { BuildCommand, DevCommand, RunCommand, TestCommand } from "./cli.ts";
+import {
+	compilerStoreDirectory,
+	maligatorBuildDirectory,
+	maligatorCacheDirectory,
+} from "./cache-root.ts";
+import type {
+	BuildCommand,
+	CompileOptions,
+	DevCommand,
+	RunCommand,
+	TestCommand,
+} from "./cli.ts";
 import { CompilerUnavailableError } from "./compiler-unavailable.ts";
 import type { BuildOptions, BuildOutcome } from "./driver/build.ts";
 import type { PackTarget, PrimordialPolicy } from "./driver/pack.ts";
 import { FfiError } from "./ffi/ffi-error.ts";
 import { FfiInputs } from "./ffi/inputs.ts";
 import { executionTarget, resolveExecution } from "./platform/execution.ts";
+import { removeAtProcessEnd } from "./process-scratch.ts";
 import { nativeRustTarget } from "./toolchain.ts";
 import { MALIGATOR_VERSION } from "./version.ts";
 
@@ -56,8 +68,6 @@ export class ApplicationBuildError extends Error {
 export interface ApplicationBuildContext {
 	readonly assetProducers?: CommandProducers;
 	readonly config: ResolvedBuildConfig;
-	/** What `config` was computed from; see `LoadedBuildConfig.files`. */
-	readonly configFiles: ReadonlyArray<string>;
 	/** The directory entries, the package name and `.cache/mal-build` resolve from. */
 	readonly projectRoot: string;
 	readonly runtimePack: RuntimePackLocator;
@@ -67,10 +77,23 @@ export interface ApplicationBuildContext {
 	readonly environment: NodeJS.ProcessEnv;
 	/** Receives progress and the build summary requested by `--verbose` on stderr. */
 	readonly report: (line: string) => void;
+	/** The command's own options, for the programs its definitions run. */
+	readonly compile: CompileOptions;
 }
 
 export interface ApplicationBuildRequest extends ApplicationBuildContext {
 	readonly command: BuildCommand | RunCommand | DevCommand;
+}
+
+/**
+ * The compiler store of a command that builds more than once: the user's or, with
+ * `--no-cache`, one of its own, so that a later build still finds what an earlier one did.
+ */
+export function residentStore({ noCache }: CompileOptions): string {
+	if (!noCache) return compilerStoreDirectory();
+	const store = mkdtempSync(path.join(tmpdir(), "mal-store-"));
+	removeAtProcessEnd(store);
+	return store;
 }
 
 /** Prepares the options shared by one-shot builds and a resident development session. */
@@ -78,7 +101,6 @@ export async function prepareApplicationBuild(
 	request: ApplicationBuildRequest,
 ): Promise<BuildOptions & { readonly target: PackTarget }> {
 	const { command, config, projectRoot } = request;
-	rejectUnsupportedOptions(command);
 	const artifactDirectory =
 		command.kind === "build" ? command.artifactDirectory : undefined;
 	// Refused before compiling, and checked again once the artifact is written.
@@ -90,24 +112,21 @@ export async function prepareApplicationBuild(
 		command.kind === "build" && command.name !== undefined
 			? assertSafeOutputName(command.name, "build --name")
 			: resolveOutputName(config, projectRoot);
-	// One-shot builds share the production executable. The watch session can patch its own.
-	const output = path.join(
-		maligatorBuildDirectory(projectRoot),
-		command.kind === "dev" ? "development" : "production",
-		...(target === host ? [] : [target]),
-		name,
-	);
+	// Only `build` names a file for the user to keep. The others run what they built.
+	const output =
+		command.kind === "build"
+			? path.join(
+					maligatorBuildDirectory(projectRoot),
+					"production",
+					...(target === host ? [] : [target]),
+					name,
+				)
+			: { cache: maligatorCacheDirectory(), program: name };
 	const pack = await locatePack(request, target, config.engine, {
-		profileEnabled: command.profile,
+		profileEnabled: command.kind === "build" && command.profile,
 	});
 
 	const { automaticPolicy } = await import("./driver/pool.ts");
-	const participants =
-		(command.kind === "build" ? command.compileConcurrency : undefined) ?? 1;
-	const automatic = command.kind !== "dev" && command.compileAuto;
-	const schedule = automatic
-		? automaticPolicy()
-		: { helpers: participants - 1, coordinatorCompiles: true, spawn: "eager" as const };
 	return await withApplicationBuildErrors(async () => {
 		// A development session prepares the libraries itself, for every generation.
 		const ffi =
@@ -132,9 +151,9 @@ export async function prepareApplicationBuild(
 			output,
 			pack,
 			target,
-			store: compilerStoreDirectory(),
-			schedule,
-			persistence: command.kind === "dev" || command.persist ? "full" : "off",
+			store: command.kind === "dev" ? residentStore(command) : compilerStoreDirectory(),
+			schedule: automaticPolicy(command.jobs),
+			persistence: command.kind !== "dev" && command.noCache ? "off" : "full",
 			// A C library is linked in, and an executable patched in place can't take one.
 			...(command.kind === "dev" && Object.keys(config.ffi).length === 0
 				? { placement: "auto" }
@@ -222,10 +241,9 @@ export function printApplicationBuildSummary(
 	if (command.verbose) {
 		const { marks, workers } = outcome.trace;
 		const elapsed = Math.round(marks.published! - marks.buildStart!);
-		const automatic = command.kind !== "dev" && command.compileAuto;
 		report(
 			`${outcome.mode}: ${outcome.product.path} in ${elapsed} ms ` +
-				`(${workers.length} compiler helpers, ${automatic ? "automatic" : "fixed"} scheduling)`,
+				`(${workers.length} compiler helpers)`,
 		);
 	}
 }
@@ -314,13 +332,6 @@ export async function withApplicationBuildErrors<T>(
 			throw new ApplicationBuildError(error.message);
 		throw error;
 	}
-}
-
-/** Command-line options whose output the driver has no equivalent for. */
-function rejectUnsupportedOptions(command: ApplicationBuildRequest["command"]): void {
-	const rejected = (option: string) =>
-		new CompilerUnavailableError(`${command.kind} ${option}`);
-	if (command.profile && command.kind !== "build") throw rejected("--profile");
 }
 
 function resolveEntry(

@@ -12,10 +12,6 @@ import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { writeGraph } from "../../bench/poc/scaling/graph.ts";
 import { startDevelopmentDriver } from "../../scripts/development-driver.ts";
-import {
-	COMPILER_STORE_DIRECTORY,
-	maligatorCacheDirectory,
-} from "../../src/cache-root.ts";
 import { sha256 } from "../../src/store/store.ts";
 import {
 	buildsNative,
@@ -135,80 +131,43 @@ describe.skipIf(!buildsNative)("maligator application commands", () => {
 		pack = prepareHostPack({}).packJson;
 	}, PREPARE_TIMEOUT_MS);
 
-	function isolatedCache() {
-		const overrides = {
-			MALIGATOR_CACHE_DIR: scratchRoot(),
-			MALIGATOR_RUNTIME_PACK: pack,
-		};
-		return {
-			overrides,
-			store: path.join(
-				maligatorCacheDirectory(undefined, overrides),
-				COMPILER_STORE_DIRECTORY,
-			),
-		};
-	}
+	const isolatedCache = () => ({
+		MALIGATOR_CACHE_DIR: scratchRoot(),
+		MALIGATOR_RUNTIME_PACK: pack,
+	});
 
-	test(
-		"build uses one participant by default even when helpers could take work",
+	test.skipIf(availableParallelism() < 3)(
+		"a large cold build starts helpers, unless --jobs leaves it one core",
 		() => {
 			const root = realpathSync(scratchRoot());
 			const { entry } = writeGraph(root, PARALLEL_GRAPH);
-			const result = maligator(
-				root,
-				["build", entry, "--verbose"],
-				isolatedCache().overrides,
-			);
-			expect(result.status, result.stderr).toBe(0);
-			expect(result.stderr).toContain("0 compiler helpers, fixed scheduling");
+			const helpers = (...options: Array<string>) => {
+				const args = ["build", entry, "--verbose", "--no-cache", ...options];
+				const result = maligator(root, args, isolatedCache());
+				expect(result.status, result.stderr).toBe(0);
+				return Number(/\((\d+) compiler helpers\)/.exec(result.stderr)?.[1]);
+			};
+			expect(helpers()).toBeGreaterThan(0);
+			expect(helpers("--jobs", "1")).toBe(0);
 		},
 		BUILD_TIMEOUT_MS,
 	);
 
 	test(
-		"build writes no persistent compiler records by default",
+		"commands share what they compiled, and --no-cache compiles without it",
 		() => {
 			const root = projectWith(PROGRAM);
-			const { overrides, store } = isolatedCache();
-			const result = maligator(root, ["build", "main.mjs"], overrides);
-			expect(result.status, result.stderr).toBe(0);
-			const records = existsSync(store)
-				? readdirSync(store, { recursive: true, withFileTypes: true }).filter((entry) =>
-						entry.isFile(),
-					)
-				: [];
-			expect(records).toEqual([]);
-		},
-		BUILD_TIMEOUT_MS,
-	);
-
-	test.skipIf(availableParallelism() < 2)(
-		"run with --compile-auto starts helpers when enough work is queued",
-		() => {
-			const root = realpathSync(scratchRoot());
-			const { entry } = writeGraph(root, PARALLEL_GRAPH);
-			const result = maligator(
-				root,
-				["run", entry, "--verbose", "--compile-auto", "--", "7"],
-				isolatedCache().overrides,
-			);
-			expect(result.status, result.stderr).toBe(0);
-			expect(result.stderr).toMatch(/\b[1-3] compiler helpers, automatic scheduling\b/);
-		},
-		BUILD_TIMEOUT_MS,
-	);
-
-	test(
-		"build with --persist reuses compiler records across invocations",
-		() => {
-			const root = projectWith(PROGRAM);
-			const { overrides } = isolatedCache();
-			const args = ["build", "main.mjs", "--persist", "--verbose"];
-			const first = maligator(root, args, overrides);
-			expect(first.status, first.stderr).toBe(0);
-			const second = maligator(root, args, overrides);
-			expect(second.status, second.stderr).toBe(0);
-			expect(second.stderr).toMatch(/^unchanged:/m);
+			const cache = isolatedCache();
+			const compiled = (...options: Array<string>) => {
+				const args = ["build", "main.mjs", "--verbose", ...options];
+				const result = maligator(root, args, cache);
+				expect(result.status, result.stderr).toBe(0);
+				return /^(\w+): /m.exec(result.stderr)?.[1];
+			};
+			expect(compiled("--no-cache")).toBe("built");
+			expect(compiled()).toBe("built");
+			expect(compiled()).toBe("unchanged");
+			expect(compiled("--no-cache")).toBe("built");
 		},
 		BUILD_TIMEOUT_MS,
 	);
@@ -311,8 +270,8 @@ if (args[0] === "--standalone") {
 				"assets/offset.txt": "0",
 				"maligator.build.ts": 'export default { entry: "main.mjs" };\n',
 			});
-			const { overrides } = isolatedCache();
-			const built = maligator(root, ["build"], overrides);
+			const cache = isolatedCache();
+			const built = maligator(root, ["build"], cache);
 			expect(built.status, built.stderr).toBe(0);
 			const standalone = spawnSync(built.stdout.trim(), ["--standalone"], {
 				cwd: root,
@@ -324,7 +283,7 @@ if (args[0] === "--standalone") {
 			const driver = startDevelopmentDriver(
 				process.execPath,
 				[cliEntry, "dev", "--status", "--", "--flag", "two words", ""],
-				{ cwd: root, env: { ...environment, ...overrides } },
+				{ cwd: root, env: { ...environment, ...cache } },
 			);
 			const edit = (source: string) =>
 				writeFileSync(path.join(root, "revision.mjs"), source);

@@ -36,15 +36,13 @@ if (values.help === true) {
 						intl: { enabled: false },
 					},
 				})
-			: (
-					await loadBuildConfig(values.config, {
-						projectRoot: process.cwd(),
-						runtimePack: developmentInstallation(path.join(import.meta.dirname, "../src"))
-							.runtimePack,
-						environment: process.env,
-						report: (line) => process.stderr.write(`${line}\n`),
-					})
-				).config;
+			: await loadBuildConfig(values.config, {
+					projectRoot: process.cwd(),
+					runtimePack: developmentInstallation(path.join(import.meta.dirname, "../src"))
+						.runtimePack,
+					environment: process.env,
+					report: (line) => process.stderr.write(`${line}\n`),
+				});
 	const entry = values.entry ?? config.entry;
 	if (entry === undefined) {
 		throw new Error("wasm:build needs --entry or an entry in the build config");

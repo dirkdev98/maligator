@@ -5,7 +5,6 @@ import {
 	readFileSync,
 	realpathSync,
 	renameSync,
-	rmSync,
 	statSync,
 	writeFileSync,
 } from "node:fs";
@@ -15,6 +14,7 @@ import { pinnedLinker } from "#driver/linker";
 import { SOURCE_ROOT_SYMBOL } from "../compiler/abi.ts";
 import { EM_AARCH64, elfSymbol, writeElfObject } from "../compiler/elf.ts";
 import { writeObject } from "../compiler/macho.ts";
+import { removeAtProcessEnd, removeBeforeProcessEnd } from "../process-scratch.ts";
 import {
 	identityOf,
 	isMissing,
@@ -98,6 +98,8 @@ export interface LinkRequest extends Publication {
 	/** The pack installers the program runs, in table order; see `installerTableObject`. */
 	readonly installers: ReadonlyArray<string>;
 	readonly store: Store;
+	/** The linker's threads; it takes every core without it. */
+	readonly threads?: number;
 	/**
 	 * Links for patching: bytes of zero-filled text to place before the program, which
 	 * a watch session patches growing code into instead of linking again, with the
@@ -159,6 +161,7 @@ export function linkAndPublish(
 				return launchAsync(trace, "link", linker, [
 					"-flavor",
 					darwin ? "darwin" : "gnu",
+					...(request.threads === undefined ? [] : [`--threads=${request.threads}`]),
 					"-o",
 					staged,
 					darwin ? "-order_file" : "--symbol-ordering-file",
@@ -356,6 +359,7 @@ async function publish(
 ): Promise<PublishedProduct> {
 	const { destination } = request;
 	const staging = destination.stage(trace);
+	removeAtProcessEnd(staging);
 	try {
 		const staged = path.join(staging, destination.name);
 		const producing = produce(staged);
@@ -406,7 +410,7 @@ async function publish(
 			});
 		});
 	} finally {
-		rmSync(staging, { recursive: true, force: true });
+		removeBeforeProcessEnd(staging);
 	}
 }
 

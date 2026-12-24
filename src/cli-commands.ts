@@ -1,15 +1,8 @@
-import { spawn } from "node:child_process";
 import * as os from "node:os";
 import * as path from "node:path";
 import { ApplicationBuildError, buildApplication } from "./application-build.ts";
-import type {
-	ApplicationBuildContext,
-	ApplicationBuildRequest,
-	RuntimePackLocator,
-} from "./application-build.ts";
-import { CommandProducers } from "./asset-producers.ts";
+import type { ApplicationBuildContext, RuntimePackLocator } from "./application-build.ts";
 import { BuildConfigError, loadBuildConfig } from "./build-config.ts";
-import type { DefinitionHost, LoadedBuildConfig } from "./build-config.ts";
 import {
 	cacheBudget,
 	clearAllMaligatorCaches,
@@ -26,13 +19,7 @@ import { MaligatorCacheRootError } from "./cache-root.ts";
 import { ensurePinnedClangProfiles } from "./clang-profile-pins.ts";
 import { BUILD_CONFIG_NAME, initProject } from "./cli-init.ts";
 import { CliUsageError, MALIGATOR_VERSION, formatCliHelp, parseCliArgs } from "./cli.ts";
-import type {
-	BuildCommand,
-	CacheCommand,
-	FfiCommand,
-	RunCommand,
-	TestCommand,
-} from "./cli.ts";
+import type { CacheCommand, CompileOptions, FfiCommand, TestCommand } from "./cli.ts";
 import { CommandProgress, formatCommandDuration } from "./command-progress.ts";
 import { CompilerUnavailableError } from "./compiler-unavailable.ts";
 import { checkLibraries, formatFfiCheck } from "./ffi/check.ts";
@@ -104,22 +91,35 @@ function writeStderr(message: string): void {
 	process.stderr.write(`${message}\n`);
 }
 
-/** Runs the project's build config and library contracts that compute their value. */
-function definitionHost(context: CommandContext): DefinitionHost {
+/** The project in the working directory, for a command and the definitions it runs. */
+function projectContext(
+	{ installation }: CommandContext,
+	{ jobs, noCache }: CompileOptions = {},
+): Omit<ApplicationBuildContext, "config"> {
 	return {
 		projectRoot: process.cwd(),
-		runtimePack: context.installation.runtimePack,
+		runtimePack: installation.runtimePack,
+		licensePaths: installation.licensePaths,
+		runtimeDirectory: installation.runtimeDirectory,
 		environment: process.env,
 		report: writeStderr,
+		compile: { jobs, noCache },
 	};
 }
 
-/** Loads the build config of the project in the working directory, once per command. */
-function loadProjectConfig(
-	configPath: string | undefined,
+/** What a command that compiles the application works from; it runs the config once. */
+async function applicationRequest<
+	Command extends CompileOptions & { readonly configPath?: string },
+>(
+	command: Command,
 	context: CommandContext,
-): Promise<LoadedBuildConfig> {
-	return loadBuildConfig(configPath, definitionHost(context));
+): Promise<ApplicationBuildContext & { command: Command }> {
+	const project = projectContext(context, command);
+	return {
+		...project,
+		command,
+		config: await loadBuildConfig(command.configPath, project),
+	};
 }
 
 export async function runCli(
@@ -164,7 +164,7 @@ export async function runCli(
 			return;
 		}
 		if (command.kind === "doctor") {
-			await loadProjectConfig(undefined, context);
+			await loadBuildConfig(undefined, projectContext(context));
 			const report = inspectToolchain(
 				nativeToolchainOptions(
 					runtimeSources(context.installation, "maligator doctor"),
@@ -190,61 +190,38 @@ export async function runCli(
 			return;
 		}
 		if (command.kind === "build") {
-			log.info(await buildCommand(command, context));
+			log.info(await buildApplication(await applicationRequest(command, context)));
 			return;
 		}
 		if (command.kind === "run") {
-			const producers = new CommandProducers("run", writeStderr);
-			try {
-				const executable = await buildCommand(command, context, producers);
-				// The application may run for as long as it likes; the build was the only
-				// part that used the cache.
-				cacheLease?.release();
-				const outcome = await runExecutable(executable, command.programArgs);
-				if (outcome.signal !== null) {
-					writeStderr(`Exited with signal ${outcome.signal}`);
-					exitSignal = outcome.signal;
-					exitCode = 128 + os.constants.signals[outcome.signal];
-				} else if (outcome.status !== 0) {
-					writeStderr(`Exited with code ${outcome.status}`);
-					exitCode = outcome.status ?? 1;
-				}
-			} finally {
-				await producers.close();
-			}
+			const { runApplication } = await import("./application-run.ts");
+			const outcome = await runApplication(
+				await applicationRequest(command, context),
+				() => cacheLease?.release(),
+			);
+			if (outcome.signal !== null) {
+				exitSignal = outcome.signal;
+				exitCode = 128 + os.constants.signals[outcome.signal];
+			} else exitCode = outcome.status ?? 1;
 			return;
 		}
 		if (command.kind === "dev") {
 			const { superviseDevelopment } = await import("./application-development.ts");
-			try {
-				await superviseDevelopment(
-					applicationBuildRequest(
-						command,
-						context,
-						await loadProjectConfig(command.configPath, context),
-					),
-				);
-			} catch (error) {
-				if (error instanceof BuildConfigError) commandError(`error: ${error.message}`);
-				throw error;
-			}
+			const project = projectContext(context, command);
+			await superviseDevelopment({
+				...project,
+				command,
+				loadConfig: (watched) =>
+					loadBuildConfig(command.configPath, { ...project, ...watched }),
+			});
 			return;
 		}
 		if (command.kind === "test") {
 			const { runApplicationTests } = await import("./application-test.ts");
-			try {
-				const status = await runApplicationTests(
-					applicationBuildRequest(
-						command,
-						context,
-						await loadProjectConfig(command.configPath, context),
-					),
-				);
-				if (status !== 0) exitCode = status;
-			} catch (error) {
-				if (error instanceof BuildConfigError) commandError(`error: ${error.message}`);
-				throw error;
-			}
+			const status = await runApplicationTests(
+				await applicationRequest(command, context),
+			);
+			if (status !== 0) exitCode = status;
 			return;
 		}
 		await runFfiCommand(command, context);
@@ -264,6 +241,7 @@ export async function runCli(
 			else writeStderr(`error: ${error.message}`);
 			exitCode = 1;
 		} else if (
+			error instanceof BuildConfigError ||
 			error instanceof MaligatorCacheRootError ||
 			error instanceof CompilerUnavailableError
 		) {
@@ -287,64 +265,6 @@ export async function runCli(
 	}
 }
 
-/** Forward termination to the program so its CLI can close detached asset watchers. */
-async function runExecutable(file: string, args: ReadonlyArray<string>) {
-	const child = spawn(file, args, { stdio: "inherit" });
-	const interrupt = () => child.kill("SIGINT");
-	const terminate = () => child.kill("SIGTERM");
-	process.on("SIGINT", interrupt);
-	process.on("SIGTERM", terminate);
-	try {
-		return await new Promise<{ status: number | null; signal: NodeJS.Signals | null }>(
-			(resolve, reject) => {
-				child.once("error", reject);
-				child.once("exit", (status, signal) => resolve({ status, signal }));
-			},
-		);
-	} finally {
-		process.off("SIGINT", interrupt);
-		process.off("SIGTERM", terminate);
-	}
-}
-
-function applicationBuildRequest<
-	Command extends ApplicationBuildRequest["command"] | TestCommand,
->(
-	command: Command,
-	context: CommandContext,
-	{ config, files }: LoadedBuildConfig,
-	assetProducers?: CommandProducers,
-): ApplicationBuildContext & { command: Command } {
-	return {
-		command,
-		...(assetProducers === undefined ? {} : { assetProducers }),
-		config,
-		configFiles: files,
-		projectRoot: process.cwd(),
-		runtimePack: context.installation.runtimePack,
-		licensePaths: context.installation.licensePaths,
-		runtimeDirectory: context.installation.runtimeDirectory,
-		environment: process.env,
-		report: writeStderr,
-	};
-}
-
-async function buildCommand(
-	command: BuildCommand | RunCommand,
-	context: CommandContext,
-	assetProducers?: CommandProducers,
-) {
-	try {
-		const loaded = await loadProjectConfig(command.configPath, context);
-		return await buildApplication(
-			applicationBuildRequest(command, context, loaded, assetProducers),
-		);
-	} catch (error) {
-		if (error instanceof BuildConfigError) commandError(`error: ${error.message}`);
-		throw error;
-	}
-}
-
 /** Where `ffi types` writes declarations unless `--out` names another file. */
 const FFI_DECLARATIONS_NAME = "maligator-ffi.d.ts";
 
@@ -358,8 +278,8 @@ async function runFfiCommand(
 		`maligator ffi ${command.action}`,
 	);
 	try {
-		const loaded = await loadProjectConfig(command.configPath, context);
-		const { config } = loaded;
+		const project = projectContext(context);
+		const config = await loadBuildConfig(command.configPath, project);
 		const report = inspectToolchain({
 			rustDir: path.join(runtimeDirectory, "rust"),
 			target: command.target,
@@ -371,7 +291,7 @@ async function runFfiCommand(
 		}
 		const preparation = {
 			projectRoot,
-			definitions: definitionHost(context),
+			definitions: project,
 			compiler,
 			environment: {
 				...process.env,
@@ -419,8 +339,6 @@ async function runFfiCommand(
 					repeat: 1,
 					bail: false,
 					timeoutMs: probed.timeoutMs,
-					compileConcurrency: 1,
-					profile: false,
 				};
 				const probe = await runFfiProbe(
 					{
@@ -437,7 +355,9 @@ async function runFfiCommand(
 					},
 					(environment, observer) =>
 						runApplicationTests({
-							...applicationBuildRequest(tests, context, loaded),
+							...project,
+							command: tests,
+							config,
 							environment,
 							probe: observer,
 						}),

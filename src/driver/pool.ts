@@ -31,12 +31,14 @@ import type { JobSpan, Trace, WorkerLaunch } from "./trace.ts";
  * `on-demand` starts helpers only once the queued work outweighs their startup, so a
  * small or skewed program never pays for them. `memoryMb` is the build's memory
  * budget in MiB, `defaultMemoryBudgetMb()` when absent; see `helperHeapLimitMb`.
+ * `linkerThreads` bounds the linker, which otherwise takes every core.
  */
 export interface SchedulePolicy {
 	readonly helpers: number;
 	readonly coordinatorCompiles: boolean;
 	readonly spawn: "eager" | "on-demand";
 	readonly memoryMb?: number;
+	readonly linkerThreads?: number;
 }
 
 /**
@@ -94,15 +96,36 @@ export interface SchedulerOptions {
 	readonly measureTransport?: boolean;
 }
 
-/** The policy `--workers auto` selects: up to the host's `automaticHelpers`, one core left to the coordinator. */
-export function automaticPolicy(): SchedulePolicy {
+/**
+ * The policy of a build that may keep `cores` busy: helpers up to the host's
+ * `automaticHelpers`, with one core left to the coordinator, and then the linker.
+ */
+export function automaticPolicy(
+	cores = availableParallelism(),
+	memoryMb = defaultMemoryBudgetMb(),
+): SchedulePolicy {
 	return {
-		helpers: Math.max(
-			0,
-			Math.min(helperHost.automaticHelpers, availableParallelism() - 1),
-		),
+		helpers: Math.min(helperHost.automaticHelpers, cores - 1),
 		coordinatorCompiles: true,
 		spawn: "on-demand",
+		memoryMb,
+		linkerThreads: cores,
+	};
+}
+
+/**
+ * Divides one command's cores and memory over `builds` that wait for a compile: how many
+ * run at the same time, and the policy of each. Two cores let one build compile while
+ * another links.
+ */
+export function sharedPolicy(builds: number, cores = availableParallelism()) {
+	const concurrent = Math.max(1, Math.min(builds, Math.floor(cores / 2)));
+	return {
+		concurrent,
+		schedule: automaticPolicy(
+			Math.floor(cores / concurrent),
+			Math.floor(defaultMemoryBudgetMb() / concurrent),
+		),
 	};
 }
 

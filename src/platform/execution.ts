@@ -42,16 +42,16 @@ export function executionData(execution: Execution): PlatformData {
 export function resolveExecution(
 	command:
 		| Pick<BuildCommand, "kind" | "production" | "profile">
-		| Pick<RunCommand | DevCommand, "kind" | "profile">
+		| Pick<RunCommand | DevCommand, "kind">
 		| Pick<
 				TestCommand,
-				"kind" | "profile" | "shuffle" | "nameFilter" | "repeat" | "bail" | "timeoutMs"
+				"kind" | "shuffle" | "nameFilter" | "repeat" | "bail" | "timeoutMs"
 		  >,
 	config: ResolvedBuildConfig,
 	plan: ExecutionPlan,
 	shuffleSeed: number | null = null,
 ): Execution {
-	const profile = command.profile ? "sampling" : "none";
+	const profile = command.kind === "build" && command.profile ? "sampling" : "none";
 	const common = {
 		production: command.kind === "build" && command.production,
 		compiled: plan.compiled,

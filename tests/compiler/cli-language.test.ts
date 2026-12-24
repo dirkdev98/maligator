@@ -244,13 +244,7 @@ console.log("done");
 		writeFileSync(config, `export default ${JSON.stringify({ engine })};`);
 		const built = spawnSync(
 			process.execPath,
-			[
-				path.join(repositoryRoot, "src/index.ts"),
-				"build",
-				space.entry,
-				"--persist",
-				"--verbose",
-			],
+			[path.join(repositoryRoot, "src/index.ts"), "build", space.entry, "--verbose"],
 			{
 				cwd: space.root,
 				env: {

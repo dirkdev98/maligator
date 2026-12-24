@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { spawn } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { hash, randomUUID } from "node:crypto";
 import {
 	appendFileSync,
@@ -815,15 +815,16 @@ export function beginCompilerStorePins(store: string): string {
 	const marker = path.join(store, COMPILER_STORE_MARKER);
 	if (!existsSync(marker)) writeFileSync(marker, "");
 	writeFileSync(file, "", { flag: "wx" });
+	removeAtProcessEnd(file);
 	if (clear !== undefined && existsSync(clear)) {
-		rmSync(file, { force: true });
+		removeBeforeProcessEnd(file);
 		throw new Error("Maligator cache clear started concurrently");
 	}
 	return name;
 }
 
 export function endCompilerStorePins(store: string, name: string): void {
-	rmSync(path.join(store, ARTIFACT_READERS, name), { force: true });
+	removeBeforeProcessEnd(path.join(store, ARTIFACT_READERS, name));
 }
 
 export function pinCompilerArtifact(store: string, file: string, name: string): void {
@@ -1135,6 +1136,27 @@ function removeCacheArtifact(
 	}
 }
 
+/**
+ * Removes programs in `programs/` that a command replaced, at once rather than with the
+ * next prune, except one that a live process holds. A sweep that is running removes the
+ * others instead.
+ */
+export function discardPrograms(root: string, files: ReadonlyArray<string>): void {
+	let owner: string;
+	try {
+		owner = acquirePruneLock(root);
+	} catch {
+		return;
+	}
+	try {
+		const readers = new ArtifactReaders(root);
+		for (const file of files)
+			removeCacheArtifact(root, path.dirname(file), false, readers, owner);
+	} finally {
+		releasePruneLock(owner);
+	}
+}
+
 function unmanagedBytes(root: string): number {
 	if (!existsSync(root)) return 0;
 	const compiler = existsSync(path.join(root, COMPILER_STORE_MARKER));
@@ -1196,6 +1218,7 @@ export function createCacheLease(
 			`Maligator cache: less than ${formatCacheBytes(DISK_RESERVE_BYTES)} free on its volume; trimming it in the background.\n`,
 		);
 	}
+	removeAtProcessEnd(leasePath);
 	const heartbeat = setInterval(() => {
 		try {
 			const now = new Date();
@@ -1213,7 +1236,7 @@ export function createCacheLease(
 			if (released) return;
 			released = true;
 			clearInterval(heartbeat);
-			rmSync(leasePath, { force: true });
+			removeBeforeProcessEnd(leasePath);
 			startCacheMaintenanceIfDue(root);
 		},
 	};
@@ -1932,10 +1955,13 @@ function launchMaintenance(): void {
 		process.execPath,
 		path.join(import.meta.dirname, "index.ts"),
 	];
-	spawn(executable!, [...args, "cache", "maintain"], {
-		detached: true,
-		stdio: "ignore",
-	}).unref();
+	// Through a shell that ends at once, so it is no child of this process, which may become
+	// an application that would never collect it. `set -m` gives it a process group.
+	spawnSync(
+		"/bin/sh",
+		["-c", 'set -m; "$0" "$@" &', executable!, ...args, "cache", "maintain"],
+		{ stdio: "ignore" },
+	);
 }
 
 export interface CacheMaintenanceTrigger {

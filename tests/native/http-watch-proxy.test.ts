@@ -80,7 +80,6 @@ await server.close();
 				[
 					path.join(repositoryRoot, "src/index.ts"),
 					"run",
-					"--persist",
 					"--config",
 					path.join(project, "maligator.build.ts"),
 				],
@@ -132,12 +131,7 @@ ready();`,
 		] as const) {
 			const driver = startDevelopmentDriver(
 				process.execPath,
-				[
-					path.join(repositoryRoot, "src/index.ts"),
-					command,
-					...(command === "run" ? ["--persist"] : []),
-					"main.mjs",
-				],
+				[path.join(repositoryRoot, "src/index.ts"), command, "main.mjs"],
 				{
 					cwd: root,
 					readinessTimeoutMs: 60_000,

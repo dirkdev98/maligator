@@ -4,6 +4,7 @@ import { hash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { EmbeddedAsset } from "./assets.ts";
 import { BuildConfigError } from "./build-config-error.ts";
+import { atProcessEnd } from "./process-scratch.ts";
 
 /** A command that produces the declared files, run from `cwd`. */
 export interface EmbedProducer {
@@ -172,6 +173,16 @@ interface RunningWatcher {
 	ready?: Promise<void>;
 }
 
+function signalGroup(child: ChildProcess, name: NodeJS.Signals): void {
+	try {
+		// The negative pid reaches the whole process group.
+		if (child.pid !== undefined)
+			process.kill(process.platform === "win32" ? child.pid : -child.pid, name);
+	} catch {
+		// Already gone.
+	}
+}
+
 /** How long a watcher's `url` may take to answer before the command gives up. */
 const WATCH_READY_TIMEOUT_MS = 120_000;
 
@@ -186,6 +197,10 @@ export class WatchProducers {
 
 	constructor(log: (message: string) => void) {
 		this.#log = log;
+	}
+
+	get running(): boolean {
+		return this.#running.size > 0;
 	}
 
 	/** Start the watchers not yet running and wait until each `url` answers. */
@@ -225,6 +240,7 @@ export class WatchProducers {
 				resolve(signal === null ? `exit code ${code}` : signal),
 			);
 		});
+		void exited.then(atProcessEnd(() => signalGroup(child, "SIGTERM")));
 		const url = task.producer.url;
 		return {
 			child,
@@ -265,17 +281,8 @@ export class WatchProducers {
 		await Promise.all(
 			watchers.map(async ({ child, exited }) => {
 				if (child.exitCode !== null || child.signalCode !== null) return;
-				const signal = (name: NodeJS.Signals) => {
-					try {
-						// The negative pid reaches the whole process group.
-						if (child.pid !== undefined)
-							process.kill(process.platform === "win32" ? child.pid : -child.pid, name);
-					} catch {
-						// Already gone.
-					}
-				};
-				signal("SIGTERM");
-				const forced = setTimeout(() => signal("SIGKILL"), 5000);
+				signalGroup(child, "SIGTERM");
+				const forced = setTimeout(() => signalGroup(child, "SIGKILL"), 5000);
 				await exited;
 				clearTimeout(forced);
 			}),
@@ -298,6 +305,11 @@ export class CommandProducers {
 		this.#command = command;
 		this.#log = log;
 		this.#watchers = new WatchProducers(log);
+	}
+
+	/** Whether a producer runs beside the command, which then has to stay to stop it. */
+	get watching(): boolean {
+		return this.#watchers.running;
 	}
 
 	async prepare(declarations: ReadonlyArray<EmbedDeclaration>): Promise<void> {

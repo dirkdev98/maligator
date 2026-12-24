@@ -1,10 +1,11 @@
+import { hash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { parseModule } from "meriyah";
 import type { ESTree } from "meriyah";
 import { BuildConfigError } from "./build-config-error.ts";
 import { HELPER_MODULE } from "./build-config-values.ts";
 import { stripCompactTypes } from "./compiler/compact-type-strip.ts";
-import type { DefinitionHost, LoadedDefinition } from "./definition-program.ts";
+import type { DefinitionHost } from "./definition-program.ts";
 
 /**
  * A schema node: the allowed keys at this level and, per key, either a leaf value
@@ -267,9 +268,13 @@ export async function loadDefinition(
 	file: string,
 	kind: DefinitionKind,
 	host: DefinitionHost,
-): Promise<LoadedDefinition> {
-	const literal = readLiteralDefinition(readFileSync(file, "utf8"), file, kind.helper);
-	if (literal !== undefined) return { value: literal.value, files: [file] };
+): Promise<unknown> {
+	const bytes = readFileSync(file);
+	const literal = readLiteralDefinition(bytes.toString("utf8"), file, kind.helper);
+	if (literal !== undefined) {
+		host.observe?.([{ path: file, digest: hash("sha256", bytes, "hex") }]);
+		return literal.value;
+	}
 	const { runDefinitionProgram } = await import("./definition-program.ts");
 	return await runDefinitionProgram(file, kind.label, host);
 }

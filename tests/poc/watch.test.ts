@@ -104,7 +104,7 @@ console.log("${prefix}", embedFile("./label.txt").text());
 	const watching = watchBuilds(
 		{
 			options,
-			session,
+			session: () => session,
 			acceptEvent: (file) => {
 				// Events of the files' creation can still arrive, also after the edit.
 				if (edited && path.basename(file) === "main.js") seen.resolve();

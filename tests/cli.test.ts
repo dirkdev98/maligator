@@ -14,7 +14,6 @@ import ts from "typescript-v6-api";
 import { describe, expect, it } from "vitest";
 import { BUILD_CONFIG_NAME } from "../src/cli-init.ts";
 import { CliUsageError, MALIGATOR_VERSION, parseCliArgs } from "../src/cli.ts";
-import { COMPILER_UNAVAILABLE } from "../src/compiler-unavailable.ts";
 import { PACK_ABI_VERSION } from "../src/compiler/abi.ts";
 import { PACK_MANIFEST_SCHEMA } from "../src/driver/pack.ts";
 import { PINNED_ZIG_VERSION } from "../src/toolchain-fetch.ts";
@@ -119,32 +118,16 @@ describe("parseCliArgs", () => {
 			kind: "dev",
 			status: true,
 		});
-		expect(
-			parseCliArgs([
-				"test",
-				"--concurrency",
-				"3",
-				"--isolate",
-				"--compile-concurrency",
-				"2",
-			]),
-		).toMatchObject({
+		expect(parseCliArgs(["test", "--concurrency", "3", "--isolate"])).toMatchObject({
 			isolation: "file",
 			executionConcurrency: 3,
-			compileConcurrency: 2,
 		});
 		expect(() => parseCliArgs(["run", "--status"])).toThrow("unknown option");
 		expect(() => parseCliArgs(["test", "--concurrency", "2"])).toThrow(
 			"requires --isolate",
 		);
-		expect(() => parseCliArgs(["test", "--isolate", "--profile"])).toThrow(
-			"cannot be combined",
-		);
 		expect(parseCliArgs(["test", "--watch", "--watch-failed", "--status"])).toMatchObject(
 			{ watch: true, watchFailed: true, status: true },
-		);
-		expect(() => parseCliArgs(["test", "--watch", "--profile"])).toThrow(
-			"cannot be combined",
 		);
 		expect(() => parseCliArgs(["test", "--watch-failed"])).toThrow("requires --watch");
 		expect(() => parseCliArgs(["test", "--status"])).toThrow("requires --watch");
@@ -184,7 +167,6 @@ describe("parseCliArgs", () => {
 			kind: "run",
 			entry: "src/main.ts",
 			verbose: false,
-			profile: false,
 			programArgs: ["--flag", "two words", "-x"],
 		});
 		expect(parseCliArgs(["run", "src/main.ts", "--verbose"])).toMatchObject({
@@ -200,7 +182,6 @@ describe("parseCliArgs", () => {
 			kind: "dev",
 			entry: "src/main.ts",
 			verbose: true,
-			profile: false,
 			programArgs: ["--flag", "two words"],
 		});
 	});
@@ -227,8 +208,6 @@ describe("parseCliArgs", () => {
 			repeat: 10,
 			bail: true,
 			timeoutMs: 5000,
-			compileConcurrency: 1,
-			profile: false,
 		});
 		expect(parseCliArgs(["test", "--shuffle"])).toMatchObject({
 			kind: "test",
@@ -236,40 +215,28 @@ describe("parseCliArgs", () => {
 		});
 	});
 
-	it("parses one profile flag consistently across existing commands", () => {
+	it("profiles only what build writes", () => {
 		expect(parseCliArgs(["build", "src/main.ts", "--profile"])).toMatchObject({
 			kind: "build",
 			production: false,
 			profile: true,
 		});
-		expect(parseCliArgs(["run", "src/main.ts", "--profile"])).toMatchObject({
-			kind: "run",
-			profile: true,
-		});
-		expect(parseCliArgs(["dev", "src/main.ts", "--profile"])).toMatchObject({
-			kind: "dev",
-			profile: true,
-		});
-		expect(parseCliArgs(["test", "src", "--profile"])).toMatchObject({
-			kind: "test",
-			profile: true,
-		});
+		expect(() => parseCliArgs(["run", "src/main.ts", "--profile"])).toThrow(
+			"unknown option '--profile'",
+		);
 	});
 
-	it("accepts verbose diagnostics for profiled tests without changing selection", () => {
-		expect(
-			parseCliArgs(["test", "--profile", "--verbose", "src/router.test.mts"]),
-		).toMatchObject({
-			kind: "test",
-			profile: true,
-			verbose: true,
-			paths: ["src/router.test.mts"],
-		});
-	});
-
-	it("rejects test build diagnostics without a production profile", () => {
-		expect(() => parseCliArgs(["test", "--verbose"])).toThrow("requires --profile");
-	});
+	it.each(["build", "run", "dev", "test"])(
+		"takes a number of cores and a cold compile for %s",
+		(command) => {
+			expect(parseCliArgs([command, "--jobs", "2", "--no-cache"])).toMatchObject({
+				kind: command,
+				jobs: 2,
+				noCache: true,
+			});
+			expect(() => parseCliArgs([command, "--jobs", "0"])).toThrow("--jobs");
+		},
+	);
 
 	it("parses verbose doctor output", () => {
 		expect(parseCliArgs(["doctor"])).toEqual({ kind: "doctor", verbose: false });
@@ -371,21 +338,6 @@ describe("command shell", () => {
 		expect(result.status).toBe(2);
 		expect(result.stderr).toContain("error: unknown option '--unknown' for 'build'");
 		expect(result.stderr).toContain("maligator --help");
-	});
-
-	it("rejects dev --profile before creating build outputs", () => {
-		const dir = tmpdir();
-		try {
-			writeFileSync(path.join(dir, "entry.mjs"), 'console.log("unreached");\n');
-			const result = invokeCli(["dev", "--profile", "entry.mjs"], dir);
-			expect(result.status).toBe(1);
-			expect(result.stderr).toContain(
-				`dev --profile is not available in this version (${COMPILER_UNAVAILABLE})`,
-			);
-			expect(readdirSync(dir)).toEqual(["entry.mjs"]);
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
 	});
 
 	it("reports when a project has no discoverable test files", () => {

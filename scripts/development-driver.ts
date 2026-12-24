@@ -175,14 +175,22 @@ export function startDevelopmentDriver(
 				}
 			}
 		},
-		stop(): Promise<DevelopmentDriverExit> {
+		/** Ends the child with `signal`, sent to its process group or, as `alone`, only to it. */
+		stop({
+			signal = "SIGTERM",
+			alone = false,
+		}: {
+			signal?: NodeJS.Signals;
+			alone?: boolean;
+		} = {}): Promise<DevelopmentDriverExit> {
 			return (stopping ??= (async () => {
 				const startedAt = performance.now();
 				if (!closed) {
 					let force: ReturnType<typeof setTimeout> | undefined;
 					let timeout: ReturnType<typeof setTimeout> | undefined;
 					try {
-						kill("SIGTERM");
+						if (alone) child.kill(signal);
+						else kill(signal);
 						const expired = new Promise<never>((_resolve, reject) => {
 							force = setTimeout(() => {
 								forced = true;

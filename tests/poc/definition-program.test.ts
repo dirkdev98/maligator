@@ -1,17 +1,9 @@
 import { spawnSync } from "node:child_process";
-import {
-	existsSync,
-	mkdirSync,
-	readdirSync,
-	realpathSync,
-	statSync,
-	writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { loadBuildConfig } from "../../src/build-config.ts";
 import type { DefinitionHost } from "../../src/build-config.ts";
-import { maligatorBuildDirectory } from "../../src/cache-root.ts";
 import { loadLibraryContract } from "../../src/ffi/contract.ts";
 import { developmentInstallation } from "../../src/installation-node.ts";
 import { buildsNative, preparedPack, removeProjects, scratchRoot } from "./support.ts";
@@ -39,17 +31,6 @@ function projectWith(files: Readonly<Record<string, string>>): string {
 	return root;
 }
 
-/** The identity of each definition program a project built, which a rebuild replaces. */
-function definitionPrograms(root: string): Array<string> {
-	const directory = path.join(maligatorBuildDirectory(root), "definitions");
-	return readdirSync(directory)
-		.filter((name) => !name.includes("."))
-		.map((name) => {
-			const { ino, mtimeMs } = statSync(path.join(directory, name));
-			return `${name} ${ino} ${mtimeMs}`;
-		});
-}
-
 describe.skipIf(!buildsNative)("a definition that computes its value", () => {
 	let environment: NodeJS.ProcessEnv;
 	beforeAll(() => {
@@ -62,12 +43,17 @@ describe.skipIf(!buildsNative)("a definition that computes its value", () => {
 		process.env.MALIGATOR_CACHE_DIR = environment.MALIGATOR_CACHE_DIR;
 	}, PREPARE_TIMEOUT_MS);
 
-	function host(projectRoot: string, overrides: NodeJS.ProcessEnv = {}): DefinitionHost {
+	function host(
+		projectRoot: string,
+		overrides: NodeJS.ProcessEnv = {},
+		observe?: DefinitionHost["observe"],
+	): DefinitionHost {
 		return {
 			projectRoot,
 			runtimePack: installation.runtimePack,
 			environment: { ...environment, ...overrides },
 			report: () => {},
+			observe,
 		};
 	}
 
@@ -82,27 +68,32 @@ export default defineBuild({ entry, outputName: ["app", process.env.APP_SUFFIX].
 `,
 				"config/entry.ts": 'export const entry: string = "src/" + "main.ts";\n',
 			});
-			const loaded = await loadBuildConfig(
+			const read: Array<string> = [];
+			const config = await loadBuildConfig(
 				undefined,
-				host(root, { APP_REGEXP: "off", APP_SUFFIX: "edge" }),
+				host(root, { APP_REGEXP: "off", APP_SUFFIX: "edge" }, (files) =>
+					read.push(...files.map((file) => file.path)),
+				),
 			);
-			expect(loaded.config).toMatchObject({
+			expect(config).toMatchObject({
 				entry: "src/main.ts",
 				outputName: "app-edge",
 				engine: { regexp: false },
 			});
-			expect(loaded.files).toEqual(
+			expect(read).toEqual(
 				expect.arrayContaining([
 					path.join(root, "maligator.build.ts"),
 					path.join(root, "config/entry.ts"),
 				]),
 			);
+			// `dev` watches these, so none may be the compiler's own.
+			expect(read.filter((file) => !file.startsWith(root))).toEqual([]);
 		},
 		BUILD_TIMEOUT_MS,
 	);
 
 	test(
-		"an unchanged config runs again without compiling, and an edited import compiles",
+		"an unchanged config runs on every load, and an edit of its import counts",
 		async () => {
 			const root = projectWith({
 				"maligator.build.ts": `import { name } from "./name.ts";
@@ -111,14 +102,12 @@ export default { outputName: name + "-" + process.env.APP_SUFFIX };
 				"name.ts": 'export const name = "first";\n',
 			});
 			const first = await loadBuildConfig(undefined, host(root, { APP_SUFFIX: "a" }));
-			expect(first.config.outputName).toBe("first-a");
-			const programs = definitionPrograms(root);
+			expect(first.outputName).toBe("first-a");
 			const again = await loadBuildConfig(undefined, host(root, { APP_SUFFIX: "b" }));
-			expect(again.config.outputName).toBe("first-b");
-			expect(definitionPrograms(root)).toEqual(programs);
+			expect(again.outputName).toBe("first-b");
 			writeFileSync(path.join(root, "name.ts"), 'export const name = "second";\n');
 			const edited = await loadBuildConfig(undefined, host(root, { APP_SUFFIX: "b" }));
-			expect(edited.config.outputName).toBe("second-b");
+			expect(edited.outputName).toBe("second-b");
 		},
 		BUILD_TIMEOUT_MS,
 	);
@@ -133,7 +122,7 @@ export default { outputName: name + "-" + process.env.APP_SUFFIX };
 					'import { writeFileSync } from "node:fs";\nwriteFileSync("marked", "yes");\n',
 			});
 			const loaded = await loadBuildConfig(undefined, host(root));
-			expect(loaded.config.entry).toBe("main.mjs");
+			expect(loaded.entry).toBe("main.mjs");
 			expect(existsSync(path.join(root, "marked"))).toBe(true);
 		},
 		BUILD_TIMEOUT_MS,

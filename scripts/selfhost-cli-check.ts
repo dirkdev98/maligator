@@ -6,6 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import {
 	cpSync,
@@ -23,6 +24,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { writeGraph } from "../bench/poc/scaling/graph.ts";
 import { CommandProgress } from "../src/command-progress.ts";
 import { MALIGATOR_VERSION } from "../src/version.ts";
 import { largeDevelopmentSource } from "../tests/fixtures/selfhost-large-development/source.ts";
@@ -33,7 +35,14 @@ import { startDevelopmentDriver } from "./development-driver.ts";
 const COMMAND_TIMEOUT_MS = 180_000;
 const LARGE_TIMEOUT_MS = 300_000;
 
-const { values } = parseArgs({ options: { cli: { type: "string" } } });
+const { values } = parseArgs({
+	options: {
+		/** An installed CLI to check, instead of one built from this checkout. */
+		cli: { type: "string" },
+		/** Runs only the checks whose name contains this. */
+		only: { type: "string", default: "" },
+	},
+});
 const repositoryRoot = path.resolve(import.meta.dirname, "..");
 // The space catches a path that some command passes on unquoted.
 const root = realpathSync(mkdtempSync(path.join(tmpdir(), "mal selfhost-")));
@@ -102,6 +111,7 @@ async function resident(
 	cwd: string,
 	args: ReadonlyArray<string>,
 	use: (session: ReturnType<typeof startDevelopmentDriver>) => Promise<void>,
+	end: Parameters<ReturnType<typeof startDevelopmentDriver>["stop"]>[0] = {},
 ): Promise<void> {
 	const session = startDevelopmentDriver(cli, args, {
 		cwd,
@@ -113,7 +123,7 @@ async function resident(
 	try {
 		await use(session);
 	} finally {
-		const { code, forced, stdout, stderr } = await session.stop();
+		const { code, forced, stdout, stderr } = await session.stop(end);
 		writeFileSync(path.join(reports, `${args[0]}-${++commands}.log`), stdout + stderr);
 		assert.deepEqual({ code, forced }, { code: 0, forced: false }, stdout + stderr);
 	}
@@ -202,37 +212,229 @@ export default defineBuild({ entry, outputName: "greeter" });
 	assert.match(run.stderr, /^config read hello$/m);
 }
 
-/** An application started by `run` ends with the command. */
+/** Starts `maligator run`, and gives `use` its process and what it wrote so far. */
+async function running(
+	directory: string,
+	args: ReadonlyArray<string>,
+	use: (command: {
+		readonly child: ChildProcess;
+		readonly output: () => string;
+		readonly closed: Promise<Array<unknown>>;
+	}) => Promise<void>,
+	detached = false,
+): Promise<void> {
+	const child = spawn(cli, ["run", ...args], {
+		cwd: directory,
+		env: { ...environment, APP_GREETING: "hello" },
+		stdio: ["pipe", "pipe", "pipe"],
+		detached,
+	});
+	let output = "";
+	for (const stream of [child.stdout, child.stderr])
+		stream.setEncoding("utf8").on("data", (chunk: string) => {
+			output += chunk;
+		});
+	const closed = once(child, "close");
+	try {
+		await use({ child, output: () => output, closed });
+	} finally {
+		child.kill("SIGKILL");
+		await closed;
+	}
+}
+
+interface ObservedProcess {
+	readonly pid: number;
+	readonly parent: number;
+	readonly args: ReadonlyArray<string>;
+	readonly cwd: string;
+	readonly environment: Readonly<Record<string, string>>;
+	readonly descriptors: number;
+	readonly children: ReadonlyArray<string>;
+}
+
+/** The application takes the command's place: nothing stands between it and the caller. */
+async function checkRunProcess(): Promise<void> {
+	const directory = project("process", {
+		"main.mts": `import { spawnSync } from "node:child_process";
+import { readdirSync } from "node:fs";
+const descriptors = readdirSync(process.platform === "linux" ? "/proc/self/fd" : "/dev/fd");
+console.log(JSON.stringify({
+	pid: process.pid,
+	parent: process.ppid,
+	args: process.argv.slice(2),
+	cwd: process.cwd(),
+	environment: process.env,
+	descriptors: descriptors.length,
+	children: spawnSync("/bin/ps", ["-axo", "ppid=,command="], { encoding: "utf8" })
+		.stdout.split("\\n")
+		.filter((line) => Number.parseInt(line) === process.pid && !line.includes("/bin/ps")),
+}));
+process.stdin.on("data", (text) => {
+	if (String(text) === "exit") process.exit(7);
+	process.kill(process.pid, "SIGKILL");
+});
+`,
+	});
+	const words = ["alpha", "two words", "", "--flag"];
+	for (const [request, status] of [
+		["exit", [7, null]],
+		["fatal", [null, "SIGKILL"]],
+	] as const) {
+		await running(
+			directory,
+			["main.mts", "--", ...words],
+			async ({ child, output, closed }) => {
+				await until("the application", output, (text) => text.includes("}\n"));
+				const seen = JSON.parse(/^\{.*\}$/m.exec(output())![0]) as ObservedProcess;
+				assert.equal(seen.pid, child.pid);
+				assert.equal(seen.parent, process.pid);
+				assert.deepEqual(seen.args, words);
+				assert.equal(seen.cwd, directory);
+				assert.deepEqual(seen.children, []);
+				// An application of its own, started here, shows what the system and Node add.
+				const direct = spawnSync(
+					maligator(directory, ["build", "main.mts"]).stdout.trim(),
+					[],
+					{
+						cwd: directory,
+						env: { ...environment, APP_GREETING: "hello" },
+						encoding: "utf8",
+						input: "exit",
+					},
+				);
+				const expected = JSON.parse(direct.stdout) as ObservedProcess;
+				// Named instead of compared whole, so that a failure prints no value.
+				const names = new Set([
+					...Object.keys(seen.environment),
+					...Object.keys(expected.environment),
+				]);
+				assert.deepEqual(
+					[...names].filter(
+						(name) => seen.environment[name] !== expected.environment[name],
+					),
+					[],
+				);
+				assert.equal(seen.descriptors, expected.descriptors);
+				child.stdin!.write(request);
+				assert.deepEqual(await closed, status);
+			},
+		);
+	}
+}
+
+/** Ctrl-C and a signal to the command alone, while it builds and while it runs. */
 async function checkInterruptedRun(): Promise<void> {
+	const { entry } = writeGraph(path.join(root, "interrupted"), {
+		leaves: 4096,
+		modules: 512,
+		terms: 8,
+		variant: "wide",
+	});
+	const graph = path.dirname(entry);
 	const directory = project("server", {
 		"main.mts": `import { createServer } from "node:http";
 createServer().listen(0, "127.0.0.1", () => console.log("SERVING " + process.pid));
 `,
 	});
-	const child = spawn(cli, ["run", "main.mts"], {
-		cwd: directory,
-		env: environment,
-		stdio: ["ignore", "pipe", "inherit"],
-	});
-	let output = "";
-	child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-		output += chunk;
-	});
-	const closed = once(child, "close");
-	try {
-		await until(
-			"the application",
-			() => output,
-			(text) => text.includes("\n"),
+	for (const signal of ["SIGINT", "SIGTERM"] as const) {
+		// A terminal sends Ctrl-C to the whole process group, and only then.
+		const send = (child: ChildProcess) =>
+			process.kill(signal === "SIGINT" ? -child.pid! : child.pid!, signal);
+		await running(
+			directory,
+			["main.mts"],
+			async ({ child, output, closed }) => {
+				await until("the application", output, (text) => text.includes("SERVING"));
+				send(child);
+				assert.deepEqual(await closed, [null, signal]);
+			},
+			true,
 		);
-		const application = Number(/^SERVING (\d+)$/m.exec(output)?.[1]);
-		assert.ok(alive(application), output);
-		child.kill("SIGTERM");
-		assert.deepEqual(await closed, [null, "SIGTERM"]);
-		assert.equal(alive(application), false, "the application outlived `maligator run`");
-	} finally {
-		child.kill("SIGKILL");
+		await running(
+			graph,
+			[path.basename(entry), "--no-cache"],
+			async ({ child, output, closed }) => {
+				await sleep(250);
+				assert.equal(child.exitCode, null, output());
+				send(child);
+				assert.deepEqual(await closed, [null, signal]);
+				assert.equal(output(), "");
+			},
+			true,
+		);
 	}
+}
+
+/** What does not compile starts nothing, also with an earlier program in the cache. */
+function checkFailedRun(): void {
+	const directory = project("failed run", { "main.mts": 'console.log("first");\n' });
+	assert.equal(maligator(directory, ["run", "main.mts"]).stdout, "first\n");
+	writeFileSync(path.join(directory, "main.mts"), 'console.log("second" + );\n');
+	const failed = maligator(directory, ["run", "main.mts"], 1);
+	assert.equal(failed.stdout, "");
+	assert.match(failed.stderr, /^main\.mts:1:24: syntax error/m);
+}
+
+/**
+ * Two runs of one entry with an edit and a prune between them, each also starting its own
+ * program again once the other has replaced it, and a run of another entry beside them.
+ */
+async function checkConcurrentRuns(): Promise<void> {
+	const source = (revision: number) => `import { fork } from "node:child_process";
+const revision = ${revision};
+if (process.send) process.send(revision, () => process.disconnect());
+else {
+	console.log("REVISION " + revision);
+	process.stdin.once("data", () =>
+		fork(process.execPath).once("message", (forked) => {
+			console.log("FORKED " + forked);
+			process.stdin.destroy();
+		}),
+	);
+}
+`;
+	const directory = project("concurrent", {
+		"main.mts": source(1),
+		"other.mts": source(9),
+	});
+	const reaches = async (output: () => string, line: string) =>
+		await until(line, output, (text) => text.includes(`${line}\n`));
+	const forks = async (
+		command: Parameters<Parameters<typeof running>[2]>[0],
+		revision: number,
+	) => {
+		command.child.stdin!.write("fork");
+		await reaches(command.output, `FORKED ${revision}`);
+		assert.deepEqual(await command.closed, [0, null], command.output());
+	};
+	await Promise.all([
+		running(directory, ["main.mts"], async (first) => {
+			await running(directory, ["main.mts"], async (same) => {
+				await reaches(first.output, "REVISION 1");
+				await reaches(same.output, "REVISION 1");
+				await forks(same, 1);
+			});
+			writeFileSync(path.join(directory, "main.mts"), source(2));
+			await running(directory, ["main.mts"], async (second) => {
+				await reaches(second.output, "REVISION 2");
+				maligator(directory, [
+					"cache",
+					"prune",
+					"--max-gb",
+					"1e-6",
+					"--min-age-days",
+					"1e-9",
+				]);
+				await forks(first, 1);
+				await forks(second, 2);
+			});
+		}),
+		running(directory, ["other.mts"], async (other) => {
+			await reaches(other.output, "REVISION 9");
+			await forks(other, 9);
+		}),
+	]);
 }
 
 /** A dependency tree of CommonJS packages from `node_modules`, with embedded assets. */
@@ -271,8 +473,11 @@ async function checkDevelopment(): Promise<void> {
 	const directory = project("development", {
 		"main.mts": `import { createServer } from "node:http";
 import { ready } from "maligator:application";
+import { embedDirectory } from "maligator:assets";
 import { revision } from "./revision.mts";
-const server = createServer((_request, response) => response.end(String(revision)));
+const added = embedDirectory("./added").files();
+const served = added.reduce((sum, file) => sum + Number(file.text()), revision);
+const server = createServer((_request, response) => response.end(String(served)));
 server.listen(0, "127.0.0.1", () => {
 	console.log("DX_HTTP_PORT " + server.address().port);
 	console.log("APPLICATION " + process.pid);
@@ -280,27 +485,121 @@ server.listen(0, "127.0.0.1", () => {
 });
 `,
 		"revision.mts": "export const revision: number = 1;\n",
+		"added/ten.txt": "10",
 	});
 	const edit = (source: string) =>
 		writeFileSync(path.join(directory, "revision.mts"), source);
 	let application = 0;
-	await resident(directory, ["dev", "main.mts"], async (session) => {
-		await session.waitForRevision(1);
+	const session = async (session: ReturnType<typeof startDevelopmentDriver>) => {
+		await session.waitForRevision(11);
 		edit("export const revision: number = ;\n");
 		await until(
 			"the syntax error",
 			() => session.stderr,
 			(text) => /^revision\.mts:1:33: syntax error/m.test(text),
 		);
-		await session.waitForRevision(1);
+		await session.waitForRevision(11);
 		edit("export const revision: number = 2;\n");
-		await session.waitForRevision(2);
+		await session.waitForRevision(12);
+		edit("export const revision: number = 1;\n");
+		await session.waitForRevision(11);
+		writeFileSync(path.join(directory, "added/twenty.txt"), "20");
+		await session.waitForRevision(31);
+		rmSync(path.join(directory, "added/twenty.txt"));
+		await session.waitForRevision(11);
 		application = Number(
 			[...session.stdout.matchAll(/^APPLICATION (\d+)$/gm)].at(-1)?.[1],
 		);
 		assert.ok(alive(application), session.output);
+	};
+	// Ctrl-C reaches the application too, and a process manager's signal only the command.
+	for (const end of [{ signal: "SIGINT" }, { signal: "SIGTERM", alone: true }] as const) {
+		await resident(directory, ["dev", "main.mts"], session, end);
+		assert.equal(alive(application), false, "the application outlived `maligator dev`");
+	}
+}
+
+/** A config runs once for every edit of a file that it is computed from, and no other. */
+async function checkDevelopmentConfig(): Promise<void> {
+	const setting = (name: string) => `export const name: string = "${name}";\n`;
+	const config = (file: string) => `import { appendFileSync } from "node:fs";
+import { name } from "./settings/${file}.ts";
+appendFileSync("config-runs.txt", ".");
+export default {
+	entry: "main.mts",
+	modules: { aliases: { "app:revision": "./revisions/" + name + ".mts" } },
+};
+`;
+	const directory = project("development config", {
+		"maligator.build.ts": config("first"),
+		"settings/first.ts": setting("one"),
+		"settings/second.ts": setting("one"),
+		"revisions/one.mts": "export const revision: number = 1;\n",
+		"revisions/two.mts": "export const revision: number = 2;\n",
+		"main.mts": `import { createServer } from "node:http";
+import { revision } from "app:revision";
+const server = createServer((_request, response) => response.end(String(revision)));
+server.listen(0, "127.0.0.1", () =>
+	console.log("DX_HTTP_PORT " + server.address().port),
+);
+`,
 	});
-	assert.equal(alive(application), false, "the application outlived `maligator dev`");
+	const write = (file: string, text: string) =>
+		writeFileSync(path.join(directory, file), text);
+	const runs = () => readFileSync(path.join(directory, "config-runs.txt"), "utf8").length;
+	await resident(directory, ["dev", "--status"], async (session) => {
+		const failures = () => session.stderr.match(/: build failed$/gm)?.length ?? 0;
+		const fails = async (failed: number) =>
+			await until(
+				`failed build ${failed}`,
+				() => session.output,
+				() => failures() === failed,
+			);
+		await session.waitForRevision(1);
+		assert.equal(runs(), 1);
+		// A build that fails and is tried again keeps the config it had.
+		write("revisions/one.mts", "export const revision: number = ;\n");
+		await fails(1);
+		write("revisions/one.mts", "export const revision: number = 11;\n");
+		await session.waitForRevision(11);
+		assert.equal(runs(), 1);
+		write("settings/first.ts", setting("two"));
+		await session.waitForRevision(2);
+		write("settings/first.ts", setting("one"));
+		await session.waitForRevision(11);
+		assert.equal(runs(), 3);
+
+		// The other import gives the same value, and is the only one that counts from here.
+		write("maligator.build.ts", config("second"));
+		await until(
+			"the switched config",
+			() => String(runs()),
+			(count) => count === "4",
+		);
+		write("settings/first.ts", setting("nowhere"));
+		await sleep(1500);
+		assert.equal(runs(), 4);
+		write("settings/second.ts", setting("two"));
+		await session.waitForRevision(2);
+		assert.equal(runs(), 5);
+
+		// Neither a config nor a file that is gone takes the application down.
+		write("settings/second.ts", "export const name: string = ;\n");
+		await fails(2);
+		await session.waitForRevision(2);
+		write("settings/second.ts", setting("two"));
+		await until(
+			"the repaired config",
+			() => String(runs()),
+			(count) => count === "6",
+		);
+		rmSync(path.join(directory, "revisions/two.mts"));
+		await fails(3);
+		await session.waitForRevision(2);
+		write("revisions/two.mts", "export const revision: number = 22;\n");
+		await session.waitForRevision(22);
+		assert.equal(runs(), 6);
+	});
 }
 
 function checkTestReports(): void {
@@ -443,7 +742,8 @@ test("loads the large module", () => expect(operationCount).toBe(3000));
 		encoding: "utf8",
 	});
 	assert.equal(reference.status, 0, reference.stderr);
-	const builds = ["1", "3"].map((concurrency) => {
+	// Neither may take the other's records, so both compile everything.
+	const builds = [1, 3].map((jobs) => {
 		const { stdout, stderr } = maligator(
 			directory,
 			[
@@ -451,13 +751,14 @@ test("loads the large module", () => expect(operationCount).toBe(3000));
 				"main.mts",
 				"--production",
 				"--verbose",
-				"--compile-concurrency",
-				concurrency,
+				"--no-cache",
+				"--jobs",
+				String(jobs),
 			],
 			0,
 			LARGE_TIMEOUT_MS,
 		);
-		assert.match(stderr, new RegExp(`\\(${Number(concurrency) - 1} compiler helpers`));
+		assert.match(stderr, new RegExp(`\\(${jobs - 1} compiler helpers\\)`));
 		return readFileSync(stdout.trim());
 	});
 	assert.ok(builds[0]!.equals(builds[1]!), "compiler helpers changed the executable");
@@ -489,9 +790,13 @@ const checks: ReadonlyArray<readonly [string, () => void | Promise<void>]> = [
 	["runs without Node.js, a compiler or a runtime compiler of its own", checkExecutable],
 	["creates a starter project and runs it with arguments", checkStarterProject],
 	["runs a config that imports a file and reads the environment", checkComputedConfig],
-	["ends the application with an interrupted run", checkInterruptedRun],
+	["becomes the application that it runs", checkRunProcess],
+	["starts nothing when the application does not compile", checkFailedRun],
+	["ends an interrupted run while it builds and while it runs", checkInterruptedRun],
+	["runs programs at the same time, across an edit and a prune", checkConcurrentRuns],
 	["tests and builds an Express application that needs no sources", checkExpress],
 	["serves the last good revision through an error in dev", checkDevelopment],
+	["reloads a config in dev when its own files change", checkDevelopmentConfig],
 	["reports passing, failing and unloadable test files", checkTestReports],
 	["reruns failed, changed and fresh tests in watch mode", checkTestWatch],
 	["builds, runs and tests large inputs with and without helpers", checkLargeInputs],
@@ -504,7 +809,9 @@ try {
 	assert.ok(supplied === undefined || existsSync(supplied), `no CLI at ${supplied}`);
 	cli = supplied ?? installCli(root).executable;
 	console.log(`step reports ${reports}`);
-	for (const [name, check] of checks) {
+	const selected = checks.filter(([name]) => name.includes(values.only));
+	assert.notEqual(selected.length, 0, `no check is named '${values.only}'`);
+	for (const [name, check] of selected) {
 		const startedAt = performance.now();
 		await check();
 		console.log(

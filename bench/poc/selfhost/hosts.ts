@@ -1377,10 +1377,10 @@ function publicCli(workload: Workload, entry: string) {
 				"host-matrix",
 				"--production",
 				"--verbose",
-				"--compile-concurrency",
+				"--jobs",
 				String(count),
 			];
-			if (persist === "full") argv.push("--persist");
+			if (persist !== "full") argv.push("--no-cache");
 			const trials = Array.from({ length: minPairs }, () => {
 				rmSync(store, { recursive: true, force: true });
 				rmSync(output, { force: true });

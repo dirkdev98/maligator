@@ -940,10 +940,11 @@ export async function loadLibraryContract(
 	if (!existsSync(contractPath)) {
 		throw new BuildConfigError(`ffi.${name}.contract: file not found: ${contractPath}`);
 	}
-	const { value, files } = await loadDefinition(
+	const files: Array<string> = [];
+	const value = await loadDefinition(
 		contractPath,
 		{ label, helper: "defineLibrary" },
-		host,
+		{ ...host, observe: (observed) => files.push(...observed.map((file) => file.path)) },
 	);
 	validateDefinition(value, CONTRACT_SCHEMA, label);
 	const contract = value as MaligatorLibraryContract;

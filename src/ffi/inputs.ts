@@ -23,6 +23,8 @@ function readState(file: string, known?: InputState): InputState {
 	}
 }
 
+export type RecordedInputs = ReadonlyArray<readonly [file: string, state: InputState]>;
+
 /**
  * The paths a preparation of C libraries depended on, as it first found them. They
  * include paths where nothing was, such as an earlier place on the include path where
@@ -30,11 +32,35 @@ function readState(file: string, known?: InputState): InputState {
  * got to, so a watch session can wait for an edit that may fix it.
  */
 export class FfiInputs {
-	readonly #states = new Map<string, InputState>();
+	readonly #states: Map<string, InputState>;
+
+	/** `recorded` is what a preparation in another process depended on. */
+	constructor(recorded: RecordedInputs = []) {
+		this.#states = new Map(recorded);
+	}
+
+	record(): RecordedInputs {
+		return [...this.#states];
+	}
 
 	observe(files: Iterable<string>): void {
 		for (const file of files)
 			if (!this.#states.has(file)) this.#states.set(file, readState(file));
+	}
+
+	/** Takes over what `inputs` found, without reading its files again. */
+	adopt(inputs: FfiInputs): void {
+		for (const [file, state] of inputs.#states)
+			if (!this.#states.has(file)) this.#states.set(file, state);
+	}
+
+	/** The digest `file` had when it was observed, or null when there was no file to read. */
+	digest(file: string): string | null {
+		const state = this.#states.get(file);
+		if (state === undefined) throw new Error(`${file} was not observed`);
+		return state.content === "directory" || state.content === "unreadable"
+			? null
+			: state.content;
 	}
 
 	/** An input that changed since it was observed. Reads only files whose `stat` changed. */

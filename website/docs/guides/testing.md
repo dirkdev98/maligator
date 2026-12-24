@@ -45,7 +45,7 @@ Return or await promises from test and hook callbacks. Await `.resolves` and `.r
 
 ```shell
 maligator test --watch --status
-maligator test --isolate --compile-concurrency 2 --concurrency 2
+maligator test --isolate --concurrency 2
 ```
 
 Watch mode reuses compiler records and starts a fresh application on each rerun. On POSIX, sending SIGHUP to the printed PID reruns unchanged inputs. Add `--watch-failed` to select previously failing files for those unchanged reruns.
@@ -53,7 +53,7 @@ Watch mode reuses compiler records and starts a fresh application on each rerun.
 Each rerun starts with fresh JavaScript globals, module state, and native process state.
 Changing a native input rebuilds its bindings before the next run.
 
-Selected files normally share one application isolate, including module singletons and globals. `--isolate` gives each file separate application state; `--compile-concurrency` and `--concurrency` bound compilation and execution separately. The supervisor stops the application process group at the end of each run.
+Selected files normally share one application isolate, including module singletons and globals. `--isolate` gives each file separate application state; `--concurrency` runs that many files at a time, and `--jobs` bounds the cores that compile them. The supervisor stops the application process group at the end of each run.
 
 See [CLI test flags](/api/cli#test) for every option.
 

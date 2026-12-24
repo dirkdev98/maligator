@@ -1,43 +1,43 @@
 export { MALIGATOR_VERSION } from "./version.ts";
 
-interface ApplicationCompileOptions {
-	compileAuto?: boolean;
-	persist?: boolean;
+/** How a command compiles, the same for every command that does. */
+export interface CompileOptions {
+	/** Compile everything again and leave no records for a later build. */
+	noCache?: boolean;
+	/** The CPU cores the command may keep busy while it compiles and links. */
+	jobs?: number;
 }
 
-export interface BuildCommand extends ApplicationCompileOptions {
+export interface BuildCommand extends CompileOptions {
 	kind: "build";
 	entry?: string;
 	configPath?: string;
 	target?: string;
 	artifactDirectory?: string;
 	production: boolean;
-	compileConcurrency?: number;
 	profile: boolean;
 	name?: string;
 	verbose: boolean;
 }
 
-export interface RunCommand extends ApplicationCompileOptions {
+export interface RunCommand extends CompileOptions {
 	kind: "run";
 	entry?: string;
 	configPath?: string;
 	verbose: boolean;
-	profile: boolean;
 	programArgs: Array<string>;
 }
 
-export interface DevCommand {
+export interface DevCommand extends CompileOptions {
 	kind: "dev";
 	entry?: string;
 	configPath?: string;
 	verbose: boolean;
 	status?: boolean;
-	profile: boolean;
 	programArgs: Array<string>;
 }
 
-export interface TestCommand {
+export interface TestCommand extends CompileOptions {
 	kind: "test";
 	paths: Array<string>;
 	configPath?: string;
@@ -46,14 +46,12 @@ export interface TestCommand {
 	repeat: number;
 	bail: boolean;
 	timeoutMs: number;
-	compileConcurrency: number;
 	isolation?: "file";
 	executionConcurrency?: number;
 	watch?: boolean;
 	watchFailed?: boolean;
 	status?: boolean;
 	verbose?: boolean;
-	profile: boolean;
 }
 
 export interface CacheCommand {
@@ -200,14 +198,6 @@ const config = value(
 	{ default: "maligator.build.ts if present" },
 );
 
-const profile = (description: string) =>
-	flag(
-		"--profile",
-		description,
-		(command: { profile: boolean }) => (command.profile = true),
-	);
-const UNAVAILABLE = "Not available in this version";
-
 type DoctorCommand = Extract<CliCommand, { kind: "doctor" }>;
 type CacheOptions = CacheCommand & { all?: true };
 type RunOptions = Omit<DevCommand, "kind">;
@@ -224,7 +214,6 @@ interface FfiOptions {
 const TEST_DEFAULTS = {
 	repeat: 1,
 	timeoutMs: 5000,
-	compileConcurrency: 1,
 	executionConcurrency: 1,
 };
 const FFI_PROBE_TIMEOUT_MS = 30_000;
@@ -243,22 +232,22 @@ const ffiJson = flag(
 	(command: FfiOptions) => (command.json = true),
 );
 
-const applicationCompileOptions: ReadonlyArray<CliOption<ApplicationCompileOptions>> = [
-	flag(
-		"--compile-auto",
-		"Start compiler helpers when enough work is queued",
-		(command) => {
-			command.compileAuto = true;
-		},
+const compileOptions: ReadonlyArray<CliOption<CompileOptions>> = [
+	value(
+		"--jobs",
+		"count",
+		"Compile and link with at most this many CPU cores",
+		(command, count, argument) => (command.jobs = positiveInteger(count, argument)),
+		{ default: "every core" },
 	),
-	flag("--persist", "Keep compiler records for reuse across builds", (command) => {
-		command.persist = true;
+	flag("--no-cache", "Compile everything again and keep nothing for later", (command) => {
+		command.noCache = true;
 	}),
 ];
 
 const runOptions: ReadonlyArray<CliOption<RunOptions>> = [
 	config,
-	profile(UNAVAILABLE),
+	...compileOptions,
 	flag("--verbose", "Show compiler diagnostics", (command) => (command.verbose = true)),
 ];
 
@@ -421,22 +410,6 @@ const COMMAND_HELP = {
 				command.production = true;
 			}),
 			value(
-				"--compile-concurrency",
-				"count",
-				"Set production build participants to 1 through 3",
-				(command, count) => {
-					const parsed = Number(count);
-					if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 3) {
-						throw new CliUsageError(
-							"build --compile-concurrency requires an integer from 1 through 3",
-						);
-					}
-					command.compileConcurrency = parsed;
-				},
-				{ default: 1 },
-			),
-			...applicationCompileOptions,
-			value(
 				"--artifact",
 				"directory",
 				"Write a deployable production artifact",
@@ -444,7 +417,10 @@ const COMMAND_HELP = {
 					command.artifactDirectory = directory;
 				},
 			),
-			profile("Build with the sampling profiler"),
+			...compileOptions,
+			flag("--profile", "Build with the sampling profiler", (command) => {
+				command.profile = true;
+			}),
 			flag("--verbose", "Show compiler diagnostics", (command) => {
 				command.verbose = true;
 			}),
@@ -453,7 +429,7 @@ const COMMAND_HELP = {
 	run: describeCommand<Omit<RunCommand, "kind">>(
 		"run [entry] [options] [-- args...]",
 		"Compile and run an application.",
-		[...runOptions, ...applicationCompileOptions],
+		runOptions,
 	),
 	dev: describeCommand<RunOptions>(
 		"dev [entry] [options] [-- args...]",
@@ -495,14 +471,7 @@ const COMMAND_HELP = {
 					(command.timeoutMs = positiveInteger(timeout, argument)),
 				{ default: TEST_DEFAULTS.timeoutMs },
 			),
-			value(
-				"--compile-concurrency",
-				"count",
-				"Bound test compilation jobs",
-				(command, count, argument) =>
-					(command.compileConcurrency = positiveInteger(count, argument)),
-				{ default: TEST_DEFAULTS.compileConcurrency },
-			),
+			...compileOptions,
 			flag(
 				"--isolate",
 				"Run each selected test file in a fresh application",
@@ -542,8 +511,7 @@ const COMMAND_HELP = {
 			flag("--bail", "Stop after the first failure", (command) => {
 				command.bail = true;
 			}),
-			profile(UNAVAILABLE),
-			flag("--verbose", "Show compiler diagnostics (requires --profile)", (command) => {
+			flag("--verbose", "Show compiler diagnostics", (command) => {
 				command.verbose = true;
 			}),
 		],
@@ -674,18 +642,8 @@ function parseBuild(args: Array<string>): CliCommand {
 		command.entry = argument;
 	}
 
-	if (command.compileAuto && command.compileConcurrency !== undefined)
-		throw new CliUsageError(
-			"build --compile-auto cannot be combined with --compile-concurrency",
-		);
 	if (command.artifactDirectory !== undefined && !command.production)
 		throw new CliUsageError("build --artifact requires --production");
-	if (command.compileConcurrency !== undefined && !command.production)
-		throw new CliUsageError("build --compile-concurrency requires --production");
-	if ((command.compileConcurrency ?? 1) > 1 && (!command.production || command.profile))
-		throw new CliUsageError(
-			"parallel build compilation requires --production without --profile",
-		);
 	return command;
 }
 
@@ -694,7 +652,6 @@ function parseRun(args: Array<string>, kind: "run" | "dev"): CliCommand {
 		kind,
 		entry: undefined,
 		verbose: false,
-		profile: false,
 		programArgs: [],
 	};
 	const options = COMMAND_HELP[kind].options;
@@ -816,8 +773,6 @@ function parseTest(args: Array<string>): CliCommand {
 		repeat: TEST_DEFAULTS.repeat,
 		bail: false,
 		timeoutMs: TEST_DEFAULTS.timeoutMs,
-		compileConcurrency: TEST_DEFAULTS.compileConcurrency,
-		profile: false,
 	};
 	for (let index = 1; index < args.length; index++) {
 		const argument = args[index]!;
@@ -836,13 +791,6 @@ function parseTest(args: Array<string>): CliCommand {
 	) {
 		throw new CliUsageError("--concurrency greater than 1 requires --isolate");
 	}
-	if (command.isolation !== undefined && command.profile) {
-		throw new CliUsageError("--isolate cannot be combined with --profile");
-	}
-	if (command.watch && command.profile)
-		throw new CliUsageError("--watch cannot be combined with --profile");
-	if (command.verbose && !command.profile)
-		throw new CliUsageError("test --verbose requires --profile");
 	if (command.watchFailed && !command.watch)
 		throw new CliUsageError("--watch-failed requires --watch");
 	if (command.status && !command.watch)

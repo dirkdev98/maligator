@@ -70,7 +70,7 @@ describe.skipIf(!buildsNative)("FFI executable publication", () => {
 	}, 20 * 60_000);
 
 	function build(root: string, cache: string) {
-		return spawnSync(process.execPath, [cli, "build", "--persist"], {
+		return spawnSync(process.execPath, [cli, "build"], {
 			cwd: root,
 			env: {
 				...environment,
@@ -144,7 +144,7 @@ describe.skipIf(!buildsNative)("FFI executable publication", () => {
 				environment,
 				report: () => {},
 			};
-			const { config } = await loadBuildConfig(undefined, host);
+			const config = await loadBuildConfig(undefined, host);
 			const ffi = await prepareNativeFfi(
 				config,
 				host,

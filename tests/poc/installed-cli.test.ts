@@ -293,7 +293,7 @@ export function answer(_context, keys) {
 			const cache = realpathSync(scratchRoot());
 			const buildAndRun = (
 				label: string,
-				build = () => installed(project, cli, ["build", "main.mjs", "--persist"], cache),
+				build = () => installed(project, cli, ["build", "main.mjs"], cache),
 			) => {
 				const built = build();
 				expect(built.status, built.stderr).toBe(0);
