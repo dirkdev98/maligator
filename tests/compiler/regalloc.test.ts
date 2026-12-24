@@ -1,0 +1,151 @@
+import { describe, expect, test } from "vitest";
+import { arm64Elf } from "../../src/compiler/arm64-target.ts";
+import { Op } from "../../src/compiler/ir.ts";
+import type { FamilyIr } from "../../src/compiler/ir.ts";
+import { RegClass } from "../../src/compiler/liveness.ts";
+import type { Liveness } from "../../src/compiler/liveness.ts";
+import { allocate, IN_SLOT, lostInCalls } from "../../src/compiler/regalloc.ts";
+import { x64Elf } from "../../src/compiler/x64/target.ts";
+
+const VALUES = 300;
+
+/** The numbers below `limit` that one seed gives, the same on every run. */
+function sequence(seed: number) {
+	let state = seed;
+	return (limit: number) => {
+		state = (Math.imul(state, 1103515245) + 12345) >>> 0;
+		return (state >>> 8) % limit;
+	};
+}
+
+/**
+ * Values with holes in their ranges, more of them live at once than there are registers,
+ * joined by jumps whose phis and arguments want one register.
+ */
+function randomFunction(seed: number) {
+	const next = sequence(seed);
+	const classes = () =>
+		Uint8Array.from(
+			{ length: VALUES },
+			() => [RegClass.none, RegClass.general, RegClass.double][next(3)]!,
+		);
+	const op = new Uint8Array(VALUES).fill(Op.Add);
+	const a = new Int32Array(VALUES);
+	const b = new Int32Array(VALUES);
+	const c = new Int32Array(VALUES);
+	const blockStart: Array<number> = [];
+	const operands: Array<number> = [];
+	for (let start = 20; start < VALUES - 20; start += 20 + next(10)) {
+		const phis = 1 + next(4);
+		op.fill(Op.Phi, start, start + phis);
+		for (const jump of [start - 1, start + 12]) {
+			op[jump] = Op.Jump;
+			a[jump] = blockStart.length;
+			b[jump] = operands.length;
+			c[jump] = phis;
+			for (let entry = 0; entry < phis; entry++) operands.push(next(jump));
+		}
+		blockStart.push(start);
+	}
+	const end = new Int32Array(VALUES).fill(-1);
+	const rangeIndex = new Int32Array(VALUES + 1);
+	const ranges: Array<number> = [];
+	for (let value = 0; value < VALUES; value++) {
+		let from = 2 * value + 1;
+		for (let count = next(4); count > 0 && from < 2 * VALUES - 80; count--) {
+			const to = 2 * Math.ceil(from / 2) + 2 * next(20);
+			ranges.push(from, to);
+			end[value] = to;
+			from = to + 2 + 2 * next(15);
+		}
+		rangeIndex[value + 1] = ranges.length;
+	}
+	const live: Liveness = {
+		end,
+		rangeIndex,
+		ranges: Int32Array.from(ranges),
+		weight: Float64Array.from({ length: VALUES }, () => 1 + next(100)),
+		markedLiveIn: new Uint8Array(blockStart.length),
+	};
+	const ir = {
+		length: VALUES,
+		op,
+		a,
+		b,
+		c,
+		blocks: blockStart.length,
+		blockStart: Int32Array.from(blockStart),
+		operands: Int32Array.from(operands),
+	} as Partial<FamilyIr> as FamilyIr;
+	return {
+		ir,
+		live,
+		regClass: classes(),
+		shadowClass: classes(),
+		mayCall: Uint8Array.from({ length: VALUES }, () => Number(next(12) === 0)),
+	};
+}
+
+describe.each([
+	["arm64", arm64Elf.registers],
+	["x64", x64Elf.registers],
+])("the allocation for %s", (_, registers) => {
+	const allocations = Array.from({ length: 200 }, (_, seed) => {
+		const { ir, live, regClass, shadowClass, mayCall } = randomFunction(seed + 1);
+		const { location, shadow } = allocate(ir, live, regClass, mayCall, registers, {
+			shadowClass,
+		});
+		const { rangeIndex, ranges } = live;
+		const held = [location, shadow].flatMap((places) =>
+			Array.from(places, (at, value) => ({
+				at,
+				value,
+				ranges: ranges.subarray(rangeIndex[value], rangeIndex[value + 1]),
+			})).filter(({ at }) => at >= 0),
+		);
+		const inSlots = [...location, ...shadow].filter((at) => at === IN_SLOT).length;
+		return { seed, held, inSlots, mayCall };
+	});
+
+	test("never places two values that are live together in one register", () => {
+		const problems: Array<string> = [];
+		for (const { seed, held } of allocations) {
+			const holder = new Map<string, number>();
+			for (const { at, value, ranges } of held)
+				for (let index = 0; index < ranges.length; index += 2)
+					for (
+						let position = ranges[index]!;
+						position <= ranges[index + 1]!;
+						position++
+					) {
+						const place = `${at} at ${position}`;
+						const other = holder.get(place);
+						if (other !== undefined)
+							problems.push(`seed ${seed}: v${other} and v${value} hold ${place}`);
+						holder.set(place, value);
+					}
+		}
+		expect(problems).toEqual([]);
+		expect(allocations.every(({ inSlots }) => inSlots > 0)).toBe(true);
+	});
+
+	test("never keeps a value across a call in a register that the call may change", () => {
+		const lost = allocations.flatMap(({ seed, held, mayCall }) =>
+			held
+				.filter(
+					({ at, ranges }) =>
+						lostInCalls(registers, at) &&
+						mayCall.some(
+							(calls, index) =>
+								calls === 1 &&
+								ranges.some(
+									(from, pair) =>
+										pair % 2 === 0 && from <= 2 * index && ranges[pair + 1]! > 2 * index,
+								),
+						),
+				)
+				.map(({ value }) => `seed ${seed}: v${value}`),
+		);
+		expect(lost).toEqual([]);
+	});
+});

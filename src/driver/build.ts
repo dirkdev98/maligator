@@ -1312,10 +1312,17 @@ function productOf(
 	const policy = { ...primordialOptions(primordials), ...shared };
 	if (pack.target !== "aarch64-apple-darwin" && placement === "development")
 		throw new Error("development placement patches arm64 Mach-O executables only");
+	// The default stays implicit, so asking for it explicitly keys the same families.
+	const allocation =
+		options.allocation === "linear-scan" ? undefined : options.allocation;
+	const emissionOptions = {
+		...realmOption,
+		...(options.preciseRoots ? { preciseRoots: true as const } : {}),
+	};
 	if (pack.target === "x86_64-unknown-linux-gnu") {
-		if (options.allocation !== undefined)
+		if (allocation === "narrow" || allocation === "narrow-spill-only")
 			throw new Error(
-				"x86-64 code keeps every value in its frame slot; it takes no allocation mode",
+				"the narrow allocations are arm64 code with the registers of x86-64",
 			);
 		return {
 			kind,
@@ -1327,19 +1334,16 @@ function productOf(
 				...policy,
 				target: {
 					arch: "x86-64",
-					...realmOption,
-					...(options.preciseRoots ? { preciseRoots: true } : {}),
+					...emissionOptions,
+					...(allocation === undefined ? {} : { allocation }),
 				},
 			},
 			placement: "production",
 		};
 	}
-	// The default stays implicit, so asking for it explicitly keys the same families.
-	const { allocation = "linear-scan" } = options;
 	const allocationOption = {
-		...realmOption,
-		...(allocation === "linear-scan" ? {} : { allocation }),
-		...(options.preciseRoots ? { preciseRoots: true as const } : {}),
+		...emissionOptions,
+		...(allocation === undefined ? {} : { allocation }),
 	};
 	if (pack.target === "aarch64-unknown-linux-gnu")
 		return {

@@ -21,8 +21,8 @@ and code bytes. Mach-O uses minimum OS and SDK 15.0. ELF uses each architecture'
 `--quick` selects the far-branch source and one option set per target. `--jobs` sets the
 number of compiler processes. `--allow 'workload:module#family'` may be repeated on
 `compare` for intentional byte changes. Each entry must match an actual byte change.
-Use `--x64-allocation` once the selected revision has an x64 allocator and its compiler
-adapter supports that option.
+`--x64-allocation linear-scan --x64-allocation spill-only` records the x64 sets once per
+allocation. A revision whose x64 code has no allocator takes no such option.
 
 `compiler-adapter.ts` owns each checkout's compiler API bindings. The tool uses the
 measured checkout's adapter when present and supplies its own for older snapshots.

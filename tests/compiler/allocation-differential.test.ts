@@ -19,7 +19,7 @@ import { build as buildApplication } from "../../src/driver/build.ts";
 import { WEB_GLOBAL_INSTALLERS } from "../../src/driver/image/optional-globals.generated.ts";
 import { prepareRunner, runnerForImage } from "../../src/runtime-pack/runner.ts";
 import {
-	allocatesRegisters,
+	buildsNarrow,
 	buildsNative,
 	prepareHostPack,
 	preparedPack,
@@ -30,10 +30,9 @@ import { repositoryRoot } from "./program.ts";
 /**
  * Register allocation checked against a spill-only frame: each fixture compiles to a
  * native executable with allocated registers, one that keeps every value in its frame
- * slot, two with x64's few registers and garbage in whatever an operation may change, and
- * a portable image whose runner evaluates the same verified plan without any machine
- * code. All of them and Node must print the same output and exit alike. x86-64 code
- * allocates no registers, so there the native ones are one product.
+ * slot, on arm64 two with x64's few registers and garbage in whatever an operation may
+ * change, and a portable image whose runner evaluates the same verified plan without any
+ * machine code. All of them and Node must print the same output and exit alike.
  */
 
 const cli = path.join(repositoryRoot, "src/driver/cli.ts");
@@ -142,16 +141,14 @@ function buildAll(
 	return {
 		space,
 		allocated,
-		spillOnly: allocatesRegisters
-			? build(space, path.join(space.root, "spill-only"), [
-					...native,
-					"--allocation",
-					"spill-only",
-				])
-			: allocated,
-		...(allocatesRegisters
+		spillOnly: build(space, path.join(space.root, "spill-only"), [
+			...native,
+			"--allocation",
+			"spill-only",
+		]),
+		...(buildsNarrow
 			? buildNarrow(space, { pack: mutablePack ?? pack, preciseRoots })
-			: { narrow: allocated, narrowSpillOnly: allocated }),
+			: {}),
 		image: build(space, path.join(space.root, "app.image"), portable),
 	};
 }
@@ -477,13 +474,10 @@ for (let value = -4; value <= 4; value += 4) {
 		);
 	});
 
-	test.skipIf(!allocatesRegisters)(
-		"a spill-only build emits other code than the allocated build sharing its store",
-		() => {
-			const { allocated, spillOnly } = buildAll(LOOPS);
-			expect(readFileSync(spillOnly).equals(readFileSync(allocated))).toBe(false);
-		},
-	);
+	test("a spill-only build emits other code than the allocated build sharing its store", () => {
+		const { allocated, spillOnly } = buildAll(LOOPS);
+		expect(readFileSync(spillOnly).equals(readFileSync(allocated))).toBe(false);
+	});
 
 	test("arguments moved into calls and rotated through loop phis agree", () => {
 		agreeWithNode(ARGUMENT_MOVES);
@@ -4318,19 +4312,16 @@ console.log("entry")
 			const spilled = path.join(space.root, "spilled");
 			const image = path.join(space.root, "program.image");
 			await buildApplication({ ...options, pack, output: allocated });
-			if (allocatesRegisters) {
-				await buildApplication({
-					...options,
-					pack,
-					output: spilled,
-					allocation: "spill-only",
-				});
-			}
+			await buildApplication({
+				...options,
+				pack,
+				output: spilled,
+				allocation: "spill-only",
+			});
 			await buildApplication({ ...options, product: "portable", output: image });
-			const native = run(allocated, []);
 			return [
-				native,
-				allocatesRegisters ? run(spilled, []) : native,
+				run(allocated, []),
+				run(spilled, []),
 				run(runnerForImage(runners, readFileSync(image)), [image]),
 			];
 		}

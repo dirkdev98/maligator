@@ -52,6 +52,8 @@ interface Target {
 	readonly dest: number;
 	readonly marker: number;
 	readonly skip: Registers;
+	/** The double registers that operands are in, by the number that a probe gives them. */
+	readonly doubleOperand: (name: number) => number;
 }
 
 const X64: Target = {
@@ -63,6 +65,16 @@ const X64: Target = {
 	dest: 13,
 	marker: x64Roles.LOADED,
 	skip: [4, 14 + 16, 15 + 16],
+	doubleOperand: (name) => name,
+};
+
+/** Operands in registers that hold values between operations, which other encodings name. */
+const X64_ALLOCATED: Target = {
+	...X64,
+	left: 12,
+	right: 15,
+	dest: 14,
+	doubleOperand: (name) => (name < 7 ? name + 5 : 4),
 };
 
 const ARM64: Target = {
@@ -74,11 +86,13 @@ const ARM64: Target = {
 	dest: 13,
 	marker: 24,
 	skip: [17, 18, 30, 31 + 30, 31 + 31],
+	doubleOperand: (name) => name,
 };
 
 function contract(target: Target) {
 	const { gp, fp } = registers(target.arch);
-	const { left, right, dest, marker, roles } = target;
+	const { left, right, dest, marker, roles, doubleOperand: operand } = target;
+	const [d0, d1, d2, d3] = [operand(0), operand(1), operand(2), operand(3)];
 	const { TAG: tag, T1: count, RET: result, T2: quotient, DIVIDEND: dividend } = roles;
 	const argument2 = roles.ARGS[2];
 	const arm = target.arch === "arm64";
@@ -290,7 +304,9 @@ function contract(target: Target) {
 			}
 		}
 
-	for (const [out, a, b] of fpOverlaps)
+	for (const [out, a, b] of fpOverlaps.map(
+		([out, a, b]) => [operand(out), operand(a), operand(b)] as const,
+	))
 		for (const [x, y] of floatPairs) {
 			const p = a === b ? x : y;
 			for (const [op, value] of [
@@ -345,14 +361,16 @@ function contract(target: Target) {
 		2 ** 84 + 2 ** 32,
 	];
 	for (const x of floats) {
-		for (const [out, a] of [
-			[4, 3],
-			[3, 3],
-			[0, 0],
-			[1, 4],
-			[2, 0],
-			[7, 6],
-		] as const) {
+		for (const [out, a] of (
+			[
+				[4, 3],
+				[3, 3],
+				[0, 0],
+				[1, 4],
+				[2, 0],
+				[7, 6],
+			] as const
+		).map(([out, a]) => [operand(out), operand(a)] as const)) {
 			for (const kind of ["floor", "ceil", "trunc", "round"] satisfies Array<Rounding>) {
 				add(
 					`round ${kind} ${out},${a} of ${bits(x)}`,
@@ -378,34 +396,34 @@ function contract(target: Target) {
 		for (const out of [dest, tag, count]) {
 			add(
 				`toInt32 ${out} of ${bits(x)}`,
-				[[gp + 3, bits(x)]],
+				[[gp + d3, bits(x)]],
 				[[out, u32(BigInt(x | 0))]],
 				{ registers: [tag, count, gp, gp + 1], to: [count] },
-				(m) => m.toInt32(out, 3),
+				(m) => m.toInt32(out, d3),
 			);
 			const exact = Number.isInteger(x) && x >= -(2 ** 63) && x < 2 ** 63;
 			branch(
 				`toInt64Exact ${out} of ${bits(x)}`,
-				[[gp, bits(x)]],
+				[[gp + d0, bits(x)]],
 				!exact,
 				exact ? [tag, gp + 3] : [tag, gp + 3, out],
-				(m, fail) => m.toInt64Exact(out, 0, fail),
+				(m, fail) => m.toInt64Exact(out, d0, fail),
 				exact ? [[out, BigInt(x)]] : [],
 			);
 			const clamped = new Uint8ClampedArray([x])[0]!;
 			add(
 				`clampToUint8 ${out} of ${bits(x)}`,
-				[[gp + 3, bits(x)]],
+				[[gp + d3, bits(x)]],
 				[[out, BigInt(clamped)]],
 				[tag],
-				(m) => m.clampToUint8(out, 3),
+				(m) => m.clampToUint8(out, d3),
 			);
 			add(
 				`box ${out} of ${bits(x)}`,
-				[[gp + 0, bits(x)]],
+				[[gp + d0, bits(x)]],
 				[[out, boxNumber(x)]],
 				[tag],
-				(m) => m.box(out, 0),
+				(m) => m.box(out, d0),
 			);
 		}
 	}
@@ -413,10 +431,10 @@ function contract(target: Target) {
 	for (const rawNaN of [0x7ff8_1234_5678_9abcn, 0xfff0_0000_0000_0012n])
 		add(
 			`box canonicalizes NaN ${rawNaN.toString(16)}`,
-			[[gp + 2, rawNaN]],
+			[[gp + d2, rawNaN]],
 			[[dest, Value.nan]],
 			[tag],
-			(m) => m.box(dest, 2),
+			(m) => m.box(dest, d2),
 		);
 
 	const words = [
@@ -820,60 +838,60 @@ function contract(target: Target) {
 	}
 	for (const [x, y] of [...floatPairs, [2, 7], [NaN, NaN]] as const) {
 		const input: Values = [
-			[gp, bits(x)],
-			[gp + 1, bits(y)],
+			[gp + d0, bits(x)],
+			[gp + d1, bits(y)],
 		];
 		for (const relation of doubleRelations)
 			for (const negated of [true, false]) {
 				const cx = `${relation} ${negated} ${bits(x)},${bits(y)}`;
 				const taken = compareDouble(relation, x, y) !== negated;
 				branch(`branchDouble ${cx}`, input, taken, [], (m, exit) =>
-					m.branchDouble({ relation, negated }, 0, 1, exit),
+					m.branchDouble({ relation, negated }, d0, d1, exit),
 				);
 				add(`booleanDouble ${cx}`, input, [[dest, boolean(taken)]], [tag], (m) =>
-					m.booleanDouble(dest, { relation, negated }, 0, 1, tag),
+					m.booleanDouble(dest, { relation, negated }, d0, d1, tag),
 				);
 			}
 	}
 	for (const x of floats) {
-		branch(`branchDoubleFalsy of ${bits(x)}`, [[gp, bits(x)]], !x, [], (m, exit) =>
-			m.branchDoubleFalsy(0, exit),
+		branch(`branchDoubleFalsy of ${bits(x)}`, [[gp + d0, bits(x)]], !x, [], (m, exit) =>
+			m.branchDoubleFalsy(d0, exit),
 		);
-		add(`constantDouble of ${bits(x)}`, [], [[gp, double(x)]], [tag], (m) =>
-			m.constantDouble(0, x),
+		add(`constantDouble of ${bits(x)}`, [], [[gp + d0, double(x)]], [tag], (m) =>
+			m.constantDouble(d0, x),
 		);
-		add(`moveDouble of ${bits(x)}`, [[gp + 1, bits(x)]], [[gp, bits(x)]], [], (m) =>
-			m.moveDouble(0, 1),
+		add(`moveDouble of ${bits(x)}`, [[gp + d1, bits(x)]], [[gp + d0, bits(x)]], [], (m) =>
+			m.moveDouble(d0, d1),
 		);
 		add(
 			`moveDouble self of ${bits(x)}`,
-			[[gp + 1, bits(x)]],
-			[[gp + 1, bits(x)]],
+			[[gp + d1, bits(x)]],
+			[[gp + d1, bits(x)]],
 			[],
-			(m) => m.moveDouble(1, 1),
+			(m) => m.moveDouble(d1, d1),
 		);
 		if (Number.isFinite(x) && Math.trunc(x) >= -(2 ** 31) && Math.trunc(x) < 2 ** 31)
 			add(
 				`truncateToInt32 of ${bits(x)}`,
-				[[gp + 1, bits(x)]],
+				[[gp + d1, bits(x)]],
 				[[dest, u32(BigInt(Math.trunc(x)))]],
 				[],
-				(m) => m.truncateToInt32(dest, 1),
+				(m) => m.truncateToInt32(dest, d1),
 			);
 		for (const a of [left, tag]) {
 			add(
 				`unbox ${a} of ${bits(x)}`,
 				[[a, boxNumber(x)]],
-				[[gp + 3, double(x)]],
+				[[gp + d3, double(x)]],
 				[tag],
-				(m) => m.unbox(3, a),
+				(m) => m.unbox(d3, a),
 			);
 			add(
 				`doubleToBits ${a} of ${bits(x)}`,
-				[[gp + 3, bits(x)]],
+				[[gp + d3, bits(x)]],
 				[[a, bits(x)]],
 				[],
-				(m) => m.doubleToBits(a, 3),
+				(m) => m.doubleToBits(a, d3),
 			);
 		}
 	}
@@ -887,9 +905,9 @@ function contract(target: Target) {
 				add(
 					`${op} ${a} of ${x}`,
 					[[a, x]],
-					[[gp, bits(Number(value))]],
+					[[gp + d0, bits(Number(value))]],
 					op === "uint32ToDouble" ? [tag] : [],
-					(m) => m[op](0, a),
+					(m) => m[op](d0, a),
 				);
 		}
 
@@ -1042,21 +1060,21 @@ function contract(target: Target) {
 				add(
 					`load ${cx}`,
 					inputs,
-					[...taggedIndex, [gp + 3, double(size === 8 ? x : Math.fround(x))]],
+					[...taggedIndex, [gp + d3, double(size === 8 ? x : Math.fround(x))]],
 					{ registers: [tag], operands: index === tag ? [tag] : [], to: [tag] },
-					(m) => m.loadFloat(size, 3, base, index),
+					(m) => m.loadFloat(size, d3, base, index),
 					new Map([[64, data]]),
 				);
 				add(
 					`store ${cx}`,
-					[...inputs, [gp + 3, bits(x)]],
+					[...inputs, [gp + d3, bits(x)]],
 					taggedIndex,
 					{
 						registers: [tag, gp + 3],
 						operands: index === tag ? [tag, gp + 3] : [gp + 3],
 						to: [tag],
 					},
-					(m) => m.storeFloat(size, 3, base, index),
+					(m) => m.storeFloat(size, d3, base, index),
 					read,
 					new Map([[64, data]]),
 				);
@@ -1124,17 +1142,17 @@ function contract(target: Target) {
 			add(
 				`load Float16 ${half}`,
 				inputs,
-				[[gp + 3, double(value)]],
+				[[gp + d3, double(value)]],
 				[tag],
-				(m) => m.loadFloat(2, 3, left, right),
+				(m) => m.loadFloat(2, d3, left, right),
 				new Map([[64, stored]]),
 			);
 			add(
 				`store Float16 ${half}`,
-				[...inputs, [gp + 3, bits(value)]],
+				[...inputs, [gp + d3, bits(value)]],
 				[],
 				{ registers: [tag, gp + 3], operands: [gp + 3] },
-				(m) => m.storeFloat(2, 3, left, right),
+				(m) => m.storeFloat(2, d3, left, right),
 				read,
 				new Map([[64, stored]]),
 			);
@@ -1245,11 +1263,11 @@ function contract(target: Target) {
 				const value = 0x8877_6655_4433_2211n;
 				add(
 					`frame slots of ${size}, shared ${shared}, exits ${leave}`,
-					[...vmInput, [left, value], [gp + 1, bits(-0)]],
+					[...vmInput, [left, value], [gp + d1, bits(-0)]],
 					[
 						[dest, value],
 						[right, 0n],
-						[gp + 3, bits(-0)],
+						[gp + d3, bits(-0)],
 						[marker, shared && leave ? 0n : 1n],
 					],
 					[tag, count],
@@ -1260,14 +1278,14 @@ function contract(target: Target) {
 						m.allocateFrame(size);
 						m.storeFrame(left, 16);
 						m.storeFrameZero(24);
-						m.storeFrameDouble(1, 32);
+						m.storeFrameDouble(d1, 32);
 						m.zero(marker);
 						if (shared) m.callLocal(body);
 						else {
 							m.loadFrame(dest, 16);
 							m.frameAddress(count, 24);
 							m.load64(right, count, 0);
-							m.loadFrameDouble(3, 32);
+							m.loadFrameDouble(d3, 32);
 						}
 						m.constant64(marker, 1n);
 						m.bind(epilogue);
@@ -1278,7 +1296,7 @@ function contract(target: Target) {
 							m.loadFrame(dest, 16);
 							m.frameAddress(count, 24);
 							m.load64(right, count, 0);
-							m.loadFrameDouble(3, 32);
+							m.loadFrameDouble(d3, 32);
 							m.leaveSharedWhen(0, 7, m.near(epilogue));
 							m.returnFromShared();
 						}
@@ -1410,8 +1428,21 @@ function contract(target: Target) {
 	return probes;
 }
 
-test("machine operations obey the executed register contract", () => {
-	const isNative = process.platform === "darwin" && process.arch === "arm64";
-	const target = isNative && process.env.MAL_MACHINE_ZIG === undefined ? ARM64 : X64;
-	executeProbes(target.arch, contract(target));
-});
+const isArm64Host =
+	process.platform === "darwin" &&
+	process.arch === "arm64" &&
+	process.env.MAL_MACHINE_ZIG === undefined;
+
+test.each(
+	isArm64Host
+		? [{ operands: "scratch", target: ARM64 }]
+		: [
+				{ operands: "scratch", target: X64 },
+				{ operands: "allocated", target: X64_ALLOCATED },
+			],
+)(
+	"machine operations on $operands registers obey the executed register contract",
+	({ target }) => {
+		executeProbes(target.arch, contract(target));
+	},
+);

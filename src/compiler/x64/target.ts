@@ -2,15 +2,20 @@ import { ELF_DEFINITION_SECTION, SITE_SYMBOL } from "../abi.ts";
 import { registerPool } from "../regalloc.ts";
 import type { Target } from "../target.ts";
 import { rowPointers } from "../verify.ts";
+import { R12, R13, R14, R15 } from "./assembler.ts";
 import type { X64Relocation } from "./assembler.ts";
 import { elfSymbol, writeElfObject } from "./elf.ts";
 import { roles, X64Machine } from "./machine.ts";
 import { verifyX64Object } from "./verify.ts";
 
-/** Baseline x86-64 as System V ELF objects. No value is allocated to a register. */
+/** Baseline x86-64 as System V ELF objects. */
 export const x64Elf: Target<X64Relocation> = {
 	name: "x64",
-	registers: { general: registerPool([], []), double: registerPool([], []) },
+	// System V keeps no vector register across a call.
+	registers: {
+		general: registerPool([], [R12, R13, R14, R15]),
+		double: registerPool([5, 6, 7, 8, 9, 10, 11], []),
+	},
 	roles,
 	stackArguments: 16,
 	immediates: 2 ** 31 - 1,

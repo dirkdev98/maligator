@@ -32,6 +32,7 @@ import { verifyX64Object } from "../../src/compiler/x64/verify.ts";
 import { analyzeProgram, repositoryRoot } from "./program.ts";
 import { disassemble, objdump } from "./x64-disassembler.ts";
 import type { Disassembly, Instruction } from "./x64-disassembler.ts";
+import { CALLEE_SAVED, walkPaths } from "./x64-walk.ts";
 
 /** ELF names C symbols without Mach-O's leading underscore. */
 const elfName = (machO: string) => machO.replace(/^_/, "");
@@ -268,6 +269,18 @@ console.log(mix(n, 3), mix(n / 3, -1), hash, flags, count, typeof missing, typeo
 console.log(sum({ a: 1, b: 2, c: 3, d: 4, e: 5, f: Number(process.argv[2]) }))
 `,
 	},
+	"doubles that live across a helper call in a loop": {
+		"main.js": `function f(n) {
+	let a = 0.5, b = 1.5, c = 2.5, d = 3.5, e = 4.5
+	for (let i = 0; i < n; i++) {
+		const p = 2 ** (i & 3)
+		a += 1; b += 1; c += 1; d += 1; e += p
+	}
+	return a + b * 2 + c * 4 + d * 8 + e * 16
+}
+console.log(f(Number(process.argv[2])))
+`,
+	},
 	"a frame past the unchecked stack margin": {
 		"main.js": `function table(k) { const values = [${Array.from({ length: 12_000 }, (_, index) => index).join(",")}]; return values[k % 7] }
 function deep(x) { return deep(x + 1) + table(x) }
@@ -276,13 +289,19 @@ try { deep(0) } catch (e) { console.log(e.constructor.name) }
 	},
 };
 
+const ALLOCATIONS = ["linear-scan", "spill-only"] as const;
+
 interface Compiled {
 	readonly program: string;
+	readonly allocation: (typeof ALLOCATIONS)[number];
 	readonly family: EmittedFamily;
 	readonly read: Disassembly;
 }
 
-function compileProgram(files: Record<string, string>) {
+function compileProgram(
+	files: Record<string, string>,
+	allocation: Compiled["allocation"],
+) {
 	const modules = analyzeProgram(new Map(Object.entries(files)), "main.js");
 	const program = solveProgram(
 		"main.js",
@@ -296,7 +315,7 @@ function compileProgram(files: Record<string, string>) {
 				module,
 				summary.name,
 				familyInputs(module.outline, summary, false, programScope(program))!.inputs,
-				{ arch: "x86-64" },
+				{ arch: "x86-64", allocation },
 			),
 		),
 	);
@@ -345,260 +364,19 @@ const nextOffset = (read: Disassembly, instruction: Instruction) => {
 	return read.instructions[index + 1]?.offset ?? read.sections.get(".text")!.size;
 };
 
-const CALLEE_SAVED = ["rbx", "rbp", "r12", "r13", "r14", "r15"];
-const CONDITION_CODES = [
-	"o",
-	"no",
-	"b",
-	"ae",
-	"e",
-	"ne",
-	"be",
-	"a",
-	"s",
-	"ns",
-	"p",
-	"np",
-	"l",
-	"ge",
-	"le",
-	"g",
-];
-const READS_ONLY = new Set(["cmp", "test", "ucomisd", "bt"]);
-const WRITES_FIRST = new Set([
-	"mov",
-	"movabs",
-	"movzx",
-	"movsx",
-	"lea",
-	"add",
-	"sub",
-	"and",
-	"or",
-	"xor",
-	"imul",
-	"neg",
-	"not",
-	"shl",
-	"shr",
-	"sar",
-	"movsd",
-	"movapd",
-	"sqrtsd",
-	"andpd",
-	"orpd",
-	"xorpd",
-	"addsd",
-	"mulsd",
-	"subsd",
-	"minsd",
-	"divsd",
-	"maxsd",
-	"movq",
-	"cvtsi2sd",
-	"cvttsd2si",
-	"cvtss2sd",
-	"cvtsd2ss",
-	"movss",
-	"pcmpeqd",
-	"psllq",
-	"psrlq",
-	...CONDITION_CODES.flatMap((code) => [`set${code}`, `cmov${code}`]),
-]);
-const IMPLICIT_WRITES: Record<string, ReadonlyArray<string>> = {
-	cdq: ["rdx"],
-	cqo: ["rdx"],
-	idiv: ["rax", "rdx"],
-};
-
-/** Every general register name, at every width, to the 64-bit register it is part of. */
-const REGISTER = new Map<string, string>();
-["a", "c", "d", "b"].forEach((letter) => {
-	for (const name of [`r${letter}x`, `e${letter}x`, `${letter}x`, `${letter}l`])
-		REGISTER.set(name, `r${letter}x`);
-});
-["sp", "bp", "si", "di"].forEach((pair) => {
-	for (const name of [`r${pair}`, `e${pair}`, pair, `${pair}l`])
-		REGISTER.set(name, `r${pair}`);
-});
-for (let number = 8; number < 16; number++)
-	for (const suffix of ["", "d", "w", "b"])
-		REGISTER.set(`r${number}${suffix}`, `r${number}`);
-
-const stackSlot = (operand: string) => {
-	const match = /\[rsp(?: ([+-]) 0x([0-9a-f]+))?\]$/.exec(operand);
-	if (!match) return undefined;
-	const magnitude = match[2] ? Number.parseInt(match[2], 16) : 0;
-	return match[1] === "-" ? -magnitude : magnitude;
-};
-
-/**
- * What every path through a function does to the stack and the callee-saved
- * registers, from objdump's instructions alone. RSP is tracked as an offset from
- * its value at entry, where it points at the return address, so a call made with
- * RSP 16-byte aligned sees an offset of 8 modulo 16. Callee-saved registers hold
- * symbolic values, through pushes, frame stores and reloads; any other write makes
- * them unknown. An instruction this model does not classify fails the analysis.
- */
-interface AbstractState {
-	rsp: number;
-	registers: Map<string, string>;
-	/** Frame slots holding a callee-saved register's entry value, by RSP offset. */
-	stack: Map<number, string>;
-}
-
-function walkPaths(read: Disassembly) {
-	const instructions = read.instructions;
-	const symbolCalls = new Set(
-		read.relocations.get(".text")?.map(({ offset }) => offset - 1),
-	);
-	const indexOf = new Map(
-		instructions.map((instruction, index) => [instruction.offset, index]),
-	);
-	const states = new Map<number, AbstractState>();
-	const calls: Array<{ offset: number; rsp: number }> = [];
-	const returns: Array<{ offset: number; state: AbstractState }> = [];
-	/** The stack depth and saved registers that a body the function calls itself starts with. */
-	const bodies: Array<AbstractState> = [];
-	const pending: Array<number> = [];
-	const clone = (state: AbstractState): AbstractState => ({
-		rsp: state.rsp,
-		registers: new Map(state.registers),
-		stack: new Map(state.stack),
-	});
-	const flow = (offset: number, state: AbstractState) => {
-		const known = states.get(offset);
-		if (!known) {
-			states.set(offset, clone(state));
-			pending.push(offset);
-			return;
-		}
-		if (known.rsp !== state.rsp)
-			throw new Error(
-				`stack depth ${known.rsp} and ${state.rsp} meet at ${offset.toString(16)}`,
-			);
-		let changed = false;
-		for (const [register, value] of known.registers)
-			if (state.registers.get(register) !== value && value !== "?") {
-				known.registers.set(register, "?");
-				changed = true;
-			}
-		for (const [slot, value] of known.stack)
-			if (state.stack.get(slot) !== value) {
-				known.stack.delete(slot);
-				changed = true;
-			}
-		if (changed) pending.push(offset);
-	};
-	const initial: AbstractState = {
-		rsp: 0,
-		registers: new Map(CALLEE_SAVED.map((register) => [register, `entry ${register}`])),
-		stack: new Map(),
-	};
-	flow(0, initial);
-	while (pending.length > 0) {
-		const offset = pending.pop()!;
-		const index = indexOf.get(offset);
-		if (index === undefined)
-			throw new Error(`branch into an instruction at ${offset.toString(16)}`);
-		const instruction = instructions[index]!;
-		const state = clone(states.get(offset)!);
-		const next = instructions[index + 1]?.offset;
-		const { mnemonic, operands } = instruction;
-		const [first, second] = operands;
-		const value = (operand: string | undefined) =>
-			state.registers.get(REGISTER.get(operand ?? "") ?? "") ?? "?";
-		const write = (register: string) => {
-			if (register === "rsp")
-				throw new Error(`unmodeled RSP write at ${offset.toString(16)}`);
-			if (state.registers.has(register)) state.registers.set(register, "?");
-		};
-		const successors: Array<number> = [];
-		if (mnemonic === "ret") {
-			const body = bodies.find(({ rsp }) => rsp === state.rsp);
-			if (body === undefined) returns.push({ offset, state });
-			else expect(state.registers).toEqual(body.registers);
-			continue;
-		}
-		if (mnemonic === "jmp") successors.push(instruction.target!);
-		else if (mnemonic.startsWith("j") && CONDITION_CODES.includes(mnemonic.slice(1)))
-			successors.push(instruction.target!, next!);
-		else {
-			successors.push(next!);
-			if (mnemonic === "call" && !symbolCalls.has(offset)) {
-				// The site goes on in its own state, which the body's return has to match.
-				const body = { ...clone(state), rsp: state.rsp - 8 };
-				bodies.push(body);
-				flow(instruction.target!, body);
-			} else if (mnemonic === "call") calls.push({ offset, rsp: state.rsp });
-			else if (mnemonic === "push") {
-				state.rsp -= 8;
-				const saved = value(first);
-				if (saved === "?") state.stack.delete(state.rsp);
-				else state.stack.set(state.rsp, saved);
-			} else if (mnemonic === "pop") {
-				const register = REGISTER.get(first!)!;
-				if (register === "rsp") throw new Error("pop rsp");
-				if (state.registers.has(register))
-					state.registers.set(register, state.stack.get(state.rsp) ?? "?");
-				state.rsp += 8;
-			} else if (mnemonic === "leave") {
-				const frame = /^frame (-?\d+)$/.exec(state.registers.get("rbp")!);
-				if (!frame)
-					throw new Error(`leave without a frame pointer at ${offset.toString(16)}`);
-				state.rsp = Number(frame[1]);
-				state.registers.set("rbp", state.stack.get(state.rsp) ?? "?");
-				state.rsp += 8;
-			} else if (mnemonic === "mov" && first === "rbp" && second === "rsp")
-				state.registers.set("rbp", `frame ${state.rsp}`);
-			else if ((mnemonic === "sub" || mnemonic === "add") && first === "rsp") {
-				const match = /^(-?)0x([0-9a-f]+)$/.exec(second ?? "");
-				if (!match) throw new Error(`RSP adjusted by ${second}`);
-				const amount = (match[1] ? -1 : 1) * Number.parseInt(match[2]!, 16);
-				state.rsp += mnemonic === "sub" ? -amount : amount;
-			} else if (
-				mnemonic === "mov" &&
-				first !== undefined &&
-				stackSlot(first) !== undefined
-			) {
-				const slot = state.rsp + stackSlot(first)!;
-				const stored = value(second);
-				if (stored === "?") state.stack.delete(slot);
-				else state.stack.set(slot, stored);
-			} else if (
-				mnemonic === "mov" &&
-				state.registers.has(REGISTER.get(first!) ?? "") &&
-				second !== undefined &&
-				stackSlot(second) !== undefined
-			)
-				state.registers.set(
-					REGISTER.get(first!)!,
-					state.stack.get(state.rsp + stackSlot(second)!) ?? "?",
-				);
-			else if (READS_ONLY.has(mnemonic)) {
-				// nothing written
-			} else if (mnemonic in IMPLICIT_WRITES) IMPLICIT_WRITES[mnemonic]!.forEach(write);
-			else if (WRITES_FIRST.has(mnemonic)) {
-				const register = REGISTER.get(first!);
-				if (register) write(register);
-				else if (first !== undefined && stackSlot(first) !== undefined)
-					state.stack.delete(state.rsp + stackSlot(first)!);
-				else if (first?.includes("[rsp")) state.stack.clear();
-			} else
-				throw new Error(`unclassified instruction ${mnemonic} at ${offset.toString(16)}`);
-		}
-		for (const successor of successors) flow(successor, state);
-	}
-	return { calls, returns, bodies };
-}
-
 describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 	const compiled: Array<Compiled> = [];
 
 	beforeAll(() => {
 		for (const [program, files] of Object.entries(PROGRAMS))
-			for (const family of compileProgram(files))
-				compiled.push({ program, family, read: disassembleCode(family.object) });
+			for (const allocation of ALLOCATIONS)
+				for (const family of compileProgram(files, allocation))
+					compiled.push({
+						program,
+						allocation,
+						family,
+						read: disassembleCode(family.object),
+					});
 	}, 120_000);
 
 	const familySymbols = (program: string) =>
@@ -776,6 +554,23 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 		}
 	});
 
+	test.each([
+		["general", /\br1[2-5]\b/],
+		["double", /\bxmm(?:[5-9]|1[01])\b/],
+	])(
+		"linear scan gives values %s registers, which a spill-only build never names",
+		(_, name) => {
+			const using = (allocation: Compiled["allocation"]) =>
+				compiled.filter(
+					(entry) =>
+						entry.allocation === allocation &&
+						entry.read.instructions.some(({ operands }) => name.test(operands.join())),
+				).length;
+			expect(using("linear-scan")).toBeGreaterThan(0);
+			expect(using("spill-only")).toBe(0);
+		},
+	);
+
 	test("every call runs with RSP 16-byte aligned on every path", () => {
 		const misaligned = compiled.flatMap((entry) =>
 			walkPaths(entry.read)
@@ -806,6 +601,16 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 			}
 		}
 		expect(problems).toEqual([]);
+	});
+
+	test("no path reads a register a call may have changed, the caller's callee-saved registers or a frame word it did not store", () => {
+		expect(
+			compiled.flatMap(({ program, allocation, family, read }) =>
+				walkPaths(read).undefinedReads.map(
+					(problem) => `${program} (${allocation}) ${family.symbol}+${problem}`,
+				),
+			),
+		).toEqual([]);
 	});
 
 	test("the position table starts at a multiple of eight bytes, behind code that has every length", () => {

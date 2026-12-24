@@ -10,8 +10,9 @@ import type { PreparedRunner } from "../../../src/runtime-pack/runner.ts";
 
 /**
  * Builds one program per allocation mode in-process through the driver and runs
- * each product next to Node. `native` uses the pack's default executable mode, and
- * `portable` runs an image through the pack's portable runner.
+ * each product next to Node. `portable` is an image the prepared runner evaluates
+ * without machine code; the other modes are native executables, of which the narrow
+ * ones need an arm64 pack.
  */
 export const MODES = [
 	"linear-scan",
@@ -20,7 +21,7 @@ export const MODES = [
 	"narrow-spill-only",
 	"portable",
 ] as const;
-export type Mode = "native" | (typeof MODES)[number];
+export type Mode = (typeof MODES)[number];
 
 export interface Outcome {
 	readonly stdout: string;
@@ -164,7 +165,7 @@ export class Differential {
 						: {
 								product: "native" as const,
 								pack,
-								allocation: mode === "native" ? undefined : mode,
+								allocation: mode,
 							}),
 				};
 				try {

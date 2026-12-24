@@ -462,7 +462,7 @@ export class X64Machine implements Machine<X64Relocation> {
 	lowBits32(to: number, a: number, bits: number): void {
 		if (bits === 0) this.zero(to);
 		else {
-			this.move32(to, a);
+			if (to !== a || bits === 32) this.move32(to, a);
 			if (bits < 32) this.#asm.aluImm("and", 32, to, (2 ** bits - 1) | 0);
 		}
 	}
@@ -742,7 +742,11 @@ export class X64Machine implements Machine<X64Relocation> {
 	}
 
 	payload(to: number, from: number): void {
-		this.move64(to, from);
+		if (to !== from) {
+			this.#asm.movImm(to, 0xffff_ffff_ffffn);
+			this.#asm.alu("and", 64, to, from);
+			return;
+		}
 		this.#asm.shift("shl", 64, to, 16);
 		this.#asm.shift("shr", 64, to, 16);
 	}

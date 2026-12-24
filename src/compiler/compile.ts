@@ -44,7 +44,7 @@ export interface Arm64ElfTarget {
 /** Baseline System V ELF objects for the Linux x86-64 runtime pack. */
 export interface X64Target {
 	readonly arch: "x86-64";
-	readonly allocation?: AllocationMode;
+	readonly allocation?: Exclude<AllocationMode, "narrow" | "narrow-spill-only">;
 	readonly preciseRoots?: true;
 }
 
