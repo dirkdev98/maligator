@@ -31,13 +31,15 @@ From the root of an application project:
 
 ```shell
 maligator init
-maligator build
 maligator run -- first-argument "two words"
+maligator test
+maligator build --production
 ```
 
 `maligator init` creates `maligator.build.ts`. If it cannot find an existing entry
-point, it also creates `src/index.ts`. `build` links a native executable and prints its
-path. `run` builds the application and runs it, forwarding everything after `--`.
+point, it also writes a small program with an example test. `run` builds the application
+and runs it, forwarding everything after `--`. `build` links a native executable and
+prints its path.
 
 Useful commands:
 

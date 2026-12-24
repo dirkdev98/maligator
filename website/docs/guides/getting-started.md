@@ -12,7 +12,7 @@ cd hello-maligator
 maligator init
 ```
 
-`init` uses the first entry it finds in `src/index.ts`, `src/main.ts`, `index.ts`, or `main.ts`. If it finds none, it writes a starter to `src/index.ts`. It keeps existing entry files and build configs, reports the paths it created or updated, and prints commands to run, watch, and test the project.
+`init` uses the first entry it finds in `src/index.ts`, `src/main.ts`, `index.ts`, or `main.ts`. If it finds none, it writes a starter program to `src/index.ts`, with a function in `src/greeting.ts` and an example test of it in `src/greeting.test.ts`. It keeps existing entry files and build configs, reports the paths it created or updated, and prints commands to run, watch, and test the project.
 
 `init` adds `"type": "module"` to `package.json` when the field is missing and adds `@maligator/cli` to the TypeScript config's `compilerOptions.types`. It creates either file if needed. Use a project-local CLI installation to resolve the package declarations in your editor.
 
@@ -24,7 +24,7 @@ For a project-local installation, use `npm install --save-dev @maligator/cli@alp
 maligator run src/index.ts
 ```
 
-The starter prints `Hello, Maligator`. By default, `run` leaves stdout for the program's output. Edit `src/index.ts` to change it, or omit the path to use the entry from the build config.
+The starter prints `Hello, Maligator`. By default, `run` leaves stdout for the program's output. Edit `src/greeting.ts` to change it, or omit the path to use the entry from the build config.
 
 Run commands from this directory. Entries and config paths resolve from the working directory; Maligator does not look for configuration in parent directories.
 

@@ -1,6 +1,5 @@
 import { spawnSync } from "node:child_process";
 import {
-	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
@@ -602,7 +601,7 @@ describe("maligator init", () => {
 			expect(readFileSync(path.join(dir, "src/main.ts"), "utf8")).toBe(
 				"export const value = 7;\n",
 			);
-			expect(existsSync(path.join(dir, "src/index.ts"))).toBe(false);
+			expect(readdirSync(path.join(dir, "src"))).toEqual(["main.ts"]);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

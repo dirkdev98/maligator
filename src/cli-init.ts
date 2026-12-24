@@ -5,6 +5,24 @@ import { writeFileAtomically } from "./atomic-file.ts";
 export const BUILD_CONFIG_NAME = "maligator.build.ts";
 
 const STARTER_ENTRY = "src/index.ts";
+/** A new project has a function to test, which its program prints the result of. */
+const STARTER_FILES: Readonly<Record<string, string>> = {
+	[STARTER_ENTRY]: `import { greeting } from "./greeting.ts";
+
+console.log(greeting("Maligator"));
+`,
+	"src/greeting.ts": `export function greeting(name: string): string {
+	return \`Hello, \${name}\`;
+}
+`,
+	"src/greeting.test.ts": `import { expect, test } from "maligator:test";
+import { greeting } from "./greeting.ts";
+
+test("greets by name", () => {
+	expect(greeting("Maligator")).toBe("Hello, Maligator");
+});
+`,
+};
 const CLI_TYPES = "@maligator/cli";
 const ENTRY_CANDIDATES = [STARTER_ENTRY, "src/main.ts", "index.ts", "main.ts"];
 
@@ -155,7 +173,7 @@ export function initProject(cwd: string = process.cwd()): {
 	);
 	if (entry === undefined) {
 		mkdirSync(path.join(cwd, "src"), { recursive: true });
-		create(STARTER_ENTRY, 'console.log("Hello, Maligator");\n');
+		for (const [file, contents] of Object.entries(STARTER_FILES)) create(file, contents);
 	} else {
 		messages.push(`Skipped ${entry} (already exists)`);
 	}

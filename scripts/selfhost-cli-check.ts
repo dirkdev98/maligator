@@ -187,6 +187,7 @@ function checkStarterProject(): void {
 	assert.match(created, /^Created maligator\.build\.ts$/m);
 	assert.match(created, /^ {2}maligator run src\/index\.ts$/m);
 	assert.equal(maligator(directory, ["run"]).stdout, "Hello, Maligator\n");
+	assert.match(maligator(directory, ["test"]).stdout, /^1 passed, 0 failed in /m);
 	writeFileSync(
 		path.join(directory, "src/index.ts"),
 		`const words: Array<string> = process.argv.slice(2);
