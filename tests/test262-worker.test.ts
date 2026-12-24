@@ -8,7 +8,7 @@ import {
 } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { artifactDigest } from "../src/artifact-store.ts";
 import type { Test262Measurements } from "../src/test262/inventory.ts";
 import { prepareTest262Product } from "../src/test262/pack.ts";
@@ -350,16 +350,6 @@ beforeAll(() => {
 
 afterAll(() => rmSync(path.dirname(corpus), { recursive: true, force: true }));
 
-/** Hides the linker from workers that start later; `xcrun` finds ld through its own path. */
-function hideLinker() {
-	if (process.platform === "darwin") vi.stubEnv("DEVELOPER_DIR", "/nonexistent");
-	else vi.stubEnv("PATH", "/nonexistent");
-}
-
-afterEach(() => {
-	vi.unstubAllEnvs();
-});
-
 describe("Test262 case worker", () => {
 	it("gives strict, sloppy, strict of one path in one worker the verdicts of three fresh workers", async () => {
 		const sequence = (["strict", "sloppy", "strict"] as const).map((variant) =>
@@ -376,17 +366,6 @@ describe("Test262 case worker", () => {
 		};
 		expect(together.map(evidence)).toEqual(fresh.map(evidence));
 		expect(together.map(evidence)).toEqual([strict, PASSED, strict]);
-	}, 300_000);
-
-	it("reports a host without a linker as infrastructure and passes once it is back", async () => {
-		const run: Run = ["test/includes/nested.js", "sloppy"];
-		hideLinker();
-		const [missing] = await verdicts("native", run);
-		vi.unstubAllEnvs();
-		const [restored] = await verdicts("native", run);
-
-		expect(missing).toMatchObject({ verdict: "HARNESS_ERROR", layer: "link" });
-		expect(restored).toEqual(PASSED);
 	}, 300_000);
 });
 

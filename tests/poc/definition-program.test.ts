@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { loadBuildConfig } from "../../src/build-config.ts";
 import type { DefinitionHost } from "../../src/build-config.ts";
 import { loadLibraryContract } from "../../src/ffi/contract.ts";
@@ -39,9 +39,13 @@ describe.skipIf(!buildsNative)("a definition that computes its value", () => {
 			MALIGATOR_RUNTIME_PACK: preparedPack(),
 			MALIGATOR_CACHE_DIR: scratchRoot(),
 		};
-		// The compiler store follows the process's cache directory.
-		process.env.MALIGATOR_CACHE_DIR = environment.MALIGATOR_CACHE_DIR;
+		// The compiler store follows the process's cache directory, which the test files
+		// after this one share.
+		vi.stubEnv("MALIGATOR_CACHE_DIR", environment.MALIGATOR_CACHE_DIR);
 	}, PREPARE_TIMEOUT_MS);
+	afterAll(() => {
+		vi.unstubAllEnvs();
+	});
 
 	function host(
 		projectRoot: string,
