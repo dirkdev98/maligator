@@ -10105,8 +10105,9 @@ static bool http_parse_listen_options(MalVm *vm, const MalValue *args, i32 argc,
         for (usize i = 0; i < countof(unsupported); i++) {
             if (!mal_vm_get_static(vm, first, (const byte *) unsupported[i], &value)) return false;
             if (mal_value_is_nil(value) || (i == 3 && !mal_value_is_truthy(value))) continue;
-            mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
-                "This HTTP listen option is not supported", "ERR_NOT_SUPPORTED");
+            char message[96];
+            snprintf(message, sizeof(message), "HTTP listen option %s is not supported", unsupported[i]);
+            mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "ERR_NOT_SUPPORTED");
             return false;
         }
         if (argc > 1) out->callback = args[1];

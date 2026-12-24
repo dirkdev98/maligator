@@ -1203,20 +1203,6 @@ static MalValue mal_process_really_exit(
     _exit(mal_process_status(code));
 }
 
-static MalValue mal_process_unsupported(
-    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
-    (void) self, (void) args, (void) argc, (void) nt;
-    MalString *name = mal_vm_callable_name(vm, callee);
-    usize length = 0;
-    byte *utf8 = name == nullptr ? nullptr : mal_string_to_utf8(name, &length);
-    char message[160];
-    snprintf(message, sizeof message, "process.%.*s is not supported by this runtime",
-        (int) length, utf8 == nullptr ? "" : (const char *) utf8);
-    free(utf8);
-    mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "ERR_METHOD_NOT_IMPLEMENTED");
-    return mal_value_new_undefined();
-}
-
 #define MAL_PROCESS_CAPTURE_KEY "_malUncaughtCapture"
 
 static MalValue mal_process_capture_callback(MalVm *vm) {
@@ -1922,8 +1908,6 @@ void mal_host_install_process(
         {"initgroups", 2, mal_process_initgroups},
         {"execve", 3, mal_process_execve},
         {"loadEnvFile", 1, mal_process_load_env_file},
-        {"binding", 1, mal_process_unsupported},
-        {"dlopen", 2, mal_process_unsupported},
     };
     for (usize i = 0; i < countof(methods); i++) {
         mal_intrinsic_define_method_n(vm, process, (const byte *) methods[i].name,

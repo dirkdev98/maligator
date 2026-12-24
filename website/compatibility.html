@@ -1413,16 +1413,16 @@
 											<td><span class="status partial">Implemented</span></td>
 											<td>
 												<code>SCHED_NONE</code>, <code>SCHED_RR</code>,
-												<code>_eventsCount</code>, <code>fork</code>,
-												<code>isMaster</code>, <code>isPrimary</code>,
-												<code>isWorker</code>, <code>schedulingPolicy</code>,
-												<code>workers</code>, <code>default</code>
+												<code>_eventsCount</code>, <code>isMaster</code>,
+												<code>isPrimary</code>, <code>isWorker</code>,
+												<code>schedulingPolicy</code>, <code>workers</code>,
+												<code>default</code>
 											</td>
 										</tr>
 										<tr>
 											<td><span class="status stub">Throws when called</span></td>
 											<td>
-												<code>Worker</code>, <code>disconnect</code>,
+												<code>Worker</code>, <code>disconnect</code>, <code>fork</code>,
 												<code>setupMaster</code>, <code>setupPrimary</code>
 											</td>
 										</tr>
@@ -2072,14 +2072,14 @@
 									<tbody>
 										<tr>
 											<td><span class="status partial">Implemented</span></td>
-											<td>
-												<code>active</code>, <code>create</code>,
-												<code>createDomain</code>, <code>default</code>
-											</td>
+											<td><code>active</code>, <code>default</code></td>
 										</tr>
 										<tr>
 											<td><span class="status stub">Throws when called</span></td>
-											<td><code>Domain</code></td>
+											<td>
+												<code>Domain</code>, <code>create</code>,
+												<code>createDomain</code>
+											</td>
 										</tr>
 										<tr>
 											<td><span class="status absent">Absent</span></td>
@@ -2363,6 +2363,7 @@
 						>
 							<div class="inventory-heading">
 								<h3 id="node:fs/promises"><code>node:fs/promises</code></h3>
+								<span>lchmod is implemented on macOS and throws on Linux.</span>
 							</div>
 							<div class="table-wrap">
 								<table>
@@ -2466,6 +2467,8 @@
 												<code>ClientRequest#abort</code>,
 												<code>ClientRequest#destroy</code>,
 												<code>ClientRequest#onSocket</code>,
+												<code>ClientRequest#setNoDelay</code>,
+												<code>ClientRequest#setSocketKeepAlive</code>,
 												<code>ClientRequest#setTimeout</code>, <code>ClientRequest</code>,
 												<code>CloseEvent#code</code>, <code>CloseEvent#reason</code>,
 												<code>CloseEvent#wasClean</code>, <code>CloseEvent</code>,
@@ -2477,6 +2480,7 @@
 												<code>MessageEvent#lastEventId</code>,
 												<code>MessageEvent#origin</code>, <code>MessageEvent#ports</code>,
 												<code>MessageEvent#source</code>, <code>MessageEvent</code>,
+												<code>OutgoingMessage#addTrailers</code>,
 												<code>OutgoingMessage#appendHeader</code>,
 												<code>OutgoingMessage#cork</code>,
 												<code>OutgoingMessage#destroy</code>,
@@ -2502,6 +2506,8 @@
 												<code>Server#closeIdleConnections</code>,
 												<code>Server#setTimeout</code>, <code>Server</code>,
 												<code>ServerResponse#_implicitHeader</code>,
+												<code>ServerResponse#assignSocket</code>,
+												<code>ServerResponse#detachSocket</code>,
 												<code>ServerResponse#writeContinue</code>,
 												<code>ServerResponse#writeEarlyHints</code>,
 												<code>ServerResponse#writeHead</code>,
@@ -2545,8 +2551,6 @@
 												<code>ClientRequest#_finish</code>,
 												<code>ClientRequest#clearTimeout</code>,
 												<code>ClientRequest#path</code>,
-												<code>ClientRequest#setNoDelay</code>,
-												<code>ClientRequest#setSocketKeepAlive</code>,
 												<code>IncomingMessage#_addHeaderLine</code>,
 												<code>IncomingMessage#_addHeaderLineDistinct</code>,
 												<code>IncomingMessage#_addHeaderLines</code>,
@@ -2568,7 +2572,6 @@
 												<code>OutgoingMessage#_send</code>,
 												<code>OutgoingMessage#_storeHeader</code>,
 												<code>OutgoingMessage#_writeRaw</code>,
-												<code>OutgoingMessage#addTrailers</code>,
 												<code>OutgoingMessage#closed</code>,
 												<code>OutgoingMessage#connection</code>,
 												<code>OutgoingMessage#pipe</code>,
@@ -2579,8 +2582,6 @@
 												<code>OutgoingMessage#writableFinished</code>,
 												<code>OutgoingMessage#writableObjectMode</code>,
 												<code>ServerResponse#_finish</code>,
-												<code>ServerResponse#assignSocket</code>,
-												<code>ServerResponse#detachSocket</code>,
 												<code>ServerResponse#statusCode</code>,
 												<code>ServerResponse#statusMessage</code>,
 												<code>ServerResponse#writeInformation</code>
@@ -2994,14 +2995,14 @@
 									<tbody>
 										<tr>
 											<td><span class="status partial">Implemented</span></td>
-											<td>
-												<code>Session</code>, <code>close</code>, <code>open</code>,
-												<code>url</code>, <code>default</code>
-											</td>
+											<td><code>close</code>, <code>url</code>, <code>default</code></td>
 										</tr>
 										<tr>
 											<td><span class="status stub">Throws when called</span></td>
-											<td><code>waitForDebugger</code></td>
+											<td>
+												<code>Session</code>, <code>open</code>,
+												<code>waitForDebugger</code>
+											</td>
 										</tr>
 										<tr>
 											<td><span class="status absent">Absent</span></td>
@@ -3034,7 +3035,6 @@
 											<td><span class="status partial">Implemented</span></td>
 											<td>
 												<code>Module.Module</code>, <code>Module._nodeModulePaths</code>,
-												<code>Module._resolveFilename</code>,
 												<code>Module.builtinModules</code>, <code>Module.constants</code>,
 												<code>Module.createRequire</code>,
 												<code>Module.enableCompileCache</code>,
@@ -3044,13 +3044,11 @@
 												<code>Module.getCompileCacheDir</code>,
 												<code>Module.getSourceMapsSupport</code>,
 												<code>Module.globalPaths</code>, <code>Module.isBuiltin</code>,
-												<code>Module#require</code>, <code>Module.register</code>,
-												<code>Module.registerHooks</code>,
+												<code>Module.register</code>, <code>Module.registerHooks</code>,
 												<code>Module.setSourceMapsSupport</code>,
 												<code>Module.stripTypeScriptTypes</code>,
 												<code>Module.syncBuiltinESMExports</code>, <code>Module</code>,
-												<code>_nodeModulePaths</code>, <code>_resolveFilename</code>,
-												<code>builtinModules</code>,
+												<code>_nodeModulePaths</code>, <code>builtinModules</code>,
 												<code>constants.compileCacheStatus.ALREADY_ENABLED</code>,
 												<code>constants.compileCacheStatus.DISABLED</code>,
 												<code>constants.compileCacheStatus.ENABLED</code>,
@@ -3060,9 +3058,9 @@
 												<code>findPackageJSON</code>, <code>findSourceMap</code>,
 												<code>flushCompileCache</code>, <code>getCompileCacheDir</code>,
 												<code>getSourceMapsSupport</code>, <code>globalPaths</code>,
-												<code>isBuiltin</code>, <code>prototype.require</code>,
-												<code>prototype</code>, <code>register</code>,
-												<code>registerHooks</code>, <code>setSourceMapsSupport</code>,
+												<code>isBuiltin</code>, <code>prototype</code>,
+												<code>register</code>, <code>registerHooks</code>,
+												<code>setSourceMapsSupport</code>,
 												<code>stripTypeScriptTypes</code>,
 												<code>syncBuiltinESMExports</code>, <code>default</code>
 											</td>
@@ -3073,12 +3071,14 @@
 												<code>Module.SourceMap</code>, <code>Module._findPath</code>,
 												<code>Module._initPaths</code>, <code>Module._load</code>,
 												<code>Module._preloadModules</code>,
+												<code>Module._resolveFilename</code>,
 												<code>Module._resolveLookupPaths</code>,
 												<code>Module.runMain</code>, <code>SourceMap</code>,
 												<code>_findPath</code>, <code>_initPaths</code>,
 												<code>_load</code>, <code>_preloadModules</code>,
-												<code>_readPackage</code>, <code>_resolveLookupPaths</code>,
-												<code>_stat</code>, <code>runMain</code>, <code>wrap</code>
+												<code>_readPackage</code>, <code>_resolveFilename</code>,
+												<code>_resolveLookupPaths</code>, <code>_stat</code>,
+												<code>runMain</code>, <code>wrap</code>
 											</td>
 										</tr>
 										<tr>
@@ -3088,15 +3088,17 @@
 												<code>Module._pathCache</code>, <code>Module._readPackage</code>,
 												<code>Module._stat</code>, <code>Module#_compile</code>,
 												<code>Module#isPreloading</code>, <code>Module#load</code>,
-												<code>Module#parent</code>, <code>Module.wrap</code>,
-												<code>Module.wrapper</code>, <code>SourceMap#findEntry</code>,
+												<code>Module#parent</code>, <code>Module#require</code>,
+												<code>Module.wrap</code>, <code>Module.wrapper</code>,
+												<code>SourceMap#findEntry</code>,
 												<code>SourceMap#findOrigin</code>,
 												<code>SourceMap#lineLengths</code>,
 												<code>SourceMap#payload</code>, <code>_cache</code>,
 												<code>_extensions</code>, <code>_pathCache</code>,
 												<code>prototype._compile</code>,
 												<code>prototype.isPreloading</code>, <code>prototype.load</code>,
-												<code>prototype.parent</code>, <code>wrapper</code>
+												<code>prototype.parent</code>, <code>prototype.require</code>,
+												<code>wrapper</code>
 											</td>
 										</tr>
 									</tbody>
@@ -3136,6 +3138,14 @@
 												<code>Socket#resume</code>, <code>Socket#setKeepAlive</code>,
 												<code>Socket#setNoDelay</code>, <code>Socket#setTimeout</code>,
 												<code>Socket#unref</code>, <code>Socket</code>,
+												<code>Stream#_destroy</code>, <code>Stream#_read</code>,
+												<code>Stream#bufferSize</code>, <code>Stream#bytesRead</code>,
+												<code>Stream#bytesWritten</code>, <code>Stream#connect</code>,
+												<code>Stream#end</code>, <code>Stream#pause</code>,
+												<code>Stream#readyState</code>, <code>Stream#ref</code>,
+												<code>Stream#resetAndDestroy</code>, <code>Stream#resume</code>,
+												<code>Stream#setKeepAlive</code>, <code>Stream#setNoDelay</code>,
+												<code>Stream#setTimeout</code>, <code>Stream#unref</code>,
 												<code>Stream</code>, <code>connect</code>,
 												<code>createConnection</code>, <code>createServer</code>,
 												<code>getDefaultAutoSelectFamily</code>,
@@ -3192,27 +3202,19 @@
 												<code>SocketAddress#port</code>,
 												<code>SocketAddress#toJSON</code>,
 												<code>Stream#_bytesDispatched</code>,
-												<code>Stream#_connecting</code>, <code>Stream#_destroy</code>,
-												<code>Stream#_final</code>, <code>Stream#_getpeername</code>,
+												<code>Stream#_connecting</code>, <code>Stream#_final</code>,
+												<code>Stream#_getpeername</code>,
 												<code>Stream#_getsockname</code>, <code>Stream#_handle</code>,
-												<code>Stream#_onTimeout</code>, <code>Stream#_read</code>,
-												<code>Stream#_reset</code>, <code>Stream#_unrefTimer</code>,
-												<code>Stream#_write</code>, <code>Stream#_writeGeneric</code>,
-												<code>Stream#_writev</code>, <code>Stream#address</code>,
-												<code>Stream#bufferSize</code>, <code>Stream#bytesRead</code>,
-												<code>Stream#bytesWritten</code>, <code>Stream#connect</code>,
-												<code>Stream#destroySoon</code>, <code>Stream#end</code>,
+												<code>Stream#_onTimeout</code>, <code>Stream#_reset</code>,
+												<code>Stream#_unrefTimer</code>, <code>Stream#_write</code>,
+												<code>Stream#_writeGeneric</code>, <code>Stream#_writev</code>,
+												<code>Stream#address</code>, <code>Stream#destroySoon</code>,
 												<code>Stream#getTypeOfService</code>,
 												<code>Stream#localAddress</code>, <code>Stream#localFamily</code>,
-												<code>Stream#localPort</code>, <code>Stream#pause</code>,
-												<code>Stream#pending</code>, <code>Stream#read</code>,
-												<code>Stream#readyState</code>, <code>Stream#ref</code>,
-												<code>Stream#remoteAddress</code>,
+												<code>Stream#localPort</code>, <code>Stream#pending</code>,
+												<code>Stream#read</code>, <code>Stream#remoteAddress</code>,
 												<code>Stream#remoteFamily</code>, <code>Stream#remotePort</code>,
-												<code>Stream#resetAndDestroy</code>, <code>Stream#resume</code>,
-												<code>Stream#setKeepAlive</code>, <code>Stream#setNoDelay</code>,
-												<code>Stream#setTimeout</code>,
-												<code>Stream#setTypeOfService</code>, <code>Stream#unref</code>,
+												<code>Stream#setTypeOfService</code>,
 												<code>_TransferredBoundSocket#address</code>,
 												<code>_TransferredBoundSocket#close</code>,
 												<code>_TransferredBoundSocket#fd</code>,
@@ -3649,16 +3651,13 @@
 										<tr>
 											<td><span class="status partial">Implemented</span></td>
 											<td>
-												<code>_events (require)</code>,
-												<code>_eventsCount (require)</code>,
-												<code>_exiting (require)</code>,
-												<code>_maxListeners (require)</code>, <code>abort</code>,
-												<code>allowedNodeEnvironmentFlags</code>, <code>arch</code>,
-												<code>argv</code>, <code>argv0</code>,
-												<code>availableMemory</code>, <code>binding</code>,
-												<code>chdir</code>, <code>config</code>,
-												<code>constrainedMemory</code>, <code>cpuUsage</code>,
-												<code>cwd</code>, <code>debugPort</code>, <code>dlopen</code>,
+												<code>_events</code>, <code>_eventsCount</code>,
+												<code>_exiting</code>, <code>_maxListeners</code>,
+												<code>abort</code>, <code>allowedNodeEnvironmentFlags</code>,
+												<code>arch</code>, <code>argv</code>, <code>argv0</code>,
+												<code>availableMemory</code>, <code>chdir</code>,
+												<code>config</code>, <code>constrainedMemory</code>,
+												<code>cpuUsage</code>, <code>cwd</code>, <code>debugPort</code>,
 												<code>domain</code>, <code>emitWarning</code>, <code>env</code>,
 												<code>execArgv</code>, <code>execPath</code>, <code>execve</code>,
 												<code>exit</code>, <code>exitCode</code>, <code>features</code>,
@@ -3696,15 +3695,12 @@
 												<code>_stopProfilerIdleNotifier</code>,
 												<code>_tickCallback</code>,
 												<code>addUncaughtExceptionCaptureCallback</code>,
-												<code>openStdin</code>
+												<code>binding</code>, <code>dlopen</code>, <code>openStdin</code>
 											</td>
 										</tr>
 										<tr>
 											<td><span class="status absent">Absent</span></td>
 											<td>
-												<code>_events (import)</code>, <code>_eventsCount (import)</code>,
-												<code>_exiting (import)</code>,
-												<code>_maxListeners (import)</code>,
 												<code>_preload_modules</code>, <code>finalization</code>,
 												<code>sourceMapsEnabled (import)</code>
 											</td>
@@ -3883,7 +3879,17 @@
 										<tr>
 											<td><span class="status partial">Implemented</span></td>
 											<td>
-												<code>Database</code>, <code>DatabaseSync#aggregate</code>,
+												<code>Database#aggregate</code>,
+												<code>Database#applyChangeset</code>, <code>Database#close</code>,
+												<code>Database#createSession</code>,
+												<code>Database#createTagStore</code>,
+												<code>Database#deserialize</code>,
+												<code>Database#enableDefensive</code>, <code>Database#exec</code>,
+												<code>Database#function</code>, <code>Database#location</code>,
+												<code>Database#open</code>, <code>Database#prepare</code>,
+												<code>Database#serialize</code>,
+												<code>Database#setAuthorizer</code>, <code>Database</code>,
+												<code>DatabaseSync#aggregate</code>,
 												<code>DatabaseSync#applyChangeset</code>,
 												<code>DatabaseSync#close</code>,
 												<code>DatabaseSync#createSession</code>,
@@ -3898,7 +3904,15 @@
 												<code>DatabaseSync#setAuthorizer</code>,
 												<code>DatabaseSync</code>, <code>Session#changeset</code>,
 												<code>Session#close</code>, <code>Session#patchset</code>,
-												<code>Session</code>, <code>Statement</code>,
+												<code>Session</code>, <code>Statement#all</code>,
+												<code>Statement#close</code>, <code>Statement#columns</code>,
+												<code>Statement#get</code>, <code>Statement#iterate</code>,
+												<code>Statement#resetStats</code>, <code>Statement#run</code>,
+												<code>Statement#setAllowBareNamedParameters</code>,
+												<code>Statement#setAllowUnknownNamedParameters</code>,
+												<code>Statement#setReadBigInts</code>,
+												<code>Statement#setReturnArrays</code>,
+												<code>Statement#stat</code>, <code>Statement</code>,
 												<code>StatementSync#all</code>, <code>StatementSync#close</code>,
 												<code>StatementSync#columns</code>,
 												<code>StatementSync#get</code>,
@@ -3965,31 +3979,12 @@
 										<tr>
 											<td><span class="status absent">Absent</span></td>
 											<td>
-												<code>Database#aggregate</code>,
-												<code>Database#applyChangeset</code>, <code>Database#close</code>,
 												<code>Database#createModule</code>,
-												<code>Database#createSession</code>,
-												<code>Database#createTagStore</code>,
-												<code>Database#deserialize</code>,
-												<code>Database#enableDefensive</code>,
 												<code>Database#enableLoadExtension</code>,
-												<code>Database#exec</code>, <code>Database#function</code>,
 												<code>Database#loadExtension</code>,
-												<code>Database#location</code>, <code>Database#open</code>,
-												<code>Database#prepare</code>, <code>Database#serialize</code>,
-												<code>Database#setAuthorizer</code>,
 												<code>DatabaseSync#createModule</code>,
 												<code>DatabaseSync#enableLoadExtension</code>,
-												<code>DatabaseSync#loadExtension</code>,
-												<code>Statement#all</code>, <code>Statement#close</code>,
-												<code>Statement#columns</code>, <code>Statement#get</code>,
-												<code>Statement#iterate</code>, <code>Statement#resetStats</code>,
-												<code>Statement#run</code>,
-												<code>Statement#setAllowBareNamedParameters</code>,
-												<code>Statement#setAllowUnknownNamedParameters</code>,
-												<code>Statement#setReadBigInts</code>,
-												<code>Statement#setReturnArrays</code>,
-												<code>Statement#stat</code>
+												<code>DatabaseSync#loadExtension</code>
 											</td>
 										</tr>
 									</tbody>
@@ -4053,6 +4048,12 @@
 												<code>EventEmitter#setMaxListeners</code>,
 												<code>EventEmitter.setMaxListeners</code>,
 												<code>EventEmitter.usingDomains</code>, <code>EventEmitter</code>,
+												<code>EventEmitterAsyncResource#asyncId</code>,
+												<code>EventEmitterAsyncResource#asyncResource</code>,
+												<code>EventEmitterAsyncResource#emit</code>,
+												<code>EventEmitterAsyncResource#emitDestroy</code>,
+												<code>EventEmitterAsyncResource#triggerAsyncId</code>,
+												<code>EventEmitterAsyncResource</code>,
 												<code>PassThrough#_transform</code>, <code>PassThrough</code>,
 												<code>Readable.ReadableState</code>, <code>Readable.from</code>,
 												<code>Readable.fromWeb</code>, <code>Readable#_read</code>,
@@ -4080,14 +4081,14 @@
 												<code>Readable#resume</code>, <code>Readable#setEncoding</code>,
 												<code>Readable#some</code>, <code>Readable#take</code>,
 												<code>Readable#toArray</code>, <code>Readable#unpipe</code>,
-												<code>Readable#wrap</code>, <code>Readable.toWeb</code>,
-												<code>Readable.wrap</code>, <code>Readable</code>,
-												<code>Stream.Duplex</code>, <code>Stream.PassThrough</code>,
-												<code>Stream.Readable</code>, <code>Stream.Stream</code>,
-												<code>Stream.Transform</code>, <code>Stream.Writable</code>,
-												<code>Stream.addAbortSignal</code>, <code>Stream.compose</code>,
-												<code>Stream.destroy</code>, <code>Stream.duplexPair</code>,
-												<code>Stream.finished</code>,
+												<code>Readable#unshift</code>, <code>Readable#wrap</code>,
+												<code>Readable.toWeb</code>, <code>Readable.wrap</code>,
+												<code>Readable</code>, <code>Stream.Duplex</code>,
+												<code>Stream.PassThrough</code>, <code>Stream.Readable</code>,
+												<code>Stream.Stream</code>, <code>Stream.Transform</code>,
+												<code>Stream.Writable</code>, <code>Stream.addAbortSignal</code>,
+												<code>Stream.compose</code>, <code>Stream.destroy</code>,
+												<code>Stream.duplexPair</code>, <code>Stream.finished</code>,
 												<code>Stream.getDefaultHighWaterMark</code>,
 												<code>Stream.isDestroyed</code>, <code>Stream.isDisturbed</code>,
 												<code>Stream.isErrored</code>, <code>Stream.isReadable</code>,
@@ -4110,32 +4111,33 @@
 												<code>Writable#writableNeedDrain</code>,
 												<code>Writable#writableObjectMode</code>,
 												<code>Writable#write</code>, <code>Writable.toWeb</code>,
-												<code>Writable</code>, <code>addAbortSignal</code>,
+												<code>Writable</code>, <code>addAbortListener</code>,
+												<code>addAbortSignal</code>, <code>captureRejectionSymbol</code>,
 												<code>captureRejections</code>, <code>compose</code>,
 												<code>defaultMaxListeners</code>, <code>destroy</code>,
-												<code>duplexPair</code>, <code>finished</code>,
-												<code>getDefaultHighWaterMark</code>, <code>isDestroyed</code>,
+												<code>duplexPair</code>, <code>errorMonitor</code>,
+												<code>finished</code>, <code>getDefaultHighWaterMark</code>,
+												<code>getEventListeners</code>, <code>getMaxListeners</code>,
+												<code>init</code>, <code>isDestroyed</code>,
 												<code>isDisturbed</code>, <code>isErrored</code>,
 												<code>isReadable</code>, <code>isWritable</code>,
+												<code>listenerCount</code>, <code>on</code>, <code>once</code>,
 												<code>pipeline</code>, <code>promises</code>,
 												<code>prototype</code>, <code>setDefaultHighWaterMark</code>,
-												<code>usingDomains</code>, <code>default</code>
+												<code>setMaxListeners</code>, <code>usingDomains</code>,
+												<code>default</code>
 											</td>
 										</tr>
 										<tr>
 											<td><span class="status stub">Throws when called</span></td>
 											<td>
-												<code>EventEmitterAsyncResource</code>,
 												<code>Readable._fromList</code>,
 												<code>Stream._isArrayBufferView</code>,
 												<code>Stream._isUint8Array</code>,
 												<code>Stream._uint8ArrayToBuffer</code>,
 												<code>Writable.writeKnownBuffer</code>,
 												<code>_isArrayBufferView</code>, <code>_isUint8Array</code>,
-												<code>_uint8ArrayToBuffer</code>, <code>addAbortListener</code>,
-												<code>getEventListeners</code>, <code>getMaxListeners</code>,
-												<code>init</code>, <code>listenerCount</code>, <code>on</code>,
-												<code>once</code>, <code>setMaxListeners</code>
+												<code>_uint8ArrayToBuffer</code>
 											</td>
 										</tr>
 										<tr>
@@ -4148,22 +4150,15 @@
 												<code>EventEmitter.kMaxEventTargetListenersWarned</code>,
 												<code>EventEmitter#_events</code>,
 												<code>EventEmitter#_maxListeners</code>,
-												<code>EventEmitterAsyncResource#asyncId</code>,
-												<code>EventEmitterAsyncResource#asyncResource</code>,
-												<code>EventEmitterAsyncResource#emit</code>,
-												<code>EventEmitterAsyncResource#emitDestroy</code>,
-												<code>EventEmitterAsyncResource#triggerAsyncId</code>,
 												<code>Readable#_destroy</code>, <code>Readable#_undestroy</code>,
 												<code>Readable#closed</code>, <code>Readable#destroy</code>,
 												<code>Readable#readableBuffer</code>,
-												<code>Readable#unshift</code>, <code>Stream#eventNames</code>,
-												<code>Stream#pipe</code>, <code>Writable#_destroy</code>,
-												<code>Writable#_undestroy</code>, <code>Writable#closed</code>,
-												<code>Writable#destroy</code>,
+												<code>Stream#eventNames</code>, <code>Stream#pipe</code>,
+												<code>Writable#_destroy</code>, <code>Writable#_undestroy</code>,
+												<code>Writable#closed</code>, <code>Writable#destroy</code>,
 												<code>Writable#setDefaultEncoding</code>,
 												<code>Writable#writableAborted</code>,
 												<code>Writable#writableBuffer</code>,
-												<code>captureRejectionSymbol</code>, <code>errorMonitor</code>,
 												<code>kMaxEventTargetListeners</code>,
 												<code>kMaxEventTargetListenersWarned</code>,
 												<code>prototype.eventNames</code>, <code>prototype.pipe</code>
@@ -4452,20 +4447,18 @@
 											<td><span class="status partial">Implemented</span></td>
 											<td>
 												<code>after</code>, <code>afterEach</code>, <code>before</code>,
-												<code>beforeEach</code>, <code>describe.only</code>,
-												<code>describe.skip</code>, <code>describe.todo</code>,
-												<code>describe</code>, <code>it.after</code>,
-												<code>it.afterEach</code>, <code>it.before</code>,
-												<code>it.beforeEach</code>, <code>it.describe</code>,
-												<code>it.it</code>, <code>it.only</code>, <code>it.skip</code>,
-												<code>it.suite</code>, <code>it.test</code>, <code>it.todo</code>,
-												<code>it</code>, <code>only</code>, <code>skip</code>,
-												<code>suite.only</code>, <code>suite.skip</code>,
-												<code>suite.todo</code>, <code>suite</code>,
-												<code>test.after</code>, <code>test.afterEach</code>,
-												<code>test.before</code>, <code>test.beforeEach</code>,
-												<code>test.describe</code>, <code>test.it</code>,
-												<code>test.only</code>, <code>test.skip</code>,
+												<code>beforeEach</code>, <code>describe.skip</code>,
+												<code>describe.todo</code>, <code>describe</code>,
+												<code>it.after</code>, <code>it.afterEach</code>,
+												<code>it.before</code>, <code>it.beforeEach</code>,
+												<code>it.describe</code>, <code>it.it</code>,
+												<code>it.skip</code>, <code>it.suite</code>, <code>it.test</code>,
+												<code>it.todo</code>, <code>it</code>, <code>skip</code>,
+												<code>suite.skip</code>, <code>suite.todo</code>,
+												<code>suite</code>, <code>test.after</code>,
+												<code>test.afterEach</code>, <code>test.before</code>,
+												<code>test.beforeEach</code>, <code>test.describe</code>,
+												<code>test.it</code>, <code>test.skip</code>,
 												<code>test.suite</code>, <code>test.test</code>,
 												<code>test.todo</code>, <code>test</code>, <code>todo</code>,
 												<code>default</code>
@@ -4474,11 +4467,13 @@
 										<tr>
 											<td><span class="status stub">Throws when called</span></td>
 											<td>
-												<code>describe.expectFailure</code>, <code>expectFailure</code>,
-												<code>getTestContext</code>, <code>it.expectFailure</code>,
-												<code>it.getTestContext</code>, <code>it.run</code>,
+												<code>describe.expectFailure</code>, <code>describe.only</code>,
+												<code>expectFailure</code>, <code>getTestContext</code>,
+												<code>it.expectFailure</code>, <code>it.getTestContext</code>,
+												<code>it.only</code>, <code>it.run</code>, <code>only</code>,
 												<code>run</code>, <code>suite.expectFailure</code>,
-												<code>test.expectFailure</code>, <code>test.getTestContext</code>,
+												<code>suite.only</code>, <code>test.expectFailure</code>,
+												<code>test.getTestContext</code>, <code>test.only</code>,
 												<code>test.run</code>
 											</td>
 										</tr>
@@ -5346,20 +5341,6 @@
 											</td>
 										</tr>
 										<tr>
-											<td><code class="api-name">fastify</code></td>
-											<td>
-												Light My Request encounters a non-callable value while
-												constructing an injected response.
-											</td>
-										</tr>
-										<tr>
-											<td><code class="api-name">forward-proxy</code></td>
-											<td>
-												The HTTP server refuses CONNECT and never hands over the
-												connection.
-											</td>
-										</tr>
-										<tr>
 											<td><code class="api-name">koa</code></td>
 											<td>A dependency tries to add a shim to a locked primordial.</td>
 										</tr>
@@ -5395,29 +5376,8 @@
 											<td>The package loads a native addon to process images.</td>
 										</tr>
 										<tr>
-											<td><code class="api-name">socket.io</code></td>
-											<td>
-												The client never completes the connection and the program times
-												out.
-											</td>
-										</tr>
-										<tr>
-											<td><code class="api-name">superagent</code></td>
-											<td>
-												ClientRequest lacks the setNoDelay method that Superagent calls.
-											</td>
-										</tr>
-										<tr>
-											<td><code class="api-name">team-chat</code></td>
-											<td>The server returns HTTP 400 during the WebSocket handshake.</td>
-										</tr>
-										<tr>
 											<td><code class="api-name">undici</code></td>
 											<td>Undici's HTTP/1 parser requires WebAssembly.</td>
-										</tr>
-										<tr>
-											<td><code class="api-name">ws</code></td>
-											<td>The server returns HTTP 400 during the WebSocket handshake.</td>
 										</tr>
 									</tbody>
 								</table>

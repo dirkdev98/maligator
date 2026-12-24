@@ -504,6 +504,7 @@ type NodeStatus = keyof typeof nodeStatusLabels;
 const nodeModuleNotes: Readonly<Record<string, string>> = {
 	"node:cluster": "Cluster workers are unavailable.",
 	"node:domain": "Domains are unavailable.",
+	"node:fs/promises": "lchmod is implemented on macOS and throws on Linux.",
 	"node:inspector": "The inspector and its protocol domains are unavailable.",
 	"node:v8": "V8 serialization and profiling are unavailable.",
 	"node:vm": "Running source strings requires engine.eval.",

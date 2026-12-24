@@ -6,13 +6,12 @@ import { expect, test } from "vitest";
 import { NODE_SURFACE } from "../../contracts/runtime/node-surface.generated.ts";
 import { nodeSurfaceNames } from "../../contracts/runtime/node-surface.ts";
 import { resolveBuildConfig } from "../../src/build-config.ts";
-import { PACK_ABI_VERSION } from "../../src/compiler/abi.ts";
+import { readPackManifest } from "../../src/driver/pack.ts";
 import {
-	PACK_HOST_IMPORT_SLOTS,
-	PACK_MANIFEST_SCHEMA,
-	readPackManifest,
-} from "../../src/driver/pack.ts";
-import { buildNativeBinary, runToStdout } from "../../src/test-harness.ts";
+	buildNativeBinary,
+	buildNativeBinaryResult,
+	runToStdout,
+} from "../../src/test-harness.ts";
 
 const config = resolveBuildConfig({ engine: { primordials: "locked" } });
 
@@ -106,6 +105,42 @@ for (const call of [() => serialize(1), () => new serialize(), () => new Derived
 			"true ERR_METHOD_NOT_IMPLEMENTED The v8.Serializer() method is not implemented",
 			"",
 		].join("\n"),
+	);
+});
+
+test("uses the generated method error for unsupported built-in methods", () => {
+	const methods = [
+		"cluster.fork",
+		"domain.create",
+		"domain.createDomain",
+		"inspector.Session",
+		"inspector.open",
+		"module._resolveFilename",
+		"process.binding",
+		"process.dlopen",
+		"test.only",
+		"test.describe.only",
+	];
+	expect(
+		runSurfaceProgram(`
+import cluster from "node:cluster";
+import domain from "node:domain";
+import inspector from "node:inspector";
+import module from "node:module";
+import process from "node:process";
+import test, { only } from "node:test";
+if (test.only !== only) throw new Error("Different node:test only exports");
+for (const call of [${methods.map((method) => `() => ${method}()`).join(", ")}]) {
+	try { call(); } catch (error) { console.log(error.code, error.message); }
+}
+`),
+	).toBe(
+		methods
+			.map(
+				(method) =>
+					`ERR_METHOD_NOT_IMPLEMENTED The ${method}() method is not implemented\n`,
+			)
+			.join(""),
 	);
 });
 
@@ -210,26 +245,18 @@ test("rejects a pack with stale Node import slots before publishing an executabl
 		const pack = join(directory, "pack.json");
 		const fixture = join(directory, "main.mjs");
 		const output = join(directory, "application");
-		const manifest = {
-			schema: PACK_MANIFEST_SCHEMA,
-			abiVersion: PACK_ABI_VERSION,
-			hostImportSlots: PACK_HOST_IMPORT_SLOTS,
-			identity: "surface-pack",
-			target: "x86_64-unknown-linux-gnu",
-			glibc: "2.31",
-			cpu: "x86-64",
-			linkInputs: [],
-			linkArgs: [],
-			installers: ["node_v8"],
-			files: [],
-		};
-		writeFileSync(pack, JSON.stringify(manifest));
-		expect(readPackManifest(pack).identity).toBe(manifest.identity);
-		writeFileSync(pack, JSON.stringify({ ...manifest, hostImportSlots: "0".repeat(64) }));
 		writeFileSync(
 			fixture,
 			'import { serialize } from "node:v8"; console.log(typeof serialize);',
 		);
+		const built = buildNativeBinaryResult({
+			fixture,
+			outDir: directory,
+			name: "valid",
+			config,
+		});
+		const manifest = readPackManifest(built.pack);
+		writeFileSync(pack, JSON.stringify({ ...manifest, hostImportSlots: "0".repeat(64) }));
 		const result = spawnSync(
 			process.execPath,
 			["src/driver/cli.ts", "build", fixture, "--pack", pack, "-o", output],

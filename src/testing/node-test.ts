@@ -2,8 +2,10 @@ import assert from "node:assert";
 import process from "node:process";
 import {
 	describeExpectFailure,
+	describeOnly,
 	expectFailure,
 	getTestContext,
+	only,
 	run,
 } from "./node-test-surface.generated.ts";
 
@@ -12,6 +14,7 @@ export {
 	expectFailure,
 	getTestContext,
 	mock,
+	only,
 	run,
 	snapshot,
 } from "./node-test-surface.generated.ts";
@@ -396,7 +399,7 @@ export function afterEach(callback: Callback, options?: unknown): void {
 	addHook("afterEach", callback, options);
 }
 
-function decorate(register: typeof registerTest) {
+function decorate(register: typeof registerTest, selectOnly: typeof only) {
 	return Object.assign(register, {
 		skip(this: void, name?: unknown, options?: unknown, fn?: unknown): Promise<void> {
 			const record = argumentsFor(name, options, fn);
@@ -406,18 +409,16 @@ function decorate(register: typeof registerTest) {
 			const record = argumentsFor(name, options, fn);
 			return register(record.name, { ...record.options, todo: true }, record.fn);
 		},
-		only(this: void): never {
-			throw unsupported("exclusive test selection");
-		},
+		only: selectOnly,
 	});
 }
 
-export const test = decorate(registerTest);
-export const describe = decorate(registerSuite);
+export const test = decorate(registerTest, only);
+export const describe = decorate(registerSuite, describeOnly);
 export const it = test;
 export const suite = describe;
-const { only, skip, todo } = test;
-export { only, skip, todo };
+const { skip, todo } = test;
+export { skip, todo };
 Object.assign(describe, { expectFailure: describeExpectFailure });
 Object.assign(test, {
 	test,

@@ -90,19 +90,6 @@ static MalValue node_module_builtin_modules(MalVm *vm) {
     return result;
 }
 
-static MalValue node_module_dynamic_unavailable(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
-    MalValue new_target, MalValue callee) {
-    (void) receiver;
-    (void) args;
-    (void) argc;
-    (void) new_target;
-    (void) callee;
-    mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
-        "Dynamic CommonJS loading is unavailable in an ahead-of-time image");
-    return mal_value_new_undefined();
-}
-
 static bool node_module_has_prefix(MalString *string, const char *prefix) {
     const c16 *units = mal_string_code_units(string);
     usize length = strlen(prefix);
@@ -1559,16 +1546,10 @@ void mal_host_install_node_module(
         mal_intrinsic_define_data(
             vm, mal_value_to_object(roots[1]), "constructor", roots[0],
             MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
-        mal_intrinsic_define_method_n(
-            vm, mal_value_to_object(roots[1]), "require", 1,
-            node_module_dynamic_unavailable);
         mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[0]),
             "createRequire", 1, node_module_create_require);
         mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[0]),
             "isBuiltin", 1, node_module_is_builtin);
-        mal_intrinsic_define_method_n(
-            vm, mal_value_to_object(roots[0]), "_resolveFilename", 2,
-            node_module_dynamic_unavailable);
         roots[2] = node_module_builtin_modules(vm);
         mal_intrinsic_define_data(
             vm, mal_value_to_object(roots[0]), "builtinModules", roots[2],

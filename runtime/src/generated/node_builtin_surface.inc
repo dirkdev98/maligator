@@ -51,7 +51,9 @@
 #define MAL_NODE_SURFACE_TARGET_node_domain
 #define MAL_NODE_SURFACE_node_domain \
     {nullptr, "Domain", MAL_NODE_SURFACE_FUNCTION, "Domain", 0, .message = "The domain.Domain() method is not implemented"}, \
-    {nullptr, "createDomain", MAL_NODE_SURFACE_ALIAS, "create"}, \
+    {nullptr, "active", MAL_NODE_SURFACE_NULL}, \
+    {nullptr, "create", MAL_NODE_SURFACE_FUNCTION, "createDomain", 0, .message = "The domain.create() method is not implemented"}, \
+    {nullptr, "createDomain", MAL_NODE_SURFACE_FUNCTION, "createDomain", 0, .message = "The domain.createDomain() method is not implemented"}, \
     MAL_NODE_SURFACE_TARGET_node_domain
 #define MAL_NODE_SURFACE_TARGET_node_worker_threads
 #define MAL_NODE_SURFACE_node_worker_threads \
@@ -66,6 +68,7 @@
     {nullptr, "_load", MAL_NODE_SURFACE_FUNCTION, "", 3, .message = "The module._load() method is not implemented"}, \
     {nullptr, "_preloadModules", MAL_NODE_SURFACE_FUNCTION, "", 1, .message = "The module._preloadModules() method is not implemented"}, \
     {nullptr, "_readPackage", MAL_NODE_SURFACE_FUNCTION, "_readPackage", 1, .message = "The module._readPackage() method is not implemented"}, \
+    {nullptr, "_resolveFilename", MAL_NODE_SURFACE_FUNCTION, "", 4, .message = "The module._resolveFilename() method is not implemented"}, \
     {nullptr, "_resolveLookupPaths", MAL_NODE_SURFACE_FUNCTION, "", 2, .message = "The module._resolveLookupPaths() method is not implemented"}, \
     {nullptr, "_stat", MAL_NODE_SURFACE_FUNCTION, "stat", 1, .message = "The module._stat() method is not implemented"}, \
     {nullptr, "runMain", MAL_NODE_SURFACE_FUNCTION, "executeUserEntryPoint", 0, .message = "The module.runMain() method is not implemented"}, \
@@ -75,6 +78,7 @@
     {"Module", "_initPaths", MAL_NODE_SURFACE_FUNCTION, "", 0, .message = "The module.Module._initPaths() method is not implemented"}, \
     {"Module", "_load", MAL_NODE_SURFACE_FUNCTION, "", 3, .message = "The module.Module._load() method is not implemented"}, \
     {"Module", "_preloadModules", MAL_NODE_SURFACE_FUNCTION, "", 1, .message = "The module.Module._preloadModules() method is not implemented"}, \
+    {"Module", "_resolveFilename", MAL_NODE_SURFACE_FUNCTION, "", 4, .message = "The module.Module._resolveFilename() method is not implemented"}, \
     {"Module", "_resolveLookupPaths", MAL_NODE_SURFACE_FUNCTION, "", 2, .message = "The module.Module._resolveLookupPaths() method is not implemented"}, \
     {"Module", "runMain", MAL_NODE_SURFACE_FUNCTION, "executeUserEntryPoint", 0, .message = "The module.Module.runMain() method is not implemented"}, \
     MAL_NODE_SURFACE_TARGET_node_module
@@ -89,6 +93,7 @@
     {nullptr, "Worker", MAL_NODE_SURFACE_FUNCTION, "Worker", 1, .message = "The cluster.Worker() method is not implemented"}, \
     {nullptr, "_eventsCount", MAL_NODE_SURFACE_NUMBER, .number = 0}, \
     {nullptr, "disconnect", MAL_NODE_SURFACE_FUNCTION, "", 1, .message = "The cluster.disconnect() method is not implemented"}, \
+    {nullptr, "fork", MAL_NODE_SURFACE_FUNCTION, "", 1, .message = "The cluster.fork() method is not implemented"}, \
     {nullptr, "schedulingPolicy", MAL_NODE_SURFACE_NUMBER, .number = 2}, \
     {nullptr, "setupMaster", MAL_NODE_SURFACE_FUNCTION, "", 1, .message = "The cluster.setupMaster() method is not implemented"}, \
     {nullptr, "setupPrimary", MAL_NODE_SURFACE_FUNCTION, "", 1, .message = "The cluster.setupPrimary() method is not implemented"}, \
@@ -169,24 +174,17 @@
     {nullptr, "_stopProfilerIdleNotifier", MAL_NODE_SURFACE_FUNCTION, "", 0, .message = "The process._stopProfilerIdleNotifier() method is not implemented"}, \
     {nullptr, "_tickCallback", MAL_NODE_SURFACE_FUNCTION, "runNextTicks", 0, .message = "The process._tickCallback() method is not implemented"}, \
     {nullptr, "addUncaughtExceptionCaptureCallback", MAL_NODE_SURFACE_FUNCTION, "addUncaughtExceptionCaptureCallback", 1, .message = "The process.addUncaughtExceptionCaptureCallback() method is not implemented"}, \
+    {nullptr, "binding", MAL_NODE_SURFACE_FUNCTION, "binding", 1, .message = "The process.binding() method is not implemented"}, \
+    {nullptr, "dlopen", MAL_NODE_SURFACE_FUNCTION, "dlopen", 0, .message = "The process.dlopen() method is not implemented"}, \
     {nullptr, "openStdin", MAL_NODE_SURFACE_FUNCTION, "", 0, .message = "The process.openStdin() method is not implemented"}, \
     MAL_NODE_SURFACE_TARGET_process
 #define MAL_NODE_SURFACE_TARGET_node_stream
 #define MAL_NODE_SURFACE_node_stream \
-    {nullptr, "EventEmitterAsyncResource", MAL_NODE_SURFACE_FUNCTION, "EventEmitterAsyncResource", 0, .message = "The stream.EventEmitterAsyncResource() method is not implemented"}, \
     {nullptr, "_isArrayBufferView", MAL_NODE_SURFACE_FUNCTION, "isView", 1, .message = "The stream._isArrayBufferView() method is not implemented"}, \
     {nullptr, "_isUint8Array", MAL_NODE_SURFACE_FUNCTION, "isUint8Array", 1, .message = "The stream._isUint8Array() method is not implemented"}, \
     {nullptr, "_uint8ArrayToBuffer", MAL_NODE_SURFACE_FUNCTION, "_uint8ArrayToBuffer", 1, .message = "The stream._uint8ArrayToBuffer() method is not implemented"}, \
-    {nullptr, "addAbortListener", MAL_NODE_SURFACE_FUNCTION, "addAbortListener", 2, .message = "The stream.addAbortListener() method is not implemented"}, \
     {nullptr, "captureRejections", MAL_NODE_SURFACE_BOOLEAN, .number = 0}, \
     {nullptr, "defaultMaxListeners", MAL_NODE_SURFACE_NUMBER, .number = 10}, \
-    {nullptr, "getEventListeners", MAL_NODE_SURFACE_FUNCTION, "getEventListeners", 2, .message = "The stream.getEventListeners() method is not implemented"}, \
-    {nullptr, "getMaxListeners", MAL_NODE_SURFACE_FUNCTION, "getMaxListeners", 1, .message = "The stream.getMaxListeners() method is not implemented"}, \
-    {nullptr, "init", MAL_NODE_SURFACE_FUNCTION, "", 1, .message = "The stream.init() method is not implemented"}, \
-    {nullptr, "listenerCount", MAL_NODE_SURFACE_FUNCTION, "listenerCount", 2, .message = "The stream.listenerCount() method is not implemented"}, \
-    {nullptr, "on", MAL_NODE_SURFACE_FUNCTION, "on", 2, .message = "The stream.on() method is not implemented"}, \
-    {nullptr, "once", MAL_NODE_SURFACE_FUNCTION, "once", 2, .message = "The stream.once() method is not implemented"}, \
-    {nullptr, "setMaxListeners", MAL_NODE_SURFACE_FUNCTION, "", 0, .message = "The stream.setMaxListeners() method is not implemented"}, \
     {nullptr, "usingDomains", MAL_NODE_SURFACE_BOOLEAN, .number = 1}, \
     {"Readable", "_fromList", MAL_NODE_SURFACE_FUNCTION, "fromList", 2, .message = "The stream.Readable._fromList() method is not implemented"}, \
     {"Stream", "_isArrayBufferView", MAL_NODE_SURFACE_FUNCTION, "isView", 1, .message = "The stream.Stream._isArrayBufferView() method is not implemented"}, \
@@ -209,6 +207,8 @@
     MAL_NODE_SURFACE_TARGET_node_http
 #define MAL_NODE_SURFACE_TARGET_node_inspector
 #define MAL_NODE_SURFACE_node_inspector \
+    {nullptr, "Session", MAL_NODE_SURFACE_FUNCTION, "Session", 0, .message = "The inspector.Session() method is not implemented"}, \
+    {nullptr, "open", MAL_NODE_SURFACE_FUNCTION, "inspectorOpen", 3, .message = "The inspector.open() method is not implemented"}, \
     {nullptr, "waitForDebugger", MAL_NODE_SURFACE_FUNCTION, "inspectorWaitForDebugger", 0, .message = "The inspector.waitForDebugger() method is not implemented"}, \
     MAL_NODE_SURFACE_TARGET_node_inspector
 #define MAL_NODE_SURFACE_TARGET_node_url

@@ -1,11 +1,24 @@
+// With Node 26.13.0 on macOS and Linux respectively, run from the project root:
+// node scripts/generate-node-surface.ts --snapshot > node-darwin.json
+// node scripts/generate-node-surface.ts --snapshot > node-linux.json
+// With both snapshots and a prepared pack from this checkout ($pack):
+// scope=$(mktemp -d); mkdir "$scope/home" "$scope/cache"
+// node scripts/generate-node-surface.ts --probe > probe.mjs
+// node src/driver/cli.ts build probe.mjs --pack "$pack" -o probe
+// HOME="$scope/home" XDG_CACHE_HOME="$scope/cache" ./probe > maligator.json
+// rm -r "$scope"
+// node scripts/generate-node-surface.ts --merge node-darwin.json node-linux.json maligator.json
+// npm run generate:all
 import { readFileSync, writeFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import {
 	NATIVE_NODE_MODULES,
 	SOURCE_NODE_MODULES,
 } from "../contracts/runtime/host-modules.ts";
+import { nodeSurface, nodeSurfaceStatus } from "../contracts/runtime/node-surface.ts";
+import type { NodeMember } from "../contracts/runtime/node-surface.ts";
 import { inspectModule } from "./node-surface-inspect.ts";
-import type { Inventory } from "./node-surface-inspect.ts";
+import type { Inventory, Location } from "./node-surface-inspect.ts";
 
 const nodeVersion = "26.13.0";
 const moduleIds = [
@@ -26,10 +39,12 @@ if (mode === "--snapshot") {
 	const imports = moduleIds.map(
 		(id, index) => `import * as module${index} from ${JSON.stringify(id)};`,
 	);
-	const modules = moduleIds.map(
-		(id, index) =>
-			`${JSON.stringify(id)}: inspectModule(${JSON.stringify(id)}, module${index})`,
-	);
+	const modules = moduleIds.map((id, index) => {
+		const candidates = nodeSurface(id).flatMap((member) =>
+			nodeSurfaceStatus(id, member) === "throwing" ? [member[0]] : [],
+		);
+		return `${JSON.stringify(id)}: inspectModule(${JSON.stringify(id)}, module${index}, ${JSON.stringify(candidates)})`;
+	});
 	console.log(
 		[
 			...imports,
@@ -61,13 +76,40 @@ if (mode === "--snapshot") {
 		const observed = new Map(
 			runtime![id]?.map(([path, shape]) => [JSON.stringify(path), shape]),
 		);
+		const supplied = new Set(
+			nodeSurface(id).flatMap((member) => {
+				const [location, mac, implemented, linux = mac, alias] = member;
+				const declaration = mac ?? linux;
+				const shape = declaration?.[0] === "accessor" ? declaration[1] : declaration;
+				// These values are already supplied by the table. Reflecting them
+				// cannot establish that the module supplies them independently.
+				return !implemented &&
+					(alias !== undefined ||
+						(shape?.[0] === "constant" &&
+							(nodeSurfaceStatus(id, member) === "implemented" ||
+								(id === "node:http2" &&
+									location[0] === "commonjs" &&
+									location[1] === "constants"))))
+					? [JSON.stringify(location)]
+					: [];
+			}),
+		);
 		lines.push(`\t${JSON.stringify(id)}: [`);
 		for (const path of new Set([...macRows.keys(), ...linuxRows.keys()].sort())) {
 			const [mac, macAlias] = macRows.get(path) ?? [null];
 			const [other, linuxAlias] = linuxRows.get(path) ?? [null];
 			const actual = observed.get(path);
+			const location = JSON.parse(path) as Location;
+			const [view, name] = location;
+			// macOS implements lchmod, but the Linux promise API needs the generated stub.
+			const portable = id !== "node:fs/promises" || name !== "lchmod";
 			const supported =
-				actual !== undefined && (actual[0] !== "undefined" || mac?.[0] === "undefined");
+				portable &&
+				!supplied.has(path) &&
+				actual !== undefined &&
+				(actual[0] !== "undefined" ||
+					(mac?.[0] === "undefined" &&
+						(view !== "named" || observed.has(JSON.stringify(["commonjs", name])))));
 			const candidate = macAlias ?? linuxAlias;
 			const alias =
 				!supported &&
@@ -76,9 +118,12 @@ if (mode === "--snapshot") {
 					? candidate
 					: undefined;
 			const sameShape = JSON.stringify(mac) === JSON.stringify(other);
-			const row = [JSON.parse(path), mac, supported];
-			if (alias !== undefined) row.push(sameShape ? mac : other, alias);
-			else if (!sameShape) row.push(other);
+			const row: NodeMember =
+				alias !== undefined
+					? [location, mac, supported, sameShape ? mac : other, alias]
+					: sameShape
+						? [location, mac, supported]
+						: [location, mac, supported, other];
 			lines.push(`\t\t${JSON.stringify(row)},`);
 		}
 		lines.push("\t],");

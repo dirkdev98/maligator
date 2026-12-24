@@ -1,14 +1,46 @@
 import type { NodeShape as Shape } from "../contracts/runtime/node-surface.ts";
 
-type Location = readonly [view: "named" | "commonjs", ...properties: Array<string>];
+export type Location = readonly [
+	view: "named" | "commonjs",
+	...properties: Array<string>,
+];
 type Member = readonly [location: Location, shape: Shape, alias?: string];
 export type Inventory = Record<string, Array<Member>>;
+
+function throwsUnimplemented(value: unknown, receiver: unknown): boolean {
+	if (typeof value !== "function") return false;
+	try {
+		const result: unknown = Reflect.apply(value, receiver, []);
+		if (result instanceof Promise) void result.catch(() => {});
+	} catch (error) {
+		return (
+			error instanceof Error &&
+			(error as Error & { code?: string }).code === "ERR_METHOD_NOT_IMPLEMENTED" &&
+			/^The .+\..+\(\) method is not implemented$/.test(error.message)
+		);
+	}
+	return false;
+}
 
 export function inspectModule(
 	id: string,
 	namespace: Record<string, unknown>,
+	stubCandidates: ReadonlyArray<Location> = [],
 ): Array<Member> {
-	const members: Array<Member> = [];
+	const entries: Array<{ member: Member; value: unknown }> = [];
+	const candidates = new Set(stubCandidates.map((path) => JSON.stringify(path)));
+	const stubs = new Set<unknown>();
+	const add = (member: Member, value: unknown, receiver: unknown): void => {
+		if (
+			!stubs.has(value) &&
+			candidates.has(JSON.stringify(member[0])) &&
+			throwsUnimplemented(value, receiver)
+		)
+			stubs.add(value);
+		entries.push({ member, value });
+	};
+	const inventory = () =>
+		entries.flatMap(({ member, value }) => (stubs.has(value) ? [] : [member]));
 	const isObject = (value: unknown): value is object =>
 		(typeof value === "object" && value !== null) || typeof value === "function";
 	const describe = (descriptor: PropertyDescriptor, runtimeValue = false): Shape => {
@@ -51,18 +83,20 @@ export function inspectModule(
 		for (const name of Object.getOwnPropertyNames(value).sort()) {
 			if (skip.includes(name)) continue;
 			const descriptor = Object.getOwnPropertyDescriptor(value, name)!;
-			members.push([[...path, name], describe(descriptor)]);
+			add([[...path, name], describe(descriptor)], descriptor.value, value);
 		}
 	};
 	for (const name of Object.getOwnPropertyNames(namespace).sort()) {
 		if (name === "module.exports") continue;
-		members.push([
-			["named", name],
-			describe({ value: namespace[name] }, id === "node:process"),
-		]);
+		const value = namespace[name];
+		add(
+			[["named", name], describe({ value }, id === "node:process")],
+			value,
+			namespace.default,
+		);
 	}
 	const commonjs = namespace.default;
-	if (!isObject(commonjs)) return members;
+	if (!isObject(commonjs)) return inventory();
 	const functionInternals = ["arguments", "caller", "length", "name", "prototype"];
 	const properties = new Map<
 		string,
@@ -102,8 +136,10 @@ export function inspectModule(
 			descriptor.get && value !== undefined
 				? (["accessor", describe({ value })] as const)
 				: describe(descriptor, id === "node:process");
-		members.push(
+		add(
 			alias ? [["commonjs", name], shape, alias] : [["commonjs", name], shape],
+			value,
+			commonjs,
 		);
 		if (typeof value === "function") {
 			inspectProperties(value, ["commonjs", name], functionInternals);
@@ -127,5 +163,5 @@ export function inspectModule(
 			}
 		}
 	}
-	return members;
+	return inventory();
 }

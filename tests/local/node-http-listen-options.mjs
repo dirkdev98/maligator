@@ -67,6 +67,10 @@ const cases = {
 		assert.throws(() => server.listen({ host: "127.0.0.1" }), {
 			code: "ERR_INVALID_ARG_VALUE",
 		});
+		assert.throws(() => server.listen({ port: 0, reusePort: true }), {
+			code: "ERR_NOT_SUPPORTED",
+			message: "HTTP listen option reusePort is not supported",
+		});
 	},
 };
 const selected = process.env.MAL_TEST_HTTP_LISTEN_CASE;

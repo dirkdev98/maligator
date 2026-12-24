@@ -2,6 +2,7 @@
 
 #include <string.h>
 #include "gc.h"
+#include "intrinsics.h"
 #include "vm_ops.h"
 
 #include "ascii.h"
@@ -32,7 +33,6 @@
 #include "node_worker_threads.h"
 #include "node_async_hooks.h"
 #include "node_cluster.h"
-#include "node_domain.h"
 #include "node_events.h"
 #include "node_https.h"
 #include "node_inspector.h"
@@ -43,6 +43,15 @@
 #include "node_tty.h"
 #include "node_zlib.h"
 
+
+void mal_host_install_node_domain(
+    MalVm *vm, const MalHostInstallSlot *slots, i32 count,
+    const MalHostLaunchContext *launch) {
+    (void) launch;
+    if (mal_node_module_install_cached(vm, "node:domain", slots, count)) return;
+    MalValue module = mal_value_from_object(mal_intrinsic_new_object(vm));
+    MAL_NODE_MODULE_PUBLISH(vm, "node:domain", slots, count, module, node_domain);
+}
 
 MalValue mal_node_module_get_builtin(MalVm *vm, MalString *name) {
     static const struct {
