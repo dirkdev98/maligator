@@ -76,6 +76,15 @@ ${joins(STATEMENTS)}
 }
 main(Number(process.argv[2] ?? 5))
 `,
+	"a function reading a parameter that no immediate counts to": `function last(${Array.from(
+		{ length: STATEMENTS + 1 },
+		(_, index) => `p${index}`,
+	).join(", ")}) {
+  return p${STATEMENTS}
+}
+const many = Array.from({ length: ${STATEMENTS + 1} }, (_, index) => index)
+console.log(last(...many), last(0))
+`,
 };
 
 const scratch: Array<string> = [];

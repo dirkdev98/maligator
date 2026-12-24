@@ -512,6 +512,11 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 	}
 
 	addOffset64(to: General, a: General, offset: number): void {
+		if (offset >= 2 ** 24) {
+			this.movInt32(SCRATCH, offset);
+			this.emit(add(to, a, SCRATCH));
+			return;
+		}
 		let base = a;
 		if (offset > 0xfff) {
 			this.emit(addImmHigh(to, a, offset >>> 12));

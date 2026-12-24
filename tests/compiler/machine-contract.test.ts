@@ -509,8 +509,8 @@ function contract(target: Target) {
 				unary(`lowBits32 ${count}`, x & ((1n << BigInt(count)) - 1n), (m) =>
 					m.lowBits32(to, from, count),
 				);
-			unary("addOffset64 at the upper limit", x + 0xff_ffffn, (m) =>
-				m.addOffset64(to, from, 0xff_ffff),
+			unary("addOffset64 at the upper limit", x + 0x7fff_ffffn, (m) =>
+				m.addOffset64(to, from, 0x7fff_ffff),
 			);
 			for (const imm of [0, 1, 127, 128, 4095]) {
 				unary(`add64Immediate ${imm}`, x + BigInt(imm), (m) =>
@@ -1358,8 +1358,8 @@ function contract(target: Target) {
 				},
 			);
 		}
-		for (const shared of [false, true])
-			for (const stackArguments of [false, true]) {
+		for (const stackArguments of [false, true])
+			for (const shared of stackArguments ? [false] : [false, true]) {
 				// A helper returns the XOR of its arguments and its stack
 				// misalignment. Each position has distinct, nonzero bits.
 				const values = [

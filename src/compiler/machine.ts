@@ -12,7 +12,7 @@
  *   The list is the union over the targets, so code that is right for it is right for both.
  *   `TAG`, `T1`, `T2`, `RET`, `ARG2` and `D0` to `D4` are `Roles`; `temp` is a
  *   register the caller gives up, which may hold an operand but isn't the destination. A
- *   machine's own scratch registers are no role at all.
+ *   machine's own scratch registers are no role, or `SPARE`, which never keeps a value.
  * - No operand or destination is in a register that the operation lists, unless its comment
  *   allows that one.
  * - A machine calls a symbol only in `call` and `callFromShared`.
@@ -192,7 +192,7 @@ export interface Machine<Relocation = unknown> {
 	sub64(to: General, a: General, b: General): void;
 	add64Immediate(to: General, a: General, imm: number): void;
 	sub64Immediate(to: General, a: General, imm: number): void;
-	/** Adds any positive offset below 16 MiB. */
+	/** Adds any positive int32. */
 	addOffset64(to: General, a: General, offset: number): void;
 	/** `a + (b << shift)`. A shift above 3 clobbers TAG, which may be `a` unless `to` is too. */
 	add64Shifted(to: General, a: General, b: General, shift: number): void;
@@ -343,7 +343,7 @@ export interface Machine<Relocation = unknown> {
 	call(symbol: string): void;
 	/**
 	 * One without a register goes to the lowest words of the frame, `Target.stackArguments`
-	 * bytes of them, or below the return address of a shared body.
+	 * bytes of them. A shared body passes none of those.
 	 */
 	passArgument(position: number, from: General): void;
 	passArgumentConstant(position: number, value: bigint): void;

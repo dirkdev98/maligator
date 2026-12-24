@@ -3670,8 +3670,14 @@ function encode<Relocation>(
 				asm.loadFrame(T1, argsSlot);
 				asm.loadFrame(TAG, argcSlot);
 				asm.constant64(to, Value.undefined);
-				asm.branch32Immediate("le", TAG, a, asm.near(missing));
-				asm.load64(to, T1, a * 8);
+				if (a <= target.immediates)
+					asm.branch32Immediate("le", TAG, a, asm.near(missing));
+				else {
+					asm.constant32(T2, a);
+					asm.branch32("le", TAG, T2, asm.near(missing));
+				}
+				if (a * 8 <= target.reach.word) asm.load64(to, T1, a * 8);
+				else asm.loadFar64(to, T1, a * 8);
 				asm.bind(missing);
 				commitGeneral(index, to);
 				return;
