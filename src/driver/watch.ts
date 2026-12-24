@@ -79,7 +79,7 @@ const RESCAN_MS = 1000;
  * runs coalesce into the next one, and builds never overlap, so a newer generation is
  * always published after an older one. The running build hears of them too, and stops
  * at its next checkpoint when it read one of the files before the edit. Events whose
- * files all still hold what the published product was built from settle without a build.
+ * files all still hold what the last build read settle without a build.
  *
  * A recursive FSEvents watcher sees every file under the package root, new ones
  * included, but delivers tens of milliseconds late and coalesces. Each observed input
@@ -250,6 +250,24 @@ export function watchBuilds(context: WatchContext, signal: AbortSignal) {
 		}
 	};
 
+	/**
+	 * Whether the build that failed already read `file` as it is now. The two watchers of
+	 * a file report one save, and a build can fail between them.
+	 */
+	const failedWith = (file: string) => {
+		const readers = sessions().filter((active) => active.inputs.has(file));
+		const extra = context.extraInputs?.().includes(file) === true;
+		try {
+			return (
+				(extra || readers.length > 0) &&
+				readers.every((active) => active.holdsLastRead(file)) &&
+				!(extra && context.extraChangedInputs?.().includes(file))
+			);
+		} catch {
+			return false;
+		}
+	};
+
 	/** Watches `root` unless it already is; reports whether a new watcher started. */
 	const follow = (root: string): boolean => {
 		if (watchedRoot === root) return false;
@@ -267,7 +285,10 @@ export function watchBuilds(context: WatchContext, signal: AbortSignal) {
 		if (signal.aborted || running || !pending) return;
 		const trigger = pending;
 		pending = undefined;
-		if (built && trigger.reason === "event" && trigger.events.every(settles)) {
+		if (
+			trigger.reason === "event" &&
+			trigger.events.every(built ? settles : failedWith)
+		) {
 			context.onSettled?.(trigger, generation);
 			quiet();
 			return;

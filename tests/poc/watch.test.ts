@@ -1,5 +1,6 @@
 import { cpSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
+import { setTimeout } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { editLeaf, leafConstants } from "../../bench/poc/scaling/graph.ts";
 import { WatchProcess } from "../../bench/poc/scaling/harness.ts";
@@ -132,6 +133,56 @@ console.log("${prefix}", embedFile("./label.txt").text());
 	expect(builds[1]!.trace.counters.portableEmissions).toBeLessThan(
 		builds[0]!.trace.counters.portableEmissions,
 	);
+});
+
+test("one save gives one failed build, and saving the same text again another", async () => {
+	const target = sourceProject({ "main.js": "console.log(1);\n" });
+	const session = new BuildSession();
+	const options: BuildOptions = {
+		entry: target.graph.entry,
+		output: target.output,
+		product: "portable",
+		store: target.store,
+		schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },
+		persistence: "full",
+	};
+	const controller = new AbortController();
+	const outcomes: Array<boolean> = [];
+	const waiting: Array<{ count: number; resolve: () => void }> = [];
+	const builds = async (count: number) => {
+		if (outcomes.length >= count) return;
+		await new Promise<void>((resolve) => {
+			waiting.push({ count, resolve });
+		});
+	};
+	const watching = watchBuilds(
+		{
+			options,
+			session: () => session,
+			async rebuild() {
+				const ok = await driverBuild(options, new Trace(), session).then(
+					() => true,
+					() => false,
+				);
+				outcomes.push(ok);
+				for (const { count, resolve } of waiting) if (outcomes.length >= count) resolve();
+				return ok;
+			},
+		},
+		controller.signal,
+	);
+	await builds(1);
+	save(target.graph.entry, "console.log(;\n");
+	await builds(2);
+	// Each input has two watchers, of which the slower one reports the save now.
+	await setTimeout(500);
+	const once = [...outcomes];
+	save(target.graph.entry, "console.log(;\n");
+	await builds(once.length + 1);
+	controller.abort();
+	await watching.done;
+	expect(once).toEqual([true, false]);
+	expect(outcomes.slice(0, 3)).toEqual([true, false, false]);
 });
 
 /** Link arguments that change the executable's bytes but not what it does. */
