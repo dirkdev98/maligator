@@ -174,8 +174,7 @@ export function withoutEmbeddedBitcode(object: Buffer, name: string): Buffer | u
 	const removedSections = new Set<number>();
 	for (let index = 0; index < sectionCount; index++) {
 		const segmentName = bytes.toString("ascii", header(index) + 16, header(index) + 32);
-		if (segmentName.replace(/\0+$/, "") === llvmSegment)
-			removedSections.add(index + 1);
+		if (segmentName.replace(/\0+$/, "") === llvmSegment) removedSections.add(index + 1);
 	}
 	const movedSection = (section: number) => {
 		if (removedSections.has(section))

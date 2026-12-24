@@ -31,12 +31,15 @@ export function stageRuntimePackage({
 	version,
 	directory,
 	variants = RELEASED_PACK_VARIANTS,
+	release = false,
 	onProgress,
 }: {
 	target: PackTarget;
 	version: string;
 	directory: string;
 	variants?: ReadonlyArray<PackVariant>;
+	/** Refuses a pack that the runtime's trained profile doesn't fit. */
+	release?: boolean;
 	onProgress?: (message: string) => void;
 }): RuntimePackageManifest {
 	const staged = new Map<string, { readonly source: string; readonly digest: string }>();
@@ -47,6 +50,7 @@ export function stageRuntimePackage({
 			primordials: variant.primordials,
 			realmsEnabled: variant.realms,
 			runtimeCompiler: variant.runtimeCompiler,
+			release,
 		};
 		const { packJson } =
 			target === "aarch64-apple-darwin"

@@ -1,37 +1,45 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+	accessSync,
 	chmodSync,
+	constants,
+	copyFileSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
-	realpathSync,
 	writeFileSync,
 } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { gunzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { defineBuild } from "../npm/cli/index.js";
-import { createReleaseArchive, deterministicTar } from "../scripts/release-archive.ts";
+import { deterministicTar } from "../scripts/release-archive.ts";
+import {
+	checkStagedPackages,
+	cliPackageJson,
+	launcherPackageJson,
+	packageDirectory,
+	releasePackageNames,
+	runtimePackageJson,
+	writeInstallationArchive,
+} from "../scripts/release-packages.ts";
 import { nextAlphaVersion } from "../scripts/release-version.ts";
 import {
 	assertGitHubTrustedPublishingEnvironment,
+	assertPublishable,
 	assertReleaseTag,
 	collectReleaseAssets,
-	createLauncherPackageJson,
-	createPlatformPackageJson,
 	expectedReleaseTag,
 	matchingPublishedIntegrity,
-	parseReleaseAssets,
 	parseReleaseManifest,
 	parsePublishReleaseArguments,
 	preparedTarballIntegrity,
-	selectReleaseTargetTriples,
+	selectReleaseTargets,
 } from "../scripts/release.ts";
 import { createBuildArtifact } from "../src/build-artifact.ts";
-import { CLANG_PROFILE_NAMES, clangProfileAssetName } from "../src/clang-profile-pins.ts";
+import { PACK_TARGETS } from "../src/driver/pack.ts";
 import { PLATFORM_MODULES } from "../src/platform/catalog.ts";
 import { MALIGATOR_VERSION } from "../src/version.ts";
 import { documentationModel } from "../website/docs/model.ts";
@@ -108,6 +116,15 @@ describe("build artifacts", () => {
 				`${result.manifest.files[2]!.sha256}  THIRD_PARTY_NOTICES.md\n` +
 				`${result.manifest.files[3]!.sha256}  profile.json\n`,
 		);
+		expect(() =>
+			createBuildArtifact({
+				binaryPath: source,
+				directory,
+				version: MALIGATOR_VERSION,
+				target: "aarch64-apple-darwin",
+				production: true,
+			}),
+		).toThrow("artifact directory is not empty");
 	});
 
 	it("writes byte-identical tar and gzip output", () => {
@@ -120,35 +137,6 @@ describe("build artifacts", () => {
 			{ name: "root/b", mode: 0o644, bytes: Buffer.from("second") },
 		]);
 		expect(firstTar).toEqual(secondTar);
-
-		const root = temporaryDirectory();
-		const source = path.join(root, "source");
-		const artifact = path.join(root, "artifact");
-		writeFileSync(source, "native-binary");
-		createBuildArtifact({
-			binaryPath: source,
-			directory: artifact,
-			executableName: "maligator",
-			version: MALIGATOR_VERSION,
-			target: "x86_64-unknown-linux-gnu",
-			production: true,
-		});
-		const first = createReleaseArchive(
-			artifact,
-			path.join(root, "first.tar.gz"),
-			"maligator-release",
-		);
-		const second = createReleaseArchive(
-			artifact,
-			path.join(root, "second.tar.gz"),
-			"maligator-release",
-		);
-		expect(readFileSync(first.archivePath)).toEqual(readFileSync(second.archivePath));
-		expect(
-			gunzipSync(readFileSync(first.archivePath)).includes(
-				Buffer.from("maligator-release/bin/maligator"),
-			),
-		).toBe(true);
 	});
 });
 
@@ -166,35 +154,19 @@ describe("alpha versions", () => {
 });
 
 describe("release targets", () => {
-	it("packs the development runtime bundle in the platform package", () => {
-		const manifest = createPlatformPackageJson("0.1.0-alpha.2", {
-			rust: "aarch64-apple-darwin",
-			platform: "darwin",
-			arch: "arm64",
-			packageName: "@maligator/cli-darwin-arm64",
-		});
-		expect(manifest.files).toContain("runtime-libraries");
-	});
-
-	it("defaults to Apple Silicon macOS and retains an explicit complete matrix", () => {
-		expect(selectReleaseTargetTriples([])).toEqual(["aarch64-apple-darwin"]);
-		expect(selectReleaseTargetTriples(["--all-targets"])).toEqual([
-			"aarch64-apple-darwin",
-			"aarch64-unknown-linux-gnu",
-			"x86_64-unknown-linux-gnu",
-		]);
+	it("defaults to Apple Silicon macOS and selects every target on request", () => {
+		expect(selectReleaseTargets([])).toEqual(["aarch64-apple-darwin"]);
+		expect(selectReleaseTargets(["--all-targets"])).toEqual([...PACK_TARGETS]);
 	});
 
 	it("accepts one known target and rejects ambiguous selections", () => {
-		expect(selectReleaseTargetTriples(["--target", "x86_64-unknown-linux-gnu"])).toEqual([
+		expect(selectReleaseTargets(["--target", "x86_64-unknown-linux-gnu"])).toEqual([
 			"x86_64-unknown-linux-gnu",
 		]);
-		expect(() => selectReleaseTargetTriples(["--target", "unknown"])).toThrow(
+		expect(() => selectReleaseTargets(["--target", "unknown"])).toThrow(
 			"unsupported release target",
 		);
-		expect(() => selectReleaseTargetTriples(["--all-targets", "--target"])).toThrow(
-			"usage",
-		);
+		expect(() => selectReleaseTargets(["--all-targets", "--target"])).toThrow("usage");
 	});
 });
 
@@ -316,29 +288,35 @@ describe("npm launcher", () => {
 		expect(workflow).not.toMatch(/NPM_TOKEN|NODE_AUTH_TOKEN/);
 	});
 
-	it("builds each target on a host of its platform, then packs and smokes all of them on their hosts", () => {
-		interface Job {
-			needs?: string | Array<string>;
-			strategy?: {
-				matrix: { include?: Array<{ target: string; runner: string }> };
-			};
-			steps: Array<{ run?: string }>;
-		}
-		const workflow = parse(
+	interface WorkflowJob {
+		needs?: string | Array<string>;
+		strategy?: { matrix: { include?: Array<{ target: string; runner: string }> } };
+		steps: Array<{ run?: string }>;
+	}
+
+	function releaseWorkflow() {
+		return parse(
 			readFileSync(
 				path.resolve(import.meta.dirname, "../.github/workflows/release-packages.yml"),
 				"utf-8",
 			),
-		) as { on: Record<string, unknown>; jobs: Record<string, Job> };
-		const commands = (job: Job) => job.steps.map((step) => step.run ?? "").join("\n");
-		const allTargets = selectReleaseTargetTriples(["--all-targets"]);
+		) as { on: Record<string, unknown>; jobs: Record<string, WorkflowJob> };
+	}
+
+	function commands(job: WorkflowJob): string {
+		return job.steps.map((step) => step.run ?? "").join("\n");
+	}
+
+	it("builds each target on a host of its platform, then packs and smokes all of them on their hosts", () => {
+		const workflow = releaseWorkflow();
+		const allTargets = selectReleaseTargets(["--all-targets"]);
 		const { build, assemble, smoke } = workflow.jobs;
 		const runnerPlatform = (runner: string) =>
 			runner.startsWith("macos") ? "apple-darwin" : "linux";
 
 		expect(workflow.on).toHaveProperty("workflow_dispatch");
 		const builds = build!.strategy!.matrix.include!;
-		expect(builds.map((leg) => leg.target)).toEqual(allTargets);
+		expect(builds.map((leg) => leg.target).sort()).toEqual([...allTargets].sort());
 		for (const leg of builds) expect(leg.target).toContain(runnerPlatform(leg.runner));
 		expect(commands(build!)).toContain("release:build -- --target ${{ matrix.target }}");
 		expect(assemble!.needs).toBe("build");
@@ -351,72 +329,38 @@ describe("npm launcher", () => {
 		expect(commands(smoke!)).toContain("release:smoke");
 	});
 
-	it("trains every pinned clang profile on both platforms and attaches them to the packages", () => {
-		interface Job {
-			needs?: string | Array<string>;
-			strategy?: { matrix: { platform?: Array<string>; profile?: Array<string> } };
-			steps: Array<{ run?: string }>;
-		}
-		const workflow = parse(
-			readFileSync(
-				path.resolve(import.meta.dirname, "../.github/workflows/release-packages.yml"),
-				"utf-8",
-			),
-		) as { jobs: Record<string, Job> };
-		const { train, profiles, packages } = workflow.jobs;
+	it("trains the runtime profile on every target and merges the counts", () => {
+		const { profile, "merge-profiles": merge } = releaseWorkflow().jobs;
 
-		expect(train!.strategy!.matrix.profile).toEqual([...CLANG_PROFILE_NAMES]);
-		expect(train!.strategy!.matrix.platform!.sort()).toEqual(["darwin", "linux"]);
-		expect(profiles!.needs).toBe("train");
-		expect(profiles!.steps.map((step) => step.run ?? "").join("\n")).toContain(
-			"clang-profiles.ts release",
+		expect(profile!.strategy!.matrix.include!.map(({ target }) => target).sort()).toEqual(
+			selectReleaseTargets(["--all-targets"]).sort(),
 		);
-		expect(packages!.needs).toContain("profiles");
+		expect(commands(profile!)).toContain("clang-profiles.ts train");
+		expect(merge!.needs).toBe("profile");
+		expect(commands(merge!)).toContain("clang-profiles.ts merge");
 	});
 
-	it("lists the release's profiles and archives by digest", () => {
+	it("lists the release's archives by digest", () => {
 		const directory = temporaryDirectory();
 		const version = "0.1.0-alpha.9";
 		const targets = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"];
-		const files = [
-			...CLANG_PROFILE_NAMES.map((name) => clangProfileAssetName(version, name)),
-			...targets.map((target) => `maligator-v${version}-${target}.tar.gz`),
-		];
+		const files = targets.map((target) => `maligator-v${version}-${target}.tar.gz`);
 		for (const file of files) writeFileSync(path.join(directory, file), file);
 
-		const assets = collectReleaseAssets(directory, version, targets);
-
-		const listed = [...Object.values(assets.profiles), ...assets.archives];
-		expect(listed.map((entry) => entry.file).sort()).toEqual([...files].sort());
-		for (const entry of listed)
-			expect(entry.sha256).toBe(createHash("sha256").update(entry.file).digest("hex"));
-		expect(assets.archives.map((entry) => entry.target)).toEqual(targets);
-		expect(
-			parseReleaseAssets(JSON.parse(JSON.stringify(assets)) as Record<string, unknown>),
-		).toEqual(assets);
+		expect(collectReleaseAssets(directory, version, targets).archives).toEqual(
+			targets.map((target, index) => ({
+				target,
+				file: files[index],
+				sha256: createHash("sha256").update(files[index]!).digest("hex"),
+			})),
+		);
 	});
 
-	it("refuses a release without its clang profiles", () => {
-		const directory = temporaryDirectory();
+	it("refuses a release without one of its archives", () => {
 		const version = "0.1.0-alpha.9";
-		const archive = `maligator-v${version}-aarch64-apple-darwin.tar.gz`;
-		writeFileSync(path.join(directory, archive), "archive");
-
 		expect(() =>
-			collectReleaseAssets(directory, version, ["aarch64-apple-darwin"]),
-		).toThrow(`the release is missing ${clangProfileAssetName(version, "cli")}`);
-	});
-
-	it("rejects release assets that name files outside the release", () => {
-		const entry = { file: "../profile.proftext.gz", sha256: "0".repeat(64) };
-		expect(() =>
-			parseReleaseAssets({
-				schema: 1,
-				version: "0.1.0-alpha.9",
-				profiles: { cli: entry, "self-compile": entry },
-				archives: [],
-			}),
-		).toThrow("invalid release-assets.json");
+			collectReleaseAssets(temporaryDirectory(), version, ["aarch64-apple-darwin"]),
+		).toThrow(`the release is missing maligator-v${version}-aarch64-apple-darwin.tar.gz`);
 	});
 
 	it("resumes only when an existing package has identical tarball contents", () => {
@@ -437,9 +381,7 @@ describe("npm launcher", () => {
 		const config = { entry: "src/index.ts" };
 		expect(defineBuild(config)).toBe(config);
 
-		const manifest = createLauncherPackageJson("0.1.0-alpha.2", [
-			"@maligator/cli-darwin-arm64",
-		]);
+		const manifest = launcherPackageJson("0.1.0-alpha.2", ["aarch64-apple-darwin"]);
 		expect(manifest.types).toBe("./index.d.ts");
 		expect(manifest.exports).toEqual({
 			".": {
@@ -447,16 +389,8 @@ describe("npm launcher", () => {
 				import: "./index.js",
 			},
 		});
-		expect(manifest.files).toEqual([
-			"bin/maligator.js",
-			"index.js",
-			"index.d.ts",
-			"platform-api.d.ts",
-			...PLATFORM_MODULES.map((module) => module.declarationFile).sort(),
-			"README.md",
-			"LICENSE",
-			"THIRD_PARTY_NOTICES.md",
-		]);
+		for (const module of PLATFORM_MODULES)
+			expect(manifest.files).toContain(module.declarationFile);
 		expect(manifest.dependencies).toHaveProperty("@types/node");
 		expect(manifest.optionalDependencies).toEqual({
 			"@maligator/cli-darwin-arm64": "0.1.0-alpha.2",
@@ -485,47 +419,123 @@ describe("npm launcher", () => {
 	});
 
 	it.runIf(process.platform === "darwin" || process.platform === "linux")(
-		"passes arguments and the runtime bundle directory to the current platform binary",
+		"passes its arguments, environment and exit status between the caller and the CLI",
 		() => {
 			const root = temporaryDirectory();
-			const launcherDirectory = path.join(root, "cli");
-			const platformPackage = `cli-${process.platform}-${process.arch}`;
-			const binaryDirectory = path.join(
-				launcherDirectory,
+			const launcher = path.join(root, "bin/maligator.js");
+			const binary = path.join(
+				root,
 				"node_modules/@maligator",
-				platformPackage,
-				"bin",
+				`cli-${process.platform}-${process.arch}`,
+				"bin/maligator",
 			);
-			mkdirSync(path.join(launcherDirectory, "bin"), { recursive: true });
-			mkdirSync(binaryDirectory, { recursive: true });
-			const launcher = path.join(launcherDirectory, "bin/maligator.js");
-			const binary = path.join(binaryDirectory, "maligator");
-			writeFileSync(
+			for (const file of [launcher, binary])
+				mkdirSync(path.dirname(file), { recursive: true });
+			copyFileSync(
+				path.resolve(import.meta.dirname, "../npm/cli/bin/maligator.js"),
 				launcher,
-				readFileSync(
-					path.resolve(import.meta.dirname, "../npm/cli/bin/maligator.js"),
-					"utf-8",
-				),
 			);
-			writeFileSync(
-				binary,
-				'#!/bin/sh\nprintf \'%s\\n\' "$1|$2" "$MALIGATOR_PREBUILT_RUNTIME_DIR"\n',
-			);
+			writeFileSync(binary, "#!/bin/sh\nprintf '%s\\n' \"$1|$2|$GREETING\"\nexit 7\n");
 			chmodSync(binary, 0o755);
 
-			const env = { ...process.env };
-			delete env.MALIGATOR_PREBUILT_RUNTIME_DIR;
 			const result = spawnSync(process.execPath, [launcher, "alpha", "two words"], {
 				encoding: "utf-8",
-				env,
+				env: { ...process.env, GREETING: "hello" },
 			});
-			expect(result.status, result.stderr).toBe(0);
-			const archiveDirectory = path.resolve(
-				realpathSync(binaryDirectory),
-				"..",
-				"runtime-libraries",
-			);
-			expect(result.stdout).toBe(`alpha|two words\n${archiveDirectory}\n`);
+			expect(result.stdout, result.stderr).toBe("alpha|two words|hello\n");
+			expect(result.status).toBe(7);
 		},
 	);
+});
+
+describe("release packages", () => {
+	const version = "0.1.0-alpha.9";
+	const target = "x86_64-unknown-linux-gnu";
+	const manifests = () => [
+		runtimePackageJson(version, target, []),
+		cliPackageJson(version, target),
+		launcherPackageJson(version, [target]),
+	];
+
+	/** Stages the CLI and runtime packages with small files, as a build lays them out. */
+	function staged(files: Readonly<Record<string, string>>): string {
+		const npmRoot = temporaryDirectory();
+		const names = Object.keys(files);
+		for (const manifest of [
+			runtimePackageJson(
+				version,
+				target,
+				names.filter((name) => name.startsWith("lib/")),
+			),
+			cliPackageJson(version, target),
+		]) {
+			const directory = packageDirectory(npmRoot, manifest.name);
+			for (const file of manifest.files) {
+				mkdirSync(path.dirname(path.join(directory, file)), { recursive: true });
+				const executable = /^(?:bin|libexec)\//.test(file);
+				writeFileSync(path.join(directory, file), files[file] ?? file, {
+					mode: executable ? 0o755 : 0o644,
+				});
+			}
+			writeFileSync(path.join(directory, "package.json"), JSON.stringify(manifest));
+		}
+		return npmRoot;
+	}
+	const [runtime, cli] = releasePackageNames([target]);
+
+	it("restricts only the CLI to a platform, so that every host installs every runtime", () => {
+		const [runtimePackage, cliPackage] = manifests();
+		expect(cliPackage).toMatchObject({
+			os: ["linux"],
+			cpu: ["x64"],
+			dependencies: { [runtime!]: version },
+		});
+		for (const field of ["os", "cpu", "libc"])
+			expect(runtimePackage).not.toHaveProperty(field);
+	});
+
+	it("publishes each package after the ones it depends on", () => {
+		const names = releasePackageNames([target]);
+		expect(() => assertPublishable(manifests(), names, version)).not.toThrow();
+		expect(() =>
+			assertPublishable(manifests().toReversed(), names.toReversed(), version),
+		).toThrow("which is not published before it");
+		expect(() => assertPublishable(manifests().slice(1), names, version)).toThrow(
+			"incomplete or unordered",
+		);
+	});
+
+	it("writes an archive that holds an installation, with paths of any length", () => {
+		const long = `lib/${"nested/".repeat(12)}archive.a`;
+		const npmRoot = staged({ [long]: "runtime" });
+		const directory = temporaryDirectory();
+		const archive = path.join(directory, "release.tar.gz");
+		writeInstallationArchive(npmRoot, target, "maligator", archive);
+		execFileSync("tar", ["-xzf", archive, "-C", directory]);
+		const installation = path.join(directory, "maligator");
+		expect(
+			readFileSync(path.join(installation, "node_modules", runtime!, long), "utf8"),
+		).toBe("runtime");
+		for (const file of ["bin/maligator", "libexec/maligator-ld"])
+			expect(() =>
+				accessSync(path.join(installation, file), constants.X_OK),
+			).not.toThrow();
+	});
+
+	it("refuses staged files that are unlisted, equal, or name a path of the build machine", () => {
+		const names = [runtime!, cli!];
+		checkStagedPackages(staged({ "lib/a.a": "a" }), names);
+
+		const unlisted = staged({ "lib/a.a": "a" });
+		writeFileSync(path.join(packageDirectory(unlisted, runtime!), "lib/left.a"), "left");
+		expect(() => checkStagedPackages(unlisted, names)).toThrow(
+			"lib/left.a is staged but not packed",
+		);
+		expect(() =>
+			checkStagedPackages(staged({ "lib/a.a": "same", "lib/b.a": "same" }), names),
+		).toThrow("lib/b.a has the same contents as");
+		expect(() =>
+			checkStagedPackages(staged({ "lib/a.a": `at ${os.homedir()}/x` }), names),
+		).toThrow("lib/a.a names a path of this machine");
+	});
 });

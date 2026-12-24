@@ -1,8 +1,3 @@
-import { hash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
-import * as path from "node:path";
-import { gzipSync } from "node:zlib";
-
 interface TarEntry {
 	name: string;
 	mode: number;
@@ -31,9 +26,24 @@ function writeString(
 	header.set(encoded, offset);
 }
 
+/** A ustar header has 100 bytes for a path, and 155 more for directories before it. */
+function splitName(name: string): { prefix: string; rest: string } {
+	let prefix = "";
+	let rest = name;
+	while (Buffer.byteLength(rest) > 100) {
+		const slash = rest.indexOf("/");
+		if (slash === -1) break;
+		prefix += `${prefix && "/"}${rest.slice(0, slash)}`;
+		rest = rest.slice(slash + 1);
+	}
+	return { prefix, rest };
+}
+
 function tarHeader(entry: TarEntry): Uint8Array {
 	const header = Buffer.alloc(512);
-	writeString(header, 0, 100, entry.name);
+	const { prefix, rest } = splitName(entry.name);
+	writeString(header, 0, 100, rest);
+	writeString(header, 345, 155, prefix);
 	writeOctal(header, 100, 8, entry.mode);
 	writeOctal(header, 108, 8, 0);
 	writeOctal(header, 116, 8, 0);
@@ -59,46 +69,4 @@ export function deterministicTar(entries: Array<TarEntry>): Uint8Array {
 	}
 	chunks.push(Buffer.alloc(1024));
 	return Buffer.concat(chunks);
-}
-
-export interface ReleaseArchiveResult {
-	archivePath: string;
-	checksumPath: string;
-	sha256: string;
-}
-
-export function createReleaseArchive(
-	artifactDirectory: string,
-	archivePath: string,
-	rootName: string,
-): ReleaseArchiveResult {
-	const manifestBytes = readFileSync(path.join(artifactDirectory, "artifact.json"));
-	const manifest = JSON.parse(manifestBytes.toString()) as {
-		files: Array<{ path: string }>;
-	};
-	const entries: Array<TarEntry> = [
-		{
-			name: `${rootName}/SHA256SUMS`,
-			mode: 0o644,
-			bytes: readFileSync(path.join(artifactDirectory, "SHA256SUMS")),
-		},
-		{
-			name: `${rootName}/artifact.json`,
-			mode: 0o644,
-			bytes: manifestBytes,
-		},
-	];
-	for (const file of manifest.files) {
-		entries.push({
-			name: `${rootName}/${file.path}`,
-			mode: file.path.startsWith("bin/") ? 0o755 : 0o644,
-			bytes: readFileSync(path.join(artifactDirectory, file.path)),
-		});
-	}
-	const compressed = gzipSync(deterministicTar(entries), { level: 9 });
-	writeFileSync(archivePath, compressed);
-	const sha256 = hash("sha256", compressed, "hex");
-	const checksumPath = `${archivePath}.sha256`;
-	writeFileSync(checksumPath, `${sha256}  ${path.basename(archivePath)}\n`);
-	return { archivePath, checksumPath, sha256 };
 }

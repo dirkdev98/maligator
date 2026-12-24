@@ -1,7 +1,7 @@
 /**
  * Exercises an installed CLI the way a user's machine runs it: a native executable with
  * the runtime packs beside it, no checkout, no `MALIGATOR_*` overrides, and no Node.js or
- * compiler on PATH. `tests/poc/installed-cli.test.ts` covers what such a CLI builds; this
+ * compiler on PATH, or the npm launcher in front of it with only Node.js there. `tests/poc/installed-cli.test.ts` covers what such a CLI builds; this
  * covers its other commands, its resident sessions, large inputs, and what it leaves behind.
  */
 import assert from "node:assert/strict";
@@ -20,16 +20,19 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { writeGraph } from "../bench/poc/scaling/graph.ts";
 import { CommandProgress } from "../src/command-progress.ts";
+import { cliPackageName } from "../src/runtime-package.ts";
 import { MALIGATOR_VERSION } from "../src/version.ts";
 import { largeDevelopmentSource } from "../tests/fixtures/selfhost-large-development/source.ts";
 import { installCli } from "../tests/helpers/cli-installation.ts";
 import { runtimeCompilerSymbols } from "../tests/helpers/native-symbols.ts";
+import { hostTarget } from "../tests/poc/support.ts";
 import { startDevelopmentDriver } from "./development-driver.ts";
 
 const COMMAND_TIMEOUT_MS = 180_000;
@@ -39,8 +42,10 @@ const { values } = parseArgs({
 	options: {
 		/** An installed CLI to check, instead of one built from this checkout. */
 		cli: { type: "string" },
-		/** Runs only the checks whose name contains this. */
-		only: { type: "string", default: "" },
+		/** The Node.js that starts `--cli`, which is then the launcher of the npm package. */
+		node: { type: "string" },
+		/** Runs only the checks whose name contains one of these. */
+		only: { type: "string", multiple: true, default: [""] },
 	},
 });
 const repositoryRoot = path.resolve(import.meta.dirname, "..");
@@ -64,6 +69,8 @@ const environment: NodeJS.ProcessEnv = {
 
 const progress = new CommandProgress("selfhost-cli");
 let cli = "";
+/** Whether the launcher stays the parent of the CLI, as on a Node.js without `execve`. */
+let supervised = false;
 let commands = 0;
 
 function project(name: string, files: Readonly<Record<string, string>>): string {
@@ -152,7 +159,7 @@ const alive = (pid: number): boolean => {
 };
 
 async function checkExecutable(): Promise<void> {
-	for (const tool of ["node", "cc", "clang"])
+	for (const tool of [...(values.node === undefined ? ["node"] : []), "cc", "clang"])
 		assert.equal(
 			(
 				spawnSync(tool, ["--version"], { env: environment })
@@ -163,7 +170,13 @@ async function checkExecutable(): Promise<void> {
 		);
 	// The CLI compiles ahead of time and evaluates no source, so its own link carries no
 	// runtime compiler.
-	assert.deepEqual(await runtimeCompilerSymbols(cli), []);
+	const executable =
+		values.node === undefined
+			? cli
+			: createRequire(realpathSync(cli)).resolve(
+					`${cliPackageName(hostTarget!)}/bin/maligator`,
+				);
+	assert.deepEqual(await runtimeCompilerSymbols(executable), []);
 	assert.equal(maligator(root, ["--version"]).stdout.trim(), MALIGATOR_VERSION);
 }
 
@@ -287,8 +300,8 @@ process.stdin.on("data", (text) => {
 			async ({ child, output, closed }) => {
 				await until("the application", output, (text) => text.includes("}\n"));
 				const seen = JSON.parse(/^\{.*\}$/m.exec(output())![0]) as ObservedProcess;
-				assert.equal(seen.pid, child.pid);
-				assert.equal(seen.parent, process.pid);
+				assert.equal(supervised ? seen.parent : seen.pid, child.pid);
+				if (!supervised) assert.equal(seen.parent, process.pid);
 				assert.deepEqual(seen.args, words);
 				assert.equal(seen.cwd, directory);
 				assert.deepEqual(seen.children, []);
@@ -808,9 +821,20 @@ try {
 	const supplied = values.cli === undefined ? undefined : path.resolve(values.cli);
 	assert.ok(supplied === undefined || existsSync(supplied), `no CLI at ${supplied}`);
 	cli = supplied ?? installCli(root).executable;
+	if (values.node !== undefined) {
+		symlinkSync(realpathSync(values.node), path.join(noTools, "node"));
+		const { status } = spawnSync(values.node, ["-e", "process.execve.name"]);
+		supervised = status !== 0;
+	}
 	console.log(`step reports ${reports}`);
-	const selected = checks.filter(([name]) => name.includes(values.only));
-	assert.notEqual(selected.length, 0, `no check is named '${values.only}'`);
+	const selected = checks.filter(([name]) =>
+		values.only.some((part) => name.includes(part)),
+	);
+	assert.notEqual(
+		selected.length,
+		0,
+		`no check is named '${values.only.join("' or '")}'`,
+	);
 	for (const [name, check] of selected) {
 		const startedAt = performance.now();
 		await check();

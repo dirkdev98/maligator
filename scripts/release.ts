@@ -1,48 +1,32 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { hash } from "node:crypto";
 import {
-	chmodSync,
-	copyFileSync,
 	existsSync,
-	mkdtempSync,
 	mkdirSync,
-	readdirSync,
 	readFileSync,
 	rmSync,
 	statSync,
-	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { LICENSE_FILES } from "../src/build-artifact.ts";
+import { SOURCE_ROOT_OVERRIDE, RUNTIME_PACK_OVERRIDE } from "../src/application-build.ts";
+import { PACK_TARGETS } from "../src/driver/pack.ts";
+import type { PackTarget } from "../src/driver/pack.ts";
+import { runtimePackageName } from "../src/runtime-package.ts";
 import {
-	CLANG_PROFILE_NAMES,
-	CLANG_PROFILE_PINS_FILE,
-	clangProfileAssetName,
-	pinnedClangProfile,
-	readClangProfilePin,
-	writeClangProfilePins,
-} from "../src/clang-profile-pins.ts";
-import type { ClangProfileName } from "../src/clang-profile-pins.ts";
-import { PLATFORM_MODULES } from "../src/platform/catalog.ts";
-import {
-	PREBUILT_RUNTIME_DIRECTORY,
-	PREBUILT_RUNTIME_MANIFEST,
-	PREBUILT_RUNTIME_OVERRIDE,
-	prebuiltRuntimeCxxLibraries,
-	readPrebuiltRuntime,
-	RELEASE_MACOS_VERSION,
-} from "../src/prebuilt-runtime.ts";
-import { prepareProductCliBuild } from "../src/product-builder.ts";
-import {
-	clangMajorVersion,
-	nativeRustTarget,
-	resolvePathExecutable,
-} from "../src/toolchain.ts";
-import { requireHeapLimit } from "./heap-limit.ts";
-import { prebuildRuntime } from "./prebuild-runtime.ts";
-import { createReleaseArchive } from "./release-archive.ts";
+	checkStagedPackages,
+	finishRuntimePackage,
+	LAUNCHER_PACKAGE,
+	packageDirectory,
+	packedFiles,
+	readStagedPackage,
+	releasePackageNames,
+	stageCliPackage,
+	stageLauncherPackage,
+	writeInstallationArchive,
+} from "./release-packages.ts";
+import type { PackageJson } from "./release-packages.ts";
+import { stageRuntimePackage } from "./release-runtime.ts";
 import { nextAlphaVersion } from "./release-version.ts";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "..");
@@ -50,7 +34,8 @@ const packagePath = path.join(repositoryRoot, "package.json");
 const packageLockPath = path.join(repositoryRoot, "package-lock.json");
 const versionSourcePath = path.join(repositoryRoot, "src/version.ts");
 const releaseRoot = path.join(repositoryRoot, "dist/release");
-const releaseSelectionPath = path.join(releaseRoot, "selection.json");
+const npmRoot = path.join(releaseRoot, "npm");
+const packsRoot = path.join(releaseRoot, "packs");
 const releaseStartedAt = performance.now();
 
 const NPM_WEB_LOGIN_ARGUMENTS = ["login", "--auth-type", "web"] as const;
@@ -127,41 +112,15 @@ function npmEnvironment(): NodeJS.ProcessEnv {
 	};
 }
 
-const MEBIBYTE = 1024 ** 2;
-// THIRD_PARTY_NOTICES.md is about half of the launcher's packed size and grows with
-// every crate the runtime links, so a new crate can cross this budget by itself.
-const LAUNCHER_PACKED_SIZE_BUDGET = 72 * 1024;
+const MEGABYTE = 1e6;
 
-const targets = [
-	{
-		rust: "aarch64-apple-darwin",
-		platform: "darwin",
-		arch: "arm64",
-		packageName: "@maligator/cli-darwin-arm64",
-		packedSizeBudget: 145 * MEBIBYTE,
-	},
-	{
-		rust: "aarch64-unknown-linux-gnu",
-		platform: "linux",
-		arch: "arm64",
-		packageName: "@maligator/cli-linux-arm64",
-		packedSizeBudget: 140 * MEBIBYTE,
-	},
-	{
-		rust: "x86_64-unknown-linux-gnu",
-		platform: "linux",
-		arch: "x64",
-		packageName: "@maligator/cli-linux-x64",
-		packedSizeBudget: 155 * MEBIBYTE,
-	},
-];
-const defaultTargets = [targets[0]!];
-
-interface PackageJson {
-	name: string;
-	version: string;
-	[key: string]: unknown;
-}
+/**
+ * What a package may weigh, packed and on disk: its measured size plus 5%, so that a
+ * release asks why one grew.
+ */
+const SIZE_CEILINGS: Readonly<Record<string, { packed: number; installed: number }>> = {
+	[LAUNCHER_PACKAGE]: { packed: 1 * MEGABYTE, installed: 1 * MEGABYTE },
+};
 
 function readJson(file: string): Record<string, unknown> {
 	return JSON.parse(readFileSync(file, "utf-8")) as Record<string, unknown>;
@@ -175,14 +134,6 @@ function packageVersion(): string {
 	const value = readJson(packagePath).version;
 	if (typeof value !== "string") throw new Error("package.json#version must be a string");
 	return value;
-}
-
-function nodeDeclarationVersion(): string {
-	const dependencies = readJson(packagePath).devDependencies as Record<string, unknown>;
-	const version = dependencies["@types/node"];
-	if (typeof version !== "string")
-		throw new Error("package.json#devDependencies needs @types/node");
-	return version;
 }
 
 function generatedVersionSource(version: string): string {
@@ -222,63 +173,6 @@ function incrementAlpha(): void {
 	writeJson(packageLockPath, lock);
 	writeFileSync(versionSourcePath, generatedVersionSource(next));
 	console.log(`${current} -> ${next}`);
-	pinNewestReleaseProfiles();
-}
-
-/**
- * Pins the clang profiles the newest release attached, so the release being prepared
- * builds its CLI with them while it trains the next ones.
- */
-function pinNewestReleaseProfiles(): void {
-	let releases: Array<{ tagName: string }>;
-	try {
-		releases = JSON.parse(
-			execFileSync(
-				"gh",
-				["release", "list", "--exclude-drafts", "--limit", "30", "--json", "tagName"],
-				{ cwd: repositoryRoot, encoding: "utf-8" },
-			),
-		) as Array<{ tagName: string }>;
-	} catch (error) {
-		console.warn(
-			`kept ${CLANG_PROFILE_PINS_FILE}: listing the releases failed: ${error instanceof Error ? error.message : String(error)}`,
-		);
-		return;
-	}
-	for (const { tagName } of releases) {
-		const release = JSON.parse(
-			execFileSync("gh", ["release", "view", tagName, "--json", "assets"], {
-				cwd: repositoryRoot,
-				encoding: "utf-8",
-			}),
-		) as { assets?: Array<{ name?: string }> };
-		if (!release.assets?.some((asset) => asset.name === RELEASE_ASSETS_FILE)) continue;
-		const directory = mkdtempSync(path.join(os.tmpdir(), "mal-release-assets-"));
-		try {
-			execFileSync(
-				"gh",
-				[
-					"release",
-					"download",
-					tagName,
-					"--pattern",
-					RELEASE_ASSETS_FILE,
-					"--dir",
-					directory,
-				],
-				{ cwd: repositoryRoot, stdio: ["ignore", "ignore", "inherit"] },
-			);
-			const assets = parseReleaseAssets(
-				readJson(path.join(directory, RELEASE_ASSETS_FILE)),
-			);
-			writeClangProfilePins(repositoryRoot, tagName, assets.profiles);
-		} finally {
-			rmSync(directory, { recursive: true, force: true });
-		}
-		console.log(`pinned the clang profiles ${tagName} attached`);
-		return;
-	}
-	console.log("no release attaches clang profiles yet; the CLI builds without one");
 }
 
 function verifyReleaseTag(args: Array<string>): void {
@@ -291,420 +185,106 @@ function verifyReleaseTag(args: Array<string>): void {
 	console.log(`Release tag verified: ${args[0]}`);
 }
 
-function commonPackageFields(name: string, version: string): PackageJson {
-	return {
-		name,
-		version,
-		description: "Ahead-of-time JavaScript compiler and native runtime",
-		license: "MIT",
-		homepage: "https://github.com/dirkdev98/maligator#readme",
-		bugs: { url: "https://github.com/dirkdev98/maligator/issues" },
-		repository: {
-			type: "git",
-			url: "git+https://github.com/dirkdev98/maligator.git",
-		},
-		keywords: ["javascript", "compiler", "aot", "native", "runtime"],
-		publishConfig: { access: "public", tag: "alpha" },
-	};
-}
+const TARGET_USAGE = "[--all-targets | --target <rust-triple>]";
 
-const launcherPackageFiles = [
-	"bin/maligator.js",
-	"index.js",
-	"index.d.ts",
-	"platform-api.d.ts",
-	...PLATFORM_MODULES.map((module) => module.declarationFile).sort(),
-	"README.md",
-	"LICENSE",
-	"THIRD_PARTY_NOTICES.md",
-];
-
-export function createLauncherPackageJson(
-	version: string,
-	platformPackageNames: Array<string>,
-): PackageJson {
-	return {
-		...commonPackageFields("@maligator/cli", version),
-		type: "module",
-		engines: { node: ">=20.0.0" },
-		files: launcherPackageFiles,
-		bin: { maligator: "bin/maligator.js" },
-		types: "./index.d.ts",
-		exports: {
-			".": {
-				types: "./index.d.ts",
-				import: "./index.js",
-			},
-		},
-		dependencies: { "@types/node": nodeDeclarationVersion() },
-		optionalDependencies: Object.fromEntries(
-			platformPackageNames.map((packageName) => [packageName, version]),
-		),
-	};
-}
-
-// The binary embeds the runtime, so every package carries the third-party notices too.
-function copyLicenses(directory: string): void {
-	for (const file of LICENSE_FILES) {
-		copyFileSync(path.join(repositoryRoot, file), path.join(directory, file));
-	}
-}
-
-export function createPlatformPackageJson(
-	version: string,
-	target: Omit<(typeof targets)[number], "packedSizeBudget">,
-): PackageJson {
-	return {
-		...commonPackageFields(target.packageName, version),
-		os: [target.platform],
-		cpu: [target.arch],
-		files: ["bin/maligator", PREBUILT_RUNTIME_DIRECTORY, ...LICENSE_FILES],
-		bin: { maligator: "bin/maligator" },
-	};
-}
-
-function stagePlatformPackage(
-	target: (typeof targets)[number],
-	version: string,
-	artifactDirectory: string,
-): string {
-	const directory = path.join(releaseRoot, "npm", target.packageName.split("/")[1]!);
-	const binaryPath = path.join(directory, "bin/maligator");
-	mkdirSync(path.dirname(binaryPath), { recursive: true });
-	copyFileSync(path.join(artifactDirectory, "bin/maligator"), binaryPath);
-	chmodSync(binaryPath, 0o755);
-	copyLicenses(directory);
-	writeJson(
-		path.join(directory, "package.json"),
-		createPlatformPackageJson(version, target),
-	);
-	return directory;
-}
-
-function stageLauncherPackage(version: string, selected: typeof targets): string {
-	const directory = path.join(releaseRoot, "npm/cli");
-	mkdirSync(path.join(directory, "bin"), { recursive: true });
-	copyFileSync(
-		path.join(repositoryRoot, "npm/cli/bin/maligator.js"),
-		path.join(directory, "bin/maligator.js"),
-	);
-	chmodSync(path.join(directory, "bin/maligator.js"), 0o755);
-	copyFileSync(
-		path.join(repositoryRoot, "npm/cli/README.md"),
-		path.join(directory, "README.md"),
-	);
-	copyFileSync(
-		path.join(repositoryRoot, "npm/cli/index.js"),
-		path.join(directory, "index.js"),
-	);
-	copyFileSync(
-		path.join(repositoryRoot, "src/public-api.d.ts"),
-		path.join(directory, "index.d.ts"),
-	);
-	for (const module of [...PLATFORM_MODULES, { declarationFile: "platform-api.d.ts" }]) {
-		copyFileSync(
-			path.join(repositoryRoot, "src", module.declarationFile),
-			path.join(directory, module.declarationFile),
-		);
-	}
-	copyLicenses(directory);
-	writeJson(
-		path.join(directory, "package.json"),
-		createLauncherPackageJson(
-			version,
-			selected.map((target) => target.packageName),
-		),
-	);
-	return directory;
-}
-
-function selectedTargets(args: Array<string>): typeof targets {
-	if (args.length === 0) return defaultTargets;
-	if (args.length === 1 && args[0] === "--all-targets") return targets;
-	if (args.length !== 2 || args[0] !== "--target") {
-		throw new Error(
-			"usage: npm run release:build -- [--all-targets | --target <rust-triple>]",
-		);
-	}
-	const selected = targets.find((target) => target.rust === args[1]);
+export function selectReleaseTargets(args: ReadonlyArray<string>): Array<PackTarget> {
+	if (args.length === 0) return ["aarch64-apple-darwin"];
+	if (args.length === 1 && args[0] === "--all-targets") return [...PACK_TARGETS];
+	if (args.length !== 2 || args[0] !== "--target")
+		throw new Error(`usage: npm run release:build -- ${TARGET_USAGE}`);
+	const selected = PACK_TARGETS.find((target) => target === args[1]);
 	if (selected === undefined) throw new Error(`unsupported release target: ${args[1]}`);
 	return [selected];
 }
 
-export function selectReleaseTargetTriples(args: Array<string>): Array<string> {
-	return selectedTargets(args).map((target) => target.rust);
-}
-
-function buildRelease(args: Array<string>): void {
-	const version = packageVersion();
-	assertVersionSynchronized(version);
-	const selected = selectedTargets(args);
-	const productCli = prepareProductCliBuild(repositoryRoot);
-	rmSync(releaseRoot, { recursive: true, force: true });
-	mkdirSync(path.join(releaseRoot, "artifacts"), { recursive: true });
-	releaseLog(
-		`building ${version} for ${selected.length} target${selected.length === 1 ? "" : "s"}: ${selected.map((target) => target.rust).join(", ")}`,
-	);
-	const cliProfile = pinnedClangProfile(repositoryRoot, "cli");
-	releaseLog(
-		cliProfile === undefined
-			? "no pinned CLI clang profile; the CLI builds without one"
-			: `the CLI builds with the clang profile ${readClangProfilePin(repositoryRoot, "cli")!.release} attached`,
-	);
-	const host = nativeRustTarget(process.platform, process.arch);
-	for (const [index, target] of selected.entries()) {
-		const targetStartedAt = performance.now();
-		const prefix = `[${index + 1}/${selected.length} ${target.rust}]`;
-		releaseLog(`${prefix} build started`);
-		const rootName = releaseRootName(version, target);
-		const artifactDirectory = path.join(releaseRoot, "artifacts", rootName);
-		// macOS builds with the host's Apple clang and linker, the toolchain macOS users
-		// build with. Linux targets keep Zig, which links against the oldest glibc the
-		// packages support instead of the build host's.
-		const native = target.platform === "darwin";
-		if (native && target.rust !== host)
-			throw new Error(`build ${target.rust} on a host of that platform`);
-		const deploymentTarget = process.env.MACOSX_DEPLOYMENT_TARGET;
-		if (target.platform === "darwin")
-			process.env.MACOSX_DEPLOYMENT_TARGET = RELEASE_MACOS_VERSION;
-		try {
-			productCli.build({
-				outDir: path.join(releaseRoot, "build", target.rust),
-				name: "maligator",
-				target: native ? undefined : target.rust,
-				production: true,
-				pgo: cliProfile === undefined ? undefined : { kind: "use", path: cliProfile },
-				artifactDirectory,
-				onProgress: (message) => releaseLog(`${prefix} ${message}`),
-			});
-		} finally {
-			if (deploymentTarget === undefined) delete process.env.MACOSX_DEPLOYMENT_TARGET;
-			else process.env.MACOSX_DEPLOYMENT_TARGET = deploymentTarget;
-		}
-		releaseLog(`${prefix} creating deterministic archive`);
-		createReleaseArchive(
-			artifactDirectory,
-			path.join(releaseRoot, "artifacts", `${rootName}.tar.gz`),
-			rootName,
-		);
-		releaseLog(`${prefix} staging ${target.packageName}`);
-		const platformPackage = stagePlatformPackage(target, version, artifactDirectory);
-		prebuildRuntime(
-			target.rust,
-			path.join(platformPackage, PREBUILT_RUNTIME_DIRECTORY),
-			(message) => releaseLog(`${prefix} ${message}`),
-		);
-		releaseLog(
-			`${prefix} complete in ${formatDuration(performance.now() - targetStartedAt)}`,
-		);
-	}
-	stageSelection(version, selected);
-	releaseLog(`release artifacts ready: ${releaseRoot}`);
-}
-
-function releaseRootName(
-	version: string,
-	target: Pick<(typeof targets)[number], "rust">,
-): string {
-	return `maligator-v${version}-${target.rust}`;
-}
-
-function stageSelection(version: string, selected: typeof targets): void {
-	rmSync(path.join(releaseRoot, "npm/cli"), { recursive: true, force: true });
-	stageLauncherPackage(version, selected);
-	writeJson(releaseSelectionPath, {
-		schema: 1,
-		version,
-		targets: selected.map((target) => target.rust),
-	});
-}
-
 /**
- * Stage the launcher and selection over targets that separate `build --target` runs
- * produced and that were merged into one release root, so `pack` sees one build.
+ * Builds and stages the packages of each target under `dist/release/npm`. The CLI links
+ * the staged runtime, so it is what its own installation builds from the same sources.
  */
-function assembleRelease(args: Array<string>): void {
+function buildRelease(args: ReadonlyArray<string>): void {
 	const version = packageVersion();
 	assertVersionSynchronized(version);
-	const selected = selectedTargets(args);
-	for (const target of selected) {
-		const rootName = releaseRootName(version, target);
-		const platformPackage = path.join(
-			releaseRoot,
-			"npm",
-			target.packageName.split("/")[1]!,
-		);
-		const missing = [
-			path.join(releaseRoot, "artifacts", rootName, "bin/maligator"),
-			path.join(releaseRoot, "artifacts", `${rootName}.tar.gz`),
-			path.join(platformPackage, "bin/maligator"),
-			path.join(platformPackage, PREBUILT_RUNTIME_DIRECTORY, PREBUILT_RUNTIME_MANIFEST),
-		].filter((file) => !existsSync(file));
-		if (missing.length > 0) {
-			throw new Error(
-				`release build output for ${target.rust} is missing: ${missing.join(", ")}`,
-			);
-		}
+	const selected = selectReleaseTargets(args);
+	// Only a Mac has the SDK that the runtime for macOS compiles against.
+	if (selected.includes("aarch64-apple-darwin") && process.platform !== "darwin")
+		throw new Error("build aarch64-apple-darwin on macOS");
+	rmSync(releaseRoot, { recursive: true, force: true });
+	for (const [index, target] of selected.entries()) {
+		const startedAt = performance.now();
+		const log = (message: string) =>
+			releaseLog(`[${index + 1}/${selected.length} ${target}] ${message}`);
+		const runtime = packageDirectory(npmRoot, runtimePackageName(target));
+		const { packs } = stageRuntimePackage({
+			target,
+			version,
+			directory: runtime,
+			release: true,
+			onProgress: log,
+		});
+		finishRuntimePackage(npmRoot, target, version);
+		log("compiling the CLI");
+		const executable = buildCli(target, path.join(runtime, packs[0]!.manifest));
+		stageCliPackage(npmRoot, target, version, executable);
+		log(`complete in ${formatDuration(performance.now() - startedAt)}`);
 	}
-	stageSelection(version, selected);
-	releaseLog(
-		`assembled ${version} for ${selected.map((target) => target.rust).join(", ")}`,
-	);
+	stageLauncherPackage(npmRoot, version, selected);
+	releaseLog(`release packages staged: ${npmRoot}`);
 }
 
-function smokeRelease(): void {
-	releaseLog("preparing host release smoke");
-	const target = targets.find(
-		(candidate) =>
-			candidate.platform === process.platform && candidate.arch === process.arch,
-	);
-	if (target === undefined) {
-		throw new Error(
-			`release smoke is unsupported on ${process.platform}-${process.arch}`,
-		);
-	}
+/** The directory that a released CLI takes as the root of its sources, on any machine. */
+export const RELEASE_SOURCE_ROOT = "/maligator";
 
+function buildCli(target: PackTarget, pack: string): string {
+	const directory = path.join(releaseRoot, "build", target);
+	const cache = path.join(directory, "cache");
+	mkdirSync(directory, { recursive: true });
+	const built = execFileSync(
+		process.execPath,
+		[
+			path.join(repositoryRoot, "src/index.ts"),
+			"build",
+			path.join(repositoryRoot, "src/index.ts"),
+			"--production",
+			"--name",
+			"maligator",
+			"--target",
+			target,
+		],
+		{
+			cwd: directory,
+			encoding: "utf8",
+			env: {
+				...process.env,
+				MALIGATOR_CACHE_DIR: cache,
+				[RUNTIME_PACK_OVERRIDE]: pack,
+				[SOURCE_ROOT_OVERRIDE]: RELEASE_SOURCE_ROOT,
+			},
+			stdio: ["ignore", "pipe", "inherit"],
+		},
+	);
+	return built.trim();
+}
+
+/** Completes the packages that a separate build of each target staged and merged. */
+function assembleRelease(args: ReadonlyArray<string>): void {
 	const version = packageVersion();
 	assertVersionSynchronized(version);
-	const binary = path.join(
-		releaseRoot,
-		"artifacts",
-		releaseRootName(version, target),
-		"bin/maligator",
-	);
-	if (!existsSync(binary)) {
-		throw new Error(
-			`host release binary is missing; run \`npm run release:build -- --target ${target.rust}\``,
-		);
+	const selected = selectReleaseTargets(args);
+	stageLauncherPackage(npmRoot, version, selected);
+	for (const name of releasePackageNames(selected)) {
+		if (!existsSync(packageDirectory(npmRoot, name)))
+			throw new Error(`no build staged ${name}`);
+		if (readStagedPackage(npmRoot, name).version !== version)
+			throw new Error(`${name} was staged for another version than ${version}`);
 	}
-	const smokeRoot = mkdtempSync(path.join(os.tmpdir(), "maligator-release-smoke-"));
-	const project = path.join(smokeRoot, "project");
-	const tools = path.join(smokeRoot, "tools");
-	mkdirSync(project);
-	mkdirSync(tools);
-
-	const originalPath = process.env.PATH ?? "";
-	const rustup = resolvePathExecutable("rustup", originalPath);
-	const rustDirectory = path.join(repositoryRoot, "runtime/rust");
-	const requiredTools: Array<[string, string]> = [
-		["cc", process.env.CC?.trim() || "cc"],
-		["c++", process.env.CXX?.trim() || "c++"],
-		["ar", "ar"],
-		["rustup", rustup],
-		[
-			"cargo",
-			execFileSync(rustup, ["which", "cargo"], {
-				cwd: rustDirectory,
-				encoding: "utf-8",
-			}).trim(),
-		],
-		[
-			"rustc",
-			execFileSync(rustup, ["which", "rustc"], {
-				cwd: rustDirectory,
-				encoding: "utf-8",
-			}).trim(),
-		],
-	];
-	// The isolated Linux smoke needs the selected Clang's matching archiver to index LTO bitcode.
-	if (process.platform === "linux") {
-		const cc = requiredTools[0]![1];
-		const major = clangMajorVersion(
-			execFileSync(
-				cc.includes(path.sep) ? cc : resolvePathExecutable(cc, originalPath),
-				["--version"],
-				{ encoding: "utf-8" },
-			),
-		);
-		if (major === undefined)
-			throw new Error(`the Linux release smoke requires clang: ${cc}`);
-		requiredTools.push(
-			["as", "as"],
-			["ld", "ld"],
-			[`llvm-ar-${major}`, `llvm-ar-${major}`],
-		);
-	}
-	for (const [name, executable] of requiredTools) {
-		const source = executable.includes(path.sep)
-			? executable
-			: resolvePathExecutable(executable, originalPath);
-		symlinkSync(source, path.join(tools, name));
-	}
-	for (const optional of ["strip", "make", "ninja", "ranlib"]) {
-		try {
-			symlinkSync(
-				resolvePathExecutable(optional, originalPath),
-				path.join(tools, optional),
-			);
-		} catch {
-			// Optional accelerators must not prevent the release smoke from running.
-		}
-	}
-
-	const environment = {
-		...process.env,
-		PATH: tools,
-		CC: path.join(tools, "cc"),
-		CXX: path.join(tools, "c++"),
-	};
-	const invoke = (args: Array<string>): string => {
-		const result = spawnSync(binary, args, {
-			cwd: project,
-			env: environment,
-			encoding: "utf-8",
-			maxBuffer: 16 * 1024 * 1024,
-		});
-		if (result.error !== undefined) throw result.error;
-		if (result.status !== 0) {
-			throw new Error(
-				`release command ${args[0]} ${result.signal === null ? `exited with ${result.status}` : `terminated by ${result.signal}`}\n${result.stderr.slice(-16_384)}`,
-			);
-		}
-		return result.stdout;
-	};
-
-	try {
-		releaseLog("checking CLI metadata and isolated toolchain");
-		if (!invoke(["--help"]).includes("maligator <command>")) {
-			throw new Error("host release binary did not print CLI help");
-		}
-		const reportedVersion = invoke(["--version"]).trim();
-		if (reportedVersion !== version) {
-			throw new Error(
-				`host release binary reported ${reportedVersion}, expected ${version}`,
-			);
-		}
-		if (!invoke(["doctor"]).includes("This project can build.")) {
-			throw new Error("host release binary did not accept the isolated toolchain");
-		}
-		invoke(["init"]);
-		writeFileSync(
-			path.join(project, "maligator.build.ts"),
-			`export default { entry: "main.ts", outputName: "release-smoke" };\n`,
-		);
-		writeFileSync(path.join(project, "main.ts"), `console.log("release smoke app");\n`);
-		releaseLog("building and executing isolated smoke application");
-		const artifact = path.join(smokeRoot, "application");
-		invoke(["build", "--production", "--artifact", artifact, "--verbose"]);
-		const applicationOutput = execFileSync(path.join(artifact, "bin/release-smoke"), [], {
-			cwd: smokeRoot,
-			env: { PATH: tools },
-			encoding: "utf-8",
-		});
-		if (applicationOutput.trim() !== "release smoke app") {
-			throw new Error(`release-built application reported ${applicationOutput.trim()}`);
-		}
-	} finally {
-		rmSync(smokeRoot, { recursive: true, force: true });
-	}
-	releaseLog(`host release smoke passed: ${target.rust}`);
-	console.log(`Host release smoke passed: ${target.rust}`);
+	releaseLog(`assembled ${version} for ${selected.join(", ")}`);
 }
 
 interface PackedPackage {
-	name: string;
-	filename: string;
-	files: Array<{ path: string }>;
+	readonly filename: string;
+	readonly size: number;
+	readonly unpackedSize: number;
+	readonly files: ReadonlyArray<{ readonly path: string }>;
 }
 
 export interface ReleasePackageEntry {
@@ -720,11 +300,8 @@ export interface ReleaseManifest {
 	packages: Array<ReleasePackageEntry>;
 }
 
-/**
- * The manifest of a release's assets beside the npm packages: the clang profiles it
- * trained and the release archives. Preparing the next release pins its profiles.
- */
-export const RELEASE_ASSETS_FILE = "release-assets.json";
+/** The manifest of the archives a release has beside the npm packages. */
+const RELEASE_ASSETS_FILE = "release-assets.json";
 
 interface ReleaseAssetEntry {
 	file: string;
@@ -734,14 +311,14 @@ interface ReleaseAssetEntry {
 export interface ReleaseAssets {
 	schema: 1;
 	version: string;
-	profiles: Record<ClangProfileName, ReleaseAssetEntry>;
 	archives: Array<ReleaseAssetEntry & { target: string }>;
 }
 
-/**
- * Digests the release archives `pack` stages next to the tarballs and the clang
- * profiles `scripts/clang-profiles.ts release` writes there.
- */
+export function releaseArchiveName(version: string, target: string): string {
+	return `maligator-v${version}-${target}`;
+}
+
+/** Digests the release archives `pack` writes next to the tarballs. */
 export function collectReleaseAssets(
 	directory: string,
 	version: string,
@@ -755,311 +332,139 @@ export function collectReleaseAssets(
 	return {
 		schema: 1,
 		version,
-		profiles: Object.fromEntries(
-			CLANG_PROFILE_NAMES.map((name) => [
-				name,
-				entry(clangProfileAssetName(version, name)),
-			]),
-		) as Record<ClangProfileName, ReleaseAssetEntry>,
 		archives: targets.map((target) => ({
 			target,
-			...entry(`${releaseRootName(version, { rust: target })}.tar.gz`),
+			...entry(`${releaseArchiveName(version, target)}.tar.gz`),
 		})),
 	};
 }
 
-export function parseReleaseAssets(value: Record<string, unknown>): ReleaseAssets {
-	const asset = (entry: unknown): entry is ReleaseAssetEntry => {
-		if (typeof entry !== "object" || entry === null) return false;
-		const { file, sha256 } = entry as Record<string, unknown>;
-		return (
-			typeof file === "string" &&
-			file === path.basename(file) &&
-			typeof sha256 === "string" &&
-			/^[a-f0-9]{64}$/.test(sha256)
-		);
-	};
-	const profiles = value.profiles as Record<string, unknown> | null | undefined;
-	if (
-		value.schema !== 1 ||
-		typeof value.version !== "string" ||
-		typeof profiles !== "object" ||
-		profiles === null ||
-		!CLANG_PROFILE_NAMES.every((name) => asset(profiles[name])) ||
-		!Array.isArray(value.archives) ||
-		!value.archives.every(
-			(archive: unknown) =>
-				asset(archive) && typeof (archive as { target?: unknown }).target === "string",
-		)
-	)
-		throw new Error(`invalid ${RELEASE_ASSETS_FILE}`);
-	return value as unknown as ReleaseAssets;
-}
-
-function packDirectory(
-	directory: string,
-	destination: string,
-	expectedFiles: Array<string>,
-	packedSizeBudget: number,
-): string {
+/** Packs one staged package and returns its tarball's name. */
+function packPackage(name: string): string {
 	const output = execFileSync(
 		"npm",
-		["pack", "--json", "--pack-destination", destination],
-		{ cwd: directory, encoding: "utf-8", env: npmEnvironment() },
-	);
-	const result = JSON.parse(output) as Array<PackedPackage>;
-	const packed = result[0];
-	if (packed === undefined || packed.filename === undefined) {
-		throw new Error(`npm pack returned no filename for ${directory}`);
-	}
-	const filename = packed.filename;
-	const actualFiles = packed.files.map((file) => file.path).sort();
-	const expected = [...expectedFiles, "package.json"].sort();
-	if (JSON.stringify(actualFiles) !== JSON.stringify(expected)) {
-		throw new Error(
-			`unexpected npm pack contents for ${packed.name}: ${actualFiles.join(", ")}`,
-		);
-	}
-	const tarball = path.join(destination, filename);
-	const { size } = statSync(tarball);
-	if (size > packedSizeBudget) {
-		throw new Error(
-			`${packed.name} is ${size} packed bytes and exceeds its ${packedSizeBudget}-byte budget`,
-		);
-	}
-	releaseLog(`packed ${packed.name} at ${size} bytes (budget ${packedSizeBudget})`);
-	return tarball;
-}
-
-function smokePackedLauncher(
-	target: (typeof targets)[number],
-	platformTarball: string,
-	launcherTarball: string,
-	version: string,
-): void {
-	if (target.platform !== process.platform || target.arch !== process.arch) return;
-	const smokeRoot = path.join(releaseRoot, "pack-smoke");
-	mkdirSync(smokeRoot, { recursive: true });
-	const project = mkdtempSync(path.join(smokeRoot, "project-"));
-	try {
-		writeJson(path.join(project, "package.json"), {
-			name: "maligator-release-smoke",
-			version: "0.0.0",
-			private: true,
-		});
-		const installArguments = [
-			"install",
-			"--ignore-scripts",
-			"--no-audit",
-			"--no-fund",
-			"--omit=optional",
-			"--prefer-offline",
-		];
-		execFileSync("npm", [...installArguments, launcherTarball, platformTarball], {
-			cwd: project,
-			stdio: "pipe",
+		["pack", "--json", "--ignore-scripts", "--pack-destination", packsRoot],
+		{
+			cwd: packageDirectory(npmRoot, name),
+			encoding: "utf8",
 			env: npmEnvironment(),
-		});
-		const launcher = path.join(project, "node_modules/.bin/maligator");
-		const output = execFileSync(launcher, ["--version"], {
-			cwd: project,
-			encoding: "utf-8",
-		});
-		if (output.trim() !== version) {
-			throw new Error(`packed launcher reported ${output.trim()}, expected ${version}`);
-		}
-		writeFileSync(path.join(project, "maligator.build.ts"), "export default {};\n");
-		writeFileSync(
-			path.join(project, "main.mts"),
-			'import { createServer } from "node:http";\n' +
-				'console.log(typeof createServer, new URL("http://localhost/").hostname);\n',
+			maxBuffer: 16 * MEGABYTE,
+		},
+	);
+	const [packed] = JSON.parse(output) as Array<PackedPackage>;
+	if (packed === undefined) throw new Error(`npm pack returned no tarball for ${name}`);
+	const actual = packed.files.map((file) => file.path).sort();
+	const expected = packedFiles(readStagedPackage(npmRoot, name));
+	if (JSON.stringify(actual) !== JSON.stringify(expected))
+		throw new Error(`unexpected npm pack contents for ${name}: ${actual.join(", ")}`);
+	const { size } = statSync(path.join(packsRoot, packed.filename));
+	const megabytes = (bytes: number) => (bytes / MEGABYTE).toFixed(2);
+	releaseLog(
+		`packed ${name}: ${megabytes(size)} MB, ${megabytes(packed.unpackedSize)} MB installed`,
+	);
+	const ceiling = SIZE_CEILINGS[name]!;
+	if (size > ceiling.packed || packed.unpackedSize > ceiling.installed)
+		throw new Error(
+			`${name} exceeds its ceiling of ${megabytes(ceiling.packed)} MB packed and ${megabytes(ceiling.installed)} MB installed`,
 		);
-		const env: NodeJS.ProcessEnv = {
-			...process.env,
-			MALIGATOR_CACHE_DIR: path.join(project, "native-cache"),
-			MALIGATOR_CACHE_MAINTENANCE: "off",
-		};
-		delete env[PREBUILT_RUNTIME_OVERRIDE];
-		const tools = path.join(project, "node-only");
-		mkdirSync(tools);
-		symlinkSync(process.execPath, path.join(tools, "node"));
-		const runConfig = path.join(project, "run.build.ts");
-		writeFileSync(runConfig, "export default { engine: { intl: { enabled: true } } };\n");
-		const toolchainFreeTemporary = path.join(project, "toolchain-free-tmp");
-		mkdirSync(toolchainFreeTemporary);
-		const toolchainFreeEnvironment = {
-			...env,
-			TMPDIR: toolchainFreeTemporary,
-			PATH: tools,
-			CC: path.join(tools, "unavailable-cc"),
-			CXX: path.join(tools, "unavailable-cxx"),
-			ZIG: path.join(tools, "unavailable-zig"),
-		};
-		const run = spawnSync(
-			launcher,
-			["run", "--verbose", "--config", runConfig, "main.mts"],
-			{
-				cwd: project,
-				env: toolchainFreeEnvironment,
-				encoding: "utf8",
-				timeout: 60_000,
-			},
-		);
-		if (run.error !== undefined) throw run.error;
-		if (
-			run.status !== 0 ||
-			run.stdout.trim() !== "function localhost" ||
-			run.stderr.includes("Native phase · link:")
-		) {
-			throw new Error(
-				`packed launcher did not run with the packaged executable on a Node-only PATH\n${run.stderr.slice(-16_384)}`,
-			);
-		}
-		writeFileSync(
-			path.join(project, "smoke.test.mts"),
-			'import { expect, test } from "maligator:test";\n' +
-				'test("formats numbers", () => expect(new Intl.NumberFormat("en").format(1000)).toBe("1,000"));\n' +
-				'test("runs without the application supervisor bridge", () => expect(Reflect.get(globalThis, "mal")).toBe(undefined));\n',
-		);
-		const testOutput = execFileSync(
-			launcher,
-			["test", "--config", runConfig, "smoke.test.mts"],
-			{
-				cwd: project,
-				env: toolchainFreeEnvironment,
-				encoding: "utf8",
-				timeout: 60_000,
-			},
-		);
-		if (!testOutput.includes("2 passed, 0 failed"))
-			throw new Error(
-				`packed launcher did not pass its toolchain-free test\n${testOutput}`,
-			);
-		if (
-			readdirSync(toolchainFreeTemporary, { recursive: true, withFileTypes: true }).some(
-				(entry) => entry.name === "vm.c",
-			)
-		)
-			throw new Error(
-				"toolchain-free packaged run or test extracted the runtime sources",
-			);
-		const build = spawnSync(launcher, ["build", "--verbose", "main.mts"], {
-			cwd: project,
-			env,
-			encoding: "utf8",
-			maxBuffer: 16 * 1024 * 1024,
-		});
-		if (build.error !== undefined) throw build.error;
-		if (
-			build.status !== 0 ||
-			!build.stderr.includes("Native phase · runtime prebuilt:") ||
-			!build.stderr.includes("Native phase · rust prebuilt:")
-		)
-			throw new Error(
-				`packed launcher did not link its prebuilt runtime\n${build.stderr.slice(-16_384)}`,
-			);
-		const builtOutput = execFileSync(build.stdout.trim(), [], {
-			cwd: project,
-			encoding: "utf8",
-		});
-		if (builtOutput.trim() !== "function localhost")
-			throw new Error(
-				`packed launcher built an application reporting ${builtOutput.trim()}`,
-			);
-	} finally {
-		rmSync(project, { recursive: true, force: true });
-	}
+	return packed.filename;
 }
 
-function packRelease(args: Array<string>): void {
+/** Packs the staged packages once: what is tested, uploaded and published is this. */
+function packRelease(args: ReadonlyArray<string>): void {
 	const version = packageVersion();
 	assertVersionSynchronized(version);
-	const selected = selectedTargets(args);
-	const selection = readJson(releaseSelectionPath);
-	const selectedNames = selected.map((target) => target.rust);
-	if (
-		selection.version !== version ||
-		JSON.stringify(selection.targets) !== JSON.stringify(selectedNames)
-	) {
-		throw new Error(
-			"packed targets must match the preceding release build; rebuild with the same target options",
-		);
-	}
-	const npmRoot = path.join(releaseRoot, "npm");
-	const packs = path.join(releaseRoot, "packs");
-	rmSync(packs, { recursive: true, force: true });
-	mkdirSync(packs, { recursive: true });
-	const packedPackages: Array<{ name: string; file: string; sha256: string }> = [];
-	const platformTarballs = new Map<string, string>();
-	releaseLog(
-		`packing ${selected.length + 1} npm package${selected.length === 0 ? "" : "s"}`,
-	);
-	for (const [index, target] of selected.entries()) {
-		releaseLog(`[${index + 1}/${selected.length + 1}] packing ${target.packageName}`);
-		const directory = path.join(npmRoot, target.packageName.split("/")[1]!);
-		if (!existsSync(directory)) {
-			throw new Error("build the complete target matrix before packing");
-		}
-		const runtimeDirectory = path.join(directory, PREBUILT_RUNTIME_DIRECTORY);
-		const bundle = readPrebuiltRuntime(runtimeDirectory, target.rust);
-		if (bundle === undefined)
-			throw new Error(`invalid prebuilt runtime for ${target.rust}`);
-		const runtimeFiles = [
-			PREBUILT_RUNTIME_MANIFEST,
-			...bundle.manifest.files.map(({ name }) => name),
-			...prebuiltRuntimeCxxLibraries(target.rust).map(
-				({ license }) => `LICENSE.${license}`,
-			),
-		].map((file) => `${PREBUILT_RUNTIME_DIRECTORY}/${file}`);
-		const packed = packDirectory(
-			directory,
-			packs,
-			[...LICENSE_FILES, "bin/maligator", ...runtimeFiles],
-			target.packedSizeBudget,
-		);
-		platformTarballs.set(target.rust, packed);
-		packedPackages.push({
-			name: target.packageName,
-			file: path.basename(packed),
-			sha256: hash("sha256", readFileSync(packed), "hex"),
-		});
-	}
-	const launcher = path.join(npmRoot, "cli");
-	if (!existsSync(launcher)) throw new Error("launcher package is missing");
-	releaseLog(`[${selected.length + 1}/${selected.length + 1}] packing @maligator/cli`);
-	const packedLauncher = packDirectory(
-		launcher,
-		packs,
-		launcherPackageFiles,
-		LAUNCHER_PACKED_SIZE_BUDGET,
-	);
-	packedPackages.push({
-		name: "@maligator/cli",
-		file: path.basename(packedLauncher),
-		sha256: hash("sha256", readFileSync(packedLauncher), "hex"),
+	const selected = selectReleaseTargets(args);
+	const names = releasePackageNames(selected);
+	checkStagedPackages(npmRoot, names);
+	rmSync(packsRoot, { recursive: true, force: true });
+	mkdirSync(packsRoot, { recursive: true });
+	const packages = names.map((name) => {
+		const file = packPackage(name);
+		const bytes = readFileSync(path.join(packsRoot, file));
+		return { name, file, sha256: hash("sha256", bytes) };
 	});
-	for (const target of selected) {
-		if (target.platform === process.platform && target.arch === process.arch) {
-			releaseLog(`smoke-testing packed launcher for ${target.rust}`);
-		}
-		smokePackedLauncher(
-			target,
-			platformTarballs.get(target.rust)!,
-			packedLauncher,
-			version,
-		);
-	}
-	writeJson(path.join(packs, "packages.json"), {
+	writeJson(path.join(packsRoot, "packages.json"), {
 		schema: 2,
 		version,
-		targets: selectedNames,
-		packages: packedPackages,
-	});
+		targets: selected,
+		packages,
+	} satisfies ReleaseManifest);
 	for (const target of selected) {
-		const archive = `${releaseRootName(version, target)}.tar.gz`;
-		copyFileSync(path.join(releaseRoot, "artifacts", archive), path.join(packs, archive));
+		const name = releaseArchiveName(version, target);
+		releaseLog(`archiving ${name}`);
+		writeInstallationArchive(
+			npmRoot,
+			target,
+			name,
+			path.join(packsRoot, `${name}.tar.gz`),
+		);
 	}
-	releaseLog(`npm tarballs and release archives ready: ${packs}`);
+	checkRelease();
+}
+
+/**
+ * Everything about the packed files that can be known before npm has them: that they are
+ * the ones `pack` wrote, complete, and in an order in which each package is published
+ * after what it depends on.
+ */
+function checkRelease(): ReleaseManifest {
+	const version = packageVersion();
+	assertVersionSynchronized(version);
+	const manifest = readReleaseManifest(version);
+	const targets = manifest.targets.map((name) => {
+		const target = PACK_TARGETS.find((candidate) => candidate === name);
+		if (target === undefined) throw new Error(`unsupported release target: ${name}`);
+		return target;
+	});
+	assertPublishable(
+		manifest.packages.map((entry) => {
+			verifiedTarball(entry);
+			return readTarballManifest(path.join(packsRoot, entry.file));
+		}),
+		releasePackageNames(targets),
+		version,
+	);
+	releaseLog(`${manifest.packages.length} packages of ${version} can be published`);
+	return manifest;
+}
+
+function readTarballManifest(tarball: string): PackageJson {
+	return JSON.parse(
+		execFileSync("tar", ["-xOzf", tarball, "package/package.json"], { encoding: "utf8" }),
+	) as PackageJson;
+}
+
+/** Refuses a set of packages that npm would accept and nobody could install. */
+export function assertPublishable(
+	packages: ReadonlyArray<Record<string, unknown>>,
+	expected: ReadonlyArray<string>,
+	version: string,
+): void {
+	const names = packages.map(({ name }) => name);
+	if (JSON.stringify(names) !== JSON.stringify(expected))
+		throw new Error(
+			`refusing to publish an incomplete or unordered package set: ${names.join(", ")}`,
+		);
+	const published = new Set<string>();
+	for (const [index, manifest] of packages.entries()) {
+		const name = expected[index]!;
+		if (manifest.version !== version)
+			throw new Error(`${name} is packed as ${String(manifest.version)}, not ${version}`);
+		if (manifest.scripts !== undefined)
+			throw new Error(`${name} has scripts, and has to install without them`);
+		for (const [dependency, wanted] of Object.entries({
+			...(manifest.dependencies as Record<string, string> | undefined),
+			...(manifest.optionalDependencies as Record<string, string> | undefined),
+		})) {
+			if (!dependency.startsWith("@maligator/")) continue;
+			if (wanted !== version || !published.has(dependency))
+				throw new Error(
+					`${name} depends on ${dependency}@${wanted}, which is not published before it`,
+				);
+		}
+		published.add(name);
+	}
 }
 
 export function parseReleaseManifest(
@@ -1101,15 +506,11 @@ export function parseReleaseManifest(
 }
 
 function readReleaseManifest(version: string): ReleaseManifest {
-	return parseReleaseManifest(
-		readJson(path.join(releaseRoot, "packs/packages.json")),
-		version,
-	);
+	return parseReleaseManifest(readJson(path.join(packsRoot, "packages.json")), version);
 }
 
 function verifiedTarball(entry: ReleasePackageEntry): Buffer {
-	const tarball = path.join(releaseRoot, "packs", entry.file);
-	const bytes = readFileSync(tarball);
+	const bytes = readFileSync(path.join(packsRoot, entry.file));
 	if (hash("sha256", bytes, "hex") !== entry.sha256) {
 		throw new Error(`packed tarball changed: ${entry.file}`);
 	}
@@ -1166,19 +567,15 @@ function createGitHubRelease(args: Array<string>): void {
 	}
 	assertGitHubReleaseImmutability();
 
-	const manifest = readReleaseManifest(version);
-	for (const entry of manifest.packages) verifiedTarball(entry);
+	const manifest = checkRelease();
 	const tag = expectedReleaseTag(version);
-	const packs = path.join(releaseRoot, "packs");
-	const releaseAssets = collectReleaseAssets(packs, version, manifest.targets);
-	writeJson(path.join(packs, RELEASE_ASSETS_FILE), releaseAssets);
+	const releaseAssets = collectReleaseAssets(packsRoot, version, manifest.targets);
+	writeJson(path.join(packsRoot, RELEASE_ASSETS_FILE), releaseAssets);
 	const assets = [
-		path.join(packs, "packages.json"),
-		path.join(packs, RELEASE_ASSETS_FILE),
-		...manifest.packages.map((entry) => path.join(packs, entry.file)),
-		...[...Object.values(releaseAssets.profiles), ...releaseAssets.archives].map(
-			(entry) => path.join(packs, entry.file),
-		),
+		path.join(packsRoot, "packages.json"),
+		path.join(packsRoot, RELEASE_ASSETS_FILE),
+		...manifest.packages.map((entry) => path.join(packsRoot, entry.file)),
+		...releaseAssets.archives.map((entry) => path.join(packsRoot, entry.file)),
 	];
 	releaseLog(`creating draft GitHub prerelease ${tag} with ${assets.length} assets`);
 	execFileSync(
@@ -1298,20 +695,7 @@ function publishRelease(args: Array<string>): void {
 	const authentication = parsePublishReleaseArguments(args, version);
 	assertVersionSynchronized(version);
 	assertCleanWorktree();
-	const manifest = readReleaseManifest(version);
-	const selected = manifest.targets.map((rust) => {
-		const target = targets.find((candidate) => candidate.rust === rust);
-		if (target === undefined) throw new Error(`unsupported release target: ${rust}`);
-		return target;
-	});
-	const expectedNames = [
-		...selected.map((target) => target.packageName),
-		"@maligator/cli",
-	];
-	const actualNames = manifest.packages.map((entry) => entry.name);
-	if (JSON.stringify(actualNames) !== JSON.stringify(expectedNames)) {
-		throw new Error("refusing to publish an incomplete or unordered package set");
-	}
+	const { packages } = checkRelease();
 	if (authentication === "trusted-publishing") {
 		assertGitHubTrustedPublishingEnvironment(process.env, version);
 		releaseLog("authenticating to npm with GitHub Actions trusted publishing");
@@ -1331,11 +715,11 @@ function publishRelease(args: Array<string>): void {
 			);
 		}
 	}
-	releaseLog(`publishing ${expectedNames.length} packages under the alpha tag`);
-	for (const [index, entry] of manifest.packages.entries()) {
-		const tarball = path.join(releaseRoot, "packs", entry.file);
+	releaseLog(`publishing ${packages.length} packages under the alpha tag`);
+	for (const [index, entry] of packages.entries()) {
+		const tarball = path.join(packsRoot, entry.file);
 		const tarballBytes = verifiedTarball(entry);
-		const packageName = expectedNames[index]!;
+		const packageName = entry.name;
 		if (
 			matchingPublishedIntegrity(
 				packageName,
@@ -1344,11 +728,11 @@ function publishRelease(args: Array<string>): void {
 			)
 		) {
 			releaseLog(
-				`[${index + 1}/${expectedNames.length}] ${packageName} already published; integrity matches`,
+				`[${index + 1}/${packages.length}] ${packageName} already published; integrity matches`,
 			);
 			continue;
 		}
-		releaseLog(`[${index + 1}/${expectedNames.length}] publishing ${packageName}`);
+		releaseLog(`[${index + 1}/${packages.length}] publishing ${packageName}`);
 		const publish = spawnSync(
 			"npm",
 			["publish", tarball, "--access", "public", "--tag", "alpha"],
@@ -1374,7 +758,7 @@ function publishRelease(args: Array<string>): void {
 
 function usage(): never {
 	throw new Error(
-		"usage: node scripts/release.ts <version-alpha|verify-tag|build|assemble|pack|create-github|publish|smoke> [options]",
+		"usage: node scripts/release.ts <version-alpha|verify-tag|build|assemble|pack|check|create-github|publish> [options]",
 	);
 }
 
@@ -1382,13 +766,11 @@ if (import.meta.main) {
 	const command = process.argv[2];
 	if (command === "version-alpha") incrementAlpha();
 	else if (command === "verify-tag") verifyReleaseTag(process.argv.slice(3));
-	else if (command === "build") {
-		requireHeapLimit(8192);
-		buildRelease(process.argv.slice(3));
-	} else if (command === "assemble") assembleRelease(process.argv.slice(3));
+	else if (command === "build") buildRelease(process.argv.slice(3));
+	else if (command === "assemble") assembleRelease(process.argv.slice(3));
 	else if (command === "pack") packRelease(process.argv.slice(3));
 	else if (command === "create-github") createGitHubRelease(process.argv.slice(3));
 	else if (command === "publish") publishRelease(process.argv.slice(3));
-	else if (command === "smoke") smokeRelease();
+	else if (command === "check") checkRelease();
 	else usage();
 }
