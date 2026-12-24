@@ -244,6 +244,9 @@ jobs:
       - name: Check the runner environment
         run: npm run env:check -- --json
 
+      - name: Install the C compiler of the runtime packs
+        run: node src/index.ts ffi setup
+
       - name: Prepare the corpus runtime variants
         run: |
           npm run runtime-pack -- --target x86_64-unknown-linux-gnu
