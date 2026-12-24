@@ -102,6 +102,9 @@ jobs:
           diagnostic_llvm_major="$("$CC" -dumpversion | cut -d. -f1)"
           sudo apt-get install --yes "lld-$diagnostic_llvm_major" time
 
+      - name: Install the C compiler of the runtime packs
+        run: node src/index.ts ffi setup
+
       - name: Check the runner environment
         run: |
           npm run env:check -- --json > .cache/linux-diagnostic/environment.log

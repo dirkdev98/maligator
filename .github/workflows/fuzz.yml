@@ -73,6 +73,9 @@ jobs:
           native-cache: linux-native-1
       - if: steps.issues.outputs.open != '0'
         run: npm run env:check -- --json
+      - name: Install the C compiler of the runtime packs
+        if: steps.issues.outputs.open != '0'
+        run: node src/index.ts ffi setup
       - name: Replay open cases
         if: steps.issues.outputs.open != '0'
         run: npm run fuzz -- batch --issues "$RUNNER_TEMP/fuzz-issues.json" --minutes 8
@@ -98,6 +101,8 @@ jobs:
         with:
           native-cache: linux-native-1
       - run: npm run env:check -- --json
+      - name: Install the C compiler of the runtime packs
+        run: node src/index.ts ffi setup
       # Seed 42 switches an integer to -0; every configuration must agree on it.
       - name: Check CLI replay across configurations
         run: |
@@ -120,6 +125,8 @@ jobs:
         with:
           native-cache: linux-native-1
       - run: npm run env:check -- --json
+      - name: Install the C compiler of the runtime packs
+        run: node src/index.ts ffi setup
       - name: Compare observations and phase timings
         env:
           CASES: ${{ github.event_name == 'schedule' && '400' || inputs.cases }}

@@ -38,6 +38,9 @@ jobs:
       - name: Check the runner environment
         run: npm run env:check -- --json
 
+      - name: Install the C compiler of the runtime packs
+        run: node src/index.ts ffi setup
+
       - name: Verify compiler behavior
         shell: bash
         run: |
@@ -90,6 +93,9 @@ jobs:
           npm run env:check -- --json
           mkdir -p .cache/extended-ci
           git rev-parse HEAD > .cache/extended-ci/revision.txt
+
+      - name: Install the C compiler of the runtime packs
+        run: node src/index.ts ffi setup
 
       - name: Run Rust runtime tests
         if: success() || failure()
@@ -197,6 +203,9 @@ jobs:
 
       - name: Check the runner environment
         run: npm run env:check -- --json
+
+      - name: Install the C compiler of the runtime packs
+        run: node src/index.ts ffi setup
 
       - name: Run compiled web-platform tests
         run: npm run test:wpt -- --canonical --mode normal --backend compiled --policy complete

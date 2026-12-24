@@ -96,6 +96,10 @@ jobs:
           node ./src/index.ts cache status
           printf 'pr_base=%s\nbaseline=%s\nhead=%s\n' "$BASE_SHA" "$COMPARISON_BASE" "$HEAD_SHA" | tee .cache/native-performance/refs.txt
 
+      - name: Install the C compiler of the runtime packs
+        if: steps.baseline.outputs.skip != 'true'
+        run: node src/index.ts ffi setup
+
       - name: Inspect the complete comparison plan
         if: steps.baseline.outputs.skip != 'true'
         env:
