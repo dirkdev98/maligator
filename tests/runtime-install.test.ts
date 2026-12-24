@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { setTimeout } from "node:timers/promises";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { ensureRuntimePackage } from "../src/runtime-install.ts";
@@ -72,10 +73,14 @@ function ensure(environment: NodeJS.ProcessEnv): Array<string> {
 	return reported;
 }
 
-test("adds the missing runtime once when two builds need it at the same time", async () => {
+test("adds the missing runtime once, and a build that comes in between waits for it", async () => {
 	write("project/package.json", "{}");
 	write("project/pnpm-lock.yaml", "");
-	const environment = fakeManager("pnpm", `sleep 0.3\n${installs(VERSION)}`);
+	const half = path.join(project, "node_modules", PACKAGE, "runtime.json");
+	const environment = fakeManager(
+		"pnpm",
+		`mkdir -p node_modules/${PACKAGE}\nprintf '{' > node_modules/${PACKAGE}/runtime.json\nsleep 0.5\n${installs(VERSION)}`,
+	);
 	const build = write(
 		"build.ts",
 		`import { ensureRuntimePackage } from ${JSON.stringify(path.resolve("src/runtime-install.ts"))};
@@ -91,7 +96,9 @@ ensureRuntimePackage(
 			cwd: project,
 			env: { ...environment, MALIGATOR_CACHE_DIR: path.join(root, "cache") },
 		});
-	await Promise.all([start(), start()]);
+	const first = start();
+	while (!existsSync(half)) await setTimeout(5);
+	await Promise.all([first, start()]);
 	expect(installed()).toEqual([
 		`add --save-dev --save-exact --ignore-scripts ${PACKAGE}@${VERSION}`,
 	]);

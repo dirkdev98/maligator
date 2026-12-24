@@ -36,9 +36,9 @@ export function ensureRuntimePackage(
 	request: RuntimeRequest,
 	find: () => ReturnType<typeof findRuntimePackage>,
 ): void {
-	if (find().found !== undefined) return;
 	// Two builds can miss the same runtime at once, and package managers don't expect
-	// company in a project.
+	// company in a project. A build that only looked would find half of what another one
+	// is installing.
 	withArtifactFileLock(
 		path.join(maligatorCacheDirectory(), ".runtime-install.lock"),
 		() => {
