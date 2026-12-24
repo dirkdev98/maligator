@@ -1076,11 +1076,23 @@ load().then((loaded) => console.log(typeof loaded.cwd), (error) => console.log(e
 		},
 	);
 
-	/** Edits that change what a module the build doesn't compile again gives the program. */
+	const lookup = (name: string) => `function load() {
+	return typeof process.getBuiltinModule("${name}")
+}
+console.log(load())
+`;
+	const initializer = (result: string) => `import { x } from "./a.js"
+export const y = x + 1
+export function read() { return ${result} }
+`;
+
+	/** Edits that change what a module or a declaration the build doesn't compile again gives the program. */
 	const BEYOND: Record<
 		string,
 		{
 			readonly files: Readonly<Record<string, string>>;
+			/** Where the symbolic links of the project lead, by their own path. */
+			readonly links?: Readonly<Record<string, string>>;
 			readonly edits: ReadonlyArray<{
 				readonly files: Readonly<Record<string, string>>;
 				readonly printed: string;
@@ -1150,6 +1162,59 @@ new Worker(new URL("./child.js", import.meta.url))
 				},
 			],
 		},
+		"the names of a namespace that one of two star exports gave": {
+			files: {
+				"main.js":
+					'import * as all from "./all.js"\nconsole.log(Object.keys(all).join())\n',
+				"all.js": 'export * from "./a.js"\nexport * from "./b.js"\n',
+				"a.js": "export const a = 1\n",
+				"b.js": "export const b = 2\n",
+			},
+			edits: [
+				{
+					files: { "all.js": 'import "./a.js"\nexport * from "./b.js"\n' },
+					printed: "b\n",
+				},
+			],
+		},
+		"a package whose manifest is a link to a data module": {
+			files: {
+				"main.js": `import data from "./meta.json" with { type: "json" }
+import { value } from "demo"
+console.log(data.exports, value)
+`,
+				"meta.json": '{ "exports": "./a.mjs" }\n',
+				"node_modules/demo/a.mjs": 'export const value = "a"\n',
+				"node_modules/demo/b.mjs": 'export const value = "b"\n',
+			},
+			links: { "node_modules/demo/package.json": "../../meta.json" },
+			edits: [
+				{ files: { "meta.json": '{ "exports": "./b.mjs" }\n' }, printed: "./b.mjs b\n" },
+			],
+		},
+		"the built-in modules that a module imports for their effect": {
+			files: { "main.js": "console.log(1)\n" },
+			edits: [
+				{ files: { "main.js": 'import "node:fs"\nconsole.log(1)\n' }, printed: "1\n" },
+				{ files: { "main.js": 'import "node:os"\nconsole.log(1)\n' }, printed: "1\n" },
+			],
+		},
+		"the built-in module that a function looks up": {
+			files: { "main.js": lookup("os") },
+			edits: [{ files: { "main.js": lookup("fs") }, printed: "object\n" }],
+		},
+		"a module body that only a function needs": {
+			files: {
+				"main.js": 'import { read } from "./b.js"\nconsole.log(read())\n',
+				"b.js": initializer("2"),
+				"a.js": "export const x = 3\n",
+			},
+			edits: [
+				{ files: { "b.js": initializer("y") }, printed: "4\n" },
+				{ files: { "b.js": initializer("2") }, printed: "2\n" },
+				{ files: { "a.js": "export const x = 6\n" }, printed: "2\n" },
+			],
+		},
 	};
 
 	test.each(
@@ -1157,8 +1222,10 @@ new Worker(new URL("./child.js", import.meta.url))
 			(["restart", "watch"] as const).map((mode) => [name, mode] as const),
 		),
 	)("an edit reaches %s (%s)", async (name, mode) => {
-		const { files, edits } = BEYOND[name]!;
+		const { files, links = {}, edits } = BEYOND[name]!;
 		const project = sourceProject(files);
+		for (const [link, target] of Object.entries(links))
+			symlinkSync(target, path.join(project.graph.root, link));
 		await withRebuilds(mode, project, pack, async (rebuild) => {
 			for (const { files: edited, printed } of edits) {
 				await rebuild(() => save(project, edited));

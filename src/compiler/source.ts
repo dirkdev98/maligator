@@ -1473,6 +1473,9 @@ export function analyzeModule(
 						scriptDeclarations,
 					),
 				[
+					// Any declaration can load a built-in or read a cell that this body initializes.
+					[...hostInitializers].sort(),
+					optionalInitializer,
 					...(sourceBuiltin === undefined ? [] : [sourceBuiltin]),
 					// The instantiation names the script's functions, which the body omits.
 					...(scriptDeclarations ? [scriptDeclarations.functions] : []),

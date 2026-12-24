@@ -1797,9 +1797,15 @@ class BuildRun {
 			// One file can be several modules, such as a module, a script and data.
 			const dirty = previous.modules.filter((module) => changed.includes(module.path));
 			const sources = new Set(dirty.map((module) => module.path));
+			const manifest = (file: string) => path.basename(file) === "package.json";
+			const linkedManifests = new Set(
+				previous.resolutions
+					.filter((entry) => manifest(entry.path))
+					.map((entry) => entry.real),
+			);
 			// A manifest decides more than the module that imports it as data.
 			const others = changed.filter(
-				(file) => !sources.has(file) || path.basename(file) === "package.json",
+				(file) => !sources.has(file) || manifest(file) || linkedManifests.has(file),
 			);
 			if (others.length === 0) return await this.#incremental(previous, dirty);
 			trace.details.rediscoverBecause = others;
@@ -5034,7 +5040,7 @@ function graphChange(
 			before.queries.some((query) => !after.queries!.includes(query)))
 	)
 		return `${id} no longer resolves what it did`;
-	if (changedExports(before.exports, after.exports).size === 0) return undefined;
+	if (sameExports(before.exports, after.exports)) return undefined;
 	// The entry's launcher gives a namespace object every export of its module, also that
 	// of a module a thread starts with, which no import names.
 	if (program.namespaces || startsThread(before.role)) return `exports of ${id} changed`;
@@ -5526,23 +5532,18 @@ function withLists<T>(
 }
 
 /**
- * Export names whose interface an importer compiles against changed: added, removed,
- * or of another kind or symbol. A constant's value is a fact of its own, which
- * reopens its readers when it changes, so a changed definition alone counts here
- * only when it changes the kind.
+ * Whether two revisions of a module export the same names, each with the interface that an
+ * importer compiles against. A constant's value is a fact of its own, which reopens its
+ * readers when it changes, so a changed definition alone counts here only when it changes
+ * the kind.
  */
-function changedExports(
+function sameExports(
 	before: ModuleOutline["exports"],
 	after: ModuleOutline["exports"],
-): Set<string> {
-	const previous = new Map(before.map((entry) => [entry.name, exportShape(entry)]));
-	const names = new Set<string>();
-	for (const entry of after) {
-		if (previous.get(entry.name) !== exportShape(entry)) names.add(entry.name);
-		previous.delete(entry.name);
-	}
-	for (const name of previous.keys()) names.add(name);
-	return names;
+): boolean {
+	const shapes = (exports: ModuleOutline["exports"]) =>
+		exports.map((entry) => JSON.stringify([entry.name, exportShape(entry)])).sort();
+	return sameList(shapes(before), shapes(after));
 }
 
 function hasComplexExports(exports: ModuleOutline["exports"]): boolean {
