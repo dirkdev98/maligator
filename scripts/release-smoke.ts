@@ -153,44 +153,91 @@ const files = (directory: string) =>
 			.map(({ name }) => [name, readFileSync(path.join(directory, name), "utf8")]),
 	);
 
-/** Building for another machine adds its runtime once, and then needs no package manager. */
-async function checkOtherTargets(manager: PackageManager): Promise<void> {
-	const directory = await installed(manager);
-	const target = PACK_TARGETS.find((candidate) => candidate !== host);
-	assert.ok(target);
-	const name = runtimePackageName(target);
-	writeFileSync(
-		path.join(directory, "maligator.build.ts"),
-		`import { writeFileSync } from "node:fs";
+/**
+ * Building for another machine adds its runtime once, and then needs no package manager.
+ * `member` is the directory of the project below the root of its workspace, if it has one.
+ */
+async function checkOtherTargets(manager: PackageManager, member = ""): Promise<void> {
+	const manifest = (settings: object) =>
+		`${JSON.stringify({ name: "other", version: "1.0.0", private: true, ...settings }, null, 2)}\n`;
+	const workspace = project(`${manager.name} targets ${member}`, {
+		...registrySettings(registry),
+		"package.json": manifest({
+			devDependencies: { [LAUNCHER_PACKAGE]: MALIGATOR_VERSION },
+			...(member === "" ? {} : { workspaces: [member] }),
+		}),
+		...(member === ""
+			? {}
+			: {
+					"pnpm-workspace.yaml": `packages: [${member}]\n`,
+					[`${member}/package.json`]: manifest({ name: "member" }),
+				}),
+		[path.join(member, "maligator.build.ts")]: `import { writeFileSync } from "node:fs";
 writeFileSync("config-ran", "");
 export default { entry: "main.mts" };
 `,
-	);
-	writeFileSync(path.join(directory, "main.mts"), 'console.log("built");\n');
+		[path.join(member, "main.mts")]: 'console.log("built");\n',
+	});
+	const directory = path.join(workspace, member);
+	await command(manager.name, ["install"], {
+		cwd: workspace,
+		env: environment(manager.name, { YARN_ENABLE_SCRIPTS: "0" }),
+	});
+	const target = PACK_TARGETS.find((candidate) => candidate !== host);
+	assert.ok(target);
+	const name = runtimePackageName(target);
 	const build = async (named: string, overrides: NodeJS.ProcessEnv = {}) =>
-		await command(launcherOf(directory), ["build", "--target", target, "--name", named], {
+		await command(launcherOf(workspace), ["build", "--target", target, "--name", named], {
 			cwd: directory,
 			env: environment(manager.name, overrides),
 		});
-	const before = files(directory);
+	const state = () => ({ root: files(workspace), project: files(directory) });
+	const before = state();
 	await assert.rejects(build("ci", { CI: "true" }), ({ message }: Error) => {
 		assert.ok(message.includes(`${name}@${MALIGATOR_VERSION}`), message);
 		return true;
 	});
-	assert.deepEqual(files(directory), before);
+	assert.deepEqual(state(), before);
 	const builds = await Promise.all([build("first"), build("second")]);
 	assert.equal(
 		builds.filter(({ stderr }) => stderr.includes(`Installing ${name}@`)).length,
 		1,
 	);
-	const after = files(directory);
-	assert.ok(after["package.json"]?.includes(name), "package.json misses the runtime");
-	assert.ok(after[manager.lockfile]?.includes(name), "the lockfile misses the runtime");
+	const after = state();
+	assert.ok(
+		after.project["package.json"]?.includes(name),
+		"package.json misses the runtime",
+	);
+	assert.ok(
+		after.root[manager.lockfile]?.includes(name),
+		"the lockfile misses the runtime",
+	);
+	if (member !== "")
+		assert.equal(after.root["package.json"], before.root["package.json"]);
 	const asked = registry.requests.length;
 	// pnpm's own launcher script needs the system's shell tools.
 	await build("alone", { PATH: `${nodeOnly}:/usr/bin:/bin` });
 	assert.equal(registry.requests.length, asked);
-	assert.deepEqual(files(directory), after);
+	assert.deepEqual(state(), after);
+}
+
+/** Yarn's Plug'n'Play keeps packages where the compiler can't read them, which is said at once. */
+async function checkPlugAndPlay(): Promise<void> {
+	const settings = registrySettings(registry);
+	const directory = project("plug and play", {
+		...settings,
+		".yarnrc.yml": settings[".yarnrc.yml"]!.replace("node-modules", "pnp"),
+		"package.json": '{ "name": "smoke", "version": "1.0.0", "private": true }\n',
+		"yarn.lock": "",
+		"main.mts": 'console.log("never");\n',
+	});
+	const yarn = async (...args: ReadonlyArray<string>) =>
+		await command("yarn", args, { cwd: directory, env: environment("plug and play") });
+	await yarn("add", "--dev", version);
+	await assert.rejects(yarn("maligator", "run", "main.mts"), ({ message }: Error) => {
+		assert.match(message, /^error: .*Plug'n'Play, so set "nodeLinker: node-modules" /m);
+		return true;
+	});
 }
 
 /** The archive holds a whole installation, which needs nothing from the machine. */
@@ -289,8 +336,13 @@ const checks: ReadonlyArray<readonly [string, () => Promise<void>]> = [
 					`adds the runtime of another machine with ${manager.name}`,
 					() => checkOtherTargets(manager),
 				],
+				[
+					`adds the runtime of another machine in a workspace of ${manager.name}`,
+					() => checkOtherTargets(manager, "packages/app"),
+				],
 			] as const,
 	),
+	["says what to do under Yarn's Plug'n'Play", checkPlugAndPlay],
 	["runs from the archive without a PATH", checkArchive],
 	["rebuilds itself alone", () => checkSelfBuild(["--jobs", "1"])],
 	["rebuilds itself with helpers", () => checkSelfBuild([])],

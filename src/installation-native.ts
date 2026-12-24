@@ -4,7 +4,7 @@ import { LICENSE_FILES } from "./build-artifact.ts";
 import { setCacheMaintenanceCommand } from "./cache-management.ts";
 import type { CliInstallation } from "./cli-commands.ts";
 import type { PackTarget } from "./driver/pack.ts";
-import { ensureRuntimePackage } from "./runtime-install.ts";
+import { ensureRuntimePackage, hostRuntimeRemedy } from "./runtime-install.ts";
 import { findRuntimePackage, packOf, runtimePackageName } from "./runtime-package.ts";
 import { nativeRustTarget } from "./toolchain.ts";
 import { MALIGATOR_VERSION } from "./version.ts";
@@ -32,6 +32,7 @@ export function cliInstallation(): CliInstallation {
 		runtimePack({
 			target,
 			projectRoot,
+			environment,
 			sanitizer,
 			profileEnabled,
 			primordials,
@@ -48,7 +49,7 @@ export function cliInstallation(): CliInstallation {
 				const missing = `${needed} is not installed${other === undefined ? "" : `, only version ${other} is`}`;
 				throw new ApplicationBuildError(
 					target === host
-						? `${missing}; install Maligator again, with optional dependencies`
+						? `${missing}; ${hostRuntimeRemedy(projectRoot, environment)}`
 						: `${missing}; 'maligator build --target ${target}' adds it to a project`,
 				);
 			}

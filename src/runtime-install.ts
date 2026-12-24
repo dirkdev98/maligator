@@ -91,6 +91,19 @@ function install(
 		);
 }
 
+const PLUG_N_PLAY = `Maligator can't read packages under Yarn's Plug'n'Play, so set "nodeLinker: node-modules" in .yarnrc.yml, run 'yarn install' and build again`;
+
+/** What to do about the host's own runtime, which every installation brings, when it isn't found. */
+export function hostRuntimeRemedy(
+	projectRoot: string,
+	environment: NodeJS.ProcessEnv,
+): string {
+	const detected = detectPackageManager(projectRoot, environment);
+	return detected.kind === "unsupported" && detected.reason === "plug-n-play"
+		? PLUG_N_PLAY
+		: "install Maligator again, with optional dependencies";
+}
+
 /** What keeps a project's package manager from being run, and what to do instead. */
 function obstacle(
 	detected: Exclude<PackageManagerDetection, { kind: "found" }>,
@@ -107,7 +120,7 @@ function obstacle(
 			return `${files.join(" and ")} name different package managers, so set "packageManager" in package.json or add the package yourself`;
 		case "unsupported":
 			return detected.reason === "plug-n-play"
-				? `Maligator can't read packages under Yarn's Plug'n'Play, so set "nodeLinker: node-modules" in .yarnrc.yml, run 'yarn install' and build again`
+				? PLUG_N_PLAY
 				: detected.reason === "yarn-2-scripts" ||
 					  detected.reason === "unknown-yarn-version"
 					? `this project's Yarn can't add it without running install scripts, so run 'yarn add --dev --exact ${spec}' yourself`
