@@ -78,25 +78,30 @@ describe.skipIf(hostTarget !== "aarch64-apple-darwin")(
 			).toThrow("must compile with the runtime's Clang profile");
 		});
 
-		it("refuses to release a default pack with a function that changed since training", () => {
-			const changed = "mal_vm_binary_op";
-			const profile = path.join(scratch, "stale.proftext");
-			writeFileSync(
-				profile,
-				formatProfile(
-					parseProfile(
-						readFileSync(path.join(runtimeDirectory, RUNTIME_PROFILE_FILE), "utf8"),
-					).map((entry) => (entry.name === changed ? { ...entry, hash: "1" } : entry)),
-				),
-			);
-			expect(() =>
-				preparePack({
-					store,
-					release: true,
-					clangProfile: { kind: "use", path: profile },
-				}),
-			).toThrow(new RegExp(`is older than the runtime[^]* ${changed}(?:\\n|$)`));
-		});
+		it(
+			"refuses to release a default pack with a function that changed since training",
+			() => {
+				const changed = "mal_vm_binary_op";
+				const profile = path.join(scratch, "stale.proftext");
+				writeFileSync(
+					profile,
+					formatProfile(
+						parseProfile(
+							readFileSync(path.join(runtimeDirectory, RUNTIME_PROFILE_FILE), "utf8"),
+						).map((entry) => (entry.name === changed ? { ...entry, hash: "1" } : entry)),
+					),
+				);
+				expect(() =>
+					preparePack({
+						store,
+						release: true,
+						clangProfile: { kind: "use", path: profile },
+					}),
+				).toThrow(new RegExp(`is older than the runtime[^]* ${changed}(?:\\n|$)`));
+				// The counts are judged after the whole runtime is compiled.
+			},
+			PREPARE_TIMEOUT_MS,
+		);
 
 		it("reuses the prepared pack for an unchanged runtime", () => {
 			const again = preparePack({ store });
