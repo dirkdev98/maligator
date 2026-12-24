@@ -5,7 +5,6 @@
 const prepareDescriptor = Object.getOwnPropertyDescriptor(Error, "prepareStackTrace");
 const limitDescriptor = Object.getOwnPropertyDescriptor(Error, "stackTraceLimit");
 if (
-	!Object.isFrozen(Error) ||
 	prepareDescriptor === undefined ||
 	typeof prepareDescriptor.get !== "function" ||
 	typeof prepareDescriptor.set !== "function" ||
@@ -15,7 +14,7 @@ if (
 	typeof limitDescriptor.set !== "function" ||
 	limitDescriptor.configurable !== false
 ) {
-	throw new Error("locked Node Error hooks are not physically frozen accessors");
+	throw new Error("locked Node Error hooks are not permanent accessors");
 }
 
 Error.prepareStackTrace = undefined;

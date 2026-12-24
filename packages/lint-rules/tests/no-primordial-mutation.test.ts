@@ -23,6 +23,10 @@ new RuleTester().run("no-primordial-mutation", noPrimordialMutation, {
 			code: "Error.stackTraceLimit = 50;\nError.prepareStackTrace = (error, frames) => frames;",
 		},
 		{
+			name: "properties added to a built-in function, constructor or namespace",
+			code: 'Math.clamp = clamp;\nMath.seed++;\nNumber.count += 1;\nMath.clamp.limits = {};\ndelete Math.clamp;\nObject.defineProperty(Reflect, "getMetadata", { value: get });\nObject.assign(Math, helpers, { lerp });',
+		},
+		{
 			name: "a local binding named like a built-in is not the built-in",
 			code: "function install(Math) {\n\tMath.clamp = clamp;\n}\nconst Map = createMap();\nMap.prototype.extra = 1;",
 		},
@@ -43,8 +47,13 @@ new RuleTester().run("no-primordial-mutation", noPrimordialMutation, {
 			})),
 		},
 		{
-			name: "a helper added to a built-in",
-			code: "Math.clamp = (value) => value;\nJSON.parseSafe = parse;",
+			name: "a method of a built-in replaced, also where it is inherited",
+			code: "Math.max = max;\nJSON.stringify = stringify;\nTypeError.captureStackTrace = capture;",
+			errors: locked(3),
+		},
+		{
+			name: "a name the runtime looks up on every object",
+			code: "Math.then = resolve;\nReflect.toJSON = serialize;",
 			errors: locked(2),
 		},
 		{
@@ -54,7 +63,7 @@ new RuleTester().run("no-primordial-mutation", noPrimordialMutation, {
 		},
 		{
 			name: "a compound assignment or update",
-			code: "Number.count += 1;\nMath.seed++;",
+			code: "Number.MAX_VALUE += 1;\nMath.PI++;",
 			errors: locked(2),
 		},
 		{
@@ -82,8 +91,8 @@ new RuleTester().run("no-primordial-mutation", noPrimordialMutation, {
 			],
 		},
 		{
-			name: "a reflected definition targets its first argument",
-			code: 'Object.defineProperty(Array.prototype, "last", { get() {} });\nObject.assign(Math, helpers);\nReflect.setPrototypeOf(JSON, null);',
+			name: "a reflected change of a prototype or of what a built-in holds",
+			code: 'Object.defineProperty(Array.prototype, "last", { get() {} });\nObject.assign(Math, { clamp, max });\nReflect.setPrototypeOf(JSON, null);',
 			errors: [
 				{
 					messageId: "locked",
@@ -91,7 +100,7 @@ new RuleTester().run("no-primordial-mutation", noPrimordialMutation, {
 				},
 				{
 					messageId: "locked",
-					data: { target: "Math", operation: "`Object.assign` call" },
+					data: { target: "Math.max", operation: "`Object.assign` call" },
 				},
 				{
 					messageId: "locked",
@@ -128,7 +137,7 @@ new RuleTester().run("no-primordial-mutation", noPrimordialMutation, {
 		},
 		{
 			name: "type assertions are erased",
-			code: '(Math as unknown as { clamp: unknown }).clamp = clamp;\nObject.prototype!.extra = 1;\nObject.defineProperty(Array.prototype as object, "last", {});',
+			code: '(Math as unknown as { max: unknown }).max = max;\nObject.prototype!.extra = 1;\nObject.defineProperty(Array.prototype as object, "last", {});',
 			errors: locked(3),
 			...typescript,
 		},

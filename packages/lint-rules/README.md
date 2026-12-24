@@ -18,7 +18,7 @@ The preset enables Oxlint's default plugins plus `import`, the plugin's default 
 and these Oxlint rules:
 
 - `no-eval`, `no-new-func` and `no-extend-native`. The default closed-world build
-  rejects what they report: runtime eval throws, and built-in objects are locked. The
+  rejects what they report: runtime eval throws, and built-in prototypes are locked. The
   open-world build that allows them gives up the optimizations that rely on locked
   built-ins and known source.
 - `import/no-dynamic-require` for `require()` and `import()`. A computed `require`
@@ -114,13 +114,15 @@ objects they cannot see created.
 
 ### `maligator/no-primordial-mutation`
 
-- **Reports** an assignment, update or `delete` on a built-in global or a path from it,
-  such as `Math.clamp = clamp`, and the same change through `Object.defineProperty`,
-  `Object.assign`, `Reflect.set` and similar calls. It reports what the build's
-  locked-primordial warning reports, which allows Node's `Error.prepareStackTrace` and
-  `Error.stackTraceLimit` hooks.
+- **Reports** replacing or deleting what a built-in holds, such as `Math.max = max`, and
+  adding to a built-in prototype, by assignment, update or `delete` and through
+  `Object.defineProperty`, `Object.assign`, `Reflect.set` and similar calls. A new
+  property on a built-in function, constructor or namespace, such as `Math.clamp`, is
+  fine unless its name is one the runtime looks up on every object, such as `then` or
+  `toJSON`. The rule allows Node's `Error.prepareStackTrace` and `Error.stackTraceLimit`
+  hooks.
 - **Why:** the default build locks built-ins, so these writes throw a `TypeError` at
-  runtime, while the build only warns. Oxlint's `no-extend-native` covers
+  runtime, and the build does not warn. Oxlint's `no-extend-native` covers
   `X.prototype` writes only.
 - **Instead,** export your own function from a module, or wrap the built-in in one.
 - **Fine when** the build sets `engine.primordials: "mutable"` to patch built-ins on

@@ -149,6 +149,17 @@ static bool mal_watched_key_changes_identity(const MalObject *object, MalKey key
     return prototype != nullptr && mal_object_resolve_property(prototype, key).found;
 }
 
+bool mal_object_refuses_addition(const MalObject *object, MalKey key) {
+    if (!object->primordial_locked) return false;
+    if (object->primordial_closed) return true;
+    if (!mal_watched_key_changes_identity(object, key)) return false;
+    // Nothing relies on what the program itself added further up, such as to Error
+    // when the object is TypeError, so shadowing that is an ordinary addition.
+    const MalObject *prototype = mal_object_prototype(object);
+    return prototype == nullptr ||
+        !(mal_object_resolve_property(prototype, key).desc.flags & MAL_PROPERTY_ADDED);
+}
+
 void mal_invalidate_watched_key(const MalObject *object, MalKey key) {
     MalVm *vm = mal_vm_from_heap(mal_gc_current_heap());
     MalSemanticEpochs *epochs = &vm->semantic_epochs;
@@ -283,11 +294,12 @@ static bool mal_object_shapes_private(const MalObject *object) {
 /**
  * A new string-keyed data property can join the shape: no table string precedes it.
  * A dictionary-mode object always has a public table, so only a symbol-only one
- * needs the sentinel comparison.
+ * needs the sentinel comparison. A locked built-in keeps additions in its table,
+ * since a shape has no room for MAL_PROPERTY_ADDED.
  */
 static bool mal_object_shapes_strings(const MalObject *object) {
-    return !mal_object_has_public_overflow(object) ||
-        (mal_object_strings_shaped(object) && object->shape != mal_shape_dictionary_empty());
+    return !object->primordial_locked && (!mal_object_has_public_overflow(object) ||
+        (mal_object_strings_shaped(object) && object->shape != mal_shape_dictionary_empty()));
 }
 
 /** Whether a symbol `key` may be in a shape: a private name or a retained public symbol. */
@@ -848,6 +860,15 @@ static bool mal_object_shapes_attributed_data(
 }
 
 MalDefineOwnStatus mal_object_define_own(MalObject *object, MalKey key, const MalPropertyDesc *desc) {
+    MalPropertyDesc added;
+    if (object->primordial_locked &&
+        !(key.kind == MAL_KEY_SYMBOL && mal_symbol_is_private(mal_value_to_symbol(key.value))) &&
+        !mal_object_get_own(object, key).present) {
+        if (mal_object_refuses_addition(object, key)) return MAL_DEFINE_OWN_REJECTED;
+        added = *desc;
+        added.flags |= MAL_PROPERTY_ADDED;
+        desc = &added;
+    }
     mal_object_note_prototype_mutation(object);
     // Defining an integer-index property on a watched prototype (%Array.prototype% or
     // %Object.prototype%) dirties the fast-elements protector — an inherited indexed
@@ -1387,12 +1408,13 @@ void mal_object_note_added_property(const MalObject *object, const MalShape *sha
     if (mal_object_set_is_cacheable(object, key)) mal_object_record_add(object, shape, key);
 }
 
-static void mal_object_set_new_own(MalObject *object, MalKey key, MalValue value) {
+static bool mal_object_set_new_own(MalObject *object, MalKey key, MalValue value) {
     bool cacheable = mal_object_set_is_cacheable(object, key);
     const MalShape *shape = object->shape;
     MalPropertyDesc desc = mal_object_data_desc(value, MAL_DEFAULT_DATA_FLAGS);
-    mal_object_define_own(object, key, &desc);
+    if (mal_object_define_own(object, key, &desc) != MAL_DEFINE_OWN_APPLIED) return false;
     if (cacheable) mal_object_record_add(object, shape, key);
+    return true;
 }
 
 static __attribute__((noinline)) bool mal_object_set_slow(MalObject *object, MalKey key, MalValue value) {
@@ -1410,8 +1432,7 @@ static __attribute__((noinline)) bool mal_object_set_slow(MalObject *object, Mal
             return false;
         }
 
-        mal_object_set_new_own(object, key, value);
-        return true;
+        return mal_object_set_new_own(object, key, value);
     }
 
     if (mal_object_desc_is_accessor(resolution.desc)) {
@@ -1427,8 +1448,7 @@ static __attribute__((noinline)) bool mal_object_set_slow(MalObject *object, Mal
             return false;
         }
 
-        mal_object_set_new_own(object, key, value);
-        return true;
+        return mal_object_set_new_own(object, key, value);
     }
 
     // Own writable data property. Fast path: write the inline slot directly.

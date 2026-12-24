@@ -77,6 +77,8 @@ const PRIMORDIAL_GLOBALS = new Set([
 const PRIMITIVE_GLOBALS = new Set(["NaN", "Infinity", "undefined"]);
 // Node's stack trace hooks: the runtime gives them setters that accept assignment.
 const ERROR_HOOKS = new Set(["Error.prepareStackTrace", "Error.stackTraceLimit"]);
+// Names the runtime itself looks up on any object, which the lock keeps absent.
+const PROTOCOL_NAMES = new Set(["then", "toJSON", "return", "throw"]);
 const REFLECTED_MUTATORS = new Set([
 	"Object.assign",
 	"Object.defineProperty",
@@ -109,13 +111,49 @@ const MUTATING_METHODS = new Set([
 ]);
 
 /**
- * A path from a primordial global, such as `Array.prototype`. An object's
- * properties are locked; a binding, such as `NaN` or `globalThis`, has none
- * worth following.
+ * A path from a primordial global, such as `Array.prototype`. An object holds locked
+ * properties; a binding, such as `NaN` or `globalThis`, has none worth following.
  */
 interface Primordial {
 	display: string;
 	kind: "binding" | "object";
+	/** What the path holds in the process that lints, if it is a data property there. */
+	value: unknown;
+	/** The object that the last name of the path is a property of, unless a global. */
+	owner?: Primordial;
+	name: string;
+}
+
+function isObject(value: unknown): value is object {
+	return (typeof value === "object" && value !== null) || typeof value === "function";
+}
+
+/** The value of an own data property. A getter such as `Map.prototype.size` may throw. */
+function ownValue(object: unknown, name: string): unknown {
+	return isObject(object)
+		? Reflect.getOwnPropertyDescriptor(object, name)?.value
+		: undefined;
+}
+
+function globalValue(name: string): unknown {
+	// oxlint-disable-next-line maligator/no-dynamic-global-access -- Oxlint runs this in Node.
+	return ownValue(globalThis, name);
+}
+
+/**
+ * Whether the lock refuses to write `name` on `owner`: a built-in prototype takes no
+ * property at all, any other built-in takes the names it neither has nor inherits.
+ */
+function refusesWrite(owner: Primordial, name: string): boolean {
+	if (!isObject(owner.value)) return false;
+	return owner.name === "prototype" || PROTOCOL_NAMES.has(name) || name in owner.value;
+}
+
+function refusesDelete(owner: Primordial, name: string): boolean {
+	return (
+		ERROR_HOOKS.has(`${owner.display}.${name}`) ||
+		(isObject(owner.value) && Object.hasOwn(owner.value, name))
+	);
 }
 
 /**
@@ -131,11 +169,6 @@ function globalName(context: Context, node: AnyNode): string | undefined {
 		: undefined;
 }
 
-/**
- * The primordial path `node` reads, mirroring `primordialReference` in the
- * compiler. Its display is also what the compiler's `mutationTarget` and
- * `callPath` produce for every target and callee they can report.
- */
 function primordial(context: Context, node: AnyNode): Primordial | undefined {
 	const expression = stripTypeSyntax(node);
 	const name = globalName(context, expression);
@@ -143,6 +176,8 @@ function primordial(context: Context, node: AnyNode): Primordial | undefined {
 		return {
 			display: name,
 			kind: name === "globalThis" || PRIMITIVE_GLOBALS.has(name) ? "binding" : "object",
+			value: globalValue(name),
+			name,
 		};
 	}
 	if (expression.type !== "MemberExpression") return undefined;
@@ -155,12 +190,46 @@ function primordial(context: Context, node: AnyNode): Primordial | undefined {
 			? {
 					display: `globalThis.${property}`,
 					kind: PRIMITIVE_GLOBALS.has(property) ? "binding" : "object",
+					value: globalValue(property),
+					name: property,
 				}
 			: undefined;
 	}
 	return object.kind === "object"
-		? { display: `${object.display}.${property}`, kind: "object" }
+		? {
+				display: `${object.display}.${property}`,
+				kind: "object",
+				value: ownValue(object.value, property),
+				owner: object,
+				name: property,
+			}
 		: undefined;
+}
+
+function literalString(node: AnyNode | undefined): string | undefined {
+	if (node === undefined) return undefined;
+	const key = stripTypeSyntax(node);
+	return key.type === "Literal" && typeof key.value === "string" ? key.value : undefined;
+}
+
+/** The names a reflected mutator writes, as far as its arguments spell them out. */
+function writtenNames(call: AstNode<"CallExpression">, path: string): Array<string> {
+	if (path !== "Object.assign" && path !== "Object.defineProperties") {
+		const name = literalString(call.arguments[1]);
+		return name === undefined ? [] : [name];
+	}
+	return call.arguments.slice(1).flatMap((argument) => {
+		const source = stripTypeSyntax(argument);
+		if (source.type !== "ObjectExpression") return [];
+		return source.properties.flatMap((property) => {
+			if (property.type !== "Property" || property.computed) return [];
+			const name =
+				property.key.type === "Identifier"
+					? property.key.name
+					: literalString(property.key);
+			return name === undefined ? [] : [name];
+		});
+	});
 }
 
 /** The locked target a reflected mutator's arguments name. */
@@ -169,32 +238,33 @@ function reflectedTarget(
 	call: AstNode<"CallExpression">,
 	path: string,
 ): string | undefined {
-	const [argument, key] = call.arguments;
+	const [argument] = call.arguments;
 	if (argument === undefined || argument.type === "SpreadElement") return undefined;
 	const target = primordial(context, argument);
-	if (target?.kind === "object") return target.display;
-	if (
-		target?.display !== "globalThis" ||
-		!GLOBAL_KEY_MUTATORS.has(path) ||
-		key === undefined ||
-		key.type === "SpreadElement"
-	)
-		return undefined;
-	const name = stripTypeSyntax(key);
-	return name.type === "Literal" &&
-		typeof name.value === "string" &&
-		PRIMORDIAL_GLOBALS.has(name.value)
-		? `globalThis.${name.value}`
-		: undefined;
+	if (target === undefined) return undefined;
+	const names = writtenNames(call, path);
+	if (target.display === "globalThis") {
+		const name = GLOBAL_KEY_MUTATORS.has(path)
+			? names.find((candidate) => PRIMORDIAL_GLOBALS.has(candidate))
+			: undefined;
+		return name === undefined ? undefined : `globalThis.${name}`;
+	}
+	if (target.kind === "binding" || !isObject(target.value)) return undefined;
+	if (path.endsWith(".setPrototypeOf")) return target.display;
+	const deletes = path === "Reflect.deleteProperty";
+	if (!deletes && target.name === "prototype") return target.display;
+	const refuses = deletes ? refusesDelete : refusesWrite;
+	const name = names.find((candidate) => refuses(target, candidate));
+	return name === undefined ? undefined : `${target.display}.${name}`;
 }
 
 /**
- * The default build locks built-ins (`engine.primordials: "locked"`), so a write
- * to one throws "Cannot assign locked primordial property" at run time, while the
- * build only warns. This rule reports what that build warning reports, from
- * `src/compiler/frontend/primordial-diagnostics.ts`: assignments, deletes,
- * reflected definitions and in-place array methods on a primordial global or
- * a path from it. Oxlint's `no-extend-native` covers `X.prototype` writes only.
+ * The default build locks built-ins (`engine.primordials: "locked"`), so changing what
+ * a built-in holds, or adding to a built-in prototype, throws "Cannot assign locked
+ * primordial property" at run time, and the build does not warn. Other additions, such
+ * as `Math.clamp`, work as in Node and are not reported. Which names a built-in holds
+ * comes from the process that lints. Oxlint's `no-extend-native` covers `X.prototype`
+ * writes only.
  */
 export const noPrimordialMutation: Rule = {
 	meta: {
@@ -212,9 +282,10 @@ export const noPrimordialMutation: Rule = {
 			context.report({ node, messageId: "locked", data: { target, operation } });
 		}
 		function reportAssignment(node: AnyNode, left: AnyNode): void {
-			const target = primordial(context, left)?.display;
-			if (target !== undefined && !ERROR_HOOKS.has(target))
-				report(node, target, "assignment");
+			const target = primordial(context, left);
+			if (target === undefined || ERROR_HOOKS.has(target.display)) return;
+			if (target.owner === undefined || refusesWrite(target.owner, target.name))
+				report(node, target.display, "assignment");
 		}
 		return {
 			AssignmentExpression(assignment) {
@@ -225,8 +296,10 @@ export const noPrimordialMutation: Rule = {
 			},
 			UnaryExpression(unary) {
 				if (unary.operator !== "delete") return;
-				const target = primordial(context, unary.argument)?.display;
-				if (target !== undefined) report(unary, target, "delete");
+				const target = primordial(context, unary.argument);
+				if (target === undefined) return;
+				if (target.owner === undefined || refusesDelete(target.owner, target.name))
+					report(unary, target.display, "delete");
 			},
 			CallExpression(call) {
 				const callee = stripTypeSyntax(call.callee);

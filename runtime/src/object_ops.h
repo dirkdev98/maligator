@@ -178,6 +178,12 @@ void mal_invalidate_array_elements_protector(void);
 
 /** A define, store, or delete of `key`: breaks the protectors whose lookups reach it. */
 void mal_invalidate_watched_key(const MalObject *object, MalKey key);
+/**
+ * Whether `object` is a locked built-in that may not gain `key`, which it doesn't
+ * have yet: a prototype, or a name that changes what an existing lookup finds.
+ * Locked code reads those without a guard.
+ */
+bool mal_object_refuses_addition(const MalObject *object, MalKey key);
 /** Integrity changes keep every [[Get]] result, so only the watched-objects protector breaks. */
 void mal_invalidate_watched_attributes(void);
 /** Reparenting, or any change no key classifies, breaks every watched protector. */

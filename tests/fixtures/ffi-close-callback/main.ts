@@ -96,7 +96,6 @@ Object.defineProperty(Array.prototype, "0", {
 try {
 	c.close_now(poisoned, () => {});
 } finally {
-	// oxlint-disable-next-line maligator/no-primordial-mutation -- Restores the patched prototype.
 	delete (Array.prototype as unknown as Record<string, unknown>)["0"];
 }
 refuses(() => c.close_read(poisoned));

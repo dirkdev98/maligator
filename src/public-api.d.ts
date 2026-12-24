@@ -499,7 +499,9 @@ export interface MaligatorBuildConfig {
 		conditions?: Array<string>;
 	};
 	engine?: {
-		/** Lock built-in objects for the entire build. Mutable is intended for compatibility experiments.
+		/** Lock built-in objects for the entire build. A program can still add properties to
+		 * built-in functions, constructors and namespaces, but not to built-in prototypes, and
+		 * it can't change the originals. Mutable is intended for compatibility experiments.
 		 * @default "locked"
 		 */
 		primordials?: "locked" | "mutable";

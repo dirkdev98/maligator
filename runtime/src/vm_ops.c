@@ -7179,15 +7179,13 @@ static bool mal_vm_array_set_length(MalVm *vm, MalArrayObject *array, MalValue v
     return mal_array_object_length(array) == new_length;
 }
 
-static bool mal_vm_locked_primordial_allows_set(
-    MalValue target, MalKey key
-) {
-    MalPropertyLookup own =
-        mal_object_get_own(mal_value_to_object(target), key);
-    return own.present &&
-        (own.desc.flags & MAL_PROPERTY_ACCESSOR) &&
-        (own.desc.flags & MAL_PROPERTY_LOCKED_SETTER) &&
-        mal_value_is_callable(own.desc.setter);
+static bool mal_vm_locked_primordial_refuses_set(const MalObject *object, MalKey key) {
+    MalPropertyLookup own = mal_object_get_own(object, key);
+    if (!own.present) return mal_object_refuses_addition(object, key);
+    if (own.desc.flags & MAL_PROPERTY_ADDED) return false;
+    return !(own.desc.flags & MAL_PROPERTY_ACCESSOR) ||
+        !(own.desc.flags & MAL_PROPERTY_LOCKED_SETTER) ||
+        !mal_value_is_callable(own.desc.setter);
 }
 
 bool mal_vm_set_process_env(MalVm *vm, MalValue env, MalKey key, MalValue value) {
@@ -7264,7 +7262,7 @@ bool mal_vm_set_property(MalVm *vm, MalValue target, MalKey key, MalValue value,
     if (target == receiver && mal_value_is_object(target)) {
         MalObject *object = mal_value_to_object(target);
         if (mal_object_is_locked_primordial(object) &&
-            !mal_vm_locked_primordial_allows_set(target, key)) {
+            mal_vm_locked_primordial_refuses_set(object, key)) {
             mal_primordials_throw_property_mutation(
                 vm, "Cannot assign locked primordial property '", key);
             return false;
@@ -7491,9 +7489,11 @@ bool mal_vm_delete_property(MalVm *vm, MalValue object_value, MalKey key) {
             return false;
         }
         if (!present) return true;
-        mal_primordials_throw_property_mutation(
-            vm, "Cannot delete locked primordial property '", key);
-        return false;
+        if (!(desc.flags & MAL_PROPERTY_ADDED)) {
+            mal_primordials_throw_property_mutation(
+                vm, "Cannot delete locked primordial property '", key);
+            return false;
+        }
     }
 
     MalPropertyLookup ordinary_own = mal_object_get_own(object, key);
@@ -9856,10 +9856,11 @@ static void mal_vm_op_store_object_property_ic(
         }
         // A shape symbol is added here only where define_own would shape it: an
         // ordinary object without a public table, which can hold no older symbol.
-        if (idx < 0 && object->extensible &&
+        // A locked built-in's additions need define_own to accept and mark them.
+        if (idx < 0 && object->extensible && !object->primordial_locked &&
             (shape_symbol
                 ? object->header.type == MAL_HEAP_OBJECT && !object->is_arguments &&
-                    !object->watched_method_proto && !object->primordial_locked &&
+                    !object->watched_method_proto &&
                     !mal_object_has_public_overflow(object) &&
                     object->shape != mal_shape_dictionary_empty()
                 : !mal_object_has_public_overflow(object) ||
@@ -9880,7 +9881,7 @@ static void mal_vm_op_store_object_property_ic(
             mal_object_append_shaped_field(object, child, value);
             // Only sites already serving another key or shape read the table, and
             // every symbol site, since it fills no transition row.
-            if ((ic->shape != nullptr || shape_symbol) && !object->primordial_locked) {
+            if (ic->shape != nullptr || shape_symbol) {
                 mal_object_note_added_property(object, source, key);
             }
             if (!shape_symbol && mal_ic_record_transition(
@@ -10207,13 +10208,6 @@ static void mal_vm_op_store_property_keyed(
         if (!stored && strict) {
             mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot create property on a primitive");
         }
-        return;
-    }
-
-    if (mal_object_is_locked_primordial(mal_value_to_object(object_value)) &&
-        !mal_vm_locked_primordial_allows_set(object_value, key)) {
-        mal_primordials_throw_property_mutation(
-            vm, "Cannot assign locked primordial property '", key);
         return;
     }
 

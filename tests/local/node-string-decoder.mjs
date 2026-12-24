@@ -182,6 +182,20 @@ check(
 	derived instanceof StringDecoder && derived.write(Buffer.from("ok")) === "ok",
 );
 
+function LegacyDecoder(encoding) {
+	StringDecoder.call(this, encoding);
+}
+LegacyDecoder.prototype = Object.create(StringDecoder.prototype);
+const legacy = new LegacyDecoder("UTF-8");
+check(
+	"a call without new initializes its receiver",
+	legacy.encoding === "utf8" &&
+		Object.keys(legacy).includes("encoding") &&
+		legacy.write(Buffer.from([0xe2, 0x82])) === "" &&
+		legacy.write(Buffer.from([0xac])) === "€" &&
+		legacy.end() === "",
+);
+
 check(
 	"Node-compatible method descriptors",
 	StringDecoder.length === 1 &&
@@ -192,7 +206,7 @@ check(
 		Object.getOwnPropertyDescriptor(derived, "encoding").enumerable,
 );
 
-throwsTypeError("constructor requires new", () => StringDecoder("utf8"));
+throwsTypeError("a call without new or a receiver throws", () => StringDecoder("utf8"));
 throwsTypeError("unknown encoding rejects", () => new StringDecoder("wat"));
 throwsTypeError("write validates byte source", () => new StringDecoder().write({}));
 throwsTypeError("write checks receiver branding", () =>

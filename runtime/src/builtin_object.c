@@ -385,8 +385,11 @@ MalDefineOwnStatus mal_builtin_object_try_define_parsed(
     MalDefineOwnStatus status =
         mal_builtin_object_try_define_parsed_impl(vm, target, key, parsed, before);
     if (status == MAL_DEFINE_OWN_REJECTED &&
-        (mal_object_is_locked_primordial(target) ||
-         (before.present && mal_property_flags_locked_primordial(before.desc.flags))) &&
+        (before.present
+            ? mal_property_flags_locked_primordial(before.desc.flags) ||
+                (mal_object_is_locked_primordial(target) &&
+                 !(before.desc.flags & MAL_PROPERTY_ADDED))
+            : mal_object_refuses_addition(target, key)) &&
         vm->completion.kind != MAL_COMPLETION_THROW) {
         mal_primordials_throw_property_mutation(
             vm, "Cannot define locked primordial property '", key);

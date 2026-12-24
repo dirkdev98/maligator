@@ -416,8 +416,9 @@ static MalValue sd_constructor(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee
 ) {
-    (void) receiver;
-    if (mal_value_is_undefined(new_target)) {
+    // Node's constructor is a plain function, which older subclasses call on `this`.
+    bool initializes_receiver = mal_value_is_undefined(new_target);
+    if (initializes_receiver && !mal_value_is_object(receiver)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
                            "StringDecoder constructor requires 'new'");
         return mal_value_new_undefined();
@@ -430,24 +431,39 @@ static MalValue sd_constructor(
     }
 
     MalValue roots[] = {
-        mal_value_new_undefined(), mal_value_new_undefined(),
+        receiver, mal_value_new_undefined(),
         mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) canonical)),
         mal_native_function_object_get_slot(
             mal_value_to_native_function_object(callee), 0),
     };
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    MalObject *prototype;
-    if (!mal_vm_get_prototype_from_constructor(
-            vm, new_target, MAL_INTRINSIC_OBJECT_PROTOTYPE, &prototype)) {
-        mal_gc_unroot(&root);
-        return mal_value_new_undefined();
+    if (!initializes_receiver) {
+        MalObject *prototype;
+        if (!mal_vm_get_prototype_from_constructor(
+                vm, new_target, MAL_INTRINSIC_OBJECT_PROTOTYPE, &prototype)) {
+            mal_gc_unroot(&root);
+            return mal_value_new_undefined();
+        }
+        roots[0] = mal_value_from_object(prototype);
     }
-    roots[0] = mal_value_from_object(prototype);
     MalValue state_values[] = {mal_value_from_i32((i32) encoding), mal_value_from_i32(0)};
     roots[1] = mal_value_from_object(mal_object_new_shaped(
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]),
         sd_state_shape(vm), state_values, countof(state_values)));
+    if (initializes_receiver) {
+        MalPropertyDesc brand = mal_intrinsic_data_desc(roots[1], MAL_PROPERTY_WRITABLE);
+        if (mal_object_define_own(mal_value_to_object(roots[0]), sd_state_key(callee),
+                                  &brand) != MAL_DEFINE_OWN_APPLIED) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                               "StringDecoder cannot initialize this object");
+        } else {
+            mal_vm_set_property(vm, roots[0], sd_name_key(vm, "encoding"), roots[2],
+                                roots[0]);
+        }
+        mal_gc_unroot(&root);
+        return mal_value_new_undefined();
+    }
     MalValue decoder_values[] = {roots[1], roots[2]};
     roots[0] = mal_value_from_object(mal_object_new_shaped(
         &vm->heap, mal_value_to_object(roots[0]), sd_decoder_shape(vm, roots[3]),

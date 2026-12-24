@@ -24,11 +24,20 @@ typedef enum MalPropertyFlags {
      * receiver while direct writes to the primordial remain forbidden.
      */
     MAL_PROPERTY_SHADOW_WRITABLE = 1 << 5,
-    /** A physically locked host accessor whose setter remains callable. */
-    MAL_PROPERTY_LOCKED_SETTER = 1 << 6,
+    /**
+     * On an accessor the same bit marks a physically locked host accessor whose
+     * setter remains callable. A reader of either has to check the kind. Without the
+     * lock it is no flag, or redefining the accessor as data would leave the other mark.
+     */
+    MAL_PROPERTY_LOCKED_SETTER = MAL_PRIMORDIALS_LOCKED ? MAL_PROPERTY_SHADOW_WRITABLE : 0,
+    /**
+     * Internal marker for a property the program added to a locked built-in. The
+     * lock refuses changes to the object's other properties; this one follows the
+     * attributes the program gave it, which can equal those of a locked original.
+     */
+    MAL_PROPERTY_ADDED = 1 << 6,
     MAL_PROPERTY_INTERNAL_FLAGS =
-        MAL_PROPERTY_PRIMORDIAL | MAL_PROPERTY_SHADOW_WRITABLE |
-        MAL_PROPERTY_LOCKED_SETTER,
+        MAL_PROPERTY_PRIMORDIAL | MAL_PROPERTY_SHADOW_WRITABLE | MAL_PROPERTY_ADDED,
 } MalPropertyFlags;
 
 /** Whether `flags` mark a global binding that the locked primordial graph protects. */

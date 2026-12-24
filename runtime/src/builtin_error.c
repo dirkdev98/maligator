@@ -70,10 +70,10 @@ i32 mal_builtin_error_stack_trace_limit(MalVm *vm) {
     MalPropertyLookup limit = mal_object_get_own_static(
         vm, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ERROR_CONSTRUCTOR]), "stackTraceLimit");
     MalValue value = MAL_VALUE_UNDEFINED;
-    if (limit.present && (limit.desc.flags & MAL_PROPERTY_LOCKED_SETTER)) {
-        value = vm->intrinsics[MAL_INTRINSIC_ERROR_STACK_TRACE_LIMIT_VALUE];
-    } else if (limit.present && !(limit.desc.flags & MAL_PROPERTY_ACCESSOR)) {
+    if (limit.present && !(limit.desc.flags & MAL_PROPERTY_ACCESSOR)) {
         value = limit.desc.value;
+    } else if (limit.present && (limit.desc.flags & MAL_PROPERTY_LOCKED_SETTER)) {
+        value = vm->intrinsics[MAL_INTRINSIC_ERROR_STACK_TRACE_LIMIT_VALUE];
     }
     if (!mal_ops_is_number(value)) return -1;
     f64 number = mal_ops_number_as_f64(value);

@@ -121,27 +121,42 @@ void mal_primordials_throw_property_mutation(
 }
 
 #if MAL_PRIMORDIALS_LOCKED
-static void mal_primordials_lock_value(MalVm *vm, MalValue value);
+static void mal_primordials_lock_value(MalVm *vm, MalValue value, bool from_namespace);
 
-static void mal_primordials_lock_desc_values(MalVm *vm, const MalPropertyDesc *desc) {
+static void mal_primordials_lock_desc_values(
+    MalVm *vm, const MalPropertyDesc *desc, bool from_namespace
+) {
     if (desc->flags & MAL_PROPERTY_ACCESSOR) {
-        mal_primordials_lock_value(vm, desc->getter);
-        mal_primordials_lock_value(vm, desc->setter);
+        mal_primordials_lock_value(vm, desc->getter, false);
+        mal_primordials_lock_value(vm, desc->setter, false);
     } else {
-        mal_primordials_lock_value(vm, desc->value);
+        mal_primordials_lock_value(vm, desc->value, from_namespace);
     }
 }
 
-static void mal_primordials_lock_value(MalVm *vm, MalValue value) {
+/*
+ * The program may add properties to a function, a constructor or a namespace, but
+ * not to a prototype, whose names every instance would resolve. No flag of a
+ * prototype tells it apart: Error is the prototype of TypeError, and extending any
+ * constructor makes it one. The walk knows, since only the global object and other
+ * namespaces hold a namespace: any other object that isn't callable is a prototype
+ * or a prototype's data, and %Function.prototype% is the one callable prototype.
+ */
+static void mal_primordials_lock_value(MalVm *vm, MalValue value, bool from_namespace) {
     if (!mal_value_is_object(value)) return;
     MalObject *object = mal_value_to_object(value);
-    if (object->primordial_locked || object->primordial_locking) return;
+    if (object->primordial_locked || object->primordial_closed) return;
 
-    object->primordial_locking = true;
+    bool callable = mal_value_is_callable(value);
+    bool closed = callable
+        ? value == vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE] : !from_namespace;
+    bool is_namespace = !callable && !closed;
+    bool extensible = object->extensible && !closed;
+    object->primordial_closed = true;
 
     MalObject *prototype = mal_object_get_prototype(object);
     if (prototype != nullptr) {
-        mal_primordials_lock_value(vm, mal_value_from_object(prototype));
+        mal_primordials_lock_value(vm, mal_value_from_object(prototype), false);
     }
 
     // These kinds keep every own property in their shape and table, except an
@@ -161,11 +176,13 @@ static void mal_primordials_lock_value(MalVm *vm, MalValue value) {
                 mal_symbol_is_private(mal_value_to_symbol(key.value))) {
                 continue;
             }
-            mal_primordials_lock_desc_values(vm, &desc);
+            mal_primordials_lock_desc_values(
+                vm, &desc, is_namespace && key.kind == MAL_KEY_STRING);
         }
         object->immutable_prototype = true;
         object->primordial_locked = true;
-        object->primordial_locking = false;
+        object->primordial_closed = closed;
+        object->extensible = extensible;
         return;
     }
 
@@ -189,14 +206,16 @@ static void mal_primordials_lock_value(MalVm *vm, MalValue value) {
                 abort();
             }
         }
-        mal_primordials_lock_desc_values(vm, &desc);
+        mal_primordials_lock_desc_values(
+            vm, &desc, is_namespace && keys.keys[i].kind == MAL_KEY_STRING);
     }
     mal_rooted_key_snapshot_dispose(&keys);
 
     if (!mal_builtin_object_set_integrity(vm, value, true)) abort();
     object->immutable_prototype = true;
     object->primordial_locked = true;
-    object->primordial_locking = false;
+    object->primordial_closed = closed;
+    object->extensible = extensible;
 }
 
 static void mal_primordials_protect_global(
@@ -213,7 +232,7 @@ static void mal_primordials_protect_global(
     // globalThis itself stays extensible. Every other object-valued registered
     // binding is a root of the ECMAScript primordial graph.
     if (own.desc.value != vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]) {
-        mal_primordials_lock_value(vm, own.desc.value);
+        mal_primordials_lock_value(vm, own.desc.value, true);
     }
 }
 
@@ -255,7 +274,7 @@ void mal_primordials_lock(MalVm *vm) {
     // undefined here and registry exclusions stay outside the language graph.
     for (i32 slot = 0; slot < MAL_INTRINSIC_COUNT; slot++) {
         if (mal_primordials_intrinsic_excluded(slot)) continue;
-        mal_primordials_lock_value(vm, vm->intrinsics[slot]);
+        mal_primordials_lock_value(vm, vm->intrinsics[slot], false);
     }
 #else
     static const byte *const names[] = {

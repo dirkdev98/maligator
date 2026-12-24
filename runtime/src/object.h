@@ -81,8 +81,11 @@ typedef struct MalObject {
     bool has_error_data : 1;
     /** This object belongs to the protected ECMAScript primordial graph. */
     bool primordial_locked : 1;
-    /** DFS marker used only while a Realm's primordial graph is finalized. */
-    bool primordial_locking : 1;
+    /**
+     * A locked object that takes no new property either, as the graph's prototypes
+     * do. Every object has it while the graph walk that locks it is inside it.
+     */
+    bool primordial_closed : 1;
     /** A non-null overflow table contains private names only. */
     bool overflow_private_only : 1;
     /** The Node EventEmitter initializer installed its symbol fields. */

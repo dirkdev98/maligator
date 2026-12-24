@@ -82,8 +82,8 @@ export function languageMemberInstallers(name: LanguageMember): ReadonlyArray<st
 			return unknownMember;
 		case "normalize":
 			return normalizationOnly;
-		// Error is locked before any program code runs, and only the hooks' accessors
-		// take an assignment then.
+		// The hooks are accessors installed before the lock. Without the row, assigning
+		// one would only add a property to Error.
 		case "prepareStackTrace":
 		case "stackTraceLimit":
 			return errorHooksOnly;
