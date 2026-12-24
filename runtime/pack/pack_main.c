@@ -3097,13 +3097,7 @@ static MalValue mal_poc_require_callback(MalVm *vm, MalValue receiver, const Mal
     }
     MalValue linked = mal_node_module_get_linked(vm, mal_value_to_string(args[0]));
     if (vm->completion.kind == MAL_COMPLETION_THROW || !mal_value_is_undefined(linked)) return linked;
-    usize length = 0;
-    char *specifier = (char *) mal_poc_utf8(vm, args[0], &length);
-    if (specifier == nullptr) return MAL_VALUE_UNDEFINED;
-    char message[384];
-    snprintf(message, sizeof message, "Cannot find module '%.*s'", (int) (length < 340 ? length : 340), specifier);
-    free(specifier);
-    mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "MODULE_NOT_FOUND");
+    mal_node_module_throw_not_found(vm, mal_value_to_string(args[0]), "MODULE_NOT_FOUND");
     return MAL_VALUE_UNDEFINED;
 }
 
@@ -4212,15 +4206,8 @@ static void mal_poc_run_import(MalVm *vm, void *data, MalValue argument, bool re
         goto settle;
     }
     if (mal_value_is_undefined(ns)) {
-        MalValue specifier = fields[MAL_POC_IMPORT_SPECIFIER];
-        usize length = 0;
-        char *text = (char *) mal_poc_utf8(vm, specifier, &length);
-        if (text != nullptr) {
-            char message[384];
-            snprintf(message, sizeof message, "Cannot find module '%.*s'", (int) (length < 340 ? length : 340), text);
-            free(text);
-            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "ERR_MODULE_NOT_FOUND");
-        }
+        mal_node_module_throw_not_found(
+            vm, mal_value_to_string(fields[MAL_POC_IMPORT_SPECIFIER]), "ERR_MODULE_NOT_FOUND");
     } else if (evaluate) {
         if (mal_poc_module_graph(vm)) {
             i32 module = mal_poc_loaded_module(vm, ns);

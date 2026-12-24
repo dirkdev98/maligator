@@ -117,7 +117,7 @@ static bool node_module_has_prefix(MalString *string, const char *prefix) {
 // that an alias replaces. The program wrote only the rest.
 #define NODE_MODULE_ALIAS_PREFIX "maligator:alias/"
 
-static void node_module_throw_not_found(MalVm *vm, MalString *id, const char *detail) {
+void mal_node_module_throw_not_found(MalVm *vm, MalString *id, const char *code) {
     char *text = nullptr;
     usize length = 0;
     if (mal_string_to_utf8_c_string(id, &text, &length) != MAL_UTF8_C_STRING_OK) text = nullptr;
@@ -125,9 +125,9 @@ static void node_module_throw_not_found(MalVm *vm, MalString *id, const char *de
     if (node_module_has_prefix(id, NODE_MODULE_ALIAS_PREFIX) && text != nullptr)
         request += strlen(NODE_MODULE_ALIAS_PREFIX);
     char message[512];
-    snprintf(message, sizeof message, "Cannot find module '%s'%s", request, detail);
+    snprintf(message, sizeof message, "Cannot find module '%s'", request);
     free(text);
-    mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "MODULE_NOT_FOUND");
+    mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, code);
 }
 
 // Each created require owns a synthetic parent and the compiler attaches its static edges.
@@ -183,7 +183,7 @@ static MalValue node_module_require(
         mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "ERR_UNKNOWN_BUILTIN_MODULE");
         return mal_value_new_undefined();
     }
-    node_module_throw_not_found(vm, string, "");
+    mal_node_module_throw_not_found(vm, string, "MODULE_NOT_FOUND");
     return mal_value_new_undefined();
 }
 
@@ -1389,7 +1389,8 @@ static MalValue node_module_require_resolve(
         }
     }
     if (found) result = module_utf8(vm, filename);
-    else if (vm->completion.kind != MAL_COMPLETION_THROW) node_module_throw_not_found(vm, mal_value_to_string(id), "");
+    else if (vm->completion.kind != MAL_COMPLETION_THROW)
+        mal_node_module_throw_not_found(vm, mal_value_to_string(id), "MODULE_NOT_FOUND");
 end:
     free(name);
     mal_gc_unroot(&root);

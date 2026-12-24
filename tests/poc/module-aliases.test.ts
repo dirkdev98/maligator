@@ -125,7 +125,8 @@ function shadowed(require) { return require("node:os"); }
 const missing = [];
 try { require("absent"); } catch (error) { missing.push([error.code, error.message]); }
 try { require("node:tty"); } catch (error) { missing.push([error.code, error.message]); }
-console.log(JSON.stringify([
+const imported = import("node:tty").catch((error) => missing.push([error.code, error.message]));
+imported.then(() => console.log(JSON.stringify([
 	require("app-store").name,
 	show(require.resolve("app-store")),
 	require("app-path") === path,
@@ -134,7 +135,7 @@ console.log(JSON.stringify([
 	shadowed((name) => name),
 	missing,
 	created,
-]));
+])));
 `,
 					"src/created.mjs": `import { createRequire } from "node:module";
 const load = createRequire(import.meta.url);
@@ -163,6 +164,7 @@ export const created = [load("app-store").name, load("node:os").platform()];
 				[
 					["MODULE_NOT_FOUND", "Cannot find module 'absent'"],
 					["MODULE_NOT_FOUND", "Cannot find module 'node:tty'"],
+					["ERR_MODULE_NOT_FOUND", "Cannot find module 'node:tty'"],
 				],
 				["store", "fake"],
 			],

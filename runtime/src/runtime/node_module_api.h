@@ -12,5 +12,8 @@ void mal_host_install_import_meta(
 MalValue mal_node_module_add_require_resolve(
     MalVm *vm, MalValue require, MalValue directory, MalValue filenames);
 
+/** Throws for a request no module answers, with the specifier as the program wrote it. */
+void mal_node_module_throw_not_found(MalVm *vm, MalString *id, const char *code);
+
 /** Resolves an import from a file URL. The caller owns the returned path. */
 char *mal_node_resolve_import_path(MalVm *vm, MalString *specifier, MalString *base, MalValue conditions);

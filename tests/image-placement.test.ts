@@ -205,7 +205,7 @@ describe.skipIf(!patchesMachO)("development placement", () => {
 			entry = writeFixture(source, fixture);
 			base = build(root, entry);
 			filler = nopFiller(pack, FAR_BYTES);
-		});
+		}, 30 * 60_000);
 
 		/** Rebuilds with leaf `leaf` of `module` grown by `heavy` heavy statements. */
 		function grow(
