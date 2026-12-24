@@ -32,6 +32,9 @@ for (let i = 0; i < argv.length; i++) {
 	console.log("ARGV " + i + " " + argv[i]);
 }
 
+console.log("EXEC_PATH " + process.execPath);
+console.log("ARGV0 " + process.argv0);
+
 // --- env: read / enumerate / spread ---
 const env = process.env;
 const keys = Object.keys(env);

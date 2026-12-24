@@ -23,6 +23,7 @@
 #include <sys/utsname.h>
 #if defined(__APPLE__)
 #include <mach/mach.h>
+#include <mach-o/dyld.h>
 #elif defined(__GLIBC__)
 #include <gnu/libc-version.h>
 #endif
@@ -90,19 +91,39 @@ static void mal_process_set_element(MalVm *vm, MalObject *array, u32 index, cons
     mal_gc_unroot(&rs);
 }
 
-// process.argv = [OS argv0, compiled entry, OS argv1..].
-static MalValue mal_process_build_argv(MalVm *vm, const MalHostLaunchContext *launch) {
+/*
+ * The real path of the running executable, or null where the OS cannot tell. `argv[0]`
+ * is whatever the caller passed, such as a bare name that a shell found through PATH.
+ */
+static char *mal_process_executable_path(void) {
+#if defined(__APPLE__)
+    char *resolved = nullptr;
+    uint32_t size = 0;
+    (void) _NSGetExecutablePath(nullptr, &size);
+    char *path = malloc(size);
+    if (path != nullptr && _NSGetExecutablePath(path, &size) == 0) resolved = realpath(path, nullptr);
+    free(path);
+    return resolved;
+#elif defined(__linux__)
+    return realpath("/proc/self/exe", nullptr);
+#else
+    return nullptr;
+#endif
+}
+
+// process.argv = [executable, compiled entry, OS argv1..].
+static MalValue mal_process_build_argv(MalVm *vm, const MalHostLaunchContext *launch, const char *executable) {
     i32 os_argc = launch != nullptr ? launch->argc : 0;
     char **os_argv = launch != nullptr ? launch->argv : nullptr;
 
-    // At least argv0 + the placeholder; a missing OS argv0 becomes an empty string.
+    // At least the executable + the placeholder.
     u32 length = (u32) (os_argc >= 1 ? os_argc : 1) + 1u;
     MalValue argv_val = mal_value_from_array_object(mal_intrinsic_new_array(vm, length));
     MalRootSpan rs;
     mal_gc_root(&rs, &argv_val, 1);
     MalObject *argv = (MalObject *) mal_value_to_array_object(argv_val);
 
-    mal_process_set_element(vm, argv, 0, os_argc >= 1 ? os_argv[0] : "");
+    mal_process_set_element(vm, argv, 0, executable);
     mal_process_set_element(
         vm, argv, 1,
         launch != nullptr && launch->script_path != nullptr
@@ -1900,24 +1921,28 @@ void mal_host_install_process(
 
     // argv / env are built detached then defined; root each across the define, which
     // may allocate (shape transition) after taking the value.
-    MalValue argv = mal_process_build_argv(vm, launch);
+    const char *argv0 = launch != nullptr && launch->argc > 0
+        && launch->argv != nullptr && launch->argv[0] != nullptr
+        ? launch->argv[0]
+        : "";
+    char *resolved = mal_process_executable_path();
+    const char *executable = resolved != nullptr ? resolved : argv0;
+    MalValue argv = mal_process_build_argv(vm, launch, executable);
     MalRootSpan argv_root;
     mal_gc_root(&argv_root, &argv, 1);
     mal_intrinsic_define_data(vm, process, (const byte *) "argv", argv, data_flags);
     mal_gc_unroot(&argv_root);
 
-    const char *executable = launch != nullptr && launch->argc > 0
-        && launch->argv != nullptr && launch->argv[0] != nullptr
-        ? launch->argv[0]
-        : "";
-    MalValue exec_path = mal_process_utf8_string(vm, executable);
-    MalRootSpan exec_path_root;
-    mal_gc_root(&exec_path_root, &exec_path, 1);
+    MalValue path_value = mal_process_utf8_string(vm, executable);
+    free(resolved);
+    MalRootSpan path_root;
+    mal_gc_root(&path_root, &path_value, 1);
     mal_intrinsic_define_data(
-        vm, process, (const byte *) "execPath", exec_path, data_flags);
+        vm, process, (const byte *) "execPath", path_value, data_flags);
+    path_value = mal_process_utf8_string(vm, argv0);
     mal_intrinsic_define_data(
-        vm, process, (const byte *) "argv0", exec_path, data_flags);
-    mal_gc_unroot(&exec_path_root);
+        vm, process, (const byte *) "argv0", path_value, data_flags);
+    mal_gc_unroot(&path_root);
 
     if (!mal_workers_is_worker()) mal_ipc_inherit(vm, process_val);
     if (vm->completion.kind == MAL_COMPLETION_THROW) { mal_gc_unroot(&root); return; }

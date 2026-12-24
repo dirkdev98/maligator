@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -94,10 +94,22 @@ describe("native process global", () => {
 		expect(r.status).toBe(0);
 		const argv = argvItems(r.lines);
 		expect(field(r.lines, "ARGV_LEN")).toBe("4");
-		expect(argv[0]).toBeTruthy(); // OS argv0 (the invoked binary path)
+		expect(argv[0]).toBe(realpathSync(bin));
 		expect(argv[1]).toBe(path.resolve(FIXTURE));
 		expect(argv[2]).toBe("alpha");
 		expect(argv[3]).toBe("beta gamma");
+	});
+
+	it("names its executable by real path when a shell finds a link to it through PATH", () => {
+		const links = mkdtempSync(path.join(outDir, "links-"));
+		symlinkSync(bin, path.join(links, "linked-process"));
+		const r = run("linked-process", [], {
+			env: { NODE_PROCESS_MARKER: "m", PATH: `${links}:${process.env.PATH}` },
+		});
+		expect(r.status, r.stderr).toBe(0);
+		expect(field(r.lines, "EXEC_PATH")).toBe(realpathSync(bin));
+		expect(argvItems(r.lines)[0]).toBe(realpathSync(bin));
+		expect(field(r.lines, "ARGV0")).toBe("linked-process");
 	});
 
 	it("exposes env as an enumerable snapshot (read / keys / spread)", () => {
