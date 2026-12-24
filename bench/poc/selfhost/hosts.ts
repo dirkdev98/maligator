@@ -28,6 +28,7 @@ import {
 } from "../manifest.ts";
 import {
 	cli,
+	driverPath,
 	epochNow,
 	median,
 	percentile,
@@ -1504,7 +1505,10 @@ try {
 		indicative || powerContext() === "ac",
 		"Run the full matrix on AC power, or select --smoke or --pairs.",
 	);
-	executable = path.resolve(values["native-driver"] ?? path.join(scratch, "driver"));
+	executable =
+		values["native-driver"] === undefined
+			? driverPath(scratch, "driver")
+			: path.resolve(values["native-driver"]);
 	if (nativeIdentity.expected !== undefined)
 		assert.equal(
 			shaFile(executable),

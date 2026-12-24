@@ -25,6 +25,7 @@ import type { GeneratedGraph, GraphOptions } from "../../bench/poc/scaling/graph
 import {
 	cli,
 	cliBuild,
+	driverPath,
 	matchesOracle,
 	oracle,
 	requireBuild,
@@ -216,7 +217,7 @@ export function driverFor(host: DriverHost, pack: string): string | undefined {
 	if (host === "node") return undefined;
 	if (compiledDriver !== undefined) return compiledDriver;
 	const root = scratchRoot();
-	const output = path.join(root, "maligator-driver");
+	const output = driverPath(root, "maligator-driver");
 	const result = spawnSync(
 		process.execPath,
 		[

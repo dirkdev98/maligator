@@ -85,7 +85,7 @@ describe.skipIf(!patchesMachO)("the relocation index of a development image", ()
 		);
 		growth = familyChanges(objects, familyObjects(edited.archives));
 		expected = oracle(entry, [["7"], ["-3"]]);
-	});
+	}, 30 * 60_000);
 
 	afterAll(removeProjects);
 

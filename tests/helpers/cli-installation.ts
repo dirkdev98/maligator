@@ -36,6 +36,10 @@ export function installCli(root: string): CliInstallation {
 		path.join(repositoryRoot, "node_modules"),
 		path.join(checkout, "node_modules"),
 	);
+	// A checkout downloads the linker when it has none.
+	const linker = pinnedLinker().path;
+	mkdirSync(path.join(checkout, ".cache"));
+	symlinkSync(path.resolve(linker, "../.."), path.join(checkout, ".cache/linker"));
 	const cliEntry = path.join(checkout, "src/index.ts");
 	const project = path.join(root, "cli");
 	mkdirSync(project);
@@ -64,7 +68,7 @@ export function installCli(root: string): CliInstallation {
 	const runtime = path.join(installation, PREBUILT_RUNTIME_DIRECTORY);
 	cpSync(path.dirname(pack), runtime, { recursive: true });
 	cpSync(path.dirname(evalPack), path.join(runtime, "eval"), { recursive: true });
-	cpSync(pinnedLinker().path, path.join(installation, "libexec", LINKER_EXECUTABLE), {
+	cpSync(linker, path.join(installation, "libexec", LINKER_EXECUTABLE), {
 		dereference: true,
 	});
 	for (const file of LICENSE_FILES)

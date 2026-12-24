@@ -40,10 +40,11 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
+import { pinnedLinker } from "#driver/linker";
 import { readMachO, sectionContent } from "../../../src/compiler/macho.ts";
 import { captureRunManifest, repositoryRoot, writeResult } from "../manifest.ts";
 import { callTargets, canonicalRecords } from "../scaling/determinism.ts";
-import { resolvePack, storedHead } from "../scaling/harness.ts";
+import { driverPath, resolvePack, storedHead } from "../scaling/harness.ts";
 import type { TraceDocument } from "../scaling/harness.ts";
 import { linkedObjects } from "./link-provenance.ts";
 import { generationSource } from "./matrix.ts";
@@ -109,11 +110,7 @@ const nodeModules = packageRoots(path.join(repository, "node_modules"));
 const node = realpathSync(process.execPath);
 // `bin/node` sits in the installation prefix, whose libraries and headers are hidden too.
 const nodeInstallation = path.dirname(path.dirname(node));
-const linker = realpathSync(
-	spawnSync("/usr/bin/xcrun", ["--sdk", "macosx", "--find", "ld"], {
-		encoding: "utf8",
-	}).stdout.trim(),
-);
+const linker = realpathSync(pinnedLinker().path);
 const work = path.resolve(repository, values.work);
 rmSync(work, { recursive: true, force: true });
 mkdirSync(work, { recursive: true });
@@ -772,8 +769,7 @@ function buildStage(
 	let output: string | undefined;
 	if (built) {
 		// The next generation runs from outside this build's state, which it may not read.
-		output = path.join(directories.producer, plan.basename);
-		mkdirSync(path.dirname(output), { recursive: true });
+		output = driverPath(directories.producer, plan.basename);
 		copyFileSync(command.output, output);
 	}
 	const sandbox = observed(run, producer);

@@ -1,8 +1,17 @@
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
+import { pinnedLinker } from "#driver/linker";
 import { readHead } from "../../../src/driver/build.ts";
 import type { StoredHead } from "../../../src/driver/build.ts";
 import type {
@@ -12,6 +21,7 @@ import type {
 	ToolLaunch,
 	WorkerLaunch,
 } from "../../../src/driver/trace.ts";
+import { LINKER_EXECUTABLE } from "../../../src/linker-release.ts";
 import { Store } from "../../../src/store/store.ts";
 import { repositoryRoot } from "../manifest.ts";
 
@@ -62,6 +72,18 @@ export interface BuildRequest {
 	readonly args?: ReadonlyArray<string>;
 	/** A compiled driver executable to run instead of `src/driver/cli.ts` on Node. */
 	readonly driver?: string;
+}
+
+/**
+ * Where to put a compiled driver named `name` under `root`, laid out as an installation,
+ * since it runs the linker that ships beside it.
+ */
+export function driverPath(root: string, name: string): string {
+	const linker = path.join(root, "libexec", LINKER_EXECUTABLE);
+	for (const directory of ["bin", "libexec"])
+		mkdirSync(path.join(root, directory), { recursive: true });
+	symlinkSync(pinnedLinker().path, linker);
+	return path.join(root, "bin", name);
 }
 
 /** The command and leading arguments that start the driver of `request`. */
