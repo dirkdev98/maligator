@@ -26,7 +26,7 @@ foreach(driver ELF MachO)
 endforeach()
 
 include_directories(
-  ${CMAKE_CURRENT_BINARY_DIR}/include ${LLD}/include ${LLD}/../libunwind/include)
+  ${CMAKE_CURRENT_BINARY_DIR}/include ${LLD} ${LLD}/include ${LLD}/../libunwind/include)
 add_llvm_executable(maligator-ld PARTIAL_SOURCES_INTENDED
   main.cpp machine-code-only.cpp ${common} ${elf} ${macho}
   ${LLVM_MAIN_SRC_DIR}/lib/Transforms/Utils/CodeLayout.cpp

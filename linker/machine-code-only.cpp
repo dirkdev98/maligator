@@ -19,8 +19,6 @@ Expected<std::unique_ptr<lto::InputFile>> lto::InputFile::create(MemoryBufferRef
                            "without link-time optimization");
 }
 
-lto::LTO::~LTO() = default;
-
 SmallVector<const char *> lto::LTO::getRuntimeLibcallSymbols(const Triple &) {
   return {};
 }

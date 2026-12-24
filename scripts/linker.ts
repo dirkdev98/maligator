@@ -109,7 +109,7 @@ function linuxCompilers(target: Exclude<typeof host, "aarch64-apple-darwin">) {
 	const { zigTarget, zigCpu } = prebuiltRuntimeTarget(target);
 	const compiler = (driver: string) =>
 		`${download.executable} ${driver} -target ${zigTarget} ${zigCpu}`;
-	return { CC: compiler("cc"), CXX: compiler("c++") };
+	return { ASM: compiler("cc"), CC: compiler("cc"), CXX: compiler("c++") };
 }
 
 const host = linkerHost();
