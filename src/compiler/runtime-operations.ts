@@ -412,7 +412,7 @@ const OPERATIONS = [
 	{ name: "templateObject", operands: exactly(2), paths: dispatched(Type.object) },
 	{
 		name: "importMeta",
-		operands: atLeast(2, { group: 4, most: 6 }),
+		operands: atLeast(2, { group: 3, most: 5 }),
 		paths: dispatched(Type.object),
 	},
 	/** The result promise of an async function call, before its body runs. */

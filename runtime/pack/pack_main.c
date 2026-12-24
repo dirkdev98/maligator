@@ -2991,8 +2991,8 @@ static MalValue mal_poc_import_meta(MalVm *vm, const MalValue *operands, i32 cou
     roots[2] = mal_value_from_string(mal_string_from_utf8(&vm->heap, (const byte *) filename, length));
     free(filename);
     MalValue resolve[] = {roots[0], roots[1], MAL_VALUE_UNDEFINED,
-        MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
-    if (count == 6) memcpy(&resolve[2], &operands[2], 4 * sizeof(MalValue));
+        MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    if (count == countof(resolve)) memcpy(&resolve[2], &operands[2], 3 * sizeof(MalValue));
     MalCompletion factory = mal_vm_call_value(vm,
         vm->intrinsics[MAL_INTRINSIC_CREATE_IMPORT_META_RESOLVE], MAL_VALUE_UNDEFINED, resolve, count);
     if (factory.kind == MAL_COMPLETION_THROW) {
@@ -4950,7 +4950,7 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         if (count != 1) abort();
         return mal_poc_bytes_module(vm, operands[0]);
     case MAL_POC_RUNTIME_IMPORT_META:
-        if (count != 2 && count != 6) abort();
+        if (count != 2 && count != 5) abort();
         return mal_poc_import_meta(vm, operands, count);
     case MAL_POC_RUNTIME_HAS_PROPERTY:
         if (count != 2) abort();

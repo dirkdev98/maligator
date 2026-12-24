@@ -16,9 +16,34 @@ import { EMBED_MODULE_PREFIX } from "../compiler/embed-declarations.ts";
 import { walkDirectoryTree } from "../file-tree.ts";
 import type { NamedRequest, Resolution } from "./resolve.ts";
 
-export function assetDeclaration(id: string): EmbedDeclaration | undefined {
+function mapPaths(
+	declaration: EmbedDeclaration,
+	map: (file: string) => string,
+): EmbedDeclaration {
+	const { build, watch } = declaration;
+	return {
+		...declaration,
+		path: map(declaration.path),
+		...(build && { build: { ...build, cwd: map(build.cwd!) } }),
+		...(watch && { watch: { ...watch, cwd: map(watch.cwd!) } }),
+	};
+}
+
+/**
+ * The id of the module that exports the handle of `declaration`. It holds the whole
+ * declaration, with its paths relative to `root` so that the project can move.
+ */
+export function assetModuleId(declaration: EmbedDeclaration, root: string): string {
+	const portable = mapPaths(declaration, (file) => path.relative(root, file));
+	return EMBED_MODULE_PREFIX + JSON.stringify(portable);
+}
+
+export function assetDeclaration(id: string, root: string): EmbedDeclaration | undefined {
 	return id.startsWith(EMBED_MODULE_PREFIX)
-		? (JSON.parse(id.slice(EMBED_MODULE_PREFIX.length)) as EmbedDeclaration)
+		? mapPaths(
+				JSON.parse(id.slice(EMBED_MODULE_PREFIX.length)) as EmbedDeclaration,
+				(file) => path.resolve(root, file),
+			)
 		: undefined;
 }
 

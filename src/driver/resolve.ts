@@ -128,6 +128,15 @@ function packagePatternOrder(left: string, right: string): number {
 
 export class PackageResolutionError extends Error {}
 
+/** The URL of `file` relative to the one of `importer`, which holds wherever both move to. */
+function fileReference(importer: string, file: string): string {
+	const reference = path.posix.relative(
+		path.posix.dirname(pathToFileURL(importer).pathname),
+		pathToFileURL(file).pathname,
+	);
+	return reference.startsWith("../") ? reference : `./${reference}`;
+}
+
 /** Resolves the static ESM package graph through the build's input observer. */
 export class Packages {
 	readonly #conditions: ReadonlySet<string>;
@@ -191,27 +200,24 @@ export class Packages {
 			}
 		}
 		const table = [...exact].map((specifier) => {
-			let url: string | undefined;
+			let reference: string | undefined;
 			const { target, aliased } = aliases.reported(specifier);
 			try {
 				const file =
 					aliased && path.isAbsolute(target)
 						? (inputs.resolve(target).real ?? target)
 						: this.resolve(importer, target, inputs, true);
-				if (file !== undefined) url = pathToFileURL(file).href;
+				if (file !== undefined) reference = fileReference(importer, file);
 			} catch (error) {
 				if (!(error instanceof PackageResolutionError)) throw error;
 			}
-			return [specifier, url] as const;
+			return [specifier, reference] as const;
 		});
 		return {
 			table,
 			patterns,
 			...(scope
-				? {
-						manifest: path.join(scope.root, "package.json"),
-						scope: pathToFileURL(path.join(scope.root, "package.json")).href,
-					}
+				? { scope: fileReference(importer, path.join(scope.root, "package.json")) }
 				: {}),
 		};
 	}

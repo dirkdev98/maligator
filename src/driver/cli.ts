@@ -54,6 +54,8 @@ const usage = `usage: node src/driver/cli.ts build <entry> -o <exe> [options]
                            code into the previous executable, Mach-O only; watch
                            defaults to development for a Mach-O target and to
                            production for any other
+  --source-root <dir>      what the program takes for the directory of its sources, instead
+                           of where they lie
   --trace <file.json>      write the build trace as JSON
   --trace-brief            leave the family list out of the trace; listing reads the
                            record of every reused module
@@ -138,6 +140,7 @@ async function main(): Promise<number> {
 			memory: { type: "string" },
 			persist: { type: "string", default: "full" },
 			placement: { type: "string" },
+			"source-root": { type: "string" },
 			trace: { type: "string" },
 			"trace-brief": { type: "boolean", default: false },
 			"trace-transport": { type: "boolean", default: false },
@@ -268,6 +271,9 @@ async function main(): Promise<number> {
 		...(allocation === undefined ? {} : { allocation }),
 		...(limits === undefined ? {} : { limits }),
 		...(values["precise-roots"] ? { preciseRoots: true } : {}),
+		...(values["source-root"] === undefined
+			? {}
+			: { sourceRoot: path.resolve(values["source-root"]) }),
 	};
 
 	const traceDocument = (

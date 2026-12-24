@@ -633,7 +633,7 @@ function linkInputs(
 				body.push(map);
 				const start = graph.b[index]!;
 				const values = graph.operands.slice(start, start + graph.c[index]!);
-				values.push(map, string(meta.manifest), string(meta.scope), table(meta.patterns));
+				values.push(map, string(meta.scope), table(meta.patterns));
 				graph.b[index] = graph.operands.push(...values) - values.length;
 				graph.c[index] = values.length;
 			}

@@ -1865,9 +1865,10 @@ export interface NamespaceDefinition {
 	}>;
 }
 
+/** What `import.meta.resolve` knows, with every file as a URL relative to the module. */
 export interface ImportMetaResolution {
 	readonly table: ReadonlyArray<readonly [string, string | undefined]>;
-	readonly manifest?: string;
+	/** The package.json that governs the module. */
 	readonly scope?: string;
 	readonly patterns: ReadonlyArray<readonly [string, string | undefined]>;
 }

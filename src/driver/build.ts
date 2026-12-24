@@ -27,10 +27,7 @@ import type { TargetOptions } from "../compiler/compile.ts";
 import { CompileError } from "../compiler/diagnostics.ts";
 import type { Diagnostic } from "../compiler/diagnostics.ts";
 import { elfSymbol } from "../compiler/elf.ts";
-import {
-	EMBED_MODULE_PREFIX,
-	EMBED_REQUEST_PREFIX,
-} from "../compiler/embed-declarations.ts";
+import { EMBED_REQUEST_PREFIX } from "../compiler/embed-declarations.ts";
 import { EntryContradiction } from "../compiler/entries.ts";
 import {
 	bindingKey,
@@ -129,6 +126,7 @@ import {
 import type { FileIdentity, StoreFault } from "../store/store.ts";
 import {
 	assetDeclaration,
+	assetModuleId,
 	encodeAssetTable,
 	observeLiveAsset,
 	resolveAsset,
@@ -1595,7 +1593,7 @@ class BuildRun {
 			if (
 				previous.assetDigest !== undefined &&
 				producerTasks(
-					this.#assetDeclarations(previous.modules),
+					this.#assetDeclarations(previous.modules, previous.root),
 					this.#c.options.execution?.command ?? "build",
 				).length > 0
 			)
@@ -2487,9 +2485,11 @@ class BuildRun {
 	#generatedSource(id: string): Uint8Array | undefined {
 		if (id === PROCESS_MODULE) return this.#processSource();
 		if (id === COMPILER_IDENTITY_MODULE) return this.#identitySource!;
-		const asset = assetDeclaration(id);
+		const asset = assetDeclaration(id, this.#rootDirectory);
 		if (asset === undefined) return this.#c.options.ffi?.modules.get(id)?.source;
-		const { kind, name, path, include, exclude, dot, proxy } = asset;
+		const { kind, name, include, exclude, dot, proxy } = asset;
+		// A program that embeds the files never opens them.
+		const path = this.#hasLiveAssets() ? asset.path : undefined;
 		const data = JSON.stringify({ kind, name, path, include, exclude, dot, proxy });
 		return new TextEncoder().encode(
 			`export default __maligator_asset(${JSON.stringify(data)});`,
@@ -2638,7 +2638,7 @@ class BuildRun {
 				(file) => this.#observer.resolve(file),
 				aliases.named(request.specifier),
 			);
-			return EMBED_MODULE_PREFIX + JSON.stringify(declaration);
+			return assetModuleId(declaration, this.#rootDirectory);
 		}
 		if (isPlatformSourceModule(at.specifier)) {
 			const platform = lookupPlatformModule(at.specifier);
@@ -3619,14 +3619,21 @@ class BuildRun {
 
 	#assetDeclarations(
 		modules: Iterable<{ readonly id: string }>,
+		root: string,
 	): Array<EmbedDeclaration> {
-		return Array.from(modules, ({ id }) => assetDeclaration(id)).filter(
+		return Array.from(modules, ({ id }) => assetDeclaration(id, root)).filter(
 			(asset) => asset !== undefined,
 		);
 	}
 
+	/** Whether the program reads the files of its `maligator:assets` handles where they lie. */
+	#hasLiveAssets(): boolean {
+		const command = this.#c.options.execution?.command;
+		return command === "run" || command === "dev";
+	}
+
 	async #prepareAssets(): Promise<void> {
-		const declarations = this.#assetDeclarations(this.#order!);
+		const declarations = this.#assetDeclarations(this.#order!, this.#rootDirectory);
 		if (declarations.length === 0) return;
 		const { options, session } = this.#c;
 		await options.assetProducers!.prepare(declarations);
@@ -3643,10 +3650,9 @@ class BuildRun {
 				);
 			}
 		}
-		const embedded =
-			command === "run" || command === "dev"
-				? []
-				: [...new Map(declarations.map((asset) => [asset.name, asset])).values()];
+		const embedded = this.#hasLiveAssets()
+			? []
+			: [...new Map(declarations.map((asset) => [asset.name, asset])).values()];
 		const assetResponse = hostImportKey("maligator:internal/http", "assetResponse");
 		const compress = [...this.#modules()].some((module) =>
 			this.#globals(module).some(({ name }) => name === assetResponse),

@@ -12,6 +12,7 @@ import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { writeGraph } from "../../bench/poc/scaling/graph.ts";
 import { startDevelopmentDriver } from "../../scripts/development-driver.ts";
+import { SOURCE_ROOT_OVERRIDE } from "../../src/application-build.ts";
 import { sha256 } from "../../src/store/store.ts";
 import {
 	buildsNative,
@@ -71,6 +72,26 @@ function buildOutputs(root: string): Array<string> {
 		.filter((entry) => !entry.isDirectory())
 		.map((entry) => path.join(entry.parentPath, entry.name));
 }
+
+/** Asks for the places of its own modules in every way a program can. */
+const SELF_LOCATING_PROGRAM = {
+	"package.json":
+		'{ "name": "app", "type": "module", "imports": { "#words": "./lib/words.mjs", "#lib/*": "./lib/*.mjs" } }\n',
+	"main.mjs": 'import "./lib/words.mjs";\n',
+	"lib/words.mjs":
+		'import { embedDirectory } from "maligator:assets";\n' +
+		"const missing = (name) => {\n" +
+		"\ttry { import.meta.resolve(name); } catch (error) { return error.message; }\n" +
+		"};\n" +
+		'const computed = "#lib/" + "words";\n' +
+		"console.log(JSON.stringify([\n" +
+		'\timport.meta.resolve("#words"),\n' +
+		"\timport.meta.resolve(computed),\n" +
+		'\tmissing("#absent"),\n' +
+		'\tembedDirectory("../content").files().map((file) => file.text()),\n' +
+		"]));\n",
+	"content/notes.txt": "notes",
+};
 
 const PARALLEL_GRAPH = { leaves: 2048, modules: 64, terms: 8, variant: "wide" } as const;
 
@@ -187,6 +208,32 @@ describe.skipIf(!buildsNative)("maligator application commands", () => {
 				status: expected.status,
 				stdout: expected.stdout,
 			});
+		},
+		BUILD_TIMEOUT_MS,
+	);
+
+	test(
+		"projects with one source root build the same executable, which names neither directory",
+		() => {
+			const [first, second] = [0, 1].map(() => {
+				const root = projectWith(SELF_LOCATING_PROGRAM);
+				const built = maligator(root, ["build", "main.mjs"], {
+					[SOURCE_ROOT_OVERRIDE]: "/released",
+				});
+				expect(built.status, built.stderr).toBe(0);
+				const executable = built.stdout.trim();
+				expect(readFileSync(executable).includes(root)).toBe(false);
+				return executable;
+			});
+			expect(sha256(readFileSync(first!))).toBe(sha256(readFileSync(second!)));
+			const { stdout, stderr } = spawnSync(first!, { encoding: "utf8" });
+			expect(stdout, stderr).not.toBe("");
+			expect(JSON.parse(stdout)).toEqual([
+				"file:///released/lib/words.mjs",
+				"file:///released/lib/words.mjs",
+				'Package import specifier "#absent" is not defined in package /released/package.json imported from /released/lib/words.mjs',
+				["notes"],
+			]);
 		},
 		BUILD_TIMEOUT_MS,
 	);

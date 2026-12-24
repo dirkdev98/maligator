@@ -213,15 +213,11 @@ MalValue mal_node_module_add_require_resolve(
     return roots[3];
 }
 
-enum { META_RESOLVE_URL, META_RESOLVE_FILENAME, META_RESOLVE_TABLE, META_RESOLVE_MANIFEST,
-    META_RESOLVE_SCOPE_URL, META_RESOLVE_PATTERNS, META_RESOLVE_SLOT_COUNT };
-
+// The table and the scope name files relative to the module's URL.
+enum { META_RESOLVE_URL, META_RESOLVE_FILENAME, META_RESOLVE_TABLE, META_RESOLVE_SCOPE,
+    META_RESOLVE_PATTERNS, META_RESOLVE_SLOT_COUNT };
 
 static MalValue node_module_url_href(MalVm *vm, void *url) {
-    if (!mal_node_realpath_file_url(vm, url)) {
-        mal_url_free(url);
-        return mal_value_new_undefined();
-    }
     i32 length = mal_url_href(url, nullptr, 0);
     u8 *bytes = malloc(length > 0 ? (usize) length : 1);
     if (bytes == nullptr) {
@@ -234,6 +230,17 @@ static MalValue node_module_url_href(MalVm *vm, void *url) {
     MalValue href = mal_value_from_string(mal_string_from_utf8(&vm->heap, (const byte *) bytes, (usize) length));
     free(bytes);
     return href;
+}
+
+/** The URL of a file that the compiler resolved for this module. */
+static MalValue node_module_file_url(MalVm *vm, MalValue callee, MalValue file) {
+    MalString *reference = mal_value_to_string(file);
+    MalString *base = mal_value_to_string(mal_native_function_object_get_slot(
+        mal_value_to_native_function_object(callee), META_RESOLVE_URL));
+    void *url = mal_url_parse(mal_string_code_units(reference), mal_string_length(reference),
+        mal_string_code_units(base), mal_string_length(base), true);
+    if (url == nullptr) abort();
+    return node_module_url_href(vm, url);
 }
 
 static void node_module_throw_unresolved(MalVm *vm, MalString *specifier, MalValue callee, bool computed) {
@@ -251,8 +258,12 @@ static void node_module_throw_unresolved(MalVm *vm, MalString *specifier, MalVal
     char message[1024];
     if (name[0] == '#') {
         char *scope = nullptr;
-        MalValue manifest = mal_native_function_object_get_slot(resolve, META_RESOLVE_MANIFEST);
-        if (mal_value_is_string(manifest)) mal_string_to_utf8_c_string(mal_value_to_string(manifest), &scope, &length);
+        MalValue manifest = mal_native_function_object_get_slot(resolve, META_RESOLVE_SCOPE);
+        if (mal_value_is_string(manifest)) {
+            mal_node_module_url_to_path_bytes(vm, mal_value_to_string(manifest),
+                mal_value_to_string(mal_native_function_object_get_slot(resolve, META_RESOLVE_URL)),
+                &scope, &length);
+        }
         const char *code = "ERR_PACKAGE_IMPORT_NOT_DEFINED";
         if (strcmp(name, "#") == 0 || name[strlen(name) - 1] == '/') {
             code = "ERR_INVALID_MODULE_SPECIFIER";
@@ -349,7 +360,7 @@ static MalValue node_module_resolve_specifier(MalVm *vm, MalValue callee, MalVal
     MalValue resolved;
     bool known = node_module_table_lookup(callee, META_RESOLVE_TABLE, mal_value_from_string(specifier), &resolved);
     if (node_module_has_prefix(specifier, "#")) {
-        if (known && mal_value_is_string(resolved)) return resolved;
+        if (known && mal_value_is_string(resolved)) return node_module_file_url(vm, callee, resolved);
         if (known) {
             node_module_throw_unresolved(vm, specifier, callee, false);
             return mal_value_new_undefined();
@@ -362,10 +373,11 @@ static MalValue node_module_resolve_specifier(MalVm *vm, MalValue callee, MalVal
         if (!mal_value_is_string(target)) return mal_value_new_undefined();
         *id = target;
         specifier = mal_value_to_string(target);
-        base = mal_native_function_object_get_slot(resolve, META_RESOLVE_SCOPE_URL);
         if (!node_module_has_prefix(specifier, "./") &&
             node_module_table_lookup(callee, META_RESOLVE_TABLE, target, &resolved) && mal_value_is_string(resolved))
-            return resolved;
+            return node_module_file_url(vm, callee, resolved);
+        base = node_module_file_url(vm, callee, mal_native_function_object_get_slot(resolve, META_RESOLVE_SCOPE));
+        specifier = mal_value_to_string(*id);
     }
     if (node_module_has_prefix(specifier, "node:")) return mal_value_from_string(specifier);
     for (usize i = 0; i < countof(node_module_builtin_names); i++) {
@@ -382,7 +394,7 @@ static MalValue node_module_resolve_specifier(MalVm *vm, MalValue callee, MalVal
         free(units);
         return mal_value_from_string(id);
     }
-    if (known && mal_value_is_string(resolved)) return resolved;
+    if (known && mal_value_is_string(resolved)) return node_module_file_url(vm, callee, resolved);
     const c16 *units = mal_string_code_units(specifier);
     usize length = mal_string_length(specifier);
     bool relative = node_module_has_prefix(specifier, "/") || node_module_has_prefix(specifier, "./")
@@ -398,7 +410,11 @@ static MalValue node_module_resolve_specifier(MalVm *vm, MalValue callee, MalVal
     } else {
         url = mal_url_parse(units, length, nullptr, 0, false);
     }
-    if (url != nullptr) return node_module_url_href(vm, url);
+    if (url != nullptr) {
+        if (mal_node_realpath_file_url(vm, url)) return node_module_url_href(vm, url);
+        mal_url_free(url);
+        return mal_value_new_undefined();
+    }
     node_module_throw_unresolved(vm, specifier, callee, !known);
     return mal_value_new_undefined();
 }

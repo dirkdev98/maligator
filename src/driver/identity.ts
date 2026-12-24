@@ -8,6 +8,12 @@ const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 let identity: string | undefined;
 
 /**
+ * What a released compiler takes for the root of its checkout, so that a release is the
+ * same from every checkout and names no path of the machine that built it.
+ */
+export const RELEASED_SOURCE_ROOT = "/maligator";
+
+/**
  * The producer identity in every record key: the bytes of every first-party module
  * the compiler, driver and store load, and the parsers' bytes. Keys change when any
  * of those inputs change, so the build discards older producer records.
