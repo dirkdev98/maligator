@@ -72,6 +72,11 @@ const usage = `Usage: npm run bench:dx -- <native-cli|--source[=checkout]|node_m
   --json-out <file>    Report path (default .cache/bench-dx/<run>.json)
   --keep               Keep the temporary fixture projects and caches`;
 
+/** A command on an empty cache leaves its maintenance running, which may still write there. */
+function removeFixture(directory: string): void {
+	rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+}
+
 function parseOptions(args: Array<string>) {
 	const inputs: Array<string> = [];
 	const extras: [Array<string>, Array<string>] = [[], []];
@@ -1255,7 +1260,7 @@ async function main(args: Array<string>): Promise<void> {
 						samples.push({ side: cli.side, pair, row, ...result });
 						persist();
 					});
-					if (!options.keep) rmSync(directory, { recursive: true });
+					if (!options.keep) removeFixture(directory);
 				}
 			}
 		}
@@ -1272,7 +1277,7 @@ async function main(args: Array<string>): Promise<void> {
 			console.log(`\nDX report: ${output}`);
 		} finally {
 			if (options.keep) console.log(`Fixture retained at ${root}`);
-			else rmSync(root, { recursive: true, force: true });
+			else removeFixture(root);
 		}
 	}
 }
