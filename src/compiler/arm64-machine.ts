@@ -1,0 +1,1032 @@
+import { INT32_CLASS, STATIC_CLASS_HIGH, Value } from "./abi.ts";
+import {
+	add,
+	addImm,
+	addImmHigh,
+	addLsl,
+	addLsr,
+	addsImm,
+	addsW,
+	addsWImm,
+	addUxtw,
+	andImm,
+	andW,
+	andWLowBits,
+	asr,
+	asrvW,
+	Assembler,
+	cmnImm,
+	cmp,
+	cmpImm,
+	cmpLsr,
+	cmpSxtw,
+	cmpW,
+	cmpWImm,
+	Cond,
+	csel,
+	cset,
+	csnegW,
+	eorW,
+	fabs,
+	fadd,
+	fcmp,
+	fcmpZero,
+	fcsel,
+	fcvtDFromH,
+	fcvtDFromS,
+	fcvtHFromD,
+	fcvtnuW,
+	fcvtSFromD,
+	fcvtzsW,
+	fcvtzsX,
+	fdiv,
+	fjcvtzs,
+	fmax,
+	fmin,
+	fmovD,
+	fmovFromX,
+	fmovImm,
+	fmovImmediate,
+	fmovToX,
+	fmul,
+	fneg,
+	FP,
+	frintm,
+	frintp,
+	frintz,
+	fsqrt,
+	fsub,
+	ldpPost,
+	ldr,
+	ldrb,
+	ldrD,
+	ldrFloatIndexed,
+	ldrh,
+	ldrIndexed,
+	ldrIntIndexed,
+	ldrW,
+	ldur,
+	LR,
+	lslvW,
+	lsr,
+	lsrvW,
+	mov,
+	movk,
+	movSp,
+	movW,
+	movz,
+	msub,
+	msubW,
+	mvnW,
+	negsW,
+	orrW,
+	RET as RETURN,
+	scvtfW,
+	scvtfX,
+	sdiv,
+	sdivW,
+	smulh,
+	smull,
+	SP,
+	stlr,
+	stp,
+	stpPre,
+	stpW,
+	str,
+	strD,
+	strFloatIndexed,
+	strIndexed,
+	strIntIndexed,
+	strW,
+	stur,
+	sturW,
+	sub,
+	subImm,
+	subImmHigh,
+	subsW,
+	subsWImm,
+	sxtw,
+	tstByte,
+	tstWImm,
+	ucvtfW,
+	ZR,
+} from "./arm64.ts";
+import type { Condition, Relocation } from "./arm64.ts";
+import { divisionMagic } from "./division.ts";
+import type {
+	Double,
+	DoubleRelation,
+	DoubleTest,
+	General,
+	IntegerKind,
+	Label,
+	Machine,
+	Relation,
+	Roles,
+	Rounding,
+	Shift,
+} from "./machine.ts";
+
+/**
+ * AAPCS64 passes the first eight arguments in x0 to x7, which leaves the roles of a
+ * property hit there too: the call on its miss path sets them up anew.
+ */
+export const roles: Roles = {
+	ARGS: [0, 1, 2, 3, 4, 5],
+	RET: 0,
+	ENTRY: [2, 4, 7, 3],
+	CELL: 4,
+	ROW: 5,
+	WORD: 6,
+	LOADED: 7,
+	CALLEE: 6,
+	T0: 9,
+	T1: 10,
+	T2: 11,
+	TAG: 16,
+	SPARE: 17,
+	VM: 19,
+	FP,
+	D0: 0,
+	D1: 1,
+	D2: 2,
+	D3: 3,
+	D4: 4,
+	SLOT_DOUBLE: 28,
+	CYCLE_DOUBLE: 29,
+};
+const { T0, T1, T2, TAG, VM, D0, D1, D3, D4 } = roles;
+
+/** Frame addressing out of direct reach; the verifier tracks it as a frame base. */
+const SCRATCH = 17;
+const UNBOX_DOUBLE = 30;
+const BOX_DOUBLE = 31;
+
+/** Largest offset the scaled 8-byte forms encode. */
+const DIRECT_OFFSET = 4095 * 8;
+const PROBE_STEP = 4096;
+/** Set in a label from `near`. */
+const NEAR = 2 ** 30;
+
+const CONDITIONS: Readonly<Record<Relation, Condition>> = {
+	eq: Cond.EQ,
+	ne: Cond.NE,
+	lt: Cond.LT,
+	le: Cond.LE,
+	gt: Cond.GT,
+	ge: Cond.GE,
+	lo: Cond.LO,
+	ls: Cond.LS,
+	hi: Cond.HI,
+	hs: Cond.HS,
+};
+
+/** FCMP conditions that are false when either operand is NaN, except NE. */
+const DOUBLE_CONDITIONS: Readonly<Record<DoubleRelation, Condition>> = {
+	eq: Cond.EQ,
+	ne: Cond.NE,
+	lt: Cond.MI,
+	le: Cond.LS,
+	gt: Cond.GT,
+	ge: Cond.GE,
+};
+
+/** The condition that holds exactly when `cond` does not, NaN included. */
+function invert(cond: Condition): Condition {
+	return (cond ^ 1) as Condition;
+}
+
+function doubleCondition({ relation, negated }: DoubleTest): Condition {
+	const cond = DOUBLE_CONDITIONS[relation];
+	return negated ? invert(cond) : cond;
+}
+
+function isScaled(offset: number, bytes: number): boolean {
+	return offset >= 0 && offset % bytes === 0;
+}
+
+const doubleBits = new DataView(new ArrayBuffer(8));
+
+/** A64 code for one function. */
+export class Arm64Machine extends Assembler implements Machine<Relocation> {
+	/** Whether conditional branches take the form that reaches any label. */
+	readonly #far: boolean;
+	readonly #fjcvtzs: boolean;
+
+	constructor(far: boolean, fjcvtzs: boolean) {
+		super();
+		this.#far = far;
+		this.#fjcvtzs = fjcvtzs;
+	}
+
+	near(label: Label): Label {
+		return label + NEAR;
+	}
+
+	jump(label: Label): void {
+		this.b(label);
+	}
+
+	#branchOn(cond: Condition, to: Label): void {
+		if (to >= NEAR) this.bcond(cond, to - NEAR);
+		else if (this.#far) this.bcondFar(cond, to);
+		else this.bcond(cond, to);
+	}
+
+	branch32(relation: Relation, a: General, b: General, to: Label): void {
+		this.emit(cmpW(a, b));
+		this.#branchOn(CONDITIONS[relation], to);
+	}
+
+	branch64(relation: Relation, a: General, b: General, to: Label): void {
+		this.emit(cmp(a, b));
+		this.#branchOn(CONDITIONS[relation], to);
+	}
+
+	#compare32Immediate(a: General, imm: number): void {
+		this.emit(imm < 0 ? addsWImm(ZR, a, -imm) : cmpWImm(a, imm));
+	}
+
+	#compare64Immediate(a: General, imm: number): void {
+		this.emit(imm < 0 ? cmnImm(a, -imm) : cmpImm(a, imm));
+	}
+
+	branch32Immediate(relation: Relation, a: General, imm: number, to: Label): void {
+		this.#compare32Immediate(a, imm);
+		this.#branchOn(CONDITIONS[relation], to);
+	}
+
+	branch64Immediate(relation: Relation, a: General, imm: number, to: Label): void {
+		this.#compare64Immediate(a, imm);
+		this.#branchOn(CONDITIONS[relation], to);
+	}
+
+	branch64Constant(
+		relation: "eq" | "ne",
+		a: General,
+		value: bigint,
+		temp: General,
+		to: Label,
+	): void {
+		const constant = temp === a ? TAG : temp;
+		this.constant64(constant, value);
+		this.branch64(relation, a, constant, to);
+	}
+
+	branchZero32(a: General, zero: boolean, to: Label): void {
+		if (to < NEAR && this.#far) {
+			const past = this.label();
+			if (zero) this.cbnzW(a, past);
+			else this.cbzW(a, past);
+			this.b(to);
+			this.bind(past);
+			return;
+		}
+		const label = to >= NEAR ? to - NEAR : to;
+		if (zero) this.cbzW(a, label);
+		else this.cbnzW(a, label);
+	}
+
+	branchZero64(a: General, zero: boolean, to: Label): void {
+		if (to < NEAR && this.#far) {
+			this.branch64Immediate(zero ? "eq" : "ne", a, 0, to);
+			return;
+		}
+		const label = to >= NEAR ? to - NEAR : to;
+		if (zero) this.cbz(a, label);
+		else this.cbnz(a, label);
+	}
+
+	// One test branch would do, but it reaches 32 KiB, and a body it overflows is emitted
+	// twice and takes every branch far.
+	branchNegative32(a: General, to: Label): void {
+		this.branch32Immediate("lt", a, 0, to);
+	}
+
+	branchBit(a: General, bit: number, set: boolean, to: Label): void {
+		if (to >= NEAR) {
+			if (set) this.tbnz(a, bit, to - NEAR);
+			else this.tbz(a, bit, to - NEAR);
+			return;
+		}
+		if (bit !== 31) throw new RangeError(`arm64: bit ${bit} to a label that isn't near`);
+		this.emit(cmpWImm(a, 0));
+		this.#branchOn(set ? Cond.MI : Cond.PL, to);
+	}
+
+	branchTest32(a: General, mask: number, any: boolean, to: Label): void {
+		this.emit(tstWImm(a, mask));
+		this.#branchOn(any ? Cond.NE : Cond.EQ, to);
+	}
+
+	branchByte(a: General, nonzero: boolean, to: Label): void {
+		this.emit(tstByte(a));
+		this.#branchOn(nonzero ? Cond.NE : Cond.EQ, to);
+	}
+
+	branchDouble(test: DoubleTest, a: Double, b: Double, to: Label): void {
+		this.emit(fcmp(a, b));
+		this.#branchOn(doubleCondition(test), to);
+	}
+
+	branchDoubleFalsy(a: Double, to: Label): void {
+		this.emit(fcmpZero(a));
+		this.#branchOn(Cond.EQ, to);
+		this.#branchOn(Cond.VS, to);
+	}
+
+	move32(to: General, from: General): void {
+		this.emit(movW(to, from));
+	}
+
+	move64(to: General, from: General): void {
+		if (to !== from) this.emit(mov(to, from));
+	}
+
+	zero(to: General): void {
+		this.emit(mov(to, ZR));
+	}
+
+	constant32(to: General, value: number): void {
+		this.movInt32(to, value);
+	}
+
+	constant64(to: General, value: bigint): void {
+		this.movConstant(to, value);
+	}
+
+	moveDouble(to: Double, from: Double): void {
+		if (to !== from) this.emit(fmovD(to, from));
+	}
+
+	constantDouble(to: Double, value: number): void {
+		const immediate = fmovImmediate(value);
+		if (immediate !== undefined) this.emit(fmovImm(to, immediate));
+		else if (Object.is(value, 0)) this.emit(fmovFromX(to, ZR));
+		else {
+			doubleBits.setFloat64(0, value);
+			this.movConstant(TAG, doubleBits.getBigUint64(0));
+			this.emit(fmovFromX(to, TAG));
+		}
+	}
+
+	doubleToBits(to: General, from: Double): void {
+		this.emit(fmovToX(to, from));
+	}
+
+	symbolAddress(to: General, symbol: string): void {
+		this.address(to, symbol);
+	}
+
+	load8(to: General, base: General, offset: number): void {
+		this.emit(ldrb(to, base, offset));
+	}
+
+	load16(to: General, base: General, offset: number): void {
+		this.emit(ldrh(to, base, offset));
+	}
+
+	load32(to: General, base: General, offset: number): void {
+		this.emit(ldrW(to, base, offset));
+	}
+
+	load64(to: General, base: General, offset: number): void {
+		this.emit(isScaled(offset, 8) ? ldr(to, base, offset) : ldur(to, base, offset));
+	}
+
+	store32(from: General, base: General, offset: number): void {
+		this.emit(isScaled(offset, 4) ? strW(from, base, offset) : sturW(from, base, offset));
+	}
+
+	store64(from: General, base: General, offset: number): void {
+		this.emit(isScaled(offset, 8) ? str(from, base, offset) : stur(from, base, offset));
+	}
+
+	storePair64(a: General, b: General, base: General, offset: number): void {
+		this.emit(stp(a, b, base, offset));
+	}
+
+	storeZero64(base: General, offset: number): void {
+		this.store64(ZR, base, offset);
+	}
+
+	storeConstant32(value: number, base: General, offset: number): void {
+		if (value !== 0) this.movInt32(TAG, value);
+		this.store32(value === 0 ? ZR : TAG, base, offset);
+	}
+
+	storeWithConstant32(from: General, value: number, base: General, offset: number): void {
+		if (value !== 0) this.movInt32(SCRATCH, value);
+		this.emit(stpW(from, value === 0 ? ZR : SCRATCH, base, offset));
+	}
+
+	loadFar64(to: General, base: General, offset: number): void {
+		this.emit(addImmHigh(to, base, offset >>> 12));
+		this.emit(ldr(to, to, offset & 0xfff));
+	}
+
+	storeRelease64(from: General, base: General, offset: number): void {
+		if (offset > 0xfff) this.emit(addImmHigh(TAG, base, offset >>> 12));
+		this.emit(addImm(TAG, offset > 0xfff ? TAG : base, offset & 0xfff));
+		this.emit(stlr(from, TAG));
+	}
+
+	loadIndexed64(to: General, base: General, index: General): void {
+		this.emit(ldrIndexed(to, base, index));
+	}
+
+	storeIndexed64(from: General, base: General, index: General): void {
+		this.emit(strIndexed(from, base, index));
+	}
+
+	loadInteger(kind: IntegerKind, to: General, base: General, index: General): void {
+		this.emit(ldrIntIndexed(to, base, index, kind));
+	}
+
+	storeInteger(bytes: 1 | 2 | 4, from: General, base: General, index: General): void {
+		this.emit(strIntIndexed(from, base, index, bytes));
+	}
+
+	loadFloat(bytes: 2 | 4 | 8, to: Double, base: General, index: General): void {
+		this.emit(ldrFloatIndexed(to, base, index, bytes));
+		if (bytes === 2) this.emit(fcvtDFromH(to, to));
+		if (bytes === 4) this.emit(fcvtDFromS(to, to));
+	}
+
+	storeFloat(bytes: 2 | 4 | 8, from: Double, base: General, index: General): void {
+		if (bytes === 2) this.emit(fcvtHFromD(D3, from));
+		if (bytes === 4) this.emit(fcvtSFromD(D3, from));
+		this.emit(strFloatIndexed(bytes === 8 ? from : D3, base, index, bytes));
+	}
+
+	/** The base from which the scaled forms reach `offset` in the frame, by its low 12 bits. */
+	#farFrame(offset: number): General {
+		this.emit(addImmHigh(SCRATCH, SP, offset >>> 12));
+		return SCRATCH;
+	}
+
+	loadFrame(to: General, offset: number): void {
+		if (offset <= DIRECT_OFFSET) this.emit(ldr(to, SP, offset));
+		else this.emit(ldr(to, this.#farFrame(offset), offset & 0xfff));
+	}
+
+	storeFrame(from: General, offset: number): void {
+		if (offset <= DIRECT_OFFSET) this.emit(str(from, SP, offset));
+		else this.emit(str(from, this.#farFrame(offset), offset & 0xfff));
+	}
+
+	storeFrameZero(offset: number): void {
+		this.storeFrame(ZR, offset);
+	}
+
+	loadFrameDouble(to: Double, offset: number): void {
+		if (offset <= DIRECT_OFFSET) this.emit(ldrD(to, SP, offset));
+		else this.emit(ldrD(to, this.#farFrame(offset), offset & 0xfff));
+	}
+
+	storeFrameDouble(from: Double, offset: number): void {
+		if (offset <= DIRECT_OFFSET) this.emit(strD(from, SP, offset));
+		else this.emit(strD(from, this.#farFrame(offset), offset & 0xfff));
+	}
+
+	frameAddress(to: General, offset: number): void {
+		if (offset > 0xfff) this.emit(addImmHigh(to, SP, offset >>> 12));
+		this.emit(addImm(to, offset > 0xfff ? to : SP, offset & 0xfff));
+	}
+
+	add64(to: General, a: General, b: General): void {
+		this.emit(add(to, a, b));
+	}
+
+	sub64(to: General, a: General, b: General): void {
+		this.emit(sub(to, a, b));
+	}
+
+	add64Immediate(to: General, a: General, imm: number): void {
+		this.emit(addImm(to, a, imm));
+	}
+
+	sub64Immediate(to: General, a: General, imm: number): void {
+		this.emit(subImm(to, a, imm));
+	}
+
+	addOffset64(to: General, a: General, offset: number): void {
+		let base = a;
+		if (offset > 0xfff) {
+			this.emit(addImmHigh(to, a, offset >>> 12));
+			base = to;
+		}
+		if ((offset & 0xfff) > 0) this.emit(addImm(to, base, offset & 0xfff));
+		else this.move64(to, base);
+	}
+
+	add64Shifted(to: General, a: General, b: General, shift: number): void {
+		this.emit(addLsl(to, a, b, shift));
+	}
+
+	add64Index(to: General, a: General, b: General): void {
+		this.emit(addUxtw(to, a, b));
+	}
+
+	shiftRight64(to: General, a: General, by: number): void {
+		this.emit(lsr(to, a, by));
+	}
+
+	and32(to: General, a: General, b: General): void {
+		this.emit(andW(to, a, b));
+	}
+
+	or32(to: General, a: General, b: General): void {
+		this.emit(orrW(to, a, b));
+	}
+
+	xor32(to: General, a: General, b: General): void {
+		this.emit(eorW(to, a, b));
+	}
+
+	not32(to: General, a: General): void {
+		this.emit(mvnW(to, a));
+	}
+
+	lowBits32(to: General, a: General, bits: number): void {
+		this.emit(andWLowBits(to, a, bits));
+	}
+
+	shift32(kind: Shift, to: General, a: General, by: General): void {
+		if (kind === "left") this.emit(lslvW(to, a, by));
+		else if (kind === "right") this.emit(asrvW(to, a, by));
+		else this.emit(lsrvW(to, a, by));
+	}
+
+	multiply32To64(to: General, a: General, b: General): void {
+		this.emit(smull(to, a, b));
+	}
+
+	add32(to: General, a: General, b: General, overflow?: Label): void {
+		this.emit(addsW(to, a, b));
+		if (overflow !== undefined) this.#branchOn(Cond.VS, overflow);
+	}
+
+	sub32(to: General, a: General, b: General, overflow?: Label): void {
+		this.emit(subsW(to, a, b));
+		if (overflow !== undefined) this.#branchOn(Cond.VS, overflow);
+	}
+
+	multiply32(to: General, a: General, b: General, overflow?: Label): void {
+		this.emit(smull(to, a, b));
+		if (overflow === undefined) return;
+		this.emit(cmpSxtw(to, to));
+		this.#branchOn(Cond.NE, overflow);
+	}
+
+	negate32(to: General, a: General, overflow?: Label): void {
+		this.emit(negsW(to, a));
+		if (overflow !== undefined) this.#branchOn(Cond.VS, overflow);
+	}
+
+	add32Immediate(to: General, a: General, imm: number, overflow?: Label): void {
+		this.emit(addsWImm(to, a, imm));
+		if (overflow !== undefined) this.#branchOn(Cond.VS, overflow);
+	}
+
+	sub32Immediate(to: General, a: General, imm: number, overflow?: Label): void {
+		this.emit(subsWImm(to, a, imm));
+		if (overflow !== undefined) this.#branchOn(Cond.VS, overflow);
+	}
+
+	sub32OrZero(to: General, a: General, b: General): void {
+		const positive = this.label();
+		this.emit(subsW(to, a, b));
+		this.bcond(Cond.GT, positive);
+		this.emit(movW(to, ZR));
+		this.bind(positive);
+	}
+
+	add32UnlessNegative(to: General, a: General, imm: number, negative: Label): void {
+		this.emit(addsWImm(to, a, imm));
+		this.#branchOn(Cond.MI, negative);
+	}
+
+	sub32UnlessBorrow(to: General, a: General, imm: number, borrow: Label): void {
+		this.emit(subsWImm(to, a, imm));
+		this.#branchOn(Cond.LO, borrow);
+	}
+
+	// SDIV gives INT32_MIN for INT32_MIN / -1, which leaves 0 here.
+	remainder32(to: General, a: General, b: General): void {
+		this.emit(sdivW(T2, a, b));
+		this.emit(msubW(to, T2, b, a));
+	}
+
+	remainder32Constant(to: General, a: General, divisor: number, signed: boolean): void {
+		const bits = Math.log2(divisor);
+		if (divisor === 1) this.emit(movW(to, ZR));
+		else if (Number.isInteger(bits) && !signed) this.emit(andWLowBits(to, a, bits));
+		else if (Number.isInteger(bits)) {
+			// Mask |a| and give it a's sign: N after NEGS means a > 0, and INT32_MIN,
+			// whose negation overflows, has no low bits to keep.
+			this.emit(negsW(TAG, a));
+			this.emit(andWLowBits(T1, a, bits));
+			this.emit(andWLowBits(TAG, TAG, bits));
+			this.emit(csnegW(to, T1, TAG, Cond.MI));
+		} else {
+			this.emit(sxtw(TAG, a));
+			this.#remainderByConstant(to, TAG, BigInt(divisor), T2, T2, signed);
+		}
+	}
+
+	// SDIV gives INT64_MIN for INT64_MIN / -1, which leaves 0 here.
+	remainder64(to: General, a: General, b: General): void {
+		this.emit(sdiv(T2, a, b));
+		this.emit(msub(to, T2, b, a));
+	}
+
+	remainder64Constant(to: General, a: General, divisor: bigint): void {
+		if (divisor === 1n) this.zero(to);
+		else this.#remainderByConstant(to, a, divisor, T1, to === a ? SCRATCH : to, true);
+	}
+
+	/** Clobbers `factor`, `quotient` and T1, none of which is `a`. */
+	#remainderByConstant(
+		to: General,
+		a: General,
+		divisor: bigint,
+		factor: General,
+		quotient: General,
+		signed: boolean,
+	): void {
+		const { multiplier, shift } = divisionMagic(divisor);
+		this.movConstant(factor, multiplier);
+		this.emit(smulh(quotient, a, factor));
+		if (multiplier >= 1n << 63n) this.emit(add(quotient, quotient, a));
+		if (shift > 0) this.emit(asr(quotient, quotient, shift));
+		// Truncation toward zero corrects a negative quotient by one.
+		if (signed) this.emit(addLsr(quotient, quotient, quotient, 63));
+		this.movConstant(T1, divisor);
+		this.emit(msub(to, quotient, T1, a));
+	}
+
+	select64(
+		to: General,
+		relation: Relation,
+		bits: 32 | 64,
+		a: General,
+		b: General,
+		yes: General,
+		no: General,
+	): void {
+		this.emit(bits === 32 ? cmpW(a, b) : cmp(a, b));
+		this.emit(csel(to, yes, no, CONDITIONS[relation]));
+	}
+
+	select64Immediate(
+		to: General,
+		relation: Relation,
+		bits: 32 | 64,
+		a: General,
+		imm: number,
+		yes: General,
+		no: General,
+	): void {
+		if (bits === 32) this.#compare32Immediate(a, imm);
+		else this.#compare64Immediate(a, imm);
+		this.emit(csel(to, yes, no, CONDITIONS[relation]));
+	}
+
+	zeroUnless64(to: General, test: General): void {
+		this.emit(cmpImm(test, 0));
+		this.emit(csel(to, to, ZR, Cond.NE));
+	}
+
+	replaceConstant64(to: General, was: bigint, by: bigint): void {
+		this.movConstant(TAG, was);
+		this.emit(cmp(to, TAG));
+		this.movConstant(TAG, by);
+		this.emit(csel(to, TAG, to, Cond.EQ));
+	}
+
+	embeddedOrPointer(
+		to: General,
+		base: General,
+		offset: number,
+		a: General,
+		imm: number,
+		temp: General,
+	): void {
+		this.emit(cmpWImm(a, imm));
+		if (to === base) {
+			this.emit(ldr(temp, base, offset));
+			this.emit(addImm(to, base, offset));
+		} else {
+			this.emit(addImm(to, base, offset));
+			this.emit(ldr(temp, base, offset));
+		}
+		this.emit(csel(to, to, temp, Cond.EQ));
+	}
+
+	#compareClass(a: General, valueClass: number): void {
+		this.emit(asr(TAG, a, 48));
+		this.emit(cmnImm(TAG, -valueClass));
+	}
+
+	branchClass(a: General, valueClass: number, is: boolean, to: Label): void {
+		this.#compareClass(a, valueClass);
+		this.#branchOn(is ? Cond.EQ : Cond.NE, to);
+	}
+
+	branchUnlessNumber(a: General, to: Label): void {
+		this.emit(movz(TAG, STATIC_CLASS_HIGH, 3));
+		this.branch64("hs", a, TAG, to);
+	}
+
+	// Bits 31-63 of such a value are the int32 tag followed by a clear sign bit.
+	branchUnlessIndex(a: General, to: Label): void {
+		this.movConstant(TAG, Value.int32Tag >> 31n);
+		this.emit(cmpLsr(TAG, a, 31));
+		this.#branchOn(Cond.NE, to);
+	}
+
+	boxInt32(to: General, from: General): void {
+		this.emit(movW(to, from));
+		this.emit(movk(to, 0xfff8, 3));
+	}
+
+	/** Clobbers d31. */
+	box(to: General, from: Double): void {
+		const notInt = this.label();
+		const isInt = this.label();
+		const done = this.label();
+		this.emit(fcvtzsW(TAG, from));
+		this.emit(scvtfW(BOX_DOUBLE, TAG));
+		this.emit(fcmp(from, BOX_DOUBLE));
+		this.bcond(Cond.NE, notInt);
+		this.cbnzW(TAG, isInt);
+		this.emit(fmovToX(to, from));
+		this.tbnz(to, 63, done);
+		this.bind(isInt);
+		this.boxInt32(to, TAG);
+		this.b(done);
+		this.bind(notInt);
+		this.emit(fmovToX(to, from));
+		this.emit(fcmp(from, from));
+		this.bcond(Cond.VC, done);
+		this.movConstant(to, Value.nan);
+		this.bind(done);
+	}
+
+	/** Clobbers d30. */
+	unbox(to: Double, from: General): void {
+		this.#compareClass(from, INT32_CLASS);
+		this.emit(scvtfW(UNBOX_DOUBLE, from));
+		this.emit(fmovFromX(to, from));
+		this.emit(fcsel(to, UNBOX_DOUBLE, to, Cond.EQ));
+	}
+
+	payload(to: General, from: General): void {
+		this.emit(andImm(to, from, Value.payload));
+	}
+
+	boxPointerOrZero(to: General, from: General): void {
+		this.emit(mov(to, from));
+		this.emit(cmpImm(to, 0));
+		this.emit(movk(to, Value.objectClass, 3));
+		this.emit(csel(to, to, ZR, Cond.NE));
+	}
+
+	/** `to` = true or false from a condition already in the flags: true is one below false. */
+	#booleanFromFlags(to: General, cond: Condition, temp: General): void {
+		this.emit(cset(temp, cond));
+		this.movConstant(to, Value.false);
+		this.emit(sub(to, to, temp));
+	}
+
+	boolean(
+		to: General,
+		relation: Relation,
+		bits: 32 | 64,
+		a: General,
+		b: General,
+		temp: General,
+	): void {
+		this.emit(bits === 32 ? cmpW(a, b) : cmp(a, b));
+		this.#booleanFromFlags(to, CONDITIONS[relation], temp);
+	}
+
+	booleanImmediate(
+		to: General,
+		relation: Relation,
+		bits: 32 | 64,
+		a: General,
+		imm: number,
+		temp: General,
+	): void {
+		if (bits === 32) this.#compare32Immediate(a, imm);
+		else this.#compare64Immediate(a, imm);
+		this.#booleanFromFlags(to, CONDITIONS[relation], temp);
+	}
+
+	booleanByte(to: General, a: General, nonzero: boolean, temp: General): void {
+		this.emit(tstByte(a));
+		this.#booleanFromFlags(to, nonzero ? Cond.NE : Cond.EQ, temp);
+	}
+
+	booleanDouble(
+		to: General,
+		test: DoubleTest,
+		a: Double,
+		b: Double,
+		temp: General,
+	): void {
+		this.emit(fcmp(a, b));
+		this.#booleanFromFlags(to, doubleCondition(test), temp);
+	}
+
+	addDouble(to: Double, a: Double, b: Double): void {
+		this.emit(fadd(to, a, b));
+	}
+
+	subDouble(to: Double, a: Double, b: Double): void {
+		this.emit(fsub(to, a, b));
+	}
+
+	multiplyDouble(to: Double, a: Double, b: Double): void {
+		this.emit(fmul(to, a, b));
+	}
+
+	divideDouble(to: Double, a: Double, b: Double): void {
+		this.emit(fdiv(to, a, b));
+	}
+
+	minDouble(to: Double, a: Double, b: Double): void {
+		this.emit(fmin(to, a, b));
+	}
+
+	maxDouble(to: Double, a: Double, b: Double): void {
+		this.emit(fmax(to, a, b));
+	}
+
+	negateDouble(to: Double, from: Double): void {
+		this.emit(fneg(to, from));
+	}
+
+	absDouble(to: Double, from: Double): void {
+		this.emit(fabs(to, from));
+	}
+
+	sqrtDouble(to: Double, from: Double): void {
+		this.emit(fsqrt(to, from));
+	}
+
+	round(kind: Rounding, to: Double, from: Double): void {
+		if (kind === "floor") this.emit(frintm(to, from));
+		else if (kind === "ceil") this.emit(frintp(to, from));
+		else if (kind === "trunc") this.emit(frintz(to, from));
+		else {
+			// floor(x), plus one when x - floor(x) >= 0.5, then a zero result takes x's sign;
+			// FRINTA would round -2.5 away from zero.
+			const floor = to === from ? D3 : to;
+			const skip = this.label();
+			const keep = this.label();
+			this.emit(frintm(floor, from));
+			this.emit(fsub(D1, from, floor));
+			this.constantDouble(D4, 0.5);
+			this.emit(fcmp(D1, D4));
+			this.bcond(Cond.LT, skip);
+			this.constantDouble(D4, 1);
+			this.emit(fadd(floor, floor, D4));
+			this.bind(skip);
+			this.emit(fcmpZero(floor));
+			this.bcond(Cond.NE, keep);
+			this.emit(fcmpZero(from));
+			this.bcond(Cond.PL, keep);
+			this.emit(fneg(floor, floor));
+			this.bind(keep);
+			this.moveDouble(to, floor);
+		}
+	}
+
+	int32ToDouble(to: Double, from: General): void {
+		this.emit(scvtfW(to, from));
+	}
+
+	uint32ToDouble(to: Double, from: General): void {
+		this.emit(ucvtfW(to, from));
+	}
+
+	int64ToDouble(to: Double, from: General): void {
+		this.emit(scvtfX(to, from));
+	}
+
+	truncateToInt32(to: General, from: Double): void {
+		this.emit(fcvtzsW(to, from));
+	}
+
+	toInt32(to: General, from: Double): void {
+		if (this.#fjcvtzs) {
+			this.emit(fjcvtzs(to, from));
+			return;
+		}
+		// Reducing modulo 2^32 before FCVTZS keeps the truncated result in range.
+		// Power-of-two scaling and cancellation preserve the finite remainder.
+		// An infinity subtracts itself, leaving a NaN that FCVTZS maps to zero.
+		this.constantDouble(D0, 2 ** -32);
+		this.emit(fmul(D1, from, D0));
+		this.emit(frintz(D1, D1));
+		this.constantDouble(D0, 2 ** 32);
+		this.emit(fmul(D1, D1, D0));
+		this.emit(fsub(D1, from, D1));
+		this.emit(fcvtzsX(to, D1));
+	}
+
+	toInt64Exact(to: General, from: Double, fail: Label): void {
+		this.emit(fcvtzsX(to, from));
+		this.emit(scvtfX(D3, to));
+		this.emit(fcmp(from, D3));
+		this.#branchOn(Cond.NE, fail);
+		// FCVTZS saturates, and only 2^63 itself converts back equal from INT64_MAX.
+		this.emit(addsImm(TAG, to, 1));
+		this.#branchOn(Cond.VS, fail);
+	}
+
+	clampToUint8(to: General, from: Double): void {
+		this.emit(fcvtnuW(to, from));
+		this.emit(cmpWImm(to, 255));
+		this.emit(movz(TAG, 255, 0));
+		this.emit(csel(to, to, TAG, Cond.LS));
+	}
+
+	call(symbol: string): void {
+		this.bl(symbol);
+	}
+
+	passArgument(position: number, from: General): void {
+		this.move64(position, from);
+	}
+
+	passArgumentConstant(position: number, value: bigint): void {
+		this.movConstant(position, value);
+	}
+
+	replaceIncomingArgument(position: number, value: bigint): void {
+		this.movConstant(position, value);
+	}
+
+	storeIncomingArgument(position: number, offset: number): void {
+		this.storeFrame(position, offset);
+	}
+
+	enterFrame(): void {
+		this.emit(stpPre(FP, LR, SP, -16));
+		this.emit(movSp(FP, SP));
+	}
+
+	branchIfFrameFits(limitOffset: number, size: number, fits: Label): void {
+		this.emit(ldr(TAG, 0, limitOffset));
+		this.addOffset64(TAG, TAG, size);
+		this.emit(movSp(T0, SP));
+		this.branch64("hs", T0, TAG, fits);
+	}
+
+	allocateFrame(size: number): void {
+		for (let remaining = size; remaining > 0;) {
+			const step = Math.min(remaining, PROBE_STEP);
+			this.emit(step === PROBE_STEP ? subImmHigh(SP, SP, 1) : subImm(SP, SP, step));
+			remaining -= step;
+			if (size > PROBE_STEP) this.emit(str(ZR, SP, 0));
+		}
+	}
+
+	leaveFrame(): void {
+		this.emit(movSp(SP, FP));
+		this.emit(ldpPost(FP, LR, SP, 16));
+		this.emit(RETURN);
+	}
+
+	branchStackBelow(limitOffset: number, temp: General, below: Label): void {
+		this.emit(ldr(TAG, VM, limitOffset));
+		this.emit(movSp(temp, SP));
+		this.branch64("lo", temp, TAG, below);
+	}
+
+	callLocal(body: Label): void {
+		this.blLocal(body);
+	}
+
+	/** The return address stays in LR until the body calls. */
+	beginShared(): void {}
+
+	callFromShared(symbol: string): void {
+		this.emit(stpPre(FP, LR, SP, -16));
+		this.bl(symbol);
+		this.emit(ldpPost(FP, LR, SP, 16));
+	}
+
+	returnFromShared(): void {
+		this.emit(RETURN);
+	}
+
+	leaveSharedWhen(byteOffset: number, value: number, to: Label): void {
+		this.emit(ldrb(TAG, VM, byteOffset));
+		this.branch32Immediate("eq", TAG, value, to);
+	}
+}

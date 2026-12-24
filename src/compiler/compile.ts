@@ -1,18 +1,10 @@
-import {
-	DEFINITION_SECTION,
-	DEFINITION_SEGMENT,
-	DefinitionField,
-	definitionSymbol,
-	SITE_SECTION,
-	SITE_SEGMENT,
-	SITE_SYMBOL,
-} from "./abi.ts";
-import { verifyArm64ElfObject, writeArm64FamilyObject } from "./arm64-elf.ts";
+import { DefinitionField, definitionSymbol } from "./abi.ts";
+import { arm64Elf, arm64MachO } from "./arm64-target.ts";
 import { CodegenLimit, generate } from "./codegen.ts";
+import type { CodegenInputs } from "./codegen.ts";
 import { CompileError } from "./diagnostics.ts";
 import type { FamilyInputs } from "./facts.ts";
 import { familySymbol, MODULE_BODY } from "./graph.ts";
-import { writeObject } from "./macho.ts";
 import { calledSymbol, checkEntries, definitionRow, planFamily } from "./plan.ts";
 import type { FamilyPlan } from "./plan.ts";
 import { stageTimer } from "./profile.ts";
@@ -20,11 +12,15 @@ import type { StageProfile } from "./profile.ts";
 import type { AllocationMode } from "./regalloc.ts";
 import { sourceFile } from "./source.ts";
 import type { AnalyzedModule } from "./source.ts";
-import { rowPointers, verifyObject } from "./verify.ts";
-import type { RowTargets } from "./verify.ts";
+import type {
+	FamilySymbols,
+	MachineFunction,
+	ObjectFormat,
+	RowTargets,
+} from "./target.ts";
+import { generateX64 } from "./x64/codegen.ts";
 import type { X64Features } from "./x64/codegen.ts";
-import { emitFamilyX64 } from "./x64/compile.ts";
-import { elfSymbol } from "./x64/elf.ts";
+import { x64Elf } from "./x64/target.ts";
 
 /** The machine code, calling convention and object format a native family is emitted for. */
 export type TargetOptions = (Arm64Target | Arm64ElfTarget | X64Target) & {
@@ -82,7 +78,7 @@ export interface EmittedFamily {
  * its definition row, so a function stands for both; every guarded call refers to both,
  * and a build's records hold these names for each family.
  */
-export function neededSymbols(references: ReadonlySet<string>): Array<string> {
+function neededSymbols(references: ReadonlySet<string>): Array<string> {
 	const row = definitionSymbol("");
 	return [...references]
 		.filter(
@@ -92,7 +88,7 @@ export function neededSymbols(references: ReadonlySet<string>): Array<string> {
 }
 
 /** A diagnostic at a source offset of the module. */
-export function sourceDiagnostic(
+function sourceDiagnostic(
 	module: AnalyzedModule,
 	position: number,
 	message: string,
@@ -120,8 +116,6 @@ export function emitFamily(
 	target: TargetOptions,
 	profile?: StageProfile,
 ): EmittedFamily {
-	if (target.arch === "x86-64")
-		return emitFamilyX64(module, name, inputs, target, profile);
 	const plan = planFamily(module, name, inputs, {
 		profile,
 		keepCalls: target.realms === true,
@@ -129,19 +123,22 @@ export function emitFamily(
 	checkEntries(plan);
 	const { ir, symbol, callees, positions } = plan;
 	const { id, role } = module.outline;
-	const lap = stageTimer(profile);
-	const references = new Set<string>();
-	const definitions = ir.closures.map((closure) =>
-		definitionSymbol(familySymbol(id, role, closure)),
-	);
-	const definition = definitionSymbol(symbol);
-	const reported = definitionSymbol(plan.reported);
-	references.add(reported);
-	let machine;
-	try {
-		machine = generate(
-			ir,
-			{
+
+	const emit = <Code extends MachineFunction>(
+		format: ObjectFormat<Code>,
+		lower: (inputs: CodegenInputs) => Code,
+	): EmittedFamily => {
+		const lap = stageTimer(profile);
+		const references = new Set<string>();
+		const definitions = ir.closures.map((closure) =>
+			definitionSymbol(familySymbol(id, role, closure)),
+		);
+		const definition = definitionSymbol(symbol);
+		const reported = definitionSymbol(plan.reported);
+		references.add(reported);
+		let machine;
+		try {
+			machine = lower({
 				row: definition,
 				reported,
 				positions,
@@ -163,122 +160,76 @@ export function emitFamily(
 				revisits: plan.revisits,
 				layout: inputs.layout,
 				slots: new Map(inputs.slots),
-			},
-			{
-				...(target.allocation ? { allocation: target.allocation } : {}),
-				...(target.realms ? { realms: true } : {}),
-				baseline: target.format === "elf" || target.baseline === true,
-				...(target.preciseRoots ? { preciseRoots: true } : {}),
-			},
-		);
-	} catch (error) {
-		if (error instanceof CodegenLimit)
-			throw sourceDiagnostic(module, plan.sourceOffset(error.position), error.message);
-		throw error;
-	}
-	const targets = rowTargets(plan, references);
-	references.delete(symbol);
-	references.delete(definition);
-	lap("encode");
+			});
+		} catch (error) {
+			if (error instanceof CodegenLimit)
+				throw sourceDiagnostic(module, plan.sourceOffset(error.position), error.message);
+			throw error;
+		}
+		const { copied, numbers } = rowTargets(plan, references);
+		references.delete(symbol);
+		references.delete(definition);
+		lap("encode");
 
-	// Every family carries its definition row, which the pack turns into a runtime
-	// function before the program starts, to create its closures and name its frames.
-	const sites = machine.sites.length > 0;
-	const row = definitionRow(ir, {
-		file: sourceFile(id),
-		origin: module.origin(name),
-		positionCount: machine.positionCount,
-		positions: machine.codeSize,
-		copied: positions.copied,
-		moduleCells: name === MODULE_BODY ? (module.outline.moduleCells ?? 0) : 0,
-		...(inputs.moduleGraph ? { moduleRecords: inputs.moduleGraph.length } : {}),
-		role,
-		workerAliases: inputs.workerAliases,
-		...(target.preciseRoots ? { preciseRoots: true } : {}),
-		siteCount: machine.siteCount,
-		keyCount: machine.keyCount,
-	});
-	const names =
-		target.format === "elf"
-			? {
-					symbol: elfSymbol(symbol),
-					definition: elfSymbol(definition),
-					references: new Set([...references].map(elfSymbol)),
-				}
-			: { symbol, definition, references };
-	const written =
-		target.format === "elf"
-			? writeArm64FamilyObject(machine, row, names, elfTargets(targets))
-			: writeObject({
-					text: {
-						segment: "__TEXT",
-						name: "__text",
-						bytes: machine.code,
-						relocations: machine.relocations,
-					},
-					data: {
-						segment: DEFINITION_SEGMENT,
-						name: DEFINITION_SECTION,
-						bytes: row,
-						relocations: rowPointers(row.length, symbol, targets).map((pointer) => ({
-							...pointer,
-							kind: "pointer64",
-						})),
-					},
-					...(sites
-						? {
-								sites: {
-									segment: SITE_SEGMENT,
-									name: SITE_SECTION,
-									bytes: machine.sites,
-									relocations: [],
-								},
-							}
-						: {}),
-					symbols: [
-						{ name: symbol, section: "text", offset: 0 },
-						{ name: definition, section: "data", offset: 0 },
-						...(sites
-							? [{ name: SITE_SYMBOL, section: "sites" as const, offset: 0, local: true }]
-							: []),
-					],
-					minimumOs: target.minimumOs,
-					sdk: target.sdk,
-				});
-	lap("object");
-	if (target.format === "elf")
-		verifyArm64ElfObject(written.bytes, names, machine, elfTargets(targets));
-	else
-		verifyObject(written.bytes, {
-			symbol,
-			definition,
-			rows: targets,
-			...(sites ? { sites: machine.sites.length } : {}),
-			references: new Set([...references, symbol]),
-			frameSize: machine.frameSize,
+		// Every family carries its definition row, which the pack turns into a runtime
+		// function before the program starts, to create its closures and name its frames.
+		const row = definitionRow(ir, {
+			file: sourceFile(id),
+			origin: module.origin(name),
+			positionCount: machine.positionCount,
+			positions: machine.codeSize,
+			copied: positions.copied,
+			moduleCells: name === MODULE_BODY ? (module.outline.moduleCells ?? 0) : 0,
+			...(inputs.moduleGraph ? { moduleRecords: inputs.moduleGraph.length } : {}),
+			role,
+			workerAliases: inputs.workerAliases,
+			...(target.preciseRoots ? { preciseRoots: true } : {}),
+			siteCount: machine.siteCount,
+			keyCount: machine.keyCount,
 		});
-	lap("verify");
-	return {
-		name,
-		symbol: names.symbol,
-		object: written.bytes,
-		text: written.bytes.subarray(
-			written.textOffset,
-			written.textOffset + written.textSize,
-		),
-		origin: written.dataOffset! + DefinitionField.line,
-		relocations: machine.relocations.length + 1 + targets.copied.length,
-		frameSize: machine.frameSize,
-		defines: [names.symbol, names.definition],
-		references: neededSymbols(names.references),
+		const names: FamilySymbols = {
+			symbol: format.symbol(symbol),
+			definition: format.symbol(definition),
+			references: new Set([...references].map(format.symbol)),
+			rows: {
+				copied: copied.map(format.symbol),
+				numbers: numbers === undefined ? undefined : format.symbol(numbers),
+			},
+		};
+		const written = format.write(machine, row, names);
+		lap("object");
+		format.verify(written.bytes, machine, names);
+		lap("verify");
+		return {
+			name,
+			symbol: names.symbol,
+			object: written.bytes,
+			text: written.bytes.subarray(
+				written.textOffset,
+				written.textOffset + written.textSize,
+			),
+			origin: written.dataOffset! + DefinitionField.line,
+			relocations: machine.relocations.length + 1 + copied.length,
+			frameSize: machine.frameSize,
+			defines: [names.symbol, names.definition],
+			references: neededSymbols(names.references),
+		};
 	};
+
+	if (target.arch === "x86-64")
+		return emit(x64Elf, (code) => generateX64(ir, code, target));
+	const arm64 =
+		target.format === "elf"
+			? arm64Elf
+			: arm64MachO(target.minimumOs, target.sdk, target.baseline === true);
+	return emit(arm64, (code) => generate(ir, code, arm64, target));
 }
 
 /**
  * The definition rows a family's own names. An object that names one needs that function,
  * like a guarded call.
  */
-export function rowTargets(
+function rowTargets(
 	{ positions: { copied = [] }, numbers }: FamilyPlan,
 	references: Set<string>,
 ): RowTargets {
@@ -290,12 +241,5 @@ export function rowTargets(
 	return {
 		copied: copied.map(({ symbol }) => rowOf(symbol)),
 		numbers: numbers === undefined ? undefined : rowOf(numbers),
-	};
-}
-
-export function elfTargets({ copied, numbers }: RowTargets): RowTargets {
-	return {
-		copied: copied.map(elfSymbol),
-		numbers: numbers === undefined ? undefined : elfSymbol(numbers),
 	};
 }

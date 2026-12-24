@@ -265,7 +265,8 @@ function exitMain(pack: RuntimePack, status: number): Uint8Array {
 		}).bytes;
 	}
 	const assembly = new ArmAssembler();
-	assembly.emit(movzW(0, status), RET);
+	assembly.emit(movzW(0, status));
+	assembly.emit(RET);
 	const { code, relocations } = assembly.finish();
 	if (pack.target === "aarch64-unknown-linux-gnu")
 		return writeElfObject({

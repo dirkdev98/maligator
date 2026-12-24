@@ -1,0 +1,55 @@
+import { ELF_DEFINITION_SECTION, SITE_SYMBOL } from "../abi.ts";
+import type { ObjectFormat } from "../target.ts";
+import { rowPointers } from "../verify.ts";
+import type { X64Function } from "./codegen.ts";
+import { elfSymbol, writeElfObject } from "./elf.ts";
+import { verifyX64Object } from "./verify.ts";
+
+/** System V ELF objects for x86-64. */
+export const x64Elf: ObjectFormat<X64Function> = {
+	symbol: elfSymbol,
+	write(code, row, { symbol, definition, rows }) {
+		const hasSites = code.sites.length > 0;
+		return writeElfObject({
+			text: { bytes: code.code, relocations: code.relocations },
+			data: {
+				name: ELF_DEFINITION_SECTION,
+				bytes: row,
+				relocations: rowPointers(row.length, symbol, rows).map((pointer) => ({
+					...pointer,
+					kind: "abs64" as const,
+					addend: 0,
+				})),
+			},
+			...(hasSites ? { sites: { bytes: code.sites, relocations: [] } } : {}),
+			symbols: [
+				{ name: symbol, section: "text", offset: 0, size: code.codeSize },
+				{ name: definition, section: "data", offset: 0, size: row.length },
+				...(hasSites
+					? [
+							{
+								name: elfSymbol(SITE_SYMBOL),
+								section: "sites" as const,
+								offset: 0,
+								size: code.sites.length,
+								local: true,
+							},
+						]
+					: []),
+			],
+		});
+	},
+	verify(bytes, code, { symbol, definition, references, rows }) {
+		verifyX64Object(bytes, {
+			symbol,
+			definition: { symbol: definition, section: ELF_DEFINITION_SECTION },
+			rows,
+			...(code.sites.length > 0 ? { sites: code.sites.length } : {}),
+			references: new Set([...references, symbol]),
+			frameSize: code.frameSize,
+			savedRbx: code.savedRbx,
+			incomingCallee: code.incomingCallee,
+			incomingEntryState: code.incomingEntryState,
+		});
+	},
+};

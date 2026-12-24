@@ -1,0 +1,115 @@
+import {
+	DEFINITION_SECTION,
+	DEFINITION_SEGMENT,
+	SITE_SECTION,
+	SITE_SEGMENT,
+	SITE_SYMBOL,
+} from "./abi.ts";
+import { verifyArm64ElfObject, writeArm64FamilyObject } from "./arm64-elf.ts";
+import { Arm64Machine, roles } from "./arm64-machine.ts";
+import type { Relocation } from "./arm64.ts";
+import { writeObject } from "./macho.ts";
+import { registerPool } from "./regalloc.ts";
+import type { MachineFunction, ObjectFormat, Target } from "./target.ts";
+import { rowPointers, verifyObject } from "./verify.ts";
+import { elfSymbol } from "./x64/elf.ts";
+
+type Format = ObjectFormat<MachineFunction<Relocation>>;
+
+/**
+ * AAPCS64 keeps x19-x28 and the low halves of v8-v15 across calls. x19 holds the VM. No
+ * value is allocated to x0-x7, which pass arguments, to the temporaries among x9-x17, to
+ * x18, which macOS reserves, or to d0-d7 and d28-d31.
+ */
+const registers = {
+	general: registerPool([8, 12, 13, 14, 15], [20, 21, 22, 23, 24, 25, 26, 27, 28]),
+	double: registerPool(
+		[16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27],
+		[8, 9, 10, 11, 12, 13, 14, 15],
+	),
+};
+
+const elf: Format = {
+	symbol: elfSymbol,
+	write: writeArm64FamilyObject,
+	verify: verifyArm64ElfObject,
+};
+
+/** Mach-O objects for macOS `minimumOs` and later, linked against SDK `sdk`. */
+function machO(minimumOs: string, sdk: string): Format {
+	return {
+		symbol: (name) => name,
+		write(code, row, { symbol, definition, rows }) {
+			const hasSites = code.sites.length > 0;
+			return writeObject({
+				text: {
+					segment: "__TEXT",
+					name: "__text",
+					bytes: code.code,
+					relocations: code.relocations,
+				},
+				data: {
+					segment: DEFINITION_SEGMENT,
+					name: DEFINITION_SECTION,
+					bytes: row,
+					relocations: rowPointers(row.length, symbol, rows).map((pointer) => ({
+						...pointer,
+						kind: "pointer64",
+					})),
+				},
+				...(hasSites
+					? {
+							sites: {
+								segment: SITE_SEGMENT,
+								name: SITE_SECTION,
+								bytes: code.sites,
+								relocations: [],
+							},
+						}
+					: {}),
+				symbols: [
+					{ name: symbol, section: "text", offset: 0 },
+					{ name: definition, section: "data", offset: 0 },
+					...(hasSites
+						? [{ name: SITE_SYMBOL, section: "sites" as const, offset: 0, local: true }]
+						: []),
+				],
+				minimumOs,
+				sdk,
+			});
+		},
+		verify(bytes, code, { symbol, definition, references, rows }) {
+			verifyObject(bytes, {
+				symbol,
+				definition,
+				rows,
+				...(code.sites.length > 0 ? { sites: code.sites.length } : {}),
+				references: new Set([...references, symbol]),
+				frameSize: code.frameSize,
+			});
+		},
+	};
+}
+
+function arm64(format: Format, baseline: boolean): Target<Relocation> {
+	return {
+		...format,
+		name: "arm64",
+		registers,
+		roles,
+		immediates: 0xfff,
+		float16: !baseline,
+		machine: (far) => new Arm64Machine(far, !baseline),
+	};
+}
+
+export const arm64Elf = arm64(elf, true);
+
+/** `baseline` keeps to the Armv8-A instruction set. */
+export function arm64MachO(
+	minimumOs: string,
+	sdk: string,
+	baseline: boolean,
+): Target<Relocation> {
+	return arm64(machO(minimumOs, sdk), baseline);
+}

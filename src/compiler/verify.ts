@@ -17,7 +17,10 @@ import {
 } from "./abi.ts";
 import { decodeLocalBranch, FP, isAddImm, isAdrp, isBl, RET, stur, ZR } from "./arm64.ts";
 import { forEachRelocation, readMachO, relocationsOf, RelocationType } from "./macho.ts";
+import type { RowTargets } from "./target.ts";
 import { VerificationError } from "./verify-ssa.ts";
+
+export type { RowTargets };
 
 export interface ObjectExpectation {
 	/** The family's symbol, defined at the start of its code. */
@@ -198,14 +201,6 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 		)
 	)
 		fail("definition row does not point at the family and the rows it names");
-}
-
-/** The symbols of the definition rows that one points at. */
-export interface RowTargets {
-	/** Per copied position: the function that came from. */
-	readonly copied: ReadonlyArray<string>;
-	/** The function's entry that takes Numbers from C. */
-	readonly numbers?: string | undefined;
 }
 
 /** Where a definition row of `size` bytes holds pointers, in order: first to its function. */

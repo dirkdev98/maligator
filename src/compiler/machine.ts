@@ -1,0 +1,369 @@
+/**
+ * What the lowering asks of a machine: the instructions of one target, with the choice of
+ * encoding, and nothing about operations, types, sites or object layouts.
+ *
+ * Every operation follows the same rules, so the lowering is written once:
+ *
+ * - No operation leaves flags that another one reads. What compares and what uses the
+ *   answer are one operation.
+ * - Inputs are read before outputs are written: a destination may be any operand, and an
+ *   operand that isn't a destination or a listed clobber keeps its value on every edge.
+ * - An operation changes its destination, the clobbers its comment lists and nothing else.
+ *   The list is the union over the targets, so code that is right for it is right for both.
+ *   `TAG`, `T1`, `T2`, `RET`, `ARG2` and `D0` to `D4` are `Roles`; `temp` is a
+ *   register the caller gives up, which may hold an operand. A machine's own scratch
+ *   registers are no role at all.
+ * - A machine calls a symbol only in `call` and `callFromShared`.
+ * - 32-bit results leave the upper half of a register zero, unless the operation says
+ *   otherwise. A 32-bit input's upper half may hold anything.
+ * - An immediate is in `Target.immediates` unless the operation says otherwise.
+ */
+
+export type General = number;
+export type Double = number;
+/** From `label()`, or `near(label)` for a branch that never leaves the reach of the shortest form. */
+export type Label = number;
+
+export type Relation =
+	| "eq"
+	| "ne"
+	| "lt"
+	| "le"
+	| "gt"
+	| "ge"
+	| "lo"
+	| "ls"
+	| "hi"
+	| "hs";
+/** Relations of doubles as JavaScript has them: every one but `ne` is false for a NaN. */
+export type DoubleRelation = "eq" | "ne" | "lt" | "le" | "gt" | "ge";
+/** The complement of a `DoubleRelation`, true for a NaN where the relation is false. */
+export type DoubleTest = { readonly relation: DoubleRelation; readonly negated: boolean };
+export type IntegerKind = "i8" | "u8" | "i16" | "u16" | "i32";
+export type Shift = "left" | "right" | "rightUnsigned";
+export type Rounding = "floor" | "ceil" | "trunc" | "round";
+
+/** Instructions, with zeros where a relocation will put what it stands for. */
+export interface MachineCode<Relocation = unknown> {
+	readonly code: Uint8Array;
+	readonly relocations: ReadonlyArray<Relocation>;
+}
+
+/**
+ * The registers that the lowering names, by what it uses them for. No value is allocated to
+ * any of them. A target may give two roles one register where the lowering never needs both
+ * at once, which the comments here say.
+ */
+export interface Roles {
+	/** The first six arguments of any call. A function's other arguments go by position. */
+	readonly ARGS: readonly [General, General, General, General, General, General];
+	/** The result of a call. */
+	readonly RET: General;
+	/**
+	 * Where a private entry takes its parameters by position: a Number in the double register
+	 * of that number, anything else in one of these.
+	 */
+	readonly ENTRY: readonly [General, General, General, General];
+	// A property hit keeps its state in these four, next to an object and a key in the second
+	// and third argument and a value in the fourth.
+	readonly CELL: General;
+	readonly ROW: General;
+	readonly WORD: General;
+	readonly LOADED: General;
+	/** The loaded function of a guarded call, while the arguments before it are set up. */
+	readonly CALLEE: General;
+	/** Temporaries for operands and results. T0 may be RET or CALLEE. */
+	readonly T0: General;
+	readonly T1: General;
+	readonly T2: General;
+	/** Holds nothing across an operation that lists it. */
+	readonly TAG: General;
+	/** Only a `temp` next to a TAG that holds an operand, and may be TAG itself. */
+	readonly SPARE: General;
+	/** The VM, for the whole body. */
+	readonly VM: General;
+	/** The frame record, for the whole body. */
+	readonly FP: General;
+	/** Operands and results of double operations, then the conversions' own. */
+	readonly D0: Double;
+	readonly D1: Double;
+	readonly D2: Double;
+	readonly D3: Double;
+	readonly D4: Double;
+	/** A double on its way from or to a frame slot. */
+	readonly SLOT_DOUBLE: Double;
+	/** A double that a cycle of moves parks. */
+	readonly CYCLE_DOUBLE: Double;
+}
+
+export interface Machine<Relocation = unknown> {
+	// Labels and branches
+	label(): Label;
+	bind(label: Label): void;
+	near(label: Label): Label;
+	jump(label: Label): void;
+	branch32(relation: Relation, a: General, b: General, to: Label): void;
+	branch64(relation: Relation, a: General, b: General, to: Label): void;
+	/** Compares with `imm`, which is in `Target.immediates` or its negation. */
+	branch32Immediate(relation: Relation, a: General, imm: number, to: Label): void;
+	/** As `branch32Immediate`, over all 64 bits with `imm` sign-extended. */
+	branch64Immediate(relation: Relation, a: General, imm: number, to: Label): void;
+	/** Clobbers `temp` and TAG. `temp` may be the register that a 64-bit result came in. */
+	branch64Constant(
+		relation: "eq" | "ne",
+		a: General,
+		value: bigint,
+		temp: General,
+		to: Label,
+	): void;
+	branchZero32(a: General, zero: boolean, to: Label): void;
+	branchZero64(a: General, zero: boolean, to: Label): void;
+	branchNegative32(a: General, to: Label): void;
+	/** The sign bit goes to any label, another one to a `near` label. */
+	branchBit(a: General, bit: number, set: boolean, to: Label): void;
+	/** Whether the low 32 bits of `a` have any bit of `mask`. */
+	branchTest32(a: General, mask: number, any: boolean, to: Label): void;
+	/** On the low byte, which is all that a C `bool` defines. */
+	branchByte(a: General, nonzero: boolean, to: Label): void;
+	branchDouble(test: DoubleTest, a: Double, b: Double, to: Label): void;
+	/** To `to` for both zeros and NaN. */
+	branchDoubleFalsy(a: Double, to: Label): void;
+
+	// Moves and constants
+	move32(to: General, from: General): void;
+	move64(to: General, from: General): void;
+	zero(to: General): void;
+	constant32(to: General, value: number): void;
+	constant64(to: General, value: bigint): void;
+	moveDouble(to: Double, from: Double): void;
+	/** Clobbers TAG. */
+	constantDouble(to: Double, value: number): void;
+	doubleToBits(to: General, from: Double): void;
+	symbolAddress(to: General, symbol: string): void;
+
+	// Memory: a base and a signed byte offset, or a base and an index
+	load8(to: General, base: General, offset: number): void;
+	load16(to: General, base: General, offset: number): void;
+	load32(to: General, base: General, offset: number): void;
+	load64(to: General, base: General, offset: number): void;
+	store32(from: General, base: General, offset: number): void;
+	store64(from: General, base: General, offset: number): void;
+	/** Stores `a` at `offset` and `b` behind it. */
+	storePair64(a: General, b: General, base: General, offset: number): void;
+	storeZero64(base: General, offset: number): void;
+	/** Clobbers TAG. */
+	storeConstant32(value: number, base: General, offset: number): void;
+	/** Stores the low half of `from` at `offset` and an int32 `value` behind it. */
+	storeWithConstant32(from: General, value: number, base: General, offset: number): void;
+	/** For any positive offset below 16 MiB, where the direct forms may not reach. */
+	loadFar64(to: General, base: General, offset: number): void;
+	/** Publishes `from` to other threads after everything stored before it. Clobbers TAG. */
+	storeRelease64(from: General, base: General, offset: number): void;
+	// An index counts elements in its low 32 bits, unsigned. The upper half may hold a tag,
+	// since a boxed key arrives as it is. An index in TAG keeps its low 32 bits where the
+	// operation clobbers TAG.
+	/** Clobbers TAG. */
+	loadIndexed64(to: General, base: General, index: General): void;
+	/** Clobbers TAG. */
+	storeIndexed64(from: General, base: General, index: General): void;
+	/** 8- and 16-bit kinds extend to 32 bits by their sign. Clobbers TAG. */
+	loadInteger(kind: IntegerKind, to: General, base: General, index: General): void;
+	/** Clobbers TAG. */
+	storeInteger(bytes: 1 | 2 | 4, from: General, base: General, index: General): void;
+	/** Reads a float of `bytes` as a double. Two bytes only where `Target.float16` holds. Clobbers TAG. */
+	loadFloat(bytes: 2 | 4 | 8, to: Double, base: General, index: General): void;
+	/** Clobbers TAG and D3. */
+	storeFloat(bytes: 2 | 4 | 8, from: Double, base: General, index: General): void;
+
+	// The frame, by offset from its lowest address
+	loadFrame(to: General, offset: number): void;
+	storeFrame(from: General, offset: number): void;
+	storeFrameZero(offset: number): void;
+	loadFrameDouble(to: Double, offset: number): void;
+	storeFrameDouble(from: Double, offset: number): void;
+	frameAddress(to: General, offset: number): void;
+
+	// Integers
+	add64(to: General, a: General, b: General): void;
+	sub64(to: General, a: General, b: General): void;
+	add64Immediate(to: General, a: General, imm: number): void;
+	sub64Immediate(to: General, a: General, imm: number): void;
+	/** Adds any positive offset below 16 MiB. */
+	addOffset64(to: General, a: General, offset: number): void;
+	/** `a + (b << shift)`. */
+	add64Shifted(to: General, a: General, b: General, shift: number): void;
+	/** `a` plus the low 32 bits of `b`, unsigned. */
+	add64Index(to: General, a: General, b: General): void;
+	/** Shifts zeros in. */
+	shiftRight64(to: General, a: General, by: number): void;
+	and32(to: General, a: General, b: General): void;
+	or32(to: General, a: General, b: General): void;
+	xor32(to: General, a: General, b: General): void;
+	not32(to: General, a: General): void;
+	/** The lowest `bits` bits of `a`. */
+	lowBits32(to: General, a: General, bits: number): void;
+	/** By the low five bits of `by`. Clobbers TAG, and T1 unless that holds `by`. */
+	shift32(kind: Shift, to: General, a: General, by: General): void;
+	/** The signed 64-bit product of two int32 values. */
+	multiply32To64(to: General, a: General, b: General): void;
+	// The checked forms branch to `overflow` when the int32 result is wrong, with the operands
+	// intact unless one is the destination.
+	add32(to: General, a: General, b: General, overflow?: Label): void;
+	sub32(to: General, a: General, b: General, overflow?: Label): void;
+	/** Leaves the upper half of `to` unspecified. */
+	multiply32(to: General, a: General, b: General, overflow?: Label): void;
+	negate32(to: General, a: General, overflow?: Label): void;
+	add32Immediate(to: General, a: General, imm: number, overflow?: Label): void;
+	sub32Immediate(to: General, a: General, imm: number, overflow?: Label): void;
+	/** `a - b`, or 0 when that is negative. */
+	sub32OrZero(to: General, a: General, b: General): void;
+	/** To `negative` when the 32-bit sum has its sign bit set, whether or not it overflowed. */
+	add32UnlessNegative(to: General, a: General, imm: number, negative: Label): void;
+	/** To `borrow` when unsigned `a` is below `imm`. */
+	sub32UnlessBorrow(to: General, a: General, imm: number, borrow: Label): void;
+	/** `b` isn't zero. INT32_MIN % -1 is 0. Clobbers T2, RET and ARG2. */
+	remainder32(to: General, a: General, b: General): void;
+	/**
+	 * `divisor` is positive, up to 2^31. `signed` is false when `a` can't be negative. Leaves the
+	 * upper half of `to` unspecified. Clobbers TAG, T1, T2, RET and ARG2.
+	 */
+	remainder32Constant(to: General, a: General, divisor: number, signed: boolean): void;
+	/** As `remainder32`. */
+	remainder64(to: General, a: General, b: General): void;
+	/** Clobbers T1, RET and ARG2. */
+	remainder64Constant(to: General, a: General, divisor: bigint): void;
+
+	// Selects
+	/** `to = relation(a, b) ? yes : no`, all 64 bits; `bits` says how much is compared. */
+	select64(
+		to: General,
+		relation: Relation,
+		bits: 32 | 64,
+		a: General,
+		b: General,
+		yes: General,
+		no: General,
+	): void;
+	/** As `select64`, with an immediate as `branch32Immediate` takes it. */
+	select64Immediate(
+		to: General,
+		relation: Relation,
+		bits: 32 | 64,
+		a: General,
+		imm: number,
+		yes: General,
+		no: General,
+	): void;
+	/** `to = test === 0 ? 0 : to`. */
+	zeroUnless64(to: General, test: General): void;
+	/** `if (to === was) to = by`. Clobbers TAG. */
+	replaceConstant64(to: General, was: bigint, by: bigint): void;
+	/**
+	 * `to = a === imm ? base + offset : *(base + offset)` with a 32-bit `a`: where a record
+	 * keeps data either in itself or behind a pointer at the same place. Clobbers `temp`.
+	 */
+	embeddedOrPointer(
+		to: General,
+		base: General,
+		offset: number,
+		a: General,
+		imm: number,
+		temp: General,
+	): void;
+
+	// Boxed values
+	/** Whether the upper 16 bits of `a` are those of a value class. Clobbers TAG. */
+	branchClass(a: General, valueClass: number, is: boolean, to: Label): void;
+	/** Clobbers TAG. */
+	branchUnlessNumber(a: General, to: Label): void;
+	/** To `to` unless `a` is an int32 that isn't negative. Clobbers TAG. */
+	branchUnlessIndex(a: General, to: Label): void;
+	/** Clobbers TAG. */
+	boxInt32(to: General, from: General): void;
+	/** The runtime's one form of a Number: an int32 where it fits and isn't -0, and one NaN. `to` isn't TAG. Clobbers TAG. */
+	box(to: General, from: Double): void;
+	/** A boxed int32 or double as a double. Clobbers TAG. */
+	unbox(to: Double, from: General): void;
+	payload(to: General, from: General): void;
+	/** An object of the pointer in `from`, or zero for a null pointer. */
+	boxPointerOrZero(to: General, from: General): void;
+	// A comparison as a boxed boolean. Clobbers `temp`.
+	boolean(
+		to: General,
+		relation: Relation,
+		bits: 32 | 64,
+		a: General,
+		b: General,
+		temp: General,
+	): void;
+	booleanImmediate(
+		to: General,
+		relation: Relation,
+		bits: 32 | 64,
+		a: General,
+		imm: number,
+		temp: General,
+	): void;
+	booleanByte(to: General, a: General, nonzero: boolean, temp: General): void;
+	booleanDouble(to: General, test: DoubleTest, a: Double, b: Double, temp: General): void;
+
+	// Doubles
+	addDouble(to: Double, a: Double, b: Double): void;
+	subDouble(to: Double, a: Double, b: Double): void;
+	multiplyDouble(to: Double, a: Double, b: Double): void;
+	divideDouble(to: Double, a: Double, b: Double): void;
+	/** As `Math.min` and `Math.max`: a NaN wins, and -0 is below 0. */
+	minDouble(to: Double, a: Double, b: Double): void;
+	maxDouble(to: Double, a: Double, b: Double): void;
+	negateDouble(to: Double, from: Double): void;
+	absDouble(to: Double, from: Double): void;
+	sqrtDouble(to: Double, from: Double): void;
+	/** As the `Math` function, with its zero signs. Clobbers TAG, D1, D3 and D4. */
+	round(kind: Rounding, to: Double, from: Double): void;
+	int32ToDouble(to: Double, from: General): void;
+	/** Clobbers TAG. */
+	uint32ToDouble(to: Double, from: General): void;
+	int64ToDouble(to: Double, from: General): void;
+	/** Truncates a double known to be in the int32 range. */
+	truncateToInt32(to: General, from: Double): void;
+	/** ToInt32 of any double, without a call. Clobbers TAG, T1 unless it is `to`, D0 and D1. */
+	toInt32(to: General, from: Double): void;
+	/** To `fail` unless the double is an integer in the int64 range. 2^63 fails, -2^63 doesn't. Clobbers TAG and D3. */
+	toInt64Exact(to: General, from: Double, fail: Label): void;
+	/** ToUint8Clamp: ties go to even and a NaN becomes 0. Clobbers TAG. */
+	clampToUint8(to: General, from: Double): void;
+
+	// Calls and the frame's own shape. Positions count the arguments of a compiled call or a helper.
+	call(symbol: string): void;
+	passArgument(position: number, from: General): void;
+	passArgumentConstant(position: number, value: bigint): void;
+	/** Puts a constant where the argument at `position` came in, for `storeIncomingArgument`. */
+	replaceIncomingArgument(position: number, value: bigint): void;
+	/** Keeps the argument that came in at `position` in the frame. */
+	storeIncomingArgument(position: number, offset: number): void;
+	/** Saves the caller's frame pointer and return address and points the frame pointer here. */
+	enterFrame(): void;
+	/** To `fits` when `size` more bytes stay above the limit in the VM, which is still in ARG0. Clobbers TAG and T0. */
+	branchIfFrameFits(limitOffset: number, size: number, fits: Label): void;
+	/** Moves the stack pointer down, touching every page on the way. */
+	allocateFrame(size: number): void;
+	/** Undoes both and returns to the caller. */
+	leaveFrame(): void;
+	/** To `below` when the stack pointer is below the limit in the VM. Clobbers TAG and `temp`. */
+	branchStackBelow(limitOffset: number, temp: General, below: Label): void;
+
+	// Bodies that sites of this function share. They run on the frame of the site that called them.
+	callLocal(body: Label): void;
+	/** At the first instruction of a body that returns. */
+	beginShared(): void;
+	callFromShared(symbol: string): void;
+	returnFromShared(): void;
+	/** Leaves the body and the site for `to`, a `near` label, when a byte in the VM equals `value`. Clobbers TAG. */
+	leaveSharedWhen(byteOffset: number, value: number, to: Label): void;
+
+	/** Throws `BranchRange` when a branch doesn't reach and a machine for far branches would. */
+	finish(): MachineCode<Relocation>;
+}
+
+/** The function has to be emitted again by a machine for far branches. */
+export class BranchRange extends Error {}

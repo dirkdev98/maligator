@@ -52,7 +52,9 @@ export function encodeFunction(index: number, words: number): Uint8Array {
 		return state;
 	};
 	const asm = new Assembler();
-	asm.emit(stpPre(FP, LR, SP, -16), movSp(FP, SP), subImm(SP, SP, 64));
+	asm.emit(stpPre(FP, LR, SP, -16));
+	asm.emit(movSp(FP, SP));
+	asm.emit(subImm(SP, SP, 64));
 	// Forward branches target `pending`, bound a few instructions later; backward
 	// branches target the last bound label, so every displacement stays local.
 	let pending = asm.label();
@@ -73,7 +75,8 @@ export function encodeFunction(index: number, words: number): Uint8Array {
 				asm.emit(addImm(reg, other, (draw >>> 12) & 0xfff));
 				break;
 			case 3:
-				asm.emit(asr(16, reg, 48), cmnImm(16, 7));
+				asm.emit(asr(16, reg, 48));
+				asm.emit(cmnImm(16, 7));
 				asm.bcond(Cond.NE, pending);
 				break;
 			case 4:
@@ -89,7 +92,8 @@ export function encodeFunction(index: number, words: number): Uint8Array {
 				asm.address(reg, HELPERS[(draw >>> 12) % HELPERS.length]!);
 				break;
 			case 8:
-				asm.emit(addsW(reg, other, 9), smull(other, reg, 10));
+				asm.emit(addsW(reg, other, 9));
+				asm.emit(smull(other, reg, 10));
 				break;
 			case 9:
 				asm.emit(cmp(reg, other));
@@ -100,7 +104,8 @@ export function encodeFunction(index: number, words: number): Uint8Array {
 				else asm.cbzW(reg, pending);
 				break;
 			default:
-				asm.emit(cset(reg, Cond.GE), tstByte(reg));
+				asm.emit(cset(reg, Cond.GE));
+				asm.emit(tstByte(reg));
 				break;
 		}
 		if (asm.offset >= bindAt * 4) {
@@ -111,7 +116,9 @@ export function encodeFunction(index: number, words: number): Uint8Array {
 		}
 	}
 	asm.bind(pending);
-	asm.emit(movSp(SP, FP), ldpPost(FP, LR, SP, 16), RET);
+	asm.emit(movSp(SP, FP));
+	asm.emit(ldpPost(FP, LR, SP, 16));
+	asm.emit(RET);
 	const { code, relocations } = asm.finish();
 	return writeObject({
 		text: { segment: "__TEXT", name: "__text", bytes: code, relocations },

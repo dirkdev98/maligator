@@ -11,6 +11,7 @@ import {
 	HELPERS,
 	SITE_SYMBOL,
 } from "../../src/compiler/abi.ts";
+import { emitFamily } from "../../src/compiler/compile.ts";
 import type { EmittedFamily } from "../../src/compiler/compile.ts";
 import { exitOf } from "../../src/compiler/exits.ts";
 import { familyInputs, programScope, solveProgram } from "../../src/compiler/facts.ts";
@@ -26,7 +27,6 @@ import {
 	RSP,
 } from "../../src/compiler/x64/assembler.ts";
 import type { X64Features } from "../../src/compiler/x64/codegen.ts";
-import { emitFamilyX64 } from "../../src/compiler/x64/compile.ts";
 import { readElf, RelocationType, writeElfObject } from "../../src/compiler/x64/elf.ts";
 import { verifyX64Object } from "../../src/compiler/x64/verify.ts";
 import { analyzeProgram, repositoryRoot } from "./program.ts";
@@ -292,11 +292,11 @@ function compileProgram(files: Record<string, string>, features: X64Features) {
 	expect(program.diagnostics).toEqual([]);
 	return [...modules.values()].flatMap((module) =>
 		module.outline.families.map((summary) =>
-			emitFamilyX64(
+			emitFamily(
 				module,
 				summary.name,
 				familyInputs(module.outline, summary, false, programScope(program))!.inputs,
-				features,
+				{ arch: "x86-64", ...features },
 			),
 		),
 	);

@@ -32,40 +32,60 @@ export const NO_LOCATION = -2;
 /** Double registers are numbered from here in `location`. */
 export const DOUBLE_BASE = 32;
 
-const GENERAL_CALLER = [8, 12, 13, 14, 15];
-const GENERAL_CALLEE = [20, 21, 22, 23, 24, 25, 26, 27, 28];
-const DOUBLE_CALLER = [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27];
-const DOUBLE_CALLEE = [8, 9, 10, 11, 12, 13, 14, 15];
+/** The allocatable registers of one class, in the order they are tried. */
+interface RegisterPool {
+	readonly all: ReadonlyArray<number>;
+	/** The ones that keep their value across a call. */
+	readonly kept: ReadonlyArray<number>;
+	readonly keptFirst: ReadonlyArray<number>;
+	/** Both as a bit per register number. */
+	readonly allMask: number;
+	readonly keptMask: number;
+}
 
-/** Pool membership as a bit per register number. */
+/** The registers of a target that hold values between operations. Any pool can be empty. */
+export interface RegisterFile {
+	readonly general: RegisterPool;
+	readonly double: RegisterPool;
+}
+
 function mask(registers: ReadonlyArray<number>): number {
 	let bits = 0;
 	for (const register of registers) bits |= 1 << register;
 	return bits;
 }
 
-const POOLS = [
-	{ all: [] as ReadonlyArray<number>, callee: [] as ReadonlyArray<number> },
-	{ all: [...GENERAL_CALLER, ...GENERAL_CALLEE], callee: GENERAL_CALLEE },
-	{ all: [...DOUBLE_CALLER, ...DOUBLE_CALLEE], callee: DOUBLE_CALLEE },
-].map((pool) => ({
-	...pool,
-	calleeFirst: [
-		...pool.callee,
-		...pool.all.filter((register) => !pool.callee.includes(register)),
-	],
-	allMask: mask(pool.all),
-	calleeMask: mask(pool.callee),
-}));
-const GENERAL_CALLEE_MASK = mask(GENERAL_CALLEE);
-const DOUBLE_CALLEE_MASK = mask(DOUBLE_CALLEE);
+/** A pool of the registers a call may change, tried first, and the ones it keeps. */
+export function registerPool(
+	lost: ReadonlyArray<number>,
+	kept: ReadonlyArray<number>,
+): RegisterPool {
+	const all = [...lost, ...kept];
+	return {
+		all,
+		kept,
+		keptFirst: [...kept, ...lost],
+		allMask: mask(all),
+		keptMask: mask(kept),
+	};
+}
+
+/** Whether a value at `location` is in a register that a call may change. */
+export function lostInCalls(
+	{ general, double }: RegisterFile,
+	location: number,
+): boolean {
+	if (location < 0) return false;
+	const { allMask, keptMask } = location >= DOUBLE_BASE ? double : general;
+	return (((allMask & ~keptMask) >>> (location % DOUBLE_BASE)) & 1) !== 0;
+}
 
 export interface Allocation {
 	/** Per value: a general register, `DOUBLE_BASE` + a double register, or a sentinel. */
 	readonly location: Int16Array;
 	/** Per value: the location of its `shadowClass` representation, or `NO_LOCATION`. */
 	readonly shadow: Int16Array;
-	/** Callee-saved general registers the code writes, which the frame preserves. */
+	/** The general registers kept by calls that the code writes, so its frame keeps them too. */
 	readonly savedGeneral: ReadonlyArray<number>;
 	readonly savedDouble: ReadonlyArray<number>;
 }
@@ -95,6 +115,7 @@ export function allocate(
 	live: Liveness,
 	regClass: Uint8Array,
 	mayCall: Uint8Array,
+	registers: RegisterFile,
 	options: AllocateOptions = {},
 	alloc: Allocator = fresh,
 ): Allocation {
@@ -258,8 +279,8 @@ export function allocate(
 	const assign = (item: number, kind: number, calls: boolean) => {
 		const value = valueOf(item);
 		const held = holders[kind]!;
-		const pool = POOLS[kind]!;
-		const allowed = calls ? pool.calleeMask : pool.allMask;
+		const pool = kind === RegClass.double ? registers.double : registers.general;
+		const allowed = calls ? pool.keptMask : pool.allMask;
 		const usable = (register: number) =>
 			((allowed >>> register) & 1) !== 0 && isFree(held, register, value);
 		const home = group(item);
@@ -282,9 +303,9 @@ export function allocate(
 				chosen = registerOf(at);
 		}
 		const candidates = calls
-			? pool.callee
+			? pool.kept
 			: groupCalls[home] === 1 && ir.op[value] === Op.Phi
-				? pool.calleeFirst
+				? pool.keptFirst
 				: pool.all;
 		if (chosen < 0) {
 			for (const register of candidates) {
@@ -351,8 +372,8 @@ export function allocate(
 				if (classes !== undefined && classes[value] !== RegClass.none && end[value]! >= 0)
 					places[value] = IN_SLOT;
 			} else if (at >= DOUBLE_BASE)
-				savedDouble |= (1 << (at - DOUBLE_BASE)) & DOUBLE_CALLEE_MASK;
-			else if (at >= 0) savedGeneral |= (1 << at) & GENERAL_CALLEE_MASK;
+				savedDouble |= (1 << (at - DOUBLE_BASE)) & registers.double.keptMask;
+			else if (at >= 0) savedGeneral |= (1 << at) & registers.general.keptMask;
 		}
 	};
 	settle(location, regClass);
@@ -360,10 +381,10 @@ export function allocate(
 	return {
 		location,
 		shadow,
-		savedGeneral: GENERAL_CALLEE.filter(
+		savedGeneral: registers.general.kept.filter(
 			(register) => ((savedGeneral >>> register) & 1) !== 0,
 		),
-		savedDouble: DOUBLE_CALLEE.filter(
+		savedDouble: registers.double.kept.filter(
 			(register) => ((savedDouble >>> register) & 1) !== 0,
 		),
 	};

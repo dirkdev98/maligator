@@ -18,6 +18,7 @@ import {
 	definitionSymbol,
 } from "../../../src/compiler/abi.ts";
 import { OptionalRevisits } from "../../../src/compiler/analysis.ts";
+import { arm64MachO } from "../../../src/compiler/arm64-target.ts";
 import { generate } from "../../../src/compiler/codegen.ts";
 import { Op } from "../../../src/compiler/ir.ts";
 import type { CalleeRef, FamilyIr } from "../../../src/compiler/ir.ts";
@@ -189,22 +190,26 @@ const calleeSymbols = Array.from(
 const objects = families.map((ir) => {
 	const symbol = `_mal_poc_${ir.name}`;
 	const definition = definitionSymbol(symbol);
-	const machine = generate(ir, {
-		row: definition,
-		reported: definition,
-		positions: { offsets: new Int32Array(0), rows: new Int32Array(0) },
-		callee: (index) => calleeSymbols[index]!,
-		definition: () => {
-			throw new Error("synthetic families create no closures");
+	const machine = generate(
+		ir,
+		{
+			row: definition,
+			reported: definition,
+			positions: { offsets: new Int32Array(0), rows: new Int32Array(0) },
+			callee: (index) => calleeSymbols[index]!,
+			definition: () => {
+				throw new Error("synthetic families create no closures");
+			},
+			calleeRow: () => {
+				throw new Error("synthetic families create no function values");
+			},
+			guards: () => 0,
+			revisits: OptionalRevisits.of(ir).left,
+			layout: [],
+			slots: new Map(),
 		},
-		calleeRow: () => {
-			throw new Error("synthetic families create no function values");
-		},
-		guards: () => 0,
-		revisits: OptionalRevisits.of(ir).left,
-		layout: [],
-		slots: new Map(),
-	});
+		arm64MachO("15.0", "26.0", false),
+	);
 	const written = writeObject({
 		text: {
 			segment: "__TEXT",

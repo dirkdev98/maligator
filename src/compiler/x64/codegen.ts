@@ -42,6 +42,7 @@ import {
 } from "../abi.ts";
 import { FamilyAnalysis } from "../analysis.ts";
 import { CodegenLimit } from "../codegen.ts";
+import type { CodegenInputs } from "../codegen.ts";
 import { pollsOnReturn } from "../effects.ts";
 import {
 	describeExitRoots,
@@ -79,10 +80,11 @@ import {
 	positionRow,
 	successors,
 } from "../ir.ts";
-import type { FamilyIr, PositionTable, Signature } from "../ir.ts";
+import type { FamilyIr, Signature } from "../ir.ts";
 import { liveness } from "../liveness.ts";
 import { RUNTIME } from "../runtime-operations.ts";
 import { layoutSites } from "../sites.ts";
+import type { MachineFunction } from "../target.ts";
 import { Type } from "../value-types.ts";
 import {
 	Assembler,
@@ -124,25 +126,6 @@ import { elfSymbol } from "./elf.ts";
  * there is one version of the body and no exit.
  */
 
-export interface X64CodegenInputs {
-	/** The ELF symbol of the family's own definition row, whose function index finds its state. */
-	readonly row: string;
-	/** The ELF symbol of the definition row of the function its frame record names. */
-	readonly reported: string;
-	/** The family's position table, whose rows its frame record names during calls. */
-	readonly positions: PositionTable;
-	/** The ELF symbol each `callees` entry links to. */
-	readonly callee: (index: number) => string;
-	/** The ELF symbol of each `closures` entry's definition row. */
-	readonly definition: (index: number) => string;
-	/** The ELF symbol of each `callees` entry's definition row, which names its function object. */
-	readonly calleeRow: (index: number) => string;
-	/** In an owner: the binding held by each capture vector slot. */
-	readonly layout: ReadonlyArray<string>;
-	/** In a closure: the vector slot of each owner binding it reads. */
-	readonly slots: ReadonlyMap<string, number>;
-}
-
 /** CPU features the code may use beyond the x86-64 baseline. */
 export interface X64Features {
 	/** SSE4.1 `roundsd`; without it `Math.floor`, `ceil`, `trunc` and `round` call the builtin. */
@@ -151,24 +134,14 @@ export interface X64Features {
 	readonly realms?: true;
 }
 
-export interface X64Function {
-	/** The instructions, padded with `int3` to the position table at `codeSize`. */
-	readonly code: Uint8Array;
-	readonly codeSize: number;
-	readonly positionCount: number;
-	readonly relocations: ReadonlyArray<X64Relocation>;
-	readonly frameSize: number;
+/** Its code is padded with `int3` to the position table at `codeSize`. */
+export interface X64Function extends MachineFunction<X64Relocation> {
 	/** Frame offset of the saved rbx, which the verifier checks every return restores. */
 	readonly savedRbx: number;
 	/** Whether the entry reads its seventh argument, the callee, from the caller's stack. */
 	readonly incomingCallee: boolean;
 	/** Whether the entry reads its eighth argument, a resumption's activation, from there. */
 	readonly incomingEntryState: boolean;
-	/** The family's site section, in the layout `layoutSites` describes. */
-	readonly sites: Uint8Array;
-	/** The `MalPocSite` rows and interned-key words of its state block in each isolate. */
-	readonly siteCount: number;
-	readonly keyCount: number;
 }
 
 /** A displacement reaches 2 GiB; a larger frame is rejected. */
@@ -252,9 +225,17 @@ function truthinessCalls(type: number): boolean {
 
 export function generateX64(
 	ir: FamilyIr,
-	inputs: X64CodegenInputs,
+	named: CodegenInputs,
 	features: X64Features,
 ): X64Function {
+	const inputs = {
+		...named,
+		row: elfSymbol(named.row),
+		reported: elfSymbol(named.reported),
+		callee: (index: number) => elfSymbol(named.callee(index)),
+		definition: (index: number) => elfSymbol(named.definition(index)),
+		calleeRow: (index: number) => elfSymbol(named.calleeRow(index)),
+	};
 	const analysis = FamilyAnalysis.begin(ir, "x64");
 	const { types } = analysis;
 	const { userStart } = analysis.uses;

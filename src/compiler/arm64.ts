@@ -5,6 +5,8 @@
  * encoding instead of producing a different instruction.
  */
 
+import { BranchRange } from "./machine.ts";
+
 export type Register = number;
 
 export const SP = 31;
@@ -987,25 +989,13 @@ export class Assembler {
 		return this.#size * 4;
 	}
 
-	#push(word: number): void {
+	emit(word: number): void {
 		if (this.#size === this.#words.length) {
 			const grown = new Uint32Array(2 * this.#words.length);
 			grown.set(this.#words);
 			this.#words = grown;
 		}
 		this.#words[this.#size++] = word;
-	}
-
-	emit(...words: ReadonlyArray<number>): void {
-		const end = this.#size + words.length;
-		if (end > this.#words.length) {
-			const grown = new Uint32Array(Math.max(2 * this.#words.length, end));
-			grown.set(this.#words);
-			this.#words = grown;
-		}
-		for (let index = 0; index < words.length; index++)
-			this.#words[this.#size + index] = words[index]!;
-		this.#size = end;
 	}
 
 	label(): number {
@@ -1020,7 +1010,7 @@ export class Assembler {
 
 	#branch(word: number, label: number, width: 14 | 19 | 26): void {
 		this.#fixups.push(this.#size, label, width);
-		this.#push(word);
+		this.emit(word);
 	}
 
 	b(label: number): void {
@@ -1080,7 +1070,7 @@ export class Assembler {
 	/** BL to an external symbol; the linker fills the displacement. */
 	bl(symbol: string): void {
 		this.#relocations.push({ offset: this.offset, symbol, kind: "branch26" });
-		this.#push(0x94000000);
+		this.emit(0x94000000);
 	}
 
 	/** BL to a label of the function. */
@@ -1091,9 +1081,9 @@ export class Assembler {
 	/** x<d> = the address of an external symbol, through ADRP and ADD. */
 	address(d: Register, symbol: string): void {
 		this.#relocations.push({ offset: this.offset, symbol, kind: "page21" });
-		this.#push((0x90000000 | register(d)) >>> 0);
+		this.emit((0x90000000 | register(d)) >>> 0);
 		this.#relocations.push({ offset: this.offset, symbol, kind: "pageoff12" });
-		this.#push(addImm(d, d, 0));
+		this.emit(addImm(d, d, 0));
 	}
 
 	/** Materializes a 64-bit constant with MOVZ and the fewest MOVKs. */
@@ -1105,7 +1095,7 @@ export class Assembler {
 			constantSequences.set(key, words);
 		}
 		// Every form in the sequence names its destination in bits 0-4.
-		for (const word of words) this.#push(word | register(d));
+		for (const word of words) this.emit(word | register(d));
 	}
 
 	/** Materializes an int32 in w<d>, clearing the upper half of x<d>. */
@@ -1116,7 +1106,8 @@ export class Assembler {
 		else if (value < 0 && value >= -0x10000) this.emit(movnW(d, ~value & 0xffff));
 		else {
 			const bits = value >>> 0;
-			this.emit(movzW(d, bits & 0xffff), movkWHigh(d, bits >>> 16));
+			this.emit(movzW(d, bits & 0xffff));
+			this.emit(movkWHigh(d, bits >>> 16));
 		}
 	}
 
@@ -1129,7 +1120,8 @@ export class Assembler {
 			if (target === undefined || target < 0) fail(`unbound label ${label}`);
 			const delta = target - at;
 			const limit = 1 << (width - 1);
-			if (delta < -limit || delta >= limit) fail(`branch displacement ${delta}`);
+			if (delta < -limit || delta >= limit)
+				throw new BranchRange(`arm64: branch displacement ${delta}`);
 			const shift = width === 26 ? 0 : 5;
 			const mask = (limit * 2 - 1) << shift;
 			this.#words[at] = (this.#words[at]! & ~mask) | ((delta << shift) & mask);

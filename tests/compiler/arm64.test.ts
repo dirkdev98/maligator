@@ -87,7 +87,7 @@ function disassemble(code: Uint8Array, relocations: ReadonlyArray<A.Relocation>)
 describe.skipIf(!canDisassemble)("arm64 encoders", () => {
 	test("every encoder produces the instruction the system disassembler reads back", () => {
 		const assembler = new A.Assembler();
-		assembler.emit(...ENCODINGS.map(([word]) => word));
+		for (const [word] of ENCODINGS) assembler.emit(word);
 		const { code, relocations } = assembler.finish();
 		expect(disassemble(code, relocations).instructions).toEqual(
 			ENCODINGS.map(([, text]) => text),

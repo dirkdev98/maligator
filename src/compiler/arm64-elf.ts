@@ -7,9 +7,8 @@ import {
 } from "./abi.ts";
 import { isAddImm, isAdrp, isBl } from "./arm64.ts";
 import type { Relocation } from "./arm64.ts";
-import type { MachineFunction } from "./codegen.ts";
+import type { FamilySymbols, MachineFunction } from "./target.ts";
 import { VerificationError } from "./verify-ssa.ts";
-import type { RowTargets } from "./verify.ts";
 import { rowPointers, verifyArm64Text, verifyDefinitionRow } from "./verify.ts";
 import {
 	Arm64RelocationType,
@@ -24,19 +23,11 @@ import {
 const ELF_HELPERS = new Set([...HELPER_SYMBOLS, FRAMES_SYMBOL].map(elfSymbol));
 const SITES = elfSymbol(SITE_SYMBOL);
 
-interface FamilySymbols {
-	readonly symbol: string;
-	readonly definition: string;
-	readonly references: ReadonlySet<string>;
-}
-
 export function writeArm64FamilyObject(
-	machine: MachineFunction,
+	machine: MachineFunction<Relocation>,
 	row: Uint8Array,
-	names: FamilySymbols,
-	targets: RowTargets,
+	{ symbol, definition, rows }: FamilySymbols,
 ) {
-	const { symbol, definition } = names;
 	const sites = machine.sites.length > 0;
 	const written = writeElfObject({
 		machine: EM_AARCH64,
@@ -52,7 +43,7 @@ export function writeArm64FamilyObject(
 		data: {
 			name: ELF_DEFINITION_SECTION,
 			bytes: row,
-			relocations: rowPointers(row.length, symbol, targets).map((pointer) => ({
+			relocations: rowPointers(row.length, symbol, rows).map((pointer) => ({
 				...pointer,
 				kind: "pointer64" as const,
 				addend: 0,
@@ -92,11 +83,9 @@ export function writeArm64FamilyObject(
 
 export function verifyArm64ElfObject(
 	bytes: Uint8Array,
-	names: FamilySymbols,
 	machine: MachineFunction,
-	targets: RowTargets,
+	{ symbol, definition, references, rows: targets }: FamilySymbols,
 ): void {
-	const { symbol, definition, references } = names;
 	const fail = (message: string): never => {
 		throw new VerificationError(symbol, message);
 	};
