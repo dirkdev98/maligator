@@ -1,10 +1,10 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, expect, test } from "vitest";
 import { pinnedLinker } from "#driver/linker";
 import { macosSdk, sdkLinkArguments } from "../../src/apple-sdk.ts";
-import { linksMachO, removeProjects, scratchRoot } from "./support.ts";
+import { buildsNative, linksMachO, removeProjects, scratchRoot } from "./support.ts";
 
 afterAll(removeProjects);
 
@@ -70,4 +70,42 @@ test.skipIf(!linksMachO)("refuses an object compiled for link-time optimization"
 	);
 	expect(linked.status).not.toBe(0);
 	expect(linked.stderr).toContain("compile it without link-time optimization");
+});
+
+test.skipIf(!buildsNative)("links C whose debugging information is compressed", () => {
+	const directory = scratchRoot();
+	const source = path.join(directory, "start.c");
+	const fields = Array.from({ length: 200 }, (_, index) => `int harbor_${index};`);
+	writeFileSync(
+		source,
+		`struct manifest { ${fields.join(" ")} } manifest;\nint _start(void) { return manifest.harbor_7; }\n`,
+	);
+	const arm64 = process.arch === "arm64";
+	const target = process.platform === "darwin" ? ["-target", "aarch64-linux-gnu"] : [];
+	const compile = (name: string, compression: string) => {
+		const object = path.join(directory, name);
+		const flags = [...target, "-ffreestanding", "-g", `-gz=${compression}`];
+		execFileSync("cc", [...flags, "-c", source, "-o", object]);
+		return object;
+	};
+	const compressed = compile("compressed.o", "zlib");
+	expect(statSync(compressed).size).toBeLessThan(
+		statSync(compile("plain.o", "none")).size,
+	);
+	const linked = spawnSync(
+		pinnedLinker().path,
+		[
+			"-flavor",
+			"gnu",
+			"-m",
+			arm64 ? "aarch64linux" : "elf_x86_64",
+			"--strip-debug",
+			"-o",
+			path.join(directory, "start"),
+			compressed,
+		],
+		{ encoding: "utf8" },
+	);
+	expect(linked.stderr).toBe("");
+	expect(linked.status).toBe(0);
 });

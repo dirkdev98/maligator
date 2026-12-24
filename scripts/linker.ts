@@ -129,6 +129,8 @@ build(
 		LLVM_EXTERNAL_PROJECTS: LINKER_EXECUTABLE,
 		LLVM_EXTERNAL_MALIGATOR_LD_SOURCE_DIR: path.join(repositoryRoot, "linker"),
 		LLVM_TARGETS_TO_BUILD: "",
+		// Linked programs carry the linker's version, which would name this commit.
+		LLVM_APPEND_VC_REV: "OFF",
 		LLVM_ENABLE_LIBEDIT: "OFF",
 		LLVM_ENABLE_LIBXML2: "OFF",
 		LLVM_ENABLE_PLUGINS: "OFF",
