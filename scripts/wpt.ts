@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { maligatorCacheDirectory } from "../src/cache-root.ts";
 import { CommandProgress } from "../src/command-progress.ts";
+import { setup as prepareRuntime } from "../tests/native/setup.ts";
 import { buildWptTest, failedWptBuild, runWptTest } from "../tests/wpt/execute.ts";
 import type { WptExecutionReport } from "../tests/wpt/execute.ts";
 import {
@@ -127,6 +128,8 @@ const progress = new CommandProgress("wpt");
 progress.start(
 	`${tests.length} files · ${plannedExecutions} executions · ${policy} policy`,
 );
+// The time limit of a build covers a program, not the runtime of a machine without one.
+prepareRuntime();
 const stage = "build and execute WPT selection";
 progress.stage(1, 1, stage);
 
