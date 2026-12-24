@@ -372,9 +372,8 @@ npm run test:full -- --workers 3 --policy complete --lane driver --shard 1/2   #
 
 Before the lane, the local `runtime-pack` action prepares the host's pack with
 `src/runtime-pack/prepare.ts` and exports its manifest as `MALIGATOR_DRIVER_PACK`. On Linux
-it also installs the pinned Zig, Rust's `x86_64-unknown-linux-gnu` target and
-`ld.lld`, which `tests/linux-pack.test.ts` needs to link and run its executables
-instead of skipping them. Most driver tests build Mach-O executables and skip on Linux,
+it also installs the pinned Zig and Rust's `x86_64-unknown-linux-gnu` target, which
+`tests/linux-pack.test.ts` needs to run instead of skipping. Most driver tests build Mach-O executables and skip on Linux,
 where the lane exercises the Linux pack and the x86-64 build of the two-function
 fixture. On
 macOS the action also prepares the UBSan pack that the runtime-boundary test builds.
@@ -423,8 +422,8 @@ Native global setup can use the full budget.
 Serial WPT and self-hosted checks can also use the full build
 allocation. Cargo compiles Rust tests before running the Rust test pool.
 The smoke lane skips Vitest's pack preparation and uses the CI-prepared manifest.
-Linux pack preparation installs the pinned Zig and exposes the LLVM linker as
-`ld.lld`. That manifest is also available to the standards lane.
+Linux pack preparation installs the pinned Zig. That manifest is also available to the
+standards lane.
 `MAL_BUILD_JOBS` and `CARGO_BUILD_JOBS` can lower a build pool further; neither can
 raise it above the inherited allocation. Resource controls survive canonical
 environment cleaning without retaining ambient runtime modes.
@@ -721,8 +720,7 @@ curated manifest before partial selections are applied.
 
 `npm run selfhost:cli` builds the CLI with itself, lays it out as a platform package
 does, with the runtime packs beside the executable, and runs it from a temporary
-directory. PATH holds no Node.js and no compiler, only the `ld.lld` that Linux links
-with. It covers what a user does with an installation: a starter project, `run` and its
+directory, with nothing on PATH. It covers what a user does with an installation: a starter project, `run` and its
 interruption, `test` and its reports, `dev` and `test --watch` through edits and
 failures, an Express application and very large inputs. At the end no process, scratch
 directory or cache lease may be left. `tests/poc/installed-cli.test.ts` covers what an

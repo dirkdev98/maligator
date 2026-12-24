@@ -5,19 +5,12 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { cli } from "../../bench/poc/scaling/harness.ts";
 import { readPack } from "../../src/driver/pack.ts";
 import {
-	prepareStandaloneTemplate,
-	standaloneTemplateRoot,
-} from "../../src/driver/standalone/template.ts";
-import {
 	buildsNative,
-	hostTarget,
 	prepareHostPack,
 	removeProjects,
 	scratchRoot,
 	sourceProject,
 } from "./support.ts";
-
-const runsStandaloneElf = hostTarget === "x86_64-unknown-linux-gnu";
 
 describe.skipIf(!buildsNative)("a relocated runtime pack", () => {
 	let relocated: string;
@@ -36,14 +29,6 @@ describe.skipIf(!buildsNative)("a relocated runtime pack", () => {
 			cpSync(path.dirname(prepared), producer, { recursive: true });
 		}
 		const pack = readPack(path.join(producer, "pack.json"));
-		if (runsStandaloneElf) {
-			prepareStandaloneTemplate(pack, {
-				installers: ["console"],
-				root: standaloneTemplateRoot({
-					MALIGATOR_CACHE_DIR: path.join(producer, "cache"),
-				}),
-			});
-		}
 		const copied = path.join(scratch, "copied");
 		cpSync(producer, copied, { recursive: true });
 		rmSync(producer, { recursive: true });
@@ -54,13 +39,11 @@ describe.skipIf(!buildsNative)("a relocated runtime pack", () => {
 
 	afterAll(removeProjects);
 
-	function buildFrom(manifest: string, mode: "linker" | "standalone") {
+	function buildFrom(manifest: string) {
 		const app = sourceProject({ "main.js": 'console.log("copied pack", 7 * 6);\n' });
 		const environment = {
 			...process.env,
 			MALIGATOR_CACHE_DIR: path.join(path.dirname(manifest), "cache"),
-			// Node is invoked by absolute path. Standalone must work with no ld.lld on PATH.
-			...(mode === "standalone" ? { PATH: app.root } : {}),
 		};
 		const built = spawnSync(
 			process.execPath,
@@ -72,8 +55,6 @@ describe.skipIf(!buildsNative)("a relocated runtime pack", () => {
 				manifest,
 				"--store",
 				app.store,
-				"--link",
-				mode,
 				"-o",
 				app.output,
 			],
@@ -83,22 +64,13 @@ describe.skipIf(!buildsNative)("a relocated runtime pack", () => {
 	}
 
 	test("links and runs after the producer directory disappears", () => {
-		const { built, output } = buildFrom(relocated, "linker");
+		const { built, output } = buildFrom(relocated);
 		expect(built.status, built.stderr).toBe(0);
 		expect(execFileSync(output, { encoding: "utf8" })).toBe("copied pack 42\n");
 	});
 
-	test.runIf(runsStandaloneElf)(
-		"writes and runs from the copied template with no linker on PATH",
-		() => {
-			const { built, output } = buildFrom(relocated, "standalone");
-			expect(built.status, built.stderr).toBe(0);
-			expect(execFileSync(output, { encoding: "utf8" })).toBe("copied pack 42\n");
-		},
-	);
-
 	test("rejects a manifest with the producer's absolute paths", () => {
-		const { built } = buildFrom(stale, "linker");
+		const { built } = buildFrom(stale);
 		expect(built.status).toBe(1);
 		expect(built.stderr).toContain("not a runtime pack manifest");
 	});

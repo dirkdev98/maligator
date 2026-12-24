@@ -37,13 +37,9 @@ maligator build --production
 executable and prints its path. See [Getting
 started](https://maligator.ddv.tools/guides/getting-started) for the full walkthrough.
 
-## Linker
-
-The npm platform package includes the prebuilt runtime. Builds link your program against
-it, with Apple's `ld` on macOS and `ld.lld` on Linux. Install Apple's command-line tools
-or LLD first. See [Set up native
-builds](https://maligator.ddv.tools/guides/native-toolchain) for the linker and for
-other targets.
+The npm platform package includes the runtime and the linker, so builds need no compiler
+or other developer tools. See [Set up native
+builds](https://maligator.ddv.tools/guides/native-toolchain) for other targets.
 
 ## Documentation
 

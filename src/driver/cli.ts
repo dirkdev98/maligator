@@ -32,11 +32,9 @@ const usage = `usage: node src/driver/cli.ts build <entry> -o <exe> [options]
                            locked for a portable image
   --realms                enable realms in portable images; native builds use the pack's
                            realm policy and require a realm-enabled pack with this option
-  --target <triple>        aarch64-apple-darwin (Mach-O, linked with Apple ld),
-                           aarch64-unknown-linux-gnu or x86_64-unknown-linux-gnu (ELF,
-                           linked with ld.lld from PATH);
-                           the pack must be prepared for it (default: the pack's target);
-                           native only
+  --target <triple>        aarch64-apple-darwin (Mach-O), aarch64-unknown-linux-gnu or
+                           x86_64-unknown-linux-gnu (ELF); the pack must be prepared for
+                           it (default: the pack's target); native only
   --store <dir>            content-addressed record store (default: compiler-store in the
                            Maligator cache, $MALIGATOR_CACHE_DIR/v1 when set)
   --workers <n|auto>       compiler helper threads; 0 compiles on the coordinator thread;
@@ -50,13 +48,6 @@ const usage = `usage: node src/driver/cli.ts build <entry> -o <exe> [options]
                            its jobs run again once (default: half of physical memory)
   --persist <mode>         full (default) keeps records; keys computes and encodes them
                            without writing; off links from scratch and keeps nothing
-  --link <mode>            linker (default) links with the pack's linker; standalone
-                           writes the executable from the template
-                           \`node src/driver/standalone/prepare.ts\` prepared for the
-                           pack, runs no linker, and fails on any input outside the
-                           template's fixed imports; native only
-  --ffi-template <id>      use the FFI bindings prepared by standalone/prepare.ts
-                           --ffi-config; requires build --link standalone
   --placement <mode>       production (build's default) links every change, so the
                            executable is byte-identical to a clean build's; development
                            links with free text and patches an edit that only changes
@@ -129,7 +120,6 @@ const PERSISTENCE = ["full", "keys", "off"] as const;
 const PLACEMENTS = ["production", "development"] as const;
 const ALLOCATIONS = ["linear-scan", "spill-only"] as const;
 const LIMIT_PROFILES = ["standard", "wide"] as const;
-const LINK_MODES = ["linker", "standalone"] as const;
 
 async function main(): Promise<number> {
 	const { values, positionals } = parseArgs({
@@ -154,8 +144,6 @@ async function main(): Promise<number> {
 			allocation: { type: "string" },
 			limits: { type: "string" },
 			"precise-roots": { type: "boolean", default: false },
-			link: { type: "string" },
-			"ffi-template": { type: "string" },
 			perturb: { type: "string" },
 			fault: { type: "string" },
 			help: { type: "boolean", short: "h" },
@@ -184,7 +172,6 @@ async function main(): Promise<number> {
 			: PLACEMENTS.find((mode) => mode === values.placement);
 	const allocation = ALLOCATIONS.find((mode) => mode === values.allocation);
 	const limits = LIMIT_PROFILES.find((profile) => profile === values.limits);
-	const link = LINK_MODES.find((mode) => mode === values.link);
 	const target = PACK_TARGETS.find((triple) => triple === values.target);
 	const perturb = values.perturb === undefined ? undefined : Number(values.perturb);
 	if (
@@ -201,11 +188,7 @@ async function main(): Promise<number> {
 			(command === "watch" ||
 				values.placement !== undefined ||
 				values.allocation !== undefined ||
-				values.target !== undefined ||
-				values.link !== undefined)) ||
-		(values.link !== undefined && link === undefined) ||
-		(values["ffi-template"] !== undefined &&
-			(command !== "build" || link !== "standalone" || !pack)) ||
+				values.target !== undefined)) ||
 		(values.allocation !== undefined && allocation === undefined) ||
 		(values.limits !== undefined && limits === undefined) ||
 		(values.target !== undefined && target === undefined) ||
@@ -234,7 +217,6 @@ async function main(): Promise<number> {
 		{ Trace },
 		{ formatDiagnostic, isCompileError },
 		pool,
-		{ isStandaloneRejection },
 		{ LinkerUnavailable, Superseded },
 		{ StoreFullError },
 	] = await Promise.all([
@@ -242,7 +224,6 @@ async function main(): Promise<number> {
 		import("./trace.ts"),
 		import("../compiler/diagnostics.ts"),
 		import("./pool.ts"),
-		import("./standalone/writer.ts"),
 		import("./link.ts"),
 		import("../store/store.ts"),
 	]);
@@ -285,7 +266,6 @@ async function main(): Promise<number> {
 		...(allocation === undefined ? {} : { allocation }),
 		...(limits === undefined ? {} : { limits }),
 		...(values["precise-roots"] ? { preciseRoots: true } : {}),
-		...(link === undefined ? {} : { link }),
 	};
 
 	const traceDocument = (
@@ -369,12 +349,7 @@ async function main(): Promise<number> {
 		writeDocument(values.trace, traceDocument(trace, extra));
 	};
 	try {
-		const ffiId = values["ffi-template"];
-		const ffi =
-			ffiId === undefined
-				? undefined
-				: (await import("./standalone/ffi.ts")).readStandaloneFfi(pack!, ffiId);
-		const outcome = await build(ffi === undefined ? options : { ...options, ffi }, trace);
+		const outcome = await build(options, trace);
 		writeTrace({ ok: true, mode: outcome.mode, product: outcome.product });
 		const { counters } = trace;
 		const work =
@@ -393,13 +368,8 @@ async function main(): Promise<number> {
 			}
 			return 1;
 		}
-		// The input is outside what standalone output supports, not a driver failure.
-		if (isStandaloneRejection(error)) {
-			process.stderr.write(`standalone output rejected the build: ${error.message}\n`);
-			return 1;
-		}
-		// A newer build took over the destination, the store is full or no linker is
-		// installed: outcomes the user acts on, not driver failures with a stack trace.
+		// A newer build took over the destination, the store is full or the linker is
+		// gone: outcomes the user acts on, not driver failures with a stack trace.
 		if (
 			error instanceof Superseded ||
 			error instanceof CompilerUnavailableError ||

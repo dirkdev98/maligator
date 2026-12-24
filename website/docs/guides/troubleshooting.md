@@ -6,7 +6,7 @@ Run `maligator init` to create a config, or pass an existing entry explicitly: `
 
 ## The linker is missing
 
-`ld.lld is not on PATH` means LLD isn't installed. `xcrun could not find ld` means Apple's command-line tools are missing. See [Set up native builds](/guides/native-toolchain).
+`the installation is damaged` names a file of the npm package that is gone. Install `@maligator/cli` again.
 
 ## An option or setting is not available
 

@@ -56,8 +56,7 @@ fixture can link a C driver from `runtime/` instead. Fixtures built with realms 
 
 An explicit `build --target <rust-triple>` links against the runtime pack prepared
 for that target. A source checkout prepares the selected pack automatically. The
-arm64 and x86-64 Linux packs build the runtime with Zig.
-Linking against a prepared Linux pack needs `ld.lld`. Cross-built executables live under
+arm64 and x86-64 Linux packs build the runtime with Zig. Cross-built executables live under
 `.cache/mal-build/production/<rust-triple>/`; `maligator run` remains a native-host
 command.
 
@@ -131,15 +130,31 @@ The Linux pack compiles like the release runtime archives in
 and the baseline CPU, which `pack.json` records as `glibc` and `cpu`. It needs the
 pinned Zig, from `ZIG` or the user cache, and the Rust standard library for the
 target. Preparation copies the startup object, C++ runtime and glibc link stubs
-that Zig would link, so `ld.lld` can link a PIE for the glibc loader. Pack archives
+that Zig would link, so the linker can write a PIE for the glibc loader. Pack archives
 must contain ELF objects for the target. Preparation removes the bitcode sections
 from Rust's prebuilt compiler-builtins objects and rejects other LLVM bitcode.
 
-The driver can also write a Linux PIE directly with `--link standalone`. First
-prepare a template with `node src/driver/standalone/prepare.ts --pack <pack.json>`.
-Pass `--installers` to match the application's installer set when it uses a subset
-of the pack. The writer rejects imports outside the template's fixed exports and
-reports any arm64 call that exceeds the branch instruction's range.
+The macOS pack carries text-based stubs of `libSystem` and `libc++` with only the names
+its objects import, so a link needs no SDK. Preparation reads those names from the
+installed SDK and fails when a system library doesn't export one. Objects that this
+machine's C compiler makes, such as C bindings, link against copies of the SDK's own
+stubs ([`src/apple-sdk.ts`](../src/apple-sdk.ts)).
+
+## Linker
+
+Every link, on every host and for every target, runs one pinned build of LLD, with its
+ELF and Mach-O drivers and no link-time optimizer ([`linker/`](../linker)). A checkout
+downloads it into `.cache/linker` and checks its digest. The digest is part of a
+product's cache key.
+
+`src/linker-release.ts` pins the LLVM source and the digest of each host's build. To
+change either, raise its build number, run the release workflow's linker jobs, and
+publish what they upload:
+
+```shell
+node scripts/linker.ts                                            # this host's linker, in dist/linker
+gh workflow run release-packages.yml --ref <branch> -f linker=true # all three
+```
 
 ## Products and placement
 

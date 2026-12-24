@@ -4,21 +4,8 @@ import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { maligatorBuildDirectory } from "../../src/cache-root.ts";
 import { PACK_ABI_VERSION } from "../../src/compiler/abi.ts";
+import { EM_AARCH64, EM_X86_64 } from "../../src/compiler/elf.ts";
 import { PACK_MANIFEST_SCHEMA, readPack } from "../../src/driver/pack.ts";
-import { Arm64Rela, relocateArm64 } from "../../src/driver/standalone/arm64-elf.ts";
-import {
-	ElfType,
-	EM_AARCH64,
-	EM_X86_64,
-	SegmentType,
-	readElfFile,
-} from "../../src/driver/standalone/elf.ts";
-import {
-	fixedImports,
-	prepareStandaloneTemplate,
-	standaloneTemplateRoot,
-} from "../../src/driver/standalone/template.ts";
-import type { ToolLaunch } from "../../src/driver/trace.ts";
 import { prepareLinuxPack } from "../../src/runtime-pack/prepare.ts";
 import { prepareRunner, runnerForImage } from "../../src/runtime-pack/runner.ts";
 import { ProgramHarness, preparedPack } from "../compiler/program.ts";
@@ -193,134 +180,58 @@ function runIn(
 			]);
 }
 
-interface NativeTrace {
-	readonly details: { readonly installers: ReadonlyArray<string> };
-	readonly launches: ReadonlyArray<ToolLaunch>;
-}
-
 describe.skipIf(!runnable || !canLinkLinuxPack(target))("ARM64 Linux native PIE", () => {
 	let scratch: string;
 	let packJson: string;
-	let environment: NodeJS.ProcessEnv;
 
 	beforeAll(() => {
 		scratch = realpathSync(scratchRoot());
 		packJson = prepareLinuxPack({ target }).packJson;
-		environment = { ...process.env, MALIGATOR_CACHE_DIR: path.join(scratch, "cache") };
 	}, 20 * 60_000);
-
-	function build(
-		source: string,
-		output: string,
-		mode: "linker" | "standalone",
-		env = environment,
-	) {
-		return run(
-			process.execPath,
-			[
-				cli,
-				"build",
-				source,
-				"-o",
-				output,
-				"--pack",
-				packJson,
-				"--target",
-				target,
-				"--store",
-				path.join(scratch, "store"),
-				"--link",
-				mode,
-				"--trace",
-				`${output}.json`,
-			],
-			env,
-		);
-	}
 
 	test.each([
 		...fixtures,
 		{ entry: builtins, inputs: [[]] },
 		{ entry: bitwise, inputs: [[]] },
-	])("both native writers match Node for $entry", ({ entry, inputs, error }) => {
+	])("matches Node for $entry", ({ entry, inputs, error }) => {
 		const source = path.join(root, entry);
-		const control = `${path.basename(entry)}-linked`;
-		const direct = `${path.basename(entry)}-direct`;
-		const controlPath = path.join(scratch, control);
-		const directPath = path.join(scratch, direct);
-		const linked = build(source, controlPath, "linker");
-		expect(linked.status, linked.stderr).toBe(0);
-		const trace = JSON.parse(readFileSync(`${controlPath}.json`, "utf8")) as NativeTrace;
-		prepareStandaloneTemplate(readPack(packJson), {
-			installers: trace.details.installers,
-			root: standaloneTemplateRoot(environment),
-		});
-
-		const written = build(source, directPath, "standalone");
-		expect(written.status, written.stderr).toBe(0);
-		const directTrace = JSON.parse(
-			readFileSync(`${directPath}.json`, "utf8"),
-		) as NativeTrace;
-		expect(directTrace.launches.map(({ purpose }) => purpose)).not.toContain("link");
-		for (const executable of [controlPath, directPath]) {
-			const bytes = readFileSync(executable);
-			const file = readElfFile(bytes);
-			const interpreter = file.segments.find(({ type }) => type === SegmentType.interp);
-			expect({ type: file.type, machine: file.machine }).toEqual({
-				type: ElfType.shared,
-				machine: EM_AARCH64,
-			});
-			expect(
-				interpreter &&
-					bytes.toString(
-						"utf8",
-						interpreter.offset,
-						interpreter.offset + interpreter.filesz - 1,
-					),
-			).toBe("/lib/ld-linux-aarch64.so.1");
-		}
+		const output = `${path.basename(entry)}-linked`;
+		const built = run(process.execPath, [
+			cli,
+			"build",
+			source,
+			"-o",
+			path.join(scratch, output),
+			"--pack",
+			packJson,
+			"--target",
+			target,
+			"--store",
+			path.join(scratch, "store"),
+		]);
+		expect(built.status, built.stderr).toBe(0);
 
 		for (const args of inputs) {
 			const expected = run(process.execPath, [source, ...args]);
-			for (const { label, image } of platforms)
-				for (const executable of [control, direct]) {
-					const actual = runIn(scratch, image, executable, args);
-					expect(
-						{ status: actual.status, stdout: actual.stdout },
-						`${label}: ${executable} ${args.join(" ")}: ${actual.stderr}`,
-					).toEqual({ status: expected.status, stdout: expected.stdout });
-					if (error !== undefined) expect(actual.stderr).toContain(error);
-				}
+			for (const { label, image } of platforms) {
+				const actual = runIn(scratch, image, output, args);
+				expect(
+					{ status: actual.status, stdout: actual.stdout },
+					`${label} with ${JSON.stringify(args)}: ${actual.stderr}`,
+				).toEqual({ status: expected.status, stdout: expected.stdout });
+				if (error !== undefined) expect(actual.stderr).toContain(error);
+			}
 		}
-	});
-
-	test("rejects an import outside the prepared template before publication", () => {
-		const source = path.join(root, twoFunction);
-		const controlPath = path.join(scratch, "fixed-import-control");
-		const linked = build(source, controlPath, "linker");
-		expect(linked.status, linked.stderr).toBe(0);
-		const trace = JSON.parse(readFileSync(`${controlPath}.json`, "utf8")) as NativeTrace;
-		const env = { ...process.env, MALIGATOR_CACHE_DIR: path.join(scratch, "restricted") };
-		const omitted = "mal_poc_frames";
-		prepareStandaloneTemplate(readPack(packJson), {
-			installers: trace.details.installers,
-			imports: fixedImports().filter((name) => name !== omitted),
-			root: standaloneTemplateRoot(env),
-		});
-		const output = path.join(scratch, "fixed-import-direct");
-		const rejected = build(source, output, "standalone", env);
-		expect({ status: rejected.status, published: existsSync(output) }).toEqual({
-			status: 1,
-			published: false,
-		});
-		expect(rejected.stderr).toContain(
-			`references ${omitted}, which neither the application defines nor the runtime template exports`,
-		);
 	});
 });
 
 const x64Target = "x86_64-unknown-linux-gnu";
 const onX64Linux = process.platform === "linux" && process.arch === "x64";
+
+/** The `e_machine` field of an ELF file. */
+function elfMachine(file: string): number {
+	return readFileSync(file).readUInt16LE(18);
+}
 
 function publicOutput(scratch: string, triple: string) {
 	const isHost =
@@ -363,7 +274,7 @@ test.skipIf(!runnable || !canLinkLinuxPack(target))(
 		const built = publicBuild(scratch, target);
 		expect(built.status, built.stderr).toBe(0);
 		const output = publicOutput(scratch, target);
-		expect(readElfFile(readFileSync(output)).machine).toBe(EM_AARCH64);
+		expect(elfMachine(output)).toBe(EM_AARCH64);
 		const args = ["7"];
 		const expected = run(process.execPath, [path.join(scratch, "main.js"), ...args]);
 		expect(expected.status, expected.stderr).toBe(0);
@@ -390,7 +301,7 @@ test.skipIf(!onX64Linux || !canLinkLinuxPack(x64Target))(
 		const built = publicBuild(scratch, x64Target);
 		expect(built.status, built.stderr).toBe(0);
 		const output = publicOutput(scratch, x64Target);
-		expect(readElfFile(readFileSync(output)).machine).toBe(EM_X86_64);
+		expect(elfMachine(output)).toBe(EM_X86_64);
 		const actual = run(output, ["7"]);
 		expect({ status: actual.status, stdout: actual.stdout }, actual.stderr).toEqual({
 			status: 0,
@@ -442,16 +353,4 @@ test.skipIf(!onArm64Mac)("baseline arm64 Mach-O bitwise conversion matches Node"
 	} finally {
 		harness.dispose();
 	}
-});
-
-test("CALL26 encodes the signed range endpoints and rejects displacement overflow", () => {
-	const pc = 2 ** 28;
-	const reach = 2 ** 27;
-	const branch = 0x94000000;
-	const relocate = (delta: number) =>
-		relocateArm64(branch, pc, pc + delta, Arm64Rela.branch26, "call");
-	expect(relocate(-reach)).toBe(0x96000000);
-	expect(relocate(reach - 4)).toBe(0x95ffffff);
-	for (const delta of [-reach - 4, reach])
-		expect(() => relocate(delta)).toThrow("R_AARCH64_CALL26 relocation overflow");
 });

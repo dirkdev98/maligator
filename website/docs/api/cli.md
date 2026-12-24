@@ -30,15 +30,15 @@ Compiles a native executable and prints its path on stdout. Progress goes to std
 
 A program the compiler rejects fails with exit status 1 and one `file:line:column: message` line per diagnostic on stderr, and publishes no executable. Diagnostic paths are relative to the package root.
 
-| Flag                    | Behavior                                                                                                                                                   |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--target`              | `aarch64-apple-darwin`, `aarch64-unknown-linux-gnu` or `x86_64-unknown-linux-gnu`. Defaults to the host. Linux executables link with `ld.lld` from `PATH`. |
-| `--production`          | Record production intent in `execution`. Required by `--compile-concurrency`.                                                                              |
-| `--compile-concurrency` | Use 1..3 compiler participants, including the coordinator. Requires `--production`.                                                                        |
-| `--compile-auto`        | Start up to three helpers, seven natively, once there is enough queued work and CPU capacity. Mutually exclusive with `--compile-concurrency`.             |
-| `--persist`             | Read and write compiler records for reuse across invocations.                                                                                              |
-| `--profile`             | Link the sampling runtime. Needs a source checkout. See the [profiling reference](https://github.com/dirkdev98/maligator/blob/main/docs/profiling.md).     |
-| `--verbose`             | Report the build outcome, driver time, and compiler helpers started.                                                                                       |
+| Flag                    | Behavior                                                                                                                                               |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--target`              | `aarch64-apple-darwin`, `aarch64-unknown-linux-gnu` or `x86_64-unknown-linux-gnu`. Defaults to the host.                                               |
+| `--production`          | Record production intent in `execution`. Required by `--compile-concurrency`.                                                                          |
+| `--compile-concurrency` | Use 1..3 compiler participants, including the coordinator. Requires `--production`.                                                                    |
+| `--compile-auto`        | Start up to three helpers, seven natively, once there is enough queued work and CPU capacity. Mutually exclusive with `--compile-concurrency`.         |
+| `--persist`             | Read and write compiler records for reuse across invocations.                                                                                          |
+| `--profile`             | Link the sampling runtime. Needs a source checkout. See the [profiling reference](https://github.com/dirkdev98/maligator/blob/main/docs/profiling.md). |
+| `--verbose`             | Report the build outcome, driver time, and compiler helpers started.                                                                                   |
 
 By default the coordinator compiles alone and the compiler uses temporary storage. To time a complete build from process entry through exit, use `/usr/bin/time -p maligator build [entry]`. The verbose driver time starts after runtime-pack lookup and module loading.
 

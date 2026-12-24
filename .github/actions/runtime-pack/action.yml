@@ -60,8 +60,7 @@ runs:
         key: maligator-zig-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/toolchain-fetch.ts') }}-${{ hashFiles('src/prebuilt-runtime.ts') }}
         restore-keys: maligator-zig-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/toolchain-fetch.ts') }}-
 
-    # The pack's runtime compiles with the pinned Zig for the release's glibc, and
-    # executables link with ld.lld from PATH.
+    # The pack's runtime compiles with the pinned Zig for the release's glibc.
     - name: Provision the x86-64 Linux pack toolchain
       if: inputs.target == 'x86_64-unknown-linux-gnu'
       shell: bash
@@ -80,13 +79,6 @@ runs:
         echo "ZIG=$zig" >> "$GITHUB_ENV"
         echo "$(dirname "$zig")" >> "$GITHUB_PATH"
         rustup target add x86_64-unknown-linux-gnu
-        # setup-llvm installs LLVM 23's linker under its versioned name only.
-        lld="$(command -v ld.lld-23)"
-        lld_bin="$RUNNER_TEMP/maligator-lld"
-        mkdir -p "$lld_bin"
-        ln -sfn "$lld" "$lld_bin/ld.lld"
-        echo "$lld_bin" >> "$GITHUB_PATH"
-        "$lld_bin/ld.lld" --version
 
     - name: Restore the pack's runtime libraries
       if: inputs.cache == 'true'

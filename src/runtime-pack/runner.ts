@@ -10,6 +10,8 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
+import { pinnedLinker } from "#driver/linker";
+import { macosSdk, sdkLinkArguments } from "../apple-sdk.ts";
 import { touchCacheEntry } from "../cache-management.ts";
 import { maligatorCacheDirectory } from "../cache-root.ts";
 import { HELPERS, Value } from "../compiler/abi.ts";
@@ -83,6 +85,7 @@ export function prepareRunner(
 	const fullHeader =
 		deferred.size > 0 ? operationsHeader(installers, new Set(), engine) : undefined;
 	const toolchain = runnerToolchain(pack);
+	const linker = pinnedLinker();
 	const key = sha256(
 		JSON.stringify([
 			pack.identity,
@@ -95,6 +98,7 @@ export function prepareRunner(
 			header,
 			fullHeader,
 			toolchain.version,
+			linker.digest,
 			...(fixtureEntry === undefined ? [] : [sha256(fixtureEntry)]),
 		]),
 	);
@@ -161,8 +165,10 @@ export function prepareRunner(
 			env: { ...process.env, ZERO_AR_DATE: "1" },
 		});
 		execFileSync(
-			toolchain.ld,
+			linker.path,
 			[
+				"-flavor",
+				pack.target === "aarch64-apple-darwin" ? "darwin" : "gnu",
 				"-o",
 				path.join(staging, name),
 				object,
@@ -171,12 +177,16 @@ export function prepareRunner(
 				...(pack.runtimeCompiler === undefined ? [] : [pack.runtimeCompiler.archive]),
 				...pack.linkInputs,
 				...pack.linkArgs,
+				...(toolchain.sdk === undefined
+					? []
+					: sdkLinkArguments(toolchain.sdk, path.join(staging, "sdk"))),
 			],
 			{ stdio: ["ignore", "pipe", "pipe"] },
 		);
 		rmSync(object);
 		rmSync(executor);
 		rmSync(archive);
+		rmSync(path.join(staging, "sdk"), { recursive: true, force: true });
 	}
 	try {
 		if (fixtureEntry !== undefined) writeFileSync(entry, fixtureEntry);
@@ -214,24 +224,24 @@ export function runnerForImage(
 }
 
 /**
- * How the runner compiles and links for the pack's target, as the pack's own objects
- * did: the host's `cc` and Apple `ld` for arm64 macOS, and for Linux the pinned
- * Zig for the pack's glibc and CPU baseline, with `ld.lld` from PATH. `version` keys
- * the runner to the compiler.
+ * How the runner compiles for the pack's target, as the pack's own objects did: the
+ * host's `cc` for arm64 macOS, and for Linux the pinned Zig for the pack's glibc and CPU
+ * baseline. `version` keys the runner to the compiler.
  */
 function runnerToolchain(pack: RuntimePack): {
 	cc: string;
 	target: ReadonlyArray<string>;
 	ar: readonly [string, ...Array<string>];
-	ld: string;
+	/** The SDK its objects take system libraries from, for a pack without them. */
+	sdk?: string;
 	version: string;
 } {
 	if (pack.target === "aarch64-apple-darwin")
 		return {
+			sdk: macosSdk(process.env).path,
 			cc: "cc",
 			target: ["-arch", "arm64", `-mmacosx-version-min=${pack.minimumOs}`],
 			ar: ["ar"],
-			ld: "ld",
 			version: execFileSync("cc", ["--version"], { encoding: "utf8" }),
 		};
 	const zig =
@@ -247,7 +257,6 @@ function runnerToolchain(pack: RuntimePack): {
 		cc: zig,
 		target: ["cc", "-target", zigTarget, zigCpu, ...PREBUILT_RUNTIME_CC_FLAGS],
 		ar: [zig, "ar"],
-		ld: "ld.lld",
 		version: execFileSync(zig, ["version"], { encoding: "utf8" }),
 	};
 }

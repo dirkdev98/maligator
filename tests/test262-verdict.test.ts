@@ -189,16 +189,16 @@ describe("Test262 build verdicts", () => {
 		).toMatchObject({ verdict: "COMPILER_CRASHED", layer: "emit" });
 	});
 
-	it("blames a host without a linker on the infrastructure, not the compiler", () => {
+	it("blames a missing linker on the infrastructure, not the compiler", () => {
 		expect(
 			test262BuildFailureObservation(file(), {
 				kind: "linker-unavailable",
-				message: "ld.lld is not on PATH",
+				message: "the linker is missing",
 			}),
 		).toMatchObject({
 			verdict: "HARNESS_ERROR",
 			layer: "link",
-			reason: "linker unavailable: ld.lld is not on PATH",
+			reason: "linker unavailable: the linker is missing",
 		});
 	});
 

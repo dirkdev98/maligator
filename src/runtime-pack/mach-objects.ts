@@ -9,6 +9,8 @@ const dynamicSymbolTable = 0xb;
 const symbolTypeMask = 0xee;
 const definedInSection = 0xe;
 const externalSymbol = 0x01;
+const debuggingSymbol = 0xe0;
+const symbolKind = 0x0e;
 const segmentHeaderSize = 72;
 const sectionHeaderSize = 80;
 const relocationSize = 8;
@@ -70,6 +72,41 @@ export function archiveMemberSegments(
 		name,
 		segments: objectSegments(member, `${file}(${name})`),
 	}));
+}
+
+/**
+ * The external names an object or archive defines and those it leaves to other link
+ * inputs, weak references included. Names one member takes from another are in both.
+ */
+export function externalSymbols(file: string): {
+	readonly defined: ReadonlySet<string>;
+	readonly referenced: ReadonlySet<string>;
+} {
+	const bytes = readFileSync(file);
+	const members = archiveMembers(bytes, file) ?? [{ name: file, bytes }];
+	const defined = new Set<string>();
+	const referenced = new Set<string>();
+	for (const { bytes: object } of members) {
+		for (let index = 0, offset = 32; index < object.readUInt32LE(16); index++) {
+			if (object.readUInt32LE(offset) === symbolTable) {
+				const symbols = object.readUInt32LE(offset + 8);
+				const strings = object.readUInt32LE(offset + 16);
+				for (let entry = 0; entry < object.readUInt32LE(offset + 12); entry++) {
+					const at = symbols + entry * symbolSize;
+					const type = object.readUInt8(at + 4);
+					// A debugging symbol reuses the external bit for something else.
+					if ((type & externalSymbol) === 0 || (type & debuggingSymbol) !== 0) continue;
+					const name = strings + object.readUInt32LE(at);
+					const text = object.toString("latin1", name, object.indexOf(0, name));
+					// A common symbol is undefined with a size, and the link defines it.
+					const common = object.readBigUInt64LE(at + 8) !== 0n;
+					((type & symbolKind) === 0 && !common ? referenced : defined).add(text);
+				}
+			}
+			offset += object.readUInt32LE(offset + 4);
+		}
+	}
+	return { defined, referenced };
 }
 
 /** Verify all linkable members, including the ones the smoke link may dead-strip. */

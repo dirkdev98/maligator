@@ -24,7 +24,7 @@ For a project-local installation, use `npm install --save-dev @maligator/cli@alp
 maligator run src/index.ts
 ```
 
-The starter prints `Hello, Maligator`. By default, `run` leaves stdout for the program's output. Edit `src/index.ts` to change it, or omit the path to use the entry from the build config. Linking needs Apple's command-line tools on macOS, or `ld.lld` on Linux.
+The starter prints `Hello, Maligator`. By default, `run` leaves stdout for the program's output. Edit `src/index.ts` to change it, or omit the path to use the entry from the build config.
 
 Run commands from this directory. Entries and config paths resolve from the working directory; Maligator does not look for configuration in parent directories.
 

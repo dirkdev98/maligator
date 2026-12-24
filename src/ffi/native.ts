@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { macosSdk, sdkLinkArguments } from "../apple-sdk.ts";
 import { artifactDigest, artifactIdentity } from "../artifact-store.ts";
 import type { ResolvedBuildConfig } from "../build-config-values.ts";
 import { ccExtraFlags } from "../build-flags.ts";
@@ -63,14 +64,9 @@ export async function prepareNativeFfi(
 			);
 	Object.assign(environment, linux?.environmentOverrides);
 	const cc = linux?.tools.cc ?? requireBindingCompiler(environment);
+	const sdk = darwin ? macosSdk(environment).path : undefined;
 	const targetArgs = darwin
-		? [
-				"-arch",
-				"arm64",
-				"-isysroot",
-				pack.sdk.path,
-				`-mmacosx-version-min=${pack.minimumOs}`,
-			]
+		? ["-arch", "arm64", "-isysroot", sdk!, `-mmacosx-version-min=${pack.minimumOs}`]
 		: [];
 	const compiler = { ...cc, args: [...(cc.args ?? []), ...targetArgs] };
 	const prepared = prepareLibraries(config, {
@@ -169,11 +165,23 @@ export async function prepareNativeFfi(
 				});
 				return await publish(
 					objects,
-					linkInputs.flatMap((input) =>
-						input.kind === "system" && systemLibraries.has(input.name)
+					[
+						...linkInputs.flatMap((input) =>
+							input.kind === "system" && systemLibraries.has(input.name)
+								? []
+								: directLinkArgs(input),
+						),
+						...(sdk === undefined
 							? []
-							: directLinkArgs(input),
-					),
+							: sdkLinkArguments(sdk, path.join(scratch, "sdk"), {
+									libraries: linkInputs.flatMap((input) =>
+										input.kind === "system" ? [input.name] : [],
+									),
+									frameworks: linkInputs.flatMap((input) =>
+										input.kind === "framework" ? [input.name] : [],
+									),
+								})),
+					],
 					needsHostEventLoop,
 				);
 			} finally {

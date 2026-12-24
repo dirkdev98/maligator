@@ -24,13 +24,11 @@ import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { CommandProgress } from "../src/command-progress.ts";
-import { resolvePathExecutable } from "../src/toolchain.ts";
 import { MALIGATOR_VERSION } from "../src/version.ts";
 import { largeDevelopmentSource } from "../tests/fixtures/selfhost-large-development/source.ts";
 import { installCli } from "../tests/helpers/cli-installation.ts";
 import { runtimeCompilerSymbols } from "../tests/helpers/native-symbols.ts";
 import { startDevelopmentDriver } from "./development-driver.ts";
-import { isolatedToolsDirectory } from "./isolated-tools.ts";
 
 const COMMAND_TIMEOUT_MS = 180_000;
 const LARGE_TIMEOUT_MS = 300_000;
@@ -40,22 +38,17 @@ const repositoryRoot = path.resolve(import.meta.dirname, "..");
 // The space catches a path that some command passes on unquoted.
 const root = realpathSync(mkdtempSync(path.join(tmpdir(), "mal selfhost-")));
 const reports = path.join(repositoryRoot, ".cache", "selfhost-cli", String(process.pid));
-mkdirSync(path.join(root, "tmp"));
+const noTools = path.join(root, "no tools");
+for (const directory of ["tmp", "no tools"]) mkdirSync(path.join(root, directory));
 mkdirSync(reports, { recursive: true });
 
-// The Darwin link finds Apple's `ld` through `/usr/bin/xcrun`.
-const tools = isolatedToolsDirectory(
-	process.platform === "linux"
-		? [["ld.lld", resolvePathExecutable("ld.lld", process.env.PATH ?? "")]]
-		: [],
-);
 const environment: NodeJS.ProcessEnv = {
 	...Object.fromEntries(
 		Object.entries(process.env).filter(
 			([name]) => !/^(?:MALIGATOR_|CC$|CXX$)/.test(name),
 		),
 	),
-	PATH: tools,
+	PATH: noTools,
 	TMPDIR: path.join(root, "tmp"),
 	MALIGATOR_CACHE_DIR: path.join(root, "cache"),
 };

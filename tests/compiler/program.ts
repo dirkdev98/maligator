@@ -1,8 +1,10 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { pinnedLinker } from "#driver/linker";
+import { macosSdk, sdkLinkArguments } from "../../src/apple-sdk.ts";
 import { emitFamily } from "../../src/compiler/compile.ts";
 import type { TargetOptions } from "../../src/compiler/compile.ts";
 import { CompileError } from "../../src/compiler/diagnostics.ts";
@@ -172,27 +174,29 @@ export class ProgramHarness {
 			return file;
 		});
 		const executable = `${build}.out`;
-		const ld =
-			this.#pack.target === "aarch64-apple-darwin"
-				? execFileSync("/usr/bin/xcrun", ["--sdk", "macosx", "--find", "ld"], {
-						encoding: "utf8",
-					}).trim()
-				: "ld.lld";
+		const darwin = this.#pack.target === "aarch64-apple-darwin";
+		const sdk = `${build}-sdk`;
 		const linked = spawnSync(
-			ld,
+			pinnedLinker().path,
 			[
+				"-flavor",
+				darwin ? "darwin" : "gnu",
 				"-o",
 				executable,
 				...inputs,
 				...extraObjects,
 				...this.#pack.linkInputs,
 				...this.#pack.linkArgs,
+				...(darwin && extraObjects.length > 0
+					? sdkLinkArguments(macosSdk(process.env).path, sdk)
+					: []),
 			],
 			{ encoding: "utf8" },
 		);
 		if (linked.error !== undefined) throw linked.error;
-		if (linked.status !== 0) throw new Error(`${ld} failed:\n${linked.stderr}`);
+		if (linked.status !== 0) throw new Error(`the link failed:\n${linked.stderr}`);
 		for (const file of inputs) rmSync(file);
+		rmSync(sdk, { recursive: true, force: true });
 		return { executable, emitted, program, modules };
 	}
 

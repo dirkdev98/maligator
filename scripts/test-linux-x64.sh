@@ -51,8 +51,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && curl -fsSL --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key -o /usr/share/keyrings/apt.llvm.org.asc \
     && printf 'deb [signed-by=/usr/share/keyrings/apt.llvm.org.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-%s main\n' "$LLVM_VERSION" > /etc/apt/sources.list.d/llvm.list \
     && apt-get update && apt-get install -y --no-install-recommends \
-      "clang-$LLVM_VERSION" "llvm-$LLVM_VERSION" "lld-$LLVM_VERSION" "libclang-rt-$LLVM_VERSION-dev" \
-    && ln -s "/usr/bin/ld.lld-$LLVM_VERSION" /usr/local/bin/ld.lld \
+      "clang-$LLVM_VERSION" "llvm-$LLVM_VERSION" "libclang-rt-$LLVM_VERSION-dev" \
     && ln -s "/usr/bin/llvm-objdump-$LLVM_VERSION" /usr/local/bin/llvm-objdump \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=node /usr/local/ /usr/local/

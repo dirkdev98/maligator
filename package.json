@@ -25,6 +25,10 @@
 			"maligator": "./src/driver/embedded-native.ts",
 			"default": "./src/driver/embedded-node.ts"
 		},
+		"#driver/linker": {
+			"maligator": "./src/driver/linker-native.ts",
+			"default": "./src/driver/linker-node.ts"
+		},
 		"#driver/helper-host": {
 			"maligator": "./src/driver/helper-host-native.ts",
 			"default": "./src/driver/helper-host-node.ts"

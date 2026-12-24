@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import * as path from "node:path";
+import { LINKER_EXECUTABLE } from "../linker-release.ts";
 import type { Trace } from "./trace.ts";
 
 /**
@@ -106,7 +107,7 @@ export function launchLogIsToolFree(
 } {
 	const tools = launches.map((entry) => path.basename(entry.argv[0] ?? ""));
 	return {
-		ok: tools.every((tool) => tool === "ld" || tool === "xcrun" || tool === "ld.lld"),
+		ok: tools.every((tool) => tool === LINKER_EXECUTABLE),
 		tools,
 	};
 }

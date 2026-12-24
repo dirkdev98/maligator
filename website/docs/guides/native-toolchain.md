@@ -1,14 +1,4 @@
-Maligator writes machine code itself and links it with the runtime in its npm package. You need a linker, not a C compiler.
-
-## Install the linker
-
-On macOS, install Apple's command-line tools:
-
-```shell
-xcode-select --install
-```
-
-On Linux, install LLD from your distribution and check that `ld.lld` is on `PATH`.
+Maligator writes machine code itself and links it with the runtime in its npm package, using a linker of its own. You need no compiler or other developer tools.
 
 ## Build for another target
 
@@ -16,7 +6,7 @@ On Linux, install LLD from your distribution and check that `ld.lld` is on `PATH
 maligator build --target x86_64-unknown-linux-gnu
 ```
 
-The targets are `aarch64-apple-darwin`, `aarch64-unknown-linux-gnu` and `x86_64-unknown-linux-gnu`. A Linux target links with `ld.lld` on any host. The npm package holds the runtime for its own platform, so building for another target needs a CLI from a source checkout. Test the executable on the machine it's meant for.
+The targets are `aarch64-apple-darwin`, `aarch64-unknown-linux-gnu` and `x86_64-unknown-linux-gnu`. The npm package holds the runtime for its own platform, so building for another target needs a CLI from a source checkout. Test the executable on the machine it's meant for.
 
 ## Build from a source checkout
 

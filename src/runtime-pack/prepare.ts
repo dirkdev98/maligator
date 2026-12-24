@@ -13,7 +13,9 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
+import { pinnedLinker } from "#driver/linker";
 import { SOURCE_NODE_MODULES } from "../../contracts/runtime/host-modules.ts";
+import { macosSdk } from "../apple-sdk.ts";
 import {
 	artifactFileDigest,
 	artifactIdentity,
@@ -56,6 +58,7 @@ import type {
 	ResolvedPack,
 	RuntimeCompilerComponent,
 } from "../driver/pack.ts";
+import { MACOS_BUILTINS } from "../linker-release.ts";
 import { resolveNativeBuildContext } from "../native-build-context.ts";
 import type {
 	NativeBuildContext,
@@ -86,6 +89,7 @@ import {
 	withoutEmbeddedBitcode,
 } from "./mach-objects.ts";
 import { operationsHeader } from "./runner.ts";
+import { systemStubs } from "./system-stubs.ts";
 
 interface PreparedPackMetadata {
 	readonly objectCount: number;
@@ -99,12 +103,13 @@ export const LINUX_PACK_TARGET = "x86_64-unknown-linux-gnu";
 
 /**
  * The runtime archives carry DWARF that would make up most of an ELF executable's
- * bytes. Apple's ld leaves DWARF in the objects, but records a debug map naming
+ * bytes. A Mach-O link leaves DWARF in the objects, but records a debug map naming
  * every function of an object that has it, which the Rust members `copyStripped`
- * cannot strip would grow; `-S` leaves that map out.
+ * cannot strip would grow; `-S` leaves that map out. `-Z` keeps the linker from
+ * searching the machine for system libraries, whose stubs are in the pack.
  */
 const LINUX_PACK_LINK_FLAGS = ["--strip-debug"];
-const DARWIN_PACK_LINK_FLAGS = ["-S"];
+const DARWIN_PACK_LINK_FLAGS = ["-S", "-fixup_chains", "-Z"];
 
 interface PreparedLinuxManifest extends LinuxPackManifest, PreparedPackMetadata {}
 
@@ -206,8 +211,9 @@ function runtimeLinkPlan(artifacts: NativeArtifacts): {
 			inputs.push({ name, source: argument, digest: inputDigest(argument) });
 		} else if (argument.startsWith("-Wl,")) {
 			flags.push(...argument.slice("-Wl,".length).split(","));
-		} else if (argument.startsWith("-l")) {
-			flags.push(argument);
+		} else if (argument === "-lc++") {
+			// The pack's own stubs name what the runtime takes from the system's libraries.
+			continue;
 		} else {
 			throw new Error(`runtime link argument has no ld equivalent: ${argument}`);
 		}
@@ -531,7 +537,9 @@ const recipeModules = [
 		"glibc-link.ts",
 		"mach-objects.ts",
 		"runner.ts",
+		"system-stubs.ts",
 	].map((name) => path.join(import.meta.dirname, name)),
+	path.join(repositoryRoot, "src", "apple-stubs.ts"),
 	path.join(repositoryRoot, "src", "driver", "pack.ts"),
 	path.join(repositoryRoot, "src", "driver", "image", "installers.ts"),
 	path.join(repositoryRoot, "src", "driver", "image", "optional-globals.generated.ts"),
@@ -848,14 +856,8 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 	const artifacts = ensureNativeArtifacts(context);
 	phase("runtimeArtifacts");
 
-	const sdk = {
-		version: run(
-			"/usr/bin/xcrun",
-			["--sdk", "macosx", "--show-sdk-version"],
-			environment,
-		),
-		path: run("/usr/bin/xcrun", ["--sdk", "macosx", "--show-sdk-path"], environment),
-	};
+	const { path: sdkPath, version: sdkVersion } = macosSdk(environment);
+	const sdk = { version: sdkVersion };
 	const cc = context.toolchain.tools.cc;
 	const clangLibraries = path.join(
 		run(cc.path, toolArguments(cc, ["-print-resource-dir"]), environment),
@@ -868,12 +870,15 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 	// The C driver always appends compiler-rt's builtins, which provide helpers such
 	// as the availability checks, so a direct link has to list them itself.
 	const toolchainInputs: Array<PackInput> = [
-		"libclang_rt.osx.a",
-		...(sanitizer === "none" ? [] : [`libclang_rt.${sanitizer}_osx_dynamic.dylib`]),
-	].map((name) => {
-		const source = path.join(clangLibraries, name);
-		return { name, source, digest: artifactFileDigest(source) };
-	});
+		path.join(path.dirname(pinnedLinker().path), MACOS_BUILTINS),
+		...(sanitizer === "none"
+			? []
+			: [path.join(clangLibraries, `libclang_rt.${sanitizer}_osx_dynamic.dylib`)]),
+	].map((source) => ({
+		name: path.basename(source),
+		source,
+		digest: artifactFileDigest(source),
+	}));
 	const inputs = [...runtime.inputs, ...toolchainInputs];
 	const compileArgumentsFor = (minimumOs: string) => [
 		"-std=c2x",
@@ -974,17 +979,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 		for (const input of inputs) {
 			const file = path.join(staging, "lib", input.name);
 			let originalObjectCount: number | undefined;
-			if (
-				input.name === "libclang_rt.osx.a" &&
-				run("/usr/bin/lipo", ["-archs", input.source], environment) !== "arm64"
-			) {
-				// Xcode ships a universal archive, while the pack exposes a single target ABI.
-				run(
-					"/usr/bin/lipo",
-					["-thin", "arm64", input.source, "-output", file],
-					environment,
-				);
-			} else if (input.name === "libmal_rust.a") {
+			if (input.name === "libmal_rust.a") {
 				originalObjectCount = copyStripped(
 					context,
 					input.source,
@@ -1003,10 +998,29 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 		}
 		phase("copyInputs");
 
-		const linkInputs = [
-			...shimFiles,
-			...inputs.map(({ name }) => path.join("lib", name)),
+		const objects = [...shimFiles, ...inputs.map(({ name }) => path.join("lib", name))];
+		const compiledObjects = [
+			...objects.filter((file) => !file.endsWith(".dylib")),
+			...(runtimeCompiler ? [runtimeCompiler.archive] : []),
 		];
+		const stubs = systemStubs(
+			compiledObjects.map((file) => path.join(staging, file)),
+			sdkPath,
+			new Set(
+				toolchainInputs
+					.filter(({ name }) => name.endsWith(".dylib"))
+					.flatMap(({ source }) =>
+						run("/usr/bin/nm", ["-arch", "arm64", "-gUj", source], environment).split(
+							"\n",
+						),
+					),
+			),
+		);
+		for (const { name, text } of stubs)
+			writeFileSync(path.join(staging, "lib", name), text);
+		phase("systemStubs");
+
+		const linkInputs = [...objects, ...stubs.map(({ name }) => path.join("lib", name))];
 		const pack: PreparedDarwinManifest = {
 			schema: PACK_MANIFEST_SCHEMA,
 			abiVersion: PACK_ABI_VERSION,
@@ -1021,12 +1035,9 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 				"macos",
 				minimumOs,
 				sdk.version,
-				"-syslibroot",
-				sdk.path,
 				...runtime.flags,
 				...DARWIN_PACK_LINK_FLAGS,
 				...(sanitizer === "none" ? [] : ["-rpath", { directory: "lib" }]),
-				"-lSystem",
 			],
 			minimumOs,
 			sdk,

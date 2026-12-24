@@ -36,7 +36,7 @@ export function linuxPackBaseline(target: LinuxPackTarget): {
 	};
 }
 
-export const PACK_MANIFEST_SCHEMA = 2;
+export const PACK_MANIFEST_SCHEMA = 3;
 
 /** A file of the pack that links read, with the bytes preparation wrote. */
 export interface PackFile {
@@ -117,7 +117,8 @@ export interface PreparedSourceBuiltin {
 export interface DarwinPackManifest extends PackManifest {
 	readonly target: "aarch64-apple-darwin";
 	readonly minimumOs: string;
-	readonly sdk: { readonly version: string; readonly path: string };
+	/** The SDK its system headers came from, which an executable records. */
+	readonly sdk: { readonly version: string };
 }
 
 export interface LinuxPackManifest<
@@ -234,7 +235,7 @@ function parsePackManifest(
 
 /**
  * Resolves the owned operands against the manifest. Literal arguments preserve
- * external paths such as the SDK and the ELF interpreter.
+ * paths of the target's system, such as the ELF interpreter.
  */
 export function resolvePack<Manifest extends PackManifest>(
 	manifest: string,
@@ -369,8 +370,7 @@ function isRuntimePack(value: unknown): value is DarwinPackManifest | LinuxPackM
 	return (
 		pack.target === "aarch64-apple-darwin" &&
 		typeof pack.minimumOs === "string" &&
-		typeof pack.sdk?.version === "string" &&
-		typeof pack.sdk.path === "string"
+		typeof pack.sdk?.version === "string"
 	);
 }
 

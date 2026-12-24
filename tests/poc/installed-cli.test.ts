@@ -40,8 +40,8 @@ describe.skipIf(!buildsNative)("an installed CLI", () => {
 
 	/**
 	 * Runs `executable` as a user's shell runs an installed CLI and what it builds: with
-	 * no Maligator overrides, such as a runtime pack, and an empty cache unless a
-	 * cache `root` is reused. PATH stays, since it names the linker on Linux.
+	 * no Maligator overrides, such as a runtime pack, no developer tools, and an empty
+	 * cache unless a cache `root` is reused.
 	 */
 	function installed(
 		cwd: string,
@@ -50,7 +50,8 @@ describe.skipIf(!buildsNative)("an installed CLI", () => {
 		root = realpathSync(scratchRoot()),
 		overrides: Readonly<Record<string, string>> = {},
 	) {
-		mkdirSync(path.join(root, "tmp"), { recursive: true });
+		for (const directory of ["tmp", "no tools"])
+			mkdirSync(path.join(root, directory), { recursive: true });
 		const env = Object.fromEntries(
 			Object.entries(process.env).filter(([name]) => !name.startsWith("MALIGATOR_")),
 		);
@@ -58,6 +59,8 @@ describe.skipIf(!buildsNative)("an installed CLI", () => {
 			cwd,
 			env: {
 				...env,
+				PATH: path.join(root, "no tools"),
+				DEVELOPER_DIR: path.join(root, "no tools"),
 				MALIGATOR_CACHE_DIR: path.join(root, "cache"),
 				TMPDIR: path.join(root, "tmp"),
 				...overrides,

@@ -1,14 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import { pinnedLinker } from "#driver/linker";
 import type { PreparedPack, RuntimePack } from "../../../src/runtime-pack/prepare.ts";
-
-/** The `ld` argument vector contract v1 prescribes: application objects, then the pack. */
-export function packLinkArguments(
-	pack: RuntimePack,
-	objects: ReadonlyArray<string>,
-	output: string,
-): Array<string> {
-	return ["-o", output, ...objects, ...pack.linkInputs, ...pack.linkArgs];
-}
 
 export interface PackLink {
 	readonly command: ReadonlyArray<string>;
@@ -17,21 +9,30 @@ export interface PackLink {
 	readonly stderr: string;
 }
 
-/** Links with Apple `ld` invoked by name, as an application build does. */
+/** Links application objects before the pack's, as an application build does. */
 export function linkWithPack(
 	pack: RuntimePack,
 	objects: ReadonlyArray<string>,
 	output: string,
 ): PackLink {
-	const args = packLinkArguments(pack, objects, output);
+	const args = [
+		"-flavor",
+		"darwin",
+		"-o",
+		output,
+		...objects,
+		...pack.linkInputs,
+		...pack.linkArgs,
+	];
+	const linker = pinnedLinker().path;
 	const started = performance.now();
-	const result = spawnSync("ld", args, { encoding: "utf8" });
+	const result = spawnSync(linker, args, { encoding: "utf8" });
 	const durationMs = performance.now() - started;
 	if (result.error !== undefined) throw result.error;
 	if (result.status !== 0) {
-		throw new Error(`ld exited with ${String(result.status)}:\n${result.stderr}`);
+		throw new Error(`the linker exited with ${String(result.status)}:\n${result.stderr}`);
 	}
-	return { command: ["ld", ...args], durationMs, stderr: result.stderr };
+	return { command: [linker, ...args], durationMs, stderr: result.stderr };
 }
 
 /**

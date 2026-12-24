@@ -1,6 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import * as path from "node:path";
+import { pinnedLinker } from "#driver/linker";
+import { LINKER_EXECUTABLE } from "../../src/linker-release.ts";
 import { PREBUILT_RUNTIME_DIRECTORY } from "../../src/prebuilt-runtime.ts";
 import { prepareHostPack } from "../poc/support.ts";
 
@@ -61,6 +63,9 @@ export function installCli(root: string): CliInstallation {
 	const runtime = path.join(installation, PREBUILT_RUNTIME_DIRECTORY);
 	cpSync(path.dirname(pack), runtime, { recursive: true });
 	cpSync(path.dirname(evalPack), path.join(runtime, "eval"), { recursive: true });
+	cpSync(pinnedLinker().path, path.join(installation, "libexec", LINKER_EXECUTABLE), {
+		dereference: true,
+	});
 	rmSync(checkout, { recursive: true });
 	return { executable, pack };
 }

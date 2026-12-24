@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { embeddedLibrarySource } from "#driver/embedded";
+import { pinnedLinker } from "#driver/linker";
 import { SOURCE_NODE_MODULES } from "../../contracts/runtime/host-modules.ts";
 import { CommandProducers, producerTasks } from "../asset-producers.ts";
 import type { EmbedDeclaration, EmbedRequest } from "../asset-producers.ts";
@@ -166,7 +167,6 @@ import {
 } from "./link.ts";
 import type {
 	CommittedProduct,
-	LinkMode,
 	Publication,
 	PublishFault,
 	PublishedProduct,
@@ -199,9 +199,6 @@ import {
 	sameResolution,
 } from "./resolve.ts";
 import type { Resolution } from "./resolve.ts";
-import { StandaloneRejection } from "./standalone/application.ts";
-import type { StandaloneFfi } from "./standalone/ffi.ts";
-import { preparedTemplates, standaloneTemplateRoot } from "./standalone/template.ts";
 import { Trace } from "./trace.ts";
 
 /**
@@ -257,7 +254,7 @@ export interface BuildOptions {
 	 * for the runtime compiler component its runner must provide.
 	 */
 	readonly pack?: string;
-	readonly ffi?: NativeFfi | StandaloneFfi;
+	readonly ffi?: NativeFfi;
 	readonly execution?: Execution;
 	/** A CLI command may keep its producers alive while the application runs. */
 	readonly assetProducers?: CommandProducers;
@@ -306,12 +303,6 @@ export interface BuildOptions {
 	 * see what a program would gain before the `standard` limits change.
 	 */
 	readonly limits?: LimitsName;
-	/**
-	 * `standalone` writes the executable from a template prepared for the pack
-	 * instead of linking it, and fails on any input the template cannot take;
-	 * `linker`, the default, links with the pack's linker. Native only.
-	 */
-	readonly link?: LinkMode;
 }
 
 /** How the published executable was placed; see `BuildOptions.placement`. */
@@ -1000,7 +991,6 @@ export async function build(
 			ownSession &&
 			persist === "off" &&
 			options.schedule.helpers === 0 &&
-			options.link !== "standalone" &&
 			product.kind === "native" &&
 			product.pack.target === "aarch64-apple-darwin"
 				? new StagedSegments()
@@ -1029,18 +1019,8 @@ export async function build(
 			product.kind === "native"
 				? [
 						packKey(product.pack),
+						pinnedLinker().digest,
 						product.request.target,
-						// The default stays implicit, so linked products keep their keys.
-						...(options.link === "standalone"
-							? [
-									"standalone",
-									// The writer takes the smallest template that fits, so one that was
-									// added or removed can change the product.
-									preparedTemplates(product.pack, standaloneTemplateRoot()).map(
-										({ record }) => record.image.sha256,
-									),
-								]
-							: []),
 						...(options.entryObject === undefined ? [] : [sha256(options.entryObject)]),
 						...(product.runtimeCompiler === undefined ? [] : ["runtime-compiler"]),
 						...(product.hidesShadowRealm ? [SHADOW_REALM_DISABLED] : []),
@@ -1210,15 +1190,8 @@ function productOf(
 	if (options.ffi !== undefined && (kind === "portable" || placement !== "production"))
 		throw new Error(FFI_NATIVE_LINK_REQUIRED);
 	if (
-		options.ffi !== undefined &&
-		"template" in options.ffi !== (options.link === "standalone")
-	)
-		throw new StandaloneRejection(
-			"FFI standalone output requires a prepared FFI template; use --link linker for C sources compiled during the build",
-		);
-	if (
 		options.entryObject !== undefined &&
-		(kind !== "native" || placement !== "production" || options.link === "standalone")
+		(kind !== "native" || placement !== "production")
 	)
 		throw new Error("a fixture entry object requires a native production link");
 	if (kind === "portable") {
@@ -1238,14 +1211,12 @@ function productOf(
 					"engine.eval: true",
 					"the portable image and runner pack require matching primordial policies",
 				);
-			component = runtimeCompilerOf(file, pack, options);
+			component = runtimeCompilerOf(file, pack);
 		}
 		if (placement === "development")
 			throw new Error("development placement applies to native executables only");
 		if (options.allocation !== undefined)
 			throw new Error("register allocation applies to native executables only");
-		if (options.link !== undefined)
-			throw new Error("the link mode applies to native executables only");
 		// The runner of an eval-enabled image is a realms runtime, whatever the program's
 		// own realms policy.
 		const realms = options.realms === true || component !== undefined;
@@ -1291,8 +1262,7 @@ function productOf(
 			`${file} has ${primordials} primordials, expected ${options.primordials}`,
 		);
 	if (options.engine?.eval !== undefined) trace.details.runtimePack = pack.identity;
-	const runtimeCompiler =
-		evalPolicy === true ? runtimeCompilerOf(file, pack, options) : undefined;
+	const runtimeCompiler = evalPolicy === true ? runtimeCompilerOf(file, pack) : undefined;
 	// The pack decides the runtime the code is compiled for. A program with realms off
 	// runs on a realms pack only for the runtime compiler's private realm, which the
 	// component's manifest rule guarantees, and then hides ShadowRealm.
@@ -1382,7 +1352,6 @@ function productOf(
 function runtimeCompilerOf(
 	file: string,
 	pack: Pick<RuntimePack, "installers" | "runtimeCompiler" | "target">,
-	options: BuildOptions,
 ): RuntimeCompilerComponent {
 	if (!pack.installers.includes("regexp"))
 		throw new CompilerUnavailableError(
@@ -1406,10 +1375,6 @@ function runtimeCompilerOf(
 				`${file} prepares ${id} from another source than this build compiles; prepare the pack again`,
 			);
 	}
-	if (options.link === "standalone")
-		throw new StandaloneRejection(
-			"the runtime compiler component requires --link linker",
-		);
 	return component;
 }
 
@@ -1481,7 +1446,7 @@ function packKey(pack: RuntimePack): ReadonlyArray<unknown> {
 		pack.installers,
 	];
 	return pack.target === "aarch64-apple-darwin"
-		? [...common, pack.minimumOs, pack.sdk.version, pack.sdk.path]
+		? [...common, pack.minimumOs, pack.sdk.version]
 		: common;
 }
 
@@ -3927,11 +3892,8 @@ class BuildRun {
 		const inputs = trace.stage("link-archives", () =>
 			store.linkArchives(modules.map((node) => node.bucket!.archive)),
 		);
-		if (this.#assetTable !== undefined) {
-			if (options.link === "standalone")
-				throw new BuildConfigError("embedded assets require --link linker");
+		if (this.#assetTable !== undefined)
 			inputs.push(store.putBlob(assetTableObject(native.pack, this.#assetTable)).path);
-		}
 		if (options.entryObject !== undefined)
 			inputs.push(store.putBlob(options.entryObject).path);
 		if (native.runtimeCompiler !== undefined) inputs.push(native.runtimeCompiler.archive);
@@ -3943,12 +3905,11 @@ class BuildRun {
 		const development = native.placement === "development";
 		const reserve = development ? this.#reserveBytes() : undefined;
 		trace.details.publication = {
-			path: options.link === "standalone" ? "standalone" : "link",
+			path: "link",
 			because,
 			...(reserve === undefined ? {} : { reserve }),
 		};
-		const ffi = options.ffi;
-		const ffiTemplate = ffi && "template" in ffi ? ffi.template : undefined;
+		const { ffi } = options;
 		const publish = (
 			objects: ReadonlyArray<string>,
 			linkArgs: ReadonlyArray<string>,
@@ -3975,13 +3936,11 @@ class BuildRun {
 				sourceRoot: sourceRoot(this.#rootDirectory),
 				store,
 				...(reserve === undefined ? {} : { reserve }),
-				...(options.link === undefined ? {} : { link: options.link }),
-				...(ffiTemplate === undefined ? {} : { ffiTemplate }),
 			});
 		const product =
-			ffi && "link" in ffi
-				? await ffi.link(this.#ffiExports(ffi, modules), publish)
-				: await publish([], [], ffi?.host ?? false);
+			ffi === undefined
+				? await publish([], [], false)
+				: await ffi.link(this.#ffiExports(ffi, modules), publish);
 		// Modeled now, so the next edit's patch does not pay for it.
 		if (development) trace.stage("model-image", () => this.#openImage(product.digest));
 		return product;

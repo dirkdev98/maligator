@@ -75,8 +75,7 @@ export function canLinkLinuxPack(target: LinuxPackTarget): boolean {
 			encoding: "utf8",
 		})
 			.stdout?.split(/\r?\n/)
-			.includes(target) === true &&
-		spawnSync("ld.lld", ["--version"]).status === 0
+			.includes(target) === true
 	);
 }
 
@@ -616,7 +615,7 @@ export function linkCommand(result: CliBuild, store: string): LinkCommand | unde
 	const argv = result.trace?.launches.find((launch) => launch.purpose === "link")?.argv;
 	if (!argv) return undefined;
 	const segments = path.join(path.resolve(store), "segments") + path.sep;
-	// Apple `ld` and `ld.lld` name the same input differently.
+	// The Mach-O and ELF drivers name the same input differently.
 	const order = argv.findIndex(
 		(argument) => argument === "-order_file" || argument === "--symbol-ordering-file",
 	);

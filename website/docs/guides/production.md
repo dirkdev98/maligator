@@ -24,7 +24,7 @@ Configuration environment reads happen at build time. Runtime arguments and envi
 maligator build --production --target x86_64-unknown-linux-gnu
 ```
 
-A Linux target links with `ld.lld`. The npm package holds the runtime for its own platform only, so [another target](/guides/native-toolchain#build-for-another-target) needs a source checkout. Test the executable on its intended host.
+The npm package holds the runtime for its own platform only, so [another target](/guides/native-toolchain#build-for-another-target) needs a source checkout. Test the executable on its intended host.
 
 ## Compile with more threads
 

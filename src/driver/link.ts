@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
+import { pinnedLinker } from "#driver/linker";
 import { SOURCE_ROOT_SYMBOL } from "../compiler/abi.ts";
 import { EM_AARCH64, elfSymbol, writeElfObject } from "../compiler/elf.ts";
 import { writeObject } from "../compiler/macho.ts";
@@ -30,9 +31,7 @@ import {
 } from "./image/installers.ts";
 import { DEFAULT_PLACEMENT, planText } from "./image/placement.ts";
 import type { RuntimePack } from "./pack.ts";
-import { stageMachOExecutable } from "./standalone/macho-writer.ts";
-import { StandaloneRejection, writeStandaloneExecutable } from "./standalone/writer.ts";
-import { launch, launchAsync } from "./tools.ts";
+import { launchAsync } from "./tools.ts";
 import type { Trace } from "./trace.ts";
 
 /**
@@ -58,7 +57,7 @@ export interface Publication {
 	readonly changedInput: () => string | undefined;
 	/**
 	 * Persists the records that hold whatever does not depend on the product, before
-	 * `commit`. A link runs it while `ld` works, since the build would otherwise wait
+	 * `commit`. A link runs it while the linker works, since the build would otherwise wait
 	 * for both in turn. A failure here, such as a full disk, publishes nothing.
 	 */
 	readonly prepare: () => void;
@@ -162,15 +161,10 @@ export class DestinationRequest {
 	}
 }
 
-/**
- * A `--link linker` build found no linker: the environment lacks a tool, which the
- * user can fix or avoid, rather than a driver failure.
- */
+/** The installation lost its linker, which only installing it again brings back. */
 export class LinkerUnavailable extends Error {
-	constructor(reason: string) {
-		super(
-			`${reason}; build with --link standalone to write the executable without a linker`,
-		);
+	constructor(file: string) {
+		super(`the installation is damaged: ${file} is missing; install it again`);
 		this.name = "LinkerUnavailable";
 	}
 }
@@ -196,13 +190,6 @@ export function staleInput(input: string, output: string): Error {
 	);
 }
 
-/**
- * How a native build writes its executable: `linker` links with the pack's linker;
- * `standalone` writes it from a template prepared for the pack, runs no linker and
- * rejects any input outside the template's fixed imports instead of falling back.
- */
-export type LinkMode = "linker" | "standalone";
-
 /** What records say about a product: everything but its identity at the destination. */
 export type CommittedProduct = Omit<PublishedProduct, "identity">;
 
@@ -211,7 +198,7 @@ export interface LinkRequest extends Publication {
 	/** Verified archives, in link order, holding exactly the product's families. */
 	readonly inputs: ReadonlyArray<string>;
 	readonly linkArgs?: ReadonlyArray<string>;
-	/** Symbols in their required text order; `ld` places them first, in this order. */
+	/** Symbols in their required text order; the linker places them first, in this order. */
 	readonly order: ReadonlyArray<string>;
 	/** What the program's stack traces name files relative to; see `sourceRoot`. */
 	readonly sourceRoot: string;
@@ -224,9 +211,6 @@ export interface LinkRequest extends Publication {
 	 * program's text laid out by `DEFAULT_PLACEMENT` between markers.
 	 */
 	readonly reserve?: number;
-	/** `linker` when unset. */
-	readonly link?: LinkMode;
-	readonly ffiTemplate?: string;
 }
 
 export interface PublishedProduct {
@@ -243,27 +227,26 @@ export interface PublishedProduct {
 }
 
 /**
- * Links with the pack's linker and publishes atomically: Apple `ld`, found by name
- * through `xcrun`, for Mach-O, and `ld.lld` from PATH for ELF. The linker writes into
- * a private directory next to the destination under the final file name, because
- * `ld`'s ad hoc signature embeds that name.
+ * Links with the pinned linker, whatever the host and the target, and publishes
+ * atomically. The linker writes into a private directory next to the destination under
+ * the final file name, because a Mach-O executable's ad hoc signature embeds that name.
  */
 export function linkAndPublish(
 	trace: Trace,
 	request: LinkRequest,
 ): Promise<PublishedProduct> {
-	const { pack, store } = request;
+	const { pack, store, reserve } = request;
 	trace.details.installers = request.installers;
-	if (request.link === "standalone") return writeStandalone(trace, request);
-	if (pack.target !== "aarch64-apple-darwin") return linkElf(trace, request);
-	const ld = findLinker(trace);
+	const darwin = pack.target === "aarch64-apple-darwin";
+	if (!darwin && reserve !== undefined)
+		throw new Error("only an arm64 Mach-O link reserves text for patching");
 	const plan =
-		request.reserve === undefined
-			? undefined
-			: planText(request.order, request.reserve, DEFAULT_PLACEMENT, {
+		darwin && reserve !== undefined
+			? planText(request.order, reserve, DEFAULT_PLACEMENT, {
 					minimumOs: pack.minimumOs,
 					sdk: pack.sdk.version,
-				});
+				})
+			: undefined;
 	// `-u` keeps each marker through dead stripping, since nothing references it.
 	const markers =
 		plan?.markers.flatMap((marker) => [
@@ -275,33 +258,37 @@ export function linkAndPublish(
 	const orderFile = store.putBlob(new TextEncoder().encode(`${order.join("\n")}\n`));
 	const root = store.putBlob(sourceRootObject(pack, request.sourceRoot)).path;
 	const installers = store.putBlob(installerTableObject(pack, request.installers)).path;
+	const linker = pinnedLinker().path;
 	return publish(trace, request, async (staged) => {
-		const result = await trace.stageAsync("link", () => {
-			trace.count("linkJobs");
-			return launchAsync(trace, "link", ld, [
-				"-o",
-				staged,
-				"-order_file",
-				orderFile.path,
-				...request.inputs,
-				...(request.linkArgs ?? []),
-				root,
-				installers,
-				...markers,
-				...pack.linkInputs,
-				...pack.linkArgs,
-			]);
-		});
-		if (result.status !== 0) {
-			// The toolchain may have moved under a resident session; look it up again next time.
-			linker = undefined;
-			throw new Error(`ld exited with ${result.status}:\n${result.stderr}`);
-		}
+		const result = await trace
+			.stageAsync("link", () => {
+				trace.count("linkJobs");
+				return launchAsync(trace, "link", linker, [
+					"-flavor",
+					darwin ? "darwin" : "gnu",
+					"-o",
+					staged,
+					darwin ? "-order_file" : "--symbol-ordering-file",
+					orderFile.path,
+					...request.inputs,
+					...(request.linkArgs ?? []),
+					root,
+					installers,
+					...markers,
+					...pack.linkInputs,
+					...pack.linkArgs,
+				]);
+			})
+			.catch((error: unknown) => {
+				throw isMissing(error) ? new LinkerUnavailable(linker) : error;
+			});
+		if (result.status !== 0)
+			throw new Error(`the linker exited with ${result.status}:\n${result.stderr}`);
 		if (result.stderr.trim().length > 0)
 			trace.details.linkerDiagnostics = result.stderr.trim();
 		if (!isExecutable(staged))
-			throw new Error(`ld produced ${request.output} without execute permission`);
-		return productDigest(staged);
+			throw new Error(`the linker produced ${request.output} without execute permission`);
+		return darwin ? productDigest(staged) : sha256(readFileSync(staged));
 	});
 }
 
@@ -469,7 +456,7 @@ async function publish(
 		try {
 			request.prepare();
 		} catch (error) {
-			// `ld` writes into the staging directory, which goes only once it is done.
+			// The linker writes into the staging directory, which goes only once it is done.
 			await Promise.resolve(producing).catch(() => undefined);
 			throw error;
 		}
@@ -512,91 +499,6 @@ async function publish(
 	} finally {
 		rmSync(staging, { recursive: true, force: true });
 	}
-}
-
-/**
- * Links ELF objects with `ld.lld`. Text reserved for patching is Mach-O only, and the
- * output carries no signature, so its digest is that of its bytes.
- */
-function linkElf(trace: Trace, request: LinkRequest): Promise<PublishedProduct> {
-	if (request.reserve !== undefined)
-		throw new Error("only an arm64 Mach-O link reserves text for patching");
-	const { pack, store } = request;
-	const orderFile = store.putBlob(
-		new TextEncoder().encode(`${request.order.join("\n")}\n`),
-	);
-	const root = store.putBlob(sourceRootObject(pack, request.sourceRoot)).path;
-	const installers = store.putBlob(installerTableObject(pack, request.installers)).path;
-	return publish(trace, request, async (staged) => {
-		const result = await trace
-			.stageAsync("link", () => {
-				trace.count("linkJobs");
-				return launchAsync(trace, "link", "ld.lld", [
-					"-o",
-					staged,
-					"--symbol-ordering-file",
-					orderFile.path,
-					...request.inputs,
-					...(request.linkArgs ?? []),
-					root,
-					installers,
-					...pack.linkInputs,
-					...pack.linkArgs,
-				]);
-			})
-			.catch((error: unknown) => {
-				if ((error as NodeJS.ErrnoException).code === "ENOENT")
-					throw new LinkerUnavailable(
-						`ld.lld is not on PATH; linking for ${pack.target} needs it`,
-					);
-				throw error;
-			});
-		if (result.status !== 0)
-			throw new Error(`ld.lld exited with ${result.status}:\n${result.stderr}`);
-		if (result.stderr.trim().length > 0)
-			trace.details.linkerDiagnostics = result.stderr.trim();
-		if (!isExecutable(staged))
-			throw new Error(`ld.lld produced ${request.output} without execute permission`);
-		return sha256(readFileSync(staged));
-	});
-}
-
-/**
- * Writes the executable without a linker from the pack's prepared template; see
- * `writeStandaloneExecutable`. The writer runs in the link stage, so traces compare
- * it with the linker directly. A Mach-O executable's ad hoc signature names the
- * staged file, as `ld`'s does, and its digest is `productDigest`'s.
- */
-function writeStandalone(trace: Trace, request: LinkRequest): Promise<PublishedProduct> {
-	if (request.reserve !== undefined)
-		throw new StandaloneRejection("standalone output reserves no text for patching");
-	if (request.linkArgs?.length)
-		throw new StandaloneRejection(
-			"additional native link arguments require --link linker",
-		);
-	return publish(trace, request, (staged) => {
-		const standalone = {
-			pack: request.pack,
-			inputs: request.inputs,
-			order: request.order,
-			sourceRoot: request.sourceRoot,
-			installers: request.installers,
-			identifier: path.basename(staged),
-			...(request.ffiTemplate === undefined ? {} : { ffiTemplate: request.ffiTemplate }),
-		};
-		trace.count("linkJobs");
-		if (request.pack.target === "aarch64-apple-darwin")
-			return trace.stageAsync("link", async () => {
-				trace.details.standalone = await stageMachOExecutable(standalone, staged);
-				return productDigest(staged);
-			});
-		return trace.stage("link", () => {
-			const written = writeStandaloneExecutable(standalone);
-			trace.details.standalone = written.report;
-			writeFileSync(staged, written.bytes, { mode: 0o755 });
-			return sha256(written.bytes);
-		});
-	});
 }
 
 /**
@@ -746,30 +648,6 @@ export function assetTableObject(pack: RuntimePack, table: Uint8Array): Uint8Arr
 		minimumOs: pack.minimumOs,
 		sdk: pack.sdk.version,
 	}).bytes;
-}
-
-let linker: string | undefined;
-
-/** Finds `ld` once per process, so a watch session does not pay for `xcrun` on every build. */
-function findLinker(trace: Trace): string {
-	if (linker !== undefined) return linker;
-	let found: ReturnType<typeof launch>;
-	try {
-		found = launch(trace, "find-linker", "/usr/bin/xcrun", [
-			"--sdk",
-			"macosx",
-			"--find",
-			"ld",
-		]);
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT")
-			throw new LinkerUnavailable("/usr/bin/xcrun is missing, so ld can't be found");
-		throw error;
-	}
-	if (found.status !== 0)
-		throw new LinkerUnavailable(`xcrun could not find ld:\n${found.stderr.trim()}`);
-	linker = found.stdout.trim();
-	return linker;
 }
 
 /**

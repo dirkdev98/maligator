@@ -4,7 +4,6 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
-	readdirSync,
 	readFileSync,
 	rmSync,
 	writeFileSync,
@@ -16,6 +15,7 @@ import { PACK_ABI_VERSION } from "../../src/compiler/abi.ts";
 import { readElf } from "../../src/compiler/elf.ts";
 import { INSTALLERS } from "../../src/driver/image/installers.ts";
 import { PACK_MANIFEST_SCHEMA, linuxPackBaseline } from "../../src/driver/pack.ts";
+import { LINKER_EXECUTABLE } from "../../src/linker-release.ts";
 import { buildsNative, preparedPack } from "./support.ts";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
@@ -232,29 +232,9 @@ test("a pack prepared for another target fails the build before anything is emit
 	expect(existsSync(space.output)).toBe(false);
 });
 
-/** A directory holding `ld.lld`: one on PATH, or Homebrew's keg-only LLD. */
-function findLld(): string | undefined {
-	const kegs = ["/opt/homebrew/opt", "/usr/local/opt"].flatMap((root) =>
-		existsSync(root)
-			? readdirSync(root)
-					.filter((name) => /^lld(@\d+)?$/.test(name))
-					.map((name) => path.join(root, name, "bin"))
-			: [],
-	);
-	return [...(process.env.PATH ?? "").split(path.delimiter), ...kegs].find(
-		(directory) => directory !== "" && existsSync(path.join(directory, "ld.lld")),
-	);
-}
-
-const lld = findLld();
-
-describe.skipIf(lld === undefined)("x86_64-unknown-linux-gnu build", () => {
+describe("x86_64-unknown-linux-gnu build", () => {
 	const ELF_EXECUTABLE = 2;
 	const EM_X86_64 = 62;
-	const env = {
-		...process.env,
-		PATH: `${lld}${path.delimiter}${process.env.PATH ?? ""}`,
-	};
 	// The entry pulls the families out of their archives; the helpers stay unresolved.
 	const LINUX = {
 		target: "x86_64-unknown-linux-gnu",
@@ -262,20 +242,15 @@ describe.skipIf(lld === undefined)("x86_64-unknown-linux-gnu build", () => {
 		linkArgs: ["--entry=mal_app_main", "--unresolved-symbols=ignore-all"],
 	};
 	const linuxBuild = (space: ReturnType<typeof workspace>) =>
-		build(
-			space,
-			runtimelessPack(space, LINUX),
-			["--target", "x86_64-unknown-linux-gnu"],
-			env,
-		);
+		build(space, runtimelessPack(space, LINUX), ["--target", "x86_64-unknown-linux-gnu"]);
 
-	test("--target emits x86-64 ELF families and links them with ld.lld in symbol order", () => {
+	test("--target emits x86-64 ELF families and links them in symbol order", () => {
 		const space = workspace();
 		const { status, stderr, trace } = linuxBuild(space);
 		expect(status, stderr).toBe(0);
 		expect(trace.counters.emissions).toBe(trace.families.length);
 		const tools = trace.launches.map((launch) => path.basename(launch.argv[0]!));
-		expect(tools).toEqual(["ld.lld"]);
+		expect(tools).toEqual([LINKER_EXECUTABLE]);
 		const argv = trace.launches[0]!.argv;
 		const order = readFileSync(argv[argv.indexOf("--symbol-ordering-file") + 1]!, "utf8")
 			.trim()

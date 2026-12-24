@@ -83,11 +83,9 @@ Every page has a Markdown counterpart. The
 [public symbol index](https://maligator.ddv.tools/reference.json) provides signatures,
 defaults, availability, and direct links.
 
-## Linker
-
-Builds need a linker. On macOS, install Apple's command-line tools with `xcode-select
---install`. On Linux, and for Linux targets, put LLD's `ld.lld` on `PATH`. [Set up
-native builds](https://maligator.ddv.tools/guides/native-toolchain) has the details.
+The platform package includes the runtime and the linker, so builds need no compiler or
+other developer tools. [Set up native
+builds](https://maligator.ddv.tools/guides/native-toolchain) covers other targets.
 
 ## Alpha support
 
