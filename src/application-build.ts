@@ -262,6 +262,14 @@ export function printApplicationBuildSummary(
 	outcome: BuildOutcome,
 	report: ApplicationBuildRequest["report"],
 ): void {
+	const unlinked = outcome.trace.details.unlinkedLocales as
+		| ReadonlyArray<string>
+		| undefined;
+	if (unlinked !== undefined)
+		report(
+			`note: the program has no locale data for ${unlinked.map((tag) => `'${tag}'`).join(", ")}, which it names; ` +
+				`list the languages in engine.intl.languages to add them`,
+		);
 	if (command.verbose) {
 		const { counters, marks, workers } = outcome.trace;
 		const elapsed = Math.round(marks.published! - marks.buildStart!);

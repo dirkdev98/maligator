@@ -1,41 +1,44 @@
+use crate::intl_data::{service, Linked};
 use alloc::{borrow::ToOwned, boxed::Box};
-use icu_decimal::provider::{DecimalDigitsV1, DecimalSymbolsV1};
-use icu_provider::prelude::*;
 use core::cell::RefCell;
+use icu_decimal::provider::DecimalDigitsV1;
+use icu_provider::prelude::*;
 
-#[path = "intl_decimal_digits.rs"]
-mod data;
-
-#[derive(Default)]
-pub(super) struct DecimalProvider {
+/// A service's data, which remembers the numbering system whose digits ICU4X asked for:
+/// the one it resolved, which its formatters do not tell.
+pub(super) struct DecimalProvider<Service> {
+    linked: Linked<Service>,
     pub numbering_system: RefCell<Option<Box<DataMarkerAttributes>>>,
 }
 
-pub(super) fn supports_digits(system: &str) -> bool {
-    data::DIGITS
-        .binary_search_by_key(&system, |(name, _)| name)
-        .is_ok()
-}
-
-impl DataProvider<DecimalSymbolsV1> for DecimalProvider {
-    fn load(&self, request: DataRequest) -> Result<DataResponse<DecimalSymbolsV1>, DataError> {
-        icu_decimal::provider::Baked.load(request)
+impl<Service> DecimalProvider<Service> {
+    pub(super) fn new() -> Self {
+        Self { linked: Linked::new(), numbering_system: RefCell::new(None) }
     }
 }
 
-impl DataProvider<DecimalDigitsV1> for DecimalProvider {
-    fn load(&self, request: DataRequest) -> Result<DataResponse<DecimalDigitsV1>, DataError> {
-        let system = request.id.marker_attributes.as_str();
-        let response =
-            if let Ok(index) = data::DIGITS.binary_search_by_key(&system, |(name, _)| name) {
-                DataResponse {
-                    metadata: Default::default(),
-                    payload: DataPayload::from_static_ref(&data::DIGITS[index].1),
-                }
-            } else {
-                icu_decimal::provider::Baked.load(request)?
-            };
-        *self.numbering_system.borrow_mut() = Some(request.id.marker_attributes.to_owned());
+impl<Service, M: DataMarker> DataProvider<M> for DecimalProvider<Service>
+where
+    Linked<Service>: DataProvider<M>,
+{
+    fn load(&self, request: DataRequest) -> Result<DataResponse<M>, DataError> {
+        let response = self.linked.load(request)?;
+        if M::INFO == DecimalDigitsV1::INFO {
+            *self.numbering_system.borrow_mut() = Some(request.id.marker_attributes.to_owned());
+        }
         Ok(response)
     }
+}
+
+pub(super) fn supports_digits(system: &str) -> bool {
+    let Ok(attributes) = DataMarkerAttributes::try_from_str(system) else {
+        return false;
+    };
+    let mut request = DataRequest::default();
+    request.id = DataIdentifierBorrowed::for_marker_attributes(attributes);
+    request.metadata.silent = true;
+    // Every service with a numbering system links the same digits.
+    let digits: Result<DataResponse<DecimalDigitsV1>, _> =
+        Linked::<service::NumberFormat>::new().load(request);
+    !system.is_empty() && digits.is_ok()
 }

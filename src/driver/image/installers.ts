@@ -1,5 +1,5 @@
 import { INTL_SERVICE_FEATURES } from "../../../contracts/runtime/intl-services.ts";
-import type { EvalPolicy } from "../../build-config-values.ts";
+import type { EvalPolicy, IntlLanguages } from "../../build-config-values.ts";
 import {
 	FETCH_BODY,
 	GLOBAL_OBJECT,
@@ -244,7 +244,11 @@ export interface EngineSelection {
 	readonly eval?: EvalPolicy;
 	readonly regexp: boolean;
 	readonly temporal: boolean;
-	readonly intl: { readonly enabled: boolean; readonly features: ReadonlyArray<string> };
+	readonly intl: {
+		readonly enabled: boolean;
+		readonly features: ReadonlyArray<string>;
+		readonly languages: IntlLanguages;
+	};
 }
 
 /**

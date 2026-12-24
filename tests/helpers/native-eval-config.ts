@@ -20,7 +20,7 @@ export function preparedNativeEvalConfig({
 			regexp: true,
 			realms,
 			temporal: true,
-			intl: { enabled: true, features: [] },
+			intl: { enabled: true, features: [], languages: "all" },
 		},
 	});
 }

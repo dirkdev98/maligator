@@ -1339,7 +1339,7 @@ it.each([undefined, "mutable"] as const)(
 			realms: false,
 			regexp: true,
 			temporal: false,
-			intl: { enabled: false },
+			intl: { enabled: false, languages: "all" },
 		});
 	},
 );

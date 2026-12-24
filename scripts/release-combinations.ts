@@ -70,7 +70,7 @@ const combinations = PACK_TARGETS.flatMap((target) =>
 					realms,
 					eval: evaluates,
 					temporal: true,
-					intl: { enabled: true },
+					intl: { enabled: true, languages: "all" as const },
 				},
 				name: [
 					target,

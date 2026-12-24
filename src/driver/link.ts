@@ -545,6 +545,36 @@ export function installerTableObject(
 	}).bytes;
 }
 
+/**
+ * An object defining `mal_intl_data` as `table`, which replaces the pack's empty one;
+ * see `intlDataTable`.
+ */
+export function intlDataObject(pack: RuntimePack, table: Uint8Array): Uint8Array {
+	const name = "_mal_intl_data";
+	const text = { bytes: new Uint8Array(0), relocations: [] };
+	if (pack.target !== "aarch64-apple-darwin")
+		return writeElfObject({
+			...(pack.target === "aarch64-unknown-linux-gnu" ? { machine: EM_AARCH64 } : {}),
+			text,
+			data: {
+				name: ".rodata.mal_intl_data",
+				constant: true,
+				bytes: table,
+				relocations: [],
+			},
+			symbols: [
+				{ name: elfSymbol(name), section: "data", offset: 0, size: table.length },
+			],
+		}).bytes;
+	return writeObject({
+		text: { segment: "__TEXT", name: "__text", ...text },
+		data: { segment: "__TEXT", name: "__const", bytes: table, relocations: [] },
+		symbols: [{ name, section: "data", offset: 0 }],
+		minimumOs: pack.minimumOs,
+		sdk: pack.sdk.version,
+	}).bytes;
+}
+
 /** The optional asset helper and the portable runner read the same length-prefixed table. */
 export function assetTableObject(pack: RuntimePack, table: Uint8Array): Uint8Array {
 	const bytes = new Uint8Array(8 + table.length);

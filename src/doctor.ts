@@ -6,6 +6,7 @@ import type { DefinitionHost, ResolvedBuildConfig } from "./build-config.ts";
 import { maligatorCacheDirectory } from "./cache-root.ts";
 import type { CliInstallation } from "./cli-commands.ts";
 import type { CliCommand } from "./cli.ts";
+import { verifyIntlData } from "./driver/intl-data.ts";
 import { intactLinker } from "./driver/linker.ts";
 import { PACK_TARGETS, readPack } from "./driver/pack.ts";
 import type { PackTarget } from "./driver/pack.ts";
@@ -187,7 +188,8 @@ async function checkRuntimes(
 	])
 		await check(findings, part, needed, async () => {
 			const manifest = await locatePack(host, target, engine);
-			readPack(manifest);
+			const { directory, intlData } = readPack(manifest);
+			verifyIntlData(directory, intlData);
 			return { value: manifest, detail: path.dirname(manifest) };
 		});
 }

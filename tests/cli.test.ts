@@ -437,6 +437,7 @@ describe("command shell", () => {
 					minimumOs: "14.0",
 					sdk: { version: "15.0", path: "/sdk" },
 					installers: [],
+					intlData: { path: "intl/index.json", size: 0, sha256: "0".repeat(64) },
 					linkInputs: [],
 					linkArgs: [],
 					files: [],

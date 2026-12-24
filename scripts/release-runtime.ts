@@ -2,6 +2,7 @@ import { hash } from "node:crypto";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { copyPrivately } from "../src/artifact-store.ts";
+import { intlDataFiles } from "../src/driver/intl-data.ts";
 import { readPackManifest } from "../src/driver/pack.ts";
 import type { PackManifest, PackTarget } from "../src/driver/pack.ts";
 import { prepareLinuxPack, preparePack } from "../src/runtime-pack/prepare.ts";
@@ -73,6 +74,14 @@ export function stageRuntimePackage({
 			}
 			placed.set(file.path, place);
 		}
+		// The locale data doesn't depend on the variant, and its index names the paths.
+		for (const file of intlDataFiles(source, pack.intlData)) {
+			const key = `${file.path} ${file.sha256}`;
+			if (!contents.has(key) && staged.has(file.path))
+				throw new Error(`${name} has other locale data than the variants before it`);
+			staged.set(file.path, path.join(source, file.path));
+			contents.set(key, file.path);
+		}
 		const manifest = `${name}.json`;
 		const text = `${JSON.stringify(relocated(pack, placed), null, "\t")}\n`;
 		mkdirSync(directory, { recursive: true });
@@ -135,7 +144,10 @@ export function runtimePackageFiles(directory: string): Array<string> {
 	const files = new Set([RUNTIME_PACKAGE_MANIFEST]);
 	for (const pack of manifest.packs) {
 		files.add(pack.manifest);
-		for (const file of readPackManifest(path.join(directory, pack.manifest)).files)
+		const { files: linked, intlData } = readPackManifest(
+			path.join(directory, pack.manifest),
+		);
+		for (const file of [...linked, ...intlDataFiles(directory, intlData)])
 			files.add(file.path);
 	}
 	return [...files].sort();

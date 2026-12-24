@@ -43,6 +43,7 @@ export function primordialInventoryConfig(mode: string) {
 			intl: {
 				enabled: enabled && mode !== "no-intl",
 				features: selected === undefined ? [] : [selected],
+				languages: "all",
 			},
 		},
 	});

@@ -525,22 +525,26 @@ export interface MaligatorBuildConfig {
 		 */
 		regexp?: boolean;
 		/** Allow Temporal. A program links its calendar and time-zone data only when it can reach Temporal.
-		 * @default false
+		 * @default true
 		 */
 		temporal?: boolean;
 		intl?: {
 			/** Allow internationalization. A program links only the services, and their native data, it can reach.
-			 * @default false
+			 * @default true
 			 */
 			enabled?: boolean;
 			/** Select the services a program may use. An empty list allows all services when enabled.
 			 * @default []
 			 */
 			features?: Array<MaligatorIntlFeature>;
-			/** Reserved for locale-data filtering. Leave empty when enabling Intl.
+			/** Languages the program can format in besides English, such as `["nl", "pt-BR"]`.
+			 * A tag without a region brings all regions of the language. `"all"` links every
+			 * language the runtime has. A locale that isn't linked falls back like one that
+			 * doesn't exist.
 			 * @default []
+			 * @see https://maligator.ddv.tools/guides/build-configuration#languages
 			 */
-			languages?: Array<string>;
+			languages?: "all" | Array<string>;
 		};
 	};
 	/** C libraries keyed by the name the program imports them under (`maligator:ffi/<name>`).

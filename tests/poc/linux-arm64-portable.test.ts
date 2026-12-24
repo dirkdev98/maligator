@@ -74,6 +74,7 @@ test.each([
 				linkInputs: [],
 				linkArgs: [],
 				installers: [],
+				intlData: { path: "intl/index.json", size: 0, sha256: "0".repeat(64) },
 				files: [],
 			}),
 		);

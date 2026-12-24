@@ -1,6 +1,7 @@
 use alloc::{boxed::Box, string::String, vec::Vec};
 #[cfg(not(any(feature = "std", test)))]
 use core_maths::CoreFloat;
+use crate::intl_data::{service, Linked};
 use crate::intl_decimal::{supports_digits, DecimalProvider};
 use core::fmt;
 use icu_decimal::input::Decimal;
@@ -10,7 +11,9 @@ use writeable::Writeable;
 
 use crate::intl::parse_locale;
 use crate::intl_parts::{duration_unit, MalI18nFormattedPart, Sink, DURATION_UNITS};
-use crate::intl_unit::{UnitFormat, UnitLocale, UnitSpec};
+use crate::intl_unit::{UnitFormat, UnitSpec};
+
+const DATA: Linked<service::DurationFormat> = Linked::new();
 
 struct DurationPlan {
     decimal: icu_decimal::DecimalFormatter,
@@ -18,7 +21,7 @@ struct DurationPlan {
     plurals: icu_plurals::PluralRules,
     list: icu_list::ListFormatter,
     digital: DataPayload<UnitsDurationDigitalV1>,
-    unit_locale: UnitLocale,
+    prefs: DurationFormatterPreferences,
     patterns: [Option<UnitFormat>; 10],
     styles: [u8; 10],
     displays: [u8; 10],
@@ -29,19 +32,18 @@ struct DurationPlan {
 
 impl DurationPlan {
     fn heap_bytes(&self) -> usize {
-        // Lazy unit preparation borrows generated data and adds no owned allocations.
+        // Unit patterns borrow the linked locale data and add no owned allocations.
         core::mem::size_of::<Self>() + self.locale.capacity() + self.numbering.as_str().len()
     }
 
-    fn load_pattern(&mut self, unit: usize) {
+    fn load_pattern(&mut self, unit: usize) -> fmt::Result {
         if self.patterns[unit].is_none() {
             let spec = UnitSpec::parse(DURATION_UNITS[unit]).unwrap();
-            self.patterns[unit] = Some(UnitFormat::new(
-                self.unit_locale,
-                spec,
-                self.styles[unit] as usize,
-            ));
+            let locale = self.prefs.locale_preferences;
+            let format = UnitFormat::new(&DATA, locale, spec, self.styles[unit] as usize);
+            self.patterns[unit] = Some(format.map_err(|_| fmt::Error)?);
         }
+        Ok(())
     }
 
     fn fraction(&self, units: &[u128; 10], unit: usize) -> Decimal {
@@ -87,7 +89,7 @@ impl DurationPlan {
                         .take_while(|&lower| self.styles[lower] == 5)
                         .any(|lower| units[lower] != 0));
             if combined_nonzero || self.displays[unit] != 0 {
-                self.load_pattern(unit);
+                self.load_pattern(unit)?;
                 if sign_pending {
                     value.set_sign(fixed_decimal::Sign::Negative);
                     sign_pending = false;
@@ -232,7 +234,7 @@ pub unsafe extern "C" fn mal_i18n_duration_new(
             }
         }
     }
-    let provider = DecimalProvider::default();
+    let provider = DecimalProvider::<service::DurationFormat>::new();
     let Ok(decimal) = icu_decimal::DecimalFormatter::try_new_unstable(
         &provider,
         (&prefs).into(),
@@ -246,17 +248,15 @@ pub unsafe extern "C" fn mal_i18n_duration_new(
     let mut digital_options = icu_decimal::options::DecimalFormatterOptions::default();
     digital_options.grouping_strategy = Some(icu_decimal::options::GroupingStrategy::Never);
     let Ok(digital_decimal) = icu_decimal::DecimalFormatter::try_new_unstable(
-        &DecimalProvider::default(),
+        &DATA,
         (&prefs).into(),
         digital_options,
     ) else {
         return core::ptr::null_mut();
     };
-    let unit_locale = UnitLocale::new(&locale);
-    let Ok(plural_locale) = unit_locale.locale.parse::<icu_locale::Locale>() else {
-        return core::ptr::null_mut();
-    };
-    let Ok(plurals) = icu_plurals::PluralRules::try_new_cardinal((&plural_locale).into()) else {
+    let Ok(plurals) =
+        icu_plurals::PluralRules::try_new_cardinal_unstable(&DATA, (&locale).into())
+    else {
         return core::ptr::null_mut();
     };
     let list_length = match base_style {
@@ -264,15 +264,15 @@ pub unsafe extern "C" fn mal_i18n_duration_new(
         2 => icu_list::options::ListLength::Narrow,
         _ => icu_list::options::ListLength::Short,
     };
-    let Ok(list) = icu_list::ListFormatter::try_new_unit(
+    let Ok(list) = icu_list::ListFormatter::try_new_unit_unstable(
+        &DATA,
         (&prefs).into(),
         icu_list::options::ListFormatterOptions::default().with_length(list_length),
     ) else {
         return core::ptr::null_mut();
     };
     let data_locale = UnitsDurationDigitalV1::make_locale(prefs.locale_preferences);
-    let data: Result<DataResponse<UnitsDurationDigitalV1>, _> = icu_experimental::provider::Baked
-        .load(DataRequest {
+    let data: Result<DataResponse<UnitsDurationDigitalV1>, _> = DATA.load(DataRequest {
             id: DataIdentifierBorrowed::for_locale(&data_locale),
             ..Default::default()
         });
@@ -305,7 +305,7 @@ pub unsafe extern "C" fn mal_i18n_duration_new(
         plurals,
         list,
         digital: digital.payload,
-        unit_locale,
+        prefs,
         patterns: core::array::from_fn(|_| None),
         styles,
         displays: unsafe { core::slice::from_raw_parts(displays, 10) }

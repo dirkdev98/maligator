@@ -69,7 +69,7 @@ const RUNTIME_EVAL_ENGINE: EngineSelection = {
 	eval: true,
 	regexp: true,
 	temporal: true,
-	intl: { enabled: true, features: [] },
+	intl: { enabled: true, features: [], languages: "all" },
 };
 
 const OUTPUT_LIMIT_BYTES = 1024 * 1024;

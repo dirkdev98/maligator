@@ -109,15 +109,12 @@ registerHooks({
 			expect(outputs(target).product).toBe(`${output}\n`);
 			return trace!.counters;
 		};
-		const compiled = buildWith({}, "RegExp true Temporal undefined Intl undefined");
+		const compiled = buildWith({}, "RegExp true Temporal object Intl object");
 		expect(compiled.emissions).toBeGreaterThan(0);
 		for (const [engine, output] of [
-			[{ temporal: true }, "RegExp true Temporal object Intl undefined"],
-			[
-				{ intl: { enabled: true, features: ["collator"] } },
-				"RegExp true Temporal undefined Intl object",
-			],
-			[{ regexp: false }, "RegExp no Temporal undefined Intl undefined"],
+			[{ temporal: false }, "RegExp true Temporal undefined Intl object"],
+			[{ intl: { enabled: false } }, "RegExp true Temporal object Intl undefined"],
+			[{ regexp: false }, "RegExp no Temporal object Intl object"],
 		] as const)
 			expect(buildWith(engine, output)).toMatchObject({
 				parses: 0,

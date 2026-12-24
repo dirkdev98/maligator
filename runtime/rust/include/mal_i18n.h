@@ -15,7 +15,7 @@ extern "C" {
 #endif
 
 /* Identifies the flat transport contract shared with lib.rs. */
-#define MAL_I18N_ABI_VERSION 18u
+#define MAL_I18N_ABI_VERSION 19u
 
 /* Status codes for fallible entry points; mapped to JS exceptions by the C side. */
 typedef enum MalI18nStatus {
@@ -48,6 +48,11 @@ int32_t mal_i18n_local_tz_name(uint8_t *buf, int32_t cap);
  * Each writes UTF-8 into `out` (<= out_cap bytes) and returns the full length,
  * or -1 if the tag is structurally invalid. */
 int32_t mal_i18n_canonicalize_locale(const uint8_t *tag, size_t tag_len, uint8_t *out, int32_t out_cap);
+/* The default locale, in canonical form. */
+int32_t mal_i18n_default_locale(uint8_t *out, int32_t out_cap);
+/* The application's locale that best fits a canonical tag, with the tag's extensions,
+ * or -1 when it has none. */
+int32_t mal_i18n_available_locale(const uint8_t *tag, size_t tag_len, uint8_t *out, int32_t out_cap);
 typedef struct MalI18nWeekInfo {
     uint8_t first_day;
     uint8_t weekend; /* Monday is bit zero. */
@@ -85,10 +90,10 @@ int32_t mal_i18n_locale_field(const uint8_t *tag, size_t tag_len, int32_t field,
  * strength: 0 primary, 1 secondary, 2 tertiary; case_first: 0 off, 1 upper, 2 lower. */
 void *mal_i18n_collator_new(const uint8_t *locale, size_t locale_len, int32_t strength, int32_t case_level, int32_t numeric, int32_t case_first);
 int32_t mal_i18n_collator_compare_utf16(void *handle, const uint16_t *a, size_t a_len, const uint16_t *b, size_t b_len);
-/* Default en-US plan: -1/0/1, or 2 if the baked plan could not be built. */
+/* Default locale plan: -1/0/1, or 2 if it could not be built. */
 int32_t mal_i18n_default_collator_compare_utf16(const uint16_t *a, size_t a_len, const uint16_t *b, size_t b_len);
 /* Prepared options: strength bits 0-1, case level bit 2, numeric bit 3, case first bits 4-5.
- * Locale bytes are canonicalized on cache miss; returns -1/0/1, or 2 on invalid input. */
+ * Locale bytes are canonicalized and negotiated on cache miss; returns -1/0/1, or 2 on invalid input. */
 int32_t mal_i18n_prepared_collator_compare_utf16(const uint8_t *locale, size_t locale_len, int32_t options, const uint16_t *a, size_t a_len, const uint16_t *b, size_t b_len, uint8_t *cache_hit);
 void mal_i18n_collator_free(void *handle); /* null-tolerant; ABI v2+ */
 
@@ -155,7 +160,7 @@ void *mal_i18n_number_formatter_new(const uint8_t *locale, size_t locale_len, co
 void mal_i18n_number_formatter_resolved(void *handle, MalI18nNumberResolved *resolved);
 int32_t mal_i18n_number_formatter_format(void *handle, const uint8_t *text, size_t length, int32_t kind, uint32_t radix, uint16_t *out, size_t out_cap, MalI18nFormattedPart *spans, size_t spans_cap, size_t *spans_needed);
 size_t mal_i18n_number_formatter_free(void *handle);
-int32_t mal_i18n_number_format_default_en_us(const uint8_t *text, size_t length, uint8_t *out, int32_t out_cap);
+int32_t mal_i18n_number_format_default(const uint8_t *text, size_t length, uint8_t *out, int32_t out_cap);
 
 /* Date styles: -1 none, 0 full, 1 long, 2 medium, 3 short.
  * Formatting returns the full UTF-16 length, including units beyond capacity. */
@@ -246,7 +251,7 @@ typedef struct MalI18nRelativeResolved {
  * A missing numbering-system option is represented by a zero length.
  * Resolved strings borrow the immutable plan and remain valid until free.
  * heap_bytes reports owned native bytes for GC allocation/process pressure;
- * free returns the same charge for release. Compiled payloads borrow static data. */
+ * free returns the same charge for release. Linked locale data is not part of it. */
 void *mal_i18n_relative_time_new(const uint8_t *locale, size_t locale_len, const uint8_t *numbering, size_t numbering_len, int32_t length, int32_t numeric_auto, MalI18nRelativeResolved *resolved);
 size_t mal_i18n_relative_time_free(void *handle);
 

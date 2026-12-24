@@ -1,5 +1,5 @@
 import { INTL_SERVICE_FEATURES } from "../contracts/runtime/intl-services.ts";
-import { resolveBuildConfig } from "./build-config-values.ts";
+import { isLanguageTag, resolveBuildConfig } from "./build-config-values.ts";
 import type { ResolvedBuildConfig } from "./build-config-values.ts";
 export { resolveBuildConfig } from "./build-config-values.ts";
 export type { ResolvedBuildConfig } from "./build-config-values.ts";
@@ -12,6 +12,7 @@ import {
 	expect,
 	loadDefinition,
 	readLiteralDefinition,
+	SchemaViolation,
 	stringArrayLeaf,
 	stringLeaf,
 	stringRecordLeaf,
@@ -51,6 +52,25 @@ const conditionsLeaf: Leaf = {
 			`an array of condition names other than "import", "require" and "default"`,
 		),
 };
+// Which languages exist is up to the runtime's locale data, which only a build that links
+// an Intl service opens.
+const languagesLeaf: Leaf = {
+	leaf(value, at) {
+		if (value === "all") return;
+		expect(
+			Array.isArray(value) && value.every((item) => typeof item === "string"),
+			at,
+			`an array of language tags or "all"`,
+		);
+		for (const tag of value as ReadonlyArray<string>)
+			if (tag === "all" || !isLanguageTag(tag))
+				throw new SchemaViolation(
+					tag === "all"
+						? `'${at}': "all" replaces the list instead of standing in it`
+						: `'${at}': '${tag}' is not a language tag such as "nl" or "pt-BR"`,
+				);
+	},
+};
 const primordialsLeaf: Leaf = {
 	leaf: (value, at) =>
 		expect(value === "locked" || value === "mutable", at, `"locked" or "mutable"`),
@@ -71,7 +91,7 @@ const CONFIG_SCHEMA: ObjectSchema = {
 					object: {
 						enabled: booleanLeaf,
 						features: stringArrayLeaf,
-						languages: stringArrayLeaf,
+						languages: languagesLeaf,
 					},
 				},
 			},
@@ -133,18 +153,6 @@ function resolveConfigValue(value: unknown): ResolvedBuildConfig {
 				`engine.intl.features: unknown service '${name}' (allowed: ${Object.keys(INTL_SERVICE_FEATURES).join(", ")})`,
 			);
 		}
-	}
-
-	// Locale subsetting (engine.intl.languages) is not yet wired: it needs an
-	// icu4x-datagen step feeding ICU4X_DATA_DIR, which is blocked on the ICU4X
-	// marker-contract (`--markers all` omits the compact-decimal markers icu_decimal
-	// references; `--markers-for-bin` finds none in our LTO'd staticlib). Fail loud
-	// rather than silently bake ALL locales into a dir that claims to be a subset.
-	if (config.engine.intl.enabled && config.engine.intl.languages.length > 0) {
-		throw new BuildConfigError(
-			"engine.intl.languages (locale subsetting) is not yet supported. Omit it to " +
-				"include all locales, or set engine.intl.enabled: false to drop Intl entirely.",
-		);
 	}
 	return config;
 }

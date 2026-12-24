@@ -1,4 +1,5 @@
 use crate::intl::parse_locale;
+use crate::intl_data::{service, Linked};
 use crate::intl_rounding::NumberRounding;
 use alloc::boxed::Box;
 use fixed_decimal::Decimal;
@@ -36,7 +37,8 @@ pub unsafe extern "C" fn mal_i18n_plural_rules_new(
     } else {
         PluralRuleType::Cardinal
     };
-    let Ok(rules) = PluralRules::try_new((&locale).into(), kind.into()) else {
+    let provider = Linked::<service::PluralRules>::new();
+    let Ok(rules) = PluralRules::try_new_unstable(&provider, (&locale).into(), kind.into()) else {
         return core::ptr::null_mut();
     };
     let Some(rounding) = NumberRounding::new(

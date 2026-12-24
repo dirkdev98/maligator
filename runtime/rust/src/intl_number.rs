@@ -1,23 +1,26 @@
 #[path = "intl_currency.rs"]
 mod currency;
-#[path = "intl_number_symbols.rs"]
-mod special_symbols;
 #[path = "intl_notation.rs"]
 mod notation;
 use notation::Compact;
 use currency::CurrencyFormat;
 use icu_experimental::dimension::currency::CurrencyType;
-use alloc::{boxed::Box, string::String};
+use alloc::{boxed::Box, rc::Rc, string::String};
+use crate::intl_recent::Recent;
 use crate::intl_rounding::NumberRounding;
 use crate::intl::parse_locale;
+use crate::intl_data::{service, Linked};
+use crate::intl_data_markers::NumberSpecialSymbolsV1;
 use crate::intl_decimal::{supports_digits, DecimalProvider};
-use crate::intl_unit::{UnitFormat, UnitLocale, UnitSpec};
+use crate::intl_unit::{UnitFormat, UnitSpec};
 use core::fmt;
 use fixed_decimal::{Decimal, RoundingIncrement, Sign, SignedRoundingMode, UnsignedRoundingMode};
 use icu_decimal::provider::{DecimalDigitsV1, DecimalSymbolsV1};
 use icu_provider::prelude::*;
 use core::cell::{OnceCell, RefCell};
 use writeable::Writeable;
+
+const NUMBERS: Linked<service::NumberFormat> = Linked::new();
 
 fn localized<M: DataMarker>(
     provider: &impl DataProvider<M>,
@@ -39,7 +42,7 @@ fn localized<M: DataMarker>(
 }
 
 struct NumberProvider {
-    decimal: DecimalProvider,
+    decimal: DecimalProvider<service::NumberFormat>,
     currency: Option<CurrencyType>,
     symbols: RefCell<Option<DataPayload<DecimalSymbolsV1>>>,
 }
@@ -68,6 +71,18 @@ struct NumberUnit {
     plurals: icu_plurals::PluralRules,
 }
 
+/// The symbols of NaN, infinity and the exponent for one numbering system.
+struct SpecialSymbols {
+    locale: DataPayload<NumberSpecialSymbolsV1>,
+    system: usize,
+}
+
+impl SpecialSymbols {
+    fn get(&self, symbol: usize) -> &str {
+        &self.locale.get().symbols[self.system * 3 + symbol]
+    }
+}
+
 struct NumberPlan {
     formatter: icu_decimal::DecimalFormatter,
     symbols: DataPayload<DecimalSymbolsV1>,
@@ -77,7 +92,7 @@ struct NumberPlan {
     notation: i32,
     compact_display: i32,
     compact: Option<Box<Compact>>,
-    special_symbols: OnceCell<(&'static str, &'static str, &'static str)>,
+    special_symbols: OnceCell<SpecialSymbols>,
     unit: Option<Box<NumberUnit>>,
     currency: Option<Box<CurrencyFormat>>,
     data_locale: DataLocale,
@@ -136,19 +151,21 @@ impl NumberPlan {
         }
     }
 
-    fn special_symbols(&self) -> (&'static str, &'static str, &'static str) {
-        *self.special_symbols.get_or_init(|| {
-            let fallbacker = icu_locale::LocaleFallbacker::new().for_config(DecimalSymbolsV1::INFO.fallback_config);
-            let mut fallback = fallbacker.fallback_for(self.data_locale.clone());
-            loop {
-                let locale = fallback.get();
-                if let Some(symbols) = special_symbols::special(&locale.write_to_string(), self.numbering.as_str()) {
-                    return symbols;
-                }
-                if locale.is_unknown() { return ("NaN", "∞", "E"); }
-                fallback.step();
-            }
-        })
+    fn special_symbols(&self) -> Result<&SpecialSymbols, fmt::Error> {
+        if let Some(symbols) = self.special_symbols.get() {
+            return Ok(symbols);
+        }
+        let request = DataRequest {
+            id: DataIdentifierBorrowed::for_locale(&self.data_locale),
+            ..Default::default()
+        };
+        let response: DataResponse<NumberSpecialSymbolsV1> =
+            NUMBERS.load(request).map_err(|_| fmt::Error)?;
+        let locale = response.payload;
+        let systems = &locale.get().systems;
+        // The first entry stands for every system without symbols of its own.
+        let system = systems.iter().position(|name| name == self.numbering.as_str()).unwrap_or(0);
+        Ok(self.special_symbols.get_or_init(|| SpecialSymbols { locale, system }))
     }
 
     fn heap_bytes(&self) -> usize {
@@ -210,6 +227,10 @@ pub unsafe extern "C" fn mal_i18n_number_formatter_resolved(
     }
 }
 
+crate::thread_local! {
+    static PLANS: Recent<NumberPlan> = const { Recent::new() };
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn mal_i18n_number_formatter_new(
     locale_ptr: *const u8,
@@ -238,128 +259,118 @@ pub unsafe extern "C" fn mal_i18n_number_formatter_new(
     strip_zero: i32,
     resolved: *mut MalI18nNumberResolved,
 ) -> *mut core::ffi::c_void {
-    let Some(locale) = parse_locale(locale_ptr, locale_len) else {
-        return core::ptr::null_mut();
-    };
-    let mut prefs = icu_decimal::DecimalFormatterPreferences::from(&locale);
-    if numbering_len > 0 {
-        let bytes = unsafe { crate::ffi::nullable_slice(numbering_ptr, numbering_len) };
-        if let Ok(text) = core::str::from_utf8(bytes) {
-            let text = text.to_ascii_lowercase();
-            if supports_digits(&text) {
-                if let Ok(value) = icu_locale::extensions::unicode::Value::try_from_str(&text) {
-                    prefs.numbering_system = (&value).try_into().ok();
+    let text = |start, length| unsafe { crate::ffi::nullable_slice(start, length) };
+    let texts = [
+        text(locale_ptr, locale_len),
+        text(numbering_ptr, numbering_len),
+        text(currency_ptr, if style == 2 { 3 } else { 0 }),
+        text(unit_ptr, unit_len),
+    ];
+    let codes = [
+        style, notation, compact_display, currency_display, currency_sign, unit_display,
+        min_integer, min_fraction, max_fraction, min_significant, max_significant, grouping,
+        sign_display, rounding_mode, increment, priority, strip_zero,
+    ];
+    let build = || {
+        let locale = parse_locale(locale_ptr, locale_len)?;
+        let mut prefs = icu_decimal::DecimalFormatterPreferences::from(&locale);
+        if numbering_len > 0 {
+            if let Ok(text) = core::str::from_utf8(texts[1]) {
+                let text = text.to_ascii_lowercase();
+                if supports_digits(&text) {
+                    if let Ok(value) = icu_locale::extensions::unicode::Value::try_from_str(&text) {
+                        prefs.numbering_system = (&value).try_into().ok();
+                    }
                 }
             }
         }
-    }
-    let currency_code = if style == 2 {
-        let Some(code) = (unsafe { currency::parse_code(currency_ptr) }) else { return core::ptr::null_mut(); };
-        Some(code)
-    } else { None };
-    let provider = NumberProvider {
-        currency: currency_code,
-        decimal: DecimalProvider::default(),
-        symbols: RefCell::new(None),
-    };
-    let mut options = icu_decimal::options::DecimalFormatterOptions::default();
-    use icu_decimal::options::GroupingStrategy;
-    options.grouping_strategy = Some(match grouping {
-        0 => GroupingStrategy::Never,
-        2 => GroupingStrategy::Always,
-        3 => GroupingStrategy::Min2,
-        _ => GroupingStrategy::Auto,
-    });
-    let Ok(formatter) = icu_decimal::DecimalFormatter::try_new_unstable(&provider, prefs, options)
-    else {
-        return core::ptr::null_mut();
-    };
-    let Some(numbering) = provider.decimal.numbering_system.into_inner() else {
-        return core::ptr::null_mut();
-    };
-    let Some(symbols) = provider.symbols.into_inner() else {
-        return core::ptr::null_mut();
-    };
-    let mut resolved_locale = icu_locale::Locale::from(locale.id.clone());
-    if let Some(requested) = locale
-        .extensions
-        .unicode
-        .keywords
-        .get(&icu_locale::extensions::unicode::key!("nu"))
-    {
-        if requested.to_string() == numbering.as_str() {
-            resolved_locale.extensions.unicode.keywords.set(
-                icu_locale::extensions::unicode::key!("nu"),
-                requested.clone(),
-            );
+        let currency_code = if style == 2 {
+            Some(unsafe { currency::parse_code(currency_ptr) }?)
+        } else { None };
+        let provider = NumberProvider {
+            currency: currency_code,
+            decimal: DecimalProvider::new(),
+            symbols: RefCell::new(None),
+        };
+        let mut options = icu_decimal::options::DecimalFormatterOptions::default();
+        use icu_decimal::options::GroupingStrategy;
+        options.grouping_strategy = Some(match grouping {
+            0 => GroupingStrategy::Never,
+            2 => GroupingStrategy::Always,
+            3 => GroupingStrategy::Min2,
+            _ => GroupingStrategy::Auto,
+        });
+        let formatter = icu_decimal::DecimalFormatter::try_new_unstable(&provider, prefs, options).ok()?;
+        let numbering = provider.decimal.numbering_system.into_inner()?;
+        let symbols = provider.symbols.into_inner()?;
+        let mut resolved_locale = icu_locale::Locale::from(locale.id.clone());
+        if let Some(requested) = locale
+            .extensions
+            .unicode
+            .keywords
+            .get(&icu_locale::extensions::unicode::key!("nu"))
+        {
+            if requested.to_string() == numbering.as_str() {
+                resolved_locale.extensions.unicode.keywords.set(
+                    icu_locale::extensions::unicode::key!("nu"),
+                    requested.clone(),
+                );
+            }
         }
-    }
-    let Some(rounding) = NumberRounding::new(min_integer, min_fraction, max_fraction,
-        min_significant, max_significant, rounding_mode, increment, priority, strip_zero != 0)
-    else { return core::ptr::null_mut(); };
-    let unit = if style == 3 {
-        let bytes = unsafe { crate::ffi::nullable_slice(unit_ptr, unit_len) };
-        let Ok(identifier) = core::str::from_utf8(bytes) else {
-            return core::ptr::null_mut();
+        let rounding = NumberRounding::new(min_integer, min_fraction, max_fraction,
+            min_significant, max_significant, rounding_mode, increment, priority, strip_zero != 0)?;
+        let unit = if style == 3 {
+            let identifier = core::str::from_utf8(texts[3]).ok()?;
+            let spec = UnitSpec::parse(identifier)?;
+            if !(0..=2).contains(&unit_display) {
+                return None;
+            }
+            let plurals = icu_plurals::PluralRules::try_new_cardinal_unstable(&NUMBERS, (&locale).into()).ok()?;
+            let formatter = UnitFormat::new(&NUMBERS, prefs.locale_preferences, spec, unit_display as usize).ok()?;
+            Some(Box::new(NumberUnit {
+                identifier: identifier.into(),
+                width: unit_display,
+                formatter,
+                plurals,
+            }))
+        } else {
+            None
         };
-        let Some(spec) = UnitSpec::parse(identifier) else {
-            return core::ptr::null_mut();
-        };
-        if !(0..=2).contains(&unit_display) {
-            return core::ptr::null_mut();
-        }
-        let data_locale = UnitLocale::new(&locale);
-        let Ok(plural_locale) = data_locale.locale.parse::<icu_locale::Locale>() else {
-            return core::ptr::null_mut();
-        };
-        let Ok(plurals) = icu_plurals::PluralRules::try_new_cardinal((&plural_locale).into())
-        else {
-            return core::ptr::null_mut();
-        };
-        Some(Box::new(NumberUnit {
-            identifier: identifier.into(),
-            width: unit_display,
-            formatter: UnitFormat::new(data_locale, spec, unit_display as usize),
-            plurals,
-        }))
-    } else {
-        None
+        let currency = if let Some(code) = currency_code {
+            let currency = CurrencyFormat::new(prefs, code, currency_display, currency_sign == 1).ok()?;
+            Some(Box::new(currency))
+        } else { None };
+        let compact = if notation == 3 {
+            let patterns = Compact::new(prefs, compact_display == 1).ok()?;
+            Some(Box::new(patterns))
+        } else { None };
+        Some(NumberPlan {
+            compact,
+            special_symbols: OnceCell::new(),
+            data_locale: DecimalSymbolsV1::make_locale(prefs.locale_preferences),
+            currency,
+            formatter,
+            symbols,
+            locale: resolved_locale.to_string(),
+            numbering,
+            style,
+            notation,
+            compact_display,
+            unit,
+            grouping,
+            sign_display,
+            rounding,
+        })
     };
-    let currency = if let Some(code) = currency_code {
-        let Ok(currency) = CurrencyFormat::new(prefs, code, currency_display, currency_sign == 1) else {
-            return core::ptr::null_mut();
-        };
-        Some(Box::new(currency))
-    } else { None };
-    let compact = if notation == 3 {
-        let Ok(patterns) = Compact::new(prefs, compact_display == 1) else {
-            return core::ptr::null_mut();
-        };
-        Some(Box::new(patterns))
-    } else { None };
-    let plan = Box::new(NumberPlan {
-        compact,
-        special_symbols: OnceCell::new(),
-        data_locale: DecimalSymbolsV1::make_locale(prefs.locale_preferences),
-        currency,
-        formatter,
-        symbols,
-        locale: resolved_locale.to_string(),
-        numbering,
-        style,
-        notation,
-        compact_display,
-        unit,
-        grouping,
-        sign_display,
-        rounding,
-    });
+    let Some(plan) = PLANS.with(|plans| plans.find_or_build(&texts, &codes, build)) else {
+        return core::ptr::null_mut();
+    };
     if !resolved.is_null() {
         unsafe {
             *resolved = plan.resolved();
         }
     }
-    Box::into_raw(plan).cast()
+    Rc::into_raw(plan).cast_mut().cast()
 }
 
 use crate::intl_parts::{MalI18nFormattedPart, Sink};
@@ -441,7 +452,7 @@ pub unsafe extern "C" fn mal_i18n_number_formatter_format(
                 compact.write(decimal, magnitude, sink, digits)?;
             } else {
                 digits(sink)?;
-                sink.tagged(26, |s| s.write_str(plan.special_symbols().2))?;
+                sink.tagged(26, |s| s.write_str(plan.special_symbols()?.get(2)))?;
                 if exponent < 0 {
                     sink.tagged(27, |s| s.write_str(strings.minus_sign_prefix()))?;
                 }
@@ -453,9 +464,8 @@ pub unsafe extern "C" fn mal_i18n_number_formatter_format(
             return sink.tagged(sign_kind, |s| s.write_str(suffix));
         }
         sink.tagged(sign_kind, |s| s.write_str(prefix))?;
-        let (nan, infinity, _) = plan.special_symbols();
-        let (part, text) = if kind == 3 { (7, nan) } else { (8, infinity) };
-        sink.tagged(part, |s| s.write_str(text))?;
+        let (part, symbol) = if kind == 3 { (7, 0) } else { (8, 1) };
+        sink.tagged(part, |s| s.write_str(plan.special_symbols()?.get(symbol)))?;
         sink.tagged(sign_kind, |s| s.write_str(suffix))
     };
     let result = if let Some(currency) = &plan.currency {
@@ -494,7 +504,7 @@ pub unsafe extern "C" fn mal_i18n_number_formatter_free(handle: *mut core::ffi::
     if handle.is_null() {
         return 0;
     }
-    let plan = unsafe { Box::from_raw(handle.cast::<NumberPlan>()) };
+    let plan = unsafe { Rc::from_raw(handle.cast::<NumberPlan>()) };
     let bytes = plan.heap_bytes();
     drop(plan);
     bytes

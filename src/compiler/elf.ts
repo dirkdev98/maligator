@@ -57,8 +57,14 @@ export interface ElfSectionSpec<Relocation extends ObjectRelocation = X64Relocat
 
 export interface ElfObjectSpec<Relocation extends ObjectRelocation = X64Relocation> {
 	readonly text: ElfSectionSpec<Relocation>;
-	/** Rows the runtime pack walks between `__start_<name>` and `__stop_<name>`. */
-	readonly data?: ElfSectionSpec<Relocation> & { readonly name: string };
+	/**
+	 * Rows the runtime pack walks between `__start_<name>` and `__stop_<name>`, or a
+	 * constant, which the linker drops when nothing reaches it.
+	 */
+	readonly data?: ElfSectionSpec<Relocation> & {
+		readonly name: string;
+		readonly constant?: true;
+	};
 	/** A writable section only the object's own code addresses. */
 	readonly sites?: ElfSectionSpec<Relocation>;
 	/** Defined symbols; external unless `local`. */
@@ -160,7 +166,9 @@ export function writeElfObject(
 	const flags = {
 		text: SectionFlag.alloc | SectionFlag.execute,
 		// The pack writes each row's function index before the VM starts.
-		data: SectionFlag.alloc | SectionFlag.write | SectionFlag.retain,
+		data: spec.data?.constant
+			? SectionFlag.alloc
+			: SectionFlag.alloc | SectionFlag.write | SectionFlag.retain,
 		sites: SectionFlag.alloc | SectionFlag.write,
 	};
 	// Section 0 is the null section; content sections follow in role order, then

@@ -93,6 +93,7 @@ it("rejects a plain pack override for a sanitized application build", async () =
 				identity: "plain",
 				...linuxPackBaseline(target),
 				installers: [],
+				intlData: { path: "intl/index.json", size: 0, sha256: "0".repeat(64) },
 				linkInputs: [],
 				linkArgs: [],
 				files: [],

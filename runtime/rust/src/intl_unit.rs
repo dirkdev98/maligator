@@ -1,12 +1,15 @@
 use alloc::{boxed::Box, string::String};
+use crate::intl_data::Linked;
+use crate::intl_data_markers::{UnitPatterns, UnitPatternsV1};
 use crate::intl_parts::UNIT_LABEL;
 use core::fmt::{self, Write};
-use icu_locale::Locale;
+use icu_locale::preferences::LocalePreferences;
 use icu_plurals::PluralCategory;
+use icu_provider::prelude::*;
 use writeable::PartsWrite;
 
-#[path = "intl_unit_data.rs"]
-mod data;
+#[path = "intl_unit_names.rs"]
+mod names;
 
 #[derive(Clone, Copy)]
 pub(super) struct UnitSpec {
@@ -19,54 +22,15 @@ impl UnitSpec {
             .split_once("-per-")
             .map_or((identifier, None), |(a, b)| (a, Some(b)));
         Some(Self {
-            numerator: data::SIMPLE.binary_search(&numerator).ok()? as u8,
+            numerator: names::SIMPLE.binary_search(&numerator).ok()? as u8,
             denominator: match denominator {
-                Some(name) => Some(data::SIMPLE.binary_search(&name).ok()? as u8),
+                Some(name) => Some(names::SIMPLE.binary_search(&name).ok()? as u8),
                 None => None,
             },
         })
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct UnitLocale {
-    pub(super) locale: &'static str,
-    tables: [u16; 3],
-}
-impl UnitLocale {
-    pub(super) fn new(locale: &Locale) -> Self {
-        let mut candidate = locale.id.to_string();
-        loop {
-            if let Ok(index) =
-                data::LOCALES.binary_search_by_key(&candidate.as_str(), |(name, _)| name)
-            {
-                let (locale, tables) = data::LOCALES[index];
-                return Self { locale, tables };
-            }
-            if let Ok(index) =
-                data::PARENTS.binary_search_by_key(&candidate.as_str(), |(name, _)| name)
-            {
-                candidate = data::PARENTS[index].1.into();
-            } else if let Some(at) = candidate.rfind('-') {
-                candidate.truncate(at);
-            } else {
-                let (locale, tables) = data::LOCALES[data::LOCALES
-                    .binary_search_by_key(&"en", |(name, _)| name)
-                    .unwrap()];
-                return Self { locale, tables };
-            }
-        }
-    }
-    fn table(&self, width: usize) -> &'static [u16] {
-        &data::TABLES[self.tables[width] as usize]
-    }
-}
-
-fn text(index: u16) -> &'static str {
-    let start = data::OFFSETS[index as usize] as usize;
-    let end = data::OFFSETS[index as usize + 1] as usize;
-    &data::TEXT[start..end]
-}
 fn category_index(category: PluralCategory) -> usize {
     match category {
         PluralCategory::Zero => 0,
@@ -77,22 +41,32 @@ fn category_index(category: PluralCategory) -> usize {
         PluralCategory::Other => 5,
     }
 }
-fn form(record: &[u16; 8], category: usize) -> &'static str {
-    text(if record[category] == 0 {
-        record[5]
-    } else {
-        record[category]
-    })
+
+/// The text indexes of one unit: its pattern per plural category, the pattern that
+/// divides by it and its name.
+type Forms = [u16; 8];
+
+fn forms(patterns: &UnitPatterns, unit: usize) -> Option<Forms> {
+    let mut forms = Forms::default();
+    for (index, form) in forms.iter_mut().enumerate() {
+        *form = patterns.forms.get(unit * 8 + index)?;
+    }
+    Some(forms)
+}
+
+fn form<'a>(patterns: &'a UnitPatterns, forms: &Forms, category: usize) -> &'a str {
+    let index = if forms[category] == 0 { forms[5] } else { forms[category] };
+    patterns.text.get(index.into()).unwrap_or_default()
 }
 
 enum Patterns {
-    Static(&'static [u16; 8]),
+    Linked(DataPayload<UnitPatternsV1>, Forms),
     Compound(Box<[String; 6]>),
 }
 impl Patterns {
     fn get(&self, category: usize) -> &str {
         match self {
-            Self::Static(record) => form(record, category),
+            Self::Linked(patterns, forms) => form(patterns.get(), forms, category),
             Self::Compound(patterns) => &patterns[category],
         }
     }
@@ -145,32 +119,56 @@ impl UnitFormat {
         Self { patterns, layouts }
     }
 
-    pub(super) fn new(locale: UnitLocale, spec: UnitSpec, width: usize) -> Self {
-        let row = locale.table(width);
-        let numerator = &data::FORMS[row[spec.numerator as usize] as usize];
+    /// The patterns of `spec` at a width: 0 long, 1 short, 2 narrow.
+    pub(super) fn new<Service>(
+        provider: &Linked<Service>,
+        locale: LocalePreferences,
+        spec: UnitSpec,
+        width: usize,
+    ) -> Result<Self, DataError>
+    where
+        Linked<Service>: DataProvider<UnitPatternsV1>,
+    {
+        const WIDTHS: [&DataMarkerAttributes; 3] = [
+            DataMarkerAttributes::from_str_or_panic("long"),
+            DataMarkerAttributes::from_str_or_panic("short"),
+            DataMarkerAttributes::from_str_or_panic("narrow"),
+        ];
+        let locale = UnitPatternsV1::make_locale(locale);
+        let payload = provider
+            .load(DataRequest {
+                id: DataIdentifierBorrowed::for_marker_attributes_and_locale(
+                    WIDTHS[width],
+                    &locale,
+                ),
+                ..Default::default()
+            })?
+            .payload;
+        let patterns = payload.get();
+        let row = |unit| {
+            forms(patterns, unit)
+                .ok_or_else(|| DataError::custom("short table").with_marker(UnitPatternsV1::INFO))
+        };
+        let numerator = row(spec.numerator.into())?;
         let Some(denominator) = spec.denominator else {
-            return Self::prepare(Patterns::Static(numerator));
+            return Ok(Self::prepare(Patterns::Linked(payload, numerator)));
         };
-        if let Ok(index) = data::COMPOUNDS.binary_search(&(spec.numerator, denominator)) {
-            return Self::prepare(Patterns::Static(
-                &data::FORMS[row[data::SIMPLE.len() + index] as usize],
-            ));
+        if let Ok(index) = names::COMPOUNDS.binary_search(&(spec.numerator, denominator)) {
+            let compound = row(names::SIMPLE.len() + index)?;
+            return Ok(Self::prepare(Patterns::Linked(payload, compound)));
         }
-        let denominator = &data::FORMS[row[denominator as usize] as usize];
-        let per = if denominator[6] == 0 {
-            text(row[data::SIMPLE.len() + data::COMPOUNDS.len()])
-        } else {
-            text(denominator[6])
-        };
-        let patterns = core::array::from_fn(|category| {
-            per.replace("{0}", form(numerator, category))
+        let denominator = row(denominator.into())?;
+        let text = |index: u16| patterns.text.get(index.into()).unwrap_or_default();
+        let per = if denominator[6] == 0 { &patterns.per } else { text(denominator[6]) };
+        let compound = core::array::from_fn(|category| {
+            per.replace("{0}", form(patterns, &numerator, category))
                 .replace("{1}", text(denominator[7]))
         });
-        Self::prepare(Patterns::Compound(Box::new(patterns)))
+        Ok(Self::prepare(Patterns::Compound(Box::new(compound))))
     }
     pub(super) fn heap_bytes(&self) -> usize {
         match &self.patterns {
-            Patterns::Static(_) => 0,
+            Patterns::Linked(..) => 0,
             Patterns::Compound(patterns) => {
                 core::mem::size_of::<[String; 6]>()
                     + patterns.iter().map(String::capacity).sum::<usize>()

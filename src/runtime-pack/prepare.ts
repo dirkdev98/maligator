@@ -40,6 +40,7 @@ import {
 import { portableImageHeader } from "../compiler/portable.ts";
 import { compilerIdentity, RELEASED_SOURCE_ROOT } from "../driver/identity.ts";
 import { INSTALLERS } from "../driver/image/installers.ts";
+import { verifyIntlData } from "../driver/intl-data.ts";
 import {
 	isLinuxPackTarget,
 	linuxPackBaseline,
@@ -57,6 +58,7 @@ import type {
 	DarwinPackManifest,
 	LinuxPackManifest,
 	LinuxPackTarget,
+	PackFile,
 	PrimordialPolicy,
 	ResolvedPack,
 	RuntimeCompilerComponent,
@@ -105,6 +107,7 @@ import {
 	verifyElfObjects,
 } from "./elf-objects.ts";
 import { glibcLink } from "./glibc-link.ts";
+import { intlDataIdentity, writeIntlData } from "./intl-data.ts";
 import {
 	archiveMemberSections,
 	isBitcodeSection,
@@ -522,6 +525,7 @@ function readHit<Pack extends RuntimePack | LinuxRuntimePack>(
 			!Number.isSafeInteger(pack.objectCount)
 		)
 			throw new Error(`${packJson}: not a manifest this preparation writes`);
+		verifyIntlData(directory, pack.intlData);
 		touchCacheEntry(directory);
 		return pack;
 	} catch (error) {
@@ -595,6 +599,7 @@ const packSources = [
 	"pack_dynamic.c",
 	"pack_image.c",
 	"pack_default_installers.c",
+	"pack_default_intl_data.c",
 	"linux_start.c",
 	...new Set(installerSources.map(({ source }) => source)),
 ];
@@ -624,11 +629,13 @@ const recipeModules = [
 		"compiler-abi.ts",
 		"elf-objects.ts",
 		"glibc-link.ts",
+		"intl-data.ts",
 		"mach-objects.ts",
 		"runner.ts",
 		"system-stubs.ts",
 	].map((name) => path.join(import.meta.dirname, name)),
 	path.join(repositoryRoot, "src", "apple-stubs.ts"),
+	path.join(repositoryRoot, "src", "driver", "intl-data.ts"),
 	path.join(repositoryRoot, "src", "driver", "pack.ts"),
 	path.join(repositoryRoot, "src", "driver", "image", "installers.ts"),
 	path.join(repositoryRoot, "src", "driver", "image", "optional-globals.generated.ts"),
@@ -711,7 +718,12 @@ function shimUnits(generated: string): Array<ShimUnit> {
 				`-DMAL_POC_BUILTIN_NAMESPACES={${builtinNamespaces.join(",")}}`,
 			],
 		},
-		...["pack_image.c", "pack_dynamic.c", "pack_default_installers.c"].map((source) => ({
+		...[
+			"pack_image.c",
+			"pack_dynamic.c",
+			"pack_default_installers.c",
+			"pack_default_intl_data.c",
+		].map((source) => ({
 			source,
 			object: source.replace(/\.c$/, ".o"),
 			defines: [],
@@ -729,8 +741,8 @@ function shimUnits(generated: string): Array<ShimUnit> {
 /**
  * Compiles the pack's own C into two archives of the staged pack, whose members a link
  * loads only for the symbols it still needs. `libmal_poc_image.a` holds the default
- * image and the default installer table, which an application that defines its own
- * image or table never loads. `libmal_poc_installers.a` holds one member per installer
+ * image, installer table and locale data, which an application that defines its own
+ * never loads. `libmal_poc_installers.a` holds one member per installer
  * row, so a table pulls in exactly the rows it names and the runtime code they reach.
  *
  * Apple's ar records a member's date, user and group unless `ZERO_AR_DATE` is set,
@@ -1040,6 +1052,15 @@ const shimFiles = [
 	path.join("lib", "libmal_poc_installers.a"),
 ];
 
+function prepareIntlData(context: NativeBuildContext, staging: string): PackFile {
+	const { cargo, rustc } = context.toolchain.tools;
+	if (cargo === undefined || rustc === undefined)
+		throw new Error(
+			"preparing a runtime pack requires Cargo and rustc (run 'maligator doctor')",
+		);
+	return writeIntlData({ ...context, cargo, rustc }, staging);
+}
+
 /** Publishes a staged pack under its identity, unless a concurrent preparation did. */
 function publishPack(
 	staging: string,
@@ -1155,6 +1176,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 			compilerAbi: sha256(compilerAbi),
 			runtimeHeaders: runtimeHeaderHash(runtimeDirectory, context.cacheDirectory),
 			inputs: inputs.map(({ name, digest }) => [name, digest]),
+			intlData: intlDataIdentity(runtimeDirectory),
 			compiler: context.toolchain.ccFingerprint,
 			compileArguments: [
 				...compileArguments,
@@ -1219,6 +1241,8 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 			);
 		compileShim(context, compile, staging, environment, compilerAbi);
 		phase("compileShim");
+		const intlData = prepareIntlData(context, staging);
+		phase("intlData");
 		const runtimeCompiler = options.runtimeCompiler
 			? prepareRuntimeCompiler(context, compile, staging, environment, options)
 			: undefined;
@@ -1299,6 +1323,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 			minimumOs,
 			sdk,
 			installers: INSTALLERS.map(({ name }) => name),
+			intlData,
 			...(runtimeCompiler ? { runtimeCompiler } : {}),
 			objectCount,
 			files: [
@@ -1506,6 +1531,7 @@ export function prepareLinuxPack(
 			compilerAbi: sha256(compilerAbi),
 			runtimeHeaders: runtimeHeaderHash(runtimeDirectory, context.cacheDirectory),
 			inputs: runtime.inputs.map(({ name, digest }) => [name, digest]),
+			intlData: intlDataIdentity(runtimeDirectory),
 			compiler: toolchain.ccFingerprint,
 			compileArguments: [
 				...compileArguments,
@@ -1556,6 +1582,8 @@ export function prepareLinuxPack(
 			);
 		compileShim(context, compile, staging, context.environment, compilerAbi);
 		phase("compileShim");
+		const intlData = prepareIntlData(context, staging);
+		phase("intlData");
 		const runtimeCompiler = options.runtimeCompiler
 			? prepareRuntimeCompiler(context, compile, staging, context.environment, options)
 			: undefined;
@@ -1665,6 +1693,7 @@ export function prepareLinuxPack(
 			glibc,
 			cpu,
 			installers: INSTALLERS.map(({ name }) => name),
+			intlData,
 			...(runtimeCompiler ? { runtimeCompiler } : {}),
 			objectCount,
 			files: [

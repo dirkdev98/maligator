@@ -85,6 +85,8 @@ export interface BuildOptions {
 	intlEnabled?: boolean;
 	/** Selected Intl services (engine.intl.features service names); omitted/[] = all. */
 	intlFeatures?: Array<MaligatorIntlFeature>;
+	/** Languages besides English (engine.intl.languages). Defaults to "all". */
+	intlLanguages?: "all" | Array<string>;
 	/** Include the RegExp engine. Defaults to true. */
 	regexpEnabled?: boolean;
 	/** Include Temporal and its calendar/time-zone data. Defaults to the product pack setting. */
@@ -163,7 +165,11 @@ function fixtureBuild(
 				realms: options.realmsEnabled,
 				regexp: options.regexpEnabled,
 				temporal: options.temporalEnabled,
-				intl: { enabled: options.intlEnabled ?? true, features: options.intlFeatures },
+				intl: {
+					enabled: options.intlEnabled ?? true,
+					features: options.intlFeatures,
+					languages: options.intlLanguages ?? "all",
+				},
 			},
 		});
 	// The host main adds nothing to the pack's own without realms.

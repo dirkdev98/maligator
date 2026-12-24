@@ -63,7 +63,10 @@ export function resolveExecution(
 				intl: {
 					...config.engine.intl,
 					features: [...config.engine.intl.features],
-					languages: [...config.engine.intl.languages],
+					languages:
+						config.engine.intl.languages === "all"
+							? ("all" as const)
+							: [...config.engine.intl.languages],
 				},
 			},
 			modules: { aliases: { ...config.modules.aliases } },

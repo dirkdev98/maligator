@@ -72,6 +72,7 @@ import {
 } from "../compiler/graph.ts";
 import type { DataType, ImportResolver, ModuleRole } from "../compiler/graph.ts";
 import type { LimitsName } from "../compiler/limits.ts";
+import { literalLocaleOf } from "../compiler/literal-locales.ts";
 import { GLOBAL_OBJECT } from "../compiler/member-installers.ts";
 import type { LanguageMember } from "../compiler/member-installers.ts";
 import {
@@ -146,6 +147,8 @@ import {
 import type { EngineSelection, GlobalUse } from "./image/installers.ts";
 import { Observer, readInputState, unchangedInput } from "./inputs.ts";
 import type { InputState, Observation, ObservedSource, RecordedInput } from "./inputs.ts";
+import { intlDataTable, intlServices, resolveIntlData } from "./intl-data.ts";
+import type { IntlData } from "./intl-data.ts";
 import {
 	assetTableObject,
 	confirmUnchanged,
@@ -155,6 +158,7 @@ import {
 	readProduct,
 	republish,
 	directoryUrl,
+	intlDataObject,
 	sourceRoot,
 	writeAndPublish,
 } from "./link.ts";
@@ -455,6 +459,8 @@ interface ProgramTraits {
 /** The parts of a head whose size doesn't follow the program's. */
 interface HeadFields {
 	readonly assetDigest?: string;
+	/** The Intl services the program links and what `IntlData` they came with. */
+	readonly intl?: { readonly services: ReadonlyArray<string>; readonly digest: string };
 	readonly traits: ProgramTraits;
 	/** The real directory of the entry's package scope, which module ids are relative to. */
 	readonly root: string;
@@ -487,7 +493,7 @@ interface HeadGraph {
 	readonly index: HeadIndex;
 }
 
-const HEAD_SCHEMA = 15;
+const HEAD_SCHEMA = 16;
 
 /**
  * The graph of a head as a build that discovered it stored it, in a blob named by its
@@ -1638,6 +1644,10 @@ class BuildRun {
 	#rootDirectory = "";
 	#assetTable: Uint8Array | undefined;
 	#assetDigest: string | undefined;
+	/** The locale data this build last verified, with the services it is for. */
+	#intl:
+		| { readonly services: ReadonlyArray<string>; readonly data: IntlData }
+		| undefined;
 	readonly #workerRoles = new Map<string, "worker" | "pool">();
 	readonly #workerAliases = new Map<string, Set<string>>();
 	readonly #workerRequestNodes = new Set<Node>();
@@ -1712,6 +1722,7 @@ class BuildRun {
 			// one a clean link produces.
 			const verified =
 				changed.length === 0 &&
+				this.#intlData(previous.intl?.services ?? [])?.digest === previous.intl?.digest &&
 				(this.#c.product.placement === "development" ||
 					previous.product.placement === "production")
 					? trace.stage("verify-product", () => this.#verifiedProduct())
@@ -2637,10 +2648,10 @@ class BuildRun {
 						(compiled ? product.pack.realmsEnabled : product.request.realms),
 					regexp: engine?.regexp,
 					temporal: engine?.temporal,
-					intl: { enabled: engine?.intl.enabled },
 				},
 			});
-			if (engine !== undefined) config.engine.intl.features = [...engine.intl.features];
+			if (engine !== undefined)
+				config.engine.intl = { ...engine.intl, features: [...engine.intl.features] };
 			execution = resolveExecution(
 				{ kind: "build", production, profile: false },
 				config,
@@ -3649,7 +3660,52 @@ class BuildRun {
 	#changedPackFile(): string | undefined {
 		const { product, trace } = this.#c;
 		if (product.kind === "native")
-			return trace.stage("recheck-pack", product.changedPackFile);
+			return trace.stage(
+				"recheck-pack",
+				() => product.changedPackFile() ?? this.#intl?.data.changedFile(),
+			);
+	}
+
+	/**
+	 * The locale data of a program with `services`, whose files it verifies. A program
+	 * without any reads none, and a portable image finds the data in its runner.
+	 */
+	#intlData(services: ReadonlyArray<string>): IntlData | undefined {
+		const { product, options, trace, store } = this.#c;
+		if (product.kind !== "native" || services.length === 0) this.#intl = undefined;
+		else if (this.#intl === undefined || !sameList(this.#intl.services, services))
+			this.#intl = {
+				services,
+				data: trace.stage("locale-data", () =>
+					resolveIntlData(product.pack, services, options.engine?.intl.languages ?? [], {
+						store,
+						count: (counter, amount) => trace.count(counter, amount),
+					}),
+				),
+			};
+		return this.#intl?.data;
+	}
+
+	/** The object with `data`, which the products that link the same data share. */
+	#intlObject(pack: RuntimePack, data: IntlData): string {
+		const { store, durable, trace } = this.#c;
+		const key = recordKey(
+			"locale-data",
+			data.digest,
+			pack.target,
+			...(pack.target === "aarch64-apple-darwin"
+				? [pack.minimumOs, pack.sdk.version]
+				: []),
+		);
+		const known = durable?.getRecord<{ readonly object: string }>("locale-data", key);
+		// The linker reads the object, so it has to hold its bytes.
+		if (known !== undefined && store.readBlob(known.object) !== undefined)
+			return store.blobPath(known.object);
+		const { digest, path: file } = trace.stage("locale-object", () =>
+			store.putBlob(intlDataObject(pack, intlDataTable(pack.directory, data))),
+		);
+		durable?.putRecord("locale-data", key, { object: digest });
+		return file;
 	}
 
 	/** Assembles buckets, links, publishes, and only then commits records and the head. */
@@ -3941,12 +3997,14 @@ class BuildRun {
 			inputs.push(store.putBlob(assetTableObject(native.pack, this.#assetTable)).path);
 		if (options.fixtureEntry !== undefined)
 			inputs.push(store.putBlob(options.fixtureEntry.object).path);
+		const installerUses = this.#installerUses();
+		const intl = this.#intlData(intlServices(this.#installers(installerUses)));
+		if (intl !== undefined) inputs.push(this.#intlObject(native.pack, intl));
 		if (native.runtimeCompiler !== undefined) inputs.push(native.runtimeCompiler.archive);
 		for (const input of [...inputs, ...native.pack.linkInputs]) {
 			trace.count("linkInputs");
 			trace.count("linkInputBytes", statSync(input).size);
 		}
-		const installerUses = this.#installerUses();
 		if (options.explainLinking === true) {
 			trace.details.fullInstallerUses = [
 				...(native.runtimeCompiler === undefined ? [] : ["engine.eval"]),
@@ -4097,10 +4155,11 @@ class BuildRun {
 		if (changed.length > 0 && !development)
 			return link(`the code of ${changed[0]!.id} changed`);
 		// Code that a constant removes is in no archive, but its globals select installers.
-		if (
-			!sameList(this.#installers(this.#installerUses()), this.#installers(head.modules))
-		)
+		const installers = this.#installers(this.#installerUses());
+		if (!sameList(installers, this.#installers(head.modules)))
 			return link("the installers the program selects changed");
+		if (this.#intlData(intlServices(installers))?.digest !== head.intl?.digest)
+			return link("the locale data of the runtime changed");
 		const changes = this.#familyChanges(changed);
 		if (typeof changes === "string") return link(changes);
 		if (changes.length > 0) return this.#patch(previous, changes);
@@ -4608,6 +4667,9 @@ class BuildRun {
 			: modules.filter(({ role }) => startsThread(role)).map(({ id }) => id);
 		const fields: HeadFields = {
 			...(this.#assetDigest === undefined ? {} : { assetDigest: this.#assetDigest }),
+			...(this.#intl === undefined
+				? {}
+				: { intl: { services: this.#intl.services, digest: this.#intl.data.digest } }),
 			// An edit that changes one of these discovers the graph again; see `graphChange`.
 			traits: this.#headGraph ? this.#base!.traits : programTraits(modules),
 			root: this.#rootDirectory,
@@ -4784,9 +4846,30 @@ class BuildRun {
 		}
 	}
 
+	/**
+	 * The locales that the project's own code names and the program doesn't offer, sorted.
+	 * A dependency names locales for every program it is part of.
+	 */
+	#unlinkedLocales(): ReadonlyArray<string> {
+		const data = this.#intl?.data;
+		if (data === undefined) return [];
+		const locales = new Set<string>();
+		for (const module of this.#order ?? this.#c.previous!.head.modules) {
+			if (isLibraryModule(module.id) || /(?:^|\/)node_modules\//.test(module.id))
+				continue;
+			for (const member of this.#languageMembers(module)) {
+				const locale = literalLocaleOf(member);
+				if (locale !== undefined && data.leavesOut(locale)) locales.add(locale);
+			}
+		}
+		return [...locales].sort();
+	}
+
 	#finish(mode: BuildMode, product: PublishedProduct): BuildOutcome {
 		const { trace, store } = this.#c;
 		if (this.#c.options.listFamilies) this.#listFamilies();
+		const unlinked = this.#unlinkedLocales();
+		if (unlinked.length > 0) trace.details.unlinkedLocales = unlinked;
 		// Copied after the listing, so they cover every store read of the build.
 		Object.assign(trace.counters, {
 			recordReads: store.counters.recordReads,

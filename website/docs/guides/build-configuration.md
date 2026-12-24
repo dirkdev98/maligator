@@ -34,7 +34,7 @@ Built-ins and their global bindings are locked by default. Assigning to a locked
 
 RegExp is enabled by default. With `engine.regexp: false`, the RegExp constructor is unavailable and using a regular expression literal, `match`, `matchAll`, or `search` where a regular expression is needed throws a `TypeError` at runtime. String-only operations and custom symbol methods remain available.
 
-Set `engine.temporal: true` or `engine.intl.enabled: true` to allow those globals. An empty `engine.intl.features` list allows all services. With a nonempty list, the namespace exposes `Intl.Locale` and the selected services that the program can reach. Locale-sensitive methods use their built-in fallback if the corresponding service is unavailable.
+Temporal and Intl are enabled by default, and a program links each only when it can reach it. Set `engine.temporal: false` or `engine.intl.enabled: false` to leave the global out. An empty `engine.intl.features` list allows all services. With a nonempty list, the namespace exposes `Intl.Locale` and the selected services that the program can reach. Locale-sensitive methods use their built-in fallback if the corresponding service is unavailable.
 
 Set `engine.eval: true` to compile source at run time with `eval`, `Function`, and the other function constructors, on every build target. The executable then carries the runtime compiler: a macOS arm64 executable is about 37 MB, the first eval takes about 30 ms, and it raises peak memory by about 100 MB. The runtime compiler works in a private realm, so an eval-enabled program runs on the realms runtime. That runtime skips some fast paths for built-ins, so hot code that calls global built-ins can run noticeably slower. `ShadowRealm` stays hidden unless `engine.realms: true` exposes it. `engine.eval: "compile-check"` keeps eval off at run time and fails the build where the source calls the global `eval` or `Function`, or constructs with `new Function`.
 
@@ -45,6 +45,27 @@ Reflective access such as `Object.keys(globalThis)` or `globalThis[name]` keeps 
 Code from `new Function`, indirect eval such as `(0, eval)(source)`, and the other function constructors runs as global code, so with locked primordials and without realms the rest of the program keeps its whole-program optimizations. A direct `eval(source)` call can read and assign the bindings in scope at the call and call what they hold, which in a CommonJS module include `module`, `exports` and `require`; the build treats those values as reachable from unseen code and keeps optimizing everything else, such as other modules and functions the call cannot see. As in Node, function code in a CommonJS module is sloppy unless it opts into strict mode, so a direct eval's `var` declarations there become variables of the calling function. A script entry that shares its top-level declarations with global code makes the build optimize the whole program as open to unseen code.
 
 The [configuration reference](/api/build#MaligatorBuildConfig) lists each default and interaction. [Compatibility](/compatibility) lists supported Web and Node APIs.
+
+## Languages
+
+A program that uses Intl formats in English, for all English-speaking regions. Name the other languages it needs in `engine.intl.languages`:
+
+```typescript maligator.build.ts
+import { defineBuild } from "@maligator/cli";
+
+export default defineBuild({
+	entry: "src/index.ts",
+	engine: { intl: { languages: ["nl", "pt-BR"] } },
+});
+```
+
+A tag without a region, such as `nl`, brings all regions of the language. A tag with a region brings that region and what it falls back to, so `pt-BR` includes `pt` but not `pt-PT`. English is always included. `"all"` links every language that the runtime has, which adds megabytes to an executable.
+
+The executable holds the text of the linked languages for the services it uses and reads no locale data from the machine it runs on. A formatter uses the first requested locale that is linked and otherwise the default locale; `supportedLocalesOf` and `resolvedOptions` report which. The default locale follows `LC_ALL`, `LC_MESSAGES` and `LANG` if that language is linked and is `en-US` otherwise. Case mapping, as in `toLocaleUpperCase("tr")`, works for every language.
+
+`Intl.Segmenter` finds words in Thai, Khmer, Lao, Burmese, Chinese and Japanese with a dictionary or model that comes with the language. Without the language, it splits such text by the general Unicode rules.
+
+The build prints a note when the source of the project names a locale that isn't linked, such as `new Intl.NumberFormat("de-DE")` with English only. It doesn't check dependencies or locales computed at run time.
 
 ## Choose package export conditions
 
@@ -69,6 +90,6 @@ Create the replacement module before building. Declare the specifier in an ambie
 
 ## Check a configuration failure
 
-For `config file not found`, verify the working directory and `--config` path. For an unknown field, check the full field path in the diagnostic against [the reference](/api/build). Locale-data filtering is not implemented: `engine.intl.languages` must remain empty.
+For `config file not found`, verify the working directory and `--config` path. For an unknown field, check the full field path in the diagnostic against [the reference](/api/build). `the runtime has no data for 'xx'` rejects a tag in `engine.intl.languages` that the runtime doesn't know; for a language that it does know, the message lists the available tags.
 
 Assets are declared in source; follow [Embed files](/guides/assets). See [Build for production](/guides/production) for target and artifact options.

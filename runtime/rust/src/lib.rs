@@ -82,7 +82,7 @@ pub mod crypto_pkey;
 pub mod crypto_random;
 
 /// Identifies the flat transport contract shared with `mal_i18n.h`.
-pub const MAL_I18N_ABI_VERSION: u32 = 18;
+pub const MAL_I18N_ABI_VERSION: u32 = 19;
 
 /// Returns the ABI version baked into this archive.
 #[no_mangle]
@@ -90,12 +90,14 @@ pub extern "C" fn mal_i18n_abi_version() -> u32 {
     MAL_I18N_ABI_VERSION
 }
 
-// The Intl (ICU4X) surface. Gated behind the `intl` Cargo feature so an
-// `engine.intl: false` build compiles the ICU crates away entirely — dropping the
-// ~9 MB of baked CLDR data. The Date timezone reader is always built; regexp is gated by
-// `regexp` and URL by `url` (above). The
-// `#[no_mangle]` symbols export from inside this module regardless of Rust
-// visibility, so the C side links them exactly as before when the feature is on.
+// The Intl (ICU4X) surface. The Date timezone reader is always built. The
+// `#[no_mangle]` symbols export from inside this module regardless of Rust visibility.
+#[cfg(feature = "intl")]
+mod intl_data;
+#[cfg(feature = "intl")]
+mod intl_data_markers;
+#[cfg(any(feature = "intl-collator", feature = "intl-number-format", feature = "intl-date-time-format"))]
+mod intl_recent;
 #[cfg(feature = "intl-relative-time-format")]
 mod intl_relative_time;
 #[cfg(feature = "intl-duration-format")]
@@ -131,10 +133,15 @@ mod intl_week_data;
 #[cfg(feature = "intl")]
 mod intl {
 use alloc::boxed::Box;
+#[cfg(any(feature = "intl-collator", feature = "intl-date-time-format"))]
+use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 #[cfg(feature = "intl-segmenter")]
 use alloc::vec::Vec;
 use crate::ffi::{nullable_slice, nullable_u16_slice, write_utf8};
+use crate::intl_data::{available_locale, best_available_locale, locale_data, service, Linked};
+#[cfg(any(feature = "intl-collator", feature = "intl-date-time-format"))]
+use crate::intl_recent::Recent;
 
 // ICU4X stores only 2-3 letter languages. Longer UTS 35 languages have no
 // CLDR language data. Use a reserved private-use language for ICU lookups and
@@ -195,18 +202,11 @@ pub(super) fn parse_locale(tag_ptr: *const u8, tag_len: usize) -> Option<icu_loc
     LocaleTag::parse(unsafe { nullable_slice(tag_ptr, tag_len) }).map(|tag| tag.locale)
 }
 
-// Cheap to construct over baked compiled_data (zero-copy refs to static data),
-// and LocaleExpander is not Sync, so we build one per call rather than caching.
-fn locale_expander() -> icu_locale::LocaleExpander {
-    icu_locale::LocaleExpander::new_extended()
-}
-
-fn maximize_locale(expander: &icu_locale::LocaleExpander, id: &mut icu_locale::LanguageIdentifier) {
-    expander.maximize(id);
+fn maximize_locale(id: &mut icu_locale::LanguageIdentifier) {
+    locale_data().expander.maximize(id);
     // ICU leaves unresolved `und` unchanged; Intl retains the CLDR default fallback.
     if id.language.is_unknown() {
-        let (language, script, region) =
-            icu_locale::fallback::provider::Baked::SINGLETON_LOCALE_LIKELY_SUBTAGS_LANGUAGE_V1.und;
+        let (language, script, region) = locale_data().likely_subtags.get().und;
         id.language = language;
         id.script.get_or_insert(script);
         id.region.get_or_insert(region);
@@ -244,10 +244,49 @@ pub unsafe extern "C" fn mal_i18n_canonicalize_locale(tag_ptr: *const u8, tag_le
     match LocaleTag::parse(unsafe { nullable_slice(tag_ptr, tag_len) }) {
         Some(mut tag) => {
             let locale = &mut tag.locale;
-            icu_locale::LocaleCanonicalizer::new_extended().canonicalize(locale);
+            locale_data().canonicalizer.canonicalize(locale);
             canonicalize_locale_extension_types(locale);
             unsafe { write_utf8(&tag.identifier(), out, out_cap) }
         },
+        None => -1,
+    }
+}
+
+/// The default locale: that of the environment when the application selected it, read
+/// from the variables Node reads, and otherwise `en-US`, which every application has.
+fn default_locale() -> &'static str {
+    static DEFAULT: once_cell::race::OnceBox<&'static str> = once_cell::race::OnceBox::new();
+    *DEFAULT.get_or_init(|| {
+        let value = [c"LC_ALL", c"LC_MESSAGES", c"LANG"].into_iter().find_map(|name| {
+            let value = unsafe { libc::getenv(name.as_ptr()) };
+            // SAFETY: `process.env` writes to a copy, so these C strings never change.
+            let value = (!value.is_null()).then(|| unsafe { core::ffi::CStr::from_ptr(value) })?;
+            (!value.is_empty()).then_some(value)
+        });
+        let locale = value.and_then(|value| {
+            // POSIX: language_TERRITORY.codeset@modifier.
+            let name = value.to_bytes().split(|byte| matches!(byte, b'.' | b'@')).next()?;
+            let mut tag = LocaleTag::parse(core::str::from_utf8(name).ok()?.replace('_', "-").as_bytes())?;
+            locale_data().canonicalizer.canonicalize(&mut tag.locale);
+            best_available_locale(&tag.base_name())
+        });
+        Box::new(locale.unwrap_or("en-US"))
+    })
+}
+
+/// Write the default locale into `out` and return its length.
+#[no_mangle]
+pub unsafe extern "C" fn mal_i18n_default_locale(out: *mut u8, out_cap: i32) -> i32 {
+    unsafe { write_utf8(default_locale(), out, out_cap) }
+}
+
+/// Write the application's locale that best fits a canonical tag, with the tag's
+/// extensions, and return its length, or -1 when the application has none.
+#[no_mangle]
+pub unsafe extern "C" fn mal_i18n_available_locale(tag_ptr: *const u8, tag_len: usize, out: *mut u8, out_cap: i32) -> i32 {
+    let tag = core::str::from_utf8(unsafe { nullable_slice(tag_ptr, tag_len) }).ok();
+    match tag.and_then(available_locale) {
+        Some(locale) => unsafe { write_utf8(&locale, out, out_cap) },
         None => -1,
     }
 }
@@ -259,10 +298,10 @@ pub unsafe extern "C" fn mal_i18n_locale_direction(tag_ptr: *const u8, tag_len: 
     let Some(mut locale) = parse_locale(tag_ptr, tag_len) else {
         return -1;
     };
-    if locale.id.script.is_none() { maximize_locale(&locale_expander(), &mut locale.id); }
+    if locale.id.script.is_none() { maximize_locale(&mut locale.id); }
     let Some(script) = locale.id.script else { return -1; };
     let code = script.to_tinystr().to_unvalidated();
-    let data = icu_locale::provider::Baked::SINGLETON_LOCALE_SCRIPT_DIRECTION_V1;
+    let data = locale_data().directions.get();
     if data.rtl.binary_search(&code).is_ok() { 1 }
     else if data.ltr.binary_search(&code).is_ok() { 0 }
     else { -1 }
@@ -278,7 +317,7 @@ fn subdivision_region(
         return Some(subdivision.region);
     }
     let mut region_locale = icu_locale::Locale::from(icu_locale::LanguageIdentifier::from(Some(subdivision.region)));
-    icu_locale::LocaleCanonicalizer::new_extended().canonicalize(&mut region_locale);
+    locale_data().canonicalizer.canonicalize(&mut region_locale);
     let region = region_locale.id.region?;
     let canonical = icu_locale::extensions::unicode::SubdivisionId::new(region, subdivision.suffix);
     (region != subdivision.region && crate::intl_subdivisions::valid(&canonical.to_string())).then_some(region)
@@ -303,7 +342,7 @@ fn preference_region(locale: &mut icu_locale::Locale) -> icu_locale::subtags::Re
     locale.id.region
         .or_else(|| subdivision_region(locale, icu_locale::extensions::unicode::key!("sd")))
         .or_else(|| {
-            maximize_locale(&locale_expander(), &mut locale.id);
+            maximize_locale(&mut locale.id);
             locale.id.region
         })
         .unwrap_or(icu_locale::subtags::region!("001"))
@@ -349,7 +388,7 @@ pub unsafe extern "C" fn mal_i18n_locale_maximize(tag_ptr: *const u8, tag_len: u
     let Some(mut tag) = LocaleTag::parse(unsafe { nullable_slice(tag_ptr, tag_len) }) else {
         return -1;
     };
-    maximize_locale(&locale_expander(), &mut tag.locale.id);
+    maximize_locale(&mut tag.locale.id);
     unsafe { write_utf8(&tag.identifier(), out, out_cap) }
 }
 
@@ -359,9 +398,8 @@ pub unsafe extern "C" fn mal_i18n_locale_minimize(tag_ptr: *const u8, tag_len: u
     let Some(mut tag) = LocaleTag::parse(unsafe { nullable_slice(tag_ptr, tag_len) }) else {
         return -1;
     };
-    let expander = locale_expander();
-    maximize_locale(&expander, &mut tag.locale.id);
-    expander.minimize(&mut tag.locale.id);
+    maximize_locale(&mut tag.locale.id);
+    locale_data().expander.minimize(&mut tag.locale.id);
     unsafe { write_utf8(&tag.identifier(), out, out_cap) }
 }
 
@@ -456,7 +494,7 @@ pub unsafe extern "C" fn mal_i18n_locale_field(tag_ptr: *const u8, tag_len: usiz
 
 #[cfg(feature = "intl-collator")]
 fn compare_utf16_with_collator(
-    collator: &icu_collator::CollatorBorrowed<'static>,
+    collator: &icu_collator::Collator,
     a_ptr: *const u16,
     a_len: usize,
     b_ptr: *const u16,
@@ -467,7 +505,7 @@ fn compare_utf16_with_collator(
     // two temporary Rust String allocations.
     let a = unsafe { nullable_u16_slice(a_ptr, a_len) };
     let b = unsafe { nullable_u16_slice(b_ptr, b_len) };
-    match collator.compare_utf16(a, b) {
+    match collator.as_borrowed().compare_utf16(a, b) {
         core::cmp::Ordering::Less => -1,
         core::cmp::Ordering::Equal => 0,
         core::cmp::Ordering::Greater => 1,
@@ -475,26 +513,11 @@ fn compare_utf16_with_collator(
 }
 
 #[cfg(feature = "intl-collator")]
-fn new_default_collator() -> Option<icu_collator::CollatorBorrowed<'static>> {
-    use icu_collator::options::{CollatorOptions, Strength};
-    use icu_collator::preferences::{CollationCaseFirst, CollationNumericOrdering};
-    use icu_collator::{Collator, CollatorPreferences};
-
-    let locale = "en-US".parse::<icu_locale::Locale>().ok()?;
-    let mut prefs = CollatorPreferences::from(&locale);
-    prefs.case_first = Some(CollationCaseFirst::False);
-    prefs.numeric_ordering = Some(CollationNumericOrdering::False);
-    let mut options = CollatorOptions::default();
-    options.strength = Some(Strength::Tertiary);
-    Collator::try_new(prefs, options).ok()
-}
-
-#[cfg(feature = "intl-collator")]
 crate::thread_local! {
     /// String#localeCompare with omitted locales/options uses this exact immutable
-    /// default plan. ICU4X's borrowed collator is not Sync, while each VM mutator
-    /// stays on one thread, so TLS avoids both synchronization and per-call setup.
-    static DEFAULT_COLLATOR: core::cell::OnceCell<Option<icu_collator::CollatorBorrowed<'static>>> =
+    /// default plan. Each VM mutator stays on one thread, so TLS avoids both
+    /// synchronization and per-call setup.
+    static DEFAULT_COLLATOR: core::cell::OnceCell<Option<icu_collator::Collator>> =
         const { core::cell::OnceCell::new() };
 }
 
@@ -511,17 +534,19 @@ pub unsafe extern "C" fn mal_i18n_collator_new(
     numeric: i32,
     case_first: i32,
 ) -> *mut core::ffi::c_void {
-    let Some(locale) = parse_locale(locale_ptr, locale_len) else {
-        return core::ptr::null_mut();
-    };
-    match new_collator(locale, strength, case_level, numeric, case_first) {
-        Some(collator) => Box::into_raw(Box::new(collator)) as *mut core::ffi::c_void,
-        None => core::ptr::null_mut(),
-    }
+    let key = unsafe { nullable_slice(locale_ptr, locale_len) };
+    COLLATORS
+        .with(|collators| {
+            collators.find_or_build(&[key], &[strength, case_level, numeric, case_first], || {
+                let locale = parse_locale(locale_ptr, locale_len)?;
+                new_collator(locale, strength, case_level, numeric, case_first)
+            })
+        })
+        .map_or(core::ptr::null_mut(), |collator| Rc::into_raw(collator).cast_mut().cast())
 }
 
 #[cfg(feature = "intl-collator")]
-fn new_collator(locale: icu_locale::Locale, strength: i32, case_level: i32, numeric: i32, case_first: i32) -> Option<icu_collator::CollatorBorrowed<'static>> {
+fn new_collator(locale: icu_locale::Locale, strength: i32, case_level: i32, numeric: i32, case_first: i32) -> Option<icu_collator::Collator> {
     use icu_collator::options::{CaseLevel, CollatorOptions, Strength};
     use icu_collator::preferences::{CollationCaseFirst, CollationNumericOrdering};
     use icu_collator::{Collator, CollatorPreferences};
@@ -549,17 +574,14 @@ fn new_collator(locale: icu_locale::Locale, strength: i32, case_level: i32, nume
         options.case_level = Some(CaseLevel::On);
     }
 
-    Collator::try_new(prefs, options).ok()
+    Collator::try_new_unstable(&Linked::<service::Collator>::new(), prefs, options).ok()
 }
 
 #[cfg(feature = "intl-collator")]
-type CachedCollation = (Vec<u8>, i32, icu_collator::CollatorBorrowed<'static>);
-
-#[cfg(feature = "intl-collator")]
 crate::thread_local! {
-    // Borrowed ICU plans are not Sync; bounded TLS owns no VM or JavaScript references.
-    static PREPARED_COLLATORS: core::cell::RefCell<alloc::collections::VecDeque<CachedCollation>> =
-        const { core::cell::RefCell::new(alloc::collections::VecDeque::new()) };
+    static COLLATORS: Recent<icu_collator::Collator> = const { Recent::new() };
+    /// By the locale as the program wrote it, so that a hit canonicalizes nothing.
+    static PREPARED_COLLATORS: Recent<icu_collator::Collator> = const { Recent::new() };
 }
 
 #[cfg(feature = "intl-collator")]
@@ -573,24 +595,20 @@ pub unsafe extern "C" fn mal_i18n_prepared_collator_compare_utf16(
     if locale_len > 128 || options < 0 || options >= 48 || options & 3 == 3 ||
         (options & 4 != 0 && options & 3 != 0) { return 2; }
     let key = unsafe { nullable_slice(locale_ptr, locale_len) };
-    PREPARED_COLLATORS.with(|slot| {
-        let mut cache = slot.borrow_mut();
-        if let Some(index) = cache.iter().position(|(locale, flags, _)| locale == key && *flags == options) {
-            let entry = cache.remove(index).unwrap();
-            let result = compare_utf16_with_collator(&entry.2, a_ptr, a_len, b_ptr, b_len);
-            cache.push_back(entry);
-            if !cache_hit.is_null() { unsafe { *cache_hit = 1; } }
-            return result;
-        }
-        let Some(mut locale) = parse_locale(locale_ptr, locale_len) else { return 2; };
-        icu_locale::LocaleCanonicalizer::new_extended().canonicalize(&mut locale);
-        // Match the C constructor's canonical tag capacity before preparing its plan.
-        if locale.to_string().len() >= 160 { return 2; }
-        let Some(collator) = new_collator(locale, options & 3, (options >> 2) & 1, (options >> 3) & 1, options >> 4) else { return 2; };
-        let result = compare_utf16_with_collator(&collator, a_ptr, a_len, b_ptr, b_len);
-        if cache.len() == 16 { cache.pop_front(); }
-        cache.push_back((key.to_vec(), options, collator));
-        result
+    PREPARED_COLLATORS.with(|collators| {
+        let known = collators.find(&[key], &[options]);
+        if known.is_some() && !cache_hit.is_null() { unsafe { *cache_hit = 1; } }
+        let collator = known.or_else(|| collators.find_or_build(&[key], &[options], || {
+            let mut locale = parse_locale(locale_ptr, locale_len)?;
+            locale_data().canonicalizer.canonicalize(&mut locale);
+            // Match the C constructor's canonical tag capacity before preparing its plan.
+            let tag = locale.to_string();
+            if tag.len() >= 160 { return None; }
+            let tag = available_locale(&tag).unwrap_or_else(|| default_locale().to_string());
+            let locale = parse_locale(tag.as_ptr(), tag.len())?;
+            new_collator(locale, options & 3, (options >> 2) & 1, (options >> 3) & 1, options >> 4)
+        }));
+        collator.map_or(2, |collator| compare_utf16_with_collator(&collator, a_ptr, a_len, b_ptr, b_len))
     })
 }
 
@@ -600,7 +618,6 @@ mod collation_tests {
 
     #[test]
     fn prepared_collation_preserves_options_and_bounds_cache_retention() {
-        PREPARED_COLLATORS.with(|slot| slot.borrow_mut().clear());
         let locale = b"en-US";
         let a = [0x0032, 0x00e4];
         let b = [0x0031, 0x0030, 0x0061];
@@ -617,7 +634,6 @@ mod collation_tests {
                 assert_eq!(mal_i18n_prepared_collator_compare_utf16(locale.as_ptr(), locale.len(), flags, a.as_ptr(), a.len(), b.as_ptr(), b.len(), &mut hit), expected);
                 assert_eq!(hit, 1);
             }
-            PREPARED_COLLATORS.with(|slot| assert!(slot.borrow().len() <= 16));
         }
         let mut hit = 255;
         unsafe { mal_i18n_prepared_collator_compare_utf16(locale.as_ptr(), locale.len(), 0, a.as_ptr(), a.len(), b.as_ptr(), b.len(), &mut hit); }
@@ -635,12 +651,12 @@ pub unsafe extern "C" fn mal_i18n_collator_compare_utf16(
     b_ptr: *const u16,
     b_len: usize,
 ) -> i32 {
-    let collator = unsafe { &*(handle as *const icu_collator::CollatorBorrowed<'static>) };
+    let collator = unsafe { &*(handle as *const icu_collator::Collator) };
     compare_utf16_with_collator(collator, a_ptr, a_len, b_ptr, b_len)
 }
 
-/// Compare with the thread-local default en-US Collator. Returns 2 only if the
-/// baked default plan could not be constructed; ordinary results are -1 / 0 / 1.
+/// Compare with the thread-local Collator of the default locale. Returns 2 only if the
+/// default plan could not be constructed; ordinary results are -1 / 0 / 1.
 #[cfg(feature = "intl-collator")]
 #[no_mangle]
 pub unsafe extern "C" fn mal_i18n_default_collator_compare_utf16(
@@ -649,22 +665,22 @@ pub unsafe extern "C" fn mal_i18n_default_collator_compare_utf16(
     b_ptr: *const u16,
     b_len: usize,
 ) -> i32 {
-    DEFAULT_COLLATOR.with(|slot| match slot.get_or_init(new_default_collator) {
+    let default = || new_collator(default_locale().parse().ok()?, 2, 0, 0, 0);
+    DEFAULT_COLLATOR.with(|slot| match slot.get_or_init(default) {
         Some(collator) => compare_utf16_with_collator(collator, a_ptr, a_len, b_ptr, b_len),
         None => 2,
     })
 }
 
 /// Free a collator handle from `mal_i18n_collator_new`. Null-tolerant (idempotent
-/// GC finalizer). Must box-drop the exact `CollatorBorrowed<'static>` that
-/// `mal_i18n_collator_new` leaked.
+/// GC finalizer).
 #[cfg(feature = "intl-collator")]
 #[no_mangle]
 pub unsafe extern "C" fn mal_i18n_collator_free(handle: *mut core::ffi::c_void) {
     if handle.is_null() {
         return;
     }
-    drop(unsafe { Box::from_raw(handle as *mut icu_collator::CollatorBorrowed<'static>) });
+    drop(unsafe { Rc::from_raw(handle.cast::<icu_collator::Collator>()) });
 }
 
 // ---------------------------------------------------------------------------
@@ -700,27 +716,27 @@ pub(super) fn sign_display_from_code(code: i32) -> icu_decimal::input::SignDispl
 
 #[cfg(feature = "intl-number-format")]
 crate::thread_local! {
-    static DEFAULT_EN_US_NUMBER_FORMATTER: core::cell::OnceCell<icu_decimal::DecimalFormatter> =
+    static DEFAULT_NUMBER_FORMATTER: core::cell::OnceCell<icu_decimal::DecimalFormatter> =
         const { core::cell::OnceCell::new() };
 }
 
 #[cfg(feature = "intl-number-format")]
-fn default_en_us_number_formatter() -> Option<icu_decimal::DecimalFormatter> {
+fn default_number_formatter() -> Option<icu_decimal::DecimalFormatter> {
     use icu_decimal::options::{DecimalFormatterOptions, GroupingStrategy};
     use icu_decimal::DecimalFormatter;
 
-    let locale = "en-US".parse::<icu_locale::Locale>().ok()?;
+    let locale = default_locale().parse::<icu_locale::Locale>().ok()?;
     let mut options = DecimalFormatterOptions::default();
     options.grouping_strategy = Some(GroupingStrategy::Auto);
-    DecimalFormatter::try_new((&locale).into(), options).ok()
+    DecimalFormatter::try_new_unstable(&Linked::<service::NumberFormat>::new(), (&locale).into(), options).ok()
 }
 
-/// The option-free Number.prototype.toLocaleString plan: en-US decimal style,
+/// The option-free Number.prototype.toLocaleString plan: decimal style,
 /// grouping on, 1 integer digit, and 0..3 fraction digits. Keeping this narrow
 /// makes the cached formatter independent of observable locale/options parsing.
 #[cfg(feature = "intl-number-format")]
 #[no_mangle]
-pub unsafe extern "C" fn mal_i18n_number_format_default_en_us(
+pub unsafe extern "C" fn mal_i18n_number_format_default(
     text: *const u8,
     length: usize,
     out: *mut u8,
@@ -736,9 +752,9 @@ pub unsafe extern "C" fn mal_i18n_number_format_default_en_us(
     decimal.pad_end(0);
     decimal.apply_sign_display(SignDisplay::Auto);
 
-    DEFAULT_EN_US_NUMBER_FORMATTER.with(|cache| {
+    DEFAULT_NUMBER_FORMATTER.with(|cache| {
         if cache.get().is_none() {
-            let Some(formatter) = default_en_us_number_formatter() else {
+            let Some(formatter) = default_number_formatter() else {
                 return -1;
             };
             let _ = cache.set(formatter);
@@ -752,76 +768,100 @@ pub unsafe extern "C" fn mal_i18n_number_format_default_en_us(
 }
 
 
+/// One type for dates, times and both, because each instance of ICU4X's formatter compiles
+/// the names and patterns of every calendar again.
 #[cfg(feature = "intl-date-time-format")]
-crate::thread_local! {
-    static DEFAULT_EN_US_DATE_TIME_FORMATTER: core::cell::OnceCell<
-        Option<icu_datetime::DateTimeFormatter<icu_datetime::fieldsets::YMDT>>,
-    > = const { core::cell::OnceCell::new() };
-    static DEFAULT_EN_US_DATE_FORMATTER: core::cell::OnceCell<
-        Option<icu_datetime::DateTimeFormatter<icu_datetime::fieldsets::YMD>>,
-    > = const { core::cell::OnceCell::new() };
-    static DEFAULT_EN_US_TIME_FORMATTER: core::cell::OnceCell<
-        Option<icu_datetime::DateTimeFormatter<icu_datetime::fieldsets::T>>,
-    > = const { core::cell::OnceCell::new() };
-}
+type DateFormatter =
+    icu_datetime::DateTimeFormatter<icu_datetime::fieldsets::enums::CompositeDateTimeFieldSet>;
 
 #[cfg(feature = "intl-date-time-format")]
-enum MalDateTimeFormatter {
-    DateTime(icu_datetime::DateTimeFormatter<icu_datetime::fieldsets::YMDT>),
-    Date(icu_datetime::DateTimeFormatter<icu_datetime::fieldsets::YMD>),
-    Time(icu_datetime::DateTimeFormatter<icu_datetime::fieldsets::T>),
+crate::thread_local! {
+    static DATE_PLANS: Recent<DatePlan> = const { Recent::new() };
+}
+
+/// The fields of `dateStyle` and `timeStyle`, where a negative style is an absent one. A
+/// date without either has the medium style.
+#[cfg(feature = "intl-date-time-format")]
+fn date_fields(
+    date_style: i32,
+    time_style: i32,
+) -> icu_datetime::fieldsets::enums::CompositeDateTimeFieldSet {
+    use icu_datetime::fieldsets::{self, enums};
+    use icu_datetime::options::{Length, TimePrecision, YearStyle};
+    let length = |style: i32| match style {
+        0 | 1 => Length::Long, // "full" maps to the closest available, "long"
+        3 => Length::Short,
+        _ => Length::Medium,
+    };
+    let precision = if time_style == 3 { TimePrecision::Minute } else { TimePrecision::Second };
+    if date_style < 0 && time_style >= 0 {
+        let time = fieldsets::T::medium()
+            .with_length(length(time_style))
+            .with_time_precision(precision);
+        return enums::CompositeDateTimeFieldSet::Time(enums::TimeFieldSet::T(time));
+    }
+    let date = fieldsets::YMD::medium()
+        .with_length(length(date_style))
+        .with_year_style(YearStyle::NoEra);
+    if time_style < 0 {
+        enums::CompositeDateTimeFieldSet::Date(enums::DateFieldSet::YMD(date))
+    } else {
+        enums::CompositeDateTimeFieldSet::DateTime(enums::DateAndTimeFieldSet::YMDT(
+            date.with_time(precision),
+        ))
+    }
 }
 
 #[cfg(feature = "intl-date-time-format")]
 struct DatePlan {
-    formatter: MalDateTimeFormatter,
+    formatter: DateFormatter,
     related: Option<Box<icu_decimal::DecimalFormatter>>,
+    numbering: Box<icu_provider::DataMarkerAttributes>,
+}
+
+/// What an `Intl.DateTimeFormat` owns.
+#[cfg(feature = "intl-date-time-format")]
+struct ZonedPlan {
+    plan: Rc<DatePlan>,
     zone: Option<Box<crate::intl_datetime::DateZone>>,
 }
+
+#[cfg(feature = "intl-date-time-format")]
+impl ZonedPlan {
+    fn heap_bytes(&self) -> usize {
+        core::mem::size_of::<Self>()
+            + self.plan.heap_bytes()
+            + self.zone.as_deref().map_or(0, crate::intl_datetime::DateZone::heap_bytes)
+    }
+}
+
 #[cfg(feature = "intl-date-time-format")]
 impl DatePlan {
-    fn calendar(&self) -> icu_calendar::Ref<'_, icu_calendar::AnyCalendar> {
-        match &self.formatter {
-            MalDateTimeFormatter::DateTime(formatter) => formatter.calendar(),
-            MalDateTimeFormatter::Date(formatter) => formatter.calendar(),
-            MalDateTimeFormatter::Time(formatter) => formatter.calendar(),
-        }
-    }
-    fn new(
-        locale: &icu_locale::Locale,
+    fn shared(
+        locale: &[u8],
         calendar: &[u8],
         numbering: &[u8],
         date_style: i32,
         time_style: i32,
-    ) -> Option<(Self, Box<icu_provider::DataMarkerAttributes>)> {
-        use icu_calendar::Calendar;
-        use icu_datetime::fieldsets;
-        use icu_datetime::options::{Length, TimePrecision, YearStyle};
-        use icu_datetime::DateTimeFormatter;
-        let to_length = |style: i32| match style {
-            0 | 1 => Length::Long,
-            3 => Length::Short,
-            _ => Length::Medium,
-        };
-        let ymd = |style: i32| {
-            fieldsets::YMD::medium()
-                .with_length(to_length(style))
-                .with_year_style(YearStyle::NoEra)
-        };
-        let precision = |style: i32| {
-            if style == 3 {
-                TimePrecision::Minute
-            } else {
-                TimePrecision::Second
-            }
-        };
-        let t = |style: i32| {
-            fieldsets::T::medium()
-                .with_length(to_length(style))
-                .with_time_precision(precision(style))
-        };
+    ) -> Option<Rc<Self>> {
+        DATE_PLANS.with(|plans| {
+            plans.find_or_build(&[locale, calendar, numbering], &[date_style, time_style], || {
+                Self::new(locale, calendar, numbering, date_style, time_style)
+            })
+        })
+    }
 
-        let mut prefs = icu_datetime::DateTimeFormatterPreferences::from(locale);
+    fn new(
+        locale: &[u8],
+        calendar: &[u8],
+        numbering: &[u8],
+        date_style: i32,
+        time_style: i32,
+    ) -> Option<Self> {
+        use icu_calendar::Calendar;
+
+        let locale = parse_locale(locale.as_ptr(), locale.len())?;
+        let mut prefs = icu_datetime::DateTimeFormatterPreferences::from(&locale);
         let option_value = |bytes: &[u8]| {
             core::str::from_utf8(bytes)
                 .ok()
@@ -843,51 +883,23 @@ impl DatePlan {
                 }
             }
         }
-        let provider = crate::intl_datetime::DateProvider::default();
-        let formatter = if date_style >= 0 && time_style >= 0 {
-            let fields = ymd(date_style).with_time(precision(time_style));
-            match DateTimeFormatter::try_new_unstable(&provider, prefs, fields) {
-                Ok(formatter) => MalDateTimeFormatter::DateTime(formatter),
-                Err(_) => return None,
-            }
-        } else if date_style >= 0 {
-            match DateTimeFormatter::try_new_unstable(&provider, prefs, ymd(date_style)) {
-                Ok(formatter) => MalDateTimeFormatter::Date(formatter),
-                Err(_) => return None,
-            }
-        } else if time_style >= 0 {
-            match DateTimeFormatter::try_new_unstable(&provider, prefs, t(time_style)) {
-                Ok(formatter) => MalDateTimeFormatter::Time(formatter),
-                Err(_) => return None,
-            }
-        } else {
-            match DateTimeFormatter::try_new_unstable(&provider, prefs, ymd(2)) {
-                Ok(formatter) => MalDateTimeFormatter::Date(formatter),
-                Err(_) => return None,
-            }
-        };
-        let mut plan = DatePlan {
-            formatter,
-            related: None,
-            zone: None,
-        };
-        let Some(algorithm) = plan.calendar().calendar_algorithm() else {
-            return None;
-        };
-        let calendar = algorithm.as_str();
-        if date_style >= 0 && matches!(calendar, "chinese" | "dangi") {
+        let provider = crate::intl_decimal::DecimalProvider::<service::DateTimeFormat>::new();
+        let fields = date_fields(date_style, time_style);
+        let formatter = DateFormatter::try_new_unstable(&provider, prefs, fields).ok()?;
+        let calendar = formatter.calendar().calendar_algorithm()?.as_str();
+        let related = if date_style >= 0 && matches!(calendar, "chinese" | "dangi") {
             let mut options = icu_decimal::options::DecimalFormatterOptions::default();
             options.grouping_strategy = Some(icu_decimal::options::GroupingStrategy::Never);
-            match icu_decimal::DecimalFormatter::try_new_unstable(
-                &provider.decimal,
+            let decimal = icu_decimal::DecimalFormatter::try_new_unstable(
+                &provider,
                 (&prefs).into(),
                 options,
-            ) {
-                Ok(formatter) => plan.related = Some(Box::new(formatter)),
-                Err(_) => return None,
-            }
-        }
-        Some((plan, provider.decimal.numbering_system.into_inner()?))
+            );
+            Some(Box::new(decimal.ok()?))
+        } else {
+            None
+        };
+        Some(DatePlan { formatter, related, numbering: provider.numbering_system.into_inner()? })
     }
 
     fn formatted(
@@ -898,7 +910,7 @@ impl DatePlan {
         Option<fixed_decimal::Decimal>,
     )> {
         let converted = self.related.as_ref().map(|_| icu_time::DateTime {
-            date: input.date.to_calendar(self.calendar()),
+            date: input.date.to_calendar(self.formatter.calendar()),
             time: input.time,
         });
         let related = converted.as_ref().and_then(|value| {
@@ -908,25 +920,14 @@ impl DatePlan {
                 .cyclic()
                 .map(|year| fixed_decimal::Decimal::from(year.related_iso))
         });
-        macro_rules! formatted {
-            ($formatter:expr) => {
-                if let Some(value) = &converted {
-                    $formatter.format_same_calendar(value).ok()?
-                } else {
-                    $formatter.format(input)
-                }
-            };
-        }
-        let formatted = match &self.formatter {
-            MalDateTimeFormatter::DateTime(formatter) => formatted!(formatter),
-            MalDateTimeFormatter::Date(formatter) => formatted!(formatter),
-            MalDateTimeFormatter::Time(formatter) => formatted!(formatter),
+        let formatted = match &converted {
+            Some(value) => self.formatter.format_same_calendar(value).ok()?,
+            None => self.formatter.format(input),
         };
         Some((formatted, related))
     }
     fn heap_bytes(&self) -> usize {
         core::mem::size_of::<Self>()
-            + self.zone.as_deref().map_or(0, crate::intl_datetime::DateZone::heap_bytes)
             + if self.related.is_some() {
                 core::mem::size_of::<icu_decimal::DecimalFormatter>()
             } else {
@@ -935,7 +936,6 @@ impl DatePlan {
     }
 }
 
-/// Build the immutable ICU formatter once per Intl.DateTimeFormat instance.
 #[cfg(feature = "intl-date-time-format")]
 #[no_mangle]
 pub unsafe extern "C" fn mal_i18n_datetime_formatter_new(
@@ -953,11 +953,8 @@ pub unsafe extern "C" fn mal_i18n_datetime_formatter_new(
     use icu_calendar::Calendar;
     let zone = (!zone.is_null())
         .then(|| unsafe { Box::from_raw(zone.cast::<crate::intl_datetime::DateZone>()) });
-    let Some(locale) = parse_locale(locale_ptr, locale_len) else {
-        return core::ptr::null_mut();
-    };
-    let Some((mut plan, numbering)) = DatePlan::new(
-        &locale,
+    let Some(plan) = DatePlan::shared(
+        unsafe { nullable_slice(locale_ptr, locale_len) },
         unsafe { nullable_slice(calendar_ptr, calendar_len) },
         unsafe { nullable_slice(numbering_ptr, numbering_len) },
         date_style,
@@ -965,13 +962,13 @@ pub unsafe extern "C" fn mal_i18n_datetime_formatter_new(
     ) else {
         return core::ptr::null_mut();
     };
-    plan.zone = zone;
-    let Some(algorithm) = plan.calendar().calendar_algorithm() else {
+    let handle = ZonedPlan { plan, zone };
+    let Some(algorithm) = handle.plan.formatter.calendar().calendar_algorithm() else {
         return core::ptr::null_mut();
     };
     let calendar = algorithm.as_str();
     if !resolved.is_null() {
-        let numbering = numbering.as_str().as_bytes();
+        let numbering = handle.plan.numbering.as_str().as_bytes();
         if numbering.len() > 8 {
             return core::ptr::null_mut();
         }
@@ -980,14 +977,14 @@ pub unsafe extern "C" fn mal_i18n_datetime_formatter_new(
             calendar_len: calendar.len(),
             numbering: [0; 8],
             numbering_len: numbering.len(),
-            heap_bytes: plan.heap_bytes(),
+            heap_bytes: handle.heap_bytes(),
         };
         result.numbering[..numbering.len()].copy_from_slice(numbering);
         unsafe {
             *resolved = result;
         }
     }
-    Box::into_raw(Box::new(plan)) as *mut core::ffi::c_void
+    Box::into_raw(Box::new(handle)).cast()
 }
 
 #[cfg(feature = "intl-date-time-format")]
@@ -995,7 +992,7 @@ pub unsafe extern "C" fn mal_i18n_datetime_formatter_new(
 pub unsafe extern "C" fn mal_i18n_datetime_formatter_offset_ms(
     handle: *const core::ffi::c_void, epoch: f64,
 ) -> i64 {
-    let plan = unsafe { &*handle.cast::<DatePlan>() };
+    let plan = unsafe { &*handle.cast::<ZonedPlan>() };
     crate::intl_datetime::DateZone::offset_ms(plan.zone.as_deref(), epoch)
 }
 
@@ -1049,7 +1046,7 @@ pub unsafe extern "C" fn mal_i18n_datetime_formatter_format(
     if (out_cap != 0 && out.is_null()) || (spans_cap != 0 && spans.is_null()) {
         return -1;
     }
-    let Some(plan) = (unsafe { (handle as *const DatePlan).as_ref() }) else {
+    let Some(ZonedPlan { plan, .. }) = (unsafe { handle.cast::<ZonedPlan>().as_ref() }) else {
         return -1;
     };
     let Some(input) = datetime_input(year, month, day, hour, minute, second) else {
@@ -1090,7 +1087,7 @@ pub unsafe extern "C" fn mal_i18n_datetime_formatter_free(handle: *mut core::ffi
     if handle.is_null() {
         return 0;
     }
-    let plan = unsafe { Box::from_raw(handle as *mut DatePlan) };
+    let plan = unsafe { Box::from_raw(handle.cast::<ZonedPlan>()) };
     let bytes = plan.heap_bytes();
     drop(plan);
     bytes
@@ -1119,10 +1116,6 @@ pub unsafe extern "C" fn mal_i18n_datetime_format(
     out: *mut u16,
     out_cap: usize,
 ) -> i32 {
-    use icu_datetime::fieldsets;
-    use icu_datetime::options::{Length, TimePrecision, YearStyle};
-    use icu_datetime::DateTimeFormatter;
-
     if out_cap != 0 && out.is_null() {
         return -1;
     }
@@ -1135,106 +1128,8 @@ pub unsafe extern "C" fn mal_i18n_datetime_format(
         unsafe { core::slice::from_raw_parts_mut(out, out_cap) }
     };
 
-    let to_length = |style: i32| match style {
-        0 | 1 => Length::Long, // "full" maps to the closest available, "long"
-        3 => Length::Short,
-        _ => Length::Medium,
-    };
-    let ymd = |style: i32| {
-        fieldsets::YMD::medium()
-            .with_length(to_length(style))
-            .with_year_style(YearStyle::NoEra)
-    };
-    let precision = |style: i32| {
-        if style == 3 {
-            TimePrecision::Minute
-        } else {
-            TimePrecision::Second
-        }
-    };
-    let t = |style: i32| {
-        fieldsets::T::medium()
-            .with_length(to_length(style))
-            .with_time_precision(precision(style))
-    };
-
-    let default_result = if calendar_len == 0
-        && numbering_len == 0
-        && unsafe { nullable_slice(locale_ptr, locale_len) } == b"en-US"
-    {
-        match (date_style, time_style) {
-            (2, 2) => DEFAULT_EN_US_DATE_TIME_FORMATTER.with(|cache| {
-                cache
-                    .get_or_init(|| {
-                        let locale = "en-US".parse::<icu_locale::Locale>().ok()?;
-                        DateTimeFormatter::try_new(
-                            (&locale).into(),
-                            ymd(2).with_time(TimePrecision::Second),
-                        )
-                        .ok()
-                    })
-                    .as_ref()
-                    .map(|formatter| {
-                        crate::intl_datetime::write(
-                            &formatter.format(&input),
-                            output,
-                            &mut [],
-                            false,
-                            None,
-                        )
-                    })
-            }),
-            (2, -1) => DEFAULT_EN_US_DATE_FORMATTER.with(|cache| {
-                cache
-                    .get_or_init(|| {
-                        let locale = "en-US".parse::<icu_locale::Locale>().ok()?;
-                        DateTimeFormatter::try_new((&locale).into(), ymd(2)).ok()
-                    })
-                    .as_ref()
-                    .map(|formatter| {
-                        crate::intl_datetime::write(
-                            &formatter.format(&input),
-                            output,
-                            &mut [],
-                            false,
-                            None,
-                        )
-                    })
-            }),
-            (-1, 2) => DEFAULT_EN_US_TIME_FORMATTER.with(|cache| {
-                cache
-                    .get_or_init(|| {
-                        let locale = "en-US".parse::<icu_locale::Locale>().ok()?;
-                        DateTimeFormatter::try_new((&locale).into(), t(2)).ok()
-                    })
-                    .as_ref()
-                    .map(|formatter| {
-                        crate::intl_datetime::write(
-                            &formatter.format(&input),
-                            output,
-                            &mut [],
-                            false,
-                            None,
-                        )
-                    })
-            }),
-            _ => None,
-        }
-    } else {
-        None
-    };
-    if let Some(result) = default_result {
-        return result
-            .ok()
-            .and_then(|(written, _)| i32::try_from(written).ok())
-            .unwrap_or(-1);
-    }
-
-    let Some(locale) = parse_locale(locale_ptr, locale_len) else {
-        return -1;
-    };
-    let Some((plan, _)) = DatePlan::new(
-        &locale,
+    let Some(plan) = DatePlan::shared(
+        unsafe { nullable_slice(locale_ptr, locale_len) },
         unsafe { nullable_slice(calendar_ptr, calendar_len) },
         unsafe { nullable_slice(numbering_ptr, numbering_len) },
         date_style,
@@ -1296,10 +1191,11 @@ pub unsafe extern "C" fn mal_i18n_list_formatter_new(
         2 => ListLength::Narrow,
         _ => ListLength::Wide,
     });
+    let provider = Linked::<service::ListFormat>::new();
     let formatter = match list_type {
-        1 => ListFormatter::try_new_or(prefs, options),
-        2 => ListFormatter::try_new_unit(prefs, options),
-        _ => ListFormatter::try_new_and(prefs, options),
+        1 => ListFormatter::try_new_or_unstable(&provider, prefs, options),
+        2 => ListFormatter::try_new_unit_unstable(&provider, prefs, options),
+        _ => ListFormatter::try_new_and_unstable(&provider, prefs, options),
     };
     match formatter {
         Ok(formatter) => Box::into_raw(Box::new(formatter)).cast(),
@@ -1427,6 +1323,47 @@ pub unsafe extern "C" fn mal_i18n_list_formatter_literals(
 // Intl.Segmenter — icu_segmenter (grapheme / word / sentence).
 // ---------------------------------------------------------------------------
 
+/// The segmenters, each loaded on its first use: a segmenter depends on no option, and
+/// loading the word segmenter reads the models of every linked language.
+#[cfg(feature = "intl-segmenter")]
+struct Segmenters {
+    grapheme: once_cell::race::OnceBox<icu_segmenter::GraphemeClusterSegmenter>,
+    word: once_cell::race::OnceBox<icu_segmenter::WordSegmenter>,
+    sentence: once_cell::race::OnceBox<icu_segmenter::SentenceSegmenter>,
+}
+
+#[cfg(feature = "intl-segmenter")]
+fn segmenters() -> &'static Segmenters {
+    static SEGMENTERS: Segmenters = Segmenters {
+        grapheme: once_cell::race::OnceBox::new(),
+        word: once_cell::race::OnceBox::new(),
+        sentence: once_cell::race::OnceBox::new(),
+    };
+    &SEGMENTERS
+}
+
+#[cfg(feature = "intl-segmenter")]
+impl Segmenters {
+    const DATA: Linked<service::Segmenter> = Linked::new();
+
+    fn grapheme(&self) -> Option<&icu_segmenter::GraphemeClusterSegmenter> {
+        let load = || icu_segmenter::GraphemeClusterSegmenter::try_new_unstable(&Self::DATA).map(Box::new);
+        self.grapheme.get_or_try_init(load).ok()
+    }
+
+    /// Text in a script whose words only a model can find splits by the rules that need
+    /// none when the application selected no language with that model.
+    fn word(&self) -> Option<&icu_segmenter::WordSegmenter> {
+        let load = || icu_segmenter::WordSegmenter::try_new_auto_unstable(&Self::DATA, Default::default()).map(Box::new);
+        self.word.get_or_try_init(load).ok()
+    }
+
+    fn sentence(&self) -> Option<&icu_segmenter::SentenceSegmenter> {
+        let load = || icu_segmenter::SentenceSegmenter::try_new_unstable(&Self::DATA, Default::default()).map(Box::new);
+        self.sentence.get_or_try_init(load).ok()
+    }
+}
+
 /// Segment `text` (UTF-16) at the given granularity (0 grapheme, 1 word, 2
 /// sentence). Writes the segment boundary positions as UTF-16 indices into
 /// `bounds_out` (including 0 and the end, so segment count = returned-1), and a
@@ -1443,8 +1380,6 @@ pub unsafe extern "C" fn mal_i18n_segment(
     wordlike_out: *mut u8,
     cap: usize,
 ) -> usize {
-    use icu_segmenter::options::{SentenceBreakInvariantOptions, WordBreakInvariantOptions};
-    use icu_segmenter::{GraphemeClusterSegmenter, SentenceSegmenter, WordSegmenter};
 
     // ICU segmentation consumes scalar values, so malformed UTF-16 is lossy.
     let u = unsafe { nullable_u16_slice(text_ptr, text_len) };
@@ -1469,8 +1404,8 @@ pub unsafe extern "C" fn mal_i18n_segment(
     let mut word_like: Vec<u8> = Vec::new();
 
     if granularity == 1 {
-        let segmenter = WordSegmenter::new_auto(WordBreakInvariantOptions::default());
-        let mut it = segmenter.segment_str(&s);
+        let Some(segmenter) = segmenters().word() else { return 0 };
+        let mut it = segmenter.as_borrowed().segment_str(&s);
         let mut prev = it.next();
         if let Some(p) = prev {
             bounds.push(map(p));
@@ -1482,13 +1417,13 @@ pub unsafe extern "C" fn mal_i18n_segment(
         }
         let _ = prev;
     } else if granularity == 2 {
-        let segmenter = SentenceSegmenter::new(SentenceBreakInvariantOptions::default());
-        for b in segmenter.segment_str(&s) {
+        let Some(segmenter) = segmenters().sentence() else { return 0 };
+        for b in segmenter.as_borrowed().segment_str(&s) {
             bounds.push(map(b));
         }
     } else {
-        let segmenter = GraphemeClusterSegmenter::new();
-        for b in segmenter.segment_str(&s) {
+        let Some(segmenter) = segmenters().grapheme() else { return 0 };
+        for b in segmenter.as_borrowed().segment_str(&s) {
             bounds.push(map(b));
         }
     }
@@ -1547,12 +1482,13 @@ pub unsafe extern "C" fn mal_i18n_display_name(
         _ => Style::Long,
     });
 
+    let provider = Linked::<service::DisplayNames>::new();
     let name: Option<String> = match kind {
         0 => {
             let Ok(region) = code.parse::<Region>() else {
                 return -2;
             };
-            RegionDisplayNames::try_new(prefs, options)
+            RegionDisplayNames::try_new_unstable(&provider, prefs, options)
                 .ok()
                 .and_then(|d| d.of(region).map(|s| s.to_string()))
         }
@@ -1560,7 +1496,7 @@ pub unsafe extern "C" fn mal_i18n_display_name(
             let Ok(script) = code.parse::<Script>() else {
                 return -2;
             };
-            ScriptDisplayNames::try_new(prefs, options)
+            ScriptDisplayNames::try_new_unstable(&provider, prefs, options)
                 .ok()
                 .and_then(|d| d.of(script).map(|s| s.to_string()))
         }
@@ -1568,7 +1504,7 @@ pub unsafe extern "C" fn mal_i18n_display_name(
             let Ok(language) = code.parse::<Language>() else {
                 return -2;
             };
-            LanguageDisplayNames::try_new(prefs, options)
+            LanguageDisplayNames::try_new_unstable(&provider, prefs, options)
                 .ok()
                 .and_then(|d| d.of(language).map(|s| s.to_string()))
         }

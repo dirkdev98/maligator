@@ -155,7 +155,7 @@ interface CargoMetadata {
 }
 
 // The pinned toolchain's cargo needs its own rustc on PATH, which rustup proxies may not provide.
-function cargoMetadata(): CargoMetadata {
+function cargoMetadata(directory: string): CargoMetadata {
 	const cwd = path.join(root, "runtime/rust");
 	const cargo = execFileSync("rustup", ["which", "cargo"], {
 		cwd,
@@ -165,6 +165,8 @@ function cargoMetadata(): CargoMetadata {
 		cargo,
 		[
 			"metadata",
+			"--manifest-path",
+			path.join(root, directory, "Cargo.toml"),
 			"--format-version",
 			"1",
 			"--locked",
@@ -241,9 +243,10 @@ function rustSection(crates: ReadonlyArray<CargoPackage>): string {
 	const lines = [
 		"## Rust crates",
 		"",
-		"The released targets link these crates through `runtime/rust/Cargo.lock`. Each license",
-		"text below is followed by the crates that ship it; dual-licensed crates list every text they",
-		"provide, and the recipient may choose among the alternatives their license expression offers.",
+		"The released targets link these crates through `runtime/rust/Cargo.lock`, or data that",
+		"`runtime/intl-data` takes from them. Each license text below is followed by the crates that",
+		"ship it; dual-licensed crates list every text they provide, and the recipient may choose among",
+		"the alternatives their license expression offers.",
 		"",
 		"| Crate | Version | License |",
 		"| --- | --- | --- |",
@@ -328,7 +331,16 @@ const glibcSourceTable = [
 	),
 ].join("\n");
 
-const crates = linkedPackages(cargoMetadata());
+const linkedCrates = linkedPackages(cargoMetadata("runtime/rust"));
+const crates = [
+	...linkedCrates,
+	// The crates whose data the locale data files of a pack hold.
+	...linkedPackages(cargoMetadata("runtime/intl-data")).filter(
+		({ name, version }) =>
+			/^icu_\w+_data$/.test(name) &&
+			!linkedCrates.some((crate) => crate.name === name && crate.version === version),
+	),
+].sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
 function crateArchiveSection(
 	name: string,
 	component: (typeof components)["ada" | "ring"],

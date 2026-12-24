@@ -137,6 +137,33 @@ export function assertEvalRegexp(policy: EvalPolicy, regexp: boolean): void {
 	}
 }
 
+/** The languages a program offers besides English: locale tags, or every one the runtime has. */
+export type IntlLanguages = "all" | ReadonlyArray<string>;
+
+/** Whether `tag` is a language with an optional script, region and variants, in any case. */
+export function isLanguageTag(tag: string): boolean {
+	return /^[a-z]{2,3}(?:-[a-z]{4})?(?:-(?:[a-z]{2}|\d{3}))?(?:-(?:[a-z\d]{5,8}|\d[a-z\d]{3}))*$/i.test(
+		tag,
+	);
+}
+
+/** Tags in the case that locale data uses, each once: `PT-br` is `pt-BR`. */
+function canonicalLanguages(languages: IntlLanguages): IntlLanguages {
+	if (languages === "all") return languages;
+	const canonical = languages.map((tag) =>
+		tag
+			.toLowerCase()
+			.split("-")
+			.map((part, index) => {
+				if (index === 0) return part;
+				if (/^[a-z]{4}$/.test(part)) return part[0]!.toUpperCase() + part.slice(1);
+				return part.length === 2 ? part.toUpperCase() : part;
+			})
+			.join("-"),
+	);
+	return [...new Set(canonical)];
+}
+
 export interface ResolvedBuildConfig {
 	entry: string | undefined;
 	outputName: string | undefined;
@@ -147,7 +174,7 @@ export interface ResolvedBuildConfig {
 		realms: boolean;
 		regexp: boolean;
 		temporal: boolean;
-		intl: { enabled: boolean; features: Array<string>; languages: Array<string> };
+		intl: { enabled: boolean; features: Array<string>; languages: IntlLanguages };
 	};
 	ffi: Record<string, MaligatorFfiLibrary>;
 	/** Derived from the libraries' headers before compilation; empty until then. */
@@ -200,12 +227,11 @@ export function resolveBuildConfig(config: MaligatorBuildConfig): ResolvedBuildC
 			eval: evalPolicy,
 			realms: config.engine?.realms ?? false,
 			regexp,
-			// Temporal carries calendar and time-zone data, so product builds opt in.
-			temporal: config.engine?.temporal ?? false,
+			temporal: config.engine?.temporal ?? true,
 			intl: {
-				enabled: config.engine?.intl?.enabled ?? false,
+				enabled: config.engine?.intl?.enabled ?? true,
 				features: config.engine?.intl?.features ?? [],
-				languages: config.engine?.intl?.languages ?? [],
+				languages: canonicalLanguages(config.engine?.intl?.languages ?? []),
 			},
 		},
 		ffi: { ...(config.ffi ?? {}) },

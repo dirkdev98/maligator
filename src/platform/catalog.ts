@@ -205,12 +205,16 @@ const executionTypes: ReadonlyArray<PlatformTypeDefinition> = [
 			property(
 				"temporal",
 				boolean,
-				"Whether Temporal and its required data are enabled. Defaults to false.",
+				"Whether a program can use Temporal. Defaults to true.",
 			),
 			property(
 				"intl",
 				object([
-					property("enabled", boolean, "Whether Intl is enabled. Defaults to false."),
+					property(
+						"enabled",
+						boolean,
+						"Whether a program can use Intl. Defaults to true.",
+					),
 					property(
 						"features",
 						array(string),
@@ -218,8 +222,8 @@ const executionTypes: ReadonlyArray<PlatformTypeDefinition> = [
 					),
 					property(
 						"languages",
-						array(string),
-						"Requested locale selection. Defaults to an empty array. Unsupported locale selections are rejected by configuration validation.",
+						union(literal("all"), array(string)),
+						'Requested languages besides English, which is always available, or "all". Defaults to an empty array.',
 					),
 				]),
 				"Requested Intl policy after applying configuration defaults.",

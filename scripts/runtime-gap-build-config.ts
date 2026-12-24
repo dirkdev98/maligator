@@ -26,6 +26,7 @@ export function runtimeGapBuildConfig(
 					...(number ? (["number-format"] as const) : []),
 					...(datetime ? (["date-time-format"] as const) : []),
 				],
+				languages: "all",
 			},
 		},
 	});

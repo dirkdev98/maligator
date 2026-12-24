@@ -247,14 +247,20 @@ static bool intl_array_contains(MalVm *vm, MalArrayObject *array, u32 count, con
     return false;
 }
 
-// CLDR has no data for a 5-8 letter primary language. Canonicalization still
-// accepts it, while locale negotiation proceeds to the next requested language.
-static bool intl_has_service_language(const MalString *tag) {
-    return mal_string_length(tag) <= 3 || mal_string_code_unit_at(tag, 2) == '-' ||
-        mal_string_code_unit_at(tag, 3) == '-';
+/** The locale of the application that fits a canonical tag, with the tag's extensions, or null. */
+static MalString *intl_available_locale(MalVm *vm, const MalString *tag) {
+    bool unavailable;
+    return intl_call_locale_fn(vm, mal_i18n_available_locale, tag, &unavailable);
 }
 
-static MalArrayObject *intl_canonicalize_locale_list(MalVm *vm, MalValue locales, bool supported_only) {
+static MalString *intl_default_locale(MalVm *vm) {
+    char locale[64] = {0};
+    [[maybe_unused]] i32 length = mal_i18n_default_locale((uint8_t *) locale, (i32) sizeof(locale) - 1);
+    assert(length > 0 && length < (i32) sizeof(locale));
+    return mal_intrinsic_ascii(vm, locale);
+}
+
+static MalArrayObject *intl_canonicalize_locale_list(MalVm *vm, MalValue locales, bool available_only) {
     if (mal_value_is_null(locales)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "locale list cannot be null");
         return nullptr;
@@ -271,7 +277,7 @@ static MalArrayObject *intl_canonicalize_locale_list(MalVm *vm, MalValue locales
         MalString *canonical = intl_canonicalize(vm, tag);
         if (canonical == nullptr) goto failed;
         roots[2] = mal_value_from_string(canonical);
-        if (!supported_only || intl_has_service_language(canonical))
+        if (!available_only || intl_available_locale(vm, canonical) != nullptr)
             intl_array_push(vm, mal_value_to_array_object(roots[1]), 0, roots[2]);
         goto done;
     }
@@ -303,8 +309,8 @@ static MalArrayObject *intl_canonicalize_locale_list(MalVm *vm, MalValue locales
         MalString *canonical = intl_canonicalize(vm, mal_value_to_string(roots[2]));
         if (canonical == nullptr) goto failed;
         roots[2] = mal_value_from_string(canonical);
-        if ((!supported_only || intl_has_service_language(canonical)) &&
-            !intl_array_contains(vm, mal_value_to_array_object(roots[1]), count, canonical))
+        if ((!available_only || intl_available_locale(vm, canonical) != nullptr) &&
+            !intl_array_contains(vm, mal_value_to_array_object(roots[1]), count, mal_value_to_string(roots[2])))
             intl_array_push(vm, mal_value_to_array_object(roots[1]), count++, roots[2]);
     }
  done:
@@ -1173,7 +1179,7 @@ static bool intl_check_locale_matcher(MalVm *vm, MalValue options) {
 /**
  * Shared `<Service>.supportedLocalesOf(locales, options)`: CanonicalizeLocaleList
  * then validate the options bag (null -> TypeError; localeMatcher validated).
- * Keep canonical request order among the languages available to ICU.
+ * Keep canonical request order among the locales of the application.
  */
 static MalValue intl_supported_locales_of_impl(MalVm *vm, const MalValue *args, i32 arg_count) {
     MalArrayObject *result = intl_canonicalize_locale_list(vm, arg_count >= 1 ? args[0] : mal_value_new_undefined(), true);
@@ -1191,35 +1197,34 @@ static MalValue intl_supported_locales_of_impl(MalVm *vm, const MalValue *args, 
     return mal_value_from_array_object(result);
 }
 
-/** ResolveLocale (simplified): the first canonical requested locale, else "en-US". */
+/** ResolveLocale (simplified): the first requested locale the application has, else its default. */
 static MalString *intl_resolve_locale(MalVm *vm, MalValue locales) {
-    if (mal_value_is_undefined(locales)) {
-        return mal_intrinsic_ascii(vm, "en-US");
-    }
+    if (mal_value_is_undefined(locales)) return intl_default_locale(vm);
+    MalString *requested;
     if (mal_value_is_string(locales)) {
-        MalString *tag = intl_canonicalize(vm, mal_value_to_string(locales));
-        return tag == nullptr || intl_has_service_language(tag) ? tag : mal_intrinsic_ascii(vm, "en-US");
-    }
-    if (mal_value_is_intl_object(locales) &&
+        requested = intl_canonicalize(vm, mal_value_to_string(locales));
+        if (requested == nullptr) return nullptr;
+    } else if (mal_value_is_intl_object(locales) &&
         mal_value_to_intl_object(locales)->kind == MAL_INTL_LOCALE) {
-        MalString *tag = mal_value_to_string(mal_value_to_intl_object(locales)->data);
-        return intl_has_service_language(tag) ? tag : mal_intrinsic_ascii(vm, "en-US");
+        requested = mal_value_to_string(mal_value_to_intl_object(locales)->data);
+    } else {
+        MalArrayObject *list = intl_canonicalize_locale_list(vm, locales, true);
+        if (list == nullptr) return nullptr;
+        MalValue first;
+        if (!mal_array_object_dense_get(list, 0, &first) || !mal_value_is_string(first)) return intl_default_locale(vm);
+        requested = mal_value_to_string(first);
     }
-
-    MalArrayObject *list = intl_canonicalize_locale_list(vm, locales, true);
-    if (list == nullptr) {
-        return nullptr;
-    }
-    MalValue first;
-    if (mal_array_object_dense_get(list, 0, &first) && mal_value_is_string(first)) {
-        return mal_value_to_string(first);
-    }
-    return mal_intrinsic_ascii(vm, "en-US");
+    MalString *available = intl_available_locale(vm, requested);
+    return available == nullptr ? intl_default_locale(vm) : available;
 }
 
+/** Case mapping needs no locale data, so it follows the first requested locale even when the application lacks it. */
 static bool intl_case_locale(MalVm *vm, MalValue locales, MalUnicodeLocale *locale) {
-    MalString *tag = intl_resolve_locale(vm, locales);
-    if (tag == nullptr) return false;
+    MalArrayObject *list = intl_canonicalize_locale_list(vm, locales, false);
+    if (list == nullptr) return false;
+    MalValue first;
+    MalString *tag = mal_array_object_dense_get(list, 0, &first) && mal_value_is_string(first)
+        ? mal_value_to_string(first) : intl_default_locale(vm);
     const c16 *units = mal_string_code_units(tag);
     usize length = mal_string_length(tag);
     *locale = MAL_UNICODE_LOCALE_ROOT;
@@ -1845,63 +1850,6 @@ static MalValue intl_formatted_result(MalVm *vm, const c16 *units, usize length,
 /** signDisplay values in FFI-code order (mirrors mal_i18n.h / SignDisplay in lib.rs). */
 static const char *const INTL_SIGN_DISPLAYS[] = {"auto", "never", "always", "exceptZero", "negative"};
 
-typedef enum IntlSignTag { INTL_SIGN_NONE, INTL_SIGN_POSITIVE, INTL_SIGN_NEGATIVE } IntlSignTag;
-
-/**
- * Mirrors fixed_decimal's Decimal::apply_sign_display for the two non-finite
- * shapes the Rust formatter never sees (NaN, +/-Infinity): NaN has no sign and
- * counts as zero-valued (so exceptZero/negative suppress it like a
- * rounded-to-zero value), while Infinity's sign follows the input's sign bit
- * and never counts as zero.
- */
-static IntlSignTag intl_apply_sign_display(i32 sign_display_code, IntlSignTag sign, bool is_zero) {
-    switch (sign_display_code) {
-        case 1: // never
-            return INTL_SIGN_NONE;
-        case 2: // always
-            return sign == INTL_SIGN_NEGATIVE ? INTL_SIGN_NEGATIVE : INTL_SIGN_POSITIVE;
-        case 3: // exceptZero
-            if (is_zero) {
-                return INTL_SIGN_NONE;
-            }
-            return sign == INTL_SIGN_NEGATIVE ? INTL_SIGN_NEGATIVE : INTL_SIGN_POSITIVE;
-        case 4: // negative
-            if (sign != INTL_SIGN_NEGATIVE || is_zero) {
-                return INTL_SIGN_NONE;
-            }
-            return INTL_SIGN_NEGATIVE;
-        default: // auto
-            return sign == INTL_SIGN_NEGATIVE ? INTL_SIGN_NEGATIVE : INTL_SIGN_NONE;
-    }
-}
-
-/** Locale-agnostic ±∞ / NaN rendering for non-finite inputs (en symbols), honoring signDisplay. */
-static MalValue intl_nonfinite_number(MalVm *vm, f64 number, i32 sign_display_code) {
-    if (isnan(number)) {
-        IntlSignTag tag = intl_apply_sign_display(sign_display_code, INTL_SIGN_NONE, true);
-        c16 units[4];
-        usize n = 0;
-        if (tag == INTL_SIGN_POSITIVE) {
-            units[n++] = '+';
-        }
-        units[n++] = 'N';
-        units[n++] = 'a';
-        units[n++] = 'N';
-        return mal_value_from_string(mal_string_new_copy(&vm->heap, units, n));
-    }
-    IntlSignTag start = number < 0 ? INTL_SIGN_NEGATIVE : INTL_SIGN_NONE;
-    IntlSignTag tag = intl_apply_sign_display(sign_display_code, start, false);
-    c16 units[2];
-    usize n = 0;
-    if (tag == INTL_SIGN_NEGATIVE) {
-        units[n++] = '-';
-    } else if (tag == INTL_SIGN_POSITIVE) {
-        units[n++] = '+';
-    }
-    units[n++] = 0x221E; // U+221E INFINITY
-    return mal_value_from_string(mal_string_new_copy(&vm->heap, units, n));
-}
-
 typedef struct IntlNumericInput {
     MalI18nNumericOperand operand;
     byte *allocation;
@@ -2038,7 +1986,7 @@ static MalValue intl_number_format_render(MalVm *vm, MalValue owner, MalValue in
     return result;
 }
 
-static MalValue intl_number_format_default_en_us(MalVm *vm, f64 number) {
+static MalValue intl_number_format_default(MalVm *vm, f64 number) {
     byte text[128];
     usize length;
     if (number == 0 && signbit(number)) {
@@ -2063,7 +2011,7 @@ static MalValue intl_number_format_default_en_us(MalVm *vm, f64 number) {
         }
     }
     byte out[512];
-    i32 n = mal_i18n_number_format_default_en_us(text, length, out, (i32) sizeof(out));
+    i32 n = mal_i18n_number_format_default(text, length, out, (i32) sizeof(out));
     if (n < 0) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "could not format number");
         return mal_value_new_undefined();
@@ -2076,7 +2024,7 @@ static MalValue intl_number_format_default_en_us(MalVm *vm, f64 number) {
         mal_vm_throw_allocation_error(vm);
         return mal_value_new_undefined();
     }
-    if (mal_i18n_number_format_default_en_us(text, length, big, n) != n) {
+    if (mal_i18n_number_format_default(text, length, big, n) != n) {
         free(big);
         mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "could not format number");
         return mal_value_new_undefined();
@@ -2326,11 +2274,8 @@ static MalValue intl_number_format_supported_locales_of(MalVm *vm, MalValue this
 
 
 static MalValue intl_number_format_to_locale_string(MalVm *vm, f64 number, MalValue locales, MalValue options) {
-    if (mal_value_is_undefined(locales) && mal_value_is_undefined(options)) {
-        if (!isfinite(number)) {
-            return intl_nonfinite_number(vm, number, 0);
-        }
-        return intl_number_format_default_en_us(vm, number);
+    if (mal_value_is_undefined(locales) && mal_value_is_undefined(options) && isfinite(number)) {
+        return intl_number_format_default(vm, number);
     }
     MalValue ctor_args[2] = {locales, options};
     MalValue nf = intl_number_format_constructor(vm, mal_value_new_undefined(), ctor_args, 2, mal_value_new_undefined(), mal_value_new_undefined());
@@ -2805,14 +2750,13 @@ static MalValue intl_date_time_format_to_locale_string(MalVm *vm, f64 time_value
         return mal_value_from_string(mal_intrinsic_ascii(vm, "Invalid Date"));
     }
     if (mal_value_is_undefined(locales) && mal_value_is_undefined(options)) {
-        // The implementation's default locale is the intrinsic en-US atom.
         // With both inputs undefined CanonicalizeLocaleList and GetOption have
         // no observable user-code seams, so skip their transient list/options
         // work and use the per-method default DateTimeFormat plan directly.
         i32 date_code = which == 2 ? -1 : 2;
         i32 time_code = which == 1 ? -1 : 2;
         return intl_datetime_format_epoch(
-            vm, mal_intrinsic_ascii(vm, "en-US"), time_value, date_code, time_code, nullptr, nullptr);
+            vm, intl_default_locale(vm), time_value, date_code, time_code, nullptr, nullptr);
     }
     MalValue roots[] = {locales, options, mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;

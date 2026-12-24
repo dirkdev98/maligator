@@ -14,7 +14,7 @@ export function buildConfig(program: Program) {
 			realms: program.engine?.realms ?? false,
 			regexp: true,
 			temporal: program.engine?.temporal ?? false,
-			intl: { enabled: program.engine?.intl ?? false },
+			intl: { enabled: program.engine?.intl ?? false, languages: "all" },
 		},
 	};
 }

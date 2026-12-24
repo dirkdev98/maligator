@@ -251,11 +251,29 @@ selects a component from the globals and members the program uses
 (`src/driver/image/installers.ts`, `src/compiler/member-installers.ts`), and realm
 initialization installs it before the primordials lock
 (`runtime/src/language_components.h`). Runtime eval and a global object handed to
-unknown code keep every component the engine policy allows; a member read by an unknown
-key retains Temporal and the services behind the locale-sensitive methods. Without a
-component, those methods use the locale-insensitive behaviour ECMA-402 allows.
+unknown code keep every component the engine policy allows. Without a component, the
+locale-sensitive methods use the locale-insensitive behaviour ECMA-402 allows.
 
-The same manifest selects optional intrinsic families such as Date and Map. A
+The Rust archive holds no locale data. A pack has it as files under `intl/`, one per group
+of services that read the same data and per language, with `und` files for what belongs
+to no language, such as the root collation and digits. `runtime/intl-data` writes them
+from ICU4X's data crates, which its `Cargo.lock` pins, and from the CLDR tables beside its
+source. Pack preparation runs it, since the files are some 14 MB that follow from those
+inputs, and it fails when the runtime can ask for data that no file has
+(`runtime/rust/src/intl_data_markers.rs` lists what that is).
+
+A link that includes an Intl service selects the files of its services and of
+`engine.intl.languages`, checks them against `intl/index.json` and puts them in one
+constant object, `mal_intl_data`. The manifest of a pack lists only the index, so a build
+opens no file of a language or service that the program doesn't link, and a program
+without Intl opens none. The product records the digest of the selected data: other data
+links the product again and leaves the compiled code as it is, and a damaged file fails
+the build before it replaces the executable. The runtime reads the data in place through
+ICU4X's buffer provider (`runtime/rust/src/intl_data.rs`).
+
+To look at the files, run `node scripts/generate-intl-data.ts <new directory>`.
+
+The driver also selects optional intrinsic families such as Date and Map. A
 closed program with locked primordials and runtime eval and realms disabled can
 omit families its source and host installers cannot reach. For example, filesystem
 Stats retains Date because it produces Date objects. A linked Date keeps the

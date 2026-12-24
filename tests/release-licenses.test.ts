@@ -19,6 +19,8 @@ test("records staged variant files and release metadata", () => {
 		missingReleaseLicenses([
 			"lib/mutable-realms-eval/libmal_runtime.a",
 			"objects/locked-realms/pack_main.o",
+			"intl/index.json",
+			"intl/date/en.postcard",
 			"locked-realms-eval.json",
 			"runtime.json",
 			"node_modules/@maligator/runtime-linux-x64/package.json",

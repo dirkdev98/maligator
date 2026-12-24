@@ -1,4 +1,5 @@
 use alloc::{boxed::Box, format, string::String};
+use crate::intl_data::{service, Linked};
 use crate::intl_decimal::{supports_digits, DecimalProvider};
 use core::fmt;
 use icu_decimal::input::Decimal;
@@ -8,6 +9,8 @@ use icu_provider::prelude::*;
 use writeable::Writeable;
 
 use crate::intl::parse_locale;
+
+const DATA: Linked<service::RelativeTimeFormat> = Linked::new();
 
 type Patterns = DataPayload<ErasedMarker<RelativeTimePatternData<'static>>>;
 
@@ -24,7 +27,7 @@ struct RelativeTimePlan {
 
 impl RelativeTimePlan {
     fn heap_bytes(&self) -> usize {
-        // Compiled unit/decimal/plural payloads borrow static provider data.
+        // Unit, decimal and plural payloads borrow the linked locale data.
         core::mem::size_of::<Self>() + self.locale.capacity() + self.numbering_system.as_str().len()
     }
 
@@ -34,7 +37,7 @@ impl RelativeTimePlan {
                 ($marker:ty) => {{
                     let locale = <$marker>::make_locale(self.prefs.locale_preferences);
                     let response: DataResponse<$marker> =
-                        icu_experimental::provider::Baked.load(DataRequest {
+                        DATA.load(DataRequest {
                             id: DataIdentifierBorrowed::for_locale(&locale),
                             ..Default::default()
                         })?;
@@ -117,7 +120,7 @@ pub unsafe extern "C" fn mal_i18n_relative_time_new(
     if let Some(system) = explicit {
         prefs.numbering_system = Some(system);
     }
-    let provider = DecimalProvider::default();
+    let provider = DecimalProvider::<service::RelativeTimeFormat>::new();
     let Ok(decimal) = icu_decimal::DecimalFormatter::try_new_unstable(
         &provider,
         (&prefs).into(),
@@ -125,7 +128,7 @@ pub unsafe extern "C" fn mal_i18n_relative_time_new(
     ) else {
         return core::ptr::null_mut();
     };
-    let Ok(plurals) = icu_plurals::PluralRules::try_new_cardinal((&prefs).into()) else {
+    let Ok(plurals) = icu_plurals::PluralRules::try_new_cardinal_unstable(&DATA, (&prefs).into()) else {
         return core::ptr::null_mut();
     };
     let Some(numbering_system) = provider.numbering_system.into_inner() else {

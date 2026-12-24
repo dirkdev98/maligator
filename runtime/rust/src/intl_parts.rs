@@ -57,21 +57,58 @@ impl Sink<'_> {
         }
         self.start = self.written;
     }
+    /// Starts a part and returns the one it interrupts, or `None` when it changes nothing.
+    /// Kept out of line, like `leave`, because every use compiles its own copy of `tagged`.
+    #[inline(never)]
+    pub(super) fn enter(&mut self, kind: i32, unit: i32) -> Option<(i32, i32)> {
+        if !self.track || (kind, unit) == (self.kind, self.unit) {
+            return None;
+        }
+        self.flush();
+        Some((core::mem::replace(&mut self.kind, kind), core::mem::replace(&mut self.unit, unit)))
+    }
+    #[inline(never)]
+    pub(super) fn leave(&mut self, interrupted: Option<(i32, i32)>) {
+        if let Some((kind, unit)) = interrupted {
+            self.flush();
+            self.kind = kind;
+            self.unit = unit;
+        }
+    }
     pub(super) fn tagged(
         &mut self,
         kind: i32,
         write: impl FnOnce(&mut Self) -> fmt::Result,
     ) -> fmt::Result {
-        if !self.track || kind == self.kind {
-            return write(self);
-        }
-        self.flush();
-        let previous = self.kind;
-        self.kind = kind;
+        let interrupted = self.enter(kind, self.unit);
         write(self)?;
-        self.flush();
-        self.kind = previous;
+        self.leave(interrupted);
         Ok(())
+    }
+    #[inline(never)]
+    fn enter_part(&mut self, part: writeable::Part) -> Option<(i32, i32)> {
+        if part.category == "mal-duration-unit" {
+            let unit = DURATION_UNITS.iter().position(|&name| name == part.value);
+            return self.enter(self.kind, unit.map_or(-1, |unit| unit as i32));
+        }
+        let kind = if part == UNIT_LABEL {
+            10
+        } else if part == icu_decimal::parts::INTEGER {
+            1
+        } else if part == icu_decimal::parts::GROUP {
+            2
+        } else if part == icu_decimal::parts::DECIMAL {
+            3
+        } else if part == icu_decimal::parts::FRACTION {
+            4
+        } else if part == icu_decimal::parts::MINUS_SIGN {
+            5
+        } else if part == icu_decimal::parts::PLUS_SIGN {
+            6
+        } else {
+            return None;
+        };
+        self.enter(kind, self.unit)
     }
 }
 impl fmt::Write for Sink<'_> {
@@ -141,38 +178,9 @@ impl PartsWrite for Sink<'_> {
         part: writeable::Part,
         mut write: impl FnMut(&mut Self) -> fmt::Result,
     ) -> fmt::Result {
-        if !self.track {
-            return write(self);
-        }
-        if part.category == "mal-duration-unit" {
-            self.flush();
-            let previous = self.unit;
-            self.unit = DURATION_UNITS
-                .iter()
-                .position(|&name| name == part.value)
-                .map_or(-1, |unit| unit as i32);
-            write(self)?;
-            self.flush();
-            self.unit = previous;
-            return Ok(());
-        }
-        let kind = if part == UNIT_LABEL {
-            10
-        } else if part == icu_decimal::parts::INTEGER {
-            1
-        } else if part == icu_decimal::parts::GROUP {
-            2
-        } else if part == icu_decimal::parts::DECIMAL {
-            3
-        } else if part == icu_decimal::parts::FRACTION {
-            4
-        } else if part == icu_decimal::parts::MINUS_SIGN {
-            5
-        } else if part == icu_decimal::parts::PLUS_SIGN {
-            6
-        } else {
-            return write(self);
-        };
-        self.tagged(kind, |sink| write(sink))
+        let interrupted = if self.track { self.enter_part(part) } else { None };
+        write(self)?;
+        self.leave(interrupted);
+        Ok(())
     }
 }

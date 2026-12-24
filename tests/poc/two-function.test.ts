@@ -101,6 +101,7 @@ function runtimelessPack(
 			linkInputs: [],
 			linkArgs: [],
 			installers: INSTALLERS.map(({ name }) => name),
+			intlData: { path: "intl/index.json", size: 0, sha256: "0".repeat(64) },
 			files: [],
 			...target,
 		}),

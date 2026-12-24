@@ -26,7 +26,12 @@ describe("Locale comparison of substrings", () => {
 				outDir,
 				mainFile: HOST_MAIN,
 				config: resolveBuildConfig({
-					engine: { primordials, eval: false, realms: false, intl: { enabled: true } },
+					engine: {
+						primordials,
+						eval: false,
+						realms: false,
+						intl: { enabled: true, languages: ["sv", "tr"] },
+					},
 				}),
 				environment: { ...process.env, MAL_PERF_STATS: "1" },
 			});

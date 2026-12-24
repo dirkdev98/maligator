@@ -37,7 +37,7 @@ export function linuxPackBaseline(target: LinuxPackTarget): {
 	};
 }
 
-export const PACK_MANIFEST_SCHEMA = 4;
+export const PACK_MANIFEST_SCHEMA = 5;
 
 /**
  * The headers C bindings compile against, in a directory of their own: a binding that
@@ -98,6 +98,11 @@ export interface PackManifest extends PackRecipe {
 	 */
 	readonly installers: ReadonlyArray<string>;
 	/**
+	 * The index of the pack's locale data, apart from `files` because a build reads it, and
+	 * the files it lists, only for a program that links an Intl service.
+	 */
+	readonly intlData: PackFile;
+	/**
 	 * The runtime compiler component, which only eval-enabled links add: its archive,
 	 * one of the pack's files, the compiler revision whose frontend it embeds, and the
 	 * installers its private realm needs from the program's table.
@@ -144,6 +149,7 @@ export type ResolvedPack<Manifest extends PackManifest> = Omit<
 	Manifest,
 	keyof PackRecipe
 > & {
+	readonly directory: string;
 	readonly recipe: PackRecipe;
 	readonly linkInputs: ReadonlyArray<string>;
 	readonly linkArgs: ReadonlyArray<string>;
@@ -166,7 +172,7 @@ type PackCounter = "packFilesVerified" | "packBytesVerified" | "packFilesTrusted
  * so that a later build trusts a file that has not been written since instead of
  * hashing it again, as the store's own `unchangedSince` rule allows.
  */
-interface PackTrust {
+export interface PackTrust {
 	readonly store: Store;
 	count?(counter: PackCounter, amount: number): void;
 }
@@ -197,11 +203,8 @@ export function readVerifiedPack(
 	const verified = verifyPackFiles(file, pack, trust);
 	return {
 		pack: resolvePack(file, pack) as RuntimePack,
-		changedFile() {
-			for (const operand in verified)
-				if (!matchesPackIdentity(operand, verified[operand]!.identity)) return operand;
-			if (!matchesPackIdentity(file, identity)) return file;
-		},
+		changedFile: () =>
+			verified.changedFile() ?? (matchesPackIdentity(file, identity) ? undefined : file),
 	};
 }
 
@@ -253,6 +256,7 @@ export function resolvePack<Manifest extends PackManifest>(
 	const { linkInputs, linkArgs, files, ...metadata } = pack;
 	return {
 		...metadata,
+		directory,
 		...(pack.runtimeCompiler === undefined
 			? {}
 			: {
@@ -291,7 +295,7 @@ function verifyPackFiles(
 	manifest: string,
 	pack: PackManifest,
 	trust?: PackTrust,
-): TrustedFiles {
+): VerifiedFiles {
 	const listed = new Set(pack.files.map((entry) => entry.path));
 	const inputs = [
 		...pack.linkInputs,
@@ -307,11 +311,32 @@ function verifyPackFiles(
 	const key = createHash("sha256")
 		.update(`${path.resolve(manifest)}\0${pack.identity}`)
 		.digest("hex");
-	const directory = path.dirname(path.resolve(manifest));
-	const recorded = trust?.store.getLocal<TrustedFiles>("pack-files", key);
+	return verifyFiles(
+		path.dirname(path.resolve(manifest)),
+		pack.files,
+		trust && { ...trust, key },
+	);
+}
+
+interface VerifiedFiles {
+	/** The first file that was written since it was verified. */
+	readonly changedFile: () => string | undefined;
+}
+
+/**
+ * Throws, naming the file, unless each of `files` in the pack at `directory` holds its
+ * recorded bytes. `key` names the record of a trusted list: a list that changes needs
+ * another, since a record vouches for every file it holds from the time it was written.
+ */
+export function verifyFiles(
+	directory: string,
+	files: ReadonlyArray<PackFile>,
+	trust?: PackTrust & { readonly key: string },
+): VerifiedFiles {
+	const recorded = trust?.store.getLocal<TrustedFiles>("pack-files", trust.key);
 	const trusted: TrustedFiles = {};
 	let verified = 0;
-	for (const entry of pack.files) {
+	for (const entry of files) {
 		const file = path.join(directory, entry.path);
 		const known = recorded?.value[file];
 		if (
@@ -339,8 +364,13 @@ function verifyPackFiles(
 		verified++;
 	}
 	if (trust !== undefined && verified > 0)
-		trust.store.putLocal("pack-files", key, trusted);
-	return trusted;
+		trust.store.putLocal("pack-files", trust.key, trusted);
+	return {
+		changedFile: () =>
+			Object.keys(trusted).find(
+				(file) => !matchesPackIdentity(file, trusted[file]!.identity),
+			),
+	};
 }
 
 function isRuntimePack(value: unknown): value is DarwinPackManifest | LinuxPackManifest {
@@ -364,6 +394,7 @@ function isRuntimePack(value: unknown): value is DarwinPackManifest | LinuxPackM
 		!Array.isArray(pack.linkArgs) ||
 		!pack.linkArgs.every(isLinkArg) ||
 		!isStringArray(pack.installers) ||
+		!isPackFile(pack.intlData) ||
 		(pack.runtimeCompiler !== undefined &&
 			(pack.realmsEnabled !== true || !isRuntimeCompiler(pack.runtimeCompiler))) ||
 		!Array.isArray(pack.files) ||

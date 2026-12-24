@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { INTL_DATA_DIRECTORY } from "../src/driver/intl-data.ts";
 import { PACK_TARGETS } from "../src/driver/pack.ts";
 import { LINKER_EXECUTABLE, LLVM_SOURCE, MACOS_BUILTINS } from "../src/linker-release.ts";
 import { PLATFORM_MODULES } from "../src/platform/catalog.ts";
@@ -144,7 +145,7 @@ export const releaseLicenseComponents = {
 	},
 	cldr: {
 		title: "Unicode CLDR",
-		version: "revisions in runtime/rust/src/intl_*.rs headers",
+		version: "revisions in the headers of the tables in runtime/intl-data/src",
 		source: "Unicode CLDR and cldr-json",
 		license: "Unicode-3.0",
 	},
@@ -296,6 +297,11 @@ const packFiles: ReadonlyMap<string, FileRecord> = new Map<string, FileRecord>([
 	]),
 ]);
 
+const intlDataRecord: FileRecord = [
+	["maligator", "crates", "cldr"],
+	"runtime/intl-data and the data crates in its Cargo.lock",
+];
+
 const runtimeMetadata: ReadonlyMap<string, FileRecord> = new Map(
 	[RUNTIME_PACKAGE_MANIFEST, ...variantNames.map((name) => `${name}.json`)].map(
 		(file): [string, FileRecord] => [file, [["maligator"], "scripts/release-runtime.ts"]],
@@ -329,6 +335,7 @@ const runtimePackagePrefixes = PACK_TARGETS.map(
 );
 
 function runtimeFileRecord(file: string): FileRecord | undefined {
+	if (file.startsWith(`${INTL_DATA_DIRECTORY}/`)) return intlDataRecord;
 	const direct = runtimeMetadata.get(file) ?? packFiles.get(file);
 	if (direct !== undefined) return direct;
 	const parts = file.split("/");

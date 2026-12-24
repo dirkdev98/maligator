@@ -7,7 +7,7 @@ const digest = "4ad27e2439638ffb5344772c8d3dc8502c94f3c898b9bf9ce1a2fe092ce082d8
 const [input, output] = process.argv.slice(2);
 if (input === undefined || output === undefined) {
 	throw new Error(
-		"Usage: node scripts/generate-intl-digit-data.ts <numberingSystems.json> <output.rs>",
+		"Usage: node scripts/generate-intl-digit-data.ts <numberingSystems.json> <runtime/intl-data/src/digits.rs>",
 	);
 }
 const bytes = readFileSync(input);

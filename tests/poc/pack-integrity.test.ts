@@ -87,6 +87,7 @@ function linuxPack() {
 			linkInputs: [relative(files.startup), relative(files.archive)],
 			linkArgs: ["--as-needed", { file: relative(files.stub) }],
 			installers: [],
+			intlData: { path: "intl/index.json", size: 0, sha256: "0".repeat(64) },
 			files: Object.values(files).map((file) => packFile(directory, relative(file))),
 		}),
 	);

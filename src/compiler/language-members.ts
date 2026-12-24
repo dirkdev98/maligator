@@ -1,5 +1,6 @@
 import { forEachValueOperand, GlobalRead, Op } from "./ir.ts";
 import type { FamilyIr, OperandSlot } from "./ir.ts";
+import { literalLocales } from "./literal-locales.ts";
 import {
 	affectsInstallers,
 	CONSOLE_JSON_FORMAT,
@@ -72,6 +73,7 @@ export function languageMembers(ir: FamilyIr): ReadonlyArray<LanguageMember> {
 	for (const name of namespaceReads(ir, performances, true))
 		if (name === null || !PERFORMANCE_CLOCK.has(name)) members.add(PERFORMANCE_ENTRIES);
 	if (consoles.size > 0 && mayFormatJson(ir, consoles)) members.add(CONSOLE_JSON_FORMAT);
+	for (const locale of literalLocales(ir)) members.add(locale);
 	return [...members];
 }
 

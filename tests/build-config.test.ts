@@ -31,7 +31,7 @@ describe("resolveBuildConfig defaults", () => {
 		const config = resolveBuildConfig({});
 		expect(config.engine.primordials).toBe("locked");
 		expect(config.engine.eval).toBe(false);
-		expect(config.engine.intl.enabled).toBe(false);
+		expect(config.engine.intl).toEqual({ enabled: true, features: [], languages: [] });
 		expect(config.modules.aliases).toEqual({});
 		expect(config.modules.conditions).toEqual(["maligator", "node"]);
 	});
@@ -47,9 +47,11 @@ describe("resolveBuildConfig defaults", () => {
 		);
 	});
 
-	it("defaults Temporal OFF and honors an explicit opt-in", () => {
-		expect(resolveBuildConfig({}).engine.temporal).toBe(false);
-		expect(resolveBuildConfig({ engine: { temporal: true } }).engine.temporal).toBe(true);
+	it("defaults Temporal ON and honors an explicit opt-out", () => {
+		expect(resolveBuildConfig({}).engine.temporal).toBe(true);
+		expect(resolveBuildConfig({ engine: { temporal: false } }).engine.temporal).toBe(
+			false,
+		);
 	});
 
 	it("honors explicit values", () => {
@@ -196,22 +198,35 @@ export default defineBuild({ entry: "src/main.ts", engine: { regexp: false } } s
 		);
 	});
 
-	it("hard-errors on locale subsetting (not yet supported)", async () => {
+	it("takes languages in any case, each once", async () => {
 		const dir = tmpdir();
 		writeConfig(
 			dir,
-			JSON.stringify({ engine: { intl: { enabled: true, languages: ["en"] } } }),
+			JSON.stringify({
+				engine: { intl: { languages: ["nl", "PT-br", "zh-hant-tw", "pt-BR"] } },
+			}),
 		);
-		await expect(load(dir)).rejects.toThrow(/locale subsetting.*not yet supported/);
+		expect((await load(dir)).engine.intl.languages).toEqual([
+			"nl",
+			"pt-BR",
+			"zh-Hant-TW",
+		]);
 	});
 
-	it("allows languages when Intl is disabled (irrelevant, no error)", async () => {
+	it.each([
+		["en_US", /'engine\.intl\.languages': 'en_US' is not a language tag/],
+		["de-u-nu-latn", /'de-u-nu-latn' is not a language tag/],
+		["all", /"all" replaces the list/],
+	])("rejects the language '%s' in a list", async (tag, message) => {
 		const dir = tmpdir();
-		writeConfig(
-			dir,
-			JSON.stringify({ engine: { intl: { enabled: false, languages: ["en"] } } }),
-		);
-		expect((await load(dir)).engine.intl.enabled).toBe(false);
+		writeConfig(dir, JSON.stringify({ engine: { intl: { languages: [tag] } } }));
+		await expect(load(dir)).rejects.toThrow(message);
+	});
+
+	it("rejects a language setting that is neither a list nor all of them", async () => {
+		const dir = tmpdir();
+		writeConfig(dir, JSON.stringify({ engine: { intl: { languages: "nl" } } }));
+		await expect(load(dir)).rejects.toThrow(/an array of language tags or "all"/);
 	});
 
 	it("hard-errors on an unknown intl.features service name", async () => {

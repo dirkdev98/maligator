@@ -92,7 +92,7 @@ describe("development builds", () => {
 				`export default {
 					entry: "main.mjs",
 					outputName: "components",
-					engine: { eval: ${evalEnabled}, regexp: true, temporal: true, intl: { enabled: true } },
+					engine: { eval: ${evalEnabled}, regexp: true, temporal: true, intl: { languages: ["de"] } },
 				};\n`,
 			);
 			writeFileSync(

@@ -1,3 +1,5 @@
+use super::NUMBERS;
+use crate::intl_data::{service, Linked};
 use crate::intl_parts::Sink;
 use core::fmt::{self, Write};
 use fixed_decimal::{Decimal, Sign};
@@ -11,7 +13,6 @@ use icu_experimental::dimension::provider::currency::{
     patterns::CurrencyPatternsDataV1,
     symbols::{CurrencyDecimalSymbolsV1, CurrencySymbolsV1},
 };
-use icu_experimental::provider::Baked;
 use icu_pattern::{DoublePlaceholderKey, DoublePlaceholderPattern, PatternItem};
 use icu_plurals::{PluralOperands, PluralRules};
 use icu_provider::prelude::*;
@@ -26,9 +27,9 @@ pub unsafe extern "C" fn mal_i18n_currency_digits(code: *const u8) -> i32 {
     let Some(currency) = (unsafe { parse_code(code) }) else {
         return 2;
     };
-    let fractions: DataResponse<CurrencyFractionsV1> = Baked
+    let fractions: DataResponse<CurrencyFractionsV1> = NUMBERS
         .load(Default::default())
-        .expect("baked currency fractions");
+        .expect("linked currency fractions");
     i32::from(fractions.payload.get().resolve(currency).digits)
 }
 
@@ -37,12 +38,12 @@ fn optional<M: DataMarker>(
     attributes: &DataMarkerAttributes,
 ) -> Result<Option<DataPayload<M>>, DataError>
 where
-    Baked: DataProvider<M>,
+    Linked<service::NumberFormat>: DataProvider<M>,
 {
     let mut request = DataRequest::default();
     request.id = DataIdentifierBorrowed::for_marker_attributes_and_locale(attributes, locale);
     request.metadata.silent = true;
-    Ok(Baked
+    Ok(NUMBERS
         .load(request)
         .allow_identifier_not_found()?
         .map(|response| response.payload))
@@ -95,7 +96,7 @@ impl CurrencyFormat {
                 &locale,
                 DataMarkerAttributes::from_str_or_panic(iso.as_str()),
             )?;
-            let patterns = Baked
+            let patterns = NUMBERS
                 .load(DataRequest {
                     id: DataIdentifierBorrowed::for_locale(&locale),
                     ..Default::default()
@@ -103,7 +104,7 @@ impl CurrencyFormat {
                 .payload;
             let mut plural_prefs = icu_plurals::PluralRulesPreferences::default();
             plural_prefs.locale_preferences = prefs.locale_preferences;
-            let plurals = PluralRules::try_new_cardinal(plural_prefs)?;
+            let plurals = PluralRules::try_new_cardinal_unstable(&NUMBERS, plural_prefs)?;
             CurrencyData::Name(patterns, names, plurals)
         } else {
             let symbol = if display == 0 {
@@ -120,9 +121,9 @@ impl CurrencyFormat {
                 )?
             };
             if symbol.as_ref().is_some_and(|s| s.get().as_str().is_empty()) {
-                CurrencyData::Hidden(super::localized(&Baked, prefs)?)
+                CurrencyData::Hidden(super::localized(&NUMBERS, prefs)?)
             } else {
-                CurrencyData::Symbol(super::localized(&Baked, prefs)?, symbol)
+                CurrencyData::Symbol(super::localized(&NUMBERS, prefs)?, symbol)
             }
         };
         Ok(Self {

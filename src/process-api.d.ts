@@ -113,7 +113,7 @@ declare module "maligator:process" {
 		 */
 		readonly regexp: boolean;
 		/**
-		 * Whether Temporal and its required data are enabled. Defaults to false.
+		 * Whether a program can use Temporal. Defaults to true.
 		 */
 		readonly temporal: boolean;
 		/**
@@ -121,7 +121,7 @@ declare module "maligator:process" {
 		 */
 		readonly intl: {
 			/**
-			 * Whether Intl is enabled. Defaults to false.
+			 * Whether a program can use Intl. Defaults to true.
 			 */
 			readonly enabled: boolean;
 			/**
@@ -131,10 +131,10 @@ declare module "maligator:process" {
 			 */
 			readonly features: ReadonlyArray<string>;
 			/**
-			 * Requested locale selection. Defaults to an empty array. Unsupported locale
-			 * selections are rejected by configuration validation.
+			 * Requested languages besides English, which is always available, or "all".
+			 * Defaults to an empty array.
 			 */
-			readonly languages: ReadonlyArray<string>;
+			readonly languages: "all" | ReadonlyArray<string>;
 		};
 	};
 

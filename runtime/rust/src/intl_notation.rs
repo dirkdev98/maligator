@@ -1,8 +1,9 @@
+use super::NUMBERS;
 use crate::intl_parts::Sink;
 use core::fmt::{self, Write};
 use fixed_decimal::Decimal;
 use icu_decimal::{
-    provider::{Baked, DecimalCompactLongV1, DecimalCompactShortV1},
+    provider::{DecimalCompactLongV1, DecimalCompactShortV1},
     DecimalFormatterPreferences,
 };
 use icu_pattern::{PatternItem, SinglePlaceholderPattern};
@@ -17,15 +18,15 @@ pub(super) struct Compact {
 impl Compact {
     pub(super) fn new(prefs: DecimalFormatterPreferences, long: bool) -> Result<Self, DataError> {
         let data = if long {
-            super::localized::<DecimalCompactLongV1>(&Baked, prefs)?.cast()
+            super::localized::<DecimalCompactLongV1>(&NUMBERS, prefs)?.cast()
         } else {
-            super::localized(&Baked, prefs)?
+            super::localized(&NUMBERS, prefs)?
         };
         let mut plural = PluralRulesPreferences::default();
         plural.locale_preferences = prefs.locale_preferences;
         Ok(Self {
             data,
-            rules: PluralRules::try_new_cardinal(plural)?,
+            rules: PluralRules::try_new_cardinal_unstable(&NUMBERS, plural)?,
         })
     }
 
