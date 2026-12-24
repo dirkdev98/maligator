@@ -251,6 +251,13 @@ function cases(): Array<Case> {
 		add(`imul ${name(register, 32)}, ${name(15 - register, 32)}`, (asm) =>
 			asm.imul(32, register, 15 - register),
 		);
+		for (const width of [32, 64] as const)
+			for (const value of [-3, 0x7fff_fff1]) {
+				const operands = `${name(register, width)}, ${name(15 - register, width)}`;
+				add(`imul ${operands}, ${immediate(value, width, aluField(value))}`, (asm) =>
+					asm.imulImm(width, register, 15 - register, value),
+				);
+			}
 		for (const op of Object.keys(UNARY) as Array<UnaryOp>)
 			for (const width of [32, 64] as const)
 				add(`${op} ${name(register, width)}`, (asm) => asm.unary(op, width, register));

@@ -193,14 +193,19 @@ class NarrowArm64Machine extends Arm64Machine {
 		this.emit(movk(register, GARBAGE, 3));
 	}
 
+	override add64Shifted(to: General, a: General, b: General, shift: number): void {
+		super.add64Shifted(to, a, b, shift);
+		if (shift > 3) this.#spoilBut(to, [TAG]);
+	}
+
+	override add64Index(to: General, a: General, b: General): void {
+		super.add64Index(to, a, b);
+		this.#spoil([TAG]);
+	}
+
 	override shift32(kind: Shift, to: General, a: General, by: General): void {
 		super.shift32(kind, to, a, by);
 		this.#spoilBut(to, by === T1 ? [TAG] : [TAG, T1]);
-	}
-
-	override multiply32(to: General, a: General, b: General, overflow?: Label): void {
-		super.multiply32(to, a, b, overflow);
-		this.#spoilUpperHalf(to);
 	}
 
 	override remainder32(to: General, a: General, b: General): void {

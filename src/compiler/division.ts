@@ -31,3 +31,15 @@ export function divisionMagic(divisor: bigint): { multiplier: bigint; shift: num
 	} while (q1 < delta || (q1 === delta && r1 === 0n));
 	return { multiplier: BigInt.asUintN(64, q2 + 1n), shift: p - 64 };
 }
+
+/**
+ * The same for int32 division by `divisor` (at least 2), as a 64-bit product, an arithmetic
+ * shift and a correction toward zero. The multiplier fits 32 bits unsigned, so the product
+ * with a sign-extended dividend fits 64 bits signed.
+ */
+export function divisionMagic32(divisor: number): { multiplier: number; shift: number } {
+	// Rounded up, also for an exact quotient, so that the product of a negative dividend is
+	// always below its quotient and the correction by one is right.
+	const shift = 31 + Math.ceil(Math.log2(divisor));
+	return { multiplier: Number((1n << BigInt(shift)) / BigInt(divisor) + 1n), shift };
+}

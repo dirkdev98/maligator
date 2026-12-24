@@ -85,6 +85,8 @@ function writesReg(opcode: number, prefix: number): boolean {
 	if (isAlu(opcode)) return (opcode & 7) === 3 && opcode >> 3 !== ALU_CMP;
 	switch (opcode) {
 		case 0x63:
+		case 0x69:
+		case 0x6b:
 		case 0x87:
 		case 0x8b:
 		case 0x8d:

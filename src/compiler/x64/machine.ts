@@ -1,4 +1,5 @@
 import { INT32_CLASS, STATIC_CLASS_HIGH, Value } from "../abi.ts";
+import { divisionMagic, divisionMagic32 } from "../division.ts";
 import type {
 	DoubleRelation,
 	DoubleTest,
@@ -135,21 +136,6 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#asm.jcc(CONDITIONS[relation], to);
 	}
 
-	// An operand can occupy the nominal scratch register. Borrow a volatile
-	// register through a private XMM register when every suitable GP is live.
-	#borrow(a: number, b = -1, c = -1): number {
-		let reg = TAG;
-		if (reg === a || reg === b || reg === c) reg = RCX;
-		if (reg === a || reg === b || reg === c) reg = RAX;
-		if (reg === a || reg === b || reg === c) reg = RDX;
-		this.#asm.movqToXmm(SCRATCH, reg);
-		return reg;
-	}
-
-	#restore(reg: number): void {
-		this.#asm.movqFromXmm(reg, SCRATCH);
-	}
-
 	branch64Constant(
 		relation: "eq" | "ne",
 		a: number,
@@ -157,17 +143,9 @@ export class X64Machine implements Machine<X64Relocation> {
 		temp: number,
 		to: number,
 	): void {
-		const signed = BigInt.asIntN(64, value);
-		if (signed === BigInt.asIntN(32, signed)) {
-			this.branch64Immediate(relation, a, Number(signed), to);
-			return;
-		}
-		const borrow = temp === a && a === TAG;
-		const reg = borrow ? this.#borrow(a) : temp === a ? TAG : temp;
-		this.constant64(reg, value);
-		this.#asm.alu("cmp", 64, a, reg);
-		if (borrow) this.#restore(reg);
-		this.#asm.jcc(CONDITIONS[relation], to);
+		const constant = temp === a ? TAG : temp;
+		this.constant64(constant, value);
+		this.branch64(relation, a, constant, to);
 	}
 
 	branchZero32(a: number, zero: boolean, to: number): void {
@@ -323,61 +301,45 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.store64(from, base, offset);
 	}
 
-	#index(base: number, index: number, storeValue = -1): number {
-		const reg = base === TAG || storeValue === TAG ? this.#borrow(base, storeValue) : TAG;
-		this.move32(reg, index);
-		return reg;
+	/** An address takes a whole register as its index, so the index goes to TAG without its upper half. */
+	#index(index: number): number {
+		this.move32(TAG, index);
+		return TAG;
 	}
 
 	loadIndexed64(to: number, base: number, index: number): void {
-		const reg = this.#index(base, index);
-		this.#asm.loadAt(64, to, base, 0, reg, 8);
-		if (reg !== TAG && reg !== to) this.#restore(reg);
+		this.#asm.loadAt(64, to, base, 0, this.#index(index), 8);
 	}
 
 	storeIndexed64(from: number, base: number, index: number): void {
-		const reg = this.#index(base, index, from);
-		this.#asm.storeAt(64, base, 0, from, reg, 8);
-		if (reg !== TAG) this.#restore(reg);
+		this.#asm.storeAt(64, base, 0, from, this.#index(index), 8);
 	}
 
 	loadInteger(kind: IntegerKind, to: number, base: number, index: number): void {
-		const reg = this.#index(base, index);
-		switch (kind) {
-			case "i8":
-			case "u8":
-				this.#asm.loadNarrowAt(1, kind === "i8", to, base, 0, reg);
-				break;
-			case "i16":
-			case "u16":
-				this.#asm.loadNarrowAt(2, kind === "i16", to, base, 0, reg);
-				break;
-			case "i32":
-				this.#asm.loadAt(32, to, base, 0, reg, 4);
+		const reg = this.#index(index);
+		if (kind === "i32") this.#asm.loadAt(32, to, base, 0, reg, 4);
+		else {
+			const bytes = kind === "i8" || kind === "u8" ? 1 : 2;
+			this.#asm.loadNarrowAt(bytes, kind === "i8" || kind === "i16", to, base, 0, reg);
 		}
-		if (reg !== TAG && reg !== to) this.#restore(reg);
 	}
 
 	storeInteger(bytes: 1 | 2 | 4, from: number, base: number, index: number): void {
-		const reg = this.#index(base, index, from);
 		const width = bytes === 1 ? 8 : bytes === 2 ? 16 : 32;
-		this.#asm.storeAt(width, base, 0, from, reg, bytes);
-		if (reg !== TAG) this.#restore(reg);
+		this.#asm.storeAt(width, base, 0, from, this.#index(index), bytes);
 	}
 
 	loadFloat(bytes: 2 | 4 | 8, to: number, base: number, index: number): void {
 		if (bytes === 2) throw new RangeError("x64 does not support inline Float16");
-		const reg = this.#index(base, index);
-		this.#asm.sseAt(bytes === 4 ? "cvtss2sd" : "movsd", to, base, 0, reg, bytes);
-		if (reg !== TAG) this.#restore(reg);
+		const op = bytes === 4 ? "cvtss2sd" : "movsd";
+		this.#asm.sseAt(op, to, base, 0, this.#index(index), bytes);
 	}
 
 	storeFloat(bytes: 2 | 4 | 8, from: number, base: number, index: number): void {
 		if (bytes === 2) throw new RangeError("x64 does not support inline Float16");
-		const reg = this.#index(base, index);
 		if (bytes === 4) this.#asm.sse("cvtsd2ss", D3, from);
-		this.#asm.storeFloatAt(bytes, base, 0, bytes === 4 ? D3 : from, reg);
-		if (reg !== TAG) this.#restore(reg);
+		const value = bytes === 4 ? D3 : from;
+		this.#asm.storeFloatAt(bytes, base, 0, value, this.#index(index));
 	}
 
 	#frameOffset(offset: number): number {
@@ -415,23 +377,18 @@ export class X64Machine implements Machine<X64Relocation> {
 	}
 
 	sub64(to: number, a: number, b: number): void {
-		if (to === b && to !== a) {
-			this.#asm.unary("neg", 64, to);
-			this.#asm.alu("add", 64, to, a);
-		} else this.#subtract(64, to, a, b);
+		this.#subtract(64, to, a, b);
 	}
 
+	/** Leaves the flags of the subtraction, unless `to` is `b` alone. */
 	#subtract(bits: 32 | 64, to: number, a: number, b: number): void {
-		if (to !== b || to === a) {
-			if (to !== a) this.#asm.mov(bits, to, a);
-			this.#asm.alu("sub", bits, to, b);
+		if (to === b && to !== a) {
+			this.#asm.unary("neg", bits, to);
+			this.#asm.alu("add", bits, to, a);
 			return;
 		}
-		const reg = this.#borrow(a, b);
-		this.#asm.mov(bits, reg, b);
-		this.#asm.mov(bits, to, a);
-		this.#asm.alu("sub", bits, to, reg);
-		this.#restore(reg);
+		if (to !== a) this.#asm.mov(bits, to, a);
+		this.#asm.alu("sub", bits, to, b);
 	}
 
 	add64Immediate(to: number, a: number, imm: number): void {
@@ -454,19 +411,17 @@ export class X64Machine implements Machine<X64Relocation> {
 		if (shift === 0) this.add64(to, a, b);
 		else if (shift <= 3) this.#asm.leaAt(to, a, 0, b, (1 << shift) as 2 | 4 | 8);
 		else {
-			const reg = to === a ? this.#borrow(a, b) : to;
+			const reg = to === a ? TAG : to;
 			this.move64(reg, b);
 			this.#asm.shift("shl", 64, reg, shift);
 			this.add64(to, a, reg);
-			if (to === a) this.#restore(reg);
 		}
 	}
 
 	add64Index(to: number, a: number, b: number): void {
-		const reg = to === a ? this.#borrow(a, b) : to;
+		const reg = to === a ? TAG : to;
 		this.move32(reg, b);
 		this.add64(to, a, reg);
-		if (to === a) this.#restore(reg);
 	}
 
 	shiftRight64(to: number, a: number, by: number): void {
@@ -513,37 +468,11 @@ export class X64Machine implements Machine<X64Relocation> {
 
 	shift32(kind: Shift, to: number, a: number, by: number): void {
 		const reg = to === RCX ? TAG : to;
-		if (by === RCX) this.move32(reg, a);
-		else if (reg !== by) {
-			this.move32(reg, a);
-			this.move32(RCX, by);
-		} else if (a !== RCX) {
-			this.move32(RCX, by);
-			this.move32(reg, a);
-		} else if (reg === TAG) this.#asm.xchg32(RCX, TAG);
-		else {
-			this.move32(TAG, RCX);
-			this.move32(RCX, by);
-			this.move32(reg, TAG);
-		}
+		if (by !== RCX) this.move32(RCX, by);
+		// A shift by zero leaves the upper half of its destination as it is, and the move clears it.
+		this.move32(reg, a);
 		this.#asm.shiftCl(SHIFT_OPS[kind], 32, reg);
-		// A count of zero can leave the destination untouched by the shift.
 		if (reg !== to) this.move32(to, reg);
-	}
-
-	multiply32To64(to: number, a: number, b: number): void {
-		if (a === b) {
-			this.#asm.movsxd(to, a);
-			this.#asm.imul(64, to, to);
-			return;
-		}
-		const input = to === b ? b : a;
-		const other = to === b ? a : b;
-		const reg = this.#borrow(to, a, b);
-		this.#asm.movsxd(reg, other);
-		this.#asm.movsxd(to, input);
-		this.#asm.imul(64, to, reg);
-		this.#restore(reg);
 	}
 
 	add32(to: number, a: number, b: number, overflow?: number): void {
@@ -552,13 +481,8 @@ export class X64Machine implements Machine<X64Relocation> {
 	}
 
 	sub32(to: number, a: number, b: number, overflow?: number): void {
-		if (overflow === undefined && to === b && to !== a) {
-			this.#asm.unary("neg", 32, to);
-			this.#asm.alu("add", 32, to, a);
-		} else {
-			this.#subtract(32, to, a, b);
-			if (overflow !== undefined) this.#asm.jcc(Cc.o, overflow);
-		}
+		this.#subtract(32, to, a, b);
+		if (overflow !== undefined) this.#asm.jcc(Cc.o, overflow);
 	}
 
 	multiply32(to: number, a: number, b: number, overflow?: number): void {
@@ -609,29 +533,20 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#arithmeticImmediate32("sub", to, a, imm, Cc.b, borrow);
 	}
 
-	#divide(bits: 32 | 64, signed: boolean, divisor: number): void {
-		if (!signed) this.zero(RDX);
-		else if (bits === 32) this.#asm.cdq();
-		else this.#asm.cqo();
-		this.#asm.unary(signed ? "idiv" : "div", bits, divisor);
-	}
-
+	/** IDIV divides RDX:RAX, and traps where the quotient of the lowest integer by -1 doesn't fit. */
 	#remainder(bits: 32 | 64, to: number, a: number, b: number): void {
-		const divide = this.label();
+		const minusOne = this.label();
 		const done = this.label();
 		this.#asm.aluImm("cmp", bits, b, -1);
-		this.#asm.jcc(Cc.ne, divide);
-		this.zero(to);
-		this.jump(done);
-		this.bind(divide);
-		const copyDivisor = b === RAX || b === RDX;
-		const borrow = copyDivisor && (to === a || to === RAX || to === RDX);
-		const divisor = borrow ? this.#borrow(a, b) : copyDivisor ? to : b;
-		if (copyDivisor) this.#asm.mov(bits, divisor, b);
+		this.#asm.jcc(Cc.e, minusOne);
 		if (a !== RAX) this.#asm.mov(bits, RAX, a);
-		this.#divide(bits, true, divisor);
-		if (borrow) this.#restore(divisor);
-		if (to !== RDX) this.#asm.mov(bits, to, RDX);
+		if (bits === 32) this.#asm.cdq();
+		else this.#asm.cqo();
+		this.#asm.unary("idiv", bits, b);
+		this.#asm.mov(bits, to, RDX);
+		this.jump(done);
+		this.bind(minusOne);
+		this.zero(to);
 		this.bind(done);
 	}
 
@@ -639,21 +554,38 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#remainder(32, to, a, b);
 	}
 
+	// Multiplication by an inverse takes about twice the instructions of IDIV and a fraction of
+	// its time.
 	remainder32Constant(to: number, a: number, divisor: number, signed: boolean): void {
-		if (divisor === 1) {
-			this.zero(to);
-			return;
+		const bits = Math.log2(divisor);
+		if (divisor === 1) this.zero(to);
+		else if (Number.isInteger(bits) && !signed) this.lowBits32(to, a, bits);
+		else if (Number.isInteger(bits)) {
+			// Adding divisor - 1 to a negative dividend before the mask, and taking it off
+			// after, leaves its own sign.
+			this.move32(RAX, a);
+			this.#asm.cdq();
+			this.#asm.shift("shr", 32, RDX, 32 - bits);
+			this.#asm.alu("add", 32, RAX, RDX);
+			this.#asm.aluImm("and", 32, RAX, divisor - 1);
+			this.#asm.alu("sub", 32, RAX, RDX);
+			this.move32(to, RAX);
+		} else {
+			const { multiplier, shift } = divisionMagic32(divisor);
+			if (signed) this.#asm.movsxd(RAX, a);
+			else this.move32(RAX, a);
+			this.constant32(RCX, multiplier);
+			this.#asm.imul(64, RCX, RAX);
+			this.#asm.shift("sar", 64, RCX, shift);
+			if (signed) {
+				this.move32(RDX, RAX);
+				this.#asm.shift("shr", 32, RDX, 31);
+				this.#asm.alu("add", 32, RCX, RDX);
+			}
+			this.#asm.imulImm(32, RCX, RCX, divisor);
+			this.#asm.alu("sub", 32, RAX, RCX);
+			this.move32(to, RAX);
 		}
-		if (!signed && (divisor & (divisor - 1)) === 0) {
-			this.lowBits32(to, a, 32 - Math.clz32(divisor - 1));
-			return;
-		}
-		const wide = signed && divisor > 0x7fff_ffff;
-		if (wide) this.#asm.movsxd(RAX, a);
-		else if (a !== RAX) this.move32(RAX, a);
-		this.constant32(RCX, divisor);
-		this.#divide(wide ? 64 : 32, signed, RCX);
-		this.move32(to, RDX);
 	}
 
 	remainder64(to: number, a: number, b: number): void {
@@ -661,14 +593,26 @@ export class X64Machine implements Machine<X64Relocation> {
 	}
 
 	remainder64Constant(to: number, a: number, divisor: bigint): void {
-		if (divisor === 1n || divisor === -1n) {
+		if (divisor === 1n) {
 			this.zero(to);
 			return;
 		}
-		this.move64(RAX, a);
-		this.constant64(RCX, divisor);
-		this.#divide(64, true, RCX);
-		this.move64(to, RDX);
+		const { multiplier, shift } = divisionMagic(divisor);
+		this.move64(RCX, a);
+		this.constant64(RAX, multiplier);
+		this.#asm.unary("imul", 64, RCX);
+		if (multiplier >= 1n << 63n) this.#asm.alu("add", 64, RDX, RCX);
+		if (shift > 0) this.#asm.shift("sar", 64, RDX, shift);
+		this.move64(RAX, RCX);
+		this.#asm.shift("shr", 64, RAX, 63);
+		this.#asm.alu("add", 64, RDX, RAX);
+		if (divisor < 1n << 31n) this.#asm.imulImm(64, RDX, RDX, Number(divisor));
+		else {
+			this.constant64(RAX, divisor);
+			this.#asm.imul(64, RDX, RAX);
+		}
+		this.#asm.alu("sub", 64, RCX, RDX);
+		this.move64(to, RCX);
 	}
 
 	#select(to: number, cond: Condition, yes: number, no: number): void {
@@ -746,13 +690,8 @@ export class X64Machine implements Machine<X64Relocation> {
 	}
 
 	branchUnlessNumber(a: number, to: number): void {
-		if (a === TAG) {
-			this.#asm.shift("shr", 64, TAG, 48);
-			this.branch32Immediate("hs", TAG, STATIC_CLASS_HIGH, to);
-		} else {
-			this.constant64(TAG, BigInt(STATIC_CLASS_HIGH) << 48n);
-			this.branch64("hs", a, TAG, to);
-		}
+		this.constant64(TAG, BigInt(STATIC_CLASS_HIGH) << 48n);
+		this.branch64("hs", a, TAG, to);
 	}
 
 	branchUnlessIndex(a: number, to: number): void {
@@ -763,14 +702,8 @@ export class X64Machine implements Machine<X64Relocation> {
 
 	boxInt32(to: number, from: number): void {
 		this.move32(to, from);
-		if (to === TAG) {
-			this.#asm.shift("rol", 64, to, 16);
-			this.#asm.aluImm("or", 64, to, INT32_CLASS & 0xffff);
-			this.#asm.shift("ror", 64, to, 16);
-		} else {
-			this.constant64(TAG, Value.int32Tag);
-			this.#asm.alu("or", 64, to, TAG);
-		}
+		this.constant64(TAG, Value.int32Tag);
+		this.#asm.alu("or", 64, to, TAG);
 	}
 
 	box(to: number, from: number): void {
@@ -799,14 +732,11 @@ export class X64Machine implements Machine<X64Relocation> {
 	unbox(to: number, from: number): void {
 		const double = this.label();
 		const done = this.label();
-		if (from === TAG) this.#bitsToDouble(SCRATCH, from);
 		this.branchClass(from, INT32_CLASS, false, double);
-		if (from === TAG) this.doubleToBits(TAG, SCRATCH);
 		this.int32ToDouble(to, from);
 		this.jump(done);
 		this.bind(double);
-		if (from === TAG) this.moveDouble(to, SCRATCH);
-		else this.#bitsToDouble(to, from);
+		this.#bitsToDouble(to, from);
 		this.bind(done);
 	}
 

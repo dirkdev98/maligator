@@ -559,10 +559,6 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		else this.emit(lsrvW(to, a, by));
 	}
 
-	multiply32To64(to: General, a: General, b: General): void {
-		this.emit(smull(to, a, b));
-	}
-
 	add32(to: General, a: General, b: General, overflow?: Label): void {
 		this.emit(addsW(to, a, b));
 		if (overflow !== undefined) this.#branchOn(Cond.VS, overflow);

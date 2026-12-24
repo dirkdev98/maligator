@@ -11,8 +11,10 @@
  * - An operation changes its destination, the clobbers its comment lists and nothing else.
  *   The list is the union over the targets, so code that is right for it is right for both.
  *   `TAG`, `T1`, `T2`, `RET`, `ARG2` and `D0` to `D4` are `Roles`; `temp` is a
- *   register the caller gives up, which may hold an operand. A machine's own scratch
- *   registers are no role at all.
+ *   register the caller gives up, which may hold an operand but isn't the destination. A
+ *   machine's own scratch registers are no role at all.
+ * - No operand or destination is in a register that the operation lists, unless its comment
+ *   allows that one.
  * - A machine calls a symbol only in `call` and `callFromShared`.
  * - 32-bit results leave the upper half of a register zero, unless the operation says
  *   otherwise. A 32-bit input's upper half may hold anything.
@@ -110,7 +112,7 @@ export interface Machine<Relocation = unknown> {
 	branch32Immediate(relation: Relation, a: General, imm: number, to: Label): void;
 	/** As `branch32Immediate`, over all 64 bits with `imm` sign-extended. */
 	branch64Immediate(relation: Relation, a: General, imm: number, to: Label): void;
-	/** Clobbers `temp` and TAG. `temp` may be the register that a 64-bit result came in. */
+	/** Clobbers `temp` and TAG, which may be `temp`. */
 	branch64Constant(
 		relation: "eq" | "ne",
 		a: General,
@@ -162,8 +164,8 @@ export interface Machine<Relocation = unknown> {
 	/** Publishes `from` to other threads after everything stored before it. Clobbers TAG. */
 	storeRelease64(from: General, base: General, offset: number): void;
 	// An index counts elements in its low 32 bits, unsigned. The upper half may hold a tag,
-	// since a boxed key arrives as it is. An index in TAG keeps its low 32 bits where the
-	// operation clobbers TAG.
+	// since a boxed key arrives as it is. The index and a loaded result may be in TAG, and an
+	// index there keeps its low 32 bits.
 	/** Clobbers TAG. */
 	loadIndexed64(to: General, base: General, index: General): void;
 	/** Clobbers TAG. */
@@ -174,7 +176,7 @@ export interface Machine<Relocation = unknown> {
 	storeInteger(bytes: 1 | 2 | 4, from: General, base: General, index: General): void;
 	/** Reads a float of `bytes` as a double. Two bytes only where `Target.float16` holds. Clobbers TAG. */
 	loadFloat(bytes: 2 | 4 | 8, to: Double, base: General, index: General): void;
-	/** Clobbers TAG and D3. */
+	/** Clobbers TAG and D3, which may be `from`. */
 	storeFloat(bytes: 2 | 4 | 8, from: Double, base: General, index: General): void;
 
 	// The frame, by offset from its lowest address
@@ -192,9 +194,9 @@ export interface Machine<Relocation = unknown> {
 	sub64Immediate(to: General, a: General, imm: number): void;
 	/** Adds any positive offset below 16 MiB. */
 	addOffset64(to: General, a: General, offset: number): void;
-	/** `a + (b << shift)`. */
+	/** `a + (b << shift)`. A shift above 3 clobbers TAG, which may be `a` unless `to` is too. */
 	add64Shifted(to: General, a: General, b: General, shift: number): void;
-	/** `a` plus the low 32 bits of `b`, unsigned. */
+	/** `a` plus the low 32 bits of `b`, unsigned. Clobbers TAG. */
 	add64Index(to: General, a: General, b: General): void;
 	/** Shifts zeros in. */
 	shiftRight64(to: General, a: General, by: number): void;
@@ -206,33 +208,35 @@ export interface Machine<Relocation = unknown> {
 	lowBits32(to: General, a: General, bits: number): void;
 	/** By the low five bits of `by`. Clobbers TAG, and T1 unless that holds `by`. */
 	shift32(kind: Shift, to: General, a: General, by: General): void;
-	/** The signed 64-bit product of two int32 values. */
-	multiply32To64(to: General, a: General, b: General): void;
 	// The checked forms branch to `overflow` when the int32 result is wrong, with the operands
-	// intact unless one is the destination.
+	// intact, so `to` is neither of them there.
 	add32(to: General, a: General, b: General, overflow?: Label): void;
 	sub32(to: General, a: General, b: General, overflow?: Label): void;
-	/** Leaves the upper half of `to` unspecified. */
+	/** Leaves the upper half of `to` unspecified, but zero under a product in [0, 2^31). */
 	multiply32(to: General, a: General, b: General, overflow?: Label): void;
 	negate32(to: General, a: General, overflow?: Label): void;
 	add32Immediate(to: General, a: General, imm: number, overflow?: Label): void;
 	sub32Immediate(to: General, a: General, imm: number, overflow?: Label): void;
-	/** `a - b`, or 0 when that is negative. */
+	/** `a - b`, or 0 when that is negative. `to` isn't `b`. */
 	sub32OrZero(to: General, a: General, b: General): void;
 	/** To `negative` when the 32-bit sum has its sign bit set, whether or not it overflowed. */
 	add32UnlessNegative(to: General, a: General, imm: number, negative: Label): void;
 	/** To `borrow` when unsigned `a` is below `imm`. */
 	sub32UnlessBorrow(to: General, a: General, imm: number, borrow: Label): void;
-	/** `b` isn't zero. INT32_MIN % -1 is 0. Clobbers T2, RET and ARG2. */
+	/**
+	 * `b` isn't zero. INT32_MIN % -1 is 0. Clobbers T2, RET and ARG2. `a` may be in RET, and
+	 * `to` in any of them.
+	 */
 	remainder32(to: General, a: General, b: General): void;
 	/**
 	 * `divisor` is positive, up to 2^31. `signed` is false when `a` can't be negative. Leaves the
-	 * upper half of `to` unspecified. Clobbers TAG, T1, T2, RET and ARG2.
+	 * upper half of `to` unspecified. Clobbers TAG, T1, T2, RET and ARG2, and `to` may be in
+	 * T2, RET or ARG2.
 	 */
 	remainder32Constant(to: General, a: General, divisor: number, signed: boolean): void;
 	/** As `remainder32`. */
 	remainder64(to: General, a: General, b: General): void;
-	/** Clobbers T1, RET and ARG2. */
+	/** `divisor` is positive. Clobbers T1, RET and ARG2. `a` may be in RET, and `to` in RET or ARG2. */
 	remainder64Constant(to: General, a: General, divisor: bigint): void;
 
 	// Selects
@@ -282,7 +286,7 @@ export interface Machine<Relocation = unknown> {
 	branchUnlessIndex(a: General, to: Label): void;
 	/** Clobbers TAG. */
 	boxInt32(to: General, from: General): void;
-	/** The runtime's one form of a Number: an int32 where it fits and isn't -0, and one NaN. `to` isn't TAG. Clobbers TAG. */
+	/** The runtime's one form of a Number: an int32 where it fits and isn't -0, and one NaN. Clobbers TAG. */
 	box(to: General, from: Double): void;
 	/** A boxed int32 or double as a double. Clobbers TAG. */
 	unbox(to: Double, from: General): void;
@@ -328,7 +332,7 @@ export interface Machine<Relocation = unknown> {
 	int64ToDouble(to: Double, from: General): void;
 	/** Truncates a double known to be in the int32 range. */
 	truncateToInt32(to: General, from: Double): void;
-	/** ToInt32 of any double, without a call. Clobbers TAG, T1 unless it is `to`, D0 and D1. */
+	/** ToInt32 of any double, without a call. Clobbers TAG, T1, D0 and D1. `to` may be T1. */
 	toInt32(to: General, from: Double): void;
 	/** To `fail` unless the double is an integer in the int64 range. 2^63 fails, -2^63 doesn't. Clobbers TAG and D3. */
 	toInt64Exact(to: General, from: Double, fail: Label): void;

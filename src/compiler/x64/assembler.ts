@@ -131,8 +131,8 @@ function wide(form: Form, width: Width): Form {
 /** `/digit` of each two-operand ALU operation; its register forms are `8 * digit + {0, 1, 3}`. */
 export const ALU = { add: 0, or: 1, and: 4, sub: 5, xor: 6, cmp: 7 } as const;
 export type AluOp = keyof typeof ALU;
-/** `/digit` of the 0xF7 group. */
-export const UNARY = { not: 2, neg: 3, div: 6, idiv: 7 } as const;
+/** `/digit` of the 0xF7 group, whose multiplications and divisions use RDX:RAX. */
+export const UNARY = { not: 2, neg: 3, imul: 5, div: 6, idiv: 7 } as const;
 export type UnaryOp = keyof typeof UNARY;
 /** `/digit` of the 0xC1 and 0xD3 shifts. */
 export const SHIFT = { rol: 0, ror: 1, shl: 4, shr: 5, sar: 7 } as const;
@@ -211,6 +211,8 @@ const FORMS = {
 	shiftCl: digitForms(SHIFT, (digit) => modrm(0xd3, 0, digit)),
 	bit: digitForms(BIT, (digit) => modrm(0x0fba, 1, digit, 0, true)),
 	imul: modrm(0x0faf),
+	imulImm32: modrm(0x69, 4),
+	imulImm8: modrm(0x6b, 1),
 	movzx8: modrm(0x0fb6),
 	movzx16: modrm(0x0fb7),
 	movsx8: modrm(0x0fbe),
@@ -723,6 +725,13 @@ export class Assembler {
 
 	imul(width: 32 | 64, dst: Gpr, src: Operand): void {
 		encode(this.#out, wide(FORMS.imul, width), dst, src);
+	}
+
+	/** dst = the low `width` bits of src * imm. */
+	imulImm(width: 32 | 64, dst: Gpr, src: Gpr, imm: number): void {
+		int32(imm, "immediate");
+		const form = isInt8(imm) ? FORMS.imulImm8 : FORMS.imulImm32;
+		encode(this.#out, wide(form, width), dst, src, imm);
 	}
 
 	unary(op: UnaryOp, width: 32 | 64, operand: Operand): void {

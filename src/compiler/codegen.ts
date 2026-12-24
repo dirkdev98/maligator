@@ -1292,7 +1292,7 @@ function encode<Relocation>(
 			emitSharedCall(shared.named, () => {
 				asm.loadFrame(TAG, stateSlot);
 				asm.constant32(ARG3, SITE_SIZE);
-				asm.multiply32To64(ARG3, ARG2, ARG3);
+				asm.multiply32(ARG3, ARG2, ARG3);
 				asm.add64(ARG3, TAG, ARG3);
 				siteAddress(TAG, 0);
 				asm.add64Shifted(ARG2, TAG, ARG2, Math.log2(NAME_SIZE));
