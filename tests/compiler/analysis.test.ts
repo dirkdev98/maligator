@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import {
 	FamilyAnalysis,
 	observeAnalyses,
@@ -11,6 +11,7 @@ import type {
 	AnalysisReport,
 	Question,
 } from "../../src/compiler/analysis.ts";
+import * as arm64Target from "../../src/compiler/arm64-target.ts";
 import { describeCalls } from "../../src/compiler/calls.ts";
 import { GUARDED_READ_BYTES } from "../../src/compiler/code-size.ts";
 import { emitFamily } from "../../src/compiler/compile.ts";
@@ -24,8 +25,10 @@ import {
 	sameBody,
 } from "../../src/compiler/ir.ts";
 import type { FamilyHeader, FamilyIr } from "../../src/compiler/ir.ts";
+import * as liveness from "../../src/compiler/liveness.ts";
 import { optimize } from "../../src/compiler/optimize.ts";
 import { planFamily } from "../../src/compiler/plan.ts";
+import * as allocator from "../../src/compiler/regalloc.ts";
 import { analyzeModule } from "../../src/compiler/source.ts";
 import type { AnalyzedModule } from "../../src/compiler/source.ts";
 import { lowerSuspensions } from "../../src/compiler/suspend.ts";
@@ -352,28 +355,53 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 		const FAR = "g.a; ".repeat(12_000);
 
 		test.each([
-			["one version", `export function f(g, c) { if (c) { ${FAR} } return c }`, []],
+			["one version", `export function f(g, c) { if (c) { ${FAR} } return c }`, [], 1],
 			[
 				"versions for int32 values, doubles and any result",
 				`export function f(g, c, x) { let n = 0; while (g()) { n = n + 1; c = c + Math.sqrt(x) } if (c) { ${FAR} } return n }`,
 				["types", "speculativeTypes"],
+				2,
 			],
-		] as const)("from the one plan of %s", (_, source, assumptions) => {
-			let object!: Uint8Array;
-			const reports = observed(() => {
-				const module = lower(source);
-				const summary = module.outline.families.find((entry) => entry.name === "f")!;
-				const inputs = familyInputs(module.outline, summary, false)!.inputs;
-				({ object } = emitFamily(module, "f", inputs, ARM64));
+		] as const)("from the one plan of %s", (_, source, assumptions, allocations) => {
+			const machO = arm64Target.arm64MachO;
+			const attempts: Array<boolean> = [];
+			let alwaysFar = false;
+			const target = vi.spyOn(arm64Target, "arm64MachO").mockImplementation((...args) => {
+				const original = machO(...args);
+				return {
+					...original,
+					machine(far) {
+						attempts.push(far);
+						return original.machine(alwaysFar || far);
+					},
+				};
 			});
-			expect(object.length).toBeGreaterThan(1024 * 1024);
-			const attempts = reports.filter(({ consumer }) => consumer === "arm64");
-			expect(attempts.map(({ ended }) => ended)).toEqual(["finished"]);
-			const { questions } = attempts[0]!;
-			for (const question of ["int32", "ranges"] as const)
-				expect(questions[question].computations, question).toBe(1);
-			for (const question of assumptions)
-				expect(questions[question].requests, question).toBe(1);
+			const live = vi.spyOn(liveness, "liveness");
+			const allocate = vi.spyOn(allocator, "allocate");
+			try {
+				let object = "";
+				const reports = observed(() => {
+					object = emit(lower(source), "f", ARM64);
+				});
+				expect(attempts).toEqual([false, true]);
+				expect(live).toHaveBeenCalledTimes(1);
+				expect(allocate).toHaveBeenCalledTimes(allocations);
+				const analyses = reports.filter(({ consumer }) => consumer === "arm64");
+				expect(analyses.map(({ ended }) => ended)).toEqual(["finished"]);
+				const { questions } = analyses[0]!;
+				for (const question of ["int32", "ranges"] as const)
+					expect(questions[question].computations, question).toBe(1);
+				for (const question of assumptions)
+					expect(questions[question].requests, question).toBe(1);
+				attempts.length = 0;
+				alwaysFar = true;
+				expect(emit(lower(source), "f", ARM64)).toBe(object);
+				expect(attempts).toEqual([false]);
+			} finally {
+				allocate.mockRestore();
+				live.mockRestore();
+				target.mockRestore();
+			}
 		});
 
 		test("and gives it the guards that the first attempt had", () => {
@@ -604,6 +632,31 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 			expect(bytes).toBeLessThanOrEqual(BUDGET);
 		});
 
+		test("and charge a shared buffer once when its columns are handed over again", () => {
+			emptyWorker();
+			const ir = lengthened(family("function f(x) { return x }"), 252);
+			let bytes = 0;
+			const reports = observed(() => {
+				const first = FamilyAnalysis.begin(ir, "optimize");
+				void first.uses;
+				void first.blockOf;
+				first.handOver();
+
+				const second = FamilyAnalysis.begin(ir, "calls");
+				const { userStart, users } = second.uses;
+				const { blockOf } = second;
+				expect(new Set([userStart.buffer, users.buffer, blockOf.buffer]).size).toBe(1);
+				bytes = userStart.buffer.byteLength;
+				second.handOver();
+
+				FamilyAnalysis.begin(small, "calls").finish();
+				FamilyAnalysis.begin(ir, "arm64").finish();
+				FamilyAnalysis.begin(small, "calls").finish();
+			});
+			const [, , waiting, , idle] = reports;
+			expect(waiting!.liveBytes - idle!.liveBytes).toBe(bytes);
+		});
+
 		test("and hold the small answers of many families", () => {
 			emptyWorker();
 			const irs = Array.from({ length: 2_000 }, () => unanswered(small));
@@ -747,6 +800,21 @@ describe("answers belong to one revision and one assumption", () => {
 		expect(next).not.toBe(analysis);
 		expect(next.types[sum]).toBe(Type.number);
 		next.finish();
+	});
+
+	test("an operand change at an unchanged opcode recomputes the operand-use index", () => {
+		const before = unanswered(family("function f(x, y) { return [x + x, y] }"));
+		const sum = before.op.indexOf(Op.Add);
+		const y = before.op.findIndex((op, at) => op === Op.Param && before.a[at] === 1);
+		const after = { ...before, b: before.b.with(sum, y) };
+		const reports = observed(() => {
+			const first = FamilyAnalysis.begin(before, "optimize");
+			expect(columnUses(first)[y]).not.toContain(sum);
+			const next = first.replace(after);
+			expect(columnUses(next)[y]).toContain(sum);
+			next.finish();
+		});
+		expect(reports.map(({ questions }) => questions.uses.computations)).toEqual([1, 1]);
 	});
 
 	test("a pass that returns its input keeps the analysis", () => {

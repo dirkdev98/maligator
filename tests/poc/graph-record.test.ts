@@ -99,8 +99,18 @@ describe.skipIf(!buildsNative)("the stored module graph", () => {
 			for (const modules of [8, 32, 128]) {
 				const target = wide(modules);
 				await withRebuilds(mode, target, pack, async (rebuild) => {
+					const { graph: before } = storedHead(target.store);
 					const { counters } = await rebuild(() => editBody(target, 3));
-					expect(counters.moduleVisits).toBe(0);
+					const { graph: after } = storedHead(target.store);
+					const changed = after.changes;
+					expect(after.digest).toBe(before.digest);
+					expect(changed?.modules.map(([, { id }]) => id)).toEqual([moduleFile(3)]);
+					expect(changed?.observations.map(([, { path: file }]) => file)).toEqual([
+						path.join(target.graph.root, moduleFile(3)),
+					]);
+					expect(changed?.readers).toEqual({});
+					expect(changed?.constantReaders).toEqual({});
+					expect(counters).toMatchObject({ moduleVisits: 0, graphBytesWritten: 0 });
 					written.push(counters.headBytesWritten! + counters.graphBytesWritten!);
 				});
 				expectClean(target, pack);

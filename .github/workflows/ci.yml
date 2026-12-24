@@ -206,6 +206,14 @@ jobs:
           mkdir -p "$CLANG_CRASH_DIAGNOSTICS_DIR"
           npm run test:smoke -- --workers 3
 
+      - name: Verify GC polling on compiled returns
+        env:
+          MALIGATOR_RUNTIME_PACK: ${{ steps.runtime-pack.outputs.pack-json }}
+          MAL_NATIVE_PREWARM: "0"
+        run: >-
+          npm run test:native -- tests/native/gc.test.ts --maxWorkers=1
+          -t 'gc-recursion-unwind.*compiled backend'
+
       - name: Verify isolate ownership across Worker joins
         env:
           MALIGATOR_RUNTIME_PACK: ${{ steps.runtime-pack.outputs.pack-json }}

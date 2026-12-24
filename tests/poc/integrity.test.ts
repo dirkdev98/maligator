@@ -228,6 +228,24 @@ describe.skipIf(!buildsNative)("publication", () => {
 		expect(matchesNode(newer)).toBe(true);
 	});
 
+	test("a failed newer build cancels an unchanged confirmation and leaves the previous product runnable", async () => {
+		const older = project();
+		const newer = otherEntry(older);
+		const expected = oracle(older.graph.entry, INPUTS);
+		const stale = await pausedUnchanged(older);
+		const digest = executableDigest(older);
+		try {
+			writeFileSync(newer.graph.entry, "export const =");
+			expect(build(newer, pack).status).toBe(1);
+		} finally {
+			stale.child.kill("SIGCONT");
+		}
+		expect((await exited(stale.child)).code).toBe(1);
+		expect(traceOf(stale).superseded).toBe(true);
+		expect(executableDigest(older)).toBe(digest);
+		expect(matchesOracle(older.output, expected).ok).toBe(true);
+	});
+
 	test.each(["older", "newer"] as const)(
 		"of two builds of successive edits, the newer one's product stays when the %s one resumes first",
 		async (first) => {

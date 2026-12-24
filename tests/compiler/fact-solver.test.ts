@@ -292,6 +292,69 @@ function refreshedConstants(before: ProgramFacts, after: ProgramFacts) {
 	return table;
 }
 
+test.each([8, 32, 128])(
+	"a chain of %i constants visits each edge and records each answer once",
+	(length) => {
+		const id = (index: number) => `constant${index}.js`;
+		const first = (value: number) =>
+			analyzeModule(id(0), "dependency", `export const value = ${value}`, {
+				digest: sha256,
+			}).outline;
+		const chain = [
+			first(1),
+			...Array.from(
+				{ length: length - 1 },
+				(_, index) =>
+					analyzeModule(
+						id(index + 1),
+						index === length - 2 ? "entry" : "dependency",
+						`import { value as earlier } from "./${id(index)}"; export const value = earlier + 1`,
+						{ digest: sha256 },
+					).outline,
+			),
+		];
+		const outlines = new Map(chain.map((outline) => [outline.id, outline]));
+		const initial = solveProgram(id(length - 1), outlines, resolveSpecifier);
+		const edited = first(2);
+		outlines.set(edited.id, edited);
+		const table = solvedConstants(initial);
+		const writes: Array<string> = [];
+		const traversed: Array<readonly [string, string]> = [];
+		const bindings = chain.map((outline) => bindingKey(outline.id, "value"));
+		const readers = new Map(
+			bindings.slice(0, -1).map((binding, at) => [binding, bindings[at + 1]!]),
+		);
+		const result = refreshConstants(
+			{
+				evaluation: initial.evaluation,
+				exportsOf: (module) => outlines.get(module)?.exports,
+				resolve: resolveSpecifier,
+				solved: (binding) => table.get(binding),
+				record: (binding, answer) => {
+					writes.push(binding);
+					table.set(binding, answer);
+				},
+				*readersOf(binding) {
+					const reader = readers.get(binding);
+					if (reader !== undefined) {
+						traversed.push([binding, reader]);
+						yield reader;
+					}
+				},
+				outlineOf: (module) => outlines.get(module),
+			},
+			[edited],
+			[bindings[0]!],
+		);
+		expect(result).toMatchObject({ indexed: length, visits: length, diagnostics: [] });
+		expect(traversed).toEqual([...readers]);
+		expect(writes).toEqual(bindings);
+		expect(table).toEqual(
+			solvedConstants(solveProgram(id(length - 1), outlines, resolveSpecifier)),
+		);
+	},
+);
+
 test("refreshing the constants of any edit in an import cycle agrees with solving the program", () => {
 	const programs = ringPrograms();
 	const facts = programs.flatMap(({ constants }) => [...constants.values.values()]);
