@@ -62,7 +62,8 @@ const repositoryRoot = path.resolve(import.meta.dirname, "..");
 const root = realpathSync(mkdtempSync(path.join(tmpdir(), "mal selfhost-")));
 const reports = path.join(repositoryRoot, ".cache", "selfhost-cli", String(process.pid));
 const noTools = path.join(root, "no tools");
-for (const directory of ["tmp", "no tools"]) mkdirSync(path.join(root, directory));
+for (const directory of ["tmp", "no tools", "home"])
+	mkdirSync(path.join(root, directory));
 mkdirSync(reports, { recursive: true });
 
 const environment: NodeJS.ProcessEnv = {
@@ -73,7 +74,8 @@ const environment: NodeJS.ProcessEnv = {
 	),
 	PATH: noTools,
 	TMPDIR: path.join(root, "tmp"),
-	MALIGATOR_CACHE_DIR: path.join(root, "cache"),
+	HOME: path.join(root, "home"),
+	XDG_CACHE_HOME: path.join(root, "home/cache"),
 };
 
 const progress = new CommandProgress("selfhost-cli");

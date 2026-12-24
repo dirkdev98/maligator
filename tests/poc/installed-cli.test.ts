@@ -15,7 +15,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { PACK_TARGETS } from "../../src/driver/pack.ts";
 import { runtimePackageName } from "../../src/runtime-package.ts";
 import { MALIGATOR_VERSION } from "../../src/version.ts";
-import { installCli } from "../helpers/cli-installation.ts";
+import { testedCli } from "../helpers/cli-installation.ts";
 import { runtimeCompilerSymbols } from "../helpers/native-symbols.ts";
 import {
 	buildsNative,
@@ -110,14 +110,14 @@ describe.skipIf(!buildsNative)("an installed CLI", () => {
 	let runtime = "";
 
 	beforeAll(() => {
-		({ executable: cli, pack, runtime } = installCli(realpathSync(scratchRoot())));
+		({ executable: cli, pack, runtime } = testedCli(realpathSync(scratchRoot())));
 	}, PREPARE_TIMEOUT_MS);
 	afterAll(removeProjects);
 
 	/**
 	 * Runs `executable` as a user's shell runs an installed CLI and what it builds: with
-	 * no Maligator overrides, such as a runtime pack, no developer tools, and an empty
-	 * cache unless a cache `root` is reused.
+	 * no Maligator overrides, such as a runtime pack, no developer tools, and a home
+	 * without a cache unless `root` is reused.
 	 */
 	function installed(
 		cwd: string,
@@ -139,7 +139,8 @@ describe.skipIf(!buildsNative)("an installed CLI", () => {
 				...env,
 				PATH: path.join(root, "no tools"),
 				DEVELOPER_DIR: path.join(root, "no tools"),
-				MALIGATOR_CACHE_DIR: path.join(root, "cache"),
+				HOME: root,
+				XDG_CACHE_HOME: path.join(root, "cache"),
 				TMPDIR: path.join(root, "tmp"),
 				...overrides,
 			},

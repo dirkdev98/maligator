@@ -87,7 +87,8 @@ machine:
 
 - `release:smoke` installs them with npm, pnpm, Yarn and Bun and works in a new project.
   It also builds the CLI with itself, alone and with compiler helpers, which has to give
-  the released file, and runs `scripts/selfhost-cli-check.ts` on the installed CLI.
+  the released file, and runs both suites of an
+  [installed CLI](testing.md#installed-cli) on the packed files.
 - `release:clean-machine` works with the archive and the npm package where nothing else
   is installed. Linux runs in a container with the oldest supported glibc and no network,
   and accounts for every program that starts and every file that opens. macOS runs in a

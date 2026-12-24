@@ -1,11 +1,22 @@
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import {
+	cpSync,
+	mkdirSync,
+	realpathSync,
+	renameSync,
+	rmSync,
+	symlinkSync,
+} from "node:fs";
 import * as path from "node:path";
 import { pinnedLinker } from "#driver/linker";
 import { stageRuntimePackage } from "../../scripts/release-runtime.ts";
 import { LICENSE_FILES } from "../../src/build-artifact.ts";
 import { LINKER_EXECUTABLE } from "../../src/linker-release.ts";
-import { runtimePackageName } from "../../src/runtime-package.ts";
+import {
+	findRuntimePackage,
+	packOf,
+	runtimePackageName,
+} from "../../src/runtime-package.ts";
 import { MALIGATOR_VERSION } from "../../src/version.ts";
 import { hostTarget, prepareHostPack } from "../poc/support.ts";
 
@@ -16,8 +27,30 @@ export interface CliInstallation {
 	readonly executable: string;
 	/** The directory of the host's runtime package. */
 	readonly runtime: string;
-	/** The checkout's pack that the CLI itself links. */
+	/** The pack of a program with locked primordials and neither realms nor eval. */
 	readonly pack: string;
+}
+
+/**
+ * The CLI that `MALIGATOR_TEST_CLI` names, a native executable where a package manager
+ * installed it, or one that `installCli` puts into `root`.
+ */
+export function testedCli(root: string): CliInstallation {
+	const supplied = process.env.MALIGATOR_TEST_CLI;
+	if (supplied === undefined) return installCli(root);
+	if (hostTarget === undefined) throw new Error("no CLI is built for this host");
+	const executable = realpathSync(supplied);
+	const { found } = findRuntimePackage(hostTarget, MALIGATOR_VERSION, [
+		path.dirname(executable),
+	]);
+	if (found === undefined)
+		throw new Error(`${executable} has no runtime package of ${MALIGATOR_VERSION}`);
+	const pack = packOf(found, {
+		primordials: "locked",
+		realms: false,
+		runtimeCompiler: false,
+	});
+	return { executable, runtime: found.directory, pack };
 }
 
 /**

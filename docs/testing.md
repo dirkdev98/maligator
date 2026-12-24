@@ -721,13 +721,14 @@ curated manifest before partial selections are applied.
 
 ## Installed CLI
 
-`npm run selfhost:cli` builds the CLI with itself, lays it out as a platform package
-does, with the runtime packs beside the executable, and runs it from a temporary
-directory, with nothing on PATH. It covers what a user does with an installation: a starter project, `run` and its
-interruption, `test` and its reports, `dev` and `test --watch` through edits and
-failures, an Express application and very large inputs. At the end no process, scratch
-directory or cache lease may be left. `tests/poc/installed-cli.test.ts` covers what an
-installed CLI builds.
+`npm run selfhost:cli` builds the CLI with itself, lays it out as npm does, with the
+runtime package in its `node_modules`, and runs it from a temporary directory with an
+empty home and nothing on PATH. It covers what a user does with an installation: a
+starter project, `run` and its interruption, `test` and its reports, `dev` and
+`test --watch` through edits and failures, an Express application and very large inputs.
+At the end no process, scratch directory or cache lease may be left.
+`tests/poc/installed-cli.test.ts` covers what an installed CLI builds. It builds that CLI
+too, unless `MALIGATOR_TEST_CLI` names the native executable of an installation.
 
 Commands have deadlines, and their arguments, exit and output go to
 `.cache/selfhost-cli/<pid>`. While working on one of the checks, pass

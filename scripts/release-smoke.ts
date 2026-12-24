@@ -264,6 +264,18 @@ async function checkCommands(args: ReadonlyArray<string>): Promise<void> {
 	console.log(stdout.replace(/^(?=ok )/gm, "     "));
 }
 
+/** The tests of an installed CLI, which build with the packed files instead of a staged build. */
+async function checkBuilds(): Promise<void> {
+	await command(
+		"npm",
+		["run", "test:unit:full-only", "--", "tests/poc/installed-cli.test.ts"],
+		{
+			cwd: repositoryRoot,
+			env: { ...process.env, MALIGATOR_TEST_CLI: executableOf(await installed()) },
+		},
+	);
+}
+
 const oldest = values["oldest-node"];
 const checks: ReadonlyArray<readonly [string, () => Promise<void>]> = [
 	...PACKAGE_MANAGERS.flatMap(
@@ -296,6 +308,7 @@ const checks: ReadonlyArray<readonly [string, () => Promise<void>]> = [
 				process.execPath,
 			]),
 	],
+	["passes the tests of an installed CLI", checkBuilds],
 	...(oldest === undefined
 		? []
 		: [
