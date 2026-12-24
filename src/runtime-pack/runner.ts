@@ -26,6 +26,7 @@ import {
 } from "../compiler/portable.ts";
 import { pathsOf, RUNTIME } from "../compiler/runtime-operations.ts";
 import { INSTALLERS } from "../driver/image/installers.ts";
+import { intactLinker } from "../driver/linker.ts";
 import { readPack } from "../driver/pack.ts";
 import type { RuntimePack } from "../driver/pack.ts";
 import { runtimeTarget, ZIG_CC_FLAGS } from "../runtime-target.ts";
@@ -165,7 +166,7 @@ export function prepareRunner(
 			env: { ...process.env, ZERO_AR_DATE: "1" },
 		});
 		execFileSync(
-			linker.path,
+			intactLinker(),
 			[
 				"-flavor",
 				pack.target === "aarch64-apple-darwin" ? "darwin" : "gnu",

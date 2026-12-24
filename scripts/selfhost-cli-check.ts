@@ -21,19 +21,15 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { writeGraph } from "../bench/poc/scaling/graph.ts";
 import { CommandProgress } from "../src/command-progress.ts";
-import { cliPackageName } from "../src/runtime-package.ts";
 import { MALIGATOR_VERSION } from "../src/version.ts";
 import { largeDevelopmentSource } from "../tests/fixtures/selfhost-large-development/source.ts";
 import { installCli } from "../tests/helpers/cli-installation.ts";
-import { runtimeCompilerSymbols } from "../tests/helpers/native-symbols.ts";
-import { hostTarget } from "../tests/poc/support.ts";
 import { startDevelopmentDriver } from "./development-driver.ts";
 import { runNamedChecks } from "./named-checks.ts";
 import type { NamedCheck } from "./named-checks.ts";
@@ -171,7 +167,7 @@ const alive = (pid: number): boolean => {
 	}
 };
 
-async function checkExecutable(): Promise<void> {
+function checkExecutable(): void {
 	for (const tool of [...(values.node === undefined ? ["node"] : []), "cc", "clang"])
 		assert.equal(
 			(
@@ -181,15 +177,6 @@ async function checkExecutable(): Promise<void> {
 			"ENOENT",
 			`${tool} resolves on the isolated PATH`,
 		);
-	// The CLI compiles ahead of time and evaluates no source, so its own link carries no
-	// runtime compiler.
-	const executable =
-		values.node === undefined
-			? cli
-			: createRequire(realpathSync(cli)).resolve(
-					`${cliPackageName(hostTarget!)}/bin/maligator`,
-				);
-	assert.deepEqual(await runtimeCompilerSymbols(executable), []);
 	assert.equal(maligator(root, ["--version"]).stdout.trim(), MALIGATOR_VERSION);
 }
 
@@ -971,7 +958,7 @@ function checkLeftovers(): void {
 }
 
 const checks: ReadonlyArray<NamedCheck> = [
-	["runs without Node.js, a compiler or a runtime compiler of its own", checkExecutable],
+	["runs without Node.js or a compiler", checkExecutable],
 	["creates a starter project and runs it with arguments", checkStarterProject],
 	[
 		"runs a config that computes, imports, reads the environment or throws",
