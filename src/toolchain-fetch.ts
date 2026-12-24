@@ -22,7 +22,10 @@ const zigDigests: Readonly<Record<string, string>> = {
 	"x86_64-linux": "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a",
 };
 
-export interface ZigDownload {
+/** An archive with one top-level directory, named after the last part of `directory`. */
+export interface PinnedDownload {
+	/** What messages call it. */
+	name: string;
 	url: string;
 	sha256: string;
 	directory: string;
@@ -33,13 +36,14 @@ export function pinnedZigDownload(
 	platform: NodeJS.Platform,
 	arch: string,
 	cacheDirectory: string,
-): ZigDownload | undefined {
+): PinnedDownload | undefined {
 	const host = `${arch === "arm64" ? "aarch64" : arch === "x64" ? "x86_64" : arch}-${platform === "darwin" ? "macos" : platform}`;
 	const sha256 = zigDigests[host];
 	if (sha256 === undefined) return undefined;
 	const name = `zig-${host}-${PINNED_ZIG_VERSION}`;
 	const directory = path.join(cacheDirectory, "zig", "releases", name);
 	return {
+		name: `Zig ${PINNED_ZIG_VERSION}`,
 		url: `https://ziglang.org/download/${PINNED_ZIG_VERSION}/${name}.tar.xz`,
 		sha256,
 		directory,
@@ -84,18 +88,22 @@ function isExecutable(file: string): boolean {
 	}
 }
 
-const ZIG_INSTALL_PRODUCER = artifactProducer("zig-install", 1, "zig-distribution");
+const INSTALL_PRODUCER = artifactProducer("pinned-install", 1, "pinned-archive");
 
-/** Publish only a complete, verified release directory, even across concurrent builds. */
-export function installPinnedZig(
-	download: ZigDownload,
+/**
+ * Publish only a complete, verified release directory, even across concurrent builds.
+ * The lock is per cache, so commands with different caches can still install together.
+ */
+export function installPinnedDownload(
+	download: PinnedDownload,
 	cacheDirectory: string,
 	fetch: DownloadFile = downloadHttpsFile,
 ): void {
+	if (isExecutable(download.executable)) return;
 	withArtifactActionLock(
 		cacheDirectory,
-		"zig-install",
-		ZIG_INSTALL_PRODUCER,
+		"pinned-install",
+		INSTALL_PRODUCER,
 		download.sha256,
 		() => {
 			if (isExecutable(download.executable)) return;
@@ -103,9 +111,9 @@ export function installPinnedZig(
 			mkdirSync(parent, { recursive: true });
 			const temporary = mkdtempSync(path.join(parent, ".download-"));
 			try {
-				const archive = path.join(temporary, "zig.tar.xz");
+				const archive = path.join(temporary, "archive");
 				process.stderr.write(
-					`Downloading Zig ${PINNED_ZIG_VERSION} from ${download.url} to ${download.directory}\n`,
+					`Downloading ${download.name} from ${download.url} to ${download.directory}\n`,
 				);
 				fetch(download.url, archive);
 				const digest = artifactFileDigest(archive);
@@ -113,18 +121,27 @@ export function installPinnedZig(
 					throw new Error(
 						`SHA-256 checksum mismatch (expected ${download.sha256}, received ${digest})`,
 					);
-				execFileSync("/usr/bin/tar", ["-xJf", archive, "-C", temporary], {
+				execFileSync("/usr/bin/tar", ["-xf", archive, "-C", temporary], {
 					env: { ...process.env, PATH: "/usr/bin:/bin", TAR_OPTIONS: undefined },
 					stdio: ["ignore", "ignore", "pipe"],
 				});
 				const extracted = path.join(temporary, path.basename(download.directory));
-				if (!isExecutable(path.join(extracted, "zig")))
-					throw new Error("the archive did not contain an executable named zig");
-				rmSync(download.directory, { recursive: true, force: true });
-				renameSync(extracted, download.directory);
+				const executable = path.relative(download.directory, download.executable);
+				if (!isExecutable(path.join(extracted, executable)))
+					throw new Error(
+						`the archive did not contain an executable named ${executable}`,
+					);
+				if (!isExecutable(download.executable))
+					rmSync(download.directory, { recursive: true, force: true });
+				try {
+					renameSync(extracted, download.directory);
+				} catch (error) {
+					// Another command published the same release first.
+					if (!isExecutable(download.executable)) throw error;
+				}
 			} catch (error) {
 				throw new Error(
-					`could not install Zig from ${download.url}: ${error instanceof Error ? error.message : String(error)}`,
+					`could not install ${download.name} from ${download.url}: ${error instanceof Error ? error.message : String(error)}`,
 					{ cause: error },
 				);
 			} finally {

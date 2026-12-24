@@ -18,11 +18,11 @@ import { reserveZigLocalCache } from "./cache-management.ts";
 import { maligatorCacheDirectory } from "./cache-root.ts";
 import { nativeBuildJobs } from "./native-command.ts";
 import {
-	installPinnedZig,
+	installPinnedDownload,
 	pinnedZigDownload,
 	PINNED_ZIG_VERSION,
 } from "./toolchain-fetch.ts";
-import type { DownloadFile, ZigDownload } from "./toolchain-fetch.ts";
+import type { DownloadFile, PinnedDownload } from "./toolchain-fetch.ts";
 
 const TOOLCHAIN_IDENTITY_SCHEMA = 2;
 const PROBE_CACHE_SCHEMA = 3;
@@ -153,7 +153,7 @@ export interface ToolchainReport {
 	toolchain?: Toolchain;
 	production?: boolean;
 	prebuiltRust?: boolean;
-	zigDownload?: ZigDownload;
+	zigDownload?: PinnedDownload;
 	/** The Rust release `rust-toolchain.toml` pins for the runtime's Rust sources. */
 	rustToolchain?: string;
 }
@@ -173,7 +173,7 @@ export interface InspectToolchainOptions {
 	zigFallback?: {
 		mode: "install" | "report";
 		fetch?: DownloadFile;
-		download?: ZigDownload;
+		download?: PinnedDownload;
 	};
 }
 
@@ -1118,7 +1118,7 @@ export function inspectToolchain(options: InspectToolchainOptions = {}): Toolcha
 	let zig = inspectExecutable(explicitZig || "zig", searchPath, rootDir, env, [
 		"version",
 	]);
-	let zigDownload: ZigDownload | undefined;
+	let zigDownload: PinnedDownload | undefined;
 	if (
 		crossTarget !== undefined &&
 		zig === undefined &&
@@ -1133,7 +1133,7 @@ export function inspectToolchain(options: InspectToolchainOptions = {}): Toolcha
 			if (zig?.version !== PINNED_ZIG_VERSION) {
 				zig = undefined;
 				if (options.zigFallback.mode === "install") {
-					installPinnedZig(download, cacheDirectory, options.zigFallback.fetch);
+					installPinnedDownload(download, cacheDirectory, options.zigFallback.fetch);
 					zig = inspectExecutable(download.executable, searchPath, rootDir, env, [
 						"version",
 					]);

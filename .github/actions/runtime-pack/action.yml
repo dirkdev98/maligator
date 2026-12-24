@@ -68,12 +68,12 @@ runs:
       run: |
         zig="$(node --input-type=module -e '
           import { maligatorCacheDirectory } from "./src/cache-root.ts";
-          import { installPinnedZig, pinnedZigDownload } from "./src/toolchain-fetch.ts";
+          import { installPinnedDownload, pinnedZigDownload } from "./src/toolchain-fetch.ts";
           const cache = maligatorCacheDirectory();
           const download = pinnedZigDownload(process.platform, process.arch, cache);
           if (download === undefined)
             throw new Error(`no pinned Zig for ${process.platform} ${process.arch}`);
-          installPinnedZig(download, cache);
+          installPinnedDownload(download, cache);
           console.log(download.executable);
         ')"
         "$zig" version

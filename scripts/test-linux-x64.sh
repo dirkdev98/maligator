@@ -106,12 +106,12 @@ exec docker run --rm --init --platform linux/amd64 --cpus=4 --memory=5g \
     }
     ZIG=$(node --input-type=module <<JS
     import { maligatorCacheDirectory } from "./src/cache-root.ts";
-    import { installPinnedZig, pinnedZigDownload } from "./src/toolchain-fetch.ts";
+    import { installPinnedDownload, pinnedZigDownload } from "./src/toolchain-fetch.ts";
 
     const cache = maligatorCacheDirectory();
     const zig = pinnedZigDownload(process.platform, process.arch, cache);
     if (!zig) throw new Error("No pinned Zig for this host");
-    installPinnedZig(zig, cache);
+    installPinnedDownload(zig, cache);
     console.log(zig.executable);
 JS
     )
