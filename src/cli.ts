@@ -266,9 +266,13 @@ const COMMAND_HELP = {
 		"doctor [options]",
 		"Check the installation and what this project needs to build.",
 		[
-			flag("--verbose", "Show versions, paths and probe details", (command) => {
-				command.verbose = true;
-			}),
+			flag(
+				"--verbose",
+				"Show the paths and versions of a source checkout's tools",
+				(command) => {
+					command.verbose = true;
+				},
+			),
 			value(
 				"--target",
 				"rust-triple",
@@ -381,7 +385,7 @@ const COMMAND_HELP = {
 			value(
 				"--probe",
 				"path",
-				"Run selected native sanitizer tests",
+				"Run selected native sanitizer tests, in a source checkout",
 				(command, probePath) => {
 					command.probePath = probePath;
 				},
@@ -424,9 +428,13 @@ const COMMAND_HELP = {
 				},
 			),
 			...compileOptions,
-			flag("--profile", "Build with the sampling profiler", (command) => {
-				command.profile = true;
-			}),
+			flag(
+				"--profile",
+				"Build with the sampling profiler, in a source checkout",
+				(command) => {
+					command.profile = true;
+				},
+			),
 			flag("--verbose", "Show compiler diagnostics", (command) => {
 				command.verbose = true;
 			}),

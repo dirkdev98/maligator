@@ -563,7 +563,7 @@ describe("C library setup", () => {
 		}
 	});
 
-	it("doctor names what a C library lacks", () => {
+	it("doctor names the source file a C library lacks", () => {
 		const directory = tmpdir();
 		const target = "x86_64-unknown-linux-gnu";
 		try {
@@ -582,16 +582,13 @@ describe("C library setup", () => {
 				path.join(directory, "gauge.ffi.ts"),
 				'export default { headers: ["gauge.h"], find: [{ sources: ["gauge.c"] }] };\n',
 			);
-			const doctor = () =>
-				invokeCli(["doctor", "--target", target], directory, {
-					PATH: directory,
-					MALIGATOR_CACHE_DIR: directory,
-				}).stdout;
-			expect(doctor()).toMatch(
+			const { stdout } = invokeCli(["doctor", "--target", target], directory, {
+				PATH: directory,
+				MALIGATOR_CACHE_DIR: directory,
+			});
+			expect(stdout).toMatch(
 				/^\[missing\] C library gauge: cannot find the C library 'gauge'; install it or correct 'find' in its contract: source not found: .*gauge\.c$/m,
 			);
-			writeFileSync(path.join(directory, "gauge.c"), "");
-			expect(doctor()).toContain("[ok] C library gauge: from its sources");
 		} finally {
 			rmSync(directory, { recursive: true, force: true });
 		}

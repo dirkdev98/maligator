@@ -11,9 +11,7 @@ import { PACK_TARGETS, readPack } from "./driver/pack.ts";
 import type { PackTarget } from "./driver/pack.ts";
 import { bindingCompiler } from "./ffi/compiler.ts";
 import type { BindingCompiler } from "./ffi/compiler.ts";
-import { loadLibraryContract } from "./ffi/contract.ts";
-import { resolveLibrary } from "./ffi/discovery.ts";
-import { FfiInputs } from "./ffi/inputs.ts";
+import { prepareLibrary } from "./ffi/library.ts";
 import { linkerDownload, linkerHost } from "./linker-release.ts";
 import {
 	formatToolchainReport,
@@ -201,9 +199,14 @@ async function checkLibrary(
 	compiler: BindingCompiler,
 	host: DefinitionHost,
 ): Promise<void> {
+	const { tool, ...compilation } = compiler;
 	await check(findings, `C library ${name}`, true, async () => {
-		const { contract } = await loadLibraryContract(name, config.ffi[name]!, host);
-		const library = resolveLibrary(contract, { ...compiler, inputs: new FfiInputs() });
+		const { library } = await prepareLibrary(config, name, {
+			projectRoot: host.projectRoot,
+			definitions: host,
+			compiler: tool,
+			...compilation,
+		});
 		const found =
 			library.method === "pkg-config"
 				? `pkg-config ${library.package} ${library.version}, ${library.link}`
