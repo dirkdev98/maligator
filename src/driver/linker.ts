@@ -26,10 +26,10 @@ export function intactLinker(store?: Store): string {
 		accessSync(file, constants.X_OK);
 		read = readWithIdentity(file);
 	} catch {
-		throw new LinkerUnavailable(`${file} is missing or can't be executed; ${remedy}`);
+		throw new LinkerUnavailable(`${file} is missing or can't be executed; ${remedy()}`);
 	}
 	if (sha256(read.bytes) !== digest)
-		throw new LinkerUnavailable(`${file} is damaged; ${remedy}`);
+		throw new LinkerUnavailable(`${file} is damaged; ${remedy()}`);
 	store?.putLocal("linker", key, read.identity);
 	return file;
 }

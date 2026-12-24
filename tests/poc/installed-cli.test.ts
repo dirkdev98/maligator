@@ -3,6 +3,8 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
 	chmodSync,
+	copyFileSync,
+	existsSync,
 	mkdirSync,
 	readdirSync,
 	readFileSync,
@@ -315,7 +317,9 @@ console.log(name, platform(), embedFile("../label.txt").text().trim());
 				installed(project, cli, args, cache);
 			const installation = path.resolve(cli, "../..");
 			const linker = path.join(installation, "libexec", LINKER_EXECUTABLE);
-			const remedy = `; delete ${installation} and install it again\n`;
+			const remedy = existsSync(path.join(installation, "package.json"))
+				? `; delete ${installation} and install it again\n`
+				: "; install Maligator again, with all of its files\n";
 			// A new file each time: macOS ends a program whose own file was written to.
 			const intact = `${linker}.intact`;
 			renameSync(linker, intact);
@@ -340,6 +344,20 @@ console.log(name, platform(), embedFile("../label.txt").text().trim());
 		},
 		BUILD_TIMEOUT_MS,
 	);
+
+	test("never advises to delete the directory that a copied executable is in", () => {
+		const project = projectWith(realpathSync(scratchRoot()), {
+			"package.json": '{ "name": "app", "type": "module" }\n',
+			"main.mjs": "",
+		});
+		const copied = path.join(project, "bin/maligator");
+		mkdirSync(path.dirname(copied));
+		copyFileSync(cli, copied);
+		const linker = path.join(project, "libexec", LINKER_EXECUTABLE);
+		expect(installed(project, copied, ["doctor"]).stdout).toContain(
+			`[missing] Linker: ${linker} is missing or can't be executed; install Maligator again, with all of its files\n`,
+		);
+	});
 
 	test("says what to do about a place that can't hold the executable", () => {
 		const project = projectWith(realpathSync(scratchRoot()), {

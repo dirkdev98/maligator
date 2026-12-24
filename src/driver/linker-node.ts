@@ -8,8 +8,8 @@ export interface Linker {
 	readonly path: string;
 	/** Of the executable; it keys what the linker links. */
 	readonly digest: string;
-	/** What brings a missing or damaged one back. */
-	readonly remedy: string;
+	/** Says what brings a missing or damaged one back. */
+	readonly remedy: () => string;
 }
 
 const checkout = path.resolve(import.meta.dirname, "../..");
@@ -27,7 +27,7 @@ export function pinnedLinker(): Linker {
 		linker = {
 			path: download.executable,
 			digest: LINKER_DIGESTS[host].executable,
-			remedy: `delete ${download.directory} and build again`,
+			remedy: () => `delete ${download.directory} and build again`,
 		};
 	}
 	return linker;
