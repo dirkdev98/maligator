@@ -409,3 +409,18 @@ test("a failing background command reports its status and diagnostics", () => {
 
 	expect(() => command.wait()).toThrow(/failed \(5\)[\s\S]*broken input/);
 });
+
+test("a failed command's message starts with its errors, not with the warnings before them", () => {
+	const context = { environment: emptyPath } as unknown as NativeBuildContext;
+	expect(() =>
+		runNativeCommand(
+			context,
+			process.execPath,
+			[
+				"-e",
+				'console.error("a.c:1:2: warning: first\\n" + "b.c:3:4: fatal error: second"); process.exit(1)',
+			],
+			{ verbose: false },
+		),
+	).toThrow(/^Command failed: .*\nb\.c:3:4: fatal error: second\n/);
+});

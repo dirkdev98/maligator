@@ -68,6 +68,12 @@ function shellCommand(command: NativeCommand): string {
 		: `(cd ${shellQuote(command.cwd)} && ${invocation})`;
 }
 
+/** A batch of compilers can print hundreds of warnings around the one line that matters. */
+function errorsFirst(output: string): string {
+	const errors = output.split("\n").filter((line) => /\berror:/.test(line));
+	return errors.length === 0 ? output : `${errors.join("\n")}\n\n${output}`;
+}
+
 function runCommandWithFileOutput(
 	tool: string,
 	args: ReadonlyArray<string>,
@@ -108,7 +114,7 @@ function runCommandWithFileOutput(
 				const stderr = options.stderr === "capture" ? readFileSync(stderrPath) : null;
 				Object.assign(error, { stdout, stderr, output: [null, stdout, stderr] });
 				if (stderr !== null && stderr.length > 0)
-					error.message += `\n${stderr.toString()}`;
+					error.message += `\n${errorsFirst(stderr.toString())}`;
 			}
 			throw error;
 		}
