@@ -241,7 +241,10 @@ function sourcePathMaps(context: NativeBuildContext): Array<readonly [string, st
 		[context.runtimeDirectory, "<runtime>"],
 		[cargoCacheDirectory(context.environment), "<cargo>"],
 	];
-	const { rustc } = context.toolchain.tools;
+	const { cc, rustc } = context.toolchain.tools;
+	// Zig compiles with the C and C++ headers that lie beside it.
+	if (context.toolchain.cross === true)
+		maps.push([path.dirname(realpathSync(cc.path)), "<zig>"]);
 	// With rust-src installed, rustc reports std's sources under the sysroot instead
 	// of the remapped paths std was compiled with.
 	if (rustc !== undefined)

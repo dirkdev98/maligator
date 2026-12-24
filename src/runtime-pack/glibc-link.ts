@@ -5,12 +5,11 @@ import type { ToolExecutable } from "../toolchain.ts";
 import { toolArguments } from "../toolchain.ts";
 
 /**
- * What a compiler driver adds to a glibc executable's link: the startup object, the
- * C++ runtime, libunwind and compiler-rt archives, the glibc link stubs, and the
- * flags that select the loader and the executable's form.
+ * What a compiler driver adds to a glibc executable's link besides the startup object,
+ * which the pack compiles itself: the C++ runtime, libunwind and compiler-rt archives,
+ * the glibc link stubs, and the flags that select the loader and the executable's form.
  */
 export interface GlibcLink {
-	readonly startup: ReadonlyArray<string>;
 	/**
 	 * In link order, since the first definition wins: compiler-rt comes after glibc and
 	 * has its own `exp` and `memcpy`, which are less exact and slower.
@@ -30,10 +29,12 @@ const probeName = "mal_pack_probe";
 const valueFlags = new Set(["--entry", "-z", "-m", "--dynamic-linker"]);
 const flags =
 	/^(?:-pie|-znow|--eh-frame-hdr|--gc-sections|--build-id=\w+|--image-base=\d+)$/;
-// Diagnostics, LTO code generation, which no pack input uses since bitcode is
-// rejected, and the search path Zig adds for libraries it names by absolute path.
+// Stripping, which the probe asks for the sake of its libraries, diagnostics, LTO code
+// generation, which no pack input uses since bitcode is rejected, and the search path Zig
+// adds for libraries it names by absolute path.
 const ignoredValueFlags = new Set(["-mllvm"]);
-const ignoredFlags = /^(?:--error-limit=\d+|-O\d|-L\/)$/;
+const ignoredFlags = /^(?:--error-limit=\d+|-O\d|-L\/|-s|--strip-all)$/;
+const startupObject = "Scrt1.o";
 
 /**
  * Links a probe executable with Zig's driver for `cc`'s target and reads the final
@@ -52,7 +53,9 @@ export function glibcLink(
 	writeFileSync(source, "int main(void) { return 0; }\n");
 	const result = spawnSync(
 		cc.path,
-		toolArguments(cc, ["-O2", "-pie", "-v", source, "-o", output, ...libraries]),
+		// Zig strips the libraries that it builds along with the probe, whose debug
+		// information names directories of this machine.
+		toolArguments(cc, ["-O2", "-pie", "-s", "-v", source, "-o", output, ...libraries]),
 		{ cwd: scratch, env: environment, encoding: "utf8" },
 	);
 	if (result.error !== undefined) throw result.error;
@@ -73,7 +76,6 @@ function parseLinkCommand(report: string, output: string): GlibcLink {
 				tokens.some((token, i) => token === "-o" && tokens[i + 1] === output),
 		);
 	if (command === undefined) throw new Error("Zig reported no final ld.lld command");
-	const startup: Array<string> = [];
 	const libraries: Array<GlibcLibrary> = [];
 	const kept: Array<string> = [];
 	let asNeeded = false;
@@ -95,18 +97,16 @@ function parseLinkCommand(report: string, output: string): GlibcLink {
 			if (!statSync(token, { throwIfNoEntry: false })?.isFile())
 				throw new Error(`Zig's link input ${token} is not a file`);
 			const name = path.basename(token);
-			if (name === `${probeName}.o`) continue;
+			if (name === `${probeName}.o` || name === startupObject) continue;
 			if (/\.so(?:\.\d+)*$/.test(name)) {
 				// Without --as-needed every stub would become a dependency of the executable.
 				if (!asNeeded) throw new Error(`Zig links ${name} without --as-needed`);
 				libraries.push({ file: token, shared: true });
 			} else if (name.endsWith(".a")) libraries.push({ file: token, shared: false });
-			else if (name.endsWith(".o")) startup.push(token);
-			else
-				throw new Error(`Zig's link input ${token} is neither an object nor a library`);
+			else throw new Error(`Zig's link input ${token} is not a library`);
 		} else {
 			throw new Error(`Zig's link command has an unknown argument: ${token}`);
 		}
 	}
-	return { startup, libraries, flags: kept };
+	return { libraries, flags: kept };
 }

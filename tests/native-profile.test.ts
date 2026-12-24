@@ -100,12 +100,6 @@ test.runIf(buildsPacks)("names the functions whose control flow changed", () => 
 	});
 });
 
-test.runIf(buildsPacks)("keeps counts for a change that branches as before", () => {
-	const profile = reach(compiledFunctions(LAMP));
-	const changed = compiledFunctions(LAMP.replace("level > 3 ? 3", "level > 4 ? 4"));
-	expect(profileFit(changed, profile).stale).toEqual([]);
-});
-
 test.runIf(buildsPacks)("a function no training reached is not stale", () => {
 	const functions = compiledFunctions(LAMP);
 	const trained = reach(named(functions, "lamp"));

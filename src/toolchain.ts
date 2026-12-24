@@ -671,7 +671,7 @@ function selectProfdata(
 		addMissingIssue(
 			issues,
 			"profdata",
-			`llvm-profdata ${clangMajor} was not found; production builds compile the runtime without its training profile`,
+			`llvm-profdata ${clangMajor} was not found; runtime packs compile without their trained profile`,
 			false,
 		);
 	else tools.profdata = profdata;

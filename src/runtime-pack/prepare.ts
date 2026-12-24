@@ -38,7 +38,7 @@ import {
 	sourceBuiltinNames,
 } from "../compiler/node-host.ts";
 import { portableImageHeader } from "../compiler/portable.ts";
-import { compilerIdentity } from "../driver/identity.ts";
+import { compilerIdentity, RELEASED_SOURCE_ROOT } from "../driver/identity.ts";
 import { INSTALLERS } from "../driver/image/installers.ts";
 import {
 	isLinuxPackTarget,
@@ -100,9 +100,9 @@ import type { ToolExecutable, Toolchain } from "../toolchain.ts";
 import { archiveMembers } from "./archive.ts";
 import { compilerAbiAssertions } from "./compiler-abi.ts";
 import {
+	copyLinkStub,
 	copyWithoutEmbeddedBitcode,
 	verifyElfObjects,
-	verifyElfSharedLibrary,
 } from "./elf-objects.ts";
 import { glibcLink } from "./glibc-link.ts";
 import {
@@ -592,6 +592,7 @@ const packSources = [
 	"pack_dynamic.c",
 	"pack_image.c",
 	"pack_default_installers.c",
+	"linux_start.c",
 	...new Set(installerSources.map(({ source }) => source)),
 ];
 const packIncludeArguments = ["src", "src/host", "src/runtime", "rust/include"].flatMap(
@@ -932,6 +933,8 @@ function prepareRuntimeCompiler(
 				"portable",
 				"--realms",
 				"--precise-roots",
+				"--source-root",
+				RELEASED_SOURCE_ROOT,
 				...(mutablePrimordials ? ["--primordials", "mutable"] : []),
 				"--workers",
 				"0",
@@ -997,6 +1000,36 @@ function prepareRuntimeCompiler(
 		installers: [...installers],
 		sourceBuiltins,
 	};
+}
+
+const LINUX_START_SOURCE = "linux_start.c";
+const LINUX_START_OBJECT = path.join("objects", "linux_start.o");
+
+/**
+ * Writes the members of an archive under their file names alone. Zig names them by the
+ * paths they have in its cache.
+ */
+function repackArchive(
+	source: string,
+	destination: string,
+	ar: ToolExecutable,
+	environment: NodeJS.ProcessEnv,
+): void {
+	const members = archiveMembers(readFileSync(source), source);
+	if (members === undefined) throw new Error(`${source}: not an archive`);
+	const directory = `${destination}.members`;
+	const objects = members.map(({ name, bytes }, index) => {
+		// Two members may have the same name.
+		const object = path.join(directory, String(index), path.basename(name));
+		mkdirSync(path.dirname(object), { recursive: true });
+		writeFileSync(object, bytes, { mode: 0o644 });
+		return object;
+	});
+	run(ar.path, toolArguments(ar, ["qcs", destination, ...objects]), {
+		...environment,
+		ZERO_AR_DATE: "1",
+	});
+	rmSync(directory, { recursive: true });
 }
 
 const shimFiles = [
@@ -1386,9 +1419,9 @@ function linuxToolchain(
 /**
  * Prepares the Linux pack from the current checkout, or reuses the one whose
  * identity matches. Every object compiles like the release runtime archives, for the
- * release's glibc and baseline CPU, on any host the pinned Zig runs on. The startup
- * object, C++ runtime, compiler-rt and glibc stubs are the ones Zig's driver links,
- * copied into the pack, so linking needs only `ld.lld`.
+ * release's glibc and baseline CPU, on any host the pinned Zig runs on. The C++
+ * runtime, compiler-rt and glibc stubs are the ones Zig's driver links, copied into the
+ * pack, so linking needs only `ld.lld`.
  */
 export function prepareLinuxPack(
 	options: PreparePackOptions & { readonly target?: LinuxPackTarget } = {},
@@ -1535,6 +1568,22 @@ export function prepareLinuxPack(
 			? prepareRuntimeCompiler(context, compile, staging, context.environment, options)
 			: undefined;
 		if (runtimeCompiler) phase("runtimeCompiler");
+		// Runs before a sanitizer's runtime or the profile's counters exist.
+		run(
+			cc.path,
+			toolArguments(cc, [
+				"-std=c2x",
+				"-O2",
+				"-fPIE",
+				"-fno-sanitize=all",
+				`-ffile-prefix-map=${repositoryRoot}=.`,
+				"-c",
+				path.join(sourceDirectory, LINUX_START_SOURCE),
+				"-o",
+				path.join(staging, LINUX_START_OBJECT),
+			]),
+			context.environment,
+		);
 
 		const probe = path.join(staging, "probe");
 		mkdirSync(probe);
@@ -1547,7 +1596,6 @@ export function prepareLinuxPack(
 			relative: path.join(folder, name),
 		});
 		const copies = [
-			...system.startup.map((source) => copy(source, "objects")),
 			...inputs.map(({ name, source }) => copy(source, "lib", name)),
 			...system.libraries.map(({ file }) => copy(file, "lib")),
 		];
@@ -1555,19 +1603,24 @@ export function prepareLinuxPack(
 		if (new Set(relatives).size !== relatives.length)
 			throw new Error(`pack inputs share a file name: ${relatives.join(", ")}`);
 		const componentFiles = runtimeCompiler ? [runtimeCompiler.archive] : [];
-		let objectCount = [...shimFiles, ...componentFiles].reduce(
+		let objectCount = [LINUX_START_OBJECT, ...shimFiles, ...componentFiles].reduce(
 			(count, file) =>
 				count + verifyElfObjects(path.join(staging, file), target, instrumented),
 			0,
 		);
 		for (const { source, relative } of copies) {
 			const file = path.join(staging, relative);
+			const library = system.libraries.find((candidate) => candidate.file === source);
+			if (library?.shared) {
+				copyLinkStub(source, file, target);
+				continue;
+			}
 			if (relative === path.join("lib", "libmal_rust.a"))
 				copyWithoutEmbeddedBitcode(source, file, target);
+			else if (library !== undefined)
+				repackArchive(source, file, toolchain.tools.ar, context.environment);
 			else copyPrivately(source, file, statSync(source).size);
-			if (system.libraries.some((library) => library.shared && library.file === source))
-				verifyElfSharedLibrary(file, target);
-			else objectCount += verifyElfObjects(file, target, instrumented);
+			objectCount += verifyElfObjects(file, target, instrumented);
 		}
 		rmSync(probe, { recursive: true });
 		phase("copyInputs");
@@ -1575,7 +1628,7 @@ export function prepareLinuxPack(
 		const inPack = (sources: ReadonlyArray<string>) =>
 			sources.map((source) => copies.find((copy) => copy.source === source)!.relative);
 		const linkInputs = [
-			...inPack(system.startup),
+			LINUX_START_OBJECT,
 			...shimFiles,
 			...inPack(inputs.map(({ source }) => source)),
 		];

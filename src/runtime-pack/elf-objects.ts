@@ -57,13 +57,14 @@ interface Section {
 	readonly info: number;
 }
 
-/** An ELF relocatable's section table, after checking its header and bounds. */
+/** An ELF file's section table, after checking its header and bounds. */
 function sectionTable(
 	bytes: Buffer,
 	name: string,
 	target: LinuxPackTarget,
+	type = relocatable,
 ): { readonly at: number; readonly names: number; readonly sections: Array<Section> } {
-	checkHeader(bytes, name, target, relocatable);
+	checkHeader(bytes, name, target, type);
 	const at = Number(bytes.readBigUInt64LE(40));
 	if (
 		bytes.readUInt16LE(58) !== sectionHeaderSize ||
@@ -145,8 +146,20 @@ export function verifyElfObjects(
 	return objects.length;
 }
 
-export function verifyElfSharedLibrary(file: string, target: LinuxPackTarget): void {
-	checkHeader(readFileSync(file), file, target, sharedObject);
+/**
+ * Copies a glibc link stub with its debug sections zeroed: Zig assembles the stub on the
+ * preparing machine, and they name the directory it did that in.
+ */
+export function copyLinkStub(
+	source: string,
+	destination: string,
+	target: LinuxPackTarget,
+): void {
+	const bytes = readFileSync(source);
+	const { sections } = sectionTable(bytes, source, target, sharedObject);
+	for (const { name, offset, size } of sections)
+		if (name.startsWith(".debug")) bytes.fill(0, offset, offset + size);
+	writeFileSync(destination, bytes);
 }
 
 /**
