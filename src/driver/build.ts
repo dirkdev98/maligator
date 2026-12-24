@@ -1616,8 +1616,13 @@ class BuildRun {
 			};
 		}
 	>();
-	/** The compiler identity of each checkout in `#identityImporters`. */
-	readonly #checkoutIdentities = new Map<string, string>();
+	/** The source of `maligator:compiler-identity` for a module of each checkout. */
+	readonly #identitySources = new Map<string, Uint8Array>();
+	/**
+	 * That source for this program. Discovery takes it from the importer that it reaches
+	 * first; `#checkIdentityImporters` rejects one from another checkout.
+	 */
+	#identitySource: Uint8Array | undefined;
 	/** Whether discovery has placed each early error in the static graph or a dynamic load. */
 	#linksPrepared = false;
 	#packages: Packages;
@@ -1706,9 +1711,9 @@ class BuildRun {
 		this.#c.scheduler.begin(trace);
 		if (previous) {
 			// The compiler identity a program embeds hashes sources that need not be its
-			// modules, which no observation covers, so it is generated again every build.
-			if (headEntry(previous, COMPILER_IDENTITY_MODULE) !== undefined) {
-				trace.details.rediscoverBecause = `${COMPILER_IDENTITY_MODULE} is generated`;
+			// modules, which no observation covers, so every build computes it again.
+			if (!this.#keepsCompilerIdentity(previous)) {
+				trace.details.rediscoverBecause = `${COMPILER_IDENTITY_MODULE} changed`;
 				return await this.#rediscover();
 			}
 			// The product key leaves out what this module says about the placement, since most
@@ -2194,7 +2199,7 @@ class BuildRun {
 		this.#unresolved.clear();
 		this.#importErrors.clear();
 		this.#identityImporters.clear();
-		this.#checkoutIdentities.clear();
+		this.#identitySource = undefined;
 		this.#linksPrepared = false;
 		this.#base = undefined;
 		this.#observer.forget();
@@ -2284,7 +2289,7 @@ class BuildRun {
 		const fileId = data?.file ?? scriptFile(id) ?? id;
 		const file = path.join(this.#rootDirectory, fileId);
 		const at = importer ?? { id, line: 1, column: 1, specifier: fileId };
-		const observed = this.#moduleSource(id, () => this.#observer.read(file), at.id);
+		const observed = this.#moduleSource(id, () => this.#observer.read(file));
 		if (observed.bytes === null || observed.digest === null) {
 			const missing = notFound(at, `cannot find module ${JSON.stringify(at.specifier)}`);
 			if (importer === undefined) this.#diagnostics.push(missing);
@@ -2569,9 +2574,8 @@ class BuildRun {
 	#moduleSource(
 		id: string,
 		observe: () => ObservedSource,
-		importer = id,
 	): ObservedSource & { readonly generated?: true } {
-		const generated = this.#generatedSource(id, importer);
+		const generated = this.#generatedSource(id);
 		if (generated !== undefined)
 			return { bytes: generated, digest: sha256(generated), generated: true };
 		const observed = observe();
@@ -2590,9 +2594,9 @@ class BuildRun {
 	}
 
 	/** The source of a module that has no file. */
-	#generatedSource(id: string, importer: string): Uint8Array | undefined {
+	#generatedSource(id: string): Uint8Array | undefined {
 		if (id === PROCESS_MODULE) return this.#processSource();
-		if (id === COMPILER_IDENTITY_MODULE) return this.#compilerIdentitySource(importer);
+		if (id === COMPILER_IDENTITY_MODULE) return this.#identitySource!;
 		const asset = assetDeclaration(id);
 		if (asset === undefined) return this.#c.options.ffi?.modules.get(id)?.source;
 		const { kind, name, path, include, exclude, dot, proxy } = asset;
@@ -2603,17 +2607,37 @@ class BuildRun {
 	}
 
 	/**
-	 * The identity of the Maligator sources being compiled, which their compiled driver
-	 * reports instead of hashing a checkout it may not have. It describes the checkout
-	 * of the importer discovery reached first; `#checkIdentityImporters` rejects the
-	 * build when another importer belongs to a different one.
+	 * The identity of the Maligator sources being compiled, for an import of it in `file`.
+	 * Their compiled driver reports it instead of hashing a checkout it may not have.
 	 */
-	#compilerIdentitySource(importer: string): Uint8Array {
-		// `#locate` hashes the checkout of every importer before discovery visits this.
-		const { checkout } = this.#identityImporters.get(importer)!;
-		return new TextEncoder().encode(
-			`export const compilerIdentity = ${JSON.stringify(this.#checkoutIdentities.get(checkout)!)};`,
-		);
+	#compilerIdentitySource(file: string): { checkout: string; source: Uint8Array } {
+		const checkout = compilerCheckout(file);
+		if (checkout === undefined)
+			throw new Error("the importing module belongs to no Maligator checkout");
+		let source = this.#identitySources.get(checkout);
+		if (source === undefined) {
+			const identity = JSON.stringify(hashCompilerSources(checkout));
+			source = new TextEncoder().encode(`export const compilerIdentity = ${identity};`);
+			this.#identitySources.set(checkout, source);
+		}
+		return { checkout, source };
+	}
+
+	/** Whether every import of the compiler's identity still gives what `head` was built from. */
+	#keepsCompilerIdentity(head: ProductHead): boolean {
+		const embedded = headEntry(head, COMPILER_IDENTITY_MODULE);
+		if (embedded === undefined) return true;
+		for (const { imports, path: file } of head.modules) {
+			if (imports.every(({ module }) => module !== COMPILER_IDENTITY_MODULE)) continue;
+			try {
+				({ source: this.#identitySource } = this.#compilerIdentitySource(file));
+			} catch {
+				// Discovery reports it at the import.
+				return false;
+			}
+			if (sha256(this.#identitySource) !== embedded.digest) return false;
+		}
+		return true;
 	}
 
 	#processSource(): Uint8Array {
@@ -2674,11 +2698,8 @@ class BuildRun {
 		if (at.specifier === COMPILER_IDENTITY_MODULE) {
 			const site = { file: at.id, line: at.line, column: at.column };
 			try {
-				const checkout = compilerCheckout(node.path);
-				if (checkout === undefined)
-					throw new Error("the importing module belongs to no Maligator checkout");
-				if (!this.#checkoutIdentities.has(checkout))
-					this.#checkoutIdentities.set(checkout, hashCompilerSources(checkout));
+				const { checkout, source } = this.#compilerIdentitySource(node.path);
+				this.#identitySource ??= source;
 				this.#identityImporters.set(node.id, { checkout, at: site });
 			} catch (error) {
 				this.#diagnostics.push({
