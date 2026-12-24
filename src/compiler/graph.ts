@@ -2,7 +2,8 @@
  * Module identity, specifier resolution and the cross-module interface. A module id
  * is the module's real path as a normalized POSIX path relative to the package root,
  * so emitted symbols and record keys do not depend on where the checkout lives. A
- * module outside the root keeps the leading `..` segments that reach it.
+ * module outside the root keeps the leading `..` segments that reach it. A module of
+ * the compiler's own library is named by its path there instead.
  */
 
 /** The symbol the runtime pack calls to start the program: the entry module's launcher. */
@@ -53,6 +54,17 @@ export function scriptFile(id: string): string | undefined {
 	return id.startsWith(SCRIPT_MODULE_PREFIX)
 		? id.slice(SCRIPT_MODULE_PREFIX.length)
 		: undefined;
+}
+
+/**
+ * Prefixes the id of a library module that the compiler adds to a program, by its path in
+ * the library. The program then names no place its compiler ran from, so compilers at
+ * different places build the same one.
+ */
+export const LIBRARY_MODULE_PREFIX = "maligator:library/";
+
+export function isLibraryModule(id: string): boolean {
+	return id.startsWith(LIBRARY_MODULE_PREFIX);
 }
 
 /**

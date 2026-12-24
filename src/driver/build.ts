@@ -76,6 +76,8 @@ import {
 	familySymbol,
 	importFailures,
 	isEntryRole,
+	isLibraryModule,
+	LIBRARY_MODULE_PREFIX,
 	startsThread,
 	loadedFile,
 	MODULE_BODY,
@@ -1577,11 +1579,13 @@ function notFound(
 
 const LIBRARY_ROOT = fileURLToPath(new URL("../", import.meta.url));
 
+/** The id of the library module at `file` in the library. */
+function libraryModule(file: string): string {
+	return LIBRARY_MODULE_PREFIX + file.split(path.sep).join("/");
+}
+
 const sourceBuiltins = new Map(
-	[...SOURCE_NODE_MODULES].map(([id, source]) => [
-		fileURLToPath(new URL(`../${source}`, import.meta.url)),
-		id,
-	]),
+	[...SOURCE_NODE_MODULES].map(([id, source]) => [LIBRARY_ROOT + source, id]),
 );
 
 interface RunContext {
@@ -2313,7 +2317,9 @@ class BuildRun {
 		this.#c.trace.count("moduleVisits");
 		const data = dataModule(id);
 		const fileId = data?.file ?? scriptFile(id) ?? id;
-		const file = path.join(this.#rootDirectory, fileId);
+		const file = isLibraryModule(fileId)
+			? LIBRARY_ROOT + fileId.slice(LIBRARY_MODULE_PREFIX.length)
+			: path.join(this.#rootDirectory, fileId);
 		const at = importer ?? { id, line: 1, column: 1, specifier: fileId };
 		const observed = this.#moduleSource(id, () => this.#observer.read(file));
 		if (observed.bytes === null || observed.digest === null) {
@@ -2490,10 +2496,7 @@ class BuildRun {
 			if (record.resolveOnly) continue;
 			if (discovering && module !== undefined) this.#visit(module, "dependency", at);
 			if (discovering && requestsPool(record, shape.exports)) {
-				const pool = moduleId(
-					this.#rootDirectory,
-					fileURLToPath(new URL("../workers/pool-worker.ts", import.meta.url)),
-				);
+				const pool = libraryModule("workers/pool-worker.ts");
 				this.#markWorker(pool, "pool");
 				imports.push({ specifier: "\0worker:pool", module: pool });
 				this.#visit(pool, "dependency");
@@ -2746,7 +2749,7 @@ class BuildRun {
 				base === undefined
 					? undefined
 					: this.#locateRequired(base, aliases.reported(require));
-			return file === undefined ? undefined : moduleId(this.#rootDirectory, file);
+			return file === undefined ? undefined : this.#importedId(node, file);
 		}
 		if (at.specifier === PROCESS_MODULE) return PROCESS_MODULE;
 		if (at.specifier === COMPILER_IDENTITY_MODULE) {
@@ -2784,7 +2787,7 @@ class BuildRun {
 				if (!optional) node.loadErrors.push(notFound(at, message));
 				return undefined;
 			}
-			return dataModuleId(data[1] as DataType, moduleId(this.#rootDirectory, file));
+			return dataModuleId(data[1] as DataType, this.#importedId(node, file));
 		}
 		if (at.specifier.startsWith(EMBED_REQUEST_PREFIX)) {
 			const request = JSON.parse(
@@ -2804,28 +2807,21 @@ class BuildRun {
 			const platform = lookupPlatformModule(at.specifier);
 			if (platform?.kind !== "source")
 				throw new Error(`missing platform source for ${at.specifier}`);
-			const file = fileURLToPath(new URL(`../${platform.sourceFile}`, import.meta.url));
-			return moduleId(this.#rootDirectory, file);
+			return libraryModule(platform.sourceFile);
 		}
 		const source = sourceNodeModule(at.specifier);
-		if (source !== undefined) {
-			const file = fileURLToPath(new URL(`../${source}`, import.meta.url));
-			return moduleId(this.#rootDirectory, file);
-		}
+		if (source !== undefined) return libraryModule(source);
 
 		const request = aliases.reported(at.specifier);
 		if (this.#c.options.ffi?.modules.has(request.target)) return request.target;
 		if (request.target === HELPER_MODULE)
-			return moduleId(
-				this.#rootDirectory,
-				fileURLToPath(new URL("../definition-program/helpers.ts", import.meta.url)),
-			);
+			return libraryModule("definition-program/helpers.ts");
 		if (!request.target.startsWith("./") && !request.target.startsWith("../")) {
 			let message = `cannot find module ${this.#describe(request)}`;
 			try {
 				const file = this.#resolveNamed(node.path, request);
 				if (file !== undefined && (!optional || /\.(?:[cm]?js|m?ts)$/u.test(file)))
-					return moduleId(this.#rootDirectory, file);
+					return this.#importedId(node, file);
 			} catch (error) {
 				if (!(error instanceof PackageResolutionError)) throw error;
 				message += `: ${error.message}`;
@@ -2854,7 +2850,17 @@ class BuildRun {
 			(named.kind !== "file" || !/\.(?:[cm]?js|m?ts)$/u.test(named.real ?? candidate))
 		)
 			return undefined;
-		return moduleId(this.#rootDirectory, named.real ?? candidate);
+		return this.#importedId(node, named.real ?? candidate);
+	}
+
+	/**
+	 * The id of `file`, which `importer` loads. A library file is one only for library
+	 * modules, so building the compiler itself names its files alike everywhere.
+	 */
+	#importedId(importer: Node, file: string): string {
+		return isLibraryModule(importer.id) && file.startsWith(LIBRARY_ROOT)
+			? libraryModule(file.slice(LIBRARY_ROOT.length))
+			: moduleId(this.#rootDirectory, file);
 	}
 
 	/** The file of a package request, or of an alias. */

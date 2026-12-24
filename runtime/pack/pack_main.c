@@ -381,13 +381,16 @@ enum {
  * A file of the image: the source root, then the row's file. A module outside the
  * package root starts with `../` segments, each of which drops the root's last
  * directory, as resolving the file against the root URL would; the root's
- * `file:///` stays.
+ * `file:///` stays. A module of the compiler's library has no file on this machine,
+ * so its name is its URL.
  */
 static char *program_source_root;
 
 char *mal_poc_file_url(const char *root, const char *file, usize file_length) {
     static const char scheme[] = "file:///";
+    static const char library[] = "maligator:library/";
     usize root_length = strlen(root);
+    if (file_length > sizeof library - 1 && memcmp(file, library, sizeof library - 1) == 0) root_length = 0;
     while (file_length >= 3 && memcmp(file, "../", 3) == 0 && root_length > sizeof scheme - 1) {
         usize end = root_length - 1;
         while (end > sizeof scheme - 1 && root[end - 1] != '/') end--;

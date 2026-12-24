@@ -24,6 +24,7 @@ import {
 	CommonJSParameter,
 	COMMONJS_WRAPPER,
 	familySymbol,
+	isLibraryModule,
 	MODULE_BODY,
 	scriptFile,
 } from "./graph.ts";
@@ -837,6 +838,7 @@ function linkInputs(
 									if (
 										registered !== undefined &&
 										!filename.startsWith("maligator:data:") &&
+										!isLibraryModule(filename) &&
 										scriptFile(filename) === undefined
 									)
 										files.push(path, registered);

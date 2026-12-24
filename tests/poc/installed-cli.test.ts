@@ -114,6 +114,41 @@ try {
 	);
 
 	test(
+		"builds the program that a compiler installed elsewhere builds",
+		() => {
+			const project = projectWith(realpathSync(scratchRoot()), {
+				"package.json": '{ "name": "app", "type": "module" }\n',
+				"main.mjs": `import { constants } from "node:http2";
+import { createPool, createWorkerUrl } from "maligator:workers";
+
+const pool = createPool(createWorkerUrl("./jobs.mjs", import.meta.url), { size: 1 });
+console.log(await pool.run("status", []), constants.HTTP2_HEADER_STATUS);
+await pool.terminate();
+`,
+				"jobs.mjs": "export const status = () => 200;\n",
+			});
+			const build = (executable: string, args: ReadonlyArray<string>, runtime = {}) => {
+				const built = installed(
+					project,
+					executable,
+					[...args, "build", "main.mjs"],
+					undefined,
+					runtime,
+				);
+				expect(built.status, built.stderr).toBe(0);
+				return sha256(built.stdout.trim());
+			};
+			const checkout = build(
+				process.execPath,
+				[path.join(repositoryRoot, "src/index.ts")],
+				{ MALIGATOR_RUNTIME_PACK: pack },
+			);
+			expect(build(cli, [])).toBe(checkout);
+		},
+		BUILD_TIMEOUT_MS,
+	);
+
+	test(
 		"builds an artifact that runs without the project and the installation",
 		() => {
 			const root = realpathSync(scratchRoot());
