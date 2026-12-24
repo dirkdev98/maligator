@@ -28,6 +28,32 @@ Prepare the next numeric alpha with `npm run version:alpha`. Write its release n
 version. Commit that as `release: prepare alpha.<n>` and push that exact commit to
 `main` before dispatching the workflow. The notes become the GitHub release body.
 
+## Train the runtime profile
+
+Runtime packs compile their C with the execution counts in
+`runtime/profile/runtime.proftext`. Counts apply to a function until its control flow
+changes, so a runtime change can leave some behind. A checkout compiles those functions
+without counts. `node src/runtime-pack/prepare.ts --release` instead fails, and names
+them for a default pack.
+
+Train the counts of all three targets on CI and commit the merged file:
+
+```shell
+gh workflow run release-packages.yml --ref <branch> -f profile=true
+gh run download <run-id> --name runtime-profile --dir runtime/profile
+```
+
+Each target builds its default pack instrumented, runs the programs listed in
+[`scripts/clang-profiles.ts`](../scripts/clang-profiles.ts) on it and records every
+function of the pack. To do the same for one host by hand:
+
+```shell
+node scripts/clang-profiles.ts train --output .cache/profiles/<rust-triple>.proftext
+node scripts/clang-profiles.ts merge .cache/profiles/*.proftext
+```
+
+`merge` replaces the committed file with the targets it is given, so pass all three.
+
 ## Prepare the packages
 
 Every package and release archive carries `LICENSE` and `THIRD_PARTY_NOTICES.md`. Run
@@ -52,7 +78,7 @@ applications link.
 
 On each host the smoke matrix checks `run` and `test` with Intl enabled on a Node-only
 `PATH`, then builds an application with the packaged runtime pack. The workflow retains
-the validated tarballs, `packages.json`, the release archives and the trained profiles
+the validated tarballs, `packages.json` and the release archives
 for seven days, and deletes the intermediate builds and workspace after the smoke matrix
 passes.
 
@@ -73,9 +99,9 @@ Download the successful run's `maligator-<version>-packages` artifact into
 `dist/release/packs` in a clean checkout. `release:create-github` then verifies the
 commit and tarball checksums, creates the exact `v<package.json version>` tag and a
 draft GitHub prerelease, and uploads every npm tarball, `packages.json`, the release
-archives, the profiles and `release-assets.json`, which lists the archives and
-profiles by digest. It verifies the complete draft and publishes the GitHub release. Publishing the prerelease triggers
-the separate `Publish npm alpha` workflow.
+archives and `release-assets.json`, which lists the archives by digest. It verifies the
+complete draft and publishes the GitHub release. Publishing the prerelease triggers the
+separate `Publish npm alpha` workflow.
 
 ```shell
 gh workflow run release-packages.yml --ref main
@@ -142,7 +168,6 @@ The local single-target build remains available when the workflow cannot run:
 npm run release:build -- --target aarch64-apple-darwin
 npm run release:smoke
 npm run release:pack -- --target aarch64-apple-darwin
-node scripts/clang-profiles.ts release dist/release/profiles dist/release/packs
 git push origin main
 npm run release:create-github -- --confirm "$(node -p "require('./package.json').version")"
 ```

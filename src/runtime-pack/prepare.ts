@@ -6,6 +6,7 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
+	realpathSync,
 	renameSync,
 	rmSync,
 	statSync,
@@ -68,16 +69,34 @@ import type {
 } from "../native-build-context.ts";
 import { runNativeCommand, runNativeCommands } from "../native-command.ts";
 import {
+	INSTRUMENTATION_ARGUMENTS,
+	instrumentedFunctions,
+	parseProfile,
+	profileCompileArguments,
+	profileFit,
+	resolveNativeProfile,
+	RUNTIME_PROFILE_FILE,
+} from "../native-profile.ts";
+import type {
+	ClangProfileRequest,
+	NativeProfile,
+	ProfiledFunction,
+} from "../native-profile.ts";
+import {
 	linuxCompilerArguments,
 	PREBUILT_RUNTIME_CC_FLAGS,
 	prebuiltRuntimeTarget,
 	RELEASE_MACOS_VERSION,
 } from "../prebuilt-runtime.ts";
-import { ensureNativeArtifacts, runtimeHeaderHash } from "../runtime-build.ts";
+import {
+	ensureNativeArtifacts,
+	runtimeHeaderHash,
+	runtimeProfiledFunctions,
+} from "../runtime-build.ts";
 import type { NativeArtifacts } from "../runtime-build.ts";
 import { PINNED_ZIG_VERSION, pinnedZigDownload } from "../toolchain-fetch.ts";
 import { requireToolchain, toolArguments } from "../toolchain.ts";
-import type { Toolchain } from "../toolchain.ts";
+import type { ToolExecutable, Toolchain } from "../toolchain.ts";
 import { archiveMembers } from "./archive.ts";
 import { compilerAbiAssertions } from "./compiler-abi.ts";
 import {
@@ -87,7 +106,8 @@ import {
 } from "./elf-objects.ts";
 import { glibcLink } from "./glibc-link.ts";
 import {
-	archiveMemberSegments,
+	archiveMemberSections,
+	isBitcodeSection,
 	verifyMachObjects,
 	withoutEmbeddedBitcode,
 } from "./mach-objects.ts";
@@ -132,10 +152,27 @@ export interface PreparePackOptions {
 	 * checkout, so every compiler change prepares the pack again.
 	 */
 	readonly runtimeCompiler?: boolean;
+	/**
+	 * The Clang profile of the pack's C: the committed counts unless given. Without tools
+	 * that read them, the pack compiles without a profile.
+	 */
+	readonly clangProfile?: ClangProfileRequest;
+	/**
+	 * Fails unless the pack compiles with its profile and, for the default pack, unless
+	 * the counts fit every function that has any.
+	 */
+	readonly release?: boolean;
 	/** Test262 needs mutable primordials and a shell completion record. */
 	readonly test262?: boolean;
 	readonly environment?: NodeJS.ProcessEnv;
 	readonly onBuildPhase?: NativeBuildContextOptions["onBuildPhase"];
+}
+
+export interface PackTraining {
+	/** Every function of the pack's C, also those that no program links. */
+	readonly functions: ReadonlyArray<ProfiledFunction>;
+	/** Reads the counts that programs linked with the pack write. */
+	readonly profdata?: ToolExecutable;
 }
 
 interface PreparedPackOf<Pack> {
@@ -144,6 +181,8 @@ interface PreparedPackOf<Pack> {
 	readonly hit: boolean;
 	/** The pack's copy of `mal_poc.h`, for C test applications. */
 	readonly includeDirectory: string;
+	/** What an instrumented pack's training takes besides programs that link it. */
+	readonly training?: PackTraining;
 	readonly phasesMs: Readonly<Record<string, number>>;
 }
 
@@ -161,6 +200,10 @@ const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const PACK_SCHEMA = `maligator-runtime-pack-${PACK_ABI_VERSION}-machine-objects-${PACK_MANIFEST_SCHEMA}`;
 const runtimeDirectory = path.join(repositoryRoot, "runtime");
 const sourceDirectory = path.join(runtimeDirectory, "pack");
+const committedProfile: ClangProfileRequest = {
+	kind: "use",
+	path: path.join(runtimeDirectory, RUNTIME_PROFILE_FILE),
+};
 
 function sha256(value: string | Uint8Array): string {
 	return createHash("sha256").update(value).digest("hex");
@@ -224,6 +267,8 @@ function runtimeLinkPlan(artifacts: NativeArtifacts): {
 }
 
 const MACOS_PLATFORM = "1";
+/** Writes an instrumented program's counts. Clang ships it for several architectures. */
+const DARWIN_PROFILE_RUNTIME = "libclang_rt.profile_osx.a";
 
 /**
  * Rejects an input whose arm64 objects declare a macOS release newer than `target`.
@@ -283,29 +328,64 @@ function packVariant(options: PreparePackOptions, environment: NodeJS.ProcessEnv
 	};
 }
 
-function linuxSanitizerArchive(
-	sanitizer: "asan" | "tsan",
+const LINUX_COMPILER_RT_DIRECTORY = "MALIGATOR_LINUX_COMPILER_RT_DIR";
+
+/** One of Clang's compiler-rt archives for a Linux target, which Zig doesn't ship. */
+function linuxCompilerRuntime(
+	component: "asan" | "tsan" | "profile",
+	target: LinuxPackTarget,
 	environment: NodeJS.ProcessEnv,
+	installed: (name: string) => string,
 ): PackInput {
-	for (const name of [
-		`libclang_rt.${sanitizer}-x86_64.a`,
-		`libclang_rt.${sanitizer}.a`,
-	]) {
-		const directory = environment.MALIGATOR_LINUX_SANITIZER_RUNTIME_DIR;
+	const directory = environment[LINUX_COMPILER_RT_DIRECTORY];
+	const names = [
+		`libclang_rt.${component}-${target.split("-")[0]}.a`,
+		`libclang_rt.${component}.a`,
+	];
+	for (const name of names) {
 		const source =
-			directory === undefined
-				? run(
-						environment.CC ?? "clang",
-						["--target=x86_64-unknown-linux-gnu", `-print-file-name=${name}`],
-						environment,
-					)
-				: path.resolve(directory, name);
+			directory === undefined ? installed(name) : path.resolve(directory, name);
 		if (path.isAbsolute(source) && existsSync(source))
 			return { name, source, digest: artifactFileDigest(source) };
 	}
 	throw new Error(
-		`Linux ${sanitizer} needs Clang's x86-64 compiler-rt archive; install it or set MALIGATOR_LINUX_SANITIZER_RUNTIME_DIR`,
+		`the ${target} pack needs Clang's ${names[0]}; install compiler-rt or set ${LINUX_COMPILER_RT_DIRECTORY}`,
 	);
+}
+
+function linuxSanitizerArchive(
+	sanitizer: "asan" | "tsan",
+	target: LinuxPackTarget,
+	environment: NodeJS.ProcessEnv,
+): PackInput {
+	return linuxCompilerRuntime(sanitizer, target, environment, (name) =>
+		run(
+			environment.CC ?? "clang",
+			[`--target=${target}`, `-print-file-name=${name}`],
+			environment,
+		),
+	);
+}
+
+/**
+ * The profile runtime writes the layout its own LLVM release instruments, so it comes
+ * from the release of the `llvm-profdata` that matches the pack's compiler.
+ */
+function linuxProfileArchive(
+	target: LinuxPackTarget,
+	{ profdata, cc }: Toolchain["tools"],
+	environment: NodeJS.ProcessEnv,
+): PackInput {
+	return linuxCompilerRuntime("profile", target, environment, (name) => {
+		if (profdata === undefined)
+			throw new Error(`the llvm-profdata of ${cc.version} was not found`);
+		const major = /\d+/.exec(profdata.version)![0];
+		return path.join(
+			path.dirname(realpathSync(profdata.path)),
+			`../lib/clang/${major}/lib/linux`,
+			name,
+		);
+	});
 }
 
 function packEnvironment(
@@ -354,7 +434,7 @@ function copyStripped(
 ): number {
 	const { ar, strip } = context.toolchain.tools;
 	if (strip === undefined) throw new Error("preparing a runtime pack requires strip");
-	const members = archiveMemberSegments(source);
+	const members = archiveMemberSections(source);
 	// `ar` extracts and replaces members by name.
 	if (new Set(members.map(({ name }) => name)).size !== members.length)
 		throw new Error(`${source}: archive member names are not unique`);
@@ -364,10 +444,13 @@ function copyStripped(
 			.map(({ name }) => name),
 	);
 	const stripped = members
-		.filter(({ name, segments }) => segments.has("__DWARF") && !promoted.has(name))
+		.filter(
+			({ name, sections }) =>
+				sections.some(({ segment }) => segment === "__DWARF") && !promoted.has(name),
+		)
 		.map(({ name }) => name);
 	const bitcode = members
-		.filter(({ segments }) => segments.has("__LLVM"))
+		.filter(({ sections }) => sections.some(isBitcodeSection))
 		.map(({ name }) => name);
 	const rewritten = [...new Set([...stripped, ...bitcode])];
 	copyPrivately(source, destination, statSync(source).size);
@@ -592,6 +675,53 @@ function stagePack(store: string, identity: string): string {
 	return staging;
 }
 
+type CompileUnit = (
+	source: string,
+	object: string,
+	defines?: ReadonlyArray<string>,
+) => void;
+
+interface ShimUnit {
+	readonly source: string;
+	readonly object: string;
+	readonly defines: ReadonlyArray<string>;
+	/** The archive that holds the object, or undefined for a link input of its own. */
+	readonly archive?: string;
+}
+
+/** The pack's own C. `generated` is the directory of the compiler ABI header. */
+function shimUnits(generated: string): Array<ShimUnit> {
+	const builtinNamespaces = HOST_IMPORTS.flatMap(({ specifier, imported }, slot) =>
+		imported === NODE_HOST_NAMESPACE && specifier.startsWith("node:")
+			? sourceBuiltinNames(specifier).map((name) => `{${JSON.stringify(name)},${slot}}`)
+			: [],
+	);
+	return [
+		{
+			source: "pack_main.c",
+			object: "pack_main.o",
+			defines: [
+				"-I",
+				generated,
+				`-DMAL_POC_TOTAL_HOST_SLOTS=${HOST_IMPORTS.length}`,
+				`-DMAL_POC_BUILTIN_NAMESPACES={${builtinNamespaces.join(",")}}`,
+			],
+		},
+		...["pack_image.c", "pack_dynamic.c", "pack_default_installers.c"].map((source) => ({
+			source,
+			object: source.replace(/\.c$/, ".o"),
+			defines: [],
+			archive: "libmal_poc_image.a",
+		})),
+		...installerSources.map(({ name, source }) => ({
+			source,
+			object: `installer_${name ?? "host"}.o`,
+			defines: installerDefines(name),
+			archive: "libmal_poc_installers.a",
+		})),
+	];
+}
+
 /**
  * Compiles the pack's own C into two archives of the staged pack, whose members a link
  * loads only for the symbols it still needs. `libmal_poc_image.a` holds the default
@@ -604,62 +734,129 @@ function stagePack(store: string, identity: string): string {
  */
 function compileShim(
 	context: NativeBuildContext,
-	compile: (source: string, object: string, defines?: ReadonlyArray<string>) => void,
+	compile: CompileUnit,
 	staging: string,
 	environment: NodeJS.ProcessEnv,
 	compilerAbi: string,
 ): void {
 	const { ar } = context.toolchain.tools;
-	const builtinNamespaces = HOST_IMPORTS.flatMap(({ specifier, imported }, slot) =>
-		imported === NODE_HOST_NAMESPACE && specifier.startsWith("node:")
-			? sourceBuiltinNames(specifier).map((name) => `{${JSON.stringify(name)},${slot}}`)
-			: [],
-	);
 	const generated = path.join(staging, ".compiler-abi");
 	mkdirSync(generated);
 	writeFileSync(path.join(generated, "compiler_abi.h"), compilerAbi);
-	compile("pack_main.c", path.join(staging, "objects", "pack_main.o"), [
-		"-I",
-		generated,
-		`-DMAL_POC_TOTAL_HOST_SLOTS=${HOST_IMPORTS.length}`,
-		`-DMAL_POC_BUILTIN_NAMESPACES={${builtinNamespaces.join(",")}}`,
-	]);
+	const archives = new Map<string, Array<string>>();
+	for (const { source, object, defines, archive } of shimUnits(generated)) {
+		const directory = path.join(
+			staging,
+			archive === undefined ? "objects" : `.${archive}`,
+		);
+		const file = path.join(directory, object);
+		if (archive !== undefined) {
+			mkdirSync(directory, { recursive: true });
+			archives.set(archive, [...(archives.get(archive) ?? []), file]);
+		}
+		compile(source, file, defines);
+		if (archive !== undefined) chmodSync(file, 0o644);
+	}
 	rmSync(generated, { recursive: true });
-	const archive = (
-		name: string,
-		members: ReadonlyArray<[string, string, Array<string>?]>,
-	) => {
-		const scratch = path.join(staging, `.${name}`);
-		mkdirSync(scratch);
-		const objects = members.map(([source, member, defines]) => {
-			const object = path.join(scratch, member);
-			compile(source, object, defines);
-			chmodSync(object, 0o644);
-			return object;
-		});
+	for (const [archive, objects] of archives) {
 		run(
 			ar.path,
-			toolArguments(ar, ["rcs", path.join(staging, "lib", name), ...objects]),
+			toolArguments(ar, ["rcs", path.join(staging, "lib", archive), ...objects]),
 			{
 				...environment,
 				ZERO_AR_DATE: "1",
 			},
 		);
-		rmSync(scratch, { recursive: true });
-	};
-	archive("libmal_poc_image.a", [
-		["pack_image.c", "pack_image.o"],
-		["pack_dynamic.c", "pack_dynamic.o"],
-		["pack_default_installers.c", "pack_default_installers.o"],
-	]);
-	archive(
-		"libmal_poc_installers.a",
-		installerSources.map(({ name, source }) => [
-			source,
-			`installer_${name ?? "host"}.o`,
-			installerDefines(name),
-		]),
+		rmSync(path.join(staging, `.${archive}`), { recursive: true });
+	}
+}
+
+/** The functions of the default pack's C, the runtime's and the pack's own. */
+function packFunctions(
+	context: NativeBuildContext,
+	compileArguments: ReadonlyArray<string>,
+): Array<ProfiledFunction> {
+	const { cc } = context.toolchain.tools;
+	const workRoot = path.join(context.cacheDirectory, "work", "runtime-pack");
+	mkdirSync(workRoot, { recursive: true });
+	const directory = mkdtempSync(path.join(workRoot, "functions-"));
+	try {
+		writeFileSync(path.join(directory, "compiler_abi.h"), compilerAbiHeader());
+		const units = shimUnits(directory).map((unit) => ({
+			...unit,
+			output: path.join(directory, `${unit.object}.ll`),
+		}));
+		runNativeCommands(
+			context,
+			units.map(({ source, defines, output }) => ({
+				tool: cc.path,
+				args: toolArguments(cc, [
+					...compileArguments,
+					...defines,
+					...INSTRUMENTATION_ARGUMENTS,
+					"-w",
+					path.join(sourceDirectory, source),
+					"-o",
+					output,
+				]),
+			})),
+			{ verbose: false },
+		);
+		return [
+			...runtimeProfiledFunctions(context),
+			...units.flatMap(({ output }) =>
+				instrumentedFunctions(readFileSync(output, "utf8")),
+			),
+		];
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+}
+
+/** Whether these options prepare the pack that training runs on. */
+function isDefaultPack(options: PreparePackOptions): boolean {
+	return (
+		(options.sanitizer ?? "none") === "none" &&
+		packPrimordials(options) === "locked" &&
+		options.realmsEnabled !== true &&
+		options.runtimeCompiler !== true &&
+		options.profileEnabled !== true &&
+		options.test262 !== true
 	);
+}
+
+/**
+ * Every shipped pack is optimized for the same training, so a release stops when a
+ * pack would compile without it. Training runs the default pack, whose changed
+ * functions mean that the counts are older than the runtime. The other packs may
+ * compile functions in shapes that training never saw.
+ */
+function requireReleaseProfile(
+	context: NativeBuildContext,
+	profile: NativeProfile,
+	options: PreparePackOptions,
+	compileArguments: ReadonlyArray<string>,
+): void {
+	const { target } = context.toolchain;
+	const request = context.clangProfile;
+	if (profile.kind !== "use" || request.kind !== "use")
+		throw new Error(
+			`a ${target} release pack must compile with the runtime's Clang profile: ${
+				(profile.kind === "none" ? profile.reason : undefined) ??
+				`the pack was prepared with "${request.kind}"`
+			}`,
+		);
+	if (!isDefaultPack(options)) return;
+	const { trained, unreached, stale } = profileFit(
+		packFunctions(context, compileArguments),
+		parseProfile(readFileSync(request.path, "utf8")),
+	);
+	const summary = `${target}: ${trained} functions have counts, ${unreached} were never reached and ${stale.length} changed since training`;
+	if (stale.length > 0)
+		throw new Error(
+			`${request.path} is older than the runtime; train it again\n${summary}:\n  ${stale.join("\n  ")}`,
+		);
+	process.stderr.write(`${summary}\n`);
 }
 
 const runtimeCompilerSources = [
@@ -714,7 +911,7 @@ function runtimeCompilerDigests() {
  */
 function prepareRuntimeCompiler(
 	context: NativeBuildContext,
-	compile: (source: string, object: string, defines?: ReadonlyArray<string>) => void,
+	compile: CompileUnit,
 	staging: string,
 	environment: NodeJS.ProcessEnv,
 	options: PreparePackOptions,
@@ -858,8 +1055,31 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 			realmsEnabled: options.realmsEnabled === true,
 			primordialsLocked: packPrimordials(options) === "locked",
 		},
+		clangProfile: options.clangProfile ?? committedProfile,
 		onBuildPhase: options.onBuildPhase,
 	});
+	const minimumOs = RELEASE_MACOS_VERSION;
+	const compileArguments = [
+		"-std=c2x",
+		...ccExtraFlags(context.plan, environment, "darwin"),
+		...context.features.cDefines,
+		...(options.test262 ? ["-DMAL_POC_TEST262=1"] : []),
+		`-mmacosx-version-min=${minimumOs}`,
+		`-ffile-prefix-map=${repositoryRoot}=.`,
+		...packIncludeArguments,
+	];
+	const profile = resolveNativeProfile(context);
+	if (options.release) {
+		requireReleaseProfile(context, profile, options, compileArguments);
+		phase("releaseProfile");
+	}
+	const instrumented = profile.kind === "generate";
+	const training = instrumented
+		? {
+				functions: packFunctions(context, compileArguments),
+				profdata: context.toolchain.tools.profdata,
+			}
+		: undefined;
 	const artifacts = ensureNativeArtifacts(context);
 	phase("runtimeArtifacts");
 
@@ -873,12 +1093,9 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 	);
 	phase("toolchainQueries");
 
-	const plan = runtimeLinkPlan(artifacts);
-	const runtime = {
-		inputs: plan.inputs,
-		// The pack's own stubs name what the runtime takes from the system's libraries.
-		flags: plan.flags.filter((flag) => flag !== "-lc++"),
-	};
+	const runtime = runtimeLinkPlan(artifacts);
+	// The pack's own stubs name what the runtime takes from the system's libraries.
+	const runtimeFlags = runtime.flags.filter((flag) => flag !== "-lc++");
 	// The C driver always appends compiler-rt's builtins, which provide helpers such
 	// as the availability checks, so a direct link has to list them itself.
 	const toolchainInputs: Array<PackInput> = [
@@ -886,21 +1103,13 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 		...(sanitizer === "none"
 			? []
 			: [path.join(clangLibraries, `libclang_rt.${sanitizer}_osx_dynamic.dylib`)]),
+		...(instrumented ? [path.join(clangLibraries, DARWIN_PROFILE_RUNTIME)] : []),
 	].map((source) => ({
 		name: path.basename(source),
 		source,
 		digest: artifactFileDigest(source),
 	}));
 	const inputs = [...runtime.inputs, ...toolchainInputs];
-	const compileArgumentsFor = (minimumOs: string) => [
-		"-std=c2x",
-		...ccExtraFlags(context.plan, environment, "darwin"),
-		...context.features.cDefines,
-		...(options.test262 ? ["-DMAL_POC_TEST262=1"] : []),
-		`-mmacosx-version-min=${minimumOs}`,
-		`-ffile-prefix-map=${repositoryRoot}=.`,
-		...packIncludeArguments,
-	];
 	const compilerAbi = compilerAbiHeader();
 	const identity = sha256(
 		JSON.stringify({
@@ -913,10 +1122,11 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 			runtimeHeaders: runtimeHeaderHash(runtimeDirectory, context.cacheDirectory),
 			inputs: inputs.map(({ name, digest }) => [name, digest]),
 			compiler: context.toolchain.ccFingerprint,
-			compileArguments: compileArgumentsFor(RELEASE_MACOS_VERSION).map((argument) =>
-				argument.replaceAll(repositoryRoot, "<repo>"),
-			),
-			runtimeFlags: runtime.flags,
+			compileArguments: [
+				...compileArguments,
+				...profileCompileArguments(profile, true),
+			].map((argument) => argument.replaceAll(repositoryRoot, "<repo>")),
+			runtimeFlags,
 			packFlags: DARWIN_PACK_LINK_FLAGS,
 			sanitizer,
 			sdk,
@@ -940,22 +1150,17 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 			pack: hit,
 			hit: true,
 			includeDirectory,
-			fixtureCompileArguments: [
-				...compileArgumentsFor(hit.minimumOs),
-				"-I",
-				includeDirectory,
-			],
+			fixtureCompileArguments: [...compileArguments, "-I", includeDirectory],
+			training,
 			phasesMs,
 		};
 	}
 
-	const minimumOs = RELEASE_MACOS_VERSION;
 	checkDeploymentTarget(
 		inputs.filter(({ name }) => name.endsWith(".a")).map(({ source }) => source),
 		minimumOs,
 		environment,
 	);
-	const compileArguments = compileArgumentsFor(minimumOs);
 	phase("deploymentTarget");
 
 	const staging = stagePack(store, identity);
@@ -969,6 +1174,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 				cc.path,
 				toolArguments(cc, [
 					...compileArguments,
+					...profileCompileArguments(profile),
 					...defines,
 					"-c",
 					path.join(sourceDirectory, source),
@@ -987,7 +1193,10 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 		let objectCount = [
 			...shimFiles,
 			...(runtimeCompiler ? [runtimeCompiler.archive] : []),
-		].reduce((count, file) => count + verifyMachObjects(path.join(staging, file)), 0);
+		].reduce(
+			(count, file) => count + verifyMachObjects(path.join(staging, file), instrumented),
+			0,
+		);
 		for (const input of inputs) {
 			const file = path.join(staging, "lib", input.name);
 			let originalObjectCount: number | undefined;
@@ -998,11 +1207,13 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 					file,
 					path.join(staging, "strip"),
 				);
+			} else if (input.name === DARWIN_PROFILE_RUNTIME) {
+				run("lipo", [input.source, "-thin", "arm64", "-output", file], environment);
 			} else {
 				copyPrivately(input.source, file, statSync(input.source).size);
 			}
 			if (input.name.endsWith(".a")) {
-				const count = verifyMachObjects(file);
+				const count = verifyMachObjects(file, instrumented);
 				if (originalObjectCount !== undefined && count !== originalObjectCount)
 					throw new Error(`${input.name}: stripping changed the archive's object count`);
 				objectCount += count;
@@ -1047,7 +1258,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 				"macos",
 				minimumOs,
 				sdk.version,
-				...runtime.flags,
+				...runtimeFlags,
 				...DARWIN_PACK_LINK_FLAGS,
 				...(sanitizer === "none" ? [] : ["-rpath", { directory: "lib" }]),
 			],
@@ -1071,6 +1282,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 			hit: false,
 			includeDirectory,
 			fixtureCompileArguments: [...compileArguments, "-I", includeDirectory],
+			training,
 			phasesMs,
 		};
 	} finally {
@@ -1204,7 +1416,7 @@ export function prepareLinuxPack(
 	);
 	const sanitizerRuntime =
 		sanitizer === "asan" || sanitizer === "tsan"
-			? linuxSanitizerArchive(sanitizer, environment)
+			? linuxSanitizerArchive(sanitizer, target, environment)
 			: undefined;
 	const packFlags = sanitizerRuntime === undefined ? LINUX_PACK_LINK_FLAGS : [];
 	const context = resolveNativeBuildContext({
@@ -1218,14 +1430,9 @@ export function prepareLinuxPack(
 			realmsEnabled: options.realmsEnabled === true,
 			primordialsLocked: packPrimordials(options) === "locked",
 		},
+		clangProfile: options.clangProfile ?? committedProfile,
 		onBuildPhase: options.onBuildPhase,
 	});
-	const artifacts = ensureNativeArtifacts(context);
-	phase("runtimeArtifacts");
-
-	const { glibc, cpu } = linuxPackBaseline(target);
-	const runtime = runtimeLinkPlan(artifacts);
-	const runtimeFlags = linuxRuntimeFlags(target, runtime.flags);
 	const compileArguments = [
 		"-std=c2x",
 		...ccExtraFlags(context.plan, environment, "linux"),
@@ -1234,6 +1441,31 @@ export function prepareLinuxPack(
 		`-ffile-prefix-map=${repositoryRoot}=.`,
 		...packIncludeArguments,
 	];
+	const profile = resolveNativeProfile(context);
+	if (options.release) {
+		requireReleaseProfile(context, profile, options, compileArguments);
+		phase("releaseProfile");
+	}
+	const instrumented = profile.kind === "generate";
+	const training = instrumented
+		? {
+				functions: packFunctions(context, compileArguments),
+				profdata: context.toolchain.tools.profdata,
+			}
+		: undefined;
+	const profileRuntime = instrumented
+		? linuxProfileArchive(target, toolchain.tools, environment)
+		: undefined;
+	const artifacts = ensureNativeArtifacts(context);
+	phase("runtimeArtifacts");
+
+	const { glibc, cpu } = linuxPackBaseline(target);
+	const runtime = runtimeLinkPlan(artifacts);
+	const inputs = [
+		...runtime.inputs,
+		...(profileRuntime === undefined ? [] : [profileRuntime]),
+	];
+	const runtimeFlags = linuxRuntimeFlags(target, runtime.flags);
 	const compilerAbi = compilerAbiHeader();
 	// Zig's driver chooses the glibc link from its version and the runtime's `-l`
 	// flags, both keyed here, so preparation asks it only on a miss.
@@ -1250,12 +1482,14 @@ export function prepareLinuxPack(
 			runtimeHeaders: runtimeHeaderHash(runtimeDirectory, context.cacheDirectory),
 			inputs: runtime.inputs.map(({ name, digest }) => [name, digest]),
 			compiler: toolchain.ccFingerprint,
-			compileArguments: compileArguments.map((argument) =>
-				argument.replaceAll(repositoryRoot, "<repo>"),
-			),
+			compileArguments: [
+				...compileArguments,
+				...profileCompileArguments(profile, true),
+			].map((argument) => argument.replaceAll(repositoryRoot, "<repo>")),
 			runtimeFlags: runtime.flags,
 			packFlags,
 			sanitizerRuntime: sanitizerRuntime?.digest,
+			profileRuntime: profileRuntime?.digest,
 			...(options.runtimeCompiler ? { runtimeCompiler: runtimeCompilerDigests() } : {}),
 		}),
 	);
@@ -1271,7 +1505,7 @@ export function prepareLinuxPack(
 	const hit = readHit<LinuxRuntimePack>(packJson, identity, target);
 	if (hit !== undefined) {
 		phase("verifyHit");
-		return { packJson, pack: hit, hit: true, includeDirectory, phasesMs };
+		return { packJson, pack: hit, hit: true, includeDirectory, training, phasesMs };
 	}
 
 	const staging = stagePack(store, identity);
@@ -1286,6 +1520,7 @@ export function prepareLinuxPack(
 				cc.path,
 				toolArguments(cc, [
 					...compileArguments,
+					...profileCompileArguments(profile),
 					...defines,
 					"-c",
 					path.join(sourceDirectory, source),
@@ -1313,7 +1548,7 @@ export function prepareLinuxPack(
 		});
 		const copies = [
 			...system.startup.map((source) => copy(source, "objects")),
-			...runtime.inputs.map(({ name, source }) => copy(source, "lib", name)),
+			...inputs.map(({ name, source }) => copy(source, "lib", name)),
 			...system.libraries.map(({ file }) => copy(file, "lib")),
 		];
 		const relatives = copies.map(({ relative }) => relative);
@@ -1321,7 +1556,8 @@ export function prepareLinuxPack(
 			throw new Error(`pack inputs share a file name: ${relatives.join(", ")}`);
 		const componentFiles = runtimeCompiler ? [runtimeCompiler.archive] : [];
 		let objectCount = [...shimFiles, ...componentFiles].reduce(
-			(count, file) => count + verifyElfObjects(path.join(staging, file), target),
+			(count, file) =>
+				count + verifyElfObjects(path.join(staging, file), target, instrumented),
 			0,
 		);
 		for (const { source, relative } of copies) {
@@ -1331,7 +1567,7 @@ export function prepareLinuxPack(
 			else copyPrivately(source, file, statSync(source).size);
 			if (system.libraries.some((library) => library.shared && library.file === source))
 				verifyElfSharedLibrary(file, target);
-			else objectCount += verifyElfObjects(file, target);
+			else objectCount += verifyElfObjects(file, target, instrumented);
 		}
 		rmSync(probe, { recursive: true });
 		phase("copyInputs");
@@ -1341,7 +1577,7 @@ export function prepareLinuxPack(
 		const linkInputs = [
 			...inPack(system.startup),
 			...shimFiles,
-			...inPack(runtime.inputs.map(({ source }) => source)),
+			...inPack(inputs.map(({ source }) => source)),
 		];
 		const libraryFiles = inPack(system.libraries.map(({ file }) => file));
 		const sanitizerInputs =
@@ -1366,6 +1602,8 @@ export function prepareLinuxPack(
 				...packFlags,
 				...system.flags,
 				...runtimeFlags.filter((flag) => !system.flags.includes(flag)),
+				// Instrumented ELF code doesn't refer to the runtime that writes its counts.
+				...(instrumented ? ["-u", "__llvm_profile_runtime"] : []),
 				// Keep the sanitizer's interceptors and init sections even if the program
 				// itself has no instrumented instructions. Its archive also carries UBSan.
 				...(sanitizerRuntime === undefined
@@ -1402,6 +1640,7 @@ export function prepareLinuxPack(
 			pack: resolvePack(packJson, pack),
 			hit: false,
 			includeDirectory,
+			training,
 			phasesMs,
 		};
 	} finally {
@@ -1475,6 +1714,7 @@ if (import.meta.main) {
 			primordials: { type: "string", default: "locked" },
 			realms: { type: "boolean", default: false },
 			"runtime-compiler": { type: "boolean", default: false },
+			release: { type: "boolean", default: false },
 			target: { type: "string", default: "aarch64-apple-darwin" },
 			report: { type: "boolean", default: false },
 		},
@@ -1495,6 +1735,7 @@ if (import.meta.main) {
 		primordials: values.primordials,
 		realmsEnabled: values.realms,
 		runtimeCompiler: values["runtime-compiler"],
+		release: values.release,
 	};
 	const target = values.target;
 	if (target !== "aarch64-apple-darwin" && !isLinuxPackTarget(target))

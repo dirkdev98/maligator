@@ -39,11 +39,12 @@ import {
 	runNativeCommands,
 } from "./native-command.ts";
 import {
+	INSTRUMENTATION_ARGUMENTS,
+	instrumentedFunctions,
 	profileCompileArguments,
-	profileLinkArguments,
 	resolveNativeProfile,
 } from "./native-profile.ts";
-import type { NativeProfile } from "./native-profile.ts";
+import type { NativeProfile, ProfiledFunction } from "./native-profile.ts";
 import {
 	importPrebuiltRuntimeAction,
 	prebuiltRuntimeDirectory,
@@ -587,6 +588,51 @@ function ensureRuntimeObjects(
 	return sources.map((source) => results.get(source.path)!);
 }
 
+/**
+ * The functions of every runtime C unit as this context compiles them, whether a
+ * program links them or not, with the identities Clang's profiles give them.
+ */
+export function runtimeProfiledFunctions(
+	context: NativeBuildContext,
+): Array<ProfiledFunction> {
+	const layout = runtimeLayout(context);
+	const compiler = context.runtimeObjectCompiler ?? context.toolchain.tools.cc;
+	const workRoot = path.join(context.cacheDirectory, "work", "runtime");
+	mkdirSync(workRoot, { recursive: true });
+	const directory = mkdtempSync(path.join(workRoot, "functions-"));
+	try {
+		const units = projectRuntimeSources(
+			context,
+			layout,
+			runtimeSources(context, layout),
+			directory,
+			false,
+			undefined,
+		).map(({ path: projected }) => ({ projected, output: `${projected}.ll` }));
+		runNativeCommands(
+			context,
+			units.map(({ projected, output }) => ({
+				tool: compiler.path,
+				args: toolArguments(compiler, [
+					"-std=c2x",
+					...runtimeCompileFlags(context, layout),
+					...INSTRUMENTATION_ARGUMENTS,
+					"-w",
+					projected,
+					"-o",
+					output,
+				]),
+			})),
+			{ verbose: false },
+		);
+		return units.flatMap(({ output }) =>
+			instrumentedFunctions(readFileSync(output, "utf8")),
+		);
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+}
+
 function archivesFromAction(
 	action: NonNullable<ReturnType<typeof readArtifactAction>>,
 ): RuntimeArchives {
@@ -878,11 +924,7 @@ export function ensureNativeArtifacts(
 		return {
 			c,
 			rust,
-			linkArgs: [
-				...c.linkArgs,
-				...rust.linkArgs,
-				...profileLinkArguments(layout.profile),
-			],
+			linkArgs: [...c.linkArgs, ...rust.linkArgs],
 		};
 	} finally {
 		split?.close();

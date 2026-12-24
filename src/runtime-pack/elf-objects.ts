@@ -17,6 +17,7 @@ const reservedIndices = 0xff00;
 const SectionType = { symtab: 2, rela: 4, rel: 9, group: 17, symtabShndx: 18 } as const;
 const SectionFlag = { infoLink: 0x40n, exclude: 0x80000000n } as const;
 const bitcodeSections = new Set([".llvmbc", ".llvmcmd"]);
+const profileSection = "__llvm_prf";
 
 function describe(bytes: Buffer, target: LinuxPackTarget): string {
 	// Raw LLVM bitcode, or bitcode in its wrapper header.
@@ -123,16 +124,24 @@ function elfMemberSections(
  * Verifies every member, including the ones a link may never load, and returns the
  * object count. Embedded bitcode is rejected like bitcode-only members: the pack
  * contract is machine code, and no input may carry a second compilation of itself.
+ * Only a pack that records a profile may hold instrumented code.
  */
-export function verifyElfObjects(file: string, target: LinuxPackTarget): number {
+export function verifyElfObjects(
+	file: string,
+	target: LinuxPackTarget,
+	instrumented = false,
+): number {
 	const objects = elfMemberSections(file, target);
-	const embedded = objects.find(({ sections }) =>
-		[...bitcodeSections].some((section) => sections.has(section)),
-	);
-	if (embedded !== undefined)
-		throw new Error(
-			`${embedded.name === file ? file : `${file}(${embedded.name})`}: embedded LLVM bitcode is unsupported`,
-		);
+	const reject = (unsupported: (section: string) => boolean, what: string) => {
+		const object = objects.find(({ sections }) => [...sections].some(unsupported));
+		if (object !== undefined)
+			throw new Error(
+				`${object.name === file ? file : `${file}(${object.name})`}: ${what} is unsupported`,
+			);
+	};
+	reject((section) => bitcodeSections.has(section), "embedded LLVM bitcode");
+	if (!instrumented)
+		reject((section) => section.startsWith(profileSection), "profile instrumentation");
 	return objects.length;
 }
 

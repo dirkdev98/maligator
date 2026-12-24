@@ -34,7 +34,7 @@ import {
 import type { NativeBuildContext } from "../src/native-build-context.ts";
 import { nativeBuildJobs, runNativeCommands } from "../src/native-command.ts";
 import { RUNTIME_PROFILE_FILE } from "../src/native-profile.ts";
-import type { ProgramProfileRequest } from "../src/native-profile.ts";
+import type { ClangProfileRequest } from "../src/native-profile.ts";
 import {
 	ensureNativeArtifacts,
 	generatedHeaderDependencyHash,
@@ -523,8 +523,9 @@ printf 'indexed' > "$out"
 `,
 	);
 	const runtimeDirectory = createMinimalRuntime(fake);
-	mkdirSync(path.join(runtimeDirectory, "profile"));
-	writeFileSync(path.join(runtimeDirectory, RUNTIME_PROFILE_FILE), "trained\n");
+	const committed = path.join(runtimeDirectory, RUNTIME_PROFILE_FILE);
+	mkdirSync(path.dirname(committed));
+	writeFileSync(committed, "trained\n");
 	const toolchain = inspectToolchain({
 		rootDir: fake.root,
 		rustDir: path.join(runtimeDirectory, "rust"),
@@ -535,9 +536,8 @@ printf 'indexed' > "$out"
 	}).toolchain!;
 	return {
 		build: (
+			clangProfile: ClangProfileRequest = { kind: "use", path: committed },
 			environment: NodeJS.ProcessEnv = {},
-			production = true,
-			programProfile?: ProgramProfileRequest,
 		) =>
 			ensureNativeArtifacts(
 				resolveNativeBuildContext({
@@ -546,19 +546,13 @@ printf 'indexed' > "$out"
 					cacheDirectory: path.join(fake.root, "cache"),
 					environment: { ...fake.env, ...environment },
 					features: { evalEnabled: false, usesHost: false },
-					production,
-					programProfile,
+					clangProfile,
 				}),
 			),
 		runtimeObjectCompiles: () =>
 			readFileSync(fake.logPath, "utf8")
 				.split("\n")
 				.filter((line) => / -c \S+\.i -o /.test(line)),
-		writeFile: (name: string, contents: string) => {
-			const file = path.join(fake.root, name);
-			writeFileSync(file, contents);
-			return file;
-		},
 	};
 }
 
@@ -568,62 +562,12 @@ function profileUsedBy(line: string): string | undefined {
 }
 
 describe("clang profiles", () => {
-	it("compiles production runtime objects with the converted profile", () => {
+	it("compiles runtime objects with the converted profile", () => {
 		const profiling = createProfilingToolchain();
 		profiling.build();
 		const compiles = profiling.runtimeObjectCompiles();
 		expect(compiles.length).toBeGreaterThan(0);
 		for (const line of compiles) expect(profileUsedBy(line)).toBe("indexed");
-	});
-
-	it("compiles the runtime with an application's profile over its own opt-out", () => {
-		const profiling = createProfilingToolchain();
-		const profile = profiling.writeFile("app.profraw", "raw counts\n");
-		profiling.build({ MAL_RUNTIME_PROFILE: "off" }, true, { kind: "use", path: profile });
-		const compiles = profiling.runtimeObjectCompiles();
-		expect(compiles.length).toBeGreaterThan(0);
-		for (const line of compiles) expect(profileUsedBy(line)).toBe("indexed");
-	});
-
-	it("instruments the runtime and its link for an application's training build", () => {
-		const profiling = createProfilingToolchain();
-		const artifacts = profiling.build({}, true, { kind: "generate" });
-		const compiles = profiling.runtimeObjectCompiles();
-		expect(compiles.length).toBeGreaterThan(0);
-		for (const line of compiles) expect(line).toContain(" -fprofile-instr-generate ");
-		expect(artifacts.linkArgs).toContain("-fprofile-instr-generate");
-	});
-
-	it("fails a build whose application profile the compiler cannot read", () => {
-		const profiling = createProfilingToolchain({ compilerReadsProfile: false });
-		const profile = profiling.writeFile("app.profraw", "raw counts\n");
-		expect(() => profiling.build({}, true, { kind: "use", path: profile })).toThrow(
-			"the compiler cannot use the profile",
-		);
-	});
-
-	it("leaves development builds without the profile", () => {
-		const profiling = createProfilingToolchain();
-		profiling.build({}, false);
-		const compiles = profiling.runtimeObjectCompiles();
-		expect(compiles.length).toBeGreaterThan(0);
-		expect(compiles.join("\n")).not.toContain("-fprofile-instr");
-	});
-
-	it("compiles without the profile under MAL_RUNTIME_PROFILE=off", () => {
-		const profiling = createProfilingToolchain();
-		profiling.build({ MAL_RUNTIME_PROFILE: "off" });
-		const compiles = profiling.runtimeObjectCompiles();
-		expect(compiles.length).toBeGreaterThan(0);
-		expect(compiles.join("\n")).not.toContain("-fprofile-instr");
-	});
-
-	it("compiles without the profile when the compiler cannot read it", () => {
-		const profiling = createProfilingToolchain({ compilerReadsProfile: false });
-		profiling.build();
-		const compiles = profiling.runtimeObjectCompiles();
-		expect(compiles.length).toBeGreaterThan(0);
-		expect(compiles.join("\n")).not.toContain("-fprofile-instr");
 	});
 
 	it("compiles Zig cross builds with the llvm-profdata of Zig's LLVM release", () => {
@@ -637,21 +581,32 @@ describe("clang profiles", () => {
 		}
 	});
 
-	it("ignores an llvm-profdata from another LLVM release", () => {
-		const profiling = createProfilingToolchain({ profdataVersion: "22.1.0" });
-		profiling.build();
-		const compiles = profiling.runtimeObjectCompiles();
-		expect(compiles.length).toBeGreaterThan(0);
-		expect(compiles.join("\n")).not.toContain("-fprofile-instr");
-	});
-
-	it("instruments the runtime and its link under MAL_RUNTIME_PROFILE=generate", () => {
+	it("instruments the runtime for training", () => {
 		const profiling = createProfilingToolchain();
-		const artifacts = profiling.build({ MAL_RUNTIME_PROFILE: "generate" });
+		profiling.build({ kind: "generate" });
 		const compiles = profiling.runtimeObjectCompiles();
 		expect(compiles.length).toBeGreaterThan(0);
 		for (const line of compiles) expect(line).toContain(" -fprofile-instr-generate ");
-		expect(artifacts.linkArgs).toContain("-fprofile-instr-generate");
+	});
+
+	it.each<
+		[
+			string,
+			Parameters<typeof createProfilingToolchain>[0],
+			ClangProfileRequest?,
+			NodeJS.ProcessEnv?,
+		]
+	>([
+		["when the build asks for none", {}, { kind: "none" }],
+		["when the compiler cannot read it", { compilerReadsProfile: false }],
+		["with the llvm-profdata of another LLVM release", { profdataVersion: "22.1.0" }],
+		["under a sanitizer", {}, undefined, { MAL_UBSAN: "1" }],
+	])("compiles without the profile %s", (_, options, request, environment) => {
+		const profiling = createProfilingToolchain(options);
+		profiling.build(request, environment);
+		const compiles = profiling.runtimeObjectCompiles();
+		expect(compiles.length).toBeGreaterThan(0);
+		expect(compiles.join("\n")).not.toContain("-fprofile-instr");
 	});
 });
 

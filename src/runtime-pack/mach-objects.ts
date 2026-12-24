@@ -15,12 +15,24 @@ const segmentHeaderSize = 72;
 const sectionHeaderSize = 80;
 const relocationSize = 8;
 const symbolSize = 16;
-const bitcodeSegment = "__LLVM";
+const llvmSegment = "__LLVM";
+// Clang's counts of the calls between functions, by which the linker orders them.
+const callGraphSection = "__cg_profile";
+const profileSection = "__llvm_prf";
 // Its symbol-number field holds an addend, not a symbol or section.
 const arm64RelocationAddend = 10;
 
-/** An arm64 object's section segment names, after checking its header and commands. */
-function objectSegments(bytes: Buffer, name: string): Set<string> {
+interface Section {
+	readonly segment: string;
+	readonly name: string;
+}
+
+export function isBitcodeSection({ segment, name }: Section): boolean {
+	return segment === llvmSegment && name !== callGraphSection;
+}
+
+/** An arm64 object's sections, after checking its header and commands. */
+function objectSections(bytes: Buffer, name: string): Array<Section> {
 	if (
 		bytes.length < 32 ||
 		bytes.readUInt32LE(0) !== 0xfeedfacf ||
@@ -29,7 +41,7 @@ function objectSegments(bytes: Buffer, name: string): Set<string> {
 		bytes.readUInt32LE(12) !== machObject
 	)
 		throw new Error(`${name}: expected an arm64 Mach-O object (bitcode is unsupported)`);
-	const segments = new Set<string>();
+	const sections: Array<Section> = [];
 	const commandsEnd = 32 + bytes.readUInt32LE(20);
 	let offset = 32;
 	for (let i = 0; i < bytes.readUInt32LE(16); i++) {
@@ -40,37 +52,36 @@ function objectSegments(bytes: Buffer, name: string): Set<string> {
 			throw new Error(`${name}: invalid Mach-O command size`);
 		if (bytes.readUInt32LE(offset) === segment64) {
 			if (size < 72) throw new Error(`${name}: truncated Mach-O segment`);
-			const sections = bytes.readUInt32LE(offset + 64);
-			if (72 + sections * 80 > size)
-				throw new Error(`${name}: truncated Mach-O sections`);
-			for (let section = 0; section < sections; section++) {
-				const nameOffset = offset + 72 + section * 80 + 16;
-				segments.add(
-					bytes.toString("ascii", nameOffset, nameOffset + 16).replace(/\0+$/, ""),
-				);
+			const count = bytes.readUInt32LE(offset + 64);
+			if (72 + count * 80 > size) throw new Error(`${name}: truncated Mach-O sections`);
+			const text = (at: number) =>
+				bytes.toString("ascii", at, at + 16).replace(/\0+$/, "");
+			for (let section = 0; section < count; section++) {
+				const nameOffset = offset + 72 + section * 80;
+				sections.push({ segment: text(nameOffset + 16), name: text(nameOffset) });
 			}
 		}
 		offset += size;
 	}
 	if (offset !== commandsEnd) throw new Error(`${name}: invalid Mach-O command table`);
-	return segments;
+	return sections;
 }
 
 /**
- * The linkable members of an archive in order, each with the segments its sections
- * belong to, or the file itself when it is one object.
+ * The linkable members of an archive in order, each with its sections, or the file
+ * itself when it is one object.
  */
-export function archiveMemberSegments(
+export function archiveMemberSections(
 	file: string,
-): Array<{ readonly name: string; readonly segments: ReadonlySet<string> }> {
+): Array<{ readonly name: string; readonly sections: ReadonlyArray<Section> }> {
 	const bytes = readFileSync(file);
 	const members = archiveMembers(bytes, file);
 	if (members === undefined)
-		return [{ name: file, segments: objectSegments(bytes, file) }];
+		return [{ name: file, sections: objectSections(bytes, file) }];
 	if (members.length === 0) throw new Error(`${file}: archive contains no arm64 objects`);
 	return members.map(({ name, bytes: member }) => ({
 		name,
-		segments: objectSegments(member, `${file}(${name})`),
+		sections: objectSections(member, `${file}(${name})`),
 	}));
 }
 
@@ -109,14 +120,22 @@ export function externalSymbols(file: string): {
 	return { defined, referenced };
 }
 
-/** Verify all linkable members, including the ones the smoke link may dead-strip. */
-export function verifyMachObjects(file: string): number {
-	const objects = archiveMemberSegments(file);
-	const embedded = objects.find(({ segments }) => segments.has(bitcodeSegment));
-	if (embedded !== undefined)
-		throw new Error(
-			`${embedded.name === file ? file : `${file}(${embedded.name})`}: embedded LLVM bitcode is unsupported`,
-		);
+/**
+ * Verifies all linkable members, including the ones the smoke link may dead-strip.
+ * Only a pack that records a profile may hold instrumented code.
+ */
+export function verifyMachObjects(file: string, instrumented = false): number {
+	const objects = archiveMemberSections(file);
+	const reject = (unsupported: (section: Section) => boolean, what: string) => {
+		const object = objects.find(({ sections }) => sections.some(unsupported));
+		if (object !== undefined)
+			throw new Error(
+				`${object.name === file ? file : `${file}(${object.name})`}: ${what} is unsupported`,
+			);
+	};
+	reject(isBitcodeSection, "embedded LLVM bitcode");
+	if (!instrumented)
+		reject(({ name }) => name.startsWith(profileSection), "profile instrumentation");
 	return objects.length;
 }
 
@@ -129,7 +148,7 @@ export function verifyMachObjects(file: string): number {
  * the removed sections or labels is rejected.
  */
 export function withoutEmbeddedBitcode(object: Buffer, name: string): Buffer | undefined {
-	if (!objectSegments(object, name).has(bitcodeSegment)) return undefined;
+	if (!objectSections(object, name).some(isBitcodeSection)) return undefined;
 	const bytes = Buffer.from(object);
 	const commandsEnd = 32 + bytes.readUInt32LE(20);
 	const commands = new Map<number, number>();
@@ -155,7 +174,7 @@ export function withoutEmbeddedBitcode(object: Buffer, name: string): Buffer | u
 	const removedSections = new Set<number>();
 	for (let index = 0; index < sectionCount; index++) {
 		const segmentName = bytes.toString("ascii", header(index) + 16, header(index) + 32);
-		if (segmentName.replace(/\0+$/, "") === bitcodeSegment)
+		if (segmentName.replace(/\0+$/, "") === llvmSegment)
 			removedSections.add(index + 1);
 	}
 	const movedSection = (section: number) => {

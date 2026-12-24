@@ -1,5 +1,4 @@
 import { CompilerUnavailableError } from "./compiler-unavailable.ts";
-import type { ProgramProfileRequest } from "./native-profile.ts";
 
 export interface BuildProductCliOptions {
 	outDir: string;
@@ -7,8 +6,6 @@ export interface BuildProductCliOptions {
 	target?: string;
 	production?: boolean;
 	artifactDirectory?: string;
-	/** The clang profile of a production build, or instrumentation to record one. */
-	pgo?: ProgramProfileRequest;
 	onProgress?: (message: string) => void;
 }
 

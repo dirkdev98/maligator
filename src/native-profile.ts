@@ -2,10 +2,8 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
-	readdirSync,
 	readFileSync,
 	rmSync,
-	statSync,
 	writeFileSync,
 } from "node:fs";
 import * as path from "node:path";
@@ -18,7 +16,7 @@ import {
 	withArtifactActionLock,
 } from "./artifact-store.ts";
 import type { ArtifactAction } from "./artifact-store.ts";
-import { runtimeProfileMode, sanitizerMode } from "./build-flags.ts";
+import { sanitizerMode } from "./build-flags.ts";
 import type { NativeBuildContext } from "./native-build-context.ts";
 import { runNativeCommand } from "./native-command.ts";
 import { toolArguments } from "./toolchain.ts";
@@ -30,17 +28,21 @@ import { toolArguments } from "./toolchain.ts";
 export const RUNTIME_PROFILE_FILE = "profile/runtime.proftext";
 
 /**
- * The profile a build of the runtime for one program asks for: `generate` instruments
- * it, and `use` compiles it with counts from files or a directory of them in any format
- * `llvm-profdata` reads.
+ * What a runtime build asks of Clang's profile-guided optimization: `generate`
+ * instruments the C, and `use` compiles it with the counts of an LLVM text profile.
  */
-export type ProgramProfileRequest =
+export type ClangProfileRequest =
+	| { readonly kind: "none" }
 	| { readonly kind: "generate" }
 	| { readonly kind: "use"; readonly path: string };
 
-/** How a build compiles with respect to a clang profile. */
+/** How a build compiles with respect to a Clang profile. */
 export type NativeProfile =
-	| { readonly kind: "none" }
+	| {
+			readonly kind: "none";
+			/** Why the profile the build asked for is not used. */
+			readonly reason?: string;
+	  }
 	| { readonly kind: "generate" }
 	| {
 			readonly kind: "use";
@@ -48,90 +50,44 @@ export type NativeProfile =
 			readonly digest: string;
 	  };
 
-const NO_PROFILE: NativeProfile = Object.freeze({ kind: "none" });
-const PROFILE_INPUT = /\.(?:profraw|profdata|proftext)$/;
 const INDEXED_OUTPUT = "merged.profdata";
 const UNUSABLE_OUTPUT = "unusable.txt";
 const PROFILE_PRODUCER = artifactProducer("native-profile", 1, "llvm-profdata");
 
 /**
- * Resolves the profile of a production build. An application's own request wins; it
- * fails the build when the toolchain cannot use the profile, because the application
- * asked for it. Otherwise the runtime compiles with its committed profile when the
- * toolchain can read it, and exactly as it would without one when it cannot.
+ * Resolves the profile a build compiles with. A checkout whose tools cannot use the
+ * counts builds without them and keeps the reason, which a release reports.
  */
 export function resolveNativeProfile(context: NativeBuildContext): NativeProfile {
-	const request = context.programProfile;
-	const profiled =
-		context.plan.mode === "production" && sanitizerMode(context.environment) === "none";
-	if (request !== undefined && !profiled)
-		throw new Error(
-			"profile-guided builds require a production build without sanitizers",
-		);
-	if (!profiled) return NO_PROFILE;
-	if (request?.kind === "generate") return Object.freeze({ kind: "generate" });
-	if (request?.kind === "use") return programProfile(context, request.path);
-	const mode = runtimeProfileMode(context.environment);
-	if (mode === "generate") return Object.freeze({ kind: "generate" });
-	const source = path.join(context.runtimeDirectory, RUNTIME_PROFILE_FILE);
-	if (
-		mode === "off" ||
-		context.toolchain.tools.profdata === undefined ||
-		!existsSync(source)
-	)
-		return NO_PROFILE;
-	const converted = convertedProfile(context, [source]);
-	const indexed = converted.outputs.find((output) => output.name === INDEXED_OUTPUT);
-	return indexed === undefined
-		? NO_PROFILE
-		: Object.freeze({
-				kind: "use",
-				path: indexed.path,
-				digest: indexed.digest,
-			});
-}
-
-function programProfile(context: NativeBuildContext, input: string): NativeProfile {
+	const request = context.clangProfile;
+	if (request.kind === "none") return request;
+	// Sanitized code runs at -O1 for its reports, not for speed.
+	if (sanitizerMode(context.environment) !== "none")
+		return { kind: "none", reason: "a sanitized runtime compiles without a profile" };
+	if (request.kind === "generate") return request;
 	if (context.toolchain.tools.profdata === undefined)
-		throw new Error(
-			`building with a profile needs the llvm-profdata of ${context.toolchain.tools.cc.path}; run 'maligator doctor'`,
-		);
-	const resolved = path.resolve(input);
-	if (!existsSync(resolved)) throw new Error(`profile ${input} does not exist`);
-	const sources = statSync(resolved).isDirectory()
-		? readdirSync(resolved)
-				.filter((name) => PROFILE_INPUT.test(name))
-				.sort()
-				.map((name) => path.join(resolved, name))
-		: [resolved];
-	if (sources.length === 0)
-		throw new Error(
-			`profile directory ${input} holds no .profraw, .profdata or .proftext files`,
-		);
-	const converted = convertedProfile(context, sources);
-	const indexed = converted.outputs.find((output) => output.name === INDEXED_OUTPUT);
-	if (indexed === undefined) {
-		const reason = converted.outputs.find((output) => output.name === UNUSABLE_OUTPUT);
-		throw new Error(
-			`the compiler cannot use the profile in ${input}${reason === undefined ? "" : `: ${readFileSync(reason.path, "utf8").trim()}`}`,
-		);
-	}
-	return Object.freeze({
-		kind: "use",
-		path: indexed.path,
-		digest: indexed.digest,
-	});
+		return {
+			kind: "none",
+			reason: `the llvm-profdata of ${context.toolchain.tools.cc.version} was not found`,
+		};
+	if (!existsSync(request.path))
+		return { kind: "none", reason: `${request.path} does not exist` };
+	const converted = convertedProfile(context, request.path);
+	const [output] = converted.outputs;
+	return output!.name === INDEXED_OUTPUT
+		? { kind: "use", path: output!.path, digest: output!.digest }
+		: {
+				kind: "none",
+				reason: `the compiler cannot use ${request.path}: ${readFileSync(output!.path, "utf8").trim()}`,
+			};
 }
 
-/** Merges the inputs into the indexed format, cached by their contents and the tools. */
-function convertedProfile(
-	context: NativeBuildContext,
-	sources: ReadonlyArray<string>,
-): ArtifactAction {
+/** The profile in the indexed format, cached by its contents and the tools. */
+function convertedProfile(context: NativeBuildContext, source: string): ArtifactAction {
 	const profdata = context.toolchain.tools.profdata!;
 	const compiler = context.runtimeObjectCompiler ?? context.toolchain.tools.cc;
 	const action = artifactActionKey(PROFILE_PRODUCER, {
-		sources: sources.map((source) => artifactFileDigest(source)),
+		source: artifactFileDigest(source),
 		profdata: { path: profdata.path, version: profdata.version },
 		compiler: { path: compiler.path, version: compiler.version, args: compiler.args },
 		cc: context.toolchain.ccFingerprint,
@@ -151,18 +107,18 @@ function convertedProfile(
 			"native-profile",
 			PROFILE_PRODUCER,
 			action,
-			() => read() ?? convertProfile(context, sources, action),
+			() => read() ?? convertProfile(context, source, action),
 		)
 	);
 }
 
 /**
- * Merges the inputs and checks that the compiler reads the result. A failure is cached
- * as well, so an unusable toolchain costs one attempt, not one per build.
+ * Converts the profile and checks that the compiler reads the result. A failure is
+ * cached as well, so an unusable toolchain costs one attempt, not one per build.
  */
 function convertProfile(
 	context: NativeBuildContext,
-	sources: ReadonlyArray<string>,
+	source: string,
 	action: string,
 ): ArtifactAction {
 	const profdata = context.toolchain.tools.profdata!;
@@ -179,7 +135,7 @@ function convertProfile(
 			runNativeCommand(
 				context,
 				profdata.path,
-				toolArguments(profdata, ["merge", "--sparse", "-o", indexed, ...sources]),
+				toolArguments(profdata, ["merge", "-o", indexed, source]),
 				{ verbose: false },
 			);
 			runNativeCommand(
@@ -234,13 +190,162 @@ function profileUseArguments(file: string): Array<string> {
 	return [
 		`-fprofile-instr-use=${file}`,
 		// Functions changed since training, or never reached by it, keep their static
-		// heuristics instead of warning once each.
+		// heuristics instead of warning once each. `profileFit` names them for a release.
 		"-Wno-profile-instr-out-of-date",
 		"-Wno-profile-instr-unprofiled",
 	];
 }
 
-/** An instrumented build needs the compiler's profile runtime at the final link. */
-export function profileLinkArguments(profile: NativeProfile): Array<string> {
-	return profile.kind === "generate" ? ["-fprofile-instr-generate"] : [];
+/**
+ * Compiler arguments that write a translation unit's instrumentation as LLVM IR. The
+ * compiler identifies the shape of every function there before it optimizes any away,
+ * so `instrumentedFunctions` finds the ones no program links as well.
+ */
+export const INSTRUMENTATION_ARGUMENTS = [
+	"-fprofile-instr-generate",
+	"-Xclang",
+	"-disable-llvm-passes",
+	"-emit-llvm",
+	"-S",
+];
+
+/**
+ * A function as Clang's profiles identify it. A static function's name starts with its
+ * file's. The hash covers the function's control flow, and counts recorded for another
+ * hash don't fit.
+ */
+export interface ProfiledFunction {
+	readonly name: string;
+	readonly hash: string;
+	readonly counters: ReadonlyArray<string>;
+}
+
+/** The functions in the IR that `INSTRUMENTATION_ARGUMENTS` write, with zero counts. */
+export function instrumentedFunctions(ir: string): Array<ProfiledFunction> {
+	const names = new Map<string, string>();
+	for (const [, symbol, text] of ir.matchAll(
+		/^(@"?__profn_[^ ]+) = .* c"((?:[^"\\]|\\[0-9A-F]{2})*)"/gm,
+	))
+		names.set(
+			symbol!,
+			text!.replaceAll(/\\([0-9A-F]{2})/g, (_, code: string) =>
+				String.fromCharCode(Number.parseInt(code, 16)),
+			),
+		);
+	const functions = new Map<string, ProfiledFunction>();
+	for (const [, symbol, hash, counters] of ir.matchAll(
+		/call void @llvm\.instrprof\.increment\(ptr (@"?__profn_[^,]+), i64 (-?\d+), i32 (\d+), i32 0\)/g,
+	)) {
+		const name = names.get(symbol!);
+		if (name === undefined)
+			throw new Error(`the instrumentation of ${symbol} has no name`);
+		functions.set(name, {
+			name,
+			// IR prints the unsigned hash as a signed number.
+			hash: BigInt.asUintN(64, BigInt(hash!)).toString(),
+			counters: Array.from({ length: Number(counters) }, () => "0"),
+		});
+	}
+	return [...functions.values()];
+}
+
+/** Reads an LLVM text profile of Clang's instrumentation. */
+export function parseProfile(text: string): Array<ProfiledFunction> {
+	return text
+		.split(/\n{2,}/)
+		.map((record) => record.split("\n").filter((line) => line !== ""))
+		.filter((lines) => lines.length > 0)
+		.map((lines) => {
+			const [name, hashTitle, hash, countTitle, count, valueTitle, ...counters] = lines;
+			if (
+				hashTitle !== "# Func Hash:" ||
+				countTitle !== "# Num Counters:" ||
+				valueTitle !== "# Counter Values:" ||
+				Number(count) !== counters.length ||
+				!counters.every((value) => /^\d+$/.test(value))
+			)
+				throw new Error(`the profile has an unexpected record for ${name}`);
+			return { name: name!, hash: hash!, counters };
+		});
+}
+
+export function formatProfile(functions: ReadonlyArray<ProfiledFunction>): string {
+	return functions
+		.map(({ name, hash, counters }) =>
+			[
+				name,
+				"# Func Hash:",
+				hash,
+				"# Num Counters:",
+				counters.length,
+				"# Counter Values:",
+				...counters,
+				"\n",
+			].join("\n"),
+		)
+		.join("");
+}
+
+const functionKey = ({ name, hash }: ProfiledFunction) => `${name}\n${hash}`;
+const reached = ({ counters }: ProfiledFunction) =>
+	counters.some((count) => count !== "0");
+
+/**
+ * Adds a function that training never reached with zero counts, so that a profile
+ * holds every function of the runtime it was trained on.
+ */
+export function withUnreachedFunctions(
+	trained: ReadonlyArray<ProfiledFunction>,
+	compiled: ReadonlyArray<ProfiledFunction>,
+): Array<ProfiledFunction> {
+	const known = new Set(trained.map(functionKey));
+	const added = new Map(
+		compiled.flatMap((entry) => {
+			const key = functionKey(entry);
+			return known.has(key) ? [] : [[key, entry] as const];
+		}),
+	);
+	return [...trained, ...added.values()];
+}
+
+/**
+ * Drops the functions no target's training reached. Zero counts would make Clang
+ * optimize them for size, while a function without counts keeps its static heuristics.
+ * A name whose other shape has counts keeps its zeros: without them its counts look
+ * stale on the target, or in the installer, that compiles this shape.
+ */
+export function withoutUnreachedFunctions(
+	functions: ReadonlyArray<ProfiledFunction>,
+): Array<ProfiledFunction> {
+	const names = new Set(functions.filter(reached).map(({ name }) => name));
+	return functions.filter(({ name }) => names.has(name));
+}
+
+export interface ProfileFit {
+	/** Functions that compile with counts. */
+	readonly trained: number;
+	/** Functions training never reached. */
+	readonly unreached: number;
+	/** Names of functions whose control flow changed since training. */
+	readonly stale: ReadonlyArray<string>;
+}
+
+/** Compares the functions a runtime compiles with the profile it compiles them with. */
+export function profileFit(
+	compiled: ReadonlyArray<ProfiledFunction>,
+	profile: ReadonlyArray<ProfiledFunction>,
+): ProfileFit {
+	const names = new Set(profile.map(({ name }) => name));
+	const counts = new Map(profile.map((entry) => [functionKey(entry), reached(entry)]));
+	const unique = new Map(compiled.map((entry) => [functionKey(entry), entry]));
+	const stale: Array<string> = [];
+	let trained = 0;
+	let unreached = 0;
+	for (const [key, { name }] of unique) {
+		const known = counts.get(key);
+		if (known === true) trained++;
+		else if (known === undefined && names.has(name)) stale.push(name);
+		else unreached++;
+	}
+	return { trained, unreached, stale: stale.sort() };
 }

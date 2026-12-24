@@ -128,7 +128,14 @@ heap limit until its last closure dies, and `process.memoryUsage()` reports it i
 The x86-64 Linux sanitizer packs compile runtime C with Zig and link Clang's
 compiler-rt runtime statically: ASan with UBSan, or ThreadSanitizer. Install the x86-64
 Linux compiler-rt archives alongside Clang. When preparing such a pack on macOS, set
-`MALIGATOR_LINUX_SANITIZER_RUNTIME_DIR` to the Linux compiler-rt library directory.
+`MALIGATOR_LINUX_COMPILER_RT_DIR` to the Linux compiler-rt library directory.
+
+A pack compiles the runtime's C and its own with the execution counts in
+`runtime/profile/runtime.proftext`, which the pack's identity covers. The counts need
+an `llvm-profdata` of the compiler's LLVM major version: Xcode's for a macOS pack, and
+for a Linux pack the one of Zig's Clang. Without it the pack compiles without counts,
+as do sanitizer packs. [Releasing](releasing.md#train-the-runtime-profile) describes how
+to train them and how a release checks them.
 
 Each pack lives under `<user-cache>/maligator/v1/runtime-packs/<identity>/`, and
 preparation reuses the pack whose identity matches the sources and toolchain. The

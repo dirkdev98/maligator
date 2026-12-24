@@ -7,7 +7,7 @@ import type {
 	NativeFeatureSpec,
 } from "./build-flags.ts";
 import { maligatorCacheDirectory } from "./cache-root.ts";
-import type { ProgramProfileRequest } from "./native-profile.ts";
+import type { ClangProfileRequest } from "./native-profile.ts";
 import { RELEASE_MACOS_VERSION } from "./prebuilt-runtime.ts";
 import { packagedRuntimeRust } from "./rust-build.ts";
 import { nativeRustTarget, requireToolchain } from "./toolchain.ts";
@@ -68,7 +68,7 @@ export interface NativeBuildContext {
 	readonly toolchain: Toolchain;
 	readonly runtimeObjectCompiler?: ToolExecutable;
 	readonly plan: NativeBuildPlan;
-	readonly programProfile?: ProgramProfileRequest;
+	readonly clangProfile: ClangProfileRequest;
 	readonly environment: Readonly<NodeJS.ProcessEnv>;
 	readonly environmentFingerprint: string;
 	readonly onCacheEvent?: (event: BuildCacheEvent) => void;
@@ -90,8 +90,8 @@ export interface NativeBuildContextOptions {
 	production?: boolean;
 	/** Rust target triple. Explicit targets are cross-built through Zig. */
 	target?: string;
-	/** An application's own profile request; production builds only. */
-	programProfile?: ProgramProfileRequest;
+	/** The Clang profile of the runtime's C. Defaults to none. */
+	clangProfile?: ClangProfileRequest;
 	/** Environment snapshot used for discovery and all native subprocesses. */
 	environment?: NodeJS.ProcessEnv;
 	onCacheEvent?: (event: BuildCacheEvent) => void;
@@ -316,10 +316,7 @@ export function resolveNativeBuildContext(
 		toolchain,
 		runtimeObjectCompiler: options.runtimeObjectCompiler,
 		plan,
-		programProfile:
-			options.programProfile === undefined
-				? undefined
-				: Object.freeze({ ...options.programProfile }),
+		clangProfile: Object.freeze({ ...(options.clangProfile ?? { kind: "none" }) }),
 		environment,
 		environmentFingerprint: nativeBuildEnvironmentFingerprint(environment),
 		onCacheEvent: options.onCacheEvent,

@@ -21,7 +21,6 @@ import {
 	volumeFreeBytes,
 } from "./cache-management.ts";
 import { maligatorCacheDirectory, MaligatorCacheRootError } from "./cache-root.ts";
-import { ensurePinnedClangProfiles } from "./clang-profile-pins.ts";
 import { BUILD_CONFIG_NAME, initProject } from "./cli-init.ts";
 import { CliUsageError, MALIGATOR_VERSION, formatCliHelp, parseCliArgs } from "./cli.ts";
 import type { CacheCommand, CompileOptions, FfiCommand, TestCommand } from "./cli.ts";
@@ -177,9 +176,6 @@ export async function runCli(
 				projectContext(context),
 			);
 			log.info(formatDoctorReport(report));
-			if (context.installation.repositoryRoot !== undefined)
-				for (const line of ensurePinnedClangProfiles(context.installation.repositoryRoot))
-					log.info(line);
 			if (!report.ready) exitCode = 1;
 			return;
 		}

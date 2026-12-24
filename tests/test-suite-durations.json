@@ -863,7 +863,6 @@
 				"tests/cache-management.test.ts": [0.8, 1.4],
 				"tests/cache-root.test.ts": [0, 0],
 				"tests/ci-native-cache.test.ts": [0.2, 0.4],
-				"tests/clang-profile-pins.test.ts": [0, 0.1],
 				"tests/cli.test.ts": [14.5, 19.5],
 				"tests/command-requirements.test.ts": [0, 0],
 				"tests/documentation.test.ts": [0.9, 1.6],

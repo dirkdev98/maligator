@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import {
-	archiveMemberSegments,
+	archiveMemberSections,
 	verifyMachObjects,
 	withoutEmbeddedBitcode,
 } from "../src/runtime-pack/mach-objects.ts";
@@ -28,7 +28,7 @@ function arm64Object(): Buffer {
 }
 
 /** A header-only object plus one segment command holding a section of `segment`. */
-function objectWithSection(segment: string): Buffer {
+function objectWithSection(segment: string, name = "__section"): Buffer {
 	const header = arm64Object();
 	const command = Buffer.alloc(152);
 	header.writeUInt32LE(1, 16);
@@ -36,7 +36,7 @@ function objectWithSection(segment: string): Buffer {
 	command.writeUInt32LE(0x19, 0);
 	command.writeUInt32LE(command.length, 4);
 	command.writeUInt32LE(1, 64);
-	command.write("__section", 72);
+	command.write(name, 72);
 	command.write(segment, 88);
 	return Buffer.concat([header, command]);
 }
@@ -90,6 +90,12 @@ test("rejects the LLVM segment of an otherwise native Mach-O object", () => {
 	expect(() => verifyMachObjects(file)).toThrow("embedded LLVM bitcode is unsupported");
 });
 
+test("accepts the call counts by which the linker orders functions", () => {
+	const file = path.join(directory, "ordered.o");
+	writeFileSync(file, objectWithSection("__LLVM", "__cg_profile"));
+	expect(verifyMachObjects(file)).toBe(1);
+});
+
 test("lists archive members in order with the segments their sections belong to", () => {
 	const file = path.join(directory, "seed.a");
 	writeFileSync(
@@ -102,7 +108,10 @@ test("lists archive members in order with the segments their sections belong to"
 		),
 	);
 	expect(
-		archiveMemberSegments(file).map(({ name, segments }) => [name, [...segments]]),
+		archiveMemberSections(file).map(({ name, sections }) => [
+			name,
+			sections.map(({ segment }) => segment),
+		]),
 	).toEqual([
 		["plain.o", []],
 		["debug.o", ["__DWARF"]],
