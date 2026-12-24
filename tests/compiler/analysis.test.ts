@@ -1303,7 +1303,7 @@ describe("a module analyzed again from its earlier summaries gets those of a cle
 function b() { return 2 }
 function swap() { ${assignment} }
 swap();
-export { a as "module.exports" };
+export { a as default };
 `;
 	test.each([
 		["its first declaration moves off the start of the file", settles, `\n${settles}`],
