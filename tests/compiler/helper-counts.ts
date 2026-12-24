@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { HELPERS } from "../../src/compiler/abi.ts";
 import { ElfTables } from "../../src/compiler/elf.ts";
 import { RUNTIME } from "../../src/compiler/runtime-operations.ts";
+import type { PackTarget } from "../../src/driver/pack.ts";
 
 type Helper = keyof typeof HELPERS;
 const privateHelpers = ["getNamed", "throw"] as const;
@@ -20,6 +21,7 @@ const names = [...helpers.map(([name]) => name), ...dispatchCounters, ...private
 const base = "mal_test_helper_counts";
 const marker = "mal-helper-count";
 type CounterMode = "ordinary" | "private" | "poll";
+const isMachO = (target: PackTarget) => target === "aarch64-apple-darwin";
 const wrapped = (symbol: string, prefix: string) => symbol.replace("mal_poc_", prefix);
 
 function machSymbolNames(object: Uint8Array): Uint8Array {
@@ -45,9 +47,10 @@ function elfSymbolNames(object: Uint8Array): Uint8Array {
 /** Renames generated helper imports in place. The equal-length names leave relocations intact. */
 export function redirectHelpers(
 	object: Uint8Array,
-	macho: boolean,
+	target: PackTarget,
 	mode: CounterMode,
 ): Uint8Array {
+	const macho = isMachO(target);
 	const symbols = macho ? machSymbolNames(object) : elfSymbolNames(object);
 	const redirects = new Map(
 		helpers.map(([helper, symbol]) => {
@@ -72,12 +75,12 @@ export function redirectHelpers(
 	return object;
 }
 
-const ELF_LOST_IN_CALLS = {
+const X64_LOST_IN_CALLS = {
 	general: ["rax", "r10", "r11"],
 	double: [5, 6, 7, 8, 9, 10, 11],
 };
 /** The argument registers a helper with only the VM as its argument does not take. */
-const ELF_UNUSED_BY_ENTER = {
+const X64_UNUSED_BY_ENTER = {
 	general: ["rsi", "rdx", "rcx", "r8", "r9"],
 	double: [0, 1, 2, 3, 4],
 };
@@ -85,17 +88,20 @@ const ELF_UNUSED_BY_ENTER = {
  * Overwrites registers that a call may change and that hold no argument, since a helper
  * that happens to leave one alone hides a value its caller should have saved.
  */
-const overwrite = ({ general, double }: typeof ELF_LOST_IN_CALLS) => [
+const overwrite = ({ general, double }: typeof X64_LOST_IN_CALLS) => [
 	...double.map((register) => `pcmpeqd %xmm${register}, %xmm${register}`),
 	...general.map((register) => `movq $-1, %${register}`),
 ];
 
 /** Tail trampolines preserve the helper's arguments, return address and stack alignment. */
-export function helperCountObjects(directory: string, macho: boolean): Array<string> {
+export function helperCountObjects(directory: string, target: PackTarget): Array<string> {
+	const macho = isMachO(target);
 	const asm = path.join(directory, "count.S");
 	const c = path.join(directory, "counts.c");
 	const prefix = macho ? "_" : "";
 	const table = prefix + base;
+	const page = macho ? `${table}@PAGE` : table;
+	const pageOffset = macho ? `${table}@PAGEOFF` : `:lo12:${table}`;
 	const runtimeCounts = helpers.length * 8;
 	const trampolines = [
 		...helpers.map(([name, symbol], index) => ({
@@ -119,37 +125,38 @@ export function helperCountObjects(directory: string, macho: boolean): Array<str
 				const symbol = macho ? machSymbol : machSymbol.slice(1);
 				const entry = wrapped(symbol, prefix);
 				const offset = index * 8;
-				const increment = macho
-					? [
-							`adrp x16, ${table}@PAGE`,
-							`add x16, x16, ${table}@PAGEOFF`,
-							`ldr x17, [x16, #${offset}]`,
-							"add x17, x17, #1",
-							`str x17, [x16, #${offset}]`,
-							...(name === "runtime"
-								? [
-										`add x16, x16, #${runtimeCounts}`,
-										"add x16, x16, w1, uxtw #3",
-										"ldr x17, [x16]",
-										"add x17, x17, #1",
-										"str x17, [x16]",
-									]
-								: []),
-							`b ${symbol}`,
-						]
-					: [
-							`incq ${table}+${offset}(%rip)`,
-							...(name === "runtime"
-								? [
-										`leaq ${table}+${runtimeCounts}(%rip), %r11`,
-										"movl %esi, %r10d",
-										"incq (%r11,%r10,8)",
-									]
-								: []),
-							...overwrite(ELF_LOST_IN_CALLS),
-							...(name === "enter" ? overwrite(ELF_UNUSED_BY_ENTER) : []),
-							`jmp ${symbol}`,
-						];
+				const increment =
+					target === "x86_64-unknown-linux-gnu"
+						? [
+								`incq ${table}+${offset}(%rip)`,
+								...(name === "runtime"
+									? [
+											`leaq ${table}+${runtimeCounts}(%rip), %r11`,
+											"movl %esi, %r10d",
+											"incq (%r11,%r10,8)",
+										]
+									: []),
+								...overwrite(X64_LOST_IN_CALLS),
+								...(name === "enter" ? overwrite(X64_UNUSED_BY_ENTER) : []),
+								`jmp ${symbol}`,
+							]
+						: [
+								`adrp x16, ${page}`,
+								`add x16, x16, ${pageOffset}`,
+								`ldr x17, [x16, #${offset}]`,
+								"add x17, x17, #1",
+								`str x17, [x16, #${offset}]`,
+								...(name === "runtime"
+									? [
+											`add x16, x16, #${runtimeCounts}`,
+											"add x16, x16, w1, uxtw #3",
+											"ldr x17, [x16]",
+											"add x17, x17, #1",
+											"str x17, [x16]",
+										]
+									: []),
+								`b ${symbol}`,
+							];
 				return [`.globl ${entry}`, `${entry}:`, ...increment].join("\n");
 			}),
 			...(macho
@@ -193,7 +200,7 @@ __attribute__((constructor)) static void register_report(void) { atexit(report);
 	return [asm, c].map((source) => {
 		const output = `${source}.o`;
 		execFileSync(process.env.CC ?? "clang", [
-			`--target=${macho ? "arm64-apple-macos15" : "x86_64-unknown-linux-gnu"}`,
+			`--target=${macho ? "arm64-apple-macos15" : target}`,
 			"-c",
 			source,
 			"-o",

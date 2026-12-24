@@ -137,7 +137,8 @@ jobs:
     name: Linux ${{ matrix.arch == 'arm64' && 'ARM64 ' || '' }}check
     needs: [linux-quality, linux-lanes]
     if: "!cancelled()"
-    runs-on: ubuntu-26.04
+    # The plan that the reports have to match follows the host.
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
     timeout-minutes: 10
     strategy:
       fail-fast: false

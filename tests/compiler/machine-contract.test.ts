@@ -1428,13 +1428,10 @@ function contract(target: Target) {
 	return probes;
 }
 
-const isArm64Host =
-	process.platform === "darwin" &&
-	process.arch === "arm64" &&
-	process.env.MAL_MACHINE_ZIG === undefined;
+const runsArm64 = process.arch === "arm64" && process.env.MAL_MACHINE_ZIG === undefined;
 
 test.each(
-	isArm64Host
+	runsArm64
 		? [{ operands: "scratch", target: ARM64 }]
 		: [
 				{ operands: "scratch", target: X64 },

@@ -4,7 +4,12 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { readPack } from "../../src/driver/pack.ts";
-import { preparedPack, prepareHostPack } from "../poc/support.ts";
+import {
+	buildsNative,
+	hostTarget,
+	preparedPack,
+	prepareHostPack,
+} from "../poc/support.ts";
 import {
 	helperCountObjects,
 	readHelperCounts,
@@ -1135,9 +1140,6 @@ const rows = [
 	...stackPaths,
 	...prototypePaths,
 ];
-const hostMacho = process.platform === "darwin" && process.arch === "arm64";
-const hostLinux = process.platform === "linux" && process.arch === "x64";
-
 function execute(command: string, args: ReadonlyArray<string>, env?: NodeJS.ProcessEnv) {
 	const { error, status, stdout, stderr } = spawnSync(command, args, {
 		encoding: "utf8",
@@ -1149,14 +1151,14 @@ function execute(command: string, args: ReadonlyArray<string>, env?: NodeJS.Proc
 	return { stdout, stderr };
 }
 
-describe.skipIf(!hostMacho && !hostLinux)("native inline paths", () => {
+describe.skipIf(!buildsNative)("native inline paths", () => {
 	let directory: string;
 	const harnesses: Array<ProgramHarness> = [];
 	let extra: ReadonlyArray<string>;
 
 	beforeAll(() => {
 		directory = mkdtempSync(path.join(tmpdir(), "mal-inline-paths-"));
-		extra = helperCountObjects(directory, hostMacho);
+		extra = helperCountObjects(directory, hostTarget!);
 	});
 
 	function buildFor(group: PathRow["pack"]) {
@@ -1205,7 +1207,7 @@ console.log(JSON.stringify(result, (_, value) => {
 					if (!/(?:^|[/<])probe/.test(name)) return object;
 					return redirectHelpers(
 						object,
-						hostMacho,
+						hostTarget!,
 						name.startsWith("probeRequest")
 							? "poll"
 							: family.entry?.signature === undefined

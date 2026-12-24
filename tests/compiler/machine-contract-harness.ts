@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect } from "vitest";
 import type { Relocation } from "../../src/compiler/arm64/assembler.ts";
-import { elfSymbol, writeElfObject } from "../../src/compiler/elf.ts";
+import { elfSymbol, EM_AARCH64, writeElfObject } from "../../src/compiler/elf.ts";
 import type { MachineCode } from "../../src/compiler/machine.ts";
 import { writeObject } from "../../src/compiler/macho.ts";
 import type { X64Relocation } from "../../src/compiler/x64/assembler.ts";
@@ -115,11 +115,11 @@ contract_register_args:
 .section .note.GNU-stack,"",@progbits
 `;
 
-const armWrapper = () => `
+const armWrapper = (prefix: string) => `
 .text
-.globl _run_probe
+.globl ${prefix}run_probe
 .p2align 2
-_run_probe:
+${prefix}run_probe:
   stp x29,x30,[sp,#-176]!
   ${Array.from({ length: 5 }, (_, i) => `stp x${19 + 2 * i},x${20 + 2 * i},[sp,#${16 + i * 16}]`).join("\n  ")}
   ${Array.from({ length: 4 }, (_, i) => `stp d${8 + 2 * i},d${9 + 2 * i},[sp,#${96 + i * 16}]`).join("\n  ")}
@@ -137,8 +137,8 @@ _run_probe:
   ldp x29,x30,[sp],#176
   ret
 
-.globl _contract_args
-_contract_args:
+.globl ${prefix}contract_args
+${prefix}contract_args:
   mov x16,sp
   and x16,x16,#15
   orr x0,x0,x16
@@ -152,8 +152,8 @@ _contract_args:
   eor x0,x0,x7
   ret
 
-.globl _contract_register_args
-_contract_register_args:
+.globl ${prefix}contract_register_args
+${prefix}contract_register_args:
   mov x16,sp
   and x16,x16,#15
   orr x0,x0,x16
@@ -165,7 +165,11 @@ _contract_register_args:
   ret
 `;
 
-function object(arch: Architecture, probes: ReadonlyArray<Probe>): Uint8Array {
+function object(
+	arch: Architecture,
+	probes: ReadonlyArray<Probe>,
+	macho: boolean,
+): Uint8Array {
 	const relocations: Array<Relocation | X64Relocation> = [];
 	const chunks: Array<Uint8Array> = [];
 	let offset = 0;
@@ -180,29 +184,34 @@ function object(arch: Architecture, probes: ReadonlyArray<Probe>): Uint8Array {
 		for (const relocation of code.relocations)
 			relocations.push({
 				...relocation,
-				symbol: arch === "x64" ? elfSymbol(relocation.symbol) : relocation.symbol,
+				symbol: macho ? relocation.symbol : elfSymbol(relocation.symbol),
 				offset: offset + relocation.offset,
 			});
 		offset += code.code.length;
 		return symbol;
 	});
 	const bytes = Buffer.concat(chunks);
-	return arch === "x64"
-		? writeElfObject({
-				text: { bytes, relocations: relocations as Array<X64Relocation> },
-				symbols,
-			}).bytes
-		: writeObject({
-				text: {
-					segment: "__TEXT",
-					name: "__text",
-					bytes,
-					relocations: relocations as Array<Relocation>,
-				},
-				symbols: symbols.map((symbol) => ({ ...symbol, name: `_${symbol.name}` })),
-				minimumOs: "14.0",
-				sdk: "14.0",
-			}).bytes;
+	if (arch === "x64")
+		return writeElfObject({
+			text: { bytes, relocations: relocations as Array<X64Relocation> },
+			symbols,
+		}).bytes;
+	const text = { bytes, relocations: relocations as Array<Relocation> };
+	if (!macho)
+		return writeElfObject({
+			machine: EM_AARCH64,
+			text: {
+				bytes,
+				relocations: text.relocations.map((relocation) => ({ ...relocation, addend: 0 })),
+			},
+			symbols,
+		}).bytes;
+	return writeObject({
+		text: { segment: "__TEXT", name: "__text", ...text },
+		symbols: symbols.map((symbol) => ({ ...symbol, name: `_${symbol.name}` })),
+		minimumOs: "14.0",
+		sdk: "14.0",
+	}).bytes;
 }
 
 function word(value: Word): string {
@@ -338,8 +347,12 @@ int main(void) {
 }
 `,
 		);
-		writeFileSync(join(root, "wrapper.S"), arch === "x64" ? x64Wrapper() : armWrapper());
-		writeFileSync(join(root, "probe.o"), object(arch, probes));
+		const macho = arch === "arm64" && process.platform === "darwin";
+		writeFileSync(
+			join(root, "wrapper.S"),
+			arch === "x64" ? x64Wrapper() : armWrapper(macho ? "_" : ""),
+		);
+		writeFileSync(join(root, "probe.o"), object(arch, probes, macho));
 
 		const link = ["-O0", "probe.c", "wrapper.S", "probe.o", "-o", "probe"];
 		const docker =
