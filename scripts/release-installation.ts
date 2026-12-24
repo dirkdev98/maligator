@@ -45,6 +45,7 @@ export function registrySettings(
 npmRegistryServer: "${registry.url}"
 unsafeHttpWhitelist: ["${address.split(":")[0]!}"]
 enableTelemetry: false
+enableImmutableInstalls: false
 `,
 	};
 }

@@ -720,17 +720,22 @@ server.listen(0, "127.0.0.1", () =>
 	const runs = () => readFileSync(path.join(directory, "config-runs.txt"), "utf8").length;
 	await resident(directory, ["dev", "--status"], async (session) => {
 		const failures = () => session.stderr.match(/: build failed$/gm)?.length ?? 0;
-		const fails = async (failed: number) =>
+		// One edit can reach the watcher as more than one change, each with a failed build.
+		const failsAfter = async (edit: () => void) => {
+			const before = failures();
+			edit();
 			await until(
-				`failed build ${failed}`,
+				"a failed build",
 				() => session.output,
-				() => failures() === failed,
+				() => failures() > before,
 			);
+		};
 		await session.waitForRevision(1);
 		assert.equal(runs(), 1);
 		// A build that fails and is tried again keeps the config it had.
-		write("revisions/one.mts", "export const revision: number = ;\n");
-		await fails(1);
+		await failsAfter(() =>
+			write("revisions/one.mts", "export const revision: number = ;\n"),
+		);
 		write("revisions/one.mts", "export const revision: number = 11;\n");
 		await session.waitForRevision(11);
 		assert.equal(runs(), 1);
@@ -755,8 +760,9 @@ server.listen(0, "127.0.0.1", () =>
 		assert.equal(runs(), 5);
 
 		// Neither a config nor a file that is gone takes the application down.
-		write("settings/second.ts", "export const name: string = ;\n");
-		await fails(2);
+		await failsAfter(() =>
+			write("settings/second.ts", "export const name: string = ;\n"),
+		);
 		await session.waitForRevision(2);
 		write("settings/second.ts", setting("two"));
 		await until(
@@ -764,8 +770,7 @@ server.listen(0, "127.0.0.1", () =>
 			() => String(runs()),
 			(count) => count === "6",
 		);
-		rmSync(path.join(directory, "revisions/two.mts"));
-		await fails(3);
+		await failsAfter(() => rmSync(path.join(directory, "revisions/two.mts")));
 		await session.waitForRevision(2);
 		write("revisions/two.mts", "export const revision: number = 22;\n");
 		await session.waitForRevision(22);

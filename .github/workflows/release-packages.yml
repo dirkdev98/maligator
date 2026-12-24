@@ -358,6 +358,10 @@ jobs:
       - name: Check the runner environment
         run: npm run env:check -- --json
 
+      - name: Install the C compiler of the FFI tests
+        if: matrix.setup == 'linux'
+        run: node src/index.ts ffi setup
+
       - name: Work with the installed packages
         run: npm run release:smoke -- --oldest-node "$OLDEST_NODE"
 
