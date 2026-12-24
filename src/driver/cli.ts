@@ -222,7 +222,7 @@ async function main(): Promise<number> {
 		pool,
 		{ LinkerUnavailable },
 		{ Superseded },
-		{ StoreFullError },
+		{ DiskFullError },
 	] = await Promise.all([
 		import("./build.ts"),
 		import("./trace.ts"),
@@ -230,7 +230,7 @@ async function main(): Promise<number> {
 		import("./pool.ts"),
 		import("./link.ts"),
 		import("./destination.ts"),
-		import("../store/store.ts"),
+		import("../disk-full.ts"),
 	]);
 	const unsupported = pool.unsupportedOnHost({
 		measureTransport: values["trace-transport"],
@@ -376,13 +376,13 @@ async function main(): Promise<number> {
 			}
 			return 1;
 		}
-		// A newer build took over the destination, the store is full or the linker is
+		// A newer build took over the destination, a disk is full or the linker is
 		// gone: outcomes the user acts on, not driver failures with a stack trace.
 		if (
 			error instanceof Superseded ||
 			error instanceof CompilerUnavailableError ||
 			error instanceof BuildConfigError ||
-			error instanceof StoreFullError ||
+			error instanceof DiskFullError ||
 			error instanceof LinkerUnavailable
 		) {
 			process.stderr.write(`${error.message}\n`);

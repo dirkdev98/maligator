@@ -5,6 +5,7 @@ import { CompileError } from "../compiler/diagnostics.ts";
 import { EntryContradiction } from "../compiler/entries.ts";
 import type { ModuleShape } from "../compiler/source.ts";
 import { VerificationError } from "../compiler/verify-ssa.ts";
+import { DiskFullError } from "../disk-full.ts";
 import type { StagedSegments } from "../store/store.ts";
 import { describeError } from "./helper-host.ts";
 import type { HelperInbound, HelperOutbound, HelperThread } from "./helper-host.ts";
@@ -987,9 +988,11 @@ export class Scheduler {
 									reply.contradiction.symbol,
 									reply.contradiction.message,
 								)
-							: new Error(
-									`job ${job.identity.job} for ${span.module} failed on participant ${participant}:\n${reply.error}`,
-								),
+							: reply.diskFull
+								? new DiskFullError(reply.diskFull.place)
+								: new Error(
+										`job ${job.identity.job} for ${span.module} failed on participant ${participant}:\n${reply.error}`,
+									),
 			);
 			return;
 		}

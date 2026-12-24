@@ -80,6 +80,9 @@ interface Installation {
 	readonly opens: ReadonlyArray<RegExp>;
 }
 
+/** Room for a project and none for its executable, which takes a few megabytes. */
+const SMALL_DISK_KB = 1024;
+
 /** Detaches the maintenance of the cache from a CLI that becomes the application. */
 const SHELL = "/bin/sh";
 
@@ -202,15 +205,17 @@ function checkOnLinux(installation: Installation): void {
 			...["--network", "none", "--platform", platform],
 			...["--user", `${process.getuid!()}:${process.getgid!()}`],
 			...["--volume", `${root}:/work`],
+			...["--tmpfs", `/small:size=${SMALL_DISK_KB}k,mode=1777`],
 			image,
 			"/bin/sh",
 			"/work/session.sh",
 			`/work/${installation.name}-project`,
 			launcher,
+			"/small",
 		],
 		{ stdio: ["ignore", "inherit", "inherit"] },
 	);
-	const own = (file: string) => file.startsWith("/work/");
+	const own = (file: string) => /^\/(?:work|small)(?:\/|$)/.test(file);
 	const seen = { started: new Set<string>(), opened: new Set<string>() };
 	for (const trace of readdirSync(traces))
 		for (const line of readFileSync(path.join(traces, trace), "utf8").split("\n")) {
@@ -265,15 +270,31 @@ function checkOnMacOs(installation: Installation): void {
 		["/usr/bin/sandbox-exec", "-f", `'${profile}'`],
 		{ DEVELOPER_DIR: path.join(root, "no-developer") },
 	);
-	execFileSync(
-		"/bin/sh",
-		[
-			path.join(root, "session.sh"),
-			path.join(root, `${installation.name}-project`),
-			launcher,
-		],
-		{ stdio: ["ignore", "inherit", "inherit"] },
-	);
+	const small = path.join(root, `${installation.name}-small`);
+	const image = `${small}.dmg`;
+	execFileSync("hdiutil", [
+		...["create", "-quiet", "-size", `${SMALL_DISK_KB}k`, "-fs", "HFS+"],
+		image,
+	]);
+	mkdirSync(small);
+	execFileSync("hdiutil", [
+		...["attach", "-quiet", "-nobrowse", "-mountpoint", small],
+		image,
+	]);
+	try {
+		execFileSync(
+			"/bin/sh",
+			[
+				path.join(root, "session.sh"),
+				path.join(root, `${installation.name}-project`),
+				launcher,
+				small,
+			],
+			{ stdio: ["ignore", "inherit", "inherit"] },
+		);
+	} finally {
+		execFileSync("hdiutil", ["detach", "-quiet", "-force", small]);
+	}
 }
 
 try {

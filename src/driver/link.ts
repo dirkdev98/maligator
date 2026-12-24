@@ -16,6 +16,7 @@ import { pinnedLinker } from "#driver/linker";
 import { SOURCE_ROOT_SYMBOL } from "../compiler/abi.ts";
 import { EM_AARCH64, elfSymbol, writeElfObject } from "../compiler/elf.ts";
 import { writeObject } from "../compiler/macho.ts";
+import { DiskFullError } from "../disk-full.ts";
 import {
 	pendingSignalsHandled,
 	removeAtProcessEnd,
@@ -31,6 +32,7 @@ import {
 import type { FileIdentity, Store } from "../store/store.ts";
 import { staleInput } from "./destination.ts";
 import type { Destination } from "./destination.ts";
+import { isWholeImage } from "./image/extent.ts";
 import { productDigest, verifiedDigest } from "./image/image.ts";
 import type { PreparedPatch, PublishedImage } from "./image/image.ts";
 import {
@@ -199,6 +201,7 @@ export function linkAndPublish(
 			throw new Error(`the linker exited with ${result.status}:\n${result.stderr}`);
 		if (result.stderr.trim().length > 0)
 			trace.details.linkerDiagnostics = result.stderr.trim();
+		if (!isWholeImage(staged)) throw new DiskFullError(path.resolve(staged, "../.."));
 		if (!isExecutable(staged))
 			throw new Error(
 				`the linker produced ${request.destination.label} without execute permission`,

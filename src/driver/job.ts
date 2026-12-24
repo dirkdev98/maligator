@@ -9,8 +9,9 @@ import { analyzeModule } from "../compiler/source.ts";
 import type { AnalyzedModule, ModuleShape } from "../compiler/source.ts";
 import { ANY } from "../compiler/value-types.ts";
 import { VerificationError } from "../compiler/verify-ssa.ts";
+import { DiskFullError } from "../disk-full.ts";
 import type { StagedSegments } from "../store/store.ts";
-import { sha256, Store, StoreFullError } from "../store/store.ts";
+import { sha256, Store } from "../store/store.ts";
 import { inputsDigest, keepsCalls } from "./protocol.ts";
 import type {
 	FamilyOutput,
@@ -190,6 +191,14 @@ export class JobHandler {
 					verification: { subject: error.subject, rule: error.rule },
 				};
 			}
+			if (error instanceof DiskFullError) {
+				return {
+					ok: false,
+					job: request.job,
+					threadId: this.#threadId,
+					diskFull: { place: error.place },
+				};
+			}
 			if (error instanceof EntryContradiction) {
 				return {
 					ok: false,
@@ -202,12 +211,7 @@ export class JobHandler {
 				ok: false,
 				job: request.job,
 				threadId: this.#threadId,
-				error:
-					error instanceof StoreFullError
-						? error.message
-						: error instanceof Error
-							? (error.stack ?? error.message)
-							: String(error),
+				error: error instanceof Error ? (error.stack ?? error.message) : String(error),
 			};
 		}
 	}

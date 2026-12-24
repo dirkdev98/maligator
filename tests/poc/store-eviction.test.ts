@@ -332,7 +332,7 @@ test.skipIf(!canStop)(
 	},
 );
 
-test("ENOSPC identifies the compiler store and preserves the previous image", () => {
+test("a full disk identifies the compiler store and preserves the previous image", () => {
 	const project = fixture();
 	build(project);
 	const previous = readFileSync(project.output);
@@ -342,8 +342,7 @@ test("ENOSPC identifies the compiler store and preserves the previous image", ()
 	);
 	const failed = runBuild(project, ["--fault", "fail-record-write"]);
 	expect(failed.status).toBe(1);
-	expect(failed.stderr).toContain("ENOSPC");
-	expect(failed.stderr).toContain(project.store);
+	expect(failed.stderr).toContain(`the disk that holds ${project.store} is full`);
 	expect(readFileSync(project.output).equals(previous)).toBe(true);
 	expect(readdirSync(path.join(project.store, "tmp"))).toEqual([]);
 	build(project);

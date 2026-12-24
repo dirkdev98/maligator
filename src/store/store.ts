@@ -20,6 +20,7 @@ import {
 	maintainCompilerStoreAfterBuild,
 	pinCompilerArtifact,
 } from "../cache-management.ts";
+import { diskFullOr } from "../disk-full.ts";
 import { abandonedStoreTemporary } from "./inventory.ts";
 import { bootSession } from "./process.ts";
 
@@ -305,7 +306,7 @@ export class Store {
 			try {
 				this.pins = beginCompilerStorePins(this.root);
 			} catch (error) {
-				throw storeWriteError(this.root, error);
+				throw diskFullOr(error, this.root);
 			}
 		}
 	}
@@ -393,7 +394,7 @@ export class Store {
 			try {
 				writeFileSync(file, Buffer.concat(parts), { flag: "wx" });
 			} catch (error) {
-				throw storeWriteError(this.root, error);
+				throw diskFullOr(error, this.root);
 			}
 			inputs.push(file);
 			parts = [];
@@ -480,7 +481,7 @@ export class Store {
 				return writtenNs;
 			return this.#writeRecord("local", kind, key, value);
 		} catch (error) {
-			throw storeWriteError(this.root, error);
+			throw diskFullOr(error, this.root);
 		}
 	}
 
@@ -590,7 +591,7 @@ export class Store {
 			try {
 				pinCompilerArtifact(this.root, file, pins);
 			} catch (error) {
-				throw storeWriteError(this.root, error);
+				throw diskFullOr(error, this.root);
 			}
 			if (pins === this.pins) this.#pinnedFiles.add(file);
 		}
@@ -690,7 +691,7 @@ export class Store {
 		try {
 			return this.#writeTemporary(file, bytes, fault);
 		} catch (error) {
-			throw storeWriteError(this.root, error);
+			throw diskFullOr(error, this.root);
 		}
 	}
 
@@ -745,18 +746,6 @@ export class Store {
 			closeSync(descriptor);
 		}
 	}
-}
-
-export class StoreFullError extends Error {
-	constructor(root: string, cause: unknown) {
-		super(`ENOSPC: no space left for Maligator's compiler store at '${root}'`, { cause });
-	}
-}
-
-function storeWriteError(root: string, error: unknown): unknown {
-	return (error as NodeJS.ErrnoException | undefined)?.code === "ENOSPC"
-		? new StoreFullError(root, error)
-		: error;
 }
 
 const ARCHIVE_MAGIC = "!<arch>\n";

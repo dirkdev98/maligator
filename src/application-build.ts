@@ -21,6 +21,7 @@ import type {
 	TestCommand,
 } from "./cli.ts";
 import { CompilerUnavailableError } from "./compiler-unavailable.ts";
+import { DiskFullError, diskFullOr } from "./disk-full.ts";
 import type { BuildOptions, BuildOutcome } from "./driver/build.ts";
 import type { PackTarget, PrimordialPolicy } from "./driver/pack.ts";
 import { FfiError } from "./ffi/ffi-error.ts";
@@ -286,7 +287,9 @@ export async function buildApplication(
 function withArtifactErrors<T>(operation: () => T): T {
 	try {
 		return operation();
-	} catch (error) {
+	} catch (thrown) {
+		const error = diskFullOr(thrown);
+		if (error instanceof DiskFullError) throw error;
 		throw new ApplicationBuildError(
 			`could not create artifact: ${error instanceof Error ? error.message : String(error)}`,
 		);
@@ -307,17 +310,16 @@ export async function withApplicationBuildErrors<T>(
 ): Promise<T> {
 	try {
 		return await operation();
-	} catch (error) {
+	} catch (thrown) {
+		const error = diskFullOr(thrown);
 		const [
 			{ formatDiagnostic, formatDiagnosticFrame, isCompileError },
 			{ LinkerUnavailable },
 			{ Superseded },
-			{ StoreFullError },
 		] = await Promise.all([
 			import("./compiler/diagnostics.ts"),
 			import("./driver/link.ts"),
 			import("./driver/destination.ts"),
-			import("./store/store.ts"),
 		]);
 		if (isCompileError(error)) {
 			const { diagnostics, root } = error;
@@ -334,11 +336,11 @@ export async function withApplicationBuildErrors<T>(
 		}
 		// Outcomes the user acts on, reported in one line like the driver's own CLI does.
 		if (
+			error instanceof DiskFullError ||
 			error instanceof FfiError ||
 			error instanceof DamagedPackError ||
 			error instanceof LinkerUnavailable ||
-			error instanceof Superseded ||
-			error instanceof StoreFullError
+			error instanceof Superseded
 		)
 			throw new ApplicationBuildError(error.message);
 		throw error;

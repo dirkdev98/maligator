@@ -1,8 +1,9 @@
-import { chmodSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { chmodSync, readdirSync, readFileSync, statSync, truncateSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { editLeaf, leafConstants } from "../../bench/poc/scaling/graph.ts";
 import { matchesOracle, oracle } from "../../bench/poc/scaling/harness.ts";
+import { isWholeImage } from "../../src/driver/image/extent.ts";
 import { decodeRecord } from "../../src/store/store.ts";
 import {
 	build,
@@ -111,8 +112,7 @@ describe.skipIf(!buildsNative)("R11 disk failure", () => {
 		const error = failedEditKeepsProduct(target, pack, {
 			args: ["--fault", "fail-record-write"],
 		});
-		expect(error).toContain("ENOSPC");
-		expect(error).toContain(target.store);
+		expect(error).toContain(`the disk that holds ${target.store} is full`);
 		const temporaries = path.join(target.store, "tmp");
 		expect(readdirSync(temporaries)).toEqual([]);
 		const damaged = ["records", "local"]
@@ -123,13 +123,24 @@ describe.skipIf(!buildsNative)("R11 disk failure", () => {
 		recoversOnHealthyDisk(target, pack);
 	});
 
+	test("an executable that the linker wrote only a part of is told from a whole one", () => {
+		const target = project();
+		expect(build(target, pack).status).toBe(0);
+		expect(isWholeImage(target.output)).toBe(true);
+		const { size } = statSync(target.output);
+		for (const length of [size - 1, size >> 1, 100, 0]) {
+			truncateSync(target.output, length);
+			expect(isWholeImage(target.output)).toBe(false);
+		}
+	});
+
 	test("a store that fills after publication still reports the published build as a success", () => {
 		const target = project();
 		expect(build(target, pack).status).toBe(0);
 		editFirstLeaf(target, "lib/m03.js");
 		const filled = build(target, pack, ["--fault", "fail-local-write"]);
 		expect(filled.status, filled.stderr).toBe(0);
-		expect(String(filled.trace!.details.identitiesNotRecorded)).toContain("ENOSPC");
+		expect(String(filled.trace!.details.identitiesNotRecorded)).toContain("is full");
 		expect(matchesNode(target)).toBe(true);
 		expect(build(target, pack).trace!.mode).toBe("unchanged");
 	});

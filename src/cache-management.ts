@@ -33,6 +33,7 @@ import {
 	maligatorCacheBaseDirectory,
 	maligatorCacheDirectory,
 } from "./cache-root.ts";
+import { DiskFullError, diskFullOr } from "./disk-full.ts";
 import { removeAtProcessEnd, removeBeforeProcessEnd } from "./process-scratch.ts";
 import { processIsAlive } from "./process-state.ts";
 import {
@@ -1228,6 +1229,8 @@ export function createCacheLease(
 			`${JSON.stringify({ pid: process.pid, startedAt: Date.now(), command } satisfies CacheLeaseRecord)}\n`,
 		);
 	} catch (error) {
+		// What the command writes next finds the disk just as full, and ends it.
+		if (diskFullOr(error) instanceof DiskFullError) return { release() {} };
 		const code = (error as NodeJS.ErrnoException).code;
 		process.stderr.write(
 			`warning: unable to write Maligator cache lease in '${directory}'${code === undefined ? "" : ` (${code})`}; continuing without cache coordination. Set MALIGATOR_CACHE_DIR to a writable directory to restore cache coordination.\n`,

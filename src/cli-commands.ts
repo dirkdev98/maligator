@@ -26,6 +26,7 @@ import { CliUsageError, MALIGATOR_VERSION, formatCliHelp, parseCliArgs } from ".
 import type { CacheCommand, CompileOptions, FfiCommand, TestCommand } from "./cli.ts";
 import { CommandProgress, formatCommandDuration } from "./command-progress.ts";
 import { CompilerUnavailableError } from "./compiler-unavailable.ts";
+import { DiskFullError, diskFullOr } from "./disk-full.ts";
 import { PACK_TARGETS } from "./driver/pack.ts";
 import type { PackTarget } from "./driver/pack.ts";
 import { checkLibraries, formatFfiCheck } from "./ffi/check.ts";
@@ -223,7 +224,8 @@ export async function runCli(
 			return;
 		}
 		await runFfiCommand(command, context);
-	} catch (error) {
+	} catch (thrown) {
+		const error = diskFullOr(thrown);
 		if (error instanceof CliUsageError) {
 			writeStderr(`error: ${error.message}`);
 			writeStderr(
@@ -243,6 +245,7 @@ export async function runCli(
 			error instanceof MaligatorCacheRootError ||
 			error instanceof DamagedPackError ||
 			error instanceof RuntimeInstallError ||
+			error instanceof DiskFullError ||
 			error instanceof CompilerUnavailableError
 		) {
 			writeStderr(`error: ${error.message}`);

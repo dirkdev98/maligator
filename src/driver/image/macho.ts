@@ -83,7 +83,7 @@ export function readAt(fd: number, offset: number, length: number): Buffer {
 	let done = 0;
 	while (done < length) {
 		const read = readSync(fd, bytes, done, length - done, offset + done);
-		if (read === 0) throw new Error(`unexpected end of file at ${offset + done}`);
+		if (read === 0) throw new RangeError(`unexpected end of file at ${offset + done}`);
 		done += read;
 	}
 	return bytes;

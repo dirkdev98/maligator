@@ -1,10 +1,12 @@
 #!/bin/sh
 # Works with an installed CLI from an empty directory on, the way someone does who just
 # installed it. `scripts/release-clean-machine.ts` starts it with a command that runs the
-# CLI on a machine that has nothing else.
+# CLI on a machine that has nothing else, and with a directory on a disk that has room for
+# a project, but not for its executable.
 set -eu
 project=$1
 maligator=$2
+small=$3
 mkdir -p "$project"
 cd "$project"
 
@@ -19,6 +21,15 @@ expect "$("$maligator" run)" "Hello, Maligator"
 "$maligator" test
 executable=$("$maligator" build --production)
 expect "$("$executable")" "Hello, Maligator"
+
+cd "$small"
+"$maligator" init
+if message=$("$maligator" build 2>&1); then
+	echo "built $message on a disk that has no room for it" >&2
+	exit 1
+fi
+expect "$message" "error: the disk that holds $small/.cache/mal-build/production is full; free some space and try again"
+cd "$project"
 
 "$maligator" dev >dev.log 2>&1 &
 session=$!

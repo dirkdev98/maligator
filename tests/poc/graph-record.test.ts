@@ -565,7 +565,7 @@ new Worker(new URL("./child.js", import.meta.url))
 				const record = recordFiles(target.store, "product");
 				const failed = build(target, pack, ["--fault", fault]);
 				expect(failed.status).toBe(1);
-				expect(failed.stderr).toContain("ENOSPC");
+				expect(failed.stderr).toContain("is full");
 				expect(executableDigest(target)).toBe(before);
 				expect(recordFiles(target.store, "product")).toEqual(record);
 				if (stores) expect(existsSync(graph)).toBe(fault !== "fail-blob-write");

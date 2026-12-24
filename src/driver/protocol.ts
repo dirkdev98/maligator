@@ -238,6 +238,8 @@ export type JobReply =
 			readonly verification?: { readonly subject: string; readonly rule: string };
 			/** An `EntryContradiction`, which the build answers by doing without the entry. */
 			readonly contradiction?: { readonly symbol: string; readonly message: string };
+			/** A `DiskFullError`, by the place it names. */
+			readonly diskFull?: { readonly place: string | undefined };
 			readonly error?: string;
 	  };
 
