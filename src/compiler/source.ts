@@ -85,6 +85,12 @@ import { optimize } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
 import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
+import {
+	ALIAS_REQUEST_PREFIX,
+	aliasedRequest,
+	replaceAliasedRequests,
+} from "./request-aliases.ts";
+import type { RequestAliases } from "./request-aliases.ts";
 import { RUNTIME, STRING_CONCAT_MAX_INPUTS, runtime } from "./runtime-operations.ts";
 import type { RuntimeName } from "./runtime-operations.ts";
 import { SsaBuilder } from "./ssa.ts";
@@ -121,6 +127,8 @@ export interface AnalyzeOptions {
 	readonly ffiModule?: true;
 	/** The registry name of a linked source built-in. */
 	readonly sourceBuiltin?: string;
+	/** The aliased requests that the text may spell. */
+	readonly aliases?: RequestAliases;
 	/** Digests a family's canonical bytes; the host owns hashing. */
 	readonly digest: (bytes: Uint8Array) => string;
 	readonly profile?: StageProfile;
@@ -676,6 +684,7 @@ export function analyzeModule(
 		for (const environment of evalLayout.environments)
 			for (const binding of environment.bindings)
 				if (!evalBindings!.has(binding.name)) evalBindings!.set(binding.name, binding);
+	const { aliases } = options;
 	let text =
 		options.erasedSource ??
 		(!runtimeSource && isTypeScript(id) ? stripTypes(id, input) : input);
@@ -709,13 +718,14 @@ export function analyzeModule(
 				start: 0,
 				end: text.length,
 			};
-		else if (options.commonJS)
+		else if (options.commonJS) {
 			program = parseScript(text, {
 				...parseOptions,
 				globalReturn: true,
 				webcompat: true,
 			});
-		else if (options.script) {
+			if (aliases) replaceAliasedRequests(program, aliases, true);
+		} else if (options.script) {
 			const scriptOptions = {
 				...parseOptions,
 				webcompat: true,
@@ -735,11 +745,16 @@ export function analyzeModule(
 					: {}),
 			});
 		} else {
-			program = parseModule(text, parseOptions);
+			const parse = () => {
+				const parsed = parseModule(text, parseOptions);
+				if (aliases) replaceAliasedRequests(parsed, aliases, false);
+				return parsed;
+			};
+			program = parse();
 			const transformed = transformEmbedDeclarations(text, id, program);
 			if (transformed !== text) {
 				text = transformed;
-				program = parseModule(text, parseOptions);
+				program = parse();
 			}
 		}
 	} catch (error) {
@@ -947,15 +962,16 @@ export function analyzeModule(
 	if (
 		!runtimeSource &&
 		(text.includes("worker_threads") ||
+			aliases !== undefined ||
 			(text.includes("import") && text.includes("meta")))
 	) {
-		const aliases = new Map<string, ESTree.Expression>();
+		const initializers = new Map<string, ESTree.Expression>();
 		for (const statement of statements) {
 			const declaration = declarationOf(statement);
 			if (declaration?.type !== "VariableDeclaration" || declaration.kind !== "const")
 				continue;
 			for (const { id, init } of declaration.declarations)
-				if (id.type === "Identifier" && init !== null) aliases.set(id.name, init);
+				if (id.type === "Identifier" && init !== null) initializers.set(id.name, init);
 		}
 		const shadowed = new WeakMap<ESTree.Node, ReadonlySet<string>>();
 		function localBindings(node: ESTree.Node): ReadonlySet<string> {
@@ -1016,7 +1032,7 @@ export function analyzeModule(
 			node?.type === "Identifier" &&
 			!ancestors.some((parent) => localBindings(parent).has(node.name));
 		const alias = (node: ESTree.Node | undefined): ESTree.Node | undefined =>
-			unshadowed(node) ? (aliases.get(node.name) ?? node) : node;
+			unshadowed(node) ? (initializers.get(node.name) ?? node) : node;
 		const factory = (node: ESTree.Node): WorkerRequest["factory"] => {
 			const callee = alias(node);
 			const receiver = callee?.type === "MemberExpression" ? callee.object : callee;
@@ -1082,7 +1098,8 @@ export function analyzeModule(
 			if (
 				!explicit &&
 				origin === undefined &&
-				!/\.(?:[cm]?js|m?ts)(?:[?#]|$)/.test(literal.value)
+				!/\.(?:[cm]?js|m?ts)(?:[?#]|$)/.test(literal.value) &&
+				!(aliases !== undefined && Object.hasOwn(aliases, literal.value))
 			)
 				return;
 			workerRequests.push({
@@ -1163,6 +1180,7 @@ export function analyzeModule(
 		program,
 		scope,
 		imports,
+		aliases,
 		sites: createdRequireSites,
 		commonJS: commonJS !== undefined,
 		followModules: !runtimeSource && requestsNodeModule,
@@ -1331,7 +1349,8 @@ export function analyzeModule(
 			if (
 				first?.type === "Literal" &&
 				typeof first.value === "string" &&
-				/^(?:#|@|[A-Za-z0-9_])[^\s:]*$/u.test(first.value)
+				(first.value.startsWith(ALIAS_REQUEST_PREFIX) ||
+					/^(?:#|@|[A-Za-z0-9_])[^\s:]*$/u.test(first.value))
 			)
 				metaSpecifiers.add(first.value);
 		});
@@ -2224,7 +2243,8 @@ export function analyzeModule(
 			specifier.startsWith("\0data:") ||
 			sourceNodeModule(specifier) !== undefined ||
 			isPlatformSourceModule(specifier) ||
-			specifier.startsWith(EMBED_REQUEST_PREFIX)
+			specifier.startsWith(EMBED_REQUEST_PREFIX) ||
+			specifier.startsWith(ALIAS_REQUEST_PREFIX)
 				? false
 				: relative
 					? resolveSpecifier(id, specifier) === undefined
@@ -2990,7 +3010,7 @@ const ESCAPE =
 	/\\(?:u\{([\da-f]+)\}|u([\da-f]{4})|x([\da-f]{2})|([0-3]?[0-7]{1,2})|(\r\n|[^]))/giu;
 
 /** The `words` that names or string literals in `text` may spell, also through escapes. */
-function spelledIn(text: string, words: Iterable<string>): ReadonlySet<string> {
+export function spelledIn(text: string, words: Iterable<string>): ReadonlySet<string> {
 	const found = new Set<string>();
 	const missing = [...words].filter((word) => {
 		if (!text.includes(word)) return true;
@@ -3158,6 +3178,7 @@ interface LoaderAnalysis {
 	readonly program: ESTree.Program;
 	readonly scope: ReadonlyMap<string, ModuleBinding>;
 	readonly imports: Array<ImportRecord>;
+	readonly aliases: RequestAliases | undefined;
 	/** `createRequire` calls whose base is known, with that base. */
 	readonly sites: ReadonlyMap<ESTree.CallExpression, string>;
 	/** A CommonJS module's free `require` returns the modules it names. */
@@ -3193,6 +3214,7 @@ function collectLoaders({
 	scope,
 	imports,
 	sites,
+	aliases,
 	commonJS,
 	followModules,
 	names,
@@ -3316,13 +3338,23 @@ function collectLoaders({
 			? request
 			: undefined;
 	};
+	const replaced = new Set<ESTree.Node>();
+	/** The request of a call to a `require`. Several flows can reach one call, and an alias applies once. */
+	const resolvedRequest = (call: ESTree.CallExpression) => {
+		const request = literalRequest(call);
+		if (request !== undefined && !replaced.has(request)) {
+			replaced.add(request);
+			request.value = aliasedRequest(aliases, request.value);
+		}
+		return request;
+	};
 	const seen = new Set<string>();
 	/** Records a loader's request and gives the loader its result leads to, if any. */
 	const load = (
 		call: ESTree.CallExpression,
 		base: string | undefined,
 	): LoaderValue | undefined => {
-		const request = literalRequest(call);
+		const request = resolvedRequest(call);
 		if (request === undefined) {
 			onComputedLoad(call);
 			return undefined;
@@ -3461,7 +3493,7 @@ function collectLoaders({
 					// Resolving a builtin doesn't load it, so only a file request counts.
 					const call = parents.get(parent);
 					if (call?.type !== "CallExpression" || call.callee !== parent) return;
-					const request = literalRequest(call);
+					const request = resolvedRequest(call);
 					if (request && sourceNodeModule(request.value) === undefined)
 						load(call, value.base);
 					return;

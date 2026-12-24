@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import type { CommandProducers } from "./asset-producers.ts";
+import { projectAliases } from "./build-config-values.ts";
 import { assertSafeOutputName, resolveOutputName } from "./build-config.ts";
 import type { ResolvedBuildConfig } from "./build-config.ts";
 import { perfStatsEnabled, sanitizerMode } from "./build-flags.ts";
@@ -75,7 +76,6 @@ export async function prepareApplicationBuild(
 ): Promise<BuildOptions> {
 	const { command, config, projectRoot } = request;
 	rejectUnsupportedOptions(command);
-	rejectUnsupportedConfiguration(config);
 	const entry = resolveEntry(command, config, projectRoot);
 	const { host, target } = await applicationTarget(command);
 	const name =
@@ -117,6 +117,7 @@ export async function prepareApplicationBuild(
 			}),
 			...(ffi === undefined ? {} : { ffi }),
 			conditions: config.modules.conditions,
+			aliases: projectAliases(config, projectRoot),
 			primordials: config.engine.primordials,
 			realms: config.engine.realms,
 			engine: config.engine,
@@ -290,12 +291,6 @@ function rejectUnsupportedOptions(command: ApplicationBuildRequest["command"]): 
 	if (command.profile && command.kind !== "build") throw rejected("--profile");
 	if (command.kind === "build" && command.artifactDirectory !== undefined)
 		throw rejected("--artifact");
-}
-
-export function rejectUnsupportedConfiguration(config: ResolvedBuildConfig): void {
-	const rejected = (setting: string) =>
-		new CompilerUnavailableError(`${setting} in the build configuration`);
-	if (Object.keys(config.modules.aliases).length > 0) throw rejected("modules.aliases");
 }
 
 function resolveEntry(

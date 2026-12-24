@@ -536,6 +536,15 @@ export function sourceNodeModule(specifier: string): string | undefined {
 	return SOURCE_NODE_MODULES.get(canonicalHostSpecifier(specifier));
 }
 
+/** Whether the compiler or the runtime provides the module, so it needs no file. */
+export function isBuiltinModule(specifier: string): boolean {
+	return (
+		hostImportSlot(canonicalHostSpecifier(specifier), NODE_HOST_NAMESPACE) >= 0 ||
+		sourceNodeModule(specifier) !== undefined ||
+		isPlatformSourceModule(specifier)
+	);
+}
+
 export const sourceNodeModuleIds = [...SOURCE_NODE_MODULES.keys()];
 
 export function sourceBuiltinNames(id: string): ReadonlyArray<string> {

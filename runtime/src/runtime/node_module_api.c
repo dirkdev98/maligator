@@ -113,12 +113,19 @@ static bool node_module_has_prefix(MalString *string, const char *prefix) {
     return true;
 }
 
+// Spelled as `ALIAS_REQUEST_PREFIX` in the compiler, which marks the request of a built-in
+// that an alias replaces. The program wrote only the rest.
+#define NODE_MODULE_ALIAS_PREFIX "maligator:alias/"
+
 static void node_module_throw_not_found(MalVm *vm, MalString *id, const char *detail) {
     char *text = nullptr;
     usize length = 0;
     if (mal_string_to_utf8_c_string(id, &text, &length) != MAL_UTF8_C_STRING_OK) text = nullptr;
+    const char *request = text == nullptr ? "" : text;
+    if (node_module_has_prefix(id, NODE_MODULE_ALIAS_PREFIX) && text != nullptr)
+        request += strlen(NODE_MODULE_ALIAS_PREFIX);
     char message[512];
-    snprintf(message, sizeof message, "Cannot find module '%s'%s", text == nullptr ? "" : text, detail);
+    snprintf(message, sizeof message, "Cannot find module '%s'%s", request, detail);
     free(text);
     mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "MODULE_NOT_FOUND");
 }

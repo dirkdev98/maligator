@@ -50,6 +50,23 @@ The [configuration reference](/api/build#MaligatorBuildConfig) lists each defaul
 
 Package exports match the conditions `maligator` and `node`, the importing syntax’s `import` or `require` condition, and `default`. Set `modules.conditions` to replace the leading conditions.
 
+## Replace a module specifier
+
+```typescript maligator.build.ts
+import { defineBuild } from "@maligator/cli";
+
+export default defineBuild({
+	entry: "src/index.ts",
+	modules: { aliases: { "app-store": "./src/store.ts" } },
+});
+```
+
+Every module of the program that requests `app-store` gets `src/store.ts`. A relative target starts at the project root, like `entry`. A target can also be a package, or a `node:` or `maligator:` module.
+
+Aliases replace exact specifiers before resolution, once. They are not prefix mappings or TypeScript `paths` configuration. They apply to string literals in `import`, `require`, `import.meta.resolve`, worker URLs and [embeds](/guides/assets), including those in installed packages.
+
+Create the replacement module before building. Declare the specifier in an ambient module, or in the `paths` of your `tsconfig.json`, for TypeScript to check it.
+
 ## Check a configuration failure
 
 For `config file not found`, verify the working directory and `--config` path. For an unknown field, check the full field path in the diagnostic against [the reference](/api/build). Locale-data filtering is not implemented: `engine.intl.languages` must remain empty.

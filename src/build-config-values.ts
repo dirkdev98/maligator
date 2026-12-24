@@ -1,3 +1,5 @@
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { BuildConfigError } from "./build-config-error.ts";
 import type { MaligatorBuildConfig, MaligatorFfiLibrary } from "./public-api.d.ts";
 
@@ -163,6 +165,23 @@ export const DEFAULT_EXPORT_CONDITIONS: ReadonlyArray<string> = ["maligator", "n
  * compiler's own copy, so a config compiles whether or not `node_modules` holds it.
  */
 export const HELPER_MODULE = "@maligator/cli";
+
+/** `modules.aliases` with each target that names a file as an absolute path. */
+export function projectAliases(
+	{ modules }: Pick<ResolvedBuildConfig, "modules">,
+	projectRoot: string,
+): Record<string, string> {
+	return Object.fromEntries(
+		Object.entries(modules.aliases).map(([specifier, target]) => [
+			specifier,
+			target.startsWith("file:")
+				? fileURLToPath(target)
+				: /^(?:\.{1,2}(?:\/|$)|\/)/.test(target)
+					? path.resolve(projectRoot, target)
+					: target,
+		]),
+	);
+}
 
 /** Apply defaults over a validated config. Absent fields take the product default. */
 export function resolveBuildConfig(config: MaligatorBuildConfig): ResolvedBuildConfig {

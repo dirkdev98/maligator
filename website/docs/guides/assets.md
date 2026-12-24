@@ -23,7 +23,7 @@ application=$(maligator build --production src/index.ts)
 
 The development run and the built executable print the message, the template list and the home page. The built executable keeps working after you delete the source files because it carries embedded copies.
 
-Specifiers resolve like imports from the declaring module. A relative or absolute specifier names a path; a package specifier such as `ui-kit/dist` names a path inside that package.
+Specifiers resolve like imports from the declaring module. A relative or absolute specifier names a path; a package specifier such as `ui-kit/dist` names a path inside that package. [Aliases](/guides/build-configuration#replace-a-module-specifier) apply to them too.
 
 ## Write declarations the build can see
 

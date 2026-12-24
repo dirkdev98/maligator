@@ -1,7 +1,8 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { locatePack, rejectUnsupportedConfiguration } from "./application-build.ts";
+import { locatePack } from "./application-build.ts";
+import { projectAliases } from "./build-config-values.ts";
 import type { ResolvedBuildConfig } from "./build-config.ts";
 import { compilerStoreDirectory } from "./cache-root.ts";
 import { parseCliArgs } from "./cli.ts";
@@ -50,7 +51,6 @@ try {
 		production,
 		measure,
 	} = JSON.parse(readFileSync(0, "utf8")) as FixtureBuild;
-	rejectUnsupportedConfiguration(config);
 	if (product === "portable" && Object.keys(config.ffi).length !== 0)
 		throw new Error(FFI_NATIVE_LINK_REQUIRED);
 	const host = nativeRustTarget(process.platform, process.arch);
@@ -117,6 +117,7 @@ try {
 		entry,
 		...(scriptGoal === undefined ? {} : { scriptGoals: { [entry]: scriptGoal } }),
 		conditions: config.modules.conditions,
+		aliases: projectAliases(config, projectRoot),
 		output,
 		...(product === "native"
 			? { pack, target, entryObject }

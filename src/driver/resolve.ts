@@ -3,8 +3,13 @@ import { lstatSync, readdirSync, readlinkSync } from "node:fs";
 import type { Dirent } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { BuildConfigError } from "../build-config-error.ts";
 import { DEFAULT_EXPORT_CONDITIONS } from "../build-config-values.ts";
 import type { ImportMetaResolution } from "../compiler/facts.ts";
+import { isBuiltinModule } from "../compiler/node-host.ts";
+import { ALIAS_REQUEST_PREFIX } from "../compiler/request-aliases.ts";
+import type { RequestAliases } from "../compiler/request-aliases.ts";
+import { spelledIn } from "../compiler/source.ts";
 
 /** A symbolic link a resolution followed, with the target text it held. */
 export interface SymbolicLink {
@@ -44,6 +49,78 @@ interface PackageManifest {
 }
 
 const decoder = new TextDecoder();
+
+/** What a request asks for once its alias is applied. */
+export interface NamedRequest {
+	/** As the program spells it. */
+	readonly written: string;
+	/** A specifier, or the absolute path of the file that an alias names. */
+	readonly target: string;
+	readonly aliased: boolean;
+}
+
+/**
+ * The exact specifiers the build configuration replaces before a request is resolved. A
+ * target isn't replaced again, so an alias can name itself or trade places with another.
+ */
+export class ModuleAliases {
+	readonly #targets: ReadonlyMap<string, string>;
+	readonly #requests: ReadonlyMap<string, string>;
+
+	/** Takes a file target as its absolute path. */
+	constructor(aliases: Readonly<Record<string, string>> = {}) {
+		const entries = Object.entries(aliases);
+		for (const [specifier, target] of entries)
+			if (target.startsWith("maligator:internal/"))
+				throw new BuildConfigError(
+					`modules.aliases: ${JSON.stringify(specifier)} can't name ${JSON.stringify(target)}, which is reserved for Maligator's own modules`,
+				);
+		this.#targets = new Map(entries);
+		this.#requests = new Map(
+			entries.map(([specifier, target]) => [
+				specifier,
+				isBuiltinModule(target)
+					? target
+					: isBuiltinModule(specifier) || !/^[#@\w][^\s:]*$/u.test(specifier)
+						? ALIAS_REQUEST_PREFIX + specifier
+						: specifier,
+			]),
+		);
+	}
+
+	/** What the front end needs to know of the aliases that a module may request. */
+	requestsIn(source: Uint8Array): RequestAliases | undefined {
+		if (this.#requests.size === 0) return undefined;
+		const quoted = (specifier: string) => [`"${specifier}"`, `'${specifier}'`];
+		const spelled = spelledIn(
+			decoder.decode(source),
+			[...this.#requests.keys()].flatMap(quoted),
+		);
+		if (spelled.size === 0) return undefined;
+		return Object.fromEntries(
+			[...this.#requests]
+				.filter(([specifier]) => quoted(specifier).some((text) => spelled.has(text)))
+				.sort(([left], [right]) => (left < right ? -1 : 1)),
+		);
+	}
+
+	/** For a request as the source spells it. */
+	named(written: string): NamedRequest {
+		const target = this.#targets.get(written);
+		return { written, target: target ?? written, aliased: target !== undefined };
+	}
+
+	/** For a request as the front end reports it, which has replaced those `requestsIn` maps. */
+	reported(request: string): NamedRequest {
+		if (request.startsWith(ALIAS_REQUEST_PREFIX))
+			return this.named(request.slice(ALIAS_REQUEST_PREFIX.length));
+		return isBuiltinModule(request)
+			? { written: request, target: request, aliased: false }
+			: this.named(request);
+	}
+}
+
+export const NO_ALIASES = new ModuleAliases();
 
 function packagePatternOrder(left: string, right: string): number {
 	return right.indexOf("*") - left.indexOf("*") || right.length - left.length;
@@ -97,6 +174,7 @@ export class Packages {
 		importer: string,
 		specifiers: ReadonlyArray<string>,
 		inputs: PackageInputs,
+		aliases: ModuleAliases,
 	): ImportMetaResolution {
 		const scope = this.#scope(importer, inputs);
 		const map = scope?.manifest.imports;
@@ -114,8 +192,12 @@ export class Packages {
 		}
 		const table = [...exact].map((specifier) => {
 			let url: string | undefined;
+			const { target, aliased } = aliases.reported(specifier);
 			try {
-				const file = this.resolve(importer, specifier, inputs, true);
+				const file =
+					aliased && path.isAbsolute(target)
+						? (inputs.resolve(target).real ?? target)
+						: this.resolve(importer, target, inputs, true);
 				if (file !== undefined) url = pathToFileURL(file).href;
 			} catch (error) {
 				if (!(error instanceof PackageResolutionError)) throw error;

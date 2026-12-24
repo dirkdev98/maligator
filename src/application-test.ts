@@ -14,12 +14,12 @@ import {
 	ApplicationBuildError,
 	applicationTarget,
 	locatePack,
-	rejectUnsupportedConfiguration,
 	WatchedFfi,
 	withApplicationBuildErrors,
 } from "./application-build.ts";
 import type { ApplicationBuildContext } from "./application-build.ts";
 import { CommandProducers } from "./asset-producers.ts";
+import { projectAliases } from "./build-config-values.ts";
 import { compilerStoreDirectory, maligatorBuildDirectory } from "./cache-root.ts";
 import type { TestCommand } from "./cli.ts";
 import { CompilerUnavailableError } from "./compiler-unavailable.ts";
@@ -248,7 +248,6 @@ function describeFailure({ name = "Error", message, stack }: TestFailure): strin
 
 export async function runApplicationTests(request: TestRequest): Promise<number> {
 	const { command, config, probe, projectRoot, report } = request;
-	rejectUnsupportedConfiguration(config);
 	const selections = () => discoverTestFiles(command.paths, projectRoot);
 	const initialFiles = selections();
 	if (initialFiles.length === 0 && !command.watch)
@@ -280,6 +279,7 @@ export async function runApplicationTests(request: TestRequest): Promise<number>
 		target,
 		execution,
 		conditions: config.modules.conditions,
+		aliases: projectAliases(config, projectRoot),
 		primordials: config.engine.primordials,
 		realms: config.engine.realms,
 		engine: config.engine,

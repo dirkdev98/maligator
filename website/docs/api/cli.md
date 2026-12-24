@@ -42,7 +42,7 @@ A program the compiler rejects fails with exit status 1 and one `file:line:colum
 
 By default the coordinator compiles alone and the compiler uses temporary storage. To time a complete build from process entry through exit, use `/usr/bin/time -p maligator build [entry]`. The verbose driver time starts after runtime-pack lookup and module loading.
 
-Use `engine.primordials` to choose locked or mutable built-ins and `engine.regexp`, `engine.temporal`, and `engine.intl` to choose [language components](/guides/build-configuration#select-features-and-host-apis). `modules.aliases` and `--artifact` stop with `MAL_COMPILER_UNAVAILABLE` before the compiler reads the program. So do `ffi` libraries with the npm package.
+Use `engine.primordials` to choose locked or mutable built-ins and `engine.regexp`, `engine.temporal`, and `engine.intl` to choose [language components](/guides/build-configuration#select-features-and-host-apis). `--artifact` stops with `MAL_COMPILER_UNAVAILABLE` before the compiler reads the program. So do `ffi` libraries with the npm package.
 
 Builds link against a runtime pack prepared for the target. The CLI in a source checkout prepares it from the checkout's runtime sources and reuses it from the user cache, so only the first build after a runtime change compiles the runtime. The npm package ships packs with locked built-ins, with and without the runtime compiler. `MALIGATOR_RUNTIME_PACK` names a prepared `pack.json` to link against instead; the manifest must exist and match the build target and primordial policy, and it must carry the runtime compiler component exactly when `engine.eval` is `true`.
 

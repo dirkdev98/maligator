@@ -4,6 +4,7 @@ import type { Diagnostic } from "../compiler/diagnostics.ts";
 import type { FamilyInputs } from "../compiler/facts.ts";
 import type { ModuleRole } from "../compiler/graph.ts";
 import type { LimitsName } from "../compiler/limits.ts";
+import type { RequestAliases } from "../compiler/request-aliases.ts";
 import type { FamilySummary, ModuleOutline, ModuleShape } from "../compiler/source.ts";
 import { sha256 } from "../store/store.ts";
 import type { FileIdentity } from "../store/store.ts";
@@ -77,6 +78,7 @@ export interface CompileRequest {
 	readonly digest: string;
 	readonly source: Uint8Array;
 	readonly erasedSource?: string;
+	readonly aliases?: RequestAliases;
 	/**
 	 * Family summaries of a revision of this module that the coordinator holds a
 	 * record of; declarations they still describe are not lowered unless emitted.

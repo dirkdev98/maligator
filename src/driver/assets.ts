@@ -14,7 +14,7 @@ import type { CompressedAssetFile, IncludedAsset } from "../assets.ts";
 import { BuildConfigError } from "../build-config-error.ts";
 import { EMBED_MODULE_PREFIX } from "../compiler/embed-declarations.ts";
 import { walkDirectoryTree } from "../file-tree.ts";
-import type { Resolution } from "./resolve.ts";
+import type { NamedRequest, Resolution } from "./resolve.ts";
 
 export function assetDeclaration(id: string): EmbedDeclaration | undefined {
 	return id.startsWith(EMBED_MODULE_PREFIX)
@@ -28,12 +28,12 @@ export function resolveAsset(
 	root: string,
 	command: ProducerCommand,
 	observe: (file: string) => Resolution,
+	{ written, target: specifier }: NamedRequest,
 ): EmbedDeclaration {
-	const { specifier } = request;
 	const base = path.dirname(importer);
 	const fail = (why: string): never => {
 		throw new BuildConfigError(
-			`Cannot resolve embedded ${request.kind} '${specifier}' from ${importer}: ${why}`,
+			`Cannot resolve embedded ${request.kind} '${written}' from ${importer}: ${why}`,
 		);
 	};
 	let target: string;

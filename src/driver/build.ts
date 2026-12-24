@@ -100,6 +100,7 @@ import {
 } from "../compiler/node-host.ts";
 import { assembleImage } from "../compiler/portable.ts";
 import type { AllocationMode } from "../compiler/regalloc.ts";
+import type { RequestAliases } from "../compiler/request-aliases.ts";
 import { detectsModuleSyntax, isTypeScript, moduleFile } from "../compiler/source.ts";
 import type {
 	FamilySummary,
@@ -194,12 +195,14 @@ import type {
 import {
 	directoryMembership,
 	importCandidate,
+	ModuleAliases,
+	NO_ALIASES,
 	PackageResolutionError,
 	Packages,
 	RealPaths,
 	sameResolution,
 } from "./resolve.ts";
-import type { Resolution } from "./resolve.ts";
+import type { NamedRequest, Resolution } from "./resolve.ts";
 import { Trace } from "./trace.ts";
 
 /**
@@ -240,6 +243,8 @@ export interface BuildOptions {
 	/** Sets the root for a generated entry in the project build cache. */
 	readonly projectRoot?: string;
 	readonly conditions?: ReadonlyArray<string>;
+	/** What to resolve instead of an exact specifier. A target that names a file is absolute. */
+	readonly aliases?: Readonly<Record<string, string>>;
 	/**
 	 * Script goals by absolute source path. The entry, and each file the entry module
 	 * imports statically, runs as a Script when it has a goal here, in import order.
@@ -400,6 +405,8 @@ interface HeadModule {
 	readonly aliases?: ReadonlyArray<string>;
 	/** The other files whose exports the names of a CommonJS module include, as module ids. */
 	readonly reexports?: ReadonlyArray<string>;
+	/** The aliases its analysis applied, which belong to the key of its record. */
+	readonly requestAliases?: RequestAliases;
 	readonly digest: string;
 	/** In source order. */
 	readonly imports: ReadonlyArray<ImportUse>;
@@ -1044,6 +1051,15 @@ export async function build(
 				? []
 				: [{ regexp: engine.regexp, temporal: engine.temporal, intl: engine.intl }]),
 			...(options.conditions === undefined ? [] : [options.conditions]),
+			...(options.aliases === undefined || Object.keys(options.aliases).length === 0
+				? []
+				: [
+						{
+							aliases: Object.entries(options.aliases).sort(([left], [right]) =>
+								left < right ? -1 : 1,
+							),
+						},
+					]),
 			...(options.scriptGoals === undefined ? [] : [options.scriptGoals]),
 			...(options.ffi === undefined ? [] : [options.ffi.identity]),
 			...(options.execution === undefined ? [] : [executionData(options.execution)]),
@@ -1492,6 +1508,8 @@ interface Node {
 	/** See `HeadModule.reexports`. */
 	readonly reexports?: ReadonlyArray<string>;
 	readonly script?: "sloppy" | "strict";
+	/** See `HeadModule.requestAliases`. */
+	readonly requestAliases?: RequestAliases;
 	readonly digest: string;
 	readonly source: Uint8Array;
 	/** From the previous head; undefined for a module this build discovered. */
@@ -1543,6 +1561,8 @@ function notFound(
 		earlyError: { phase: "resolution", name: "Error", code: "ERR_MODULE_NOT_FOUND" },
 	};
 }
+
+const LIBRARY_ROOT = fileURLToPath(new URL("../", import.meta.url));
 
 const sourceBuiltins = new Map(
 	[...SOURCE_NODE_MODULES].map(([id, source]) => [
@@ -1612,6 +1632,7 @@ class BuildRun {
 	#identitySource: Uint8Array | undefined;
 	/** Whether discovery has placed each early error in the static graph or a dynamic load. */
 	#linksPrepared = false;
+	readonly #aliases: ModuleAliases;
 	#packages: Packages;
 	#requiredPackages: Packages;
 	readonly #erasedSources = new WeakMap<Uint8Array, string>();
@@ -1683,6 +1704,7 @@ class BuildRun {
 
 	constructor(context: RunContext) {
 		this.#c = context;
+		this.#aliases = new ModuleAliases(context.options.aliases);
 		this.#packages = new Packages(context.options.conditions);
 		this.#requiredPackages = new Packages(context.options.conditions, "require");
 		this.#observer = new Observer(
@@ -2216,16 +2238,20 @@ class BuildRun {
 		id: string,
 		file: string,
 		role: ModuleRole,
-		observed: ObservedSource,
+		observed: ObservedSource & { readonly generated?: true },
 		prior: HeadModule | undefined,
 		commonJS: boolean | undefined = prior?.commonJS,
 	): Node {
 		const script =
 			scriptFile(id) === undefined ? undefined : this.#c.options.scriptGoals?.[file];
+		const requestAliases = observed.generated
+			? undefined
+			: this.#aliasesOfRole(file, role).requestsIn(observed.bytes!);
 		const node: Node = {
 			loadErrors: [],
 			id,
 			...(script === undefined ? {} : { script }),
+			...(requestAliases === undefined ? {} : { requestAliases }),
 			path: file,
 			role,
 			...(commonJS
@@ -2314,6 +2340,18 @@ class BuildRun {
 	}
 
 	/**
+	 * The aliases that apply in `file`: those of the program's own modules. The library
+	 * sources the driver compiles in keep the modules they were written for, and so does the
+	 * entry that a command generates to run a program.
+	 */
+	#aliasesOfRole(file: string, role: ModuleRole): ModuleAliases {
+		return file.startsWith(LIBRARY_ROOT) ||
+			(role !== "dependency" && this.#c.options.projectRoot !== undefined)
+			? NO_ALIASES
+			: this.#aliases;
+	}
+
+	/**
 	 * Whether a source file loads as CommonJS. A Script-goal build has none; otherwise
 	 * Node decides by extension, then by the package's `type`, and in a package without
 	 * one by whether the file has module syntax.
@@ -2370,8 +2408,10 @@ class BuildRun {
 					return isTypeScript(current) ? this.#eraseSource(current, bytes, text) : text;
 				});
 				const targets = [];
-				for (const request of reexports) {
-					if (sourceNodeModule(request) !== undefined) continue;
+				const aliases = this.#aliasesOfRole(current, "dependency");
+				for (const written of reexports) {
+					const request = aliases.named(written);
+					if (sourceNodeModule(request.target) !== undefined) continue;
 					const target = this.#locateRequired(current, request);
 					if (target !== undefined && /\.(?:c?js|ts)$/u.test(target))
 						targets.push(target);
@@ -2504,6 +2544,9 @@ class BuildRun {
 				} else if (!explicit && !this.#nodeWorkers) continue;
 				const specifier = `\0worker:${request.appendToImportMetaUrl ? "append:" : ""}${request.specifier}`;
 				if (node.imports!.some((edge) => edge.specifier === specifier)) continue;
+				const named = request.appendToImportMetaUrl
+					? undefined
+					: this.#aliasesOfRole(node.path, node.role).named(request.specifier);
 				let href: URL | undefined;
 				let target: string | undefined;
 				try {
@@ -2516,8 +2559,15 @@ class BuildRun {
 				} catch (error) {
 					if (!(error instanceof TypeError)) throw error;
 				}
-				const resolved =
-					target === undefined ? undefined : this.#observer.resolve(target);
+				let file = target;
+				if (named?.aliased)
+					try {
+						file = this.#resolveNamed(node.path, named);
+					} catch (error) {
+						if (!(error instanceof PackageResolutionError)) throw error;
+						file = undefined;
+					}
+				const resolved = file === undefined ? undefined : this.#observer.resolve(file);
 				if (resolved?.kind !== "file" || resolved.real === null) {
 					if (explicit)
 						this.#diagnostics.push({
@@ -2676,9 +2726,13 @@ class BuildRun {
 		optional?: true,
 		createdRequireBase?: string,
 	): string | undefined {
+		const aliases = this.#aliasesOfRole(node.path, node.role);
 		if (require !== undefined) {
 			const base = createdRequirePath(node.path, createdRequireBase);
-			const file = base === undefined ? undefined : this.#locateRequired(base, require);
+			const file =
+				base === undefined
+					? undefined
+					: this.#locateRequired(base, aliases.reported(require));
 			return file === undefined ? undefined : moduleId(this.#rootDirectory, file);
 		}
 		if (at.specifier === PROCESS_MODULE) return PROCESS_MODULE;
@@ -2699,14 +2753,14 @@ class BuildRun {
 		}
 		const data = /^\0data:(json|text|bytes):([^]*)$/u.exec(at.specifier);
 		if (data !== null) {
-			const requested = data[2]!;
+			const request = aliases.reported(data[2]!);
 			let candidate: string | undefined;
-			let message = `cannot find data module ${JSON.stringify(requested)}`;
+			let message = `cannot find data module ${this.#describe(request)}`;
 			try {
 				candidate =
-					requested.startsWith("./") || requested.startsWith("../")
-						? importCandidate(node.path, requested)
-						: this.#packages.resolve(node.path, requested, this.#observer);
+					request.target.startsWith("./") || request.target.startsWith("../")
+						? importCandidate(node.path, request.target)
+						: this.#resolveNamed(node.path, request);
 			} catch (error) {
 				if (!(error instanceof PackageResolutionError)) throw error;
 				message += `: ${error.message}`;
@@ -2729,6 +2783,7 @@ class BuildRun {
 				this.#rootDirectory,
 				this.#c.options.execution?.command ?? "build",
 				(file) => this.#observer.resolve(file),
+				aliases.named(request.specifier),
 			);
 			return EMBED_MODULE_PREFIX + JSON.stringify(declaration);
 		}
@@ -2745,16 +2800,17 @@ class BuildRun {
 			return moduleId(this.#rootDirectory, file);
 		}
 
-		if (this.#c.options.ffi?.modules.has(at.specifier)) return at.specifier;
-		if (at.specifier === HELPER_MODULE)
+		const request = aliases.reported(at.specifier);
+		if (this.#c.options.ffi?.modules.has(request.target)) return request.target;
+		if (request.target === HELPER_MODULE)
 			return moduleId(
 				this.#rootDirectory,
 				fileURLToPath(new URL("../definition-program/helpers.ts", import.meta.url)),
 			);
-		if (!at.specifier.startsWith("./") && !at.specifier.startsWith("../")) {
-			let message = `cannot find module ${JSON.stringify(at.specifier)}`;
+		if (!request.target.startsWith("./") && !request.target.startsWith("../")) {
+			let message = `cannot find module ${this.#describe(request)}`;
 			try {
-				const file = this.#packages.resolve(node.path, at.specifier, this.#observer);
+				const file = this.#resolveNamed(node.path, request);
 				if (file !== undefined && (!optional || /\.(?:[cm]?js|m?ts)$/u.test(file)))
 					return moduleId(this.#rootDirectory, file);
 			} catch (error) {
@@ -2788,10 +2844,27 @@ class BuildRun {
 		return moduleId(this.#rootDirectory, named.real ?? candidate);
 	}
 
-	#locateRequired(importer: string, request: string): string | undefined {
-		if (hostImportSlot(canonicalHostSpecifier(request), "default") >= 0) return undefined;
+	/** The file of a package request, or of an alias. */
+	#resolveNamed(importer: string, { target, aliased }: NamedRequest): string | undefined {
+		if (!aliased || !path.isAbsolute(target))
+			return this.#packages.resolve(importer, target, this.#observer);
+		const { kind, real } = this.#observer.resolve(target);
+		return kind === "file" ? real! : undefined;
+	}
+
+	#describe({ written, target, aliased }: NamedRequest): string {
+		const name = JSON.stringify(written);
+		if (!aliased) return name;
+		const shown = path.isAbsolute(target)
+			? path.relative(this.#rootDirectory, target)
+			: target;
+		return `${name}, which modules.aliases replaces with ${JSON.stringify(shown)}`;
+	}
+
+	#locateRequired(importer: string, { target }: NamedRequest): string | undefined {
+		if (hostImportSlot(canonicalHostSpecifier(target), "default") >= 0) return undefined;
 		try {
-			return this.#requiredPackages.resolve(importer, request, this.#observer);
+			return this.#requiredPackages.resolve(importer, target, this.#observer);
 		} catch (error) {
 			if (!(error instanceof PackageResolutionError)) throw error;
 			return undefined;
@@ -2881,6 +2954,7 @@ class BuildRun {
 			digest: node.digest,
 			source: node.source,
 			erasedSource: this.#erasedSources.get(node.source),
+			...(node.requestAliases ? { aliases: node.requestAliases } : {}),
 			previous: this.#previousSummaries(node),
 			...(this.#c.contradicted.length === 0
 				? {}
@@ -3293,6 +3367,7 @@ class BuildRun {
 					node.path,
 					outline.importMetaSpecifiers!,
 					this.#observer,
+					this.#aliasesOfRole(node.path, node.role),
 				),
 		};
 		if (this.#constants === undefined) return scope;
@@ -3398,6 +3473,7 @@ class BuildRun {
 		path: string;
 		role: ModuleRole;
 		commonJSExports?: ReadonlyArray<string>;
+		requestAliases?: RequestAliases;
 		script?: string;
 		digest: string;
 	}): ModuleRecord | undefined {
@@ -4664,6 +4740,7 @@ class BuildRun {
 			...factsOf(outline),
 			...(aliases.length === 0 ? {} : { aliases }),
 			...(node.reexports?.length ? { reexports: node.reexports } : {}),
+			...(node.requestAliases ? { requestAliases: node.requestAliases } : {}),
 			digest: node.digest,
 			imports: this.#importUses(node),
 			exports: node.exports!,
@@ -4880,6 +4957,7 @@ function moduleKey(
 		role: ModuleRole;
 		digest: string;
 		commonJSExports?: ReadonlyArray<string>;
+		requestAliases?: RequestAliases;
 		script?: string;
 	},
 ): string {
@@ -4892,6 +4970,7 @@ function moduleKey(
 		node.digest,
 		...(node.commonJSExports ? ["commonjs", JSON.stringify(node.commonJSExports)] : []),
 		...(node.script ? [node.script] : []),
+		...(node.requestAliases ? [{ aliases: node.requestAliases }] : []),
 		...(sourceBuiltin === undefined ? [] : [sourceBuiltin]),
 	);
 }

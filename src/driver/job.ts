@@ -90,6 +90,7 @@ export class JobHandler {
 						digest: sha256,
 						previous: request.previous,
 						erasedSource: request.erasedSource,
+						aliases: request.aliases,
 						evalPolicy: request.output.evalPolicy,
 						mutablePrimordials: request.output.mutablePrimordials === true,
 						limits: request.output.limits,
