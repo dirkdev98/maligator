@@ -2592,6 +2592,7 @@ static MalValue mal_poc_require_this(MalVm *vm, MalValue receiver) {
 
 static void mal_poc_bad_class_heritage(MalVm *vm, MalValue value, bool prototype) {
     const char *description = "#<Object>";
+    int shown_length = 300;
     byte *bytes = nullptr;
     if (mal_value_is_array_object(value)) description = "[object Array]";
     else if (!mal_value_is_object(value)) {
@@ -2599,13 +2600,16 @@ static void mal_poc_bad_class_heritage(MalVm *vm, MalValue value, bool prototype
         if (string != nullptr) {
             usize length;
             bytes = mal_string_to_utf8(string, &length);
-            if (bytes != nullptr) description = (const char *) bytes;
+            if (bytes != nullptr) {
+                description = (const char *) bytes;
+                shown_length = (int) (length < 300 ? length : 300);
+            }
         }
     }
     char message[384];
     snprintf(message, sizeof message, prototype
-        ? "Class extends value does not have valid prototype property %.300s"
-        : "Class extends value %.300s is not a constructor or null", description);
+        ? "Class extends value does not have valid prototype property %.*s"
+        : "Class extends value %.*s is not a constructor or null", shown_length, description);
     free(bytes);
     mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) message);
 }
