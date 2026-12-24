@@ -1076,6 +1076,98 @@ load().then((loaded) => console.log(typeof loaded.cwd), (error) => console.log(e
 		},
 	);
 
+	/** Edits that change what a module the build doesn't compile again gives the program. */
+	const BEYOND: Record<
+		string,
+		{
+			readonly files: Readonly<Record<string, string>>;
+			readonly edits: ReadonlyArray<{
+				readonly files: Readonly<Record<string, string>>;
+				readonly printed: string;
+			}>;
+		}
+	> = {
+		"a constant that an unedited module passes on": {
+			files: {
+				"main.js": 'import { B } from "./b.js"\nconsole.log(B + 0)\n',
+				"b.js": 'import { A } from "./a.js"\nexport const B = A * 10\n',
+				"a.js": "export const A = 1\n",
+			},
+			edits: [
+				{ files: { "a.js": "export const A = 2\n" }, printed: "20\n" },
+				{
+					files: { "main.js": 'import { B } from "./b.js"\nconsole.log(B + 1)\n' },
+					printed: "21\n",
+				},
+			],
+		},
+		"the name of an export that only a worker's namespace holds": {
+			files: {
+				"main.js": `import { Worker } from "node:worker_threads"
+new Worker(new URL("./child.js", import.meta.url))
+`,
+				"child.js": 'console.log("child")\nexport function before() { return 1 }\n',
+			},
+			edits: [
+				{
+					files: {
+						"child.js": 'console.log("child")\nexport function after() { return 1 }\n',
+					},
+					printed: "child\n",
+				},
+			],
+		},
+		"a module that breaks as its static import becomes dynamic": {
+			files: {
+				"main.js": 'import "./load.js"\n',
+				"load.js": 'import * as broken from "./broken.js"\nconsole.log(broken.x)\n',
+				"broken.js": "export const x = 1\n",
+			},
+			edits: [
+				{
+					files: {
+						"load.js":
+							'import("./broken.js").catch((error) => console.log(error.name))\n',
+						"broken.js": "export const x =\n",
+					},
+					printed: "SyntaxError\n",
+				},
+			],
+		},
+		"a module that breaks as its last import goes": {
+			files: {
+				"main.js": 'import "./load.js"\nconsole.log("main")\n',
+				"load.js": 'import { x } from "./broken.js"\nconsole.log(x)\n',
+				"broken.js": "export const x = 1\n",
+			},
+			edits: [
+				{
+					files: {
+						"load.js": 'console.log("alone")\n',
+						"broken.js": "export const x =\n",
+					},
+					printed: "alone\nmain\n",
+				},
+			],
+		},
+	};
+
+	test.each(
+		Object.keys(BEYOND).flatMap((name) =>
+			(["restart", "watch"] as const).map((mode) => [name, mode] as const),
+		),
+	)("an edit reaches %s (%s)", async (name, mode) => {
+		const { files, edits } = BEYOND[name]!;
+		const project = sourceProject(files);
+		await withRebuilds(mode, project, pack, async (rebuild) => {
+			for (const { files: edited, printed } of edits) {
+				await rebuild(() => save(project, edited));
+				expectPrinted(project, [], printed);
+				expectControlBytes(project, pack);
+			}
+		});
+	});
+
 	test("an edit of an entry that imports a built-in compiled from source keeps its namespace", () => {
 		const main = (printed: string) => `import { connect } from "node:http2"
 console.log(typeof connect, ${printed})

@@ -1881,8 +1881,20 @@ class BuildRun {
 		trace.details.dirtyModules = edited.map((node) => node.id);
 		await trace.stageAsync("discover", async () => {
 			for (const node of edited) this.#compile(node, { want: [] });
-			await this.#drain();
+			await this.#settle();
 		});
+		// Another module of the edit can have dropped the last static import of one that
+		// doesn't parse, and then a clean build doesn't fail on it.
+		if (
+			edited.length > 1 &&
+			this.#failures.length > 0 &&
+			this.#failures.every((failure) => failure instanceof CompileError)
+		) {
+			trace.details.rediscoverBecause = "one of several edited modules does not compile";
+			this.#failures.length = 0;
+			return await this.#rediscover();
+		}
+		await this.#drain();
 		for (const node of edited) {
 			const reason = graphChange(previous, node.prior!, {
 				...factsOf(node.outline!),
@@ -3462,14 +3474,18 @@ class BuildRun {
 		void tracked.finally(() => this.#work.delete(tracked));
 	}
 
+	/** Waits until no job is outstanding; replies may start further jobs while it waits. */
+	async #settle(): Promise<void> {
+		while (this.#work.size > 0) await Promise.all([...this.#work]);
+	}
+
 	/**
-	 * Waits until no job is outstanding; replies may start further jobs while it
-	 * waits. Modules waiting for the program's facts resolve once nothing else runs,
-	 * when every outline this build will see has arrived.
+	 * Waits for every job and throws what failed. Modules waiting for the program's facts
+	 * resolve once nothing else runs, when every outline this build will see has arrived.
 	 */
 	async #drain(): Promise<void> {
 		for (;;) {
-			while (this.#work.size > 0) await Promise.all([...this.#work]);
+			await this.#settle();
 			this.#rethrow();
 			this.#stopIfStale();
 			if (this.#base === undefined && this.#constants === undefined) {
@@ -4618,8 +4634,12 @@ class BuildRun {
 
 	#headEntry(node: Node): HeadModule {
 		const { outline } = node;
-		// This build only looked something up in the module.
-		if (outline === undefined) return node.prior!;
+		const constants = (outline ?? node.prior!).constants.map(({ name }) => ({
+			name,
+			...this.#constants!.get(bindingKey(node.id, name))!,
+		}));
+		// This build didn't compile the module, but its constants follow those they read.
+		if (outline === undefined) return { ...node.prior!, constants };
 		const aliases = this.#aliasesOf(node.id);
 		return {
 			id: node.id,
@@ -4636,10 +4656,7 @@ class BuildRun {
 			reads: node.reads ? sortedReads(node.reads) : (node.prior?.reads ?? {}),
 			globals: this.#globals(node),
 			languageMembers: this.#languageMembers(node),
-			constants: outline.constants.map(({ name }) => ({
-				name,
-				...this.#constants!.get(bindingKey(node.id, name))!,
-			})),
+			constants,
 			symbols: this.#symbols(node),
 			bucket: node.bucket!,
 		};
@@ -5018,8 +5035,9 @@ function graphChange(
 	)
 		return `${id} no longer resolves what it did`;
 	if (changedExports(before.exports, after.exports).size === 0) return undefined;
-	// The entry's launcher gives a module's namespace object every export.
-	if (program.namespaces) return `exports of ${id} changed`;
+	// The entry's launcher gives a namespace object every export of its module, also that
+	// of a module a thread starts with, which no import names.
+	if (program.namespaces || startsThread(before.role)) return `exports of ${id} changed`;
 	return program.complexExports || hasComplexExports(after.exports)
 		? "reexport resolution changed"
 		: undefined;
