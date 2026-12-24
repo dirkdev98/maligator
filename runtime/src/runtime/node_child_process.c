@@ -1089,7 +1089,6 @@ typedef struct MalNodeChild {
     MalValue encoding;
     MalProcChild process;
     MalProcResult result;
-    MalOp launch_op;
     MalReactorProcess exit_watch;
     MalNodeChildPipe pipes[3];
     char *file;
@@ -1097,7 +1096,7 @@ typedef struct MalNodeChild {
     usize max_buffer;
     int kill_signal;
     int open_readables;
-    int launch_io_error;
+    int watch_error;
     bool spawn_emitted;
     bool local_ipc_disconnect;
     bool exited;
@@ -1146,37 +1145,16 @@ static void mal_node_child_unqueue(MalNodeChild *child) {
     child->ready_next = nullptr;
 }
 
-static void mal_node_child_launch_waker(void *data) {
-    MalNodeChild *child = data;
-    if (!child->exit_watch.referenced) mal_host(child->vm)->reactor.unreferenced_ops--;
-    mal_node_child_queue(child);
-}
-
 static void mal_node_child_exit_waker(void *data) {
     MalNodeChild *child = data;
     child->process.reaped = true;
     mal_node_child_queue(child);
 }
 
-static bool mal_node_child_arm_launch(MalNodeChild *child) {
-    MalReactor *reactor = &mal_host(child->vm)->reactor;
-    child->launch_op = (MalOp) {.fd = child->process.launch_fd, .interest = MAL_IO_READ,
-        .waker = {.fn = mal_node_child_launch_waker, .data = child}};
-    if (!mal_reactor_add_op(reactor, &child->launch_op)) return false;
-    if (!child->exit_watch.referenced) reactor->unreferenced_ops++;
-    return true;
-}
-
-static void mal_node_child_cancel_launch(MalNodeChild *child) {
-    if (!child->launch_op.active) return;
-    MalReactor *reactor = &mal_host(child->vm)->reactor;
-    if (!child->exit_watch.referenced) reactor->unreferenced_ops--;
-    (void) mal_reactor_cancel_op(reactor, &child->launch_op);
-}
-
 static void mal_node_child_fail_start(MalNodeChild *child, int error) {
-    child->launch_io_error = error;
-    mal_node_child_cancel_launch(child);
+    child->watch_error = error;
+    // The program ran for a moment, but all the application gets is the error.
+    child->spawn_emitted = true;
     mal_reactor_cancel_process(&child->exit_watch);
     (void) mal_proc_kill(&child->process, SIGKILL);
     mal_proc_detach(&child->process);
@@ -1211,7 +1189,6 @@ static void mal_node_child_free(MalVm *vm, MalNodeChild *child) {
     mal_node_child_unqueue(child);
     mal_ipc_dispose(vm, child->object);
     if (child->process.ipc_fd >= 0) close(child->process.ipc_fd);
-    mal_node_child_cancel_launch(child);
     mal_reactor_cancel_process(&child->exit_watch);
     mal_proc_detach(&child->process);
     for (int i = 0; i < 3; i++) {
@@ -1829,7 +1806,7 @@ static void mal_node_child_flush_stdio(MalVm *vm, MalNodeChild *child) {
 
 static void mal_node_child_emit_exit(MalVm *vm, MalNodeChild *child) {
     MalValue object = child->object;
-    int error = child->launch_io_error != 0 ? child->launch_io_error : child->exit_watch.error;
+    int error = child->watch_error != 0 ? child->watch_error : child->exit_watch.error;
     child->result = mal_proc_child_result(&child->process, child->exit_watch.status, error);
     child->exited = true;
     child->dispatching_exit = true;
@@ -1878,17 +1855,8 @@ static void mal_node_child_emit_exit(MalVm *vm, MalNodeChild *child) {
 }
 
 static void mal_node_child_dispatch_state(MalVm *vm, MalNodeChild *child) {
-    if (child->launch_op.active) return;
-    if (child->process.launch_fd >= 0) {
-        int launched = mal_proc_read_launch(&child->process);
-        if (launched == 0) {
-            if (!mal_node_child_arm_launch(child)) mal_node_child_fail_start(child, EIO);
-            return;
-        }
-        if (launched < 0) child->launch_io_error = errno;
-    }
     bool finished = child->process.reaped || child->process.pid == 0;
-    if (child->process.launched && !child->spawn_emitted) {
+    if (child->process.pid > 0 && !child->spawn_emitted) {
         child->spawn_emitted = true;
         // Both sources can become ready in one wait. Give spawn listeners their own checkpoint.
         if (finished) mal_node_child_queue(child);
@@ -1996,7 +1964,6 @@ static MalValue mal_node_child_set_referenced(MalVm *vm, MalValue self, bool ref
     MalNodeChild *child = mal_node_child_find(vm, self);
     if (child != nullptr && child->exit_watch.referenced != referenced) {
         mal_reactor_process_set_referenced(&child->exit_watch, referenced);
-        if (child->launch_op.active) mal_host(vm)->reactor.unreferenced_ops += referenced ? -1 : 1;
         if (child->timeout_timer != 0) mal_host_timer_set_referenced(vm, child->timeout_timer, referenced);
     }
     return mal_value_new_undefined();
@@ -2135,7 +2102,7 @@ static MalValue mal_node_spawn_request(MalVm *vm, const MalProcRequest *request,
         int fd = child->process.ipc_fd;
         child->process.ipc_fd = -1;
         if (!mal_ipc_open(vm, child->object, fd, &child->local_ipc_disconnect)) goto done;
-        if (child->process.launched) {
+        if (child->process.pid > 0) {
             child->spawn_emitted = true;
             mal_vm_enqueue_next_tick_job(vm, mal_ncp_spawn_tick, nullptr, child->object);
         }
@@ -2145,7 +2112,7 @@ static MalValue mal_node_spawn_request(MalVm *vm, const MalProcRequest *request,
             .waker = {.fn = mal_node_child_exit_waker, .data = child}};
         int error = mal_reactor_add_process(&mal_host(vm)->reactor, &child->exit_watch);
         if (error != 0) mal_node_child_fail_start(child, error);
-        else if (child->process.launch_fd >= 0 && !mal_node_child_arm_launch(child)) mal_node_child_fail_start(child, EIO);
+        else if (!child->spawn_emitted) mal_node_child_queue(child);
     } else {
         mal_node_child_queue(child);
     }

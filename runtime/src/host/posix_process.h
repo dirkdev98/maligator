@@ -3,29 +3,18 @@
 #include "./defaults.h"
 
 /*
- * Synchronous child-process spawning (host layer).
+ * Child processes (host layer).
  *
  * A thin, engine-neutral POSIX wrapper the `node:child_process` runtime layer
  * sits on: it knows only C strings, fds, and byte buffers — no MalValue, no GC,
- * no JS. It launches an executable with fork/exec (never a shell), wires up its
+ * no JS. It launches an executable with posix_spawn (never a shell), wires up its
  * three standard streams per the requested modes, drains stdout/stderr and feeds
  * stdin concurrently (so a child that fills one pipe while the parent blocks on
- * another never deadlocks), and reports how the child terminated. PATH lookup
- * and the final exec happen in the forked child using async-signal-safe calls
- * only; launch failures (ENOENT, EACCES, a bad cwd) travel back to the parent
- * over a close-on-exec error pipe. Pipe endpoints are kept above fd 2 so this
- * remains safe when the parent entered with one or more standard fds closed.
+ * another never deadlocks), and reports how the child terminated. The program starts
+ * with every signal at its default and an empty mask, whatever the spawning thread
+ * blocked. Pipe endpoints are kept above fd 2 so this remains safe when the parent
+ * entered with one or more standard fds closed.
  */
-
-/*
- * fork() for a child that will exec. The calling thread blocks every signal
- * across the fork, so no runtime handler runs in the child, and restores its own
- * mask afterwards. The child returns 0 with every
- * catchable signal at SIG_DFL and an empty mask whatever the spawning thread
- * blocked, which is the state the exec'd program inherits. Returns the child PID
- * in the parent, or -1 with errno set.
- */
-int mal_proc_fork(void);
 
 /* How one of the child's standard streams is connected. */
 typedef enum MalProcStdio {
@@ -72,7 +61,7 @@ typedef struct MalProcResult {
 
     int io_errno; /* errno of a parent-side I/O / wait failure (0 when none) */
 
-    int pid;              /* the launched child's PID (0 before fork) */
+    int pid;              /* the launched child's PID */
     bool timed_out;       /* killed because `timeout_ms` elapsed */
     bool buffer_exceeded; /* killed because captured output exceeded `max_buffer` */
 } MalProcResult;
@@ -94,17 +83,12 @@ typedef struct MalProcChild {
      * caller owns once mal_proc_spawn returns 0; -1 for other modes. */
     int stdio[3];
     int ipc_fd;
-    int launch_fd;
-    int launch_errno;
-    usize launch_bytes;
-    bool launched;
+    int launch_errno; /* why there is no child, when `pid` is 0 */
     bool reaped;
 } MalProcChild;
 
+/* Returns 0 once the child runs the program, or -1 with `launch_errno` set. */
 int mal_proc_spawn(const MalProcRequest *req, MalProcChild *child);
-/* Consume exec success or a launch errno from the child's close-on-exec pipe.
- * Returns 0 while the read is pending, 1 on completion, or -1 with errno set. */
-int mal_proc_read_launch(MalProcChild *child);
 MalProcResult mal_proc_child_result(const MalProcChild *child, int status, int error);
 bool mal_proc_kill(const MalProcChild *child, int signal);
 void mal_proc_detach(MalProcChild *child);
