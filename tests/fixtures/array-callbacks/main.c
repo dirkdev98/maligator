@@ -52,7 +52,6 @@ static MalValue probe(
     return own[index].compiled(vm, this_value, args, arg_count, new_target, env, callee, entry_state);
 }
 
-#if defined(__aarch64__)
 static f64 probe_numbers(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalEnv *env,
     MalValue callee, void *entry_state, f64 first, f64 second, f64 third
@@ -61,15 +60,6 @@ static f64 probe_numbers(
     return own[index].numbers(
         vm, this_value, args, arg_count, new_target, env, callee, entry_state, first, second, third);
 }
-#else
-static MalValue probe_numbers(
-    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalEnv *env,
-    MalValue callee, void *entry_state
-) {
-    i32 index = index_of(callee, NUMBERS);
-    return own[index].numbers(vm, this_value, args, arg_count, new_target, env, callee, entry_state);
-}
-#endif
 
 int main(int argc, char **argv) {
     MalPocIsolate *isolate = mal_poc_isolate_new(argc, argv);

@@ -52,7 +52,6 @@ interface Target {
 	readonly dest: number;
 	readonly marker: number;
 	readonly skip: Registers;
-	readonly ret: Uint8Array;
 }
 
 const X64: Target = {
@@ -64,7 +63,6 @@ const X64: Target = {
 	dest: 13,
 	marker: x64Roles.LOADED,
 	skip: [4, 14 + 16, 15 + 16],
-	ret: new Uint8Array([0xc3]),
 };
 
 const ARM64: Target = {
@@ -76,7 +74,6 @@ const ARM64: Target = {
 	dest: 13,
 	marker: 24,
 	skip: [17, 18, 30, 31 + 30, 31 + 31],
-	ret: new Uint8Array([0xc0, 0x03, 0x5f, 0xd6]),
 };
 
 function contract(target: Target) {
@@ -123,10 +120,10 @@ function contract(target: Target) {
 		for (const [register, value] of [...outputs, ...keeps]) output[register] = value;
 		const m = target.machine();
 		emit(m);
-		const code = m.finish();
+		m.returnFromShared();
 		probes.push({
 			name,
-			code: { ...code, code: Buffer.concat([code.code, target.ret]) },
+			code: m.finish(),
 			input,
 			output,
 			memory,

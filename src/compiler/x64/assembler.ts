@@ -65,12 +65,6 @@ export interface Memory {
 	readonly disp: number;
 }
 
-export type Operand = Gpr | Memory;
-
-export function memory(base: number, disp = 0, index?: Gpr, scale?: Scale): Memory {
-	return index === undefined ? { base, disp } : { base, disp, index, scale: scale ?? 1 };
-}
-
 export type Width = 8 | 32 | 64;
 
 function fail(message: string): never {
@@ -94,13 +88,13 @@ const Shape = { none: 0, modrm: 1, plusReg: 2, rel32: 3 } as const;
 type ShapeKind = (typeof Shape)[keyof typeof Shape];
 
 type Form = number;
-// Bits 0-19 hold the opcode. The remaining fields describe what surrounds it.
-const OPCODE_MASK = 0xfffff;
-const SHAPE_SHIFT = 20;
-const PREFIX_SHIFT = 22;
-const REX_W = 1 << 24;
-const DIGIT_SHIFT = 25;
-const IMM_SHIFT = 29;
+// Bits 0-15 hold the opcode. The remaining fields describe what surrounds it.
+const OPCODE_MASK = 0xffff;
+const SHAPE_SHIFT = 16;
+const PREFIX_SHIFT = 18;
+const REX_W = 1 << 20;
+const DIGIT_SHIFT = 21;
+const IMM_SHIFT = 25;
 const PREFIXES = [0, 0x66, 0xf2, 0xf3];
 const forms: Array<Form> = [];
 
@@ -128,18 +122,15 @@ function wide(form: Form, width: Width): Form {
 	return width === 64 ? form | REX_W : form;
 }
 
-/** `/digit` of each two-operand ALU operation; its register forms are `8 * digit + {0, 1, 3}`. */
+/** `/digit` of each two-operand ALU operation, whose opcode is `8 * digit + 1`. */
 export const ALU = { add: 0, or: 1, and: 4, sub: 5, xor: 6, cmp: 7 } as const;
 export type AluOp = keyof typeof ALU;
 /** `/digit` of the 0xF7 group, whose multiplications and divisions use RDX:RAX. */
-export const UNARY = { not: 2, neg: 3, imul: 5, div: 6, idiv: 7 } as const;
+export const UNARY = { not: 2, neg: 3, imul: 5, idiv: 7 } as const;
 export type UnaryOp = keyof typeof UNARY;
 /** `/digit` of the 0xC1 and 0xD3 shifts. */
 export const SHIFT = { rol: 0, ror: 1, shl: 4, shr: 5, sar: 7 } as const;
 export type ShiftOp = keyof typeof SHIFT;
-/** `/digit` of the 0x0F 0xBA bit tests. */
-export const BIT = { bt: 4, bts: 5, btr: 6, btc: 7 } as const;
-export type BitOp = keyof typeof BIT;
 
 /** Scalar double operations of the form `op xmm, xmm/m64`. */
 export const SSE = {
@@ -165,9 +156,6 @@ export const SSE = {
 >;
 export type SseOp = keyof typeof SSE;
 
-/** ROUNDSD immediates: round down, up or toward zero, without the precision exception. */
-export const Rounding = { floor: 0x9, ceil: 0xa, trunc: 0xb } as const;
-
 function digitForms(
 	digits: Record<string, number>,
 	make: (digit: number) => Form,
@@ -187,9 +175,8 @@ const modrm = (
 
 /** Every form the assembler emits. */
 const FORMS = {
-	aluStore8: digitForms(ALU, (digit) => modrm(8 * digit)),
-	aluStore: digitForms(ALU, (digit) => modrm(8 * digit + 1)),
-	aluLoad: digitForms(ALU, (digit) => modrm(8 * digit + 3)),
+	alu: digitForms(ALU, (digit) => modrm(8 * digit + 1)),
+	cmpLoad: modrm(8 * ALU.cmp + 3),
 	aluImm8Byte: digitForms(ALU, (digit) => modrm(0x80, 1, digit)),
 	aluImm32: digitForms(ALU, (digit) => modrm(0x81, 4, digit)),
 	aluImm8: digitForms(ALU, (digit) => modrm(0x83, 1, digit)),
@@ -199,17 +186,14 @@ const FORMS = {
 	movStore: modrm(0x89),
 	movStore16: modrm(0x89, 0, -1, 0x66),
 	movsxd: modrm(0x63, 0, -1, 0, true),
-	xchg: modrm(0x87),
 	movLoad: modrm(0x8b),
 	lea: modrm(0x8d),
-	movImm8: modrm(0xc6, 1, 0),
 	movImm32: modrm(0xc7, 4, 0),
-	testImm8: modrm(0xf6, 1, 0),
 	testImm32: modrm(0xf7, 4, 0),
 	unary: digitForms(UNARY, (digit) => modrm(0xf7, 0, digit)),
 	shift: digitForms(SHIFT, (digit) => modrm(0xc1, 1, digit)),
 	shiftCl: digitForms(SHIFT, (digit) => modrm(0xd3, 0, digit)),
-	bit: digitForms(BIT, (digit) => modrm(0x0fba, 1, digit, 0, true)),
+	bt: modrm(0x0fba, 1, 4, 0, true),
 	imul: modrm(0x0faf),
 	imulImm32: modrm(0x69, 4),
 	imulImm8: modrm(0x6b, 1),
@@ -233,16 +217,13 @@ const FORMS = {
 	movqFromXmm: modrm(0x0f7e, 0, -1, 0x66, true),
 	cvtsi2sd: modrm(0x0f2a, 0, -1, 0xf2),
 	cvttsd2si: modrm(0x0f2c, 0, -1, 0xf2),
-	roundsd: modrm(0x0f3a0b, 1, -1, 0x66),
 	movRegImm32: form(0xb8, Shape.plusReg, 4),
 	movRegImm64: form(0xb8, Shape.plusReg, 8, -1, 0, true),
 	push: form(0x50, Shape.plusReg),
-	pop: form(0x58, Shape.plusReg),
 	cdq: form(0x99, Shape.none),
 	cqo: form(0x99, Shape.none, 0, -1, 0, true),
 	ret: form(0xc3, Shape.none),
 	leave: form(0xc9, Shape.none),
-	ud2: form(0x0f0b, Shape.none),
 	call: form(0xe8, Shape.rel32),
 	jmp: form(0xe9, Shape.rel32),
 	jcc: Object.values(Cc).map((cc) => form(0x0f80 + cc, Shape.rel32)),
@@ -257,12 +238,6 @@ function aluImmediateForm(op: AluOp, width: Width, immediate: number): Form {
 
 function storeForm(width: Width): Form {
 	return width === 8 ? FORMS.movStore8 : wide(FORMS.movStore, width);
-}
-
-function testImmediateForm(width: Width, immediate: number): Form {
-	// TEST r/m64 sign-extends the immediate.
-	if (width === 64) int32(immediate, "imm32");
-	return width === 8 ? FORMS.testImm8 : wide(FORMS.testImm32, width);
 }
 
 /** Bytes appended by the encoder; the assembler owns the buffer. */
@@ -283,48 +258,25 @@ class Bytes {
 const ByteRegs = { none: 0, rm: 1, both: 2 } as const;
 type ByteRegsKind = (typeof ByteRegs)[keyof typeof ByteRegs];
 
-function encode(
-	out: Bytes,
-	form: Form,
-	reg: number,
-	rm: Operand | undefined,
-	immediate: number | bigint = 0,
-	byteRegs: ByteRegsKind = ByteRegs.none,
-): number {
-	return typeof rm === "object"
-		? encodeOperand(
-				out,
-				form,
-				reg,
-				rm.base,
-				immediate,
-				byteRegs,
-				rm.disp,
-				rm.index,
-				rm.scale,
-			)
-		: encodeOperand(out, form, reg, rm, immediate, byteRegs);
-}
-
 /**
  * With a displacement, `rm` names a memory base. Otherwise it is a register.
  * Byte registers 4-7 need a REX prefix to name SPL-DIL. Returns the offset of a
  * RIP-relative displacement, or -1.
  */
-function encodeOperand(
+function encode(
 	out: Bytes,
 	form: Form,
 	reg: number,
-	rm: number | undefined,
-	immediate: number | bigint,
-	byteRegs: ByteRegsKind,
+	rm?: number,
+	immediate: number | bigint = 0,
+	byteRegs: ByteRegsKind = ByteRegs.none,
 	disp?: number,
 	index?: Gpr,
 	scale: Scale = 1,
 ): number {
 	const shape = (form >>> SHAPE_SHIFT) & 3;
 	const digit = ((form >>> DIGIT_SHIFT) & 15) - 1;
-	let rex = (form & REX_W) >>> 21;
+	let rex = (form & REX_W) >>> 17;
 	let field = reg;
 	if (shape === Shape.plusReg) {
 		rex |= gpr(reg) >>> 3;
@@ -351,7 +303,6 @@ function encodeOperand(
 	if (prefix !== 0) bytes[pc++] = PREFIXES[prefix]!;
 	if (rex !== 0 || forceRex) bytes[pc++] = 0x40 | rex;
 	const opcode = form & OPCODE_MASK;
-	if (opcode > 0xffff) bytes[pc++] = opcode >>> 16;
 	if (opcode > 0xff) bytes[pc++] = opcode >>> 8;
 	bytes[pc++] = opcode + (shape === Shape.plusReg ? reg & 7 : 0);
 
@@ -451,7 +402,7 @@ export class Assembler {
 	}
 
 	#branch(form: Form, label: number): void {
-		encode(this.#out, form, 0, undefined);
+		encode(this.#out, form, 0);
 		this.#fixups.push(this.#out.size - 4, label);
 	}
 
@@ -469,7 +420,7 @@ export class Assembler {
 
 	/** CALL rel32 to a symbol; the linker routes it through the PLT when the symbol is preemptible. */
 	call(symbol: string): void {
-		encode(this.#out, FORMS.call, 0, undefined);
+		encode(this.#out, FORMS.call, 0);
 		this.#relocations.push({
 			offset: this.#out.size - 4,
 			symbol,
@@ -480,94 +431,32 @@ export class Assembler {
 
 	/** LEA dst, [RIP + symbol + addend]. */
 	leaSymbol(dst: Gpr, symbol: string, addend: number): void {
-		const at = encodeOperand(this.#out, FORMS.lea | REX_W, dst, RIP, 0, ByteRegs.none, 0);
+		const at = encode(this.#out, FORMS.lea | REX_W, dst, RIP, 0, ByteRegs.none, 0);
 		this.#relocations.push({ offset: at, symbol, kind: "pc32", addend: addend - 4 });
 	}
 
-	alu(op: AluOp, width: Width, dst: Operand, src: Gpr): void {
-		const form = width === 8 ? FORMS.aluStore8[ALU[op]]! : FORMS.aluStore[ALU[op]]!;
-		encode(
-			this.#out,
-			wide(form, width),
-			src,
-			dst,
-			0,
-			width === 8 ? ByteRegs.both : ByteRegs.none,
-		);
+	alu(op: AluOp, width: 32 | 64, dst: Gpr, src: Gpr): void {
+		encode(this.#out, wide(FORMS.alu[ALU[op]]!, width), src, dst);
 	}
 
-	aluLoad(op: AluOp, width: 32 | 64, dst: Gpr, src: Memory): void {
-		this.aluLoadAt(op, width, dst, src.base, src.disp, src.index, src.scale);
+	/** Compares a register with memory. */
+	cmpLoadAt(width: 32 | 64, left: Gpr, base: Gpr, disp: number): void {
+		const form = wide(FORMS.cmpLoad, width);
+		encode(this.#out, form, left, base, 0, ByteRegs.none, disp);
 	}
 
-	aluLoadAt(
-		op: AluOp,
-		width: 32 | 64,
-		dst: Gpr,
-		base: number,
-		disp = 0,
-		index?: Gpr,
-		scale?: Scale,
-	): void {
-		encodeOperand(
-			this.#out,
-			wide(FORMS.aluLoad[ALU[op]]!, width),
-			dst,
-			base,
-			0,
-			ByteRegs.none,
-			disp,
-			index,
-			scale,
-		);
+	aluImm(op: AluOp, width: Width, dst: Gpr, imm: number): void {
+		const byteRegs = width === 8 ? ByteRegs.rm : ByteRegs.none;
+		encode(this.#out, aluImmediateForm(op, width, imm), 0, dst, imm, byteRegs);
 	}
 
-	aluImm(op: AluOp, width: Width, dst: Operand, imm: number): void {
-		encode(
-			this.#out,
-			aluImmediateForm(op, width, imm),
-			0,
-			dst,
-			imm,
-			width === 8 ? ByteRegs.rm : ByteRegs.none,
-		);
+	aluImmAt(op: AluOp, width: Width, base: Gpr, disp: number, imm: number): void {
+		const form = aluImmediateForm(op, width, imm);
+		encode(this.#out, form, 0, base, imm, ByteRegs.none, disp);
 	}
 
-	aluImmAt(
-		op: AluOp,
-		width: Width,
-		base: number,
-		disp: number,
-		imm: number,
-		index?: Gpr,
-		scale?: Scale,
-	): void {
-		encodeOperand(
-			this.#out,
-			aluImmediateForm(op, width, imm),
-			0,
-			base,
-			imm,
-			ByteRegs.none,
-			disp,
-			index,
-			scale,
-		);
-	}
-
-	mov(width: Width, dst: Operand, src: Gpr): void {
-		encode(
-			this.#out,
-			storeForm(width),
-			src,
-			dst,
-			0,
-			width === 8 ? ByteRegs.both : ByteRegs.none,
-		);
-	}
-
-	load(width: 32 | 64, dst: Gpr, src: Memory): void {
-		this.loadAt(width, dst, src.base, src.disp, src.index, src.scale);
+	mov(width: 32 | 64, dst: Gpr, src: Gpr): void {
+		encode(this.#out, wide(FORMS.movStore, width), src, dst);
 	}
 
 	loadAt(
@@ -578,7 +467,7 @@ export class Assembler {
 		index?: Gpr,
 		scale?: Scale,
 	): void {
-		encodeOperand(
+		encode(
 			this.#out,
 			wide(FORMS.movLoad, width),
 			dst,
@@ -599,7 +488,7 @@ export class Assembler {
 		index?: Gpr,
 		scale?: Scale,
 	): void {
-		encodeOperand(
+		encode(
 			this.#out,
 			width === 16 ? FORMS.movStore16 : storeForm(width),
 			src,
@@ -627,103 +516,29 @@ export class Assembler {
 		else encode(this.#out, FORMS.movRegImm64, dst, undefined, word);
 	}
 
-	/** MOV r64, imm64 regardless of the value, so its bytes never vary with the constant. */
-	movabs(dst: Gpr, value: bigint): void {
-		encode(this.#out, FORMS.movRegImm64, dst, undefined, value);
-	}
-
 	/** Stores an immediate; a 64-bit store sign-extends its imm32. */
-	storeImm(width: Width, dst: Memory, imm: number): void {
-		this.storeImmAt(width, dst.base, dst.disp, imm, dst.index, dst.scale);
-	}
-
-	storeImmAt(
-		width: Width,
-		base: number,
-		disp: number,
-		imm: number,
-		index?: Gpr,
-		scale?: Scale,
-	): void {
-		const form = width === 8 ? FORMS.movImm8 : FORMS.movImm32;
-		if (width !== 8) int32(imm, "imm32");
-		encodeOperand(
-			this.#out,
-			wide(form, width),
-			0,
-			base,
-			imm,
-			ByteRegs.none,
-			disp,
-			index,
-			scale,
-		);
-	}
-
-	lea(dst: Gpr, src: Memory): void {
-		this.leaAt(dst, src.base, src.disp, src.index, src.scale);
+	storeImmAt(width: 32 | 64, base: Gpr, disp: number, imm: number): void {
+		int32(imm, "imm32");
+		const form = wide(FORMS.movImm32, width);
+		encode(this.#out, form, 0, base, imm, ByteRegs.none, disp);
 	}
 
 	leaAt(dst: Gpr, base: number, disp = 0, index?: Gpr, scale?: Scale): void {
 		if (base === RIP) fail("use leaSymbol for RIP-relative addresses");
-		encodeOperand(
-			this.#out,
-			FORMS.lea | REX_W,
-			dst,
-			base,
-			0,
-			ByteRegs.none,
-			disp,
-			index,
-			scale,
-		);
+		encode(this.#out, FORMS.lea | REX_W, dst, base, 0, ByteRegs.none, disp, index, scale);
 	}
 
-	test(width: Width, left: Operand, right: Gpr): void {
-		const form = width === 8 ? FORMS.test8 : FORMS.test;
-		encode(
-			this.#out,
-			wide(form, width),
-			right,
-			left,
-			0,
-			width === 8 ? ByteRegs.both : ByteRegs.none,
-		);
+	test(width: Width, left: Gpr, right: Gpr): void {
+		const form = width === 8 ? FORMS.test8 : wide(FORMS.test, width);
+		const byteRegs = width === 8 ? ByteRegs.both : ByteRegs.none;
+		encode(this.#out, form, right, left, 0, byteRegs);
 	}
 
-	testImm(width: Width, operand: Operand, imm: number): void {
-		encode(
-			this.#out,
-			testImmediateForm(width, imm),
-			0,
-			operand,
-			imm,
-			width === 8 ? ByteRegs.rm : ByteRegs.none,
-		);
+	testImm(operand: Gpr, imm: number): void {
+		encode(this.#out, FORMS.testImm32, 0, operand, imm);
 	}
 
-	testImmAt(
-		width: Width,
-		base: number,
-		disp: number,
-		imm: number,
-		index?: Gpr,
-		scale?: Scale,
-	): void {
-		encodeOperand(
-			this.#out,
-			testImmediateForm(width, imm),
-			0,
-			base,
-			imm,
-			ByteRegs.none,
-			disp,
-			index,
-			scale,
-		);
-	}
-
-	imul(width: 32 | 64, dst: Gpr, src: Operand): void {
+	imul(width: 32 | 64, dst: Gpr, src: Gpr): void {
 		encode(this.#out, wide(FORMS.imul, width), dst, src);
 	}
 
@@ -734,38 +549,33 @@ export class Assembler {
 		encode(this.#out, wide(form, width), dst, src, imm);
 	}
 
-	unary(op: UnaryOp, width: 32 | 64, operand: Operand): void {
+	unary(op: UnaryOp, width: 32 | 64, operand: Gpr): void {
 		encode(this.#out, wide(FORMS.unary[UNARY[op]]!, width), 0, operand);
 	}
 
-	shift(op: ShiftOp, width: 32 | 64, operand: Operand, count: number): void {
+	shift(op: ShiftOp, width: 32 | 64, operand: Gpr, count: number): void {
 		if (!(Number.isInteger(count) && count >= 0 && count < width)) fail(`shift ${count}`);
 		encode(this.#out, wide(FORMS.shift[SHIFT[op]]!, width), 0, operand, count);
 	}
 
 	/** Shifts by CL, which the processor takes modulo the operand width. */
-	shiftCl(op: ShiftOp, width: 32 | 64, operand: Operand): void {
+	shiftCl(op: ShiftOp, width: 32 | 64, operand: Gpr): void {
 		encode(this.#out, wide(FORMS.shiftCl[SHIFT[op]]!, width), 0, operand);
 	}
 
-	/** BT/BTS/BTR/BTC on a 64-bit operand. */
-	bit(op: BitOp, operand: Operand, bit: number): void {
+	/** Copies a bit of a 64-bit operand to the carry flag. */
+	bt(operand: Gpr, bit: number): void {
 		if (!(Number.isInteger(bit) && bit >= 0 && bit < 64)) fail(`bit ${bit}`);
-		encode(this.#out, FORMS.bit[BIT[op]]!, 0, operand, bit);
+		encode(this.#out, FORMS.bt, 0, operand, bit);
 	}
 
 	/** Sign-extends EAX into EDX, for a 32-bit IDIV. */
 	cdq(): void {
-		encode(this.#out, FORMS.cdq, 0, undefined);
+		encode(this.#out, FORMS.cdq, 0);
 	}
 
 	cqo(): void {
-		encode(this.#out, FORMS.cqo, 0, undefined);
-	}
-
-	/** MOVZX r32, r/m8. */
-	movzxByte(dst: Gpr, src: Operand): void {
-		encode(this.#out, FORMS.movzx8, dst, src, 0, ByteRegs.rm);
+		encode(this.#out, FORMS.cqo, 0);
 	}
 
 	loadNarrowAt(
@@ -784,22 +594,18 @@ export class Assembler {
 				: signed
 					? FORMS.movsx16
 					: FORMS.movzx16;
-		encodeOperand(this.#out, form, dst, base, 0, ByteRegs.none, disp, index, bytes);
+		encode(this.#out, form, dst, base, 0, ByteRegs.none, disp, index, bytes);
 	}
 
 	movsxd(dst: Gpr, src: Gpr): void {
 		encode(this.#out, FORMS.movsxd, dst, src);
 	}
 
-	xchg32(a: Gpr, b: Gpr): void {
-		encode(this.#out, FORMS.xchg, b, a);
-	}
-
 	setcc(cond: Condition, dst: Gpr): void {
 		encode(this.#out, FORMS.setcc[cond]!, 0, dst, 0, ByteRegs.rm);
 	}
 
-	cmov(cond: Condition, width: 32 | 64, dst: Gpr, src: Operand): void {
+	cmov(cond: Condition, width: 32 | 64, dst: Gpr, src: Gpr): void {
 		encode(this.#out, wide(FORMS.cmov[cond]!, width), dst, src);
 	}
 
@@ -807,51 +613,29 @@ export class Assembler {
 		encode(this.#out, FORMS.push, reg, undefined);
 	}
 
-	pop(reg: Gpr): void {
-		encode(this.#out, FORMS.pop, reg, undefined);
-	}
-
 	ret(): void {
-		encode(this.#out, FORMS.ret, 0, undefined);
+		encode(this.#out, FORMS.ret, 0);
 	}
 
 	leave(): void {
-		encode(this.#out, FORMS.leave, 0, undefined);
+		encode(this.#out, FORMS.leave, 0);
 	}
 
-	ud2(): void {
-		encode(this.#out, FORMS.ud2, 0, undefined);
-	}
-
-	sse(op: SseOp, dst: Xmm, src: Xmm | Memory): void {
+	sse(op: SseOp, dst: Xmm, src: Xmm): void {
 		encode(this.#out, FORMS.sse[op]!, dst, src);
 	}
 
 	sseAt(op: SseOp, dst: Xmm, base: Gpr, disp: number, index?: Gpr, scale?: Scale): void {
-		encodeOperand(
-			this.#out,
-			FORMS.sse[op]!,
-			dst,
-			base,
-			0,
-			ByteRegs.none,
-			disp,
-			index,
-			scale,
-		);
+		encode(this.#out, FORMS.sse[op]!, dst, base, 0, ByteRegs.none, disp, index, scale);
 	}
 
 	storeFloatAt(bytes: 4 | 8, base: Gpr, disp: number, src: Xmm, index?: Gpr): void {
 		const form = bytes === 4 ? FORMS.movssStore : FORMS.movsdStore;
-		encodeOperand(this.#out, form, src, base, 0, ByteRegs.none, disp, index, bytes);
+		encode(this.#out, form, src, base, 0, ByteRegs.none, disp, index, bytes);
 	}
 
 	packedShift64(direction: "left" | "right", dst: Xmm, count: number): void {
 		encode(this.#out, direction === "left" ? FORMS.psllq : FORMS.psrlq, 0, dst, count);
-	}
-
-	movsdStore(dst: Memory, src: Xmm): void {
-		encode(this.#out, FORMS.movsdStore, src, dst);
 	}
 
 	/** MOVQ xmm, r64: the bits of a general register. */
@@ -864,17 +648,13 @@ export class Assembler {
 		encode(this.#out, FORMS.movqFromXmm, src, dst);
 	}
 
-	cvtsi2sd(dst: Xmm, width: 32 | 64, src: Operand): void {
+	cvtsi2sd(dst: Xmm, width: 32 | 64, src: Gpr): void {
 		encode(this.#out, wide(FORMS.cvtsi2sd, width), dst, src);
 	}
 
 	/** Truncates; a NaN or out-of-range input gives the integer indefinite, the minimum value. */
 	cvttsd2si(width: 32 | 64, dst: Gpr, src: Xmm): void {
 		encode(this.#out, wide(FORMS.cvttsd2si, width), dst, src);
-	}
-
-	roundsd(dst: Xmm, src: Xmm, mode: number): void {
-		encode(this.#out, FORMS.roundsd, dst, src, mode);
 	}
 
 	finish(): { code: Uint8Array; relocations: ReadonlyArray<X64Relocation> } {
@@ -916,7 +696,7 @@ const GROUP = 1 << 2;
 const IMMEDIATES = [0, 1, 4, 8];
 
 function opcodeIndex(opcode: number): number {
-	return (opcode & 0xff) + (opcode <= 0xff ? 0 : opcode <= 0xffff ? 256 : 512);
+	return (opcode & 0xff) + (opcode <= 0xff ? 0 : 256);
 }
 
 /**
@@ -925,7 +705,7 @@ function opcodeIndex(opcode: number): number {
  * code each for the unprefixed and REX.W forms.
  */
 const OPCODE_ROWS = (() => {
-	const rows = new Uint32Array(768);
+	const rows = new Uint32Array(512);
 	for (const form of forms) {
 		const opcode = form & OPCODE_MASK;
 		const shape = (form >>> SHAPE_SHIFT) & 3;
@@ -994,10 +774,6 @@ export class InstructionDecoder {
 		if (byte === 0x0f) {
 			key = 256 + code[pc++]!;
 			opcode = 0x0f00 | (key & 0xff);
-			if (opcode === 0x0f3a) {
-				key = 512 + code[pc++]!;
-				opcode = 0x0f3a00 | (key & 0xff);
-			}
 		}
 		if (pc > end) truncated(at);
 		const row = OPCODE_ROWS[key]!;
@@ -1120,6 +896,9 @@ export function decode(code: Uint8Array, at: number): Decoded {
 	};
 }
 
+/** What fills the space that never runs. */
+export const INT3 = 0xcc;
+
 /** Opcode keys `decode` reports, for the verifier's checks. */
 export const Opcode = {
 	call: 0xe8,
@@ -1127,7 +906,6 @@ export const Opcode = {
 	ret: 0xc3,
 	leave: 0xc9,
 	push: 0x50,
-	pop: 0x58,
 	lea: 0x8d,
 	movStore: 0x89,
 	movLoad: 0x8b,

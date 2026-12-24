@@ -2,7 +2,6 @@ import { DefinitionField, definitionSymbol } from "./abi.ts";
 import { narrowArm64 } from "./arm64-narrow.ts";
 import { arm64Elf, arm64MachO } from "./arm64-target.ts";
 import { CodegenLimit, generate } from "./codegen.ts";
-import type { CodegenInputs } from "./codegen.ts";
 import { CompileError } from "./diagnostics.ts";
 import type { FamilyInputs } from "./facts.ts";
 import { familySymbol, MODULE_BODY } from "./graph.ts";
@@ -13,14 +12,7 @@ import type { StageProfile } from "./profile.ts";
 import type { AllocationMode } from "./regalloc.ts";
 import { sourceFile } from "./source.ts";
 import type { AnalyzedModule } from "./source.ts";
-import type {
-	FamilySymbols,
-	MachineFunction,
-	ObjectFormat,
-	RowTargets,
-} from "./target.ts";
-import { generateX64 } from "./x64/codegen.ts";
-import type { X64Features } from "./x64/codegen.ts";
+import type { FamilySymbols, RowTargets, Target } from "./target.ts";
 import { x64Elf } from "./x64/target.ts";
 
 /** The machine code, calling convention and object format a native family is emitted for. */
@@ -49,9 +41,11 @@ export interface Arm64ElfTarget {
 	readonly preciseRoots?: true;
 }
 
-/** System V ELF objects for x86-64, with the CPU features beyond the baseline they may use. */
-export interface X64Target extends X64Features {
+/** Baseline System V ELF objects for the Linux x86-64 runtime pack. */
+export interface X64Target {
 	readonly arch: "x86-64";
+	readonly allocation?: AllocationMode;
+	readonly preciseRoots?: true;
 }
 
 export interface EmittedFamily {
@@ -125,10 +119,7 @@ export function emitFamily(
 	const { ir, symbol, callees, positions } = plan;
 	const { id, role } = module.outline;
 
-	const emit = <Code extends MachineFunction>(
-		format: ObjectFormat<Code>,
-		lower: (inputs: CodegenInputs) => Code,
-	): EmittedFamily => {
+	const emit = <Relocation>(format: Target<Relocation>): EmittedFamily => {
 		const lap = stageTimer(profile);
 		const references = new Set<string>();
 		const definitions = ir.closures.map((closure) =>
@@ -139,29 +130,34 @@ export function emitFamily(
 		references.add(reported);
 		let machine;
 		try {
-			machine = lower({
-				row: definition,
-				reported,
-				positions,
-				callee: (index) => {
-					const called = calledSymbol(plan, index);
-					references.add(called);
-					return called;
+			machine = generate(
+				ir,
+				{
+					row: definition,
+					reported,
+					positions,
+					callee: (index) => {
+						const called = calledSymbol(plan, index);
+						references.add(called);
+						return called;
+					},
+					definition: (index) => {
+						references.add(definitions[index]!);
+						return definitions[index]!;
+					},
+					calleeRow: (index) => {
+						const row = definitionSymbol(callees[index]!);
+						references.add(row);
+						return row;
+					},
+					guards: plan.guards,
+					revisits: plan.revisits,
+					layout: inputs.layout,
+					slots: new Map(inputs.slots),
 				},
-				definition: (index) => {
-					references.add(definitions[index]!);
-					return definitions[index]!;
-				},
-				calleeRow: (index) => {
-					const row = definitionSymbol(callees[index]!);
-					references.add(row);
-					return row;
-				},
-				guards: plan.guards,
-				revisits: plan.revisits,
-				layout: inputs.layout,
-				slots: new Map(inputs.slots),
-			});
+				format,
+				target,
+			);
 		} catch (error) {
 			if (error instanceof CodegenLimit)
 				throw sourceDiagnostic(module, plan.sourceOffset(error.position), error.message);
@@ -217,18 +213,14 @@ export function emitFamily(
 		};
 	};
 
-	if (target.arch === "x86-64")
-		return emit(x64Elf, (code) => generateX64(ir, code, target));
+	if (target.arch === "x86-64") return emit(x64Elf);
 	const arm64 =
 		target.format === "elf"
 			? arm64Elf
 			: arm64MachO(target.minimumOs, target.sdk, target.baseline === true);
 	const { allocation } = target;
-	const lowered =
-		allocation === "narrow" || allocation === "narrow-spill-only"
-			? narrowArm64(arm64, allocation === "narrow-spill-only")
-			: arm64;
-	return emit(arm64, (code) => generate(ir, code, lowered, target));
+	const narrow = allocation === "narrow" || allocation === "narrow-spill-only";
+	return emit(narrow ? narrowArm64(arm64, allocation === "narrow-spill-only") : arm64);
 }
 
 /**

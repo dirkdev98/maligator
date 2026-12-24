@@ -2,10 +2,8 @@ import { expect, test } from "vitest";
 import {
 	ALU,
 	Assembler,
-	BIT,
 	Cc,
 	decode,
-	memory,
 	R9,
 	R12,
 	R13,
@@ -19,14 +17,12 @@ import {
 	RIP,
 	RSI,
 	RSP,
-	Rounding,
 	SHIFT,
 	SSE,
 	UNARY,
 } from "../../src/compiler/x64/assembler.ts";
 import type {
 	AluOp,
-	BitOp,
 	Condition,
 	Memory,
 	ShiftOp,
@@ -85,8 +81,11 @@ function address(operand: Memory, size?: keyof typeof SIZE): string {
 	return `${size ? `${SIZE[size]} ptr ` : ""}[${text}]`;
 }
 
+const memory = (base: number, disp = 0, index?: number, scale?: 1 | 2 | 4 | 8): Memory =>
+	index === undefined ? { base, disp } : { base, disp, index, scale };
+
 /** Bases and displacements that take each special ModRM and SIB path. */
-const MEMORY: ReadonlyArray<Memory> = [
+const BASES: ReadonlyArray<Memory> = [
 	memory(RAX),
 	memory(RAX, 8),
 	memory(RBX, -8),
@@ -101,6 +100,9 @@ const MEMORY: ReadonlyArray<Memory> = [
 	memory(R15, -0x80),
 	memory(R15, -0x81),
 	memory(RDI, 0x1234_5678),
+];
+const MEMORY: ReadonlyArray<Memory> = [
+	...BASES,
 	memory(RBX, 16, RCX, 8),
 	memory(R13, 0, R14, 2),
 	memory(RSP, -4, RBP, 4),
@@ -122,28 +124,10 @@ function cases(): Array<Case> {
 	]);
 
 	for (const op of Object.keys(ALU) as Array<AluOp>) {
-		for (const width of [8, 32, 64] as const) {
+		for (const width of [32, 64] as const)
 			for (const [dst, src] of pairs)
 				add(`${op} ${name(dst!, width)}, ${name(src!, width)}`, (asm) =>
 					asm.alu(op, width, dst!, src!),
-				);
-			for (const operand of MEMORY)
-				add(`${op} ${address(operand, width)}, ${name(RCX, width)}`, (asm) =>
-					asm.alu(op, width, operand, RCX),
-				);
-		}
-		for (const width of [32, 64] as const)
-			for (const operand of MEMORY)
-				add(`${op} ${name(R13, width)}, ${address(operand, width)}`, (asm) =>
-					asm.aluLoadAt(
-						op,
-						width,
-						R13,
-						operand.base,
-						operand.disp,
-						operand.index,
-						operand.scale,
-					),
 				);
 		for (const value of [1, -1, 0x7f, -0x80, 0x80, 0x1000, -(2 ** 31), 2 ** 31 - 1])
 			for (const width of [32, 64] as const)
@@ -158,32 +142,31 @@ function cases(): Array<Case> {
 		for (const operand of [RAX, RSI, R9, memory(RBX)])
 			add(
 				`${op} ${typeof operand === "number" ? name(operand, 8) : address(operand, 8)}, 0x1`,
-				(asm) => asm.aluImm(op, 8, operand, 1),
+				(asm) =>
+					typeof operand === "number"
+						? asm.aluImm(op, 8, operand, 1)
+						: asm.aluImmAt(op, 8, operand.base, operand.disp, 1),
 			);
 	}
 
-	for (const width of [8, 32, 64] as const) {
-		for (const [dst, src] of pairs)
-			add(`mov ${name(dst!, width)}, ${name(src!, width)}`, (asm) =>
-				asm.mov(width, dst!, src!),
-			);
+	for (const width of [8, 32, 64] as const)
 		for (const operand of MEMORY)
 			add(`mov ${address(operand, width)}, ${name(RDI, width)}`, (asm) =>
 				asm.storeAt(width, operand.base, operand.disp, RDI, operand.index, operand.scale),
 			);
-		for (const operand of MEMORY)
-			add(
-				`mov ${address(operand, width)}, ${immediate(width === 8 ? 0xff : -2, width)}`,
-				(asm) =>
-					asm.storeImmAt(
-						width,
-						operand.base,
-						operand.disp,
-						width === 8 ? 0xff : -2,
-						operand.index,
-						operand.scale,
-					),
+	for (const width of [32, 64] as const) {
+		for (const [dst, src] of pairs)
+			add(`mov ${name(dst!, width)}, ${name(src!, width)}`, (asm) =>
+				asm.mov(width, dst!, src!),
 			);
+		for (const operand of BASES) {
+			add(`mov ${address(operand, width)}, ${immediate(-2, width)}`, (asm) =>
+				asm.storeImmAt(width, operand.base, operand.disp, -2),
+			);
+			add(`cmp ${name(R13, width)}, ${address(operand, width)}`, (asm) =>
+				asm.cmpLoadAt(width, R13, operand.base, operand.disp),
+			);
+		}
 	}
 	for (const width of [32, 64] as const)
 		for (const operand of MEMORY)
@@ -209,12 +192,7 @@ function cases(): Array<Case> {
 	for (const register of REGISTERS) {
 		for (const [value, text] of constants)
 			add(text(register), (asm) => asm.movImm(register, value));
-		add(`movabs ${name(register, 64)}, 0x1`, (asm) => asm.movabs(register, 1n));
 		add(`push ${name(register, 64)}`, (asm) => asm.push(register));
-		add(`pop ${name(register, 64)}`, (asm) => asm.pop(register));
-		add(`movzx ${name(register, 32)}, ${name(15 - register, 8)}`, (asm) =>
-			asm.movzxByte(register, 15 - register),
-		);
 		for (const [condition, code] of CONDITIONS) {
 			add(`set${condition} ${name(register, 8)}`, (asm) => asm.setcc(code, register));
 			add(`cmov${condition} ${name(register, 64)}, ${name(15 - register, 64)}`, (asm) =>
@@ -226,13 +204,6 @@ function cases(): Array<Case> {
 		add(`lea r10, ${address(operand)}`, (asm) =>
 			asm.leaAt(10, operand.base, operand.disp, operand.index, operand.scale),
 		);
-		add(`movzx eax, ${address(operand, 8)}`, (asm) => asm.movzxByte(RAX, operand));
-		add(`cmovl ecx, ${address(operand, 32)}`, (asm) => asm.cmov(Cc.l, 32, RCX, operand));
-		add(`imul r11, ${address(operand, 64)}`, (asm) => asm.imul(64, 11, operand));
-		add(`test ${address(operand, 8)}, 0x1`, (asm) =>
-			asm.testImmAt(8, operand.base, operand.disp, 1, operand.index, operand.scale),
-		);
-		add(`test ${address(operand, 64)}, r8`, (asm) => asm.test(64, operand, 8));
 	}
 
 	for (const [dst, src] of pairs)
@@ -241,13 +212,7 @@ function cases(): Array<Case> {
 				asm.test(width, dst!, src!),
 			);
 	for (const register of REGISTERS) {
-		add(`test ${name(register, 8)}, ${immediate(0x80, 8)}`, (asm) =>
-			asm.testImm(8, register, 0x80),
-		);
-		add(`test ${name(register, 32)}, 0x10000`, (asm) =>
-			asm.testImm(32, register, 0x10000),
-		);
-		add(`test ${name(register, 64)}, -0x1`, (asm) => asm.testImm(64, register, -1));
+		add(`test ${name(register, 32)}, 0x10000`, (asm) => asm.testImm(register, 0x10000));
 		add(`imul ${name(register, 32)}, ${name(15 - register, 32)}`, (asm) =>
 			asm.imul(32, register, 15 - register),
 		);
@@ -265,22 +230,8 @@ function cases(): Array<Case> {
 			add(`${op} ${name(register, 64)}, 0x30`, (asm) => asm.shift(op, 64, register, 48));
 			add(`${op} ${name(register, 32)}, cl`, (asm) => asm.shiftCl(op, 32, register));
 		}
-		for (const op of Object.keys(BIT) as Array<BitOp>)
-			add(`${op} ${name(register, 64)}, 0x3f`, (asm) => asm.bit(op, register, 63));
+		add(`bt ${name(register, 64)}, 0x3f`, (asm) => asm.bt(register, 63));
 	}
-	for (const op of Object.keys(UNARY) as Array<UnaryOp>)
-		add(`${op} ${address(memory(RSP, 8), 64)}`, (asm) =>
-			asm.unary(op, 64, memory(RSP, 8)),
-		);
-	for (const op of Object.keys(SHIFT) as Array<ShiftOp>)
-		add(`${op} ${address(memory(R13), 32)}, 0x1`, (asm) =>
-			asm.shift(op, 32, memory(R13), 1),
-		);
-	for (const op of Object.keys(BIT) as Array<BitOp>)
-		add(`${op} ${address(memory(R12, 8), 64)}, 0x3`, (asm) =>
-			asm.bit(op, memory(R12, 8), 3),
-		);
-
 	for (const op of Object.keys(SSE) as Array<SseOp>) {
 		const packed =
 			op === "movapd" ||
@@ -295,16 +246,13 @@ function cases(): Array<Case> {
 			);
 		for (const operand of MEMORY)
 			add(`${op} xmm9, ${address(operand, memoryWidth)}`, (asm) =>
-				asm.sse(op, 9, operand),
+				asm.sseAt(op, 9, operand.base, operand.disp, operand.index, operand.scale),
 			);
 	}
 	for (const register of REGISTERS) {
 		const other = (register * 7 + 1) % 16;
 		add(`movsxd ${name(register, 64)}, ${name(other, 32)}`, (asm) =>
 			asm.movsxd(register, other),
-		);
-		add(`xchg ${name(other, 32)}, ${name(register, 32)}`, (asm) =>
-			asm.xchg32(register, other),
 		);
 		add(`mov ${name(register, 32)}, 0xffffffff`, (asm) => asm.movImm32(register, -1));
 		add(`psllq ${xmm(register)}, 0x3f`, (asm) => asm.packedShift64("left", register, 63));
@@ -327,15 +275,11 @@ function cases(): Array<Case> {
 		add(`cvttsd2si ${name(other, 64)}, ${xmm(register)}`, (asm) =>
 			asm.cvttsd2si(64, other, register),
 		);
-		for (const mode of Object.values(Rounding))
-			add(`roundsd ${xmm(register)}, ${xmm(other)}, ${immediate(mode, 8)}`, (asm) =>
-				asm.roundsd(register, other, mode),
-			);
 	}
-	for (const operand of MEMORY) {
-		add(`movsd ${address(operand, 64)}, xmm12`, (asm) => asm.movsdStore(operand, 12));
-		add(`cvtsi2sd xmm2, ${address(operand, 32)}`, (asm) => asm.cvtsi2sd(2, 32, operand));
-	}
+	for (const operand of BASES)
+		add(`movsd ${address(operand, 64)}, xmm12`, (asm) =>
+			asm.storeFloatAt(8, operand.base, operand.disp, 12),
+		);
 
 	for (const bytes of [1, 2] as const) {
 		const operand = memory(R13, -17, R12, bytes);
@@ -359,7 +303,6 @@ function cases(): Array<Case> {
 		["cqo", (asm: Assembler) => asm.cqo()],
 		["leave", (asm: Assembler) => asm.leave()],
 		["ret", (asm: Assembler) => asm.ret()],
-		["ud2", (asm: Assembler) => asm.ud2()],
 	] as const)
 		add(mnemonic, emit);
 
@@ -427,7 +370,7 @@ test.each<[string, (asm: Assembler) => void, string]>([
 		(asm) => asm.aluImmAt("add", 64, RBP, 0, 2 ** 31),
 		"immediate",
 	],
-	["a byte store immediate beyond imm8", (asm) => asm.storeImmAt(8, RBP, 0, 256), "imm8"],
+	["a byte immediate beyond imm8", (asm) => asm.aluImm("or", 8, RAX, 256), "imm8"],
 ])("the assembler rejects %s", (_operand, emit, error) => {
 	expect(() => emit(new Assembler())).toThrow(error);
 });

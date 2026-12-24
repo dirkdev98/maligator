@@ -199,7 +199,7 @@ import { PRIMITIVE, Type } from "./value-types.ts";
  * so the exit stores the live values and continues at the next operation.
  */
 
-export interface CodegenInputs {
+interface CodegenInputs {
 	/** The family's own definition row, whose function index finds its state. */
 	readonly row: string;
 	/** The definition row of the function its frame record names. */
@@ -781,16 +781,19 @@ function planFunction(
 	const sites = layoutSites(ir);
 	const stateful = sites.siteCount + sites.keyCount > 0;
 
-	// Frame, from its lowest address up: outgoing arguments, the saved entry registers, two words a
+	// Frame, from its lowest address up: the stack arguments of compiled calls, the vector of
+	// arguments a call or helper reads from memory, the saved entry registers, two words a
 	// `MathCall` fallback keeps its receiver and method in, the isolate's state block
 	// of the family when it has one, destructuring outputs, the callee-saved
 	// registers, the caller-saved ones a loop poll keeps, a word per loop proof, one slot
 	// per operation, then the frame record right below the frame pointer.
-	let outgoing = 0;
+	let vectorBytes = 0;
+	let callsCompiled = false;
 	const regions = new Map<number, number>();
 	let regionBytes = 0;
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
+		if (op === Op.Call || isGuardedCall(op)) callsCompiled = true;
 		if (
 			op === Op.Call ||
 			op === Op.CallValue ||
@@ -801,22 +804,25 @@ function planFunction(
 			op === Op.ModuleInitialize ||
 			op === Op.ModuleAssign
 		)
-			outgoing = Math.max(
-				outgoing,
+			vectorBytes = Math.max(
+				vectorBytes,
 				ir.c[index]! * 8,
 				op === Op.Call ? furtherFields(ir, index) * 8 : 0,
 			);
-		else if (op === Op.CallMethod) outgoing = Math.max(outgoing, (ir.c[index]! - 1) * 8);
+		else if (op === Op.CallMethod)
+			vectorBytes = Math.max(vectorBytes, (ir.c[index]! - 1) * 8);
 		else if (isGuardedCall(op))
-			outgoing = Math.max(outgoing, (ir.c[index]! - guardedPrefix(op)) * 8);
+			vectorBytes = Math.max(vectorBytes, (ir.c[index]! - guardedPrefix(op)) * 8);
 		else if (op === Op.Suspend)
-			outgoing = Math.max(outgoing, (AwaitWord.operands + ir.c[index]!) * 8);
+			vectorBytes = Math.max(vectorBytes, (AwaitWord.operands + ir.c[index]!) * 8);
 		else if (op === Op.Destructure || op === Op.Resume) {
 			regions.set(index, regionBytes);
 			regionBytes += (op === Op.Resume ? ir.a[index]! : ir.c[index]!) * 8;
 		}
 	}
-	const argsSlot = outgoing;
+	// A callee may write its stack arguments, also those that a call has no use for.
+	const vectorBase = callsCompiled ? target.stackArguments : 0;
+	const argsSlot = vectorBase + vectorBytes;
 	const argcSlot = argsSlot + 8;
 	const envSlot = argsSlot + 16;
 	const thisSlot = argsSlot + 24;
@@ -886,7 +892,9 @@ function planFunction(
 	// The guarded Math path owns its argument vector and up to two temporary values, and the
 	// entry check what came in registers.
 	const rootCapacity =
-		exitRoots === undefined ? 0 : exitRoots.capacity + outgoing / 8 + REGISTER_ARGUMENTS;
+		exitRoots === undefined
+			? 0
+			: exitRoots.capacity + vectorBytes / 8 + REGISTER_ARGUMENTS;
 	const rootBytes = exitRoots === undefined ? 0 : RootFrame.values + 8 * rootCapacity;
 	const frameSize = Math.ceil((rootBase + rootBytes + FRAME_RECORD_SIZE) / 16) * 16;
 	if (frameSize > MAX_FRAME) {
@@ -920,6 +928,7 @@ function planFunction(
 		sites,
 		stateful,
 		regions,
+		vectorBase,
 		argsSlot,
 		argcSlot,
 		envSlot,
@@ -1014,6 +1023,7 @@ function encode<Relocation>(
 		sites,
 		stateful,
 		regions,
+		vectorBase,
 		argsSlot,
 		argcSlot,
 		envSlot,
@@ -1494,11 +1504,13 @@ function encode<Relocation>(
 			asm.jump(done);
 		});
 	};
+	/** The frame offset of an entry of the vector that a call or helper reads from memory. */
+	const vectorWord = (entry: number) => vectorBase + entry * 8;
 	/** Puts a boxed value in a register that the caller names, such as an argument's. */
 	const readInto = (to: General, value: number) => asm.move64(to, readBoxed(value, to));
 	const storeArguments = (start: number, count: number) => {
 		for (let entry = 0; entry < count; entry++)
-			asm.storeFrame(readBoxed(ir.operands[start + entry]!, T0), entry * 8);
+			asm.storeFrame(readBoxed(ir.operands[start + entry]!, T0), vectorWord(entry));
 	};
 
 	const callRuntime = (index: number, code: number, start: number, count: number) => {
@@ -1510,7 +1522,7 @@ function encode<Relocation>(
 		} else {
 			storeArguments(start, count);
 			asm.constant32(ARG1, code);
-			asm.frameAddress(ARG2, 0);
+			asm.frameAddress(ARG2, vectorBase);
 			asm.constant32(ARG3, count);
 		}
 		callHelper(HELPERS[by]);
@@ -2386,7 +2398,9 @@ function encode<Relocation>(
 			storeArguments(start, count);
 			siteAddress(ARG1, offset);
 			stateAddress(ARG2, state);
-			const argumentsOnStack = Array.from({ length: count }, (_, entry) => entry * 8);
+			const argumentsOnStack = Array.from({ length: count }, (_, entry) =>
+				vectorWord(entry),
+			);
 			callHelper(HELPERS.global);
 			checkException();
 			asm.storeFrame(RET, receiverSlot);
@@ -2401,7 +2415,7 @@ function encode<Relocation>(
 			asm.storeFrame(RET, methodSlot);
 			asm.move64(ARG1, RET);
 			asm.loadFrame(ARG2, receiverSlot);
-			asm.frameAddress(ARG3, 0);
+			asm.frameAddress(ARG3, vectorBase);
 			asm.constant32(ARG4, count);
 			callHelper(HELPERS.callMethod, {
 				words: [...argumentsOnStack, receiverSlot, methodSlot],
@@ -2550,7 +2564,7 @@ function encode<Relocation>(
 		// Only the callee's own code takes registers, so a miss writes the vector first.
 		const passes = signature !== undefined || (!realms && passesInRegisters(count));
 		const passVector = () => {
-			asm.frameAddress(ARG2, 0);
+			asm.frameAddress(ARG2, vectorBase);
 			asm.constant32(ARG3, count);
 			asm.constant64(ARG4, Value.undefined);
 			asm.passArgumentConstant(7, 0n);
@@ -3736,7 +3750,7 @@ function encode<Relocation>(
 					asm.constant64(ARG1, Value.undefined);
 					asm.constant64(ARG5, 0n);
 					if (furtherFields(ir, index) > 0) {
-						asm.frameAddress(CALLEE, 0);
+						asm.frameAddress(CALLEE, vectorBase);
 						asm.passArgument(ENTRY_VECTOR, CALLEE);
 					}
 					asm.call(callee);
@@ -3752,7 +3766,7 @@ function encode<Relocation>(
 				asm.constant64(ARG1, Value.undefined);
 				if (inRegisters) passRegisters(b, c);
 				else {
-					asm.frameAddress(ARG2, 0);
+					asm.frameAddress(ARG2, vectorBase);
 					asm.constant32(ARG3, c);
 					asm.constant64(ARG4, Value.undefined);
 					asm.passArgumentConstant(7, 0n);
@@ -3767,7 +3781,7 @@ function encode<Relocation>(
 			case Op.CallValue: {
 				storeArguments(b, c);
 				readInto(ARG1, a);
-				asm.frameAddress(ARG2, 0);
+				asm.frameAddress(ARG2, vectorBase);
 				asm.constant32(ARG3, c);
 				callHelper(HELPERS.call);
 				helperResult();
@@ -3826,7 +3840,7 @@ function encode<Relocation>(
 				);
 			case Op.Array:
 				storeArguments(b, c);
-				asm.frameAddress(ARG1, 0);
+				asm.frameAddress(ARG1, vectorBase);
 				asm.constant32(ARG2, c);
 				callHelper(HELPERS.array);
 				helperResult();
@@ -3844,7 +3858,7 @@ function encode<Relocation>(
 				const to = defGeneral(index);
 				asm.loadFrame(
 					to,
-					ir.op[a] === Op.Call ? (b - 1) * 8 : regionBase + regions.get(a)! + b * 8,
+					ir.op[a] === Op.Call ? vectorWord(b - 1) : regionBase + regions.get(a)! + b * 8,
 				);
 				resultBoxed(index, to);
 				return;
@@ -3953,7 +3967,7 @@ function encode<Relocation>(
 			case Op.ModuleAssign:
 				storeArguments(b, c);
 				asm.symbolAddress(ARG1, inputs.calleeRow(a));
-				asm.frameAddress(ARG2, 0);
+				asm.frameAddress(ARG2, vectorBase);
 				asm.constant32(ARG3, op - Op.ModuleRead);
 				callHelper(HELPERS.moduleBinding);
 				helperResult();
@@ -4389,7 +4403,7 @@ function encode<Relocation>(
 				storeArguments(b, c);
 				siteAddress(ARG1, sites.offsets.get(index)!);
 				stateAddress(ARG2, sites.state.get(index)!);
-				asm.frameAddress(ARG3, 0);
+				asm.frameAddress(ARG3, vectorBase);
 				asm.constant32(ARG4, c);
 				callHelper(HELPERS.object);
 				helperResult();
@@ -4400,7 +4414,7 @@ function encode<Relocation>(
 					storeArguments(b + 1, c - 1);
 					readInto(ARG1, a);
 					readInto(ARG2, receiver);
-					asm.frameAddress(ARG3, 0);
+					asm.frameAddress(ARG3, vectorBase);
 					asm.constant32(ARG4, c - 1);
 					callHelper(HELPERS.callMethod);
 					helperResult();
@@ -4540,18 +4554,18 @@ function encode<Relocation>(
 				for (let entry = 0; entry < c; entry++)
 					asm.storeFrame(
 						readBoxed(ir.operands[b + entry]!, T0),
-						(AwaitWord.operands + entry) * 8,
+						vectorWord(AwaitWord.operands + entry),
 					);
 				asm.loadFrame(T0, thisSlot);
-				asm.storeFrame(T0, AwaitWord.this * 8);
+				asm.storeFrame(T0, vectorWord(AwaitWord.this));
 				const owner = ir.generator && (a & 3) !== Suspension.start;
 				asm.loadFrame(T0, invocationSlot + (owner ? 16 : 8));
-				asm.storeFrame(T0, AwaitWord.callee * 8);
+				asm.storeFrame(T0, vectorWord(AwaitWord.callee));
 				asm.loadFrame(T0, envSlot);
-				asm.storeFrame(T0, AwaitWord.captures * 8);
+				asm.storeFrame(T0, vectorWord(AwaitWord.captures));
 				asm.constant32(T0, positionRow(inputs.positions, ir.position[index]!) + 1);
-				asm.storeFrame(T0, AwaitWord.position * 8);
-				asm.frameAddress(ARG1, 0);
+				asm.storeFrame(T0, vectorWord(AwaitWord.position));
+				asm.frameAddress(ARG1, vectorBase);
 				asm.constant32(ARG2, c);
 				asm.constant32(ARG3, a);
 				asm.constant32(ARG4, capacity);

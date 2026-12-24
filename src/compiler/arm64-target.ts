@@ -97,6 +97,7 @@ function arm64(format: Format, baseline: boolean): Target<Relocation> {
 		name: "arm64",
 		registers,
 		roles,
+		stackArguments: 0,
 		immediates: 0xfff,
 		float16: !baseline,
 		machine: (far) => new Arm64Machine(far, !baseline),

@@ -5,6 +5,7 @@ import type {
 	DoubleTest,
 	IntegerKind,
 	Machine,
+	MachineCode,
 	Relation,
 	Roles,
 	Rounding,
@@ -13,6 +14,7 @@ import type {
 import {
 	Assembler,
 	Cc,
+	INT3,
 	invert,
 	RAX,
 	RBP,
@@ -28,7 +30,6 @@ import {
 	R11,
 } from "./assembler.ts";
 import type { AluOp, Condition, ShiftOp, SseOp, X64Relocation } from "./assembler.ts";
-import { elfSymbol } from "./elf.ts";
 
 const ARGUMENTS = [RDI, RSI, RDX, RCX, R8, R9] as const;
 export const roles: Roles = {
@@ -164,13 +165,13 @@ export class X64Machine implements Machine<X64Relocation> {
 	branchBit(a: number, bit: number, set: boolean, to: number): void {
 		if (bit < 32) this.branchTest32(a, 1 << bit, set, to);
 		else {
-			this.#asm.bit("bt", a, bit);
+			this.#asm.bt(a, bit);
 			this.#asm.jcc(set ? Cc.b : Cc.ae, to);
 		}
 	}
 
 	branchTest32(a: number, mask: number, any: boolean, to: number): void {
-		this.#asm.testImm(32, a, mask);
+		this.#asm.testImm(a, mask);
 		this.#asm.jcc(any ? Cc.ne : Cc.e, to);
 	}
 
@@ -247,7 +248,7 @@ export class X64Machine implements Machine<X64Relocation> {
 	}
 
 	symbolAddress(to: number, symbol: string): void {
-		this.#asm.leaSymbol(to, elfSymbol(symbol), 0);
+		this.#asm.leaSymbol(to, symbol, 0);
 	}
 
 	load8(to: number, base: number, offset: number): void {
@@ -1022,7 +1023,7 @@ export class X64Machine implements Machine<X64Relocation> {
 	}
 
 	call(symbol: string): void {
-		this.#asm.call(elfSymbol(symbol));
+		this.#asm.call(symbol);
 	}
 
 	#outgoingOffset(position: number): number {
@@ -1075,7 +1076,7 @@ export class X64Machine implements Machine<X64Relocation> {
 
 	branchIfFrameFits(limitOffset: number, size: number, fits: number): void {
 		this.#asm.leaAt(RAX, RSP, -size);
-		this.#asm.aluLoadAt("cmp", 64, RAX, RDI, limitOffset);
+		this.#asm.cmpLoadAt(64, RAX, RDI, limitOffset);
 		this.#asm.jcc(Cc.ae, fits);
 	}
 
@@ -1092,7 +1093,7 @@ export class X64Machine implements Machine<X64Relocation> {
 	}
 
 	branchStackBelow(limitOffset: number, _temp: number, below: number): void {
-		this.#asm.aluLoadAt("cmp", 64, RSP, RBX, limitOffset);
+		this.#asm.cmpLoadAt(64, RSP, RBX, limitOffset);
 		this.#asm.jcc(Cc.b, below);
 	}
 
@@ -1127,7 +1128,11 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.bind(keep);
 	}
 
-	finish(): ReturnType<Assembler["finish"]> {
-		return this.#asm.finish();
+	/** The position table that follows holds 32-bit numbers, so INT3 aligns the code's end. */
+	finish(): MachineCode<X64Relocation> {
+		const { code, relocations } = this.#asm.finish();
+		const padded = new Uint8Array(Math.ceil(code.length / 8) * 8).fill(INT3);
+		padded.set(code);
+		return { code: padded, relocations };
 	}
 }

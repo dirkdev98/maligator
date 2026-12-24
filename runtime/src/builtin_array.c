@@ -316,20 +316,17 @@ static bool mal_builtin_array_delete_index_or_throw(MalVm *vm, MalValue receiver
 static inline bool mal_builtin_array_invoke_numbers(
     MalVm *vm, const MalPreparedCallback *prepared, f64 first, f64 second, u32 third, f64 *result
 ) {
+#if MAL_NUMBERS_ARGUMENTS > 0
     if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
-#if defined(__aarch64__)
     *result = prepared->numbers(
         vm, prepared->this_value, nullptr, 0, MAL_VALUE_UNDEFINED, prepared->env, prepared->callee,
         nullptr, first, second, third);
-#else
-    (void) third;
-    MalValue returned = prepared->numbers(
-        vm, prepared->this_value, (const MalValue *) (uintptr_t) mal_ops_number_value(first), ~2,
-        mal_ops_number_value(second), prepared->env, prepared->callee, nullptr);
-    if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
-    *result = mal_ops_number_as_f64(returned);
-#endif
     return vm->completion.kind != MAL_COMPLETION_THROW;
+#else
+    // No function has such an entry, so no caller finds one.
+    (void) vm, (void) prepared, (void) first, (void) second, (void) third, (void) result;
+    __builtin_unreachable();
+#endif
 }
 
 /** Calls a prepared (element, index, array) callback. Returns false after throwing. */

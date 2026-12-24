@@ -39,7 +39,7 @@ const VISITS = [
 ];
 const NUMBERS = ["reduce", "reduceRight", "sort", "toSorted"];
 
-/** On x86-64 C can name two of the three argument registers. */
+/** On x86-64 C can name two of the three registers that take boxed arguments. */
 const threeRegisters = process.arch === "arm64";
 
 /** How C called each function of a program that has an underscore in its name. */
@@ -116,7 +116,7 @@ describe.each(["mutable", "locked"] as const)(
 			["reduce_readsFour", "prepared"],
 			["reduce_strings", "registers"],
 			["reduce_mixed", "numbers registers"],
-			["reduce_index", threeRegisters ? "numbers" : "prepared"],
+			["reduce_index", "numbers"],
 			["sort_fields", "registers"],
 			["map_async", "ordinary"],
 			["map_generator", "ordinary"],
@@ -138,7 +138,6 @@ test("the functions of the Numbers program are called with Numbers", () => {
 	// Its entry takes one Number, for calls that no builtin makes.
 	expect(entries.get("add_partly")).toBe("registers");
 	entries.delete("add_partly");
-	if (!threeRegisters) entries.delete("add_weighed");
 	expect(entries.size).toBeGreaterThan(0);
 	for (const [name, entry] of entries) expect(entry, name).toMatch(/^numbers/);
 });

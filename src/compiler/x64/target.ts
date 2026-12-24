@@ -1,17 +1,32 @@
 import { ELF_DEFINITION_SECTION, SITE_SYMBOL } from "../abi.ts";
-import type { ObjectFormat } from "../target.ts";
+import { registerPool } from "../regalloc.ts";
+import type { Target } from "../target.ts";
 import { rowPointers } from "../verify.ts";
-import type { X64Function } from "./codegen.ts";
+import type { X64Relocation } from "./assembler.ts";
 import { elfSymbol, writeElfObject } from "./elf.ts";
+import { roles, X64Machine } from "./machine.ts";
 import { verifyX64Object } from "./verify.ts";
 
-/** System V ELF objects for x86-64. */
-export const x64Elf: ObjectFormat<X64Function> = {
+/** Baseline x86-64 as System V ELF objects. No value is allocated to a register. */
+export const x64Elf: Target<X64Relocation> = {
+	name: "x64",
+	registers: { general: registerPool([], []), double: registerPool([], []) },
+	roles,
+	stackArguments: 16,
+	immediates: 2 ** 31 - 1,
+	float16: false,
+	machine: () => new X64Machine(),
 	symbol: elfSymbol,
 	write(code, row, { symbol, definition, rows }) {
 		const hasSites = code.sites.length > 0;
 		return writeElfObject({
-			text: { bytes: code.code, relocations: code.relocations },
+			text: {
+				bytes: code.code,
+				relocations: code.relocations.map((relocation) => ({
+					...relocation,
+					symbol: elfSymbol(relocation.symbol),
+				})),
+			},
 			data: {
 				name: ELF_DEFINITION_SECTION,
 				bytes: row,
@@ -47,9 +62,6 @@ export const x64Elf: ObjectFormat<X64Function> = {
 			...(code.sites.length > 0 ? { sites: code.sites.length } : {}),
 			references: new Set([...references, symbol]),
 			frameSize: code.frameSize,
-			savedRbx: code.savedRbx,
-			incomingCallee: code.incomingCallee,
-			incomingEntryState: code.incomingEntryState,
 		});
 	},
 };

@@ -1,21 +1,30 @@
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
-import { expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 
 const compiler = path.resolve(import.meta.dirname, "../../src/compiler");
 const ASSEMBLERS = ["arm64.ts", "x64/assembler.ts"];
+
+/** What a module imports or exports again from other modules of the compiler. */
+function importsOf(file: string) {
+	return Array.from(
+		readFileSync(file, "utf8").matchAll(
+			/^(?:import|export)(?: type)? (?:\{([^}]*)\} |.* )?from "(\.[^"]+)";$/gm,
+		),
+		([, names = "", specifier]) => ({
+			file: path.resolve(path.dirname(file), specifier!),
+			names: names.split(",").flatMap((name) => name.trim() || []),
+		}),
+	);
+}
 
 /** The shortest import chain from a compiler module to each of `targets` that it reaches. */
 function chains(entry: string, targets: ReadonlyArray<string>): Array<string> {
 	const reached = new Map([[path.join(compiler, entry), entry]]);
 	for (const [file, chain] of reached)
-		for (const [, specifier] of readFileSync(file, "utf8").matchAll(
-			/^(?:import|export|\}).* from "(\.[^"]+)";$/gm,
-		)) {
-			const imported = path.resolve(path.dirname(file), specifier!);
+		for (const { file: imported } of importsOf(file))
 			if (!reached.has(imported))
 				reached.set(imported, `${chain} > ${path.relative(compiler, imported)}`);
-		}
 	return targets.flatMap((name) => reached.get(path.join(compiler, name)) ?? []);
 }
 
@@ -38,14 +47,30 @@ test.each([
 	expect(chainsToAssemblers(entry)).toEqual([]);
 });
 
-test("a machine knows its instructions and nothing about operations, sites or objects", () => {
-	expect(
-		chains("arm64-machine.ts", [
-			"ir.ts",
-			"sites.ts",
-			"exits.ts",
-			"codegen.ts",
-			"macho.ts",
-		]),
-	).toEqual([]);
+describe.each(["arm64-machine.ts", "x64/machine.ts"])("%s", (machine) => {
+	test("knows its instructions and nothing about operations, types, sites or objects", () => {
+		expect(
+			chains(machine, [
+				"ir.ts",
+				"types.ts",
+				"value-types.ts",
+				"regalloc.ts",
+				"sites.ts",
+				"exits.ts",
+				"codegen.ts",
+				"macho.ts",
+				"x64/elf.ts",
+			]),
+		).toEqual([]);
+	});
+
+	test("knows of the runtime how values are encoded and where the frame record is", () => {
+		const names = importsOf(path.join(compiler, machine)).flatMap(({ file, names }) =>
+			file === path.join(compiler, "abi.ts") ? names : [],
+		);
+		expect(names).not.toEqual([]);
+		expect(["INT32_CLASS", "STATIC_CLASS_HIGH", "Value", "FrameRecord"]).toEqual(
+			expect.arrayContaining(names),
+		);
+	});
 });

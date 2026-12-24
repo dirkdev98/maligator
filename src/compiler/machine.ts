@@ -341,6 +341,10 @@ export interface Machine<Relocation = unknown> {
 
 	// Calls and the frame's own shape. Positions count the arguments of a compiled call or a helper.
 	call(symbol: string): void;
+	/**
+	 * One without a register goes to the lowest words of the frame, `Target.stackArguments`
+	 * bytes of them, or below the return address of a shared body.
+	 */
 	passArgument(position: number, from: General): void;
 	passArgumentConstant(position: number, value: bigint): void;
 	/** Puts a constant where the argument at `position` came in, for `storeIncomingArgument`. */
@@ -367,7 +371,10 @@ export interface Machine<Relocation = unknown> {
 	/** Leaves the body and the site for `to`, a `near` label, when a byte in the VM equals `value`. Clobbers TAG. */
 	leaveSharedWhen(byteOffset: number, value: number, to: Label): void;
 
-	/** Throws `BranchRange` when a branch doesn't reach and a machine for far branches would. */
+	/**
+	 * The code, whose length suits a table of 32-bit numbers behind it. Throws `BranchRange`
+	 * when a branch doesn't reach and a machine for far branches would.
+	 */
 	finish(): MachineCode<Relocation>;
 }
 

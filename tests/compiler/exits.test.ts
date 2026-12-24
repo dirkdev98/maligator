@@ -48,7 +48,7 @@ import {
 	MIXED_RATES,
 	MIXED_READS,
 } from "./exit-programs.ts";
-import { invertedTests, walkExits } from "./exit-walk.ts";
+import { invertedTests, testsCompletion, walkExits } from "./exit-walk.ts";
 import type { WalkedCall } from "./exit-walk.ts";
 import { analyzeProgram, repositoryRoot } from "./program.ts";
 import { disassemble, objdump } from "./x64-disassembler.ts";
@@ -61,7 +61,7 @@ import { disassemble, objdump } from "./x64-disassembler.ts";
 
 const TARGETS = {
 	arm64: { arch: "arm64", minimumOs: "15.0", sdk: "15.0" },
-	"x86-64": { arch: "x86-64", sse41: false },
+	"x86-64": { arch: "x86-64" },
 } as const;
 type Arch = keyof typeof TARGETS;
 
@@ -149,22 +149,26 @@ function x64Exits(object: Uint8Array): Array<Exit> {
 	// The prologue names the position of the function itself.
 	const entry = instructions.find(({ operands }) => operands[0] === position);
 	const firstReturn = instructions.findIndex(({ mnemonic }) => mnemonic === "ret");
+	const symbols = new Map(
+		relocations.get(".text")!.map(({ offset, symbol }) => [offset, `_${symbol}`]),
+	);
 	const calls = [...instructions.keys()].filter(
-		(at) => instructions[at]!.mnemonic === "call",
+		(at) =>
+			instructions[at]!.mnemonic === "call" &&
+			symbols.has(instructions[at + 1]!.offset - 4),
 	);
 	return calls.map((at, index) => {
 		const before = instructions.slice((calls[index - 1] ?? -1) + 1, at);
 		const after = instructions.slice(at + 1, calls[index + 1]);
-		const field = instructions[at + 1]!.offset - 4;
-		const { symbol } = relocations.get(".text")!.find(({ offset }) => offset === field)!;
+		const helper = symbols.get(instructions[at + 1]!.offset - 4)!;
 		const test = after.findIndex(
-			({ mnemonic, operands }) =>
-				(mnemonic === "cmp" && operands[0] === "byte ptr [rbx]") ||
-				(`_${symbol}` === HELPERS.enter && mnemonic === "test" && operands[0] === "al"),
+			({ mnemonic, operands }, next) =>
+				testsCompletion(after, next) ||
+				(helper === HELPERS.enter && mnemonic === "test" && operands[0] === "al"),
 		);
 		const branch = after.find(({ target }) => target !== undefined);
 		return {
-			helper: `_${symbol}`,
+			helper,
 			rooted: before.some(
 				({ operands }, next) =>
 					operands[0] === head && before[next - 1]!.mnemonic === "lea",
@@ -390,7 +394,7 @@ console.log(outer({}, () => {})())`,
 		expect(reading(1, false)).toBe(1);
 		expect(reading(5, true)).toBe(5);
 		// Without roots of their own, enough sites of one function throw from one body.
-		expect(reading(5, false)).toBe(arch === "arm64" ? 1 : 5);
+		expect(reading(5, false)).toBe(1);
 		for (const exit of callsOf(HELPERS.moduleRead, "g(o.a); return count")) {
 			expect(exit).toMatchObject({ rooted: true, positioned: true, handler: undefined });
 			expect(exit.leaves).toBeDefined();
@@ -425,9 +429,7 @@ console.log(outer({}, () => {})())`,
 					const calls = (arch === "arm64" ? arm64Exits(object) : x64Exits(object)).filter(
 						({ helper }) => helper === HELPERS.getNamed,
 					);
-					expect(calls, name).toHaveLength(
-						arch === "arm64" && !preciseRoots ? handled + 1 : reads.length,
-					);
+					expect(calls, name).toHaveLength(preciseRoots ? reads.length : handled + 1);
 				}
 		},
 	);
@@ -813,6 +815,7 @@ describe("a call that does more than its operation may", () => {
 		["arm64", "of its own", "g('a')"],
 		["arm64", "that sites share", "g('a'); g('b'); g('c'); g('d'); g('e')"],
 		["x86-64", "of its own", "g('a')"],
+		["x86-64", "that sites share", "g('a'); g('b'); g('c'); g('d'); g('e')"],
 	] as const)(
 		"stops the build on %s, also with conservative roots: a call %s",
 		async (arch, _, body) => {

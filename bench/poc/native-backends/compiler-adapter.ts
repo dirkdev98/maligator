@@ -16,11 +16,7 @@ function targetFor(options: Options): TargetOptions {
 		...(options.preciseRoots ? { preciseRoots: true as const } : {}),
 		...(options.realms ? { realms: true as const } : {}),
 	};
-	if (options.target === "x64-elf") {
-		if (options.allocation !== undefined)
-			throw new Error("this x64 backend has no allocation mode");
-		return { arch: "x86-64", sse41: false, ...features };
-	}
+	if (options.target === "x64-elf") return { arch: "x86-64", ...features };
 	if (options.target === "arm64-elf")
 		return { arch: "arm64", format: "elf", ...features };
 	return {

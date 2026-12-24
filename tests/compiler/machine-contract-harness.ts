@@ -7,7 +7,7 @@ import type { Relocation } from "../../src/compiler/arm64.ts";
 import type { MachineCode } from "../../src/compiler/machine.ts";
 import { writeObject } from "../../src/compiler/macho.ts";
 import type { X64Relocation } from "../../src/compiler/x64/assembler.ts";
-import { writeElfObject } from "../../src/compiler/x64/elf.ts";
+import { elfSymbol, writeElfObject } from "../../src/compiler/x64/elf.ts";
 
 export type Architecture = "x64" | "arm64";
 interface Address {
@@ -178,7 +178,11 @@ function object(arch: Architecture, probes: ReadonlyArray<Probe>): Uint8Array {
 		};
 		chunks.push(code.code);
 		for (const relocation of code.relocations)
-			relocations.push({ ...relocation, offset: offset + relocation.offset });
+			relocations.push({
+				...relocation,
+				symbol: arch === "x64" ? elfSymbol(relocation.symbol) : relocation.symbol,
+				offset: offset + relocation.offset,
+			});
 		offset += code.code.length;
 		return symbol;
 	});

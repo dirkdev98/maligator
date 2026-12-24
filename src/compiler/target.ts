@@ -67,6 +67,11 @@ export interface Target<Relocation = unknown> extends ObjectFormat<
 	readonly name: "arm64" | "x64";
 	readonly registers: RegisterFile;
 	readonly roles: Roles;
+	/**
+	 * How many bytes at the bottom of its frame a function keeps for the arguments of a
+	 * compiled call that don't travel in registers.
+	 */
+	readonly stackArguments: number;
 	/** The largest immediate that the operations of the machine take. The smallest is 0. */
 	readonly immediates: number;
 	/** The machine loads and stores half-precision floats. */

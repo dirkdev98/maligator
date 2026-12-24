@@ -1317,7 +1317,6 @@ function productOf(
 			throw new Error(
 				"x86-64 code keeps every value in its frame slot; it takes no allocation mode",
 			);
-		// Baseline x86-64; a pack that pins newer CPU features may enable SSE4.1 later.
 		return {
 			kind,
 			pack,
@@ -1328,7 +1327,6 @@ function productOf(
 				...policy,
 				target: {
 					arch: "x86-64",
-					sse41: false,
 					...realmOption,
 					...(options.preciseRoots ? { preciseRoots: true } : {}),
 				},

@@ -91,7 +91,7 @@ export class ProgramHarness {
 	get target(): TargetOptions {
 		const realms = this.#pack.realmsEnabled ? { realms: true as const } : {};
 		if (this.#pack.target === "x86_64-unknown-linux-gnu")
-			return { arch: "x86-64", sse41: false, ...realms };
+			return { arch: "x86-64", ...realms };
 		if (this.#pack.target === "aarch64-unknown-linux-gnu")
 			return { arch: "arm64", format: "elf", ...realms };
 		return {

@@ -6372,7 +6372,7 @@ void mal_vm_prepare_callback(
             out->this_value = receiver;
             // A parameter without an argument is `undefined`, which is no Number.
             if (function->parameter_count <= arg_count &&
-                function->parameter_count <= MAL_COMPILED_REGISTER_ARGUMENTS)
+                function->parameter_count <= MAL_NUMBERS_ARGUMENTS)
                 out->numbers = function->numbers;
             if (function->takes_register_arguments) {
                 if (function->ignores_further_arguments &&

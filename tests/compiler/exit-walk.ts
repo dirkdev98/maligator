@@ -29,6 +29,7 @@ import { exitOf, publishesRoots } from "../../src/compiler/exits.ts";
 import { readMachO, relocationsOf } from "../../src/compiler/macho.ts";
 import { readElf } from "../../src/compiler/x64/elf.ts";
 import { disassemble } from "./x64-disassembler.ts";
+import type { Disassembly } from "./x64-disassembler.ts";
 
 /** One instruction, as far as it takes part in an exit. */
 interface Step {
@@ -144,6 +145,18 @@ function constant(register: number, value: bigint): ReadonlyArray<number> {
 	return [...new Uint32Array(asm.finish().code.slice().buffer)].toReversed();
 }
 
+/** Whether x64 code compares the VM's completion kind here, in memory or once it is loaded. */
+export function testsCompletion(
+	instructions: Disassembly["instructions"],
+	index: number,
+): boolean {
+	const { mnemonic, operands } = instructions[index]!;
+	const kind = "byte ptr [rbx]";
+	if (mnemonic !== "cmp" || Number(operands[1]) !== COMPLETION_THROW) return false;
+	const loaded = instructions[index - 1]?.operands;
+	return operands[0] === kind || (loaded?.[1] === kind && loaded[0] === operands[0]);
+}
+
 /** A constant above the signed range as objdump writes it. */
 const negativeHex = (value: bigint) => `-0x${(-BigInt.asIntN(64, value)).toString(16)}`;
 
@@ -161,6 +174,8 @@ function x64Code(object: Uint8Array): Code {
 	// The prologue names the position of the function itself.
 	const entry = instructions.find(({ operands }) => operands[0] === position);
 	const after = (at: number) => instructions[places.get(at)! + 1]?.offset ?? -1;
+	const small = (operand: string | undefined) =>
+		/^(0x)?[0-9a-f]+$/.test(operand ?? "") ? Number(operand) : undefined;
 	return {
 		places: [...places.keys()],
 		// A branch out of reach of the short form has an escape byte in front.
@@ -179,11 +194,12 @@ function x64Code(object: Uint8Array): Code {
 					roots: instructions[index - 1]!.mnemonic === "lea" ? "publish" : "withdraw",
 				};
 			if (operands[0] === position && instruction !== entry)
-				return { names: Number(operands[1]) };
+				return { names: small(operands[1]) ?? "passed" };
+			if (mnemonic === "mov" && operands[0] === "ecx" && small(operands[1]) !== undefined)
+				return { passes: small(operands[1])! };
 			if (operands[0] === shown && Number(operands[1]) === HIDDEN_FRAME >>> 0)
 				return { names: HIDDEN_FRAME };
-			if (mnemonic === "cmp" && operands[0] === "byte ptr [rbx]")
-				return { tests: "exception" };
+			if (testsCompletion(instructions, index)) return { tests: "exception" };
 			if (mnemonic === "test" && operands[0] === "al") return { tests: "flag" };
 			if (mnemonic === "call") {
 				const calls = symbols.get(after(at) - 4);

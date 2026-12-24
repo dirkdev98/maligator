@@ -13,20 +13,20 @@ import {
 } from "../../src/compiler/abi.ts";
 import { emitFamily } from "../../src/compiler/compile.ts";
 import type { EmittedFamily } from "../../src/compiler/compile.ts";
-import { exitOf } from "../../src/compiler/exits.ts";
 import { familyInputs, programScope, solveProgram } from "../../src/compiler/facts.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import {
 	Assembler,
-	memory,
+	Cc,
 	RAX,
 	RBP,
 	RBX,
 	RCX,
 	RDI,
 	RSP,
+	R12,
+	R13,
 } from "../../src/compiler/x64/assembler.ts";
-import type { X64Features } from "../../src/compiler/x64/codegen.ts";
 import { readElf, RelocationType, writeElfObject } from "../../src/compiler/x64/elf.ts";
 import { verifyX64Object } from "../../src/compiler/x64/verify.ts";
 import { analyzeProgram, repositoryRoot } from "./program.ts";
@@ -38,11 +38,6 @@ const elfName = (machO: string) => machO.replace(/^_/, "");
 const HELPER_NAMES = new Set(Object.values(HELPERS).map(elfName));
 const SITES = elfName(SITE_SYMBOL);
 const FRAMES = elfName(FRAMES_SYMBOL);
-const TRACELESS_HELPERS = new Set(
-	Object.values(HELPERS)
-		.filter((helper) => !exitOf(helper).traces)
-		.map(elfName),
-);
 const DEFINITION_SECTION = "mal_poc_defs";
 
 function fixture(directory: string): Record<string, string> {
@@ -268,6 +263,11 @@ count++
 console.log(mix(n, 3), mix(n / 3, -1), hash, flags, count, typeof missing, typeof n)
 `,
 	},
+	"reads that share the code of a miss": {
+		"main.js": `function sum(o) { return o.a + o.b + o.c + o.d + o.e + o.f }
+console.log(sum({ a: 1, b: 2, c: 3, d: 4, e: 5, f: Number(process.argv[2]) }))
+`,
+	},
 	"a frame past the unchecked stack margin": {
 		"main.js": `function table(k) { const values = [${Array.from({ length: 12_000 }, (_, index) => index).join(",")}]; return values[k % 7] }
 function deep(x) { return deep(x + 1) + table(x) }
@@ -282,7 +282,7 @@ interface Compiled {
 	readonly read: Disassembly;
 }
 
-function compileProgram(files: Record<string, string>, features: X64Features) {
+function compileProgram(files: Record<string, string>) {
 	const modules = analyzeProgram(new Map(Object.entries(files)), "main.js");
 	const program = solveProgram(
 		"main.js",
@@ -296,7 +296,7 @@ function compileProgram(files: Record<string, string>, features: X64Features) {
 				module,
 				summary.name,
 				familyInputs(module.outline, summary, false, programScope(program))!.inputs,
-				{ arch: "x86-64", ...features },
+				{ arch: "x86-64" },
 			),
 		),
 	);
@@ -364,11 +364,12 @@ const CONDITION_CODES = [
 	"le",
 	"g",
 ];
-const READS_ONLY = new Set(["cmp", "test", "ucomisd", "bt", "ud2", "nop"]);
+const READS_ONLY = new Set(["cmp", "test", "ucomisd", "bt"]);
 const WRITES_FIRST = new Set([
 	"mov",
 	"movabs",
 	"movzx",
+	"movsx",
 	"lea",
 	"add",
 	"sub",
@@ -381,9 +382,6 @@ const WRITES_FIRST = new Set([
 	"shl",
 	"shr",
 	"sar",
-	"bts",
-	"btr",
-	"btc",
 	"movsd",
 	"movapd",
 	"sqrtsd",
@@ -399,7 +397,12 @@ const WRITES_FIRST = new Set([
 	"movq",
 	"cvtsi2sd",
 	"cvttsd2si",
-	"roundsd",
+	"cvtss2sd",
+	"cvtsd2ss",
+	"movss",
+	"pcmpeqd",
+	"psllq",
+	"psrlq",
 	...CONDITION_CODES.flatMap((code) => [`set${code}`, `cmov${code}`]),
 ]);
 const IMPLICIT_WRITES: Record<string, ReadonlyArray<string>> = {
@@ -446,12 +449,17 @@ interface AbstractState {
 
 function walkPaths(read: Disassembly) {
 	const instructions = read.instructions;
+	const symbolCalls = new Set(
+		read.relocations.get(".text")?.map(({ offset }) => offset - 1),
+	);
 	const indexOf = new Map(
 		instructions.map((instruction, index) => [instruction.offset, index]),
 	);
 	const states = new Map<number, AbstractState>();
 	const calls: Array<{ offset: number; rsp: number }> = [];
 	const returns: Array<{ offset: number; state: AbstractState }> = [];
+	/** The stack depth and saved registers that a body the function calls itself starts with. */
+	const bodies: Array<AbstractState> = [];
 	const pending: Array<number> = [];
 	const clone = (state: AbstractState): AbstractState => ({
 		rsp: state.rsp,
@@ -507,17 +515,22 @@ function walkPaths(read: Disassembly) {
 		};
 		const successors: Array<number> = [];
 		if (mnemonic === "ret") {
-			returns.push({ offset, state });
+			const body = bodies.find(({ rsp }) => rsp === state.rsp);
+			if (body === undefined) returns.push({ offset, state });
+			else expect(state.registers).toEqual(body.registers);
 			continue;
 		}
 		if (mnemonic === "jmp") successors.push(instruction.target!);
 		else if (mnemonic.startsWith("j") && CONDITION_CODES.includes(mnemonic.slice(1)))
 			successors.push(instruction.target!, next!);
-		else if (mnemonic === "ud2") {
-			// no successor
-		} else {
+		else {
 			successors.push(next!);
-			if (mnemonic === "call") calls.push({ offset, rsp: state.rsp });
+			if (mnemonic === "call" && !symbolCalls.has(offset)) {
+				// The site goes on in its own state, which the body's return has to match.
+				const body = { ...clone(state), rsp: state.rsp - 8 };
+				bodies.push(body);
+				flow(instruction.target!, body);
+			} else if (mnemonic === "call") calls.push({ offset, rsp: state.rsp });
 			else if (mnemonic === "push") {
 				state.rsp -= 8;
 				const saved = value(first);
@@ -576,26 +589,16 @@ function walkPaths(read: Disassembly) {
 		}
 		for (const successor of successors) flow(successor, state);
 	}
-	return { calls, returns };
+	return { calls, returns, bodies };
 }
 
 describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 	const compiled: Array<Compiled> = [];
-	const roundingBuilds = new Map<boolean, ReadonlyArray<Compiled>>();
 
 	beforeAll(() => {
 		for (const [program, files] of Object.entries(PROGRAMS))
-			for (const family of compileProgram(files, { sse41: false }))
+			for (const family of compileProgram(files))
 				compiled.push({ program, family, read: disassembleCode(family.object) });
-		for (const sse41 of [false, true])
-			roundingBuilds.set(
-				sse41,
-				compileProgram(PROGRAMS["Math calls"]!, { sse41 }).map((family) => ({
-					program: "Math calls",
-					family,
-					read: disassembleCode(family.object),
-				})),
-			);
 	}, 120_000);
 
 	const familySymbols = (program: string) =>
@@ -610,12 +613,15 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 		for (const entry of compiled) {
 			const targets = familySymbols(entry.program);
 			const relocations = relocationsOf(entry, ".text");
-			const calls = entry.read.instructions.filter(
-				(instruction) => instruction.mnemonic === "call",
-			);
-			for (const call of calls) {
+			const starts = new Set(entry.read.instructions.map(({ offset }) => offset));
+			let symbolCalls = 0;
+			for (const call of entry.read.instructions) {
+				if (call.mnemonic !== "call") continue;
 				const field = nextOffset(entry.read, call) - 4;
 				const relocation = relocations.find((candidate) => candidate.offset === field);
+				// What several places of a function share, it calls itself.
+				if (relocation === undefined && starts.has(call.target!)) continue;
+				symbolCalls++;
 				if (
 					relocation?.type !== "R_X86_64_PLT32" ||
 					relocation.addend !== -4 ||
@@ -628,9 +634,9 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 			const plt = relocations.filter(
 				(relocation) => relocation.type === "R_X86_64_PLT32",
 			);
-			if (plt.length !== calls.length)
+			if (plt.length !== symbolCalls)
 				problems.push(
-					`${entry.family.symbol}: ${plt.length} PLT32 relocations for ${calls.length} calls`,
+					`${entry.family.symbol}: ${plt.length} PLT32 relocations for ${symbolCalls} calls`,
 				);
 		}
 		expect(problems).toEqual([]);
@@ -770,46 +776,6 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 		}
 	});
 
-	test("a call that may capture a stack trace first names its row of the position table in the frame record", () => {
-		const problems: Array<string> = [];
-		let named = 0;
-		for (const entry of compiled) {
-			const { rows } = positionTable(entry.family.object);
-			const relocations = relocationsOf(entry, ".text");
-			// Calls run in emission order from the store that names their position. A guarded
-			// call names it before it branches to an out-of-line call for a miss.
-			let position: number | undefined;
-			const branched = new Map<number, number>();
-			for (const instruction of entry.read.instructions) {
-				position = branched.get(instruction.offset) ?? position;
-				if (instruction.mnemonic.startsWith("j") && position !== undefined)
-					branched.set(instruction.target!, position);
-				if (
-					instruction.mnemonic === "mov" &&
-					instruction.operands[0] === "dword ptr [rbp - 0x4]"
-				) {
-					position = Number(instruction.operands[1]);
-					continue;
-				}
-				if (instruction.mnemonic !== "call") continue;
-				const field = nextOffset(entry.read, instruction) - 4;
-				const symbol = relocations.find(
-					(relocation) => relocation.offset === field,
-				)?.symbol;
-				if (symbol !== undefined && !TRACELESS_HELPERS.has(symbol)) {
-					if (position === undefined || !(position >= 0 && position <= rows))
-						problems.push(
-							`${entry.family.symbol}+${instruction.offset.toString(16)}: ${position}`,
-						);
-					else if (position > 0) named++;
-				}
-				position = undefined;
-			}
-		}
-		expect(problems).toEqual([]);
-		expect(named).toBeGreaterThan(0);
-	});
-
 	test("every call runs with RSP 16-byte aligned on every path", () => {
 		const misaligned = compiled.flatMap((entry) =>
 			walkPaths(entry.read)
@@ -842,51 +808,88 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 		expect(problems).toEqual([]);
 	});
 
-	test("Math rounding uses SSE4.1 roundsd only when the target has it", () => {
-		const uses = (sse41: boolean) =>
-			roundingBuilds
-				.get(sse41)!
-				.some((entry) =>
-					entry.read.instructions.some(
-						(instruction) => instruction.mnemonic === "roundsd",
-					),
-				);
-		expect(uses(false)).toBe(false);
-		expect(uses(true)).toBe(true);
+	test("the position table starts at a multiple of eight bytes, behind code that has every length", () => {
+		const padding = new Set<number>();
+		for (const { family, read } of compiled) {
+			const { start } = positionTable(family.object);
+			expect(start % 8).toBe(0);
+			const last = read.instructions.at(-1)!;
+			// Code ends with a return, which is one byte.
+			expect(last.mnemonic).toBe("ret");
+			padding.add(start - last.offset - 1);
+		}
+		expect(padding.size).toBeGreaterThan(1);
+	});
+
+	test("places of one function share the code of a miss, which it calls itself", () => {
+		const sharing = compiled.filter(
+			({ program }) => program === "reads that share the code of a miss",
+		);
+		expect(sharing.flatMap(({ read }) => walkPaths(read).bodies)).not.toEqual([]);
 	});
 });
 
-function verifierFixture() {
+type Step = (
+	asm: Assembler,
+	/** The label of each step. */
+	to: (step: string) => number,
+) => void;
+
+/**
+ * A function that saves two registers, calls a symbol and a body of its own, reads an
+ * argument from the stack and returns.
+ */
+const FUNCTION = {
+	entry: (asm) => asm.push(RBP),
+	setFrame: (asm) => asm.mov(64, RBP, RSP),
+	frame: (asm) => asm.aluImm("sub", 64, RSP, 64),
+	saveVm: (asm) => asm.storeAt(64, RSP, 16, RBX),
+	saveValue: (asm) => asm.storeAt(64, RSP, 24, R12),
+	vm: (asm) => asm.mov(64, RBX, RDI),
+	call: (asm) => asm.call("callee"),
+	address: (asm) => asm.leaSymbol(RCX, SITES, 0),
+	callShared: (asm, to) => asm.callLocal(to("shared")),
+	branch: (asm, to) => asm.jmp(to("incoming")),
+	incoming: (asm) => asm.loadAt(64, RAX, RBP, 24),
+	value: (asm) => asm.mov(64, R12, RAX),
+	read: (asm) => asm.loadAt(64, RAX, RSP, 32),
+	write: (asm) => asm.storeAt(64, RSP, 32, RAX),
+	register: (asm) => asm.mov(64, RAX, RCX),
+	clear: (asm) => asm.storeImmAt(64, RBP, FrameRecord.descriptor, 0),
+	restoreVm: (asm) => asm.loadAt(64, RBX, RSP, 16),
+	restoreValue: (asm) => asm.loadAt(64, R12, RSP, 24),
+	leave: (asm) => asm.leave(),
+	ret: (asm) => asm.ret(),
+	shared: (asm) => asm.loadAt(64, RAX, RSP, 40),
+	argument: (asm) => asm.storeAt(64, RSP, -24, RAX),
+	lower: (asm) => asm.aluImm("sub", 64, RSP, 24),
+	callFromShared: (asm) => asm.call("callee"),
+	raise: (asm) => asm.aluImm("add", 64, RSP, 24),
+	test: (asm) => asm.aluImm("cmp", 32, RAX, 1),
+	keep: (asm, to) => asm.jcc(Cc.ne, to("sharedReturn")),
+	drop: (asm) => asm.aluImm("add", 64, RSP, 8),
+	out: (asm, to) => asm.jmp(to("clear")),
+	sharedReturn: (asm) => asm.ret(),
+} satisfies Record<string, Step>;
+type FunctionStep = keyof typeof FUNCTION;
+
+/** The object of `FUNCTION` with other code in place of some of its steps. */
+function verifierFixture(
+	other: Partial<Record<FunctionStep, Step>> = {},
+	frameSize = 64,
+) {
 	const asm = new Assembler();
-	const incoming = asm.label();
-	const emit = (instruction: () => void) => {
-		const at = asm.offset;
-		instruction();
-		return at;
-	};
-	const at = {
-		entry: emit(() => asm.push(RBP)),
-		setFrame: emit(() => asm.mov(64, RBP, RSP)),
-		frame: emit(() => asm.aluImm("sub", 64, RSP, 32)),
-		save: emit(() => asm.mov(64, memory(RSP, 8), RBX)),
-		vm: emit(() => asm.mov(64, RBX, RDI)),
-		call: emit(() => asm.call("callee")),
-		address: emit(() => asm.leaSymbol(RCX, SITES, 0)),
-		branch: emit(() => asm.jmp(incoming)),
-		incoming: emit(() => {
-			asm.bind(incoming);
-			asm.load(64, RAX, memory(RBP, 16));
-		}),
-		entryState: emit(() => asm.load(64, RAX, memory(RBP, 24))),
-		read: emit(() => asm.load(64, RAX, memory(RSP, 16))),
-		register: emit(() => asm.mov(64, RAX, RCX)),
-		clear: emit(() => asm.storeImm(64, memory(RBP, FrameRecord.descriptor), 0)),
-		restore: emit(() => asm.load(64, RBX, memory(RSP, 8))),
-		leave: emit(() => asm.leave()),
-		ret: emit(() => asm.ret()),
-	};
+	const labels = new Map<string, number>(
+		Object.keys(FUNCTION).map((step) => [step, asm.label()]),
+	);
+	const at = {} as Record<FunctionStep, number>;
+	for (const step of Object.keys(FUNCTION) as Array<FunctionStep>) {
+		at[step] = asm.offset;
+		asm.bind(labels.get(step)!);
+		(other[step] ?? FUNCTION[step])(asm, (name) => labels.get(name)!);
+	}
 	const { code, relocations } = asm.finish();
-	const codeSize = code.length + 2;
+	const codeSize = Math.ceil(code.length / 8) * 8;
 	const text = new Uint8Array(codeSize + POSITION_ROW_SIZE);
 	text.set(code);
 	text.fill(0xcc, code.length, codeSize);
@@ -901,10 +904,7 @@ function verifierFixture() {
 		definition: { symbol: "definition", section: ELF_DEFINITION_SECTION },
 		sites: 8,
 		references: new Set(["callee"]),
-		frameSize: 32,
-		savedRbx: 8,
-		incomingCallee: true,
-		incomingEntryState: true,
+		frameSize,
 	};
 	const { bytes, textOffset, dataOffset } = writeElfObject({
 		text: { bytes: text, relocations },
@@ -993,8 +993,14 @@ test.each<[string, (fixture: VerifierFixture) => void, string]>([
 	[
 		"checks the text size including positions",
 		({ view, dataOffset, codeSize }) =>
-			view.setInt32(dataOffset + DefinitionField.positions, codeSize - 1, true),
+			view.setInt32(dataOffset + DefinitionField.positions, codeSize - 8, true),
 		"bytes for",
+	],
+	[
+		"requires the position table to be aligned",
+		({ view, dataOffset, codeSize }) =>
+			view.setInt32(dataOffset + DefinitionField.positions, codeSize - 1, true),
+		"misaligns its positions",
 	],
 	[
 		"checks the site section presence",
@@ -1111,7 +1117,7 @@ test.each<[string, (fixture: VerifierFixture) => void, string]>([
 	],
 	[
 		"rejects a truncated instruction",
-		({ writeCode, codeSize }) => writeCode(codeSize - 2, 0x66, 0x0f),
+		({ writeCode, at }) => writeCode(at.sharedReturn, 0xe9),
 		"truncated instruction",
 	],
 	[
@@ -1161,12 +1167,6 @@ test.each<[string, (fixture: VerifierFixture) => void, string]>([
 		"relocation type 1 in code",
 	],
 	[
-		"requires a call's displacement to be relocated",
-		({ view, sectionHeader }) =>
-			view.setUint32(sectionHeader(".rela.text") + 44, 0, true),
-		"has no PLT32 relocation",
-	],
-	[
 		"requires a relocated RIP-relative LEA",
 		({ writeCode, at }) => writeCode(at.address + 1, 0x8b),
 		"is not a relocated LEA",
@@ -1192,96 +1192,279 @@ test.each<[string, (fixture: VerifierFixture) => void, string]>([
 		({ writeCode, at }) => writeCode(at.call, 0xb8),
 		"a relocation is not on an instruction's displacement",
 	],
-	[
-		"requires the frame pointer prologue",
-		({ writeCode, at }) => writeCode(at.entry, 0x50),
-		"prologue does not set up the frame pointer",
-	],
-	[
-		"checks the total frame reservation",
-		({ writeCode, at }) => writeCode(at.frame + 3, 16),
-		"prologue reserves 16 bytes, expected 32",
-	],
-	[
-		"requires aligned frames",
-		({ writeCode, at, expected }) => {
-			expected.frameSize = 31;
-			writeCode(at.frame + 3, 31);
-		},
-		"frame size 31 breaks 16-byte stack alignment",
-	],
-	[
-		"requires the first frame store to save rbx",
-		({ writeCode, at }) => writeCode(at.save + 4, 0),
-		"rbx is not saved first",
-	],
-	[
-		"requires rbx to take the VM argument",
-		({ writeCode, at }) => writeCode(at.vm + 2, 0xc3),
-		"rbx does not take the VM",
-	],
-	[
-		"requires leave before return",
-		({ writeCode, at }) => {
-			writeCode(at.restore + 2, 0x44);
-			writeCode(at.leave, 0xc3);
-		},
-		"without the epilogue",
-	],
-	[
-		"requires restoring rbx in the epilogue",
-		({ writeCode, at }) => writeCode(at.restore + 2, 0x44),
-		"does not restore rbx",
-	],
-	[
-		"requires clearing the frame record",
-		({ writeCode, at }) => writeCode(at.clear + 4, 1),
-		"leaves its frame record",
-	],
-	[
-		"bounds frame pointer accesses",
-		({ writeCode, at }) => writeCode(at.incoming + 3, 8),
-		"outside the frame record",
-	],
-	[
-		"bounds stack pointer accesses",
-		({ writeCode, at }) => writeCode(at.read + 4, 32),
-		"reaches 40 of a 32-byte frame",
-	],
-	[
-		"rejects writes to rsp",
-		({ writeCode, at }) => writeCode(at.register + 2, 0xcc),
-		"RSP written",
-	],
-	[
-		"rejects other writes to rbx",
-		({ writeCode, at }) => writeCode(at.register + 2, 0xcb),
-		"rbx written",
-	],
-	[
-		"rejects writes to other callee-saved registers",
-		({ writeCode, at }) => writeCode(at.register + 2, 0xcd),
-		"callee-saved register 5 written",
-	],
-	[
-		"rejects restoring rbx outside the epilogue",
-		({ writeCode, at }) => writeCode(at.leave, 0x50),
-		"outside an epilogue",
-	],
-	[
-		"requires the incoming callee load",
-		({ writeCode, at }) => writeCode(at.incoming, 0x48, 0x83, 0xc0, 0),
-		"incoming callee load",
-	],
-	[
-		"requires the incoming entry state load",
-		({ at, writeCode }) => writeCode(at.entryState, 0x48, 0x83, 0xc0, 0),
-		"incoming entry state load",
-	],
 ])("the x64 verifier %s", (_rule, corrupt, error) => {
 	const fixture = verifierFixture();
 	corrupt(fixture);
 	expect(() => verifyX64Object(fixture.bytes, fixture.expected)).toThrow(error);
+});
+
+const nothing: Step = () => {};
+/** `step`, then `more`. */
+const and =
+	(step: FunctionStep, more: Step): Step =>
+	(asm, to) => {
+		FUNCTION[step](asm, to);
+		more(asm, to);
+	};
+const writeValue: Step = (asm) => asm.mov(64, R12, RAX);
+
+test.each<
+	[string, Partial<Record<FunctionStep, Step>>, error: string, frameSize?: number]
+>([
+	[
+		"another first instruction",
+		{ entry: (asm) => asm.push(RAX) },
+		"does not set up the frame pointer",
+	],
+	[
+		"a frame pointer that is not the stack pointer",
+		{ setFrame: (asm) => asm.mov(64, RBP, RDI) },
+		"does not set up the frame pointer",
+	],
+	[
+		"a frame of another size",
+		{ frame: (asm) => asm.aluImm("sub", 64, RSP, 16) },
+		"prologue reserves 16 bytes, expected 64",
+	],
+	["no frame", { frame: nothing }, "frame access at"],
+	[
+		"a frame that misaligns the stack",
+		{ frame: (asm) => asm.aluImm("sub", 64, RSP, 40) },
+		"frame size 40 breaks 16-byte stack alignment",
+		40,
+	],
+	[
+		"a frame that skips a page",
+		{ frame: (asm) => asm.aluImm("sub", 64, RSP, 8192) },
+		"skips a page of the stack",
+		8192,
+	],
+	[
+		"a page of the frame that nothing touches",
+		{
+			frame: (asm) => {
+				asm.aluImm("sub", 64, RSP, 4096);
+				asm.aluImm("sub", 64, RSP, 4096);
+			},
+		},
+		"skips a page of the stack",
+		8192,
+	],
+	["a VM register that is not saved", { saveVm: nothing }, "rbx is not saved"],
+	[
+		"a VM register without the VM",
+		{ vm: (asm) => asm.mov(64, RAX, RDI) },
+		"rbx does not take the VM",
+	],
+	[
+		"a VM register that takes what the prologue put in RDI",
+		{ saveValue: and("saveValue", (asm) => asm.mov(64, RDI, RAX)) },
+		"rbx does not take the VM",
+	],
+	[
+		"a register saved in the frame record",
+		{ saveValue: (asm) => asm.storeAt(64, RSP, 40, R12) },
+		"callee-saved register 12 written",
+	],
+	[
+		"a register saved among the arguments of a call",
+		{ saveValue: (asm) => asm.storeAt(64, RSP, 8, R12) },
+		"callee-saved register 12 written",
+	],
+	[
+		"a register written before it is saved",
+		{ saveValue: and("saveValue", nothing), saveVm: writeValue },
+		"callee-saved register 12 written",
+	],
+	[
+		"a register written that is not saved",
+		{ value: (asm) => asm.mov(64, R13, RAX) },
+		"callee-saved register 13 written",
+	],
+	[
+		"a register saved after a call",
+		{ saveValue: nothing, address: FUNCTION.saveValue },
+		"callee-saved register 12 written",
+	],
+	[
+		"a store over a saved register",
+		{ write: (asm) => asm.storeAt(32, RSP, 28, RAX) },
+		"over saved register 12",
+	],
+	["a register that is not restored", { restoreValue: nothing }, "restore register 12"],
+	["a VM register that is not restored", { restoreVm: nothing }, "restore register 3"],
+	[
+		"a register restored from another place",
+		{ restoreValue: (asm) => asm.loadAt(64, R12, RSP, 32) },
+		"more than restore registers",
+	],
+	[
+		"a call in an epilogue",
+		{ clear: and("clear", (asm) => asm.call("callee")) },
+		"more than restore registers",
+	],
+	["a frame record that stays", { clear: nothing }, "rbx written"],
+	[
+		"a frame record that stays, without registers to restore",
+		{ clear: nothing, restoreVm: nothing, restoreValue: nothing },
+		"leaves its frame record",
+	],
+	[
+		"a frame record that is written instead of cleared",
+		{ clear: (asm) => asm.storeImmAt(64, RBP, FrameRecord.descriptor, 1) },
+		"rbx written",
+	],
+	["a frame left without a return", { ret: nothing }, "does not return"],
+	[
+		"a return without the epilogue",
+		{ register: (asm) => asm.ret() },
+		"without the epilogue",
+	],
+	["a push", { register: (asm) => asm.push(RAX) }, "RSP written"],
+	[
+		"a moved stack pointer",
+		{ register: (asm) => asm.aluImm("sub", 64, RSP, 16) },
+		"RSP written",
+	],
+	[
+		"a stack pointer from a register",
+		{ register: (asm) => asm.mov(64, RSP, RCX) },
+		"RSP written",
+	],
+	[
+		"another value in the VM register",
+		{ register: (asm) => asm.mov(64, RBX, RCX) },
+		"rbx written",
+	],
+	[
+		"another value in the frame pointer",
+		{ register: (asm) => asm.mov(64, RBP, RCX) },
+		"rbp written",
+	],
+	[
+		"an access to the return address",
+		{ incoming: (asm) => asm.loadAt(64, RAX, RBP, 8) },
+		"outside the frame record",
+	],
+	[
+		"an access past the arguments on the stack",
+		{ incoming: (asm) => asm.loadAt(64, RAX, RBP, 32) },
+		"outside the frame record",
+	],
+	[
+		"half an argument on the stack",
+		{ incoming: (asm) => asm.loadAt(32, RAX, RBP, 24) },
+		"outside the frame record",
+	],
+	[
+		"an access across two arguments on the stack",
+		{ incoming: (asm) => asm.loadAt(64, RAX, RBP, 20) },
+		"outside the frame record",
+	],
+	[
+		"an address from the frame pointer",
+		{ incoming: (asm) => asm.leaAt(RAX, RBP, 16) },
+		"outside the frame record",
+	],
+	[
+		"an access past the frame",
+		{ read: (asm) => asm.loadAt(64, RAX, RSP, 64) },
+		"reaches 72 of a 64-byte frame",
+	],
+	[
+		"an access below the frame",
+		{ write: (asm) => asm.storeAt(64, RSP, -8, RAX) },
+		"reaches 0 of a 64-byte frame",
+	],
+	[
+		"a branch into an epilogue",
+		{ branch: (asm, to) => asm.jmp(to("restoreValue")) },
+		"enters a sequence",
+	],
+	[
+		"a branch into the prologue",
+		{ branch: (asm, to) => asm.jmp(to("saveValue")) },
+		"enters a sequence",
+	],
+	[
+		"a branch to the reservation of the frame",
+		{ branch: (asm, to) => asm.jmp(to("frame")) },
+		"to another part of the function",
+	],
+	[
+		"a branch into a shared body",
+		{ branch: (asm, to) => asm.jmp(to("argument")) },
+		"to another part of the function",
+	],
+	[
+		"a branch out of a shared body that keeps its return address",
+		{ keep: (asm, to) => asm.jcc(Cc.ne, to("clear")) },
+		"to another part of the function",
+	],
+	[
+		"a call of code in front of it",
+		{ register: (asm, to) => asm.callLocal(to("value")) },
+		"does not enter a body behind it",
+	],
+	[
+		"a call of code that other code runs into",
+		{ callShared: (asm, to) => asm.callLocal(to("register")) },
+		"code runs into the shared body",
+	],
+	[
+		"a shared body without a return",
+		{ keep: nothing, sharedReturn: nothing },
+		"does not return",
+	],
+	[
+		"a shared body that calls with a misaligned stack",
+		{ lower: nothing, raise: nothing },
+		"RSP misaligned",
+	],
+	[
+		"a shared body that moves the stack by an even number of words",
+		{ lower: (asm) => asm.aluImm("sub", 64, RSP, 32) },
+		"moves RSP by 32",
+	],
+	[
+		"a shared body that leaves its arguments below the stack",
+		{ lower: (asm) => asm.aluImm("sub", 64, RSP, 8) },
+		"moves RSP by 8",
+	],
+	[
+		"a shared body that does more on a moved stack than a call",
+		{ callFromShared: and("read", FUNCTION.callFromShared) },
+		"for something else than a call",
+	],
+	[
+		"a shared body that puts back another size",
+		{ raise: (asm) => asm.aluImm("add", 64, RSP, 8) },
+		"RSP is not put back",
+	],
+	[
+		"a shared body that drops its return address and stays",
+		{ out: nothing },
+		"drops its return address",
+	],
+	[
+		"a shared body that drops more than its return address",
+		{ drop: (asm) => asm.aluImm("add", 64, RSP, 16) },
+		"moves RSP by 16",
+	],
+	[
+		"a shared body that changes a saved register",
+		{ test: writeValue },
+		"callee-saved register 12 written",
+	],
+	["an epilogue in a shared body", { test: FUNCTION.clear }, "inside a shared body"],
+	[
+		"code that runs into its position table",
+		{ sharedReturn: and("sharedReturn", FUNCTION.register) },
+		"runs into the position table",
+	],
+])("the x64 verifier rejects %s", (_, other, error, frameSize) => {
+	const { bytes, expected } = verifierFixture(other, frameSize);
+	expect(() => verifyX64Object(bytes, expected)).toThrow(error);
 });
 
 test("ELF symbol values and signed relocation addends retain their high words", () => {

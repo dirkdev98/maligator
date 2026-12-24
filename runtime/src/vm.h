@@ -1008,15 +1008,17 @@ typedef MalValue (*MalCompiledFunction)(
 #endif
 
 /**
- * A function's entry whose two or three parameters are Numbers, and so is its result. They
- * are unboxed on arm64. On x86-64 they are boxed, in the registers that hold the arguments
- * of any other entry.
+ * A function's entry whose two or three parameters are Numbers, and so is its result, all of
+ * them unboxed. `MAL_NUMBERS_ARGUMENTS` is the most it takes, or zero where compiled code has
+ * no such entry.
  */
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__x86_64__)
+#define MAL_NUMBERS_ARGUMENTS 3
 typedef f64 (*MalNumbersFunction)(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target,
     MalEnv *env, MalValue callee, void *entry_state, f64 first, f64 second, f64 third);
 #else
+#define MAL_NUMBERS_ARGUMENTS 0
 typedef MalCompiledFunction MalNumbersFunction;
 #endif
 

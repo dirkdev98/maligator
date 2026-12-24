@@ -252,7 +252,7 @@ describe("one computation serves every reader of a revision", () => {
 });
 
 describe("a revision that reaches the next consumer unchanged keeps its answers", () => {
-	const X64: TargetOptions = { arch: "x86-64", sse41: true };
+	const X64: TargetOptions = { arch: "x86-64" };
 	const emit = (module: AnalyzedModule, name: string, target: TargetOptions) => {
 		const summary = module.outline.families.find((entry) => entry.name === name)!;
 		return sha256(
@@ -1020,7 +1020,7 @@ export class Pair {
 
 	test.each<[string, TargetOptions]>([
 		["arm64", ARM64],
-		["x64", { arch: "x86-64", sse41: true }],
+		["x64", { arch: "x86-64" }],
 	])("give the same %s code when the worker dropped them", (_, target) => {
 		const compiled = () => {
 			const module = lower(JOINED);

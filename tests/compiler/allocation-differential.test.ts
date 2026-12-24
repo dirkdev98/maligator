@@ -407,6 +407,28 @@ describe.skipIf(!buildsNative)("mutable primordials", () => {
 		expect(run(runner, [image]), "portable").toEqual(node);
 	});
 
+	test("the operands of a replaced Math function survive collections in its call", () => {
+		const { space, image, ...executables } = buildAll(
+			`
+			const make = (x) => ({ x })
+			const pick = (a, b) => Math.max(make(a), make(b))
+			console.log(pick(1, 2))
+			Math.max = (a, b) => ({ sum: a.x + b.x })
+			console.log(pick(1, 2).sum)
+		`,
+			undefined,
+			mutablePack,
+			true,
+		);
+		const runner = runnerForImage(mutableRunners, readFileSync(image));
+		const node = run(process.execPath, [space.entry]);
+		expect(node.status).toBe(0);
+		const collecting = { MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" };
+		for (const [mode, executable] of Object.entries(executables))
+			expect(run(executable, [], collecting), mode).toEqual(node);
+		expect(run(runner, [image], collecting), "portable").toEqual(node);
+	});
+
 	test("keeps locked and mutable products distinct across rebuilds", () => {
 		const space = workspace(`
 			try { globalThis.Number = () => "Juniper" } catch {}
@@ -675,6 +697,18 @@ for (let value = -4; value <= 4; value += 4) {
 
 	test("int32 and double operators, overflow, -0 and Math calls agree", () => {
 		agreeWithNode(NUMBERS);
+	});
+
+	test("a call leaves what the caller was called with alone, whatever the callee writes", () => {
+		agreeWithNode(
+			`
+function count() { return arguments.length; }
+function both(first) { const inner = count(); return arguments.length * 10 + inner + first; }
+console.log(both(1, 2, 3), both(1), both(0, 1, 2, 3, 4, 5));
+`,
+			undefined,
+			[[]],
+		);
 	});
 
 	test("loops agree whose bounds stay unknown, and counters that stop at the end of int32 or pass it", () => {
