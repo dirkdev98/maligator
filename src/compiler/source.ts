@@ -2600,6 +2600,13 @@ export function analyzeModule(
 					RUNTIME[a]?.name === "importModuleRequest")
 			) {
 				useGlobal("import.meta", false);
+				// The request finds a built-in only among those the program installs.
+				const source = ir.operands[ir.b[index]!]!;
+				if (ir.op[source] === Op.String) {
+					const specifier = canonicalHostSpecifier(ir.names[ir.a[source]!]!);
+					if (hostImportSlot(specifier, NODE_HOST_NAMESPACE) >= 0)
+						useGlobal(hostImportKey(specifier, NODE_HOST_NAMESPACE), false);
+				}
 			} else if (op === Op.Runtime && RUNTIME[a]?.name === "jsonModule") {
 				useGlobal("JSON", false);
 			} else if (op === Op.Runtime && RUNTIME[a]?.name === "newDisposeCapability") {

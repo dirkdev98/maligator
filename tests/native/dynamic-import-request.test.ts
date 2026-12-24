@@ -302,3 +302,14 @@ it("defers synchronous evaluation until an export is read", () => {
 		`import defer * as ns from "./lazy.mjs"; ${observe}`,
 	);
 }, 300_000);
+
+it("loads a built-in that only an import with options names", () => {
+	compareImport(
+		"dynamic-import-builtin-options",
+		`const process = await import("node:process", {});
+const { sep } = await import("path", { with: {} });
+console.log(typeof process.cwd, sep);
+`,
+		{},
+	);
+}, 300_000);
