@@ -107,6 +107,12 @@ async function timeout(mode) {
 		});
 		req.end();
 	});
+	await trace("end-after-destroy", {}, (req, record) => {
+		req.flushHeaders();
+		req.destroy(reason);
+		req.end(() => record("end-callback"));
+		record(`ended ${req.writableEnded} ${req.writableFinished}`);
+	});
 	for (const mode of ["option", "before", "after"]) await timeout(mode);
 	await trace("timeout-destroy", { timeout: 30 }, (req, record) => {
 		req.once("timeout", () => {

@@ -311,6 +311,66 @@ const scenarios = {
 				socket.destroy();
 				await once(socket, "close");
 			},
+			async clientGivenUp(port) {
+				const reason = new Error("given up");
+				for (const [name, giveUp] of [
+					["destroy", (request) => request.destroy()],
+					["destroy with a reason", (request) => request.destroy(reason)],
+					["abort", (request) => request.abort()],
+				])
+					for (const sent of [true, false]) {
+						const request = ask(port, "plain");
+						request.on("error", (error) => log("request error", error.message));
+						if (sent) request.end();
+						else request.flushHeaders();
+						const socket = await new Promise((done) =>
+							request.on(kind, (_, given) => {
+								given.on("error", (error) => log("socket error", error.message));
+								giveUp(request);
+								log(name, sent, request.destroyed, given.destroyed);
+								done(given);
+							}),
+						);
+						if (!socket.destroyed) {
+							socket.write("mine");
+							log(String((await once(socket, "data"))[0]));
+							socket.destroy();
+						}
+						await once(socket, "close");
+					}
+			},
+			async clientLateWrite(port) {
+				const moments = {
+					listener: (act) => act(),
+					microtask: (act) => Promise.resolve().then(act),
+					tick: (act) => process.nextTick(act),
+					later: (act) => setTimeout(act, 4),
+				};
+				for (const [moment, schedule] of Object.entries(moments))
+					for (const action of ["write", "chunked write", "end"]) {
+						const request = ask(port, "plain");
+						if (action === "chunked write")
+							request.setHeader("Transfer-Encoding", "chunked");
+						const lines = [];
+						request.on("close", () => lines.push("close"));
+						request.flushHeaders();
+						const socket = await new Promise((done) =>
+							request.on(kind, (_, given) => {
+								schedule(() => {
+									if (action === "end") request.end();
+									else
+										lines.push(request.write("late", (error) => lines.push(error?.code)));
+									lines.push(request.writableEnded);
+								});
+								done(given);
+							}),
+						);
+						await later(12);
+						log(moment, action, lines.join(), socket.destroyed);
+						socket.destroy();
+						await once(socket, "close");
+					}
+			},
 			async clientUnheard(port) {
 				const request = ask(port, "plain");
 				const trace = [];

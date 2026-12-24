@@ -8,6 +8,10 @@ console.log([undefined, 3456, bigint, null].toLocaleString(locale, options));
 console.log(new Uint16Array([3456, 789]).toLocaleString(locale, options));
 console.log(new BigInt64Array([9007199254740993n]).toLocaleString(locale, options));
 
+const nested = [1234];
+nested.push(nested, { toLocaleString: () => `joined ${nested.join()}` });
+console.log(nested.toLocaleString(locale), nested.toLocaleString(locale));
+
 const report = function (actualLocale, actualOptions) {
 	return [
 		arguments.length,

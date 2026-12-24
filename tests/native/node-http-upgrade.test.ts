@@ -68,6 +68,11 @@ const behaviors = [
 	["serverBulk", "carries large transfers both ways under backpressure"],
 	["clientSplit", "gives a client listener every byte after the head"],
 	["clientSocket", "gives the client listener req.socket itself as an ordinary socket"],
+	[
+		"clientGivenUp",
+		"keeps the socket when the listener gives up a request that was sent",
+	],
+	["clientLateWrite", "reports a request write after the connection was handed over"],
 	["clientUnheard", "closes the connection when the client does not listen"],
 	["clientRefused", "reports a refusal as Node does for each method"],
 	["clientThrows", "leaves the client socket open when the listener throws"],

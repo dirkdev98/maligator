@@ -4755,11 +4755,36 @@ static void http_client_uncork(MalNodeHttpClientState *state) {
     state->corked_write_bytes = 0;
 }
 
+/** The connection went to a listener before the tick that would have sent these writes. */
+static void http_client_fail_corked(MalVm *vm, MalNodeHttpClientState *state) {
+    MalNodeHttpResponseWrite *write = state->cork_start;
+    state->cork_start = nullptr;
+    // Only a chunked request holds its writes for the tick in Node; others lose theirs in silence.
+    if (!state->request_chunked) return;
+    MalValue error = http_client_coded_error(
+        vm, "Cannot call write after a stream was destroyed", "ERR_STREAM_DESTROYED");
+    MalRootSpan root;
+    mal_gc_root(&root, &error, 1);
+    for (; write != nullptr; write = write->next) {
+        if (mal_value_is_undefined(write->callback)) continue;
+        MalAsyncContextScope scope;
+        mal_async_context_scope_enter(vm, &scope, write->async_context);
+        http_enqueue_callback_error(vm, write->callback, error);
+        mal_async_context_scope_exit(vm, &scope);
+        write->callback = mal_value_new_undefined();
+    }
+    mal_gc_unroot(&root);
+}
+
 static void http_client_uncork_job(MalVm *vm, void *data, MalValue request, bool rejected) {
     (void) data; (void) rejected;
     MalNodeHttpClientState *state = http_client_state(request);
     // An explicit cork() holds the writes until its uncork().
     if (state == nullptr || state->cork_start == nullptr || state->corked > 0) return;
+    if (state->upgraded && state->released) {
+        http_client_fail_corked(vm, state);
+        return;
+    }
     http_client_uncork(state);
     if (http_client_pump(vm, state)) http_client_maybe_drain(vm, state);
 }
@@ -4773,7 +4798,9 @@ static void http_client_release_corked(MalVm *vm, MalNodeHttpClientState *state)
 
 static MalValue http_client_write(
     MalVm *vm, MalNodeHttpClientState *state, const MalValue *args, i32 argc) {
-    if (state->cancelled) return http_outgoing_destroyed_body(vm, state->request, args, argc, false);
+    if (state->cancelled || (state->upgraded && state->released
+            && mal_value_is_truthy(http_agent_field(vm, state->request, "destroyed"))))
+        return http_outgoing_destroyed_body(vm, state->request, args, argc, false);
     if (state->ending || state->ended) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "write after end");
         return mal_value_new_boolean(false);
@@ -6068,6 +6095,8 @@ static MalValue http_client_end(
     MalVm *vm, MalNodeHttpClientState *state, const MalValue *args, i32 argc) {
     MalValue receiver = state->request;
     if (state->cancelled) {
+        http_define(vm, receiver, "finished", mal_value_new_boolean(true));
+        http_define(vm, receiver, "writableEnded", mal_value_new_boolean(true));
         return receiver;
     }
     bool sole_callback = argc == 1 && mal_value_is_callable(args[0]);
@@ -7313,6 +7342,8 @@ static MalValue http_outgoing_destroyed_body(
     if (!mal_vm_get_static(vm, receiver, (const byte *) "finished", &finished))
         return mal_value_new_undefined();
     if (!end) return http_write_destroyed(vm, args, argc, mal_value_is_truthy(finished));
+    http_define(vm, receiver, "finished", mal_value_new_boolean(true));
+    http_define(vm, receiver, "writableEnded", mal_value_new_boolean(true));
     MalValue callback = argc > 0 && mal_value_is_callable(args[argc - 1]) ? args[argc - 1] : mal_value_new_undefined();
     bool chunk = argc > 0 && !mal_value_is_callable(args[0]) && mal_value_is_truthy(args[0]);
     // Node's end(chunk) on a finished, destroyed message drops the callback.
@@ -11877,6 +11908,8 @@ static void http_upgrade_request(
 static void http_client_destroy_upgraded(MalVm *vm, MalValue request, const MalValue *args, i32 argc) {
     if (mal_value_is_truthy(http_agent_field(vm, request, "destroyed"))) return;
     http_put(vm, request, "destroyed", mal_value_new_boolean(true));
+    // A request that was sent in full has nothing left to give up: the socket is its owner's.
+    if (mal_value_is_truthy(http_agent_field(vm, request, "writableFinished"))) return;
     http_call_method(vm, http_agent_field(vm, request, "socket"), "destroy", args, argc > 0 ? 1 : 0);
 }
 

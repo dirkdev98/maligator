@@ -3346,6 +3346,14 @@ done:
     return ret;
 }
 
+static bool mal_builtin_array_join_is_active(MalVm *vm, const MalObject *receiver) {
+    for (MalArrayJoinFrame *active = vm->array_join_frames;
+         active != nullptr; active = active->previous) {
+        if (active->receiver == receiver) return true;
+    }
+    return false;
+}
+
 static MalValue mal_builtin_array_join(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     // Intentionally generic: O = ToObject(this), len = LengthOfArrayLike(O).
     if (!mal_builtin_array_to_object(vm, &this_value)) {
@@ -3368,11 +3376,8 @@ static MalValue mal_builtin_array_join(MalVm *vm, MalValue this_value, const Mal
     if (separator == nullptr) separator = mal_intrinsic_static_ascii(vm, ",");
 
     MalObject *receiver = mal_value_to_object(this_value);
-    for (MalArrayJoinFrame *active = vm->array_join_frames;
-         active != nullptr; active = active->previous) {
-        if (active->receiver == receiver) {
-            return mal_value_from_string(mal_intrinsic_ascii(vm, ""));
-        }
+    if (mal_builtin_array_join_is_active(vm, receiver)) {
+        return mal_value_from_string(mal_intrinsic_ascii(vm, ""));
     }
 
     MalArrayJoinFrame frame = {
@@ -5172,6 +5177,12 @@ static MalValue mal_builtin_array_to_locale_string(MalVm *vm, MalValue this_valu
     if (!mal_builtin_array_this_length(vm, this_value, &length)) {
         goto done;
     }
+    // An array inside itself comes out empty, also with join() between the two.
+    MalObject *receiver = mal_value_to_object(this_value);
+    if (mal_builtin_array_join_is_active(vm, receiver)) {
+        ret = mal_value_from_string(mal_intrinsic_ascii(vm, ""));
+        goto done;
+    }
 
     MalString *separator = mal_intrinsic_ascii(vm, ",");
     if (length == 0) {
@@ -5186,6 +5197,8 @@ static MalValue mal_builtin_array_to_locale_string(MalVm *vm, MalValue this_valu
         goto done;
     }
     mal_gc_native_rooted_begin(vm);
+    MalArrayJoinFrame frame = {.receiver = receiver, .previous = vm->array_join_frames};
+    vm->array_join_frames = &frame;
 
     for (u32 index = 0; index < length; index++) {
         MalValue element = mal_builtin_array_get(vm, this_value, index);
@@ -5226,6 +5239,7 @@ static MalValue mal_builtin_array_to_locale_string(MalVm *vm, MalValue this_valu
     }
     ret = mal_value_from_string(result);
 parts_done:
+    vm->array_join_frames = frame.previous;
     mal_gc_native_rooted_end(vm);
     mal_rooted_string_parts_dispose(&parts);
 done:
