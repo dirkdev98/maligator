@@ -55,6 +55,9 @@ const nativeTarget = nativeRustTarget(process.platform, process.arch);
 export const hostTarget = PACK_TARGETS.find((target) => target === nativeTarget);
 
 export const buildsNative = hostTarget !== undefined;
+/** Whether a pack of the host can hold the compiler that `eval` needs. */
+export const evaluatesSource =
+	hostTarget !== undefined && supportsRuntimeCompiler(hostTarget, sanitizerMode());
 /** Whether the host runs arm64 code, which can take the few registers of x86-64. */
 export const buildsNarrow = buildsNative && hostTarget !== "x86_64-unknown-linux-gnu";
 

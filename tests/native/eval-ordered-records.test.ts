@@ -1,10 +1,11 @@
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { sanitizerMode } from "../../src/build-flags.ts";
 import { runToStdout, STRESS_ENV } from "../../src/test-harness.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 import {
 	evalProgram,
-	hostTarget,
+	evaluatesSource,
 	prepareHostPack,
 	removeProjects,
 } from "../poc/support.ts";
@@ -25,15 +26,13 @@ expected.proxyLookup = [
 	],
 ];
 
-describe
-	.skipIf(hostTarget !== "aarch64-apple-darwin")
-	.each(["conservative", "precise"] as const)(
+describe.skipIf(!evaluatesSource).each(["conservative", "precise"] as const)(
 	"ordered eval records with %s roots",
 	(nativeStackRoots) => {
 		const outputs: Array<Record<string, unknown>> = [];
 		afterAll(removeProjects);
 		beforeAll(() => {
-			const sanitizer = process.env.MAL_UBSAN === "1" ? "ubsan" : "none";
+			const sanitizer = sanitizerMode();
 			const pack = prepareHostPack({
 				sanitizer,
 				primordials: "mutable",

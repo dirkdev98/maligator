@@ -12,16 +12,14 @@ import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { writeGraph } from "../../bench/poc/scaling/graph.ts";
 import { startDevelopmentDriver } from "../../scripts/development-driver.ts";
-import { sanitizerMode } from "../../src/build-flags.ts";
 import {
 	COMPILER_STORE_DIRECTORY,
 	maligatorCacheDirectory,
 } from "../../src/cache-root.ts";
-import { supportsRuntimeCompiler } from "../../src/driver/pack.ts";
 import { sha256 } from "../../src/store/store.ts";
 import {
 	buildsNative,
-	hostTarget,
+	evaluatesSource,
 	prepareHostPack,
 	removeProjects,
 	scratchRoot,
@@ -79,9 +77,6 @@ function buildOutputs(root: string): Array<string> {
 }
 
 const PARALLEL_GRAPH = { leaves: 2048, modules: 64, terms: 8, variant: "wide" } as const;
-
-const runtimeEvalHost =
-	hostTarget !== undefined && supportsRuntimeCompiler(hostTarget, sanitizerMode());
 
 const EVAL_PROGRAM = {
 	"main.mjs":
@@ -237,7 +232,7 @@ describe.skipIf(!buildsNative)("maligator application commands", () => {
 		BUILD_TIMEOUT_MS,
 	);
 
-	test.skipIf(!runtimeEvalHost)(
+	test.skipIf(!evaluatesSource)(
 		"build links the runtime compiler only for engine.eval: true and exposes ShadowRealm only for engine.realms",
 		() => {
 			const root = projectWith(EVAL_PROGRAM);
@@ -266,7 +261,7 @@ describe.skipIf(!buildsNative)("maligator application commands", () => {
 		PREPARE_TIMEOUT_MS,
 	);
 
-	test.skipIf(!runtimeEvalHost)(
+	test.skipIf(!evaluatesSource)(
 		"eval runs in workers of both APIs, each against its own global",
 		() => {
 			const root = projectWith(EVAL_WORKERS);
