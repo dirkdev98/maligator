@@ -115,7 +115,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
  * `Math` and every builtin it protects, such as `Math.sqrt`, is the realm's own.
  * It never returns to that value once broken.
  */
-#define MAL_POC_VM_PRIMORDIAL_EPOCH_OFFSET 110656
+#define MAL_POC_VM_PRIMORDIAL_EPOCH_OFFSET 110648
 #define MAL_POC_SEMANTIC_EPOCH_INITIAL 1
 
 /*
@@ -164,7 +164,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_VM_ARRAY_PROTOTYPE_OFFSET 56080
 #define MAL_POC_VM_ARRAY_PUSH_OFFSET 56096
 #define MAL_POC_VM_ARRAY_POP_OFFSET 58848
-#define MAL_POC_VM_ARRAY_ELEMENTS_EPOCH_OFFSET 110592
+#define MAL_POC_VM_ARRAY_ELEMENTS_EPOCH_OFFSET 110584
 #define MAL_POC_OBJECT_PROTOTYPE_OFFSET 16
 #define MAL_POC_ARRAY_LENGTH_OFFSET 32
 #define MAL_POC_ARRAY_CAPACITY_OFFSET 36
@@ -211,7 +211,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_CACHE_RECEIVER_TYPE_OFFSET 68
 #define MAL_POC_CACHE_MODE_INHERITED_VALUE 1
 #define MAL_POC_CACHE_MODE_WATCHED_VALUE 15
-#define MAL_POC_VM_WATCHED_METHODS_EPOCH_OFFSET 110608
+#define MAL_POC_VM_WATCHED_METHODS_EPOCH_OFFSET 110600
 #define MAL_POC_CACHE_MODE_SHAPE 0
 
 /*

@@ -1,0 +1,2097 @@
+import { FamilyAnalysis } from "./analysis.ts";
+import { EXPORTS, importOf, Root, rootOf, stepOf } from "./calls.ts";
+import type { Declaration, Origin } from "./calls.ts";
+import { CommonJSParameter, COMMONJS_WRAPPER } from "./graph.ts";
+import {
+	forEachRead,
+	forEachValueOperand,
+	GlobalRead,
+	indexPhis,
+	indexTakers,
+	indexUses,
+	isBinary,
+	Op,
+} from "./ir.ts";
+import type { FamilyIr, OperandSlot, PhiIndex, TakerIndex, UseIndex } from "./ir.ts";
+import { isBinding, localeMethods, mayNameLocaleMethod } from "./locale-methods.ts";
+import { GLOBAL_OBJECT } from "./member-installers.ts";
+import {
+	canonicalHostSpecifier,
+	hostImportSlot,
+	NODE_HOST_NAMESPACE,
+	sourceNodeModule,
+} from "./node-host.ts";
+import { Known, UNKNOWN } from "./origins.ts";
+import type { Found } from "./origins.ts";
+import { runtime } from "./runtime-operations.ts";
+import { kindsByOperation } from "./types.ts";
+import { ANY, Type } from "./value-types.ts";
+
+/**
+ * Where the global object and `Intl` go, so that a program links only what it can read
+ * of them.
+ *
+ * Each declaration describes its own part once, from its optimized SSA: what it does with
+ * the object where it obtains it, and what it would do with a value that reaches it from
+ * another declaration or module. `global-reach.ts` joins those descriptions. Unlike the
+ * candidates of `calls.ts`, which generated code checks, nothing checks these answers at
+ * run time, so a use nobody described always counts as one that lets the value escape.
+ */
+
+/** Line and column of a use, counted from the origin of its declaration. */
+export type At = readonly [family: string, line: number, column: number];
+
+/** The name under which a CommonJS module stores a value that replaces its exports. */
+export const WHOLE = "";
+/** The name that stands for every symbol. */
+export const SYMBOL_NAME = "@@";
+/** The method name that stands for one nobody knows. */
+export const ANY_METHOD = "*";
+
+/** What happens to a value; zero when it can end up anywhere. */
+export type Uses = ReadonlyArray<Use> | 0;
+
+export type Use =
+	/** The names in `name` are read or written, and what a read gives can end up anywhere. */
+	| readonly [kind: ".", name: string, result: Uses]
+	/** A method of that name is called on it, which gets it as `this`. */
+	| readonly [kind: "(", name: string]
+	/** A read or write whose key the program decides. */
+	| readonly [kind: "[", key: Found, at?: At]
+	/** Something is stored under a name. */
+	| readonly [kind: "=", name: string, value: Found]
+	| readonly [kind: "call", args: ReadonlyArray<Found>, result: Uses]
+	| readonly [
+			kind: "argument",
+			index: number,
+			callee: Found,
+			args: ReadonlyArray<Found>,
+			/** Whether anything uses the result, which for some built-ins is their first argument. */
+			result: boolean,
+			at?: At,
+	  ]
+	| readonly [kind: "this", callee: Found, at?: At]
+	/** It is stored in a cell, exported or returned. */
+	| readonly [kind: ">", place: Place, at?: At]
+	| readonly [kind: "!", why: string, at?: At];
+
+/**
+ * Where a value waits for other declarations to read it: an `Origin` for bindings,
+ * imports, `require` results and exports, or `RETURNED` and the function.
+ */
+export type Place = string;
+export const RETURNED = "return ";
+/** The global object as the place that holds a value, where any code can find it. */
+const STORED_GLOBALLY: Place = Known.global;
+
+/** What a function that other declarations can name does with what they pass it. */
+export interface FunctionFlow {
+	/** Per parameter it reads. A missing entry past the end reads as an unread one. */
+	readonly parameters?: ReadonlyArray<Uses>;
+	/** It reads its arguments as a list from this index on. */
+	readonly rest?: number;
+	readonly receiver?: Uses;
+	/** What its own declaration does with the function itself. */
+	readonly self?: Uses;
+}
+
+export interface ValueFlow {
+	/** What becomes of the objects where this declaration obtains them. */
+	readonly global?: ReadonlyArray<Use>;
+	readonly intl?: ReadonlyArray<Use>;
+	/** What it does with values that come from elsewhere, by place. */
+	readonly reads?: Readonly<Record<Place, Uses>>;
+	/** Calls of a method by a computed name, when other declarations tell what it can be. */
+	readonly methods?: ReadonlyArray<readonly [receiver: Found, key: Found, at: At]>;
+	/** What it stores in the cells of the module. */
+	readonly stores?: Readonly<Record<Place, Found>>;
+	readonly functions?: Readonly<Record<string, FunctionFlow>>;
+	/**
+	 * It gets hold of modules without naming them: `own` those that it names elsewhere,
+	 * which are all that a computed `require` finds, or `any` through `require.cache` and
+	 * the links between CommonJS modules.
+	 */
+	readonly loads?: "own" | "any";
+}
+
+/** A use of one of the objects by itself, for `languageMembers` and the globals. */
+export interface NamedUse {
+	/** Null when nothing limits what is read. */
+	readonly name: string | null;
+	readonly family: string;
+	readonly index: number;
+	readonly why?: string;
+}
+
+export interface DescribedFlow {
+	readonly flow: ValueFlow | undefined;
+	readonly global: ReadonlyArray<NamedUse>;
+	readonly intl: ReadonlyArray<NamedUse>;
+	/** The locale methods that calls by a computed name can reach. */
+	readonly methods: ReadonlyArray<NamedUse>;
+}
+
+/** The names of the global object under which it holds itself. */
+const ITSELF: ReadonlySet<string> = new Set(["globalThis", "global"]);
+export function namesGlobalObject(name: string): boolean {
+	return ITSELF.has(name);
+}
+/** What of the global object is followed further. */
+function isFollowed(name: string): boolean {
+	return name === "Intl" || ITSELF.has(name);
+}
+
+const Runtime = {
+	argumentsObject: runtime("argumentsObject"),
+	assignContext: runtime("assignContext"),
+	callSpread: runtime("callSpread"),
+	construct: runtime("construct"),
+	copyContext: runtime("copyContext"),
+	deleteGlobal: runtime("deleteGlobal"),
+	deleteProperty: runtime("deleteProperty"),
+	directEval: runtime("directEval"),
+	getIterator: runtime("getIterator"),
+	getPrototype: runtime("getPrototype"),
+	globalObject: runtime("globalObject"),
+	hasProperty: runtime("hasProperty"),
+	initializeContext: runtime("initializeContext"),
+	instanceOf: runtime("instanceOf"),
+	iteratorStep: runtime("iteratorStep"),
+	key: runtime("key"),
+	newContext: runtime("newContext"),
+	rawContext: runtime("rawContext"),
+	readContext: runtime("readContext"),
+	requireCommonJS: runtime("requireCommonJS"),
+	requireDestructurable: runtime("requireDestructurable"),
+	requireThis: runtime("requireThis"),
+	sloppyThis: runtime("sloppyThis"),
+	templateConcat: runtime("templateConcat"),
+	snapshotCommonJSExport: runtime("snapshotCommonJSExport"),
+} as const;
+
+/** Built-in functions that read or write one named property of their first argument. */
+export const KEYED: ReadonlyMap<string, "read" | "define" | "set"> = new Map([
+	["Object.defineProperty", "define"],
+	["Object.getOwnPropertyDescriptor", "read"],
+	["Object.hasOwn", "read"],
+	["Reflect.defineProperty", "define"],
+	["Reflect.deleteProperty", "read"],
+	["Reflect.get", "read"],
+	["Reflect.getOwnPropertyDescriptor", "read"],
+	["Reflect.has", "read"],
+	["Reflect.set", "set"],
+]);
+
+/** Built-in functions that write to their first argument and return it. */
+export const RETURNS_TARGET: ReadonlySet<string> = new Set([
+	"Object.assign",
+	"Object.defineProperty",
+]);
+
+/** Built-in functions that read no property of their argument and don't pass it on. */
+export const HARMLESS: ReadonlySet<string> = new Set([
+	"Array.isArray",
+	"Boolean",
+	"Object.getPrototypeOf",
+	"Object.is",
+	"Object.isExtensible",
+	"Reflect.getPrototypeOf",
+	"Reflect.isExtensible",
+]);
+
+/** The methods every object inherits: what they read of their receiver. */
+const INHERITED: ReadonlyMap<string, "nothing" | "key" | "all"> = new Map([
+	["__defineGetter__", "all"],
+	["__defineSetter__", "all"],
+	["__lookupGetter__", "all"],
+	["__lookupSetter__", "all"],
+	["hasOwnProperty", "key"],
+	["isPrototypeOf", "nothing"],
+	["propertyIsEnumerable", "key"],
+	["toString", "nothing"],
+	["valueOf", "all"],
+]);
+
+/** What `FlowReader` does with an operation when it scans a function. */
+const Scan = { skip: 0, collect: 1, share: 2, input: 3, runtime: 4 } as const;
+const SCANNED = new Uint8Array(256);
+for (const op of [
+	Op.Global,
+	Op.GetElement,
+	Op.SetGlobal,
+	Op.Closure,
+	Op.Invocation,
+	Op.FunctionValue,
+	Op.Call,
+	Op.ConstantRead,
+	Op.ModuleRead,
+	Op.ModuleInitialize,
+	Op.ModuleAssign,
+])
+	SCANNED[op] = Scan.collect;
+for (const op of [Op.CaptureStore, Op.CaptureRead]) SCANNED[op] = Scan.share;
+for (const op of [Op.Param, Op.Rest, Op.This]) SCANNED[op] = Scan.input;
+SCANNED[Op.Runtime] = Scan.runtime;
+const SCANNED_RUNTIME = new Uint8Array(256);
+for (const code of [Runtime.globalObject, Runtime.sloppyThis, Runtime.directEval])
+	SCANNED_RUNTIME[code] = Scan.collect;
+for (const code of [
+	Runtime.initializeContext,
+	Runtime.assignContext,
+	Runtime.readContext,
+	Runtime.rawContext,
+])
+	SCANNED_RUNTIME[code] = Scan.share;
+
+/** Operations that read a value without telling anything about it or passing it on. */
+const INERT = new Uint8Array(256);
+for (const op of [
+	Op.Not,
+	Op.TypeOf,
+	Op.IsNullish,
+	Op.IsEmpty,
+	Op.Branch,
+	Op.Eq,
+	Op.Ne,
+	Op.StrictEq,
+	Op.StrictNe,
+	Op.IsCallee,
+	Op.CodeUnit,
+	Op.PropertyKey,
+])
+	INERT[op] = 1;
+
+const ALTERNATIVES = 24;
+const DEPTH = 5;
+/** How far the results of calls are followed into further calls. */
+const NESTING = 3;
+
+interface Body {
+	readonly name: string;
+	readonly ir: FamilyIr;
+	readonly owner: string | null;
+	/** Where its values start in the numbering of the declaration's. */
+	readonly base: number;
+	/** The operations that read what a call passes: its parameters, their rest and `this`. */
+	readonly inputs: Array<number>;
+	/** The operations on captured bindings and contexts. */
+	readonly shared: Array<number>;
+	uses?: UseIndex;
+	takers?: TakerIndex;
+	phis?: PhiIndex;
+}
+
+/** A value of one family: its number in the declaration. */
+type Value = number;
+
+interface Site {
+	readonly body: Body;
+	readonly index: number;
+	/** Nothing when the arguments come as a list. */
+	readonly args: ReadonlyArray<Value> | undefined;
+}
+
+interface UseSite {
+	readonly body: Body;
+	readonly index: number;
+}
+
+type RawUse = UseSite &
+	(
+		| { readonly kind: "."; readonly name: string; readonly result?: Value }
+		| { readonly kind: "("; readonly name: string }
+		| { readonly kind: "["; readonly key: Found }
+		| { readonly kind: "="; readonly name: string; readonly value: Found }
+		| { readonly kind: "call"; readonly site: Site }
+		| {
+				readonly kind: "argument";
+				readonly argument: number;
+				readonly callee: Found;
+				readonly args: ReadonlyArray<Value>;
+		  }
+		| { readonly kind: "this"; readonly callee: Found }
+		| { readonly kind: ">"; readonly place: Place }
+		| { readonly kind: "!"; readonly why: string }
+	);
+
+/** What the declaration does with one of its functions. */
+interface Travel {
+	readonly uses: ReadonlyArray<RawUse>;
+	readonly sites: ReadonlyArray<Site>;
+	/** Whether every call of it is among `sites`. */
+	readonly closed: boolean;
+	readonly escapes: boolean;
+}
+
+/** How functions pass values through what they share, which few declarations need to know. */
+interface SharedAccesses {
+	/** Per captured binding, which is the owner, a tab, and the name. */
+	readonly captureStores: Map<string, Array<Value>>;
+	readonly captureReads: Map<string, Array<Value>>;
+	/** Per slot number: the operations on it. */
+	readonly contextStores: Map<number, Array<Value>>;
+	readonly contextReads: Map<number, Array<Value>>;
+}
+
+/** The accesses of one slot number, which many contexts share, by the context they reach. */
+interface ContextIndex {
+	readonly byContext: ReadonlyMap<Value, ReadonlyArray<Value>>;
+	/** Those that can reach any context. */
+	readonly anywhere: ReadonlyArray<Value>;
+}
+
+const NOWHERE: Travel = { uses: [], sites: [], closed: false, escapes: true };
+
+/** Describes what one declaration does with the values that `ValueFlow` is about. */
+export function describeFlow(
+	declaration: Declaration,
+	place: (offset: number) => readonly [line: number, column: number],
+): DescribedFlow {
+	return new FlowReader(declaration, place).describe();
+}
+
+class FlowReader {
+	readonly #bodies: Array<Body> = [];
+	readonly #byName = new Map<string, Body>();
+	/** Where the last value was, since the next one is mostly there too. */
+	#lastBody: Body | undefined;
+	readonly #place: (offset: number) => readonly [line: number, column: number];
+	/** Per function of the declaration: the values that hold it, before anything moves them. */
+	readonly #functions = new Map<string, Array<Value>>();
+	readonly #directCalls = new Map<string, Array<Site>>();
+	#shared: SharedAccesses | undefined;
+	readonly #accessed = new Map<ReadonlyArray<Value>, ContextIndex>();
+	readonly #contexts = new Map<Value, ReadonlySet<Value> | undefined>();
+	readonly #found = new Map<Value, Found>();
+	readonly #travels = new Map<string, Travel | undefined>();
+	readonly #global: Array<Value> = [];
+	readonly #intl: Array<Value> = [];
+	readonly #sloppyThis: Array<Value> = [];
+	readonly #reads = new Map<Place, Array<Value>>();
+	readonly #importedCalls = new Map<Place, Array<Site>>();
+	readonly #stores = new Map<Place, Array<Value>>();
+	readonly #elementReads: Array<UseSite> = [];
+	readonly #assignedGlobals: Array<readonly [name: string, value: Value]> = [];
+	/** The functions that what is described so far names, which need a description too. */
+	readonly #named = new Set<string>();
+	#evaluates = false;
+
+	constructor(
+		declaration: Declaration,
+		place: (offset: number) => readonly [line: number, column: number],
+	) {
+		this.#place = place;
+		let base = 0;
+		for (const [name, { ir, owner }] of declaration) {
+			const body: Body = { name, ir, owner, base, inputs: [], shared: [] };
+			this.#bodies.push(body);
+			this.#byName.set(name, body);
+			base += ir.length;
+		}
+		for (const body of this.#bodies) this.#scan(body);
+	}
+
+	describe(): DescribedFlow {
+		if (this.#evaluates) return { flow: undefined, global: [], intl: [], methods: [] };
+		const names = { global: new Array<NamedUse>(), intl: new Array<NamedUse>() };
+		const left = { global: new Array<Use>(), intl: new Array<Use>() };
+		if (this.#global.length > 0)
+			this.#settle("global", this.#follow(this.#global), names, left);
+		if (this.#intl.length > 0)
+			this.#settle("intl", this.#follow(this.#intl), names, left);
+		for (const [name, value] of this.#assignedGlobals) {
+			const found = this.#originOf(value);
+			if (found.some(mayCall)) left.global.push(["=", name, this.#name(found)]);
+		}
+		for (const value of this.#sloppyThis)
+			// Nobody knows what such a call gets, so only what it spells counts.
+			for (const use of this.#follow([value]))
+				if (use.kind === "." || use.kind === "=")
+					names.global.push({
+						name: namesGlobalObject(use.name) ? null : use.name,
+						family: use.body.name,
+						index: use.index,
+					});
+
+		const reads: Record<Place, Uses> = {};
+		const wrapper = this.#byName.get(COMMONJS_WRAPPER);
+		const loads = wrapper && this.#readCommonJS(wrapper, reads);
+		for (const [at, values] of this.#reads)
+			reads[at] = both(reads[at], this.#fateOf(values, 0, true));
+		for (const [at, sites] of this.#importedCalls)
+			reads[at] = both(
+				reads[at],
+				this.#usesOf(
+					sites.map((site) => ({
+						kind: "call",
+						body: site.body,
+						index: site.index,
+						site,
+					})),
+					0,
+					true,
+				),
+			);
+
+		// The entry of `exports` also tells that the module is a CommonJS one, and that of a
+		// `require` tells an unused result from one that nothing describes.
+		for (const at in reads)
+			if (at !== EXPORTS && !at.startsWith(Root.require) && isUnread(reads[at]!))
+				delete reads[at];
+
+		const stores: Record<Place, Found> = {};
+		for (const [at, values] of this.#stores)
+			stores[at] = this.#name(joined(values.map((value) => this.#originOf(value))));
+
+		const methods = this.#computedMethods();
+
+		const functions: Record<string, FunctionFlow> = {};
+		for (const { name, ir } of this.#bodies)
+			if (ir.kind === "function") this.#named.add(name);
+		this.#named.delete(COMMONJS_WRAPPER);
+		// Describing a function can name others.
+		for (const name of this.#named)
+			functions[name] = this.#functionFlow(this.#byName.get(name)!);
+		const flow: ValueFlow = {
+			...(left.global.length > 0 ? { global: left.global } : {}),
+			...(left.intl.length > 0 ? { intl: left.intl } : {}),
+			...(isEmpty(reads) ? {} : { reads }),
+			...(methods.open.length > 0 ? { methods: methods.open } : {}),
+			...(isEmpty(stores) ? {} : { stores }),
+			...(isEmpty(functions) ? {} : { functions }),
+			...(loads === undefined ? {} : { loads }),
+		};
+		return {
+			flow: isEmpty(flow) ? undefined : flow,
+			...names,
+			methods: methods.reached,
+		};
+	}
+
+	/**
+	 * The locale methods that calls such as `value[key]()` can reach. Reading a method
+	 * without calling it here selects none: an indexed read can give anything, and a method
+	 * that arrives somewhere without its service throws.
+	 */
+	#computedMethods(): {
+		readonly reached: ReadonlyArray<NamedUse>;
+		readonly open: ReadonlyArray<readonly [receiver: Found, key: Found, at: At]>;
+	} {
+		const reached: Array<NamedUse> = [];
+		const open: Array<readonly [receiver: Found, key: Found, at: At]> = [];
+		for (const { body, index } of this.#elementReads) {
+			const { ir, base } = body;
+			const key = this.#originOf(base + ir.b[index]!);
+			if (!mayNameLocaleMethod(key) || !this.#isCalled(base + index)) continue;
+			const receiver = this.#originOf(base + ir.a[index]!);
+			const names = localeMethods(receiver, key);
+			if (names.size === 0) continue;
+			if (receiver.some(isBinding) || key.some(isBinding))
+				open.push([receiver, key, this.#at({ body, index })]);
+			else
+				for (const name of names)
+					reached.push({ name, family: body.name, index, why: COMPUTED_METHOD });
+		}
+		return { reached, open };
+	}
+
+	/** Whether it is called on something. Every locale method throws without a receiver. */
+	#isCalled(method: Value): boolean {
+		// Most elements are only read, which a look at their users tells without following them.
+		const body = this.#bodyOf(method);
+		const own = method - body.base;
+		const { userStart, users } = this.#usesIn(body);
+		for (let at = userStart[own]!; at < userStart[own + 1]!; at++)
+			if (!isPlainRead(body.ir, users[at]!, own))
+				return this.#follow([method], isCall).some(isCall);
+		return false;
+	}
+
+	/** Splits the uses of an object into the names it is read for and what others decide. */
+	#settle(
+		object: "global" | "intl",
+		uses: ReadonlyArray<RawUse>,
+		names: Record<"global" | "intl", Array<NamedUse>>,
+		left: Record<"global" | "intl", Array<Use>>,
+	): void {
+		for (const use of uses) {
+			const { index } = use;
+			const family = use.body.name;
+			if (use.kind === "=" && use.name === SYMBOL_NAME) {
+				if (use.value.some(mayCall))
+					left[object].push(["=", use.name, this.#name(use.value)]);
+				continue;
+			}
+			switch (use.kind) {
+				case ".":
+					if (object === "global" && isFollowed(use.name)) {
+						const next = use.name === "Intl" ? "intl" : "global";
+						if (use.name !== GLOBAL_OBJECT)
+							names.global.push({ name: use.name, family, index });
+						if (use.result === undefined)
+							names[next].push({ name: null, family, index, why: "read indirectly" });
+						else this.#settle(next, this.#follow([use.result]), names, left);
+					} else names[object].push({ name: use.name, family, index });
+					break;
+				case "=":
+					names[object].push({ name: use.name, family, index });
+					if (use.value.some(mayCall))
+						left[object].push(["=", use.name, this.#name(use.value)]);
+					break;
+				case "(":
+					left[object].push(["(", use.name]);
+					break;
+				case "[":
+					if (use.key.includes(Known.unknown))
+						names[object].push({ name: null, family, index, why: "computed name" });
+					else left[object].push(["[", use.key, this.#at(use)]);
+					break;
+				case "argument":
+					if (use.callee.some(isOpaque))
+						names[object].push({
+							name: null,
+							family,
+							index,
+							why: `argument ${use.argument + 1} of ${describedCallee(use.callee)}`,
+						});
+					else
+						left[object].push([
+							"argument",
+							use.argument,
+							use.callee,
+							this.#argumentsFor(use.callee, use.args),
+							this.#hasResult(use),
+							this.#at(use),
+						]);
+					break;
+				case "this":
+					if (use.callee.includes(Known.unknown))
+						names[object].push({
+							name: null,
+							family,
+							index,
+							why: "`this` of a function nobody knows",
+						});
+					else left[object].push(["this", use.callee, this.#at(use)]);
+					break;
+				case ">":
+					if (use.place === STORED_GLOBALLY)
+						names[object].push({
+							name: null,
+							family,
+							index,
+							why: "stored on the global object",
+						});
+					else left[object].push([">", use.place, this.#at(use)]);
+					break;
+				case "!":
+					names[object].push({ name: null, family, index, why: use.why });
+					break;
+			}
+		}
+	}
+
+	/**
+	 * What else a callee gets that only the program can tell to be a built-in, since then
+	 * the other arguments say what it reads. Nothing for one the declaration knows.
+	 */
+	#argumentsFor(callee: Found, args: ReadonlyArray<Value>): ReadonlyArray<Found> {
+		return callee.every((origin) => origin.startsWith(Root.function))
+			? []
+			: args.slice(0, 3).map((value) => this.#name(this.#originOf(value)));
+	}
+
+	/** Marks the functions of the declaration that a description names. */
+	#name(found: Found): Found {
+		for (const origin of found) {
+			const target = this.#localFunction(origin);
+			if (target !== undefined) this.#named.add(target.name);
+		}
+		return found;
+	}
+
+	#at({ body: { name, ir }, index }: UseSite): At {
+		return [name, ...this.#place(positionOf(ir, index))];
+	}
+
+	/** What a CommonJS module does with its own exports and with those of others. */
+	#readCommonJS(wrapper: Body, reads: Record<Place, Uses>): ValueFlow["loads"] {
+		let loads: ValueFlow["loads"];
+		const parameters: Array<Array<Value>> = [[], [], []];
+		const { ir, base } = wrapper;
+		for (const index of wrapper.inputs) {
+			if (ir.op[index] === Op.Param) parameters[ir.a[index]!]?.push(base + index);
+			else if (ir.op[index] === Op.Rest) return "any";
+			// `this` is `exports` at the top level.
+			else if (ir.op[index] === Op.This)
+				parameters[CommonJSParameter.exports]!.push(base + index);
+		}
+		let exported: Uses = this.#fateOf(parameters[CommonJSParameter.exports]!, 0, true);
+		for (const use of this.#follow(parameters[CommonJSParameter.module]!)) {
+			if (use.kind === "." && use.name === "exports")
+				exported = both(
+					exported,
+					use.result === undefined ? 0 : this.#fateOf([use.result], 0, true),
+				);
+			else if (use.kind === "=" && use.name === "exports")
+				exported = both(exported, this.#wholeExports(use));
+			else if (use.kind !== "." || LEADING_TO_MODULES.has(use.name)) {
+				exported = 0;
+				loads = "any";
+			}
+		}
+		reads[EXPORTS] = exported;
+		for (const use of this.#follow(parameters[CommonJSParameter.require]!)) {
+			const specifier =
+				use.kind === "call" && use.site.args?.length === 1
+					? this.#originOf(use.site.args[0]!)
+					: undefined;
+			if (specifier?.length === 1 && specifier[0]!.startsWith(Known.text)) {
+				const request = specifier[0]!.slice(1);
+				if (isHostModule(request)) continue;
+				const at = Root.require + request;
+				const site = (use as RawUse & { kind: "call" }).site;
+				reads[at] = both(reads[at], this.#resultUses(site, 0, true));
+			} else if (use.kind === "call") loads ??= "own";
+			else if ((use.kind !== "." && use.kind !== "(") || use.name !== "resolve")
+				loads = "any";
+		}
+		return loads;
+	}
+
+	/** The members of an object literal that becomes `module.exports`, or the value itself. */
+	#wholeExports(use: RawUse & { kind: "=" }): Uses {
+		const { body, index } = use;
+		const stored = body.ir.op[index] === Op.SetNamed ? body.ir.c[index]! : undefined;
+		if (stored === undefined) return 0;
+		const members = this.#ownExports(body, stored);
+		return members === undefined
+			? [["=", WHOLE, this.#name(use.value)]]
+			: members.map(([name, value]) => ["=", name, this.#name(this.#originOf(value))]);
+	}
+
+	/** The members of an object literal whose only use is to become `module.exports`. */
+	#ownExports(
+		body: Body,
+		literal: number,
+	): ReadonlyArray<readonly [name: string, value: Value]> | undefined {
+		const { ir, base } = body;
+		if (ir.op[literal] !== Op.Object) return undefined;
+		const { userStart, users } = this.#usesIn(body);
+		if (userStart[literal + 1]! - userStart[literal]! !== 1) return undefined;
+		const user = users[userStart[literal]!]!;
+		if (!isNamedStore(ir.op[user]!) || ir.names[ir.b[user]!] !== "exports")
+			return undefined;
+		if (!isOnly(this.#originOf(base + ir.a[user]!), Root.module)) return undefined;
+		const definitions = ir.literals[ir.a[literal]!]!;
+		if (definitions.some(({ kind }) => kind !== "data")) return undefined;
+		return definitions.map(({ name }, entry) => [
+			name,
+			base + ir.operands[ir.b[literal]! + entry]!,
+		]);
+	}
+
+	#functionFlow(body: Body): FunctionFlow {
+		const { ir, name } = body;
+		const parameters: Array<Uses> = [];
+		let rest: number | undefined;
+		const receivers: Array<Value> = [];
+		for (const index of body.inputs) {
+			const op = ir.op[index];
+			if (op === Op.Param) {
+				const at = ir.a[index]!;
+				while (parameters.length <= at) parameters.push([]);
+				parameters[at] = both(
+					parameters[at],
+					this.#fateOf([body.base + index], 0, false),
+				);
+			} else if (op === Op.Rest) rest = Math.min(rest ?? Infinity, ir.a[index]!);
+			else if (op === Op.This) receivers.push(body.base + index);
+		}
+		while (parameters.length > 0 && isUnread(parameters.at(-1)!)) parameters.pop();
+		const receiver = this.#fateOf(receivers, 0, false);
+		const self = this.#usesOf(this.#travelOf(name).uses, 0, true);
+		return {
+			...(parameters.length > 0 ? { parameters } : {}),
+			...(rest === undefined ? {} : { rest }),
+			...(isUnread(receiver) ? {} : { receiver }),
+			...(isUnread(self) ? {} : { self }),
+		};
+	}
+
+	/** What happens to the value that `seeds` hold, in the form of `#usesOf`. */
+	#fateOf(seeds: ReadonlyArray<Value>, depth: number, nested: boolean): Uses {
+		return this.#usesOf(this.#follow(seeds, isLost), depth, nested);
+	}
+
+	/** The form other modules see: without positions, and zero once anything is lost. */
+	#usesOf(uses: ReadonlyArray<RawUse>, depth: number, nested: boolean): Uses {
+		const kept = new Map<string, Use>();
+		const keep = (use: Use) =>
+			kept.set(uses.length === 1 ? "" : JSON.stringify(use), use);
+		for (const use of uses) {
+			if (isLost(use)) return 0;
+			switch (use.kind) {
+				case ".":
+					keep([
+						".",
+						use.name,
+						(nested || isFollowed(use.name)) &&
+						use.result !== undefined &&
+						depth < NESTING
+							? this.#fateOf([use.result], depth + 1, nested)
+							: 0,
+					]);
+					break;
+				case "[":
+					keep(["[", use.key]);
+					break;
+				case "=":
+					keep([
+						"=",
+						use.name,
+						use.value.some(mayCall) ? this.#name(use.value) : [Known.primitive],
+					]);
+					break;
+				case "(":
+					keep(["(", use.name]);
+					break;
+				case "argument":
+					keep([
+						"argument",
+						use.argument,
+						use.callee,
+						this.#argumentsFor(use.callee, use.args),
+						this.#hasResult(use),
+					]);
+					break;
+				case "this":
+					keep(["this", use.callee]);
+					break;
+				case "call": {
+					const result = this.#resultUses(use.site, depth, nested);
+					const args = (use.site.args ?? []).map((value) =>
+						this.#name(this.#originOf(value)),
+					);
+					const tells = args.some((found) => !found.includes(Known.unknown));
+					if (use.site.args === undefined || (result === 0 && !tells)) return 0;
+					keep(["call", args, result]);
+					break;
+				}
+				case ">":
+					keep([">", use.place]);
+					break;
+			}
+		}
+		return [...kept.values()];
+	}
+
+	#hasResult({ body, index }: UseSite): boolean {
+		return this.#follow([body.base + index]).length > 0;
+	}
+
+	#resultUses({ body, index }: Site, depth: number, nested: boolean): Uses {
+		if (depth >= NESTING) return 0;
+		return this.#fateOf([body.base + index], depth + 1, nested);
+	}
+
+	/** Apart from the work on what it finds, since an engine optimizes a small loop cheaply. */
+	#scan(body: Body): void {
+		const { op, a, length } = body.ir;
+		for (let index = 0; index < length; index++) {
+			let scanned = SCANNED[op[index]!];
+			if (scanned === Scan.runtime) scanned = SCANNED_RUNTIME[a[index]!];
+			if (scanned === Scan.collect) this.#collect(body, index);
+			else if (scanned === Scan.share) body.shared.push(index);
+			else if (scanned === Scan.input) body.inputs.push(index);
+		}
+	}
+
+	/** Files what the families of the declaration store, create and read from elsewhere. */
+	#collect(body: Body, index: number): void {
+		const { ir, base, name } = body;
+		const { op, a, b, c, operands } = ir;
+		const value = base + index;
+		switch (op[index]) {
+			case Op.Global: {
+				if (b[index] === GlobalRead.typeof) break;
+				const global = ir.names[a[index]!]!;
+				if (ITSELF.has(global)) this.#global.push(value);
+				else if (global === "Intl") this.#intl.push(value);
+				break;
+			}
+			case Op.GetElement:
+				this.#elementReads.push({ body, index });
+				break;
+			case Op.SetGlobal:
+				this.#assignedGlobals.push([ir.names[a[index]!]!, base + c[index]!]);
+				break;
+			case Op.Closure:
+				file(this.#functions, ir.closures[a[index]!]!, value);
+				break;
+			case Op.Invocation:
+				if (a[index] === 1) file(this.#functions, name, value);
+				break;
+			case Op.FunctionValue: {
+				const callee = ir.callees[a[index]!]!;
+				if (callee.kind !== "local") break;
+				if (this.#byName.has(callee.family)) file(this.#functions, callee.family, value);
+				else file(this.#reads, Root.function + callee.family, value);
+				break;
+			}
+			case Op.Call: {
+				const callee = ir.callees[a[index]!]!;
+				const site: Site = {
+					body,
+					index,
+					args: listOf(ir, index, base),
+				};
+				if (callee.kind === "import")
+					file(this.#importedCalls, importRoot(callee.imported, callee.specifier), site);
+				else if (callee.kind === "local")
+					if (this.#byName.has(callee.family))
+						file(this.#directCalls, callee.family, site);
+					else file(this.#importedCalls, Root.function + callee.family, site);
+				break;
+			}
+			case Op.ConstantRead: {
+				const { specifier, name: imported, namespace } = ir.constantRefs[a[index]!]!;
+				if (specifier !== null)
+					file(
+						this.#reads,
+						namespace ? Root.namespace + specifier : importRoot(imported, specifier),
+						value,
+					);
+				break;
+			}
+			case Op.ModuleRead:
+				file(this.#reads, slotPlace(ir.c[index]!), value);
+				break;
+			case Op.ModuleInitialize:
+			case Op.ModuleAssign:
+				file(
+					this.#stores,
+					slotPlace(numberAt(ir, operands[b[index]!]!)),
+					base + operands[b[index]! + (op[index] === Op.ModuleAssign ? 2 : 1)]!,
+				);
+				break;
+			case Op.Runtime:
+				if (a[index] === Runtime.directEval) this.#evaluates = true;
+				else if (
+					a[index] === Runtime.globalObject ||
+					op[operands[b[index]!]!] === Op.Undefined
+				)
+					this.#global.push(value);
+				else if (name !== COMMONJS_WRAPPER) this.#sloppyThis.push(value);
+		}
+	}
+
+	#sharedAccesses(): SharedAccesses {
+		if (this.#shared !== undefined) return this.#shared;
+		const shared: SharedAccesses = {
+			captureStores: new Map(),
+			captureReads: new Map(),
+			contextStores: new Map(),
+			contextReads: new Map(),
+		};
+		for (const body of this.#bodies) {
+			const { ir, base } = body;
+			for (const index of body.shared) {
+				const a = ir.a[index]!;
+				const b = ir.b[index]!;
+				if (ir.op[index] === Op.CaptureStore)
+					file(shared.captureStores, `${body.name}\t${ir.bindings[a]!}`, base + b);
+				else if (ir.op[index] === Op.CaptureRead)
+					file(shared.captureReads, `${body.owner}\t${ir.bindings[a]!}`, base + index);
+				else
+					file(
+						isContextRead(a) ? shared.contextReads : shared.contextStores,
+						numberAt(ir, ir.operands[b + 1]!),
+						base + index,
+					);
+			}
+		}
+		this.#shared = shared;
+		return shared;
+	}
+
+	#bodyOf(value: Value): Body {
+		const last = this.#lastBody;
+		if (last !== undefined && value >= last.base && value < last.base + last.ir.length)
+			return last;
+		let low = 0;
+		let high = this.#bodies.length - 1;
+		while (low < high) {
+			const middle = (low + high + 1) >> 1;
+			if (this.#bodies[middle]!.base <= value) low = middle;
+			else high = middle - 1;
+		}
+		return (this.#lastBody = this.#bodies[low]!);
+	}
+
+	#usesIn(body: Body): UseIndex {
+		return (body.uses ??= FamilyAnalysis.left(body.ir, "uses") ?? indexUses(body.ir));
+	}
+
+	#phisIn(body: Body): PhiIndex {
+		return (body.phis ??= FamilyAnalysis.left(body.ir, "phis") ?? indexPhis(body.ir));
+	}
+
+	#takersIn(body: Body): TakerIndex {
+		return (body.takers ??=
+			FamilyAnalysis.left(body.ir, "takers") ?? indexTakers(body.ir, this.#phisIn(body)));
+	}
+
+	/**
+	 * Every use of the value that `seeds` hold, wherever the declaration moves it. The first
+	 * one that `settles` accepts stands for all.
+	 */
+	#follow(
+		seeds: ReadonlyArray<Value>,
+		settles?: (use: RawUse) => boolean,
+	): ReadonlyArray<RawUse> {
+		const uses: Array<RawUse> = [];
+		const seen = new Set(seeds);
+		const reach = (value: Value) => seen.add(value);
+		let described = 0;
+		let body!: Body;
+		let own = 0;
+		let user = 0;
+		const visit = (slot: OperandSlot) => this.#use(body, user, own, slot, uses, reach);
+		for (const value of seen) {
+			body = this.#bodyOf(value);
+			own = value - body.base;
+			const { userStart, users } = this.#usesIn(body);
+			let last = -1;
+			for (let at = userStart[own]!; at < userStart[own + 1]!; at++) {
+				user = users[at]!;
+				// An operation that reads the value twice is listed twice.
+				if (user === last) continue;
+				last = user;
+				const { ir } = body;
+				const op = ir.op[user]!;
+				if (INERT[op] === 1) continue;
+				if (op === Op.GetNamed) {
+					const name = ir.names[ir.b[user]!]!;
+					uses.push({ body, index: user, kind: ".", name, result: body.base + user });
+				} else forEachRead(ir, user, own, visit);
+				for (; settles !== undefined && described < uses.length; described++)
+					if (settles(uses[described]!)) return [uses[described]!];
+			}
+		}
+		return uses;
+	}
+
+	/** Files one use of a value, or moves on to the values that get it. */
+	#use(
+		body: Body,
+		index: number,
+		value: number,
+		slot: OperandSlot,
+		uses: Array<RawUse>,
+		reach: (value: Value) => void,
+	): void {
+		const { ir, base } = body;
+		const at = { body, index };
+		const lose = (why: string) => uses.push({ body, index, kind: "!", why });
+		switch (ir.op[index]) {
+			case Op.Jump: {
+				const { takerStart, takers } = this.#takersIn(body);
+				for (let taker = takerStart[value]!; taker < takerStart[value + 1]!; taker++)
+					reach(base + takers[taker]!);
+				return;
+			}
+			case Op.SetNamed:
+			case Op.SetNamedSloppy: {
+				const name = ir.names[ir.b[index]!]!;
+				if (slot === "a")
+					uses.push({
+						...at,
+						kind: "=",
+						name,
+						value: this.#originOf(base + ir.c[index]!),
+					});
+				else this.#stored(this.#originOf(base + ir.a[index]!), name, at, uses);
+				return;
+			}
+			case Op.GetElement:
+			case Op.UnitElement:
+				if (slot === "a") this.#keyed(base + ir.b[index]!, base + index, at, uses);
+				return;
+			case Op.SetElement:
+			case Op.SetElementSloppy:
+				if (slot === "c") lose("stored under a computed name");
+				else if (slot === "a")
+					this.#defined(
+						base + ir.b[index]!,
+						this.#originOf(base + ir.c[index]!),
+						at,
+						uses,
+					);
+				return;
+			case Op.CaptureStore:
+				if (slot === "b")
+					for (const read of this.#sharedAccesses().captureReads.get(
+						`${body.name}\t${ir.bindings[ir.a[index]!]!}`,
+					) ?? [])
+						reach(read);
+				return;
+			case Op.ModuleInitialize:
+			case Op.ModuleAssign:
+				uses.push({
+					...at,
+					kind: ">",
+					place: slotPlace(numberAt(ir, ir.operands[ir.b[index]!]!)),
+				});
+				return;
+			case Op.SetGlobal:
+				uses.push({ ...at, kind: ">", place: STORED_GLOBALLY });
+				return;
+			case Op.Object: {
+				const members = this.#ownExports(body, index);
+				if (members === undefined) return void lose("stored in an object");
+				for (const [name, member] of members)
+					if (member === base + value)
+						uses.push({ ...at, kind: ">", place: stepOf(EXPORTS, `.${name}`) });
+				return;
+			}
+			case Op.Array:
+				if (!this.#isUnreadArguments(body, index)) lose("stored in an array");
+				return;
+			case Op.Return:
+				return void this.#returned(body, index, slot, uses, reach);
+			case Op.Throw:
+				return void lose("thrown");
+			case Op.Call: {
+				if (typeof slot !== "object") return void lose("passed on");
+				const callee = ir.callees[ir.a[index]!]!;
+				const found =
+					callee.kind === "local"
+						? [Root.function + callee.family]
+						: callee.kind === "import"
+							? [importRoot(callee.imported, callee.specifier)]
+							: UNKNOWN;
+				this.#passed(found, slot.list - ir.b[index]!, 0, base + index, at, uses, reach);
+				return;
+			}
+			case Op.CallValue: {
+				const args = listOf(ir, index, base);
+				if (slot === "a") {
+					uses.push({ ...at, kind: "call", site: { body, index, args } });
+					return;
+				}
+				if (typeof slot !== "object") return void lose("passed on");
+				this.#passed(
+					this.#originOf(base + ir.a[index]!),
+					slot.list - ir.b[index]!,
+					0,
+					base + index,
+					at,
+					uses,
+					reach,
+				);
+				return;
+			}
+			case Op.CallMethod:
+				this.#methodCall(body, index, slot, uses, reach);
+				return;
+			case Op.Runtime:
+				this.#runtimeUse(body, index, slot, uses, reach);
+				return;
+			case Op.Await:
+				return void lose("awaited");
+			default:
+				return void lose("converted or copied");
+		}
+	}
+
+	#returned(
+		body: Body,
+		index: number,
+		slot: OperandSlot,
+		uses: Array<RawUse>,
+		reach: (value: Value) => void,
+	): void {
+		const { ir } = body;
+		const lose = (why: string) => uses.push({ body, index, kind: "!", why });
+		if (ir.kind === "module" || body.name === COMMONJS_WRAPPER) return;
+		if (ir.async || ir.generator || ir.classConstructor !== undefined || slot !== "a")
+			return void lose("returned");
+		const travel = this.#travelOf(body.name);
+		for (const { body: caller, index: call } of travel.sites) reach(caller.base + call);
+		if (travel.escapes) lose("returned to unknown callers");
+		else if (!travel.closed)
+			uses.push({ body, index, kind: ">", place: RETURNED + body.name });
+	}
+
+	/**
+	 * Whether an array only backs an `arguments` that nothing reads. A CommonJS module gets
+	 * one of all it is passed as soon as any function in it says `arguments`.
+	 */
+	#isUnreadArguments(body: Body, array: number): boolean {
+		const { ir, base } = body;
+		const { userStart, users } = this.#usesIn(body);
+		if (userStart[array + 1]! - userStart[array]! !== 1) return false;
+		const user = users[userStart[array]!]!;
+		return (
+			ir.op[user] === Op.Runtime &&
+			ir.a[user] === Runtime.argumentsObject &&
+			this.#follow([base + user]).length === 0
+		);
+	}
+
+	#stored(object: Found, name: string, at: UseSite, uses: Array<RawUse>): void {
+		if (isOnly(object, EXPORTS))
+			uses.push({ ...at, kind: ">", place: stepOf(EXPORTS, `.${name}`) });
+		else if (isOnly(object, Root.module) && name === "exports")
+			uses.push({ ...at, kind: ">", place: EXPORTS });
+		else if (isOnly(object, Known.global))
+			uses.push({ ...at, kind: ">", place: STORED_GLOBALLY });
+		else uses.push({ ...at, kind: "!", why: "stored in an object" });
+	}
+
+	/** A read of `object[key]`, whose result is `result`. */
+	#keyed(
+		keyValue: Value,
+		result: Value | undefined,
+		at: UseSite,
+		uses: Array<RawUse>,
+	): void {
+		const key = this.#originOf(keyValue);
+		const names = namesOf(key);
+		for (const name of names)
+			if (name !== SYMBOL_NAME)
+				uses.push({
+					...at,
+					kind: ".",
+					name,
+					...(result === undefined ? {} : { result }),
+				});
+		if (names.length < key.length && key.some((found) => found !== Known.primitive))
+			uses.push({ ...at, kind: "[", key });
+	}
+
+	#methodCall(
+		body: Body,
+		index: number,
+		slot: OperandSlot,
+		uses: Array<RawUse>,
+		reach: (value: Value) => void,
+	): void {
+		const { ir, base } = body;
+		const at = { body, index };
+		const method = ir.a[index]!;
+		const args = listOf(ir, index, base);
+		if (slot === "a") {
+			uses.push({
+				body,
+				index,
+				kind: "call",
+				site: { body, index, args: args.slice(1) },
+			});
+			return;
+		}
+		if (typeof slot !== "object") {
+			uses.push({ ...at, kind: "!", why: "passed on" });
+			return;
+		}
+		const position = slot.list - ir.b[index]!;
+		const receiver = args[0]!;
+		const isMember = ir.op[method] === Op.GetNamed && base + ir.a[method]! === receiver;
+		const name = isMember ? ir.names[ir.b[method]!]! : undefined;
+		if (position > 0) {
+			// `f.call(object)` passes its arguments on to `f`, and `f.bind` keeps them for it.
+			if (name === "call" || name === "bind" || name === "apply") {
+				const called = this.#originOf(receiver);
+				if (!called.includes(Known.unknown) && called.every(isFunction)) {
+					if (name === "apply" && position > 1)
+						uses.push({ ...at, kind: "!", why: "spread into arguments" });
+					else if (name === "bind" && position > 1)
+						uses.push({ ...at, kind: "!", why: "bound as an argument" });
+					else if (position === 1) this.#received(called, args.slice(2), at, uses, reach);
+					else this.#passed(called, position - 2, 2, base + index, at, uses, reach);
+					return;
+				}
+			}
+			this.#passed(
+				this.#originOf(base + method),
+				position - 1,
+				1,
+				base + index,
+				at,
+				uses,
+				reach,
+			);
+			return;
+		}
+		if (name !== undefined) {
+			const inherited = INHERITED.get(name);
+			if (inherited === "all")
+				uses.push({ ...at, kind: "!", why: `read by \`${name}\`` });
+			else if (inherited === "key" && args.length > 1)
+				this.#keyed(args[1]!, undefined, at, uses);
+			else if (name === "call") {
+				// A function that is called through its own `call`.
+				uses.push({
+					...at,
+					kind: "call",
+					site: { body, index, args: args.slice(2) },
+				});
+			} else uses.push({ body, index, kind: "(", name });
+			return;
+		}
+		if (ir.op[method] === Op.GetElement && base + ir.a[method]! === receiver) {
+			const key = this.#originOf(base + ir.b[method]!);
+			const names = namesOf(key);
+			for (const known of names) uses.push({ ...at, kind: "(", name: known });
+			if (names.length < key.length) uses.push({ ...at, kind: "(", name: ANY_METHOD });
+			return;
+		}
+		this.#received(this.#originOf(base + method), args.slice(1), at, uses, reach);
+	}
+
+	/** The value is the receiver of a call of `callee` with `args`. */
+	#received(
+		callee: Found,
+		args: ReadonlyArray<Value>,
+		at: UseSite,
+		uses: Array<RawUse>,
+		reach: (value: Value) => void,
+	): void {
+		const others: Array<Origin> = [];
+		for (const origin of callee) {
+			if (!isFunction(origin)) continue;
+			const target = this.#localFunction(origin);
+			if (target !== undefined) {
+				const { ir, base } = target;
+				for (const read of target.inputs) if (ir.op[read] === Op.This) reach(base + read);
+				continue;
+			}
+			const method = origin.startsWith("#Object.prototype.")
+				? origin.slice(18)
+				: undefined;
+			const inherited = method === undefined ? undefined : INHERITED.get(method);
+			if (inherited === "nothing") continue;
+			if (inherited === "key") {
+				if (args[0] !== undefined) this.#keyed(args[0], undefined, at, uses);
+			} else others.push(inherited === "all" ? Known.unknown : origin);
+		}
+		if (others.length > 0) uses.push({ ...at, kind: "this", callee: others });
+	}
+
+	/** The value is argument `argument` of a call of `callee`, whose own arguments start at `skip`. */
+	#passed(
+		callee: Found,
+		argument: number,
+		skip: number,
+		result: Value,
+		at: UseSite,
+		uses: Array<RawUse>,
+		reach: (value: Value) => void,
+	): void {
+		const { body, index } = at;
+		const others: Array<Origin> = [];
+		const argumentAt = (position: number): Value | undefined =>
+			position + skip < body.ir.c[index]!
+				? body.base + body.ir.operands[body.ir.b[index]! + position + skip]!
+				: undefined;
+		for (const origin of callee) {
+			if (!isFunction(origin)) continue;
+			const target = this.#localFunction(origin);
+			if (target !== undefined) {
+				const { ir, base } = target;
+				for (const read of target.inputs)
+					if (ir.op[read] === Op.Param && ir.a[read] === argument) reach(base + read);
+					else if (ir.op[read] === Op.Rest && ir.a[read]! <= argument)
+						uses.push({ ...at, kind: "!", why: "collected into an argument list" });
+				continue;
+			}
+			const builtin = origin.startsWith(Known.builtin) ? origin.slice(1) : undefined;
+			if (builtin !== undefined && HARMLESS.has(builtin)) continue;
+			// It only writes to its target, under names that the other arguments decide.
+			if (builtin === "Object.assign" && argument === 0) {
+				uses.push({ ...at, kind: "=", name: ANY_METHOD, value: UNKNOWN });
+				reach(result);
+				continue;
+			}
+			const reads = builtin === undefined ? undefined : KEYED.get(builtin);
+			const key = argumentAt(1);
+			if (reads === undefined || argument !== 0 || key === undefined) {
+				others.push(origin);
+				continue;
+			}
+			if (reads === "read") {
+				this.#keyed(key, builtin === "Reflect.get" ? result : undefined, at, uses);
+				continue;
+			}
+			const written = argumentAt(2);
+			this.#defined(
+				key,
+				reads === "set"
+					? written === undefined
+						? [Known.primitive]
+						: this.#originOf(written)
+					: this.#describedBy(written, at, uses, reach),
+				at,
+				uses,
+			);
+			if (builtin !== undefined && RETURNS_TARGET.has(builtin)) reach(result);
+		}
+		if (others.length > 0)
+			uses.push({
+				...at,
+				kind: "argument",
+				argument,
+				callee: others,
+				args: listOf(body.ir, index, body.base).slice(skip),
+			});
+	}
+
+	#defined(keyValue: Value, value: Found, at: UseSite, uses: Array<RawUse>): void {
+		const key = this.#originOf(keyValue);
+		const names = namesOf(key);
+		for (const name of names) uses.push({ ...at, kind: "=", name, value });
+		if (names.length === key.length) return;
+		uses.push({ ...at, kind: "[", key });
+		if (value.some(mayCall)) uses.push({ ...at, kind: "=", name: ANY_METHOD, value });
+	}
+
+	/** What a property descriptor makes of a name: its value, or what its accessors get as `this`. */
+	#describedBy(
+		descriptor: Value | undefined,
+		at: UseSite,
+		uses: Array<RawUse>,
+		reach: (value: Value) => void,
+	): Found {
+		if (descriptor === undefined) return [Known.primitive];
+		const body = this.#bodyOf(descriptor);
+		const { ir, base } = body;
+		const literal = descriptor - base;
+		if (ir.op[literal] !== Op.Object) return UNKNOWN;
+		const values: Array<Found> = [];
+		for (const [entry, { kind, name }] of ir.literals[ir.a[literal]!]!.entries()) {
+			if (kind !== "data") return UNKNOWN;
+			const found = this.#originOf(base + ir.operands[ir.b[literal]! + entry]!);
+			if (name === "value") values.push(found);
+			else if ((name === "get" || name === "set") && found.some(mayCall))
+				this.#received(found, [], at, uses, reach);
+		}
+		return values.length === 0 ? [Known.primitive] : joined(values);
+	}
+
+	#runtimeUse(
+		body: Body,
+		index: number,
+		slot: OperandSlot,
+		uses: Array<RawUse>,
+		reach: (value: Value) => void,
+	): void {
+		const { ir, base } = body;
+		const at = { body, index };
+		const start = ir.b[index]!;
+		const position = typeof slot === "object" ? slot.list - start : -1;
+		const operand = (entry: number) => base + ir.operands[start + entry]!;
+		switch (ir.a[index]) {
+			case Runtime.requireDestructurable:
+			case Runtime.instanceOf:
+			case Runtime.key:
+			case Runtime.getPrototype:
+			case Runtime.requireCommonJS:
+				return;
+			case Runtime.sloppyThis:
+			case Runtime.requireThis:
+				reach(base + index);
+				return;
+			case Runtime.hasProperty:
+				if (position === 1) this.#keyed(operand(0), undefined, at, uses);
+				return;
+			case Runtime.deleteProperty:
+				if (position === 0) this.#keyed(operand(1), undefined, at, uses);
+				return;
+			case Runtime.initializeContext:
+			case Runtime.assignContext:
+				if (position === 2)
+					this.#toContext(operand(0), numberAt(ir, operand(1) - base), at, uses, reach);
+				return;
+			case Runtime.construct:
+				if (position >= 2)
+					this.#passed(
+						this.#originOf(operand(0)),
+						position - 2,
+						2,
+						base + index,
+						at,
+						uses,
+						reach,
+					);
+				else uses.push({ ...at, kind: "!", why: "constructed" });
+				return;
+			case Runtime.getIterator:
+				uses.push({ ...at, kind: "!", why: ITERATED });
+				return;
+			case Runtime.callSpread:
+				if (position === 0)
+					uses.push({ ...at, kind: "call", site: { body, index, args: undefined } });
+				else if (position === 1) {
+					const method = operand(0) - base;
+					if (ir.op[method] === Op.GetNamed && base + ir.a[method]! === operand(1))
+						uses.push(
+							INHERITED.get(ir.names[ir.b[method]!]!) === undefined
+								? { ...at, kind: "(", name: ir.names[ir.b[method]!]! }
+								: { ...at, kind: "!", why: "passed on" },
+						);
+					else uses.push({ ...at, kind: "this", callee: UNKNOWN });
+				} else uses.push({ ...at, kind: "!", why: "spread into arguments" });
+				return;
+			default:
+				uses.push({ ...at, kind: "!", why: "converted or copied" });
+		}
+	}
+
+	#toContext(
+		context: Value,
+		slot: number,
+		at: UseSite,
+		uses: Array<RawUse>,
+		reach: (value: Value) => void,
+	): void {
+		const roots = this.#contextsOf(context);
+		if (roots === undefined) {
+			uses.push({ ...at, kind: "!", why: "stored in an unknown scope" });
+			return;
+		}
+		const reads = this.#sharedAccesses().contextReads.get(slot);
+		if (reads === undefined) return;
+		const { byContext, anywhere } = this.#accessesOf(reads);
+		for (const read of anywhere) reach(read);
+		for (const root of roots) for (const read of byContext.get(root) ?? []) reach(read);
+	}
+
+	#accessesOf(accesses: ReadonlyArray<Value>): ContextIndex {
+		let index = this.#accessed.get(accesses);
+		if (index === undefined) {
+			const byContext = new Map<Value, Array<Value>>();
+			const anywhere: Array<Value> = [];
+			for (const access of accesses) {
+				const { ir, base } = this.#bodyOf(access);
+				const start = ir.b[access - base]!;
+				const value = isContextRead(ir.a[access - base]!)
+					? access
+					: base + ir.operands[start + 2]!;
+				const roots = this.#contextsOf(base + ir.operands[start]!);
+				if (roots === undefined) anywhere.push(value);
+				else for (const root of roots) file(byContext, root, value);
+			}
+			index = { byContext, anywhere };
+			this.#accessed.set(accesses, index);
+		}
+		return index;
+	}
+
+	/** The contexts a value can be, where a copy counts as the one it copies. */
+	#contextsOf(value: Value): ReadonlySet<Value> | undefined {
+		if (this.#contexts.has(value)) return this.#contexts.get(value);
+		const roots = new Set<Value>();
+		let known = true;
+		const seen = new Set([value]);
+		for (const next of seen) {
+			const body = this.#bodyOf(next);
+			const { ir, base } = body;
+			const index = next - base;
+			const inputs = this.#inputsOf(body, index);
+			if (inputs !== undefined) for (const input of inputs) seen.add(input);
+			else if (ir.op[index] === Op.Runtime && ir.a[index] === Runtime.newContext)
+				roots.add(next);
+			else if (ir.op[index] === Op.Runtime && ir.a[index] === Runtime.copyContext)
+				seen.add(base + ir.operands[ir.b[index]!]!);
+			else known = false;
+		}
+		const found = known ? roots : undefined;
+		this.#contexts.set(value, found);
+		return found;
+	}
+
+	/** The values a phi or a captured binding passes on. */
+	#inputsOf(body: Body, index: number): ReadonlyArray<Value> | undefined {
+		const { ir, base } = body;
+		if (ir.op[index] === Op.Phi) {
+			const { phiStart, phiValues } = this.#phisIn(body);
+			const inputs: Array<Value> = [];
+			for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++)
+				inputs.push(base + phiValues[entry]!);
+			return inputs;
+		}
+		if (ir.op[index] === Op.CaptureRead)
+			return this.#sharedAccesses().captureStores.get(
+				`${body.owner}\t${ir.bindings[ir.a[index]!]!}`,
+			);
+		return undefined;
+	}
+
+	/** Everything a value can be. */
+	#originOf(value: Value, depth = 0): Found {
+		const known = this.#found.get(value);
+		if (known !== undefined) return known;
+		// A value asked for while it is being answered counts as unknown.
+		this.#found.set(value, UNKNOWN);
+		const found = depth > DEPTH ? UNKNOWN : this.#read(value, depth);
+		this.#found.set(value, found);
+		return found;
+	}
+
+	#read(value: Value, depth: number): Found {
+		const first = this.#originsAt(value, depth);
+		if (first.length === 1 && typeof first[0] === "string") return [first[0]];
+		const origins = new Set<Origin>();
+		const seen = new Set([value]);
+		for (const next of seen) {
+			const found = next === value ? first : this.#originsAt(next, depth);
+			for (const entry of found)
+				if (typeof entry === "number") seen.add(entry);
+				else origins.add(entry);
+			if (origins.size > ALTERNATIVES || origins.has(Known.unknown)) return UNKNOWN;
+		}
+		// Nothing stores to a binding that only unseen code sets.
+		return origins.size === 0 ? UNKNOWN : [...origins].sort();
+	}
+
+	#originsAt(value: Value, depth: number): ReadonlyArray<Origin | Value> {
+		const body = this.#bodyOf(value);
+		const index = value - body.base;
+		return this.#inputsOf(body, index) ?? this.#readOne(body, index, depth);
+	}
+
+	/** The origins of a value, or the values that have the same ones. */
+	#readOne(body: Body, index: number, depth: number): ReadonlyArray<Origin | Value> {
+		const { ir, base } = body;
+		const a = ir.a[index]!;
+		const b = ir.b[index]!;
+		switch (ir.op[index]) {
+			case Op.String:
+				return spelled(Known.text + ir.names[a]!);
+			case Op.Number:
+			case Op.Undefined:
+			case Op.Null:
+			case Op.Boolean:
+			case Op.Not:
+			case Op.IsNullish:
+			case Op.StrictEq:
+			case Op.StrictNe:
+			case Op.Eq:
+			case Op.Ne:
+				return [Known.primitive];
+			case Op.Object:
+				return ir.literals[a]!.every(
+					({ kind, name }) => kind === "data" && name !== "get" && name !== "set",
+				)
+					? [Known.record]
+					: UNKNOWN;
+			case Op.Add:
+				return concatenated(
+					this.#originOf(base + a, depth + 1),
+					this.#originOf(base + b, depth + 1),
+				);
+			case Op.Closure:
+				return spelled(Root.function + ir.closures[a]!);
+			case Op.FunctionValue: {
+				const callee = ir.callees[a]!;
+				return callee.kind === "local" ? spelled(Root.function + callee.family) : UNKNOWN;
+			}
+			case Op.Invocation:
+				return a === 1 ? spelled(Root.function + body.name) : UNKNOWN;
+			case Op.ConstantRead: {
+				const { specifier, name, namespace, dynamic } = ir.constantRefs[a]!;
+				if (dynamic) return UNKNOWN;
+				if (specifier === null) return spelled(Known.constant + name);
+				return spelled(
+					namespace ? Root.namespace + specifier : importRoot(name, specifier),
+				);
+			}
+			case Op.ModuleRead:
+				return [slotPlace(ir.c[index]!)];
+			case Op.Global: {
+				const name = ir.names[a]!;
+				return ITSELF.has(name) ? [Known.global] : spelled(Known.builtin + name);
+			}
+			case Op.Param:
+				return this.#elementOf(body, a) ?? this.#argumentsOf(body, a);
+			case Op.This:
+				return body.name === COMMONJS_WRAPPER ? [EXPORTS] : UNKNOWN;
+			case Op.GetNamed: {
+				const name = ir.names[b]!;
+				if (ir.op[a] === Op.Object || ir.op[a] === Op.Array)
+					return ir.op[a] === Op.Object &&
+						INHERITED.has(name) &&
+						!ir.literals[ir.a[a]!]!.some((entry) => entry.name === name)
+						? [`#Object.prototype.${name}`]
+						: UNKNOWN;
+				return this.#originOf(base + a, depth + 1).map((origin) => member(origin, name));
+			}
+			case Op.CallValue: {
+				const callee = this.#originOf(base + a, depth + 1);
+				if (isOnly(callee, `${Known.builtin}Symbol`)) return [Known.symbol];
+				if (!isOnly(callee, REQUIRE) || ir.c[index] !== 1) return UNKNOWN;
+				const [specifier] = this.#originOf(base + ir.operands[b]!, depth + 1);
+				return specifier!.startsWith(Known.text)
+					? [Root.require + specifier!.slice(1)]
+					: UNKNOWN;
+			}
+			case Op.CallMethod: {
+				const callee = this.#originOf(base + a, depth + 1);
+				if (isOnly(callee, `${Known.builtin}Symbol.for`)) return [Known.symbol];
+				// A static built-in ignores `this`, so binding one gives the same function.
+				return callee.length === 1 && /^#(?:Object|Reflect)\.\w+\.bind$/.test(callee[0]!)
+					? [callee[0]!.slice(0, -5)]
+					: UNKNOWN;
+			}
+			case Op.Runtime:
+				return this.#readRuntime(body, index, depth);
+			default:
+				// What is left without kinds of its own is arithmetic.
+				return ofKinds(kindsByOperation(ir, index) ?? Type.number | Type.bigint);
+		}
+	}
+
+	/** `#readOne` for what a runtime operation gives. */
+	#readRuntime(body: Body, index: number, depth: number): ReadonlyArray<Origin | Value> {
+		const { ir, base } = body;
+		const start = ir.b[index]!;
+		switch (ir.a[index]) {
+			case Runtime.sloppyThis:
+				return ir.op[ir.operands[start]!] === Op.Undefined
+					? [Known.global]
+					: [base + ir.operands[start]!];
+			case Runtime.requireThis:
+				return [base + ir.operands[start]!];
+			case Runtime.globalObject:
+				return [Known.global];
+			case Runtime.iteratorStep: {
+				const iterator = ir.operands[start]!;
+				const isIterator =
+					ir.op[iterator] === Op.Runtime && ir.a[iterator] === Runtime.getIterator;
+				return (
+					(isIterator
+						? this.#elementsOf(base + ir.operands[ir.b[iterator]!]!, ELEMENT_READERS)
+						: undefined) ?? UNKNOWN
+				);
+			}
+			case Runtime.templateConcat:
+				return concatenated(
+					this.#originOf(base + ir.operands[start]!, depth + 1),
+					this.#originOf(base + ir.operands[start + 1]!, depth + 1),
+				);
+			case Runtime.requireCommonJS:
+				return [EXPORTS];
+			case Runtime.snapshotCommonJSExport:
+				return spelled(ir.names[ir.a[ir.operands[start + 1]!]!]!)[0] === Known.unknown
+					? UNKNOWN
+					: [stepOf(EXPORTS, `.${ir.names[ir.a[ir.operands[start + 1]!]!]!}`)];
+			case Runtime.readContext: {
+				const slot = numberAt(ir, ir.operands[start + 1]!);
+				const roots = this.#contextsOf(base + ir.operands[start]!);
+				if (roots === undefined) return UNKNOWN;
+				const stores = this.#sharedAccesses().contextStores.get(slot);
+				if (stores === undefined) return [];
+				const { byContext, anywhere } = this.#accessesOf(stores);
+				if (anywhere.length > 0) return UNKNOWN;
+				const values: Array<Value> = [];
+				for (const root of roots) values.push(...(byContext.get(root) ?? []));
+				return values;
+			}
+		}
+		return ofKinds(kindsByOperation(ir, index) ?? ANY);
+	}
+
+	/** The values an array literal holds, when nothing but `reads` gets hold of the array. */
+	#elementsOf(
+		array: Value,
+		reads: ReadonlySet<string>,
+	): ReadonlyArray<Value> | undefined {
+		const seen = new Set([array]);
+		const literals: Array<Value> = [];
+		for (const value of seen) {
+			const body = this.#bodyOf(value);
+			const index = value - body.base;
+			const inputs =
+				this.#inputsOf(body, index) ??
+				(body.ir.op[index] === Op.Runtime && body.ir.a[index] === Runtime.readContext
+					? this.#readOne(body, index, 0)
+					: undefined);
+			if (body.ir.op[index] === Op.Array) literals.push(value);
+			else if (inputs === undefined) return undefined;
+			else
+				for (const input of inputs)
+					if (typeof input === "number") seen.add(input);
+					else return undefined;
+		}
+		const elements: Array<Value> = [];
+		for (const literal of literals) {
+			const isRead = this.#follow([literal]).every(
+				(use) =>
+					(use.kind === "." && (reads.has(use.name) || use.name === "length")) ||
+					(use.kind === "(" && reads.has(use.name)) ||
+					(use.kind === "!" && use.why === ITERATED && reads.has(ITERATED)),
+			);
+			if (!isRead) return undefined;
+			const body = this.#bodyOf(literal);
+			for (const element of listOf(body.ir, literal - body.base))
+				elements.push(body.base + element);
+		}
+		return elements;
+	}
+
+	/** What a callback gets as its first argument from a method that only reads its array. */
+	#elementOf(body: Body, parameter: number): ReadonlyArray<Value> | undefined {
+		const created = this.#functions.get(body.name) ?? [];
+		if (parameter !== 0 || created.length !== 1) return undefined;
+		const maker = this.#bodyOf(created[0]!);
+		const own = created[0]! - maker.base;
+		const { userStart, users } = this.#usesIn(maker);
+		if (userStart[own + 1]! - userStart[own]! !== 1) return undefined;
+		const call = users[userStart[own]!]!;
+		const { ir, base } = maker;
+		if (ir.op[call] !== Op.CallMethod || ir.op[ir.a[call]!] !== Op.GetNamed)
+			return undefined;
+		const list = listOf(ir, call);
+		return list[1] === own &&
+			list[0] === ir.a[ir.a[call]!] &&
+			ELEMENT_READERS.has(ir.names[ir.b[ir.a[call]!]!]!)
+			? this.#elementsOf(base + list[0]!, ELEMENT_READERS)
+			: undefined;
+	}
+
+	/** What a function gets for a parameter, from its callers when all of them are known. */
+	#argumentsOf(body: Body, parameter: number): ReadonlyArray<Origin | Value> {
+		const { name, ir } = body;
+		if (name === COMMONJS_WRAPPER)
+			return parameter === CommonJSParameter.exports
+				? [EXPORTS]
+				: parameter === CommonJSParameter.module
+					? [Root.module]
+					: parameter === CommonJSParameter.require
+						? [REQUIRE]
+						: UNKNOWN;
+		if (ir.kind === "module") return UNKNOWN;
+		const travel = this.#travelOf(name);
+		if (travel.escapes) return UNKNOWN;
+		if (!travel.closed) return [`${Known.parameter}${parameter}\t${name}`];
+		const values: Array<Origin | Value> = [];
+		for (const { args } of travel.sites) {
+			if (args === undefined) return UNKNOWN;
+			values.push(args[parameter] ?? Known.primitive);
+		}
+		return values;
+	}
+
+	#localFunction(origin: Origin): Body | undefined {
+		return origin.startsWith(Root.function)
+			? this.#byName.get(origin.slice(1))
+			: undefined;
+	}
+
+	#travelOf(name: string): Travel {
+		if (this.#travels.has(name)) return this.#travels.get(name) ?? NOWHERE;
+		this.#travels.set(name, undefined);
+		const uses = this.#follow(this.#functions.get(name) ?? []);
+		const sites = [...(this.#directCalls.get(name) ?? [])];
+		let closed = this.#byName.get(name)!.ir.kind === "closure";
+		let escapes = false;
+		for (const use of uses)
+			if (use.kind === "call") sites.push(use.site);
+			else if (use.kind === "." && !LEAKING_MEMBERS.has(use.name)) continue;
+			else if (use.kind === "=") continue;
+			else if (use.kind === ">" && use.place !== STORED_GLOBALLY) closed = false;
+			else if (use.kind === "argument" && !use.callee.some(isOpaque)) closed = false;
+			else escapes = true;
+		const travel = { uses, sites, closed: closed && !escapes, escapes };
+		this.#travels.set(name, travel);
+		return travel;
+	}
+}
+
+const ITERATED = "iterated";
+export const COMPUTED_METHOD = "a method called by a computed name";
+/** The array methods that pass each element to a callback first, and let nobody change the array. */
+const ELEMENT_READERS: ReadonlySet<string> = new Set([
+	"every",
+	"filter",
+	"find",
+	"findIndex",
+	"flatMap",
+	"forEach",
+	"map",
+	"some",
+	ITERATED,
+]);
+
+/** The members of a function that call it, or bind it to a receiver. */
+const CALLING_MEMBERS: ReadonlySet<string> = new Set(["apply", "bind", "call"]);
+
+/** Members of a function that lead back to it, or call it in a way nobody describes. */
+export const LEAKING_MEMBERS: ReadonlySet<string> = new Set([
+	"apply",
+	"bind",
+	"constructor",
+	"prototype",
+	"valueOf",
+]);
+
+/** Members of a CommonJS `module` through which code finds other modules. */
+const LEADING_TO_MODULES: ReadonlySet<string> = new Set([
+	"children",
+	"constructor",
+	"parent",
+	"require",
+]);
+
+/** The `require` of a CommonJS module. */
+const REQUIRE: Origin = `${Known.parameter}require`;
+
+function file<K, V>(lists: Map<K, Array<V>>, key: K, entry: V): void {
+	const known = lists.get(key);
+	if (known === undefined) lists.set(key, [entry]);
+	else known.push(entry);
+}
+
+function isContextRead(operation: number): boolean {
+	return operation === Runtime.readContext || operation === Runtime.rawContext;
+}
+
+function isEmpty(record: object): boolean {
+	for (const _ in record) return false;
+	return true;
+}
+
+/** Whether the runtime itself answers a `require`, so that no module of the program does. */
+function isHostModule(request: string): boolean {
+	return (
+		hostImportSlot(canonicalHostSpecifier(request), NODE_HOST_NAMESPACE) >= 0 &&
+		sourceNodeModule(request) === undefined
+	);
+}
+
+/** Whether an operation only reads `value`, or calls a method of it other than those of functions. */
+function isPlainRead(ir: FamilyIr, index: number, value: number): boolean {
+	switch (ir.op[index]) {
+		case Op.GetNamed:
+			return !CALLING_MEMBERS.has(ir.names[ir.b[index]!]!);
+		case Op.CallMethod: {
+			const method = ir.a[index]!;
+			const list = listOf(ir, index);
+			return (
+				method !== value &&
+				list.indexOf(value, 1) < 0 &&
+				ir.op[method] === Op.GetNamed &&
+				ir.a[method] === value
+			);
+		}
+		case Op.StrictEq:
+		case Op.StrictNe:
+		case Op.Eq:
+		case Op.Ne:
+		case Op.TypeOf:
+		case Op.Branch:
+		case Op.Not:
+		case Op.IsNullish:
+		case Op.CodeUnit:
+			return true;
+		default:
+			return isBinary(ir.op[index]!);
+	}
+}
+
+/** Whether a use calls a function with a receiver, or may lead to such a call. */
+function isCall(use: RawUse): boolean {
+	return (
+		(use.kind === "call" && use.body.ir.op[use.index] !== Op.CallValue) ||
+		(use.kind === "(" && (use.name === "apply" || use.name === "bind")) ||
+		(use.kind === "argument" &&
+			use.argument === 0 &&
+			use.callee.includes("#Reflect.apply"))
+	);
+}
+
+/** Whether a use lets a value end up where nobody describes it. */
+function isLost(use: RawUse): boolean {
+	switch (use.kind) {
+		case "!":
+			return true;
+		case "[":
+			return use.key.includes(Known.unknown);
+		case "argument":
+			return use.callee.some(isOpaque);
+		case "this":
+			return use.callee.includes(Known.unknown);
+		case ">":
+			return use.place === STORED_GLOBALLY;
+		default:
+			return false;
+	}
+}
+
+function isUnread(uses: Uses): boolean {
+	return uses !== 0 && uses.length === 0;
+}
+
+export function both(left: Uses | undefined, right: Uses): Uses {
+	if (left === undefined || right === 0) return right;
+	if (left === 0) return 0;
+	return left.length === 0 ? right : [...left, ...right];
+}
+
+function joined(lists: ReadonlyArray<Found>): Found {
+	const origins = new Set(lists.flat());
+	return origins.size > ALTERNATIVES || origins.has(Known.unknown)
+		? UNKNOWN
+		: [...origins].sort();
+}
+
+function ofKinds(kinds: number): Found {
+	if (kinds === 0 || (kinds & Type.object) !== 0) return UNKNOWN;
+	const isOther = (kinds & ~(Type.string | Type.symbol)) !== 0;
+	return [
+		...((kinds & Type.string) !== 0 ? [Known.string] : []),
+		...((kinds & Type.symbol) !== 0 ? [Known.symbol] : []),
+		...(isOther ? [Known.primitive] : []),
+	];
+}
+
+/** An origin made of a name of the program. A line feed separates the steps of an origin. */
+function spelled(origin: Origin): Found {
+	return origin.includes("\n") ? UNKNOWN : [origin];
+}
+
+function isString(origin: Origin): boolean {
+	return origin.startsWith(Known.text) || origin.startsWith(Known.string);
+}
+
+/** What `left + right` gives. */
+function concatenated(left: Found, right: Found): Found {
+	const isNumeric = (found: Found) => found.every((origin) => origin === Known.primitive);
+	if (isNumeric(left) && isNumeric(right)) return [Known.primitive];
+	const start = left.length === 1 && isString(left[0]!) ? left[0]!.slice(1) : "";
+	// A line feed separates the steps of an origin.
+	const text = Known.string + start.split("\n", 1)[0]!;
+	return left.every(isString) || right.every(isString) ? [text] : [text, Known.primitive];
+}
+
+function isOnly(found: Found, origin: Origin): boolean {
+	return found.length === 1 && found[0] === origin;
+}
+
+/** Whether calling a value can run code of the program. */
+function mayCall(origin: Origin): boolean {
+	const letter = origin[0]!;
+	return (
+		letter !== Known.text &&
+		letter !== Known.string &&
+		letter !== Known.symbol &&
+		letter !== Known.primitive &&
+		letter !== Known.record &&
+		letter !== Known.builtin
+	);
+}
+
+function isFunction(origin: Origin): boolean {
+	return mayCall(origin) || origin.startsWith(Known.builtin);
+}
+
+function describedCallee(callee: Found): string {
+	const builtin = callee.find((origin) => origin.startsWith(Known.builtin));
+	return builtin === undefined
+		? "a function nobody knows"
+		: `the built-in \`${builtin.slice(1)}\``;
+}
+
+/** Whether what a callee does with an argument is lost already. */
+function isOpaque(origin: Origin): boolean {
+	return !mayCall(origin) || origin === Known.unknown || origin === Known.global;
+}
+
+/** The names a key spells, as far as the declaration knows them. */
+function namesOf(key: Found): ReadonlyArray<string> {
+	return key.flatMap((origin) => {
+		const text = keyName(origin);
+		return text === undefined ? [] : [text];
+	});
+}
+
+/**
+ * The members of `Symbol` that no program can change. A program can add others, whose values
+ * may be the names of globals.
+ */
+const WELL_KNOWN_SYMBOLS: ReadonlySet<Origin> = new Set(
+	[
+		"asyncDispose",
+		"asyncIterator",
+		"dispose",
+		"hasInstance",
+		"isConcatSpreadable",
+		"iterator",
+		"match",
+		"matchAll",
+		"replace",
+		"search",
+		"species",
+		"split",
+		"toPrimitive",
+		"toStringTag",
+		"unscopables",
+	].map((name) => `${Known.builtin}Symbol.${name}`),
+);
+
+/** The property an origin names as a key. */
+export function keyName(origin: Origin): string | undefined {
+	if (origin.startsWith(Known.text)) return origin.slice(1);
+	return origin === Known.symbol || WELL_KNOWN_SYMBOLS.has(origin)
+		? SYMBOL_NAME
+		: undefined;
+}
+
+function member(origin: Origin, name: string): Origin {
+	if (name.includes("\n")) return Known.unknown;
+	if (origin === Known.global)
+		return ITSELF.has(name) ? Known.global : Known.builtin + name;
+	if (origin.startsWith(Known.builtin)) return `${origin}.${name}`;
+	if (origin === Root.module) return name === "exports" ? EXPORTS : Known.unknown;
+	const letter = rootOf(origin)[0];
+	return origin === EXPORTS || letter === Root.require || letter === Root.namespace
+		? stepOf(origin, `.${name}`)
+		: Known.unknown;
+}
+
+function importRoot(name: string, specifier: string): Origin {
+	return `${Root.import}${name}\t${specifier}`;
+}
+export { importOf };
+
+/** A complement marks a cell that reads as undefined while it is empty. */
+export function slotPlace(slot: number): Place {
+	return `${Root.slot}${slot < 0 ? ~slot : slot}`;
+}
+
+/** Where an operation comes from: some that move a value have only the value's own place. */
+export function positionOf(ir: FamilyIr, index: number): number {
+	let position = ir.position[index]!;
+	forEachValueOperand(ir, index, (value) => {
+		if (position < 0) position = ir.position[value]!;
+	});
+	return position;
+}
+
+function numberAt(ir: FamilyIr, value: number): number {
+	return ir.op[value] === Op.Number ? ir.constants[ir.a[value]!]! : NaN;
+}
+
+/** The values in the operand list of an operation, each raised by `base`. */
+function listOf(ir: FamilyIr, index: number, base = 0): ReadonlyArray<number> {
+	const list: Array<number> = [];
+	const start = ir.b[index]!;
+	for (let at = start; at < start + ir.c[index]!; at++)
+		list.push(base + ir.operands[at]!);
+	return list;
+}
+
+function isNamedStore(op: number): boolean {
+	return op === Op.SetNamed || op === Op.SetNamedSloppy;
+}

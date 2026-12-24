@@ -11,6 +11,8 @@
 #include "vm.h"
 #include "vm_ops.h"
 
+#include <stdio.h>
+
 // Locale-insensitive fallbacks, permitted by ECMA-402 for an implementation
 // without the backing service. These entry points stay out of line: with link-time
 // optimization their callers would otherwise each carry both paths.
@@ -49,15 +51,20 @@ static __attribute__((noinline)) MalValue intl_fallback_locale_compare(MalVm *vm
     return mal_value_from_i32(comparison);
 }
 
-// Number.toLocaleString → base-10 Number::toString.
-static MalValue intl_fallback_number_to_locale_string(MalVm *vm, f64 number) {
-    return mal_value_from_string(mal_ops_to_string(&vm->heap, mal_ops_number_value(number)));
-}
-
 // Date.toLocale{,Date,Time}String → fixed non-localized civil-time render (which:
 // 0 date+time, 1 date, 2 time). Non-finite time → "Invalid Date" (as toString does).
 static MalValue intl_fallback_date_to_locale_string(MalVm *vm, f64 time_value, i32 which) {
     return mal_date_fallback_locale_string(vm, time_value, which);
+}
+
+/** What a method does without its service: true for the fallback, else the pending throw. */
+static __attribute__((noinline)) bool intl_falls_back(MalVm *vm, MalEnginePolicy withheld, const char *service) {
+    if ((vm->engine_policy & withheld) != 0) return true;
+    if (vm->stop_at_left_out != nullptr) vm->stop_at_left_out(vm, service);
+    char message[128];
+    snprintf(message, sizeof message, "the compiler left out %s. Mention it in the source to keep it", service);
+    mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message);
+    return false;
 }
 
 /** The service operations when the current realm installed the service, else null. */
@@ -70,6 +77,7 @@ static const MalIntlServiceOperations *intl_installed_service(
 __attribute__((noinline)) bool mal_intl_case_locale(MalVm *vm, MalValue locales, MalUnicodeLocale *locale) {
     const MalIntlServiceOperations *intl = intl_installed_service(
         vm, MAL_INTRINSIC_INTL, MAL_LANGUAGE_COMPONENT_INTL);
+    if (intl == nullptr && !intl_falls_back(vm, MAL_ENGINE_POLICY_NO_INTL, "Intl")) return false;
     if (intl == nullptr) {
         *locale = MAL_UNICODE_LOCALE_ROOT;
         return true;
@@ -80,6 +88,7 @@ __attribute__((noinline)) bool mal_intl_case_locale(MalVm *vm, MalValue locales,
 __attribute__((noinline)) MalValue mal_intl_locale_compare_range(MalVm *vm, MalValue this_string, usize start, usize length, MalValue that_value, MalValue locales, MalValue options) {
     const MalIntlServiceOperations *collator = intl_installed_service(
         vm, MAL_INTRINSIC_INTL_COLLATOR_CONSTRUCTOR, MAL_LANGUAGE_COMPONENT_INTL_COLLATOR);
+    if (collator == nullptr && !intl_falls_back(vm, MAL_ENGINE_POLICY_NO_INTL_COLLATOR, "Intl.Collator")) return mal_value_new_undefined();
     if (collator == nullptr) return intl_fallback_locale_compare(vm, this_string, start, length, that_value);
     return collator->locale_compare_range(vm, this_string, start, length, that_value, locales, options);
 }
@@ -87,6 +96,7 @@ __attribute__((noinline)) MalValue mal_intl_locale_compare_range(MalVm *vm, MalV
 __attribute__((noinline)) MalValue mal_intl_locale_compare_prepared_range(MalVm *vm, MalValue this_string, usize start, usize length, MalValue that, const byte *locale, usize locale_length, u8 options) {
     const MalIntlServiceOperations *collator = intl_installed_service(
         vm, MAL_INTRINSIC_INTL_COLLATOR_CONSTRUCTOR, MAL_LANGUAGE_COMPONENT_INTL_COLLATOR);
+    if (collator == nullptr && !intl_falls_back(vm, MAL_ENGINE_POLICY_NO_INTL_COLLATOR, "Intl.Collator")) return mal_value_new_undefined();
     if (collator == nullptr) return intl_fallback_locale_compare(vm, this_string, start, length, that);
     return collator->locale_compare_prepared_range(vm, this_string, start, length, that, locale, locale_length, options);
 }
@@ -94,53 +104,37 @@ __attribute__((noinline)) MalValue mal_intl_locale_compare_prepared_range(MalVm 
 __attribute__((noinline)) MalValue mal_intl_locale_compare_prepared_tag(MalVm *vm, MalValue this_string, MalValue that, MalString *locale, u8 options) {
     const MalIntlServiceOperations *collator = intl_installed_service(
         vm, MAL_INTRINSIC_INTL_COLLATOR_CONSTRUCTOR, MAL_LANGUAGE_COMPONENT_INTL_COLLATOR);
+    if (collator == nullptr && !intl_falls_back(vm, MAL_ENGINE_POLICY_NO_INTL_COLLATOR, "Intl.Collator")) return mal_value_new_undefined();
     if (collator == nullptr) return intl_fallback_locale_compare(vm, this_string, 0, mal_string_length(mal_value_to_string(this_string)), that);
     return collator->locale_compare_prepared_tag(vm, this_string, that, locale, options);
-}
-
-MalValue mal_intl_locale_compare(MalVm *vm, MalValue this_string, MalValue that, MalValue locales, MalValue options) {
-    return mal_intl_locale_compare_range(vm, this_string, 0, mal_string_length(mal_value_to_string(this_string)), that, locales, options);
 }
 
 MalValue mal_intl_locale_compare_prepared(MalVm *vm, MalValue this_string, MalValue that, const byte *locale, usize locale_length, u8 options) {
     return mal_intl_locale_compare_prepared_range(vm, this_string, 0, mal_string_length(mal_value_to_string(this_string)), that, locale, locale_length, options);
 }
 
-__attribute__((noinline)) MalValue mal_intl_number_to_locale_string(MalVm *vm, f64 number, MalValue locales, MalValue options) {
+__attribute__((noinline)) MalValue mal_intl_number_to_locale_string(MalVm *vm, MalValue number, MalValue locales, MalValue options) {
     const MalIntlServiceOperations *number_format = intl_installed_service(
         vm, MAL_INTRINSIC_INTL_NUMBER_FORMAT_CONSTRUCTOR, MAL_LANGUAGE_COMPONENT_INTL_NUMBER_FORMAT);
-    if (number_format == nullptr) return intl_fallback_number_to_locale_string(vm, number);
+    if (number_format == nullptr && !intl_falls_back(vm, MAL_ENGINE_POLICY_NO_INTL_NUMBER_FORMAT, "Intl.NumberFormat")) return mal_value_new_undefined();
+    if (number_format == nullptr) return mal_value_from_string(mal_ops_to_string(&vm->heap, number));
     return number_format->number_to_locale_string(vm, number, locales, options);
-}
-
-MalValue mal_intl_bigint_to_locale_string(MalVm *vm, MalValue bigint, MalValue locales, MalValue options) {
-    MalValue ctor = vm->intrinsics[MAL_INTRINSIC_INTL_NUMBER_FORMAT_CONSTRUCTOR];
-    if (mal_value_is_undefined(ctor)) {
-        MalString *text = mal_ops_to_string(&vm->heap, bigint);
-        return text != nullptr ? mal_value_from_string(text) : mal_value_new_undefined();
-    }
-    MalValue args[] = {locales, options};
-    MalValue undefined = mal_value_new_undefined();
-    MalRootSpan root;
-    mal_gc_root(&root, &bigint, 1);
-    MalCompletion result = mal_vm_call_value(vm, ctor, undefined, args, countof(args));
-    if (result.kind == MAL_COMPLETION_NORMAL) {
-        result = mal_vm_call_value(vm, vm->intrinsics[MAL_INTRINSIC_INTL_NUMBER_FORMAT_GET_FORMAT],
-            result.value, nullptr, 0);
-        if (result.kind == MAL_COMPLETION_NORMAL)
-            result = mal_vm_call_value(vm, result.value, undefined, &bigint, 1);
-    }
-    mal_gc_unroot(&root);
-    if (result.kind != MAL_COMPLETION_NORMAL) {
-        vm->completion = result;
-        return undefined;
-    }
-    return result.value;
 }
 
 __attribute__((noinline)) MalValue mal_intl_date_to_locale_string(MalVm *vm, f64 time_value, MalValue locales, MalValue options, i32 which) {
     const MalIntlServiceOperations *date_time_format = intl_installed_service(
         vm, MAL_INTRINSIC_INTL_DATE_TIME_FORMAT_CONSTRUCTOR, MAL_LANGUAGE_COMPONENT_INTL_DATE_TIME_FORMAT);
+    if (date_time_format == nullptr && !intl_falls_back(vm, MAL_ENGINE_POLICY_NO_INTL_DATE_TIME_FORMAT, "Intl.DateTimeFormat")) return mal_value_new_undefined();
     if (date_time_format == nullptr) return intl_fallback_date_to_locale_string(vm, time_value, which);
     return date_time_format->date_to_locale_string(vm, time_value, locales, options, which);
+}
+
+bool mal_intl_duration_to_locale_string(MalVm *vm, MalValue duration, MalValue locales, MalValue options, MalValue *out) {
+    *out = mal_value_new_undefined();
+    const MalIntlServiceOperations *duration_format = intl_installed_service(
+        vm, MAL_INTRINSIC_INTL_DURATION_FORMAT_CONSTRUCTOR, MAL_LANGUAGE_COMPONENT_INTL_DURATION_FORMAT);
+    if (duration_format == nullptr && !intl_falls_back(vm, MAL_ENGINE_POLICY_NO_INTL_DURATION_FORMAT, "Intl.DurationFormat")) return true;
+    if (duration_format == nullptr) return false;
+    *out = duration_format->duration_to_locale_string(vm, duration, locales, options);
+    return true;
 }

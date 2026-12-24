@@ -759,6 +759,22 @@ export function forEachValueOperand(
 	}
 }
 
+/** Calls `visit` with each place where an operation reads `value`. */
+export function forEachRead(
+	{ op, a, b, c, operands }: FamilyIr,
+	index: number,
+	value: number,
+	visit: (slot: OperandSlot) => void,
+): void {
+	const shape = OPERAND_SHAPE[op[index]!] ?? 0;
+	if ((shape & A) !== 0 && a[index] === value) visit("a");
+	if ((shape & B) !== 0 && b[index] === value) visit("b");
+	if ((shape & C) !== 0 && c[index] === value) visit("c");
+	if ((shape & LIST) !== 0)
+		for (let entry = b[index]!, end = entry + c[index]!; entry < end; entry++)
+			if (operands[entry] === value) visit({ list: entry });
+}
+
 // Lookups derived from a family, which passes ask of its `FamilyAnalysis`. Each list
 // is a column with a start index per owner: owner `k`'s entries run from `start[k]`
 // up to, not including, `start[k + 1]`.

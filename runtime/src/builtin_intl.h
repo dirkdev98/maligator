@@ -16,8 +16,9 @@ typedef struct MalIntlServiceOperations {
     MalValue (*locale_compare_range)(MalVm *vm, MalValue source, usize start, usize length, MalValue that, MalValue locales, MalValue options);
     MalValue (*locale_compare_prepared_range)(MalVm *vm, MalValue source, usize start, usize length, MalValue that, const byte *locale, usize locale_length, u8 options);
     MalValue (*locale_compare_prepared_tag)(MalVm *vm, MalValue source, MalValue that, MalString *locale, u8 options);
-    MalValue (*number_to_locale_string)(MalVm *vm, f64 number, MalValue locales, MalValue options);
+    MalValue (*number_to_locale_string)(MalVm *vm, MalValue number, MalValue locales, MalValue options);
     MalValue (*date_to_locale_string)(MalVm *vm, f64 time_value, MalValue locales, MalValue options, i32 which);
+    MalValue (*duration_to_locale_string)(MalVm *vm, MalValue duration, MalValue locales, MalValue options);
 } MalIntlServiceOperations;
 
 /** Install the Intl namespace with its locale floor (Locale, getCanonicalLocales, supportedValuesOf). */
@@ -44,25 +45,25 @@ extern const MalIntlServiceOperations mal_intl_relative_time_format_operations;
 extern const MalIntlServiceOperations mal_intl_duration_format_operations;
 
 /*
- * The locale-sensitive built-ins outside the namespace. Each uses its Intl service
- * when the current realm installed it, and otherwise the locale-insensitive
- * behaviour ECMA-402 permits for an implementation without that service.
+ * The locale-sensitive built-ins outside the namespace. Each uses its Intl service when
+ * the current realm installed it. Without it, the engine policy decides: a service it
+ * withholds gives the locale-insensitive behaviour ECMA-402 permits, and one that the
+ * compiler left out throws a TypeError that names it.
  */
 
 /**
- * String.prototype.localeCompare's collation: compares `this_string` against
- * `that_value` with a Collator built from (locales, options). Returns a Number
- * (-1/0/1), or undefined with a pending throw.
- */
-MalValue mal_intl_locale_compare(MalVm *vm, MalValue this_string, MalValue that_value, MalValue locales, MalValue options);
-
-/**
- * Number.prototype.toLocaleString: format `number` with a transient
- * Intl.NumberFormat built from (locales, options). Returns a String, or
+ * String.prototype.localeCompare's collation: compares a range of `source` against
+ * `that` with a Collator built from (locales, options). Returns a Number (-1/0/1), or
  * undefined with a pending throw.
  */
-MalValue mal_intl_number_to_locale_string(MalVm *vm, f64 number, MalValue locales, MalValue options);
-MalValue mal_intl_bigint_to_locale_string(MalVm *vm, MalValue bigint, MalValue locales, MalValue options);
+MalValue mal_intl_locale_compare_range(MalVm *vm, MalValue source, usize start, usize length, MalValue that, MalValue locales, MalValue options);
+
+/**
+ * Number.prototype.toLocaleString and that of BigInt: format `number`, which is either,
+ * with a transient Intl.NumberFormat built from (locales, options). Returns a String, or
+ * undefined with a pending throw.
+ */
+MalValue mal_intl_number_to_locale_string(MalVm *vm, MalValue number, MalValue locales, MalValue options);
 
 /**
  * Date.prototype.toLocale{,Date,Time}String: format `time_value` with a
@@ -71,6 +72,12 @@ MalValue mal_intl_bigint_to_locale_string(MalVm *vm, MalValue bigint, MalValue l
  */
 MalValue mal_intl_date_to_locale_string(MalVm *vm, f64 time_value, MalValue locales, MalValue options, i32 which);
 
+/**
+ * Temporal.Duration.prototype.toLocaleString through a transient Intl.DurationFormat.
+ * False when the engine policy withholds the service, for the caller to fall back.
+ */
+bool mal_intl_duration_to_locale_string(MalVm *vm, MalValue duration, MalValue locales, MalValue options, MalValue *out);
+
 // Canonicalize the entire locale list before selecting the first requested case mapping.
 bool mal_intl_case_locale(MalVm *vm, MalValue locales, MalUnicodeLocale *locale);
 
@@ -78,6 +85,4 @@ MalValue mal_intl_locale_compare_prepared(MalVm *vm, MalValue this_string, MalVa
 
 /** The prepared comparison with its canonical locale tag still a string constant. */
 MalValue mal_intl_locale_compare_prepared_tag(MalVm *vm, MalValue this_string, MalValue that, MalString *locale, u8 options);
-
-MalValue mal_intl_locale_compare_range(MalVm *vm, MalValue source, usize start, usize length, MalValue that, MalValue locales, MalValue options);
 MalValue mal_intl_locale_compare_prepared_range(MalVm *vm, MalValue source, usize start, usize length, MalValue that, const byte *locale, usize locale_length, u8 options);

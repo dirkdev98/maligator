@@ -1,11 +1,17 @@
 import { INTL_SERVICE_FEATURES } from "../../../contracts/runtime/intl-services.ts";
 import type { EvalPolicy, IntlLanguages } from "../../build-config-values.ts";
+import type { Reached, ReachedBy } from "../../compiler/global-reach.ts";
 import {
+	affectsInstallers,
+	CONSOLE_JSON_FORMAT,
 	FETCH_BODY,
+	FORMATTED_BY,
 	GLOBAL_OBJECT,
 	HTTP_SOCKETS,
 	languageMemberInstallers,
 	OPTIONAL_MEMBERS,
+	PERFORMANCE_ENTRIES,
+	PROCESS_COMPUTED,
 } from "../../compiler/member-installers.ts";
 import type { LanguageMember } from "../../compiler/member-installers.ts";
 import {
@@ -30,6 +36,12 @@ const STDIN_IMPORT = hostImportKey("node:process", "stdin");
 const TTY_READ_STREAM_IMPORT = hostImportKey("node:tty", "ReadStream");
 
 const PERF_HOOKS = "node_perf_hooks";
+/** The row that stops a program at the first use of a name in `leftOutNames`. */
+export const LEFT_OUT = "left_out";
+
+function disabledRow(installer: string): string {
+	return `${installer}_disabled`;
+}
 
 const hostInstallers = new Set(HOST_IMPORTS.map(({ installer }) => installer));
 hostInstallers.delete("process");
@@ -83,6 +95,15 @@ export const INSTALLERS: ReadonlyArray<Installer> = [
 	{ name: "url", deferredInPortableRunner: true },
 	{ name: "regexp", globals: ["RegExp"], deferredInPortableRunner: true },
 	{ name: "regexp_disabled", importOnly: true },
+	// Each allows the locale-insensitive fallback of a service that the engine policy
+	// withholds. A service that is only left out has none, so its use throws.
+	...[
+		"intl",
+		"intl_collator",
+		"intl_number_format",
+		"intl_date_time_format",
+		"intl_duration_format",
+	].map((name) => ({ name: disabledRow(name), importOnly: true })),
 	{ name: "shadow_realm_disabled", importOnly: true },
 	{ name: "unicode_normalization", deferredInPortableRunner: true },
 	{ name: "import_meta", globals: ["import.meta"], importOnly: true },
@@ -181,6 +202,7 @@ export const INSTALLERS: ReadonlyArray<Installer> = [
 		importOnly: true,
 		deferredInPortableRunner: true,
 	},
+	{ name: LEFT_OUT, importOnly: true, deferredInPortableRunner: true },
 ];
 
 /** A use of the global object itself, which selects every installer, none of them required. */
@@ -242,6 +264,73 @@ export function mergeGlobals(
 		.map(([name, optional]) => ({ name, optional }));
 }
 
+/** What a module, or code that stands for one, selects installers by. */
+export interface InstallerUse {
+	readonly id: string;
+	readonly globals: ReadonlyArray<GlobalUse>;
+	readonly languageMembers: ReadonlyArray<LanguageMember>;
+	/** Rows the module may use when the pack provides them, named directly. */
+	readonly installers?: ReadonlyArray<string>;
+}
+
+/**
+ * The members that need more than their global when nothing says what becomes of the value
+ * a read of the global object gives.
+ */
+const OBJECT_MEMBERS: ReadonlyMap<string, LanguageMember> = new Map([
+	["console", CONSOLE_JSON_FORMAT],
+	["performance", PERFORMANCE_ENTRIES],
+	["process", PROCESS_COMPUTED],
+]);
+
+/** What the program reads of the global object, `Intl` and values that left their declarations. */
+export function reachedUses({ globals, intl, methods }: Reached): ReadonlyArray<{
+	readonly use: InstallerUse;
+	readonly by: ReachedBy;
+}> {
+	const uses: Array<{ use: InstallerUse; by: ReachedBy }> = [];
+	const add = (
+		by: ReachedBy,
+		names: ReadonlyArray<string>,
+		languageMembers: ReadonlyArray<LanguageMember>,
+	) =>
+		uses.push({
+			use: {
+				id: by.module,
+				globals: names.map((name) => ({ name, optional: true })),
+				languageMembers,
+			},
+			by,
+		});
+	for (const [name, by] of globals) {
+		const member = OBJECT_MEMBERS.get(name ?? "");
+		if (name === null) add(by, [GLOBAL_OBJECT], []);
+		else if (installerOf.has(name)) add(by, [name], member === undefined ? [] : [member]);
+	}
+	for (const [name, by] of intl) {
+		const member = `Intl.${name ?? "*"}`;
+		if (affectsInstallers(member)) add(by, [], [member]);
+	}
+	for (const [name, by] of methods) add(by, [], [name]);
+	return uses;
+}
+
+const APPLICATION: InstallerUse = {
+	id: "the application",
+	globals: [],
+	languageMembers: [],
+};
+
+/** Tells which use of which module first selected an installer. */
+export type InstallerCause = (
+	installer: string,
+	by: {
+		readonly use: InstallerUse;
+		readonly global?: string;
+		readonly member?: LanguageMember;
+	},
+) => void;
+
 /** Engine capabilities of an application linked against a general-purpose pack. */
 export interface EngineSelection {
 	readonly eval?: EvalPolicy;
@@ -254,6 +343,44 @@ export interface EngineSelection {
 	};
 }
 
+/** The rows that the engine policy keeps out of every program. */
+function withheldInstallers(engine: EngineSelection | undefined): ReadonlySet<string> {
+	const withheld = new Set<string>();
+	if (engine === undefined) return withheld;
+	if (!engine.regexp) withheld.add("regexp");
+	if (!engine.temporal) withheld.add("temporal");
+	if (!engine.intl.enabled) withheld.add("intl");
+	const features = new Set(engine.intl.features);
+	for (const [service, { cargo }] of Object.entries(INTL_SERVICE_FEATURES))
+		if (!engine.intl.enabled || (features.size > 0 && !features.has(service)))
+			withheld.add(cargo.replaceAll("-", "_"));
+	return withheld;
+}
+
+/**
+ * The globals and Intl services that `provided` has and a program with the rows `selected`
+ * lacks, because the compiler saw no use of them.
+ */
+export function leftOutNames(
+	selected: ReadonlyArray<string>,
+	provided: ReadonlyArray<string>,
+	engine: EngineSelection | undefined,
+): ReadonlyArray<string> {
+	const withheld = withheldInstallers(engine);
+	const isLeftOut = (installer: string) =>
+		provided.includes(installer) &&
+		!selected.includes(installer) &&
+		!withheld.has(installer);
+	return [
+		...[...installerOf].flatMap(([name, installer]) =>
+			/^[A-Za-z]\w*$/.test(name) && isLeftOut(installer) ? [name] : [],
+		),
+		...Object.values(INTL_SERVICE_FEATURES).flatMap(({ cargo, global }) =>
+			isLeftOut(cargo.replaceAll("-", "_")) ? [`Intl.${global}`] : [],
+		),
+	];
+}
+
 /**
  * The installers a program's modules select from `provided`, the pack's, in table
  * order. Global and member reads fail the build when the pack lacks a required
@@ -261,29 +388,26 @@ export interface EngineSelection {
  * reads undefined, as feature detection expects.
  */
 export function selectInstallers(
-	modules: Iterable<{
-		readonly id: string;
-		readonly globals: ReadonlyArray<GlobalUse>;
-		readonly languageMembers: ReadonlyArray<LanguageMember>;
-		/** Rows the module may use when the pack provides them, named directly. */
-		readonly installers?: ReadonlyArray<string>;
-	}>,
+	modules: Iterable<InstallerUse>,
 	provided: ReadonlyArray<string>,
 	pack: string,
 	engine?: EngineSelection,
+	cause?: InstallerCause,
 ): ReadonlyArray<string> {
-	const omitted = new Set<string>();
-	if (engine?.regexp === false) omitted.add("regexp");
-	if (engine?.temporal === false) omitted.add("temporal");
-	if (engine?.intl.enabled === false) omitted.add("intl");
-	if (engine !== undefined) {
-		const features = new Set(engine.intl.features);
-		for (const [service, { cargo }] of Object.entries(INTL_SERVICE_FEATURES))
-			if (!engine.intl.enabled || (features.size > 0 && !features.has(service)))
-				omitted.add(cargo.replaceAll("-", "_"));
-	}
+	const omitted = withheldInstallers(engine);
 	const available = new Set(provided.filter((name) => installerNames.has(name)));
 	const selected = new Set<string>();
+	let current: Parameters<InstallerCause>[1] = { use: APPLICATION };
+	const select = (installer: string) => {
+		if (selected.has(installer)) return;
+		selected.add(installer);
+		cause?.(installer, current);
+	};
+	/** The policy leaves out a row that the program can reach. */
+	const withhold = (installer: string) => {
+		const disabled = disabledRow(installer);
+		if (available.has(disabled)) select(disabled);
+	};
 	const missing = new Map<string, { read: string; module: string }>();
 	function requireInstaller(
 		installer: string,
@@ -291,27 +415,32 @@ export function selectInstallers(
 		read: string,
 		optional = false,
 	) {
-		if (omitted.has(installer)) return;
+		if (omitted.has(installer)) return withhold(installer);
 		if (available.has(installer)) {
-			selected.add(installer);
+			select(installer);
 			for (const requirement of requiredInstallers.get(installer) ?? [])
 				requireInstaller(requirement, module, read, optional);
 			if (installer.startsWith("intl_")) requireInstaller("intl", module, read, optional);
 		} else if (!optional && !missing.has(installer))
 			missing.set(installer, { read, module });
 	}
+	/** Uses that need a row only in a program with the objects that `FORMATTED_BY` names. */
+	const formats = new Map<string, () => void>();
 	let readsBody = false;
 	let usesHttpSockets = false;
 	if (engine?.regexp === false)
-		requireInstaller("regexp_disabled", "the application", "engine.regexp: false");
-	for (const { id, globals, languageMembers, installers = [] } of modules) {
+		requireInstaller(disabledRow("regexp"), "the application", "engine.regexp: false");
+	for (const use of modules) {
+		const { id, globals, languageMembers, installers = [] } = use;
+		current = { use };
 		for (const installer of installers)
 			requireInstaller(installer, id, "a built-in", true);
 		for (const { name, optional } of globals) {
+			current = { use, global: name };
 			if (name === GLOBAL_OBJECT) {
 				for (const installer of provided)
-					if (!importsOnly.has(installer) && !omitted.has(installer))
-						selected.add(installer);
+					if (omitted.has(installer)) withhold(installer);
+					else if (!importsOnly.has(installer)) select(installer);
 				continue;
 			}
 			const installer = installerOf.get(name);
@@ -321,17 +450,27 @@ export function selectInstallers(
 				requireInstaller(requirement, id, `\`${name}\``, optional);
 		}
 		for (const member of languageMembers) {
+			current = { use, member };
 			readsBody ||= member === FETCH_BODY || member === null;
 			usesHttpSockets ||= member === HTTP_SOCKETS;
-			for (const requirement of languageMemberInstallers(member))
-				requireInstaller(
-					requirement,
-					id,
-					member === null ? "a computed property" : `the \`${member}\` member`,
-					OPTIONAL_MEMBERS.has(member),
-				);
+			for (const requirement of languageMemberInstallers(member)) {
+				const by = current;
+				const need = () => {
+					current = by;
+					requireInstaller(
+						requirement,
+						id,
+						member === null ? "a computed property" : `the \`${member}\` member`,
+						OPTIONAL_MEMBERS.has(member),
+					);
+				};
+				if (member?.startsWith("toLocale") && FORMATTED_BY.has(requirement))
+					formats.set(requirement, formats.get(requirement) ?? need);
+				else need();
+			}
 		}
 	}
+	current = { use: APPLICATION };
 	// A Fetch object turns an iterable's chunks into bytes by itself, but only the Buffer
 	// row gives the chunks its body stream hands out Node's class.
 	if (selected.has("fetch") && readsBody)
@@ -345,6 +484,8 @@ export function selectInstallers(
 		);
 	if (selected.has("streams") && (selected.has("workers") || selected.has("basics")))
 		requireInstaller("stream_transfer", "the application", "transferable streams");
+	for (const [installer, need] of formats)
+		if (selected.has(FORMATTED_BY.get(installer)!)) need();
 	if (missing.size > 0) {
 		const lines = [...missing].map(
 			([installer, { read, module }]) =>

@@ -55,6 +55,8 @@ export interface IntlData {
 
 export const INTL_DATA_DIRECTORY = "intl";
 export const INTL_DATA_INDEX = `${INTL_DATA_DIRECTORY}/index.json`;
+/** The runtime's name for the table that `intlDataTable` makes; the pack holds an empty one. */
+export const INTL_DATA_SYMBOL = "_mal_intl_data";
 
 export function intlDataFile(group: string, name: string): string {
 	return `${INTL_DATA_DIRECTORY}/${group}/${name}.postcard`;

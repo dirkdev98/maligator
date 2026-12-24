@@ -12,41 +12,79 @@ import {
 } from "./member-installers.ts";
 import type { LanguageMember } from "./member-installers.ts";
 import { HOST_IMPORTS, NODE_HOST_NAMESPACE } from "./node-host.ts";
-import { RUNTIME } from "./runtime-operations.ts";
+import { runtime } from "./runtime-operations.ts";
+import type { DescribedFlow } from "./value-flow.ts";
 
-/** Preserve engine reachability after optimization, including members obtained as values. */
-export function languageMembers(ir: FamilyIr): ReadonlyArray<LanguageMember> {
-	const members = new Set<LanguageMember>();
+/** A member and the operation that first uses it. */
+export interface MemberUse {
+	readonly name: LanguageMember;
+	readonly index: number;
+	readonly why?: string;
+}
+
+const HOST_READ = runtime("hostRead");
+/** The runtime operations that take the key of a member as their second operand. */
+const KEYED_OPERATIONS: ReadonlySet<number> = new Set([
+	runtime("deleteProperty"),
+	runtime("superGet"),
+	runtime("superSet"),
+]);
+
+/** The operations that can use a member, which are few among those of a function. */
+const MEMBER_OPERATIONS = new Uint8Array(256);
+for (const op of [
+	Op.Global,
+	Op.GetNamed,
+	Op.SetNamed,
+	Op.GetElement,
+	Op.SetElement,
+	Op.CallValue,
+	Op.CallMethod,
+	Op.Runtime,
+])
+	MEMBER_OPERATIONS[op] = 1;
+
+/**
+ * Preserve engine reachability after optimization, including members obtained as values.
+ * `intl` lists what the body reads of `Intl`, and `methods` the locale methods that it can
+ * call by a computed name.
+ */
+export function languageMembers(
+	ir: FamilyIr,
+	{ intl, methods }: Pick<DescribedFlow, "intl" | "methods">,
+): ReadonlyArray<MemberUse> {
+	const members = new Map<LanguageMember, MemberUse>();
+	const use = (name: LanguageMember, index: number, why?: string) => {
+		if (!members.has(name))
+			members.set(name, { name, index, ...(why === undefined ? {} : { why }) });
+	};
 	const conditional = new Map<number, string>();
-	const intl = new Set<number>();
 	const processes = new Set<number>();
 	const consoles = new Set<number>();
 	const performances = new Set<number>();
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
+		if (MEMBER_OPERATIONS[op] === 0) continue;
 		const a = ir.a[index]!;
 		const b = ir.b[index]!;
 		let name: LanguageMember | undefined;
-		if (readsGlobal(ir, index, "Intl")) intl.add(index);
-		if (isProcess(ir, index)) processes.add(index);
-		if (readsGlobal(ir, index, "console")) consoles.add(index);
-		if (readsGlobal(ir, index, "performance")) performances.add(index);
+		const global = globalRead(ir, index);
+		if (global === "process" || loadsProcess(ir, index)) processes.add(index);
+		else if (global === "console") consoles.add(index);
+		else if (global === "performance") performances.add(index);
 		if (op === Op.GetNamed || op === Op.SetNamed) name = ir.names[b]!;
 		else if (op === Op.GetElement || op === Op.SetElement) name = keyName(ir, b);
 		else if (op === Op.Global && ir.names[a] === "Reflect" && b !== GlobalRead.typeof)
 			name = "Reflect";
-		else if (op === Op.Runtime) {
-			const helper = RUNTIME[a]?.name;
-			if (helper === "superGet" || helper === "superSet" || helper === "deleteProperty")
-				name = keyName(ir, ir.operands[b + 1]!);
-		}
+		else if (op === Op.Runtime && KEYED_OPERATIONS.has(a))
+			name = keyName(ir, ir.operands[b + 1]!);
 		if (name === undefined || !affectsInstallers(name)) continue;
 		if (
 			(op === Op.GetNamed || op === Op.GetElement) &&
 			(name === "replace" || name === "replaceAll" || name === "split")
 		)
 			conditional.set(index, name);
-		else members.add(name);
+		else use(name, index);
 	}
 	// The string fast path can do without RegExp only when all uses of the
 	// method are direct calls with a primitive first argument.
@@ -60,23 +98,27 @@ export function languageMembers(ir: FamilyIr): ReadonlyArray<LanguageMember> {
 					if (ir.c[index] === 1 || (first !== undefined && primitive(ir.op[first]!)))
 						return;
 				}
-				members.add(name);
+				use(name, value);
 				conditional.delete(value);
 			});
 		}
 	}
-	for (const name of namespaceReads(ir, intl))
-		if (name === null) members.add("Intl.*");
+	for (const { name, index, why } of methods) use(name, index, why);
+	for (const { name, index, why } of intl)
+		if (name === null) use("Intl.*", index, why);
 		else if (languageMemberInstallers(`Intl.${name}`).length > 0)
-			members.add(`Intl.${name}`);
+			use(`Intl.${name}`, index);
 	// Named reads of `process` were recorded above.
-	if (namespaceReads(ir, processes, true).has(null)) members.add(PROCESS_COMPUTED);
-	for (const name of namespaceReads(ir, performances, true))
-		if (name === null || !PERFORMANCE_CLOCK.has(name)) members.add(PERFORMANCE_ENTRIES);
-	if (consoles.size > 0 && mayFormatJson(ir, consoles)) members.add(CONSOLE_JSON_FORMAT);
-	for (const locale of literalLocales(ir)) members.add(locale);
-	if (mayUseHttpSockets(ir)) members.add(HTTP_SOCKETS);
-	return [...members];
+	const computed = namespaceReads(ir, processes).get(null);
+	if (computed !== undefined) use(PROCESS_COMPUTED, computed);
+	for (const [name, index] of namespaceReads(ir, performances))
+		if (name === null || !PERFORMANCE_CLOCK.has(name)) use(PERFORMANCE_ENTRIES, index);
+	const formats = consoles.size > 0 ? formattedCall(ir, consoles) : undefined;
+	if (formats !== undefined) use(CONSOLE_JSON_FORMAT, formats);
+	for (const { name, index } of literalLocales(ir)) use(name, index);
+	const connection = httpSocketsUse(ir);
+	if (connection !== undefined) use(HTTP_SOCKETS, connection);
+	return [...members.values()];
 }
 
 /** The events that hand an HTTP connection to their listener. */
@@ -94,20 +136,20 @@ const HTTP_SOCKET_MEMBERS = new Set([
 const HTTP_MESSAGES = new Set(["OutgoingMessage", "ServerResponse"]);
 
 /**
- * Whether a body names something that may need a connection outside HTTP. A listener's event
+ * The first use of something that may need a connection outside HTTP. A listener's event
  * counts wherever its name appears as a string or a key, since a map of listeners reaches
  * `on` through a variable. Frameworks inherit from a message class's prototype, which makes
  * no message.
  */
-function mayUseHttpSockets(ir: FamilyIr): boolean {
+function httpSocketsUse(ir: FamilyIr): number | undefined {
 	const messages = new Set<number>();
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
 		const a = ir.a[index]!;
-		if (op === Op.String && HTTP_SOCKET_EVENTS.has(ir.names[a]!)) return true;
+		if (op === Op.String && HTTP_SOCKET_EVENTS.has(ir.names[a]!)) return index;
 		if (op === Op.GetNamed || op === Op.SetNamed || op === Op.SetNamedSloppy) {
 			const name = ir.names[ir.b[index]!]!;
-			if (HTTP_SOCKET_MEMBERS.has(name)) return true;
+			if (HTTP_SOCKET_MEMBERS.has(name)) return index;
 			if (op === Op.GetNamed && HTTP_MESSAGES.has(name)) messages.add(index);
 		}
 		if (
@@ -116,27 +158,14 @@ function mayUseHttpSockets(ir: FamilyIr): boolean {
 				({ name }) => HTTP_SOCKET_EVENTS.has(name) || HTTP_SOCKET_MEMBERS.has(name),
 			)
 		)
-			return true;
+			return index;
 		const imported = hostImport(ir, index);
 		if (imported?.specifier === "node:http" && HTTP_MESSAGES.has(imported.imported))
 			messages.add(index);
 	}
-	if (messages.size === 0) return false;
-	const reads = namespaceReads(ir, messages);
-	return reads.size > 1 || (reads.size === 1 && !reads.has("prototype"));
-}
-
-/**
- * The globals a body reads or writes as members of the global object. Null stands for all
- * of them, as in `namespaceReads`.
- */
-export function globalObjectMembers(ir: FamilyIr): ReadonlySet<string | null> {
-	const objects = new Set<number>();
-	for (let index = 0; index < ir.length; index++)
-		if (isGlobalObject(ir, index)) objects.add(index);
-	const names = namespaceReads(ir, objects);
-	// `globalThis.global` is the same object again, which nothing follows further.
-	return names.has("global") || names.has(GLOBAL_OBJECT) ? new Set([null]) : names;
+	for (const [name, index] of namespaceReads(ir, messages))
+		if (name !== "prototype") return index;
+	return undefined;
 }
 
 function isGlobalObject(ir: FamilyIr, index: number): boolean {
@@ -145,24 +174,23 @@ function isGlobalObject(ir: FamilyIr, index: number): boolean {
 	return name === GLOBAL_OBJECT || name === "global";
 }
 
-/** Whether an instruction reads the global `name`, by itself or as a member of the global object. */
-function readsGlobal(ir: FamilyIr, index: number, name: string): boolean {
+/** The global that an instruction reads, by itself or as a member of the global object. */
+function globalRead(ir: FamilyIr, index: number): LanguageMember | undefined {
 	const op = ir.op[index]!;
 	const a = ir.a[index]!;
 	const b = ir.b[index]!;
-	if (op === Op.Global) return ir.names[a] === name && b !== GlobalRead.typeof;
-	if (op === Op.GetNamed) return ir.names[b] === name && isGlobalObject(ir, a);
-	return op === Op.GetElement && isGlobalObject(ir, a) && keyName(ir, b) === name;
+	if (op === Op.Global) return b === GlobalRead.typeof ? undefined : ir.names[a]!;
+	if (op === Op.GetNamed) return isGlobalObject(ir, a) ? ir.names[b]! : undefined;
+	return op === Op.GetElement && isGlobalObject(ir, a) ? keyName(ir, b) : undefined;
 }
 
 /**
- * Whether an instruction produces `process`: the global, an import of `node:process`, or
- * a loader's result, which is any call whose only argument is a literal with its name.
+ * Whether an instruction gets `process` from a module: an import of `node:process`, or a
+ * loader's result, which is any call whose only argument is a literal with its name.
  */
-function isProcess(ir: FamilyIr, index: number): boolean {
+function loadsProcess(ir: FamilyIr, index: number): boolean {
 	const op = ir.op[index]!;
 	const b = ir.b[index]!;
-	if (readsGlobal(ir, index, "process")) return true;
 	if (op === Op.CallValue || op === Op.CallMethod) {
 		const receivers = op === Op.CallMethod ? 1 : 0;
 		if (ir.c[index] !== receivers + 1) return false;
@@ -178,23 +206,25 @@ function isProcess(ir: FamilyIr, index: number): boolean {
 
 /** The host export an instruction reads. */
 function hostImport(ir: FamilyIr, index: number) {
-	if (ir.op[index] !== Op.Runtime || RUNTIME[ir.a[index]!]?.name !== "hostRead")
-		return undefined;
+	if (ir.op[index] !== Op.Runtime || ir.a[index] !== HOST_READ) return undefined;
 	return HOST_IMPORTS[ir.constants[ir.a[ir.operands[ir.b[index]!]!]!]!]!;
 }
 
 /**
- * The properties read or written on a namespace object. Null stands for any key: a
- * computed one, or whatever the code that receives the object as a value asks for.
+ * The properties read or written on a namespace object, with the first operation that does.
+ * Null stands for any key: a computed one, or whatever the code that receives the object as
+ * a value asks for. The object's own methods ignore their receiver.
  */
 function namespaceReads(
 	ir: FamilyIr,
 	namespaces: ReadonlySet<number>,
-	methodsIgnoreReceiver = false,
-): ReadonlySet<string | null> {
-	const names = new Set<string | null>();
+): ReadonlyMap<string | null, number> {
+	const names = new Map<string | null, number>();
 	if (namespaces.size === 0) return names;
-	for (let index = 0; index < ir.length; index++)
+	for (let index = 0; index < ir.length; index++) {
+		const read = (name: string | null) => {
+			if (!names.has(name)) names.set(name, index);
+		};
 		forEachValueOperand(ir, index, (value, slot) => {
 			if (!namespaces.has(value)) return;
 			const op = ir.op[index]!;
@@ -202,45 +232,43 @@ function namespaceReads(
 				slot === "a" &&
 				(op === Op.GetNamed || op === Op.SetNamed || op === Op.SetNamedSloppy)
 			)
-				names.add(ir.names[ir.b[index]!]!);
+				read(ir.names[ir.b[index]!]!);
 			else if (
 				slot === "a" &&
 				(op === Op.GetElement || op === Op.SetElement || op === Op.SetElementSloppy)
 			) {
 				const name = keyName(ir, ir.b[index]!);
-				if (name !== undefined) names.add(name);
-			} else if (
-				!methodsIgnoreReceiver ||
-				op !== Op.CallMethod ||
-				!isReceiver(ir, index, slot)
-			)
-				names.add(null);
+				if (name !== undefined) read(name);
+			} else if (op !== Op.CallMethod || !isReceiver(ir, index, slot)) read(null);
 		});
+	}
 	return names;
 }
 
 /**
- * Whether a use of `console` can format an argument with `%j`. Only calls of its
+ * The first use of `console` that can format an argument with `%j`. Only calls of its
  * methods are followed; a console or method that goes anywhere else counts as a use.
  */
-function mayFormatJson(ir: FamilyIr, consoles: ReadonlySet<number>): boolean {
+function formattedCall(ir: FamilyIr, consoles: ReadonlySet<number>): number | undefined {
 	const methods = new Set<number>();
-	let formats = false;
-	for (let index = 0; index < ir.length && !formats; index++)
+	let formats: number | undefined;
+	for (let index = 0; index < ir.length && formats === undefined; index++)
 		forEachValueOperand(ir, index, (value, slot) => {
 			if (!consoles.has(value)) return;
 			if (slot === "a" && ir.op[index] === Op.GetNamed) methods.add(index);
 			// The receiver of a method call, whose callee is checked below.
 			else if (ir.op[index] !== Op.CallMethod || !isReceiver(ir, index, slot))
-				formats = true;
+				formats = index;
 		});
-	for (let index = 0; index < ir.length && !formats; index++)
+	for (let index = 0; index < ir.length && formats === undefined; index++)
 		forEachValueOperand(ir, index, (value, slot) => {
 			if (!methods.has(value)) return;
-			formats =
+			if (
 				slot !== "a" ||
 				ir.op[index] !== Op.CallMethod ||
-				callFormatsJson(ir, value, index);
+				callFormatsJson(ir, value, index)
+			)
+				formats = index;
 		});
 	return formats;
 }

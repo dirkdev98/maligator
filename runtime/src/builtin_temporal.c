@@ -8,6 +8,7 @@
 
 #include "ascii.h"
 #include "builtin_bigint.h"
+#include "builtin_intl.h"
 #include "date_object.h"
 #include "heap_bigint.h"
 #include "heap_string.h"
@@ -484,6 +485,23 @@ static MalValue duration_to_string_no_options(
     MalValue new_target, MalValue callee
 ) {
     (void) args; (void) arg_count; (void) new_target; (void) callee;
+    return duration_to_string_default(vm, this_value);
+}
+
+static MalValue duration_to_locale_string(
+    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count,
+    MalValue new_target, MalValue callee
+) {
+    (void) new_target; (void) callee;
+    MalTemporalObject *object;
+    if (!duration_this(vm, this_value, &object)) return mal_value_new_undefined();
+    MalValue result;
+    if (mal_intl_duration_to_locale_string(
+            vm, this_value,
+            arg_count > 0 ? args[0] : mal_value_new_undefined(),
+            arg_count > 1 ? args[1] : mal_value_new_undefined(), &result)) {
+        return result;
+    }
     return duration_to_string_default(vm, this_value);
 }
 
@@ -5971,7 +5989,7 @@ void mal_temporal_install(MalVm *vm) {
     mal_intrinsic_define_method_n(vm, duration_prototype, "toJSON", 0,
                                   duration_to_string_no_options);
     mal_intrinsic_define_method_n(vm, duration_prototype, "toLocaleString", 0,
-                                  duration_to_string_no_options);
+                                  duration_to_locale_string);
     mal_intrinsic_define_method_n(vm, duration_prototype, "toString", 0, duration_to_string);
     mal_intrinsic_define_method_n(vm, duration_prototype, "total", 1, duration_total);
     mal_intrinsic_define_method_n(vm, duration_prototype, "valueOf", 0, duration_value_of);

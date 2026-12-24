@@ -250,9 +250,24 @@ one only when the engine policy allows it and the program can reach it. The driv
 selects a component from the globals and members the program uses
 (`src/driver/image/installers.ts`, `src/compiler/member-installers.ts`), and realm
 initialization installs it before the primordials lock
-(`runtime/src/language_components.h`). Runtime eval and a global object handed to
-unknown code keep every component the engine policy allows. Without a component, the
-locale-sensitive methods use the locale-insensitive behaviour ECMA-402 allows.
+(`runtime/src/language_components.h`). Runtime eval and a global object that the
+compiler loses sight of keep every component the engine policy allows.
+
+A call such as `value[key]()` keeps the services that the locale methods of its possible
+receivers use, as far as its possible keys can name them. A service that the engine policy
+withholds leaves those methods the locale-insensitive behaviour ECMA-402 allows. In any
+other program without the service they throw a TypeError that names it: the compiler saw no
+use, for example because code obtained the method by a computed name and called it
+elsewhere.
+
+The driver also selects optional intrinsic families such as Date and Map. A
+closed program with locked primordials and runtime eval and realms disabled can
+omit families its source and host installers cannot reach. For example, filesystem
+Stats retains Date because it produces Date objects. A linked Date keeps the
+bundled timezone database. Code that can observe the global object by an unknown
+key keeps the complete intrinsic surface.
+
+### Locale data
 
 The Rust archive holds no locale data. A pack has it as files under `intl/`, one per group
 of services that read the same data and per language, with `und` files for what belongs
@@ -273,12 +288,27 @@ ICU4X's buffer provider (`runtime/rust/src/intl_data.rs`).
 
 To look at the files, run `node scripts/generate-intl-data.ts <new directory>`.
 
-The driver also selects optional intrinsic families such as Date and Map. A
-closed program with locked primordials and runtime eval and realms disabled can
-omit families its source and host installers cannot reach. For example, filesystem
-Stats retains Date because it produces Date objects. A linked Date keeps the
-bundled timezone database. Code that can observe the global object by an unknown
-key keeps the complete intrinsic surface.
+### The global object
+
+The compiler follows the global object and `Intl` from where a program obtains them to
+what it reads. Every declaration records what it does with them and with the values that
+other code passes to it (`src/compiler/value-flow.ts`), as part of its module's record. A
+build joins those records from the declarations that let one of the objects out
+(`src/compiler/global-reach.ts`). A build that changes none of the modules the previous
+answer rests on keeps that answer. Otherwise it searches again. A program keeps every
+global once it stores the object in a data structure, enumerates it, reads it by a name it
+computes or passes it to code the compiler can't see.
+
+A non-strict function that is called without a receiver gets the global object as `this`.
+Following every such function would keep every global in most CommonJS programs, so an
+unbound `this` counts for the names it reads and writes, as in `this.Buffer`. A computed
+read such as `this[name]` finds only the globals that the program keeps for another
+reason. Read the global from `globalThis` instead.
+
+`npm run driver -- build entry.ts --trace <file> --trace-installers` names the function,
+position and use that selected each component. With `MALIGATOR_TRAP_LEFT_OUT=1`, native
+builds make programs that abort where they use a global or an Intl service that the link
+left out. Run a test suite with it to check the selection.
 
 ## Engine policy and eval
 

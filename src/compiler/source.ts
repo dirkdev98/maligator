@@ -63,7 +63,7 @@ import type {
 	OpCode,
 	PositionTable,
 } from "./ir.ts";
-import { globalObjectMembers, languageMembers } from "./language-members.ts";
+import { languageMembers } from "./language-members.ts";
 import { bindingAt, boundNames, isReference, variableAt } from "./lexical-binding.ts";
 import { LIMITS } from "./limits.ts";
 import type { LimitsName } from "./limits.ts";
@@ -96,6 +96,8 @@ import type { RequestAliases } from "./request-aliases.ts";
 import { RUNTIME, STRING_CONCAT_MAX_INPUTS, runtime } from "./runtime-operations.ts";
 import type { RuntimeName } from "./runtime-operations.ts";
 import { SsaBuilder } from "./ssa.ts";
+import { describeFlow, positionOf } from "./value-flow.ts";
+import type { NamedUse, ValueFlow } from "./value-flow.ts";
 import { verifySsa } from "./verify-ssa.ts";
 
 /**
@@ -219,6 +221,12 @@ export interface ModuleConstant {
 	readonly expression: ConstantExpression;
 }
 
+/**
+ * The first use in a family that needs a global or a member: line and column from the
+ * origin of its declaration, and what kind of use it is unless it spells the name.
+ */
+export type UseAt = readonly [line: number, column: number, why?: string];
+
 export interface FamilySummary {
 	readonly name: string;
 	readonly symbol: string;
@@ -266,8 +274,20 @@ export interface FamilySummary {
 	 * The free globals its optimized body reads or assigns, by name; `optional` when
 	 * every use is a `typeof` probe. They select the runtime installers a program links.
 	 */
-	readonly globals: ReadonlyArray<{ readonly name: string; readonly optional: boolean }>;
-	readonly languageMembers: ReadonlyArray<LanguageMember>;
+	readonly globals: ReadonlyArray<{
+		readonly name: string;
+		readonly optional: boolean;
+		readonly at?: UseAt;
+	}>;
+	readonly languageMembers: ReadonlyArray<{
+		readonly name: LanguageMember;
+		readonly at?: UseAt;
+	}>;
+	/**
+	 * What its declaration does with the global object and `Intl`, and with values that
+	 * other declarations pass it, in the family that stands for the declaration.
+	 */
+	readonly flow?: ValueFlow;
 	/** Its calls, what it returns and what its declaration stores, for `facts.ts`. */
 	readonly calls?: FamilyCalls;
 	/** In a closure: the owner bindings its optimized body still reads. */
@@ -2005,6 +2025,9 @@ export function analyzeModule(
 			kept.set(name, { ir, owner: lowering.owner, revisits: optional.get(name)! });
 		}
 		const described = describeCalls(kept);
+		const place = (offset: number) => relativePosition(unit.origin, offset);
+		const objects = describeFlow(kept, place);
+		const [standing] = kept.keys();
 
 		const summaries: Array<LoweredSummary> = [];
 		const positions = new Map<string, PositionTable>();
@@ -2042,6 +2065,13 @@ export function analyzeModule(
 					copy === undefined ? calls?.calls : { ...calls?.calls, copy },
 					calls?.sites ?? [],
 					{ revisits: optional.get(name)!.left, growth: growth.get(name)! },
+					{
+						global: objects.global.filter(({ family }) => family === name),
+						intl: objects.intl.filter(({ family }) => family === name),
+						methods: objects.methods.filter(({ family }) => family === name),
+						place,
+						flow: name === standing ? objects.flow : undefined,
+					},
 				),
 			);
 		}
@@ -2562,15 +2592,31 @@ export function analyzeModule(
 		calls: FamilyCalls | undefined,
 		callSites: CallSites,
 		left: OptionalWork,
+		objects: ObjectUses,
 	): LoweredSummary {
 		const consumes: Array<{ specifier: string; imported: string }> = [];
 		const reads: Array<FamilySummary["reads"][number]> = [];
 		const closures: Array<string> = [];
 		let importMeta = false;
 		let createdRequires = false;
-		const globals = new Map<string, boolean>();
-		const useGlobal = (name: string, optional: boolean) =>
-			globals.set(name, (globals.get(name) ?? true) && optional);
+		const globals = new Map<string, { optional: boolean; at?: UseAt }>();
+		const useGlobal = (
+			name: string,
+			optional: boolean,
+			index = ir.length,
+			why?: string,
+		) => {
+			const known = globals.get(name);
+			if (known === undefined) globals.set(name, { optional, ...useAt(index, why) });
+			else known.optional &&= optional;
+		};
+		const useAt = (index: number, why?: string): { at?: UseAt } => {
+			if (index >= ir.length) return {};
+			const position = positionOf(ir, index);
+			if (position < 0) return {};
+			const at = objects.place(position);
+			return { at: why === undefined ? at : [...at, why] };
+		};
 		const seen = new Set<string>();
 		if (ir.name === MODULE_BODY)
 			for (const specifier of hostInitializers)
@@ -2626,49 +2672,50 @@ export function analyzeModule(
 			} else if (op === Op.Global) {
 				// Uses of the global object itself are followed to its members below.
 				if (ir.names[a] !== GLOBAL_OBJECT)
-					useGlobal(ir.names[a]!, ir.b[index] === GlobalRead.typeof);
+					useGlobal(ir.names[a]!, ir.b[index] === GlobalRead.typeof, index);
 			} else if (op === Op.SetGlobal) {
-				useGlobal(ir.names[a]!, false);
+				useGlobal(ir.names[a]!, false, index);
 			} else if (op === Op.Runtime && RUNTIME[a]?.name === "attachCreatedRequire") {
 				createdRequires = true;
 			} else if (op === Op.Runtime && RUNTIME[a]?.name === "importMeta") {
 				importMeta = true;
-				useGlobal("import.meta", false);
+				useGlobal("import.meta", false, index);
 			} else if (
 				op === Op.Runtime &&
 				(RUNTIME[a]?.name === "importRegisteredModule" ||
 					RUNTIME[a]?.name === "importModuleRequest")
 			) {
-				useGlobal("import.meta", false);
+				useGlobal("import.meta", false, index);
 				// The request finds a built-in only among those the program installs.
 				const source = ir.operands[ir.b[index]!]!;
 				if (ir.op[source] === Op.String) {
 					const specifier = canonicalHostSpecifier(ir.names[ir.a[source]!]!);
 					if (hostImportSlot(specifier, NODE_HOST_NAMESPACE) >= 0)
-						useGlobal(hostImportKey(specifier, NODE_HOST_NAMESPACE), false);
+						useGlobal(hostImportKey(specifier, NODE_HOST_NAMESPACE), false, index);
 				}
 			} else if (op === Op.Runtime && RUNTIME[a]?.name === "jsonModule") {
-				useGlobal("JSON", false);
+				useGlobal("JSON", false, index);
 			} else if (op === Op.Runtime && RUNTIME[a]?.name === "newDisposeCapability") {
 				// Declarations use the stack's GC hooks even without a constructor read.
-				useGlobal("DisposableStack", false);
+				useGlobal("DisposableStack", false, index);
 			} else if (op === Op.Runtime && RUNTIME[a]?.name === "regexpLiteral") {
-				useGlobal("RegExp", false);
+				useGlobal("RegExp", false, index);
 			} else if (op === Op.MathCall) {
-				useGlobal("Math", false);
+				useGlobal("Math", false, index);
 			} else if (op === Op.Runtime && RUNTIME[a]?.name === "bigintLiteral") {
 				// The literal needs the BigInt implementation even without a global read.
-				useGlobal("BigInt", false);
+				useGlobal("BigInt", false, index);
 			} else if (op === Op.Runtime && RUNTIME[a]?.name === "assetHandle") {
-				useGlobal("maligator:assets", false);
+				useGlobal("maligator:assets", false, index);
 			} else if (op === Op.Runtime && RUNTIME[a]?.name === "hostRead") {
 				const slot = ir.operands[ir.b[index]!]!;
 				const entry = HOST_IMPORTS[ir.constants[ir.a[slot]!]!]!;
-				useGlobal(hostImportKey(entry.specifier, entry.imported), false);
+				useGlobal(hostImportKey(entry.specifier, entry.imported), false, index);
 			}
 		}
 		// The program may test for any of these before it uses them, so none is required.
-		for (const name of globalObjectMembers(ir)) useGlobal(name ?? GLOBAL_OBJECT, true);
+		for (const { name, index, why } of objects.global)
+			useGlobal(name ?? GLOBAL_OBJECT, true, index, why);
 		return {
 			name: ir.name,
 			...(importMeta ? { importMeta: true as const } : {}),
@@ -2700,8 +2747,12 @@ export function analyzeModule(
 			closures,
 			globals: [...globals]
 				.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
-				.map(([name, optional]) => ({ name, optional })),
-			languageMembers: languageMembers(ir),
+				.map(([name, use]) => ({ name, ...use })),
+			languageMembers: languageMembers(ir, objects).map(({ name, index, why }) => ({
+				name,
+				...useAt(index, why),
+			})),
+			...(objects.flow === undefined ? {} : { flow: objects.flow }),
 			...(calls === undefined ? {} : { calls }),
 			captures,
 			layout,
@@ -2709,6 +2760,15 @@ export function analyzeModule(
 			blocks: ir.blocks,
 		};
 	}
+}
+
+/** What a declaration does with the global object and `Intl`, as far as one family shows it. */
+interface ObjectUses {
+	readonly global: ReadonlyArray<NamedUse>;
+	readonly intl: ReadonlyArray<NamedUse>;
+	readonly methods: ReadonlyArray<NamedUse>;
+	readonly flow: ValueFlow | undefined;
+	place(offset: number): readonly [line: number, column: number];
 }
 
 /** What a family may still spend on optional work once its declaration is optimized. */

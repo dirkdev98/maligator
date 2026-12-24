@@ -10,6 +10,8 @@ import type { TargetOptions } from "../../src/compiler/compile.ts";
 import { CompileError } from "../../src/compiler/diagnostics.ts";
 import { familyInputs, programScope, solveProgram } from "../../src/compiler/facts.ts";
 import type { FamilyInputs, ProgramFacts } from "../../src/compiler/facts.ts";
+import { objectTraits, reachObjects } from "../../src/compiler/global-reach.ts";
+import type { Reached } from "../../src/compiler/global-reach.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import type { ModuleRole } from "../../src/compiler/graph.ts";
 import { planFamily } from "../../src/compiler/plan.ts";
@@ -20,7 +22,11 @@ import type {
 	AnalyzeOptions,
 	FamilySummary,
 } from "../../src/compiler/source.ts";
-import { mergeGlobals, selectInstallers } from "../../src/driver/image/installers.ts";
+import {
+	mergeGlobals,
+	reachedUses,
+	selectInstallers,
+} from "../../src/driver/image/installers.ts";
 import { installerTableObject } from "../../src/driver/link.ts";
 import { readPack } from "../../src/driver/pack.ts";
 import type { RuntimePack } from "../../src/driver/pack.ts";
@@ -72,6 +78,26 @@ export interface ProgramBuild {
 	readonly emitted: ReadonlyArray<string>;
 	readonly program: ProgramFacts;
 	readonly modules: ReadonlyMap<string, AnalyzedModule>;
+}
+
+function reachedObjects({ outlines, resolve }: ProgramFacts): Reached {
+	const all = [...outlines];
+	const traits = all.map(([id, outline]) => ({ id, ...objectTraits(outline) }));
+	return reachObjects(
+		traits.filter(({ roams }) => roams).map(({ id }) => id),
+		traits.some(({ loadsAny }) => loadsAny),
+		{
+			exportsOf: (id) => outlines.get(id)?.exports,
+			resolve,
+			outlineOf: (id) => outlines.get(id),
+			importersOf: (id) =>
+				all.flatMap(([importer, { imports }]) =>
+					imports.some(({ specifier }) => resolve(importer, specifier) === id)
+						? [importer]
+						: [],
+				),
+		},
+	);
 }
 
 /**
@@ -154,11 +180,16 @@ export class ProgramHarness {
 			}
 		}
 		const installers = selectInstallers(
-			[...modules.values()].map(({ outline }) => ({
-				id: outline.id,
-				globals: mergeGlobals(outline.families.map((family) => family.globals)),
-				languageMembers: outline.families.flatMap((family) => family.languageMembers),
-			})),
+			[
+				...[...modules.values()].map(({ outline }) => ({
+					id: outline.id,
+					globals: mergeGlobals(outline.families.map((family) => family.globals)),
+					languageMembers: outline.families.flatMap((family) =>
+						family.languageMembers.map(({ name }) => name),
+					),
+				})),
+				...reachedUses(reachedObjects(program)).map(({ use }) => use),
+			],
 			this.#pack.installers,
 			this.#pack.identity,
 		);

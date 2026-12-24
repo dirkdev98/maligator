@@ -554,7 +554,7 @@ static MalValue mal_builtin_number_prototype_to_locale_string(MalVm *vm, MalValu
     }
     MalValue locales = arg_count >= 1 ? args[0] : mal_value_new_undefined();
     MalValue options = arg_count >= 2 ? args[1] : mal_value_new_undefined();
-    return mal_intl_number_to_locale_string(vm, number, locales, options);
+    return mal_intl_number_to_locale_string(vm, mal_ops_number_value(number), locales, options);
 }
 
 static MalValue mal_builtin_number_format_result(

@@ -59,6 +59,9 @@ MalValue mal_known_native_duration_subtract(MalVm *vm, MalValue receiver, const 
 MalValue mal_known_native_duration_to_string_no_options(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
     return duration_to_string_no_options(vm, receiver, args, count, target, callee);
 }
+MalValue mal_known_native_duration_to_locale_string(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
+    return duration_to_locale_string(vm, receiver, args, count, target, callee);
+}
 MalValue mal_known_native_duration_to_string(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
     return duration_to_string(vm, receiver, args, count, target, callee);
 }

@@ -24,6 +24,9 @@ export const PERFORMANCE_ENTRIES = "performance.*";
  */
 export const HTTP_SOCKETS = "http.sockets";
 
+/** `toLocaleString` of a receiver that is a Number or a BigInt. */
+export const NUMBER_TO_LOCALE_STRING = "Number.toLocaleString";
+
 /** The stream of a Fetch body, whose converted chunks Node hands out as Buffers. */
 export const FETCH_BODY = "body";
 
@@ -54,6 +57,15 @@ const intlByMember = new Map(
 	intlServices.map(({ global }, index) => [`Intl.${global}`, intlRows[index]!]),
 );
 
+/**
+ * The rows without which a program has no object that a locale method would format with
+ * the service.
+ */
+export const FORMATTED_BY: ReadonlyMap<string, string> = new Map([
+	["intl_date_time_format", "date"],
+	["intl_duration_format", "temporal"],
+]);
+
 /** Whether a program that reads this member can need other installers than one that does not. */
 export function affectsInstallers(name: LanguageMember): boolean {
 	return name === FETCH_BODY || languageMemberInstallers(name).length > 0;
@@ -70,8 +82,10 @@ export function languageMemberInstallers(name: LanguageMember): ReadonlyArray<st
 		case "toLocaleLowerCase":
 		case "toLocaleUpperCase":
 			return ["intl"];
+		case NUMBER_TO_LOCALE_STRING:
+			return ["intl_number_format"];
 		case "toLocaleString":
-			return ["intl_number_format", "intl_date_time_format"];
+			return ["intl_number_format", "intl_date_time_format", "intl_duration_format"];
 		case "toLocaleDateString":
 		case "toLocaleTimeString":
 			return ["intl_date_time_format"];

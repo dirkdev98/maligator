@@ -28,10 +28,11 @@ import { pathsOf, RUNTIME } from "../compiler/runtime-operations.ts";
 import { INSTALLERS } from "../driver/image/installers.ts";
 import {
 	ALL_INTL_SERVICES,
+	INTL_DATA_SYMBOL,
 	intlDataTable,
 	resolveIntlData,
 } from "../driver/intl-data.ts";
-import { intlDataObject } from "../driver/link.ts";
+import { constantObject } from "../driver/link.ts";
 import { intactLinker } from "../driver/linker.ts";
 import { readPack } from "../driver/pack.ts";
 import type { RuntimePack } from "../driver/pack.ts";
@@ -205,7 +206,10 @@ export function prepareRunner(
 	try {
 		if (fixtureEntry !== undefined) writeFileSync(entry, fixtureEntry);
 		if (intl !== undefined)
-			writeFileSync(locales, intlDataObject(pack, intlDataTable(pack.directory, intl)));
+			writeFileSync(
+				locales,
+				constantObject(pack, INTL_DATA_SYMBOL, intlDataTable(pack.directory, intl)),
+			);
 		if (fullHeader !== undefined) compile(fullRunnerName, fullHeader);
 		compile("runner", header);
 		if (fixtureEntry !== undefined) rmSync(entry);

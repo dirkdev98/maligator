@@ -579,8 +579,6 @@ typedef enum MalIntrinsic {
     // %WrapForValidIteratorPrototype%, the prototype of what `Iterator.from` wraps.
     MAL_INTRINSIC_WRAP_FOR_VALID_ITERATOR_PROTOTYPE,
 
-    MAL_INTRINSIC_INTL_NUMBER_FORMAT_GET_FORMAT,
-
     MAL_INTRINSIC_COUNT,
 } MalIntrinsic;
 

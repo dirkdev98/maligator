@@ -2273,16 +2273,24 @@ static MalValue intl_number_format_supported_locales_of(MalVm *vm, MalValue this
 }
 
 
-static MalValue intl_number_format_to_locale_string(MalVm *vm, f64 number, MalValue locales, MalValue options) {
-    if (mal_value_is_undefined(locales) && mal_value_is_undefined(options) && isfinite(number)) {
-        return intl_number_format_default(vm, number);
+static MalValue intl_number_format_to_locale_string(MalVm *vm, MalValue number, MalValue locales, MalValue options) {
+    bool is_bigint = mal_value_is_bigint(number);
+    if (!is_bigint && mal_value_is_undefined(locales) && mal_value_is_undefined(options)) {
+        f64 value = mal_ops_number_as_f64(number);
+        if (isfinite(value)) return intl_number_format_default(vm, value);
     }
-    MalValue ctor_args[2] = {locales, options};
+    MalValue ctor_args[3] = {locales, options, number};
+    MalRootSpan root;
+    mal_gc_root(&root, ctor_args, countof(ctor_args));
+    MalValue result = mal_value_new_undefined();
     MalValue nf = intl_number_format_constructor(vm, mal_value_new_undefined(), ctor_args, 2, mal_value_new_undefined(), mal_value_new_undefined());
-    if (!mal_value_is_intl_object(nf)) {
-        return mal_value_new_undefined();
+    if (mal_value_is_intl_object(nf)) {
+        result = is_bigint
+            ? intl_number_format_render(vm, nf, ctor_args[2], false)
+            : intl_number_format_value(vm, mal_value_to_intl_object(nf), mal_ops_number_as_f64(number));
     }
-    return intl_number_format_value(vm, mal_value_to_intl_object(nf), number);
+    mal_gc_unroot(&root);
+    return result;
 }
 
 void mal_intl_install_number_format(MalVm *vm) {
@@ -4256,6 +4264,17 @@ static MalValue intl_duration_format_supported_locales_of(MalVm *vm, MalValue th
     return intl_supported_locales_of_impl(vm, args, arg_count);
 }
 
+static MalValue intl_duration_format_to_locale_string(MalVm *vm, MalValue duration, MalValue locales, MalValue options) {
+    MalValue roots[3] = {locales, options, duration};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalValue result = mal_value_new_undefined();
+    MalValue df = intl_duration_format_constructor(vm, mal_value_new_undefined(), roots, 2, vm->intrinsics[MAL_INTRINSIC_INTL_DURATION_FORMAT_CONSTRUCTOR], mal_value_new_undefined());
+    if (mal_value_is_intl_object(df)) result = intl_duration_format_result(vm, df, &roots[2], 1, false);
+    mal_gc_unroot(&root);
+    return result;
+}
+
 void mal_intl_install_duration_format(MalVm *vm) {
     MalObject *intl_object = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_INTL]);
     MalObject *function_prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
@@ -4383,4 +4402,5 @@ const MalIntlServiceOperations mal_intl_relative_time_format_operations = {
 
 const MalIntlServiceOperations mal_intl_duration_format_operations = {
     .release = mal_i18n_duration_free,
+    .duration_to_locale_string = intl_duration_format_to_locale_string,
 };

@@ -488,6 +488,14 @@ export class FamilyAnalysis {
 		visitInputs(phis, phi, visit);
 	}
 
+	/** The answer to `question` that waits for the next consumer of `ir`, and stays there. */
+	static left<Asked extends "phis" | "uses" | "takers">(
+		ir: FamilyIr,
+		question: Asked,
+	): Answers[Asked] {
+		return waiting.get(ir)?.answers[question];
+	}
+
 	static #leavePhis(ir: FamilyIr, consumer: AnalysisConsumer): PhiIndex {
 		const { answers } = takeWaiting(ir);
 		const phis = indexPhis(ir);

@@ -437,6 +437,88 @@ export default { entry: "main.mjs" };
 	});
 
 	test(
+		"switches the languages of a program to what a clean build links",
+		() => {
+			const project = projectWith(realpathSync(scratchRoot()), {
+				"package.json": '{ "name": "app", "type": "module" }\n',
+				"main.mjs": `import { execution } from "maligator:process";
+const tags = ["nl", "de"];
+const each = (format) => tags.map(format);
+console.log(JSON.stringify({
+	languages: execution.config.engine.intl.languages,
+	supported: Intl.NumberFormat.supportedLocalesOf(tags),
+	amounts: each((tag) => new Intl.NumberFormat(tag).format(1234.5)),
+	dates: each((tag) => new Intl.DateTimeFormat(tag, { timeZone: "UTC" }).format(0)),
+	lists: each((tag) => new Intl.ListFormat(tag).format(["1", "2"])),
+}));
+`,
+			});
+			const warm = realpathSync(scratchRoot());
+			const build = (
+				root: string,
+				languages: "all" | ReadonlyArray<string> | undefined,
+			) => {
+				writeFileSync(
+					path.join(project, "maligator.build.ts"),
+					`export default ${JSON.stringify({ engine: { intl: { languages } } })};\n`,
+				);
+				const result = installed(project, cli, ["build", "main.mjs"], root);
+				expect(result.status, result.stderr).toBe(0);
+				const executable = result.stdout.trim();
+				const { status, stderr, stdout } = installed(project, executable, []);
+				expect(status, stderr).toBe(0);
+				return { digest: sha256(executable), output: JSON.parse(stdout) as unknown };
+			};
+			const english = {
+				languages: [],
+				supported: [],
+				amounts: ["1,234.5", "1,234.5"],
+				dates: ["1/1/1970", "1/1/1970"],
+				lists: ["1 and 2", "1 and 2"],
+			};
+			for (const [languages, output] of [
+				[undefined, english],
+				[
+					["nl"],
+					{
+						languages: ["nl"],
+						supported: ["nl"],
+						amounts: ["1.234,5", "1,234.5"],
+						dates: ["1-1-1970", "1/1/1970"],
+						lists: ["1 en 2", "1 and 2"],
+					},
+				],
+				[
+					"all",
+					{
+						languages: "all",
+						supported: ["nl", "de"],
+						amounts: ["1.234,5", "1.234,5"],
+						dates: ["1-1-1970", "1.1.1970"],
+						lists: ["1 en 2", "1 und 2"],
+					},
+				],
+				[undefined, english],
+			] as const) {
+				const switched = build(warm, languages);
+				expect(switched.output).toEqual(output);
+				// The path of a project is part of its programs, so the clean build needs the same one.
+				const records = path.join(project, ".cache");
+				renameSync(records, `${records}-warm`);
+				expect(build(realpathSync(scratchRoot()), languages)).toEqual(switched);
+				rmSync(records, {
+					recursive: true,
+					force: true,
+					maxRetries: 10,
+					retryDelay: 100,
+				});
+				renameSync(`${records}-warm`, records);
+			}
+		},
+		BRIDGE_TIMEOUT_MS,
+	);
+
+	test(
 		"builds an eval-enabled application and pool worker from the installed eval pack",
 		() => {
 			const project = projectWith(realpathSync(scratchRoot()), {

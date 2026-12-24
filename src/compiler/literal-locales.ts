@@ -17,11 +17,13 @@ const LOCALE_ARGUMENTS: ReadonlyMap<string, number> = new Map([
  * The locales a body names as literal arguments of Intl services and of the methods that
  * format or compare with one. They let a build say which of them the program leaves out.
  */
-export function literalLocales(ir: FamilyIr): ReadonlyArray<string> {
-	const locales: Array<string> = [];
+export function literalLocales(
+	ir: FamilyIr,
+): ReadonlyArray<{ readonly name: string; readonly index: number }> {
+	const locales: Array<{ name: string; index: number }> = [];
 	const add = (value: number | undefined) => {
 		if (value !== undefined && ir.op[value] === Op.String)
-			locales.push(PREFIX + ir.names[ir.a[value]!]!);
+			locales.push({ name: PREFIX + ir.names[ir.a[value]!]!, index: value });
 	};
 	const isService = (callee: number) => {
 		if (ir.op[callee] !== Op.GetNamed) return false;

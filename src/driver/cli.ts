@@ -58,6 +58,8 @@ const usage = `usage: node src/driver/cli.ts build <entry> -o <exe> [options]
   --trace <file.json>      write the build trace as JSON
   --trace-brief            leave the family list out of the trace; listing reads the
                            record of every reused module
+  --trace-installers       name the use that selects each runtime installer of a linked
+                           product; reads the records of the modules it names
   --trace-transport        measure exact message sizes with Node's V8 serializer; costs
                            CPU, so not for timed runs (Node only)
 
@@ -142,6 +144,7 @@ async function main(): Promise<number> {
 			"source-root": { type: "string" },
 			trace: { type: "string" },
 			"trace-brief": { type: "boolean", default: false },
+			"trace-installers": { type: "boolean", default: false },
 			"trace-transport": { type: "boolean", default: false },
 			allocation: { type: "string" },
 			limits: { type: "string" },
@@ -263,6 +266,7 @@ async function main(): Promise<number> {
 		schedule,
 		persistence,
 		listFamilies: values.trace !== undefined && !values["trace-brief"],
+		...(values["trace-installers"] ? { explainLinking: true } : {}),
 		...(values["trace-transport"] ? { measureTransport: true } : {}),
 		...(perturb === undefined ? {} : { perturb }),
 		...(fault === undefined ? {} : { fault }),

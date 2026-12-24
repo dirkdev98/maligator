@@ -1891,8 +1891,8 @@ static MalValue mal_builtin_string_prototype_locale_compare(MalVm *vm, MalValue 
     MalValue locales = arg_count >= 2 ? args[1] : mal_value_new_undefined();
     MalValue options = arg_count >= 3 ? args[2] : mal_value_new_undefined();
     MalValue string_value = mal_value_from_string(string);
-    return mal_intl_locale_compare(
-        vm, string_value, that, locales, options);
+    return mal_intl_locale_compare_range(
+        vm, string_value, 0, mal_string_length(string), that, locales, options);
 }
 
 MalValue mal_builtin_string_locale_compare_prepared(MalVm *vm, MalValue receiver, MalValue that, const byte *locale, usize locale_length, u8 options) {

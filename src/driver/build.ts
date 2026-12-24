@@ -57,6 +57,8 @@ import type {
 	ReadKey,
 	SolvedConstant,
 } from "../compiler/facts.ts";
+import { objectTraits, reachesAlike, reachObjects } from "../compiler/global-reach.ts";
+import type { ObjectTraits, Reached, ReachedBy } from "../compiler/global-reach.ts";
 import {
 	familySymbol,
 	importFailures,
@@ -92,6 +94,7 @@ import type { RequestAliases } from "../compiler/request-aliases.ts";
 import { detectsModuleSyntax, isTypeScript, moduleFile } from "../compiler/source.ts";
 import type {
 	FamilySummary,
+	UseAt,
 	ImportRecord,
 	ModuleOutline,
 	ModuleShape,
@@ -141,24 +144,37 @@ import {
 	EVAL_CODE_USE,
 	GLOBAL_OBJECT_USE,
 	INSTALLERS,
+	LEFT_OUT,
+	leftOutNames,
 	mergeGlobals,
+	reachedUses,
 	selectInstallers,
 } from "./image/installers.ts";
-import type { EngineSelection, GlobalUse } from "./image/installers.ts";
+import type {
+	EngineSelection,
+	GlobalUse,
+	InstallerCause,
+	InstallerUse,
+} from "./image/installers.ts";
 import { Observer, readInputState, unchangedInput } from "./inputs.ts";
 import type { InputState, Observation, ObservedSource, RecordedInput } from "./inputs.ts";
-import { intlDataTable, intlServices, resolveIntlData } from "./intl-data.ts";
+import {
+	INTL_DATA_SYMBOL,
+	intlDataTable,
+	intlServices,
+	resolveIntlData,
+} from "./intl-data.ts";
 import type { IntlData } from "./intl-data.ts";
 import {
 	assetTableObject,
 	confirmUnchanged,
+	constantObject,
 	linkAndPublish,
 	patchAndPublish,
 	PUBLISH_FAULTS,
 	readProduct,
 	republish,
 	directoryUrl,
-	intlDataObject,
 	sourceRoot,
 	writeAndPublish,
 } from "./link.ts";
@@ -313,13 +329,17 @@ export interface BuildOptions {
 	readonly measureTransport?: boolean;
 	/** Lists every family of the product in the trace, reading records of reused modules. */
 	readonly listFamilies?: boolean;
-	readonly explainLinking?: boolean;
 	/**
 	 * Leaves the symbol table out of a native executable, about a tenth of its bytes. Only
 	 * a debugger or a listing of symbols reads it: the stack traces of a program have
 	 * tables of their own. `development` placement patches by those symbols and keeps them.
 	 */
 	readonly stripped?: boolean;
+	/**
+	 * Names in the trace the use that selects each runtime installer of a linked product,
+	 * reading records of reused modules.
+	 */
+	readonly explainLinking?: boolean;
 	/**
 	 * `development`, for a watch session: links leave free text before the program,
 	 * and an edit that only changes family code patches the previous executable
@@ -436,6 +456,8 @@ interface HeadModule {
 	/** The free globals its families use, which select the installers a link names. */
 	readonly globals: ReadonlyArray<GlobalUse>;
 	readonly languageMembers: ReadonlyArray<LanguageMember>;
+	/** Whether the global object or `Intl` leaves one of its declarations. */
+	readonly objects?: ObjectTraits;
 	/** Its module constants as last solved. */
 	readonly constants: ReadonlyArray<{ readonly name: string } & SolvedConstant>;
 	readonly symbols: ReadonlyArray<string>;
@@ -475,6 +497,17 @@ interface HeadFields {
 		readonly size: number;
 		readonly placement: Placement;
 	};
+	/**
+	 * What the modules read of the global object and `Intl` across declarations, which
+	 * selects installers like their own rows. It holds for a later build as long as the
+	 * modules in `consulted` say the same to that search.
+	 */
+	readonly reach?: ObjectReach;
+}
+
+interface ObjectReach {
+	readonly uses: ReadonlyArray<InstallerUse>;
+	readonly consulted: ReadonlyArray<string>;
 }
 
 /** The parts of a head that grow with the module graph. */
@@ -1011,6 +1044,7 @@ export async function build(
 							: [sha256(options.fixtureEntry.object)]),
 						...(product.runtimeCompiler === undefined ? [] : ["runtime-compiler"]),
 						...(product.hidesShadowRealm ? [SHADOW_REALM_DISABLED] : []),
+						...(product.trapsLeftOut ? [LEFT_OUT] : []),
 					]
 				: [
 						product.kind,
@@ -1163,7 +1197,15 @@ type Product = (
 	 * table then carries the row that keeps ShadowRealm out of every realm.
 	 */
 	readonly hidesShadowRealm?: true;
+	/** The program stops at the first use of a global or Intl service its link left out. */
+	readonly trapsLeftOut?: true;
 };
+
+/**
+ * Set to 1, native programs stop at a use of a global or Intl service that the compiler
+ * left out. It checks the selection: such a use reads undefined or throws otherwise.
+ */
+const TRAP_LEFT_OUT = "MALIGATOR_TRAP_LEFT_OUT";
 
 /** The row whose engine policy keeps %ShadowRealm% out of a realms runtime. */
 const SHADOW_REALM_DISABLED = "shadow_realm_disabled";
@@ -1267,9 +1309,13 @@ function productOf(
 		throw new Error(`${file} has realms=${realms}, expected realms=${options.realms}`);
 	const hidesShadowRealm = realms && options.realms === false;
 	const realmOption = realms ? { realms: true as const } : {};
+	const trapsLeftOut = process.env[TRAP_LEFT_OUT] === "1";
+	if (trapsLeftOut && !pack.installers.includes(LEFT_OUT))
+		throw new Error(`${file} has no ${LEFT_OUT} installer, which ${TRAP_LEFT_OUT} needs`);
 	const component = {
 		...(runtimeCompiler === undefined ? {} : { runtimeCompiler }),
 		...(hidesShadowRealm ? { hidesShadowRealm: true as const } : {}),
+		...(trapsLeftOut ? { trapsLeftOut } : {}),
 	};
 	const policy = { ...primordialOptions(primordials), ...shared };
 	if (pack.target !== "aarch64-apple-darwin" && placement === "development")
@@ -1380,19 +1426,23 @@ function evalCodeUse({ sourceBuiltins }: RuntimeCompilerComponent) {
 
 /**
  * The installer table of a program: the rows its code selects, in table order, with
- * the ShadowRealm policy row when the product hides it, and the runtime compiler's
- * own row, which its archive holds, last. The compiler's realm runs a subset of the
- * program's rows.
+ * those the product itself asks for, and the runtime compiler's own row, which its
+ * archive holds, last. The compiler's realm runs a subset of the program's rows.
  */
 function programInstallers(
 	selected: ReadonlyArray<string>,
-	{ runtimeCompiler, hidesShadowRealm }: Product,
+	{ runtimeCompiler, hidesShadowRealm, trapsLeftOut }: Product,
 ): ReadonlyArray<string> {
-	const table = hidesShadowRealm
-		? INSTALLERS.map(({ name }) => name).filter(
-				(name) => name === SHADOW_REALM_DISABLED || selected.includes(name),
-			)
-		: selected;
+	const policy = [
+		...(hidesShadowRealm ? [SHADOW_REALM_DISABLED] : []),
+		...(trapsLeftOut ? [LEFT_OUT] : []),
+	];
+	const table =
+		policy.length > 0
+			? INSTALLERS.map(({ name }) => name).filter(
+					(name) => policy.includes(name) || selected.includes(name),
+				)
+			: selected;
 	if (runtimeCompiler === undefined) return table;
 	const missing = runtimeCompiler.installers.find((name) => !selected.includes(name));
 	if (missing !== undefined)
@@ -1649,6 +1699,8 @@ class BuildRun {
 	 * graph is then the previous head's, whose modules are in link order already.
 	 */
 	#headGraph = false;
+	/** Set once the installers of this build's product were asked for. */
+	#reach: { readonly found: ObjectReach | undefined } | undefined;
 	/** The product's modules in link order, once the build published. */
 	#order: ReadonlyArray<Linked> | undefined;
 	#rootDirectory = "";
@@ -3712,7 +3764,9 @@ class BuildRun {
 		if (known !== undefined && store.readBlob(known.object) !== undefined)
 			return store.blobPath(known.object);
 		const { digest, path: file } = trace.stage("locale-object", () =>
-			store.putBlob(intlDataObject(pack, intlDataTable(pack.directory, data))),
+			store.putBlob(
+				constantObject(pack, INTL_DATA_SYMBOL, intlDataTable(pack.directory, data)),
+			),
 		);
 		durable?.putRecord("locale-data", key, { object: digest });
 		return file;
@@ -4015,16 +4069,7 @@ class BuildRun {
 			trace.count("linkInputs");
 			trace.count("linkInputBytes", statSync(input).size);
 		}
-		if (options.explainLinking === true) {
-			trace.details.fullInstallerUses = [
-				...(native.runtimeCompiler === undefined ? [] : ["engine.eval"]),
-				...installerUses.flatMap(({ id, globals }) =>
-					globals.some(({ name }) => name === GLOBAL_OBJECT)
-						? [`${id} uses the global object`]
-						: [],
-				),
-			];
-		}
+		if (options.explainLinking) this.#explainInstallers(installerUses);
 		const development = native.placement === "development";
 		const reserve = development ? this.#reserveBytes() : undefined;
 		trace.details.publication = {
@@ -4037,27 +4082,32 @@ class BuildRun {
 			objects: ReadonlyArray<string>,
 			linkArgs: ReadonlyArray<string>,
 			host: boolean,
-		) =>
-			linkAndPublish(trace, {
+		) => {
+			const installers = this.#installers(
+				host
+					? [
+							...installerUses,
+							{
+								id: "FFI callbacks and async calls",
+								globals: [{ name: "process", optional: false }],
+								languageMembers: [],
+							},
+						]
+					: installerUses,
+			);
+			return linkAndPublish(trace, {
 				...publication,
 				pack: native.pack,
-				inputs: objects.length ? [...inputs, ...objects] : inputs,
+				inputs: [
+					...inputs,
+					...objects,
+					...(native.trapsLeftOut ? [this.#leftOutObject(native.pack, installers)] : []),
+				],
 				linkArgs:
 					options.linkMap === undefined
 						? linkArgs
 						: [...linkArgs, "-map", options.linkMap],
-				installers: this.#installers(
-					host
-						? [
-								...installerUses,
-								{
-									id: "FFI callbacks and async calls",
-									globals: [{ name: "process", optional: false }],
-									languageMembers: [],
-								},
-							]
-						: installerUses,
-				),
+				installers,
 				order: modules.flatMap((node) => this.#symbols(node)),
 				sourceRoot: this.#sourceRoot(),
 				store,
@@ -4065,12 +4115,21 @@ class BuildRun {
 				stripped: options.stripped === true && !development,
 				...(reserve === undefined ? {} : { reserve }),
 			});
+		};
 		const product =
 			ffi === undefined
 				? await publish([], options.fixtureEntry?.linkArgs ?? [], false)
 				: await ffi.link(this.#ffiExports(ffi, modules), publish);
 		if (development) this.#leaveToSettle(product);
 		return product;
+	}
+
+	/** The names that `left_out.c` sets its traps under. */
+	#leftOutObject(pack: RuntimePack, installers: ReadonlyArray<string>): string {
+		const names = leftOutNames(installers, pack.installers, this.#c.options.engine);
+		const bytes = Buffer.from([...names, ""].map((name) => `${name}\0`).join(""));
+		return this.#c.store.putBlob(constantObject(pack, "_mal_poc_left_out_names", bytes))
+			.path;
 	}
 
 	/**
@@ -4165,10 +4224,16 @@ class BuildRun {
 		if (changed.length > 0 && !development)
 			return link(`the code of ${changed[0]!.id} changed`);
 		// Code that a constant removes is in no archive, but its globals select installers.
-		const installers = this.#installers(this.#installerUses());
-		if (!sameList(installers, this.#installers(head.modules)))
+		if (
+			!this.#keepsInstallerUses(head) &&
+			!sameList(
+				this.#installers(this.#installerUses()),
+				this.#installers([...head.modules, ...(head.reach?.uses ?? [])]),
+			)
+		)
 			return link("the installers the program selects changed");
-		if (this.#intlData(intlServices(installers))?.digest !== head.intl?.digest)
+		// The same installers use the same locale data as long as the pack and policy have it.
+		if (this.#intlData(head.intl?.services ?? [])?.digest !== head.intl?.digest)
 			return link("the locale data of the runtime changed");
 		const changes = this.#familyChanges(changed);
 		if (typeof changes === "string") return link(changes);
@@ -4320,18 +4385,158 @@ class BuildRun {
 
 	/** What the product's modules, as this build left them, select installers by. */
 	#installerUses(): Array<InstallerUse> {
-		return Array.from(this.#modules(), (module) => ({
-			id: module.id,
-			globals: this.#globals(module),
-			languageMembers: this.#languageMembers(module),
-		}));
+		return [
+			...Array.from(this.#modules(), (module) => ({
+				id: module.id,
+				globals: this.#globals(module),
+				languageMembers: this.#languageMembers(module),
+			})),
+			...(this.#objectReach()?.uses ?? []),
+		];
+	}
+
+	/** Puts in the trace which use made the program link each installer. */
+	#explainInstallers(modules: ReadonlyArray<InstallerUse>): void {
+		const reached = this.#reachObjects();
+		const passed = new Map(
+			(reached === undefined ? [] : reachedUses(reached)).map(({ use, by }) => [use, by]),
+		);
+		const byUse = [...passed].map(([use, by]) => ({ use, by, key: JSON.stringify(use) }));
+		const causes: Record<string, string> = {};
+		const everything = new Set<string>();
+		this.#installers(modules, (installer, { use, global, member }) => {
+			const by = byUse.find(({ key }) => key === JSON.stringify(use))?.by;
+			const cause =
+				by === undefined
+					? this.#ownUse(use.id, global, member)
+					: this.#passedUse(by, global ?? String(member));
+			causes[installer] = cause;
+			if (global === GLOBAL_OBJECT) everything.add(cause);
+		});
+		const { details } = this.#c.trace;
+		details.installerCauses = causes;
+		details.fullInstallerUses = [...everything];
+	}
+
+	#passedUse({ module, at, why }: ReachedBy, name: string): string {
+		if (at === undefined) return `${module}: \`${name}\``;
+		const [family, line, column] = at;
+		return useText(this.#outlineOf(module), module, family, [line, column, why], name);
+	}
+
+	#ownUse(
+		module: string,
+		global: string | undefined,
+		member: LanguageMember | undefined,
+	): string {
+		const outline = this.#outlineOf(module);
+		for (const family of outline?.families ?? []) {
+			const found =
+				global === undefined
+					? family.languageMembers.find(({ name }) => name === member)
+					: family.globals.find(({ name }) => name === global);
+			if (found !== undefined)
+				return useText(outline, module, family.name, found.at, global ?? member!);
+		}
+		return module;
+	}
+
+	/** Whether this build left what the previous product selected its installers by as it was. */
+	#keepsInstallerUses(head: ProductHead): boolean {
+		if (!this.#headGraph) return false;
+		if (JSON.stringify(this.#objectReach()) !== JSON.stringify(head.reach)) return false;
+		return this.#touched().every((node) => {
+			this.#c.trace.count("installerVisits");
+			const linked = headEntry(head, node.id)!;
+			return (
+				JSON.stringify([this.#globals(node), this.#languageMembers(node)]) ===
+				JSON.stringify([linked.globals, linked.languageMembers])
+			);
+		});
+	}
+
+	/** What the program reads of the global object and `Intl` where they left their declarations. */
+	#objectReach(): ObjectReach | undefined {
+		this.#reach ??= { found: this.#keptReach() ?? this.#findReach() };
+		return this.#reach.found;
+	}
+
+	/** The previous product's answer, when no module changed in what the answer rests on. */
+	#keptReach(): ObjectReach | undefined {
+		const prior = this.#headGraph ? this.#base!.reach : undefined;
+		if (prior === undefined) return undefined;
+		const consulted = new Set(prior.consulted);
+		const isKept = this.#touched().every((node) => {
+			const { id, outline } = node;
+			if (outline === undefined) return true;
+			const before = headEntry(this.#base!, id)!;
+			if (JSON.stringify(objectTraits(outline)) !== JSON.stringify(before.objects))
+				return false;
+			if (!consulted.has(id)) return true;
+			const record =
+				before.digest === node.digest
+					? this.#readHeadRecord(before)
+					: this.#priorRecord(node);
+			return record !== undefined && reachesAlike(record.outline, outline);
+		});
+		return isKept ? prior : undefined;
+	}
+
+	#findReach(): ObjectReach | undefined {
+		const reached = this.#reachObjects();
+		return (
+			reached && {
+				uses: reachedUses(reached).map(({ use }) => use),
+				consulted: [...reached.consulted].sort(),
+			}
+		);
+	}
+
+	#reachObjects(): Reached | undefined {
+		const roaming: Array<string> = [];
+		let loadsAny = false;
+		for (const module of this.#modules()) {
+			const objects = this.#objectsOf(module);
+			if (objects?.roams) roaming.push(module.id);
+			loadsAny ||= objects?.loadsAny === true;
+		}
+		if (roaming.length === 0) return undefined;
+		let importers: Map<string, Set<string>> | undefined;
+		const importersOf = (id: string) => {
+			if (importers === undefined) {
+				importers = new Map();
+				for (const module of this.#modules())
+					for (const { module: target } of this.#importUses(module)) {
+						if (target === undefined) continue;
+						const known = importers.get(target);
+						if (known === undefined) importers.set(target, new Set([module.id]));
+						else known.add(module.id);
+					}
+			}
+			return importers.get(id) ?? [];
+		};
+		const reached = reachObjects(roaming, loadsAny, {
+			...this.#exportScope(),
+			outlineOf: (id) => this.#outlineOf(id),
+			importersOf,
+		});
+		this.#c.trace.count("reachVisits", reached.consulted.size);
+		return reached;
+	}
+
+	#objectsOf(module: Linked): ObjectTraits | undefined {
+		if (!isNode(module)) return module.objects;
+		return module.outline ? objectTraits(module.outline) : module.prior!.objects;
 	}
 
 	/**
 	 * The installers `modules` select, in table order: from the pack of a native build,
 	 * or from every row a portable runner has.
 	 */
-	#installers(modules: ReadonlyArray<InstallerUse>): ReadonlyArray<string> {
+	#installers(
+		modules: ReadonlyArray<InstallerUse>,
+		cause?: InstallerCause,
+	): ReadonlyArray<string> {
 		const { product, options } = this.#c;
 		// A C entry object can call any runtime API, and eval code can name any global,
 		// so like a program that reads the global object they reach every installer
@@ -4360,6 +4565,7 @@ class BuildRun {
 				: INSTALLERS.map(({ name }) => name),
 			product.kind === "native" ? options.pack! : "portable runner",
 			options.engine,
+			cause,
 		);
 		return programInstallers(selected, product);
 	}
@@ -4375,7 +4581,11 @@ class BuildRun {
 		if (!isNode(module)) return module.languageMembers;
 		if (module.outline)
 			return [
-				...new Set(module.outline.families.flatMap((family) => family.languageMembers)),
+				...new Set(
+					module.outline.families.flatMap((family) =>
+						family.languageMembers.map(({ name }) => name),
+					),
+				),
 			];
 		return module.prior!.languageMembers;
 	}
@@ -4671,6 +4881,7 @@ class BuildRun {
 			trace.count("indexRebuilds");
 			index = graphIndex(modules, this.#program?.evaluation, trace);
 		}
+		const reach = this.#objectReach();
 		// Roles follow from the graph.
 		const workers = this.#headGraph
 			? this.#base!.workers
@@ -4689,6 +4900,7 @@ class BuildRun {
 				size: product.size,
 				placement: this.#c.product.placement,
 			},
+			...(reach === undefined ? {} : { reach }),
 		};
 		const content: HeadGraph = {
 			...(workers === undefined || workers.length === 0 ? {} : { workers }),
@@ -4766,6 +4978,7 @@ class BuildRun {
 		// This build didn't compile the module, but its constants follow those they read.
 		if (outline === undefined) return { ...node.prior!, constants };
 		const aliases = this.#aliasesOf(node.id);
+		const objects = objectTraits(outline);
 		return {
 			id: node.id,
 			path: node.path,
@@ -4782,6 +4995,7 @@ class BuildRun {
 			reads: node.reads ? sortedReads(node.reads) : (node.prior?.reads ?? {}),
 			globals: this.#globals(node),
 			languageMembers: this.#languageMembers(node),
+			...(objects === undefined ? {} : { objects }),
 			constants,
 			symbols: this.#symbols(node),
 			bucket: node.bucket!,
@@ -5056,7 +5270,23 @@ function toRecord(output: FamilyOutput): FamilyRecord {
 	return record;
 }
 
-type InstallerUse = Pick<HeadModule, "id" | "globals" | "languageMembers">;
+/** A use that selects an installer, as `file:line:column function: kind of use`. */
+function useText(
+	outline: ModuleOutline | undefined,
+	module: string,
+	family: string,
+	at: UseAt | undefined,
+	name: LanguageMember,
+): string {
+	const origin = outline?.families.find((entry) => entry.name === family)?.origin;
+	const spelled = name === null ? "a computed name" : `\`${name}\``;
+	const [row, column, why] = at ?? [];
+	const place =
+		origin === undefined || row === undefined || column === undefined
+			? module
+			: `${module}:${origin.line + row}:${row === 0 ? origin.column + column - 1 : column}`;
+	return `${place} ${family}: ${spelled}${why ? `, ${why}` : ""}`;
+}
 
 /** A module of the link order: this build's node, or the previous head's entry for one it never touched. */
 type Linked = Node | HeadModule;

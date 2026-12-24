@@ -86,3 +86,4 @@ tests/poc/module-aliases.test.ts
 tests/poc/site-build.test.ts
 tests/poc/bench-self-compile.test.ts
 tests/poc/bench-quick.test.ts
+tests/poc/global-reach.test.ts

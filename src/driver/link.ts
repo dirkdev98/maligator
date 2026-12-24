@@ -545,30 +545,30 @@ export function installerTableObject(
 	}).bytes;
 }
 
-/**
- * An object defining `mal_intl_data` as `table`, which replaces the pack's empty one;
- * see `intlDataTable`.
- */
-export function intlDataObject(pack: RuntimePack, table: Uint8Array): Uint8Array {
-	const name = "_mal_intl_data";
+/** An object defining the constant `name`, which replaces the pack's empty one. */
+export function constantObject(
+	pack: RuntimePack,
+	name: string,
+	bytes: Uint8Array,
+): Uint8Array {
 	const text = { bytes: new Uint8Array(0), relocations: [] };
 	if (pack.target !== "aarch64-apple-darwin")
 		return writeElfObject({
 			...(pack.target === "aarch64-unknown-linux-gnu" ? { machine: EM_AARCH64 } : {}),
 			text,
 			data: {
-				name: ".rodata.mal_intl_data",
+				name: `.rodata.${elfSymbol(name)}`,
 				constant: true,
-				bytes: table,
+				bytes,
 				relocations: [],
 			},
 			symbols: [
-				{ name: elfSymbol(name), section: "data", offset: 0, size: table.length },
+				{ name: elfSymbol(name), section: "data", offset: 0, size: bytes.length },
 			],
 		}).bytes;
 	return writeObject({
 		text: { segment: "__TEXT", name: "__text", ...text },
-		data: { segment: "__TEXT", name: "__const", bytes: table, relocations: [] },
+		data: { segment: "__TEXT", name: "__const", bytes, relocations: [] },
 		symbols: [{ name, section: "data", offset: 0 }],
 		minimumOs: pack.minimumOs,
 		sdk: pack.sdk.version,
