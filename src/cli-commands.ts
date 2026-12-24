@@ -7,11 +7,13 @@ import {
 	RUNTIME_PACK_OVERRIDE,
 } from "./application-build.ts";
 import type { ApplicationBuildContext, RuntimePackLocator } from "./application-build.ts";
-import { BuildConfigError, loadBuildConfig } from "./build-config.ts";
+import { ObservedConfig } from "./application-config.ts";
+import { BUILD_CONFIG_NAME, BuildConfigError, loadBuildConfig } from "./build-config.ts";
 import {
 	cacheBudget,
 	clearAllMaligatorCaches,
 	createCacheLease,
+	releaseZigLocalCaches,
 	DEFAULT_CACHE_MIN_AGE_MS,
 	formatCacheBytes,
 	inspectMaligatorCache,
@@ -21,7 +23,7 @@ import {
 	volumeFreeBytes,
 } from "./cache-management.ts";
 import { maligatorCacheDirectory, MaligatorCacheRootError } from "./cache-root.ts";
-import { BUILD_CONFIG_NAME, initProject } from "./cli-init.ts";
+import { initProject } from "./cli-init.ts";
 import { CliUsageError, MALIGATOR_VERSION, formatCliHelp, parseCliArgs } from "./cli.ts";
 import type { CacheCommand, CompileOptions, FfiCommand, TestCommand } from "./cli.ts";
 import { CommandProgress, formatCommandDuration } from "./command-progress.ts";
@@ -112,7 +114,10 @@ function projectContext(
 	};
 }
 
-/** What a command that compiles the application works from; it runs the config once. */
+/**
+ * What a command that compiles the application works from. It runs the config once, and a
+ * build publishes nothing when the config changed after that.
+ */
 async function applicationRequest<
 	Command extends CompileOptions & { readonly configPath?: string },
 >(
@@ -120,10 +125,14 @@ async function applicationRequest<
 	context: CommandContext,
 ): Promise<ApplicationBuildContext & { command: Command }> {
 	const project = projectContext(context, command);
+	const settings = new ObservedConfig((observed) =>
+		loadBuildConfig(command.configPath, { ...project, ...observed }),
+	);
 	return {
 		...project,
 		command,
-		config: await loadBuildConfig(command.configPath, project),
+		config: await settings.current(),
+		changedSettings: () => settings.changedInputs()[0],
 	};
 }
 
@@ -164,7 +173,7 @@ export async function runCli(
 			const { entry, messages } = initProject();
 			for (const message of messages) log.info(message);
 			log.info(
-				`\nNext steps\n  maligator run ${entry}\n  maligator dev\n  maligator test`,
+				`\nNext steps\n  maligator run${entry === undefined ? "" : ` ${entry}`}\n  maligator dev\n  maligator test`,
 			);
 			return;
 		}
@@ -195,7 +204,10 @@ export async function runCli(
 			const { runApplication } = await import("./application-run.ts");
 			const outcome = await runApplication(
 				await applicationRequest(command, context),
-				() => cacheLease?.release(),
+				() => {
+					cacheLease?.release();
+					releaseZigLocalCaches();
+				},
 			);
 			if (outcome.signal !== null) {
 				exitSignal = outcome.signal;

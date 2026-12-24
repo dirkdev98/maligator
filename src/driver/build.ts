@@ -257,6 +257,12 @@ export interface BuildOptions {
 	 */
 	readonly pack?: string;
 	readonly ffi?: NativeFfi;
+	/**
+	 * The first file that these options were computed from and that changed since. Such a
+	 * change stops the publication like one of the sources, so a build that loaded its
+	 * settings before an edit never replaces the product of one that loaded them after it.
+	 */
+	readonly changedSettings?: () => string | undefined;
 	readonly execution?: Execution;
 	/** A CLI command may keep its producers alive while the application runs. */
 	readonly assetProducers?: CommandProducers;
@@ -630,6 +636,7 @@ export class BuildSession {
 	/** Where the last build left an executable that an edit can patch, until `settle`. */
 	unsettled: { readonly file: string; readonly storeRoot: string } | undefined;
 	#scheduler: Scheduler | undefined;
+	#runtime: { readonly file: string; readonly identity: string } | undefined;
 	#scratch: string | undefined;
 	#notified: Set<string> | "any" | undefined;
 	#cancelled = false;
@@ -838,7 +845,30 @@ export class BuildSession {
 		return this.#scratch;
 	}
 
+	/**
+	 * An update of the package replaces the runtime under a command that keeps running,
+	 * and this compiler fits only the one it came with.
+	 */
+	keepsRuntime(file: string, identity: string): void {
+		this.#runtime ??= { file, identity };
+		if (file === this.#runtime.file && identity !== this.#runtime.identity)
+			throw new BuildConfigError(
+				`${file} was replaced by another runtime since this command started; start it again`,
+			);
+	}
+
 	scheduler(options: BuildOptions, staged?: StagedSegments): Scheduler {
+		const { policy } = this.#scheduler ?? {};
+		// A command that builds several programs at once shares the machine out again when
+		// their number changes.
+		if (
+			policy?.helpers !== options.schedule.helpers ||
+			policy.memoryMb !== options.schedule.memoryMb ||
+			policy.linkerThreads !== options.schedule.linkerThreads
+		) {
+			void this.#scheduler?.close();
+			this.#scheduler = undefined;
+		}
 		this.#scheduler ??= new Scheduler({
 			storeRoot: this.storeRoot(options),
 			...(staged === undefined ? {} : { staged }),
@@ -921,6 +951,8 @@ export async function build(
 		if (durable) trace.stage("reclaim-temporaries", () => durable.reclaimTemporaries());
 		const producer = trace.stage("identity", compilerIdentity);
 		const product = productOf(options, trace, durable);
+		if (product.kind === "native")
+			active.keepsRuntime(options.pack!, product.pack.identity);
 		const staged =
 			ownSession &&
 			persist === "off" &&
@@ -3608,6 +3640,7 @@ class BuildRun {
 	#changedExternalInput(): string | undefined {
 		return (
 			this.#c.changedConfig?.() ??
+			this.#c.options.changedSettings?.() ??
 			this.#changedPackFile() ??
 			this.#c.options.ffi?.changedInput()
 		);

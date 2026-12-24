@@ -28,6 +28,8 @@ import {
 	readCacheUsage,
 	pinCacheArtifact,
 	recordCacheGrowth,
+	releaseZigLocalCaches,
+	reserveZigLocalCache,
 	setCacheMaintenanceCommand,
 	startCacheMaintenanceIfDue,
 } from "../src/cache-management.ts";
@@ -269,6 +271,18 @@ describe("Maligator cache management", () => {
 			expect(existsSync(manifests)).toBe(false);
 			for (const directory of [newer, recent, global])
 				expect(existsSync(directory)).toBe(true);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("a process that becomes another program lets go of the Zig cache", () => {
+		const root = cacheRoot();
+		try {
+			reserveZigLocalCache(root, path.join(root, "zig/local"));
+			expect(inspectMaligatorCache(root).activeLeases).toBe(1);
+			releaseZigLocalCaches();
+			expect(inspectMaligatorCache(root).activeLeases).toBe(0);
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}

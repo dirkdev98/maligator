@@ -1,5 +1,7 @@
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	readdirSync,
@@ -220,6 +222,49 @@ describe.skipIf(!buildsNative)("maligator application commands", () => {
 			expect(built.status, built.stderr).toBe(0);
 			const executable = readFileSync(built.stdout.trim());
 			expect(executable.includes("mal_vm_throw_error")).toBe(false);
+		},
+		BUILD_TIMEOUT_MS,
+	);
+
+	test(
+		"build keeps its last executable when the config changes after it was read",
+		() => {
+			const root = projectWith({
+				...PROGRAM,
+				"settings.mjs": 'export const outputName = "app";\n',
+				"maligator.build.ts":
+					'import { writeFileSync } from "node:fs";\n' +
+					'import { outputName } from "./settings.mjs";\n' +
+					"if (process.env.EDITED)\n" +
+					'\twriteFileSync("settings.mjs", `export const outputName = "${process.env.EDITED}";\\n`);\n' +
+					'export default { entry: "main.mjs", outputName };\n',
+			});
+			const first = maligator(root, ["build"]);
+			expect(first.status, first.stderr).toBe(0);
+			const executable = first.stdout.trim();
+			const before = readFileSync(executable);
+			writeFileSync(path.join(root, "main.mjs"), 'console.log("edited");\n');
+			const edited = maligator(root, ["build"], { EDITED: "other" });
+			expect(edited.status).toBe(1);
+			expect(edited.stderr).toContain("settings.mjs changed during the build");
+			expect(readFileSync(executable).equals(before)).toBe(true);
+			const again = maligator(root, ["build"]);
+			expect(again.status, again.stderr).toBe(0);
+			expect(path.basename(again.stdout.trim())).toBe("other");
+		},
+		BUILD_TIMEOUT_MS,
+	);
+
+	test(
+		"run puts back a program that nobody may execute any more",
+		() => {
+			// Equal programs share a file, which no other test may miss.
+			const root = projectWith({ "main.mjs": `console.log("${randomUUID()}");\n` });
+			const run = () => maligator(root, ["run", "--verbose", "main.mjs"]);
+			const program = /^built: (.+) in \d+ ms/m.exec(run().stderr)![1]!;
+			chmodSync(program, 0o644);
+			const again = run();
+			expect(again.status, again.stderr).toBe(0);
 		},
 		BUILD_TIMEOUT_MS,
 	);

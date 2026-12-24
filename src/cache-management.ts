@@ -902,33 +902,38 @@ export function pinCacheArtifact(root: string, file: string): boolean {
  * one check for a clear or a sweep, the cost of pinning a single path.
  */
 export function pinCacheArtifacts(root: string, files: ReadonlyArray<string>): boolean {
+	try {
+		holdCacheArtifacts(root, files);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/** `pinCacheArtifacts` for a caller that can't go on without, and says why. */
+export function holdCacheArtifacts(root: string, files: ReadonlyArray<string>): void {
 	const unpinned = [
 		...new Set(
 			files.map((file) => path.resolve(file)).filter((file) => !pinnedFiles.has(file)),
 		),
 	];
-	if (unpinned.length === 0) return true;
+	if (unpinned.length === 0) return;
 	const scoped = scopedArtifactPins.getStore();
-	try {
-		if (
-			scoped !== undefined &&
-			(root === scoped.root || path.resolve(root) === scoped.root)
-		) {
-			for (const file of unpinned) scoped.pin(file);
-		} else {
-			const journal = readerJournal(root);
-			registerArtifactPins(
-				root,
-				unpinned.map((file) => artifactPinKey(root, file)),
-				journal.file,
-				journal.clearLock,
-			);
-			for (const file of unpinned) pinnedFiles.add(file);
-		}
-		return true;
-	} catch {
-		return false;
+	if (
+		scoped !== undefined &&
+		(root === scoped.root || path.resolve(root) === scoped.root)
+	) {
+		for (const file of unpinned) scoped.pin(file);
+		return;
 	}
+	const journal = readerJournal(root);
+	registerArtifactPins(
+		root,
+		unpinned.map((file) => artifactPinKey(root, file)),
+		journal.file,
+		journal.clearLock,
+	);
+	for (const file of unpinned) pinnedFiles.add(file);
 }
 
 function registerPublicationPin(root: string, key: string, name: string): string {
@@ -1325,12 +1330,14 @@ export function reserveZigLocalCache(root: string, directory: string | undefined
 		lease.release();
 		throw error;
 	}
-	if (zigLocalLeases.size === 0) {
-		process.once("exit", () => {
-			for (const active of zigLocalLeases.values()) active.release();
-		});
-	}
+	if (zigLocalLeases.size === 0) process.once("exit", releaseZigLocalCaches);
 	zigLocalLeases.set(root, lease);
+}
+
+/** For a process that becomes another program, which keeps its id but runs no exit listener. */
+export function releaseZigLocalCaches(): void {
+	for (const lease of zigLocalLeases.values()) lease.release();
+	zigLocalLeases.clear();
 }
 
 class CacheMaintenanceBusy extends Error {}

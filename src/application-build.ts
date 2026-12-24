@@ -4,7 +4,11 @@ import * as path from "node:path";
 import type { CommandProducers } from "./asset-producers.ts";
 import { assertArtifactDestination, createBuildArtifact } from "./build-artifact.ts";
 import { projectAliases } from "./build-config-values.ts";
-import { assertSafeOutputName, resolveOutputName } from "./build-config.ts";
+import {
+	assertSafeOutputName,
+	BUILD_CONFIG_NAME,
+	resolveOutputName,
+} from "./build-config.ts";
 import type { ResolvedBuildConfig } from "./build-config.ts";
 import { perfStatsEnabled, sanitizerMode } from "./build-flags.ts";
 import type { SanitizerMode } from "./build-flags.ts";
@@ -85,6 +89,8 @@ export class ApplicationBuildError extends Error {
 export interface ApplicationBuildContext {
 	readonly assetProducers?: CommandProducers;
 	readonly config: ResolvedBuildConfig;
+	/** The first file that `config` was computed from and that changed since. */
+	readonly changedSettings?: () => string | undefined;
 	/** The directory entries, the package name and `.cache/mal-build` resolve from. */
 	readonly projectRoot: string;
 	readonly runtimePack: RuntimePackLocator;
@@ -158,6 +164,9 @@ export async function prepareApplicationBuild(
 				target: executionTarget(target),
 			}),
 			...(ffi === undefined ? {} : { ffi }),
+			...(request.changedSettings === undefined
+				? {}
+				: { changedSettings: request.changedSettings }),
 			conditions: config.modules.conditions,
 			aliases: projectAliases(config, projectRoot),
 			primordials: config.engine.primordials,
@@ -286,6 +295,7 @@ export async function buildApplication(
 		() =>
 			createBuildArtifact({
 				binaryPath: outcome.product.path,
+				binaryIdentity: outcome.product.identity,
 				directory: artifactDirectory,
 				licensePaths: licensePaths(environment),
 				version: MALIGATOR_VERSION,
@@ -367,7 +377,9 @@ function resolveEntry(
 	const entry = command.entry ?? config.entry;
 	if (entry === undefined)
 		throw new ApplicationBuildError(
-			"no entrypoint was provided and the build config has no 'entry'; pass an entry or run 'maligator init'",
+			existsSync(path.resolve(projectRoot, command.configPath ?? BUILD_CONFIG_NAME))
+				? "no entrypoint was provided and the build config has no 'entry'; pass one or add it there"
+				: "no entrypoint was provided; pass one or run 'maligator init'",
 		);
 	const resolved = path.resolve(projectRoot, entry);
 	if (!existsSync(resolved))

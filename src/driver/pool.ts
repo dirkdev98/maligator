@@ -299,6 +299,10 @@ export class Scheduler {
 		return this.#generation;
 	}
 
+	get policy(): SchedulePolicy {
+		return this.#options.policy;
+	}
+
 	/** Starts a build generation; replies from earlier generations are rejected from now on. */
 	begin(trace: Trace): void {
 		this.#generation++;

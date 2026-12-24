@@ -16,6 +16,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createBuildArtifact } from "../src/build-artifact.ts";
 import type { BuildArtifactOptions } from "../src/build-artifact.ts";
+import { identityOf } from "../src/store/store.ts";
 
 let root = "";
 /** Holds nothing but artifacts, so a listing shows what a build left behind. */
@@ -32,6 +33,7 @@ afterEach(() => rmSync(root, { recursive: true, force: true }));
 function options(name: string, extra?: string): BuildArtifactOptions {
 	return {
 		binaryPath: path.join(root, "app"),
+		binaryIdentity: identityOf(path.join(root, "app"))!,
 		directory: path.join(releases, name),
 		version: "1.2.3",
 		target: "aarch64-apple-darwin",
@@ -95,6 +97,20 @@ describe("build artifacts", () => {
 			"native-binary",
 		);
 		expect(readdirSync(releases).sort()).toEqual(["app", "notes"]);
+	});
+
+	it("refuses an executable that another build put in place", () => {
+		const request = options("app");
+		writeFileSync(path.join(root, "app"), "other-binary!");
+		expect(() => createBuildArtifact(request)).toThrow("another build replaced");
+		expect(readdirSync(releases)).toEqual([]);
+	});
+
+	it("keeps files whose names only resemble its own", () => {
+		const backup = ".maligator-artifact-20250101";
+		mkdirSync(path.join(releases, backup));
+		createBuildArtifact(options("app"));
+		expect(readdirSync(releases).sort()).toEqual([backup, "app"]);
 	});
 
 	it("shows no part of a killed build, whose files the next build removes", async () => {

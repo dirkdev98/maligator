@@ -400,13 +400,14 @@ async function publish(
 						);
 				}
 				const output = destination.claim(digest);
-				const { size } = statSync(staged);
+				const { size, mode } = statSync(staged);
+				// Bytes that nobody may execute are no use to the processes that rely on them.
+				const inPlace = () =>
+					readProduct(output, { digest, size }, request.signed)?.matches === true &&
+					(statSync(output).mode & 0o111) === (mode & 0o111);
 				request.commit({ path: output, digest, size });
 				if (request.fault === "kill-before-publish") process.kill(process.pid, "SIGKILL");
-				if (
-					!destination.shared ||
-					readProduct(output, { digest, size }, request.signed)?.matches !== true
-				) {
+				if (!destination.shared || !inPlace()) {
 					mkdirSync(path.dirname(output), { recursive: true });
 					renameSync(staged, output);
 				}

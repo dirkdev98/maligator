@@ -41,6 +41,7 @@ import {
 import { createBuildArtifact } from "../src/build-artifact.ts";
 import { PACK_TARGETS } from "../src/driver/pack.ts";
 import { PLATFORM_MODULES } from "../src/platform/catalog.ts";
+import { identityOf } from "../src/store/store.ts";
 import { MALIGATOR_VERSION } from "../src/version.ts";
 import { documentationModel } from "../website/docs/model.ts";
 
@@ -64,6 +65,7 @@ describe("build artifacts", () => {
 
 		const result = createBuildArtifact({
 			binaryPath: source,
+			binaryIdentity: identityOf(source)!,
 			directory,
 			executableName: "maligator",
 			licensePaths: [license, notices],
@@ -119,6 +121,7 @@ describe("build artifacts", () => {
 		expect(() =>
 			createBuildArtifact({
 				binaryPath: source,
+				binaryIdentity: identityOf(source)!,
 				directory,
 				version: MALIGATOR_VERSION,
 				target: "aarch64-apple-darwin",

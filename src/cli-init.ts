@@ -1,8 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { writeFileAtomically } from "./atomic-file.ts";
-
-export const BUILD_CONFIG_NAME = "maligator.build.ts";
+import { BUILD_CONFIG_NAME } from "./build-config.ts";
 
 const CLI_TYPES = "@maligator/cli";
 const ENTRY_CANDIDATES = ["src/index", "src/main", "index", "main"];
@@ -113,7 +112,8 @@ function addTypeScriptTypes(
 }
 
 export function initProject(cwd: string = process.cwd()): {
-	entry: string;
+	/** Undefined when the project's own build config decides. */
+	entry: string | undefined;
 	messages: Array<string>;
 } {
 	const messages: Array<string> = [];
@@ -171,9 +171,12 @@ export function initProject(cwd: string = process.cwd()): {
 		);
 	});
 
+	const configured = existsSync(path.join(cwd, BUILD_CONFIG_NAME));
 	const existingEntry = findConventionalEntry(cwd);
 	const entry = existingEntry ?? `src/index.${extension}`;
-	if (existingEntry === undefined) {
+	if (existingEntry !== undefined)
+		messages.push(`Skipped ${existingEntry} (already exists)`);
+	else if (!configured) {
 		mkdirSync(path.join(cwd, "src"), { recursive: true });
 		const module = `greeting.${extension}`;
 		create(
@@ -200,8 +203,6 @@ test("greets by name", () => {
 });
 `,
 		);
-	} else {
-		messages.push(`Skipped ${existingEntry} (already exists)`);
 	}
 	create(
 		BUILD_CONFIG_NAME,
@@ -224,5 +225,5 @@ test("greets by name", () => {
 		)}\n`,
 		addTypeScriptTypes,
 	);
-	return { entry, messages };
+	return { entry: configured ? undefined : entry, messages };
 }

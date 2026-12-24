@@ -9,8 +9,10 @@ import {
 	withApplicationBuildErrors,
 } from "./application-build.ts";
 import type { ApplicationBuildContext } from "./application-build.ts";
+import { ObservedConfig } from "./application-config.ts";
+import type { ConfigLoader } from "./application-config.ts";
 import { CommandProducers } from "./asset-producers.ts";
-import type { DefinitionHost, ResolvedBuildConfig } from "./build-config.ts";
+import type { ResolvedBuildConfig } from "./build-config.ts";
 import {
 	createCacheArtifactScope,
 	discardPrograms,
@@ -21,69 +23,11 @@ import type { CacheArtifactScope } from "./cache-management.ts";
 import { maligatorCacheDirectory } from "./cache-root.ts";
 import type { DevCommand } from "./cli.ts";
 import type { BuildOptions } from "./driver/build.ts";
-import { FfiInputs } from "./ffi/inputs.ts";
 import { atProcessEnd } from "./process-scratch.ts";
 
 interface DevelopmentRequest extends Omit<ApplicationBuildContext, "config"> {
 	readonly command: DevCommand;
-	/** Loads the project's config, which runs one that computes its value. */
-	readonly loadConfig: (
-		watched: Pick<DefinitionHost, "observe" | "signal">,
-	) => Promise<ResolvedBuildConfig>;
-}
-
-/**
- * The project's config, loaded once and again only when a file it is computed from
- * changes, whether loading it worked or not. A config may have effects, so an edit of
- * the application, or a build tried again, never runs it.
- */
-class WatchedConfig {
-	readonly #load: DevelopmentRequest["loadConfig"];
-	readonly #signal: AbortSignal;
-	#config: Promise<ResolvedBuildConfig> | undefined;
-	#inputs = new FfiInputs();
-	#files: ReadonlyArray<string> = [];
-	/** Edited while the config was loading, so what it was computed from is gone. */
-	#stale: string | undefined;
-
-	constructor(load: DevelopmentRequest["loadConfig"], signal: AbortSignal) {
-		this.#load = load;
-		this.#signal = signal;
-	}
-
-	get files(): ReadonlyArray<string> {
-		return this.#files;
-	}
-
-	changedInputs(): Array<string> {
-		const changed = this.#stale ?? this.#inputs.changed();
-		return changed === undefined ? [] : [changed];
-	}
-
-	/** The same promise until an input changes. */
-	current(): Promise<ResolvedBuildConfig> {
-		if (this.#config !== undefined && this.changedInputs().length === 0)
-			return this.#config;
-		const inputs = (this.#inputs = new FfiInputs());
-		this.#files = [];
-		this.#stale = undefined;
-		const config = this.#load({
-			signal: this.#signal,
-			observe: (observed) => {
-				this.#files = observed.map((file) => file.path);
-				inputs.observe(this.#files);
-				this.#stale = observed.find(
-					({ path: file, digest }) => inputs.digest(file) !== digest,
-				)?.path;
-			},
-		});
-		this.#config = config;
-		config.catch(() => {
-			// Nothing would load it again after a failure from before it read a file.
-			if (this.#config === config && this.#files.length === 0) this.#config = undefined;
-		});
-		return config;
-	}
+	readonly loadConfig: ConfigLoader;
 }
 
 /** A generation of the application, whose program the cache keeps through `scope`. */
@@ -102,7 +46,7 @@ export async function superviseDevelopment(request: DevelopmentRequest): Promise
 	const controller = new AbortController();
 	const { signal } = controller;
 	const producers = new CommandProducers("dev", report);
-	const settings = new WatchedConfig(request.loadConfig, signal);
+	const settings = new ObservedConfig(request.loadConfig, signal);
 	let application: Application | undefined;
 	let closing = Promise.resolve();
 	let failed = false;

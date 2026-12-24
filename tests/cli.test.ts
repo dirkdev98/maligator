@@ -11,7 +11,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import ts from "typescript-v6-api";
 import { describe, expect, it } from "vitest";
-import { BUILD_CONFIG_NAME } from "../src/cli-init.ts";
+import { BUILD_CONFIG_NAME } from "../src/build-config.ts";
 import { CliUsageError, MALIGATOR_VERSION, parseCliArgs } from "../src/cli.ts";
 import { PACK_ABI_VERSION } from "../src/compiler/abi.ts";
 import { PACK_MANIFEST_SCHEMA, PACK_TARGETS } from "../src/driver/pack.ts";
@@ -641,6 +641,13 @@ describe("maligator init", () => {
 			expect(result.stdout).toMatch(/skipped.*package\.json/i);
 			expect(readFileSync(configPath, "utf8")).toBe(config);
 			expect(readFileSync(packagePath, "utf8")).toBe(manifest);
+			// The config names the entry, so a starter would only be in the way.
+			expect(readdirSync(dir).sort()).toEqual([
+				BUILD_CONFIG_NAME,
+				"package.json",
+				"tsconfig.json",
+			]);
+			expect(result.stdout).toMatch(/^ {2}maligator run$/m);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

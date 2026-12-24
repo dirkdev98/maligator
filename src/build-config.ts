@@ -80,8 +80,8 @@ const CONFIG_SCHEMA: ObjectSchema = {
 	},
 };
 
-const DEFAULT_CONFIG_NAME = "maligator.build.ts";
-const CONFIG_KIND: DefinitionKind = { label: DEFAULT_CONFIG_NAME, helper: "defineBuild" };
+export const BUILD_CONFIG_NAME = "maligator.build.ts";
+const CONFIG_KIND: DefinitionKind = { label: BUILD_CONFIG_NAME, helper: "defineBuild" };
 
 /**
  * Load and resolve the build config, the one way every command does. With
@@ -96,7 +96,7 @@ export async function loadBuildConfig(
 	configPath: string | undefined,
 	host: DefinitionHost,
 ): Promise<ResolvedBuildConfig> {
-	const file = path.resolve(host.projectRoot, configPath ?? DEFAULT_CONFIG_NAME);
+	const file = path.resolve(host.projectRoot, configPath ?? BUILD_CONFIG_NAME);
 	if (!existsSync(file)) {
 		host.observe?.([{ path: file, digest: null }]);
 		if (configPath !== undefined)
@@ -123,7 +123,7 @@ export function readLiteralBuildConfig(
 }
 
 function resolveConfigValue(value: unknown): ResolvedBuildConfig {
-	validateDefinition(value, CONFIG_SCHEMA, DEFAULT_CONFIG_NAME);
+	validateDefinition(value, CONFIG_SCHEMA, BUILD_CONFIG_NAME);
 	const config = resolveBuildConfig(value as MaligatorBuildConfig);
 
 	// Reject unknown engine.intl.features service names (typo protection).

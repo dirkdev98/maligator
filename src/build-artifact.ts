@@ -12,17 +12,23 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 import { processIsAlive } from "./process-state.ts";
+import { identityOf, sameIdentity } from "./store/store.ts";
+import type { FileIdentity } from "./store/store.ts";
 
 /** Shipped with Maligator, and required beside every executable that contains it. */
 export const LICENSE_FILES = ["LICENSE", "THIRD_PARTY_NOTICES.md"];
 
 const MANIFEST_NAME = "artifact.json";
 const CHECKSUMS_NAME = "SHA256SUMS";
-/** The process id follows, which tells a running build's files from abandoned ones. */
-const STAGE_PREFIX = ".maligator-artifact-";
+const stageName = () => `.maligator-artifact-${process.pid}-${randomUUID()}`;
+/** Matches only what `stageName` gives, since a user's files share the directory. */
+const STAGE_NAME =
+	/^\.maligator-artifact-(\d+)-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 export interface BuildArtifactOptions {
 	binaryPath: string;
+	/** The file that the build published there, which another build may have replaced since. */
+	binaryIdentity: FileIdentity;
 	directory: string;
 	executableName?: string;
 	/** License and notice files, copied into the artifact root under their own names. */
@@ -72,7 +78,7 @@ export function createBuildArtifact(options: BuildArtifactOptions): BuildArtifac
 	const parent = path.dirname(destination);
 	mkdirSync(parent, { recursive: true });
 	removeAbandonedStages(parent);
-	const stage = path.join(parent, `${STAGE_PREFIX}${process.pid}-${randomUUID()}`);
+	const stage = path.join(parent, stageName());
 	try {
 		mkdirSync(stage);
 		const manifest = writeArtifact(stage, options);
@@ -97,8 +103,7 @@ export function createBuildArtifact(options: BuildArtifactOptions): BuildArtifac
 
 function removeAbandonedStages(parent: string): void {
 	for (const name of readdirSync(parent)) {
-		if (!name.startsWith(STAGE_PREFIX)) continue;
-		const pid = Number.parseInt(name.slice(STAGE_PREFIX.length), 10);
+		const pid = Number(STAGE_NAME.exec(name)?.[1]);
 		// This process holds no stage yet. One with its id is from an earlier process,
 		// which is common in containers, where every build gets the same id.
 		if (pid === process.pid || (pid > 0 && !processIsAlive(pid)))
@@ -126,6 +131,9 @@ function writeArtifact(
 	const binaryPath = path.join(directory, "bin", executableName);
 	mkdirSync(path.dirname(binaryPath), { recursive: true });
 	copyFileSync(options.binaryPath, binaryPath);
+	const copied = identityOf(options.binaryPath);
+	if (copied === undefined || !sameIdentity(copied, options.binaryIdentity))
+		throw new Error(`another build replaced ${options.binaryPath}; build again`);
 	const bytes = readFileSync(binaryPath);
 	const digest = hash("sha256", bytes, "hex");
 	const manifest: BuildArtifactManifest = {

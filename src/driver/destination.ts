@@ -12,10 +12,11 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 import {
-	pinCacheArtifact,
+	holdCacheArtifacts,
 	PROGRAM_DIRECTORY,
 	touchCacheEntry,
 } from "../cache-management.ts";
+import { DiskFullError, diskFullOr } from "../disk-full.ts";
 import { bootTag, isCurrentBoot } from "../store/process.ts";
 import { isAlive, isMissing } from "../store/store.ts";
 import type { Trace } from "./trace.ts";
@@ -122,18 +123,14 @@ class NamedDestination implements Destination {
 		}
 	}
 
-	/** The directory, a claim on the lock and a broken lock carry their builder's pid. */
 	stage(trace: Trace): string {
 		mkdirSync(this.#directory, { recursive: true });
-		const prefix = `.${this.name}.`;
 		trace.stage("reclaim-staging", () =>
-			reclaimDead(this.#directory, (entry) =>
-				entry.startsWith(prefix)
-					? Number(entry.slice(prefix.length).split(".")[0])
-					: undefined,
-			),
+			reclaimDead(this.#directory, (entry) => temporaryOwner(this.name, entry)),
 		);
-		return mkdtempSync(path.join(this.#directory, `${prefix}${process.pid}.`));
+		const staging = path.join(this.#directory, temporaryName(this.name, "staging"));
+		mkdirSync(staging, { mode: 0o700 });
+		return staging;
 	}
 
 	claim(): string {
@@ -225,10 +222,16 @@ class ProgramDestination implements Destination {
 
 	claim(digest: string): string {
 		const directory = path.join(this.#programs, digest);
-		if (!pinCacheArtifact(this.#cache, directory))
-			throw new Error(
+		try {
+			holdCacheArtifacts(this.#cache, [directory]);
+		} catch (error) {
+			const reason = diskFullOr(error, this.#cache);
+			if (reason instanceof DiskFullError) throw reason;
+			throw new DestinationError(
 				`the cache at ${this.#cache} can't keep a program now: it is being cleared or can't be written`,
+				{ cause: error },
 			);
+		}
 		// The time a prune orders programs by.
 		touchCacheEntry(directory);
 		return path.join(directory, this.name);
@@ -273,6 +276,27 @@ export function staleInput(input: string, output: string): Error {
 	);
 }
 
+/** What a build keeps beside its destination until it ends. */
+type Temporary = "staging" | "claim" | "broken";
+
+/**
+ * The files of a user share the directory, and `.app.20250101.backup` could be one, so
+ * what a later build may delete has a name that nobody else picks.
+ */
+function temporaryName(name: string, kind: Temporary): string {
+	return `.${name}.${process.pid}.${randomBytes(8).toString("hex")}.maligator-${kind}`;
+}
+
+/** The pid in a name of `temporaryName`, or undefined for any other. */
+function temporaryOwner(name: string, entry: string): number | undefined {
+	const prefix = `.${name}.`;
+	if (!entry.startsWith(prefix)) return undefined;
+	const pid = /^(\d+)\.[0-9a-f]{16}\.maligator-(?:staging|claim|broken)$/.exec(
+		entry.slice(prefix.length),
+	)?.[1];
+	return pid === undefined ? undefined : Number(pid);
+}
+
 /** Far longer than a publication takes, unless its process is suspended. */
 const LOCK_WAIT_MS = 15_000;
 
@@ -284,10 +308,7 @@ const LOCK_WAIT_MS = 15_000;
  */
 function lockDestination(directory: string, name: string, trace: Trace): () => void {
 	const lock = path.join(directory, `.${name}.lock`);
-	const claim = path.join(
-		directory,
-		`.${name}.${process.pid}.${randomBytes(4).toString("hex")}.claim`,
-	);
+	const claim = path.join(directory, temporaryName(name, "claim"));
 	writeFileSync(claim, `${process.pid} ${bootTag()}\n`);
 	const pause = new Int32Array(new SharedArrayBuffer(4));
 	const startedAt = performance.now();
@@ -324,10 +345,7 @@ function lockDestination(directory: string, name: string, trace: Trace): () => v
  * concurrent build broke the lock and took it in between, and it is linked back.
  */
 function breakLock(directory: string, name: string, lock: string, owner: number): void {
-	const aside = path.join(
-		directory,
-		`.${name}.${process.pid}.${randomBytes(4).toString("hex")}.broken`,
-	);
+	const aside = path.join(directory, temporaryName(name, "broken"));
 	try {
 		renameSync(lock, aside);
 	} catch (error) {

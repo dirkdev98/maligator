@@ -8,7 +8,7 @@ Use `maligator --help` to list commands and `maligator --version` to see the ins
 maligator init
 ```
 
-Creates `maligator.build.ts` and uses an existing entry or writes a starter. Sets up missing package and TypeScript options, reports what it created, updated, or skipped, and prints commands to run, watch, and test the project. See [Getting started](/guides/getting-started).
+Creates `maligator.build.ts` and uses an existing entry or writes a starter. A project that has a build config keeps it and gets no starter. Sets up missing package and TypeScript options, reports what it created, updated, or skipped, and prints commands to run, watch, and test the project. See [Getting started](/guides/getting-started).
 
 ## doctor {#doctor}
 
