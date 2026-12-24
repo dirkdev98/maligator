@@ -47,7 +47,10 @@ export class JobHandler {
 		fault?: OutputFault,
 		staged?: StagedSegments,
 	) {
-		this.#store = new Store(storeRoot, staged === undefined ? {} : { staged });
+		this.#store = new Store(storeRoot, {
+			borrowed: true,
+			...(staged === undefined ? {} : { staged }),
+		});
 		this.#threadId = threadId;
 		this.#fault = fault;
 	}

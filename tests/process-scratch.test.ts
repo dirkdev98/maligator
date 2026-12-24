@@ -1,11 +1,12 @@
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 const MODULE = path.join(import.meta.dirname, "..", "src", "process-scratch.ts");
+const STORE = path.join(import.meta.dirname, "..", "src", "store", "store.ts");
 
 let root: string;
 beforeEach(() => {
@@ -61,6 +62,41 @@ describe("process scratch", () => {
 
 		expect(child.signalCode).toBe("SIGTERM");
 		expect(existsSync(directory)).toBe(false);
+	});
+
+	it("leaves nothing behind when helpers still write to a scratch store", async () => {
+		const helper = `
+			import { parentPort, workerData } from "node:worker_threads";
+			import { Store } from ${JSON.stringify(STORE)};
+			const store = new Store(workerData, { borrowed: true });
+			for (let count = 0; ; count++) {
+				store.putBlob(crypto.getRandomValues(new Uint8Array(64)));
+				if (count === 100) parentPort.postMessage("writing");
+			}`;
+		const child = spawn(
+			process.execPath,
+			[
+				"--input-type=module",
+				"-e",
+				ownerScript(
+					path.join(root, "owned"),
+					`const { Worker } = await import("node:worker_threads");
+					const helpers = Array.from({ length: 4 }, () =>
+						new Worker(${JSON.stringify(helper)}, { eval: true, workerData: directory }));
+					await Promise.all(helpers.map((worker) =>
+						new Promise((resolve) => worker.once("message", resolve))));
+					console.log("ready");`,
+				),
+			],
+			{ stdio: ["ignore", "pipe", "ignore"] },
+		);
+		await once(child.stdout, "data");
+
+		child.kill("SIGTERM");
+		await once(child, "exit");
+
+		expect(child.signalCode).toBe("SIGTERM");
+		expect(readdirSync(root)).toEqual([]);
 	});
 
 	it("leaves a signal the program emits itself to the program", () => {

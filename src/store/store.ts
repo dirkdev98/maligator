@@ -290,9 +290,15 @@ export class Store {
 			readonly fault?: StoreFault;
 			readonly pinBuild?: boolean;
 			readonly staged?: StagedSegments;
+			/**
+			 * Another store object made the root and may remove it. A write then fails, where
+			 * it would otherwise bring back a scratch store that nothing removes again.
+			 */
+			readonly borrowed?: true;
 		} = {},
 	) {
 		this.root = path.resolve(root);
+		if (options.borrowed) this.#directories.add(this.root);
 		this.#fault = options.fault;
 		this.#staged = options.staged;
 		if (options.pinBuild) {
@@ -688,6 +694,20 @@ export class Store {
 		}
 	}
 
+	#createDirectory(directory: string): void {
+		if (this.#directories.has(directory)) return;
+		if (directory === this.root) mkdirSync(directory, { recursive: true });
+		else {
+			this.#createDirectory(path.dirname(directory));
+			try {
+				mkdirSync(directory);
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+			}
+		}
+		this.#directories.add(directory);
+	}
+
 	#writeTemporary(
 		file: string,
 		bytes: Uint8Array,
@@ -695,11 +715,8 @@ export class Store {
 	): { writtenNs: bigint; identity: FileIdentity } {
 		const directory = path.dirname(file);
 		const temporaries = path.join(this.root, "tmp");
-		for (const needed of [directory, temporaries]) {
-			if (this.#directories.has(needed)) continue;
-			mkdirSync(needed, { recursive: true });
-			this.#directories.add(needed);
-		}
+		this.#createDirectory(directory);
+		this.#createDirectory(temporaries);
 		const temporary = path.join(
 			temporaries,
 			`${process.pid}.${randomBytes(6).toString("hex")}`,

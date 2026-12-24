@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
 import * as path from "node:path";
 import { setImmediate } from "node:timers/promises";
 
@@ -60,6 +60,21 @@ export async function pendingSignalsHandled(): Promise<void> {
 }
 
 /**
+ * Other threads and programs of this process may still write into it, which can keep a
+ * directory from ever being empty. Under another name they no longer reach it.
+ */
+function removeWhileInUse(directory: string): void {
+	const aside = `${directory}.removed`;
+	try {
+		renameSync(directory, aside);
+	} catch {
+		// Already gone, or in a directory that can't be written.
+		return;
+	}
+	rmSync(aside, { recursive: true, force: true });
+}
+
+/**
  * Removes `directory` when this process ends. After SIGKILL or a crash it stays, so its
  * name must let cache maintenance tell that its process is gone.
  */
@@ -67,7 +82,7 @@ export function removeAtProcessEnd(directory: string): void {
 	if (removals.has(directory)) return;
 	removals.set(
 		directory,
-		atProcessEnd(() => rmSync(directory, { recursive: true, force: true })),
+		atProcessEnd(() => removeWhileInUse(directory)),
 	);
 }
 
