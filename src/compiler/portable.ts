@@ -6,6 +6,7 @@ import { familySymbol } from "./graph.ts";
 import {
 	definesValue,
 	MATH_INTRINSICS,
+	mayThrow,
 	Op,
 	positionRow,
 	positionTableBytes,
@@ -205,8 +206,11 @@ export function emitPortableFamily(
 	out.string(symbol);
 	out.string(reported === symbol ? "" : reported);
 	const rows = new Int32Array(ir.length);
+	// The family's key leaves out where an operation that can't throw sits, so the record
+	// can't depend on it.
 	for (let index = 0; index < ir.length; index++)
-		rows[index] = positionRow(positions, ir.position[index]!) + 1;
+		if (mayThrow(ir.op[index]!))
+			rows[index] = positionRow(positions, ir.position[index]!) + 1;
 	const table = positionTableBytes(positions);
 	const definition = definitionRow(ir, {
 		file: sourceFile(id),

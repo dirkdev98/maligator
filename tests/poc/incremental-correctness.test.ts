@@ -1497,6 +1497,18 @@ console.log(use(process.argv.length).length)
 		expect(kept.counters.modulesReopened).toBe(0);
 	});
 
+	test("an edit that moves only code that cannot throw gives a clean build's portable image", () => {
+		const project = sourceProject({
+			"main.js": "globalThis.x = true; console.log(  x ? 1 : 2)\n",
+		});
+		const image = ["--product", "portable"];
+		rebuild(project, "seed", image);
+		save(project, { "main.js": "globalThis.x = true; console.log( (x) ? 1 : 2)\n" });
+		rebuild(project, "edited", image);
+		const { executable } = controlBuild(project, pack, image);
+		expect(readFileSync(project.output).equals(executable)).toBe(true);
+	});
+
 	interface CallEdit {
 		readonly change: string;
 		readonly files: Readonly<Record<string, string>>;

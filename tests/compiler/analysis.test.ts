@@ -1295,3 +1295,33 @@ test("optimizing after a cancelled optimization gives the canonical SSA of a cle
 	expect(() => optimize(broken)).toThrow("stop");
 	expect(canonicalBytes(optimize(ir))).toEqual(clean);
 });
+
+describe("a module analyzed again from its earlier summaries gets those of a clean analysis", () => {
+	const settles =
+		"async function f() {} f(); function g() { let n = 0; return () => n++ }";
+	const publishes = (assignment: string) => `function a() { return 1 }
+function b() { return 2 }
+function swap() { ${assignment} }
+swap();
+export { a as "module.exports" };
+`;
+	test.each([
+		["its first declaration moves off the start of the file", settles, `\n${settles}`],
+		["its first statement moves off the start of the file", "await 0", "\nawait 0"],
+		["a moved declaration reaches the start of the file", `\n${settles}`, settles],
+		[
+			"the export that a built-in module publishes becomes a variable",
+			publishes("b = a"),
+			publishes("a = b"),
+			"node:test",
+		],
+	])("when %s", (_, before, after, sourceBuiltin?: string) => {
+		const analyze = (source: string, previous?: AnalyzedModule["outline"]["families"]) =>
+			analyzeModule("main.js", "dependency", source, {
+				digest: sha256,
+				...(sourceBuiltin === undefined ? {} : { sourceBuiltin }),
+				...(previous === undefined ? {} : { previous }),
+			}).outline.families;
+		expect(analyze(after, analyze(before))).toEqual(analyze(after));
+	});
+});

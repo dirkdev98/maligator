@@ -1476,7 +1476,10 @@ export function analyzeModule(
 					// Any declaration can load a built-in or read a cell that this body initializes.
 					[...hostInitializers].sort(),
 					optionalInitializer,
-					...(sourceBuiltin === undefined ? [] : [sourceBuiltin]),
+					// The body publishes this export, which its own text needn't name.
+					...(sourceBuiltin === undefined
+						? []
+						: [sourceBuiltin, scope.get(sourceBuiltin.commonJSExport) ?? null]),
 					// The instantiation names the script's functions, which the body omits.
 					...(scriptDeclarations ? [scriptDeclarations.functions] : []),
 				],
@@ -1806,6 +1809,9 @@ export function analyzeModule(
 					strict,
 					slices,
 					layout,
+					// Operations that stand for no source take offset 0, which gets a row only
+					// when the unit begins there.
+					start === 0,
 					bindings,
 					...(siteLayout === undefined ? [] : [siteLayout]),
 					...(kind === "module"

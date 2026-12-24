@@ -206,51 +206,76 @@ describe.skipIf(!buildsNative)("a damaged prepared pack", () => {
 	});
 });
 
-describe.skipIf(!buildsNative)(
-	"the runner pack of an eval-enabled portable image",
-	() => {
-		let store: string;
+describe.skipIf(!buildsNative)("the pack of an eval-enabled program", () => {
+	let store: string;
 
-		beforeAll(() => {
-			store = mkdtempSync(path.join(os.tmpdir(), "mal-pack-integrity-eval-"));
-		});
+	beforeAll(() => {
+		store = mkdtempSync(path.join(os.tmpdir(), "mal-pack-integrity-eval-"));
+	});
 
-		afterAll(() => {
-			removeProjects();
-			if (store !== undefined) rmSync(store, { recursive: true, force: true });
-		});
+	afterAll(() => {
+		removeProjects();
+		if (store !== undefined) rmSync(store, { recursive: true, force: true });
+	});
 
-		test(
-			"lends the image only its manifest, so a damaged compiler archive stops the runner instead",
-			() => {
-				const { packJson } = prepareHostPack({
-					store,
-					realmsEnabled: true,
-					runtimeCompiler: true,
-				});
-				const target = sourceProject({ "main.js": 'console.log((0, eval)("6 * 7"));\n' });
-				const config = path.join(target.root, "eval.config.mjs");
-				writeFileSync(config, "export default { engine: { eval: true } };\n");
-				const args = ["--product", "portable", "--realms", "--config", config];
-				const first = build(target, packJson, args);
-				expect(first.status, first.stderr).toBe(0);
-				const image = readFileSync(target.output);
+	test(
+		"links an unchanged program again when it selects another compiler archive",
+		() => {
+			const { packJson } = prepareHostPack({
+				store,
+				realmsEnabled: true,
+				runtimeCompiler: true,
+			});
+			const directory = path.join(scratch, "pack");
+			cpSync(path.dirname(packJson), directory, { recursive: true });
+			const manifest = path.join(directory, "pack.json");
+			const target = sourceProject({ "main.js": "console.log(1);\n" });
+			const config = path.join(target.root, "eval.config.mjs");
+			writeFileSync(config, "export default { engine: { eval: true } };\n");
+			const run = () => build(target, manifest, ["--realms", "--config", config]);
+			const first = run();
+			expect(first.status, first.stderr).toBe(0);
 
-				const archive = readPack(packJson).runtimeCompiler!.archive;
-				truncateSync(archive, statSync(archive).size - 1);
-				const rebuilt = build(
-					{ ...target, store: path.join(target.root, "clean-store") },
-					packJson,
-					args,
-				);
-				expect(rebuilt.status, rebuilt.stderr).toBe(0);
-				expect(readFileSync(target.output).equals(image)).toBe(true);
-				expect(() => prepareRunner(packJson)).toThrow(`${archive} is damaged`);
-			},
-			30 * 60_000,
-		);
-	},
-);
+			// The other archive has no installer for `eval`, which only a link can notice.
+			rewriteManifest(manifest, (value) => {
+				const [archive] = value.linkInputs as Array<string>;
+				value.runtimeCompiler = { ...(value.runtimeCompiler as object), archive };
+			});
+			expect(run().status).toBe(1);
+		},
+		30 * 60_000,
+	);
+
+	test(
+		"lends a portable image only its manifest, so a damaged compiler archive stops the runner instead",
+		() => {
+			const { packJson } = prepareHostPack({
+				store,
+				realmsEnabled: true,
+				runtimeCompiler: true,
+			});
+			const target = sourceProject({ "main.js": 'console.log((0, eval)("6 * 7"));\n' });
+			const config = path.join(target.root, "eval.config.mjs");
+			writeFileSync(config, "export default { engine: { eval: true } };\n");
+			const args = ["--product", "portable", "--realms", "--config", config];
+			const first = build(target, packJson, args);
+			expect(first.status, first.stderr).toBe(0);
+			const image = readFileSync(target.output);
+
+			const archive = readPack(packJson).runtimeCompiler!.archive;
+			truncateSync(archive, statSync(archive).size - 1);
+			const rebuilt = build(
+				{ ...target, store: path.join(target.root, "clean-store") },
+				packJson,
+				args,
+			);
+			expect(rebuilt.status, rebuilt.stderr).toBe(0);
+			expect(readFileSync(target.output).equals(image)).toBe(true);
+			expect(() => prepareRunner(packJson)).toThrow(`${archive} is damaged`);
+		},
+		30 * 60_000,
+	);
+});
 
 /** A strong main replaces the pack's weak entry point on both linkers. */
 function exitMain(pack: RuntimePack, status: number): Uint8Array {

@@ -236,7 +236,7 @@ describe.skipIf(!buildsNative)("R10 graph reuse under import changes", () => {
 		rewrite(target, "main.js", "console.log(a(n), b(n))", "console.log(b(n), a(n))");
 		expect(graph(traced(target, pack))).toMatchObject({
 			nodesCreated: 3,
-			rediscoverBecause: "main.js evaluates modules that await at top level",
+			rediscoverBecause: "main.js prepares module records",
 		});
 		expectCorrect(target, pack);
 	});
@@ -251,7 +251,7 @@ describe.skipIf(!buildsNative)("R10 graph reuse under import changes", () => {
 			'console.log("a")\nexport function a',
 		);
 		expect(traced(target, pack).details.rediscoverBecause).toBe(
-			"main.js evaluates modules that await at top level",
+			"main.js prepares module records",
 		);
 		expectCorrect(target, pack);
 	});

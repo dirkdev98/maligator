@@ -201,6 +201,7 @@ import {
 import type { Resolution } from "./resolve.ts";
 import { StandaloneRejection } from "./standalone/application.ts";
 import type { StandaloneFfi } from "./standalone/ffi.ts";
+import { preparedTemplates, standaloneTemplateRoot } from "./standalone/template.ts";
 import { Trace } from "./trace.ts";
 
 /**
@@ -1030,7 +1031,16 @@ export async function build(
 						packKey(product.pack),
 						product.request.target,
 						// The default stays implicit, so linked products keep their keys.
-						...(options.link === "standalone" ? ["standalone"] : []),
+						...(options.link === "standalone"
+							? [
+									"standalone",
+									// The writer takes the smallest template that fits, so one that was
+									// added or removed can change the product.
+									preparedTemplates(product.pack, standaloneTemplateRoot()).map(
+										({ record }) => record.id,
+									),
+								]
+							: []),
 						...(options.entryObject === undefined ? [] : [sha256(options.entryObject)]),
 						...(product.runtimeCompiler === undefined ? [] : ["runtime-compiler"]),
 						...(product.hidesShadowRealm ? [SHADOW_REALM_DISABLED] : []),
@@ -1451,11 +1461,17 @@ function packKey(pack: RuntimePack): ReadonlyArray<unknown> {
 	const searchPaths = linkArgs.flatMap((arg, index) =>
 		typeof arg !== "string" && "directory" in arg ? [pack.linkArgs[index]] : [],
 	);
+	const component = pack.runtimeCompiler;
 	const common = [
 		pack.schema,
 		pack.abiVersion,
 		pack.target,
 		pack.identity,
+		// The file list names every archive of the pack, whichever of them this selects.
+		component && {
+			...component,
+			archive: pack.files.find((file) => file.path === component.archive)!.sha256,
+		},
 		linkInputs,
 		linkArgs,
 		searchPaths,

@@ -245,6 +245,22 @@ describe.skipIf(!linksMachO)("standalone aarch64-apple-darwin executables", () =
 		);
 	});
 
+	it("writes an unchanged program again when another template is the one that fits", () => {
+		const written = (directory: string, cache: string) => {
+			const output = path.join(scratch, directory, "app");
+			const result = build(output, "standalone", { MALIGATOR_CACHE_DIR: cache });
+			expect(result.status, result.stderr).toBe(0);
+			return readFileSync(output);
+		};
+		const other = cacheWithTemplate({
+			imports: machOFixedImports().filter((name) => !name.includes("await")),
+		});
+		const before = written("rebuilt", cacheDirectory);
+		const clean = written("clean", other);
+		expect(clean.equals(before)).toBe(false);
+		expect(written("rebuilt", other).equals(clean)).toBe(true);
+	});
+
 	it("rejects a runtime symbol the template does not export and publishes nothing", () => {
 		const output = path.join(scratch, "missing-import");
 		const result = build(output, "standalone", {
