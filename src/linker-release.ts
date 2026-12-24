@@ -16,8 +16,10 @@ export const LINKER_RELEASE = `linker-llvm-${LLVM_SOURCE.version}-${BUILD}`;
 export const LINKER_DIGESTS = {
 	"aarch64-apple-darwin":
 		"e13789238f1c2c710b450a0cea95a2d8f82fcc46d678a742d38cd8eec834b203",
-	"aarch64-unknown-linux-gnu": "",
-	"x86_64-unknown-linux-gnu": "",
+	"aarch64-unknown-linux-gnu":
+		"0f6911468c98a8734d6c6c8eac26f6c3a13e88cb70f4338226d9bbbb4aabc0b0",
+	"x86_64-unknown-linux-gnu":
+		"3feea3e2bbb99b0adbf4eb6a6b15636117bc83b3b1114a3c0bc1326628cabbae",
 };
 export type LinkerHost = keyof typeof LINKER_DIGESTS;
 
