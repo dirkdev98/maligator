@@ -485,9 +485,9 @@ describe("command shell", () => {
 		}
 	});
 
-	it("reports that every build for an explicit target will download Zig", () => {
+	it("reports that a build for another machine will download Zig", () => {
 		const directory = tmpdir();
-		const target = "x86_64-unknown-linux-gnu";
+		const target = `${process.arch === "x64" ? "aarch64" : "x86_64"}-unknown-linux-gnu`;
 		try {
 			const result = invokeCli(["doctor", "--target", target], directory, {
 				PATH: directory,

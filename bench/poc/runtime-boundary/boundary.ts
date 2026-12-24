@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
+import { macosSdk, sdkLinkArguments } from "../../../src/apple-sdk.ts";
 import type { SanitizerMode } from "../../../src/build-flags.ts";
 import { preparePack } from "../../../src/runtime-pack/prepare.ts";
 import type { PreparedPack } from "../../../src/runtime-pack/prepare.ts";
@@ -93,7 +94,12 @@ export function buildBoundaryCaller(
 	const object = path.join(directory, "caller.o");
 	compileCFixture(prepared, path.join(fixtureDirectory, "caller.c"), object);
 	const executable = path.join(directory, "caller");
-	return { executable, link: linkWithPack(prepared.pack, [object], executable) };
+	// The fixture prints through stdio functions that no pack lists for its own code.
+	const system = sdkLinkArguments(
+		macosSdk(process.env).path,
+		path.join(directory, "sdk"),
+	);
+	return { executable, link: linkWithPack(prepared.pack, [object], executable, system) };
 }
 
 export function runBoundaryCase(

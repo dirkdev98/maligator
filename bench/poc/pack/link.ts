@@ -14,6 +14,7 @@ export function linkWithPack(
 	pack: RuntimePack,
 	objects: ReadonlyArray<string>,
 	output: string,
+	systemArguments: ReadonlyArray<string> = [],
 ): PackLink {
 	const args = [
 		"-flavor",
@@ -23,6 +24,7 @@ export function linkWithPack(
 		...objects,
 		...pack.linkInputs,
 		...pack.linkArgs,
+		...systemArguments,
 	];
 	const linker = pinnedLinker().path;
 	const started = performance.now();
