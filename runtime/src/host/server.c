@@ -124,6 +124,9 @@ typedef struct MalHttpConn {
     int fd;
     MalOp read_op;
     MalOp write_op;
+    /* Application bytes the socket has carried, over all its messages. */
+    u64 bytes_read;
+    u64 bytes_written;
     MalTimer timeout;
     MalHttpTimeoutPhase timeout_phase;
     MalTimer inactivity_timeout;
@@ -1044,6 +1047,10 @@ void mal_http_conn_end(MalHttpConn *c, u64 token) {
     if (c->write_head == nullptr) conn_end_flushed(c);
 }
 
+MalHttpCodecHead *mal_http_conn_take_trailers(MalHttpConn *c) {
+    return c == nullptr ? nullptr : mal_http_codec_take_trailers(&c->codec);
+}
+
 void mal_http_conn_on_peer_end(MalHttpConn *conn, void (*notify)(void *), void *data) {
     conn->peer_end = notify;
     conn->peer_end_data = data;
@@ -1135,6 +1142,8 @@ MalHttpServer *mal_http_conn_detach(MalHttpConn *c, MalNetTransfer *transfer) {
     if (head > 0) memcpy(transfer->head, c->rbuf + c->rpos, head);
     transfer->head_length = head;
     transfer->pending_length = pending;
+    transfer->bytes_read = c->bytes_read;
+    transfer->bytes_written = c->bytes_written + pending;
     conn_cancel_timeout(c);
     conn_cancel_inactivity_timeout(c);
     (void) mal_reactor_cancel_op(conn_reactor(c), &c->read_op);
@@ -1789,16 +1798,19 @@ static const MalHttpServerTls server_tls = {
 };
 
 static ssize_t conn_read(MalHttpConn *c, char *out, usize length) {
-    if (c->tls != nullptr || c->tls_acceptor != nullptr) return c->server->tls->read(c, out, length);
-    ssize_t count = read(c->fd, out, length);
-    if (count > 0) conn_refresh_inactivity_timeout(c);
+    bool secure = c->tls != nullptr || c->tls_acceptor != nullptr;
+    ssize_t count = secure ? c->server->tls->read(c, out, length) : read(c->fd, out, length);
+    if (count <= 0) return count;
+    c->bytes_read += (usize) count;
+    if (!secure) conn_refresh_inactivity_timeout(c);
     return count;
 }
 
 static ssize_t conn_writev(MalHttpConn *c, const struct iovec *iov, int count) {
-    if (c->tls != nullptr) return c->server->tls->writev(c, iov, count);
-    ssize_t written = mal_net_writev(c->fd, iov, count);
-    if (written > 0) conn_refresh_inactivity_timeout(c);
+    ssize_t written = c->tls != nullptr ? c->server->tls->writev(c, iov, count) : mal_net_writev(c->fd, iov, count);
+    if (written <= 0) return written;
+    c->bytes_written += (usize) written;
+    if (c->tls == nullptr) conn_refresh_inactivity_timeout(c);
     return written;
 }
 

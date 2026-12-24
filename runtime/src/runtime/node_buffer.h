@@ -76,6 +76,8 @@ MalValue mal_node_buffer_encode_secret_bytes(
 /** Whether `encoding` names a Buffer encoding (case-insensitively). */
 bool mal_node_buffer_encoding_is_known(MalValue encoding);
 
+void mal_node_buffer_throw_unknown_encoding(MalVm *vm, MalValue encoding);
+
 typedef enum MalBufferEncoding {
     MAL_BUFFER_UTF8,
     MAL_BUFFER_LATIN1,

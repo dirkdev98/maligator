@@ -32,6 +32,11 @@ typedef struct MalNetTransfer {
     /* Application bytes accepted for sending, not yet encrypted for a TLS connection. */
     byte *pending;
     usize pending_length;
+    /* Application bytes the connection has carried, with `head` and `pending`. */
+    u64 bytes_read;
+    u64 bytes_written;
+    /* The connection does not keep the program alive. */
+    bool unreferenced;
 } MalNetTransfer;
 
 void mal_net_transfer_drop(MalNetTransfer *transfer);

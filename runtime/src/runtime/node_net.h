@@ -42,8 +42,6 @@ typedef struct MalNodeNetAdoption {
     /* Called once when the connection has closed, unless null. */
     void (*closed)(void *);
     void *closed_owner;
-    u64 bytes_read;
-    u64 bytes_written;
     /* For a transfer with a TLS session, as mal_node_net_tls_identity takes them. */
     bool tls_server;
     MalValue tls_options;

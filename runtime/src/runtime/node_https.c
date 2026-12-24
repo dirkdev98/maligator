@@ -260,8 +260,12 @@ static MalValue node_https_server_constructor(
     if (mal_value_is_object(roots[0])) {
         mal_object_set_prototype(mal_value_to_object(server.value), mal_value_to_object(roots[0]));
     }
-    MalValue instance = server.value;
-    roots[0] = instance;
+    roots[0] = server.value;
+    // http.Server always asks net.Server for half-open sockets. https.Server does not.
+    MalValue half_open = mal_value_new_undefined();
+    if (mal_value_is_object(roots[1]) && !mal_vm_get_static(vm, roots[1], "allowHalfOpen", &half_open)) goto done;
+    mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), "allowHalfOpen",
+        mal_value_new_boolean(mal_value_is_truthy(half_open)), HTTPS_VISIBLE);
     if (mal_node_tls_server_setup(vm, roots[0], roots[1])) result = roots[0];
 done:
     mal_gc_unroot(&root);

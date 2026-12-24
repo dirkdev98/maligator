@@ -21,6 +21,7 @@ tests/native/node-fetch-upload.test.ts
 tests/native/node-http-1-0-response.test.ts
 tests/native/node-http-agent.test.ts
 tests/native/node-http-bodyless-length.test.ts
+tests/native/node-http-body-encoding.test.ts
 tests/native/node-http-client-auth.test.ts
 tests/native/node-http-client-cancellation.test.ts
 tests/native/node-http-client-error.test.ts
@@ -28,6 +29,7 @@ tests/native/node-http-client-error-in-flight.test.ts
 tests/native/node-http-client-error-input.test.ts
 tests/native/node-http-client-error-socket.test.ts
 tests/native/node-http-client-error-transport.test.ts
+tests/native/node-http-client-exchange-order.test.ts
 tests/native/node-http-client-information.test.ts
 tests/native/node-http-client-lifecycle.test.ts
 tests/native/node-http-client-raw-headers.test.ts
@@ -38,12 +40,14 @@ tests/native/node-http-client-writes.test.ts
 tests/native/node-http-close-liveness.test.ts
 tests/native/node-http-coalesced-writes.test.ts
 tests/native/node-http-completion-order.test.ts
+tests/native/node-http-connect-host.test.ts
 tests/native/node-http-connection-alias.test.ts
 tests/native/node-http-cork.test.ts
 tests/native/node-http-credit-boundary.test.ts
 tests/native/node-http-expect.test.ts
 tests/native/node-http-flush-headers.test.ts
 tests/native/node-http-half-close.test.ts
+tests/native/node-http-handoff-endings.test.ts
 tests/native/node-http-header-validation.test.ts
 tests/native/node-http-high-water-mark.test.ts
 tests/native/node-http-incoming-close.test.ts
@@ -71,6 +75,7 @@ tests/native/node-http-split-response.test.ts
 tests/native/node-http-raw-socket.test.ts
 tests/native/node-http-supplied-socket.test.ts
 tests/native/node-http-transfer-encoding.test.ts
+tests/native/node-http-trailers.test.ts
 tests/native/node-http-transport-socket.test.ts
 tests/native/node-http-unread-body.test.ts
 tests/native/node-http-upgrade.test.ts
@@ -81,6 +86,7 @@ tests/native/node-http2.test.ts
 tests/native/node-https-servername.test.ts
 tests/native/node-https-sni-session.test.ts
 tests/native/node-net-family-selection.test.ts
+tests/native/node-net-paused-end.test.ts
 tests/native/node-net-poll-phase.test.ts
 tests/native/node-net-server.test.ts
 tests/native/node-net.test.ts

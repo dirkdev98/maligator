@@ -19,8 +19,8 @@ export const PROCESS_COMPUTED = "process.*";
 export const PERFORMANCE_ENTRIES = "performance.*";
 
 /**
- * Something that may need a connection outside HTTP: an `upgrade` or `connect` event, or a
- * response on a stream of the program's own.
+ * Something that may need a connection outside HTTP: an `upgrade` or `connect` event, a
+ * response on a stream of the program's own, or the masking of WebSocket payloads.
  */
 export const HTTP_SOCKETS = "http.sockets";
 

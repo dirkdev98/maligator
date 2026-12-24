@@ -67,6 +67,8 @@ typedef struct MalHttpCodec {
     MalHttpCodecHead *event_head;
     /* A consumed head kept for the next message on this connection. */
     MalHttpCodecHead *spare_head;
+    /* The fields after a complete chunked body, until taken or the next message begins. */
+    MalHttpCodecHead *trailers;
     byte *event_body;
     usize event_body_length;
     usize event_body_capacity;
@@ -75,6 +77,8 @@ typedef struct MalHttpCodec {
     MalHttpCodecEventKind event;
     bool paused;
     bool complete_pending;
+    /* The head is complete, so any further field is a trailer. */
+    bool in_trailers;
     bool skip_header_bytes;
     bool header_name_open;
     bool skip_body;
@@ -117,6 +121,9 @@ MalHttpCodecError mal_http_codec_error(const MalHttpCodec *codec);
 MalHttpCodecEventKind mal_http_codec_event(const MalHttpCodec *codec);
 MalHttpCodecHead *mal_http_codec_take_head(MalHttpCodec *codec);
 byte *mal_http_codec_take_body(MalHttpCodec *codec, usize *length);
+/* The trailers of the message whose COMPLETE event is or was the last event, as a head with
+ * fields only, or null without any. The caller frees or releases it. */
+MalHttpCodecHead *mal_http_codec_take_trailers(MalHttpCodec *codec);
 void mal_http_codec_clear_event(MalHttpCodec *codec);
 
 typedef enum MalHttpExpectation {

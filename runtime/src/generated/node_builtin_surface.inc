@@ -200,8 +200,6 @@
 #define MAL_NODE_SURFACE_node_http \
     {nullptr, "_connectionListener", MAL_NODE_SURFACE_FUNCTION, "connectionListener", 1, .message = "The http._connectionListener() method is not implemented"}, \
     {nullptr, "setGlobalProxyFromEnv", MAL_NODE_SURFACE_FUNCTION, "setGlobalProxyFromEnv", 0, .message = "The http.setGlobalProxyFromEnv() method is not implemented"}, \
-    {nullptr, "websocketMask", MAL_NODE_SURFACE_FUNCTION, "websocketMask", 5, .message = "The http.websocketMask() method is not implemented"}, \
-    {nullptr, "websocketUnmask", MAL_NODE_SURFACE_FUNCTION, "websocketUnmask", 2, .message = "The http.websocketUnmask() method is not implemented"}, \
     {"validateHeaderName", "withoutStackTrace", MAL_NODE_SURFACE_FUNCTION, "", 2, .message = "The http.validateHeaderName.withoutStackTrace() method is not implemented"}, \
     {"validateHeaderValue", "withoutStackTrace", MAL_NODE_SURFACE_FUNCTION, "", 3, .message = "The http.validateHeaderValue.withoutStackTrace() method is not implemented"}, \
     MAL_NODE_SURFACE_TARGET_node_http

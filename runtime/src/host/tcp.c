@@ -1124,6 +1124,7 @@ static bool tcp_adopt_transfer(MalHost *host, MalNetTransfer *transfer, const Ma
         free(write);
         return false;
     }
+    connection->read_op.unreferenced = transfer->unreferenced;
     if (write != nullptr) {
         write->bytes = transfer->pending;
         write->length = transfer->pending_length;

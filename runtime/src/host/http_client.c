@@ -1033,6 +1033,7 @@ static bool client_handle_response_event(MalHttpClient *client) {
         MalHttpClientProgress *progress = calloc(1, sizeof(*progress));
         if (progress == nullptr) return false;
         progress->kind = MAL_HTTP_CLIENT_PROGRESS_RESPONSE_COMPLETE;
+        progress->head = mal_http_codec_take_trailers(&client->codec);
         if (!client_progress(client, progress)) return false;
         client->response_complete = true;
         client_enter_deadline(client, MAL_HTTP_CLIENT_DEADLINE_NONE);
@@ -1150,6 +1151,11 @@ bool mal_http_agent_detach(MalHost *host, MalHostHandle operation, MalNetTransfe
         free(transfer->head);
         *transfer = (MalNetTransfer) {.fd = -1};
         return false;
+    }
+    transfer->unreferenced = client->read_op.unreferenced;
+    if (client->socket != nullptr) {
+        transfer->bytes_read = client->socket->bytes_read;
+        transfer->bytes_written = client->socket->bytes_written;
     }
     if (client->read_length > 0) memcpy(transfer->head, client->read_buffer + client->read_offset, client->read_length);
     transfer->head_length = client->read_length;

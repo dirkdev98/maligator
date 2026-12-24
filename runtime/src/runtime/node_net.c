@@ -120,8 +120,9 @@ typedef struct MalNodeNetSocketState {
     bool resolving;
     bool write_in_flight;
     bool backpressured;
-    bool read_paused;
-    /* The transport is paused because push() found the readable buffer full; _read resumes it. */
+    /* The transport reads nothing until the stream asks for data through _read. A full
+     * readable buffer sets it, and so does a connection that opens under a paused stream.
+     * pause() alone does not: the peer's end and close must reach a paused socket. */
     bool read_backpressured;
     bool ending;
     bool shutdown_pending;
@@ -500,11 +501,17 @@ static MalValue net_socket_set_timeout(
 /* Sockets with read_backpressured set, so _read skips the socket search while there are none. */
 static MAL_ISOLATE_LOCAL usize net_read_backpressured;
 
+static void net_read_block(MalVm *vm, MalNodeNetSocketState *state) {
+    if (!state->read_backpressured) net_read_backpressured++;
+    state->read_backpressured = true;
+    if (!state->resolving) (void) mal_tcp_read_pause(mal_host(vm), state->operation);
+}
+
 static void net_read_unblock(MalVm *vm, MalNodeNetSocketState *state) {
     if (!state->read_backpressured) return;
     state->read_backpressured = false;
     net_read_backpressured--;
-    if (!state->read_paused && !state->resolving && !state->destroyed)
+    if (!state->resolving && !state->destroyed)
         (void) mal_tcp_read_resume(mal_host(vm), state->operation);
 }
 
@@ -1129,6 +1136,8 @@ static MalValue net_socket_connect_config(
         goto done;
     }
     net_state_link(state);
+    // A TLS handshake reads whatever the stream does.
+    if (state->tls_config == nullptr) net_read_block(vm, state);
     net_set(vm, receiver, "connecting", mal_value_new_boolean(true));
     net_set(vm, receiver, "pending", mal_value_new_boolean(true));
     net_put(vm, receiver, "destroyed", mal_value_new_boolean(false));
@@ -1733,11 +1742,6 @@ static MalValue net_socket_pause(
     (void) argc;
     (void) new_target;
     (void) callee;
-    MalNodeNetSocketState *state = net_state(receiver);
-    if (state != nullptr && !state->destroyed) {
-        state->read_paused = true;
-        if (!state->resolving) (void) mal_tcp_read_pause(mal_host(vm), state->operation);
-    }
     return net_call_readable_method(vm, receiver, "pause");
 }
 
@@ -1748,16 +1752,10 @@ static MalValue net_socket_resume(
     (void) argc;
     (void) new_target;
     (void) callee;
-    MalValue result = net_call_readable_method(vm, receiver, "resume");
-    MalNodeNetSocketState *state = net_state(receiver);
-    if (state != nullptr && !state->destroyed) {
-        state->read_paused = false;
-        if (!state->resolving) (void) mal_tcp_read_resume(mal_host(vm), state->operation);
-    }
-    return result;
+    return net_call_readable_method(vm, receiver, "resume");
 }
 
-// Node's Socket._read: the stream wants more data, so restart a transport its full buffer paused.
+// Node's Socket._read: the stream wants data, so restart a transport that waits for that.
 static MalValue net_socket_read(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) args, (void) argc, (void) new_target, (void) callee;
@@ -2642,8 +2640,10 @@ static void net_dispatch_progress_in_context(
         net_set(vm, state->receiver, "connecting", mal_value_new_boolean(false));
         net_set(vm, state->receiver, "pending", mal_value_new_boolean(false));
         net_set_endpoints(vm, state->receiver, state->operation);
-        if (state->read_paused) {
-            (void) mal_tcp_read_pause(mal_host(vm), state->operation);
+        if (state->read_backpressured) {
+            MalCompletion paused = net_call_method(vm, state->receiver, "isPaused", nullptr, 0);
+            if (paused.kind != MAL_COMPLETION_THROW && mal_value_is_truthy(paused.value)) net_read_block(vm, state);
+            else net_read_unblock(vm, state);
         }
         net_pump_writes(state);
         net_maybe_shutdown_write(state);
@@ -2695,12 +2695,8 @@ static void net_dispatch_progress_in_context(
         if (vm->completion.kind == MAL_COMPLETION_THROW) return;
         MalCompletion pushed = net_call_method(vm, state->receiver, "push", &buffer, 1);
         // As Node does, stop reading while the buffer is full instead of queueing whatever the peer sends.
-        if (pushed.kind != MAL_COMPLETION_THROW && !mal_value_is_truthy(pushed.value) && !state->destroyed
-            && !state->read_backpressured) {
-            state->read_backpressured = true;
-            net_read_backpressured++;
-            (void) mal_tcp_read_pause(mal_host(vm), state->operation);
-        }
+        if (pushed.kind != MAL_COMPLETION_THROW && !mal_value_is_truthy(pushed.value) && !state->destroyed)
+            net_read_block(vm, state);
     }
 }
 
@@ -2733,7 +2729,6 @@ bool mal_node_net_wrap_tls(MalVm *vm, MalValue raw, MalValue socket, const MalTl
     state->tls_server = server != nullptr;
     state->tls_first_write = state->next_write_token;
     state->tls_start_requested = !bare || server != nullptr;
-    state->read_paused = false;
     // The raw socket's buffered bytes move into the TLS layer below, so its full buffer no longer applies.
     net_read_unblock(vm, state);
     net_set(vm, socket, "pending", mal_value_new_boolean(false));
@@ -3063,7 +3058,7 @@ static void net_server_accept(MalVm *vm, MalNodeNetServerState *server, MalHostH
     MalValue pause_on_connect;
     bool paused = net_get(vm, roots[0], "pauseOnConnect", &pause_on_connect) && mal_value_is_truthy(pause_on_connect);
     if (paused) {
-        state->read_paused = true;
+        net_read_block(vm, state);
         net_call_readable_method(vm, roots[1], "pause");
     } else {
         (void) mal_tcp_read_resume(mal_host(vm), accepted);
@@ -3092,8 +3087,8 @@ bool mal_node_net_adopt(MalVm *vm, MalValue socket, const MalNodeNetAdoption *fr
     state->server = from->server;
     state->closed = from->closed;
     state->closed_owner = from->closed_owner;
-    state->bytes_read = from->bytes_read;
-    state->bytes_written = from->bytes_written;
+    state->bytes_read = from->transfer->bytes_read;
+    state->bytes_written = from->transfer->bytes_written;
     state->next_write_token = 1;
     state->operation = operation;
     state->connected = true;
@@ -3116,9 +3111,15 @@ bool mal_node_net_adopt(MalVm *vm, MalValue socket, const MalNodeNetAdoption *fr
         state->tls_sni = from->tls_sni;
         state->tls_context = state->async_context;
         state->secure = true;
-        net_put(vm, socket, "_controlReleased", mal_value_new_boolean(true));
         net_set(vm, socket, "secureConnecting", mal_value_new_boolean(false));
         host->node_net_tls->describe(vm, state);
+        // A TLS server keeps listening for errors on the sockets it gave away, so a peer
+        // that resets one the program does not watch cannot end the process.
+        if (from->tls_server && vm->completion.kind != MAL_COMPLETION_THROW
+            && mal_node_net_tls_init_socket(vm, socket, from->server, false))
+            (void) net_call_method(vm, socket, "_releaseControl", nullptr, 0);
+        else
+            net_put(vm, socket, "_controlReleased", mal_value_new_boolean(true));
     }
     (void) mal_tcp_read_resume(host, operation);
     mal_gc_unroot(&root);

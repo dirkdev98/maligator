@@ -270,6 +270,9 @@ bool mal_http_conn_write_raw(MalHttpConn *conn, const byte *bytes, usize length,
  * nonzero token when the write half closes and the read half remains open. */
 void mal_http_conn_end(MalHttpConn *conn, u64 token);
 
+/* The trailers of the request whose end callback runs, for the caller to free, else null. */
+MalHttpCodecHead *mal_http_conn_take_trailers(MalHttpConn *conn);
+
 /* Notify the outstanding response of peer FIN, or notify the socket after a parser error. */
 void mal_http_conn_on_peer_end(MalHttpConn *conn, void (*notify)(void *), void *data);
 

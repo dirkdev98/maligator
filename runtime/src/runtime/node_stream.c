@@ -4495,6 +4495,49 @@ static __attribute__((noinline)) bool stream_transform_defer(
     return true;
 }
 
+static void stream_process_writes(MalVm *vm, MalValue receiver);
+
+/* Starts what was written while the write that just completed was still running. False with
+ * a pending exception. */
+static __attribute__((noinline)) bool stream_continue_writes(
+    MalVm *vm, MalValue stream, MalStreamStateObject *native, MalValue callback) {
+    MalValue queue = ((MalWritableState *) native)->write_queue;
+    if (!mal_value_is_array_object(queue) || mal_value_to_array_object(queue)->length == 0
+        || stream_native_flag(native, STREAM_FLAG_BUFFER_PROCESSING)) return true;
+    MalValue roots[] = {stream, mal_value_from_object(&native->object), callback};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    stream_process_writes(vm, stream);
+    mal_gc_unroot(&root);
+    return vm->completion.kind != MAL_COMPLETION_THROW;
+}
+
+/* A synchronous write that leaves no task behind completes here. end() may have come from
+ * within its _write, and found the write still running. */
+static void stream_finish_written(
+    MalVm *vm, MalValue stream, MalStreamStateObject *native) {
+    // Queued writes are still in process: whoever drains the queue finishes the stream.
+    const u64 mask = (1ull << STREAM_FLAG_ENDING) | (1ull << STREAM_FLAG_BUFFER_PROCESSING);
+    if ((native->flags & mask) == 1ull << STREAM_FLAG_ENDING) stream_finish_if_ready(vm, stream, false);
+}
+
+/* What follows a synchronous write that something waits for: queued writes, a callback, a
+ * 'drain' listener or end(). */
+static __attribute__((noinline)) void stream_write_settle(
+    MalVm *vm, MalValue stream, MalStreamStateObject *native, MalValue callback) {
+    if (!stream_continue_writes(vm, stream, native, callback)) return;
+    // Only afterWrite waits for a tick.
+    if (mal_value_is_callable(callback) || stream_native_flag(native, STREAM_FLAG_NEED_DRAIN)) {
+        MalValue pending = ((MalWritableState *) native)->pending_after_writes;
+        stream_state_store(
+            native, &((MalWritableState *) native)->pending_after_writes,
+            mal_value_from_i32((mal_value_is_int32(pending) ? mal_value_to_i32(pending) : 0) + 1));
+        stream_enqueue_task(vm, STREAM_TASK_WRITE_DONE, stream, callback, MAL_VALUE_UNDEFINED);
+    } else {
+        stream_finish_written(vm, stream, native);
+    }
+}
+
 /*
  * The completion below of a write whose _write or _transform called back before
  * returning, without an error, on the native writable state `state`. Without data no
@@ -4521,14 +4564,11 @@ static inline __attribute__((always_inline)) void stream_write_complete_after_pu
         stream_write_release(vm, &view, chunk_size);
     }
     stream_native_set_flag(native, STREAM_FLAG_WRITING, false);
-    // Only afterWrite waits for a tick.
-    if (mal_value_is_callable(callback) || stream_native_flag(native, STREAM_FLAG_NEED_DRAIN)) {
-        MalValue pending = ((MalWritableState *) native)->pending_after_writes;
-        stream_state_store(
-            native, &((MalWritableState *) native)->pending_after_writes,
-            mal_value_from_i32((mal_value_is_int32(pending) ? mal_value_to_i32(pending) : 0) + 1));
-        stream_enqueue_task(vm, STREAM_TASK_WRITE_DONE, stream, callback, MAL_VALUE_UNDEFINED);
-    }
+    MalValue queue = ((MalWritableState *) native)->write_queue;
+    const u64 mask = (1ull << STREAM_FLAG_NEED_DRAIN) | (1ull << STREAM_FLAG_ENDING);
+    if (mal_value_is_callable(callback) || (native->flags & mask) != 0
+        || (mal_value_is_array_object(queue) && mal_value_to_array_object(queue)->length != 0))
+        stream_write_settle(vm, stream, native, callback);
 }
 
 static inline __attribute__((always_inline)) void stream_write_complete(
@@ -4582,26 +4622,24 @@ static bool stream_write_settled(
  * the writable state, then the queue continues and afterWrite runs, which waits for a
  * tick while the write's _write or _transform call is still running.
  */
-static void stream_write_finish(
+static __attribute__((noinline)) void stream_write_finish(
     MalVm *vm, MalValue stream, StreamView *state, MalValue callback, i32 chunk_size, bool sync) {
     bool has_state = mal_value_is_object(state->value);
     if (has_state) {
         stream_write_release(vm, state, chunk_size);
         stream_view_set(vm, state, STREAM_FIELD_WRITING, mal_value_new_boolean(false));
     }
-    if (sync && state->native != nullptr && state->native->writable) {
-        MalValue queue = ((MalWritableState *) state->native)->write_queue;
-        if (mal_value_is_array_object(queue) && mal_value_to_array_object(queue)->length != 0) {
-            stream_process_writes(vm, stream);
-            if (vm->completion.kind == MAL_COMPLETION_THROW) return;
-        }
-    }
+    if (sync && state->native != nullptr && state->native->writable
+        && !stream_continue_writes(vm, stream, state->native, callback)) return;
     if (!sync) {
         stream_process_writes(vm, stream);
         if (vm->completion.kind != MAL_COMPLETION_THROW) stream_after_write(vm, stream, state, callback, MAL_VALUE_UNDEFINED);
         return;
     }
-    if (!mal_value_is_callable(callback) && !(has_state && stream_view_true(vm, state, STREAM_FIELD_NEED_DRAIN))) return;
+    if (!mal_value_is_callable(callback) && !(has_state && stream_view_true(vm, state, STREAM_FIELD_NEED_DRAIN))) {
+        if (state->native != nullptr) stream_finish_written(vm, stream, state->native);
+        return;
+    }
     if (has_state) {
         i32 pending = stream_view_i32(vm, state, STREAM_FIELD_MAL_PENDING_AFTER_WRITES, 0);
         stream_view_set(vm, state, STREAM_FIELD_MAL_PENDING_AFTER_WRITES, mal_value_from_i32(pending + 1));
@@ -4791,6 +4829,8 @@ static MalValue stream_onwrite(MalVm *vm, MalValue receiver, const MalValue *arg
             if (!sync) {
                 StreamView completed = {.value = state, .native = native};
                 stream_after_write(vm, stream, &completed, callback, MAL_VALUE_UNDEFINED);
+            } else {
+                stream_finish_written(vm, stream, &side->common);
             }
             return MAL_VALUE_UNDEFINED;
         }

@@ -66,7 +66,7 @@ static bool codec_fields_reserve(MalHttpCodecHead *head, usize required) {
     return true;
 }
 
-static bool codec_head_append(
+static __attribute__((noinline)) bool codec_head_append(
     MalHttpCodec *codec, const char *bytes, usize length, usize *offset) {
     if (!codec_head_reserve(codec, length)) return false;
     if (offset != nullptr) *offset = codec->head->arena_length;
@@ -93,18 +93,12 @@ static int codec_track_header(llhttp_t *parser, usize length) {
     return codec_fail(parser, "Header overflow");
 }
 
-static int codec_message_begin(llhttp_t *parser) {
-    MalHttpCodec *codec = codec_from_parser(parser);
-    if (codec->head != nullptr || codec->event_head != nullptr) {
-        return codec_fail(parser, "HTTP head was not consumed");
-    }
+static __attribute__((noinline)) bool codec_head_open(MalHttpCodec *codec) {
     codec->head = codec->spare_head;
     codec->spare_head = nullptr;
     if (codec->head == nullptr) {
         codec->head = malloc(sizeof(*codec->head));
-        if (codec->head == nullptr) {
-            return codec_fail(parser, "HTTP head allocation failed");
-        }
+        if (codec->head == nullptr) return false;
     }
     // The inline field and arena storage is only read up to its recorded lengths.
     memset(codec->head, 0, offsetof(MalHttpCodecHead, inline_fields));
@@ -113,6 +107,17 @@ static int codec_message_begin(llhttp_t *parser) {
     codec->head->fields = codec->head->inline_fields;
     codec->head->field_capacity = MAL_HTTP_CODEC_INLINE_FIELDS;
     codec->head->content_length = -1;
+    return true;
+}
+
+static int codec_message_begin(llhttp_t *parser) {
+    MalHttpCodec *codec = codec_from_parser(parser);
+    if (codec->head != nullptr || codec->event_head != nullptr) {
+        return codec_fail(parser, "HTTP head was not consumed");
+    }
+    mal_http_codec_head_free(mal_http_codec_take_trailers(codec));
+    if (!codec_head_open(codec)) return codec_fail(parser, "HTTP head allocation failed");
+    codec->in_trailers = false;
     codec->skip_header_bytes = false;
     codec->header_name_open = false;
     codec->header_bytes = 0;
@@ -151,13 +156,18 @@ static int codec_header_field(llhttp_t *parser, const char *at, size_t length) {
     MalHttpCodec *codec = codec_from_parser(parser);
     int tracked = codec_track_header(parser, length);
     if (tracked != 0) return tracked;
-    if (codec->head == nullptr) {
-        codec->skip_header_bytes = true;
-        return 0;
+    if (codec->skip_header_bytes) return 0;
+    if (codec->head == nullptr && !codec_head_open(codec)) {
+        return codec_fail(parser, "HTTP trailer allocation failed");
     }
     MalHttpCodecHead *head = codec->head;
     if (!codec->header_name_open) {
         if (head->field_count >= codec->max_header_fields) {
+            // The message has been accepted, so the limit drops trailers instead.
+            if (codec->in_trailers) {
+                codec->skip_header_bytes = true;
+                return 0;
+            }
             codec->header_overflow = true;
             return codec_fail(parser, "Header overflow");
         }
@@ -165,8 +175,7 @@ static int codec_header_field(llhttp_t *parser, const char *at, size_t length) {
             return codec_fail(parser, "HTTP field allocation failed");
         }
         MalHttpCodecField *field = &head->fields[head->field_count++];
-        *field = (MalHttpCodecField) { .value_offset = SIZE_MAX };
-        field->name_offset = head->arena_length;
+        *field = (MalHttpCodecField) { .name_offset = head->arena_length };
     }
     codec->header_name_open = true;
     MalHttpCodecField *field = &head->fields[head->field_count - 1];
@@ -179,6 +188,11 @@ static int codec_header_field(llhttp_t *parser, const char *at, size_t length) {
 
 static int codec_header_field_complete(llhttp_t *parser) {
     MalHttpCodec *codec = codec_from_parser(parser);
+    if (codec->header_name_open) {
+        // An empty value reports no bytes of its own.
+        MalHttpCodecHead *head = codec->head;
+        head->fields[head->field_count - 1].value_offset = head->arena_length;
+    }
     codec->header_name_open = false;
     return 0;
 }
@@ -193,7 +207,6 @@ static int codec_header_value(llhttp_t *parser, const char *at, size_t length) {
         return codec_fail(parser, "HTTP field value without a name");
     }
     MalHttpCodecField *field = &head->fields[head->field_count - 1];
-    if (field->value_offset == SIZE_MAX) field->value_offset = head->arena_length;
     if (!codec_head_append(codec, at, length, nullptr)) {
         return codec_fail(parser, "HTTP head exceeds its limit");
     }
@@ -204,6 +217,7 @@ static int codec_header_value(llhttp_t *parser, const char *at, size_t length) {
 static int codec_headers_complete(llhttp_t *parser) {
     MalHttpCodec *codec = codec_from_parser(parser);
     codec->header_bytes = 0;
+    codec->in_trailers = true;
     MalHttpCodecHead *head = codec->head;
     if (head == nullptr) return codec_fail(parser, "HTTP headers without a head");
     const char *method = llhttp_method_name((llhttp_method_t) parser->method);
@@ -230,11 +244,6 @@ static int codec_headers_complete(llhttp_t *parser) {
         parser->flags |= F_SKIPBODY;
     }
     head->keep_alive = llhttp_should_keep_alive(parser) != 0;
-    for (usize i = 0; i < head->field_count; i++) {
-        if (head->fields[i].value_offset == SIZE_MAX) {
-            head->fields[i].value_offset = head->arena_length;
-        }
-    }
     codec->event_head = head;
     codec->head = nullptr;
     if (mal_perf_stats_enabled) {
@@ -279,6 +288,9 @@ static int codec_body(llhttp_t *parser, const char *at, size_t length) {
 
 static int codec_message_complete(llhttp_t *parser) {
     MalHttpCodec *codec = codec_from_parser(parser);
+    // Null without trailers: the message's own head left with its event.
+    codec->trailers = codec->head;
+    codec->head = nullptr;
     if (codec->event_body_length > 0) {
         codec->complete_pending = true;
     } else {
@@ -367,6 +379,7 @@ void mal_http_codec_free(MalHttpCodec *codec) {
     if (codec == nullptr) return;
     mal_http_codec_head_free(codec->head);
     mal_http_codec_head_free(codec->event_head);
+    mal_http_codec_head_free(codec->trailers);
     free(codec->spare_head);
     free(codec->event_body);
     memset(codec, 0, sizeof(*codec));
@@ -470,6 +483,12 @@ MalHttpCodecHead *mal_http_codec_take_head(MalHttpCodec *codec) {
     codec->event_head = nullptr;
     codec->event = MAL_HTTP_CODEC_EVENT_NONE;
     return head;
+}
+
+MalHttpCodecHead *mal_http_codec_take_trailers(MalHttpCodec *codec) {
+    MalHttpCodecHead *trailers = codec->trailers;
+    codec->trailers = nullptr;
+    return trailers;
 }
 
 byte *mal_http_codec_take_body(MalHttpCodec *codec, usize *length) {

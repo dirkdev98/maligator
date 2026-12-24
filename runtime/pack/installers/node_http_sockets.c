@@ -2,9 +2,9 @@
 #include "runtime/node_http_sockets.h"
 
 /*
- * Connections that leave HTTP, and responses on a program's own stream, for programs that
- * name an `upgrade` or `connect` event or such a response. The row runs before node:http
- * installs, which gives its prototypes the members this row brings.
+ * Connections that leave HTTP, responses on a program's own stream and WebSocket masking, for
+ * programs that name an `upgrade` or `connect` event, such a response or the masking. The row
+ * runs before node:http installs, which gives itself the members this row brings.
  */
 static const MalHostInstaller installers[] = {mal_host_install_node_http_sockets};
 

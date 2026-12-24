@@ -1581,7 +1581,7 @@ concat_error:
     return mal_value_new_undefined();
 }
 
-static void mal_buffer_throw_unknown_encoding(MalVm *vm, MalValue encoding) {
+void mal_node_buffer_throw_unknown_encoding(MalVm *vm, MalValue encoding) {
     MalString *text;
     if (!mal_vm_to_string(vm, encoding, &text)) return;
     usize length = 0;
@@ -1819,7 +1819,7 @@ static MalValue mal_buffer_write(
     if (mal_value_is_truthy(encoding_value) &&
         (!mal_value_is_string(encoding_value) ||
          !mal_node_buffer_resolve_encoding(mal_value_to_string(encoding_value), &encoding))) {
-        mal_buffer_throw_unknown_encoding(vm, encoding_value);
+        mal_node_buffer_throw_unknown_encoding(vm, encoding_value);
         return mal_value_new_undefined();
     }
     if (argc < 1 || !mal_value_is_string(args[0])) {
@@ -2231,7 +2231,7 @@ static MalValue mal_buffer_fill(
             if (!mal_value_is_string(encoding_value)) {
                 mal_node_throw_invalid_arg_type(vm, "encoding", "of type string", encoding_value);
             } else {
-                mal_buffer_throw_unknown_encoding(vm, encoding_value);
+                mal_node_buffer_throw_unknown_encoding(vm, encoding_value);
             }
             return mal_value_new_undefined();
         }
@@ -2403,7 +2403,7 @@ static bool mal_buffer_index_of_impl(
         mal_buffer_named_encoding(vm, encoding_value, &encoding, &known);
         if (mal_value_is_string(needle)) {
             if (!known) {
-                mal_buffer_throw_unknown_encoding(vm, encoding_value);
+                mal_node_buffer_throw_unknown_encoding(vm, encoding_value);
                 return false;
             }
             owned = mal_buffer_encode_string(mal_value_to_string(needle), encoding, &needle_length);

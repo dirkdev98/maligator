@@ -124,12 +124,14 @@ export function languageMembers(
 /** The events that hand an HTTP connection to their listener. */
 const HTTP_SOCKET_EVENTS = new Set(["upgrade", "connect"]);
 
-/** Members of a response or a server that only matter outside HTTP's own connections. */
+/** Members of HTTP and its objects that only matter outside HTTP's own connections. */
 const HTTP_SOCKET_MEMBERS = new Set([
 	"addTrailers",
 	"assignSocket",
 	"detachSocket",
 	"shouldUpgradeCallback",
+	"websocketMask",
+	"websocketUnmask",
 ]);
 
 /** The classes a program can make a response of without a connection. */
@@ -160,8 +162,10 @@ function httpSocketsUse(ir: FamilyIr): number | undefined {
 		)
 			return index;
 		const imported = hostImport(ir, index);
-		if (imported?.specifier === "node:http" && HTTP_MESSAGES.has(imported.imported))
-			messages.add(index);
+		if (imported?.specifier === "node:http") {
+			if (HTTP_SOCKET_MEMBERS.has(imported.imported)) return index;
+			if (HTTP_MESSAGES.has(imported.imported)) messages.add(index);
+		}
 	}
 	for (const [name, index] of namespaceReads(ir, messages))
 		if (name !== "prototype") return index;
