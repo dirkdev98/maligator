@@ -1,0 +1,10 @@
+<h1>{{heading}}</h1>
+<p>Hello {{customer}},</p>
+{{#if pickup}}
+<p>Collect your order at the side counter.</p>
+{{else}}
+<p>Watch for a separate delivery update.</p>
+{{/if}}
+{{> items}}
+<p>Total: <strong>{{total}}</strong></p>
+{{#if htmlNote}}<p>Note: {{{htmlNote}}}</p>{{/if}}

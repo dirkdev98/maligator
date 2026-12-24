@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import {
 	cpSync,
 	existsSync,
+	globSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
@@ -43,17 +44,32 @@ const programOptions: Readonly<Record<string, ProgramOptions>> = {
 	handlebars: evalProgram,
 	jsdom: evalProgram,
 	koa: evalProgram,
+	library: evalProgram,
+	"lint-plugins": evalProgram,
 	// Locale subsetting is unavailable until engine.intl.languages can add Dutch.
 	luxon: { engine: { intl: { enabled: true } } },
 	mysql2: evalProgram,
+	"order-mail": evalProgram,
 	protobufjs: evalProgram,
+	"release-cli": evalProgram,
 	sharp: { expectedError: null },
+	"thumbnail-queue": evalProgram,
 	undici: { expectedError: null },
+	warehouse: evalProgram,
 };
 const failures: Readonly<Record<string, string>> = knownFailures;
 
 const root = path.resolve(import.meta.dirname, "..");
 const corpus = path.join(root, "tests", "corpus");
+// Each directory has its own packages and lockfile, and `programs` beside them.
+const sets = [corpus, path.join(corpus, "larger")];
+
+interface Program {
+	readonly set: string;
+	/** The entry file, from the set's `programs`. */
+	readonly file: string;
+}
+
 const cache = path.join(root, ".cache", "corpus");
 
 const usage = `Usage: npm run corpus -- [cli-path|checkout] [options]
@@ -61,15 +77,34 @@ const usage = `Usage: npm run corpus -- [cli-path|checkout] [options]
 The target defaults to this checkout. A path can name either the npm launcher or
 the installed native CLI. A bare executable name such as maligator uses PATH.
 
-  --only <name,name>  Run only the named programs (use npm package names)
+  --only <name,name>  Run only the named programs
   --jobs <n>          Run n programs in parallel (default: half the available cores)
   --json-out <file>   Write the report to file (default: .cache/corpus/results.json)
   --explain-linking   Print the uses that select all installers when reported by the CLI
   --help              Show this help
 `;
 
-function corpusDependencies(): string {
-	const digest = sha256(readFileSync(path.join(corpus, "package-lock.json")));
+function programs(): Map<string, Program> {
+	const found = new Map<string, Program>();
+	for (const set of sets) {
+		const directory = path.join(set, "programs");
+		for (const entry of readdirSync(directory, { withFileTypes: true })) {
+			const name = entry.isDirectory()
+				? entry.name
+				: path.basename(entry.name, ".mjs").replace(/^_([^_]+)_/, "@$1/");
+			const file = entry.isDirectory()
+				? globSync(`${entry.name}/main.*`, { cwd: directory })[0]
+				: entry.name;
+			if (file === undefined) throw new Error(`${name} has no main file`);
+			if (found.has(name)) throw new Error(`two corpus programs are named ${name}`);
+			found.set(name, { set, file });
+		}
+	}
+	return found;
+}
+
+function installedPackages(set: string): string {
+	const digest = sha256(readFileSync(path.join(set, "package-lock.json")));
 	const dependencies = path.join(cache, `deps-${digest}`);
 	if (existsSync(dependencies)) return dependencies;
 
@@ -78,7 +113,7 @@ function corpusDependencies(): string {
 		const staging = mkdtempSync(path.join(cache, "install-"));
 		try {
 			for (const file of ["package.json", "package-lock.json"])
-				cpSync(path.join(corpus, file), path.join(staging, file));
+				cpSync(path.join(set, file), path.join(staging, file));
 			const install = spawnSync(
 				"npm",
 				["ci", "--ignore-scripts", "--no-audit", "--no-fund"],
@@ -184,7 +219,7 @@ async function runProgram(
 			"--config",
 			config,
 			"--name",
-			`corpus-${path.basename(file, ".mjs")}`,
+			`corpus-${name.replace("/", "_")}`,
 			"--jobs",
 			"1",
 		],
@@ -265,33 +300,38 @@ async function main(): Promise<void> {
 	} else {
 		cli = [existsSync(targetPath) || target.includes(path.sep) ? targetPath : target];
 	}
-	const programsDir = path.join(corpus, "programs");
-	const files = new Map(
-		readdirSync(programsDir).map((file) => [
-			path.basename(file, ".mjs").replace(/^_([^_]+)_/, "@$1/"),
-			file,
-		]),
-	);
+	const available = programs();
 	for (const name of [...Object.keys(failures), ...Object.keys(programOptions)])
-		if (!files.has(name)) throw new Error(`unknown corpus program in manifest: ${name}`);
+		if (!available.has(name))
+			throw new Error(`unknown corpus program in manifest: ${name}`);
 	const names =
-		values.only === undefined ? [...files.keys()] : [...new Set(values.only.split(","))];
+		values.only === undefined
+			? [...available.keys()]
+			: [...new Set(values.only.split(","))];
 	for (const name of names)
-		if (!files.has(name)) throw new Error(`unknown corpus program: ${name}`);
+		if (!available.has(name)) throw new Error(`unknown corpus program: ${name}`);
 
 	mkdirSync(cache, { recursive: true });
-	const cwd = mkdtempSync(path.join(corpusDependencies(), "run-"));
+	const workspaces = new Map<string, string>();
 	const results: Record<string, Result> = {};
 	const totals = new Map<string, number>();
 	let unexpected = 0;
 	try {
-		cpSync(programsDir, path.join(cwd, "work"), { recursive: true });
-		cpSync(path.join(corpus, "data"), path.join(cwd, "data"), { recursive: true });
-		cpSync(path.join(corpus, "package.json"), path.join(cwd, "package.json"));
+		for (const set of new Set(names.map((name) => available.get(name)!.set))) {
+			const workspace = mkdtempSync(path.join(installedPackages(set), "run-"));
+			workspaces.set(set, workspace);
+			cpSync(path.join(set, "programs"), path.join(workspace, "work"), {
+				recursive: true,
+			});
+			cpSync(path.join(set, "package.json"), path.join(workspace, "package.json"));
+			if (existsSync(path.join(set, "data")))
+				cpSync(path.join(set, "data"), path.join(workspace, "data"), { recursive: true });
+		}
 		const queue = names.values();
 		const workers = Array.from({ length: Math.min(jobs, names.length) }, async () => {
 			for (const name of queue) {
-				const result = await runProgram(name, files.get(name)!, cli, cwd);
+				const { set, file } = available.get(name)!;
+				const result = await runProgram(name, file, cli, workspaces.get(set)!);
 				results[name] = result;
 				totals.set(result.verdict, (totals.get(result.verdict) ?? 0) + 1);
 				const known = Object.hasOwn(failures, name);
@@ -315,7 +355,8 @@ async function main(): Promise<void> {
 		const settled = await Promise.allSettled(workers);
 		for (const worker of settled) if (worker.status === "rejected") throw worker.reason;
 	} finally {
-		rmSync(cwd, { force: true, recursive: true });
+		for (const workspace of workspaces.values())
+			rmSync(workspace, { force: true, recursive: true });
 	}
 	console.log(
 		`${names.length} programs | ${[...totals]

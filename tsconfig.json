@@ -17,5 +17,10 @@
 		"isolatedModules": true
 	},
 	"include": ["**/*"],
-	"exclude": ["tests/local/**", "tests/corpus/programs/**", "dist/**"]
+	"exclude": [
+		"tests/local/**",
+		"tests/corpus/programs/**",
+		"tests/corpus/larger/programs/**",
+		"dist/**"
+	]
 }

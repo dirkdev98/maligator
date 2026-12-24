@@ -8,6 +8,7 @@
 	},
 	"ignorePatterns": [
 		"tests/corpus/programs",
+		"tests/corpus/larger/programs",
 		"tests/local",
 		"tests/wpt/fixtures",
 		"bench",

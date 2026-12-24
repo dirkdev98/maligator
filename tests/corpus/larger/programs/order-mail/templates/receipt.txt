@@ -1,0 +1,8 @@
+{{heading}}
+Hello {{customer}},
+{{#if pickup}}Collect your order at the side counter.{{else}}Watch for a separate delivery update.{{/if}}
+{{#each items}}
+{{quantity}} x {{label}} ({{total}})
+{{/each}}
+Total: {{total}}
+{{#if textNote}}Note: {{textNote}}{{/if}}
