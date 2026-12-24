@@ -26,6 +26,14 @@ The regular unit project excludes application fixtures and the slow tests listed
 `tests/test-suite-unit-full-only.txt`; use `test:unit:full-only` to run one of
 those directly. Bare `npm run test:unit` selects every regular unit file, and bare
 `npm test` selects both unit and native projects; neither is a focused check.
+
+To run one file on Linux x64 from macOS, which executes the generated x64 code, start
+Docker or OrbStack, set `MALIGATOR_DRIVER_PACK` to a prepared
+`x86_64-unknown-linux-gnu` `pack.json`, and run
+`scripts/test-linux-x64.sh tests/compiler/cli-language.test.ts`. Add `-t` and a test
+name to narrow the run. The first run installs the Linux toolchain and dependencies,
+which later runs reuse.
+
 The existing `run` and `--run` forms also work. `npm run test:rust` compiles the
 feature-complete crate and belongs to the full tier. `npm run test262:prepare` is
 the only Test262 command that clones, fetches, or checks out the pinned full
