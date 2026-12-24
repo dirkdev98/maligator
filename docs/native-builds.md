@@ -140,10 +140,11 @@ directories out of its panic locations and debug info.
 including the glibc stubs. Preparation checks them before it reuses a pack and
 replaces a damaged one. Before reusing a product or linking, the driver verifies the
 pack files and names any missing or damaged file. It can reuse digests for files
-with unchanged identities recorded in the current boot. Before accepting a cached
-executable or publishing a build, it rechecks the verified identities of the manifest
-and pack files. A change at that point leaves the previous executable and cache head
-in place.
+with unchanged identities recorded in the current boot, which goes for the program's
+sources and manifests too: a build reads only those whose identity changed or was taken
+too soon after a write to tell a later one apart. Before accepting a cached executable or
+publishing a build, it rechecks the verified identities of the manifest, pack files and
+inputs. A change at that point leaves the previous executable and cache head in place.
 
 `maligator build` and `maligator run` take their pack from the CLI's installation
 (`runtimePack` in [`src/cli-commands.ts`](../src/cli-commands.ts)). The CLI in a

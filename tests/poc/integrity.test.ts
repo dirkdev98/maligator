@@ -359,7 +359,7 @@ describe.skipIf(!buildsNative)("publication", () => {
 		editSameSize(target, "lib/m04.js");
 		const result = build(target, failing);
 		expect(result.status).not.toBe(0);
-		expect(result.trace!.error).toContain("ld exited");
+		expect(result.trace!.error).toContain("the linker exited");
 		expect(executableDigest(target)).toBe(before);
 		expect(matchesOracle(target.output, expected).ok).toBe(true);
 		expect(destinationLitter(target)).toEqual([]);

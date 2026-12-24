@@ -107,7 +107,7 @@ export interface JobSpan {
 
 /**
  * Work counters of one build. An edit is judged by them separately: `sourceChecks`
- * observations checked and `changedFiles` that differed; `bodyOpens` modules parsed,
+ * inputs read and `changedFiles` that differed; `bodyOpens` modules parsed,
  * `bodyLoads` declarations lowered and `lowerings` families lowered; `solverVisits`
  * fact evaluations and `constantsIndexed` definitions an edit gave the solver to find the
  * constants it reaches; `emissions` families lowered to machine code,

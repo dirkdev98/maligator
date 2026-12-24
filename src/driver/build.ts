@@ -1,15 +1,4 @@
-import {
-	accessSync,
-	closeSync,
-	constants,
-	fstatSync,
-	lstatSync,
-	mkdtempSync,
-	openSync,
-	readFileSync,
-	statSync,
-} from "node:fs";
-import type { Dirent } from "node:fs";
+import { accessSync, constants, lstatSync, mkdtempSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -127,7 +116,6 @@ import {
 import type { Execution } from "../platform/execution.ts";
 import { removeAtProcessEnd, removeBeforeProcessEnd } from "../process-scratch.ts";
 import {
-	fileIdentity,
 	identityOf,
 	recordKey,
 	sameIdentity,
@@ -158,6 +146,8 @@ import {
 	selectInstallers,
 } from "./image/installers.ts";
 import type { EngineSelection, GlobalUse } from "./image/installers.ts";
+import { Observer, readInputState, unchangedInput } from "./inputs.ts";
+import type { InputState, Observation, ObservedSource, RecordedInput } from "./inputs.ts";
 import {
 	assetTableObject,
 	confirmUnchanged,
@@ -195,7 +185,6 @@ import type {
 	ProductKind,
 } from "./protocol.ts";
 import {
-	directoryMembership,
 	importCandidate,
 	ModuleAliases,
 	NO_ALIASES,
@@ -333,12 +322,6 @@ export interface BuildOutcome {
 	readonly mode: BuildMode;
 	readonly product: PublishedProduct;
 	readonly trace: Trace;
-}
-
-interface Observation {
-	readonly path: string;
-	/** Null records a checked absence, which a later build must also confirm. */
-	readonly digest: string | null;
 }
 
 /** A family as records keep it: no thread, no timing, and its inputs only in its key. */
@@ -565,15 +548,17 @@ interface HeadIndex {
 
 /**
  * What this machine verified about the files a head names: the identity of the
- * product and of each archive when a build last wrote or hashed their bytes. A
- * local record, since identities differ between machines and builds while the head
- * does not; see `unchangedSince`.
+ * product, of each archive and of each input when a build last wrote or hashed their
+ * bytes. A local record, since identities differ between machines and builds while the
+ * head does not; see `unchangedSince`.
  */
 interface Identities {
 	/** With the product digest that the identity vouches for. */
 	readonly product: { readonly digest: string; readonly identity: FileIdentity };
 	/** By archive digest. */
 	readonly archives: Readonly<Record<string, FileIdentity>>;
+	/** By path. An input that isn't here is read again. */
+	readonly inputs: Readonly<Record<string, RecordedInput>>;
 }
 
 /** A head with the identities recorded after it and the time they were written. */
@@ -599,177 +584,6 @@ type Replacement =
 interface VerifiedProduct {
 	readonly product: PublishedProduct;
 	readonly hashed: boolean;
-}
-
-/**
- * What a resident session last read of an input: its identity, taken before the
- * read, and the bytes and digest the read returned; null bytes record a checked
- * absence or a non-file.
- */
-interface InputState {
-	readonly identity: FileIdentity | undefined;
-	readonly bytes: Uint8Array | null;
-	readonly digest: string | null;
-	/** Wall-clock time of the read, less `TIMESTAMP_MARGIN_NS`; see `unchangedInput`. */
-	readonly takenNs: bigint;
-}
-
-/** Bytes read for a module or another input, with their digest; null when nothing is there. */
-type ObservedSource = Pick<InputState, "bytes" | "digest">;
-
-/**
- * Reads each input and resolves each path at most once per build, and is the one record
- * of which ones the product rests on: what is rechecked before publication and what the
- * next build validates. Validating the previous head reads its inputs, so a build that
- * keeps the head's graph rests on them besides what it reads itself, and one that
- * discovers the graph again calls `forget` first. An input a resident session read
- * before is trusted without reading it while its identity is unchanged, by the rule
- * `unchangedSince` documents.
- */
-class Observer {
-	readonly #trace: Trace;
-	readonly #inputs: Map<string, InputState>;
-	readonly #seen = new Map<string, ObservedSource>();
-	readonly #used = new Set<string>();
-	/**
-	 * Every build walks its resolutions again rather than trusting a session's: a walk
-	 * costs about one `lstat` per path, as much as checking an identity would.
-	 */
-	readonly #paths = new RealPaths();
-	/** Walks and their `lstat` calls, rechecks included, for the trace. */
-	readonly work = { walks: 0, lookups: 0 };
-	readonly #resolved: Map<string, Resolution>;
-	readonly #walked = new Map<string, Resolution>();
-	readonly #usedResolutions = new Set<string>();
-
-	constructor(
-		trace: Trace,
-		inputs: Map<string, InputState>,
-		resolved: Map<string, Resolution>,
-	) {
-		this.#trace = trace;
-		this.#inputs = inputs;
-		this.#resolved = resolved;
-	}
-
-	/** Resolves `file` to its real path, with the entries of a directory when `membership`. */
-	resolve(file: string, membership = false): Resolution {
-		this.#usedResolutions.add(file);
-		let walked = this.#walked.get(file);
-		if (walked && (!membership || walked.members !== undefined)) return walked;
-		walked = this.#walk(this.#paths, file, membership);
-		this.#walked.set(file, walked);
-		this.#resolved.set(file, walked);
-		return walked;
-	}
-
-	/**
-	 * Starts the product's inputs over. What was read stays known, so reading it again
-	 * costs nothing, but whoever caches what it derived from a read has to read again.
-	 */
-	forget(): void {
-		this.#used.clear();
-		this.#usedResolutions.clear();
-	}
-
-	observeDirectory(file: string, entries: ReadonlyArray<Dirent>): void {
-		const previous = this.resolve(file);
-		const members = directoryMembership(entries);
-		if (previous.members !== undefined && previous.members !== members)
-			throw new BuildConfigError(
-				`embedded directory '${file}' changed while it was being collected`,
-			);
-		const walked = { ...previous, members };
-		this.#walked.set(file, walked);
-		this.#resolved.set(file, walked);
-	}
-
-	#walk(paths: RealPaths, file: string, membership: boolean): Resolution {
-		const before = paths.lookups;
-		const walked = paths.resolve(file, membership);
-		this.work.walks++;
-		this.work.lookups += paths.lookups - before;
-		return walked;
-	}
-
-	resolutions(): Array<Resolution> {
-		return [...this.#usedResolutions].sort().map((file) => this.#walked.get(file)!);
-	}
-
-	read(file: string): ObservedSource {
-		this.#used.add(file);
-		let seen = this.#seen.get(file);
-		if (seen) return seen;
-		const known = this.#inputs.get(file);
-		if (known && unchangedInput(file, known)) {
-			this.#trace.count("sourceChecksTrusted");
-			seen = known;
-		} else seen = this.#readInput(file);
-		this.#seen.set(file, seen);
-		return seen;
-	}
-
-	/**
-	 * Whether `file` still holds `digest`, reading it only when its identity changed.
-	 * Other bytes found here are not what the build read, so they are not recorded:
-	 * the session keeps them pending for a build that reads them.
-	 */
-	#holds(file: string, digest: string | null): boolean {
-		const known = this.#inputs.get(file);
-		if (known && known.digest === digest && unchangedInput(file, known)) return true;
-		const state = readInputState(file);
-		this.#trace.count("inputBytesRechecked", state.bytes?.length ?? 0);
-		if (state.digest !== digest) return false;
-		this.#inputs.set(file, state);
-		return true;
-	}
-
-	/** The first file of the product that no longer holds what this build read. */
-	changedFile(): string | undefined {
-		for (const file of this.#used) {
-			this.#trace.count("inputsRechecked");
-			if (!this.#holds(file, this.#seen.get(file)!.digest)) return file;
-		}
-		return undefined;
-	}
-
-	/** The first path of the product whose links now lead elsewhere. */
-	changedLink(): string | undefined {
-		const paths = new RealPaths();
-		for (const file of this.#usedResolutions) {
-			const walked = this.#walked.get(file)!;
-			if (!sameResolution(this.#walk(paths, file, walked.members !== undefined), walked))
-				return file;
-		}
-		return undefined;
-	}
-
-	/**
-	 * The first of `files`, or without them of every input, that this build read and
-	 * that no longer holds what it read. A path that now resolves elsewhere is left to
-	 * the recheck before publication.
-	 */
-	changedInput(files: Iterable<string> = this.#seen.keys()): string | undefined {
-		for (const file of files) {
-			const seen = this.#seen.get(file);
-			if (seen !== undefined && !this.#holds(file, seen.digest)) return file;
-		}
-		return undefined;
-	}
-
-	#readInput(file: string): InputState {
-		const state = readInputState(file);
-		this.#inputs.set(file, state);
-		this.#trace.count("sourceChecks");
-		this.#trace.count("sourceBytesRead", state.bytes?.length ?? 0);
-		return state;
-	}
-
-	observations(): Array<Observation> {
-		return [...this.#used]
-			.sort()
-			.map((file) => ({ path: file, digest: this.#seen.get(file)!.digest }));
-	}
 }
 
 /**
@@ -811,6 +625,23 @@ export class BuildSession {
 	 */
 	headFor(key: string): StoredHead | undefined {
 		return this.#committed?.key === key ? this.#committed.stored : undefined;
+	}
+
+	/** Takes over what the build of `stored` knew of the inputs this session hasn't read. */
+	recall({ head, identities }: StoredHead): void {
+		for (const { path: file, digest } of head.observations) {
+			if (this.inputs.has(file)) continue;
+			const recorded = own(identities?.value.inputs ?? {}, file);
+			if (digest === null)
+				this.inputs.set(file, {
+					identity: undefined,
+					bytes: null,
+					digest,
+					settled: false,
+				});
+			else if (recorded !== undefined)
+				this.inputs.set(file, { ...recorded, settled: true });
+		}
 	}
 
 	commit(key: string, stored: StoredHead | undefined): void {
@@ -1079,9 +910,11 @@ export async function build(
 			...(options.ffi === undefined ? [] : [options.ffi.identity]),
 			...(options.execution === undefined ? [] : [executionData(options.execution)]),
 		);
-		const previous =
-			active.headFor(productKey) ??
-			trace.stage("head", () => readHead(durable, productKey));
+		let previous = active.headFor(productKey);
+		if (previous === undefined) {
+			previous = trace.stage("head", () => readHead(durable, productKey));
+			if (previous !== undefined) active.recall(previous);
+		}
 		const context: RunContext = {
 			options: { ...options, assetProducers },
 			session: active,
@@ -1726,6 +1559,7 @@ class BuildRun {
 		this.#requiredPackages = new Packages(context.options.conditions, "require");
 		this.#observer = new Observer(
 			context.trace,
+			context.destination.label,
 			context.session.inputs,
 			context.session.resolutions,
 		);
@@ -1761,7 +1595,7 @@ class BuildRun {
 				return await this.#rediscover();
 			const changed = trace.stage("validate-inputs", () =>
 				previous.observations
-					.filter(({ path, digest }) => this.#observer.read(path).digest !== digest)
+					.filter(({ path, digest }) => this.#observer.digest(path) !== digest)
 					.map((entry) => entry.path),
 			);
 			trace.count("changedFiles", changed.length);
@@ -1812,14 +1646,10 @@ class BuildRun {
 			}
 			if (verified !== undefined) {
 				const stored = this.#c.previous;
-				// A product whose bytes still match under a new identity, such as after a
-				// `touch`, gets the new one recorded, so the next build need not hash it.
-				if (verified.hashed)
-					this.#recordIdentities(
-						stored,
-						verified.product,
-						stored.identities?.value.archives ?? {},
-					);
+				// A file whose bytes still match under a new identity, such as after a
+				// `touch`, gets the new one recorded, so the next build need not read it.
+				if (verified.hashed || this.#observer.learned)
+					this.#recordIdentities(stored, verified.product, trustedArchives(stored));
 				else this.committed = stored;
 				trace.mark("records");
 				trace.mark("published");
@@ -4822,6 +4652,7 @@ class BuildRun {
 		const value: Identities = {
 			product: { digest: product.digest, identity: product.identity },
 			archives,
+			inputs: this.#observer.recorded(),
 		};
 		if (options.persistence === "keys") {
 			this.#countEncoded(JSON.stringify(value).length);
@@ -5715,6 +5546,18 @@ function estimateEmitUs(families: number): number {
 }
 
 /**
+ * The archives whose recorded identity vouches for them. A later record may hold only
+ * these: its own time would make it vouch for the others too.
+ */
+function trustedArchives({ identities }: StoredHead): Record<string, FileIdentity> {
+	return Object.fromEntries(
+		Object.entries(identities?.value.archives ?? {}).filter(
+			([, { ctimeNs }]) => BigInt(ctimeNs) < identities!.writtenNs,
+		),
+	);
+}
+
+/**
  * Whether `file` is a regular file, not a link to one, that this user can execute.
  * A destination that is anything else is relinked, so a successful build always
  * leaves a runnable product.
@@ -5732,72 +5575,6 @@ function isExecutableFile(file: string): boolean {
 /** `isExecutableFile` for an image, which a runner reads rather than the system executes. */
 function isRegularFile(file: string): boolean {
 	return lstatSync(file, { throwIfNoEntry: false })?.isFile() ?? false;
-}
-
-/**
- * How much earlier than the read an input's recorded change time must lie before
- * its identity is trusted, so a write in the same timestamp tick as the one before
- * the read is never mistaken for no write. It covers file systems that stamp whole
- * seconds; an input edited within it is simply read again.
- */
-const TIMESTAMP_MARGIN_NS = 1_000_000_000n;
-
-/**
- * An input's bytes, or null when nothing readable is at that path, with its identity
- * before the read. A library source that a compiled driver serves from its own copy
- * (`embeddedLibrarySource`) has no file identity; its digest stands for it.
- */
-function readInputState(file: string): InputState {
-	const takenNs = BigInt(Date.now()) * 1_000_000n - TIMESTAMP_MARGIN_NS;
-	const embedded = embeddedLibrarySource(file);
-	if (embedded !== undefined)
-		return {
-			identity: undefined,
-			bytes: embedded.bytes(),
-			digest: embedded.digest,
-			takenNs,
-		};
-	let fd: number;
-	try {
-		fd = openSync(file, "r");
-	} catch (error) {
-		if (!isAbsent(error)) throw error;
-		return { identity: undefined, bytes: null, digest: null, takenNs };
-	}
-	try {
-		const stat = fstatSync(fd, { bigint: true });
-		if (!stat.isFile())
-			return { identity: fileIdentity(stat), bytes: null, digest: null, takenNs };
-		const bytes = readFileSync(fd);
-		return { identity: fileIdentity(stat), bytes, digest: sha256(bytes), takenNs };
-	} finally {
-		closeSync(fd);
-	}
-}
-
-/**
- * Whether an input still holds what `known` read: still absent, or the same file
- * with the same identity, by `unchangedSince`. Symbolic links are followed, so a
- * link retargeted to another file changes the identity too.
- */
-function unchangedInput(file: string, known: InputState): boolean {
-	const embedded = embeddedLibrarySource(file);
-	if (embedded !== undefined) return embedded.digest === known.digest;
-	let current: FileIdentity | undefined;
-	try {
-		const stat = statSync(file, { bigint: true, throwIfNoEntry: false });
-		current = stat && fileIdentity(stat);
-	} catch (error) {
-		if (!isAbsent(error)) throw error;
-	}
-	if (current === undefined || known.identity === undefined)
-		return current === known.identity;
-	return unchangedSince(current, known.identity, known.takenNs);
-}
-
-function isAbsent(error: unknown): boolean {
-	const code = (error as NodeJS.ErrnoException).code;
-	return code === "ENOENT" || code === "ENOTDIR" || code === "EISDIR";
 }
 
 /**

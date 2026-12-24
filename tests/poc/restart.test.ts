@@ -197,6 +197,23 @@ describe.skipIf(!buildsNative)("file identities", () => {
 		pack = preparedPack();
 	}, 30 * 60_000);
 
+	test("a restart with nothing changed reads no source and starts no worker or linker", () => {
+		const target = project();
+		expect(build(target, pack).status).toBe(0);
+		// The first build may have read the sources too soon after they were written.
+		expect(build(target, pack).status).toBe(0);
+		const { mode, counters } = build(target, pack).trace!;
+		expect(mode).toBe("unchanged");
+		expect(counters).toMatchObject({
+			sourceBytesRead: 0,
+			inputBytesRechecked: 0,
+			recordWrites: 0,
+			workerLaunches: 0,
+			jobs: 0,
+			toolLaunches: 0,
+		});
+	});
+
 	test("a restart after running the product trusts it without reading it", () => {
 		const target = project();
 		expect(build(target, pack).status).toBe(0);
