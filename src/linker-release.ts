@@ -14,7 +14,8 @@ export const LINKER_RELEASE = `linker-llvm-${LLVM_SOURCE.version}-${BUILD}`;
 
 /** The archive of each host, by its digest. `scripts/linker.ts` builds and prints them. */
 export const LINKER_DIGESTS = {
-	"aarch64-apple-darwin": "",
+	"aarch64-apple-darwin":
+		"e13789238f1c2c710b450a0cea95a2d8f82fcc46d678a742d38cd8eec834b203",
 	"aarch64-unknown-linux-gnu": "",
 	"x86_64-unknown-linux-gnu": "",
 };
@@ -47,7 +48,7 @@ export function linkerDownload(host: LinkerHost, parent: string): PinnedDownload
 	const directory = path.join(parent, name);
 	return {
 		name: `the linker ${LINKER_RELEASE}`,
-		url: `https://github.com/dirkdev98/maligator/releases/download/${LINKER_RELEASE}/${name}.tar.xz`,
+		url: `https://github.com/dirkdev98/maligator/releases/download/${LINKER_RELEASE}/${name}.tar.gz`,
 		sha256: LINKER_DIGESTS[host],
 		directory,
 		executable: path.join(directory, LINKER_EXECUTABLE),

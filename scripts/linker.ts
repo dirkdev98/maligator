@@ -1,15 +1,18 @@
 import { execFileSync } from "node:child_process";
 import {
-	chmodSync,
 	copyFileSync,
 	existsSync,
 	mkdirSync,
+	readdirSync,
+	readFileSync,
 	renameSync,
 	rmSync,
+	writeFileSync,
 } from "node:fs";
 import { availableParallelism } from "node:os";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
+import { gzipSync } from "node:zlib";
 import { artifactFileDigest } from "../src/artifact-store.ts";
 import { maligatorCacheDirectory } from "../src/cache-root.ts";
 import {
@@ -26,6 +29,7 @@ import {
 	installPinnedDownload,
 	pinnedZigDownload,
 } from "../src/toolchain-fetch.ts";
+import { deterministicTar } from "./release-archive.ts";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "..");
 const { values } = parseArgs({
@@ -149,7 +153,6 @@ build(
 const linker = path.join(staging, LINKER_EXECUTABLE);
 copyFileSync(path.join(linkerBuild, "bin", LINKER_EXECUTABLE), linker);
 run("strip", [linker]);
-chmodSync(linker, 0o755);
 copyFileSync(path.join(source, "LICENSE.TXT"), path.join(staging, "LICENSE.TXT"));
 
 if (host === "aarch64-apple-darwin") {
@@ -160,18 +163,28 @@ if (host === "aarch64-apple-darwin") {
 		COMPILER_RT_ENABLE_TVOS: "OFF",
 		COMPILER_RT_ENABLE_WATCHOS: "OFF",
 		COMPILER_RT_ENABLE_XROS: "OFF",
+		// Linked programs carry the file names in its messages. compiler-rt clears the flags
+		// that apply to every build type.
+		CMAKE_C_FLAGS_RELEASE: `-O3 -DNDEBUG -ffile-prefix-map=${source}/=`,
 		CMAKE_OSX_DEPLOYMENT_TARGET: RELEASE_MACOS_VERSION,
 	});
-	copyFileSync(
-		path.join(builtinsBuild, "lib/darwin", MACOS_BUILTINS),
-		path.join(staging, MACOS_BUILTINS),
-	);
+	// compiler-rt wraps even one architecture in a universal archive.
+	run("lipo", [
+		...["-thin", "arm64", path.join(builtinsBuild, "lib/darwin", MACOS_BUILTINS)],
+		...["-output", path.join(staging, MACOS_BUILTINS)],
+	]);
 }
 
 run(linker, ["-flavor", "gnu", "--version"]);
 mkdirSync(output, { recursive: true });
-const archive = path.join(output, `${name}.tar.xz`);
-run("tar", ["-cJf", archive, "-C", work, name]);
+const archive = path.join(output, `${name}.tar.gz`);
+// `tar` would record who built it.
+const contents = readdirSync(staging).map((file) => ({
+	name: `${name}/${file}`,
+	mode: file === LINKER_EXECUTABLE ? 0o755 : 0o644,
+	bytes: readFileSync(path.join(staging, file)),
+}));
+writeFileSync(archive, gzipSync(deterministicTar(contents), { level: 9 }));
 const digest = artifactFileDigest(archive);
 process.stdout.write(
 	`${archive}\n${host}: "${digest}"${digest === LINKER_DIGESTS[host] ? "" : " (not the pinned digest)"}\n`,
