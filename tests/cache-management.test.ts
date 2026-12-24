@@ -3,6 +3,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	rmSync,
 	statSync,
 	utimesSync,
@@ -33,6 +34,7 @@ import {
 import { maligatorCacheDirectory } from "../src/cache-root.ts";
 import { CommandProgress } from "../src/command-progress.ts";
 import { createProcessScratch } from "../src/process-scratch.ts";
+import { bootTag, isCurrentBoot } from "../src/store/process.ts";
 
 const MINUTE = 60 * 1000;
 const DAY = 24 * 60 * MINUTE;
@@ -780,5 +782,39 @@ describe("Maligator cache management", () => {
 		expect(existsSync(first)).toBe(false);
 		expect(existsSync(second)).toBe(false);
 		expect(existsSync(base)).toBe(true);
+	});
+
+	it("keeps commands out while another process clears, and not after that one was killed", () => {
+		const { root, environment } = defaultCacheRoot();
+		const base = environment.MALIGATOR_CACHE_DIR!;
+		vi.stubEnv("MALIGATOR_CACHE_DIR", base);
+		const lockOf = (pid: number) => {
+			const owner = `owner-${pid}-${bootTag()}-${crypto.randomUUID()}`;
+			mkdirSync(path.join(base, ".clear-lock", owner), { recursive: true });
+			return path.join(base, ".clear-lock", owner);
+		};
+		try {
+			const alive = lockOf(process.ppid);
+			expect(() => createCacheLease("build", root)).toThrow("cache clear is active");
+			expect(() => clearAllMaligatorCaches(base)).toThrow("already active");
+			rmSync(alive, { recursive: true });
+
+			lockOf(spawnSync(process.execPath, ["-e", ""]).pid);
+			createCacheLease("build", root).release();
+			clearAllMaligatorCaches(base);
+			expect(readdirSync(base)).toEqual([]);
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+
+	it("knows its own boot again after the clock was corrected, and no other boot", () => {
+		const own = bootTag();
+		expect(isCurrentBoot(own)).toBe(true);
+		expect(isCurrentBoot("0".repeat(own.length))).toBe(false);
+		const seconds = /^darwin(\d+)$/.exec(own)?.[1];
+		if (seconds === undefined) return;
+		expect(isCurrentBoot(`darwin${Number(seconds) + 2}`)).toBe(true);
+		expect(isCurrentBoot(`darwin${Number(seconds) - 3600}`)).toBe(false);
 	});
 });

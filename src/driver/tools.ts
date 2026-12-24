@@ -60,7 +60,7 @@ export function launchInto(
 	tool: string,
 	args: ReadonlyArray<string>,
 	output: number,
-): Promise<Omit<LaunchResult, "stdout">> {
+): Promise<Omit<LaunchResult, "stdout"> & { readonly signal: NodeJS.Signals | null }> {
 	refuseCompilers(tool);
 	const startMs = trace.now();
 	return new Promise((resolve, reject) => {
@@ -72,10 +72,10 @@ export function launchInto(
 			ended();
 			reject(error);
 		});
-		child.on("close", (status) => {
+		child.on("close", (status, signal) => {
 			ended();
 			logLaunch(trace, purpose, [tool, ...args], startMs, status);
-			resolve({ status, stderr });
+			resolve({ status, signal, stderr });
 		});
 	});
 }

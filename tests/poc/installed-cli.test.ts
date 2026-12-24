@@ -2,6 +2,7 @@ import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+	chmodSync,
 	mkdirSync,
 	readdirSync,
 	readFileSync,
@@ -13,6 +14,7 @@ import {
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { PACK_TARGETS } from "../../src/driver/pack.ts";
+import { LINKER_EXECUTABLE } from "../../src/linker-release.ts";
 import { runtimePackageName } from "../../src/runtime-package.ts";
 import { MALIGATOR_VERSION } from "../../src/version.ts";
 import { testedCli } from "../helpers/cli-installation.ts";
@@ -298,6 +300,94 @@ console.log(name, platform(), embedFile("../label.txt").text().trim());
 		BUILD_TIMEOUT_MS,
 	);
 
+	test(
+		"refuses a linker that is damaged or can't run",
+		() => {
+			const project = projectWith(realpathSync(scratchRoot()), {
+				"package.json": '{ "name": "app", "type": "module" }\n',
+				"main.mjs": 'console.log("linked");\n',
+			});
+			const cache = realpathSync(scratchRoot());
+			const run = (...args: ReadonlyArray<string>) =>
+				installed(project, cli, args, cache);
+			const installation = path.resolve(cli, "../..");
+			const linker = path.join(installation, "libexec", LINKER_EXECUTABLE);
+			const remedy = `; delete ${installation} and install it again\n`;
+			// A new file each time: macOS ends a program whose own file was written to.
+			const intact = `${linker}.intact`;
+			renameSync(linker, intact);
+			try {
+				const bytes = readFileSync(intact);
+				bytes[bytes.length >> 1]! ^= 1;
+				writeFileSync(linker, bytes, { mode: 0o755 });
+				const damaged = run("build", "main.mjs");
+				expect(damaged.status).toBe(1);
+				expect(damaged.stderr).toBe(`error: ${linker} is damaged${remedy}`);
+				expect(run("doctor").stdout).toContain(
+					`[missing] Linker: ${linker} is damaged${remedy}`,
+				);
+				chmodSync(linker, 0o644);
+				expect(run("build", "main.mjs").stderr).toBe(
+					`error: ${linker} is missing or can't be executed${remedy}`,
+				);
+			} finally {
+				renameSync(intact, linker);
+			}
+			expect(run("run", "main.mjs").stdout).toBe("linked\n");
+		},
+		BUILD_TIMEOUT_MS,
+	);
+
+	test("says what to do about a place that can't hold the executable", () => {
+		const project = projectWith(realpathSync(scratchRoot()), {
+			"package.json": '{ "name": "app", "type": "module" }\n',
+			"main.mjs": "",
+		});
+		const products = path.join(project, ".cache/mal-build/production");
+		const refusal = () => {
+			const refused = installed(project, cli, ["build", "main.mjs"]);
+			expect(refused.status).toBe(1);
+			return refused.stderr;
+		};
+		mkdirSync(path.join(products, "app"), { recursive: true });
+		expect(refusal()).toMatch(
+			/^error: .*\/app is a directory, .* choose another name\n$/,
+		);
+		rmSync(products, { recursive: true });
+		chmodSync(path.dirname(products), 0o555);
+		try {
+			expect(refusal()).toMatch(
+				/^error: .*production can't be written, .* build again\n$/,
+			);
+		} finally {
+			chmodSync(path.dirname(products), 0o755);
+		}
+	});
+
+	test.each<{ name: string; files: Record<string, string> }>([
+		{ name: "without a package.json", files: {} },
+		{
+			name: "with the lockfiles of two package managers",
+			files: { "package.json": "{}", "package-lock.json": "{}", "bun.lock": "" },
+		},
+	])("adds no runtime to a project $name, and says what to do", ({ files }) => {
+		const project = projectWith(realpathSync(scratchRoot()), {
+			...files,
+			"main.mjs": "",
+		});
+		const target = PACK_TARGETS.find((candidate) => candidate !== hostTarget)!;
+		const refused = installed(project, cli, ["build", "main.mjs", "--target", target]);
+		expect(refused.status).toBe(1);
+		expect(refused.stderr).toMatch(
+			new RegExp(
+				`^error: .*${runtimePackageName(target)}@${MALIGATOR_VERSION}; .*package\\.json.*\\n$`,
+			),
+		);
+		expect(readdirSync(project).sort()).toEqual(
+			[...Object.keys(files), "main.mjs"].sort(),
+		);
+	});
+
 	test("names the package that another target needs in CI, and changes nothing", () => {
 		const files = {
 			"package.json": '{ "name": "app", "type": "module" }\n',
@@ -494,7 +584,9 @@ export function answer(_context, keys) {
 				path.join(project, "maligator.build.ts"),
 				'export default { engine: { eval: "compile-check" } };\n',
 			);
-			expect(await runtimeCompilerSymbols(buildAndRun("edited"))).toEqual([]);
+			const checked = buildAndRun("edited");
+			expect(await runtimeCompilerSymbols(checked)).toEqual([]);
+			expect(sha256(checked)).toBe(restarted);
 		},
 		BRIDGE_TIMEOUT_MS,
 	);
@@ -612,6 +704,15 @@ export function answer(_context, keys) {
 			const ready = run("doctor");
 			expect(ready.status, ready.stdout).toBe(0);
 			expect(ready.stdout).toContain("[ok] C library readings: from its sources\n");
+			const linker = path.resolve(cli, "../../libexec", LINKER_EXECUTABLE);
+			for (const found of [
+				`Linker: ${linker}`,
+				`Cache: ${path.join(cache, "cache/maligator/v1")}`,
+				`Runtime for ${hostTarget!}: ${runtime}`,
+				`Runtime with eval: ${runtime}`,
+				"C compiler: ",
+			])
+				expect(ready.stdout).toContain(`[ok] ${found}`);
 			expect(ready.stdout).toMatch(/This project can build\.\n$/);
 
 			const remedy = linksMachO ? "xcode-select --install" : "maligator ffi setup";

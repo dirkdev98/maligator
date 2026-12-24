@@ -12,7 +12,6 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { pinnedLinker } from "#driver/linker";
 import { SOURCE_ROOT_SYMBOL } from "../compiler/abi.ts";
 import { EM_AARCH64, elfSymbol, writeElfObject } from "../compiler/elf.ts";
 import { writeObject } from "../compiler/macho.ts";
@@ -22,13 +21,7 @@ import {
 	removeAtProcessEnd,
 	removeBeforeProcessEnd,
 } from "../process-scratch.ts";
-import {
-	identityOf,
-	isMissing,
-	readWithIdentity,
-	sameIdentity,
-	sha256,
-} from "../store/store.ts";
+import { identityOf, readWithIdentity, sameIdentity, sha256 } from "../store/store.ts";
 import type { FileIdentity, Store } from "../store/store.ts";
 import { staleInput } from "./destination.ts";
 import type { Destination } from "./destination.ts";
@@ -42,6 +35,7 @@ import {
 	installerTable,
 } from "./image/installers.ts";
 import { DEFAULT_PLACEMENT, planText } from "./image/placement.ts";
+import { intactLinker } from "./linker.ts";
 import type { RuntimePack } from "./pack.ts";
 import { launchInto } from "./tools.ts";
 import type { Trace } from "./trace.ts";
@@ -81,14 +75,6 @@ export interface Publication {
 	/** Records the identity the product has at the destination, once it is there. */
 	readonly published: (product: PublishedProduct) => void;
 	readonly fault?: PublishFault;
-}
-
-/** The installation lost its linker, which only installing it again brings back. */
-export class LinkerUnavailable extends Error {
-	constructor(file: string) {
-		super(`the installation is damaged: ${file} is missing; install it again`);
-		this.name = "LinkerUnavailable";
-	}
 }
 
 /** What records say about a product: everything but its identity at the destination. */
@@ -162,7 +148,7 @@ export function linkAndPublish(
 	const orderFile = store.putBlob(new TextEncoder().encode(`${order.join("\n")}\n`));
 	const root = store.putBlob(sourceRootObject(pack, request.sourceRoot)).path;
 	const installers = store.putBlob(installerTableObject(pack, request.installers)).path;
-	const linker = pinnedLinker().path;
+	const linker = intactLinker(store);
 	return publish(trace, request, async (staged) => {
 		const output = openSync(staged, "wx", 0o777);
 		let result: Awaited<ReturnType<typeof launchInto>>;
@@ -192,13 +178,13 @@ export function linkAndPublish(
 					output,
 				);
 			});
-		} catch (error) {
-			throw isMissing(error) ? new LinkerUnavailable(linker) : error;
 		} finally {
 			closeSync(output);
 		}
 		if (result.status !== 0)
-			throw new Error(`the linker exited with ${result.status}:\n${result.stderr}`);
+			throw new Error(
+				`the linker ${result.signal === null ? `exited with ${result.status}` : `was ended by ${result.signal}`}:\n${result.stderr}`,
+			);
 		if (result.stderr.trim().length > 0)
 			trace.details.linkerDiagnostics = result.stderr.trim();
 		if (!isWholeImage(staged)) throw new DiskFullError(path.resolve(staged, "../.."));

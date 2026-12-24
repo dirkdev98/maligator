@@ -12,14 +12,20 @@ export const LLVM_SOURCE = {
 const BUILD = 1;
 export const LINKER_RELEASE = `linker-llvm-${LLVM_SOURCE.version}-${BUILD}`;
 
-/** The archive of each host, by its digest. `scripts/linker.ts` builds and prints them. */
+/** The digests of each host's archive and the linker in it, which `scripts/linker.ts` prints. */
 export const LINKER_DIGESTS = {
-	"aarch64-apple-darwin":
-		"e13789238f1c2c710b450a0cea95a2d8f82fcc46d678a742d38cd8eec834b203",
-	"aarch64-unknown-linux-gnu":
-		"0f6911468c98a8734d6c6c8eac26f6c3a13e88cb70f4338226d9bbbb4aabc0b0",
-	"x86_64-unknown-linux-gnu":
-		"3feea3e2bbb99b0adbf4eb6a6b15636117bc83b3b1114a3c0bc1326628cabbae",
+	"aarch64-apple-darwin": {
+		archive: "e13789238f1c2c710b450a0cea95a2d8f82fcc46d678a742d38cd8eec834b203",
+		executable: "e83d7de37b1cbe378a66f8affd798776c80b037c6e4f29b638e6a9b7a744aa62",
+	},
+	"aarch64-unknown-linux-gnu": {
+		archive: "0f6911468c98a8734d6c6c8eac26f6c3a13e88cb70f4338226d9bbbb4aabc0b0",
+		executable: "aabf69327df2d2579dc131b9a46fc851c17b2c4b3bef34502bc88d40b4316c56",
+	},
+	"x86_64-unknown-linux-gnu": {
+		archive: "3feea3e2bbb99b0adbf4eb6a6b15636117bc83b3b1114a3c0bc1326628cabbae",
+		executable: "e729bd56f725cfbe8c6afe9ad99be1eacaa88216279b3bf098bb0fd62aeabbd7",
+	},
 };
 export type LinkerHost = keyof typeof LINKER_DIGESTS;
 
@@ -51,7 +57,7 @@ export function linkerDownload(host: LinkerHost, parent: string): PinnedDownload
 	return {
 		name: `the linker ${LINKER_RELEASE}`,
 		url: `https://github.com/dirkdev98/maligator/releases/download/${LINKER_RELEASE}/${name}.tar.gz`,
-		sha256: LINKER_DIGESTS[host],
+		sha256: LINKER_DIGESTS[host].archive,
 		directory,
 		executable: path.join(directory, LINKER_EXECUTABLE),
 	};

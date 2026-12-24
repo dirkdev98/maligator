@@ -44,7 +44,7 @@ import {
 	COMPILER_TEMPORARY,
 	compilerStoreEntries,
 } from "./store/inventory.ts";
-import { bootTag } from "./store/process.ts";
+import { bootTag, isCurrentBoot } from "./store/process.ts";
 
 const GIB = 1024 ** 3;
 const MINUTE = 60 * 1000;
@@ -236,6 +236,22 @@ function globalClearLock(root: string): string | undefined {
 	return path.resolve(root) === maligatorCacheDirectory()
 		? path.join(maligatorCacheBaseDirectory(), GLOBAL_CLEAR_LOCK)
 		: undefined;
+}
+
+/**
+ * Whether a process is deleting the whole cache. The lock of one that was killed no longer
+ * counts. Earlier releases put no owner in it, and no clear takes an hour.
+ */
+function clearIsActive(lock: string | undefined): boolean {
+	if (lock === undefined || !existsSync(lock)) return false;
+	try {
+		const { mtimeMs } = statSync(lock);
+		const owner = readdirSync(lock).find((name) => LOCK_OWNER.test(name));
+		return owner === undefined ? Date.now() - mtimeMs < HOUR : ownerIsAlive(owner);
+	} catch {
+		// It ended just now.
+		return false;
+	}
 }
 
 function compilerStoreClearLock(store: string): string | undefined {
@@ -803,8 +819,7 @@ function registerArtifactPins(
 ): void {
 	appendReaderRecords(journal, keys.map((key) => `+${key}\n`).join(""));
 	try {
-		if (clearLock !== undefined && existsSync(clearLock))
-			throw new Error("Maligator cache clear is active");
+		if (clearIsActive(clearLock)) throw new Error("Maligator cache clear is active");
 		waitForArtifactRemoval(root, keys);
 	} catch (error) {
 		appendReaderRecords(journal, keys.map((key) => `-${key}\n`).join(""));
@@ -824,7 +839,7 @@ const COMPILER_PIN_NAME = /^(\d+)-[0-9a-f-]{36}\.([a-z0-9]+)$/;
 
 function readerIsAlive(name: string): boolean {
 	const compiler = COMPILER_PIN_NAME.exec(name);
-	if (compiler !== null && compiler[2] !== bootTag()) return false;
+	if (compiler !== null && !isCurrentBoot(compiler[2]!)) return false;
 	const pid = Number(name.split("-", 1)[0]);
 	return pid > 0 && processIsAlive(pid);
 }
@@ -836,14 +851,13 @@ export function beginCompilerStorePins(store: string): string {
 	const file = path.join(directory, name);
 	mkdirSync(store, { recursive: true });
 	const clear = compilerStoreClearLock(store);
-	if (clear !== undefined && existsSync(clear))
-		throw new Error("Maligator cache clear is active");
+	if (clearIsActive(clear)) throw new Error("Maligator cache clear is active");
 	mkdirSync(directory, { recursive: true });
 	const marker = path.join(store, COMPILER_STORE_MARKER);
 	if (!existsSync(marker)) writeFileSync(marker, "");
 	writeFileSync(file, "", { flag: "wx" });
 	removeAtProcessEnd(file);
-	if (clear !== undefined && existsSync(clear)) {
+	if (clearIsActive(clear)) {
 		removeBeforeProcessEnd(file);
 		throw new Error("Maligator cache clear started concurrently");
 	}
@@ -919,12 +933,11 @@ export function pinCacheArtifacts(root: string, files: ReadonlyArray<string>): b
 
 function registerPublicationPin(root: string, key: string, name: string): string {
 	const clear = globalClearLock(root);
-	if (clear !== undefined && existsSync(clear))
-		throw new Error("Maligator cache clear is active");
+	if (clearIsActive(clear)) throw new Error("Maligator cache clear is active");
 	const marker = path.join(pinDirectory(root, key, ARTIFACT_PUBLICATIONS), name);
 	mkdirSync(marker, { recursive: true });
 	try {
-		if (clear !== undefined && existsSync(clear))
+		if (clearIsActive(clear))
 			throw new Error("Maligator cache clear started concurrently");
 		while (retiringArtifact(root, key)) Atomics.wait(pinWait, 0, 0, 10);
 		return marker;
@@ -1224,7 +1237,7 @@ export function createCacheLease(
 	const directory = path.join(root, LEASE_DIRECTORY);
 	const leasePath = path.join(directory, `${process.pid}-${randomUUID()}.json`);
 	const clearLockPath = globalClearLock(root);
-	if (clearLockPath !== undefined && existsSync(clearLockPath)) {
+	if (clearIsActive(clearLockPath)) {
 		throw new Error("Maligator cache clear is active; retry the command shortly");
 	}
 	try {
@@ -1241,7 +1254,7 @@ export function createCacheLease(
 		);
 		return { release() {} };
 	}
-	if (clearLockPath !== undefined && existsSync(clearLockPath)) {
+	if (clearIsActive(clearLockPath)) {
 		rmSync(leasePath, { force: true });
 		throw new Error("Maligator cache clear started concurrently; retry the command");
 	}
@@ -1322,16 +1335,19 @@ export function reserveZigLocalCache(root: string, directory: string | undefined
 
 class CacheMaintenanceBusy extends Error {}
 
-const PRUNE_OWNER = /^owner-(\d+)-([a-z0-9]+)-[0-9a-f-]{36}$/;
+const LOCK_OWNER = /^owner-(\d+)-([a-z0-9]+)-[0-9a-f-]{36}$/;
+
+/** The name of the entry in a lock directory by which others see that its owner lives. */
+const newLockOwner = () => `owner-${process.pid}-${bootTag()}-${randomUUID()}`;
 
 function ownerIsAlive(name: string): boolean {
-	const owner = PRUNE_OWNER.exec(name);
-	return owner !== null && owner[2] === bootTag() && processIsAlive(Number(owner[1]));
+	const owner = LOCK_OWNER.exec(name);
+	return owner !== null && isCurrentBoot(owner[2]!) && processIsAlive(Number(owner[1]));
 }
 
 function pruneOwner(root: string): string | undefined {
 	const lock = path.join(root, PRUNE_LOCK);
-	const owner = pinEntries(lock).find((name) => PRUNE_OWNER.test(name));
+	const owner = pinEntries(lock).find((name) => LOCK_OWNER.test(name));
 	return owner === undefined ? undefined : path.join(lock, owner);
 }
 
@@ -1393,12 +1409,10 @@ function releasePruneLock(owner: string): void {
 function acquirePruneLock(root: string): string {
 	const lock = path.join(root, PRUNE_LOCK);
 	const defaultClear = globalClearLock(root);
-	if (defaultClear !== undefined && existsSync(defaultClear))
-		throw new Error("Maligator cache clear is active");
+	if (clearIsActive(defaultClear)) throw new Error("Maligator cache clear is active");
 	mkdirSync(root, { recursive: true });
 	const clear = defaultClear ?? compilerStoreClearLock(root);
-	if (clear !== undefined && existsSync(clear))
-		throw new Error("Maligator cache clear is active");
+	if (clearIsActive(clear)) throw new Error("Maligator cache clear is active");
 	retireAbandonedPruneLock(root);
 	const previous = pruneOwner(root);
 	const recovering =
@@ -1408,7 +1422,7 @@ function acquirePruneLock(root: string): string {
 	if (existsSync(lock) && !recovering)
 		throw new CacheMaintenanceBusy("Maligator cache maintenance is already active");
 
-	const id = `owner-${process.pid}-${bootTag()}-${randomUUID()}`;
+	const id = newLockOwner();
 	const claim = path.join(root, `.prune-${recovering ? "recover-" : ""}${id}`);
 	const owner = path.join(lock, id);
 	try {
@@ -1426,7 +1440,7 @@ function acquirePruneLock(root: string): string {
 		throw error;
 	}
 	try {
-		if (clear !== undefined && existsSync(clear))
+		if (clearIsActive(clear))
 			throw new Error("Maligator cache clear started concurrently");
 		for (const name of pinEntries(root)) {
 			const pending = PRUNE_CLAIM.exec(name);
@@ -2083,20 +2097,37 @@ export function maintainCompilerStoreAfterBuild(
 		maintainMaligatorCache({ cacheRoot: root, freeBytes });
 }
 
+/** Takes the lock of a clear, also from a process that was killed, and returns its release. */
+function acquireClearLock(base: string): () => void {
+	const lock = path.join(base, GLOBAL_CLEAR_LOCK);
+	const busy = "Maligator cache clear is already active";
+	if (clearIsActive(lock)) throw new Error(busy);
+	// The lock comes and goes with its owner in it. A rename replaces only an empty
+	// directory, so of two processes that take it over, the second finds the first's.
+	const claim = path.join(base, `${GLOBAL_CLEAR_LOCK}-${process.pid}-${randomUUID()}`);
+	try {
+		mkdirSync(path.join(claim, newLockOwner()), { recursive: true });
+		for (const owner of pinEntries(lock))
+			if (!ownerIsAlive(owner))
+				rmSync(path.join(lock, owner), { recursive: true, force: true });
+		renameSync(claim, lock);
+	} catch (error) {
+		rmSync(claim, { recursive: true, force: true });
+		const { code } = error as NodeJS.ErrnoException;
+		throw code === "ENOTEMPTY" || code === "EEXIST" ? new Error(busy) : error;
+	}
+	return () => {
+		renameSync(lock, claim);
+		rmSync(claim, { recursive: true, force: true });
+	};
+}
+
 /** Delete all layout generations without attempting to interpret their formats. */
 export function clearAllMaligatorCaches(cacheBaseOverride?: string): CacheClearResult {
 	const base = path.resolve(cacheBaseOverride ?? maligatorCacheBaseDirectory());
 	assertUsableMaligatorCacheRoot(base);
 	mkdirSync(base, { recursive: true });
-	const lockPath = path.join(base, GLOBAL_CLEAR_LOCK);
-	try {
-		mkdirSync(lockPath);
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-			throw new Error("Maligator cache clear is already active");
-		}
-		throw error;
-	}
+	const release = acquireClearLock(base);
 	try {
 		const children = readdirSync(base)
 			.filter((name) => name !== GLOBAL_CLEAR_LOCK)
@@ -2137,7 +2168,7 @@ export function clearAllMaligatorCaches(cacheBaseOverride?: string): CacheClearR
 			removed,
 		};
 	} finally {
-		rmSync(lockPath, { recursive: true, force: true });
+		release();
 	}
 }
 

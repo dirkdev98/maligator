@@ -1,6 +1,5 @@
 import { accessSync, constants, existsSync, mkdirSync } from "node:fs";
 import * as path from "node:path";
-import { pinnedLinker } from "#driver/linker";
 import { locatePack, RUNTIME_PACK_OVERRIDE } from "./application-build.ts";
 import { loadBuildConfig } from "./build-config.ts";
 import type { DefinitionHost, ResolvedBuildConfig } from "./build-config.ts";
@@ -8,6 +7,7 @@ import { maligatorCacheDirectory } from "./cache-root.ts";
 import type { CliInstallation } from "./cli-commands.ts";
 import { BUILD_CONFIG_NAME } from "./cli-init.ts";
 import type { CliCommand } from "./cli.ts";
+import { intactLinker } from "./driver/linker.ts";
 import { PACK_TARGETS, readPack } from "./driver/pack.ts";
 import type { PackTarget } from "./driver/pack.ts";
 import { bindingCompiler } from "./ffi/compiler.ts";
@@ -77,9 +77,7 @@ export async function inspectInstallation(
 
 	await check(findings, "Linker", true, () => {
 		if (repositoryRoot === undefined) {
-			const file = pinnedLinker().path;
-			if (!isExecutable(file))
-				throw new Error(`${file} is missing or not executable; install Maligator again`);
+			const file = intactLinker();
 			return { value: file, detail: file };
 		}
 		const download = linkerDownload(

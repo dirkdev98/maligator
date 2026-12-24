@@ -314,10 +314,10 @@ export async function withApplicationBuildErrors<T>(
 		const [
 			{ formatDiagnostic, formatDiagnosticFrame, isCompileError },
 			{ LinkerUnavailable },
-			{ Superseded },
+			{ DestinationError, Superseded },
 		] = await Promise.all([
 			import("./compiler/diagnostics.ts"),
-			import("./driver/link.ts"),
+			import("./driver/linker.ts"),
 			import("./driver/destination.ts"),
 		]);
 		if (isCompileError(error)) {
@@ -339,6 +339,7 @@ export async function withApplicationBuildErrors<T>(
 			error instanceof FfiError ||
 			error instanceof DamagedPackError ||
 			error instanceof LinkerUnavailable ||
+			error instanceof DestinationError ||
 			error instanceof Superseded
 		)
 			throw new ApplicationBuildError(error.message);

@@ -17,7 +17,7 @@ import { VerificationError } from "../compiler/verify-ssa.ts";
 import { build } from "../driver/build.ts";
 import type { BuildSession } from "../driver/build.ts";
 import type { EngineSelection } from "../driver/image/installers.ts";
-import { LinkerUnavailable } from "../driver/link.ts";
+import { LinkerUnavailable } from "../driver/linker.ts";
 import type { ProductKind } from "../driver/protocol.ts";
 import { Trace } from "../driver/trace.ts";
 import { runnerForImage } from "../runtime-pack/runner.ts";

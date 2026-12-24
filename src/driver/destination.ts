@@ -7,6 +7,7 @@ import {
 	readFileSync,
 	renameSync,
 	rmSync,
+	statSync,
 	writeFileSync,
 } from "node:fs";
 import * as path from "node:path";
@@ -15,6 +16,7 @@ import {
 	PROGRAM_DIRECTORY,
 	touchCacheEntry,
 } from "../cache-management.ts";
+import { bootTag, isCurrentBoot } from "../store/process.ts";
 import { isAlive, isMissing } from "../store/store.ts";
 import type { Trace } from "./trace.ts";
 
@@ -99,8 +101,25 @@ class NamedDestination implements Destination {
 		this.#directory = path.dirname(output);
 		this.name = path.basename(output);
 		this.#file = path.join(this.#directory, `.${this.name}.request`);
-		mkdirSync(this.#directory, { recursive: true });
-		this.#locked(trace, () => writeFileSync(this.#file, `${this.#token}\n`));
+		if (statSync(output, { throwIfNoEntry: false })?.isDirectory() === true)
+			throw new DestinationError(
+				`${output} is a directory, so no executable can take its place; remove it or choose another name`,
+			);
+		try {
+			mkdirSync(this.#directory, { recursive: true });
+			this.#locked(trace, () => writeFileSync(this.#file, `${this.#token}\n`));
+		} catch (error) {
+			const { code } = error as NodeJS.ErrnoException;
+			if (code === "EACCES" || code === "EPERM" || code === "EROFS")
+				throw new DestinationError(
+					`${this.#directory} can't be written, and the executable goes there; make it writable and build again`,
+				);
+			if (code === "EEXIST" || code === "ENOTDIR")
+				throw new DestinationError(
+					`${this.#directory} can't be created, because a file is in its place; remove it and build again`,
+				);
+			throw error;
+		}
 	}
 
 	/** The directory, a claim on the lock and a broken lock carry their builder's pid. */
@@ -242,6 +261,11 @@ export class Superseded extends Error {
 	}
 }
 
+/** A product that can't be put where it has to go, with what to do about it. */
+export class DestinationError extends Error {
+	override readonly name = "DestinationError";
+}
+
 /** The failure of a build whose input changed after it read it. */
 export function staleInput(input: string, output: string): Error {
 	return new Error(
@@ -249,9 +273,12 @@ export function staleInput(input: string, output: string): Error {
 	);
 }
 
+/** Far longer than a publication takes, unless its process is suspended. */
+const LOCK_WAIT_MS = 15_000;
+
 /**
- * Takes the destination's publication lock, `.<name>.lock`, which holds its owner's
- * pid. It appears atomically with that content, as a hard link to a claim file the
+ * Takes the destination's publication lock, `.<name>.lock`, which names its owner by pid
+ * and boot. It appears atomically with that content, as a hard link to a claim file the
  * build wrote first. A live owner holds it only to register a request, or to
  * recheck, rename and commit, so it is waited for; a dead owner's lock is broken.
  */
@@ -261,8 +288,9 @@ function lockDestination(directory: string, name: string, trace: Trace): () => v
 		directory,
 		`.${name}.${process.pid}.${randomBytes(4).toString("hex")}.claim`,
 	);
-	writeFileSync(claim, `${process.pid}\n`);
+	writeFileSync(claim, `${process.pid} ${bootTag()}\n`);
 	const pause = new Int32Array(new SharedArrayBuffer(4));
+	const startedAt = performance.now();
 	try {
 		for (let attempt = 0; ; attempt++) {
 			try {
@@ -278,6 +306,10 @@ function lockDestination(directory: string, name: string, trace: Trace): () => v
 				breakLock(directory, name, lock, owner);
 				continue;
 			}
+			if (performance.now() - startedAt > LOCK_WAIT_MS)
+				throw new DestinationError(
+					`${path.join(directory, name)} is being replaced by process ${owner}, which doesn't finish; end it and build again`,
+				);
 			if (attempt === 0) trace.count("publishWaits");
 			Atomics.wait(pause, 0, 0, 5);
 		}
@@ -311,7 +343,7 @@ function breakLock(directory: string, name: string, lock: string, owner: number)
 	}
 }
 
-/** The pid a lock names, 0 when it names none, or undefined when the lock is gone. */
+/** The pid a lock names, 0 when it names none of this boot, or undefined when it is gone. */
 function lockOwner(lock: string): number | undefined {
 	let text: string;
 	try {
@@ -320,8 +352,8 @@ function lockOwner(lock: string): number | undefined {
 		if (isMissing(error)) return undefined;
 		throw error;
 	}
-	const pid = Number(text.trim());
-	return Number.isInteger(pid) && pid > 0 ? pid : 0;
+	const [pid, boot] = text.trim().split(" ");
+	return Number(pid) > 0 && isCurrentBoot(boot ?? "") ? Number(pid) : 0;
 }
 
 /** Removes the entries of `directory` whose name `owner` traces to a process that died. */

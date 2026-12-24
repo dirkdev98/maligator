@@ -8,6 +8,7 @@ export function pinnedLinker(): Linker {
 	const installation = path.resolve(realpathSync(process.execPath), "../..");
 	return {
 		path: path.join(installation, "libexec", LINKER_EXECUTABLE),
-		digest: LINKER_DIGESTS[linkerHost()],
+		digest: LINKER_DIGESTS[linkerHost()].executable,
+		remedy: `delete ${installation} and install it again`,
 	};
 }

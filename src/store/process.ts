@@ -36,8 +36,38 @@ export function bootSession(): string | undefined {
 
 let tag: string | undefined;
 
-/** A path-safe identity used by the store's process-owned markers. */
+/**
+ * The boot session in the name of a file that a process owns, where it tells the owner
+ * from a process that got the same id after a restart; see `isCurrentBoot`.
+ */
 export function bootTag(): string {
-	const session = bootSession();
-	return (tag ??= session === undefined ? "unknown" : hash("sha256", session, "hex"));
+	if (tag === undefined) {
+		const session = bootSession();
+		tag =
+			session === undefined
+				? "unknown"
+				: session.startsWith("darwin:")
+					? session.replace(":", "")
+					: hash("sha256", session, "hex");
+	}
+	return tag;
+}
+
+const DARWIN_TAG = /^darwin(\d+)$/;
+/** More than a clock is ever corrected by, and less than a restart takes. */
+const CLOCK_STEP_SECONDS = 30;
+
+/**
+ * Whether `other`, a `bootTag`, is of this boot. Darwin moves its boot time along when the
+ * clock is set, and what a live process owns must not look abandoned after that.
+ */
+export function isCurrentBoot(other: string): boolean {
+	const current = bootTag();
+	if (other === current) return true;
+	const [here, there] = [current, other].map((value) => DARWIN_TAG.exec(value)?.[1]);
+	return (
+		here !== undefined &&
+		there !== undefined &&
+		Math.abs(Number(here) - Number(there)) <= CLOCK_STEP_SECONDS
+	);
 }

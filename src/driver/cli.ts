@@ -221,14 +221,14 @@ async function main(): Promise<number> {
 		{ formatDiagnostic, isCompileError },
 		pool,
 		{ LinkerUnavailable },
-		{ Superseded },
+		{ DestinationError, Superseded },
 		{ DiskFullError },
 	] = await Promise.all([
 		import("./build.ts"),
 		import("./trace.ts"),
 		import("../compiler/diagnostics.ts"),
 		import("./pool.ts"),
-		import("./link.ts"),
+		import("./linker.ts"),
 		import("./destination.ts"),
 		import("../disk-full.ts"),
 	]);
@@ -383,7 +383,8 @@ async function main(): Promise<number> {
 			error instanceof CompilerUnavailableError ||
 			error instanceof BuildConfigError ||
 			error instanceof DiskFullError ||
-			error instanceof LinkerUnavailable
+			error instanceof LinkerUnavailable ||
+			error instanceof DestinationError
 		) {
 			process.stderr.write(`${error.message}\n`);
 			return 1;

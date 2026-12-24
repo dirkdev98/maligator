@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { availableParallelism } from "node:os";
 import * as path from "node:path";
-import { parseArgs } from "node:util";
+import { isDeepStrictEqual, parseArgs } from "node:util";
 import { gzipSync } from "node:zlib";
 import { artifactFileDigest } from "../src/artifact-store.ts";
 import { maligatorCacheDirectory } from "../src/cache-root.ts";
@@ -185,7 +185,10 @@ const contents = readdirSync(staging).map((file) => ({
 	bytes: readFileSync(path.join(staging, file)),
 }));
 writeFileSync(archive, gzipSync(deterministicTar(contents), { level: 9 }));
-const digest = artifactFileDigest(archive);
+const digests = {
+	archive: artifactFileDigest(archive),
+	executable: artifactFileDigest(linker),
+};
 process.stdout.write(
-	`${archive}\n${host}: "${digest}"${digest === LINKER_DIGESTS[host] ? "" : " (not the pinned digest)"}\n`,
+	`${archive}\n${host}: ${JSON.stringify(digests)}${isDeepStrictEqual(digests, LINKER_DIGESTS[host]) ? "" : " (not the pinned digests)"}\n`,
 );
