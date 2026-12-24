@@ -1852,7 +1852,7 @@ void mal_host_install_node_tls(
     }
     MalValue cached = vm->intrinsics[MAL_INTRINSIC_NODE_TLS_MODULE];
     if (!mal_value_is_undefined(cached)) {
-        mal_node_module_publish(vm, "node:tls", slots, count, cached);
+        MAL_NODE_MODULE_PUBLISH(vm, "node:tls", slots, count, cached, node_tls);
         node_tls_publish_lazy(vm, slots, count, cached);
         return;
     }
@@ -1876,7 +1876,7 @@ void mal_host_install_node_tls(
     node_tls_install_extras(vm, mal_value_to_object(module));
     node_tls_install_server(vm, mal_value_to_object(module), launch, roots[1]);
     vm->intrinsics[MAL_INTRINSIC_NODE_TLS_MODULE] = module;
-    mal_node_module_publish(vm, "node:tls", slots, count, module);
+    MAL_NODE_MODULE_PUBLISH(vm, "node:tls", slots, count, module, node_tls);
     node_tls_publish_lazy(vm, slots, count, module);
     mal_gc_unroot(&root);
 }

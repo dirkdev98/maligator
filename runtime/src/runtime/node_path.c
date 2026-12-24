@@ -2288,7 +2288,7 @@ void mal_host_install_node_path(
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), (const byte *) "posix", roots[0], flags);
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[1]), (const byte *) "win32", roots[1], flags);
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[1]), (const byte *) "posix", roots[0], flags);
-    mal_node_module_publish(vm, "node:path", slots, count, roots[0]);
+    MAL_NODE_MODULE_PUBLISH(vm, "node:path", slots, count, roots[0], node_path);
     mal_gc_unroot(&root);
 }
 
@@ -2297,8 +2297,8 @@ void mal_host_install_node_path_posix(
     if (mal_node_module_install_cached(vm, "node:path/posix", slots, count)) return;
     mal_host_install_node_path(vm, nullptr, 0, launch);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return;
-    mal_node_module_publish(vm, "node:path/posix", slots, count,
-        mal_node_module_get_cached(vm, "node:path"));
+    MAL_NODE_MODULE_PUBLISH(vm, "node:path/posix", slots, count,
+        mal_node_module_get_cached(vm, "node:path"), node_path_posix);
 }
 
 void mal_host_install_node_path_win32(
@@ -2309,6 +2309,6 @@ void mal_host_install_node_path_win32(
     MalValue win32 = mal_value_new_undefined();
     MalValue posix = mal_node_module_get_cached(vm, "node:path");
     if (mal_vm_get_property(vm, posix, mal_intrinsic_string_key(vm, (const byte *) "win32"), &win32)) {
-        mal_node_module_publish(vm, "node:path/win32", slots, count, win32);
+        MAL_NODE_MODULE_PUBLISH(vm, "node:path/win32", slots, count, win32, node_path_win32);
     }
 }

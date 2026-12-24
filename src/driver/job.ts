@@ -12,7 +12,7 @@ import { VerificationError } from "../compiler/verify-ssa.ts";
 import { DiskFullError } from "../disk-full.ts";
 import type { StagedSegments } from "../store/store.ts";
 import { sha256, Store } from "../store/store.ts";
-import { inputsDigest, keepsCalls } from "./protocol.ts";
+import { inputsDigest, keepsCalls, nodeSurfacePlatform } from "./protocol.ts";
 import type {
 	FamilyOutput,
 	JobReply,
@@ -92,6 +92,7 @@ export class JobHandler {
 					new TextDecoder().decode(request.source),
 					{
 						digest: sha256,
+						nodeSurfacePlatform: nodeSurfacePlatform(request.output),
 						previous: request.previous,
 						erasedSource: request.erasedSource,
 						aliases: request.aliases,

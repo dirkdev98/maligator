@@ -16,6 +16,7 @@ import * as path from "node:path";
 import { parseArgs } from "node:util";
 import { pinnedLinker } from "#driver/linker";
 import { SOURCE_NODE_MODULES } from "../../contracts/runtime/host-modules.ts";
+import { nodeSurfaceNames } from "../../contracts/runtime/node-surface.ts";
 import { macosSdk } from "../apple-sdk.ts";
 import {
 	artifactFileDigest,
@@ -47,6 +48,7 @@ import {
 	PACK_FFI_HEADERS,
 	PACK_FFI_INCLUDE,
 	PACK_MANIFEST_SCHEMA,
+	PACK_HOST_IMPORT_SLOTS,
 	PACK_TARGETS,
 	packFile,
 	readPack,
@@ -559,7 +561,10 @@ const installerSources = [
 	{ name: undefined, source: "installers/host.c" },
 ];
 
-function installerDefines(name: string | undefined): Array<string> {
+function installerDefines(
+	name: string | undefined,
+	targetPlatform: NodeJS.Platform,
+): Array<string> {
 	if (name === undefined) return [];
 	const defines = [`-DMAL_POC_INSTALLER=${name}`];
 	const module =
@@ -571,7 +576,13 @@ function installerDefines(name: string | undefined): Array<string> {
 	if (module === undefined) return defines;
 
 	const platform = name !== "workers" && module.specifier.startsWith("maligator:");
-	const names = (platform ? [...module.named] : ["default", ...module.named]).sort();
+	const names = (
+		module.specifier.startsWith("node:")
+			? ["default", ...nodeSurfaceNames(module.specifier, targetPlatform)]
+			: platform
+				? [...module.named]
+				: ["default", ...module.named]
+	).sort();
 	const bindings = names.map(
 		(imported) =>
 			`{${JSON.stringify(imported)},${hostImportSlot(module.specifier, imported)}}`,
@@ -643,6 +654,9 @@ const recipeModules = [
 	path.join(repositoryRoot, "src", "compiler", "member-installers.ts"),
 	path.join(repositoryRoot, "src", "compiler", "node-host.ts"),
 	path.join(repositoryRoot, "contracts", "runtime", "host-modules.ts"),
+	path.join(repositoryRoot, "contracts", "runtime", "node-surface-names.generated.ts"),
+	path.join(repositoryRoot, "contracts", "runtime", "node-surface.generated.ts"),
+	path.join(repositoryRoot, "contracts", "runtime", "node-surface.ts"),
 	path.join(repositoryRoot, "contracts", "runtime", "intl-services.ts"),
 ];
 
@@ -701,7 +715,7 @@ interface ShimUnit {
 }
 
 /** The pack's own C. `generated` is the directory of the compiler ABI header. */
-function shimUnits(generated: string): Array<ShimUnit> {
+function shimUnits(generated: string, platform: NodeJS.Platform): Array<ShimUnit> {
 	const builtinNamespaces = HOST_IMPORTS.flatMap(({ specifier, imported }, slot) =>
 		imported === NODE_HOST_NAMESPACE && specifier.startsWith("node:")
 			? sourceBuiltinNames(specifier).map((name) => `{${JSON.stringify(name)},${slot}}`)
@@ -732,7 +746,7 @@ function shimUnits(generated: string): Array<ShimUnit> {
 		...installerSources.map(({ name, source }) => ({
 			source,
 			object: `installer_${name ?? "host"}.o`,
-			defines: installerDefines(name),
+			defines: installerDefines(name, platform),
 			archive: "libmal_poc_installers.a",
 		})),
 	];
@@ -760,7 +774,10 @@ function compileShim(
 	mkdirSync(generated);
 	writeFileSync(path.join(generated, "compiler_abi.h"), compilerAbi);
 	const archives = new Map<string, Array<string>>();
-	for (const { source, object, defines, archive } of shimUnits(generated)) {
+	for (const { source, object, defines, archive } of shimUnits(
+		generated,
+		context.toolchain.platform ?? process.platform,
+	)) {
 		const directory = path.join(
 			staging,
 			archive === undefined ? "objects" : `.${archive}`,
@@ -798,7 +815,10 @@ function packFunctions(
 	const directory = mkdtempSync(path.join(workRoot, "functions-"));
 	try {
 		writeFileSync(path.join(directory, "compiler_abi.h"), compilerAbiHeader());
-		const units = shimUnits(directory).map((unit) => ({
+		const units = shimUnits(
+			directory,
+			context.toolchain.platform ?? process.platform,
+		).map((unit) => ({
 			...unit,
 			output: path.join(directory, `${unit.object}.ll`),
 		}));
@@ -1305,6 +1325,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 		const pack: PreparedDarwinManifest = {
 			schema: PACK_MANIFEST_SCHEMA,
 			abiVersion: PACK_ABI_VERSION,
+			hostImportSlots: PACK_HOST_IMPORT_SLOTS,
 			target: "aarch64-apple-darwin",
 			identity,
 			...packVariant(options, environment),
@@ -1667,6 +1688,7 @@ export function prepareLinuxPack(
 		const pack: PreparedLinuxManifest = {
 			schema: PACK_MANIFEST_SCHEMA,
 			abiVersion: PACK_ABI_VERSION,
+			hostImportSlots: PACK_HOST_IMPORT_SLOTS,
 			target,
 			identity,
 			...packVariant(options, environment),

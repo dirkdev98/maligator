@@ -2,12 +2,11 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, statSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-	NATIVE_NODE_MODULES,
-	SOURCE_NODE_MODULES,
-} from "../contracts/runtime/host-modules.ts";
+import { NODE_SURFACE } from "../contracts/runtime/node-surface.generated.ts";
+import { nodeSurfaceStatus } from "../contracts/runtime/node-surface.ts";
+import type { NodeMember } from "../contracts/runtime/node-surface.ts";
 import { CommandProgress } from "../src/command-progress.ts";
-import { parseDefinitionModule, stripDefinitionTypes } from "../src/definition-module.ts";
+import knownCorpusFailures from "../tests/corpus/known-failures.json" with { type: "json" };
 import { renderSiteTemplate } from "../website/templates/layout.ts";
 
 const TEST262_FILE = "scripts/test262.json";
@@ -494,95 +493,93 @@ function escapeHtml(value: string): string {
 		.replaceAll('"', "&quot;");
 }
 
-const SHAPE_ONLY_NODE_MODULES = new Set([
-	"node:cluster",
-	"node:domain",
-	"node:https",
-	"node:inspector",
-	"node:worker_threads",
-]);
+const nodeStatusLabels = {
+	implemented: ["partial", "Implemented"],
+	throwing: ["stub", "Throws when called"],
+	absent: ["absent", "Absent"],
+} as const;
 
-const SHAPE_ONLY_NODE_APIS = new Set([
-	"node:crypto#X509Certificate",
-	"node:crypto#publicEncrypt",
-	"node:module#stripTypeScriptTypes",
-]);
+type NodeStatus = keyof typeof nodeStatusLabels;
 
-interface ModuleInventory {
-	id: string;
-	named: ReadonlyArray<string>;
-	hasDefault: boolean;
-}
+const nodeModuleNotes: Readonly<Record<string, string>> = {
+	"node:cluster": "Cluster workers are unavailable.",
+	"node:domain": "Domains are unavailable.",
+	"node:inspector": "The inspector and its protocol domains are unavailable.",
+	"node:v8": "V8 serialization and profiling are unavailable.",
+	"node:vm": "Running source strings requires engine.eval.",
+};
 
-/** Source built-ins declare their surface as ordinary ESM exports. */
-function sourceModuleInventory(id: string, file: string): ModuleInventory {
-	const sourcePath = path.join("src", file);
-	const ast = parseDefinitionModule(
-		stripDefinitionTypes(readFileSync(sourcePath, "utf8")),
-	);
-	const named: Array<string> = [];
-	let hasDefault = false;
-	for (const statement of ast.body) {
-		if (statement.type === "ExportDefaultDeclaration") hasDefault = true;
-		if (statement.type !== "ExportNamedDeclaration") continue;
-		const declaration = statement.declaration;
-		if (declaration?.type === "VariableDeclaration") {
-			for (const declarator of declaration.declarations)
-				if (declarator.id.type === "Identifier") named.push(declarator.id.name);
-		} else if (declaration?.id) {
-			named.push(declaration.id.name);
-		}
-		for (const specifier of statement.specifiers) {
-			const exported =
-				specifier.exported.type === "Identifier"
-					? specifier.exported.name
-					: String(specifier.exported.value);
-			// "module.exports" is the CommonJS view of the default export.
-			if (exported === "default" || exported === "module.exports") hasDefault = true;
-			else named.push(exported);
+/** The names of a module per status. A name says how it is reached where that matters. */
+function nodeMembersByStatus(
+	id: string,
+	members: ReadonlyArray<NodeMember>,
+): Map<NodeStatus, Array<string>> {
+	const views = new Map<string, Map<string, NodeStatus>>();
+	for (const member of members) {
+		const [[view, ...properties]] = member;
+		const name = properties.join(".").replace(".prototype.", "#");
+		const statuses = views.get(name) ?? new Map<string, NodeStatus>();
+		statuses.set(view, nodeSurfaceStatus(id, member));
+		views.set(name, statuses);
+	}
+	const byStatus = new Map<NodeStatus, Array<string>>();
+	for (const [name, statuses] of views) {
+		const same = new Set(statuses.values()).size === 1;
+		for (const [view, status] of statuses) {
+			const names = byStatus.get(status) ?? [];
+			const label = same ? name : `${name} (${view === "named" ? "import" : "require"})`;
+			if (!names.includes(label)) names.push(label);
+			byStatus.set(status, names);
 		}
 	}
-	return { id, named, hasDefault };
+	return byStatus;
 }
 
 function nodeCompatibilityHtml(): string {
-	const sourceModules = [...SOURCE_NODE_MODULES].map(([id, file]) =>
-		sourceModuleInventory(id, file),
-	);
-	// Every native built-in also has a default export, as in Node.
-	const nativeModules = NATIVE_NODE_MODULES.map((module): ModuleInventory => ({
-		id: module.id,
-		named: module.named,
-		hasDefault: true,
-	}));
-	return [...nativeModules, ...sourceModules]
-		.sort((a, b) => a.id.localeCompare(b.id))
-		.map((module) => {
-			const rows = module.named
-				.map((name) => {
-					const id = `${module.id}#${name}`;
-					const shapeOnly =
-						SHAPE_ONLY_NODE_MODULES.has(module.id) || SHAPE_ONLY_NODE_APIS.has(id);
-					return `<tr>
-	<td><code class="api-name">${escapeHtml(id)}</code></td>
-	<td><span class="status ${shapeOnly ? "stub" : "partial"}">${shapeOnly ? "Shape-only stub" : "Partial implementation"}</span></td>
-</tr>`;
+	return Object.entries(NODE_SURFACE)
+		.map(([id, members]) => {
+			const byStatus = nodeMembersByStatus(id, members);
+			const rows = Object.entries(nodeStatusLabels)
+				.flatMap(([status, [style, label]]) => {
+					const names = byStatus.get(status as NodeStatus);
+					if (names === undefined) return [];
+					const list = names.map((name) => `<code>${escapeHtml(name)}</code>`).join(", ");
+					return `<tr><td><span class="status ${style}">${label}</span></td><td>${list}</td></tr>`;
 				})
 				.join("\n");
-			return `<section class="inventory-group module-group" aria-labelledby="${escapeHtml(module.id)}">
+			const note = nodeModuleNotes[id];
+			return `<section class="inventory-group module-group" aria-labelledby="${escapeHtml(id)}">
 	<div class="inventory-heading">
-		<h3 id="${escapeHtml(module.id)}"><code>${escapeHtml(module.id)}</code></h3>
-		<span>${module.named.length} recognized ${module.named.length === 1 ? "API" : "APIs"}${module.hasDefault ? " · default export" : ""}</span>
+		<h3 id="${escapeHtml(id)}"><code>${escapeHtml(id)}</code></h3>
+		${note ? `<span>${escapeHtml(note)}</span>` : ""}
 	</div>
 	<div class="table-wrap">
 		<table>
-			<thead><tr><th>API</th><th>Status</th></tr></thead>
+			<thead><tr><th>Status</th><th>Names</th></tr></thead>
 			<tbody>${rows}</tbody>
 		</table>
 	</div>
 </section>`;
 		})
 		.join("\n");
+}
+
+function nodeCorpusHtml(): string {
+	const rows = Object.entries(knownCorpusFailures)
+		.map(
+			([name, reason]) =>
+				`<tr><td><code class="api-name">${escapeHtml(name)}</code></td><td>${escapeHtml(reason)}</td></tr>`,
+		)
+		.join("\n");
+	return `<section class="inventory-group module-group" aria-labelledby="node-corpus">
+	<div class="inventory-heading"><h3 id="node-corpus">Known application differences</h3></div>
+	<div class="table-wrap">
+		<table>
+			<thead><tr><th>Package</th><th>Reason</th></tr></thead>
+			<tbody>${rows}</tbody>
+		</table>
+	</div>
+</section>`;
 }
 
 interface WptManifest {
@@ -1079,14 +1076,14 @@ function updateCompatibility(): void {
 		html,
 		"compatibility-summary",
 		`<strong>${manifest.tests.length}</strong><span>fully passing WPT files</span>
-<strong>${NATIVE_NODE_MODULES.length}</strong><span>recognized Node.js modules</span>
+<strong>${Object.keys(NODE_SURFACE).length}</strong><span>recognized Node.js modules</span>
 <strong>${expectations.expectations.length}</strong><span>suppressed WPT failures</span>`,
 		COMPATIBILITY_FILE,
 	);
 	html = replaceRegion(
 		html,
 		"node-compatibility",
-		nodeCompatibilityHtml(),
+		`${nodeCompatibilityHtml()}\n${nodeCorpusHtml()}`,
 		COMPATIBILITY_FILE,
 	);
 	html = replaceRegion(

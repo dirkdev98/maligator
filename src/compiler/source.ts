@@ -74,6 +74,7 @@ import {
 	HOST_IMPORTS,
 	hostImportKey,
 	hostImportSlot,
+	hostImportForPlatform,
 	NODE_HOST_MODULES,
 	INTERNAL_WORKERS_MODULE,
 	isPlatformSourceModule,
@@ -81,6 +82,7 @@ import {
 	sourceNodeModule,
 	sourceNodeModuleIds,
 } from "./node-host.ts";
+import type { NodeSurfacePlatform } from "./node-host.ts";
 import { optimize } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
 import { stageTimer } from "./profile.ts";
@@ -121,6 +123,7 @@ import { verifySsa } from "./verify-ssa.ts";
  */
 
 export interface AnalyzeOptions {
+	readonly nodeSurfacePlatform?: NodeSurfacePlatform;
 	/** Erasure already performed while discovering this exact source revision. */
 	readonly erasedSource?: string;
 	/** Authorizes the private calls in a driver-generated FFI module. */
@@ -802,7 +805,6 @@ export function analyzeModule(
 	const hostInitializers = new Set<string>();
 	for (const source of commonJS?.requires ?? []) {
 		const request = String(source.value);
-		if (recordSourceBuiltinLoad(source, request, imports)) continue;
 		if (canonicalHostSpecifier(request) === "node:worker_threads")
 			hostInitializers.add("node:worker_threads");
 		imports.push({
@@ -1449,9 +1451,11 @@ export function analyzeModule(
 
 	let sourceBuiltin: { id: string; commonJSExport: string } | undefined;
 	if (options.sourceBuiltin !== undefined) {
-		const commonJSExport = exportedLocals.get("module.exports");
+		const commonJSExport = exportedLocals.get("default");
 		if (commonJSExport === undefined)
-			throw new Error(`${options.sourceBuiltin} must export "module.exports"`);
+			throw new Error(
+				`${options.sourceBuiltin} must export its CommonJS value as default`,
+			);
 		sourceBuiltin = { id: options.sourceBuiltin, commonJSExport };
 	}
 	const topLevelAwait = body.some(awaitsOutsideFunctions);
@@ -2075,7 +2079,7 @@ export function analyzeModule(
 						: clause.type === "ImportSpecifier"
 							? exportName(clause.imported)
 							: NODE_HOST_NAMESPACE;
-				const slot = hostImportSlot(specifier, name);
+				const slot = hostImportForPlatform(specifier, name, options.nodeSurfacePlatform);
 				if (slot < 0)
 					reject(
 						clause,
@@ -2119,7 +2123,7 @@ export function analyzeModule(
 		if (hostImportSlot(specifier, NODE_HOST_NAMESPACE) < 0) return false;
 		hostInitializers.add(specifier);
 		for (const name of names)
-			if (hostImportSlot(specifier, name) < 0)
+			if (hostImportForPlatform(specifier, name, options.nodeSurfacePlatform) < 0)
 				reject(
 					statement,
 					`unsupported host export ${JSON.stringify(name)} from ${JSON.stringify(specifier)}`,

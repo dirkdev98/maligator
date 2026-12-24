@@ -28,3 +28,7 @@ void mal_node_tty_set_reading(const MalNodeTtyReading *reading);
 /* `new tty.ReadStream(fd)` with node:tty's own export, as Node builds process.stdin
  * on a terminal. */
 MalValue mal_node_tty_read_stream(MalVm *vm, int fd);
+
+MalValue mal_node_fd_stream_write(MalVm *vm, MalValue receiver, const MalValue *args,
+    i32 argc, MalValue new_target, MalValue callee);
+void mal_node_tty_define_cursor_methods(MalVm *vm, MalObject *stream);

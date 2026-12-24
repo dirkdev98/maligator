@@ -11327,7 +11327,14 @@ static const CryptoExport CRYPTO_RANDOM_EXPORTS[] = {
     {"randomUUID", 1, mal_node_crypto_random_uuid},
 };
 
+static MalValue node_crypto_get_fips(MalVm *vm, MalValue self, const MalValue *args,
+    i32 argc, MalValue new_target, MalValue callee) {
+    (void) vm; (void) self; (void) args; (void) argc; (void) new_target; (void) callee;
+    return mal_value_from_i32(0);
+}
+
 static const CryptoExport CRYPTO_EXPORTS[] = {
+    {"getFips", 0, node_crypto_get_fips},
     {"argon2", 3, mal_node_crypto_argon2},
     {"argon2Sync", 2, mal_node_crypto_argon2_sync},
     {"hash", 3, mal_node_crypto_hash},
@@ -11489,7 +11496,7 @@ static void crypto_install(
     MalValue cached = mal_node_module_get_cached(vm, "node:crypto");
     if (mal_value_is_undefined(cached)) cached = vm->intrinsics[MAL_INTRINSIC_NODE_CRYPTO_MODULE];
     if (!mal_value_is_undefined(cached)) {
-        mal_node_module_publish(vm, "node:crypto", slots, count, cached);
+        MAL_NODE_MODULE_PUBLISH(vm, "node:crypto", slots, count, cached, node_crypto);
         crypto_export_accessors(vm, slots, count, cached);
         return;
     }
@@ -11569,7 +11576,7 @@ static void crypto_install(
         return;
     }
     vm->intrinsics[MAL_INTRINSIC_NODE_CRYPTO_MODULE] = roots[6];
-    mal_node_module_publish(vm, "node:crypto", slots, count, roots[6]);
+    MAL_NODE_MODULE_PUBLISH(vm, "node:crypto", slots, count, roots[6], node_crypto);
     crypto_export_accessors(vm, slots, count, roots[6]);
     mal_gc_unroot(&root);
 }

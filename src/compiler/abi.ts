@@ -1,6 +1,6 @@
 /**
  * The runtime pack contract generated code is written against: helper symbols,
- * operator codes, value encodings and layouts from `runtime/pack/mal_poc.h`.
+ * host import slots, operator codes, value encodings and layouts from `runtime/pack/mal_poc.h`.
  * Both runtime variants use the same layouts on every target. Realm packs have
  * their own heap tags and VM offsets so default packs can keep their inline
  * intrinsics and avoid allocating realm state.
@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 96;
+export const PACK_ABI_VERSION = 97;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {

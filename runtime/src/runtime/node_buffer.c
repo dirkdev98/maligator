@@ -2946,7 +2946,7 @@ void mal_host_install_node_buffer(
     (void) launch;
     MalValue cached = vm->intrinsics[MAL_INTRINSIC_NODE_BUFFER_MODULE];
     if (!mal_value_is_undefined(cached)) {
-        mal_node_module_publish(vm, "node:buffer", slots, count, cached);
+        MAL_NODE_MODULE_PUBLISH(vm, "node:buffer", slots, count, cached, node_buffer);
         return;
     }
     mal_node_buffer_ensure(vm);
@@ -3026,6 +3026,6 @@ void mal_host_install_node_buffer(
         MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
 
     vm->intrinsics[MAL_INTRINSIC_NODE_BUFFER_MODULE] = roots[0];
-    mal_node_module_publish(vm, "node:buffer", slots, count, roots[0]);
+    MAL_NODE_MODULE_PUBLISH(vm, "node:buffer", slots, count, roots[0], node_buffer);
     mal_gc_unroot(&root);
 }

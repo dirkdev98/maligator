@@ -80,6 +80,6 @@ void mal_host_install_node_inspector(
         mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]),
             (const byte *) names[i], roots[i + 1], INSPECTOR_VISIBLE);
     }
-    mal_node_module_publish(vm, "node:inspector", slots, count, roots[0]);
+    MAL_NODE_MODULE_PUBLISH(vm, "node:inspector", slots, count, roots[0], node_inspector);
     mal_gc_unroot(&root);
 }

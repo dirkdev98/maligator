@@ -647,8 +647,16 @@ static MalValue os_constant_table(MalVm *vm, const char *const *names, const int
 static void os_install_constants(MalVm *vm, MalObject *constants) {
     mal_intrinsic_define_data(vm, constants, (const byte *) "UV_UDP_REUSEADDR", mal_value_from_i32(4),
         MAL_PROPERTY_ENUMERABLE);
-    static const char *const dlopen_names[] = {"RTLD_LAZY", "RTLD_NOW", "RTLD_GLOBAL", "RTLD_LOCAL"};
-    static const int dlopen_values[] = {RTLD_LAZY, RTLD_NOW, RTLD_GLOBAL, RTLD_LOCAL};
+    static const char *const dlopen_names[] = {"RTLD_LAZY", "RTLD_NOW", "RTLD_GLOBAL", "RTLD_LOCAL",
+#ifdef RTLD_DEEPBIND
+        "RTLD_DEEPBIND",
+#endif
+    };
+    static const int dlopen_values[] = {RTLD_LAZY, RTLD_NOW, RTLD_GLOBAL, RTLD_LOCAL,
+#ifdef RTLD_DEEPBIND
+        RTLD_DEEPBIND,
+#endif
+    };
     mal_intrinsic_define_data(vm, constants, (const byte *) "dlopen",
         os_constant_table(vm, dlopen_names, dlopen_values, countof(dlopen_names)), MAL_PROPERTY_ENUMERABLE);
     const char *errno_names[countof(os_errno_constants)];
@@ -738,5 +746,5 @@ void mal_host_install_node_os(
         vm->intrinsics[MAL_INTRINSIC_NODE_OS_MODULE] = value;
         mal_gc_unroot(&root);
     }
-    mal_node_module_publish(vm, "node:os", slots, count, value);
+    MAL_NODE_MODULE_PUBLISH(vm, "node:os", slots, count, value, node_os);
 }

@@ -410,19 +410,13 @@
 						</article>
 						<article class="legend-card">
 							<span class="status partial">Partial surface</span>
-							<h3>A functional Node.js slice</h3>
-							<p>
-								The listed exports are implemented for current applications and fixtures;
-								unlisted module APIs are not claimed.
-							</p>
+							<h3>Working Node.js APIs</h3>
+							<p>Implemented members serve current applications and fixtures.</p>
 						</article>
 						<article class="legend-card">
-							<span class="status stub">Shape-only stub</span>
-							<h3>Loads, then fails clearly</h3>
-							<p>
-								Enough module shape exists for dependency initialization. Core operations
-								are unavailable or deliberately inert.
-							</p>
+							<span class="status stub">Throws when called</span>
+							<h3>Stub functions and classes</h3>
+							<p>Calling a stub throws <code>ERR_METHOD_NOT_IMPLEMENTED</code>.</p>
 						</article>
 					</div>
 				</div>
@@ -459,12 +453,11 @@
 					<div class="section-head">
 						<div>
 							<p class="kicker">Node.js compatibility</p>
-							<h2>Curated, not drop-in.</h2>
+							<h2>Node.js module surface</h2>
 						</div>
 						<p class="section-copy">
-							Each module gets its own table and each named export gets an API row.
-							Semantics are developed against focused fixtures and real application
-							paths—not the full Node.js conformance surface.
+							Check named exports, CommonJS properties, statics and prototype members
+							against the Node.js 26.13 surface. Absent members have no implementation.
 						</p>
 					</div>
 					<div class="inventory">

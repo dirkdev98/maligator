@@ -14,6 +14,7 @@ import {
 	settings as handleSettings,
 	submit,
 } from "maligator:internal/http2";
+import { extraConstants } from "./node-http2-constants.generated.ts";
 
 // `node:http2` over the runtime's sans-IO HTTP/2 session. The session frames,
 // parses, compresses headers and keeps flow-control windows; this module owns
@@ -331,7 +332,7 @@ function buildConstants(): Record<string, number | string> {
 	for (const name of METHOD_NAMES)
 		table[`HTTP2_METHOD_${name.replaceAll("-", "_")}`] = name;
 	for (const [code, name] of STATUS_NAMES) table[`HTTP_STATUS_${name}`] = code;
-	return table;
+	return Object.assign(table, extraConstants);
 }
 
 export const constants = buildConstants();
@@ -3752,4 +3753,4 @@ const http2 = {
 
 // As in Node, `require("node:http2")` and the default import are the same object.
 // oxlint-disable-next-line import/no-default-export -- `import http2 from "node:http2"` needs a default export.
-export { http2 as default, http2 as "module.exports" };
+export { http2 as default };

@@ -4,7 +4,11 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { locatePack } from "../src/application-build.ts";
 import { PACK_ABI_VERSION } from "../src/compiler/abi.ts";
-import { linuxPackBaseline, PACK_MANIFEST_SCHEMA } from "../src/driver/pack.ts";
+import {
+	linuxPackBaseline,
+	PACK_HOST_IMPORT_SLOTS,
+	PACK_MANIFEST_SCHEMA,
+} from "../src/driver/pack.ts";
 import { nativeRustTarget } from "../src/toolchain.ts";
 import { setup } from "./native/setup.ts";
 
@@ -89,6 +93,7 @@ it("rejects a plain pack override for a sanitized application build", async () =
 			JSON.stringify({
 				schema: PACK_MANIFEST_SCHEMA,
 				abiVersion: PACK_ABI_VERSION,
+				hostImportSlots: PACK_HOST_IMPORT_SLOTS,
 				target,
 				identity: "plain",
 				...linuxPackBaseline(target),

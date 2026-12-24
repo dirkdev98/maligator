@@ -386,7 +386,8 @@ static MalValue mal_node_process_command(MalVm *vm, const MalValue *args, i32 ar
     int stdio_fd[3] = {-1, -1, -1};
     i64 timeout_ms = 0;
     int kill_signal = SIGTERM;
-    usize max_buffer = 1024 * 1024;
+    bool collects_output = kind != MAL_NCP_SPAWN && kind != MAL_NCP_FORK;
+    usize max_buffer = collects_output ? 1024 * 1024 : 0;
     MalValue roots[7] = {mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(),
         mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
@@ -584,17 +585,19 @@ static MalValue mal_node_process_command(MalVm *vm, const MalValue *args, i32 ar
         kill_signal = (int) n;
     }
 
-    if (!mal_ncp_option(vm, opts_val, "maxBuffer", &tmp)) {
-        goto cleanup;
-    }
-    if (!mal_value_is_nil(tmp)) {
-        f64 m = mal_ops_is_number(tmp) ? mal_ops_number_as_f64(tmp) : NAN;
-        if (!(m >= 0)) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
-                "The value of \"options.maxBuffer\" is out of range. It must be a positive number.");
+    if (collects_output) {
+        if (!mal_ncp_option(vm, opts_val, "maxBuffer", &tmp)) {
             goto cleanup;
         }
-        max_buffer = isinf(m) || m >= 1.8e19 ? 0 : (usize) m;
+        if (!mal_value_is_nil(tmp)) {
+            f64 m = mal_ops_is_number(tmp) ? mal_ops_number_as_f64(tmp) : NAN;
+            if (!(m >= 0)) {
+                mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
+                    "The value of \"options.maxBuffer\" is out of range. It must be a positive number.");
+                goto cleanup;
+            }
+            max_buffer = isinf(m) || m >= 1.8e19 ? 0 : (usize) m;
+        }
     }
 
     bool advanced = false;
@@ -1853,7 +1856,11 @@ static void mal_node_child_emit_exit(MalVm *vm, MalNodeChild *child) {
         roots[2] = signal != nullptr ? mal_ncp_string(vm, signal) : mal_value_new_null();
         mal_object_set(mal_value_to_object(object), mal_ncp_name_key(vm, "exitCode"), roots[1]);
         mal_object_set(mal_value_to_object(object), mal_ncp_name_key(vm, "signalCode"), roots[2]);
-        mal_node_child_emit(vm, object, "exit", roots + 1, 2);
+        // Publish the status first so stdin's destroy hook can distinguish exit from an early close.
+        if (!mal_value_is_undefined(child->pipes[0].stream)) {
+            mal_ncp_call_method(vm, child->pipes[0].stream, "destroy", nullptr, 0);
+        }
+        if (vm->completion.kind != MAL_COMPLETION_THROW) mal_node_child_emit(vm, object, "exit", roots + 1, 2);
         if (vm->completion.kind != MAL_COMPLETION_THROW) mal_node_child_flush_stdio(vm, child);
     }
     child->dispatching_exit = false;
@@ -2332,6 +2339,6 @@ void mal_host_install_node_child_process(
             mal_object_set(mal_value_to_object(roots[1]), mal_key_from_value(roots[3]), promisified);
         }
     }
-    mal_node_module_publish(vm, "node:child_process", slots, count, roots[0]);
+    MAL_NODE_MODULE_PUBLISH(vm, "node:child_process", slots, count, roots[0], node_child_process);
     mal_gc_unroot(&root);
 }

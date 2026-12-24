@@ -1064,7 +1064,7 @@ static MalValue rl_write_sequence(MalVm *vm, MalValue stream, const char *sequen
     return result;
 }
 
-static MalValue rl_clear_line(
+MalValue mal_node_readline_clear_line(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) self, (void) nt, (void) callee;
     f64 dir = argc > 1 && mal_ops_is_number(args[1]) ? mal_ops_number_as_f64(args[1]) : 0;
@@ -1072,7 +1072,7 @@ static MalValue rl_clear_line(
         dir < 0 ? "\x1b[1K" : dir > 0 ? "\x1b[0K" : "\x1b[2K", argc > 2 ? args[2] : mal_value_new_undefined());
 }
 
-static MalValue rl_clear_screen_down(
+MalValue mal_node_readline_clear_screen_down(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) self, (void) nt, (void) callee;
     return rl_write_sequence(vm, argc > 0 ? args[0] : mal_value_new_undefined(), "\x1b[0J",
@@ -1083,7 +1083,7 @@ static bool rl_number_is_nan(MalValue value) {
     return mal_ops_is_number(value) && isnan(mal_ops_number_as_f64(value));
 }
 
-static MalValue rl_cursor_to(
+MalValue mal_node_readline_cursor_to(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) self, (void) nt, (void) callee;
     MalValue stream = argc > 0 ? args[0] : mal_value_new_undefined();
@@ -1117,7 +1117,7 @@ static MalValue rl_cursor_to(
     return rl_write_sequence(vm, stream, sequence, callback);
 }
 
-static MalValue rl_move_cursor(
+MalValue mal_node_readline_move_cursor(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) self, (void) nt, (void) callee;
     MalValue stream = argc > 0 ? args[0] : mal_value_new_undefined();
@@ -1638,10 +1638,10 @@ static MalValue rl_build_module(MalVm *vm, bool promises) {
     mal_intrinsic_define_data(vm, module, (const byte *) "Interface", roots[1], RL_VISIBLE);
     rl_define(vm, module, "createInterface", 4, rl_create_interface, promises);
     if (!promises) {
-        mal_intrinsic_define_method_n(vm, module, (const byte *) "clearLine", 3, rl_clear_line);
-        mal_intrinsic_define_method_n(vm, module, (const byte *) "clearScreenDown", 2, rl_clear_screen_down);
-        mal_intrinsic_define_method_n(vm, module, (const byte *) "cursorTo", 4, rl_cursor_to);
-        mal_intrinsic_define_method_n(vm, module, (const byte *) "moveCursor", 4, rl_move_cursor);
+        mal_intrinsic_define_method_n(vm, module, (const byte *) "clearLine", 3, mal_node_readline_clear_line);
+        mal_intrinsic_define_method_n(vm, module, (const byte *) "clearScreenDown", 2, mal_node_readline_clear_screen_down);
+        mal_intrinsic_define_method_n(vm, module, (const byte *) "cursorTo", 4, mal_node_readline_cursor_to);
+        mal_intrinsic_define_method_n(vm, module, (const byte *) "moveCursor", 4, mal_node_readline_move_cursor);
         mal_intrinsic_define_method_n(vm, module, (const byte *) "emitKeypressEvents", 2, rl_emit_keypress_events);
     }
     mal_gc_unroot(&root);
@@ -1654,7 +1654,7 @@ static MalValue rl_promises_module(MalVm *vm) {
     MalValue module = rl_build_module(vm, true);
     MalRootSpan root;
     mal_gc_root(&root, &module, 1);
-    mal_node_module_publish(vm, "node:readline/promises", nullptr, 0, module);
+    MAL_NODE_MODULE_PUBLISH(vm, "node:readline/promises", nullptr, 0, module, node_readline_promises);
     mal_gc_unroot(&root);
     return module;
 }
@@ -1681,6 +1681,6 @@ void mal_host_install_node_readline_promises(
     MalValue module = rl_promises_module(vm);
     MalRootSpan root;
     mal_gc_root(&root, &module, 1);
-    mal_node_module_publish(vm, "node:readline/promises", slots, count, module);
+    MAL_NODE_MODULE_PUBLISH(vm, "node:readline/promises", slots, count, module, node_readline_promises);
     mal_gc_unroot(&root);
 }

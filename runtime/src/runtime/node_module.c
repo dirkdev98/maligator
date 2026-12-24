@@ -91,6 +91,78 @@ void mal_node_module_export(MalVm *vm, const MalHostInstallSlot *slots, i32 coun
     }
 }
 
+static MalValue node_surface_unimplemented(MalVm *vm, MalValue self, const MalValue *args,
+    i32 argc, MalValue new_target, MalValue callee) {
+    (void) self; (void) args; (void) argc; (void) new_target;
+    MalValue message = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
+    mal_node_throw_code_string(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+        mal_value_to_string(message), "ERR_METHOD_NOT_IMPLEMENTED");
+    return MAL_VALUE_UNDEFINED;
+}
+
+static MalValue node_surface_function(MalVm *vm, const MalNodeSurfaceMember *member) {
+    MalValue roots[] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    roots[0] = mal_value_from_string(mal_intrinsic_ascii(vm, member->message));
+    MalNativeFunctionObject *function = mal_native_function_object_new_with_slots_arity(
+        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+        mal_intrinsic_ascii(vm, member->text), member->arity, node_surface_unimplemented, roots, 1);
+    roots[1] = mal_value_from_native_function_object(function);
+    mal_native_function_object_set_constructor(function);
+    mal_native_function_object_set_handles_new_target_prototype(function);
+    roots[2] = mal_value_from_object(mal_intrinsic_new_object(vm));
+    mal_intrinsic_define_data(vm, mal_value_to_object(roots[1]), "prototype", roots[2], MAL_PROPERTY_NONE);
+    mal_intrinsic_define_data(vm, mal_value_to_object(roots[2]), "constructor", roots[1],
+        MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+    mal_gc_unroot(&root);
+    return roots[1];
+}
+
+static MalValue node_surface_value(MalVm *vm, MalObject *owner, const MalNodeSurfaceMember *member) {
+    MalValue alias = MAL_VALUE_UNDEFINED;
+    switch (member->kind) {
+        case MAL_NODE_SURFACE_ALIAS:
+            mal_node_module_lookup(owner, mal_intrinsic_string_key(vm, member->text), &alias);
+            return alias;
+        case MAL_NODE_SURFACE_FUNCTION: return node_surface_function(vm, member);
+        case MAL_NODE_SURFACE_NUMBER: return mal_value_from_f64(member->number);
+        case MAL_NODE_SURFACE_BOOLEAN: return mal_value_new_boolean(member->number != 0);
+        case MAL_NODE_SURFACE_STRING:
+            return mal_value_from_string(mal_intrinsic_ascii(vm, member->text));
+        case MAL_NODE_SURFACE_NULL: return MAL_VALUE_NULL;
+    }
+    __builtin_unreachable();
+}
+
+void mal_node_module_publish_surface(MalVm *vm, const char *id,
+    const MalHostInstallSlot *slots, i32 count, MalValue module,
+    const MalNodeSurfaceMember *members, usize member_count) {
+    MalValue roots[] = {module, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    for (usize i = 0; i < member_count; i++) {
+        const MalNodeSurfaceMember *member = &members[i];
+        roots[1] = module;
+        if (member->owner != nullptr && !mal_node_module_lookup(mal_value_to_object(module),
+                mal_intrinsic_string_key(vm, member->owner), &roots[1])) continue;
+        if (!mal_value_is_object(roots[1])) continue;
+        MalObject *owner = mal_value_to_object(roots[1]);
+        MalKey key = mal_intrinsic_string_key(vm, member->key);
+        MalValue existing;
+        if (mal_object_get_own(owner, key).present || mal_node_module_lookup(owner, key, &existing))
+            continue;
+        roots[2] = node_surface_value(vm, owner, member);
+        if (mal_value_is_undefined(roots[2])) continue;
+        mal_intrinsic_define_data(vm, owner, member->key, roots[2],
+            MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) break;
+    }
+    if (vm->completion.kind != MAL_COMPLETION_THROW)
+        node_module_publish(vm, id, slots, count, module, true);
+    mal_gc_unroot(&root);
+}
+
 bool mal_node_module_install_cached(
     MalVm *vm, const char *id, const MalHostInstallSlot *slots, i32 count) {
     MalValue module = mal_node_module_get_cached(vm, id);

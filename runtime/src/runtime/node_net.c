@@ -3885,7 +3885,7 @@ void mal_host_install_node_net(
     if (mal_node_module_install_cached(vm, "node:net", slots, count)) return;
     MalValue module = vm->intrinsics[MAL_INTRINSIC_NODE_NET_MODULE];
     if (!mal_value_is_undefined(module)) {
-        mal_node_module_publish(vm, "node:net", slots, count, module);
+        MAL_NODE_MODULE_PUBLISH(vm, "node:net", slots, count, module, node_net);
         return;
     }
     mal_host_install_node_stream(vm, nullptr, 0, launch);
@@ -4017,6 +4017,6 @@ void mal_host_install_node_net(
         mal_host_register_macrotask_drain(mal_node_net_drain, nullptr, MAL_HOST_DRAIN_SHARED);
         net_roots_installed = true;
     }
-    mal_node_module_publish(vm, "node:net", slots, count, roots[0]);
+    MAL_NODE_MODULE_PUBLISH(vm, "node:net", slots, count, roots[0], node_net);
     mal_gc_unroot(&root);
 }

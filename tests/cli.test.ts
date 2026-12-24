@@ -14,7 +14,11 @@ import { describe, expect, it } from "vitest";
 import { BUILD_CONFIG_NAME } from "../src/build-config.ts";
 import { CliUsageError, MALIGATOR_VERSION, parseCliArgs } from "../src/cli.ts";
 import { PACK_ABI_VERSION } from "../src/compiler/abi.ts";
-import { PACK_MANIFEST_SCHEMA, PACK_TARGETS } from "../src/driver/pack.ts";
+import {
+	PACK_HOST_IMPORT_SLOTS,
+	PACK_MANIFEST_SCHEMA,
+	PACK_TARGETS,
+} from "../src/driver/pack.ts";
 import { pinnedZigDownload } from "../src/toolchain-fetch.ts";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
@@ -432,6 +436,7 @@ describe("command shell", () => {
 				JSON.stringify({
 					schema: PACK_MANIFEST_SCHEMA,
 					abiVersion: PACK_ABI_VERSION,
+					hostImportSlots: PACK_HOST_IMPORT_SLOTS,
 					target: "aarch64-apple-darwin",
 					identity: "plain",
 					minimumOs: "14.0",

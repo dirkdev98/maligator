@@ -1371,14 +1371,14 @@ static bool node_fs_prepare_fd_write(MalVm *vm, const MalValue *args, i32 argc,
     bool has_position;
     i64 position;
     if (mal_value_is_string(data)) {
-        MalValue encoding = argc > 3 ? args[3] : mal_value_new_undefined();
-        if (!node_fs_write_bytes(vm, data, encoding, &bytes, &length, &owned)
-            || !node_fs_read_position(vm,
-                argc > 2 ? args[2] : mal_value_new_undefined(),
-                &has_position, &position)) {
-            free(owned);
-            return false;
-        }
+        MalValue position_arg = argc > 2 ? args[2] : MAL_VALUE_UNDEFINED;
+        MalValue encoding = argc > 3 && mal_value_is_string(args[3]) ? args[3] : MAL_VALUE_UNDEFINED;
+        f64 number = mal_ops_is_number(position_arg) ? mal_ops_number_as_f64(position_arg) : NAN;
+        // Node's string write binding uses the descriptor's cursor for noninteger offsets.
+        has_position = isfinite(number) && number >= 0 && trunc(number) == number
+            && number <= 9007199254740991.0;
+        position = has_position ? (i64) number : 0;
+        if (!node_fs_write_bytes(vm, data, encoding, &bytes, &length, &owned)) return false;
     } else {
         if (!mal_value_is_typed_array_object(data)
             && !mal_value_is_data_view_object(data)) {
@@ -3631,6 +3631,9 @@ typedef enum NodeFsJobKind {
     NODE_FS_JOB_RM,
     NODE_FS_JOB_RMDIR,
     NODE_FS_JOB_CHMOD,
+#ifdef __APPLE__
+    NODE_FS_JOB_LCHMOD,
+#endif
     NODE_FS_JOB_FCHMOD,
     NODE_FS_JOB_UTIMES,
     NODE_FS_JOB_FUTIMES,
@@ -3766,6 +3769,9 @@ static const char *node_fs_job_syscall(NodeFsJobKind kind) {
         case NODE_FS_JOB_RM: return "rm";
         case NODE_FS_JOB_RMDIR: return "rmdir";
         case NODE_FS_JOB_CHMOD: return "chmod";
+#ifdef __APPLE__
+        case NODE_FS_JOB_LCHMOD: return "lchmod";
+#endif
         case NODE_FS_JOB_FCHMOD: return "fchmod";
         case NODE_FS_JOB_UTIMES: return "utime";
         case NODE_FS_JOB_FUTIMES: return "futime";
@@ -3900,6 +3906,11 @@ static void node_fs_job_run(void *data) {
         case NODE_FS_JOB_CHMOD:
             job->error = mal_posix_fs_chmod(job->path, job->mode);
             return;
+#ifdef __APPLE__
+        case NODE_FS_JOB_LCHMOD:
+            job->error = mal_posix_fs_lchmod(job->path, job->mode);
+            return;
+#endif
         case NODE_FS_JOB_FCHMOD:
             job->error = mal_posix_fs_fchmod(job->fd, job->mode);
             return;
@@ -5537,6 +5548,9 @@ static bool node_fs_job_arguments(MalVm *vm, NodeFsJob *job, MalValue callee,
         case NODE_FS_JOB_RMDIR:
             *callback = optional ? a[1] : a[2];
             return node_fs_job_path(vm, job, a[0]);
+#ifdef __APPLE__
+        case NODE_FS_JOB_LCHMOD:
+#endif
         case NODE_FS_JOB_CHMOD:
             *callback = a[2];
             return node_fs_job_path(vm, job, a[0]) && node_fs_mode(vm, a[1], &job->mode);
@@ -7733,6 +7747,10 @@ static const struct {
     {"rm", 3, NODE_FS_JOB_RM, false},
     {"rmdir", 3, NODE_FS_JOB_RMDIR, false},
     {"chmod", 3, NODE_FS_JOB_CHMOD, false},
+#ifdef __APPLE__
+    {"lchmod", 3, NODE_FS_JOB_LCHMOD, false},
+    {"lchmodSync", 2, NODE_FS_JOB_LCHMOD, true},
+#endif
     {"fchmod", 3, NODE_FS_JOB_FCHMOD, false},
     {"utimes", 4, NODE_FS_JOB_UTIMES, false},
     {"futimes", 4, NODE_FS_JOB_FUTIMES, false},
@@ -8825,6 +8843,9 @@ static bool node_fs_ensure_operations(MalVm *vm) {
     // The full installer fills the stream entries in place to preserve export order.
     static const char *names[] = {
         "Dir", "Dirent", "ReadStream", "WriteStream", "createWriteStream", "opendir",
+#ifdef __APPLE__
+        "lchmod", "lchmodSync",
+#endif
         "opendirSync", "readv", "readvSync", "statfs", "writev", "writevSync",
         "Stats", "access", "accessSync", "appendFile", "appendFileSync", "chmod", "chmodSync",
         "chown", "chownSync", "close", "closeSync", "copyFile", "copyFileSync", "cp", "cpSync",
@@ -9087,8 +9108,8 @@ void mal_host_install_node_fs(
         // Capture the implementations before public export mutation can replace them.
         mal_host_install_node_fs_promises(vm, nullptr, 0, launch);
         if (vm->completion.kind == MAL_COMPLETION_THROW) return;
-        mal_node_module_publish(vm, "node:fs", slots, count,
-            vm->intrinsics[MAL_INTRINSIC_NODE_FS_MODULE]);
+        MAL_NODE_MODULE_PUBLISH(vm, "node:fs", slots, count,
+            vm->intrinsics[MAL_INTRINSIC_NODE_FS_MODULE], node_fs);
     }
     node_fs_install_promises_slots(vm, slots, count);
 }
@@ -9213,6 +9234,9 @@ static void node_fs_promises_install(MalVm *vm, const MalHostInstallSlot *slots,
     } jobs[] = {
         {"appendFile", 3, NODE_FS_JOB_WRITE, write_flags | MAL_POSIX_OPEN_APPEND},
         {"chmod", 2, NODE_FS_JOB_CHMOD, 0},
+#ifdef __APPLE__
+        {"lchmod", 2, NODE_FS_JOB_LCHMOD, 0},
+#endif
         {"link", 2, NODE_FS_JOB_LINK, 0},
         {"lstat", 1, NODE_FS_JOB_LSTAT, 0},
         {"mkdir", 2, NODE_FS_JOB_MKDIR, 0},
@@ -9302,7 +9326,7 @@ static void node_fs_promises_install(MalVm *vm, const MalHostInstallSlot *slots,
         NODE_FS_VISIBLE);
 
     vm->intrinsics[MAL_INTRINSIC_NODE_FS_PROMISES_MODULE] = roots[PROMISES];
-    mal_node_module_publish(vm, "node:fs/promises", slots, count, roots[PROMISES]);
+    MAL_NODE_MODULE_PUBLISH(vm, "node:fs/promises", slots, count, roots[PROMISES], node_fs_promises);
 done:
     mal_gc_unroot(&root);
 }

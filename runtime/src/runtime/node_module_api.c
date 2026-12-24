@@ -1585,5 +1585,5 @@ void mal_host_install_node_module(
         mal_host_install_import_meta(vm, nullptr, 0, launch);
         mal_gc_unroot(&root);
     }
-    mal_node_module_publish(vm, "node:module", slots, count, module);
+    MAL_NODE_MODULE_PUBLISH(vm, "node:module", slots, count, module, node_module);
 }

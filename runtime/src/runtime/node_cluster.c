@@ -79,6 +79,6 @@ void mal_host_install_node_cluster(
         mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]),
             (const byte *) names[i], values[i], CLUSTER_VISIBLE);
     }
-    mal_node_module_publish(vm, "node:cluster", slots, count, roots[0]);
+    MAL_NODE_MODULE_PUBLISH(vm, "node:cluster", slots, count, roots[0], node_cluster);
     mal_gc_unroot(&root);
 }

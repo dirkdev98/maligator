@@ -2810,7 +2810,7 @@ void mal_host_install_node_util(
     }
 
     mal_node_module_publish(vm, "node:util/types", nullptr, 0, values[types_index]);
-    mal_node_module_publish(vm, "node:util", slots, count, values[namespace_index]);
+    MAL_NODE_MODULE_PUBLISH(vm, "node:util", slots, count, values[namespace_index], node_util);
     mal_gc_unroot(&root);
 }
 

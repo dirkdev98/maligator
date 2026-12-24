@@ -3041,6 +3041,6 @@ void mal_host_install_node_sqlite(
     vm->intrinsics[MAL_INTRINSIC_NODE_SQLITE_STATEMENT_CONSTRUCTOR] =
         roots[3];
     vm->intrinsics[MAL_INTRINSIC_NODE_SQLITE_MODULE] = roots[4];
-    mal_node_module_publish(vm, "node:sqlite", slots, count, roots[4]);
+    MAL_NODE_MODULE_PUBLISH(vm, "node:sqlite", slots, count, roots[4], node_sqlite);
     mal_gc_unroot(&root);
 }

@@ -47,6 +47,6 @@ void mal_host_install_node_domain(
             (const byte *) names[i], values[i],
             MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
     }
-    mal_node_module_publish(vm, "node:domain", slots, count, roots[0]);
+    MAL_NODE_MODULE_PUBLISH(vm, "node:domain", slots, count, roots[0], node_domain);
     mal_gc_unroot(&root);
 }

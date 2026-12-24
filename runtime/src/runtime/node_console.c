@@ -9,5 +9,5 @@ void mal_host_install_node_console(
     (void) launch;
     if (mal_node_module_install_cached(vm, "node:console", slots, count)) return;
     mal_builtin_console_install_class(vm);
-    mal_node_module_publish(vm, "node:console", slots, count, vm->intrinsics[MAL_INTRINSIC_CONSOLE]);
+    MAL_NODE_MODULE_PUBLISH(vm, "node:console", slots, count, vm->intrinsics[MAL_INTRINSIC_CONSOLE], node_console);
 }

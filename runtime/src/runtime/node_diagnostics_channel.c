@@ -775,5 +775,5 @@ void mal_host_install_node_diagnostics_channel(
         vm->intrinsics[MAL_INTRINSIC_NODE_DIAGNOSTICS_CHANNEL_MODULE] = module;
         mal_gc_unroot(&root);
     }
-    mal_node_module_publish(vm, "node:diagnostics_channel", slots, count, module);
+    MAL_NODE_MODULE_PUBLISH(vm, "node:diagnostics_channel", slots, count, module, node_diagnostics_channel);
 }

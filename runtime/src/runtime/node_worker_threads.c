@@ -179,5 +179,5 @@ void mal_host_install_node_worker_threads(
         }
         mal_gc_unroot(&root);
     }
-    mal_node_module_publish(vm, "node:worker_threads", slots, count, module);
+    MAL_NODE_MODULE_PUBLISH(vm, "node:worker_threads", slots, count, module, node_worker_threads);
 }

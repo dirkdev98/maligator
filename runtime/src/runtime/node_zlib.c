@@ -1795,14 +1795,25 @@ static void zlib_install(
         {"ZSTD_CLEVEL_DEFAULT", 3},
     };
     for (usize i = 0; i < countof(constants); i++) {
-        mal_intrinsic_define_data(
-            vm, mal_value_to_object(roots[CONSTANTS]), (const byte *) constants[i].name,
-            mal_value_from_f64(constants[i].value), MAL_PROPERTY_ENUMERABLE);
+        const byte *name = (const byte *) constants[i].name;
+        MalValue value = mal_value_from_f64(constants[i].value);
+        mal_intrinsic_define_data(vm, mal_value_to_object(roots[CONSTANTS]), name,
+            value, MAL_PROPERTY_ENUMERABLE);
     }
     for (usize i = 0; i < countof(zlib_zstd_errors); i++) {
-        mal_intrinsic_define_data(
-            vm, mal_value_to_object(roots[CONSTANTS]), (const byte *) zlib_zstd_errors[i].name,
-            mal_value_from_i32((i32) zlib_zstd_errors[i].code), MAL_PROPERTY_ENUMERABLE);
+        const byte *name = (const byte *) zlib_zstd_errors[i].name;
+        MalValue value = mal_value_from_i32((i32) zlib_zstd_errors[i].code);
+        mal_intrinsic_define_data(vm, mal_value_to_object(roots[CONSTANTS]), name,
+            value, MAL_PROPERTY_ENUMERABLE);
+    }
+    static const char *const root_constant_names[] = MAL_NODE_ZLIB_ROOT_CONSTANTS;
+    for (usize i = 0; i < countof(root_constant_names); i++) {
+        const char *name = root_constant_names[i];
+        MalPropertyLookup constant = mal_object_get_own(mal_value_to_object(roots[CONSTANTS]),
+            mal_intrinsic_string_key(vm, name));
+        if (constant.present)
+            mal_intrinsic_define_data(vm, mal_value_to_object(roots[MODULE]), name,
+                constant.desc.value, MAL_PROPERTY_NONE);
     }
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[MODULE]), (const byte *) "constants",
         roots[CONSTANTS], ZLIB_VISIBLE);
@@ -1835,7 +1846,7 @@ static void zlib_install(
         mal_node_module_export(vm, slots, count, roots[MODULE]);
     } else {
         vm->intrinsics[MAL_INTRINSIC_NODE_ZLIB_MODULE] = roots[MODULE];
-        mal_node_module_publish(vm, "node:zlib", slots, count, roots[MODULE]);
+        MAL_NODE_MODULE_PUBLISH(vm, "node:zlib", slots, count, roots[MODULE], node_zlib);
     }
     mal_gc_unroot(&root);
 }

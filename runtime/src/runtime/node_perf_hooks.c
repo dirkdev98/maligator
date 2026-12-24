@@ -1604,7 +1604,7 @@ void mal_host_install_node_perf_hooks(
     (void) launch;
     MalValue cached = vm->intrinsics[MAL_INTRINSIC_NODE_PERF_HOOKS_MODULE];
     if (!mal_value_is_undefined(cached)) {
-        mal_node_module_publish(vm, "node:perf_hooks", slots, count, cached);
+        MAL_NODE_MODULE_PUBLISH(vm, "node:perf_hooks", slots, count, cached, node_perf_hooks);
         return;
     }
     if (node_perf_hooks_origin_ns == 0) {
@@ -1781,6 +1781,6 @@ void mal_host_install_node_perf_hooks(
     vm->intrinsics[MAL_INTRINSIC_NODE_PERF_HOOKS_MODULE] = roots[0];
     vm->mark_resource_timing = perf_mark_fetch;
     node_perf_hooks_define_globals(vm, roots[0]);
-    mal_node_module_publish(vm, "node:perf_hooks", slots, count, roots[0]);
+    MAL_NODE_MODULE_PUBLISH(vm, "node:perf_hooks", slots, count, roots[0], node_perf_hooks);
     mal_gc_unroot(&root);
 }

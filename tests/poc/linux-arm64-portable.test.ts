@@ -5,7 +5,11 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { maligatorBuildDirectory } from "../../src/cache-root.ts";
 import { PACK_ABI_VERSION } from "../../src/compiler/abi.ts";
 import { EM_AARCH64, EM_X86_64 } from "../../src/compiler/elf.ts";
-import { PACK_MANIFEST_SCHEMA, readPack } from "../../src/driver/pack.ts";
+import {
+	PACK_HOST_IMPORT_SLOTS,
+	PACK_MANIFEST_SCHEMA,
+	readPack,
+} from "../../src/driver/pack.ts";
 import { prepareLinuxPack } from "../../src/runtime-pack/prepare.ts";
 import { prepareRunner, runnerForImage } from "../../src/runtime-pack/runner.ts";
 import { ProgramHarness, preparedPack } from "../compiler/program.ts";
@@ -67,6 +71,7 @@ test.each([
 			JSON.stringify({
 				schema: PACK_MANIFEST_SCHEMA,
 				abiVersion: PACK_ABI_VERSION,
+				hostImportSlots: PACK_HOST_IMPORT_SLOTS,
 				target,
 				glibc,
 				cpu,

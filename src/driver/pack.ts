@@ -3,6 +3,7 @@ import { readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
 import type { SanitizerMode } from "../build-flags.ts";
 import { PACK_ABI_VERSION } from "../compiler/abi.ts";
+import { HOST_IMPORTS } from "../compiler/node-host.ts";
 import { DamagedPackError } from "../runtime-package.ts";
 import { runtimeTarget } from "../runtime-target.ts";
 import {
@@ -38,6 +39,11 @@ export function linuxPackBaseline(target: LinuxPackTarget): {
 }
 
 export const PACK_MANIFEST_SCHEMA = 5;
+
+/** Compiled code reads a host import by its number, which a pack's installers fill in. */
+export const PACK_HOST_IMPORT_SLOTS = createHash("sha256")
+	.update(JSON.stringify(HOST_IMPORTS))
+	.digest("hex");
 
 /**
  * The headers C bindings compile against, in a directory of their own: a binding that
@@ -90,6 +96,8 @@ export interface PackManifest extends PackRecipe {
 	readonly realmsEnabled?: boolean;
 	readonly schema: typeof PACK_MANIFEST_SCHEMA;
 	readonly abiVersion: typeof PACK_ABI_VERSION;
+	/** `PACK_HOST_IMPORT_SLOTS` of the sources that the pack was compiled from. */
+	readonly hostImportSlots: string;
 	readonly target: PackTarget;
 	readonly identity: string;
 	/**
@@ -234,6 +242,10 @@ function parsePackManifest(
 			`${file}: not a runtime pack manifest with schema ${PACK_MANIFEST_SCHEMA} and ABI version ${PACK_ABI_VERSION} for ${PACK_TARGETS.join(" or ")}`,
 		);
 	}
+	if (pack.hostImportSlots !== PACK_HOST_IMPORT_SLOTS)
+		throw new Error(
+			`${file}: this runtime was built for another set of Node.js imports than this compiler uses`,
+		);
 	if (pack.target !== "aarch64-apple-darwin") {
 		const { glibc, cpu } = linuxPackBaseline(pack.target);
 		if (pack.glibc !== glibc || pack.cpu !== cpu)
@@ -380,6 +392,7 @@ function isRuntimePack(value: unknown): value is DarwinPackManifest | LinuxPackM
 		pack === null ||
 		pack.schema !== PACK_MANIFEST_SCHEMA ||
 		pack.abiVersion !== PACK_ABI_VERSION ||
+		typeof pack.hostImportSlots !== "string" ||
 		typeof pack.identity !== "string" ||
 		(pack.sanitizer !== undefined &&
 			!supportsPackSanitizer(pack.target, pack.sanitizer)) ||

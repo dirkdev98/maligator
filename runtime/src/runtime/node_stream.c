@@ -12931,7 +12931,7 @@ static const MalIntrinsic stream_prototype_slots[] = {
 
 static void stream_install_exports(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count) {
-    mal_node_module_publish(vm, "node:stream", slots, count, vm->intrinsics[MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR]);
+    MAL_NODE_MODULE_PUBLISH(vm, "node:stream", slots, count, vm->intrinsics[MAL_INTRINSIC_NODE_STREAM_CONSTRUCTOR], node_stream);
 }
 
 void mal_host_install_node_stream(
@@ -12990,6 +12990,7 @@ void mal_host_install_node_stream(
     roots[14] = stream_constructor_value(
         vm, "PassThrough", stream_pass_through_constructor, roots[13], nullptr, 0);
 
+    mal_object_set_prototype(mal_value_to_object(roots[7]), mal_value_to_object(roots[0]));
     mal_object_set_prototype(mal_value_to_object(roots[8]), mal_value_to_object(roots[7]));
     mal_object_set_prototype(mal_value_to_object(roots[9]), mal_value_to_object(roots[7]));
     mal_object_set_prototype(mal_value_to_object(roots[10]), mal_value_to_object(roots[8]));
@@ -13491,6 +13492,6 @@ void mal_host_install_node_stream_web(
         mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), (const byte *) names[i],
                                   value, STREAM_VISIBLE);
     }
-    mal_node_module_publish(vm, "node:stream/web", slots, count, roots[0]);
+    MAL_NODE_MODULE_PUBLISH(vm, "node:stream/web", slots, count, roots[0], node_stream_web);
     mal_gc_unroot(&root);
 }

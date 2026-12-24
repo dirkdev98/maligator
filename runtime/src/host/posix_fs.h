@@ -133,6 +133,9 @@ int mal_posix_fs_unlink(const char *path);
 
 /* Replace one filesystem entry's POSIX mode bits. */
 int mal_posix_fs_chmod(const char *path, u32 mode);
+#ifdef __APPLE__
+int mal_posix_fs_lchmod(const char *path, u32 mode);
+#endif
 
 /* Write all bytes to an open descriptor. Returns 0 or an errno. */
 int mal_posix_fs_write_fd(int fd, const byte *data, usize len, usize *written);

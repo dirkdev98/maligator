@@ -3067,7 +3067,9 @@ static MalValue mal_poc_require_commonjs(MalVm *vm, MalValue wrapper, MalValue p
     return result;
 }
 
-static MalValue mal_poc_require_module(MalVm *vm, MalValue namespace, MalValue path, MalValue parent);
+static MalValue mal_poc_source_builtin_namespace(MalVm *vm, MalString *name);
+static MalValue mal_poc_require_module(MalVm *vm, MalValue namespace, MalValue path, MalValue parent,
+    bool source_builtin);
 
 static MalValue mal_poc_require_callback(MalVm *vm, MalValue receiver, const MalValue *args,
     i32 argc, MalValue nt, MalValue callee) {
@@ -3087,8 +3089,10 @@ static MalValue mal_poc_require_callback(MalVm *vm, MalValue receiver, const Mal
             MalValue paths = mal_native_function_object_get_slot(require, 2);
             MalPropertyLookup path = mal_value_is_object(paths)
                 ? mal_object_get_own(mal_value_to_object(paths), key) : (MalPropertyLookup) {0};
+            bool source_builtin = mal_poc_source_builtin_namespace(vm, mal_value_to_string(args[0]))
+                == found.desc.value;
             return mal_poc_require_module(vm, found.desc.value, path.present ? path.desc.value : MAL_VALUE_UNDEFINED,
-                mal_native_function_object_get_slot(require, 1));
+                mal_native_function_object_get_slot(require, 1), source_builtin);
         }
         if (!mal_value_is_function_object(found.desc.value)) return found.desc.value;
         // The dispatcher's callee root owns the edge table and the selected wrapper.
@@ -3184,7 +3188,7 @@ static MalValue mal_poc_created_require_load(MalVm *vm, MalValue receiver, const
     MalNativeFunctionObject *load = mal_value_to_native_function_object(callee);
     MalValue wrapper = mal_native_function_object_get_slot(load, 0);
     return mal_value_is_module_namespace_object(wrapper)
-        ? mal_poc_require_module(vm, wrapper, mal_native_function_object_get_slot(load, 1), receiver)
+        ? mal_poc_require_module(vm, wrapper, mal_native_function_object_get_slot(load, 1), receiver, false)
         : mal_poc_require_commonjs(vm, wrapper, receiver);
 }
 
@@ -3793,7 +3797,8 @@ enum { MAL_POC_REQUIRE_NAMESPACE, MAL_POC_REQUIRE_PATH, MAL_POC_REQUIRE_PARENT,
  * Every later require returns that same value; a failed evaluation throws its
  * error again. `path` names the module in errors.
  */
-static MalValue mal_poc_require_module(MalVm *vm, MalValue namespace, MalValue path, MalValue parent) {
+static MalValue mal_poc_require_module(MalVm *vm, MalValue namespace, MalValue path, MalValue parent,
+    bool source_builtin) {
     i32 module = mal_poc_module_graph(vm) && mal_value_is_string(path) ? mal_poc_loaded_module(vm, namespace) : -1;
     if (module < 0) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid module graph");
@@ -3827,7 +3832,7 @@ static MalValue mal_poc_require_module(MalVm *vm, MalValue namespace, MalValue p
     if (vm->completion.kind == MAL_COMPLETION_THROW) goto end;
 
     MalModuleNamespaceObject *ns = mal_value_to_module_namespace_object(roots[MAL_POC_REQUIRE_NAMESPACE]);
-    MalString *exports_name = mal_intrinsic_ascii(vm, "module.exports");
+    MalString *exports_name = mal_intrinsic_ascii(vm, source_builtin ? "default" : "module.exports");
     MalString *marker = mal_intrinsic_ascii(vm, "__esModule");
     if (mal_poc_namespace_exports(ns, exports_name)) {
         if (!mal_vm_get_property(vm, roots[MAL_POC_REQUIRE_NAMESPACE],
@@ -3852,18 +3857,18 @@ end:
     return vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : roots[MAL_POC_REQUIRE_RESULT];
 }
 
-/* A source built-in exports "module.exports", which require returns as Node returns a built-in's exports. */
+/* A source built-in's default export is its CommonJS value. */
 static MalValue mal_poc_source_builtin(MalVm *vm, MalString *name) {
     MalValue namespace = mal_poc_source_builtin_namespace(vm, name);
     if (!mal_value_is_undefined(namespace))
-        return mal_poc_require_module(vm, namespace, mal_value_from_string(name), MAL_VALUE_UNDEFINED);
+        return mal_poc_require_module(vm, namespace, mal_value_from_string(name), MAL_VALUE_UNDEFINED, true);
 #if MAL_REALMS
     namespace = mal_poc_prepared_builtin(vm, name);
     if (!mal_value_is_undefined(namespace)) {
         MalValue exports = MAL_VALUE_UNDEFINED;
         MalRootSpan root;
         mal_gc_root(&root, &namespace, 1);
-        (void) mal_vm_get_property(vm, namespace, mal_intrinsic_string_key(vm, (const byte *) "module.exports"), &exports);
+        (void) mal_vm_get_property(vm, namespace, mal_intrinsic_string_key(vm, (const byte *) "default"), &exports);
         mal_gc_unroot(&root);
         return exports;
     }

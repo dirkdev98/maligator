@@ -1975,5 +1975,5 @@ void mal_host_install_node_url(
         vm->intrinsics[MAL_INTRINSIC_NODE_URL_MODULE] = value;
         mal_gc_unroot(&root);
     }
-    mal_node_module_publish(vm, "node:url", slots, count, value);
+    MAL_NODE_MODULE_PUBLISH(vm, "node:url", slots, count, value, node_url);
 }

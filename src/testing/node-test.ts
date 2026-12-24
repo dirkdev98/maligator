@@ -1,5 +1,20 @@
 import assert from "node:assert";
 import process from "node:process";
+import {
+	describeExpectFailure,
+	expectFailure,
+	getTestContext,
+	run,
+} from "./node-test-surface.generated.ts";
+
+export {
+	assert,
+	expectFailure,
+	getTestContext,
+	mock,
+	run,
+	snapshot,
+} from "./node-test-surface.generated.ts";
 
 interface TestOptions {
 	name?: string;
@@ -383,15 +398,15 @@ export function afterEach(callback: Callback, options?: unknown): void {
 
 function decorate(register: typeof registerTest) {
 	return Object.assign(register, {
-		skip(name?: unknown, options?: unknown, fn?: unknown): Promise<void> {
+		skip(this: void, name?: unknown, options?: unknown, fn?: unknown): Promise<void> {
 			const record = argumentsFor(name, options, fn);
 			return register(record.name, { ...record.options, skip: true }, record.fn);
 		},
-		todo(name?: unknown, options?: unknown, fn?: unknown): Promise<void> {
+		todo(this: void, name?: unknown, options?: unknown, fn?: unknown): Promise<void> {
 			const record = argumentsFor(name, options, fn);
 			return register(record.name, { ...record.options, todo: true }, record.fn);
 		},
-		only(): never {
+		only(this: void): never {
 			throw unsupported("exclusive test selection");
 		},
 	});
@@ -401,6 +416,21 @@ export const test = decorate(registerTest);
 export const describe = decorate(registerSuite);
 export const it = test;
 export const suite = describe;
-Object.assign(test, { test, it, describe, suite, before, after, beforeEach, afterEach });
+const { only, skip, todo } = test;
+export { only, skip, todo };
+Object.assign(describe, { expectFailure: describeExpectFailure });
+Object.assign(test, {
+	test,
+	it,
+	describe,
+	suite,
+	before,
+	after,
+	beforeEach,
+	afterEach,
+	expectFailure,
+	getTestContext,
+	run,
+});
 // oxlint-disable-next-line import/no-default-export -- node:test requires a callable default export.
-export { test as default, test as "module.exports" };
+export { test as default };

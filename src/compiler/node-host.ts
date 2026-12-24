@@ -5,31 +5,13 @@ import {
 	NODE_PREFIX_ONLY_MODULES,
 	SOURCE_NODE_MODULES,
 } from "../../contracts/runtime/host-modules.ts";
+import {
+	NODE_SURFACE_NAMES,
+	NODE_SURFACE_UNAVAILABLE,
+} from "../../contracts/runtime/node-surface-names.generated.ts";
+import type { NodeSurfacePlatform } from "../../contracts/runtime/node-surface-names.generated.ts";
+export type { NodeSurfacePlatform };
 import { lookupPlatformModule } from "../platform/catalog.ts";
-
-const assertExports = [
-	"Assert",
-	"AssertionError",
-	"deepEqual",
-	"deepStrictEqual",
-	"doesNotMatch",
-	"doesNotReject",
-	"doesNotThrow",
-	"equal",
-	"fail",
-	"ifError",
-	"match",
-	"notDeepEqual",
-	"notDeepStrictEqual",
-	"notEqual",
-	"notStrictEqual",
-	"ok",
-	"partialDeepStrictEqual",
-	"rejects",
-	"strict",
-	"strictEqual",
-	"throws",
-] as const;
 
 /**
  * Rows every Node module needs. Their native code returns BigInts, Maps and Sets and
@@ -63,178 +45,30 @@ function nativeModule(
 	return {
 		specifier,
 		installer: module.installer.slice("mal_host_install_".length),
-		named: module.named,
+		named: NODE_SURFACE_NAMES[specifier] ?? [],
 		deferredInPortableRunner: true,
 		...options,
 	};
 }
 
 const nodeModulesBeforeWorkers: ReadonlyArray<NodeHostModule> = [
-	{ specifier: "node:assert", installer: "node_assert", named: assertExports },
-	{
-		specifier: "node:assert/strict",
-		installer: "node_assert_strict",
-		named: assertExports,
-	},
-	{
-		specifier: "node:events",
-		installer: "node_events",
-		named: [
-			"EventEmitter",
-			"EventEmitterAsyncResource",
-			"addAbortListener",
-			"captureRejectionSymbol",
-			"captureRejections",
-			"defaultMaxListeners",
-			"errorMonitor",
-			"getEventListeners",
-			"getMaxListeners",
-			"init",
-			"listenerCount",
-			"on",
-			"once",
-			"setMaxListeners",
-			"usingDomains",
-		],
-	},
-	{
-		specifier: "node:buffer",
-		installer: "node_buffer",
-		named: [
-			"Blob",
-			"Buffer",
-			"File",
-			"INSPECT_MAX_BYTES",
-			"atob",
-			"btoa",
-			"constants",
-			"isAscii",
-			"isUtf8",
-			"kMaxLength",
-			"kStringMaxLength",
-			"resolveObjectURL",
-			"transcode",
-		],
-		webFetch: true,
-	},
-	{
-		specifier: "node:util",
-		installer: "node_util",
-		named: [
-			"MIMEParams",
-			"MIMEType",
-			"TextDecoder",
-			"TextEncoder",
-			"_extend",
-			"aborted",
-			"callbackify",
-			"convertProcessSignalToExitCode",
-			"debounce",
-			"debug",
-			"debuglog",
-			"deprecate",
-			"diff",
-			"format",
-			"formatWithOptions",
-			"getCallSites",
-			"getSystemErrorMap",
-			"getSystemErrorMessage",
-			"getSystemErrorName",
-			"inherits",
-			"inspect",
-			"isArray",
-			"isDeepStrictEqual",
-			"isPartialDeepStrictEqual",
-			"markPromiseAsHandled",
-			"parseArgs",
-			"parseEnv",
-			"promisify",
-			"stripVTControlCharacters",
-			"styleText",
-			"toUSVString",
-			"transferableAbortController",
-			"transferableAbortSignal",
-			"types",
-		],
-	},
-	{
-		specifier: "node:http",
-		installer: "node_http",
-		named: [
-			"Agent",
-			"ClientRequest",
-			"CloseEvent",
-			"IncomingMessage",
-			"METHODS",
-			"MessageEvent",
-			"OutgoingMessage",
-			"STATUS_CODES",
-			"Server",
-			"ServerResponse",
-			"WebSocket",
-			"createServer",
-			"get",
-			"globalAgent",
-			"isValidHeaderName",
-			"isValidHeaderValue",
-			"maxHeaderSize",
-			"request",
-			"setMaxIdleHTTPParsers",
-			"validateHeaderName",
-			"validateHeaderValue",
-		],
+	nativeModule("node:assert", { deferredInPortableRunner: false }),
+	nativeModule("node:assert/strict", { deferredInPortableRunner: false }),
+	nativeModule("node:events", { deferredInPortableRunner: false }),
+	nativeModule("node:buffer", { deferredInPortableRunner: false, webFetch: true }),
+	nativeModule("node:util", { deferredInPortableRunner: false }),
+	nativeModule("node:http", {
+		deferredInPortableRunner: false,
 		needsHost: true,
 		webFetch: true,
 		webURL: true,
-	},
-	{
-		specifier: "node:net",
-		installer: "node_net",
-		named: [
-			"BlockList",
-			"Server",
-			"Socket",
-			"connect",
-			"createConnection",
-			"createServer",
-			"getDefaultAutoSelectFamily",
-			"getDefaultAutoSelectFamilyAttemptTimeout",
-			"isIP",
-			"isIPv4",
-			"isIPv6",
-			"setDefaultAutoSelectFamily",
-			"setDefaultAutoSelectFamilyAttemptTimeout",
-		],
-		needsHost: true,
-	},
-	{
-		specifier: "node:stream",
-		installer: "node_stream",
-		named: [
-			"Duplex",
-			"PassThrough",
-			"Readable",
-			"Stream",
-			"Transform",
-			"Writable",
-			"addAbortSignal",
-			"compose",
-			"destroy",
-			"duplexPair",
-			"finished",
-			"getDefaultHighWaterMark",
-			"isDestroyed",
-			"isDisturbed",
-			"isErrored",
-			"isReadable",
-			"isWritable",
-			"pipeline",
-			"promises",
-			"setDefaultHighWaterMark",
-		],
+	}),
+	nativeModule("node:net", { deferredInPortableRunner: false, needsHost: true }),
+	nativeModule("node:stream", {
+		deferredInPortableRunner: false,
 		needsHost: true,
 		webStreams: true,
-	},
+	}),
 	nativeModule("node:zlib", {
 		needsHost: true,
 		webStreams: true,
@@ -400,81 +234,10 @@ export const PLATFORM_HOST_MODULES: ReadonlyArray<NodeHostModule> = [
 	platformModule("maligator:internal/http2"),
 ];
 
-/**
- * `node:process` exports what Node 26 exports from it and the runtime's `process`
- * defines; Node's underscore-prefixed internals stay unexported. Like Node, the
- * bindings hold the values `process` had when the module was installed.
- */
-export const PROCESS_HOST_MODULE: NodeHostModule = {
-	specifier: "node:process",
-	installer: "process",
-	named: [
-		"abort",
-		"allowedNodeEnvironmentFlags",
-		"arch",
-		"argv",
-		"argv0",
-		"availableMemory",
-		"binding",
-		"chdir",
-		"config",
-		"constrainedMemory",
-		"cpuUsage",
-		"cwd",
-		"debugPort",
-		"dlopen",
-		"domain",
-		"emitWarning",
-		"env",
-		"execArgv",
-		"execPath",
-		"execve",
-		"exit",
-		"exitCode",
-		"features",
-		"getActiveResourcesInfo",
-		"getBuiltinModule",
-		"getegid",
-		"geteuid",
-		"getgid",
-		"getgroups",
-		"getuid",
-		"hasUncaughtExceptionCaptureCallback",
-		"hrtime",
-		"initgroups",
-		"kill",
-		"loadEnvFile",
-		"memoryUsage",
-		"moduleLoadList",
-		"nextTick",
-		"pid",
-		"platform",
-		"ppid",
-		"reallyExit",
-		"ref",
-		"release",
-		"report",
-		"resourceUsage",
-		"setSourceMapsEnabled",
-		"setUncaughtExceptionCaptureCallback",
-		"setegid",
-		"seteuid",
-		"setgid",
-		"setgroups",
-		"setuid",
-		"sourceMapsEnabled",
-		"stderr",
-		"stdin",
-		"stdout",
-		"threadCpuUsage",
-		"title",
-		"umask",
-		"unref",
-		"uptime",
-		"version",
-		"versions",
-	],
-};
+/** The process installer also provides the realm's `process` global. */
+export const PROCESS_HOST_MODULE = nativeModule("node:process", {
+	deferredInPortableRunner: false,
+});
 
 export const HOST_IMPORTS = [
 	...[
@@ -512,6 +275,19 @@ for (const [slot, { specifier, imported }] of HOST_IMPORTS.entries()) {
 
 export function hostImportSlot(specifier: string, imported: string): number {
 	return hostImportSlots.get(specifier)?.get(imported) ?? -1;
+}
+
+export function hostImportForPlatform(
+	specifier: string,
+	imported: string,
+	platform: NodeSurfacePlatform | undefined,
+): number {
+	if (
+		platform !== undefined &&
+		NODE_SURFACE_UNAVAILABLE[platform][specifier]?.includes(imported)
+	)
+		return -1;
+	return hostImportSlot(specifier, imported);
 }
 
 export function hostImportKey(specifier: string, imported: string): string {

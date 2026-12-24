@@ -178,7 +178,12 @@ import type {
 import { LostJob, SCHEDULER_FAULTS, Scheduler } from "./pool.ts";
 import type { JobPlacement, JobResult, SchedulePolicy, SchedulerFault } from "./pool.ts";
 import { bucketRecords } from "./portable.ts";
-import { inputsDigest, keepsCalls, OUTPUT_FAULTS } from "./protocol.ts";
+import {
+	inputsDigest,
+	keepsCalls,
+	OUTPUT_FAULTS,
+	nodeSurfacePlatform,
+} from "./protocol.ts";
 import type {
 	CompileRequest,
 	FamilyOutput,
@@ -969,9 +974,14 @@ export async function build(
 				: undefined;
 		store ??= makeStore(staged);
 		const scheduler = active.scheduler(options, staged);
+		const platformCompiler = recordKey(
+			producer,
+			"node-platform",
+			nodeSurfacePlatform(product.request) ?? "portable",
+		);
 		const primordialCompiler = product.request.mutablePrimordials
-			? recordKey(producer, "primordials", "mutable")
-			: producer;
+			? recordKey(platformCompiler, "primordials", "mutable")
+			: platformCompiler;
 		const evalCompiler =
 			product.request.evalPolicy !== undefined
 				? recordKey(primordialCompiler, "eval", product.request.evalPolicy)
@@ -2684,11 +2694,11 @@ class BuildRun {
 	): string | undefined {
 		const aliases = this.#aliasesOfRole(node.path, node.role);
 		if (require !== undefined) {
+			const request = aliases.reported(require);
+			const builtin = sourceNodeModule(request.target);
+			if (builtin !== undefined) return libraryModule(builtin);
 			const base = createdRequirePath(node.path, createdRequireBase);
-			const file =
-				base === undefined
-					? undefined
-					: this.#locateRequired(base, aliases.reported(require));
+			const file = base === undefined ? undefined : this.#locateRequired(base, request);
 			return file === undefined ? undefined : this.#importedId(node, file);
 		}
 		if (at.specifier === PROCESS_MODULE) return PROCESS_MODULE;

@@ -45,6 +45,7 @@
 #include "node_events.h"
 #include "node_buffer.h"
 #include "node_module.h"
+#include "node_tty.h"
 #include "workers.h"
 #include "object.h"
 #include "object_ops.h"
@@ -803,139 +804,6 @@ static MalValue mal_process_get_report(
     return result;
 }
 
-static MalValue mal_process_stdio_complete(
-    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
-    (void) self; (void) args; (void) argc; (void) nt;
-    MalNativeFunctionObject *task = mal_value_to_native_function_object(callee);
-    MalValue callback = mal_native_function_object_get_slot(task, 1);
-    MalValue error = mal_native_function_object_get_slot(task, 2);
-    if (mal_value_is_callable(callback)) {
-        mal_vm_call_value(vm, callback, mal_value_new_undefined(),
-            mal_value_is_undefined(error) ? nullptr : &error,
-            mal_value_is_undefined(error) ? 0 : 1);
-    }
-    if (!mal_value_is_undefined(error) && vm->completion.kind != MAL_COMPLETION_THROW) {
-        MalValue stream = mal_native_function_object_get_slot(task, 0);
-        MalValue emit;
-        MalValue arguments[] = {
-            mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "error")), error,
-        };
-        MalRootSpan root;
-        mal_gc_root(&root, arguments, countof(arguments));
-        if (mal_vm_get_property(vm, stream,
-                mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_EMIT), &emit)) {
-            mal_vm_call_value(vm, emit, stream, arguments, 2);
-        }
-        mal_gc_unroot(&root);
-    }
-    return mal_value_new_undefined();
-}
-
-static MalValue mal_process_stdio_write(
-    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
-    (void) nt;
-    (void) callee;
-    if (argc < 1) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                           "The \"chunk\" argument is required");
-        return mal_value_new_undefined();
-    }
-
-    MalValue fd_value;
-    if (!mal_vm_get_property(
-            vm, self, mal_intrinsic_string_key(vm, (const byte *) "fd"), &fd_value)
-        || !mal_ops_is_number(fd_value)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                           "stdio write called on incompatible receiver");
-        return mal_value_new_undefined();
-    }
-    f64 fd_number = mal_ops_number_as_f64(fd_value);
-    if (fd_number != STDOUT_FILENO && fd_number != STDERR_FILENO) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                           "stdio stream has an invalid file descriptor");
-        return mal_value_new_undefined();
-    }
-    int fd = (int) fd_number;
-
-    MalValue callback = argc > 1 && mal_value_is_callable(args[1]) ? args[1]
-        : argc > 2 ? args[2] : mal_value_new_undefined();
-    if (!mal_value_is_undefined(callback) && !mal_value_is_callable(callback)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            "Write callback must be a function");
-        return mal_value_new_undefined();
-    }
-    byte *owned = nullptr;
-    const byte *bytes;
-    usize length = 0;
-    if (mal_value_is_string(args[0])) {
-        if (argc > 1 && mal_value_is_string(args[1])
-            && !mal_node_buffer_encoding_is_known(args[1])) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Unknown write encoding");
-            return mal_value_new_undefined();
-        }
-        owned = mal_node_buffer_decode_string(vm, args[0],
-            argc > 1 && mal_value_is_string(args[1]) ? args[1] : mal_value_new_undefined(), &length);
-        if (owned == nullptr) {
-            mal_vm_throw_allocation_error(vm);
-            return mal_value_new_undefined();
-        }
-        bytes = owned;
-    } else if (mal_value_is_typed_array_object(args[0])) {
-        MalBufferSourceSpan span;
-        if (mal_buffer_source_span(args[0], &span) != MAL_BUFFER_SOURCE_SPAN_OK) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid write buffer");
-            return mal_value_new_undefined();
-        }
-        bytes = mal_buffer_source_span_private(&span, &owned);
-        length = span.length;
-    } else {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            "Write chunk must be a string or Uint8Array");
-        return mal_value_new_undefined();
-    }
-    if (bytes == nullptr && length > 0) {
-        mal_vm_throw_allocation_error(vm);
-        return mal_value_new_undefined();
-    }
-    /* `console` writes through the stream's buffer; flushing it first keeps the
-     * program's output in the order it wrote it. */
-    fflush(fd == STDOUT_FILENO ? stdout : stderr);
-    int write_error = 0;
-    usize offset = 0;
-    while (offset < length) {
-        ssize_t written = write(fd, bytes + offset, length - offset);
-        if (written < 0 && errno == EINTR) continue;
-        if (written <= 0) {
-            write_error = errno;
-            break;
-        }
-        offset += (usize) written;
-    }
-    free(owned);
-    MalValue roots[] = {self, callback, mal_value_new_undefined(), mal_value_new_undefined()};
-    MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    if (write_error != 0) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, strerror(write_error));
-        roots[2] = vm->completion.value;
-        vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL,
-            .value = mal_value_new_undefined()};
-        mal_intrinsic_define_data(vm, mal_value_to_object(roots[2]), (const byte *) "code",
-            mal_process_utf8_string(vm, write_error == EPIPE ? "EPIPE" : "EIO"),
-            MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
-    }
-    if (write_error != 0 || mal_value_is_callable(callback)) {
-        roots[3] = mal_value_from_native_function_object(
-            mal_native_function_object_new_with_slots(&vm->heap,
-                mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-                mal_intrinsic_ascii(vm, (const byte *) "writeComplete"),
-                mal_process_stdio_complete, roots, 3));
-        mal_vm_enqueue_next_tick(vm, roots[3]);
-    }
-    mal_gc_unroot(&root);
-    return mal_value_new_boolean(write_error == 0);
-}
-
 static MalValue mal_process_emit_warning(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) self; (void) nt; (void) callee;
@@ -1156,7 +1024,8 @@ static MalValue mal_process_build_stdio(MalVm *vm, int fd) {
     }
     if (fd != STDIN_FILENO) {
         mal_intrinsic_define_method_n(
-            vm, stream, (const byte *) "write", 1, mal_process_stdio_write);
+            vm, stream, (const byte *) "write", 1, mal_node_fd_stream_write);
+        if (isatty(fd) == 1) mal_node_tty_define_cursor_methods(vm, stream);
         mal_intrinsic_define_getter(vm, stream, (const byte *) "columns",
             (const byte *) "get columns", mal_process_stdio_columns,
             MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
@@ -1846,7 +1715,7 @@ void mal_host_install_process(
     }
     MalValue cached = vm->intrinsics[MAL_INTRINSIC_NODE_PROCESS_MODULE];
     if (!mal_value_is_undefined(cached)) {
-        mal_node_module_publish(vm, "node:process", slots, count, cached);
+        MAL_NODE_MODULE_PUBLISH(vm, "node:process", slots, count, cached, process);
         mal_process_bind_stdin(vm, slots, count);
         return;
     }
@@ -2173,7 +2042,7 @@ void mal_host_install_process(
 
     vm->intrinsics[MAL_INTRINSIC_NODE_PROCESS_MODULE] = process_val;
     mal_node_install_warning_listener(vm, process_val);
-    mal_node_module_publish(vm, "node:process", slots, count, process_val);
+    MAL_NODE_MODULE_PUBLISH(vm, "node:process", slots, count, process_val, process);
     mal_process_bind_stdin(vm, slots, count);
     mal_gc_unroot(&root);
 }

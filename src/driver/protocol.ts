@@ -4,6 +4,7 @@ import type { Diagnostic } from "../compiler/diagnostics.ts";
 import type { FamilyInputs } from "../compiler/facts.ts";
 import type { ModuleRole } from "../compiler/graph.ts";
 import type { LimitsName } from "../compiler/limits.ts";
+import type { NodeSurfacePlatform } from "../compiler/node-host.ts";
 import type { RequestAliases } from "../compiler/request-aliases.ts";
 import type { FamilySummary, ModuleOutline, ModuleShape } from "../compiler/source.ts";
 import { sha256 } from "../store/store.ts";
@@ -49,6 +50,17 @@ export type OutputRequest = (
 	readonly evalPolicy?: Exclude<EvalPolicy, false>;
 	readonly limits?: Exclude<LimitsName, "standard">;
 };
+
+export function nodeSurfacePlatform(
+	output: OutputRequest,
+): NodeSurfacePlatform | undefined {
+	if (output.kind === "native")
+		return output.target.arch === "x86-64" || output.target.format === "elf"
+			? "linux"
+			: "darwin";
+	const platform = process.platform;
+	return platform === "darwin" || platform === "linux" ? platform : undefined;
+}
 
 /**
  * Whether an output copies no function's body to its callers, as `planFamily` plans it. The

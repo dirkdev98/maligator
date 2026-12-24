@@ -4,9 +4,11 @@
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -16,8 +18,13 @@ enum { MAL_TIOCGWINSZ = TIOCGWINSZ };
 
 #include "node_tty.h"
 #include "node_module.h"
+#include "node_buffer.h"
+#include "node_readline.h"
 
 #include "array_object.h"
+#include "array_buffer_object.h"
+#include "builtin_data_view.h"
+#include "microtask.h"
 #include "function_object.h"
 #include "gc.h"
 #include "intrinsics.h"
@@ -107,16 +114,14 @@ static i32 tty_color_depth(void) {
     if (term != nullptr && strstr(term, "256color") != nullptr) {
         return 8;
     }
-    return 4;
+    return term != nullptr && *term != '\0' ? 4 : 1;
 }
 
 static MalValue tty_get_color_depth(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
-    int fd;
-    if (!tty_receiver_fd(vm, receiver, &fd) || isatty(fd) != 1) {
-        return mal_value_new_undefined();
-    }
+    (void) vm;
+    (void) receiver;
     (void) args;
     (void) argc;
     (void) new_target;
@@ -129,10 +134,7 @@ static MalValue tty_has_colors(
     MalValue new_target, MalValue callee) {
     (void) new_target;
     (void) callee;
-    int fd;
-    if (!tty_receiver_fd(vm, receiver, &fd) || isatty(fd) != 1) {
-        return mal_value_new_undefined();
-    }
+    (void) receiver;
     i32 count = 16;
     if (argc > 0 && !mal_value_is_undefined(args[0])) {
         if (!mal_ops_is_number(args[0])) {
@@ -344,9 +346,19 @@ static MalValue tty_stream_construct(
         return mal_value_new_undefined();
     }
     if (isatty(fd) != 1) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
-            "TTY initialization failed: file descriptor is not a terminal");
-        return mal_value_new_undefined();
+        struct stat descriptor;
+        if (fstat(fd, &descriptor) != 0) {
+            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+                "TTY initialization failed: uv_tty_init returned EBADF (bad file descriptor)",
+                "ERR_TTY_INIT_FAILED");
+            return MAL_VALUE_UNDEFINED;
+        }
+        if (!S_ISFIFO(descriptor.st_mode) && !S_ISSOCK(descriptor.st_mode)) {
+            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+                "TTY initialization failed: uv_tty_init returned EINVAL (invalid argument)",
+                "ERR_TTY_INIT_FAILED");
+            return MAL_VALUE_UNDEFINED;
+        }
     }
 
     MalValue instance;
@@ -390,6 +402,155 @@ static MalValue tty_stream_construct(
     }
     mal_gc_unroot(&root);
     return instance;
+}
+
+static MalValue tty_write_complete(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) self; (void) args; (void) argc; (void) nt;
+    MalNativeFunctionObject *task = mal_value_to_native_function_object(callee);
+    MalValue callback = mal_native_function_object_get_slot(task, 1);
+    MalValue error = mal_native_function_object_get_slot(task, 2);
+    if (mal_value_is_callable(callback)) {
+        mal_vm_call_value(vm, callback, mal_value_new_undefined(),
+            mal_value_is_undefined(error) ? nullptr : &error,
+            mal_value_is_undefined(error) ? 0 : 1);
+    }
+    if (!mal_value_is_undefined(error) && vm->completion.kind != MAL_COMPLETION_THROW) {
+        MalValue stream = mal_native_function_object_get_slot(task, 0);
+        MalValue emit;
+        MalValue arguments[] = {
+            mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "error")), error,
+        };
+        MalRootSpan root;
+        mal_gc_root(&root, arguments, countof(arguments));
+        if (mal_vm_get_property(vm, stream,
+                mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_EMIT), &emit)) {
+            mal_vm_call_value(vm, emit, stream, arguments, 2);
+        }
+        mal_gc_unroot(&root);
+    }
+    return mal_value_new_undefined();
+}
+
+MalValue mal_node_fd_stream_write(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) nt;
+    (void) callee;
+    if (argc < 1) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                           "The \"chunk\" argument is required");
+        return mal_value_new_undefined();
+    }
+
+    int fd;
+    if (!tty_receiver_fd(vm, self, &fd)) return mal_value_new_undefined();
+
+    MalValue callback = argc > 1 && mal_value_is_callable(args[1]) ? args[1]
+        : argc > 2 ? args[2] : mal_value_new_undefined();
+    if (!mal_value_is_undefined(callback) && !mal_value_is_callable(callback)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "Write callback must be a function");
+        return mal_value_new_undefined();
+    }
+    byte *owned = nullptr;
+    const byte *bytes;
+    usize length = 0;
+    if (mal_value_is_string(args[0])) {
+        if (argc > 1 && mal_value_is_string(args[1])
+            && !mal_node_buffer_encoding_is_known(args[1])) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Unknown write encoding");
+            return mal_value_new_undefined();
+        }
+        owned = mal_node_buffer_decode_string(vm, args[0],
+            argc > 1 && mal_value_is_string(args[1]) ? args[1] : mal_value_new_undefined(), &length);
+        if (owned == nullptr) {
+            mal_vm_throw_allocation_error(vm);
+            return mal_value_new_undefined();
+        }
+        bytes = owned;
+    } else if (mal_value_is_typed_array_object(args[0])) {
+        MalBufferSourceSpan span;
+        if (mal_buffer_source_span(args[0], &span) != MAL_BUFFER_SOURCE_SPAN_OK) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid write buffer");
+            return mal_value_new_undefined();
+        }
+        bytes = mal_buffer_source_span_private(&span, &owned);
+        length = span.length;
+    } else {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "Write chunk must be a string or Uint8Array");
+        return mal_value_new_undefined();
+    }
+    if (bytes == nullptr && length > 0) {
+        mal_vm_throw_allocation_error(vm);
+        return mal_value_new_undefined();
+    }
+    /* `console` writes through the stream's buffer; flushing it first keeps the
+     * program's output in the order it wrote it. */
+    if (fd == STDOUT_FILENO || fd == STDERR_FILENO)
+        fflush(fd == STDOUT_FILENO ? stdout : stderr);
+    int write_error = 0;
+    usize offset = 0;
+    while (offset < length) {
+        ssize_t written = write(fd, bytes + offset, length - offset);
+        if (written < 0 && errno == EINTR) continue;
+        if (written <= 0) {
+            write_error = errno;
+            break;
+        }
+        offset += (usize) written;
+    }
+    free(owned);
+    MalValue roots[] = {self, callback, mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (write_error != 0) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, strerror(write_error));
+        roots[2] = vm->completion.value;
+        vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL,
+            .value = mal_value_new_undefined()};
+        mal_intrinsic_define_data(vm, mal_value_to_object(roots[2]), (const byte *) "code",
+            mal_value_from_string(mal_intrinsic_ascii(vm, write_error == EPIPE ? "EPIPE" : "EIO")),
+            MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+    }
+    if (write_error != 0 || mal_value_is_callable(callback)) {
+        roots[3] = mal_value_from_native_function_object(
+            mal_native_function_object_new_with_slots(&vm->heap,
+                mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+                mal_intrinsic_ascii(vm, (const byte *) "writeComplete"),
+                tty_write_complete, roots, 3));
+        mal_vm_enqueue_next_tick(vm, roots[3]);
+    }
+    mal_gc_unroot(&root);
+    return mal_value_new_boolean(write_error == 0);
+}
+
+static MalValue tty_cursor_call(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalNativeFunctionCallback operation) {
+    MalValue parameters[] = {receiver, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    if (argc > 3) argc = 3;
+    for (i32 i = 0; i < argc; i++) parameters[i + 1] = args[i];
+    return operation(vm, MAL_VALUE_UNDEFINED, parameters, argc + 1, MAL_VALUE_UNDEFINED,
+        MAL_VALUE_UNDEFINED);
+}
+
+#define TTY_CURSOR_METHOD(name) \
+    static MalValue tty_##name(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, \
+        MalValue new_target, MalValue callee) { \
+        (void) new_target; (void) callee; \
+        return tty_cursor_call(vm, receiver, args, argc, mal_node_readline_##name); \
+    }
+TTY_CURSOR_METHOD(cursor_to)
+TTY_CURSOR_METHOD(move_cursor)
+TTY_CURSOR_METHOD(clear_line)
+TTY_CURSOR_METHOD(clear_screen_down)
+#undef TTY_CURSOR_METHOD
+
+void mal_node_tty_define_cursor_methods(MalVm *vm, MalObject *stream) {
+    mal_intrinsic_define_method_n(vm, stream, "cursorTo", 3, tty_cursor_to);
+    mal_intrinsic_define_method_n(vm, stream, "moveCursor", 3, tty_move_cursor);
+    mal_intrinsic_define_method_n(vm, stream, "clearLine", 2, tty_clear_line);
+    mal_intrinsic_define_method_n(vm, stream, "clearScreenDown", 1, tty_clear_screen_down);
 }
 
 static MalValue tty_read_stream(
@@ -493,6 +654,11 @@ void mal_host_install_node_tty(
     mal_intrinsic_define_method_n(vm,
         mal_value_to_object(values[TTY_WRITE_PROTOTYPE]),
         (const byte *) "getWindowSize", 0, tty_get_window_size);
+
+    MalObject *write = mal_value_to_object(values[TTY_WRITE_PROTOTYPE]);
+    mal_intrinsic_define_method_n(vm, write, "write", 1, mal_node_fd_stream_write);
+    mal_node_tty_define_cursor_methods(vm, write);
+    mal_intrinsic_define_data(vm, write, "isTTY", mal_value_new_boolean(true), TTY_VISIBLE);
 
     values[TTY_DEFAULT] = mal_value_from_object(mal_intrinsic_new_object(vm));
     MalObject *namespace = mal_value_to_object(values[TTY_DEFAULT]);

@@ -84,6 +84,16 @@ const MalPosixFsConstant *mal_posix_fs_constants(usize *out_count) {
         {"O_CREAT", O_CREAT},
         {"O_EXCL", O_EXCL},
         {"UV_FS_O_FILEMAP", 0},
+        {"UV_FS_O_RANDOM", 0},
+        {"UV_FS_O_SEQUENTIAL", 0},
+        {"UV_FS_O_SHORT_LIVED", 0},
+        {"UV_FS_O_TEMPORARY", 0},
+#ifdef O_DIRECT
+        {"O_DIRECT", O_DIRECT},
+#endif
+#ifdef O_NOATIME
+        {"O_NOATIME", O_NOATIME},
+#endif
 #ifdef O_NOCTTY
         {"O_NOCTTY", O_NOCTTY},
 #endif
@@ -359,6 +369,12 @@ int mal_posix_fs_chmod(const char *path, u32 mode) {
     if (chmod(path, (mode_t) mode) != 0) return errno;
     return 0;
 }
+
+#ifdef __APPLE__
+int mal_posix_fs_lchmod(const char *path, u32 mode) {
+    return lchmod(path, (mode_t) mode) == 0 ? 0 : errno;
+}
+#endif
 
 int mal_posix_fs_write_fd(int fd, const byte *data, usize len, usize *written) {
     return mal_posix_fs_write_at_fd(fd, data, len, false, 0, written);

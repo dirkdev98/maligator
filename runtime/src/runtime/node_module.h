@@ -3,11 +3,41 @@
 #include "vm.h"
 
 /** The Node.js release whose API surface the runtime reports, without the leading "v". */
-#define MAL_NODE_COMPAT_VERSION "26.12.0"
+#define MAL_NODE_COMPAT_VERSION "26.13.0"
 
 /** Publish a Node module's default object and requested named exports. */
 void mal_node_module_publish(
     MalVm *vm, const char *id, const MalHostInstallSlot *slots, i32 count, MalValue module);
+
+typedef enum MalNodeSurfaceKind {
+    MAL_NODE_SURFACE_ALIAS,
+    MAL_NODE_SURFACE_FUNCTION,
+    MAL_NODE_SURFACE_NUMBER,
+    MAL_NODE_SURFACE_BOOLEAN,
+    MAL_NODE_SURFACE_STRING,
+    MAL_NODE_SURFACE_NULL,
+} MalNodeSurfaceKind;
+
+typedef struct MalNodeSurfaceMember {
+    const char *owner;
+    const char *key;
+    MalNodeSurfaceKind kind;
+    const char *text;
+    i32 arity;
+    const char *message;
+    f64 number;
+} MalNodeSurfaceMember;
+
+void mal_node_module_publish_surface(MalVm *vm, const char *id,
+    const MalHostInstallSlot *slots, i32 count, MalValue module,
+    const MalNodeSurfaceMember *members, usize member_count);
+
+#include "generated/node_builtin_surface.inc"
+
+#define MAL_NODE_MODULE_PUBLISH(vm, id, slots, count, module, installer) do { \
+    static const MalNodeSurfaceMember members[] = { MAL_NODE_SURFACE_##installer }; \
+    mal_node_module_publish_surface(vm, id, slots, count, module, members, countof(members)); \
+} while (false)
 
 bool mal_node_module_install_cached(
     MalVm *vm, const char *id, const MalHostInstallSlot *slots, i32 count);

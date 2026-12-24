@@ -31,7 +31,12 @@ import {
 import { EM_AARCH64, writeElfObject } from "../../src/compiler/elf.ts";
 import { writeObject } from "../../src/compiler/macho.ts";
 import { Assembler as X64Assembler, RAX } from "../../src/compiler/x64/assembler.ts";
-import { PACK_MANIFEST_SCHEMA, packFile, readPack } from "../../src/driver/pack.ts";
+import {
+	PACK_HOST_IMPORT_SLOTS,
+	PACK_MANIFEST_SCHEMA,
+	packFile,
+	readPack,
+} from "../../src/driver/pack.ts";
 import type { PackFile, RuntimePack } from "../../src/driver/pack.ts";
 import { prepareRunner } from "../../src/runtime-pack/runner.ts";
 import { Store } from "../../src/store/store.ts";
@@ -80,6 +85,7 @@ function linuxPack() {
 		JSON.stringify({
 			schema: PACK_MANIFEST_SCHEMA,
 			abiVersion: PACK_ABI_VERSION,
+			hostImportSlots: PACK_HOST_IMPORT_SLOTS,
 			target: "x86_64-unknown-linux-gnu",
 			glibc: "2.31",
 			cpu: "x86-64",

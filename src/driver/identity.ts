@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { embeddedCompilerIdentity } from "#driver/embedded";
+import { SOURCE_NODE_SURFACE_FILES } from "../../contracts/runtime/host-modules.ts";
 import { sha256 } from "../store/store.ts";
 import { Packages, PackageResolutionError, RealPaths } from "./resolve.ts";
 
@@ -97,14 +98,15 @@ export function hashCompilerSources(checkout = repositoryRoot): string {
 	const linkerPins = path.join(root, LINKER_PINS);
 	const inputs = diskInputs();
 	const imports = new Packages(["node"], "import");
-	const sources = new Set(
-		["compiler", "driver", "store"].flatMap((directory) => {
+	const sources = new Set([
+		...SOURCE_NODE_SURFACE_FILES.map((file) => path.join(root, file)),
+		...["compiler", "driver", "store"].flatMap((directory) => {
 			const absolute = path.join(root, "src", directory);
 			return readdirSync(absolute, { recursive: true, encoding: "utf8" })
 				.filter((file) => file.endsWith(".ts"))
 				.map((file) => path.join(absolute, file));
 		}),
-	);
+	]);
 	const digests = new Map<string, string>();
 	// Set iteration visits the files added during the loop, so this walks the closure.
 	for (const file of sources) {

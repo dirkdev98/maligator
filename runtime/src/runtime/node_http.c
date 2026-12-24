@@ -11345,7 +11345,7 @@ static void http_install(
         } else if (!mal_node_module_install_cached(vm, "node:http", slots, count)) {
             websocket(vm, mal_value_to_object(cached));
             if (vm->completion.kind != MAL_COMPLETION_THROW)
-                mal_node_module_publish(vm, "node:http", slots, count, cached);
+                MAL_NODE_MODULE_PUBLISH(vm, "node:http", slots, count, cached, node_http);
         }
         return;
     }
@@ -11577,7 +11577,7 @@ static void http_install(
         http_object_property_count(mal_value_to_object(roots[HTTP_RESPONSE_PROTOTYPE]));
     http_install_drain(client);
     if (websocket == nullptr) mal_node_module_export(vm, slots, count, roots[HTTP_MODULE]);
-    else mal_node_module_publish(vm, "node:http", slots, count, roots[HTTP_MODULE]);
+    else MAL_NODE_MODULE_PUBLISH(vm, "node:http", slots, count, roots[HTTP_MODULE], node_http);
     mal_gc_unroot(&root);
 }
 

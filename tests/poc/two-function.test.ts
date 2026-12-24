@@ -14,7 +14,11 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { PACK_ABI_VERSION } from "../../src/compiler/abi.ts";
 import { readElf } from "../../src/compiler/elf.ts";
 import { INSTALLERS } from "../../src/driver/image/installers.ts";
-import { PACK_MANIFEST_SCHEMA, linuxPackBaseline } from "../../src/driver/pack.ts";
+import {
+	PACK_HOST_IMPORT_SLOTS,
+	PACK_MANIFEST_SCHEMA,
+	linuxPackBaseline,
+} from "../../src/driver/pack.ts";
 import { LINKER_EXECUTABLE } from "../../src/linker-release.ts";
 import { buildsNative, preparedPack } from "./support.ts";
 
@@ -97,6 +101,7 @@ function runtimelessPack(
 		JSON.stringify({
 			schema: PACK_MANIFEST_SCHEMA,
 			abiVersion: PACK_ABI_VERSION,
+			hostImportSlots: PACK_HOST_IMPORT_SLOTS,
 			identity: "no-link-inputs",
 			linkInputs: [],
 			linkArgs: [],
