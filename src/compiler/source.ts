@@ -7824,7 +7824,7 @@ class FamilyLowering {
 	}
 
 	#capturedTarget(): Binding {
-		return (this.#targetBinding ??= this.#captureInvocation("<new.target>", NO_SOURCE));
+		return (this.#targetBinding ??= this.#captureInvocation("<new.target>", 0));
 	}
 
 	#invocationCallee(owner: FamilyLowering, position: number): number {
