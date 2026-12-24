@@ -391,6 +391,8 @@ interface HeadModule {
 	readonly traits: ModuleTraits;
 	/** What its code asks `import.meta.resolve` for, when it uses `import.meta` at all. */
 	readonly queries?: ReadonlyArray<string>;
+	/** The other URLs that a thread starts it by. */
+	readonly aliases?: ReadonlyArray<string>;
 	/** The other files whose exports the names of a CommonJS module include, as module ids. */
 	readonly reexports?: ReadonlyArray<string>;
 	readonly digest: string;
@@ -1780,12 +1782,15 @@ class BuildRun {
 				trace.mark("published");
 				return this.#finish("unchanged", verified.product);
 			}
-			const dirty = changed.map((file) => modulesAt(previous, file));
-			if (dirty.every((modules) => modules.length > 0))
-				return await this.#incremental(previous, dirty.flat());
-			trace.details.rediscoverBecause = changed.filter(
-				(_, index) => dirty[index]!.length === 0,
+			// One file can be several modules, such as a module, a script and data.
+			const dirty = previous.modules.filter((module) => changed.includes(module.path));
+			const sources = new Set(dirty.map((module) => module.path));
+			// A manifest decides more than the module that imports it as data.
+			const others = changed.filter(
+				(file) => !sources.has(file) || path.basename(file) === "package.json",
 			);
+			if (others.length === 0) return await this.#incremental(previous, dirty);
+			trace.details.rediscoverBecause = others;
 		}
 		return await this.#rediscover();
 	}
@@ -1809,10 +1814,6 @@ class BuildRun {
 		for (const { id, commonJS } of dirty) {
 			const reason =
 				solveRequirement(previous, id) ??
-				// A JSON file that a module requires is also a manifest when it is a `package.json`.
-				(dataModule(id) !== undefined || id.endsWith(".json")
-					? `${id} is a data module`
-					: undefined) ??
 				// The names of a CommonJS module come from scanning the ES modules it reexports,
 				// apart from what those export.
 				(!commonJS && own(previous.index.reexporters, id) !== undefined
@@ -1834,11 +1835,14 @@ class BuildRun {
 		this.#constants = new Constants(previous);
 		const edited: Array<Node> = [];
 		for (const prior of dirty) {
-			const observed = this.#observer.read(prior.path);
+			const observed = this.#moduleSource(prior.id, () =>
+				this.#observer.read(prior.path),
+			);
 			if (observed.bytes === null || observed.digest === null)
 				return await this.#rediscover();
 			// An edit adds or removes the module syntax that decides an untyped file's format.
 			if (
+				dataModule(prior.id) === undefined &&
 				/\.[jt]s$/.test(prior.path) &&
 				this.#loadsCommonJS(prior.path, observed.bytes) !== (prior.commonJS === true)
 			) {
@@ -1868,13 +1872,11 @@ class BuildRun {
 			await this.#drain();
 		});
 		for (const node of edited) {
-			const reason = canStartWorkers(node.outline!, node.outline!)
-				? `${node.id} can start workers`
-				: graphChange(previous, node.prior!, {
-						...factsOf(node.outline!),
-						imports: this.#importUses(node),
-						exports: node.exports!,
-					});
+			const reason = graphChange(previous, node.prior!, {
+				...factsOf(node.outline!),
+				imports: this.#importUses(node),
+				exports: node.exports!,
+			});
 			if (reason !== undefined) {
 				trace.details.rediscoverBecause = reason;
 				return await this.#rediscover();
@@ -3244,6 +3246,12 @@ class BuildRun {
 		return recorded;
 	}
 
+	#aliasesOf(id: string): ReadonlyArray<string> {
+		return (
+			this.#baseModule(id)?.aliases ?? [...(this.#workerAliases.get(id) ?? [])].sort()
+		);
+	}
+
 	/** Whether resolving a module has to wait for the facts of the program, whatever its families ask. */
 	#needsSolve(node: Node): boolean {
 		return (
@@ -3308,7 +3316,7 @@ class BuildRun {
 						? this.#hasFamily(current, name)
 						: this.#hasPriorFamily(this.#baseModule(id)!, name);
 				},
-				aliasesOf: (id) => [...(this.#workerAliases.get(id) ?? [])].sort(),
+				aliasesOf: (id) => this.#aliasesOf(id),
 				importConditions: this.#c.options.conditions ?? DEFAULT_EXPORT_CONDITIONS,
 				startup:
 					program === undefined
@@ -4612,6 +4620,7 @@ class BuildRun {
 		const { outline } = node;
 		// This build only looked something up in the module.
 		if (outline === undefined) return node.prior!;
+		const aliases = this.#aliasesOf(node.id);
 		return {
 			id: node.id,
 			path: node.path,
@@ -4619,6 +4628,7 @@ class BuildRun {
 			...(node.script ? { script: node.script } : {}),
 			...(node.commonJS ? { commonJS: true } : {}),
 			...factsOf(outline),
+			...(aliases.length === 0 ? {} : { aliases }),
 			...(node.reexports?.length ? { reexports: node.reexports } : {}),
 			digest: node.digest,
 			imports: this.#importUses(node),
@@ -4897,32 +4907,8 @@ function headEntry(head: ProductHead, id: string): HeadModule | undefined {
 	return position === undefined ? undefined : head.modules[position];
 }
 
-/**
- * Whether a module's source can start workers, or let other modules start them:
- * importing `node:worker_threads` anywhere makes every static file URL a request.
- * Discovery alone turns requests into edges, roles and aliases of the modules they name.
- */
-function canStartWorkers(
-	{ imports, exports }: Pick<HeadModule | ModuleOutline, "imports" | "exports">,
-	{
-		workerRequests,
-		nodeWorkers,
-	}: Pick<ModuleTraits, "nodeWorkers"> & {
-		readonly workerRequests?: ReadonlyArray<unknown>;
-	},
-): boolean {
-	return (
-		workerRequests !== undefined ||
-		nodeWorkers === true ||
-		imports.some((record) => requestsPool(record, exports))
-	);
-}
-
 /** Whether an import can reach `createPool`, whose workers start with a module of their own. */
-function requestsPool(
-	record: Pick<ImportRecord, "specifier" | "namespace" | "names">,
-	exports: ModuleOutline["exports"],
-): boolean {
+function requestsPool(record: ImportRecord, exports: ModuleOutline["exports"]): boolean {
 	return (
 		record.specifier === WORKERS_MODULE &&
 		(record.namespace === true ||
@@ -4948,8 +4934,8 @@ function traitsOf({
 	id: _id,
 	role: _role,
 	commonJS: _commonJS,
-	imports: _imports,
-	exports: _exports,
+	imports,
+	exports,
 	constants: _constants,
 	families: _families,
 	importMetaSpecifiers: _queries,
@@ -4959,6 +4945,9 @@ function traitsOf({
 }: ModuleOutline) {
 	return {
 		...traits,
+		...(imports.some((record) => requestsPool(record, exports))
+			? { pool: true as const }
+			: {}),
 		...(workerRequests && {
 			workerRequests: workerRequests.map(
 				({ line: _line, column: _column, ...request }) => request,
@@ -5048,23 +5037,17 @@ function startupOrder({ modules, index }: ProductHead): Array<string> {
  * every outline gives, which a build on the head's graph does not run. The entry's
  * launcher evaluates the program through a table of every module's record when a
  * module awaits at top level or a worker starts, and it fills every module namespace
- * object; a dynamic import names the record its module has in that table. The head
- * holds neither the edges of worker requests nor the URLs a worker's entry answers to.
+ * object; a dynamic import names the record its module has in that table.
  */
 function solveRequirement(head: ProductHead, id: string): string | undefined {
-	const entry = head.modules.at(-1)!.id;
-	const module = headEntry(head, id);
-	if (module !== undefined && canStartWorkers(module, module.traits))
-		return `${id} can start workers`;
-	if (module !== undefined && startsThread(module.role)) return `${id} starts a worker`;
-	if (id === entry && head.traits.topLevelAwait)
-		return `${entry} evaluates modules that await at top level`;
-	if (id === entry && head.workers !== undefined)
-		return `${entry} prepares the records of workers`;
-	if (!head.traits.namespaces) return undefined;
-	if (id === entry) return `${entry} prepares module namespaces`;
-	return module?.imports.some((use) => use.namespace)
-		? `${id} imports whole modules`
+	if (id === head.modules.at(-1)!.id) {
+		if (head.traits.topLevelAwait)
+			return `${id} evaluates modules that await at top level`;
+		if (head.workers !== undefined) return `${id} prepares the records of workers`;
+		if (head.traits.namespaces) return `${id} prepares module namespaces`;
+	}
+	return headEntry(head, id)?.imports.some((use) => use.dynamic)
+		? `${id} imports modules when it runs`
 		: undefined;
 }
 
@@ -5096,22 +5079,6 @@ function committedPaths(head: ProductHead): CommittedPaths {
 		observations: new Map(head.observations.map((entry) => [entry.path, entry])),
 		resolutions,
 	};
-}
-
-/**
- * Every module of a head whose source is `file`: its Module record, its Script and the
- * data modules that wrap it. One file can be several of them at once.
- */
-function modulesAt(head: ProductHead, file: string): Array<HeadModule> {
-	const id = moduleId(head.root, file);
-	return [
-		id,
-		SCRIPT_MODULE_PREFIX + id,
-		...DATA_TYPES.map((type) => dataModuleId(type, id)),
-	].flatMap((candidate) => {
-		const module = headEntry(head, candidate);
-		return module?.path === file ? [module] : [];
-	});
 }
 
 function createdRequirePath(
@@ -5260,16 +5227,15 @@ function graphIndex(
 			(constantReaders[dependency] ??= []).push(reader);
 	});
 	for (const list of Object.values(constantReaders)) list.sort();
-	// Namespace imports count as dynamic, since the head marks both alike.
-	const entry = modules.at(-1)!;
-	const reached = new Set([entry.id]);
-	const pending = [entry];
+	// A module that a thread starts with fails the build like the entry does.
+	const pending = modules.filter(({ role }) => isEntryRole(role) || startsThread(role));
+	const reached = new Set(pending.map(({ id }) => id));
 	while (pending.length > 0) {
 		const module = pending.pop()!;
 		trace.count("reachabilitySteps", module.imports.length);
 		for (const use of module.imports) {
 			if (
-				use.namespace ||
+				use.dynamicOnly ||
 				use.resolveOnly ||
 				use.module === undefined ||
 				reached.has(use.module)

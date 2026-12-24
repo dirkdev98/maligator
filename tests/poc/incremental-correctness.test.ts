@@ -365,6 +365,9 @@ exports.step = times
 ${lines.join("\n")}
 console.log(times(3), data.value)
 `;
+	const readsAll = (operator: string) => `import * as all from "./all.js"
+export function read(n) { return all.scale(n) ${operator} all.LIMIT + Object.keys(all).length }
+`;
 	const LATER = 'if (globalThis.missing) require("./later.js")';
 	const graphs: Record<string, GraphProgram> = {
 		"a program of CommonJS modules": {
@@ -404,6 +407,7 @@ console.log(times(3), data.value)
 					change: "a required JSON file",
 					file: "data.json",
 					source: '{ "value": 2 }\n',
+					keepsGraph: true,
 				},
 				{
 					change: "a request for a module that isn't there",
@@ -577,6 +581,7 @@ console.log(scaled(4), scale(5), kept)
 					change: "the worker itself",
 					file: "child.mjs",
 					source: child("changed"),
+					keepsGraph: true,
 				},
 				{
 					change: "a second URL of the same entry",
@@ -640,6 +645,7 @@ console.log(scaled(4), scale(5), kept)
 					change: "the worker itself",
 					file: "child.mjs",
 					source: passesOn(2),
+					keepsGraph: true,
 				},
 				{
 					change: "the constant it passes on",
@@ -665,6 +671,37 @@ console.log(scaled(4), scale(5), kept)
 					change: "that import added again",
 					file: "load.js",
 					source: loads('import("node:worker_threads")'),
+				},
+			],
+		},
+		"a module that another reads as a namespace": {
+			files: {
+				"main.js": 'import { read } from "./read.js"\nconsole.log(read(3))\n',
+				"read.js": readsAll("+"),
+				"all.js": scale(2, "export const LIMIT = 3\n"),
+			},
+			edits: [
+				{
+					change: "the module that reads the namespace",
+					file: "read.js",
+					source: readsAll("-"),
+					keepsGraph: true,
+				},
+				{
+					change: "a private function behind the namespace",
+					file: "all.js",
+					source: scale(4, "export const LIMIT = 3\n"),
+					keepsGraph: true,
+				},
+				{
+					change: "a constant that the namespace holds",
+					file: "all.js",
+					source: scale(4, "export const LIMIT = 5\n"),
+				},
+				{
+					change: "an export that the namespace gains",
+					file: "all.js",
+					source: scale(4, "export const LIMIT = 5\nexport const MORE = 1\n"),
 				},
 			],
 		},
@@ -1149,28 +1186,42 @@ export function plain(n) { return half(n) + 1 }
 		expectControlBytes(project, pack);
 	});
 
-	test("an edit of a file that is imported as a module and as data reaches both", () => {
-		const leaf = (comment: string) => `export const value = 1 // ${comment}\n`;
-		const project = sourceProject({
-			"leaf.js": leaf("first"),
-			"main.js": `import { value } from "./leaf.js"
+	test.each(["restart", "watch"] as const)(
+		"an edit of a file that is a dependency, a worker and data reaches all three (%s)",
+		async (mode) => {
+			const leaf = (comment: string, printed: string) =>
+				`import { isMainThread } from "node:worker_threads" // ${comment}
+export const value = 1
+if (!isMainThread) console.log("${printed}")
+`;
+			const project = sourceProject({
+				"leaf.js": leaf("first", "started"),
+				"main.js": `import { Worker } from "node:worker_threads"
+import { value } from "./leaf.js"
 import text from "./leaf.js" with { type: "text" }
 import bytes from "./leaf.js" with { type: "bytes" }
-console.log(value, text.trim(), String.fromCharCode(...bytes).trim())
+console.log(value, text.trim() === String.fromCharCode(...bytes).trim(), text.trim())
+new Worker(new URL("./leaf.js", import.meta.url))
 `,
-		});
-		const checkBuild = (step: string, comment: string) => {
-			const trace = rebuild(project, step);
-			const source = leaf(comment).trim();
-			expect(output(project.output, []), step).toBe(`1 ${source} ${source}\n`);
-			expectControlBytes(project, pack, step);
-			return trace;
-		};
-		checkBuild("seed", "first");
-		edit(project, "leaf.js", leaf("second"));
-		checkBuild("an edit that leaves the module's code alone", "second");
-		expect(checkBuild("restart", "second").mode).toBe("unchanged");
-	});
+			});
+			await withRebuilds(mode, project, pack, async (rebuildAfter) => {
+				for (const [comment, printed] of [
+					["second", "started"],
+					["second", "started again"],
+				] as const) {
+					const source = leaf(comment, printed);
+					const trace = await rebuildAfter(() => save(project, { "leaf.js": source }));
+					const step = `${comment}, ${printed}`;
+					expect(output(project.output, []), step).toBe(
+						`1 true ${source.trim()}\n${printed}\n`,
+					);
+					expectControlBytes(project, pack, step);
+					expect(graphWork(trace), step).toEqual(KEPT_GRAPH);
+				}
+			});
+			expect(rebuild(project, "restart").mode).toBe("unchanged");
+		},
+	);
 
 	test("an edit that only moves a function's limits compiles it as a clean build does", () => {
 		const fields = Array.from({ length: 16 }, (_, index) => `#f${index}`);
