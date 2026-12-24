@@ -1,11 +1,7 @@
-import { randomBytes } from "node:crypto";
 import {
 	accessSync,
 	constants,
-	linkSync,
 	mkdirSync,
-	mkdtempSync,
-	readdirSync,
 	readFileSync,
 	realpathSync,
 	renameSync,
@@ -19,9 +15,17 @@ import { pinnedLinker } from "#driver/linker";
 import { SOURCE_ROOT_SYMBOL } from "../compiler/abi.ts";
 import { EM_AARCH64, elfSymbol, writeElfObject } from "../compiler/elf.ts";
 import { writeObject } from "../compiler/macho.ts";
-import { identityOf, isAlive, isMissing, sameIdentity, sha256 } from "../store/store.ts";
+import {
+	identityOf,
+	isMissing,
+	readWithIdentity,
+	sameIdentity,
+	sha256,
+} from "../store/store.ts";
 import type { FileIdentity, Store } from "../store/store.ts";
-import { productDigest } from "./image/image.ts";
+import { staleInput } from "./destination.ts";
+import type { Destination } from "./destination.ts";
+import { productDigest, verifiedDigest } from "./image/image.ts";
 import type { PreparedPatch, PublishedImage } from "./image/image.ts";
 import {
 	INSTALLER_COUNT_SYMBOL,
@@ -47,9 +51,9 @@ export type PublishFault = (typeof PUBLISH_FAULTS)[number];
 
 /** How a build hands its product to the destination; see `publish`. */
 export interface Publication {
-	readonly output: string;
-	/** The build's request for `output`, which must still be the latest to publish. */
-	readonly destination: DestinationRequest;
+	readonly destination: Destination;
+	/** The product is a Mach-O executable, whose digest is its signature's. */
+	readonly signed: boolean;
 	/**
 	 * Rechecks the inputs the build read and returns the first changed path.
 	 * A build with a changed input is stale and publishes nothing.
@@ -71,123 +75,12 @@ export interface Publication {
 	readonly fault?: PublishFault;
 }
 
-/**
- * Orders the builds of one destination, whatever their entry, store or product key.
- * Each build takes a request when it starts, and only the latest request may activate
- * a product there, a product the build found already in place included. A build
- * that a newer one overtook publishes nothing, even when its own inputs are
- * unchanged, so it never replaces what the newer build published, and a newer build
- * that fails leaves the last good product in place.
- *
- * The request file, `.<name>.request` next to the destination, names the latest
- * request. It is written and compared only under the destination's lock, so a
- * build that found its request current finishes its rename before a newer build can
- * register. Requests compare by equality: a build that activated or failed removes
- * the file while it still names its own request, so a destination at rest carries
- * none, and an absent file or a killed build's leftover leaves every older request
- * superseded just the same.
- */
-export class DestinationRequest {
-	readonly output: string;
-	readonly #directory: string;
-	readonly #name: string;
-	readonly #file: string;
-	readonly #token = `${process.pid} ${randomBytes(8).toString("hex")}`;
-	#open = true;
-
-	constructor(trace: Trace, output: string) {
-		this.output = output;
-		this.#directory = path.dirname(output);
-		this.#name = path.basename(output);
-		this.#file = path.join(this.#directory, `.${this.#name}.request`);
-		mkdirSync(this.#directory, { recursive: true });
-		this.#locked(trace, () => writeFileSync(this.#file, `${this.#token}\n`));
-	}
-
-	/** Runs `work` under the destination's publication lock. */
-	#locked<T>(trace: Trace, work: () => T): T {
-		const unlock = lockDestination(this.#directory, this.#name, trace);
-		try {
-			return work();
-		} finally {
-			unlock();
-		}
-	}
-
-	/** Under the destination's lock: throws `Superseded` unless this is the latest request. */
-	verify(): void {
-		const superseded = this.superseded();
-		if (superseded !== undefined) throw superseded;
-	}
-
-	/**
-	 * Why this request can no longer publish, if it is not the latest. Without the lock
-	 * the answer can only miss a newer request, never invent one: nobody but this build
-	 * and newer ones writes or removes the file once it names this request.
-	 */
-	superseded(): Superseded | undefined {
-		const latest = this.#latest();
-		return latest === this.#token ? undefined : new Superseded(this.output, latest);
-	}
-
-	/**
-	 * Under the destination's lock, once this request activated a product or found it
-	 * in place: ends the request, so the destination carries no request file at rest.
-	 */
-	settle(): void {
-		rmSync(this.#file, { force: true });
-		this.#open = false;
-	}
-
-	/**
-	 * Ends a request that activated nothing, such as a failed build's, removing the
-	 * request file when it still names this request. A newer build's stays.
-	 */
-	withdraw(trace: Trace): void {
-		if (!this.#open) return;
-		this.#locked(trace, () => {
-			if (this.#latest() === this.#token) rmSync(this.#file, { force: true });
-		});
-		this.#open = false;
-	}
-
-	#latest(): string | undefined {
-		try {
-			return readFileSync(this.#file, "utf8").trim();
-		} catch (error) {
-			if (isMissing(error)) return undefined;
-			throw error;
-		}
-	}
-}
-
 /** The installation lost its linker, which only installing it again brings back. */
 export class LinkerUnavailable extends Error {
 	constructor(file: string) {
 		super(`the installation is damaged: ${file} is missing; install it again`);
 		this.name = "LinkerUnavailable";
 	}
-}
-
-/** A build that a newer build of its destination overtook; see `DestinationRequest`. */
-export class Superseded extends Error {
-	constructor(output: string, latest: string | undefined) {
-		// The newer build may have settled and removed its request already, leaving no pid.
-		const pid = Number(latest?.split(" ", 1)[0]);
-		const newer =
-			Number.isInteger(pid) && pid > 0 ? `a newer build (pid ${pid})` : "a newer build";
-		super(
-			`superseded: ${newer} of ${output} started before this one could publish, so this one left it in place`,
-		);
-		this.name = "Superseded";
-	}
-}
-
-/** The failure of a build whose input changed after it read it. */
-export function staleInput(input: string, output: string): Error {
-	return new Error(
-		`${input} changed during the build; ${output} was not replaced, build again to publish the change`,
-	);
 }
 
 /** What records say about a product: everything but its identity at the destination. */
@@ -287,7 +180,9 @@ export function linkAndPublish(
 		if (result.stderr.trim().length > 0)
 			trace.details.linkerDiagnostics = result.stderr.trim();
 		if (!isExecutable(staged))
-			throw new Error(`the linker produced ${request.output} without execute permission`);
+			throw new Error(
+				`the linker produced ${request.destination.label} without execute permission`,
+			);
 		return darwin ? productDigest(staged) : sha256(readFileSync(staged));
 	});
 }
@@ -313,8 +208,8 @@ export function writeAndPublish(
 
 /**
  * Publishes the next generation of a watch session's executable by patching a clone
- * of the previous one, then adopts it into the model once it is in place. It only
- * replaces the generation it was patched from. Throws `PatchDeclined` when that
+ * of the previous one, then adopts it into the model once it is in place. The generation
+ * it was patched from must still be the one modeled. Throws `PatchDeclined` when that
  * changed before the clone, so the caller can link instead.
  */
 export function patchAndPublish(
@@ -323,7 +218,7 @@ export function patchAndPublish(
 	image: PublishedImage,
 	prepared: PreparedPatch,
 ): Promise<PublishedProduct> {
-	const previous = image.identity;
+	const previous = { path: image.path, identity: image.identity };
 	return publish(
 		trace,
 		publication,
@@ -333,7 +228,10 @@ export function patchAndPublish(
 				image.write(trace, prepared, staged);
 				return prepared.digest;
 			}),
-		{ previous, adopt: (identity) => image.commit(prepared, identity) },
+		{
+			previous,
+			adopt: (output, identity) => image.commit(prepared, output, identity),
+		},
 	);
 }
 
@@ -347,30 +245,52 @@ export function republish(
 	request: Publication,
 	current: PublishedProduct,
 ): PublishedProduct {
-	const directory = path.dirname(request.output);
+	const { destination } = request;
 	request.prepare();
-	return trace.stage("publish", () => {
-		const unlock = lockDestination(directory, path.basename(request.output), trace);
-		try {
-			request.destination.verify();
+	return trace.stage("publish", () =>
+		destination.activate(trace, () => {
 			const changed = request.changedInput();
 			if (changed !== undefined) {
 				throw new Error(
 					`${changed} changed during the build; build again to publish the change`,
 				);
 			}
-			const identity = identityOf(request.output);
-			if (identity === undefined || !sameIdentity(identity, current.identity))
-				throw new Error(`${request.output} changed during the build; build again`);
+			assertUnchanged(current);
 			request.commit(current);
-			request.destination.settle();
+			destination.settle();
 			trace.mark("published");
 			request.published(current);
 			return current;
-		} finally {
-			unlock();
-		}
-	});
+		}),
+	);
+}
+
+/**
+ * The identity of the file at `file` when its bytes are the product's, for a `signed`
+ * one by its signature, whose page hashes bind them.
+ */
+export function readProduct(
+	file: string,
+	{ digest, size }: Pick<PublishedProduct, "digest" | "size">,
+	signed: boolean,
+): { readonly identity: FileIdentity; readonly matches: boolean } | undefined {
+	let read: { bytes: Uint8Array; identity: FileIdentity };
+	try {
+		read = readWithIdentity(file);
+	} catch {
+		return undefined;
+	}
+	const { bytes, identity } = read;
+	const matches =
+		bytes.length === size && (signed ? verifiedDigest(bytes) : sha256(bytes)) === digest;
+	return { identity, matches };
+}
+
+/** Throws unless the product still is the file the build verified. */
+function assertUnchanged({ path: file, identity }: PublishedProduct): void {
+	const now = identityOf(file);
+	if (now === undefined || !sameIdentity(now, identity))
+		throw new Error(`${file} changed during the build; build again`);
 }
 
 /**
@@ -390,43 +310,32 @@ export function confirmUnchanged(
 	current: PublishedProduct,
 	resolveAgain: () => ReadonlyArray<string>,
 ): ReadonlyArray<string> {
-	const { output } = destination;
 	return trace.stage("publish", () => {
 		if (fault === "stop-before-publish") process.kill(process.pid, "SIGSTOP");
-		const unlock = lockDestination(path.dirname(output), path.basename(output), trace);
-		try {
-			destination.verify();
+		return destination.activate(trace, () => {
 			const moved = resolveAgain();
 			if (moved.length > 0) return moved;
 			const changed = changedInput();
 			if (changed !== undefined)
 				throw new Error(`${changed} changed during the build; build again`);
-			const identity = identityOf(output);
-			if (identity === undefined || !sameIdentity(identity, current.identity))
-				throw new Error(`${output} changed during the build; build again`);
+			assertUnchanged(current);
 			destination.settle();
 			return moved;
-		} finally {
-			unlock();
-		}
+		});
 	});
 }
 
 /**
- * Has `produce` write the product into a private directory next to the destination
- * and return its digest, prepares the records meanwhile, then publishes it. The rename replaces the previous
- * product in one step, so a failed, cancelled or killed build leaves the last good
- * one intact, and a running previous generation keeps its inode. The staging
- * directory carries the builder's pid, so a later build can remove what a killed one
- * left behind.
+ * Has `produce` write the product into the destination's staging directory and return
+ * its digest, prepares the records meanwhile, then publishes it. The rename replaces a
+ * previous product in one step, so a failed, cancelled or killed build leaves the last
+ * good one intact, and a running previous generation keeps its inode.
  *
- * Builds publishing to one destination take turns under its lock, which covers the
- * request and input rechecks, the commit, the rename and recording the new identity.
- * Only the destination's latest request publishes, so an older build never replaces
- * what a newer one published, whatever it built; see `DestinationRequest`. The input
- * recheck keeps a build whose inputs changed since it read them from publishing at
- * all. A patch also needs the destination to still hold the generation it patched,
- * since the rest of its bytes come from that one.
+ * What `activate` covers is the input recheck, the commit, the rename and recording the
+ * new identity; builds that replace one file take turns there. The input recheck keeps a
+ * build whose inputs changed since it read them from publishing at all. A patch also
+ * needs the generation it patched to still be there, since the rest of its bytes come
+ * from that one.
  *
  * Records are committed before the rename, so a build that fails to persist them, on
  * a full or failing disk, leaves the previous executable in place: a failed build
@@ -440,18 +349,15 @@ async function publish(
 	request: Publication,
 	produce: (staged: string) => string | Promise<string>,
 	patch?: {
-		/** The generation the patch applies to, which must still be at the destination. */
-		readonly previous: FileIdentity;
-		readonly adopt: (identity: FileIdentity) => void;
+		/** The generation the patch applies to. */
+		readonly previous: Pick<PublishedProduct, "path" | "identity">;
+		readonly adopt: (output: string, identity: FileIdentity) => void;
 	},
 ): Promise<PublishedProduct> {
-	const directory = path.dirname(request.output);
-	const name = path.basename(request.output);
-	mkdirSync(directory, { recursive: true });
-	trace.stage("reclaim-staging", () => reclaimStaging(directory, name));
-	const staging = mkdtempSync(path.join(directory, `.${name}.${process.pid}.`));
+	const { destination } = request;
+	const staging = destination.stage(trace);
 	try {
-		const staged = path.join(staging, name);
+		const staged = path.join(staging, destination.name);
 		const producing = produce(staged);
 		try {
 			request.prepare();
@@ -463,38 +369,41 @@ async function publish(
 		const digest = await producing;
 		return trace.stage("publish", () => {
 			if (request.fault === "stop-before-publish") process.kill(process.pid, "SIGSTOP");
-			const unlock = lockDestination(directory, name, trace);
-			try {
-				// First: it alone decides, and it spares a superseded build the input reads.
-				request.destination.verify();
+			return destination.activate(trace, () => {
 				const changed = request.changedInput();
-				if (changed !== undefined) throw staleInput(changed, request.output);
+				if (changed !== undefined) throw staleInput(changed, destination.label);
 				if (patch) {
-					const current = identityOf(request.output);
-					if (current === undefined || !sameIdentity(current, patch.previous))
+					const current = identityOf(patch.previous.path);
+					if (current === undefined || !sameIdentity(current, patch.previous.identity))
 						throw new Error(
-							`${request.output} changed during the build; it was not replaced, build again`,
+							`${patch.previous.path} changed during the build; it was not replaced, build again`,
 						);
 				}
-				request.commit({ path: request.output, digest, size: statSync(staged).size });
+				const output = destination.claim(digest);
+				const { size } = statSync(staged);
+				request.commit({ path: output, digest, size });
 				if (request.fault === "kill-before-publish") process.kill(process.pid, "SIGKILL");
-				renameSync(staged, request.output);
-				request.destination.settle();
+				if (
+					!destination.shared ||
+					readProduct(output, { digest, size }, request.signed)?.matches !== true
+				) {
+					mkdirSync(path.dirname(output), { recursive: true });
+					renameSync(staged, output);
+				}
 				if (request.fault === "kill-after-publish") process.kill(process.pid, "SIGKILL");
 				// Taken at the destination, after the rename that changes it, so the records
 				// vouch for exactly the file a later build finds there.
-				const identity = identityOf(request.output);
+				const identity = identityOf(output);
 				if (identity === undefined)
-					throw new Error(`${request.output} disappeared as it was published`);
-				patch?.adopt(identity);
+					throw new Error(`${output} disappeared as it was published`);
+				destination.settle();
+				patch?.adopt(output, identity);
 				trace.count("outputBytes", identity.size);
 				trace.mark("published");
-				const product = { path: request.output, digest, size: identity.size, identity };
+				const product = { path: output, digest, size: identity.size, identity };
 				request.published(product);
 				return product;
-			} finally {
-				unlock();
-			}
+			});
 		});
 	} finally {
 		rmSync(staging, { recursive: true, force: true });
@@ -650,101 +559,11 @@ export function assetTableObject(pack: RuntimePack, table: Uint8Array): Uint8Arr
 	}).bytes;
 }
 
-/**
- * Takes the destination's publication lock, `.<name>.lock`, which holds its owner's
- * pid. It appears atomically with that content, as a hard link to a claim file the
- * build wrote first. A live owner holds it only to register a request, or to
- * recheck, rename and commit, so it is waited for; a dead owner's lock is broken.
- */
-function lockDestination(directory: string, name: string, trace: Trace): () => void {
-	const lock = path.join(directory, `.${name}.lock`);
-	const claim = path.join(
-		directory,
-		`.${name}.${process.pid}.${randomBytes(4).toString("hex")}.claim`,
-	);
-	writeFileSync(claim, `${process.pid}\n`);
-	const pause = new Int32Array(new SharedArrayBuffer(4));
-	try {
-		for (let attempt = 0; ; attempt++) {
-			try {
-				linkSync(claim, lock);
-				return () => rmSync(lock, { force: true });
-			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-			}
-			const owner = lockOwner(lock);
-			if (owner === undefined) continue;
-			// Publications never nest, so this process's own pid on the lock is a dead build's.
-			if (owner === 0 || owner === process.pid || !isAlive(owner)) {
-				breakLock(directory, name, lock, owner);
-				continue;
-			}
-			if (attempt === 0) trace.count("publishWaits");
-			Atomics.wait(pause, 0, 0, 5);
-		}
-	} finally {
-		rmSync(claim, { force: true });
-	}
-}
-
-/**
- * Removes a dead owner's lock. It is renamed aside first, so of two builds breaking
- * it at once only one removes it. If the file renamed aside names another owner, a
- * concurrent build broke the lock and took it in between, and it is linked back.
- */
-function breakLock(directory: string, name: string, lock: string, owner: number): void {
-	const aside = path.join(
-		directory,
-		`.${name}.${process.pid}.${randomBytes(4).toString("hex")}.broken`,
-	);
-	try {
-		renameSync(lock, aside);
-	} catch (error) {
-		if (isMissing(error)) return;
-		throw error;
-	}
-	try {
-		if (lockOwner(aside) !== owner) linkSync(aside, lock);
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-	} finally {
-		rmSync(aside, { force: true });
-	}
-}
-
-/** The pid a lock names, 0 when it names none, or undefined when the lock is gone. */
-function lockOwner(lock: string): number | undefined {
-	let text: string;
-	try {
-		text = readFileSync(lock, "utf8");
-	} catch (error) {
-		if (isMissing(error)) return undefined;
-		throw error;
-	}
-	const pid = Number(text.trim());
-	return Number.isInteger(pid) && pid > 0 ? pid : 0;
-}
-
 function isExecutable(file: string): boolean {
 	try {
 		accessSync(file, constants.X_OK);
 		return true;
 	} catch {
 		return false;
-	}
-}
-
-/**
- * Removes what builds for this destination left behind when their process died:
- * staging directories, lock claims and broken locks, all named after their pid.
- */
-function reclaimStaging(directory: string, name: string): void {
-	const prefix = `.${name}.`;
-	for (const entry of readdirSync(directory)) {
-		if (!entry.startsWith(prefix)) continue;
-		const pid = Number(entry.slice(prefix.length).split(".")[0]);
-		if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid || isAlive(pid))
-			continue;
-		rmSync(path.join(directory, entry), { recursive: true, force: true });
 	}
 }

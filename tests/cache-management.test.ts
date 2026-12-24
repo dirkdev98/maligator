@@ -25,6 +25,7 @@ import {
 	maintainMaligatorCache,
 	pruneMaligatorCache,
 	readCacheUsage,
+	pinCacheArtifact,
 	recordCacheGrowth,
 	setCacheMaintenanceCommand,
 	startCacheMaintenanceIfDue,
@@ -347,6 +348,24 @@ describe("Maligator cache management", () => {
 			expect(existsSync(kept.manifest)).toBe(true);
 			expect(existsSync(kept.blob)).toBe(true);
 		}
+	});
+
+	it("evicts programs unused for minutes, except one a live process holds", () => {
+		const root = cacheRoot();
+		const minutesAgo = (name: string, minutes: number) =>
+			artifact(root, "programs", name, 100, minutes / (24 * 60));
+		const held = minutesAgo("held", 60);
+		const stale = minutesAgo("stale", 30);
+		const recent = Array.from({ length: 8 }, (_, index) =>
+			minutesAgo(`recent-${index}`, 1),
+		);
+		expect(pinCacheArtifact(root, held)).toBe(true);
+		// A scan reads the directories, which must not count as a use of the programs.
+		inspectMaligatorCache(root);
+		pruneMaligatorCache({ cacheRoot: root, maxBytes: 0, minAgeMs: 0, nowMs: pruneNowMs });
+		expect(existsSync(held)).toBe(true);
+		expect(existsSync(stale)).toBe(false);
+		for (const directory of recent) expect(existsSync(directory)).toBe(true);
 	});
 
 	it("evicts linked binaries before older entries of other action families", () => {

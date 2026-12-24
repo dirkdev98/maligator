@@ -217,7 +217,8 @@ async function main(): Promise<number> {
 		{ Trace },
 		{ formatDiagnostic, isCompileError },
 		pool,
-		{ LinkerUnavailable, Superseded },
+		{ LinkerUnavailable },
+		{ Superseded },
 		{ StoreFullError },
 	] = await Promise.all([
 		import("./build.ts"),
@@ -225,6 +226,7 @@ async function main(): Promise<number> {
 		import("../compiler/diagnostics.ts"),
 		import("./pool.ts"),
 		import("./link.ts"),
+		import("./destination.ts"),
 		import("../store/store.ts"),
 	]);
 	const unsupported = pool.unsupportedOnHost({

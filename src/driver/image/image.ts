@@ -498,7 +498,7 @@ export interface OpenOptions {
 }
 
 export class PublishedImage {
-	readonly path: string;
+	#path: string;
 	#identity: FileIdentity;
 	#digest: string;
 	readonly #metadata: ImageMetadata;
@@ -529,13 +529,13 @@ export class PublishedImage {
 	readonly unreservedTextBytes: number;
 
 	private constructor(
-		path: string,
+		file: string,
 		source: Source,
 		identity: FileIdentity,
 		digest: string,
 		options: OpenOptions,
 	) {
-		this.path = path;
+		this.#path = file;
 		this.#identity = identity;
 		const metadata = readMetadata(source, identity.size);
 		if (typeof metadata === "string") decline(metadata);
@@ -644,6 +644,11 @@ export class PublishedImage {
 		}
 	}
 
+	/** Where the generation it models was published. */
+	get path(): string {
+		return this.#path;
+	}
+
 	get identity(): FileIdentity {
 		return this.#identity;
 	}
@@ -723,7 +728,7 @@ export class PublishedImage {
 	 * image is decoded again from the image, once.
 	 */
 	prepare(request: PatchRequest): PreparedPatch {
-		const fd = openSync(this.path, "r");
+		const fd = openSync(this.#path, "r");
 		try {
 			if (!sameIdentity(fileIdentity(fstatSync(fd, { bigint: true })), this.#identity))
 				decline("the executable changed since it was published");
@@ -759,9 +764,9 @@ export class PublishedImage {
 	 * prepared pages and their hashes written over it.
 	 */
 	write(trace: Trace, prepared: PreparedPatch, staged: string): void {
-		clone(trace, this.path, staged);
+		clone(trace, this.#path, staged);
 		// Unchanged before and after the clone, so the clone holds the modeled generation.
-		const source = identityOf(this.path);
+		const source = identityOf(this.#path);
 		if (source === undefined || !sameIdentity(source, this.#identity))
 			decline("the executable changed while it was patched");
 		const fd = openSync(staged, "r+");
@@ -787,8 +792,9 @@ export class PublishedImage {
 		accessSync(staged, constants.X_OK);
 	}
 
-	/** Adopts a generation once the rename published it with `identity`. */
-	commit(prepared: PreparedPatch, identity: FileIdentity): void {
+	/** Adopts a generation once the rename published it at `file` with `identity`. */
+	commit(prepared: PreparedPatch, file: string, identity: FileIdentity): void {
+		this.#path = file;
 		this.#identity = identity;
 		this.#digest = prepared.digest;
 		this.#signature = prepared.signature;

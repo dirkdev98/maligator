@@ -2,6 +2,7 @@ import { realpathSync, statSync, watch as watchFiles } from "node:fs";
 import type { FSWatcher } from "node:fs";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
+import { PROGRAM_DIRECTORY } from "../cache-management.ts";
 import type { Diagnostic } from "../compiler/diagnostics.ts";
 import type { build, BuildOptions, BuildSession } from "./build.ts";
 import type { Trace } from "./trace.ts";
@@ -90,7 +91,11 @@ export function watchBuilds(context: WatchContext, signal: AbortSignal) {
 		...(session === undefined ? [] : [session]),
 		...(context.additionalSessions?.() ?? []),
 	];
-	const output = realLocation(path.resolve(options.output));
+	const { output } = options;
+	const published =
+		typeof output === "string"
+			? realLocation(path.resolve(output))
+			: realLocation(path.join(path.resolve(output.cache), PROGRAM_DIRECTORY));
 	const store = realLocation(path.resolve(options.store));
 	const entryDirectory = realLocation(
 		path.resolve(context.watchRoot ?? path.dirname(options.entry)),
@@ -132,8 +137,12 @@ export function watchBuilds(context: WatchContext, signal: AbortSignal) {
 
 	const relevant = (file: string) => {
 		if (
-			file === output ||
-			file.startsWith(`${path.dirname(output)}${path.sep}.${path.basename(output)}.`)
+			file === published ||
+			(typeof output === "string"
+				? file.startsWith(
+						`${path.dirname(published)}${path.sep}.${path.basename(published)}.`,
+					)
+				: file.startsWith(`${published}${path.sep}`))
 		)
 			return false;
 		if (file.startsWith(`${store}${path.sep}`)) return false;

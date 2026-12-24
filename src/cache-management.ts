@@ -61,6 +61,8 @@ export const FRONTEND_ARTIFACT_DIRECTORY = "frontend-v3";
 export const BUILD_FRONTEND_DIRECTORY = "build-frontend-v3";
 export const LINKED_IMAGE_DIRECTORY = "linked-images-v3";
 export const NATIVE_RENDER_DIRECTORY = "native-render-v1";
+/** Programs that commands run themselves: a directory per digest, touched on each use. */
+export const PROGRAM_DIRECTORY = "programs";
 const ACTION_STORES = ["artifact-store-v2", ARTIFACT_STORE_DIRECTORY];
 const PINNED_FAMILIES = new Set([
 	...ACTION_STORES,
@@ -69,6 +71,7 @@ const PINNED_FAMILIES = new Set([
 	"build-frontend-v2",
 	BUILD_FRONTEND_DIRECTORY,
 	LINKED_IMAGE_DIRECTORY,
+	PROGRAM_DIRECTORY,
 ]);
 const PUBLICATION_SCRATCH = "publication-scratch";
 const ZIG_LOCAL = "zig/local";
@@ -91,7 +94,8 @@ const LINKED_BINARY_FAMILY = "actions/linked-binary";
  * 100 MB, and every source change makes a tree's earlier ones unreachable. A command runs
  * a copy it materialized from the cache, never the cached file, and relinking costs about
  * half a second, so maintenance evicts them by recency once they sit unused this long,
- * instead of letting an hour of test runs pile up beyond the budget.
+ * instead of letting an hour of test runs pile up beyond the budget. Programs are as
+ * large and as cheap to link again, and a pin keeps the ones that still run.
  */
 const LINKED_BINARY_PROTECTION_MS = 2 * MINUTE;
 /** Below this much free space maintenance starts at once and protects less. */
@@ -114,6 +118,7 @@ interface CacheFamilyPolicy {
 }
 
 const CACHE_FAMILIES: Array<CacheFamilyPolicy> = [
+	{ path: PROGRAM_DIRECTORY, keep: 8 },
 	{ path: "build-frontend", keep: 64, entryKind: "grandchildren" },
 	{ path: "build-frontend-v2", keep: 64, entryKind: "grandchildren" },
 	{ path: BUILD_FRONTEND_DIRECTORY, keep: 64, entryKind: "files" },
@@ -185,7 +190,7 @@ export interface CachePruneOptions {
 	minAgeMs?: number;
 	/**
 	 * Entries used within this window are never removed, even in an emergency. Linked
-	 * binaries use a shorter one.
+	 * binaries and programs use a shorter one.
 	 */
 	protectMs?: number;
 	dryRun?: boolean;
@@ -267,6 +272,7 @@ function visibleChildren(directory: string): Array<string> {
 
 function familyEntries(root: string, policy: CacheFamilyPolicy): Array<CacheEntry> {
 	const familyPath = path.join(root, policy.path);
+	if (policy.path === PROGRAM_DIRECTORY) return programEntries(familyPath);
 	if (policy.entryKind === "files")
 		return fileEntries(familyPath, () => policy.path, true);
 	if (!existsSync(familyPath)) return [];
@@ -287,6 +293,30 @@ function familyEntries(root: string, policy: CacheFamilyPolicy): Array<CacheEntr
 function publicationScratchOwner(file: string): number | undefined {
 	const match = /^\.(?:publish|claim)-([1-9]\d*)-/.exec(path.basename(file));
 	return match === null ? undefined : Number(match[1]);
+}
+
+/** Reading a directory, as a scan does, can change its access time, so only its use counts. */
+function programLastUsedMs(target: string): number {
+	return statSync(target, { throwIfNoEntry: false })?.mtimeMs ?? 0;
+}
+
+function programEntries(directory: string): Array<CacheEntry> {
+	if (!existsSync(directory)) return [];
+	return readdirSync(directory).flatMap((name) => {
+		const target = path.join(directory, name);
+		if (name.startsWith("."))
+			return publicationScratchOwner(name) === undefined
+				? []
+				: [entry(target, PUBLICATION_SCRATCH)];
+		return [
+			{
+				path: target,
+				family: PROGRAM_DIRECTORY,
+				bytes: treeSize(target),
+				lastUsedMs: programLastUsedMs(target),
+			},
+		];
+	});
 }
 
 function walkFiles(
@@ -1434,7 +1464,9 @@ function pruneLocked(
 			.flatMap((candidate) => [...actionEdges.get(candidate.path)!]),
 	);
 	const protectionMs = (candidate: CacheEntry): number =>
-		candidate.family === LINKED_BINARY_FAMILY || linkedBinaryBlobs.has(candidate.path)
+		candidate.family === LINKED_BINARY_FAMILY ||
+		candidate.family === PROGRAM_DIRECTORY ||
+		linkedBinaryBlobs.has(candidate.path)
 			? Math.min(protectMs, LINKED_BINARY_PROTECTION_MS)
 			: protectMs;
 	const recordRemoval = (candidate: CacheEntry): void => {
@@ -1450,7 +1482,11 @@ function pruneLocked(
 		if (
 			!staged &&
 			!dryRun &&
-			nowMs - lastUsedMs(candidate.path) < protectionMs(candidate)
+			nowMs -
+				(candidate.family === PROGRAM_DIRECTORY ? programLastUsedMs : lastUsedMs)(
+					candidate.path,
+				) <
+				protectionMs(candidate)
 		)
 			return false;
 		if (

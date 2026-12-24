@@ -249,11 +249,13 @@ export async function withApplicationBuildErrors<T>(
 	} catch (error) {
 		const [
 			{ formatDiagnostic, formatDiagnosticFrame, isCompileError },
-			{ LinkerUnavailable, Superseded },
+			{ LinkerUnavailable },
+			{ Superseded },
 			{ StoreFullError },
 		] = await Promise.all([
 			import("./compiler/diagnostics.ts"),
 			import("./driver/link.ts"),
+			import("./driver/destination.ts"),
 			import("./store/store.ts"),
 		]);
 		if (isCompileError(error)) {

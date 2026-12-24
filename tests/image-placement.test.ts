@@ -44,7 +44,7 @@ function publish(image: PublishedImage, prepared: PreparedPatch): void {
 	const staged = `${image.path}.next`;
 	image.write(new Trace(), prepared, staged);
 	renameSync(staged, image.path);
-	image.commit(prepared, identityOf(image.path)!);
+	image.commit(prepared, image.path, identityOf(image.path)!);
 }
 
 /** The word of `__TEXT,__text` at `address` in the executable `file`. */

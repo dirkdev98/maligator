@@ -126,7 +126,6 @@ import type { Execution } from "../platform/execution.ts";
 import {
 	fileIdentity,
 	identityOf,
-	readWithIdentity,
 	recordKey,
 	sameIdentity,
 	segmentPayload,
@@ -143,8 +142,10 @@ import {
 	observeLiveAsset,
 	resolveAsset,
 } from "./assets.ts";
+import { destinationOf, staleInput } from "./destination.ts";
+import type { Destination, ProgramOutput } from "./destination.ts";
 import { compilerCheckout, compilerIdentity, hashCompilerSources } from "./identity.ts";
-import { PatchDeclined, PublishedImage, verifiedDigest } from "./image/image.ts";
+import { PatchDeclined, PublishedImage } from "./image/image.ts";
 import type { FamilyChange, PreparedPatch } from "./image/image.ts";
 import {
 	EVAL_CODE_USE,
@@ -157,13 +158,12 @@ import type { EngineSelection, GlobalUse } from "./image/installers.ts";
 import {
 	assetTableObject,
 	confirmUnchanged,
-	DestinationRequest,
 	linkAndPublish,
 	patchAndPublish,
 	PUBLISH_FAULTS,
+	readProduct,
 	republish,
 	sourceRoot,
-	staleInput,
 	writeAndPublish,
 } from "./link.ts";
 import type {
@@ -235,7 +235,8 @@ function selectFault<T extends BuildFault>(
 
 export interface BuildOptions {
 	readonly entry: string;
-	readonly output: string;
+	/** A file to replace, or a program that the command runs itself. */
+	readonly output: string | ProgramOutput;
 	/** Sets the root for a generated entry in the project build cache. */
 	readonly projectRoot?: string;
 	readonly conditions?: ReadonlyArray<string>;
@@ -932,11 +933,9 @@ export async function build(
 	session?: BuildSession,
 ): Promise<BuildOutcome> {
 	trace.mark("buildStart");
-	const output = path.resolve(request.output);
-	// Taken first, so every build of this destination that starts later supersedes this one.
-	const destination = trace.stage(
-		"request-destination",
-		() => new DestinationRequest(trace, output),
+	// Taken first, so every later build of a file it replaces supersedes this one.
+	const destination = trace.stage("request-destination", () =>
+		destinationOf(request.output, trace),
 	);
 	const ownSession = session === undefined;
 	const active = session ?? new BuildSession();
@@ -1019,7 +1018,9 @@ export async function build(
 			compiler,
 			"product",
 			entry,
-			output,
+			typeof options.output === "string"
+				? path.resolve(options.output)
+				: ["program", options.output.program],
 			...(options.projectRoot === undefined ? [] : [options.projectRoot]),
 			product.kind === "native"
 				? [
@@ -1060,7 +1061,6 @@ export async function build(
 			compiler,
 			product,
 			entry,
-			output,
 			productKey,
 			destination,
 			previous,
@@ -1130,7 +1130,7 @@ async function runWithKeptEntries(
  * destination replaces it, so a failure to remove it is recorded instead of
  * replacing the build's own outcome.
  */
-function withdraw(trace: Trace, destination: DestinationRequest): void {
+function withdraw(trace: Trace, destination: Destination): void {
 	try {
 		destination.withdraw(trace);
 	} catch (error) {
@@ -1561,10 +1561,9 @@ interface RunContext {
 	readonly compiler: string;
 	readonly product: Product;
 	readonly entry: string;
-	readonly output: string;
 	readonly productKey: string;
 	readonly changedConfig: (() => string | undefined) | undefined;
-	readonly destination: DestinationRequest;
+	readonly destination: Destination;
 	readonly previous: StoredHead | undefined;
 	/** The private entries that an earlier run of this build found it can't keep. */
 	readonly contradicted: ReadonlyArray<string>;
@@ -3181,11 +3180,18 @@ class BuildRun {
 		return this.#productCheck ?? undefined;
 	}
 
+	/** Whether the product is a Mach-O executable, whose digest is its signature's. */
+	get #signed(): boolean {
+		const { product } = this.#c;
+		return product.kind === "native" && product.pack.target === "aarch64-apple-darwin";
+	}
+
 	#checkProduct(): VerifiedProduct | undefined {
-		const { trace, output } = this.#c;
+		const { trace, destination } = this.#c;
 		const native = this.#c.product.kind === "native";
 		const stored = this.#c.previous!;
 		const { digest, size } = stored.head.product;
+		const output = destination.claim(digest);
 		if (native ? !isExecutableFile(output) : !isRegularFile(output)) return undefined;
 		const recorded = stored.identities;
 		if (
@@ -3207,19 +3213,10 @@ class BuildRun {
 				hashed: false,
 			};
 		}
-		let read: { bytes: Uint8Array; identity: FileIdentity };
-		try {
-			read = readWithIdentity(output);
-		} catch {
-			return undefined;
-		}
-		trace.count("productBytesHashed", read.bytes.length);
-		const { product } = this.#c;
-		// A Mach-O executable's digest is its signature's, whose page hashes bind its bytes.
-		const signed =
-			product.kind === "native" && product.pack.target === "aarch64-apple-darwin";
-		const actual = signed ? verifiedDigest(read.bytes) : sha256(read.bytes);
-		if (read.bytes.length !== size || actual !== digest) return undefined;
+		const read = readProduct(output, { digest, size }, this.#signed);
+		if (read === undefined) return undefined;
+		trace.count("productBytesHashed", read.identity.size);
+		if (!read.matches) return undefined;
 		return {
 			product: { path: output, digest, size, identity: read.identity },
 			hashed: true,
@@ -3530,7 +3527,7 @@ class BuildRun {
 	 * build alone.
 	 */
 	#stopIfStale(): void {
-		const { destination, session, output, trace } = this.#c;
+		const { destination, session, trace } = this.#c;
 		const stale = () => {
 			const superseded = destination.superseded();
 			if (superseded !== undefined) return superseded;
@@ -3540,7 +3537,7 @@ class BuildRun {
 				(notified === "any"
 					? this.#observer.changedInput()
 					: this.#observer.changedInput(notified)) ?? this.#c.changedConfig?.();
-			return changed === undefined ? undefined : staleInput(changed, output);
+			return changed === undefined ? undefined : staleInput(changed, destination.label);
 		};
 		const reason = stale();
 		if (reason === undefined) return;
@@ -3662,8 +3659,8 @@ class BuildRun {
 		trace.stage("symbol-check", () => this.#checkSymbols());
 		this.#countChangedObjects();
 		const publication: Publication = {
-			output: this.#c.output,
 			destination: this.#c.destination,
+			signed: this.#signed,
 			changedInput: () => this.#changedInput(),
 			prepare: () => trace.stage("persist-modules", () => this.#persistModules()),
 			commit: (product) => trace.stage("persist", () => this.#persistHead(product)),
@@ -3979,10 +3976,12 @@ class BuildRun {
 	}
 
 	#openImage(digest: string): PublishedImage | string {
-		const { session, output } = this.#c;
+		const { session, destination } = this.#c;
 		session.image = undefined;
 		try {
-			const image = PublishedImage.open(output, digest, { store: this.#c.store });
+			const image = PublishedImage.open(destination.claim(digest), digest, {
+				store: this.#c.store,
+			});
 			session.image = image;
 			session.unreservedTextBytes = image.unreservedTextBytes;
 			this.#c.trace.details.relocationIndex = {
@@ -4083,8 +4082,9 @@ class BuildRun {
 		{ head, identities }: StoredHead,
 		changes: ReadonlyArray<FamilyChange>,
 	): Replacement {
-		const { trace, session, output, options } = this.#c;
+		const { trace, session, destination, options } = this.#c;
 		enterOutput(options, "native", "executable patcher");
+		const output = destination.claim(head.product.digest);
 		const link = (because: string) => ({ path: "link", because }) as const;
 		const current = identityOf(output);
 		let image = session.image;
