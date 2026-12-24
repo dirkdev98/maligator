@@ -37,12 +37,21 @@ shows() {
 shows "Hello, Maligator"
 echo 'console.log("Hello again");' >src/index.ts
 shows "Hello again"
-# A tracer ignores the signal, so its child gets it.
+# A tracer ignores the signal, so its child gets it. The list has no newline, which makes
+# `read` fail after it filled the variable.
+target=
 children=/proc/$session/task/$session/children
-[ -r "$children" ] && read -r target rest <"$children" || target=$session
+[ -r "$children" ] && read -r target rest <"$children" || true
+target=${target:-$session}
 kill -INT "$target"
+attempts=0
+while kill -0 "$target" 2>/dev/null; do
+	attempts=$((attempts + 1))
+	if [ "$attempts" -gt 100 ]; then
+		echo "dev is still running after Ctrl-C" >&2
+		kill -KILL "$target"
+		exit 1
+	fi
+	sleep 0.1
+done
 wait "$session" || true
-if kill -0 "$target" 2>/dev/null; then
-	echo "dev is still running after Ctrl-C" >&2
-	exit 1
-fi

@@ -126,6 +126,13 @@ const SIZE_CEILINGS: Readonly<Record<string, { packed: number; installed: number
 		packed: 32.5 * MEGABYTE,
 		installed: 130.5 * MEGABYTE,
 	},
+	"@maligator/cli-linux-arm64": { packed: 21 * MEGABYTE, installed: 62.5 * MEGABYTE },
+	"@maligator/runtime-linux-arm64": { packed: 36 * MEGABYTE, installed: 174 * MEGABYTE },
+	"@maligator/cli-linux-x64": { packed: 23.2 * MEGABYTE, installed: 75.5 * MEGABYTE },
+	"@maligator/runtime-linux-x64": {
+		packed: 36.5 * MEGABYTE,
+		installed: 175.5 * MEGABYTE,
+	},
 };
 
 function readJson(file: string): Record<string, unknown> {

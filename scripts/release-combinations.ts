@@ -54,7 +54,7 @@ const PROGRAM = `const attempt = (run: () => unknown): unknown => {
 console.log(JSON.stringify({
 	number: new Intl.NumberFormat("de").format(1234.5),
 	date: Temporal.PlainDate.from("2026-12-24").add({ days: 8 }).toString(),
-	mutable: Reflect.defineProperty(Array.prototype, "probe", { value: 1 }),
+	mutable: attempt(() => Reflect.defineProperty(Array.prototype, "probe", { value: 1 })),
 	realms: typeof Reflect.get(globalThis, "ShadowRealm") === "function",
 	eval: attempt(() => (0, eval)("6 * 7")),
 }));
@@ -135,7 +135,7 @@ async function buildCombinations(): Promise<Record<string, string>> {
 				{
 					number: "1.234,5",
 					date: "2027-01-01",
-					mutable: engine.primordials === "mutable",
+					mutable: engine.primordials === "mutable" || "TypeError",
 					realms: engine.realms,
 					eval: engine.eval ? 42 : "EvalError",
 				},

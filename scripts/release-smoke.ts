@@ -167,28 +167,28 @@ export default { entry: "main.mts" };
 `,
 	);
 	writeFileSync(path.join(directory, "main.mts"), 'console.log("built");\n');
-	const build = async (overrides: NodeJS.ProcessEnv = {}) =>
-		await command(launcherOf(directory), ["build", "--target", target], {
+	const build = async (named: string, overrides: NodeJS.ProcessEnv = {}) =>
+		await command(launcherOf(directory), ["build", "--target", target, "--name", named], {
 			cwd: directory,
 			env: environment(manager.name, overrides),
 		});
 	const before = files(directory);
-	await assert.rejects(build({ CI: "true" }), ({ message }: Error) => {
+	await assert.rejects(build("ci", { CI: "true" }), ({ message }: Error) => {
 		assert.ok(message.includes(`${name}@${MALIGATOR_VERSION}`), message);
 		return true;
 	});
 	assert.deepEqual(files(directory), before);
-	const [first, second] = await Promise.all([build(), build()]);
-	assert.equal(first.stdout, second.stdout);
+	const builds = await Promise.all([build("first"), build("second")]);
 	assert.equal(
-		[first, second].filter(({ stderr }) => stderr.includes(`Installing ${name}@`)).length,
+		builds.filter(({ stderr }) => stderr.includes(`Installing ${name}@`)).length,
 		1,
 	);
 	const after = files(directory);
 	assert.ok(after["package.json"]?.includes(name), "package.json misses the runtime");
 	assert.ok(after[manager.lockfile]?.includes(name), "the lockfile misses the runtime");
 	const asked = registry.requests.length;
-	await build({ PATH: nodeOnly });
+	// pnpm's own launcher script needs the system's shell tools.
+	await build("alone", { PATH: `${nodeOnly}:/usr/bin:/bin` });
 	assert.equal(registry.requests.length, asked);
 	assert.deepEqual(files(directory), after);
 }

@@ -48,9 +48,9 @@ const packs = path.resolve(values.packs);
 const target = (values.target ??
 	nativeRustTarget(process.platform, process.arch)) as PackTarget;
 
-/** Debian 11 has glibc 2.31, and strace is the one thing it gets on top. */
+/** Debian 11 has glibc 2.31. It gets strace on top, and the library that Node.js needs. */
 const IMAGE = `FROM debian:11-slim@sha256:e5b6442dd2e9684cf5e87d8338b5968f3b348636fc0be6d7850a381e3731a2bd
-RUN apt-get update && apt-get install -y --no-install-recommends strace
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 strace
 `;
 
 /** What a program on Linux reads of the system itself, whoever built it. */
@@ -61,6 +61,8 @@ const SYSTEM_FILES = [
 	// Its own process, and how much memory and how many processors there are.
 	/^\/proc\/(?:self|\d+)\//,
 	/^\/proc\/(?:meminfo|stat|cpuinfo|version_signature)$/,
+	// Tells a process of before a restart from one that has its id now.
+	/^\/proc\/sys\/kernel\/random\/boot_id$/,
 	/^\/sys\/(?:fs\/cgroup|devices\/system\/cpu)\//,
 	/^\/dev\/(?:null|urandom|tty)$/,
 ];
@@ -72,9 +74,14 @@ interface Installation {
 	readonly cli: string;
 	/** Directories on PATH, in the work directory. */
 	readonly path: ReadonlyArray<string>;
-	/** Programs besides its own files that it starts. */
+	/** Programs of the system that start it. */
 	readonly starts: ReadonlyArray<string>;
+	/** Files of the system that only its launcher opens. */
+	readonly opens: ReadonlyArray<RegExp>;
 }
+
+/** Detaches the maintenance of the cache from a CLI that becomes the application. */
+const SHELL = "/bin/sh";
 
 const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "maligator-clean-")));
 
@@ -112,7 +119,7 @@ async function installations(): Promise<ReadonlyArray<Installation>> {
 				...(system === "darwin" ? [] : ["--libc=glibc"]),
 				`${LAUNCHER_PACKAGE}@${MALIGATOR_VERSION}`,
 			],
-			{ cwd: project, env: machine(path.join(root, "npm-home")) },
+			{ cwd: project, env: machine(path.join(root, "setup")) },
 		);
 	} finally {
 		await registry.close();
@@ -125,14 +132,17 @@ async function installations(): Promise<ReadonlyArray<Installation>> {
 			directory: `archive/${name}`,
 			cli: `archive/${name}/bin/maligator`,
 			path: [],
-			starts: [],
+			starts: [SHELL],
+			opens: [],
 		},
 		{
 			name: "npm",
 			directory: "npm/node_modules",
 			cli: "npm/node_modules/.bin/maligator",
 			path: ["node"],
-			starts: ["/usr/bin/env"],
+			starts: [SHELL, "/usr/bin/env"],
+			// Node.js.
+			opens: [/^(?:\/usr)?\/lib\/[^/]+\/lib(?:atomic|gcc_s|stdc\+\+)\.so/],
 		},
 	];
 }
@@ -218,7 +228,9 @@ function checkOnLinux(installation: Installation): void {
 	);
 	assert.deepEqual(
 		[...seen.opened].filter(
-			(file) => !own(file) && !SYSTEM_FILES.some((pattern) => pattern.test(file)),
+			(file) =>
+				!own(file) &&
+				![...SYSTEM_FILES, ...installation.opens].some((pattern) => pattern.test(file)),
 		),
 		[],
 		"files opened that the installation doesn't have",
@@ -280,5 +292,6 @@ try {
 		);
 	}
 } finally {
-	rmSync(root, { recursive: true, force: true });
+	// Maintenance of the cache may still be writing.
+	rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 }

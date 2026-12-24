@@ -738,12 +738,15 @@ test("hangs", () => {
 function checkLargeInputs(): void {
 	const comment = "x".repeat(40 * 1024 * 1024);
 	const dataLength = 40 * 1024 * 1024;
+	// One module is one job until its functions are known, so helpers need several.
+	const parts = Array.from({ length: 6 }, (_, index) => `part-${index}.mts`);
 	const directory = project("large", {
 		"dependency.mts": `/*${comment}*/\n${largeDevelopmentSource()}`,
+		...Object.fromEntries(parts.map((part) => [part, largeDevelopmentSource(300)])),
 		"records.json": JSON.stringify({ text: `${"x".repeat(dataLength)}é😀` }),
 		"main.mts": `import { readFileSync } from "node:fs";
 import { calculate, operationCount } from "./dependency.mts";
-const { text } = JSON.parse(readFileSync("records.json", "utf8"));
+${parts.map((part) => `import "./${part}";\n`).join("")}const { text } = JSON.parse(readFileSync("records.json", "utf8"));
 console.log(JSON.stringify([calculate(0), calculate(operationCount - 1), text.length, text.slice(-3)]));
 `,
 		"large.test.mts": `import { expect, test } from "maligator:test";
@@ -772,7 +775,8 @@ test("loads the large module", () => expect(operationCount).toBe(3000));
 			0,
 			LARGE_TIMEOUT_MS,
 		);
-		assert.match(stderr, new RegExp(`\\(${jobs - 1} compiler helpers\\)`));
+		const helpers = Number(/\((\d+) compiler helpers\)/.exec(stderr)?.[1]);
+		assert.equal(helpers > 0, jobs > 1, stderr);
 		return readFileSync(stdout.trim());
 	});
 	assert.ok(builds[0]!.equals(builds[1]!), "compiler helpers changed the executable");

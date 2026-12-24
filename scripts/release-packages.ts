@@ -264,7 +264,9 @@ export function checkStagedPackages(npmRoot: string, names: ReadonlyArray<string
 				problems.push(`${name}: ${file} names a path of this machine`);
 			// Each package is distributed on its own, so each has the licenses.
 			if (file === "package.json" || LICENSE_FILES.includes(file)) continue;
-			const digest = hash("sha256", bytes);
+			// The runtimes of two targets are only together where a project builds for both.
+			const host = name.replace(/^@maligator\/(?:cli|runtime)-/, "");
+			const digest = `${host} ${hash("sha256", bytes)}`;
 			const other = seen.get(digest);
 			if (other !== undefined && bytes.length > 0)
 				problems.push(`${name}: ${file} has the same contents as ${other}`);
