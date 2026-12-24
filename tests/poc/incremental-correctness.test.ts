@@ -1018,6 +1018,27 @@ export function lib() { return typeof ${value} }
 		expectControlBytes(project, pack);
 	});
 
+	test.each(["restart", "watch"] as const)(
+		"an import that gains options, and loses them again, starts the program a clean build starts (%s)",
+		async (mode) => {
+			const lib = (options: string) =>
+				`export function load() { return import("node:process"${options}) }\n`;
+			const project = sourceProject({
+				"main.js": `import { load } from "./lib.js"
+load().then((loaded) => console.log(typeof loaded.cwd), (error) => console.log(error.message))
+`,
+				"lib.js": lib(""),
+			});
+			await withRebuilds(mode, project, pack, async (rebuild) => {
+				for (const options of [", {}", ""]) {
+					await rebuild(() => save(project, { "lib.js": lib(options) }));
+					expectPrinted(project, [], "function\n");
+					expectControlBytes(project, pack, `options: ${options}`);
+				}
+			});
+		},
+	);
+
 	test("an edit of an entry that imports a built-in compiled from source keeps its namespace", () => {
 		const main = (printed: string) => `import { connect } from "node:http2"
 console.log(typeof connect, ${printed})

@@ -188,6 +188,45 @@ describe.skipIf(!buildsNative)("the stored module graph", () => {
 	});
 
 	test.each(MODES)(
+		"what only a removed query read is no input anymore, and what another module still asks is (%s)",
+		async (mode) => {
+			const ask = (...packages: Array<string>) =>
+				packages
+					.map(
+						(name) =>
+							`try { console.log(import.meta.resolve("${name}")) } catch (error) { console.log(error.code) }\n`,
+					)
+					.join("");
+			const manifest = (name: string, version: number) => ({
+				[`node_modules/${name}/package.json`]: `{ "name": "${name}", "version": "${version}.0.0", "exports": "./index.js" }\n`,
+			});
+			const target = sourceProject({
+				"main.js": `import "./other.js"\n${ask("alone", "shared")}`,
+				"other.js": ask("shared"),
+				...manifest("alone", 1),
+				...manifest("shared", 1),
+				"node_modules/alone/index.js": "",
+				"node_modules/shared/index.js": "",
+			});
+			await withRebuilds(mode, target, pack, async (rebuild) => {
+				await rebuild(() => save(target, { "main.js": `import "./other.js"\n` }));
+				expectClean(target, pack, "without queries");
+				save(target, manifest("alone", 2));
+				const main = `import "./other.js"\nconsole.log("edited")\n`;
+				const edited = await rebuild(() => save(target, { "main.js": main }));
+				expect(edited.counters).toMatchObject({ changedFiles: 1, moduleVisits: 0 });
+				const shared = await rebuild(() => save(target, manifest("shared", 2)));
+				expect(shared.details.rediscoverBecause).toEqual([
+					path.join(target.graph.root, "node_modules/shared/package.json"),
+				]);
+			});
+			expectClean(target, pack);
+			save(target, manifest("alone", 3));
+			expect(succeed(target, pack).mode).toBe("unchanged");
+		},
+	);
+
+	test.each(MODES)(
 		"edits that change much of the graph store it again, and the next edit is small (%s)",
 		async (mode) => {
 			const target = wide(16);

@@ -365,19 +365,22 @@ interface Bucket {
 	readonly archive: string;
 }
 
-/** A resolution in the module's source and its target, by id. */
+/** A request in the module's source and the module it loads, by id. */
 interface ImportEdge {
 	readonly specifier: string;
-	readonly module: string;
+	/** Absent when the request finds nothing, which only fails when it runs. */
+	readonly module?: string;
 	readonly resolveOnly?: true;
 }
 
-/** An import edge with the names the module imports through it. */
-interface ImportUse extends ImportEdge {
-	readonly names: ReadonlyArray<string>;
-	/** It reads the module's namespace object, or evaluates the module when it runs. */
-	readonly all?: true;
-}
+/** A request with everything its outline says of it but its place in the source. */
+type ImportUse = ImportEdge & Omit<ImportRecord, "line" | "column">;
+
+/**
+ * What the program takes from a module besides its imports, exports, constants and code:
+ * how the module evaluates and what it can load or start.
+ */
+type ModuleTraits = ReturnType<typeof traitsOf>;
 
 interface HeadModule {
 	readonly id: string;
@@ -385,13 +388,13 @@ interface HeadModule {
 	readonly role: ModuleRole;
 	readonly script?: "sloppy" | "strict";
 	readonly commonJS?: true;
-	readonly topLevelAwait?: true;
-	/** Its source can start workers, which decides the roles of other modules; see `canStartWorkers`. */
-	readonly startsWorkers?: true;
+	readonly traits: ModuleTraits;
+	/** What its code asks `import.meta.resolve` for, when it uses `import.meta` at all. */
+	readonly queries?: ReadonlyArray<string>;
 	/** The other files whose exports the names of a CommonJS module include, as module ids. */
 	readonly reexports?: ReadonlyArray<string>;
 	readonly digest: string;
-	/** In source order, so that link order follows them. */
+	/** In source order. */
 	readonly imports: ReadonlyArray<ImportUse>;
 	readonly exports: ModuleOutline["exports"];
 	/** What its links and the inputs of its families asked of modules, by module id. */
@@ -415,10 +418,9 @@ interface HeadModule {
  */
 interface ProductHead extends HeadFields, HeadGraph {}
 
-/** The parts of a head whose size doesn't follow the program's. */
-interface HeadFields {
-	readonly assetDigest?: string;
-	readonly complexExports?: boolean;
+/** What the program is built around that follows from its modules' rows. */
+interface ProgramTraits {
+	readonly complexExports?: true;
 	/**
 	 * A module reads a namespace, code compiled at run time may import one, a module
 	 * requires an ES module, or the program holds a built-in compiled from source: the
@@ -427,6 +429,12 @@ interface HeadFields {
 	readonly namespaces?: true;
 	/** A module awaits at top level, so the entry's launcher reads the whole module graph. */
 	readonly topLevelAwait?: true;
+}
+
+/** The parts of a head whose size doesn't follow the program's. */
+interface HeadFields {
+	readonly assetDigest?: string;
+	readonly traits: ProgramTraits;
 	/** The real directory of the entry's package scope, which module ids are relative to. */
 	readonly root: string;
 	readonly entry: string;
@@ -458,7 +466,7 @@ interface HeadGraph {
 	readonly index: HeadIndex;
 }
 
-const HEAD_SCHEMA = 13;
+const HEAD_SCHEMA = 14;
 
 /**
  * The graph of a head as a build that discovered it stored it, in a blob named by its
@@ -1812,7 +1820,7 @@ class BuildRun {
 					: undefined) ??
 				// A clean build turns an error in a module only a dynamic import loads into
 				// that import's rejection, which only discovery can place.
-				(previous.namespaces && own(previous.index.dynamicOnly, id)
+				(previous.traits.namespaces && own(previous.index.dynamicOnly, id)
 					? `${id} is not statically imported by ${entry}`
 					: undefined);
 			if (reason !== undefined) {
@@ -1860,60 +1868,17 @@ class BuildRun {
 			await this.#drain();
 		});
 		for (const node of edited) {
-			if (canStartWorkers(node.outline!)) {
-				trace.details.rediscoverBecause = `${node.id} can start workers`;
+			const reason = canStartWorkers(node.outline!, node.outline!)
+				? `${node.id} can start workers`
+				: graphChange(previous, node.prior!, {
+						...factsOf(node.outline!),
+						imports: this.#importUses(node),
+						exports: node.exports!,
+					});
+			if (reason !== undefined) {
+				trace.details.rediscoverBecause = reason;
 				return await this.#rediscover();
 			}
-			const before = node.prior!.imports;
-			if (node.commonJS) {
-				const record = this.#priorRecord(node);
-				if (record === undefined) {
-					trace.details.rediscoverBecause = `the record of ${node.id} is missing`;
-					return await this.#rediscover();
-				}
-				// The head has no edge for a request that resolves to nothing, which only
-				// fails when it runs, so the edges alone can't show that a request is new.
-				if (!sameList(requestsOf(record.outline), requestsOf(node.outline!))) {
-					trace.details.rediscoverBecause = `requests of ${node.id} changed`;
-					return await this.#rediscover();
-				}
-			}
-			// Whether any module awaits at top level decides how the program evaluates.
-			if (node.outline!.topLevelAwait !== node.prior!.topLevelAwait) {
-				trace.details.rediscoverBecause = `${node.id} ${node.outline!.topLevelAwait ? "awaits" : "no longer awaits"} at top level`;
-				return await this.#rediscover();
-			}
-			if (
-				node.outline!.imports.some(
-					(record) => record.namespace || record.createdRequireBase !== undefined,
-				) ||
-				node.imports!.length !== before.length ||
-				node.imports!.some(
-					(edge, index) =>
-						edge.specifier !== before[index]!.specifier ||
-						edge.resolveOnly !== before[index]!.resolveOnly ||
-						edge.module !== before[index]!.module,
-				)
-			) {
-				trace.details.rediscoverBecause = `imports of ${node.id} changed`;
-				return await this.#rediscover();
-			}
-			// The entry's launcher gives a module's namespace object every export.
-			if (
-				previous.namespaces &&
-				changedExports(node.prior!.exports, node.exports!).size > 0
-			) {
-				trace.details.rediscoverBecause = `exports of ${node.id} changed`;
-				return await this.#rediscover();
-			}
-		}
-		if (
-			(previous.complexExports ||
-				edited.some((node) => hasComplexExports(node.exports!))) &&
-			edited.some((node) => changedExports(node.prior!.exports, node.exports!).size > 0)
-		) {
-			trace.details.rediscoverBecause = "reexport resolution changed";
-			return await this.#rediscover();
 		}
 		this.#headGraph = true;
 		const reopen = new Set<string>();
@@ -1932,12 +1897,12 @@ class BuildRun {
 		if (changedFacts === undefined) return await this.#rediscover();
 		// A namespace object holds the value of an exported constant, which no reader
 		// index lists.
-		if (previous.namespaces || previous.workers !== undefined)
+		if (previous.traits.namespaces || previous.workers !== undefined)
 			for (const binding of changedFacts) {
 				const module = bindingModule(binding);
 				const name = binding.slice(module.length + 1);
 				if (
-					previous.namespaces
+					previous.traits.namespaces
 						? this.#exportsOf(module)?.some(
 								({ name: exported, interface: entry }) =>
 									(entry.kind === "constant" || entry.kind === "state") &&
@@ -2146,8 +2111,8 @@ class BuildRun {
 		if (targets === undefined) {
 			targets = new Map(
 				imports
-					.filter((edge) => edge.resolveOnly === resolveOnly)
-					.map((edge) => [edge.specifier, edge.module]),
+					.filter((edge) => edge.resolveOnly === resolveOnly && edge.module !== undefined)
+					.map((edge) => [edge.specifier, edge.module!]),
 			);
 			cache.set(imports, targets);
 		}
@@ -2410,8 +2375,7 @@ class BuildRun {
 		// edited module that imports anything else sends the build to rediscovery.
 		const discovering = this.#base === undefined;
 		const imports: Array<ImportEdge> = [];
-		let next = 0;
-		for (const record of shape.imports) {
+		for (const [index, record] of shape.imports.entries()) {
 			const at = {
 				id: node.id,
 				line: record.line,
@@ -2419,12 +2383,7 @@ class BuildRun {
 				specifier: record.specifier,
 				...(record.require === undefined ? {} : { require: true as const }),
 			};
-			// A request without an edge doesn't move the ones after it.
-			const previous = node.prior?.imports[next];
-			const known =
-				previous?.specifier === record.specifier &&
-				previous.resolveOnly === record.resolveOnly;
-			if (known) next++;
+			const previous = node.prior?.imports[index];
 			const module = discovering
 				? this.#importedModule(
 						node,
@@ -2437,7 +2396,8 @@ class BuildRun {
 							record.createdRequireBase,
 						),
 					)
-				: known
+				: previous?.specifier === record.specifier &&
+					  previous.resolveOnly === record.resolveOnly
 					? previous.module
 					: undefined;
 			if (
@@ -2970,7 +2930,8 @@ class BuildRun {
 			this.#importErrors.set(id, importRejection(failed.get(cause)![0]!));
 			node.outline = emptyOutline(node);
 			node.imports = node.imports!.filter(
-				(edge) => edge.resolveOnly || this.#nodes.has(edge.module),
+				({ module, resolveOnly }) =>
+					resolveOnly || (module !== undefined && this.#nodes.has(module)),
 			);
 			node.families = [];
 			node.resolving = true;
@@ -2989,7 +2950,7 @@ class BuildRun {
 	#resolve(node: Node): void {
 		if (node.resolving || node.outline === undefined) return;
 		for (const { module: imported, resolveOnly } of node.imports!) {
-			if (resolveOnly) continue;
+			if (resolveOnly || imported === undefined) continue;
 			const target = this.#nodes.get(imported);
 			if (target === undefined) {
 				if (this.#baseModule(imported)) continue;
@@ -3291,7 +3252,9 @@ class BuildRun {
 			// These can lead to modules whose exports aren't known yet.
 			node.imports!.some(
 				({ module, resolveOnly }) =>
-					!resolveOnly && hasComplexExports(this.#exportsOf(module) ?? []),
+					!resolveOnly &&
+					module !== undefined &&
+					hasComplexExports(this.#exportsOf(module) ?? []),
 			)
 		);
 	}
@@ -3900,12 +3863,15 @@ class BuildRun {
 				visited.add(id);
 				const library = ffi.modules.get(id);
 				if (library) selected.set(id, new Set(library.exports));
-				else for (const { module } of uses.get(id) ?? []) pending.push(module);
+				else
+					for (const { module: target } of uses.get(id) ?? [])
+						if (target !== undefined) pending.push(target);
 			}
 		};
 		for (const imports of uses.values()) {
-			for (const { names, module, all } of imports) {
-				if (all) keepNamespace(module);
+			for (const { names, module, namespace } of imports) {
+				if (module === undefined) continue;
+				if (namespace) keepNamespace(module);
 				for (const name of names) {
 					const found = resolveExport(scope, module, name);
 					if (found === undefined || found === "ambiguous") continue;
@@ -4196,7 +4162,7 @@ class BuildRun {
 			}
 			const edge = imports[top.next++]!;
 			if (edge.resolveOnly) continue;
-			const imported = this.#nodes.get(edge.module)!;
+			const imported = this.#nodes.get(edge.module!)!;
 			if (visited.has(imported.id)) continue;
 			visited.add(imported.id);
 			stack.push({ node: imported, next: 0 });
@@ -4568,33 +4534,8 @@ class BuildRun {
 			: modules.filter(({ role }) => startsThread(role)).map(({ id }) => id);
 		const fields: HeadFields = {
 			...(this.#assetDigest === undefined ? {} : { assetDigest: this.#assetDigest }),
-			// A build on the previous head's graph has no program facts, and refused every
-			// edit that changes whether a module awaits at top level or reads namespaces.
-			...((
-				this.#headGraph
-					? this.#base!.topLevelAwait
-					: this.#program && usesTopLevelAwait(this.#program)
-			)
-				? { topLevelAwait: true }
-				: {}),
-			...((
-				this.#headGraph
-					? this.#base!.namespaces
-					: this.#program &&
-						([...this.#program.outlines.values()].some(
-							(outline) =>
-								outline.sourceBuiltin !== undefined ||
-								outline.imports.some((entry) => entry.namespace),
-						) ||
-							this.#program.computedImports ||
-							requiresModules(this.#program))
-			)
-				? { namespaces: true }
-				: {}),
-			...(this.#base?.complexExports ||
-			[...this.#nodes.values()].some((node) => hasComplexExports(node.exports!))
-				? { complexExports: true }
-				: {}),
+			// An edit that changes one of these discovers the graph again; see `graphChange`.
+			traits: this.#headGraph ? this.#base!.traits : programTraits(modules),
 			root: this.#rootDirectory,
 			entry: this.#c.entry,
 			product: {
@@ -4659,49 +4600,33 @@ class BuildRun {
 
 	#importUses(module: Linked): ReadonlyArray<ImportUse> {
 		if (!isNode(module)) return module.imports;
-		return (
-			module.outline?.imports.flatMap((record): Array<ImportUse> => {
-				const target = this.#importTarget(
-					module.id,
-					record.specifier,
-					record.resolveOnly,
-				);
-				return target === undefined
-					? []
-					: [
-							{
-								specifier: record.specifier,
-								module: target,
-								names: record.names,
-								...(record.resolveOnly ? { resolveOnly: true } : {}),
-								...(record.namespace || record.dynamic ? { all: true } : {}),
-							},
-						];
-			}) ?? module.prior!.imports
-		);
+		if (module.outline === undefined) return module.prior!.imports;
+		return module.outline.imports.map(({ line: _line, column: _column, ...record }) => {
+			const { specifier, resolveOnly } = record;
+			const target = this.#importTarget(module.id, specifier, resolveOnly);
+			return target === undefined ? record : { ...record, module: target };
+		});
 	}
 
 	#headEntry(node: Node): HeadModule {
+		const { outline } = node;
+		// This build only looked something up in the module.
+		if (outline === undefined) return node.prior!;
 		return {
 			id: node.id,
 			path: node.path,
 			role: node.role,
 			...(node.script ? { script: node.script } : {}),
 			...(node.commonJS ? { commonJS: true } : {}),
-			...((node.outline ? node.outline.topLevelAwait : node.prior!.topLevelAwait)
-				? { topLevelAwait: true }
-				: {}),
-			...((node.outline ? canStartWorkers(node.outline) : node.prior!.startsWorkers)
-				? { startsWorkers: true }
-				: {}),
+			...factsOf(outline),
 			...(node.reexports?.length ? { reexports: node.reexports } : {}),
 			digest: node.digest,
 			imports: this.#importUses(node),
-			exports: node.exports ?? node.prior!.exports,
+			exports: node.exports!,
 			reads: node.reads ? sortedReads(node.reads) : (node.prior?.reads ?? {}),
 			globals: this.#globals(node),
 			languageMembers: this.#languageMembers(node),
-			constants: (node.outline?.constants ?? node.prior!.constants).map(({ name }) => ({
+			constants: outline.constants.map(({ name }) => ({
 				name,
 				...this.#constants!.get(bindingKey(node.id, name))!,
 			})),
@@ -4978,17 +4903,26 @@ function headEntry(head: ProductHead, id: string): HeadModule | undefined {
  * Discovery alone turns requests into edges, roles and aliases of the modules they name.
  */
 function canStartWorkers(
-	outline: Pick<ModuleOutline, "exports" | "imports" | "nodeWorkers" | "workerRequests">,
+	{ imports, exports }: Pick<HeadModule | ModuleOutline, "imports" | "exports">,
+	{
+		workerRequests,
+		nodeWorkers,
+	}: Pick<ModuleTraits, "nodeWorkers"> & {
+		readonly workerRequests?: ReadonlyArray<unknown>;
+	},
 ): boolean {
 	return (
-		outline.workerRequests !== undefined ||
-		outline.nodeWorkers === true ||
-		outline.imports.some((record) => requestsPool(record, outline.exports))
+		workerRequests !== undefined ||
+		nodeWorkers === true ||
+		imports.some((record) => requestsPool(record, exports))
 	);
 }
 
 /** Whether an import can reach `createPool`, whose workers start with a module of their own. */
-function requestsPool(record: ImportRecord, exports: ModuleOutline["exports"]): boolean {
+function requestsPool(
+	record: Pick<ImportRecord, "specifier" | "namespace" | "names">,
+	exports: ModuleOutline["exports"],
+): boolean {
 	return (
 		record.specifier === WORKERS_MODULE &&
 		(record.namespace === true ||
@@ -5005,11 +4939,101 @@ function commonJSNames({ exports }: HeadModule): Array<string> {
 	return exports.map(({ name }) => name).filter(isCommonJSNamedExport);
 }
 
-/** What the requests of a module ask for, in source order. */
-function requestsOf({ imports }: ModuleOutline): Array<string> {
-	return imports.map(({ line: _line, column: _column, names: _names, ...request }) =>
-		JSON.stringify(request),
+/**
+ * Every fact of an outline counts unless it is left out here, so that one added to outlines
+ * can't change with an edit and go unnoticed. Left out are the facts with a field of their
+ * own in `HeadModule`, and the number of cells, which only the module's own code uses.
+ */
+function traitsOf({
+	id: _id,
+	role: _role,
+	commonJS: _commonJS,
+	imports: _imports,
+	exports: _exports,
+	constants: _constants,
+	families: _families,
+	importMetaSpecifiers: _queries,
+	moduleCells: _cells,
+	workerRequests,
+	...traits
+}: ModuleOutline) {
+	return {
+		...traits,
+		...(workerRequests && {
+			workerRequests: workerRequests.map(
+				({ line: _line, column: _column, ...request }) => request,
+			),
+		}),
+	};
+}
+
+function factsOf(outline: ModuleOutline): Pick<HeadModule, "traits" | "queries"> {
+	const { families, importMetaSpecifiers } = outline;
+	return {
+		traits: traitsOf(outline),
+		...(importMetaSpecifiers && families.some((family) => family.importMeta)
+			? { queries: importMetaSpecifiers }
+			: {}),
+	};
+}
+
+function programTraits(modules: ReadonlyArray<HeadModule>): ProgramTraits {
+	const commonJS = new Set(
+		modules.filter((module) => module.commonJS).map(({ id }) => id),
 	);
+	const namespaces = modules.some(
+		({ traits, imports }) =>
+			traits.sourceBuiltin !== undefined ||
+			traits.computedImports ||
+			imports.some(
+				({ namespace, require, module }) =>
+					namespace ||
+					(require !== undefined && module !== undefined && !commonJS.has(module)),
+			),
+	);
+	return {
+		...(modules.some(({ exports }) => hasComplexExports(exports))
+			? { complexExports: true }
+			: {}),
+		...(namespaces ? { namespaces } : {}),
+		...(modules.some(({ traits }) => traits.topLevelAwait)
+			? { topLevelAwait: true }
+			: {}),
+	};
+}
+
+/**
+ * What an edit changed of a module that more than the readers of its answers rest on: the
+ * order and roles of modules, the entry's launcher, or the inputs of the product. Only
+ * discovery follows those up. Undefined when the graph of the head still holds.
+ */
+function graphChange(
+	{ traits: program }: ProductHead,
+	before: HeadModule,
+	after: Pick<HeadModule, "traits" | "queries" | "imports" | "exports">,
+): string | undefined {
+	const { id } = before;
+	const changed = (left: unknown, right: unknown) =>
+		JSON.stringify(left) !== JSON.stringify(right);
+	const requests = ({ imports }: Pick<HeadModule, "imports">) =>
+		imports.map(({ names: _names, ...request }) => request);
+	if (before.traits.topLevelAwait !== after.traits.topLevelAwait)
+		return `${id} ${after.traits.topLevelAwait ? "awaits" : "no longer awaits"} at top level`;
+	if (changed(requests(before), requests(after))) return `imports of ${id} changed`;
+	if (changed(before.traits, after.traits)) return `what ${id} can load or start changed`;
+	// The previous inputs stay those of the product, also the ones only this query read.
+	if (
+		before.queries !== undefined &&
+		(after.queries === undefined ||
+			before.queries.some((query) => !after.queries!.includes(query)))
+	)
+		return `${id} no longer resolves what it did`;
+	if (changedExports(before.exports, after.exports).size === 0) return undefined;
+	// The entry's launcher gives a module's namespace object every export.
+	if (program.namespaces) return `exports of ${id} changed`;
+	return program.complexExports || hasComplexExports(after.exports)
+		? "reexport resolution changed"
+		: undefined;
 }
 
 /** The modules of `head` that evaluate before its entry's body, in that order, then the entry. */
@@ -5030,15 +5054,16 @@ function startupOrder({ modules, index }: ProductHead): Array<string> {
 function solveRequirement(head: ProductHead, id: string): string | undefined {
 	const entry = head.modules.at(-1)!.id;
 	const module = headEntry(head, id);
-	if (module?.startsWorkers) return `${id} can start workers`;
+	if (module !== undefined && canStartWorkers(module, module.traits))
+		return `${id} can start workers`;
 	if (module !== undefined && startsThread(module.role)) return `${id} starts a worker`;
-	if (id === entry && head.topLevelAwait)
+	if (id === entry && head.traits.topLevelAwait)
 		return `${entry} evaluates modules that await at top level`;
 	if (id === entry && head.workers !== undefined)
 		return `${entry} prepares the records of workers`;
-	if (!head.namespaces) return undefined;
+	if (!head.traits.namespaces) return undefined;
 	if (id === entry) return `${entry} prepares module namespaces`;
-	return module?.imports.some((use) => use.all)
+	return module?.imports.some((use) => use.namespace)
 		? `${id} imports whole modules`
 		: undefined;
 }
@@ -5243,7 +5268,13 @@ function graphIndex(
 		const module = pending.pop()!;
 		trace.count("reachabilitySteps", module.imports.length);
 		for (const use of module.imports) {
-			if (use.all || use.resolveOnly || reached.has(use.module)) continue;
+			if (
+				use.namespace ||
+				use.resolveOnly ||
+				use.module === undefined ||
+				reached.has(use.module)
+			)
+				continue;
 			reached.add(use.module);
 			pending.push(modules[positions[use.module]!]!);
 		}
