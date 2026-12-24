@@ -7,7 +7,7 @@ import { generate, render } from "../../bench/poc/regalloc-fuzz/program.ts";
 import type { Program, Size } from "../../bench/poc/regalloc-fuzz/program.ts";
 import { reduce } from "../../bench/poc/regalloc-fuzz/reduce.ts";
 import { prepareRunner } from "../../src/runtime-pack/runner.ts";
-import { canLink, preparedPack } from "./support.ts";
+import { allocatesRegisters, buildsNative, preparedPack } from "./support.ts";
 
 /**
  * A fixed sample of the register allocation fuzzer, so CI keeps a few seconds of
@@ -20,7 +20,7 @@ const SAMPLE: ReadonlyArray<readonly [number, Size]> = [
 	[17, "large"],
 ];
 
-describe.skipIf(!canLink)("seeded random programs across allocation modes", () => {
+describe.skipIf(!buildsNative)("seeded random programs across allocation modes", () => {
 	let directory = "";
 	let differential: Differential | undefined;
 	beforeAll(() => {
@@ -30,6 +30,7 @@ describe.skipIf(!canLink)("seeded random programs across allocation modes", () =
 			pack,
 			runner: prepareRunner(pack),
 			directory,
+			...(allocatesRegisters ? {} : { modes: ["native", "portable"] as const }),
 		});
 	}, 30 * 60_000);
 	afterAll(async () => {
@@ -38,7 +39,7 @@ describe.skipIf(!canLink)("seeded random programs across allocation modes", () =
 	});
 
 	test.each(SAMPLE)(
-		"seed %i (%s) prints what Node prints with allocated registers, spill-only frames, few registers and a portable image",
+		"seed %i (%s) prints what Node prints in each available mode",
 		async (seed, size) => {
 			const program = generate(seed, size);
 			const verdict = await differential!.check(render(program), program.inputs);

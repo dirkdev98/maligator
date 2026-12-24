@@ -55,6 +55,8 @@ const nativeTarget = nativeRustTarget(process.platform, process.arch);
 export const hostTarget = PACK_TARGETS.find((target) => target === nativeTarget);
 
 export const buildsNative = hostTarget !== undefined;
+export const allocatesRegisters =
+	buildsNative && hostTarget !== "x86_64-unknown-linux-gnu";
 
 /** Whether the toolchain for cross-preparing a Linux pack and linking with it is installed. */
 export function canLinkLinuxPack(target: LinuxPackTarget): boolean {
@@ -82,11 +84,7 @@ export function canLinkLinuxPack(target: LinuxPackTarget): boolean {
  */
 export const patchesMachO = hostTarget === "aarch64-apple-darwin";
 
-/**
- * Hosts that link and run arm64 Mach-O. A new test uses `buildsNative`, or a
- * predicate that names why it needs Mach-O.
- */
-export const canLink = hostTarget === "aarch64-apple-darwin";
+export const linksMachO = hostTarget === "aarch64-apple-darwin";
 
 /**
  * The host target's pack: `$MALIGATOR_DRIVER_PACK`, else prepared now. Preparing

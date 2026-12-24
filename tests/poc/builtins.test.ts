@@ -2,13 +2,14 @@ import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { maligatorCacheDirectory } from "../../src/cache-root.ts";
 import { LINUX_PACK_TARGET, prepareLinuxPack } from "../../src/runtime-pack/prepare.ts";
 import { prepareRunner } from "../../src/runtime-pack/runner.ts";
-import { pinnedZigDownload } from "../../src/toolchain-fetch.ts";
 import {
 	build,
-	canLink,
+	buildsNative,
+	canLinkLinuxPack,
+	hostTarget,
+	patchesMachO,
 	preparedPack,
 	removeProjects,
 	scratchRoot,
@@ -58,7 +59,7 @@ function packWithout(pack: string, ...removed: ReadonlyArray<string>): string {
 
 afterAll(removeProjects);
 
-describe.skipIf(!canLink)("globals a program reads", () => {
+describe.skipIf(!buildsNative)("globals a program reads", () => {
 	let pack = "";
 	beforeAll(() => {
 		pack = preparedPack();
@@ -455,11 +456,12 @@ print(["%", "j"].join(""));
 		expect(built.trace?.details.installers).toEqual(["console", "performance"]);
 	});
 
-	test("a development rebuild installs the engine newly reached by a member read", () => {
+	test("a rebuild installs the engine newly reached by a member read", () => {
 		const target = sourceProject({
 			"main.js": `console.log("a,b".split(",").join("|"));`,
 		});
-		const options = ["--placement", "development"];
+		// Placed for development, a rebuild may patch the executable instead of linking.
+		const options = patchesMachO ? ["--placement", "development"] : [];
 		const initial = build(target, pack, options);
 		expect(initial.status, initial.stderr).toBe(0);
 		writeFileSync(target.graph.entry, `console.log("e\\u0301".normalize().length);`);
@@ -528,20 +530,8 @@ console.log(globalThis.globalThis === globalThis, names.map((name) => typeof glo
 	});
 });
 
-// Preparing needs the pinned Zig and Rust's x86-64 Linux standard library; linking
-// needs ld.lld. Running needs an x86-64 Linux host.
-const pinnedZig = pinnedZigDownload(
-	process.platform,
-	process.arch,
-	maligatorCacheDirectory(),
-)?.executable;
-const linkable =
-	(process.env.ZIG !== undefined || (pinnedZig !== undefined && existsSync(pinnedZig))) &&
-	spawnSync("rustup", ["target", "list", "--installed"], { encoding: "utf8" })
-		.stdout?.split("\n")
-		.includes(LINUX_PACK_TARGET) === true &&
-	spawnSync("ld.lld", ["--version"]).status === 0;
-const runnable = process.platform === "linux" && process.arch === "x64";
+const runnable = hostTarget === LINUX_PACK_TARGET;
+const linkable = runnable || canLinkLinuxPack(LINUX_PACK_TARGET);
 
 describe.skipIf(!linkable)(`globals on ${LINUX_PACK_TARGET}`, () => {
 	let target: Project;
@@ -555,7 +545,8 @@ setTimeout(() => console.log(3), 0);
 console.log(typeof globalThis.TextEncoder, typeof process.argv);
 `,
 		});
-		built = build(target, prepareLinuxPack().packJson, ["--target", LINUX_PACK_TARGET]);
+		const pack = runnable ? preparedPack() : prepareLinuxPack().packJson;
+		built = build(target, pack, ["--target", LINUX_PACK_TARGET]);
 	}, PREPARE_TIMEOUT_MS);
 
 	test("a program reaching every installer links against the pack's rows", () => {

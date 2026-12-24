@@ -12,7 +12,8 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import type { MaligatorBuildConfig } from "../../src/public-api.d.ts";
-import { canLink, repositoryRoot } from "./program.ts";
+import { buildsNative, preparedPack } from "../poc/support.ts";
+import { repositoryRoot } from "./program.ts";
 
 const cli = path.join(repositoryRoot, "src/driver/cli.ts");
 const INPUTS = [["7"], ["0"], ["-4"], ["12"], ["1.5"], ["abc"], []];
@@ -192,23 +193,10 @@ function programFrames(
 	return frames;
 }
 
-describe.skipIf(!canLink)("compiled language through the CLI", () => {
+describe.skipIf(!buildsNative)("compiled language through the CLI", () => {
 	let pack = "";
 	beforeAll(() => {
-		pack =
-			process.env.MALIGATOR_DRIVER_PACK ??
-			spawnSync(
-				process.execPath,
-				[path.join(repositoryRoot, "src/runtime-pack/prepare.ts")],
-				{
-					encoding: "utf8",
-				},
-			)
-				.stdout.trim()
-				.split("\n")
-				.at(-1) ??
-			"";
-		if (!pack) throw new Error("runtime pack preparation printed no pack.json");
+		pack = preparedPack();
 	}, 30 * 60_000);
 
 	test("loops, conditionals, number operators and imported constants print what Node prints", () => {

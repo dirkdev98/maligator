@@ -18,7 +18,6 @@ import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 import {
 	build,
 	buildsNative,
-	canLink,
 	cleanCopy,
 	controlBuild,
 	outputs,
@@ -112,7 +111,7 @@ function moduleIds(trace: TraceDocument): Array<string> {
 	return [...new Set(trace.families.map((family) => family.id.split("#")[0]!))].sort();
 }
 
-describe.skipIf(!canLink)("R09 module resolution by real path", () => {
+describe.skipIf(!buildsNative)("R09 module resolution by real path", () => {
 	let pack = "";
 	beforeAll(() => {
 		pack = preparedPack();

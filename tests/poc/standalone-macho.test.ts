@@ -19,7 +19,7 @@ import {
 } from "../../src/driver/standalone/template.ts";
 import { writeStandaloneExecutable } from "../../src/driver/standalone/writer.ts";
 import { encodeSegment, sha256 } from "../../src/store/store.ts";
-import { canLink, preparedPack } from "./support.ts";
+import { linksMachO, preparedPack } from "./support.ts";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const cli = path.join(repositoryRoot, "src/driver/cli.ts");
@@ -101,7 +101,7 @@ function withRelocationType(object: Uint8Array, from: number, to: number): Uint8
 	throw new Error(`__TEXT,__text has no relocation of type ${from}`);
 }
 
-describe.skipIf(!canLink)("standalone aarch64-apple-darwin executables", () => {
+describe.skipIf(!linksMachO)("standalone aarch64-apple-darwin executables", () => {
 	let scratch: string;
 	let pack: RuntimePack;
 	let packJson: string;

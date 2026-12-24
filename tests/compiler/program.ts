@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,18 +21,9 @@ import type {
 import { mergeGlobals, selectInstallers } from "../../src/driver/image/installers.ts";
 import { installerTableObject } from "../../src/driver/link.ts";
 import { readPack } from "../../src/driver/pack.ts";
-import type { DarwinPack, RuntimePack } from "../../src/driver/pack.ts";
-
-/**
- * Compiles a program through the portable compiler API alone: analyze every module
- * reachable from the entry, solve the program's facts, emit each family whose
- * record key has no cached object, and link with a prepared runtime pack. The
- * object cache lives as long as the harness, so consecutive builds behave like a
- * persistent build cache keyed by `keyOf`.
- */
+import type { RuntimePack } from "../../src/driver/pack.ts";
 
 export const repositoryRoot = path.resolve(import.meta.dirname, "../..");
-export const canLink = process.platform === "darwin" && process.arch === "arm64";
 
 export function sha256(bytes: Uint8Array | string): string {
 	return createHash("sha256").update(bytes).digest("hex");
@@ -81,25 +72,30 @@ export interface ProgramBuild {
 	readonly modules: ReadonlyMap<string, AnalyzedModule>;
 }
 
+/**
+ * Links what the compiler API emits against a runtime pack, without the driver. Objects
+ * are reused across builds under the key that `keyOf` gives them, like a build cache.
+ */
 export class ProgramHarness {
-	readonly #pack: DarwinPack;
+	readonly #pack: RuntimePack;
 	readonly #keyOf: KeyFunction;
 	readonly #objects = new Map<string, Uint8Array>();
 	readonly #directory = mkdtempSync(path.join(tmpdir(), "mal-compiler-program-"));
 	#builds = 0;
 
-	/** `pack` must be an arm64 macOS pack, since the harness links with Apple `ld`. */
 	constructor(pack: RuntimePack, keyOf: KeyFunction = completeKey) {
-		if (pack.target !== "aarch64-apple-darwin")
-			throw new Error(
-				`the program harness links aarch64-apple-darwin, not ${pack.target}`,
-			);
 		this.#pack = pack;
 		this.#keyOf = keyOf;
 	}
 
 	get target(): TargetOptions {
+		const realms = this.#pack.realmsEnabled ? { realms: true as const } : {};
+		if (this.#pack.target === "x86_64-unknown-linux-gnu")
+			return { arch: "x86-64", sse41: false, ...realms };
+		if (this.#pack.target === "aarch64-unknown-linux-gnu")
+			return { arch: "arm64", format: "elf", ...realms };
 		return {
+			...realms,
 			arch: "arm64",
 			minimumOs: this.#pack.minimumOs,
 			sdk: this.#pack.sdk.version,
@@ -164,9 +160,12 @@ export class ProgramHarness {
 			return file;
 		});
 		const executable = `${build}.out`;
-		const ld = spawnSync("/usr/bin/xcrun", ["--sdk", "macosx", "--find", "ld"], {
-			encoding: "utf8",
-		}).stdout.trim();
+		const ld =
+			this.#pack.target === "aarch64-apple-darwin"
+				? execFileSync("/usr/bin/xcrun", ["--sdk", "macosx", "--find", "ld"], {
+						encoding: "utf8",
+					}).trim()
+				: "ld.lld";
 		const linked = spawnSync(
 			ld,
 			[
@@ -179,7 +178,8 @@ export class ProgramHarness {
 			],
 			{ encoding: "utf8" },
 		);
-		if (linked.status !== 0) throw new Error(`ld failed:\n${linked.stderr}`);
+		if (linked.error !== undefined) throw linked.error;
+		if (linked.status !== 0) throw new Error(`${ld} failed:\n${linked.stderr}`);
 		for (const file of inputs) rmSync(file);
 		return { executable, emitted, program, modules };
 	}

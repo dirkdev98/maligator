@@ -1,12 +1,19 @@
-import { statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
-import { afterAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { criticalPath, recordedBuild } from "../bench/poc/build-record.ts";
 import { editLeaf, leafConstants } from "../bench/poc/scaling/graph.ts";
 import { oracle } from "../bench/poc/scaling/harness.ts";
 import { productDigest } from "../src/driver/image/image.ts";
 import type { JobSpan } from "../src/driver/trace.ts";
-import { canLink, preparedPack, project, removeProjects } from "./poc/support.ts";
+import { sha256 } from "../src/store/store.ts";
+import {
+	buildsNative,
+	linksMachO,
+	preparedPack,
+	project,
+	removeProjects,
+} from "./poc/support.ts";
 
 afterAll(removeProjects);
 
@@ -60,8 +67,11 @@ describe("critical path", () => {
 	});
 });
 
-describe.skipIf(!canLink)("build record of a real build", () => {
-	const pack = canLink ? preparedPack() : "";
+describe.skipIf(!buildsNative)("build record of a real build", () => {
+	let pack = "";
+	beforeAll(() => {
+		pack = preparedPack();
+	}, 30 * 60_000);
 
 	test("every stage carries CPU and memory, and the product names the published executable", () => {
 		const target = project();
@@ -82,7 +92,9 @@ describe.skipIf(!canLink)("build record of a real build", () => {
 			expect(stage.heapUsedBytes).toBeGreaterThan(0);
 		}
 		expect(record.output.product).toEqual({
-			digest: productDigest(target.output),
+			digest: linksMachO
+				? productDigest(target.output)
+				: sha256(readFileSync(target.output)),
 			bytes: statSync(target.output).size,
 		});
 		const ids = new Set(record.jobs.map((entry) => entry.id));

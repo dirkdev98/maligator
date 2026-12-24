@@ -19,9 +19,8 @@ import { build as buildApplication } from "../../src/driver/build.ts";
 import { WEB_GLOBAL_INSTALLERS } from "../../src/driver/image/optional-globals.generated.ts";
 import { prepareRunner, runnerForImage } from "../../src/runtime-pack/runner.ts";
 import {
+	allocatesRegisters,
 	buildsNative,
-	canLink,
-	hostTarget,
 	prepareHostPack,
 	preparedPack,
 } from "../poc/support.ts";
@@ -41,7 +40,6 @@ const cli = path.join(repositoryRoot, "src/driver/cli.ts");
 const INPUTS = [["7"], ["0"], ["-3"], ["2.5"], ["2147483647"], ["abc"], []];
 // The programs finish in milliseconds; a miscompiled loop fails instead of hanging.
 const RUN_TIMEOUT_MS = 10_000;
-const allocatesRegisters = hostTarget !== "x86_64-unknown-linux-gnu";
 
 const scratch: Array<string> = [];
 afterAll(() => {
@@ -202,7 +200,7 @@ function runProducts({ space: _, image, ...executables }: ReturnType<typeof buil
 	};
 }
 
-describe.skipIf(!canLink)("runtime errors in compiled code", () => {
+describe.skipIf(!buildsNative)("runtime errors in compiled code", () => {
 	test("calling a noncallable constant evaluates arguments before throwing", () => {
 		agreeWithNode(
 			`
@@ -265,7 +263,7 @@ console.log(Number("7"));
 	});
 });
 
-describe.skipIf(!canLink)("mutable primordials", () => {
+describe.skipIf(!buildsNative)("mutable primordials", () => {
 	let mutablePack: string;
 	let mutableRunners: ReturnType<typeof prepareRunner>;
 	beforeAll(() => {
@@ -442,7 +440,7 @@ function agreeWithNodeInStoreModes(source: string) {
 	);
 }
 
-describe.skipIf(!canLink)("allocated registers against spill-only frames", () => {
+describe.skipIf(!buildsNative)("allocated registers against spill-only frames", () => {
 	test("a zero int32 remainder takes the sign of its dividend, whatever the divisor's", () => {
 		agreeWithNode(
 			`
@@ -457,10 +455,13 @@ for (let value = -4; value <= 4; value += 4) {
 		);
 	});
 
-	test("a spill-only build emits other code than the allocated build sharing its store", () => {
-		const { allocated, spillOnly } = buildAll(LOOPS);
-		expect(readFileSync(spillOnly).equals(readFileSync(allocated))).toBe(false);
-	});
+	test.skipIf(!allocatesRegisters)(
+		"a spill-only build emits other code than the allocated build sharing its store",
+		() => {
+			const { allocated, spillOnly } = buildAll(LOOPS);
+			expect(readFileSync(spillOnly).equals(readFileSync(allocated))).toBe(false);
+		},
+	);
 
 	test("arguments moved into calls and rotated through loop phis agree", () => {
 		agreeWithNode(ARGUMENT_MOVES);
@@ -4283,16 +4284,19 @@ console.log("entry")
 			const spilled = path.join(space.root, "spilled");
 			const image = path.join(space.root, "program.image");
 			await buildApplication({ ...options, pack, output: allocated });
-			await buildApplication({
-				...options,
-				pack,
-				output: spilled,
-				allocation: "spill-only",
-			});
+			if (allocatesRegisters) {
+				await buildApplication({
+					...options,
+					pack,
+					output: spilled,
+					allocation: "spill-only",
+				});
+			}
 			await buildApplication({ ...options, product: "portable", output: image });
+			const native = run(allocated, []);
 			return [
-				run(allocated, []),
-				run(spilled, []),
+				native,
+				allocatesRegisters ? run(spilled, []) : native,
 				run(runnerForImage(runners, readFileSync(image)), [image]),
 			];
 		}
@@ -5163,7 +5167,7 @@ console.log(top(arrow))
 console.log(top(expression))
 `;
 
-describe.skipIf(!canLink)("Node built-in modules", () => {
+describe.skipIf(!buildsNative)("Node built-in modules", () => {
 	test("assert imports and both require spellings share a callable module with strict assertions", () => {
 		agreeWithNode(
 			{
@@ -5474,7 +5478,7 @@ describe.skipIf(!canLink)("Node built-in modules", () => {
 	});
 });
 
-describe.skipIf(!canLink)("Node native host installers", () => {
+describe.skipIf(!buildsNative)("Node native host installers", () => {
 	test.each([
 		[
 			"zlib decompresses gzip data",
@@ -5574,7 +5578,7 @@ describe.skipIf(!canLink)("Node native host installers", () => {
 	])("%s", (_behavior, source) => agreeWithNode(source, undefined, [[]]));
 });
 
-describe.skipIf(!canLink)("Node built-in module edges", () => {
+describe.skipIf(!buildsNative)("Node built-in module edges", () => {
 	test("named reexports keep the built-in function binding", () => {
 		agreeWithNode(
 			{
@@ -5626,7 +5630,7 @@ describe.skipIf(!canLink)("Node built-in module edges", () => {
 	});
 });
 
-describe.skipIf(!canLink)("Web platform globals", () => {
+describe.skipIf(!buildsNative)("Web platform globals", () => {
 	test.each([
 		[
 			"Request, Response and Headers bodies clone and read as text",
@@ -5777,7 +5781,7 @@ server.listen(0, "127.0.0.1", () => console.log(server.address().port));`,
 	});
 });
 
-describe.skipIf(!canLink)("values read once while nothing can change them", () => {
+describe.skipIf(!buildsNative)("values read once while nothing can change them", () => {
 	const n = "const n = Number(process.argv[2]);\n";
 	const cases: ReadonlyArray<readonly [name: string, source: string]> = [
 		[
@@ -7305,7 +7309,7 @@ export function swap() { add = (a, b) => [a, b].join("+") }
 	});
 });
 
-describe.skipIf(!canLink)("element accesses whose checks ran before their loop", () => {
+describe.skipIf(!buildsNative)("element accesses checked before their loop", () => {
 	// Each program meets one compiled loop with receivers and limits its guard accepts and
 	// refuses, so the ordinary path runs in the same code as the short one.
 	const show = `
@@ -7585,7 +7589,7 @@ for (const Kind of [Uint8Array, Int32Array, Float64Array, Array]) {
 	});
 });
 
-describe.skipIf(!canLink)("portable runner handoff", () => {
+describe.skipIf(!buildsNative)("portable runner handoff", () => {
 	test("an added installer preserves arguments, environment, streams and exit status", () => {
 		const { space, image } = buildAll(`
 			import { readFileSync } from "node:fs";

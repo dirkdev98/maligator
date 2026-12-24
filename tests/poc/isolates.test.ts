@@ -3,10 +3,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { compileCFixture } from "../../bench/poc/pack/link.ts";
-import { preparePack } from "../../src/runtime-pack/prepare.ts";
+import { readPack } from "../../src/driver/pack.ts";
+import { compilePackEntry } from "../../src/runtime-pack/prepare.ts";
 import { ProgramHarness, repositoryRoot, runNode } from "../compiler/program.ts";
-import { canLink } from "./support.ts";
+import { buildsNative, preparedPack } from "./support.ts";
 
 // Preparation compiles the runtime when the artifact cache lacks it.
 const PREPARE_TIMEOUT_MS = 20 * 60_000;
@@ -70,7 +70,7 @@ function runHarness(
 	return result;
 }
 
-describe.skipIf(!canLink)("two isolates of one compiled image", () => {
+describe.skipIf(!buildsNative)("two isolates of one compiled image", () => {
 	let scratch: string;
 	let harness: ProgramHarness;
 	let executable: string;
@@ -78,14 +78,14 @@ describe.skipIf(!canLink)("two isolates of one compiled image", () => {
 
 	beforeAll(() => {
 		scratch = mkdtempSync(path.join(os.tmpdir(), "mal-poc-isolates-test-"));
-		const prepared = preparePack();
+		const pack = preparedPack();
 		const object = path.join(scratch, "harness.o");
-		compileCFixture(
-			prepared,
+		compilePackEntry(
+			pack,
 			path.join(repositoryRoot, "tests/fixtures/poc-isolates/harness.c"),
 			object,
 		);
-		harness = new ProgramHarness(prepared.pack);
+		harness = new ProgramHarness(readPack(pack));
 		const files = new Map([["main.js", program]]);
 		executable = harness.build(files, "main.js", [object]).executable;
 		const withOracle = new Map([...files, ["oracle.js", oracle]]);
