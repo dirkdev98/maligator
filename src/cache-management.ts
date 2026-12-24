@@ -88,8 +88,8 @@ const UNOWNED_AGE_MS = 30 * DAY;
 const GLOBAL_CLEAR_LOCK = ".clear-lock";
 const LEASE_HEARTBEAT_MS = 30_000;
 const LEASE_STALE_AFTER_MS = 10 * 60 * 1000;
-const RUST_WORK_FAMILIES = new Set(["rust", "rust-tests", "wasm-rust"]);
-const RUST_ACTION_FAMILIES = new Set(["actions/rust-library", "actions/wasm-rust"]);
+const RUST_WORK_FAMILIES = new Set(["rust", "rust-tests"]);
+const RUST_ACTION_FAMILY = "actions/rust-library";
 const USAGE_FILE = ".usage.json";
 const USAGE_JOURNAL = ".usage-journal";
 const PRIVATE_TEST_RESERVATIONS = ".private-test-cache-reserved";
@@ -1704,12 +1704,12 @@ function pruneLocked(
 		}
 	};
 	for (const familyName of actionFamilies) {
-		if (!RUST_ACTION_FAMILIES.has(familyName)) pruneActionFamily(familyName);
+		if (familyName !== RUST_ACTION_FAMILY) pruneActionFamily(familyName);
 	}
 	// Cargo products change less often than compiler work and generated actions.
 	pruneOrdinaryFamily(ordinary.filter(rustWork), 2);
 	for (const familyName of actionFamilies) {
-		if (RUST_ACTION_FAMILIES.has(familyName)) pruneActionFamily(familyName);
+		if (familyName === RUST_ACTION_FAMILY) pruneActionFamily(familyName);
 	}
 
 	const compiler = before.entries.filter((candidate) =>

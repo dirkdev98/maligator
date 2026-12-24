@@ -5,7 +5,6 @@
 
 typedef struct MalString MalString;
 
-// The bound permits checked byte sizes on every target, including wasm32.
 #define MAL_BIGINT_MAX_BITS (1u << 30)
 #define MAL_BIGINT_MAX_DIGITS (MAL_BIGINT_MAX_BITS / 64u)
 

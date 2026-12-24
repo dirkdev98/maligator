@@ -6,9 +6,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#if !defined(__wasi__)
 #include <pthread.h>
-#endif
 
 #include "./gc.h"
 #include "./gc_process.h"
@@ -28,37 +26,21 @@
 
 static _Atomic(u64) g_next_heap_identity = 1;
 
-#if defined(__wasi__)
-bool mal_heap_every_dead_cell_finalizes = false;
-#else
 _Atomic bool mal_heap_every_dead_cell_finalizes = false;
 _Atomic bool mal_heap_concurrent_objects_enabled = false;
-#endif
 
 static inline bool mal_heap_finalizes_every_dead_cell(const MalHeap *heap) {
-#if defined(__wasi__)
-    return heap->finalize_every_dead_cell || mal_heap_every_dead_cell_finalizes;
-#else
     return heap->finalize_every_dead_cell ||
         atomic_load_explicit(&mal_heap_every_dead_cell_finalizes, memory_order_relaxed);
-#endif
 }
 /* Each pinned mutator binds header initialization to its own heap's major color. */
 
 static inline u8 mal_heap_sweep_mark_load(const MalHeapHeader *header) {
-#if defined(__wasi__)
-    return header->mark;
-#else
     return atomic_load_explicit(&header->mark, memory_order_relaxed);
-#endif
 }
 
 static inline void mal_heap_sweep_mark_store(MalHeapHeader *header, u8 mark) {
-#if defined(__wasi__)
-    header->mark = mark;
-#else
     atomic_store_explicit(&header->mark, mark, memory_order_relaxed);
-#endif
 }
 
 /* Poll only requests mutator service; it does not publish heap or worker data. */
@@ -166,12 +148,8 @@ static void mal_gc_build_tables(void) {
 
 static void mal_gc_ensure_tables(void) {
     if (atomic_load_explicit(&g_tables_ready, memory_order_acquire)) return;
-#if defined(__wasi__)
-    mal_gc_build_tables();
-#else
     static pthread_once_t once = PTHREAD_ONCE_INIT;
     if (pthread_once(&once, mal_gc_build_tables) != 0) abort();
-#endif
 }
 
 usize mal_heap_allocation_charge(usize alloc_size) {
@@ -305,9 +283,7 @@ static void mal_gc_raw_partial_unlink(MalHeap *heap, MalGcBlock *block) {
     block->on_partial = 0;
 }
 
-#if !defined(__wasi__)
 static int mal_gc_advise_block_payload(MalGcBlock *block, int advice);
-#endif
 
 /* Take the lowest-addressed block mal_heap_release_free_blocks returned, if any. Its
  * header no longer links it anywhere, so only its chunk's mask finds it. The scan
@@ -572,9 +548,7 @@ static void *mal_gc_alloc_large(MalHeap *heap, usize size, u8 kind) {
     if (rec == nullptr) {
         return nullptr;
     }
-#if !defined(__wasi__)
     if (kind == MAL_GC_BLOCK_CELL) memset((u8 *) rec + offset, 0, size);
-#endif
     rec->size = size;
     rec->kind = kind;
     rec->accounted = 0;
@@ -1279,14 +1253,12 @@ static usize mal_gc_page_size(void) {
 #define MAL_GC_MADV_DISCARD MADV_DONTNEED
 #endif
 
-#if !defined(__wasi__)
 static int mal_gc_advise_block_payload(MalGcBlock *block, int advice) {
     usize page = mal_gc_page_size();
     uptr start = ((uptr) block + mal_gc_cell_data_offset() + (page - 1)) & ~(uptr) (page - 1);
     uptr end = (uptr) block + MAL_GC_BLOCK_SIZE;
     return end > start ? madvise((void *) start, (usize) (end - start), advice) : 0;
 }
-#endif
 
 /*
  * Put an empty block on the free list with its pages kept. Blocks empty and refill
@@ -1308,12 +1280,10 @@ static void mal_gc_recycle_block(MalHeap *heap, MalGcBlock *block) {
 static void mal_gc_return_free_block_pages(MalHeap *heap) {
     for (MalGcBlock *block = heap->free_blocks; block != nullptr; block = block->next_free) {
         if (block->recycled != MAL_GC_RECYCLED_WARM) continue;
-#if !defined(__wasi__)
 #if defined(__APPLE__) && defined(MADV_FREE_REUSABLE) && defined(MADV_FREE_REUSE)
         if (mal_gc_advise_block_payload(block, MADV_FREE_REUSABLE) != 0)
 #endif
             mal_gc_advise_block_payload(block, MAL_GC_MADV_DISCARD);
-#endif
         block->recycled = MAL_GC_RECYCLED_RETURNED;
     }
 }
@@ -1924,13 +1894,7 @@ void gc_free_raw(MalHeap *heap, void *ptr) {
  * outstanding and the owner is old. Helpers read young cells only while the mutator is
  * parked. */
 static inline bool mal_heap_storage_shared(const MalHeap *heap, const MalHeapHeader *owner) {
-#if defined(__wasi__)
-    (void) heap;
-    (void) owner;
-    return false;
-#else
     return heap->layout_readers && mal_heap_mark_is_old(mal_heap_mark_load(owner));
-#endif
 }
 
 static void mal_heap_retire_raw(MalHeap *heap, void *ptr, usize bytes) {
@@ -2076,7 +2040,6 @@ void *mal_heap_grow_storage_raw(
     return grown;
 }
 
-#if !defined(__wasi__)
 struct MalHeapLargeRange {
     uptr start;
     uptr end;
@@ -2152,4 +2115,3 @@ MalHeapHeader *mal_heap_cell_index_find(const MalHeapCellIndex *index, uptr addr
     if (low == 0 || address >= index->large[low - 1].end) return nullptr;
     return (MalHeapHeader *) index->large[low - 1].start;
 }
-#endif

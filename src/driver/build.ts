@@ -15,7 +15,6 @@ import {
 	HELPER_MODULE,
 	resolveBuildConfig,
 } from "../build-config-values.ts";
-import { CompilerUnavailableError } from "../compiler-unavailable.ts";
 import { definitionSymbol, stampOrigin } from "../compiler/abi.ts";
 import type { SourceOrigin } from "../compiler/abi.ts";
 import {
@@ -1145,17 +1144,15 @@ function productOf(
 		if (evalPolicy === true) {
 			const file = options.pack;
 			if (file === undefined)
-				throw new CompilerUnavailableError(
-					"engine.eval: true",
-					"an eval-enabled portable image requires a prepared runner pack",
+				throw new BuildConfigError(
+					"engine.eval: true for a portable image requires a prepared runner pack",
 				);
 			// No pack file reaches a portable image: the runner links the component, and
 			// preparing the runner verifies the pack's files against the manifest.
 			const pack = resolvePack(file, readPackManifest(file));
 			if ((pack.primordials ?? "locked") !== (options.primordials ?? "locked"))
-				throw new CompilerUnavailableError(
-					"engine.eval: true",
-					"the portable image and runner pack require matching primordial policies",
+				throw new BuildConfigError(
+					"engine.eval: true requires the portable image and runner pack to use matching primordial policies",
 				);
 			component = runtimeCompilerOf(file, pack);
 		}

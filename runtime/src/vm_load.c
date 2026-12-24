@@ -3505,12 +3505,10 @@ MalLoadedRuntimeImage *mal_runtime_image_load_with_host_resolver(
         }
         mal_loaded_quicken_instructions(&functions[f]);
     }
-#if !defined(__wasi__)
     // Code stores constants into heap cells only after the image is returned, and a
     // concurrent helper that reads one acquires its mark, so this one fence orders
     // every constant header before that publication.
     atomic_thread_fence(memory_order_release);
-#endif
     return L;
 
 fail:

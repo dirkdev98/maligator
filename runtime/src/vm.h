@@ -1444,7 +1444,7 @@ typedef struct MalRuntimeImage {
     const struct MalBuiltinMemberList *const *builtin_member_lists;
 
     /** Compiled functions keep live values in C locals, so collections scan native
-     * stacks. Precise images (Wasm, bytecode wires) publish shadow-frame roots. */
+     * stacks. Precise images publish shadow-frame roots. */
     bool conservative_stack_roots;
     bool compiled_entry_polls;
     /** Fixed native rows are widened once when the VM adopts the image. */
@@ -1607,19 +1607,13 @@ typedef struct MalEnv {
     // Number of MalValue slots; self-describing so the GC can trace any env
     // (including synthetic-id per-iteration envs) without a function lookup.
     i32 slot_count;
-#if defined(__wasi__)
-    MalValue slots[];
-#else
     _Atomic(MalValue) slots[];
-#endif
 } MalEnv;
 
-#if !defined(__wasi__)
 static_assert(sizeof(_Atomic(MalValue)) == sizeof(MalValue),
     "captured slots must retain the MalValue cell layout");
 static_assert(alignof(_Atomic(MalValue)) == alignof(MalValue),
     "captured slots must retain the MalValue alignment");
-#endif
 
 // Slots are atomic so concurrent tracing workers read whole values; the mutator is
 // their only writer. Its own reads therefore need no ordering, and a release store
@@ -1629,21 +1623,13 @@ static_assert(alignof(_Atomic(MalValue)) == alignof(MalValue),
 static inline __attribute__((always_inline)) MalValue mal_env_slot_load(
     const MalEnv *env, i32 index
 ) {
-#if defined(__wasi__)
-    return env->slots[index];
-#else
     return atomic_load_explicit(&env->slots[index], memory_order_relaxed);
-#endif
 }
 
 static inline __attribute__((always_inline)) void mal_env_slot_store(
     MalEnv *env, i32 index, MalValue value
 ) {
-#if defined(__wasi__)
-    env->slots[index] = value;
-#else
     atomic_store_explicit(&env->slots[index], value, memory_order_release);
-#endif
 }
 
 // ENV_SAVE keeps a handler's env in a register as its bare address, which reads as a
@@ -1751,7 +1737,7 @@ static inline MalEnv *mal_vm_capture_owner_at(MalEnv *env, i32 owner_function_in
  * The sampling timer only requests a poll. Its owning mutator reads the same
  * records at a safepoint, while frame data and source-position IDs are stable.
  */
-#if !defined(__wasi__) && (defined(__APPLE__) || defined(__linux__)) && \
+#if (defined(__APPLE__) || defined(__linux__)) && \
     (defined(__aarch64__) || defined(__x86_64__))
 #define MAL_NATIVE_FRAME_WALK 1
 #else
@@ -2230,11 +2216,7 @@ typedef struct MalVm {
      * through the isolate's entry_stack_limit pointer, and the next function entry
      * or loop header publishes its roots and services the request.
      */
-#if defined(__wasi__)
-    uptr entry_stack_limit;
-#else
     _Atomic(uptr) entry_stack_limit;
-#endif
     /** Highest address of the OS thread stack the isolate was created on, or zero
      * when unknown; the main fiber's conservative root scan ends here. */
     uptr native_stack_top;
@@ -3211,11 +3193,7 @@ static_assert(MAL_NATIVE_CALL_DEPTH_LIMIT <= UINT16_MAX, "MalVmFrame.native_dept
 void mal_vm_throw_stack_overflow(MalVm *vm);
 
 static inline uptr mal_vm_entry_stack_limit(const MalVm *vm) {
-#if defined(__wasi__)
-    return vm->entry_stack_limit;
-#else
     return atomic_load_explicit(&vm->entry_stack_limit, memory_order_relaxed);
-#endif
 }
 
 /** Load the running stack's limit, which compiled entries also use for poll requests. */
@@ -3626,14 +3604,10 @@ static inline __attribute__((always_inline)) MalEnv *mal_env_new_detached(
     env->compact_parent = false;
     env->compact_chain_length = 0;
     for (i32 i = 0; i < count; i++) {
-#if defined(__wasi__)
-        env->slots[i] = value;
-#else
         // Clang turns a loop of plain stores into a memset_pattern16 call, which costs
         // more than the few stores of a cell or a typical capture vector; it leaves
         // atomic ones alone. Relaxed stores compile to the same plain stores.
         atomic_store_explicit(&env->slots[i], value, memory_order_relaxed);
-#endif
     }
     // A cell allocated black during marking is old and may now hold a young value.
     if (mal_value_is_heap(value)) mal_gc_remember_if_old(&env->header);

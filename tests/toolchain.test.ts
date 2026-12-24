@@ -48,7 +48,6 @@ import {
 	formatToolchainReport,
 	inspectToolchain,
 	requireToolchain,
-	requireWasmToolchain,
 } from "../src/toolchain.ts";
 import type { Toolchain, ToolchainReport } from "../src/toolchain.ts";
 
@@ -97,23 +96,6 @@ it("reports native process failures immediately with the termination reason", ()
 	} finally {
 		stderr.mockRestore();
 	}
-});
-
-it("rejects Wasm compilers without the LLVM reachability fix", () => {
-	const root = temporaryRoot("mal-wasm-toolchain-");
-	const bin = path.join(root, "bin");
-	mkdirSync(bin);
-	executable(path.join(bin, "clang"), "echo 'clang version 22.1.0-wasi-sdk'\n");
-	executable(path.join(bin, "llvm-ar"), "echo 'LLVM version 22.1.0'\n");
-	expect(() => requireWasmToolchain(root, { WASI_SDK_PATH: root, PATH: "" })).toThrow(
-		"require LLVM 23 or newer",
-	);
-	expect(() => requireWasmToolchain(root, { PATH: bin })).toThrow("set WASI_SDK_PATH");
-	executable(path.join(bin, "clang"), "echo 'clang version 24.1.0-wasi-sdk'\n");
-	writeFileSync(path.join(root, "VERSION"), "35.0\n");
-	expect(() => requireWasmToolchain(root, { WASI_SDK_PATH: root, PATH: "" })).toThrow(
-		"pinned WASI SDK 34.0",
-	);
 });
 
 function compilerScript(

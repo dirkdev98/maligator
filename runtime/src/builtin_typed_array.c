@@ -2877,12 +2877,10 @@ static MalValue mal_ta_from_base64(MalVm *vm, MalValue this_value, const MalValu
     }
     usize written;
     bool decoded = false;
-#ifndef __wasi__
     if (len >= MAL_SIMDUTF_MIN_LENGTH) {
         const void *input = units.latin1 ? (const void *) units.latin1_units : (const void *) units.utf16_units;
         decoded = mal_simdutf_from_base64(input, units.latin1, len, url, last_chunk, bytes, &written);
     }
-#endif
     // The scalar decoder supplies the JS error for a malformed final chunk.
     usize read;
     if (!decoded && !mal_b64_decode(vm, &units, len, url, last_chunk, bytes, cap, &read, &written)) {

@@ -471,11 +471,7 @@ static MalEnv *mal_env_new_storage(
     }
     for (i32 i = 0; i < count; i++) {
         MalValue value = values == nullptr ? mal_value_new_undefined() : values[i];
-#if defined(__wasi__)
-        env->slots[i] = value;
-#else
         atomic_init(&env->slots[i], value);
-#endif
     }
     if (values != nullptr) {
         // A cell allocated black during marking is old and may now hold young values.
@@ -2939,8 +2935,8 @@ static_assert(
 // Each handler also carries a label, so GNU C builds can dispatch through a table of
 // handler addresses. That drops the switch's range check and lets the compiler copy
 // the small dispatch block into every handler, giving each one its own indirect
-// branch to predict. Wasm has no indirect jumps and keeps the switch.
-#if (defined(__GNUC__) || defined(__clang__)) && !defined(__wasm__)
+// branch to predict.
+#if defined(__GNUC__) || defined(__clang__)
 #define MAL_VM_THREADED_DISPATCH 1
 #else
 #define MAL_VM_THREADED_DISPATCH 0
@@ -4859,7 +4855,6 @@ __attribute__((cold, noinline)) void mal_vm_throw_stack_overflow(MalVm *vm) {
 }
 
 void mal_vm_sync_entry_stack_limit(MalVm *vm) {
-#if !defined(__wasi__)
     bool poll_entries = vm->runtime_image != nullptr &&
         (vm->runtime_image->compiled_entry_polls || vm->runtime_image->conservative_stack_roots);
     atomic_store_explicit(
@@ -4870,22 +4865,15 @@ void mal_vm_sync_entry_stack_limit(MalVm *vm) {
     if (poll_entries && mal_vm_gc_poll_requested(vm)) {
         atomic_store_explicit(&vm->entry_stack_limit, UINTPTR_MAX, memory_order_relaxed);
     }
-#else
-    vm->entry_stack_limit = vm->stack_limit;
-#endif
 }
 
 void mal_vm_detach_entry_stack_limit(MalVm *vm) {
-#if !defined(__wasi__)
     MalIsolateLocals *isolate = vm->isolate;
     _Atomic(uptr) *expected = &vm->entry_stack_limit;
     if (!atomic_compare_exchange_strong(&isolate->entry_stack_limit, &expected, nullptr)) return;
     // A request from another thread may still hold the word; it is a few instructions long.
     while (atomic_load(&isolate->entry_stack_limit_requests) != 0) {
     }
-#else
-    (void) vm;
-#endif
 }
 
 __attribute__((cold, noinline)) bool mal_vm_leave_compiled_limit(MalVm *vm) {

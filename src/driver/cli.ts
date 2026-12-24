@@ -3,7 +3,6 @@ import * as path from "node:path";
 import { parseArgs } from "node:util";
 import { BuildConfigError } from "../build-config-error.ts";
 import { compilerStoreDirectory } from "../cache-root.ts";
-import { CompilerUnavailableError } from "../compiler-unavailable.ts";
 import type { BuildOptions } from "./build.ts";
 import { enableDriverCompileCache } from "./compile-cache.ts";
 import { PACK_TARGETS } from "./pack.ts";
@@ -380,7 +379,6 @@ async function main(): Promise<number> {
 		// gone: outcomes the user acts on, not driver failures with a stack trace.
 		if (
 			error instanceof Superseded ||
-			error instanceof CompilerUnavailableError ||
 			error instanceof BuildConfigError ||
 			error instanceof DiskFullError ||
 			error instanceof LinkerUnavailable ||

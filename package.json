@@ -118,16 +118,13 @@
 		"test:wpt:matrix-report": "node ./scripts/wpt.ts --canonical --backend compiled --backend interpreted --policy complete",
 		"test:wpt:report": "node ./scripts/wpt.ts --canonical --mode normal --backend compiled --policy complete",
 		"type-check": "node ./scripts/quality.ts type-check",
-		"version:alpha": "node ./scripts/release.ts version-alpha",
-		"wasm:build": "node ./scripts/build-wasm.ts",
-		"wasm:doctor": "node ./scripts/build-wasm.ts --doctor"
+		"version:alpha": "node ./scripts/release.ts version-alpha"
 	},
 	"dependencies": {
 		"cjs-module-lexer": "2.3.0",
 		"meriyah": "7.4.2"
 	},
 	"devDependencies": {
-		"@bjorn3/browser_wasi_shim": "0.4.2",
 		"@cloudflare/containers": "0.3.7",
 		"@types/node": "26.6.6",
 		"drizzle-orm": "1.0.0-rc.5",

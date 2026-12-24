@@ -550,8 +550,8 @@ static bool atomics_wait_timeout(MalVm *vm, const MalValue *args, i32 arg_count,
 }
 
 // Atomics.wait(typedArray, index, value, timeout): DoWait(sync). Blocks the
-// mutator thread on the shared waiter list; a host whose [[CanBlock]] is false
-// (threadless WASI, or an agent root marks non-blocking) throws TypeError.
+// mutator thread on the shared waiter list. An agent whose [[CanBlock]] is
+// false throws TypeError.
 static MalValue mal_atomics_wait(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) this_value;
     (void) new_target;
@@ -659,8 +659,8 @@ static MalValue mal_atomics_wait_async(MalVm *vm, MalValue this_value, const Mal
             return mal_value_new_undefined();
         }
     } else {
-        // Without an event loop (threadless WASI, a bare embedder) neither a
-        // notify nor a timer can settle a pending promise, so refuse to create one.
+        // Without an event loop, neither a notify nor a timer can settle a
+        // pending promise.
         u64 mask = width == 8 ? ~0ull : 0xFFFFFFFFull;
         u64 current = mal_shared_atomic_load(mal_shared_memory_data(memory) + offset, width);
         if ((current & mask) == (expected & mask)) {

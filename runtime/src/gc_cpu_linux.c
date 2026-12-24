@@ -6,9 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#if !defined(__wasi__)
 #include <unistd.h>
-#endif
 #if defined(__linux__)
 #include <sched.h>
 #endif
@@ -367,7 +365,7 @@ MalGcCpuQuota mal_gc_cpu_quota_from_cgroups(
     return result;
 }
 
-#if defined(__linux__) && !defined(__wasi__)
+#if defined(__linux__)
 static char *mal_gc_read_proc_text(const char *path, usize limit) {
     FILE *file = fopen(path, "r");
     if (file == nullptr) return nullptr;
@@ -422,9 +420,6 @@ static MalGcCpuQuota mal_gc_linux_cpu_quota(usize available_cpus) {
 #endif
 
 MalGcCpuQuota mal_gc_available_cpus(void) {
-#if defined(__wasi__)
-    return (MalGcCpuQuota) {1, MAL_GC_QUOTA_UNKNOWN, false};
-#else
     long online = sysconf(_SC_NPROCESSORS_ONLN);
     usize cpus = online > 0 ? (usize) online : 1;
 #if defined(__linux__)
@@ -436,6 +431,5 @@ MalGcCpuQuota mal_gc_available_cpus(void) {
     return mal_gc_linux_cpu_quota(cpus);
 #else
     return (MalGcCpuQuota) {cpus, MAL_GC_QUOTA_UNKNOWN, false};
-#endif
 #endif
 }

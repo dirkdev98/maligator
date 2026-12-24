@@ -141,7 +141,6 @@ static usize mal_buffer_decode_base64_into(
 ) {
     if (capacity == 0) return 0;
     usize length = mal_string_length(string);
-#ifndef __wasi__
     MalStringSegment flat;
     if (bytes != nullptr && length >= MAL_SIMDUTF_MIN_LENGTH &&
         mal_string_try_get_segment(string, 0, length, &flat)) {
@@ -151,7 +150,6 @@ static usize mal_buffer_decode_base64_into(
             : mal_simdutf_base64_decode16(flat.utf16_units, length, bytes, &written);
         if (ok) return written;
     }
-#endif
     MalStringIterator iterator;
     MalStringSegment segment;
     mal_string_iterator_init(&iterator, string, 0, length);

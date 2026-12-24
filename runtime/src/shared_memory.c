@@ -6,12 +6,10 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#if !defined(__wasi__)
 #include <math.h>
 #include <pthread.h>
 #include <time.h>
 #include <unistd.h>
-#endif
 
 #include "gc_process.h"
 
@@ -335,8 +333,6 @@ u64 mal_shared_atomic_compare_exchange(byte *address, u32 width, u64 expected, u
 static u64 shared_width_mask(u32 width) {
     return width >= 8 ? ~0ull : ((1ull << (width * 8)) - 1);
 }
-
-#if !defined(__wasi__)
 
 typedef struct SharedWaiter SharedWaiter;
 
@@ -812,56 +808,3 @@ u32 mal_shared_memory_notify(MalSharedMemory *memory, u32 offset, u32 count) {
     }
     return woken;
 }
-
-#else
-
-// wasm32-wasip1 runs one agent with no threads, so no waiter can ever be
-// enqueued for another agent to wake.
-struct MalSharedWaitInterrupt {
-    bool signaled;
-};
-
-MalSharedWaitInterrupt *mal_shared_wait_interrupt_new(void) {
-    return calloc(1, sizeof(MalSharedWaitInterrupt));
-}
-
-void mal_shared_wait_interrupt_free(MalSharedWaitInterrupt *interrupt) {
-    free(interrupt);
-}
-
-void mal_shared_wait_interrupt_signal(MalSharedWaitInterrupt *interrupt) {
-    if (interrupt != nullptr) {
-        interrupt->signaled = true;
-    }
-}
-
-void mal_shared_wait_interrupt_reset(MalSharedWaitInterrupt *interrupt) {
-    interrupt->signaled = false;
-}
-
-bool mal_shared_wait_interrupt_pending(const MalSharedWaitInterrupt *interrupt) {
-    return interrupt->signaled;
-}
-
-MalSharedWaitResult mal_shared_memory_wait_sync(
-    MalSharedMemory *memory, u32 offset, u32 width, u64 expected,
-    f64 timeout_ms, MalSharedWaitInterrupt *interrupt) {
-    (void) timeout_ms;
-    u64 current = mal_shared_atomic_load(memory->data + offset, width) & shared_width_mask(width);
-    if (current != (expected & shared_width_mask(width))) {
-        return MAL_SHARED_WAIT_NOT_EQUAL;
-    }
-    if (interrupt != nullptr && interrupt->signaled) {
-        return MAL_SHARED_WAIT_INTERRUPTED;
-    }
-    return MAL_SHARED_WAIT_TIMED_OUT;
-}
-
-u32 mal_shared_memory_notify(MalSharedMemory *memory, u32 offset, u32 count) {
-    (void) memory;
-    (void) offset;
-    (void) count;
-    return 0;
-}
-
-#endif

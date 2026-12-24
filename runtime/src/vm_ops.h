@@ -38,7 +38,7 @@
 #define MAL_VM_LOCKED_PRIMORDIAL_FAST_PATHS 0
 #endif
 
-#if defined(__clang__) && !defined(__wasm__) && __has_attribute(preserve_most)
+#if defined(__clang__) && __has_attribute(preserve_most)
 /** Slow-path calls that save the registers they use, so callers' fast paths need not. */
 #define MAL_PRESERVE_MOST __attribute__((preserve_most))
 #else

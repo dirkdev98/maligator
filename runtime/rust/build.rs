@@ -1,9 +1,4 @@
-use std::env;
-
 fn main() {
-    if env::var("CARGO_CFG_TARGET_FAMILY").as_deref() == Ok("wasm") {
-        return;
-    }
     for input in [
         "cxx/simdutf.cpp",
         "include/mal_simdutf.h",

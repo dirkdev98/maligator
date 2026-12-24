@@ -160,9 +160,6 @@ jobs:
           cache-test262: "true"
           native-cache: linux-slow-integration
 
-      - name: Set up WASI
-        uses: ./.github/actions/setup-wasi
-
       - name: Check the runner environment
         run: npm run env:check -- --json
 
@@ -172,40 +169,6 @@ jobs:
       - name: Run slow unit integration tests
         shell: bash
         run: npm run test:unit:full-only -- $(grep -vE '^[[:space:]]*(#|$)' tests/test-suite-unit-full-only.txt)
-
-      - name: Retain native libraries for later runs
-        if: always()
-        uses: ./.github/actions/save-native-cache
-        with:
-          job-status: ${{ job.status }}
-
-  wasm:
-    name: Wasm build
-    runs-on: ubuntu-26.04
-    timeout-minutes: 90
-    permissions:
-      contents: read
-      # The cache-line save step deletes the snapshot it superseded.
-      actions: write
-    steps:
-      - name: Check out the tested revision
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Linux
-        uses: ./.github/actions/setup-linux
-        with:
-          native-cache: linux-wasm
-
-      - name: Set up WASI
-        uses: ./.github/actions/setup-wasi
-
-      - name: Check the runner environment
-        run: npm run env:check -- --json
-
-      - name: Build the Wasm runtime
-        run: npm run wasm:build -- --entry tests/fixtures/wasm/entry.mts --output .cache/wasm/fixture.wasm
 
       - name: Retain native libraries for later runs
         if: always()

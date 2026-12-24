@@ -130,7 +130,6 @@ typedef enum {
  * Per-isolate interruption point for a blocking Atomics.wait. The owner embeds
  * one, initializes it before running JS, and any thread may signal it (worker
  * terminate, process exit). The signal is sticky until reset by the owner.
- * Threadless WASI keeps only the sticky flag.
  */
 typedef struct MalSharedWaitInterrupt MalSharedWaitInterrupt;
 MalSharedWaitInterrupt *mal_shared_wait_interrupt_new(void);
@@ -143,24 +142,19 @@ bool mal_shared_wait_interrupt_pending(const MalSharedWaitInterrupt *interrupt);
  * Atomics.wait critical section: compare the element at `offset` with
  * `expected` under the waiter-list lock, then block until notify, timeout
  * (milliseconds; +Infinity waits forever) or interrupt. `interrupt` may be null.
- * Threadless WASI has no agent that could notify and never blocks: a matching
- * value reports INTERRUPTED if signaled, else TIMED_OUT immediately.
  */
 MalSharedWaitResult mal_shared_memory_wait_sync(
     MalSharedMemory *memory, u32 offset, u32 width, u64 expected,
     f64 timeout_ms, MalSharedWaitInterrupt *interrupt);
 
-/* Wake up to `count` waiters (sync and async, FIFO) on (memory, offset). Always
- * 0 on threadless WASI, where nothing can be waiting. */
+/* Wake up to `count` waiters (sync and async, FIFO) on (memory, offset). */
 u32 mal_shared_memory_notify(MalSharedMemory *memory, u32 offset, u32 count);
 
-#if !defined(__wasi__)
 /*
  * Atomics.waitAsync waiter. Holds no thread: notify removes it from the list
  * and hands it to its owner's sink. `post` runs on the notifying thread with no
  * shared-memory lock held; it must be non-blocking and must eventually make the
- * owner call mal_shared_async_waiter_release. Native only: threadless WASI has
- * no host event loop to own a waiter.
+ * owner call mal_shared_async_waiter_release.
  */
 typedef struct MalSharedAsyncWaiter MalSharedAsyncWaiter;
 typedef void (*MalSharedAsyncPost)(void *owner, MalSharedAsyncWaiter *waiter);
@@ -185,4 +179,3 @@ MalSharedWaitResult mal_shared_async_waiter_result(const MalSharedAsyncWaiter *w
 u64 mal_shared_async_waiter_cookie(const MalSharedAsyncWaiter *waiter);
 /* Drop one reference (owner's, or the posted delivery's). */
 void mal_shared_async_waiter_release(MalSharedAsyncWaiter *waiter);
-#endif

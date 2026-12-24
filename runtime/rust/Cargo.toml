@@ -26,9 +26,8 @@ jiff-tzdb = "0.1.9"
 timezone_provider = { version = "0.2.6", optional = true }
 libc = { version = "0.2", default-features = false }
 once_cell = { version = "1", default-features = false, features = ["alloc", "race"] }
-# Separate optional ICU4X components let Wasm builds compile only the selected
-# Intl services. Locale parsing, negotiation and result stringification use
-# icu_locale and writeable in every Intl build.
+# Locale parsing, negotiation and result stringification use icu_locale and
+# writeable in every Intl build.
 icu_locale = { version = "2.4.0", optional = true }
 icu_provider = { version = "2.4.0", optional = true }
 fixed_decimal = { version = "0.7.3", optional = true }
@@ -190,8 +189,6 @@ jiff = { version = "0.2.42", default-features = false, features = [
 [features]
 # Native builds compile every feature into one archive that all build
 # configurations share; the final link keeps what the C runtime references.
-# Wasm builds select the features of their configuration
-# (normalizeNativeFeatures).
 default = ["std", "intl-full", "url", "regexp"]
 
 std = ["regress?/std", "zlib-rs?/std"]

@@ -38,12 +38,8 @@ typedef size_t usize;
 // Storage for state owned by the isolate pinned to the current mutator thread. Each
 // VM runs on exactly one native thread for its lifetime, so per-thread storage is
 // per-isolate storage. Helper threads see their own unused copies and must reach an
-// isolate's state through an explicit pointer (e.g. MalGcState). Wasm has one isolate.
-#if defined(__wasi__)
-#define MAL_ISOLATE_LOCAL
-#else
+// isolate's state through an explicit pointer (e.g. MalGcState).
 #define MAL_ISOLATE_LOCAL _Thread_local
-#endif
 
 // Whether this build includes the Realm surface (the `Realm` global / callable
 // boundary). Default on; the build config sets `-DMAL_REALMS=0` (see
@@ -56,7 +52,7 @@ typedef size_t usize;
 
 // Returns through a tail call that needs no frame, where the compiler may otherwise keep
 // one. Apple's Clang before 21 can't compile a forced one in code with a profile.
-#if defined(__clang__) && !defined(__wasm__) && __has_attribute(musttail) && \
+#if defined(__clang__) && __has_attribute(musttail) && \
     (!defined(__apple_build_version__) || __apple_build_version__ >= 21000000)
 #define MAL_TAIL_RETURN __attribute__((musttail)) return
 #else

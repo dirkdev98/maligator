@@ -4,14 +4,11 @@
 #include "isolate.h"
 #include "value.h"
 
-#if !defined(__wasi__)
 #include <stdatomic.h>
-#endif
 
 typedef struct MalVm MalVm;
 struct MalEnv;
 
-#if !defined(__wasi__)
 /* Native tests can pause workers at a controlled edge-read boundary. */
 extern void (*mal_gc_test_trace_env_hook)(struct MalEnv *env);
 extern void (*mal_gc_test_trace_snapshot_hook)(MalHeapHeader *cell);
@@ -27,7 +24,6 @@ extern bool (*mal_gc_test_worker_start_failure_hook)(usize index);
  * stack scan, so stale locals do not keep their deterministic reclamation from
  * happening. Compiled JavaScript relies on the scan and must never set this. */
 extern bool mal_gc_test_precise_stack_roots;
-#endif
 
 /* Clears stack below the caller that popped frames left behind. The event loop calls it
  * between tasks, when no JavaScript frame is live, so stale words in that region cannot
@@ -39,10 +35,8 @@ void mal_gc_expect_explicit_collections(MalVm *vm);
 
 typedef struct MalGcState MalGcState;
 
-#if !defined(__wasi__)
 /* Worker capacity reflects CPU availability at VM initialization. */
 usize mal_gc_worker_limit(MalVm *vm);
-#endif
 
 /* The flags, root chains, and hooks below belong to the isolate pinned to the current
  * mutator thread. Collector helpers never read or write their own copies. */
@@ -52,11 +46,7 @@ usize mal_gc_worker_limit(MalVm *vm);
  * request; a sequentially consistent read would order every loop backedge and call return.
  * A loop without calls can look up its isolate once and poll that record. */
 static inline __attribute__((always_inline)) bool mal_gc_poll_requested_in(MalIsolateLocals *isolate) {
-#if defined(__wasi__)
-    return isolate->gc_poll;
-#else
     return atomic_load_explicit(&isolate->gc_poll, memory_order_relaxed);
-#endif
 }
 
 static inline __attribute__((always_inline)) bool mal_gc_poll_requested(void) {

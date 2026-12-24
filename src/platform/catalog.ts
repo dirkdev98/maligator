@@ -116,12 +116,12 @@ const executionTypes: ReadonlyArray<PlatformTypeDefinition> = [
 		object([
 			property(
 				"platform",
-				union(literal("darwin"), literal("linux"), literal("wasi")),
-				"Application operating-system target, not the compiler host. Native builds use darwin or linux; WebAssembly uses wasi.",
+				union(literal("darwin"), literal("linux")),
+				"Operating system targeted by the application image.",
 			),
 			property(
 				"arch",
-				union(literal("arm64"), literal("x64"), literal("wasm32")),
+				union(literal("arm64"), literal("x64")),
 				"Application architecture. Cross builds report the destination architecture.",
 			),
 			property(

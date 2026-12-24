@@ -2763,11 +2763,7 @@ static __attribute__((noinline)) MalValue mal_vm_create_function(
                 complete = false;
                 break;
             }
-#if defined(__wasi__)
-            captures->slots[i + 1] = value;
-#else
             atomic_init(&captures->slots[i + 1], value);
-#endif
         }
         if (complete) {
             function->creation_env = captures;
@@ -2881,11 +2877,7 @@ static inline __attribute__((always_inline)) MalValue mal_vm_fill_frame_copy(
     for (i32 i = 0; i < value_count; i++) {
         MalValue value = values[layout[i].captured_index];
         assert(!mal_value_is_empty(value));
-#if defined(__wasi__)
-        captures->slots[i + 1] = value;
-#else
         atomic_init(&captures->slots[i + 1], value);
-#endif
     }
     function->creation_env = captures;
     // A cell born old remembers the values in its display. The call stays a tail

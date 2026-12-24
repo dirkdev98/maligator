@@ -20,14 +20,13 @@ declare module "maligator:process" {
 	 */
 	export type ExecutionTarget = {
 		/**
-		 * Application operating-system target, not the compiler host. Native builds use
-		 * darwin or linux; WebAssembly uses wasi.
+		 * Operating system targeted by the application image.
 		 */
-		readonly platform: "darwin" | "linux" | "wasi";
+		readonly platform: "darwin" | "linux";
 		/**
 		 * Application architecture. Cross builds report the destination architecture.
 		 */
-		readonly arch: "arm64" | "x64" | "wasm32";
+		readonly arch: "arm64" | "x64";
 		/**
 		 * Resolved target triple, including when --target was omitted; for example
 		 * aarch64-apple-darwin.

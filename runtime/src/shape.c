@@ -2,9 +2,7 @@
 
 #include <stdlib.h>
 #include <string.h>
-#if !defined(__wasi__)
 #include <stdatomic.h>
-#endif
 
 #include "./heap_string.h"
 #include "./heap_symbol.h"
@@ -18,9 +16,7 @@ static_assert(MAL_SHAPE_FIND_CALLER_COUNT == MAL_PERF_SHAPE_CALLER_COUNT, "shape
  * concurrently read its inline count without other synchronization, so its fields
  * must be visible first. Creating a shape is rare. */
 static inline void mal_shape_publish_fence(void) {
-#if !defined(__wasi__)
     atomic_thread_fence(memory_order_release);
-#endif
 }
 
 #define MAL_SHAPE_TRANSITION_INDEX_THRESHOLD 8

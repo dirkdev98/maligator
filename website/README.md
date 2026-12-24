@@ -44,8 +44,8 @@ npm run site:container
 This is the production container preparation boundary. It regenerates plain pages,
 copies them to `.cache/documentation/container`, highlights code with Shiki in the
 website palette, and indexes the finished articles with Pagefind. Search excludes
-navigation, copy controls, and footers. The index and all JavaScript/WASM files are
-served from the website origin; no hosted search service is used.
+navigation, copy controls, and footers. The website serves the search index and
+Pagefind's JavaScript and WebAssembly files from its own origin.
 
 The command cross-builds the website for
 `x86_64-unknown-linux-gnu`, and embeds the prepared documentation manifest and assets.

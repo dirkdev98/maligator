@@ -18,8 +18,6 @@ MAL_ISOLATE_LOCAL MalFiber *mal_current_fiber = nullptr;
  */
 MAL_ISOLATE_LOCAL void (*mal_fiber_exit_hook)(MalFiber *finished) = nullptr;
 
-// Wasm reactors retain the main-fiber GC roots but cannot switch native stacks.
-#if !defined(__wasm__)
 #if defined(__APPLE__)
 #define MAL_ASM_SYM(name) "_" #name
 #else
@@ -193,8 +191,6 @@ MalFiber *mal_fiber_create(
     vm->fibers_head = f;
     return f;
 }
-
-#endif
 
 void mal_fiber_init_main(MalFiber *main_fiber, MalVm *vm) {
     memset(main_fiber, 0, sizeof(*main_fiber));

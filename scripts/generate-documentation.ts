@@ -65,7 +65,6 @@ export function documentationManifest(directory: string): Array<SiteAsset> {
 		".json": "application/json",
 		".js": "text/javascript; charset=utf-8",
 		".css": "text/css; charset=utf-8",
-		".wasm": "application/wasm",
 		".txt": "text/plain; charset=utf-8",
 	};
 	return readdirSync(directory, { recursive: true, withFileTypes: true })

@@ -642,7 +642,7 @@ describe("Maligator cache management", () => {
 			const rust = [
 				artifact(root, "work/rust", "old-rust", 100, 20),
 				artifact(root, "work/rust-tests", "rust-tests", 100, 2),
-				artifact(root, "work/wasm-rust", "wasm-rust", 100, 1),
+				artifact(root, "work/rust-tests", "more-tests", 100, 1),
 			];
 			const compiler = [
 				artifact(root, "work/selfhost-frontend", "old-compiler", 100, 10),
@@ -676,7 +676,7 @@ describe("Maligator cache management", () => {
 					return target;
 				});
 			const rust = actions("rust-library");
-			const compiler = actions("wasm-object");
+			const compiler = actions("runtime-object");
 			const result = pruneMaligatorCache({
 				cacheRoot: root,
 				maxBytes: 1700,

@@ -62,11 +62,9 @@ usize mal_base64_encode(
     const byte *input, usize input_length, MalBase64Alphabet alphabet,
     bool padding, byte *output
 ) {
-#ifndef __wasi__
     if (input_length >= MAL_SIMDUTF_MIN_LENGTH) {
         return mal_simdutf_base64_encode(input, input_length, alphabet == MAL_BASE64_ALPHABET_URL, padding, output);
     }
-#endif
     usize read = 0;
     usize written = 0;
     while (input_length - read >= 3) {

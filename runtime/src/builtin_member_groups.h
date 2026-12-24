@@ -33,7 +33,6 @@ MAL_BUILTIN_MEMBER_GROUP(set_methods, set)
 MAL_BUILTIN_MEMBER_GROUP(regexp_members_1, regexp)
 MAL_BUILTIN_MEMBER_GROUP(regexp_members_2, regexp)
 MAL_BUILTIN_MEMBER_GROUP(regexp_members_3, regexp)
-#ifndef __wasm__
 MAL_BUILTIN_MEMBER_GROUP(url_members_1, url)
 MAL_BUILTIN_MEMBER_GROUP(url_members_2, url)
 MAL_BUILTIN_MEMBER_GROUP(url_members_3, url)
@@ -69,4 +68,3 @@ MAL_BUILTIN_MEMBER_GROUP(transform_stream_1, streams)
 MAL_BUILTIN_MEMBER_GROUP(transform_stream_2, streams)
 MAL_BUILTIN_MEMBER_GROUP(transform_stream_3, streams)
 MAL_BUILTIN_MEMBER_GROUP(transform_stream_4, streams)
-#endif

@@ -252,9 +252,7 @@ static u32 mal_utf8_read_scalar(
 }
 
 bool mal_utf8_is_valid(const byte *bytes, usize len) {
-#ifndef __wasi__
     if (len >= MAL_SIMDUTF_MIN_LENGTH) return mal_simdutf_validate(bytes, len);
-#endif
     usize offset = 0;
     bool had_error = false;
     while (offset < len && !had_error) {

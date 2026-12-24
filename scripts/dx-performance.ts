@@ -7,7 +7,6 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
-	readdirSync,
 	realpathSync,
 	rmSync,
 	writeFileSync,
@@ -1070,18 +1069,6 @@ async function measureAvailability(cli: Cli, cwd: string) {
 	return { helpMarkers, invocations };
 }
 
-function countUnavailableConstructors(): number {
-	return ["src", "scripts"].reduce((count, directory) => {
-		const root = path.join(repositoryRoot, directory);
-		for (const entry of readdirSync(root, { withFileTypes: true, recursive: true })) {
-			if (!entry.isFile() || !/\.[cm]?[jt]s$/.test(entry.name)) continue;
-			const source = readFileSync(path.join(entry.parentPath, entry.name), "utf8");
-			count += [...source.matchAll(/\bnew\s+CompilerUnavailableError\b/g)].length;
-		}
-		return count;
-	}, 0);
-}
-
 const display = (value: number | undefined, digits = 1) =>
 	value === undefined ? "—" : value.toFixed(digits);
 
@@ -1094,7 +1081,6 @@ function reportRows(
 	samples: Array<Sample>,
 	pairs: number,
 	availability: Availability,
-	unavailableConstructors: number | undefined,
 ) {
 	const columns = clis.map(({ side }) => `${side} wall ms / CPU ms / peak RSS MiB`);
 	console.log(
@@ -1133,14 +1119,9 @@ function reportRows(
 		}
 		console.log(`| ${row} | ${cells.join(" | ")} |`);
 	}
-	if (unavailableConstructors !== undefined) {
+	if (Object.keys(availability).length > 0) {
 		const markers = clis.map(({ side }) => availability[side]?.helpMarkers ?? "—");
 		const ratioColumn = clis.length === 2 ? " — |" : "";
-		const constructors =
-			clis.length === 2 ? `${unavailableConstructors} | —` : unavailableConstructors;
-		console.log(
-			`| CompilerUnavailableError constructor sites (checkout) | ${constructors} |${ratioColumn}`,
-		);
 		console.log(
 			`| Unavailability markers in CLI help | ${markers.join(" | ")} |${ratioColumn}`,
 		);
@@ -1186,7 +1167,6 @@ async function main(args: Array<string>): Promise<void> {
 	const samples: Array<Sample> = [];
 	const availability: Availability = {};
 	const traces: Array<TraceSample> = [];
-	let unavailableConstructors: number | undefined;
 	let complete = false;
 	let failure: string | undefined;
 	const progress = new CommandProgress("bench-dx");
@@ -1209,7 +1189,6 @@ async function main(args: Array<string>): Promise<void> {
 					clis,
 					pairs: options.pairs,
 					selected,
-					unavailableConstructors,
 					availability,
 					samples,
 					traces,
@@ -1227,7 +1206,6 @@ async function main(args: Array<string>): Promise<void> {
 		);
 		for (const { side, input } of clis) console.log(`${side} · ${input}`);
 		if (selected.includes("availability")) {
-			unavailableConstructors = countUnavailableConstructors();
 			for (const cli of clis)
 				availability[cli.side] = await measureAvailability(cli, root);
 		}
@@ -1282,7 +1260,7 @@ async function main(args: Array<string>): Promise<void> {
 			}
 		}
 		complete = true;
-		reportRows(clis, samples, options.pairs, availability, unavailableConstructors);
+		reportRows(clis, samples, options.pairs, availability);
 		reportTraces(clis, traces);
 		progress.complete();
 	} catch (error) {

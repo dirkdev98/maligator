@@ -4,9 +4,7 @@
 #include <stdlib.h>
 #include "gc.h"
 #include "gc_cpu_linux.h"
-#if !defined(__wasi__)
 #include <pthread.h>
-#endif
 
 struct MalGcProcessParticipant {
     struct MalGcProcessParticipant *next;
@@ -28,14 +26,9 @@ static _Atomic usize g_busy;
 static usize g_helpers;
 static usize g_helper_limit;
 static usize g_cpus;
-#if !defined(__wasi__)
 static pthread_mutex_t g_mutex = PTHREAD_MUTEX_INITIALIZER;
 #define LOCK() pthread_mutex_lock(&g_mutex)
 #define UNLOCK() pthread_mutex_unlock(&g_mutex)
-#else
-#define LOCK() ((void) 0)
-#define UNLOCK() ((void) 0)
-#endif
 
 static void configure(void) {
     if (atomic_load_explicit(&g_budget, memory_order_relaxed) != 0) return;

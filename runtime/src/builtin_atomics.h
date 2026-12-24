@@ -13,7 +13,7 @@ void mal_builtin_atomics_install(MalVm *vm);
 /**
  * Configure the calling isolate's agent: [[CanBlock]] for Atomics.wait and the
  * interruption point a blocked wait observes. Call on the isolate's mutator
- * thread before it runs JS. Threadless WASI ignores `can_block` (always false).
+ * thread before it runs JS.
  */
 void mal_atomics_set_agent(bool can_block, MalSharedWaitInterrupt *interrupt);
 
@@ -22,8 +22,7 @@ void mal_atomics_set_agent(bool can_block, MalSharedWaitInterrupt *interrupt);
  * enqueue atomically (mal_shared_memory_wait_async), store NOT_EQUAL or OK in
  * *out_result, and on OK return the pending promise it will settle with "ok" or
  * "timed-out". Returns false with a pending exception on failure. Without a hook
- * (threadless WASI included) a matching wait throws a TypeError rather than
- * return a promise nothing could settle. The hook is isolate-local:
+ * a matching wait throws a TypeError because nothing could settle the promise. The hook is isolate-local:
  * set it on the isolate's mutator thread and clear it (null) at its teardown.
  */
 typedef bool (*MalAtomicsWaitAsyncHook)(

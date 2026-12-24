@@ -1,4 +1,3 @@
-/** Each selectable Intl service's Cargo feature, which Wasm builds compile alone. */
 export const INTL_SERVICE_FEATURES: Record<string, { cargo: string; global: string }> = {
 	collator: { cargo: "intl-collator", global: "Collator" },
 	"number-format": { cargo: "intl-number-format", global: "NumberFormat" },

@@ -1,8 +1,6 @@
 #pragma once
 
-#if !defined(__wasi__)
 #include <stdatomic.h>
-#endif
 
 #include <string.h>
 
@@ -669,11 +667,7 @@ typedef enum MalRememberedState : u8 {
 typedef struct MalHeapHeader {
     MalHeapType type;
     MalHeapStorage storage;
-#if defined(__wasi__)
-    u8 mark;
-#else
     _Atomic(u8) mark;
-#endif
     MalRememberedState dirty;
 } MalHeapHeader;
 
@@ -740,13 +734,8 @@ static inline void mal_heap_header_init(
     cell->type = type;
     cell->storage = storage;
     cell->dirty = MAL_REMEMBERED_CLEAN;
-#if defined(__wasi__)
-    (void) readers;
-    cell->mark = mark;
-#else
     atomic_store_explicit(&cell->mark, mark, memory_order_release);
     if (__builtin_expect(readers, 0)) atomic_thread_fence(memory_order_release);
-#endif
 }
 
 /** Return every cursor's unclaimed cells to their blocks. Anything that reads the
@@ -893,7 +882,6 @@ void mal_heap_walk_cells(MalHeap *heap, MalHeapFinalizeFn visit);
  * so a second call is a no-op. Teardown only. */
 void mal_heap_finalize_all(MalHeap *heap, MalHeapFinalizeFn finalize);
 
-#if !defined(__wasi__)
 typedef struct MalHeapLargeRange MalHeapLargeRange;
 
 /**
@@ -914,7 +902,6 @@ void mal_heap_cell_index_free(MalHeapCellIndex *index);
 
 /** The allocated, unreclaimed managed cell containing `address`, or nullptr. */
 MalHeapHeader *mal_heap_cell_index_find(const MalHeapCellIndex *index, uptr address);
-#endif
 
 /* Size classes are 16-byte steps up to 128 bytes, then four per power-of-two band. */
 static inline u32 mal_heap_size_class(usize size) {
@@ -937,9 +924,7 @@ static inline usize mal_heap_cell_unit(const void *cell) {
 static inline __attribute__((always_inline)) MalHeapHeader *mal_heap_block_cell_at(
     const MalGcBlock *block, usize offset
 ) {
-#if !defined(__wasi__)
     __asm__("" : "+r"(offset));
-#endif
     return (MalHeapHeader *) ((uptr) block + offset);
 }
 
@@ -950,25 +935,15 @@ static inline __attribute__((always_inline)) MalHeapHeader *mal_heap_block_cell(
 }
 
 static inline u8 mal_heap_mark_load(const MalHeapHeader *header) {
-#if defined(__wasi__)
-    return header->mark;
-#else
     return atomic_load_explicit(&header->mark, memory_order_relaxed);
-#endif
 }
 
 /* Set once any isolate traces objects concurrently, so mutator paths skip the per-heap
  * checks below with a single load in processes without GC helpers. */
-#if defined(__wasi__)
-static inline bool mal_heap_concurrent_objects_possible(void) {
-    return false;
-}
-#else
 extern _Atomic bool mal_heap_concurrent_objects_enabled;
 static inline bool mal_heap_concurrent_objects_possible(void) {
     return atomic_load_explicit(&mal_heap_concurrent_objects_enabled, memory_order_relaxed);
 }
-#endif
 
 /**
  * Bracket a change that moves, retypes or frees the traced slots of an object or array
@@ -978,11 +953,6 @@ static inline bool mal_heap_concurrent_objects_possible(void) {
  * and a cell already inside a bracket stays in the outer one.
  */
 static inline bool mal_heap_layout_begin(MalHeap *heap, MalHeapHeader *cell) {
-#if defined(__wasi__)
-    (void) heap;
-    (void) cell;
-    return false;
-#else
     if (!heap->layout_readers) return false;
     u8 mark = mal_heap_mark_load(cell);
     if (!mal_heap_mark_is_old(mark) || (mark & MAL_MARK_LAYOUT_BUSY) != 0) return false;
@@ -991,19 +961,13 @@ static inline bool mal_heap_layout_begin(MalHeap *heap, MalHeapHeader *cell) {
     // A helper that reads any store after this one also sees BUSY when it validates.
     atomic_thread_fence(memory_order_release);
     return true;
-#endif
 }
 
 static inline void mal_heap_layout_end(MalHeapHeader *cell, bool begun) {
-#if defined(__wasi__)
-    (void) cell;
-    (void) begun;
-#else
     // Adding BUSY again clears it and carries into the version bits.
     if (begun) {
         atomic_fetch_add_explicit(&cell->mark, (u8) MAL_MARK_LAYOUT_BUSY, memory_order_release);
     }
-#endif
 }
 
 /**
@@ -1054,11 +1018,7 @@ static inline bool mal_heap_type_finalizes_at_birth(MalHeapType type) {
 /** Set once a finalizer is registered for a type that does not finalize from birth,
  * such as a test observing ordinary object deaths. Every dead cell then reaches the
  * sweep's finalizer. */
-#if defined(__wasi__)
-extern bool mal_heap_every_dead_cell_finalizes;
-#else
 extern _Atomic bool mal_heap_every_dead_cell_finalizes;
-#endif
 
 /** Record that a managed cell now owns storage its finalizer must release. Large
  * cells are settled by type at their sweep, and unmanaged headers are never swept. */

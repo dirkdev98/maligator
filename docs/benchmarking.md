@@ -339,8 +339,7 @@ The source CLI uses a prepared runtime pack outside the timed samples.
   the new revision. HTTP probes start every 5 ms while waiting.
 - `--only hello` selects `init` through Hello, Maligator output in an empty project.
 - `--only launcher` selects npm launcher overhead.
-- `--only availability` counts the checkout's `CompilerUnavailableError`
-  constructor sites and the help markers displayed by each CLI.
+- `--only availability` counts unavailability markers in each CLI's help.
 
 Omit `--only` to measure the daily workflows. `--pairs <n>` defaults to five samples
 per CLI. Comparisons alternate A/B and B/A within each workflow. Extra arguments

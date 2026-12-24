@@ -36,10 +36,6 @@ typedef struct MalIsolateLocals {
      * Never cleared while the isolate runs. A safepoint re-arms gc_poll while it is set,
      * so every later poll observes it; loop/call poll sites then raise an uncatchable
      * throw through mal_gc_poll_termination. */
-#if defined(__wasi__)
-    bool gc_poll;
-    bool gc_termination;
-#else
     _Atomic bool gc_poll;
     _Atomic bool gc_termination;
     /* The compiled-entry stack limit word of the running VM when its calls skip return
@@ -49,7 +45,6 @@ typedef struct MalIsolateLocals {
     /* Requests between loading entry_stack_limit and storing through it; a VM withdrawing
      * its word waits for these, since a request may come from another thread. */
     _Atomic(u32) entry_stack_limit_requests;
-#endif
     /* Set during an incremental major mark cycle (init-mark → remark). */
     bool gc_marking_active;
     /* True while the inherited chains of default-prototype arrays and primitive
@@ -87,7 +82,7 @@ typedef struct MalIsolateLocals {
 
 extern MAL_ISOLATE_LOCAL MalIsolateLocals mal_isolate;
 
-#if defined(__APPLE__) && !defined(__wasi__)
+#if defined(__APPLE__)
 /* Even one record costs a lookup call per function on macOS. While no other isolate
  * thread runs, the only isolate's record is also published here. */
 extern _Atomic(MalIsolateLocals *) mal_sole_isolate;
@@ -130,9 +125,6 @@ void mal_isolate_thread_joined(void);
 
 /* Async-signal-safe: request the isolate's next safepoint at a poll or compiled entry. */
 static inline void mal_isolate_request_poll(MalIsolateLocals *isolate) {
-#if defined(__wasi__)
-    isolate->gc_poll = true;
-#else
     atomic_store_explicit(&isolate->gc_poll, true, memory_order_release);
     // Sequentially consistent with mal_vm_detach_entry_stack_limit: either the detach
     // sees this request counted, or the request sees the word withdrawn.
@@ -142,7 +134,6 @@ static inline void mal_isolate_request_poll(MalIsolateLocals *isolate) {
         atomic_store_explicit(entry_stack_limit, UINTPTR_MAX, memory_order_relaxed);
     }
     atomic_fetch_sub_explicit(&isolate->entry_stack_limit_requests, 1, memory_order_release);
-#endif
 }
 #define mal_gc_termination (mal_isolate_locals()->gc_termination)
 #define mal_gc_marking_active (mal_isolate_locals()->gc_marking_active)
