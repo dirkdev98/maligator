@@ -56,13 +56,15 @@ node scripts/clang-profiles.ts merge .cache/profiles/*.proftext
 
 ## Prepare the packages
 
-Every package and release archive carries `LICENSE` and `THIRD_PARTY_NOTICES.md`. Run
-`npm run generate:third-party-notices` after changing `runtime/rust/Cargo.lock`,
-vendored code, or a runtime file ported from Node.js or libuv, and commit the result.
-Extended CI fails while the committed file is stale, while a derived runtime file is
-missing from the generator's list, and while a linked crate has no license text; a crate
-that publishes none gets its repository's `LICENSE` under
-`runtime/vendor/crate-licenses`.
+Every package and release archive carries `LICENSE` and `THIRD_PARTY_NOTICES.md`.
+Record the source and license of new packed files in
+[`scripts/release-licenses.ts`](../scripts/release-licenses.ts). Run
+`npm run generate:third-party-notices` after changing those records, toolchain pins,
+`runtime/rust/Cargo.lock`, vendored code, or runtime ports from Node.js or libuv.
+Extended CI checks that the notices cover each component and match the generated
+document. Store license texts for toolchain inputs under
+`runtime/vendor/toolchain-licenses` and licenses for crates that publish without
+them under `runtime/vendor/crate-licenses`.
 
 The `Prepare release packages` GitHub Actions workflow is the preferred packaging path.
 Dispatch it on the exact release commit. It builds each of the three targets on a runner

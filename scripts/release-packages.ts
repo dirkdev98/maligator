@@ -19,6 +19,7 @@ import { PLATFORM_MODULES } from "../src/platform/catalog.ts";
 import { cliPackageName, runtimePackageName } from "../src/runtime-package.ts";
 import { installPinnedDownload } from "../src/toolchain-fetch.ts";
 import { deterministicTar } from "./release-archive.ts";
+import { missingReleaseLicenses } from "./release-licenses.ts";
 import { runtimePackageFiles } from "./release-runtime.ts";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "..");
@@ -235,8 +236,8 @@ export function packedFiles(manifest: PackageJson): Array<string> {
 
 /**
  * Checks what npm can't: that a staged directory holds its package's files and nothing
- * else, that no two files of an installation are the same, and that no file names a path
- * of the machine that built it.
+ * else, that each has a source and a license on record, that no two files of an
+ * installation are the same, and that none names a path of the machine that built it.
  */
 export function checkStagedPackages(npmRoot: string, names: ReadonlyArray<string>): void {
 	const problems: Array<string> = [];
@@ -255,6 +256,8 @@ export function checkStagedPackages(npmRoot: string, names: ReadonlyArray<string
 			problems.push(`${name}: ${file} is staged but not packed`);
 		for (const file of expected.filter((file) => !staged.includes(file)))
 			problems.push(`${name}: ${file} is missing`);
+		for (const file of missingReleaseLicenses(expected))
+			problems.push(`${name}: ${file} has no source and license on record`);
 		for (const file of staged) {
 			const bytes = readFileSync(path.join(directory, file));
 			if (roots.some((root) => bytes.includes(root)))
