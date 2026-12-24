@@ -313,7 +313,6 @@ export interface ProgramFacts {
 	 * `importRejection`). Its outline is empty: it is never instantiated or evaluated.
 	 */
 	readonly importErrors: ReadonlyMap<string, string>;
-	readonly workers: boolean;
 	readonly cyclic: ReadonlySet<string>;
 	readonly resolve: ImportResolver;
 	readonly constants: FactSolution<ConstantLattice>;
@@ -631,13 +630,11 @@ function constantProblem(
 			const { module, constant } = definitions.get(key)!;
 			const inGraph: Array<string> = [];
 			const all = new Set<string>();
-			for (const read of readsOf(constant.expression)) {
-				const resolved = target(module, read.specifier, read.name);
-				if (resolved.kind !== "constant") continue;
-				if (definitions.has(resolved.key)) {
-					inGraph.push(resolved.key);
-					all.add(resolved.key);
-				} else if (fixed(resolved.key) !== undefined) all.add(resolved.key);
+			for (const read of constantReads(scope, module, constant)) {
+				if (definitions.has(read)) {
+					inGraph.push(read);
+					all.add(read);
+				} else if (fixed(read) !== undefined) all.add(read);
 			}
 			graphDependencies.set(key, inGraph);
 			dependencies.set(key, [...all]);
@@ -826,13 +823,8 @@ export function solveProgram(
 	let commonJS = false;
 	let dynamic = false;
 	let computedImports = false;
-	let workers = false;
 	for (const module of outlines.values()) {
 		commonJS ||= module.commonJS === true;
-		workers ||=
-			module.role === "worker" ||
-			module.role === "entry-worker" ||
-			module.role === "pool";
 		dynamic ||= module.imports.some((record) => record.dynamic);
 		computedImports ||= module.computedImports === true;
 	}
@@ -904,7 +896,6 @@ export function solveProgram(
 		dynamic,
 		computedImports,
 		importErrors,
-		workers,
 		cyclic,
 		resolve,
 		constants,
@@ -2148,34 +2139,109 @@ function initializesImports(program: ProgramFacts, summary: FamilySummary): bool
 
 /** Whether some `require` of the program loads an ES module. */
 function requiresModules(program: ProgramFacts): boolean {
+	const scope = launchScope(program);
 	for (const outline of program.outlines.values())
 		for (const record of outline.imports)
-			if (requiredESModule(program, outline.id, record) !== undefined) return true;
+			if (requiredESModule(scope, outline.id, record) !== undefined) return true;
 	return false;
 }
 
+type Request = Omit<ImportRecord, "line" | "column">;
+
+/** A module as far as the launcher goes by it: its outline, or what a build kept of that. */
+export interface LaunchedModule<R extends Request = Request> extends Pick<
+	ModuleOutline,
+	"id" | "role" | "topLevelAwait" | "computedImports" | "sourceBuiltin"
+> {
+	readonly imports: ReadonlyArray<R>;
+}
+
+/** Where the requests of a program's modules lead. */
+export interface LaunchScope<R extends Request = Request> {
+	readonly target: (importer: string, record: R) => string | undefined;
+	readonly moduleOf: (moduleId: string) => Pick<ModuleOutline, "commonJS"> | undefined;
+}
+
+/** The ES module a `require` loads, or undefined for any other request. */
+function requiredESModule<R extends Request>(
+	scope: LaunchScope<R>,
+	importer: string,
+	record: R,
+): string | undefined {
+	if (record.require === undefined) return undefined;
+	const id = scope.target(importer, record);
+	const module = id === undefined ? undefined : scope.moduleOf(id);
+	return module !== undefined && !module.commonJS ? id : undefined;
+}
+
 /**
- * Whether the program evaluates through module records: top-level await suspends
- * importers, a worker starts from its entry's record, an `import defer` evaluates
- * its module whenever it is first read, and `require` evaluates an ES module
- * synchronously the first time it loads it, as Node's EvaluateModuleSync does. A
- * cycle a dynamic import can load again needs them too: when one of its modules
+ * Whether a module makes its program evaluate through module records: top-level await
+ * suspends importers, a worker starts from its entry's record, code compiled at run time
+ * can import any module, an `import defer` evaluates its module whenever it is first read,
+ * and `require` evaluates an ES module synchronously the first time it loads it, as Node's
+ * EvaluateModuleSync does.
+ */
+export function needsModuleRecords<R extends Request>(
+	scope: LaunchScope<R>,
+	module: LaunchedModule<R>,
+): boolean {
+	return (
+		module.topLevelAwait === true ||
+		module.computedImports === true ||
+		startsThread(module.role) ||
+		module.imports.some(
+			(record) =>
+				record.phase === "defer" ||
+				(record.dynamic && sourceNodeModule(record.specifier) !== undefined) ||
+				requiredESModule(scope, module.id, record) !== undefined,
+		)
+	);
+}
+
+/**
+ * The namespace objects that a module makes the launcher fill: its own when a thread, code
+ * compiled at run time or a built-in's loader can ask for it by name, and those of the
+ * modules it requests one of.
+ */
+export function namespaceRequests<R extends Request>(
+	scope: LaunchScope<R>,
+	module: LaunchedModule<R>,
+): Array<{ readonly module: string; readonly deferred: boolean }> {
+	const requests: Array<{ module: string; deferred: boolean }> = [];
+	if (
+		module.computedImports ||
+		startsThread(module.role) ||
+		module.sourceBuiltin !== undefined
+	)
+		requests.push({ module: module.id, deferred: false });
+	for (const record of module.imports) {
+		const required = requiredESModule(scope, module.id, record);
+		if (required !== undefined) requests.push({ module: required, deferred: false });
+		if (!record.namespace) continue;
+		const target = scope.target(module.id, record);
+		if (target !== undefined)
+			requests.push({ module: target, deferred: record.phase === "defer" });
+	}
+	return requests;
+}
+
+function launchScope({ outlines, resolve }: ProgramFacts): LaunchScope {
+	return {
+		target: (importer, { specifier }) => resolve(importer, specifier),
+		moduleOf: (id) => outlines.get(id),
+	};
+}
+
+/**
+ * Whether the program evaluates through module records. Besides what a single module asks
+ * for, a cycle that a dynamic import can load again needs them: when one of its modules
  * throws, the others fail with the same error, also those that never ran.
  */
 export function usesModuleRecords(program: ProgramFacts): boolean {
-	if (program.workers || program.computedImports) return true;
 	if (program.dynamic && program.cyclic.size > 0) return true;
+	const scope = launchScope(program);
 	for (const outline of program.outlines.values())
-		if (
-			outline.topLevelAwait ||
-			outline.imports.some(
-				(record) =>
-					record.phase === "defer" ||
-					(record.dynamic && sourceNodeModule(record.specifier) !== undefined) ||
-					requiredESModule(program, outline.id, record) !== undefined,
-			)
-		)
-			return true;
+		if (needsModuleRecords(scope, outline)) return true;
 	return false;
 }
 
@@ -2191,6 +2257,7 @@ export function moduleGraph(
 	program: ProgramFacts,
 	hasBody: (id: string) => boolean,
 ): Array<ModuleGraphEntry> {
+	const scope = launchScope(program);
 	const imports = new Map<string, Array<{ target: string; defer: boolean }>>();
 	const importers = new Map<string, Array<string>>();
 	const loaded = new Set<string>();
@@ -2203,9 +2270,7 @@ export function moduleGraph(
 		if (computedDefer) deferred.add(id);
 		if (
 			program.computedImports ||
-			role === "worker" ||
-			role === "entry-worker" ||
-			role === "pool" ||
+			(role !== undefined && startsThread(role)) ||
 			program.outlines.get(id)?.sourceBuiltin !== undefined
 		)
 			loaded.add(id);
@@ -2215,7 +2280,7 @@ export function moduleGraph(
 			const target = program.resolve(id, record.specifier);
 			if (target === undefined || !program.evaluation.has(target)) continue;
 			const defer = record.phase === "defer";
-			if (record.dynamic || requiredESModule(program, id, record) !== undefined)
+			if (record.dynamic || requiredESModule(scope, id, record) !== undefined)
 				loaded.add(target);
 			if (defer) deferred.add(target);
 			if (
@@ -2330,18 +2395,6 @@ function evaluationInputs(
 	};
 }
 
-function requiredESModule(
-	program: ProgramFacts,
-	importer: string,
-	record: ImportRecord,
-): string | undefined {
-	if (record.require === undefined) return undefined;
-	const id = program.resolve(importer, record.specifier);
-	if (id === undefined) return undefined;
-	const target = program.outlines.get(id);
-	return target !== undefined && !target.commonJS ? id : undefined;
-}
-
 function commonJSInputs(
 	outline: ModuleOutline,
 	resolve: ImportResolver,
@@ -2422,23 +2475,12 @@ function namespaceInputs(
 	const computedDefer = [...program.outlines.values()].some(
 		(outline) => outline.computedDefer,
 	);
+	const launched = launchScope(program);
 	for (const outline of program.outlines.values()) {
 		if (computedDefer) request(outline.id, true);
-		if (
-			program.computedImports ||
-			outline.role === "worker" ||
-			outline.role === "entry-worker" ||
-			outline.role === "pool" ||
-			outline.sourceBuiltin !== undefined
-		)
-			request(outline.id, false);
-		for (const record of outline.imports) {
-			const required = requiredESModule(program, outline.id, record);
-			if (required !== undefined) request(required, false);
-			if (!record.namespace) continue;
-			const module = scope.resolve(outline.id, record.specifier);
-			if (module !== undefined) request(module, record.phase === "defer");
-		}
+		if (program.computedImports) request(outline.id, false);
+		for (const { module, deferred } of namespaceRequests(launched, outline))
+			request(module, deferred);
 	}
 	if (requested.size === 0) return {};
 	const namespaces: Array<NamespaceDefinition> = [];

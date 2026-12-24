@@ -52,6 +52,8 @@ import {
 	familyInputs,
 	importRejection,
 	moduleLinkDiagnostics,
+	namespaceRequests,
+	needsModuleRecords,
 	omitInitializer,
 	resolveExport,
 	refreshConstants,
@@ -61,6 +63,8 @@ import {
 import type {
 	FamilyInputs,
 	InputScope,
+	LaunchedModule,
+	LaunchScope,
 	ProgramFacts,
 	ProgramScope,
 	ReadKey,
@@ -425,14 +429,10 @@ interface ProductHead extends HeadFields, HeadGraph {}
 /** What the program is built around that follows from its modules' rows. */
 interface ProgramTraits {
 	readonly complexExports?: true;
-	/**
-	 * A module reads a namespace, code compiled at run time may import one, a module
-	 * requires an ES module, or the program holds a built-in compiled from source: the
-	 * entry's launcher populates those namespaces.
-	 */
+	/** The entry's launcher fills namespace objects besides those of the modules in `workers`. */
 	readonly namespaces?: true;
-	/** A module awaits at top level, so the entry's launcher reads the whole module graph. */
-	readonly topLevelAwait?: true;
+	/** Modules evaluate through their records, so the entry's launcher reads the whole graph. */
+	readonly records?: true;
 }
 
 /** The parts of a head whose size doesn't follow the program's. */
@@ -470,7 +470,7 @@ interface HeadGraph {
 	readonly index: HeadIndex;
 }
 
-const HEAD_SCHEMA = 14;
+const HEAD_SCHEMA = 15;
 
 /**
  * The graph of a head as a build that discovered it stored it, in a blob named by its
@@ -5011,26 +5011,32 @@ function factsOf(outline: ModuleOutline): Pick<HeadModule, "traits" | "queries">
 }
 
 function programTraits(modules: ReadonlyArray<HeadModule>): ProgramTraits {
-	const commonJS = new Set(
-		modules.filter((module) => module.commonJS).map(({ id }) => id),
+	const byId = new Map(modules.map((module) => [module.id, module]));
+	const scope: LaunchScope<ImportUse> = {
+		target: (_, { module }) => module,
+		moduleOf: (id) => byId.get(id),
+	};
+	const launched = modules.map(
+		({ id, role, imports, traits }): LaunchedModule<ImportUse> => ({
+			...traits,
+			id,
+			role,
+			imports,
+		}),
 	);
-	const namespaces = modules.some(
-		({ traits, imports }) =>
-			traits.sourceBuiltin !== undefined ||
-			traits.computedImports ||
-			imports.some(
-				({ namespace, require, module }) =>
-					namespace ||
-					(require !== undefined && module !== undefined && !commonJS.has(module)),
-			),
+	const namespaces = launched.some((module) =>
+		namespaceRequests(scope, module).some(
+			// A thread's entry has its namespace filled as well, which `workers` tells.
+			(request) => request.module !== module.id || !startsThread(module.role),
+		),
 	);
 	return {
 		...(modules.some(({ exports }) => hasComplexExports(exports))
 			? { complexExports: true }
 			: {}),
 		...(namespaces ? { namespaces } : {}),
-		...(modules.some(({ traits }) => traits.topLevelAwait)
-			? { topLevelAwait: true }
+		...(launched.some((module) => needsModuleRecords(scope, module))
+			? { records: true }
 			: {}),
 	};
 }
@@ -5080,15 +5086,12 @@ function startupOrder({ modules, index }: ProductHead): Array<string> {
 /**
  * Why planning a module of `head` again needs facts that only discovery or a solve over
  * every outline gives, which a build on the head's graph does not run. The entry's
- * launcher evaluates the program through a table of every module's record when a
- * module awaits at top level or a worker starts, and it fills every module namespace
- * object; a dynamic import names the record its module has in that table.
+ * launcher can take in the whole graph, and a dynamic import names the record that its
+ * module has there.
  */
 function solveRequirement(head: ProductHead, id: string): string | undefined {
 	if (id === head.modules.at(-1)!.id) {
-		if (head.traits.topLevelAwait)
-			return `${id} evaluates modules that await at top level`;
-		if (head.workers !== undefined) return `${id} prepares the records of workers`;
+		if (head.traits.records) return `${id} prepares module records`;
 		if (head.traits.namespaces) return `${id} prepares module namespaces`;
 	}
 	return headEntry(head, id)?.imports.some((use) => use.dynamic)
