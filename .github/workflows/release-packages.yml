@@ -71,7 +71,7 @@ jobs:
       matrix:
         include:
           - target: aarch64-apple-darwin
-            runner: macos-15
+            runner: macos-26
             setup: macos
           - target: aarch64-unknown-linux-gnu
             runner: ubuntu-26.04-arm
@@ -176,7 +176,7 @@ jobs:
       matrix:
         include:
           - target: aarch64-apple-darwin
-            runner: macos-15
+            runner: macos-26
             setup: macos
             zig: zig-aarch64-macos-0.17.1
             zig_sha256: 75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d

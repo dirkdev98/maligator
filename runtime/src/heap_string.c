@@ -1243,11 +1243,6 @@ static MalString *mal_string_new_append_buffer(MalHeap *heap, bool latin1, usize
  * would return that known result after an ordinary call, keeping a frame on the entry,
  * so the tail calls are forced and the cases share the entry's signature.
  */
-#if defined(__clang__) && !defined(__wasm__) && __has_attribute(musttail)
-#define MAL_STRING_CONCAT_TAIL __attribute__((musttail)) return
-#else
-#define MAL_STRING_CONCAT_TAIL return
-#endif
 
 // Whether `left + right` extends an append buffer: `left` is its longest prefix, or a
 // rope with a second rope link, which distinguishes a growing chain from a short
@@ -1378,17 +1373,17 @@ bool mal_string_new_cons_checked(MalHeap *heap, MalString *left, MalString *righ
         return false;
     }
     if (length <= 4) {
-        MAL_STRING_CONCAT_TAIL mal_string_new_short_concat(heap, left, right, out);
+        MAL_TAIL_RETURN mal_string_new_short_concat(heap, left, right, out);
     }
     bool flat = left->storage < MAL_STRING_STORAGE_DEPENDENT &&
         right->storage < MAL_STRING_STORAGE_DEPENDENT;
     if (length <= MAL_STRING_INLINE_LATIN1_CODE_UNITS && left->latin1 && right->latin1 && flat) {
-        MAL_STRING_CONCAT_TAIL mal_string_new_inline_latin1_concat(heap, left, right, out);
+        MAL_TAIL_RETURN mal_string_new_inline_latin1_concat(heap, left, right, out);
     }
     if (length <= MAL_STRING_INLINE_CODE_UNITS && flat) {
-        MAL_STRING_CONCAT_TAIL mal_string_new_inline_concat(heap, left, right, out);
+        MAL_TAIL_RETURN mal_string_new_inline_concat(heap, left, right, out);
     }
-    MAL_STRING_CONCAT_TAIL mal_string_new_rope_concat(heap, left, right, out);
+    MAL_TAIL_RETURN mal_string_new_rope_concat(heap, left, right, out);
 }
 
 bool mal_string_append_checked(MalHeap *heap, MalString *left, MalString *right, MalString **out) {
@@ -1400,10 +1395,10 @@ bool mal_string_append_checked(MalHeap *heap, MalString *left, MalString *right,
     if (length > 4 && length <= MAL_STRING_SHORT_CONCAT_MAX &&
         left->latin1 && right->latin1 &&
         left->storage < MAL_STRING_STORAGE_DEPENDENT && right->storage < MAL_STRING_STORAGE_DEPENDENT) {
-        MAL_STRING_CONCAT_TAIL mal_string_new_inline_latin1_concat(heap, left, right, out);
+        MAL_TAIL_RETURN mal_string_new_inline_latin1_concat(heap, left, right, out);
     }
     if (length > MAL_STRING_INLINE_LATIN1_CODE_UNITS && mal_string_appends(left, right)) {
-        MAL_STRING_CONCAT_TAIL mal_string_append(heap, left, right, out);
+        MAL_TAIL_RETURN mal_string_append(heap, left, right, out);
     }
     return mal_string_new_cons_checked(heap, left, right, out);
 }

@@ -3618,12 +3618,6 @@ bool mal_vm_array_try_get_absent_index(const MalArrayObject *arr, MalValue *out)
     return false;
 }
 
-#if defined(__clang__) && !defined(__wasm__) && __has_attribute(musttail)
-#define MAL_STATIC_PROBE_TAIL __attribute__((musttail)) return
-#else
-#define MAL_STATIC_PROBE_TAIL return
-#endif
-
 static __attribute__((noinline)) bool mal_vm_object_try_store_static_rows(
     MalObject *object, MalValue value, MalInlineCache *ic
 ) {
@@ -3664,9 +3658,9 @@ bool mal_vm_object_try_store_static_remaining(
             MAL_PERF_COUNT(ic_store_transition_hits);
             return true;
         }
-        MAL_STATIC_PROBE_TAIL mal_vm_object_store_transition_append(object, value, ic);
+        MAL_TAIL_RETURN mal_vm_object_store_transition_append(object, value, ic);
     }
-    MAL_STATIC_PROBE_TAIL mal_vm_object_try_store_static_rows(object, value, ic);
+    MAL_TAIL_RETURN mal_vm_object_try_store_static_rows(object, value, ic);
 }
 
 void mal_vm_object_store_hit_marking(MalObject *object, MalValue *field, MalValue value) {
@@ -3823,7 +3817,7 @@ mal_vm_property_try_load_static_missing_epoch(
         MAL_PERF_COUNT(ic_load_missing_hits);
         return (MalStaticPropertyProbeResult) {.hit = true, .value = MAL_VALUE_UNDEFINED};
     }
-    MAL_STATIC_PROBE_TAIL mal_vm_property_try_load_static_missing_fallback(
+    MAL_TAIL_RETURN mal_vm_property_try_load_static_missing_fallback(
         vm, receiver, object, ic);
 }
 
@@ -3836,13 +3830,13 @@ mal_vm_property_try_load_static_missing(
     // the epoch continue to a tier of their own.
     if (object != nullptr && mal_vm_missing_row_matches(object, ic)) {
         if (mal_vm_missing_row_needs_epoch(ic)) {
-            MAL_STATIC_PROBE_TAIL mal_vm_property_try_load_static_missing_epoch(
+            MAL_TAIL_RETURN mal_vm_property_try_load_static_missing_epoch(
                 vm, receiver, object, ic);
         }
         MAL_PERF_COUNT(ic_load_missing_hits);
         return (MalStaticPropertyProbeResult) {.hit = true, .value = MAL_VALUE_UNDEFINED};
     }
-    MAL_STATIC_PROBE_TAIL mal_vm_property_try_load_static_missing_fallback(
+    MAL_TAIL_RETURN mal_vm_property_try_load_static_missing_fallback(
         vm, receiver, object, ic);
 }
 
@@ -3955,7 +3949,7 @@ mal_vm_property_try_load_static_callable(
         MAL_PERF_COUNT(ic_load_callable_shape_hits);
         return (MalStaticPropertyProbeResult) {.hit = true, .value = value};
     }
-    MAL_STATIC_PROBE_TAIL mal_vm_property_try_load_static_rows(vm, receiver, object, ic);
+    MAL_TAIL_RETURN mal_vm_property_try_load_static_rows(vm, receiver, object, ic);
 }
 
 static __attribute__((noinline)) MAL_PRESERVE_MOST MalStaticPropertyProbeResult
@@ -3989,7 +3983,7 @@ mal_vm_property_try_load_static_megamorphic_full(
                 .hit = true, .value = mal_object_field_load(object, entry->slot)};
         }
     }
-    MAL_STATIC_PROBE_TAIL mal_vm_property_try_load_static_rows_full(vm, receiver, object, ic);
+    MAL_TAIL_RETURN mal_vm_property_try_load_static_rows_full(vm, receiver, object, ic);
 }
 
 /**
@@ -4012,12 +4006,12 @@ mal_vm_property_try_load_static_megamorphic(
     if (stub == nullptr || !mal_value_is_string(key) ||
         !mal_value_to_string(key)->property_atom || ic->shape == nullptr || ic->prim_kind != 0 ||
         slot == MAL_IC_VALUE_SLOT) {
-        MAL_STATIC_PROBE_TAIL mal_vm_property_try_load_static_megamorphic_full(
+        MAL_TAIL_RETURN mal_vm_property_try_load_static_megamorphic_full(
             vm, receiver, object, ic);
     }
     const MalPropertyStubEntry *entry = &stub[mal_stub_hash(object->shape, key)];
     if (entry->shape != object->shape || entry->key != key) {
-        MAL_STATIC_PROBE_TAIL mal_vm_property_try_load_static_rows_full(vm, receiver, object, ic);
+        MAL_TAIL_RETURN mal_vm_property_try_load_static_rows_full(vm, receiver, object, ic);
     }
     MAL_PERF_COUNT(ic_load_mega_hits);
     if (ic->shape != object->shape) {
@@ -4039,7 +4033,7 @@ mal_vm_property_try_load_static_mode(
 ) {
     const u8 mode = ic->mode;
     if (mode == MAL_IC_MODE_SHAPE && ic->megamorphic && object != nullptr) {
-        MAL_STATIC_PROBE_TAIL mal_vm_property_try_load_static_megamorphic(vm, receiver, object, ic);
+        MAL_TAIL_RETURN mal_vm_property_try_load_static_megamorphic(vm, receiver, object, ic);
     }
     if (mode == MAL_IC_MODE_PRIMITIVE_VALUE) {
         MalValue value;
@@ -4049,10 +4043,10 @@ mal_vm_property_try_load_static_mode(
         return (MalStaticPropertyProbeResult) {.hit = false};
     }
     if (mode == MAL_IC_MODE_MISSING) {
-        MAL_STATIC_PROBE_TAIL mal_vm_property_try_load_static_missing(vm, receiver, object, ic);
+        MAL_TAIL_RETURN mal_vm_property_try_load_static_missing(vm, receiver, object, ic);
     }
     if (mode == MAL_IC_MODE_OWN_TABLE) {
-        MAL_STATIC_PROBE_TAIL mal_vm_property_try_load_static_own_table(vm, receiver, object, ic);
+        MAL_TAIL_RETURN mal_vm_property_try_load_static_own_table(vm, receiver, object, ic);
     }
     if (mode == MAL_IC_MODE_INHERITED_GETTER) {
         MalValue value;
@@ -4065,13 +4059,13 @@ mal_vm_property_try_load_static_mode(
              !mal_value_is_native_function_object(mal_ic_accessor_alternate_value(ic)))) {
             return (MalStaticPropertyProbeResult) {.hit = false};
         }
-        MAL_STATIC_PROBE_TAIL mal_vm_property_try_load_static_getter(vm, receiver, object, ic);
+        MAL_TAIL_RETURN mal_vm_property_try_load_static_getter(vm, receiver, object, ic);
     }
     if (mode == MAL_IC_MODE_OWN_GETTER) return (MalStaticPropertyProbeResult) {.hit = false};
     if (mode == MAL_IC_MODE_SHAPE && (receiver & MAL_VALUE_CLASS_MASK) == MAL_VALUE_CALLABLE) {
-        MAL_STATIC_PROBE_TAIL mal_vm_property_try_load_static_callable(vm, receiver, object, ic);
+        MAL_TAIL_RETURN mal_vm_property_try_load_static_callable(vm, receiver, object, ic);
     }
-    MAL_STATIC_PROBE_TAIL mal_vm_property_try_load_static_rows(vm, receiver, object, ic);
+    MAL_TAIL_RETURN mal_vm_property_try_load_static_rows(vm, receiver, object, ic);
 }
 
 // These probes must remain noncollecting while generated callers hold private roots.
@@ -4089,7 +4083,7 @@ mal_vm_property_try_load_static_after_own_slot(
                          : mal_vm_inherited_value_row_try_load(vm, receiver, ic, &value)) {
             return (MalStaticPropertyProbeResult) {.hit = true, .value = value};
         }
-        MAL_STATIC_PROBE_TAIL mal_vm_property_try_load_static_rows(vm, receiver, object, ic);
+        MAL_TAIL_RETURN mal_vm_property_try_load_static_rows(vm, receiver, object, ic);
     }
     return mal_vm_property_try_load_static_mode(vm, receiver, object, ic);
 }
@@ -4118,10 +4112,8 @@ mal_vm_property_try_load_static_rows(
         bool hit = mal_vm_inherited_stub_try_load_static(vm, receiver, object, ic, &value);
         return (MalStaticPropertyProbeResult) {.hit = hit, .value = hit ? value : MAL_VALUE_UNDEFINED};
     }
-    MAL_STATIC_PROBE_TAIL mal_vm_property_try_load_static_rows_full(vm, receiver, object, ic);
+    MAL_TAIL_RETURN mal_vm_property_try_load_static_rows_full(vm, receiver, object, ic);
 }
-
-#undef MAL_STATIC_PROBE_TAIL
 
 static __attribute__((noinline)) MAL_PRESERVE_MOST MalStaticPropertyProbeResult
 mal_vm_property_try_load_static_rows_full(
@@ -6307,12 +6299,6 @@ static __attribute__((noinline)) MalValue mal_vm_instanceof_operator(MalVm *vm, 
     return mal_vm_binary_op_coerced(vm, MAL_BIN_INSTANCEOF, left, right);
 }
 
-#if defined(__clang__) && !defined(__wasm__) && __has_attribute(musttail)
-#define MAL_INSTANCEOF_TAIL __attribute__((musttail)) return
-#else
-#define MAL_INSTANCEOF_TAIL return
-#endif
-
 /*
  * The default case decides without a frame, using only what the caches already hold:
  * a target whose overflow table has symbol keys, or whose `prototype` slot the
@@ -6333,10 +6319,8 @@ MalValue mal_vm_instanceof_value(MalVm *vm, MalValue value, MalValue target) {
             return decided;
         }
     }
-    MAL_INSTANCEOF_TAIL mal_vm_instanceof_operator(vm, value, target);
+    MAL_TAIL_RETURN mal_vm_instanceof_operator(vm, value, target);
 }
-
-#undef MAL_INSTANCEOF_TAIL
 
 // A known string needs no ToPrimitive. Root the other operand's conversion
 // result alongside it before concatenation, which may allocate.

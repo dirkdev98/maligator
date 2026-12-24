@@ -54,6 +54,15 @@ typedef size_t usize;
 #define MAL_REALMS 1
 #endif
 
+// Returns through a tail call that needs no frame, where the compiler may otherwise keep
+// one. Apple's Clang before 21 can't compile a forced one in code with a profile.
+#if defined(__clang__) && !defined(__wasm__) && __has_attribute(musttail) && \
+    (!defined(__apple_build_version__) || __apple_build_version__ >= 21000000)
+#define MAL_TAIL_RETURN __attribute__((musttail)) return
+#else
+#define MAL_TAIL_RETURN return
+#endif
+
 /* Production-faithful source profiler. Profile builds opt in explicitly so
  * ordinary binaries retain identical generated/runtime code and cache identity. */
 #ifndef MAL_PROFILE

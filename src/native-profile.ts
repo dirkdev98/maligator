@@ -193,10 +193,6 @@ function profileUseArguments(file: string): Array<string> {
 		// heuristics instead of warning once each. `profileFit` names them for a release.
 		"-Wno-profile-instr-out-of-date",
 		"-Wno-profile-instr-unprofiled",
-		// With counts, Apple's Clang moves cold blocks into functions of their own. Xcode
-		// 16's also moves the runtime's guaranteed tail calls, which then can't compile.
-		"-mllvm",
-		"-hot-cold-split=false",
 	];
 }
 
