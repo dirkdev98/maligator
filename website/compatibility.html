@@ -506,8 +506,8 @@
 						to let real dependency graphs load.
 					</p>
 					<p class="search-tip">
-						Use <kbd>Ctrl</kbd> + <kbd>F</kbd> for <code>Response#json</code>,
-						<code>node:fs#readFileSync</code>, or <code>ReadableStream#pipeTo</code>.
+						Use <kbd>Ctrl</kbd> + <kbd>F</kbd> for a module such as <code>node:fs</code>,
+						or a name such as <code>readFileSync</code>.
 					</p>
 				</div>
 				<aside class="summary-board" aria-label="Compatibility inventory summary">
@@ -542,7 +542,7 @@
 							</p>
 						</article>
 						<article class="legend-card">
-							<span class="status partial">Partial surface</span>
+							<span class="status partial">Implemented</span>
 							<h3>Working Node.js APIs</h3>
 							<p>Implemented members serve current applications and fixtures.</p>
 						</article>
@@ -564,8 +564,8 @@
 						</div>
 						<p class="section-copy">
 							<strong>This is curated coverage, not full web-platform compliance.</strong>
-							Every API row is backed by complete passing test files; each surrounding API
-							still has behavior and WPT files outside this inventory.
+							Each name is a test file that passes completely. WPT has more files for
+							these APIs than this inventory runs.
 						</p>
 					</div>
 					<div class="evidence-strip">
@@ -577,471 +577,360 @@
 					</div>
 					<div class="inventory">
 						<!-- wpt-compatibility:start -->
-						<section class="inventory-group" aria-labelledby="wpt-dom">
+						<section class="inventory-group module-group" aria-labelledby="wpt-dom">
 							<div class="inventory-heading">
-								<h3 id="wpt-dom">DOM events and aborts</h3>
-								<span>6 API slices</span>
+								<h3 id="wpt-dom"><code>dom</code></h3>
+								<span>6 passing files</span>
 							</div>
 							<div class="table-wrap">
 								<table>
 									<thead>
 										<tr>
-											<th>API</th>
-											<th>Status</th>
+											<th>Directory</th>
+											<th>Tests</th>
 										</tr>
 									</thead>
 									<tbody>
 										<tr>
-											<td><code class="api-name">AbortSignal#any</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
+											<td><code class="api-name">dom/abort</code></td>
+											<td>
+												<code>AbortSignal</code>, <code>event</code>, <code>timeout</code>
+											</td>
 										</tr>
 										<tr>
-											<td><code class="api-name">AbortSignal#timeout</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">AbortSignal#event</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">EventTarget#addEventListener</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">Event#constructor</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">Event#isTrusted</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
+											<td><code class="api-name">dom/events</code></td>
+											<td>
+												<code>AddEventListenerOptions-once</code>,
+												<code>Event-constructors</code>, <code>Event-isTrusted</code>
+											</td>
 										</tr>
 									</tbody>
 								</table>
 							</div>
 						</section>
-						<section class="inventory-group" aria-labelledby="wpt-encoding">
+						<section class="inventory-group module-group" aria-labelledby="wpt-encoding">
 							<div class="inventory-heading">
-								<h3 id="wpt-encoding">Encoding</h3>
-								<span>2 API slices</span>
+								<h3 id="wpt-encoding"><code>encoding</code></h3>
+								<span>8 passing files</span>
 							</div>
 							<div class="table-wrap">
 								<table>
 									<thead>
 										<tr>
-											<th>API</th>
-											<th>Status</th>
+											<th>Directory</th>
+											<th>Tests</th>
 										</tr>
 									</thead>
 									<tbody>
 										<tr>
-											<td><code class="api-name">TextDecoder#decode</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">TextEncoder#encode</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
+											<td><code class="api-name">encoding</code></td>
+											<td>
+												<code>api-basics</code>, <code>api-surrogates-utf8</code>,
+												<code>textdecoder-arguments</code>,
+												<code>textdecoder-byte-order-marks</code>,
+												<code>textdecoder-fatal</code>,
+												<code>textdecoder-fatal-streaming</code>,
+												<code>textdecoder-ignorebom</code>,
+												<code>textencoder-utf16-surrogates</code>
+											</td>
 										</tr>
 									</tbody>
 								</table>
 							</div>
 						</section>
-						<section class="inventory-group" aria-labelledby="wpt-fetch">
+						<section class="inventory-group module-group" aria-labelledby="wpt-fetch">
 							<div class="inventory-heading">
-								<h3 id="wpt-fetch">Fetch</h3>
-								<span>18 API slices</span>
+								<h3 id="wpt-fetch"><code>fetch</code></h3>
+								<span>54 passing files</span>
 							</div>
 							<div class="table-wrap">
 								<table>
 									<thead>
 										<tr>
-											<th>API</th>
-											<th>Status</th>
+											<th>Directory</th>
+											<th>Tests</th>
 										</tr>
 									</thead>
 									<tbody>
 										<tr>
-											<td><code class="api-name">fetch</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
+											<td><code class="api-name">fetch/api/abort</code></td>
+											<td><code>request</code></td>
 										</tr>
 										<tr>
-											<td><code class="api-name">fetch redirects</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
+											<td><code class="api-name">fetch/api/basic</code></td>
+											<td>
+												<code>error-after-response</code>, <code>request-head</code>,
+												<code>request-headers-nonascii</code>,
+												<code>response-null-body</code>, <code>stream-response</code>,
+												<code>stream-safe-creation</code>, <code>text-utf8</code>
+											</td>
 										</tr>
 										<tr>
-											<td><code class="api-name">Headers#constructor</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
+											<td><code class="api-name">fetch/api/body</code></td>
+											<td>
+												<code>formdata</code>, <code>mime-type</code>,
+												<code>textstream</code>
+											</td>
 										</tr>
 										<tr>
-											<td><code class="api-name">Request#constructor</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
+											<td><code class="api-name">fetch/api/headers</code></td>
+											<td>
+												<code>header-setcookie</code>, <code>headers-basic</code>,
+												<code>headers-casing</code>, <code>headers-combine</code>,
+												<code>headers-errors</code>, <code>headers-normalize</code>,
+												<code>headers-structure</code>
+											</td>
 										</tr>
 										<tr>
-											<td><code class="api-name">Request#clone</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
+											<td><code class="api-name">fetch/api/redirect</code></td>
+											<td><code>redirect-count</code>, <code>redirect-method</code></td>
 										</tr>
 										<tr>
-											<td><code class="api-name">Request#arrayBuffer</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
+											<td><code class="api-name">fetch/api/request</code></td>
+											<td>
+												<code>forbidden-method</code>,
+												<code>request-clone-readable-stream-body</code>,
+												<code>request-constructor-init-body-override</code>,
+												<code>request-consume-empty</code>, <code>request-consume</code>,
+												<code>request-error</code>, <code>request-init-002</code>,
+												<code>request-init-priority</code>,
+												<code>request-init-stream</code>, <code>request-headers</code>,
+												<code>request-structure</code>
+											</td>
 										</tr>
 										<tr>
-											<td><code class="api-name">Request#signal</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">Response#constructor</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">Response#arrayBuffer</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">Response#error</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">Response#body</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">Response#blob</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">Response#clone</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">Response#formData</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">Response#headers</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">Response#json</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">Response#textStream</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">Response#redirect</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
+											<td><code class="api-name">fetch/api/response</code></td>
+											<td>
+												<code>json</code>, <code>response-cancel-stream</code>,
+												<code>response-clone</code>, <code>response-consume-empty</code>,
+												<code>response-consume-stream</code>, <code>response-error</code>,
+												<code>response-error-from-stream</code>,
+												<code>response-from-stream</code>,
+												<code>response-headers-guard</code>,
+												<code>response-init-001</code>, <code>response-init-002</code>,
+												<code>response-init-contenttype</code>,
+												<code>response-stream-bad-chunk</code>,
+												<code>response-static-error</code>,
+												<code>response-static-json</code>,
+												<code>response-static-redirect</code>,
+												<code>response-stream-disturbed-1</code>,
+												<code>response-stream-disturbed-2</code>,
+												<code>response-stream-disturbed-3</code>,
+												<code>response-stream-disturbed-4</code>,
+												<code>response-stream-disturbed-5</code>,
+												<code>response-stream-disturbed-6</code>,
+												<code>response-stream-disturbed-by-pipe</code>
+											</td>
 										</tr>
 									</tbody>
 								</table>
 							</div>
 						</section>
-						<section class="inventory-group" aria-labelledby="wpt-timers">
+						<section class="inventory-group module-group" aria-labelledby="wpt-html">
 							<div class="inventory-heading">
-								<h3 id="wpt-timers">Timers</h3>
-								<span>4 API slices</span>
+								<h3 id="wpt-html"><code>html</code></h3>
+								<span>5 passing files</span>
 							</div>
 							<div class="table-wrap">
 								<table>
 									<thead>
 										<tr>
-											<th>API</th>
-											<th>Status</th>
+											<th>Directory</th>
+											<th>Tests</th>
 										</tr>
 									</thead>
 									<tbody>
 										<tr>
-											<td><code class="api-name">setTimeout</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">clearTimeout</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">setInterval</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">clearInterval</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
+											<td><code class="api-name">html/webappapis/timers</code></td>
+											<td>
+												<code>clearinterval-from-callback</code>,
+												<code>cleartimeout-clearinterval</code>,
+												<code>missing-timeout-setinterval</code>,
+												<code>negative-setinterval</code>,
+												<code>negative-settimeout</code>
+											</td>
 										</tr>
 									</tbody>
 								</table>
 							</div>
 						</section>
-						<section class="inventory-group" aria-labelledby="wpt-streams">
+						<section class="inventory-group module-group" aria-labelledby="wpt-streams">
 							<div class="inventory-heading">
-								<h3 id="wpt-streams">Streams</h3>
-								<span>27 API slices</span>
+								<h3 id="wpt-streams"><code>streams</code></h3>
+								<span>64 passing files</span>
 							</div>
 							<div class="table-wrap">
 								<table>
 									<thead>
 										<tr>
-											<th>API</th>
-											<th>Status</th>
+											<th>Directory</th>
+											<th>Tests</th>
 										</tr>
 									</thead>
 									<tbody>
 										<tr>
-											<td><code class="api-name">ReadableStream#constructor</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
+											<td><code class="api-name">streams</code></td>
+											<td><code>queuing-strategies</code></td>
 										</tr>
 										<tr>
-											<td><code class="api-name">ReadableStream byte sources</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
+											<td><code class="api-name">streams/piping</code></td>
+											<td>
+												<code>general-addition</code>, <code>abort</code>,
+												<code>close-propagation-backward</code>,
+												<code>close-propagation-forward</code>,
+												<code>error-propagation-backward</code>,
+												<code>error-propagation-forward</code>, <code>flow-control</code>,
+												<code>general</code>, <code>multiple-propagation</code>,
+												<code>pipe-through</code>, <code>then-interception</code>,
+												<code>throwing-options</code>, <code>transform-streams</code>
+											</td>
 										</tr>
 										<tr>
-											<td><code class="api-name">ReadableStreamBYOBReader#read</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
+											<td><code class="api-name">streams/readable-streams</code></td>
+											<td>
+												<code>async-iterator</code>, <code>bad-strategies</code>,
+												<code>bad-underlying-sources</code>, <code>cancel</code>,
+												<code>constructor</code>,
+												<code>count-queuing-strategy-integration</code>,
+												<code>default-reader</code>,
+												<code>floating-point-total-queue-size</code>, <code>from</code>,
+												<code>general</code>, <code>patched-global</code>,
+												<code>reentrant-strategies</code>, <code>templated</code>,
+												<code>tee</code>
+											</td>
+										</tr>
+										<tr>
+											<td><code class="api-name">streams/readable-byte-streams</code></td>
+											<td>
+												<code>bad-buffers-and-views</code>,
+												<code>construct-byob-request</code>,
+												<code>enqueue-with-detached-buffer</code>, <code>general</code>,
+												<code>patched-global</code>, <code>read-min</code>,
+												<code>respond-after-enqueue</code>, <code>tee</code>,
+												<code>templated</code>
+											</td>
 										</tr>
 										<tr>
 											<td>
 												<code class="api-name"
-													>ReadableByteStreamController#byobRequest</code
+													>streams/readable-byte-streams/crashtests</code
 												>
 											</td>
-											<td><span class="status partial">Partial implementation</span></td>
+											<td><code>tee-locked-stream</code></td>
 										</tr>
 										<tr>
+											<td><code class="api-name">streams/transferable</code></td>
+											<td><code>transform-stream-members</code></td>
+										</tr>
+										<tr>
+											<td><code class="api-name">streams/transform-streams</code></td>
 											<td>
-												<code class="api-name">ReadableByteStreamController#enqueue</code>
+												<code>backpressure</code>, <code>cancel</code>,
+												<code>errors</code>, <code>flush</code>, <code>general</code>,
+												<code>lipfuzz</code>, <code>patched-global</code>,
+												<code>properties</code>, <code>reentrant-strategies</code>,
+												<code>strategies</code>, <code>terminate</code>
 											</td>
-											<td><span class="status partial">Partial implementation</span></td>
 										</tr>
 										<tr>
+											<td><code class="api-name">streams/writable-streams</code></td>
 											<td>
-												<code class="api-name">ReadableStreamBYOBRequest#respond</code>
+												<code>bad-underlying-sinks</code>, <code>bad-strategies</code>,
+												<code>byte-length-queuing-strategy</code>,
+												<code>count-queuing-strategy</code>, <code>error</code>,
+												<code>floating-point-total-queue-size</code>,
+												<code>general</code>, <code>constructor</code>,
+												<code>properties</code>, <code>reentrant-strategy</code>,
+												<code>start</code>, <code>aborting</code>, <code>close</code>,
+												<code>write</code>
 											</td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">ReadableStream#pipeTo</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">ReadableStream#pipeThrough</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">ReadableStream#cancel</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">ReadableStream#getReader</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">ReadableStream#tee</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td>
-												<code class="api-name"
-													>ReadableStream#values / @@asyncIterator</code
-												>
-											</td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">ReadableStream.from</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">WritableStream#constructor</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">WritableStream#abort</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">WritableStream#close</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">WritableStream#error</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">WritableStream#write</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">WritableStream#writer</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td>
-												<code class="api-name">CountQueuingStrategy#constructor</code>
-											</td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">TransformStream#constructor</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">TransformStream backpressure</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">TransformStream errors</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">Transformer#cancel</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">Transformer#flush</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td>
-												<code class="api-name"
-													>TransformStreamDefaultController#terminate</code
-												>
-											</td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">TransformStream transfer</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
 										</tr>
 									</tbody>
 								</table>
 							</div>
 						</section>
-						<section class="inventory-group" aria-labelledby="wpt-url">
+						<section class="inventory-group module-group" aria-labelledby="wpt-url">
 							<div class="inventory-heading">
-								<h3 id="wpt-url">URL</h3>
-								<span>15 API slices</span>
+								<h3 id="wpt-url"><code>url</code></h3>
+								<span>16 passing files</span>
 							</div>
 							<div class="table-wrap">
 								<table>
 									<thead>
 										<tr>
-											<th>API</th>
-											<th>Status</th>
+											<th>Directory</th>
+											<th>Tests</th>
 										</tr>
 									</thead>
 									<tbody>
 										<tr>
-											<td><code class="api-name">URL#searchParams</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">URL#canParse</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">URL#parse</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">URL#toJSON</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">URLSearchParams#constructor</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">URLSearchParams#append</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">URLSearchParams#delete</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">URLSearchParams#forEach</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">URLSearchParams#get</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">URLSearchParams#getAll</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">URLSearchParams#has</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">URLSearchParams#set</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">URLSearchParams#size</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">URLSearchParams#sort</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">URLSearchParams#toString</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
+											<td><code class="api-name">url</code></td>
+											<td>
+												<code>url-searchparams</code>, <code>url-statics-canparse</code>,
+												<code>url-statics-parse</code>, <code>url-tojson</code>,
+												<code>urlencoded-parser</code>,
+												<code>urlsearchparams-append</code>,
+												<code>urlsearchparams-constructor</code>,
+												<code>urlsearchparams-delete</code>,
+												<code>urlsearchparams-foreach</code>,
+												<code>urlsearchparams-get</code>,
+												<code>urlsearchparams-getall</code>,
+												<code>urlsearchparams-has</code>,
+												<code>urlsearchparams-set</code>,
+												<code>urlsearchparams-size</code>,
+												<code>urlsearchparams-sort</code>,
+												<code>urlsearchparams-stringifier</code>
+											</td>
 										</tr>
 									</tbody>
 								</table>
 							</div>
 						</section>
-						<section class="inventory-group" aria-labelledby="wpt-urlpattern">
+						<section class="inventory-group module-group" aria-labelledby="wpt-hr-time">
 							<div class="inventory-heading">
-								<h3 id="wpt-urlpattern">URL Pattern</h3>
-								<span>3 API slices</span>
+								<h3 id="wpt-hr-time"><code>hr-time</code></h3>
+								<span>2 passing files</span>
 							</div>
 							<div class="table-wrap">
 								<table>
 									<thead>
 										<tr>
-											<th>API</th>
-											<th>Status</th>
+											<th>Directory</th>
+											<th>Tests</th>
 										</tr>
 									</thead>
 									<tbody>
 										<tr>
-											<td><code class="api-name">URLPattern#constructor</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">URLPattern#hasRegExpGroups</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">URLPattern#exec</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
+											<td><code class="api-name">hr-time</code></td>
+											<td><code>basic</code>, <code>monotonic-clock</code></td>
 										</tr>
 									</tbody>
 								</table>
 							</div>
 						</section>
-						<section class="inventory-group" aria-labelledby="wpt-hr-time">
+						<section
+							class="inventory-group module-group"
+							aria-labelledby="wpt-urlpattern"
+						>
 							<div class="inventory-heading">
-								<h3 id="wpt-hr-time">High Resolution Time</h3>
-								<span>2 API slices</span>
+								<h3 id="wpt-urlpattern"><code>urlpattern</code></h3>
+								<span>3 passing files</span>
 							</div>
 							<div class="table-wrap">
 								<table>
 									<thead>
 										<tr>
-											<th>API</th>
-											<th>Status</th>
+											<th>Directory</th>
+											<th>Tests</th>
 										</tr>
 									</thead>
 									<tbody>
 										<tr>
-											<td><code class="api-name">performance#now</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
-										</tr>
-										<tr>
-											<td><code class="api-name">performance#timeOrigin</code></td>
-											<td><span class="status partial">Partial implementation</span></td>
+											<td><code class="api-name">urlpattern</code></td>
+											<td>
+												<code>urlpattern-constructor</code>,
+												<code>urlpattern-hasregexpgroups</code>, <code>urlpattern</code>
+											</td>
 										</tr>
 									</tbody>
 								</table>
@@ -1398,7 +1287,6 @@
 						<section class="inventory-group module-group" aria-labelledby="node:cluster">
 							<div class="inventory-heading">
 								<h3 id="node:cluster"><code>node:cluster</code></h3>
-								<span>Cluster workers are unavailable.</span>
 							</div>
 							<div class="table-wrap">
 								<table>
@@ -2059,7 +1947,6 @@
 						<section class="inventory-group module-group" aria-labelledby="node:domain">
 							<div class="inventory-heading">
 								<h3 id="node:domain"><code>node:domain</code></h3>
-								<span>Domains are unavailable.</span>
 							</div>
 							<div class="table-wrap">
 								<table>
@@ -2982,7 +2869,6 @@
 						>
 							<div class="inventory-heading">
 								<h3 id="node:inspector"><code>node:inspector</code></h3>
-								<span>The inspector and its protocol domains are unavailable.</span>
 							</div>
 							<div class="table-wrap">
 								<table>
@@ -4840,7 +4726,6 @@
 						<section class="inventory-group module-group" aria-labelledby="node:v8">
 							<div class="inventory-heading">
 								<h3 id="node:v8"><code>node:v8</code></h3>
-								<span>V8 serialization and profiling are unavailable.</span>
 							</div>
 							<div class="table-wrap">
 								<table>
@@ -5334,21 +5219,6 @@
 											<td>The package needs a native addon to open a database.</td>
 										</tr>
 										<tr>
-											<td><code class="api-name">esbuild</code></td>
-											<td>
-												The service subprocess keeps the compiled program alive after
-												printing its result.
-											</td>
-										</tr>
-										<tr>
-											<td><code class="api-name">koa</code></td>
-											<td>A dependency tries to add a shim to a locked primordial.</td>
-										</tr>
-										<tr>
-											<td><code class="api-name">library</code></td>
-											<td>A dependency tries to add a shim to a locked primordial.</td>
-										</tr>
-										<tr>
 											<td><code class="api-name">lint-plugins</code></td>
 											<td>
 												ESLint imports the workspace's configuration from disk at run
@@ -5359,12 +5229,6 @@
 											<td><code class="api-name">luxon</code></td>
 											<td>
 												The runtime fails to produce the Amsterdam time and Dutch date.
-											</td>
-										</tr>
-										<tr>
-											<td><code class="api-name">reflect-metadata</code></td>
-											<td>
-												Installing the polyfill adds methods to the locked Reflect object.
 											</td>
 										</tr>
 										<tr>
