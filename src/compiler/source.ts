@@ -1269,15 +1269,14 @@ export function analyzeModule(
 				if (node.type !== "CallExpression") return;
 				const callee = node.callee;
 				const origin = factory(callee);
-				if (origin !== undefined) request(node.arguments[0], node.arguments[1], origin);
-				else if (unshadowed(callee)) {
-					const binding = scope.get(callee.name);
-					if (
-						binding?.kind === "host" &&
-						binding.slot === hostImportSlot(INTERNAL_WORKERS_MODULE, "createWorkerUrl")
-					)
-						request(node.arguments[0], node.arguments[1], undefined, true);
-				}
+				const binding = unshadowed(callee) ? scope.get(callee.name) : undefined;
+				request(
+					node.arguments[0],
+					node.arguments[1],
+					origin,
+					binding?.kind === "host" &&
+						binding.slot === hostImportSlot(INTERNAL_WORKERS_MODULE, "createWorkerUrl"),
+				);
 			},
 			false,
 			ancestors,

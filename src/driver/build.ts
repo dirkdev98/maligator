@@ -1713,7 +1713,7 @@ class BuildRun {
 	readonly #workerRoles = new Map<string, "worker" | "pool">();
 	readonly #workerAliases = new Map<string, Set<string>>();
 	readonly #workerRequestNodes = new Set<Node>();
-	#nodeWorkers = false;
+	#startsWorkers = false;
 	#workerRoleChanged = false;
 	/** Null once the previous product failed verification. */
 	#productCheck: VerifiedProduct | null | undefined;
@@ -2216,7 +2216,7 @@ class BuildRun {
 		this.#commonJSScans.clear();
 		this.#workerAliases.clear();
 		this.#workerRequestNodes.clear();
-		this.#nodeWorkers = false;
+		this.#startsWorkers = false;
 		this.#waiters.clear();
 		this.#constants = undefined;
 		this.#program = undefined;
@@ -2556,8 +2556,8 @@ class BuildRun {
 						found !== "ambiguous" &&
 						found.interface.kind === "host" &&
 						found.interface.slot === workerFactory;
-					if (!explicit) continue;
-				} else if (!explicit && !this.#nodeWorkers) continue;
+				}
+				if (!explicit && !this.#startsWorkers) continue;
 				const specifier = `\0worker:${request.from ?? "url"}:${request.specifier}`;
 				if (node.imports!.some((edge) => edge.specifier === specifier)) continue;
 				const named = request.from
@@ -2898,7 +2898,9 @@ class BuildRun {
 	#adoptOutline(node: Node, outline: ModuleOutline, shaped = false): void {
 		node.outline = outline;
 		if (outline.workerRequests !== undefined) this.#workerRequestNodes.add(node);
-		this.#nodeWorkers ||= outline.nodeWorkers === true;
+		this.#startsWorkers ||=
+			outline.nodeWorkers === true ||
+			outline.imports.some((record) => record.specifier === WORKERS_MODULE);
 		if (!shaped) this.#adoptShape(node, outline);
 		if (this.#base === undefined) this.#resolve(node);
 	}

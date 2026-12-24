@@ -98,4 +98,27 @@ describe.skipIf(!buildsNative)("a worker's file", () => {
 		},
 		120_000,
 	);
+
+	test("is found when the program calls createWorkerUrl through another name", () => {
+		const target = sourceProject({
+			"main.js": `import { createPool, createWorkerUrl } from "maligator:workers";
+const api = { declare: createWorkerUrl };
+function local() {
+	const declare = createWorkerUrl;
+	return declare("./second.js", import.meta.url);
+}
+for (const url of [api.declare("./first.js", import.meta.url), local()]) {
+	const pool = createPool(url, { size: 1 });
+	console.log(await pool.run("default"));
+	await pool.close();
+}
+`,
+			"first.js": 'export default () => "first";\n',
+			"second.js": 'export default () => "second";\n',
+		});
+		build(target, pack);
+		const { status, stdout, stderr } = spawnSync(target.output, { encoding: "utf8" });
+		expect(status, stderr).toBe(0);
+		expect(stdout).toBe("first\nsecond\n");
+	}, 120_000);
 });
