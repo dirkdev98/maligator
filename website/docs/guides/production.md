@@ -12,9 +12,25 @@ Every build compiles the same way. `--production` records the intent, which your
 
 The output name comes from `outputName`, the unscoped package name, or the project directory. The executable is `.cache/mal-build/production/<name>`, and the command prints its path.
 
-## Deploy the executable
+## Create a deployable artifact
 
-Copy the file the build prints. Include `THIRD_PARTY_NOTICES.md` from the npm package, because the executable contains that software.
+```shell
+maligator build --production --artifact dist/my-app
+```
+
+The destination must be absent or empty, so remove an earlier artifact first. The artifact appears there complete; a build that fails or is interrupted leaves the destination as it was. The result contains:
+
+```text
+my-app/
+  artifact.json
+  LICENSE
+  SHA256SUMS
+  THIRD_PARTY_NOTICES.md
+  bin/
+    <application>
+```
+
+`artifact.json` records version, target, production status, size, and SHA-256 identity. Copy or archive the complete directory. It needs neither your project nor Maligator where it runs. The notices belong with the executable, because it contains that software.
 
 Configuration environment reads happen at build time. Runtime arguments and environment values belong to the launched application; they do not change the captured [execution context](/api/process#execution).
 

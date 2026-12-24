@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { LICENSE_FILES } from "../src/build-artifact.ts";
 import {
 	CLANG_PROFILE_NAMES,
 	CLANG_PROFILE_PINS_FILE,
@@ -343,8 +344,6 @@ export function createLauncherPackageJson(
 }
 
 // The binary embeds the runtime, so every package carries the third-party notices too.
-const LICENSE_FILES = ["LICENSE", "THIRD_PARTY_NOTICES.md"];
-
 function copyLicenses(directory: string): void {
 	for (const file of LICENSE_FILES) {
 		copyFileSync(path.join(repositoryRoot, file), path.join(directory, file));

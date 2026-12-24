@@ -1,6 +1,13 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	readFileSync,
+	realpathSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { installCli } from "../helpers/cli-installation.ts";
@@ -102,6 +109,49 @@ try {
 			const run = installed(project, built.stdout.trim(), []);
 			expect(run.status, run.stderr).toBe(0);
 			expect(run.stdout).toBe("sums 6,9 function function :status\n");
+		},
+		BUILD_TIMEOUT_MS,
+	);
+
+	test(
+		"builds an artifact that runs without the project and the installation",
+		() => {
+			const root = realpathSync(scratchRoot());
+			const project = projectWith(root, {
+				"package.json": '{ "name": "app", "type": "module" }\n',
+				"maligator.build.ts":
+					'export default { entry: "src/main.mjs", modules: { aliases: { "app-store": "./src/store.mjs", "node:os": "./src/os.mjs" } } };\n',
+				"src/main.mjs": `import { embedFile } from "maligator:assets";
+import { platform } from "node:os";
+import { name } from "app-store";
+console.log(name, platform(), embedFile("../label.txt").text().trim());
+`,
+				"src/store.mjs": 'export const name = "store";\n',
+				"src/os.mjs": 'export const platform = () => "replaced";\n',
+				"label.txt": "label\n",
+			});
+			const artifact = path.join(root, "deployed");
+			const built = installed(project, cli, [
+				"build",
+				"--production",
+				"--artifact",
+				artifact,
+			]);
+			expect(built.status, built.stderr).toBe(0);
+			expect(built.stdout).toBe(`${artifact}\n`);
+			expect(readFileSync(path.join(artifact, "LICENSE"))).toEqual(
+				readFileSync(path.join(repositoryRoot, "LICENSE")),
+			);
+			rmSync(project, { recursive: true });
+			const installation = path.resolve(cli, "../..");
+			renameSync(installation, `${installation}-gone`);
+			try {
+				const run = installed(root, path.join(artifact, "bin/app"), []);
+				expect(run.status, run.stderr).toBe(0);
+				expect(run.stdout).toBe("store replaced label\n");
+			} finally {
+				renameSync(`${installation}-gone`, installation);
+			}
 		},
 		BUILD_TIMEOUT_MS,
 	);

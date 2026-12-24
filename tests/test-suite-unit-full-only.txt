@@ -82,4 +82,5 @@ tests/poc/compiler-identity-module.test.ts
 tests/poc/ffi-publication.test.ts
 tests/poc/definition-program.test.ts
 tests/compiler/machine-contract.test.ts
+tests/poc/build-artifact.test.ts
 tests/poc/module-aliases.test.ts

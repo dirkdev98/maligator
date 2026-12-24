@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import * as path from "node:path";
 import { pinnedLinker } from "#driver/linker";
+import { LICENSE_FILES } from "../../src/build-artifact.ts";
 import { LINKER_EXECUTABLE } from "../../src/linker-release.ts";
 import { PREBUILT_RUNTIME_DIRECTORY } from "../../src/prebuilt-runtime.ts";
 import { prepareHostPack } from "../poc/support.ts";
@@ -66,6 +67,8 @@ export function installCli(root: string): CliInstallation {
 	cpSync(pinnedLinker().path, path.join(installation, "libexec", LINKER_EXECUTABLE), {
 		dereference: true,
 	});
+	for (const file of LICENSE_FILES)
+		cpSync(path.join(repositoryRoot, file), path.join(installation, file));
 	rmSync(checkout, { recursive: true });
 	return { executable, pack };
 }

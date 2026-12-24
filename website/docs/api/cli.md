@@ -23,17 +23,18 @@ Reports the compiler, planned Zig download, and Rust tools for preparing the run
 ```shell
 maligator build [entry] [--config path] [--name name]
   [--target rust-triple] [--production] [--compile-concurrency 1..3]
-  [--compile-auto] [--persist] [--profile] [--verbose]
+  [--artifact directory] [--compile-auto] [--persist] [--profile] [--verbose]
 ```
 
-Compiles a native executable and prints its path on stdout. Progress goes to stderr. An explicit entry overrides `config.entry`, and `--name` overrides `outputName`. Without either name, uses the unscoped package name or project directory. The executable is `.cache/mal-build/production/<name>` in the project root, or `.cache/mal-build/production/<rust-triple>/<name>` for a target other than the host.
+Compiles a native executable. Stdout contains the executable path, or the artifact directory when you pass `--artifact`. Progress goes to stderr. An explicit entry overrides `config.entry`, and `--name` overrides `outputName`. Without either name, uses the unscoped package name or project directory. The executable is `.cache/mal-build/production/<name>` in the project root, or `.cache/mal-build/production/<rust-triple>/<name>` for a target other than the host.
 
 A program the compiler rejects fails with exit status 1 and one `file:line:column: message` line per diagnostic on stderr, and publishes no executable. Diagnostic paths are relative to the package root.
 
 | Flag                    | Behavior                                                                                                                                               |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `--target`              | `aarch64-apple-darwin`, `aarch64-unknown-linux-gnu` or `x86_64-unknown-linux-gnu`. Defaults to the host.                                               |
-| `--production`          | Record production intent in `execution`. Required by `--compile-concurrency`.                                                                          |
+| `--production`          | Record production intent in `execution`. Required by `--artifact` and `--compile-concurrency`.                                                         |
+| `--artifact`            | Write a deployable directory. Requires `--production` and an absent or empty destination.                                                              |
 | `--compile-concurrency` | Use 1..3 compiler participants, including the coordinator. Requires `--production`.                                                                    |
 | `--compile-auto`        | Start up to three helpers, seven natively, once there is enough queued work and CPU capacity. Mutually exclusive with `--compile-concurrency`.         |
 | `--persist`             | Read and write compiler records for reuse across invocations.                                                                                          |
@@ -42,7 +43,11 @@ A program the compiler rejects fails with exit status 1 and one `file:line:colum
 
 By default the coordinator compiles alone and the compiler uses temporary storage. To time a complete build from process entry through exit, use `/usr/bin/time -p maligator build [entry]`. The verbose driver time starts after runtime-pack lookup and module loading.
 
-Use `engine.primordials` to choose locked or mutable built-ins and `engine.regexp`, `engine.temporal`, and `engine.intl` to choose [language components](/guides/build-configuration#select-features-and-host-apis). `--artifact` stops with `MAL_COMPILER_UNAVAILABLE` before the compiler reads the program. So do `ffi` libraries with the npm package.
+Use `engine.primordials` to choose locked or mutable built-ins and `engine.regexp`, `engine.temporal`, and `engine.intl` to choose [language components](/guides/build-configuration#select-features-and-host-apis).
+
+Artifacts include the executable in `bin/`, a manifest, checksums, and license files. See [Build for production](/guides/production#create-a-deployable-artifact).
+
+`ffi` libraries stop with `MAL_COMPILER_UNAVAILABLE` with the npm package, before the compiler reads the program.
 
 Builds link against a runtime pack prepared for the target. The CLI in a source checkout prepares it from the checkout's runtime sources and reuses it from the user cache, so only the first build after a runtime change compiles the runtime. The npm package ships packs with locked built-ins, with and without the runtime compiler. `MALIGATOR_RUNTIME_PACK` names a prepared `pack.json` to link against instead; the manifest must exist and match the build target and primordial policy, and it must carry the runtime compiler component exactly when `engine.eval` is `true`.
 

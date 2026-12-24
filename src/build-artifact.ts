@@ -1,13 +1,25 @@
-import { hash } from "node:crypto";
+import { hash, randomUUID } from "node:crypto";
 import {
 	copyFileSync,
 	existsSync,
 	mkdirSync,
 	readFileSync,
 	readdirSync,
+	realpathSync,
+	renameSync,
+	rmSync,
 	writeFileSync,
 } from "node:fs";
 import * as path from "node:path";
+import { processIsAlive } from "./process-state.ts";
+
+/** Shipped with Maligator, and required beside every executable that contains it. */
+export const LICENSE_FILES = ["LICENSE", "THIRD_PARTY_NOTICES.md"];
+
+const MANIFEST_NAME = "artifact.json";
+const CHECKSUMS_NAME = "SHA256SUMS";
+/** The process id follows, which tells a running build's files from abandoned ones. */
+const STAGE_PREFIX = ".maligator-artifact-";
 
 export interface BuildArtifactOptions {
 	binaryPath: string;
@@ -38,16 +50,66 @@ export interface BuildArtifactResult {
 	manifest: BuildArtifactManifest;
 }
 
+/** Throws unless `directory` is absent or empty, so an artifact replaces nothing. */
+export function assertArtifactDestination(directory: string): void {
+	const destination = path.resolve(directory);
+	if (existsSync(destination) && readdirSync(destination).length > 0)
+		throw new Error(`artifact directory is not empty: ${destination}`);
+}
+
 /**
  * Materialize the build-owned, unpacked artifact layout. Release automation may
  * archive this directory, but it must not reinterpret or reconstruct its contents.
+ *
+ * The artifact is staged beside its destination and renamed into place, so the
+ * destination never holds a part of one, whatever ends the build.
  */
 export function createBuildArtifact(options: BuildArtifactOptions): BuildArtifactResult {
 	const directory = path.resolve(options.directory);
-	if (existsSync(directory) && readdirSync(directory).length > 0) {
-		throw new Error(`artifact directory is not empty: ${directory}`);
+	assertArtifactDestination(directory);
+	// A rename would replace a link to an empty directory instead of filling that directory.
+	const destination = existsSync(directory) ? realpathSync(directory) : directory;
+	const parent = path.dirname(destination);
+	mkdirSync(parent, { recursive: true });
+	removeAbandonedStages(parent);
+	const stage = path.join(parent, `${STAGE_PREFIX}${process.pid}-${randomUUID()}`);
+	try {
+		mkdirSync(stage);
+		const manifest = writeArtifact(stage, options);
+		try {
+			renameSync(stage, destination);
+		} catch (error) {
+			// Another build may have filled the destination in the meantime.
+			assertArtifactDestination(directory);
+			throw error;
+		}
+		return {
+			directory,
+			binaryPath: path.join(directory, manifest.files[0]!.path),
+			manifestPath: path.join(directory, MANIFEST_NAME),
+			checksumsPath: path.join(directory, CHECKSUMS_NAME),
+			manifest,
+		};
+	} finally {
+		rmSync(stage, { recursive: true, force: true });
 	}
+}
 
+function removeAbandonedStages(parent: string): void {
+	for (const name of readdirSync(parent)) {
+		if (!name.startsWith(STAGE_PREFIX)) continue;
+		const pid = Number.parseInt(name.slice(STAGE_PREFIX.length), 10);
+		// This process holds no stage yet. One with its id is from an earlier process,
+		// which is common in containers, where every build gets the same id.
+		if (pid === process.pid || (pid > 0 && !processIsAlive(pid)))
+			rmSync(path.join(parent, name), { recursive: true, force: true });
+	}
+}
+
+function writeArtifact(
+	directory: string,
+	options: BuildArtifactOptions,
+): BuildArtifactManifest {
 	const executableName = options.executableName ?? path.basename(options.binaryPath);
 	if (
 		executableName.length === 0 ||
@@ -112,12 +174,13 @@ export function createBuildArtifact(options: BuildArtifactOptions): BuildArtifac
 			bytes: contents.length,
 		});
 	}
-	const manifestPath = path.join(directory, "artifact.json");
-	const checksumsPath = path.join(directory, "SHA256SUMS");
-	writeFileSync(manifestPath, `${JSON.stringify(manifest, undefined, 2)}\n`);
 	writeFileSync(
-		checksumsPath,
+		path.join(directory, MANIFEST_NAME),
+		`${JSON.stringify(manifest, undefined, 2)}\n`,
+	);
+	writeFileSync(
+		path.join(directory, CHECKSUMS_NAME),
 		manifest.files.map((file) => `${file.sha256}  ${file.path}\n`).join(""),
 	);
-	return { directory, binaryPath, manifestPath, checksumsPath, manifest };
+	return manifest;
 }

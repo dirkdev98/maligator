@@ -71,4 +71,4 @@ Create the replacement module before building. Declare the specifier in an ambie
 
 For `config file not found`, verify the working directory and `--config` path. For an unknown field, check the full field path in the diagnostic against [the reference](/api/build). Locale-data filtering is not implemented: `engine.intl.languages` must remain empty.
 
-Assets are declared in source; follow [Embed files](/guides/assets). See [Build for production](/guides/production) for target options.
+Assets are declared in source; follow [Embed files](/guides/assets). See [Build for production](/guides/production) for target and artifact options.

@@ -1,4 +1,5 @@
 import * as path from "node:path";
+import { LICENSE_FILES } from "./build-artifact.ts";
 import type { CliInstallation } from "./cli-commands.ts";
 
 /** The CLI on Node runs from its checkout. */
@@ -18,6 +19,8 @@ export function developmentInstallation(
 	return {
 		runtimeDirectory: path.resolve(sourceDirectory, "../runtime"),
 		repositoryRoot: path.resolve(sourceDirectory, ".."),
+		licensePaths: () =>
+			LICENSE_FILES.map((file) => path.resolve(sourceDirectory, "..", file)),
 		async runtimePack(
 			target,
 			onPrepare,

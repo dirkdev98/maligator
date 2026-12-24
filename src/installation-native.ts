@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import * as path from "node:path";
+import { LICENSE_FILES } from "./build-artifact.ts";
 import { setCacheMaintenanceCommand } from "./cache-management.ts";
 import type { CliInstallation } from "./cli-commands.ts";
 import { packagedRuntimeDirectory } from "./prebuilt-runtime.ts";
@@ -16,6 +17,12 @@ const EVAL_PACK_DIRECTORY = "eval";
 export function cliInstallation(): CliInstallation {
 	setCacheMaintenanceCommand([process.execPath]);
 	return {
+		licensePaths(environment) {
+			const runtime = packagedRuntimeDirectory(environment, PACK_MANIFEST);
+			if (runtime === undefined)
+				throw new Error("the installation ships no license files beside its executable");
+			return LICENSE_FILES.map((file) => path.join(path.dirname(runtime), file));
+		},
 		runtimePack(
 			_target,
 			_onPrepare,

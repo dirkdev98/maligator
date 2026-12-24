@@ -108,15 +108,6 @@ describe("build artifacts", () => {
 				`${result.manifest.files[2]!.sha256}  THIRD_PARTY_NOTICES.md\n` +
 				`${result.manifest.files[3]!.sha256}  profile.json\n`,
 		);
-		expect(() =>
-			createBuildArtifact({
-				binaryPath: source,
-				directory,
-				version: MALIGATOR_VERSION,
-				target: "aarch64-apple-darwin",
-				production: true,
-			}),
-		).toThrow("artifact directory is not empty");
 	});
 
 	it("writes byte-identical tar and gzip output", () => {

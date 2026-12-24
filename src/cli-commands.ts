@@ -64,6 +64,8 @@ export interface CliInstallation {
 	runtimeDirectory?: string;
 	/** The source checkout this CLI runs from, which pins Maligator's clang profiles. */
 	repositoryRoot?: string;
+	/** The license and notice files that go with every executable this CLI builds. */
+	licensePaths: (environment: NodeJS.ProcessEnv) => Array<string>;
 	/**
 	 * The runtime pack `build` and `run` link against, unless `MALIGATOR_RUNTIME_PACK`
 	 * names one. The installation decides, because a checkout prepares packs from its
@@ -320,6 +322,7 @@ function applicationBuildRequest<
 		configFiles: files,
 		projectRoot: process.cwd(),
 		runtimePack: context.installation.runtimePack,
+		licensePaths: context.installation.licensePaths,
 		runtimeDirectory: context.installation.runtimeDirectory,
 		environment: process.env,
 		report: writeStderr,

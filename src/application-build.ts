@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import type { CommandProducers } from "./asset-producers.ts";
+import { assertArtifactDestination, createBuildArtifact } from "./build-artifact.ts";
 import { projectAliases } from "./build-config-values.ts";
 import { assertSafeOutputName, resolveOutputName } from "./build-config.ts";
 import type { ResolvedBuildConfig } from "./build-config.ts";
@@ -15,6 +16,7 @@ import { FfiError } from "./ffi/ffi-error.ts";
 import { FfiInputs } from "./ffi/inputs.ts";
 import { executionTarget, resolveExecution } from "./platform/execution.ts";
 import { nativeRustTarget } from "./toolchain.ts";
+import { MALIGATOR_VERSION } from "./version.ts";
 
 /** A prepared runtime pack manifest that replaces the one the installation provides. */
 export const RUNTIME_PACK_OVERRIDE = "MALIGATOR_RUNTIME_PACK";
@@ -59,6 +61,7 @@ export interface ApplicationBuildContext {
 	/** The directory entries, the package name and `.cache/mal-build` resolve from. */
 	readonly projectRoot: string;
 	readonly runtimePack: RuntimePackLocator;
+	readonly licensePaths: (environment: NodeJS.ProcessEnv) => Array<string>;
 	/** The runtime sources FFI bindings compile against; an installed CLI has none. */
 	readonly runtimeDirectory: string | undefined;
 	readonly environment: NodeJS.ProcessEnv;
@@ -73,9 +76,14 @@ export interface ApplicationBuildRequest extends ApplicationBuildContext {
 /** Prepares the options shared by one-shot builds and a resident development session. */
 export async function prepareApplicationBuild(
 	request: ApplicationBuildRequest,
-): Promise<BuildOptions> {
+): Promise<BuildOptions & { readonly target: PackTarget }> {
 	const { command, config, projectRoot } = request;
 	rejectUnsupportedOptions(command);
+	const artifactDirectory =
+		command.kind === "build" ? command.artifactDirectory : undefined;
+	// Refused before compiling, and checked again once the artifact is written.
+	if (artifactDirectory !== undefined)
+		withArtifactErrors(() => assertArtifactDestination(artifactDirectory));
 	const entry = resolveEntry(command, config, projectRoot);
 	const { host, target } = await applicationTarget(command);
 	const name =
@@ -230,7 +238,31 @@ export async function buildApplication(
 	const { build } = await import("./driver/build.ts");
 	const outcome = await withApplicationBuildErrors(() => build(options));
 	printApplicationBuildSummary(request.command, outcome, request.report);
-	return outcome.product.path;
+	const { command, environment, licensePaths } = request;
+	if (command.kind !== "build" || command.artifactDirectory === undefined)
+		return outcome.product.path;
+	const { artifactDirectory, production } = command;
+	return withArtifactErrors(
+		() =>
+			createBuildArtifact({
+				binaryPath: outcome.product.path,
+				directory: artifactDirectory,
+				licensePaths: licensePaths(environment),
+				version: MALIGATOR_VERSION,
+				target: options.target,
+				production,
+			}).directory,
+	);
+}
+
+function withArtifactErrors<T>(operation: () => T): T {
+	try {
+		return operation();
+	} catch (error) {
+		throw new ApplicationBuildError(
+			`could not create artifact: ${error instanceof Error ? error.message : String(error)}`,
+		);
+	}
 }
 
 /** Generated modules have no file, and an edit may remove one before it is reported. */
@@ -289,8 +321,6 @@ function rejectUnsupportedOptions(command: ApplicationBuildRequest["command"]): 
 	const rejected = (option: string) =>
 		new CompilerUnavailableError(`${command.kind} ${option}`);
 	if (command.profile && command.kind !== "build") throw rejected("--profile");
-	if (command.kind === "build" && command.artifactDirectory !== undefined)
-		throw rejected("--artifact");
 }
 
 function resolveEntry(

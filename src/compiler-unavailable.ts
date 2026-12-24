@@ -9,7 +9,7 @@ export const COMPILER_UNAVAILABLE = "MAL_COMPILER_UNAVAILABLE";
  */
 export class CompilerUnavailableError extends Error {
 	readonly code = COMPILER_UNAVAILABLE;
-	/** What asked to compile, such as `maligator test` or `build --artifact`. */
+	/** What asked to compile, such as `maligator dev --profile`. */
 	readonly request: string;
 
 	/** `reason` says what is missing, when the request alone does not make it clear. */

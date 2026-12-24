@@ -436,9 +436,14 @@ const COMMAND_HELP = {
 				{ default: 1 },
 			),
 			...applicationCompileOptions,
-			value("--artifact", "directory", UNAVAILABLE, (command, directory) => {
-				command.artifactDirectory = directory;
-			}),
+			value(
+				"--artifact",
+				"directory",
+				"Write a deployable production artifact",
+				(command, directory) => {
+					command.artifactDirectory = directory;
+				},
+			),
 			profile("Build with the sampling profiler"),
 			flag("--verbose", "Show compiler diagnostics", (command) => {
 				command.verbose = true;
@@ -673,6 +678,8 @@ function parseBuild(args: Array<string>): CliCommand {
 		throw new CliUsageError(
 			"build --compile-auto cannot be combined with --compile-concurrency",
 		);
+	if (command.artifactDirectory !== undefined && !command.production)
+		throw new CliUsageError("build --artifact requires --production");
 	if (command.compileConcurrency !== undefined && !command.production)
 		throw new CliUsageError("build --compile-concurrency requires --production");
 	if ((command.compileConcurrency ?? 1) > 1 && (!command.production || command.profile))

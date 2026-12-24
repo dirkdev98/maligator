@@ -171,6 +171,12 @@ describe("parseCliArgs", () => {
 		});
 	});
 
+	it("creates artifacts of production builds only", () => {
+		expect(() => parseCliArgs(["build", "--artifact", "dist/release"])).toThrow(
+			"build --artifact requires --production",
+		);
+	});
+
 	it("preserves run arguments after the separator verbatim", () => {
 		expect(
 			parseCliArgs(["run", "src/main.ts", "--", "--flag", "two words", "-x"]),
@@ -393,22 +399,26 @@ describe("command shell", () => {
 		}
 	});
 
-	it("rejects build --artifact before touching the project", () => {
+	it("refuses an artifact directory that holds files before compiling", () => {
 		const dir = tmpdir();
 		try {
-			writeFileSync(path.join(dir, "entry.mjs"), 'console.log("unreached");\n');
-			const before = readdirSync(dir).sort();
+			writeFileSync(path.join(dir, "entry.mjs"), "this is not JavaScript;\n");
+			mkdirSync(path.join(dir, "out"));
+			writeFileSync(path.join(dir, "out/notes.txt"), "notes");
 			const result = invokeCli(
 				["build", "entry.mjs", "--production", "--artifact", "out"],
 				dir,
 			);
 			expect(result.status).toBe(1);
 			expect(result.stdout).toBe("");
-			// Node may add its own warnings around the one-line error.
-			expect(result.stderr.split("\n")).toContain(
-				`error: build --artifact is not available in this version (${COMPILER_UNAVAILABLE})`,
+			expect(result.stderr).toMatch(
+				/^error: could not create artifact: artifact directory is not empty: .*out$/m,
 			);
-			expect(readdirSync(dir).sort()).toEqual(before);
+			expect(readdirSync(dir, { recursive: true }).sort()).toEqual([
+				"entry.mjs",
+				"out",
+				"out/notes.txt",
+			]);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
