@@ -1,0 +1,197 @@
+import { execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import * as path from "node:path";
+import { HELPERS } from "../../src/compiler/abi.ts";
+import { RUNTIME } from "../../src/compiler/runtime-operations.ts";
+import { ElfTables } from "../../src/compiler/x64/elf.ts";
+
+type Helper = keyof typeof HELPERS;
+const privateHelpers = ["getNamed", "throw"] as const;
+type PrivateHelper = (typeof privateHelpers)[number];
+export type HelperCounter =
+	| Helper
+	| `runtime.${(typeof RUNTIME)[number]["name"]}`
+	| `private.${PrivateHelper}`;
+
+const helpers = Object.entries(HELPERS);
+const dispatchCounters = RUNTIME.map(({ name }) => `runtime.${name}`);
+const privateCounters = privateHelpers.map((name) => `private.${name}`);
+const names = [...helpers.map(([name]) => name), ...dispatchCounters, ...privateCounters];
+const base = "mal_test_helper_counts";
+const marker = "mal-helper-count";
+type CounterMode = "ordinary" | "private" | "poll";
+const wrapped = (symbol: string, prefix: string) => symbol.replace("mal_poc_", prefix);
+
+function machSymbolNames(object: Uint8Array): Uint8Array {
+	const view = new DataView(object.buffer, object.byteOffset, object.byteLength);
+	const u32 = (at: number) => view.getUint32(at, true);
+	const commandsEnd = 32 + u32(20);
+	for (let at = 32; at < commandsEnd; at += u32(at + 4)) {
+		if (u32(at) !== 2) continue; // LC_SYMTAB
+		const offset = u32(at + 16);
+		return object.subarray(offset, offset + u32(at + 20));
+	}
+	throw new Error("generated Mach-O has no symbol table");
+}
+
+function elfSymbolNames(object: Uint8Array): Uint8Array {
+	const elf = new ElfTables(object);
+	const symtab = elf.sections.find(({ name }) => name === ".symtab");
+	const names = symtab === undefined ? undefined : elf.sections[symtab.link];
+	if (names === undefined) throw new Error("generated ELF has no symbol string table");
+	return elf.content(names);
+}
+
+/** Renames generated helper imports in place. The equal-length names leave relocations intact. */
+export function redirectHelpers(
+	object: Uint8Array,
+	macho: boolean,
+	mode: CounterMode,
+): Uint8Array {
+	const symbols = macho ? machSymbolNames(object) : elfSymbolNames(object);
+	const redirects = new Map(
+		helpers.map(([helper, symbol]) => {
+			const name = macho ? symbol : symbol.slice(1);
+			const prefix =
+				mode === "poll" && helper === "getNamed"
+					? "ask_poc_"
+					: mode === "private" && privateHelpers.some((one) => one === helper)
+						? "prv_poc_"
+						: "tst_poc_";
+			return [name, Buffer.from(wrapped(name, prefix))];
+		}),
+	);
+	const source = Buffer.from(symbols.buffer, symbols.byteOffset, symbols.byteLength);
+	for (let start = 0; start < source.length;) {
+		const end = source.indexOf(0, start);
+		if (end === -1) throw new Error("unterminated name in the generated symbol table");
+		const replacement = redirects.get(source.toString("utf8", start, end));
+		if (replacement !== undefined) source.set(replacement, start);
+		start = end + 1;
+	}
+	return object;
+}
+
+/** Tail trampolines preserve the helper's arguments, return address and stack alignment. */
+export function helperCountObjects(directory: string, macho: boolean): Array<string> {
+	const asm = path.join(directory, "count.S");
+	const c = path.join(directory, "counts.c");
+	const prefix = macho ? "_" : "";
+	const table = prefix + base;
+	const runtimeCounts = helpers.length * 8;
+	const trampolines = [
+		...helpers.map(([name, symbol], index) => ({
+			name,
+			symbol,
+			index,
+			prefix: "tst_poc_",
+		})),
+		...privateHelpers.map((name, at) => ({
+			name,
+			symbol: HELPERS[name],
+			index: helpers.length + dispatchCounters.length + at,
+			prefix: "prv_poc_",
+		})),
+	];
+	writeFileSync(
+		asm,
+		[
+			".text",
+			...trampolines.map(({ name, symbol: machSymbol, index, prefix }) => {
+				const symbol = macho ? machSymbol : machSymbol.slice(1);
+				const entry = wrapped(symbol, prefix);
+				const offset = index * 8;
+				const increment = macho
+					? [
+							`adrp x16, ${table}@PAGE`,
+							`add x16, x16, ${table}@PAGEOFF`,
+							`ldr x17, [x16, #${offset}]`,
+							"add x17, x17, #1",
+							`str x17, [x16, #${offset}]`,
+							...(name === "runtime"
+								? [
+										`add x16, x16, #${runtimeCounts}`,
+										"add x16, x16, w1, uxtw #3",
+										"ldr x17, [x16]",
+										"add x17, x17, #1",
+										"str x17, [x16]",
+									]
+								: []),
+							`b ${symbol}`,
+						]
+					: [
+							`incq ${table}+${offset}(%rip)`,
+							...(name === "runtime"
+								? [
+										`leaq ${table}+${runtimeCounts}(%rip), %r11`,
+										"movl %esi, %r10d",
+										"incq (%r11,%r10,8)",
+									]
+								: []),
+							`jmp ${symbol}`,
+						];
+				return [`.globl ${entry}`, `${entry}:`, ...increment].join("\n");
+			}),
+			...(macho
+				? [".subsections_via_symbols"]
+				: ['.section .note.GNU-stack,"",@progbits']),
+			"",
+		].join("\n"),
+	);
+	writeFileSync(
+		c,
+		`/* The measured programs run on the isolate's main thread. */
+unsigned long long ${base}[${names.length}];
+static const char *names[] = { ${names.map((name) => JSON.stringify(name)).join(", ")} };
+extern int snprintf(char *, __SIZE_TYPE__, const char *, ...);
+extern __PTRDIFF_TYPE__ write(int, const void *, __SIZE_TYPE__);
+extern int atexit(void (*)(void));
+extern char *getenv(const char *);
+extern void *mal_gc_current_poll_target(void);
+extern void mal_gc_request_safepoint(void *);
+extern unsigned long long tst_poc_get(void *, unsigned long long, const void *, void *);
+
+/* Request the safepoint after a real helper has returned, so the generated code
+ * reaches the next poll with the request still pending. */
+unsigned long long ask_poc_get(void *vm, unsigned long long object, const void *name, void *site) {
+	unsigned long long result = tst_poc_get(vm, object, name, site);
+	if (getenv("MAL_INLINE_TEST_REQUEST_POLL"))
+		mal_gc_request_safepoint(mal_gc_current_poll_target());
+	return result;
+}
+
+static void report(void) {
+	for (unsigned i = 0; i < sizeof(names) / sizeof(*names); ++i) {
+		char line[128];
+		int size = snprintf(line, sizeof(line), "${marker} %s %llu\\n", names[i], ${base}[i]);
+		if (size > 0 && (unsigned)size < sizeof(line)) write(2, line, size);
+	}
+}
+__attribute__((constructor)) static void register_report(void) { atexit(report); }
+`,
+	);
+	return [asm, c].map((source) => {
+		const output = `${source}.o`;
+		execFileSync(process.env.CC ?? "clang", [
+			`--target=${macho ? "arm64-apple-macos15" : "x86_64-unknown-linux-gnu"}`,
+			"-c",
+			source,
+			"-o",
+			output,
+		]);
+		return output;
+	});
+}
+
+export function readHelperCounts(stderr: string): Map<HelperCounter, number> {
+	const counts = new Map<HelperCounter, number>();
+	for (const match of stderr.matchAll(/^mal-helper-count (\S+) (\d+)$/gm)) {
+		counts.set(match[1] as HelperCounter, Number(match[2]));
+	}
+	if (
+		counts.size !== names.length ||
+		names.some((name) => !counts.has(name as HelperCounter))
+	)
+		throw new Error(`missing helper counts:\n${stderr}`);
+	return counts;
+}

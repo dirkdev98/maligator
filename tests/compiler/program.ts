@@ -104,13 +104,22 @@ export class ProgramHarness {
 
 	/**
 	 * Compiles and links `files` (module id to source) from `entry`, with `extraObjects`
-	 * linked ahead of the pack, such as a C `main` that replaces the pack's.
+	 * linked ahead of the pack, such as a C `main` that replaces the pack's. `mapFamily`
+	 * gets a copy of each verified object, to instrument it before the link.
 	 */
 	build(
 		files: ReadonlyMap<string, string>,
 		entry: string,
 		extraObjects: ReadonlyArray<string> = [],
+		options: {
+			readonly preciseRoots?: true;
+			readonly mapFamily?: (object: Uint8Array, summary: FamilySummary) => Uint8Array;
+		} = {},
 	): ProgramBuild {
+		const target = {
+			...this.target,
+			...(options.preciseRoots ? { preciseRoots: true as const } : {}),
+		};
 		const modules = analyzeProgram(files, entry);
 		const program = solveProgram(
 			entry,
@@ -129,14 +138,17 @@ export class ProgramHarness {
 					programScope(program),
 				)!.inputs;
 				const { id, role } = module.outline;
-				const key = this.#keyOf(id, role, summary, inputs, this.target);
+				const key = this.#keyOf(id, role, summary, inputs, target);
 				let object = this.#objects.get(key);
 				if (!object) {
-					object = emitFamily(module, summary.name, inputs, this.target).object;
+					object = emitFamily(module, summary.name, inputs, target).object;
 					this.#objects.set(key, object);
 					emitted.push(`${id}#${summary.name}`);
 				}
-				objects.push({ name: `${id}#${summary.name}`, bytes: object });
+				objects.push({
+					name: `${id}#${summary.name}`,
+					bytes: options.mapFamily?.(object.slice(), summary) ?? object,
+				});
 			}
 		}
 		const installers = selectInstallers(

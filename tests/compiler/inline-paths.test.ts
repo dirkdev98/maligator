@@ -1,0 +1,1235 @@
+import { spawnSync } from "node:child_process";
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import * as path from "node:path";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { readPack } from "../../src/driver/pack.ts";
+import { preparedPack, prepareHostPack } from "../poc/support.ts";
+import {
+	helperCountObjects,
+	readHelperCounts,
+	redirectHelpers,
+} from "./helper-counts.ts";
+import type { HelperCounter } from "./helper-counts.ts";
+import { ProgramHarness } from "./program.ts";
+
+const iterations = 1_000;
+const warmup = 4;
+const half = iterations / 2;
+
+type BoundedHelper = Exclude<HelperCounter, "toString">;
+type Bounds = Partial<Record<BoundedHelper, readonly [minimum: number, maximum: number]>>;
+interface Run {
+	readonly mode: string;
+	readonly calls: Bounds;
+	readonly args?: ReadonlyArray<string>;
+	readonly env?: NodeJS.ProcessEnv;
+}
+
+interface PathRow {
+	readonly name: string;
+	readonly source: string;
+	readonly runs: ReadonlyArray<Run>;
+	readonly pack?: "precise" | "mutable";
+}
+
+const noSlowPath = [0, warmup] as const;
+const everyTime = [iterations, iterations + warmup] as const;
+const afterChange = [half, half + warmup] as const;
+
+function guarded(counter: BoundedHelper): ReadonlyArray<Run> {
+	return [
+		{ mode: "hit", calls: { [counter]: noSlowPath } },
+		{ mode: "miss", calls: { [counter]: everyTime } },
+		{ mode: "change", calls: { [counter]: afterChange } },
+	];
+}
+
+function arithmetic(
+	name: string,
+	expression: string,
+	inputs: string,
+	runs: ReadonlyArray<Run> = guarded("binary"),
+): PathRow {
+	return {
+		name,
+		source: `
+function probe(n, cut, a, b, c, wanted) {
+  let matches = 0, value;
+  for (let i = 0; i < n; i++) {
+    const x = i < cut ? a : b;
+    value = ${expression};
+    if (value === wanted) matches++;
+  }
+  return [matches, value];
+}
+export function run(mode, n) {
+  const cut = mode === "miss" ? 0 : mode === "change" ? n / 2 : n;
+  const [a, b, c, wanted] = ${inputs};
+  return probe(n, cut, a, b, c, wanted);
+}`,
+		runs,
+	};
+}
+
+const numeric: ReadonlyArray<PathRow> = [
+	arithmetic("addition of int32s and boxed strings", "x + c", '[5, "5", 2, 7]'),
+	arithmetic("division of double or coerced dividends", "x / c", '[6.5, "6.5", 2, 3.25]'),
+	arithmetic("remainder by a constant", "x % 7", '[15, "15", 0, 1]'),
+	arithmetic(
+		"remainder by a variable",
+		"x % c",
+		'[15, "15", mode === "other" ? 9 : 7, 1]',
+	),
+	arithmetic(
+		"overflow and signed zero on multiplication",
+		"x * c",
+		'[2147483647, -0, mode === "negative" ? -2 : 2, 0]',
+		[
+			{ mode: "hit", calls: { binary: noSlowPath } },
+			{ mode: "change", calls: { binary: noSlowPath } },
+			{ mode: "negative", calls: { binary: noSlowPath } },
+		],
+	),
+	arithmetic(
+		"fused less-than and truthiness",
+		"x < c && x ? 1 : 0",
+		'[0.5, "0.5", 1, 1]',
+		[
+			{ mode: "hit", calls: { binary: noSlowPath, toBoolean: noSlowPath } },
+			{ mode: "miss", calls: { binary: everyTime, toBoolean: everyTime } },
+			{ mode: "change", calls: { binary: afterChange, toBoolean: afterChange } },
+		],
+	),
+	arithmetic(
+		"fused comparisons at NaN and signed zero",
+		"x === c && !(x < c) && !x ? 1 : 0",
+		'[mode === "negative" ? -0 : 0, NaN, 0, 1]',
+		[
+			{
+				mode: "hit",
+				calls: { binary: noSlowPath, strictEquals: noSlowPath, toBoolean: noSlowPath },
+			},
+			{
+				mode: "negative",
+				calls: { binary: noSlowPath, strictEquals: noSlowPath, toBoolean: noSlowPath },
+			},
+			{
+				mode: "change",
+				calls: { binary: noSlowPath, strictEquals: noSlowPath, toBoolean: noSlowPath },
+			},
+		],
+	),
+];
+
+const fields: ReadonlyArray<PathRow> = ["compact", "embedded", "external"].map(
+	(storage) => ({
+		name: `named reads and writes with ${storage} storage`,
+		source: `
+function probe(n, changeAt, object, change) {
+  let sum = 0;
+  for (let i = 0; i < n; i++) {
+    if (i === changeAt) change(object);
+    object.answer = i;
+    sum += object.answer;
+  }
+  return sum;
+}
+export function run(mode, n) {
+  let calls = 0, value = 0;
+  let object = ${
+		storage === "embedded"
+			? "{ answer: 0, a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7 }"
+			: "{ answer: 0 }"
+	};
+  for (let i = 0; i < ${storage === "compact" ? 0 : 12}; i++)
+    object["field" + i] = i;
+  const change = (target) => Object.defineProperty(target, "answer", {
+    get() { calls++; return value + 1; },
+    set(next) { calls++; value = next; },
+  });
+  const result = probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : -1, object, change);
+  return [result, calls];
+}`,
+		runs: [
+			{ mode: "hit", calls: { getNamed: noSlowPath, setNamed: noSlowPath } },
+			{ mode: "miss", calls: { getNamed: everyTime, setNamed: everyTime } },
+			{ mode: "change", calls: { getNamed: afterChange, setNamed: afterChange } },
+		],
+	}),
+);
+
+const lengths: ReadonlyArray<PathRow> = ["string", "array"].map((kind) => ({
+	name: `${kind} length and the receiver guard`,
+	source: `
+function probe(n, cut, good, other) {
+  let count = 0;
+  for (let i = 0; i < n; i++) {
+    const receiver = i < cut ? good : other;
+    count += receiver.length;
+  }
+  return count;
+}
+export function run(mode, n) {
+  let calls = 0;
+  const other = { get length() { return ++calls; } };
+  const sum = probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : n,
+    ${kind === "string" ? '"crane"' : "[1, 2, 3]"}, other);
+  return [sum, calls];
+}`,
+	runs: guarded("getNamed"),
+}));
+
+const typedKinds = [
+	"Int8Array",
+	"Uint8Array",
+	"Uint8ClampedArray",
+	"Int16Array",
+	"Uint16Array",
+	"Int32Array",
+	"Uint32Array",
+	"Float32Array",
+	"Float64Array",
+];
+
+const typed: PathRow = {
+	name: "typed array reads and writes by kind",
+	source: `
+function probe(n, target, key, changeAt, change, values) {
+  let sum = 0;
+  for (let i = 0; i < n; i++) {
+    if (i === changeAt) change(target);
+    target[key] = values[i & 7];
+    sum += target[key] ?? 73;
+  }
+  return sum;
+}
+export function run(mode, n, kind) {
+  const Type = globalThis[kind];
+  const target = mode === "resizable" ? new Type(new ArrayBuffer(Type.BYTES_PER_ELEMENT, { maxByteLength: 32 })) : new Type(1);
+  const values = [1.5, 2.5, 255.5, -12, 4294967295, 1000000000.1, 4294967297, -0.5];
+  const detach = (view) => view.buffer.transfer();
+  const key = mode === "miss" ? 1 : mode === "wide-key" ? 2 ** 32 : 0;
+  const sum = probe(n, target, key, mode === "change" ? n / 2 : -1, detach, values);
+  return [sum, target[0]];
+}`,
+	runs: [
+		...typedKinds.flatMap((kind) => [
+			{
+				mode: "hit",
+				args: [kind],
+				calls: { getElement: noSlowPath, setElement: noSlowPath },
+			},
+			{
+				mode: "miss",
+				args: [kind],
+				calls: { getElement: everyTime, setElement: everyTime },
+			},
+			{
+				mode: "change",
+				args: [kind],
+				calls: { getElement: afterChange, setElement: afterChange },
+			},
+		]),
+		...["wide-key", "resizable"].map((mode) => ({
+			mode,
+			args: ["Uint32Array"],
+			calls: { getElement: everyTime, setElement: everyTime },
+		})),
+	],
+};
+
+const mathNames = ["sqrt", "abs", "min", "max", "floor", "ceil", "trunc", "round"];
+const math = mathNames.map((name) =>
+	arithmetic(
+		`Math.${name} with Numbers and coercion`,
+		`Math.${name}(x${name === "min" || name === "max" ? ", c" : ""})`,
+		`[mode === "zeros" ? -0 : mode === "large" ? 2 ** 70 : mode === "nan" ? NaN
+			: mode === "near-tie" ? 0.49999999999999994 : mode === "negative-tie" ? -0.5
+			: mode === "infinite" ? -Infinity : -2.5, { valueOf() { return 2.5; } }, 0, 2]`,
+		[
+			{
+				mode: "hit",
+				calls: { call: noSlowPath, callLoaded: noSlowPath, callMethod: noSlowPath },
+			},
+			{
+				mode: "zeros",
+				calls: { call: noSlowPath, callLoaded: noSlowPath, callMethod: noSlowPath },
+			},
+			{
+				mode: "large",
+				calls: { call: noSlowPath, callLoaded: noSlowPath, callMethod: noSlowPath },
+			},
+			{
+				mode: "nan",
+				calls: { call: noSlowPath, callLoaded: noSlowPath, callMethod: noSlowPath },
+			},
+			...(name === "round"
+				? ["near-tie", "negative-tie", "infinite"].map((mode) => ({
+						mode,
+						calls: { call: noSlowPath, callMethod: noSlowPath },
+					}))
+				: []),
+			{ mode: "miss", calls: { callMethod: everyTime } },
+			{ mode: "change", calls: { callMethod: afterChange } },
+		],
+	),
+);
+
+const caches: ReadonlyArray<PathRow> = [
+	{
+		name: "cached immutable global and accessor fallback",
+		source: `
+function probe(n) {
+  let total = 0;
+  for (let i = 0; i < n; i++) total += pathEvidenceGlobal;
+  return total;
+}
+export function run(mode, n) {
+  let gets = 0;
+  Object.defineProperty(globalThis, "pathEvidenceGlobal",
+    mode === "miss" ? { get() { gets++; return 17; } } : { value: 17 });
+  return [probe(n), gets];
+}`,
+		runs: [
+			{ mode: "hit", calls: { global: noSlowPath } },
+			{ mode: "miss", calls: { global: everyTime } },
+		],
+	},
+	{
+		name: "private reads, missing brands and proxies",
+		source: `
+class Box {
+  #value = 11;
+  probeRead(receiver, n, cut, miss) {
+    let total = 0;
+    for (let i = 0; i < n; i++) {
+      try { total += (i < cut ? receiver : miss).#value; }
+      catch (error) { if (error instanceof TypeError) total--; }
+    }
+    return total;
+  }
+}
+export function run(mode, n) {
+  const box = new Box();
+  const miss = new Proxy(box, {});
+  return box.probeRead(box, n, mode === "miss" ? 0 : mode === "change" ? n / 2 : n, miss);
+}`,
+		runs: guarded("runtime.loadPrivate"),
+	},
+];
+
+const collectionPaths: ReadonlyArray<PathRow> = [
+	{
+		name: "dense array reads and stores after converting an index to an accessor",
+		source: `
+function probe(n, cut, items, change) {
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    if (i === cut) change(items);
+    items[0] = i;
+    total += items[0];
+  }
+  return total;
+}
+export function run(mode, n) {
+  let value = 0, gets = 0, sets = 0;
+  const items = [0];
+  const change = (list) => Object.defineProperty(list, "0", {
+    get() { gets++; return value + 3; },
+    set(next) { sets++; value = next; },
+  });
+  return [probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : -1, items, change), gets, sets];
+}`,
+		runs: [
+			{ mode: "hit", calls: { getElement: noSlowPath, setElement: noSlowPath } },
+			{ mode: "miss", calls: { getElement: everyTime, setElement: everyTime } },
+			{ mode: "change", calls: { getElement: afterChange, setElement: afterChange } },
+		],
+	},
+	{
+		name: "array iteration after a present element becomes a hole",
+		source: `
+function probe(input, cut, change) {
+  let total = 0, position = 0;
+  for (const item of input) {
+    if (position === cut) change(input, position + 1);
+    total += item ?? 7;
+    position++;
+  }
+  return total;
+}
+export function run(mode, n) {
+  const input = Array.from({ length: n }, (_, i) => i % 23);
+  const change = (list, first) => {
+    for (let i = first; i < n; i++) delete list[i];
+  };
+  if (mode === "miss") change(input, 0);
+  return probe(input, mode === "change" ? n / 2 - 1 : -1, change);
+}`,
+		runs: guarded("iteratorStep"),
+	},
+	{
+		name: "push and pop on dense arrays and after shadowing both methods",
+		source: `
+function probe(n, cut, input, change) {
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    if (i === cut) change(input);
+    total += input.push(i);
+    total += input.pop();
+  }
+  return total;
+}
+export function run(mode, n) {
+  const items = [1, 2, 3];
+  items.push(4); items.pop();
+  const change = (list) => {
+    Object.defineProperty(list, "push", { value(value) { return -value; } });
+    Object.defineProperty(list, "pop", { value() { return -1; } });
+  };
+  return [probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : -1, items, change), items.join()];
+}`,
+		runs: [
+			{ mode: "hit", calls: { callMethod: noSlowPath, getNamed: noSlowPath } },
+			{ mode: "miss", calls: { callMethod: [2 * iterations, 2 * iterations + warmup] } },
+			{ mode: "change", calls: { callMethod: [iterations, iterations + warmup] } },
+		],
+	},
+	...[
+		{ text: "crane", needle: "c", label: "Latin-1" },
+		{ text: "☕rain", needle: "☕", label: "two-byte" },
+	].map(({ text, needle, label }): PathRow => ({
+		name: `flat and indirect ${label} string code units`,
+		source: `
+function probe(n, cut, flat, other, key) {
+  let matches = 0;
+  for (let i = 0; i < n; i++) {
+    const text = i < cut ? flat : other;
+    if (text[key] === ${JSON.stringify(needle)}) matches++;
+  }
+  return matches;
+}
+export function run(mode, n) {
+  const flat = ${JSON.stringify(text)};
+  const first = ${label === "Latin-1" ? '"r"' : '"貝"'}.repeat(n);
+  const other = first + "ran".repeat(n) + first;
+  return probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : n, flat, other,
+    mode === "outside" ? -1 : 0);
+}`,
+		runs: [
+			{
+				mode: "hit",
+				calls: {
+					getElement: noSlowPath,
+					codeUnit: noSlowPath,
+					stringEqualsCodeUnit: noSlowPath,
+				},
+			},
+			{ mode: "miss", calls: { codeUnit: everyTime } },
+			{ mode: "change", calls: { codeUnit: afterChange } },
+			{
+				mode: "outside",
+				calls: { getElement: everyTime, stringEqualsCodeUnit: everyTime },
+			},
+		],
+	})),
+	{
+		name: "typed array loop proof with a fitting, short or detached view",
+		source: `
+function probe(view, n, cut, change) {
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    if (i === cut) change(view);
+    view[i] = i + 37;
+    total += view[i] ?? 9;
+  }
+  return total;
+}
+export function run(mode, n) {
+  const length = mode === "short" ? n / 2 : n;
+  const view = new Uint16Array(length);
+  const detach = (target) => target.buffer.transfer();
+  if (mode === "miss") detach(view);
+  return probe(view, n, mode === "change" ? n / 2 : -1, detach);
+}`,
+		runs: [
+			{ mode: "hit", calls: { getElement: noSlowPath, setElement: noSlowPath } },
+			{ mode: "short", calls: { getElement: afterChange, setElement: afterChange } },
+			{ mode: "change", calls: { getElement: afterChange, setElement: afterChange } },
+			{ mode: "miss", calls: { getElement: everyTime, setElement: everyTime } },
+		],
+	},
+];
+
+const bindings: ReadonlyArray<PathRow> = [
+	{
+		name: "context slots in and out of the temporal dead zone",
+		source: `
+function probe(n, cut) {
+  function probeRead() { return value; }
+  function probeWrite(next) { value = next; }
+  let reached = 0, readsRejected = 0, writesRejected = 0;
+  for (let i = cut; i < n; i++) {
+    try { probeRead(); } catch (error) { if (error instanceof ReferenceError) readsRejected++; }
+    try { probeWrite(i); } catch (error) { if (error instanceof ReferenceError) writesRejected++; }
+  }
+  let value = 5;
+  for (let i = 0; i < cut; i++) {
+    reached += probeRead();
+    probeWrite(i);
+  }
+  return [reached, value, readsRejected, writesRejected];
+}
+export function run(mode, n) {
+  return probe(n, mode === "miss" ? 0 : mode === "initialize" ? n / 2 : n);
+}`,
+		runs: [
+			{
+				mode: "hit",
+				calls: {
+					"runtime.readContext": noSlowPath,
+					"runtime.assignContext": noSlowPath,
+					throwUninitialized: noSlowPath,
+				},
+			},
+			{
+				mode: "miss",
+				calls: { throwUninitialized: [2 * iterations, 2 * iterations + warmup] },
+			},
+			{ mode: "initialize", calls: { throwUninitialized: everyTime } },
+		],
+	},
+	{
+		name: "captured slot updates survive collecting calls",
+		source: `
+function make(start) {
+  let value = start;
+  return function probeCapture(n, next) {
+    let count = 0;
+    for (let i = 0; i < n; i++) {
+      const current = next(i);
+      if (value !== current) count++;
+      value = current;
+    }
+    return [count, value];
+  };
+}
+export function run(mode, n) {
+  const update = make(0);
+  if (mode === "hit") return update(n, (i) => i);
+  return update(n, (i) => mode === "change" && i < n / 2 ? i : { i });
+}`,
+		runs: [
+			{
+				mode: "hit",
+				calls: { captureStore: noSlowPath, "runtime.assignContext": noSlowPath },
+			},
+			{
+				mode: "stress",
+				env: { MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" },
+				calls: { captureStore: [iterations * 0.9, iterations] },
+			},
+			{
+				mode: "change",
+				env: { MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" },
+				calls: { captureStore: [half * 0.9, half] },
+			},
+		],
+	},
+	...["rest", "arguments"].map((kind): PathRow => ({
+		name: `fixed ${kind} reads from the vector and short calls`,
+		source: `
+function probeRead(first, ${kind === "rest" ? "...tail" : "second"}) {
+  return ${kind === "rest" ? "tail" : "arguments"}[${kind === "rest" ? "1" : "2"}];
+}
+export function run(mode, n) {
+  const many = [1, 2, 3], few = [1];
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    const args = mode === "miss" || mode === "change" && i >= n / 2 ? few : many;
+    total += Reflect.apply(probeRead, null, args) ?? 7;
+  }
+  return total;
+}`,
+		runs: guarded(kind === "rest" ? "array" : "runtime.argumentsObject"),
+	})),
+];
+
+const calls: ReadonlyArray<PathRow> = [
+	{
+		name: "guarded method call after a known method is replaced",
+		source: `
+class Good {
+  method(at) { return at * 2 + this.first; }
+  constructor() { this.first = 19; }
+}
+const receiver = new Good();
+function probe(n, cut, change) {
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    if (i === cut) change();
+    total += receiver.method(i);
+  }
+  return total;
+}
+export function run(mode, n) {
+  const change = () => Object.defineProperty(Good.prototype, "method", {
+    value(i) { return this.first - i; }
+  });
+  return probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : -1, change);
+}`,
+		runs: guarded("callLoaded"),
+	},
+	{
+		name: "direct calls to a private entry with mixed arguments",
+		source: `
+function probeMix(a, record, b, text) {
+  return (a - b) * 2 - +record.touch() - +text.length;
+}
+function probe(n, record, text) {
+  let total = 0;
+  for (let i = 0; i < n; i++) total -= probeMix(i * 0.125 + 1, record, i / n, text);
+  return total;
+}
+function adjust(a, b, record, text) { return probeMix(+a, record, +b, text) - 1; }
+export function run(mode, n) {
+  let gets = 0;
+  const record = { get touch() { gets++; return () => 9; } };
+  if (mode === "hit") return [probe(n, record, "cedar"), adjust(n, n / 2, record, "cedar"), gets];
+  return [Reflect.apply(probeMix, null, [0.5, record, 0.25, "cedar"]), gets];
+}`,
+		runs: [
+			{
+				mode: "hit",
+				calls: {
+					call: noSlowPath,
+					callLoaded: noSlowPath,
+					"private.getNamed": everyTime,
+					getNamed: noSlowPath,
+				},
+			},
+			{
+				mode: "public",
+				calls: { "private.getNamed": noSlowPath, getNamed: [1, warmup] },
+			},
+		],
+	},
+	...["sort", "reduce", "indexed reduce"].map((kind): PathRow => ({
+		name: `C numeric and boxed callback for ${kind}`,
+		source: `
+export function run(mode, n) {
+  let gets = 0;
+  const observer = { get reading() { gets++; return 0; } };
+  const items = [];
+  for (let i = 0; i < n; i++) {
+    const value = mode === "throw" && i === n / 2 ? -17 : n - i;
+    const boxed = mode === "miss" || mode === "change" && i >= n / 2;
+    items.push(boxed ? { valueOf() { return value; } } : value);
+  }
+  const callback = function probeCallback(a, b${kind === "indexed reduce" ? ", at" : ""}) {
+    observer.reading;
+    ${kind === "sort" ? "" : "if (b === -17) throw 17;"}
+    return ${kind === "sort" ? "a - b" : kind === "reduce" ? "a - -b" : "a - -b - at * 0.125"};
+  };
+  try {
+    ${
+			kind === "sort"
+				? "items.sort(callback); return items.map(Number);"
+				: 'const result = mode === "right" ? items.reduceRight(callback, 0) : items.reduce(callback, 0); return [result, gets];'
+		}
+  } catch (error) {
+    return [error, ${kind === "sort" ? "true" : "gets"}];
+  }
+}`,
+		runs:
+			kind === "sort"
+				? [
+						{
+							mode: "hit",
+							calls: {
+								"private.getNamed": [iterations - 1, iterations * 2],
+								getNamed: noSlowPath,
+							},
+						},
+						{
+							mode: "miss",
+							calls: {
+								"private.getNamed": noSlowPath,
+								getNamed: [iterations - 1, iterations * 2],
+							},
+						},
+						{
+							mode: "change",
+							calls: {
+								"private.getNamed": [half - 1, half + warmup],
+								getNamed: [half, iterations],
+							},
+						},
+					]
+				: [
+						{
+							mode: "hit",
+							calls: { "private.getNamed": everyTime, getNamed: noSlowPath },
+						},
+						{
+							mode: "right",
+							calls: { "private.getNamed": everyTime, getNamed: noSlowPath },
+						},
+						{
+							mode: "miss",
+							calls: { "private.getNamed": noSlowPath, getNamed: everyTime },
+						},
+						{
+							mode: "change",
+							calls: { "private.getNamed": afterChange, getNamed: afterChange },
+						},
+						{
+							mode: "throw",
+							calls: {
+								"private.getNamed": [half, half + warmup],
+								"private.throw": [1, 1],
+								getNamed: noSlowPath,
+							},
+						},
+					],
+	})),
+];
+
+const pollEnvironment = { MAL_INLINE_TEST_REQUEST_POLL: "1", MAL_GC_VERIFY: "1" };
+const stackPaths: ReadonlyArray<PathRow> = [
+	...["entry", "loop", "return"].map((kind): PathRow => ({
+		name: `a pending safepoint at the ${kind} poll`,
+		source: `
+${
+	kind === "entry"
+		? `
+function probeEntry(n) {
+  const a = n * 0.125, b = 2 * a - n, c = n * b, d = c - a;
+  return a * d - n + c / (n - a) + b * c;
+}
+function probeRequest(n, marker) {
+  const note = marker.note;
+  return probeEntry(n) + note;
+}`
+		: kind === "loop"
+			? `
+function probeRequest(n, marker) {
+  let scaled = n * 0.25 + 0.5;
+  for (let i = 0; i < n; i++) {
+    scaled = scaled * 1.0001 + i;
+    if (i === 17) scaled += +marker.note;
+  }
+  return scaled;
+}`
+			: `
+function probeRequest(n, marker, prepare) {
+  if (prepare(n)) return marker.note;
+  return n;
+}`
+}
+export function run(mode, n) {
+  const note = ${kind === "return" ? "{ kept: n * 0.25 + 0.5 }" : "7"};
+  const marker = { get note() { return note; } };
+  return ${kind === "return" ? "Reflect.apply(probeRequest, null, [n, marker, (value) => value]);" : "probeRequest(n, marker);"}
+}`,
+		runs: [
+			{ mode: "clear", calls: { enter: [0, 0], leave: [0, 0] } },
+			{
+				mode: "pending",
+				env: pollEnvironment,
+				calls: kind === "return" ? { leave: [1, warmup] } : { enter: [1, warmup] },
+			},
+		],
+	})),
+	...([undefined, true] as const).map((preciseRoots): PathRow => ({
+		name: `throwing named misses and ${preciseRoots ? "precise" : "conservative"} roots`,
+		...(preciseRoots ? { pack: "precise" as const } : {}),
+		source: `
+function probeRead(receiver, i) {
+  const kept = { label: "crane", numbers: [1, 2, 3, i] };
+  const first = receiver.a + receiver.b + receiver.c;
+  const second = receiver.d + receiver.e + receiver.f;
+  return [first + second, kept];
+}
+function probe(n, receiver) {
+  let total = 0, caught = 0, last;
+  for (let i = 0; i < n; i++) {
+    try {
+      const [sum, kept] = probeRead(receiver, i);
+      total += sum + kept.numbers[3];
+      last = kept;
+    } catch (error) { if (error === "broken") caught++; }
+  }
+  return [total, caught, last];
+}
+export function run(mode, n) {
+  let reads = 0;
+  const receiver = mode === "hit" ? { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6 }
+    : new Proxy({}, { get(_, key) {
+        reads++;
+        if (mode === "throw" && key === "d") throw "broken";
+        const garbage = { key, values: [17, 19, 23] };
+        return garbage.key.charCodeAt(0) + garbage.values[1];
+      } });
+  return [probe(n, receiver), reads];
+}`,
+		runs: [
+			{ mode: "hit", calls: { getNamed: [0, warmup + 6] } },
+			{ mode: "miss", calls: { getNamed: [6 * iterations, 6 * iterations + warmup] } },
+			{
+				mode: "throw",
+				env: { MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1", MAL_GC_AT_EXIT: "1" },
+				calls: { getNamed: [4 * iterations, 4 * iterations + warmup], catch: everyTime },
+			},
+		],
+	})),
+	{
+		name: "await and rejected resumes preserve live values",
+		source: `
+async function probe(n, reject) {
+  const kept = { values: [17, 19, 23] };
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    try {
+      total += await (reject && i % 2 === 0 ? Promise.reject(i) : i) + kept.values[1];
+    } catch (error) { total -= error; }
+  }
+  return [total, kept];
+}
+export function run(mode, n) { return probe(n, mode === "reject"); }`,
+		runs: [
+			{
+				mode: "resolve",
+				calls: { await: everyTime, resume: everyTime, catch: noSlowPath },
+			},
+			{
+				mode: "reject",
+				calls: { await: everyTime, resume: everyTime, catch: afterChange },
+			},
+		],
+	},
+	{
+		name: "generator yield, throw into a suspended frame and completion",
+		source: `
+function* probe(n) {
+  const kept = { values: [17, 19, 23] };
+  for (let i = 0; i < n; i++) {
+    try { yield kept.values[1] + i; }
+    catch (error) { yield error; }
+  }
+  return kept;
+}
+export function run(mode, n) {
+  const iterator = probe(n);
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    total += iterator.next().value;
+    if (mode === "throw" && i === n / 2) total += iterator.throw(47).value;
+  }
+  return [total, iterator.next()];
+}`,
+		runs: [
+			{
+				mode: "resume",
+				calls: {
+					await: everyTime,
+					resume: everyTime,
+					generatorComplete: [1, 1],
+					catch: noSlowPath,
+				},
+			},
+			{
+				mode: "throw",
+				calls: {
+					await: [iterations + 2, iterations + warmup],
+					resume: [iterations + 2, iterations + warmup],
+					generatorComplete: [1, 1],
+				},
+			},
+		],
+	},
+];
+
+const prototypePaths: ReadonlyArray<PathRow> = [
+	{
+		name: "inherited Array method after a custom prototype changes",
+		source: `
+function probe(n, cut, list, expected, change) {
+  let hits = 0;
+  for (let i = 0; i < n; i++) {
+    if (i === cut) change();
+    if (list.pop === expected) hits++;
+  }
+  return hits;
+}
+export function run(mode, n) {
+  const list = [13];
+  const proto = { pop() { return 11; } };
+  Object.setPrototypeOf(list, proto);
+  const expected = proto.pop;
+  let gets = 0;
+  const change = () => Object.defineProperty(proto, "pop", {
+    get() { gets++; return () => 17; },
+  });
+  const result = probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : -1,
+    list, expected, change);
+  return [result, gets];
+}`,
+		runs: guarded("getNamed"),
+	},
+	{
+		name: "watched Array method after its intrinsic prototype changes",
+		pack: "mutable",
+		source: `
+function probe(n, cut, list, expected, change) {
+  let hits = 0;
+  for (let i = 0; i < n; i++) {
+    if (i === cut) change();
+    if (list.pop === expected) hits++;
+  }
+  return hits;
+}
+export function run(mode, n) {
+  const list = [13];
+  const descriptor = Object.getOwnPropertyDescriptor(Array.prototype, "pop");
+  const expected = descriptor.value;
+  let gets = 0;
+  const change = () => Object.defineProperty(Array.prototype, "pop", {
+    get() { gets++; return () => 17; },
+  });
+  let result;
+  try {
+    result = probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : -1,
+      list, expected, change);
+  } finally { Object.defineProperty(Array.prototype, "pop", descriptor); }
+  return [result, gets];
+}`,
+		runs: guarded("getNamed"),
+	},
+	{
+		name: "watched Math member after its value becomes an accessor",
+		pack: "mutable",
+		source: `
+function probe(n, cut, expected, change) {
+  let hits = 0;
+  for (let i = 0; i < n; i++) {
+    if (i === cut) change();
+    if (Math.max === expected) hits++;
+  }
+  return hits;
+}
+export function run(mode, n) {
+  const descriptor = Object.getOwnPropertyDescriptor(Math, "max");
+  let gets = 0;
+  const change = () => Object.defineProperty(Math, "max", {
+    get() { gets++; return () => 17; },
+  });
+  let result;
+  try { result = probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : -1,
+    descriptor.value, change); }
+  finally { Object.defineProperty(Math, "max", descriptor); }
+  return [result, gets];
+}`,
+		runs: guarded("getNamed"),
+	},
+	{
+		name: "Math falls back after watched primordials change",
+		pack: "mutable",
+		source: `
+function probe(n, cut, change) {
+  const totals = [0, 0, 0, 0, 0, 0, 0, 0];
+  for (let i = 0; i < n; i++) {
+    if (i === cut) change();
+    const x = i * 0.125 + 0.5;
+    ${mathNames.map((name, index) => `totals[${index}] += Math.${name}(x${name === "min" || name === "max" ? ", 0.5" : ""});`).join("\n    ")}
+  }
+  return totals;
+}
+export function run(mode, n) {
+  const names = ${JSON.stringify(mathNames)};
+  const original = names.map((name) => Math[name]);
+  const change = () => {
+    for (let i = 0; i < names.length; i++) Math[names[i]] = (value) => value + i;
+  };
+  try { return probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : -1, change); }
+  finally { for (let i = 0; i < names.length; i++) Math[names[i]] = original[i]; }
+}`,
+		runs: [
+			{
+				mode: "hit",
+				calls: { callMethod: noSlowPath, global: noSlowPath, getNamed: noSlowPath },
+			},
+			{
+				mode: "miss",
+				calls: {
+					callMethod: [
+						mathNames.length * iterations,
+						mathNames.length * iterations + warmup,
+					],
+				},
+			},
+			{
+				mode: "change",
+				calls: {
+					callMethod: [mathNames.length * half, mathNames.length * half + warmup],
+				},
+			},
+		],
+	},
+];
+
+const numericEdges: ReadonlyArray<PathRow> = [
+	arithmetic(
+		"division with signed zeros, infinities and zero divisors",
+		"x / c",
+		`[
+		mode === "negative-zero" ? -0 : mode === "infinite" ? Infinity : 17,
+		null, mode === "zero-divisor" ? -0 : 2, 8.5
+	]`,
+		["negative-zero", "infinite", "zero-divisor", "int32"].map((mode) => ({
+			mode,
+			calls: { binary: noSlowPath },
+		})),
+	),
+	arithmetic(
+		"remainder by a power of two preserves a negative zero",
+		"x % 8",
+		"[-16, 1, 0, 0]",
+		[{ mode: "hit", calls: { binary: noSlowPath } }],
+	),
+	arithmetic(
+		"remainder with minimum int32 and int64 dividends",
+		"x % c",
+		`[
+		mode === "int32" ? -(2 ** 31) : -(2 ** 63), 0, mode === "other" ? 9 : -1, 0
+	]`,
+		["int32", "int64", "other"].map((mode) => ({ mode, calls: { binary: noSlowPath } })),
+	),
+	arithmetic(
+		"remainder exits for nonintegral and out-of-range Numbers",
+		"x % c",
+		`[
+		mode === "range" ? 2 ** 63 : 15, 15.5, 7, 1
+	]`,
+		[
+			{ mode: "change", calls: { binary: afterChange } },
+			{ mode: "range", calls: { binary: everyTime } },
+		],
+	),
+	{
+		name: "ToInt32 wraps Numbers across both conversion ranges",
+		source: `
+function probe(n, values, coerce) {
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    const value = values[i & 15];
+    total = (total * 31) ^ ((i < coerce ? value : String(value)) | 0);
+  }
+  return total;
+}
+export function run(mode, n) {
+  const values = [0, -0, -1.5, 2 ** 31, 2 ** 32 - 1, -(2 ** 32) - 9,
+    (2 ** 63) + 2048, -(2 ** 63) - 2048, 2 ** 72, -(2 ** 72), NaN,
+    Infinity, -Infinity, 4294967297.25, 2 ** 53, -3.25];
+  return probe(n, values, mode === "miss" ? 0 : mode === "change" ? n / 2 : n);
+}`,
+		runs: guarded("binary"),
+	},
+	{
+		name: "truthiness with numeric, immediate and boxed inputs",
+		source: `
+function probe(n, cut, values, other) {
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    const value = (i < cut ? values : other)[i & 7];
+    if (value) total += (i & 7) + 1;
+  }
+  return total;
+}
+export function run(mode, n) {
+  return probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : n,
+    [2, -0, 0, NaN, 0.125, true, undefined, null], ["", "crane", "", "t", "0", "", "", "x"]);
+}`,
+		runs: guarded("toBoolean"),
+	},
+	{
+		name: "live int32, double and boxed values across arithmetic exits",
+		source: `
+function probe(n, cut, start, other) {
+  let value = start | 0, integer = 77, double = 0.5;
+  const kept = { label: "crane", numbers: [1, 2, 3] };
+  let before;
+  for (let i = 0; i < n; i++) {
+    if (i === cut) before = value;
+    value += i < cut ? 3 : other;
+    integer = (integer + i * 31) | 0;
+    double = double * 1.0001 + i / n;
+  }
+  return [before, value, integer, double, kept];
+}
+export function run(mode, n) {
+  const start = mode === "small" ? 11 : 2147483500;
+  return probe(n, mode === "boxed" ? n / 2 : n, start, "x");
+}`,
+		runs: [
+			{ mode: "small", calls: { binary: noSlowPath } },
+			{ mode: "overflow", calls: { binary: noSlowPath } },
+			{ mode: "boxed", calls: { binary: afterChange } },
+		],
+	},
+];
+
+const rows = [
+	...numeric,
+	...numericEdges,
+	...fields,
+	...lengths,
+	...caches,
+	...collectionPaths,
+	typed,
+	...math,
+	...bindings,
+	...calls,
+	...stackPaths,
+	...prototypePaths,
+];
+const hostMacho = process.platform === "darwin" && process.arch === "arm64";
+const hostLinux = process.platform === "linux" && process.arch === "x64";
+
+function execute(command: string, args: ReadonlyArray<string>, env?: NodeJS.ProcessEnv) {
+	const { error, status, stdout, stderr } = spawnSync(command, args, {
+		encoding: "utf8",
+		timeout: 5_000,
+		...(env === undefined ? {} : { env: { ...process.env, ...env } }),
+	});
+	if (error !== undefined) throw error;
+	expect(status, stderr).toBe(0);
+	return { stdout, stderr };
+}
+
+describe.skipIf(!hostMacho && !hostLinux)("native inline paths", () => {
+	let directory: string;
+	const harnesses: Array<ProgramHarness> = [];
+	let extra: ReadonlyArray<string>;
+
+	beforeAll(() => {
+		directory = mkdtempSync(path.join(tmpdir(), "mal-inline-paths-"));
+		extra = helperCountObjects(directory, hostMacho);
+	});
+
+	function buildFor(group: PathRow["pack"]) {
+		const pack = readPack(
+			group === "mutable"
+				? prepareHostPack({ primordials: "mutable" }).packJson
+				: preparedPack(),
+		);
+		const harness = new ProgramHarness(pack);
+		harnesses.push(harness);
+		const files = new Map<string, string>();
+		const imports: Array<string> = [];
+		const cases: Array<string> = [];
+		for (const [index, row] of rows.entries()) {
+			if (row.pack !== group) continue;
+			const id = `row-${index}.mjs`;
+			files.set(id, row.source);
+			imports.push(`import { run as row${index} } from "./${id}";`);
+			cases.push(`case "${index}": result = await row${index}(mode, n, arg); break;`);
+		}
+		const entry = `${group ?? "main"}.mjs`;
+		files.set(
+			entry,
+			`
+${imports.join("\n")}
+const [, , row, mode, size, arg] = process.argv;
+const n = Number(size);
+let result;
+switch (row) { ${cases.join("\n")} }
+console.log(JSON.stringify(result, (_, value) => {
+  if (value === undefined) return "undefined";
+  if (typeof value === "bigint") return String(value) + "n";
+  if (Object.is(value, -0)) return "-0";
+  if (typeof value === "number" && !Number.isFinite(value)) return String(value);
+  return value;
+}));
+`,
+		);
+		for (const [name, source] of files) writeFileSync(path.join(directory, name), source);
+		return {
+			node: path.join(directory, entry),
+			native: harness.build(files, entry, extra, {
+				...(group === "precise" ? { preciseRoots: true } : {}),
+				mapFamily(object, family) {
+					const name = family.entry?.family ?? family.name;
+					if (!/(?:^|[/<])probe/.test(name)) return object;
+					return redirectHelpers(
+						object,
+						hostMacho,
+						name.startsWith("probeRequest")
+							? "poll"
+							: family.entry?.signature === undefined
+								? "ordinary"
+								: "private",
+					);
+				},
+			}).executable,
+		};
+	}
+
+	afterAll(() => {
+		for (const harness of harnesses) harness.dispose();
+		if (directory !== undefined) rmSync(directory, { recursive: true, force: true });
+	});
+
+	for (const group of new Set(rows.map(({ pack }) => pack))) {
+		describe(group === undefined ? "default pack" : `${group} pack`, () => {
+			let build: ReturnType<typeof buildFor>;
+			beforeAll(() => {
+				build = buildFor(group);
+			}, 120_000);
+			for (const [index, row] of rows.entries()) {
+				if (row.pack !== group) continue;
+				for (const run of row.runs) {
+					test(
+						[row.name, run.mode, ...(run.args ?? [])].join(" / "),
+						() => {
+							const args = [
+								String(index),
+								run.mode,
+								String(iterations),
+								...(run.args ?? []),
+							];
+							const expected = execute(process.execPath, [build.node, ...args]);
+							const actual = execute(build.native, args, run.env);
+							const counts = readHelperCounts(actual.stderr);
+							const report = process.env.MALIGATOR_PATH_COUNTS;
+							if (report !== undefined) {
+								const record = {
+									path: row.name,
+									mode: run.mode,
+									args: run.args,
+									agreesWithNode: actual.stdout === expected.stdout,
+									counts: Object.fromEntries(
+										[...counts].filter(
+											([key, count]) => count !== 0 || Object.hasOwn(run.calls, key),
+										),
+									),
+								};
+								appendFileSync(report, `${JSON.stringify(record)}\n`);
+							}
+							expect(actual.stdout).toBe(expected.stdout);
+							for (const [helper, [min, max]] of Object.entries(run.calls)) {
+								const count = counts.get(helper as HelperCounter)!;
+								expect(
+									count >= min && count <= max,
+									`${row.name} / ${run.mode}: ${helper} called ${count} times (expected ${min} to ${max} for ${iterations} iterations)`,
+								).toBe(true);
+							}
+						},
+						15_000,
+					);
+				}
+			}
+		});
+	}
+});

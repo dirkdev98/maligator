@@ -30,6 +30,7 @@ tests/linux-pack.test.ts
 tests/poc/two-function.test.ts
 tests/poc/portable.test.ts
 tests/compiler/cli-language.test.ts
+tests/compiler/inline-paths.test.ts
 tests/compiler/allocation-differential.test.ts
 tests/compiler/long-bodies.test.ts
 tests/poc/regalloc-fuzz.test.ts
