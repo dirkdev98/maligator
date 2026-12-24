@@ -27,6 +27,7 @@ const librarySources = embedDirectory("..", {
 		"workers/**",
 		"testing/package.json",
 		"testing/node-test.ts",
+		"testing/node-test-surface.generated.ts",
 		"testing/runtime.mjs",
 	],
 });

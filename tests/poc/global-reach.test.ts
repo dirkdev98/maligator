@@ -281,7 +281,7 @@ describe.skipIf(!buildsNative)("what a program links of the global object", () =
 		["a number", locale("(1234)"), ["toLocaleString", "en-GB"], "1,234"],
 		["a BigInt", locale("(1234n)"), ["toLocaleString", "en-GB"], "1,234"],
 		["a string", locale(`"a"`), ["localeCompare", "B"], "-1"],
-		["a Date", locale("new Date(0)"), ["toLocaleDateString", "en-GB"], "1 Jan 1970"],
+		["a Date", locale("new Date(0)"), ["toLocaleDateString", "en-GB"], "01/01/1970"],
 		[
 			"a Temporal.Duration",
 			locale(`Temporal.Duration.from("PT1H2M")`),
@@ -292,7 +292,7 @@ describe.skipIf(!buildsNative)("what a program links of the global object", () =
 			"an array",
 			locale("[1234, new Date(0)]"),
 			["toLocaleString", "en-GB"],
-			"1,234,Jan 1, 1970, 12:00:00\u202fAM",
+			"1,234,01/01/1970, 00:00:00",
 		],
 		[
 			"a binding of another module",
