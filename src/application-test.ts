@@ -14,6 +14,7 @@ import {
 	ApplicationBuildError,
 	applicationTarget,
 	locatePack,
+	printApplicationBuildSummary,
 	residentStore,
 	WatchedFfi,
 	withApplicationBuildErrors,
@@ -347,7 +348,7 @@ export async function runApplicationTests(request: TestRequest): Promise<number>
 				build({ ...product.options, schedule }, undefined, session),
 			),
 		);
-		if (command.verbose) report(`${outcome.mode}: ${outcome.product.path}`);
+		printApplicationBuildSummary(command, outcome, report);
 		probe?.onBuilt(outcome.product.path, session?.stored?.head.observations ?? []);
 		return { executable: outcome.product.path, resultFile: product.resultFile };
 	};

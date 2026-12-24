@@ -1,8 +1,9 @@
 /**
  * Exercises an installed CLI the way a user's machine runs it: a native executable with
  * the runtime packs beside it, no checkout, no `MALIGATOR_*` overrides, and no Node.js or
- * compiler on PATH, or the npm launcher in front of it with only Node.js there. `tests/poc/installed-cli.test.ts` covers what such a CLI builds; this
- * covers its other commands, its resident sessions, large inputs, and what it leaves behind.
+ * compiler on PATH, or the npm launcher in front of it with only Node.js there.
+ * `tests/poc/installed-cli.test.ts` covers what such a CLI builds; this covers its other
+ * commands, its resident sessions, large inputs, and what it leaves behind.
  */
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -103,11 +104,12 @@ function maligator(
 	args: ReadonlyArray<string>,
 	status = 0,
 	timeout = COMMAND_TIMEOUT_MS,
+	variables: NodeJS.ProcessEnv = {},
 ) {
 	const startedAt = performance.now();
 	const result = spawnSync(cli, args, {
 		cwd,
-		env: environment,
+		env: { ...environment, ...variables },
 		encoding: "utf8",
 		timeout,
 		killSignal: "SIGKILL",
@@ -209,11 +211,17 @@ process.exitCode = words.length;
 	const words = ["alpha", "two words", "--flag"];
 	const run = maligator(directory, ["run", "--", ...words], words.length);
 	assert.deepEqual(JSON.parse(run.stdout), words);
+
+	const existing = project("existing app", { "index.ts": 'console.log("mine");\n' });
+	maligator(existing, ["init"]);
+	assert.equal(existsSync(path.join(existing, "src")), false);
+	assert.equal(maligator(existing, ["run"]).stdout, "mine\n");
 }
 
 /**
  * A config that imports a file and reads the environment runs as a program of its own,
- * without eval in the CLI or the helper package in `node_modules`, printing to stderr.
+ * without eval in the CLI or the helper package in `node_modules`, printing to stderr. So
+ * does a plain object beside an import with an effect, and one that throws stops the command.
  */
 function checkComputedConfig(): void {
 	const directory = project("computed config", {
@@ -225,16 +233,84 @@ export default defineBuild({ entry, outputName: "greeter" });
 		"config/entry.ts": 'export const entry: string = ["main", "mts"].join(".");\n',
 		"main.mts": 'console.log("greeting");\n',
 	});
-	const run = spawnSync(cli, ["run"], {
-		cwd: directory,
-		env: { ...environment, APP_GREETING: "hello" },
-		encoding: "utf8",
-		timeout: COMMAND_TIMEOUT_MS,
-		killSignal: "SIGKILL",
+	const run = maligator(directory, ["run"], 0, COMMAND_TIMEOUT_MS, {
+		APP_GREETING: "hello",
 	});
-	assert.equal(run.status, 0, run.stderr);
 	assert.equal(run.stdout, "greeting\n");
 	assert.match(run.stderr, /^config read hello$/m);
+
+	const config = (text: string) =>
+		writeFileSync(path.join(directory, "maligator.build.ts"), text);
+	writeFileSync(
+		path.join(directory, "config/mark.ts"),
+		'import { writeFileSync } from "node:fs";\nwriteFileSync("marked", "");\n',
+	);
+	config('import "./config/mark.ts";\nexport default { entry: "main.mts" };\n');
+	assert.equal(maligator(directory, ["run"]).stdout, "greeting\n");
+	assert.ok(
+		existsSync(path.join(directory, "marked")),
+		"the config's import did not run",
+	);
+
+	config('const region = undefined;\nif (!region) throw new Error("set a region");\n');
+	const failed = maligator(directory, ["run"], 1);
+	assert.equal(failed.stdout, "");
+	assert.match(failed.stderr, /set a region/);
+	assert.match(failed.stderr, /maligator\.build\.ts:2:/);
+}
+
+/**
+ * With nothing changed, a command finds its program again without reading a source,
+ * starting a helper or linking. The config still runs, and so does every selected test.
+ */
+async function checkCacheHits(): Promise<void> {
+	const directory = project("cache hits", {
+		"maligator.build.ts": `import { entry } from "./entry.ts";
+console.log("config read " + process.env.APP_GREETING);
+export default { entry };
+`,
+		"entry.ts": 'export const entry: string = ["main", "mts"].join(".");\n',
+		"name.mts": 'export const name: string = "hit";\n',
+		"main.mts": 'import { name } from "./name.mts";\nconsole.log(name);\n',
+		...Object.fromEntries(
+			["first", "second"].map((test) => [
+				`${test}.test.mts`,
+				`import { appendFileSync } from "node:fs";
+import { expect, test } from "maligator:test";
+import { name } from "./name.mts";
+test("${test}", () => {
+	appendFileSync("tested.txt", "${test} ");
+	expect(name).toBe("hit");
+});
+`,
+			]),
+		),
+	});
+	const repeat = async (command: string, stdout: RegExp) => {
+		let programs = "";
+		for (const round of ["one", "two", "three"]) {
+			const args = [command, "--verbose"];
+			const ran = maligator(directory, args, 0, COMMAND_TIMEOUT_MS, {
+				APP_GREETING: round,
+			});
+			assert.match(ran.stdout, stdout);
+			assert.match(ran.stderr, new RegExp(`^config read ${round}$`, "m"));
+			programs = (ran.stderr.match(/^\w+: .* source bytes read.*$/gm) ?? []).join("\n");
+			// The time of a file that was only just written, which includes the entry that
+			// `test` generates, can't vouch for what it holds, so the next build reads it.
+			if (round === "one") await sleep(400);
+		}
+		assert.match(
+			programs,
+			/^unchanged: .*\(0 source bytes read, 0 compiler helpers, 0 links\)$/,
+		);
+	};
+	await repeat("run", /^hit$/m);
+	await repeat("test", /^2 passed, 0 failed in /m);
+	assert.deepEqual(
+		readFileSync(path.join(directory, "tested.txt"), "utf8").trim().split(" ").sort(),
+		["first", "first", "first", "second", "second", "second"],
+	);
 }
 
 /** Starts `maligator run`, and gives `use` its process and what it wrote so far. */
@@ -393,6 +469,64 @@ createServer().listen(0, "127.0.0.1", () => console.log("SERVING " + process.pid
 	}
 }
 
+/** Ctrl-C in a terminal, which gives the signal to every process there itself. */
+async function checkTerminal(): Promise<void> {
+	const directory = project("terminal", {
+		"main.mts": `let signals = 0;
+process.on("SIGINT", () => {
+	if (++signals === 1)
+		setTimeout(() => {
+			console.log("ENDED after " + signals);
+			process.exit();
+		}, 300);
+});
+process.on("SIGTERM", () => console.log("TERMINATED"));
+setInterval(() => {}, 1000);
+console.log("PROGRAM " + process.pid);
+`,
+	});
+	for (const command of ["run", "dev"]) {
+		const args = [command, "main.mts"];
+		// `script` runs a command in a terminal of its own and types there what it reads,
+		// from a pipe: on macOS it refuses the socket that Node.js gives a child.
+		const script =
+			process.platform === "darwin"
+				? '/usr/bin/script -q /dev/null "$0" "$@"'
+				: `/usr/bin/script -qec "'$0' $*" /dev/null`;
+		const terminal = spawn("/bin/sh", ["-c", `/bin/cat | ${script}`, cli, ...args], {
+			cwd: directory,
+			env: { ...environment, SHELL: "/bin/sh" },
+			stdio: ["pipe", "pipe", "inherit"],
+			detached: true,
+		});
+		let output = "";
+		terminal.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+			output += chunk;
+		});
+		const closed = once(terminal, "close");
+		try {
+			await until(
+				"the program",
+				() => output,
+				(text) => /PROGRAM \d+/.test(text),
+			);
+			terminal.stdin.end("\u0003");
+			await Promise.race([
+				closed,
+				sleep(COMMAND_TIMEOUT_MS / 10, undefined, { ref: false }).then(() => {
+					throw new Error(`Ctrl-C did not end 'maligator ${command}':\n${output}`);
+				}),
+			]);
+		} finally {
+			if (terminal.exitCode === null) process.kill(-terminal.pid!, "SIGKILL");
+		}
+		assert.match(output, /ENDED after 1\r?\n/);
+		assert.doesNotMatch(output, /TERMINATED/);
+		const program = Number(/PROGRAM (\d+)/.exec(output)![1]);
+		assert.equal(alive(program), false, `the program outlived 'maligator ${command}'`);
+	}
+}
+
 /** What does not compile starts nothing, also with an earlier program in the cache. */
 function checkFailedRun(): void {
 	const directory = project("failed run", { "main.mts": 'console.log("first");\n' });
@@ -512,13 +646,23 @@ server.listen(0, "127.0.0.1", () => {
 });
 `,
 		"revision.mts": "export const revision: number = 1;\n",
+		"revision.test.mts": `import { test } from "maligator:test";
+import { revision } from "./revision.mts";
+test("sees the source", () => console.log("tested " + revision));
+`,
 		"added/ten.txt": "10",
 	});
+	const tests = (revision: number) => {
+		const { stdout } = maligator(directory, ["test"]);
+		assert.match(stdout, new RegExp(`^tested ${revision}$`, "m"));
+		assert.match(stdout, /^1 passed, 0 failed in /m);
+	};
 	const edit = (source: string) =>
 		writeFileSync(path.join(directory, "revision.mts"), source);
 	let application = 0;
 	const session = async (session: ReturnType<typeof startDevelopmentDriver>) => {
 		await session.waitForRevision(11);
+		tests(1);
 		edit("export const revision: number = ;\n");
 		await until(
 			"the syntax error",
@@ -527,6 +671,7 @@ server.listen(0, "127.0.0.1", () => {
 		);
 		await session.waitForRevision(11);
 		edit("export const revision: number = 2;\n");
+		tests(2);
 		await session.waitForRevision(12);
 		edit("export const revision: number = 1;\n");
 		await session.waitForRevision(11);
@@ -727,6 +872,10 @@ test("${name}", () => {
 		await generation("passed");
 		assert.match(session.stdout, /stable 1 call 1/);
 
+		// The report of the generation before is no answer for a file that ends early.
+		writeFileSync(path.join(directory, "changing.test.mts"), "process.exit(0);\n");
+		await generation("failed");
+
 		writeFileSync(
 			path.join(directory, "changing.test.mts"),
 			`import { test } from "maligator:test";
@@ -787,7 +936,7 @@ test("loads the large module", () => expect(operationCount).toBe(3000));
 			0,
 			LARGE_TIMEOUT_MS,
 		);
-		const helpers = Number(/\((\d+) compiler helpers\)/.exec(stderr)?.[1]);
+		const helpers = Number(/(\d+) compiler helpers/.exec(stderr)?.[1]);
 		assert.equal(helpers > 0, jobs > 1, stderr);
 		return readFileSync(stdout.trim());
 	});
@@ -819,8 +968,13 @@ function checkLeftovers(): void {
 const checks: ReadonlyArray<NamedCheck> = [
 	["runs without Node.js, a compiler or a runtime compiler of its own", checkExecutable],
 	["creates a starter project and runs it with arguments", checkStarterProject],
-	["runs a config that imports a file and reads the environment", checkComputedConfig],
+	[
+		"runs a config that computes, imports, reads the environment or throws",
+		checkComputedConfig,
+	],
+	["reads, compiles and links nothing when nothing changed", checkCacheHits],
 	["becomes the application that it runs", checkRunProcess],
+	["gives a program Ctrl-C from its terminal once", checkTerminal],
 	["starts nothing when the application does not compile", checkFailedRun],
 	["ends an interrupted run while it builds and while it runs", checkInterruptedRun],
 	["runs programs at the same time, across an edit and a prune", checkConcurrentRuns],

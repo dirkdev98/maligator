@@ -166,7 +166,7 @@ describe.skipIf(!buildsNative)("maligator application commands", () => {
 				const args = ["build", entry, "--verbose", "--no-cache", ...options];
 				const result = maligator(root, args, isolatedCache());
 				expect(result.status, result.stderr).toBe(0);
-				return Number(/\((\d+) compiler helpers\)/.exec(result.stderr)?.[1]);
+				return Number(/(\d+) compiler helpers/.exec(result.stderr)?.[1]);
 			};
 			expect(helpers()).toBeGreaterThan(0);
 			expect(helpers("--jobs", "1")).toBe(0);

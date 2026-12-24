@@ -244,16 +244,17 @@ export class WatchedFfi {
 }
 
 export function printApplicationBuildSummary(
-	command: ApplicationBuildRequest["command"],
+	command: { readonly verbose?: boolean },
 	outcome: BuildOutcome,
 	report: ApplicationBuildRequest["report"],
 ): void {
 	if (command.verbose) {
-		const { marks, workers } = outcome.trace;
+		const { counters, marks, workers } = outcome.trace;
 		const elapsed = Math.round(marks.published! - marks.buildStart!);
 		report(
-			`${outcome.mode}: ${outcome.product.path} in ${elapsed} ms ` +
-				`(${workers.length} compiler helpers)`,
+			`${outcome.mode}: ${outcome.product.path} in ${elapsed} ms (` +
+				`${counters.sourceBytesRead} source bytes read, ` +
+				`${workers.length} compiler helpers, ${counters.linkJobs} links)`,
 		);
 	}
 }

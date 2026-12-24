@@ -39,7 +39,7 @@ A program the compiler rejects fails with exit status 1 and one `file:line:colum
 | `--artifact`           | Write a deployable directory. Requires `--production` and an absent or empty destination.                                                              |
 | `--profile`            | Link the sampling runtime. Needs a source checkout. See the [profiling reference](https://github.com/dirkdev98/maligator/blob/main/docs/profiling.md). |
 | `--jobs`, `--no-cache` | See [compiler records and cores](#compile).                                                                                                            |
-| `--verbose`            | Report the build outcome, driver time, and compiler helpers started.                                                                                   |
+| `--verbose`            | Report the build outcome, its time, source bytes read, helpers and links.                                                                              |
 
 To time a complete build from process entry through exit, use `/usr/bin/time -p maligator build [entry]`. The verbose driver time starts after runtime-pack lookup and module loading.
 
