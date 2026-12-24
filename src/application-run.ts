@@ -19,8 +19,8 @@ export interface ProgramExit {
  * keeps the program in the cache until it exits. `release` gives up what the command
  * holds, which no exit listener would do afterwards.
  *
- * Returns only when this process has to stay: a watch producer runs beside the
- * application, or the host can't replace its process.
+ * Returns only when this process has to stay, because a watch producer runs beside the
+ * application.
  */
 export async function runApplication(
 	request: ApplicationBuildContext & { readonly command: RunCommand },
@@ -31,13 +31,13 @@ export async function runApplication(
 		const program = await buildApplication({ ...request, assetProducers: producers });
 		release();
 		const { programArgs } = request.command;
-		if (!producers.watching && process.execve !== undefined) {
+		if (!producers.watching) {
 			await new Promise<void>((resolve) => {
 				process.stderr.write("", () => resolve());
 			});
 			// Node writes it as a process exits, which this one never does.
 			flushCompileCache();
-			process.execve(program, [program, ...programArgs]);
+			return process.execve!(program, [program, ...programArgs]);
 		}
 		return await runChild(program, programArgs);
 	} finally {

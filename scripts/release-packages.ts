@@ -109,7 +109,7 @@ export function launcherPackageJson(
 			"Ahead-of-time JavaScript compiler and native runtime",
 		),
 		type: "module",
-		engines: { node: ">=20.0.0" },
+		engines: { node: ">=22.15.0" },
 		files: [
 			"bin/maligator.js",
 			"index.js",

@@ -22,7 +22,7 @@ npm install --save-dev @maligator/cli@alpha
 npx maligator --version
 ```
 
-The npm launcher requires Node.js 20 or newer. The native CLI and applications
+The npm launcher requires Node.js 22.15 or newer. The native CLI and applications
 produced by it do not require Node.js.
 
 ## Quick start

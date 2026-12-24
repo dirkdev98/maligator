@@ -82,8 +82,6 @@ const environment: NodeJS.ProcessEnv = {
 
 const progress = new CommandProgress("selfhost-cli");
 let cli = "";
-/** Whether the launcher stays the parent of the CLI, as on a Node.js without `execve`. */
-let supervised = false;
 let commands = 0;
 
 function project(name: string, files: Readonly<Record<string, string>>): string {
@@ -314,8 +312,8 @@ process.stdin.on("data", (text) => {
 			async ({ child, output, closed }) => {
 				await until("the application", output, (text) => text.includes("}\n"));
 				const seen = JSON.parse(/^\{.*\}$/m.exec(output())![0]) as ObservedProcess;
-				assert.equal(supervised ? seen.parent : seen.pid, child.pid);
-				if (!supervised) assert.equal(seen.parent, process.pid);
+				assert.equal(seen.pid, child.pid);
+				assert.equal(seen.parent, process.pid);
 				assert.deepEqual(seen.args, words);
 				assert.equal(seen.cwd, directory);
 				assert.deepEqual(seen.children, []);
@@ -366,32 +364,10 @@ async function checkInterruptedRun(): Promise<void> {
 		"main.mts": `import { createServer } from "node:http";
 createServer().listen(0, "127.0.0.1", () => console.log("SERVING " + process.pid));
 `,
-		"counting.mts": `let signals = 0;
-for (const signal of ["SIGINT", "SIGTERM"] as const)
-	process.on(signal, () => {
-		if (++signals === 1) setTimeout(() => {
-			console.log(signal + " " + signals);
-			process.exit();
-		}, 500);
-	});
-console.log("COUNTING");
-setInterval(() => {}, 1000);
-`,
 	});
 	for (const { signal, alone } of ENDS) {
 		const send = (child: ChildProcess) =>
 			process.kill(alone ? child.pid! : -child.pid!, signal);
-		await running(
-			directory,
-			["counting.mts"],
-			async ({ child, output, closed }) => {
-				await until("the program", output, (text) => text.includes("COUNTING"));
-				send(child);
-				assert.deepEqual(await closed, [0, null]);
-				assert.match(output(), new RegExp(`^${signal} 1$`, "m"));
-			},
-			true,
-		);
 		await running(
 			directory,
 			["main.mts"],
@@ -862,11 +838,8 @@ try {
 	const supplied = values.cli === undefined ? undefined : path.resolve(values.cli);
 	assert.ok(supplied === undefined || existsSync(supplied), `no CLI at ${supplied}`);
 	cli = supplied ?? installCli(root).executable;
-	if (values.node !== undefined) {
+	if (values.node !== undefined)
 		symlinkSync(realpathSync(values.node), path.join(noTools, "node"));
-		const { status } = spawnSync(values.node, ["-e", "process.execve.name"]);
-		supervised = status !== 0;
-	}
 	console.log(`step reports ${reports}`);
 	await runNamedChecks(checks, values.only);
 	progress.complete();

@@ -19,7 +19,7 @@ npm install --global @maligator/cli@alpha
 
 Prebuilt packages cover macOS 15 or newer on Apple silicon and glibc-based Linux on
 arm64 and x64.
-The npm launcher needs Node.js 20 or newer; the CLI itself and the executables it
+The npm launcher needs Node.js 22.15 or newer; the CLI itself and the executables it
 builds do not.
 
 ## Quick start
