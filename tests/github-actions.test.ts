@@ -97,7 +97,7 @@ describe("GitHub Actions", () => {
 		expect(steps.some((step) => /test262|test:full/.test(step.run ?? ""))).toBe(false);
 	});
 
-	it("requires successful lane aggregation for the existing Linux check", () => {
+	it("requires every lane of an architecture for its Linux check", () => {
 		const workflow = parse(
 			readFileSync(path.join(githubRoot, "workflows/ci.yml"), "utf8"),
 		) as {
@@ -107,13 +107,14 @@ describe("GitHub Actions", () => {
 					name: string;
 					needs?: string | Array<string>;
 					if?: string;
-					strategy?: { "fail-fast": boolean };
+					strategy?: { "fail-fast": boolean; matrix: { arch: Array<string> } };
 					steps: Array<{ run?: string; env?: Record<string, string> }>;
 				}
 			>;
 		};
 		const aggregate = workflow.jobs["linux-check"]!;
-		expect(aggregate.name).toBe("Linux check");
+		for (const job of ["linux-quality", "linux-lanes", "linux-check"])
+			expect(workflow.jobs[job]?.strategy?.matrix.arch, job).toEqual(["x64", "arm64"]);
 		expect(aggregate.needs).toEqual(["linux-quality", "linux-lanes"]);
 		expect(aggregate.if).toBe("!cancelled()");
 		expect(aggregate.steps[0]?.env?.QUALITY_RESULT).toBe(

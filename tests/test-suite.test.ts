@@ -252,7 +252,7 @@ describe("test suite planner", () => {
 				"linux-quality": { steps: Array<{ run?: string }> };
 				"linux-lanes": {
 					strategy: {
-						matrix: { include: Array<LaneSelection> };
+						matrix: { part: Array<LaneSelection> };
 					};
 				};
 			};
@@ -272,7 +272,7 @@ describe("test suite planner", () => {
 		expect(qualityLane).toBe("quality");
 		const lanes: Array<LaneSelection> = [
 			{ lane: qualityLane! },
-			...workflow.jobs["linux-lanes"].strategy.matrix.include,
+			...workflow.jobs["linux-lanes"].strategy.matrix.part,
 		];
 		const selected = lanes.flatMap(({ lane, shard, shards }) => {
 			const plan = JSON.parse(
