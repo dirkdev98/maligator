@@ -213,6 +213,18 @@ describe.skipIf(!buildsNative)("maligator application commands", () => {
 	);
 
 	test(
+		"build leaves the names of the runtime's functions out of the executable",
+		() => {
+			const root = projectWith(PROGRAM);
+			const built = maligator(root, ["build", "main.mjs"]);
+			expect(built.status, built.stderr).toBe(0);
+			const executable = readFileSync(built.stdout.trim());
+			expect(executable.includes("mal_vm_throw_error")).toBe(false);
+		},
+		BUILD_TIMEOUT_MS,
+	);
+
+	test(
 		"projects with one source root build the same executable, which names neither directory",
 		() => {
 			const [first, second] = [0, 1].map(() => {

@@ -171,16 +171,18 @@ export function linkAndPublish(
 						orderFile.path,
 						...request.inputs,
 						...(request.linkArgs ?? []),
-						...(request.stripped !== true
-							? []
-							: darwin
-								? ["-x", "-no_exported_symbols"]
-								: ["--strip-all"]),
 						root,
 						installers,
 						...markers,
 						...pack.linkInputs,
 						...pack.linkArgs,
+						// Last, because a pack strips debugging information only and LLD's ELF
+						// driver follows the last flag.
+						...(request.stripped !== true
+							? []
+							: darwin
+								? ["-x", "-no_exported_symbols"]
+								: ["--strip-all"]),
 					],
 					output,
 				);
