@@ -11,6 +11,7 @@ import {
 import * as os from "node:os";
 import * as path from "node:path";
 import { gzipSync } from "node:zlib";
+import { appleDeveloperDirectory } from "../src/apple-sdk.ts";
 import { LICENSE_FILES } from "../src/build-artifact.ts";
 import { maligatorCacheDirectory } from "../src/cache-root.ts";
 import type { PackTarget } from "../src/driver/pack.ts";
@@ -235,23 +236,46 @@ export function packedFiles(manifest: PackageJson): Array<string> {
 }
 
 /**
+ * Refuses staged files that name a path of this machine. Only the machine that built a
+ * package knows which paths those are, so this runs there and not where packages are packed.
+ */
+export function checkBuildPaths(npmRoot: string, names: ReadonlyArray<string>): void {
+	const roots = [repositoryRoot, os.homedir(), maligatorCacheDirectory()];
+	const developer =
+		process.platform === "darwin" ? appleDeveloperDirectory(process.env) : undefined;
+	if (developer !== undefined) roots.push(developer);
+	const problems = names.flatMap((name) =>
+		stagedFiles(npmRoot, name).flatMap((file) => {
+			const bytes = readFileSync(path.join(packageDirectory(npmRoot, name), file));
+			return roots
+				.filter((root) => bytes.includes(root))
+				.map((root) => `${name}: ${file} names ${root}`);
+		}),
+	);
+	if (problems.length > 0)
+		throw new Error(`staged files name paths of this machine:\n${problems.join("\n")}`);
+}
+
+function stagedFiles(npmRoot: string, name: string): Array<string> {
+	const directory = packageDirectory(npmRoot, name);
+	return readdirSync(directory, { recursive: true, withFileTypes: true })
+		.filter((entry) => !entry.isDirectory())
+		.map((entry) => path.relative(directory, path.join(entry.parentPath, entry.name)))
+		.sort();
+}
+
+/**
  * Checks what npm can't: that a staged directory holds its package's files and nothing
- * else, that each has a source and a license on record, that no two files of an
- * installation are the same, and that none names a path of the machine that built it.
+ * else, that each has a source and a license on record, and that no two files of an
+ * installation are the same.
  */
 export function checkStagedPackages(npmRoot: string, names: ReadonlyArray<string>): void {
 	const problems: Array<string> = [];
 	const seen = new Map<string, string>();
-	const roots = [repositoryRoot, os.homedir(), maligatorCacheDirectory()].map((root) =>
-		Buffer.from(root),
-	);
 	for (const name of names) {
 		const directory = packageDirectory(npmRoot, name);
 		const expected = packedFiles(readStagedPackage(npmRoot, name));
-		const staged = readdirSync(directory, { recursive: true, withFileTypes: true })
-			.filter((entry) => !entry.isDirectory())
-			.map((entry) => path.relative(directory, path.join(entry.parentPath, entry.name)))
-			.sort();
+		const staged = stagedFiles(npmRoot, name);
 		for (const file of staged.filter((file) => !expected.includes(file)))
 			problems.push(`${name}: ${file} is staged but not packed`);
 		for (const file of expected.filter((file) => !staged.includes(file)))
@@ -260,8 +284,6 @@ export function checkStagedPackages(npmRoot: string, names: ReadonlyArray<string
 			problems.push(`${name}: ${file} has no source and license on record`);
 		for (const file of staged) {
 			const bytes = readFileSync(path.join(directory, file));
-			if (roots.some((root) => bytes.includes(root)))
-				problems.push(`${name}: ${file} names a path of this machine`);
 			// Each package is distributed on its own, so each has the licenses.
 			if (file === "package.json" || LICENSE_FILES.includes(file)) continue;
 			// The runtimes of two targets are only together where a project builds for both.

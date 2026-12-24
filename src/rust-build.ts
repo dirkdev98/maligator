@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 import { performance } from "node:perf_hooks";
+import { appleDeveloperDirectory } from "./apple-sdk.ts";
 import {
 	artifactActionKey,
 	artifactOutput,
@@ -185,9 +186,14 @@ function sourcePathMaps(context: NativeBuildContext): Array<readonly [string, st
 		[cargoCacheDirectory(context.environment), "<cargo>"],
 	];
 	const { cc, rustc } = context.toolchain.tools;
-	// Zig compiles with the C and C++ headers that lie beside it.
+	// Zig compiles with the C and C++ headers that lie beside it, Apple's compiler with those
+	// of its SDK, and the debug info that some crates ask for names both.
 	if (context.toolchain.cross === true)
 		maps.push([path.dirname(realpathSync(cc.path)), "<zig>"]);
+	else if ((context.toolchain.platform ?? process.platform) === "darwin") {
+		const developer = appleDeveloperDirectory(context.environment);
+		if (developer !== undefined) maps.push([developer, "<apple>"]);
+	}
 	// With rust-src installed, rustc reports std's sources under the sysroot instead
 	// of the remapped paths std was compiled with.
 	if (rustc !== undefined)

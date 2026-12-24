@@ -17,6 +17,7 @@ import { parse } from "yaml";
 import { defineBuild } from "../npm/cli/index.js";
 import { deterministicTar } from "../scripts/release-archive.ts";
 import {
+	checkBuildPaths,
 	checkStagedPackages,
 	cliPackageJson,
 	launcherPackageJson,
@@ -525,7 +526,7 @@ describe("release packages", () => {
 			).not.toThrow();
 	});
 
-	it("refuses staged files that are unlisted, unrecorded, equal, or name a path of the build machine", () => {
+	it("refuses staged files that are unlisted, unrecorded or equal", () => {
 		const names = [runtime!, cli!];
 		const library = "lib/libmal_runtime.a";
 		checkStagedPackages(staged({ [library]: "a" }), names);
@@ -543,8 +544,13 @@ describe("release packages", () => {
 		refusal({ [library]: "same", "lib/libmal_host.a": "same" }).toThrow(
 			"has the same contents as",
 		);
-		refusal({ [library]: `at ${os.homedir()}/x` }).toThrow(
-			`${library} names a path of this machine`,
-		);
+	});
+
+	it("refuses staged files that name a path of the machine that built them", () => {
+		const library = "lib/libmal_runtime.a";
+		checkBuildPaths(staged({ [library]: "a" }), [runtime!, cli!]);
+		expect(() =>
+			checkBuildPaths(staged({ [library]: `at ${os.homedir()}/x` }), [runtime!, cli!]),
+		).toThrow(`${library} names ${os.homedir()}`);
 	});
 });

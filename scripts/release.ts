@@ -13,8 +13,9 @@ import { SOURCE_ROOT_OVERRIDE, RUNTIME_PACK_OVERRIDE } from "../src/application-
 import { RELEASED_SOURCE_ROOT } from "../src/driver/identity.ts";
 import { PACK_TARGETS } from "../src/driver/pack.ts";
 import type { PackTarget } from "../src/driver/pack.ts";
-import { runtimePackageName } from "../src/runtime-package.ts";
+import { cliPackageName, runtimePackageName } from "../src/runtime-package.ts";
 import {
+	checkBuildPaths,
 	checkStagedPackages,
 	finishRuntimePackage,
 	LAUNCHER_PACKAGE,
@@ -238,6 +239,7 @@ function buildRelease(args: ReadonlyArray<string>): void {
 		log("compiling the CLI");
 		const executable = buildCli(target, path.join(runtime, packs[0]!.manifest));
 		stageCliPackage(npmRoot, target, version, executable);
+		checkBuildPaths(npmRoot, [runtimePackageName(target), cliPackageName(target)]);
 		log(`complete in ${formatDuration(performance.now() - startedAt)}`);
 	}
 	stageLauncherPackage(npmRoot, version, selected);
