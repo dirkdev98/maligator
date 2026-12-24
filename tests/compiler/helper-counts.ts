@@ -72,6 +72,24 @@ export function redirectHelpers(
 	return object;
 }
 
+const ELF_LOST_IN_CALLS = {
+	general: ["rax", "r10", "r11"],
+	double: [5, 6, 7, 8, 9, 10, 11],
+};
+/** The argument registers a helper with only the VM as its argument does not take. */
+const ELF_UNUSED_BY_ENTER = {
+	general: ["rsi", "rdx", "rcx", "r8", "r9"],
+	double: [0, 1, 2, 3, 4],
+};
+/**
+ * Overwrites registers that a call may change and that hold no argument, since a helper
+ * that happens to leave one alone hides a value its caller should have saved.
+ */
+const overwrite = ({ general, double }: typeof ELF_LOST_IN_CALLS) => [
+	...double.map((register) => `pcmpeqd %xmm${register}, %xmm${register}`),
+	...general.map((register) => `movq $-1, %${register}`),
+];
+
 /** Tail trampolines preserve the helper's arguments, return address and stack alignment. */
 export function helperCountObjects(directory: string, macho: boolean): Array<string> {
 	const asm = path.join(directory, "count.S");
@@ -128,6 +146,8 @@ export function helperCountObjects(directory: string, macho: boolean): Array<str
 										"incq (%r11,%r10,8)",
 									]
 								: []),
+							...overwrite(ELF_LOST_IN_CALLS),
+							...(name === "enter" ? overwrite(ELF_UNUSED_BY_ENTER) : []),
 							`jmp ${symbol}`,
 						];
 				return [`.globl ${entry}`, `${entry}:`, ...increment].join("\n");

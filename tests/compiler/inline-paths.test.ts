@@ -615,6 +615,40 @@ export function run(mode, n) {
 			},
 		],
 	},
+	{
+		name: "direct calls to a private entry with a boxed value as the third argument",
+		source: `
+function probeMix(record, a, text, b) {
+  return (a - b) * 2 - +record.touch() - +text.length;
+}
+function probe(n, record, text) {
+  let total = 0;
+  for (let i = 0; i < n; i++) total -= probeMix(record, i * 0.125 + 1, text, i / n);
+  return total;
+}
+function adjust(a, b, record, text) { return probeMix(record, +a, text, +b) - 1; }
+export function run(mode, n) {
+  let gets = 0;
+  const record = { get touch() { gets++; return () => 9; } };
+  if (mode === "hit") return [probe(n, record, "cedar"), adjust(n, n / 2, record, "cedar"), gets];
+  return [Reflect.apply(probeMix, null, [record, 0.5, "cedar", 0.25]), gets];
+}`,
+		runs: [
+			{
+				mode: "hit",
+				calls: {
+					call: noSlowPath,
+					callLoaded: noSlowPath,
+					"private.getNamed": everyTime,
+					getNamed: noSlowPath,
+				},
+			},
+			{
+				mode: "public",
+				calls: { "private.getNamed": noSlowPath, getNamed: [1, warmup] },
+			},
+		],
+	},
 	...["sort", "reduce", "indexed reduce"].map((kind): PathRow => ({
 		name: `C numeric and boxed callback for ${kind}`,
 		source: `
@@ -698,7 +732,7 @@ export function run(mode, n) {
 
 const pollEnvironment = { MAL_INLINE_TEST_REQUEST_POLL: "1", MAL_GC_VERIFY: "1" };
 const stackPaths: ReadonlyArray<PathRow> = [
-	...["entry", "loop", "return"].map((kind): PathRow => ({
+	...["entry", "loop", "call-free loop", "return"].map((kind): PathRow => ({
 		name: `a pending safepoint at the ${kind} poll`,
 		source: `
 ${
@@ -722,7 +756,14 @@ function probeRequest(n, marker) {
   }
   return scaled;
 }`
-			: `
+			: kind === "call-free loop"
+				? `
+function probeRequest(n, marker) {
+  let scaled = +marker.note * 0.25 + 0.5;
+  for (let i = 0; i < 40; i++) scaled = scaled * 1.0001 + i;
+  return scaled + n;
+}`
+				: `
 function probeRequest(n, marker, prepare) {
   if (prepare(n)) return marker.note;
   return n;

@@ -4,7 +4,7 @@ import { parseArgs } from "node:util";
 import { prepareRunner } from "../../../src/runtime-pack/runner.ts";
 import { captureRunManifest, repositoryRoot } from "../manifest.ts";
 import { resolvePack } from "../scaling/harness.ts";
-import { Differential, MODES } from "./differential.ts";
+import { Differential, MODES, modesOf } from "./differential.ts";
 import type { Verdict } from "./differential.ts";
 import { generate, render, SIZES } from "./program.ts";
 import type { Program, Size } from "./program.ts";
@@ -12,15 +12,16 @@ import { reduce } from "./reduce.ts";
 
 const usage = `usage: node bench/poc/regalloc-fuzz/run.ts [options]
 
-Generates seeded random programs and checks that arm64 executables with allocated
-registers, spill-only and narrow executables and portable images print what Node
-prints and exit alike. A mismatch is reduced while it persists; the run directory keeps its
+Generates seeded random programs and checks that executables with allocated registers,
+spill-only and narrow executables and portable images print what Node prints and exit
+alike. A mismatch is reduced while it persists; the run directory keeps its
 seed, the original and reduced programs and their verdicts.
 
   --seed <n>             first seed (default 1)
   --count <n>            programs, one per seed from --seed (default 100)
   --size <size>          ${SIZES.join(", ")}, or mixed to cycle them by seed (default mixed)
-  --modes <a,b>          modes to build (default ${MODES.join(",")})
+  --modes <a,b>          modes to build, of ${MODES.join(",")}
+                         (default every mode the pack builds; narrow needs an arm64 pack)
   --gc-stress <n>        MAL_GC_STRESS of an extra compiled run of the first input;
                          0 skips it (default 1)
   --reduce-minutes <n>   time to reduce each mismatch; 0 keeps it unreduced (default 10)
@@ -33,7 +34,7 @@ const { values } = parseArgs({
 		seed: { type: "string", default: "1" },
 		count: { type: "string", default: "100" },
 		size: { type: "string", default: "mixed" },
-		modes: { type: "string", default: MODES.join(",") },
+		modes: { type: "string" },
 		"gc-stress": { type: "string", default: "1" },
 		"reduce-minutes": { type: "string", default: "10" },
 		print: { type: "boolean", default: false },
@@ -80,12 +81,13 @@ async function main(): Promise<number> {
 	const count = integer("count", values.count);
 	const gcStress = integer("gc-stress", values["gc-stress"]);
 	const reduceMinutes = Number(values["reduce-minutes"]);
-	const modes = values.modes.split(",").map((name) => {
+	const chosen = values.modes?.split(",").map((name) => {
 		const mode = MODES.find((entry) => entry === name.trim());
 		if (mode === undefined) throw new Error(`--modes takes ${MODES.join(", ")}`);
 		return mode;
 	});
 	const pack = resolvePack(values.pack);
+	const modes = chosen ?? modesOf(pack);
 	const runner = prepareRunner(pack);
 	const directory = path.resolve(
 		values.out ??

@@ -66,8 +66,11 @@ export interface PackIdentity {
 	readonly sha256: string;
 	readonly identity: string;
 	readonly abiVersion: number;
-	readonly minimumOs: string;
-	readonly sdkVersion: string;
+	/** Of a macOS pack. */
+	readonly minimumOs?: string;
+	readonly sdkVersion?: string;
+	/** Of a Linux pack: the oldest glibc it links against. */
+	readonly glibc?: string;
 }
 
 export interface ManifestOptions {
@@ -140,16 +143,18 @@ export function packIdentity(file: string): PackIdentity {
 	const pack = JSON.parse(bytes.toString("utf8")) as {
 		identity: string;
 		abiVersion: number;
-		minimumOs: string;
-		sdk: { version: string };
+		minimumOs?: string;
+		sdk?: { version: string };
+		glibc?: string;
 	};
 	return {
 		path: file,
 		sha256: sha256(bytes),
 		identity: pack.identity,
 		abiVersion: pack.abiVersion,
-		minimumOs: pack.minimumOs,
-		sdkVersion: pack.sdk.version,
+		...(pack.minimumOs === undefined ? {} : { minimumOs: pack.minimumOs }),
+		...(pack.sdk === undefined ? {} : { sdkVersion: pack.sdk.version }),
+		...(pack.glibc === undefined ? {} : { glibc: pack.glibc }),
 	};
 }
 
@@ -348,8 +353,10 @@ export function validateRunManifest(value: unknown): RunManifest {
 			});
 			check.optional(t, "pack", "manifest.toolchain", (v, at) => {
 				if (check.object(v, at)) {
-					for (const key of ["path", "sha256", "identity", "minimumOs", "sdkVersion"])
+					for (const key of ["path", "sha256", "identity"])
 						check.string(v[key], `${at}.${key}`);
+					for (const key of ["minimumOs", "sdkVersion", "glibc"])
+						check.optional(v, key, at, (entry, where) => check.string(entry, where));
 					check.number(v.abiVersion, `${at}.abiVersion`);
 				}
 			});

@@ -54,6 +54,20 @@ describe("PoC run manifest", () => {
 		});
 	});
 
+	test("a Linux pack is pinned by its glibc", () => {
+		const file = writeJson("linux-pack.json", {
+			abiVersion: 99,
+			identity: "fictional-linux-pack",
+			glibc: "2.31",
+			linkInputs: [],
+		});
+		const captured = captureRunManifest("manifest-test", {}, { pack: file });
+		expect(validateRunManifest(captured).toolchain.pack).toMatchObject({
+			identity: "fictional-linux-pack",
+			glibc: "2.31",
+		});
+	});
+
 	test("a result file round-trips through validation", () => {
 		const file = writeJson("current.json", { manifest, data: { checksum: 42 } });
 		expect(readResult(file)).toEqual({ manifest, data: { checksum: 42 } });

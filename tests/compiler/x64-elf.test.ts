@@ -10,6 +10,8 @@ import {
 	FRAMES_SYMBOL,
 	HELPERS,
 	SITE_SYMBOL,
+	TYPED_ARRAY_FIXED_BOUNDS_OFFSET,
+	TYPED_ARRAY_LENGTH_OFFSET,
 } from "../../src/compiler/abi.ts";
 import { emitFamily } from "../../src/compiler/compile.ts";
 import type { EmittedFamily } from "../../src/compiler/compile.ts";
@@ -359,6 +361,47 @@ function instructionAt(read: Disassembly, offset: number): Instruction | undefin
 	return undefined;
 }
 
+/**
+ * What the loops of `read` ask of a typed array on every round: its length, and whether
+ * its extent is fixed. Leaves out the code behind a failed proof, whose word is negative.
+ */
+function repeatedViewChecks(read: Disassembly): Array<string> {
+	const { instructions } = read;
+	const indexOf = new Map(instructions.map(({ offset }, index) => [offset, index]));
+	const successors = instructions.map(({ mnemonic, target }, index) => {
+		if (mnemonic === "ret") return [];
+		if (mnemonic === "jmp") return [indexOf.get(target!)!];
+		const isTaken = mnemonic.startsWith("j") && mnemonic !== "js";
+		return isTaken ? [index + 1, indexOf.get(target!)!] : [index + 1];
+	});
+	const isRepeated = (start: number) => {
+		const seen = new Set<number>();
+		const pending = [...successors[start]!];
+		while (pending.length > 0) {
+			const index = pending.pop()!;
+			if (index === start) return true;
+			if (seen.has(index) || index >= instructions.length) continue;
+			seen.add(index);
+			pending.push(...successors[index]!);
+		}
+		return false;
+	};
+	const field = (width: string, offset: number) =>
+		new RegExp(`^${width} ptr \\[r(?!sp|bp)\\w+ \\+ 0x${offset.toString(16)}\\]$`);
+	const checks = [
+		["length", field("dword", TYPED_ARRAY_LENGTH_OFFSET)],
+		["fixed extent", field("byte", TYPED_ARRAY_FIXED_BOUNDS_OFFSET)],
+	] as const;
+	return checks.flatMap(([name, pattern]) =>
+		instructions.some(
+			({ operands }, index) =>
+				operands.some((operand) => pattern.test(operand)) && isRepeated(index),
+		)
+			? [name]
+			: [],
+	);
+}
+
 const nextOffset = (read: Disassembly, instruction: Instruction) => {
 	const index = read.instructions.indexOf(instruction);
 	return read.instructions[index + 1]?.offset ?? read.sections.get(".text")!.size;
@@ -611,6 +654,34 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 				),
 			),
 		).toEqual([]);
+	});
+
+	test.each([
+		["neither below a proven limit", "i < n; i++", []],
+		["its length where no comparison bounds the index", "i !== n; i++", ["length"]],
+		[
+			"both where the view changes in the loop",
+			"i < n; i++, view = other",
+			["length", "fixed extent"],
+		],
+	])("a loop over a typed array checks %s", (_, rest, checks) => {
+		const files = {
+			"main.js": `export function sum(view, other, n) {
+  let total = 0
+  for (let i = 0; ${rest}) total += view[i]
+  return total
+}
+console.log(sum(new Float64Array(8), new Float64Array(8), 8))
+`,
+		};
+		for (const allocation of ALLOCATIONS) {
+			const family = compileProgram(files, allocation).find(({ symbol }) =>
+				symbol.endsWith("$sum"),
+			)!;
+			expect(repeatedViewChecks(disassembleCode(family.object)), allocation).toEqual(
+				checks,
+			);
+		}
 	});
 
 	test("the position table starts at a multiple of eight bytes, behind code that has every length", () => {

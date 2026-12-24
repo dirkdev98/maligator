@@ -7,7 +7,7 @@ import { generate, render } from "../../bench/poc/regalloc-fuzz/program.ts";
 import type { Program, Size } from "../../bench/poc/regalloc-fuzz/program.ts";
 import { reduce } from "../../bench/poc/regalloc-fuzz/reduce.ts";
 import { prepareRunner } from "../../src/runtime-pack/runner.ts";
-import { buildsNarrow, buildsNative, preparedPack } from "./support.ts";
+import { buildsNative, preparedPack } from "./support.ts";
 
 /**
  * A fixed sample of the register allocation fuzzer, so CI keeps a few seconds of
@@ -30,7 +30,6 @@ describe.skipIf(!buildsNative)("seeded random programs across allocation modes",
 			pack,
 			runner: prepareRunner(pack),
 			directory,
-			...(buildsNarrow ? {} : { modes: ["linear-scan", "spill-only", "portable"] }),
 		});
 	}, 30 * 60_000);
 	afterAll(async () => {
@@ -39,7 +38,7 @@ describe.skipIf(!buildsNative)("seeded random programs across allocation modes",
 	});
 
 	test.each(SAMPLE)(
-		"seed %i (%s) prints what Node prints in each available mode",
+		"seed %i (%s) prints what Node prints in each mode the pack builds",
 		async (seed, size) => {
 			const program = generate(seed, size);
 			const verdict = await differential!.check(render(program), program.inputs);

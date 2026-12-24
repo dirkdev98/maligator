@@ -11,11 +11,19 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import type { AllocationMode } from "../../src/compiler/regalloc.ts";
 import type { MaligatorBuildConfig } from "../../src/public-api.d.ts";
-import { buildsNative, preparedPack } from "../poc/support.ts";
+import { buildsNarrow, buildsNative, preparedPack } from "../poc/support.ts";
 import { repositoryRoot } from "./program.ts";
 
 const cli = path.join(repositoryRoot, "src/driver/cli.ts");
+/**
+ * The allocations each program is built with. A second build takes time, so a host whose
+ * allocation differential has the narrow modes as well does without.
+ */
+const ALLOCATIONS: ReadonlyArray<AllocationMode> = buildsNarrow
+	? ["linear-scan"]
+	: ["linear-scan", "spill-only"];
 const INPUTS = [["7"], ["0"], ["-4"], ["12"], ["1.5"], ["abc"], []];
 
 const PROGRAM = {
@@ -70,7 +78,11 @@ function workspace(files: Record<string, string>, entry = "main.js") {
 	return { root, entry: path.join(source, entry), output: path.join(root, "app") };
 }
 
-function build(space: ReturnType<typeof workspace>, pack: string) {
+function build(
+	space: ReturnType<typeof workspace>,
+	pack: string,
+	allocation: AllocationMode = "linear-scan",
+) {
 	return spawnSync(
 		process.execPath,
 		[
@@ -83,6 +95,8 @@ function build(space: ReturnType<typeof workspace>, pack: string) {
 			pack,
 			"--store",
 			path.join(space.root, "store"),
+			"--allocation",
+			allocation,
 		],
 		{ encoding: "utf8" },
 	);
@@ -107,12 +121,14 @@ function buildMatchingNode(
 	entry?: string,
 ) {
 	const space = workspace(files, entry);
-	const built = build(space, pack);
-	expect(built.status, built.stderr).toBe(0);
-	for (const args of inputs) {
-		expect(run(space.output, args), args.join(" ")).toEqual(
-			run(process.execPath, [space.entry, ...args]),
-		);
+	const expected = inputs.map((args) => run(process.execPath, [space.entry, ...args]));
+	for (const allocation of ALLOCATIONS) {
+		const built = build(space, pack, allocation);
+		expect(built.status, built.stderr).toBe(0);
+		for (const [index, args] of inputs.entries())
+			expect(run(space.output, args), `${allocation} ${args.join(" ")}`).toEqual(
+				expected[index],
+			);
 	}
 	return space;
 }

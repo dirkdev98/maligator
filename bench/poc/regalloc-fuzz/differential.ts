@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { isCompileError } from "../../../src/compiler/diagnostics.ts";
 import { build, BuildSession } from "../../../src/driver/build.ts";
 import type { BuildOptions } from "../../../src/driver/build.ts";
+import { readPackManifest } from "../../../src/driver/pack.ts";
 import { Trace } from "../../../src/driver/trace.ts";
 import { runnerForImage } from "../../../src/runtime-pack/runner.ts";
 import type { PreparedRunner } from "../../../src/runtime-pack/runner.ts";
@@ -22,6 +23,13 @@ export const MODES = [
 	"portable",
 ] as const;
 export type Mode = (typeof MODES)[number];
+
+/** The modes that build with `pack`. */
+export function modesOf(pack: string): ReadonlyArray<Mode> {
+	return readPackManifest(pack).target === "x86_64-unknown-linux-gnu"
+		? MODES.filter((mode) => mode !== "narrow" && mode !== "narrow-spill-only")
+		: MODES;
+}
 
 export interface Outcome {
 	readonly stdout: string;
@@ -56,6 +64,7 @@ export interface DifferentialOptions {
 	readonly runner: PreparedRunner;
 	/** Scratch directory for sources and products; created, and removed by `close`. */
 	readonly directory: string;
+	/** The modes to build; every one the pack builds when unset. */
 	readonly modes?: ReadonlyArray<Mode>;
 	/** `MAL_GC_STRESS` for one extra compiled run of the first input; 0 skips it. */
 	readonly gcStress?: number;
@@ -129,7 +138,7 @@ export class Differential {
 
 	constructor(options: DifferentialOptions) {
 		this.#options = options;
-		this.#modes = options.modes ?? MODES;
+		this.#modes = options.modes ?? modesOf(options.pack);
 		mkdirSync(options.directory, { recursive: true });
 	}
 

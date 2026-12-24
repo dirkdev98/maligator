@@ -10,8 +10,8 @@ import { Type } from "./value-types.ts";
  * a pass may add. Each operation counts with the paths it leaves the function's straight
  * line for, since code that rarely runs takes space too.
  *
- * The sizes are means of what the arm64 backend emits for real programs, whatever its
- * target, so every backend and host decides the same.
+ * The sizes are means of what the ARM64 target emits for real programs, whatever the
+ * target of a build, so every backend and host decides the same.
  */
 
 /** What an operation that leaves code takes on average. */
