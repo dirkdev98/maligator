@@ -510,7 +510,7 @@ function sessionTraces(file: string) {
 /**
  * Builds `target` cold, then gives `use` a way to edit and rebuild it: with a new process
  * for every build, or in one watch session. A session may also build for a late event of
- * an edit, as long as that build finds nothing to do.
+ * an edit, as long as that build finds nothing to do or a next edit overtakes it.
  */
 export async function withRebuilds(
 	mode: "restart" | "watch",
@@ -568,8 +568,10 @@ export async function withRebuilds(
 			(message) =>
 				message.type === "build" &&
 				!requested.has(message) &&
-				(message.mode !== "unchanged" ||
-					(message.changedInputs as Array<string>).length > 0),
+				(message.ok
+					? message.mode !== "unchanged" ||
+						(message.changedInputs as Array<string>).length > 0
+					: !/ changed during the build[;,]/.test(String(message.error))),
 		);
 		expect(unexpected, "builds that no edit asked for").toEqual([]);
 	} finally {
