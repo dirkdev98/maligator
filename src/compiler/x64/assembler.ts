@@ -132,10 +132,10 @@ function wide(form: Form, width: Width): Form {
 export const ALU = { add: 0, or: 1, and: 4, sub: 5, xor: 6, cmp: 7 } as const;
 export type AluOp = keyof typeof ALU;
 /** `/digit` of the 0xF7 group. */
-export const UNARY = { not: 2, neg: 3, idiv: 7 } as const;
+export const UNARY = { not: 2, neg: 3, div: 6, idiv: 7 } as const;
 export type UnaryOp = keyof typeof UNARY;
 /** `/digit` of the 0xC1 and 0xD3 shifts. */
-export const SHIFT = { shl: 4, shr: 5, sar: 7 } as const;
+export const SHIFT = { rol: 0, ror: 1, shl: 4, shr: 5, sar: 7 } as const;
 export type ShiftOp = keyof typeof SHIFT;
 /** `/digit` of the 0x0F 0xBA bit tests. */
 export const BIT = { bt: 4, bts: 5, btr: 6, btc: 7 } as const;
@@ -144,6 +144,9 @@ export type BitOp = keyof typeof BIT;
 /** Scalar double operations of the form `op xmm, xmm/m64`. */
 export const SSE = {
 	movsd: { prefix: 0xf2, opcode: [0x0f, 0x10] },
+	cvtss2sd: { prefix: 0xf3, opcode: [0x0f, 0x5a] },
+	cvtsd2ss: { prefix: 0xf2, opcode: [0x0f, 0x5a] },
+	pcmpeqd: { prefix: 0x66, opcode: [0x0f, 0x76] },
 	movapd: { prefix: 0x66, opcode: [0x0f, 0x28] },
 	sqrtsd: { prefix: 0xf2, opcode: [0x0f, 0x51] },
 	andpd: { prefix: 0x66, opcode: [0x0f, 0x54] },
@@ -158,7 +161,7 @@ export const SSE = {
 	ucomisd: { prefix: 0x66, opcode: [0x0f, 0x2e] },
 } as const satisfies Record<
 	string,
-	{ prefix: 0x66 | 0xf2; opcode: ReadonlyArray<number> }
+	{ prefix: 0x66 | 0xf2 | 0xf3; opcode: ReadonlyArray<number> }
 >;
 export type SseOp = keyof typeof SSE;
 
@@ -194,6 +197,9 @@ const FORMS = {
 	test: modrm(0x85),
 	movStore8: modrm(0x88),
 	movStore: modrm(0x89),
+	movStore16: modrm(0x89, 0, -1, 0x66),
+	movsxd: modrm(0x63, 0, -1, 0, true),
+	xchg: modrm(0x87),
 	movLoad: modrm(0x8b),
 	lea: modrm(0x8d),
 	movImm8: modrm(0xc6, 1, 0),
@@ -206,6 +212,9 @@ const FORMS = {
 	bit: digitForms(BIT, (digit) => modrm(0x0fba, 1, digit, 0, true)),
 	imul: modrm(0x0faf),
 	movzx8: modrm(0x0fb6),
+	movzx16: modrm(0x0fb7),
+	movsx8: modrm(0x0fbe),
+	movsx16: modrm(0x0fbf),
 	setcc: Object.values(Cc).map((cc) => modrm(0x0f90 + cc, 0, 0)),
 	cmov: Object.values(Cc).map((cc) => modrm(0x0f40 + cc)),
 	sse: Object.fromEntries<Form>(
@@ -215,6 +224,9 @@ const FORMS = {
 		]),
 	),
 	movsdStore: modrm(0x0f11, 0, -1, 0xf2),
+	movssStore: modrm(0x0f11, 0, -1, 0xf3),
+	psrlq: modrm(0x0f73, 1, 2, 0x66),
+	psllq: modrm(0x0f73, 1, 6, 0x66),
 	movqToXmm: modrm(0x0f6e, 0, -1, 0x66, true),
 	movqFromXmm: modrm(0x0f7e, 0, -1, 0x66, true),
 	cvtsi2sd: modrm(0x0f2a, 0, -1, 0xf2),
@@ -449,6 +461,10 @@ export class Assembler {
 		this.#branch(FORMS.jcc[cond]!, label);
 	}
 
+	callLocal(label: number): void {
+		this.#branch(FORMS.call, label);
+	}
+
 	/** CALL rel32 to a symbol; the linker routes it through the PLT when the symbol is preemptible. */
 	call(symbol: string): void {
 		encode(this.#out, FORMS.call, 0, undefined);
@@ -574,7 +590,7 @@ export class Assembler {
 	}
 
 	storeAt(
-		width: Width,
+		width: Width | 16,
 		base: number,
 		disp: number,
 		src: Gpr,
@@ -583,7 +599,7 @@ export class Assembler {
 	): void {
 		encodeOperand(
 			this.#out,
-			storeForm(width),
+			width === 16 ? FORMS.movStore16 : storeForm(width),
 			src,
 			base,
 			0,
@@ -592,6 +608,10 @@ export class Assembler {
 			index,
 			scale,
 		);
+	}
+
+	movImm32(dst: Gpr, value: number): void {
+		encode(this.#out, FORMS.movRegImm32, dst, undefined, value);
 	}
 
 	/** dst = value, in the shortest form: zero-extended imm32, sign-extended imm32, or imm64. */
@@ -739,6 +759,33 @@ export class Assembler {
 		encode(this.#out, FORMS.movzx8, dst, src, 0, ByteRegs.rm);
 	}
 
+	loadNarrowAt(
+		bytes: 1 | 2,
+		signed: boolean,
+		dst: Gpr,
+		base: Gpr,
+		disp: number,
+		index?: Gpr,
+	): void {
+		const form =
+			bytes === 1
+				? signed
+					? FORMS.movsx8
+					: FORMS.movzx8
+				: signed
+					? FORMS.movsx16
+					: FORMS.movzx16;
+		encodeOperand(this.#out, form, dst, base, 0, ByteRegs.none, disp, index, bytes);
+	}
+
+	movsxd(dst: Gpr, src: Gpr): void {
+		encode(this.#out, FORMS.movsxd, dst, src);
+	}
+
+	xchg32(a: Gpr, b: Gpr): void {
+		encode(this.#out, FORMS.xchg, b, a);
+	}
+
 	setcc(cond: Condition, dst: Gpr): void {
 		encode(this.#out, FORMS.setcc[cond]!, 0, dst, 0, ByteRegs.rm);
 	}
@@ -769,6 +816,29 @@ export class Assembler {
 
 	sse(op: SseOp, dst: Xmm, src: Xmm | Memory): void {
 		encode(this.#out, FORMS.sse[op]!, dst, src);
+	}
+
+	sseAt(op: SseOp, dst: Xmm, base: Gpr, disp: number, index?: Gpr, scale?: Scale): void {
+		encodeOperand(
+			this.#out,
+			FORMS.sse[op]!,
+			dst,
+			base,
+			0,
+			ByteRegs.none,
+			disp,
+			index,
+			scale,
+		);
+	}
+
+	storeFloatAt(bytes: 4 | 8, base: Gpr, disp: number, src: Xmm, index?: Gpr): void {
+		const form = bytes === 4 ? FORMS.movssStore : FORMS.movsdStore;
+		encodeOperand(this.#out, form, src, base, 0, ByteRegs.none, disp, index, bytes);
+	}
+
+	packedShift64(direction: "left" | "right", dst: Xmm, count: number): void {
+		encode(this.#out, direction === "left" ? FORMS.psllq : FORMS.psrlq, 0, dst, count);
 	}
 
 	movsdStore(dst: Memory, src: Xmm): void {

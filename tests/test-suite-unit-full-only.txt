@@ -82,3 +82,4 @@ tests/poc/product-cli.test.ts
 tests/poc/installed-cli.test.ts
 tests/poc/compiler-identity-module.test.ts
 tests/poc/ffi-publication.test.ts
+tests/compiler/machine-contract.test.ts

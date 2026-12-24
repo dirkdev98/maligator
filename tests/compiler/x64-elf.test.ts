@@ -1182,6 +1182,12 @@ test.each<[string, (fixture: VerifierFixture) => void, string]>([
 		"leaves the function or splits an instruction",
 	],
 	[
+		"rejects a branch before the function",
+		({ view, textOffset, at }) =>
+			view.setInt32(textOffset + at.branch + 1, -(at.branch + 5) - 1, true),
+		"leaves the function or splits an instruction",
+	],
+	[
 		"requires relocations to match a displacement",
 		({ writeCode, at }) => writeCode(at.call, 0xb8),
 		"a relocation is not on an instruction's displacement",

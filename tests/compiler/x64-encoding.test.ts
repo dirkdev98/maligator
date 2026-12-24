@@ -69,7 +69,7 @@ function immediate(
 /** The field `aluImm` encodes a 32- or 64-bit immediate in: imm8 when it fits. */
 const aluField = (value: number) => (value >= -0x80 && value <= 0x7f ? 8 : 32);
 
-const SIZE = { 8: "byte", 32: "dword", 64: "qword", 128: "xmmword" } as const;
+const SIZE = { 8: "byte", 16: "word", 32: "dword", 64: "qword", 128: "xmmword" } as const;
 
 function address(operand: Memory, size?: keyof typeof SIZE): string {
 	let text = R64[operand.base] ?? `r${operand.base}`;
@@ -275,17 +275,33 @@ function cases(): Array<Case> {
 		);
 
 	for (const op of Object.keys(SSE) as Array<SseOp>) {
-		const packed = op === "movapd" || op === "andpd" || op === "orpd" || op === "xorpd";
+		const packed =
+			op === "movapd" ||
+			op === "andpd" ||
+			op === "orpd" ||
+			op === "xorpd" ||
+			op === "pcmpeqd";
+		const memoryWidth = packed ? 128 : op === "cvtss2sd" ? 32 : 64;
 		for (const register of REGISTERS)
 			add(`${op} ${xmm(register)}, ${xmm((register * 5 + 3) % 16)}`, (asm) =>
 				asm.sse(op, register, (register * 5 + 3) % 16),
 			);
-		if (!packed)
-			for (const operand of MEMORY)
-				add(`${op} xmm9, ${address(operand, 64)}`, (asm) => asm.sse(op, 9, operand));
+		for (const operand of MEMORY)
+			add(`${op} xmm9, ${address(operand, memoryWidth)}`, (asm) =>
+				asm.sse(op, 9, operand),
+			);
 	}
 	for (const register of REGISTERS) {
 		const other = (register * 7 + 1) % 16;
+		add(`movsxd ${name(register, 64)}, ${name(other, 32)}`, (asm) =>
+			asm.movsxd(register, other),
+		);
+		add(`xchg ${name(other, 32)}, ${name(register, 32)}`, (asm) =>
+			asm.xchg32(register, other),
+		);
+		add(`mov ${name(register, 32)}, 0xffffffff`, (asm) => asm.movImm32(register, -1));
+		add(`psllq ${xmm(register)}, 0x3f`, (asm) => asm.packedShift64("left", register, 63));
+		add(`psrlq ${xmm(register)}, 0x1`, (asm) => asm.packedShift64("right", register, 1));
 		add(`movq ${xmm(register)}, ${name(other, 64)}`, (asm) =>
 			asm.movqToXmm(register, other),
 		);
@@ -314,6 +330,23 @@ function cases(): Array<Case> {
 		add(`cvtsi2sd xmm2, ${address(operand, 32)}`, (asm) => asm.cvtsi2sd(2, 32, operand));
 	}
 
+	for (const bytes of [1, 2] as const) {
+		const operand = memory(R13, -17, R12, bytes);
+		for (const signed of [false, true])
+			add(
+				`mov${signed ? "sx" : "zx"} r9d, ${address(operand, bytes === 1 ? 8 : 16)}`,
+				(asm) => asm.loadNarrowAt(bytes, signed, R9, R13, -17, R12),
+			);
+	}
+	add("mov word ptr [rbp + 2*r12 - 0x10], r14w", (asm) =>
+		asm.storeAt(16, RBP, -16, R14, R12, 2),
+	);
+	add("movss dword ptr [r13 + 4*r12], xmm12", (asm) =>
+		asm.storeFloatAt(4, R13, 0, 12, R12),
+	);
+	add("cvtss2sd xmm12, dword ptr [r13 + 4*r12]", (asm) =>
+		asm.sseAt("cvtss2sd", 12, R13, 0, R12, 4),
+	);
 	for (const [mnemonic, emit] of [
 		["cdq", (asm: Assembler) => asm.cdq()],
 		["cqo", (asm: Assembler) => asm.cqo()],
@@ -336,6 +369,7 @@ function cases(): Array<Case> {
 		);
 	}
 	add("jmp 0x0", (asm) => asm.jmp(0));
+	add("call 0x0", (asm) => asm.callLocal(0));
 	add(
 		(offset) => `call 0x${(offset + 5).toString(16)}`,
 		(asm) => asm.call("helper"),

@@ -57,6 +57,7 @@ function writesRm(opcode: number, reg: number, prefix: number): boolean {
 	const digit = reg & 7;
 	if (isAlu(opcode)) return (opcode & 7) <= 1 && opcode >> 3 !== ALU_CMP;
 	switch (opcode) {
+		case 0x87:
 		case 0x88:
 		case 0x89:
 		case 0xc1:
@@ -83,10 +84,15 @@ function writesRm(opcode: number, reg: number, prefix: number): boolean {
 function writesReg(opcode: number, prefix: number): boolean {
 	if (isAlu(opcode)) return (opcode & 7) === 3 && opcode >> 3 !== ALU_CMP;
 	switch (opcode) {
+		case 0x63:
+		case 0x87:
 		case 0x8b:
 		case 0x8d:
 		case 0x0faf:
 		case 0x0fb6:
+		case 0x0fb7:
+		case 0x0fbe:
+		case 0x0fbf:
 			return true;
 		case 0x0f2c:
 			return prefix === 0xf2;
@@ -452,7 +458,7 @@ function verifyCode(
 			} else if (type !== 0) linkError = `relocation inside a branch at ${at}`;
 			if (
 				linkError === undefined &&
-				decoder.target >= 0 &&
+				decoder.base !== RIP &&
 				decoder.opcode !== Opcode.call
 			)
 				branches.push(at, decoder.target);
@@ -467,7 +473,11 @@ function verifyCode(
 	if (relocationError !== undefined) fail(relocationError);
 	for (let index = 0; index < branches.length; index += 2) {
 		const target = branches[index + 1]!;
-		if (target >= code.length || (starts[target >>> 5]! & (1 << (target & 31))) === 0)
+		if (
+			target < 0 ||
+			target >= code.length ||
+			(starts[target >>> 5]! & (1 << (target & 31))) === 0
+		)
 			fail(`branch at ${branches[index]!} leaves the function or splits an instruction`);
 	}
 	if (linkError !== undefined) fail(linkError);
