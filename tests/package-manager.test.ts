@@ -40,16 +40,11 @@ test("requires a package manifest in the project that would change", () => {
 	});
 });
 
-test("defaults to npm when the manifest is the only evidence", () => {
+test("names no manager when the manifest is the only evidence", () => {
 	writeFiles({ "package.json": "{}", ".git/HEAD": "" });
 	expect(
 		detectPackageManager(root, { npm_config_user_agent: "pnpm/10.0.0" }),
-	).toMatchObject({
-		kind: "found",
-		manager: { name: "npm" },
-		reason: "default",
-		atWorkspaceRoot: false,
-	});
+	).toMatchObject({ kind: "none", reason: "no-manager" });
 });
 
 test("uses a hashed packageManager declaration to settle competing lockfiles", () => {
@@ -163,9 +158,8 @@ test("stops the evidence search at an inner workspace boundary", () => {
 		"inside/packages/widget/package.json": "{}",
 	});
 	expect(detectPackageManager(join(root, "inside/packages/widget"), {})).toMatchObject({
-		kind: "found",
-		manager: { name: "npm" },
-		reason: "default",
+		kind: "none",
+		reason: "no-manager",
 	});
 });
 
@@ -176,8 +170,8 @@ test("stops at a repository whose .git marker points to another directory", () =
 		"inside/packages/widget/package.json": "{}",
 	});
 	expect(detectPackageManager(join(root, "inside/packages/widget"), {})).toMatchObject({
-		kind: "found",
-		manager: { name: "npm" },
+		kind: "none",
+		reason: "no-manager",
 	});
 });
 

@@ -17,9 +17,12 @@ export type PackageManagerDetection = { evidence: Array<string> } & (
 			kind: "found";
 			manager: PackageManager;
 			atWorkspaceRoot: boolean;
-			reason: "package-manager-field" | "lockfile" | "workspace-file" | "default";
+			reason: "package-manager-field" | "lockfile" | "workspace-file";
 	  }
-	| { kind: "none"; reason: "missing-package-json" | "invalid-package-json" }
+	| {
+			kind: "none";
+			reason: "missing-package-json" | "invalid-package-json" | "no-manager";
+	  }
 	| { kind: "ambiguous" }
 	| {
 			kind: "unsupported";
@@ -245,15 +248,8 @@ export function detectPackageManager(
 			};
 		}
 	}
-	if (selection === undefined) {
-		return {
-			kind: "found",
-			manager: { name: "npm" },
-			reason: "default",
-			evidence: [manifestFile],
-			atWorkspaceRoot: manifestWorkspace,
-		};
-	}
+	if (selection === undefined)
+		return { kind: "none", reason: "no-manager", evidence: [manifestFile] };
 	const { name, major, directory, reason, evidence } = selection;
 	if (name === "npm" || name === "pnpm" || name === "bun") {
 		return {

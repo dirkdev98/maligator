@@ -99,6 +99,7 @@ ensureRuntimePackage(
 
 test("replaces the runtime of another release", () => {
 	write("project/package.json", "{}");
+	write("project/package-lock.json", "{}");
 	write(
 		`project/node_modules/${PACKAGE}/runtime.json`,
 		JSON.stringify(runtimePackageManifest("0.1.0-alpha.98", TARGET, [])),
@@ -121,6 +122,7 @@ test("starts no package manager in a project that has the runtime", () => {
 
 test("prints the command instead of changing the project in CI", () => {
 	write("project/package.json", "{}");
+	write("project/package-lock.json", "{}");
 	const environment = { ...fakeManager("npm", installs(VERSION)), CI: "true" };
 	expect(() => ensure(environment)).toThrow(
 		`run 'npm install --save-dev --save-exact --ignore-scripts --include=dev ${PACKAGE}@${VERSION}'`,
@@ -130,6 +132,11 @@ test("prints the command instead of changing the project in CI", () => {
 
 test.each<{ name: string; files: Record<string, string>; advice: string }>([
 	{ name: "without a package.json", files: {}, advice: '{"type":"module"}' },
+	{
+		name: "that no package manager installed yet",
+		files: { "package.json": "{}" },
+		advice: `run 'npm install --save-dev --save-exact --ignore-scripts --include=dev ${PACKAGE}@${VERSION}'`,
+	},
 	{
 		name: "with the lockfiles of two package managers",
 		files: { "package.json": "{}", "package-lock.json": "{}", "bun.lock": "" },
@@ -149,6 +156,7 @@ test.each<{ name: string; files: Record<string, string>; advice: string }>([
 
 test("names the command that failed", () => {
 	write("project/package.json", "{}");
+	write("project/package-lock.json", "{}");
 	expect(() => ensure(fakeManager("npm", "exit 1"))).toThrow(
 		`'npm install --save-dev --save-exact --ignore-scripts --include=dev ${PACKAGE}@${VERSION}' failed`,
 	);

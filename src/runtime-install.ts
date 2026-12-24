@@ -113,6 +113,12 @@ function obstacle(
 	const files = detected.evidence.map((file) => path.relative(projectRoot, file) || file);
 	switch (detected.kind) {
 		case "none":
+			if (detected.reason === "no-manager") {
+				const add = addDevDependencyCommand({ name: "npm" }, spec, {
+					atWorkspaceRoot: false,
+				});
+				return `no lockfile or "packageManager" says what this project installs packages with, so run '${formatCommand(add)}', or the same with another package manager`;
+			}
 			return detected.reason === "missing-package-json"
 				? `${projectRoot} has no package.json to add it to, so create one (use {"type":"module"} for ES modules) and build again`
 				: `${files[0]} is not valid JSON, so fix it and build again`;
