@@ -190,17 +190,26 @@ export default { entry: "main.mts" };
 	const target = PACK_TARGETS.find((candidate) => candidate !== host);
 	assert.ok(target);
 	const name = runtimePackageName(target);
-	const build = async (named: string, overrides: NodeJS.ProcessEnv = {}) =>
-		await command(launcherOf(workspace), ["build", "--target", target, "--name", named], {
-			cwd: directory,
-			env: environment(manager.name, { NODE_ENV: "production", ...overrides }),
-		});
+	const build = async (
+		named: string,
+		overrides: NodeJS.ProcessEnv = {},
+		...options: ReadonlyArray<string>
+	) =>
+		await command(
+			launcherOf(workspace),
+			["build", "--target", target, "--name", named, ...options],
+			{
+				cwd: directory,
+				env: environment(manager.name, { NODE_ENV: "production", ...overrides }),
+			},
+		);
 	const state = () => ({ root: files(workspace), project: files(directory) });
 	const before = state();
 	await assert.rejects(build("ci", { CI: "true" }), ({ message }: Error) => {
 		assert.ok(message.includes(`${name}@${MALIGATOR_VERSION}`), message);
 		return true;
 	});
+	await assert.rejects(build("profiled", {}, "--profile"), /source checkout/);
 	assert.deepEqual(state(), before);
 	const builds = await Promise.all([build("first"), build("second")]);
 	assert.equal(
@@ -315,6 +324,41 @@ async function checkArchive(): Promise<void> {
 	);
 }
 
+/**
+ * One project and one cache serve the release that npm has now, this one, and the
+ * published one again, as when somebody upgrades and goes back.
+ */
+async function checkPublishedRelease(): Promise<void> {
+	const directory = project("back and forth", {
+		"package.json": '{ "name": "smoke", "private": true, "type": "module" }\n',
+		"src/main.ts":
+			'import { greet } from "./greet.ts";\nconsole.log(greet("Maligator"));\n',
+		"src/greet.ts": "export const greet = (name: string) => `Hello, ${name}`;\n",
+		"src/greet.test.ts": `import { expect, test } from "maligator:test";
+import { greet } from "./greet.ts";
+test("greets", () => expect(greet("you")).toBe("Hello, you"));
+`,
+	});
+	const env = environment("back and forth");
+	const published = [`${LAUNCHER_PACKAGE}@alpha`, "https://registry.npmjs.org/"] as const;
+	for (const [name, source] of [published, [version, registry.url], published] as const) {
+		// Both releases can have one version number, which npm would take for installed.
+		rmSync(path.join(directory, "node_modules"), { recursive: true, force: true });
+		await command(
+			"npm",
+			["install", "--no-save", "--no-package-lock", "--registry", source, name],
+			{ cwd: directory, env },
+		);
+		const maligator = async (...args: ReadonlyArray<string>) =>
+			(await command(launcherOf(directory), args, { cwd: directory, env })).stdout;
+		assert.equal(await maligator("run", "src/main.ts"), "Hello, Maligator\n");
+		assert.match(await maligator("test"), /^1 passed, 0 failed/m);
+		await maligator("build", "src/main.ts", "--production");
+		await maligator("cache", "prune");
+		assert.equal(await maligator("run", "src/main.ts"), "Hello, Maligator\n");
+	}
+}
+
 /** The released CLI compiles its own sources into the file that was released. */
 async function checkSelfBuild(jobs: ReadonlyArray<string>): Promise<void> {
 	const cli = executableOf(await installed());
@@ -384,6 +428,7 @@ const checks: ReadonlyArray<NamedCheck> = [
 	["says what to do under Yarn's Plug'n'Play", checkPlugAndPlay],
 	["compiles a C library with the compiler that it downloads", checkLibrarySetup],
 	["runs from the archive without a PATH", checkArchive],
+	["shares a project and a cache with the published release", checkPublishedRelease],
 	["rebuilds itself alone", () => checkSelfBuild(["--jobs", "1"])],
 	["rebuilds itself with helpers", () => checkSelfBuild([])],
 	[

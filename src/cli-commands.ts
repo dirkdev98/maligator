@@ -69,6 +69,7 @@ export interface CliInstallation {
 	provideRuntime?: (
 		target: PackTarget,
 		project: Pick<ApplicationBuildContext, "projectRoot" | "environment" | "report">,
+		profileEnabled: boolean,
 	) => void;
 	/**
 	 * The runtime pack that builds link against, unless `MALIGATOR_RUNTIME_PACK` names
@@ -196,7 +197,11 @@ export async function runCli(
 			// Before the config runs, which may take effect outside the build.
 			const { target } = await applicationTarget(command);
 			if (!process.env[RUNTIME_PACK_OVERRIDE])
-				context.installation.provideRuntime?.(target, projectContext(context));
+				context.installation.provideRuntime?.(
+					target,
+					projectContext(context),
+					command.profile,
+				);
 			log.info(await buildApplication(await applicationRequest(command, context)));
 			return;
 		}

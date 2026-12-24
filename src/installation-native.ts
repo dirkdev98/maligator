@@ -1,6 +1,8 @@
 import * as path from "node:path";
 import { ApplicationBuildError } from "./application-build.ts";
 import { LICENSE_FILES } from "./build-artifact.ts";
+import { sanitizerMode } from "./build-flags.ts";
+import type { SanitizerMode } from "./build-flags.ts";
 import { setCacheMaintenanceCommand } from "./cache-management.ts";
 import type { CliInstallation } from "./cli-commands.ts";
 import type { PackTarget } from "./driver/pack.ts";
@@ -8,6 +10,13 @@ import { ensureRuntimePackage, hostRuntimeRemedy } from "./runtime-install.ts";
 import { findRuntimePackage, packOf, runtimePackageName } from "./runtime-package.ts";
 import { nativeRustTarget } from "./toolchain.ts";
 import { MALIGATOR_VERSION } from "./version.ts";
+
+function refuseRuntimeBuild(sanitizer: SanitizerMode, profileEnabled: boolean): void {
+	if (sanitizer !== "none" || profileEnabled)
+		throw new ApplicationBuildError(
+			`${profileEnabled ? "profiled builds" : "sanitizers"} compile the runtime, so build with the CLI of a Maligator source checkout`,
+		);
+}
 
 /**
  * A compiled CLI runs from an installation and links the runtime packages of its own
@@ -22,7 +31,9 @@ export function cliInstallation(): CliInstallation {
 		findRuntimePackage(target, MALIGATOR_VERSION, [directory, projectRoot]);
 	return {
 		licensePaths: () => LICENSE_FILES.map((file) => path.join(directory, file)),
-		provideRuntime(target, { projectRoot, environment, report }) {
+		provideRuntime(target, { projectRoot, environment, report }, profileEnabled) {
+			// Before anything is added to the project for a build that can't succeed.
+			refuseRuntimeBuild(sanitizerMode(environment), profileEnabled);
 			if (target !== host)
 				ensureRuntimePackage(
 					{ target, version: MALIGATOR_VERSION, projectRoot, environment, report },
@@ -39,10 +50,7 @@ export function cliInstallation(): CliInstallation {
 			realms,
 			runtimeCompiler,
 		}) {
-			if (sanitizer !== "none" || profileEnabled)
-				throw new ApplicationBuildError(
-					`${profileEnabled ? "profiled builds" : "sanitizers"} compile the runtime, so build with the CLI of a Maligator source checkout`,
-				);
+			refuseRuntimeBuild(sanitizer, profileEnabled);
 			const { found, other } = find(target, projectRoot);
 			if (found === undefined) {
 				const needed = `${runtimePackageName(target)}@${MALIGATOR_VERSION}`;
