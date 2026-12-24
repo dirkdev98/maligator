@@ -123,9 +123,11 @@ const { created } = require("./created.mjs");
 const show = (file) => path.relative(process.cwd(), file);
 function shadowed(require) { return require("node:os"); }
 const missing = [];
-try { require("absent"); } catch (error) { missing.push([error.code, error.message]); }
-try { require("node:tty"); } catch (error) { missing.push([error.code, error.message]); }
-const imported = import("node:tty").catch((error) => missing.push([error.code, error.message]));
+// A failed require also names the files that led to it.
+const note = (error) => missing.push([error.code, error.message.split("\\n")[0]]);
+try { require("absent"); } catch (error) { note(error); }
+try { require("node:tty"); } catch (error) { note(error); }
+const imported = import("node:tty").catch(note);
 imported.then(() => console.log(JSON.stringify([
 	require("app-store").name,
 	show(require.resolve("app-store")),
