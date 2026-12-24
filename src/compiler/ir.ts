@@ -471,6 +471,12 @@ export interface PositionTable {
 	readonly copied?: ReadonlyArray<{ readonly symbol: string; readonly caller: number }>;
 }
 
+/**
+ * The position of an operation that stands for no source. No offset of a file equals it, so
+ * it has no row wherever the declaration sits.
+ */
+export const NO_SOURCE = -1;
+
 /** The row of the position table at a source offset, or -1 when the table has none. */
 export function positionRow(table: PositionTable, offset: number): number {
 	let low = 0;

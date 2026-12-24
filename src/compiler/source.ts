@@ -49,6 +49,7 @@ import {
 	GlobalRead,
 	GlobalWrite,
 	mayThrow,
+	NO_SOURCE,
 	Op,
 	positionRow,
 	ResumeMode,
@@ -1516,7 +1517,7 @@ export function analyzeModule(
 							functionLength: 0,
 							constructible: false,
 							...(moduleEntry ? { moduleEntry: true } : {}),
-							entry: 0,
+							entry: NO_SOURCE,
 						},
 						null,
 					).lowerLauncher(),
@@ -1561,7 +1562,8 @@ export function analyzeModule(
 						constructible: name !== COMMONJS_WRAPPER && !node.async && !node.generator,
 						...(node.async ? { async: true } : {}),
 						...(node.generator ? { generator: true } : {}),
-						entry: node.id?.name === COMMONJS_WRAPPER ? 0 : entryPosition(text, node),
+						entry:
+							node.id?.name === COMMONJS_WRAPPER ? NO_SOURCE : entryPosition(text, node),
 					},
 					null,
 					true,
@@ -1622,7 +1624,7 @@ export function analyzeModule(
 								functionName: "",
 								functionLength: 0,
 								constructible: false,
-								entry: 0,
+								entry: NO_SOURCE,
 							},
 							null,
 						).lowerImportReader(local, binding),
@@ -1809,9 +1811,6 @@ export function analyzeModule(
 					strict,
 					slices,
 					layout,
-					// Operations that stand for no source take offset 0, which gets a row only
-					// when the unit begins there.
-					start === 0,
 					bindings,
 					...(siteLayout === undefined ? [] : [siteLayout]),
 					...(kind === "module"
@@ -4393,7 +4392,7 @@ class FamilyLowering {
 		this.#scopes.push(new Map());
 		if (this.#context.evalBindings) {
 			this.#evalEnvironment = this.#declare("<eval environment>", "const", false);
-			this.#initialize("<eval environment>", this.builder.emit(Op.Param, 0, 0));
+			this.#initialize("<eval environment>", this.builder.emit(Op.Param, NO_SOURCE, 0));
 		}
 		if (topLevelAwait) this.#startAsync(statements[0]?.start ?? 0);
 		if (script && !this.#context.evalCode)
@@ -4402,22 +4401,22 @@ class FamilyLowering {
 			const builder = this.builder;
 			const wrapper = builder.emit(
 				Op.FunctionValue,
-				0,
+				NO_SOURCE,
 				builder.callee({ kind: "local", family: COMMONJS_WRAPPER }),
 			);
-			const value = this.#runtime("requireCommonJS", 0, [wrapper]);
+			const value = this.#runtime("requireCommonJS", NO_SOURCE, [wrapper]);
 			let done: number | undefined;
 			if (this.#context.entry) {
 				// Running a CommonJS entry by itself does not read its own exported properties.
 				const path = builder.emit(
 					Op.String,
-					0,
+					NO_SOURCE,
 					builder.propertyName(moduleFile(this.#context.id)),
 				);
-				const requested = this.#runtime("hasModuleNamespace", 0, [path]);
+				const requested = this.#runtime("hasModuleNamespace", NO_SOURCE, [path]);
 				const snapshot = builder.newBlock();
 				done = builder.newBlock();
-				builder.branch(requested, snapshot, done, 0);
+				builder.branch(requested, snapshot, done, NO_SOURCE);
 				builder.seal(snapshot);
 				builder.switchTo(snapshot);
 			}
@@ -4425,9 +4424,9 @@ class FamilyLowering {
 				const result =
 					name === "default" || name === "module.exports"
 						? value
-						: this.#runtime("snapshotCommonJSExport", 0, [
+						: this.#runtime("snapshotCommonJSExport", NO_SOURCE, [
 								value,
-								builder.emit(Op.String, 0, builder.propertyName(name)),
+								builder.emit(Op.String, NO_SOURCE, builder.propertyName(name)),
 							]);
 				this.#stateOperation(
 					Op.ModuleInitialize,
@@ -4437,12 +4436,12 @@ class FamilyLowering {
 						hoisted: false,
 						mutable: false,
 					},
-					0,
+					NO_SOURCE,
 					[result],
 				);
 			}
 			if (done !== undefined) {
-				builder.jump(done, 0);
+				builder.jump(done, NO_SOURCE);
 				builder.seal(done);
 				builder.switchTo(done);
 			}
@@ -4470,18 +4469,22 @@ class FamilyLowering {
 			);
 		else this.#statements(statements);
 		if (this.#completion !== undefined && !this.builder.terminated)
-			this.builder.emit(Op.Return, 0, this.builder.read(this.#completion, 0));
+			this.builder.emit(
+				Op.Return,
+				NO_SOURCE,
+				this.builder.read(this.#completion, NO_SOURCE),
+			);
 		if (sourceBuiltin !== undefined && !this.builder.terminated) {
 			const name = this.builder.emit(
 				Op.String,
-				0,
+				NO_SOURCE,
 				this.builder.propertyName(sourceBuiltin.id),
 			);
 			const value = this.#staticIdentifier(
 				{ type: "Identifier", name: sourceBuiltin.commonJSExport },
 				GlobalRead.strict,
 			);
-			this.#runtime("publishSourceBuiltin", 0, [name, value]);
+			this.#runtime("publishSourceBuiltin", NO_SOURCE, [name, value]);
 		}
 		if (this.#async) this.#settle();
 		this.#finish(false);
@@ -4665,16 +4668,18 @@ class FamilyLowering {
 	 */
 	lowerLauncher(): void {
 		const builder = this.builder;
-		const values = this.#context.evalBindings ? [builder.emit(Op.Param, 0, 0)] : [];
+		const values = this.#context.evalBindings
+			? [builder.emit(Op.Param, NO_SOURCE, 0)]
+			: [];
 		const value = builder.emit(
 			Op.Call,
-			0,
+			NO_SOURCE,
 			builder.callee({ kind: "local", family: MODULE_BODY }),
 			builder.operandList(values),
 			values.length,
 		);
 		if (this.#context.evalCode || this.#context.runtimeScript)
-			builder.emit(Op.Return, 0, value);
+			builder.emit(Op.Return, NO_SOURCE, value);
 		this.#finish(false);
 	}
 
@@ -4682,7 +4687,7 @@ class FamilyLowering {
 		name: string,
 		binding: Extract<ModuleBinding, { kind: "import" | "namespace" }>,
 	): void {
-		this.builder.emit(Op.Return, 0, this.#readImport(name, binding, 0));
+		this.builder.emit(Op.Return, NO_SOURCE, this.#readImport(name, binding, NO_SOURCE));
 		this.#finish(false);
 	}
 
@@ -4695,11 +4700,17 @@ class FamilyLowering {
 	): void {
 		if (this.#context.json && this.name === COMMONJS_WRAPPER) {
 			const builder = this.builder;
-			const module = builder.emit(Op.Param, 0, CommonJSParameter.module);
-			const value = this.#runtime("jsonModule", 0, [
+			const module = builder.emit(Op.Param, NO_SOURCE, CommonJSParameter.module);
+			const value = this.#runtime("jsonModule", NO_SOURCE, [
 				this.#string(node, this.#context.text.replace(/^\uFEFF/u, "")),
 			]);
-			builder.emit(Op.SetNamed, 0, module, builder.propertyName("exports"), value);
+			builder.emit(
+				Op.SetNamed,
+				NO_SOURCE,
+				module,
+				builder.propertyName("exports"),
+				value,
+			);
 			this.#finish(exported);
 			return;
 		}
@@ -4762,8 +4773,8 @@ class FamilyLowering {
 		if ("generator" in node && node.generator) this.#generator = { async: node.async };
 		// Before the parameters, whose `require` reads the main module when it is created.
 		if (this.name === COMMONJS_WRAPPER && this.#context.entry)
-			this.#runtime("setMainModule", 0, [
-				this.builder.emit(Op.Param, 0, CommonJSParameter.module),
+			this.#runtime("setMainModule", NO_SOURCE, [
+				this.builder.emit(Op.Param, NO_SOURCE, CommonJSParameter.module),
 			]);
 		const evalOwners = this.#context.evalOwners;
 		const parameterEval =
@@ -4994,15 +5005,19 @@ class FamilyLowering {
 	#settle(): void {
 		const builder = this.builder;
 		const { promise, rescue } = this.#async!;
-		if (!builder.terminated) this.#return(builder.emit(Op.Undefined, 0), 0);
+		if (!builder.terminated)
+			this.#return(builder.emit(Op.Undefined, NO_SOURCE), NO_SOURCE);
 		this.#protections.pop();
 		builder.protect(undefined);
-		this.#land(rescue, 0);
+		this.#land(rescue, NO_SOURCE);
 		builder.seal(rescue.entry);
 		if (!builder.entered(rescue.entry)) return;
 		builder.switchTo(rescue.entry);
-		this.#runtime("asyncReject", 0, [promise, builder.read(rescue.thrown, 0)]);
-		builder.emit(Op.Return, 0, promise);
+		this.#runtime("asyncReject", NO_SOURCE, [
+			promise,
+			builder.read(rescue.thrown, NO_SOURCE),
+		]);
+		builder.emit(Op.Return, NO_SOURCE, promise);
 	}
 
 	#functionBody(
@@ -5038,8 +5053,8 @@ class FamilyLowering {
 			if (prior) return prior;
 			const parameter = copy ? parameters.get(name) : undefined;
 			const value = parameter
-				? this.#readBinding(parameter, 0)
-				: this.builder.emit(Op.Undefined, 0);
+				? this.#readBinding(parameter, NO_SOURCE)
+				: this.builder.emit(Op.Undefined, NO_SOURCE);
 			const binding = this.#declare(name, "let");
 			this.#initialize(name, value);
 			return binding;
@@ -5087,9 +5102,9 @@ class FamilyLowering {
 			// construct seam to check in the caller's realm.
 			const value =
 				this.#classFunction?.constructorKind === "derived"
-					? this.#thisRaw(0)
-					: this.builder.emit(Op.Undefined, 0);
-			this.builder.emit(Op.Return, 0, value);
+					? this.#thisRaw(NO_SOURCE)
+					: this.builder.emit(Op.Undefined, NO_SOURCE);
+			this.builder.emit(Op.Return, NO_SOURCE, value);
 		}
 		this.#context.lowered.set(this.name, {
 			ir: this.builder.finish(this.#strict),
@@ -5293,9 +5308,12 @@ class FamilyLowering {
 			// Mapped arguments refer to slot zero of each parameter's environment.
 			let context = indirectArgument ? undefined : this.#scopeContexts.get(scope);
 			if (!context) {
-				const count = this.builder.number(1, 0);
+				const count = this.builder.number(1, NO_SOURCE);
 				context = { binding, count, slots: 0 };
-				this.builder.write(binding.variable, this.#runtime("newContext", 0, [count]));
+				this.builder.write(
+					binding.variable,
+					this.#runtime("newContext", NO_SOURCE, [count]),
+				);
 				if (!indirectArgument) this.#scopeContexts.set(scope, context);
 			}
 			binding.storage = { context, slot: context.slots++ };
@@ -5309,7 +5327,7 @@ class FamilyLowering {
 		this.#variableScope = scope;
 		this.#observesEvalVariables = true;
 		this.#declare(EVAL_VARIABLES, "const", false);
-		this.#initialize(EVAL_VARIABLES, this.#nullPrototypeObject(0));
+		this.#initialize(EVAL_VARIABLES, this.#nullPrototypeObject(NO_SOURCE));
 	}
 
 	#markEvalScope(nodes: ReadonlyArray<ESTree.Node>): void {
@@ -6725,7 +6743,7 @@ class FamilyLowering {
 		// The entry block takes operations placed at the function's start, so protected
 		// code starts a block of its own.
 		const body = builder.newBlock();
-		builder.jump(body, 0);
+		builder.jump(body, NO_SOURCE);
 		builder.seal(body);
 		builder.switchTo(body);
 		builder.protect(cleanup.landing);
@@ -6942,13 +6960,17 @@ class FamilyLowering {
 		const binding = this.#lookup(name);
 		const shared = this.#context.scope.get(name);
 		if (!binding && shared?.kind === "state") {
-			this.#stateOperation(Op.ModuleInitialize, shared, 0, [value]);
+			this.#stateOperation(Op.ModuleInitialize, shared, NO_SOURCE, [value]);
 			return;
 		}
 		if (!binding) throw new Error(`${this.name}: \`${name}\` was not declared`);
 		binding.initialized = true;
 		if (binding.storage)
-			this.#runtime("initializeContext", 0, this.#contextOperands(binding, 0, value));
+			this.#runtime(
+				"initializeContext",
+				NO_SOURCE,
+				this.#contextOperands(binding, NO_SOURCE, value),
+			);
 		else this.builder.write(binding.variable, value);
 	}
 
@@ -7802,7 +7824,7 @@ class FamilyLowering {
 	}
 
 	#capturedTarget(): Binding {
-		return (this.#targetBinding ??= this.#captureInvocation("<new.target>", 0));
+		return (this.#targetBinding ??= this.#captureInvocation("<new.target>", NO_SOURCE));
 	}
 
 	#invocationCallee(owner: FamilyLowering, position: number): number {
@@ -7827,7 +7849,7 @@ class FamilyLowering {
 		this.#ordinals.set(binding.key, this.#ordinals.size);
 		this.builder.writeAtEntry(
 			binding.variable,
-			this.builder.atEntry(Op.Invocation, 0, field),
+			this.builder.atEntry(Op.Invocation, NO_SOURCE, field),
 		);
 		return binding;
 	}
@@ -7848,7 +7870,7 @@ class FamilyLowering {
 			storage: undefined,
 			initialized: true,
 		};
-		builder.writeAtEntry(binding.variable, builder.atEntry(Op.This, 0));
+		builder.writeAtEntry(binding.variable, builder.atEntry(Op.This, NO_SOURCE));
 		this.#ordinals.set(binding.key, this.#ordinals.size);
 		this.#receiverBinding = binding;
 		return binding;

@@ -88,7 +88,7 @@ function sourceDiagnostic(
 	position: number,
 	message: string,
 ): CompileError {
-	const before = module.text.slice(0, position).split("\n");
+	const before = module.text.slice(0, Math.max(position, 0)).split("\n");
 	return new CompileError([
 		{
 			file: module.outline.id,
