@@ -1228,7 +1228,8 @@ function contract(target: Target) {
 	);
 
 	const vmInput: Values = [[roles.VM, pointer(64)]];
-	for (const limit of [0n, 0x7fff_ffff_ff00n]) {
+	// Below and above every stack: Linux ARM64 places one near the top of 48-bit addresses.
+	for (const limit of [0n, 0xffff_ffff_ff00n]) {
 		add(
 			`frame checks against ${limit}`,
 			[...vmInput, [roles.ARGS[0], pointer(64)]],

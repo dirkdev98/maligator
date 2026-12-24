@@ -90,7 +90,10 @@ export default defineConfig({
 						"packages/*/tests/native/**",
 						...(runningFullOnlyUnitTests ? [] : fullOnlyUnitTests),
 					],
-					pool: "threads",
+					// Full-only tests link and start programs in this process. A child that
+					// another thread forks meanwhile inherits the descriptor the linker writes
+					// to, and Linux refuses to start a file that anyone has open for writing.
+					pool: runningFullOnlyUnitTests ? "forks" : "threads",
 					maxWorkers: testWorkers,
 					// Many unit tests compile programs or spawn the CLI, and a loaded CI
 					// runner stretches them past the 5 s default without any hang. The
