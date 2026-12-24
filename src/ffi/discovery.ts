@@ -388,8 +388,8 @@ function linkInputs(
 			? names.filter(
 					(name) =>
 						!inGlibc(name) &&
-						findArchive(name) === undefined &&
-						findShared(name) === undefined,
+						findShared(name) === undefined &&
+						(requested === "shared" || findArchive(name) === undefined),
 				)
 			: [];
 	const located = own.filter(
@@ -407,10 +407,17 @@ function linkInputs(
 		throw new Unresolved(
 			`no static archive for ${withoutArchive.map((name) => `lib${name}.a`).join(", ")} in ${searched}`,
 		);
-	const missing = unavailable([...own, ...(link === "static" ? dependencies : [])]);
+	// Shared libraries carry their own dependencies; archives need them on the link line.
+	const linksArchives =
+		link === "static" ||
+		(requested === undefined &&
+			own.some(
+				(name) => !withoutArchive.includes(name) && findShared(name) === undefined,
+			));
+	const missing = unavailable([...own, ...(linksArchives ? dependencies : [])]);
 	if (missing.length > 0)
 		throw new Unresolved(
-			`no library for ${missing.map((name) => `-l${name}`).join(", ")} in ${searched}`,
+			`no ${requested === "shared" ? "shared library" : "library"} for ${missing.map((name) => `-l${name}`).join(", ")} in ${searched}`,
 		);
 	const inputs: Array<LinkInput> = [];
 	const seen = new Set<string>();
@@ -440,13 +447,14 @@ function linkInputs(
 		seen.add(name);
 		const file = inGlibc(name)
 			? undefined
-			: ((preferStatic ? findArchive(name) : undefined) ?? findShared(name));
+			: ((preferStatic ? findArchive(name) : undefined) ??
+				findShared(name) ??
+				(requested === "shared" ? undefined : findArchive(name)));
 		if (file === undefined) inputs.push({ kind: "system", name });
 		else addFile(file, name);
 	};
 	for (const name of primary) add(name, link === "static");
-	// Shared libraries carry their own dependencies; archives need them on the link line.
-	if (link === "static") for (const name of dependencies) add(name, true);
+	if (linksArchives) for (const name of dependencies) add(name, link === "static");
 	for (const file of files) addFile(file);
 	for (const name of frameworks) inputs.push({ kind: "framework", name });
 	for (const value of flags) inputs.push({ kind: "flag", value });

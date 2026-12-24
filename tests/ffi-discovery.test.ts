@@ -220,6 +220,22 @@ test("a library links shared by default while its archive lacks a dependency", (
 	expect(resolve(find).link).toBe("static");
 });
 
+test("each library links in the form that is there", () => {
+	const archive = installLibrary("libgauge.a");
+	const shared = installLibrary("libdial.so");
+	const find = [{ libraries: ["gauge", "dial"] }];
+	expect(resolve(find).linkInputs).toEqual([
+		{ kind: "archive", path: archive },
+		{ kind: "shared", name: "dial", path: shared },
+	]);
+	expect(() => resolve(find, { link: "shared" })).toThrow(
+		"no shared library for -lgauge in",
+	);
+	expect(() => resolve(find, { link: "static" })).toThrow(
+		"no static archive for libdial.a",
+	);
+});
+
 test("a linker script stands for the libraries it names", () => {
 	installLibrary(
 		"libgauge.so",
