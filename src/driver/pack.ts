@@ -4,6 +4,7 @@ import * as path from "node:path";
 import type { SanitizerMode } from "../build-flags.ts";
 import { PACK_ABI_VERSION } from "../compiler/abi.ts";
 import { prebuiltRuntimeTarget } from "../prebuilt-runtime.ts";
+import { DamagedPackError } from "../runtime-package.ts";
 import {
 	fileIdentity,
 	readWithIdentity,
@@ -329,17 +330,13 @@ function verifyPackFiles(
 		try {
 			read = readWithIdentity(file);
 		} catch {
-			throw new Error(
-				`${manifest}: pack file ${file} is missing; prepare the pack again`,
-			);
+			throw new DamagedPackError(file, directory);
 		}
 		const digest = createHash("sha256").update(read.bytes).digest("hex");
 		trust?.count?.("packFilesVerified", 1);
 		trust?.count?.("packBytesVerified", read.bytes.length);
 		if (read.bytes.length !== entry.size || digest !== entry.sha256)
-			throw new Error(
-				`${manifest}: pack file ${file} is damaged: it has ${read.bytes.length} bytes with SHA-256 ${digest}, the pack recorded ${entry.size} bytes with ${entry.sha256}; prepare the pack again`,
-			);
+			throw new DamagedPackError(file, directory);
 		trusted[file] = { sha256: digest, identity: read.identity };
 		verified++;
 	}

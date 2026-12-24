@@ -156,6 +156,7 @@ import {
 	PUBLISH_FAULTS,
 	readProduct,
 	republish,
+	directoryUrl,
 	sourceRoot,
 	writeAndPublish,
 } from "./link.ts";
@@ -233,6 +234,11 @@ export interface BuildOptions {
 	readonly output: string | ProgramOutput;
 	/** Sets the root for a generated entry in the project build cache. */
 	readonly projectRoot?: string;
+	/**
+	 * What the program believes its sources lie under, for `import.meta.url` and stack
+	 * traces, instead of the directory they were built from.
+	 */
+	readonly sourceRoot?: string;
 	readonly conditions?: ReadonlyArray<string>;
 	/** What to resolve instead of an exact specifier. A target that names a file is absolute. */
 	readonly aliases?: Readonly<Record<string, string>>;
@@ -909,6 +915,7 @@ export async function build(
 			...(options.scriptGoals === undefined ? [] : [options.scriptGoals]),
 			...(options.ffi === undefined ? [] : [options.ffi.identity]),
 			...(options.execution === undefined ? [] : [executionData(options.execution)]),
+			...(options.sourceRoot === undefined ? [] : [{ sourceRoot: options.sourceRoot }]),
 		);
 		let previous = active.headFor(productKey);
 		if (previous === undefined) {
@@ -3522,6 +3529,11 @@ class BuildRun {
 		}
 	}
 
+	#sourceRoot(): string {
+		const { sourceRoot: named } = this.#c.options;
+		return named === undefined ? sourceRoot(this.#rootDirectory) : directoryUrl(named);
+	}
+
 	/** The first input of the product, whatever read it, that no longer holds what this build found. */
 	#changedInput(): string | undefined {
 		return (
@@ -3762,7 +3774,7 @@ class BuildRun {
 			const installers = this.#installers(this.#installerUses());
 			return assembleImage(
 				records,
-				sourceRoot(this.#rootDirectory),
+				this.#sourceRoot(),
 				installers,
 				product.request.mutablePrimordials === true,
 				product.request.realms === true,
@@ -3866,7 +3878,7 @@ class BuildRun {
 						: installerUses,
 				),
 				order: modules.flatMap((node) => this.#symbols(node)),
-				sourceRoot: sourceRoot(this.#rootDirectory),
+				sourceRoot: this.#sourceRoot(),
 				store,
 				threads: options.schedule.linkerThreads,
 				...(reserve === undefined ? {} : { reserve }),

@@ -1,49 +1,58 @@
-import { existsSync } from "node:fs";
 import * as path from "node:path";
+import { ApplicationBuildError } from "./application-build.ts";
 import { LICENSE_FILES } from "./build-artifact.ts";
 import { setCacheMaintenanceCommand } from "./cache-management.ts";
 import type { CliInstallation } from "./cli-commands.ts";
-import { packagedRuntimeDirectory } from "./prebuilt-runtime.ts";
-
-const PACK_MANIFEST = "pack.json";
-/** Where the platform package ships the realms pack with the runtime compiler component. */
-const EVAL_PACK_DIRECTORY = "eval";
+import type { PackTarget } from "./driver/pack.ts";
+import { ensureRuntimePackage } from "./runtime-install.ts";
+import { findRuntimePackage, packOf, runtimePackageName } from "./runtime-package.ts";
+import { nativeRustTarget } from "./toolchain.ts";
+import { MALIGATOR_VERSION } from "./version.ts";
 
 /**
- * The compiled CLI runs from its platform package, whose runtime directory ships the
- * runtime pack for its own target, and for eval-enabled builds the pack that carries
- * the runtime compiler. It reads no checkout and needs no Rust toolchain.
+ * A compiled CLI runs from an installation and links the runtime packages of its own
+ * version: the host's, which is installed with it, and those the project adds for other
+ * targets. It reads no checkout and needs no toolchain.
  */
 export function cliInstallation(): CliInstallation {
 	setCacheMaintenanceCommand([process.execPath]);
+	const directory = path.resolve(process.execPath, "../..");
+	const host = nativeRustTarget(process.platform, process.arch);
+	const find = (target: PackTarget, projectRoot: string) =>
+		findRuntimePackage(target, MALIGATOR_VERSION, [directory, projectRoot]);
 	return {
-		licensePaths(environment) {
-			const runtime = packagedRuntimeDirectory(environment, PACK_MANIFEST);
-			if (runtime === undefined)
-				throw new Error("the installation ships no license files beside its executable");
-			return LICENSE_FILES.map((file) => path.join(path.dirname(runtime), file));
+		licensePaths: () => LICENSE_FILES.map((file) => path.join(directory, file)),
+		provideRuntime(target, { projectRoot, environment, report }) {
+			if (target !== host)
+				ensureRuntimePackage(
+					{ target, version: MALIGATOR_VERSION, projectRoot, environment, report },
+					() => find(target, projectRoot),
+				);
 		},
-		runtimePack(
-			_target,
-			_onPrepare,
-			_sanitizer,
-			environment,
-			_primordials,
-			_realmsEnabled,
-			_profileEnabled,
+		runtimePack({
+			target,
+			projectRoot,
+			sanitizer,
+			profileEnabled,
+			primordials,
+			realms,
 			runtimeCompiler,
-		) {
-			const runtime = packagedRuntimeDirectory(environment, PACK_MANIFEST);
-			const directory =
-				runtime && (runtimeCompiler ? path.join(runtime, EVAL_PACK_DIRECTORY) : runtime);
-			const manifest = directory && path.join(directory, PACK_MANIFEST);
-			return manifest !== undefined && existsSync(manifest)
-				? Promise.resolve(manifest)
-				: Promise.reject(
-						new Error(
-							`the installation ships none ${directory === undefined ? "beside its executable" : `in ${directory}`}; set MALIGATOR_RUNTIME_PACK to a prepared one`,
-						),
-					);
+		}) {
+			if (sanitizer !== "none" || profileEnabled)
+				throw new ApplicationBuildError(
+					`${profileEnabled ? "profiled builds" : "sanitizers"} compile the runtime, so build with the CLI of a Maligator source checkout`,
+				);
+			const { found, other } = find(target, projectRoot);
+			if (found === undefined) {
+				const needed = `${runtimePackageName(target)}@${MALIGATOR_VERSION}`;
+				const missing = `${needed} is not installed${other === undefined ? "" : `, only version ${other} is`}`;
+				throw new ApplicationBuildError(
+					target === host
+						? `${missing}; install Maligator again, with optional dependencies`
+						: `${missing}; 'maligator build --target ${target}' adds it to a project`,
+				);
+			}
+			return packOf(found, { primordials, realms, runtimeCompiler });
 		},
 	};
 }

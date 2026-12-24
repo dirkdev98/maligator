@@ -1,3 +1,4 @@
+import { hash } from "node:crypto";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { copyPrivately } from "../src/artifact-store.ts";
@@ -20,19 +21,26 @@ function variantName({ primordials, realms, runtimeCompiler }: PackVariant): str
 }
 
 /**
- * Prepares every released pack for `target` and lays them out in `directory`, one
+ * Prepares the released packs for `target` and lays them out in `directory`, one
  * manifest per variant over shared files: most archives are the same in each. A file
  * keeps its pack's path, and where variants differ the later ones get a directory named
  * after the variant.
  */
-export function stageRuntimePackage(
-	target: PackTarget,
-	version: string,
-	directory: string,
-	onProgress: (message: string) => void,
-): RuntimePackageManifest {
+export function stageRuntimePackage({
+	target,
+	version,
+	directory,
+	variants = RELEASED_PACK_VARIANTS,
+	onProgress,
+}: {
+	target: PackTarget;
+	version: string;
+	directory: string;
+	variants?: ReadonlyArray<PackVariant>;
+	onProgress?: (message: string) => void;
+}): RuntimePackageManifest {
 	const staged = new Map<string, { readonly source: string; readonly digest: string }>();
-	const packs = RELEASED_PACK_VARIANTS.map((variant) => {
+	const packs = variants.map((variant) => {
 		const name = variantName(variant);
 		const startedAt = performance.now();
 		const options = {
@@ -60,15 +68,13 @@ export function stageRuntimePackage(
 			placed.set(file.path, shared);
 		}
 		const manifest = `${name}.json`;
+		const text = `${JSON.stringify(relocated(pack, placed), null, "\t")}\n`;
 		mkdirSync(directory, { recursive: true });
-		writeFileSync(
-			path.join(directory, manifest),
-			`${JSON.stringify(relocated(pack, placed), null, "\t")}\n`,
-		);
-		onProgress(
+		writeFileSync(path.join(directory, manifest), text);
+		onProgress?.(
 			`prepared the ${name} pack in ${Math.round(performance.now() - startedAt)} ms`,
 		);
-		return { ...variant, manifest };
+		return { ...variant, manifest, sha256: hash("sha256", text) };
 	});
 	for (const [file, { source }] of staged) {
 		const destination = path.join(directory, file);

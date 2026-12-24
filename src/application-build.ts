@@ -27,6 +27,7 @@ import { FfiError } from "./ffi/ffi-error.ts";
 import { FfiInputs } from "./ffi/inputs.ts";
 import { executionTarget, resolveExecution } from "./platform/execution.ts";
 import { removeAtProcessEnd } from "./process-scratch.ts";
+import { DamagedPackError } from "./runtime-package.ts";
 import { nativeRustTarget } from "./toolchain.ts";
 import { MALIGATOR_VERSION } from "./version.ts";
 
@@ -34,21 +35,34 @@ import { MALIGATOR_VERSION } from "./version.ts";
 export const RUNTIME_PACK_OVERRIDE = "MALIGATOR_RUNTIME_PACK";
 
 /**
- * Locates the runtime pack the driver links `target`'s executables against and returns
- * its manifest, preparing it first when the installation builds packs from source.
- * `onPrepare` runs once when preparation starts compiling. Only an eval-enabled build
- * asks for the pack that carries the runtime compiler component.
+ * The directory that a program takes for the root of its sources. A release sets it, so
+ * that the CLI holds no path of the machine that built it.
+ */
+export const SOURCE_ROOT_OVERRIDE = "MALIGATOR_SOURCE_ROOT";
+
+/** The one runtime pack that a build links, by everything that tells packs apart. */
+export interface RuntimePackRequest {
+	readonly target: PackTarget;
+	/** Where the packages of the project are found. */
+	readonly projectRoot: string;
+	readonly environment: NodeJS.ProcessEnv;
+	readonly sanitizer: SanitizerMode;
+	readonly profileEnabled: boolean;
+	readonly primordials: PrimordialPolicy;
+	readonly realms: boolean;
+	/** Whether the pack carries the compiler of an eval-enabled program. */
+	readonly runtimeCompiler: boolean;
+	/** Runs once, when preparing the pack starts compiling. */
+	readonly onPrepare: () => void;
+}
+
+/**
+ * Locates the manifest of a runtime pack, preparing it first when the installation
+ * builds packs from source.
  */
 export type RuntimePackLocator = (
-	target: PackTarget,
-	onPrepare: () => void,
-	sanitizer: SanitizerMode,
-	environment: NodeJS.ProcessEnv,
-	primordials: PrimordialPolicy,
-	realmsEnabled: boolean,
-	profileEnabled?: boolean,
-	runtimeCompiler?: boolean,
-) => Promise<string>;
+	request: RuntimePackRequest,
+) => Promise<string> | string;
 
 /** A request the driver cannot satisfy: compiler diagnostics, or one explanation. */
 export class ApplicationBuildError extends Error {
@@ -98,7 +112,7 @@ export function residentStore({ noCache }: CompileOptions): string {
 export async function prepareApplicationBuild(
 	request: ApplicationBuildRequest,
 ): Promise<BuildOptions & { readonly target: PackTarget }> {
-	const { command, config, projectRoot } = request;
+	const { command, config, environment, projectRoot } = request;
 	const artifactDirectory =
 		command.kind === "build" ? command.artifactDirectory : undefined;
 	// Refused before compiling, and checked again once the artifact is written.
@@ -147,6 +161,9 @@ export async function prepareApplicationBuild(
 			realms: config.engine.realms,
 			engine: config.engine,
 			output,
+			...(environment[SOURCE_ROOT_OVERRIDE]
+				? { sourceRoot: path.resolve(environment[SOURCE_ROOT_OVERRIDE]) }
+				: {}),
 			pack,
 			target,
 			store: command.kind === "dev" ? residentStore(command) : compilerStoreDirectory(),
@@ -318,6 +335,7 @@ export async function withApplicationBuildErrors<T>(
 		// Outcomes the user acts on, reported in one line like the driver's own CLI does.
 		if (
 			error instanceof FfiError ||
+			error instanceof DamagedPackError ||
 			error instanceof LinkerUnavailable ||
 			error instanceof Superseded ||
 			error instanceof StoreFullError
@@ -410,20 +428,23 @@ export async function locatePack(
 	}
 	let manifest: string;
 	try {
-		manifest = await runtimePack(
+		manifest = await runtimePack({
 			target,
-			() =>
+			projectRoot,
+			environment,
+			sanitizer,
+			profileEnabled,
+			primordials,
+			realms: packRealms,
+			runtimeCompiler,
+			onPrepare: () =>
 				report(
 					`Preparing the ${target} runtime pack; the first build after a runtime change compiles it`,
 				),
-			sanitizer,
-			environment,
-			primordials,
-			packRealms,
-			profileEnabled,
-			runtimeCompiler,
-		);
+		});
 	} catch (error) {
+		if (error instanceof ApplicationBuildError) throw error;
+		if (error instanceof DamagedPackError) throw new ApplicationBuildError(error.message);
 		throw new ApplicationBuildError(
 			`cannot prepare the ${target} runtime pack: ${error instanceof Error ? error.message : String(error)}`,
 		);

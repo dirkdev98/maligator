@@ -18,25 +18,12 @@ export function developmentInstallation(moduleDirectory: string): CliInstallatio
 		repositoryRoot: path.resolve(sourceDirectory, ".."),
 		licensePaths: () =>
 			LICENSE_FILES.map((file) => path.resolve(sourceDirectory, "..", file)),
-		async runtimePack(
-			target,
-			onPrepare,
-			sanitizer,
-			environment,
-			primordials,
-			realmsEnabled,
-			profileEnabled,
-			runtimeCompiler,
-		) {
+		async runtimePack({ target, onPrepare, realms, ...variant }) {
 			const { prepareLinuxPack, preparePack } = await import("./runtime-pack/prepare.ts");
 			let compiling = false;
 			const options = {
-				sanitizer,
-				environment,
-				primordials,
-				realmsEnabled,
-				profileEnabled,
-				runtimeCompiler,
+				...variant,
+				realmsEnabled: realms,
 				onCommand() {
 					if (compiling) return;
 					compiling = true;

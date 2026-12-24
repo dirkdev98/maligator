@@ -1,6 +1,11 @@
 import * as os from "node:os";
 import * as path from "node:path";
-import { ApplicationBuildError, buildApplication } from "./application-build.ts";
+import {
+	ApplicationBuildError,
+	applicationTarget,
+	buildApplication,
+	RUNTIME_PACK_OVERRIDE,
+} from "./application-build.ts";
 import type { ApplicationBuildContext, RuntimePackLocator } from "./application-build.ts";
 import { BuildConfigError, loadBuildConfig } from "./build-config.ts";
 import {
@@ -23,6 +28,7 @@ import type { CacheCommand, CompileOptions, FfiCommand, TestCommand } from "./cl
 import { CommandProgress, formatCommandDuration } from "./command-progress.ts";
 import { CompilerUnavailableError } from "./compiler-unavailable.ts";
 import { PACK_TARGETS } from "./driver/pack.ts";
+import type { PackTarget } from "./driver/pack.ts";
 import { checkLibraries, formatFfiCheck } from "./ffi/check.ts";
 import type { FfiCheckReport } from "./ffi/check.ts";
 import { bindingCompiler } from "./ffi/compiler.ts";
@@ -33,6 +39,8 @@ import { ffiJsonChunks } from "./ffi/json.ts";
 import { prepareLibrary } from "./ffi/library.ts";
 import { writeSourceChunks } from "./generated-source.ts";
 import { hostExecutionTarget } from "./platform/execution.ts";
+import { RuntimeInstallError } from "./runtime-install.ts";
+import { DamagedPackError } from "./runtime-package.ts";
 import {
 	installPinnedDownload,
 	PINNED_ZIG_VERSION,
@@ -54,9 +62,17 @@ export interface CliInstallation {
 	/** The license and notice files that go with every executable this CLI builds. */
 	licensePaths: (environment: NodeJS.ProcessEnv) => Array<string>;
 	/**
-	 * The runtime pack `build` and `run` link against, unless `MALIGATOR_RUNTIME_PACK`
-	 * names one. The installation decides, because a checkout prepares packs from its
-	 * runtime sources while an installed CLI ships them beside its own code.
+	 * Makes sure that programs for `target` can be built, by adding its runtime package to
+	 * the project when that is missing. A checkout has none of these packages.
+	 */
+	provideRuntime?: (
+		target: PackTarget,
+		project: Pick<ApplicationBuildContext, "projectRoot" | "environment" | "report">,
+	) => void;
+	/**
+	 * The runtime pack that builds link against, unless `MALIGATOR_RUNTIME_PACK` names
+	 * one. The installation decides, because a checkout prepares packs from its runtime
+	 * sources while an installed CLI finds them in packages.
 	 */
 	runtimePack: RuntimePackLocator;
 }
@@ -172,6 +188,10 @@ export async function runCli(
 			return;
 		}
 		if (command.kind === "build") {
+			// Before the config runs, which may take effect outside the build.
+			const { target } = await applicationTarget(command);
+			if (!process.env[RUNTIME_PACK_OVERRIDE])
+				context.installation.provideRuntime?.(target, projectContext(context));
 			log.info(await buildApplication(await applicationRequest(command, context)));
 			return;
 		}
@@ -225,6 +245,8 @@ export async function runCli(
 		} else if (
 			error instanceof BuildConfigError ||
 			error instanceof MaligatorCacheRootError ||
+			error instanceof DamagedPackError ||
+			error instanceof RuntimeInstallError ||
 			error instanceof CompilerUnavailableError
 		) {
 			writeStderr(`error: ${error.message}`);

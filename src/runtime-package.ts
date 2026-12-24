@@ -1,3 +1,4 @@
+import { hash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import type { PackTarget, PrimordialPolicy } from "./driver/pack.ts";
@@ -26,7 +27,9 @@ export interface RuntimePackageManifest {
 	readonly schema: typeof SCHEMA;
 	readonly version: string;
 	readonly target: PackTarget;
-	readonly packs: ReadonlyArray<PackVariant & { readonly manifest: string }>;
+	readonly packs: ReadonlyArray<
+		PackVariant & { readonly manifest: string; readonly sha256: string }
+	>;
 }
 
 export interface RuntimePackage {
@@ -88,7 +91,7 @@ function readManifest(directory: string): RuntimePackageManifest {
 	const file = path.join(directory, RUNTIME_PACKAGE_MANIFEST);
 	const manifest = parseManifest(file);
 	if (typeof manifest?.version !== "string" || !Array.isArray(manifest.packs))
-		throw new Error(`${file} is damaged; install the package again`);
+		throw new DamagedPackError(file, directory);
 	return manifest as RuntimePackageManifest;
 }
 
@@ -113,5 +116,25 @@ export function packOf({ directory, manifest }: RuntimePackage, variant: PackVar
 		throw new Error(
 			`${directory} has no pack with ${variant.primordials} primordials, realms=${variant.realms} and eval=${variant.runtimeCompiler}`,
 		);
-	return path.join(directory, pack.manifest);
+	const file = path.join(directory, pack.manifest);
+	let digest: string | undefined;
+	try {
+		digest = hash("sha256", readFileSync(file));
+	} catch {
+		// An unreadable manifest is as damaged as a changed one.
+	}
+	if (digest !== pack.sha256) throw new DamagedPackError(file, directory);
+	return file;
+}
+
+/** A file of the pack in `directory` that isn't what was recorded, with the way out. */
+export class DamagedPackError extends Error {
+	override readonly name = "DamagedPackError";
+
+	constructor(file: string, directory: string) {
+		const remedy = existsSync(path.join(directory, RUNTIME_PACKAGE_MANIFEST))
+			? `delete ${directory} and install it again`
+			: "prepare the pack again";
+		super(`${file} is damaged; ${remedy}`);
+	}
 }

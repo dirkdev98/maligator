@@ -2,17 +2,21 @@ import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import * as path from "node:path";
 import { pinnedLinker } from "#driver/linker";
+import { stageRuntimePackage } from "../../scripts/release-runtime.ts";
 import { LICENSE_FILES } from "../../src/build-artifact.ts";
 import { LINKER_EXECUTABLE } from "../../src/linker-release.ts";
-import { PREBUILT_RUNTIME_DIRECTORY } from "../../src/prebuilt-runtime.ts";
-import { prepareHostPack } from "../poc/support.ts";
+import { runtimePackageName } from "../../src/runtime-package.ts";
+import { MALIGATOR_VERSION } from "../../src/version.ts";
+import { hostTarget, prepareHostPack } from "../poc/support.ts";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 
-/** The CLI and what a platform package ships beside it, under a directory of its own. */
+/** The CLI and what a release ships beside it, under a directory of its own. */
 export interface CliInstallation {
 	readonly executable: string;
-	/** The checkout's pack that the installation holds a copy of. */
+	/** The directory of the host's runtime package. */
+	readonly runtime: string;
+	/** The checkout's pack that the CLI itself links. */
 	readonly pack: string;
 }
 
@@ -23,11 +27,8 @@ export interface CliInstallation {
  * uses the checkout's linker.
  */
 export function installCli(root: string): CliInstallation {
+	if (hostTarget === undefined) throw new Error("no CLI is built for this host");
 	const pack = prepareHostPack({}).packJson;
-	const evalPack = prepareHostPack({
-		realmsEnabled: true,
-		runtimeCompiler: true,
-	}).packJson;
 	const checkout = path.join(root, "checkout");
 	for (const entry of ["package.json", "src", "contracts", "runtime/pack"])
 		cpSync(path.join(repositoryRoot, entry), path.join(checkout, entry), {
@@ -66,14 +67,21 @@ export function installCli(root: string): CliInstallation {
 	// write descriptor into a child another thread forks meanwhile, and running the
 	// binary would then fail with ETXTBSY on Linux.
 	renameSync(built.stdout.trim(), executable);
-	const runtime = path.join(installation, PREBUILT_RUNTIME_DIRECTORY);
-	cpSync(path.dirname(pack), runtime, { recursive: true });
-	cpSync(path.dirname(evalPack), path.join(runtime, "eval"), { recursive: true });
+	const runtime = path.join(installation, "node_modules", runtimePackageName(hostTarget));
+	stageRuntimePackage({
+		target: hostTarget,
+		version: MALIGATOR_VERSION,
+		directory: runtime,
+		variants: [
+			{ primordials: "locked", realms: false, runtimeCompiler: false },
+			{ primordials: "locked", realms: true, runtimeCompiler: true },
+		],
+	});
 	cpSync(linker, path.join(installation, "libexec", LINKER_EXECUTABLE), {
 		dereference: true,
 	});
 	for (const file of LICENSE_FILES)
 		cpSync(path.join(repositoryRoot, file), path.join(installation, file));
 	rmSync(checkout, { recursive: true });
-	return { executable, pack };
+	return { executable, runtime, pack };
 }

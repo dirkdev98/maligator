@@ -76,7 +76,7 @@ describe.skipIf(!buildsNative)("FFI executable publication", () => {
 	}, 20 * 60_000);
 
 	function build(root: string, cache: string, overrides: NodeJS.ProcessEnv = {}) {
-		return spawnSync(process.execPath, [cli, "build", "--persist"], {
+		return spawnSync(process.execPath, [cli, "build"], {
 			cwd: root,
 			env: {
 				...environment,

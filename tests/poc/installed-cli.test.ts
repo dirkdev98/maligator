@@ -1,7 +1,9 @@
+import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
 	mkdirSync,
+	readdirSync,
 	readFileSync,
 	realpathSync,
 	renameSync,
@@ -10,10 +12,14 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { PACK_TARGETS } from "../../src/driver/pack.ts";
+import { runtimePackageName } from "../../src/runtime-package.ts";
+import { MALIGATOR_VERSION } from "../../src/version.ts";
 import { installCli } from "../helpers/cli-installation.ts";
 import { runtimeCompilerSymbols } from "../helpers/native-symbols.ts";
 import {
 	buildsNative,
+	hostTarget,
 	linksMachO,
 	removeProjects,
 	scratchRoot,
@@ -101,9 +107,10 @@ console.log(values.join(","));
 describe.skipIf(!buildsNative)("an installed CLI", () => {
 	let cli = "";
 	let pack = "";
+	let runtime = "";
 
 	beforeAll(() => {
-		({ executable: cli, pack } = installCli(realpathSync(scratchRoot())));
+		({ executable: cli, pack, runtime } = installCli(realpathSync(scratchRoot())));
 	}, PREPARE_TIMEOUT_MS);
 	afterAll(removeProjects);
 
@@ -122,7 +129,9 @@ describe.skipIf(!buildsNative)("an installed CLI", () => {
 		for (const directory of ["tmp", "no tools"])
 			mkdirSync(path.join(root, directory), { recursive: true });
 		const env = Object.fromEntries(
-			Object.entries(process.env).filter(([name]) => !name.startsWith("MALIGATOR_")),
+			Object.entries(process.env).filter(
+				([name]) => !/^(?:MALIGATOR_|ZIG|CC$)/.test(name),
+			),
 		);
 		const result = spawnSync(executable, args, {
 			cwd,
@@ -254,6 +263,66 @@ console.log(name, platform(), embedFile("../label.txt").text().trim());
 	);
 
 	test(
+		"refuses a damaged runtime file and keeps the last executable",
+		() => {
+			const project = projectWith(realpathSync(scratchRoot()), {
+				"package.json": '{ "name": "app", "type": "module" }\n',
+				"main.mjs": 'console.log("first");\n',
+			});
+			const cache = realpathSync(scratchRoot());
+			const build = () => installed(project, cli, ["build", "main.mjs"], cache);
+			const built = build();
+			expect(built.status, built.stderr).toBe(0);
+			const product = built.stdout.trim();
+			const digest = sha256(product);
+			const archive = path.join(runtime, "lib/libmal_runtime.a");
+			const bytes = readFileSync(archive);
+			const damaged = Buffer.from(bytes);
+			damaged[damaged.length >> 1]! ^= 1;
+			const refusal = `error: ${archive} is damaged; delete ${runtime} and install it again\n`;
+			writeFileSync(archive, damaged);
+			try {
+				expect(build().stderr).toBe(refusal);
+				writeFileSync(path.join(project, "main.mjs"), 'console.log("second");\n');
+				const refused = build();
+				expect(refused.status).toBe(1);
+				expect(refused.stderr).toBe(refusal);
+				expect(sha256(product)).toBe(digest);
+			} finally {
+				writeFileSync(archive, bytes);
+			}
+			expect(build().status).toBe(0);
+			expect(installed(project, product, []).stdout).toBe("second\n");
+		},
+		BUILD_TIMEOUT_MS,
+	);
+
+	test("names the package that another target needs in CI, and changes nothing", () => {
+		const files = {
+			"package.json": '{ "name": "app", "type": "module" }\n',
+			"package-lock.json": "{}\n",
+			"maligator.build.ts": `import { writeFileSync } from "node:fs";
+writeFileSync("ran", "");
+export default { entry: "main.mjs" };
+`,
+			"main.mjs": "",
+		};
+		const project = projectWith(realpathSync(scratchRoot()), files);
+		const target = PACK_TARGETS.find((candidate) => candidate !== hostTarget)!;
+		const refused = installed(project, cli, ["build", "--target", target], undefined, {
+			CI: "true",
+		});
+		expect(refused.status).toBe(1);
+		expect(refused.stdout).toBe("");
+		expect(refused.stderr).toMatch(
+			new RegExp(
+				`^error: .* '(npm install .*${runtimePackageName(target)}@${MALIGATOR_VERSION})' .*\\n$`,
+			),
+		);
+		expect(readdirSync(project).sort()).toEqual(Object.keys(files).sort());
+	});
+
+	test(
 		"builds an eval-enabled application and pool worker from the installed eval pack",
 		() => {
 			const project = projectWith(realpathSync(scratchRoot()), {
@@ -300,15 +369,10 @@ try {
 			expect(run.stdout).toBe(expected);
 			const digest = sha256(product);
 
-			const config = path.join(project, "maligator.build.ts");
 			writeFileSync(
-				config,
-				'export default { engine: { eval: true, primordials: "mutable" } };\n',
+				path.join(project, "maligator.build.ts"),
+				'export default { engine: { eval: "compile-check" } };\n',
 			);
-			const incompatible = installed(project, cli, ["build", "main.mjs"]);
-			expect(incompatible.status).not.toBe(0);
-			expect(incompatible.stderr).toContain("runtime pack");
-			writeFileSync(config, 'export default { engine: { eval: "compile-check" } };\n');
 			const checked = installed(project, cli, ["build", "jobs.mjs"]);
 			expect(checked.status).not.toBe(0);
 			expect(checked.stderr).toContain('engine.eval is "compile-check": eval');
