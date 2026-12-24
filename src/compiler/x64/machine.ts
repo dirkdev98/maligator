@@ -94,7 +94,6 @@ const WORD = new DataView(new ArrayBuffer(8));
 export class X64Machine implements Machine<X64Relocation> {
 	readonly #asm = new Assembler();
 	#shared = false;
-	#sharedStackArguments = false;
 
 	label(): number {
 		return this.#asm.label();
@@ -1031,12 +1030,8 @@ export class X64Machine implements Machine<X64Relocation> {
 	}
 
 	#outgoingOffset(position: number): number {
-		if (this.#shared) {
-			// A shared call needs an odd number of words for alignment.
-			// Keep both outgoing words below its own return address.
-			this.#sharedStackArguments = true;
-			return (position - 6) * 8 - 24;
-		}
+		// The lowest word is the return address there.
+		if (this.#shared) throw new Error(`x64: a shared body passes argument ${position}`);
 		return (position - 6) * 8;
 	}
 
@@ -1107,15 +1102,13 @@ export class X64Machine implements Machine<X64Relocation> {
 
 	beginShared(): void {
 		this.#shared = true;
-		this.#sharedStackArguments = false;
 	}
 
 	callFromShared(symbol: string): void {
-		const bytes = this.#sharedStackArguments ? 24 : 8;
-		this.#asm.aluImm("sub", 64, RSP, bytes);
+		// The return address of the body takes one word, and a call needs an even number.
+		this.#asm.aluImm("sub", 64, RSP, 8);
 		this.call(symbol);
-		this.#asm.aluImm("add", 64, RSP, bytes);
-		this.#sharedStackArguments = false;
+		this.#asm.aluImm("add", 64, RSP, 8);
 	}
 
 	returnFromShared(): void {
