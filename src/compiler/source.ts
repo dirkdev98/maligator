@@ -3,7 +3,7 @@ import type { ESTree } from "meriyah";
 import type { EvalPolicy } from "../build-config-values.ts";
 import { ffiExportSymbol, ffiModuleName } from "../ffi/module-contract.ts";
 import { publicPlatformModuleIds } from "../platform/catalog.ts";
-import { POSITION_LIMIT, ScriptDeclaration } from "./abi.ts";
+import { POSITION_LIMIT, PositionInitializer, ScriptDeclaration } from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
 import { OptionalRevisits } from "./analysis.ts";
 import { describeCalls } from "./calls.ts";
@@ -1874,7 +1874,11 @@ export function analyzeModule(
 	 * sits in its declaration. A position beyond what a table row holds is left out,
 	 * so the code reports none there.
 	 */
-	function positionTable(ir: FamilyIr, unit: LoweringUnit): PositionTable {
+	function positionTable(
+		ir: FamilyIr,
+		unit: LoweringUnit,
+		initializers: FamilyLowering["initializers"],
+	): PositionTable {
 		const offsets = new Set<number>();
 		if (ir.entry >= unit.start && ir.entry < unit.end) offsets.add(ir.entry);
 		for (let index = 0; index < ir.length; index++) {
@@ -1887,8 +1891,11 @@ export function analyzeModule(
 		for (const offset of [...offsets].sort((left, right) => left - right)) {
 			const [line, column] = relativePosition(unit.origin, offset);
 			if (line > POSITION_LIMIT || column > POSITION_LIMIT) continue;
+			const initializer = initializers.findLast(
+				({ start, end }) => offset >= start && offset < end,
+			);
 			kept.push(offset);
-			rows.push(line, column);
+			rows.push(line, column | (initializer?.kind ?? 0));
 		}
 		return { offsets: Int32Array.from(kept), rows: Int32Array.from(rows) };
 	}
@@ -2018,7 +2025,7 @@ export function analyzeModule(
 			const layout = [...captured].sort(
 				(left, right) => lowering.ordinalOf(left) - lowering.ordinalOf(right),
 			);
-			const table = positionTable(ir, unit);
+			const table = positionTable(ir, unit, lowering.initializers);
 			positions.set(name, table);
 			const calls = described.get(name);
 			if (calls !== undefined) callSites.set(name, calls.sites);
@@ -2280,11 +2287,11 @@ export function analyzeModule(
 				...(deferred ? { phase: "defer" as const } : {}),
 			});
 		} else {
-			const record = imports[existing]!;
+			const { dynamicOnly, ...record } = imports[existing]!;
 			imports[existing] = {
 				...record,
 				...(namespace ? { namespace } : {}),
-				...(dynamic ? { dynamic } : {}),
+				...(dynamic ? { dynamic, dynamicOnly } : {}),
 				names: [...record.names, ...names],
 			};
 		}
@@ -2605,6 +2612,7 @@ export function analyzeModule(
 					consumes.push({ specifier: ref.specifier, imported: ref.name });
 			} else if (op === Op.ConstantRead && first(`read ${a}`)) {
 				const { specifier, name, namespace, deferred, dynamic } = ir.constantRefs[a]!;
+				if (dynamic) useGlobal("import.meta", false);
 				if (first(JSON.stringify([specifier, name, namespace, deferred, dynamic])))
 					reads.push({
 						specifier,
@@ -2984,29 +2992,29 @@ function declaredFunction(
 	return body.type === "FunctionDeclaration" ? body : undefined;
 }
 
-// A literal request links the source built-in for the same synchronous lookup
-// that native built-ins use. Dynamic requests can see modules the program linked.
+// A loader can run inside a lazy CommonJS wrapper, so its builtin needs a
+// module record that can evaluate independently of the importer's own startup.
 function recordSourceBuiltinLoad(
 	node: ESTree.StringLiteral,
 	specifier: string,
 	imports: Array<ImportRecord>,
 ): boolean {
 	if (sourceNodeModule(specifier) === undefined) return false;
+	const canonical = canonicalHostSpecifier(specifier);
 	const index = imports.findIndex(
 		(record) =>
-			!record.resolveOnly && record.specifier === specifier && record.phase === undefined,
+			!record.resolveOnly && record.specifier === canonical && record.phase === undefined,
 	);
 	if (index < 0)
 		imports.push({
-			specifier,
+			specifier: canonical,
 			line: node.loc?.start.line ?? 0,
 			column: (node.loc?.start.column ?? 0) + 1,
 			names: [],
+			dynamic: true,
+			dynamicOnly: true,
 		});
-	else if (imports[index]!.dynamicOnly) {
-		const { dynamicOnly: _, ...record } = imports[index]!;
-		imports[index] = record;
-	}
+	else imports[index] = { ...imports[index]!, dynamic: true };
 	return true;
 }
 
@@ -4317,6 +4325,7 @@ function capturesOf(ir: FamilyIr): Array<string> {
 
 /** Lowers one family: the entry body, a function declaration or an arrow function. */
 class FamilyLowering {
+	readonly initializers: Array<{ start: number; end: number; kind: number }> = [];
 	readonly builder: SsaBuilder;
 	readonly name: string;
 	readonly kind: FamilyKind;
@@ -8887,6 +8896,11 @@ class FamilyLowering {
 
 	/** A class static block has a variable scope and completion of its own. */
 	#staticBlock(block: ESTree.StaticBlock): void {
+		this.initializers.push({
+			start: block.start ?? 0,
+			end: block.end ?? 0,
+			kind: PositionInitializer.static,
+		});
 		const outer = this.#variables;
 		const variables = new Map<string, Binding>();
 		this.#scopes.push(variables);
@@ -8992,6 +9006,11 @@ class FamilyLowering {
 		this.#initializingField = true;
 		for (const { node, key } of fields) {
 			const position = node.start ?? 0;
+			this.initializers.push({
+				start: position,
+				end: node.end ?? position,
+				kind: node.static ? PositionInitializer.static : PositionInitializer.instance,
+			});
 			const name = this.#readClassKey(key, node);
 			if (key.type === "binding" && node.value && isAnonymousFunction(node.value)) {
 				this.#defineNamed(receiver, name, node.value, position);

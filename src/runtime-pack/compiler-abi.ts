@@ -69,6 +69,10 @@ const TABLES: Readonly<Record<string, (member: string) => string | undefined>> =
 	AwaitWord: prefixed("MAL_POC_AWAIT_"),
 	ScriptDeclaration: prefixed("MAL_POC_SCRIPT_"),
 	LiteralKind: prefixed("MAL_POC_LITERAL_"),
+	PositionInitializer: expressions({
+		instance: "MAL_STACK_INITIALIZER_INSTANCE << MAL_POC_POSITION_INITIALIZER_SHIFT",
+		static: "MAL_STACK_INITIALIZER_STATIC << MAL_POC_POSITION_INITIALIZER_SHIFT",
+	}),
 	// The record lies directly below the frame pointer its fields are addressed from.
 	FrameRecord: (member) =>
 		`(int) offsetof(MalPocFrame, ${member}) - (int) sizeof(MalPocFrame)`,
@@ -129,6 +133,7 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	DEFINITION_HEADER_SIZE: "sizeof(MalPocDefinition)",
 	DEFINITION_ALIGNMENT: "_Alignof(MalPocDefinition)",
 	POSITION_ROW_SIZE: "sizeof(MalPocPosition)",
+	POSITION_LIMIT: "MAL_POC_POSITION_COLUMN_MASK",
 	COPIED_ROW_SIZE: "sizeof(MalPocCopiedPosition)",
 	FRAME_RECORD_SIZE: "sizeof(MalPocFrame)",
 	NAME_SIZE: "sizeof(MalPocName)",
@@ -145,8 +150,6 @@ const COMPILER_ONLY: ReadonlySet<string> = new Set([
 	"PACK_ABI_VERSION",
 	// Any index outside the definition rows hides a frame.
 	"HIDDEN_FRAME",
-	// Bounds what the compiler writes; the runtime reads whole words.
-	"POSITION_LIMIT",
 	// Names of symbols, segments and sections, which the linker resolves.
 	"MATH_CALLBACKS",
 	"HELPER_SYMBOLS",

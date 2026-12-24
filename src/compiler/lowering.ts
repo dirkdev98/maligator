@@ -55,6 +55,7 @@ import {
 	FRAMES_SYMBOL,
 	HEAP_TYPE_OFFSET,
 	HIDDEN_FRAME,
+	CONSTRUCTOR_FRAME,
 	HeapType,
 	HELPERS,
 	INT32_CLASS,
@@ -4610,6 +4611,7 @@ function encode<Relocation>(
 	asm.allocateFrame(frameSize);
 	// Before the entry check, whose stack overflow captures a trace through this frame.
 	asm.symbolAddress(TAG, FRAMES_SYMBOL);
+	if (ir.classConstructor) asm.addOffset64(TAG, TAG, CONSTRUCTOR_FRAME);
 	asm.storePair64(TAG, FP, FP, FrameRecord.descriptor);
 	asm.symbolAddress(TAG, inputs.row);
 	asm.load32(TAG, TAG, DefinitionField.function);

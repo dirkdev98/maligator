@@ -917,6 +917,12 @@ typedef struct MalLineEntry {
     i32 pos_id;
 } MalLineEntry;
 
+typedef enum MalStackInitializer {
+    MAL_STACK_INITIALIZER_NONE,
+    MAL_STACK_INITIALIZER_INSTANCE,
+    MAL_STACK_INITIALIZER_STATIC,
+} MalStackInitializer;
+
 /**
  * Debug-info: a decoded source position (1-based line, 0-based column).
  *
@@ -930,6 +936,7 @@ typedef struct MalLineEntry {
 typedef struct MalSourcePos {
     i32 line;
     i32 column;
+    MalStackInitializer initializer;
     i32 inlined_function_index;
     i32 caller_pos_id;
 } MalSourcePos;
@@ -991,6 +998,17 @@ typedef MalValue (*MalCompiledFunction)(
     // use this as a native-argument entry tag. Other calls pass null.
     void *entry_state
 );
+
+struct MalFunction;
+
+/**
+ * Runs a compiled constructor. Every `[[Construct]]` does so through this function, by
+ * whose section a walk of the stack tells `new Name` from a call, so that calls spend
+ * nothing on it.
+ */
+MalValue mal_vm_construct_compiled(
+    const struct MalFunction *function, MalVm *vm, MalValue this_value, const MalValue *args,
+    i32 arg_count, MalValue new_target, MalEnv *env, MalValue callee);
 
 /**
  * How many arguments a caller in C can pass in registers to a compiled entry whose
@@ -1157,7 +1175,8 @@ typedef struct MalFunction {
     i32 file_index;
     i32 position_count;
 
-    bool strict;
+    bool commonjs_wrapper : 1;
+    bool strict : 1;
     /**
      * Sloppy code whose entry binds `this` itself. Its row says `strict`, so calls
      * pass the receiver through and stay direct.
@@ -1519,6 +1538,9 @@ typedef struct MalRuntimeImage {
      */
     i32 file_count;
     const char *const *files;
+    /** File paths shown in CommonJS stacks. Other entries use files[]. */
+    const char *const *stack_files;
+    i32 stack_file_count;
     i32 source_position_count;
     union {
         const MalSourcePos *source_positions;
@@ -1766,7 +1788,7 @@ struct MalCompiledFrameDesc;
  */
 typedef struct MalNativeFrame {
 #if MAL_NATIVE_FRAME_WALK
-    /** The descriptor of the function that wrote the record, or null while it is absent. */
+    /** The writer's descriptor, tagged in bit 0 for a class constructor. Null while absent. */
     const struct MalCompiledFrameDesc *desc;
     /**
      * The writing activation's frame pointer. A walk accepts a record only at its own
@@ -1805,6 +1827,8 @@ typedef struct MalCompiledFrameDesc {
 static_assert(sizeof(MalCompiledFrameDesc) % 16 == 0, "frame descriptor section stride");
 #endif
 
+#define MAL_NATIVE_CONSTRUCTOR_FRAME ((uptr) 1)
+
 static inline bool mal_native_frame_hidden(const MalNativeFrame *frame) {
     return frame->function_index < 0;
 }
@@ -1813,6 +1837,7 @@ static inline bool mal_native_frame_hidden(const MalNativeFrame *frame) {
 typedef struct MalStackFrameRecord {
     i32 function_index;
     i32 pos_id;
+    bool constructor;
 } MalStackFrameRecord;
 
 /**
@@ -3345,6 +3370,10 @@ MalStackTrace *mal_vm_stored_stack_trace(MalVm *vm, i32 id);
 
 /** Release a stored trace id when its private-property owner dies or replaces it. */
 void mal_vm_release_stack_trace(MalVm *vm, i32 id);
+
+const char *mal_vm_stack_filename(const MalRuntimeImage *image, i32 file);
+const char *mal_vm_stack_initializer_name(MalStackInitializer initializer);
+bool mal_vm_stack_frame_visible(const MalRuntimeImage *image, const MalFunction *function, bool have_pos);
 
 /**
  * Format a captured trace as the lines following an Error header — each frame as

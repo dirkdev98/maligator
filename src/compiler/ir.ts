@@ -461,7 +461,7 @@ export interface FamilyIr extends FamilyHeader {
 export interface PositionTable {
 	/** Module source offsets of the rows, ascending, which operations' positions name. */
 	readonly offsets: Int32Array;
-	/** Per row: lines after the origin's line, then the 1-based column. */
+	/** Per row: lines after the origin's line, then the 1-based column and initializer bits. */
 	readonly rows: Int32Array;
 	/**
 	 * Of the last rows, which operations of copied bodies report: the function each came

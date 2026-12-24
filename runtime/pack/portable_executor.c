@@ -1109,9 +1109,12 @@ static __attribute__((noinline)) MalValue run(
         (precise ? (size_t) family->max_roots + 2 : 0)) * sizeof(MalValue) + FRAME_MARGIN;
     uintptr_t sp = (uintptr_t) __builtin_frame_address(0);
     uintptr_t limit = vm_word(vm, MAL_POC_VM_STACK_LIMIT_OFFSET);
+    bool constructor = (row->flags & MAL_POC_DEFINITION_CONSTRUCTOR) != 0
+        && new_target != MAL_POC_UNDEFINED;
     /* Published before the stack check, so an overflow names this function's entry as a compiled one's does. */
     volatile MalPocFrame record = {
-        .descriptor = &RUN_FRAMES,
+        .descriptor = (const MalPocFrameDescriptor *) ((uintptr_t) &RUN_FRAMES |
+            (constructor ? MAL_POC_CONSTRUCTOR_FRAME : 0)),
         .frame = (uintptr_t) __builtin_frame_address(0),
         // The entry launcher's record is hidden, as compiled code hides it.
         .function = family == binding->plan->entry ? -1 :

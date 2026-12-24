@@ -5151,16 +5151,20 @@ done:
 }
 
 static MalValue mal_builtin_array_to_locale_string(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
-    (void) args;
-    (void) arg_count;
     (void) new_target;
     (void) callee;
     // Intentionally generic (Array.prototype.toLocaleString): O = ToObject(this),
     // len = LengthOfArrayLike(O); each non-nullish element formats through
-    // ? ToString(? Invoke(element, "toLocaleString")) joined with ",".
+    // ? ToString(? Invoke(element, "toLocaleString", « locales, options »)) joined with ",".
     if (!mal_builtin_array_to_object(vm, &this_value)) {
         return mal_value_new_undefined();
     }
+    MalValue locale_args[] = {
+        arg_count > 0 ? args[0] : mal_value_new_undefined(),
+        arg_count > 1 ? args[1] : mal_value_new_undefined(),
+    };
+    MalRootSpan locale_span;
+    mal_gc_root(&locale_span, locale_args, countof(locale_args));
     MalRootSpan this_span;
     mal_gc_root(&this_span, &this_value, 1);
     MalValue ret = mal_value_new_undefined();
@@ -5196,12 +5200,11 @@ static MalValue mal_builtin_array_to_locale_string(MalVm *vm, MalValue this_valu
             continue;
         }
 
-        // ? ToString(? Invoke(element, "toLocaleString")).
         MalValue method;
         if (!mal_vm_get_property(vm, element, to_locale_key, &method)) {
             goto parts_done;
         }
-        MalCompletion completion = mal_vm_call_value(vm, method, element, nullptr, 0);
+        MalCompletion completion = mal_vm_call_value(vm, method, element, locale_args, countof(locale_args));
         if (completion.kind != MAL_COMPLETION_NORMAL) {
             vm->completion = completion;
             goto parts_done;
@@ -5227,6 +5230,7 @@ parts_done:
     mal_rooted_string_parts_dispose(&parts);
 done:
     mal_gc_unroot(&this_span);
+    mal_gc_unroot(&locale_span);
     return ret;
 }
 

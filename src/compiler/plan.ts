@@ -161,7 +161,7 @@ export function planFamily(
 		separate.size === 0 && returned === undefined
 			? called
 			: takeRecordsApart(called, symbol, separate, returned);
-	let ir = linkInputs(apart, inputs, revisits);
+	let ir = linkInputs(apart, id, inputs, revisits);
 	if (ir === linked && analyzed === body && ir !== body) FamilyAnalysis.relink(body, ir);
 	// The kinds of its parameters let an entry drop the conversions its body has.
 	const shortens = ir === apart && (apart !== called || analyzed !== body);
@@ -493,6 +493,7 @@ function linkTargets(
 /** Resolves reads and inserts the dependency bodies ahead of the entry's own evaluation. */
 function linkInputs(
 	ir: FamilyIr,
+	id: string,
 	inputs: FamilyInputs,
 	revisits: OptionalRevisits,
 ): FamilyIr {
@@ -665,6 +666,20 @@ function linkInputs(
 						graph.names.push(imported.specifier) - 1,
 					);
 					body.push(specifier);
+					if (imported.module === undefined && imported.error === undefined) {
+						const importer = operation(
+							Op.String,
+							position,
+							graph.names.push(sourceFile(id)) - 1,
+						);
+						body.push(importer);
+						graph.op[index] = Op.Runtime;
+						graph.a[index] = runtime("importRegisteredModule");
+						graph.b[index] = graph.operands.push(specifier, importer) - 2;
+						graph.c[index] = 2;
+						body.push(index);
+						continue;
+					}
 					let module = operation(Op.Undefined, position, 0);
 					body.push(module);
 					if (imported.error !== undefined) {

@@ -3402,6 +3402,7 @@ MalLoadedRuntimeImage *mal_runtime_image_load_with_host_resolver(
     for (u32 p = 0; r.ok && p < source_pos_count; p++) {
         source_positions[p].line = rd_i32(&r);
         source_positions[p].column = rd_i32(&r);
+        source_positions[p].initializer = MAL_STACK_INITIALIZER_NONE;
         source_positions[p].inlined_function_index = rd_i32(&r);
         source_positions[p].caller_pos_id = rd_i32(&r);
     }

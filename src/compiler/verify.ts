@@ -9,7 +9,7 @@ import {
 	DefinitionField,
 	FrameRecord,
 	FRAMES_SYMBOL,
-	POSITION_LIMIT,
+	validPositionRow,
 	POSITION_ROW_SIZE,
 	SITE_SECTION,
 	SITE_SEGMENT,
@@ -252,8 +252,7 @@ export function verifyArm64Text(
 	for (let row = 0; row < positionCount; row++) {
 		const line = view.getInt32(textOffset + size + row * POSITION_ROW_SIZE, true);
 		const column = view.getInt32(textOffset + size + row * POSITION_ROW_SIZE + 4, true);
-		if (line < 0 || line > POSITION_LIMIT || column < 1 || column > POSITION_LIMIT)
-			fail(`position row ${row} is ${line}:${column}`);
+		if (!validPositionRow(line, column)) fail(`position row ${row} is ${line}:${column}`);
 	}
 
 	// Prologue: frame record, code that runs before any frame exists, such as a check

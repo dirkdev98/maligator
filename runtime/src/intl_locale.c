@@ -113,6 +113,31 @@ __attribute__((noinline)) MalValue mal_intl_number_to_locale_string(MalVm *vm, f
     return number_format->number_to_locale_string(vm, number, locales, options);
 }
 
+MalValue mal_intl_bigint_to_locale_string(MalVm *vm, MalValue bigint, MalValue locales, MalValue options) {
+    MalValue ctor = vm->intrinsics[MAL_INTRINSIC_INTL_NUMBER_FORMAT_CONSTRUCTOR];
+    if (mal_value_is_undefined(ctor)) {
+        MalString *text = mal_ops_to_string(&vm->heap, bigint);
+        return text != nullptr ? mal_value_from_string(text) : mal_value_new_undefined();
+    }
+    MalValue args[] = {locales, options};
+    MalValue undefined = mal_value_new_undefined();
+    MalRootSpan root;
+    mal_gc_root(&root, &bigint, 1);
+    MalCompletion result = mal_vm_call_value(vm, ctor, undefined, args, countof(args));
+    if (result.kind == MAL_COMPLETION_NORMAL) {
+        result = mal_vm_call_value(vm, vm->intrinsics[MAL_INTRINSIC_INTL_NUMBER_FORMAT_GET_FORMAT],
+            result.value, nullptr, 0);
+        if (result.kind == MAL_COMPLETION_NORMAL)
+            result = mal_vm_call_value(vm, result.value, undefined, &bigint, 1);
+    }
+    mal_gc_unroot(&root);
+    if (result.kind != MAL_COMPLETION_NORMAL) {
+        vm->completion = result;
+        return undefined;
+    }
+    return result.value;
+}
+
 __attribute__((noinline)) MalValue mal_intl_date_to_locale_string(MalVm *vm, f64 time_value, MalValue locales, MalValue options, i32 which) {
     const MalIntlServiceOperations *date_time_format = intl_installed_service(
         vm, MAL_INTRINSIC_INTL_DATE_TIME_FORMAT_CONSTRUCTOR, MAL_LANGUAGE_COMPONENT_INTL_DATE_TIME_FORMAT);

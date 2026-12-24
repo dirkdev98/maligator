@@ -218,14 +218,14 @@ export const RootFrame = {
  * or one of the builtins it protects, and never returns to it. While it does,
  * reading `Math` and its members runs no code and yields the realm's own builtins.
  */
-export const VM_PRIMORDIAL_EPOCH_OFFSET = 110_640;
+export const VM_PRIMORDIAL_EPOCH_OFFSET = 110_656;
 export const SEMANTIC_EPOCH_INITIAL = 1;
 
 export const RealmVm = {
-	primordialEpoch: 74_328,
-	watchedMethodsEpoch: 74_280,
-	arrayElementsEpoch: 74_264,
-	intrinsics: 22_232,
+	primordialEpoch: 74_336,
+	watchedMethodsEpoch: 74_288,
+	arrayElementsEpoch: 74_272,
+	intrinsics: 22_240,
 	arrayPrototype: 32,
 	arrayPush: 48,
 	arrayPop: 2_800,
@@ -310,7 +310,7 @@ export const CACHE_POLY_COUNT_OFFSET = 66;
 export const CACHE_RECEIVER_TYPE_OFFSET = 68;
 export const CACHE_MODE_INHERITED_VALUE = 1;
 export const CACHE_MODE_WATCHED_VALUE = 15;
-export const VM_WATCHED_METHODS_EPOCH_OFFSET = 110_592;
+export const VM_WATCHED_METHODS_EPOCH_OFFSET = 110_608;
 export const CACHE_MODE_SHAPE = 0;
 /** `MalArrayObject`'s dense elements, the u32 count of leading dense slots, and flags. */
 export const ARRAY_ELEMENTS_OFFSET = 24;
@@ -320,10 +320,10 @@ export const ARRAY_FLAGS_OFFSET = 44;
 export const ARRAY_WRITABLE_FLAG = 1 << 4;
 
 /** State read by dense array mutation guards. */
-export const VM_ARRAY_PROTOTYPE_OFFSET = 56_072;
-export const VM_ARRAY_PUSH_OFFSET = 56_088;
-export const VM_ARRAY_POP_OFFSET = 58_840;
-export const VM_ARRAY_ELEMENTS_EPOCH_OFFSET = 110_576;
+export const VM_ARRAY_PROTOTYPE_OFFSET = 56_080;
+export const VM_ARRAY_PUSH_OFFSET = 56_096;
+export const VM_ARRAY_POP_OFFSET = 58_848;
+export const VM_ARRAY_ELEMENTS_EPOCH_OFFSET = 110_592;
 export const OBJECT_PROTOTYPE_OFFSET = 16;
 export const ARRAY_LENGTH_OFFSET = 32;
 export const ARRAY_CAPACITY_OFFSET = 36;
@@ -484,6 +484,22 @@ export const POSITION_ROW_SIZE = 8;
 export const COPIED_ROW_SIZE = 16;
 /** The largest line delta or column a position table holds. */
 export const POSITION_LIMIT = 2 ** 24 - 1;
+export const PositionInitializer = {
+	instance: 1 << 24,
+	static: 2 << 24,
+} as const;
+
+export function validPositionRow(line: number, column: number): boolean {
+	const initializer = column & ~POSITION_LIMIT;
+	return (
+		line >= 0 &&
+		line <= POSITION_LIMIT &&
+		(column & POSITION_LIMIT) !== 0 &&
+		(initializer === 0 ||
+			initializer === PositionInitializer.instance ||
+			initializer === PositionInitializer.static)
+	);
+}
 
 /**
  * `bytes` with the declaration's origin in the definition row field at `offset`: the
@@ -534,6 +550,9 @@ export const FrameRecord = {
  * launcher's, since Node's traces stop at the entry body too.
  */
 export const HIDDEN_FRAME = -1;
+/** Low bit of the aligned frame descriptor in the record of a class constructor. */
+export const CONSTRUCTOR_FRAME = 1;
+
 /** `mal_poc_frames`, the descriptor every record names. */
 export const FRAMES_SYMBOL = "_mal_poc_frames";
 /**

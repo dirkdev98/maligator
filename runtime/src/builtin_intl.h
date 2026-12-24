@@ -62,6 +62,7 @@ MalValue mal_intl_locale_compare(MalVm *vm, MalValue this_string, MalValue that_
  * undefined with a pending throw.
  */
 MalValue mal_intl_number_to_locale_string(MalVm *vm, f64 number, MalValue locales, MalValue options);
+MalValue mal_intl_bigint_to_locale_string(MalVm *vm, MalValue bigint, MalValue locales, MalValue options);
 
 /**
  * Date.prototype.toLocale{,Date,Time}String: format `time_value` with a

@@ -301,14 +301,24 @@ export class Packages {
 		const mapped = keys.some((key) => key.startsWith("."));
 		if (mapped && keys.some((key) => !key.startsWith(".")))
 			throw new PackageResolutionError("package exports mixes subpaths and conditions");
-		const target = mapped
-			? this.#match(exports as Record<string, unknown>, subpath, false)
-			: subpath === "."
-				? this.#target(exports, undefined, false)
-				: undefined;
-		return typeof target === "string"
-			? this.#file(importCandidate(path.join(root, "package.json"), target), inputs)
-			: undefined;
+		let target: string | null | undefined;
+		try {
+			target = mapped
+				? this.#match(exports as Record<string, unknown>, subpath, false)
+				: subpath === "."
+					? this.#target(exports, undefined, false)
+					: undefined;
+		} catch (error) {
+			if (!(error instanceof InvalidPackageTarget)) throw error;
+			throw new InvalidPackageTarget(
+				`${error.message} for subpath ${JSON.stringify(subpath)} in ${path.join(root, "package.json")}`,
+			);
+		}
+		if (typeof target !== "string")
+			throw new PackageResolutionError(
+				`package subpath ${JSON.stringify(subpath)} is not defined by "exports" in ${path.join(root, "package.json")}`,
+			);
+		return this.#file(importCandidate(path.join(root, "package.json"), target), inputs);
 	}
 
 	#match(

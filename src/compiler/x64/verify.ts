@@ -4,7 +4,7 @@ import {
 	FrameRecord,
 	FRAMES_SYMBOL,
 	HELPER_SYMBOLS,
-	POSITION_LIMIT,
+	validPositionRow,
 	POSITION_ROW_SIZE,
 	SITE_SYMBOL,
 } from "../abi.ts";
@@ -216,7 +216,7 @@ export function verifyX64Object(bytes: Uint8Array, expected: X64ObjectExpectatio
 	for (let entry = 0; entry < positionCount; entry++) {
 		const line = table.getInt32(entry * POSITION_ROW_SIZE, true);
 		const column = table.getInt32(entry * POSITION_ROW_SIZE + 4, true);
-		if (line < 0 || line > POSITION_LIMIT || column < 1 || column > POSITION_LIMIT)
+		if (!validPositionRow(line, column))
 			fail(`position row ${entry} is ${line}:${column}`);
 	}
 	verifyCode(textBytes.subarray(0, codeSize), image, text!.index, expected, fail);

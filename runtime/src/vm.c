@@ -4985,8 +4985,12 @@ static usize g_compiled_frame_count;
 static bool g_compiled_frames_loaded;
 static uptr g_compiled_text_start;
 static uptr g_compiled_text_end;
+static uptr g_construct_text_start;
+static uptr g_construct_text_end;
 
 #if !defined(__APPLE__)
+extern const char __start_mal_construct_text[] __attribute__((weak));
+extern const char __stop_mal_construct_text[] __attribute__((weak));
 extern const char __start_mal_js_text[] __attribute__((weak));
 extern const char __stop_mal_js_text[] __attribute__((weak));
 extern MalCompiledFrameDesc __start_mal_js_frames[] __attribute__((weak));
@@ -5015,6 +5019,11 @@ static void mal_compiled_frames_load(void) {
         g_compiled_text_start = (uptr) text;
         g_compiled_text_end = (uptr) text + size;
     }
+    text = getsectiondata(header, "__TEXT", "__mal_construct", &size);
+    if (text != nullptr) {
+        g_construct_text_start = (uptr) text;
+        g_construct_text_end = (uptr) text + size;
+    }
     descs = (MalCompiledFrameDesc *) getsectiondata(header, "__DATA", "__mal_frames", &size);
     count = descs == nullptr ? 0 : size / sizeof *descs;
 #else
@@ -5022,6 +5031,8 @@ static void mal_compiled_frames_load(void) {
     // stay unknown and leave the descriptor lookup as the only filter.
     g_compiled_text_start = (uptr) __start_mal_js_text;
     g_compiled_text_end = (uptr) __stop_mal_js_text;
+    g_construct_text_start = (uptr) __start_mal_construct_text;
+    g_construct_text_end = (uptr) __stop_mal_construct_text;
     descs = __start_mal_js_frames;
     count = descs == nullptr ? 0 : (usize) (__stop_mal_js_frames - __start_mal_js_frames);
 #endif
@@ -5058,11 +5069,16 @@ static uptr mal_vm_running_stack_top(const MalVm *vm) {
     return vm->native_stack_top != 0 ? vm->native_stack_top : UINTPTR_MAX;
 }
 
+static bool mal_vm_returns_to_construct(uptr return_address) {
+    return return_address > g_construct_text_start && return_address < g_construct_text_end;
+}
+
 typedef struct MalWalkedFrame {
     /** The compiled function's frame pointer, which orders it against interpreted frames. */
     uptr frame;
     /** The record as of the walk, with the function index its descriptor may hold. */
     MalNativeFrame row;
+    bool constructor;
 } MalWalkedFrame;
 
 /*
@@ -5079,12 +5095,12 @@ static __attribute__((no_sanitize("address", "thread"))) const MalNativeFrame *m
     if (desc->frame_offset != 0) {
         const MalNativeFrame *record = (const MalNativeFrame *) (caller + (uptr) (intptr_t) desc->frame_offset);
         if ((uptr) record <= frame) return nullptr;
-        return record->desc == desc && record->frame == caller ? record : nullptr;
+        return ((uptr) record->desc & ~MAL_NATIVE_CONSTRUCTOR_FRAME) == (uptr) desc && record->frame == caller ? record : nullptr;
     }
     for (uptr slot = frame + 2 * sizeof(uptr); slot + sizeof(MalNativeFrame) <= caller;
          slot += sizeof(uptr)) {
         const MalNativeFrame *record = (const MalNativeFrame *) slot;
-        if (record->desc == desc && record->frame == caller) {
+        if (((uptr) record->desc & ~MAL_NATIVE_CONSTRUCTOR_FRAME) == (uptr) desc && record->frame == caller) {
             desc->frame_offset = (i32) ((intptr_t) slot - (intptr_t) caller);
             return record;
         }
@@ -5143,6 +5159,8 @@ static __attribute__((noinline, no_sanitize("address", "thread"))) usize mal_vm_
             out[count++] = (MalWalkedFrame) {
                 .frame = caller,
                 .row = {.function_index = function_index, .position_entry = record->position_entry},
+                .constructor = ((uptr) record->desc & MAL_NATIVE_CONSTRUCTOR_FRAME) != 0 ||
+                    mal_vm_returns_to_construct(((const uptr *) caller)[1]),
             };
         }
         frame = caller;
@@ -5263,9 +5281,13 @@ static i32 mal_stack_capture_shown(MalStackCapture *capture, i32 function_index,
     i32 through_skip = 0;
     for (i32 guard = 0; guard < 100000; guard++) {
         MalSourcePos position;
-        bool inlined = mal_image_source_position(image, pos_id, &position) &&
-            position.inlined_function_index >= 0 &&
+        bool positioned = mal_image_source_position(image, pos_id, &position);
+        bool inlined = positioned && position.inlined_function_index >= 0 &&
             position.inlined_function_index < image->function_count;
+        i32 current = inlined ? position.inlined_function_index : function_index;
+        const MalFunction *function = mal_vm_function(capture->vm, current);
+        if (!mal_vm_stack_frame_visible(image, function, positioned)) break;
+        if (positioned && position.initializer != MAL_STACK_INITIALIZER_NONE) logical++;
         logical++;
         if (capture->skip_until >= 0 && through_skip == 0 &&
                 (inlined ? position.inlined_function_index : function_index) == capture->skip_until) {
@@ -5288,7 +5310,7 @@ static void mal_stack_capture_count(MalStackCapture *capture, i32 shown, i32 ski
     capture->shown += shown;
 }
 
-static bool mal_stack_capture_record(MalStackCapture *capture, i32 function_index, i32 pos_id) {
+static bool mal_stack_capture_record(MalStackCapture *capture, i32 function_index, i32 pos_id, bool constructor) {
     i32 skipped;
     i32 shown = mal_stack_capture_shown(capture, function_index, pos_id, &skipped);
     if (shown == 0) return true;
@@ -5312,6 +5334,7 @@ static bool mal_stack_capture_record(MalStackCapture *capture, i32 function_inde
     trace->frames[trace->frame_count++] = (MalStackFrameRecord) {
         .function_index = function_index,
         .pos_id = pos_id,
+        .constructor = constructor,
     };
     mal_stack_capture_count(capture, shown, skipped);
     return true;
@@ -5321,12 +5344,13 @@ static bool mal_stack_capture_interpreted(MalStackCapture *capture, const MalVmF
     // The instruction pointer was advanced past the executing/call
     // instruction, so ip - 1 is the responsible site (as in unwinding).
     return mal_stack_capture_record(
-        capture, frame->function_index, mal_vm_position_for(frame->function, frame->instruction_pointer - 1));
+        capture, frame->function_index, mal_vm_position_for(frame->function, frame->instruction_pointer - 1),
+        !mal_value_is_undefined(frame->new_target));
 }
 
-static bool mal_stack_capture_native(MalStackCapture *capture, const MalNativeFrame *frame) {
+static bool mal_stack_capture_native(MalStackCapture *capture, const MalNativeFrame *frame, bool constructor) {
     if (mal_native_frame_hidden(frame)) return true;
-    return mal_stack_capture_record(capture, frame->function_index, mal_vm_native_frame_pos_id(capture->vm, frame));
+    return mal_stack_capture_record(capture, frame->function_index, mal_vm_native_frame_pos_id(capture->vm, frame), constructor);
 }
 
 /* Both live-frame stacks are ordered newest first, so the capture merges them from
@@ -5355,7 +5379,8 @@ static bool mal_stack_capture_synchronous(MalStackCapture *capture) {
                 mal_vm_frame_native_positions(vm)[interpreted] <= native[next_native].frame)) {
             if (!mal_stack_capture_interpreted(capture, &vm->frames[interpreted--])) return false;
         } else if (have_native) {
-            if (!mal_stack_capture_native(capture, &native[next_native++].row)) return false;
+            MalWalkedFrame *frame = &native[next_native++];
+            if (!mal_stack_capture_native(capture, &frame->row, frame->constructor)) return false;
         } else {
             break;
         }
@@ -5365,7 +5390,7 @@ static bool mal_stack_capture_synchronous(MalStackCapture *capture) {
     while (!mal_stack_capture_full(capture) && (interpreted >= 0 || native >= 0)) {
         if (interpreted >= 0 && (native < 0 || native < vm->frames[interpreted].native_depth)) {
             if (!mal_stack_capture_interpreted(capture, &vm->frames[interpreted--])) return false;
-        } else if (!mal_stack_capture_native(capture, &vm->native_frames[native--])) {
+        } else if (!mal_stack_capture_native(capture, &vm->native_frames[native--], false)) {
             return false;
         }
     }
@@ -5545,6 +5570,38 @@ static void mal_stack_buf_push_i32(MalStackBuf *buf, i32 value) {
     mal_stack_buf_require(mal_text_buffer_append_i32(buf, value));
 }
 
+const char *mal_vm_stack_filename(const MalRuntimeImage *image, i32 file) {
+    if (file < 0 || file >= image->file_count) return nullptr;
+    return file < image->stack_file_count && image->stack_files[file] != nullptr
+        ? image->stack_files[file] : image->files[file];
+}
+
+const char *mal_vm_stack_initializer_name(MalStackInitializer initializer) {
+    if (initializer == MAL_STACK_INITIALIZER_INSTANCE) return "<instance_members_initializer>";
+    if (initializer == MAL_STACK_INITIALIZER_STATIC) return "<static_initializer>";
+    return nullptr;
+}
+
+bool mal_vm_stack_frame_visible(const MalRuntimeImage *image, const MalFunction *function, bool have_pos) {
+    // The CommonJS module body is an adapter that invokes the source wrapper.
+    return have_pos || function->name_string_index >= 0 || function->commonjs_wrapper ||
+        function->file_index < 0 || function->file_index >= image->stack_file_count ||
+        image->stack_files[function->file_index] == nullptr;
+}
+
+static void mal_stack_format_position(MalStackBuf *buf, const char *file, const MalSourcePos *pos) {
+    if (file == nullptr && pos == nullptr) return;
+    mal_stack_buf_push_ascii(buf, " (");
+    if (file != nullptr) mal_stack_buf_push_ascii(buf, file);
+    if (pos != nullptr) {
+        mal_stack_buf_push_ascii(buf, ":");
+        mal_stack_buf_push_i32(buf, pos->line);
+        mal_stack_buf_push_ascii(buf, ":");
+        mal_stack_buf_push_i32(buf, pos->column + 1);
+    }
+    mal_stack_buf_push_ascii(buf, ")");
+}
+
 MalString *mal_vm_format_stack_frames(MalVm *vm, const MalStackTrace *trace) {
     MalStackBuf buf = {0};
     i32 logical_index = 0;
@@ -5571,48 +5628,37 @@ MalString *mal_vm_format_stack_frames(MalVm *vm, const MalStackTrace *trace) {
                 i32 function_index = inlined ? pos->inlined_function_index : record->function_index;
                 const MalFunction *function = mal_vm_function(vm, function_index);
 
-                if (logical_index++ < trace->frame_skip) {
-                    if (!inlined) {
-                        break;
+                if (!mal_vm_stack_frame_visible(image, function, have_pos)) break;
+                const char *file = mal_vm_stack_filename(image, function->file_index);
+                const char *prefix = segment == trace ? "\n    at " : "\n    at async ";
+                const char *initializer = pos == nullptr ? nullptr
+                    : mal_vm_stack_initializer_name(pos->initializer);
+                if (initializer != nullptr && logical_index++ >= trace->frame_skip) {
+                    if (emitted >= trace->frame_limit) goto done;
+                    emitted++;
+                    mal_stack_buf_push_ascii(&buf, prefix);
+                    mal_stack_buf_push_ascii(&buf, initializer);
+                    mal_stack_format_position(&buf, file, pos);
+                }
+                if (logical_index++ >= trace->frame_skip) {
+                    if (emitted >= trace->frame_limit) goto done;
+                    emitted++;
+                    mal_stack_buf_push_ascii(&buf, prefix);
+                    if (!inlined && record->constructor)
+                        mal_stack_buf_push_ascii(&buf, "new ");
+                    const MalString *name = mal_vm_is_dynamic_function(function_index)
+                        ? mal_vm_dynamic_function_name(vm, function_index)
+                        : function->name_string_index >= 0 &&
+                            function->name_string_index < vm->runtime_image->string_constant_count
+                        ? mal_vm_string_constant(vm, function->name_string_index)
+                        : nullptr;
+                    if (name != nullptr && mal_string_length(name) > 0) {
+                        mal_stack_buf_push_string(&buf, name);
+                    } else {
+                        mal_stack_buf_push_ascii(&buf, function->commonjs_wrapper ? "Object.<anonymous>" : "<anonymous>");
                     }
-                    pos_id = pos->caller_pos_id;
-                    continue;
+                    mal_stack_format_position(&buf, file, pos);
                 }
-                if (emitted >= trace->frame_limit) {
-                    goto done;
-                }
-                emitted++;
-
-                mal_stack_buf_push_ascii(&buf, segment == trace ? "\n    at " : "\n    at async ");
-
-                const MalString *name = mal_vm_is_dynamic_function(function_index)
-                    ? mal_vm_dynamic_function_name(vm, function_index)
-                    : function->name_string_index >= 0 &&
-                        function->name_string_index < vm->runtime_image->string_constant_count
-                    ? mal_vm_string_constant(vm, function->name_string_index)
-                    : nullptr;
-                if (name != nullptr && mal_string_length(name) > 0) {
-                    mal_stack_buf_push_string(&buf, name);
-                } else {
-                    mal_stack_buf_push_ascii(&buf, "<anonymous>");
-                }
-
-                bool have_file = function->file_index >= 0 && function->file_index < image->file_count;
-                if (have_file || have_pos) {
-                    mal_stack_buf_push_ascii(&buf, " (");
-                    if (have_file) {
-                        mal_stack_buf_push_ascii(&buf, image->files[function->file_index]);
-                    }
-                    if (have_pos) {
-                        mal_stack_buf_push_ascii(&buf, ":");
-                        mal_stack_buf_push_i32(&buf, pos->line);
-                        mal_stack_buf_push_ascii(&buf, ":");
-                        // Meriyah columns are 0-based; stack traces report 1-based.
-                        mal_stack_buf_push_i32(&buf, pos->column + 1);
-                    }
-                    mal_stack_buf_push_ascii(&buf, ")");
-                }
-
                 if (!inlined) {
                     break;
                 }
@@ -6171,6 +6217,26 @@ __attribute__((noinline)) static MalValue mal_vm_call_cached_native(
     return vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : value;
 }
 
+#if defined(__APPLE__)
+#define MAL_CONSTRUCT_TEXT_SECTION "__TEXT,__mal_construct,regular,pure_instructions"
+#else
+#define MAL_CONSTRUCT_TEXT_SECTION "mal_construct_text"
+#endif
+
+__attribute__((noinline, disable_tail_calls, section(MAL_CONSTRUCT_TEXT_SECTION)))
+MalValue mal_vm_construct_compiled(
+    const MalFunction *function,
+    MalVm *vm,
+    MalValue this_value,
+    const MalValue *args,
+    i32 arg_count,
+    MalValue new_target,
+    MalEnv *env,
+    MalValue callee
+) {
+    return function->compiled(vm, this_value, args, arg_count, new_target, env, callee, nullptr);
+}
+
 /** A sloppy callee's primitive or nullish receiver needs OrdinaryCallBindThis first. */
 __attribute__((noinline)) static MalValue mal_vm_call_compiled_bound_this(
     MalVm *vm,
@@ -6604,8 +6670,8 @@ MalCompletion mal_vm_construct_direct_with_target(
             MalCalleeRoots ncr;
             mal_gc_callee_roots_begin(vm,
                 &ncr, this_value, new_target, callee, args, arg_count);
-            MalValue value = function->compiled(
-                vm, this_value, args, arg_count, new_target, env, callee, nullptr);
+            MalValue value = mal_vm_construct_compiled(
+                function, vm, this_value, args, arg_count, new_target, env, callee);
             mal_gc_callee_roots_end(vm, &ncr);
             // Direct eval may splice a program and reallocate the function table
             // while the compiled constructor runs. The stable index survives; the
@@ -6845,7 +6911,9 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
                     mal_gc_callee_roots_begin(vm, &ncr, this_value, effective_new_target,
                                               resolution.callee, resolution.args,
                                               resolution.arg_count);
-                    MalValue value = function->compiled(vm, this_value, resolution.args, resolution.arg_count, effective_new_target, env, resolution.callee, nullptr);
+                    MalValue value = mal_vm_construct_compiled(
+                        function, vm, this_value, resolution.args, resolution.arg_count,
+                        effective_new_target, env, resolution.callee);
                     mal_gc_callee_roots_end(vm, &ncr);
                     // Direct eval may splice a program and reallocate the function table
                     // while the compiled constructor runs. The stable index survives; the

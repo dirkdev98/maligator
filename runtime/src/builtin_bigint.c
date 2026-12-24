@@ -1,4 +1,5 @@
 #include "builtin_bigint.h"
+#include "builtin_intl.h"
 
 #include "gc.h"
 #include "heap_bigint.h"
@@ -124,6 +125,17 @@ static MalValue mal_builtin_bigint_prototype_to_string(MalVm *vm, MalValue this_
     return text != nullptr ? mal_value_from_string(text) : mal_value_new_undefined();
 }
 
+static MalValue mal_builtin_bigint_prototype_to_locale_string(MalVm *vm, MalValue this_value,
+    const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
+    (void) new_target;
+    (void) callee;
+    MalBigInt *value;
+    if (!mal_builtin_bigint_this(vm, this_value, &value)) return mal_value_new_undefined();
+    return mal_intl_bigint_to_locale_string(vm, mal_value_from_bigint(value),
+        arg_count > 0 ? args[0] : mal_value_new_undefined(),
+        arg_count > 1 ? args[1] : mal_value_new_undefined());
+}
+
 static MalValue mal_builtin_bigint_prototype_value_of(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) args;
     (void) arg_count;
@@ -212,7 +224,7 @@ void mal_builtin_bigint_install(MalVm *vm) {
     mal_intrinsic_define_method_n(vm, (MalObject *) constructor, "asIntN", 2, mal_builtin_bigint_as_int_n);
 
     mal_intrinsic_define_method_n(vm, prototype, "toString", 0, mal_builtin_bigint_prototype_to_string);
-    mal_intrinsic_define_method_n(vm, prototype, "toLocaleString", 0, mal_builtin_bigint_prototype_to_string);
+    mal_intrinsic_define_method_n(vm, prototype, "toLocaleString", 0, mal_builtin_bigint_prototype_to_locale_string);
     mal_intrinsic_define_method_n(vm, prototype, "valueOf", 0, mal_builtin_bigint_prototype_value_of);
 
     MalPropertyDesc tag_desc = mal_intrinsic_data_desc(

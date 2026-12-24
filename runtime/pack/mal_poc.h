@@ -115,7 +115,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
  * `Math` and every builtin it protects, such as `Math.sqrt`, is the realm's own.
  * It never returns to that value once broken.
  */
-#define MAL_POC_VM_PRIMORDIAL_EPOCH_OFFSET 110640
+#define MAL_POC_VM_PRIMORDIAL_EPOCH_OFFSET 110656
 #define MAL_POC_SEMANTIC_EPOCH_INITIAL 1
 
 /*
@@ -161,10 +161,10 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_ARRAY_FLAGS_OFFSET 44
 #define MAL_POC_ARRAY_WRITABLE_FLAG (1u << 4)
 
-#define MAL_POC_VM_ARRAY_PROTOTYPE_OFFSET 56072
-#define MAL_POC_VM_ARRAY_PUSH_OFFSET 56088
-#define MAL_POC_VM_ARRAY_POP_OFFSET 58840
-#define MAL_POC_VM_ARRAY_ELEMENTS_EPOCH_OFFSET 110576
+#define MAL_POC_VM_ARRAY_PROTOTYPE_OFFSET 56080
+#define MAL_POC_VM_ARRAY_PUSH_OFFSET 56096
+#define MAL_POC_VM_ARRAY_POP_OFFSET 58848
+#define MAL_POC_VM_ARRAY_ELEMENTS_EPOCH_OFFSET 110592
 #define MAL_POC_OBJECT_PROTOTYPE_OFFSET 16
 #define MAL_POC_ARRAY_LENGTH_OFFSET 32
 #define MAL_POC_ARRAY_CAPACITY_OFFSET 36
@@ -211,7 +211,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_CACHE_RECEIVER_TYPE_OFFSET 68
 #define MAL_POC_CACHE_MODE_INHERITED_VALUE 1
 #define MAL_POC_CACHE_MODE_WATCHED_VALUE 15
-#define MAL_POC_VM_WATCHED_METHODS_EPOCH_OFFSET 110592
+#define MAL_POC_VM_WATCHED_METHODS_EPOCH_OFFSET 110608
 #define MAL_POC_CACHE_MODE_SHAPE 0
 
 /*
@@ -345,6 +345,9 @@ typedef enum MalPocDefinitionFlag {
     MAL_POC_DEFINITION_MODULE_CELL_SHIFT = 15,
 } MalPocDefinitionFlag;
 
+#define MAL_POC_POSITION_INITIALIZER_SHIFT 24
+#define MAL_POC_POSITION_COLUMN_MASK ((1 << MAL_POC_POSITION_INITIALIZER_SHIFT) - 1)
+
 typedef struct MalPocPosition {
     int32_t line;
     int32_t column;
@@ -370,6 +373,9 @@ typedef struct MalPocFrameDescriptor {
 #endif
 
 extern MalPocFrameDescriptor mal_poc_frames;
+
+/* Marks the descriptor in the record of a class constructor. */
+#define MAL_POC_CONSTRUCTOR_FRAME ((uintptr_t) 1)
 
 /*
  * The runtime's MalNativeFrame. A compiled function keeps one directly below its

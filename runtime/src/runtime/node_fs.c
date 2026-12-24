@@ -785,17 +785,8 @@ static MalValue node_fs_append_file_sync(
 }
 
 static bool node_fs_fd(MalVm *vm, MalValue value, int *fd) {
-    if (!mal_ops_is_number(value)) {
-        mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            "file descriptor must be a number", "ERR_INVALID_ARG_TYPE");
-        return false;
-    }
-    f64 number = mal_ops_number_as_f64(value);
-    if (!isfinite(number) || number < 0 || number > INT_MAX || trunc(number) != number) {
-        mal_node_throw_plain_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
-            "file descriptor must be a non-negative integer", "ERR_OUT_OF_RANGE");
-        return false;
-    }
+    f64 number;
+    if (!mal_node_validate_integer(vm, value, "fd", 0, INT_MAX, &number)) return false;
     *fd = (int) number;
     return true;
 }
@@ -923,7 +914,7 @@ static usize node_fs_read_capacity(MalValue buffer) {
 }
 
 // ERR_INVALID_ARG_VALUE cuts its util.inspect() of the value to 128 characters.
-static void node_fs_read_throw_unwritable(
+static void node_fs_throw_invalid_arg_value(
     MalVm *vm, const char *name, MalValue value, const char *reason) {
     MalTextBuffer message = {.heap = &vm->heap};
     mal_text_buffer_append_ascii(&message, (const byte *) "The argument '");
@@ -1007,14 +998,14 @@ static bool node_fs_read_range(MalVm *vm, const NodeFsReadArguments *arguments,
     usize capacity = mal_buffer_source_span(arguments->buffer, &span) == MAL_BUFFER_SOURCE_SPAN_OK
         ? span.length : 0;
     if (capacity == 0) {
-        node_fs_read_throw_unwritable(
+        node_fs_throw_invalid_arg_value(
             vm, "buffer", arguments->buffer, "is empty and cannot be written");
         return false;
     }
     /* Node has no check of its own and writes into an immutable buffer. Rejecting one
      * where Node rejects an empty buffer keeps a read that writes nothing valid. */
     if (span.buffer->immutable) {
-        node_fs_read_throw_unwritable(
+        node_fs_throw_invalid_arg_value(
             vm, "buffer", arguments->buffer, "is immutable and cannot be written");
         return false;
     }
@@ -1069,10 +1060,6 @@ static MalValue node_fs_read_sync(
     (void) self;
     (void) nt;
     (void) callee;
-    int fd;
-    if (!node_fs_fd(vm, argc > 0 ? args[0] : mal_value_new_undefined(), &fd)) {
-        return mal_value_new_undefined();
-    }
     NodeFsReadArguments arguments = {
         .buffer = argc > 1 ? args[1] : mal_value_new_undefined(),
         .offset = argc > 2 ? args[2] : mal_value_new_undefined(),
@@ -1099,6 +1086,10 @@ static MalValue node_fs_read_sync(
     mal_gc_unroot(&root);
     if (!valid) return mal_value_new_undefined();
     if (range.length == 0) return mal_value_from_i32(0);
+    int fd;
+    if (!node_fs_fd(vm, argc > 0 ? args[0] : mal_value_new_undefined(), &fd)) {
+        return mal_value_new_undefined();
+    }
     // The range check found the buffer attached, and nothing has run since.
     MalBufferSourceSpan span;
     if (mal_buffer_source_span(buffer, &span) != MAL_BUFFER_SOURCE_SPAN_OK) abort();
@@ -1358,11 +1349,31 @@ static MalValue node_fs_chmod_sync(
     return mal_value_new_undefined();
 }
 
+// The binding uses the descriptor offset unless the position is a non-negative integer.
+static void node_fs_write_position(MalValue value, bool *has_position, i64 *position) {
+    f64 number = mal_ops_is_number(value) ? mal_ops_number_as_f64(value) : -1;
+    *has_position = number >= 0 && number <= 9007199254740991.0 && trunc(number) == number;
+    *position = *has_position ? (i64) number : 0;
+}
+
+static bool node_fs_write_string_plan(MalVm *vm, MalValue data, MalValue encoding,
+    MalBufferStringDecodePlan *plan) {
+    *plan = mal_node_buffer_plan_string_decode(data, encoding);
+    usize length = mal_string_length(mal_value_to_string(data));
+    if (plan->encoding == MAL_BUFFER_HEX && length % 2 != 0) {
+        char reason[72];
+        snprintf(reason, sizeof reason, "is invalid for data of length %zu", length);
+        node_fs_throw_invalid_arg_value(vm, "encoding", encoding, reason);
+        return false;
+    }
+    return true;
+}
+
 /* Stage fs.write's data like node_fs_write_bytes; for a view, `out_offset` is where the
  * written range starts in it. */
 static bool node_fs_prepare_fd_write(MalVm *vm, const MalValue *args, i32 argc,
     const byte **out_bytes, usize *out_offset, usize *out_length, byte **out_owned,
-    bool *out_has_position, i64 *out_position) {
+    bool *out_has_position, i64 *out_position, MalValue *callback) {
     MalValue data = argc > 1 ? args[1] : mal_value_new_undefined();
     const byte *bytes;
     usize offset = 0;
@@ -1371,20 +1382,42 @@ static bool node_fs_prepare_fd_write(MalVm *vm, const MalValue *args, i32 argc,
     bool has_position;
     i64 position;
     if (mal_value_is_string(data)) {
-        MalValue position_arg = argc > 2 ? args[2] : MAL_VALUE_UNDEFINED;
-        MalValue encoding = argc > 3 && mal_value_is_string(args[3]) ? args[3] : MAL_VALUE_UNDEFINED;
-        f64 number = mal_ops_is_number(position_arg) ? mal_ops_number_as_f64(position_arg) : NAN;
-        // Node's string write binding uses the descriptor's cursor for noninteger offsets.
-        has_position = isfinite(number) && number >= 0 && trunc(number) == number
-            && number <= 9007199254740991.0;
-        position = has_position ? (i64) number : 0;
-        if (!node_fs_write_bytes(vm, data, encoding, &bytes, &length, &owned)) return false;
+        MalValue position_value = argc > 2 ? args[2] : mal_value_new_undefined();
+        MalValue encoding = argc > 3 ? args[3] : mal_value_new_undefined();
+        if (callback != nullptr) {
+            *callback = argc > 4 ? args[4] : mal_value_new_undefined();
+            if (!mal_value_is_callable(*callback)) {
+                if (mal_value_is_callable(position_value)) {
+                    *callback = position_value;
+                    position_value = mal_value_new_null();
+                } else {
+                    *callback = encoding;
+                }
+                encoding = mal_value_new_undefined();
+            }
+        }
+        MalBufferStringDecodePlan plan;
+        if (!node_fs_write_string_plan(vm, data, encoding, &plan)) return false;
+        if (callback != nullptr && !mal_value_is_callable(*callback)) {
+            mal_node_throw_invalid_arg_type(vm, "cb", "of type function", *callback);
+            return false;
+        }
+        node_fs_write_position(position_value, &has_position, &position);
+        owned = mal_node_buffer_decode_planned_string(data, plan, &length);
+        if (owned == nullptr) {
+            mal_vm_throw_allocation_error(vm);
+            return false;
+        }
+        bytes = owned;
     } else {
         if (!mal_value_is_typed_array_object(data)
             && !mal_value_is_data_view_object(data)) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                (const byte *) "write buffer must be a Buffer, TypedArray, or DataView");
+            mal_node_throw_invalid_arg_type(vm, "buffer",
+                "of type string or an instance of Buffer, TypedArray, or DataView", data);
             return false;
+        }
+        if (callback != nullptr) {
+            *callback = argc > 2 ? args[--argc] : mal_value_new_undefined();
         }
         MalBufferSourceSpan span;
         if (mal_buffer_source_span(data, &span) != MAL_BUFFER_SOURCE_SPAN_OK) {
@@ -1448,15 +1481,18 @@ static MalValue node_fs_write_sync(
     bool has_position;
     i64 position;
     usize offset;
-    if (!node_fs_fd(vm, argc > 0 ? args[0] : mal_value_new_undefined(), &fd)
-        || !node_fs_prepare_fd_write(vm, args, argc, &bytes, &offset, &length, &owned,
-            &has_position, &position)) return mal_value_new_undefined();
+    if (!node_fs_prepare_fd_write(vm, args, argc, &bytes, &offset, &length, &owned,
+            &has_position, &position, nullptr)) return mal_value_new_undefined();
+    if (!node_fs_fd(vm, argc > 0 ? args[0] : mal_value_new_undefined(), &fd)) {
+        free(owned);
+        return mal_value_new_undefined();
+    }
     usize written;
     int err = mal_posix_fs_write_at_fd(
         fd, bytes, length, has_position, position, &written);
     free(owned);
     if (err != 0) {
-        node_fs_throw_errno(vm, err, "write", "");
+        node_fs_throw_errno_with_dest(vm, err, "write", nullptr, nullptr);
         return mal_value_new_undefined();
     }
     return mal_value_from_f64((f64) written);
@@ -5285,7 +5321,7 @@ static bool node_fs_buffer_vectors(MalVm *vm, MalValue buffers, bool destination
         *vectors = nullptr;
         if (valid) {
             // As fs.read rejects an immutable buffer; a view that receives nothing may be.
-            node_fs_read_throw_unwritable(
+            node_fs_throw_invalid_arg_value(
                 vm, "buffers", buffers, "holds an immutable buffer and cannot be written");
             return false;
         }
@@ -5349,8 +5385,7 @@ static bool node_fs_vector_job_bytes(MalVm *vm, NodeFsJob *job, MalValue *buffer
 }
 
 static void node_fs_vector_position(MalValue value, NodeFsJob *job) {
-    job->has_position = mal_ops_is_number(value);
-    job->position = job->has_position ? (i64) mal_ops_number_as_f64(value) : 0;
+    node_fs_write_position(value, &job->has_position, &job->position);
 }
 
 static MalValue node_fs_vector_sync(
@@ -5365,9 +5400,14 @@ static MalValue node_fs_vector_sync(
     usize count;
     usize total;
     bool shared;
-    if (!node_fs_fd(vm, argc > 0 ? args[0] : mal_value_new_undefined(), &job.fd)
-        || !node_fs_buffer_vectors(vm, buffers, job.kind == NODE_FS_JOB_READV, &vectors, &count,
-            &total, &shared)) {
+    if (!node_fs_buffer_vectors(vm, buffers, job.kind == NODE_FS_JOB_READV, &vectors, &count,
+            &total, &shared)) return mal_value_new_undefined();
+    if (count == 0) {
+        free(vectors);
+        return mal_value_from_i32(0);
+    }
+    if (!node_fs_fd(vm, argc > 0 ? args[0] : mal_value_new_undefined(), &job.fd)) {
+        free(vectors);
         return mal_value_new_undefined();
     }
     MalValue result = mal_value_new_undefined();
@@ -5462,13 +5502,12 @@ static bool node_fs_job_arguments(MalVm *vm, NodeFsJob *job, MalValue callee,
                 && node_fs_readlink_options(vm, optional ? mal_value_new_undefined() : a[1],
                     &values[NODE_FS_JOB_VALUE_OPTIONS], &job->buffer_result);
         case NODE_FS_JOB_WRITE_FD: {
-            *callback = argc > 2 ? args[argc - 1] : mal_value_new_undefined();
             values[NODE_FS_JOB_VALUE_EXTRA] = a[1];
             const byte *bytes;
             usize offset;
             return node_fs_fd(vm, a[0], &job->fd)
-                && node_fs_prepare_fd_write(vm, args, argc - 1, &bytes, &offset, &job->length,
-                    &job->bytes, &job->has_position, &job->position)
+                && node_fs_prepare_fd_write(vm, args, argc, &bytes, &offset, &job->length,
+                    &job->bytes, &job->has_position, &job->position, promise ? nullptr : callback)
                 && (job->bytes != nullptr || node_fs_write_source(vm, job, a[1], offset));
         }
         case NODE_FS_JOB_OPEN: {
@@ -5651,7 +5690,9 @@ static MalValue node_fs_job_callback(
             "The \"cb\" argument must be of type function", "ERR_INVALID_ARG_TYPE");
         goto failed;
     }
-    if (job->kind == NODE_FS_JOB_READ && job->length == 0) {
+    if ((job->kind == NODE_FS_JOB_READ && job->length == 0)
+        || (job->kind == NODE_FS_JOB_WRITEV
+            && mal_array_object_length(mal_value_to_array_object(values[NODE_FS_JOB_VALUE_EXTRA])) == 0)) {
         MalValue args[] = {mal_value_new_null(), mal_value_from_i32(0), values[NODE_FS_JOB_VALUE_EXTRA]};
         MalValue bound = mal_value_from_bound_function_object(mal_bound_function_object_new(&vm->heap,
             mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]), callback,
@@ -6045,11 +6086,8 @@ static bool node_fs_file_handle_start(
     } else if (kind == NODE_FS_JOB_FSYNC || kind == NODE_FS_JOB_FDATASYNC) {
         *job = (NodeFsJob) {.kind = kind, .fd = handle->fd};
     } else {
-        // The descriptor takes the place of fs's first argument. fs.write's parser drops
-        // a trailing callback, which the promise form never has.
-        MalValue forwarded[] = {mal_value_from_i32(handle->fd), a[0], a[1], a[2], a[3],
-            mal_value_new_undefined()};
-        i32 count = 1 + (argc < 4 ? argc : 4) + (kind == NODE_FS_JOB_WRITE_FD);
+        MalValue forwarded[] = {mal_value_from_i32(handle->fd), a[0], a[1], a[2], a[3]};
+        i32 count = 1 + (argc < 4 ? argc : 4);
         valid = node_fs_job_arguments(vm, job, callee, forwarded, count, values, true);
     }
     if (!valid) {

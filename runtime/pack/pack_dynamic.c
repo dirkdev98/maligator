@@ -284,7 +284,8 @@ bool mal_poc_register_portable(
         for (i32 j = 0; j < row->position_count; j++, position++) {
             source[position] = (MalSourcePos) {
                 .line = row->line + table[j].line,
-                .column = (table[j].line == 0 ? row->column : 0) + table[j].column - 1,
+                .column = (table[j].line == 0 ? row->column : 0) + (table[j].column & MAL_POC_POSITION_COLUMN_MASK) - 1,
+                .initializer = (MalStackInitializer) ((u32) table[j].column >> MAL_POC_POSITION_INITIALIZER_SHIFT),
                 .inlined_function_index = -1,
                 .caller_pos_id = -1,
             };

@@ -13,6 +13,7 @@
 #include "object_ops.h"
 #include "property_store.h"
 #include "text_buffer.h"
+#include "utf8.h"
 #include "value_ops.h"
 #include "vm.h"
 #include "vm_ops.h"
@@ -662,6 +663,8 @@ enum {
     MAL_CALLSITE_LINE,
     MAL_CALLSITE_COLUMN,
     MAL_CALLSITE_FUNCTION,
+    MAL_CALLSITE_CONSTRUCTOR,
+    MAL_CALLSITE_COMMONJS_WRAPPER,
     MAL_CALLSITE_SLOT_COUNT,
 };
 
@@ -670,7 +673,8 @@ enum {
     MAL_CALLSITE_METHOD_GET_LINE = MAL_CALLSITE_LINE,
     MAL_CALLSITE_METHOD_GET_COLUMN = MAL_CALLSITE_COLUMN,
     MAL_CALLSITE_METHOD_GET_FUNCTION = MAL_CALLSITE_FUNCTION,
-    MAL_CALLSITE_METHOD_IS_EVAL,
+    MAL_CALLSITE_METHOD_IS_CONSTRUCTOR = MAL_CALLSITE_CONSTRUCTOR,
+    MAL_CALLSITE_METHOD_IS_EVAL = MAL_CALLSITE_SLOT_COUNT,
     MAL_CALLSITE_METHOD_IS_NATIVE,
     MAL_CALLSITE_METHOD_GET_THIS,
     MAL_CALLSITE_METHOD_TO_STRING,
@@ -697,7 +701,7 @@ static MalValue mal_error_callsite_method(MalVm *vm, MalValue this_value, const 
     for (u32 i = 0; i < MAL_CALLSITE_SLOT_COUNT; i++) {
         (void) mal_array_object_dense_get(mal_value_to_array_object(record.desc.value), i, &slots[i]);
     }
-    if (method >= MAL_CALLSITE_FILE && method <= MAL_CALLSITE_FUNCTION) {
+    if (method >= MAL_CALLSITE_FILE && method <= MAL_CALLSITE_CONSTRUCTOR) {
         return slots[method];
     }
     if (method == MAL_CALLSITE_METHOD_IS_EVAL || method == MAL_CALLSITE_METHOD_IS_NATIVE) {
@@ -712,22 +716,20 @@ static MalValue mal_error_callsite_method(MalVm *vm, MalValue this_value, const 
     MalValue line = slots[MAL_CALLSITE_LINE];
     MalValue column = slots[MAL_CALLSITE_COLUMN];
     MalValue result = mal_value_is_null(name)
-        ? mal_value_from_string(mal_intrinsic_ascii(vm, "<anonymous>"))
+        ? mal_value_from_string(mal_intrinsic_ascii(vm, slots[MAL_CALLSITE_COMMONJS_WRAPPER] == MAL_VALUE_TRUE
+            ? "Object.<anonymous>" : "<anonymous>"))
         : name;
-    if (mal_value_is_null(file)) {
-        return result;
-    }
-
     MalTextBuffer buffer = {0};
-    MalTextBufferStatus status = mal_text_buffer_append_string(
-        &buffer, mal_value_to_string(result));
-    if (status == MAL_TEXT_BUFFER_OK) {
+    MalTextBufferStatus status = MAL_TEXT_BUFFER_OK;
+    if (slots[MAL_CALLSITE_CONSTRUCTOR] == MAL_VALUE_TRUE)
+        status = mal_text_buffer_append_ascii(&buffer, "new ");
+    if (status == MAL_TEXT_BUFFER_OK)
+        status = mal_text_buffer_append_string(&buffer, mal_value_to_string(result));
+    if (!mal_value_is_null(file) && status == MAL_TEXT_BUFFER_OK)
         status = mal_text_buffer_append_ascii(&buffer, " (");
-    }
-    if (status == MAL_TEXT_BUFFER_OK) {
+    if (!mal_value_is_null(file) && status == MAL_TEXT_BUFFER_OK)
         status = mal_text_buffer_append_string(&buffer, mal_value_to_string(file));
-    }
-    if (!mal_value_is_null(line)) {
+    if (!mal_value_is_null(file) && !mal_value_is_null(line)) {
         if (status == MAL_TEXT_BUFFER_OK) {
             status = mal_text_buffer_push(&buffer, ':');
         }
@@ -741,7 +743,7 @@ static MalValue mal_error_callsite_method(MalVm *vm, MalValue this_value, const 
             status = mal_text_buffer_append_i32(&buffer, mal_value_to_i32(column));
         }
     }
-    if (status == MAL_TEXT_BUFFER_OK) {
+    if (!mal_value_is_null(file) && status == MAL_TEXT_BUFFER_OK) {
         status = mal_text_buffer_push(&buffer, ')');
     }
     if (status != MAL_TEXT_BUFFER_OK) {
@@ -790,6 +792,7 @@ static void mal_error_install_callsite_prototype(MalVm *vm) {
         {"getColumnNumber", MAL_CALLSITE_METHOD_GET_COLUMN},
         {"isEval", MAL_CALLSITE_METHOD_IS_EVAL},
         {"isNative", MAL_CALLSITE_METHOD_IS_NATIVE},
+        {"isConstructor", MAL_CALLSITE_METHOD_IS_CONSTRUCTOR},
         {"getFunctionName", MAL_CALLSITE_METHOD_GET_FUNCTION},
         {"getThis", MAL_CALLSITE_METHOD_GET_THIS},
         {"toString", MAL_CALLSITE_METHOD_TO_STRING},
@@ -802,13 +805,16 @@ static void mal_error_install_callsite_prototype(MalVm *vm) {
 static MalString *mal_error_file_string(MalVm *vm, i32 file_index) {
     MalString *cached = vm->file_string_atoms[file_index];
     if (cached == nullptr) {
-        cached = mal_intrinsic_ascii(vm, vm->runtime_image->files[file_index]);
+        const char *file = mal_vm_stack_filename(vm->runtime_image, file_index);
+        MalString *decoded = mal_string_from_utf8(&vm->heap, (const byte *) file, strlen(file));
+        cached = mal_atom_store_intern(&vm->atoms, decoded);
         vm->file_string_atoms[file_index] = cached;
     }
     return cached;
 }
 
-static MalObject *mal_error_new_callsite(MalVm *vm, i32 function_index, i32 pos_id) {
+static MalObject *mal_error_new_callsite(MalVm *vm, i32 function_index, i32 pos_id,
+    bool constructor, const char *initializer) {
     const MalFunction *function = mal_vm_function(vm, function_index);
     MalSourcePos position;
     const MalRuntimeImage *image = mal_vm_function_image(vm, function_index);
@@ -820,7 +826,11 @@ static MalObject *mal_error_new_callsite(MalVm *vm, i32 function_index, i32 pos_
     MalString *name = dynamic ? mal_vm_dynamic_function_name(vm, function_index)
         : function->name_string_index >= 0 && function->name_string_index < image->string_constant_count
         ? mal_vm_string_constant(vm, function->name_string_index) : nullptr;
-    if (name != nullptr && mal_string_length(name) > 0) function_name = mal_value_from_string(name);
+    if (initializer != nullptr) {
+        function_name = mal_value_from_string(mal_intrinsic_ascii(vm, initializer));
+    } else if (!function->commonjs_wrapper && name != nullptr && mal_string_length(name) > 0) {
+        function_name = mal_value_from_string(name);
+    }
     MalValue slots[MAL_CALLSITE_SLOT_COUNT + 2] = {
         have_file
             ? mal_value_from_string(
@@ -830,6 +840,8 @@ static MalObject *mal_error_new_callsite(MalVm *vm, i32 function_index, i32 pos_
         have_pos ? mal_value_from_i32(pos->line) : mal_value_new_null(),
         have_pos ? mal_value_from_i32(pos->column + 1) : mal_value_new_null(),
         function_name,
+        mal_value_new_boolean(constructor),
+        mal_value_new_boolean(initializer == nullptr && function->commonjs_wrapper),
         mal_value_new_undefined(),
         mal_value_new_undefined(),
     };
@@ -853,6 +865,9 @@ static MalObject *mal_error_new_callsite(MalVm *vm, i32 function_index, i32 pos_
 
 static MalArrayObject *mal_error_callsite_array(MalVm *vm, const MalStackTrace *trace) {
     MalArrayObject *array = mal_intrinsic_new_array(vm, 0);
+    MalValue rooted = mal_value_from_array_object(array);
+    MalRootSpan root;
+    mal_gc_root(&root, &rooted, 1);
     i32 logical_index = 0;
     i32 emitted = 0;
     for (const MalStackTrace *segment = trace; segment != nullptr; segment = segment->async_parent) {
@@ -868,14 +883,20 @@ static MalArrayObject *mal_error_callsite_array(MalVm *vm, const MalStackTrace *
                 bool inlined = pos != nullptr && pos->inlined_function_index >= 0 &&
                     pos->inlined_function_index < image->function_count;
                 i32 function_index = inlined ? pos->inlined_function_index : record->function_index;
+                const MalFunction *function = mal_vm_function(vm, function_index);
+                if (!mal_vm_stack_frame_visible(image, function, have_pos)) break;
+                const char *initializer = pos == nullptr ? nullptr
+                    : mal_vm_stack_initializer_name(pos->initializer);
+                if (initializer != nullptr && logical_index++ >= trace->frame_skip) {
+                    if (emitted >= trace->frame_limit) goto done;
+                    mal_error_dense_append(array, (u32) emitted++,
+                        mal_value_from_object(mal_error_new_callsite(vm, function_index, pos_id, false, initializer)));
+                }
                 if (logical_index++ >= trace->frame_skip) {
-                    if (emitted >= trace->frame_limit) {
-                        return array;
-                    }
-                    mal_error_dense_append(
-                        array, (u32) emitted++,
-                        mal_value_from_object(mal_error_new_callsite(vm, function_index, pos_id))
-                    );
+                    if (emitted >= trace->frame_limit) goto done;
+                    mal_error_dense_append(array, (u32) emitted++,
+                        mal_value_from_object(mal_error_new_callsite(vm, function_index, pos_id,
+                            !inlined && record->constructor, nullptr)));
                 }
                 if (!inlined) {
                     break;
@@ -884,6 +905,8 @@ static MalArrayObject *mal_error_callsite_array(MalVm *vm, const MalStackTrace *
             }
         }
     }
+done:
+    mal_gc_unroot(&root);
     return array;
 }
 
@@ -941,12 +964,12 @@ MalValue mal_builtin_error_format_captured_stack(
     // Reading prepareStackTrace or the error fields may recapture and release the old trace.
     MalStackTrace *trace = mal_error_stored_trace(vm, error);
     if (mal_value_is_callable(prepare)) {
-        MalArrayObject *sites = trace != nullptr
-            ? mal_error_callsite_array(vm, trace)
-            : mal_intrinsic_new_array(vm, 0);
-        MalValue roots[3] = {prepare, this_value, mal_value_from_array_object(sites)};
+        MalValue roots[3] = {prepare, this_value, mal_value_new_undefined()};
         MalRootSpan root_span;
-        mal_gc_root(&root_span, roots, 3);
+        mal_gc_root(&root_span, roots, countof(roots));
+        roots[2] = mal_value_from_array_object(trace != nullptr
+            ? mal_error_callsite_array(vm, trace)
+            : mal_intrinsic_new_array(vm, 0));
         mal_gc_native_rooted_begin(vm);
         MalCompletion completion = mal_vm_call_value(vm, roots[0], mal_value_new_undefined(), &roots[1], 2);
         mal_gc_native_rooted_end(vm);
@@ -1084,36 +1107,7 @@ static MalValue mal_builtin_error_stack_getter(MalVm *vm, MalValue this_value, c
         return mal_value_new_undefined();
     }
 
-    // The trace stashed at construction, absent when debug info was stripped, for
-    // errors created before the marker was minted, and for a zero limit.
-    MalStackTrace *trace = mal_error_stored_trace(vm, error);
-    if (trace == nullptr && mal_error_stack_disabled(vm, error)) {
-        return mal_value_new_undefined();
-    }
-
-    // Header line: the error's "Name: message" (Error.prototype.toString).
-    MalValue header = mal_builtin_error_prototype_to_string(
-        vm, this_value, nullptr, 0, mal_value_new_undefined(), mal_value_new_undefined()
-    );
-    if (vm->completion.kind == MAL_COMPLETION_THROW) {
-        return mal_value_new_undefined();
-    }
-
-    MalValue result = header;
-    if (trace != nullptr) {
-        MalString *frames = mal_vm_format_stack_frames(vm, trace);
-        result = mal_vm_add(vm, header, mal_value_from_string(frames));
-        if (vm->completion.kind == MAL_COMPLETION_THROW) {
-            return mal_value_new_undefined();
-        }
-    }
-
-    // The getter has no observable side effect (it does not install an own
-    // "stack" property): the spec getter just returns a string, and a test
-    // relies on a foreign-new-target error's property access still finding no
-    // accessor. The caller can memoize via `.stack =` (the setter) if desired.
-    // Reformatting per read is acceptable — .stack is a slow path by design.
-    return result;
+    return mal_builtin_error_format_captured_stack(vm, this_value, mal_builtin_error_prototype_to_string);
 }
 
 /** set Error.prototype.stack(value), via SetterThatIgnoresPrototypeProperties. */

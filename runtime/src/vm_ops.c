@@ -4521,7 +4521,9 @@ static void mal_vm_construct_dispatch(MalVm *vm, MalValue callee, i32 base, i32 
             MalCalleeRoots ncr;
             mal_gc_callee_roots_begin(vm, &ncr, this_value, resolution.callee,
                                       resolution.callee, &vm->value_stack[base], resolution.arg_count);
-            MalValue result = function->compiled(vm, this_value, &vm->value_stack[base], resolution.arg_count, resolution.callee, env, resolution.callee, nullptr);
+            MalValue result = mal_vm_construct_compiled(
+                function, vm, this_value, &vm->value_stack[base], resolution.arg_count,
+                resolution.callee, env, resolution.callee);
             mal_gc_callee_roots_end(vm, &ncr);
 #if MAL_REALMS
             mal_vm_realm_switch_to(vm, saved_realm);
