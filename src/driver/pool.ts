@@ -238,11 +238,11 @@ const HELPER_QUEUE_US = 2 * INLINE_LIMIT_US;
 /** Jobs posted to one helper at most: queued work is committed to that helper. */
 const HELPER_MAX_DEPTH = 6;
 /**
- * The delay a perturbed job may start with. It has to exceed the compile-time gap
- * between sibling modules on a slow host, or the delay never reorders completions
- * and a perturbed run keeps one order; small jitter did exactly that on CI.
+ * The delays that a perturbed job may start with; the seed picks one. One that is shorter
+ * than the gap between two sibling modules never reorders them, and that gap grows with
+ * how slow the host is, so a test that tries several seeds also tries longer delays.
  */
-const PERTURB_DELAY_MS = 25;
+const PERTURB_DELAYS_MS = [25, 50, 100, 200];
 
 /**
  * Runs jobs on participants: the coordinator (participant 0) and helper threads.
@@ -291,7 +291,8 @@ export class Scheduler {
 
 	/** Either no delay or one long enough to let a sibling job finish first. */
 	#perturbDelayMs(): number {
-		return this.#random() < 0.5 ? 0 : PERTURB_DELAY_MS;
+		const choice = (this.#options.perturb! >>> 3) % PERTURB_DELAYS_MS.length;
+		return this.#random() < 0.5 ? 0 : PERTURB_DELAYS_MS[choice]!;
 	}
 
 	get generation(): number {
