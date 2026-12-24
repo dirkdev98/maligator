@@ -55,10 +55,8 @@ import {
 	omitInitializer,
 	resolveExport,
 	refreshConstants,
-	requiresModules,
 	sameDefinition,
 	solveProgram,
-	usesTopLevelAwait,
 } from "../compiler/facts.ts";
 import type {
 	FamilyInputs,
@@ -69,7 +67,6 @@ import type {
 	SolvedConstant,
 } from "../compiler/facts.ts";
 import {
-	DATA_TYPES,
 	familySymbol,
 	importFailures,
 	isEntryRole,
@@ -359,9 +356,14 @@ interface ModuleRecord {
 
 /** One link input: an archive holding exactly the current families of a module. */
 interface Bucket {
-	/** Digest over the member object digests, with the origins a link stamps, in link order. */
+	/**
+	 * Digest over the member object digests, with the origins a link stamps, in link order.
+	 * It tells that nothing has to be assembled again, not that two archives differ: an
+	 * object keeps the digest it was emitted under when its declaration moves, so a build
+	 * that emitted it there names the same bytes differently.
+	 */
 	readonly members: string;
-	/** Store segment that is the archive. */
+	/** Store segment that is the archive, so equal archives hold equal bytes. */
 	readonly archive: string;
 }
 
@@ -538,9 +540,9 @@ interface HeadIndex {
 	/** Bindings of the constants whose initializers read a constant, by binding. */
 	readonly constantReaders: Readonly<Record<string, ReadonlyArray<string>>>;
 	/**
-	 * The modules no chain of static imports from the entry reaches, by module id:
-	 * only dynamic or namespace imports load them. Only discovery changes
-	 * import edges, so an edit on the head's graph keeps the set.
+	 * The modules that no chain of static imports reaches from the entry or from a module
+	 * a thread starts with, by module id: they load on demand, so an error in one doesn't
+	 * fail the build. An edit on the head's graph changes no import, so it keeps the set.
 	 */
 	readonly dynamicOnly: Readonly<Record<string, true>>;
 	/** Positions of the CommonJS modules whose names include a file's exports, by its module id. */
@@ -4555,8 +4557,7 @@ class BuildRun {
 			modules,
 			index,
 		};
-		const graph =
-			(edited && this.#changedGraph(content, edited)) ?? this.#writeGraph(content);
+		const graph = this.#changedGraph(content, edited) ?? this.#writeGraph(content);
 		const record: ProductRecord = {
 			schema: HEAD_SCHEMA,
 			graph: graph.digest,
@@ -4571,11 +4572,15 @@ class BuildRun {
 
 	/**
 	 * `graph` as changes to the previous head's base, or undefined when this build has to
-	 * store it whole: the changes take too much of the base, or the base is gone. A session
-	 * can hold a head for longer than the store keeps its base.
+	 * store it whole: it has another shape, the changes take too much of the base, or the
+	 * base is gone. A session can hold a head for longer than the store keeps its base.
 	 */
-	#changedGraph(graph: HeadGraph, edited: EditedLists): StoredGraph | undefined {
-		const previous = this.#c.previous!.graph;
+	#changedGraph(
+		graph: HeadGraph,
+		edited: EditedLists | undefined,
+	): StoredGraph | undefined {
+		const previous = this.#c.previous?.graph;
+		if (previous === undefined) return undefined;
 		const changes = graphChanges(previous, graph, edited);
 		if (
 			changes === undefined ||
@@ -5306,16 +5311,22 @@ function withEditedLists(
 }
 
 /**
- * What `graph` changes in the base of the previous head, whose graph it shares but for
- * the lists `edited` names. Undefined when it rests on other paths than the base, or
- * one of them leads elsewhere.
+ * What `graph` changes in the base of the previous head. An edit on that head's graph
+ * names the lists it `edited`; a graph that was discovered again can differ in any list,
+ * and in what no change can express. Undefined when it does, when it rests on other
+ * paths than the base, or when one of them leads elsewhere.
  */
 function graphChanges(
 	{ base, changes: earlier }: StoredGraph,
 	graph: HeadGraph,
-	edited: EditedLists,
+	edited: EditedLists | undefined,
 ): GraphChanges | undefined {
 	const { observations, resolutions } = base;
+	if (edited === undefined && !sameShape(base, graph)) return undefined;
+	const touched = (name: keyof EditedLists) =>
+		edited === undefined
+			? Object.keys({ ...base.index[name], ...graph.index[name] })
+			: [...Object.keys(earlier?.[name] ?? {}), ...edited[name].keys()];
 	if (
 		graph.observations.length !== observations.length ||
 		graph.observations.some(({ path }, at) => path !== observations[at]!.path) ||
@@ -5338,16 +5349,27 @@ function graphChanges(
 			graph.observations,
 			(left, right) => left.digest === right.digest,
 		),
-		readers: changedLists(base.index.readers, graph.index.readers, [
-			...Object.keys(earlier?.readers ?? {}),
-			...edited.readers.keys(),
-		]),
+		readers: changedLists(base.index.readers, graph.index.readers, touched("readers")),
 		constantReaders: changedLists(
 			base.index.constantReaders,
 			graph.index.constantReaders,
-			[...Object.keys(earlier?.constantReaders ?? {}), ...edited.constantReaders.keys()],
+			touched("constantReaders"),
 		),
 	};
+}
+
+/** Whether two graphs agree in all that `GraphChanges` has no form for but their paths. */
+function sameShape(left: HeadGraph, right: HeadGraph): boolean {
+	const shape = ({ modules, index, workers, cyclicModules }: HeadGraph) =>
+		JSON.stringify([
+			modules.map(({ id }) => id),
+			index.dynamicOnly,
+			index.reexporters,
+			index.evaluation,
+			workers,
+			cyclicModules,
+		]);
+	return shape(left) === shape(right);
 }
 
 /** The entries of `after` that differ from the one at their position in `before`. */

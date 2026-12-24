@@ -111,6 +111,45 @@ describe.skipIf(!buildsNative)("the stored module graph", () => {
 	);
 
 	test.each(MODES)(
+		"an edit of one module among 128 visits no other, a CommonJS module and a worker included (%s)",
+		async (mode) => {
+			const names = Array.from({ length: 128 }, (_, index) => `leaf${index}`);
+			const leaf = (name: string, factor: number) => ({
+				[`${name}.js`]: `function step(x) {\n\treturn x.valueOf() * ${factor}\n}\nexport function ${name}(x) {\n\treturn step(x) + 1\n}\n`,
+			});
+			const target = sourceProject({
+				"main.js": `import { Worker } from "node:worker_threads"
+import { old } from "./old.cjs"
+${names.map((name) => `import { ${name} } from "./${name}.js"\n`).join("")}
+const n = Number(process.argv[2])
+console.log(old(n), ${names.map((name) => `${name}(n)`).join(" + ")})
+new Worker(new URL("./child.js", import.meta.url))
+`,
+				"child.js":
+					'import { leaf0 } from "./leaf0.js"\nconsole.log("child", leaf0(2))\n',
+				"old.cjs": "exports.old = (x) => x - 1\n",
+				...Object.fromEntries(names.flatMap((name) => Object.entries(leaf(name, 2)))),
+			});
+			await withRebuilds(mode, target, pack, async (rebuild) => {
+				for (const name of ["leaf64", "leaf0"]) {
+					const { counters } = await rebuild(() => save(target, leaf(name, 3)));
+					expect(counters, name).toMatchObject({
+						moduleVisits: 0,
+						nodesCreated: 1,
+						importEdgesCopied: 0,
+						linkOrderSteps: 0,
+						reachabilitySteps: 0,
+						indexRebuilds: 0,
+						graphBytesWritten: 0,
+					});
+				}
+			});
+			expect(matchesNode(target)).toBe(true);
+			expectClean(target, pack);
+		},
+	);
+
+	test.each(MODES)(
 		"edits of several modules add up to the head of a clean build (%s)",
 		async (mode) => {
 			const target = wide(32);
@@ -246,6 +285,38 @@ describe.skipIf(!buildsNative)("the stored module graph", () => {
 				const next = (await rebuild(() => editBody(target, 15))).counters;
 				expect(next.graphBytesWritten).toBe(0);
 				expect(next.headBytesWritten).toBeLessThan(edits[1]!.headBytesWritten!);
+			});
+			expectClean(target, pack);
+		},
+	);
+
+	test.each(MODES)(
+		"a graph that is discovered again stores what changed in it, or itself when its modules did (%s)",
+		async (mode) => {
+			const target = constantReaders();
+			await withRebuilds(mode, target, pack, async (rebuild) => {
+				let version = 0;
+				const discover = async (step: string, edits: Record<string, string>) => {
+					const manifest = `{ "type": "module", "version": "${++version}.0.0" }\n`;
+					const { counters, details } = await rebuild(() => {
+						save(target, { "package.json": manifest });
+						return save(target, edits);
+					});
+					expect(details.rediscoverBecause, step).toBeDefined();
+					expectClean(target, pack, step);
+					return counters.graphBytesWritten;
+				};
+				expect(await discover("a reader less", { "reader.js": reader("5") })).toBe(0);
+				const edited = await rebuild(() => save(target, { "reader.js": reader("6") }));
+				expect(edited.counters).toMatchObject({ moduleVisits: 0, graphBytesWritten: 0 });
+				expectClean(target, pack, "an edit after it");
+				const again = { "reader.js": reader("VALUE") };
+				expect(await discover("the reader again", again)).toBe(0);
+				const main = readFileSync(target.graph.entry, "utf8").replace(
+					/import \{ padding0 \}.*\n/,
+					"const padding0 = Number\n",
+				);
+				expect(await discover("a module less", { "main.js": main })).toBeGreaterThan(0);
 			});
 			expectClean(target, pack);
 		},

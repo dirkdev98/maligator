@@ -2132,12 +2132,6 @@ export interface ModuleGraphEntry {
 	readonly deferredNamespace?: string;
 }
 
-/** Whether a module of the program awaits at top level. */
-export function usesTopLevelAwait(program: ProgramFacts): boolean {
-	for (const outline of program.outlines.values()) if (outline.topLevelAwait) return true;
-	return false;
-}
-
 /**
  * Whether a family is the launcher that prepares the program's modules before the
  * entry runs: for the entry's own imports, and for an ES module some `require`
@@ -2153,7 +2147,7 @@ function initializesImports(program: ProgramFacts, summary: FamilySummary): bool
 }
 
 /** Whether some `require` of the program loads an ES module. */
-export function requiresModules(program: ProgramFacts): boolean {
+function requiresModules(program: ProgramFacts): boolean {
 	for (const outline of program.outlines.values())
 		for (const record of outline.imports)
 			if (requiredESModule(program, outline.id, record) !== undefined) return true;
