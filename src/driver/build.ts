@@ -774,18 +774,17 @@ export class BuildSession {
 
 	/**
 	 * Whether nothing wrote to `file` since a build of this session last read it, whether
-	 * or not that build gave a product. Unlike `holdsCommitted`, saving the same bytes
-	 * again counts as a write, since that is how one asks for another try.
+	 * or not that build gave a product, or it is still missing. Unlike `holdsCommitted`,
+	 * saving the same bytes again counts as a write, since that is how one asks for
+	 * another try.
 	 */
 	holdsLastRead(file: string): boolean {
 		const known = this.inputs.get(file);
-		if (known?.identity === undefined) return false;
+		if (known === undefined) return false;
 		const { identity, digest } = readInputState(file);
-		return (
-			identity !== undefined &&
-			sameIdentity(identity, known.identity) &&
-			digest === known.digest
-		);
+		if (identity === undefined || known.identity === undefined)
+			return identity === known.identity && digest === known.digest;
+		return sameIdentity(identity, known.identity) && digest === known.digest;
 	}
 
 	#committedPaths(): CommittedPaths | undefined {

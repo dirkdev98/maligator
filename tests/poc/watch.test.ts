@@ -1,4 +1,4 @@
-import { cpSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { cpSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
@@ -135,8 +135,14 @@ console.log("${prefix}", embedFile("./label.txt").text());
 	);
 });
 
-test("one save gives one failed build, and saving the same text again another", async () => {
-	const target = sourceProject({ "main.js": "console.log(1);\n" });
+/** Rebuilds `graph.entry` on every change until `drive` is done, and gives each build's success. */
+async function watched(
+	target: ReturnType<typeof sourceProject>,
+	drive: (
+		builds: (count: number) => Promise<void>,
+		outcomes: ReadonlyArray<boolean>,
+	) => Promise<void>,
+): Promise<Array<boolean>> {
 	const session = new BuildSession();
 	const options: BuildOptions = {
 		entry: target.graph.entry,
@@ -172,17 +178,44 @@ test("one save gives one failed build, and saving the same text again another", 
 		controller.signal,
 	);
 	await builds(1);
-	save(target.graph.entry, "console.log(;\n");
-	await builds(2);
-	// Each input has two watchers, of which the slower one reports the save now.
-	await setTimeout(500);
-	const once = [...outcomes];
-	save(target.graph.entry, "console.log(;\n");
-	await builds(once.length + 1);
+	await drive(builds, outcomes);
 	controller.abort();
 	await watching.done;
-	expect(once).toEqual([true, false]);
+	return outcomes;
+}
+
+/** Each input has two watchers, of which the slower one has reported a change after this. */
+const bothWatchers = async () => await setTimeout(500);
+
+test("one save gives one failed build, and saving the same text again another", async () => {
+	const target = sourceProject({ "main.js": "console.log(1);\n" });
+	const outcomes = await watched(target, async (builds, soFar) => {
+		save(target.graph.entry, "console.log(;\n");
+		await builds(2);
+		await bothWatchers();
+		expect(soFar).toEqual([true, false]);
+		save(target.graph.entry, "console.log(;\n");
+		await builds(3);
+	});
 	expect(outcomes.slice(0, 3)).toEqual([true, false, false]);
+});
+
+test("removing an import gives one failed build, and putting it back a good one", async () => {
+	const text = "export const value = 1;\n";
+	const target = sourceProject({
+		"main.js": 'import { value } from "./value.js";\nconsole.log(value);\n',
+		"value.js": text,
+	});
+	const imported = path.join(path.dirname(target.graph.entry), "value.js");
+	const outcomes = await watched(target, async (builds, soFar) => {
+		rmSync(imported);
+		await builds(2);
+		await bothWatchers();
+		expect(soFar).toEqual([true, false]);
+		writeFileSync(imported, text);
+		await builds(3);
+	});
+	expect(outcomes).toEqual([true, false, true]);
 });
 
 /** Link arguments that change the executable's bytes but not what it does. */
