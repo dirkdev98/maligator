@@ -20,10 +20,16 @@ import type { Allocator } from "./scratch.ts";
 
 /**
  * How a family's values are placed between operations. `spill-only` keeps every
- * value in its frame slot and assigns no register: the simplest correct frame, which
- * the allocator's code is differentially tested against, never a production choice.
+ * value in its frame slot and assigns no register: the simplest correct frame. `narrow`
+ * and `narrow-spill-only` do the same with the few registers of x64, and overwrite what an
+ * operation may change. The allocator's code is differentially tested against all of them,
+ * never a production choice.
  */
-export type AllocationMode = "linear-scan" | "spill-only";
+export type AllocationMode =
+	| "linear-scan"
+	| "spill-only"
+	| "narrow"
+	| "narrow-spill-only";
 
 /** `location` of a value that lives in its frame slot. */
 export const IN_SLOT = -1;

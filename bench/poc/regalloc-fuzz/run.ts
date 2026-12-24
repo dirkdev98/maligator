@@ -13,8 +13,8 @@ import { reduce } from "./reduce.ts";
 const usage = `usage: node bench/poc/regalloc-fuzz/run.ts [options]
 
 Generates seeded random programs and checks that arm64 executables with allocated
-registers, spill-only executables and portable images print what Node prints and
-exit alike. A mismatch is reduced while it persists; the run directory keeps its
+registers, spill-only and narrow executables and portable images print what Node
+prints and exit alike. A mismatch is reduced while it persists; the run directory keeps its
 seed, the original and reduced programs and their verdicts.
 
   --seed <n>             first seed (default 1)

@@ -1,4 +1,5 @@
 import { DefinitionField, definitionSymbol } from "./abi.ts";
+import { narrowArm64 } from "./arm64-narrow.ts";
 import { arm64Elf, arm64MachO } from "./arm64-target.ts";
 import { CodegenLimit, generate } from "./codegen.ts";
 import type { CodegenInputs } from "./codegen.ts";
@@ -222,7 +223,12 @@ export function emitFamily(
 		target.format === "elf"
 			? arm64Elf
 			: arm64MachO(target.minimumOs, target.sdk, target.baseline === true);
-	return emit(arm64, (code) => generate(ir, code, arm64, target));
+	const { allocation } = target;
+	const lowered =
+		allocation === "narrow" || allocation === "narrow-spill-only"
+			? narrowArm64(arm64, allocation === "narrow-spill-only")
+			: arm64;
+	return emit(arm64, (code) => generate(ir, code, lowered, target));
 }
 
 /**

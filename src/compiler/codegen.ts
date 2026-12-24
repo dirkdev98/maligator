@@ -987,6 +987,7 @@ function encode<Relocation>(
 		T0,
 		T1,
 		T2,
+		DIVIDEND,
 		TAG,
 		SPARE,
 		VM,
@@ -1713,7 +1714,7 @@ function encode<Relocation>(
 		const op = ir.op[index]!;
 		const a = ir.a[index]!;
 		const b = ir.b[index]!;
-		const left = readInt(a, T0);
+		const left = readInt(a, op === Op.Mod ? DIVIDEND : T0);
 		const constant = op === Op.Mod ? constantDivisor(index) : undefined;
 		const immediate =
 			(op === Op.Add || op === Op.Sub) && ir.op[b] === Op.Number ? constantNumber(b) : -1;
@@ -3963,7 +3964,8 @@ function encode<Relocation>(
 					const actual = readBoxed(ir.operands[b]!, T0);
 					const materialized = asm.label();
 					const done = asm.label();
-					asm.branch64Constant("ne", actual, Value.undefined, TAG, materialized);
+					asm.constant64(TAG, Value.undefined);
+					asm.branch64("ne", actual, TAG, materialized);
 					commitGeneral(index, TAG);
 					asm.bind(done);
 					later(() => {

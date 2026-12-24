@@ -293,8 +293,10 @@ export interface BuildOptions {
 	 */
 	readonly placement?: Placement | "auto";
 	/**
-	 * Test-only: `spill-only` encodes native families with every value in its frame
-	 * slot, the reference a differential test compares allocated code with.
+	 * Test-only: what a differential test compares allocated code with. `spill-only`
+	 * encodes native families with every value in its frame slot, `narrow` with the few
+	 * registers of x64 and garbage in whatever an operation may change, and
+	 * `narrow-spill-only` with both.
 	 */
 	readonly allocation?: AllocationMode;
 	/**

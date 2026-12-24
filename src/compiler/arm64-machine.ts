@@ -143,6 +143,7 @@ export const roles: Roles = {
 	T0: 9,
 	T1: 10,
 	T2: 11,
+	DIVIDEND: 9,
 	TAG: 16,
 	SPARE: 17,
 	VM: 19,
@@ -224,7 +225,7 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 	}
 
 	jump(label: Label): void {
-		this.b(label);
+		this.b(label >= NEAR ? label - NEAR : label);
 	}
 
 	#branchOn(cond: Condition, to: Label): void {

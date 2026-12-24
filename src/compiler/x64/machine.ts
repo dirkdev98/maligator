@@ -42,6 +42,7 @@ export const roles: Roles = {
 	T0: RAX,
 	T1: RCX,
 	T2: RDX,
+	DIVIDEND: R8,
 	TAG: R11,
 	SPARE: R11,
 	VM: RBX,

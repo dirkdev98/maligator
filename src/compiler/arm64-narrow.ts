@@ -1,0 +1,419 @@
+import { Arm64Machine } from "./arm64-machine.ts";
+import { FP, fmovImm, movk, movz } from "./arm64.ts";
+import type { Relocation } from "./arm64.ts";
+import type {
+	Double,
+	General,
+	IntegerKind,
+	Label,
+	Roles,
+	Rounding,
+	Shift,
+} from "./machine.ts";
+import { registerPool } from "./regalloc.ts";
+import type { Target } from "./target.ts";
+
+/**
+ * As x64 has them, where one register plays several of these parts: x8 stands for rax, x0
+ * to x5 for the argument registers, x7 for r10, where the runtime passes a third argument
+ * of a compiled function, and x16 for r11.
+ */
+const roles: Roles = {
+	ARGS: [0, 1, 2, 3, 4, 5],
+	RET: 8,
+	ENTRY: [2, 4, 7, 3],
+	CELL: 4,
+	ROW: 5,
+	WORD: 0,
+	LOADED: 7,
+	CALLEE: 8,
+	T0: 8,
+	T1: 3,
+	T2: 2,
+	DIVIDEND: 4,
+	TAG: 16,
+	SPARE: 16,
+	VM: 19,
+	FP,
+	D0: 0,
+	D1: 1,
+	D2: 2,
+	D3: 3,
+	D4: 4,
+	SLOT_DOUBLE: 28,
+	CYCLE_DOUBLE: 29,
+};
+const { ARGS, RET, T0, T1, T2, TAG, D0, D1, D2, D3, D4 } = roles;
+const ARG2 = ARGS[2];
+
+const registers = {
+	general: registerPool([], [20, 21, 22, 23]),
+	double: registerPool([16, 17, 18, 19, 20, 21, 22], []),
+};
+const noRegisters = { general: registerPool([], []), double: registerPool([], []) };
+
+/** With x6 and x7, which pass arguments 7 and 8. */
+const LOST_IN_CALLS = [...ARGS, 6, 7, TAG];
+const LOST_DOUBLES = [
+	D1,
+	D2,
+	D3,
+	D4,
+	...registers.double.all,
+	roles.SLOT_DOUBLE,
+	roles.CYCLE_DOUBLE,
+];
+
+/** Neither zero, a value class nor an address that is mapped. */
+const GARBAGE = 0x5a5a;
+
+/**
+ * Overwrites everything that the contract lets an operation change, on every edge, so that
+ * code which reads a clobber fails on the target that leaves it alone too.
+ */
+class NarrowArm64Machine extends Arm64Machine {
+	#resultMoved = false;
+
+	#spoil(general: ReadonlyArray<General>, double: ReadonlyArray<Double> = []): void {
+		for (const register of general) this.emit(movz(register, GARBAGE, 0));
+		for (const register of double) this.emit(fmovImm(register, GARBAGE & 0xff));
+	}
+
+	#spoilBut(
+		to: number,
+		general: ReadonlyArray<General>,
+		double: ReadonlyArray<Double> = [],
+	): void {
+		this.#spoil(
+			general.filter((register) => register !== to),
+			double,
+		);
+	}
+
+	/** Runs `operation`, then `spoil` whether or not it branched, and only then goes to `to`. */
+	#onBothEdges(to: Label, operation: (to: Label) => void, spoil: () => void): void {
+		const taken = this.label();
+		const done = this.label();
+		operation(taken);
+		spoil();
+		this.jump(done);
+		this.bind(taken);
+		spoil();
+		this.jump(to);
+		this.bind(done);
+	}
+
+	override branch64Constant(
+		relation: "eq" | "ne",
+		a: General,
+		value: bigint,
+		temp: General,
+		to: Label,
+	): void {
+		this.#onBothEdges(
+			to,
+			(label) => super.branch64Constant(relation, a, value, temp, label),
+			() => this.#spoil([temp, TAG]),
+		);
+	}
+
+	override constantDouble(to: Double, value: number): void {
+		super.constantDouble(to, value);
+		this.#spoil([TAG]);
+	}
+
+	override storeConstant32(value: number, base: General, offset: number): void {
+		super.storeConstant32(value, base, offset);
+		this.#spoil([TAG]);
+	}
+
+	override storeRelease64(from: General, base: General, offset: number): void {
+		super.storeRelease64(from, base, offset);
+		this.#spoil([TAG]);
+	}
+
+	override loadIndexed64(to: General, base: General, index: General): void {
+		super.loadIndexed64(to, base, index);
+		if (index === TAG) this.#spoilIndex(to);
+		else this.#spoilBut(to, [TAG]);
+	}
+
+	override storeIndexed64(from: General, base: General, index: General): void {
+		super.storeIndexed64(from, base, index);
+		if (index === TAG) this.#spoilIndex();
+		else this.#spoil([TAG]);
+	}
+
+	override loadInteger(
+		kind: IntegerKind,
+		to: General,
+		base: General,
+		index: General,
+	): void {
+		super.loadInteger(kind, to, base, index);
+		if (index === TAG) this.#spoilIndex(to);
+		else this.#spoilBut(to, [TAG]);
+	}
+
+	override storeInteger(
+		bytes: 1 | 2 | 4,
+		from: General,
+		base: General,
+		index: General,
+	): void {
+		super.storeInteger(bytes, from, base, index);
+		if (index === TAG) this.#spoilIndex();
+		else this.#spoil([TAG]);
+	}
+
+	override loadFloat(bytes: 2 | 4 | 8, to: Double, base: General, index: General): void {
+		super.loadFloat(bytes, to, base, index);
+		if (index === TAG) this.#spoilIndex();
+		else this.#spoil([TAG]);
+	}
+
+	override storeFloat(
+		bytes: 2 | 4 | 8,
+		from: Double,
+		base: General,
+		index: General,
+	): void {
+		super.storeFloat(bytes, from, base, index);
+		if (index === TAG) this.#spoilIndex();
+		else this.#spoil([TAG]);
+		this.#spoil([], [D3]);
+	}
+
+	/** An index in TAG keeps its low half only. */
+	#spoilIndex(to?: General): void {
+		if (to !== TAG) this.#spoilUpperHalf(TAG);
+	}
+
+	#spoilUpperHalf(register: General): void {
+		this.emit(movk(register, GARBAGE, 3));
+	}
+
+	override shift32(kind: Shift, to: General, a: General, by: General): void {
+		super.shift32(kind, to, a, by);
+		this.#spoilBut(to, by === T1 ? [TAG] : [TAG, T1]);
+	}
+
+	override multiply32(to: General, a: General, b: General, overflow?: Label): void {
+		super.multiply32(to, a, b, overflow);
+		this.#spoilUpperHalf(to);
+	}
+
+	override remainder32(to: General, a: General, b: General): void {
+		super.remainder32(to, a, b);
+		this.#spoilBut(to, [T2, RET, ARG2]);
+	}
+
+	override remainder32Constant(
+		to: General,
+		a: General,
+		divisor: number,
+		signed: boolean,
+	): void {
+		super.remainder32Constant(to, a, divisor, signed);
+		this.#spoilBut(to, [TAG, T1, T2, RET, ARG2]);
+		this.#spoilUpperHalf(to);
+	}
+
+	override remainder64(to: General, a: General, b: General): void {
+		super.remainder64(to, a, b);
+		this.#spoilBut(to, [T2, RET, ARG2]);
+	}
+
+	override remainder64Constant(to: General, a: General, divisor: bigint): void {
+		super.remainder64Constant(to, a, divisor);
+		this.#spoilBut(to, [T1, RET, ARG2]);
+	}
+
+	override replaceConstant64(to: General, was: bigint, by: bigint): void {
+		super.replaceConstant64(to, was, by);
+		this.#spoil([TAG]);
+	}
+
+	override embeddedOrPointer(
+		to: General,
+		base: General,
+		offset: number,
+		a: General,
+		imm: number,
+		temp: General,
+	): void {
+		super.embeddedOrPointer(to, base, offset, a, imm, temp);
+		this.#spoil([temp]);
+	}
+
+	override branchClass(a: General, valueClass: number, is: boolean, to: Label): void {
+		this.#onBothEdges(
+			to,
+			(label) => super.branchClass(a, valueClass, is, label),
+			() => this.#spoil([TAG]),
+		);
+	}
+
+	override branchUnlessNumber(a: General, to: Label): void {
+		this.#onBothEdges(
+			to,
+			(label) => super.branchUnlessNumber(a, label),
+			() => this.#spoil([TAG]),
+		);
+	}
+
+	override branchUnlessIndex(a: General, to: Label): void {
+		this.#onBothEdges(
+			to,
+			(label) => super.branchUnlessIndex(a, label),
+			() => this.#spoil([TAG]),
+		);
+	}
+
+	override boxInt32(to: General, from: General): void {
+		super.boxInt32(to, from);
+		this.#spoilBut(to, [TAG]);
+	}
+
+	override box(to: General, from: Double): void {
+		super.box(to, from);
+		this.#spoil([TAG]);
+	}
+
+	override unbox(to: Double, from: General): void {
+		super.unbox(to, from);
+		this.#spoil([TAG]);
+	}
+
+	override boolean(
+		...[to, relation, bits, a, b, temp]: Parameters<Arm64Machine["boolean"]>
+	): void {
+		super.boolean(to, relation, bits, a, b, temp);
+		this.#spoil([temp]);
+	}
+
+	override booleanImmediate(
+		...[to, relation, bits, a, imm, temp]: Parameters<Arm64Machine["booleanImmediate"]>
+	): void {
+		super.booleanImmediate(to, relation, bits, a, imm, temp);
+		this.#spoil([temp]);
+	}
+
+	override booleanByte(to: General, a: General, nonzero: boolean, temp: General): void {
+		super.booleanByte(to, a, nonzero, temp);
+		this.#spoil([temp]);
+	}
+
+	override booleanDouble(
+		...[to, test, a, b, temp]: Parameters<Arm64Machine["booleanDouble"]>
+	): void {
+		super.booleanDouble(to, test, a, b, temp);
+		this.#spoil([temp]);
+	}
+
+	override round(kind: Rounding, to: Double, from: Double): void {
+		super.round(kind, to, from);
+		this.#spoil(
+			[TAG],
+			[D1, D3, D4].filter((register) => register !== to),
+		);
+	}
+
+	override uint32ToDouble(to: Double, from: General): void {
+		super.uint32ToDouble(to, from);
+		this.#spoil([TAG]);
+	}
+
+	override toInt32(to: General, from: Double): void {
+		super.toInt32(to, from);
+		this.#spoilBut(to, [TAG, T1], [D0, D1]);
+	}
+
+	override toInt64Exact(to: General, from: Double, fail: Label): void {
+		this.#onBothEdges(
+			fail,
+			(label) => super.toInt64Exact(to, from, label),
+			() => this.#spoilBut(to, [TAG], [D3]),
+		);
+	}
+
+	override clampToUint8(to: General, from: Double): void {
+		super.clampToUint8(to, from);
+		this.#spoilBut(to, [TAG]);
+	}
+
+	/** AAPCS64 returns in x0, where the lowering expects nothing. */
+	#afterCall(): void {
+		this.move64(RET, 0);
+		this.#spoil(LOST_IN_CALLS, LOST_DOUBLES);
+	}
+
+	override call(symbol: string): void {
+		super.call(symbol);
+		this.#afterCall();
+	}
+
+	override callFromShared(symbol: string): void {
+		super.callFromShared(symbol);
+		this.#afterCall();
+	}
+
+	override branchIfFrameFits(limitOffset: number, size: number, fits: Label): void {
+		this.#onBothEdges(
+			fits,
+			(label) => super.branchIfFrameFits(limitOffset, size, label),
+			() => this.#spoil([TAG, T0]),
+		);
+	}
+
+	// The verifier wants nothing but reloads between clearing the frame record and leaving.
+	override storeZero64(base: General, offset: number): void {
+		if (base === FP) this.#moveResult();
+		super.storeZero64(base, offset);
+	}
+
+	override leaveFrame(): void {
+		if (!this.#resultMoved) this.#moveResult();
+		this.#resultMoved = false;
+		super.leaveFrame();
+	}
+
+	#moveResult(): void {
+		this.move64(0, RET);
+		this.#resultMoved = true;
+	}
+
+	override branchStackBelow(limitOffset: number, temp: General, below: Label): void {
+		this.#onBothEdges(
+			below,
+			(label) => super.branchStackBelow(limitOffset, temp, label),
+			() => this.#spoil([TAG, temp]),
+		);
+	}
+
+	override leaveSharedWhen(byteOffset: number, value: number, to: Label): void {
+		this.#onBothEdges(
+			to,
+			(label) => super.leaveSharedWhen(byteOffset, value, label),
+			() => this.#spoil([TAG]),
+		);
+	}
+}
+
+/**
+ * `target` with the few registers of x64, on hardware that runs ARM64: what tests compare
+ * with other allocations to find code that relies on a register the contract gives away.
+ * With `spillOnly` every operand passes through the roles, which the few kept registers
+ * otherwise hide in a small function.
+ */
+export function narrowArm64(
+	target: Target<Relocation>,
+	spillOnly: boolean,
+): Target<Relocation> {
+	return {
+		...target,
+		registers: spillOnly ? noRegisters : registers,
+		roles,
+		machine: (far) => new NarrowArm64Machine(far, target.float16),
+	};
+}

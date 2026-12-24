@@ -1034,8 +1034,11 @@ The register allocator has a fuzzer of its own. It generates seeded programs tha
 more values live than there are registers, across calls with up to twelve arguments,
 recursion, closures over mutable locals, handlers around throwing callees and allocation
 in loops. Each program builds in-process through the driver as an arm64 executable with
-allocated registers, a spill-only executable and a portable image, and each must print
-what Node prints and exit alike, also under `MAL_GC_STRESS`. A mismatch is reduced while
+allocated registers, a spill-only executable, a narrow one of either kind and a portable
+image, and each must print what Node prints and exit alike, also under `MAL_GC_STRESS`. A
+narrow executable has the few registers of x64 and garbage in every register that an
+operation of the machine may change, so it finds lowering that is right only by what ARM64
+leaves alone. A mismatch is reduced while
 it persists, and the run directory under `.cache/regalloc-fuzz/` keeps its seed with the
 original and reduced programs. `--print` shows the program of a seed, and
 `tests/poc/regalloc-fuzz.test.ts` keeps a fixed sample in the driver lane.

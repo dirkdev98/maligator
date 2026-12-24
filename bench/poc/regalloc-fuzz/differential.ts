@@ -10,10 +10,16 @@ import type { PreparedRunner } from "../../../src/runtime-pack/runner.ts";
 
 /**
  * Builds one program per allocation mode in-process through the driver and runs
- * each product next to Node. `linear-scan` and `spill-only` are arm64 executables;
- * `portable` is an image the prepared runner evaluates without machine code.
+ * each product next to Node. `portable` is an image the prepared runner evaluates
+ * without machine code; the other modes are arm64 executables.
  */
-export const MODES = ["linear-scan", "spill-only", "portable"] as const;
+export const MODES = [
+	"linear-scan",
+	"spill-only",
+	"narrow",
+	"narrow-spill-only",
+	"portable",
+] as const;
 export type Mode = (typeof MODES)[number];
 
 export interface Outcome {

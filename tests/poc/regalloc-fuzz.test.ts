@@ -38,7 +38,7 @@ describe.skipIf(!canLink)("seeded random programs across allocation modes", () =
 	});
 
 	test.each(SAMPLE)(
-		"seed %i (%s) prints what Node prints with allocated registers, spill-only frames and a portable image",
+		"seed %i (%s) prints what Node prints with allocated registers, spill-only frames, few registers and a portable image",
 		async (seed, size) => {
 			const program = generate(seed, size);
 			const verdict = await differential!.check(render(program), program.inputs);

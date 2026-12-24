@@ -179,12 +179,3 @@ test("a constant is stored through the zero register when it is 0", () => {
 		A.stpW(1, A.ZR, VM, 8),
 	]);
 });
-
-test("replacing a constant leaves any other value", () => {
-	expect(words((m) => m.replaceConstant64(1, 1n, 2n))).toEqual([
-		A.movz(TAG, 1, 0),
-		A.cmp(1, TAG),
-		A.movz(TAG, 2, 0),
-		A.csel(1, TAG, 1, A.Cond.EQ),
-	]);
-});

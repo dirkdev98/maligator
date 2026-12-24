@@ -31,9 +31,10 @@ import { repositoryRoot } from "./program.ts";
 /**
  * Register allocation checked against a spill-only frame: each fixture compiles to a
  * native executable with allocated registers, one that keeps every value in its frame
- * slot, and a portable image whose runner evaluates the same verified plan without
- * any machine code. All three and Node must print the same output and exit alike.
- * x86-64 code allocates no registers, so there the first two are one product.
+ * slot, two with x64's few registers and garbage in whatever an operation may change, and
+ * a portable image whose runner evaluates the same verified plan without any machine
+ * code. All of them and Node must print the same output and exit alike. x86-64 code
+ * allocates no registers, so there the native ones are one product.
  */
 
 const cli = path.join(repositoryRoot, "src/driver/cli.ts");
@@ -74,6 +75,41 @@ function build(space: Workspace, output: string, args: ReadonlyArray<string>): s
 	return output;
 }
 
+/** Builds what the CLI has no flag for, since it exists for tests only. */
+function buildNarrow(space: Workspace, options: { pack: string; preciseRoots: boolean }) {
+	const products = {
+		narrow: path.join(space.root, "narrow"),
+		narrowSpillOnly: path.join(space.root, "narrow-spill-only"),
+	};
+	const source = `
+import { build } from ${JSON.stringify(pathToFileURL(path.join(repositoryRoot, "src/driver/build.ts")).href)};
+const { outputs, ...options } = JSON.parse(process.argv[1]);
+for (const [allocation, output] of outputs) await build({ ...options, allocation, output });
+`;
+	const built = spawnSync(
+		process.execPath,
+		[
+			"--input-type=module",
+			"--eval",
+			source,
+			JSON.stringify({
+				entry: space.entry,
+				store: space.store,
+				outputs: [
+					["narrow", products.narrow],
+					["narrow-spill-only", products.narrowSpillOnly],
+				],
+				persistence: "off",
+				schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },
+				...options,
+			}),
+		],
+		{ encoding: "utf8" },
+	);
+	expect(built.status, built.stderr).toBe(0);
+	return products;
+}
+
 function run(command: string, args: ReadonlyArray<string>, env?: NodeJS.ProcessEnv) {
 	const result = spawnSync(command, args, {
 		encoding: "utf8",
@@ -92,7 +128,7 @@ if (buildsNative) {
 	}, 30 * 60_000);
 }
 
-/** Builds the three products from one store, so the modes must not share families. */
+/** Builds every product from one store, so the modes must not share families. */
 function buildAll(
 	source: string | Record<string, string>,
 	entry?: string,
@@ -115,6 +151,9 @@ function buildAll(
 					"spill-only",
 				])
 			: allocated,
+		...(allocatesRegisters
+			? buildNarrow(space, { pack: mutablePack ?? pack, preciseRoots })
+			: { narrow: allocated, narrowSpillOnly: allocated }),
 		image: build(space, path.join(space.root, "app.image"), portable),
 	};
 }
@@ -127,7 +166,7 @@ function agreeWithNode(
 	preciseRoots = false,
 	nodeFlags: ReadonlyArray<string> = [],
 ) {
-	const { space, allocated, spillOnly, image } = buildAll(
+	const { space, image, ...executables } = buildAll(
 		source,
 		entry,
 		undefined,
@@ -136,14 +175,11 @@ function agreeWithNode(
 	const runner = runnerForImage(runners, readFileSync(image));
 	for (const args of inputs) {
 		const node = run(process.execPath, [...nodeFlags, space.entry, ...args]);
-		expect(
-			{
-				allocated: run(allocated, args, env),
-				spillOnly: run(spillOnly, args, env),
-				reference: run(runner, [image, ...args], env),
-			},
-			args.join(" "),
-		).toEqual({ allocated: node, spillOnly: node, reference: node });
+		for (const [mode, executable] of Object.entries(executables))
+			expect(run(executable, args, env), `${mode} ${args.join(" ")}`).toEqual(node);
+		expect(run(runner, [image, ...args], env), `portable ${args.join(" ")}`).toEqual(
+			node,
+		);
 	}
 }
 
@@ -156,10 +192,12 @@ function report(command: string, args: ReadonlyArray<string>) {
 }
 
 /** Runs each product once, keeping the status and both streams of a failing program. */
-function runProducts({ allocated, spillOnly, image }: ReturnType<typeof buildAll>) {
+function runProducts({ space: _, image, ...executables }: ReturnType<typeof buildAll>) {
+	const products = Object.entries(executables).map(
+		([mode, executable]) => [mode, report(executable, [])] as const,
+	);
 	return {
-		allocated: report(allocated, []),
-		spillOnly: report(spillOnly, []),
+		...Object.fromEntries(products),
 		reference: report(runnerForImage(runners, readFileSync(image)), [image]),
 	};
 }
@@ -362,19 +400,13 @@ describe.skipIf(!canLink)("mutable primordials", () => {
 		`,
 		],
 	])("%s", (_name, source) => {
-		const { space, allocated, spillOnly, image } = buildAll(
-			source,
-			undefined,
-			mutablePack,
-		);
+		const { space, image, ...executables } = buildAll(source, undefined, mutablePack);
 		const runner = runnerForImage(mutableRunners, readFileSync(image));
 		const node = run(process.execPath, [space.entry]);
 		expect(node.status).toBe(0);
-		expect([run(allocated, []), run(spillOnly, []), run(runner, [image])]).toEqual([
-			node,
-			node,
-			node,
-		]);
+		for (const [mode, executable] of Object.entries(executables))
+			expect(run(executable, []), mode).toEqual(node);
+		expect(run(runner, [image]), "portable").toEqual(node);
 	});
 
 	test("keeps locked and mutable products distinct across rebuilds", () => {
@@ -411,6 +443,20 @@ function agreeWithNodeInStoreModes(source: string) {
 }
 
 describe.skipIf(!canLink)("allocated registers against spill-only frames", () => {
+	test("a zero int32 remainder takes the sign of its dividend, whatever the divisor's", () => {
+		agreeWithNode(
+			`
+let divisor = -2;
+for (let value = -4; value <= 4; value += 4) {
+  console.log(value % divisor);
+  divisor = -divisor;
+}
+`,
+			undefined,
+			[[]],
+		);
+	});
+
 	test("a spill-only build emits other code than the allocated build sharing its store", () => {
 		const { allocated, spillOnly } = buildAll(LOOPS);
 		expect(readFileSync(spillOnly).equals(readFileSync(allocated))).toBe(false);

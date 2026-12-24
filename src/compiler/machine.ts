@@ -76,6 +76,8 @@ export interface Roles {
 	readonly T0: General;
 	readonly T1: General;
 	readonly T2: General;
+	/** The int32 dividend of a remainder, whose sign is read behind it. No operation lists it. */
+	readonly DIVIDEND: General;
 	/** Holds nothing across an operation that lists it. */
 	readonly TAG: General;
 	/** Only a `temp` next to a TAG that holds an operand, and may be TAG itself. */
