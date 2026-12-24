@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 import { SOURCE_ROOT_OVERRIDE, RUNTIME_PACK_OVERRIDE } from "../src/application-build.ts";
+import { RELEASED_SOURCE_ROOT } from "../src/driver/identity.ts";
 import { PACK_TARGETS } from "../src/driver/pack.ts";
 import type { PackTarget } from "../src/driver/pack.ts";
 import { runtimePackageName } from "../src/runtime-package.ts";
@@ -119,7 +120,12 @@ const MEGABYTE = 1e6;
  * release asks why one grew.
  */
 const SIZE_CEILINGS: Readonly<Record<string, { packed: number; installed: number }>> = {
-	[LAUNCHER_PACKAGE]: { packed: 1 * MEGABYTE, installed: 1 * MEGABYTE },
+	[LAUNCHER_PACKAGE]: { packed: 0.04 * MEGABYTE, installed: 0.13 * MEGABYTE },
+	"@maligator/cli-darwin-arm64": { packed: 21 * MEGABYTE, installed: 61 * MEGABYTE },
+	"@maligator/runtime-darwin-arm64": {
+		packed: 32.5 * MEGABYTE,
+		installed: 130.5 * MEGABYTE,
+	},
 };
 
 function readJson(file: string): Record<string, unknown> {
@@ -231,9 +237,6 @@ function buildRelease(args: ReadonlyArray<string>): void {
 	releaseLog(`release packages staged: ${npmRoot}`);
 }
 
-/** The directory that a released CLI takes as the root of its sources, on any machine. */
-export const RELEASE_SOURCE_ROOT = "/maligator";
-
 function buildCli(target: PackTarget, pack: string): string {
 	const directory = path.join(releaseRoot, "build", target);
 	const cache = path.join(directory, "cache");
@@ -257,7 +260,7 @@ function buildCli(target: PackTarget, pack: string): string {
 				...process.env,
 				MALIGATOR_CACHE_DIR: cache,
 				[RUNTIME_PACK_OVERRIDE]: pack,
-				[SOURCE_ROOT_OVERRIDE]: RELEASE_SOURCE_ROOT,
+				[SOURCE_ROOT_OVERRIDE]: RELEASED_SOURCE_ROOT,
 			},
 			stdio: ["ignore", "pipe", "inherit"],
 		},

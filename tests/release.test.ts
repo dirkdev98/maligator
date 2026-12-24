@@ -522,20 +522,26 @@ describe("release packages", () => {
 			).not.toThrow();
 	});
 
-	it("refuses staged files that are unlisted, equal, or name a path of the build machine", () => {
+	it("refuses staged files that are unlisted, unrecorded, equal, or name a path of the build machine", () => {
 		const names = [runtime!, cli!];
-		checkStagedPackages(staged({ "lib/a.a": "a" }), names);
+		const library = "lib/libmal_runtime.a";
+		checkStagedPackages(staged({ [library]: "a" }), names);
+		const refusal = (files: Readonly<Record<string, string>>) =>
+			expect(() => checkStagedPackages(staged(files), names));
 
-		const unlisted = staged({ "lib/a.a": "a" });
+		const unlisted = staged({ [library]: "a" });
 		writeFileSync(path.join(packageDirectory(unlisted, runtime!), "lib/left.a"), "left");
 		expect(() => checkStagedPackages(unlisted, names)).toThrow(
 			"lib/left.a is staged but not packed",
 		);
-		expect(() =>
-			checkStagedPackages(staged({ "lib/a.a": "same", "lib/b.a": "same" }), names),
-		).toThrow("lib/b.a has the same contents as");
-		expect(() =>
-			checkStagedPackages(staged({ "lib/a.a": `at ${os.homedir()}/x` }), names),
-		).toThrow("lib/a.a names a path of this machine");
+		refusal({ "lib/fable.a": "a" }).toThrow(
+			"lib/fable.a has no source and license on record",
+		);
+		refusal({ [library]: "same", "lib/libmal_host.a": "same" }).toThrow(
+			"has the same contents as",
+		);
+		refusal({ [library]: `at ${os.homedir()}/x` }).toThrow(
+			`${library} names a path of this machine`,
+		);
 	});
 });

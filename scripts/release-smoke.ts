@@ -4,7 +4,7 @@
  * tested here is what gets published: `pack` made it, and nothing is built again.
  */
 import assert from "node:assert/strict";
-import { execFile, execFileSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import {
 	accessSync,
 	constants,
@@ -20,18 +20,25 @@ import {
 } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { parseArgs, promisify } from "node:util";
+import { parseArgs } from "node:util";
 import { SOURCE_ROOT_OVERRIDE } from "../src/application-build.ts";
+import { RELEASED_SOURCE_ROOT } from "../src/driver/identity.ts";
 import { PACK_TARGETS } from "../src/driver/pack.ts";
 import type { PackTarget } from "../src/driver/pack.ts";
 import { LINKER_EXECUTABLE } from "../src/linker-release.ts";
 import { cliPackageName, runtimePackageName } from "../src/runtime-package.ts";
 import { nativeRustTarget } from "../src/toolchain.ts";
 import { MALIGATOR_VERSION } from "../src/version.ts";
+import {
+	command,
+	machine,
+	PACKAGE_MANAGERS,
+	registrySettings,
+	serveRelease,
+} from "./release-installation.ts";
+import type { PackageManager } from "./release-installation.ts";
 import { LAUNCHER_PACKAGE } from "./release-packages.ts";
-import { serveTarballs } from "./release-registry.ts";
-import type { LocalRegistry } from "./release-registry.ts";
-import { RELEASE_SOURCE_ROOT, releaseArchiveName } from "./release.ts";
+import { releaseArchiveName } from "./release.ts";
 import type { ReleaseManifest } from "./release.ts";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "..");
@@ -52,44 +59,10 @@ const manifest = JSON.parse(
 const host = nativeRustTarget(process.platform, process.arch) as PackTarget;
 // The space catches a path that some command passes on unquoted.
 const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "maligator smoke-")));
-const run = promisify(execFile);
 /** A PATH that has Node.js, and no package manager beside it. */
 const nodeOnly = path.join(root, "node only");
 mkdirSync(nodeOnly);
 symlinkSync(process.execPath, path.join(nodeOnly, "node"));
-
-/** A machine of its own for each check: no cache, no settings and no Maligator variables. */
-function environment(name: string, overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
-	const home = path.join(root, "homes", name);
-	const temporary = path.join(home, "tmp");
-	mkdirSync(temporary, { recursive: true });
-	return {
-		...Object.fromEntries(
-			Object.entries(process.env).filter(
-				([key]) => !/^(?:MALIGATOR_|npm_|NPM_|CI$|CC$|CXX$|ZIG)/.test(key),
-			),
-		),
-		HOME: home,
-		XDG_CACHE_HOME: path.join(home, "cache"),
-		XDG_CONFIG_HOME: path.join(home, "config"),
-		XDG_DATA_HOME: path.join(home, "data"),
-		TMPDIR: temporary,
-		...overrides,
-	};
-}
-
-/** What a package manager needs to know to use `registry`, and nothing else. */
-function registrySettings(registry: LocalRegistry): Readonly<Record<string, string>> {
-	const { host: address } = new URL(registry.url);
-	return {
-		".npmrc": `registry=${registry.url}\n`,
-		".yarnrc.yml": `nodeLinker: node-modules
-npmRegistryServer: "${registry.url}"
-unsafeHttpWhitelist: ["${address.split(":")[0]!}"]
-enableTelemetry: false
-`,
-	};
-}
 
 function project(name: string, files: Readonly<Record<string, string>>): string {
 	const directory = path.join(root, name);
@@ -100,67 +73,11 @@ function project(name: string, files: Readonly<Record<string, string>>): string 
 	return directory;
 }
 
-/** Runs `file` to its end, and gives what it printed when it fails. */
-async function command(
-	file: string,
-	args: ReadonlyArray<string>,
-	options: { readonly cwd: string; readonly env: NodeJS.ProcessEnv },
-): Promise<{ stdout: string; stderr: string }> {
-	try {
-		return await run(file, [...args], { ...options, maxBuffer: 64 * 1024 * 1024 });
-	} catch (error) {
-		const { stdout, stderr } = error as { stdout?: string; stderr?: string };
-		throw new Error(
-			`${path.basename(file)} ${args.join(" ")} failed\n${stdout ?? ""}\n${stderr ?? ""}`,
-			{ cause: error },
-		);
-	}
-}
-
-/** Everything a release publishes, and the two packages of others that it depends on. */
-async function openRegistry(): Promise<LocalRegistry> {
-	const others = path.join(root, "others");
-	mkdirSync(others);
-	const tarballs = ["@types/node", "undici-types"].map((name) => {
-		const file = execFileSync(
-			"npm",
-			["pack", "--silent", "--ignore-scripts", "--pack-destination", others],
-			{ cwd: path.join(repositoryRoot, "node_modules", name), encoding: "utf8" },
-		).trim();
-		return path.join(others, file);
-	});
-	return await serveTarballs([
-		...manifest.packages.map(({ file }) => path.join(packs, file)),
-		...tarballs,
-	]);
-}
-
 const version = `${LAUNCHER_PACKAGE}@${MALIGATOR_VERSION}`;
 
-interface PackageManager {
-	readonly name: string;
-	readonly lockfile: string;
-	readonly add: ReadonlyArray<string>;
-	/** What tells a package manager which of its versions a project uses. */
-	readonly packageManager?: string;
-}
-
-const PACKAGE_MANAGERS: ReadonlyArray<PackageManager> = [
-	{
-		name: "npm",
-		lockfile: "package-lock.json",
-		add: ["install", "--save-dev", "--ignore-scripts"],
-	},
-	{
-		name: "pnpm",
-		lockfile: "pnpm-lock.yaml",
-		add: ["add", "--save-dev", "--ignore-scripts"],
-	},
-	{ name: "yarn", lockfile: "yarn.lock", add: ["add", "--dev"] },
-	{ name: "bun", lockfile: "bun.lock", add: ["add", "--dev", "--ignore-scripts"] },
-];
-
-const registry = await openRegistry();
+const environment = (name: string, overrides?: NodeJS.ProcessEnv) =>
+	machine(path.join(root, "homes", name), overrides);
+const registry = await serveRelease(packs, manifest, root);
 const installations = new Map<string, Promise<string>>();
 
 /** A project that installed the released CLI with `manager`, once per manager. */
@@ -184,7 +101,8 @@ const launcherOf = (directory: string) =>
 
 /** The native CLI behind the launcher of `directory`, found as the launcher does. */
 function executableOf(directory: string): string {
-	const launcher = realpathSync(launcherOf(directory));
+	// Not through `.bin`, where some package managers write a shell script.
+	const launcher = realpathSync(path.join(directory, "node_modules", LAUNCHER_PACKAGE));
 	return realpathSync(
 		path.join(
 			nodeModulesAbove(launcher, cliPackageName(host)),
@@ -194,8 +112,8 @@ function executableOf(directory: string): string {
 	);
 }
 
-function nodeModulesAbove(file: string, name: string): string {
-	for (let directory = path.dirname(file); ; directory = path.dirname(directory)) {
+function nodeModulesAbove(start: string, name: string): string {
+	for (let directory = start; ; directory = path.dirname(directory)) {
 		const candidate = path.join(directory, "node_modules");
 		if (existsSync(path.join(candidate, name))) return candidate;
 		if (path.dirname(directory) === directory)
@@ -297,7 +215,7 @@ async function checkArchive(): Promise<void> {
 	await maligator("init");
 	assert.equal(await maligator("run"), "Hello, Maligator\n");
 	assert.match(await maligator("test"), /^1 passed, 0 failed in /m);
-	await maligator("build", "--artifact", path.join(root, "artifact"));
+	await maligator("build", "--production", "--artifact", path.join(root, "artifact"));
 	rmSync(path.join(directory, name), { recursive: true });
 	const [executable] = readdirSync(path.join(root, "artifact/bin"));
 	assert.equal(
@@ -327,7 +245,7 @@ async function checkSelfBuild(jobs: ReadonlyArray<string>): Promise<void> {
 		],
 		{
 			cwd: project(name, { "package.json": "{}\n" }),
-			env: environment(name, { [SOURCE_ROOT_OVERRIDE]: RELEASE_SOURCE_ROOT, PATH: "" }),
+			env: environment(name, { [SOURCE_ROOT_OVERRIDE]: RELEASED_SOURCE_ROOT, PATH: "" }),
 		},
 	);
 	assert.ok(
@@ -406,12 +324,15 @@ try {
 	);
 	for (const [name, check] of selected) {
 		const startedAt = performance.now();
-		await check();
+		await check().catch((error: unknown) => {
+			throw new Error(`failed: ${name}`, { cause: error });
+		});
 		console.log(
 			`ok   ${name} (${((performance.now() - startedAt) / 1000).toFixed(1)} s)`,
 		);
 	}
 } finally {
 	await registry.close();
-	rmSync(root, { recursive: true, force: true });
+	// The CLI trims its cache in a process that outlives the command.
+	rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 }

@@ -22,9 +22,9 @@ function variantName({ primordials, realms, runtimeCompiler }: PackVariant): str
 
 /**
  * Prepares the released packs for `target` and lays them out in `directory`, one
- * manifest per variant over shared files: most archives are the same in each. A file
- * keeps its pack's path, and where variants differ the later ones get a directory named
- * after the variant.
+ * manifest per variant over shared files: most archives are the same in several. A file
+ * keeps its pack's path, or gets a directory named after the first variant that has it
+ * where an earlier variant's file took that path.
  */
 export function stageRuntimePackage({
 	target,
@@ -42,7 +42,10 @@ export function stageRuntimePackage({
 	release?: boolean;
 	onProgress?: (message: string) => void;
 }): RuntimePackageManifest {
-	const staged = new Map<string, { readonly source: string; readonly digest: string }>();
+	/** Where each staged file comes from, by its path in the package. */
+	const staged = new Map<string, string>();
+	/** The path in the package of every file, by its name and contents. */
+	const contents = new Map<string, string>();
 	const packs = variants.map((variant) => {
 		const name = variantName(variant);
 		const startedAt = performance.now();
@@ -60,16 +63,15 @@ export function stageRuntimePackage({
 		const pack = readPackManifest(packJson);
 		const placed = new Map<string, string>();
 		for (const file of pack.files) {
-			const shared = [file.path, variantPath(file.path, name)].find((candidate) => {
-				const taken = staged.get(candidate);
-				return taken === undefined || taken.digest === file.sha256;
-			});
-			if (shared === undefined) throw new Error(`${name} has two files for ${file.path}`);
-			staged.set(shared, {
-				source: path.join(source, file.path),
-				digest: file.sha256,
-			});
-			placed.set(file.path, shared);
+			const key = `${file.path} ${file.sha256}`;
+			let place = contents.get(key);
+			if (place === undefined) {
+				place = staged.has(file.path) ? variantPath(file.path, name) : file.path;
+				if (staged.has(place)) throw new Error(`${name} has two files for ${file.path}`);
+				staged.set(place, path.join(source, file.path));
+				contents.set(key, place);
+			}
+			placed.set(file.path, place);
 		}
 		const manifest = `${name}.json`;
 		const text = `${JSON.stringify(relocated(pack, placed), null, "\t")}\n`;
@@ -80,7 +82,7 @@ export function stageRuntimePackage({
 		);
 		return { ...variant, manifest, sha256: hash("sha256", text) };
 	});
-	for (const [file, { source }] of staged) {
+	for (const [file, source] of staged) {
 		const destination = path.join(directory, file);
 		mkdirSync(path.dirname(destination), { recursive: true });
 		copyPrivately(source, destination, statSync(source).size);

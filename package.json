@@ -80,6 +80,8 @@
 		"release:assemble": "node ./scripts/release.ts assemble",
 		"release:build": "node ./scripts/release.ts build",
 		"release:check": "node ./scripts/release.ts check",
+		"release:clean-machine": "node ./scripts/release-clean-machine.ts",
+		"release:combinations": "node ./scripts/release-combinations.ts",
 		"release:create-github": "node ./scripts/release.ts create-github",
 		"release:pack": "node ./scripts/release.ts pack",
 		"release:prebuild-runtime": "node ./scripts/prebuild-runtime.ts",
