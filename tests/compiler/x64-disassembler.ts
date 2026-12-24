@@ -73,7 +73,8 @@ function objdumpOutput(file: string, args: ReadonlyArray<string>): string {
 		encoding: "utf8",
 		maxBuffer: 1 << 30,
 	});
-	if (result.status !== 0) throw new Error(`llvm-objdump failed:\n${result.stderr}`);
+	if (result.status !== 0)
+		throw new Error(`llvm-objdump failed:\n${result.error?.message ?? result.stderr}`);
 	return result.stdout;
 }
 

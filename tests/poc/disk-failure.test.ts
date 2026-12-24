@@ -102,7 +102,7 @@ describe.skipIf(!buildsNative)("R11 disk failure", () => {
 				return () => chmodSync(directory, 0o755);
 			},
 		});
-		expect(error).toContain("EACCES");
+		expect(error).toContain(`${directory} can't be written`);
 		expect(readdirSync(directory).filter((entry) => entry.startsWith("."))).toEqual([]);
 		recoversOnHealthyDisk(target, pack);
 	});
