@@ -105,12 +105,11 @@ test("failed comparisons preserve complete snapshots and resume without replayin
 	expect(existsSync(path.join(directory, "base"))).toBe(false);
 });
 
-test("a budget stops the benchmark process group and leaves a resumable checkpoint", async () => {
+test("a budget stops the benchmark process group and leaves its snapshots resumable", async () => {
 	const fixture = comparisonFixture();
 	fixture.control({ hang: "warm-head" });
 	const options = {
 		...fixture.options,
-		lanes: ["self-compile"],
 		pairs: 1,
 		maxPairs: 1,
 	};
@@ -146,7 +145,7 @@ test("a budget stops the benchmark process group and leaves a resumable checkpoi
 		complete: false,
 		completedPairs: 0,
 	});
-	expect(existsSync(path.join(directory, "warm-base.checkpoint.json"))).toBe(true);
+	expect(existsSync(path.join(directory, "warm-base.json"))).toBe(true);
 	const pid = Number(readFileSync(pidFile, "utf8"));
 	await expect
 		.poll(() => {
@@ -164,7 +163,6 @@ test("a budget stops the benchmark process group and leaves a resumable checkpoi
 		resumeDirectory: directory,
 	});
 	expect(resumed.exitCode).toBe(0);
-	expect(existsSync(path.join(directory, "warm-base.json"))).toBe(true);
 });
 
 test("resuming uses captured source after the original checkout changes", async () => {

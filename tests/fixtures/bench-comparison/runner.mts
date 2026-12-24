@@ -41,13 +41,6 @@ if (control.hang === label) {
 	writeFileSync(path.join(controlDirectory, "descendant.pid"), String(child.pid));
 	await new Promise(() => {});
 }
-if (args.includes("--checkpoint")) {
-	const checkpoint = args[args.indexOf("--checkpoint") + 1]!;
-	if (!existsSync(checkpoint)) {
-		writeFileSync(checkpoint, '{"stage":"prepared"}');
-		process.exit(0);
-	}
-}
 const base = label.endsWith("base");
 writeFileSync(
 	output,

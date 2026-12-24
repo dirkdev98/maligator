@@ -28,6 +28,7 @@ import {
 	runHttpSnapshot,
 } from "./bench-http-ordinary.ts";
 import type { HttpPreparation } from "./bench-http-ordinary.ts";
+import { stopProcessGroup } from "./performance-process.ts";
 import {
 	captureVerificationSource,
 	verificationSourceDigest,
@@ -39,19 +40,11 @@ export const BENCHMARK_LANE_RULES: ReadonlyArray<{
 }> = [
 	{ pattern: /^(scripts\/bench|bench\/)/, lanes: ["*"] },
 	{
-		pattern: /^src\/compiler\//,
-		lanes: ["javascript", "javascript-v2", "http", "self-compile"],
-	},
-	{
 		pattern: /^runtime\/src\/runtime\/(node_http|web_)|^runtime\/src\/host\//,
 		lanes: ["http"],
 	},
 	{
-		pattern: /^runtime\//,
-		lanes: ["javascript", "javascript-v2", "http"],
-	},
-	{
-		pattern: /^src\//,
+		pattern: /^(runtime|src)\//,
 		lanes: ["javascript", "javascript-v2", "http", "self-compile"],
 	},
 ];
@@ -173,7 +166,7 @@ function metricPolicy(
 		return { direction: "lower", thresholdPercent: 0 };
 	if (/(p99|rss|Pause)/i.test(metricPath))
 		return { direction: "lower", thresholdPercent: 5 };
-	if (/(binaryBytes|binaryTextBytes|ArchiveBytes)$/i.test(metricPath)) {
+	if (/(binaryBytes|ArchiveBytes)$/i.test(metricPath)) {
 		return { direction: "lower", thresholdPercent: 0.5, minimumAbsolute: 32 * 1024 };
 	}
 	if (/\.phaseMs\./.test(metricPath)) return { direction: "lower", thresholdPercent: 0 };
@@ -399,18 +392,6 @@ export interface ComparisonOptions {
 	httpGcDiagnostics?: boolean;
 }
 
-export function selfCompileStages(runs: number): Array<string> {
-	return [
-		"native build",
-		"warmup pair",
-		...Array.from({ length: runs }, (_, index) => `measured pair ${index + 1}/${runs}`),
-		"phase instrumentation pair",
-		"counter instrumentation pair",
-		"owner instrumentation pair",
-		"runtime resource pair",
-	];
-}
-
 interface ComparisonIdentity {
 	baseCommit: string;
 	dependencyLocks: { base: string; head: string };
@@ -491,25 +472,11 @@ async function runLoggedCommand(
 			});
 			let interrupted: string | undefined;
 			let forceTimer: ReturnType<typeof setTimeout> | undefined;
-			const kill = (force: boolean) => {
-				if (child.pid === undefined) return;
-				if (process.platform === "win32") {
-					spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
-						timeout: 5000,
-					});
-				} else {
-					try {
-						process.kill(-child.pid, force ? "SIGKILL" : "SIGTERM");
-					} catch (error) {
-						if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-					}
-				}
-			};
 			const stop = (reason: string) => {
 				if (interrupted !== undefined) return;
 				interrupted = reason;
-				kill(false);
-				forceTimer = setTimeout(() => kill(true), 1000);
+				stopProcessGroup(child, "SIGTERM");
+				forceTimer = setTimeout(() => stopProcessGroup(child, "SIGKILL"), 1000);
 			};
 			const onInterrupt = () => stop("interrupted by SIGINT");
 			const onTerminate = () => stop("interrupted by SIGTERM");
@@ -527,7 +494,7 @@ async function runLoggedCommand(
 				process.removeListener("SIGINT", onInterrupt);
 				process.removeListener("SIGTERM", onTerminate);
 				// A shell can exit before its compiler descendants acknowledge termination.
-				if (interrupted !== undefined) kill(true);
+				if (interrupted !== undefined) stopProcessGroup(child, "SIGKILL");
 			};
 			child.once("error", (error) => {
 				cleanup();
@@ -561,45 +528,27 @@ async function runSnapshot(
 	mkdirSync(pendingDirectory, { recursive: true });
 	const pendingOutput = path.join(pendingDirectory, `${label}.json`);
 	rmSync(pendingOutput, { force: true });
-	const selfCompile = lanes.length === 1 && lanes[0] === "self-compile";
-	const checkpoint = path.join(runDirectory, `${label}.checkpoint.json`);
 	const scratchDirectory = path.join(runDirectory, "scratch", label);
-	do {
-		const previousCheckpoint = existsSync(checkpoint)
-			? readFileSync(checkpoint, "utf8")
-			: undefined;
-		console.log(
-			`[bench-compare] ${label}${selfCompile ? " advance checkpoint" : ""}; log: ${label}.log`,
-		);
-		await runLoggedCommand(
-			repository,
-			[
-				"scripts/bench.ts",
-				...lanes,
-				"--runs",
-				"1",
-				"--json-out",
-				pendingOutput,
-				...extraArgs,
-				...(selfCompile ? ["--checkpoint", checkpoint] : []),
-			],
-			path.join(runDirectory, `${label}.log`),
-			deadline,
-			scratchDirectory,
-			source,
-		);
-		if (existsSync(pendingOutput)) {
-			JSON.parse(readFileSync(pendingOutput, "utf8"));
-			renameSync(pendingOutput, output);
-		} else if (!selfCompile) {
-			throw new Error(`benchmark did not write ${output}`);
-		} else if (
-			!existsSync(checkpoint) ||
-			readFileSync(checkpoint, "utf8") === previousCheckpoint
-		) {
-			throw new Error(`benchmark made no checkpoint progress; see ${label}.log`);
-		}
-	} while (!existsSync(output));
+	console.log(`[bench-compare] ${label}; log: ${label}.log`);
+	await runLoggedCommand(
+		repository,
+		[
+			"scripts/bench.ts",
+			...lanes,
+			"--runs",
+			"1",
+			"--json-out",
+			pendingOutput,
+			...extraArgs,
+		],
+		path.join(runDirectory, `${label}.log`),
+		deadline,
+		scratchDirectory,
+		source,
+	);
+	if (!existsSync(pendingOutput)) throw new Error(`benchmark did not write ${output}`);
+	JSON.parse(readFileSync(pendingOutput, "utf8"));
+	renameSync(pendingOutput, output);
 	rmSync(scratchDirectory, { recursive: true, force: true });
 	return JSON.parse(readFileSync(output, "utf8")) as unknown;
 }

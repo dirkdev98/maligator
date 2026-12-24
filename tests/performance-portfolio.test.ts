@@ -208,13 +208,13 @@ describe("performance portfolio decisions", () => {
 			"app-batch": "app-batch.wallMs",
 			javascript: "javascript.modes.closed-compiled.wallMs",
 			http: "http.express.workloads.routes.malRps",
-			"self-compile": "self-compile.wallMs",
+			"self-compile": "selfCompile.maligatorMs",
 		} as const;
 		const completeConfig: PortfolioConfig = {
 			...config,
 			families: Object.entries(primaryMetrics).map(([id, primaryMetric]) => ({
 				id: id as PortfolioFamily["id"],
-				runner: id === "javascript" || id === "http" ? "benchmark" : "quick",
+				runner: id === "compiler-app" || id === "app-batch" ? "quick" : "benchmark",
 				weight: 1,
 				primaryMetric,
 				maxRegressionPercent: 15,

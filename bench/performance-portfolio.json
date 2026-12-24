@@ -1,6 +1,6 @@
 {
 	"schema": 2,
-	"version": "2026-09-24.1",
+	"version": "2026-12-24.1",
 	"minimumAcceptancePairs": 2,
 	"aggregateUncertainty": {
 		"method": "independent-within-family-paired-bootstrap",
@@ -43,11 +43,11 @@
 		},
 		{
 			"id": "self-compile",
-			"runner": "quick",
+			"runner": "benchmark",
 			"weight": 1,
-			"primaryMetric": "self-compile.wallMs",
+			"primaryMetric": "selfCompile.maligatorMs",
 			"maxRegressionPercent": 15,
-			"budgetSeconds": 6500
+			"budgetSeconds": 600
 		}
 	]
 }

@@ -119,7 +119,7 @@ Options:
   --baseline REF          Git baseline (required for measured runs)
   --family ID              select a family; repeatable (default: complete portfolio)
   --pairs N                alternating baseline/candidate pairs (default: 3)
-  --budget-seconds N       whole portfolio budget (default: 6300)
+  --budget-seconds N       whole portfolio budget (default: 2700)
   --output DIRECTORY       evidence directory
   --plan=json              print fixed weights and planned runners without writing
 `;
@@ -252,7 +252,7 @@ function parseOptions(
 	}
 	let baseline: string | undefined;
 	let pairs = 3;
-	let budgetSeconds = 6300;
+	let budgetSeconds = 2700;
 	let output = path.join(
 		REPOSITORY_ROOT,
 		".cache/performance/portfolio",
@@ -576,8 +576,6 @@ async function quickOutcome(
 				path.join(REPOSITORY_ROOT, "scripts/bench-quick.ts"),
 				"--baseline",
 				baseline,
-				"--candidate",
-				REPOSITORY_ROOT,
 				"--workload",
 				family.id,
 				"--pairs",
@@ -595,7 +593,7 @@ async function quickOutcome(
 				onStderr: (chunk) => process.stderr.write(chunk),
 			},
 		);
-		const reportPath = path.join(output, "report.json");
+		const reportPath = path.join(output, `${family.id}.json`);
 		if (completed.exitCode !== 0 && !existsSync(reportPath)) {
 			return { id: family.id, status: "failed", error: completed.stderr };
 		}
@@ -668,7 +666,7 @@ export async function runPortfolio(args: ReadonlyArray<string>): Promise<void> {
 									? "closed-compiled"
 									: id === "http"
 										? "one-second scenarios"
-										: "ordinary frozen-input sample",
+										: "the CLI building itself",
 							]),
 					),
 					quickProfiles: Object.fromEntries(
@@ -677,10 +675,8 @@ export async function runPortfolio(args: ReadonlyArray<string>): Promise<void> {
 							.map(({ id }) => [
 								id,
 								id === "compiler-app"
-									? "node-hosted frozen app compile"
-									: id === "app-batch"
-										? "prepared application batch"
-										: "prepared self-hosted frozen compiler graph",
+									? "Node-hosted application build"
+									: "prepared application batch",
 							]),
 					),
 					writes: false,
@@ -760,13 +756,12 @@ export async function runPortfolio(args: ReadonlyArray<string>): Promise<void> {
 					throw new Error("missing portfolio baseline");
 				outcome = await quickOutcome(family, options, baselineDirectory, deadline);
 			} else {
-				if (family.id === "self-compile") {
-					throw new Error("self-compile portfolio family must use the quick runner");
-				}
 				const extraArgs =
 					family.id === "javascript"
 						? ["--mode", "closed-compiled"]
-						: ["--http-seconds", "1"];
+						: family.id === "http"
+							? ["--http-seconds", "1"]
+							: [];
 				const comparison = await runBenchmarkComparison({
 					baseRef: baselineCommit,
 					lanes: [family.id],
@@ -785,9 +780,7 @@ export async function runPortfolio(args: ReadonlyArray<string>): Promise<void> {
 					status: completed && primary !== undefined ? "complete" : "incomplete",
 					evidence: comparison.reportPath,
 					...(primary === undefined ? {} : { primary }),
-					metrics: comparison.metrics.filter((metric) =>
-						metric.path.startsWith(`${family.id}.`),
-					),
+					metrics: comparison.metrics,
 					...(completed ? {} : { error: "benchmark comparison incomplete" }),
 				};
 			}

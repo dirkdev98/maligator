@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 
-function stopProcessGroup(child: ChildProcess, signal: NodeJS.Signals): void {
+export function stopProcessGroup(child: ChildProcess, signal: NodeJS.Signals): void {
 	if (child.pid === undefined) return;
 	if (process.platform === "win32") {
 		if (child.exitCode === null && child.signalCode === null) {

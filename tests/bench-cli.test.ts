@@ -102,7 +102,7 @@ describe("benchmark CLI", () => {
 		expect(result.status, result.stderr).toBe(0);
 		const plan = JSON.parse(result.stdout) as {
 			comparison: Record<string, number>;
-			perSnapshot: { selfCompileStages: Array<string> };
+			perSnapshot: { selfCompile: unknown };
 		};
 		expect(plan.comparison).toMatchObject({
 			warmupSnapshots: 2,
@@ -110,8 +110,7 @@ describe("benchmark CLI", () => {
 			budgetSeconds: 600,
 			incompleteExitCode: 2,
 		});
-		expect(plan.perSnapshot.selfCompileStages).toContain("warmup pair");
-		expect(plan.perSnapshot.selfCompileStages).toContain("runtime resource pair");
+		expect(plan.perSnapshot.selfCompile).toEqual({ warmupPairs: 1, measuredPairs: 1 });
 		expect(result.stderr).toBe("");
 	});
 
@@ -177,29 +176,5 @@ describe("benchmark CLI", () => {
 		expect(result.status).not.toBe(0);
 		expect(result.stdout).not.toContain("[bench]");
 		expect(result.stderr).toContain("unknown benchmark family: invented");
-	});
-
-	it("limits resumable checkpoints to a self-compile snapshot", () => {
-		const result = spawnSync(
-			process.execPath,
-			[
-				"scripts/bench.ts",
-				"javascript",
-				"--checkpoint",
-				".cache/unreachable-checkpoint.json",
-				"--json-out",
-				".cache/unreachable-output.json",
-			],
-			{
-				cwd: process.cwd(),
-				encoding: "utf8",
-			},
-		);
-
-		expect(result.status).not.toBe(0);
-		expect(result.stdout).not.toContain("[bench]");
-		expect(result.stderr).toContain(
-			"--checkpoint requires only the self-compile benchmark family",
-		);
 	});
 });

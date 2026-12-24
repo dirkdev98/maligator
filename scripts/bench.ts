@@ -14,7 +14,6 @@ import * as path from "node:path";
 import { resolveBuildConfig } from "../src/build-config.ts";
 import type { ResolvedBuildConfig } from "../src/build-config.ts";
 import { CommandProgress } from "../src/command-progress.ts";
-import { CompilerUnavailableError } from "../src/compiler-unavailable.ts";
 import type { FixtureBuildMeasurement } from "../src/test-harness-measurement.ts";
 import {
 	buildMeasuredFixture,
@@ -24,7 +23,6 @@ import { persistBenchmarkBaseline, readBenchmarkBaseline } from "./bench-baselin
 import {
 	runBenchmarkComparison,
 	selectChangedBenchmarkLanes,
-	selfCompileStages,
 	performanceSourceIdentity,
 } from "./bench-compare.ts";
 import { waitForHttpPort } from "./bench-http-ordinary.ts";
@@ -34,6 +32,8 @@ import {
 	planExpressHttpWorkload,
 } from "./bench-http.ts";
 import type { ExpressHttpWorkload, OhaMetrics } from "./bench-http.ts";
+import { benchSelfCompile } from "./bench-self-compile.ts";
+import type { SelfCompileMetrics } from "./bench-self-compile.ts";
 
 const BASELINE_FILE = "bench/baseline.json";
 const JAVASCRIPT_WORKLOADS = {
@@ -51,11 +51,6 @@ const JAVASCRIPT_MODES = [
 type JavascriptMode = (typeof JAVASCRIPT_MODES)[number];
 type JavascriptWorld = "closed" | "open";
 type JavascriptBackend = "compiled" | "interpreted";
-
-const SELF_COMPILE_UNAVAILABLE = new CompilerUnavailableError(
-	"the self-compile benchmark",
-	"the compiler CLI uses Node APIs the native runtime does not provide",
-);
 
 const CLOSED_CONFIG = resolveBuildConfig({});
 const OPEN_CONFIG = resolveBuildConfig({
@@ -159,6 +154,7 @@ interface BenchmarkSnapshot {
 	javascript?: JavascriptMetrics;
 	javascriptV2?: JavascriptMetrics;
 	http?: HttpMetrics;
+	selfCompile?: SelfCompileMetrics;
 }
 
 function median(values: ReadonlyArray<number>): number {
@@ -211,6 +207,7 @@ function benchmarkSource(): NonNullable<BenchmarkSnapshot["source"]> {
 		"bench/http/server_mal.js",
 		"bench/http/server_node.js",
 		"scripts/bench.ts",
+		"scripts/bench-self-compile.ts",
 		"package-lock.json",
 	];
 	const benchmarkDigest = createHash("sha256");
@@ -863,6 +860,21 @@ function reportHttp(current: HttpMetrics, previous: HttpMetrics | undefined): vo
 	console.log(`  Express binary ${humanBytes(current.express.binaryBytes)}`);
 }
 
+function reportSelfCompile(
+	current: SelfCompileMetrics,
+	previous: SelfCompileMetrics | undefined,
+): void {
+	const peakRss = (bytes: number | undefined) =>
+		bytes === undefined ? "" : `, ${humanBytes(bytes)} peak RSS`;
+	console.log("self-compile (the CLI builds itself, byte for byte):");
+	console.log(
+		`  node       ${current.nodeMs.toFixed(0)}ms${peakRss(current.nodePeakRssBytes)}`,
+	);
+	console.log(
+		`  maligator  ${current.maligatorMs.toFixed(0)}ms${delta(current.maligatorMs, previous?.maligatorMs)}  ${current.ratio.toFixed(2)}x Node${peakRss(current.maligatorPeakRssBytes)}, ${humanBytes(current.binaryBytes)} binary`,
+	);
+}
+
 function report(
 	current: BenchmarkSnapshot,
 	previous: BenchmarkSnapshot | undefined,
@@ -875,6 +887,8 @@ function report(
 		reportJavascript(current.javascriptV2, previous?.javascriptV2);
 	}
 	if (current.http !== undefined) reportHttp(current.http, previous?.http);
+	if (current.selfCompile !== undefined)
+		reportSelfCompile(current.selfCompile, previous?.selfCompile);
 }
 
 const HELP = `Usage: node scripts/bench.ts [javascript|javascript-v2|http|self-compile] [options]
@@ -884,7 +898,7 @@ Benchmark families:
                 across closed/open x compiled/interpreted, plus a Node reference.
   javascript-v2 Broader twelve-phase ES-module workload under the same four modes.
   http          Fully closed compiled bare HTTP and Express versus Node.
-  self-compile  Fully closed compiled Maligator compiler versus its Node host.
+  self-compile  The CLI building itself as a release does, compiled versus on Node.
 
 Default: javascript and http. --full adds javascript-v2 and self-compile.
 
@@ -903,7 +917,6 @@ Options:
   --json-out PATH     Write the measured snapshot as JSON
   --native-cache-dir PATH
                       Isolate the runtime pack and compiler cache for build-cost measurements
-  --checkpoint PATH   Run one resumable self-compile stage and save its state
   --update            Update selected sections in bench/baseline.json
   -h, --help          Show this help and exit
 `;
@@ -921,7 +934,6 @@ interface Options {
 	plan?: boolean;
 	jsonOut?: string;
 	nativeCacheDirectory?: string;
-	checkpointPath?: string;
 	mode?: JavascriptMode;
 	lanes: Array<string>;
 }
@@ -960,7 +972,6 @@ function parseOptions(args: Array<string>): Options | undefined {
 		plan: undefined,
 		jsonOut: undefined,
 		nativeCacheDirectory: undefined,
-		checkpointPath: undefined,
 		mode: undefined,
 		lanes: [],
 	};
@@ -993,9 +1004,6 @@ function parseOptions(args: Array<string>): Options | undefined {
 			index++;
 		} else if (arg === "--native-cache-dir") {
 			options.nativeCacheDirectory = path.resolve(requiredValue(args, index, arg));
-			index++;
-		} else if (arg === "--checkpoint") {
-			options.checkpointPath = path.resolve(requiredValue(args, index, arg));
 			index++;
 		} else if (arg === "--mode") {
 			const mode = requiredValue(args, index, arg);
@@ -1055,18 +1063,6 @@ if (
 ) {
 	throw new Error("--mode requires a javascript benchmark family");
 }
-if (
-	options.checkpointPath !== undefined &&
-	(requestedLanes.length !== 1 || requestedLanes[0] !== "self-compile")
-) {
-	throw new Error("--checkpoint requires only the self-compile benchmark family");
-}
-if (options.checkpointPath !== undefined && options.jsonOut === undefined) {
-	throw new Error("--checkpoint requires --json-out for the completed snapshot");
-}
-if (options.checkpointPath !== undefined && options.compareRef !== undefined) {
-	throw new Error("--checkpoint cannot be combined with --compare");
-}
 if (options.plan) {
 	const comparison = options.compareRef !== undefined;
 	const snapshotRuns = comparison ? 1 : options.runs;
@@ -1102,16 +1098,9 @@ if (options.plan) {
 							warmupRounds: 1,
 							measuredRounds: snapshotRuns,
 						})),
-					...(requestedLanes.includes("self-compile")
-						? { selfCompileUnavailable: SELF_COMPILE_UNAVAILABLE.message }
-						: {}),
-					selfCompileStages: requestedLanes.includes("self-compile")
-						? selfCompileStages(snapshotRuns)
-						: [],
-					selfCompileCheckpointed:
-						comparison &&
-						requestedLanes.length === 1 &&
-						requestedLanes[0] === "self-compile",
+					selfCompile: requestedLanes.includes("self-compile")
+						? { warmupPairs: 1, measuredPairs: snapshotRuns }
+						: null,
 				},
 				updatesBaseline: options.update,
 			},
@@ -1170,6 +1159,7 @@ const source = benchmarkSource();
 let javascript: JavascriptMetrics | undefined;
 let javascriptV2: JavascriptMetrics | undefined;
 let http: HttpMetrics | undefined;
+let selfCompile: SelfCompileMetrics | undefined;
 const implementations: Record<string, () => void | Promise<void>> = {
 	javascript: () => {
 		javascript = benchJavascript(
@@ -1195,9 +1185,10 @@ const implementations: Record<string, () => void | Promise<void>> = {
 			options.nativeCacheDirectory,
 		);
 	},
-	// The lane measures the compiler compiling itself, so it needs the compiler too.
 	"self-compile": () => {
-		throw SELF_COMPILE_UNAVAILABLE;
+		selfCompile = benchSelfCompile(options.runs, options.nativeCacheDirectory, (detail) =>
+			progress.detail(`self-compile ${detail}`),
+		);
 	},
 };
 
@@ -1221,6 +1212,7 @@ const entry: BenchmarkSnapshot = {
 	...(javascript === undefined ? {} : { javascript }),
 	...(javascriptV2 === undefined ? {} : { javascriptV2 }),
 	...(http === undefined ? {} : { http }),
+	...(selfCompile === undefined ? {} : { selfCompile }),
 };
 if (options.jsonOut !== undefined) {
 	mkdirSync(path.dirname(options.jsonOut), { recursive: true });

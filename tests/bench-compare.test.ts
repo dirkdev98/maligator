@@ -3,15 +3,11 @@ import { classifyMetricSamples, lanesForChangedFiles } from "../scripts/bench-co
 
 test("changed source files select transparent benchmark lanes", () => {
 	const lanes = ["javascript", "http", "self-compile"];
-	expect(lanesForChangedFiles(["runtime/src/builtin_string.c"], lanes)).toEqual([
-		"javascript",
+	expect(lanesForChangedFiles(["runtime/src/runtime/node_http.c"], lanes)).toEqual([
 		"http",
 	]);
-	expect(lanesForChangedFiles(["src/compiler/core/optimize.ts"], lanes)).toEqual([
-		"javascript",
-		"http",
-		"self-compile",
-	]);
+	for (const file of ["runtime/src/builtin_string.c", "src/compiler/ssa.ts"])
+		expect(lanesForChangedFiles([file], lanes)).toEqual(lanes);
 	expect(lanesForChangedFiles(["README.md"], lanes)).toEqual([]);
 });
 
@@ -117,16 +113,6 @@ test("binary size requires both percentage and practical byte movement", () => {
 		classifyMetricSamples("javascript.modes.closed-compiled.binaryBytes", samples)
 			?.status,
 	).toBe("unchanged");
-});
-
-test("self-compile executable text size uses the binary size policy", () => {
-	const grown = Array.from({ length: 7 }, () => ({ base: 10_000_000, head: 10_200_000 }));
-	expect(
-		classifyMetricSamples("selfCompile.executable.binaryTextBytes", grown)?.status,
-	).toBe("regression");
-	expect(
-		classifyMetricSamples("selfCompile.emittedC.rootPublicationStores", grown),
-	).toBeUndefined();
 });
 
 test("paired comparison ignores reference-engine timing noise", () => {

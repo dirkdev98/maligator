@@ -9,6 +9,13 @@ Replacing `bench/baseline.json` requires an explicitly authorized `--update`.
 
 For application profiling, use [profiling.md](profiling.md).
 
+To screen a change, run `npm run bench:quick`. In about a minute it compares the checkout
+with its last commit, or with the revision or checkout that `--baseline` names, on two
+workloads: the compiler on Node.js building an Express application, and a production
+executable processing a fixed dataset. It takes longer when a runtime still has to
+compile. The report of each workload goes to `.cache/bench-quick/`. Its few pairs are
+indicative; confirm a result with the comparisons below.
+
 Record an authorized complete baseline refresh on the development laptop with
 `npm run bench -- --full --update`, on AC power. For a refresh on an allocated Linux
 runner, dispatch [Full benchmark baseline](../.github/workflows/benchmark-baseline.yml)
@@ -37,6 +44,11 @@ disabled. Bench snapshots record the configuration and the build measurements fo
 mode. Use `--compare REF --mode MODE` to compare revisions with the same workload and
 named mode. Each revision builds with its own compiler, so inspect its recorded
 configuration when comparing across compiler generations.
+
+`portfolio` compares the checkout with `--baseline REF` over a fixed, weighted set of
+workloads and decides about them together: the two of `bench:quick`, and the `javascript`,
+`http` and `self-compile` families of `npm run bench`. `--family ID` runs some of them,
+which gives evidence for those families and no decision.
 
 ### Executable size
 
@@ -180,6 +192,17 @@ store v1 under `javascript` and v2 under `javascriptV2`. Default runs, the perfo
 portfolio, and website publication continue using v1. V2 comparisons require a
 baseline revision containing the v2 runner and workload.
 
+`self-compile` measures the CLI building itself from its own sources, as a release does.
+The CLI on Node.js builds the executable first. Then the executable and the CLI on
+Node.js take turns building it again, each without a compiler cache, and the run fails
+unless every build has the same bytes. The snapshot records the median wall time of both,
+and their peak RSS on macOS:
+
+```sh
+npm run bench -- self-compile
+npm run bench -- self-compile --compare HEAD --runs 5
+```
+
 The runner exports the requested Git revision to a temporary directory, shares
 dependencies when the lockfiles match, and otherwise installs the baseline with `npm ci`
 from its own lockfile. It records both lockfile hashes, warms both trees, and alternates
@@ -189,7 +212,7 @@ lanes. It starts with the requested number of pairs and may collect up to 15 whi
 result remains uncertain. The JavaScript family runs one deterministic ES module in the
 closed and open modes, compiled and interpreted, and records the target and runtime pack
 in its snapshot. The HTTP family runs the fully closed compiled bare and Express
-servers.
+servers. The self-compile family builds the CLI with itself.
 
 Every classified metric reports the paired median change and a bootstrapped 95%
 confidence interval. Wall time and throughput have no minimum effect size: a
