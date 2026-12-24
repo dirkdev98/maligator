@@ -47,7 +47,7 @@ runs:
     # Zig's global cache holds the glibc stubs, C++ runtime and compiler-rt its driver
     # builds for the pack's glibc link. Without it each preparation rebuilds them.
     # toolchain-fetch.ts pins Zig, so a new release starts without the old one;
-    # prebuilt-runtime.ts sets the target and flags of those builds, so a change there
+    # runtime-target.ts sets the target and flags of those builds, so a change there
     # starts from the same Zig's previous builds.
     - name: Restore the pinned Zig and its library builds
       id: restore-zig
@@ -57,7 +57,7 @@ runs:
         path: |
           ${{ runner.temp }}/maligator-cache/v1/zig/releases
           ${{ runner.temp }}/maligator-cache/v1/zig/global
-        key: maligator-zig-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/toolchain-fetch.ts') }}-${{ hashFiles('src/prebuilt-runtime.ts') }}
+        key: maligator-zig-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/toolchain-fetch.ts') }}-${{ hashFiles('src/runtime-target.ts') }}
         restore-keys: maligator-zig-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/toolchain-fetch.ts') }}-
 
     # The pack's runtime compiles with the pinned Zig for the release's glibc.

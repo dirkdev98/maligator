@@ -23,7 +23,7 @@ import {
 	LLVM_SOURCE,
 	MACOS_BUILTINS,
 } from "../src/linker-release.ts";
-import { prebuiltRuntimeTarget, RELEASE_MACOS_VERSION } from "../src/prebuilt-runtime.ts";
+import { RELEASE_MACOS_VERSION, runtimeTarget } from "../src/runtime-target.ts";
 import {
 	downloadHttpsFile,
 	installPinnedDownload,
@@ -110,7 +110,7 @@ function linuxCompilers(target: Exclude<typeof host, "aarch64-apple-darwin">) {
 	const cache = maligatorCacheDirectory();
 	const download = pinnedZigDownload(process.platform, process.arch, cache)!;
 	installPinnedDownload(download, cache);
-	const { zigTarget, zigCpu } = prebuiltRuntimeTarget(target);
+	const { zigTarget, zigCpu } = runtimeTarget(target);
 	const compiler = (driver: string) =>
 		`${download.executable} ${driver} -target ${zigTarget} ${zigCpu}`;
 	return { ASM: compiler("cc"), CC: compiler("cc"), CXX: compiler("c++") };

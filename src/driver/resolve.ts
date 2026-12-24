@@ -12,7 +12,7 @@ import type { RequestAliases } from "../compiler/request-aliases.ts";
 import { spelledIn } from "../compiler/source.ts";
 
 /** A symbolic link a resolution followed, with the target text it held. */
-export interface SymbolicLink {
+interface SymbolicLink {
 	readonly path: string;
 	readonly target: string;
 }

@@ -14,8 +14,8 @@ import { describe, expect, it } from "vitest";
 import { BUILD_CONFIG_NAME } from "../src/cli-init.ts";
 import { CliUsageError, MALIGATOR_VERSION, parseCliArgs } from "../src/cli.ts";
 import { PACK_ABI_VERSION } from "../src/compiler/abi.ts";
-import { PACK_MANIFEST_SCHEMA } from "../src/driver/pack.ts";
-import { PINNED_ZIG_VERSION, pinnedZigDownload } from "../src/toolchain-fetch.ts";
+import { PACK_MANIFEST_SCHEMA, PACK_TARGETS } from "../src/driver/pack.ts";
+import { pinnedZigDownload } from "../src/toolchain-fetch.ts";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
 const cliEntry = path.join(repoRoot, "src/index.ts");
@@ -380,6 +380,23 @@ describe("command shell", () => {
 		}
 	});
 
+	it("names the targets to choose from when a build asks for another", () => {
+		const directory = tmpdir();
+		try {
+			writeFileSync(path.join(directory, "entry.mjs"), "");
+			const result = invokeCli(
+				["build", "entry.mjs", "--target", "riscv64gc-unknown-linux-gnu"],
+				directory,
+			);
+			expect(result.status).toBe(1);
+			expect(result.stderr).toBe(
+				`error: unknown build target 'riscv64gc-unknown-linux-gnu'; pass --target with one of ${PACK_TARGETS.join(", ")}\n`,
+			);
+		} finally {
+			rmSync(directory, { recursive: true, force: true });
+		}
+	});
+
 	it("reports a runtime pack that MALIGATOR_RUNTIME_PACK names but that does not exist", () => {
 		const dir = tmpdir();
 		try {
@@ -461,7 +478,7 @@ describe("command shell", () => {
 		expect(result.stdout).not.toContain("managed");
 	});
 
-	it("reports the pending production Zig download and the pinned Rust to install", () => {
+	it("reports the Rustup commands that install the pinned Rust", () => {
 		const directory = tmpdir();
 		const pinnedRust = /^channel = "([^"]+)"$/m.exec(
 			readFileSync(path.join(repoRoot, "runtime/rust/rust-toolchain.toml"), "utf8"),
@@ -472,9 +489,6 @@ describe("command shell", () => {
 				MALIGATOR_CACHE_DIR: directory,
 			});
 			expect(result.status).toBe(1);
-			expect(result.stdout).toContain(
-				`Production builds will download Zig ${PINNED_ZIG_VERSION} from`,
-			);
 			expect(result.stdout).toContain("Install Rustup");
 			expect(result.stdout).toContain(
 				`rustup toolchain install ${pinnedRust} --profile minimal`,
@@ -484,17 +498,16 @@ describe("command shell", () => {
 		}
 	});
 
-	it("reports that a build for another machine will download Zig", () => {
+	it("names the command that downloads Zig when a Linux build has none", () => {
 		const directory = tmpdir();
-		const target = `${process.arch === "x64" ? "aarch64" : "x86_64"}-unknown-linux-gnu`;
 		try {
-			const result = invokeCli(["doctor", "--target", target], directory, {
-				PATH: directory,
-				MALIGATOR_CACHE_DIR: directory,
-			});
-			expect(result.stdout).toContain(
-				`Builds for ${target} will download Zig ${PINNED_ZIG_VERSION} from`,
+			const result = invokeCli(
+				["doctor", "--target", "x86_64-unknown-linux-gnu"],
+				directory,
+				{ PATH: directory, MALIGATOR_CACHE_DIR: directory },
 			);
+			expect(result.status).toBe(1);
+			expect(result.stdout).toContain("Download the pinned Zig: maligator ffi setup");
 		} finally {
 			rmSync(directory, { recursive: true, force: true });
 		}

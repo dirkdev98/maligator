@@ -14,14 +14,12 @@ describe("sanitizer runner", () => {
 		const environment = sanitizerTestEnvironment("darwin", {
 			MAL_ASAN: "1",
 			MAL_TSAN: "1",
-			MAL_GMALLOC: "1",
 			DYLD_INSERT_LIBRARIES: "/usr/lib/libgmalloc.dylib:/fictional/helper.dylib",
 		});
 		expect(environment).toMatchObject({
 			MAL_ASAN: "0",
 			MAL_UBSAN: "1",
 			MAL_TSAN: "0",
-			MAL_GMALLOC: "0",
 			DYLD_INSERT_LIBRARIES: "/fictional/helper.dylib",
 		});
 	});

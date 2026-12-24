@@ -66,7 +66,6 @@ it.each([
 			name,
 			outDir,
 			production: true,
-			toolchainBridge: false,
 			config: resolveBuildConfig({ engine: { eval: false, realms: false } }),
 		});
 		expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);

@@ -9,7 +9,7 @@ import { toolArguments } from "../toolchain.ts";
  * which the pack compiles itself: the C++ runtime, libunwind and compiler-rt archives,
  * the glibc link stubs, and the flags that select the loader and the executable's form.
  */
-export interface GlibcLink {
+interface GlibcLink {
 	/**
 	 * In link order, since the first definition wins: compiler-rt comes after glibc and
 	 * has its own `exp` and `memcpy`, which are less exact and slower.
@@ -18,7 +18,7 @@ export interface GlibcLink {
 	readonly flags: ReadonlyArray<string>;
 }
 
-export interface GlibcLibrary {
+interface GlibcLibrary {
 	readonly file: string;
 	/** A glibc link stub, for `--as-needed`: only one a definition comes from is loaded. */
 	readonly shared: boolean;

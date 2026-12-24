@@ -6,21 +6,7 @@ import { CompilerUnavailableError } from "./compiler-unavailable.ts";
 import { toolArguments } from "./toolchain.ts";
 import type { WasmToolchain } from "./toolchain.ts";
 
-export const WASM_ABI_VERSION = 1;
-export const WASM_EXPORTS = [
-	"mal_wasm_abi_version",
-	"mal_wasm_init",
-	"mal_wasm_call",
-	"mal_wasm_output_length",
-	"mal_wasm_status",
-	"mal_wasm_collection_count",
-	"mal_wasm_release",
-	"mal_wasm_dispose",
-	"malloc",
-	"free",
-];
-
-export interface WasmBuildOptions {
+interface WasmBuildOptions {
 	root: string;
 	entry: string;
 	config: ResolvedBuildConfig;
@@ -38,20 +24,6 @@ export function assertWasmEngineConfig(config: ResolvedBuildConfig): void {
 		throw new Error(
 			"The Wasm reactor supports the synchronous engine with eval, realms, Intl and Temporal disabled",
 		);
-	}
-}
-
-export function validateWasmModule(bytes: Uint8Array): void {
-	const module = new WebAssembly.Module(bytes as Uint8Array<ArrayBuffer>);
-	const exportNames = new Set(
-		WebAssembly.Module.exports(module).map((item) => item.name),
-	);
-	for (const name of ["memory", ...WASM_EXPORTS]) {
-		if (!exportNames.has(name)) throw new Error(`Wasm reactor is missing export ${name}`);
-	}
-	for (const item of WebAssembly.Module.imports(module)) {
-		if (item.module !== "wasi_snapshot_preview1" || item.kind !== "function")
-			throw new Error(`Unexpected Wasm import: ${item.module}.${item.name}`);
 	}
 }
 

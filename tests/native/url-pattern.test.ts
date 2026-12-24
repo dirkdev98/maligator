@@ -47,7 +47,6 @@ it("formats a legacy URL object when format is the only named import", () => {
 			mainFile: HOST_MAIN,
 			name: "node-url-format",
 			production: true,
-			toolchainBridge: false,
 			config: resolveBuildConfig({
 				engine: {
 					primordials: "locked",

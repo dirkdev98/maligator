@@ -68,7 +68,6 @@ it("dispatches the intrinsic returned by a collection method getter", () => {
 		name: "collection-method-getter",
 		outDir,
 		mainFile: HOST_MAIN,
-		toolchainBridge: false,
 		production: true,
 		config: resolveBuildConfig({}),
 	});

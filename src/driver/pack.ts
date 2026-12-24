@@ -3,8 +3,8 @@ import { readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
 import type { SanitizerMode } from "../build-flags.ts";
 import { PACK_ABI_VERSION } from "../compiler/abi.ts";
-import { prebuiltRuntimeTarget } from "../prebuilt-runtime.ts";
 import { DamagedPackError } from "../runtime-package.ts";
+import { runtimeTarget } from "../runtime-target.ts";
 import {
 	fileIdentity,
 	readWithIdentity,
@@ -14,7 +14,7 @@ import {
 import type { FileIdentity, Store } from "../store/store.ts";
 
 /** The targets a runtime pack can be prepared for, named by their Rust target triple. */
-export const LINUX_PACK_TARGETS = [
+const LINUX_PACK_TARGETS = [
 	"x86_64-unknown-linux-gnu",
 	"aarch64-unknown-linux-gnu",
 ] as const;
@@ -30,7 +30,7 @@ export function linuxPackBaseline(target: LinuxPackTarget): {
 	glibc: string;
 	cpu: string;
 } {
-	const { abi, clangCpu } = prebuiltRuntimeTarget(target);
+	const { abi, clangCpu } = runtimeTarget(target);
 	return {
 		glibc: abi.slice("glibc.".length),
 		cpu: clangCpu.replace(/^-(?:march|mcpu)=/, ""),
@@ -118,7 +118,7 @@ export interface RuntimeCompilerComponent {
 	readonly sourceBuiltins: ReadonlyArray<PreparedSourceBuiltin>;
 }
 
-export interface PreparedSourceBuiltin {
+interface PreparedSourceBuiltin {
 	readonly id: string;
 	readonly sha256: string;
 	readonly installers: ReadonlyArray<string>;
@@ -153,7 +153,7 @@ export type ResolvedPack<Manifest extends PackManifest> = Omit<
 };
 
 export type DarwinPack = ResolvedPack<DarwinPackManifest>;
-export type LinuxPack<Target extends LinuxPackTarget = LinuxPackTarget> = ResolvedPack<
+type LinuxPack<Target extends LinuxPackTarget = LinuxPackTarget> = ResolvedPack<
 	LinuxPackManifest<Target>
 >;
 export type RuntimePack =
@@ -161,14 +161,14 @@ export type RuntimePack =
 	| LinuxPack<"x86_64-unknown-linux-gnu">
 	| LinuxPack<"aarch64-unknown-linux-gnu">;
 
-export type PackCounter = "packFilesVerified" | "packBytesVerified" | "packFilesTrusted";
+type PackCounter = "packFilesVerified" | "packBytesVerified" | "packFilesTrusted";
 
 /**
  * Where `readPack` keeps the identities of the pack files whose bytes it verified,
  * so that a later build trusts a file that has not been written since instead of
  * hashing it again, as the store's own `unchangedSince` rule allows.
  */
-export interface PackTrust {
+interface PackTrust {
 	readonly store: Store;
 	count?(counter: PackCounter, amount: number): void;
 }

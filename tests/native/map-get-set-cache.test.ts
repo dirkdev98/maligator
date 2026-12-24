@@ -74,7 +74,6 @@ it("reads the current value of repeated mixed keys after overwrites and deletes"
 		name: "map-hinted-reads",
 		outDir,
 		mainFile: HOST_MAIN,
-		toolchainBridge: false,
 		production: true,
 		config: resolveBuildConfig({}),
 	});

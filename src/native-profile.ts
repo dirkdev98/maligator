@@ -136,7 +136,6 @@ function convertProfile(
 				context,
 				profdata.path,
 				toolArguments(profdata, ["merge", "-o", indexed, source]),
-				{ verbose: false },
 			);
 			runNativeCommand(
 				context,
@@ -148,7 +147,6 @@ function convertProfile(
 					"-o",
 					path.join(directory, "probe.o"),
 				]),
-				{ verbose: false },
 			);
 		} catch (error) {
 			const reason = path.join(directory, UNUSABLE_OUTPUT);
@@ -321,7 +319,7 @@ export function withoutUnreachedFunctions(
 	return functions.filter(({ name }) => names.has(name));
 }
 
-export interface ProfileFit {
+interface ProfileFit {
 	/** Functions that compile with counts. */
 	readonly trained: number;
 	/** Functions training never reached. */

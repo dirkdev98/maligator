@@ -342,7 +342,7 @@ export function selectInstallers(
 }
 
 /** The symbol of an installer's row, in Mach-O form, as `elfSymbol` expects it. */
-export function installerSymbol(name: string): string {
+function installerSymbol(name: string): string {
 	return `_mal_poc_installer_${name}`;
 }
 

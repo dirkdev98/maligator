@@ -211,7 +211,6 @@ describe("pooled suspendable-frame support", () => {
 			fixture,
 			name: "generator-delegated-snapshot",
 			mainFile: HOST_MAIN,
-			toolchainBridge: false,
 			production: true,
 			config: resolveBuildConfig({ engine: { primordials: "mutable" } }),
 			outDir,
@@ -298,7 +297,6 @@ it("settles queued requests and collects abandoned compact async generators unde
 		fixture,
 		name: "async-generator-snapshot",
 		mainFile: HOST_MAIN,
-		toolchainBridge: false,
 		production: true,
 		outDir,
 	});

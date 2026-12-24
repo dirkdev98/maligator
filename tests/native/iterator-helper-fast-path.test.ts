@@ -48,7 +48,6 @@ it("keeps the selected generator helpers and their closing protocol", () => {
 		outDir,
 		config: resolveBuildConfig({ engine: { eval: false, realms: false } }),
 		production: true,
-		toolchainBridge: false,
 	});
 	expect(runToStdout(binary, { env: STRESS_ENV })).toBe("6,true\n");
 }, 120_000);
@@ -60,7 +59,6 @@ it("discards the intrinsic generator return result when closing a loop", () => {
 		fixture,
 		name: "generator-iterator-close",
 		mainFile: HOST_MAIN,
-		toolchainBridge: false,
 		outDir,
 		production: true,
 		config: resolveBuildConfig({ engine: { primordials: "mutable" } }),

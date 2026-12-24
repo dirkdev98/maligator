@@ -5,7 +5,7 @@ import { sanitizerMode } from "../build-flags.ts";
 import { reserveZigLocalCache } from "../cache-management.ts";
 import { maligatorCacheDirectory } from "../cache-root.ts";
 import type { PackTarget } from "../driver/pack.ts";
-import { linuxCompilerArguments, RELEASE_MACOS_VERSION } from "../prebuilt-runtime.ts";
+import { linuxCompilerArguments, RELEASE_MACOS_VERSION } from "../runtime-target.ts";
 import { PINNED_ZIG_VERSION, pinnedZigDownload } from "../toolchain-fetch.ts";
 import {
 	APPLE_TOOL_SELECTION,

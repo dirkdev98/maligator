@@ -1,9 +1,7 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { COMPILER_UNAVAILABLE } from "../../src/compiler-unavailable.ts";
 import { buildWptTest, runWptTest } from "../wpt/execute.ts";
 import { parseWptMetadata } from "../wpt/harness.ts";
 import type { WptExecutionKey, WptManifestEntry, WptPinnedTest } from "../wpt/harness.ts";
@@ -112,16 +110,5 @@ describe("WPT runner", () => {
 			status: "ERROR",
 			message: expect.stringContaining("/fetch/api/resources/unknown.py") as string,
 		});
-	});
-
-	it("rejects the wire backend, which has no product", () => {
-		const { status, stderr } = spawnSync(
-			process.execPath,
-			["scripts/wpt.ts", "--test", "url/url-tojson.any.js", "--backend", "wire"],
-			{ encoding: "utf8" },
-		);
-
-		expect(status).not.toBe(0);
-		expect(stderr).toContain(COMPILER_UNAVAILABLE);
 	});
 });

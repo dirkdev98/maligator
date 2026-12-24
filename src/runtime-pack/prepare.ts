@@ -83,18 +83,18 @@ import type {
 	ProfiledFunction,
 } from "../native-profile.ts";
 import {
-	linuxCompilerArguments,
-	PREBUILT_RUNTIME_CC_FLAGS,
-	prebuiltRuntimeTarget,
-	RELEASE_MACOS_VERSION,
-} from "../prebuilt-runtime.ts";
-import {
 	ensureNativeArtifacts,
 	runtimeHeaderHash,
 	runtimeProfiledFunctions,
 } from "../runtime-build.ts";
 import type { NativeArtifacts } from "../runtime-build.ts";
-import { PINNED_ZIG_VERSION, pinnedZigDownload } from "../toolchain-fetch.ts";
+import {
+	linuxCompilerArguments,
+	RELEASE_MACOS_VERSION,
+	runtimeTarget,
+	ZIG_CC_FLAGS,
+} from "../runtime-target.ts";
+import { PINNED_ZIG_VERSION } from "../toolchain-fetch.ts";
 import { requireToolchain, toolArguments } from "../toolchain.ts";
 import type { ToolExecutable, Toolchain } from "../toolchain.ts";
 import { archiveMembers } from "./archive.ts";
@@ -137,7 +137,7 @@ const DARWIN_PACK_LINK_FLAGS = ["-S", "-fixup_chains", "-Z"];
 interface PreparedLinuxManifest extends LinuxPackManifest, PreparedPackMetadata {}
 
 export type RuntimePack = ResolvedPack<PreparedDarwinManifest>;
-export type LinuxRuntimePack = ResolvedPack<PreparedLinuxManifest>;
+type LinuxRuntimePack = ResolvedPack<PreparedLinuxManifest>;
 
 export interface PreparePackOptions {
 	/** Directory holding one subdirectory per pack identity. */
@@ -168,7 +168,7 @@ export interface PreparePackOptions {
 	readonly onBuildPhase?: NativeBuildContextOptions["onBuildPhase"];
 }
 
-export interface PackTraining {
+interface PackTraining {
 	/** Every function of the pack's C, also those that no program links. */
 	readonly functions: ReadonlyArray<ProfiledFunction>;
 	/** Reads the counts that programs linked with the pack write. */
@@ -404,7 +404,7 @@ function packEnvironment(
 	// Full LTO generates the whole Rust archive in one codegen unit on one core, the
 	// longest step of a cold pack. Thin LTO spreads it over the build jobs. Cargo reads
 	// these release-profile overrides, and they key the archive like any
-	// CARGO_PROFILE_ variable; the shipped release runtime keeps the manifest's full LTO.
+	// CARGO_PROFILE_ variable.
 	environment.CARGO_PROFILE_RELEASE_LTO ??= "thin";
 	environment.CARGO_PROFILE_RELEASE_CODEGEN_UNITS ??= "8";
 	return environment;
@@ -461,7 +461,6 @@ function copyStripped(
 		const options = {
 			cwd: scratch,
 			env: { ...context.environment, ZERO_AR_DATE: "1" },
-			verbose: false,
 		};
 		runNativeCommand(
 			context,
@@ -801,7 +800,6 @@ function packFunctions(
 					output,
 				]),
 			})),
-			{ verbose: false },
 		);
 		return [
 			...runtimeProfiledFunctions(context),
@@ -1083,7 +1081,6 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 		runtimeDirectory,
 		environment,
 		features: {
-			evalEnabled: false,
 			profileEnabled: options.profileEnabled,
 			realmsEnabled: options.realmsEnabled === true,
 			primordialsLocked: packPrimordials(options) === "locked",
@@ -1094,7 +1091,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 	const minimumOs = RELEASE_MACOS_VERSION;
 	const compileArguments = [
 		"-std=c2x",
-		...ccExtraFlags(context.plan, environment, "darwin"),
+		...ccExtraFlags(environment, "darwin"),
 		...context.features.cDefines,
 		...(options.test262 ? ["-DMAL_POC_TEST262=1"] : []),
 		`-mmacosx-version-min=${minimumOs}`,
@@ -1345,7 +1342,7 @@ function linuxRuntimeFlags(
 }
 
 /**
- * The cross toolchain of the release runtime archives for `target`: Zig's versioned
+ * The cross toolchain of the runtime archives for `target`: Zig's versioned
  * glibc target and baseline CPU, and Zig's Clang for the already preprocessed units,
  * since Clang rejects Zig's target syntax.
  */
@@ -1358,21 +1355,13 @@ function linuxToolchain(
 	runtimeObjectCompiler: Toolchain["tools"]["cc"];
 	linkCompiler: Toolchain["tools"]["cc"];
 } {
-	// A Zig on PATH may be another release than the one the runtime archives pin.
-	const pinnedZig = pinnedZigDownload(
-		process.platform,
-		process.arch,
-		maligatorCacheDirectory(undefined, environment),
-	)?.executable;
-	if (!environment.ZIG && pinnedZig !== undefined && existsSync(pinnedZig))
-		environment.ZIG = pinnedZig;
-	const release = prebuiltRuntimeTarget(target);
+	const release = runtimeTarget(target);
 	const base = requireToolchain({
 		target,
 		env: environment,
 		rustDir: path.join(runtimeDirectory, "rust"),
 		cacheDirectory: maligatorCacheDirectory(undefined, environment),
-		prebuiltRustTarget: preparedRuntime ? target : undefined,
+		buildsRuntime: !preparedRuntime,
 	});
 	if (base.tools.zig?.version !== PINNED_ZIG_VERSION)
 		throw new Error(
@@ -1388,7 +1377,7 @@ function linuxToolchain(
 		"-target",
 		release.clangTarget,
 		release.clangCpu,
-		...PREBUILT_RUNTIME_CC_FLAGS,
+		...ZIG_CC_FLAGS,
 	];
 	return {
 		toolchain: {
@@ -1418,8 +1407,8 @@ function linuxToolchain(
 
 /**
  * Prepares the Linux pack from the current checkout, or reuses the one whose
- * identity matches. Every object compiles like the release runtime archives, for the
- * release's glibc and baseline CPU, on any host the pinned Zig runs on. The C++
+ * identity matches. Every object compiles for the release's glibc and baseline CPU, on
+ * any host the pinned Zig runs on. The C++
  * runtime, compiler-rt and glibc stubs are the ones Zig's driver links, copied into the
  * pack, so linking needs only `ld.lld`.
  */
@@ -1458,7 +1447,6 @@ export function prepareLinuxPack(
 		toolchain,
 		runtimeObjectCompiler,
 		features: {
-			evalEnabled: false,
 			profileEnabled: options.profileEnabled,
 			realmsEnabled: options.realmsEnabled === true,
 			primordialsLocked: packPrimordials(options) === "locked",
@@ -1468,7 +1456,7 @@ export function prepareLinuxPack(
 	});
 	const compileArguments = [
 		"-std=c2x",
-		...ccExtraFlags(context.plan, environment, "linux"),
+		...ccExtraFlags(environment, "linux"),
 		...context.features.cDefines,
 		...(options.test262 ? ["-DMAL_POC_TEST262=1"] : []),
 		`-ffile-prefix-map=${repositoryRoot}=.`,
@@ -1720,7 +1708,6 @@ export function compilePackEntry(
 		runtimeDirectory,
 		environment,
 		features: {
-			evalEnabled: false,
 			profileEnabled: pack.profileEnabled,
 			realmsEnabled: pack.realmsEnabled === true,
 			primordialsLocked: pack.primordials !== "mutable",
@@ -1730,7 +1717,7 @@ export function compilePackEntry(
 			: requireToolchain({
 					env: environment,
 					cacheDirectory: maligatorCacheDirectory(undefined, environment),
-					prebuiltRustTarget: pack.target,
+					buildsRuntime: false,
 				}),
 	});
 	const { cc } = context.toolchain.tools;
@@ -1739,7 +1726,6 @@ export function compilePackEntry(
 		toolArguments(cc, [
 			"-std=c2x",
 			...ccExtraFlags(
-				context.plan,
 				context.environment,
 				context.toolchain.platform ?? process.platform,
 			),

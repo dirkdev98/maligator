@@ -41,7 +41,7 @@ export interface ImageSection {
 	readonly segmentIndex: number;
 }
 
-export interface FileRange {
+interface FileRange {
 	readonly offset: number;
 	readonly size: number;
 }
@@ -215,7 +215,7 @@ export interface DefinedSymbol {
 	readonly index: number;
 }
 
-export interface ImageSymbols {
+interface ImageSymbols {
 	/** Defined external symbols by name. */
 	readonly defined: Map<string, DefinedSymbol>;
 	/** Sorted, unique start addresses of every symbol defined in `__TEXT,__text`. */

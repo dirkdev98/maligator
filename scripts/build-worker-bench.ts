@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "n
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import type * as Configuration from "../src/build-config.ts";
+import type * as NativeContext from "../src/native-build-context.ts";
 import type * as Harness from "../src/test-harness.ts";
 
 const [sourceArgument, outputArgument] = process.argv.slice(2);
@@ -56,6 +57,9 @@ const harness = (await import(
 const configuration = (await import(
 	pathToFileURL(path.join(root, "src/build-config.ts")).href
 )) as typeof Configuration;
+const nativeContext = (await import(
+	pathToFileURL(path.join(root, "src/native-build-context.ts")).href
+)) as typeof NativeContext;
 const config = configuration.resolveBuildConfig({
 	engine: { primordials: "locked" },
 });
@@ -79,6 +83,12 @@ for (const name of [
 		production: true,
 		...(name === "gc-process" ? { mainFile: path.join(benchmarks, "gc-process.c") } : {}),
 	});
+	const pack = JSON.parse(readFileSync(build.pack, "utf8")) as Record<string, unknown>;
+	const target = String(pack.target);
+	// The tools that compiled the pack: the host's for its own macOS, else pinned Zig's.
+	const { toolchain, environmentFingerprint } = nativeContext.resolveNativeBuildContext({
+		target: target === "aarch64-apple-darwin" ? undefined : target,
+	});
 	const identity = {
 		binaryPath: build.binaryPath,
 		buildMs: performance.now() - before,
@@ -87,11 +97,22 @@ for (const name of [
 		sourceDigest: source.digest,
 		inputs,
 		config,
-		toolchain: build.context.toolchain.fingerprint,
-		target: build.context.toolchain.target,
-		features: build.context.features,
-		environmentFingerprint: build.context.environmentFingerprint,
-		plan: build.context.plan,
+		mode: "production",
+		toolchain: toolchain.fingerprint,
+		environmentFingerprint,
+		target,
+		packIdentity: pack.identity,
+		runtime: {
+			sanitizer: pack.sanitizer,
+			perfStats: pack.perfStats,
+			primordials: pack.primordials,
+			realmsEnabled: pack.realmsEnabled,
+			minimumOs: pack.minimumOs,
+			sdk: pack.sdk,
+			glibc: pack.glibc,
+			cpu: pack.cpu,
+			linkArgs: pack.linkArgs,
+		},
 	};
 	writeFileSync(
 		path.join(output, `${name}.json`),

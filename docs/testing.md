@@ -394,7 +394,7 @@ resolves them either way, and staging a pack from warm libraries takes seconds.
 Unlike the native lines, the Linux job also caches the pinned Zig and Zig's global
 cache, which holds the glibc stubs, C++ runtime and compiler-rt that Zig's driver
 builds for the pack's link. That entry is keyed on `src/toolchain-fetch.ts`, which pins
-Zig, and `src/prebuilt-runtime.ts`, which sets the target and flags of those builds. A
+Zig, and `src/runtime-target.ts`, which sets the target and flags of those builds. A
 change to the latter starts from the previous entry of the same Zig release.
 
 ## Worker budgets
@@ -728,8 +728,8 @@ installed CLI builds.
 
 Commands have deadlines, and their arguments, exit and output go to
 `.cache/selfhost-cli/<pid>`. While working on one of the checks, pass
-`-- --cli /absolute/path/maligator` to use an installation that is already built; its
-`runtime-libraries` directory has to be beside `bin`, and the caller knows which source
+`-- --cli /absolute/path/maligator` to use an installation that is already built. The
+host's runtime package has to be in its `node_modules`, and the caller knows which source
 produced it.
 
 ## Diagnostic artifacts

@@ -101,7 +101,7 @@ export async function prepareNativeFfi(
 			},
 		]),
 	);
-	const flags = ["-std=c2x", ...ccExtraFlags(undefined, environment, platform), "-fPIC"];
+	const flags = ["-std=c2x", ...ccExtraFlags(environment, platform), "-fPIC"];
 	// The ELF link names glibc's versioned stubs directly. Reuse those inputs
 	// when a contract names the same system library by its unversioned -l name.
 	const systemLibraries = new Set(

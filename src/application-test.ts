@@ -30,7 +30,6 @@ import {
 import type { CacheArtifactScope } from "./cache-management.ts";
 import { maligatorBuildDirectory, maligatorCacheDirectory } from "./cache-root.ts";
 import type { TestCommand } from "./cli.ts";
-import { CompilerUnavailableError } from "./compiler-unavailable.ts";
 import type { BuildOptions, BuildSession } from "./driver/build.ts";
 import { executionTarget, resolveExecution } from "./platform/execution.ts";
 import {
@@ -474,8 +473,6 @@ export async function runApplicationTests(request: TestRequest): Promise<number>
 						return true;
 					} catch (error) {
 						if (controller.signal.aborted) return false;
-						// No edit makes the request supported, so waiting for one is pointless.
-						if (error instanceof CompilerUnavailableError) throw error;
 						if (error instanceof ApplicationBuildError && error.diagnostics.length > 0)
 							for (const diagnostic of error.diagnostics) report(diagnostic);
 						else

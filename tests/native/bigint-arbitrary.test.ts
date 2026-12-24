@@ -31,7 +31,6 @@ it("constructs BigInts through a DataView accessor in a closed application", () 
 		name: "data-view-bigint",
 		outDir,
 		production: true,
-		toolchainBridge: false,
 		evalEnabled: false,
 		realmsEnabled: false,
 	});

@@ -20,12 +20,11 @@ import {
 import type { CacheArtifactScope } from "./cache-management.ts";
 import { maligatorCacheDirectory } from "./cache-root.ts";
 import type { DevCommand } from "./cli.ts";
-import { CompilerUnavailableError } from "./compiler-unavailable.ts";
 import type { BuildOptions } from "./driver/build.ts";
 import { FfiInputs } from "./ffi/inputs.ts";
 import { atProcessEnd } from "./process-scratch.ts";
 
-export interface DevelopmentRequest extends Omit<ApplicationBuildContext, "config"> {
+interface DevelopmentRequest extends Omit<ApplicationBuildContext, "config"> {
 	readonly command: DevCommand;
 	/** Loads the project's config, which runs one that computes its value. */
 	readonly loadConfig: (
@@ -228,9 +227,6 @@ export async function superviseDevelopment(request: DevelopmentRequest): Promise
 					} catch (error) {
 						releaseCacheArtifactScope(scope);
 						if (signal.aborted) return false;
-						// Only another config could make the request supported.
-						if (error instanceof CompilerUnavailableError && application === undefined)
-							throw error;
 						failed = true;
 						status(number, "build failed");
 						if (error instanceof ApplicationBuildError && error.diagnostics.length > 0) {

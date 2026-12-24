@@ -4,14 +4,10 @@ import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
 	BuildConfigError,
-	buildConfigCacheSuffix,
-	buildDerivationFromConfig,
-	intlCargoFeatures,
 	loadBuildConfig,
 	resolveBuildConfig,
 	resolveOutputName,
 } from "../src/build-config.ts";
-import type { MaligatorBuildConfig } from "../src/build-config.ts";
 import { normalizeNativeFeatures } from "../src/build-flags.ts";
 import { literalDefinitionHost } from "./helpers/definition-host.ts";
 
@@ -67,10 +63,6 @@ describe("resolveBuildConfig defaults", () => {
 	it("allows conformance builds to opt into mutable primordials", () => {
 		const config = resolveBuildConfig({ engine: { primordials: "mutable" } });
 		expect(config.engine.primordials).toBe("mutable");
-		expect(buildDerivationFromConfig(config).features.primordialsLocked).toBe(false);
-		expect(buildDerivationFromConfig(config).features.cDefines).toContain(
-			"-DMAL_PRIMORDIALS_LOCKED=0",
-		);
 	});
 });
 
@@ -281,156 +273,17 @@ describe("resolveOutputName", () => {
 	);
 });
 
-describe("intl feature → cargo features", () => {
-	const config = (intl: object) => resolveBuildConfig({ engine: { intl } });
-
-	it("Intl off → no cargo features", () => {
-		expect(intlCargoFeatures(config({ enabled: false }))).toEqual([]);
-	});
-
-	it("all services (empty features) → default intl-full", () => {
-		expect(intlCargoFeatures(config({ enabled: true }))).toEqual([]); // empty → cargo default (intl-full)
-	});
-
-	it("subset → per-service cargo features", () => {
-		const subset = config({ enabled: true, features: ["number-format", "collator"] });
-		expect(intlCargoFeatures(subset).sort()).toEqual([
-			"intl-collator",
-			"intl-number-format",
-		]);
-	});
-
-	it("compiles the same C runtime for every Intl and Temporal policy", () => {
-		const engines: Array<NonNullable<MaligatorBuildConfig["engine"]>> = [
-			{},
-			{ temporal: true },
-			{ intl: { enabled: true } },
-			{ intl: { enabled: true, features: ["segmenter"] } },
-		];
-		const defines = engines.map(
-			(engine) =>
-				buildDerivationFromConfig(resolveBuildConfig({ engine })).features.cDefines,
-		);
-		expect(new Set(defines.map((entry) => JSON.stringify(entry))).size).toBe(1);
-	});
-
-	it("distinct feature sets get distinct output suffixes; all-services is canonical", () => {
-		const all = resolveBuildConfig({
-			engine: { eval: true, realms: true, temporal: true, intl: { enabled: true } },
-		});
-		const subset = resolveBuildConfig({
-			engine: { eval: true, intl: { enabled: true, features: ["number-format"] } },
-		});
-		expect(buildConfigCacheSuffix(all)).toBe(""); // canonical
-		expect(buildConfigCacheSuffix(subset)).toMatch(/^[0-9a-f]{8}$/);
-		expect(buildConfigCacheSuffix(subset)).not.toBe(buildConfigCacheSuffix(all));
-	});
+it("defaults realms OFF (product default), honors explicit true", () => {
+	expect(resolveBuildConfig({}).engine.realms).toBe(false);
+	expect(resolveBuildConfig({ engine: { realms: true } }).engine.realms).toBe(true);
 });
 
-describe("buildConfigCacheSuffix", () => {
-	it("is a stable non-empty hash for eval-off", () => {
-		const off = resolveBuildConfig({ engine: { eval: false } });
-		const suffix = buildConfigCacheSuffix(off);
-		expect(suffix).toMatch(/^[0-9a-f]{8}$/);
-		expect(buildConfigCacheSuffix(off)).toBe(suffix);
-	});
-
-	it("separates mutable and locked primordial artifacts", () => {
-		const locked = resolveBuildConfig({
-			engine: { eval: true, realms: true, temporal: true, intl: { enabled: true } },
-		});
-		const mutable = resolveBuildConfig({
-			engine: {
-				primordials: "mutable",
-				eval: true,
-				realms: true,
-				temporal: true,
-				intl: { enabled: true },
-			},
-		});
-		expect(buildConfigCacheSuffix(locked)).toBe("");
-		expect(buildConfigCacheSuffix(mutable)).toMatch(/^[0-9a-f]{8}$/);
-		expect(normalizeNativeFeatures({ primordialsLocked: false }).cDefines).toContain(
-			"-DMAL_PRIMORDIALS_LOCKED=0",
-		);
-	});
-
-	it("compile-check shares eval-off runtime features and cache identity", () => {
-		const off = resolveBuildConfig({ engine: { eval: false } });
-		const checked = resolveBuildConfig({ engine: { eval: "compile-check" } });
-		expect(buildDerivationFromConfig(checked).features.evalEnabled).toBe(false);
-		expect(buildDerivationFromConfig(checked).features).toEqual(
-			buildDerivationFromConfig(off).features,
-		);
-		expect(buildConfigCacheSuffix(checked)).toBe(buildConfigCacheSuffix(off));
-	});
-
-	it("regexp-off gets a distinct non-empty output suffix", () => {
-		const canonical = resolveBuildConfig({});
-		const noRegexp = resolveBuildConfig({ engine: { regexp: false } });
-		expect(buildConfigCacheSuffix(noRegexp)).toMatch(/^[0-9a-f]{8}$/);
-		expect(buildConfigCacheSuffix(noRegexp)).not.toBe(buildConfigCacheSuffix(canonical));
-	});
-
-	it("Temporal-off gets a distinct non-empty output suffix", () => {
-		const canonical = resolveBuildConfig({
-			engine: { eval: true, realms: true, temporal: true, intl: { enabled: true } },
-		});
-		const noTemporal = resolveBuildConfig({
-			engine: { eval: true, realms: true, temporal: false, intl: { enabled: true } },
-		});
-		expect(buildDerivationFromConfig(noTemporal).features.temporalEnabled).toBe(false);
-		expect(buildDerivationFromConfig(canonical).features.temporalEnabled).toBe(true);
-		expect(buildConfigCacheSuffix(noTemporal)).not.toBe(
-			buildConfigCacheSuffix(canonical),
-		);
-	});
-});
-
-describe("host component derivation", () => {
-	it("links the web and Node components only for a program that uses the host", () => {
-		const config = resolveBuildConfig({});
-		const host = buildDerivationFromConfig(config).features.cargoFeatures;
-		expect(host).toEqual(expect.arrayContaining(["node-crypto", "tls", "url", "zlib"]));
-		const lean = buildDerivationFromConfig(config, { usesHost: false }).features
-			.cargoFeatures;
-		expect(
-			lean.filter((feature) => host.includes(feature) && feature !== "regexp"),
-		).toEqual([]);
-	});
-});
-
-describe("engine.realms build plumbing", () => {
-	const canonical = resolveBuildConfig({
-		engine: { eval: true, realms: true, temporal: true, intl: { enabled: true } },
-	});
-	const realmsOff = resolveBuildConfig({
-		engine: { eval: true, realms: false, intl: { enabled: true } },
-	});
-
-	it("defaults realms OFF (product default), honors explicit true", () => {
-		expect(resolveBuildConfig({}).engine.realms).toBe(false);
-		expect(resolveBuildConfig({ engine: { realms: true } }).engine.realms).toBe(true);
-	});
-
-	it("threads engine.realms into the build derivation", () => {
-		expect(buildDerivationFromConfig(canonical).features.realmsEnabled).toBe(true);
-		expect(buildDerivationFromConfig(realmsOff).features.realmsEnabled).toBe(false);
-	});
-
-	it("emits -DMAL_REALMS=0 only when realms is disabled", () => {
-		expect(normalizeNativeFeatures({ realmsEnabled: false }).cDefines).toContain(
-			"-DMAL_REALMS=0",
-		);
-		expect(normalizeNativeFeatures({ realmsEnabled: true }).cDefines).not.toContain(
-			"-DMAL_REALMS=0",
-		);
-		expect(normalizeNativeFeatures({}).cDefines).not.toContain("-DMAL_REALMS=0");
-	});
-
-	it("realms-on is canonical (C suffix ''); realms-off gets a distinct C hash", () => {
-		expect(buildConfigCacheSuffix(canonical)).toBe("");
-		expect(buildConfigCacheSuffix(realmsOff)).toMatch(/^[0-9a-f]{8}$/);
-		expect(buildConfigCacheSuffix(realmsOff)).not.toBe(buildConfigCacheSuffix(canonical));
-	});
+it("compiles a runtime variant of its own for realms and for mutable primordials", () => {
+	expect(normalizeNativeFeatures({}).cDefines).toEqual([]);
+	expect(normalizeNativeFeatures({ realmsEnabled: false }).cDefines).toEqual([
+		"-DMAL_REALMS=0",
+	]);
+	expect(normalizeNativeFeatures({ primordialsLocked: false }).cDefines).toEqual([
+		"-DMAL_PRIMORDIALS_LOCKED=0",
+	]);
 });

@@ -58,7 +58,7 @@ export function isPinned(symbol: string): boolean {
 }
 
 /** The module part of a family symbol, `_mal$<module>$<name>`: its owner. */
-export function ownerOf(symbol: string): string {
+function ownerOf(symbol: string): string {
 	const end = symbol.indexOf("$", 5);
 	return end < 0 ? symbol : symbol.slice(0, end);
 }
@@ -69,7 +69,7 @@ export interface TextMarker {
 	readonly object: Uint8Array;
 }
 
-export interface TextPlan {
+interface TextPlan {
 	/** Symbols in their required text order, markers included. */
 	readonly order: ReadonlyArray<string>;
 	/** Objects to link beside the program, each kept through dead stripping with `-u`. */

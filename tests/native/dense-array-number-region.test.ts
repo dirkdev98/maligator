@@ -25,7 +25,6 @@ describe("number loops over dense Arrays", () => {
 			outDir,
 			mainFile: HOST_MAIN,
 			production: true,
-			toolchainBridge: false,
 			config: resolveBuildConfig({}),
 		});
 		const expected = nodeReferenceOutput([fixture, "13"]);

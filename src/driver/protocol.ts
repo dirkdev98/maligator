@@ -107,7 +107,7 @@ export interface CompileRequest {
  * Emits families of a module resident on the same participant: ones a compile
  * request left pending, or ones the coordinator chose after reading the outline.
  */
-export interface EmitRequest {
+interface EmitRequest {
 	readonly type: "emit";
 	readonly job: number;
 	readonly moduleId: string;
@@ -186,7 +186,7 @@ interface EmittedArtifact {
 	readonly worker: number;
 }
 
-export interface NativeFamilyOutput extends EmittedArtifact {
+interface NativeFamilyOutput extends EmittedArtifact {
 	readonly kind: "native";
 	/** Digest of the unplaced `__text` bytes, before the linker applies relocations. */
 	readonly text: string;
@@ -194,7 +194,7 @@ export interface NativeFamilyOutput extends EmittedArtifact {
 	readonly relocations: number;
 }
 
-export interface PortableFamilyOutput extends EmittedArtifact {
+interface PortableFamilyOutput extends EmittedArtifact {
 	readonly kind: "portable";
 }
 

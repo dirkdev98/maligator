@@ -86,7 +86,7 @@ function runSystemTool(
 }
 
 /** Downloads a pinned file; callers check its digest before using it. */
-export type DownloadFile = (url: string, destination: string) => void;
+type DownloadFile = (url: string, destination: string) => void;
 
 export const downloadHttpsFile: DownloadFile = (url, destination) => {
 	runSystemTool("curl", [

@@ -60,7 +60,6 @@ it("serves a streamed response through the retained native body methods", () => 
 		outDir,
 		config: resolveBuildConfig({ engine: { eval: false, realms: false } }),
 		production: true,
-		toolchainBridge: false,
 	});
 	expect(runToStdout(binary, { env: STRESS_ENV })).toBe("200 ok\n");
 }, 120_000);
@@ -72,7 +71,6 @@ it("clones and consumes byte-backed responses", () => {
 		outDir,
 		config: resolveBuildConfig({ engine: { eval: false, realms: false } }),
 		production: true,
-		toolchainBridge: false,
 	});
 	expect(runToStdout(binary, { env: STRESS_ENV })).toBe("false,AB,true,TypeError,AB\n");
 }, 120_000);
@@ -84,7 +82,6 @@ it("a body getter materializes a consumed byte stream in the locked state", () =
 		outDir,
 		config: resolveBuildConfig({ engine: { eval: false, realms: false } }),
 		production: true,
-		toolchainBridge: false,
 	});
 	expect(runToStdout(binary, { env: STRESS_ENV })).toBe("AB,true\n");
 }, 120_000);
@@ -96,7 +93,6 @@ it("serializes JSON through a statically selected Response factory", () => {
 		outDir,
 		config: resolveBuildConfig({ engine: { eval: false, realms: false } }),
 		production: true,
-		toolchainBridge: false,
 	});
 	expect(runToStdout(binary, { env: STRESS_ENV })).toBe('{"value":"é"}\n');
 }, 120_000);
@@ -114,7 +110,6 @@ it.each([
 			name,
 			outDir,
 			production: true,
-			toolchainBridge: false,
 			config: resolveBuildConfig({ engine: { eval: false, realms: false } }),
 		});
 		expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
@@ -131,7 +126,6 @@ it("observes a body method replaced by a native timer callback", () => {
 			engine: { eval: false, realms: false, primordials: "locked" },
 		}),
 		production: true,
-		toolchainBridge: false,
 	});
 	expect(runToStdout(binary, { env: STRESS_ENV })).toBe("true\n");
 }, 120_000);

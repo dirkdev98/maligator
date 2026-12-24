@@ -7,7 +7,6 @@ import { projectAliases } from "./build-config-values.ts";
 import type { ResolvedBuildConfig } from "./build-config.ts";
 import { compilerStoreDirectory } from "./cache-root.ts";
 import { parseCliArgs } from "./cli.ts";
-import { CompilerUnavailableError } from "./compiler-unavailable.ts";
 import { formatDiagnostic, isCompileError } from "./compiler/diagnostics.ts";
 import { build } from "./driver/build.ts";
 import { PACK_TARGETS } from "./driver/pack.ts";
@@ -30,6 +29,7 @@ interface FixtureBuild {
 	preciseRoots?: boolean;
 	profileEnabled?: boolean;
 	production?: boolean;
+	linkMap?: string;
 	measure?: boolean;
 }
 
@@ -53,6 +53,7 @@ try {
 		preciseRoots,
 		profileEnabled,
 		production,
+		linkMap,
 		measure,
 	} = JSON.parse(readFileSync(0, "utf8")) as FixtureBuild;
 	if (product === "portable" && Object.keys(config.ffi).length !== 0)
@@ -60,8 +61,8 @@ try {
 	const host = nativeRustTarget(process.platform, process.arch);
 	const target = PACK_TARGETS.find((supported) => supported === host);
 	if (target === undefined)
-		throw new CompilerUnavailableError(
-			`native fixtures on ${process.platform} ${process.arch}`,
+		throw new Error(
+			`native fixtures need one of ${PACK_TARGETS.join(", ")} as their host, not ${process.platform} ${process.arch}`,
 		);
 	const projectRoot = process.cwd();
 	const installation = developmentInstallation(import.meta.dirname);
@@ -120,6 +121,7 @@ try {
 				: {}),
 		product,
 		...(preciseRoots ? { preciseRoots: true } : {}),
+		...(linkMap === undefined ? {} : { linkMap }),
 		primordials: config.engine.primordials,
 		realms: config.engine.realms,
 		engine: config.engine,

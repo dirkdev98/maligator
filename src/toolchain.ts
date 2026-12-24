@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { hash } from "node:crypto";
 import {
-	copyFileSync,
+	existsSync,
 	lstatSync,
 	mkdirSync,
 	mkdtempSync,
@@ -17,17 +17,11 @@ import * as path from "node:path";
 import { appleDeveloperDirectory } from "./apple-sdk.ts";
 import { reserveZigLocalCache } from "./cache-management.ts";
 import { maligatorCacheDirectory } from "./cache-root.ts";
-import { nativeBuildJobs } from "./native-command.ts";
-import {
-	installPinnedDownload,
-	pinnedZigDownload,
-	PINNED_ZIG_VERSION,
-} from "./toolchain-fetch.ts";
-import type { DownloadFile, PinnedDownload } from "./toolchain-fetch.ts";
+import { pinnedZigDownload } from "./toolchain-fetch.ts";
 
 const TOOLCHAIN_IDENTITY_SCHEMA = 2;
-const PROBE_CACHE_SCHEMA = 3;
-const INSPECTION_SCHEMA = 7;
+const PROBE_CACHE_SCHEMA = 4;
+const INSPECTION_SCHEMA = 8;
 /** The environment that selects tools or changes what they report. */
 const INSPECTION_ENVIRONMENT = [
 	"PATH",
@@ -44,22 +38,7 @@ const INSPECTION_ENVIRONMENT = [
 	"SDKROOT",
 ];
 const C2X_FLAGS = ["-std=c2x", "-Werror=implicit-function-declaration"];
-const LTO_FLAG_CANDIDATES = [["-flto=thin"], ["-flto"]];
 const CXX_LINK_CANDIDATES = [["-lc++"], ["-lstdc++"]];
-
-type ThinLtoLinker = "darwin" | "lld" | "plugin";
-
-/** Format the backend limit for the linker that accepted it in the ThinLTO probe. */
-export function thinLtoJobArgument(linker: ThinLtoLinker, jobs: number): string {
-	switch (linker) {
-		case "darwin":
-			return `-Wl,-mllvm,-threads=${jobs}`;
-		case "lld":
-			return `-Wl,--thinlto-jobs=${jobs}`;
-		case "plugin":
-			return `-Wl,-plugin-opt,jobs=${jobs}`;
-	}
-}
 
 function sectionGcLinkFlags(platform: NodeJS.Platform): Array<string> {
 	return platform === "darwin" ? ["-Wl,-dead_strip"] : ["-Wl,--gc-sections"];
@@ -74,7 +53,7 @@ export interface ToolExecutable {
 	installedDir?: string;
 }
 
-export interface ToolchainTools {
+interface ToolchainTools {
 	cc: ToolExecutable;
 	cxx?: ToolExecutable;
 	ar: ToolExecutable;
@@ -87,19 +66,10 @@ export interface ToolchainTools {
 	profdata?: ToolExecutable;
 }
 
-export interface ToolchainProbes {
+interface ToolchainProbes {
 	c2x: boolean;
-	lto: boolean;
-	ltoFlags: Array<string>;
-	thinLtoCache: ThinLtoLinker | null;
-	thinLtoJobs?: ThinLtoLinker;
-	strip: boolean;
 	cxxLink: boolean;
-	stripArgs: Array<string>;
 	cxxLinkArgs: Array<string>;
-	cxxStaticLinkArgs?: Array<string>;
-	linkerArgs?: Array<string>;
-	linkAllRustComponents?: boolean;
 	/**
 	 * Linker flags that drop unreferenced sections. The Rust archive carries every
 	 * feature, so each link relies on them to keep only what C code reaches.
@@ -107,7 +77,7 @@ export interface ToolchainProbes {
 	sectionGcLinkArgs: Array<string>;
 }
 
-export interface ToolchainIssue {
+interface ToolchainIssue {
 	tool: string;
 	message: string;
 	required: boolean;
@@ -117,7 +87,7 @@ export interface Toolchain {
 	tools: ToolchainTools;
 	target: string;
 	rustTarget: string;
-	/** Target operating system; defaults to the host for legacy callers. */
+	/** Target operating system; defaults to the host. */
 	platform?: NodeJS.Platform;
 	/** Whether the C/C++ stages are driven by Zig for an explicit target. */
 	cross?: boolean;
@@ -152,30 +122,21 @@ export interface ToolchainReport {
 	cacheHit: boolean;
 	issues: Array<ToolchainIssue>;
 	toolchain?: Toolchain;
-	production?: boolean;
-	prebuiltRust?: boolean;
-	zigDownload?: PinnedDownload;
 	/** The Rust release `rust-toolchain.toml` pins for the runtime's Rust sources. */
 	rustToolchain?: string;
 }
 
-export interface InspectToolchainOptions {
+interface InspectToolchainOptions {
 	rootDir?: string;
 	cacheDirectory?: string;
 	rustDir?: string;
 	env?: NodeJS.ProcessEnv;
 	platform?: NodeJS.Platform;
 	arch?: string;
-	needsCxx?: boolean;
+	/** Whether the toolchain builds the runtime, which takes C++ and Rust. Defaults to true. */
+	buildsRuntime?: boolean;
 	/** Rust target triple. Explicit targets are cross-built through Zig. */
 	target?: string;
-	/** A verified machine-code archive whose ABI must match the C driver. */
-	prebuiltRustTarget?: string;
-	zigFallback?: {
-		mode: "install" | "report";
-		fetch?: DownloadFile;
-		download?: PinnedDownload;
-	};
 }
 
 interface ZigCrossTarget {
@@ -203,9 +164,7 @@ const ZIG_CROSS_TARGETS: Record<string, Omit<ZigCrossTarget, "rustTarget">> = {
 	},
 };
 
-export const SUPPORTED_ZIG_CROSS_TARGETS = Object.freeze(
-	Object.keys(ZIG_CROSS_TARGETS).sort(),
-);
+const SUPPORTED_ZIG_CROSS_TARGETS = Object.freeze(Object.keys(ZIG_CROSS_TARGETS).sort());
 
 export function nativeRustTarget(
 	platform: NodeJS.Platform,
@@ -215,16 +174,6 @@ export function nativeRustTarget(
 		const target = ZIG_CROSS_TARGETS[triple]!;
 		return target.platform === platform && target.arch === arch;
 	});
-}
-
-export function compilerMatchesRustTarget(ccTarget: string, rustTarget: string): boolean {
-	const { arch, platform } = resolveZigCrossTarget(rustTarget);
-	const ccArch = ccTarget.split("-")[0];
-	if (arch === "arm64" ? ccArch !== "arm64" && ccArch !== "aarch64" : ccArch !== "x86_64")
-		return false;
-	return platform === "darwin"
-		? /-apple-(?:darwin|macos)/.test(ccTarget)
-		: /-linux-gnu$/.test(ccTarget);
 }
 
 export function resolveZigCrossTarget(rustTarget: string): ZigCrossTarget {
@@ -362,38 +311,19 @@ function isCachedProbes(value: unknown, fingerprint: string): value is CachedPro
 		cached.fingerprint === fingerprint &&
 		probes !== undefined &&
 		typeof probes.c2x === "boolean" &&
-		typeof probes.lto === "boolean" &&
-		Array.isArray(probes.ltoFlags) &&
-		probes.ltoFlags.every((item) => typeof item === "string") &&
-		(probes.thinLtoCache === null ||
-			probes.thinLtoCache === "darwin" ||
-			probes.thinLtoCache === "lld" ||
-			probes.thinLtoCache === "plugin") &&
-		(probes.thinLtoJobs === undefined ||
-			probes.thinLtoJobs === "darwin" ||
-			probes.thinLtoJobs === "lld" ||
-			probes.thinLtoJobs === "plugin") &&
-		typeof probes.strip === "boolean" &&
 		typeof probes.cxxLink === "boolean" &&
-		Array.isArray(probes.stripArgs) &&
-		probes.stripArgs.every((item) => typeof item === "string") &&
 		Array.isArray(probes.cxxLinkArgs) &&
 		probes.cxxLinkArgs.every((item) => typeof item === "string") &&
-		Array.isArray(probes.cxxStaticLinkArgs) &&
-		probes.cxxStaticLinkArgs.every((item) => typeof item === "string") &&
-		Array.isArray(probes.linkerArgs) &&
-		probes.linkerArgs.every((item) => typeof item === "string") &&
-		typeof probes.linkAllRustComponents === "boolean" &&
 		Array.isArray(probes.sectionGcLinkArgs) &&
 		probes.sectionGcLinkArgs.every((item) => typeof item === "string")
 	);
 }
 
-function requiredProbesPass(probes: ToolchainProbes, needsCxx: boolean): boolean {
-	return probes.c2x && (!needsCxx || probes.cxxLink);
+function requiredProbesPass(probes: ToolchainProbes, buildsRuntime: boolean): boolean {
+	return probes.c2x && (!buildsRuntime || probes.cxxLink);
 }
 
-export class ToolchainError extends Error {
+class ToolchainError extends Error {
 	report: ToolchainReport;
 
 	constructor(report: ToolchainReport, platform: NodeJS.Platform = process.platform) {
@@ -447,12 +377,12 @@ function resolveExecutable(
 	return undefined;
 }
 
-/** Resolve an executable from exactly the supplied PATH. */
 /** Major version from a clang `--version` banner; other compilers return undefined. */
 export function clangMajorVersion(banner: string): string | undefined {
 	return /\bclang version (\d+)/.exec(banner)?.[1];
 }
 
+/** Resolve an executable from exactly the supplied PATH. */
 export function resolvePathExecutable(
 	name: string,
 	searchPath = process.env.PATH ?? "",
@@ -561,17 +491,9 @@ function fingerprintFor(
 	platform: NodeJS.Platform,
 	arch: string,
 	cacheDirectory: string,
-	linkers: ReadonlyArray<{ path: string; argument: string }>,
 ): string {
 	const testedFlags = {
 		c2x: C2X_FLAGS,
-		lto: LTO_FLAG_CANDIDATES,
-		strip:
-			tools.strip?.args?.[0] === "objcopy"
-				? [["-s"]]
-				: platform === "darwin"
-					? [["-x"], ["-S"]]
-					: [["--strip-all"], ["-s"]],
 		cxxLink: tools.cxx === undefined ? [] : CXX_LINK_CANDIDATES,
 		sectionGc: sectionGcLinkFlags(platform),
 	};
@@ -590,18 +512,11 @@ function fingerprintFor(
 			rustTarget,
 			testedFlags,
 			identities,
-			linkers: linkers.map(({ path: file, argument }) => ({
-				file,
-				argument,
-				digest: executableDigest(file, cacheDirectory),
-			})),
 		}),
 		"hex",
 	);
 }
 
-// Probe outcomes that change code generation, such as the LTO flags, reach object
-// keys through the compile arguments, so the compiler identity alone suffices here.
 function ccFingerprintFor(
 	cc: ToolExecutable,
 	target: string,
@@ -677,33 +592,11 @@ function selectProfdata(
 	else tools.profdata = profdata;
 }
 
-function lldCandidates(
-	tools: ToolchainTools,
-	searchPath: string,
-	rootDir: string,
-): Array<{ path: string; argument: string }> {
-	const cc = tools.cc;
-	if (tools.zig?.path === cc.path) return [];
-	const clangMajor = clangMajorVersion(cc.version);
-	const driverPath = [cc.installedDir, path.dirname(cc.path), searchPath]
-		.filter((directory) => directory !== undefined)
-		.join(path.delimiter);
-	return [...(clangMajor === undefined ? [] : [`lld-${clangMajor}`]), "lld"].flatMap(
-		(name) => {
-			const executable = resolveExecutable(`ld.${name}`, driverPath, rootDir);
-			return executable === undefined
-				? []
-				: [{ path: executable, argument: `-fuse-ld=${name}` }];
-		},
-	);
-}
-
 function probeCapabilities(
 	tools: ToolchainTools,
 	probeDir: string,
 	env: NodeJS.ProcessEnv,
 	platform: NodeJS.Platform,
-	linkers: ReadonlyArray<{ argument: string }>,
 ): ToolchainProbes {
 	// The runtime relies on real C23, not just the __STDC_VERSION__ stamp: the
 	// bool/true/false keywords with no <stdbool.h> (defaults.h), nullptr, and
@@ -731,133 +624,11 @@ function probeCapabilities(
 			"",
 		].join("\n"),
 	);
-	const defaultLinker =
-		tools.zig?.path === tools.cc.path
-			? "LLD"
-			: run(
-					tools.cc.path,
-					toolArguments(tools.cc, [...C2X_FLAGS, "main.c", "-Wl,--version"]),
-					{ cwd: probeDir, env },
-				).stdout;
-	const bfd = /^GNU ld\b/m.test(defaultLinker);
-	const useLld = (platform === "linux" || bfd) && !/^LLD\b/m.test(defaultLinker);
-	const lld = useLld
-		? linkers.find(({ argument }) =>
-				compile(
-					tools.cc,
-					[...C2X_FLAGS, argument, "main.c", "-o", "c2x-probe"],
-					probeDir,
-					env,
-				),
-			)
-		: undefined;
-	const linkerArgs = lld === undefined ? [] : [lld.argument];
-	const linkAllRustComponents = bfd && lld === undefined;
-	const link = (args: Array<string>) =>
-		compile(tools.cc, [...linkerArgs, ...args], probeDir, env);
-	const c2x = lld !== undefined || link([...C2X_FLAGS, "main.c", "-o", "c2x-probe"]);
-
-	writeFileSync(
-		path.join(probeDir, "lto-lib.c"),
-		"int mal_lto_probe(void) { return 0; }\n",
-	);
-	writeFileSync(
-		path.join(probeDir, "lto-main.c"),
-		"int mal_lto_probe(void); int main(void) { return mal_lto_probe(); }\n",
-	);
-	const linkLtoProbe = (args: Array<string>, output: string) =>
-		link([...C2X_FLAGS, ...args, "lto-main.o", "liblto-probe.a", "-o", output]);
-	let thinLtoJob: { linker: ThinLtoLinker; argument: string } | undefined;
-	const probeLto = (flags: Array<string>): boolean => {
-		const ltoCompile =
-			compile(
-				tools.cc,
-				[...C2X_FLAGS, ...flags, "-c", "lto-lib.c", "-o", "lto-lib.o"],
-				probeDir,
-				env,
-			) &&
-			compile(
-				tools.cc,
-				[...C2X_FLAGS, ...flags, "-c", "lto-main.c", "-o", "lto-main.o"],
-				probeDir,
-				env,
-			);
-		const ltoArchive =
-			ltoCompile &&
-			run(
-				tools.ar.path,
-				toolArguments(tools.ar, ["rcs", "liblto-probe.a", "lto-lib.o"]),
-				{ cwd: probeDir, env },
-			).ok;
-		if (!ltoArchive) return false;
-		if (flags.includes("-flto=thin")) {
-			const jobLinkers: Array<ThinLtoLinker> =
-				platform === "darwin" ? ["lld", "darwin"] : ["lld", "plugin"];
-			const jobs = nativeBuildJobs(env);
-			for (const linker of jobLinkers) {
-				const argument = thinLtoJobArgument(linker, jobs);
-				if (linkLtoProbe([...flags, argument], "lto-probe")) {
-					thinLtoJob = { linker, argument };
-					return true;
-				}
-			}
-		}
-		return linkLtoProbe(flags, "lto-probe");
-	};
-	let ltoFlags: Array<string> = [];
-	for (const candidate of LTO_FLAG_CANDIDATES) {
-		if (probeLto(candidate)) {
-			ltoFlags = candidate;
-			break;
-		}
-	}
-	const lto = ltoFlags.length > 0;
-	let thinLtoCache: ToolchainProbes["thinLtoCache"] = null;
-	if (ltoFlags.includes("-flto=thin")) {
-		const candidates: Array<{
-			kind: ThinLtoLinker;
-			argument: (directory: string) => string;
-		}> = [
-			...(platform === "darwin"
-				? [
-						{
-							kind: "darwin" as const,
-							argument: (directory: string) => `-Wl,-cache_path_lto,${directory}`,
-						},
-					]
-				: []),
-			{
-				kind: "lld",
-				argument: (directory) => `-Wl,--thinlto-cache-dir=${directory}`,
-			},
-			// GNU ld and gold run ThinLTO through the LLVM gold plugin, which takes this form.
-			{
-				kind: "plugin",
-				argument: (directory) => `-Wl,-plugin-opt,cache-dir=${directory}`,
-			},
-		];
-		for (const candidate of candidates) {
-			const directory = path.join(probeDir, `thinlto-cache-${candidate.kind}`);
-			mkdirSync(directory, { recursive: true });
-			if (
-				linkLtoProbe(
-					[
-						...ltoFlags,
-						candidate.argument(directory),
-						...(thinLtoJob === undefined ? [] : [thinLtoJob.argument]),
-					],
-					"thinlto-cache-probe",
-				)
-			) {
-				thinLtoCache = candidate.kind;
-				break;
-			}
-		}
-	}
+	const link = (args: Array<string>) => compile(tools.cc, args, probeDir, env);
+	const c2x = link([...C2X_FLAGS, "main.c", "-o", "c2x-probe"]);
 
 	let cxxLink = false;
 	let cxxLinkArgs: Array<string> = [];
-	let cxxStaticLinkArgs: Array<string> = [];
 	if (tools.cxx !== undefined) {
 		writeFileSync(
 			path.join(probeDir, "cxx.cc"),
@@ -878,80 +649,16 @@ function probeCapabilities(
 				break;
 			}
 		}
-		if (cxxLink && linkAllRustComponents) {
-			const staticArgs = [
-				"-Wl,--push-state,-Bstatic",
-				...cxxLinkArgs,
-				...(cxxLinkArgs.includes("-lc++") ? ["-lc++abi"] : []),
-				"-Wl,--pop-state",
-			];
-			if (
-				link([
-					...C2X_FLAGS,
-					"cxx-main.c",
-					"cxx.o",
-					...staticArgs,
-					"-o",
-					"cxx-static-probe",
-				])
-			)
-				cxxStaticLinkArgs = staticArgs;
-		}
 	}
 
 	const sectionGcLinkArgs = sectionGcLinkFlags(platform);
 	const sectionGc =
 		c2x && link([...C2X_FLAGS, "main.c", ...sectionGcLinkArgs, "-o", "section-gc-probe"]);
 
-	let strip = false;
-	let stripArgs: Array<string> = [];
-	if (tools.strip !== undefined && c2x) {
-		if (tools.strip.args?.[0] === "objcopy") {
-			// Zig objcopy can reject large LTO ELFs even after succeeding on a
-			// probe-sized binary. Probe and use the cc driver's link-time strip.
-			stripArgs = ["-s"];
-			strip = compile(
-				tools.cc,
-				[...C2X_FLAGS, "main.c", ...stripArgs, "-o", "strip-probe"],
-				probeDir,
-				env,
-			);
-			if (!strip) stripArgs = [];
-		} else {
-			const candidates =
-				platform === "darwin" ? [["-x"], ["-S"]] : [["--strip-all"], ["-s"]];
-			for (const args of candidates) {
-				copyFileSync(
-					path.join(probeDir, "c2x-probe"),
-					path.join(probeDir, "strip-probe"),
-				);
-				if (
-					run(tools.strip.path, toolArguments(tools.strip, [...args, "strip-probe"]), {
-						cwd: probeDir,
-						env,
-					}).ok
-				) {
-					strip = true;
-					stripArgs = args;
-					break;
-				}
-			}
-		}
-	}
-
 	return {
 		c2x,
-		lto,
-		ltoFlags,
-		thinLtoCache,
-		thinLtoJobs: thinLtoJob?.linker,
-		strip,
 		cxxLink,
-		stripArgs,
 		cxxLinkArgs,
-		cxxStaticLinkArgs,
-		linkerArgs,
-		linkAllRustComponents,
 		sectionGcLinkArgs: sectionGc ? sectionGcLinkArgs : [],
 	};
 }
@@ -1053,14 +760,7 @@ export function inspectToolchain(options: InspectToolchainOptions = {}): Toolcha
 	const searchPath = env.PATH ?? "";
 	const hostPlatform = options.platform ?? process.platform;
 	const hostArch = options.arch ?? process.arch;
-	const fallbackTarget =
-		options.target === undefined && options.zigFallback !== undefined && !env.CC?.trim()
-			? nativeRustTarget(hostPlatform, hostArch)
-			: undefined;
-	const inspectZigFallback = (): ToolchainReport => ({
-		...inspectToolchain({ ...options, target: fallbackTarget }),
-		production: true,
-	});
+	const buildsRuntime = options.buildsRuntime ?? true;
 	const issues: Array<ToolchainIssue> = [];
 	const tools: Partial<ToolchainTools> = {
 		cc: undefined,
@@ -1100,41 +800,20 @@ export function inspectToolchain(options: InspectToolchainOptions = {}): Toolcha
 				};
 	if (crossTarget !== undefined) env = { ...env, ...environmentOverrides };
 
-	const explicitZig = env.ZIG?.trim();
-	let zig = inspectExecutable(explicitZig || "zig", searchPath, rootDir, env, [
-		"version",
-	]);
-	let zigDownload: PinnedDownload | undefined;
-	if (
-		crossTarget !== undefined &&
-		zig === undefined &&
-		!explicitZig &&
-		options.zigFallback
-	) {
-		const download =
-			options.zigFallback.download ??
-			pinnedZigDownload(hostPlatform, hostArch, cacheDirectory);
-		if (download !== undefined) {
-			zig = inspectExecutable(download.executable, searchPath, rootDir, env, ["version"]);
-			if (zig?.version !== PINNED_ZIG_VERSION) {
-				zig = undefined;
-				if (options.zigFallback.mode === "install") {
-					installPinnedDownload(download, cacheDirectory, options.zigFallback.fetch);
-					zig = inspectExecutable(download.executable, searchPath, rootDir, env, [
-						"version",
-					]);
-					if (zig?.version !== PINNED_ZIG_VERSION)
-						throw new Error(
-							`the downloaded Zig at ${download.executable} must report version ${PINNED_ZIG_VERSION}`,
-						);
-				} else zigDownload = download;
-			}
-		}
-	}
+	// Pack preparation accepts only the pinned release, which PATH may shadow.
+	const pinnedZig = pinnedZigDownload(hostPlatform, hostArch, cacheDirectory)?.executable;
+	const zig = inspectExecutable(
+		env.ZIG?.trim() ||
+			(pinnedZig !== undefined && existsSync(pinnedZig) ? pinnedZig : "zig"),
+		searchPath,
+		rootDir,
+		env,
+		["version"],
+	);
 	if (zig !== undefined) tools.zig = zig;
 
 	if (crossTarget !== undefined) {
-		if (zig === undefined && zigDownload === undefined) {
+		if (zig === undefined) {
 			addMissingIssue(
 				issues,
 				"zig",
@@ -1142,7 +821,7 @@ export function inspectToolchain(options: InspectToolchainOptions = {}): Toolcha
 					? `ZIG points to an unavailable executable: ${env.ZIG}`
 					: "Zig was not found on PATH (required for cross-builds)",
 			);
-		} else if (zig !== undefined) {
+		} else {
 			reserveZigLocalCache(cacheDirectory, environmentOverrides.ZIG_LOCAL_CACHE_DIR);
 			tools.cc = {
 				path: zig.path,
@@ -1155,11 +834,6 @@ export function inspectToolchain(options: InspectToolchainOptions = {}): Toolcha
 				args: ["c++", "-target", crossTarget.zigTarget],
 			};
 			tools.ar = { path: zig.path, version: `zig ar ${zig.version}`, args: ["ar"] };
-			tools.strip = {
-				path: zig.path,
-				version: `zig objcopy ${zig.version}`,
-				args: ["objcopy"],
-			};
 			// Ask the selected cross compiler: Zig 0.17.1's `zig cc --version` without a
 			// target also writes an empty a.o into its working directory, the project.
 			const zigClang = run(tools.cc.path, toolArguments(tools.cc, ["--version"]), {
@@ -1175,11 +849,7 @@ export function inspectToolchain(options: InspectToolchainOptions = {}): Toolcha
 		const inspectNativeTool = (name: string, allowUnknownVersion = false) => {
 			const file = resolveExecutable(name, searchPath, rootDir);
 			if (file === undefined) return undefined;
-			if (
-				options.zigFallback !== undefined &&
-				hostPlatform === "darwin" &&
-				path.dirname(file) === "/usr/bin"
-			) {
+			if (hostPlatform === "darwin" && path.dirname(file) === "/usr/bin") {
 				// Apple tool shims can open the Command Line Tools install dialog.
 				appleDeveloperTools ??= appleDeveloperDirectory(env) !== undefined;
 				if (!appleDeveloperTools) return undefined;
@@ -1195,7 +865,6 @@ export function inspectToolchain(options: InspectToolchainOptions = {}): Toolcha
 		};
 		const ccName = env.CC?.trim() || "cc";
 		const cc = inspectNativeTool(ccName);
-		if (cc === undefined && fallbackTarget !== undefined) return inspectZigFallback();
 		if (cc === undefined) {
 			addMissingIssue(
 				issues,
@@ -1206,8 +875,6 @@ export function inspectToolchain(options: InspectToolchainOptions = {}): Toolcha
 			);
 		} else tools.cc = cc;
 
-		// The Rust runtime archive always compiles the C++ URL parser. Builds that
-		// never link it may still lack a C++ compiler when that archive is cached.
 		const cxxName = env.CXX?.trim() || "c++";
 		tools.cxx = inspectNativeTool(cxxName);
 
@@ -1217,14 +884,18 @@ export function inspectToolchain(options: InspectToolchainOptions = {}): Toolcha
 				? inspectNativeTool(`llvm-ar-${clangMajor}`)
 				: undefined;
 		const ar = llvmAr ?? inspectNativeTool("ar", true);
-		if (ar === undefined && fallbackTarget !== undefined) return inspectZigFallback();
 		if (ar === undefined)
 			addMissingIssue(issues, "ar", "a static archive tool was not found on PATH");
 		else tools.ar = ar;
 
 		const strip = inspectNativeTool("strip", true);
 		if (strip === undefined)
-			addMissingIssue(issues, "strip", "symbol stripping is unavailable", false);
+			addMissingIssue(
+				issues,
+				"strip",
+				"strip, which prepares the runtime's archives, was not found on PATH",
+				buildsRuntime,
+			);
 		else tools.strip = strip;
 
 		if (cc !== undefined && clangMajor !== undefined)
@@ -1240,28 +911,21 @@ export function inspectToolchain(options: InspectToolchainOptions = {}): Toolcha
 		ccTargetResult?.ok && ccTargetResult.stdout.trim()
 			? ccTargetResult.stdout.trim()
 			: (crossTarget?.zigTarget ?? `${arch}-${platform}`);
-	const packagedTarget = options.prebuiltRustTarget;
-	const prebuiltRust =
-		packagedTarget !== undefined &&
-		(crossTarget === undefined
-			? compilerMatchesRustTarget(target, packagedTarget)
-			: crossTarget.rustTarget === packagedTarget);
-	const needsCxx = !prebuiltRust && (options.needsCxx ?? true);
-	if (tools.cxx === undefined && crossTarget === undefined && !prebuiltRust)
+	if (tools.cxx === undefined && crossTarget === undefined && buildsRuntime)
 		addMissingIssue(
 			issues,
 			"cxx",
 			env.CXX
 				? `CXX points to an unavailable compiler: ${env.CXX}`
 				: "a C++ compiler was not found on PATH (required by the URL runtime)",
-			needsCxx,
 		);
 
-	if (!prebuiltRust) inspectRustTools(tools, issues, searchPath, rustDir, env);
+	if (buildsRuntime) inspectRustTools(tools, issues, searchPath, rustDir, env);
 	const rustTarget =
 		crossTarget?.rustTarget ??
-		(prebuiltRust ? packagedTarget : undefined) ??
-		(tools.rustc === undefined ? undefined : rustHostTarget(tools.rustc, rustDir, env)) ??
+		(tools.rustc === undefined
+			? nativeRustTarget(platform, arch)
+			: rustHostTarget(tools.rustc, rustDir, env)) ??
 		"unknown";
 
 	const report: ToolchainReport = {
@@ -1271,11 +935,6 @@ export function inspectToolchain(options: InspectToolchainOptions = {}): Toolcha
 		platform,
 		target,
 		rustTarget,
-		// An explicit target compiles with Zig in every build mode; only the host
-		// fallback to Zig is specific to production builds.
-		production: options.zigFallback !== undefined && options.target === undefined,
-		prebuiltRust,
-		zigDownload,
 		rustToolchain: pinnedRustToolchain(rustDir),
 		cross: crossTarget !== undefined,
 		...(crossTarget === undefined ? {} : { zigTarget: crossTarget.zigTarget }),
@@ -1295,7 +954,6 @@ export function inspectToolchain(options: InspectToolchainOptions = {}): Toolcha
 
 	const completeTools: ToolchainTools = { ...tools, cc, ar: tools.ar };
 
-	const linkers = lldCandidates(completeTools, searchPath, rootDir);
 	const fingerprint = fingerprintFor(
 		completeTools,
 		target,
@@ -1303,7 +961,6 @@ export function inspectToolchain(options: InspectToolchainOptions = {}): Toolcha
 		platform,
 		arch,
 		cacheDirectory,
-		linkers,
 	);
 	report.fingerprint = fingerprint;
 	const cacheDir = path.join(cacheDirectory, "toolchains");
@@ -1314,7 +971,7 @@ export function inspectToolchain(options: InspectToolchainOptions = {}): Toolcha
 		const cached: unknown = JSON.parse(readFileSync(cachePath, "utf-8"));
 		if (
 			isCachedProbes(cached, fingerprint) &&
-			requiredProbesPass(cached.probes, needsCxx)
+			requiredProbesPass(cached.probes, buildsRuntime)
 		) {
 			probes = cached.probes;
 			report.cacheHit = true;
@@ -1326,8 +983,8 @@ export function inspectToolchain(options: InspectToolchainOptions = {}): Toolcha
 		mkdirSync(cacheDir, { recursive: true });
 		const probeDir = mkdtempSync(path.join(cacheDir, "probe-"));
 		try {
-			probes = probeCapabilities(completeTools, probeDir, env, platform, linkers);
-			if (requiredProbesPass(probes, needsCxx)) {
+			probes = probeCapabilities(completeTools, probeDir, env, platform);
+			if (requiredProbesPass(probes, buildsRuntime)) {
 				writeFileSync(
 					cachePath,
 					`${JSON.stringify({ schema: PROBE_CACHE_SCHEMA, fingerprint, probes } satisfies CachedProbes, null, 2)}\n`,
@@ -1338,25 +995,13 @@ export function inspectToolchain(options: InspectToolchainOptions = {}): Toolcha
 		}
 	}
 	report.probes = probes;
-	if (!probes.c2x) {
-		if (fallbackTarget !== undefined) return inspectZigFallback();
+	if (!probes.c2x)
 		addMissingIssue(issues, "cc", "the selected C compiler cannot compile and link C2x");
-	}
-	if (needsCxx && !probes.cxxLink) {
+	if (buildsRuntime && !probes.cxxLink) {
 		addMissingIssue(
 			issues,
 			"cxx",
 			"the selected C/C++ toolchain cannot link the required C++ runtime",
-		);
-	}
-	if (!probes.lto)
-		addMissingIssue(issues, "lto", "compile/archive/link LTO is unavailable", false);
-	if (tools.strip !== undefined && !probes.strip) {
-		addMissingIssue(
-			issues,
-			"strip",
-			"the host strip tool could not strip a linked artifact",
-			false,
 		);
 	}
 	if (issues.some((issue) => issue.required)) return report;
@@ -1451,6 +1096,7 @@ function inspectionInputs(
 	toolchain: Toolchain,
 	rustDir: string,
 	env: NodeJS.ProcessEnv,
+	pinnedZig: string | undefined,
 ): Array<string> {
 	const tools = Object.values(toolchain.tools).filter(
 		(tool): tool is ToolExecutable => tool !== undefined,
@@ -1467,9 +1113,6 @@ function inspectionInputs(
 	return [
 		...new Set([
 			...tools.map((tool) => tool.path),
-			...lldCandidates(toolchain.tools, env.PATH ?? "", process.cwd()).map(
-				(linker) => linker.path,
-			),
 			...tools.flatMap((tool) =>
 				tool.installedDir === undefined ? [] : [path.join(tool.installedDir, "clang")],
 			),
@@ -1480,6 +1123,7 @@ function inspectionInputs(
 			path.join(rustupHome, "settings.toml"),
 			path.join(rustupHome, "toolchains"),
 			APPLE_TOOL_SELECTION,
+			...(pinnedZig === undefined ? [] : [pinnedZig]),
 		]),
 	];
 }
@@ -1490,7 +1134,7 @@ function inspectionInputs(
  * selected it keeps its identity.
  */
 export function requireToolchain(
-	options?: InspectToolchainOptions & { prebuiltRustTarget?: undefined },
+	options?: InspectToolchainOptions & { buildsRuntime?: true },
 ): ToolchainWithRust;
 export function requireToolchain(options: InspectToolchainOptions): Toolchain;
 export function requireToolchain(options: InspectToolchainOptions = {}): Toolchain {
@@ -1505,11 +1149,8 @@ export function requireToolchain(options: InspectToolchainOptions = {}): Toolcha
 			rustDir,
 			options.platform ?? process.platform,
 			options.arch ?? process.arch,
-			options.needsCxx ?? true,
+			options.buildsRuntime ?? true,
 			options.target ?? null,
-			options.prebuiltRustTarget ?? null,
-			options.zigFallback?.mode ?? null,
-			options.zigFallback?.download ?? PINNED_ZIG_VERSION,
 			INSPECTION_ENVIRONMENT.map((name) => env[name] ?? null),
 		],
 		() => {
@@ -1519,12 +1160,18 @@ export function requireToolchain(options: InspectToolchainOptions = {}): Toolcha
 					report,
 					report.platform ?? options.platform ?? process.platform,
 				);
-			// Recheck an implicit fallback so a newly usable system compiler takes precedence.
-			if (options.target === undefined && report.cross === true)
-				return { value: report.toolchain };
 			return {
 				value: report.toolchain,
-				inputs: inspectionInputs(report.toolchain, rustDir, env),
+				inputs: inspectionInputs(
+					report.toolchain,
+					rustDir,
+					env,
+					pinnedZigDownload(
+						options.platform ?? process.platform,
+						options.arch ?? process.arch,
+						cacheDirectory,
+					)?.executable,
+				),
 			};
 		},
 	);
@@ -1583,7 +1230,7 @@ function installationSuggestions(
 			);
 	}
 	if (missing.has("zig")) {
-		suggestions.push("Install Zig and ensure 'zig' is on PATH, or set ZIG.");
+		suggestions.push("Download the pinned Zig: maligator ffi setup");
 	}
 	if (missing.has("rust-target") && report.rustTarget !== undefined) {
 		suggestions.push(
@@ -1617,25 +1264,17 @@ export function formatToolchainReport(
 	verbose = false,
 ): string {
 	const lines = ["Maligator native toolchain:"];
-	if (report.zigDownload !== undefined)
+	if (report.tools.cc !== undefined && report.cross === true)
 		lines.push(
-			`${report.production ? "Production builds" : `Builds for ${report.rustTarget}`} will download Zig ${PINNED_ZIG_VERSION} from ${report.zigDownload.url} to ${report.zigDownload.directory}.`,
+			`C compiler for ${report.rustTarget}: ${formatToolCommand(report.tools.cc)}`,
 		);
-	else if (report.tools.cc !== undefined && (report.production || report.cross === true))
-		lines.push(
-			`${report.production ? "Production C compiler" : `C compiler for ${report.rustTarget}`}: ${formatToolCommand(report.tools.cc)}`,
-		);
-	if (report.prebuiltRust) lines.push("[ok] Packaged Rust runtime archives");
 	if (!verbose) {
 		const nativeReady =
 			report.tools.cc !== undefined &&
 			report.tools.cxx !== undefined &&
 			report.tools.ar !== undefined &&
-			report.tools.strip !== undefined &&
 			report.probes?.c2x === true &&
-			report.probes.cxxLink &&
-			report.probes.lto &&
-			report.probes.strip;
+			report.probes.cxxLink;
 		const rustReady =
 			report.tools.rustup !== undefined &&
 			report.tools.cargo !== undefined &&
@@ -1680,21 +1319,6 @@ export function formatToolchainReport(
 	if (report.probes !== undefined) {
 		lines.push(`[${report.probes.c2x ? "ok" : "required"}] C2x compile/link`);
 		lines.push(`[${report.probes.cxxLink ? "ok" : "required"}] C++ runtime link`);
-		lines.push(`[${report.probes.lto ? "ok" : "optional"}] LTO compile/archive/link`);
-		lines.push(
-			`[${report.probes.thinLtoCache === null ? "optional" : "ok"}] ThinLTO cache${
-				report.probes.thinLtoCache === null ? "" : ` (${report.probes.thinLtoCache})`
-			}`,
-		);
-		if (report.probes.ltoFlags.includes("-flto=thin")) {
-			const linker = report.probes.thinLtoJobs;
-			lines.push(
-				linker === undefined
-					? "[optional] ThinLTO job limit"
-					: `[ok] ThinLTO job limit (${linker})`,
-			);
-		}
-		lines.push(`[${report.probes.strip ? "ok" : "optional"}] symbol stripping`);
 		lines.push(
 			`[${report.probes.sectionGcLinkArgs.length > 0 ? "ok" : "optional"}] unused section removal`,
 		);
@@ -1703,8 +1327,7 @@ export function formatToolchainReport(
 		);
 	}
 	for (const issue of report.issues) {
-		if (issue.tool === "strip" || issue.tool === "lto" || issue.tool === "profdata")
-			continue;
+		if (issue.tool === "profdata") continue;
 		const representedByTool = [
 			"zig",
 			"cc",

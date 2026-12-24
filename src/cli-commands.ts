@@ -25,7 +25,6 @@ import { BUILD_CONFIG_NAME, initProject } from "./cli-init.ts";
 import { CliUsageError, MALIGATOR_VERSION, formatCliHelp, parseCliArgs } from "./cli.ts";
 import type { CacheCommand, CompileOptions, FfiCommand, TestCommand } from "./cli.ts";
 import { CommandProgress, formatCommandDuration } from "./command-progress.ts";
-import { CompilerUnavailableError } from "./compiler-unavailable.ts";
 import { DiskFullError, diskFullOr } from "./disk-full.ts";
 import { PACK_TARGETS } from "./driver/pack.ts";
 import type { PackTarget } from "./driver/pack.ts";
@@ -48,7 +47,7 @@ import {
 } from "./toolchain-fetch.ts";
 import { log } from "./utils.ts";
 
-export interface CommandContext {
+interface CommandContext {
 	installation: CliInstallation;
 }
 
@@ -245,8 +244,7 @@ export async function runCli(
 			error instanceof MaligatorCacheRootError ||
 			error instanceof DamagedPackError ||
 			error instanceof RuntimeInstallError ||
-			error instanceof DiskFullError ||
-			error instanceof CompilerUnavailableError
+			error instanceof DiskFullError
 		) {
 			writeStderr(`error: ${error.message}`);
 			exitCode = 1;

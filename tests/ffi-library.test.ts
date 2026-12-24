@@ -12,7 +12,7 @@ describe("native library preparation identity", () => {
 	it.each(["static", "shared"] as const)(
 		"invalidates a replaced %s library at the same path",
 		async (link) => {
-			const { cc, ar } = requireToolchain({ needsCxx: false }).tools;
+			const { cc, ar } = requireToolchain({ buildsRuntime: false }).tools;
 			const compiler = cc.path;
 			const directory = mkdtempSync(path.join(os.tmpdir(), "mal-ffi-library-"));
 			const execute = (tool: string, args: Array<string>) => {

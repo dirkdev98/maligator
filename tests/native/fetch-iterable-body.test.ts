@@ -45,7 +45,6 @@ it("consumes Node iterable chunks internally without installing Buffer", async (
 		outDir,
 		config: closed,
 		production: true,
-		toolchainBridge: false,
 	});
 	expect(runToStdout(binary, { env: { ...STRESS_ENV, MAL_TEST_FETCH_CHUNK: "é" } })).toBe(
 		"éABCD\n",
@@ -62,7 +61,6 @@ it("exposes converted chunks with Node's Buffer identity when read from a body",
 		outDir,
 		config: closed,
 		production: true,
-		toolchainBridge: false,
 	});
 	expect(runToStdout(binary, { env: { ...STRESS_ENV, MAL_TEST_FETCH_CHUNK: "A" } })).toBe(
 		"Buffer:A\n",

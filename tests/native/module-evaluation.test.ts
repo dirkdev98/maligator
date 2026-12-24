@@ -64,7 +64,6 @@ test("an entry reads a live cyclic export after an early read throws in its owne
 		fixture,
 		name: "cyclic-entry-reader",
 		production: true,
-		toolchainBridge: false,
 		config: resolveBuildConfig({
 			engine: { eval: false, realms: false, primordials: "locked" },
 		}),

@@ -439,7 +439,7 @@ function encodeColumns(columns: Columns): Uint8Array {
  * Reads a persisted index and checks it is complete and self-consistent for the
  * product `digest`; throws `StaleIndex` with the reason it is not.
  */
-export function decodeIndex(bytes: Uint8Array, digest: string): RelocationIndex {
+function decodeIndex(bytes: Uint8Array, digest: string): RelocationIndex {
 	const fail = (reason: string): never => {
 		throw new StaleIndex(reason);
 	};

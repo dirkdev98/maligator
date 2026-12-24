@@ -27,7 +27,7 @@ const FORBIDDEN_TOOLS = new Set([
 	"ninja",
 ]);
 
-export interface LaunchResult {
+interface LaunchResult {
 	readonly status: number | null;
 	readonly stdout: string;
 	readonly stderr: string;

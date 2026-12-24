@@ -12,7 +12,7 @@ const LINKER_DEFINED = /^(?:section|segment)\$(?:start|end)\$|^___dso_handle$/;
 /** Names the program or another component of the runtime defines. */
 const MALIGATOR_DEFINED = /^_mal_/;
 
-export interface SystemStub {
+interface SystemStub {
 	readonly name: string;
 	readonly text: string;
 }

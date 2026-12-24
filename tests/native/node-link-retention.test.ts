@@ -23,7 +23,6 @@ function runSelectedHostFixture(file: string, env: NodeJS.ProcessEnv = {}): stri
 			name: path.parse(file).name,
 			outDir: directory,
 			mainFile: HOST_MAIN,
-			toolchainBridge: false,
 			config: resolveBuildConfig({}),
 		});
 		return runToStdout(binary, { env: { ...STRESS_ENV, ...env } });

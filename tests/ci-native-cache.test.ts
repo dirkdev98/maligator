@@ -34,12 +34,6 @@ afterEach(() => {
 	rmSync(directory, { recursive: true, force: true });
 });
 
-/** Whether reading `file` moved its access time past the modification time it shares. */
-function readsAdvanceAccessTime(file: string): boolean {
-	const stats = statSync(file);
-	return stats.atimeMs > stats.mtimeMs;
-}
-
 function blobPath(root: string, digest: string): string {
 	return path.join(root, "blobs", "sha256", digest.slice(0, 2), digest.slice(2));
 }
@@ -64,7 +58,6 @@ function publishAction(
 		path.join(store, manifest),
 		JSON.stringify({
 			inputActions,
-			createdAt: lastUsedMs,
 			outputs: [{ name: "object.o", digest, size: bytes, mode: 420 }],
 		}),
 	);
@@ -77,7 +70,7 @@ describe("CI native cache snapshots", () => {
 	it("shares immutable blob storage while retaining a snapshot after cache eviction", () => {
 		const root = path.join(directory, "cache");
 		const lastUsedMs = Date.now() - DAY_MS;
-		const action = publishAction(root, "generated-object", "object", 100, lastUsedMs);
+		const action = publishAction(root, "test262-input-index", "object", 100, lastUsedMs);
 		const digest = createHash("sha256").update(Buffer.alloc(100, "object")).digest("hex");
 		const snapshot = path.join(directory, "snapshot");
 
@@ -107,13 +100,13 @@ describe("CI native cache snapshots", () => {
 		);
 	});
 
-	it("keeps costlier stages ahead of newer fixture objects within the cap", () => {
+	it("keeps costlier stages ahead of newer cheap ones within the cap", () => {
 		const root = path.join(directory, "cache");
 		const now = Date.now();
 		const rust = publishAction(root, "rust-library", "rust", 100, now - 3_000);
 		const object = publishAction(root, "runtime-object", "object", 100, now - 2_000);
-		const newest = publishAction(root, "generated-object", "newest", 100, now);
-		const older = publishAction(root, "generated-object", "older", 100, now - 1_000);
+		const newest = publishAction(root, "test262-input-index", "newest", 100, now);
+		const older = publishAction(root, "test262-input-index", "older", 100, now - 1_000);
 
 		const snapshot = path.join(directory, "snapshot");
 		exportSnapshot(snapshot, root, { maxBytes: 300 });
@@ -124,46 +117,22 @@ describe("CI native cache snapshots", () => {
 		expect(existsSync(path.join(snapshot, older))).toBe(false);
 	});
 
-	it("keeps what this job read, then ThinLTO entries, ahead of older actions", () => {
-		const root = path.join(directory, "cache");
-		const now = Date.now();
-		const importedAt = now - 10_000;
-		const read = publishAction(root, "generated-object", "read", 100, now);
-		const older = publishAction(root, "rust-library", "older", 100, importedAt - 1_000);
-		const thinLto = path.join(root, "thinlto", "0123abcd", "llvmcache-entry");
-		mkdirSync(path.dirname(thinLto), { recursive: true });
-		writeFileSync(thinLto, Buffer.alloc(100, "t"));
-
-		const snapshot = path.join(directory, "snapshot");
-		exportSnapshot(snapshot, root, {
-			maxBytes: 200,
-			usedSinceMs: importedAt,
-			previousUsedSinceMs: importedAt - 2_000,
-		});
-
-		expect(existsSync(path.join(snapshot, read))).toBe(true);
-		expect(
-			existsSync(path.join(snapshot, "thinlto", "0123abcd", "llvmcache-entry")),
-		).toBe(true);
-		expect(existsSync(path.join(snapshot, older))).toBe(false);
-	});
-
 	it("keeps only the older actions the job that saved the restored line read", () => {
 		const root = path.join(directory, "cache");
 		const now = Date.now();
 		const previousImportedAt = now - DAY_MS;
 		const importedAt = now - 10_000;
-		const read = publishAction(root, "generated-object", "read", 10, now);
+		const read = publishAction(root, "test262-input-index", "read", 10, now);
 		const readBefore = publishAction(
 			root,
-			"generated-object",
+			"test262-input-index",
 			"read-before",
 			10,
 			previousImportedAt + 1_000,
 		);
 		const stale = publishAction(
 			root,
-			"generated-object",
+			"test262-input-index",
 			"stale",
 			10,
 			previousImportedAt - 1_000,
@@ -184,10 +153,10 @@ describe("CI native cache snapshots", () => {
 		const now = Date.now();
 		const previousImportedAt = now - DAY_MS;
 		const importedAt = now - 10_000;
-		const read = publishAction(root, "generated-object", "read", 10, now);
+		const read = publishAction(root, "test262-input-index", "read", 10, now);
 		publishAction(
 			root,
-			"generated-object",
+			"test262-input-index",
 			"read-before",
 			10,
 			previousImportedAt + 1_000,
@@ -220,37 +189,10 @@ describe("CI native cache snapshots", () => {
 		expect(snapshotContents(shared)).toEqual(new Set([archive]));
 	});
 
-	it("keeps the ThinLTO entries a completed job wrote or read", () => {
-		const root = path.join(directory, "cache");
-		const now = Date.now();
-		const importedAt = now - 10_000;
-		const entry = (name: string, writtenMs: number) => {
-			const file = path.join(root, "thinlto", "0123abcd", `llvmcache-${name}`);
-			mkdirSync(path.dirname(file), { recursive: true });
-			writeFileSync(file, Buffer.alloc(10, name));
-			utimesSync(file, new Date(writtenMs), new Date(writtenMs));
-			return path.join("thinlto", "0123abcd", `llvmcache-${name}`);
-		};
-		const written = entry("written", now);
-		const read = entry("read", importedAt - DAY_MS);
-		const unread = entry("unread", importedAt - DAY_MS);
-		readFileSync(path.join(root, read));
-
-		const snapshot = path.join(directory, "snapshot");
-		exportSnapshot(snapshot, root, { usedSinceMs: importedAt, complete: true });
-
-		expect(existsSync(path.join(snapshot, written))).toBe(true);
-		expect(existsSync(path.join(snapshot, read))).toBe(true);
-		// Where reads leave no trace, a ThinLTO hit cannot be told from an unused entry.
-		expect(existsSync(path.join(snapshot, unread))).toBe(
-			!readsAdvanceAccessTime(path.join(root, read)),
-		);
-	});
-
 	it("hands the saving job's import time to the next job that restores its line", () => {
 		const source = path.join(directory, "source");
 		const importedAt = Date.now() - 10_000;
-		publishAction(source, "generated-object", "fixture", 10, Date.now());
+		publishAction(source, "test262-input-index", "fixture", 10, Date.now());
 		const line = path.join(directory, "line");
 		exportSnapshot(line, source, { usedSinceMs: importedAt });
 		const environment = path.join(directory, "github-env");
@@ -278,64 +220,17 @@ describe("CI native cache snapshots", () => {
 		expect(existsSync(path.join(snapshot, binary))).toBe(false);
 	});
 
-	it("carries ThinLTO entries after actions and restores only intact ones", () => {
-		const root = path.join(directory, "cache");
-		const now = Date.now();
-		const action = publishAction(root, "rust-library", "rust", 100, now);
-		const thinLto = (name: string, bytes: number, lastUsedMs: number) => {
-			const file = path.join(root, "thinlto", "0123abcd", `llvmcache-${name}`);
-			mkdirSync(path.dirname(file), { recursive: true });
-			writeFileSync(file, Buffer.alloc(bytes, name));
-			const lastUse = new Date(lastUsedMs);
-			utimesSync(file, lastUse, lastUse);
-			return path.join("thinlto", "0123abcd", `llvmcache-${name}`);
-		};
-		const newest = thinLto("newest", 50, now - 1_000);
-		const intact = thinLto("intact", 50, now - 2_000);
-		const dropped = thinLto("dropped", 50, now - 3_000);
-
-		const snapshot = path.join(directory, "snapshot");
-		exportSnapshot(snapshot, root, { maxBytes: 200 });
-		expect(existsSync(path.join(snapshot, action))).toBe(true);
-		expect(existsSync(path.join(snapshot, dropped))).toBe(false);
-		writeFileSync(path.join(snapshot, newest), "tampered");
-		vi.spyOn(console, "warn").mockImplementation(() => {});
-
-		const restored = path.join(directory, "restored");
-		importSnapshot(snapshot, restored);
-		expect(existsSync(path.join(restored, newest))).toBe(false);
-		expect(statSync(path.join(restored, intact)).mtimeMs).toBe(now - 2_000);
-	});
-
-	it("carries the product binary and its warm linker cache after a binary hit", () => {
-		const root = path.join(directory, "cache");
-		const now = Date.now();
-		const binary = publishAction(root, "product-cli-binary", "cli", 100, now - 2_000);
-		utimesSync(
-			path.join(root, ARTIFACT_STORE_DIRECTORY, binary),
-			new Date(now),
-			new Date(now),
-		);
-		const entry = path.join("thinlto", "0123abcd", "llvmcache-runtime");
-		mkdirSync(path.dirname(path.join(root, entry)), { recursive: true });
-		writeFileSync(path.join(root, entry), "linker cache");
-		const beforeImport = new Date(now - 2_000);
-		utimesSync(path.join(root, entry), beforeImport, beforeImport);
-
-		const snapshot = path.join(directory, "snapshot");
-		exportSnapshot(snapshot, root, { usedSinceMs: now - 1_000, complete: true });
-		const restored = path.join(directory, "restored");
-		importSnapshot(snapshot, restored);
-
-		expect(existsSync(path.join(restored, ARTIFACT_STORE_DIRECTORY, binary))).toBe(true);
-		expect(readFileSync(path.join(restored, entry), "utf8")).toBe("linker cache");
-	});
-
 	it("restores verified actions with their last-use time and skips corrupt blobs", () => {
 		const source = path.join(directory, "source");
 		const lastUsedMs = Date.now() - DAY_MS;
-		const kept = publishAction(source, "generated-object", "kept", 20, lastUsedMs);
-		const corrupt = publishAction(source, "generated-object", "corrupt", 20, lastUsedMs);
+		const kept = publishAction(source, "test262-input-index", "kept", 20, lastUsedMs);
+		const corrupt = publishAction(
+			source,
+			"test262-input-index",
+			"corrupt",
+			20,
+			lastUsedMs,
+		);
 		const snapshot = path.join(directory, "snapshot");
 		exportSnapshot(snapshot, source);
 		const corruptDigest = createHash("sha256")
@@ -363,7 +258,7 @@ describe("CI native cache snapshots", () => {
 		const now = Date.now();
 		const rust = publishAction(root, "rust-library", "rust", 10, now - DAY_MS);
 		const archive = publishAction(root, "runtime-archive", "archive", 10, now);
-		const fixture = publishAction(root, "generated-object", "fixture", 10, now);
+		const fixture = publishAction(root, "test262-input-index", "fixture", 10, now);
 
 		const shared = path.join(directory, "shared");
 		exportSnapshot(shared, root, { part: "shared", usedSinceMs: now - 1_000 });
@@ -402,7 +297,7 @@ describe("CI native cache snapshots", () => {
 		importSnapshot(shared, root, "shared");
 		expect(snapshotContents(path.join(root, ARTIFACT_STORE_DIRECTORY))).toContain(common);
 		const variant = publishAction(root, "runtime-archive", "sanitized", 10, now);
-		const fixture = publishAction(root, "generated-object", "fixture", 10, now);
+		const fixture = publishAction(root, "test262-input-index", "fixture", 10, now);
 
 		const line = path.join(directory, "line");
 		exportSnapshot(line, root, { withoutShared: snapshotContents(shared) });
@@ -415,7 +310,7 @@ describe("CI native cache snapshots", () => {
 		const now = Date.now();
 		publishAction(root, "rust-library", "rust", 10, now);
 		const overflow = publishAction(root, "runtime-archive", "archive", 10, now);
-		const fixture = publishAction(root, "generated-object", "fixture", 10, now);
+		const fixture = publishAction(root, "test262-input-index", "fixture", 10, now);
 
 		const shared = path.join(directory, "shared");
 		exportSnapshot(shared, root, { part: "shared", maxBytes: 10 });

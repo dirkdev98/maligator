@@ -1,28 +1,15 @@
 import { hash } from "node:crypto";
 import * as path from "node:path";
-import { normalizeNativeFeatures, selectNativeBuildPlan } from "./build-flags.ts";
-import type {
-	NativeBuildPlan,
-	NativeFeatureInput,
-	NativeFeatureSpec,
-} from "./build-flags.ts";
+import { normalizeNativeFeatures } from "./build-flags.ts";
+import type { NativeFeatureInput, NativeFeatureSpec } from "./build-flags.ts";
 import { maligatorCacheDirectory } from "./cache-root.ts";
 import type { ClangProfileRequest } from "./native-profile.ts";
-import { RELEASE_MACOS_VERSION } from "./prebuilt-runtime.ts";
-import { packagedRuntimeRust } from "./rust-build.ts";
-import { nativeRustTarget, requireToolchain } from "./toolchain.ts";
-import type { InspectToolchainOptions, Toolchain, ToolExecutable } from "./toolchain.ts";
+import { requireToolchain } from "./toolchain.ts";
+import type { Toolchain, ToolExecutable } from "./toolchain.ts";
 
-export interface BuildCacheEvent {
-	artifact: "runtime" | "rust" | "binary";
-	hit: boolean;
-	path: string;
-}
-
-export interface NativeBuildPhaseEvent {
+interface NativeBuildPhaseEvent {
 	phase:
 		| "runtime"
-		| "runtime prebuilt"
 		| "runtime local build"
 		| "runtime C projection"
 		| "runtime C object reuse"
@@ -31,14 +18,7 @@ export interface NativeBuildPhaseEvent {
 		| "runtime C · host"
 		| "runtime C · runtime"
 		| "rust"
-		| "rust prebuilt"
-		| "rust local build"
-		| "write generated C"
-		| "generated C projection"
-		| "generated C objects"
-		| "link"
-		| "strip"
-		| "publish binary";
+		| "rust local build";
 	durationMs: number;
 	subject?: string;
 	units?: number;
@@ -47,58 +27,42 @@ export interface NativeBuildPhaseEvent {
 	path?: string;
 }
 
-export interface NativeBuildCommandEvent {
+interface NativeBuildCommandEvent {
 	tool: string;
 	args: ReadonlyArray<string>;
 	cwd?: string;
 }
 
-export interface NativeBuildCommandResourceEvent extends NativeBuildCommandEvent {
-	durationMs: number;
-	userCpuMs: number;
-	systemCpuMs: number;
-	peakRssBytes?: number;
-}
-
-/** Every resolved input shared by the C archive, Rust archive, and final linker. */
+/** Every resolved input shared by the C archives, the Rust archive and their link arguments. */
 export interface NativeBuildContext {
 	readonly runtimeDirectory: string;
 	readonly cacheDirectory: string;
 	readonly features: Readonly<NativeFeatureSpec>;
 	readonly toolchain: Toolchain;
 	readonly runtimeObjectCompiler?: ToolExecutable;
-	readonly plan: NativeBuildPlan;
 	readonly clangProfile: ClangProfileRequest;
 	readonly environment: Readonly<NodeJS.ProcessEnv>;
 	readonly environmentFingerprint: string;
-	readonly onCacheEvent?: (event: BuildCacheEvent) => void;
 	readonly onBuildPhase?: (event: NativeBuildPhaseEvent) => void;
 	readonly onCommand?: (event: NativeBuildCommandEvent) => void;
-	readonly measureCommandResources: boolean;
-	readonly onCommandResource?: (event: NativeBuildCommandResourceEvent) => void;
 }
 
 export interface NativeBuildContextOptions {
 	runtimeDirectory?: string;
 	/** Root for all reusable native artifacts. Defaults to the shared user cache. */
 	cacheDirectory?: string;
-	features?: NativeFeatureInput | NativeFeatureSpec;
+	features?: NativeFeatureInput;
 	toolchain?: Toolchain;
 	/** The release producer uses Zig's Clang driver for already-preprocessed C. */
 	runtimeObjectCompiler?: ToolExecutable;
-	plan?: NativeBuildPlan;
-	production?: boolean;
 	/** Rust target triple. Explicit targets are cross-built through Zig. */
 	target?: string;
 	/** The Clang profile of the runtime's C. Defaults to none. */
 	clangProfile?: ClangProfileRequest;
 	/** Environment snapshot used for discovery and all native subprocesses. */
 	environment?: NodeJS.ProcessEnv;
-	onCacheEvent?: (event: BuildCacheEvent) => void;
 	onBuildPhase?: (event: NativeBuildPhaseEvent) => void;
 	onCommand?: (event: NativeBuildCommandEvent) => void;
-	measureCommandResources?: boolean;
-	onCommandResource?: (event: NativeBuildCommandResourceEvent) => void;
 }
 
 const BUILD_ENVIRONMENT_NAMES = new Set([
@@ -192,11 +156,8 @@ export function nativeBuildEnvironmentFingerprint(env: NodeJS.ProcessEnv): strin
 function withMacosDeploymentTarget(
 	toolchain: Toolchain,
 	environment: NodeJS.ProcessEnv,
-	production: boolean,
 ): Toolchain {
-	const version =
-		environment.MACOSX_DEPLOYMENT_TARGET ||
-		(production ? RELEASE_MACOS_VERSION : undefined);
+	const version = environment.MACOSX_DEPLOYMENT_TARGET;
 	if (
 		toolchain.cross !== true ||
 		toolchain.platform !== "darwin" ||
@@ -226,103 +187,37 @@ function withMacosDeploymentTarget(
 	};
 }
 
-export function nativeToolchainOptions(
-	runtimeDirectory: string,
-	options: InspectToolchainOptions = {},
-	zigFallbackMode?: "install" | "report",
-): InspectToolchainOptions {
-	const environment = options.env ?? process.env;
-	const cacheDirectory = maligatorCacheDirectory(options.cacheDirectory, environment);
-	const target =
-		options.target ??
-		nativeRustTarget(options.platform ?? process.platform, options.arch ?? process.arch);
-	const bundle =
-		target === undefined
-			? undefined
-			: packagedRuntimeRust({ runtimeDirectory, environment, cacheDirectory }, target);
-	// Zig is the only C toolchain for an explicit target, so every build for one may
-	// install the pinned release; a host build falls back to Zig only when asked to.
-	const fallbackMode =
-		zigFallbackMode ?? (options.target === undefined ? undefined : "install");
-	return {
-		...options,
-		cacheDirectory,
-		rustDir: path.join(runtimeDirectory, "rust"),
-		prebuiltRustTarget: bundle === undefined ? undefined : target,
-		...(fallbackMode === undefined
-			? {}
-			: { zigFallback: options.zigFallback ?? { mode: fallbackMode } }),
-	};
-}
-
-/** Resolve native defaults once and freeze the values consumed by every backend stage. */
+/** Resolve native defaults once and freeze the values every build stage consumes. */
 export function resolveNativeBuildContext(
 	options: NativeBuildContextOptions = {},
 ): NativeBuildContext {
 	const runtimeDirectory = path.resolve(options.runtimeDirectory ?? "runtime");
 	const baseEnvironment = options.environment ?? process.env;
 	const cacheDirectory = maligatorCacheDirectory(options.cacheDirectory, baseEnvironment);
-	const normalizedFeatures =
-		options.features === undefined
-			? normalizeNativeFeatures()
-			: normalizeNativeFeatures(options.features);
-	const features = Object.freeze({
-		...normalizedFeatures,
-		intlFeatures: Object.freeze([...normalizedFeatures.intlFeatures]),
-		cDefines: Object.freeze([...normalizedFeatures.cDefines]),
-		cargoFeatures: Object.freeze([...normalizedFeatures.cargoFeatures]),
-	}) as Readonly<NativeFeatureSpec>;
-	const production =
-		options.plan === undefined
-			? options.production === true
-			: options.plan.mode === "production";
-	const inspection = {
-		cacheDirectory,
-		env: baseEnvironment,
-		needsCxx: production || features.cargoFeatures.includes("url"),
-		target: options.target,
-	};
-	const selectedToolchain =
-		options.toolchain ??
-		requireToolchain(
-			nativeToolchainOptions(
-				runtimeDirectory,
-				inspection,
-				production ? "install" : undefined,
-			),
-		);
 	const toolchain = withMacosDeploymentTarget(
-		selectedToolchain,
+		options.toolchain ??
+			requireToolchain({
+				cacheDirectory,
+				env: baseEnvironment,
+				rustDir: path.join(runtimeDirectory, "rust"),
+				target: options.target,
+			}),
 		baseEnvironment,
-		production,
 	);
 	const environment = Object.freeze({
 		...baseEnvironment,
-		...(toolchain.environmentOverrides ?? {}),
+		...toolchain.environmentOverrides,
 	});
-	const selectedPlan =
-		options.plan ??
-		selectNativeBuildPlan(toolchain, production ? "production" : "development");
-	const plan = Object.freeze({
-		...selectedPlan,
-		ltoFlags: Object.freeze([...selectedPlan.ltoFlags]),
-		warnings: Object.freeze([...selectedPlan.warnings]),
-	}) as NativeBuildPlan;
-
 	return Object.freeze({
 		runtimeDirectory,
 		cacheDirectory,
-		features,
+		features: normalizeNativeFeatures(options.features),
 		toolchain,
 		runtimeObjectCompiler: options.runtimeObjectCompiler,
-		plan,
 		clangProfile: Object.freeze({ ...(options.clangProfile ?? { kind: "none" }) }),
 		environment,
 		environmentFingerprint: nativeBuildEnvironmentFingerprint(environment),
-		onCacheEvent: options.onCacheEvent,
 		onBuildPhase: options.onBuildPhase,
 		onCommand: options.onCommand,
-		measureCommandResources: options.measureCommandResources ?? false,
-		onCommandResource: options.onCommandResource,
 	});
 }

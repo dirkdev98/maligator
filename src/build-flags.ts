@@ -1,222 +1,50 @@
 /**
- * Shared C build-flag + run-env selection for the native backends. Centralises
- * the GC validation instruments so local builds and the test262 runner agree on
- * build-affecting flags without sharing output directories.
+ * C flags per build variant, and the environment that runs a program under a memory
+ * instrument.
  *
- * ## The instruments (and why ASAN is not the default here)
+ * AddressSanitizer runs on Linux only: Apple's runtime deadlocks in `AsanInitInternal`,
+ * whose shadow-memory setup re-enters the malloc wrapper. On macOS these take its place:
  *
- * AddressSanitizer DOES NOT WORK on this machine: on macOS 26.x both Apple
- * clang-17 and Homebrew clang-21 deadlock during `__asan::AsanInitInternal`
- * (shadow-memory init re-enters the ASAN malloc wrapper while iterating the dyld
- * shared cache and spins on the init spinlock forever — a sanitizer-runtime bug,
- * not ours). The build wiring is kept (`MAL_ASAN=1`) so it works on Linux/CI and
- * whenever Apple fixes the runtime, but on macOS the usable instruments are:
- *
- *  - **Guard Malloc** (`MAL_GMALLOC=1`): the primary use-after-free / double-free
- *    / heap-overflow detector. Injected at run time via `DYLD_INSERT_LIBRARIES`,
- *    so it needs NO special build — it instruments the per-cell owned libc memory
- *    (overflow tables, `slots` buffers, Map entries, ArrayBuffer data, Rust
- *    handles). The GC's own cells live in mmap'd chunks it cannot see — pair it
- *    with `MAL_GC_VERIFY` (poison-on-free) for cells and `MAL_GC_STRESS` to force
- *    collection.
- *  - **UBSan** (`MAL_UBSAN=1`): compile-time `-fsanitize=undefined`. Works on
- *    macOS (no shadow memory), catches runtime UB in the C runtime.
- *  - **`leaks`** (the macOS tool): shutdown leak detection, run separately.
- *
- * ## Running the GC instrument (the primary UAF / double-free lane)
- *
- * The GC fixtures already run under MAL_GC_STRESS+MAL_GC_VERIFY inside the native
- * lane (`npm run test:native`), so routine coverage needs no extra entry point.
- * To drive the whole GC lane + the regression manifest under the strongest
- * available memory-error instrument (as a one-off, not part of `npm test`):
- *
- *   # Linux / CI (ASan is the intended primary instrument; see the note above):
- *   MAL_ASAN=1 MAL_GC_STRESS=2 npm run test:native
- *   MAL_ASAN=1 MAL_GC_STRESS=2 node scripts/test262.ts \
- *     --manifest tests/test-suite-test262-smoke.txt \
- *     --manifest tests/test-suite-test262-check.txt --check --policy complete
- *
- *   # macOS (ASan deadlocks in AsanInitInternal — use the working stack instead):
- *   MAL_GC_STRESS=2 MAL_GC_VERIFY=1 npm run test:native          # cell poison-on-free
- *   MAL_GMALLOC=1 MAL_GC_STRESS=2 node scripts/test262.ts \
- *     --manifest tests/test-suite-test262-smoke.txt \
- *     --manifest tests/test-suite-test262-check.txt --check --policy complete # libc-buffer UAF
+ *  - UBSan (`MAL_UBSAN=1`), which needs no shadow memory.
+ *  - Guard Malloc, for use after free, double free and overflow of libc memory such as
+ *    overflow tables, `slots` buffers and Rust handles. It needs no special build: start
+ *    a program with `DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib`. It can't see the
+ *    GC's own cells, which live in mapped chunks, so pair it with `MAL_GC_VERIFY`, which
+ *    poisons freed cells, and `MAL_GC_STRESS`, which forces collections.
+ *  - `leaks`, the macOS tool, for what a program still holds at exit.
  */
 
-import { INTL_SERVICE_FEATURES } from "../contracts/runtime/intl-services.ts";
-import type { Toolchain } from "./toolchain.ts";
-
 export type SanitizerMode = "none" | "asan" | "ubsan" | "tsan";
-
-export interface NativeBuildPlan {
-	mode: "development" | "production";
-	lto: boolean;
-	ltoFlags: ReadonlyArray<string>;
-	thinLtoCache: "darwin" | "lld" | "plugin" | null;
-	strip: boolean;
-	warnings: Array<string>;
-}
 
 export interface NativeFeatureInput {
 	/** `-DMAL_PRIMORDIALS_LOCKED=0` for compatibility/conformance builds. */
 	primordialsLocked?: boolean;
-	evalEnabled?: boolean;
 	realmsEnabled?: boolean;
-	intlEnabled?: boolean;
-	/** Selects the native components shared by host installers. */
-	usesHost?: boolean;
-	/** Selects Ada for images that reach the URL parser. */
-	usesUrlParser?: boolean;
-	/** Selects the shared native assembly provider for TLS and Node crypto. */
-	usesTlsOrCrypto?: boolean;
-	/** An image can reach a native provider that needs Rust's standard library. */
-	usesRustStd?: boolean;
-	/** An image installs an ICU provider. */
-	usesRustIntl?: boolean;
-	regexpEnabled?: boolean;
-	/** Selects the Temporal Cargo feature for Wasm and permits its native installer. */
-	temporalEnabled?: boolean;
 	/** `-DMAL_PROFILE=1` for the production-faithful profiling runtime. */
 	profileEnabled?: boolean;
-	/** Selected per-service Intl Cargo features; empty means the full Intl surface. */
-	intlFeatures?: Array<string>;
 }
 
-export type NativeHostFeatures = Pick<
-	NativeFeatureInput,
-	"usesHost" | "usesUrlParser" | "usesTlsOrCrypto" | "usesRustStd" | "usesRustIntl"
->;
-
-/**
- * Normalized feature identity shared by C compilation and the Rust link.
- * `cDefines` are the exact, sorted C arguments. `cargoFeatures` name the Rust
- * components the build selects. Wasm compiles the selected Cargo features.
- * Native links use the installer requirements to choose an archive and
- * the selected components' native libraries.
- */
+/** The runtime variants C compiles separately, with their exact, sorted C arguments. */
 export interface NativeFeatureSpec {
-	primordialsLocked: boolean;
-	evalEnabled: boolean;
-	realmsEnabled: boolean;
-	intlEnabled: boolean;
-	usesHost: boolean;
-	usesUrlParser: boolean;
-	usesTlsOrCrypto: boolean;
-	usesRustStd: boolean;
-	usesRustIntl: boolean;
-	regexpEnabled: boolean;
-	temporalEnabled: boolean;
-	profileEnabled: boolean;
-	intlFeatures: Array<string>;
-	cDefines: Array<string>;
-	cargoFeatures: Array<string>;
+	readonly realmsEnabled: boolean;
+	readonly cDefines: ReadonlyArray<string>;
 }
 
-function sortedUnique(values: Array<string>): Array<string> {
-	return [...new Set(values)].sort();
-}
-
-/** Derive C defines and Cargo features from the native feature inputs. */
 export function normalizeNativeFeatures(
 	input: NativeFeatureInput = {},
 ): NativeFeatureSpec {
-	const primordialsLocked = input.primordialsLocked ?? true;
-	const evalEnabled = input.evalEnabled ?? true;
-	const realmsEnabled = input.realmsEnabled ?? true;
-	const intlEnabled = input.intlEnabled ?? true;
-	const usesHost = input.usesHost ?? true;
-	const usesUrlParser = input.usesUrlParser ?? usesHost;
-	const usesTlsOrCrypto = input.usesTlsOrCrypto ?? usesHost;
-	const usesRustStd = input.usesRustStd ?? true;
-	const usesRustIntl = input.usesRustIntl ?? true;
-	const regexpEnabled = input.regexpEnabled ?? true;
-	const temporalEnabled = input.temporalEnabled ?? true;
-	const profileEnabled = input.profileEnabled ?? false;
-	const services = Object.values(INTL_SERVICE_FEATURES);
-	const knownCargoFeatures = new Set(services.map(({ cargo }) => cargo));
-	const intlFeatures = sortedUnique(input.intlFeatures ?? []);
-
-	if (intlEnabled) {
-		for (const feature of intlFeatures) {
-			if (!knownCargoFeatures.has(feature)) {
-				throw new Error(`unknown Intl Cargo feature: ${feature}`);
-			}
-		}
-	}
-
-	const cDefines = [
-		...(primordialsLocked ? [] : ["-DMAL_PRIMORDIALS_LOCKED=0"]),
-		...(realmsEnabled ? [] : ["-DMAL_REALMS=0"]),
-		...(profileEnabled ? ["-DMAL_PROFILE=1"] : []),
-	];
-	const cargoFeatures = sortedUnique([
-		...(intlEnabled ? (intlFeatures.length > 0 ? intlFeatures : ["intl-full"]) : []),
-		...(usesHost ? ["zlib", "node-argon2"] : []),
-		...(usesTlsOrCrypto ? ["tls", "node-crypto"] : []),
-		...(usesUrlParser ? ["url"] : []),
-		...(regexpEnabled ? ["regexp"] : []),
-		...(temporalEnabled ? ["temporal"] : []),
-	]);
+	const {
+		primordialsLocked = true,
+		realmsEnabled = true,
+		profileEnabled = false,
+	} = input;
 	return {
-		primordialsLocked,
-		evalEnabled,
 		realmsEnabled,
-		intlEnabled,
-		usesHost,
-		usesUrlParser,
-		usesTlsOrCrypto,
-		usesRustStd,
-		usesRustIntl,
-		regexpEnabled,
-		temporalEnabled,
-		profileEnabled,
-		intlFeatures,
-		cDefines,
-		cargoFeatures,
-	};
-}
-
-/** What a native build is for, which decides its optimization and symbol stripping. */
-export type NativeBuildPurpose = "development" | "production" | "profile";
-
-/**
- * Select optional production capabilities once, before any native build step. A
- * profile build is optimized like production but keeps its local symbols, so native
- * profilers such as `sample` and `perf` can name the runtime's internal functions.
- */
-export function selectNativeBuildPlan(
-	toolchain: Toolchain,
-	purpose: NativeBuildPurpose,
-): NativeBuildPlan {
-	if (purpose === "development") {
-		return {
-			mode: "development",
-			lto: false,
-			ltoFlags: [],
-			thinLtoCache: null,
-			strip: false,
-			warnings: [],
-		};
-	}
-	const warnings: Array<string> = [];
-	if (!toolchain.probes.lto) {
-		warnings.push(
-			"production LTO is unsupported; continuing at -O2 (run 'maligator doctor --verbose' to inspect the probe)",
-		);
-	}
-	const strip = toolchain.probes.strip && toolchain.tools.strip !== undefined;
-	if (purpose === "production" && !strip) {
-		warnings.push(
-			"production symbol stripping is unsupported; leaving the binary unstripped (run 'maligator doctor --verbose' to inspect the probe)",
-		);
-	}
-	return {
-		mode: "production",
-		lto: toolchain.probes.lto,
-		ltoFlags: toolchain.probes.ltoFlags,
-		thinLtoCache: toolchain.probes.thinLtoCache,
-		strip: purpose === "production" && strip,
-		warnings,
+		cDefines: [
+			...(primordialsLocked ? [] : ["-DMAL_PRIMORDIALS_LOCKED=0"]),
+			...(realmsEnabled ? [] : ["-DMAL_REALMS=0"]),
+			...(profileEnabled ? ["-DMAL_PROFILE=1"] : []),
+		],
 	};
 }
 
@@ -276,7 +104,7 @@ const SANITIZER_FLAGS: Record<SanitizerMode, Array<string>> = {
 	tsan: ["-fsanitize=thread", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"],
 };
 
-export function rejectObsoleteGcModes(env: NodeJS.ProcessEnv = process.env): void {
+function rejectObsoleteGcModes(env: NodeJS.ProcessEnv = process.env): void {
 	for (const name of [
 		"MAL_GC_GENERATIONAL",
 		"MAL_GC_CONCURRENT",
@@ -300,31 +128,23 @@ export function perfStatsEnabled(env: NodeJS.ProcessEnv = process.env): boolean 
 }
 
 /** Preprocessor gate for the zero-cost-when-unbuilt performance counters. */
-export function perfStatsDefines(env: NodeJS.ProcessEnv = process.env): Array<string> {
+function perfStatsDefines(env: NodeJS.ProcessEnv = process.env): Array<string> {
 	return perfStatsEnabled(env) ? ["-DMAL_PERF_STATS=1"] : [];
 }
 
 /**
  * Optimisation/debug flags for the current mode. Normal: -O2 -g0. The explicit
- * debug disable keeps cross builds from inheriting Zig's DWARF default; generated
- * production units can otherwise spend minutes building metadata that the final
- * strip discards. Under a sanitizer: -O1 -gline-tables-only (the sanitizer is
+ * debug disable keeps cross builds from inheriting Zig's DWARF default. Under a sanitizer: -O1 -gline-tables-only (the sanitizer is
  * slow; a non-zero -O with line tables keeps frames and file:line symbolization,
  * while full DWARF would only slow every instrumented compile).
  */
-export function optFlags(
-	plan?: NativeBuildPlan,
-	env: NodeJS.ProcessEnv = process.env,
-): Array<string> {
-	if (sanitizerMode(env) !== "none") {
-		return ["-O1", "-gline-tables-only"];
-	}
-	return plan?.lto === true ? ["-O2", "-g0", ...plan.ltoFlags] : ["-O2", "-g0"];
+function optFlags(env: NodeJS.ProcessEnv): Array<string> {
+	return sanitizerMode(env) === "none" ? ["-O2", "-g0"] : ["-O1", "-gline-tables-only"];
 }
 
 /**
- * Handwritten runtime objects compile once per toolchain and flag set and are reused
- * by every program, so they take -O3 where generated units keep -O2 for build time.
+ * Runtime objects compile once per toolchain and flag set and are reused by every
+ * program, so they take -O3 where C library bindings keep -O2 for build time.
  */
 export function runtimeOptimizationFlags(
 	env: NodeJS.ProcessEnv = process.env,
@@ -359,14 +179,13 @@ export function unwindTableCcFlags(
 
 /** Shared compiler flags; callers append the normalized feature defines. */
 export function ccExtraFlags(
-	plan?: NativeBuildPlan,
 	env: NodeJS.ProcessEnv = process.env,
 	platform: NodeJS.Platform = process.platform,
 ): Array<string> {
 	rejectObsoleteGcModes(env);
 	return [
 		...platformCcFlags(platform),
-		...optFlags(plan, env),
+		...optFlags(env),
 		// Stack-trace capture walks frame-pointer chains through runtime and generated frames.
 		"-fno-omit-frame-pointer",
 		...unwindTableCcFlags(platform, env),
@@ -420,15 +239,9 @@ export function sanitizerTestEnvironment(
 		MAL_ASAN: platform === "darwin" ? "0" : "1",
 		MAL_UBSAN: platform === "darwin" ? "1" : "0",
 		MAL_TSAN: "0",
-		MAL_GMALLOC: "0",
 		MAL_GC_AT_EXIT: "1",
 		DYLD_INSERT_LIBRARIES: inserted || undefined,
 		ASAN_OPTIONS: "abort_on_error=1:detect_leaks=1:halt_on_error=1",
 		UBSAN_OPTIONS: "halt_on_error=1:print_stacktrace=1",
 	};
-}
-
-/** True when the binary should be run under Guard Malloc (`MAL_GMALLOC=1`). */
-export function gmallocEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-	return envOn("MAL_GMALLOC", env);
 }

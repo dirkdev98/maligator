@@ -276,7 +276,7 @@ export function comparisonWorkload(program: Program, iterations?: PhaseValues) {
 
 export class FuzzDeadlineError extends Error {}
 
-/** The first production link populates both the baked compiler archive and the ThinLTO cache. */
+/** The first eval build of a configuration compiles its runtime pack, which no case has time for. */
 export async function prepareEvalRuntimes(
 	cases: Iterable<{ program: Program; all: boolean }>,
 ): Promise<void> {

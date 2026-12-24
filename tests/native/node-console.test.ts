@@ -39,7 +39,6 @@ it("formats multiple console arguments with Node's JSON substitution", () => {
 		outDir,
 		config: resolveBuildConfig({ engine: { eval: false, realms: false } }),
 		production: true,
-		toolchainBridge: false,
 	});
 	expect(runToStdout(binary, { env: { MAL_TEST_CONSOLE_VALUE: "ok" } })).toBe(
 		'value: {"value":"ok"}\n',

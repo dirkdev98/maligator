@@ -1078,8 +1078,6 @@ const coldSmokeRun =
 	[
 		path.join(sharedCache, ARTIFACT_STORE_DIRECTORY, "actions", "runtime-archive"),
 		path.join(sharedCache, ARTIFACT_STORE_DIRECTORY, "actions", "rust-library"),
-		path.join(sharedCache, ARTIFACT_STORE_DIRECTORY, "actions", "generated-object"),
-		path.join(sharedCache, ARTIFACT_STORE_DIRECTORY, "actions", "linked-binary"),
 		path.join(TEST262_METADATA.path, ".git"),
 		path.join(sharedCache, ARTIFACT_STORE_DIRECTORY, "actions", "test262-input-index"),
 	].some((entry) => !existsSync(entry));

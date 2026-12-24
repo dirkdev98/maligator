@@ -12,10 +12,11 @@ interface BinaryIdentity {
 	toolchain: string;
 	target: string;
 	config: unknown;
-	features: unknown;
+	/** The variant of the runtime pack and how it links, whatever its source. */
+	runtime: unknown;
 	environmentFingerprint: string;
 	inputs: Array<{ file: string; sha256: string }>;
-	plan: { mode: string };
+	mode: string;
 }
 
 interface Workload {
@@ -162,7 +163,7 @@ if (process.argv.includes("--plan=json")) {
 			readFileSync(path.join(directory, `${binary}.json`), "utf8"),
 		) as BinaryIdentity;
 		if (
-			value.plan.mode !== "production" ||
+			value.mode !== "production" ||
 			value.sha256 !== hash("sha256", readFileSync(value.binaryPath), "hex")
 		)
 			throw new Error(`Binary identity mismatch: ${key}`);
@@ -266,8 +267,7 @@ if (process.argv.includes("--plan=json")) {
 				"toolchain",
 				"target",
 				"config",
-				"features",
-				"plan",
+				"runtime",
 				"environmentFingerprint",
 				"inputs",
 			] as const) {

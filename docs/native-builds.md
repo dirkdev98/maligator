@@ -9,19 +9,21 @@ page is for working on the build pipeline itself.
 
 The source-built CLI (`node ./src/index.ts`) resolves its runtime tree from its own
 module installation, not from the working directory, and prepares runtime packs from it.
-An installed CLI reads the packs that ship in `runtime-libraries` beside its executable
-and has no runtime sources. In both cases the working directory is the application
+An installed CLI has no runtime sources and reads the packs of an installed
+[runtime package](#packaged-runtime). In both cases the working directory is the application
 project root for config, entries and output caches. Asset specifiers resolve from their
 declaring modules.
 `npm run selfhost:cli` exercises an installed CLI outside the checkout without Node.js.
 
 ## Packaged runtime
 
-Each npm platform package includes the runtime pack for its target in
-`runtime-libraries`, and in `runtime-libraries/eval` the pack with the runtime compiler.
-The launcher passes that directory to the native CLI. The CLI has no runtime sources, so
-a build that needs another pack, such as one with mutable primordials, stops with an
-error. `MALIGATOR_RUNTIME_PACK` names another `pack.json`.
+`@maligator/runtime-<platform>` holds the runtime packs of one target: one per
+combination of primordial policy, realms and the runtime compiler
+([`src/runtime-package.ts`](../src/runtime-package.ts)). Its `runtime.json` names the
+pack of each variant. The host's package comes with the CLI, and
+`maligator build --target` adds another target's to the project. The CLI uses only the
+packages of its own version. A profiled or sanitizer build has no pack there and stops
+with an error. `MALIGATOR_RUNTIME_PACK` names another `pack.json`.
 
 ## Toolchain discovery
 
@@ -32,8 +34,7 @@ pinned SHA-256 before extraction. Neither preparing a Linux pack nor building wi
 installed CLI downloads it.
 
 Local runtime builds compile translation units with the selected C compiler and collect
-them into static archives with `ar`. A prebuilt Rust archive skips Rustup and Cargo
-discovery. A local Rust build uses the toolchain selected by
+them into static archives with `ar`. The Rust build uses the toolchain selected by
 `runtime/rust/rust-toolchain.toml` and compiles the Ada URL parser with C++. When the C
 runtime has to compile too, Cargo runs in the background beside it, and both stay within
 `MAL_BUILD_JOBS`. The C compile takes three eighths of the limit, at least one job, and
@@ -114,7 +115,8 @@ the build compiles. The component compiles
 eval code in a private realm of the running process, so it needs a realms-enabled
 pack. A program that leaves `engine.realms` off still runs on that pack, and its
 image adds the `shadow_realm_disabled` installer row so no realm creates
-`%ShadowRealm%`. An installed CLI reads that pack from `runtime-libraries/eval/`.
+`%ShadowRealm%`. An installed CLI reads that pack from its
+[runtime package](#packaged-runtime).
 
 Each isolate keeps the plans it compiled, so a repeated `eval` or `Function` with the
 same source and context binds a cached plan instead of compiling again. The cache
@@ -160,9 +162,9 @@ change compiles the pack and later builds reuse it. `MALIGATOR_RUNTIME_PACK` nam
 prepared `pack.json` instead, such as one a CI step prepared or one shipped beside an
 installed CLI.
 
-The Linux pack compiles like the release runtime archives in
-[`src/prebuilt-runtime.ts`](../src/prebuilt-runtime.ts): Zig's versioned glibc target
-and the baseline CPU, which `pack.json` records as `glibc` and `cpu`. It needs the
+The Linux pack compiles for the versioned glibc target and the baseline CPU in
+[`src/runtime-target.ts`](../src/runtime-target.ts), which `pack.json` records as
+`glibc` and `cpu`. It needs the
 pinned Zig, from `ZIG` or the user cache, and the Rust standard library for the
 target. Preparation copies the startup object, C++ runtime and glibc link stubs
 that Zig would link, so the linker can write a PIE for the glibc loader. Pack archives
@@ -278,13 +280,9 @@ A pack carries Ada and ring beside the Rust archive, and the linker keeps what t
 program's installers reference. Ada's static initializers and ring's assembly objects
 can stay live once their archives enter the link.
 
-A host build of Ada on macOS links system libc++, and Zig supplies its own libc++.
-The npm packages ship the libc++ and libc++abi archives Zig compiled Ada against,
-because those headers call routines an older system libc++ lacks.
-
-For Linux, Ada uses libc++ and libc++abi code that Zig compiled without exceptions. This
-keeps the parser's allocation and thread-safe initialization support without linking the
-exception runtime.
+On macOS, Ada links the system's libc++. For Linux, it uses libc++ and libc++abi code
+that Zig compiled without exceptions. This keeps the parser's allocation and thread-safe
+initialization support without linking the exception runtime.
 
 ## Cache layout
 

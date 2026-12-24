@@ -58,7 +58,7 @@ for (const compile of [
 `;
 const DISABLED_OUTPUT = "5\nEvalError\nEvalError\nEvalError\nEvalError\n";
 const STATIC_DIAGNOSTIC = 'engine.eval is "compile-check": eval';
-const MISSING_COMPONENT = "does not provide a compatible runtime compiler component";
+const MISSING_COMPONENT = "is a runtime pack without the runtime compiler component";
 const BLOCK_FUNCTION = "if (true) { function Function(x) { return x + 1; } }";
 /** Reads a parameter, a capture and an own property on both sides of a direct eval. */
 const EXPOSED = `function exposed(x, code) {

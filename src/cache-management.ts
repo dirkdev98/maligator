@@ -150,7 +150,7 @@ const CACHE_FAMILIES: Array<CacheFamilyPolicy> = [
 	{ path: "runtime-packs", keep: 16 },
 	{ path: "portable-runners", keep: 16 },
 	{ path: "source-digests", keep: 8 },
-	// The linker's ThinLTO cache; its files are independent and safe to remove between links.
+	// ThinLTO objects of other versions; each file is independent and safe to remove.
 	{ path: "thinlto", keep: 0, entryKind: "grandchildren" },
 	{ path: "work", keep: 2, entryKind: "grandchildren" },
 ];

@@ -26,7 +26,6 @@ import {
 	maligatorCacheDirectory,
 } from "./cache-root.ts";
 import type { CompileOptions } from "./cli.ts";
-import { CompilerUnavailableError } from "./compiler-unavailable.ts";
 import type { DefinitionPath, DefinitionResult } from "./definition-program/deliver.ts";
 import { executionTarget, resolveExecution } from "./platform/execution.ts";
 import {
@@ -123,9 +122,8 @@ async function hostTarget() {
 	const host = nativeRustTarget(process.platform, process.arch);
 	const target = PACK_TARGETS.find((candidate) => candidate === host);
 	if (target === undefined)
-		throw new CompilerUnavailableError(
-			"a build config that runs code on this host",
-			`it compiles programs for ${PACK_TARGETS.join(", ")}`,
+		throw new BuildConfigError(
+			`a config that runs code needs one of ${PACK_TARGETS.join(", ")} as its host, not ${process.platform} ${process.arch}; write the config as one literal object`,
 		);
 	return target;
 }

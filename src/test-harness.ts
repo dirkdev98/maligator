@@ -6,15 +6,8 @@ import * as path from "node:path";
 import { assertSafeOutputName, resolveBuildConfig } from "./build-config.ts";
 import type { ResolvedBuildConfig } from "./build-config.ts";
 import { sanitizerMode } from "./build-flags.ts";
-import { CompilerUnavailableError } from "./compiler-unavailable.ts";
 import { supportsRuntimeCompiler } from "./driver/pack.ts";
-import type {
-	NativeBuildCommandResourceEvent,
-	NativeBuildContext,
-	NativeBuildPhaseEvent,
-} from "./native-build-context.ts";
 import type { MaligatorIntlFeature } from "./public-api.d.ts";
-import type { NativeArtifacts } from "./runtime-build.ts";
 import type {
 	FixtureBuildMeasurement,
 	FixtureBuildResponse,
@@ -98,10 +91,10 @@ export interface BuildOptions {
 	temporalEnabled?: boolean;
 	/** Compile the production profile recorder into this native fixture. */
 	profileEnabled?: boolean;
-	/** Use the probed production native plan (LTO and stripping where supported). */
+	/** Optimize the whole program, as `maligator build` does. */
 	production?: boolean;
-	/** Include the toolchain bridge exposed to the internal test drivers. */
-	toolchainBridge?: boolean;
+	/** Where the link of a native fixture writes its map, on macOS only. */
+	linkMap?: string;
 	/** Select the collector's root policy for the fixture. */
 	nativeStackRoots?: "precise" | "conservative";
 	/**
@@ -111,26 +104,12 @@ export interface BuildOptions {
 	config?: ResolvedBuildConfig;
 	/** Override the native build environment. */
 	environment?: NodeJS.ProcessEnv;
-	/** Override the native artifact root for isolated build-cost measurements. */
-	cacheDirectory?: string;
-	/** Observe native build phase time, unit, and byte attribution. */
-	onNativeBuildPhase?: (event: NativeBuildPhaseEvent) => void;
-	/** Measure native tool commands as well as the build phases. */
-	measureNativeBuildResources?: boolean;
-	/** Observe measured native command time, CPU, and peak RSS attributed to the subject. */
-	onNativeCommandResource?: (
-		event: NativeBuildCommandResourceEvent & { readonly subject: string },
-	) => void;
 }
 
 export interface BuildNativeBinaryResult {
 	readonly binaryPath: string;
 	/** The runtime pack manifest selected for this fixture. */
 	readonly pack: string;
-	/** The resolved native context the binary was linked under. */
-	readonly context: NativeBuildContext;
-	/** The runtime libraries and final link order the binary was linked with. */
-	readonly artifacts: NativeArtifacts;
 }
 
 /** The runner and image behind each portable launcher the harness returned. */
@@ -159,10 +138,6 @@ function portableLauncher(image: string, runner: string): string {
 	return launcher;
 }
 
-function unsupported(feature: string): never {
-	throw new CompilerUnavailableError(`${feature} in the native test harness`);
-}
-
 function fixtureBuild(
 	options: BuildOptions,
 	product: "native" | "portable",
@@ -176,15 +151,6 @@ function fixtureBuild(
 				? "sloppy"
 				: "strict"
 			: undefined;
-	if (options.toolchainBridge) unsupported("toolchain bridge");
-	if (options.cacheDirectory !== undefined)
-		unsupported("native artifact cache overrides");
-	if (
-		options.onNativeBuildPhase !== undefined ||
-		options.onNativeCommandResource !== undefined ||
-		options.measureNativeBuildResources
-	)
-		unsupported("native build resource measurements");
 
 	const config =
 		options.config ??
@@ -231,6 +197,7 @@ function fixtureBuild(
 				preciseRoots: options.nativeStackRoots === "precise",
 				profileEnabled: options.profileEnabled,
 				production: options.production,
+				linkMap: options.linkMap,
 				measure,
 			}),
 			encoding: "utf8",
@@ -276,21 +243,12 @@ export function buildMeasuredFixture(options: BuildOptions): {
 
 /** Compile a fixture and return the runtime pack selected for it. */
 export function buildNativeBinaryResult(options: BuildOptions): BuildNativeBinaryResult {
-	return {
-		...fixtureBuild(options, options.compiled === false ? "portable" : "native"),
-		get context(): never {
-			return unsupported("legacy build context inspection");
-		},
-		get artifacts(): never {
-			return unsupported("legacy runtime archive inspection");
-		},
-	};
+	return fixtureBuild(options, options.compiled === false ? "portable" : "native");
 }
 
 export interface BackendPairResult {
 	compiled: string;
 	interpreted: string;
-	readonly context: NativeBuildContext;
 }
 
 /** Build the entry in both execution formats for a fixture that compares backends. */
@@ -300,13 +258,10 @@ export function buildBackendPairFromOneProgramImage(
 	return {
 		compiled: fixtureBuild(options, "native").binaryPath,
 		interpreted: fixtureBuild(options, "portable").binaryPath,
-		get context(): never {
-			return unsupported("legacy build context inspection");
-		},
 	};
 }
 
-export interface HarnessExecutionInvocation {
+interface HarnessExecutionInvocation {
 	executable: string;
 	args: ReadonlyArray<string>;
 }
@@ -341,7 +296,7 @@ export function scaledNativeRunTimeoutMs(
 }
 
 /** An error carrying the child's captured streams, so a failing test shows them. */
-export class RunError extends Error {
+class RunError extends Error {
 	stdout: string;
 	stderr: string;
 

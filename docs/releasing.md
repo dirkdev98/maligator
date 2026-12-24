@@ -12,9 +12,10 @@ Maligator ships as numbered alpha prereleases on npm, in packages of one exact v
   can install them, since every host builds for every target.
 
 The GitHub release also has an archive per platform with the CLI, the linker and the
-runtime, for machines without npm. The native host and runtime use POSIX APIs. The alpha binaries are unsigned, and macOS artifacts
-are not notarized. macOS builds target macOS 15 or newer. Linux builds target glibc 2.31
-and kernel 5.10 or newer. CI checks compatibility on clean hosts.
+runtime, for machines without npm. The native host and runtime use POSIX APIs. The alpha
+binaries are unsigned, and macOS artifacts are not notarized. macOS builds target macOS 15
+or newer. Linux builds target glibc 2.31 and kernel 5.10 or newer. CI checks compatibility
+on clean hosts.
 
 ## Versions and channels
 

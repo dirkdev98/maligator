@@ -16,7 +16,6 @@ import { loadLibraryContract } from "./ffi/contract.ts";
 import { resolveLibrary } from "./ffi/discovery.ts";
 import { FfiInputs } from "./ffi/inputs.ts";
 import { linkerDownload, linkerHost } from "./linker-release.ts";
-import { nativeToolchainOptions } from "./native-build-context.ts";
 import {
 	formatToolchainReport,
 	inspectToolchain,
@@ -32,7 +31,7 @@ interface Finding {
 	readonly needed: boolean;
 }
 
-export interface DoctorReport {
+interface DoctorReport {
 	readonly findings: ReadonlyArray<Finding>;
 	/** In a checkout, the tools that prepare its runtime packs. */
 	readonly toolchain?: string;
@@ -126,13 +125,12 @@ export async function inspectInstallation(
 
 	let toolchain: ReturnType<typeof inspectToolchain> | undefined;
 	if (repositoryRoot !== undefined && !environment[RUNTIME_PACK_OVERRIDE]) {
-		toolchain = inspectToolchain(
-			nativeToolchainOptions(
-				path.join(repositoryRoot, "runtime"),
-				{ target: target === own ? undefined : target, env: environment },
-				"report",
-			),
-		);
+		toolchain = inspectToolchain({
+			env: environment,
+			rustDir: path.join(repositoryRoot, "runtime/rust"),
+			// Linux packs compile with Zig on every host, and the macOS pack with the host's Clang.
+			target: target === "aarch64-apple-darwin" && target === own ? undefined : target,
+		});
 	} else await checkRuntimes(findings, target, config, host);
 
 	const libraries = Object.keys(config?.ffi ?? {}).sort();

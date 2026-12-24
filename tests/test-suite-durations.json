@@ -1517,7 +1517,6 @@
 				"tests/performance-portfolio.test.ts": [3.1, 4.3],
 				"tests/performance-process.test.ts": [4.6, 4.8],
 				"tests/platform-catalog.test.ts": [0, 0],
-				"tests/prebuilt-runtime.test.ts": [0.3, 0.6],
 				"tests/primordial-inventory-audit.test.ts": [2.3, 2.9],
 				"tests/process-scratch.test.ts": [0.8, 1.2],
 				"tests/public-api-types.test.ts": [3.6, 5.4],

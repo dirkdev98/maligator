@@ -28,7 +28,7 @@ import { pathsOf, RUNTIME } from "../compiler/runtime-operations.ts";
 import { INSTALLERS } from "../driver/image/installers.ts";
 import { readPack } from "../driver/pack.ts";
 import type { RuntimePack } from "../driver/pack.ts";
-import { PREBUILT_RUNTIME_CC_FLAGS, prebuiltRuntimeTarget } from "../prebuilt-runtime.ts";
+import { runtimeTarget, ZIG_CC_FLAGS } from "../runtime-target.ts";
 import { sha256 } from "../store/store.ts";
 import { pinnedZigDownload } from "../toolchain-fetch.ts";
 import { runtimeCases, runtimeEnumerator } from "./compiler-abi.ts";
@@ -252,10 +252,10 @@ function runnerToolchain(pack: RuntimePack): {
 		throw new Error(
 			`the ${pack.target} runner compiles with Zig; set ZIG to its executable`,
 		);
-	const { zigTarget, zigCpu } = prebuiltRuntimeTarget(pack.target);
+	const { zigTarget, zigCpu } = runtimeTarget(pack.target);
 	return {
 		cc: zig,
-		target: ["cc", "-target", zigTarget, zigCpu, ...PREBUILT_RUNTIME_CC_FLAGS],
+		target: ["cc", "-target", zigTarget, zigCpu, ...ZIG_CC_FLAGS],
 		ar: [zig, "ar"],
 		version: execFileSync(zig, ["version"], { encoding: "utf8" }),
 	};

@@ -20,7 +20,6 @@ import type {
 	RunCommand,
 	TestCommand,
 } from "./cli.ts";
-import { CompilerUnavailableError } from "./compiler-unavailable.ts";
 import { DiskFullError, diskFullOr } from "./disk-full.ts";
 import type { BuildOptions, BuildOutcome } from "./driver/build.ts";
 import type { PackTarget, PrimordialPolicy } from "./driver/pack.ts";
@@ -42,7 +41,7 @@ export const RUNTIME_PACK_OVERRIDE = "MALIGATOR_RUNTIME_PACK";
 export const SOURCE_ROOT_OVERRIDE = "MALIGATOR_SOURCE_ROOT";
 
 /** The one runtime pack that a build links, by everything that tells packs apart. */
-export interface RuntimePackRequest {
+interface RuntimePackRequest {
 	readonly target: PackTarget;
 	/** Where the packages of the project are found. */
 	readonly projectRoot: string;
@@ -94,7 +93,7 @@ export interface ApplicationBuildContext {
 	readonly compile: CompileOptions;
 }
 
-export interface ApplicationBuildRequest extends ApplicationBuildContext {
+interface ApplicationBuildRequest extends ApplicationBuildContext {
 	readonly command: BuildCommand | RunCommand | DevCommand;
 }
 
@@ -187,22 +186,22 @@ export async function applicationTarget(
 	const host = nativeRustTarget(process.platform, process.arch);
 	const requested = command.kind === "build" ? command.target : undefined;
 	if (requested !== undefined && !supported(requested))
-		throw new CompilerUnavailableError(
-			`build --target ${requested}`,
-			`it builds for ${PACK_TARGETS.join(", ")}`,
+		throw new ApplicationBuildError(
+			`unknown build target '${requested}'; pass --target with one of ${PACK_TARGETS.join(", ")}`,
 		);
 	const target = requested ?? host;
 	if (!supported(target))
-		throw new CompilerUnavailableError(
-			`maligator ${command.kind} on ${process.platform} ${process.arch}`,
-			command.kind === "build"
-				? `pass --target with one of ${PACK_TARGETS.join(", ")}`
-				: `it runs executables on ${PACK_TARGETS.join(", ")}`,
+		throw new ApplicationBuildError(
+			`Maligator has no runtime for ${process.platform} ${process.arch}; ${
+				command.kind === "build"
+					? "pass --target with"
+					: `run 'maligator ${command.kind}' on`
+			} one of ${PACK_TARGETS.join(", ")}`,
 		);
 	return { host, target };
 }
 
-export async function prepareApplicationFfi(
+async function prepareApplicationFfi(
 	request: ApplicationBuildContext,
 	pack: string,
 	inputs?: FfiInputs,
@@ -384,7 +383,9 @@ export async function locatePack(
 	const { readPackManifest, supportsPackSanitizer } = await import("./driver/pack.ts");
 	const sanitizer = sanitizerMode(environment);
 	if (!supportsPackSanitizer(target, sanitizer))
-		throw new CompilerUnavailableError(`${target} runtime pack with ${sanitizer}`);
+		throw new ApplicationBuildError(
+			`no ${target} runtime is built with ${sanitizer}; unset MAL_${sanitizer.toUpperCase()}`,
+		);
 	const runtimeCompiler = evalPolicy === true;
 	// The runtime compiler runs in a private realm, so an eval-enabled program needs a
 	// realms pack even when its own policy leaves ShadowRealm out.

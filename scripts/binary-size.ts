@@ -3,7 +3,6 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
-	renameSync,
 	rmSync,
 	statSync,
 	writeFileSync,
@@ -11,9 +10,8 @@ import {
 import * as os from "node:os";
 import * as path from "node:path";
 import { resolveBuildConfig } from "../src/build-config.ts";
-import type { NativeBuildCommandEvent } from "../src/native-build-context.ts";
+import { readPackManifest } from "../src/driver/pack.ts";
 import { buildNativeBinaryResult } from "../src/test-harness.ts";
-import type { BuildNativeBinaryResult } from "../src/test-harness.ts";
 import { cleanTestEnvironment } from "./test-environment.ts";
 
 const config = resolveBuildConfig({});
@@ -298,22 +296,8 @@ function rustCrate(symbol: string): string | undefined {
 
 function darwinAttribution(
 	mapFile: string,
-	built: BuildNativeBinaryResult,
 	forbidden: ReadonlyArray<ForbiddenComponent>,
 ) {
-	const { c, rust } = built.artifacts;
-	const archiveNames = new Map([
-		[c.runtime, "libMalRuntime.a"],
-		[c.host, "libMalHost.a"],
-		[c.engine, "libLibMaligator.a"],
-		[rust.library, "libmal_rust.a"],
-		...rust.nativeComponents.map(
-			({ packageName, library }) => [library, `${packageName}.a`] as const,
-		),
-	]);
-	const originals = built.artifacts.linkArgs.filter(
-		(argument) => !argument.startsWith("-"),
-	);
 	const byObject = new Map<string, number>();
 	const byRustCrate = new Map<string, number>();
 	const retainedForbidden = new Map<ForbiddenComponent, LinkedSymbol>();
@@ -330,15 +314,7 @@ function darwinAttribution(
 		if (section === "# Object files:") {
 			const entry = /^\[\s*(\d+)\]\s*(.*)$/.exec(line);
 			if (entry === null) continue;
-			const name = path.basename(entry[2]!);
-			const archive = /^(\d+)\.a\((.+)\)$/.exec(name);
-			const original = archive === null ? undefined : originals[Number(archive[1])];
-			names.set(
-				Number(entry[1]),
-				archive !== null && original !== undefined
-					? `${archiveNames.get(original) ?? path.basename(original)}(${archive[2]})`
-					: name || "<no input path>",
-			);
+			names.set(Number(entry[1]), path.basename(entry[2]!) || "<no input path>");
 		}
 		if (section === "# Sections:") {
 			const range = /^(0x\w+)\s+(0x\w+)\s+(\S+)\s+(\S+)\s*$/.exec(line);
@@ -392,40 +368,6 @@ function darwinAttribution(
 	};
 }
 
-function replayWithMap(
-	event: NativeBuildCommandEvent,
-	scratch: string,
-	mapFile: string,
-	env: NodeJS.ProcessEnv,
-): void {
-	const { tool, args, cwd } = event;
-	const output = args.at(-1);
-	if (
-		args.at(-2) !== "-o" ||
-		output === undefined ||
-		path.dirname(output) !== scratch ||
-		!args.some((argument) => argument.endsWith(".a"))
-	)
-		return;
-
-	// The harness reports this link while its temporary input objects still exist.
-	// Replay those exact inputs so the size itself comes from the ordinary build.
-	const original = path.join(scratch, "before-map");
-	renameSync(output, original);
-	try {
-		execFileSync(tool, [...args, "-Xlinker", "-map", "-Xlinker", mapFile], {
-			cwd,
-			env,
-			stdio: ["ignore", "ignore", "pipe"],
-		});
-		if (!readFileSync(output).equals(readFileSync(original))) {
-			throw new Error(`Link map replay changed the executable for ${output}`);
-		}
-	} finally {
-		renameSync(original, output);
-	}
-}
-
 const args = process.argv.slice(2);
 if (args.length === 1 && args[0] === "--plan=json") {
 	console.log(
@@ -461,38 +403,13 @@ try {
 			name,
 			config,
 			production: true,
-			toolchainBridge: false,
 			outDir: scratch,
 			environment: env,
-			measureNativeBuildResources: collectMap,
-			onNativeCommandResource: collectMap
-				? (event) => replayWithMap(event, scratch, mapFile, env)
-				: undefined,
+			linkMap: collectMap ? mapFile : undefined,
 		});
 		const binaryBytes = statSync(built.binaryPath).size;
 		const libraries = dynamicLibraries(built.binaryPath, env);
-		const { linkAllRustComponents, sectionGcLinkArgs } = built.context.toolchain.probes;
-		const selectiveLink = !linkAllRustComponents && sectionGcLinkArgs.length > 0;
-		const { rust } = built.artifacts;
-		if (selectiveLink) {
-			for (const [component, archive] of [
-				["Ada", "ada-url"],
-				["ring", "ring"],
-			] as const) {
-				if (
-					fixture.forbidden?.includes(component) &&
-					rust.nativeComponents.some(
-						({ packageName, library }) =>
-							packageName === archive && rust.linkArgs.includes(library),
-					)
-				) {
-					console.error(`  ${name} links the ${component} archive`);
-					process.exitCode = 1;
-				}
-			}
-		}
 		for (const library of fixture.forbiddenLibraries ?? []) {
-			if (!selectiveLink && built.context.features.usesHost) continue;
 			const loaded = libraries.find((candidate) =>
 				forbiddenLibraries[library].test(candidate),
 			);
@@ -502,7 +419,7 @@ try {
 			}
 		}
 		const attribution = collectMap
-			? darwinAttribution(mapFile, built, fixture.forbidden ?? [])
+			? darwinAttribution(mapFile, fixture.forbidden ?? [])
 			: undefined;
 		let bunBytes: number | undefined;
 		if (fixture.bun && bunVersion !== undefined) {
@@ -519,7 +436,7 @@ try {
 			bunBytes = statSync(outfile).size;
 			rmSync(outfile);
 		}
-		const { tools, platform, rustTarget } = built.context.toolchain;
+		const pack = readPackManifest(built.pack);
 		results.push({
 			name,
 			file,
@@ -528,10 +445,8 @@ try {
 			bunBytes,
 			bunCompatible: fixture.bun,
 			libraries,
-			rustArchive: built.artifacts.rust.cacheKey,
 			attribution,
-			plan: built.context.plan,
-			toolchain: { cc: tools.cc, rustc: tools.rustc, platform, rustTarget },
+			pack: { identity: pack.identity, target: pack.target },
 		});
 		console.log(
 			`  Maligator ${binaryBytes} bytes${bunBytes === undefined ? "" : `, Bun ${bunBytes} bytes`}`,

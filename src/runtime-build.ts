@@ -45,25 +45,17 @@ import {
 	resolveNativeProfile,
 } from "./native-profile.ts";
 import type { NativeProfile, ProfiledFunction } from "./native-profile.ts";
-import {
-	importPrebuiltRuntimeAction,
-	prebuiltRuntimeDirectory,
-	prebuiltRuntimeIdentity,
-	readPrebuiltRuntime,
-	RUNTIME_ARCHIVES,
-} from "./prebuilt-runtime.ts";
-import {
-	cargoBuildJobs,
-	ensureRustArtifacts,
-	portableRustSourceDigest,
-	RUST_PRODUCER,
-	startRustArtifacts,
-} from "./rust-build.ts";
+import { cargoBuildJobs, ensureRustArtifacts, startRustArtifacts } from "./rust-build.ts";
 import type { RustArtifacts } from "./rust-build.ts";
 import { clangMajorVersion, toolArguments } from "./toolchain.ts";
 
 const RUNTIME_OBJECT_PRODUCER = artifactProducer("runtime-object", 3, "cc");
 const RUNTIME_ARCHIVE_PRODUCER = artifactProducer("runtime-archive", 7, "ar");
+const RUNTIME_ARCHIVES = {
+	runtime: "libMalRuntime.a",
+	host: "libMalHost.a",
+	engine: "libLibMaligator.a",
+} as const;
 
 function runtimeSourceSnapshot(
 	runtimeDirectory: string,
@@ -127,52 +119,6 @@ export function runtimeHeaderHash(
 	).digest;
 }
 
-/** Hash the transitive runtime-owned include closure of generated C headers. */
-export function generatedHeaderDependencyHash(
-	runtimeDirectory: string,
-	headerFiles: ReadonlyArray<string>,
-): string {
-	const root = path.resolve(runtimeDirectory);
-	const includeDirectories = [
-		path.join(root, "src"),
-		path.join(root, "src/host"),
-		path.join(root, "src/runtime"),
-		path.join(root, "rust/include"),
-		path.join(root, "vendor/llhttp/include"),
-		path.join(root, "vendor/sqlite"),
-	].filter(existsSync);
-	const files = new Map<string, string>();
-	const resolveInclude = (name: string, parent?: string): string | undefined => {
-		const candidates = [
-			...(parent === undefined ? [] : [path.resolve(path.dirname(parent), name)]),
-			...includeDirectories.map((directory) => path.resolve(directory, name)),
-		];
-		return candidates.find(
-			(candidate) =>
-				(candidate === root || candidate.startsWith(`${root}${path.sep}`)) &&
-				existsSync(candidate) &&
-				statSync(candidate).isFile(),
-		);
-	};
-	const visit = (name: string, parent?: string): void => {
-		const file = resolveInclude(name, parent);
-		if (file === undefined || files.has(file)) return;
-		const source = readFileSync(file, "utf-8");
-		files.set(file, artifactDigest(source));
-		for (const match of source.matchAll(/^\s*#\s*include\s*[<"]([^>"]+)[>"]/gm)) {
-			visit(match[1]!, file);
-		}
-	};
-	for (const header of headerFiles) visit(header);
-	return artifactDigest(
-		JSON.stringify(
-			[...files]
-				.map(([file, digest]) => [path.relative(root, file), digest] as const)
-				.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)),
-		),
-	);
-}
-
 export function runtimeArtifactKey(inputs: {
 	compileArguments: Array<string>;
 	environmentFingerprint: string;
@@ -182,7 +128,6 @@ export function runtimeArtifactKey(inputs: {
 }): string {
 	return artifactActionKey(RUNTIME_ARCHIVE_PRODUCER, {
 		compileArguments: inputs.compileArguments,
-		relativeInput: inputs.compileArguments.includes("-flto=thin") || undefined,
 		environmentFingerprint: inputs.environmentFingerprint,
 		sourceHash: inputs.sourceHash,
 		toolchainFingerprint: inputs.toolchainFingerprint,
@@ -190,7 +135,7 @@ export function runtimeArtifactKey(inputs: {
 	});
 }
 
-export interface RuntimeArchives {
+interface RuntimeArchives {
 	runtime: string;
 	host: string;
 	engine: string;
@@ -206,13 +151,11 @@ export interface NativeArtifacts {
 }
 
 interface RuntimeLayout {
-	sourceDigest: string;
 	flags: Array<string>;
 	profile: NativeProfile;
 	includeArguments: Array<string>;
 	sqliteSourceArguments: Array<string>;
 	cacheKey: string;
-	compileArguments: Array<string>;
 	sourceVersion: string;
 }
 
@@ -228,7 +171,7 @@ interface RuntimeSource {
 function runtimeLayout(context: NativeBuildContext): RuntimeLayout {
 	const platform = context.toolchain.platform ?? process.platform;
 	const flags = [
-		...ccExtraFlags(context.plan, context.environment, platform),
+		...ccExtraFlags(context.environment, platform),
 		...runtimeSectionFlags(platform, context.toolchain.probes.sectionGcLinkArgs),
 		...context.features.cDefines,
 		`-ffile-prefix-map=${context.runtimeDirectory}=<runtime>`,
@@ -289,8 +232,6 @@ function runtimeLayout(context: NativeBuildContext): RuntimeLayout {
 		includeArguments,
 		sqliteSourceArguments,
 		cacheKey,
-		compileArguments,
-		sourceDigest: source.digest,
 		sourceVersion: source.version,
 	};
 }
@@ -298,21 +239,6 @@ function runtimeLayout(context: NativeBuildContext): RuntimeLayout {
 /** Debug line tables encode source positions that a `-P` expansion no longer carries. */
 function compileArgumentsEmitDebugInfo(argumentsList: ReadonlyArray<string>): boolean {
 	return argumentsList.some((argument) => /^-g/.test(argument) && argument !== "-g0");
-}
-
-export function runtimeReleaseArchiveIdentity(
-	context: NativeBuildContext,
-	layout = runtimeLayout(context),
-) {
-	return prebuiltRuntimeIdentity({
-		target: context.toolchain.rustTarget,
-		flavour: context.features,
-		compileArguments: layout.compileArguments,
-		cSourceDigest: layout.sourceDigest,
-		rustSourceDigest: portableRustSourceDigest(context),
-		cArchiveProducer: RUNTIME_ARCHIVE_PRODUCER,
-		rustArchiveProducer: RUST_PRODUCER,
-	});
 }
 
 function runtimeSources(
@@ -377,7 +303,6 @@ function objectActionKey(
 	return artifactActionKey(RUNTIME_OBJECT_PRODUCER, {
 		source: source.logicalPath,
 		preprocessedDigest,
-		relativeInput: layout.flags.includes("-flto=thin") || undefined,
 		arguments: runtimeObjectCodegenArguments(context, layout),
 		environment: context.environmentFingerprint,
 		cc: context.toolchain.ccFingerprint,
@@ -422,7 +347,7 @@ function runtimeObjectCodegenArguments(
 		...runtimeCompileFlags(context, layout)
 			// Feature and GC macros and header search paths have already been projected
 			// into the preprocessed source digest. Keep every code-generation-affecting
-			// flag so optimization, sanitizer, LTO, target, and debug variants can never
+			// flag so optimization, sanitizer, target, and debug variants can never
 			// share incompatible objects.
 			.filter((argument) => !argument.startsWith("-DMAL_"))
 			.map((argument) =>
@@ -437,7 +362,6 @@ function projectRuntimeSources(
 	layout: RuntimeLayout,
 	sources: Array<RuntimeSource>,
 	directory: string,
-	verbose: boolean,
 	jobs: number | undefined,
 ): Array<ProjectedRuntimeSource> {
 	const startedAt = performance.now();
@@ -467,7 +391,7 @@ function projectRuntimeSources(
 				output,
 			]),
 		})),
-		{ verbose, jobs },
+		{ jobs },
 	);
 	const projected = outputs.map(({ source, path: output }) => ({
 		source,
@@ -487,25 +411,12 @@ function ensureRuntimeObjects(
 	layout: RuntimeLayout,
 	sources: Array<RuntimeSource>,
 	directory: string,
-	verbose: boolean,
 	jobs?: number,
 ): Array<RuntimeObject> {
 	mkdirSync(directory, { recursive: true });
 	const compiler = context.runtimeObjectCompiler ?? context.toolchain.tools.cc;
 	const clangVersion = clangMajorVersion(compiler.version);
-	// LLVM records the input name in bitcode. The projection's basename already
-	// identifies the logical translation unit without the build's scratch path.
-	const compileDirectory = layout.flags.includes("-flto=thin")
-		? path.join(directory, "preprocessed")
-		: undefined;
-	const projected = projectRuntimeSources(
-		context,
-		layout,
-		sources,
-		directory,
-		verbose,
-		jobs,
-	);
+	const projected = projectRuntimeSources(context, layout, sources, directory, jobs);
 	if (
 		runtimeSourceSnapshot(context.runtimeDirectory, context.cacheDirectory).version !==
 		layout.sourceVersion
@@ -556,12 +467,12 @@ function ensureRuntimeObjects(
 					...(clangVersion === undefined ? [] : ["-Wno-parentheses-equality"]),
 					"-c",
 					// The .i suffix selects preprocessed C across drivers; compile the keyed snapshot.
-					compileDirectory === undefined ? projectedPath : path.basename(projectedPath),
+					projectedPath,
 					"-o",
 					output,
 				]),
 			})),
-		{ verbose, jobs, cwd: compileDirectory },
+		{ jobs },
 	);
 	if (pending.length > 0) {
 		context.onBuildPhase?.({
@@ -606,7 +517,6 @@ export function runtimeProfiledFunctions(
 			layout,
 			runtimeSources(context, layout),
 			directory,
-			false,
 			undefined,
 		).map(({ path: projected }) => ({ projected, output: `${projected}.ll` }));
 		runNativeCommands(
@@ -623,7 +533,6 @@ export function runtimeProfiledFunctions(
 					output,
 				]),
 			})),
-			{ verbose: false },
 		);
 		return units.flatMap(({ output }) =>
 			instrumentedFunctions(readFileSync(output, "utf8")),
@@ -645,7 +554,6 @@ function archivesFromAction(
 function buildRuntimeArchives(
 	context: NativeBuildContext,
 	layout: RuntimeLayout,
-	verbose: boolean,
 	jobs: number | undefined,
 ): RuntimeArchives {
 	const workRoot = path.join(context.cacheDirectory, "work", "runtime");
@@ -657,7 +565,6 @@ function buildRuntimeArchives(
 			layout,
 			runtimeSources(context, layout),
 			path.join(temporaryDirectory, "compiled"),
-			verbose,
 			jobs,
 		);
 		const publications: Array<{ name: string; file: string }> = [];
@@ -685,7 +592,7 @@ function buildRuntimeArchives(
 				context,
 				context.toolchain.tools.ar.path,
 				toolArguments(context.toolchain.tools.ar, ["rcs", archive, ...materialized]),
-				{ verbose, env: { ...context.environment, ZERO_AR_DATE: "1" } },
+				{ env: { ...context.environment, ZERO_AR_DATE: "1" } },
 			);
 			publications.push({ name: archiveName, file: archive });
 			context.onBuildPhase?.({
@@ -796,7 +703,6 @@ function overlappedBuild(environment: NodeJS.ProcessEnv): OverlappedBuild | unde
 function publishRuntimeArchives(
 	context: NativeBuildContext,
 	layout: RuntimeLayout,
-	verbose: boolean,
 	jobs: number | undefined,
 ): RuntimeArchives {
 	return withArtifactActionLock(
@@ -813,7 +719,7 @@ function publishRuntimeArchives(
 			);
 			if (raced !== undefined) return archivesFromAction(raced);
 			const buildStartedAt = performance.now();
-			const built = buildRuntimeArchives(context, layout, verbose, jobs);
+			const built = buildRuntimeArchives(context, layout, jobs);
 			context.onBuildPhase?.({
 				phase: "runtime local build",
 				durationMs: performance.now() - buildStartedAt,
@@ -830,44 +736,16 @@ function publishRuntimeArchives(
  * runtime starts Cargo in the background first, so that it runs beside the runtime
  * C compile within one job budget.
  */
-export function ensureNativeArtifacts(
-	context: NativeBuildContext,
-	verbose = false,
-): NativeArtifacts {
+export function ensureNativeArtifacts(context: NativeBuildContext): NativeArtifacts {
 	const startedAt = performance.now();
 	const layout = runtimeLayout(context);
-	const directory = prebuiltRuntimeDirectory(context);
-	const bundle =
-		directory === undefined
-			? undefined
-			: readPrebuiltRuntime(
-					directory,
-					context.toolchain.rustTarget,
-					runtimeReleaseArchiveIdentity(context, layout).key,
-				);
-	const local = readArtifactAction(
+	const cached = readArtifactAction(
 		context.cacheDirectory,
 		"runtime-archive",
 		RUNTIME_ARCHIVE_PRODUCER,
 		layout.cacheKey,
 	);
-	const prebuilt =
-		local === undefined && bundle !== undefined
-			? importPrebuiltRuntimeAction(
-					context.cacheDirectory,
-					"runtime-archive",
-					RUNTIME_ARCHIVE_PRODUCER,
-					layout.cacheKey,
-					bundle,
-				)
-			: undefined;
-	const cached = local ?? prebuilt;
 	const cacheHit = cached !== undefined;
-	context.onCacheEvent?.({
-		artifact: "runtime",
-		hit: cacheHit,
-		path: cached?.outputs[0]?.path ?? layout.cacheKey,
-	});
 	const split = cacheHit ? undefined : overlappedBuild(context.environment);
 	try {
 		const rustBuild =
@@ -878,8 +756,6 @@ export function ensureNativeArtifacts(
 							...context,
 							environment: { ...context.environment, ...split.cargoEnvironment },
 						},
-						verbose,
-						bundle,
 						split.rust,
 					);
 		let c: RuntimeArchives;
@@ -890,20 +766,11 @@ export function ensureNativeArtifacts(
 						? publishRuntimeArchives(
 								context,
 								layout,
-								verbose,
 								rustBuild?.running() === true ? split?.c : undefined,
 							)
 						: archivesFromAction(cached);
 			} finally {
 				split?.finishC();
-			}
-			if (prebuilt !== undefined) {
-				context.onBuildPhase?.({
-					phase: "runtime prebuilt",
-					durationMs: performance.now() - startedAt,
-					cache: "hit",
-					path: c.runtime,
-				});
 			}
 			context.onBuildPhase?.({
 				phase: "runtime",
@@ -920,7 +787,7 @@ export function ensureNativeArtifacts(
 			}
 			throw error;
 		}
-		const rust = rustBuild?.finish() ?? ensureRustArtifacts(context, verbose, bundle);
+		const rust = rustBuild?.finish() ?? ensureRustArtifacts(context);
 		return {
 			c,
 			rust,

@@ -72,15 +72,6 @@ export type TestEvent =
 			message: string;
 	  };
 
-export interface TestRunOptions {
-	files?: Array<string>;
-	nameFilter?: string;
-	shuffleSeed?: number;
-	repeat: number;
-	bail: boolean;
-	timeoutMs: number;
-}
-
 export interface TestRunResult {
 	events: Array<TestEvent>;
 	files: Array<{

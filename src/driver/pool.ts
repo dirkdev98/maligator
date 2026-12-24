@@ -47,7 +47,7 @@ export interface SchedulePolicy {
  * when that is lower. The other half stays with the linker, the system and whatever
  * else the developer runs.
  */
-export function defaultMemoryBudgetMb(): number {
+function defaultMemoryBudgetMb(): number {
 	const constrained = process.constrainedMemory();
 	const usable = constrained > 0 && constrained < totalmem() ? constrained : totalmem();
 	return Math.floor(usable / 2 / 2 ** 20);
@@ -74,7 +74,7 @@ export function helperHeapLimitMb(policy: SchedulePolicy): number {
 	return Math.max(1, Math.floor(budget / (policy.helpers + 1)));
 }
 
-export interface SchedulerOptions {
+interface SchedulerOptions {
 	readonly storeRoot: string;
 	readonly staged?: StagedSegments;
 	readonly policy: SchedulePolicy;

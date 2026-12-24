@@ -20,7 +20,6 @@ function expectNodeOutput(fixture: string, name: string, compiled: boolean): voi
 		outDir,
 		compiled,
 		config,
-		toolchainBridge: false,
 	});
 	expect(runToStdout(binary, { env })).toBe(expected);
 }

@@ -202,7 +202,7 @@ import { Trace } from "./trace.ts";
  */
 export type Persistence = "full" | "keys" | "off";
 
-export type BuildFault = SchedulerFault | PublishFault | StoreFault | OutputFault;
+type BuildFault = SchedulerFault | PublishFault | StoreFault | OutputFault;
 
 /** Throws the output fault when the build enters `kind`'s work. */
 function enterOutput(options: BuildOptions, kind: ProductKind, work: string): void {
@@ -277,6 +277,11 @@ export interface BuildOptions {
 		/** What it needs of the system besides the names the pack lists for itself. */
 		readonly linkArgs: ReadonlyArray<string>;
 	};
+	/**
+	 * Where a macOS link writes its map. The map doesn't change the product, so a build
+	 * that reuses an earlier one writes none.
+	 */
+	readonly linkMap?: string;
 	/** Publish the live values at collecting boundaries. */
 	readonly preciseRoots?: true;
 	/**
@@ -1175,14 +1180,7 @@ function productOf(
 			placement: "production",
 		};
 	}
-	if (options.pack === undefined) {
-		if (evalPolicy === true)
-			throw new CompilerUnavailableError(
-				"engine.eval: true",
-				"no prepared runtime pack with a runtime compiler component was provided",
-			);
-		throw new Error("a native build needs a runtime pack");
-	}
+	if (options.pack === undefined) throw new Error("a native build needs a runtime pack");
 	const file = options.pack;
 	enterOutput(options, "native", "runtime pack");
 	const { pack, changedFile: changedPackFile } = trace.stage("pack", () =>
@@ -1292,18 +1290,11 @@ function productOf(
  */
 function runtimeCompilerOf(
 	file: string,
-	pack: Pick<RuntimePack, "installers" | "runtimeCompiler" | "target">,
+	{ runtimeCompiler: component }: Pick<RuntimePack, "runtimeCompiler">,
 ): RuntimeCompilerComponent {
-	if (!pack.installers.includes("regexp"))
-		throw new CompilerUnavailableError(
-			"engine.eval: true",
-			`the ${pack.target} runtime pack lacks RegExp support required by the runtime compiler`,
-		);
-	const component = pack.runtimeCompiler;
 	if (component === undefined)
-		throw new CompilerUnavailableError(
-			"engine.eval: true",
-			`the ${pack.target} runtime pack does not provide a compatible runtime compiler component`,
+		throw new BuildConfigError(
+			`${file} is a runtime pack without the runtime compiler component, which engine.eval: true needs`,
 		);
 	if (component.compiler !== compilerIdentity())
 		throw new Error(
@@ -1352,10 +1343,7 @@ function programInstallers(
 	if (runtimeCompiler === undefined) return table;
 	const missing = runtimeCompiler.installers.find((name) => !selected.includes(name));
 	if (missing !== undefined)
-		throw new CompilerUnavailableError(
-			"engine.eval: true",
-			`the runtime compiler needs the ${missing} installer, which the engine selection leaves out`,
-		);
+		throw new Error(`the runtime compiler needs the ${missing} installer`);
 	return [...table, "eval"];
 }
 
@@ -3938,7 +3926,10 @@ class BuildRun {
 				...publication,
 				pack: native.pack,
 				inputs: objects.length ? [...inputs, ...objects] : inputs,
-				linkArgs,
+				linkArgs:
+					options.linkMap === undefined
+						? linkArgs
+						: [...linkArgs, "-map", options.linkMap],
 				installers: this.#installers(
 					host
 						? [

@@ -124,7 +124,7 @@ export interface FamilyChange {
 	readonly next: Uint8Array;
 }
 
-export interface PatchRequest {
+interface PatchRequest {
 	readonly changes: ReadonlyArray<FamilyChange>;
 }
 
@@ -133,9 +133,9 @@ export interface PatchRequest {
  * group, so members after the edited family moved within it. `moved`: a family left
  * its place for free space elsewhere.
  */
-export type PatchOutcome = "in-place" | "shifted" | "moved";
+type PatchOutcome = "in-place" | "shifted" | "moved";
 
-export interface PatchStats {
+interface PatchStats {
 	readonly outcome: PatchOutcome;
 	readonly families: number;
 	/** Changed families dead stripping left out of the image, which no change references. */
@@ -435,7 +435,7 @@ export interface PreparedPatch {
 }
 
 /** The digest a product is recorded under: SHA-256 of its signature region. */
-export function signatureDigest(region: Uint8Array): string {
+function signatureDigest(region: Uint8Array): string {
 	return createHash("sha256").update(region).digest("hex");
 }
 
@@ -489,7 +489,7 @@ interface Group {
 	readonly end: number;
 }
 
-export interface OpenOptions {
+interface OpenOptions {
 	/**
 	 * Where `open` looks for the relocation index of the published generation.
 	 * An open without a store decodes the index from the image.

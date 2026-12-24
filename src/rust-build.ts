@@ -19,62 +19,35 @@ import {
 	tryArtifactActionLock,
 	withArtifactActionLock,
 } from "./artifact-store.ts";
-import { platformLinkArgs, sanitizerMode, unwindTableCcFlags } from "./build-flags.ts";
+import { platformLinkArgs, unwindTableCcFlags } from "./build-flags.ts";
 import { cargoCacheDirectory } from "./cache-root.ts";
-import { hashDirectoryTrees, hashDirectoryTreesCached } from "./file-tree.ts";
+import { hashDirectoryTreesCached } from "./file-tree.ts";
 import type { NativeBuildContext } from "./native-build-context.ts";
 import { runNativeCommand, startNativeCommand } from "./native-command.ts";
-import {
-	ADA_NO_EXCEPTIONS_OUTPUT,
-	importPrebuiltRuntimeAction,
-	NATIVE_OUTPUT_PREFIX,
-	prebuiltRustDirectory,
-	prebuiltRustKey,
-	readPrebuiltRust,
-	RUST_LIBRARY_OUTPUT,
-	RUST_NO_STD_OUTPUT,
-} from "./prebuilt-runtime.ts";
-import type { PrebuiltRuntime } from "./prebuilt-runtime.ts";
-import {
-	formatToolCommand,
-	requireToolchain,
-	toolArguments,
-	zigLibraryDirectory,
-} from "./toolchain.ts";
+import { formatToolCommand, toolArguments, zigLibraryDirectory } from "./toolchain.ts";
 import type { ToolExecutable } from "./toolchain.ts";
 import { buildWorkerCount } from "./worker-budget.ts";
 
-export { resolvePathExecutable } from "./toolchain.ts";
-
-function rustSourceHashOptions(rustRoot: string, native = false) {
+/** Digest every Rust source and Cargo input, and the vendored C++ its build scripts compile. */
+function rustSourceDigest(rustDirectory: string, cacheDirectory: string): string {
+	const rustRoot = path.resolve(rustDirectory);
 	const simdutf = path.resolve(rustRoot, "../vendor/simdutf");
-	return {
-		root: rustRoot,
-		directories: native && existsSync(simdutf) ? [rustRoot, simdutf] : [rustRoot],
-		include: (entry: { name: string }) => /\.(?:rs|toml|lock|cpp|h)$/.test(entry.name),
-		descend: (entry: { dirent: { name: string }; relativeSegments: Array<string> }) =>
-			entry.relativeSegments.length !== 1 ||
-			(entry.dirent.name !== ".cache" && entry.dirent.name !== "target"),
-	};
-}
-
-/** Digest every Rust source and Cargo input under a runtime's rust directory. */
-export function rustSourceDigest(rustDirectory: string): string {
-	const rustRoot = path.resolve(rustDirectory);
-	return hashDirectoryTrees(rustSourceHashOptions(rustRoot));
-}
-
-function cachedRustSourceDigest(rustDirectory: string, cacheDirectory: string): string {
-	const rustRoot = path.resolve(rustDirectory);
 	const rootKey = hash("sha256", rustRoot, "hex").slice(0, 16);
 	return hashDirectoryTreesCached(
-		rustSourceHashOptions(rustRoot, true),
+		{
+			root: rustRoot,
+			directories: existsSync(simdutf) ? [rustRoot, simdutf] : [rustRoot],
+			include: (entry) => /\.(?:rs|toml|lock|cpp|h)$/.test(entry.name),
+			descend: (entry) =>
+				entry.relativeSegments.length !== 1 ||
+				(entry.dirent.name !== ".cache" && entry.dirent.name !== "target"),
+		},
 		path.join(cacheDirectory, "source-digests", `rust-${rootKey}.json`),
 		"rust-source-v1",
 	).digest;
 }
 
-export interface RustArtifactKeyInputs {
+interface RustArtifactKeyInputs {
 	cargoArguments: Array<string>;
 	environmentFingerprint: string;
 	nativeToolEnvironment: Array<[string, string]>;
@@ -83,58 +56,29 @@ export interface RustArtifactKeyInputs {
 	rustTarget: string;
 }
 
-export function rustArtifactKey(inputs: RustArtifactKeyInputs): string {
+function rustArtifactKey(inputs: RustArtifactKeyInputs): string {
 	return artifactActionKey(RUST_PRODUCER, inputs);
 }
 
-export const RUST_PRODUCER = artifactProducer("rust-library", 8, "cargo-build");
+const RUST_PRODUCER = artifactProducer("rust-library", 8, "cargo-build");
 const RUST_TARGET_PRODUCER = artifactProducer("rust-target", 1, "cargo-build");
 
-type RustArchiveInputs = Pick<
-	NativeBuildContext,
-	"runtimeDirectory" | "cacheDirectory" | "environment"
->;
-
-export function portableRustSourceDigest(
-	context: Pick<RustArchiveInputs, "runtimeDirectory" | "cacheDirectory">,
-): string {
-	return cachedRustSourceDigest(
-		path.join(context.runtimeDirectory, "rust"),
-		context.cacheDirectory,
-	);
-}
-
-export function packagedRuntimeRust(
-	context: RustArchiveInputs,
-	target: string,
-	ccTarget?: string,
-): PrebuiltRuntime | undefined {
-	const directory = prebuiltRustDirectory(target, context.environment, ccTarget);
-	if (directory === undefined) return undefined;
-	return readPrebuiltRust(
-		directory,
-		target,
-		prebuiltRustKey(target, portableRustSourceDigest(context), RUST_PRODUCER),
-	);
-}
+const RUST_LIBRARY_OUTPUT = "libmal_rust.a";
+const NATIVE_OUTPUT_PREFIX = "native.";
+const ADA_NO_EXCEPTIONS_OUTPUT = `${NATIVE_OUTPUT_PREFIX}ada-url.libcxx-noexceptions.a`;
 
 /**
- * Build-script libraries that leave the Rust archive and link only when one of
- * the listed Cargo features is selected. A reference from unused Rust code
- * still loads an archive member, and section GC cannot shed these members
- * afterwards: Ada's static initializers keep its C++ code and libc++ alive, and
- * ring's assembly objects have no subsections. Unlisted packages stay bundled.
+ * Packages whose build-script libraries leave the Rust archive and link beside it.
+ * Bundled, a reference from unused Rust code still loads an archive member, and
+ * section GC cannot shed these members afterwards: Ada's static initializers keep
+ * its C++ code and libc++ alive, and ring's assembly objects have no subsections.
  */
-const NATIVE_COMPONENT_FEATURES: Readonly<Record<string, ReadonlyArray<string>>> = {
-	"ada-url": ["url"],
-	ring: ["tls", "node-crypto"],
-};
+const SEPARATE_NATIVE_PACKAGES: ReadonlySet<string> = new Set(["ada-url", "ring"]);
 
 function adaNoExceptionsArchive(
 	context: NativeBuildContext,
 	directory: string,
 	env: NodeJS.ProcessEnv,
-	verbose: boolean,
 ): string | undefined {
 	const {
 		tools: { zig, cxx, ar },
@@ -189,7 +133,7 @@ function adaNoExceptionsArchive(
 				"-o",
 				object,
 			]),
-			{ cwd: directory, env, verbose },
+			{ cwd: directory, env },
 		);
 		return object;
 	});
@@ -197,13 +141,12 @@ function adaNoExceptionsArchive(
 	runNativeCommand(context, ar.path, toolArguments(ar, ["rcs", archive, ...objects]), {
 		cwd: directory,
 		env,
-		verbose,
 	});
 	return archive;
 }
 
-/** Cargo inputs and content-addressed paths shared by every native feature selection. */
-export interface RustBuildPlan {
+/** The Cargo inputs of the Rust archive and the content-addressed paths of its build. */
+interface RustBuildPlan {
 	cacheKey: string;
 	targetKey: string;
 	targetDirectory: string;
@@ -213,7 +156,7 @@ export interface RustBuildPlan {
 }
 
 /** A build-script static library published beside the Rust archive. */
-export interface RustNativeComponent {
+interface RustNativeComponent {
 	name: string;
 	packageName: string;
 	library: string;
@@ -223,7 +166,7 @@ export interface RustArtifacts extends Partial<RustBuildPlan> {
 	cacheKey: string;
 	library: string;
 	nativeComponents: ReadonlyArray<RustNativeComponent>;
-	/** The Rust archive, the selected native components and their link flags. */
+	/** The Rust archive, its native components and their link flags. */
 	linkArgs: Array<string>;
 }
 
@@ -310,43 +253,10 @@ function cargoNativeToolEnvironment(
 	return environment;
 }
 
-function usesNoStdRust(context: NativeBuildContext): boolean {
-	const { sectionGcLinkArgs, linkAllRustComponents } = context.toolchain.probes;
-	const platform = context.toolchain.platform ?? process.platform;
-	return (
-		(platform === "linux" || platform === "darwin") &&
-		!context.features.usesRustStd &&
-		!context.features.evalEnabled &&
-		!context.features.realmsEnabled &&
-		sectionGcLinkArgs.length > 0 &&
-		linkAllRustComponents !== true &&
-		sanitizerMode(context.environment) === "none"
-	);
-}
-
-/**
- * Resolve the shared Rust archive for this link. The compact archive keeps the
- * feature providers that can run without std. Section GC handles finer selection.
- */
+/** Resolve the Cargo build of the Rust archive, which carries every feature. */
 export function resolveRustArtifacts(context: NativeBuildContext): RustBuildPlan {
 	const rustDirectory = path.join(context.runtimeDirectory, "rust");
-	const cargoArguments = [
-		"build",
-		"--release",
-		...(usesNoStdRust(context)
-			? [
-					"--no-default-features",
-					"--features",
-					[
-						"url",
-						"regexp",
-						"zlib",
-						"node-crypto",
-						...(context.features.usesRustIntl ? ["intl-full"] : []),
-					].join(","),
-				]
-			: ["--all-features"]),
-	];
+	const cargoArguments = ["build", "--release", "--all-features"];
 	if (context.toolchain.cross === true) {
 		cargoArguments.push("--target", context.toolchain.rustTarget);
 	}
@@ -389,7 +299,7 @@ export function resolveRustArtifacts(context: NativeBuildContext): RustBuildPlan
 		nativeToolEnvironment: Object.entries(nativeToolEnvironment)
 			.map(([name, value]): [string, string] => [name, withoutMappedDirectories(value)])
 			.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
-		sourceDigest: cachedRustSourceDigest(rustDirectory, context.cacheDirectory),
+		sourceDigest: rustSourceDigest(rustDirectory, context.cacheDirectory),
 		toolchainFingerprint: context.toolchain.fingerprint,
 		rustTarget: context.toolchain.rustTarget,
 	};
@@ -419,14 +329,9 @@ export function resolveRustArtifacts(context: NativeBuildContext): RustBuildPlan
 function resolvedRustArtifacts(
 	context: NativeBuildContext,
 	action: RustLibraryAction,
-	prebuilt = false,
-	plan?: RustBuildPlan,
+	plan: RustBuildPlan,
 ): RustArtifacts {
-	const library =
-		(!context.features.usesRustIntl &&
-			usesNoStdRust(context) &&
-			action.outputs.find(({ name }) => name === RUST_NO_STD_OUTPUT)?.path) ||
-		artifactOutput(action, RUST_LIBRARY_OUTPUT).path;
+	const library = artifactOutput(action, RUST_LIBRARY_OUTPUT).path;
 	const nativeComponents = action.outputs.flatMap((output) =>
 		output.name.startsWith(NATIVE_OUTPUT_PREFIX)
 			? [
@@ -438,51 +343,16 @@ function resolvedRustArtifacts(
 				]
 			: [],
 	);
-	const features = new Set(context.features.cargoFeatures);
-	const {
-		sectionGcLinkArgs,
-		cxxLinkArgs,
-		cxxStaticLinkArgs = [],
-		linkerArgs = [],
-		linkAllRustComponents = false,
-	} = context.toolchain.probes;
-	// Without section GC the linker keeps every loaded Rust function, and with
-	// them their references into each component. GNU ld can also need those
-	// references resolved before it discards the unused sections.
-	const linkEveryComponent = sectionGcLinkArgs.length === 0 || linkAllRustComponents;
-	const selected = ({ packageName }: RustNativeComponent) =>
-		linkEveryComponent ||
-		(NATIVE_COMPONENT_FEATURES[packageName]?.some((feature) => features.has(feature)) ??
-			false);
+	const { sectionGcLinkArgs, cxxLinkArgs } = context.toolchain.probes;
 	const platform = context.toolchain.platform ?? process.platform;
-	const adaNoExceptions = nativeComponents.find(
-		({ name }) => name === ADA_NO_EXCEPTIONS_OUTPUT,
-	);
-	const componentLibraries = nativeComponents
-		.filter(selected)
-		.filter(({ name }) => name !== ADA_NO_EXCEPTIONS_OUTPUT)
-		.map((item) => item.library);
-	const usesUrlParser = features.has("url");
-	const linkCxx = linkEveryComponent || usesUrlParser;
-	// A prebuilt runtime ships the libc++ archives Zig compiled Ada against, so its
-	// links take no C++ runtime from the driver. ELF links them in one group with
-	// Ada, and ld64 searches archives repeatedly. URLPattern in Ada calls back into
-	// the Rust RegExp provider, so ELF archive resolution must revisit Rust after
-	// extracting the native component.
-	const groupComponents = linkCxx && platform === "linux";
-	// BFD may extract Ada for a reference from dead Rust code. Its static
-	// initializers then keep C++ symbols live even under --as-needed.
-	const cxxRuntime =
-		linkAllRustComponents &&
-		!context.features.usesHost &&
-		!usesUrlParser &&
-		cxxStaticLinkArgs.length > 0
-			? cxxStaticLinkArgs
-			: cxxLinkArgs;
-	const localCxx = linkAllRustComponents
-		? ["-Wl,--push-state,--as-needed", ...cxxRuntime, "-Wl,--pop-state"]
-		: cxxRuntime;
-	const cxx = prebuilt ? [] : localCxx;
+	const isAdaNoExceptions = ({ name }: RustNativeComponent) =>
+		name === ADA_NO_EXCEPTIONS_OUTPUT;
+	const adaNoExceptions = nativeComponents.filter(isAdaNoExceptions);
+	const componentLibraries = nativeComponents.filter((item) => !isAdaNoExceptions(item));
+	// URLPattern in Ada calls back into the Rust RegExp provider, so ELF archive
+	// resolution must revisit Rust after extracting the native component. ld64
+	// searches archives repeatedly.
+	const groupComponents = platform === "linux";
 	return {
 		...plan,
 		cacheKey: action.action,
@@ -491,15 +361,12 @@ function resolvedRustArtifacts(
 		linkArgs: [
 			...(groupComponents ? ["-Wl,--start-group"] : []),
 			library,
-			...(linkCxx &&
-			adaNoExceptions !== undefined &&
-			unwindTableCcFlags(platform, context.environment).length > 0
-				? [adaNoExceptions.library]
+			...(unwindTableCcFlags(platform, context.environment).length > 0
+				? adaNoExceptions.map((item) => item.library)
 				: []),
-			...componentLibraries,
+			...componentLibraries.map((item) => item.library),
 			...(groupComponents ? ["-Wl,--end-group"] : []),
-			...(linkCxx ? cxx : []),
-			...linkerArgs,
+			...cxxLinkArgs,
 			...sectionGcLinkArgs,
 			...platformLinkArgs(platform, context.toolchain.cross === true),
 		],
@@ -510,19 +377,9 @@ function cachedRustArtifacts(
 	context: NativeBuildContext,
 	action: RustLibraryAction,
 	startedAt: number,
-	prebuilt: boolean,
-	plan?: RustBuildPlan,
+	plan: RustBuildPlan,
 ): RustArtifacts {
-	const artifacts = resolvedRustArtifacts(context, action, prebuilt, plan);
-	context.onCacheEvent?.({ artifact: "rust", hit: true, path: artifacts.library });
-	if (prebuilt) {
-		context.onBuildPhase?.({
-			phase: "rust prebuilt",
-			durationMs: performance.now() - startedAt,
-			cache: "hit",
-			path: artifacts.library,
-		});
-	}
+	const artifacts = resolvedRustArtifacts(context, action, plan);
 	context.onBuildPhase?.({
 		phase: "rust",
 		durationMs: performance.now() - startedAt,
@@ -579,8 +436,7 @@ function nativeComponentLibraries(
 		};
 		if (message.reason !== "build-script-executed") continue;
 		const packageName = cargoPackageName(message.package_id ?? "");
-		if (packageName === undefined || !(packageName in NATIVE_COMPONENT_FEATURES))
-			continue;
+		if (packageName === undefined || !SEPARATE_NATIVE_PACKAGES.has(packageName)) continue;
 		const directories = (message.linked_paths ?? []).map((entry) =>
 			entry.replace(/^(?:native|dependency|crate|framework|all)=/, ""),
 		);
@@ -658,7 +514,7 @@ export function cargoBuildJobs(environment: NodeJS.ProcessEnv): number {
 }
 
 /** A Rust library build that may still run beside its caller's other work. */
-export interface RustArtifactsBuild {
+interface RustArtifactsBuild {
 	/** Whether Cargo is building in the background, holding its build jobs. */
 	running(): boolean;
 	finish(): RustArtifacts;
@@ -672,48 +528,11 @@ interface RustLibraryBuild {
 	startedAt: number;
 }
 
-/** The cached or packaged Rust artifacts, or the Cargo build that produces them. */
+/** The cached Rust artifacts, or the Cargo build that produces them. */
 function resolveRustLibraryBuild(
-	input: NativeBuildContext,
-	bundle: PrebuiltRuntime | undefined,
+	context: NativeBuildContext,
 ): RustArtifacts | RustLibraryBuild {
 	const startedAt = performance.now();
-	const selected = input.toolchain;
-	const packaged =
-		bundle ??
-		packagedRuntimeRust(
-			input,
-			selected.rustTarget,
-			selected.cross === true ? selected.rustTarget : selected.target,
-		);
-	if (packaged !== undefined) {
-		const imported = importPrebuiltRuntimeAction(
-			input.cacheDirectory,
-			"rust-library",
-			RUST_PRODUCER,
-			packaged.manifest.rustKey,
-			packaged,
-		);
-		if (imported !== undefined)
-			return cachedRustArtifacts(input, imported, startedAt, true);
-	}
-	// A package can be replaced after toolchain selection. Use the selected
-	// C driver for a local build if the released archives are no longer intact.
-	const context =
-		selected.tools.cargo === undefined
-			? {
-					...input,
-					toolchain: requireToolchain({
-						cacheDirectory: input.cacheDirectory,
-						env: {
-							...input.environment,
-							ZIG: selected.tools.zig?.path ?? input.environment.ZIG,
-						},
-						rustDir: path.join(input.runtimeDirectory, "rust"),
-						target: selected.cross === true ? selected.rustTarget : undefined,
-					}),
-				}
-			: input;
 	const plan = resolveRustArtifacts(context);
 	const cached = readArtifactAction(
 		context.cacheDirectory,
@@ -721,14 +540,12 @@ function resolveRustLibraryBuild(
 		RUST_PRODUCER,
 		plan.cacheKey,
 	);
-	if (cached !== undefined)
-		return cachedRustArtifacts(context, cached, startedAt, false, plan);
+	if (cached !== undefined) return cachedRustArtifacts(context, cached, startedAt, plan);
 	const { cargo, rustc, cxx } = context.toolchain.tools;
 	if (cargo === undefined || rustc === undefined || cxx === undefined)
 		throw new Error(
 			"building the Rust runtime requires Cargo, rustc, and a C++ compiler (run 'maligator doctor')",
 		);
-	context.onCacheEvent?.({ artifact: "rust", hit: false, path: plan.library });
 	return { context, plan, cargo, rustc, startedAt };
 }
 
@@ -754,7 +571,6 @@ function cargoInvocation(build: RustLibraryBuild, jobs: number) {
 function publishRustLibrary(
 	build: RustLibraryBuild,
 	invocation: ReturnType<typeof cargoInvocation>,
-	verbose: boolean,
 	buildStartedAt: number,
 ): RustLibraryAction {
 	const { context, plan, cargo } = build;
@@ -780,7 +596,6 @@ function publishRustLibrary(
 				context,
 				path.join(plan.targetDirectory, "libcxx-noexceptions"),
 				env,
-				verbose,
 			)
 		: undefined;
 	const built = publishArtifactAction(
@@ -814,7 +629,7 @@ function builtRustArtifacts(
 	build: RustLibraryBuild,
 	published: RustLibraryAction,
 ): RustArtifacts {
-	const artifacts = resolvedRustArtifacts(build.context, published, false, build.plan);
+	const artifacts = resolvedRustArtifacts(build.context, published, build.plan);
 	build.context.onBuildPhase?.({
 		phase: "rust",
 		durationMs: performance.now() - build.startedAt,
@@ -825,7 +640,7 @@ function builtRustArtifacts(
 }
 
 /** Builds in the foreground, waiting for a concurrent build of the same library. */
-function buildRustLibrary(build: RustLibraryBuild, verbose: boolean): RustArtifacts {
+function buildRustLibrary(build: RustLibraryBuild): RustArtifacts {
 	const { context, plan } = build;
 	const published = withArtifactActionLock(
 		context.cacheDirectory,
@@ -851,9 +666,8 @@ function buildRustLibrary(build: RustLibraryBuild, verbose: boolean): RustArtifa
 					runNativeCommand(context, build.cargo.path, invocation.args, {
 						cwd: invocation.cwd,
 						env: invocation.env,
-						verbose,
 					});
-					return publishRustLibrary(build, invocation, verbose, buildStartedAt);
+					return publishRustLibrary(build, invocation, buildStartedAt);
 				},
 			);
 		},
@@ -862,13 +676,9 @@ function buildRustLibrary(build: RustLibraryBuild, verbose: boolean): RustArtifa
 }
 
 /** Build the Rust FFI static library with reusable, serialized Cargo work products. */
-export function ensureRustArtifacts(
-	input: NativeBuildContext,
-	verbose = false,
-	bundle?: PrebuiltRuntime,
-): RustArtifacts {
-	const build = resolveRustLibraryBuild(input, bundle);
-	return "context" in build ? buildRustLibrary(build, verbose) : build;
+export function ensureRustArtifacts(context: NativeBuildContext): RustArtifacts {
+	const build = resolveRustLibraryBuild(context);
+	return "context" in build ? buildRustLibrary(build) : build;
 }
 
 /**
@@ -878,17 +688,15 @@ export function ensureRustArtifacts(
  * builds as `ensureRustArtifacts` does, after that process.
  */
 export function startRustArtifacts(
-	input: NativeBuildContext,
-	verbose: boolean,
-	bundle: PrebuiltRuntime | undefined,
+	context: NativeBuildContext,
 	jobs: number,
 ): RustArtifactsBuild {
-	const build = resolveRustLibraryBuild(input, bundle);
+	const build = resolveRustLibraryBuild(context);
 	if (!("context" in build)) return { running: () => false, finish: () => build };
-	const { context, plan } = build;
+	const { plan } = build;
 	const deferred = {
 		running: () => false,
-		finish: () => buildRustLibrary(build, verbose),
+		finish: () => buildRustLibrary(build),
 	};
 	const releaseLibrary = tryArtifactActionLock(
 		context.cacheDirectory,
@@ -926,7 +734,6 @@ export function startRustArtifacts(
 		const cargo = startNativeCommand(context, build.cargo.path, invocation.args, {
 			cwd: invocation.cwd,
 			env: invocation.env,
-			verbose,
 		});
 		return {
 			running: () => !cargo.exited(),
@@ -935,7 +742,7 @@ export function startRustArtifacts(
 					cargo.wait();
 					return builtRustArtifacts(
 						build,
-						publishRustLibrary(build, invocation, verbose, buildStartedAt),
+						publishRustLibrary(build, invocation, buildStartedAt),
 					);
 				} finally {
 					releaseTargetLock();

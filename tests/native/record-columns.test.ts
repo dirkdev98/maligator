@@ -97,7 +97,6 @@ it("preserves observed record identity in private record arrays", () => {
 		outDir,
 		mainFile: HOST_MAIN,
 		production: true,
-		toolchainBridge: false,
 		config: resolveBuildConfig({}),
 	});
 	const env = { ...STRESS_ENV, RECORD_ARRAY_ITERATIONS: "23" };

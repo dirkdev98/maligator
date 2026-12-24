@@ -1,15 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import {
-	accessSync,
-	closeSync,
-	constants,
-	mkdtempSync,
-	openSync,
-	readFileSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { NativeBuildContext } from "./native-build-context.ts";
@@ -17,40 +7,18 @@ import { buildWorkerCount, workerCount } from "./worker-budget.ts";
 
 const DEFAULT_NATIVE_BUILD_JOBS = 8;
 const waitBuffer = new Int32Array(new SharedArrayBuffer(4));
-const INTERRUPTING_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
-let signalCheckpoint: (() => void) | undefined;
-
-/**
- * Lets synchronous waits for child processes act on this process's signals.
- * `checkpoint` delivers pending signals to their listeners, which an isolate
- * otherwise sees only between event-loop turns that such a wait holds. Without
- * one, a wait blocks until its children exit.
- */
-export function deliverSignalsWhileWaiting(checkpoint: (() => void) | undefined): void {
-	signalCheckpoint = checkpoint;
-}
-
-export interface NativeCommandOptions {
+interface NativeCommandOptions {
 	cwd?: string;
 	env?: NodeJS.ProcessEnv;
-	verbose: boolean;
-	measureResources?: boolean;
 	/** The batch's own build jobs, when it shares `MAL_BUILD_JOBS` with work beside it. */
 	jobs?: number;
 }
 
-export interface NativeCommand {
+interface NativeCommand {
 	tool: string;
 	args: ReadonlyArray<string>;
 	cwd?: string;
-}
-
-export interface NativeCommandMeasurement {
-	durationMs: number;
-	userCpuMs: number;
-	systemCpuMs: number;
-	peakRssBytes?: number;
 }
 
 export function nativeBuildJobs(environment: NodeJS.ProcessEnv): number {
@@ -77,12 +45,8 @@ function errorsFirst(output: string): string {
 function runCommandWithFileOutput(
 	tool: string,
 	args: ReadonlyArray<string>,
-	options: Pick<NativeCommandOptions, "cwd" | "env"> & {
-		input?: string;
-		stdout: "capture" | "inherit";
-		stderr: "capture" | "inherit";
-	},
-): Buffer {
+	options: Pick<NativeCommandOptions, "cwd" | "env"> & { input?: string },
+): void {
 	const directory = mkdtempSync(path.join(os.tmpdir(), "maligator-command-output-"));
 	const stdoutPath = path.join(directory, "stdout");
 	const stderrPath = path.join(directory, "stderr");
@@ -96,115 +60,24 @@ function runCommandWithFileOutput(
 		// Node's pipe limit can kill the compiler or a coordinator with active lanes.
 		// Files preserve diagnostics and let every child finish before cleanup.
 		try {
-			if (signalCheckpoint === undefined) {
-				const stdout = options.stdout === "capture" ? capture(stdoutPath) : "inherit";
-				const stderr = options.stderr === "capture" ? capture(stderrPath) : "inherit";
-				execFileSync(tool, [...args], {
-					cwd: options.cwd,
-					env: options.env,
-					stdio: ["pipe", stdout, stderr],
-					input: options.input,
-				});
-			} else {
-				waitForCommand(tool, args, options, directory, signalCheckpoint);
-			}
+			execFileSync(tool, [...args], {
+				cwd: options.cwd,
+				env: options.env,
+				stdio: ["pipe", capture(stdoutPath), capture(stderrPath)],
+				input: options.input,
+			});
 		} catch (error) {
 			if (error instanceof Error) {
-				const stdout = options.stdout === "capture" ? readFileSync(stdoutPath) : null;
-				const stderr = options.stderr === "capture" ? readFileSync(stderrPath) : null;
+				const stdout = readFileSync(stdoutPath);
+				const stderr = readFileSync(stderrPath);
 				Object.assign(error, { stdout, stderr, output: [null, stdout, stderr] });
-				if (stderr !== null && stderr.length > 0)
-					error.message += `\n${errorsFirst(stderr.toString())}`;
+				if (stderr.length > 0) error.message += `\n${errorsFirst(stderr.toString())}`;
 			}
 			throw error;
 		}
-		return options.stdout === "capture" ? readFileSync(stdoutPath) : Buffer.alloc(0);
 	} finally {
 		for (const descriptor of descriptors) closeSync(descriptor);
 		rmSync(directory, { recursive: true, force: true });
-	}
-}
-
-/**
- * Runs one command while delivering this process's signals every 20 ms. The command
- * runs in a process group of its own, so an interrupting signal stops all of its
- * descendants, such as a batch's worker processes. The signal is then raised again
- * and stays pending while a listener such as the process scratch cleanup defers it,
- * so the caller ends by it once the synchronous compile has unwound.
- */
-function waitForCommand(
-	tool: string,
-	args: ReadonlyArray<string>,
-	options: Pick<NativeCommandOptions, "cwd" | "env"> & {
-		input?: string;
-		stdout: "capture" | "inherit";
-		stderr: "capture" | "inherit";
-	},
-	directory: string,
-	checkpoint: () => void,
-): void {
-	const statusPath = path.join(directory, "status");
-	let redirects = " < /dev/null";
-	if (options.input !== undefined) {
-		const inputPath = path.join(directory, "stdin");
-		writeFileSync(inputPath, options.input);
-		redirects = ` < ${shellQuote(inputPath)}`;
-	}
-	// Captured output exists even when an interrupt stops the shell before it opens it.
-	for (const stream of ["stdout", "stderr"] as const) {
-		if (options[stream] !== "capture") continue;
-		const file = path.join(directory, stream);
-		writeFileSync(file, "");
-		redirects += ` ${stream === "stdout" ? ">" : "2>"} ${shellQuote(file)}`;
-	}
-	const child = spawn(
-		"/bin/sh",
-		[
-			"-c",
-			`${shellCommand({ tool, args })}${redirects}\necho "$?" > ${shellQuote(statusPath)}`,
-		],
-		{
-			cwd: options.cwd,
-			env: options.env,
-			stdio: ["ignore", "inherit", "inherit"],
-			detached: true,
-		},
-	);
-	child.on("error", () => {});
-	if (child.pid === undefined) throw new Error(`failed to start ${tool}`);
-	const group = child.pid;
-	let interrupted: NodeJS.Signals | undefined;
-	const interrupt = (signal: NodeJS.Signals) => {
-		interrupted ??= signal;
-	};
-	for (const signal of INTERRUPTING_SIGNALS) process.on(signal, interrupt);
-	let status: string | undefined;
-	try {
-		for (;;) {
-			checkpoint();
-			if (interrupted !== undefined) break;
-			status = exitStatus(statusPath);
-			if (status !== undefined) break;
-			Atomics.wait(waitBuffer, 0, 0, 20);
-		}
-	} finally {
-		for (const signal of INTERRUPTING_SIGNALS) process.removeListener(signal, interrupt);
-		if (status === undefined) {
-			try {
-				process.kill(-group, "SIGKILL");
-			} catch {
-				// The whole group already exited.
-			}
-		}
-	}
-	if (interrupted !== undefined) {
-		process.kill(process.pid, interrupted);
-		throw new Error(`${tool} was stopped by ${interrupted}`);
-	}
-	if (status !== "0") {
-		throw Object.assign(new Error(`Command failed: ${[tool, ...args].join(" ")}`), {
-			status: Number(status),
-		});
 	}
 }
 
@@ -228,11 +101,8 @@ function exitStatus(file: string): string | undefined {
 function runParallelShellScript(
 	commands: ReadonlyArray<NativeCommand>,
 	jobs: number,
-	options: Pick<NativeCommandOptions, "cwd" | "env"> & {
-		stdout: "capture" | "inherit";
-		stderr: "capture" | "inherit";
-	},
-): Buffer {
+	options: Pick<NativeCommandOptions, "cwd" | "env">,
+): void {
 	const state = mkdtempSync(path.join(os.tmpdir(), "maligator-commands-"));
 	const failed = shellQuote(path.join(state, "failed"));
 	const claims = shellQuote(path.join(state, "claim-"));
@@ -263,212 +133,32 @@ if [ -e ${failed} ]; then
 fi
 `;
 	try {
-		return runCommandWithFileOutput("/bin/sh", [], { ...options, input: script });
+		runCommandWithFileOutput("/bin/sh", [], { ...options, input: script });
 	} finally {
 		rmSync(state, { recursive: true, force: true });
 	}
 }
 
-let timeToolAvailable: boolean | undefined;
-
-/**
- * A build that asked for resource reports requires /usr/bin/time. Commands measured
- * only to schedule later builds run unmeasured without it: minimal Linux images such
- * as Debian's do not install the `time` package.
- */
-function measuresResources(
-	context: NativeBuildContext,
-	options: NativeCommandOptions,
-): boolean {
-	if (context.measureCommandResources) return true;
-	if (options.measureResources !== true) return false;
-	if (timeToolAvailable === undefined) {
-		try {
-			accessSync("/usr/bin/time", constants.X_OK);
-			timeToolAvailable = true;
-		} catch {
-			timeToolAvailable = false;
-		}
-	}
-	return timeToolAvailable;
-}
-
-function resourceReportPath(context: NativeBuildContext): string {
-	return path.join(
-		context.cacheDirectory,
-		`.native-resource-${process.pid}-${randomUUID()}.txt`,
-	);
-}
-
-function timeArguments(reportPath: string, command: NativeCommand): Array<string> {
-	return process.platform === "darwin"
-		? ["-l", "-o", reportPath, command.tool, ...command.args]
-		: ["-v", "-o", reportPath, command.tool, ...command.args];
-}
-
-function durationSeconds(value: string): number {
-	const parts = value.split(":").map(Number);
-	if (parts.some((part) => !Number.isFinite(part))) return Number.NaN;
-	if (parts.length === 1) return parts[0]!;
-	if (parts.length === 2) return parts[0]! * 60 + parts[1]!;
-	if (parts.length === 3) return parts[0]! * 3600 + parts[1]! * 60 + parts[2]!;
-	return Number.NaN;
-}
-
-function readResourceReport(reportPath: string, tool: string): NativeCommandMeasurement {
-	const report = readFileSync(reportPath, "utf8");
-	const timing =
-		process.platform === "darwin"
-			? report.match(
-					/(^|\n)\s*([0-9.]+)\s+real\s+([0-9.]+)\s+user\s+([0-9.]+)\s+sys(?:\n|$)/,
-				)
-			: undefined;
-	const elapsedSeconds =
-		process.platform === "darwin"
-			? Number(timing?.[2])
-			: durationSeconds(
-					report.match(
-						/Elapsed \(wall clock\) time \(h:mm:ss or m:ss\):\s*([^\n]+)/,
-					)?.[1] ?? "",
-				);
-	const userSeconds =
-		process.platform === "darwin"
-			? Number(timing?.[3])
-			: Number(report.match(/User time \(seconds\):\s*([0-9.]+)/)?.[1]);
-	const systemSeconds =
-		process.platform === "darwin"
-			? Number(timing?.[4])
-			: Number(report.match(/System time \(seconds\):\s*([0-9.]+)/)?.[1]);
-	if (![elapsedSeconds, userSeconds, systemSeconds].every(Number.isFinite)) {
-		throw new Error(`native resource measurement omitted timing for ${tool}`);
-	}
-	const rssMatch =
-		process.platform === "darwin"
-			? report.match(/(^|\n)\s*([0-9]+)\s+maximum resident set size(?:\n|$)/)
-			: report.match(/Maximum resident set size \(kbytes\):\s*([0-9]+)/);
-	const rawRss = Number(rssMatch?.[process.platform === "darwin" ? 2 : 1]);
-	return {
-		durationMs: elapsedSeconds * 1000,
-		userCpuMs: userSeconds * 1000,
-		systemCpuMs: systemSeconds * 1000,
-		...(Number.isSafeInteger(rawRss) && rawRss > 0
-			? { peakRssBytes: process.platform === "darwin" ? rawRss : rawRss * 1024 }
-			: {}),
-	};
-}
-
-function reportMeasurement(
-	context: NativeBuildContext,
-	command: NativeCommand,
-	options: NativeCommandOptions,
-	measurement: NativeCommandMeasurement,
-): void {
-	context.onCommandResource?.({
-		tool: command.tool,
-		args: command.args,
-		cwd: options.cwd,
-		...measurement,
-	});
-}
-
-function measuredCommand(
-	context: NativeBuildContext,
-	command: NativeCommand,
-	options: NativeCommandOptions,
-): NativeCommandMeasurement {
-	const reportPath = resourceReportPath(context);
-	let stdout: Buffer<ArrayBufferLike> = Buffer.alloc(0);
-	let failure:
-		| (Error & { status?: number | null; stdout?: Buffer; stderr?: Buffer })
-		| undefined;
-	try {
-		stdout = runCommandWithFileOutput(
-			"/usr/bin/time",
-			timeArguments(reportPath, command),
-			{
-				cwd: options.cwd,
-				env: options.env ?? context.environment,
-				stdout: "capture",
-				stderr: options.verbose ? "inherit" : "capture",
-			},
-		);
-	} catch (error) {
-		failure = error as typeof failure;
-		stdout = failure?.stdout ?? stdout;
-	}
-	let measurement: NativeCommandMeasurement;
-	try {
-		measurement = readResourceReport(reportPath, command.tool);
-	} finally {
-		rmSync(reportPath, { force: true });
-	}
-	reportMeasurement(context, command, options, measurement);
-	if (failure !== undefined) {
-		const stderr = (failure.stderr ?? Buffer.alloc(0)).toString();
-		throw new Error(
-			`${command.tool} failed (${String(failure.status)}):\n${stdout.toString()}\n${stderr}`,
-		);
-	}
-	if (options.verbose) {
-		if (stdout.length > 0) process.stderr.write(stdout);
-	}
-	return measurement;
-}
-
-/** Execute independent commands concurrently through one synchronous coordinator. */
-export function runIndependentCommands(
-	commands: ReadonlyArray<NativeCommand>,
-	options: NativeCommandOptions & { jobs: number },
-): void {
-	if (commands.length === 0) return;
-	const jobs = Math.min(commands.length, options.jobs);
-	if (jobs <= 1) {
-		for (const command of commands) {
-			runCommandWithFileOutput(command.tool, command.args, {
-				cwd: command.cwd ?? options.cwd,
-				env: options.env,
-				stdout: options.verbose ? "inherit" : "capture",
-				stderr: options.verbose ? "inherit" : "capture",
-			});
-		}
-		return;
-	}
-	runParallelShellScript(commands, jobs, {
-		cwd: options.cwd,
-		env: options.env,
-		stdout: options.verbose ? "inherit" : "capture",
-		stderr: options.verbose ? "inherit" : "capture",
-	});
-}
-
-/** Run one native tool while keeping the CLI's result-only stdout contract. */
+/** Run one native tool; only a failure reports its output, so stdout stays the command's own. */
 export function runNativeCommand(
 	context: NativeBuildContext,
 	tool: string,
 	args: ReadonlyArray<string>,
-	options: NativeCommandOptions,
-): NativeCommandMeasurement | undefined {
-	const command = { tool, args };
-	context.onCommand?.({ ...command, cwd: options.cwd });
-	if (measuresResources(context, options)) {
-		return measuredCommand(context, command, options);
-	}
-	const stdout = runCommandWithFileOutput(tool, args, {
+	options: NativeCommandOptions = {},
+): void {
+	context.onCommand?.({ tool, args, cwd: options.cwd });
+	runCommandWithFileOutput(tool, args, {
 		cwd: options.cwd,
 		env: options.env ?? context.environment,
-		stdout: "capture",
-		stderr: options.verbose ? "inherit" : "capture",
 	});
-	if (options.verbose && stdout.length > 0) process.stderr.write(stdout);
-	return undefined;
 }
 
 /** A native tool that runs while its caller does other synchronous work. */
-export interface BackgroundNativeCommand {
+interface BackgroundNativeCommand {
 	/** Whether the tool has exited, so that `wait` returns without blocking. */
 	exited(): boolean;
 	/** Blocks until the tool exits, then reports it as `runNativeCommand` does. */
-	wait(): NativeCommandMeasurement | undefined;
+	wait(): void;
 }
 
 /**
@@ -481,7 +171,7 @@ export function startNativeCommand(
 	context: NativeBuildContext,
 	tool: string,
 	args: ReadonlyArray<string>,
-	options: NativeCommandOptions,
+	options: NativeCommandOptions = {},
 ): BackgroundNativeCommand {
 	const command = { tool, args };
 	context.onCommand?.({ ...command, cwd: options.cwd });
@@ -489,29 +179,18 @@ export function startNativeCommand(
 	const statusPath = path.join(directory, "status");
 	const stdoutPath = path.join(directory, "stdout");
 	const stderrPath = path.join(directory, "stderr");
-	const reportPath = measuresResources(context, options)
-		? resourceReportPath(context)
-		: undefined;
-	const run =
-		reportPath === undefined
-			? command
-			: { tool: "/usr/bin/time", args: timeArguments(reportPath, command) };
-	const stderr = options.verbose ? "" : ` 2> ${shellQuote(stderrPath)}`;
-	const cleanup = () => {
-		rmSync(directory, { recursive: true, force: true });
-		if (reportPath !== undefined) rmSync(reportPath, { force: true });
-	};
+	const cleanup = () => rmSync(directory, { recursive: true, force: true });
 	const child = spawn(
 		"/bin/sh",
 		[
 			"-c",
-			`${shellCommand(run)} < /dev/null > ${shellQuote(stdoutPath)}${stderr}
+			`${shellCommand(command)} < /dev/null > ${shellQuote(stdoutPath)} 2> ${shellQuote(stderrPath)}
 echo "$?" > ${shellQuote(statusPath)}`,
 		],
 		{
 			cwd: options.cwd,
 			env: options.env ?? context.environment,
-			stdio: ["ignore", "ignore", "inherit"],
+			stdio: "ignore",
 		},
 	);
 	// A child that failed to start has no pid, which the check below reports;
@@ -533,19 +212,10 @@ echo "$?" > ${shellQuote(statusPath)}`,
 					Atomics.wait(waitBuffer, 0, 0, 20);
 					status = exitStatus(statusPath);
 				}
-				const measurement =
-					reportPath === undefined ? undefined : readResourceReport(reportPath, tool);
-				if (measurement !== undefined)
-					reportMeasurement(context, command, options, measurement);
-				const stdout = readFileSync(stdoutPath);
-				if (status !== "0") {
-					const diagnostics = options.verbose ? "" : readFileSync(stderrPath, "utf8");
+				if (status !== "0")
 					throw new Error(
-						`${tool} failed (${status}):\n${stdout.toString()}\n${diagnostics}`,
+						`${tool} failed (${status}):\n${readFileSync(stdoutPath, "utf8")}\n${readFileSync(stderrPath, "utf8")}`,
 					);
-				}
-				if (options.verbose && stdout.length > 0) process.stderr.write(stdout);
-				return measurement;
 			} finally {
 				cleanup();
 			}
@@ -589,19 +259,14 @@ function takeSharedBuildSlots(
 export function runNativeCommands(
 	context: NativeBuildContext,
 	commands: ReadonlyArray<NativeCommand>,
-	options: NativeCommandOptions,
-): Array<NativeCommandMeasurement | undefined> {
-	if (commands.length === 0) return [];
+	options: NativeCommandOptions = {},
+): void {
+	if (commands.length === 0) return;
 	const environment = options.env ?? context.environment;
 	const ownJobs = Math.min(commands.length, options.jobs ?? nativeBuildJobs(environment));
 	const sharedSlots = takeSharedBuildSlots(environment, commands.length - ownJobs);
 	try {
-		return runNativeCommandBatch(
-			context,
-			commands,
-			options,
-			ownJobs + sharedSlots.length,
-		);
+		runNativeCommandBatch(context, commands, options, ownJobs + sharedSlots.length);
 	} finally {
 		for (const slot of sharedSlots) rmSync(slot, { force: true });
 	}
@@ -612,14 +277,14 @@ function runNativeCommandBatch(
 	commands: ReadonlyArray<NativeCommand>,
 	options: NativeCommandOptions,
 	jobs: number,
-): Array<NativeCommandMeasurement | undefined> {
+): void {
 	if (jobs === 1) {
-		return commands.map((command) =>
+		for (const command of commands)
 			runNativeCommand(context, command.tool, command.args, {
 				...options,
 				cwd: command.cwd ?? options.cwd,
-			}),
-		);
+			});
+		return;
 	}
 
 	for (const command of commands) {
@@ -629,41 +294,8 @@ function runNativeCommandBatch(
 			cwd: command.cwd ?? options.cwd,
 		});
 	}
-	if (measuresResources(context, options)) {
-		const reportPaths = commands.map(() => resourceReportPath(context));
-		try {
-			const timedCommands = commands.map((command, index) => ({
-				tool: "/usr/bin/time",
-				args: timeArguments(reportPaths[index]!, command),
-				cwd: command.cwd,
-			}));
-			const stdout = runParallelShellScript(timedCommands, jobs, {
-				cwd: options.cwd,
-				env: options.env ?? context.environment,
-				stdout: "capture",
-				stderr: options.verbose ? "inherit" : "capture",
-			});
-			if (options.verbose && stdout.length > 0) process.stderr.write(stdout);
-			return commands.map((command, index) => {
-				const measurement = readResourceReport(reportPaths[index]!, command.tool);
-				reportMeasurement(
-					context,
-					command,
-					{ ...options, cwd: command.cwd ?? options.cwd },
-					measurement,
-				);
-				return measurement;
-			});
-		} finally {
-			for (const reportPath of reportPaths) rmSync(reportPath, { force: true });
-		}
-	}
-	const stdout = runParallelShellScript(commands, jobs, {
+	runParallelShellScript(commands, jobs, {
 		cwd: options.cwd,
 		env: options.env ?? context.environment,
-		stdout: "capture",
-		stderr: options.verbose ? "inherit" : "capture",
 	});
-	if (options.verbose && stdout.length > 0) process.stderr.write(stdout);
-	return commands.map(() => undefined);
 }

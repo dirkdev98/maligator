@@ -84,7 +84,6 @@
 		"release:combinations": "node ./scripts/release-combinations.ts",
 		"release:create-github": "node ./scripts/release.ts create-github",
 		"release:pack": "node ./scripts/release.ts pack",
-		"release:prebuild-runtime": "node ./scripts/prebuild-runtime.ts",
 		"release:publish": "node ./scripts/release.ts publish",
 		"release:smoke": "node ./scripts/release-smoke.ts",
 		"release:verify-tag": "node ./scripts/release.ts verify-tag",

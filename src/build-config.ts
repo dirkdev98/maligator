@@ -3,12 +3,9 @@ import { resolveBuildConfig } from "./build-config-values.ts";
 import type { ResolvedBuildConfig } from "./build-config-values.ts";
 export { resolveBuildConfig } from "./build-config-values.ts";
 export type { ResolvedBuildConfig } from "./build-config-values.ts";
-import { hash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import { BuildConfigError } from "./build-config-error.ts";
-import { normalizeNativeFeatures } from "./build-flags.ts";
-import type { NativeFeatureSpec, NativeHostFeatures } from "./build-flags.ts";
 import type { DefinitionKind, Leaf, ObjectSchema } from "./definition-module.ts";
 import {
 	booleanLeaf,
@@ -27,32 +24,6 @@ import type { MaligatorBuildConfig } from "./public-api.d.ts";
 export type { MaligatorBuildConfig } from "./public-api.d.ts";
 export type { DefinitionHost } from "./definition-program.ts";
 export { BuildConfigError } from "./build-config-error.ts";
-
-/**
- * The selectable Intl services (engine.intl.features), each mapped to its Rust
- * Cargo feature. Intl.Locale / getCanonicalLocales are the floor every Intl program
- * gets and are not listed. An omitted / empty `features` list means ALL services.
- * A program links only the selected services it can reach.
- */
-export const INTL_SERVICES = INTL_SERVICE_FEATURES;
-
-/** Deduped selected Intl services; [] means all services (the default). */
-function selectedIntlServices(config: ResolvedBuildConfig): Array<string> {
-	return [...new Set(config.engine.intl.features)];
-}
-
-/**
- * Rust Cargo features selecting the Intl build. Empty when Intl is off (the caller
- * passes --no-default-features) or all services are selected (the default
- * `intl-full` build). A subset returns the per-service features, built with
- * --no-default-features.
- */
-export function intlCargoFeatures(config: ResolvedBuildConfig): Array<string> {
-	if (!config.engine.intl.enabled) {
-		return [];
-	}
-	return selectedIntlServices(config).map((name) => INTL_SERVICES[name]!.cargo);
-}
 
 const evalLeaf: Leaf = {
 	leaf: (value, at) =>
@@ -157,9 +128,9 @@ function resolveConfigValue(value: unknown): ResolvedBuildConfig {
 
 	// Reject unknown engine.intl.features service names (typo protection).
 	for (const name of config.engine.intl.features) {
-		if (!(name in INTL_SERVICES)) {
+		if (!(name in INTL_SERVICE_FEATURES)) {
 			throw new BuildConfigError(
-				`engine.intl.features: unknown service '${name}' (allowed: ${Object.keys(INTL_SERVICES).join(", ")})`,
+				`engine.intl.features: unknown service '${name}' (allowed: ${Object.keys(INTL_SERVICE_FEATURES).join(", ")})`,
 			);
 		}
 	}
@@ -224,86 +195,4 @@ export function resolveOutputName(
 	}
 
 	return assertSafeOutputName(path.basename(path.resolve(cwd)), "working directory name");
-}
-
-function shortHash(value: unknown): string {
-	// Exercise the native node:crypto.hash export when the compiler self-hosts.
-	return hash("sha256", JSON.stringify(value), "hex").slice(0, 8);
-}
-
-/**
- * A short stable hash of the build-affecting projection of the config, used as the
- * output-name suffix (build-flags.ts) so binaries built under different
- * capabilities do not clobber each other. Native archives are content-addressed
- * from their exact inputs. The output depends on `engine.eval` (whether the eval
- * component and compiler wire are linked), `engine.intl` and `engine.temporal`
- * (which language components the program links), RegExp and the primordial and
- * realm flavours, but not on the locale set, which only changes Rust/ICU datagen.
- * Returns "" for the canonical build (eval, realms, Intl with all services, RegExp
- * and Temporal on, locked primordials) so it keeps the unsuffixed binary name.
- */
-export function buildConfigCacheSuffix(config: ResolvedBuildConfig): string {
-	const services = selectedIntlServices(config).sort();
-	const regexp = config.engine.regexp;
-	const temporal = config.engine.temporal;
-	const realms = config.engine.realms;
-	if (
-		config.engine.eval === true &&
-		realms &&
-		config.engine.intl.enabled &&
-		services.length === 0 &&
-		regexp &&
-		temporal &&
-		config.engine.primordials === "locked"
-	) {
-		return "";
-	}
-	return shortHash({
-		eval: config.engine.eval === true,
-		intl: config.engine.intl.enabled,
-		services,
-		regexp,
-		temporal,
-		primordials: config.engine.primordials,
-		realms,
-	});
-}
-
-/**
- * The build inputs a resolved config maps to: one normalized feature specification
- * shared by C and Rust, plus a human-facing output suffix. This is the single
- * config → {@link LocalBuildOptions} projection shared by the CLI command layer, the
- * native test harness, and the size bench, so all three build the exact same
- * archives for a given config.
- */
-export interface BuildDerivation {
-	/** Canonical native backend feature specification. */
-	features: NativeFeatureSpec;
-	/** Human-facing binary filename decoration; not part of native artifact identity. */
-	cacheSuffix: string;
-}
-
-/**
- * Project the config and reached host components onto the native build inputs.
- * Native drivers that load images at run time keep the full host selection.
- */
-export function buildDerivationFromConfig(
-	config: ResolvedBuildConfig,
-	hostFeatures: NativeHostFeatures = {},
-): BuildDerivation {
-	const intlFeatures = intlCargoFeatures(config);
-	const features = normalizeNativeFeatures({
-		primordialsLocked: config.engine.primordials === "locked",
-		evalEnabled: config.engine.eval === true,
-		realmsEnabled: config.engine.realms,
-		intlEnabled: config.engine.intl.enabled,
-		intlFeatures,
-		...hostFeatures,
-		regexpEnabled: config.engine.regexp,
-		temporalEnabled: config.engine.temporal,
-	});
-	return {
-		features,
-		cacheSuffix: buildConfigCacheSuffix(config),
-	};
 }

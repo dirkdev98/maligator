@@ -49,7 +49,7 @@ export interface HelperThread {
 }
 
 /** How helper memory is bounded on a host, recorded in the build trace. */
-export interface HelperMemory {
+interface HelperMemory {
 	readonly host: "node" | "native";
 	/** Limits the host enforces, by name. */
 	readonly enforced: Readonly<Record<string, number>>;

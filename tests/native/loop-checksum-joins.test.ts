@@ -14,7 +14,6 @@ beforeAll(() => {
 		fixture,
 		name: "loop-checksum-joins",
 		production: true,
-		toolchainBridge: false,
 		config: resolveBuildConfig({
 			engine: { primordials: "locked", eval: false, realms: false },
 		}),

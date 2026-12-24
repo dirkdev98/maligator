@@ -1,15 +1,14 @@
 /** The code every rejected compile request carries, so scripts can tell it apart. */
-export const COMPILER_UNAVAILABLE = "MAL_COMPILER_UNAVAILABLE";
+const COMPILER_UNAVAILABLE = "MAL_COMPILER_UNAVAILABLE";
 
 /**
- * Raised by every command, option, harness and script step that compiles JavaScript
- * in a way this version does not support. It fails before the request reads project
- * sources or writes any output, so a rejected request leaves every destination as it
- * was.
+ * Raised for a product the compiler can't make at all, whatever the settings or the host.
+ * It fails before the request reads project sources or writes any output, so a rejected
+ * request leaves every destination as it was.
  */
 export class CompilerUnavailableError extends Error {
 	readonly code = COMPILER_UNAVAILABLE;
-	/** What asked to compile, such as `maligator dev --profile`. */
+	/** What asked to compile, such as `npm run wasm:build`. */
 	readonly request: string;
 
 	/** `reason` says what is missing, when the request alone does not make it clear. */
