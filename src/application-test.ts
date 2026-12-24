@@ -80,6 +80,12 @@ export interface TestProbe {
 interface TestProduct {
 	readonly options: Omit<BuildOptions, "schedule">;
 	readonly resultFile: string;
+	/** The test files it runs, relative to the project. */
+	readonly files: ReadonlyArray<string>;
+}
+
+interface TestProgram extends Pick<TestProduct, "resultFile" | "files"> {
+	readonly executable: string;
 }
 
 function sourceForTests(
@@ -93,6 +99,7 @@ function sourceForTests(
 		const specifier = `./${relative.split(path.sep).map(encodeURIComponent).join("/")}`;
 		return `if (!bail || failures.length === 0) {
 			const file = ${JSON.stringify(path.relative(root, file))};
+			loading = file;
 			__beginFile(file);
 			try {
 				await import(${JSON.stringify(specifier)});
@@ -100,6 +107,7 @@ function sourceForTests(
 				failures.push({ file, message: error?.stack ?? String(error) });
 			} finally {
 				__endFile();
+				loading = undefined;
 			}
 		}`;
 	});
@@ -110,10 +118,31 @@ import process from "node:process";
 const resultFile = process.env.MALIGATOR_TEST_RESULT;
 const { bail, nameFilter, repeat, shuffleSeed, timeoutMs } = execution.options;
 const failures = [];
+const events = [];
+let loading;
+let reported = false;
+process.on("exit", (code) => {
+	if (reported) return;
+	const count = (type) => events.filter((event) => event.type === type).length;
+	const last = events.findLast((event) => event.file !== undefined);
+	const name = last?.type === "test-start" ? last.name : undefined;
+	failures.push({
+		file: loading ?? last?.file ?? ${JSON.stringify(path.relative(root, files[0]!))},
+		message: \`the test program ended with exit code \${code} \${name === undefined ? "before its tests were done" : \`during "\${name}"\`}; the tests after it did not run\`,
+	});
+	writeFileSync(resultFile, JSON.stringify({
+		result: {
+			events, files: [], passed: count("test-pass"), failed: count("test-fail"),
+			skipped: count("test-skip"), todo: count("test-todo"),
+		},
+		failures,
+	}));
+});
 ${imports.join("\n")}
 const result = bail && failures.length > 0
 	? { events: [], files: [], passed: 0, failed: 0, skipped: 0, todo: 0 }
-	: await __run({ bail, repeat, timeoutMs, nameFilter: nameFilter ?? undefined, shuffleSeed: shuffleSeed ?? undefined });
+	: await __run({ bail, repeat, timeoutMs, nameFilter: nameFilter ?? undefined, shuffleSeed: shuffleSeed ?? undefined, onEvent: (event) => events.push(event) });
+reported = true;
 writeFileSync(resultFile, JSON.stringify({ result, failures }));
 if (result.passed + result.failed + result.skipped + result.todo + failures.length > 0)
 	process.exit(result.failed + failures.length > 0 ? 1 : process.exitCode ?? 0);
@@ -126,8 +155,7 @@ interface TestReport {
 }
 
 async function executeTests(
-	executable: string,
-	resultFile: string,
+	{ executable, resultFile, files }: TestProgram,
 	request: TestRequest,
 	abort: AbortSignal,
 ): Promise<TestReport> {
@@ -163,7 +191,7 @@ async function executeTests(
 		child.stderr!.setEncoding("utf8").on("data", probe.stderr);
 	}
 	try {
-		const status = await new Promise<number | null>((resolve, reject) => {
+		const status = await new Promise<number | NodeJS.Signals>((resolve, reject) => {
 			child.once("error", reject);
 			// A probe's output is complete only once its pipes close.
 			child.once(probe === undefined ? "exit" : "close", (code, signal) => {
@@ -173,21 +201,20 @@ async function executeTests(
 					...(timedOut ? { timedOut } : {}),
 					durationMs: performance.now() - startedAt,
 				});
-				if (signal === null) resolve(code);
-				else
+				if (timedOut)
 					reject(
 						new ApplicationBuildError(
-							timedOut
-								? `test executable did not end within ${probe!.timeoutMs} ms`
-								: `test executable exited with signal ${signal}`,
+							`test executable did not end within ${probe!.timeoutMs} ms`,
 						),
 					);
+				else resolve(code ?? signal!);
 			});
 		});
-		if (!existsSync(resultFile))
-			throw new ApplicationBuildError(
-				`test executable exited with code ${status} before reporting results`,
-			);
+		if (!existsSync(resultFile)) {
+			const message = `test executable exited with ${typeof status === "string" ? "signal" : "code"} ${status} before reporting results`;
+			if (probe !== undefined || abort.aborted) throw new ApplicationBuildError(message);
+			return unreportedResults(files, message);
+		}
 		const report = JSON.parse(readFileSync(resultFile, "utf8")) as TestReport;
 		if (status !== 0 && report.result.failed + report.failures.length === 0) {
 			throw new ApplicationBuildError(`test executable exited with code ${status}`);
@@ -199,6 +226,31 @@ async function executeTests(
 		ended();
 		stop();
 	}
+}
+
+/** A program that was killed says nothing itself, so its files stand for the test it ran. */
+function unreportedResults(files: ReadonlyArray<string>, message: string): TestReport {
+	return {
+		result: {
+			events: [],
+			files: [],
+			passed: 0,
+			failed: 0,
+			skipped: 0,
+			todo: 0,
+			durationMs: 0,
+			focused: false,
+		},
+		failures: [
+			{
+				file: files.join(", "),
+				message:
+					files.length === 1
+						? message
+						: `${message}; run with --isolate to find the file`,
+			},
+		],
+	};
 }
 
 function writeOutput(line: string): Promise<void> {
@@ -330,6 +382,7 @@ export async function runApplicationTests(request: TestRequest): Promise<number>
 				...(ffi === undefined ? {} : { ffi }),
 			},
 			resultFile: path.join(scratch, `${id}.json`),
+			files: files.map((file) => path.relative(projectRoot, file)),
 		};
 	};
 	const sessions = new Map<string, BuildSession>();
@@ -337,7 +390,7 @@ export async function runApplicationTests(request: TestRequest): Promise<number>
 		product: TestProduct,
 		schedule: BuildOptions["schedule"],
 		scope: CacheArtifactScope,
-	) => {
+	): Promise<TestProgram> => {
 		let session = sessions.get(product.options.entry);
 		if (session === undefined && (command.watch || probe !== undefined)) {
 			session = new Session();
@@ -350,7 +403,11 @@ export async function runApplicationTests(request: TestRequest): Promise<number>
 		);
 		printApplicationBuildSummary(command, outcome, report);
 		probe?.onBuilt(outcome.product.path, session?.stored?.head.observations ?? []);
-		return { executable: outcome.product.path, resultFile: product.resultFile };
+		return {
+			executable: outcome.product.path,
+			resultFile: product.resultFile,
+			files: product.files,
+		};
 	};
 
 	try {
@@ -410,13 +467,8 @@ export async function runApplicationTests(request: TestRequest): Promise<number>
 			const results = await scheduleTestJobs(
 				programs,
 				command.executionConcurrency ?? 1,
-				async ({ executable, resultFile }) => {
-					const result = await executeTests(
-						executable,
-						resultFile,
-						request,
-						controller.signal,
-					);
+				async (program) => {
+					const result = await executeTests(program, request, controller.signal);
 					bailed ||= command.bail && result.result.failed + result.failures.length > 0;
 					return result;
 				},
@@ -429,7 +481,16 @@ export async function runApplicationTests(request: TestRequest): Promise<number>
 			);
 			probe?.onSummary(summary);
 			failedFiles = summary.failedFiles;
-			return summary.failed === 0 ? 0 : 1;
+			const { passed, failed, skipped, todo } = summary;
+			if (passed + failed + skipped + todo === 0 && probe === undefined) {
+				report(
+					command.nameFilter === undefined
+						? "error: the test files hold no tests"
+						: `error: no test matches --run ${JSON.stringify(command.nameFilter)}`,
+				);
+				return 1;
+			}
+			return failed === 0 ? 0 : 1;
 		};
 		// A signal ends this process, and `atProcessEnd` what it started.
 		if (!command.watch) return await inScope((scope) => run(initialFiles, false, scope));

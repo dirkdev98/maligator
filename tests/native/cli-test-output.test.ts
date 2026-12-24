@@ -48,6 +48,62 @@ describe("store", () => {
 	}
 }, 300_000);
 
+function runTests(files: Readonly<Record<string, string>>, ...options: Array<string>) {
+	const project = mkdtempSync(path.join(os.tmpdir(), "mal-test-run-"));
+	try {
+		for (const [name, text] of Object.entries(files))
+			writeFileSync(
+				path.join(project, name),
+				`import { expect, test } from "maligator:test";\n${text}`,
+			);
+		return spawnSync(
+			process.execPath,
+			[path.join(repository, "src/index.ts"), "test", ...options],
+			{ cwd: project, encoding: "utf8", timeout: 240_000, killSignal: "SIGKILL" },
+		);
+	} finally {
+		rmSync(project, { recursive: true, force: true });
+	}
+}
+
+it.each([
+	["exits", "process.exit(0)", "code 0"],
+	["is killed", 'process.kill(process.pid, "SIGKILL")', "signal SIGKILL"],
+])(
+	"names the file whose test %s and fails the run",
+	(_, statement, ended) => {
+		const files = {
+			"first.test.ts": 'test("counts", () => {});\n',
+			"second.test.ts": `test("ends", () => { ${statement}; });\ntest("follows", () => {});\n`,
+		};
+		const isolated = runTests(files, "--isolate");
+		expect(isolated.status, isolated.stderr).toBe(1);
+		expect(isolated.stdout).toContain("1 passed, 1 failed");
+		expect(isolated.stdout).toMatch(new RegExp(`second\\.test\\.ts[^✗]*${ended}`));
+	},
+	300_000,
+);
+
+it("keeps the results from before a test that ends the program", () => {
+	const { status, stdout, stderr } = runTests({
+		"first.test.ts": 'test("counts", () => {});\n',
+		"second.test.ts":
+			'test("ends", () => { process.exit(0); });\ntest("follows", () => {});\n',
+	});
+	expect(status, stderr).toBe(1);
+	expect(stdout).toContain("1 passed, 1 failed");
+	expect(stdout).toMatch(
+		/second\.test\.ts[^✗]*exit code 0 during "second\.test\.ts > ends"/,
+	);
+}, 300_000);
+
+it("fails when no test has the name that was asked for", () => {
+	const files = { "one.test.ts": 'test("counts", () => { expect(1).toBe(1); });\n' };
+	const { status, stderr } = runTests(files, "--run", "cuonts");
+	expect(status).toBe(1);
+	expect(stderr).toContain('no test matches --run "cuonts"');
+}, 300_000);
+
 it("reports a large failed-test diagnostic", () => {
 	const project = mkdtempSync(path.join(os.tmpdir(), "mal-test-output-"));
 	try {

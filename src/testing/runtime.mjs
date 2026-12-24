@@ -680,7 +680,11 @@ export async function __run(options) {
 	const startedAt = Date.now();
 	const events = [];
 	let sequence = 0;
-	const emit = (event) => events.push({ ...event, sequence: sequence++ });
+	const emit = (event) => {
+		const recorded = { ...event, sequence: sequence++ };
+		events.push(recorded);
+		options.onEvent?.(recorded);
+	};
 	const selectedFiles = options.files === undefined ? undefined : new Set(options.files);
 	const result = {
 		events,

@@ -24,7 +24,7 @@ maligator test --shuffle 42 --repeat 3
 maligator test --timeout 10000 --bail
 ```
 
-`--run` filters hierarchical suite/test names. Selection is stable and serial by default. The callback timeout defaults to 5000 milliseconds. `--shuffle` prints its seed; keep that seed to reproduce the order. `--repeat` reruns the registered suite without recompiling. `--bail` stops after the first failure; ordinary runs complete the selection.
+`--run` filters hierarchical suite/test names. Selection is stable and serial by default. The callback timeout defaults to 5000 milliseconds. `--shuffle` prints its seed; keep that seed to reproduce the order. `--repeat` reruns the registered suite without recompiling. `--bail` stops after the first failure; ordinary runs complete the selection. A run without a single test, such as one with a misspelled name, fails. So does one in which a test ends the process, and the report names that test.
 
 Use `test.skip`, `test.todo`, and `test.only` for temporary selection. Any `.only` skips non-focused tests and prints a warning. Remove focus before sharing the suite.
 
