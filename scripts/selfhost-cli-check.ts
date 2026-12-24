@@ -35,6 +35,15 @@ import { runtimeCompilerSymbols } from "../tests/helpers/native-symbols.ts";
 import { hostTarget } from "../tests/poc/support.ts";
 import { startDevelopmentDriver } from "./development-driver.ts";
 
+/**
+ * How a command is told to end. A terminal sends Ctrl-C to the whole process group, while
+ * `kill` and process managers signal the command alone.
+ */
+const ENDS = [
+	{ signal: "SIGINT", alone: false },
+	{ signal: "SIGINT", alone: true },
+	{ signal: "SIGTERM", alone: true },
+] as const;
 const COMMAND_TIMEOUT_MS = 180_000;
 const LARGE_TIMEOUT_MS = 300_000;
 
@@ -337,7 +346,10 @@ process.stdin.on("data", (text) => {
 	}
 }
 
-/** Ctrl-C and a signal to the command alone, while it builds and while it runs. */
+/**
+ * Ctrl-C and a signal to the command alone, while it builds and while it runs. The program
+ * gets either once.
+ */
 async function checkInterruptedRun(): Promise<void> {
 	const { entry } = writeGraph(path.join(root, "interrupted"), {
 		leaves: 4096,
@@ -350,11 +362,32 @@ async function checkInterruptedRun(): Promise<void> {
 		"main.mts": `import { createServer } from "node:http";
 createServer().listen(0, "127.0.0.1", () => console.log("SERVING " + process.pid));
 `,
+		"counting.mts": `let signals = 0;
+for (const signal of ["SIGINT", "SIGTERM"] as const)
+	process.on(signal, () => {
+		if (++signals === 1) setTimeout(() => {
+			console.log(signal + " " + signals);
+			process.exit();
+		}, 500);
 	});
-	for (const signal of ["SIGINT", "SIGTERM"] as const) {
-		// A terminal sends Ctrl-C to the whole process group, and only then.
+console.log("COUNTING");
+setInterval(() => {}, 1000);
+`,
+	});
+	for (const { signal, alone } of ENDS) {
 		const send = (child: ChildProcess) =>
-			process.kill(signal === "SIGINT" ? -child.pid! : child.pid!, signal);
+			process.kill(alone ? child.pid! : -child.pid!, signal);
+		await running(
+			directory,
+			["counting.mts"],
+			async ({ child, output, closed }) => {
+				await until("the program", output, (text) => text.includes("COUNTING"));
+				send(child);
+				assert.deepEqual(await closed, [0, null]);
+				assert.match(output(), new RegExp(`^${signal} 1$`, "m"));
+			},
+			true,
+		);
 		await running(
 			directory,
 			["main.mts"],
@@ -526,8 +559,7 @@ server.listen(0, "127.0.0.1", () => {
 		);
 		assert.ok(alive(application), session.output);
 	};
-	// Ctrl-C reaches the application too, and a process manager's signal only the command.
-	for (const end of [{ signal: "SIGINT" }, { signal: "SIGTERM", alone: true }] as const) {
+	for (const end of ENDS) {
 		await resident(directory, ["dev", "main.mts"], session, end);
 		assert.equal(alive(application), false, "the application outlived `maligator dev`");
 	}

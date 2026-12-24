@@ -3,7 +3,6 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
-import { isatty } from "node:tty";
 
 /** @param {string} message */
 function fail(message) {
@@ -46,10 +45,27 @@ const args = process.argv.slice(2);
 if (process.execve !== undefined) process.execve(binary, [binary, ...args], process.env);
 
 const child = spawn(binary, args, { stdio: "inherit" });
+
+// Ctrl-C reaches the whole process group, so the CLI gets it as well and must not get it
+// twice, while `kill` and process managers signal this process alone. What tells the two
+// apart is a second process of the group, which only the first ends. It also ends with its
+// standard input, which this process holds.
+const startWitness = () =>
+	spawn("/bin/cat", { stdio: ["pipe", "ignore", "ignore"] }).once("error", () => {});
+let witness = startWitness();
 for (const signal of /** @type {const} */ (["SIGINT", "SIGTERM", "SIGHUP"]))
 	process.on(signal, () => {
-		// The terminal sends Ctrl-C to the CLI too, which must not get it twice.
-		if (signal !== "SIGINT" || !isatty(0)) child.kill(signal);
+		const asked = witness;
+		const reachedGroup = () => {
+			clearTimeout(forward);
+			if (witness === asked) witness = startWitness();
+		};
+		const forward = setTimeout(() => {
+			asked.off("exit", reachedGroup);
+			child.kill(signal);
+		}, 100);
+		if (asked.signalCode === signal) reachedGroup();
+		else asked.once("exit", reachedGroup);
 	});
 child.once("error", (error) => fail(`could not start ${binary}: ${error.message}`));
 child.once("exit", (status, signal) => {
