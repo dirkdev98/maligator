@@ -34,6 +34,7 @@ import {
 	loadedFile,
 	MODULE_BODY,
 	MODULE_INSTANTIATE,
+	startsThread,
 	withoutDataType,
 } from "./graph.ts";
 import type { ExportInterface, ImportResolver } from "./graph.ts";
@@ -367,10 +368,82 @@ type ExportResolution =
 	| undefined;
 
 export type ExportScope = Pick<ProgramScope, "exportsOf" | "resolve"> & {
-	readonly cyclic?: ReadonlySet<string>;
 	/** The outline of a module whose calls may be read; without it they stay unresolved. */
 	outlineOf?(moduleId: string): ModuleOutline | undefined;
+	/** Told of each question about a module before it is looked up, found or not. */
+	read?(moduleId: string, key: ReadKey): void;
 };
+
+/**
+ * One question about a module: a letter of `Question` and what it asks about. A head keeps
+ * these for every module, so they are short.
+ */
+export type ReadKey = string;
+
+/** The questions an answer rests on, by the module they are about. */
+export type Reads = ReadonlyMap<string, ReadonlySet<ReadKey>>;
+
+const Question = {
+	/** What a module exports under a name. */
+	export: "x",
+	/** The solved fact of a module constant, which other modules decide too. */
+	constant: "=",
+	/** Whether it has a family of that name, and whether a call of it needs `new`. */
+	family: "f",
+	/** What is stored to a slot. */
+	slot: "s",
+	/** What is stored to a member, by the path to it. */
+	member: "m",
+	/** The parent of a class. */
+	parent: "p",
+	/** The instance stored under a member name. */
+	instance: "i",
+	/** The private entry of a family. */
+	entry: "e",
+	/** Which calls can take a copy of a family's body. */
+	terms: "t",
+	copy: "c",
+	/** The calls and classes that decide a family's result next to what it returns itself. */
+	origins: "o",
+	/** The kinds of what a family returns. */
+	kinds: "k",
+	/** The kinds of a field of what a family returns. */
+	field: ".",
+	/** Whether what a family returns has a field, whatever that holds. */
+	hasField: "?",
+	/** `field` and `hasField` of the instances a class makes. */
+	made: "n",
+	hasMade: "h",
+} as const;
+
+/** The key for the fact of a module's constant. */
+export function constantKey(name: string): ReadKey {
+	return Question.constant + name;
+}
+
+/** The part of an export that whoever resolves through it can see. */
+export function exportShape({
+	interface: entry,
+}: ModuleOutline["exports"][number]): string {
+	return entry.kind === "constant"
+		? JSON.stringify([entry.kind, entry.local])
+		: entry.kind === "state"
+			? JSON.stringify([
+					entry.kind,
+					entry.symbol,
+					entry.slot,
+					entry.local,
+					entry.definitions !== undefined,
+				])
+			: JSON.stringify(entry);
+}
+
+function explicitExport(
+	entries: ModuleOutline["exports"] | undefined,
+	name: string,
+): ModuleOutline["exports"][number] | undefined {
+	return entries?.find((entry) => entry.interface.kind !== "star" && entry.name === name);
+}
 
 function starTarget(
 	scope: ExportScope,
@@ -398,11 +471,9 @@ export function resolveExport(
 			if (slot >= 0 && exported !== NODE_HOST_NAMESPACE)
 				return { module: id, name: exported, interface: { kind: "host", slot } };
 		}
+		scope.read?.(id, Question.export + exported);
 		const entries = scope.exportsOf(id);
-		const explicit = entries?.find(
-			(entry) => entry.interface.kind !== "star" && entry.name === exported,
-		);
-		const entry = explicit?.interface;
+		const entry = explicitExport(entries, exported)?.interface;
 		if (entry?.kind === "reexport") {
 			const target = scope.resolve(id, entry.specifier);
 			return target === undefined ? undefined : visit(target, entry.name);
@@ -1159,6 +1230,99 @@ function moduleCalls(outline: ModuleOutline): ModuleCalls {
 	return calls;
 }
 
+/**
+ * How a module answers each question but the one for a constant's fact. Resolution looks
+ * nothing up in another module but through these, so a module that answers what was asked
+ * of its previous revision the same can take its place. What else resolution uses of one,
+ * its role and what its imports load, holds for as long as the module graph does.
+ *
+ * A subject that is a field names its family first; a family that calls are resolved to
+ * has no line break in its name.
+ */
+const ANSWERS = {
+	[Question.export]: ({ outline }: ModuleCalls, name: string) => {
+		const found = explicitExport(outline.exports, name);
+		if (found === undefined)
+			return outline.exports.filter((entry) => entry.interface.kind === "star");
+		const entry = found.interface;
+		return [
+			exportShape(found),
+			entry.kind === "function" &&
+				outline.families.some(({ symbol }) => symbol === entry.symbol),
+		];
+	},
+	[Question.family]: ({ families }: ModuleCalls, name: string) => {
+		const family = families.get(name);
+		return family && { needsNew: family.calls?.needsNew === true };
+	},
+	[Question.slot]: ({ slots }: ModuleCalls, slot: string) => slots.get(Number(slot)),
+	[Question.member]: ({ members }: ModuleCalls, place: string) => members.get(place),
+	[Question.parent]: ({ parents }: ModuleCalls, name: string) => parents.get(name),
+	[Question.instance]: ({ instances }: ModuleCalls, name: string) => instances.get(name),
+	[Question.entry]: ({ entries }: ModuleCalls, name: string) => {
+		const found = entries.get(name);
+		return found && { symbol: found.symbol, ...found.entry! };
+	},
+	[Question.terms]: (module: ModuleCalls, name: string) =>
+		copyTerms(callsOf(module, name)?.copy),
+	[Question.copy]: (module: ModuleCalls, name: string) => callsOf(module, name)?.copy,
+	[Question.origins]: (module: ModuleCalls, name: string) => {
+		const { kinds, calls, constructs }: FamilyResult =
+			callsOf(module, name)?.result ?? UNKNOWN_RESULT;
+		return { nothing: kinds === 0, calls, constructs };
+	},
+	[Question.kinds]: (module: ModuleCalls, name: string) =>
+		(callsOf(module, name)?.result ?? UNKNOWN_RESULT).kinds,
+	[Question.field]: (module: ModuleCalls, subject: string) =>
+		ofField(subject, (name) => callsOf(module, name)?.result?.fields),
+	[Question.hasField]: (module: ModuleCalls, subject: string) =>
+		ofField(subject, (name) => callsOf(module, name)?.result?.fields) !== undefined,
+	[Question.made]: (module: ModuleCalls, subject: string) =>
+		ofField(subject, (name) => callsOf(module, name)?.instance),
+	[Question.hasMade]: (module: ModuleCalls, subject: string) =>
+		ofField(subject, (name) => callsOf(module, name)?.instance) !== undefined,
+};
+type Answers = typeof ANSWERS;
+
+function callsOf({ families }: ModuleCalls, name: string): FamilyCalls | undefined {
+	return families.get(name)?.calls;
+}
+
+function ofField(
+	subject: string,
+	fieldsOf: (family: string) => Readonly<Record<string, number>> | undefined,
+): number | undefined {
+	const end = subject.indexOf("\n");
+	const fields = fieldsOf(subject.slice(0, end));
+	const name = subject.slice(end + 1);
+	return fields && Object.hasOwn(fields, name) ? fields[name] : undefined;
+}
+
+/**
+ * Whether a module answers a question another way after an edit. The fact of a constant
+ * isn't told from here, since an edit of another module can change it as well.
+ */
+export function changedAnswers(
+	before: ModuleOutline,
+	after: ModuleOutline,
+): (key: ReadKey) => boolean {
+	const [old, current] = [moduleCalls(before), moduleCalls(after)];
+	const known = new Map<ReadKey, boolean>();
+	return (key) => {
+		let changed = known.get(key);
+		if (changed === undefined) {
+			const question = key[0] as keyof Answers | typeof Question.constant;
+			const subject = key.slice(1);
+			changed =
+				question !== Question.constant &&
+				JSON.stringify(ANSWERS[question](old, subject)) !==
+					JSON.stringify(ANSWERS[question](current, subject));
+			known.set(key, changed);
+		}
+		return changed;
+	};
+}
+
 /** Names the function of a module that a request most likely reaches, for `privateEntries`. */
 export function calleesWithin(
 	outline: ModuleOutline,
@@ -1209,11 +1373,9 @@ const RESOLUTION_STEPS = 64;
 /** How many functions that pass on each other's results one request follows. */
 const RESULT_STEPS = 16;
 
-/** Follows origins through the modules of a program and notes what its answers rest on. */
+/** Follows origins through the modules of a program, telling its scope what it asks of them. */
 class Resolver {
 	readonly #scope: ExportScope;
-	/** The modules it read, whose stores decide its answers. */
-	readonly modules = new Set<string>();
 	/** Set by an answer that rests on what the scope says about other modules. */
 	leaves = false;
 	/** The stores whose values it is following. */
@@ -1222,6 +1384,16 @@ class Resolver {
 
 	constructor(scope: ExportScope) {
 		this.#scope = scope;
+	}
+
+	/** Asks a module something. */
+	ask<Kind extends keyof Answers>(
+		module: ModuleCalls,
+		question: Kind,
+		subject: string,
+	): ReturnType<Answers[Kind]> {
+		this.#scope.read?.(module.outline.id, question + subject);
+		return ANSWERS[question](module, subject) as ReturnType<Answers[Kind]>;
 	}
 
 	/** The object an origin leads to in its own module, by the shortest path to it. */
@@ -1235,18 +1407,32 @@ class Resolver {
 	functionOf(module: ModuleCalls, origins: ReadonlyArray<Origin>): Callee | undefined {
 		this.#steps = 0;
 		const place = this.#walk(module, origins);
-		return place && calleeAt(place.module, place.origin);
+		return place && this.#calleeAt(place.module, place.origin);
 	}
 
 	/** The function an exact origin holds, which every store on the way has to guarantee. */
 	exactFunctionOf(module: ModuleCalls, root: Origin): Callee | undefined {
-		if (root.startsWith(Root.function)) return calleeAt(module, root);
-		if (root.startsWith(Root.slot)) return exactSlot(module, Number(root.slice(1)));
+		if (root.startsWith(Root.function)) return this.#calleeAt(module, root);
+		if (root.startsWith(Root.slot)) return this.#exactSlot(module, root.slice(1));
 		if (!root.startsWith(Root.import)) return undefined;
 		const found = this.#export(module, root);
 		return found === undefined || "family" in found
 			? found
-			: exactSlot(found.module, found.slot);
+			: this.#exactSlot(found.module, String(found.slot));
+	}
+
+	/** The family a path names when it is a function root and nothing more. */
+	#calleeAt(module: ModuleCalls, origin: Origin): Callee | undefined {
+		if (!origin.startsWith(Root.function)) return undefined;
+		const family = origin.slice(1);
+		return this.ask(module, Question.family, family) && { module, family };
+	}
+
+	#exactSlot(module: ModuleCalls, slot: string): Callee | undefined {
+		const stored = this.ask(module, Question.slot, slot);
+		if (stored?.exact !== true || stored.value === SEVERAL) return undefined;
+		const [origin] = stored.value;
+		return origin === undefined ? undefined : this.#calleeAt(module, rootOf(origin));
 	}
 
 	/** The one place all origins of a value lead to that lead anywhere. */
@@ -1288,7 +1474,10 @@ class Resolver {
 			case Root.member:
 				return this.#instanceUnder(module, `.${root.slice(1)}`);
 			case Root.slot:
-				return this.#walk(module, module.slots.get(Number(root.slice(1)))?.value ?? []);
+				return this.#walk(
+					module,
+					this.ask(module, Question.slot, root.slice(1))?.value ?? [],
+				);
 			case Root.require: {
 				const target = this.#required(module, root.slice(1));
 				return target?.outline.commonJS === true
@@ -1315,7 +1504,7 @@ class Resolver {
 				: this.#root(module, `${Root.import}${next.slice(1)}\t${origin.slice(1)}`);
 		const path = stepOf(origin, next);
 		if (next === "new") return { module, origin: path };
-		const stored = module.members.get(path);
+		const stored = this.ask(module, Question.member, path);
 		if (stored !== undefined) return this.#walk(module, stored);
 		if (origin === Root.module && next === ".exports") return { module, origin: EXPORTS };
 		if (next === ".prototype") return { module, origin: path };
@@ -1323,9 +1512,10 @@ class Resolver {
 		const isInstance = origin === stepOf(root, "new");
 		if (root.startsWith(Root.function) && (isInstance || origin === root)) {
 			const method =
-				isInstance && module.members.get(stepOf(stepOf(root, ".prototype"), next));
+				isInstance &&
+				this.ask(module, Question.member, stepOf(stepOf(root, ".prototype"), next));
 			if (method) return this.#walk(module, method);
-			const parent = module.parents.get(root.slice(1));
+			const parent = this.ask(module, Question.parent, root.slice(1));
 			const base = parent === undefined ? undefined : this.#walk(module, [parent]);
 			if (base !== undefined)
 				return this.#step(
@@ -1338,7 +1528,7 @@ class Resolver {
 
 	/** The instance a module stores under a member name, whatever object has the member. */
 	#instanceUnder(module: ModuleCalls, next: Step): Place | undefined {
-		return this.#walk(module, module.instances.get(next.slice(1)) ?? []);
+		return this.#walk(module, this.ask(module, Question.instance, next.slice(1)) ?? []);
 	}
 
 	#required(module: ModuleCalls, specifier: string): ModuleCalls | undefined {
@@ -1373,25 +1563,9 @@ class Resolver {
 	}
 
 	#module(id: string): ModuleCalls | undefined {
-		this.modules.add(id);
 		const outline = this.#scope.outlineOf?.(id);
 		return outline && moduleCalls(outline);
 	}
-}
-
-/** The family a path names when it is a function root and nothing more. */
-function calleeAt(module: ModuleCalls, origin: Origin): Callee | undefined {
-	const family = origin.slice(1);
-	return origin.startsWith(Root.function) && module.families.has(family)
-		? { module, family }
-		: undefined;
-}
-
-function exactSlot(module: ModuleCalls, slot: number): Callee | undefined {
-	const stored = module.slots.get(slot);
-	if (stored?.exact !== true || stored.value === SEVERAL) return undefined;
-	const [origin] = stored.value;
-	return origin === undefined ? undefined : calleeAt(module, rootOf(origin));
 }
 
 /** The callee a request most likely reaches, and what its result is when it does. */
@@ -1419,32 +1593,14 @@ export interface ResolvedCall extends ResolvedTarget {
 	readonly request: number;
 }
 
-/** The binding readers of a module's stores are filed under in a dependency index. */
-export function storesBinding(moduleId: string): string {
-	return `${moduleId}#<calls>`;
-}
-
 /**
- * The binding of one part of what a call of a family can rely on: the kinds of its
- * result, a field, `from`, the calls and classes that decide the rest of it and whether
- * it also returns something itself, `entry`, its private entry, `copy`, the body it
- * offers, or `terms`, which calls can take that. Next to a result it passes on, a value
- * of its own leaves only the fields both have, so `from` matters to a reader of any field.
- */
-function resultBinding(moduleId: string, family: string, part: string): string {
-	return `${moduleId}#<result ${family} ${part}>`;
-}
-
-/**
- * Resolves the calls of a family. `dependencies` receives a binding for every part of
- * another module the answers rest on, so that a build knows whom an edit reaches. With
- * `keepCalls` the product copies no body, so its families depend on none.
+ * Resolves the calls of a family. With `keepCalls` the product copies no body, so its
+ * families don't ask for any.
  */
 export function resolveCalls(
 	scope: ExportScope,
 	outline: ModuleOutline,
 	calls: FamilyCalls | undefined,
-	dependencies?: Set<string>,
 	keepCalls = false,
 ): Array<ResolvedCall> {
 	const resolved: Array<ResolvedCall> = [];
@@ -1453,36 +1609,36 @@ export function resolveCalls(
 	let resolver: Resolver | undefined;
 	for (const [index, request] of calls.requests.entries()) {
 		const local = localAnswer(module, request);
-		const target = local.leaves
-			? resolveRequest((resolver ??= new Resolver(scope)), module, request, dependencies)
-			: local.target;
-		if (target === undefined) continue;
-		const { copy, ...others } = target;
-		if (copy === undefined || !keepCalls) resolved.push({ request: index, ...target });
-		else if (target.guarded || target.result !== undefined || target.entry !== undefined)
+		if (local.leaves) {
+			resolver ??= new Resolver(scope);
+			const target = resolveRequest(resolver, module, request, keepCalls);
+			if (target !== undefined) resolved.push({ request: index, ...target });
+			continue;
+		}
+		if (local.target === undefined) continue;
+		const { copy, ...others } = local.target;
+		if (copy === undefined || !keepCalls)
+			resolved.push({ request: index, ...local.target });
+		else if (others.guarded || others.result !== undefined || others.entry !== undefined)
 			resolved.push({ request: index, ...others });
 	}
-	for (const read of resolver?.modules ?? [])
-		if (read !== outline.id) dependencies?.add(storesBinding(read));
 	return resolved;
 }
 
 /** Whether resolving a family's calls asks for another module. */
-export function leavesModule(
-	outline: ModuleOutline,
-	calls: FamilyCalls | undefined,
-): boolean {
+function leavesModule(outline: ModuleOutline, calls: FamilyCalls | undefined): boolean {
 	if (calls?.requests === undefined) return false;
 	const module = moduleCalls(outline);
 	return calls.requests.some((request) => localAnswer(module, request).leaves);
 }
 
+/** Holds for every product, so a copy that some of them don't take is part of it. */
 function localAnswer(module: ModuleCalls, request: CallRequest): LocalAnswer {
 	let answer = module.answers.get(request);
 	if (answer === undefined) {
 		const resolver = module.local;
 		resolver.leaves = false;
-		const target = resolveRequest(resolver, module, request);
+		const target = resolveRequest(resolver, module, request, false);
 		answer = { leaves: resolver.leaves, target };
 		module.answers.set(request, answer);
 	}
@@ -1493,49 +1649,28 @@ function resolveRequest(
 	resolver: Resolver,
 	module: ModuleCalls,
 	request: CallRequest,
-	dependencies?: Set<string>,
+	keepCalls: boolean,
 ): ResolvedTarget | undefined {
-	const { callee, exact, consumes, numbers, kept, varying = 0 } = request;
+	const { callee, exact, consumes, kept, varying = 0 } = request;
 	const target = exact
 		? resolver.exactFunctionOf(module, callee[0]!)
 		: resolver.functionOf(module, callee);
 	if (target === undefined) return undefined;
-	const { calls, symbol } = target.module.families.get(target.family)!;
-	if (calls?.needsNew === true) return undefined;
-	const offered = kept ? undefined : calls?.copy;
-	const copy = offered !== undefined && mayCopy(offered, varying) ? offered : undefined;
-	if (target.module !== module && !kept)
-		dependencies?.add(
-			resultBinding(
-				target.module.outline.id,
-				target.family,
-				copy === undefined ? "terms" : "copy",
-			),
-		);
-	const entry = entryFor(target.module, target.family, request);
-	if (
-		target.module !== module &&
-		(numbers !== undefined || consumes?.kinds === true) &&
-		dependencies !== undefined
-	)
-		dependencies.add(resultBinding(target.module.outline.id, target.family, "entry"));
+	const { module: at, family } = target;
+	if (resolver.ask(at, Question.family, family)!.needsNew) return undefined;
+	const copy = kept || keepCalls ? undefined : offeredCopy(resolver, target, varying);
+	const entry = entryFor(resolver, target, request);
 	const result =
 		consumes === undefined
 			? undefined
 			: consumes.kinds && entry?.signature?.returns === Type.number
 				? { kinds: Type.number }
-				: consumedPart(
-						resultFacts(resolver, target, consumes, (read, family) => {
-							if (dependencies === undefined || read === module.outline.id) return;
-							for (const part of consumedParts(consumes))
-								dependencies.add(resultBinding(read, family, part));
-						}),
-						consumes,
-					);
+				: consumedPart(resultFacts(resolver, target, consumes), consumes);
 	if (exact && result === undefined && entry === undefined && copy === undefined)
 		return undefined;
 	return {
-		symbol,
+		// Its name and the module's role make up the symbol.
+		symbol: at.families.get(family)!.symbol,
 		guarded: exact !== true,
 		...(result === undefined ? {} : { result }),
 		...(entry === undefined ? {} : { entry }),
@@ -1543,39 +1678,42 @@ function resolveRequest(
 	};
 }
 
-/** The private entry of a function when it takes what a request passes and gives what it asks. */
-function entryFor(
-	module: ModuleCalls,
-	family: string,
-	request: CallRequest,
-): ResolvedTarget["entry"] {
-	const found = module.entries.get(family);
-	if (found?.entry === undefined) return undefined;
-	const { fields, signature } = found.entry;
-	if (signature !== undefined && !satisfies(request, signature)) return undefined;
-	const shared = {
-		symbol: found.symbol,
-		...(signature === undefined ? {} : { signature }),
-	};
-	if (fields.length === 0) return { ...shared, fields: [] };
-	const kinds = module.families.get(family)?.calls?.result?.fields;
-	const demand = request.consumes?.demand;
-	if (kinds === undefined || demand?.every((name) => fields.includes(name)) !== true)
-		return undefined;
-	return { ...shared, fields: fields.map((name) => [name, kinds[name]!] as const) };
+/** The body a function offers a call, which asks for the body only when it can take it. */
+function offeredCopy(
+	resolver: Resolver,
+	{ module, family }: Callee,
+	varying: number,
+): CopyableBody | undefined {
+	const terms = resolver.ask(module, Question.terms, family);
+	return terms !== undefined && mayCopy(terms, varying)
+		? resolver.ask(module, Question.copy, family)
+		: undefined;
 }
 
-function consumedParts({
-	kinds,
-	fields = [],
-	others = [],
-}: ConsumedResult): Array<string> {
-	return [
-		"from",
-		...(kinds ? ["kinds"] : []),
-		...fields.map((name) => `.${name}`),
-		...others.map((name) => `has ${name}`),
-	];
+/** The private entry of a function when it takes what a request passes and gives what it asks. */
+function entryFor(
+	resolver: Resolver,
+	{ module, family }: Callee,
+	request: CallRequest,
+): ResolvedTarget["entry"] {
+	const { numbers, consumes } = request;
+	// An entry takes Numbers, gives one or returns the fields its callers read.
+	if (numbers === undefined && !consumes?.kinds && consumes?.demand === undefined)
+		return undefined;
+	const found = resolver.ask(module, Question.entry, family);
+	if (found === undefined) return undefined;
+	const { symbol, fields, signature } = found;
+	if (signature !== undefined && !satisfies(request, signature)) return undefined;
+	const shared = { symbol, ...(signature === undefined ? {} : { signature }) };
+	if (fields.length === 0) return { ...shared, fields: [] };
+	if (consumes?.demand?.every((name) => fields.includes(name)) !== true) return undefined;
+	return {
+		...shared,
+		fields: fields.map(
+			(name) =>
+				[name, resolver.ask(module, Question.field, `${family}\n${name}`)!] as const,
+		),
+	};
 }
 
 function consumedPart(
@@ -1597,19 +1735,6 @@ function consumedPart(
 	};
 }
 
-/** What a request can use of a result, which leaves out all other fields. */
-function restrict(
-	{ kinds, fields }: ResultFact,
-	{ fields: converted = [], others = [] }: ConsumedResult,
-): ResultFact {
-	if (fields === undefined) return { kinds };
-	const known = [...converted, ...others].filter((name) => Object.hasOwn(fields, name));
-	return {
-		kinds,
-		fields: Object.fromEntries(known.map((name) => [name, fields[name]!])),
-	};
-}
-
 /**
  * What a request can use of what a family returns: the least fixed point over the calls
  * whose results it passes on, so that a recursion adds nothing of its own. Nothing is
@@ -1619,12 +1744,28 @@ function resultFacts(
 	resolver: Resolver,
 	{ module, family }: Callee,
 	consumes: ConsumedResult,
-	visit: (moduleId: string, family: string) => void,
 ): ResultFact {
 	interface Node {
 		readonly own: ResultFact;
 		readonly calls: ReadonlyArray<string>;
 	}
+	const { fields: converted = [], others = [] } = consumes;
+	/** Of an object, the fields the request reads. One of `others` only has to be there. */
+	const fieldsOf = (
+		at: ModuleCalls,
+		name: string,
+		kinds: typeof Question.field | typeof Question.made,
+		has: typeof Question.hasField | typeof Question.hasMade,
+	): Record<string, number> => {
+		const known: Record<string, number> = {};
+		for (const field of others)
+			if (resolver.ask(at, has, `${name}\n${field}`)) known[field] = ANY;
+		for (const field of converted) {
+			const kind = resolver.ask(at, kinds, `${name}\n${field}`);
+			if (kind !== undefined) known[field] = kind;
+		}
+		return known;
+	};
 	const nodes = new Map<string, Node>();
 	const keyed = (at: ModuleCalls, name: string) => `${at.outline.id}#${name}`;
 	const pending = [{ module, family }];
@@ -1633,23 +1774,25 @@ function resultFacts(
 		const key = keyed(at, name);
 		if (nodes.has(key)) continue;
 		if (nodes.size === RESULT_STEPS) return UNKNOWN_RESULT;
-		visit(at.outline.id, name);
-		const result = at.families.get(name)?.calls?.result;
-		let own = result === undefined ? UNKNOWN_RESULT : restrict(result, consumes);
+		const origins = resolver.ask(at, Question.origins, name);
+		let own: ResultFact = origins.nothing
+			? NOTHING
+			: {
+					kinds: consumes.kinds ? resolver.ask(at, Question.kinds, name) : ANY,
+					fields: fieldsOf(at, name, Question.field, Question.hasField),
+				};
 		const calls: Array<string> = [];
-		for (const origin of result?.constructs ?? []) {
+		for (const origin of origins.constructs ?? []) {
 			const target = resolver.exactFunctionOf(at, origin);
-			if (target !== undefined) visit(target.module.outline.id, target.family);
-			const fields = target?.module.families.get(target.family)?.calls?.instance;
-			own = joinResults(
-				own,
-				restrict(
-					{ kinds: Type.object, ...(fields === undefined ? {} : { fields }) },
-					consumes,
-				),
-			);
+			own = joinResults(own, {
+				kinds: Type.object,
+				fields:
+					target === undefined
+						? {}
+						: fieldsOf(target.module, target.family, Question.made, Question.hasMade),
+			});
 		}
-		for (const origin of result?.calls ?? []) {
+		for (const origin of origins.calls ?? []) {
 			const target = resolver.exactFunctionOf(at, origin);
 			if (target === undefined) {
 				own = UNKNOWN_RESULT;
@@ -1681,72 +1824,6 @@ function resultFacts(
 	return kinds === 0
 		? UNKNOWN_RESULT
 		: { kinds, ...(fields === undefined ? {} : { fields }) };
-}
-
-/** The bindings of `resolveCalls` whose answer an edit from `before` to `after` can change. */
-export function changedCalls(before: ModuleOutline, after: ModuleOutline): Set<string> {
-	const { id } = before;
-	const changed = new Set<string>();
-	const stores = ({ exports, families }: ModuleOutline) =>
-		JSON.stringify([
-			exports.map(({ name, interface: entry }) => [
-				name,
-				entry.kind,
-				...(entry.kind === "function"
-					? [entry.symbol]
-					: entry.kind === "state"
-						? [entry.slot]
-						: []),
-			]),
-			families.map(({ name, calls }) => [
-				name,
-				calls?.needsNew,
-				calls?.evaluates,
-				calls?.definitions,
-			]),
-		]);
-	if (stores(before) !== stores(after)) changed.add(storesBinding(id));
-	const results = ({ families }: ModuleOutline) =>
-		new Map(families.map(({ name, calls }) => [name, calls]));
-	const old = results(before);
-	const current = results(after);
-	const entries = ({ families }: ModuleOutline) =>
-		new Map(
-			families.flatMap(({ symbol, entry }) =>
-				entry === undefined ? [] : [[entry.family, JSON.stringify([symbol, entry])]],
-			),
-		);
-	const oldEntries = entries(before);
-	const currentEntries = entries(after);
-	for (const family of new Set([...oldEntries.keys(), ...currentEntries.keys()]))
-		if (oldEntries.get(family) !== currentEntries.get(family))
-			changed.add(resultBinding(id, family, "entry"));
-	const unknown: FamilyResult = UNKNOWN_RESULT;
-	for (const family of new Set([...old.keys(), ...current.keys()])) {
-		const left = old.get(family);
-		const right = current.get(family);
-		const [was, is] = [left?.result ?? unknown, right?.result ?? unknown];
-		if (
-			JSON.stringify([was.kinds === 0, was.calls, was.constructs]) !==
-			JSON.stringify([is.kinds === 0, is.calls, is.constructs])
-		)
-			changed.add(resultBinding(id, family, "from"));
-		if (JSON.stringify(left?.copy) !== JSON.stringify(right?.copy))
-			changed.add(resultBinding(id, family, "copy"));
-		const [termsBefore, termsAfter] = [copyTerms(left?.copy), copyTerms(right?.copy)];
-		if (JSON.stringify(termsBefore) !== JSON.stringify(termsAfter))
-			changed.add(resultBinding(id, family, "terms"));
-		if (was.kinds !== is.kinds) changed.add(resultBinding(id, family, "kinds"));
-		const fieldsBefore = left?.instance ?? was.fields ?? {};
-		const fieldsAfter = right?.instance ?? is.fields ?? {};
-		for (const name of Object.keys({ ...fieldsBefore, ...fieldsAfter })) {
-			if (fieldsBefore[name] !== fieldsAfter[name])
-				changed.add(resultBinding(id, family, `.${name}`));
-			if (Object.hasOwn(fieldsBefore, name) !== Object.hasOwn(fieldsAfter, name))
-				changed.add(resultBinding(id, family, `has ${name}`));
-		}
-	}
-	return changed;
 }
 
 /** A call into another module: the import binding and the symbol it links under. */
@@ -1804,6 +1881,13 @@ export interface ImportMetaResolution {
 	readonly patterns: ReadonlyArray<readonly [string, string | undefined]>;
 }
 
+interface DynamicImport {
+	readonly specifier: string;
+	readonly module?: string;
+	readonly error?: string;
+	readonly initializers: ReadonlyArray<string>;
+}
+
 /**
  * Every input that shapes a family's bytes besides its own body, module identity
  * and target. Emission reads nothing else, so a record key over these is complete.
@@ -1823,12 +1907,7 @@ export interface FamilyInputs {
 	}>;
 	readonly namespaceReads?: ReadonlyArray<NamespaceRead>;
 	readonly namespaces?: ReadonlyArray<NamespaceDefinition>;
-	readonly dynamicImports?: ReadonlyArray<{
-		readonly specifier: string;
-		readonly module?: string;
-		readonly error?: string;
-		readonly initializers: ReadonlyArray<string>;
-	}>;
+	readonly dynamicImports?: ReadonlyArray<DynamicImport>;
 	readonly trackedEvaluation?: ReadonlyArray<string>;
 	readonly workerAliases?: ReadonlyArray<string>;
 	readonly importMeta?: ImportMetaResolution;
@@ -1857,100 +1936,179 @@ export interface FamilyInputs {
 	readonly slots: ReadonlyArray<readonly [binding: string, slot: number]>;
 }
 
-/** Whether a family's inputs need the program's facts, or follow from its own module. */
-export function needsProgramFacts(
-	outline: ModuleOutline,
-	summary: FamilySummary,
-): boolean {
-	return (
-		summary.initializesImports === true ||
-		summary.importMeta === true ||
-		summary.optionalInitializer === true ||
-		summary.requires === true ||
-		summary.createdRequires === true ||
-		summary.consumes.length > 0 ||
-		summary.reads.length > 0 ||
-		leavesModule(outline, summary.calls)
-	);
+/** What a program tells about the families of its modules, as far as a build knows it. */
+export interface InputScope extends Pick<ExportScope, "exportsOf" | "resolve"> {
+	/** Undefined while only the interfaces of the modules a family imports are known. */
+	readonly solved?: SolvedProgram;
+	/** What `import.meta` of a module finds. */
+	readonly importMeta?: (outline: ModuleOutline) => ImportMetaResolution;
 }
 
-/** The inputs that follow from a family's own module: its capture layout, slots and calls. */
-export function localInputs(
-	outline: ModuleOutline,
-	summary: FamilySummary,
-	scope: ExportScope = LOCAL_SCOPE,
-	dependencies?: Set<string>,
-	keepCalls?: boolean,
-): FamilyInputs {
-	let slots: Array<readonly [string, number]> = [];
-	if (summary.owner !== null) {
-		const owner = outline.families.find((family) => family.name === summary.owner);
-		if (!owner)
-			throw new Error(`${outline.id}#${summary.name} has no owner ${summary.owner}`);
-		slots = summary.captures.map((binding) => {
-			const slot = owner.layout.indexOf(binding);
-			if (slot < 0)
-				throw new Error(`${outline.id}#${summary.owner} lays out no slot for ${binding}`);
-			return [binding, slot] as const;
-		});
-	}
-	const targets = resolveCalls(scope, outline, summary.calls, dependencies, keepCalls);
-	const second = keepCalls ? undefined : moduleCalls(outline).entries.get(summary.name);
-	return {
-		calls: [],
-		...(targets.length === 0 ? {} : { targets }),
-		...(second?.entry!.callback ? { numbers: second.symbol } : {}),
-		constants: [],
-		layout: summary.layout,
-		slots,
-	};
+export interface SolvedProgram {
+	/** The modules that an import cycle runs through. */
+	readonly cyclic: ReadonlySet<string>;
+	readonly outlineOf: (moduleId: string) => ModuleOutline | undefined;
+	/** The part of an outline that every build has, whatever it analyzed. */
+	readonly moduleOf: (
+		moduleId: string,
+	) => Pick<ModuleOutline, "id" | "role" | "commonJS"> | undefined;
+	/** The fact of a module constant, undefined for any other binding. */
+	readonly factOf: (binding: string) => ConstantFact | undefined;
+	/** Whether a module has code for a family, which an omitted initializer doesn't. */
+	readonly hasFamily: (moduleId: string, name: string) => boolean;
+	/** The other names under which threads start a module. */
+	readonly aliasesOf?: (moduleId: string) => ReadonlyArray<string>;
+	readonly importConditions?: ReadonlyArray<string>;
+	/**
+	 * What a launcher starts. An edit on the graph of an earlier build has just the
+	 * evaluation order, which is all it takes unless modules evaluate through records.
+	 */
+	readonly startup:
+		| { readonly program: ProgramFacts }
+		| { readonly program?: never; readonly order: () => Iterable<string> };
 }
 
-/**
- * A family's complete inputs. The program must be free of diagnostics: a failed
- * fact has no value to hand to emission.
- */
-export function familyInputs(
-	program: ProgramFacts,
-	outline: ModuleOutline,
-	summary: FamilySummary,
-): FamilyInputs {
-	const scope: ExportScope = {
-		exportsOf: (id) => program.outlines.get(id)?.exports,
-		resolve: program.resolve,
-		cyclic: program.cyclic,
-		outlineOf: (id) => program.outlines.get(id),
-	};
-	const inputs = resolvedInputs(scope, outline, summary, (binding) => {
-		const fact = program.constants.values.get(binding);
-		return fact?.kind === "unknown" ? undefined : fact;
-	});
+/** The scope of a program that was solved as a whole. */
+export function programScope(program: ProgramFacts): InputScope {
+	const { cyclic, resolve } = program;
+	const outlineOf = (id: string) => program.outlines.get(id);
 	const factOf = (binding: string) => {
 		const fact = program.constants.values.get(binding);
 		return fact?.kind === "unknown" ? undefined : fact;
 	};
-	const hasFamily = (id: string, name: string) => {
-		const module = program.outlines.get(id);
-		const family = module?.families.find((entry) => entry.name === name);
-		return (
-			family !== undefined &&
-			!omitInitializer(module!, family, program.cyclic.has(id), factOf)
-		);
-	};
-	const dynamic = dynamicImportInputs(program, outline, summary, (id) =>
-		hasFamily(id, MODULE_BODY),
-	);
-	const required =
-		summary.requires || summary.createdRequires
-			? commonJSInputs(outline, program.resolve, (id) => program.outlines.get(id))
-			: {};
-	if (!initializesImports(program, summary))
-		return { ...inputs, ...dynamic, ...required };
 	return {
-		...inputs,
-		...dynamic,
-		...required,
+		exportsOf: (id) => outlineOf(id)?.exports,
+		resolve,
+		solved: {
+			cyclic,
+			outlineOf,
+			moduleOf: outlineOf,
+			factOf,
+			hasFamily: (id, name) => {
+				const module = outlineOf(id);
+				const family = module?.families.find((entry) => entry.name === name);
+				return (
+					family !== undefined &&
+					!omitInitializer(module!, family, cyclic.has(id), factOf)
+				);
+			},
+			startup: { program },
+		},
+	};
+}
+
+/** The inputs of a family, and what they follow from in other modules. */
+export interface Answer {
+	readonly inputs: FamilyInputs;
+	readonly reads: Reads;
+}
+
+/**
+ * A family's complete inputs, or undefined when they take something `scope` doesn't know
+ * yet: nothing outside the module without one. The job that compiles a module and the
+ * coordinator that keys its families both get them here.
+ *
+ * `reads` holds each question about another module before its answer is looked up, so that
+ * an edit that makes one appear is found as well. What a launcher starts isn't among them.
+ * It takes in the whole program, whose graph a build compares by itself.
+ *
+ * The program must be free of diagnostics: a failed fact has no value to hand to emission.
+ */
+export function familyInputs(
+	outline: ModuleOutline,
+	summary: FamilySummary,
+	keepCalls: boolean,
+	scope?: InputScope,
+): Answer | undefined {
+	const solved = scope?.solved;
+	const reads = new Map<string, Set<ReadKey>>();
+	const read = (moduleId: string, key: ReadKey) => {
+		// An edit of the module itself asks everything again, but others can change its facts.
+		if (moduleId === outline.id && !key.startsWith(Question.constant)) return;
+		const keys = reads.get(moduleId);
+		if (keys === undefined) reads.set(moduleId, new Set([key]));
+		else keys.add(key);
+	};
+
+	const isLauncher = summary.name === ENTRY_LAUNCHER;
+	if (
+		solved === undefined &&
+		// Whether an initializer has code, and the names a thread starts a module by.
+		(summary.optionalInitializer ||
+			startsThread(outline.role) ||
+			summary.requires ||
+			summary.createdRequires ||
+			// It starts whatever the program loads, which is just the entry without imports.
+			summary.initializesImports ||
+			(isLauncher && (outline.computedImports || outline.imports.length > 0)) ||
+			leavesModule(outline, summary.calls))
+	)
+		return undefined;
+	if (summary.importMeta && scope === undefined) return undefined;
+	const imported = importedInputs(outline, summary, scope && { ...scope, read });
+	if (imported === undefined) return undefined;
+
+	const calls = resolveCalls(
+		scope === undefined || solved === undefined
+			? LOCAL_SCOPE
+			: { ...scope, outlineOf: solved.outlineOf, read },
+		outline,
+		summary.calls,
+		keepCalls,
+	);
+	const second = keepCalls ? undefined : moduleCalls(outline).entries.get(summary.name);
+	const aliases =
+		summary.name === MODULE_BODY ? (solved?.aliasesOf?.(outline.id) ?? []) : [];
+	const inputs: FamilyInputs = {
+		...imported,
+		...(calls.length === 0 ? {} : { targets: calls }),
+		...(second?.entry!.callback ? { numbers: second.symbol } : {}),
+		layout: summary.layout,
+		slots: captureSlots(outline, summary),
+		...(summary.importMeta && scope?.importMeta
+			? { importMeta: scope.importMeta(outline) }
+			: {}),
+		...(solved !== undefined && (summary.requires || summary.createdRequires)
+			? commonJSInputs(outline, scope!.resolve, solved.moduleOf)
+			: {}),
+		...(aliases.length === 0 ? {} : { workerAliases: aliases }),
+		...(solved === undefined ? {} : launcherInputs(outline, summary, solved)),
+	};
+	return { inputs, reads };
+}
+
+/** The slot of each binding a closure reads in the capture vector its owner lays out. */
+function captureSlots(
+	outline: ModuleOutline,
+	summary: FamilySummary,
+): FamilyInputs["slots"] {
+	if (summary.owner === null) return [];
+	const owner = outline.families.find((family) => family.name === summary.owner);
+	if (!owner)
+		throw new Error(`${outline.id}#${summary.name} has no owner ${summary.owner}`);
+	return summary.captures.map((binding) => {
+		const slot = owner.layout.indexOf(binding);
+		if (slot < 0)
+			throw new Error(`${outline.id}#${summary.owner} lays out no slot for ${binding}`);
+		return [binding, slot] as const;
+	});
+}
+
+/** For the family that prepares the program's modules before the entry runs. */
+function launcherInputs(
+	outline: ModuleOutline,
+	summary: FamilySummary,
+	{ factOf, hasFamily, importConditions, startup }: SolvedProgram,
+): Partial<FamilyInputs> {
+	const { program } = startup;
+	if (program === undefined)
+		return summary.initializesImports
+			? { initializers: moduleInitializers(startup.order(), outline.id, hasFamily) }
+			: {};
+	if (!initializesImports(program, summary)) return {};
+	return {
 		...namespaceInputs(program, factOf),
+		...(program.computedImports && importConditions ? { importConditions } : {}),
 		...evaluationInputs(program, hasFamily),
 	};
 }
@@ -1986,10 +2144,7 @@ export function usesTopLevelAwait(program: ProgramFacts): boolean {
  * loads, whose record and namespace a `createRequire` in an entry without other
  * imports needs too.
  */
-export function initializesImports(
-	program: ProgramFacts,
-	summary: FamilySummary,
-): boolean {
+function initializesImports(program: ProgramFacts, summary: FamilySummary): boolean {
 	return (
 		summary.initializesImports === true ||
 		(summary.name === ENTRY_LAUNCHER &&
@@ -2143,7 +2298,7 @@ export function moduleGraph(
 	}));
 }
 
-export function evaluationInputs(
+function evaluationInputs(
 	program: ProgramFacts,
 	hasFamily: (id: string, name: string) => boolean,
 ): Pick<FamilyInputs, "initializers" | "trackedEvaluation" | "moduleGraph"> {
@@ -2193,7 +2348,7 @@ function requiredESModule(
 	return target !== undefined && !target.commonJS ? id : undefined;
 }
 
-export function commonJSInputs(
+function commonJSInputs(
 	outline: ModuleOutline,
 	resolve: ImportResolver,
 	moduleOf: (id: string) => Pick<ModuleOutline, "id" | "role" | "commonJS"> | undefined,
@@ -2233,39 +2388,30 @@ export function commonJSInputs(
 	return { requires };
 }
 
-export function dynamicImportInputs(
+function dynamicImport(
 	program: ProgramFacts,
-	node: ModuleOutline,
-	summary: FamilySummary,
+	specifier: string,
+	id: string,
 	hasBody: (id: string) => boolean,
-): Pick<FamilyInputs, "dynamicImports"> {
-	if (!program.dynamic) return {};
-	const dynamicImports = summary.reads.flatMap<
-		NonNullable<FamilyInputs["dynamicImports"]>[number]
-	>(({ specifier, dynamic }) => {
-		if (!dynamic || specifier === null) return [];
-		const id = program.resolve(node.id, specifier);
-		if (id === undefined) return [{ specifier, initializers: [] }];
-		const error = program.importErrors.get(id);
-		if (error !== undefined) return [{ specifier, error, initializers: [] }];
-		// Through module records, the import evaluates the record that its module's
-		// namespace finds in the launcher's module graph, instead of running bodies.
-		if (usesModuleRecords(program)) return [{ specifier, module: id, initializers: [] }];
-		const initializers = [
-			...evaluationOrder(id, program.outlines, program.resolve, true).keys(),
-		]
-			.filter((target) => target !== program.entry && hasBody(target))
-			.map((target) => familySymbol(target, "dependency", MODULE_BODY));
-		return [{ specifier, module: id, initializers }];
-	});
-	return dynamicImports.length > 0 ? { dynamicImports } : {};
+): DynamicImport {
+	const error = program.importErrors.get(id);
+	if (error !== undefined) return { specifier, error, initializers: [] };
+	// Through module records, the import evaluates the record that its module's
+	// namespace finds in the launcher's module graph, instead of running bodies.
+	if (usesModuleRecords(program)) return { specifier, module: id, initializers: [] };
+	const initializers = [
+		...evaluationOrder(id, program.outlines, program.resolve, true).keys(),
+	]
+		.filter((target) => target !== program.entry && hasBody(target))
+		.map((target) => familySymbol(target, "dependency", MODULE_BODY));
+	return { specifier, module: id, initializers };
 }
 
 /**
  * Each requested namespace gets one object for its module's unambiguous exports,
  * and each deferred namespace another one.
  */
-export function namespaceInputs(
+function namespaceInputs(
 	program: ProgramFacts,
 	factOf: (binding: string) => ConstantFact | undefined,
 ): Pick<FamilyInputs, "namespaces"> {
@@ -2403,79 +2549,126 @@ export function moduleInitializers(
 	return [...instantiation, ...evaluation];
 }
 
-export function resolvedInputs(
-	scope: ExportScope,
+/**
+ * What a family reads of module constants and through its imports, or undefined when that
+ * takes something the scope doesn't know yet.
+ */
+function importedInputs(
 	outline: ModuleOutline,
 	summary: FamilySummary,
-	factOf: (binding: string) => ConstantFact | undefined,
-	callDependencies?: Set<string>,
-	keepCalls?: boolean,
-): FamilyInputs {
-	const local = localInputs(outline, summary, scope, callDependencies, keepCalls);
-	const resolutionOf = (specifier: string, name: string) => {
-		const id = scope.resolve(outline.id, specifier);
-		const found = id === undefined ? undefined : resolveExport(scope, id, name);
-		if (!found || found === "ambiguous")
-			throw new Error(
-				`${outline.id}#${summary.name}: unresolved import ${name} from ${specifier}`,
-			);
-		return found;
-	};
+	scope: (InputScope & Required<Pick<ExportScope, "read">>) | undefined,
+):
+	| Pick<
+			FamilyInputs,
+			| "calls"
+			| "constants"
+			| "moduleReads"
+			| "namespaceReads"
+			| "hostReads"
+			| "dynamicImports"
+	  >
+	| undefined {
+	if (summary.reads.length === 0) return { calls: [], constants: [] };
+	if (scope === undefined) return undefined;
+	const { solved } = scope;
 	const calls: Array<CallInput> = [];
 	const constants: Array<ConstantInput> = [];
 	const moduleReads: Array<ModuleReadInput> = [];
 	const namespaceReads: Array<NamespaceRead> = [];
 	const hostReads: Array<NonNullable<FamilyInputs["hostReads"]>[number]> = [];
+	const dynamicImports: Array<DynamicImport> = [];
+	const factOf = (module: string, name: string) => {
+		scope.read(module, constantKey(name));
+		const fact = solved!.factOf(bindingKey(module, name));
+		return fact?.kind === "value" ? fact : undefined;
+	};
 	for (const { specifier, name, namespace, deferred, dynamic } of summary.reads) {
-		if (dynamic) continue;
-		if (namespace && specifier !== null) {
-			const module = scope.resolve(outline.id, specifier);
-			if (module === undefined)
+		if (dynamic) {
+			if (specifier === null) continue;
+			const target = scope.resolve(outline.id, specifier);
+			if (target === undefined) {
+				dynamicImports.push({ specifier, initializers: [] });
+				continue;
+			}
+			// Which modules the import evaluates follows from the whole program.
+			const program = solved?.startup.program;
+			if (program === undefined) return undefined;
+			dynamicImports.push(
+				dynamicImport(program, specifier, target, (id) =>
+					solved!.hasFamily(id, MODULE_BODY),
+				),
+			);
+			continue;
+		}
+		if (specifier === null) {
+			if (solved === undefined) return undefined;
+			const fact = factOf(outline.id, name);
+			if (fact === undefined)
+				throw new Error(`${outline.id}#${summary.name} reads ${name} without a value`);
+			constants.push({ specifier, name, value: fact.value, origin: fact.origin });
+			continue;
+		}
+		const target = scope.resolve(outline.id, specifier);
+		if (namespace) {
+			if (target === undefined)
 				throw new Error(`${outline.id}: unresolved namespace ${specifier}`);
 			namespaceReads.push({
 				specifier,
 				name,
 				namespace,
-				module,
+				module: target,
 				...(deferred ? { deferred } : {}),
 			});
 			continue;
 		}
-		const found = specifier === null ? undefined : resolutionOf(specifier, name);
-		const entry = found?.interface;
-		if (specifier !== null && entry?.kind === "function")
-			calls.push({ specifier, imported: name, symbol: entry.symbol });
-		else if (specifier !== null && entry?.kind === "host")
-			hostReads.push({ specifier, name, slot: entry.slot });
-		else if (specifier !== null && entry?.kind === "namespace")
-			namespaceReads.push({
-				specifier,
-				name,
-				module: found!.module,
-				...(entry.deferred ? { deferred: true } : {}),
-			});
-		else if (specifier !== null && entry?.kind === "state") {
-			const fact =
-				entry.definitions !== undefined && !scope.cyclic?.has(found!.module)
-					? factOf(bindingKey(found!.module, found!.name))
-					: undefined;
-			if (fact?.kind === "value")
+		const found = target === undefined ? undefined : resolveExport(scope, target, name);
+		if (!found || found === "ambiguous")
+			throw new Error(
+				`${outline.id}#${summary.name}: unresolved import ${name} from ${specifier}`,
+			);
+		const entry = found.interface;
+		switch (entry.kind) {
+			case "function":
+				calls.push({ specifier, imported: name, symbol: entry.symbol });
+				break;
+			case "host":
+				hostReads.push({ specifier, name, slot: entry.slot });
+				break;
+			case "namespace":
+				namespaceReads.push({
+					specifier,
+					name,
+					module: found.module,
+					...(entry.deferred ? { deferred: true } : {}),
+				});
+				break;
+			case "state": {
+				let fact: ReturnType<typeof factOf>;
+				if (entry.definitions !== undefined) {
+					if (solved === undefined) return undefined;
+					if (!solved.cyclic.has(found.module)) fact = factOf(found.module, found.name);
+				}
+				if (fact !== undefined)
+					constants.push({ specifier, name, value: fact.value, origin: fact.origin });
+				else
+					moduleReads.push({ specifier, name, symbol: entry.symbol, slot: entry.slot });
+				break;
+			}
+			case "constant": {
+				if (solved === undefined) return undefined;
+				const fact = factOf(found.module, found.name);
+				if (fact === undefined)
+					throw new Error(`${outline.id}#${summary.name} reads ${name} without a value`);
 				constants.push({ specifier, name, value: fact.value, origin: fact.origin });
-			else moduleReads.push({ specifier, name, symbol: entry.symbol, slot: entry.slot });
-		} else {
-			const fact = factOf(bindingKey(found?.module ?? outline.id, found?.name ?? name));
-			if (fact?.kind !== "value")
-				throw new Error(`${outline.id}#${summary.name} reads ${name} without a value`);
-			constants.push({ specifier, name, value: fact.value, origin: fact.origin });
+			}
 		}
 	}
-
 	return {
-		...local,
 		calls,
 		constants,
 		...(moduleReads.length === 0 ? {} : { moduleReads }),
 		...(namespaceReads.length === 0 ? {} : { namespaceReads }),
 		...(hostReads.length === 0 ? {} : { hostReads }),
+		...(dynamicImports.length === 0 ? {} : { dynamicImports }),
 	};
 }

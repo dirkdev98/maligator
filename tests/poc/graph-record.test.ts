@@ -80,8 +80,10 @@ console.log(read(n), other(n), ${padding.map((name) => `${name}(n)`).join(", ")}
 	});
 }
 
+/** With a value of its own it still loads `values.js`, but reads nothing of it. */
 function reader(value: string): string {
-	return `import { VALUE } from "./values.js"\nexport function read(x) {\n\treturn x * ${value}\n}\n`;
+	const names = value === "VALUE" ? "{ VALUE } from " : "";
+	return `import ${names}"./values.js"\nexport function read(x) {\n\treturn x * ${value}\n}\n`;
 }
 
 describe.skipIf(!buildsNative)("the stored module graph", () => {
@@ -348,11 +350,8 @@ describe.skipIf(!buildsNative)("the stored module graph", () => {
 			({ modules }) => (modules[0]![0] = 1000),
 		],
 		["another module's position", ({ modules }) => (modules[0]![0] -= 1)],
-		["a reader the graph doesn't have", ({ readers }) => (readers["a.js#A"] = [1000])],
-		[
-			"the last reader of a binding without any",
-			({ readers }) => (readers["a.js#A"] = []),
-		],
+		["a reader the graph doesn't have", ({ readers }) => (readers["a.js"] = [1000])],
+		["the last reader of a module without any", ({ readers }) => (readers["a.js"] = [])],
 		[
 			"the last constant to read one that none read",
 			({ constantReaders }) => (constantReaders["a.js#A"] = []),

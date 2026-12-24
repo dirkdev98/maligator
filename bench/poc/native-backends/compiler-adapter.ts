@@ -3,13 +3,7 @@ import { readFileSync } from "node:fs";
 import { DefinitionField } from "../../../src/compiler/abi.ts";
 import { emitFamily } from "../../../src/compiler/compile.ts";
 import type { EmittedFamily, TargetOptions } from "../../../src/compiler/compile.ts";
-import {
-	familyInputs,
-	localInputs,
-	needsProgramFacts,
-	resolvedInputs,
-	solveProgram,
-} from "../../../src/compiler/facts.ts";
+import { familyInputs, programScope, solveProgram } from "../../../src/compiler/facts.ts";
 import { analyzeModule } from "../../../src/compiler/source.ts";
 import { decode } from "../../../src/compiler/x64/assembler.ts";
 import type { FamilyRecord, FrozenWorkload, Options } from "./records.ts";
@@ -110,36 +104,11 @@ export function compile(
 		const program = solveProgram(workload.entry, outlines, (id, specifier) =>
 			imports.get(id)?.get(specifier),
 		);
-		const scope = {
-			exportsOf: (id: string) => outlines.get(id)?.exports,
-			resolve: program.resolve,
-			cyclic: program.cyclic,
-			outlineOf: (id: string) => outlines.get(id),
-		};
-		const factOf = (binding: string) => {
-			const fact = program.constants.values.get(binding);
-			return fact?.kind === "unknown" ? undefined : fact;
-		};
+		const scope = programScope(program);
 		for (const module of modules) {
 			const { outline } = module;
 			for (const family of outline.families) {
-				let inputs;
-				if (!needsProgramFacts(outline, family))
-					inputs = localInputs(outline, family, undefined, undefined, options.realms);
-				else {
-					inputs = familyInputs(program, outline, family);
-					if (options.realms) {
-						const { targets, numbers } = resolvedInputs(
-							scope,
-							outline,
-							family,
-							factOf,
-							undefined,
-							true,
-						);
-						inputs = { ...inputs, targets, numbers };
-					}
-				}
+				const { inputs } = familyInputs(outline, family, options.realms, scope)!;
 				const started = performance.now();
 				const before = readCounter?.() ?? 0;
 				const output = emitFamily(module, family.name, inputs, target);

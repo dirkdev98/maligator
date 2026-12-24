@@ -3,10 +3,12 @@ import * as path from "node:path";
 import { describe, expect, test } from "vitest";
 import type { ProgramFacts } from "../../src/compiler/facts.ts";
 import {
+	bindingKey,
+	changedAnswers,
+	constantKey,
 	encodeConstant,
 	familyInputs,
-	localInputs,
-	needsProgramFacts,
+	programScope,
 	solveProgram,
 } from "../../src/compiler/facts.ts";
 import { MODULE_BODY, resolveSpecifier } from "../../src/compiler/graph.ts";
@@ -24,11 +26,8 @@ function solve(files: Record<string, string>, previous?: ProgramFacts): ProgramF
 
 function inputsOf(program: ProgramFacts, moduleId: string, family: string) {
 	const outline = program.outlines.get(moduleId)!;
-	return familyInputs(
-		program,
-		outline,
-		outline.families.find((entry) => entry.name === family)!,
-	);
+	const summary = outline.families.find((entry) => entry.name === family)!;
+	return familyInputs(outline, summary, false, programScope(program))!.inputs;
 }
 
 const LOOP_MAIN = `import { STEP } from "./base.js"
@@ -55,17 +54,19 @@ describe("program facts", () => {
 		expect(modules.size).toBeGreaterThan(1);
 		expect(program.diagnostics).toEqual([]);
 
+		const scope = programScope(program);
 		let localFamilies = 0;
 		let familiesNeedingFacts = 0;
 		for (const outline of program.outlines.values()) {
 			for (const family of outline.families) {
-				if (needsProgramFacts(outline, family)) {
+				const alone = familyInputs(outline, family, false);
+				if (alone === undefined) {
 					familiesNeedingFacts++;
 					continue;
 				}
 				localFamilies++;
-				expect(localInputs(outline, family), `${outline.id}#${family.name}`).toEqual(
-					familyInputs(program, outline, family),
+				expect(alone, `${outline.id}#${family.name}`).toEqual(
+					familyInputs(outline, family, false, scope),
 				);
 			}
 		}
@@ -102,6 +103,55 @@ describe("program facts", () => {
 			before.constants.map((constant) => constant.value),
 		);
 		expect(after).not.toEqual(before);
+	});
+
+	test("an edit that changes what an import gives a reader changes an answer the reader asked for", () => {
+		const programs = [
+			"export const value = 4",
+			"export const value = 5",
+			"const four = 4\nexport { four as value }",
+			"export let value = 4\nexport function set() { value = 5 }",
+			"let other = 4\nexport { other as value }\nexport function set() { other = 5 }",
+			"export function value() {}",
+			"export { value } from './base.js'",
+			"export * from './base.js'",
+		].map((text) => {
+			const program = solve({
+				"main.js": `import { value } from "./lib.js"\nexport function read(x) { return x * value }\n`,
+				"lib.js": `${text}\n`,
+				"base.js": "export const value = 6\n",
+			});
+			expect(program.diagnostics).toEqual([]);
+			const outline = program.outlines.get("main.js")!;
+			const read = outline.families.find(({ name }) => name === "read")!;
+			const { inputs, reads } = familyInputs(
+				outline,
+				read,
+				false,
+				programScope(program),
+			)!;
+			const facts = (binding: string) => program.constants.values.get(binding);
+			return { text, program, facts, inputs: JSON.stringify(inputs), reads };
+		});
+		const missed: Array<string> = [];
+		for (const before of programs)
+			for (const after of programs) {
+				if (before.inputs === after.inputs) continue;
+				const lib = ({ program }: typeof before) => program.outlines.get("lib.js")!;
+				const changed = changedAnswers(lib(before), lib(after));
+				const isNoticed = [...before.reads].some(([module, keys]) =>
+					[...keys].some(
+						(key) =>
+							(module === "lib.js" && changed(key)) ||
+							(key.startsWith(constantKey("")) &&
+								JSON.stringify(before.facts(bindingKey(module, key.slice(1)))) !==
+									JSON.stringify(after.facts(bindingKey(module, key.slice(1))))),
+					),
+				);
+				if (!isNoticed) missed.push(`${before.text} -> ${after.text}`);
+			}
+		expect(missed).toEqual([]);
+		expect(new Set(programs.map(({ inputs }) => inputs)).size).toBeGreaterThan(5);
 	});
 
 	test("refreshing the previous program after an edit agrees with a fresh solve", () => {

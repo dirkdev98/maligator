@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
 import { emitFamily } from "../../../src/compiler/compile.ts";
-import { localInputs } from "../../../src/compiler/facts.ts";
+import { familyInputs } from "../../../src/compiler/facts.ts";
 import type { StageProfile } from "../../../src/compiler/profile.ts";
 import { analyzeModule } from "../../../src/compiler/source.ts";
 import { readLegacyGraph } from "../fixtures/legacy-graph/graph.ts";
@@ -150,7 +150,7 @@ function measure(text: string): { stages: Record<string, number>; operations: nu
 		emitFamily(
 			module,
 			summary.name,
-			localInputs(module.outline, summary),
+			familyInputs(module.outline, summary, false)!.inputs,
 			TARGET,
 			new Stages("emit", totals),
 		);

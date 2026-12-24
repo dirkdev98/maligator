@@ -5,6 +5,7 @@ import type { FamilyInputs } from "../compiler/facts.ts";
 import type { ModuleRole } from "../compiler/graph.ts";
 import type { LimitsName } from "../compiler/limits.ts";
 import type { FamilySummary, ModuleOutline, ModuleShape } from "../compiler/source.ts";
+import { sha256 } from "../store/store.ts";
 import type { FileIdentity } from "../store/store.ts";
 
 /**
@@ -23,12 +24,14 @@ export type ProductKind = "native" | "portable";
  * `contradict-entries`, every private entry turns out not to keep what it was chosen for.
  * With `contradict-fields`, an entry that returns the fields of an object is also called
  * where the caller keeps the object, which only taking that object apart can find out.
+ * With `forget-callees`, a job that finds a family's inputs itself leaves out the callees.
  */
 export const OUTPUT_FAULTS = [
 	"refuse-native-output",
 	"refuse-portable-output",
 	"contradict-entries",
 	"contradict-fields",
+	"forget-callees",
 ] as const;
 export type OutputFault = (typeof OUTPUT_FAULTS)[number];
 
@@ -54,6 +57,14 @@ export function keepsCalls(output: OutputRequest): boolean {
 	return output.kind === "portable" || output.target.realms === true;
 }
 
+/**
+ * Names the inputs of a family. An output carries the one a job emitted it from, and the
+ * coordinator files the output under the one it found itself, only when they are the same.
+ */
+export function inputsDigest(inputs: FamilyInputs): string {
+	return sha256(JSON.stringify(inputs));
+}
+
 export interface CompileRequest {
 	readonly type: "compile";
 	readonly job: number;
@@ -74,8 +85,8 @@ export interface CompileRequest {
 	/** Private entries that this build found it can't keep, by symbol. */
 	readonly contradicted?: ReadonlyArray<string>;
 	/**
-	 * Families to emit. Null emits every family when none of them needs facts from
-	 * other modules, and none otherwise, so that the one emit job that follows writes
+	 * Families to emit. Null emits every family when the inputs of all of them follow from
+	 * the module alone, and none otherwise, so that the one emit job that follows writes
 	 * the module's complete link input. An empty list only returns the outline and
 	 * keeps the module resident.
 	 */
@@ -167,6 +178,8 @@ interface EmittedArtifact {
 	/** Symbols the artifact defines, and those it needs besides the pack's helpers. */
 	readonly defines: ReadonlyArray<string>;
 	readonly references: ReadonlyArray<string>;
+	/** Digest of the inputs it was emitted from; see `inputsDigest`. */
+	readonly inputs: string;
 	/** Thread that emitted the family; trace-only, never part of a record. */
 	readonly worker: number;
 }

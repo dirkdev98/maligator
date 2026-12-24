@@ -112,6 +112,12 @@ export function requireBuild(label: string, build: CliBuild): TraceDocument {
 	if (build.status !== 0 || !build.trace?.ok) {
 		throw new Error(`${label}: build failed (${build.status}):\n${build.stderr}`);
 	}
+	// Jobs and the coordinator find the inputs of a family with the same function, so
+	// every output that a build has to refuse is a defect in what they give it.
+	if (build.trace.counters.rejectedOutputs !== 0)
+		throw new Error(
+			`${label}: ${build.trace.counters.rejectedOutputs} families were emitted from other inputs than the build keys`,
+		);
 	return build.trace;
 }
 

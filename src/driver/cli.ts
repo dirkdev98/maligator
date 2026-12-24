@@ -96,7 +96,8 @@ const usage = `usage: node src/driver/cli.ts build <entry> -o <exe> [options]
                            contradict-entries (no private entry keeps what it was chosen
                            for, so the build does without), contradict-fields (an
                            entry that returns fields also answers calls whose caller
-                           keeps the object)
+                           keeps the object), forget-callees (a job that finds a family's
+                           inputs itself leaves out the callees)
 
 watch keeps workers warm, rebuilds after a change to any observed input, and prints
 one JSON report per generation on stdout, or a \`settled\` line for a file event that
@@ -121,6 +122,7 @@ const FAULTS = [
 	"refuse-portable-output",
 	"contradict-entries",
 	"contradict-fields",
+	"forget-callees",
 ] as const;
 const PRODUCTS = ["native", "portable"] as const;
 const PERSISTENCE = ["full", "keys", "off"] as const;

@@ -44,21 +44,16 @@ import { EntryContradiction } from "../compiler/entries.ts";
 import {
 	bindingKey,
 	bindingModule,
-	changedCalls,
-	commonJSInputs,
+	changedAnswers,
+	constantKey,
 	constantReads,
-	leavesModule,
-	dynamicImportInputs,
-	evaluationInputs,
+	exportShape,
 	familyDiagnostics,
+	familyInputs,
 	importRejection,
-	initializesImports,
-	moduleInitializers,
 	moduleLinkDiagnostics,
-	namespaceInputs,
 	omitInitializer,
 	resolveExport,
-	resolvedInputs,
 	refreshConstants,
 	requiresModules,
 	sameDefinition,
@@ -67,8 +62,10 @@ import {
 } from "../compiler/facts.ts";
 import type {
 	FamilyInputs,
+	InputScope,
 	ProgramFacts,
 	ProgramScope,
+	ReadKey,
 	SolvedConstant,
 } from "../compiler/facts.ts";
 import {
@@ -76,6 +73,7 @@ import {
 	familySymbol,
 	importFailures,
 	isEntryRole,
+	startsThread,
 	loadedFile,
 	MODULE_BODY,
 	MODULE_INSTANTIATE,
@@ -182,7 +180,7 @@ import type {
 import { LostJob, SCHEDULER_FAULTS, Scheduler } from "./pool.ts";
 import type { JobPlacement, JobResult, SchedulePolicy, SchedulerFault } from "./pool.ts";
 import { bucketRecords } from "./portable.ts";
-import { keepsCalls, OUTPUT_FAULTS } from "./protocol.ts";
+import { inputsDigest, keepsCalls, OUTPUT_FAULTS } from "./protocol.ts";
 import type {
 	CompileRequest,
 	FamilyOutput,
@@ -334,10 +332,10 @@ interface Observation {
 	readonly digest: string | null;
 }
 
-/** A family as records keep it: no thread, no timing. */
+/** A family as records keep it: no thread, no timing, and its inputs only in its key. */
 type FamilyRecord = FamilyOutput extends infer Output
 	? Output extends unknown
-		? Omit<Output, "worker" | "name">
+		? Omit<Output, "worker" | "name" | "inputs">
 		: never
 	: never;
 
@@ -394,8 +392,8 @@ interface HeadModule {
 	/** In source order, so that link order follows them. */
 	readonly imports: ReadonlyArray<ImportUse>;
 	readonly exports: ModuleOutline["exports"];
-	/** Bindings of the module constants its families read and the calls they resolved. */
-	readonly reads: ReadonlyArray<string>;
+	/** What its links and the inputs of its families asked of modules, by module id. */
+	readonly reads: Readonly<Record<string, ReadonlyArray<ReadKey>>>;
 	/** The free globals its families use, which select the installers a link names. */
 	readonly globals: ReadonlyArray<GlobalUse>;
 	readonly languageMembers: ReadonlyArray<LanguageMember>;
@@ -409,9 +407,9 @@ interface HeadModule {
  * The snapshot a later build validates before it opens anything: every observed
  * input, the module graph with interfaces and link order, one bucket per module and
  * the published product. Family records stay in per-module records, so the head
- * stays small and an unchanged build reads nothing else. The names each module
- * imports, the constants its families read and every solved constant let an edit
- * reopen only the modules that consume what changed.
+ * stays small and an unchanged build reads nothing else. What each module asked of the
+ * others and every solved constant let an edit reopen only the modules that consume
+ * what changed.
  */
 interface ProductHead extends HeadFields, HeadGraph {}
 
@@ -458,7 +456,7 @@ interface HeadGraph {
 	readonly index: HeadIndex;
 }
 
-const HEAD_SCHEMA = 12;
+const HEAD_SCHEMA = 13;
 
 /**
  * The graph of a head as a build that discovered it stored it, in a blob named by its
@@ -479,7 +477,7 @@ interface GraphChanges {
 	/** Entries that replace the one at their position in the base, as in `observations`. */
 	readonly modules: Replacements<HeadModule>;
 	readonly observations: Replacements<Observation>;
-	/** The changed lists of `HeadIndex.readers`, empty for a binding that has none left. */
+	/** The changed lists of `HeadIndex.readers`, empty for a module that has none left. */
 	readonly readers: HeadIndex["readers"];
 	/** The changed lists of `HeadIndex.constantReaders`, as in `readers`. */
 	readonly constantReaders: HeadIndex["constantReaders"];
@@ -523,9 +521,7 @@ const CHANGES_SHARE = 1 / 4;
 interface HeadIndex {
 	/** Position in `modules`, by module id. */
 	readonly positions: Readonly<Record<string, number>>;
-	/** Positions of the modules importing a module, by module id. */
-	readonly importers: Readonly<Record<string, ReadonlyArray<number>>>;
-	/** Positions of the modules whose families read a constant or a call's target, by binding. */
+	/** Positions of the modules that asked something of a module, by its id. */
 	readonly readers: Readonly<Record<string, ReadonlyArray<number>>>;
 	/** Bindings of the constants whose initializers read a constant, by binding. */
 	readonly constantReaders: Readonly<Record<string, ReadonlyArray<string>>>;
@@ -1506,8 +1502,8 @@ interface Node {
 	priorRecord: ModuleRecord | undefined;
 	priorRecordLoaded: boolean;
 	resolving: boolean;
-	/** The bindings of other modules its calls were resolved through. */
-	readonly callReads: Set<string>;
+	/** See `HeadModule.reads`; undefined until the module is resolved. */
+	reads: ReadonlyMap<string, ReadonlySet<ReadKey>> | undefined;
 	/** The module record must be rewritten: new outline or new families. */
 	changed: boolean;
 }
@@ -1567,7 +1563,7 @@ interface RunContext {
  * nothing, a relink, the changed modules only, or a rediscovery of the graph that
  * still reuses every record whose key matches. A module resolves its families as soon
  * as the interfaces they read are known, unless they need facts of the program, such as
- * a constant's value or the target of a call into another module; see `#needsProgram`.
+ * a constant's value or the target of a call into another module; see `familyInputs`.
  * Those modules wait until every outline has arrived, then resolve in one stretch on the
  * coordinator, which the `resolve-deferred` stage times.
  */
@@ -1627,8 +1623,8 @@ class BuildRun {
 	#constants: Constants | undefined;
 	/** Modules whose resolution waits for the program's facts. */
 	readonly #deferred = new Set<Node>();
-	/** Modules whose calls this build needed and whose record is gone. */
-	readonly #unreadOutlines = new Set<string>();
+	/** Why a module of the previous head's graph can't be resolved on it, which takes rediscovery. */
+	readonly #unresolved = new Set<string>();
 	/** Each import list can resolve the same specifier through both module loaders. */
 	readonly #importTargets = new WeakMap<
 		ReadonlyArray<ImportEdge>,
@@ -1920,17 +1916,13 @@ class BuildRun {
 		this.#headGraph = true;
 		const reopen = new Set<string>();
 		for (const node of edited) {
-			const names = changedExports(node.prior!.exports, node.exports!);
-			if (names.size === 0) continue;
-			for (const position of own(previous.index.importers, node.id) ?? []) {
-				const importer = previous.modules[position]!;
-				if (
-					importer.imports.some(
-						(use) => use.module === node.id && use.names.some((name) => names.has(name)),
-					)
-				)
-					reopen.add(importer.id);
+			const before = this.#priorRecord(node)?.outline;
+			if (before === undefined) {
+				trace.details.rediscoverBecause = `the record of ${node.id} is missing`;
+				return await this.#rediscover();
 			}
+			const changed = changedAnswers(before, node.outline!);
+			for (const id of readersOf(previous, node.id, changed)) reopen.add(id);
 		}
 		const changedFacts = trace.stage("refresh-constants", () =>
 			this.#refreshConstants(previous, edited, reopen),
@@ -1964,18 +1956,9 @@ class BuildRun {
 			}
 		}
 		for (const binding of changedFacts) {
-			for (const position of own(previous.index.readers, binding) ?? [])
-				reopen.add(previous.modules[position]!.id);
-		}
-		for (const node of edited) {
-			const before = this.#priorRecord(node)?.outline;
-			if (before === undefined) {
-				trace.details.rediscoverBecause = `the record of ${node.id} is missing`;
-				return await this.#rediscover();
-			}
-			for (const binding of changedCalls(before, node.outline!))
-				for (const position of own(previous.index.readers, binding) ?? [])
-					reopen.add(previous.modules[position]!.id);
+			const module = bindingModule(binding);
+			const fact = constantKey(binding.slice(module.length + 1));
+			for (const id of readersOf(previous, module, (key) => key === fact)) reopen.add(id);
 		}
 		for (const node of edited) reopen.delete(node.id);
 		for (const id of reopen) {
@@ -1992,9 +1975,9 @@ class BuildRun {
 			for (const id of reopen) this.#reopen(this.#node(id));
 			await this.#drain();
 		});
-		const [unread] = this.#unreadOutlines;
-		if (unread !== undefined) {
-			trace.details.rediscoverBecause = `the record of ${unread} is missing`;
+		const [reason] = this.#unresolved;
+		if (reason !== undefined) {
+			trace.details.rediscoverBecause = reason;
 			return await this.#rediscover();
 		}
 		return await this.#publish();
@@ -2010,7 +1993,7 @@ class BuildRun {
 	#refreshConstants(
 		previous: ProductHead,
 		edited: ReadonlyArray<Node>,
-		interfaceReaders: ReadonlySet<string>,
+		readers: ReadonlySet<string>,
 	): Set<string> | undefined {
 		const { trace } = this.#c;
 		const table = this.#constants!;
@@ -2069,7 +2052,7 @@ class BuildRun {
 			exportsOf: (id: string) => headEntry(previous, id)?.exports,
 		};
 		// An export can point at a different binding even when neither binding changed value.
-		for (const id of interfaceReaders) {
+		for (const id of readers) {
 			if (!open.has(id) && this.#baseModule(id)!.constants.length === 0) continue;
 			const outline = open.get(id) ?? loadOutline(id);
 			if (outline === undefined) return undefined;
@@ -2209,7 +2192,7 @@ class BuildRun {
 		this.#program = undefined;
 		this.#cyclic = new Set();
 		this.#deferred.clear();
-		this.#unreadOutlines.clear();
+		this.#unresolved.clear();
 		this.#importErrors.clear();
 		this.#identityImporters.clear();
 		this.#checkoutIdentities.clear();
@@ -2276,7 +2259,7 @@ class BuildRun {
 			priorRecord: undefined,
 			priorRecordLoaded: false,
 			resolving: false,
-			callReads: new Set(),
+			reads: undefined,
 			changed: false,
 		};
 		this.#c.trace.count("nodesCreated");
@@ -3017,18 +3000,29 @@ class BuildRun {
 				return;
 			}
 		}
-		if (this.#constants === undefined && this.#needsProgram(node)) {
+		if (this.#constants === undefined && this.#needsSolve(node)) {
 			this.#deferred.add(node);
 			return;
 		}
 		node.resolving = true;
 		const { trace, compiler, options } = this.#c;
 		const output = this.#c.product.request;
-		const diagnostics = moduleLinkDiagnostics(this.#exportScope(), node.outline);
-		const scope = {
-			exportsOf: (id: string) => this.#exportsOf(id),
-			resolve: this.#resolver,
+		const reads = new Map<string, Set<ReadKey>>();
+		const read = (id: string, keys: Iterable<ReadKey>) => {
+			let asked = reads.get(id);
+			if (asked === undefined) reads.set(id, (asked = new Set()));
+			for (const key of keys) asked.add(key);
 		};
+		const scope = this.#exportScope();
+		const diagnostics = moduleLinkDiagnostics(
+			{
+				...scope,
+				read: (id, key) => {
+					if (id !== node.id) read(id, [key]);
+				},
+			},
+			node.outline,
+		);
 		for (const summary of node.outline.families)
 			diagnostics.push(...familyDiagnostics(scope, node.outline, summary));
 		if (diagnostics.length > 0) {
@@ -3040,6 +3034,28 @@ class BuildRun {
 			this.#diagnostics.push(...diagnostics);
 			return;
 		}
+		const answers: Array<{ summary: FamilySummary; inputs: FamilyInputs }> = [];
+		const inputScope = this.#inputScope(node);
+		for (const summary of node.outline.families) {
+			if (this.#constants !== undefined && this.#omitInitializer(node.outline, summary))
+				continue;
+			const answer = familyInputs(node.outline, summary, keepsCalls(output), inputScope);
+			if (answer === undefined) {
+				if (this.#constants === undefined) {
+					node.resolving = false;
+					this.#deferred.add(node);
+				} else if (this.#headGraph)
+					this.#unresolved.add(
+						`${node.id}#${summary.name} takes facts of the whole program`,
+					);
+				else throw new Error(`${node.id}#${summary.name} has no inputs after the solve`);
+				return;
+			}
+			for (const [id, keys] of answer.reads) read(id, keys);
+			answers.push({ summary, inputs: answer.inputs });
+		}
+		// They replace what the module read before, also when its inputs come out the same.
+		node.reads = reads;
 		const record = this.#moduleRecord(node);
 		const known = new Map(
 			[...(this.#priorRecord(node)?.families ?? []), ...(record?.families ?? [])].map(
@@ -3048,24 +3064,29 @@ class BuildRun {
 		);
 		const slots: Array<{ state: FamilyState; fresh: boolean } | undefined> = [];
 		const missing = Object.create(null) as Record<string, FamilyInputs>;
-		const missingSlots: Array<{ index: number; name: string; key: string }> = [];
-		for (const summary of node.outline.families) {
-			if (this.#omitInitializer(node.outline, summary)) continue;
+		const missingSlots: Array<{
+			index: number;
+			name: string;
+			key: string;
+			digest: string;
+		}> = [];
+		for (const { summary, inputs } of answers) {
 			trace.count("familyVisits");
-			const inputs = this.#familyInputs(node, summary);
+			const digest = inputsDigest(inputs);
 			const key =
 				options.persistence === "off"
 					? ""
-					: familyRecordKey(compiler, node, summary, inputs, output);
+					: familyRecordKey(compiler, node, summary, digest, output);
 			if (options.persistence !== "off") trace.count("familyKeys");
 			const fresh = node.emitted.get(summary.name);
-			if (fresh) {
+			if (fresh?.inputs === digest) {
 				slots.push({
 					state: { name: summary.name, key, output: toRecord(fresh) },
 					fresh: true,
 				});
 				continue;
 			}
+			if (fresh !== undefined) trace.count("rejectedOutputs");
 			const candidate = key === "" ? undefined : known.get(key);
 			const reusable =
 				candidate && !this.#unreadable.has(candidate.output.object)
@@ -3076,14 +3097,18 @@ class BuildRun {
 				continue;
 			}
 			missing[summary.name] = inputs;
-			missingSlots.push({ index: slots.length, name: summary.name, key });
+			missingSlots.push({ index: slots.length, name: summary.name, key, digest });
 			slots.push(undefined);
 		}
 		const complete = (emitted: ReadonlyArray<FamilyOutput>) => {
 			const byName = new Map(emitted.map((family) => [family.name, family]));
-			for (const { index, name, key } of missingSlots) {
+			for (const { index, name, key, digest } of missingSlots) {
 				const output = byName.get(name);
 				if (!output) throw new Error(`${node.id}#${name} was not emitted`);
+				if (output.inputs !== digest)
+					throw new Error(
+						`${node.id}#${name} was emitted from other inputs than it was given`,
+					);
 				node.emitted.set(name, output);
 				slots[index] = { state: { name, key, output: toRecord(output) }, fresh: true };
 			}
@@ -3244,8 +3269,6 @@ class BuildRun {
 		return {
 			exportsOf: (id: string) => this.#exportsOf(id),
 			resolve: this.#resolver,
-			cyclic: this.#cyclic,
-			outlineOf: (id: string) => this.#outlineOf(id),
 		};
 	}
 
@@ -3254,43 +3277,20 @@ class BuildRun {
 		const current = this.#nodes.get(id)?.outline;
 		if (current !== undefined || this.#baseModule(id) === undefined) return current;
 		const recorded = this.#moduleRecord(this.#node(id))?.outline;
-		if (recorded === undefined) this.#unreadOutlines.add(id);
+		if (recorded === undefined) this.#unresolved.add(`the record of ${id} is missing`);
 		return recorded;
 	}
 
-	#needsProgram(node: Node): boolean {
-		const outline = node.outline!;
-		if (
-			outline.role === "worker" ||
-			outline.role === "pool" ||
-			outline.role === "entry-worker" ||
-			outline.commonJS ||
-			outline.computedImports ||
-			outline.constants.length > 0 ||
-			outline.families.some(
-				(family) => family.initializesImports || leavesModule(outline, family.calls),
-			) ||
-			// A created require may load an ES module, which the entry's launcher prepares.
-			(isEntryRole(outline.role) &&
-				outline.imports.some((record) => record.createdRequireBase !== undefined))
-		)
-			return true;
-		for (const { module, resolveOnly } of node.imports!)
-			if (!resolveOnly && hasComplexExports(this.#exportsOf(module) ?? [])) return true;
-		const scope = this.#exportScope();
-		return outline.families.some((summary) =>
-			summary.reads.some(({ specifier, name, namespace, dynamic }) => {
-				if (namespace || dynamic) return true;
-				if (specifier === null) return true;
-				const id = this.#importTarget(node.id, specifier);
-				const found = id === undefined ? undefined : resolveExport(scope, id, name);
-				if (!found || found === "ambiguous") return true;
-				const entry = found.interface;
-				return (
-					entry.kind === "constant" ||
-					(entry.kind === "state" && entry.definitions !== undefined)
-				);
-			}),
+	/** Whether resolving a module has to wait for the facts of the program, whatever its families ask. */
+	#needsSolve(node: Node): boolean {
+		return (
+			// The solve gives the facts of its own constants, which the head keeps.
+			node.outline!.constants.length > 0 ||
+			// These can lead to modules whose exports aren't known yet.
+			node.imports!.some(
+				({ module, resolveOnly }) =>
+					!resolveOnly && hasComplexExports(this.#exportsOf(module) ?? []),
+			)
 		);
 	}
 
@@ -3318,76 +3318,38 @@ class BuildRun {
 		);
 	}
 
-	#familyInputs(node: Node, summary: FamilySummary): FamilyInputs {
-		const inputs = resolvedInputs(
-			this.#exportScope(),
-			node.outline!,
-			summary,
-			(binding) => this.#constants?.get(binding)?.fact,
-			node.callReads,
-			keepsCalls(this.#c.product.request),
-		);
-		const hasFamily = (id: string, name: string) => {
-			const current = this.#nodes.get(id)?.outline;
-			if (current) return this.#hasFamily(current, name);
-			return this.#hasPriorFamily(this.#baseModule(id)!, name);
+	#inputScope(node: Node): InputScope {
+		const program = this.#program;
+		const scope = {
+			...this.#exportScope(),
+			importMeta: (outline: ModuleOutline) =>
+				this.#packages.importMeta(
+					node.path,
+					outline.importMetaSpecifiers!,
+					this.#observer,
+				),
 		};
-		const dynamic = this.#program
-			? dynamicImportInputs(this.#program, node.outline!, summary, (id) =>
-					hasFamily(id, MODULE_BODY),
-				)
-			: {};
-		const meta = summary.importMeta
-			? {
-					importMeta: this.#packages.importMeta(
-						node.path,
-						node.outline!.importMetaSpecifiers!,
-						this.#observer,
-					),
-				}
-			: {};
-		const required =
-			summary.requires || summary.createdRequires
-				? commonJSInputs(
-						node.outline!,
-						this.#resolver,
-						(id) => this.#nodes.get(id) ?? this.#baseModule(id),
-					)
-				: {};
-		const aliases =
-			summary.name === MODULE_BODY ? this.#workerAliases.get(node.id) : undefined;
-		if (
-			this.#program
-				? !initializesImports(this.#program, summary)
-				: !summary.initializesImports
-		)
-			return {
-				...inputs,
-				...dynamic,
-				...meta,
-				...required,
-				...(aliases === undefined ? {} : { workerAliases: [...aliases].sort() }),
-			};
+		if (this.#constants === undefined) return scope;
 		return {
-			...inputs,
-			...dynamic,
-			...meta,
-			...required,
-			...(this.#program
-				? namespaceInputs(this.#program, (binding) => this.#constants?.get(binding)?.fact)
-				: {}),
-			...(this.#program?.computedImports
-				? { importConditions: this.#c.options.conditions ?? DEFAULT_EXPORT_CONDITIONS }
-				: {}),
-			...(this.#program
-				? evaluationInputs(this.#program, hasFamily)
-				: {
-						initializers: moduleInitializers(
-							startupOrder(this.#base!),
-							node.id,
-							hasFamily,
-						),
-					}),
+			...scope,
+			solved: {
+				cyclic: this.#cyclic,
+				outlineOf: (id) => this.#outlineOf(id),
+				moduleOf: (id) => this.#nodes.get(id) ?? this.#baseModule(id),
+				factOf: (binding) => this.#constants!.get(binding)?.fact,
+				hasFamily: (id, name) => {
+					const current = this.#nodes.get(id)?.outline;
+					return current
+						? this.#hasFamily(current, name)
+						: this.#hasPriorFamily(this.#baseModule(id)!, name);
+				},
+				aliasesOf: (id) => [...(this.#workerAliases.get(id) ?? [])].sort(),
+				importConditions: this.#c.options.conditions ?? DEFAULT_EXPORT_CONDITIONS,
+				startup:
+					program === undefined
+						? { order: () => startupOrder(this.#base!) }
+						: { program },
+			},
 		};
 	}
 
@@ -4734,16 +4696,7 @@ class BuildRun {
 			digest: node.digest,
 			imports: this.#importUses(node),
 			exports: node.exports ?? node.prior!.exports,
-			reads: node.outline
-				? [
-						...familyReads(
-							node.outline,
-							this.#exportScope(),
-							(family) => !this.#omitInitializer(node.outline!, family),
-						),
-						...node.callReads,
-					].sort()
-				: node.prior!.reads,
+			reads: node.reads ? sortedReads(node.reads) : (node.prior?.reads ?? {}),
 			globals: this.#globals(node),
 			languageMembers: this.#languageMembers(node),
 			constants: (node.outline?.constants ?? node.prior!.constants).map(({ name }) => ({
@@ -4909,7 +4862,7 @@ function familyRecordKey(
 	compiler: string,
 	node: { id: string; role: ModuleRole },
 	summary: FamilySummary,
-	inputs: FamilyInputs,
+	inputs: string,
 	output: OutputRequest,
 ): string {
 	return recordKey(
@@ -4995,7 +4948,7 @@ function sameOrigin(left: SourceOrigin, right: SourceOrigin): boolean {
 }
 
 function toRecord(output: FamilyOutput): FamilyRecord {
-	const { worker: _worker, name: _name, ...record } = output;
+	const { worker: _worker, name: _name, inputs: _inputs, ...record } = output;
 	return record;
 }
 
@@ -5043,10 +4996,6 @@ function requestsPool(record: ImportRecord, exports: ModuleOutline["exports"]): 
 					binding.kind === "star" && binding.specifier === WORKERS_MODULE,
 			))
 	);
-}
-
-function startsThread(role: ModuleRole): boolean {
-	return role === "worker" || role === "entry-worker" || role === "pool";
 }
 
 /** The names that importers of a CommonJS module can use, as discovery found them. */
@@ -5273,19 +5222,12 @@ function graphIndex(
 	trace: Trace,
 ): HeadIndex {
 	const positions: Record<string, number> = {};
-	const importers: Record<string, Array<number>> = {};
 	const readers: Record<string, Array<number>> = {};
 	const constantReaders: Record<string, Array<string>> = {};
 	const reexporters: Record<string, Array<number>> = {};
 	modules.forEach((module, position) => {
 		positions[module.id] = position;
-		for (const use of module.imports) {
-			if (use.resolveOnly) continue;
-			const list = (importers[use.module] ??= []);
-			// A module that imports another twice is one importer.
-			if (list.at(-1) !== position) list.push(position);
-		}
-		for (const binding of module.reads) (readers[binding] ??= []).push(position);
+		for (const id of Object.keys(module.reads)) (readers[id] ??= []).push(position);
 		for (const id of module.reexports ?? []) (reexporters[id] ??= []).push(position);
 		for (const [dependency, reader] of constantEdges(module))
 			(constantReaders[dependency] ??= []).push(reader);
@@ -5310,7 +5252,6 @@ function graphIndex(
 	for (const [id, at] of order ?? []) evaluation[at] = positions[id]!;
 	return {
 		positions,
-		importers,
 		readers,
 		constantReaders,
 		dynamicOnly,
@@ -5322,7 +5263,7 @@ function graphIndex(
 /**
  * The index after `replaced` changed their entries without changing their positions
  * or imports: the lists of the reads and constant dependencies that differ are
- * replaced, and every other list, like the positions and importers, is shared.
+ * replaced, and every other list, like the positions, is shared.
  */
 function updatedIndex(
 	index: HeadIndex,
@@ -5334,7 +5275,7 @@ function updatedIndex(
 	for (const { before, after } of replaced) {
 		const position = index.positions[after.id]!;
 		const reads = (module: HeadModule) =>
-			module.reads.map((binding): [string, number] => [binding, position]);
+			Object.keys(module.reads).map((id): [string, number] => [id, position]);
 		editLists(index.readers, readers, reads(before), reads(after));
 		editLists(
 			index.constantReaders,
@@ -5352,7 +5293,7 @@ function updatedIndex(
 
 type Lists<T> = Readonly<Record<string, ReadonlyArray<T>>>;
 
-/** The lists of an index that an edit reached, by binding. */
+/** The lists of an index that an edit reached, by module id and by binding. */
 interface EditedLists {
 	readonly readers: ReadonlyMap<string, unknown>;
 	readonly constantReaders: ReadonlyMap<string, unknown>;
@@ -5560,22 +5501,10 @@ function changedExports(
 	before: ModuleOutline["exports"],
 	after: ModuleOutline["exports"],
 ): Set<string> {
-	const shape = ({ interface: entry }: ModuleOutline["exports"][number]) =>
-		entry.kind === "constant"
-			? JSON.stringify([entry.kind, entry.local])
-			: entry.kind === "state"
-				? JSON.stringify([
-						entry.kind,
-						entry.symbol,
-						entry.slot,
-						entry.local,
-						entry.definitions !== undefined,
-					])
-				: JSON.stringify(entry);
-	const previous = new Map(before.map((entry) => [entry.name, shape(entry)]));
+	const previous = new Map(before.map((entry) => [entry.name, exportShape(entry)]));
 	const names = new Set<string>();
 	for (const entry of after) {
-		if (previous.get(entry.name) !== shape(entry)) names.add(entry.name);
+		if (previous.get(entry.name) !== exportShape(entry)) names.add(entry.name);
 		previous.delete(entry.name);
 	}
 	for (const name of previous.keys()) names.add(name);
@@ -5592,33 +5521,24 @@ function hasComplexExports(exports: ModuleOutline["exports"]): boolean {
 	);
 }
 
-/** Storage bindings whose immutable facts can specialize an emitted family. */
-function familyReads(
-	outline: ModuleOutline,
-	scope: Pick<ProgramScope, "exportsOf" | "resolve">,
-	emitted: (family: FamilySummary) => boolean,
+/** The modules of a head that asked module `id` something that `changed`. */
+function readersOf(
+	{ modules, index }: ProductHead,
+	id: string,
+	changed: (key: ReadKey) => boolean,
 ): Array<string> {
-	const reads = new Set<string>();
-	for (const family of outline.families) {
-		if (!emitted(family)) continue;
-		for (const { specifier, name, namespace, dynamic } of family.reads) {
-			if (namespace || dynamic) continue;
-			if (specifier === null) {
-				reads.add(bindingKey(outline.id, name));
-				continue;
-			}
-			const target = scope.resolve(outline.id, specifier);
-			const found = target === undefined ? undefined : resolveExport(scope, target, name);
-			if (
-				found &&
-				found !== "ambiguous" &&
-				found.interface.kind !== "function" &&
-				found.interface.kind !== "namespace"
-			)
-				reads.add(bindingKey(found.module, found.name));
-		}
-	}
-	return [...reads].sort();
+	return (own(index.readers, id) ?? []).flatMap((position) => {
+		const reader = modules[position]!;
+		return own(reader.reads, id)?.some(changed) ? [reader.id] : [];
+	});
+}
+
+function sortedReads(
+	reads: ReadonlyMap<string, ReadonlySet<ReadKey>>,
+): HeadModule["reads"] {
+	return Object.fromEntries(
+		[...reads.keys()].sort().map((id) => [id, [...reads.get(id)!].sort()]),
+	);
 }
 
 function sameList<T>(left: ReadonlyArray<T>, right: ReadonlyArray<T>): boolean {

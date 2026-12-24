@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { parseArgs } from "node:util";
 import { emitFamily } from "../../../src/compiler/compile.ts";
 import type { TargetOptions } from "../../../src/compiler/compile.ts";
-import { familyInputs, solveProgram } from "../../../src/compiler/facts.ts";
+import { familyInputs, programScope, solveProgram } from "../../../src/compiler/facts.ts";
 import { resolveSpecifier } from "../../../src/compiler/graph.ts";
 import type { StageProfile } from "../../../src/compiler/profile.ts";
 import { analyzeModule } from "../../../src/compiler/source.ts";
@@ -464,7 +464,7 @@ function stageProfile(program: SynthesizedProgram) {
 			const emitted = emitFamily(
 				module,
 				summary.name,
-				familyInputs(facts, module.outline, summary),
+				familyInputs(module.outline, summary, false, programScope(facts))!.inputs,
 				target,
 				emit,
 			);

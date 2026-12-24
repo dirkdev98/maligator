@@ -6,7 +6,7 @@ import {
 } from "../../src/compiler/analysis.ts";
 import type { AnalysisReport } from "../../src/compiler/analysis.ts";
 import { emitFamily } from "../../src/compiler/compile.ts";
-import { localInputs } from "../../src/compiler/facts.ts";
+import { familyInputs } from "../../src/compiler/facts.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { planFamily } from "../../src/compiler/plan.ts";
@@ -558,7 +558,7 @@ describe("the bounds of int32 values", () => {
 }`;
 			const module = analyzeModule("main.js", "dependency", source, { digest: sha256 });
 			const summary = module.outline.families.find(({ name }) => name === "f")!;
-			const inputs = localInputs(module.outline, summary);
+			const inputs = familyInputs(module.outline, summary, false)!.inputs;
 			const target = { arch: "arm64", minimumOs: "15.0", sdk: "15.0" } as const;
 			return {
 				operations: [...planFamily(module, "f", inputs).ir.op],

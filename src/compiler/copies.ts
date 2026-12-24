@@ -327,27 +327,30 @@ function operationsWith({ operations, converts }: Size, numbers: ParameterSet): 
 	);
 }
 
+/** Which calls can take a copy of a body: all of them, or those that decide one of its branches. */
+export type CopyTerms = "always" | ReadonlyArray<ParameterSet>;
+
+export function copyTerms(body: Size | undefined): CopyTerms | undefined {
+	return body !== undefined && body.operations <= CALL_OPERATIONS
+		? "always"
+		: body?.decides;
+}
+
 /**
  * Whether a call can take a copy when some parameters get something else than a constant,
  * for all that can be told without the types of its caller. A call that can't doesn't
  * get the body as an input, so an edit that leaves it that way doesn't reach the caller.
  */
-export function mayCopy(body: Size, varying: ParameterSet): boolean {
-	return body.operations <= CALL_OPERATIONS || decidesBranch(body, varying);
+export function mayCopy(terms: CopyTerms, varying: ParameterSet): boolean {
+	return terms === "always" || decidesBranch(terms, varying);
 }
 
 /** Whether constants for all but the `varying` parameters decide a branch of a body. */
-function decidesBranch({ decides }: Size, varying: ParameterSet): boolean {
+function decidesBranch(
+	decides: ReadonlyArray<ParameterSet>,
+	varying: ParameterSet,
+): boolean {
 	return decides.some((needs) => (needs & varying) === 0);
-}
-
-/** All of a body that `mayCopy` reads. */
-export function copyTerms(
-	body: Size | undefined,
-): "always" | ReadonlyArray<ParameterSet> | undefined {
-	return body !== undefined && body.operations <= CALL_OPERATIONS
-		? "always"
-		: body?.decides;
 }
 
 /** Per operation with one: the column that is an index into a side table. */
@@ -578,7 +581,7 @@ export function chooseCopies(
 		let placed: Placed;
 		const operations = operationsWith(body, numbers);
 		if (operations > CALL_OPERATIONS) {
-			if (!decidesBranch(body, varyingArguments(ir, at))) {
+			if (!decidesBranch(body.decides, varyingArguments(ir, at))) {
 				const shorter = operations < operationsWith(body, 0);
 				report(at, symbol, shorter ? "size" : "no gain");
 				continue;

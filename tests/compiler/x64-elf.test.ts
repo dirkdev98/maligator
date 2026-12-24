@@ -13,7 +13,7 @@ import {
 } from "../../src/compiler/abi.ts";
 import type { EmittedFamily } from "../../src/compiler/compile.ts";
 import { exitOf } from "../../src/compiler/exits.ts";
-import { familyInputs, solveProgram } from "../../src/compiler/facts.ts";
+import { familyInputs, programScope, solveProgram } from "../../src/compiler/facts.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import {
 	Assembler,
@@ -295,7 +295,7 @@ function compileProgram(files: Record<string, string>, features: X64Features) {
 			emitFamilyX64(
 				module,
 				summary.name,
-				familyInputs(program, module.outline, summary),
+				familyInputs(module.outline, summary, false, programScope(program))!.inputs,
 				features,
 			),
 		),

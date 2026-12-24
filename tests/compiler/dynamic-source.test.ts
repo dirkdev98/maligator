@@ -3,7 +3,7 @@ import { expect, test } from "vitest";
 import { compileDynamicSource } from "../../src/compiler/dynamic-source.ts";
 import type { DynamicSourcePolicy } from "../../src/compiler/dynamic-source.ts";
 import type { EvalScopeLayout } from "../../src/compiler/eval-scope.ts";
-import { localInputs } from "../../src/compiler/facts.ts";
+import { familyInputs } from "../../src/compiler/facts.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import { emitPortableFamily, portableImageHeader } from "../../src/compiler/portable.ts";
 import { runtime } from "../../src/compiler/runtime-operations.ts";
@@ -152,7 +152,7 @@ function indirect(value) { return (0, eval)("value") }
 			const record = emitPortableFamily(
 				module,
 				family.name,
-				localInputs(outline, family),
+				familyInputs(outline, family, false)!.inputs,
 			).record;
 			expect(Buffer.from(record).includes(Buffer.from(text))).toBe(true);
 		}

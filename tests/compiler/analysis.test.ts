@@ -15,7 +15,7 @@ import { describeCalls } from "../../src/compiler/calls.ts";
 import { GUARDED_READ_BYTES } from "../../src/compiler/code-size.ts";
 import { emitFamily } from "../../src/compiler/compile.ts";
 import type { TargetOptions } from "../../src/compiler/compile.ts";
-import { familyInputs, localInputs, solveProgram } from "../../src/compiler/facts.ts";
+import { familyInputs, programScope, solveProgram } from "../../src/compiler/facts.ts";
 import {
 	canonicalBytes,
 	forEachValueOperand,
@@ -234,7 +234,12 @@ describe("one computation serves every reader of a revision", () => {
 			const module = lower(source);
 			const summary = module.outline.families.find((entry) => entry.name === "f")!;
 			const reports = observed(() => {
-				emitFamily(module, "f", localInputs(module.outline, summary), ARM64);
+				emitFamily(
+					module,
+					"f",
+					familyInputs(module.outline, summary, false)!.inputs,
+					ARM64,
+				);
 			});
 			return computations(reports, "speculativeTypes");
 		};
@@ -248,7 +253,12 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 	const emit = (module: AnalyzedModule, name: string, target: TargetOptions) => {
 		const summary = module.outline.families.find((entry) => entry.name === name)!;
 		return sha256(
-			emitFamily(module, name, localInputs(module.outline, summary), target).object,
+			emitFamily(
+				module,
+				name,
+				familyInputs(module.outline, summary, false)!.inputs,
+				target,
+			).object,
 		);
 	};
 	/** How often each question that two consumers of `ir` asked was computed. */
@@ -278,7 +288,11 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 			"class Store { size() { return 4 } } const store = new Store(); export function f(x) { return [x, store.size() + 1] }",
 		);
 		const summary = module.outline.families.find((entry) => entry.name === "f")!;
-		const { ir } = planFamily(module, "f", localInputs(module.outline, summary));
+		const { ir } = planFamily(
+			module,
+			"f",
+			familyInputs(module.outline, summary, false)!.inputs,
+		);
 		expect(solvedTypes(ir, true)).not.toEqual(solvedTypes(module.family("f"), true));
 		const linked = FamilyAnalysis.begin(ir, "arm64");
 		expect(columnUses(linked)).toEqual(walkedUses(ir));
@@ -349,7 +363,7 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 			const reports = observed(() => {
 				const module = lower(source);
 				const summary = module.outline.families.find((entry) => entry.name === "f")!;
-				const inputs = localInputs(module.outline, summary);
+				const inputs = familyInputs(module.outline, summary, false)!.inputs;
 				({ object } = emitFamily(module, "f", inputs, ARM64));
 			});
 			expect(object.length).toBeGreaterThan(1024 * 1024);
@@ -376,7 +390,7 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 					revisits: () => revisits,
 					growth: () => ({ operations: 4, bytes: 4 * GUARDED_READ_BYTES }),
 				};
-				const inputs = localInputs(module.outline, summary);
+				const inputs = familyInputs(module.outline, summary, false)!.inputs;
 				return sha256(emitFamily(limited, summary.name, inputs, ARM64).object);
 			};
 			const plenty = 1_000;
@@ -628,7 +642,12 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 				() => undefined,
 			);
 			const summary = module.outline.families.find((entry) => entry.name === "f")!;
-			const inputs = familyInputs(program, module.outline, summary);
+			const inputs = familyInputs(
+				module.outline,
+				summary,
+				false,
+				programScope(program),
+			)!.inputs;
 			meanwhile();
 			return sha256(emitFamily(module, "f", inputs, target).object);
 		};
@@ -941,8 +960,12 @@ export class Pair {
 				summary.name,
 				module.revisits(summary.name),
 				sha256(
-					emitFamily(module, summary.name, localInputs(module.outline, summary), target)
-						.object,
+					emitFamily(
+						module,
+						summary.name,
+						familyInputs(module.outline, summary, false)!.inputs,
+						target,
+					).object,
 				),
 			]);
 		};
@@ -1024,7 +1047,7 @@ describe("an ended analysis", () => {
 			`export function f(a, b) { return () => a[b] === "*" ? a : b - 1 }`,
 		);
 		const closure = module.outline.families.find((entry) => entry.kind === "closure")!;
-		const inputs = localInputs(module.outline, closure);
+		const inputs = familyInputs(module.outline, closure, false)!.inputs;
 		const emit = (slots: typeof inputs.slots) =>
 			sha256(emitFamily(module, closure.name, { ...inputs, slots }, ARM64).object);
 		const before = emit(inputs.slots);
@@ -1068,11 +1091,16 @@ describe("diagnostics", () => {
 			"export function f(a, b) { return () => a[b] === '*' ? a : b - 1 } export function g(x) { return [x] }";
 		const emit = (module: AnalyzedModule, name: string) => {
 			const summary = module.outline.families.find((entry) => entry.name === name)!;
-			emitFamily(module, name, localInputs(module.outline, summary), ARM64);
+			emitFamily(
+				module,
+				name,
+				familyInputs(module.outline, summary, false)!.inputs,
+				ARM64,
+			);
 		};
 		const module = lower(source);
 		const closure = module.outline.families.find((entry) => entry.kind === "closure")!;
-		const inputs = localInputs(module.outline, closure);
+		const inputs = familyInputs(module.outline, closure, false)!.inputs;
 		const slots = inputs.slots.map(([name]): [string, number] => [name, 5_000]);
 		const earlier: Array<AnalysisReport> = [];
 		observeAnalyses((report) => earlier.push(report));

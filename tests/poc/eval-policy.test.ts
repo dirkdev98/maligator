@@ -19,6 +19,7 @@ import {
 import {
 	build,
 	buildsNative,
+	cleanCopy,
 	DRIVER_HOSTS,
 	driverFor,
 	executableDigest,
@@ -556,6 +557,39 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)(
 			},
 			30 * 60_000,
 		);
+
+		test("code compiled at run time imports the only module of a program, however it was built", () => {
+			const alone = `console.log("ran");
+eval("import('./main.js')").then(
+	(namespace) => console.log(Object.keys(namespace).join()),
+	(error) => console.log(error.code),
+);
+export const x = 1;
+`;
+			const target = sourceProject({
+				"main.js": `${alone}import "./side.js";\n`,
+				"side.js": 'console.log("side");\n',
+			});
+			const config = path.join(target.root, "maligator.build.ts");
+			writeConfig(config, true);
+			const run = (project: Project, ...args: Array<string>) => {
+				const result = build(
+					project,
+					evalPack,
+					["--config", config, "--realms", ...args],
+					driver,
+				);
+				expect(result.status, result.stderr).toBe(0);
+				const { product, node } = outputs(project);
+				expect(product).toBe(node);
+				return readFileSync(project.output);
+			};
+			run(target);
+			writeFileSync(target.graph.entry, alone);
+			const edited = run(target);
+			for (const args of [["--workers", "0", "--persist", "off"], []])
+				expect(run(cleanCopy(target), ...args).equals(edited), args.join(" ")).toBe(true);
+		});
 
 		test("runtime compilation requires RegExp in the requested engine", () => {
 			const target = sourceProject(DORMANT_SITE);

@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { familyBytes } from "../../src/compiler/code-size.ts";
 import { emitFamily } from "../../src/compiler/compile.ts";
-import { familyInputs, solveProgram } from "../../src/compiler/facts.ts";
+import { familyInputs, programScope, solveProgram } from "../../src/compiler/facts.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import { planFamily } from "../../src/compiler/plan.ts";
 import { analyzeProgram } from "./program.ts";
@@ -17,7 +17,12 @@ function sizes(source: string): { estimated: number; emitted: number } {
 		resolveSpecifier,
 	);
 	const summary = module.outline.families.find(({ name }) => name === "f")!;
-	const inputs = familyInputs(program, module.outline, summary);
+	const inputs = familyInputs(
+		module.outline,
+		summary,
+		false,
+		programScope(program),
+	)!.inputs;
 	const target = { arch: "arm64", minimumOs: "15.0", sdk: "15.0" } as const;
 	return {
 		estimated: familyBytes(planFamily(module, "f", inputs).ir),

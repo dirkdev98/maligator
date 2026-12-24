@@ -37,6 +37,10 @@ export function isEntryRole(role: ModuleRole): boolean {
 	return role === "entry" || role === "entry-worker";
 }
 
+export function startsThread(role: ModuleRole): boolean {
+	return role === "worker" || role === "entry-worker" || role === "pool";
+}
+
 /**
  * Prefixes the id of a file that runs as a Script. A Script is never in the module
  * map, so the plain id stays the file's Module record, which every import of the

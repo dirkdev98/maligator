@@ -137,9 +137,10 @@ export interface JobSpan {
  * patches that had to copy the previous executable because the file system cannot
  * clone it. `workersLost` counts helpers that exited during the build, including
  * those that reached their memory limit, and `jobsRetried` the jobs lost with them
- * that ran again. `rejectedMessages` counts messages the host's transport refused to
- * admit to a helper, such as one over the native queue limits. `temporariesReclaimed`
- * counts files that killed writers left in the store.
+ * that ran again. `rejectedOutputs` counts the families a job emitted from other inputs
+ * than the build found for them, which it emits again, and `rejectedMessages` messages
+ * the host's transport refused to admit to a helper, such as one over the native queue
+ * limits. `temporariesReclaimed` counts files that killed writers left in the store.
  */
 export const COUNTERS = [
 	"sourceChecks",
@@ -160,6 +161,7 @@ export const COUNTERS = [
 	"jobs",
 	"jobsRetried",
 	"rejectedReplies",
+	"rejectedOutputs",
 	"rejectedMessages",
 	"moduleVisits",
 	"modulesReopened",

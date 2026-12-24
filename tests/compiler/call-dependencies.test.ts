@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
-import { changedCalls, resolveCalls } from "../../src/compiler/facts.ts";
+import { changedAnswers, resolveCalls } from "../../src/compiler/facts.ts";
+import type { ReadKey } from "../../src/compiler/facts.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import { analyzeModule } from "../../src/compiler/source.ts";
 import type { ModuleOutline } from "../../src/compiler/source.ts";
@@ -134,23 +135,22 @@ const readers = outlinesOf(
 
 interface Resolved {
 	readonly answer: string;
-	/** The bindings the answer was filed under, which a build looks up after an edit. */
-	readonly dependencies: ReadonlySet<string>;
+	/** What it asked of each module, which a build asks again after an edit. */
+	readonly reads: ReadonlyMap<string, ReadonlySet<ReadKey>>;
 }
 
 function resolve(...modules: ReadonlyArray<ModuleOutline>): Resolved {
 	const [reader] = modules;
 	const outlines = new Map(modules.map((outline) => [outline.id, outline]));
+	const reads = new Map(modules.map(({ id }) => [id, new Set<ReadKey>()]));
 	const scope = {
 		exportsOf: (id: string) => outlines.get(id)?.exports,
 		resolve: resolveSpecifier,
 		outlineOf: (id: string) => outlines.get(id),
+		read: (id: string, key: ReadKey) => void reads.get(id)!.add(key),
 	};
-	const dependencies = new Set<string>();
-	const answer = reader!.families.map(({ calls }) =>
-		resolveCalls(scope, reader!, calls, dependencies),
-	);
-	return { answer: JSON.stringify(answer), dependencies };
+	const answer = reader!.families.map(({ calls }) => resolveCalls(scope, reader!, calls));
+	return { answer: JSON.stringify(answer), reads };
 }
 
 /** Every edit of a module from one of its bodies to another. */
@@ -158,7 +158,7 @@ function editsOf(outlines: ReadonlyMap<string, ModuleOutline>) {
 	return [...outlines].flatMap(([from, before]) =>
 		[...outlines]
 			.filter(([to]) => to !== from)
-			.map(([to, after]) => ({ from, to, changed: changedCalls(before, after) })),
+			.map(([to, after]) => ({ from, to, changed: changedAnswers(before, after) })),
 	);
 }
 
@@ -166,12 +166,12 @@ test.each([
 	["pass.js", passes],
 	["token.js", tokens],
 ])("no body of %s changes the interface that importers compare", (_, outlines) => {
-	// Such a change reaches importers by itself, so it would hide a missing binding below.
+	// Such a change reaches importers by itself, so it would hide a missing read below.
 	const interfaces = [...outlines.values()].map(({ exports }) => JSON.stringify(exports));
 	expect(new Set(interfaces).size).toBe(1);
 });
 
-test("an edit that changes what a call resolves to changes a binding its reader depends on", () => {
+test("an edit that changes what a call resolves to changes an answer its reader asked for", () => {
 	const passEdits = editsOf(passes);
 	const tokenEdits = editsOf(tokens);
 	const missed: Array<string> = [];
@@ -181,19 +181,24 @@ test("an edit that changes what a call resolves to changes a binding its reader 
 		for (const [pass, passOutline] of passes)
 			for (const [token, tokenOutline] of tokens)
 				programs.set(`${pass}/${token}`, resolve(reader, passOutline, tokenOutline));
-		const check = (from: string, to: string, changed: ReadonlySet<string>) => {
+		const check = (
+			edited: string,
+			from: string,
+			to: string,
+			changed: (key: ReadKey) => boolean,
+		) => {
 			const before = programs.get(from)!;
 			if (before.answer === programs.get(to)!.answer) return;
 			differing.add(reading);
-			if (before.dependencies.isDisjointFrom(changed))
+			if (![...before.reads.get(edited)!].some(changed))
 				missed.push(`${reading}: ${from} -> ${to}`);
 		};
 		for (const { from, to, changed } of passEdits)
 			for (const token of tokens.keys())
-				check(`${from}/${token}`, `${to}/${token}`, changed);
+				check("pass.js", `${from}/${token}`, `${to}/${token}`, changed);
 		for (const { from, to, changed } of tokenEdits)
 			for (const pass of passes.keys())
-				check(`${pass}/${from}`, `${pass}/${to}`, changed);
+				check("token.js", `${pass}/${from}`, `${pass}/${to}`, changed);
 	}
 	expect(missed).toEqual([]);
 	expect([...differing]).toEqual([...readers.keys()]);

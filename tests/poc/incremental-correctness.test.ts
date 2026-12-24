@@ -1113,6 +1113,21 @@ if (isMainThread) {
 		expect(readFileSync(late.output).equals(control.executable)).toBe(true);
 	});
 
+	test("code that a job emitted from other inputs than the build finds is emitted again", () => {
+		const project = sourceProject({
+			"main.js": `import { plain } from "./plain.js"
+console.log(plain(7))
+`,
+			"plain.js": `${kept}function half(n) { mark(); return n / 2 | 0 }
+export function plain(n) { return half(n) + 1 }
+`,
+		});
+		const { status, stderr, trace } = build(project, pack, ["--fault", "forget-callees"]);
+		expect(status, stderr).toBe(0);
+		expect(trace!.counters.rejectedOutputs).toBeGreaterThan(0);
+		expectControlBytes(project, pack);
+	});
+
 	test("an edit of a file that is imported as a module and as data reaches both", () => {
 		const leaf = (comment: string) => `export const value = 1 // ${comment}\n`;
 		const project = sourceProject({
@@ -1224,6 +1239,32 @@ console.log(f(), g(), marker())
 			checkOutput("9 70 2\n");
 		},
 	);
+
+	test("an edit that changes only the body a function offers reaches the callers that can copy it", () => {
+		const scale = (blank: string) =>
+			`export function scale(n) { ${blank}if (n < 0) throw n; return n * 2 }\n`;
+		const project = sourceProject({
+			"scale.js": scale(""),
+			"main.js": `import { scale } from "./scale.js"
+export function use(n) { return [scale(n)] }
+console.log(use(process.argv.length).length)
+`,
+		});
+		const portable = {
+			...cleanCopy(project),
+			output: path.join(project.root, "app.image"),
+		};
+		const image = ["--product", "portable"];
+		rebuild(project, "native seed");
+		rebuild(portable, "portable seed", image);
+		save(project, { "scale.js": scale("  ") });
+		const native = rebuild(project, "native");
+		expect(emittedFamilies(native)).toEqual(["main.js#use", "scale.js#scale"]);
+		expectControlBytes(project, pack);
+		const kept = rebuild(portable, "portable", image);
+		expect(emittedFamilies(kept)).toEqual(["scale.js#scale"]);
+		expect(kept.counters.modulesReopened).toBe(0);
+	});
 
 	interface CallEdit {
 		readonly change: string;
@@ -1913,6 +1954,30 @@ export function other(s) { return s + 1 }
 				},
 			],
 		},
+		"a field that its reader found missing": {
+			files: {
+				"main.js": `import { end, other } from "./readers.js"
+console.log(end(7), other(7))
+`,
+				"token.js": token("return { start: s | 0 }"),
+				"readers.js": `import { token } from "./token.js"
+export function end(s) { return token(s).end + 1 }
+export function other(s) { return s + 1 }
+`,
+			},
+			edits: [
+				{
+					change: "the field, a Number",
+					files: { "token.js": token("return { start: s | 0, end: s + 1 | 0 }") },
+					emitted: ["readers.js#end", "token.js#token"],
+				},
+				{
+					change: "a string in the field",
+					files: { "token.js": token("return { start: s | 0, end: `${s}` }") },
+					emitted: ["readers.js#end", "token.js#token"],
+				},
+			],
+		},
 		"a field behind a function that passes a result on": {
 			// Every reader here asks for `end` alone. An edit reopens whole modules, so one that
 			// reads `start` as well would hide an edit that is noticed only through `start`.
@@ -2157,8 +2222,8 @@ ${kept}export function consume(x) { mark(); return x * value }
 		const position = positions["consumer.js"]!;
 		const filed = Object.entries(readers).filter(([, by]) => by.includes(position));
 		expect(filed.length).toBeGreaterThan(0);
-		for (const [binding, by] of filed)
-			readers[binding] = by.filter((other) => other !== position);
+		for (const [module, by] of filed)
+			readers[module] = by.filter((other) => other !== position);
 		const store = new Store(project.store);
 		const { digest } = store.putBlob(Buffer.from(JSON.stringify(graph)));
 		store.putRecord("product", key, { ...head, graph: digest });

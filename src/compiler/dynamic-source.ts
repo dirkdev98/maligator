@@ -2,7 +2,8 @@ import { isParseError, parseScript } from "meriyah";
 import { CompileError } from "./diagnostics.ts";
 import type { Diagnostic } from "./diagnostics.ts";
 import type { EvalScopeLayout } from "./eval-scope.ts";
-import { localInputs } from "./facts.ts";
+import { familyInputs } from "./facts.ts";
+import type { InputScope } from "./facts.ts";
 import { assembleImage, emitPortableFamily } from "./portable.ts";
 import { analyzeModule } from "./source.ts";
 
@@ -60,6 +61,20 @@ export type DynamicSourceResult =
 	  }
 	| { readonly kind: "rejected"; readonly diagnostics: ReadonlyArray<Diagnostic> };
 
+/** Source compiled at run time loads no module with it, so its launcher starts just itself. */
+const OWN_PROGRAM: InputScope = {
+	exportsOf: () => undefined,
+	resolve: () => undefined,
+	solved: {
+		cyclic: new Set(),
+		outlineOf: () => undefined,
+		moduleOf: () => undefined,
+		factOf: () => undefined,
+		hasFamily: () => false,
+		startup: { order: () => [] },
+	},
+};
+
 /**
  * Compiles dynamic source in memory with the frontend every build uses. Each call
  * owns its analysis and records, so reentrant calls share nothing mutable.
@@ -97,16 +112,18 @@ export function compileDynamicSource(request: DynamicSourceRequest): DynamicSour
 		throw error;
 	}
 	const { outline } = module;
-	const records = outline.families.map(
-		(family) =>
-			emitPortableFamily(
-				module,
-				family.name,
-				localInputs(outline, family, undefined, undefined, true),
-				undefined,
-				policy.preciseRoots,
-			).record,
-	);
+	const records = outline.families.map((family) => {
+		const answer = familyInputs(outline, family, true, OWN_PROGRAM);
+		if (answer === undefined)
+			throw new Error(`${outline.id}#${family.name} needs facts of a build`);
+		return emitPortableFamily(
+			module,
+			family.name,
+			answer.inputs,
+			undefined,
+			policy.preciseRoots,
+		).record;
+	});
 	const globals = new Set<string>();
 	for (const family of outline.families)
 		for (const { name } of family.globals) globals.add(name);

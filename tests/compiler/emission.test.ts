@@ -3,7 +3,7 @@ import { definitionSymbol, FrameRecord, NAME_SIZE } from "../../src/compiler/abi
 import { decodeLocalBranch, FP, stur, ZR } from "../../src/compiler/arm64.ts";
 import { emitFamily } from "../../src/compiler/compile.ts";
 import type { EmittedFamily } from "../../src/compiler/compile.ts";
-import { familyInputs, solveProgram } from "../../src/compiler/facts.ts";
+import { familyInputs, programScope, solveProgram } from "../../src/compiler/facts.ts";
 import type { ProgramFacts } from "../../src/compiler/facts.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import { Op } from "../../src/compiler/ir.ts";
@@ -39,10 +39,15 @@ function compile(files: Record<string, string>): {
 		emit(moduleId, family, options) {
 			const module = modules.get(moduleId)!;
 			const summary = module.outline.families.find((entry) => entry.name === family)!;
-			return emitFamily(module, family, familyInputs(program, module.outline, summary), {
-				...TARGET,
-				...options,
-			});
+			return emitFamily(
+				module,
+				family,
+				familyInputs(module.outline, summary, false, programScope(program))!.inputs,
+				{
+					...TARGET,
+					...options,
+				},
+			);
 		},
 	};
 }

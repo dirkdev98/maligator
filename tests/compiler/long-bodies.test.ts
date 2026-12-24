@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { emitFamily } from "../../src/compiler/compile.ts";
-import { localInputs } from "../../src/compiler/facts.ts";
+import { familyInputs } from "../../src/compiler/facts.ts";
 import { planFamily } from "../../src/compiler/plan.ts";
 import { analyzeModule } from "../../src/compiler/source.ts";
 import { verifySsa } from "../../src/compiler/verify-ssa.ts";
@@ -127,7 +127,7 @@ function run(command: string, args: ReadonlyArray<string>) {
 function family(source: string) {
 	const module = analyzeModule("main.js", "dependency", source, { digest: sha256 });
 	const summary = module.outline.families.find((entry) => entry.name === "main")!;
-	return { module, inputs: localInputs(module.outline, summary) };
+	return { module, inputs: familyInputs(module.outline, summary, false)!.inputs };
 }
 
 /**

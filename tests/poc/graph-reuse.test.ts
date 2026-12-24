@@ -178,12 +178,12 @@ describe.skipIf(!buildsNative)("R10 graph reuse under import changes", () => {
 		expect(traced(target, pack).mode).toBe("unchanged");
 	});
 
-	test("a read moved to another constant is indexed, so only the new constant reopens its reader", () => {
+	test("a read moved to another constant of a module is kept, so only the new constant reopens its reader", () => {
 		const target = readers();
 		traced(target, pack);
 		rewrite(target, "use/i1.js", "import { C1 }", "import { C1, C2 }");
 		rewrite(target, "use/i1.js", "return x + C1", "return x + C2");
-		// The readers of C1 and of C2 change; the graph, its order and the other lists stay.
+		// It still reads the same module, so the graph, its order and every list stay.
 		expect(graph(traced(target, pack))).toEqual({
 			mode: "built",
 			emitted: ["use/i1.js#read1"],
@@ -192,7 +192,7 @@ describe.skipIf(!buildsNative)("R10 graph reuse under import changes", () => {
 			importEdgesCopied: 0,
 			linkOrderEntries: 0,
 			indexRebuilds: 0,
-			indexUpdates: 2,
+			indexUpdates: 0,
 			rediscoverBecause: null,
 		});
 		expectCorrect(target, pack);

@@ -6,7 +6,7 @@ import * as path from "node:path";
 import { emitFamily } from "../../src/compiler/compile.ts";
 import type { TargetOptions } from "../../src/compiler/compile.ts";
 import { CompileError } from "../../src/compiler/diagnostics.ts";
-import { familyInputs, solveProgram } from "../../src/compiler/facts.ts";
+import { familyInputs, programScope, solveProgram } from "../../src/compiler/facts.ts";
 import type { FamilyInputs, ProgramFacts } from "../../src/compiler/facts.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import type { ModuleRole } from "../../src/compiler/graph.ts";
@@ -126,7 +126,12 @@ export class ProgramHarness {
 		const emitted: Array<string> = [];
 		for (const module of modules.values()) {
 			for (const summary of module.outline.families) {
-				const inputs = familyInputs(program, module.outline, summary);
+				const inputs = familyInputs(
+					module.outline,
+					summary,
+					false,
+					programScope(program),
+				)!.inputs;
 				const { id, role } = module.outline;
 				const key = this.#keyOf(id, role, summary, inputs, this.target);
 				let object = this.#objects.get(key);
@@ -263,7 +268,7 @@ export function planUse(
 				summary.entry === undefined && module.family(summary.name).functionName === name,
 		);
 	const inputsOf = ({ module, summary }: (typeof families)[number]) =>
-		familyInputs(program, module.outline, summary);
+		familyInputs(module.outline, summary, false, programScope(program))!.inputs;
 	const plan = (family: (typeof families)[number]) =>
 		planFamily(family.module, family.summary.name, inputsOf(family), { keepCalls });
 	return {

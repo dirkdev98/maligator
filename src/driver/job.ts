@@ -1,7 +1,7 @@
 import { emitFamily } from "../compiler/compile.ts";
 import { isCompileError } from "../compiler/diagnostics.ts";
 import { EntryContradiction } from "../compiler/entries.ts";
-import { localInputs, needsProgramFacts } from "../compiler/facts.ts";
+import { familyInputs } from "../compiler/facts.ts";
 import type { FamilyInputs } from "../compiler/facts.ts";
 import { familySymbol } from "../compiler/graph.ts";
 import { emitPortableFamily } from "../compiler/portable.ts";
@@ -11,7 +11,7 @@ import { ANY } from "../compiler/value-types.ts";
 import { VerificationError } from "../compiler/verify-ssa.ts";
 import type { StagedSegments } from "../store/store.ts";
 import { sha256, Store, StoreFullError } from "../store/store.ts";
-import { keepsCalls } from "./protocol.ts";
+import { inputsDigest, keepsCalls } from "./protocol.ts";
 import type {
 	FamilyOutput,
 	JobReply,
@@ -109,46 +109,34 @@ export class JobHandler {
 			}
 
 			const outline = module.outline;
-			// A family that reads no other module's facts needs nothing from the
+			const keepCalls = keepsCalls(request.output);
+			const names =
+				request.type === "emit"
+					? new Set(Object.keys(request.facts))
+					: request.want && new Set(request.want);
+			const wanted = outline.families
+				.filter(({ name }) => names?.has(name) ?? true)
+				.map((family) => ({
+					name: family.name,
+					inputs: Object.hasOwn(request.facts, family.name)
+						? request.facts[family.name]
+						: this.#ownInputs(familyInputs(outline, family, keepCalls)?.inputs),
+				}));
+			// A family whose inputs follow from its own module needs nothing from the
 			// coordinator. Emitting only those now would split the module's objects over
 			// two segments that the coordinator then reads back and joins into its link
 			// input after the last job; deferring them keeps every module in one segment.
 			const deferAll =
-				request.type === "compile" &&
-				request.want === null &&
-				outline.families.some(
-					(family) =>
-						!(family.name in request.facts) && needsProgramFacts(outline, family),
-				);
-			const wanted =
-				request.type === "compile" && request.want !== null
-					? new Set(request.want)
-					: null;
+				names === null && wanted.some(({ inputs }) => inputs === undefined);
 			const families: Array<{ output: UnplacedOutput; object: Uint8Array }> = [];
 			const pending: Array<string> = [];
 			const started = performance.now();
-			for (const family of outline.families) {
-				if (request.type === "emit" && !(family.name in request.facts)) continue;
-				if (wanted !== null && !wanted.has(family.name)) continue;
-				const inputs = deferAll
-					? undefined
-					: ((Object.hasOwn(request.facts, family.name)
-							? request.facts[family.name]
-							: undefined) ??
-						(needsProgramFacts(outline, family)
-							? undefined
-							: localInputs(
-									outline,
-									family,
-									undefined,
-									undefined,
-									keepsCalls(request.output),
-								)));
-				if (inputs === undefined) {
-					pending.push(family.name);
+			for (const { name, inputs } of wanted) {
+				if (deferAll || inputs === undefined) {
+					pending.push(name);
 					continue;
 				}
-				families.push(this.#emit(module, family.name, inputs, request.output, stats));
+				families.push(this.#emit(module, name, inputs, request.output, stats));
 			}
 			// One segment per job: a file per object costs more than emitting it.
 			const stored =
@@ -225,6 +213,12 @@ export class JobHandler {
 			this.#resident.delete(`${moduleId}@${digest}`);
 	}
 
+	#ownInputs(inputs: FamilyInputs | undefined): FamilyInputs | undefined {
+		if (this.#fault !== "forget-callees" || inputs?.targets === undefined) return inputs;
+		const { targets: _targets, ...others } = inputs;
+		return others;
+	}
+
 	#emit(
 		module: AnalyzedModule,
 		name: string,
@@ -239,6 +233,7 @@ export class JobHandler {
 				familySymbol(module.outline.id, module.outline.role, name),
 				`test fault: ${name} contradicts its entry`,
 			);
+		const digest = inputsDigest(inputs);
 		if (this.#fault === "contradict-fields")
 			inputs = withKeptResultsSplit(module, inputs);
 		if (output.kind === "portable") {
@@ -259,6 +254,7 @@ export class JobHandler {
 					origin: family.origin,
 					defines: family.defines,
 					references: family.references,
+					inputs: digest,
 					worker: this.#threadId,
 				},
 				object: family.record,
@@ -278,6 +274,7 @@ export class JobHandler {
 				relocations: family.relocations,
 				defines: family.defines,
 				references: family.references,
+				inputs: digest,
 				worker: this.#threadId,
 			},
 			object: family.object,
