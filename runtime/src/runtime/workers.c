@@ -8,6 +8,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "array_buffer_object.h"
 #include "array_object.h"
@@ -4109,6 +4110,22 @@ static char *file_url_from_path(const char *path) {
     return url;
 }
 
+static char *file_url_from_relative_path(const char *path) {
+    char *directory = getcwd(nullptr, 0);
+    if (directory == nullptr) return nullptr;
+    usize length = strlen(directory);
+    char *absolute = realloc(directory, length + strlen(path) + 2);
+    if (absolute == nullptr) {
+        free(directory);
+        return nullptr;
+    }
+    absolute[length] = '/';
+    strcpy(absolute + length + 1, path);
+    char *url = file_url_from_path(absolute);
+    free(absolute);
+    return url;
+}
+
 static usize url_scheme_length(const char *text) {
     if (!mal_ascii_is_alpha((u8) text[0])) return 0;
     usize i = 1;
@@ -4231,8 +4248,9 @@ static char *canonical_href(MalVm *vm, MalValue specifier) {
         if (!thrown(vm)) throw_type(vm, "worker entry must be a registered URL or absolute path");
         return nullptr;
     }
-    // Node accepts an absolute filesystem path for a file entry (pathToFileURL).
+    // Node accepts a path too: an absolute one, or one from the working directory.
     char *url = text[0] == '/' ? file_url_from_path(text)
+        : text[0] == '.' ? file_url_from_relative_path(text)
         : url_scheme_length(text) != 0 ? file_url_resolve(text, nullptr)
         : nullptr;
     if (url == nullptr) return text;
@@ -4648,7 +4666,8 @@ static MalValue worker_construct(MalVm *vm, const MalValue *args, i32 argc, MalV
     const MalWorkerEntry *entry = url != nullptr ? url->entry : domain_lookup(domain, href);
     free(href);
     if (entry == nullptr) {
-        throw_type(vm, "Worker entry is not a statically registered worker module");
+        throw_type(vm, "The worker's file is not part of this program. Name it where the worker starts, "
+            "as new URL(\"./worker.js\", import.meta.url) or path.join(__dirname, \"worker.js\")");
         return mal_value_new_undefined();
     }
     // Option getters may install another domain before admission commits.

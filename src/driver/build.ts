@@ -2558,20 +2558,23 @@ class BuildRun {
 						found.interface.slot === workerFactory;
 					if (!explicit) continue;
 				} else if (!explicit && !this.#nodeWorkers) continue;
-				const specifier = `\0worker:${request.appendToImportMetaUrl ? "append:" : ""}${request.specifier}`;
+				const specifier = `\0worker:${request.from ?? "url"}:${request.specifier}`;
 				if (node.imports!.some((edge) => edge.specifier === specifier)) continue;
-				const named = request.appendToImportMetaUrl
+				const named = request.from
 					? undefined
 					: this.#aliasesOfRole(node.path, node.role).named(request.specifier);
 				let href: URL | undefined;
 				let target: string | undefined;
 				try {
-					const base = pathToFileURL(node.path);
-					href = request.appendToImportMetaUrl
-						? new URL(base.href + request.specifier)
-						: new URL(request.specifier, base);
+					href = request.from
+						? pathToFileURL(
+								path.join(
+									request.from === "module" ? node.path : this.#rootDirectory,
+									request.specifier,
+								),
+							)
+						: new URL(request.specifier, pathToFileURL(node.path));
 					target = fileURLToPath(href);
-					if (request.appendToImportMetaUrl) href = pathToFileURL(target);
 				} catch (error) {
 					if (!(error instanceof TypeError)) throw error;
 				}

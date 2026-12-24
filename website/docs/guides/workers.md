@@ -20,6 +20,8 @@ The application prints `6`, then `3` and `7`, then `true` for the cancellation c
 
 [createWorkerUrl](/api/workers#createWorkerUrl) takes a static specifier and `import.meta.url`. The compiler bundles the worker graph into the application image. Workers do not load arbitrary source files at runtime. The erased generic describes the module you expect; it is not runtime type validation.
 
+For a `Worker` from `node:worker_threads`, the build finds the file from the way the program names it: `new URL("./worker.js", import.meta.url)`, `path.join(__dirname, "worker.js")`, `import.meta.dirname`, `require.resolve("./worker.js")`, or the module's own file through `__filename`. A plain `"./worker.js"` counts from the project directory, and needs the program to start there, as in Node.js. A name that the program computes, such as one from an environment variable, is not found, and starting that worker throws.
+
 ## Submit arguments and receive results
 
 A task is an exported function whose first argument is [TaskContext](/api/workers#TaskContext). Pass only the remaining arguments to [run](/api/workers#WorkerPool.run). In the example, `[[1, 2, 3]]` is a one-element argument tuple containing an array.

@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import { isParseError, parseModule, parseScript } from "meriyah";
 import type { ESTree } from "meriyah";
 import type { EvalPolicy } from "../build-config-values.ts";
@@ -200,7 +201,8 @@ export interface WorkerRequest {
 	readonly column: number;
 	readonly factory?: { readonly specifier: string; readonly name: string };
 	readonly explicit?: true;
-	readonly appendToImportMetaUrl?: true;
+	/** What `specifier` is a file path from. Without it, it is a URL reference. */
+	readonly from?: "module" | "project";
 }
 
 /** A module-level `const` with a constant initializer: a fact other families read. */
@@ -985,10 +987,14 @@ export function analyzeModule(
 		!runtimeSource &&
 		(text.includes("worker_threads") ||
 			aliases !== undefined ||
+			text.includes("__dirname") ||
+			text.includes("__filename") ||
 			(text.includes("import") && text.includes("meta")))
 	) {
+		// The wrapper's parameters name the file, so the search starts inside it.
+		const body = commonJS === undefined ? statements : program.body;
 		const initializers = new Map<string, ESTree.Expression>();
-		for (const statement of statements) {
+		for (const statement of body) {
 			const declaration = declarationOf(statement);
 			if (declaration?.type !== "VariableDeclaration" || declaration.kind !== "const")
 				continue;
@@ -1070,17 +1076,98 @@ export function analyzeModule(
 			)
 				return { specifier: binding.specifier, name: callee.property.name };
 		};
-		const importMetaUrl = (node: ESTree.Node | undefined): boolean => {
-			const url = alias(node);
-			return (
-				url?.type === "MemberExpression" &&
-				!url.computed &&
-				url.property.type === "Identifier" &&
-				url.property.name === "url" &&
-				url.object.type === "MetaProperty" &&
-				url.object.meta.name === "import" &&
-				url.object.property.name === "meta"
-			);
+		const importMeta = (node: ESTree.Node | undefined): string | undefined =>
+			node?.type === "MemberExpression" &&
+			!node.computed &&
+			node.property.type === "Identifier" &&
+			node.object.type === "MetaProperty" &&
+			node.object.meta.name === "import" &&
+			node.object.property.name === "meta"
+				? node.property.name
+				: undefined;
+		const calledName = (node: ESTree.Node): string | undefined => {
+			// Transpilers call an import as `(0, path.join)()` to drop its receiver.
+			const callee = node.type === "SequenceExpression" ? node.expressions.at(-1) : node;
+			if (callee?.type === "Identifier") return callee.name;
+			if (
+				callee?.type === "MemberExpression" &&
+				!callee.computed &&
+				callee.property.type === "Identifier"
+			)
+				return callee.property.name;
+		};
+		/**
+		 * The file an expression names, as a path from the module's own file: `.` is the
+		 * file and `..` its directory. A function counts by its name, since a file that is
+		 * registered without need only costs its size.
+		 */
+		const filePath = (source: ESTree.Node | undefined): string | undefined => {
+			const node = alias(source);
+			switch (node?.type) {
+				case "Identifier":
+					if (commonJS === undefined || scope.has(node.name) || !unshadowed(node)) return;
+					return node.name === "__filename"
+						? "."
+						: node.name === "__dirname"
+							? ".."
+							: undefined;
+				case "MemberExpression": {
+					const property = importMeta(node);
+					return property === "filename" || property === "url"
+						? "."
+						: property === "dirname"
+							? ".."
+							: undefined;
+				}
+				case "BinaryExpression":
+					return node.operator === "+" ? child(node.left, node.right) : undefined;
+				case "TemplateLiteral":
+					return node.expressions.length === 1 && node.quasis[0]!.value.raw === ""
+						? child(node.expressions[0]!, node.quasis[1]!)
+						: undefined;
+				case "NewExpression":
+					return calledName(node.callee) === "URL" && node.arguments.length === 1
+						? filePath(node.arguments[0])
+						: undefined;
+				case "CallExpression":
+					switch (calledName(node.callee)) {
+						case "fileURLToPath":
+						case "pathToFileURL":
+							return filePath(node.arguments[0]);
+						case "dirname": {
+							const file = filePath(node.arguments[0]);
+							return file === undefined ? undefined : posix.join(file, "..");
+						}
+						case "join":
+						case "resolve": {
+							const module =
+								node.callee.type === "MemberExpression" &&
+								(node.callee.object.type === "MetaProperty" ||
+									(node.callee.object.type === "Identifier" &&
+										node.callee.object.name === "require"));
+							const base = module ? ".." : filePath(node.arguments[0]);
+							if (base === undefined) return;
+							const names: Array<string> = [];
+							for (const argument of node.arguments.slice(module ? 0 : 1)) {
+								const name = alias(argument);
+								if (name?.type !== "Literal" || typeof name.value !== "string") return;
+								names.push(name.value);
+							}
+							return posix.join(base, ...names);
+						}
+					}
+			}
+		};
+		const child = (directory: ESTree.Node, name: ESTree.Node): string | undefined => {
+			const text =
+				name.type === "TemplateElement"
+					? name.value.cooked
+					: name.type === "Literal"
+						? name.value
+						: undefined;
+			if (typeof text !== "string" || !text.startsWith("/")) return;
+			const base = filePath(directory);
+			return base === undefined ? undefined : posix.join(base, text);
 		};
 		const hostBinding = (node: ESTree.Node, specifier: string, name: string): boolean => {
 			if (unshadowed(node)) {
@@ -1108,19 +1195,18 @@ export function analyzeModule(
 			base: ESTree.Node | undefined,
 			origin?: WorkerRequest["factory"],
 			explicit = false,
-			appendToImportMetaUrl = false,
 		): void => {
 			const literal = alias(source);
 			if (
 				literal?.type !== "Literal" ||
 				typeof literal.value !== "string" ||
-				!importMetaUrl(base)
+				filePath(base) !== "."
 			)
 				return;
 			if (
 				!explicit &&
 				origin === undefined &&
-				!/\.(?:[cm]?js|m?ts)(?:[?#]|$)/.test(literal.value) &&
+				!/\.[cm]?[jt]s(?:[?#]|$)/.test(literal.value) &&
 				!(aliases !== undefined && Object.hasOwn(aliases, literal.value))
 			)
 				return;
@@ -1130,11 +1216,22 @@ export function analyzeModule(
 				column: (source?.loc?.start.column ?? 0) + 1,
 				...(origin === undefined ? {} : { factory: origin }),
 				...(explicit ? { explicit: true } : {}),
-				...(appendToImportMetaUrl ? { appendToImportMetaUrl: true } : {}),
+			});
+		};
+		const requestFile = (
+			node: ESTree.Node,
+			specifier: string,
+			from: "module" | "project",
+		): void => {
+			workerRequests.push({
+				specifier,
+				line: node.loc?.start.line ?? 1,
+				column: (node.loc?.start.column ?? 0) + 1,
+				from,
 			});
 		};
 		walkSyntax(
-			statements,
+			body,
 			(node) => {
 				if (node.type === "NewExpression") {
 					const callee = node.callee;
@@ -1143,25 +1240,31 @@ export function analyzeModule(
 						hostBinding(callee, "node:url", "URL")
 					)
 						request(node.arguments[0], node.arguments[1]);
-					else if (hostBinding(callee, "node:worker_threads", "Worker")) {
-						const path = node.arguments[0];
-						if (
-							path?.type === "CallExpression" &&
-							path.arguments.length === 1 &&
-							hostBinding(path.callee, "node:url", "fileURLToPath")
-						) {
-							const url = path.arguments[0];
-							if (
-								url?.type === "BinaryExpression" &&
-								url.operator === "+" &&
-								url.right.type === "Literal" &&
-								typeof url.right.value === "string" &&
-								url.right.value.startsWith("/")
-							)
-								request(url.right, url.left, undefined, true, true);
-						}
+					else if (calledName(callee) === "Worker") {
+						const entry = alias(node.arguments[0]);
+						// A module names its own file all the time, so only a worker's counts.
+						if (filePath(entry) === ".") requestFile(node, ".", "module");
+						// Node reads a relative path from the working directory, where a program
+						// that is started from its project finds it.
+						else if (
+							entry?.type === "Literal" &&
+							typeof entry.value === "string" &&
+							/^\.\.?\//.test(entry.value)
+						)
+							requestFile(node, entry.value, "project");
 					}
 					return;
+				}
+				if (
+					node.type === "CallExpression" ||
+					node.type === "BinaryExpression" ||
+					node.type === "TemplateLiteral"
+				) {
+					const file = filePath(node);
+					if (file !== undefined && /\.[cm]?[jt]s$/.test(file)) {
+						requestFile(node, file, "module");
+						return;
+					}
 				}
 				if (node.type !== "CallExpression") return;
 				const callee = node.callee;

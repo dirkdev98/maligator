@@ -49,6 +49,7 @@ tests/poc/reverse-deps.test.ts
 tests/poc/incremental-correctness.test.ts
 tests/poc/contradicted-entries.test.ts
 tests/poc/worker-loss.test.ts
+tests/poc/worker-paths.test.ts
 tests/poc/helper-hosts.test.ts
 tests/poc/driver-hosts.test.ts
 tests/poc/eval-policy.test.ts
