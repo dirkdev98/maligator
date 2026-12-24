@@ -6,7 +6,7 @@ import { macosSdk, sdkLinkArguments } from "../apple-sdk.ts";
 import { artifactDigest, artifactIdentity } from "../artifact-store.ts";
 import type { ResolvedBuildConfig } from "../build-config-values.ts";
 import { ccExtraFlags } from "../build-flags.ts";
-import type { BuildConfigTypeStripper } from "../definition-module.ts";
+import type { DefinitionHost } from "../definition-program.ts";
 import { readPackManifest } from "../driver/pack.ts";
 import { nativeRustTarget, requireBindingCompiler, toolArguments } from "../toolchain.ts";
 import type { LinkInput } from "./discovery.ts";
@@ -34,16 +34,15 @@ export interface NativeFfi {
 }
 
 /**
- * Prepare C bindings for the same target and sanitizer as the executable. `inputs`
- * receives what they depend on, also when preparing them fails.
+ * Prepare C bindings for the same target and sanitizer as the executable, in the
+ * project and environment of `host`, which also runs contracts that compute their
+ * value. `inputs` receives what they depend on, also when preparing them fails.
  */
 export async function prepareNativeFfi(
 	config: ResolvedBuildConfig,
-	projectRoot: string,
+	host: DefinitionHost,
 	runtimeDirectory: string,
 	manifest: string,
-	stripTypes: BuildConfigTypeStripper,
-	env: NodeJS.ProcessEnv,
 	inputs = new FfiInputs(),
 ): Promise<NativeFfi | undefined> {
 	if (Object.keys(config.ffi).length === 0) return undefined;
@@ -51,7 +50,7 @@ export async function prepareNativeFfi(
 	const darwin = pack.target === "aarch64-apple-darwin";
 	const platform = darwin ? "darwin" : "linux";
 	const environment = {
-		...env,
+		...host.environment,
 		MAL_ASAN: pack.sanitizer === "asan" ? "1" : "0",
 		MAL_UBSAN: pack.sanitizer === "ubsan" ? "1" : "0",
 		MAL_TSAN: pack.sanitizer === "tsan" ? "1" : "0",
@@ -69,9 +68,9 @@ export async function prepareNativeFfi(
 		? ["-arch", "arm64", "-isysroot", sdk!, `-mmacosx-version-min=${pack.minimumOs}`]
 		: [];
 	const compiler = { ...cc, args: [...(cc.args ?? []), ...targetArgs] };
-	const prepared = prepareLibraries(config, {
-		projectRoot,
-		stripTypes,
+	const prepared = await prepareLibraries(config, {
+		projectRoot: host.projectRoot,
+		definitions: host,
 		compiler,
 		environment,
 		platform,
@@ -154,7 +153,7 @@ export async function prepareNativeFfi(
 							"-o",
 							object,
 						]),
-						{ cwd: projectRoot, env: environment, encoding: "utf8" },
+						{ cwd: host.projectRoot, env: environment, encoding: "utf8" },
 					);
 					if (result.error) throw result.error;
 					if (result.status !== 0)

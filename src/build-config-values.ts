@@ -158,6 +158,12 @@ export interface ResolvedBuildConfig {
  */
 export const DEFAULT_EXPORT_CONDITIONS: ReadonlyArray<string> = ["maligator", "node"];
 
+/**
+ * The module of `defineBuild` and `defineLibrary`. Every program resolves it to the
+ * compiler's own copy, so a config compiles whether or not `node_modules` holds it.
+ */
+export const HELPER_MODULE = "@maligator/cli";
+
 /** Apply defaults over a validated config. Absent fields take the product default. */
 export function resolveBuildConfig(config: MaligatorBuildConfig): ResolvedBuildConfig {
 	const evalPolicy = config.engine?.eval ?? false;

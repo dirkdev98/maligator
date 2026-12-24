@@ -8,7 +8,6 @@ import type { SanitizerMode } from "./build-flags.ts";
 import { compilerStoreDirectory, maligatorBuildDirectory } from "./cache-root.ts";
 import type { BuildCommand, DevCommand, RunCommand, TestCommand } from "./cli.ts";
 import { CompilerUnavailableError } from "./compiler-unavailable.ts";
-import type { BuildConfigTypeStripper } from "./definition-module.ts";
 import type { BuildOptions, BuildOutcome } from "./driver/build.ts";
 import type { PackTarget, PrimordialPolicy } from "./driver/pack.ts";
 import { FfiError } from "./ffi/ffi-error.ts";
@@ -54,12 +53,13 @@ export class ApplicationBuildError extends Error {
 export interface ApplicationBuildContext {
 	readonly assetProducers?: CommandProducers;
 	readonly config: ResolvedBuildConfig;
+	/** What `config` was computed from; see `LoadedBuildConfig.files`. */
+	readonly configFiles: ReadonlyArray<string>;
 	/** The directory entries, the package name and `.cache/mal-build` resolve from. */
 	readonly projectRoot: string;
 	readonly runtimePack: RuntimePackLocator;
 	/** The runtime sources FFI bindings compile against; an installed CLI has none. */
 	readonly runtimeDirectory: string | undefined;
-	readonly stripTypes: BuildConfigTypeStripper;
 	readonly environment: NodeJS.ProcessEnv;
 	/** Receives progress and the build summary requested by `--verbose` on stderr. */
 	readonly report: (line: string) => void;
@@ -163,7 +163,7 @@ export async function prepareApplicationFfi(
 	pack: string,
 	inputs?: FfiInputs,
 ) {
-	const { config, projectRoot, runtimeDirectory, stripTypes, environment } = request;
+	const { config, runtimeDirectory } = request;
 	if (Object.keys(config.ffi).length === 0) return undefined;
 	if (runtimeDirectory === undefined)
 		throw new CompilerUnavailableError(
@@ -171,15 +171,7 @@ export async function prepareApplicationFfi(
 			"it ships a runtime pack, not the runtime sources bindings compile against",
 		);
 	const { prepareNativeFfi } = await import("./ffi/native.ts");
-	return await prepareNativeFfi(
-		config,
-		projectRoot,
-		runtimeDirectory,
-		pack,
-		stripTypes,
-		environment,
-		inputs,
-	);
+	return await prepareNativeFfi(config, request, runtimeDirectory, pack, inputs);
 }
 
 /** The C libraries of a watch session, prepared again once one of their inputs changes. */

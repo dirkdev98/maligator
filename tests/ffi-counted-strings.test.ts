@@ -3,7 +3,6 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { stripDefinitionTypes } from "../src/definition-module.ts";
 import { planBindings } from "../src/ffi/binding-plan.ts";
 import { generateBindingUnit } from "../src/ffi/binding-unit.ts";
 import { extractCModel } from "../src/ffi/c-extract.ts";
@@ -12,6 +11,7 @@ import { loadLibraryContract } from "../src/ffi/contract.ts";
 import { generateDeclarations } from "../src/ffi/declarations.ts";
 import type { MaligatorFfiValueFacts } from "../src/public-api.d.ts";
 import textContract from "./fixtures/ffi-counted-strings/text.ffi.ts";
+import { literalDefinitionHost } from "./helpers/definition-host.ts";
 
 describe("counted UTF-8 contracts", () => {
 	let model: CModel;
@@ -170,19 +170,18 @@ describe("counted UTF-8 contracts", () => {
 		{ string: true, array: { length: "length" } },
 	] satisfies Array<MaligatorFfiValueFacts>)(
 		"rejects conflicting text and buffer representations %j",
-		(facts) => {
+		async (facts) => {
 			writeFileSync(
 				path.join(directory, "text.ffi.ts"),
 				`export default ${JSON.stringify({ headers: ["text.h"], find: [{ sources: ["text.c"] }], functions: { text_length: { params: { text: facts } } } })};\n`,
 			);
-			expect(() =>
+			await expect(
 				loadLibraryContract(
 					"text",
 					{ contract: "text.ffi.ts" },
-					directory,
-					stripDefinitionTypes,
+					literalDefinitionHost(directory),
 				),
-			).toThrow("one of string, bytes, or array");
+			).rejects.toThrow("one of string, bytes, or array");
 		},
 	);
 });

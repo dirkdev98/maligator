@@ -3,7 +3,6 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { beforeAll, expect, it } from "vitest";
-import { stripDefinitionTypes } from "../src/definition-module.ts";
 import { planBindings } from "../src/ffi/binding-plan.ts";
 import { describeBindingUnit } from "../src/ffi/binding-unit.ts";
 import { extractCModel } from "../src/ffi/c-extract.ts";
@@ -11,6 +10,7 @@ import type { CModel } from "../src/ffi/c-model.ts";
 import { loadLibraryContract } from "../src/ffi/contract.ts";
 import { generateDeclarations } from "../src/ffi/declarations.ts";
 import contract from "./fixtures/ffi-variadic-dispatch/dispatch.ffi.ts";
+import { literalDefinitionHost } from "./helpers/definition-host.ts";
 let model: CModel;
 beforeAll(() => {
 	const compiler = process.env.CC ?? "clang";
@@ -83,21 +83,20 @@ it.each([
 	{ dispatch: "invoke", variants: {} },
 	{ dispatch: "invoke" },
 	{ dispatch: "invoke", variants: { typed: { args: [] } }, async: "asyncInvoke" },
-])("rejects an invalid dispatch contract %j", (facts) => {
+])("rejects an invalid dispatch contract %j", async (facts) => {
 	const directory = mkdtempSync(path.join(tmpdir(), "mal-ffi-dispatch-contract-"));
 	try {
 		writeFileSync(
 			path.join(directory, "contract.ffi.ts"),
 			`export default ${JSON.stringify({ headers: ["dispatch.h"], find: [{ libraries: ["fixture"] }], functions: { dispatch_apply: facts } })};`,
 		);
-		expect(() =>
+		await expect(
 			loadLibraryContract(
 				"dispatch",
 				{ contract: "contract.ffi.ts" },
-				directory,
-				stripDefinitionTypes,
+				literalDefinitionHost(directory),
 			),
-		).toThrow();
+		).rejects.toThrow();
 	} finally {
 		rmSync(directory, { recursive: true, force: true });
 	}

@@ -1,4 +1,4 @@
-import type { MaligatorBuildConfig, MaligatorLibraryContract } from "./public-api.d.ts";
+export { defineBuild, defineLibrary } from "./definition-program/helpers.ts";
 
 export type {
 	MaligatorBuildConfig,
@@ -15,15 +15,3 @@ export type {
 	MaligatorIntlFeature,
 	MaligatorLibraryContract,
 } from "./public-api.d.ts";
-
-export function defineBuild<const Config extends MaligatorBuildConfig>(
-	config: Config,
-): Config {
-	return config;
-}
-
-export function defineLibrary<const Contract extends MaligatorLibraryContract>(
-	contract: Contract,
-): Contract {
-	return contract;
-}

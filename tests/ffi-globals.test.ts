@@ -3,7 +3,6 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { stripDefinitionTypes } from "../src/definition-module.ts";
 import { planBindings } from "../src/ffi/binding-plan.ts";
 import { extractCModel } from "../src/ffi/c-extract.ts";
 import type { CExtractionInput } from "../src/ffi/c-extract.ts";
@@ -15,6 +14,7 @@ import { loadCModel } from "../src/ffi/model-cache.ts";
 import type { MaligatorFfiGlobalFacts } from "../src/public-api.d.ts";
 import { resolvePathExecutable } from "../src/toolchain.ts";
 import globalContract from "./fixtures/ffi-globals/globals.ffi.ts";
+import { literalDefinitionHost } from "./helpers/definition-host.ts";
 
 describe("C global declarations", () => {
 	let directory: string;
@@ -230,12 +230,11 @@ describe("C global accessor contracts", () => {
 			}),
 		).toThrow("exclusively");
 	});
-	it("loads explicit accessor and documentation facts", () => {
-		const contract = loadLibraryContract(
+	it("loads explicit accessor and documentation facts", async () => {
+		const { contract } = await loadLibraryContract(
 			"globals",
 			{ contract: "globals.ffi.ts" },
-			fixture,
-			stripDefinitionTypes,
+			literalDefinitionHost(fixture),
 		);
 		expect(contract.facts.globals?.globals_mode).toMatchObject({
 			get: "getMode",
@@ -245,21 +244,20 @@ describe("C global accessor contracts", () => {
 	});
 	it.each(["class", "default", "get-mode"])(
 		"rejects %s as an accessor export name",
-		(name) => {
+		async (name) => {
 			const directory = mkdtempSync(path.join(tmpdir(), "mal-global-name-"));
 			try {
 				writeFileSync(
 					path.join(directory, "invalid.ffi.ts"),
 					`export default ${JSON.stringify({ headers: ["api.h"], find: [{ libraries: ["fixture"] }], globals: { mode: { get: name } } })};`,
 				);
-				expect(() =>
+				await expect(
 					loadLibraryContract(
 						"fixture",
 						{ contract: "invalid.ffi.ts" },
-						directory,
-						stripDefinitionTypes,
+						literalDefinitionHost(directory),
 					),
-				).toThrow("function export name");
+				).rejects.toThrow("function export name");
 			} finally {
 				rmSync(directory, { recursive: true, force: true });
 			}
@@ -298,21 +296,20 @@ describe("C global accessor contracts", () => {
 		{ bytes: { length: "count" } },
 		{ string: { length: "count" } },
 		{ bytes: true, string: true },
-	])("rejects function-only or ambiguous global conversion facts %j", (value) => {
+	])("rejects function-only or ambiguous global conversion facts %j", async (value) => {
 		const directory = mkdtempSync(path.join(tmpdir(), "mal-global-value-"));
 		try {
 			writeFileSync(
 				path.join(directory, "invalid.ffi.ts"),
 				`export default ${JSON.stringify({ headers: ["api.h"], find: [{ libraries: ["fixture"] }], globals: { buffer: { get: "readBuffer", value } } })};`,
 			);
-			expect(() =>
+			await expect(
 				loadLibraryContract(
 					"fixture",
 					{ contract: "invalid.ffi.ts" },
-					directory,
-					stripDefinitionTypes,
+					literalDefinitionHost(directory),
 				),
-			).toThrow("globals.buffer.value");
+			).rejects.toThrow("globals.buffer.value");
 		} finally {
 			rmSync(directory, { recursive: true, force: true });
 		}

@@ -3,7 +3,6 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-import { stripDefinitionTypes } from "../src/definition-module.ts";
 import { planBindings } from "../src/ffi/binding-plan.ts";
 import { extractCModel } from "../src/ffi/c-extract.ts";
 import type { CModel } from "../src/ffi/c-model.ts";
@@ -11,6 +10,7 @@ import { loadLibraryContract } from "../src/ffi/contract.ts";
 import { generateDeclarations } from "../src/ffi/declarations.ts";
 import type { MaligatorFfiValueFacts } from "../src/public-api.d.ts";
 import contract from "./fixtures/ffi-callables/callables.ffi.ts";
+import { literalDefinitionHost } from "./helpers/definition-host.ts";
 
 describe("returned C function contracts", () => {
 	let model: CModel;
@@ -173,7 +173,7 @@ describe("returned C function contracts", () => {
 		{ lifetime: "call" },
 		{ lifetime: "library", params: { value: {} } },
 		{ lifetime: "library", params: { "0": {} } },
-	])("rejects an incomplete callable contract %j", (callable) => {
+	])("rejects an incomplete callable contract %j", async (callable) => {
 		const directory = mkdtempSync(path.join(tmpdir(), "mal-callable-facts-"));
 		try {
 			writeFileSync(
@@ -184,14 +184,13 @@ describe("returned C function contracts", () => {
 					functions: { callable_choose: { returns: { callable } } },
 				})};`,
 			);
-			expect(() =>
+			await expect(
 				loadLibraryContract(
 					"callables",
 					{ contract: "library.ffi.ts" },
-					directory,
-					stripDefinitionTypes,
+					literalDefinitionHost(directory),
 				),
-			).toThrow("callable");
+			).rejects.toThrow("callable");
 		} finally {
 			rmSync(directory, { recursive: true, force: true });
 		}

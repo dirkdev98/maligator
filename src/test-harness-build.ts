@@ -7,7 +7,6 @@ import { compilerStoreDirectory } from "./cache-root.ts";
 import { parseCliArgs } from "./cli.ts";
 import { CompilerUnavailableError } from "./compiler-unavailable.ts";
 import { formatDiagnostic, isCompileError } from "./compiler/diagnostics.ts";
-import { stripDefinitionTypes } from "./definition-module.ts";
 import { build } from "./driver/build.ts";
 import { PACK_TARGETS } from "./driver/pack.ts";
 import { FFI_NATIVE_LINK_REQUIRED } from "./ffi/module-contract.ts";
@@ -62,17 +61,16 @@ try {
 		);
 	const projectRoot = process.cwd();
 	const installation = developmentInstallation(import.meta.dirname);
-	const pack = await locatePack(
-		{
-			projectRoot,
-			environment: process.env,
-			runtimePack: installation.runtimePack,
-			report,
-		},
-		target,
-		config.engine,
-		{ prepareFixtureVariant: true, profileEnabled },
-	);
+	const definitions = {
+		projectRoot,
+		environment: process.env,
+		runtimePack: installation.runtimePack,
+		report,
+	};
+	const pack = await locatePack(definitions, target, config.engine, {
+		prepareFixtureVariant: true,
+		profileEnabled,
+	});
 	function compileEntry(source: string, fixtureSource?: string): Uint8Array {
 		const scratch = mkdtempSync(
 			path.join(
@@ -100,11 +98,9 @@ try {
 		product === "native" && source !== undefined ? compileEntry(source) : undefined;
 	const ffi = await prepareNativeFfi(
 		config,
-		projectRoot,
+		definitions,
 		installation.runtimeDirectory,
 		pack,
-		stripDefinitionTypes,
-		process.env,
 	);
 	const testCommand = parseCliArgs(["test"]);
 	if (testCommand.kind !== "test") throw new Error("expected fixture test defaults");

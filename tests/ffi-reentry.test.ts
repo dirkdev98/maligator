@@ -3,13 +3,13 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { stripDefinitionTypes } from "../src/definition-module.ts";
 import { planBindings } from "../src/ffi/binding-plan.ts";
 import { describeBindingUnit } from "../src/ffi/binding-unit.ts";
 import { extractCModel } from "../src/ffi/c-extract.ts";
 import type { CModel } from "../src/ffi/c-model.ts";
 import { loadLibraryContract } from "../src/ffi/contract.ts";
 import contract from "./fixtures/ffi-reentry/reentry.ffi.ts";
+import { literalDefinitionHost } from "./helpers/definition-host.ts";
 
 describe("audited native reentry facts", () => {
 	let directory: string;
@@ -60,19 +60,18 @@ describe("audited native reentry facts", () => {
 	});
 	it.each([true, "false", 0, null])(
 		"rejects invalid native audit %s",
-		(callsJavaScript) => {
+		async (callsJavaScript) => {
 			writeFileSync(
 				path.join(directory, "reentry.ffi.ts"),
 				`export default ${JSON.stringify({ headers: ["reentry.h"], find: [{ includeDirs: ["."], sources: ["reentry.c"] }], functions: { reentry_text: { callsJavaScript } } })};\n`,
 			);
-			expect(() =>
+			await expect(
 				loadLibraryContract(
 					"reentry",
 					{ contract: "reentry.ffi.ts" },
-					directory,
-					stripDefinitionTypes,
+					literalDefinitionHost(directory),
 				),
-			).toThrow("callsJavaScript");
+			).rejects.toThrow("callsJavaScript");
 		},
 	);
 });

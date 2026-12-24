@@ -24,6 +24,7 @@ import { BuildConfigError } from "../build-config-error.ts";
 import {
 	assertEvalRegexp,
 	DEFAULT_EXPORT_CONDITIONS,
+	HELPER_MODULE,
 	resolveBuildConfig,
 } from "../build-config-values.ts";
 import { CompilerUnavailableError } from "../compiler-unavailable.ts";
@@ -262,7 +263,12 @@ export interface BuildOptions {
 	readonly primordials?: PrimordialPolicy;
 	readonly realms?: boolean;
 	readonly engine?: EngineSelection;
-	/** Build configuration file for the internal driver, supplying engine policy and defaults for realms and primordials. */
+	/**
+	 * Build configuration file for the internal driver, supplying engine policy and
+	 * defaults for realms and primordials. It must be one literal object: the driver
+	 * reads it again before each build, and running a program for it is the product
+	 * CLI's job.
+	 */
 	readonly config?: string;
 	/** A fixture entry object linked with the compiled program and runtime pack. */
 	readonly entryObject?: Uint8Array;
@@ -950,11 +956,10 @@ export async function build(
 					: configPath;
 			if (state.bytes === null)
 				throw new BuildConfigError(`config file not found: ${configPath}`);
-			const { parseBuildConfig } = await import("../build-config.ts");
-			const { engine } = parseBuildConfig(
+			const { readLiteralBuildConfig } = await import("../build-config.ts");
+			const { engine } = readLiteralBuildConfig(
 				new TextDecoder().decode(state.bytes),
 				configPath,
-				stripCompactTypes,
 			);
 			options = {
 				...request,
@@ -2742,6 +2747,11 @@ class BuildRun {
 		}
 
 		if (this.#c.options.ffi?.modules.has(at.specifier)) return at.specifier;
+		if (at.specifier === HELPER_MODULE)
+			return moduleId(
+				this.#rootDirectory,
+				fileURLToPath(new URL("../definition-program/helpers.ts", import.meta.url)),
+			);
 		if (!at.specifier.startsWith("./") && !at.specifier.startsWith("../")) {
 			let message = `cannot find module ${JSON.stringify(at.specifier)}`;
 			try {

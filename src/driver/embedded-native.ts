@@ -13,12 +13,14 @@ export const embeddedCompilerIdentity: string | undefined = compilerIdentity;
 
 /**
  * The library sources the driver compiles into programs: the platform source modules,
- * the pool worker and the source-based `node:` modules, with the package.json files
- * that set their module type. A new library source directory belongs here too.
+ * the pool worker, the source-based `node:` modules and what a definition program adds
+ * to a build config, with the package.json files that set their module type. A new
+ * library source directory belongs here too.
  */
 const librarySources = embedDirectory("..", {
 	include: [
 		"assets/**",
+		"definition-program/**",
 		"fs/**",
 		"http/**",
 		"http2/**",

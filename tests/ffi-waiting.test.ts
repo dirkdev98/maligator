@@ -3,11 +3,11 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-import { stripDefinitionTypes } from "../src/definition-module.ts";
 import { planBindings } from "../src/ffi/binding-plan.ts";
 import { extractCModel } from "../src/ffi/c-extract.ts";
 import type { CModel } from "../src/ffi/c-model.ts";
 import { loadLibraryContract } from "../src/ffi/contract.ts";
+import { literalDefinitionHost } from "./helpers/definition-host.ts";
 
 describe("waiting callback contracts", () => {
 	let model: CModel;
@@ -41,7 +41,7 @@ describe("waiting callback contracts", () => {
 			).toThrow("a queued callback returns nothing");
 		},
 	);
-	it("requires a retained callback for foreign-thread waiting", () => {
+	it("requires a retained callback for foreign-thread waiting", async () => {
 		const directory = mkdtempSync(path.join(os.tmpdir(), "mal-ffi-waiting-facts-"));
 		try {
 			writeFileSync(
@@ -55,14 +55,13 @@ describe("waiting callback contracts", () => {
 					},
 				})};\n`,
 			);
-			expect(() =>
+			await expect(
 				loadLibraryContract(
 					"waiting",
 					{ contract: "waiting.ffi.ts" },
-					directory,
-					stripDefinitionTypes,
+					literalDefinitionHost(directory),
 				),
-			).toThrow("on a callback the library keeps");
+			).rejects.toThrow("on a callback the library keeps");
 		} finally {
 			rmSync(directory, { recursive: true, force: true });
 		}

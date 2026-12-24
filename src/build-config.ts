@@ -9,22 +9,23 @@ import * as path from "node:path";
 import { BuildConfigError } from "./build-config-error.ts";
 import { normalizeNativeFeatures } from "./build-flags.ts";
 import type { NativeFeatureSpec, NativeHostFeatures } from "./build-flags.ts";
-import type { BuildConfigTypeStripper, Leaf, ObjectSchema } from "./definition-module.ts";
+import type { DefinitionKind, Leaf, ObjectSchema } from "./definition-module.ts";
 import {
 	booleanLeaf,
-	evaluateDefinitionModule,
 	expect,
+	loadDefinition,
+	readLiteralDefinition,
 	stringArrayLeaf,
 	stringLeaf,
 	stringRecordLeaf,
-	stripDefinitionTypes,
 	validateDefinition,
 } from "./definition-module.ts";
+import type { DefinitionHost } from "./definition-program.ts";
 import { ffiLibrariesLeaf } from "./ffi/contract.ts";
 import type { MaligatorBuildConfig } from "./public-api.d.ts";
 
 export type { MaligatorBuildConfig } from "./public-api.d.ts";
-export type { BuildConfigTypeStripper } from "./definition-module.ts";
+export type { DefinitionHost } from "./definition-program.ts";
 export { BuildConfigError } from "./build-config-error.ts";
 
 /**
@@ -109,53 +110,71 @@ const CONFIG_SCHEMA: ObjectSchema = {
 };
 
 const DEFAULT_CONFIG_NAME = "maligator.build.ts";
+const CONFIG_KIND: DefinitionKind = { label: DEFAULT_CONFIG_NAME, helper: "defineBuild" };
+
+/** A resolved build config and what it was computed from. */
+export interface LoadedBuildConfig {
+	readonly config: ResolvedBuildConfig;
+	/**
+	 * The config file and every file its value was compiled from, empty without a
+	 * config; a watch loads the config again when one changes. Files the config opens
+	 * while it runs are not among them.
+	 */
+	readonly files: ReadonlyArray<string>;
+}
 
 /**
- * Load and resolve the build config. With `configPath`, that file must exist;
- * otherwise `maligator.build.ts` in `cwd` is used if present. When no config
- * exists at all, the product defaults apply (eval OFF). Throws
- * {@link BuildConfigError} on a missing explicit path, invalid source, an unknown
- * key, or a wrong value type.
+ * Load and resolve the build config, the one way every command does. With
+ * `configPath`, that file must exist; otherwise `maligator.build.ts` in the project
+ * root is used if present, and the product defaults apply without one. A config that
+ * is not one literal object runs as a program on every call (see `loadDefinition`).
+ * Throws `BuildConfigError` on a missing explicit path, a failed or invalid
+ * definition, an unknown key, or a wrong value type.
  */
-export function loadBuildConfig(
-	configPath?: string,
-	cwd: string = process.cwd(),
-	stripTypes: BuildConfigTypeStripper = stripDefinitionTypes,
-): ResolvedBuildConfig {
+export async function loadBuildConfig(
+	configPath: string | undefined,
+	host: DefinitionHost,
+): Promise<LoadedBuildConfig> {
 	let resolvedPath: string | undefined;
 	if (configPath !== undefined) {
-		resolvedPath = path.resolve(cwd, configPath);
+		resolvedPath = path.resolve(host.projectRoot, configPath);
 		if (!existsSync(resolvedPath)) {
 			throw new BuildConfigError(`config file not found: ${resolvedPath}`);
 		}
 	} else {
-		const candidate = path.join(cwd, DEFAULT_CONFIG_NAME);
+		const candidate = path.join(host.projectRoot, DEFAULT_CONFIG_NAME);
 		if (existsSync(candidate)) {
 			resolvedPath = candidate;
 		}
 	}
 
 	if (resolvedPath === undefined) {
-		return resolveBuildConfig({});
+		return { config: resolveBuildConfig({}), files: [] };
 	}
 
-	return parseBuildConfig(readFileSync(resolvedPath, "utf-8"), resolvedPath, stripTypes);
+	const { value, files } = await loadDefinition(resolvedPath, CONFIG_KIND, host);
+	return { config: resolveConfigValue(value), files };
 }
 
-/** Resolve the configuration from the exact bytes a build observed. */
-export function parseBuildConfig(
+/**
+ * Resolve a config that is one literal object from the exact bytes a build observed.
+ * The internal driver reads it again before each build, without a program to run.
+ */
+export function readLiteralBuildConfig(
 	source: string,
 	file: string,
-	stripTypes: BuildConfigTypeStripper = stripDefinitionTypes,
 ): ResolvedBuildConfig {
-	const parsed = evaluateDefinitionModule(
-		source,
-		file,
-		{ label: DEFAULT_CONFIG_NAME, helper: "defineBuild", noun: "configuration" },
-		stripTypes,
-	);
-	validateDefinition(parsed, CONFIG_SCHEMA, DEFAULT_CONFIG_NAME);
-	const config = resolveBuildConfig(parsed as MaligatorBuildConfig);
+	const literal = readLiteralDefinition(source, file, CONFIG_KIND.helper);
+	if (literal === undefined)
+		throw new BuildConfigError(
+			`${file}: the driver reads only a config that is one literal object; the maligator CLI runs any other`,
+		);
+	return resolveConfigValue(literal.value);
+}
+
+function resolveConfigValue(value: unknown): ResolvedBuildConfig {
+	validateDefinition(value, CONFIG_SCHEMA, DEFAULT_CONFIG_NAME);
+	const config = resolveBuildConfig(value as MaligatorBuildConfig);
 
 	// Reject unknown engine.intl.features service names (typo protection).
 	for (const name of config.engine.intl.features) {

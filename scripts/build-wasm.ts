@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { loadBuildConfig, resolveBuildConfig } from "../src/build-config.ts";
+import { developmentInstallation } from "../src/installation-node.ts";
 import { requireWasmToolchain } from "../src/toolchain.ts";
 import { buildWasmEngine, probeWasmToolchain } from "../src/wasm-build.ts";
 
@@ -35,7 +36,15 @@ if (values.help === true) {
 						intl: { enabled: false },
 					},
 				})
-			: loadBuildConfig(values.config);
+			: (
+					await loadBuildConfig(values.config, {
+						projectRoot: process.cwd(),
+						runtimePack: developmentInstallation(path.join(import.meta.dirname, "../src"))
+							.runtimePack,
+						environment: process.env,
+						report: (line) => process.stderr.write(`${line}\n`),
+					})
+				).config;
 	const entry = values.entry ?? config.entry;
 	if (entry === undefined) {
 		throw new Error("wasm:build needs --entry or an entry in the build config");

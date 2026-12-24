@@ -4,7 +4,7 @@ import { artifactDigest, artifactIdentity } from "../artifact-store.ts";
 import { BuildConfigError } from "../build-config-error.ts";
 import type { FfiModule, ResolvedBuildConfig } from "../build-config-values.ts";
 import { platformCcFlags } from "../build-flags.ts";
-import type { BuildConfigTypeStripper } from "../definition-module.ts";
+import type { DefinitionHost } from "../definition-program.ts";
 import type { ToolExecutable } from "../toolchain.ts";
 import { planBindings } from "./binding-plan.ts";
 import type { BindingPlan } from "./binding-plan.ts";
@@ -46,7 +46,8 @@ export interface PreparedLibrary {
 
 export interface LibraryPreparation {
 	readonly projectRoot: string;
-	readonly stripTypes: BuildConfigTypeStripper;
+	/** Compiles and runs a contract that is not one literal object. */
+	readonly definitions: DefinitionHost;
 	/** The target's C compiler; header extraction needs clang or `zig cc`. */
 	readonly compiler: ToolExecutable;
 	readonly environment: NodeJS.ProcessEnv;
@@ -55,11 +56,11 @@ export interface LibraryPreparation {
 	readonly onDependencies?: CExtractionInput["onDependencies"];
 }
 
-export function prepareLibrary(
+export async function prepareLibrary(
 	config: ResolvedBuildConfig,
 	name: string,
 	preparation: LibraryPreparation,
-): PreparedLibrary {
+): Promise<PreparedLibrary> {
 	const entry = config.ffi[name];
 	if (entry === undefined) {
 		const configured = Object.keys(config.ffi);
@@ -68,12 +69,12 @@ export function prepareLibrary(
 		);
 	}
 	preparation.onDependencies?.([path.resolve(preparation.projectRoot, entry.contract)]);
-	const contract = loadLibraryContract(
+	const { contract, files } = await loadLibraryContract(
 		name,
 		entry,
-		preparation.projectRoot,
-		preparation.stripTypes,
+		preparation.definitions,
 	);
+	preparation.onDependencies?.(files);
 	preparation.onDependencies?.(
 		contract.find.flatMap((find) => [
 			...find.includeDirs,
@@ -155,13 +156,13 @@ export interface PreparedLibraries {
 	readonly identity: string;
 }
 
-export function prepareLibraries(
+export async function prepareLibraries(
 	config: ResolvedBuildConfig,
 	preparation: LibraryPreparation,
-): PreparedLibraries {
-	const prepared = Object.keys(config.ffi)
-		.sort()
-		.map((name) => prepareLibrary(config, name, preparation));
+): Promise<PreparedLibraries> {
+	const prepared: Array<PreparedLibrary> = [];
+	for (const name of Object.keys(config.ffi).sort())
+		prepared.push(await prepareLibrary(config, name, preparation));
 	// A shared C dependency can call a callback registered through another library.
 	const hasCallbacks = prepared.some((entry) => entry.plan.hasCallbacks);
 	const libraries = prepared.map((entry) => {

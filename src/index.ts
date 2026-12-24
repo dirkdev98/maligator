@@ -8,13 +8,9 @@ import { enableDriverCompileCache } from "./driver/compile-cache.ts";
 // cache covers every module a command reaches.
 enableDriverCompileCache();
 
-const [{ runCli }, { stripDefinitionTypes }, { cliInstallation }] = await Promise.all([
+const [{ runCli }, { cliInstallation }] = await Promise.all([
 	import("./cli-commands.ts"),
-	import("./definition-module.ts"),
 	import("#cli/installation"),
 ]);
 
-await runCli(process.argv.slice(2), {
-	stripTypes: stripDefinitionTypes,
-	installation: cliInstallation(),
-});
+await runCli(process.argv.slice(2), { installation: cliInstallation() });

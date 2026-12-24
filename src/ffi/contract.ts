@@ -1,20 +1,17 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import * as path from "node:path";
 import { BuildConfigError } from "../build-config-error.ts";
-import type {
-	BuildConfigTypeStripper,
-	Leaf,
-	ObjectSchema,
-} from "../definition-module.ts";
+import type { Leaf, ObjectSchema } from "../definition-module.ts";
 import {
 	SchemaViolation,
-	evaluateDefinitionModule,
 	expect,
 	expectKeys,
 	expectObject,
+	loadDefinition,
 	parseDefinitionModule,
 	validateDefinition,
 } from "../definition-module.ts";
+import type { DefinitionHost } from "../definition-program.ts";
 import type {
 	MaligatorFfiFind,
 	MaligatorFfiFunctionFacts,
@@ -928,23 +925,25 @@ export interface LibraryContract {
 /**
  * Load the contract a build config names for `name`. Contract paths resolve against
  * the project root; paths inside a contract resolve against the contract's directory.
+ * `files` lists what the contract's value was computed from.
  */
-export function loadLibraryContract(
+export async function loadLibraryContract(
 	name: string,
 	library: MaligatorFfiLibrary,
-	projectRoot: string,
-	stripTypes: BuildConfigTypeStripper,
-): LibraryContract {
-	const contractPath = path.resolve(projectRoot, library.contract);
-	const label = path.relative(projectRoot, contractPath) || contractPath;
+	host: DefinitionHost,
+): Promise<{
+	readonly contract: LibraryContract;
+	readonly files: ReadonlyArray<string>;
+}> {
+	const contractPath = path.resolve(host.projectRoot, library.contract);
+	const label = path.relative(host.projectRoot, contractPath) || contractPath;
 	if (!existsSync(contractPath)) {
 		throw new BuildConfigError(`ffi.${name}.contract: file not found: ${contractPath}`);
 	}
-	const value = evaluateDefinitionModule(
-		readFileSync(contractPath, "utf-8"),
+	const { value, files } = await loadDefinition(
 		contractPath,
-		{ label, helper: "defineLibrary", noun: "contract" },
-		stripTypes,
+		{ label, helper: "defineLibrary" },
+		host,
 	);
 	validateDefinition(value, CONTRACT_SCHEMA, label);
 	const contract = value as MaligatorLibraryContract;
@@ -953,7 +952,7 @@ export function loadLibraryContract(
 	}
 	const find =
 		library.find !== undefined
-			? [resolveFind(library.find, projectRoot)]
+			? [resolveFind(library.find, host.projectRoot)]
 			: (contract.find ?? []).map((entry) =>
 					resolveFind(entry, path.dirname(contractPath)),
 				);
@@ -963,15 +962,18 @@ export function loadLibraryContract(
 		);
 	}
 	return {
-		name,
-		path: contractPath,
-		headers: [...contract.headers],
-		facts: {
-			types: { ...contract.types },
-			functions: { ...contract.functions },
-			...(contract.globals === undefined ? {} : { globals: { ...contract.globals } }),
+		contract: {
+			name,
+			path: contractPath,
+			headers: [...contract.headers],
+			facts: {
+				types: { ...contract.types },
+				functions: { ...contract.functions },
+				...(contract.globals === undefined ? {} : { globals: { ...contract.globals } }),
+			},
+			find,
+			link: library.link,
 		},
-		find,
-		link: library.link,
+		files,
 	};
 }

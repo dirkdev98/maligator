@@ -1,4 +1,4 @@
-Keep build choices in `maligator.build.ts` at the project root. The CLI evaluates this trusted TypeScript on every invocation and rejects unknown or invalid fields.
+Keep build choices in `maligator.build.ts` at the project root. The CLI loads it once per command and rejects unknown or invalid fields.
 
 ## Create a configuration
 
@@ -11,7 +11,11 @@ export default defineBuild({
 });
 ```
 
-[defineBuild](/api/build#defineBuild) preserves the inferred type. Validation happens when the CLI loads the config. Ordinary variables, functions, conditions, and environment reads are allowed. The supported package import is `defineBuild`; do not import arbitrary helper modules into this file.
+[defineBuild](/api/build#defineBuild) preserves the inferred type. Validation happens when the CLI loads the config. The CLI provides `@maligator/cli` itself, so the import works whether or not the package is installed in the project.
+
+A config that is one literal object, with at most the `defineBuild` import, is read without running anything. Any other config is an ordinary module: it may compute values, read the environment and import other files and packages. The CLI compiles it for this machine with fixed settings, then runs it once per command in the project root. An unchanged config and unchanged imports are not compiled again. What the config prints goes to standard error, so standard output stays with the application. A thrown error is reported with its message and its place in the config.
+
+The value must be plain data: objects, arrays, strings, finite numbers, booleans and `null`. A function, a class instance or another value that has no JSON form is rejected with its path. Under `maligator dev`, editing the config or a file it imports reloads it; a file the config reads while it runs, such as with `readFileSync`, does not.
 
 ```shell
 maligator run

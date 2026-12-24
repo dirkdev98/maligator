@@ -3,7 +3,6 @@ import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { loadBuildConfig } from "../../src/build-config.ts";
-import { stripDefinitionTypes } from "../../src/definition-module.ts";
 import { build as driverBuild } from "../../src/driver/build.ts";
 import { FFI_NATIVE_LINK_REQUIRED } from "../../src/ffi/module-contract.ts";
 import { prepareNativeFfi } from "../../src/ffi/native.ts";
@@ -136,14 +135,21 @@ describe.skipIf(!buildsNative)("FFI executable publication", () => {
 		async () => {
 			const { root, configure } = readingsProject();
 			configure(["first.c"]);
-			const ffi = await prepareNativeFfi(
-				loadBuildConfig(undefined, root),
-				root,
-				developmentInstallation(path.resolve(import.meta.dirname, "../../src"))
-					.runtimeDirectory,
-				pack,
-				stripDefinitionTypes,
+			const installation = developmentInstallation(
+				path.resolve(import.meta.dirname, "../../src"),
+			);
+			const host = {
+				projectRoot: root,
+				runtimePack: installation.runtimePack,
 				environment,
+				report: () => {},
+			};
+			const { config } = await loadBuildConfig(undefined, host);
+			const ffi = await prepareNativeFfi(
+				config,
+				host,
+				installation.runtimeDirectory,
+				pack,
 			);
 			if (ffi === undefined) throw new Error("expected a prepared C library");
 			const output = path.join(root, "readings.image");

@@ -1,4 +1,4 @@
-Import `defineBuild` from `@maligator/cli` in a trusted `maligator.build.ts`. These types describe build choices; the CLI validates the resulting value when loading configuration.
+Import `defineBuild` from `@maligator/cli` in `maligator.build.ts`. These types describe build choices; the CLI validates the resulting value when loading configuration. See [build configuration](/guides/build-configuration) for how the CLI loads a config that computes its value.
 
 ```typescript maligator.build.ts
 import { defineBuild } from "@maligator/cli";

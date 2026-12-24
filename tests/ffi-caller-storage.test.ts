@@ -3,7 +3,6 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-import { stripDefinitionTypes } from "../src/definition-module.ts";
 import { planBindings } from "../src/ffi/binding-plan.ts";
 import { generateBindingUnit } from "../src/ffi/binding-unit.ts";
 import { extractCModel } from "../src/ffi/c-extract.ts";
@@ -11,6 +10,7 @@ import type { CModel } from "../src/ffi/c-model.ts";
 import { loadLibraryContract } from "../src/ffi/contract.ts";
 import { generateDeclarations } from "../src/ffi/declarations.ts";
 import type { MaligatorFfiHandle } from "../src/public-api.d.ts";
+import { literalDefinitionHost } from "./helpers/definition-host.ts";
 
 describe("caller storage contracts", () => {
 	let model: CModel;
@@ -18,21 +18,20 @@ describe("caller storage contracts", () => {
 		{ initializes: { param: 1 } },
 		{ initializes: { param: "state", success: "call()" } },
 		{ initializes: { param: "state" }, variants: {} },
-	])("rejects malformed initialization facts %j", (facts) => {
+	])("rejects malformed initialization facts %j", async (facts) => {
 		const directory = mkdtempSync(path.join(tmpdir(), "mal-init-facts-"));
 		try {
 			writeFileSync(
 				path.join(directory, "state.ffi.ts"),
 				`export default ${JSON.stringify({ headers: ["state.h"], functions: { caller_state_init: facts } })};\n`,
 			);
-			expect(() =>
+			await expect(
 				loadLibraryContract(
 					"state",
 					{ contract: "state.ffi.ts" },
-					directory,
-					stripDefinitionTypes,
+					literalDefinitionHost(directory),
 				),
-			).toThrow("initializes");
+			).rejects.toThrow("initializes");
 		} finally {
 			rmSync(directory, { recursive: true, force: true });
 		}
@@ -41,21 +40,20 @@ describe("caller storage contracts", () => {
 		{ storage: "caller", trailing: 2 },
 		{ storage: "caller", trailing: "tail.member" },
 		{ trailing: "tail" },
-	])("rejects malformed trailing storage facts %j", (handle) => {
+	])("rejects malformed trailing storage facts %j", async (handle) => {
 		const directory = mkdtempSync(path.join(tmpdir(), "mal-trailing-facts-"));
 		try {
 			writeFileSync(
 				path.join(directory, "state.ffi.ts"),
 				`export default ${JSON.stringify({ headers: ["state.h"], types: { VariableState: { handle } } })};\n`,
 			);
-			expect(() =>
+			await expect(
 				loadLibraryContract(
 					"state",
 					{ contract: "state.ffi.ts" },
-					directory,
-					stripDefinitionTypes,
+					literalDefinitionHost(directory),
 				),
-			).toThrow("trailing");
+			).rejects.toThrow("trailing");
 		} finally {
 			rmSync(directory, { recursive: true, force: true });
 		}
@@ -69,21 +67,20 @@ describe("caller storage contracts", () => {
 			trailing: "tail",
 			layout: { size: "size", alignment: "alignment" },
 		},
-	])("rejects malformed queried layouts %j", (handle) => {
+	])("rejects malformed queried layouts %j", async (handle) => {
 		const directory = mkdtempSync(path.join(tmpdir(), "mal-layout-facts-"));
 		try {
 			writeFileSync(
 				path.join(directory, "state.ffi.ts"),
 				`export default ${JSON.stringify({ headers: ["state.h"], types: { IncompleteState: { handle } } })};\n`,
 			);
-			expect(() =>
+			await expect(
 				loadLibraryContract(
 					"state",
 					{ contract: "state.ffi.ts" },
-					directory,
-					stripDefinitionTypes,
+					literalDefinitionHost(directory),
 				),
-			).toThrow("layout");
+			).rejects.toThrow("layout");
 		} finally {
 			rmSync(directory, { recursive: true, force: true });
 		}

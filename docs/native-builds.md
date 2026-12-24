@@ -267,6 +267,7 @@ Maligator keeps reusable inputs separate from project outputs:
 <user-cache>/maligator/v1/zig/global/                    Zig's shared runtime and libraries
 <project>/.cache/mal-build/production/                   executables `build` and `run` link
 <project>/.cache/mal-build/development/                  executables `dev` links
+<project>/.cache/mal-build/definitions/                  programs of configs and contracts that compute their value
 ```
 
 The user cache follows the platform convention (`~/Library/Caches` on macOS,

@@ -4,14 +4,14 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../src/build-config-values.ts";
-import { stripDefinitionTypes } from "../src/definition-module.ts";
 import { prepareLibraries } from "../src/ffi/library.ts";
 import { requireToolchain, toolArguments } from "../src/toolchain.ts";
+import { literalDefinitionHost } from "./helpers/definition-host.ts";
 
 describe("native library preparation identity", () => {
 	it.each(["static", "shared"] as const)(
 		"invalidates a replaced %s library at the same path",
-		(link) => {
+		async (link) => {
 			const { cc, ar } = requireToolchain({ needsCxx: false }).tools;
 			const compiler = cc.path;
 			const directory = mkdtempSync(path.join(os.tmpdir(), "mal-ffi-library-"));
@@ -59,7 +59,7 @@ describe("native library preparation identity", () => {
 				});
 				const preparation = {
 					projectRoot: directory,
-					stripTypes: stripDefinitionTypes,
+					definitions: literalDefinitionHost(directory),
 					compiler: {
 						path: compiler,
 						version: cc.version,
@@ -69,11 +69,13 @@ describe("native library preparation identity", () => {
 					cross: false,
 				};
 				replace(1);
-				const before = prepareLibraries(config, preparation);
+				const before = await prepareLibraries(config, preparation);
 				expect(before.dependencies).toContain(library);
-				expect(prepareLibraries(config, preparation).identity).toBe(before.identity);
+				expect((await prepareLibraries(config, preparation)).identity).toBe(
+					before.identity,
+				);
 				replace(2);
-				const after = prepareLibraries(config, preparation);
+				const after = await prepareLibraries(config, preparation);
 				expect(after.modules).toEqual(before.modules);
 				expect(after.identity).not.toBe(before.identity);
 			} finally {

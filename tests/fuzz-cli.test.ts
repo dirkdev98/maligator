@@ -25,6 +25,7 @@ import { classify, compare, FuzzDeadlineError } from "../scripts/fuzz/runner.ts"
 import type { CaseResult } from "../scripts/fuzz/runner.ts";
 import { shrink } from "../scripts/fuzz/shrink.ts";
 import { loadBuildConfig } from "../src/build-config.ts";
+import { literalDefinitionHost } from "./helpers/definition-host.ts";
 
 function* generatedCases(limit = 1024) {
 	for (let i = 1; i <= limit; i++) {
@@ -269,7 +270,7 @@ it("compares plain times across midnight after changing the duration", () => {
 	}
 });
 
-it("exports a reduced eval and Intl program with the policy needed to build it", () => {
+it("exports a reduced eval and Intl program with the policy needed to build it", async () => {
 	const { seed, program: original } = findCase(
 		"number-format",
 		"formatter.format(evaluated())",
@@ -289,7 +290,9 @@ it("exports a reduced eval and Intl program with the policy needed to build it",
 			"--directory",
 			directory,
 		]);
-		expect(loadBuildConfig(undefined, directory).engine).toMatchObject({
+		expect(
+			(await loadBuildConfig(undefined, literalDefinitionHost(directory))).config.engine,
+		).toMatchObject({
 			primordials: "mutable",
 			eval: true,
 			intl: { enabled: true },

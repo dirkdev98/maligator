@@ -13,9 +13,14 @@ import {
 } from "../src/build-config.ts";
 import type { MaligatorBuildConfig } from "../src/build-config.ts";
 import { normalizeNativeFeatures } from "../src/build-flags.ts";
+import { literalDefinitionHost } from "./helpers/definition-host.ts";
 
 function tmpdir(): string {
 	return mkdtempSync(path.join(os.tmpdir(), "mal-cfg-"));
+}
+
+async function load(dir: string, configPath?: string) {
+	return (await loadBuildConfig(configPath, literalDefinitionHost(dir))).config;
 }
 
 function writeConfig(dir: string, contents: string): void {
@@ -70,57 +75,70 @@ describe("resolveBuildConfig defaults", () => {
 });
 
 describe("loadBuildConfig", () => {
-	it("returns defaults (eval OFF) when no config file is present", () => {
-		expect(loadBuildConfig(undefined, tmpdir()).engine.eval).toBe(false);
+	it("returns defaults (eval OFF) when no config file is present", async () => {
+		expect((await load(tmpdir())).engine.eval).toBe(false);
 	});
 
-	it("reads maligator.build.ts from cwd", () => {
+	it("reads a literal config wrapped in the helper without compiling it", async () => {
+		const dir = tmpdir();
+		const file = path.join(dir, "maligator.build.ts");
+		writeFileSync(
+			file,
+			`import { defineBuild } from "@maligator/cli";
+import type { MaligatorBuildConfig } from "@maligator/cli";
+export default defineBuild({ entry: "src/main.ts", engine: { regexp: false } } satisfies MaligatorBuildConfig);
+`,
+		);
+		expect(await loadBuildConfig(undefined, literalDefinitionHost(dir))).toMatchObject({
+			config: { entry: "src/main.ts", engine: { regexp: false } },
+			files: [file],
+		});
+	});
+
+	it("reads maligator.build.ts from cwd", async () => {
 		const dir = tmpdir();
 		writeConfig(dir, JSON.stringify({ engine: { eval: true } }));
-		expect(loadBuildConfig(undefined, dir).engine.eval).toBe(true);
+		expect((await load(dir)).engine.eval).toBe(true);
 	});
 
-	it("accepts exact module aliases", () => {
+	it("accepts exact module aliases", async () => {
 		const dir = tmpdir();
 		writeConfig(
 			dir,
 			JSON.stringify({ modules: { aliases: { "package-entry": "./src/pure.ts" } } }),
 		);
-		expect(loadBuildConfig(undefined, dir).modules.aliases).toEqual({
+		expect((await load(dir)).modules.aliases).toEqual({
 			"package-entry": "./src/pure.ts",
 		});
 	});
 
-	it("accepts module export conditions", () => {
+	it("accepts module export conditions", async () => {
 		const dir = tmpdir();
 		writeConfig(
 			dir,
 			JSON.stringify({ modules: { conditions: ["maligator", "worker"] } }),
 		);
-		expect(loadBuildConfig(undefined, dir).modules.conditions).toEqual([
-			"maligator",
-			"worker",
-		]);
+		expect((await load(dir)).modules.conditions).toEqual(["maligator", "worker"]);
 	});
 
 	it.each(["import", "require", "default", ""])(
 		"rejects the module export condition %j",
-		(condition) => {
+		async (condition) => {
 			const dir = tmpdir();
 			writeConfig(dir, JSON.stringify({ modules: { conditions: [condition] } }));
-			expect(() => loadBuildConfig(undefined, dir)).toThrow(/modules\.conditions/);
+			await expect(load(dir)).rejects.toThrow(/modules\.conditions/);
 		},
 	);
 
-	it("rejects malformed module aliases", () => {
+	it("rejects malformed module aliases", async () => {
 		const dir = tmpdir();
 		writeConfig(dir, JSON.stringify({ modules: { aliases: { package: "" } } }));
-		expect(() => loadBuildConfig(undefined, dir)).toThrow(
+		await expect(load(dir)).rejects.toThrow(
 			/modules\.aliases.*record of non-empty string replacements/,
 		);
 	});
 
-	it("accepts C libraries with discovery overrides", () => {
+	it("accepts C libraries with discovery overrides", async () => {
 		const dir = tmpdir();
 		const ffi = {
 			raylib: {
@@ -130,86 +148,78 @@ describe("loadBuildConfig", () => {
 			},
 		};
 		writeConfig(dir, JSON.stringify({ ffi }));
-		expect(loadBuildConfig(undefined, dir).ffi).toEqual(ffi);
+		expect((await load(dir)).ffi).toEqual(ffi);
 	});
 
-	it("rejects C library names, discovery, and link modes it cannot use", () => {
+	it("rejects C library names, discovery, and link modes it cannot use", async () => {
 		const dir = tmpdir();
-		const rejects = (ffi: unknown, message: RegExp): void => {
+		const rejects = async (ffi: unknown, message: RegExp) => {
 			writeConfig(dir, JSON.stringify({ ffi }));
-			expect(() => loadBuildConfig(undefined, dir)).toThrow(message);
+			await expect(load(dir)).rejects.toThrow(message);
 		};
-		rejects(
+		await rejects(
 			{ "ray-lib": { contract: "a.ts" } },
 			/'ffi\.ray-lib' must be named by lowercase/,
 		);
-		rejects(
+		await rejects(
 			{ raylib: { contract: "a.ts", find: {} } },
 			/'ffi\.raylib\.find' must name pkgConfig/,
 		);
-		rejects(
+		await rejects(
 			{ raylib: { contract: "a.ts", find: { pkgConfig: "raylib", static: true } } },
 			/unknown key 'ffi\.raylib\.find\.static'/,
 		);
-		rejects(
+		await rejects(
 			{ raylib: { contract: "a.ts", link: "dynamic" } },
 			/'ffi\.raylib\.link' must be "static" or "shared"/,
 		);
 	});
 
-	it("throws when an explicit --config path is missing", () => {
-		expect(() => loadBuildConfig("nope.json", tmpdir())).toThrow(BuildConfigError);
+	it("throws when an explicit --config path is missing", async () => {
+		await expect(load(tmpdir(), "nope.json")).rejects.toThrow(BuildConfigError);
 	});
 
-	it("hard-errors on an unknown key", () => {
+	it("hard-errors on an unknown key", async () => {
 		const dir = tmpdir();
 		writeConfig(dir, JSON.stringify({ engine: { evel: true } }));
-		expect(() => loadBuildConfig(undefined, dir)).toThrow(/unknown key 'engine\.evel'/);
+		await expect(load(dir)).rejects.toThrow(/unknown key 'engine\.evel'/);
 	});
 
-	it("hard-errors on a wrong value type", () => {
+	it("hard-errors on a wrong value type", async () => {
 		const dir = tmpdir();
 		writeConfig(dir, JSON.stringify({ engine: { eval: "yes" } }));
-		expect(() => loadBuildConfig(undefined, dir)).toThrow(
+		await expect(load(dir)).rejects.toThrow(
 			/'engine\.eval' must be a boolean or "compile-check"/,
 		);
 	});
 
-	it("rejects an unknown primordial policy", () => {
+	it("rejects an unknown primordial policy", async () => {
 		const dir = tmpdir();
 		writeConfig(dir, JSON.stringify({ engine: { primordials: "frozen" } }));
-		expect(() => loadBuildConfig(undefined, dir)).toThrow(
+		await expect(load(dir)).rejects.toThrow(
 			/'engine\.primordials' must be "locked" or "mutable"/,
 		);
 	});
 
-	it("hard-errors on invalid JSON", () => {
-		const dir = tmpdir();
-		writeConfig(dir, "{ not valid TypeScript");
-		expect(() => loadBuildConfig(undefined, dir)).toThrow(BuildConfigError);
-	});
-
-	it("hard-errors on locale subsetting (not yet supported)", () => {
+	it("hard-errors on locale subsetting (not yet supported)", async () => {
 		const dir = tmpdir();
 		writeConfig(
 			dir,
 			JSON.stringify({ engine: { intl: { enabled: true, languages: ["en"] } } }),
 		);
-		expect(() => loadBuildConfig(undefined, dir)).toThrow(
-			/locale subsetting.*not yet supported/,
-		);
+		await expect(load(dir)).rejects.toThrow(/locale subsetting.*not yet supported/);
 	});
 
-	it("allows languages when Intl is disabled (irrelevant, no error)", () => {
+	it("allows languages when Intl is disabled (irrelevant, no error)", async () => {
 		const dir = tmpdir();
 		writeConfig(
 			dir,
 			JSON.stringify({ engine: { intl: { enabled: false, languages: ["en"] } } }),
 		);
-		expect(loadBuildConfig(undefined, dir).engine.intl.enabled).toBe(false);
+		expect((await load(dir)).engine.intl.enabled).toBe(false);
 	});
 
-	it("hard-errors on an unknown intl.features service name", () => {
+	it("hard-errors on an unknown intl.features service name", async () => {
 		const dir = tmpdir();
 		writeConfig(
 			dir,
@@ -217,10 +227,10 @@ describe("loadBuildConfig", () => {
 				engine: { intl: { enabled: true, features: ["collator", "bogus"] } },
 			}),
 		);
-		expect(() => loadBuildConfig(undefined, dir)).toThrow(/unknown service 'bogus'/);
+		await expect(load(dir)).rejects.toThrow(/unknown service 'bogus'/);
 	});
 
-	it("accepts a valid intl.features subset", () => {
+	it("accepts a valid intl.features subset", async () => {
 		const dir = tmpdir();
 		writeConfig(
 			dir,
@@ -228,61 +238,7 @@ describe("loadBuildConfig", () => {
 				engine: { intl: { enabled: true, features: ["number-format"] } },
 			}),
 		);
-		expect(loadBuildConfig(undefined, dir).engine.intl.features).toEqual([
-			"number-format",
-		]);
-	});
-
-	it("evaluates ordinary TypeScript configuration logic", () => {
-		const dir = tmpdir();
-		writeFileSync(
-			path.join(dir, "maligator.build.ts"),
-			`import { defineBuild } from "@maligator/cli";
-const enabled: boolean = [1, 2, 3].length === 3;
-function entry(): string { return "src/main.ts"; }
-export default defineBuild({ entry: entry(), engine: { eval: enabled } });
-`,
-		);
-		const config = loadBuildConfig(undefined, dir);
-		expect(config.entry).toBe("src/main.ts");
-		expect(config.engine.eval).toBe(true);
-	});
-
-	it("requires a default export", () => {
-		const dir = tmpdir();
-		writeFileSync(path.join(dir, "maligator.build.ts"), "const config = {};\n");
-		expect(() => loadBuildConfig(undefined, dir)).toThrow(/missing default export/);
-	});
-
-	it("accepts the legacy maligator module spelling", () => {
-		const dir = tmpdir();
-		writeFileSync(
-			path.join(dir, "maligator.build.ts"),
-			`import { defineBuild } from "maligator";\nexport default defineBuild({ entry: "legacy.ts" });\n`,
-		);
-		expect(loadBuildConfig(undefined, dir).entry).toBe("legacy.ts");
-	});
-
-	it("rejects imports other than defineBuild from @maligator/cli", () => {
-		const dir = tmpdir();
-		writeFileSync(
-			path.join(dir, "maligator.build.ts"),
-			`import { readFileSync } from "node:fs";\nexport default {};\n`,
-		);
-		expect(() => loadBuildConfig(undefined, dir)).toThrow(/only.*defineBuild.*supported/);
-	});
-
-	it("preserves config source lines in evaluation errors", () => {
-		const dir = tmpdir();
-		writeFileSync(
-			path.join(dir, "maligator.build.ts"),
-			`import { defineBuild } from "@maligator/cli";
-const message = "broken";
-throw new Error(message);
-export default defineBuild({});
-`,
-		);
-		expect(() => loadBuildConfig(undefined, dir)).toThrow(/maligator\.build\.ts:3/);
+		expect((await load(dir)).engine.intl.features).toEqual(["number-format"]);
 	});
 });
 

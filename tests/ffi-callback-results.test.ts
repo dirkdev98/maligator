@@ -3,13 +3,13 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-import { stripDefinitionTypes } from "../src/definition-module.ts";
 import { planBindings } from "../src/ffi/binding-plan.ts";
 import { extractCModel } from "../src/ffi/c-extract.ts";
 import type { CModel } from "../src/ffi/c-model.ts";
 import { loadLibraryContract } from "../src/ffi/contract.ts";
 import { generateDeclarations } from "../src/ffi/declarations.ts";
 import resultContract from "./fixtures/ffi-callback-results/results.ffi.ts";
+import { literalDefinitionHost } from "./helpers/definition-host.ts";
 
 describe("callback pointer result contracts", () => {
 	let model: CModel;
@@ -194,21 +194,20 @@ describe("callback pointer result contracts", () => {
 		{ lifetime: "call", string: true, bytes: { length: "1" } },
 		{ lifetime: "forever", string: true },
 		{ string: true },
-	])("rejects incomplete or conflicting pointer result facts %j", (returns) => {
+	])("rejects incomplete or conflicting pointer result facts %j", async (returns) => {
 		const directory = mkdtempSync(path.join(os.tmpdir(), "mal-pointer-result-facts-"));
 		try {
 			writeFileSync(
 				path.join(directory, "results.ffi.ts"),
 				`export default ${JSON.stringify({ headers: ["results.h"], find: [{ libraries: ["results"] }], functions: { result_text: { params: { callback: { callback: { data: "data", returns } } } } } })};\n`,
 			);
-			expect(() =>
+			await expect(
 				loadLibraryContract(
 					"results",
 					{ contract: "results.ffi.ts" },
-					directory,
-					stripDefinitionTypes,
+					literalDefinitionHost(directory),
 				),
-			).toThrow("callback.returns");
+			).rejects.toThrow("callback.returns");
 		} finally {
 			rmSync(directory, { recursive: true, force: true });
 		}

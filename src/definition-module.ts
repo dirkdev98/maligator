@@ -1,10 +1,10 @@
+import { readFileSync } from "node:fs";
 import { parseModule } from "meriyah";
 import type { ESTree } from "meriyah";
 import { BuildConfigError } from "./build-config-error.ts";
-import {
-	defineBuild as defineBuildIdentity,
-	defineLibrary as defineLibraryIdentity,
-} from "./build.ts";
+import { HELPER_MODULE } from "./build-config-values.ts";
+import { stripCompactTypes } from "./compiler/compact-type-strip.ts";
+import type { DefinitionHost, LoadedDefinition } from "./definition-program.ts";
 
 /**
  * A schema node: the allowed keys at this level and, per key, either a leaf value
@@ -112,8 +112,6 @@ export function validateDefinition(
 	}
 }
 
-export type BuildConfigTypeStripper = (source: string, filePath: string) => string;
-
 export { stripCompactTypes as stripDefinitionTypes } from "./compiler/compact-type-strip.ts";
 
 /** Parse a definition module with the early errors a module body must satisfy. */
@@ -126,72 +124,21 @@ export function parseDefinitionModule(source: string): ESTree.Program {
 	});
 }
 
-/** The kind of trusted definition module, which fixes its one importable helper. */
+/** The kind of definition module, which fixes the helper it may wrap its value in. */
 export interface DefinitionKind {
 	/** Diagnostic prefix, such as `maligator.build.ts`. */
 	readonly label: string;
 	readonly helper: "defineBuild" | "defineLibrary";
-	/** What the default export holds, for diagnostics. */
-	readonly noun: string;
-}
-
-function sourceOffset(
-	source: string,
-	location: { line: number; column: number },
-): number {
-	let line = 1;
-	let offset = 0;
-	while (line < location.line) {
-		const newline = source.indexOf("\n", offset);
-		if (newline < 0) {
-			return source.length;
-		}
-		offset = newline + 1;
-		line++;
-	}
-	return offset + location.column;
-}
-
-function overwritePreservingLines(
-	output: Array<string>,
-	start: number,
-	end: number,
-	label: string,
-	replacement = "",
-): void {
-	let replacementIndex = 0;
-	for (let index = start; index < end; index++) {
-		if (output[index] === "\n" || output[index] === "\r") {
-			continue;
-		}
-		output[index] = replacement[replacementIndex++] ?? " ";
-	}
-	if (replacementIndex < replacement.length) {
-		throw new BuildConfigError(`${label}: unsupported default export layout`);
-	}
-}
-
-function statementRange(
-	source: string,
-	statement: ESTree.Node,
-	label: string,
-): { start: number; end: number } {
-	if (statement.loc === undefined || statement.loc === null) {
-		throw new BuildConfigError(`${label}: parser omitted source locations`);
-	}
-	return {
-		start: sourceOffset(source, statement.loc.start),
-		end: sourceOffset(source, statement.loc.end),
-	};
 }
 
 /**
- * The value of a definition expression built only from literals, or undefined
- * when evaluating it could run code or depend on bindings.
+ * The value of a definition expression built only from literals and a call of the
+ * imported `helper`, or undefined when evaluating it could run code or depend on
+ * other bindings.
  */
 function definitionData(
 	node: ESTree.Node,
-	helper: string,
+	helper: string | undefined,
 ): { value: unknown } | undefined {
 	switch (node.type) {
 		case "Literal":
@@ -250,7 +197,8 @@ function definitionData(
 		case "CallExpression": {
 			// meriyah types CallExpression.callee as `any`.
 			const callee = node.callee as ESTree.Node;
-			return callee.type === "Identifier" &&
+			return helper !== undefined &&
+				callee.type === "Identifier" &&
 				callee.name === helper &&
 				node.arguments.length === 1 &&
 				node.arguments[0]!.type !== "SpreadElement"
@@ -262,112 +210,66 @@ function definitionData(
 	}
 }
 
+function isHelperImport(statement: ESTree.ImportDeclaration, helper: string): boolean {
+	const [specifier, ...others] = statement.specifiers;
+	return (
+		statement.source.value === HELPER_MODULE &&
+		others.length === 0 &&
+		specifier?.type === "ImportSpecifier" &&
+		specifier.imported.type === "Identifier" &&
+		specifier.imported.name === helper &&
+		specifier.local.name === helper
+	);
+}
+
 /**
- * Evaluate a trusted TypeScript definition module, such as `maligator.build.ts`,
- * and return its default export. Plain-data exports are read without running code.
+ * The default export of a module that holds only the helper import and a literal
+ * default export, read from its syntax tree; undefined for any other module, which
+ * may run code to compute its value.
  */
-export function evaluateDefinitionModule(
+export function readLiteralDefinition(
 	source: string,
-	filePath: string,
-	kind: DefinitionKind,
-	stripTypes: BuildConfigTypeStripper,
-): unknown {
-	const { label, helper, noun } = kind;
-	let stripped: string;
+	file: string,
+	helper: string,
+): { value: unknown } | undefined {
 	let ast: ESTree.Program;
 	try {
-		stripped = stripTypes(source, filePath);
-		ast = parseDefinitionModule(stripped);
-	} catch (error) {
-		throw new BuildConfigError(
-			`${label}: cannot parse ${filePath}: ${(error as Error).message}`,
-		);
+		ast = parseDefinitionModule(stripCompactTypes(source, file));
+	} catch {
+		// The compiler reports the error with its place once the module runs as a program.
+		return undefined;
 	}
-
-	if (stripped.includes("$cfg")) {
-		throw new BuildConfigError(
-			`${label}: '$cfg' is reserved by the configuration loader`,
-		);
-	}
-
-	const output = stripped.split("");
-	let defaultExport: ESTree.ExportDefaultDeclaration | undefined;
+	let imported = false;
+	let declaration: ESTree.Node | undefined;
 	for (const statement of ast.body) {
-		if (statement.type === "ImportDeclaration") {
-			const validImport =
-				(statement.source.value === "@maligator/cli" ||
-					statement.source.value === "maligator") &&
-				statement.specifiers.length === 1 &&
-				statement.specifiers[0]?.type === "ImportSpecifier" &&
-				statement.specifiers[0].imported.type === "Identifier" &&
-				statement.specifiers[0].imported.name === helper &&
-				statement.specifiers[0].local.name === helper;
-			if (!validImport) {
-				throw new BuildConfigError(
-					`${label}: only \`import { ${helper} } from "@maligator/cli"\` is supported`,
-				);
-			}
-			const range = statementRange(stripped, statement, label);
-			overwritePreservingLines(output, range.start, range.end, label);
-			continue;
-		}
-		if (statement.type === "ExportDefaultDeclaration") {
-			if (defaultExport !== undefined) {
-				throw new BuildConfigError(`${label}: multiple default exports`);
-			}
-			if (
-				statement.declaration.type === "FunctionDeclaration" ||
-				statement.declaration.type === "ClassDeclaration"
-			) {
-				throw new BuildConfigError(
-					`${label}: the default export must be a ${noun} value`,
-				);
-			}
-			defaultExport = statement;
-			const exportRange = statementRange(stripped, statement, label);
-			const declarationRange = statementRange(stripped, statement.declaration, label);
-			overwritePreservingLines(
-				output,
-				exportRange.start,
-				declarationRange.start,
-				label,
-				"$cfg=",
-			);
-			continue;
-		}
-		if (statement.type.startsWith("Export")) {
-			throw new BuildConfigError(`${label}: only a default ${noun} export is supported`);
-		}
-	}
-
-	if (defaultExport === undefined) {
-		throw new BuildConfigError(`${label}: missing default export`);
-	}
-	// Starting the CLI's eval compiler dominates a command whose definition is plain data.
-	if (
-		ast.body.every(
-			(statement) =>
-				statement.type === "ImportDeclaration" || statement === defaultExport,
+		if (
+			statement.type === "ImportDeclaration" &&
+			!imported &&
+			isHelperImport(statement, helper)
 		)
-	) {
-		const data = definitionData(defaultExport.declaration, helper);
-		if (data !== undefined) return data.value;
+			imported = true;
+		else if (statement.type === "ExportDefaultDeclaration" && declaration === undefined)
+			declaration = statement.declaration;
+		else return undefined;
 	}
+	return declaration === undefined
+		? undefined
+		: definitionData(declaration, imported ? helper : undefined);
+}
 
-	let $cfg: unknown;
-	// Both helpers are identity functions; the import check above admits only one.
-	const defineBuild = defineBuildIdentity;
-	const defineLibrary = defineLibraryIdentity;
-	void defineBuild;
-	void defineLibrary;
-	try {
-		// Direct eval gives trusted project definitions ordinary JS control flow and
-		// access to the CLI's host globals without a compile/link subprocess.
-		// oxlint-disable-next-line no-eval -- The CLI is built with runtime eval for this.
-		eval(`${output.join("")}\n//# sourceURL=${filePath}`);
-	} catch (error) {
-		const detail = (error as Error).stack ?? (error as Error).message;
-		throw new BuildConfigError(`${label}: evaluation failed in ${filePath}:\n${detail}`);
-	}
-	return $cfg;
+/**
+ * Load a definition module, such as `maligator.build.ts`, and return its default
+ * export. A literal export is read without running anything, since compiling a
+ * program dominates a command whose definition is plain data. Any other module runs
+ * as a program; see `runDefinitionProgram`.
+ */
+export async function loadDefinition(
+	file: string,
+	kind: DefinitionKind,
+	host: DefinitionHost,
+): Promise<LoadedDefinition> {
+	const literal = readLiteralDefinition(readFileSync(file, "utf8"), file, kind.helper);
+	if (literal !== undefined) return { value: literal.value, files: [file] };
+	const { runDefinitionProgram } = await import("./definition-program.ts");
+	return await runDefinitionProgram(file, kind.label, host);
 }

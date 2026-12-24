@@ -176,6 +176,32 @@ process.exitCode = words.length;
 	assert.deepEqual(JSON.parse(run.stdout), words);
 }
 
+/**
+ * A config that imports a file and reads the environment runs as a program of its own,
+ * without eval in the CLI or the helper package in `node_modules`, printing to stderr.
+ */
+function checkComputedConfig(): void {
+	const directory = project("computed config", {
+		"maligator.build.ts": `import { defineBuild } from "@maligator/cli";
+import { entry } from "./config/entry.ts";
+console.log("config read " + process.env.APP_GREETING);
+export default defineBuild({ entry, outputName: "greeter" });
+`,
+		"config/entry.ts": 'export const entry: string = ["main", "mts"].join(".");\n',
+		"main.mts": 'console.log("greeting");\n',
+	});
+	const run = spawnSync(cli, ["run"], {
+		cwd: directory,
+		env: { ...environment, APP_GREETING: "hello" },
+		encoding: "utf8",
+		timeout: COMMAND_TIMEOUT_MS,
+		killSignal: "SIGKILL",
+	});
+	assert.equal(run.status, 0, run.stderr);
+	assert.equal(run.stdout, "greeting\n");
+	assert.match(run.stderr, /^config read hello$/m);
+}
+
 /** An application started by `run` ends with the command. */
 async function checkInterruptedRun(): Promise<void> {
 	const directory = project("server", {
@@ -462,6 +488,7 @@ function checkLeftovers(): void {
 const checks: ReadonlyArray<readonly [string, () => void | Promise<void>]> = [
 	["runs without Node.js, a compiler or a runtime compiler of its own", checkExecutable],
 	["creates a starter project and runs it with arguments", checkStarterProject],
+	["runs a config that imports a file and reads the environment", checkComputedConfig],
 	["ends the application with an interrupted run", checkInterruptedRun],
 	["tests and builds an Express application that needs no sources", checkExpress],
 	["serves the last good revision through an error in dev", checkDevelopment],

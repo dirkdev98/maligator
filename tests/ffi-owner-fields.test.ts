@@ -3,13 +3,13 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { beforeAll, expect, it } from "vitest";
-import { stripDefinitionTypes } from "../src/definition-module.ts";
 import { planBindings } from "../src/ffi/binding-plan.ts";
 import { extractCModel } from "../src/ffi/c-extract.ts";
 import type { CModel } from "../src/ffi/c-model.ts";
 import { loadLibraryContract } from "../src/ffi/contract.ts";
 import { generateDeclarations } from "../src/ffi/declarations.ts";
 import contract from "./fixtures/ffi-owner-fields/owner.ffi.ts";
+import { literalDefinitionHost } from "./helpers/definition-host.ts";
 
 let model: CModel;
 it.each([
@@ -17,21 +17,20 @@ it.each([
 	{ owner: "child", closes: "child" },
 	{ owner: 17, data: "data", release: "release" },
 	{ owner: "", data: "data", release: "release" },
-])("rejects an invalid registration owner contract %j", (callback) => {
+])("rejects an invalid registration owner contract %j", async (callback) => {
 	const directory = mkdtempSync(path.join(tmpdir(), "mal-owner-registration-facts-"));
 	try {
 		writeFileSync(
 			path.join(directory, "owner.ffi.ts"),
 			`export default ${JSON.stringify({ headers: ["owner.h"], find: [{ libraries: ["owner"] }], functions: { owner_watch_child: { params: { callback: { callback } } } } })};\n`,
 		);
-		expect(() =>
+		await expect(
 			loadLibraryContract(
 				"owner",
 				{ contract: "owner.ffi.ts" },
-				directory,
-				stripDefinitionTypes,
+				literalDefinitionHost(directory),
 			),
-		).toThrow("callback.owner");
+		).rejects.toThrow("callback.owner");
 	} finally {
 		rmSync(directory, { recursive: true, force: true });
 	}
@@ -40,21 +39,20 @@ it.each([
 	{ handle: { lifetime: "call" } },
 	{ handle: {} },
 	{ handle: { lifetime: "owner" }, string: { length: "size" } },
-])("rejects ambiguous resource field facts %j", (field) => {
+])("rejects ambiguous resource field facts %j", async (field) => {
 	const directory = mkdtempSync(path.join(tmpdir(), "mal-owner-facts-"));
 	try {
 		writeFileSync(
 			path.join(directory, "owner.ffi.ts"),
 			`export default ${JSON.stringify({ headers: ["owner.h"], find: [{ libraries: ["owner"] }], types: { OwnerResult: { handle: {}, fields: { first: field } } } })};\n`,
 		);
-		expect(() =>
+		await expect(
 			loadLibraryContract(
 				"owner",
 				{ contract: "owner.ffi.ts" },
-				directory,
-				stripDefinitionTypes,
+				literalDefinitionHost(directory),
 			),
-		).toThrow("fields.first");
+		).rejects.toThrow("fields.first");
 	} finally {
 		rmSync(directory, { recursive: true, force: true });
 	}

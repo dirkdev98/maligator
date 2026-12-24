@@ -9,7 +9,7 @@ import type {
 } from "./application-build.ts";
 import { CommandProducers } from "./asset-producers.ts";
 import { BuildConfigError, loadBuildConfig } from "./build-config.ts";
-import type { BuildConfigTypeStripper } from "./build-config.ts";
+import type { DefinitionHost, LoadedBuildConfig } from "./build-config.ts";
 import {
 	cacheBudget,
 	clearAllMaligatorCaches,
@@ -49,7 +49,6 @@ import { formatToolchainReport, inspectToolchain } from "./toolchain.ts";
 import { log } from "./utils.ts";
 
 export interface CommandContext {
-	stripTypes: BuildConfigTypeStripper;
 	installation: CliInstallation;
 }
 
@@ -103,6 +102,24 @@ function writeStderr(message: string): void {
 	process.stderr.write(`${message}\n`);
 }
 
+/** Runs the project's build config and library contracts that compute their value. */
+function definitionHost(context: CommandContext): DefinitionHost {
+	return {
+		projectRoot: process.cwd(),
+		runtimePack: context.installation.runtimePack,
+		environment: process.env,
+		report: writeStderr,
+	};
+}
+
+/** Loads the build config of the project in the working directory, once per command. */
+function loadProjectConfig(
+	configPath: string | undefined,
+	context: CommandContext,
+): Promise<LoadedBuildConfig> {
+	return loadBuildConfig(configPath, definitionHost(context));
+}
+
 export async function runCli(
 	args: Array<string>,
 	context: CommandContext,
@@ -145,7 +162,7 @@ export async function runCli(
 			return;
 		}
 		if (command.kind === "doctor") {
-			loadBuildConfig(undefined, process.cwd(), context.stripTypes);
+			await loadProjectConfig(undefined, context);
 			const report = inspectToolchain(
 				nativeToolchainOptions(
 					runtimeSources(context.installation, "maligator doctor"),
@@ -198,7 +215,13 @@ export async function runCli(
 		if (command.kind === "dev") {
 			const { superviseDevelopment } = await import("./application-development.ts");
 			try {
-				await superviseDevelopment(applicationBuildRequest(command, context));
+				await superviseDevelopment(
+					applicationBuildRequest(
+						command,
+						context,
+						await loadProjectConfig(command.configPath, context),
+					),
+				);
 			} catch (error) {
 				if (error instanceof BuildConfigError) commandError(`error: ${error.message}`);
 				throw error;
@@ -209,7 +232,11 @@ export async function runCli(
 			const { runApplicationTests } = await import("./application-test.ts");
 			try {
 				const status = await runApplicationTests(
-					applicationBuildRequest(command, context),
+					applicationBuildRequest(
+						command,
+						context,
+						await loadProjectConfig(command.configPath, context),
+					),
 				);
 				if (status !== 0) exitCode = status;
 			} catch (error) {
@@ -283,17 +310,17 @@ function applicationBuildRequest<
 >(
 	command: Command,
 	context: CommandContext,
+	{ config, files }: LoadedBuildConfig,
 	assetProducers?: CommandProducers,
 ): ApplicationBuildContext & { command: Command } {
-	const projectRoot = process.cwd();
 	return {
 		command,
 		...(assetProducers === undefined ? {} : { assetProducers }),
-		config: loadBuildConfig(command.configPath, projectRoot, context.stripTypes),
-		projectRoot,
+		config,
+		configFiles: files,
+		projectRoot: process.cwd(),
 		runtimePack: context.installation.runtimePack,
 		runtimeDirectory: context.installation.runtimeDirectory,
-		stripTypes: context.stripTypes,
 		environment: process.env,
 		report: writeStderr,
 	};
@@ -305,8 +332,9 @@ async function buildCommand(
 	assetProducers?: CommandProducers,
 ) {
 	try {
+		const loaded = await loadProjectConfig(command.configPath, context);
 		return await buildApplication(
-			applicationBuildRequest(command, context, assetProducers),
+			applicationBuildRequest(command, context, loaded, assetProducers),
 		);
 	} catch (error) {
 		if (error instanceof BuildConfigError) commandError(`error: ${error.message}`);
@@ -327,7 +355,8 @@ async function runFfiCommand(
 		`maligator ffi ${command.action}`,
 	);
 	try {
-		const config = loadBuildConfig(command.configPath, projectRoot, context.stripTypes);
+		const loaded = await loadProjectConfig(command.configPath, context);
+		const { config } = loaded;
 		const report = inspectToolchain({
 			rustDir: path.join(runtimeDirectory, "rust"),
 			target: command.target,
@@ -339,7 +368,7 @@ async function runFfiCommand(
 		}
 		const preparation = {
 			projectRoot,
-			stripTypes: context.stripTypes,
+			definitions: definitionHost(context),
 			compiler,
 			environment: {
 				...process.env,
@@ -357,9 +386,9 @@ async function runFfiCommand(
 				commandError("error: maligator.build.ts declares no ffi libraries");
 			const { probe: probed } = command;
 			// The probed tests may import any configured library.
-			const libraries = (
-				probed === undefined ? names : Object.keys(config.ffi).sort()
-			).map((name) => prepareLibrary(config, name, preparation));
+			const libraries = [];
+			for (const name of probed === undefined ? names : Object.keys(config.ffi).sort())
+				libraries.push(await prepareLibrary(config, name, preparation));
 			const selected = libraries.filter(({ contract }) => names.includes(contract.name));
 			const lockfile = path.resolve(
 				projectRoot,
@@ -405,7 +434,7 @@ async function runFfiCommand(
 					},
 					(environment, observer) =>
 						runApplicationTests({
-							...applicationBuildRequest(tests, context),
+							...applicationBuildRequest(tests, context, loaded),
 							environment,
 							probe: observer,
 						}),
@@ -431,15 +460,17 @@ async function runFfiCommand(
 				commandError("error: maligator.build.ts declares no ffi libraries");
 			}
 			const outPath = path.resolve(projectRoot, command.outPath ?? FFI_DECLARATIONS_NAME);
-			const libraries = names.map((name) => ({
-				name,
-				plan: prepareLibrary(config, name, preparation).plan,
-			}));
+			const libraries = [];
+			for (const name of names)
+				libraries.push({
+					name,
+					plan: (await prepareLibrary(config, name, preparation)).plan,
+				});
 			writeSourceChunks(outPath, generateDeclarations(libraries));
 			log.info(`Wrote ${path.relative(projectRoot, outPath)} for ${names.join(", ")}`);
 			return;
 		}
-		const prepared = prepareLibrary(config, command.library, preparation);
+		const prepared = await prepareLibrary(config, command.library, preparation);
 		const inspection = inspectBindings(
 			prepared.contract,
 			projectRoot,

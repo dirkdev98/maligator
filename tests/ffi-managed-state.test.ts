@@ -3,7 +3,6 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-import { stripDefinitionTypes } from "../src/definition-module.ts";
 import { planBindings } from "../src/ffi/binding-plan.ts";
 import { generateBindingUnit } from "../src/ffi/binding-unit.ts";
 import { extractCModel } from "../src/ffi/c-extract.ts";
@@ -14,6 +13,7 @@ import type {
 	MaligatorFfiTypeFacts,
 	MaligatorFfiValueFacts,
 } from "../src/public-api.d.ts";
+import { literalDefinitionHost } from "./helpers/definition-host.ts";
 
 describe("managed C state contracts", () => {
 	let model: CModel;
@@ -49,21 +49,20 @@ describe("managed C state contracts", () => {
 		{},
 		{ bytes: { length: "remaining" }, string: { length: "remaining" } },
 		{ string: { length: "remaining", writable: true } },
-	])("rejects ambiguous or unsupported state text facts %j", (field) => {
+	])("rejects ambiguous or unsupported state text facts %j", async (field) => {
 		const directory = mkdtempSync(path.join(os.tmpdir(), "mal-state-text-facts-"));
 		try {
 			writeFileSync(
 				path.join(directory, "state.ffi.ts"),
 				`export default ${JSON.stringify({ headers: ["state.h"], find: [{ libraries: ["state"] }], types: { ManagedText: { handle: { storage: "caller" }, fields: { text: field } } } })};\n`,
 			);
-			expect(() =>
+			await expect(
 				loadLibraryContract(
 					"state",
 					{ contract: "state.ffi.ts" },
-					directory,
-					stripDefinitionTypes,
+					literalDefinitionHost(directory),
 				),
-			).toThrow("fields.text");
+			).rejects.toThrow("fields.text");
 		} finally {
 			rmSync(directory, { recursive: true, force: true });
 		}

@@ -3,13 +3,13 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { beforeAll, expect, it } from "vitest";
-import { stripDefinitionTypes } from "../src/definition-module.ts";
 import { planBindings } from "../src/ffi/binding-plan.ts";
 import { extractCModel } from "../src/ffi/c-extract.ts";
 import type { CModel } from "../src/ffi/c-model.ts";
 import { loadLibraryContract } from "../src/ffi/contract.ts";
 import { generateDeclarations } from "../src/ffi/declarations.ts";
 import contract from "./fixtures/ffi-product-lengths/grid.ffi.ts";
+import { literalDefinitionHost } from "./helpers/definition-host.ts";
 
 const fixture = path.resolve(import.meta.dirname, "fixtures/ffi-product-lengths");
 let model: CModel;
@@ -60,7 +60,7 @@ it.each([
 	expect(() => planBindings(model, { types: {}, functions })).toThrow(message);
 });
 
-it("rejects a product length without a parameter", () => {
+it("rejects a product length without a parameter", async () => {
 	const directory = mkdtempSync(path.join(tmpdir(), "mal-ffi-product-lengths-"));
 	try {
 		writeFileSync(
@@ -73,14 +73,13 @@ it("rejects a product length without a parameter", () => {
 				},
 			})};`,
 		);
-		expect(() =>
+		await expect(
 			loadLibraryContract(
 				"grid",
 				{ contract: "grid.ffi.ts" },
-				directory,
-				stripDefinitionTypes,
+				literalDefinitionHost(directory),
 			),
-		).toThrow("a product such as 'width * height * 4'");
+		).rejects.toThrow("a product such as 'width * height * 4'");
 	} finally {
 		rmSync(directory, { recursive: true, force: true });
 	}

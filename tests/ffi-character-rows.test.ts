@@ -3,13 +3,13 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { beforeAll, expect, it } from "vitest";
-import { stripDefinitionTypes } from "../src/definition-module.ts";
 import { planBindings } from "../src/ffi/binding-plan.ts";
 import { extractCModel } from "../src/ffi/c-extract.ts";
 import type { CModel } from "../src/ffi/c-model.ts";
 import { loadLibraryContract } from "../src/ffi/contract.ts";
 import { generateDeclarations } from "../src/ffi/declarations.ts";
 import rowContract from "./fixtures/ffi-array-rows/rows.ffi.ts";
+import { literalDefinitionHost } from "./helpers/definition-host.ts";
 
 let model: CModel;
 let sdk: string;
@@ -85,21 +85,20 @@ it.each([
 	{ string: false },
 	{ string: true, bytes: true },
 	{ bytes: true, length: "4" },
-])("rejects ambiguous row representations %j", (element) => {
+])("rejects ambiguous row representations %j", async (element) => {
 	const directory = mkdtempSync(path.join(tmpdir(), "mal-ffi-character-contract-"));
 	try {
 		writeFileSync(
 			path.join(directory, "rows.ffi.ts"),
 			`export default ${JSON.stringify({ headers: ["rows.h"], functions: { take: { params: { values: { array: { length: "count", element } } } } } })}`,
 		);
-		expect(() =>
+		await expect(
 			loadLibraryContract(
 				"rows",
 				{ contract: "rows.ffi.ts" },
-				directory,
-				stripDefinitionTypes,
+				literalDefinitionHost(directory),
 			),
-		).toThrow("element");
+		).rejects.toThrow("element");
 	} finally {
 		rmSync(directory, { recursive: true, force: true });
 	}
