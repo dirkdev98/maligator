@@ -16,12 +16,6 @@ import * as path from "node:path";
 import { parseArgs } from "node:util";
 import { EXPLAIN_LINKING, EXPLAIN_LINKING_PREFIX } from "../src/application-build.ts";
 import { withArtifactFileLock } from "../src/artifact-store.ts";
-import { resolveBuildConfig } from "../src/build-config-values.ts";
-import {
-	GLOBAL_OBJECT_USE,
-	INSTALLERS,
-	selectInstallers,
-} from "../src/driver/image/installers.ts";
 import type { MaligatorBuildConfig } from "../src/public-api.d.ts";
 import { sha256 } from "../src/store/store.ts";
 import knownFailures from "../tests/corpus/known-failures.json" with { type: "json" };
@@ -122,7 +116,7 @@ interface Result {
 	readonly native?: Outcome;
 	readonly buildMs?: number;
 	readonly bytes?: number;
-	readonly linksEverything?: boolean;
+	/** What makes the program link every component; none when it links what it uses. */
 	readonly linkingUses?: ReadonlyArray<string>;
 	readonly detail?: string;
 }
@@ -160,40 +154,11 @@ async function invoke(
 	}
 }
 
-async function linksEverything(
-	binary: string,
-	engine: ProgramOptions["engine"],
-	cwd: string,
-	environment: NodeJS.ProcessEnv,
-): Promise<boolean> {
-	const symbols = await runBoundedProcess("nm", ["-P", "-g", binary], {
-		cwd,
-		environment,
-		timeoutMs: 20_000,
-	});
-	if (symbols.exitCode !== 0) throw new Error(symbols.stderr.trim());
-	const installers = new Set(
-		Array.from(
-			symbols.stdout.matchAll(/^_?mal_poc_installer_(\w+) \w/gm),
-			([, name]) => name,
-		),
-	);
-	if (!installers.has("count")) throw new Error(`no installer table found in ${binary}`);
-	const all = selectInstallers(
-		[{ id: "global object", globals: GLOBAL_OBJECT_USE, languageMembers: [] }],
-		INSTALLERS.map(({ name }) => name),
-		"corpus",
-		resolveBuildConfig({ engine }).engine,
-	);
-	return all.every((installer) => installers.has(installer));
-}
-
 async function runProgram(
 	name: string,
 	file: string,
 	cli: Readonly<[string, ...Array<string>]>,
 	cwd: string,
-	explain: boolean,
 ): Promise<Result> {
 	const { engine, expectedError } = programOptions[name] ?? {};
 	const environment = cleanTestEnvironment({ NO_COLOR: "1" });
@@ -224,7 +189,7 @@ async function runProgram(
 			"1",
 		],
 		cwd,
-		{ ...environment, [EXPLAIN_LINKING]: explain ? "1" : undefined },
+		{ ...environment, [EXPLAIN_LINKING]: "1" },
 		5 * 60_000,
 	);
 	const buildMs = Math.round(performance.now() - start);
@@ -237,7 +202,6 @@ async function runProgram(
 		};
 	const binary = build.stdout.trim().split("\n").at(-1) ?? "";
 	const bytes = statSync(binary).size;
-	const everything = await linksEverything(binary, engine, cwd, environment);
 	const linkingUses = build.stderr
 		.split("\n")
 		.filter((line) => line.startsWith(EXPLAIN_LINKING_PREFIX))
@@ -261,9 +225,8 @@ async function runProgram(
 		verdict,
 		buildMs,
 		bytes,
-		linksEverything: everything,
+		linkingUses,
 		native,
-		...(linkingUses.length === 0 ? {} : { linkingUses }),
 		...(verdict === "OK" ? {} : { detail: native.stderr.trim() || native.problem }),
 	};
 }
@@ -328,13 +291,7 @@ async function main(): Promise<void> {
 		const queue = names.values();
 		const workers = Array.from({ length: Math.min(jobs, names.length) }, async () => {
 			for (const name of queue) {
-				const result = await runProgram(
-					name,
-					files.get(name)!,
-					cli,
-					cwd,
-					values["explain-linking"] === true,
-				);
+				const result = await runProgram(name, files.get(name)!, cli, cwd);
 				results[name] = result;
 				totals.set(result.verdict, (totals.get(result.verdict) ?? 0) + 1);
 				const known = Object.hasOwn(failures, name);
@@ -346,9 +303,10 @@ async function main(): Promise<void> {
 						? `expected ${JSON.stringify(result.node.stdout)}, got ${JSON.stringify(result.native?.stdout)}`
 						: "");
 				const status = changed ? " (unexpected)" : known ? " (known)" : "";
-				const reason = result.linkingUses?.length
-					? ` | ${result.linkingUses.join("; ")}`
-					: "";
+				const reason =
+					values["explain-linking"] && result.linkingUses?.length
+						? ` | ${result.linkingUses.join("; ")}`
+						: "";
 				console.log(
 					`${result.verdict.padEnd(10)} ${name}${status}${detail ? ` | ${detail.split("\n")[0]}` : ""}${reason}`,
 				);
@@ -369,7 +327,7 @@ async function main(): Promise<void> {
 		(result) => !result.eval && result.bytes !== undefined,
 	);
 	console.log(
-		`All installers linked: ${eligible.filter((result) => result.linksEverything).length} of ${eligible.length} builds without eval`,
+		`All installers linked: ${eligible.filter((result) => result.linkingUses?.length).length} of ${eligible.length} builds without eval`,
 	);
 	const report = path.resolve(values["json-out"] ?? path.join(cache, "results.json"));
 	mkdirSync(path.dirname(report), { recursive: true });

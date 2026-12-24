@@ -171,6 +171,7 @@ export async function prepareApplicationBuild(
 			target,
 			store: command.kind === "dev" ? residentStore(command) : compilerStoreDirectory(),
 			schedule: automaticPolicy(command.jobs),
+			stripped: true,
 			explainLinking: environment[EXPLAIN_LINKING] === "1",
 			persistence: command.kind !== "dev" && command.noCache ? "off" : "full",
 			// A C library is linked in, and an executable patched in place can't take one.

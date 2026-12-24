@@ -11,6 +11,7 @@ import {
 	realpathSync,
 	renameSync,
 	rmSync,
+	statSync,
 	writeFileSync,
 } from "node:fs";
 import * as path from "node:path";
@@ -20,7 +21,6 @@ import { LINKER_EXECUTABLE } from "../../src/linker-release.ts";
 import { runtimePackageName } from "../../src/runtime-package.ts";
 import { MALIGATOR_VERSION } from "../../src/version.ts";
 import { testedCli } from "../helpers/cli-installation.ts";
-import { runtimeCompilerSymbols } from "../helpers/native-symbols.ts";
 import {
 	buildsNative,
 	hostTarget,
@@ -35,6 +35,8 @@ const PREPARE_TIMEOUT_MS = 20 * 60_000;
 const BUILD_TIMEOUT_MS = 120_000;
 // Six builds of an application that links every source builtin.
 const BRIDGE_TIMEOUT_MS = 6 * BUILD_TIMEOUT_MS;
+/** The compiler that `engine.eval` adds is twenty megabytes by itself. */
+const WITHOUT_COMPILER_BYTES = 30_000_000;
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 
@@ -522,7 +524,7 @@ try {
 		},
 	])(
 		"keeps the loaders of an eval-off application and its worker when a bridge module hands on $handsOn",
-		async ({ name, loader, listed, direct }) => {
+		({ name, loader, listed, direct }) => {
 			const settle = `function settle(r, keys) {
 	return keys
 		.map((key) => {
@@ -578,7 +580,7 @@ export function answer(_context, keys) {
 			};
 
 			const product = buildAndRun("bridged");
-			expect(await runtimeCompilerSymbols(product)).toEqual([]);
+			expect(statSync(product).size).toBeLessThan(WITHOUT_COMPILER_BYTES);
 			writeFileSync(path.join(project, "label.txt"), "edited\n");
 			buildAndRun("edited");
 			writeFileSync(path.join(project, "bridge.mjs"), direct);
@@ -606,7 +608,6 @@ export function answer(_context, keys) {
 				'export default { engine: { eval: "compile-check" } };\n',
 			);
 			const checked = buildAndRun("edited");
-			expect(await runtimeCompilerSymbols(checked)).toEqual([]);
 			expect(sha256(checked)).toBe(restarted);
 		},
 		BRIDGE_TIMEOUT_MS,

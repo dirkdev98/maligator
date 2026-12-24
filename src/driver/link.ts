@@ -85,6 +85,8 @@ export interface LinkRequest extends Publication {
 	/** Verified archives, in link order, holding exactly the product's families. */
 	readonly inputs: ReadonlyArray<string>;
 	readonly linkArgs?: ReadonlyArray<string>;
+	/** Leaves the names of functions out of the executable; see `BuildOptions.stripped`. */
+	readonly stripped?: boolean;
 	/** Symbols in their required text order; the linker places them first, in this order. */
 	readonly order: ReadonlyArray<string>;
 	/** What the program's stack traces name files relative to; see `sourceRoot`. */
@@ -169,6 +171,11 @@ export function linkAndPublish(
 						orderFile.path,
 						...request.inputs,
 						...(request.linkArgs ?? []),
+						...(request.stripped !== true
+							? []
+							: darwin
+								? ["-x", "-no_exported_symbols"]
+								: ["--strip-all"]),
 						root,
 						installers,
 						...markers,

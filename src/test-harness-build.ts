@@ -30,6 +30,7 @@ interface FixtureBuild {
 	profileEnabled?: boolean;
 	production?: boolean;
 	linkMap?: string;
+	stripped?: boolean;
 	measure?: boolean;
 }
 
@@ -54,6 +55,7 @@ try {
 		profileEnabled,
 		production,
 		linkMap,
+		stripped,
 		measure,
 	} = JSON.parse(readFileSync(0, "utf8")) as FixtureBuild;
 	if (product === "portable" && Object.keys(config.ffi).length !== 0)
@@ -122,6 +124,7 @@ try {
 		product,
 		...(preciseRoots ? { preciseRoots: true } : {}),
 		...(linkMap === undefined ? {} : { linkMap }),
+		...(stripped ? { stripped } : {}),
 		primordials: config.engine.primordials,
 		realms: config.engine.realms,
 		engine: config.engine,

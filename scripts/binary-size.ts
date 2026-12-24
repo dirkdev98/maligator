@@ -429,6 +429,7 @@ try {
 			outDir: scratch,
 			environment: env,
 			linkMap: collectMap ? mapFile : undefined,
+			stripped: true,
 		});
 		const binaryBytes = statSync(built.binaryPath).size;
 		if (

@@ -3,14 +3,12 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { expect, it } from "vitest";
-import { matchingNativeSymbols } from "../helpers/native-symbols.ts";
 
 const cli = path.resolve(import.meta.dirname, "../../src/index.ts");
 
 it.each([
 	[
 		"random methods on the globals and module",
-		false,
 		`import nodeCrypto, { getRandomValues, randomUUID, randomInt, randomFill, randomFillSync, randomBytes } from "node:crypto";
 const target = new Uint8Array(0);
 console.log(nodeCrypto.randomUUID === randomUUID, randomUUID !== crypto.randomUUID);
@@ -36,7 +34,6 @@ await new Promise(resolve => randomInt(3, 4, (error, number) => {
 	],
 	[
 		"crypto reflection and WebCrypto singleton identity",
-		true,
 		`import nodeCrypto, { getRandomValues, randomUUID, subtle, webcrypto } from "node:crypto";
 function flags(object, name) {
 	const descriptor = Object.getOwnPropertyDescriptor(object, name);
@@ -52,11 +49,13 @@ console.log(JSON.stringify([
 ]));
 console.log(webcrypto === globalThis.crypto, subtle === crypto.subtle, crypto instanceof Crypto);
 console.log(nodeCrypto.randomUUID === randomUUID, nodeCrypto.getRandomValues === getRandomValues);
-console.log(Object.keys(nodeCrypto).includes("createCipheriv"), typeof subtle.digest);`,
+console.log(Object.keys(nodeCrypto).includes("createCipheriv"), typeof subtle.digest);
+const create = nodeCrypto[["create", "Cipheriv"].join("")];
+console.log(create("aes-128-cbc", new Uint8Array(16), new Uint8Array(16)).final("hex"));`,
 	],
 ])(
 	"links and runs a production build for %s",
-	async (_name, fullCrypto, source) => {
+	(_name, source) => {
 		const cwd = mkdtempSync(path.join(tmpdir(), "mal-production-crypto-"));
 		const entry = path.join(cwd, "main.mjs");
 		const options = { cwd, encoding: "utf8" as const, timeout: 300_000 };
@@ -72,13 +71,6 @@ console.log(Object.keys(nodeCrypto).includes("createCipheriv"), typeof subtle.di
 			expect(execFileSync(executable, [], options)).toBe(
 				execFileSync(process.execPath, [entry], options),
 			);
-			if (fullCrypto) {
-				const ciphers = await matchingNativeSymbols(
-					executable,
-					(symbol, type) => type === "T" && symbol === "mal_cipher_init",
-				);
-				expect(ciphers).not.toEqual([]);
-			}
 		} finally {
 			rmSync(cwd, { recursive: true, force: true });
 		}

@@ -300,6 +300,12 @@ export interface BuildOptions {
 	readonly listFamilies?: boolean;
 	readonly explainLinking?: boolean;
 	/**
+	 * Leaves the symbol table out of a native executable, about a tenth of its bytes. Only
+	 * a debugger or a listing of symbols reads it: the stack traces of a program have
+	 * tables of their own. `development` placement patches by those symbols and keeps them.
+	 */
+	readonly stripped?: boolean;
+	/**
 	 * `development`, for a watch session: links leave free text before the program,
 	 * and an edit that only changes family code patches the previous executable
 	 * instead of linking; only an arm64 Mach-O target supports it. `production`, the
@@ -952,6 +958,7 @@ export async function build(
 						packKey(product.pack),
 						pinnedLinker().digest,
 						product.request.target,
+						...(options.stripped === true ? ["stripped"] : []),
 						...(options.fixtureEntry === undefined
 							? []
 							: [sha256(options.fixtureEntry.object)]),
@@ -3955,6 +3962,7 @@ class BuildRun {
 				sourceRoot: this.#sourceRoot(),
 				store,
 				threads: options.schedule.linkerThreads,
+				stripped: options.stripped === true && !development,
 				...(reserve === undefined ? {} : { reserve }),
 			});
 		const product =

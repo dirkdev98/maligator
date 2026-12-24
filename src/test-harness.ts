@@ -95,6 +95,8 @@ export interface BuildOptions {
 	production?: boolean;
 	/** Where the link of a native fixture writes its map, on macOS only. */
 	linkMap?: string;
+	/** Leaves out the symbol table, as `maligator build` does. */
+	stripped?: boolean;
 	/** Select the collector's root policy for the fixture. */
 	nativeStackRoots?: "precise" | "conservative";
 	/**
@@ -198,6 +200,7 @@ function fixtureBuild(
 				profileEnabled: options.profileEnabled,
 				production: options.production,
 				linkMap: options.linkMap,
+				stripped: options.stripped,
 				measure,
 			}),
 			encoding: "utf8",
