@@ -84,3 +84,6 @@ tests/poc/definition-program.test.ts
 tests/compiler/machine-contract.test.ts
 tests/poc/build-artifact.test.ts
 tests/poc/module-aliases.test.ts
+tests/poc/site-build.test.ts
+tests/poc/bench-self-compile.test.ts
+tests/poc/bench-quick.test.ts

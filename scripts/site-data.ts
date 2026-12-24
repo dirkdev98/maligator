@@ -17,7 +17,7 @@ const COMPATIBILITY_FILE = "website/compatibility.html";
 const WPT_FILE = "tests/wpt/curated.json";
 const WPT_EXPECTATIONS_FILE = "tests/wpt/expectations.json";
 const MASCOT_FILE = "website/mascot.webp";
-const SITE_META_FILE = "website/site-meta.json";
+export const SITE_META_FILE = "website/site-meta.json";
 const FORMATTER = path.resolve("node_modules/.bin/oxfmt");
 export const TEST262_HISTORY_START = "2026-06-07T00:00:00Z";
 
@@ -132,12 +132,13 @@ interface BenchmarkFile {
 	schema?: number;
 	source?: unknown;
 	javascript?: unknown;
-	selfCompile?: SelfCompileMetrics;
+	selfCompile?: object;
 }
 
-interface SiteMeta {
-	binaryBytes: number | null;
-	embeddedAssetBytes: number | null;
+/** What the pages say about the native server that serves them. */
+export interface SiteMeta {
+	/** Its size without the files it embeds. */
+	serverBytes: number;
 	binaryPlatform: string;
 	binaryProfile: string;
 }
@@ -409,6 +410,13 @@ export function javascriptHistory(
 	);
 }
 
+/** The charted records time the emission of C sources; a record without them is of another workload. */
+function emitsC(
+	value: BenchmarkFile,
+): value is BenchmarkFile & { selfCompile: SelfCompileMetrics } {
+	return value.selfCompile !== undefined && "units" in value.selfCompile;
+}
+
 export function collectSelfCompileHistory(
 	revisions: ReadonlyArray<GitRevision<BenchmarkFile>>,
 	current: BenchmarkFile,
@@ -421,7 +429,7 @@ export function collectSelfCompileHistory(
 				(
 					revision,
 				): revision is GitRevision<BenchmarkFile & { selfCompile: SelfCompileMetrics }> =>
-					revision.value.selfCompile !== undefined && !recordedOnCi(revision.value),
+					emitsC(revision.value) && !recordedOnCi(revision.value),
 			)
 			.map(({ commit, date, value }) => ({
 				commit: commit.slice(0, 8),
@@ -431,7 +439,8 @@ export function collectSelfCompileHistory(
 			})),
 		selfCompileMetrics,
 	);
-	const currentMetrics = recordedOnCi(current) ? undefined : current.selfCompile;
+	const currentMetrics =
+		emitsC(current) && !recordedOnCi(current) ? current.selfCompile : undefined;
 	if (currentMetrics !== undefined) {
 		const latest = committed.at(-1);
 		const comparable = latest === undefined ? undefined : selfCompileMetrics(latest);

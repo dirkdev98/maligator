@@ -1,6 +1,4 @@
-import { EMBED_INSTALLER } from "../contracts/runtime/host-modules.ts";
 import { PRIMORDIAL_GLOBAL_BINDINGS } from "../contracts/runtime/primordial-registry.ts";
-import type { PlatformData } from "../src/platform/catalog.ts";
 
 type RawValue =
 	| { ref: number }
@@ -34,23 +32,12 @@ type RawRecord =
 	| RawNode
 	| RawDescriptor
 	| { type: "phase"; name: string }
-	| { type: "root"; name: string; value: RawValue }
-	| { type: "host-root"; installer: number; name: string; value: RawValue };
+	| { type: "root"; name: string; value: RawValue };
 
 const ARRAY_INDEX = /^(?:0|[1-9]\d*)$/;
 
-export interface InventoryHostInstall {
-	readonly installer: string;
-	readonly exports: ReadonlyArray<{
-		readonly name: string;
-		readonly slot: number;
-		readonly data?: PlatformData;
-	}>;
-}
-
 export function normalizePrimordialInventory(
 	jsonl: string,
-	hostInstalls: ReadonlyArray<InventoryHostInstall>,
 	callbackSymbols?: ReadonlyMap<string, string>,
 ) {
 	const phases = new Map<string, Array<RawRecord>>();
@@ -65,15 +52,12 @@ export function normalizePrimordialInventory(
 			current.push(row);
 		}
 	}
-	return [...phases].map(([phase, rows]) =>
-		normalizePhase(phase, rows, hostInstalls, callbackSymbols),
-	);
+	return [...phases].map(([phase, rows]) => normalizePhase(phase, rows, callbackSymbols));
 }
 
 function normalizePhase(
 	phase: string,
 	rows: ReadonlyArray<RawRecord>,
-	hostInstalls: ReadonlyArray<InventoryHostInstall>,
 	callbackSymbols?: ReadonlyMap<string, string>,
 ) {
 	const nodes = new Map(
@@ -102,23 +86,9 @@ function normalizePhase(
 			repeated.push(row.key);
 		} else list.push(row);
 	}
-	let assetIndex = 0;
 	const roots = rows
-		.filter((row) => row.type === "root" || row.type === "host-root")
-		.map((row) => {
-			if (row.type === "root") return { name: row.name, value: row.value };
-			const install = hostInstalls[row.installer]!;
-			let name = row.name;
-			if (install.installer === EMBED_INSTALLER) {
-				// The driver emits installer slots in manifest order. Both asset
-				// declarations export default, so identify each by its handle kind.
-				const asset = install.exports[assetIndex++]!.data as {
-					readonly kind: "file" | "directory";
-				};
-				name = asset.kind === "file" ? "EmbeddedFile" : "EmbeddedDirectory";
-			}
-			return { name: `${install.installer}:${name}`, value: row.value };
-		});
+		.filter((row) => row.type === "root")
+		.map(({ name, value }) => ({ name, value }));
 	const publicNames = new Map<string, string>();
 	for (const binding of PRIMORDIAL_GLOBAL_BINDINGS) {
 		if (binding.intrinsic === "MAL_INTRINSIC_COUNT") continue;

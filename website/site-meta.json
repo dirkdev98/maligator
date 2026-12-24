@@ -1,6 +1,5 @@
 {
-	"binaryBytes": 24067160,
 	"binaryPlatform": "x86_64-unknown-linux-gnu",
 	"binaryProfile": "production",
-	"embeddedAssetBytes": 15850461
+	"serverBytes": 5897169
 }

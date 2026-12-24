@@ -210820,10 +210820,9 @@ serve({
 					}
 				],
 				"binary": {
-					"binaryBytes": 24067160,
 					"binaryPlatform": "x86_64-unknown-linux-gnu",
 					"binaryProfile": "production",
-					"embeddedAssetBytes": 15850461
+					"serverBytes": 5897169
 				}
 			}
 		</script>
@@ -210961,13 +210960,8 @@ serve({
 				document.querySelectorAll("[data-version]").forEach((node) => {
 					node.textContent = data.version;
 				});
-				const bytes =
-					data.binary.binaryBytes == null || data.binary.embeddedAssetBytes == null
-						? null
-						: data.binary.binaryBytes - data.binary.embeddedAssetBytes;
 				document.querySelectorAll("[data-binary-size]").forEach((node) => {
-					node.textContent =
-						bytes == null ? "measuring" : `${(bytes / 1024 / 1024).toFixed(2)} MiB`;
+					node.textContent = `${(data.binary.serverBytes / 1024 / 1024).toFixed(2)} MiB`;
 				});
 				document.querySelector("[data-binary-platform]").textContent =
 					data.binary.binaryPlatform;

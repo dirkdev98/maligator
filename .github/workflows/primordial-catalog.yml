@@ -2,11 +2,19 @@ name: Primordial catalog
 
 # Linux captures detect a changed descriptor graph. Only then do the macOS captures the
 # catalog is generated from run, and the refreshed captures under contracts/primordials
-# land on main. A capture builds its inventory program with the application compiler,
-# so this only runs on request until the new compiler can build that program; until
-# then the capture step fails explicitly and the tracked captures stay the generators'
-# input.
+# land on main.
 on:
+  push:
+    branches: [main]
+    # The captures read the compiler, runtime and scripts plus the inventory driver in
+    # tests/helpers; a push of only tests, prose or benchmark data cannot change them.
+    paths:
+      - "**"
+      - "!tests/**"
+      - "tests/helpers/**"
+      - "!**/*.md"
+      - "!website/**"
+      - "!bench/**"
   workflow_dispatch:
     inputs:
       force:
@@ -63,6 +71,11 @@ jobs:
 
       - name: Check the runner environment
         run: npm run env:check -- --json
+
+      - name: Prepare the x86-64 Linux runtime pack
+        uses: ./.github/actions/runtime-pack
+        with:
+          target: x86_64-unknown-linux-gnu
 
       - name: Capture native descriptors
         id: capture
@@ -156,6 +169,11 @@ jobs:
 
       - name: Check the runner environment
         run: npm run env:check -- --json
+
+      - name: Prepare the Darwin runtime pack
+        uses: ./.github/actions/runtime-pack
+        with:
+          target: aarch64-apple-darwin
 
       - name: Capture native descriptors
         id: capture

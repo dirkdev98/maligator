@@ -9,9 +9,11 @@ import type { SiteAsset } from "../website/responses.ts";
 export const DEPLOYMENT_FILE = ".cache/website-build/deployment.json";
 export const DEPLOYMENT_ROUTE = "/.well-known/maligator-site.json";
 export const SITE_ORIGIN = "https://maligator.ddv.tools";
-const INPUTS = [
+/** What a built site depends on. The deployment workflow starts for a push that changes any of it. */
+export const SITE_INPUTS = [
 	"website",
 	"src",
+	"contracts",
 	"runtime",
 	"scripts",
 	"package.json",
@@ -24,6 +26,7 @@ const INPUTS = [
 	"tests/wpt/expectations.json",
 	".github/workflows/website-build.yml",
 	".github/actions/setup-linux/action.yml",
+	".github/actions/runtime-pack/action.yml",
 ];
 
 interface Deployment {
@@ -36,7 +39,7 @@ export function siteInputDigest(root = process.cwd()): string {
 	const git = (args: Array<string>) =>
 		execFileSync("git", args, { cwd: root, maxBuffer: 64 * 1024 * 1024 });
 	const hash = createHash("sha256");
-	const files = git(["ls-files", "-z", "--", ...INPUTS])
+	const files = git(["ls-files", "-z", "--", ...SITE_INPUTS])
 		.toString()
 		.split("\0")
 		.filter(Boolean)

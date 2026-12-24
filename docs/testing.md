@@ -300,8 +300,9 @@ run Rust runtime tests, the notice check, focused Test262 and WPT GC
 coverage, and the GC helper race check under ThreadSanitizer. The full Test262 corpus
 runs in its own workflow after CI; these jobs do not update either baseline.
 
-The **Primordial catalog** workflow runs on manual dispatch. Four Linux shards capture
-every descriptor inventory mode of the newest `main` and compare the digests with the
+The **Primordial catalog** workflow runs on manual dispatch and on pushes to `main`
+that change more than tests, prose or benchmark data. Four Linux shards capture every
+descriptor inventory mode of the newest `main` and compare the digests with the
 recorded Linux audit. A changed graph, or a dispatch with `force`, adds four macOS
 shards and a job that regenerates the catalog and its generated files from both
 captures, runs the catalog unit tests, commits the refresh to `main` and dispatches CI
@@ -310,8 +311,10 @@ rebased onto `main`, and the queued run captures whatever changed since. Capture
 retained for fourteen days. Linux captures cannot see a change that only the macOS
 runtime installs, such as a platform-specific host constant, so such a change needs a
 `force` dispatch. The captures under `contracts/primordials/` are the generators' input.
-No build produces the inventory program, so the capture jobs stop with
-`MAL_COMPILER_UNAVAILABLE`.
+
+To see what a change does to the graph, run `node scripts/primordial-inventory.ts full`,
+or another of the modes in `scripts/primordial-inventory-config.ts`. It writes the
+capture to `.cache/primordial-inventory/`, or to the directory given after the mode.
 
 Linux jobs run on Ubuntu 26.04 with its Clang 21. The workflows use four workers per
 Linux job and three macOS workers

@@ -6,6 +6,7 @@ on:
     paths:
       - website/**
       - src/**
+      - contracts/**
       - runtime/**
       - scripts/**
       - package.json
@@ -18,7 +19,7 @@ on:
       - tests/wpt/expectations.json
       - .github/workflows/website-build.yml
       - .github/actions/setup-linux/action.yml
-      - .github/actions/setup-wasi/action.yml
+      - .github/actions/runtime-pack/action.yml
   workflow_dispatch:
     inputs:
       deploy:
@@ -69,7 +70,7 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read
-      # The cache-line save step deletes the snapshot it superseded.
+      # The runtime pack step deletes the cache snapshot it superseded.
       actions: write
     steps:
       - name: Check out the selected revision and chart history
@@ -80,31 +81,17 @@ jobs:
 
       - name: Set up Linux
         uses: ./.github/actions/setup-linux
-        with:
-          native-cache: linux-website
-
-      - name: Install the pinned cross compiler
-        run: |
-          archive="$RUNNER_TEMP/zig.tar.xz"
-          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
-            https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz \
-            --output "$archive"
-          echo "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  $archive" | sha256sum --check
-          tar -xJf "$archive" -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/zig-x86_64-linux-0.17.1" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/zig-x86_64-linux-0.17.1/zig" version
 
       - name: Check the runner environment
         run: npm run env:check -- --json
 
+      - name: Prepare the x86-64 Linux runtime pack
+        uses: ./.github/actions/runtime-pack
+        with:
+          target: x86_64-unknown-linux-gnu
+
       - name: Build the production website
         run: npm run site:container
-
-      - name: Retain native libraries for later runs
-        if: always()
-        uses: ./.github/actions/save-native-cache
-        with:
-          job-status: ${{ job.status }}
 
       - name: Check native page responses
         run: |

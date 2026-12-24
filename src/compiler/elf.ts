@@ -17,6 +17,7 @@ export const SectionType = {
 	symtab: 2,
 	strtab: 3,
 	rela: 4,
+	nobits: 8,
 } as const;
 export const SectionFlag = {
 	write: 0x1,
@@ -441,7 +442,7 @@ export class ElfTables {
 			const offset = readU64(view, at + 24);
 			const size = readU64(view, at + 32);
 			const type = view.getUint32(at + 4, true);
-			if (type !== 8 && offset + size > bytes.length)
+			if (type !== SectionType.nobits && offset + size > bytes.length)
 				unreadable(`section ${index} bounds`);
 			sections.push({
 				index,

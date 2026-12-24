@@ -37,9 +37,6 @@ index.
 
 ## Prepare the container
 
-`site:build` and `site:container` stop with `MAL_COMPILER_UNAVAILABLE`, because the
-build script doesn't use the current compiler.
-
 ```shell
 npm run site:container
 ```
@@ -53,7 +50,9 @@ served from the website origin; no hosted search service is used.
 The command cross-builds the website for
 `x86_64-unknown-linux-gnu`, and embeds the prepared documentation manifest and assets.
 Use `npm run site:container -- --target aarch64-unknown-linux-gnu` for an ARM64 Linux
-container. The prepared Docker context is printed at completion. Build the image
+container. It measures the server without the embedded files, checks the x86-64 one
+against the byte budget in `scripts/site-build.ts`, and builds again when the size that
+`site-meta.json` gives the Overview page changed. The prepared Docker context is printed at completion. Build the image
 from that context with the matching Docker platform. Container preparation does not
 publish or deploy it.
 
@@ -65,9 +64,8 @@ It compares that fingerprint with `/.well-known/maligator-site.json`, served by 
 production container. Unchanged inputs skip the build. A missing marker bootstraps
 deployment; other HTTP errors fail the check.
 
-Changed inputs run the Linux build with the pinned Zig toolchain, restoring
-and saving the `linux-website` native cache line like the CI lanes. Before
-deployment, every native page and manifest asset is compared with the prepared files.
+Changed inputs run the Linux build on the runtime pack of the local `runtime-pack`
+action, which shares its caches with the CI lanes. Before deployment, every native page and manifest asset is compared with the prepared files.
 The workflow deploys through the versioned [Cloudflare configuration](cloudflare/wrangler.jsonc),
 then waits up to 15 minutes for the container to serve the new fingerprint and compares
 all live response bodies, decoding compression. Wrangler starts a rollout before all
@@ -98,8 +96,8 @@ generated patch, source revision and checksums in `website-build-<run-id>`, plus
 response verification reports in `website-verification-<run-id>-<attempt>` for seven
 days. Generated metadata stays in the artifact; the workflow does not commit it.
 
-`npm run site:build` builds a plain native website for the host. It does not run
-Pagefind or Shiki. The build config selects processed assets only when the container
+`npm run site:build` builds a plain native website for the host and prints its path. It
+does not run Pagefind or Shiki, and leaves the recorded server size alone. The build config selects processed assets only when the container
 build command sets `MALIGATOR_SITE_CONTAINER=1`. Generated code/search assets never
 modify tracked website inputs.
 
@@ -119,11 +117,13 @@ existing container stage does not rebuild it.
 ```shell
 npm run test:unit -- --run tests/documentation.test.ts tests/website-responses.test.ts tests/public-api-types.test.ts
 npm run test:unit:full-only -- --run tests/documentation-container.test.ts
+npm run test:unit:full-only -- --run tests/poc/site-build.test.ts
 npm run lint:ci
 ```
 
 The container integration checks staging isolation, code preservation, Markdown
-parity, manifest integrity, and tracked-input preservation. Inspect desktop/mobile
+parity, manifest integrity, and tracked-input preservation. The site build test starts
+the native server and compares its pages with the generated files. Inspect desktop/mobile
 pages and test keyboard search, copy, and deep links against prepared assets. Public
 worker examples also run in the native developer gate.
 

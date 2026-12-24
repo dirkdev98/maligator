@@ -2,6 +2,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { SITE_INPUTS } from "../scripts/site-deployment.ts";
 
 const githubRoot = path.resolve(import.meta.dirname, "../.github");
 
@@ -192,5 +193,14 @@ describe("GitHub Actions", () => {
 			const workflow = parse(readFileSync(file, "utf8")) as Record<string, unknown>;
 			expect(workflow.on).not.toHaveProperty("pull_request_target");
 		}
+	});
+
+	it("starts a website deployment for every input its fingerprint covers", () => {
+		const { on } = parse(
+			readFileSync(path.join(githubRoot, "workflows/website-build.yml"), "utf8"),
+		) as { on: { push: { paths: Array<string> } } };
+		expect(on.push.paths.map((input) => input.replace(/\/\*\*$/, "")).sort()).toEqual(
+			SITE_INPUTS.toSorted(),
+		);
 	});
 });
