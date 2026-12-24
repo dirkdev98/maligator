@@ -12,7 +12,7 @@ function findObjdump(): ReadonlyArray<string> | undefined {
 	const candidates: Array<ReadonlyArray<string>> = [
 		...(process.env.LLVM_OBJDUMP ? [[process.env.LLVM_OBJDUMP]] : []),
 		["llvm-objdump"],
-		...Array.from({ length: 10 }, (_, index) => [`llvm-objdump-${22 - index}`]),
+		...Array.from({ length: 11 }, (_, index) => [`llvm-objdump-${23 - index}`]),
 		["xcrun", "llvm-objdump"],
 		["/opt/homebrew/opt/llvm/bin/llvm-objdump"],
 		["/usr/local/opt/llvm/bin/llvm-objdump"],
@@ -27,6 +27,10 @@ function findObjdump(): ReadonlyArray<string> | undefined {
 }
 
 export const objdump = findObjdump();
+// The tests that decode x86-64 code skip on a machine without the tool. On CI that would
+// pass without checking anything.
+if (objdump === undefined && process.env.CI)
+	throw new Error("CI needs an llvm-objdump that reads x86-64.");
 
 export interface Instruction {
 	readonly offset: number;

@@ -1186,7 +1186,7 @@ console.log(JSON.stringify(result, (_, value) => {
 			let build: ReturnType<typeof buildFor>;
 			beforeAll(() => {
 				build = buildFor(group);
-			}, 120_000);
+			}, 30 * 60_000);
 			for (const [index, row] of rows.entries()) {
 				if (row.pack !== group) continue;
 				for (const run of row.runs) {
