@@ -36,9 +36,18 @@ export function linuxPackBaseline(target: LinuxPackTarget): {
 	};
 }
 
-export const PACK_MANIFEST_SCHEMA = 3;
+export const PACK_MANIFEST_SCHEMA = 4;
 
-/** A file of the pack that links read, with the bytes preparation wrote. */
+/**
+ * The headers C bindings compile against, in a directory of their own: a binding that
+ * could include another runtime header might get it in place of one of its library's.
+ */
+export const PACK_FFI_INCLUDE = "include/ffi";
+export const PACK_FFI_HEADERS = ["mal_ffi.h", "mal_ffi_api.h"].map(
+	(name) => `${PACK_FFI_INCLUDE}/${name}`,
+);
+
+/** A file of the pack that builds read, with the bytes preparation wrote. */
 export interface PackFile {
 	readonly path: string;
 	readonly size: number;

@@ -1,5 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	readFileSync,
+	realpathSync,
+	writeFileSync,
+} from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { loadBuildConfig } from "../../src/build-config.ts";
@@ -69,21 +75,26 @@ describe.skipIf(!buildsNative)("FFI executable publication", () => {
 		environment = withSharedZigCache(process.env);
 	}, 20 * 60_000);
 
-	function build(root: string, cache: string) {
-		return spawnSync(process.execPath, [cli, "build"], {
+	function build(root: string, cache: string, overrides: NodeJS.ProcessEnv = {}) {
+		return spawnSync(process.execPath, [cli, "build", "--persist"], {
 			cwd: root,
 			env: {
 				...environment,
 				MALIGATOR_CACHE_DIR: cache,
 				MALIGATOR_RUNTIME_PACK: pack,
+				...overrides,
 			},
 			encoding: "utf8",
 			timeout,
 		});
 	}
 
-	function buildProduct(root: string, cache: string): string {
-		const result = build(root, cache);
+	function buildProduct(
+		root: string,
+		cache: string,
+		overrides?: NodeJS.ProcessEnv,
+	): string {
+		const result = build(root, cache, overrides);
 		expect(result.status, result.error?.message ?? result.stderr).toBe(0);
 		return result.stdout.trim();
 	}
@@ -110,6 +121,46 @@ describe.skipIf(!buildsNative)("FFI executable publication", () => {
 			).toBe(true);
 		},
 		timeout,
+	);
+
+	test(
+		"a C library compiles again only after its headers, sources or libraries change",
+		() => {
+			const { root, configure } = readingsProject();
+			const write = (file: string, text: string) =>
+				writeFileSync(path.join(root, file), text);
+			write("first.c", '#include "reading.h"\nint reading(void) { return READING; }\n');
+			write("reading.h", "#define READING 42\nint reading(void);\n");
+			configure(["first.c"]);
+			const starts = path.join(root, "starts");
+			const variable = process.platform === "darwin" ? "CC" : "ZIG";
+			const compiler = path.join(root, "compiler");
+			write(
+				"compiler",
+				`#!/bin/sh\necho start >> '${starts}'\nexec '${environment[variable] ?? "/usr/bin/clang"}' "$@"\n`,
+			);
+			chmodSync(compiler, 0o755);
+			const store = scratchRoot();
+			const buildCountingStarts = (output: string) => {
+				writeFileSync(starts, "");
+				productBytes(buildProduct(root, store, { [variable]: compiler }), output);
+				return readFileSync(starts, "utf8").split("\n").length - 1;
+			};
+
+			expect(buildCountingStarts("42\n")).toBeGreaterThan(0);
+			expect(buildCountingStarts("42\n")).toBe(0);
+			write(
+				"main.mjs",
+				'import { reading } from "maligator:ffi/readings"; console.log("now", reading());\n',
+			);
+			expect(buildCountingStarts("now 42\n")).toBe(0);
+			write("reading.h", "#define READING 43\nint reading(void);\n");
+			expect(buildCountingStarts("now 43\n")).toBeGreaterThan(0);
+			write("first.c", "int reading(void) { return 44; }\n");
+			expect(buildCountingStarts("now 44\n")).toBeGreaterThan(0);
+			expect(buildCountingStarts("now 44\n")).toBe(0);
+		},
+		2 * timeout,
 	);
 
 	test(
@@ -145,12 +196,7 @@ describe.skipIf(!buildsNative)("FFI executable publication", () => {
 				report: () => {},
 			};
 			const config = await loadBuildConfig(undefined, host);
-			const ffi = await prepareNativeFfi(
-				config,
-				host,
-				installation.runtimeDirectory,
-				pack,
-			);
+			const ffi = await prepareNativeFfi(config, host, pack);
 			if (ffi === undefined) throw new Error("expected a prepared C library");
 			const output = path.join(root, "readings.image");
 			await expect(

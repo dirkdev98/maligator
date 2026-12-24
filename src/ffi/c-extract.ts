@@ -188,6 +188,8 @@ interface PreprocessedMacro {
 
 interface Preprocessed {
 	readonly identity: string;
+	/** Whether every path that a header lookup tried is known. */
+	readonly lookupsKnown: boolean;
 	readonly headerPaths: ReadonlyArray<string>;
 	readonly files: ReadonlySet<string>;
 	readonly macros: ReadonlyMap<string, PreprocessedMacro>;
@@ -196,7 +198,14 @@ interface Preprocessed {
 const LINE_MARKER = /^# (\d+) "((?:[^"\\]|\\.)*)"((?: \d+)*)$/;
 const DEFINE = /^#define ([A-Za-z_]\w*)(\()?/;
 /** An include as `-dI` prints it, with macros in its operand expanded. */
-const INCLUDE = /^#(?:include|import) (?:"([^"]+)"|<([^>]+)>)/;
+const INCLUDE = /^#(include|include_next|import) (?:"([^"]+)"|<([^>]+)>)/;
+/** A header lookup that includes nothing, which no preprocessor output shows. */
+const HEADER_TEST =
+	/\b__has_(?:include|embed)(_next)?[ \t]*\([ \t]*(?:"([^"\n]+)"|<([^>\n]+)>|([^)\n]*))/g;
+/** What stands before a mention in a comment. */
+const COMMENTED = /^\s*\*|\/\/|\/\*/;
+/** Headers define the operator away for compilers that lack it. */
+const HEADER_TEST_FALLBACK = /^[ \t]*#[ \t]*define[ \t]+__has_(?:include|embed).*$/gm;
 
 function unescapeMarkerPath(text: string): string {
 	return text.replace(/\\(.)/g, "$1");
@@ -207,33 +216,94 @@ function isPseudoFile(file: string): boolean {
 }
 
 /**
- * Collects where Clang looked for each include before it found one, or everywhere it
+ * Collects where Clang looked for each header before it found one, or everywhere it
  * could have been when it is missing. The built-in directories come last and are not
- * known here, but nobody adds headers to those during a session.
+ * known here; they belong to the compiler and its SDK.
  */
-function missingHeaderCollector(input: CExtractionInput) {
+function headerLookups(input: CExtractionInput) {
 	const missing = new Set<string>();
+	const tested = new Set<string>();
 	const searched = headerSearchArguments(input);
 	const ordered = (flags: ReadonlyArray<string>) =>
-		flags.flatMap((flag) =>
-			searched.filter((entry) => entry.flag === flag).map((entry) => entry.directory),
+		flags.flatMap((group) =>
+			searched.filter(({ flag }) => group.split(" ").includes(flag)),
 		);
 	const quoted = ordered(["-iquote"]);
-	const angled = ordered(["-I", "-isystem", "-idirafter"]);
+	const angled = ordered(["-I -F", "-isystem -iframework", "-idirafter"]);
+	const candidates = (
+		{ flag, directory }: (typeof searched)[number],
+		spelling: string,
+	): Array<string> => {
+		if (flag !== "-F" && flag !== "-iframework")
+			return [path.resolve(directory, spelling)];
+		const [framework, ...rest] = spelling.split("/");
+		return rest.length === 0
+			? []
+			: ["Headers", "PrivateHeaders"].map((kind) =>
+					path.resolve(directory, `${framework}.framework`, kind, ...rest),
+				);
+	};
 	return {
 		missing,
-		include(includer: string, spelling: string, isQuoted: boolean): void {
-			const directories = isQuoted
-				? [path.dirname(includer), ...quoted, ...angled]
-				: angled;
-			for (const directory of directories) {
-				const candidate = path.resolve(directory, spelling);
-				if (missing.has(candidate)) continue;
-				if (existsSync(candidate)) return;
-				missing.add(candidate);
-			}
+		tested,
+		/** The first match, if a directory known here has one. */
+		find(
+			includer: string,
+			spelling: string,
+			isQuoted: boolean,
+			isNext: boolean,
+		): string | undefined {
+			const beside = { flag: "-iquote", directory: path.dirname(includer) };
+			// `include_next` goes on after the directory that its own file came from.
+			const own = angled.findLastIndex(({ directory }) =>
+				includer.startsWith(`${directory}${path.sep}`),
+			);
+			const places = isNext
+				? angled.slice(own + 1)
+				: isQuoted
+					? [beside, ...quoted, ...angled]
+					: angled;
+			for (const place of places)
+				for (const candidate of candidates(place, spelling)) {
+					if (missing.has(candidate)) continue;
+					if (existsSync(candidate)) return candidate;
+					missing.add(candidate);
+				}
+			return undefined;
 		},
 	};
+}
+
+/**
+ * Looks up what the files test for with `__has_include` and its relatives. False when
+ * a test names its header through a macro, so that no path stands for its outcome.
+ */
+function findTestedHeaders(
+	files: Iterable<string>,
+	headers: ReturnType<typeof headerLookups>,
+): boolean {
+	let known = true;
+	for (const file of files) {
+		const bytes = readFileSync(file);
+		if (!bytes.includes("__has_include") && !bytes.includes("__has_embed")) continue;
+		const text = bytes.toString("utf8").replace(HEADER_TEST_FALLBACK, "");
+		for (const match of text.matchAll(HEADER_TEST)) {
+			const [, next, quoted, angled, computed] = match;
+			if (computed !== undefined) {
+				const line = text.slice(text.lastIndexOf("\n", match.index) + 1, match.index);
+				known &&= COMMENTED.test(line);
+				continue;
+			}
+			const found = headers.find(
+				file,
+				quoted ?? angled!,
+				quoted !== undefined,
+				next !== undefined,
+			);
+			if (found !== undefined) headers.tested.add(found);
+		}
+	}
+	return known;
 }
 
 function preprocess(
@@ -261,7 +331,7 @@ function preprocess(
 	const directIncludes: Array<string> = [];
 	const files = new Set<string>();
 	const macros = new Map<string, PreprocessedMacro>();
-	const headers = missingHeaderCollector(input);
+	const headers = headerLookups(input);
 	let file = "";
 	let line = 0;
 	const identity = createHash("sha256");
@@ -327,16 +397,18 @@ function preprocess(
 		} else {
 			const include = INCLUDE.exec(text);
 			if (include !== null)
-				headers.include(
+				headers.find(
 					path.resolve(cwd, file),
-					include[1] ?? include[2]!,
-					include[1] !== undefined,
+					include[2] ?? include[3]!,
+					include[2] !== undefined,
+					include[1] === "include_next",
 				);
 		}
 		line++;
 	}
 	files.delete(probePath);
-	input.onDependencies?.([...files, ...headers.missing].sort());
+	const lookupsKnown = findTestedHeaders(files, headers);
+	input.onDependencies?.([...files, ...headers.tested, ...headers.missing].sort());
 	if (result.status !== 0) {
 		throw new FfiError(`cannot preprocess the library headers:\n${result.stderr.trim()}`);
 	}
@@ -352,6 +424,7 @@ function preprocess(
 	});
 	return {
 		identity: identity.digest("hex"),
+		lookupsKnown,
 		headerPaths,
 		files,
 		macros,
@@ -1515,7 +1588,7 @@ export function extractCModel(input: CExtractionInput): CModel {
 export function extractCSourceDependencies(
 	input: Omit<CExtractionInput, "headers">,
 	source: string,
-): ReadonlyArray<string> {
+): { files: ReadonlyArray<string>; complete: boolean } {
 	assertClang(input.compiler);
 	input.onDependencies?.([path.dirname(source)]);
 	const directory = mkdtempSync(path.join(os.tmpdir(), "mal-ffi-source-"));
@@ -1526,7 +1599,10 @@ export function extractCSourceDependencies(
 			process.cwd(),
 			directory,
 		);
-		return [...new Set([source, ...extracted.files])].sort();
+		return {
+			files: [...new Set([source, ...extracted.files])].sort(),
+			complete: extracted.lookupsKnown,
+		};
 	} finally {
 		rmSync(directory, { recursive: true, force: true });
 	}
@@ -1547,8 +1623,8 @@ export interface CHeaders {
 	readonly probePath: string;
 	readonly preprocessed: Preprocessed;
 	readonly versions: ReadonlyArray<CHeaderVersion>;
-	/** The search trees were small enough to snapshot, so changes to them are seen. */
-	readonly cacheable: boolean;
+	/** Whether the paths passed to `onDependencies` decide the analysis alone. */
+	complete: boolean;
 	readonly candidates: ReadonlyArray<PreprocessedMacro>;
 	readonly definitions: ReadonlyArray<PreprocessedMacro>;
 	/**
@@ -1793,7 +1869,7 @@ export function withCHeaders<Result>(
 			probePath,
 			preprocessed,
 			versions,
-			cacheable: guarded,
+			complete: preprocessed.lookupsKnown,
 			candidates,
 			definitions,
 			get valueProbe() {
@@ -1819,6 +1895,8 @@ export function withCHeaders<Result>(
 						throw new FfiSourceChangedError([
 							...new Set([...preprocessed.files, ...current.files]),
 						]);
+					// Text that differs while every file is the same comes from the clock.
+					headers.complete &&= current.identity === preprocessed.identity;
 					includeGraphValidated = true;
 				}
 				checkVersions();

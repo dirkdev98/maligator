@@ -10,9 +10,9 @@ page is for working on the build pipeline itself.
 The source-built CLI (`node ./src/index.ts`) resolves its runtime tree from its own
 module installation, not from the working directory, and prepares runtime packs from it.
 An installed CLI reads the packs that ship in `runtime-libraries` beside its executable
-and has no runtime sources, so `doctor`, `ffi` and builds with `ffi` libraries need a
-checkout. In both cases the working directory is the application project root for config,
-entries and output caches. Asset specifiers resolve from their declaring modules.
+and has no runtime sources. In both cases the working directory is the application
+project root for config, entries and output caches. Asset specifiers resolve from their
+declaring modules.
 `npm run selfhost:cli` exercises an installed CLI outside the checkout without Node.js.
 
 ## Packaged runtime
@@ -27,7 +27,9 @@ error. `MALIGATOR_RUNTIME_PACK` names another `pack.json`.
 
 Preparing a runtime pack uses the compiler that `doctor` reports. `CC` and `CXX`
 override it. The Linux packs compile with the pinned Zig, from `ZIG` or the user cache.
-The Zig installer verifies the archive's pinned SHA-256 before extraction.
+`maligator ffi setup` downloads that Zig to the user cache and verifies the archive's
+pinned SHA-256 before extraction. Neither preparing a Linux pack nor building with an
+installed CLI downloads it.
 
 Local runtime builds compile translation units with the selected C compiler and collect
 them into static archives with `ar`. A prebuilt Rust archive skips Rustup and Cargo
@@ -51,6 +53,31 @@ program needs and drives the event loop when one of them attached it. A native t
 fixture can link a C driver from `runtime/` instead. Fixtures built with realms use
 `host_main.c`, which starts the program the same way and adds `$262` when
 `MAL_TEST262` is set.
+
+## C library bindings
+
+Bindings compile against the headers in the runtime pack's `include/ffi`, which its
+manifest lists with their digests, so a checkout and an installation compile them the
+same way. [`src/ffi/compiler.ts`](../src/ffi/compiler.ts) picks the compiler: Apple's
+Clang and SDK for macOS, and the pinned Zig for Linux, with the arguments the pack's
+runtime compiled with. On macOS it asks `xcode-select -p` for a developer directory
+before it starts `cc` or `xcrun`, whose shims open an installation dialog without one.
+
+A later build starts no process for a library that didn't change. What Clang and
+pkg-config answered is stored with the files that decided the answer
+([`src/ffi/recorded.ts`](../src/ffi/recorded.ts)), and a build compares those files
+instead of asking again:
+
+- For the compiler: the places `PATH`, `CC` or `ZIG` name, the program and the SDK, by
+  their stat identity.
+- For headers and C sources: the content of every file read, and every place on the
+  include path that was searched without a match, since a header there would come first.
+- For pkg-config: the program, its environment variables, and every `.pc` file the
+  package and its requirements read or could have read first.
+
+An answer whose inputs can't be listed isn't stored, such as a `__has_include` whose
+argument is a macro or a header that expands `__TIME__`. Compiled bindings are keyed by
+the same contents, the compiler and its arguments.
 
 ## Cross builds
 

@@ -72,8 +72,6 @@ export interface ApplicationBuildContext {
 	readonly projectRoot: string;
 	readonly runtimePack: RuntimePackLocator;
 	readonly licensePaths: (environment: NodeJS.ProcessEnv) => Array<string>;
-	/** The runtime sources FFI bindings compile against; an installed CLI has none. */
-	readonly runtimeDirectory: string | undefined;
 	readonly environment: NodeJS.ProcessEnv;
 	/** Receives progress and the build summary requested by `--verbose` on stderr. */
 	readonly report: (line: string) => void;
@@ -191,15 +189,10 @@ export async function prepareApplicationFfi(
 	pack: string,
 	inputs?: FfiInputs,
 ) {
-	const { config, runtimeDirectory } = request;
+	const { config } = request;
 	if (Object.keys(config.ffi).length === 0) return undefined;
-	if (runtimeDirectory === undefined)
-		throw new CompilerUnavailableError(
-			"ffi libraries in an installed CLI",
-			"it ships a runtime pack, not the runtime sources bindings compile against",
-		);
 	const { prepareNativeFfi } = await import("./ffi/native.ts");
-	return await prepareNativeFfi(config, request, runtimeDirectory, pack, inputs);
+	return await prepareNativeFfi(config, request, pack, inputs);
 }
 
 /** The C libraries of a watch session, prepared again once one of their inputs changes. */
@@ -436,6 +429,9 @@ export async function locatePack(
 		);
 	}
 	const rejected = variantMismatch(manifest);
-	if (rejected !== undefined) throw new ApplicationBuildError(rejected);
+	if (rejected !== undefined)
+		throw new ApplicationBuildError(
+			`${rejected}; build with the CLI of a Maligator source checkout, which prepares it, or set ${RUNTIME_PACK_OVERRIDE} to a pack that fits`,
+		);
 	return manifest;
 }

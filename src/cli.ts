@@ -78,6 +78,7 @@ export type FfiCommand = {
 			outPath?: string;
 			probe?: { path: string; timeoutMs: number };
 	  }
+	| { action: "setup" }
 );
 
 export type CliCommand =
@@ -222,7 +223,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const ffiTarget = value(
 	"--target",
 	"rust-triple",
-	"Read headers for a cross-build target through Zig",
+	"Read the headers for another target",
 	(command: FfiOptions, target) => (command.target = target),
 );
 
@@ -263,7 +264,7 @@ const COMMAND_HELP = {
 	init: { usage: "init", description: "Set up a Maligator project." },
 	doctor: describeCommand<DoctorCommand>(
 		"doctor [options]",
-		"Check the native build toolchain.",
+		"Check the installation and what this project needs to build.",
 		[
 			flag("--verbose", "Show versions, paths and probe details", (command) => {
 				command.verbose = true;
@@ -271,7 +272,7 @@ const COMMAND_HELP = {
 			value(
 				"--target",
 				"rust-triple",
-				"Check a cross-build target",
+				"Check what a build for another target needs",
 				(command, target) => {
 					command.target = target;
 				},
@@ -333,8 +334,13 @@ const COMMAND_HELP = {
 	ffi: {
 		usage: "ffi <command>",
 		description: "Inspect C bindings, generate declarations or check accepted facts.",
-		subcommands: ["ffi inspect", "ffi types", "ffi check"] as const,
+		subcommands: ["ffi inspect", "ffi types", "ffi check", "ffi setup"] as const,
 	},
+	"ffi setup": describeCommand<FfiOptions>(
+		"ffi setup",
+		"Download the Zig that compiles C libraries for Linux programs.",
+		[],
+	),
 	"ffi inspect": describeCommand<FfiOptions>(
 		"ffi inspect <library> [options]",
 		"Show a C library's bindings and the facts they need.",
@@ -710,8 +716,13 @@ function parseFfi(args: Array<string>): CliCommand {
 	if (action !== undefined && HELP_OPTION.names.includes(action)) {
 		return { kind: "help", command: "ffi" };
 	}
-	if (action !== "inspect" && action !== "types" && action !== "check") {
-		throw new CliUsageError("ffi requires 'inspect', 'types', or 'check'");
+	if (
+		action !== "inspect" &&
+		action !== "types" &&
+		action !== "check" &&
+		action !== "setup"
+	) {
+		throw new CliUsageError("ffi requires 'inspect', 'types', 'check', or 'setup'");
 	}
 	const topic = `ffi ${action}` as const;
 	const options: FfiOptions = { json: false, update: false };
@@ -724,7 +735,11 @@ function parseFfi(args: Array<string>): CliCommand {
 			index = next;
 			continue;
 		}
-		if (action !== "types" && library === undefined && !argument.startsWith("-")) {
+		if (
+			(action === "inspect" || action === "check") &&
+			library === undefined &&
+			!argument.startsWith("-")
+		) {
 			library = argument;
 			continue;
 		}
@@ -737,6 +752,7 @@ function parseFfi(args: Array<string>): CliCommand {
 		...(configPath === undefined ? {} : { configPath }),
 		...(target === undefined ? {} : { target }),
 	};
+	if (action === "setup") return { ...shared, action };
 	if (action === "types") {
 		return { ...shared, action, ...(outPath === undefined ? {} : { outPath }) };
 	}

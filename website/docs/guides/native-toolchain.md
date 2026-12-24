@@ -1,4 +1,4 @@
-Maligator writes machine code itself and links it with the runtime in its npm package, using a linker of its own. You need no compiler or other developer tools.
+Maligator writes machine code itself and links it with the runtime in its npm package, using a linker of its own. You need no compiler or other developer tools, unless the project calls [C libraries](/guides/c-libraries). Run `maligator doctor` to check that a project can build.
 
 ## Build for another target
 
@@ -12,4 +12,4 @@ The targets are `aarch64-apple-darwin`, `aarch64-unknown-linux-gnu` and `x86_64-
 
 The CLI in a checkout prepares the runtime itself, so the first build takes minutes. That needs a C23 compiler, a C++ compiler and [Rustup](https://rustup.rs), and Zig for a Linux target. Run `node ./src/index.ts doctor --verbose` to check them.
 
-[C libraries](/guides/c-libraries), mutable built-ins, `engine.realms` and `build --profile` also need a checkout.
+Mutable built-ins, `engine.realms` and `build --profile` also need a checkout.

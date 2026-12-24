@@ -1,27 +1,15 @@
 import type { Buffer } from "node:buffer";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
 import {
-	artifactActionKey,
-	artifactOutput,
-	publishArtifactAction,
-	readArtifactAction,
-} from "../artifact-store.ts";
-import { maligatorCacheDirectory } from "../cache-root.ts";
-import { writeSourceChunks } from "../generated-source.ts";
-import {
-	extractCModel,
 	extractCModelFromHeaders,
-	headerSearchDirectories,
+	extractCSourceDependencies,
 	withCHeaders,
 } from "./c-extract.ts";
 import type { CExtractionInput } from "./c-extract.ts";
 import type { CEnum, CModel, CRecord, CTypedef } from "./c-model.ts";
+import { compilerKey } from "./compiler.ts";
+import { FfiInputs } from "./inputs.ts";
 import { FfiJsonReader, ffiJsonChunks, reviveFfiJson } from "./json.ts";
-import { ffiProducerIdentity } from "./producer-identity.ts";
-
-const STAGE = "ffi-header-model";
+import { recordedAnswer } from "./recorded.ts";
 
 /**
  * Variables that change which headers clang reads without changing its arguments:
@@ -36,22 +24,11 @@ const HEADER_ENVIRONMENT = [
 	"MACOSX_DEPLOYMENT_TARGET",
 ] as const;
 
-interface Dependency {
-	readonly file: string;
-	readonly digest: string;
-}
-
-interface CachedModel {
-	/** Every file the headers read, with its content digest when the model was extracted. */
-	readonly dependencies: ReadonlyArray<Dependency>;
-	readonly model: CModel;
-}
-
 type CachedRow =
 	| ["target", CModel["target"]]
 	| ["header", CModel["headers"][number]]
 	| ["file", string]
-	| ["dependency", Dependency]
+	| ["dependency", string]
 	| ["function", CModel["functions"][number]]
 	| ["global", CModel["globals"][number]]
 	| ["record", CRecord]
@@ -61,15 +38,12 @@ type CachedRow =
 	| ["untypedMacro", CModel["untypedMacros"][number]];
 
 /** Rows and text scalars are emitted without flattening their fragments. */
-function* encode(
-	model: CModel,
-	dependencies: ReadonlyArray<Dependency>,
-): Generator<string> {
+function* encode(model: CModel): Generator<string> {
 	for (const [kind, entries] of [
 		["target", [model.target]],
 		["header", model.headers],
 		["file", model.files],
-		["dependency", dependencies],
+		["dependency", model.dependencies],
 		["function", model.functions],
 		["global", model.globals],
 		["record", model.records.values()],
@@ -85,11 +59,11 @@ function* encode(
 	}
 }
 
-function decode(data: Buffer): CachedModel {
+function decode(data: Buffer): CModel {
 	let target: CModel["target"] | undefined;
 	const headers: Array<CModel["headers"][number]> = [];
 	const files: Array<string> = [];
-	const dependencies: Array<Dependency> = [];
+	const dependencies: Array<string> = [];
 	const functions: Array<CModel["functions"][number]> = [];
 	const globals: Array<CModel["globals"][number]> = [];
 	const records = new Map<string, CRecord>();
@@ -142,115 +116,84 @@ function decode(data: Buffer): CachedModel {
 	}
 	if (target === undefined) throw new Error("cached C model has no target");
 	return {
+		target,
+		headers,
+		files,
 		dependencies,
-		model: {
-			target,
-			headers,
-			files,
-			dependencies: dependencies.map(({ file }) => file),
-			functions,
-			globals,
-			records,
-			enums,
-			typedefs,
-			macros,
-			untypedMacros,
-		},
+		functions,
+		globals,
+		records,
+		enums,
+		typedefs,
+		macros,
+		untypedMacros,
 	};
 }
 
-/**
- * Reuse AST and probe analysis after Clang resolves the current include graph.
- * Preprocessing observes new shadow headers and conditional include lookups;
- * file versions also cover documentation that preprocessing drops.
- */
-export function loadCModel(input: CExtractionInput): CModel {
-	const root = maligatorCacheDirectory();
-	const cache = canonicalPath(root);
-	if (
-		headerSearchDirectories(input).some((directory) => {
-			const relative = path.relative(canonicalPath(directory, true), cache);
-			return (
-				relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative))
-			);
-		})
-	)
-		return extractCModel(input);
-	const compiler = statSync(input.compiler.path);
-	const producer = ffiProducerIdentity(STAGE, 13);
-	const analysis = withCHeaders<{
-		model: CModel;
-		publication?: { key: string; dependencies: ReadonlyArray<Dependency> };
-	}>(input, (headers) => {
-		if (!headers.cacheable) return { model: extractCModelFromHeaders(input, headers) };
-		const key = artifactActionKey(producer, {
-			compiler: {
-				path: input.compiler.path,
-				version: input.compiler.version,
-				args: input.compiler.args ?? [],
-				size: compiler.size,
-				modified: compiler.mtimeMs,
-			},
-			headers: input.headers,
-			macroRoots: [...(input.macroRoots ?? [])].sort(),
-			preprocessed: headers.preprocessed.identity,
-			versions: headers.versions,
-			compileArguments: input.compileArguments,
-			environment: HEADER_ENVIRONMENT.map((name) => [
-				name,
-				input.environment[name] ?? null,
-			]),
-		});
-		const cached = readArtifactAction(root, STAGE, producer, key);
-		if (cached !== undefined) {
-			const entry = decode(readFileSync(artifactOutput(cached, "model.jsonl").path));
-			if (
-				entry.dependencies.every(({ file, digest }) =>
-					headers.versions.some(
-						(version) => version.file === file && version.digest === digest,
-					),
-				)
-			) {
-				return { model: entry.model };
-			}
-		}
-		const model = extractCModelFromHeaders(input, headers);
-		if (!headers.valueProbe.preprocessed) return { model };
-		const dependencies = headers.versions.map(({ file, digest }) => ({ file, digest }));
-		return { model, publication: { key, dependencies } };
-	});
-	if (analysis.publication !== undefined) {
-		const { key, dependencies } = analysis.publication;
-		const directory = mkdtempSync(path.join(os.tmpdir(), "mal-ffi-model-"));
-		try {
-			const file = path.join(directory, "model.jsonl");
-			writeSourceChunks(file, encode(analysis.model, dependencies));
-			publishArtifactAction(root, STAGE, producer, key, [{ name: "model.jsonl", file }]);
-		} finally {
-			rmSync(directory, { recursive: true, force: true });
-		}
-	}
-	return analysis.model;
+/** What decides the outcome of reading headers with a compiler, besides the files. */
+export function compilation({
+	compiler,
+	compileArguments,
+	environment,
+}: Pick<CExtractionInput, "compiler" | "compileArguments" | "environment">) {
+	return {
+		compiler: compilerKey(compiler),
+		compileArguments,
+		environment: HEADER_ENVIRONMENT.map((name) => [name, environment[name] ?? null]),
+	};
 }
 
-function canonicalPath(file: string, allowInaccessible = false): string {
-	const suffix: Array<string> = [];
-	let current = path.resolve(file);
-	for (;;) {
-		try {
-			return path.join(realpathSync(current), ...suffix);
-		} catch (error) {
-			if (
-				allowInaccessible &&
-				["EACCES", "EPERM", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "")
-			)
-				return path.resolve(file);
-			if (!["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? ""))
-				throw error;
-			const parent = path.dirname(current);
-			if (parent === current) throw error;
-			suffix.unshift(path.basename(current));
-			current = parent;
-		}
-	}
+/** `extractCModel`, which starts no compiler while everything the headers read stays the same. */
+export function loadCModel(
+	input: Omit<CExtractionInput, "onDependencies">,
+	inputs = new FfiInputs(),
+): CModel {
+	return recordedAnswer(
+		{
+			stage: "ffi-header-model",
+			protocol: 14,
+			request: {
+				...compilation(input),
+				headers: input.headers,
+				macroRoots: [...(input.macroRoots ?? [])].sort(),
+			},
+			encode,
+			decode,
+			ask: (onDependencies) =>
+				withCHeaders({ ...input, onDependencies }, (headers) => {
+					const value = extractCModelFromHeaders(input, headers);
+					return {
+						value,
+						complete: headers.complete && headers.valueProbe.preprocessed,
+					};
+				}),
+		},
+		inputs,
+	);
+}
+
+/** The files that `source` includes, and itself. */
+export function loadCSourceDependencies(
+	input: Omit<CExtractionInput, "headers" | "onDependencies">,
+	source: string,
+	inputs: FfiInputs,
+): ReadonlyArray<string> {
+	return recordedAnswer(
+		{
+			stage: "ffi-source-files",
+			protocol: 1,
+			request: { ...compilation(input), source },
+			encode: (files) => [JSON.stringify(files)],
+			decode: (data) => JSON.parse(data.toString("utf8")) as ReadonlyArray<string>,
+			ask(onDependencies) {
+				const { files, complete } = extractCSourceDependencies(
+					{ ...input, onDependencies },
+					source,
+				);
+				onDependencies(files);
+				return { value: files, complete };
+			},
+		},
+		inputs,
+	);
 }

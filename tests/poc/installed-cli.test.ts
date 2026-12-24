@@ -12,7 +12,13 @@ import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { installCli } from "../helpers/cli-installation.ts";
 import { runtimeCompilerSymbols } from "../helpers/native-symbols.ts";
-import { buildsNative, removeProjects, scratchRoot } from "./support.ts";
+import {
+	buildsNative,
+	linksMachO,
+	removeProjects,
+	scratchRoot,
+	withSharedZigCache,
+} from "./support.ts";
 
 // Preparation compiles the runtime when the artifact cache lacks it.
 const PREPARE_TIMEOUT_MS = 20 * 60_000;
@@ -34,6 +40,62 @@ function projectWith(root: string, files: Readonly<Record<string, string>>): str
 
 function sha256(file: string): string {
 	return createHash("sha256").update(readFileSync(file)).digest("hex");
+}
+
+/** Runs a tool of the machine that the tests use, not the CLI, and returns its output. */
+function toolOutput(program: string, args: ReadonlyArray<string>): string {
+	const result = spawnSync(program, args, { encoding: "utf8" });
+	if (result.status !== 0)
+		throw new Error(`${program} failed: ${result.error?.message ?? result.stderr}`);
+	return result.stdout.trim();
+}
+
+/** A project that calls a C library in `vendor`, found as `find` says. */
+function readingsProject(find: object, link?: "static" | "shared") {
+	const project = projectWith(realpathSync(scratchRoot()), {
+		"package.json": '{ "name": "readings-app", "type": "module" }\n',
+		"maligator.build.ts": `export default ${JSON.stringify({ entry: "main.mjs", ffi: { readings: { contract: "readings.ffi.ts", ...(link === undefined ? {} : { link }) } } })};\n`,
+		"readings.ffi.ts": `export default ${JSON.stringify({ headers: ["readings.h"], find: [find], functions: { readings_each: { params: { each: { callback: {} } } } } })};\n`,
+		"main.mjs": `import { READINGS_SCALE, readings_each } from "maligator:ffi/readings";
+const values = [];
+readings_each(3, (value) => { values.push(value * READINGS_SCALE); });
+console.log(values.join(","));
+`,
+	});
+	const vendor = path.join(project, "vendor");
+	mkdirSync(vendor);
+	const writeHeader = (scale: number) =>
+		writeFileSync(
+			path.join(vendor, "readings.h"),
+			`#define READINGS_SCALE ${scale}\nvoid readings_each(int count, void (*each)(int value));\n`,
+		);
+	const writeLibrary = (first: number) => {
+		const source = path.join(vendor, "readings.c");
+		writeFileSync(
+			source,
+			`#include "readings.h"\nvoid readings_each(int count, void (*each)(int value)) {\n\tfor (int index = 0; index < count; index++) each(${first} + index);\n}\n`,
+		);
+		if (link === "shared")
+			toolOutput("cc", [
+				linksMachO ? "-dynamiclib" : "-shared",
+				"-fPIC",
+				source,
+				"-o",
+				path.join(vendor, linksMachO ? "libreadings.dylib" : "libreadings.so"),
+			]);
+		else if (link === "static") {
+			const object = path.join(vendor, "readings.o");
+			toolOutput("cc", ["-c", "-fPIC", source, "-o", object]);
+			toolOutput("ar", ["rcs", path.join(vendor, "libreadings.a"), object]);
+		}
+	};
+	writeFileSync(
+		path.join(vendor, "readings.pc"),
+		`Name: readings\nDescription: Readings\nVersion: 1.2.0\nCflags: -I${vendor}\nLibs: -L${vendor} -lreadings\n`,
+	);
+	writeHeader(1);
+	writeLibrary(1);
+	return { project, vendor, writeHeader, writeLibrary };
 }
 
 describe.skipIf(!buildsNative)("an installed CLI", () => {
@@ -370,5 +432,133 @@ export function answer(_context, keys) {
 			expect(await runtimeCompilerSymbols(buildAndRun("edited"))).toEqual([]);
 		},
 		BRIDGE_TIMEOUT_MS,
+	);
+
+	/** An environment with the machine's C compiler, and a log of what the CLI starts. */
+	function compilerEnvironment(vendor: string) {
+		const tools = path.join(realpathSync(scratchRoot()), "tools");
+		const log = path.join(tools, "starts");
+		mkdirSync(tools);
+		const logged = (name: string, program: string) => {
+			const file = path.join(tools, name);
+			writeFileSync(
+				file,
+				`#!/bin/sh\necho ${name} >> '${log}'\nexec '${program}' "$@"\n`,
+				{ mode: 0o755 },
+			);
+			return file;
+		};
+		logged("pkg-config", toolOutput("/bin/sh", ["-c", "command -v pkg-config"]));
+		const compiler: () => Record<string, string> = linksMachO
+			? () => {
+					logged("cc", "/usr/bin/cc");
+					return { DEVELOPER_DIR: toolOutput("/usr/bin/xcode-select", ["-p"]) };
+				}
+			: () => {
+					const { ZIG, ZIG_GLOBAL_CACHE_DIR } = withSharedZigCache({});
+					return {
+						ZIG: logged("zig", ZIG!),
+						ZIG_GLOBAL_CACHE_DIR: ZIG_GLOBAL_CACHE_DIR!,
+					};
+				};
+		return {
+			environment: {
+				...compiler(),
+				PATH: tools,
+				PKG_CONFIG_PATH: vendor,
+			},
+			startsDuring: (operation: () => void): ReadonlyArray<string> => {
+				writeFileSync(log, "");
+				operation();
+				return readFileSync(log, "utf8").split("\n").filter(Boolean);
+			},
+		};
+	}
+
+	const paths = {
+		includeDirs: ["vendor"],
+		libraryDirs: ["vendor"],
+		libraries: ["readings"],
+	};
+	test.each([
+		{
+			from: "a shared library of pkg-config",
+			find: { pkgConfig: "readings" },
+			link: "shared",
+		},
+		{ from: "a static library in its paths", find: paths, link: "static" },
+		{ from: "a shared library in its paths", find: paths, link: "shared" },
+		{
+			from: "sources",
+			find: { includeDirs: ["vendor"], sources: ["vendor/readings.c"] },
+			link: undefined,
+		},
+	] as const)(
+		"calls $from, which starts no compiler until its files change",
+		({ find, link }) => {
+			const { project, vendor, writeHeader, writeLibrary } = readingsProject(find, link);
+			const { environment, startsDuring } = compilerEnvironment(vendor);
+			const cache = realpathSync(scratchRoot());
+			const buildAndRun = (output: string) =>
+				startsDuring(() => {
+					const built = installed(project, cli, ["build"], cache, environment);
+					expect(built.status, built.stderr).toBe(0);
+					const run = installed(project, built.stdout.trim(), []);
+					expect(run.status, run.stderr).toBe(0);
+					expect(run.stdout).toBe(output);
+				});
+
+			expect(buildAndRun("1,2,3\n")).not.toEqual([]);
+			expect(buildAndRun("1,2,3\n")).toEqual([]);
+			writeHeader(10);
+			expect(buildAndRun("10,20,30\n")).not.toEqual([]);
+			writeLibrary(4);
+			buildAndRun("40,50,60\n");
+			expect(buildAndRun("40,50,60\n")).toEqual([]);
+		},
+		5 * BUILD_TIMEOUT_MS,
+	);
+
+	test(
+		"inspects, declares and checks a C library, and says what a project lacks",
+		() => {
+			const { project, vendor } = readingsProject({
+				includeDirs: ["vendor"],
+				sources: ["vendor/readings.c"],
+			});
+			const { environment } = compilerEnvironment(vendor);
+			const cache = realpathSync(scratchRoot());
+			const run = (...args: ReadonlyArray<string>) =>
+				installed(project, cli, args, cache, environment);
+			const inspected = run("ffi", "inspect", "readings");
+			expect(inspected.status, inspected.stderr).toBe(0);
+			expect(inspected.stdout).toContain("1 of 1 functions bound");
+			expect(run("ffi", "types").status).toBe(0);
+			expect(readFileSync(path.join(project, "maligator-ffi.d.ts"), "utf8")).toContain(
+				"readings_each",
+			);
+			expect(run("ffi", "check").status).toBe(1);
+			expect(run("ffi", "check", "--update").status).toBe(0);
+			expect(run("ffi", "check").status).toBe(0);
+			const probe = run("ffi", "check", "readings", "--probe", "readings.test.mjs");
+			expect(probe.status).toBe(1);
+			expect(probe.stderr).toMatch(/^error: .* source checkout\n$/);
+
+			const ready = run("doctor");
+			expect(ready.status, ready.stdout).toBe(0);
+			expect(ready.stdout).toContain("[ok] C library readings: from its sources\n");
+			expect(ready.stdout).toMatch(/This project can build\.\n$/);
+
+			const remedy = linksMachO ? "xcode-select --install" : "maligator ffi setup";
+			const lacking = installed(project, cli, ["doctor"]);
+			expect(lacking.status).toBe(1);
+			expect(lacking.stdout).toMatch(
+				new RegExp(`^\\[missing\\] C compiler: .*${remedy}`, "m"),
+			);
+			const failed = installed(project, cli, ["build"]);
+			expect(failed.status).toBe(1);
+			expect(failed.stderr).toContain(remedy);
+		},
+		2 * BUILD_TIMEOUT_MS,
 	);
 });

@@ -14,6 +14,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import * as path from "node:path";
+import { appleDeveloperDirectory } from "./apple-sdk.ts";
 import { reserveZigLocalCache } from "./cache-management.ts";
 import { maligatorCacheDirectory } from "./cache-root.ts";
 import { nativeBuildJobs } from "./native-command.ts";
@@ -26,7 +27,7 @@ import type { DownloadFile, PinnedDownload } from "./toolchain-fetch.ts";
 
 const TOOLCHAIN_IDENTITY_SCHEMA = 2;
 const PROBE_CACHE_SCHEMA = 3;
-const INSPECTION_SCHEMA = 6;
+const INSPECTION_SCHEMA = 7;
 /** The environment that selects tools or changes what they report. */
 const INSPECTION_ENVIRONMENT = [
 	"PATH",
@@ -472,7 +473,7 @@ function firstLine(value: string): string {
 	return value.trim().split(/\r?\n/, 1)[0] ?? "unknown version";
 }
 
-function inspectExecutable(
+export function inspectExecutable(
 	name: string,
 	searchPath: string,
 	cwd: string,
@@ -494,21 +495,6 @@ function inspectExecutable(
 			: "version unavailable",
 		...(installedDir === undefined ? {} : { installedDir }),
 	};
-}
-
-/** Header extraction and binding units need Clang, independently of the runtime toolchain. */
-export function requireBindingCompiler(env: NodeJS.ProcessEnv): ToolExecutable {
-	const name = env.CC?.trim();
-	const candidates = name ? [name] : ["cc", "clang"];
-	for (const candidate of candidates) {
-		const compiler = inspectExecutable(candidate, env.PATH ?? "", process.cwd(), env);
-		if (compiler !== undefined && clangMajorVersion(compiler.version) !== undefined)
-			return compiler;
-	}
-	throw new Error(
-		"C library bindings require a Clang C compiler. " +
-			"Install Clang and set CC to its executable.",
-	);
 }
 
 function selectedRustTool(
@@ -1195,9 +1181,7 @@ export function inspectToolchain(options: InspectToolchainOptions = {}): Toolcha
 				path.dirname(file) === "/usr/bin"
 			) {
 				// Apple tool shims can open the Command Line Tools install dialog.
-				appleDeveloperTools ??= run("/usr/bin/xcode-select", ["--print-path"], {
-					env,
-				}).ok;
+				appleDeveloperTools ??= appleDeveloperDirectory(env) !== undefined;
 				if (!appleDeveloperTools) return undefined;
 			}
 			return inspectExecutable(
@@ -1400,11 +1384,10 @@ export function inspectToolchain(options: InspectToolchainOptions = {}): Toolcha
 	return report;
 }
 
-interface InspectionMemo {
-	schema: number;
-	key: string;
-	inputs: Array<[string, string | null]>;
-	toolchain: Toolchain;
+interface InspectionMemo<Value> {
+	readonly key: string;
+	readonly inputs: ReadonlyArray<readonly [file: string, identity: string | null]>;
+	readonly value: Value;
 }
 
 function fileIdentity(file: string): string | null {
@@ -1415,6 +1398,49 @@ function fileIdentity(file: string): string | null {
 		return null;
 	}
 }
+
+/**
+ * Reuses what `inspect` found in an earlier process while each of its `inputs`, which
+ * may name files that weren't there, keeps its identity. A result without inputs is
+ * found again every time.
+ */
+export function rememberInspection<Value>(
+	cacheDirectory: string,
+	request: ReadonlyArray<unknown>,
+	inspect: () => { value: Value; inputs?: ReadonlyArray<string> },
+): { value: Value; hit: boolean } {
+	const key = hash("sha256", JSON.stringify([INSPECTION_SCHEMA, request]), "hex");
+	const memoPath = path.join(cacheDirectory, "toolchains", "inspections", `${key}.json`);
+	try {
+		const memo = JSON.parse(readFileSync(memoPath, "utf-8")) as InspectionMemo<Value>;
+		if (
+			memo.key === key &&
+			memo.inputs.every(([file, identity]) => fileIdentity(file) === identity)
+		)
+			return { value: memo.value, hit: true };
+	} catch {
+		// A missing or damaged memo only costs a fresh inspection.
+	}
+	const { value, inputs } = inspect();
+	if (inputs === undefined) return { value, hit: false };
+	try {
+		mkdirSync(path.dirname(memoPath), { recursive: true });
+		const temporary = `${memoPath}.${String(process.pid)}.tmp`;
+		const memo: InspectionMemo<Value> = {
+			key,
+			inputs: inputs.map((file) => [file, fileIdentity(file)]),
+			value,
+		};
+		writeFileSync(temporary, `${JSON.stringify(memo)}\n`);
+		renameSync(temporary, memoPath);
+	} catch {
+		// An unwritable cache keeps resolution exact; the next command inspects again.
+	}
+	return { value, hit: false };
+}
+
+/** Which of its installations Apple's compiler shims and `xcrun` dispatch to. */
+export const APPLE_TOOL_SELECTION = "/var/db/xcode_select_link";
 
 /**
  * The files whose identities decide what an inspection reports: the selected
@@ -1453,7 +1479,7 @@ function inspectionInputs(
 			...toolchainFiles,
 			path.join(rustupHome, "settings.toml"),
 			path.join(rustupHome, "toolchains"),
-			"/var/db/xcode_select_link",
+			APPLE_TOOL_SELECTION,
 		]),
 	];
 }
@@ -1471,10 +1497,10 @@ export function requireToolchain(options: InspectToolchainOptions = {}): Toolcha
 	const rootDir = path.resolve(options.rootDir ?? process.cwd());
 	const rustDir = path.resolve(options.rustDir ?? path.join(rootDir, "runtime/rust"));
 	const env = options.env ?? process.env;
-	const key = hash(
-		"sha256",
-		JSON.stringify([
-			INSPECTION_SCHEMA,
+	const cacheDirectory = toolchainCacheDirectory(options, rootDir);
+	const { value: toolchain, hit } = rememberInspection(
+		cacheDirectory,
+		[
 			rootDir,
 			rustDir,
 			options.platform ?? process.platform,
@@ -1485,54 +1511,29 @@ export function requireToolchain(options: InspectToolchainOptions = {}): Toolcha
 			options.zigFallback?.mode ?? null,
 			options.zigFallback?.download ?? PINNED_ZIG_VERSION,
 			INSPECTION_ENVIRONMENT.map((name) => env[name] ?? null),
-		]),
-		"hex",
+		],
+		() => {
+			const report = inspectToolchain(options);
+			if (report.toolchain === undefined)
+				throw new ToolchainError(
+					report,
+					report.platform ?? options.platform ?? process.platform,
+				);
+			// Recheck an implicit fallback so a newly usable system compiler takes precedence.
+			if (options.target === undefined && report.cross === true)
+				return { value: report.toolchain };
+			return {
+				value: report.toolchain,
+				inputs: inspectionInputs(report.toolchain, rustDir, env),
+			};
+		},
 	);
-	const cacheDirectory = toolchainCacheDirectory(options, rootDir);
-	const memoPath = path.join(cacheDirectory, "toolchains", "inspections", `${key}.json`);
-	let memo: InspectionMemo | undefined;
-	try {
-		const cached = JSON.parse(readFileSync(memoPath, "utf-8")) as InspectionMemo;
-		if (
-			cached.schema === INSPECTION_SCHEMA &&
-			cached.key === key &&
-			cached.inputs.every(([file, identity]) => fileIdentity(file) === identity)
-		)
-			memo = cached;
-	} catch {
-		// A missing or damaged memo only costs a fresh inspection.
-	}
-	if (memo !== undefined) {
-		reserveZigLocalCache(
-			cacheDirectory,
-			memo.toolchain.environmentOverrides?.ZIG_LOCAL_CACHE_DIR,
-		);
-		return { ...memo.toolchain, cacheHit: true };
-	}
-	const report = inspectToolchain(options);
-	if (report.toolchain === undefined) {
-		throw new ToolchainError(
-			report,
-			report.platform ?? options.platform ?? process.platform,
-		);
-	}
-	// Recheck an implicit fallback so a newly usable system compiler takes precedence.
-	if (options.target === undefined && report.cross === true) return report.toolchain;
-	try {
-		mkdirSync(path.dirname(memoPath), { recursive: true });
-		const inputs = inspectionInputs(report.toolchain, rustDir, env).map(
-			(file): [string, string | null] => [file, fileIdentity(file)],
-		);
-		const temporary = `${memoPath}.${String(process.pid)}.tmp`;
-		writeFileSync(
-			temporary,
-			`${JSON.stringify({ schema: INSPECTION_SCHEMA, key, inputs, toolchain: report.toolchain } satisfies InspectionMemo)}\n`,
-		);
-		renameSync(temporary, memoPath);
-	} catch {
-		// An unwritable cache keeps resolution exact; the next command inspects again.
-	}
-	return report.toolchain;
+	if (!hit) return toolchain;
+	reserveZigLocalCache(
+		cacheDirectory,
+		toolchain.environmentOverrides?.ZIG_LOCAL_CACHE_DIR,
+	);
+	return { ...toolchain, cacheHit: true };
 }
 
 function installationSuggestions(

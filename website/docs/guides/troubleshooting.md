@@ -10,7 +10,7 @@ Run `maligator init` to create a config, or pass an existing entry explicitly: `
 
 ## An option or setting is not available
 
-An error with `MAL_COMPILER_UNAVAILABLE` names an option or setting this version can't build. Some of them, such as [C libraries](/guides/c-libraries) and mutable built-ins, work with a CLI from a [source checkout](/guides/native-toolchain#build-from-a-source-checkout).
+An error with `MAL_COMPILER_UNAVAILABLE` names an option or setting this version can't build. Some of them, such as mutable built-ins, work with a CLI from a [source checkout](/guides/native-toolchain#build-from-a-source-checkout).
 
 ## Unknown import or missing global
 

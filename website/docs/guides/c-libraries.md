@@ -1,4 +1,9 @@
-Call a C library from your application by declaring it in the build config. Maligator reads the library's headers with clang and compiles a binding into the application, so the C compiler handles calling conventions, structs passed by value, and macros. You need the library's headers, clang (or Zig for a `--target` build), and the library itself as an archive, a shared library, or sources. This needs a CLI from a source checkout. The npm package stops with `MAL_COMPILER_UNAVAILABLE`.
+Call a C library from your application by declaring it in the build config. Maligator reads the library's headers with clang and compiles a binding into the application, so the C compiler handles calling conventions, structs passed by value, and macros. You need the library's headers, the library itself as an archive, a shared library, or sources, and a C compiler:
+
+- A program for macOS uses the Clang and SDK of Xcode or its command line tools. Install them with `xcode-select --install`.
+- A program for Linux uses a pinned Zig release, whose glibc is the runtime's. Download it once with `maligator ffi setup`.
+
+`maligator doctor` reports what the project still needs.
 
 Maligator hosts the application. Embedding the Maligator runtime in a C application is
 outside the supported API.
@@ -164,9 +169,12 @@ Generate declarations so the editor and `tsc` resolve the import, and include th
 maligator ffi types
 ```
 
-`maligator run`, `dev`, `test`, and `build` compile the bindings with the native
-toolchain and link the libraries into the executable. `maligator dev` restarts the
-application when a contract, header, C source, or library file changes.
+`maligator run`, `dev`, `test`, and `build` compile the bindings with the C compiler and
+link the libraries into the executable. The user cache keeps the extracted headers and
+compiled bindings, so later builds start neither the compiler nor pkg-config until a
+header, C source, package description, contract or the compiler itself changes.
+`maligator dev` restarts the application when a contract, header, C source, or library
+file changes.
 
 Builds generate wrappers for the exports the
 application and its workers use, and for the handle types, fields, views, and callable
@@ -405,7 +413,9 @@ accepting an upgrade:
 maligator ffi check raylib --probe tests/raylib.test.ts --update
 ```
 
-The probe uses UBSan on macOS and ASan+UBSan elsewhere. Its test output and source
+The probe builds a runtime with sanitizers, so it needs a CLI from a
+[source checkout](/guides/native-toolchain#build-from-a-source-checkout). It uses UBSan on
+macOS and ASan+UBSan elsewhere. Its test output and source
 identities are retained under `.cache/ffi-check/`. A failed or skipped-only probe,
 a changed input or an edited lockfile prevents acceptance. `--probe-timeout` sets the
 child process deadline in milliseconds, including time spent inside C; it defaults

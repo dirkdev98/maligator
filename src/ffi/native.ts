@@ -1,18 +1,29 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { macosSdk, sdkLinkArguments } from "../apple-sdk.ts";
-import { artifactDigest, artifactIdentity } from "../artifact-store.ts";
+import { sdkLinkArguments } from "../apple-sdk.ts";
+import {
+	artifactActionKey,
+	artifactIdentity,
+	artifactOutput,
+	publishArtifactAction,
+	readArtifactAction,
+} from "../artifact-store.ts";
 import type { ResolvedBuildConfig } from "../build-config-values.ts";
 import { ccExtraFlags } from "../build-flags.ts";
+import { maligatorCacheDirectory } from "../cache-root.ts";
 import type { DefinitionHost } from "../definition-program.ts";
-import { readPackManifest } from "../driver/pack.ts";
-import { nativeRustTarget, requireBindingCompiler, toolArguments } from "../toolchain.ts";
+import { PACK_FFI_HEADERS, PACK_FFI_INCLUDE, readPackManifest } from "../driver/pack.ts";
+import { toolArguments } from "../toolchain.ts";
+import { bindingCompiler } from "./compiler.ts";
 import type { LinkInput } from "./discovery.ts";
 import { FfiError } from "./ffi-error.ts";
 import { FfiInputs } from "./inputs.ts";
 import { nativeLibraryInputs, prepareLibraries } from "./library.ts";
+import type { ExternalTranslationUnit } from "./library.ts";
+import { compilation } from "./model-cache.ts";
+import { ffiProducerIdentity } from "./producer-identity.ts";
 
 export interface NativeFfiModule {
 	readonly source: Uint8Array;
@@ -34,49 +45,46 @@ export interface NativeFfi {
 }
 
 /**
- * Prepare C bindings for the same target and sanitizer as the executable, in the
- * project and environment of `host`, which also runs contracts that compute their
- * value. `inputs` receives what they depend on, also when preparing them fails.
+ * Prepare C bindings for the target and sanitizer of the runtime pack, whose headers
+ * they compile against, in the project and environment of `host`, which also runs
+ * contracts that compute their value. `inputs` receives what they depend on, also when
+ * preparing them fails.
  */
 export async function prepareNativeFfi(
 	config: ResolvedBuildConfig,
 	host: DefinitionHost,
-	runtimeDirectory: string,
 	manifest: string,
 	inputs = new FfiInputs(),
 ): Promise<NativeFfi | undefined> {
 	if (Object.keys(config.ffi).length === 0) return undefined;
 	const pack = readPackManifest(manifest);
-	const darwin = pack.target === "aarch64-apple-darwin";
-	const platform = darwin ? "darwin" : "linux";
-	const environment = {
+	const runtimeHeaders = PACK_FFI_HEADERS.map((header) => {
+		const file = pack.files.find((entry) => entry.path === header);
+		if (file === undefined)
+			throw new FfiError(
+				`${manifest} has no ${header}, which C libraries compile against; prepare the pack again`,
+			);
+		return file.sha256;
+	});
+	const compiler = bindingCompiler(pack.target, {
 		...host.environment,
 		MAL_ASAN: pack.sanitizer === "asan" ? "1" : "0",
 		MAL_UBSAN: pack.sanitizer === "ubsan" ? "1" : "0",
 		MAL_TSAN: pack.sanitizer === "tsan" ? "1" : "0",
-	};
-	const linux = darwin
-		? undefined
-		: (await import("../runtime-pack/prepare.ts")).linuxPackCompiler(
-				pack.target,
-				environment,
-			);
-	Object.assign(environment, linux?.environmentOverrides);
-	const cc = linux?.tools.cc ?? requireBindingCompiler(environment);
-	const sdk = darwin ? macosSdk(environment).path : undefined;
-	const targetArgs = darwin
-		? ["-arch", "arm64", "-isysroot", sdk!, `-mmacosx-version-min=${pack.minimumOs}`]
-		: [];
-	const compiler = { ...cc, args: [...(cc.args ?? []), ...targetArgs] };
-	const prepared = await prepareLibraries(config, {
-		projectRoot: host.projectRoot,
-		definitions: host,
-		compiler,
-		environment,
-		platform,
-		cross: pack.target !== nativeRustTarget(process.platform, process.arch),
-		onDependencies: (paths) => inputs.observe(paths),
 	});
+	const { tool, environment, platform, cross, sdk } = compiler;
+	const prepared = await prepareLibraries(
+		config,
+		{
+			projectRoot: host.projectRoot,
+			definitions: host,
+			compiler: tool,
+			environment,
+			platform,
+			cross,
+		},
+		inputs,
+	);
 	const modules = new Map(
 		prepared.libraries.map(({ unit }) => [
 			unit.specifier,
@@ -94,10 +102,6 @@ export async function prepareNativeFfi(
 		]),
 	);
 	const flags = ["-std=c2x", ...ccExtraFlags(undefined, environment, platform), "-fPIC"];
-	const runtimeHeaders = ["mal_ffi.h", "mal_ffi_api.h"].map((header) =>
-		path.join(runtimeDirectory, "src/ffi", header),
-	);
-	inputs.observe([...prepared.dependencies, ...runtimeHeaders]);
 	// The ELF link names glibc's versioned stubs directly. Reuse those inputs
 	// when a contract names the same system library by its unversioned -l name.
 	const systemLibraries = new Set(
@@ -109,18 +113,48 @@ export async function prepareNativeFfi(
 			return name === undefined ? [] : [name];
 		}),
 	);
-	const identity = artifactIdentity({
+	const compiled = artifactIdentity({
 		bindings: prepared.identity,
-		compiler,
-		flags,
-		pack: pack.identity,
-		runtimeHeaders: runtimeHeaders.map((file) => [
-			file,
-			artifactDigest(readFileSync(file)),
-		]),
+		compilation: compilation({ compiler: tool, compileArguments: flags, environment }),
+		runtimeHeaders,
 	});
+	const cache = maligatorCacheDirectory();
+	const producer = ffiProducerIdentity("ffi-object", 1);
+	/** The object an earlier process compiled from the same inputs, or a new one. */
+	const compile = (unit: ExternalTranslationUnit, scratch: string): string => {
+		const key = artifactActionKey(producer, { compiled, unit });
+		const known = readArtifactAction(cache, "ffi-object", producer, key);
+		if (known !== undefined) return artifactOutput(known, "object.o").path;
+		const input =
+			"path" in unit.source ? unit.source.path : path.join(scratch, `${unit.id}.c`);
+		if ("text" in unit.source) writeFileSync(input, unit.source.text);
+		const object = path.join(scratch, `${unit.id}.o`);
+		const result = spawnSync(
+			tool.path,
+			toolArguments(tool, [
+				...flags,
+				...unit.compileArguments,
+				"-c",
+				input,
+				"-o",
+				object,
+			]),
+			{ cwd: host.projectRoot, env: environment, encoding: "utf8" },
+		);
+		if (result.error) throw result.error;
+		if (result.status !== 0)
+			throw new FfiError(
+				`C library translation unit ${unit.id} failed:\n${result.stderr}`,
+			);
+		// An input that changed meanwhile would file this object under what it held before.
+		if (inputs.changed() !== undefined) return object;
+		const published = publishArtifactAction(cache, "ffi-object", producer, key, [
+			{ name: "object.o", file: object },
+		]);
+		return artifactOutput(published, "object.o").path;
+	};
 	return {
-		identity,
+		identity: artifactIdentity({ compiled, pack: pack.identity }),
 		modules,
 		changedInput: () => inputs.changed(),
 		async link(reached, publish) {
@@ -133,35 +167,12 @@ export async function prepareNativeFfi(
 			);
 			const { externalUnits, linkInputs, needsHostEventLoop } = nativeLibraryInputs(
 				prepared,
-				runtimeDirectory,
+				path.join(path.dirname(path.resolve(manifest)), PACK_FFI_INCLUDE),
 				selected,
 			);
 			const scratch = mkdtempSync(path.join(tmpdir(), "mal-ffi-"));
 			try {
-				const objects = externalUnits.map((unit) => {
-					const input =
-						"path" in unit.source ? unit.source.path : path.join(scratch, `${unit.id}.c`);
-					if ("text" in unit.source) writeFileSync(input, unit.source.text);
-					const object = path.join(scratch, `${unit.id}.o`);
-					const result = spawnSync(
-						compiler.path,
-						toolArguments(compiler, [
-							...flags,
-							...unit.compileArguments,
-							"-c",
-							input,
-							"-o",
-							object,
-						]),
-						{ cwd: host.projectRoot, env: environment, encoding: "utf8" },
-					);
-					if (result.error) throw result.error;
-					if (result.status !== 0)
-						throw new FfiError(
-							`C library translation unit ${unit.id} failed:\n${result.stderr}`,
-						);
-					return object;
-				});
+				const objects = externalUnits.map((unit) => compile(unit, scratch));
 				return await publish(
 					objects,
 					[

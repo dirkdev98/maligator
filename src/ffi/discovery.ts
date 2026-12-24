@@ -1,8 +1,10 @@
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import type { LibraryContract, ResolvedFind } from "./contract.ts";
 import { FfiError } from "./ffi-error.ts";
+import type { FfiInputs } from "./inputs.ts";
+import { recordedAnswer } from "./recorded.ts";
 
 /** One linker input of a resolved library, kept structured for cache identity. */
 export type LinkInput =
@@ -52,6 +54,8 @@ export interface DiscoveryOptions {
 	readonly platform: NodeJS.Platform;
 	/** Cross builds cannot use the host's pkg-config database. */
 	readonly cross: boolean;
+	/** Receives the files that decide pkg-config's answers. */
+	readonly inputs: FfiInputs;
 }
 
 /** Split pkg-config output the way a POSIX shell would, honouring quotes and escapes. */
@@ -90,22 +94,156 @@ export function splitFlags(text: string): Array<string> {
 
 class Unresolved extends Error {}
 
-function pkgConfig(options: DiscoveryOptions, args: ReadonlyArray<string>): string {
-	const executable = options.environment.PKG_CONFIG?.trim() || "pkg-config";
-	const result = spawnSync(executable, [...args], {
-		env: options.environment,
-		encoding: "utf-8",
-		stdio: ["ignore", "pipe", "pipe"],
-	});
-	if (result.error !== undefined) {
-		throw new Unresolved(`cannot run ${executable}: ${result.error.message}`);
+/** What pkg-config prints about a package, or why it can't. */
+type PackageAnswer =
+	| {
+			readonly version: string;
+			readonly cflags: string;
+			readonly libs: string;
+			readonly staticLibs: string;
+	  }
+	| { readonly failure: string };
+
+/** Search paths that pkg-config leaves out of the flags it prints. */
+const COMPILER_PATHS = [
+	"CPATH",
+	"C_INCLUDE_PATH",
+	"CPLUS_INCLUDE_PATH",
+	"OBJC_INCLUDE_PATH",
+	"LIBRARY_PATH",
+];
+
+function describePackage(
+	name: string,
+	{ environment, inputs }: DiscoveryOptions,
+): Exclude<PackageAnswer, { failure: string }> {
+	const requested = environment.PKG_CONFIG?.trim() || "pkg-config";
+	const programs = requested.includes(path.sep)
+		? [path.resolve(requested)]
+		: (environment.PATH ?? "")
+				.split(path.delimiter)
+				.map((directory) => path.resolve(directory || ".", requested));
+	const ask = (args: ReadonlyArray<string>): string => {
+		const result = spawnSync(requested, args, {
+			env: environment,
+			encoding: "utf-8",
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		if (result.error !== undefined)
+			throw new Unresolved(
+				`cannot run ${requested}, which finds the package ${name}: ${result.error.message}`,
+			);
+		if (result.status !== 0)
+			throw new Unresolved(
+				`${requested} ${args.join(" ")} failed: ${result.stderr.trim() || `exit ${result.status}`}`,
+			);
+		return result.stdout.trim();
+	};
+	const answer = recordedAnswer<PackageAnswer>(
+		{
+			stage: "ffi-discovery",
+			protocol: 1,
+			request: {
+				name,
+				programs,
+				directory: process.cwd(),
+				environment: Object.entries(environment)
+					.filter(
+						([variable]) =>
+							variable.startsWith("PKG_CONFIG") || COMPILER_PATHS.includes(variable),
+					)
+					.sort(([left], [right]) => (left < right ? -1 : 1)),
+			},
+			encode: (value) => [JSON.stringify(value)],
+			decode: (data) => JSON.parse(data.toString("utf8")) as PackageAnswer,
+			ask(observe) {
+				observe(programs);
+				let value: PackageAnswer;
+				try {
+					value = {
+						version: ask(["--modversion", name]),
+						cflags: ask(["--cflags", name]),
+						libs: ask(["--libs", name]),
+						staticLibs: ask(["--static", "--libs", name]),
+					};
+				} catch (error) {
+					if (!(error instanceof Unresolved)) throw error;
+					value = { failure: error.message };
+				}
+				let directories: Array<string>;
+				try {
+					directories = packageDirectories(environment, ask);
+				} catch (error) {
+					if (!(error instanceof Unresolved)) throw error;
+					return { value, complete: false };
+				}
+				const { files, found, complete } = packageFiles(name, directories);
+				observe(files);
+				return { value, complete: complete && found === !("failure" in value) };
+			},
+		},
+		inputs,
+	);
+	if ("failure" in answer) throw new Unresolved(answer.failure);
+	return answer;
+}
+
+function packageDirectories(
+	environment: NodeJS.ProcessEnv,
+	ask: (args: ReadonlyArray<string>) => string,
+): Array<string> {
+	const builtIn =
+		environment.PKG_CONFIG_LIBDIR ?? ask(["--variable=pc_path", "pkg-config"]);
+	return [environment.PKG_CONFIG_PATH ?? "", builtIn]
+		.flatMap((list) => list.split(path.delimiter))
+		.filter((directory) => directory !== "")
+		.map((directory) => path.resolve(directory));
+}
+
+/**
+ * Where pkg-config looks for the description of `name` and of everything it requires,
+ * up to the file it finds. Not `complete` when a requirement is computed, or is met by
+ * something other than a file of its name.
+ */
+function packageFiles(
+	name: string,
+	directories: ReadonlyArray<string>,
+): { files: Array<string>; found: boolean; complete: boolean } {
+	const files: Array<string> = [];
+	const locate = (required: string): string | undefined => {
+		const candidates = required.endsWith(".pc")
+			? [path.resolve(required)]
+			: directories.flatMap((directory) => [
+					path.join(directory, `${required}-uninstalled.pc`),
+					path.join(directory, `${required}.pc`),
+				]);
+		const index = candidates.findIndex((candidate) => existsSync(candidate));
+		files.push(...candidates.slice(0, index < 0 ? undefined : index + 1));
+		return candidates[index];
+	};
+	const root = locate(name);
+	if (root === undefined) return { files, found: false, complete: true };
+	const pending = [root];
+	const visited = new Set([name]);
+	let complete = true;
+	for (let file = pending.pop(); file !== undefined; file = pending.pop()) {
+		const text = readFileSync(file, "utf8").replaceAll(/\\\r?\n/g, " ");
+		for (const [, list] of text.matchAll(/^Requires(?:\.\w+)?[ \t]*:([^#\r\n]*)/gm)) {
+			if (list!.includes("$")) complete = false;
+			const names = list!
+				.replaceAll(/[<>=!]+\s*[^\s,]+/g, " ")
+				.split(/[\s,]+/)
+				.filter(Boolean);
+			for (const required of names) {
+				if (visited.has(required)) continue;
+				visited.add(required);
+				const located = locate(required);
+				if (located === undefined) complete = false;
+				else pending.push(located);
+			}
+		}
 	}
-	if (result.status !== 0) {
-		throw new Unresolved(
-			`${executable} ${args.join(" ")} failed: ${result.stderr.trim() || `exit ${result.status}`}`,
-		);
-	}
-	return result.stdout.trim();
+	return { files, found: true, complete };
 }
 
 interface LinkFlags {
@@ -279,12 +417,11 @@ function resolveAlternative(
 			);
 		}
 		const name = find.pkgConfig;
-		const version = pkgConfig(options, ["--modversion", name]);
-		const cflags = splitFlags(pkgConfig(options, ["--cflags", name]));
-		const libs = parseLinkFlags(splitFlags(pkgConfig(options, ["--libs", name])));
-		const staticLibs = parseLinkFlags(
-			splitFlags(pkgConfig(options, ["--static", "--libs", name])),
-		);
+		const described = describePackage(name, options);
+		const { version } = described;
+		const cflags = splitFlags(described.cflags);
+		const libs = parseLinkFlags(splitFlags(described.libs));
+		const staticLibs = parseLinkFlags(splitFlags(described.staticLibs));
 		const libraryDirs = [
 			...new Set([...find.libraryDirs, ...libs.libraryDirs, ...staticLibs.libraryDirs]),
 		];
@@ -364,6 +501,6 @@ export function resolveLibrary(
 		}
 	}
 	throw new FfiError(
-		`cannot find the C library '${library.name}':\n${failures.map((failure) => `  - ${failure}`).join("\n")}`,
+		`cannot find the C library '${library.name}'; install it or correct 'find' in its contract:\n${failures.map((failure) => `  - ${failure}`).join("\n")}`,
 	);
 }

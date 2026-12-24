@@ -170,6 +170,9 @@ jobs:
       - name: Check the runner environment
         run: npm run env:check -- --json
 
+      - name: Install the C compiler of the FFI tests
+        run: node src/index.ts ffi setup
+
       - name: Run slow unit integration tests
         shell: bash
         run: npm run test:unit:full-only -- $(grep -vE '^[[:space:]]*(#|$)' tests/test-suite-unit-full-only.txt)

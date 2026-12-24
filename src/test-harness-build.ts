@@ -96,12 +96,7 @@ try {
 	const source = mainFile === undefined ? undefined : path.resolve(projectRoot, mainFile);
 	const entryObject =
 		product === "native" && source !== undefined ? compileEntry(source) : undefined;
-	const ffi = await prepareNativeFfi(
-		config,
-		definitions,
-		installation.runtimeDirectory,
-		pack,
-	);
+	const ffi = await prepareNativeFfi(config, definitions, pack);
 	const testCommand = parseCliArgs(["test"]);
 	if (testCommand.kind !== "test") throw new Error("expected fixture test defaults");
 	const entry = path.resolve(projectRoot, fixture);

@@ -57,7 +57,7 @@ describe("ffi inspect", () => {
 
 	beforeAll(() => {
 		shapes = inspectJson(shapesProject, ["shapes"]);
-	});
+	}, 60_000);
 
 	it("binds functions whose parameters and results pass by value", () => {
 		expect(declaration("shapes_add")).toMatchObject({

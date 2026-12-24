@@ -19,7 +19,8 @@ export interface CliInstallation {
 /**
  * Builds the CLI from a copy of the checkout into `root`, which must be a real path,
  * and deletes the copy, so a read of the sources the CLI was built from fails as it
- * would on a user's machine. Compiles the runtime when the artifact cache lacks it.
+ * would on a user's machine. Compiles the runtime when the artifact cache lacks it, and
+ * uses the checkout's linker.
  */
 export function installCli(root: string): CliInstallation {
 	const pack = prepareHostPack({}).packJson;

@@ -16,7 +16,9 @@ Creates `maligator.build.ts` and uses an existing entry or writes a starter. Set
 maligator doctor [--verbose] [--target rust-triple]
 ```
 
-Reports the compiler, planned Zig download, and Rust tools for preparing the runtime. Needs a source checkout. `--verbose` adds tool paths, versions, target capabilities, and probe-cache status. `--target` selects a cross-build target. See [toolchain setup](/guides/native-toolchain).
+Reports whether the project can build: the linker, the runtimes, the cache, the build config, the C compiler and each configured [C library](/guides/c-libraries). Every part takes one line, which says what to do when it is missing. Exits with status 1 when the project can't build; a missing part that this project doesn't use is `optional`.
+
+In a source checkout it also reports the tools that prepare the runtime, and `--verbose` adds their paths, versions, target capabilities and probe-cache status. `--target` checks a build for another target. See [toolchain setup](/guides/native-toolchain).
 
 ## build {#build}
 
@@ -44,8 +46,6 @@ To time a complete build from process entry through exit, use `/usr/bin/time -p 
 Use `engine.primordials` to choose locked or mutable built-ins and `engine.regexp`, `engine.temporal`, and `engine.intl` to choose [language components](/guides/build-configuration#select-features-and-host-apis).
 
 Artifacts include the executable in `bin/`, a manifest, checksums, and license files. See [Build for production](/guides/production#create-a-deployable-artifact).
-
-`ffi` libraries stop with `MAL_COMPILER_UNAVAILABLE` with the npm package, before the compiler reads the program.
 
 Builds link against a runtime pack prepared for the target. The CLI in a source checkout prepares it from the checkout's runtime sources and reuses it from the user cache, so only the first build after a runtime change compiles the runtime. The npm package ships packs with locked built-ins, with and without the runtime compiler. `MALIGATOR_RUNTIME_PACK` names a prepared `pack.json` to link against instead; the manifest must exist and match the build target and primordial policy, and it must carry the runtime compiler component exactly when `engine.eval` is `true`.
 
@@ -105,18 +105,26 @@ The cache keeps itself within a budget: after a command, Maligator trims it in t
 
 The user cache lives in `~/Library/Caches/maligator` on macOS and `$XDG_CACHE_HOME/maligator` (default `~/.cache/maligator`) on Linux. `MALIGATOR_CACHE_DIR` replaces that directory. Project outputs live under `.cache/mal-build` in the project root; removing it keeps the reusable user cache.
 
+## ffi setup {#ffi-setup}
+
+```shell
+maligator ffi setup
+```
+
+Downloads the Zig release that compiles [C libraries](/guides/c-libraries) in programs for Linux into the user cache. It prints the source, size and SHA-256 digest before the download, and installs only an archive with that digest. Run it once per machine; it downloads nothing when the release is already there. A build with the npm package never downloads it. The command needs `curl` and `tar`, and `xz` on Linux. Programs for macOS use Apple's compiler instead.
+
 ## ffi inspect {#ffi-inspect}
 
 ```shell
 maligator ffi inspect <library> [--json] [--config path] [--target rust-triple]
 ```
 
-The `ffi` commands need a source checkout. This one finds a C library declared under `ffi` in the build config, reads its headers with the target's clang, and reports how each declaration maps to JavaScript. Declarations that cannot map list the fact they need, and the report suggests facts that make more of them bind, in contract syntax. Requires clang, or Zig with `--target`.
+Finds a C library declared under `ffi` in the build config, reads its headers with the target's Clang, and reports how each declaration maps to JavaScript. Declarations that cannot map list the fact they need, and the report suggests facts that make more of them bind, in contract syntax. Needs the [target's C compiler](/guides/c-libraries).
 
 | Flag       | Behavior                                                                                                 |
 | ---------- | -------------------------------------------------------------------------------------------------------- |
 | `--json`   | Print discovery, structured C declarations, accepted facts, mapped signatures, gaps and suggested facts. |
-| `--target` | Read the headers for a cross-build target through Zig.                                                   |
+| `--target` | Read the headers for another target.                                                                     |
 
 The JSON `model` contains the extracted functions, records, typedefs, enums and macros,
 including types that cannot bind and system types needed to resolve them. Declaration
@@ -169,7 +177,8 @@ Uncited comments, source locations and declarations outside the checked surface 
 not affect the snapshot. Citations identify text for the contract author to review.
 The snapshot describes declarations; application tests exercise the library's behavior.
 
-`--probe test-path` runs the project's selected Maligator tests with native sanitizers:
+`--probe test-path` runs the project's selected Maligator tests with native sanitizers,
+which needs a CLI from a source checkout:
 UBSan on macOS and ASan+UBSan elsewhere. At least one test must pass. With `--update`,
 acceptance waits for the probe to succeed and for its configuration, C inputs,
 compiled test dependencies and existing lockfile to remain unchanged. Probes run on

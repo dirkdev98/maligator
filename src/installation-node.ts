@@ -12,12 +12,9 @@ export function cliInstallation(): CliInstallation {
  * preparation, which reuses the pack its recipe and inputs already produced from the
  * user cache, so only the first build after a runtime change compiles anything.
  */
-export function developmentInstallation(
-	moduleDirectory: string,
-): CliInstallation & { readonly runtimeDirectory: string } {
+export function developmentInstallation(moduleDirectory: string): CliInstallation {
 	const sourceDirectory = path.resolve(moduleDirectory);
 	return {
-		runtimeDirectory: path.resolve(sourceDirectory, "../runtime"),
 		repositoryRoot: path.resolve(sourceDirectory, ".."),
 		licensePaths: () =>
 			LICENSE_FILES.map((file) => path.resolve(sourceDirectory, "..", file)),

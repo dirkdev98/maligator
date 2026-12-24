@@ -15,24 +15,29 @@ import {
 	readCacheUsage,
 	volumeFreeBytes,
 } from "./cache-management.ts";
-import { MaligatorCacheRootError } from "./cache-root.ts";
+import { maligatorCacheDirectory, MaligatorCacheRootError } from "./cache-root.ts";
 import { ensurePinnedClangProfiles } from "./clang-profile-pins.ts";
 import { BUILD_CONFIG_NAME, initProject } from "./cli-init.ts";
 import { CliUsageError, MALIGATOR_VERSION, formatCliHelp, parseCliArgs } from "./cli.ts";
 import type { CacheCommand, CompileOptions, FfiCommand, TestCommand } from "./cli.ts";
 import { CommandProgress, formatCommandDuration } from "./command-progress.ts";
 import { CompilerUnavailableError } from "./compiler-unavailable.ts";
+import { PACK_TARGETS } from "./driver/pack.ts";
 import { checkLibraries, formatFfiCheck } from "./ffi/check.ts";
 import type { FfiCheckReport } from "./ffi/check.ts";
+import { bindingCompiler } from "./ffi/compiler.ts";
 import { generateDeclarations } from "./ffi/declarations.ts";
 import { FfiError } from "./ffi/ffi-error.ts";
 import { formatInspection, inspectBindings } from "./ffi/inspect.ts";
 import { ffiJsonChunks } from "./ffi/json.ts";
 import { prepareLibrary } from "./ffi/library.ts";
 import { writeSourceChunks } from "./generated-source.ts";
-import { nativeToolchainOptions } from "./native-build-context.ts";
 import { hostExecutionTarget } from "./platform/execution.ts";
-import { formatToolchainReport, inspectToolchain } from "./toolchain.ts";
+import {
+	installPinnedDownload,
+	PINNED_ZIG_VERSION,
+	pinnedZigDownload,
+} from "./toolchain-fetch.ts";
 import { log } from "./utils.ts";
 
 export interface CommandContext {
@@ -44,12 +49,7 @@ export interface CommandContext {
  * through the package's `#cli/installation` import.
  */
 export interface CliInstallation {
-	/**
-	 * Absolute runtime source tree, which `doctor` and `ffi` build against. An
-	 * installed CLI ships a runtime pack instead.
-	 */
-	runtimeDirectory?: string;
-	/** The source checkout this CLI runs from, which pins Maligator's clang profiles. */
+	/** The source checkout this CLI runs from and prepares runtime packs from, if any. */
 	repositoryRoot?: string;
 	/** The license and notice files that go with every executable this CLI builds. */
 	licensePaths: (environment: NodeJS.ProcessEnv) => Array<string>;
@@ -59,15 +59,6 @@ export interface CliInstallation {
 	 * runtime sources while an installed CLI ships them beside its own code.
 	 */
 	runtimePack: RuntimePackLocator;
-}
-
-function runtimeSources(installation: CliInstallation, request: string): string {
-	if (installation.runtimeDirectory === undefined)
-		throw new CompilerUnavailableError(
-			`${request} in an installed CLI`,
-			"it ships a runtime pack, not the runtime sources this needs",
-		);
-	return installation.runtimeDirectory;
 }
 
 class CommandError extends Error {
@@ -100,7 +91,6 @@ function projectContext(
 		projectRoot: process.cwd(),
 		runtimePack: installation.runtimePack,
 		licensePaths: installation.licensePaths,
-		runtimeDirectory: installation.runtimeDirectory,
 		environment: process.env,
 		report: writeStderr,
 		compile: { jobs, noCache },
@@ -164,25 +154,17 @@ export async function runCli(
 			return;
 		}
 		if (command.kind === "doctor") {
-			await loadBuildConfig(undefined, projectContext(context));
-			const report = inspectToolchain(
-				nativeToolchainOptions(
-					runtimeSources(context.installation, "maligator doctor"),
-					{ target: command.target },
-					"report",
-				),
+			const { formatDoctorReport, inspectInstallation } = await import("./doctor.ts");
+			const report = await inspectInstallation(
+				command,
+				context.installation,
+				projectContext(context),
 			);
-			log.info(
-				formatToolchainReport(
-					report,
-					report.platform ?? process.platform,
-					command.verbose,
-				),
-			);
+			log.info(formatDoctorReport(report));
 			if (context.installation.repositoryRoot !== undefined)
 				for (const line of ensurePinnedClangProfiles(context.installation.repositoryRoot))
 					log.info(line);
-			if (report.toolchain === undefined) exitCode = 1;
+			if (!report.ready) exitCode = 1;
 			return;
 		}
 		if (command.kind === "cache") {
@@ -272,33 +254,37 @@ async function runFfiCommand(
 	command: FfiCommand,
 	context: CommandContext,
 ): Promise<void> {
+	if (command.action === "setup") {
+		await setUpFfi();
+		return;
+	}
+	if (
+		command.action === "check" &&
+		command.probe !== undefined &&
+		context.installation.repositoryRoot === undefined
+	)
+		commandError(
+			"error: 'ffi check --probe' builds a runtime with sanitizers, so run it with the CLI of a Maligator source checkout",
+		);
 	const projectRoot = process.cwd();
-	const runtimeDirectory = runtimeSources(
-		context.installation,
-		`maligator ffi ${command.action}`,
-	);
+	const requested =
+		command.target ?? hostExecutionTarget(process.platform, process.arch).triple;
+	const target = PACK_TARGETS.find((candidate) => candidate === requested);
+	if (target === undefined)
+		commandError(
+			`error: no programs are built for ${requested}; pass --target with one of ${PACK_TARGETS.join(", ")}`,
+		);
 	try {
 		const project = projectContext(context);
 		const config = await loadBuildConfig(command.configPath, project);
-		const report = inspectToolchain({
-			rustDir: path.join(runtimeDirectory, "rust"),
-			target: command.target,
-			needsCxx: false,
-		});
-		const compiler = report.tools.cc;
-		if (compiler === undefined) {
-			commandError(formatToolchainReport(report, report.platform ?? process.platform));
-		}
+		const { tool: compiler, ...compilation } = bindingCompiler(target, process.env);
 		const preparation = {
 			projectRoot,
 			definitions: project,
 			compiler,
-			environment: {
-				...process.env,
-				...report.toolchain?.environmentOverrides,
-			},
-			platform: report.platform ?? process.platform,
-			cross: report.cross === true,
+			environment: compilation.environment,
+			platform: compilation.platform,
+			cross: compilation.cross,
 		};
 		if (command.action === "check") {
 			const names =
@@ -320,8 +306,7 @@ async function runFfiCommand(
 			const check = (update: boolean) =>
 				checkLibraries(selected, {
 					file: lockfile,
-					target:
-						command.target ?? hostExecutionTarget(process.platform, process.arch).triple,
+					target,
 					update,
 					all: command.library === undefined,
 				});
@@ -412,6 +397,28 @@ async function runFfiCommand(
 		}
 		throw error;
 	}
+}
+
+/** Fetches the C compiler of Linux programs, after showing what it fetches. */
+async function setUpFfi(): Promise<void> {
+	const cache = maligatorCacheDirectory();
+	const download = pinnedZigDownload(process.platform, process.arch, cache);
+	if (download === undefined)
+		commandError(
+			`error: there is no Zig ${PINNED_ZIG_VERSION} to download for ${process.platform} ${process.arch}; set up C libraries on macOS or Linux, on arm64 or x64`,
+		);
+	const announcement = [
+		`${download.name}, which compiles C libraries for Linux programs`,
+		`Source: ${download.url}`,
+		`Size: ${formatCacheBytes(download.size!)}`,
+		`SHA-256: ${download.sha256}`,
+	];
+	// The download blocks this thread, so its description has to be written out first.
+	await new Promise<void>((resolve) => {
+		process.stdout.write(`${announcement.join("\n")}\n`, () => resolve());
+	});
+	installPinnedDownload(download, cache);
+	log.info(`Installed: ${download.directory}`);
 }
 
 function cacheSummaryLines(): Array<string> {

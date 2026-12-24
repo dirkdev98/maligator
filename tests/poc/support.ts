@@ -42,11 +42,8 @@ import {
 	supportsRuntimeCompiler,
 } from "../../src/driver/pack.ts";
 import type { LinuxPackTarget, PrimordialPolicy } from "../../src/driver/pack.ts";
-import {
-	linuxPackCompiler,
-	prepareLinuxPack,
-	preparePack,
-} from "../../src/runtime-pack/prepare.ts";
+import { bindingCompiler } from "../../src/ffi/compiler.ts";
+import { prepareLinuxPack, preparePack } from "../../src/runtime-pack/prepare.ts";
 import type { PreparePackOptions } from "../../src/runtime-pack/prepare.ts";
 import { decodeRecord, sha256, Store } from "../../src/store/store.ts";
 import { pinnedZigDownload } from "../../src/toolchain-fetch.ts";
@@ -111,7 +108,7 @@ export function withSharedZigCache(environment: NodeJS.ProcessEnv): NodeJS.Proce
 	if (!isLinuxPackTarget(hostTarget)) return environment;
 	return {
 		...environment,
-		ZIG: linuxPackCompiler(hostTarget, process.env).tools.zig?.path,
+		ZIG: bindingCompiler(hostTarget, process.env).tool.path,
 		ZIG_GLOBAL_CACHE_DIR:
 			process.env.ZIG_GLOBAL_CACHE_DIR ??
 			path.join(maligatorCacheDirectory(undefined, process.env), "zig", "global"),

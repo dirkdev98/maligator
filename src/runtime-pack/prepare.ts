@@ -42,6 +42,8 @@ import { INSTALLERS } from "../driver/image/installers.ts";
 import {
 	isLinuxPackTarget,
 	linuxPackBaseline,
+	PACK_FFI_HEADERS,
+	PACK_FFI_INCLUDE,
 	PACK_MANIFEST_SCHEMA,
 	PACK_TARGETS,
 	packFile,
@@ -66,6 +68,7 @@ import type {
 } from "../native-build-context.ts";
 import { runNativeCommand, runNativeCommands } from "../native-command.ts";
 import {
+	linuxCompilerArguments,
 	PREBUILT_RUNTIME_CC_FLAGS,
 	prebuiltRuntimeTarget,
 	RELEASE_MACOS_VERSION,
@@ -564,12 +567,17 @@ function recipeDigests(): Array<[string, string]> {
 	]);
 }
 
-/** Starts a pack directory with the header C applications compile against. */
+/** Starts a pack directory with the headers that C applications and bindings include. */
 function stagePack(store: string, identity: string): string {
 	mkdirSync(store, { recursive: true });
 	const staging = mkdtempSync(path.join(store, `.staging-${identity.slice(0, 12)}-`));
-	for (const subdirectory of ["include", "lib", "objects"])
-		mkdirSync(path.join(staging, subdirectory));
+	for (const subdirectory of [PACK_FFI_INCLUDE, "lib", "objects"])
+		mkdirSync(path.join(staging, subdirectory), { recursive: true });
+	for (const header of PACK_FFI_HEADERS)
+		writeFileSync(
+			path.join(staging, header),
+			readFileSync(path.join(runtimeDirectory, "src/ffi", path.basename(header))),
+		);
 	writeFileSync(
 		path.join(staging, "include", "mal_poc.h"),
 		readFileSync(path.join(sourceDirectory, "mal_poc.h")),
@@ -1044,9 +1052,11 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 			installers: INSTALLERS.map(({ name }) => name),
 			...(runtimeCompiler ? { runtimeCompiler } : {}),
 			objectCount,
-			files: [...linkInputs, ...(runtimeCompiler ? [runtimeCompiler.archive] : [])].map(
-				(file) => packFile(staging, file),
-			),
+			files: [
+				...linkInputs,
+				...(runtimeCompiler ? [runtimeCompiler.archive] : []),
+				...PACK_FFI_HEADERS,
+			].map((file) => packFile(staging, file)),
 			inputDigests: Object.fromEntries(inputs.map(({ name, digest }) => [name, digest])),
 		};
 		publishPack(staging, directory, pack);
@@ -1121,27 +1131,9 @@ function linuxToolchain(
 		);
 	const { cc: baseCc, cxx: baseCxx } = base.tools;
 	if (baseCxx === undefined) throw new Error("Zig provides no C++ compiler");
-	const cc = [
-		"cc",
-		"-target",
-		release.zigTarget,
-		release.zigCpu,
-		...PREBUILT_RUNTIME_CC_FLAGS,
-	];
+	const cc = linuxCompilerArguments(target, "none");
 	const cxx = ["c++", ...cc.slice(1)];
-	// Zig's cc driver handles UBSan but drops the address sanitizer from
-	// -fsanitize=address,undefined. Forward ASan directly to Clang's frontend,
-	// including for preprocessing so __has_feature(address_sanitizer) agrees.
-	const instrumentedCc =
-		sanitizerMode(environment) === "asan"
-			? [
-					...cc,
-					"-Xclang",
-					"-fsanitize=address",
-					"-Xclang",
-					"-fsanitize-address-use-after-return=never",
-				]
-			: cc;
+	const instrumentedCc = linuxCompilerArguments(target, sanitizerMode(environment));
 	const object = [
 		"clang",
 		"-target",
@@ -1388,9 +1380,13 @@ export function prepareLinuxPack(
 			installers: INSTALLERS.map(({ name }) => name),
 			...(runtimeCompiler ? { runtimeCompiler } : {}),
 			objectCount,
-			files: [...linkInputs, ...sanitizerInputs, ...libraryFiles, ...componentFiles].map(
-				(file) => packFile(staging, file),
-			),
+			files: [
+				...linkInputs,
+				...sanitizerInputs,
+				...libraryFiles,
+				...componentFiles,
+				...PACK_FFI_HEADERS,
+			].map((file) => packFile(staging, file)),
 			inputDigests: Object.fromEntries(
 				runtime.inputs.map(({ name, digest }) => [name, digest]),
 			),
@@ -1407,14 +1403,6 @@ export function prepareLinuxPack(
 	} finally {
 		rmSync(staging, { recursive: true, force: true });
 	}
-}
-
-/** Use the pack's Linux CPU and libc baseline for user C translation units. */
-export function linuxPackCompiler(
-	target: LinuxPackTarget,
-	environment: NodeJS.ProcessEnv,
-) {
-	return linuxToolchain(target, environment, true).toolchain;
 }
 
 /** Compiles a fixture main against the same target and C feature defines as its pack. */

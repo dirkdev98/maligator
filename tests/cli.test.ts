@@ -16,7 +16,7 @@ import { BUILD_CONFIG_NAME } from "../src/cli-init.ts";
 import { CliUsageError, MALIGATOR_VERSION, parseCliArgs } from "../src/cli.ts";
 import { PACK_ABI_VERSION } from "../src/compiler/abi.ts";
 import { PACK_MANIFEST_SCHEMA } from "../src/driver/pack.ts";
-import { PINNED_ZIG_VERSION } from "../src/toolchain-fetch.ts";
+import { PINNED_ZIG_VERSION, pinnedZigDownload } from "../src/toolchain-fetch.ts";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
 const cliEntry = path.join(repoRoot, "src/index.ts");
@@ -237,6 +237,11 @@ describe("parseCliArgs", () => {
 			expect(() => parseCliArgs([command, "--jobs", "0"])).toThrow("--jobs");
 		},
 	);
+
+	it("takes no arguments for ffi setup", () => {
+		expect(parseCliArgs(["ffi", "setup"])).toEqual({ kind: "ffi", action: "setup" });
+		expect(() => parseCliArgs(["ffi", "setup", "gauge"])).toThrow(CliUsageError);
+	});
 
 	it("parses verbose doctor output", () => {
 		expect(parseCliArgs(["doctor"])).toEqual({ kind: "doctor", verbose: false });
@@ -491,6 +496,90 @@ describe("command shell", () => {
 			expect(result.stdout).toContain(
 				`Builds for ${target} will download Zig ${PINNED_ZIG_VERSION} from`,
 			);
+		} finally {
+			rmSync(directory, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("C library setup", () => {
+	it("shows the source, size and digest of the Zig it installs", () => {
+		const cache = tmpdir();
+		try {
+			const zig = pinnedZigDownload(
+				process.platform,
+				process.arch,
+				path.join(cache, "v1"),
+			)!;
+			mkdirSync(zig.directory, { recursive: true });
+			writeFileSync(zig.executable, "", { mode: 0o755 });
+			const result = invokeCli(["ffi", "setup"], cache, {
+				...process.env,
+				MALIGATOR_CACHE_DIR: cache,
+			});
+			expect(result.status, result.stderr).toBe(0);
+			expect(result.stdout).toContain(`Source: ${zig.url}\n`);
+			expect(result.stdout).toMatch(/^Size: 5\d(?:\.\d+)? MiB$/m);
+			expect(result.stdout).toContain(`SHA-256: ${zig.sha256}\n`);
+			expect(result.stdout).toContain(`Installed: ${zig.directory}\n`);
+		} finally {
+			rmSync(cache, { recursive: true, force: true });
+		}
+	});
+
+	it("doctor needs a C compiler only for a project with C libraries", () => {
+		const directory = tmpdir();
+		const target = "x86_64-unknown-linux-gnu";
+		const doctor = () =>
+			invokeCli(["doctor", "--target", target], directory, {
+				PATH: directory,
+				MALIGATOR_CACHE_DIR: directory,
+			}).stdout;
+		try {
+			expect(doctor()).toContain("[optional] C compiler: ");
+			writeFileSync(
+				path.join(directory, BUILD_CONFIG_NAME),
+				'export default { ffi: { gauge: { contract: "gauge.ffi.ts" } } };\n',
+			);
+			const missing = doctor();
+			expect(missing).toMatch(
+				/^\[missing\] C compiler: .*run 'maligator ffi setup' to download it$/m,
+			);
+			expect(missing).toContain("This project can't build yet.");
+		} finally {
+			rmSync(directory, { recursive: true, force: true });
+		}
+	});
+
+	it("doctor names what a C library lacks", () => {
+		const directory = tmpdir();
+		const target = "x86_64-unknown-linux-gnu";
+		try {
+			const zig = pinnedZigDownload(
+				process.platform,
+				process.arch,
+				path.join(directory, "v1"),
+			)!;
+			mkdirSync(zig.directory, { recursive: true });
+			writeFileSync(zig.executable, "", { mode: 0o755 });
+			writeFileSync(
+				path.join(directory, BUILD_CONFIG_NAME),
+				'export default { ffi: { gauge: { contract: "gauge.ffi.ts" } } };\n',
+			);
+			writeFileSync(
+				path.join(directory, "gauge.ffi.ts"),
+				'export default { headers: ["gauge.h"], find: [{ sources: ["gauge.c"] }] };\n',
+			);
+			const doctor = () =>
+				invokeCli(["doctor", "--target", target], directory, {
+					PATH: directory,
+					MALIGATOR_CACHE_DIR: directory,
+				}).stdout;
+			expect(doctor()).toMatch(
+				/^\[missing\] C library gauge: cannot find the C library 'gauge'; install it or correct 'find' in its contract: source not found: .*gauge\.c$/m,
+			);
+			writeFileSync(path.join(directory, "gauge.c"), "");
+			expect(doctor()).toContain("[ok] C library gauge: from its sources");
 		} finally {
 			rmSync(directory, { recursive: true, force: true });
 		}

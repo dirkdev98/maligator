@@ -80,7 +80,7 @@ describe("preprocessed C model cache", () => {
 					"--eval",
 					`import { extractCSourceDependencies } from ${JSON.stringify(path.resolve(import.meta.dirname, "../src/ffi/c-extract.ts"))};
 const request = JSON.parse(process.argv[1]);
-console.log(JSON.stringify(extractCSourceDependencies({ ...request, environment: process.env }, process.argv[2])));`,
+console.log(JSON.stringify(extractCSourceDependencies({ ...request, environment: process.env }, process.argv[2]).files));`,
 					JSON.stringify({ compiler, compileArguments }),
 					source,
 				],

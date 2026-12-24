@@ -17,6 +17,7 @@ import {
 	readArtifactAction,
 	withArtifactActionLock,
 } from "./artifact-store.ts";
+import type { SanitizerMode } from "./build-flags.ts";
 import type { NativeBuildContext } from "./native-build-context.ts";
 import { PINNED_ZIG_VERSION } from "./toolchain-fetch.ts";
 import {
@@ -92,6 +93,32 @@ export function prebuiltRuntimeTarget(triple: string) {
 					: "-mcpu=generic"
 				: "-march=x86-64",
 	};
+}
+
+/** Arguments that make Zig's C driver compile for the release's glibc and baseline CPU. */
+export function linuxCompilerArguments(
+	target: string,
+	sanitizer: SanitizerMode,
+): Array<string> {
+	const { zigTarget, zigCpu } = prebuiltRuntimeTarget(target);
+	return [
+		"cc",
+		"-target",
+		zigTarget,
+		zigCpu,
+		...PREBUILT_RUNTIME_CC_FLAGS,
+		// Zig's cc driver handles UBSan but drops the address sanitizer from
+		// -fsanitize=address,undefined. Forward ASan directly to Clang's frontend,
+		// including for preprocessing so __has_feature(address_sanitizer) agrees.
+		...(sanitizer === "asan"
+			? [
+					"-Xclang",
+					"-fsanitize=address",
+					"-Xclang",
+					"-fsanitize-address-use-after-return=never",
+				]
+			: []),
+	];
 }
 
 interface RuntimeFlavour {

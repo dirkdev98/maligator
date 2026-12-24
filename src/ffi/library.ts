@@ -1,6 +1,5 @@
-import { readFileSync } from "node:fs";
 import * as path from "node:path";
-import { artifactDigest, artifactIdentity } from "../artifact-store.ts";
+import { artifactIdentity } from "../artifact-store.ts";
 import { BuildConfigError } from "../build-config-error.ts";
 import type { FfiModule, ResolvedBuildConfig } from "../build-config-values.ts";
 import { platformCcFlags } from "../build-flags.ts";
@@ -11,16 +10,16 @@ import type { BindingPlan } from "./binding-plan.ts";
 import { callbackExports, reachableBindingPlan } from "./binding-reach.ts";
 import { describeBindingUnit, generateBindingUnit } from "./binding-unit.ts";
 import type { BindingUnit } from "./binding-unit.ts";
-import { FFI_C_STANDARD, extractCSourceDependencies } from "./c-extract.ts";
-import type { CExtractionInput } from "./c-extract.ts";
+import { FFI_C_STANDARD } from "./c-extract.ts";
 import type { CModel } from "./c-model.ts";
 import { loadLibraryContract } from "./contract.ts";
 import type { LibraryContract } from "./contract.ts";
 import { resolveLibrary, sharedExtensions } from "./discovery.ts";
 import type { LinkInput, ResolvedLibrary } from "./discovery.ts";
 import { FfiError } from "./ffi-error.ts";
+import { FfiInputs } from "./inputs.ts";
 import { macroFactRoots } from "./macros.ts";
-import { loadCModel } from "./model-cache.ts";
+import { loadCModel, loadCSourceDependencies } from "./model-cache.ts";
 import { ffiExportSymbol } from "./module-contract.ts";
 import { ffiProducerIdentity } from "./producer-identity.ts";
 
@@ -53,13 +52,14 @@ export interface LibraryPreparation {
 	readonly environment: NodeJS.ProcessEnv;
 	readonly platform: NodeJS.Platform;
 	readonly cross: boolean;
-	readonly onDependencies?: CExtractionInput["onDependencies"];
 }
 
+/** `inputs` receives what the library depends on, also when preparing it fails. */
 export async function prepareLibrary(
 	config: ResolvedBuildConfig,
 	name: string,
 	preparation: LibraryPreparation,
+	inputs = new FfiInputs(),
 ): Promise<PreparedLibrary> {
 	const entry = config.ffi[name];
 	if (entry === undefined) {
@@ -68,14 +68,14 @@ export async function prepareLibrary(
 			`no ffi library '${name}' in maligator.build.ts${configured.length === 0 ? "" : ` (configured: ${configured.join(", ")})`}`,
 		);
 	}
-	preparation.onDependencies?.([path.resolve(preparation.projectRoot, entry.contract)]);
+	inputs.observe([path.resolve(preparation.projectRoot, entry.contract)]);
 	const { contract, files } = await loadLibraryContract(
 		name,
 		entry,
 		preparation.definitions,
 	);
-	preparation.onDependencies?.(files);
-	preparation.onDependencies?.(
+	inputs.observe(files);
+	inputs.observe(
 		contract.find.flatMap((find) => [
 			...find.includeDirs,
 			...find.libraryDirs,
@@ -98,8 +98,9 @@ export async function prepareLibrary(
 		environment: preparation.environment,
 		platform: preparation.platform,
 		cross: preparation.cross,
+		inputs,
 	});
-	preparation.onDependencies?.(
+	inputs.observe(
 		library.linkInputs.flatMap((input) =>
 			input.kind === "archive" || input.kind === "shared" ? [input.path] : [],
 		),
@@ -111,20 +112,22 @@ export async function prepareLibrary(
 			...platformCcFlags(preparation.platform),
 			...library.compileArguments,
 		],
-		onDependencies: preparation.onDependencies,
 	};
-	const extracted = loadCModel({
-		...extraction,
-		headers: contract.headers,
-		macroRoots: macroFactRoots(contract.facts),
-	});
+	const extracted = loadCModel(
+		{
+			...extraction,
+			headers: contract.headers,
+			macroRoots: macroFactRoots(contract.facts),
+		},
+		inputs,
+	);
 	const model: CModel = {
 		...extracted,
 		dependencies: [
 			...new Set([
 				...extracted.dependencies,
 				...library.sources.flatMap((source) =>
-					extractCSourceDependencies(extraction, source),
+					loadCSourceDependencies(extraction, source, inputs),
 				),
 			]),
 		].sort(),
@@ -159,10 +162,11 @@ export interface PreparedLibraries {
 export async function prepareLibraries(
 	config: ResolvedBuildConfig,
 	preparation: LibraryPreparation,
+	inputs = new FfiInputs(),
 ): Promise<PreparedLibraries> {
 	const prepared: Array<PreparedLibrary> = [];
 	for (const name of Object.keys(config.ffi).sort())
-		prepared.push(await prepareLibrary(config, name, preparation));
+		prepared.push(await prepareLibrary(config, name, preparation, inputs));
 	// A shared C dependency can call a callback registered through another library.
 	const hasCallbacks = prepared.some((entry) => entry.plan.hasCallbacks);
 	const libraries = prepared.map((entry) => {
@@ -197,7 +201,7 @@ export async function prepareLibraries(
 			sources: entry.library.sources,
 			linkInputs: entry.library.linkInputs,
 		})),
-		files: dependencies.map((file) => [file, artifactDigest(readFileSync(file))]),
+		files: dependencies.map((file) => [file, inputs.digest(file)]),
 	});
 	return {
 		libraries,
@@ -233,19 +237,19 @@ function unitId(...parts: ReadonlyArray<string>): string {
 
 /**
  * The native build inputs for prepared libraries: each binding, the library sources,
- * and the libraries to link. Bindings see only `mal_ffi.h` from the runtime, so library
- * headers can never shadow runtime headers.
+ * and the libraries to link. `runtimeHeaders` is a directory with only `mal_ffi.h` and
+ * what it includes, so library headers can never shadow runtime headers.
  */
 export function nativeLibraryInputs(
 	prepared: PreparedLibraries,
-	runtimeDirectory: string,
+	runtimeHeaders: string,
 	selectedExports?: ReadonlyMap<string, ReadonlySet<string>>,
 ): {
 	externalUnits: Array<ExternalTranslationUnit>;
 	linkInputs: Array<LinkInput>;
 	needsHostEventLoop: boolean;
 } {
-	const bindingArguments = [FFI_C_STANDARD, "-I", path.join(runtimeDirectory, "src/ffi")];
+	const bindingArguments = [FFI_C_STANDARD, "-I", runtimeHeaders];
 	const selections = prepared.libraries.map((entry) => {
 		if (selectedExports === undefined) return { plan: entry.plan, exports: undefined };
 		const exports = selectedExports.get(entry.unit.installer) ?? new Set<string>();

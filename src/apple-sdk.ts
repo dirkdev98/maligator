@@ -9,14 +9,35 @@ export interface MacosSdk {
 	readonly version: string;
 }
 
+/**
+ * The directory of Apple's developer tools, or undefined on a Mac without them. Ask
+ * this before starting `xcrun` or a tool in `/usr/bin`: those open an install dialog
+ * when the tools are missing. `xcode-select` also succeeds for a `DEVELOPER_DIR` that
+ * holds no tools, so the compiler has to be there too.
+ */
+export function appleDeveloperDirectory(
+	environment: NodeJS.ProcessEnv,
+): string | undefined {
+	const selected = spawnSync("/usr/bin/xcode-select", ["-p"], {
+		env: environment,
+		encoding: "utf8",
+	});
+	if (selected.status !== 0) return undefined;
+	const directory = selected.stdout.trim();
+	return ["usr/bin/clang", "Toolchains/XcodeDefault.xctoolchain/usr/bin/clang"].some(
+		(compiler) => existsSync(path.join(directory, compiler)),
+	)
+		? directory
+		: undefined;
+}
+
+export const APPLE_TOOLS_MISSING =
+	"compiling C needs Apple's command-line tools; install them with xcode-select --install";
+
 /** The macOS SDK that this machine compiles C against. */
 export function macosSdk(environment: NodeJS.ProcessEnv): MacosSdk {
-	// On a Mac without the tools, `xcrun` opens an install dialog where this only fails.
-	const selected = spawnSync("/usr/bin/xcode-select", ["-p"], { env: environment });
-	if (selected.status !== 0)
-		throw new Error(
-			"compiling C needs Apple's command-line tools; install them with xcode-select --install",
-		);
+	if (appleDeveloperDirectory(environment) === undefined)
+		throw new Error(APPLE_TOOLS_MISSING);
 	const query = (what: string) =>
 		execFileSync("/usr/bin/xcrun", ["--sdk", "macosx", what], {
 			env: environment,

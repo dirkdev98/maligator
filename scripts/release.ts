@@ -674,7 +674,7 @@ function smokeRelease(): void {
 				`host release binary reported ${reportedVersion}, expected ${version}`,
 			);
 		}
-		if (!invoke(["doctor"]).includes("Toolchain is ready.")) {
+		if (!invoke(["doctor"]).includes("This project can build.")) {
 			throw new Error("host release binary did not accept the isolated toolchain");
 		}
 		invoke(["init"]);
