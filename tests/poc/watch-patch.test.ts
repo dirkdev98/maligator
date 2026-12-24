@@ -8,9 +8,13 @@ import {
 	writeSync,
 } from "node:fs";
 import * as path from "node:path";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { requireBuild, WatchProcess } from "../../bench/poc/scaling/harness.ts";
 import type { WatchMessage } from "../../bench/poc/scaling/harness.ts";
+import { build as driverBuild, BuildSession } from "../../src/driver/build.ts";
+import type { BuildOptions } from "../../src/driver/build.ts";
+import { Trace } from "../../src/driver/trace.ts";
+import { watchBuilds } from "../../src/driver/watch.ts";
 import {
 	build,
 	cleanCopy,
@@ -322,6 +326,61 @@ console.log(probe(n), first());
 			expect(isValidlySigned(target)).toBe(true);
 			expect(behavesLikeCleanBuild(target, pack)).toBe(true);
 		});
+	});
+
+	const developmentBuild = (target: Project): BuildOptions => ({
+		entry: target.graph.entry,
+		output: target.output,
+		store: target.store,
+		pack,
+		placement: "development",
+		schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },
+		persistence: "full",
+	});
+
+	test("the executable is modeled between two builds, so an edit doesn't wait for it", async () => {
+		const target = program();
+		const options = developmentBuild(target);
+		const session = new BuildSession();
+		const controller = new AbortController();
+		const edited = Promise.withResolvers<Trace>();
+		const watching = watchBuilds(
+			{
+				options,
+				session: () => session,
+				async rebuild(trigger) {
+					const trace = new Trace();
+					await driverBuild(options, trace, session);
+					if (trigger.reason !== "start") edited.resolve(trace);
+					return true;
+				},
+			},
+			controller.signal,
+		);
+		await vi.waitFor(() => expect(session.image).toBeDefined(), 60_000);
+		writeFileSync(path.join(target.graph.root, "lib.js"), lib().replace("1000", "2000"));
+		const trace = await edited.promise;
+		controller.abort();
+		await watching.done;
+		expect(trace.details.publication).toMatchObject({ path: "patch" });
+		expect(trace.stages.map(({ name }) => name)).not.toContain("model-image");
+	});
+
+	test("a session that starts over finds the model's index of the one before it", async () => {
+		const target = program();
+		const options = developmentBuild(target);
+		const first = new BuildSession();
+		await driverBuild(options, new Trace(), first);
+		first.settle();
+		await first.close();
+
+		writeFileSync(path.join(target.graph.root, "lib.js"), lib().replace("1000", "2000"));
+		const second = new BuildSession();
+		const trace = new Trace();
+		await driverBuild(options, trace, second);
+		await second.close();
+		expect(trace.details.publication).toMatchObject({ path: "patch" });
+		expect(second.image?.indexSource).toEqual({ kind: "loaded" });
 	});
 
 	test("a touch that changes no bytes settles without a build", async () => {

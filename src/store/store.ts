@@ -18,7 +18,7 @@ import {
 	beginCompilerStorePins,
 	endCompilerStorePins,
 	maintainCompilerStoreAfterBuild,
-	pinCompilerArtifact,
+	pinCompilerArtifacts,
 } from "../cache-management.ts";
 import { diskFullOr } from "../disk-full.ts";
 import { abandonedStoreTemporary } from "./inventory.ts";
@@ -332,6 +332,11 @@ export class Store {
 		return this.#pin(this.#immutablePath("segments", digest));
 	}
 
+	/** Keeps `digests` in the store for this build at the cost of one, before they are used one by one. */
+	pinSegments(digests: ReadonlyArray<string>): void {
+		this.#pinAll(digests.map((digest) => this.#immutablePath("segments", digest)));
+	}
+
 	/** Stores bytes under their digest, keeping an existing blob only when it holds them. */
 	putBlob(bytes: Uint8Array): { digest: string; path: string; written: boolean } {
 		const digest = sha256(bytes);
@@ -587,15 +592,21 @@ export class Store {
 	readonly #pinnedFiles = new Set<string>();
 
 	#pin(file: string, pins = this.pins): string {
-		if (pins !== undefined && (pins !== this.pins || !this.#pinnedFiles.has(file))) {
-			try {
-				pinCompilerArtifact(this.root, file, pins);
-			} catch (error) {
-				throw diskFullOr(error, this.root);
-			}
-			if (pins === this.pins) this.#pinnedFiles.add(file);
-		}
+		this.#pinAll([file], pins);
 		return file;
+	}
+
+	#pinAll(files: ReadonlyArray<string>, pins = this.pins): void {
+		if (pins === undefined) return;
+		const unpinned =
+			pins === this.pins ? files.filter((file) => !this.#pinnedFiles.has(file)) : files;
+		if (unpinned.length === 0) return;
+		try {
+			pinCompilerArtifacts(this.root, unpinned, pins);
+		} catch (error) {
+			throw diskFullOr(error, this.root);
+		}
+		if (pins === this.pins) for (const file of unpinned) this.#pinnedFiles.add(file);
 	}
 
 	#immutablePath(area: string, digest: string): string {

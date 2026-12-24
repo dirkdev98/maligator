@@ -615,6 +615,8 @@ export class BuildSession {
 	image: PublishedImage | undefined;
 	/** Text the last development link needed besides its reserve, to size the next one. */
 	unreservedTextBytes: number | undefined;
+	/** Where the last build left an executable that an edit can patch, until `settle`. */
+	unsettled: { readonly file: string; readonly storeRoot: string } | undefined;
 	#scheduler: Scheduler | undefined;
 	#scratch: string | undefined;
 	#notified: Set<string> | "any" | undefined;
@@ -681,6 +683,46 @@ export class BuildSession {
 		const notified = this.#notified;
 		this.#notified = undefined;
 		return notified;
+	}
+
+	/** Models the executable at `file`, or returns why no edit can be patched into it. */
+	model(file: string, digest: string, store: Store): PublishedImage | string {
+		this.image = undefined;
+		try {
+			this.image = PublishedImage.open(file, digest, { store });
+			this.unreservedTextBytes = this.image.unreservedTextBytes;
+			return this.image;
+		} catch (error) {
+			if (error instanceof PatchDeclined) return error.message;
+			throw error;
+		}
+	}
+
+	/**
+	 * Gets ready for the next edit once nobody waits for the last build: models the
+	 * executable it published and saves the model's index for a session that starts over.
+	 * It leaves what it can't do to that build, which says why when it fails there too.
+	 */
+	settle(): void {
+		const { unsettled } = this;
+		this.unsettled = undefined;
+		const recorded = this.stored?.identities?.value.product;
+		if (unsettled === undefined || recorded === undefined) return;
+		try {
+			const store = new Store(unsettled.storeRoot, { pinBuild: true });
+			try {
+				if (this.image?.digest !== recorded.digest)
+					this.model(unsettled.file, recorded.digest, store);
+				if (this.image === undefined) return;
+				if (sameIdentity(this.image.identity, recorded.identity))
+					this.image.persistIndex(store);
+				else this.image = undefined;
+			} finally {
+				store.releasePins();
+			}
+		} catch {
+			// A full disk, or a cache that is being cleared.
+		}
 	}
 
 	/** Whether the committed product read `file`, or resolved a path through or at it. */
@@ -959,13 +1001,16 @@ export async function build(
 			contradicted: [],
 		};
 		const { outcome, committed } = await runWithKeptEntries(context);
-		if (session && persist === "full") session.commit(productKey, committed);
+		if (persist === "full") active.commit(productKey, committed);
 		published = true;
 		return outcome;
 	} finally {
 		try {
 			withdraw(trace, destination);
-			if (ownSession) await trace.stageAsync("shutdown", () => active.close());
+			if (ownSession) {
+				if (published) trace.stage("settle", () => active.settle());
+				await trace.stageAsync("shutdown", () => active.close());
+			}
 			if (ownProducers) await assetProducers.close();
 		} finally {
 			store?.releasePins();
@@ -3712,8 +3757,9 @@ class BuildRun {
 		const base = this.#base;
 		if (base === undefined) return lost;
 		trace.stage("verify-archives", () => {
-			for (const module of base.modules) {
-				if (this.#nodes.has(module.id)) continue;
+			const reused = base.modules.filter((module) => !this.#nodes.has(module.id));
+			this.#c.store.pinSegments(reused.map((module) => module.bucket.archive));
+			for (const module of reused) {
 				if (this.#verifyArchive(module.bucket.archive)) {
 					trace.count("bucketsReused");
 					continue;
@@ -3915,8 +3961,7 @@ class BuildRun {
 			ffi === undefined
 				? await publish([], options.fixtureEntry?.linkArgs ?? [], false)
 				: await ffi.link(this.#ffiExports(ffi, modules), publish);
-		// Modeled now, so the next edit's patch does not pay for it.
-		if (development) trace.stage("model-image", () => this.#openImage(product.digest));
+		if (development) this.#leaveToSettle(product);
 		return product;
 	}
 
@@ -3942,29 +3987,14 @@ class BuildRun {
 		return bytes >= RESERVE_GRANULE ? bytes : 0;
 	}
 
-	#openImage(digest: string): PublishedImage | string {
-		const { session, destination } = this.#c;
-		session.image = undefined;
-		try {
-			const image = PublishedImage.open(destination.claim(digest), digest, {
-				store: this.#c.store,
-			});
-			session.image = image;
-			session.unreservedTextBytes = image.unreservedTextBytes;
-			this.#c.trace.details.relocationIndex = {
-				...image.indexSource,
-				persistedBytes: image.persistIndex(this.#c.store),
-			};
-			return image;
-		} catch (error) {
-			if (error instanceof PatchDeclined) return error.message;
-			throw error;
-		}
+	#leaveToSettle(product: PublishedProduct): void {
+		const { session, store } = this.#c;
+		session.unsettled = { file: product.path, storeRoot: store.root };
 	}
 
 	/** Publishes what `#replacement` decided on. */
 	async #replaceProduct(publication: Publication): Promise<PublishedProduct> {
-		const { trace, store, product } = this.#c;
+		const { trace, product } = this.#c;
 		let replacement = this.#replacement();
 		if (replacement.path === "kept") {
 			trace.details.publication = { path: "kept" };
@@ -3975,11 +4005,7 @@ class BuildRun {
 			trace.details.publication = { path: "patch", ...patch.stats };
 			try {
 				const patched = await patchAndPublish(trace, publication, image, patch);
-				// After publication, so the index a restarted session reads stays off the patch's clock.
-				trace.details.relocationIndex = {
-					...image.indexSource,
-					persistedBytes: image.persistIndex(store),
-				};
+				this.#leaveToSettle(patched);
 				return patched;
 			} catch (error) {
 				if (!(error instanceof PatchDeclined)) throw error;
@@ -4070,7 +4096,7 @@ class BuildRun {
 			)
 				return link("the executable is not verified as the recorded product");
 			const opened = trace.stage("model-image", () =>
-				this.#openImage(head.product.digest),
+				session.model(output, head.product.digest, this.#c.store),
 			);
 			if (typeof opened === "string") return link(opened);
 			if (!sameIdentity(opened.identity, recorded.identity))

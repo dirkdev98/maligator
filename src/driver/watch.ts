@@ -281,6 +281,11 @@ export function watchBuilds(context: WatchContext, signal: AbortSignal) {
 		return true;
 	};
 
+	/** Left alone while a change waits, whose build would have to wait for it. */
+	const prepareForNextEdit = () => {
+		if (!pending && !signal.aborted) for (const active of sessions()) active.settle();
+	};
+
 	const start = () => {
 		if (signal.aborted || running || !pending) return;
 		const trigger = pending;
@@ -291,11 +296,12 @@ export function watchBuilds(context: WatchContext, signal: AbortSignal) {
 		) {
 			context.onSettled?.(trigger, generation);
 			quiet();
+			prepareForNextEdit();
 			return;
 		}
 		running = context
 			.rebuild(trigger, ++generation)
-			.then((ok) => {
+			.then(async (ok) => {
 				built = ok;
 				if (signal.aborted) return;
 				quiet();
@@ -313,6 +319,11 @@ export function watchBuilds(context: WatchContext, signal: AbortSignal) {
 					if (context.reportRootValidation || events.length > 0)
 						request({ reason: "watch", firstEventAt: epoch(), events });
 				}
+				// The program runs by now, and this turn reports it before the work for the next edit.
+				await new Promise((resolve) => {
+					setImmediate(resolve);
+				});
+				prepareForNextEdit();
 			})
 			.catch((error: unknown) => finished.reject(error))
 			.finally(() => {
