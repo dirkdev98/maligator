@@ -74,9 +74,12 @@ describe("compiler identity", () => {
 		expect(hashed).toBe(identity());
 	});
 
-	it("stays the same when a source the compiler does not load changes", () => {
+	it.each([
+		["a source the compiler does not load", "src/test-harness.ts"],
+		["the pinned linker, which only a link depends on,", "src/linker-release.ts"],
+	])("stays the same when %s changes", (_module, file) => {
 		const before = identity();
-		appendFileSync(path.join(checkout, "src/test-harness.ts"), "\n// edited\n");
+		appendFileSync(path.join(checkout, file), "\n// edited\n");
 		expect(identity()).toBe(before);
 	});
 });

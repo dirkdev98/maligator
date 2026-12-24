@@ -75,6 +75,12 @@ function packageName(directory: string): string | undefined {
 const MODULE_SPECIFIER = /\b(?:from|import)\s*\(?\s*(["'`])([.#][^"'`\n]*)\1/g;
 
 /**
+ * Names the linker. The keys of what it makes hold its digest, so another linker alone
+ * leaves compiled code valid.
+ */
+const LINKER_PINS = path.join("src", "linker-release.ts");
+
+/**
  * The compiler identity of `checkout` as its sources on disk define it
  * now, the value that checkout's `compilerIdentity()` computes on Node. A compiled
  * driver embeds the one of the checkout it was compiled from, and a long-running tool
@@ -88,6 +94,7 @@ const MODULE_SPECIFIER = /\b(?:from|import)\s*\(?\s*(["'`])([.#][^"'`\n]*)\1/g;
 export function hashCompilerSources(checkout = repositoryRoot): string {
 	// Resolutions return real paths, so the walk must start from one too.
 	const root = realpathSync(checkout);
+	const linkerPins = path.join(root, LINKER_PINS);
 	const inputs = diskInputs();
 	const imports = new Packages(["node"], "import");
 	const sources = new Set(
@@ -107,6 +114,7 @@ export function hashCompilerSources(checkout = repositoryRoot): string {
 			const target = specifierPath(file, specifier!, imports, inputs);
 			if (
 				target !== undefined &&
+				target !== linkerPins &&
 				!sources.has(target) &&
 				statSync(target, { throwIfNoEntry: false })?.isFile()
 			)
