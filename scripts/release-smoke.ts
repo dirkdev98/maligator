@@ -23,7 +23,7 @@ import * as path from "node:path";
 import { parseArgs } from "node:util";
 import { SOURCE_ROOT_OVERRIDE } from "../src/application-build.ts";
 import { RELEASED_SOURCE_ROOT } from "../src/driver/identity.ts";
-import { PACK_TARGETS } from "../src/driver/pack.ts";
+import { isLinuxPackTarget, PACK_TARGETS } from "../src/driver/pack.ts";
 import type { PackTarget } from "../src/driver/pack.ts";
 import { LINKER_EXECUTABLE } from "../src/linker-release.ts";
 import { cliPackageName, runtimePackageName } from "../src/runtime-package.ts";
@@ -244,6 +244,41 @@ async function checkPlugAndPlay(): Promise<void> {
 	});
 }
 
+/** A machine without a compiler builds C code for Linux with the one that `ffi setup` gets. */
+async function checkLibrarySetup(): Promise<void> {
+	const cli = launcherOf(await installed());
+	const directory = project("c library", {
+		...registrySettings(registry),
+		"package.json":
+			'{ "name": "smoke", "type": "module", "packageManager": "npm@11.0.0" }\n',
+		"maligator.build.ts":
+			'export default { entry: "main.mts", ffi: { gauge: { contract: "gauge.ffi.ts" } } };\n',
+		"gauge.ffi.ts":
+			'export default { headers: ["gauge.h"], find: [{ includeDirs: ["."], sources: ["gauge.c"] }] };\n',
+		"gauge.h": "int gauge_read(void);\n",
+		"gauge.c": '#include "gauge.h"\nint gauge_read(void) { return 42; }\n',
+		"main.mts":
+			'import { gauge_read } from "maligator:ffi/gauge";\nconsole.log(gauge_read());\n',
+	});
+	const target = isLinuxPackTarget(host) ? host : "aarch64-unknown-linux-gnu";
+	const maligator = async (...args: ReadonlyArray<string>) =>
+		(
+			await command(cli, args, {
+				cwd: directory,
+				env: environment("c library", target === host ? { PATH: nodeOnly } : {}),
+			})
+		).stdout;
+	const build = async () => (await maligator("build", "--target", target)).trim();
+	await assert.rejects(build(), ({ message }: Error) => {
+		assert.match(message, /^error: .*run 'maligator ffi setup' to download it$/m);
+		return true;
+	});
+	assert.match(await maligator("ffi", "setup"), /^Installed: /m);
+	const executable = await build();
+	if (target === host)
+		assert.equal((await command(executable, [], { cwd: root, env: {} })).stdout, "42\n");
+}
+
 /** The archive holds a whole installation, which needs nothing from the machine. */
 async function checkArchive(): Promise<void> {
 	const name = releaseArchiveName(MALIGATOR_VERSION, host);
@@ -347,6 +382,7 @@ const checks: ReadonlyArray<NamedCheck> = [
 			] as const,
 	),
 	["says what to do under Yarn's Plug'n'Play", checkPlugAndPlay],
+	["compiles a C library with the compiler that it downloads", checkLibrarySetup],
 	["runs from the archive without a PATH", checkArchive],
 	["rebuilds itself alone", () => checkSelfBuild(["--jobs", "1"])],
 	["rebuilds itself with helpers", () => checkSelfBuild([])],
