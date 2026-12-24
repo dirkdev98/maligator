@@ -117,11 +117,10 @@ test("reports an explicitly selected unsupported manager", () => {
 	});
 });
 
-test("finds the pnpm workspace root while keeping a member as the install target", () => {
+test("finds a pnpm workspace without a lockfile and keeps the member as the install target", () => {
 	writeFiles({
 		"package.json": "{}",
 		"pnpm-workspace.yaml": "packages:\n  - packages/*\n",
-		"pnpm-lock.yaml": "",
 		"packages/widget/package.json": "{}",
 	});
 	const member = join(root, "packages/widget");
@@ -129,9 +128,21 @@ test("finds the pnpm workspace root while keeping a member as the install target
 		kind: "found",
 		manager: { name: "pnpm" },
 		atWorkspaceRoot: false,
-		evidence: [join(root, "pnpm-lock.yaml")],
+		evidence: [join(root, "pnpm-workspace.yaml")],
 	});
 	expect(detectPackageManager(root, {})).toMatchObject({ atWorkspaceRoot: true });
+});
+
+test("reports a pnpm workspace file that conflicts with another manager's lockfile", () => {
+	writeFiles({
+		"package.json": "{}",
+		"package-lock.json": "",
+		"pnpm-workspace.yaml": "packages: []\n",
+	});
+	expect(detectPackageManager(root, {})).toEqual({
+		kind: "ambiguous",
+		evidence: [join(root, "package-lock.json"), join(root, "pnpm-workspace.yaml")],
+	});
 });
 
 test("uses the pnpm workspace root flag only when a pnpm workspace file exists", () => {
@@ -301,7 +312,7 @@ test("applies Yarn's environment override ahead of the linker file", () => {
 test.each([
 	[
 		{ name: "npm" } as const,
-		["install", "--save-dev", "--save-exact", "--ignore-scripts"],
+		["install", "--save-dev", "--save-exact", "--ignore-scripts", "--include=dev"],
 	],
 	[
 		{ name: "pnpm" } as const,

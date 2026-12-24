@@ -22,7 +22,7 @@ export function machine(
 	return {
 		...Object.fromEntries(
 			Object.entries(process.env).filter(
-				([key]) => !/^(?:MALIGATOR_|npm_|NPM_|CI$|CC$|CXX$|ZIG)/.test(key),
+				([key]) => !/^(?:MALIGATOR_|npm_|NPM_|NODE_ENV$|CI$|CC$|CXX$|ZIG)/.test(key),
 			),
 		),
 		HOME: home,
@@ -91,7 +91,9 @@ export async function serveRelease(
 export interface PackageManager {
 	readonly name: string;
 	readonly lockfile: string;
+	/** Adds a development dependency, and `install` brings the ones a project names. */
 	readonly add: ReadonlyArray<string>;
+	readonly install: ReadonlyArray<string>;
 	/** What tells a package manager which of its versions a project uses. */
 	readonly packageManager?: string;
 }
@@ -101,12 +103,19 @@ export const PACKAGE_MANAGERS: ReadonlyArray<PackageManager> = [
 		name: "npm",
 		lockfile: "package-lock.json",
 		add: ["install", "--save-dev", "--ignore-scripts"],
+		install: ["install", "--ignore-scripts"],
 	},
 	{
 		name: "pnpm",
 		lockfile: "pnpm-lock.yaml",
 		add: ["add", "--save-dev", "--ignore-scripts"],
+		install: ["install", "--ignore-scripts"],
 	},
-	{ name: "yarn", lockfile: "yarn.lock", add: ["add", "--dev"] },
-	{ name: "bun", lockfile: "bun.lock", add: ["add", "--dev", "--ignore-scripts"] },
+	{ name: "yarn", lockfile: "yarn.lock", add: ["add", "--dev"], install: ["install"] },
+	{
+		name: "bun",
+		lockfile: "bun.lock",
+		add: ["add", "--dev", "--ignore-scripts"],
+		install: ["install", "--ignore-scripts"],
+	},
 ];

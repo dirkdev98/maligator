@@ -86,14 +86,16 @@ const installations = new Map<string, Promise<string>>();
 function installed(manager = PACKAGE_MANAGERS[0]!): Promise<string> {
 	const existing = installations.get(manager.name);
 	if (existing !== undefined) return existing;
-	const directory = project(`${manager.name} project`, {
-		...registrySettings(registry),
-		"package.json": `${JSON.stringify({ name: "smoke", version: "1.0.0", private: true, type: "module" }, null, 2)}\n`,
-	});
-	const installation = command(manager.name, [...manager.add, version], {
-		cwd: directory,
-		env: environment(manager.name, { YARN_ENABLE_SCRIPTS: "0" }),
-	}).then(() => directory);
+	const directory = project(`${manager.name} project`, registrySettings(registry));
+	const env = environment(manager.name, { YARN_ENABLE_SCRIPTS: "0" });
+	const installation = (async () => {
+		// npm makes a CommonJS package of a new project, and the others leave that open.
+		if (manager.name === "npm")
+			await command("npm", ["init", "-y"], { cwd: directory, env });
+		else writeFileSync(path.join(directory, "package.json"), '{ "name": "smoke" }\n');
+		await command(manager.name, [...manager.add, version], { cwd: directory, env });
+		return directory;
+	})();
 	installations.set(manager.name, installation);
 	return installation;
 }
@@ -134,10 +136,8 @@ async function checkInstallation(manager: PackageManager): Promise<void> {
 		env,
 	});
 	assert.equal(stdout.trim(), MALIGATOR_VERSION);
-	const starter = path.join(directory, "starter");
-	mkdirSync(starter);
 	const maligator = async (...args: ReadonlyArray<string>) =>
-		(await command(launcherOf(directory), args, { cwd: starter, env })).stdout;
+		(await command(launcherOf(directory), args, { cwd: directory, env })).stdout;
 	await maligator("init");
 	assert.equal(await maligator("run"), "Hello, Maligator\n");
 	assert.match(await maligator("test"), /^1 passed, 0 failed in /m);
@@ -171,7 +171,9 @@ async function checkOtherTargets(manager: PackageManager, member = ""): Promise<
 		...(member === ""
 			? {}
 			: {
-					"pnpm-workspace.yaml": `packages: [${member}]\n`,
+					...(manager.name === "pnpm"
+						? { "pnpm-workspace.yaml": `packages: [${member}]\n` }
+						: {}),
 					[`${member}/package.json`]: manifest({ name: "member" }),
 				}),
 		[path.join(member, "maligator.build.ts")]: `import { writeFileSync } from "node:fs";
@@ -181,7 +183,7 @@ export default { entry: "main.mts" };
 		[path.join(member, "main.mts")]: 'console.log("built");\n',
 	});
 	const directory = path.join(workspace, member);
-	await command(manager.name, ["install"], {
+	await command(manager.name, manager.install, {
 		cwd: workspace,
 		env: environment(manager.name, { YARN_ENABLE_SCRIPTS: "0" }),
 	});
@@ -191,7 +193,7 @@ export default { entry: "main.mts" };
 	const build = async (named: string, overrides: NodeJS.ProcessEnv = {}) =>
 		await command(launcherOf(workspace), ["build", "--target", target, "--name", named], {
 			cwd: directory,
-			env: environment(manager.name, overrides),
+			env: environment(manager.name, { NODE_ENV: "production", ...overrides }),
 		});
 	const state = () => ({ root: files(workspace), project: files(directory) });
 	const before = state();
@@ -206,10 +208,10 @@ export default { entry: "main.mts" };
 		1,
 	);
 	const after = state();
-	assert.ok(
-		after.project["package.json"]?.includes(name),
-		"package.json misses the runtime",
-	);
+	const { devDependencies } = JSON.parse(after.project["package.json"]!) as {
+		readonly devDependencies: Readonly<Record<string, string>>;
+	};
+	assert.equal(devDependencies[name], MALIGATOR_VERSION);
 	assert.ok(
 		after.root[manager.lockfile]?.includes(name),
 		"the lockfile misses the runtime",
@@ -371,7 +373,15 @@ const checks: ReadonlyArray<NamedCheck> = [
 					async () =>
 						await checkCommands([
 							...["--cli", launcherOf(await installed()), "--node", oldest],
-							...["runs without", "becomes", "ends an interrupted", "in dev", "in watch"]
+							...[
+								"runs without",
+								"becomes",
+								"interrupt",
+								"terminal",
+								"in dev",
+								"in watch",
+								"leaves no",
+							]
 								.map((part) => ["--only", part])
 								.flat(),
 						]),

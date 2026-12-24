@@ -123,13 +123,13 @@ test("prints the command instead of changing the project in CI", () => {
 	write("project/package.json", "{}");
 	const environment = { ...fakeManager("npm", installs(VERSION)), CI: "true" };
 	expect(() => ensure(environment)).toThrow(
-		`run 'npm install --save-dev --save-exact --ignore-scripts ${PACKAGE}@${VERSION}'`,
+		`run 'npm install --save-dev --save-exact --ignore-scripts --include=dev ${PACKAGE}@${VERSION}'`,
 	);
 	expect(installed()).toEqual([]);
 });
 
 test.each<{ name: string; files: Record<string, string>; advice: string }>([
-	{ name: "without a package.json", files: {}, advice: "npm init" },
+	{ name: "without a package.json", files: {}, advice: '{"type":"module"}' },
 	{
 		name: "with the lockfiles of two package managers",
 		files: { "package.json": "{}", "package-lock.json": "{}", "bun.lock": "" },
@@ -150,6 +150,6 @@ test.each<{ name: string; files: Record<string, string>; advice: string }>([
 test("names the command that failed", () => {
 	write("project/package.json", "{}");
 	expect(() => ensure(fakeManager("npm", "exit 1"))).toThrow(
-		`'npm install --save-dev --save-exact --ignore-scripts ${PACKAGE}@${VERSION}' failed`,
+		`'npm install --save-dev --save-exact --ignore-scripts --include=dev ${PACKAGE}@${VERSION}' failed`,
 	);
 });

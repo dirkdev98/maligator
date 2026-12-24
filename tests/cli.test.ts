@@ -599,26 +599,32 @@ describe("C library setup", () => {
 });
 
 describe("maligator init", () => {
-	it("selects the first existing conventional entry", () => {
-		const dir = tmpdir();
-		try {
-			mkdirSync(path.join(dir, "src"));
-			writeFileSync(path.join(dir, "src/main.ts"), "export const value = 7;\n");
-			writeFileSync(path.join(dir, "index.ts"), "");
-			const result = invokeCli(["init"], dir);
-			expect(result.status, result.stderr).toBe(0);
-			expect(result.stdout).toMatch(/skipped.*src\/main\.ts/i);
-			expect(readFileSync(path.join(dir, BUILD_CONFIG_NAME), "utf8")).toContain(
-				"src/main.ts",
-			);
-			expect(readFileSync(path.join(dir, "src/main.ts"), "utf8")).toBe(
-				"export const value = 7;\n",
-			);
-			expect(readdirSync(path.join(dir, "src"))).toEqual(["main.ts"]);
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
-	});
+	it.each(["ts", "mts"])(
+		"selects the first existing conventional .%s entry",
+		(extension) => {
+			const dir = tmpdir();
+			try {
+				mkdirSync(path.join(dir, "src"));
+				writeFileSync(
+					path.join(dir, `src/main.${extension}`),
+					"export const value = 7;\n",
+				);
+				writeFileSync(path.join(dir, `index.${extension}`), "");
+				const result = invokeCli(["init"], dir);
+				expect(result.status, result.stderr).toBe(0);
+				expect(result.stdout).toContain(`Skipped src/main.${extension}`);
+				expect(readFileSync(path.join(dir, BUILD_CONFIG_NAME), "utf8")).toContain(
+					`src/main.${extension}`,
+				);
+				expect(readFileSync(path.join(dir, `src/main.${extension}`), "utf8")).toBe(
+					"export const value = 7;\n",
+				);
+				expect(readdirSync(path.join(dir, "src"))).toEqual([`main.${extension}`]);
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		},
+	);
 
 	it("preserves existing build settings and package type", () => {
 		const dir = tmpdir();

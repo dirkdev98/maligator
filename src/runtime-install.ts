@@ -114,7 +114,7 @@ function obstacle(
 	switch (detected.kind) {
 		case "none":
 			return detected.reason === "missing-package-json"
-				? `${projectRoot} has no package.json to add it to, so create one with 'npm init -y' and build again`
+				? `${projectRoot} has no package.json to add it to, so create one (use {"type":"module"} for ES modules) and build again`
 				: `${files[0]} is not valid JSON, so fix it and build again`;
 		case "ambiguous":
 			return `${files.join(" and ")} name different package managers, so set "packageManager" in package.json or add the package yourself`;

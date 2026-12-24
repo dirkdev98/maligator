@@ -4,27 +4,18 @@ import { writeFileAtomically } from "./atomic-file.ts";
 
 export const BUILD_CONFIG_NAME = "maligator.build.ts";
 
-const STARTER_ENTRY = "src/index.ts";
-/** A new project has a function to test, which its program prints the result of. */
-const STARTER_FILES: Readonly<Record<string, string>> = {
-	[STARTER_ENTRY]: `import { greeting } from "./greeting.ts";
-
-console.log(greeting("Maligator"));
-`,
-	"src/greeting.ts": `export function greeting(name: string): string {
-	return \`Hello, \${name}\`;
-}
-`,
-	"src/greeting.test.ts": `import { expect, test } from "maligator:test";
-import { greeting } from "./greeting.ts";
-
-test("greets by name", () => {
-	expect(greeting("Maligator")).toBe("Hello, Maligator");
-});
-`,
-};
 const CLI_TYPES = "@maligator/cli";
-const ENTRY_CANDIDATES = [STARTER_ENTRY, "src/main.ts", "index.ts", "main.ts"];
+const ENTRY_CANDIDATES = ["src/index", "src/main", "index", "main"];
+
+function findConventionalEntry(cwd: string): string | undefined {
+	for (const extension of ["ts", "mts"]) {
+		for (const name of ENTRY_CANDIDATES) {
+			const entry = `${name}.${extension}`;
+			if (existsSync(path.join(cwd, entry))) return entry;
+		}
+	}
+	return undefined;
+}
 
 class InitError extends Error {}
 
@@ -168,28 +159,53 @@ export function initProject(cwd: string = process.cwd()): {
 			messages.push(`Skipped ${name} (${error.message})`);
 		}
 	};
-	const entry = ENTRY_CANDIDATES.find((candidate) =>
-		existsSync(path.join(cwd, candidate)),
-	);
-	if (entry === undefined) {
+	let extension = "ts";
+	edit("package.json", '{\n\t"type": "module"\n}\n', (source, parsed, config) => {
+		if (config.type === "commonjs") extension = "mts";
+		if (Object.hasOwn(config, "type")) return undefined;
+		return insertMember(
+			source,
+			parsed.indexOf("{"),
+			'"type": "module"',
+			Object.keys(config).length > 0,
+		);
+	});
+
+	const existingEntry = findConventionalEntry(cwd);
+	const entry = existingEntry ?? `src/index.${extension}`;
+	if (existingEntry === undefined) {
 		mkdirSync(path.join(cwd, "src"), { recursive: true });
-		for (const [file, contents] of Object.entries(STARTER_FILES)) create(file, contents);
+		const module = `greeting.${extension}`;
+		create(
+			entry,
+			`import { greeting } from "./${module}";
+
+console.log(greeting("Maligator"));
+`,
+		);
+		create(
+			`src/${module}`,
+			`export function greeting(name: string): string {
+	return \`Hello, \${name}\`;
+}
+`,
+		);
+		create(
+			`src/greeting.test.${extension}`,
+			`import { expect, test } from "maligator:test";
+import { greeting } from "./${module}";
+
+test("greets by name", () => {
+	expect(greeting("Maligator")).toBe("Hello, Maligator");
+});
+`,
+		);
 	} else {
-		messages.push(`Skipped ${entry} (already exists)`);
+		messages.push(`Skipped ${existingEntry} (already exists)`);
 	}
 	create(
 		BUILD_CONFIG_NAME,
-		`import { defineBuild } from "@maligator/cli";\n\nexport default defineBuild({\n\tentry: ${JSON.stringify(entry ?? STARTER_ENTRY)},\n});\n`,
-	);
-	edit("package.json", '{\n\t"type": "module"\n}\n', (source, parsed, config) =>
-		Object.hasOwn(config, "type")
-			? undefined
-			: insertMember(
-					source,
-					parsed.indexOf("{"),
-					'"type": "module"',
-					Object.keys(config).length > 0,
-				),
+		`import { defineBuild } from "@maligator/cli";\n\nexport default defineBuild({\n\tentry: ${JSON.stringify(entry)},\n});\n`,
 	);
 	edit(
 		"tsconfig.json",
@@ -208,5 +224,5 @@ export function initProject(cwd: string = process.cwd()): {
 		)}\n`,
 		addTypeScriptTypes,
 	);
-	return { entry: entry ?? STARTER_ENTRY, messages };
+	return { entry, messages };
 }

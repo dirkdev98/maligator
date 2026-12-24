@@ -17,7 +17,7 @@ export type PackageManagerDetection = { evidence: Array<string> } & (
 			kind: "found";
 			manager: PackageManager;
 			atWorkspaceRoot: boolean;
-			reason: "package-manager-field" | "lockfile" | "default";
+			reason: "package-manager-field" | "lockfile" | "workspace-file" | "default";
 	  }
 	| { kind: "none"; reason: "missing-package-json" | "invalid-package-json" }
 	| { kind: "ambiguous" }
@@ -176,7 +176,7 @@ export function detectPackageManager(
 				name: string;
 				major?: number;
 				directory: string;
-				reason: "package-manager-field" | "lockfile";
+				reason: "package-manager-field" | "lockfile" | "workspace-file";
 				evidence: Array<string>;
 		  }
 		| undefined;
@@ -186,9 +186,9 @@ export function detectPackageManager(
 		const current = dir === root ? manifest : packageManifest(file);
 		const workspaces =
 			dir === root ? manifestWorkspace : hasWorkspaces(current?.workspaces);
-		const workspace =
-			workspaces ||
-			(dir === root ? pnpmWorkspace : existsSync(join(dir, "pnpm-workspace.yaml")));
+		const pnpmWorkspaceFile = join(dir, "pnpm-workspace.yaml");
+		const hasPnpmWorkspace = dir === root ? pnpmWorkspace : existsSync(pnpmWorkspaceFile);
+		const workspace = workspaces || hasPnpmWorkspace;
 		if (workspaces) {
 			classicConfig = current?.installConfig;
 			classicConfigFile = file;
@@ -213,9 +213,19 @@ export function detectPackageManager(
 				);
 				const names = new Set(found.map(([, name]) => name));
 				const evidence = found.map(([name]) => join(dir, name));
+				if (hasPnpmWorkspace) {
+					names.add("pnpm");
+					evidence.push(pnpmWorkspaceFile);
+				}
 				if (names.size > 1) return { kind: "ambiguous", evidence };
-				if (found[0] !== undefined) {
-					selection = { name: found[0][1], directory: dir, reason: "lockfile", evidence };
+				const [name] = names;
+				if (name !== undefined) {
+					selection = {
+						name,
+						directory: dir,
+						reason: found.length === 0 ? "workspace-file" : "lockfile",
+						evidence,
+					};
 				}
 			}
 		}
@@ -304,6 +314,7 @@ export function addDevDependencyCommand(
 			? "--mode=skip-build"
 			: "--ignore-scripts",
 	);
+	if (command === "npm") args.push("--include=dev");
 	if (atWorkspaceRoot && command === "pnpm") args.push("-w");
 	if (atWorkspaceRoot && command === "yarn" && manager.generation === "classic")
 		args.push("-W");

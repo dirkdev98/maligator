@@ -12,7 +12,7 @@ cd hello-maligator
 maligator init
 ```
 
-`init` uses the first entry it finds in `src/index.ts`, `src/main.ts`, `index.ts`, or `main.ts`. If it finds none, it writes a starter program to `src/index.ts`, with a function in `src/greeting.ts` and an example test of it in `src/greeting.test.ts`. It keeps existing entry files and build configs, reports the paths it created or updated, and prints commands to run, watch, and test the project.
+`init` looks for `index.ts` and `main.ts` in `src/` and then the project root, followed by the same names with `.mts`. If it finds no entry, it writes `src/index.ts`, `src/greeting.ts`, and `src/greeting.test.ts`. In a package with `"type": "commonjs"`, it writes the starter with `.mts` extensions. It keeps existing entry files and build configs and prints commands to run, watch, and test the project.
 
 `init` adds `"type": "module"` to `package.json` when the field is missing and adds `@maligator/cli` to the TypeScript config's `compilerOptions.types`. It creates either file if needed. Use a project-local CLI installation to resolve the package declarations in your editor.
 
@@ -21,10 +21,10 @@ For a project-local installation, use `npm install --save-dev @maligator/cli@alp
 ## Run an entry point
 
 ```shell
-maligator run src/index.ts
+maligator run
 ```
 
-The starter prints `Hello, Maligator`. By default, `run` leaves stdout for the program's output. Edit `src/greeting.ts` to change it, or omit the path to use the entry from the build config.
+The starter prints `Hello, Maligator`. By default, `run` leaves stdout for the program's output. Edit the greeting module in `src/` to change it.
 
 Run commands from this directory. Entries and config paths resolve from the working directory; Maligator does not look for configuration in parent directories.
 
@@ -36,6 +36,6 @@ maligator build --production
 
 The build prints the path of the executable. Launch that path directly. It runs without Node.js or Maligator.
 
-If `run` reports a missing entry, check `entry` in `maligator.build.ts` or pass it explicitly: `maligator run src/index.ts`.
+If `run` reports a missing entry, check `entry` in `maligator.build.ts` or pass the path to your entry.
 
 Continue with [Develop an application](/guides/development), or use the [CLI reference](/api/cli) to look up a command.
