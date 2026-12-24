@@ -29,6 +29,8 @@ import { LINKER_EXECUTABLE } from "../src/linker-release.ts";
 import { cliPackageName, runtimePackageName } from "../src/runtime-package.ts";
 import { nativeRustTarget } from "../src/toolchain.ts";
 import { MALIGATOR_VERSION } from "../src/version.ts";
+import { runNamedChecks } from "./named-checks.ts";
+import type { NamedCheck } from "./named-checks.ts";
 import {
 	command,
 	machine,
@@ -324,7 +326,7 @@ async function checkBuilds(): Promise<void> {
 }
 
 const oldest = values["oldest-node"];
-const checks: ReadonlyArray<readonly [string, () => Promise<void>]> = [
+const checks: ReadonlyArray<NamedCheck> = [
 	...PACKAGE_MANAGERS.flatMap(
 		(manager) =>
 			[
@@ -379,23 +381,7 @@ const checks: ReadonlyArray<readonly [string, () => Promise<void>]> = [
 
 try {
 	assert.equal(manifest.version, MALIGATOR_VERSION);
-	const selected = checks.filter(([name]) =>
-		values.only.some((part) => name.includes(part)),
-	);
-	assert.notEqual(
-		selected.length,
-		0,
-		`no check is named '${values.only.join("' or '")}'`,
-	);
-	for (const [name, check] of selected) {
-		const startedAt = performance.now();
-		await check().catch((error: unknown) => {
-			throw new Error(`failed: ${name}`, { cause: error });
-		});
-		console.log(
-			`ok   ${name} (${((performance.now() - startedAt) / 1000).toFixed(1)} s)`,
-		);
-	}
+	await runNamedChecks(checks, values.only);
 } finally {
 	await registry.close();
 	// The CLI trims its cache in a process that outlives the command.

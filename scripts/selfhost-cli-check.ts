@@ -34,6 +34,8 @@ import { installCli } from "../tests/helpers/cli-installation.ts";
 import { runtimeCompilerSymbols } from "../tests/helpers/native-symbols.ts";
 import { hostTarget } from "../tests/poc/support.ts";
 import { startDevelopmentDriver } from "./development-driver.ts";
+import { runNamedChecks } from "./named-checks.ts";
+import type { NamedCheck } from "./named-checks.ts";
 
 /**
  * How a command is told to end. A terminal sends Ctrl-C to the whole process group, while
@@ -838,7 +840,7 @@ function checkLeftovers(): void {
 	assert.deepEqual(scratch, []);
 }
 
-const checks: ReadonlyArray<readonly [string, () => void | Promise<void>]> = [
+const checks: ReadonlyArray<NamedCheck> = [
 	["runs without Node.js, a compiler or a runtime compiler of its own", checkExecutable],
 	["creates a starter project and runs it with arguments", checkStarterProject],
 	["runs a config that imports a file and reads the environment", checkComputedConfig],
@@ -866,21 +868,7 @@ try {
 		supervised = status !== 0;
 	}
 	console.log(`step reports ${reports}`);
-	const selected = checks.filter(([name]) =>
-		values.only.some((part) => name.includes(part)),
-	);
-	assert.notEqual(
-		selected.length,
-		0,
-		`no check is named '${values.only.join("' or '")}'`,
-	);
-	for (const [name, check] of selected) {
-		const startedAt = performance.now();
-		await check();
-		console.log(
-			`ok   ${name} (${((performance.now() - startedAt) / 1000).toFixed(1)} s)`,
-		);
-	}
+	await runNamedChecks(checks, values.only);
 	progress.complete();
 } finally {
 	rmSync(root, { recursive: true, force: true });
