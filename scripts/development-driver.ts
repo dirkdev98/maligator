@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { get } from "node:http";
 import { performance } from "node:perf_hooks";
 
 export interface DevelopmentDriverOptions {
@@ -6,7 +7,6 @@ export interface DevelopmentDriverOptions {
 	env?: NodeJS.ProcessEnv;
 	readinessTimeoutMs?: number;
 	requestTimeoutMs?: number;
-	pollMs?: number;
 	shutdownGraceMs?: number;
 	shutdownTimeoutMs?: number;
 }
@@ -27,13 +27,11 @@ export function startDevelopmentDriver(
 ) {
 	const readinessTimeoutMs = options.readinessTimeoutMs ?? 120_000;
 	const requestTimeoutMs = options.requestTimeoutMs ?? 250;
-	const pollMs = options.pollMs ?? 20;
 	const shutdownGraceMs = options.shutdownGraceMs ?? 1500;
 	const shutdownTimeoutMs = options.shutdownTimeoutMs ?? 5000;
 	for (const duration of [
 		readinessTimeoutMs,
 		requestTimeoutMs,
-		pollMs,
 		shutdownGraceMs,
 		shutdownTimeoutMs,
 	]) {
@@ -62,17 +60,11 @@ export function startDevelopmentDriver(
 	child.stderr.on("data", (chunk: string) => {
 		stderr += chunk;
 	});
-	let observeExit!: () => void;
-	const exited = new Promise<void>((resolve) => {
-		observeExit = resolve;
-	});
 	child.once("error", (error) => {
 		failure = error;
-		observeExit();
 	});
 	child.once("exit", (code, signal) => {
 		exit = { code, signal };
-		observeExit();
 	});
 	let closed = false;
 	const close = new Promise<void>((resolve) => {
@@ -82,14 +74,14 @@ export function startDevelopmentDriver(
 		});
 	});
 	const output = () => `${stdout}\n${stderr}`;
-	const requireRunning = () => {
+	const runningError = () => {
 		if (failure !== undefined)
-			throw new Error(
+			return new Error(
 				`development child failed to start: ${failure.message}\n${output()}`,
 				{ cause: failure },
 			);
 		if (exit !== undefined)
-			throw new Error(
+			return new Error(
 				`development child exited before serving the requested revision (${exit.signal ?? exit.code}):\n${output()}`,
 			);
 	};
@@ -118,56 +110,70 @@ export function startDevelopmentDriver(
 		get output() {
 			return output();
 		},
-		async waitForRevision(revision: number): Promise<number> {
-			const startedAt = performance.now();
-			while (performance.now() - startedAt < readinessTimeoutMs) {
-				requireRunning();
-				const port = [...stdout.matchAll(/DX_HTTP_PORT (\d+)/g)].at(-1)?.[1];
-				if (port !== undefined) {
-					const controller = new AbortController();
-					const timer = setTimeout(
+		async waitForRevision(
+			revision: number,
+			startedAt = performance.now(),
+		): Promise<number> {
+			const stopped = runningError();
+			if (stopped !== undefined) throw stopped;
+			const controller = new AbortController();
+			let poll: ReturnType<typeof setInterval> | undefined;
+			let deadline: ReturnType<typeof setTimeout> | undefined;
+			let childStopped: (() => void) | undefined;
+			try {
+				return await new Promise<number>((resolve, reject) => {
+					childStopped = () => reject(runningError()!);
+					child.once("error", childStopped);
+					child.once("exit", childStopped);
+					deadline = setTimeout(
 						() => {
-							controller.abort();
+							reject(
+								new Error(
+									`timed out waiting for served revision ${revision}:\n${output()}`,
+								),
+							);
 						},
-						Math.min(
-							requestTimeoutMs,
-							readinessTimeoutMs - (performance.now() - startedAt),
-						),
+						readinessTimeoutMs - (performance.now() - startedAt),
 					);
-					try {
-						const response = await Promise.race([
-							fetch(`http://127.0.0.1:${port}`, { signal: controller.signal }),
-							exited.then(() => {
-								controller.abort();
-								requireRunning();
-								throw new Error("development child exited");
-							}),
+
+					const probe = () => {
+						const port = [...stdout.matchAll(/DX_HTTP_PORT (\d+)\r?\n/g)].at(-1)?.[1];
+						if (port === undefined) return;
+						const signal = AbortSignal.any([
+							controller.signal,
+							AbortSignal.timeout(Math.min(Math.ceil(requestTimeoutMs), 2 ** 31 - 1)),
 						]);
-						const body = await response.text();
-						requireRunning();
-						if (response.ok && body === String(revision))
-							return performance.now() - startedAt;
-					} catch {
-						requireRunning();
-					} finally {
-						clearTimeout(timer);
-						controller.abort();
-					}
-				}
-				let delay: ReturnType<typeof setTimeout> | undefined;
-				try {
-					await Promise.race([
-						new Promise<void>((resolve) => {
-							delay = setTimeout(resolve, pollMs);
-						}),
-						exited,
-					]);
-				} finally {
-					clearTimeout(delay);
+						// A rebuild can close active connections while other probes are in flight.
+						const ignoreDisconnect = () => {};
+						get(`http://127.0.0.1:${port}`, { signal }, (response) => {
+							let body = "";
+							response.setEncoding("utf8").on("data", (chunk: string) => {
+								body += chunk;
+							});
+							response.on("error", ignoreDisconnect);
+							response.on("end", () => {
+								if (
+									response.statusCode !== undefined &&
+									response.statusCode >= 200 &&
+									response.statusCode < 300 &&
+									body === String(revision)
+								)
+									resolve(performance.now() - startedAt);
+							});
+						}).on("error", ignoreDisconnect);
+					};
+					probe();
+					poll = setInterval(probe, 5);
+				});
+			} finally {
+				clearInterval(poll);
+				clearTimeout(deadline);
+				controller.abort();
+				if (childStopped !== undefined) {
+					child.off("error", childStopped);
+					child.off("exit", childStopped);
 				}
 			}
-			requireRunning();
-			throw new Error(`timed out waiting for served revision ${revision}:\n${output()}`);
 		},
 		stop(): Promise<DevelopmentDriverExit> {
 			return (stopping ??= (async () => {

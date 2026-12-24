@@ -290,32 +290,76 @@ directory for resumption. After confirming the run has stopped,
 removing its directory discards only that run's evidence and scratch. Shared native
 artifacts remain under normal cache management.
 
-## DX performance exercise
+## Developer workflow benchmark
 
-`npm run bench:dx -- <maligator-binary>` creates an isolated representative
-Express, Drizzle, Valibot, SQLite, and TypeScript project whose application imports
-a chain of local modules. It reports cold and warm `run` and `test` latency, a
-`run` after a leaf edit, cold and cached `dev` startup, and a leaf-edit restart.
-Development measurements check the application's served revision before and after
-the edit; a compiler restart message alone cannot satisfy the check. Use
-`--only run`, `--only test`, or `--only dev` for independent lanes, and
-`--fresh-cache` to give the selected project a disposable empty user cache. The
-generated project and optional fresh cache are removed afterward; `--keep` retains
-the project. Add `--assets` after the binary to also `run` a program that reads a
-100-file directory in place through `maligator:assets`.
+Use `npm run bench:dx -- <cli> [second-cli]`. Each CLI can be a native executable,
+`--source` to run the current checkout with Node, `--source=/path/to/checkout` to
+run another checkout, or an installed `node_modules/.bin/maligator`. An installed
+launcher selects its platform binary for workflow timings. The launcher row measures
+`--version` through the launcher minus the same call to that binary and verifies that
+both report the same version.
+The order of those two calls alternates between samples.
 
-Each sample also reports peak resident set sizes: the CLI process, the application
-process, and the whole process tree. The script polls `ps` every 100 ms, so the peaks
-are lower bounds and an application that exits between polls reports 0 MB. `--json-out
-PATH` keeps every sample with its output and memory.
+The benchmark creates temporary Express, Drizzle, Valibot, SQLite, and TypeScript
+projects outside the checkout. Each side gets a physical copy of the fixture's
+installed dependencies. Each cold scenario starts with a new project and user
+cache. Warm commands reuse the corresponding cold run's caches. The project uses
+the default `maligator.build.ts`.
+The source CLI uses a prepared runtime pack outside the timed samples.
 
-The exercise records measurements rather than enforcing machine-specific timing
-thresholds. Performance changes should compare the same binary, host, and cache
-scenario before and after the change.
+- `--only run` selects cold, unchanged, and one-module-edited `run` samples.
+- `--only config` selects unchanged `run` with a config that imports a local module
+  and reads the environment.
+- `--only test` selects unchanged `test app.test.mts`.
+- `--only dev` selects cold startup to the first correct HTTP response and the
+  median and p95 of 50 edits. Each edit is timed from the write to a response with
+  the new revision. HTTP probes start every 5 ms while waiting.
+- `--only hello` selects `init` through Hello, Maligator output in an empty project.
+- `--only launcher` selects npm launcher overhead.
+- `--only availability` counts the checkout's `CompilerUnavailableError`
+  constructor sites and the help markers displayed by each CLI.
 
-The development driver rejects child exits while waiting for readiness and checks
-the complete HTTP response body. Readiness is bounded to two minutes; shutdown
-allows 1.5 seconds for SIGTERM before SIGKILL and waits for stdio to close within
-five seconds. Retained diagnostics include final stdout and stderr. Run
-`npm run test:unit:full-only -- --run tests/development-driver.test.ts` for the
+Omit `--only` to measure the daily workflows. `--pairs <n>` defaults to five samples
+per CLI. Comparisons alternate A/B and B/A within each workflow. Extra arguments
+for the respective CLI's `run`, `dev`, and `test` calls can be passed as JSON
+arrays, for example `--only run --b-args '["--jobs", "1"]'`.
+
+For scheduling comparisons, use the cold `run` row and hold persistence fixed.
+For store comparisons, use the other `run` rows and hold scheduling fixed. Pass
+each side's flags through `--a-args` and `--b-args` using the selected CLIs' syntax.
+
+Use `--only sequence` for the large-graph six-build sequence. It compares a cold
+build and five cumulative edits in fresh driver processes with independent
+stores. In this lane, `--source` selects the checkout's compiler driver and a
+binary path must point to a native driver. For example, compare the source
+driver with its store on and off at one participant:
+
+```sh
+npm run bench:dx -- --source --source --only sequence \
+  --a-args '["--workers","0","--persist","full"]' \
+  --b-args '["--workers","0","--persist","off"]'
+```
+
+The sequence checks each timed product against Node on a fixed input. It
+replays the sequence on the fixture's full input set with the driver's brief
+trace to report checks, bytes, worker starts and links. Wall-time samples
+run without trace serialization. Put each host's baseline first when comparing
+revisions. The trace report flags compile-time losses over 5% between two source
+drivers or between two native drivers.
+
+The table reports median wall time, process-tree CPU time from `time` where
+supported, and median peak process-tree RSS. RSS is a lower bound from 100 ms
+`ps` snapshots and the largest process reported by `time`. Launcher RSS covers
+the launch through Node and the binary. Paired ratios report B/A with the median
+and range of successful pairs. CLI failures are shown with their diagnostics.
+Unexpected output from a successful command fails the benchmark.
+
+The JSON report keeps every measured sample, including each development edit,
+and defaults to `.cache/bench-dx/`. Set its path with `--json-out <file>`. The
+benchmark removes its temporary projects and caches unless you pass `--keep`.
+
+The development driver bounds readiness to two minutes and reads the full
+response body. Shutdown gives SIGTERM 1.5 seconds before SIGKILL and waits for
+stdio close within five seconds. Run
+`npm run test:unit:full-only -- tests/development-driver.test.ts` for the
 controlled stale-revision, unfinished-response, early-exit, and ignored-SIGTERM cases.

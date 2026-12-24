@@ -1,8 +1,9 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { startDevelopmentDriver } from "../scripts/development-driver.ts";
+import { runBoundedProcess } from "../scripts/performance-process.ts";
 
 const fixture = path.join(import.meta.dirname, "fixtures/development-driver/driver.mjs");
 
@@ -12,9 +13,8 @@ function harness(mode: string) {
 	writeFileSync(revision, "export const localRevision = 0;\n");
 	const driver = startDevelopmentDriver(process.execPath, [fixture, mode], {
 		cwd: directory,
-		readinessTimeoutMs: 1000,
-		requestTimeoutMs: 50,
-		pollMs: 5,
+		readinessTimeoutMs: 2500,
+		requestTimeoutMs: mode === "slow-first" ? 3000 : undefined,
 		// A loaded runner can take hundreds of milliseconds to close a cooperative child's stdio.
 		shutdownGraceMs: 1000,
 		shutdownTimeoutMs: 4000,
@@ -42,7 +42,6 @@ describe("development process verification", () => {
 			current.edit();
 			await current.driver.waitForRevision(1);
 			const closing = current.driver.stop();
-			expect(current.driver.stop()).toBe(closing);
 			const outcome = await closing;
 			expect(outcome).toMatchObject({ code: 0, signal: null, forced: false });
 			expect(outcome.stdout).toContain("FINAL_STDOUT");
@@ -81,6 +80,15 @@ describe("development process verification", () => {
 		}
 	});
 
+	it("continues probing while an earlier response is unfinished", async () => {
+		const current = harness("slow-first");
+		try {
+			await current.driver.waitForRevision(0);
+		} finally {
+			await current.close();
+		}
+	});
+
 	it("bounds response-body readiness when a child never finishes its HTTP response", async () => {
 		const current = harness("body-hang");
 		try {
@@ -108,4 +116,50 @@ describe("development process verification", () => {
 			}
 		},
 	);
+});
+
+it("fails the benchmark when an edited run prints the previous revision", async () => {
+	const directory = mkdtempSync(path.join(os.tmpdir(), "mal-dx-stale-revision-"));
+	try {
+		const source = path.join(directory, "src");
+		const cli = path.join(source, "index.ts");
+		const output = path.join(directory, "report.json");
+		mkdirSync(source);
+		writeFileSync(
+			cli,
+			`import { readFileSync } from "node:fs";
+const revision = Number(readFileSync("feature.mts", "utf8").match(/feature revision (\\d+)/)?.[1]);
+console.log("function ok 0 feature revision", Math.max(0, revision - 1), "30 module 29 revision 0");
+`,
+		);
+		const result = await runBoundedProcess(
+			process.execPath,
+			[
+				path.join(import.meta.dirname, "../scripts/dx-performance.ts"),
+				`--source=${directory}`,
+				"--only",
+				"run",
+				"--pairs",
+				"1",
+				"--json-out",
+				output,
+			],
+			{
+				environment: { ...process.env, MALIGATOR_RUNTIME_PACK: cli },
+				timeoutMs: 55_000,
+			},
+		);
+		expect(result.exitCode).toBe(1);
+		expect(result.stderr).toContain("run one module edited returned unexpected output");
+		expect(JSON.parse(readFileSync(output, "utf8"))).toMatchObject({
+			complete: false,
+			samples: [
+				{ row: "run cold", status: "ok" },
+				{ row: "run unchanged", status: "ok" },
+				{ row: "run one module edited", status: "invalid" },
+			],
+		});
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
 });

@@ -10,6 +10,7 @@ if (mode === "exit") {
 } else {
 	const revisionPath = path.join(process.cwd(), "local.mts");
 	let reportedRevision = 0;
+	let requests = 0;
 	const server = createServer((_request, response) => {
 		const revision = Number(
 			readFileSync(revisionPath, "utf-8").match(/localRevision\s*=\s*(\d+)/)[1],
@@ -18,7 +19,8 @@ if (mode === "exit") {
 			reportedRevision = revision;
 			process.stderr.write("Compiled in 0ms · restarted\n");
 		}
-		if (mode === "body-hang") {
+		requests++;
+		if (mode === "body-hang" || (mode === "slow-first" && requests === 1)) {
 			response.writeHead(200);
 			response.write("0");
 		} else response.end(String(mode === "stale" ? 0 : revision));
