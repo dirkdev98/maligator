@@ -4220,6 +4220,12 @@ class BuildRun {
 		// the pack provides.
 		const reached = [
 			...modules,
+			...modules.flatMap(({ id }) => {
+				const installers = options.ffi?.modules.get(id)?.installers;
+				return installers === undefined
+					? []
+					: [{ id, globals: [], languageMembers: [], installers }];
+			}),
 			...(options.fixtureEntry === undefined
 				? []
 				: [

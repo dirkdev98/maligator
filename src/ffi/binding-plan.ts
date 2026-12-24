@@ -697,6 +697,15 @@ export function hasOwnedRecordFields(
 	}
 }
 
+/** Whether C can hand a value of `plan` to the program as a BigInt. */
+export function hasBigInts(plan: unknown): boolean {
+	if (plan instanceof Map) return hasBigInts([...plan.values()]);
+	if (typeof plan !== "object" || plan === null) return false;
+	return (
+		("kind" in plan && plan.kind === "bigint") || Object.values(plan).some(hasBigInts)
+	);
+}
+
 export function supportsResultTransaction(
 	value: JsResult,
 	shapes: ResultShapes,

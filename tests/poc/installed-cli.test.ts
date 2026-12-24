@@ -58,7 +58,10 @@ function toolOutput(program: string, args: ReadonlyArray<string>): string {
 	return result.stdout.trim();
 }
 
-/** A project that calls a C library in `vendor`, found as `find` says. */
+/**
+ * A project that calls a C library in `vendor`, found as `find` says. The number that the
+ * library returns is the only BigInt in the program.
+ */
 function readingsProject(find: object, link?: "static" | "shared") {
 	const project = projectWith(realpathSync(scratchRoot()), {
 		"package.json": '{ "name": "readings-app", "type": "module" }\n',
@@ -66,8 +69,8 @@ function readingsProject(find: object, link?: "static" | "shared") {
 		"readings.ffi.ts": `export default ${JSON.stringify({ headers: ["readings.h"], find: [find], functions: { readings_each: { params: { each: { callback: {} } } } } })};\n`,
 		"main.mjs": `import { READINGS_SCALE, readings_each } from "maligator:ffi/readings";
 const values = [];
-readings_each(3, (value) => { values.push(value * READINGS_SCALE); });
-console.log(values.join(","));
+const count = readings_each(3, (value) => { values.push(value * READINGS_SCALE); });
+if (count > 2) console.log(values.join(","));
 `,
 	});
 	const vendor = path.join(project, "vendor");
@@ -75,13 +78,13 @@ console.log(values.join(","));
 	const writeHeader = (scale: number) =>
 		writeFileSync(
 			path.join(vendor, "readings.h"),
-			`#define READINGS_SCALE ${scale}\nvoid readings_each(int count, void (*each)(int value));\n`,
+			`#define READINGS_SCALE ${scale}\nunsigned long readings_each(int count, void (*each)(int value));\n`,
 		);
 	const writeLibrary = (first: number) => {
 		const source = path.join(vendor, "readings.c");
 		writeFileSync(
 			source,
-			`#include "readings.h"\nvoid readings_each(int count, void (*each)(int value)) {\n\tfor (int index = 0; index < count; index++) each(${first} + index);\n}\n`,
+			`#include "readings.h"\nunsigned long readings_each(int count, void (*each)(int value)) {\n\tfor (int index = 0; index < count; index++) each(${first} + index);\n\treturn count;\n}\n`,
 		);
 		if (link === "shared")
 			toolOutput("cc", [

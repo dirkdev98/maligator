@@ -16,6 +16,7 @@ import { maligatorCacheDirectory } from "../cache-root.ts";
 import type { DefinitionHost } from "../definition-program.ts";
 import { PACK_FFI_HEADERS, PACK_FFI_INCLUDE, readPackManifest } from "../driver/pack.ts";
 import { toolArguments } from "../toolchain.ts";
+import { hasBigInts } from "./binding-plan.ts";
 import { bindingCompiler } from "./compiler.ts";
 import type { LinkInput } from "./discovery.ts";
 import { FfiError } from "./ffi-error.ts";
@@ -28,6 +29,8 @@ import { ffiProducerIdentity } from "./producer-identity.ts";
 export interface NativeFfiModule {
 	readonly source: Uint8Array;
 	readonly exports: ReadonlyArray<string>;
+	/** Runtime rows behind the values it returns, which the program needn't name itself. */
+	readonly installers: ReadonlyArray<string>;
 }
 
 export interface NativeFfi {
@@ -86,10 +89,11 @@ export async function prepareNativeFfi(
 		inputs,
 	);
 	const modules = new Map(
-		prepared.libraries.map(({ unit }) => [
+		prepared.libraries.map(({ plan, unit }) => [
 			unit.specifier,
 			{
 				exports: unit.exports,
+				installers: hasBigInts(plan) ? ["bigint"] : [],
 				source: new TextEncoder().encode(
 					unit.exports
 						.map(
