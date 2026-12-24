@@ -363,11 +363,11 @@ against a prepared runtime pack: the entries of `tests/test-suite-unit-full-only
 that match a glob pattern in `tests/test-suite-unit-driver.txt`, so a new test under
 `tests/poc/` joins the lane without a second registration. The full tier runs them as
 a stage of their own instead of in the full-only stage. CI runs the lane on each host
-a pack targets, beside the check gate:
+a pack targets, in two shards beside the check gate:
 
 ```sh
-npm run test:full -- --workers 4 --policy complete --lane driver   # Linux x64
-npm run test:full -- --workers 3 --policy complete --lane driver   # macOS ARM
+npm run test:full -- --workers 4 --policy complete --lane driver --shard 1/2   # Linux x64
+npm run test:full -- --workers 3 --policy complete --lane driver --shard 1/2   # macOS ARM
 ```
 
 Before the lane, the local `runtime-pack` action prepares the host's pack with
