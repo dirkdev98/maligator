@@ -4,7 +4,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <unistd.h>
 
 #include "ascii.h"
 #include "array_buffer_object.h"
@@ -18,6 +17,7 @@
 #include "web_events_object.h"
 #include "function_object.h"
 #include "gc.h"
+#include "gc_cpu_linux.h"
 #include "heap.h"
 #include "heap_string.h"
 #include "text_buffer.h"
@@ -1115,12 +1115,11 @@ void mal_microtask_global_install(MalVm *vm, MalObject *global_this) {
 }
 
 void mal_navigator_global_install(MalVm *vm, MalObject *global_this) {
-    long processors = sysconf(_SC_NPROCESSORS_ONLN);
     MalValue value = mal_value_from_object(mal_intrinsic_new_object(vm));
     MalRootSpan root;
     mal_gc_root(&root, &value, 1);
     mal_intrinsic_define_data(vm, mal_value_to_object(value), (const byte *) "hardwareConcurrency",
-        mal_value_from_f64(processors > 0 ? (f64) processors : 1), MAL_PROPERTY_ENUMERABLE);
+        mal_value_from_i32((i32) mal_gc_available_cpus().cpus), MAL_PROPERTY_ENUMERABLE);
     mal_intrinsic_define_data(vm, global_this, (const byte *) "navigator", value,
         MAL_PROPERTY_CONFIGURABLE);
     mal_gc_unroot(&root);

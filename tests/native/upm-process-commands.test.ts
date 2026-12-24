@@ -58,7 +58,7 @@ describe("UPM commands and diagnostics", () => {
 			expect(result.error).toBeUndefined();
 			expect(result.status, result.stderr).toBe(0);
 			expect(result.stdout.trim().split("\n")).toEqual([
-				`CPU ${os.cpus().length} true`,
+				`CPU ${os.availableParallelism()} true`,
 				"MEMORY true true true true true true 131072",
 				"REPORT true",
 				"ENABLE true false",

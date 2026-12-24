@@ -58,4 +58,9 @@ show("signals", [
 	Object.getPrototypeOf(constants.signals),
 ]);
 show("default", os.networkInterfaces === networkInterfaces);
+show("processors", [
+	os.cpus().length,
+	os.availableParallelism(),
+	navigator.hardwareConcurrency,
+]);
 console.log(lines.join("\n"));

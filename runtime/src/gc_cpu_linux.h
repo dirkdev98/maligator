@@ -28,6 +28,6 @@ MalGcCpuQuota mal_gc_cpu_quota_from_cgroups(
     usize available_cpus, const char *membership, const char *mountinfo,
     MalGcQuotaReadFile read_file, void *context);
 
-#if defined(__linux__) && !defined(__wasi__)
-MalGcCpuQuota mal_gc_linux_cpu_quota(usize available_cpus);
-#endif
+/** The processors that this process may keep busy: the online ones, of which Linux takes
+ * those outside its affinity and beyond its quota. */
+MalGcCpuQuota mal_gc_available_cpus(void);

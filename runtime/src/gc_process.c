@@ -6,10 +6,6 @@
 #include "gc_cpu_linux.h"
 #if !defined(__wasi__)
 #include <pthread.h>
-#include <unistd.h>
-#if defined(__linux__)
-#include <sched.h>
-#endif
 #endif
 
 struct MalGcProcessParticipant {
@@ -61,19 +57,7 @@ static void configure(void) {
         unsigned long long value = strtoull(helpers, &end, 10);
         if (*end == '\0' && value < g_helper_limit) g_helper_limit = (usize) value;
     }
-    g_cpus = 1;
-#if !defined(__wasi__)
-    long online = sysconf(_SC_NPROCESSORS_ONLN);
-    if (online > 0) g_cpus = (usize) online;
-#if defined(__linux__)
-    cpu_set_t affinity;
-    if (sched_getaffinity(0, sizeof(affinity), &affinity) == 0) {
-        usize available = (usize) CPU_COUNT(&affinity);
-        if (available > 0 && available < g_cpus) g_cpus = available;
-    }
-    g_cpus = mal_gc_linux_cpu_quota(g_cpus).cpus;
-#endif
-#endif
+    g_cpus = mal_gc_available_cpus().cpus;
     atomic_store_explicit(&g_budget, budget, memory_order_release);
 }
 

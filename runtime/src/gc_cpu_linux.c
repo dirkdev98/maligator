@@ -6,6 +6,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if !defined(__wasi__)
+#include <unistd.h>
+#endif
+#if defined(__linux__)
+#include <sched.h>
+#endif
 
 #define MAL_GC_CGROUP_TEXT_LIMIT (1024u * 1024u)
 #define MAL_GC_CGROUP_PATH_LIMIT 4096u
@@ -395,7 +401,7 @@ static MalGcQuotaReadStatus mal_gc_read_quota_file(
     return MAL_GC_QUOTA_READ_OK;
 }
 
-MalGcCpuQuota mal_gc_linux_cpu_quota(usize available_cpus) {
+static MalGcCpuQuota mal_gc_linux_cpu_quota(usize available_cpus) {
     MalGcCpuQuota fallback = {available_cpus, MAL_GC_QUOTA_UNKNOWN, false};
     char *membership = mal_gc_read_proc_text("/proc/thread-self/cgroup", MAL_GC_CGROUP_TEXT_LIMIT);
     if (membership == nullptr) {
@@ -414,3 +420,22 @@ MalGcCpuQuota mal_gc_linux_cpu_quota(usize available_cpus) {
     return result;
 }
 #endif
+
+MalGcCpuQuota mal_gc_available_cpus(void) {
+#if defined(__wasi__)
+    return (MalGcCpuQuota) {1, MAL_GC_QUOTA_UNKNOWN, false};
+#else
+    long online = sysconf(_SC_NPROCESSORS_ONLN);
+    usize cpus = online > 0 ? (usize) online : 1;
+#if defined(__linux__)
+    cpu_set_t affinity;
+    if (sched_getaffinity(0, sizeof(affinity), &affinity) == 0) {
+        usize allowed = (usize) CPU_COUNT(&affinity);
+        if (allowed > 0 && allowed < cpus) cpus = allowed;
+    }
+    return mal_gc_linux_cpu_quota(cpus);
+#else
+    return (MalGcCpuQuota) {cpus, MAL_GC_QUOTA_UNKNOWN, false};
+#endif
+#endif
+}

@@ -10,10 +10,6 @@
 #if !defined(__wasi__)
 #include <pthread.h>
 #include <time.h>
-#include <unistd.h>
-#if defined(__linux__)
-#include <sched.h>
-#endif
 #include "./executor.h"
 #endif
 
@@ -320,20 +316,10 @@ static usize mal_gc_native_worker_limit(
         usize requested = mal_gc_test_worker_limit_hook();
         return requested < MAL_GC_WORKER_COUNT ? requested : MAL_GC_WORKER_COUNT;
     }
-    long online = sysconf(_SC_NPROCESSORS_ONLN);
-    usize cpus = online > 0 ? (usize) online : 1;
-#if defined(__linux__)
-    cpu_set_t affinity;
-    if (sched_getaffinity(0, sizeof(affinity), &affinity) == 0) {
-        usize allowed = (usize) CPU_COUNT(&affinity);
-        if (allowed > 0 && allowed < cpus) cpus = allowed;
-    }
-    MalGcCpuQuota quota = mal_gc_linux_cpu_quota(cpus);
-    cpus = quota.cpus;
+    MalGcCpuQuota quota = mal_gc_available_cpus();
     *quota_status = quota.status;
     *quota_complete = quota.complete;
-#endif
-    usize spare = cpus > 1 ? cpus - 1 : 0;
+    usize spare = quota.cpus > 1 ? quota.cpus - 1 : 0;
     usize limit = mal_gc_process_helper_limit();
     if (limit > MAL_GC_WORKER_COUNT) limit = MAL_GC_WORKER_COUNT;
     return spare < limit ? spare : limit;

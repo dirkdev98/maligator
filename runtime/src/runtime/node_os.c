@@ -29,6 +29,7 @@
 #include "array_object.h"
 #include "function_object.h"
 #include "gc.h"
+#include "gc_cpu_linux.h"
 #include "heap_string.h"
 #include "intrinsics.h"
 #include "node_module.h"
@@ -329,11 +330,6 @@ static MalValue os_tmpdir(
         &vm->heap, (const byte *) directory, length));
 }
 
-static long os_parallelism(void) {
-    long count = sysconf(_SC_NPROCESSORS_ONLN);
-    return count > 0 ? count : 1;
-}
-
 static MalValue os_available_parallelism(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
@@ -343,8 +339,7 @@ static MalValue os_available_parallelism(
     (void) argc;
     (void) new_target;
     (void) callee;
-    long count = os_parallelism();
-    return mal_value_from_i32(count > INT32_MAX ? INT32_MAX : (i32) count);
+    return mal_value_from_i32((i32) mal_gc_available_cpus().cpus);
 }
 
 static MalValue os_cpus(
@@ -355,8 +350,9 @@ static MalValue os_cpus(
     (void) argc;
     (void) new_target;
     (void) callee;
-    long parallelism = os_parallelism();
-    u32 count = parallelism > UINT32_MAX ? UINT32_MAX : (u32) parallelism;
+    // Unlike the parallelism, this counts the processors that the process may not use too.
+    long online = sysconf(_SC_NPROCESSORS_ONLN);
+    u32 count = online > 0 ? (u32) online : 1;
     MalValue roots[] = {
         mal_value_from_array_object(mal_intrinsic_new_dense_array(vm, count)),
         mal_value_new_undefined(),
