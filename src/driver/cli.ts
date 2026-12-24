@@ -348,7 +348,6 @@ async function main(): Promise<number> {
 						changedInputs: trace.details.changedInputs,
 						rejectedReplies: trace.details.rejectedReplies,
 						publication: trace.details.publication,
-						patchDeclined: trace.details.patchDeclined,
 						evalPolicy: trace.details.evalPolicy,
 						runtimePack: trace.details.runtimePack,
 						jobs: configPath === undefined ? undefined : trace.jobs,

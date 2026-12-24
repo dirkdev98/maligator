@@ -68,6 +68,7 @@ console.log(probe(n), first(), second());
 
 interface Publication {
 	readonly path: "link" | "patch" | "kept";
+	readonly because?: string;
 	readonly moved?: ReadonlyArray<string>;
 	readonly incomingFixups?: number;
 }
@@ -284,7 +285,7 @@ console.log(probe(n), first());
 		await withWatch(target, pack, async (watcher) => {
 			const added = await save(watcher, target, "lib.js", lib(0, true));
 			expect(added.publication.path).toBe("link");
-			expect(added.patchDeclined).toMatch(/families of .*lib\.js changed/);
+			expect(added.publication.because).toMatch(/families of .*lib\.js changed/);
 			expect(matchesNode(target)).toBe(true);
 
 			// The relinked executable is patched again.
@@ -317,7 +318,7 @@ console.log(probe(n), first());
 			}
 			const report = await save(watcher, target, "lib.js", lib().replace("1000", "4000"));
 			expect(report.publication.path).toBe("link");
-			expect(report.patchDeclined).toBeDefined();
+			expect(report.publication.because).toBeDefined();
 			expect(isValidlySigned(target)).toBe(true);
 			expect(behavesLikeCleanBuild(target, pack)).toBe(true);
 		});

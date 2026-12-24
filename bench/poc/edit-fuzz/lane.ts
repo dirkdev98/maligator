@@ -134,7 +134,8 @@ interface ArmResult {
 	readonly settled?: number;
 	readonly publication?: string;
 	readonly moved?: number;
-	readonly patchDeclined?: string;
+	/** Why the build linked instead of keeping or patching the executable. */
+	readonly linkedBecause?: string;
 	readonly latencyMs?: number;
 }
 
@@ -500,7 +501,7 @@ function watchResult(
 			: { outcome: "rejected", diagnostics, ...common };
 	}
 	const publication = last.publication as
-		| { path?: string; moved?: ReadonlyArray<string> }
+		| { path?: string; moved?: ReadonlyArray<string>; because?: string }
 		| undefined;
 	const counters = last.counters ?? {};
 	return {
@@ -512,9 +513,7 @@ function watchResult(
 		bodyOpens: counters.bodyOpens ?? 0,
 		...(publication?.path === undefined ? {} : { publication: publication.path }),
 		...(publication?.moved === undefined ? {} : { moved: publication.moved.length }),
-		...(typeof last.patchDeclined === "string"
-			? { patchDeclined: last.patchDeclined }
-			: {}),
+		...(publication?.because === undefined ? {} : { linkedBecause: publication.because }),
 		...(last.publishedAt === undefined
 			? {}
 			: { latencyMs: round(last.publishedAt - editAt) }),

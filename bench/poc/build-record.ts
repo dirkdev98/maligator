@@ -71,7 +71,6 @@ export interface BuildRecord {
 		readonly dirtyModules?: ReadonlyArray<string>;
 		readonly rediscoverBecause?: string;
 		readonly publication?: unknown;
-		readonly patchDeclined?: unknown;
 		readonly damagedRecords: number;
 		readonly staleLocalRecords: number;
 		/** Per action, present when the build listed its families (not `--trace-brief`). */
@@ -311,7 +310,6 @@ export function buildRecord(
 			dirtyModules: details.dirtyModules as ReadonlyArray<string> | undefined,
 			rediscoverBecause: details.rediscoverBecause as string | undefined,
 			publication: details.publication,
-			patchDeclined: details.patchDeclined,
 			damagedRecords: counters.damagedRecords ?? 0,
 			staleLocalRecords: counters.staleLocalRecords ?? 0,
 			families,

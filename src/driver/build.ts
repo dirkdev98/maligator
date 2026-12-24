@@ -142,7 +142,7 @@ import {
 } from "./assets.ts";
 import { compilerCheckout, compilerIdentity, hashCompilerSources } from "./identity.ts";
 import { PatchDeclined, PublishedImage, verifiedDigest } from "./image/image.ts";
-import type { FamilyChange } from "./image/image.ts";
+import type { FamilyChange, PreparedPatch } from "./image/image.ts";
 import {
 	EVAL_CODE_USE,
 	GLOBAL_OBJECT_USE,
@@ -574,6 +574,16 @@ export interface StoredHead {
 		| { readonly value: Identities; readonly writtenNs: bigint }
 		| undefined;
 }
+
+/** What a build does to have the destination hold its product, and why nothing less will do. */
+type Replacement =
+	| { readonly path: "kept"; readonly product: PublishedProduct }
+	| {
+			readonly path: "patch";
+			readonly image: PublishedImage;
+			readonly patch: PreparedPatch;
+	  }
+	| { readonly path: "link"; readonly because: string };
 
 /** The previous product, found at the destination; `hashed` when its bytes were read. */
 interface VerifiedProduct {
@@ -3182,54 +3192,6 @@ class BuildRun {
 		};
 	}
 
-	/**
-	 * Publishes the previous product unchanged when this production build would link
-	 * exactly what it was linked from: the same archives, by content digest, in the same
-	 * order with the same symbol order, the same installers and the same source root,
-	 * against the same pack (part of the head's key) at the same destination. `ld` is
-	 * deterministic, so a link would reproduce the product byte for byte; an edit that
-	 * changed a module's bytes but none of its code then costs no link. The destination
-	 * must still verify as that product, exactly as for an unchanged build, and the
-	 * archives stay as verified as for any link: a later link checks them again. Returns
-	 * undefined when the build has to link.
-	 */
-	#keep(publication: Publication): PublishedProduct | undefined {
-		const { trace, previous } = this.#c;
-		const head = previous?.head;
-		if (
-			head?.product.placement !== "production" ||
-			head.root !== this.#rootDirectory ||
-			head.assetDigest !== this.#assetDigest
-		)
-			return undefined;
-		const differs = (module: Linked, linked: HeadModule | undefined) =>
-			module.id !== linked?.id ||
-			module.bucket!.archive !== linked.bucket.archive ||
-			!sameList(this.#symbols(module), linked.symbols);
-		const order = this.#order!;
-		// On the head's own graph only the modules this build touched can differ.
-		if (
-			this.#headGraph
-				? [...this.#nodes.values()].some((node) =>
-						differs(node, headEntry(head, node.id)),
-					)
-				: order.length !== head.modules.length ||
-					order.some((module, index) =>
-						differs(this.#linked(module), head.modules[index]),
-					)
-		)
-			return undefined;
-		// Code that a constant removes is in no archive, but its globals select installers.
-		if (
-			!sameList(this.#installers(this.#installerUses()), this.#installers(head.modules))
-		)
-			return undefined;
-		const verified = trace.stage("verify-product", () => this.#verifiedProduct());
-		if (verified === undefined) return undefined;
-		trace.details.publication = { path: "kept" };
-		return republish(trace, publication, verified.product);
-	}
-
 	#exportScope() {
 		return {
 			exportsOf: (id: string) => this.#exportsOf(id),
@@ -3671,14 +3633,7 @@ class BuildRun {
 				trace.stage("record-identities", () => this.#published(product)),
 			...selectFault(PUBLISH_FAULTS, this.#c.options.fault),
 		};
-		const product =
-			this.#c.product.kind === "portable"
-				? (this.#keep(publication) ?? (await this.#writeImage(publication)))
-				: ((this.#c.product.placement === "development"
-						? await this.#patch(publication)
-						: this.#c.options.ffi === undefined
-							? this.#keep(publication)
-							: undefined) ?? (await this.#link(publication)));
+		const product = await this.#replaceProduct(publication);
 		return this.#finish(
 			[...this.#nodes.values()].some(
 				(node) => node.compileJob !== undefined || node.changed,
@@ -3824,7 +3779,10 @@ class BuildRun {
 	 * Writes the portable image: every family record from the module buckets, in link
 	 * order, so the image follows from the same verified buckets a link would read.
 	 */
-	async #writeImage(publication: Publication): Promise<PublishedProduct> {
+	async #writeImage(
+		publication: Publication,
+		because: string,
+	): Promise<PublishedProduct> {
 		const { trace, options, product } = this.#c;
 		if (product.kind !== "portable") throw new Error("a native build writes no image");
 		enterOutput(options, "portable", "image writer");
@@ -3850,7 +3808,7 @@ class BuildRun {
 				installers.includes("assets") ? this.#assetTable : undefined,
 			);
 		});
-		trace.details.publication = { path: "image" };
+		trace.details.publication = { path: "image", because };
 		return await writeAndPublish(trace, publication, image);
 	}
 
@@ -3898,7 +3856,7 @@ class BuildRun {
 		return selected;
 	}
 
-	async #link(publication: Publication): Promise<PublishedProduct> {
+	async #link(publication: Publication, because: string): Promise<PublishedProduct> {
 		const { trace, store, options, product: native } = this.#c;
 		if (native.kind !== "native") throw new Error("a portable build links nothing");
 		enterOutput(options, "native", "linker");
@@ -3923,6 +3881,7 @@ class BuildRun {
 		const reserve = development ? this.#reserveBytes() : undefined;
 		trace.details.publication = {
 			path: options.link === "standalone" ? "standalone" : "link",
+			because,
 			...(reserve === undefined ? {} : { reserve }),
 		};
 		const ffi = options.ffi;
@@ -4005,24 +3964,96 @@ class BuildRun {
 		}
 	}
 
+	/** Publishes what `#replacement` decided on. */
+	async #replaceProduct(publication: Publication): Promise<PublishedProduct> {
+		const { trace, store, product } = this.#c;
+		let replacement = this.#replacement();
+		if (replacement.path === "kept") {
+			trace.details.publication = { path: "kept" };
+			return republish(trace, publication, replacement.product);
+		}
+		if (replacement.path === "patch") {
+			const { image, patch } = replacement;
+			trace.details.publication = { path: "patch", ...patch.stats };
+			try {
+				const patched = await patchAndPublish(trace, publication, image, patch);
+				// After publication, so the index a restarted session reads stays off the patch's clock.
+				trace.details.relocationIndex = {
+					...image.indexSource,
+					persistedBytes: image.persistIndex(store),
+				};
+				return patched;
+			} catch (error) {
+				if (!(error instanceof PatchDeclined)) throw error;
+				replacement = { path: "link", because: error.message };
+			}
+		}
+		const { because } = replacement;
+		return product.kind === "portable"
+			? await this.#writeImage(publication, because)
+			: await this.#link(publication, because);
+	}
+
 	/**
-	 * Publishes by patching the previous executable when this build changed only the
-	 * code of families it already holds. Returns undefined, with the reason in the
-	 * trace, when the build has to link instead.
+	 * How this build replaces the previous product, by comparing everything a link takes.
+	 * `ld` is deterministic, so linking the same archives, by content digest, in the same
+	 * order with the same symbols, installers, assets and source root would reproduce the
+	 * product byte for byte; the pack and the destination are part of the head's key. The
+	 * destination must still verify as that product, exactly as for an unchanged build,
+	 * and the archives stay as verified as for any link: a later link checks them again.
 	 */
-	async #patch(publication: Publication): Promise<PublishedProduct | undefined> {
-		const { trace, session, previous, output, options } = this.#c;
-		enterOutput(options, "native", "executable patcher");
-		const decline = (reason: string) => {
-			trace.details.patchDeclined = reason;
-			return undefined;
-		};
-		if (previous === undefined) return decline("no previous product");
-		const { head, identities } = previous;
+	#replacement(): Replacement {
+		const { previous, product, options } = this.#c;
+		const link = (because: string) => ({ path: "link", because }) as const;
+		if (previous === undefined) return link("no previous product");
+		// The build links its own objects next to the program's.
+		if (options.ffi !== undefined) return link("the program uses native libraries");
+		const { head } = previous;
+		const development = product.placement === "development";
+		if (!development && head.product.placement !== "production")
+			return link("the previous product was placed for development");
 		if (head.assetDigest !== this.#assetDigest)
-			return decline("embedded asset data changed");
+			return link("embedded asset data changed");
 		if (head.root !== this.#rootDirectory)
-			return decline("the directory that stack traces name files from changed");
+			return link("the directory that stack traces name files from changed");
+		const order = this.#order!;
+		if (
+			!this.#headGraph &&
+			(order.length !== head.modules.length ||
+				order.some((module, index) => module.id !== head.modules[index]!.id))
+		)
+			return link("the module graph changed");
+		const changed = this.#touched().filter((node) => {
+			const linked = headEntry(head, node.id)!;
+			return (
+				node.bucket!.archive !== linked.bucket.archive ||
+				!sameList(this.#symbols(node), linked.symbols)
+			);
+		});
+		if (changed.length > 0 && !development)
+			return link(`the code of ${changed[0]!.id} changed`);
+		// Code that a constant removes is in no archive, but its globals select installers.
+		if (
+			!sameList(this.#installers(this.#installerUses()), this.#installers(head.modules))
+		)
+			return link("the installers the program selects changed");
+		const changes = this.#familyChanges(changed);
+		if (typeof changes === "string") return link(changes);
+		if (changes.length > 0) return this.#patch(previous, changes);
+		const verified = this.#c.trace.stage("verify-product", () => this.#verifiedProduct());
+		return verified === undefined
+			? link("the destination does not hold the previous product")
+			: { path: "kept", product: verified.product };
+	}
+
+	/** The previous executable with `changes` in it, unless its reserve or relocations can't take them. */
+	#patch(
+		{ head, identities }: StoredHead,
+		changes: ReadonlyArray<FamilyChange>,
+	): Replacement {
+		const { trace, session, output, options } = this.#c;
+		enterOutput(options, "native", "executable patcher");
+		const link = (because: string) => ({ path: "link", because }) as const;
 		const current = identityOf(output);
 		let image = session.image;
 		if (
@@ -4038,69 +4069,33 @@ class BuildRun {
 				recorded?.digest !== head.product.digest ||
 				!unchangedSince(current, recorded.identity, identities!.writtenNs)
 			)
-				return decline("the executable is not verified as the recorded product");
+				return link("the executable is not verified as the recorded product");
 			const opened = trace.stage("model-image", () =>
 				this.#openImage(head.product.digest),
 			);
-			if (typeof opened === "string") return decline(opened);
+			if (typeof opened === "string") return link(opened);
 			if (!sameIdentity(opened.identity, recorded.identity))
-				return decline("the executable changed while it was modeled");
+				return link("the executable changed while it was modeled");
 			image = opened;
 		}
-		const order = this.#order!;
-		if (
-			!this.#headGraph &&
-			(order.length !== head.modules.length ||
-				order.some((module, index) => module.id !== head.modules[index]!.id))
-		)
-			return decline("the module graph changed");
-		// A patch keeps the executable's installer table, so it may not change.
-		if (
-			!sameList(this.#installers(this.#installerUses()), this.#installers(head.modules))
-		)
-			return decline("the installers the program selects changed");
-		const changes = this.#familyChanges();
-		if (typeof changes === "string") return decline(changes);
-		if (changes.length === 0) {
-			trace.details.publication = { path: "kept" };
-			return republish(trace, publication, {
-				path: output,
-				digest: image.digest,
-				size: image.identity.size,
-				identity: image.identity,
-			});
-		}
-		const prepared = trace.stage("patch-plan", () => {
+		const model = image;
+		return trace.stage("patch-plan", () => {
 			try {
-				return image.prepare({ changes });
+				return { path: "patch", image: model, patch: model.prepare({ changes }) };
 			} catch (error) {
-				if (error instanceof PatchDeclined) return error.message;
+				if (error instanceof PatchDeclined) return link(error.message);
 				throw error;
 			}
 		});
-		if (typeof prepared === "string") return decline(prepared);
-		trace.details.publication = { path: "patch", ...prepared.stats };
-		try {
-			const product = await patchAndPublish(trace, publication, image, prepared);
-			// After publication, so the index a restarted session reads stays off the patch's clock.
-			trace.details.relocationIndex = {
-				...image.indexSource,
-				persistedBytes: image.persistIndex(this.#c.store),
-			};
-			return product;
-		} catch (error) {
-			if (error instanceof PatchDeclined) return decline(error.message);
-			throw error;
-		}
 	}
 
 	/**
-	 * The families whose object or origin differs from what the published product
+	 * The families of `nodes` whose object or origin differs from what the published product
 	 * holds, with both objects as linked, or the reason that is not a code-only change.
 	 */
-	#familyChanges(): Array<FamilyChange> | string {
+	#familyChanges(nodes: ReadonlyArray<Node>): Array<FamilyChange> | string {
 		const changes: Array<FamilyChange> = [];
-		for (const node of this.#touched()) {
+		for (const node of nodes) {
 			if (node.families === undefined) continue;
 			const prior = node.prior;
 			if (prior === undefined) return `${node.id} is new`;

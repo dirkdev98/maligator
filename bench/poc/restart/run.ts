@@ -602,11 +602,13 @@ async function watchSection(leaves: number) {
 					const writtenAt = epochNow();
 					const file = edit(index);
 					const report = await waitForChange(watcher, after, file);
-					const publication = (report.publication as { path: string } | undefined)?.path;
+					const { path: publication, because } = (report.publication ?? {}) as {
+						path?: string;
+						because?: string;
+					};
 					if (publication)
 						publications[publication] = (publications[publication] ?? 0) + 1;
-					const declined = report.patchDeclined as string | undefined;
-					if (declined) fallbackReasons[declined] = (fallbackReasons[declined] ?? 0) + 1;
+					if (because) fallbackReasons[because] = (fallbackReasons[because] ?? 0) + 1;
 					latencies.push(report.publishedAt! - writtenAt);
 					eventDelays.push(report.trigger!.firstEventAt - writtenAt);
 					builds.push(report.publishedAt! - report.trigger!.firstEventAt);

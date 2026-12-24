@@ -219,7 +219,7 @@ async function editAndWait(watcher: WatchProcess, edit: Edit): Promise<WatchSamp
 		parts: partsOf(report, writtenAt),
 		linkJobs,
 		fallback: linkJobs > 0,
-		fallbackReason: report.patchDeclined as string | undefined,
+		fallbackReason: (report.publication as { because?: string } | undefined)?.because,
 		lowerings: report.counters?.lowerings,
 		emissions: report.counters?.emissions,
 		moduleVisits: report.counters?.moduleVisits,
