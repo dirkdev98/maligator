@@ -214,11 +214,13 @@ typedef enum MalNcpKind {
     MAL_NCP_EXEC,
 } MalNcpKind;
 
-/* Launch failure, timeout or ENOBUFS: an Error with Node's spawn error fields.
+/* Launch failure, timeout or ENOBUFS: an Error with Node's spawn error fields, which
+ * names `file` unless it is null.
  * Returns undefined with a pending exception on allocation failure. */
 static MalValue mal_ncp_spawn_error(MalVm *vm, int error, const char *file, char *const *argv, bool asynchronous) {
     const char *code = mal_ncp_errno_name(error);
-    char *syscall = mal_ncp_concat((const char *const[]) {asynchronous ? "spawn " : "spawnSync ", file}, 2);
+    char *syscall = mal_ncp_concat((const char *const[]) {
+        asynchronous ? "spawn" : "spawnSync", file != nullptr ? " " : "", file != nullptr ? file : ""}, 3);
     if (syscall == nullptr) { mal_vm_throw_allocation_error(vm); return mal_value_new_undefined(); }
     char *message = mal_ncp_concat((const char *const[]) {syscall, " ", code != NULL ? code : "failed"}, 3);
     if (message == nullptr) {
@@ -241,8 +243,10 @@ static MalValue mal_ncp_spawn_error(MalVm *vm, int error, const char *file, char
     }
     vals[1] = mal_ncp_string(vm, syscall);
     mal_object_set(err, mal_ncp_name_key(vm, "syscall"), vals[1]);
-    vals[1] = mal_ncp_string(vm, file);
-    mal_object_set(err, mal_ncp_name_key(vm, "path"), vals[1]);
+    if (file != nullptr) {
+        vals[1] = mal_ncp_string(vm, file);
+        mal_object_set(err, mal_ncp_name_key(vm, "path"), vals[1]);
+    }
     if (argv != nullptr) {
         u32 count = 0;
         while (argv[count + 1] != nullptr) count++;
@@ -1835,11 +1839,14 @@ static void mal_node_child_emit_exit(MalVm *vm, MalNodeChild *child) {
         } else {
             mal_node_child_emit(vm, object, "error", roots + 1, 1);
         }
-        for (int i = 0; i < 3 && vm->completion.kind != MAL_COMPLETION_THROW; i++) {
+        // Without a child the outputs are at their end, which whoever reads them has to see.
+        bool ended = !child->result.launched;
+        for (int i = 0; i < (ended ? 1 : 3) && vm->completion.kind != MAL_COMPLETION_THROW; i++) {
             if (!mal_value_is_undefined(child->pipes[i].stream)) {
                 mal_ncp_call_method(vm, child->pipes[i].stream, "destroy", nullptr, 0);
             }
         }
+        if (ended && vm->completion.kind != MAL_COMPLETION_THROW) mal_node_child_flush_stdio(vm, child);
     } else {
         roots[1] = child->result.exited ? mal_value_from_i32(child->result.exit_status) : mal_value_new_null();
         const char *signal = child->result.signaled ? mal_proc_signal_name(child->result.term_signal) : nullptr;
@@ -2019,6 +2026,11 @@ static MalValue mal_ncp_string_array(MalVm *vm, char *const *strings) {
     return array;
 }
 
+/* Node emits the launch errors that a program expects at run time, and throws the others. */
+static bool mal_ncp_launch_error_is_event(int error) {
+    return error == EACCES || error == EAGAIN || error == EMFILE || error == ENFILE || error == ENOENT;
+}
+
 static void mal_ncp_spawn_tick(MalVm *vm, void *data, MalValue object, bool rejected) {
     (void) data; (void) rejected;
     mal_node_child_emit(vm, object, "spawn", nullptr, 0);
@@ -2064,6 +2076,13 @@ static MalValue mal_node_spawn_request(MalVm *vm, const MalProcRequest *request,
     mal_proc_spawn(request, &child->process);
     child->next = mal_node_children;
     mal_node_children = child;
+    int launch_errno = child->process.launch_errno;
+    if (launch_errno != 0 && !mal_ncp_launch_error_is_event(launch_errno)) {
+        roots[1] = mal_ncp_spawn_error(vm, launch_errno, nullptr, nullptr, true);
+        if (vm->completion.kind != MAL_COMPLETION_THROW)
+            vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_THROW, .value = roots[1]};
+        goto done;
+    }
     mal_ncp_define(vm, roots[0], "pid",
         child->process.pid > 0 ? mal_value_from_i32(child->process.pid) : mal_value_new_undefined());
     mal_ncp_define(vm, roots[0], "exitCode", mal_value_new_null());

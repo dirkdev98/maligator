@@ -106,8 +106,24 @@ aborted.on("spawn", () => controller.abort());
 aborted.on("error", (error) => console.log("abort error", error.name, error.code));
 await run("abort", aborted);
 
-const missing = spawn("mal-missing-command-xyz", ["a"]);
-await run("missing", missing);
+for (const [label, file] of [
+	["missing", "mal-missing-command-xyz"],
+	["not executable", "/"],
+]) {
+	const failed = spawn(file, ["a"]);
+	const outputs = [failed.stdout, failed.stderr].map(async (stream) => {
+		let text = "";
+		for await (const chunk of stream) text += chunk;
+		return text;
+	});
+	await run(label, failed);
+	console.log(label, failed.pid, JSON.stringify(await Promise.all(outputs)));
+}
+try {
+	spawn("echo", { cwd: "/etc/hosts" });
+} catch (error) {
+	console.log("cwd is a file", JSON.stringify(error), error.message);
+}
 
 await new Promise((resolve) => {
 	const child = exec("echo out; echo err >&2", (error, stdout, stderr) => {

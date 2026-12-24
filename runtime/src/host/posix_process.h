@@ -80,7 +80,8 @@ int mal_proc_run(const MalProcRequest *req, MalProcResult *out);
 typedef struct MalProcChild {
     int pid;
     /* Parent ends of PIPE streams: nonblocking, close-on-exec stream sockets the
-     * caller owns once mal_proc_spawn returns 0; -1 for other modes. */
+     * caller owns, also when the launch failed, and then they are at their end; -1 for
+     * other modes. */
     int stdio[3];
     int ipc_fd;
     int launch_errno; /* why there is no child, when `pid` is 0 */

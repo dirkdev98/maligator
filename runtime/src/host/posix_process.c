@@ -13,6 +13,7 @@
 #include <spawn.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <fcntl.h>
@@ -218,9 +219,14 @@ static int mal_proc_spawn_file(
         } else if (found == ENOENT) {
             found = ENAMETOOLONG;
         }
-        if (*end == '\0') return found;
+        if (*end == '\0') break;
         segment = end + 1;
     }
+    // A working directory that is a file fails every attempt, as if PATH had one.
+    struct stat directory;
+    if (found == ENOENT && req->cwd != nullptr && stat(req->cwd, &directory) == 0
+        && !S_ISDIR(directory.st_mode)) return ENOTDIR;
+    return found;
 }
 
 /* Starts the program of `req`. Returns 0 with its PID, or an errno. */
@@ -392,15 +398,14 @@ int mal_proc_spawn(const MalProcRequest *req, MalProcChild *child) {
     }
     free(ipc_environment);
     mal_proc_close_stdio_copies(stdio_copies);
-    if (error != 0) {
-        child->launch_errno = error;
-        mal_proc_close_pipe(ipc);
-        for (int i = 0; i < 3; i++) mal_proc_close_pipe(channels[i]);
-        return -1;
-    }
     for (int i = 0; i < 3; i++) {
         if (channels[i][1] >= 0) close(channels[i][1]);
         child->stdio[i] = channels[i][0];
+    }
+    if (error != 0) {
+        child->launch_errno = error;
+        mal_proc_close_pipe(ipc);
+        return -1;
     }
     if (ipc[1] >= 0) close(ipc[1]);
     child->ipc_fd = ipc[0];
@@ -735,7 +740,7 @@ int mal_proc_run(const MalProcRequest *req, MalProcResult *out) {
         out->launch_errno = mal_proc_launch(req, mal_proc_environment(req), &streams, &pid);
     }
     mal_proc_close_stdio_copies(stdio_copies);
-    if (pid <= 0) {
+    if (out->io_errno != 0 || out->launch_errno != 0) {
         for (int i = 0; i < 3; i++) mal_proc_close_pipe(pipes[i]);
         return -1;
     }
