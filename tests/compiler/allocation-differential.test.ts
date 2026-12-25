@@ -6052,6 +6052,40 @@ const count = (state) => { state.step++ }
 console.log(join(n > 0, n), join(n <= 0, n), again(3), given(3, count))`,
 		],
 		[
+			"a function that takes and gives several fields is called in a handler and in an async function",
+			`function pair(p, by) {
+	let sum = 0
+	for (let i = 0; i < 3; i++) sum += p.x * i
+	return { sum: sum + by, difference: p.x - by }
+}
+const both = (x) => pair({ x }, 1).sum + pair({ x }, 2).difference
+const handled = (x) => {
+	let last
+	try {
+		last = pair({ x }, 1).sum
+		return [pair({ x }, 2).sum, pair({ x }, 3).difference, last]
+	} catch (error) {
+		return [error.name, last]
+	}
+}
+const awaited = async (x) => {
+	const { sum, difference } = pair({ x }, await 4)
+	return [sum, difference, pair({ x }, await sum).difference]
+}
+console.log(both(n), handled(n), handled(Symbol()), handled(2n))
+awaited(n).then((seen) => console.log(seen))`,
+		],
+		[
+			"an object holds two others under one name",
+			`const held = (x) => {
+	const first = { at: x }, second = { at: x + 1 }
+	const outer = { inner: first, inner: second }
+	first.at = "first"
+	return [outer.inner.at, first.at, second.at]
+}
+console.log(held(n))`,
+		],
+		[
 			"objects that joined change through an alias, a getter, a throw and a callback",
 			`const joined = (flag, between) => {
 	const first = { value: n, kind: "first" }

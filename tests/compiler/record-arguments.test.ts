@@ -266,6 +266,17 @@ export const use = (a, b) => scaled({ at: a | 0, by: b | 0 })`,
 			{ both: "0 -> any" },
 		],
 		[
+			"but not when a store ahead of the branch put something else there",
+			`${both}export const use = (a, b, flag) => { const p = { first: 1, second: 2 }; p.second = b; return both(flag ? p : { first: +a, second: 3 }) }`,
+			{ both: "0 -> any" },
+		],
+		[
+			"but not when a function that the caller hands the record to may put something else there",
+			`${both}function put(p, value) { p.second = value }
+export const use = (a, b) => { const p = { first: a | 0, second: 1 }; put(p, b); return [both(p), both({ first: 1, second: 2 })] }`,
+			{ both: "0 -> any" },
+		],
+		[
 			"but no result that comes from a call of the function itself for an object",
 			`function last(p) { if (p.x < 0) { try { return last(p.next.next) } catch {} } return p.x }
 export const use = (x, next) => last({ x: x | 0, next })`,
@@ -316,6 +327,28 @@ export const use = (a, b) => { const q = { w: a, h: b }; return keep(q) + area({
 export const both = (a, b) => area({ w: a, h: b }, { w: b, h: a })`);
 	expect(objects(use!.ir)).toBe(2);
 	expect(callees.map(nameOf).toSorted()).toEqual(["area", "keep"]);
+});
+
+test("a call that leads to a handler passes its object when it returns several fields", () => {
+	const calls = "pair({ x: a }).low + pair({ x: 1 }).high";
+	const [use, ...callees] =
+		reached(`function pair(p) { return { low: p.x - 1, high: p.x + 1 } }
+export const use = (a) => { try { return ${calls} } catch { return a } }
+export const other = (a) => ${calls}`);
+	expect(objects(use!.ir)).toBe(2);
+	expect(callees.map(nameOf)).toEqual(["pair"]);
+});
+
+test("a record that a call in a handler needs whole goes to the other calls as it is", () => {
+	const [use, ...callees] =
+		reached(`function pair(p) { return { low: p.x - 1, high: p.x + 1 } }
+export const use = (a) => {
+	const p = { x: a }, { low, high } = pair(p)
+	try { const other = pair(p); return other.low * other.high } catch { return low - high }
+}
+export const other = (a) => pair({ x: a }).low + pair({ x: 1 }).high`);
+	expect(objects(use!.ir)).toBe(1);
+	expect(callees.map(nameOf)).toEqual(["pair"]);
 });
 
 test("the calls that a function has no looks left for pass their objects", () => {

@@ -85,15 +85,6 @@ describe("only a path that hands a record to unknown code makes its object, once
 	});
 });
 
-test("a record in another is made only with it", () => {
-	const paths = pathsOf(
-		planned(
-			"export function use(a, flag, observe) { const q = { a }; if (flag) { const p = { q, n: 1 }; if (observe) observe(p); return p.n } return q.a }",
-		),
-	);
-	for (const { calls, objects } of paths) expect(objects).toBe(calls > 0 ? 2 : 0);
-});
-
 test("nothing asks whether the object is there when each way in knows", () => {
 	const { op } = planned(
 		"export function use(a, observe) { const p = { a, b: 1 }; if (observe) observe(p); p.a = 1; p.b = 2; return p.a - p.b }",

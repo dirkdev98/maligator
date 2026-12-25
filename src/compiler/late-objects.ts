@@ -32,35 +32,31 @@ export function makeObjectsLate(
 	{ revisits, growth }: { readonly revisits: OptionalRevisits; readonly growth: Growth },
 ): FamilyIr {
 	if (!ir.op.includes(Op.Object)) return ir;
-	let result = ir;
-	// Once an object is made later, what it holds may be needed there alone.
-	for (;;) {
-		let analysis = FamilyAnalysis.begin(result, "optimize", revisits);
-		const late = findLateRecords(analysis, revisits);
-		if (late.length === 0) {
-			analysis.handOver();
-			return result;
-		}
-		const records = new Set<ReadonlyArray<LiteralProperty>>();
-		analysis = analysis.replace(new LateObjects(analysis, late, records).edit());
-		analysis = analysis.replace(takeLiteralsApart(analysis, { revisits }));
-		analysis = analysis.replace(propagateConstants(analysis, { revisits }));
-		const next = analysis.ir;
-		// A record that keeps its own object after all would be one more, not one less.
-		const isKept = next.op.some(
-			(op, at) => op === Op.Object && records.has(next.literals[next.a[at]!]!),
-		);
-		if (
-			isKept ||
-			next.length - ir.length > growth.operations ||
-			familyBytes(next) - familyBytes(ir) > growth.bytes
-		) {
-			analysis.finish();
-			return result;
-		}
+	let analysis = FamilyAnalysis.begin(ir, "optimize", revisits);
+	const late = findLateRecords(analysis, revisits);
+	if (late.length === 0) {
 		analysis.handOver();
-		result = next;
+		return ir;
 	}
+	const records = new Set<ReadonlyArray<LiteralProperty>>();
+	analysis = analysis.replace(new LateObjects(analysis, late, records).edit());
+	analysis = analysis.replace(takeLiteralsApart(analysis, { revisits }));
+	analysis = analysis.replace(propagateConstants(analysis, { revisits }));
+	const result = analysis.ir;
+	// A record that keeps its own object after all would be one more, not one less.
+	const isKept = result.op.some(
+		(op, at) => op === Op.Object && records.has(result.literals[result.a[at]!]!),
+	);
+	if (
+		isKept ||
+		result.length - ir.length > growth.operations ||
+		familyBytes(result) - familyBytes(ir) > growth.bytes
+	) {
+		analysis.finish();
+		return ir;
+	}
+	analysis.handOver();
+	return result;
 }
 
 /** Whether the object of a record is there: on no path, on some or on all of them. */
@@ -151,7 +147,6 @@ function accessesField(
 	return (
 		(isWrite || op === Op.GetNamed) &&
 		ir.a[user] === literal &&
-		!(isWrite && ir.c[user] === literal) &&
 		names.includes(ir.names[ir.b[user]!]!)
 	);
 }
@@ -258,12 +253,9 @@ class LateObjects {
 		this.#late = late;
 		const needing = late.flatMap(({ needs }) => [...needs.keys()]);
 		this.#needing = new Set(needing.sort((x, y) => x - y).map((user) => blockOf[user]!));
-		// A property that nothing reads by its name is only named in the literal.
-		const taken = late.flatMap(({ literal }) =>
-			ir.literals[ir.a[literal]!]!.map((property) => property.name),
-		);
+		const taken = late.flatMap(({ names }) => names);
 		let name = "object";
-		while (ir.names.includes(name) || taken.includes(name)) name += "'";
+		while (taken.includes(name)) name += "'";
 		this.#object = graph.names.push(name) - 1;
 		// One for all records, or a join would take them for different values.
 		const none = this.#operation(Op.Undefined, 0);

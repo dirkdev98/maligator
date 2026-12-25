@@ -168,7 +168,7 @@ export function planFamily(
 	const returned =
 		entry !== undefined && entry.fields.length > 0 ? entry.fields : undefined;
 	const calls = new Map([...separable].filter(([call]) => !copies.has(call)));
-	const taking = takingCalls(body, sites, inputs, copies);
+	const taking = takingCalls(body, sites, inputs, copies, separable);
 	const { copied: bodies, passed } = copiedRecords(body, copies);
 	for (const [call, takes] of taking)
 		for (const { parameter } of takes)
@@ -448,18 +448,27 @@ function separateCalls(
 	return separable;
 }
 
-/** The calls that can pass an entry the fields of records, with the arguments those are. */
+/**
+ * The calls that can pass an entry the fields of records, with the arguments those are. An
+ * entry that returns fields as well only answers calls whose result can be taken apart.
+ */
 function takingCalls(
 	ir: FamilyIr,
 	sites: CallSites,
 	{ targets }: FamilyInputs,
 	copies: ReadonlyMap<number, unknown>,
+	separable: SplitResults,
 ): Map<number, ReadonlyArray<TakenRecord>> {
 	const calls = new Map<number, ReadonlyArray<TakenRecord>>();
 	for (const { request, entry } of targets ?? [])
 		if (entry?.takes !== undefined)
 			for (const at of sites[request]!)
-				if (ir.op[at] === Op.Call && !copies.has(at)) calls.set(at, entry.takes);
+				if (
+					ir.op[at] === Op.Call &&
+					!copies.has(at) &&
+					(entry.fields.length === 0 || separable.has(at))
+				)
+					calls.set(at, entry.takes);
 	return calls;
 }
 

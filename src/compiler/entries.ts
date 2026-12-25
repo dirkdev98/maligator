@@ -425,8 +425,17 @@ interface FieldTaker {
 	readonly calls: Set<FieldTaker>;
 	/** Its calls of functions that take whole arguments, with what those compute. */
 	readonly passes: Array<readonly [callee: NumericUse, request: CallRequest]>;
-	/** Per call that reaches it: the entry that makes it, or nothing for a public function. */
-	readonly callers: Array<readonly [from: FieldTaker | undefined, request: CallRequest]>;
+	/**
+	 * Per call that reaches it: the entry that makes it, or nothing for a public function, and
+	 * the names of the fields that other calls of the same function may store to.
+	 */
+	readonly callers: Array<
+		readonly [
+			from: FieldTaker | undefined,
+			request: CallRequest,
+			written: ReadonlySet<string>,
+		]
+	>;
 }
 
 /**
@@ -463,15 +472,22 @@ function passedNumbers(
 		takers.set(name, taker);
 	}
 	if (takers.size === 0) return takers;
-	const uses = new Map(families.map(({ name, calls }) => [name, calls?.numeric]));
+	const uses = new Map(families.map(({ name, calls }) => [name, calls]));
 	for (const { name, calls } of families) {
 		const from = takers.get(name);
+		const written = new Set<string>();
+		for (const { exact, callee, records = [] } of calls?.requests ?? [])
+			if (exact === true)
+				for (const [at, use] of (
+					uses.get(calledFunction({ callee }))?.arguments?.parameters ?? []
+				).entries())
+					if (records[at]) for (const field of use?.writes ?? []) written.add(field);
 		for (const request of calls?.requests ?? []) {
 			if (request.exact !== true) continue;
 			const callee = calledFunction(request);
 			const to = takers.get(callee);
 			if (to === undefined) {
-				const use = uses.get(callee);
+				const use = uses.get(callee)?.numeric;
 				if (use !== undefined) from?.passes.push([use, request]);
 				continue;
 			}
@@ -486,10 +502,10 @@ function passedNumbers(
 					},
 					to.takes,
 				);
-			if (reaches(undefined)) to.callers.push([undefined, request]);
+			if (reaches(undefined)) to.callers.push([undefined, request, written]);
 			if (from === undefined) continue;
 			if (reaches(from)) {
-				to.callers.push([from, request]);
+				to.callers.push([from, request, written]);
 				from.calls.add(to);
 			} else if (from === to) to.isClosed = false;
 		}
@@ -498,9 +514,15 @@ function passedNumbers(
 	for (const taker of pending) {
 		pending.delete(taker);
 		let { numbers } = taker;
-		for (const [from, request] of taker.callers)
-			for (const at of taker.places.keys())
-				if (placesNeeded(request, from, taker, at) === undefined) numbers &= ~(1 << at);
+		for (const [from, request, written] of taker.callers)
+			for (const [at, [parameter, field]] of taker.places.entries())
+				if (
+					(field !== undefined &&
+						written.has(field) &&
+						"names" in request.records![parameter]!) ||
+					placesNeeded(request, from, taker, at) === undefined
+				)
+					numbers &= ~(1 << at);
 		if (numbers === taker.numbers) continue;
 		setNumbers(taker, numbers);
 		for (const to of taker.calls) pending.add(to);
@@ -589,7 +611,7 @@ function placesNeeded(
 }
 
 /** The function that a request names whose callee the language fixes. */
-function calledFunction({ callee }: CallRequest): string {
+function calledFunction({ callee }: Pick<CallRequest, "callee">): string {
 	return rootOf(callee[0]!).slice(1);
 }
 
