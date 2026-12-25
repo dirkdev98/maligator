@@ -755,16 +755,19 @@ const toolkit = (react: string, unpublished: string) => ({
 	"utils/index.js": `module.exports = ${JSON.stringify(unpublished)};\n`,
 });
 
-describe.skipIf(!buildsEvalFixtures())(
-	"a program whose packages are installed only in the project it runs in",
-	() => {
+describe.skipIf(!buildsEvalFixtures()).each([
+	["", (name: string) => ({ name, version: "1.0.0" })],
+	[", neither with a name", (name: string) => ({ private: true, description: name })],
+])(
+	"a program whose packages are installed only in the project it runs in%s",
+	(_, describes) => {
 		let root: string;
 		let binary: string;
 
 		beforeAll(() => {
 			root = realpathSync(mkdtempSync(path.join(tmpdir(), "mal-disk-peers-")));
 			writeTree(path.join(root, "cli"), {
-				"package.json": manifest({ name: "cli", version: "1.0.0" }),
+				"package.json": manifest(describes("cli")),
 				"main.mjs": `import path from "node:path";
 import { pathToFileURL } from "node:url";
 import ui from "ui";
@@ -792,7 +795,7 @@ if (process.env.SHARED) console.log(JSON.stringify([project.ui === ui, project.r
 			] as const) {
 				writeTree(path.join(root, name, "node_modules"), toolkit(react, "project"));
 				writeTree(path.join(root, name), {
-					"package.json": manifest({ name, version: "1.0.0" }),
+					"package.json": manifest(describes(name)),
 					"plugin.mjs": `import own from "private";
 import react from "react";
 import ui from "ui";
@@ -836,15 +839,29 @@ export default { own, react, ui, utils };
 	},
 );
 
-describe.skipIf(!buildsEvalFixtures())("an application without a version", () => {
+describe.skipIf(!buildsEvalFixtures()).each([
+	[
+		"a version",
+		{
+			"package.json": manifest({ name: "workspace", version: "1.0.0" }),
+			"app/package.json": manifest({ name: "app", private: true }),
+		},
+		["workspace/app", "deployed"],
+	],
+	[
+		"a name",
+		{ "app/package.json": manifest({ private: true }) },
+		["workspace/app", "deployed"],
+	],
+	["a package.json", {}, ["workspace/app"]],
+])("an application without %s", (_, manifests, directories) => {
 	let root: string;
 	let binary: string;
 
 	beforeAll(() => {
 		root = realpathSync(mkdtempSync(path.join(tmpdir(), "mal-disk-application-")));
 		writeTree(path.join(root, "workspace"), {
-			"package.json": manifest({ name: "workspace", version: "1.0.0" }),
-			"app/package.json": manifest({ name: "app", private: true }),
+			...manifests,
 			"app/main.mjs": `import { readdirSync } from "node:fs";
 import registry from "./registry.cjs";
 import { Base, state } from "./state.mjs";
@@ -884,7 +901,7 @@ export default class extends Base {}
 
 	afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-	it.each(["workspace/app", "deployed"])(
+	it.each(directories)(
 		"shares its modules with the routes it loads from the disk in %s",
 		(directory) => {
 			const cwd = path.join(root, directory);

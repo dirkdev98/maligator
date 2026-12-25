@@ -96,7 +96,9 @@ import {
 } from "../compiler/node-host.ts";
 import {
 	importCandidate,
+	hasName,
 	loadsCommonJS,
+	manifestContents,
 	PackageResolutionError,
 	Packages,
 	publishedContents,
@@ -3527,7 +3529,10 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 					typeof name === "string" && /^(?:@[^/]+\/)?[^/.][^/]*$/.test(name)
 						? this.#packages.packageRoot(entryFile, name, observer)
 						: undefined;
-				const contents = publishedContents(scope.manifest);
+				const contents =
+					root === requester && !hasName(scope.manifest)
+						? manifestContents(scope.manifest)
+						: publishedContents(scope.manifest);
 				rows.set(root, {
 					id: manifestId(root),
 					package: {

@@ -33,7 +33,7 @@ export interface PackageManifest {
 export interface ProgramPackage {
 	/** The parts that name the package and resolve requests in it. */
 	readonly manifest: PackageManifest;
-	/** See `publishedContents`. */
+	/** `publishedContents`, or of an application without a name its `manifestContents`. */
 	readonly contents?: string;
 	/** The packages its modules import from, by their place in the table that holds this one. */
 	readonly requests: ReadonlyArray<number>;
@@ -46,9 +46,18 @@ export interface ProgramPackage {
  * be `utils` at `0.0.0`, and nothing else in their manifests has to tell them apart.
  */
 export function publishedContents(manifest: PackageManifest): string | undefined {
-	return manifest.version === undefined || manifest.private === true
+	return !hasName(manifest) || manifest.version === undefined || manifest.private === true
 		? undefined
-		: fingerprint(new TextEncoder().encode(JSON.stringify(manifest)));
+		: manifestContents(manifest);
+}
+
+/** Identifies an application whose manifest has no name for that. */
+export function manifestContents(manifest: PackageManifest): string {
+	return fingerprint(new TextEncoder().encode(JSON.stringify(manifest)));
+}
+
+export function hasName(manifest: PackageManifest): boolean {
+	return typeof manifest.name === "string";
 }
 
 function packagePatternOrder(left: string, right: string): number {
@@ -324,24 +333,23 @@ export class Packages {
 	/**
 	 * The packages around `file` that their manifests name, the one it belongs to first.
 	 * That is the nearest with a version: a package often has a package.json of its own
-	 * for a directory in it. An application may have no version anywhere.
+	 * for a directory in it. An application may have no version anywhere, and is the
+	 * nearest package.json when none has a name either.
 	 */
 	named(
 		file: string,
 		inputs: PackageInputs,
 	): ReadonlyArray<{ root: string; manifest: PackageManifest }> {
 		const unversioned = [];
-		for (let from = file; ;) {
-			const scope = this.scope(from, inputs);
-			if (scope === undefined) return unversioned;
-			const { name, version } = scope.manifest;
-			if (typeof name === "string") {
-				if (typeof version === "string") return [scope, ...unversioned];
+		const nearest = this.scope(file, inputs);
+		for (let scope = nearest; scope !== undefined;) {
+			if (hasName(scope.manifest)) {
+				if (typeof scope.manifest.version === "string") return [scope, ...unversioned];
 				unversioned.push(scope);
 			}
-			if (scope.root === "/") return unversioned;
-			from = scope.root;
+			scope = scope.root === "/" ? undefined : this.scope(scope.root, inputs);
 		}
+		return unversioned.length > 0 || nearest === undefined ? unversioned : [nearest];
 	}
 
 	#manifest(root: string, inputs: PackageInputs): PackageManifest | null {

@@ -7,7 +7,9 @@ import { exportedNames, moduleLinkDiagnostics, resolveExport } from "./facts.ts"
 import type { ExportScope } from "./facts.ts";
 import { canonicalHostSpecifier, isBuiltinModule } from "./node-host.ts";
 import {
+	hasName,
 	loadsCommonJS,
+	manifestContents,
 	PackageResolutionError,
 	Packages,
 	publishedContents,
@@ -520,7 +522,11 @@ export class ModuleLoader {
 	): Extract<Resolved, { kind: "file" | "embedded" }> {
 		const loaded = { kind: "file", path: file, suffix } as const;
 		if (suffix !== "") return loaded;
-		for (const { root, manifest } of this.#imports.named(file, this.#disk)) {
+		const around = this.#imports.named(file, this.#disk);
+		// No package.json tells what the file belongs to, so its path has to.
+		if (around.length === 0 && this.#programModules().files.has(file))
+			return { kind: "embedded", path: file, file };
+		for (const { root, manifest } of around) {
 			const matches = this.#namesakes(manifest);
 			if (matches.length === 0) continue;
 			const [match] = matches;
@@ -533,10 +539,10 @@ export class ModuleLoader {
 		return loaded;
 	}
 
-	/** The packages of the program with the name and version in `manifest`. */
+	/** The packages of the program that `manifest` can be of. */
 	#namesakes(manifest: PackageManifest): ReadonlyArray<EmbeddedPackage> {
 		return this.#programModules().packages.filter((candidate) =>
-			samePackage(candidate.manifest, manifest),
+			samePackage(candidate, manifest),
 		);
 	}
 
@@ -547,7 +553,8 @@ export class ModuleLoader {
 	 */
 	#bind(held: EmbeddedPackage, root: string): string | undefined {
 		const own = this.#ownInstallation(held);
-		if (own !== undefined || this.#separate.has(root)) return own;
+		if (own !== undefined || this.#separate.has(root) || !hasName(held.manifest))
+			return own;
 		const name = held.manifest.name as string;
 		const candidates = [root];
 		for (let at = root; at !== directoryName(at); at = directoryName(at)) {
@@ -581,7 +588,7 @@ export class ModuleLoader {
 			(this.#atHome() ? this.#besideExecutable(held) : undefined) ??
 			this.#imports
 				.named(this.#program.executable, this.#disk)
-				.find(({ manifest }) => samePackage(held.manifest, manifest))?.root;
+				.find(({ manifest }) => samePackage(held, manifest))?.root;
 		if (found !== undefined) this.#bindings.set(held, found);
 		return found;
 	}
@@ -599,22 +606,23 @@ export class ModuleLoader {
 	#findsHome(): boolean {
 		const { executable, entry } = this.#program;
 		if (isInstalled(executable)) return false;
-		const { imports, inputs } = this.#programModules();
+		const { packages, imports, inputs } = this.#programModules();
 		const around = this.#imports.named(executable, this.#disk);
-		const own = imports.named(entry, inputs);
+		const named = new Set(imports.named(entry, inputs).map(({ root }) => root));
+		const own = packages.filter(({ root }) => named.has(root));
 		if (own.length === 0) return around.length === 0;
 		// Only its packages were copied along.
 		if (this.#imports.scope(executable, this.#disk) === undefined) return true;
 		return own.some((held) => {
-			if (around.some(({ manifest }) => samePackage(held.manifest, manifest)))
-				return true;
+			if (around.some(({ manifest }) => samePackage(held, manifest))) return true;
 			// A workspace links its members, and the executable may lie outside its own.
 			const member = this.#besideExecutable(held);
 			return member !== undefined && !isInstalled(member);
 		});
 	}
 
-	#besideExecutable(held: Pick<EmbeddedPackage, "manifest">): string | undefined {
+	#besideExecutable(held: EmbeddedPackage): string | undefined {
+		if (!hasName(held.manifest)) return undefined;
 		const found = this.#imports.packageRoot(
 			this.#program.executable,
 			held.manifest.name as string,
@@ -624,16 +632,11 @@ export class ModuleLoader {
 	}
 
 	/** The real path of `directory` when it holds an installation of `held`. */
-	#installed(
-		held: Pick<EmbeddedPackage, "manifest">,
-		directory: string,
-	): string | undefined {
+	#installed(held: EmbeddedPackage, directory: string): string | undefined {
 		const [kind, real] = this.#host.probe(directory);
 		if (kind !== "directory") return undefined;
 		const found = this.#imports.scope(joinPath(real!, "package.json"), this.#disk);
-		return found?.root === real && samePackage(held.manifest, found!.manifest)
-			? real
-			: undefined;
+		return found?.root === real && samePackage(held, found!.manifest) ? real : undefined;
 	}
 
 	/**
@@ -1012,10 +1015,14 @@ function isInstalled(file: string): boolean {
 	return file.includes("/node_modules/");
 }
 
-function samePackage(left: PackageManifest, right: PackageManifest): boolean {
-	return (
-		left.name !== undefined && left.name === right.name && left.version === right.version
-	);
+/** By name and version, or by all of the manifest for an application without a name. */
+function samePackage(
+	{ manifest, contents }: ProgramPackage,
+	other: PackageManifest,
+): boolean {
+	return hasName(manifest)
+		? manifest.name === other.name && manifest.version === other.version
+		: !hasName(other) && contents === manifestContents(other);
 }
 
 /** The module a `data:` URL holds. Its query and fragment only make it another one. */
