@@ -1,4 +1,5 @@
 import { FamilyAnalysis } from "./analysis.ts";
+import { stretchesOf } from "./capture-vectors.ts";
 import { dominates, immediateDominators } from "./dominators.ts";
 import { compact, forEachValueOperand, mayThrow, Op, toGraph } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
@@ -27,7 +28,7 @@ export function makeBirthsLate(ir: FamilyIr): FamilyIr {
 		if (isBirth(ir, index) && !(suspends && ir.op[index] === Op.Rest)) births.push(index);
 	if (births.length === 0) return ir;
 	const analysis = FamilyAnalysis.begin(ir, "optimize");
-	const placed = new Births(analysis, births).place();
+	const placed = new Births(analysis, births, suspends).place();
 	if (placed.size === 0) {
 		analysis.handOver();
 		return ir;
@@ -88,15 +89,22 @@ class Births {
 	/** Whether something can be made in a block, for those that were asked about. */
 	readonly #open = new Map<number, boolean>();
 	readonly #handles: boolean;
+	/** Where a vector made in a block still exists, for a family that suspends. */
+	readonly #stretches: Int32Array | undefined;
 	/** How much more to look at before what is left stays where it is. */
 	#steps: number;
 
-	constructor(analysis: FamilyAnalysis, births: ReadonlyArray<number>) {
+	constructor(
+		analysis: FamilyAnalysis,
+		births: ReadonlyArray<number>,
+		suspends: boolean,
+	) {
 		this.#analysis = analysis;
 		const { ir } = analysis;
 		this.#loops = findLoops(analysis);
 		this.#parents = immediateDominators(analysis.dominators);
 		this.#handles = ir.op.includes(Op.Check);
+		this.#stretches = suspends ? stretchesOf(analysis) : undefined;
 		this.#steps = ir.length;
 		for (const birth of births) this.#blocks.set(birth, undefined);
 	}
@@ -209,6 +217,27 @@ class Births {
 			needed(birth, now);
 			for (const write of this.#writes.get(birth) ?? [])
 				needed(write, this.#moves(write, now) ? now : blockOf[write]!);
+			this.#keepWithVector(birth);
 		}
+	}
+
+	/**
+	 * Has a closure made no later than where its vector still exists, as that doesn't survive
+	 * a suspension. Others may need the vector before one.
+	 */
+	#keepWithVector(birth: number): void {
+		const stretches = this.#stretches;
+		if (!stretches) return;
+		const { ir, uses } = this.#analysis;
+		const keep = (closure: number, vector: number) => {
+			const block = this.#blocks.get(closure);
+			const made = this.#blocks.get(vector);
+			if (block === undefined || made === undefined) return;
+			if (stretches[block] !== stretches[made]) this.#need(closure, made);
+		};
+		if (ir.op[birth] === Op.Closure) keep(birth, ir.b[birth]!);
+		else if (ir.op[birth] === Op.Captures)
+			for (let at = uses.userStart[birth]!; at < uses.userStart[birth + 1]!; at++)
+				if (ir.op[uses.users[at]!] === Op.Closure) keep(uses.users[at]!, birth);
 	}
 }

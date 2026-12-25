@@ -36,7 +36,7 @@ export function shareVectors(ir: FamilyIr): FamilyIr {
 	const analysis = FamilyAnalysis.begin(ir, "optimize");
 	const { blockOf, dominators } = analysis;
 	const loops = findLoops(analysis);
-	const stretches = ir.op.includes(Op.Await) ? unsuspended(analysis) : undefined;
+	const stretches = ir.op.includes(Op.Await) ? stretchesOf(analysis) : undefined;
 	const isAround = (home: Vector, later: Vector): boolean => {
 		const block = homeOf(analysis, home.made, blockOf[home.made]!);
 		const at = blockOf[later.made]!;
@@ -111,7 +111,11 @@ export function shareVectors(ir: FamilyIr): FamilyIr {
  * Per block, the first one of the stretch that it is in. One path leads from a block to each
  * other that it dominates in its stretch, and no suspension is on it.
  */
-function unsuspended({ ir, blockOf, predecessors: edges }: FamilyAnalysis): Int32Array {
+export function stretchesOf({
+	ir,
+	blockOf,
+	predecessors: edges,
+}: FamilyAnalysis): Int32Array {
 	const { predecessorStart, predecessors } = edges;
 	const suspends = new Uint8Array(ir.blocks);
 	for (let index = 0; index < ir.length; index++)

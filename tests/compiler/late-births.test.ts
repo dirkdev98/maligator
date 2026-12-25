@@ -88,4 +88,13 @@ describe("a closure stays where it is made", () => {
 		expect(paths.length).toBeGreaterThan(1);
 		for (const { births } of paths) expect(births).toBe(2);
 	});
+
+	test("ahead of a suspension, which the vector that it shares does not survive", () => {
+		const paths = pathsOf(
+			"export async function use(a, observe) { const f = () => a, g = () => [a]; observe(f); await a; return g }",
+		);
+		const resumed = paths.filter(({ calls }) => calls === 0);
+		expect(resumed.length).toBeGreaterThan(0);
+		for (const { births } of resumed) expect(births).toBe(0);
+	});
 });

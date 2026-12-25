@@ -6325,6 +6325,21 @@ async function waits(a) {
 	for (const c of [1, 2]) { await c; keep(() => [c, after()]); }
 	return all();
 }
+async function apart(a, mode) {
+	let calls = 0;
+	const now = () => a + ++calls;
+	const later = () => [a, now(), calls];
+	const both = { now, later, sum: () => calls + a };
+	keep(now);
+	if (mode) await a;
+	try {
+		if (mode > 1) keep(later);
+		const got = await (mode > 2 ? Promise.reject(now()) : now());
+		return [got, both.later(), both.sum()];
+	} catch (error) {
+		return [error, later()];
+	}
+}
 function handler(a) {
 	const f = () => a;
 	try { keep(() => [a, f()]); if (a) throw a; } catch { const g = () => [f(), a]; keep(g); }
@@ -6333,7 +6348,9 @@ function handler(a) {
 const walk = steps(n);
 log(walk.next().value, walk.next(8).value, walk.next().value(), walk.next().value);
 handler(n); handler(0);
-waits(n).then(log);`);
+waits(n).then(log).then(async () => {
+	for (const mode of [0, 1, 2, 3]) log(await apart(n, mode), all());
+});`);
 	});
 
 	test("what a function makes only where it needs it", () => {

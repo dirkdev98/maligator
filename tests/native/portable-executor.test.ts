@@ -80,8 +80,8 @@ function families(image: Buffer) {
 	let offset = recordsOffset;
 	return Array.from({ length: functionCount }, () => {
 		const length = image.readUInt32LE(offset);
-		const symbolLength = image.readUInt32LE(offset + 56);
-		const start = offset + 60;
+		const symbolLength = image.readUInt32LE(offset + 52);
+		const start = offset + 56;
 		offset += length;
 		return { start, symbol: image.toString("utf8", start, start + symbolLength) };
 	});

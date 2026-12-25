@@ -49,7 +49,8 @@ describe("portable exact roots across generator suspensions", () => {
 
 	it("collects a value dead at the yield when the generator resumes during incremental marking", () => {
 		// A minor would free the target whatever the frame saved, so make each cycle a major.
-		const env = { MAL_GC_MAJOR_EVERY: "1", MAL_GC_VERIFY: "1" };
+		// Helpers could finish marking before the generator resumes, however much is left.
+		const env = { MAL_GC_HELPERS: "0", MAL_GC_MAJOR_EVERY: "1", MAL_GC_VERIFY: "1" };
 		expect(runToStdout(incrementalBinary, { env })).toBe(
 			"safepoint-satb-incremental PASS\n",
 		);
