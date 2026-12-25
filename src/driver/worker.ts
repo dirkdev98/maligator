@@ -2,6 +2,7 @@ import { helperPort } from "#driver/helper-port";
 import { describeError } from "./helper-host.ts";
 import type { HelperOutbound } from "./helper-host.ts";
 import { JobHandler } from "./job.ts";
+import { claimJob } from "./protocol.ts";
 import type {
 	ReadyMessage,
 	ReplyEnvelope,
@@ -15,6 +16,7 @@ const pause = new Int32Array(new SharedArrayBuffer(4));
 const totals = { jobs: 0, cpuUs: 0, postMs: 0 };
 let handler: JobHandler | undefined;
 let threadId = 0;
+let claims: Int32Array;
 let fault: string | undefined;
 // `duplicate-late-reply` re-posts this worker's previous reply and shape after each new
 // reply, the way a retried or replayed message would arrive; the coordinator must
@@ -38,7 +40,7 @@ function send(message: HelperOutbound): string | undefined {
 
 port.listen((message) => {
 	if ("init" in message) {
-		threadId = message.init.threadId;
+		({ threadId, claims } = message.init);
 		handler = new JobHandler(message.init.storeRoot, threadId, message.init.outputFault);
 		fault = message.init.fault;
 		const ready: ReadyMessage = {
@@ -62,7 +64,8 @@ port.listen((message) => {
 		handler.release(message.release);
 		return;
 	}
-	const { identity, request, delayMs } = message;
+	const { identity, request, claim, delayMs } = message;
+	if (claim !== undefined && !claimJob(claims, claim, identity.job)) return;
 	if (delayMs !== undefined && delayMs > 0) Atomics.wait(pause, 0, 0, delayMs);
 	const startedAt = clock();
 	const cpu = process.threadCpuUsage();

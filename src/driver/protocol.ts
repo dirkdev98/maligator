@@ -165,6 +165,8 @@ export interface InitMessage {
 		/** The host's identity of the thread, which replies and emitted families carry. */
 		readonly threadId: number;
 		readonly storeRoot: string;
+		/** Shared with the coordinator; see `claimJob`. */
+		readonly claims: Int32Array;
 		readonly fault?: string;
 		/** Test-only, on every participant; see `OUTPUT_FAULTS`. */
 		readonly outputFault?: OutputFault;
@@ -272,11 +274,24 @@ export interface JobIdentity {
 	readonly attempt: number;
 }
 
+/**
+ * Whether the calling thread runs a job that waits in a helper's queue. A posted message
+ * can't be recalled, so the coordinator leaves the job's number in a shared cell, and
+ * whoever swaps it out first has the job: the helper that reaches the message, or the
+ * coordinator that finds another participant without work. The helper then skips the
+ * message, also when the cell holds a later job by that time.
+ */
+export function claimJob(claims: Int32Array, cell: number, job: number): boolean {
+	return Atomics.compareExchange(claims, cell, job, 0) === job;
+}
+
 /** What a thread posts to a worker. Timestamps are epoch milliseconds, comparable across threads. */
 export interface RequestEnvelope {
 	readonly identity: JobIdentity;
 	readonly request: JobRequest;
 	readonly postedAt: number;
+	/** The cell that decides who runs a job which any participant may run; see `claimJob`. */
+	readonly claim?: number;
 	/** Test-only delay before the worker starts the job, to perturb completion order. */
 	readonly delayMs?: number;
 }

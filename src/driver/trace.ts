@@ -147,7 +147,8 @@ export interface JobSpan {
  * that ran again. `rejectedOutputs` counts the families a job emitted from other inputs
  * than the build found for them, which it emits again, and `rejectedMessages` messages
  * the host's transport refused to admit to a helper, such as one over the native queue
- * limits. `temporariesReclaimed` counts files that killed writers left in the store.
+ * limits. `jobsTakenBack` counts jobs that left a helper's queue for a participant
+ * without work. `temporariesReclaimed` counts files that killed writers left in the store.
  */
 export const COUNTERS = [
 	"sourceChecks",
@@ -170,6 +171,7 @@ export const COUNTERS = [
 	"rejectedReplies",
 	"rejectedOutputs",
 	"rejectedMessages",
+	"jobsTakenBack",
 	"moduleVisits",
 	"modulesReopened",
 	"familyVisits",

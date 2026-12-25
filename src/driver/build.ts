@@ -3074,7 +3074,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			this.#run(
 				this.#compileRequest(node, job, request.want, request.facts),
 				{
-					costUs: estimateCompileUs(node.source.length),
+					costUs: estimateCompileUs(node.source),
 					...(parent === undefined ? {} : { parent }),
 				},
 				(shape) => {
@@ -3449,7 +3449,9 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 					},
 					{
 						owner: node.owner,
-						costUs: estimateEmitUs(names.length),
+						costUs:
+							(EMIT_SHARE * estimateCompileUs(node.source) * names.length) /
+							node.outline.families.length,
 						...(node.compileJob === undefined ? {} : { parent: node.compileJob }),
 					},
 				).then((result) => complete(result.reply.emitted)),
@@ -3461,7 +3463,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		node.compileJob = job;
 		this.#track(
 			this.#run(this.#compileRequest(node, job, names, missing), {
-				costUs: estimateCompileUs(node.source.length),
+				costUs: estimateCompileUs(node.source),
 			}).then((result) => {
 				node.owner = result.participant;
 				complete(result.reply.emitted);
@@ -3879,7 +3881,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			const result = await this.#c.scheduler.run(
 				retry,
 				{
-					costUs: estimateCompileUs(node.source.length),
+					costUs: estimateCompileUs(node.source),
 					attempt: 2,
 					...(placement.parent === undefined ? {} : { parent: placement.parent }),
 				},
@@ -6532,14 +6534,20 @@ const RESERVE_GRANULE = 256 * 2 ** 10;
 /** The runtime pack's text, until a development link has measured the program's. */
 const PACK_TEXT_ALLOWANCE = 4 * 2 ** 20;
 
-/** Compile cost model, measured on the generated graphs: about 0.25 us per source byte. */
-function estimateCompileUs(sourceBytes: number): number {
-	return sourceBytes / 4;
+/**
+ * Compile cost model. Calls, functions, conditions and loops all open a parenthesis, and
+ * their number predicts the time of minified and formatted code alike, where a byte of the
+ * one takes up to ten times as long as a byte of the other.
+ */
+function estimateCompileUs(source: Uint8Array): number {
+	let parentheses = 0;
+	for (let index = 0; index < source.length; index++)
+		if (source[index] === 0x28) parentheses++;
+	return 100 * parentheses + source.length / 20;
 }
 
-function estimateEmitUs(families: number): number {
-	return 50 * families;
-}
+/** How much of a module's compile time goes to emitting its families, about. */
+const EMIT_SHARE = 0.4;
 
 /**
  * The archives whose recorded identity vouches for them. A later record may hold only

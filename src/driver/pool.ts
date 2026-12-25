@@ -10,6 +10,7 @@ import type { StagedSegments } from "../store/store.ts";
 import { describeError } from "./helper-host.ts";
 import type { HelperInbound, HelperOutbound, HelperThread } from "./helper-host.ts";
 import type { JobHandler } from "./job.ts";
+import { claimJob } from "./protocol.ts";
 import type {
 	InitMessage,
 	JobIdentity,
@@ -179,6 +180,12 @@ interface PendingJob {
 	participant?: number;
 }
 
+interface PostedJob {
+	readonly job: PendingJob;
+	/** Its claim cell, unless only this helper can run it. */
+	readonly claim: number | undefined;
+}
+
 type MutableSpan = { -readonly [K in keyof JobSpan]: JobSpan[K] };
 
 interface Helper {
@@ -187,8 +194,10 @@ interface Helper {
 	readonly launch: WorkerLaunch;
 	ready: boolean;
 	exited: boolean;
-	/** Estimated costs of the jobs posted and not yet answered, oldest (running) first. */
-	readonly inFlight: Array<number>;
+	/** The jobs posted and not yet answered, oldest (running) first. */
+	readonly inFlight: Array<PostedJob>;
+	/** The number of the job that waits in each cell, or 0; see `claimJob`. */
+	readonly claims: Int32Array;
 	readonly pace: Pace;
 	/** When the first job in `inFlight` started, as far as the coordinator can tell. */
 	runningSince: number;
@@ -206,7 +215,7 @@ interface Helper {
  * several times slower while its JIT catches up, and every participant slows down
  * when all cores are busy. Queue depths and the coordinator's inline limit are
  * judged in real time through it: judged in estimated time, a cold helper is handed
- * a queue it finishes long after everyone else, and posted work cannot be taken back.
+ * a queue it finishes long after everyone else.
  */
 class Pace {
 	#busyUs = 0;
@@ -231,11 +240,11 @@ class Pace {
  */
 const INLINE_LIMIT_US = 8_000;
 /**
- * Real time of work a helper keeps queued behind its running job, so that it does
- * not run dry while the coordinator is inside an inline job or handling other replies.
+ * Real time of work a helper keeps posted, so that it does not run dry while the
+ * coordinator is inside an inline job or handling other replies.
  */
 const HELPER_QUEUE_US = 2 * INLINE_LIMIT_US;
-/** Jobs posted to one helper at most: queued work is committed to that helper. */
+/** Jobs posted to one helper at most, so that a small set of claim cells serves them. */
 const HELPER_MAX_DEPTH = 6;
 /**
  * The delays that a perturbed job may start with; the seed picks one. One that is shorter
@@ -250,7 +259,8 @@ const PERTURB_DELAYS_MS = [25, 50, 100, 200];
  * for it goes back there, because the owner keeps its lowered families resident
  * until the build releases them. Unowned jobs go longest first to helpers; the
  * coordinator, when free, takes the oldest one it can finish before any helper runs
- * out of posted work. Replies and early shapes are accepted through a ledger keyed
+ * out of posted work. A participant left without work takes back a job that still
+ * waits in a helper's queue. Replies and early shapes are accepted through a ledger keyed
  * by job identity.
  */
 export class Scheduler {
@@ -265,6 +275,7 @@ export class Scheduler {
 	readonly #coordinatorPace = new Pace();
 	#coordinatorScheduled = false;
 	#coordinatorRunning = false;
+	#pumpWaits = false;
 	#closing = false;
 	#trace: Trace | undefined;
 	#generation = 0;
@@ -394,7 +405,22 @@ export class Scheduler {
 			if (owner) owner.pinned.push(job);
 			else if (placement.owner === 0) this.#coordinatorNext.push(job);
 			else this.#queue.push(job);
-			this.#pump();
+			// Only unowned work can be spread, so an owner starts on its own at once.
+			if (placement.owner === undefined) this.#pumpLater();
+			else this.#pump();
+		});
+	}
+
+	/**
+	 * Spreads the queue once the code that asks for work has asked for all of it. A shape
+	 * reveals a module's imports one by one, and posting each as it comes would hand them
+	 * out in source order instead of longest first.
+	 */
+	#pumpLater(): void {
+		if (this.#pumpWaits) return;
+		this.#pumpWaits = true;
+		queueMicrotask(() => {
+			if (this.#pumpWaits) this.#pump();
 		});
 	}
 
@@ -485,6 +511,7 @@ export class Scheduler {
 	}
 
 	#pump(): void {
+		this.#pumpWaits = false;
 		if (this.#closing) return;
 		const policy = this.#options.policy;
 		if (policy.spawn === "on-demand") this.#spawnOnDemand();
@@ -525,7 +552,6 @@ export class Scheduler {
 			for (let job = helper.pinned.shift(); job; job = helper.pinned.shift())
 				this.#postJob(helper, job);
 		}
-		const inlineLimit = this.#inlineLimit();
 		// Breadth first: every idle helper starts a job before any helper queues more,
 		// and queued work must not take what the coordinator would run on its next turn.
 		// A helper that is still starting up takes work like an idle one: its port
@@ -533,30 +559,24 @@ export class Scheduler {
 		// moment it is ready, even while the coordinator is inside an inline job and
 		// cannot yet see that it is.
 		const claimed =
-			coordinatorFirst && policy.coordinatorCompiles && this.#hasUnowned(inlineLimit)
+			coordinatorFirst &&
+			policy.coordinatorCompiles &&
+			this.#hasUnowned(this.#inlineLimit())
 				? 1
 				: 0;
-		// Posted work cannot be taken back, so a top-up takes unowned work only while
-		// the helper holds less than its share of what is still unowned. Queues deep
-		// enough to cover the coordinator's inline jobs would otherwise leave, near the
-		// end of a build, one helper working through its queue while every other
-		// participant, the coordinator among them, has run dry.
-		let unownedUs = 0;
-		for (const job of this.#queue) unownedUs += job.placement.costUs;
-		let participants = coordinatorFirst && policy.coordinatorCompiles ? 1 : 0;
-		for (const helper of this.#helpers) if (accepting(helper)) participants++;
 		for (let round = 0; ; round++) {
 			let posted = false;
+			const aheadUs =
+				coordinatorFree && policy.coordinatorCompiles
+					? this.#coordinatorAwayUs()
+					: HELPER_QUEUE_US;
 			for (const helper of this.#helpers) {
-				if (!accepting(helper) || !wantsWork(helper, round)) continue;
-				if (
-					round > 0 &&
-					(this.#queue.length <= claimed || queuedUs(helper) * participants >= unownedUs)
-				)
-					continue;
-				const job = this.#takeUnowned(Number.POSITIVE_INFINITY, "longest");
+				if (!accepting(helper) || !this.#wantsWork(helper, round, aheadUs)) continue;
+				if (round > 0 && this.#queue.length <= claimed) continue;
+				const job =
+					this.#takeUnowned(Number.POSITIVE_INFINITY, "longest") ??
+					(round === 0 ? this.#takeBack(0) : undefined);
 				if (!job) continue;
-				unownedUs -= job.placement.costUs;
 				this.#postJob(helper, job);
 				posted = true;
 			}
@@ -566,7 +586,10 @@ export class Scheduler {
 		}
 		const coordinatorHasWork =
 			this.#coordinatorNext.length > 0 ||
-			(this.#coordinatorTakes() && this.#hasUnowned(inlineLimit));
+			(this.#coordinatorTakes() &&
+				(this.#queue.length > 0
+					? this.#hasUnowned(this.#inlineLimit())
+					: this.#longestQueue(INLINE_LIMIT_US) !== undefined));
 		if (coordinatorHasWork && coordinatorFree) {
 			this.#coordinatorScheduled = true;
 			// One job per turn, so replies from helpers are handled between inline jobs.
@@ -601,15 +624,22 @@ export class Scheduler {
 	#coordinatorTakes(): boolean {
 		if (!this.#options.policy.coordinatorCompiles) return false;
 		if (helperHost.warmupUs > 0 || !this.#helpersAvailable()) return true;
-		return this.#helpers.every((helper) => !accepting(helper) || !wantsWork(helper, 1));
+		if (this.#queue.length === 0) return true;
+		return this.#helpers.every(
+			(helper) => !accepting(helper) || !this.#wantsWork(helper, 1),
+		);
 	}
 
 	/** An unowned job for the coordinator: any while it works alone, else one it can afford. */
 	#takeForCoordinator(): PendingJob | undefined {
 		if (!this.#coordinatorTakes()) return undefined;
-		return this.#helpersAvailable()
+		if (!this.#helpersAvailable())
+			return this.#takeUnowned(Number.POSITIVE_INFINITY, "longest");
+		// Nobody is left to give work to, so the coordinator only shortens a queue that
+		// outlasts its own turn.
+		return this.#queue.length > 0
 			? this.#takeUnowned(this.#inlineLimit(), "oldest")
-			: this.#takeUnowned(Number.POSITIVE_INFINITY, "longest");
+			: this.#takeBack(INLINE_LIMIT_US);
 	}
 
 	/**
@@ -621,19 +651,67 @@ export class Scheduler {
 	 */
 	#inlineLimit(): number {
 		if (!this.#helpersAvailable()) return Number.POSITIVE_INFINITY;
-		const coordinator = this.#coordinatorPace.value ?? 1;
-		const now = performance.now();
 		let limit = Number.POSITIVE_INFINITY;
+		for (const helper of this.#helpers)
+			if (accepting(helper)) limit = Math.min(limit, this.#backlogUs(helper));
+		return Math.max(INLINE_LIMIT_US, limit) / (this.#coordinatorPace.value ?? 1);
+	}
+
+	/** Real time until a helper runs dry, as far as the coordinator can tell. */
+	#backlogUs(helper: Helper): number {
+		const [running] = helper.inFlight;
+		if (running === undefined) return 0;
+		const pace = helper.pace.value ?? this.#coordinatorPace.value ?? 1;
+		const spent = helper.ready ? (performance.now() - helper.runningSince) * 1000 : 0;
+		let queued = 0;
+		for (let index = 1; index < helper.inFlight.length; index++)
+			queued += helper.inFlight[index]!.job.placement.costUs;
+		return Math.max(0, running.job.placement.costUs * pace - spent) + queued * pace;
+	}
+
+	/** The helper that would work the longest, if a job waits there which others can run. */
+	#longestQueue(aheadUs: number): Helper | undefined {
+		let longest: Helper | undefined;
+		let longestUs = aheadUs;
 		for (const helper of this.#helpers) {
-			if (!accepting(helper)) continue;
-			let backlog = 0;
-			for (const cost of helper.inFlight) backlog += cost;
-			backlog *= helper.pace.value ?? coordinator;
-			if (helper.ready && helper.inFlight.length > 0)
-				backlog -= (now - helper.runningSince) * 1000;
-			limit = Math.min(limit, backlog);
+			if (!accepting(helper) || lastWaiting(helper) < 0) continue;
+			const backlog = this.#backlogUs(helper);
+			if (backlog <= longestUs) continue;
+			longest = helper;
+			longestUs = backlog;
 		}
-		return Math.max(INLINE_LIMIT_US, limit) / coordinator;
+		return longest;
+	}
+
+	/** Takes the last job back from the longest queue, for a participant without work. */
+	#takeBack(aheadUs: number): PendingJob | undefined {
+		const helper = this.#longestQueue(aheadUs);
+		if (helper === undefined) return undefined;
+		const index = lastWaiting(helper);
+		const { job, claim } = helper.inFlight[index]!;
+		if (!claimJob(helper.claims, claim!, job.identity.job)) return undefined;
+		helper.inFlight.splice(index, 1);
+		job.participant = undefined;
+		this.#requireTrace().count("jobsTakenBack");
+		return job;
+	}
+
+	/** How long the coordinator would be inside the next job it could take. */
+	#coordinatorAwayUs(): number {
+		const costUs = this.#queue[0]?.placement.costUs ?? 0;
+		return Math.max(HELPER_QUEUE_US, costUs * (this.#coordinatorPace.value ?? 1));
+	}
+
+	/**
+	 * Whether a helper takes another job in this dispatch round: round 0 fills idle
+	 * helpers; later rounds top up the ones that would run dry within `aheadUs`. One that
+	 * is busy for longer asks again when it ends, so work left unowned until then can
+	 * still go to whoever is free first.
+	 */
+	#wantsWork(helper: Helper, round: number, aheadUs = HELPER_QUEUE_US): boolean {
+		const depth = helper.inFlight.length;
+		if (round === 0) return depth === 0;
+		return depth < HELPER_MAX_DEPTH && this.#backlogUs(helper) < aheadUs;
 	}
 
 	#hasUnowned(limitUs: number): boolean {
@@ -722,6 +800,9 @@ export class Scheduler {
 			ready: false,
 			exited: false,
 			inFlight: [],
+			claims: new Int32Array(
+				new SharedArrayBuffer(HELPER_MAX_DEPTH * Int32Array.BYTES_PER_ELEMENT),
+			),
 			pace: new Pace(),
 			runningSince: 0,
 			pinned: [],
@@ -736,6 +817,7 @@ export class Scheduler {
 				participant: index,
 				threadId: thread.id,
 				storeRoot: this.#options.storeRoot,
+				claims: helper.claims,
 				...(fault === "duplicate-late-reply" ||
 				((fault === "kill-worker" || fault === "exhaust-worker-memory") &&
 					this.#spawned === 0)
@@ -830,11 +912,16 @@ export class Scheduler {
 		const trace = this.#requireTrace();
 		job.participant = helper.index;
 		if (helper.inFlight.length === 0) helper.runningSince = performance.now();
-		helper.inFlight.push(job.placement.costUs);
+		// The queue is never deeper than there are cells, so one is free.
+		const claim =
+			job.placement.owner === undefined ? helper.claims.indexOf(0) : undefined;
+		if (claim !== undefined) Atomics.store(helper.claims, claim, job.identity.job);
+		helper.inFlight.push({ job, claim });
 		const envelope: RequestEnvelope = {
 			identity: job.identity,
 			request: job.request,
 			postedAt: performance.timeOrigin + performance.now(),
+			...(claim === undefined ? {} : { claim }),
 			...(this.#options.perturb === undefined ? {} : { delayMs: this.#perturbDelayMs() }),
 		};
 		if (this.#options.measureTransport) {
@@ -848,6 +935,7 @@ export class Scheduler {
 			// Every participant's queue has the same limits, so the job fails with the
 			// host's reason instead of being retried elsewhere.
 			helper.inFlight.pop();
+			if (claim !== undefined) Atomics.store(helper.claims, claim, 0);
 			job.participant = undefined;
 			this.#outstanding.delete(job.identity.job);
 			job.reject(
@@ -944,7 +1032,15 @@ export class Scheduler {
 		try {
 			const onShape = job.onShape;
 			job.onShape = undefined;
-			reply = this.#handler.handle(job.request, onShape);
+			// The job goes on after its shape, so the helpers need the imports at once.
+			reply = this.#handler.handle(
+				job.request,
+				onShape &&
+					((shape) => {
+						onShape(shape);
+						this.#pump();
+					}),
+			);
 		} finally {
 			// Free before the reply settles: the build reacts to it in a microtask and may
 			// queue the next link of a chain, which should stay on this warm isolate.
@@ -1024,27 +1120,11 @@ function accepting(helper: Helper): boolean {
 	return !helper.exited && helper.failure === undefined;
 }
 
-/**
- * Whether a helper takes another job in this dispatch round: round 0 fills idle
- * helpers; later rounds top up queues that hold less than `HELPER_QUEUE_US` of work
- * behind the running job at the helper's pace. Until a helper has answered, its pace
- * is unknown and it queues one job.
- */
-function wantsWork(helper: Helper, round: number): boolean {
-	const depth = helper.inFlight.length;
-	if (round === 0) return depth === 0;
-	if (depth >= HELPER_MAX_DEPTH) return false;
-	if (depth < 2) return true;
-	const pace = helper.pace.value;
-	return pace !== undefined && queuedUs(helper) * pace < HELPER_QUEUE_US;
-}
-
-/** Estimated work posted to a helper behind the job it runs. */
-function queuedUs(helper: Helper): number {
-	let queued = 0;
-	for (let index = 1; index < helper.inFlight.length; index++)
-		queued += helper.inFlight[index]!;
-	return queued;
+/** Where the last job is that waits behind the running one and that others can run. */
+function lastWaiting({ inFlight }: Helper): number {
+	let index = inFlight.length - 1;
+	while (index > 0 && inFlight[index]!.claim === undefined) index--;
+	return index > 0 ? index : -1;
 }
 
 function moduleKey(module: ModuleHandle): string {
