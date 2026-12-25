@@ -102,6 +102,15 @@ export interface Roles {
 	readonly CYCLE_DOUBLE: Double;
 }
 
+/** Refuses an operand that an operation overwrites before it reads it. */
+export function requireNot(
+	clobbered: General,
+	...operands: ReadonlyArray<General>
+): void {
+	if (operands.includes(clobbered))
+		throw new Error(`register ${clobbered} is lost before it is read`);
+}
+
 export interface Machine<Relocation = unknown> {
 	// Labels and branches
 	label(): Label;
@@ -184,7 +193,7 @@ export interface Machine<Relocation = unknown> {
 	storeRelease64(from: General, base: General, offset: number): void;
 	// An index counts elements in its low 32 bits, unsigned. The upper half may hold a tag,
 	// since a boxed key arrives as it is. The index and a loaded result may be in TAG, and an
-	// index there keeps its low 32 bits.
+	// index there keeps its low 32 bits. No other operand may be, which each machine refuses.
 	/** Clobbers TAG. */
 	loadIndexed64(to: General, base: General, index: General): void;
 	/** Clobbers TAG. */

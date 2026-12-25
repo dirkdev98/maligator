@@ -12,6 +12,7 @@ import type {
 	Shift,
 	SwappedKind,
 } from "../machine.ts";
+import { requireNot } from "../machine.ts";
 import {
 	Assembler,
 	Cc,
@@ -348,22 +349,26 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.store64(from, base, offset);
 	}
 
-	/** An address takes a whole register as its index, so the index goes to TAG without its upper half. */
-	#index(index: number): number {
+	/**
+	 * An address takes a whole register as its index, so the index goes to TAG without its
+	 * upper half. The other registers of the access are `used` after that.
+	 */
+	#index(index: number, ...used: ReadonlyArray<number>): number {
+		requireNot(TAG, ...used);
 		this.move32(TAG, index);
 		return TAG;
 	}
 
 	loadIndexed64(to: number, base: number, index: number): void {
-		this.#asm.loadAt(64, to, base, 0, this.#index(index), 8);
+		this.#asm.loadAt(64, to, base, 0, this.#index(index, base), 8);
 	}
 
 	storeIndexed64(from: number, base: number, index: number): void {
-		this.#asm.storeAt(64, base, 0, from, this.#index(index), 8);
+		this.#asm.storeAt(64, base, 0, from, this.#index(index, from, base), 8);
 	}
 
 	loadInteger(kind: IntegerKind, to: number, base: number, index: number): void {
-		const reg = this.#index(index);
+		const reg = this.#index(index, base);
 		if (kind === "i32") this.#asm.loadAt(32, to, base, 0, reg, 4);
 		else {
 			const bytes = kind === "i8" || kind === "u8" ? 1 : 2;
@@ -373,20 +378,20 @@ export class X64Machine implements Machine<X64Relocation> {
 
 	storeInteger(bytes: 1 | 2 | 4, from: number, base: number, index: number): void {
 		const width = bytes === 1 ? 8 : bytes === 2 ? 16 : 32;
-		this.#asm.storeAt(width, base, 0, from, this.#index(index), bytes);
+		this.#asm.storeAt(width, base, 0, from, this.#index(index, from, base), bytes);
 	}
 
 	loadFloat(bytes: 2 | 4 | 8, to: number, base: number, index: number): void {
 		if (bytes === 2) throw new RangeError("x64 does not support inline Float16");
 		const op = bytes === 4 ? "cvtss2sd" : "movsd";
-		this.#asm.sseAt(op, to, base, 0, this.#index(index), bytes);
+		this.#asm.sseAt(op, to, base, 0, this.#index(index, base), bytes);
 	}
 
 	storeFloat(bytes: 2 | 4 | 8, from: number, base: number, index: number): void {
 		if (bytes === 2) throw new RangeError("x64 does not support inline Float16");
 		if (bytes === 4) this.#asm.sse("cvtsd2ss", D3, from);
 		const value = bytes === 4 ? D3 : from;
-		this.#asm.storeFloatAt(bytes, base, 0, value, this.#index(index));
+		this.#asm.storeFloatAt(bytes, base, 0, value, this.#index(index, base));
 	}
 
 	#frameOffset(offset: number): number {

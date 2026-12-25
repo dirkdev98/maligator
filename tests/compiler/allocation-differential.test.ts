@@ -728,6 +728,33 @@ console.log(both(1, 2, 3), both(1), both(0, 1, 2, 3, 4, 5));
 		);
 	});
 
+	test("a call keeps the function it calls while it passes arguments that need memory", () => {
+		agreeWithNode(
+			`
+const words = [1, 2, 3, 4, 5];
+const plain = (call, w) => call(w[0], w[1], w[2], w[3], w[4]);
+const method = (object, w) => object.take(w[0], w[1], () => "last", w[3]);
+const halves = (object, a, b) => object.take(a / 2, b * 1.5, a, b, a + b);
+const create = (Class, w) => new Class(w[0], w[1], w[2], w[3]).kept;
+const text = (all) => all.map((one) => (typeof one === "function" ? one() : one)).join();
+const objects = [
+	{ tag: "a", take(...all) { return this.tag + text(all); } },
+	{ tag: "b", take(a, b, c, d) { return this.tag + text([d, c, b, a]); } },
+	{ tag: "c", take: (a) => a },
+];
+class Keeps { constructor(...all) { this.kept = text(all); } }
+function Sums(a, b, c, d) { this.kept = a + b + c + d; }
+for (let round = 0; round < 3; round++) {
+	console.log(plain((a, b, c, d, e) => text([e, d, c, b, a]), words), plain(Math.max, words));
+	for (const object of objects) console.log(method(object, words), halves(object, round, 3));
+	console.log(create(Keeps, words), create(Sums, words));
+}
+`,
+			undefined,
+			[[]],
+		);
+	});
+
 	test("loops agree whose bounds stay unknown, and counters that stop at the end of int32 or pass it", () => {
 		agreeWithNode(
 			`

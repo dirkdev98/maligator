@@ -1588,11 +1588,11 @@ function encode<Relocation>(
 			loadVmWord(TAG, RealmVm.currentRealm);
 			asm.branch64("ne", TAG, T0, miss);
 		}
-		asm.load32(T0, ARG5, FUNCTION_INDEX_OFFSET);
-		asm.load32(TAG, VM, VM_CALL_ENTRY_COUNT_OFFSET);
-		asm.branch32("hs", T0, TAG, miss);
-		asm.load64(TAG, VM, VM_CALL_ENTRIES_OFFSET);
-		asm.loadIndexed64(T0, TAG, T0);
+		asm.load32(TAG, ARG5, FUNCTION_INDEX_OFFSET);
+		asm.load32(T0, VM, VM_CALL_ENTRY_COUNT_OFFSET);
+		asm.branch32("hs", TAG, T0, miss);
+		asm.load64(T0, VM, VM_CALL_ENTRIES_OFFSET);
+		asm.loadIndexed64(T0, T0, TAG);
 		asm.branchZero64(T0, false, asm.near(hit));
 		asm.bind(miss);
 		asm.branch32Immediate("ge", ARG3, 0, asm.near(passed));
@@ -3324,6 +3324,11 @@ function encode<Relocation>(
 		asm.constant64(ARG4, Value.undefined);
 		asm.passArgumentConstant(7, 0n);
 	};
+	/** Comes behind the arguments, since those in memory go through T0, which may be CALLEE. */
+	const passCallee = (callee: number) => {
+		readInto(CALLEE, callee);
+		asm.passArgument(6, CALLEE);
+	};
 	/** Calls the value in CALLEE, whatever it is, with everything passed but its captures. */
 	const callDispatched = () => {
 		dispatch.used = true;
@@ -3339,11 +3344,10 @@ function encode<Relocation>(
 		count: number,
 	) => {
 		const taken = beginExit(HELPERS.callMethod);
-		readInto(CALLEE, callee);
-		asm.passArgument(6, CALLEE);
+		passOrdinary(start, count);
+		passCallee(callee);
 		if (receiver === undefined) asm.constant64(ARG1, Value.undefined);
 		else readInto(ARG1, receiver);
-		passOrdinary(start, count);
 		asm.move64(ARG0, VM);
 		callDispatched();
 		endExit(taken);
@@ -3371,13 +3375,12 @@ function encode<Relocation>(
 		};
 		const signature = calledSignature(ir, index);
 		const taken = beginExit(HELPERS.callMethod);
-		readInto(CALLEE, ir.operands[start]!);
-		asm.passArgument(6, CALLEE);
+		// A signature is the callee's own, so a miss passes them the ordinary way first.
+		if (signature === undefined) passOrdinary(start + prefix, count);
+		passCallee(ir.operands[start]!);
 		if (op === Op.GuardedCallMethod) {
 			readInto(ARG1, ir.operands[start + 1]!);
 		} else asm.constant64(ARG1, Value.undefined);
-		// A signature is the callee's own, so a miss passes them the ordinary way first.
-		if (signature === undefined) passOrdinary(start + prefix, count);
 		asm.move64(ARG0, VM);
 		const miss = asm.label();
 		requireCell(ARG5, CALLEE, heapType.function, miss);
@@ -3403,6 +3406,8 @@ function encode<Relocation>(
 		later(() => {
 			asm.bind(miss);
 			if (signature !== undefined) passOrdinary(start + prefix, count);
+			// The comparison went through T0 as well.
+			if (CALLEE === T0) readInto(CALLEE, ir.operands[start]!);
 			callLoaded();
 			if (speculative) return;
 			if (unboxed) {
