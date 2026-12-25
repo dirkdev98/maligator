@@ -436,10 +436,9 @@ struct Huff {
   // Base index into symbols[] for each code length (used by decode).
   int base_idx[MAXBITS + 1]{};
 
-  bool build(const uint8_t* lens, int n) {
-    std::memset(counts, 0, sizeof(counts));
-    std::memset(first_code, 0, sizeof(first_code));
-    std::memset(base_idx, 0, sizeof(base_idx));
+  constexpr bool build(const uint8_t* lens, int n) {
+    for (int bits = 0; bits <= MAXBITS; bits++)
+      counts[bits] = first_code[bits] = base_idx[bits] = 0;
     nsymbols = n;
     max_bits = 0;
     for (int i = 0; i < n; i++) {
@@ -485,9 +484,9 @@ struct Huff {
   }
 };
 
-// Fixed Huffman tables are built once at dynamic initialization (before main /
-// single-threaded), so concurrent first-use of inflate cannot race.
-inline Huff make_fixed_litlen_huff() {
+// Maligator builds the fixed Huffman tables at compile time. A dynamic initializer would
+// run in every program whose archives hold this object, whether it parses URLs or not.
+constexpr Huff make_fixed_litlen_huff() {
   Huff h;
   uint8_t lens[288];
   // Fixed Huffman: 0-143:8, 144-255:9, 256-279:7, 280-287:8
@@ -499,7 +498,7 @@ inline Huff make_fixed_litlen_huff() {
   return h;
 }
 
-inline Huff make_fixed_dist_huff() {
+constexpr Huff make_fixed_dist_huff() {
   Huff h;
   uint8_t lens[32];
   for (int i = 0; i < 32; i++) lens[i] = 5;
@@ -507,10 +506,8 @@ inline Huff make_fixed_dist_huff() {
   return h;
 }
 
-// NOLINTNEXTLINE(cert-err58-cpp) -- intentional process-lifetime tables
-inline const Huff kFixedLitLenHuff = make_fixed_litlen_huff();
-// NOLINTNEXTLINE(cert-err58-cpp)
-inline const Huff kFixedDistHuff = make_fixed_dist_huff();
+inline constexpr Huff kFixedLitLenHuff = make_fixed_litlen_huff();
+inline constexpr Huff kFixedDistHuff = make_fixed_dist_huff();
 
 inline int fixed_litlen(BitReader& br) { return kFixedLitLenHuff.decode(br); }
 

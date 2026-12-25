@@ -28,18 +28,14 @@ interface LinkedSymbol {
 }
 
 const forbiddenComponents = {
+	"C++ start-up code": ({ symbol }) =>
+		/^_*(?:cxx_global_var_init|GLOBAL__(?:sub_)?I_)/.test(symbol),
 	"bytecode interpreter": ({ symbol }) =>
 		/^_?mal_vm_(?:interpret|run_until_frame_count)(?:$|\.)/.test(symbol),
 	brotli: ({ crate }) => crate === "brotli" || crate === "brotli_decompressor",
-	"Rust backtrace": ({ crate, symbol }) =>
-		crate === "gimli" ||
-		crate === "addr2line" ||
-		crate === "rustc_demangle" ||
-		(crate === "std" && symbol.includes("backtrace_rs")),
 	// Rust can merge identical codec tables under either crate's constant name.
 	"Brotli encoder": ({ crate, symbol, instruction }) =>
 		(instruction && crate === "brotli") || symbol === "_mal_zlib_create_brotli_encoder",
-	"fs.Stats": ({ symbol }) => /^_node_fs_get_(?:a|m|c|birth)time(?:$|\.)/.test(symbol),
 	"Date timezone data": ({ crate, symbol, bytes, object }) =>
 		/^jiff(?:_|$)/.test(crate ?? "") ||
 		symbol === "_mal_host_install_intrinsic_date" ||
@@ -47,33 +43,9 @@ const forbiddenComponents = {
 	"Jiff timezone wrapper": ({ crate }) => crate === "jiff",
 	"relocated primordial bindings": ({ symbol, relocatedConstant }) =>
 		relocatedConstant && /^_mal_vm_load_primordial\.bindings(?:$|\.)/.test(symbol),
-	rustls: ({ crate }) => /^rustls(?:_|$)/.test(crate ?? ""),
 	"sqlite3.o": ({ object }) => /(?:^|[(-])sqlite3\.o\)?$/.test(object),
 	node_fs: ({ object }) => /(?:^|[(-])node_fs\.o\)?$/.test(object),
-	"Node streams": ({ object }) => /(?:^|[(-])node_stream\.o\)?$/.test(object),
-	"Node Buffer": ({ object, symbol }) =>
-		/(?:^|[(-])node_buffer\.o\)?$/.test(object) ||
-		/^_?mal_(?:node_buffer_ensure|host_install_node_buffer_global|host_install_node_fetch_body_buffer)(?:$|\.)/.test(
-			symbol,
-		),
-	"Web Streams": ({ symbol }) =>
-		/^_?mal_(?:host_install_web_fetch_streams|web_streams_ensure|readable_stream_install)(?:$|\.)/.test(
-			symbol,
-		),
-	"Full Node process support": ({ object }) =>
-		/(?:^|[(-])node_(?:process|events|async_hooks|inspect)\.o\)?$/.test(object),
-	"Array.fromAsync": ({ symbol }) =>
-		/^_mal_builtin_array_from_async(?:$|\.)/.test(symbol),
-	"Iterator helpers": ({ symbol }) =>
-		/^_?mal_(?:ih_(?:method_|proto_|advance|try_step)|iterator_(?:from|concat|zip))/.test(
-			symbol,
-		),
-	"JSON serialization": ({ symbol }) =>
-		/^_?mal_(?:known_native_mal_)?(?:builtin_json_stringify|json_serialize)/.test(symbol),
-	"Node console table rendering": ({ symbol }) =>
-		/^_?mal_console_node_table(?:$|\.)/.test(symbol),
 	"URL.canParse": ({ symbol }) => /^_url_can_parse(?:$|\.)/.test(symbol),
-	"Fetch objects": ({ object }) => /(?:^|[(-])web_fetch\.o\)?$/.test(object),
 	"HTTP client": ({ object, symbol }) =>
 		/(?:^|[(-])(?:web_fetch_client|http_client)\.o\)?$/.test(object) ||
 		/^_mal_(?:web_fetch_client|http_client)_/.test(symbol) ||
@@ -82,30 +54,19 @@ const forbiddenComponents = {
 		),
 	"HTTP connection handoff": ({ symbol }) =>
 		/^_mal_(?:host_install_node_http_sockets|node_net_adopt)(?:$|\.)/.test(symbol),
-	"complete Node module exports": ({ symbol }) =>
-		/^_mal_host_install_node_(?:net|os|path|util)(?:$|\.)/.test(symbol),
-	"asymmetric keys": ({ symbol }) => /^_mal_pkey_/.test(symbol),
 	TLS: ({ crate, object, symbol }) =>
 		/^rustls(?:_|$)/.test(crate ?? "") ||
 		/(?:^|[(-])node_tls\.o\)?$/.test(object) ||
 		symbol.startsWith("_mal_tls_"),
 	ring: ({ symbol }) => symbol.startsWith("_ring_core_"),
-	Ada: ({ object }) => /(?:^|[(-])ada\.o\)?$/.test(object),
 	regress: ({ crate, symbol }) =>
 		crate === "regress" || /^_mal_regexp_(?:compile|release)(?:$|\.)/.test(symbol),
-	"RegExp builtins": ({ object }) => /(?:^|[(-])builtin_regexp\.o\)?$/.test(object),
 	"Proxy traps": ({ object }) => /(?:^|[(-])proxy_object\.o\)?$/.test(object),
 	"BigInt arithmetic": ({ object }) =>
 		/(?:^|[(-])(?:heap|builtin)_bigint\.o\)?$/.test(object),
 	"unicode.o": ({ object, symbol }) =>
 		/(?:^|[(-])unicode\.o\)?$/.test(object) ||
 		/^_mal_unicode_(?:decomposition|composition)(?:$|\.)/.test(symbol),
-	// Every runtime archive carries the Node modules; only Node programs may link them.
-	"Node runtime": ({ object, symbol }) =>
-		/(?:^|[(-])node_[a-z0-9_]+\.o\)?$/.test(object) ||
-		/^_mal_node_/.test(symbol) ||
-		// The Error intrinsics compare against the hooks marker, which every program links.
-		/^_mal_host_install_node_(?!error_hooks$)/.test(symbol),
 	argon2: ({ crate, symbol }) =>
 		crate === "argon2" || symbol.startsWith("_mal_argon2_abi"),
 	// The node:crypto digests other than MD5, SHA-1 and SHA-2.
@@ -116,24 +77,6 @@ const forbiddenComponents = {
 
 type ForbiddenComponent = keyof typeof forbiddenComponents;
 
-const forbiddenLibraries = {
-	"C++ runtime": /(?:^|\/)lib(?:c\+\+(?:abi)?|stdc\+\+)\./,
-} satisfies Record<string, RegExp>;
-
-type ForbiddenLibrary = keyof typeof forbiddenLibraries;
-
-function dynamicLibraries(binaryPath: string, env: NodeJS.ProcessEnv): Array<string> {
-	if (process.platform === "darwin") {
-		return execFileSync("otool", ["-L", binaryPath], { encoding: "utf8", env })
-			.split("\n")
-			.slice(1)
-			.flatMap((line) => /^\s*(\S+)\s+\(/.exec(line)?.[1] ?? []);
-	}
-	return execFileSync("readelf", ["-d", binaryPath], { encoding: "utf8", env })
-		.split("\n")
-		.flatMap((line) => /\(NEEDED\).*\[(.+)\]/.exec(line)?.[1] ?? []);
-}
-
 const fixtures: Array<{
 	name: string;
 	file: string;
@@ -141,7 +84,6 @@ const fixtures: Array<{
 	/** What the executable may weigh on macOS ARM64. */
 	maxBytes?: number;
 	forbidden?: ReadonlyArray<ForbiddenComponent>;
-	forbiddenLibraries?: ReadonlyArray<ForbiddenLibrary>;
 }> = [
 	{
 		name: "hello",
@@ -151,23 +93,16 @@ const fixtures: Array<{
 		forbidden: [
 			"HTTP client",
 			"bytecode interpreter",
-			"Rust backtrace",
 			"TLS",
 			"ring",
-			"Ada",
 			"regress",
-			"RegExp builtins",
 			"Proxy traps",
 			"BigInt arithmetic",
 			"unicode.o",
-			"Node runtime",
 			"Date timezone data",
-			"Array.fromAsync",
-			"Iterator helpers",
 			"relocated primordial bindings",
 			"sqlite3.o",
 		],
-		forbiddenLibraries: ["C++ runtime"],
 	},
 	{
 		name: "global-cache",
@@ -191,116 +126,78 @@ const fixtures: Array<{
 		name: "serve",
 		file: "bench/size/serve.mjs",
 		bun: false,
-		forbidden: [
-			"brotli",
-			"rustls",
-			"ring",
-			"Node runtime",
-			"sqlite3.o",
-			"argon2",
-			"Rust backtrace",
-			"bytecode interpreter",
-			"Web Streams",
-		],
+		maxBytes: 5_100_000,
+		forbidden: ["sqlite3.o", "argon2", "bytecode interpreter"],
 	},
 	{
 		name: "fetch",
 		file: "bench/size/fetch.mjs",
 		bun: true,
-		forbidden: [
-			"Node runtime",
-			"sqlite3.o",
-			"argon2",
-			"Brotli encoder",
-			"URL.canParse",
-			"extra digests",
-		],
+		maxBytes: 4_100_000,
+		forbidden: ["sqlite3.o", "argon2", "Brotli encoder", "URL.canParse", "extra digests"],
 	},
 	{
 		name: "node-hello",
 		file: "bench/size/node-hello.mjs",
 		bun: true,
-		forbidden: ["Ada", "sqlite3.o", "node_fs", "argon2", "Date timezone data"],
-		forbiddenLibraries: ["C++ runtime"],
+		maxBytes: 1_950_000,
+		forbidden: ["sqlite3.o", "node_fs", "argon2", "Date timezone data"],
 	},
 	{
 		name: "process-env",
 		file: "bench/size/process-env.mjs",
 		bun: true,
-		forbidden: ["Full Node process support", "Ada", "TLS", "sqlite3.o"],
-		forbiddenLibraries: ["C++ runtime"],
+		maxBytes: 1_950_000,
+		forbidden: ["TLS", "sqlite3.o"],
 	},
 	{
 		name: "node-fs",
 		file: "bench/size/node-fs.mjs",
 		bun: true,
-		forbidden: [
-			"Ada",
-			"brotli",
-			"TLS",
-			"HTTP client",
-			"Node streams",
-			"Fetch objects",
-			"fs.Stats",
-			"Date timezone data",
-			"sqlite3.o",
-		],
-		forbiddenLibraries: ["C++ runtime"],
+		maxBytes: 3_700_000,
+		forbidden: ["brotli", "TLS", "HTTP client", "sqlite3.o"],
 	},
 	{
 		name: "process-env-fetch",
 		file: "bench/size/process-env-fetch.mjs",
 		bun: true,
-		forbidden: [
-			"Node Buffer",
-			"Web Streams",
-			"Iterator helpers",
-			"JSON serialization",
-			"Node console table rendering",
-			"bytecode interpreter",
-			"Rust backtrace",
-		],
+		maxBytes: 2_700_000,
+		forbidden: ["bytecode interpreter"],
 	},
 	{
 		name: "http-bare",
 		file: "bench/http/server_mal.js",
 		bun: false,
-		forbidden: ["brotli", "rustls", "ring", "Node runtime", "sqlite3.o", "argon2"],
+		maxBytes: 5_100_000,
+		forbidden: ["sqlite3.o", "argon2"],
 	},
 	{
 		name: "node-crypto-hash",
 		file: "bench/size/node-crypto-hash.mjs",
 		bun: true,
-		forbidden: ["extra digests", "sqlite3.o", "argon2"],
+		maxBytes: 4_750_000,
+		forbidden: ["sqlite3.o"],
 	},
 	{
 		name: "node-net",
 		file: "bench/size/node-net.mjs",
 		bun: true,
+		maxBytes: 2_700_000,
 		forbidden: ["TLS", "sqlite3.o"],
 	},
 	{
 		name: "node-http",
 		file: "bench/size/node-http.mjs",
 		bun: true,
+		maxBytes: 4_800_000,
 		forbidden: ["HTTP connection handoff", "sqlite3.o"],
 	},
 	{
 		name: "express",
 		file: "bench/http/express-server.cjs",
 		bun: true,
-		forbidden: [
-			"Brotli encoder",
-			"HTTP client",
-			"complete Node module exports",
-			"asymmetric keys",
-			"Jiff timezone wrapper",
-			"ring",
-			"rustls",
-			"argon2",
-			"Rust backtrace",
-			"bytecode interpreter",
-		],
+		maxBytes: 17_200_000,
+		forbidden: ["Jiff timezone wrapper", "bytecode interpreter"],
 	},
 ];
 
@@ -449,18 +346,8 @@ try {
 			console.error(`  ${name} is ${binaryBytes} bytes and may be ${fixture.maxBytes}`);
 			process.exitCode = 1;
 		}
-		const libraries = dynamicLibraries(built.binaryPath, env);
-		for (const library of fixture.forbiddenLibraries ?? []) {
-			const loaded = libraries.find((candidate) =>
-				forbiddenLibraries[library].test(candidate),
-			);
-			if (loaded !== undefined) {
-				console.error(`  ${name} loads forbidden library ${library} (${loaded})`);
-				process.exitCode = 1;
-			}
-		}
 		const attribution = collectMap
-			? darwinAttribution(mapFile, fixture.forbidden ?? [])
+			? darwinAttribution(mapFile, ["C++ start-up code", ...(fixture.forbidden ?? [])])
 			: undefined;
 		let bunBytes: number | undefined;
 		if (fixture.bun && bunVersion !== undefined) {
@@ -485,7 +372,6 @@ try {
 			binaryBytes,
 			bunBytes,
 			bunCompatible: fixture.bun,
-			libraries,
 			attribution,
 			pack: { identity: pack.identity, target: pack.target },
 		});

@@ -161,6 +161,9 @@ fn main() {
         .include("./deps")
         .cpp(true)
         .std("c++20")
+        // Registering a destructor is start-up work in every program that this object
+        // is part of, and it makes the program load the C++ library.
+        .flag_if_supported("-fno-c++-static-destructors")
         .define("ADA_INCLUDE_URL_PATTERN", "1");
 
     let compile_target_arch = env::var("CARGO_CFG_TARGET_ARCH").expect("CARGO_CFG_TARGET_ARCH");

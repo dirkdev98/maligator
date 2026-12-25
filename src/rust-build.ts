@@ -71,8 +71,8 @@ const ADA_NO_EXCEPTIONS_OUTPUT = `${NATIVE_OUTPUT_PREFIX}ada-url.libcxx-noexcept
 /**
  * Packages whose build-script libraries leave the Rust archive and link beside it.
  * Bundled, a reference from unused Rust code still loads an archive member, and
- * section GC cannot shed these members afterwards: Ada's static initializers keep
- * its C++ code and libc++ alive, and ring's assembly objects have no subsections.
+ * section GC cannot shed these members afterwards: a C++ static initializer keeps what
+ * it runs alive, and ring's assembly objects have no subsections.
  */
 const SEPARATE_NATIVE_PACKAGES: ReadonlySet<string> = new Set(["ada-url", "ring"]);
 
