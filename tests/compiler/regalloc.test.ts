@@ -4,7 +4,12 @@ import { Op } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { RegClass } from "../../src/compiler/liveness.ts";
 import type { Liveness } from "../../src/compiler/liveness.ts";
-import { allocate, IN_SLOT, lostInCalls } from "../../src/compiler/regalloc.ts";
+import {
+	allocate,
+	assignSlots,
+	IN_SLOT,
+	lostInCalls,
+} from "../../src/compiler/regalloc.ts";
 import { x64Elf } from "../../src/compiler/x64/target.ts";
 
 const VALUES = 300;
@@ -148,4 +153,29 @@ describe.each([
 		);
 		expect(lost).toEqual([]);
 	});
+});
+
+test("a frame has a slot per value live at once, and a result never takes its operand's", () => {
+	const PARAMETERS = [0, 3, 4];
+	for (let seed = 1; seed <= 200; seed++) {
+		const { live, regClass } = randomFunction(seed);
+		const inSlot = (value: number) =>
+			PARAMETERS.includes(value) || regClass[value] !== RegClass.none;
+		const { count, of } = assignSlots(live, inSlot, PARAMETERS);
+		const values = Array.from(of.keys()).filter(inSlot);
+		const liveInSlots = (at: number) =>
+			values.filter(
+				(value) =>
+					(value === at || PARAMETERS.includes(value) || value < at) &&
+					(value === at || live.end[value]! >= 2 * at),
+			);
+		let most = 0;
+		for (const at of values) {
+			const held = liveInSlots(at);
+			const slots = held.map((value) => of[value]!);
+			expect(new Set(slots).size, `seed ${seed} at v${at}`).toBe(held.length);
+			most = Math.max(most, held.length);
+		}
+		expect(count, `seed ${seed}`).toBe(most);
+	}
 });

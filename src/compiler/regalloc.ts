@@ -399,6 +399,51 @@ export function allocate(
 	};
 }
 
+/** The frame slots of a body: a number below `count` for each value that has one, or -1. */
+export interface FrameSlots {
+	readonly count: number;
+	readonly of: Int32Array;
+}
+
+/**
+ * Gives the values `inSlot` names a frame slot, which values share when the span from the
+ * definition of one to its last read ends before the definition of the next. A frame has
+ * to stay small whatever the size of the body, since it bounds how deep a function can
+ * recurse. The slots of `parameters` are taken from the entry on.
+ *
+ * A result never takes the slot of an operand of its own operation. Code may commit a
+ * result before a slow path reads an operand again, which costs a register to notice and
+ * would go unnoticed here.
+ */
+export function assignSlots(
+	live: Liveness,
+	inSlot: (value: number) => boolean,
+	parameters: ReadonlyArray<number>,
+	alloc: Allocator = fresh,
+): FrameSlots {
+	const of = alloc.int32(live.end.length).fill(-1);
+	// The slots in use, by where their values end, and the free ones by number, so that
+	// the values of a short body end up next to each other.
+	const taken: Holders = { key: [], item: [] };
+	const free: Holders = { key: [], item: [] };
+	let count = 0;
+	const take = (value: number, end: number) => {
+		const slot = free.key.length > 0 ? popHolder(free) : count++;
+		of[value] = slot;
+		pushHolder(taken, end, slot);
+	};
+	for (const value of parameters) take(value, Math.max(live.end[value]!, 2 * value + 1));
+	for (let value = 0; value < of.length; value++) {
+		if (of[value]! >= 0 || !inSlot(value)) continue;
+		while (taken.key.length > 0 && taken.key[0]! < 2 * value) {
+			const slot = popHolder(taken);
+			pushHolder(free, slot, slot);
+		}
+		take(value, live.end[value]!);
+	}
+	return { count, of };
+}
+
 /**
  * The items holding one register: a binary min-heap on where each one's remaining
  * ranges start, or on an earlier position its ranges have since moved past.

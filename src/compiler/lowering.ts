@@ -158,7 +158,14 @@ import { liveAfter, liveness, RegClass } from "./liveness.ts";
 import type { Liveness } from "./liveness.ts";
 import { BranchRange } from "./machine.ts";
 import type { Double, DoubleRelation, General, Label, Relation } from "./machine.ts";
-import { allocate, DOUBLE_BASE, IN_SLOT, lostInCalls, NO_LOCATION } from "./regalloc.ts";
+import {
+	allocate,
+	assignSlots,
+	DOUBLE_BASE,
+	IN_SLOT,
+	lostInCalls,
+	NO_LOCATION,
+} from "./regalloc.ts";
 import type { AllocationMode, RegisterFile } from "./regalloc.ts";
 import { RUNTIME, runtime } from "./runtime-operations.ts";
 import type { Allocator } from "./scratch.ts";
@@ -788,8 +795,8 @@ function planFunction(
 	// arguments a call or helper reads from memory, the saved entry registers, two words a
 	// `MathCall` fallback keeps its receiver and method in, the isolate's state block
 	// of the family when it has one, destructuring outputs, the callee-saved
-	// registers, the caller-saved ones a loop poll keeps, a word per loop proof, one slot
-	// per operation, then the frame record right below the frame pointer.
+	// registers, the caller-saved ones a loop poll keeps, a word per loop proof, the slots
+	// of values, then the frame record right below the frame pointer.
 	let vectorBytes = 0;
 	let callsCompiled = false;
 	const regions = new Map<number, number>();
@@ -876,8 +883,23 @@ function planFunction(
 	const { loopChecks } = analysis;
 	const proofBase = pollBase + pollSlot.size * 8;
 	const slotBase = proofBase + loopChecks.count * 8;
-	const slot = (value: number) => slotBase + value * 8;
-	const rootBase = slot(ir.length);
+	// A parameter that comes in a register is put in its slot at the entry.
+	const slots = assignSlots(
+		live,
+		(value) =>
+			first.location[value] === IN_SLOT ||
+			doubles?.location[value] === IN_SLOT ||
+			generic?.location[value] === IN_SLOT,
+		takes === undefined ? [] : parametersOf(ir),
+		scratch,
+	);
+	const slot = (value: number) => {
+		const at = slots.of[value]!;
+		if (at < 0) throw new Error(`${ir.name}: v${value} has no frame slot`);
+		return slotBase + at * 8;
+	};
+	// The end of a function that returns a double puts it in the first slot.
+	const rootBase = slotBase + Math.max(slots.count, 1) * 8;
 	const enterStateSlot = invocationSlot + 16;
 	const exitRoots = options.preciseRoots
 		? describeExitRoots(
@@ -959,6 +981,8 @@ function planFunction(
 		pollBase,
 		loopChecks,
 		proofBase,
+		slots,
+		slotBase,
 		slot,
 		rootBase,
 		enterStateSlot,
@@ -1054,6 +1078,8 @@ function encode<Relocation>(
 		pollBase,
 		loopChecks,
 		proofBase,
+		slots,
+		slotBase,
 		slot,
 		rootBase,
 		enterStateSlot,
@@ -2695,7 +2721,7 @@ function encode<Relocation>(
 		if (
 			from.at === to.at &&
 			from.rep === to.rep &&
-			(from.at >= 0 || from.value === to.value)
+			(from.at >= 0 || slots.of[from.value] === slots.of[to.value])
 		)
 			return;
 		const constant = from.at === NO_LOCATION && isConstant(ir.op[from.value]!);
@@ -2747,9 +2773,9 @@ function encode<Relocation>(
 	};
 
 	// Scratch for `parallelMove`, indexed by place key; every call leaves it reset.
-	const pendingReads = scratch.int32(64 + ir.length);
-	const writerOf = scratch.int32(64 + ir.length).fill(-1);
-	const firstReader = scratch.int32(64 + ir.length).fill(-1);
+	const pendingReads = scratch.int32(64 + slots.count);
+	const writerOf = scratch.int32(64 + slots.count).fill(-1);
+	const firstReader = scratch.int32(64 + slots.count).fill(-1);
 	// And indexed by move, grown to the largest move so far: every jump that passes
 	// phi arguments makes a move, too many to allocate for each.
 	let moveSource: Int32Array = new Int32Array(8);
@@ -2759,7 +2785,7 @@ function encode<Relocation>(
 	// Registers are numbered below 64 and slots above; -1 is no place, such as a
 	// constant source, and never blocks a move.
 	const placeKey = (place: Place) =>
-		place.at >= 0 ? place.at : place.at === IN_SLOT ? 64 + place.value : -1;
+		place.at >= 0 ? place.at : place.at === IN_SLOT ? 64 + slots.of[place.value]! : -1;
 
 	/**
 	 * Performs moves as if all at once: a move waits while another still reads its
@@ -4793,7 +4819,7 @@ function encode<Relocation>(
 	if (leavePoll >= 0) {
 		asm.bind(leavePoll);
 		if (returnsDouble) {
-			asm.storeFrameDouble(D0, slot(0));
+			asm.storeFrameDouble(D0, slotBase);
 			asm.constant64(RET, Value.undefined);
 		}
 		asm.move64(ARG1, RET);
@@ -4807,7 +4833,7 @@ function encode<Relocation>(
 		const taken = beginExit(leave, { taker: "end" });
 		asm.call(leave);
 		endExit(taken);
-		if (returnsDouble) asm.loadFrameDouble(D0, slot(0));
+		if (returnsDouble) asm.loadFrameDouble(D0, slotBase);
 		epilogue();
 	}
 
