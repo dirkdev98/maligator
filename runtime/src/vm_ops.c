@@ -919,6 +919,20 @@ static i32 mal_module_namespace_export_for_key(const MalModuleNamespaceObject *n
     return -1;
 }
 
+static void mal_vm_throw_uninitialized(MalVm *vm, MalString *name) {
+    MalValue message = mal_vm_add(
+        vm, mal_value_from_string(name),
+        mal_value_from_string(mal_intrinsic_ascii(vm, "' before initialization")));
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        return;
+    }
+    message = mal_vm_add(
+        vm, mal_value_from_string(mal_intrinsic_ascii(vm, "Cannot access '")), message);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        return;
+    }
+    mal_vm_throw_error_value(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE, message);
+}
 
 bool mal_vm_get_own_property(
     MalVm *vm, MalValue object_value, MalKey key, bool *present_out,
@@ -975,8 +989,7 @@ bool mal_vm_get_own_property(
         if (export_index >= 0) {
             MalValue value = mal_module_namespace_read(vm, &ns->exports[export_index]);
             if (mal_value_is_empty(value)) {
-                mal_vm_throw_error(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE,
-                    "Cannot access module export before initialization");
+                mal_vm_throw_uninitialized(vm, ns->exports[export_index].name);
                 return false;
             }
             *desc_out = (MalPropertyDesc) {
@@ -2302,21 +2315,7 @@ void mal_op_create_empty(MalCallable *callable, const MalInstruction *instructio
 // ReferenceError naming the binding when `value` is the uninitialized sentinel.
 // A no-op (no completion change) otherwise; callers check vm->completion.
 void mal_vm_op_throw_if_tdz(MalVm *vm, MalValue value, i32 name_string_index) {
-    if (mal_value_is_empty(value)) {
-        MalString *constant = mal_vm_string_constant(vm, name_string_index);
-        MalValue message = mal_vm_add(
-            vm, mal_value_from_string(constant),
-            mal_value_from_string(mal_intrinsic_ascii(vm, "' before initialization")));
-        if (vm->completion.kind == MAL_COMPLETION_THROW) {
-            return;
-        }
-        message = mal_vm_add(
-            vm, mal_value_from_string(mal_intrinsic_ascii(vm, "Cannot access '")), message);
-        if (vm->completion.kind == MAL_COMPLETION_THROW) {
-            return;
-        }
-        mal_vm_throw_error_value(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE, message);
-    }
+    if (mal_value_is_empty(value)) mal_vm_throw_uninitialized(vm, mal_vm_string_constant(vm, name_string_index));
 }
 
 void mal_op_throw_if_tdz(MalCallable *callable, const MalInstruction *instruction) {
@@ -7063,11 +7062,8 @@ bool mal_vm_get_property_with_receiver(MalVm *vm, MalValue object_value, MalKey 
     if (mal_vm_resolve_synthetic_property(vm, object_value, key, &synthetic)) {
         if (mal_value_is_empty(synthetic)) {
             // A module-namespace export read while its binding is in the TDZ.
-            mal_vm_throw_error(
-                vm,
-                MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE,
-                "Cannot access module export before initialization"
-            );
+            MalModuleNamespaceObject *ns = mal_value_to_module_namespace_object(object_value);
+            mal_vm_throw_uninitialized(vm, ns->exports[mal_module_namespace_export_for_key(ns, key)].name);
             *out = mal_value_new_undefined();
             return true;
         }
@@ -10589,8 +10585,7 @@ MalValue mal_for_in_keys(MalVm *vm, MalValue source) {
         }
         for (i32 i = 0; i < ns->export_count; i++) {
             if (mal_value_is_empty(mal_module_namespace_read(vm, &ns->exports[i]))) {
-                mal_vm_throw_error(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE,
-                    "Cannot access module export before initialization");
+                mal_vm_throw_uninitialized(vm, ns->exports[i].name);
                 return mal_value_from_array_object(result);
             }
             mal_array_object_store(

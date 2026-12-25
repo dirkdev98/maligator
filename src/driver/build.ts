@@ -65,6 +65,7 @@ import {
 	importFailures,
 	isEntryRole,
 	isLibraryModule,
+	isProjectModule,
 	LIBRARY_MODULE_PREFIX,
 	startsThread,
 	loadedFile,
@@ -76,6 +77,7 @@ import {
 import type { DataType, ImportResolver, ModuleRole } from "../compiler/graph.ts";
 import type { LimitsName } from "../compiler/limits.ts";
 import { literalLocaleOf } from "../compiler/literal-locales.ts";
+import type { LockedWrite } from "../compiler/locked-writes.ts";
 import { GLOBAL_OBJECT } from "../compiler/member-installers.ts";
 import type { LanguageMember } from "../compiler/member-installers.ts";
 import {
@@ -392,6 +394,11 @@ export interface BuildOutcome {
 	readonly trace: Trace;
 }
 
+/** A write to a locked built-in and the module it is in, which diagnostics name alike. */
+export interface LockedWriteAt extends LockedWrite {
+	readonly file: string;
+}
+
 /** A family as records keep it: no thread, no timing, and its inputs only in its key. */
 type FamilyRecord = FamilyOutput extends infer Output
 	? Output extends unknown
@@ -454,6 +461,7 @@ interface HeadModule {
 	readonly traits: ModuleTraits;
 	/** What its code asks `import.meta.resolve` for, when it uses `import.meta` at all. */
 	readonly queries?: ReadonlyArray<string>;
+	readonly lockedWrites?: ModuleOutline["lockedWrites"];
 	/** The other URLs that a thread starts it by. */
 	readonly aliases?: ReadonlyArray<string>;
 	/** The other files whose exports the names of a CommonJS module include, as module ids. */
@@ -5217,8 +5225,7 @@ class BuildRun {
 		if (data === undefined) return [];
 		const locales = new Set<string>();
 		for (const module of this.#order ?? this.#c.previous!.head.modules) {
-			if (isLibraryModule(module.id) || /(?:^|\/)node_modules\//.test(module.id))
-				continue;
+			if (!isProjectModule(module.id)) continue;
 			for (const member of this.#languageMembers(module)) {
 				const locale = literalLocaleOf(member);
 				if (locale !== undefined && data.leavesOut(locale)) locales.add(locale);
@@ -5227,11 +5234,23 @@ class BuildRun {
 		return [...locales].sort();
 	}
 
+	/** What the project's own code writes to locked built-ins, in link order. */
+	#lockedWrites(): Array<LockedWriteAt> {
+		return [...(this.#order ?? this.#c.previous!.head.modules)].flatMap((module) => {
+			const { lockedWrites: writes } = isNode(module)
+				? (module.outline ?? module.prior!)
+				: module;
+			return (writes ?? []).map((write) => ({ file: module.id, ...write }));
+		});
+	}
+
 	#finish(mode: BuildMode, product: PublishedProduct): BuildOutcome {
 		const { trace, store } = this.#c;
 		if (this.#c.options.listFamilies) this.#listFamilies();
 		const unlinked = this.#unlinkedLocales();
 		if (unlinked.length > 0) trace.details.unlinkedLocales = unlinked;
+		const lockedWrites = this.#lockedWrites();
+		if (lockedWrites.length > 0) trace.details.lockedWrites = lockedWrites;
 		// Copied after the listing, so they cover every store read of the build.
 		Object.assign(trace.counters, {
 			recordReads: store.counters.recordReads,
@@ -5474,6 +5493,7 @@ function traitsOf({
 	constants: _constants,
 	families: _families,
 	importMetaSpecifiers: _queries,
+	lockedWrites: _writes,
 	moduleCells: _cells,
 	workerRequests,
 	...traits
@@ -5491,13 +5511,16 @@ function traitsOf({
 	};
 }
 
-function factsOf(outline: ModuleOutline): Pick<HeadModule, "traits" | "queries"> {
-	const { families, importMetaSpecifiers } = outline;
+function factsOf(
+	outline: ModuleOutline,
+): Pick<HeadModule, "traits" | "queries" | "lockedWrites"> {
+	const { families, importMetaSpecifiers, lockedWrites } = outline;
 	return {
 		traits: traitsOf(outline),
 		...(importMetaSpecifiers && families.some((family) => family.importMeta)
 			? { queries: importMetaSpecifiers }
 			: {}),
+		...(lockedWrites === undefined ? {} : { lockedWrites }),
 	};
 }
 

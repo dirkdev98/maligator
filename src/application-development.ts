@@ -50,6 +50,7 @@ export async function superviseDevelopment(request: DevelopmentRequest): Promise
 	let application: Application | undefined;
 	let closing = Promise.resolve();
 	let failed = false;
+	const printed = new Set<string>();
 
 	const status = (number: number, state: string) => {
 		if (command.status) report(`Generation ${number}: ${state}`);
@@ -177,13 +178,15 @@ export async function superviseDevelopment(request: DevelopmentRequest): Promise
 							for (const diagnostic of error.diagnostics) report(diagnostic);
 						} else
 							report(`error: ${error instanceof Error ? error.message : String(error)}`);
+						if (application?.running())
+							report("Rebuild failed; the last application keeps running");
 						return false;
 					}
 					if (signal.aborted) {
 						releaseCacheArtifactScope(scope);
 						return true;
 					}
-					printApplicationBuildSummary(command, outcome, report);
+					printApplicationBuildSummary(command, outcome, report, printed);
 					const program = outcome.product.path;
 					const previous = application;
 					// Either alone would miss a restart: assets are read from disk here, so an edit of
@@ -194,6 +197,7 @@ export async function superviseDevelopment(request: DevelopmentRequest): Promise
 						previous?.program === program &&
 						(!failed || previous.running())
 					) {
+						if (failed) report("Rebuilt; the running application is up to date");
 						failed = false;
 						releaseCacheArtifactScope(scope);
 						status(number, "unchanged");

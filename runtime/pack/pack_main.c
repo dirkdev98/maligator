@@ -4577,8 +4577,9 @@ static void mal_poc_run_import(MalVm *vm, void *data, MalValue argument, bool re
         goto settle;
     }
     if (mal_value_is_undefined(ns)) {
-        mal_node_module_throw_not_found(
-            vm, mal_value_to_string(fields[MAL_POC_IMPORT_SPECIFIER]), "ERR_MODULE_NOT_FOUND");
+        MalString *specifier = mal_value_to_string(fields[MAL_POC_IMPORT_SPECIFIER]);
+        if (!mal_node_module_throw_unknown_builtin(vm, specifier))
+            mal_node_module_throw_not_found(vm, specifier, "ERR_MODULE_NOT_FOUND");
     } else if (evaluate) {
         if (mal_poc_module_graph(vm)) {
             i32 module = mal_poc_loaded_module(vm, ns);
@@ -5386,13 +5387,15 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
     case MAL_POC_RUNTIME_HAS_GLOBAL:
         if (count != 1) abort();
         return mal_poc_has_global(vm, operands[0]);
-    case MAL_POC_RUNTIME_REFERENCE_ERROR: {
+    case MAL_POC_RUNTIME_REFERENCE_ERROR:
+    case MAL_POC_RUNTIME_SYNTAX_ERROR: {
         if (count != 1 || !mal_value_is_string(operands[0])) abort();
         usize length;
         byte *message = mal_poc_utf8(vm, operands[0], &length);
         if (message == nullptr) return MAL_VALUE_UNDEFINED;
         message[length] = '\0';
-        mal_vm_throw_error(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE, message);
+        mal_vm_throw_error(vm, function == MAL_POC_RUNTIME_SYNTAX_ERROR
+            ? MAL_INTRINSIC_SYNTAX_ERROR_PROTOTYPE : MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE, message);
         free(message);
         return MAL_VALUE_UNDEFINED;
     }

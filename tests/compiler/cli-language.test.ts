@@ -1188,6 +1188,72 @@ console.log(Color, Account, Units, tagged)
 		expect(existsSync(space.output)).toBe(false);
 	});
 
+	test("reading an uninitialized export through a namespace names the export as Node does", () => {
+		buildMatchingNode(
+			{
+				"main.js": `import "./value.js";
+`,
+				"value.js": `import "./reader.js";
+export const value = 1;
+`,
+				"reader.js": `import * as module from "./value.js";
+const key = "val" + "ue";
+for (const read of [
+  () => module.value,
+  () => module[key],
+  () => Object.keys(module),
+]) {
+  try {
+    read();
+  } catch (error) {
+    console.log(error.name, error.message);
+  }
+}
+`,
+			},
+			pack,
+			[[]],
+		);
+	});
+
+	test("importing an unknown built-in while the program runs rejects as in Node", () => {
+		buildMatchingNode(
+			program(`for (const load of [() => import("node:example"), () => import("node:" + "example")])
+  await load().catch((error) => console.log(error.name, error.code, error.message));
+`),
+			pack,
+			[[]],
+		);
+	});
+
+	test("requiring invalid JSON throws a SyntaxError that names the file and position", () => {
+		const space = workspace(
+			{
+				"main.cjs": `try {
+  require("./settings.json");
+} catch (error) {
+  console.log(error.name, error.message);
+}
+`,
+				"settings.json": '{\n  "label": ,\n}\n',
+			},
+			"main.cjs",
+		);
+		const built = build(space, pack);
+		expect(built.status, built.stderr).toBe(0);
+		const file = path.join(realpathSync(path.dirname(space.entry)), "settings.json");
+		expect(run(space.output, []).stdout).toMatch(/^SyntaxError .*line 2, column 12\n$/);
+		expect(run(space.output, []).stdout).toContain(`${file}: `);
+	});
+
+	test("an untyped file with module syntax reports the error of its ES module parse", () => {
+		const space = workspace(program("export {};\nwith ({}) {}\n"));
+		writeFileSync(path.join(path.dirname(space.entry), "package.json"), "{}\n");
+		const built = build(space, pack);
+		expect(built.status).toBe(1);
+		expect(built.stderr).toMatch(/main\.js:2:\d+: syntax error: Strict mode/);
+	});
+
 	test("a redeclared binding or export fails the build with Node's early error", () => {
 		const space = workspace({
 			"main.js": `import { edge } from "./edge.js"

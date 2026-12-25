@@ -25,7 +25,7 @@ import type {
 	TestCommand,
 } from "./cli.ts";
 import { DiskFullError, diskFullOr } from "./disk-full.ts";
-import type { BuildOptions, BuildOutcome } from "./driver/build.ts";
+import type { BuildOptions, BuildOutcome, LockedWriteAt } from "./driver/build.ts";
 import type { PackTarget, PrimordialPolicy } from "./driver/pack.ts";
 import { FfiError } from "./ffi/ffi-error.ts";
 import { FfiInputs } from "./ffi/inputs.ts";
@@ -257,18 +257,35 @@ export class WatchedFfi {
 	}
 }
 
+/**
+ * Prints what the build found out about the program. A command that builds more than once
+ * keeps `printed` for as long as it runs, so that it says each thing once.
+ */
 export function printApplicationBuildSummary(
 	command: { readonly verbose?: boolean },
 	outcome: BuildOutcome,
 	report: ApplicationBuildRequest["report"],
+	printed = new Set<string>(),
 ): void {
+	const print = (line: string) => {
+		if (!printed.has(line)) report(line);
+		printed.add(line);
+	};
 	const unlinked = outcome.trace.details.unlinkedLocales as
 		| ReadonlyArray<string>
 		| undefined;
 	if (unlinked !== undefined)
-		report(
+		print(
 			`note: the program has no locale data for ${unlinked.map((tag) => `'${tag}'`).join(", ")}, which it names; ` +
 				`list the languages in engine.intl.languages to add them`,
+		);
+	const writes = outcome.trace.details.lockedWrites as
+		| ReadonlyArray<LockedWriteAt>
+		| undefined;
+	for (const { file, line, column, target } of writes ?? [])
+		print(
+			`warning: ${file}:${line}:${column}: changing ${target} throws a TypeError, since built-ins are locked; ` +
+				`set engine.primordials to "mutable" to allow it`,
 		);
 	if (command.verbose) {
 		const { counters, marks, workers } = outcome.trace;

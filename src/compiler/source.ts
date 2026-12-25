@@ -35,6 +35,7 @@ import {
 	DATA_TYPES,
 	ENTRY_LAUNCHER,
 	isEntryRole,
+	isProjectModule,
 	familySymbol,
 	loadedFile,
 	MODULE_BODY,
@@ -67,6 +68,8 @@ import { languageMembers } from "./language-members.ts";
 import { bindingAt, boundNames, isReference, variableAt } from "./lexical-binding.ts";
 import { LIMITS } from "./limits.ts";
 import type { LimitsName } from "./limits.ts";
+import { lockedWrites } from "./locked-writes.ts";
+import type { LockedWrite } from "./locked-writes.ts";
 import { GLOBAL_OBJECT } from "./member-installers.ts";
 import type { LanguageMember } from "./member-installers.ts";
 import {
@@ -329,6 +332,8 @@ export interface ModuleOutline {
 	readonly moduleCells?: number;
 	readonly importMetaSpecifiers?: ReadonlyArray<string>;
 	readonly workerRequests?: ReadonlyArray<WorkerRequest>;
+	/** Of the project's own modules. A package often only tries what the runtime allows. */
+	readonly lockedWrites?: ReadonlyArray<LockedWrite>;
 	readonly nodeWorkers?: true;
 	readonly commonJS?: true;
 	/** The body awaits outside any function, so evaluating it returns a promise. */
@@ -837,6 +842,13 @@ export function analyzeModule(
 			throw new Error("expected a single dynamic function expression");
 		dynamicFunction = statement.expression;
 	}
+	const refusedWrites =
+		runtimeSource ||
+		options.script !== undefined ||
+		options.mutablePrimordials ||
+		!isProjectModule(id)
+			? []
+			: lockedWrites(program, text);
 	const commonJS = options.commonJS
 		? commonJSDeclarations(program, options.commonJS)
 		: undefined;
@@ -1825,6 +1837,7 @@ export function analyzeModule(
 		moduleCells,
 		...(meta ? { importMetaSpecifiers: [...metaSpecifiers] } : {}),
 		...(workerRequests.length > 0 ? { workerRequests } : {}),
+		...(refusedWrites.length > 0 ? { lockedWrites: refusedWrites } : {}),
 		...(hostInitializers.has("node:worker_threads")
 			? { nodeWorkers: true as const }
 			: {}),
@@ -2431,13 +2444,18 @@ export function analyzeModule(
 					: ffiModuleName(specifier) === undefined &&
 						(!specifier || /^[/.]|:/.test(specifier))
 		) {
+			const name = JSON.stringify(specifier);
 			reject(
 				statement.source!,
 				specifier.startsWith("maligator:")
-					? `unknown Maligator module ${JSON.stringify(specifier)}; the modules are ${publicPlatformModuleIds().join(", ")}`
-					: specifier.endsWith(".node")
-						? addonImport(specifier)
-						: `unsupported import specifier ${JSON.stringify(specifier)}`,
+					? `unknown Maligator module ${name}; the modules are ${publicPlatformModuleIds().join(", ")}`
+					: specifier.startsWith("node:")
+						? `no such built-in module ${name}`
+						: specifier.endsWith(".node")
+							? addonImport(specifier)
+							: relative && specifier.endsWith(".json")
+								? `importing ${name} needs the attribute with { type: "json" }`
+								: `unsupported import specifier ${name}`,
 			);
 			return;
 		}
@@ -2967,7 +2985,8 @@ const COMMONJS_WRAPPER_PARAMETERS = new Set(Object.keys(CommonJSParameter));
  * ES module: compiling it as CommonJS fails on syntax that only a module accepts,
  * and it parses as a module. That syntax is an import or export declaration,
  * `import.meta`, top-level `await`, or a top-level lexical declaration of a
- * CommonJS wrapper parameter.
+ * CommonJS wrapper parameter. A file that fails both ways but has a module's own syntax
+ * is reported as the module it was meant to be, as Node reports it.
  */
 export function detectsModuleSyntax(input: string, erase?: () => string): boolean {
 	// Every such form spells one of these words, so most CommonJS skips both parses.
@@ -2987,18 +3006,20 @@ export function detectsModuleSyntax(input: string, erase?: () => string): boolea
 	}
 	const moduleOptions = { lexical: true, features: IMPORT_PHASE_FEATURES };
 	const scriptOptions = { ...moduleOptions, webcompat: true, globalReturn: true };
+	let moduleOnly = false;
 	try {
 		const script = parseScript(text, scriptOptions);
 		if (!script.body.some(redeclaresWrapperParameter)) return false;
 	} catch (error) {
 		if (!isParseError(error)) throw error;
+		moduleOnly = /with the module goal$|outside a module$/.test(error.description);
 	}
 	try {
 		parseModule(text, moduleOptions);
 		return true;
 	} catch (error) {
 		if (!isParseError(error)) throw error;
-		return false;
+		return moduleOnly;
 	}
 }
 
@@ -5216,9 +5237,25 @@ class FamilyLowering {
 		if (this.#context.json && this.name === COMMONJS_WRAPPER) {
 			const builder = this.builder;
 			const module = builder.emit(Op.Param, NO_SOURCE, CommonJSParameter.module);
-			const value = this.#runtime("jsonModule", NO_SOURCE, [
-				this.#string(node, this.#context.text.replace(/^\uFEFF/u, "")),
-			]);
+			const text = this.#context.text.replace(/^\uFEFF/u, "");
+			const broken = jsonErrorOffset(text);
+			if (broken !== undefined) {
+				const { line, column } = locate(lineStarts(text), broken);
+				this.#runtime("syntaxError", NO_SOURCE, [
+					builder.emit(
+						Op.Add,
+						NO_SOURCE,
+						builder.emit(
+							Op.GetNamed,
+							NO_SOURCE,
+							module,
+							builder.propertyName("filename"),
+						),
+						this.#string(node, `: invalid JSON at line ${line}, column ${column + 1}`),
+					),
+				]);
+			}
+			const value = this.#runtime("jsonModule", NO_SOURCE, [this.#string(node, text)]);
 			builder.emit(
 				Op.SetNamed,
 				NO_SOURCE,

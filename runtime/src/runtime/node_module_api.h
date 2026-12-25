@@ -44,5 +44,8 @@ void mal_node_module_throw(MalVm *vm, MalIntrinsic prototype, MalString *message
 /** Throws for a request no module answers, with the specifier as the program wrote it. */
 void mal_node_module_throw_not_found(MalVm *vm, MalString *id, const char *code);
 
+/* Throws for an id under `node:` that Node has no module for; false for any other id. */
+bool mal_node_module_throw_unknown_builtin(MalVm *vm, MalString *id);
+
 /** Resolves an import from a file URL. The caller owns the returned path. */
 char *mal_node_resolve_import_path(MalVm *vm, MalString *specifier, MalString *base, MalValue conditions);

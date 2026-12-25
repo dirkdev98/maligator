@@ -403,6 +403,7 @@ if (args[0] === "--standalone") {
 				edit("export const revision = ;\n");
 				await expect.poll(() => driver.stderr).toMatch(/^revision\.mjs:1:\d+: /m);
 				await driver.waitForRevision(2);
+				await expect.poll(() => driver.stderr).toMatch(/last application keeps running/);
 				edit("export const revision = 3;\n");
 				await driver.waitForRevision(3);
 				writeFileSync(path.join(root, "assets/offset.txt"), "10");
@@ -413,6 +414,33 @@ if (args[0] === "--standalone") {
 				const result = await driver.stop();
 				expect(result.code, result.stderr).toBe(0);
 				expect(result.forced).toBe(false);
+			}
+		},
+		BUILD_TIMEOUT_MS,
+	);
+
+	test(
+		"every build warns where the project, but not a package, writes to a locked built-in",
+		() => {
+			const root = projectWith({
+				"main.mjs":
+					'import "example";\n' +
+					"export const patch = () => {\n" +
+					"\tMath.max = () => 0;\n" +
+					"};\n",
+				"node_modules/example/package.json":
+					'{ "type": "module", "exports": "./index.js" }',
+				"node_modules/example/index.js":
+					"export const patch = () => { Math.min = () => 0; };\n",
+			});
+			const cache = isolatedCache();
+			for (const state of ["cold", "warm"]) {
+				const built = maligator(root, ["build", "main.mjs"], cache);
+				expect(built.status, built.stderr).toBe(0);
+				const warnings = built.stderr.match(/^warning: .*$/gm);
+				expect(warnings, state).toEqual([
+					expect.stringContaining("main.mjs:3:2: changing Math.max throws a TypeError"),
+				]);
 			}
 		},
 		BUILD_TIMEOUT_MS,
@@ -445,6 +473,55 @@ if (args[0] === "--standalone") {
 			location: "value.json:2:12",
 			message: /JSON/,
 			at: ",",
+		},
+		{
+			failure: "JSON imported without its attribute",
+			files: {
+				"main.mts": 'import value from "./value.json";\nconsole.log(value);\n',
+				"value.json": "{}\n",
+			},
+			location: "main.mts:1:19",
+			message: /with \{ type: "json" \}/,
+			at: '"./value.json";',
+		},
+		{
+			failure: "an unknown Node built-in",
+			files: { "main.mts": 'import "node:example";\n' },
+			location: "main.mts:1:8",
+			message: /built-in module "node:example"/,
+			at: '"node:example";',
+		},
+		{
+			failure: "an embed declaration with a computed path",
+			files: {
+				"main.mts":
+					'import { embedFile } from "maligator:assets";\n' +
+					"embedFile(process.argv[2]!);\n",
+			},
+			location: "main.mts:2:1",
+			message: /embedFile needs a string literal/,
+			at: "embedFile(process.argv[2]!);",
+		},
+		{
+			failure: "an embed declaration with an unknown option",
+			files: {
+				"main.mts":
+					'import { embedDirectory } from "maligator:assets";\n' +
+					'embedDirectory("./public", { recursive: true });\n',
+			},
+			location: "main.mts:2:30",
+			message: /'recursive' \(allowed: include/,
+			at: "recursive: true });",
+		},
+		{
+			failure: "an embed function used as a value",
+			files: {
+				"main.mts":
+					'import { embedFile } from "maligator:assets";\nconsole.log(embedFile);\n',
+			},
+			location: "main.mts:2:13",
+			message: /embedFile .* can only be called directly/,
+			at: "embedFile);",
 		},
 		{
 			failure: "a missing module",

@@ -547,6 +547,7 @@ const OPERATIONS = [
 	/** Whether the global environment binds a name, an uninitialized lexical binding included. */
 	{ name: "hasGlobal", operands: exactly(1), paths: dispatched(Type.boolean) },
 	{ name: "referenceError", operands: exactly(1), paths: dispatched(Type.undefined) },
+	{ name: "syntaxError", operands: exactly(1), paths: dispatched(Type.undefined) },
 	/** CreateBytesModule: the `Uint8Array` of a bytes module, from the file's bytes as base64. */
 	{ name: "bytesModule", operands: exactly(1), paths: dispatched(Type.object) },
 	/**

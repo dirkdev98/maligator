@@ -386,6 +386,7 @@ export async function runApplicationTests(request: TestRequest): Promise<number>
 		};
 	};
 	const sessions = new Map<string, BuildSession>();
+	const printed = new Set<string>();
 	const compile = async (
 		product: TestProduct,
 		schedule: BuildOptions["schedule"],
@@ -401,7 +402,7 @@ export async function runApplicationTests(request: TestRequest): Promise<number>
 				build({ ...product.options, schedule }, undefined, session),
 			),
 		);
-		printApplicationBuildSummary(command, outcome, report);
+		printApplicationBuildSummary(command, outcome, report, printed);
 		probe?.onBuilt(outcome.product.path, session?.stored?.head.observations ?? []);
 		return {
 			executable: outcome.product.path,

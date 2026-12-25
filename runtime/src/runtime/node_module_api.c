@@ -149,6 +149,17 @@ void mal_node_module_throw_addon(MalVm *vm, MalValue path) {
 
 static MalValue require_field(MalVm *vm, MalValue object, const char *name);
 static char *require_path_text(MalVm *vm, MalValue path);
+static bool require_is_builtin(MalString *id);
+
+bool mal_node_module_throw_unknown_builtin(MalVm *vm, MalString *id) {
+    if (!node_module_has_prefix(id, "node:") || require_is_builtin(id)) return false;
+    char *name = require_path_text(vm, mal_value_from_string(id));
+    char message[PATH_MAX];
+    snprintf(message, sizeof message, "No such built-in module: %s", name == nullptr ? "" : name);
+    free(name);
+    mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "ERR_UNKNOWN_BUILTIN_MODULE");
+    return true;
+}
 
 static void module_throw_missing_require(MalVm *vm, MalString *id, MalValue parent, const char *reason) {
     // Aliased requests preserve their written name and the build's existing error contract.
@@ -1579,14 +1590,7 @@ end:
 
 void mal_node_module_require_miss(MalVm *vm, MalValue id, MalValue resolve, MalValue parent) {
     MalString *specifier = mal_value_to_string(id);
-    if (node_module_has_prefix(specifier, "node:") && !require_is_builtin(specifier)) {
-        char *name = require_path_text(vm, id);
-        char message[PATH_MAX];
-        snprintf(message, sizeof message, "No such built-in module: %s", name == nullptr ? "" : name);
-        free(name);
-        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "ERR_UNKNOWN_BUILTIN_MODULE");
-        return;
-    }
+    if (mal_node_module_throw_unknown_builtin(vm, specifier)) return;
     const char *reason = "";
     if (mal_value_is_callable(resolve)) {
         // Its table and the disk may know a file that the program holds no module for.

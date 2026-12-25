@@ -623,6 +623,7 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_EVAL_MODULE_ASSIGN,
     MAL_POC_RUNTIME_HAS_GLOBAL,
     MAL_POC_RUNTIME_REFERENCE_ERROR,
+    MAL_POC_RUNTIME_SYNTAX_ERROR,
     MAL_POC_RUNTIME_BYTES_MODULE,
     /* Steps the record past a value nobody reads: MAL_POC_EMPTY once its iterator is done, else undefined. */
     MAL_POC_RUNTIME_ITERATOR_SKIP,

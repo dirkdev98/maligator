@@ -67,6 +67,11 @@ export function isLibraryModule(id: string): boolean {
 	return id.startsWith(LIBRARY_MODULE_PREFIX);
 }
 
+/** Whether a module is the project's own, rather than a dependency's or one the build brings. */
+export function isProjectModule(id: string): boolean {
+	return !id.startsWith("maligator:") && !/(?:^|\/)node_modules\//.test(id);
+}
+
 /**
  * The `type` attributes an import can request. Each creates its own module for a file,
  * apart from the one the file's own format gives it.
