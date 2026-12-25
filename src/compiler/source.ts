@@ -3952,10 +3952,10 @@ function commonJSDeclarations(
 	const requires = new Map<string, RequiredFile>();
 	const resolves = new Map<string, ESTree.StringLiteral>();
 	const ancestors: Array<ESTree.Node> = [];
-	// How the module's own loader can get into a parameter: as an argument, as in a UMD
-	// module, or stored, as in a bundle that asks it for what the bundle lacks.
+	// Whether a parameter can be the module's own loader, as in a UMD module. A bundle only
+	// keeps that one, if there is one, and asks it for what the bundle lacks.
 	let passed = false;
-	let stored = false;
+	let kept = false;
 	/**
 	 * What code inside the module binds `require` or `module` to. At its top level that is
 	 * the wrapper's, and a parameter can receive it, as in the factory of a UMD module.
@@ -3975,26 +3975,35 @@ function commonJSDeclarations(
 			? "parameter"
 			: "other";
 	};
-	const isOwnLoader = (value: ESTree.Node): boolean =>
-		value.type === "ObjectExpression"
-			? value.properties.some(
-					(property) => property.type === "Property" && isOwnLoader(property.value),
-				)
-			: value.type === "Identifier" &&
-				(value.name === "require" || value.name === "module") &&
-				loaderAt(value) === "module";
+	/** Note where the module's own `require` or `module`, read at `node`, goes. */
+	const followLoader = (node: ESTree.Identifier) => {
+		let depth = ancestors.length - 1;
+		let value: ESTree.Node = node;
+		while (depth >= 0 && yieldsOperand(ancestors[depth]!, value))
+			value = ancestors[depth--]!;
+		const holder = ancestors[depth];
+		if (
+			holder === undefined ||
+			testsOnly(holder, value) ||
+			holder.type === "MemberExpression" ||
+			(holder.type === "AssignmentExpression" && holder.left === value)
+		)
+			return;
+		const key = Object.entries(holder).find(([, child]) => child === value)?.[0] ?? null;
+		if (!isReference(holder, key) || loaderAt(node) !== "module") return;
+		// A function that requires the name it gets is a loader as well.
+		if (holder.type === "CallExpression" && holder.callee === value)
+			passed ||= holder.arguments[0]?.type === "Identifier";
+		// `const outer = typeof require === "function" && require`, as bundlers write it.
+		else if (holder.type === "VariableDeclarator" && value !== node) kept = true;
+		else passed = true;
+	};
 	const visit = (node: ESTree.Node) => {
-		const parent = ancestors.at(-1);
-		if (node.type === "Identifier" && node.name === "require" && parent !== undefined) {
-			const read =
-				(parent.type === "CallExpression" && parent.callee === node) ||
-				parent.type === "MemberExpression" ||
-				testsOnly(parent, node);
-			stored ||= !read && loaderAt(node) === "module";
+		if (node.type === "Identifier") {
+			if (node.name === "require" || node.name === "module") followLoader(node);
 		} else if (node.type === "CallExpression") {
 			const { callee } = node;
 			const name = node.arguments[0];
-			passed ||= node.arguments.some(isOwnLoader);
 			if (name?.type === "Literal" && typeof name.value === "string") {
 				if (callee.type === "Identifier" && callee.name === "require") {
 					const from = loaderAt(callee);
@@ -4019,7 +4028,7 @@ function commonJSDeclarations(
 	walkSyntax(program, visit, false, ancestors);
 	// The modules in a bundle name each other by paths that can also be files beside it.
 	for (const [name, { guessed }] of requires)
-		if (guessed && !passed && !(stored && !/^(\.{0,2}\/|\.{1,2}$)/.test(name)))
+		if (guessed && !passed && !(kept && !/^(\.{0,2}\/|\.{1,2}$)/.test(name)))
 			requires.delete(name);
 	const identifier = (name: string): ESTree.Identifier => ({
 		type: "Identifier",

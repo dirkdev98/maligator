@@ -33,4 +33,21 @@ require = original;
 	exports.passed = require("./passed.cjs");
 });
 console.log("passed to a factory", exports.passed);
+// Every call hands the loader on in its own way, to a file that no other call requires.
+(function (require) {
+	console.log(require("./handed-on/array.cjs"));
+}).apply(null, [require]);
+(function (require) {
+	console.log(require("./handed-on/conditional.cjs"));
+})(typeof require === "function" ? require : undefined);
+(function (require) {
+	console.log(require("./handed-on/wrapper.cjs"));
+})((name) => require(name));
+const alias = require;
+(function (require) {
+	console.log(require("./handed-on/alias.cjs"));
+})(alias);
+new (function (require) {
+	console.log(require("./handed-on/constructor.cjs"));
+})(require);
 console.log("bundled", require("./bundle.cjs"));
