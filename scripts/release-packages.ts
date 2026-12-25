@@ -243,7 +243,11 @@ export function checkBuildPaths(npmRoot: string, names: ReadonlyArray<string>): 
 	const roots = [repositoryRoot, os.homedir(), maligatorCacheDirectory()];
 	const developer =
 		process.platform === "darwin" ? appleDeveloperDirectory(process.env) : undefined;
-	if (developer !== undefined) roots.push(developer);
+	// The CLI itself names the directories Apple's tools have by default, to notice that
+	// they changed. What a compiler leaves behind names a file inside one.
+	if (developer !== undefined)
+		for (const directory of ["Platforms", "SDKs", "Toolchains", "usr"])
+			roots.push(path.join(developer, directory));
 	const problems = names.flatMap((name) =>
 		stagedFiles(npmRoot, name).flatMap((file) => {
 			const bytes = readFileSync(path.join(packageDirectory(npmRoot, name), file));

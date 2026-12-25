@@ -39,6 +39,7 @@ import {
 	preparedTarballIntegrity,
 	selectReleaseTargets,
 } from "../scripts/release.ts";
+import { appleDeveloperDirectory } from "../src/apple-sdk.ts";
 import { createBuildArtifact } from "../src/build-artifact.ts";
 import { PACK_TARGETS } from "../src/driver/pack.ts";
 import { PLATFORM_MODULES } from "../src/platform/catalog.ts";
@@ -553,4 +554,18 @@ describe("release packages", () => {
 			checkBuildPaths(staged({ [library]: `at ${os.homedir()}/x` }), [runtime!, cli!]),
 		).toThrow(`${library} names ${os.homedir()}`);
 	});
+
+	it.runIf(process.platform === "darwin")(
+		"lets staged files name where Apple's tools are, but no SDK inside",
+		() => {
+			const library = "lib/libmal_runtime.a";
+			const developer = appleDeveloperDirectory(process.env);
+			const check = (content: string) => () =>
+				checkBuildPaths(staged({ [library]: content }), [runtime!, cli!]);
+			expect(check(`${developer}`)).not.toThrow();
+			expect(check(`${developer}/SDKs/MacOSX.sdk/usr/include`)).toThrow(
+				`${library} names ${developer}/SDKs`,
+			);
+		},
+	);
 });
