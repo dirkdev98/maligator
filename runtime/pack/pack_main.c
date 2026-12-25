@@ -2381,7 +2381,7 @@ static bool mal_poc_record_materialize(MalVm *vm, MalValue record_value) {
     return ok;
 }
 
-/* A string's UTF-8 bytes, which the caller frees, or null with a pending throw. */
+/* A string's terminated UTF-8 bytes, which the caller frees, or null with a pending throw. */
 static byte *mal_poc_utf8(MalVm *vm, MalValue value, usize *length) {
     byte *utf8 = mal_string_to_utf8(mal_value_to_string(value), length);
     if (utf8 == nullptr) mal_vm_throw_allocation_error(vm);
@@ -3078,7 +3078,6 @@ static MalValue mal_poc_import_meta(MalVm *vm, const MalValue *operands, i32 cou
         usize size = 0;
         if (mal_value_is_string(importer)) loaded = (char *) mal_poc_utf8(vm, importer, &size);
         if (loaded == nullptr) return MAL_VALUE_UNDEFINED;
-        loaded[size] = '\0';
         main = vm->worker_module_url != nullptr && strcmp(loaded, vm->worker_module_url) == 0;
         loaded[strcspn(loaded, "?#")] = '\0';
     } else
@@ -4515,7 +4514,6 @@ static void mal_poc_throw_import_failure(MalVm *vm, MalValue failure) {
     usize length;
     char *text = (char *) mal_poc_utf8(vm, failure, &length);
     if (text == nullptr) return;
-    text[length] = '\0';
     char *code = strchr(text, ' ');
     char *message = strchr(text, '\n');
     if (code == nullptr || message == nullptr || code > message) abort();
@@ -4869,7 +4867,6 @@ static MalValue mal_poc_resolve_import(
     usize length;
     byte *text = mal_poc_utf8(vm, specifier, &length);
     if (text == nullptr) return MAL_VALUE_UNDEFINED;
-    text[length] = '\0';
     i32 function = memchr(text, '\0', length) == nullptr
         ? resolve(vm, &mal_runtime_image, (const char *) text) : 0;
     free(text);
@@ -5252,7 +5249,6 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         usize length;
         byte *id = mal_poc_utf8(vm, operands[0], &length);
         if (id == nullptr) return MAL_VALUE_UNDEFINED;
-        id[length] = '\0';
         mal_node_module_publish(vm, (const char *) id, nullptr, 0, operands[1]);
         free(id);
         return MAL_VALUE_UNDEFINED;
@@ -5411,7 +5407,6 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         usize length;
         byte *message = mal_poc_utf8(vm, operands[0], &length);
         if (message == nullptr) return MAL_VALUE_UNDEFINED;
-        message[length] = '\0';
         mal_vm_throw_error(vm, function == MAL_POC_RUNTIME_SYNTAX_ERROR
             ? MAL_INTRINSIC_SYNTAX_ERROR_PROTOTYPE : MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE, message);
         free(message);

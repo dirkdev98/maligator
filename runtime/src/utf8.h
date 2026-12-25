@@ -29,7 +29,11 @@ c16 *mal_utf8_decode_report(
 /** Validate UTF-8 scalar sequences without allocating decoded output. */
 bool mal_utf8_is_valid(const byte *bytes, usize len);
 
-/** Encode a complete engine string. The returned byte buffer is not a C string. */
+/**
+ * Encode a complete engine string. A terminator that `out_len` doesn't count follows
+ * the bytes. A string that holds U+0000 has one earlier too, so C string functions
+ * read it only up to there.
+ */
 byte *mal_string_to_utf8(const MalString *string, usize *out_len);
 
 /** Encode engine-string segments without flattening, preserving scalar boundaries. */

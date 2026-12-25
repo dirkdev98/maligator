@@ -140,6 +140,15 @@ describe("native process global", () => {
 		assertResultPass(r.stdout);
 	});
 
+	it("reads names correctly from memory that held something before", () => {
+		const r = run(bin, [], {
+			// Fills what malloc returns, on macOS and with glibc.
+			env: { NODE_PROCESS_MARKER: "m", MallocPreScribble: "1", MALLOC_PERTURB_: "85" },
+		});
+		expect(r.status, r.stderr).toBe(0);
+		assertResultPass(r.stdout);
+	});
+
 	it("loads YAML through its bare process dependency", () => {
 		const r = run(yamlBin, [], { env: { NODE_PROCESS_MARKER: "m" } });
 		expect(r.status).toBe(0);

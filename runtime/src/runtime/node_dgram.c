@@ -436,7 +436,6 @@ static MalValue dgram_address_error(MalVm *vm, int error, const char *operation,
         mal_vm_throw_allocation_error(vm);
         return mal_value_new_undefined();
     }
-    bytes[length] = 0;
     MalValue result = mal_node_socket_error(vm, error, operation, (char *) bytes, port);
     free(bytes);
     return result;

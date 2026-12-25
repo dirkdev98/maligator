@@ -118,16 +118,20 @@ check(
 	"cwd returns a non-empty string",
 	typeof process.cwd() === "string" && process.cwd().length > 0,
 );
-let missingProcess: NodeJS.ErrnoException | undefined;
-try {
-	process.kill(0x7fffffff, 0);
-} catch (error) {
-	missingProcess = error as NodeJS.ErrnoException;
+function killMissingProcess(signal: string | number): NodeJS.ErrnoException | undefined {
+	try {
+		process.kill(0x7fffffff, signal);
+	} catch (error) {
+		return error as NodeJS.ErrnoException;
+	}
 }
-check(
-	"kill reports ESRCH for a missing process",
-	missingProcess?.code === "ESRCH" && missingProcess.syscall === "kill",
-);
+for (const signal of [0, "SIGTERM"]) {
+	const error = killMissingProcess(signal);
+	check(
+		`kill reports ESRCH for a missing process and signal ${signal}`,
+		error?.code === "ESRCH" && error.syscall === "kill",
+	);
+}
 check("pid is positive", typeof process.pid === "number" && process.pid > 0);
 check(
 	"platform is supported",

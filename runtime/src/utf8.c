@@ -525,6 +525,7 @@ byte *mal_string_to_utf8(const MalString *string, usize *out_len) {
     byte *bytes = malloc(length * 3 + 1);
     if (bytes == nullptr) return nullptr;
     mal_string_utf8_encode_into(string, bytes, length * 3 + 1, nullptr, out_len);
+    bytes[*out_len] = '\0';
     return bytes;
 }
 
