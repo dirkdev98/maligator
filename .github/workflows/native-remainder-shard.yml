@@ -42,7 +42,7 @@ jobs:
         startsWith(inputs.os, 'macos') && 'macos' || 'linux', inputs.lane, inputs.shard) || '' }}
     steps:
       - name: Require the main branch
-        if: github.ref != 'refs/heads/main' && github.ref != 'refs/heads/feat/new-compiler'
+        if: github.ref != 'refs/heads/main'
         run: exit 1
 
       - name: Report disk space before setup
