@@ -78,5 +78,54 @@ for (let i = 0; i < 100; i++) {
 	check(odds[i].payload === `branch-${i * 2 + 1}`, `odd branch object ${i}`);
 }
 
-check(checks === 224, "all branch checks ran");
+// Each round passes a loop its own parameters in another order.
+function rotate(rounds) {
+	let first = 1;
+	let second = 2;
+	let third = 3;
+	for (let round = 0; round < rounds; round++) {
+		[first, second, third] = [second, third, first];
+	}
+	return `${first}${second}${third}`;
+}
+check(rotate(1) === "231" && rotate(5) === "312", "loop parameters move in parallel");
+
+// Consecutive regions fall through to each other, so a throw has to find its own handler.
+function handledBy(region) {
+	const throwIn = (at) => {
+		if (at === region) throw at;
+	};
+	const handled = [];
+	try {
+		throwIn(0);
+	} catch (error) {
+		handled.push(`a${error}`);
+	}
+	try {
+		throwIn(1);
+		try {
+			throwIn(2);
+		} catch (error) {
+			handled.push(`c${error}`);
+		}
+		throwIn(3);
+	} catch (error) {
+		handled.push(`b${error}`);
+	}
+	throwIn(4);
+	return handled.join();
+}
+check(
+	[0, 1, 2, 3].map(handledBy).join() === "a0,b1,c2,b3",
+	"each region reaches its own handler",
+);
+let escaped;
+try {
+	handledBy(4);
+} catch (error) {
+	escaped = error;
+}
+check(escaped === 4, "a throw outside every region leaves the function");
+
+check(checks === 227, "all branch checks ran");
 console.log("interpreter-branches PASS");

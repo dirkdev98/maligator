@@ -184,3 +184,42 @@ function lengths() {
 
 console.log(lengths().join(" "));
 console.log(log.join(" "));
+
+// Element reads take the view's bytes directly only while its extent is fixed and its memory attached.
+function elements(view) {
+	const out = [];
+	for (const key of [0, 1, 3, 4, -1, 0.5, -0, "1", 2 ** 32]) out.push(show(view[key]));
+	return out.join(" ");
+}
+const elementBytes = Uint8Array.of(
+	...[0, 0, 0, 0x80, 0xff, 0xff, 0xff, 0xff, 1, 0x80, 0xc0, 0x7f, 0, 0, 0xc0, 0x7f],
+	...[0, 0, 0, 0, 0, 0, 0xf0, 0x3f, 1, 0, 0, 0, 0, 0, 0xf8, 0xff],
+);
+for (const View of [
+	Int8Array,
+	Uint8Array,
+	Uint8ClampedArray,
+	Int16Array,
+	Uint16Array,
+	Int32Array,
+	Uint32Array,
+	Float32Array,
+	Float64Array,
+	BigInt64Array,
+]) {
+	console.log(View.name, elements(new View(elementBytes.slice().buffer)));
+	console.log(View.name, elements(new View(elementBytes.slice().buffer, 8, 2)));
+}
+const resizable = new ArrayBuffer(8, { maxByteLength: 16 });
+const tracking = new Uint8Array(resizable);
+tracking.fill(7);
+console.log(elements(tracking));
+resizable.resize(2);
+console.log(elements(tracking));
+const shared = new Int32Array(new SharedArrayBuffer(16));
+shared[1] = -5;
+console.log(elements(shared));
+const detached = new Uint8Array(4).fill(9);
+console.log(elements(detached));
+detached.buffer.transfer();
+console.log(elements(detached));

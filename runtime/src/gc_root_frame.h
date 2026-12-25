@@ -5,7 +5,17 @@
 typedef struct MalFrameDescriptor {
     int32_t function_index;
     int32_t slot_count;
+    /*
+     * With MAL_FRAME_LISTED_SLOTS as its function: the live slots, in place of a
+     * frame's first `slot_count`, its environment and its arguments. An activation
+     * that changes them often then publishes each set as one pointer.
+     */
+    uint32_t listed[];
 } MalFrameDescriptor;
+
+#define MAL_FRAME_LISTED_SLOTS (-2)
+/* A listed slot that stands for the frame's whole argument buffer. */
+#define MAL_FRAME_LISTED_ARGUMENTS UINT32_MAX
 
 typedef struct MalEnv MalEnv;
 

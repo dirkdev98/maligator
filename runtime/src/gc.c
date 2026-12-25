@@ -2674,6 +2674,15 @@ static void mal_gc_scan_fiber_exec(
     mal_gc_mark_value(completion_value);
     for (MalRootFrame *frame = root_frame_head; frame != nullptr; frame = frame->prev) {
         i32 slot_count = frame->desc->slot_count;
+        if (frame->desc->function_index == MAL_FRAME_LISTED_SLOTS) {
+            for (i32 index = 0; index < slot_count; index++) {
+                u32 slot = frame->desc->listed[index];
+                if (slot == MAL_FRAME_LISTED_ARGUMENTS) mal_gc_mark_values(frame->arguments, frame->argument_count);
+                else mal_gc_mark_value(frame->slots[slot]);
+            }
+            if (g_gc != nullptr && g_gc->stats_enabled) g_gc->compiled_root_slots_scanned += (u64) slot_count;
+            continue;
+        }
         if (frame->inactive_slots == 0 && frame->inactive_slot_words == nullptr) {
             mal_gc_mark_values(frame->slots, slot_count);
             if (g_gc != nullptr && g_gc->stats_enabled) {
