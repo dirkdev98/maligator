@@ -1,10 +1,15 @@
-import { detectCommonJSExports, isCommonJSNamedExport } from "./commonjs-exports.ts";
+import {
+	detectCommonJSExports,
+	forwardsNames,
+	isCommonJSNamedExport,
+} from "./commonjs-exports.ts";
 import { stripCompactTypes } from "./compact-type-strip.ts";
 import { CompileError } from "./diagnostics.ts";
 import { analyzeLoaded, emitImage } from "./dynamic-source.ts";
 import type { DynamicSourcePolicy } from "./dynamic-source.ts";
 import { exportedNames, moduleLinkDiagnostics, resolveExport } from "./facts.ts";
 import type { ExportScope } from "./facts.ts";
+import { importsSource, isTypeScript } from "./graph.ts";
 import { canonicalHostSpecifier, isBuiltinModule } from "./node-host.ts";
 import {
 	loadsCommonJS,
@@ -23,7 +28,7 @@ import {
 	urlPath,
 } from "./posix-path.ts";
 import { ALIAS_REQUEST_PREFIX } from "./request-aliases.ts";
-import { detectsModuleSyntax, isTypeScript, requestKey } from "./source.ts";
+import { detectsModuleSyntax, requestKey } from "./source.ts";
 import type { AnalyzedModule, ModuleOutline } from "./source.ts";
 
 /*
@@ -941,7 +946,7 @@ export class ModuleLoader {
 				`Cannot load the native addon '${path}': a compiled program has no Node-API. Call native code through maligator:ffi instead.`,
 			);
 		}
-		if (!required && extension !== "" && !/^\.[cm]?[jt]s$/.test(extension))
+		if (!required && !importsSource(path))
 			throw new LoadError(
 				"TypeError",
 				"ERR_UNKNOWN_FILE_EXTENSION",
@@ -978,11 +983,7 @@ export class ModuleLoader {
 					// Its `require` reports this when it runs.
 					if (!(error instanceof PackageResolutionError)) throw error;
 				}
-				if (
-					target !== undefined &&
-					/\.(?:c?js|c?ts)$/u.test(target) &&
-					!files.includes(target)
-				)
+				if (target !== undefined && forwardsNames(target) && !files.includes(target))
 					files.push(target);
 			}
 		}

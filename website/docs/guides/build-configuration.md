@@ -48,7 +48,7 @@ The [configuration reference](/api/build#MaligatorBuildConfig) lists each defaul
 
 ## Load modules at run time
 
-A build contains the modules it can find from the entry, by a literal `import` or `require`. With `engine.eval: true`, the program also loads modules from the disk while it runs, such as a configuration file or a plugin. `import(x)` and `require(x)` can load JavaScript, erasable TypeScript and JSON. Computed paths also work with `createRequire`, `require.resolve` and worker entries. `module._compile(source, filename)` compiles CommonJS source with resolution relative to the filename.
+A build contains the modules it can find from the entry, by a literal `import` or `require`. That includes a `require` made with `createRequire(import.meta.url)`. With `engine.eval: true`, the program also loads modules from the disk while it runs, such as a configuration file or a plugin. `import(x)` and `require(x)` can load JavaScript, erasable TypeScript and JSON. Computed paths also work with `createRequire`, `require.resolve` and worker entries. `module._compile(source, filename)` compiles CommonJS source with resolution relative to the filename.
 
 ```typescript
 import { resolve } from "node:path";

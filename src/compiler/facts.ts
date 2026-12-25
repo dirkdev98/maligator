@@ -31,6 +31,7 @@ import {
 	COMMONJS_WRAPPER,
 	ENTRY_LAUNCHER,
 	familySymbol,
+	isTypeScript,
 	loadedFile,
 	MODULE_BODY,
 	MODULE_INSTANTIATE,
@@ -835,7 +836,7 @@ export function moduleLinkDiagnostics(
 					message:
 						kind === "ambiguous"
 							? `${requested} has conflicting star exports for \`${name}\``
-							: `${requested} has no export \`${name}\``,
+							: `${requested} has no export \`${name}\`${isTypeScript(module.id) && isTypeScript(record.specifier) ? "; if it is a type, import it with `import type`" : ""}`,
 				});
 			}
 		}

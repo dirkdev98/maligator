@@ -1,4 +1,4 @@
-import { createRequire } from "node:module";
+import module, { createRequire } from "node:module";
 import * as path from "node:path";
 
 const require = createRequire(import.meta.url);
@@ -24,9 +24,19 @@ show("no CommonJS main", [
 	esm.dependencyMain === undefined,
 ]);
 
+let assigned;
+assigned = module.createRequire(import.meta.filename);
+const loadLate = () =>
+	module.createRequire(import.meta.url)("./create-require-target.cjs");
+show("other loaders of this file", [
+	createRequire(import.meta.url)("./create-require-target.cjs") === target,
+	assigned("./create-require-target.cjs") === target,
+	loadLate() === target,
+]);
+
 const load = (id) => require(id);
 show("forwarder", [
-	load("./create-require-target.cjs") === target,
+	load("./create-require-forwarded.cjs").name,
 	load("os") === require("os"),
 ]);
 var __require = /* @__PURE__ */ ((x) => (typeof require !== "undefined" ? require : x))(
@@ -37,7 +47,7 @@ var __require = /* @__PURE__ */ ((x) => (typeof require !== "undefined" ? requir
 );
 show("bundler forwarder", [
 	__require("path") === path,
-	__require("./create-require-target.cjs") === target,
+	__require("./create-require-bundled.cjs").name,
 ]);
 
 const specifier = "./create-require-target.cjs";

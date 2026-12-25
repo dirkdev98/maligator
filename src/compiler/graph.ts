@@ -165,7 +165,6 @@ export type ExportInterface =
  * Resolves `specifier` from `importerId` to a module id when a target exists.
  * Resolve-only requests use CommonJS resolution and supply a filename without a
  * loading edge. A driver follows the importer's real path and symbolic links.
- * Without a filesystem, `resolveSpecifier` joins paths lexically.
  */
 export type ImportResolver = (
 	importerId: string,
@@ -173,18 +172,25 @@ export type ImportResolver = (
 	resolveOnly?: true,
 ) => string | undefined;
 
+/** Whether a file holds TypeScript, which Node decides by the extension alone. */
+export function isTypeScript(file: string): boolean {
+	return /\.[cm]?ts$/u.test(file);
+}
+
+/** Whether an import can load `file` as source. A `require` takes any other extension too. */
+export function importsSource(file: string): boolean {
+	return /\.[cm]?[jt]s$/u.test(file) || !/[^/]\.[^/]*$/u.test(file);
+}
+
 /**
- * Joins a relative import to its importer's directory, or returns undefined for
- * unsupported specifiers. A `.ts` or `.mts` specifier names the TypeScript file
- * itself, as Node's type stripping requires. The result is lexical: symbolic links
- * on the way are the `ImportResolver`'s to follow.
+ * An `ImportResolver` for modules without files: joins a relative import to its
+ * importer's directory.
  */
 export function resolveSpecifier(
 	importerId: string,
 	specifier: string,
 ): string | undefined {
 	if (!specifier.startsWith("./") && !specifier.startsWith("../")) return undefined;
-	if (!/\.(?:[cm]?js|m?ts)$/.test(specifier)) return undefined;
 	const base = importerId.split("/").slice(0, -1);
 	return normalizeId([...base, ...specifier.split("/")]);
 }

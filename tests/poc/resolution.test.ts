@@ -319,6 +319,25 @@ describe.skipIf(!buildsNative)("R09 module resolution by real path", () => {
 		).toEqual(["broken.json:2:11", "duplicate.js:2:5", "keyed.js:2:1", "main.js:4:8"]);
 	});
 
+	test("a missing import names the file that other tools take it for", () => {
+		const target = sourceProject({
+			"main.js":
+				'import "./plants"\nimport "./garden/"\nimport "./emitted.js"\nimport "./nowhere"\n',
+			"plants.ts": "export {}\n",
+			"garden/index.js": "export {}\n",
+			"emitted.ts": "export {}\n",
+		});
+		const diagnostics = build(target, pack).trace!.diagnostics as ReadonlyArray<{
+			message: string;
+		}>;
+		expect(diagnostics.map(({ message }) => message)).toEqual([
+			'cannot find module "./plants"; did you mean "./plants.ts"?',
+			'cannot find module "./garden/"; did you mean "./garden/index.js"?',
+			'cannot find module "./emitted.js"; did you mean "./emitted.ts"?',
+			'cannot find module "./nowhere"',
+		]);
+	});
+
 	test("a static graph with a missing and an ambiguous reexport reports both and publishes no program", () => {
 		const target = sourceProject({
 			"main.js": 'import "./missing.js"\nimport "./ambiguous.js"\n',

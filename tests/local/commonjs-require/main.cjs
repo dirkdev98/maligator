@@ -10,7 +10,7 @@ function readMissing() {
 }
 
 function readWithParameter(require) {
-	return require("./shadowed.cjs");
+	return require("./shadowed.css");
 }
 
 require = replacement;

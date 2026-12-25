@@ -1,4 +1,5 @@
 import { fingerprint } from "./fingerprint.ts";
+import { importsSource } from "./graph.ts";
 import { canonicalHostSpecifier, isBuiltinModule } from "./node-host.ts";
 import {
 	baseName,
@@ -500,7 +501,10 @@ export function importCandidate(importer: string, specifier: string): string | u
 	}
 }
 
-/** How Node loads a source file: what its extension says, or its package, or its syntax. */
+/**
+ * How Node loads a source file: what its extension says, or its package, or its syntax.
+ * A package's `type` says nothing about an extension that only `require` takes.
+ */
 export function loadsCommonJS(
 	file: string,
 	type: unknown,
@@ -508,6 +512,7 @@ export function loadsCommonJS(
 ): boolean {
 	if (file.endsWith(".cjs") || file.endsWith(".cts")) return true;
 	if (file.endsWith(".mjs") || file.endsWith(".mts")) return false;
-	if (type === "module" || type === "commonjs") return type === "commonjs";
-	return !hasModuleSyntax();
+	return (type === "module" || type === "commonjs") && importsSource(file)
+		? type === "commonjs"
+		: !hasModuleSyntax();
 }

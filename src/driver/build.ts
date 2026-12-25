@@ -19,6 +19,7 @@ import { definitionSymbol, stampOrigin } from "../compiler/abi.ts";
 import type { SourceOrigin } from "../compiler/abi.ts";
 import {
 	detectCommonJSExports,
+	forwardsNames,
 	isCommonJSNamedExport,
 } from "../compiler/commonjs-exports.ts";
 import { stripCompactTypes } from "../compiler/compact-type-strip.ts";
@@ -64,9 +65,11 @@ import type { ObjectTraits, Reached, ReachedBy } from "../compiler/global-reach.
 import {
 	familySymbol,
 	importFailures,
+	importsSource,
 	isEntryRole,
 	isLibraryModule,
 	isProjectModule,
+	isTypeScript,
 	LIBRARY_MODULE_PREFIX,
 	startsThread,
 	loadedFile,
@@ -106,12 +109,7 @@ import type { ProgramPackage } from "../compiler/packages.ts";
 import { assembleImage } from "../compiler/portable.ts";
 import type { AllocationMode } from "../compiler/regalloc.ts";
 import type { RequestAliases } from "../compiler/request-aliases.ts";
-import {
-	addonImport,
-	detectsModuleSyntax,
-	isTypeScript,
-	moduleFile,
-} from "../compiler/source.ts";
+import { addonImport, detectsModuleSyntax, moduleFile } from "../compiler/source.ts";
 import type {
 	FamilySummary,
 	UseAt,
@@ -2396,14 +2394,19 @@ class BuildRun {
 		const at = importer ?? { id, line: 1, column: 1, specifier: fileId };
 		const observed = this.#moduleSource(id, () => this.#observer.read(file));
 		if (observed.bytes === null || observed.digest === null) {
-			const missing = notFound(at, `cannot find module ${JSON.stringify(at.specifier)}`);
+			const meant = importer && this.#meantImport(file, importer.specifier);
+			const missing = notFound(
+				at,
+				`cannot find module ${JSON.stringify(at.specifier)}${meant === undefined ? "" : `; did you mean ${JSON.stringify(meant)}?`}`,
+			);
 			if (importer === undefined) this.#diagnostics.push(missing);
 			else this.#nodes.get(importer.id)!.loadErrors.push(missing);
 			return;
 		}
 		const json = file.endsWith(".json") && importer?.require === true;
 		const sourceFile = data === undefined && !observed.generated;
-		if (sourceFile && !json && !/\.(?:[cm]?js|m?ts)$/.test(file)) {
+		const loads = importer?.require ? !file.endsWith(".node") : importsSource(file);
+		if (sourceFile && !json && !loads) {
 			this.#diagnostics.push({
 				file: at.id,
 				line: at.line,
@@ -2457,6 +2460,24 @@ class BuildRun {
 			(role !== "dependency" && this.#c.options.projectRoot !== undefined)
 			? NO_ALIASES
 			: this.#aliases;
+	}
+
+	/**
+	 * The import whose file exists where `specifier` named the missing `file`, as other
+	 * tools read it: without the extension, for a directory or with the one tsc emits.
+	 */
+	#meantImport(file: string, specifier: string): string | undefined {
+		if (!/^\.\.?\//u.test(specifier)) return undefined;
+		const endings = [".ts", ".js", ".mts", ".mjs", ".cts", ".cjs"];
+		const rename = [
+			...endings.map((ending) => (name: string) => name + ending),
+			...endings.map((ending) => (name: string) => `${name}/index${ending}`),
+			(name: string) => name.replace(/\.([cm]?)js$/u, ".$1ts"),
+		].find((renamed) => {
+			const candidate = renamed(file);
+			return candidate !== file && this.#observer.resolve(candidate).kind === "file";
+		});
+		return rename?.(specifier.replace(/\/$/u, ""));
 	}
 
 	/**
@@ -2520,8 +2541,7 @@ class BuildRun {
 					const request = aliases.named(written);
 					if (sourceNodeModule(request.target) !== undefined) continue;
 					const target = this.#locateRequired(current, request);
-					if (target !== undefined && /\.(?:c?js|ts)$/u.test(target))
-						targets.push(target);
+					if (target !== undefined && forwardsNames(target)) targets.push(target);
 				}
 				scan = { names: exports.filter(isCommonJSNamedExport), targets };
 				this.#commonJSScans.set(current, scan);
@@ -2917,11 +2937,14 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		if (this.#c.options.ffi?.modules.has(request.target)) return request.target;
 		if (request.target === HELPER_MODULE)
 			return libraryModule("definition-program/helpers.ts");
-		if (!request.target.startsWith("./") && !request.target.startsWith("../")) {
+		const namesFile =
+			/^\.\.?\//u.test(request.target) ||
+			(!request.aliased && /^(?:\/|file:)/u.test(request.target));
+		if (!namesFile) {
 			let message = `cannot find module ${this.#describe(request)}`;
 			try {
 				const file = this.#resolveNamed(node.path, request);
-				if (file !== undefined && (!optional || /\.(?:[cm]?js|m?ts)$/u.test(file)))
+				if (file !== undefined && (!optional || importsSource(file)))
 					return this.#importedId(node, file);
 			} catch (error) {
 				if (!(error instanceof PackageResolutionError)) throw error;
@@ -2946,10 +2969,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			embeddedLibrarySource(candidate) === undefined
 				? this.#observer.resolve(candidate)
 				: { kind: "file" as const, real: candidate };
-		if (
-			optional &&
-			(named.kind !== "file" || !/\.(?:[cm]?js|m?ts)$/u.test(named.real ?? candidate))
-		)
+		if (optional && (named.kind !== "file" || !importsSource(named.real ?? candidate)))
 			return undefined;
 		return this.#importedId(node, named.real ?? candidate);
 	}

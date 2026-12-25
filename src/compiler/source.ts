@@ -40,7 +40,8 @@ import {
 	loadedFile,
 	MODULE_BODY,
 	MODULE_INSTANTIATE,
-	resolveSpecifier,
+	importsSource,
+	isTypeScript,
 	scriptFile,
 } from "./graph.ts";
 import type { DataType, ExportInterface, ModuleRole } from "./graph.ts";
@@ -1036,14 +1037,20 @@ export function analyzeModule(
 	) {
 		// The wrapper's parameters name the file, so the search starts inside it.
 		const body = commonJS === undefined ? statements : program.body;
-		const initializers = new Map<string, ESTree.Expression>();
-		for (const statement of body) {
-			const declaration = declarationOf(statement);
-			if (declaration?.type !== "VariableDeclaration" || declaration.kind !== "const")
-				continue;
-			for (const { id, init } of declaration.declarations)
-				if (id.type === "Identifier" && init !== null) initializers.set(id.name, init);
-		}
+		const constantsOf = (
+			statements: ReadonlyArray<ESTree.Statement | ESTree.ModuleDeclaration>,
+		) => {
+			const constants = new Map<string, ESTree.Expression>();
+			for (const statement of statements) {
+				const declaration = declarationOf(statement);
+				if (declaration?.type !== "VariableDeclaration" || declaration.kind !== "const")
+					continue;
+				for (const { id, init } of declaration.declarations)
+					if (id.type === "Identifier" && init !== null) constants.set(id.name, init);
+			}
+			return constants;
+		};
+		const initializers = constantsOf(body);
 		const shadowed = new WeakMap<ESTree.Node, ReadonlySet<string>>();
 		function localBindings(node: ESTree.Node): ReadonlySet<string> {
 			const cached = shadowed.get(node);
@@ -1102,8 +1109,17 @@ export function analyzeModule(
 		const unshadowed = (node: ESTree.Node | undefined): node is ESTree.Identifier =>
 			node?.type === "Identifier" &&
 			!ancestors.some((parent) => localBindings(parent).has(node.name));
-		const alias = (node: ESTree.Node | undefined): ESTree.Node | undefined =>
-			unshadowed(node) ? (initializers.get(node.name) ?? node) : node;
+		const alias = (node: ESTree.Node | undefined): ESTree.Node | undefined => {
+			if (node?.type !== "Identifier") return node;
+			const owner = ancestors.findLast((parent) => localBindings(parent).has(node.name));
+			const constants =
+				owner === undefined
+					? initializers
+					: owner.type === "BlockStatement"
+						? constantsOf(owner.body)
+						: undefined;
+			return constants?.get(node.name) ?? node;
+		};
 		const factory = (node: ESTree.Node): WorkerRequest["factory"] => {
 			const callee = alias(node);
 			const receiver = callee?.type === "MemberExpression" ? callee.object : callee;
@@ -1342,13 +1358,14 @@ export function analyzeModule(
 				candidates.push(declarator as ConstantDeclarator);
 		}
 	}
-	const createdRequireSites = createdRequireSitesOf(candidates, scope);
+	const createdRequireSites = new Map<ESTree.CallExpression, string>();
 	collectLoaders({
 		program,
 		scope,
 		imports,
 		aliases,
-		sites: createdRequireSites,
+		// A module loaded at run time finds its files on the disk.
+		sites: script || loaded ? undefined : createdRequireSites,
 		commonJS: commonJS !== undefined,
 		followModules: !runtimeSource && requestsNodeModule,
 		names: runtimeSource ? new Set() : spelledIn(text, LOADER_NAMES.keys()),
@@ -2466,7 +2483,8 @@ export function analyzeModule(
 	): void {
 		const requested =
 			statement.source?.type === "Literal" ? String(statement.source.value) : specifier;
-		const relative = requested.startsWith("./") || requested.startsWith("../");
+		const relative = /^\.\.?\//u.test(requested);
+		const absolute = /^(?:\/|file:)/u.test(requested);
 		if (
 			dynamic ||
 			loaded ||
@@ -2477,8 +2495,8 @@ export function analyzeModule(
 			specifier.startsWith(EMBED_REQUEST_PREFIX) ||
 			specifier.startsWith(ALIAS_REQUEST_PREFIX)
 				? false
-				: relative
-					? resolveSpecifier(id, specifier) === undefined
+				: relative || absolute
+					? !importsSource(specifier)
 					: ffiModuleName(specifier) === undefined &&
 						(!specifier || /^[/.]|:/.test(specifier))
 		) {
@@ -2491,7 +2509,7 @@ export function analyzeModule(
 						? `no such built-in module ${name}`
 						: specifier.endsWith(".node")
 							? addonImport(specifier)
-							: relative && specifier.endsWith(".json")
+							: (relative || absolute) && specifier.endsWith(".json")
 								? `importing ${name} needs the attribute with { type: "json" }`
 								: `unsupported import specifier ${name}`,
 			);
@@ -3008,11 +3026,6 @@ function codeInputs(
 	return bytes;
 }
 
-/** Whether a module holds TypeScript, which Node decides by the file extension alone. */
-export function isTypeScript(id: string): boolean {
-	return /\.[cm]?ts$/.test(id);
-}
-
 /** The parameters of Node's CommonJS wrapper, which a top-level lexical declaration cannot repeat. */
 const COMMONJS_WRAPPER_PARAMETERS = new Set(Object.keys(CommonJSParameter));
 
@@ -3320,6 +3333,8 @@ type LoaderValue =
 	| { readonly kind: "prototype" }
 	/** `base` is known only for the calls in `createdRequireSites`. */
 	| { readonly kind: "require"; readonly base: string | undefined }
+	/** A function that passes what it is called with to a loader of that base. */
+	| { readonly kind: "forwarder"; readonly base: string }
 	| { readonly kind: "lookup" }
 	| { readonly kind: "process" }
 	| { readonly kind: "global" }
@@ -3451,8 +3466,8 @@ interface LoaderAnalysis {
 	readonly scope: ReadonlyMap<string, ModuleBinding>;
 	readonly imports: Array<ImportRecord>;
 	readonly aliases: RequestAliases | undefined;
-	/** `createRequire` calls whose base is known, with that base. */
-	readonly sites: ReadonlyMap<ESTree.CallExpression, string>;
+	/** Takes the `createRequire` calls whose base is known, with that base. */
+	readonly sites: Map<ESTree.CallExpression, string> | undefined;
 	/** A CommonJS module's free `require` returns the modules it names. */
 	readonly commonJS: boolean;
 	/** Whether the module requests `node:module` other than through a static import. */
@@ -3629,6 +3644,7 @@ function collectLoaders({
 		const request = resolvedRequest(call);
 		if (request === undefined) {
 			onComputedLoad(call);
+			if (base !== undefined) forward(call, base);
 			return undefined;
 		}
 		if (hostImportSlot(canonicalHostSpecifier(request.value), "default") >= 0)
@@ -3666,6 +3682,24 @@ function collectLoaders({
 		return undefined;
 	};
 
+	/**
+	 * The file a `createRequire` call loads for where the build knows it, "" for the module
+	 * itself. Literal requests for it can also name files of the program.
+	 */
+	const requireBase = (argument: ESTree.Node | undefined): string | undefined => {
+		if (argument?.type === "Literal" && typeof argument.value === "string")
+			return argument.value;
+		const own =
+			argument?.type === "Identifier"
+				? commonJS &&
+					argument.name === "__filename" &&
+					variableAt(parents, argument, "__filename") === undefined
+				: argument?.type === "MemberExpression" &&
+					argument.object.type === "MetaProperty" &&
+					argument.object.meta.name === "import" &&
+					["url", "filename"].includes(staticKey(argument) ?? "");
+		return own ? "" : undefined;
+	};
 	const followed = new Map<ESTree.Node, Set<string>>();
 	const pending: Array<{ node: ESTree.Node; value: LoaderValue }> = [];
 	/**
@@ -3683,9 +3717,24 @@ function collectLoaders({
 		for (const node of referencesTo(name, declaration)) pending.push({ node, value });
 	};
 	const handOn = (node: ESTree.Node, value: LoaderValue) => {
-		if (value.kind !== "process" && value.kind !== "global") onComputedLoad(node);
+		if (!["process", "global", "forwarder"].includes(value.kind)) onComputedLoad(node);
 	};
 	// A computed key rarely means `process` among everything the global object holds.
+	/**
+	 * The function around `node`, which hands on a loader or calls it with a computed
+	 * request, can load what its callers name, such as the `__require` of a bundler.
+	 */
+	const forward = (node: ESTree.Node, base: string) => {
+		const value: LoaderValue = { kind: "forwarder", base };
+		let inside = false;
+		for (let at = parents.get(node); at !== undefined; at = parents.get(at)) {
+			if (at.type === "FunctionDeclaration" && at.id)
+				return follow(at, at.id.name, value);
+			inside ||=
+				at.type === "FunctionExpression" || at.type === "ArrowFunctionExpression";
+			if (inside && at.type === "VariableDeclarator") return assign(at.id, value);
+		}
+	};
 	const computedKey = (node: ESTree.Node, value: LoaderValue) => {
 		if (value.kind !== "global") onComputedLoad(node);
 	};
@@ -3729,11 +3778,14 @@ function collectLoaders({
 			return onComputedLoad(node);
 		}
 		if (parent.type === "CallExpression" && parent.callee === node) {
-			if (value.kind === "factory")
-				return classify(parent, { kind: "require", base: sites.get(parent) });
-			if (value.kind === "require" || value.kind === "lookup") {
+			if (value.kind === "factory") {
+				const base = sites && requireBase(parent.arguments[0]);
+				if (base !== undefined) sites!.set(parent, base);
+				return classify(parent, { kind: "require", base });
+			}
+			if ("base" in value || value.kind === "lookup") {
 				const result =
-					value.kind === "require" ? load(parent, value.base) : lookup(parent);
+					value.kind === "lookup" ? lookup(parent) : load(parent, value.base);
 				if (result !== undefined) classify(parent, result);
 				return;
 			}
@@ -3773,6 +3825,7 @@ function collectLoaders({
 			}
 		}
 		handOn(node, value);
+		if (value.kind === "require" && value.base !== undefined) forward(node, value.base);
 	};
 
 	for (const { clause, name, value } of imported) follow(clause, name, value);
@@ -3809,42 +3862,6 @@ function collectLoaders({
 	for (const { node, value } of pending) classify(node, value);
 }
 
-/**
- * The module constants that hold a loader of a base known at build time: a literal or
- * `import.meta.url`. Their literal requests can also name files of the program.
- */
-function createdRequireSitesOf(
-	candidates: ReadonlyArray<ConstantDeclarator>,
-	scope: ReadonlyMap<string, ModuleBinding>,
-): Map<ESTree.CallExpression, string> {
-	const sites = new Map<ESTree.CallExpression, string>();
-	const createRequire = hostImportSlot("node:module", "createRequire");
-	for (const { init } of candidates) {
-		if (
-			init.type !== "CallExpression" ||
-			init.optional ||
-			init.callee.type !== "Identifier"
-		)
-			continue;
-		const binding = scope.get(init.callee.name);
-		if (binding?.kind !== "host" || binding.slot !== createRequire) continue;
-		const [argument] = init.arguments;
-		if (argument?.type === "Literal" && typeof argument.value === "string")
-			sites.set(init, argument.value);
-		else if (
-			argument?.type === "MemberExpression" &&
-			!argument.computed &&
-			argument.object.type === "MetaProperty" &&
-			argument.object.meta.name === "import" &&
-			argument.object.property.name === "meta" &&
-			argument.property.type === "Identifier" &&
-			argument.property.name === "url"
-		)
-			sites.set(init, "");
-	}
-	return sites;
-}
-
 function commonJSDeclarations(
 	program: ESTree.Program,
 	exportNames: ReadonlyArray<string>,
@@ -3856,26 +3873,41 @@ function commonJSDeclarations(
 } {
 	const requires = new Map<string, ESTree.StringLiteral>();
 	const resolves = new Map<string, ESTree.StringLiteral>();
-	walkSyntax(program, (node) => {
+	const ancestors: Array<ESTree.Node> = [];
+	/** Whether code inside the module binds the name. At its top level that is the wrapper's. */
+	const isShadowed = (node: ESTree.Identifier) => {
+		const parents = new Map<ESTree.Node, ESTree.Node>();
+		let child: ESTree.Node = node;
+		for (const parent of ancestors.toReversed()) {
+			if (parent === program) break;
+			parents.set(child, parent);
+			child = parent;
+		}
+		return bindingAt(parents, node, node.name) !== undefined;
+	};
+	const visit = (node: ESTree.Node) => {
 		if (node.type === "CallExpression") {
 			const { callee } = node;
 			const name = node.arguments[0];
 			if (name?.type === "Literal" && typeof name.value === "string") {
 				if (callee.type === "Identifier" && callee.name === "require") {
-					requires.set(name.value, name);
+					if (!isShadowed(callee)) requires.set(name.value, name);
 				} else if (
 					callee.type === "MemberExpression" &&
 					callee.object.type === "Identifier" &&
 					callee.object.name === "require" &&
 					(callee.computed
 						? callee.property.type === "Literal" && callee.property.value === "resolve"
-						: callee.property.type === "Identifier" && callee.property.name === "resolve")
+						: callee.property.type === "Identifier" &&
+							callee.property.name === "resolve") &&
+					!isShadowed(callee.object)
 				) {
 					resolves.set(name.value, name);
 				}
 			}
 		}
-	});
+	};
+	walkSyntax(program, visit, false, ancestors);
 	const identifier = (name: string): ESTree.Identifier => ({
 		type: "Identifier",
 		name,
@@ -9751,6 +9783,18 @@ class FamilyLowering {
 	}
 
 	#call(node: ESTree.CallExpression): number {
+		const result = this.#calledValue(node);
+		const base = this.#context.createdRequireSites.get(node);
+		if (base === undefined) return result;
+		const { builder } = this;
+		const position = this.#positionOf(node);
+		return this.#runtime("attachCreatedRequire", position, [
+			result,
+			builder.emit(Op.String, position, builder.propertyName(base)),
+		]);
+	}
+
+	#calledValue(node: ESTree.CallExpression): number {
 		const builder = this.builder;
 		const position = this.#positionOf(node);
 		const { callee } = node;
@@ -9869,14 +9913,7 @@ class FamilyLowering {
 		if (callee.type === "Super") return this.#constructSuper(node, node.arguments);
 		const value = this.#expression(callee);
 		if (node.optional) this.#skipNullish(value, position);
-		const result = this.#invoke(value, undefined, node.arguments, position, callee);
-		const base = this.#context.createdRequireSites.get(node);
-		return base === undefined
-			? result
-			: this.#runtime("attachCreatedRequire", position, [
-					result,
-					builder.emit(Op.String, position, builder.propertyName(base)),
-				]);
+		return this.#invoke(value, undefined, node.arguments, position, callee);
 	}
 
 	#directEval(

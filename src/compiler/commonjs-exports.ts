@@ -20,6 +20,11 @@ export function detectCommonJSExports(
 	}
 }
 
+/** Whether a CommonJS module that exports what it requires from `file` has the names in it. */
+export function forwardsNames(file: string): boolean {
+	return !/\.(?:m[jt]s|node)$/u.test(file);
+}
+
 /** The lexer and the TypeScript stripper reject source with a plain `Error` or a `SyntaxError`. */
 function isSyntaxRejection(error: unknown): boolean {
 	return (

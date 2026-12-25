@@ -30,12 +30,16 @@ it.each([true, false])(
 	300_000,
 );
 
-it("delivers a message after dynamically importing the native worker module", () => {
+it("runs a worker that a local constant names and that imports its host module dynamically", () => {
 	const main = path.join(outDir, "main.mjs");
 	writeFileSync(
 		main,
 		`import { Worker } from "node:worker_threads";
-const worker = new Worker(new URL("./child.mjs", import.meta.url));
+function start() {
+	const file = "./child.mjs";
+	return new Worker(new URL(file, import.meta.url));
+}
+const worker = start();
 const value = await new Promise((resolve, reject) => {
 	worker.once("message", resolve);
 	worker.once("error", reject);

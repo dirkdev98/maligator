@@ -156,7 +156,7 @@ export function watchBuilds(context: WatchContext, signal: AbortSignal) {
 		if (context.extraInputs?.().includes(file)) return true;
 		if (context.observedOnly && built) return false;
 		const name = path.basename(file);
-		return name === "package.json" || /\.m?[jt]s$/.test(name);
+		return name === "package.json" || /\.[cm]?[jt]s$/.test(name);
 	};
 
 	const request = (trigger: Trigger) => {
