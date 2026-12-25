@@ -256,14 +256,7 @@ console.log("done");
 			},
 		);
 		expect(built.status, built.stderr).toBe(0);
-		const binary = path.join(
-			space.root,
-			".cache",
-			"mal-build",
-			"production",
-			path.basename(space.root),
-		);
-		const result = spawnSync(binary, [], { encoding: "utf8" });
+		const result = spawnSync(built.stdout.trim(), [], { encoding: "utf8" });
 		expect(result.status, result.stderr).toBe(0);
 		return result.stdout;
 	}
