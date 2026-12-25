@@ -5129,7 +5129,10 @@ static __attribute__((no_sanitize("address", "thread"))) const MalNativeFrame *m
          slot += sizeof(uptr)) {
         const MalNativeFrame *record = (const MalNativeFrame *) slot;
         if (((uptr) record->desc & ~MAL_NATIVE_CONSTRUCTOR_FRAME) == (uptr) desc && record->frame == caller) {
+#if !__has_feature(address_sanitizer)
+            // ASan realigns the locals of every activation, which moves the record.
             desc->frame_offset = (i32) ((intptr_t) slot - (intptr_t) caller);
+#endif
             return record;
         }
     }
