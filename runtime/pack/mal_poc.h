@@ -1101,6 +1101,11 @@ MalValue mal_poc_iterator_step(MalVm *vm, MalValue record);
 MalValue mal_poc_iterator_skip(MalVm *vm, MalValue record);
 MalValue mal_poc_iterator_close(MalVm *vm, MalValue record);
 MalValue mal_poc_iterator_close_quietly(MalVm *vm, MalValue record);
+MalValue mal_poc_load_private(MalVm *vm, MalValue object, MalValue key);
+MalValue mal_poc_store_private(MalVm *vm, MalValue object, MalValue key, MalValue value);
+MalValue mal_poc_define_private(MalVm *vm, MalValue object, MalValue key, MalValue value);
+MalValue mal_poc_has_property(MalVm *vm, MalValue key, MalValue object);
+MalValue mal_poc_for_in_has(MalVm *vm, MalValue source, MalValue keys, MalValue key);
 MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, int32_t count);
 /* This helper lives in the optional assets installer so unrelated executables never link it. */
 bool mal_poc_prepare_assets(void);

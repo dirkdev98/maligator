@@ -335,7 +335,24 @@ export function run(mode, n) {
   const miss = new Proxy(box, {});
   return box.probeRead(box, n, mode === "miss" ? 0 : mode === "change" ? n / 2 : n, miss);
 }`,
-		runs: guarded("runtime.loadPrivate"),
+		runs: guarded("loadPrivate"),
+	},
+	{
+		name: "destructured objects and nothing to destructure",
+		source: `
+function probe(n, cut, object, nullish) {
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    try { const { value } = i < cut ? object : nullish[i % 2]; total += value; }
+    catch (error) { if (/^Cannot destructure property 'value' of/.test(error.message)) total--; }
+  }
+  return total;
+}
+export function run(mode, n) {
+  const cut = mode === "miss" ? 0 : mode === "change" ? n / 2 : n;
+  return probe(n, cut, { value: 3 }, [null, undefined]);
+}`,
+		runs: guarded("runtime.requireDestructurable"),
 	},
 ];
 

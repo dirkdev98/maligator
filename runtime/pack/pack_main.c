@@ -5137,7 +5137,7 @@ static MalValue mal_poc_has_private(MalVm *vm, MalValue object, MalValue key) {
 }
 
 /* The value of a private member, or undefined with a TypeError that `write` words when it is absent. */
-static MalValue mal_poc_load_private(MalVm *vm, MalValue object, MalValue key, bool write) {
+static MalValue mal_poc_private_member(MalVm *vm, MalValue object, MalValue key, bool write) {
     MalValue value;
     if (mal_value_is_object(object) &&
         mal_object_get_private(mal_value_to_object(object), mal_value_to_symbol(key), &value)) return value;
@@ -5153,9 +5153,34 @@ static MalValue mal_poc_load_private(MalVm *vm, MalValue object, MalValue key, b
     return MAL_VALUE_UNDEFINED;
 }
 
-static void mal_poc_store_private(MalVm *vm, MalValue object, MalValue key, MalValue value) {
-    (void) mal_poc_load_private(vm, object, key, true);
+MalValue mal_poc_load_private(MalVm *vm, MalValue object, MalValue key) {
+    MalValue value;
+    if (mal_vm_private_try_load(object, key, &value)) return value;
+    return mal_poc_private_member(vm, object, key, false);
+}
+
+MalValue mal_poc_store_private(MalVm *vm, MalValue object, MalValue key, MalValue value) {
+    if (mal_vm_private_try_store(object, key, value)) return MAL_VALUE_UNDEFINED;
+    (void) mal_poc_private_member(vm, object, key, true);
     if (vm->completion.kind != MAL_COMPLETION_THROW) mal_vm_op_store_private(vm, object, key, value);
+    return MAL_VALUE_UNDEFINED;
+}
+
+MalValue mal_poc_define_private(MalVm *vm, MalValue object, MalValue key, MalValue value) {
+    mal_poc_stress_effect(vm);
+    mal_vm_op_define_private(vm, object, key, value);
+    return MAL_VALUE_UNDEFINED;
+}
+
+MalValue mal_poc_has_property(MalVm *vm, MalValue key, MalValue object) {
+    mal_poc_stress_effect(vm);
+    return mal_vm_in_operator(vm, key, object);
+}
+
+MalValue mal_poc_for_in_has(MalVm *vm, MalValue source, MalValue keys, MalValue key) {
+    mal_poc_stress_effect(vm);
+    return mal_value_new_boolean(
+        mal_for_in_snapshot_holds(source, keys) || mal_for_in_has(vm, source, key));
 }
 
 void mal_poc_install_direct_eval(MalVm *vm, MalPocDirectEval eval) {
@@ -5331,21 +5356,6 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
     case MAL_POC_RUNTIME_PRIVATE_NAME:
         if (count != 0) abort();
         return mal_vm_op_create_private_name(vm);
-    case MAL_POC_RUNTIME_DEFINE_PRIVATE:
-        if (count != 3) abort();
-        mal_vm_op_define_private(vm, operands[0], operands[1], operands[2]);
-        return MAL_VALUE_UNDEFINED;
-    case MAL_POC_RUNTIME_LOAD_PRIVATE: {
-        if (count != 2) abort();
-        MalValue value;
-        if (mal_vm_private_try_load(operands[0], operands[1], &value)) return value;
-        return mal_poc_load_private(vm, operands[0], operands[1], false);
-    }
-    case MAL_POC_RUNTIME_STORE_PRIVATE:
-        if (count != 3) abort();
-        if (!mal_vm_private_try_store(operands[0], operands[1], operands[2]))
-            mal_poc_store_private(vm, operands[0], operands[1], operands[2]);
-        return MAL_VALUE_UNDEFINED;
     case MAL_POC_RUNTIME_HAS_PRIVATE:
         if (count != 2) abort();
         return mal_poc_has_private(vm, operands[0], operands[1]);
@@ -5405,7 +5415,7 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         return MAL_VALUE_UNDEFINED;
     case MAL_POC_RUNTIME_ASSIGN_PRIVATE_METHOD: {
         if (count != 3 || !mal_value_is_string(operands[2])) abort();
-        (void) mal_poc_load_private(vm, operands[0], operands[1], true);
+        (void) mal_poc_private_member(vm, operands[0], operands[1], true);
         if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
         mal_error_throw_type_words(vm, "Private method '%1' is not writable", operands[2], operands[2]);
         return MAL_VALUE_UNDEFINED;
@@ -5517,10 +5527,6 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
     case MAL_POC_RUNTIME_FOR_IN_KEYS:
         if (count != 1) abort();
         return mal_for_in_keys(vm, operands[0]);
-    case MAL_POC_RUNTIME_FOR_IN_HAS:
-        if (count != 3) abort();
-        return mal_value_new_boolean(mal_for_in_snapshot_holds(operands[0], operands[1]) ||
-            mal_for_in_has(vm, operands[0], operands[2]));
     case MAL_POC_RUNTIME_TEMPLATE_OBJECT:
         if (count != 2 || !mal_value_is_array_object(operands[0]) ||
                 !mal_value_is_array_object(operands[1])) abort();
@@ -5547,9 +5553,6 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
     case MAL_POC_RUNTIME_IMPORT_META:
         if (count != 2 && count != 5) abort();
         return mal_poc_import_meta(vm, operands, count);
-    case MAL_POC_RUNTIME_HAS_PROPERTY:
-        if (count != 2) abort();
-        return mal_vm_in_operator(vm, operands[0], operands[1]);
     case MAL_POC_RUNTIME_DELETE_PROPERTY:
         if (count != 3) abort();
         return mal_vm_op_delete_property(vm, operands[0], operands[1], operands[2] == MAL_VALUE_TRUE);
@@ -5679,7 +5682,7 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
     case MAL_POC_RUNTIME_PRIVATE_ACCESSOR_SET: {
         bool setter = function == MAL_POC_RUNTIME_PRIVATE_ACCESSOR_SET;
         if (count != (setter ? 3 : 2)) abort();
-        MalValue record = mal_poc_load_private(vm, operands[0], operands[1], setter);
+        MalValue record = mal_poc_private_member(vm, operands[0], operands[1], setter);
         if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
         MalValue method, name;
         if (!mal_value_is_array_object(record) ||

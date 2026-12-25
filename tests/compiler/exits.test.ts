@@ -922,7 +922,7 @@ console.log(new Box().read(() => {}, sum({}), sum([])))
 	/** How many private reads of the method call the runtime without looking themselves. */
 	const unguarded = (reads: number, body?: string) =>
 		arm64Exits(method(reads, body)).filter(
-			({ helper, outOfLine }) => helper === HELPERS.runtime && !outOfLine,
+			({ helper, outOfLine }) => helper === HELPERS.loadPrivate && !outOfLine,
 		).length;
 
 	test("add no more code than the share of the function they are in", () => {
@@ -973,7 +973,7 @@ new Box().read(() => {})
 			revisits,
 		).get("<module>/<read>")!;
 		return arm64Exits(object)
-			.filter(({ helper, goesBack }) => helper === HELPERS.runtime && !goesBack)
+			.filter(({ helper, goesBack }) => helper === HELPERS.loadPrivate && !goesBack)
 			.map(({ position }) => names.indexOf(/#f\d+/.exec(sourceAt(position!))![0]))
 			.sort((a, b) => a - b);
 	};

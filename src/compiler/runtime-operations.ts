@@ -120,6 +120,21 @@ function direct(by: keyof typeof HELPERS, returns: ResultRule): Paths {
 	return [{ ...ANYTHING, by, passes: "arguments", returns }];
 }
 
+/** Creating an error runs no code of the program. */
+const RAISES = Effect.throws | Effect.collects;
+
+/**
+ * An access of a private field. Neither a proxy nor an accessor answers for one, so it
+ * runs no code of the program.
+ */
+function privateField(
+	by: keyof typeof HELPERS,
+	returns: ResultRule,
+	effect: number,
+): Paths {
+	return [{ ...ANYTHING, by, passes: "arguments", returns, effects: RAISES | effect }];
+}
+
 /** Machine code that answers the common case itself. */
 function inline(
 	when: string,
@@ -164,7 +179,7 @@ const UNINITIALIZED: OperationPath = {
 	when: "the binding is uninitialized",
 	engine: "native",
 	returns: 0,
-	effects: Effect.throws | Effect.collects,
+	effects: RAISES,
 	exception: "always",
 	polls: false,
 };
@@ -254,7 +269,10 @@ const OPERATIONS = [
 	{
 		name: "requireDestructurable",
 		operands: exactly(3),
-		paths: dispatched(Type.undefined),
+		paths: [
+			inline("the value is neither undefined nor null", Type.undefined, 0),
+			{ ...DISPATCHER, returns: Type.undefined, effects: RAISES },
+		],
 	},
 	/**
 	 * CopyDataProperties into a new object, for a rest property: the source, then
@@ -291,13 +309,24 @@ const OPERATIONS = [
 		paths: dispatched(Type.object | Type.null),
 	},
 	{ name: "privateName", operands: exactly(0), paths: dispatched(Type.symbol) },
-	{ name: "definePrivate", operands: exactly(3), paths: dispatched(Type.undefined) },
+	{
+		name: "definePrivate",
+		operands: exactly(3),
+		paths: privateField("definePrivate", Type.undefined, Effect.writes),
+	},
 	{
 		name: "loadPrivate",
 		operands: exactly(2),
-		paths: [inline("the object has a slot for the name", ANY), ...dispatched(ANY)],
+		paths: [
+			inline("the object has a slot for the name", ANY),
+			...privateField("loadPrivate", ANY, Effect.reads),
+		],
 	},
-	{ name: "storePrivate", operands: exactly(3), paths: dispatched(Type.undefined) },
+	{
+		name: "storePrivate",
+		operands: exactly(3),
+		paths: privateField("storePrivate", Type.undefined, Effect.writes),
+	},
 	{ name: "hasPrivate", operands: exactly(2), paths: dispatched(Type.boolean) },
 	{
 		name: "newContext",
@@ -409,7 +438,11 @@ const OPERATIONS = [
 	},
 	{ name: "assignConstant", operands: exactly(0), paths: dispatched(Type.undefined) },
 	{ name: "bindThis", operands: exactly(3), paths: dispatched(Type.undefined) },
-	{ name: "hasProperty", operands: exactly(2), paths: dispatched(Type.boolean) },
+	{
+		name: "hasProperty",
+		operands: exactly(2),
+		paths: direct("hasProperty", Type.boolean),
+	},
 	{ name: "deleteProperty", operands: exactly(3), paths: dispatched(Type.boolean) },
 	{ name: "deleteSuper", operands: exactly(0), paths: dispatched(Type.undefined) },
 	{ name: "globalObject", operands: exactly(0), paths: dispatched(Type.object) },
@@ -417,7 +450,7 @@ const OPERATIONS = [
 	{ name: "stringCodeUnits", operands: exactly(1), paths: dispatched(Type.string) },
 	{ name: "regexpLiteral", operands: exactly(2), paths: dispatched(Type.object) },
 	{ name: "forInKeys", operands: exactly(1), paths: dispatched(Type.object) },
-	{ name: "forInHas", operands: exactly(3), paths: dispatched(Type.boolean) },
+	{ name: "forInHas", operands: exactly(3), paths: direct("forInHas", Type.boolean) },
 	{ name: "templateObject", operands: exactly(2), paths: dispatched(Type.object) },
 	{
 		name: "importMeta",

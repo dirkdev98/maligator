@@ -4463,6 +4463,21 @@ function encode<Relocation>(
 						return;
 					}
 				}
+				if (name === "requireDestructurable") {
+					const nullish = asm.label();
+					const done = asm.label();
+					const from = readBoxed(ir.operands[b]!, T0);
+					asm.constant64(TAG, Value.null);
+					asm.sub64(T1, from, TAG);
+					asm.branch64Immediate("ls", T1, 1, nullish);
+					asm.bind(done);
+					later(() => {
+						asm.bind(nullish);
+						callRuntime(index, a, b, c);
+						asm.jump(done);
+					});
+					return;
+				}
 				if (name === "loadPrivate" && takesGuard(index)) {
 					const miss = asm.label();
 					const done = asm.label();

@@ -155,6 +155,11 @@ const HELPER_EXITS: ReadonlyMap<string, Exit> = new Map([
 	[HELPERS.openIterator, { ...ANYTHING, returns: Type.undefined }],
 	[HELPERS.iteratorClose, { ...ANYTHING, returns: Type.undefined }],
 	[HELPERS.iteratorCloseQuietly, { ...ANYTHING, returns: Type.undefined }],
+	[HELPERS.loadPrivate, CREATES],
+	[HELPERS.storePrivate, { ...CREATES, returns: Type.undefined }],
+	[HELPERS.definePrivate, { ...CREATES, returns: Type.undefined }],
+	[HELPERS.hasProperty, { ...ANYTHING, returns: Type.boolean }],
+	[HELPERS.forInHas, { ...ANYTHING, returns: Type.boolean }],
 	[HELPERS.assetHandle, { ...ANYTHING, returns: Type.object }],
 ]);
 
