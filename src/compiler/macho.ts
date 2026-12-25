@@ -74,6 +74,7 @@ export interface WrittenObject {
 }
 
 const align = (value: number, to: number) => Math.ceil(value / to) * to;
+const encoder = new TextEncoder();
 
 /** Encodes `major.minor.patch` as the Mach-O `xxxx.yy.zz` nibble form. */
 export function encodeVersion(version: string): number {
@@ -116,16 +117,14 @@ export function writeObject(spec: ObjectSpec): WrittenObject {
 		.sort(compare);
 	const names = [...defined.map((symbol) => symbol.name), ...undefinedNames];
 	const symbolIndex = new Map(names.map((name, index) => [name, index]));
-	const encoder = new TextEncoder();
-	const encodedNames = names.map((name) => encoder.encode(name));
 	const stringIndex: Array<number> = [];
 	let stringLength = 1;
-	for (const name of encodedNames) {
+	for (const name of names) {
 		stringIndex.push(stringLength);
 		stringLength += name.length + 1;
 	}
-	const strings = new Uint8Array(stringLength);
-	encodedNames.forEach((name, index) => strings.set(name, stringIndex[index]));
+	const strings = encoder.encode(["", ...names, ""].join("\0"));
+	if (strings.length !== stringLength) throw new Error("a symbol name is not ASCII");
 
 	const segmentCommandSize = 72 + 80 * sections.length;
 	const commandsSize = segmentCommandSize + 24 + 24 + 80;
@@ -153,8 +152,11 @@ export function writeObject(spec: ObjectSpec): WrittenObject {
 		for (let index = 0; index < values.length; index++)
 			view.setUint32(at + index * 4, values[index]!, true);
 	};
-	const u64 = (at: number, value: number) => view.setBigUint64(at, BigInt(value), true);
-	const name16 = (at: number, text: string) => bytes.set(encoder.encode(text), at);
+	const u64 = (at: number, value: number) => u32(at, value, value / 2 ** 32);
+	const name16 = (at: number, text: string) => {
+		for (let index = 0; index < text.length; index++)
+			bytes[at + index] = text.charCodeAt(index);
+	};
 
 	u32(
 		0,

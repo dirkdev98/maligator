@@ -214,14 +214,28 @@ const encoder = new TextEncoder();
 
 function escapeSymbolPart(text: string): string {
 	let out = "";
-	for (const byte of encoder.encode(text)) {
-		const isAlphanumeric =
-			(byte >= 0x30 && byte <= 0x39) ||
-			(byte >= 0x41 && byte <= 0x5a) ||
-			(byte >= 0x61 && byte <= 0x7a);
-		if (isAlphanumeric) out += String.fromCharCode(byte);
-		else if (byte === 0x5f) out += "__";
-		else out += `_${byte.toString(16).padStart(2, "0")}`;
+	let start = 0;
+	for (let at = 0; at < text.length; at++) {
+		const code = text.charCodeAt(at);
+		if (
+			(code >= 0x30 && code <= 0x39) ||
+			(code >= 0x41 && code <= 0x5a) ||
+			(code >= 0x61 && code <= 0x7a)
+		)
+			continue;
+		out += text.slice(start, at);
+		if (code === 0x5f) out += "__";
+		else if (code < 0x80) out += escapedByte(code);
+		else {
+			const character = String.fromCodePoint(text.codePointAt(at)!);
+			for (const byte of encoder.encode(character)) out += escapedByte(byte);
+			at += character.length - 1;
+		}
+		start = at + 1;
 	}
-	return out;
+	return start === 0 ? text : out + text.slice(start);
+}
+
+function escapedByte(byte: number): string {
+	return `_${byte.toString(16).padStart(2, "0")}`;
 }
