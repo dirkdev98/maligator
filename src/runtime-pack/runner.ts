@@ -16,7 +16,7 @@ import { touchCacheEntry } from "../cache-management.ts";
 import { maligatorCacheDirectory } from "../cache-root.ts";
 import { HELPERS, Value } from "../compiler/abi.ts";
 import { ENTRY_SYMBOL } from "../compiler/graph.ts";
-import { Op } from "../compiler/ir.ts";
+import { Op, OPERAND_SHAPE, OperandColumn } from "../compiler/ir.ts";
 import { NODE_HOST_MODULES } from "../compiler/node-host.ts";
 import {
 	portableImageHeader,
@@ -331,6 +331,9 @@ export function operationsHeader(
 		lines.push(
 			`#define MAL_OP_${name.replace(/([a-z])([A-Z])/g, "$1_$2").toUpperCase()} ${code}`,
 		);
+	for (const [name, bit] of Object.entries(OperandColumn))
+		lines.push(`#define MAL_OPERAND_${name.toUpperCase()} ${bit}`);
+	lines.push(`#define MAL_RUNNER_OPERAND_SHAPES { ${OPERAND_SHAPE.join(", ")} }`);
 	for (const [name, code] of Object.entries(PortableRoot))
 		lines.push(
 			`#define MAL_ROOT_${name.replace(/([a-z])([A-Z])/g, "$1_$2").toUpperCase()} ${code}`,

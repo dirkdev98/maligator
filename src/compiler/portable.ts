@@ -13,9 +13,12 @@ import {
 } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { liveness, RegClass } from "./liveness.ts";
+import type { Liveness } from "./liveness.ts";
 import { definitionRow, planFamily } from "./plan.ts";
 import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
+import { assignSlots } from "./regalloc.ts";
+import type { FrameSlots } from "./regalloc.ts";
 import { frameInputRoots, liveRootCandidates, exactRootCandidates } from "./root-map.ts";
 import { sourceFile } from "./source.ts";
 import type { AnalyzedModule } from "./source.ts";
@@ -39,10 +42,10 @@ import type { AnalyzedModule } from "./source.ts";
  *             u32 installer count, installer names (strings), family records
  *     record  u32 byte length of the record, u32 kind (0 module body, 1 function,
  *             2 closure), u32 parameters, u32 capture slots, u32 operations,
- *             u32 blocks, u32 operand entries, u32 numbers, u32 callees,
+ *             u32 blocks, u32 slots, u32 operand entries, u32 numbers, u32 callees,
  *             u32 closures, u32 names, u32 literals, string symbol,
  *             string reported, bytes definition, u8 op[], i32 a[], i32 b[], i32 c[],
- *             i32 position[], i32 blockStart[blocks + 1], i32 operands[],
+ *             i32 position[], i32 slot[], i32 blockStart[blocks + 1], i32 operands[],
  *             f64 numbers[], string callees[], string closures[], string names[],
  *             literals[]: u32 entries, then u32 kind and string name per entry
  *             for precise families: one root row per operation (u32 count, u32 roots[])
@@ -61,12 +64,18 @@ import type { AnalyzedModule } from "./source.ts";
  * table row each operation reports, or zero. The source root is
  * `MalPocLaunch.source_root`.
  *
+ * `slot` is the word of the frame that holds an operation's value, below `slots`, or -1
+ * when it gives none. Values that are never live together share a word, so a frame's size
+ * follows from how many values are live at once and not from the size of the body. Each
+ * different constant keeps a word, which the frame starts with. The words a root row
+ * names above the slots are the inputs of `PortableRoot`.
+ *
  * Callees and closures are symbols, which the runner resolves against the image's
  * families when it loads it, so a record stays valid wherever an edit moves the
  * families around it. `reported` is the function a private entry's frames name, and
  * empty for every other family, whose frames name itself. The entry is the family whose symbol is `ENTRY_SYMBOL`.
  */
-export const PORTABLE_IMAGE_VERSION = 81;
+export const PORTABLE_IMAGE_VERSION = 82;
 
 const IMAGE_MAGIC = "MALIMAGE";
 
@@ -76,7 +85,7 @@ export const PortableEngineFlag = {
 	assets: 4,
 } as const;
 
-/** Implicit operation inputs follow the SSA values and precede the region words. */
+/** Implicit operation inputs follow the slots of a frame and precede the region words. */
 export const PortableRoot = {
 	arguments: 0,
 	captures: 1,
@@ -188,6 +197,14 @@ export function emitPortableFamily(
 		}
 	}
 
+	const located = Uint8Array.from(op, (code) =>
+		definesValue(code) && !isConstant(code) ? RegClass.general : RegClass.none,
+	);
+	const analysis = FamilyAnalysis.begin(ir, "portable");
+	const live = liveness(ir, analysis, located, undefined);
+	analysis.finish();
+	const frame = frameSlots(ir, located, live);
+
 	const out = new Writer();
 	out.u32(0);
 	out.u32(FAMILY_KINDS[ir.kind]);
@@ -195,6 +212,7 @@ export function emitPortableFamily(
 	out.u32(inputs.layout.length);
 	out.u32(ir.length);
 	out.u32(ir.blocks);
+	out.u32(frame.count);
 	out.u32(ir.operands.length);
 	out.u32(ir.constants.length);
 	out.u32(called.entries.length);
@@ -240,6 +258,7 @@ export function emitPortableFamily(
 	out.i32s(b);
 	out.i32s(c);
 	out.i32s(rows);
+	out.i32s(frame.of);
 	out.i32s(ir.blockStart.subarray(0, ir.blocks + 1));
 	out.i32s(ir.operands);
 	for (const value of ir.constants) out.f64(value);
@@ -254,7 +273,7 @@ export function emitPortableFamily(
 			out.string(property.name);
 		}
 	}
-	if (preciseRoots) writePortableRoots(out, ir);
+	if (preciseRoots) writePortableRoots(out, ir, located, live, frame);
 	const record = out.finish();
 	new DataView(record.buffer).setUint32(0, record.length, true);
 	lap("encode");
@@ -270,43 +289,71 @@ export function emitPortableFamily(
 	};
 }
 
-function writePortableRoots(out: Writer, ir: FamilyIr): void {
-	const located = Uint8Array.from(ir.op.subarray(0, ir.length), (op) =>
-		definesValue(op) ? RegClass.general : RegClass.none,
+/** Whether an operation gives the same primitive whenever it runs. */
+function isConstant(op: number): boolean {
+	return op === Op.Number || op === Op.Boolean || op === Op.Null || op === Op.Undefined;
+}
+
+/** What tells one constant from another in a map, which holds -0 and 0 for the same number. */
+function constantKey(ir: FamilyIr, index: number): number | string {
+	if (ir.op[index] !== Op.Number) return `${ir.op[index]} ${ir.a[index]}`;
+	const value = ir.constants[ir.a[index]!]!;
+	return Object.is(value, -0) ? "-0" : value;
+}
+
+/** The slots of the `located` values, followed by one for each different constant. */
+function frameSlots(ir: FamilyIr, located: Uint8Array, live: Liveness): FrameSlots {
+	const { count, of } = assignSlots(
+		live,
+		(value) => located[value] !== RegClass.none,
+		[],
 	);
+	const constants = new Map<number | string, number>();
+	for (let index = 0; index < ir.length; index++) {
+		if (!isConstant(ir.op[index]!)) continue;
+		const key = constantKey(ir, index);
+		let slot = constants.get(key);
+		if (slot === undefined) constants.set(key, (slot = count + constants.size));
+		of[index] = slot;
+	}
+	return { count: count + constants.size, of };
+}
+
+function writePortableRoots(
+	out: Writer,
+	ir: FamilyIr,
+	located: Uint8Array,
+	live: Liveness,
+	slots: FrameSlots,
+): void {
 	const reads = Array.from({ length: ir.length }, (_, index) => 2 * index);
-	const analysis = FamilyAnalysis.begin(ir, "portable");
-	const live = liveness(ir, analysis, located, undefined);
-	analysis.finish();
 	const rows = exactRootCandidates(ir, located, liveRootCandidates(live, reads));
 	const regions = new Map<number, number>();
-	let elements = ir.length + PortableRoot.elements;
+	// `frameInputRoots` counts the words of a region in bytes.
+	const elements = slots.count + PortableRoot.elements;
+	let words = 0;
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index];
 		if (op !== Op.Destructure && op !== Op.Resume) continue;
-		regions.set(index, elements);
-		const count = op === Op.Resume ? ir.a[index]! : ir.c[index]!;
-		elements += 8 * count;
+		regions.set(index, elements + 8 * words);
+		words += op === Op.Resume ? ir.a[index]! : ir.c[index]!;
 	}
 	const aux = frameInputRoots(ir, new Set(reads), {
-		args: ir.length + PortableRoot.arguments,
-		env: ir.length + PortableRoot.captures,
-		thisValue: ir.length + PortableRoot.thisValue,
-		newTarget: ir.length + PortableRoot.newTarget,
-		callee: ir.length + PortableRoot.callee,
-		entryState: ir.length + PortableRoot.entryState,
+		args: slots.count + PortableRoot.arguments,
+		env: slots.count + PortableRoot.captures,
+		thisValue: slots.count + PortableRoot.thisValue,
+		newTarget: slots.count + PortableRoot.newTarget,
+		callee: slots.count + PortableRoot.callee,
+		entryState: slots.count + PortableRoot.entryState,
 		region: (producer) => regions.get(producer)!,
 	});
 	for (const read of reads) {
-		const roots = [...rows.get(read)!, ...aux.get(read)!].map((id) =>
-			id < ir.length + PortableRoot.elements
-				? id
-				: ir.length +
-					PortableRoot.elements +
-					(id - ir.length - PortableRoot.elements) / 8,
-		);
-		out.u32(roots.length);
-		for (const root of roots) out.u32(root);
+		const values = rows.get(read)!;
+		const inputs = aux.get(read)!;
+		out.u32(values.length + inputs.size);
+		for (const value of values) out.u32(slots.of[value]!);
+		for (const root of inputs)
+			out.u32(root < elements ? root : elements + (root - elements) / 8);
 	}
 }
 

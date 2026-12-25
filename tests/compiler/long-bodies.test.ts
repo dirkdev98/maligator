@@ -76,6 +76,13 @@ ${joins(STATEMENTS)}
 }
 main(Number(process.argv[2] ?? 5))
 `,
+	"a function that calls itself hundreds of times": `function main(n, depth) {
+  let x = n
+${joins(STATEMENTS)}
+  return depth === 0 ? x : x + main(n + 1, depth - 1)
+}
+console.log(main(Number(process.argv[2] ?? 5), 400))
+`,
 	"a function reading a parameter that no immediate counts to": `function last(${Array.from(
 		{ length: STATEMENTS + 1 },
 		(_, index) => `p${index}`,

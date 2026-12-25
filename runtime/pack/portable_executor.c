@@ -93,9 +93,12 @@ typedef struct Operation {
     bool sequential;
     /* GetElement: whether its key is a string the registration keeps. */
     bool registered_key;
-    /* The value it gives. */
-    int32_t index;
-    /* A jump, branch or check names blocks here until `lay_out_code` replaces them by code. */
+    /* The word of the frame its result goes to. */
+    int32_t slot;
+    /*
+     * While the image loads, its operands name values and a jump, branch or check names
+     * blocks. `lay_out_code` replaces them by slots and by code.
+     */
     int32_t a;
     int32_t b;
     int32_t c;
@@ -127,7 +130,7 @@ typedef struct Operation {
          * Element and Restore: the one it reads, or -1 for a field the call it names returned.
          */
         int32_t element;
-        /* Jump: the first parameter of its target. */
+        /* Jump: where the slots of its target's parameters are in the family's operands. */
         int32_t parameters;
         /* Runtime: the constant slot a context operation accesses, or -1. */
         int32_t context_slot;
@@ -159,6 +162,8 @@ struct Family {
     Definition *definition;
     uint32_t length;
     uint32_t blocks;
+    /* The words of a frame that hold values, which values share as the compiler assigned them. */
+    uint32_t slots;
     /* The operations by value, and each block's first, which only loading reads. */
     Operation *operations;
     int32_t *block_start;
@@ -166,9 +171,11 @@ struct Family {
     const Operation *code;
     int32_t *block_code;
     int32_t *handlers;
-    /* What a frame's values start as: the constants, and undefined for the others. */
+    /* What a frame's slots start as: the constants, and undefined for the others. */
     MalValue *initial;
+    /* The slots of every operand list, followed by those of each block's parameters. */
     int32_t *operands;
+    uint32_t operand_count;
     /* Elements all its Destructure and Resume operations produce. */
     int32_t elements;
     /* The longest operand list one operation passes on. */
@@ -317,6 +324,8 @@ static bool list_in_range(const Family *family, int32_t start, int32_t count, ui
     return true;
 }
 
+static const uint8_t operand_shapes[] = MAL_RUNNER_OPERAND_SHAPES;
+
 static uint32_t phi_count(const Family *family, int32_t block) {
     uint32_t count = 0;
     for (int32_t index = family->block_start[block];
@@ -327,8 +336,7 @@ static uint32_t phi_count(const Family *family, int32_t block) {
 
 /* A capture vector operand: a `Captures`, or a loop's per-iteration vector through its phi. */
 static bool is_vector(const Family *family, int32_t value) {
-    return in_range(value, family->length) &&
-           (family->operations[value].op == MAL_OP_CAPTURES || family->operations[value].op == MAL_OP_PHI);
+    return family->operations[value].op == MAL_OP_CAPTURES || family->operations[value].op == MAL_OP_PHI;
 }
 
 static bool is_terminator(uint8_t op) {
@@ -346,6 +354,12 @@ static const char *prepare_operation(
     int32_t b = operation->b;
     int32_t c = operation->c;
     uint32_t length = family->length;
+    if (operation->op >= sizeof operand_shapes) return "an operation is unknown to this runner";
+    const uint8_t shape = operand_shapes[operation->op];
+    if (((shape & MAL_OPERAND_A) && !in_range(a, length)) || ((shape & MAL_OPERAND_B) && !in_range(b, length)) ||
+        ((shape & MAL_OPERAND_C) && !in_range(c, length)))
+        return "an operand is out of range";
+    if ((shape & MAL_OPERAND_LIST) && !list_in_range(family, b, c, operands)) return "an operand list is out of range";
     switch (operation->op) {
     case MAL_OP_PARAM:
         return a >= 0 ? nullptr : "a parameter index is negative";
@@ -355,16 +369,6 @@ static const char *prepare_operation(
     case MAL_OP_EXCEPTION:
     case MAL_OP_CAPTURES:
     case MAL_OP_THIS:
-        return nullptr;
-    case MAL_OP_NUMBER: {
-        if (!in_range(a, number_count)) return "a number is out of range";
-        double value;
-        memcpy(&value, numbers + (size_t) a * sizeof value, sizeof value);
-        operation->number = box_number(value);
-        return nullptr;
-    }
-    case MAL_OP_BOOLEAN:
-        return a == 0 || a == 1 ? nullptr : "a boolean is neither 0 nor 1";
     case MAL_OP_ADD:
     case MAL_OP_SUB:
     case MAL_OP_MUL:
@@ -386,27 +390,10 @@ static const char *prepare_operation(
     case MAL_OP_STRICT_EQ:
     case MAL_OP_STRICT_NE:
     case MAL_OP_GET_ELEMENT:
-    case MAL_OP_PROPERTY_KEY:
-    case MAL_OP_CODE_UNIT:
-        return in_range(a, length) && in_range(b, length) ? nullptr : "an operand is out of range";
-    case MAL_OP_UNIT_ELEMENT:
-        return in_range(a, length) && in_range(b, length) && in_range(c, length) &&
-                       family->operations[c].op == MAL_OP_CODE_UNIT
-                   ? nullptr
-                   : "an element reads no code unit";
-    case MAL_OP_UNIT_EQ:
-    case MAL_OP_UNIT_NE:
-        return in_range(a, length) && family->operations[a].op == MAL_OP_CODE_UNIT && in_range(b, length) &&
-                       c >= 0 && c <= 0xFFFF
-                   ? nullptr
-                   : "a code unit comparison is out of range";
     case MAL_OP_SET_ELEMENT:
     case MAL_OP_SET_ELEMENT_SLOPPY:
-        return in_range(a, length) && in_range(b, length) && in_range(c, length)
-                   ? nullptr
-                   : "an operand is out of range";
-    case MAL_OP_TO_NUMBER:
-        return in_range(a, length) && (b == 0 || b == 1) ? nullptr : "invalid numeric conversion";
+    case MAL_OP_PROPERTY_KEY:
+    case MAL_OP_CODE_UNIT:
     case MAL_OP_NEG:
     case MAL_OP_NOT:
     case MAL_OP_BIT_NOT:
@@ -415,11 +402,28 @@ static const char *prepare_operation(
     case MAL_OP_TO_STRING:
     case MAL_OP_IS_EMPTY:
     case MAL_OP_IS_NULLISH:
-        return in_range(a, length) ? nullptr : "an operand is out of range";
+        return nullptr;
+    case MAL_OP_NUMBER: {
+        if (!in_range(a, number_count)) return "a number is out of range";
+        double value;
+        memcpy(&value, numbers + (size_t) a * sizeof value, sizeof value);
+        operation->number = box_number(value);
+        return nullptr;
+    }
+    case MAL_OP_BOOLEAN:
+        return a == 0 || a == 1 ? nullptr : "a boolean is neither 0 nor 1";
+    case MAL_OP_UNIT_ELEMENT:
+        return family->operations[c].op == MAL_OP_CODE_UNIT ? nullptr : "an element reads no code unit";
+    case MAL_OP_UNIT_EQ:
+    case MAL_OP_UNIT_NE:
+        return family->operations[a].op == MAL_OP_CODE_UNIT && c >= 0 && c <= 0xFFFF
+                   ? nullptr
+                   : "a code unit comparison is out of range";
+    case MAL_OP_TO_NUMBER:
+        return b == 0 || b == 1 ? nullptr : "invalid numeric conversion";
     case MAL_OP_RETURN:
-        if (!list_in_range(family, b, c, operands)) return "a returned field is out of range";
         if (c > family->further_fields) family->further_fields = c;
-        return in_range(a, length) ? nullptr : "an operand is out of range";
+        return nullptr;
     case MAL_OP_STRING:
         if (!in_range(a, name_count)) return "a string is out of range";
         operation->name = new_name(family->arena, names[a].bytes, names[a].length);
@@ -431,17 +435,17 @@ static const char *prepare_operation(
     case MAL_OP_FUNCTION_VALUE:
         return in_range(a, callee_count) ? nullptr : "a function value is out of range";
     case MAL_OP_DESTRUCTURE:
-        if (!in_range(a, length) || c < 0 || c > INT32_MAX - family->elements) return "a destructuring is out of range";
+        if (c < 0 || c > INT32_MAX - family->elements) return "a destructuring is out of range";
         operation->element = family->elements;
         family->elements += c;
         return nullptr;
     case MAL_OP_ELEMENT:
         // Linking checks a field against what the callee returns.
-        if (in_range(a, length) && family->operations[a].op == MAL_OP_CALL && a < index && b >= 1) {
+        if (family->operations[a].op == MAL_OP_CALL && a < index && b >= 1) {
             operation->element = -1;
             return nullptr;
         }
-        if (!in_range(a, length) || family->operations[a].op != MAL_OP_DESTRUCTURE || a >= index ||
+        if (family->operations[a].op != MAL_OP_DESTRUCTURE || a >= index ||
             !in_range(b, (uint32_t) family->operations[a].c))
             return "an element reads no earlier destructuring";
         operation->element = family->operations[a].element + b;
@@ -449,16 +453,13 @@ static const char *prepare_operation(
     case MAL_OP_GLOBAL:
     case MAL_OP_SET_GLOBAL:
         if (!in_range(a, name_count)) return "a name is out of range";
-        if ((b != 0 && b != 1) || (operation->op == MAL_OP_SET_GLOBAL && !in_range(c, length)))
-            return "a global access is out of range";
+        if (b != 0 && b != 1) return "a global access is out of range";
         operation->name = new_name(family->arena, names[a].bytes, names[a].length);
         return operation->name != nullptr ? nullptr : "out of memory";
     case MAL_OP_GET_NAMED:
     case MAL_OP_SET_NAMED:
     case MAL_OP_SET_NAMED_SLOPPY:
-        if (!in_range(a, length) || !in_range(b, name_count) ||
-            (operation->op != MAL_OP_GET_NAMED && !in_range(c, length)))
-            return "a property access is out of range";
+        if (!in_range(b, name_count)) return "a name is out of range";
         operation->name = new_name(family->arena, names[b].bytes, names[b].length);
         return operation->name != nullptr ? nullptr : "out of memory";
     case MAL_OP_CALL:
@@ -471,12 +472,9 @@ static const char *prepare_operation(
     case MAL_OP_MODULE_INITIALIZE:
     case MAL_OP_MODULE_ASSIGN:
     case MAL_OP_RUNTIME:
-        if (!list_in_range(family, b, c, operands)) return "an operand list is out of range";
         if (c > family->widest) family->widest = c;
         break;
     case MAL_OP_BRANCH:
-        if (!in_range(a, length)) return "a branch condition is out of range";
-        [[fallthrough]];
     case MAL_OP_CHECK:
         return in_range(b, family->blocks) && in_range(c, family->blocks) &&
                        phi_count(family, b) == 0 && phi_count(family, c) == 0
@@ -494,8 +492,7 @@ static const char *prepare_operation(
         if ((uint32_t) a >= family->capture_reads) family->capture_reads = (uint32_t) a + 1;
         return nullptr;
     case MAL_OP_CAPTURE_STORE:
-        return a >= -1 && (a < 0 || (uint32_t) a < family->capture_slots) && in_range(b, length) &&
-                       is_vector(family, c)
+        return a >= -1 && (a < 0 || (uint32_t) a < family->capture_slots) && is_vector(family, c)
                    ? nullptr
                    : "a capture store is out of range";
     case MAL_OP_RESUMING:
@@ -518,7 +515,6 @@ static const char *prepare_operation(
     case MAL_OP_SUSPEND:
         if (family->resume < 0 || a < 0 || c < 2 || c - 2 > family->operations[family->resume].a || c > INT32_MAX - MAL_POC_AWAIT_OPERANDS)
             return "a suspension does not fit its family's slots";
-        if (!list_in_range(family, b, c, operands)) return "an operand list is out of range";
         if (c + MAL_POC_AWAIT_OPERANDS > family->widest) family->widest = c + MAL_POC_AWAIT_OPERANDS;
         return nullptr;
     default:
@@ -537,10 +533,8 @@ static const char *prepare_operation(
         operation->name = new_name(family->arena, names[a].bytes, names[a].length);
         operation->math = new_name(family->arena, math->bytes, math->length);
         return operation->name != nullptr && operation->math != nullptr ? nullptr : "out of memory";
-    case MAL_OP_CALL_VALUE:
-        return in_range(a, length) ? nullptr : "a callee is out of range";
     case MAL_OP_CALL_METHOD:
-        return in_range(a, length) && c >= 1 ? nullptr : "a method call has no receiver";
+        return c >= 1 ? nullptr : "a method call has no receiver";
     case MAL_OP_MODULE_INITIALIZE:
     case MAL_OP_MODULE_ASSIGN:
         return in_range(a, callee_count) && c == (operation->op == MAL_OP_MODULE_ASSIGN ? 3 : 2)
@@ -552,14 +546,8 @@ static const char *prepare_operation(
                    ? nullptr : "a runtime operation has the wrong number of operands";
     }
     case MAL_OP_JUMP:
-        if (!in_range(a, family->blocks) || phi_count(family, a) != (uint32_t) c)
-            return "a jump does not match its target's parameters";
-        operation->sequential = true;
-        for (int32_t entry = 1; entry < c; entry++) {
-            int32_t parameter = family->operands[b + entry] - family->block_start[a];
-            if (parameter >= 0 && parameter < entry) operation->sequential = false;
-        }
-        return nullptr;
+        return in_range(a, family->blocks) && phi_count(family, a) == (uint32_t) c
+                   ? nullptr : "a jump does not match its target's parameters";
     default:
         return nullptr;
     }
@@ -747,6 +735,7 @@ static const char *read_family(
     family->capture_slots = read_u32(&reader);
     family->length = read_u32(&reader);
     family->blocks = read_u32(&reader);
+    family->slots = read_u32(&reader);
     uint32_t operands = read_u32(&reader);
     uint32_t numbers = read_u32(&reader);
     uint32_t callee_count = read_u32(&reader);
@@ -764,14 +753,15 @@ static const char *read_family(
     const char *error = read_definition(family, definition, definition_size, parameters);
     if (error != nullptr) return error;
     if (family->length == 0 || family->length > INT32_MAX || operands > INT32_MAX ||
-        family->blocks == 0 || family->blocks > family->length ||
+        family->blocks == 0 || family->blocks > family->length || family->slots > family->length ||
         family->capture_slots > INT32_MAX || parameters > INT32_MAX)
         return "a family has no operations or blocks";
+    family->operand_count = operands;
     const uint8_t *ops = read_bytes(&reader, family->length);
-    const uint8_t *fields[4];
-    for (int field = 0; field < 4; field++) fields[field] = read_bytes(&reader, (uint64_t) family->length * 4);
+    const uint8_t *fields[5];
+    for (int field = 0; field < 5; field++) fields[field] = read_bytes(&reader, (uint64_t) family->length * 4);
     family->block_start = read_column(&reader, reader.scratch, family->blocks + 1, 4);
-    family->operands = read_column(&reader, reader.arena, operands, 4);
+    family->operands = read_column(&reader, reader.scratch, operands, 4);
     const uint8_t *number_bytes = read_bytes(&reader, (uint64_t) numbers * sizeof(double));
     Text *callees = allocate(reader.scratch, callee_count > 0 ? callee_count : 1, sizeof(Text));
     Text *closures = allocate(reader.scratch, closure_count > 0 ? closure_count : 1, sizeof(Text));
@@ -789,6 +779,10 @@ static const char *read_family(
         memcpy(&operation->b, fields[1] + (size_t) index * 4, 4);
         memcpy(&operation->c, fields[2] + (size_t) index * 4, 4);
         memcpy(&operation->position, fields[3] + (size_t) index * 4, 4);
+        memcpy(&operation->slot, fields[4] + (size_t) index * 4, 4);
+        // A frame keeps what an operation without a value leaves in a word nothing reads.
+        if (operation->slot == -1) operation->slot = (int32_t) family->slots + MAL_ROOT_ARGUMENTS;
+        else if (!in_range(operation->slot, family->slots)) return "a slot is out of range";
     }
     for (uint32_t index = 0; index < callee_count; index++)
         callees[index].bytes = read_string(&reader, &callees[index].length);
@@ -859,7 +853,7 @@ static const char *read_family(
             return "an operation reports a position its table lacks";
     }
     if (family->definition->row.flags & MAL_POC_DEFINITION_PRECISE_ROOTS) {
-        const uint64_t limit = (uint64_t) family->length + MAL_ROOT_ELEMENTS + (uint32_t) family->elements;
+        const uint64_t limit = (uint64_t) family->slots + MAL_ROOT_ELEMENTS + (uint32_t) family->elements;
         for (uint32_t index = 0; index < family->length; index++) {
             uint32_t count = read_u32(&reader);
             const uint8_t *slots = read_bytes(&reader, (uint64_t) count * sizeof(uint32_t));
@@ -872,7 +866,7 @@ static const char *read_family(
             memcpy(roots->listed, slots, count * sizeof(uint32_t));
             for (uint32_t root = 0; root < count; root++) {
                 if (roots->listed[root] >= limit) return "a root map slot is out of range";
-                if (roots->listed[root] == family->length + MAL_ROOT_ARGUMENTS) roots->listed[root] = MAL_FRAME_LISTED_ARGUMENTS;
+                if (roots->listed[root] == family->slots + MAL_ROOT_ARGUMENTS) roots->listed[root] = MAL_FRAME_LISTED_ARGUMENTS;
             }
             while (found-- > 0) roots->listed[count + found] = (uint32_t) limit + found;
             family->operations[index].roots = roots;
@@ -933,14 +927,13 @@ static const char *read_installers(Reader *reader, MalPortablePlan *image) {
     return nullptr;
 }
 
-/* Whether the frame's initial values already hold what an operation gives. */
-static bool initial_value(const Operation *operation, MalValue *value) {
+/* What an operation gives, when it is the same whenever it runs and so stays in its slot. */
+static bool constant_value(const Operation *operation, MalValue *value) {
     switch (operation->op) {
     case MAL_OP_NUMBER: *value = operation->number; return true;
     case MAL_OP_BOOLEAN: *value = operation->a != 0 ? MAL_POC_TRUE : MAL_POC_FALSE; return true;
     case MAL_OP_NULL: *value = MAL_POC_NULL; return true;
-    case MAL_OP_UNDEFINED:
-    case MAL_OP_PHI: *value = MAL_POC_UNDEFINED; return true;
+    case MAL_OP_UNDEFINED: *value = MAL_POC_UNDEFINED; return true;
     default: return false;
     }
 }
@@ -960,26 +953,48 @@ static int32_t constant_context_slot(const Family *family, const Operation *oper
         ? (int32_t) (uint32_t) slot->number : -1;
 }
 
+/* The operand a step reads from its frame, as the slot of the value the image names. */
+static int32_t slot_of(const Family *family, int32_t value) {
+    return family->operations[value].slot;
+}
+
 /*
  * Turns the linked operations, which an image lists by the value each gives, into the
  * code `execute` steps through. A frame starts with the constants in place, and a jump
  * or check that goes on to the next block falls through, so neither takes a step.
  */
-static const char *lay_out_code(Family *family) {
+static const char *lay_out_code(Family *family, Allocation **scratch) {
     uint32_t length = 0;
-    family->initial = allocate(family->arena, family->length, sizeof *family->initial);
+    uint32_t parameters = 0;
+    for (uint32_t index = 0; index < family->length; index++) parameters += family->operations[index].op == MAL_OP_PHI;
+    if ((uint64_t) family->operand_count + parameters > INT32_MAX) return "a family has too many operands";
+    int32_t *operands = allocate(family->arena, family->operand_count + parameters, sizeof *operands);
+    family->initial = allocate(family->arena, family->slots, sizeof *family->initial);
     family->block_code = allocate(family->arena, family->blocks, sizeof *family->block_code);
     family->handlers = allocate(family->arena, family->blocks, sizeof *family->handlers);
-    if (family->initial == nullptr || family->block_code == nullptr || family->handlers == nullptr)
+    // By slot, the last jump that sets it. An operation without a value has the slot past the others.
+    int32_t *set_by = allocate(scratch, (size_t) family->slots + 1, sizeof *set_by);
+    if (operands == nullptr || family->initial == nullptr || family->block_code == nullptr ||
+        family->handlers == nullptr || set_by == nullptr)
         return "out of memory";
+    for (uint32_t slot = 0; slot < family->slots; slot++) family->initial[slot] = MAL_POC_UNDEFINED;
+    int32_t parameter = (int32_t) family->operand_count;
     for (uint32_t block = 0; block < family->blocks; block++) {
         family->block_code[block] = (int32_t) length;
         for (int32_t index = family->block_start[block]; index < family->block_start[block + 1]; index++) {
             Operation *operation = &family->operations[index];
-            operation->index = index;
-            family->initial[index] = MAL_POC_UNDEFINED;
-            operation->steps = !initial_value(operation, &family->initial[index]) &&
-                !(operation->op == MAL_OP_JUMP && operation->c == 0 && operation->a == (int32_t) block + 1) &&
+            if (operation->op == MAL_OP_PHI) {
+                operands[parameter] = operation->slot;
+                operation->parameters = parameter++;
+                continue;
+            }
+            MalValue constant;
+            if (constant_value(operation, &constant)) {
+                if (!in_range(operation->slot, family->slots)) return "a constant has no slot";
+                family->initial[operation->slot] = constant;
+                continue;
+            }
+            operation->steps = !(operation->op == MAL_OP_JUMP && operation->c == 0 && operation->a == (int32_t) block + 1) &&
                 !(operation->op == MAL_OP_CHECK && operation->b == (int32_t) block + 1);
             length += operation->steps;
         }
@@ -995,10 +1010,24 @@ static const char *lay_out_code(Family *family) {
             if (!operation->steps) continue;
             Operation *step = code++;
             *step = *operation;
+            const uint8_t shape = operand_shapes[operation->op];
+            if (shape & MAL_OPERAND_A) step->a = slot_of(family, operation->a);
+            if (shape & MAL_OPERAND_B) step->b = slot_of(family, operation->b);
+            if (shape & MAL_OPERAND_C) step->c = slot_of(family, operation->c);
+            if (shape & MAL_OPERAND_LIST) {
+                for (int32_t entry = operation->b; entry < operation->b + operation->c; entry++)
+                    operands[entry] = slot_of(family, family->operands[entry]);
+            }
             switch (operation->op) {
             case MAL_OP_JUMP:
-                step->parameters = family->block_start[operation->a];
                 step->a = family->block_code[operation->a];
+                step->sequential = true;
+                if (operation->c == 0) break;
+                step->parameters = family->operations[family->block_start[operation->a]].parameters;
+                for (int32_t entry = 0; entry < operation->c; entry++) {
+                    if (set_by[operands[operation->b + entry]] == index) step->sequential = false;
+                    set_by[operands[step->parameters + entry]] = index;
+                }
                 break;
             case MAL_OP_BRANCH:
                 step->b = family->block_code[operation->b];
@@ -1024,6 +1053,7 @@ static const char *lay_out_code(Family *family) {
             }
         }
     }
+    family->operands = operands;
     free(family->operations);
     family->operations = nullptr;
     return nullptr;
@@ -1151,7 +1181,7 @@ static const char *load_image(
                 operation->definition = created->index;
             }
         }
-        const char *error = lay_out_code(family);
+        const char *error = lay_out_code(family, scratch);
         if (error != nullptr) return error;
     }
     static const uint8_t entry_symbol[] = MAL_RUNNER_ENTRY_SYMBOL;
@@ -1383,9 +1413,9 @@ static bool read_element(MalValue object, MalValue key, MalValue *out) {
 /* What a frame needs beyond its arrays: the runner's own locals and a helper's entry. */
 #define FRAME_MARGIN 1024
 
-/* The words of a frame: its values, the inputs a root row can name, its elements, what it found and an operand list. */
+/* The words of a frame: its slots, the inputs a root row can name, its elements, what it found and an operand list. */
 static size_t frame_values(const Family *family) {
-    return (size_t) family->length + MAL_ROOT_ELEMENTS + (size_t) family->elements + FOUND_VALUES + (size_t) family->widest;
+    return (size_t) family->slots + MAL_ROOT_ELEMENTS + (size_t) family->elements + FOUND_VALUES + (size_t) family->widest;
 }
 
 static MalValue root_pointer(const void *pointer) {
@@ -1474,11 +1504,11 @@ static __attribute__((noinline)) MalValue execute(
     MalRootFrame *roots, bool poll_entry) {
     // One array, which the family's root rows index and the compiler probes the stack for once.
     MalValue values[frame_values(family)];
-    MalValue *const inputs = values + family->length;
+    MalValue *const inputs = values + family->slots;
     MalValue *const elements = inputs + MAL_ROOT_ELEMENTS;
     MalValue *const found = elements + family->elements;
     MalValue *const list = found + FOUND_VALUES;
-    memcpy(values, family->initial, family->length * sizeof(MalValue));
+    memcpy(values, family->initial, family->slots * sizeof(MalValue));
     inputs[MAL_ROOT_CAPTURES] = root_pointer(captures);
     inputs[MAL_ROOT_THIS_VALUE] = this_value;
     inputs[MAL_ROOT_NEW_TARGET] = new_target;
@@ -1499,7 +1529,7 @@ static __attribute__((noinline)) MalValue execute(
     const Operation *next = code;
     for (;;) {
         const Operation *operation = next++;
-        const int32_t index = operation->index;
+        const int32_t slot = operation->slot;
         int32_t a = operation->a;
         int32_t b = operation->b;
         int32_t c = operation->c;
@@ -1509,37 +1539,37 @@ static __attribute__((noinline)) MalValue execute(
          */
         switch (operation->op) {
         case MAL_OP_PARAM:
-            values[index] = a < argc ? args[a] : MAL_POC_UNDEFINED;
+            values[slot] = a < argc ? args[a] : MAL_POC_UNDEFINED;
             continue;
         case MAL_OP_THIS:
-            values[index] = this_value;
+            values[slot] = this_value;
             continue;
         case MAL_OP_INVOCATION:
-            values[index] = a == 0 ? new_target : callee;
+            values[slot] = a == 0 ? new_target : callee;
             continue;
         case MAL_OP_ELEMENT:
-            values[index] = operation->element < 0 ? list[b - 1] : elements[operation->element];
+            values[slot] = operation->element < 0 ? list[b - 1] : elements[operation->element];
             continue;
         case MAL_OP_RESTORE:
-            values[index] = elements[operation->element];
+            values[slot] = elements[operation->element];
             continue;
         case MAL_OP_CAPTURE_READ:
-            values[index] = *capture_slot(captures, a);
+            values[slot] = *capture_slot(captures, a);
             continue;
         case MAL_OP_IS_EMPTY:
-            values[index] = boolean(values[a] == MAL_POC_EMPTY);
+            values[slot] = boolean(values[a] == MAL_POC_EMPTY);
             continue;
         case MAL_OP_IS_NULLISH:
-            values[index] = boolean(values[a] == MAL_POC_NULL || values[a] == MAL_POC_UNDEFINED);
+            values[slot] = boolean(values[a] == MAL_POC_NULL || values[a] == MAL_POC_UNDEFINED);
             continue;
         case MAL_OP_NOT:
-            values[index] = boolean(!truthy(vm, values[a]));
+            values[slot] = boolean(!truthy(vm, values[a]));
             continue;
         case MAL_OP_STRING: {
             MalValue string = binding->strings != nullptr && operation->string >= 0
                 ? binding->strings[operation->string] : *(const MalValue *) (state + operation->state);
             if (string == 0) break;
-            values[index] = string;
+            values[slot] = string;
             continue;
         }
         case MAL_OP_RUNTIME: {
@@ -1549,19 +1579,19 @@ static __attribute__((noinline)) MalValue execute(
             if (current == MAL_POC_EMPTY && (a == MAL_POC_RUNTIME_READ_CONTEXT || a == MAL_POC_RUNTIME_ASSIGN_CONTEXT))
                 break;
             if (a == MAL_POC_RUNTIME_READ_CONTEXT || a == MAL_POC_RUNTIME_RAW_CONTEXT) {
-                values[index] = current;
+                values[slot] = current;
             } else {
                 mal_poc_captures_store(vm, context, operation->context_slot, values[family->operands[b + 2]]);
-                values[index] = MAL_POC_UNDEFINED;
+                values[slot] = MAL_POC_UNDEFINED;
             }
             continue;
         }
         case MAL_OP_GET_ELEMENT:
-            if (read_element(values[a], values[b], &values[index])) continue;
+            if (read_element(values[a], values[b], &values[slot])) continue;
             break;
 #define NUMBER_OPERATION(name) \
         case name: \
-            if (number_operation(name, values[a], values[b], &values[index])) continue; \
+            if (number_operation(name, values[a], values[b], &values[slot])) continue; \
             break;
         NUMBER_OPERATION(MAL_OP_ADD)
         NUMBER_OPERATION(MAL_OP_SUB)
@@ -1577,9 +1607,9 @@ static __attribute__((noinline)) MalValue execute(
 #undef NUMBER_OPERATION
 #define COMPARISON(name) \
         case name: \
-            if (!number_operation(name, values[a], values[b], &values[index])) break; \
+            if (!number_operation(name, values[a], values[b], &values[slot])) break; \
             if (!operation->branches) continue; \
-            next = &code[values[index] == MAL_POC_TRUE ? operation[1].b : operation[1].c]; \
+            next = &code[values[slot] == MAL_POC_TRUE ? operation[1].b : operation[1].c]; \
             goto transfer;
         COMPARISON(MAL_OP_LT)
         COMPARISON(MAL_OP_LE)
@@ -1591,13 +1621,13 @@ static __attribute__((noinline)) MalValue execute(
         COMPARISON(MAL_OP_STRICT_NE)
 #undef COMPARISON
         case MAL_OP_JUMP: {
-            MalValue *parameters = &values[operation->parameters];
+            const int32_t *parameters = &family->operands[operation->parameters];
             const int32_t *arguments = &family->operands[b];
             if (operation->sequential) {
-                for (int32_t entry = 0; entry < c; entry++) parameters[entry] = values[arguments[entry]];
+                for (int32_t entry = 0; entry < c; entry++) values[parameters[entry]] = values[arguments[entry]];
             } else {
                 gather(list, values, family->operands, b, c);
-                for (int32_t entry = 0; entry < c; entry++) parameters[entry] = list[entry];
+                for (int32_t entry = 0; entry < c; entry++) values[parameters[entry]] = list[entry];
             }
             next = &code[a];
             goto transfer;
@@ -1880,7 +1910,7 @@ static __attribute__((noinline)) MalValue execute(
         default:
             abort();
         }
-        values[index] = result;
+        values[slot] = result;
         if (!runtime || !exception_pending(vm)) continue;
         int32_t handler = handler_of(family, (int32_t) (operation - code));
         if (handler < 0) return MAL_POC_UNDEFINED;

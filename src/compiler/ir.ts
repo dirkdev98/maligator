@@ -682,11 +682,11 @@ export function isBitwise(op: number): boolean {
 }
 
 /** The columns of an operation that hold value operands: `a`, `b`, `c`, and the `operands` list `b` starts with `c` entries. */
-const A = 1;
-const B = 2;
-const C = 4;
-const LIST = 8;
-const OPERAND_SHAPE = (() => {
+export const OperandColumn = { a: 1, b: 2, c: 4, list: 8 } as const;
+const { a: A, b: B, c: C, list: LIST } = OperandColumn;
+
+/** Per operation: the `OperandColumn`s that hold its value operands. */
+export const OPERAND_SHAPE = (() => {
 	const shape = new Uint8Array(LAST_OP + 1);
 	for (let op = Op.Add; op <= Op.StrictNe; op++) shape[op] = A | B;
 	for (const op of [
