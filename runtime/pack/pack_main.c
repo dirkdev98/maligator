@@ -1860,24 +1860,33 @@ static bool mal_poc_is_count(MalValue value) {
     return (value & ~(MalValue) UINT32_MAX) == MAL_POC_COUNT;
 }
 
+// A name that the chain of a primitive, an array or another built-in lacks, such as
+// `type` on whatever a syntax tree holds. No site can cache that for a chain of tables.
+static __attribute__((noinline)) MalValue mal_poc_get_from_builtin(
+    MalVm *vm, MalValue object, MalValue key, MalInlineCache *cache
+) {
+    MalRootSpan span;
+    mal_gc_root(&span, &object, 1);
+    MalValue value = mal_vm_op_load_property_ic(vm, object, key, cache);
+    if (mal_value_is_undefined(value) && vm->completion.kind != MAL_COMPLETION_THROW) {
+        mal_vm_builtin_chain_note_missing(vm, object, key);
+    }
+    mal_gc_unroot(&span);
+    return value;
+}
+
 static __attribute__((noinline)) MalValue mal_poc_get_slow(
     MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site
 ) {
     if (mal_poc_is_count(object)) return mal_value_from_u32((u32) object);
     MalInlineCache *cache = mal_poc_cache(site);
     if (cache->mode == MAL_IC_MODE_GLOBAL_DATA) *cache = (MalInlineCache) {0};
-    // The generated caller publishes its roots before this helper can run a getter.
-    MalValue getter;
-    if (cache->mode == MAL_IC_MODE_INHERITED_GETTER &&
-        mal_vm_inherited_accessor_row_holds(object, cache->key, cache, &getter) &&
-        mal_value_is_function_object(getter)) {
-        MalCompletion completion = mal_vm_call_value(vm, getter, object, nullptr, 0);
-        return completion.kind == MAL_COMPLETION_NORMAL ? completion.value : MAL_VALUE_UNDEFINED;
-    }
+    const MalObject *own = mal_vm_as_object(object);
+    const bool ordinary = own != nullptr && own->header.type == MAL_HEAP_OBJECT;
+    if (!ordinary && mal_vm_builtin_chain_missing(vm, object, site->key)) return MAL_VALUE_UNDEFINED;
     MalValue value;
     if (cache->mode == MAL_IC_MODE_OWN_GETTER &&
         mal_vm_getter_row_try_load(vm, object, cache->key, cache, &value)) return value;
-    const MalObject *own = mal_vm_as_object(object);
     MalValue inherited;
     // A polymorphic method site often misses its local row. The registered
     // alternatives still guard prototype identity and own-property shadowing.
@@ -1891,7 +1900,8 @@ static __attribute__((noinline)) MalValue mal_poc_get_slow(
     if (key == 0) return MAL_VALUE_UNDEFINED;
     MalTableEntry *row = mal_poc_note_global_data(vm, object, mal_key_from_value(key), cache, false);
     if (row != nullptr) return row->payload.value;
-    return mal_vm_op_load_property_ic(vm, object, key, cache);
+    return ordinary ? mal_vm_op_load_property_ic(vm, object, key, cache)
+                    : mal_poc_get_from_builtin(vm, object, key, cache);
 }
 
 MalValue mal_poc_get(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site) {
@@ -1947,6 +1957,11 @@ MalValue mal_poc_get(MalVm *vm, MalValue object, const MalPocName *name, MalPocS
         case MAL_IC_MODE_INHERITED_GETTER:
             if (mal_vm_compact_private_getter_try_load(mal_vm_as_object(object), cache, &out))
                 return out;
+            // The generated caller publishes its roots before this helper can run a getter.
+            if (mal_vm_inherited_accessor_row_holds(object, cache->key, cache, &out) &&
+                mal_value_is_function_object(out)) {
+                return mal_poc_call_method(vm, out, object, nullptr, 0);
+            }
             break;
         case MAL_IC_MODE_PRIMITIVE_VALUE:
             if (mal_vm_primitive_value_row_try_load(vm, object, cache, &out)) return out;

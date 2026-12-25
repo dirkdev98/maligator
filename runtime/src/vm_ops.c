@@ -9067,9 +9067,15 @@ static MalValue mal_vm_op_load_property_ic_keyed(
     MalValue stub_getter;
     const MalInlineCache *getter_stub = static_probe_missed
         ? nullptr : mal_vm_inherited_getter_stub_row(vm, object_value, key_value, &stub_getter);
-    if (getter_stub != nullptr &&
-        mal_vm_getter_row_try_load(vm, object_value, key_value, getter_stub, &getter_value)) {
-        return getter_value;
+    if (getter_stub != nullptr) {
+        // As for a shared value row below. The getter runs code, so its row is kept first.
+        if (ic->mode == MAL_IC_MODE_SHAPE && ic->shape == nullptr) {
+            mal_ic_try_record_inherited(
+                vm, object_value, key_value, MAL_VALUE_UNDEFINED, ic, false);
+        }
+        if (mal_vm_getter_row_try_load(vm, object_value, key_value, getter_stub, &getter_value)) {
+            return getter_value;
+        }
     }
     MalValue special_value;
     if (!static_probe_missed &&
