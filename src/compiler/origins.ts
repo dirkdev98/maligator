@@ -25,6 +25,8 @@ export const Known = {
 	global: "g",
 	/** A parameter: its index, a tab, and the function. */
 	parameter: "p",
+	/** What a call of a function of the module gives, by that function. */
+	result: "c",
 	/** A constant of the module, by name. */
 	constant: "k",
 	/** A new object literal whose properties are all plain data, with no `get` or `set` among them. */

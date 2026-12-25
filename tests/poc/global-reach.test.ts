@@ -164,6 +164,30 @@ describe.skipIf(!buildsNative)("what a program links of the global object", () =
 			},
 		},
 		{
+			form: "a test against a global class",
+			named: {
+				"main.js": `const g = globalThis;\n${print(`typeof g.WorkerGlobalScope === "function" && g instanceof g.WorkerGlobalScope`)}`,
+			},
+			prints: "false",
+			unknown: {
+				"main.js": `let result;\nglobalThis.WorkerGlobalScope = class {\n\tstatic [Symbol.hasInstance](root) { result = typeof root[process.argv[2]]; }\n};\nglobalThis instanceof WorkerGlobalScope;\n${print("result")}`,
+			},
+		},
+		{
+			form: "an export beside functions that another one makes",
+			named: {
+				"library.cjs": `function cached(read) {\n\treturn (text) => read(text);\n}\nlet root;\nexports.root = () => root || (root = globalThis);\nexports.upper = cached((text) => text.toUpperCase());\n`,
+				"main.cjs": `const library = require("./library.cjs");\n${print(`library.upper("a"), typeof library.root().atob`)}`,
+				"main.js": `import "./main.cjs";\n`,
+			},
+			prints: "A function",
+			unknown: {
+				"library.cjs": `const reader = () => function (key) { return typeof this.root()[key]; };\nlet root;\nexports.root = () => root || (root = globalThis);\nexports.read = reader();\n`,
+				"main.cjs": `const library = require("./library.cjs");\n${print("library.read(process.argv[2])")}`,
+				"main.js": `import "./main.cjs";\n`,
+			},
+		},
+		{
 			form: "a member of `Symbol`",
 			named: { "main.js": print("typeof globalThis[Symbol.iterator]") },
 			prints: "undefined",
@@ -338,9 +362,29 @@ ${print("typeof globalThis.pick")}`,
 			},
 		],
 		[
+			"a method `call` that a function of another module gets",
+			{
+				"hook.js": "export const hook = () => {};\n",
+				"main.js": `import { hook } from "./hook.js";\nhook.call = (root, key) => root[key];\n${found(`hook.call(globalThis, ${NAME})`)}`,
+			},
+		],
+		[
+			"a method `call` that a returned function gets",
+			{
+				"main.js": `function make() { return () => {}; }\nconst hook = make();\nhook.call = (root, key) => root[key];\n${found(`hook.call(globalThis, ${NAME})`)}`,
+			},
+		],
+		[
 			"a class that tests its instances",
 			{
 				"main.js": `let result;\nclass Test { static [Symbol.hasInstance](root) { result = root[${NAME}]; } }\nglobalThis instanceof Test;\n${found("result")}`,
+			},
+		],
+		[
+			"a class of another module that tests its instances",
+			{
+				"test.js": `export let result;\nexport class Test { static [Symbol.hasInstance](root) { result = root[${NAME}]; } }\n`,
+				"main.js": `import { result, Test } from "./test.js";\nglobalThis instanceof Test;\n${found("result")}`,
 			},
 		],
 		[

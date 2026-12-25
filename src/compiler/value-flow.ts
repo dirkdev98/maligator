@@ -74,6 +74,8 @@ export type Use =
 	| readonly [kind: "this", callee: Found, at?: At]
 	/** It is handed to `call`, `apply` or `bind` of a function that may have its own. */
 	| readonly [kind: "through", callee: Found, at?: At]
+	/** It is tested with `instanceof` of something that may be a class with its own test. */
+	| readonly [kind: "test", type: Found, at?: At]
 	/** It is stored in a cell, exported or returned. */
 	| readonly [kind: ">", place: Place, at?: At]
 	| readonly [kind: "!", why: string, at?: At];
@@ -98,6 +100,8 @@ export interface FunctionFlow {
 	readonly self?: Uses;
 	/** It may have a `call`, `apply` or `bind` of its own. */
 	readonly ownCaller?: true;
+	/** What a call of it gives, when that can be a function. */
+	readonly gives?: Found;
 }
 
 export interface ValueFlow {
@@ -327,7 +331,7 @@ type RawUse = UseSite &
 				readonly callee: Found;
 				readonly args: ReadonlyArray<Value>;
 		  }
-		| { readonly kind: "this" | "through"; readonly callee: Found }
+		| { readonly kind: "this" | "through" | "test"; readonly callee: Found }
 		| { readonly kind: ">"; readonly place: Place }
 		| { readonly kind: "!"; readonly why: string }
 	);
@@ -396,6 +400,8 @@ class FlowReader {
 	readonly #assignedGlobals: Array<readonly [name: string, value: Value]> = [];
 	/** The functions that what is described so far names, which need a description too. */
 	readonly #named = new Set<string>();
+	/** Per function: the values of its `return` statements. */
+	readonly #returnValues = new Map<string, Array<Value>>();
 	#evaluates = false;
 	readonly #mutable: boolean;
 	/** Null when they can be any. */
@@ -573,7 +579,8 @@ class FlowReader {
 					left[object].push(["(", "call"]);
 					break;
 				case "through":
-					left[object].push(["through", use.callee, this.#at(use)]);
+				case "test":
+					left[object].push([use.kind, use.callee, this.#at(use)]);
 					break;
 				case "[":
 					if (use.key.includes(Known.unknown))
@@ -764,12 +771,16 @@ class FlowReader {
 		while (parameters.length > 0 && isUnread(parameters.at(-1)!)) parameters.pop();
 		const receiver = this.#fateOf(receivers, 0, false);
 		const self = this.#usesOf(this.#travelOf(name).uses, 0, true);
+		const gives = this.#resultOf(body, 0);
 		return {
 			...(parameters.length > 0 ? { parameters } : {}),
 			...(rest === undefined ? {} : { rest }),
 			...(isUnread(receiver) ? {} : { receiver }),
 			...(isUnread(self) ? {} : { self }),
 			...(this.#ownsCaller(body) ? { ownCaller: true as const } : {}),
+			...(!gives.includes(Known.unknown) && gives.some(mayCall)
+				? { gives: this.#name(gives) }
+				: {}),
 		};
 	}
 
@@ -817,6 +828,7 @@ class FlowReader {
 					break;
 				case "this":
 				case "through":
+				case "test":
 					keep([use.kind, use.callee]);
 					break;
 				case "call": {
@@ -1256,7 +1268,7 @@ class FlowReader {
 				if (called.every((origin) => this.#inheritsCaller(origin, name))) {
 					const others = called.filter(
 						(origin) =>
-							!this.#isLocalClosure(origin) &&
+							!this.#isClosed(origin) &&
 							!(origin.startsWith(Known.builtin) && isOriginal(origin.slice(1))),
 					);
 					if (others.length > 0) uses.push({ ...at, kind: "through", callee: others });
@@ -1318,8 +1330,10 @@ class FlowReader {
 		uses.push({ ...at, kind: "(", name });
 	}
 
-	#isLocalClosure(origin: Origin): boolean {
-		return this.#localFunction(origin)?.ir.kind === "closure";
+	/** Whether its declaration sees everything that happens to a function. */
+	#isClosed(origin: Origin): boolean {
+		const target = this.#localFunction(origin);
+		return target !== undefined && this.#travelOf(target.name).closed;
 	}
 
 	/**
@@ -1338,18 +1352,18 @@ class FlowReader {
 	#ownsCaller({ name, ir }: Body): boolean {
 		// A class can have static methods of those names, and the inherited ones can't call it.
 		if (ir.classConstructor !== undefined) return true;
-		if (this.#travels.has(name) && this.#travels.get(name) === undefined) return true;
-		return this.#travelOf(name).uses.some(
-			(use) => use.kind === "=" && setsCaller(use.name),
-		);
+		const { uses, escapes } = this.#travelOf(name);
+		return escapes || uses.some((use) => use.kind === "=" && setsCaller(use.name));
 	}
 
-	/** Whether `instanceof` a value only walks prototypes, and runs no test of a class. */
+	/**
+	 * Whether `instanceof` a value only walks prototypes, and runs no test of a class. What
+	 * other declarations decide is left to `test`.
+	 */
 	#testsPrototype(origin: Origin): boolean {
-		return origin.startsWith(Known.builtin)
-			? isOriginal(origin.slice(1))
-			: origin.startsWith(Root.function) &&
-					this.#localFunction(origin)?.ir.classConstructor === undefined;
+		if (origin.startsWith(Known.builtin)) return isOriginal(origin.slice(1));
+		const target = this.#localFunction(origin);
+		return target !== undefined && this.#isClosed(origin) && !this.#ownsCaller(target);
 	}
 
 	/** The value is the receiver of a call of `callee` with `args`. */
@@ -1487,26 +1501,40 @@ class FlowReader {
 			if (name === "value") values.push(found);
 			if ((name !== "get" && name !== "set") || !found.some(mayCall)) continue;
 			this.#received(found, [], at, uses, reach);
-			if (name === "get") values.push(this.#gives(found));
+			if (name === "get") values.push(this.#gives(found, 0));
 		}
 		return values.length === 0 ? [Known.primitive] : joined(values);
 	}
 
-	/** What calling one of `getters` gives. */
-	#gives(getters: Found): Found {
+	/** What calling one of `functions` gives. */
+	#gives(functions: Found, depth: number): Found {
 		return joined(
-			getters.map((origin) => {
+			functions.map((origin) => {
 				const target = this.#localFunction(origin);
-				if (target === undefined) return UNKNOWN;
-				const { ir, base } = target;
-				if (ir.async || ir.generator) return UNKNOWN;
-				const returned: Array<Found> = [];
-				for (let index = 0; index < ir.length; index++)
-					if (ir.op[index] === Op.Return)
-						returned.push(this.#originOf(base + ir.a[index]!));
-				return returned.length === 0 ? [Known.primitive] : joined(returned);
+				return target === undefined
+					? [Known.result + origin.slice(1)]
+					: this.#resultOf(target, depth);
 			}),
 		);
+	}
+
+	#resultOf(body: Body, depth: number): Found {
+		if (body.ir.async || body.ir.generator) return UNKNOWN;
+		const returned = this.#returnedBy(body);
+		return returned.length === 0
+			? [Known.primitive]
+			: joined(returned.map((value) => this.#originOf(value, depth + 1)));
+	}
+
+	#returnedBy({ name, ir, base }: Body): ReadonlyArray<Value> {
+		let returned = this.#returnValues.get(name);
+		if (returned === undefined) {
+			returned = [];
+			for (let index = 0; index < ir.length; index++)
+				if (ir.op[index] === Op.Return) returned.push(base + ir.a[index]!);
+			this.#returnValues.set(name, returned);
+		}
+		return returned;
 	}
 
 	#runtimeUse(
@@ -1527,13 +1555,14 @@ class FlowReader {
 			case Runtime.getPrototype:
 			case Runtime.requireCommonJS:
 				return;
-			case Runtime.instanceOf:
-				if (
-					position === 0 &&
-					!this.#originOf(operand(1)).every((origin) => this.#testsPrototype(origin))
-				)
-					uses.push({ ...at, kind: "!", why: "tested by a class that may read it" });
+			case Runtime.instanceOf: {
+				if (position !== 0) return;
+				const others = this.#originOf(operand(1)).filter(
+					(origin) => !this.#testsPrototype(origin),
+				);
+				if (others.length > 0) uses.push({ ...at, kind: "test", callee: others });
 				return;
+			}
 			case Runtime.sloppyThis:
 			case Runtime.requireThis:
 				reach(base + index);
@@ -1780,9 +1809,19 @@ class FlowReader {
 					origin === Known.global ? this.#globalNamed(name) : member(origin, name),
 				);
 			}
+			case Op.Call: {
+				const callee = ir.callees[a]!;
+				return callee.kind === "local"
+					? this.#gives([Root.function + callee.family], depth)
+					: UNKNOWN;
+			}
 			case Op.CallValue: {
 				const callee = this.#originOf(base + a, depth + 1);
 				if (isOnly(callee, `${Known.builtin}Symbol`)) return [Known.symbol];
+				// Calling anything but a function throws.
+				const called = callee.filter(isFunction);
+				if (called.every((origin) => origin.startsWith(Root.function)))
+					return this.#gives(called, depth);
 				if (!isOnly(callee, REQUIRE) || ir.c[index] !== 1) return UNKNOWN;
 				const [specifier] = this.#originOf(base + ir.operands[b]!, depth + 1);
 				return specifier!.startsWith(Known.text)
@@ -1988,7 +2027,7 @@ class FlowReader {
 			else if (use.kind === "." && !LEAKING_MEMBERS.has(use.name)) continue;
 			else if (use.kind === "=") continue;
 			else if (use.kind === ">" && use.place !== STORED_GLOBALLY) closed = false;
-			else if (use.kind === "through") closed = false;
+			else if (use.kind === "through" || use.kind === "test") closed = false;
 			else if (use.kind === "argument" && !use.callee.some(isOpaque)) closed = false;
 			else escapes = true;
 		const travel = { uses, sites, closed: closed && !escapes, escapes };

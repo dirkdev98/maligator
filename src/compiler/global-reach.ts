@@ -136,6 +136,7 @@ class Reach {
 	readonly #flows = new Map<string, ReadonlyArray<ValueFlow>>();
 	readonly #arrived = new Set<string>();
 	readonly #callers = new Map<string, Callers | undefined>();
+	readonly #plain = new Map<string, boolean>();
 	/** Per object: what the program stores under each name, and what gets hold of that. */
 	readonly #stored = {
 		global: new Map<string, Array<Resolved>>(),
@@ -279,6 +280,10 @@ class Reach {
 				for (const target of this.#resolve(module, use[1]) ?? [unknownIn(module)])
 					this.#through(object, target, by);
 				return;
+			case "test":
+				for (const target of this.#resolve(module, use[1]) ?? [unknownIn(module)])
+					this.#test(object, target, by);
+				return;
 			case ">":
 				return this.#move(object, module, use[1], by);
 			case "!":
@@ -379,18 +384,92 @@ class Reach {
 			this.#lose(object, by, `a \`call\` of ${described(origin)}`);
 	}
 
+	/** `instanceof` hands the object to the test of a class that has its own. */
+	#test(object: ObjectKind, target: Resolved, by: ReachedBy): void {
+		const { origin } = target;
+		if (origin.startsWith(Known.builtin) && !origin.includes("."))
+			this.#await("global", origin.slice(1), `test ${object}`, (stored) =>
+				this.#test(object, stored, by),
+			);
+		else if (!this.#testsPrototype(target))
+			this.#lose(object, by, "tested by a class that may read it");
+	}
+
+	/** Whether `instanceof` a value only walks prototypes. */
+	#testsPrototype({ module, origin }: Resolved): boolean {
+		if (origin.startsWith(Known.builtin)) return isOriginal(origin.slice(1));
+		return origin.startsWith(Root.function)
+			? this.#isPlain(module, origin)
+			: origin !== Known.record && isPrimitive(origin);
+	}
+
 	/** Whether `call`, `apply` and `bind` of a value are those that every function inherits. */
 	#inheritsCaller({ module, origin }: Resolved): boolean {
 		if (origin.startsWith(Known.builtin)) return isOriginal(origin.slice(1));
 		// A record can have a method of its own under those names.
-		if (!origin.startsWith(Root.function))
-			return origin !== Known.record && isPrimitive(origin);
+		return origin.startsWith(Root.function)
+			? this.#isPlain(module, origin)
+			: origin !== Known.record && isPrimitive(origin);
+	}
+
+	/** Whether nobody who gets hold of a function can give it a member that calls it. */
+	#isPlain(module: string, origin: Origin): boolean {
+		const key = `${module}\t${origin}`;
+		let isPlain = this.#plain.get(key);
+		if (isPlain === undefined) {
+			this.#plain.set(key, false);
+			isPlain = this.#staysPlain(module, origin);
+			this.#plain.set(key, isPlain);
+		}
+		return isPlain;
+	}
+
+	#staysPlain(module: string, origin: Origin): boolean {
 		const described = this.#functionOf(module, origin.slice(1));
 		if (described === undefined || described.ownCaller) return false;
-		return !this.#readsOf(module, origin).some(
-			({ uses }) =>
-				uses !== 0 && uses.some((use) => use[0] === "=" && setsCaller(use[1])),
-		);
+		const readers = this.#readersOf(module, origin);
+		if (readers === undefined) return false;
+		const queue: Array<Seen> = [{ module, uses: described.self ?? [] }, ...readers];
+		const passed = new Set<string>();
+		for (const { module: user, uses } of queue) {
+			if (uses === 0) return false;
+			for (const use of uses)
+				switch (use[0]) {
+					case ".":
+					case "call":
+					case "through":
+					case "test":
+						break;
+					case "=":
+						if (setsCaller(use[1])) return false;
+						break;
+					case ">": {
+						const place = `${user}\t${use[1]}`;
+						if (passed.has(place)) break;
+						passed.add(place);
+						const further = this.#readersOf(user, use[1]);
+						if (further === undefined) return false;
+						queue.push(...further);
+						break;
+					}
+					case "argument":
+						for (const target of this.#resolve(user, use[2]) ?? [unknownIn(user)]) {
+							if (isPrimitive(target.origin)) continue;
+							if (!target.origin.startsWith(Root.function)) return false;
+							const parameter = `${target.module}\t${target.origin}\t${use[1]}`;
+							if (passed.has(parameter)) continue;
+							passed.add(parameter);
+							queue.push({
+								module: target.module,
+								uses: this.#parameter(target.module, target.origin.slice(1), use[1]),
+							});
+						}
+						break;
+					default:
+						return false;
+				}
+		}
+		return true;
 	}
 
 	#store(object: ObjectKind, name: string, target: Resolved): void {
@@ -663,6 +742,10 @@ class Reach {
 						found.push(...readers);
 						break;
 					}
+					case "test":
+						for (const target of this.#resolve(module, use[1]) ?? [unknownIn(module)])
+							if (!this.#testsPrototype(target)) return lost();
+						break;
 					default:
 						return lost();
 				}
@@ -710,6 +793,10 @@ class Reach {
 					case "through":
 						for (const target of this.#resolve(user, use[1]) ?? [unknownIn(user)])
 							if (!this.#inheritsCaller(target)) return lost(user);
+						break;
+					case "test":
+						for (const target of this.#resolve(user, use[1]) ?? [unknownIn(user)])
+							if (!this.#testsPrototype(target)) return lost(user);
 						break;
 					case "argument":
 						for (const { module: target, origin } of this.#resolve(user, use[2]) ?? [
@@ -843,6 +930,13 @@ class Reach {
 				if (this.#isCommonJS(target)) return this.#exportsStored(target, member);
 				const found = this.#exported(target, member);
 				return found && [found];
+			}
+			case Known.result: {
+				const gives =
+					member === undefined
+						? this.#functionOf(module, root.slice(1))?.gives
+						: undefined;
+				return gives && within(gives);
 			}
 			case Known.parameter: {
 				const [index, name] = root.slice(1).split("\t");
