@@ -1,4 +1,5 @@
 import type { ESTree } from "meriyah";
+import { childFields } from "./syntax-children.ts";
 
 /** A false visit result prunes the current node's children. */
 export function traverseEstree(
@@ -22,7 +23,7 @@ export function traverseEstree(
 		const node = value as ESTree.Node;
 		if (visit(node, { parent, key }) === false) return;
 		const fields = node as unknown as Record<string, unknown>;
-		for (const childKey of Object.keys(node)) {
+		for (const childKey of childFields(node)) {
 			const child = fields[childKey];
 			if (child !== null && typeof child === "object") walk(child, node, childKey);
 		}

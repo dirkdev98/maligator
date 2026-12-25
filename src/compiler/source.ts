@@ -119,6 +119,7 @@ import type { RequestAliases } from "./request-aliases.ts";
 import { RUNTIME, STRING_CONCAT_MAX_INPUTS, runtime } from "./runtime-operations.ts";
 import type { RuntimeName } from "./runtime-operations.ts";
 import { SsaBuilder } from "./ssa.ts";
+import { childFields } from "./syntax-children.ts";
 import { describeFlow, positionOf } from "./value-flow.ts";
 import type { NamedUse, ValueFlow } from "./value-flow.ts";
 import { verifySsa } from "./verify-ssa.ts";
@@ -4141,7 +4142,7 @@ function walkSyntax(
 	visit(syntax);
 	ancestors?.push(syntax);
 	const fields = syntax as unknown as Record<string, unknown>;
-	for (const key of Object.keys(syntax)) {
+	for (const key of childFields(syntax)) {
 		const child = fields[key];
 		if (child !== null && typeof child === "object")
 			walkSyntax(child, visit, moduleOnly, ancestors);
