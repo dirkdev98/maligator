@@ -103,8 +103,14 @@ if (scenario === "expired") {
 	for (const schedule of [setTimeout, setInterval]) {
 		await new Promise((resolve) => {
 			let ticks = 0;
+			let refreshedAt;
 			const pending = schedule(() => {
 				console.log("pending callback", ++ticks, Number(pending) === pendingId);
+				if (ticks === 1) {
+					// Without the refresh this runs 40 ms after it. The order against another
+					// timer would depend on the load of the host.
+					console.log("deadline moved", performance.now() - refreshedAt > 60);
+				}
 				if (schedule === setTimeout || ticks === 2) {
 					clearTimeout(pending);
 					resolve();
@@ -112,8 +118,8 @@ if (scenario === "expired") {
 			}, 80);
 			const pendingId = Number(pending);
 			setTimeout(() => {
+				refreshedAt = performance.now();
 				console.log("pending refresh", pending.refresh() === pending);
-				setTimeout(() => console.log("pending deadline moved"), 60);
 			}, 40);
 		});
 	}

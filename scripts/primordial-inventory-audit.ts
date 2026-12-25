@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import { formattedFile, writeGeneratedFiles } from "../contracts/drift.ts";
 import type { ResolvedBuildConfig } from "../src/build-config.ts";
 import { primordialInventoryDigest } from "./primordial-catalog-data.ts";
 import {
@@ -276,6 +277,7 @@ if (
 		);
 	} else {
 		const audit = importPrimordialInventoryAudit(path.resolve(directory), file);
+		writeGeneratedFiles([await formattedFile(file, readFileSync(file, "utf8"))]);
 		console.log(`${file}: ${audit.platform}/${audit.arch}, ${audit.modes.length} modes`);
 	}
 }

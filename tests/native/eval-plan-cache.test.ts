@@ -263,7 +263,11 @@ parentPort.onmessage = ({ data }) => {
 };
 `;
 
-/** Two rounds of distinct sources whose closures stay live past eviction and a collection. */
+/**
+ * Rounds of distinct sources whose closures stay live past eviction and a collection. A
+ * stale word on the conservatively scanned stack can keep the closures of one round alive
+ * while the next one runs, so memory settles after two rounds.
+ */
 const LIVE_CLOSURES = `${COLLECT}function round() {
 	const kept = [];
 	for (let i = 0; i < 1000; i++) kept.push((0, eval)(\`() => \${i}\`));
@@ -272,6 +276,8 @@ const LIVE_CLOSURES = `${COLLECT}function round() {
 	for (const read of kept) sum += read();
 	return sum;
 }
+round();
+collect();
 const first = round();
 collect();
 const before = process.memoryUsage().rss;
