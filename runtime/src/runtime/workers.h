@@ -95,7 +95,13 @@ bool mal_workers_is_marked_untransferable(MalVm *vm, MalValue object);
 MalValue mal_workers_environment_data(MalVm *vm);
 
 /* Node-flavoured surface shared with node:worker_threads. */
-MalValue mal_workers_node_worker_constructor(MalVm *vm);
+
+/* Throws, in a worker that started for it, why this program cannot run the file `href`. It
+ * comes from the module, because every program that can clone a value links the start of a
+ * worker, but only one with this module needs to parse a file URL. */
+typedef void (*MalWorkerThrowUnrunnable)(MalVm *vm, const char *href);
+MalValue mal_workers_node_worker_constructor(MalVm *vm, MalWorkerThrowUnrunnable throw_unrunnable);
+void mal_workers_throw_file_not_included(MalVm *vm);
 MalValue mal_workers_node_message_channel_constructor(MalVm *vm);
 MalValue mal_workers_node_message_port_constructor(MalVm *vm);
 MalValue mal_workers_node_broadcast_channel_constructor(MalVm *vm);

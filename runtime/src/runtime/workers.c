@@ -754,8 +754,8 @@ struct MalWorkerDomain {
     char *pool_entry;
     /* Where the entries of the program are when this domain adds a file from the disk. */
     MalWorkerDomain *parent;
-    /* Its one entry is a file this program cannot run, which the started worker reports. */
-    bool unrunnable;
+    /* Set when this program cannot run the one entry, a file: throws why in the started worker. */
+    MalWorkerThrowUnrunnable throw_unrunnable;
 };
 
 static _Atomic(u32) g_live_workers;
@@ -1064,6 +1064,7 @@ typedef struct Isolate {
     MalValue broadcast_constructor;
     MalValue worker_constructor;
     MalValue node_worker_constructor;
+    MalWorkerThrowUnrunnable throw_unrunnable;
     MalValue receive_function;
     MalValue capabilities_function;
     MalValue create_url_function;
@@ -3387,8 +3388,6 @@ static void worker_thread_finish(WorkerThread *thread) {
     worker_thread_release(thread);
 }
 
-static void throw_unrunnable_file(MalVm *vm, const char *href);
-
 static void *worker_thread_main(void *arg) {
     mal_isolate_thread_entered();
     WorkerThread *thread = arg;
@@ -3457,8 +3456,8 @@ static void *worker_thread_main(void *arg) {
     if (!thrown(vm) && !worker_termination_check(vm)) {
         // Node's 'online' precedes module evaluation; raw `ready` follows all of it.
         worker_post_event(thread, THREAD_ONLINE);
-        if (thread->domain->unrunnable) {
-            throw_unrunnable_file(vm, thread->entry->href);
+        if (thread->domain->throw_unrunnable != nullptr) {
+            thread->domain->throw_unrunnable(vm, thread->entry->href);
         } else {
             callable = mal_vm_create_callable(vm, 0);
             mal_vm_run(vm, callable);
@@ -4329,45 +4328,19 @@ static MalWorkerDomain *domain_with_file(MalVm *vm, char *href) {
     return domain;
 }
 
-/* The domain of a worker that starts only to report why it cannot run `href`, as a file that
- * fails to load reaches Node's Worker as its 'error' event. Null for a URL of another scheme. */
-static MalWorkerDomain *domain_for_unrunnable_file(MalVm *vm, const char *href) {
-    if (strncmp(href, "file://", 7) != 0) return nullptr;
-    MalWorkerDomain *domain = domain_with_file(vm, strdup(href));
-    if (domain != nullptr) domain->unrunnable = true;
-    return domain;
-}
-
-static void throw_file_not_included(MalVm *vm) {
+void mal_workers_throw_file_not_included(MalVm *vm) {
     throw_type(vm, "The worker's file is not part of this program. Name it where the "
         "worker starts, as new URL(\"./worker.js\", import.meta.url) or path.join(__dirname, "
         "\"worker.js\"), or set engine.eval to start workers from files on the disk.");
 }
 
-static void throw_unrunnable_file(MalVm *vm, const char *href) {
-    char *path = nullptr;
-    usize length;
-    MalString *text = mal_string_from_utf8(&vm->heap, (const byte *) href, strlen(href));
-    if (text == nullptr || !mal_node_file_url_string_to_path_bytes(vm, text, &path, &length)) return;
-    if (access(path, F_OK) == 0) {
-        throw_file_not_included(vm);
-    } else {
-        MalTextBuffer message = {.heap = &vm->heap};
-        mal_text_buffer_append_ascii(&message, (const byte *) "Cannot find module '");
-        mal_text_buffer_append_string(&message, mal_string_from_utf8(&vm->heap, (const byte *) path, length));
-        mal_text_buffer_append_ascii(&message, (const byte *) "'");
-        mal_node_throw_plain_code_string(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
-            mal_text_buffer_finish(&vm->heap, &message), "MODULE_NOT_FOUND");
-        MalValue roots[] = {vm->completion.value, mal_value_new_undefined()};
-        MalRootSpan root;
-        mal_gc_root(&root, roots, countof(roots));
-        roots[1] = mal_value_from_array_object(mal_array_object_new_from_values(&vm->heap,
-            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), nullptr, 0));
-        mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), "requireStack", roots[1],
-            MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
-        mal_gc_unroot(&root);
-    }
-    free(path);
+/* The domain of a worker that starts only to report why it cannot run `href`, as a file that
+ * fails to load reaches Node's Worker as its 'error' event. Null for a URL of another scheme. */
+static MalWorkerDomain *domain_for_unrunnable_file(MalVm *vm, const char *href) {
+    if (strncmp(href, "file://", 7) != 0) return nullptr;
+    MalWorkerDomain *domain = domain_with_file(vm, strdup(href));
+    if (domain != nullptr) domain->throw_unrunnable = g_isolate->throw_unrunnable;
+    return domain;
 }
 
 /*
@@ -4780,7 +4753,7 @@ static MalValue worker_construct(MalVm *vm, const MalValue *args, i32 argc, MalV
         || (node && !thrown(vm) && (domain = domain_for_unrunnable_file(vm, href)) != nullptr)) entry = domain->entries;
     free(href);
     if (entry == nullptr) {
-        if (!thrown(vm)) throw_file_not_included(vm);
+        if (!thrown(vm)) mal_workers_throw_file_not_included(vm);
         return mal_value_new_undefined();
     }
     MalValue result = worker_construct_entry(vm, args, argc, node, domain, entry);
@@ -5101,9 +5074,11 @@ MalValue mal_workers_parent_port(MalVm *vm) {
     return g_isolate != nullptr ? g_isolate->parent_port : mal_value_new_null();
 }
 
-MalValue mal_workers_node_worker_constructor(MalVm *vm) {
+MalValue mal_workers_node_worker_constructor(MalVm *vm, MalWorkerThrowUnrunnable throw_unrunnable) {
     (void) vm;
-    return g_isolate != nullptr ? g_isolate->node_worker_constructor : mal_value_new_undefined();
+    if (g_isolate == nullptr) return mal_value_new_undefined();
+    g_isolate->throw_unrunnable = throw_unrunnable;
+    return g_isolate->node_worker_constructor;
 }
 
 MalValue mal_workers_node_message_channel_constructor(MalVm *vm) {

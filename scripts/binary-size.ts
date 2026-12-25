@@ -45,6 +45,7 @@ const forbiddenComponents = {
 		relocatedConstant && /^_mal_vm_load_primordial\.bindings(?:$|\.)/.test(symbol),
 	"sqlite3.o": ({ object }) => /(?:^|[(-])sqlite3\.o\)?$/.test(object),
 	node_fs: ({ object }) => /(?:^|[(-])node_fs\.o\)?$/.test(object),
+	"URL parser": ({ object }) => /(?:^|[(-])ada\.o\)?$/.test(object),
 	"URL.canParse": ({ symbol }) => /^_url_can_parse(?:$|\.)/.test(symbol),
 	"HTTP client": ({ object, symbol }) =>
 		/(?:^|[(-])(?:web_fetch_client|http_client)\.o\)?$/.test(object) ||
@@ -109,6 +110,14 @@ const fixtures: Array<{
 		file: "bench/size/global-cache.mjs",
 		bun: true,
 		maxBytes: 1_800_000,
+	},
+	{
+		// Cloning a value brings the parts of workers that carry one to another thread.
+		name: "structured-clone",
+		file: "bench/size/structured-clone.mjs",
+		bun: false,
+		maxBytes: 1_800_000,
+		forbidden: ["URL parser"],
 	},
 	{
 		name: "intl-date-amount",

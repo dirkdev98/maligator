@@ -1,5 +1,8 @@
 #include "node_worker_threads.h"
 
+#include <unistd.h>
+
+#include "array_object.h"
 #include "function_object.h"
 #include "gc.h"
 #include "heap_symbol.h"
@@ -7,8 +10,11 @@
 #include "intrinsics.h"
 #include "map_object.h"
 #include "node_module.h"
+#include "node_url.h"
 #include "object.h"
 #include "object_ops.h"
+#include "text_buffer.h"
+#include "utf8.h"
 #include "value.h"
 #include "vm_ops.h"
 #include "workers.h"
@@ -86,6 +92,32 @@ static MalValue node_worker_threads_share_env(MalVm *vm) {
     return mal_value_from_symbol(symbol);
 }
 
+static void node_worker_threads_throw_unrunnable(MalVm *vm, const char *href) {
+    char *path = nullptr;
+    usize length;
+    MalString *text = mal_string_from_utf8(&vm->heap, (const byte *) href, strlen(href));
+    if (text == nullptr || !mal_node_file_url_string_to_path_bytes(vm, text, &path, &length)) return;
+    if (access(path, F_OK) == 0) {
+        mal_workers_throw_file_not_included(vm);
+    } else {
+        MalTextBuffer message = {.heap = &vm->heap};
+        mal_text_buffer_append_ascii(&message, (const byte *) "Cannot find module '");
+        mal_text_buffer_append_string(&message, mal_string_from_utf8(&vm->heap, (const byte *) path, length));
+        mal_text_buffer_append_ascii(&message, (const byte *) "'");
+        mal_node_throw_plain_code_string(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+            mal_text_buffer_finish(&vm->heap, &message), "MODULE_NOT_FOUND");
+        MalValue roots[] = {vm->completion.value, mal_value_new_undefined()};
+        MalRootSpan root;
+        mal_gc_root(&root, roots, countof(roots));
+        roots[1] = mal_value_from_array_object(mal_array_object_new_from_values(&vm->heap,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), nullptr, 0));
+        mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), "requireStack", roots[1],
+            MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+        mal_gc_unroot(&root);
+    }
+    free(path);
+}
+
 void mal_host_install_node_worker_threads(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count,
     const MalHostLaunchContext *launch) {
@@ -138,7 +170,7 @@ void mal_host_install_node_worker_threads(
             "markAsUntransferable", "isMarkedAsUntransferable", "setEnvironmentData", "getEnvironmentData",
         };
         MalValue values[] = {
-            mal_workers_node_worker_constructor(vm),
+            mal_workers_node_worker_constructor(vm, node_worker_threads_throw_unrunnable),
             mal_workers_node_message_channel_constructor(vm),
             mal_workers_node_message_port_constructor(vm),
             main_thread ? mal_value_new_null() : mal_workers_parent_port(vm),
