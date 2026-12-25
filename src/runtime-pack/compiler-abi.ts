@@ -1,6 +1,7 @@
 import * as abi from "../compiler/abi.ts";
 import { Op, ResumeMode, Suspension } from "../compiler/ir.ts";
 import { Effect, RUNTIME } from "../compiler/runtime-operations.ts";
+import { TYPEOF_ANSWERS } from "../compiler/value-types.ts";
 
 type Constant = number | bigint;
 
@@ -104,6 +105,7 @@ const TABLES: Readonly<Record<string, (member: string) => string | undefined>> =
 		return: "MAL_GENERATOR_RESUME_RETURN",
 	}),
 	ModuleOperation: prefixed("MAL_POC_MODULE_"),
+	TypeofAnswer: prefixed("MAL_TYPEOF_"),
 };
 
 /** The same for tables that hold in realm packs alone, which the header leaves out. */
@@ -114,6 +116,7 @@ const REALM_TABLES: typeof TABLES = {
 		nativeFunction: "MAL_HEAP_NATIVE_FUNCTION_OBJECT",
 		array: "MAL_HEAP_ARRAY_OBJECT",
 		typedArray: "MAL_HEAP_TYPED_ARRAY_OBJECT",
+		proxy: "MAL_HEAP_PROXY_OBJECT",
 	}),
 	RealmVm: expressions({
 		primordialEpoch: "offsetof(MalVm, semantic_epochs.primordial_bindings)",
@@ -139,6 +142,7 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	STATIC_CLASS_HIGH: "MAL_VALUE_STATIC >> 48",
 	STRING_CLASS: "(int64_t) MAL_VALUE_STRING >> 48",
 	SYMBOL_CLASS: "(int64_t) MAL_VALUE_SYMBOL >> 48",
+	BIGINT_CLASS: "(int64_t) MAL_VALUE_BIGINT >> 48",
 	VM_ROOT_FRAME_HEAD_OFFSET: "offsetof(MalVm, root_frame_head)",
 	DEFINITION_HEADER_SIZE: "sizeof(MalPocDefinition)",
 	DEFINITION_ALIGNMENT: "_Alignof(MalPocDefinition)",
@@ -273,6 +277,12 @@ export function compilerAbiAssertions(header: string): string {
 			initialize: Op.ModuleInitialize - Op.ModuleRead,
 			assign: Op.ModuleAssign - Op.ModuleRead,
 		}),
+		...table(
+			TABLES,
+			"TypeofAnswer",
+			Object.fromEntries(TYPEOF_ANSWERS.map(({ answer }, index) => [answer, index])),
+		),
+		assertion("TYPEOF_ANSWERS.length", TYPEOF_ANSWERS.length, "MAL_POC_TYPEOF_ANSWERS"),
 		...RUNTIME.map(({ name }, index) =>
 			assertion(`RUNTIME.${name}`, index, runtimeEnumerator(name)),
 		),

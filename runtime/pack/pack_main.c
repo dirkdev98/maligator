@@ -120,6 +120,9 @@ static_assert(sizeof(((MalArrayObject *) nullptr)->dense_count) == 4, "mal_poc.h
 static_assert(
     MAL_POC_ARRAY_FLAGS_OFFSET == offsetof(MalArrayObject, dense_count) + sizeof(u32), "mal_poc.h array flags");
 static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_TYPED_ARRAY == MAL_HEAP_TYPED_ARRAY_OBJECT, "mal_poc.h heap_type_typed_array");
+static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_PROXY == MAL_HEAP_PROXY_OBJECT, "mal_poc.h proxy heap type");
+static_assert(MAL_POC_TYPEOF_ANSWERS == MAL_TYPEOF_RESULT_COUNT, "mal_poc.h typeof answers");
+static_assert(MAL_POC_PROXY_CALLABLE_OFFSET == offsetof(MalProxyObject, callable), "mal_poc.h callable proxy");
 static_assert(MAL_POC_TYPED_ARRAY_BUFFER_OFFSET == offsetof(MalTypedArrayObject, buffer), "mal_poc.h typed_array_buffer_offset");
 static_assert(MAL_POC_TYPED_ARRAY_KIND_OFFSET == offsetof(MalTypedArrayObject, kind), "mal_poc.h typed_array_kind_offset");
 static_assert(MAL_POC_TYPED_ARRAY_BYTE_OFFSET == offsetof(MalTypedArrayObject, byte_offset), "mal_poc.h typed_array_byte_offset");
@@ -818,6 +821,7 @@ static void mal_poc_check_bitfields(void) {
     memset(&string, 0, sizeof string);
     string.storage = (MalStringStorage) 7;
     string.latin1 = 1;
+    string.property_atom = 1;
     uint64_t string_flags;
     memcpy(&string_flags, (const byte *) &string + MAL_POC_STRING_FLAGS_OFFSET, sizeof string_flags);
     MalSymbol symbol;
@@ -831,7 +835,8 @@ static void mal_poc_check_bitfields(void) {
         array_flags != (MAL_POC_ARRAY_WRITABLE_FLAG | MAL_POC_ARRAY_LENGTH_WRITABLE_FLAG |
             MAL_POC_ARRAY_DEOPTED_FLAG | MAL_POC_ARRAY_CONFIGURABLE_FLAG | MAL_POC_ARRAY_SHIFTED_FLAG |
             5u << MAL_POC_ARRAY_SCAN_START_SHIFT | 1u << MAL_POC_ARRAY_POINTER_FREE_BIT) ||
-        string_flags != ((UINT64_C(7) << MAL_POC_STRING_STORAGE_SHIFT) | (UINT64_C(1) << MAL_POC_STRING_LATIN1_BIT))) {
+        string_flags != ((UINT64_C(7) << MAL_POC_STRING_STORAGE_SHIFT) | (UINT64_C(1) << MAL_POC_STRING_LATIN1_BIT) |
+            (UINT64_C(1) << MAL_POC_STRING_ATOM_BIT))) {
         fputs("mal_poc.h: object, array, string or symbol bits moved; rebuild the pack against them\n", stderr);
         abort();
     }
@@ -1274,6 +1279,10 @@ MalValue mal_poc_unary(MalVm *vm, int32_t op, MalValue value) {
 
 MalValue mal_poc_typeof(MalVm *vm, MalValue value) {
     return mal_vm_unary_op(vm, MAL_UNARY_TYPEOF, value);
+}
+
+bool mal_poc_typeof_is(MalValue value, int32_t answer) {
+    return mal_vm_typeof_compare(value, (MalTypeofResult) answer);
 }
 
 bool mal_poc_to_boolean(MalVm *vm, MalValue value) {

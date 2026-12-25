@@ -15,6 +15,7 @@ import {
 } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { RUNTIME, takesOperands } from "./runtime-operations.ts";
+import { TYPEOF_ANSWERS } from "./value-types.ts";
 
 /**
  * Structural checks between compiler stages. A violation is a compiler defect, not a
@@ -188,6 +189,10 @@ export function verifySsa(ir: FamilyIr): void {
 					!inRange(c, 0x10000)
 				)
 					fail(`v${index}: comparison of v${b} with unit v${a} against ${c}`);
+				break;
+			case Op.TypeofIs:
+				if (!inRange(b, TYPEOF_ANSWERS.length) || !inRange(c, 2))
+					fail(`v${index}: test for answer ${b} of typeof, or not: ${c}`);
 				break;
 			case Op.Resumed:
 				if (!resumable || !inRange(a, 2))

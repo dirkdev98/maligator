@@ -23,7 +23,7 @@ import type { FoldedRecords } from "./records.ts";
 import { takeFoldedApart, takeLiteralsApart } from "./records.ts";
 import { RUNTIME, runtime } from "./runtime-operations.ts";
 import { kindsByOperation } from "./types.ts";
-import { ANY, NULLISH, PRIMITIVE, Type } from "./value-types.ts";
+import { ANY, NULLISH, PRIMITIVE, Type, TYPEOF_ANSWERS } from "./value-types.ts";
 
 /** A compile-time JavaScript value: a primitive that is no symbol or BigInt. */
 export type ConstantValue = number | boolean | undefined | null | string;
@@ -175,10 +175,13 @@ export function propagateConstants(
 			case Op.ToNumber:
 			case Op.ToString:
 			case Op.IsNullish:
+			case Op.TypeofIs:
 			case Op.BitNot: {
 				const operandState = state[a]!;
 				if (operandState === TOP) return;
 				if (operandState === BOTTOM) lowerByKinds(index);
+				else if (op === Op.TypeofIs)
+					lower(index, CONSTANT, foldTypeofIs(value[a], ir.b[index]!, ir.c[index]!));
 				else lower(index, CONSTANT, foldUnary(op, value[a]));
 				return;
 			}
@@ -417,7 +420,11 @@ function rewrite(
 
 	// Number-only updates use the same arithmetic and loop representation as `x += 1`.
 	for (let index = 0; index < ir.length; index++) {
-		const op = graph.op[index];
+		const op = graph.op[index]!;
+		if (op >= Op.Eq && op <= Op.StrictNe) {
+			if (reachable(index)) testTypeof(graph, index, find);
+			continue;
+		}
 		if (
 			(op !== Op.ToNumber && op !== Op.Runtime) ||
 			!reachable(index) ||
@@ -857,23 +864,12 @@ function negated(answer: boolean | undefined): boolean | undefined {
 	return answer === undefined ? undefined : !answer;
 }
 
-const TYPEOF_ANSWERS: ReadonlyArray<readonly [types: number, answer: string]> = [
-	[Type.undefined, "undefined"],
-	[Type.null | Type.object, "object"],
-	[Type.object, "function"],
-	[Type.string, "string"],
-	[Type.number, "number"],
-	[Type.boolean, "boolean"],
-	[Type.bigint, "bigint"],
-	[Type.symbol, "symbol"],
-];
-
 /** Whether `typeof` of a value gives `answer`, when the kinds of the value settle that. */
 function answersTypeof(ir: FamilyIr, value: number, answer: string): boolean | undefined {
 	if (ir.op[value] === Op.Object) return answer === "object";
 	const kinds = kindsOf(ir, value);
-	const answers = TYPEOF_ANSWERS.filter(([types]) => (kinds & types) !== 0);
-	if (answers.every(([, given]) => given !== answer)) return false;
+	const answers = TYPEOF_ANSWERS.filter(({ types }) => (kinds & types) !== 0);
+	if (answers.every((given) => given.answer !== answer)) return false;
 	return answers.length === 1 ? true : undefined;
 }
 
@@ -887,6 +883,10 @@ function settledByKinds(ir: FamilyIr, index: number): boolean | undefined {
 	switch (op) {
 		case Op.IsNullish:
 			return isWithin(kindsOf(ir, a), NULLISH);
+		case Op.TypeofIs: {
+			const settled = answersTypeof(ir, a, TYPEOF_ANSWERS[ir.b[index]!]!.answer);
+			return ir.c[index] === 1 ? negated(settled) : settled;
+		}
 		case Op.Not:
 			return negated(truthOf(kindsOf(ir, a)));
 		case Op.Eq:
@@ -923,6 +923,33 @@ function settledEquality(
 /** SameValue: distinguishes -0 from +0 and treats NaN as equal to itself. */
 export function sameValue(left: ConstantValue, right: ConstantValue): boolean {
 	return Object.is(left, right);
+}
+
+/** Makes comparison `index` a test of what a value is, if it compares `typeof` of one. */
+function testTypeof(graph: Graph, index: number, find: (value: number) => number): void {
+	const left = find(graph.a[index]!);
+	const right = find(graph.b[index]!);
+	const [asked, text] = graph.op[left] === Op.TypeOf ? [left, right] : [right, left];
+	if (graph.op[asked] !== Op.TypeOf || graph.op[text] !== Op.String) return;
+	const name = graph.names[graph.a[text]!];
+	const answer = TYPEOF_ANSWERS.findIndex((entry) => entry.answer === name);
+	// A comparison with any other string is folded.
+	if (answer < 0) return;
+	const op = graph.op[index];
+	graph.op[index] = Op.TypeofIs;
+	graph.a[index] = graph.a[asked]!;
+	graph.b[index] = answer;
+	graph.c[index] = op === Op.Ne || op === Op.StrictNe ? 1 : 0;
+}
+
+/** What `TypeofIs` gives for a compile-time value. */
+export function foldTypeofIs(
+	operand: ConstantValue,
+	answer: number,
+	other: number,
+): boolean {
+	const given = operand === null ? "object" : typeof operand;
+	return (given === TYPEOF_ANSWERS[answer]!.answer) === (other === 0);
 }
 
 export function foldUnary(op: number, operand: ConstantValue): ConstantValue {

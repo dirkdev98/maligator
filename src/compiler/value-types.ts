@@ -21,3 +21,18 @@ export const NULLISH = Type.undefined | Type.null;
 /** Types whose conversions neither run code nor throw: no BigInt, Symbol or object. */
 export const PRIMITIVE =
 	Type.number | Type.boolean | Type.undefined | Type.null | Type.string;
+
+/** What `typeof` gives, in the order of the runtime's results, with the types that give it. */
+export const TYPEOF_ANSWERS: ReadonlyArray<{
+	readonly answer: string;
+	readonly types: number;
+}> = [
+	{ answer: "undefined", types: Type.undefined },
+	{ answer: "object", types: Type.null | Type.object },
+	{ answer: "boolean", types: Type.boolean },
+	{ answer: "number", types: Type.number },
+	{ answer: "string", types: Type.string },
+	{ answer: "symbol", types: Type.symbol },
+	{ answer: "bigint", types: Type.bigint },
+	{ answer: "function", types: Type.object },
+];

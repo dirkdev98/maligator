@@ -48,6 +48,7 @@ for (const [bytes, ops] of [
 			Op.IsNullish,
 			Op.IsEmpty,
 			Op.TypeOf,
+			Op.TypeofIs,
 			Op.Throw,
 			Op.Captures,
 			Op.Exception,

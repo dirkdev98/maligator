@@ -24,7 +24,7 @@ import {
 	toGraph,
 } from "./ir.ts";
 import type { FamilyIr, Graph, LiteralProperty, PositionTable } from "./ir.ts";
-import { foldBinary, foldUnary, optimize, sameValue } from "./optimize.ts";
+import { foldBinary, foldTypeofIs, foldUnary, optimize, sameValue } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
 import { makeRecord } from "./records.ts";
 import type { CopiedFields, RecordEdit } from "./records.ts";
@@ -288,7 +288,13 @@ function sizeOf(ir: FamilyIr, head: number): Size & Pick<CopyableBody, "numberWi
 		let numeric: ParameterSet = NEVER;
 		if (op === Op.Param) from = numeric = 1 << a;
 		else if (isConstant(op) || op === Op.String) from = 0;
-		else if (isBinary(op) || op === Op.Not || op === Op.IsNullish || op === Op.TypeOf)
+		else if (
+			isBinary(op) ||
+			op === Op.Not ||
+			op === Op.IsNullish ||
+			op === Op.TypeofIs ||
+			op === Op.TypeOf
+		)
 			from = joined(ir, index, computedFrom);
 		if (converts(op)) {
 			const needs = joined(ir, index, numberWith);
@@ -857,9 +863,11 @@ function measure(
 			else if (folds(op) && operands.every(isKnown)) {
 				known.set(
 					index,
-					second === undefined
-						? foldUnary(op, known.get(first!))
-						: foldBinary(op, known.get(first!), known.get(second)),
+					op === Op.TypeofIs
+						? foldTypeofIs(known.get(first!), body.b[index]!, body.c[index]!)
+						: second === undefined
+							? foldUnary(op, known.get(first!))
+							: foldBinary(op, known.get(first!), known.get(second)),
 				);
 				continue;
 			}
@@ -898,7 +906,8 @@ function folds(op: number): boolean {
 		op === Op.BitNot ||
 		op === Op.ToNumber ||
 		op === Op.ToString ||
-		op === Op.IsNullish
+		op === Op.IsNullish ||
+		op === Op.TypeofIs
 	);
 }
 

@@ -72,6 +72,17 @@ try {
 }
 `;
 
+/** Asks for each answer of `typeof`, and for any other, of a value of each kind. */
+const KINDS = `
+const values = [undefined, null, {}, [1], true, 2.5, "text", Symbol.iterator, 3n, () => 1, new Proxy(class {}, {})]
+for (const x of values)
+  console.log(
+    typeof x === "undefined", typeof x === "object", typeof x === "boolean", typeof x === "number",
+    typeof x === "string", typeof x === "symbol", typeof x === "bigint", typeof x === "function",
+    typeof x !== "object", "function" != typeof x, x === "text", x !== "text",
+  )
+`;
+
 /**
  * The frames of a stack trace that lie in the modules under `source`, as the function
  * name and the location from `source`.
@@ -203,10 +214,13 @@ describe.skipIf(!buildsNative)("portable two-function image", () => {
 		}
 	});
 
-	test("closures, methods, accessors and per-iteration loop closures in an image run as Node does", () => {
+	test.each([
+		["closures, methods, accessors and per-iteration loop closures", CLOSURES],
+		["tests of what a value is", KINDS],
+	])("%s in an image run as Node does", (_, program) => {
 		const space = workspace();
 		const main = path.join(space.source, "main.js");
-		writeFileSync(main, CLOSURES);
+		writeFileSync(main, program);
 		const { status, stderr } = buildImage(space);
 		expect(status, stderr).toBe(0);
 		for (const args of INPUTS) {

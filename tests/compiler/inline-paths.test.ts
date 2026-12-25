@@ -1208,7 +1208,107 @@ export function run(mode, n) {
 	},
 ];
 
+/** One value or more for each answer of `typeof`, and Proxies that differ in what they wrap. */
+const anyKind = `
+const revoked = Proxy.revocable(() => 1, {});
+revoked.revoke();
+const anyKind = {
+  undefined: [undefined], object: [null, {}, [1], /x/, new Map(), new Proxy({}, {}), Object.create(null)],
+  boolean: [true, false], number: [1, -0, 2.5, NaN, -Infinity], string: ["", "one", "tw" + String("o")],
+  symbol: [Symbol("s"), Symbol.iterator], bigint: [0n, 2n ** 70n],
+  function: [() => 1, class {}, Math.max, function () {}.bind(), new Proxy(class {}, {}), revoked.proxy],
+};`;
+
+/** Asks a question about each of the values that \`all\` gives, as a branch and as a value. */
+const asking = (condition: string, opposite: string, all: string) => `
+function probe(n, x) {
+  let yes = 0, no = 0, last;
+  for (let i = 0; i < n; i++) {
+    if (${condition}) yes++;
+    if (${opposite}) no++;
+    last = [${condition}, ${opposite}];
+  }
+  return [yes, no, last];
+}
+export function run(mode, n) {
+  const all = ${all};
+  return all.map((x) => probe(n / all.length, x));
+}`;
+
+const kinds: ReadonlyArray<PathRow> = [
+	"undefined",
+	"object",
+	"boolean",
+	"number",
+	"string",
+	"symbol",
+	"bigint",
+	"function",
+].map((answer) => ({
+	name: `whether typeof gives "${answer}"`,
+	source:
+		anyKind +
+		asking(
+			`typeof x === "${answer}"`,
+			`"${answer}" != typeof x`,
+			`[...anyKind.${answer}, ...Object.values(anyKind).flat()].slice(0, n)`,
+		),
+	runs: [{ mode: "any value", calls: { typeof: [0, 0], strictEquals: [0, 0] } }],
+}));
+
+const literals: ReadonlyArray<PathRow> = [
+	{
+		name: "typeof of what a caller passes",
+		source: `
+const isObject = (x) => (typeof x === "object" ? 1 : 2);
+const isOther = (x) => (typeof x !== "string" ? 1 : 2);
+const probeNull = () => isObject(null);
+const probeText = () => isOther("text");
+export function run() { return [probeNull(), probeText()]; }`,
+		runs: [{ mode: "constant", calls: { typeof: [0, 0] } }],
+	},
+	{
+		name: "equality with a string literal",
+		source: `
+const spelled = (text) => (text + "\\u20ac").slice(0, -1);
+${asking(
+	'x === "Identifier"',
+	'"Identifier" !== x',
+	`({
+    shared: ["Identifier", "Literal", Object.keys({ Identifier: 1 })[0], Object.keys({ Identifies: 1 })[0]],
+    other: [1, 2.5, null, undefined, true, { length: 10 }, ["Identifier"], new String("Identifier"), Symbol("Identifier"), 1n],
+    built: [spelled("Identifier"), spelled("Identifies"), "Ident" + spelled("ifier"), spelled("Ident")],
+  })[mode]`,
+)}`,
+		runs: [
+			{ mode: "shared", calls: { strictEquals: [0, 0] } },
+			{ mode: "other", calls: { strictEquals: [0, 0] } },
+			{ mode: "built", calls: { strictEquals: [iterations, 4 * iterations] } },
+		],
+	},
+	{
+		name: "equality with a string literal of one code unit",
+		source: asking(
+			'x === "\\u00e9"',
+			'"\\u00e9" !== x',
+			`({
+    other: ["", "\\u00e9\\u00e9", "e\\u0301", 233, null, undefined, ["\\u00e9"], { length: 1 }],
+    single: ["\\u00e9", "e", "caf\\u00e9".at(-1), "\\u00e9\\u20ac"[0], "\\u20ac"],
+  })[mode]`,
+		),
+		runs: [
+			{ mode: "other", calls: { stringEqualsCodeUnit: [0, 0] } },
+			{
+				mode: "single",
+				calls: { stringEqualsCodeUnit: [iterations, 4 * iterations] },
+			},
+		],
+	},
+];
+
 const rows = [
+	...kinds,
+	...literals,
 	...numeric,
 	...numericEdges,
 	...fields,

@@ -155,6 +155,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_STRING_INDIRECT_STORAGE (1u << 2)
 #define MAL_POC_STRING_INLINE_STORAGE 1
 #define MAL_POC_STRING_LATIN1_BIT 63
+#define MAL_POC_STRING_ATOM_BIT 62
 #define MAL_POC_STRING_UNITS_OFFSET 16
 #define MAL_POC_ARRAY_ELEMENTS_OFFSET 24
 #define MAL_POC_ARRAY_DENSE_COUNT_OFFSET 40
@@ -179,6 +180,8 @@ static inline MalValue mal_poc_int32(int32_t value) {
 
 /* Fixed typed-array view and backing fields used by native integer-indexed access. */
 #define MAL_POC_HEAP_TYPE_TYPED_ARRAY 16
+#define MAL_POC_HEAP_TYPE_PROXY 22
+#define MAL_POC_PROXY_CALLABLE_OFFSET 40
 #define MAL_POC_TYPED_ARRAY_BUFFER_OFFSET 40
 #define MAL_POC_TYPED_ARRAY_KIND_OFFSET 48
 #define MAL_POC_TYPED_ARRAY_BYTE_OFFSET 52
@@ -882,6 +885,9 @@ MalValue mal_poc_string_equals_code_unit(MalVm *vm, MalValue value, uint32_t uni
 bool mal_poc_strict_equals(MalVm *vm, MalValue left, MalValue right);
 /* `typeof`, which never throws, unlike the other operators of `mal_poc_unary`. */
 MalValue mal_poc_typeof(MalVm *vm, MalValue value);
+/* Whether `typeof value` is the answer with this MalTypeofResult. Compiled code tests it in place. */
+#define MAL_POC_TYPEOF_ANSWERS 8
+bool mal_poc_typeof_is(MalValue value, int32_t answer);
 /**
  * The UTF-16 code unit `object[key]` reads when `object` is a string and `key` an int32
  * index below its length, or -1 when the read is anything else. Never runs JavaScript,

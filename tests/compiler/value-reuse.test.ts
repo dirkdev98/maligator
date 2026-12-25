@@ -174,13 +174,25 @@ describe("a pure expression is computed once where its first result is still the
 		],
 		[
 			"typeof in a dominated block",
-			'export function f(x) { if (typeof x === "string") return 1; return typeof x === "number" ? 2 : 3 }',
+			"export function f(x, y) { if (typeof x === y) return 1; return typeof x }",
 			"TypeOf",
 			1,
 		],
 		[
+			"a test for one answer of typeof, and for any other",
+			'export function f(x) { if (typeof x === "string") return 1; return typeof x != "string" ? 2 : 3 }',
+			"TypeofIs",
+			1,
+		],
+		[
+			"but not a test for another answer",
+			'export function f(x) { if (typeof x === "string") return 1; return typeof x === "number" ? 2 : 3 }',
+			"TypeofIs",
+			2,
+		],
+		[
 			"the same with renamed bindings and a switch",
-			'export function f(value) { switch (typeof value) { case "string": return 1 } return typeof value === "number" ? 2 : 3 }',
+			"export function f(value, kind) { switch (typeof value) { case kind: return 1 } return typeof value }",
 			"TypeOf",
 			1,
 		],

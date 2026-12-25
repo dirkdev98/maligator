@@ -35,6 +35,7 @@ const EFFECTS = (() => {
 		Op.Not,
 		Op.IsEmpty,
 		Op.IsNullish,
+		Op.TypeofIs,
 		// Strings are immutable, so a unit is no state.
 		Op.CodeUnit,
 		Op.UnitEq,
@@ -194,6 +195,7 @@ const PURE = (() => {
 		Op.TypeOf,
 		Op.IsEmpty,
 		Op.IsNullish,
+		Op.TypeofIs,
 		// Strings are immutable, so a unit stays valid for its object and key.
 		Op.CodeUnit,
 	])

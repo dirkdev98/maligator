@@ -84,8 +84,12 @@ import {
 	UnaryCode,
 	SITE_SYMBOL,
 	STORAGE_FIELDS_OFFSET,
+	STATIC_CLASS_HIGH,
 	STRING_CLASS,
 	SYMBOL_CLASS,
+	BIGINT_CLASS,
+	PROXY_CALLABLE_OFFSET,
+	STRING_ATOM_BIT,
 	STRING_FLAGS_OFFSET,
 	STRING_INDIRECT_STORAGE,
 	STRING_INLINE_STORAGE,
@@ -183,7 +187,7 @@ import {
 	guessesResults,
 	speculatesResult,
 } from "./types.ts";
-import { NULLISH, PRIMITIVE, Type } from "./value-types.ts";
+import { NULLISH, PRIMITIVE, Type, TYPEOF_ANSWERS } from "./value-types.ts";
 
 /**
  * Lowers one family to the code of any machine, for the runtime's `MalCompiledFunction`
@@ -298,6 +302,13 @@ const BINARY_CODES: Readonly<Record<number, number>> = {
 	[Op.Ne]: BinaryCode.ne,
 	[Op.StrictEq]: BinaryCode.strictEq,
 	[Op.StrictNe]: BinaryCode.strictNe,
+};
+
+/** The answers of `typeof` that go with one value class. */
+const CLASS_OF_ANSWER: Readonly<Record<string, number>> = {
+	string: STRING_CLASS,
+	symbol: SYMBOL_CLASS,
+	bigint: BIGINT_CLASS,
 };
 
 /** Comparisons of int32 values, signed, and of doubles. */
@@ -429,7 +440,8 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 				op === Op.UnitNe ||
 				op === Op.IsCallee ||
 				op === Op.IsEmpty ||
-				op === Op.IsNullish) &&
+				op === Op.IsNullish ||
+				op === Op.TypeofIs) &&
 			reads === 1 &&
 			ir.op[index + 1] === Op.Branch &&
 			ir.a[index + 1] === index
@@ -680,6 +692,7 @@ function mayCallAt(
 		case Op.Check:
 		case Op.IsEmpty:
 		case Op.IsNullish:
+		case Op.TypeofIs:
 		case Op.IsCallee:
 		case Op.Not:
 		case Op.Branch:
@@ -2057,6 +2070,36 @@ function encode<Relocation>(
 	};
 
 	/**
+	 * Goes to `yes` or `no` by whether `typeof` gives "function" for `from`, or "object". What
+	 * it leaves out goes to `no` for the first and to `yes` for the other: a plain object.
+	 */
+	const testObject = (from: General, isFunction: boolean, yes: Label, no: Label) => {
+		const elsewhere = asm.label();
+		const proxy = asm.label();
+		// The classes of objects, arrays and functions are the last three, in this order.
+		asm.constant64(T1, BigInt(Value.objectClass) << 48n);
+		asm.sub64(T1, from, T1);
+		asm.shiftRight64(T1, T1, 48);
+		if (isFunction) asm.branch64Immediate("eq", T1, 2, yes);
+		asm.branch64Immediate("ne", T1, 0, isFunction ? no : elsewhere);
+		// A Proxy that can be called isn't in the class of functions.
+		asm.payload(T2, from);
+		asm.load8(TAG, T2, HEAP_TYPE_OFFSET);
+		asm.branch32Immediate("eq", TAG, heapType.proxy, proxy);
+		later(() => {
+			asm.bind(proxy);
+			asm.load8(TAG, T2, PROXY_CALLABLE_OFFSET);
+			asm.branch32Immediate(isFunction ? "ne" : "eq", TAG, 0, yes);
+			asm.jump(no);
+			if (isFunction) return;
+			asm.bind(elsewhere);
+			asm.branch64Immediate("eq", T1, 1, yes);
+			asm.branch64Constant("eq", from, Value.null, TAG, yes);
+			asm.jump(no);
+		});
+	};
+
+	/**
 	 * A comparison, as a branch when `targets` is given and as a boolean otherwise.
 	 * Numbers compare inline; boxed operands try int32, then Numbers, then the helper.
 	 */
@@ -2132,6 +2175,51 @@ function encode<Relocation>(
 				commitGeneral(index, to);
 			}
 		};
+		/**
+		 * Strict equality with a literal. That is an atom, which no other atom is equal to and
+		 * no other kind of value either, so only a string that isn't one has to be compared.
+		 */
+		const equalsLiteral = (value: number, literal: number) => {
+			const unequal = op === Op.StrictNe;
+			const yes = targets ? (unequal ? targets.falsy : targets.truthy) : asm.label();
+			const no = targets ? (unequal ? targets.truthy : targets.falsy) : asm.label();
+			const slow = asm.label();
+			const from = readBoxed(value, T0);
+			const unit = literalCodeUnit(ir, literal);
+			if (unit === undefined) asm.branch64("eq", from, readBoxed(literal, T1), yes);
+			if (current.types[value] !== Type.string)
+				asm.branchClass(from, STRING_CLASS, false, no);
+			asm.payload(T2, from);
+			if (unit === undefined) {
+				asm.load32(TAG, T2, STRING_FLAGS_OFFSET + 4);
+				asm.branchTest32(TAG, 1 << (STRING_ATOM_BIT - 32), false, slow);
+			} else {
+				asm.load32(TAG, T2, STRING_LENGTH_OFFSET);
+				asm.branch32Immediate("eq", TAG, 1, slow);
+			}
+			if (!targets) {
+				asm.bind(no);
+				constantResult(unequal);
+				asm.jump(done);
+				asm.bind(yes);
+				constantResult(!unequal);
+				asm.bind(done);
+			} else if (targets.next !== no) asm.jump(no);
+			later(() => {
+				asm.bind(slow);
+				readInto(ARG1, value);
+				if (unit === undefined) {
+					readInto(ARG2, literal);
+					callHelper(HELPERS.strictEquals);
+					asm.branchByte(RET, true, yes);
+				} else {
+					asm.constant32(ARG2, unit);
+					callHelper(HELPERS.stringEqualsCodeUnit);
+					asm.branch64Constant("eq", RET, Value.true, T0, yes);
+				}
+				asm.jump(no);
+			});
+		};
 		if (op === Op.IsEmpty) {
 			const from = readBoxed(a, T0);
 			finish(
@@ -2152,6 +2240,56 @@ function encode<Relocation>(
 			asm.constant64(TAG, Value.null);
 			asm.sub64(T1, from, TAG);
 			finishImmediate("ls", 64, T1, 1, true);
+			return;
+		}
+		if (op === Op.TypeofIs) {
+			const { answer } = TYPEOF_ANSWERS[b]!;
+			const other = ir.c[index] === 1;
+			const from = readBoxed(a, T0);
+			if (answer === "undefined") {
+				asm.constant64(T1, Value.undefined);
+				finishIntegers(other ? "ne" : "eq", 64, from, T1, true);
+				return;
+			}
+			if (answer === "boolean") {
+				asm.constant64(T1, Value.true);
+				asm.sub64(T1, from, T1);
+				finishImmediate(other ? "hi" : "ls", 64, T1, 1, true);
+				return;
+			}
+			if (answer === "number") {
+				asm.constant64(T1, BigInt(STATIC_CLASS_HIGH) << 48n);
+				finishIntegers(other ? "hs" : "lo", 64, from, T1, true);
+				return;
+			}
+			const valueClass = CLASS_OF_ANSWER[answer];
+			if (valueClass !== undefined) {
+				finish(
+					(holds, to) => asm.branchClass(from, valueClass, holds !== other, to),
+					(to) => {
+						asm.constant64(T1, BigInt.asUintN(64, BigInt(valueClass) << 48n));
+						asm.sub64(T1, from, T1);
+						asm.shiftRight64(T1, T1, 48);
+						asm.booleanImmediate(to, other ? "ne" : "eq", 64, T1, 0, TAG);
+					},
+					true,
+				);
+				return;
+			}
+			const isFunction = answer === "function";
+			const yes = targets ? (other ? targets.falsy : targets.truthy) : asm.label();
+			const no = targets ? (other ? targets.truthy : targets.falsy) : asm.label();
+			testObject(from, isFunction, yes, no);
+			if (targets) {
+				if (targets.next !== (isFunction ? no : yes)) asm.jump(isFunction ? no : yes);
+				return;
+			}
+			asm.bind(isFunction ? no : yes);
+			constantResult(isFunction === other);
+			asm.jump(done);
+			asm.bind(isFunction ? yes : no);
+			constantResult(isFunction !== other);
+			asm.bind(done);
 			return;
 		}
 		if (op === Op.IsCallee) {
@@ -2230,17 +2368,9 @@ function encode<Relocation>(
 			asm.bind(done);
 			return;
 		}
-		if (strict) {
-			const unitA = literalCodeUnit(ir, a);
-			const unit = unitA ?? literalCodeUnit(ir, b);
-			if (unit !== undefined) {
-				readInto(ARG1, unitA === undefined ? a : b);
-				asm.constant32(ARG2, unit);
-				callHelper(HELPERS.stringEqualsCodeUnit);
-				asm.constant64(TAG, Value.true);
-				finishIntegers(unequal ? "ne" : "eq", 64, RET, TAG, true);
-				return;
-			}
+		if (strict && (ir.op[a] === Op.String || ir.op[b] === Op.String)) {
+			equalsLiteral(ir.op[a] === Op.String ? b : a, ir.op[a] === Op.String ? a : b);
+			return;
 		}
 		const slow = asm.label();
 		const notInt32 = asm.label();
@@ -4052,6 +4182,7 @@ function encode<Relocation>(
 			case Op.IsCallee:
 			case Op.IsEmpty:
 			case Op.IsNullish:
+			case Op.TypeofIs:
 				if (body.fused[index] === 0) emitComparison(index);
 				return;
 			case Op.Neg:

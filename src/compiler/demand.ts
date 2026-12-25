@@ -312,6 +312,7 @@ export function argumentUse(
 				case Op.Not:
 				case Op.Branch:
 				case Op.TypeOf:
+				case Op.TypeofIs:
 					isTested = true;
 					break;
 				case Op.StrictEq:

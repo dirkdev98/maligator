@@ -211,6 +211,9 @@ export function reuseAvailableValues(rewriting: Rewriting): void {
 		if (kind === Op.StrictNe || kind === Op.Ne) {
 			opposite = !opposite;
 			key = intern(kind === Op.Ne ? Op.Eq : Op.StrictEq, keyA[key]!, keyB[key]!);
+		} else if (kind === Op.TypeofIs && keyB[key]! % 2 === 1) {
+			opposite = !opposite;
+			key = intern(kind, keyA[key]!, keyB[key]! - 1);
 		}
 		return intern(Key.truth, key, 0);
 	};
@@ -371,10 +374,17 @@ export function reuseAvailableValues(rewriting: Rewriting): void {
 		const op = graph.op[index]!;
 		let a = keyOf(graph.a[index]!);
 		let b = isBinary(op) || op === Op.CodeUnit ? keyOf(graph.b[index]!) : 0;
+		if (op === Op.TypeofIs) b = graph.b[index]! * 2 + graph.c[index]!;
 		if (b < a && op >= Op.Eq && op <= Op.StrictNe) [a, b] = [b, a];
 		const key = intern(op, a, b);
 		valueKey[index] = key;
-		if (isComparison(op) || op === Op.Not || op === Op.IsNullish || op === Op.IsEmpty) {
+		if (
+			isComparison(op) ||
+			op === Op.Not ||
+			op === Op.IsNullish ||
+			op === Op.IsEmpty ||
+			op === Op.TypeofIs
+		) {
 			const truth = truthOf(index, block);
 			if (truth !== undefined) {
 				rewriting.setConstant(index, truth);

@@ -271,6 +271,7 @@ const INERT = new Uint8Array(256);
 for (const op of [
 	Op.Not,
 	Op.TypeOf,
+	Op.TypeofIs,
 	Op.IsNullish,
 	Op.IsEmpty,
 	Op.Branch,
@@ -1763,6 +1764,7 @@ class FlowReader {
 			case Op.Boolean:
 			case Op.Not:
 			case Op.IsNullish:
+			case Op.TypeofIs:
 			case Op.StrictEq:
 			case Op.StrictNe:
 			case Op.Eq:
@@ -2137,6 +2139,7 @@ function isPlainRead(ir: FamilyIr, index: number, value: number): boolean {
 		case Op.Eq:
 		case Op.Ne:
 		case Op.TypeOf:
+		case Op.TypeofIs:
 		case Op.Branch:
 		case Op.Not:
 		case Op.IsNullish:

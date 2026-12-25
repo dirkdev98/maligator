@@ -249,6 +249,11 @@ export const Op = {
 	 * callee's, as a guarded call tests it.
 	 */
 	IsCallee: 87,
+	/**
+	 * a: operand, b: which of the `TYPEOF_ANSWERS`, c: one to ask for any other answer.
+	 * What comparing `typeof` of the operand with that string gives.
+	 */
+	TypeofIs: 88,
 } as const;
 
 /** How a `Global` treats a name the global object lacks. */
@@ -302,7 +307,7 @@ export const MATH_INTRINSICS = [
 ] as const;
 
 /** The highest operation code. */
-export const LAST_OP = Op.IsCallee;
+export const LAST_OP = Op.TypeofIs;
 
 export const Suspension = {
 	await: 0,
@@ -580,6 +585,7 @@ export function mayThrow(op: number): boolean {
 		case Op.Restore:
 		case Op.CodeUnit:
 		case Op.IsCallee:
+		case Op.TypeofIs:
 			return false;
 		default:
 			return !isTerminator(op);
@@ -768,6 +774,7 @@ export const OPERAND_SHAPE = (() => {
 		Op.IsNullish,
 		Op.Await,
 		Op.Restore,
+		Op.TypeofIs,
 	])
 		shape[op] = A;
 	shape[Op.Closure] = shape[Op.IsCallee] = B;

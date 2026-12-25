@@ -1205,6 +1205,7 @@ export function typeOf(
 		case Op.UnitEq:
 		case Op.UnitNe:
 		case Op.IsCallee:
+		case Op.TypeofIs:
 			return Type.boolean;
 		case Op.Undefined:
 		case Op.ModuleInitialize:

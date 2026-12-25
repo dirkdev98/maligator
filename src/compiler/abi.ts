@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 100;
+export const PACK_ABI_VERSION = 101;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -150,6 +150,8 @@ export const STATIC_CLASS_HIGH = 0xfff9;
 export const STRING_CLASS = -6;
 /** `value >> 48` (arithmetic) of a symbol. */
 export const SYMBOL_CLASS = -5;
+/** `value >> 48` (arithmetic) of a BigInt. */
+export const BIGINT_CLASS = -4;
 
 /** Capture stores check the isolate's SATB flag and the heap's remembered set. */
 export const VM_ISOLATE_OFFSET = 16;
@@ -257,6 +259,7 @@ export const HeapType = {
 	nativeFunction: 7,
 	array: 9,
 	typedArray: 16,
+	proxy: 22,
 } as const;
 export const RealmHeapType = {
 	object: 4,
@@ -264,7 +267,10 @@ export const RealmHeapType = {
 	nativeFunction: 8,
 	array: 10,
 	typedArray: 17,
+	proxy: 23,
 } as const;
+/** Whether a Proxy has a [[Call]] internal method, a byte that never changes. */
+export const PROXY_CALLABLE_OFFSET = 40;
 /** `MalFunctionObject`'s i32 index of its definition row, and its creation environment. */
 export const FUNCTION_INDEX_OFFSET = 24;
 export const FUNCTION_ENVIRONMENT_OFFSET = 32;
@@ -308,6 +314,8 @@ export const STRING_STORAGE_SHIFT = 57;
 export const STRING_INDIRECT_STORAGE = 1 << 2;
 export const STRING_INLINE_STORAGE = 1;
 export const STRING_LATIN1_BIT = 63;
+/** Set in an atom, the one string of its content that literals and property keys share. */
+export const STRING_ATOM_BIT = 62;
 export const STRING_UNITS_OFFSET = 16;
 /** The `MalInlineCache` inside a `MalPocSite`, and the fields of a monomorphic row. */
 export const SITE_CACHE_OFFSET = 8;
