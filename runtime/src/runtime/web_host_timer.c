@@ -168,6 +168,7 @@ int mal_host_finish_process(MalVm *vm, int default_code) {
     mal_gc_set_mutator_busy(vm, true);
     int code = mal_host_exit_notify != nullptr
         ? mal_host_exit_notify(vm, default_code) : default_code;
+    mal_host_send_before_exit(mal_host(vm));
     mal_gc_set_mutator_busy(vm, false);
     return code;
 }

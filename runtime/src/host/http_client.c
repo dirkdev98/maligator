@@ -1308,8 +1308,12 @@ static ssize_t client_read_tls(MalHttpClient *client, byte *bytes, usize length)
         if (count == 0) {
             client->read_ended = true;
             usize consumed = 0;
-            if (mal_tls_client_read_ciphertext(client->tls, nullptr, 0, &consumed) < 0
-                || mal_tls_client_read_plaintext(client->tls, (uint8_t *)bytes, length, &produced) != MAL_TLS_STATUS_OK) {
+            bool secured = !mal_tls_client_is_handshaking(client->tls);
+            if (mal_tls_client_read_ciphertext(client->tls, nullptr, 0, &consumed) < 0) { errno = EPROTO; return -1; }
+            // Servers often close without a close_notify, which the session reports as an
+            // error. Node takes it for the end, and HTTP tells whether the message was cut.
+            if (mal_tls_client_read_plaintext(client->tls, (uint8_t *)bytes, length, &produced) != MAL_TLS_STATUS_OK
+                && !secured) {
                 errno = EPROTO; return -1;
             }
             return (ssize_t)produced;

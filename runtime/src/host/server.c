@@ -60,6 +60,7 @@ typedef struct MalHttpServerTls {
 
 struct MalHttpServer {
     MalVm *vm;
+    MalHttpServer *next;
     int listen_fd;
     MalOp accept_op;
     /* Armed instead of accept_op while accept() lacks descriptors. */
@@ -424,6 +425,9 @@ static void conn_arm_keep_alive_timeout(MalHttpConn *c) {
 static void server_finish_close(MalHttpServer *server) {
     MalHttpServerCloseCallback callback = server->close_callback;
     void *data = server->close_data;
+    MalHttpServer **link = &mal_host(server->vm)->http_servers;
+    while (*link != server) link = &(*link)->next;
+    *link = server->next;
     if (server->tls != nullptr) server->tls->config_free(&server->tls_config);
     free(server);
     if (callback != nullptr) {
@@ -955,12 +959,25 @@ static bool conn_all_sent(const MalHttpConn *c) {
     return c->tls_out == nullptr;
 }
 
+/* Node gives the socket at once what end() completes or an earlier turn wrote, so what
+ * fits survives a destroy() or an exit right after it, as in answering an upload that is
+ * refused. Returns whether anything was queued. */
+static bool conn_send_before_close(MalHttpConn *c) {
+    if (c->close_pending || c->write_head == c->held_head) return false;
+    while (conn_send_queued(c, INT32_MAX) > 0) {}
+    return true;
+}
+
+/* Runs as the process ends, so it reports nothing to JavaScript. */
+static void servers_send_before_exit(MalHost *host) {
+    for (MalHttpServer *server = host->http_servers; server != nullptr; server = server->next)
+        for (MalHttpConn *c = server->connections; c != nullptr; c = c->next)
+            (void) conn_send_before_close(c);
+}
+
 void mal_http_conn_abort(MalHttpConn *c) {
     if (c == nullptr) return;
-    // Node gives the socket at once what end() completes or an earlier turn wrote, so what
-    // fits survives a destroy(), as in answering an upload that is refused.
-    if (!c->close_pending && c->write_head != c->held_head) {
-        while (conn_send_queued(c, INT32_MAX) > 0) {}
+    if (conn_send_before_close(c)) {
         bool sent = conn_all_sent(c);
         c->response_sent = c->response_ended && sent;
         c->response_canceled = !sent;
@@ -2202,6 +2219,10 @@ MalHttpServer *mal_http_server_start_address(
         free(server);
         return nullptr;
     }
+    MalHost *host = mal_host(vm);
+    server->next = host->http_servers;
+    host->http_servers = server;
+    host->http_servers_exit = servers_send_before_exit;
     return server;
 }
 
@@ -2400,7 +2421,7 @@ void mal_http_server_close_connections(MalHttpServer *server, bool idle_only) {
         if (!idle_only || conn_is_idle(conn)) {
             bool finishes_server = server->closing && server->connection_count == 1;
             if (idle_only) conn_close_idle(conn);
-            else conn_close(conn);
+            else mal_http_conn_abort(conn);
             if (finishes_server) return;
         }
         conn = next;

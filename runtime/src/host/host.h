@@ -37,11 +37,13 @@ typedef struct MalHost {
     struct MalHttpClient *http_clients;
     struct MalHttpClientIdle *http_idle_clients;
     struct MalHttp2Connection *http2_connections;
+    struct MalHttpServer *http_servers;
     struct MalTcpConnection *tcp_connections;
     const struct MalNodeNetTls *node_net_tls;
     // Optional services attach their teardown when they acquire host resources.
     void (*tcp_shutdown)(struct MalHost *);
     void (*http_client_shutdown)(struct MalHost *);
+    void (*http_servers_exit)(struct MalHost *);
     struct MalHostTimer *timers;
     struct MalHostTimer *timers_tail;
     struct MalHostTimer *ready_timers;
@@ -83,6 +85,8 @@ bool mal_host_post_complete(
     MalHostTaskDestroy destroy);
 usize mal_host_drain_posted(MalHost *host);
 void mal_host_shutdown(MalHost *host);
+/* Sends what responses still queue. Call it once no more JavaScript runs, before exiting. */
+void mal_host_send_before_exit(MalHost *host);
 bool mal_host_has_pending_work(MalHost *host);
 
 /* The host context of an isolate (null if none attached). */

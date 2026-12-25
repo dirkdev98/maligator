@@ -569,6 +569,7 @@ static MalValue mal_process_exit(
             mal_value_from_f64(number), process);
     }
     int code = mal_process_finish(vm, 0);
+    mal_host_send_before_exit(mal_host(vm));
     // A worker isolate stops only its own thread; exit(3) would end the process.
     if (mal_workers_exit_current(vm, code)) return mal_value_new_undefined();
     exit(code);

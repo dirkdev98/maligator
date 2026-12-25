@@ -136,6 +136,10 @@ void mal_host_shutdown(MalHost *host) {
     }
 }
 
+void mal_host_send_before_exit(MalHost *host) {
+    if (host != nullptr && host->http_servers_exit != nullptr) host->http_servers_exit(host);
+}
+
 bool mal_host_has_pending_work(MalHost *host) {
     return host != nullptr &&
         (mal_reactor_has_pending(&host->reactor) ||
