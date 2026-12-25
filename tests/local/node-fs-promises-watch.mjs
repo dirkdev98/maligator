@@ -42,4 +42,29 @@ try {
 	clearTimeout(hang);
 	rmSync(aborted, { recursive: true, force: true });
 }
+for (const options of [
+	{ encoding: "bogus" },
+	{ encoding: 5 },
+	{ encoding: "buffer" },
+	{ encoding: "hex" },
+	{ encoding: "" },
+	"utf8",
+]) {
+	const stop = new AbortController();
+	try {
+		const iterator = watch(
+			tmpdir(),
+			typeof options === "string" ? options : { ...options, signal: stop.signal },
+		);
+		const next = iterator.next();
+		stop.abort();
+		await next;
+	} catch (error) {
+		console.log(
+			"promises encoding",
+			JSON.stringify(options),
+			error.code === "ABORT_ERR" ? "watches" : error.message,
+		);
+	}
+}
 if (!renamed) throw new Error("Timed out waiting for a promises.watch notification");

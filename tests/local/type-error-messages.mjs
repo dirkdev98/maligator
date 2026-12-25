@@ -536,6 +536,62 @@ const groups = {
 			return JSON.stringify(start, (key, value) => value);
 		},
 	],
+	"names the circle by the properties that JSON took": [
+		() => {
+			const start = Object.defineProperty({}, "hidden", { value: null, writable: true });
+			start.hidden = start;
+			start.shown = start;
+			return JSON.stringify(start);
+		},
+		() => {
+			const start = { skipped: null, 1: null };
+			start.skipped = start[1] = start.taken = start;
+			return ["taken", 1].map((name) =>
+				messageOf(() => JSON.stringify(start, ["other", name, "skipped"])),
+			);
+		},
+		() => {
+			const start = {
+				get own() {
+					return { list: [0, start] };
+				},
+			};
+			return JSON.stringify({ start });
+		},
+		() => {
+			const start = { early: 1, child: { toJSON: () => ({ made: start }) } };
+			return JSON.stringify(start);
+		},
+		() => {
+			const start = { left: null, inner: { replaced: 1 } };
+			start.left = start;
+			return JSON.stringify(start, (key, value) =>
+				key === "left" ? undefined : key === "replaced" ? { start } : value,
+			);
+		},
+		() => {
+			const start = {};
+			start.proxy = new Proxy([{ start }], {});
+			return JSON.stringify(start);
+		},
+		() => {
+			const start = {};
+			let last = start;
+			for (let i = 0; i < 40; i++) last = last[`k${i}`] = { before: [i] };
+			Object.defineProperty(last, "back", { enumerable: true, get: () => [1, start] });
+			return JSON.stringify(start);
+		},
+		() => {
+			const start = { outer: { list: [1, {}] } };
+			start.outer.list[1].last = {
+				toJSON() {
+					delete start.outer;
+					return { start };
+				},
+			};
+			return JSON.stringify(start);
+		},
+	],
 	"runs no code of the program": [
 		() => {
 			let calls = 0;

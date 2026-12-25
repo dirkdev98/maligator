@@ -213,6 +213,19 @@ async function watchErrors() {
 	}
 }
 
+function watchEncodings() {
+	for (const encoding of ["bogus", 5, {}, true, "", null, 0, "UTF8", "hex", "buffer"])
+		for (const options of [{ encoding }, encoding]) {
+			let result = "watches";
+			try {
+				watch(root, options).close();
+			} catch (error) {
+				result = `${error.name} ${error.code} ${error.message}`;
+			}
+			console.log("encoding", JSON.stringify(options), result);
+		}
+}
+
 async function statPolling() {
 	const file = path.join(root, "polled.txt");
 	writeFileSync(file, "a");
@@ -287,6 +300,7 @@ try {
 	await watchLargeDirectory();
 	await watchAtomicReplacement();
 	await watchErrors();
+	watchEncodings();
 	await statPolling();
 } finally {
 	rmSync(root, { recursive: true, force: true });

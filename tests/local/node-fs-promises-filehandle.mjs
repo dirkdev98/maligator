@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import readlinePromises from "node:readline/promises";
+import { Readable } from "node:stream";
 
 const root = mkdtempSync(path.join(tmpdir(), "fs-filehandle-"));
 const file = path.join(root, "letters");
@@ -647,7 +648,97 @@ async function argumentsMayCloseTheHandle() {
 	}
 }
 
+async function iterablesAreWrittenChunkByChunk() {
+	const target = path.join(root, "chunks");
+	const withHandle = (use) => async (data, options) => {
+		const handle = await fsp.open(target, "r+");
+		try {
+			return await use(handle, data, options);
+		} finally {
+			await handle.close();
+		}
+	};
+	const writers = {
+		"FileHandle.writeFile": withHandle((handle, ...rest) => handle.writeFile(...rest)),
+		"FileHandle.appendFile": withHandle((handle, ...rest) => handle.appendFile(...rest)),
+		"writeFile of a FileHandle": withHandle((...input) => fsp.writeFile(...input)),
+		writeFile: (...input) => fsp.writeFile(target, ...input),
+		appendFile: (...input) => fsp.appendFile(target, ...input),
+	};
+	for (const [name, write] of Object.entries(writers)) {
+		const events = [];
+		// The file before each chunk shows that the one before it was written.
+		async function* chunks(...values) {
+			try {
+				for (const value of values) {
+					events.push(readFileSync(target, "latin1"));
+					yield typeof value === "function" ? value() : value;
+				}
+			} finally {
+				events.push("closed");
+			}
+		}
+		const show = async (label, start) => {
+			writeFileSync(target, "");
+			const { value, name: error, code } = await settle(start());
+			const outcome = error === undefined ? { value } : { error, code };
+			print(`${name} ${label}`, [
+				outcome,
+				readFileSync(target, "latin1"),
+				events.splice(0),
+			]);
+		};
+		await show("takes strings and views", () =>
+			write(["a", "", Buffer.from("b"), new Uint16Array([0x4343]), Promise.resolve("d")]),
+		);
+		await show("waits for each write", () =>
+			write(chunks("a", "b", "c"), { flush: true }),
+		);
+		await show("takes a stream", () => write(Readable.from(["a", Buffer.from("b")])));
+		await show("decodes strings with the encoding", () => write(["6162", "63"], "hex"));
+		await show("takes what Buffer.from() takes", () =>
+			write([[65, 66], new Uint8Array([67]).buffer]),
+		);
+		await show("closes the iterator on a bad chunk", () => write(chunks("a", 5, "b")));
+		await show("reports the iterator's error", () =>
+			write(
+				chunks("a", () => {
+					throw new RangeError("source");
+				}),
+			),
+		);
+		await show("refuses what isn't iterable", () => write({ [Symbol.iterator]: 1 }));
+		const controller = new AbortController();
+		await show("stops between chunks", () =>
+			write(
+				chunks("a", () => {
+					controller.abort();
+					return "b";
+				}),
+				{ signal: controller.signal },
+			),
+		);
+		await show("reads nothing for an aborted signal", () =>
+			write(chunks("a"), { signal: controller.signal }),
+		);
+	}
+	const handle = await fsp.open(target, "r+");
+	let closing;
+	await handle.writeFile(
+		(function* () {
+			yield "a";
+			closing = handle.close();
+			yield "b";
+		})(),
+	);
+	await closing;
+	print("the handle stays open for all chunks", readFileSync(target, "utf8"));
+	const missing = path.join(root, "absent", "file");
+	print("a missing directory", await settle(fsp.writeFile(missing, ["a"])));
+}
+
 await closeWaitsForOperations();
+await iterablesAreWrittenChunkByChunk();
 await argumentsMayCloseTheHandle();
 await closedHandleRejects();
 await readOverloads();

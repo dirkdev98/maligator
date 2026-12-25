@@ -433,6 +433,18 @@ for (const [label, list] of Object.entries({
 	"proxy of an array": new Proxy([data, new Uint8Array([3])], {}),
 }))
 	show(`concat ${label}`, () => Buffer.concat(list));
+for (const [label, list, length] of [
+	["an empty list", [], 5],
+	["an empty list with a bad length", [], "x"],
+	["an empty proxy", new Proxy([], {}), 5],
+	["empty chunks", [Buffer.alloc(0)], 3],
+	["a hole", [, data], 2],
+	["a hole past the length", [data, ,], 1],
+	["a nested list", [[data]], 5],
+	["a nested empty list past the length", [data, []], 1],
+	["a number for a length of zero", [5], 0],
+])
+	show(`concat ${label} to a length`, () => Buffer.concat(list, length));
 
 show("Buffer method lookup observes prototype replacement and instance shadowing", () => {
 	const bytes = Buffer.from([17]);

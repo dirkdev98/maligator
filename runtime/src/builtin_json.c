@@ -401,6 +401,14 @@ static void mal_json_pointer_remove(MalJsonPointerMap *map, const void *key) {
     map->used--;
 }
 
+/* A property being written. Links live in the frames of the serializer. */
+typedef struct MalJsonLink {
+    const struct MalJsonLink *outer;
+    // The key, undefined for an array's index, and the holder. Rooted.
+    const MalValue *names;
+    u32 index;
+} MalJsonLink;
+
 typedef struct MalJsonState {
     MalVm *vm;
     MalValue replacer_fn;
@@ -410,6 +418,10 @@ typedef struct MalJsonState {
     const u8 *latin1_gap;
     usize gap_length;
     MalJsonPointerMap active;
+    // The way to the value being written: links, innermost first, then the frames of the
+    // plain traversal that the outermost link continues.
+    const MalJsonLink *path;
+    const struct MalJsonPlainState *plain;
 } MalJsonState;
 
 // Result of attempting to serialize a property: omitted (no output), written, or
@@ -475,77 +487,7 @@ static inline bool mal_json_use_heap_frames(MalVm *vm, usize depth) {
         (uptr) __builtin_frame_address(0) < vm->stack_limit);
 }
 
-typedef struct MalJsonLink {
-    MalValue holder;
-    MalKey key;
-    MalValue value;
-} MalJsonLink;
-
-/* The first property of the link's holder with an object that is being written. */
-MAL_ERROR_TEXT static bool mal_json_find_link(MalJsonState *state, MalJsonLink *link) {
-    MalPropertyIter properties;
-    mal_property_iter_init(&properties, mal_value_to_object(link->holder), MAL_PROPERTY_ITER_OWN_PROPERTY_ORDER);
-    MalPropertyDesc own;
-    while (mal_property_iter_next(&properties, &link->key, &own)) {
-        link->value = own.value;
-        if (link->key.kind != MAL_KEY_SYMBOL && !(own.flags & MAL_PROPERTY_ACCESSOR) &&
-            mal_value_is_object(own.value) &&
-            mal_json_pointer_find(&state->active, mal_value_to_object(own.value)) != nullptr) return true;
-    }
-    return false;
-}
-
-MAL_ERROR_TEXT static void mal_json_append_constructor(MalVm *vm, MalTextBuffer *text, MalValue object) {
-    mal_text_buffer_append_ascii(text, "object with constructor '");
-    mal_error_append_constructor(vm, text, object);
-    mal_text_buffer_push(text, '\'');
-}
-
-MAL_ERROR_TEXT static void mal_json_append_link(
-    MalVm *vm, MalTextBuffer *text, const char *start, const MalJsonLink *link
-) {
-    bool index = mal_value_is_array_object(link->holder);
-    mal_text_buffer_append_ascii(text, start);
-    mal_text_buffer_append_ascii(text, index ? "index " : "property '");
-    mal_error_append_printed(vm, text, link->key.value);
-    if (!index) mal_text_buffer_push(text, '\'');
-}
-
-/*
- * Throws V8's description of the circle through `start`. The traversal keeps no names, so
- * the links are found again: everything written before a link had no active object in it,
- * or it would have closed a circle itself. That doesn't hold for what a getter, `toJSON`
- * or replacer returned; a walk that doesn't come back leaves the circle undescribed.
- */
-MAL_ERROR_TEXT static void mal_json_throw_circular(MalJsonState *state, MalValue start) {
-    MalVm *vm = state->vm;
-    MalTextBuffer text = {.heap = &vm->heap};
-    mal_text_buffer_append_ascii(&text, "Converting circular structure to JSON\n    --> starting at ");
-    mal_json_append_constructor(vm, &text, start);
-    MalJsonLink link = {.value = start};
-    MalJsonLink last;
-    for (usize links = 0; links < state->active.count; links++) {
-        link.holder = link.value;
-        if (!mal_json_find_link(state, &link)) break;
-        bool closes = mal_value_to_object(link.value) == mal_value_to_object(start);
-        if (closes && links > 3) mal_text_buffer_append_ascii(&text, "\n    |     ...");
-        if (closes ? links > 2 : links < 2) {
-            const MalJsonLink *shown = closes ? &last : &link;
-            mal_json_append_link(vm, &text, "\n    |     ", shown);
-            mal_text_buffer_append_ascii(&text, " -> ");
-            mal_json_append_constructor(vm, &text, shown->value);
-        }
-        if (closes) {
-            mal_json_append_link(vm, &text, "\n    --- ", &link);
-            mal_text_buffer_append_ascii(&text, " closes the circle");
-            mal_error_throw_type(vm, &text);
-            return;
-        }
-        last = link;
-    }
-    mal_text_buffer_dispose(&text);
-    mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Converting circular structure to JSON");
-}
+static void mal_json_throw_circular(MalJsonState *state, MalValue start);
 
 static bool mal_json_stack_push(MalJsonState *state, MalValue value) {
     MalObject *object = mal_value_to_object(value);
@@ -902,7 +844,9 @@ static MalJsonResult mal_json_serialize_prepared(
 typedef struct MalJsonSerializeFrame {
     struct MalJsonSerializeFrame *parent;
     MalRootSpan span;
+    // The key and holder of the current member, as its link names them, and its value.
     MalValue roots[3];
+    MalJsonLink link;
     MalRootedKeySnapshot own_keys;
     MalRootedKeySnapshot keys;
     usize next;
@@ -916,14 +860,15 @@ typedef struct MalJsonSerializeFrame {
 } MalJsonSerializeFrame;
 
 static MalJsonSerializeFrame *mal_json_serialize_frame(
-    MalJsonSerializeFrame *parent, MalValue value, usize depth
+    MalJsonState *state, MalJsonSerializeFrame *parent, MalValue value, usize depth
 ) {
     MalJsonSerializeFrame *frame = calloc(1, sizeof(*frame));
     if (frame == nullptr) abort();
     frame->parent = parent;
     frame->depth = depth;
-    frame->roots[0] = value;
-    frame->roots[1] = frame->roots[2] = mal_value_new_undefined();
+    frame->roots[1] = value;
+    frame->roots[0] = frame->roots[2] = mal_value_new_undefined();
+    frame->link = (MalJsonLink) {.outer = state->path, .names = frame->roots};
     mal_gc_root(&frame->span, frame->roots, countof(frame->roots));
     return frame;
 }
@@ -933,7 +878,7 @@ static MalJsonSerializeFrame *mal_json_serialize_pop(
 ) {
     MalJsonSerializeFrame *parent = frame->parent;
     if (frame->active)
-        mal_json_pointer_remove(&state->active, mal_value_to_object(frame->roots[0]));
+        mal_json_pointer_remove(&state->active, mal_value_to_object(frame->roots[1]));
     if (frame->snapshots) {
         mal_rooted_key_snapshot_dispose(&frame->keys);
         mal_rooted_key_snapshot_dispose(&frame->own_keys);
@@ -947,16 +892,16 @@ static MalJsonResult mal_json_serialize_heap(
     MalJsonState *state, MalJsonBuilder *builder, MalValue value, usize depth
 ) {
     MalVm *vm = state->vm;
-    MalJsonSerializeFrame *frame = mal_json_serialize_frame(nullptr, value, depth);
+    MalJsonSerializeFrame *frame = mal_json_serialize_frame(state, nullptr, value, depth);
     while (frame != nullptr) {
         if (!frame->entered) {
             frame->entered = true;
-            if (!mal_json_stack_push(state, frame->roots[0])) goto fail;
+            if (!mal_json_stack_push(state, frame->roots[1])) goto fail;
             frame->active = true;
-            if (!mal_vm_is_array(vm, frame->roots[0], &frame->array)) goto fail;
+            if (!mal_vm_is_array(vm, frame->roots[1], &frame->array)) goto fail;
             if (frame->array) {
                 u32 length;
-                if (!mal_builtin_array_this_length(vm, frame->roots[0], &length)) goto fail;
+                if (!mal_builtin_array_this_length(vm, frame->roots[1], &length)) goto fail;
                 frame->count = length;
             } else if (state->has_property_list) {
                 frame->count = state->property_list.count;
@@ -965,13 +910,13 @@ static MalJsonResult mal_json_serialize_heap(
                 mal_rooted_key_snapshot_init(&frame->own_keys);
                 mal_rooted_key_snapshot_init(&frame->keys);
                 frame->snapshots = true;
-                if (!mal_rooted_key_snapshot_own_keys(vm, frame->roots[0], &frame->own_keys)) goto fail;
+                if (!mal_rooted_key_snapshot_own_keys(vm, frame->roots[1], &frame->own_keys)) goto fail;
                 for (usize i = 0; i < frame->own_keys.count; i++) {
                     MalKey key = frame->own_keys.keys[i];
                     if (key.kind == MAL_KEY_SYMBOL) continue;
                     bool present;
                     MalPropertyDesc desc;
-                    if (!mal_vm_get_own_property(vm, frame->roots[0], key, &present, &desc)) goto fail;
+                    if (!mal_vm_get_own_property(vm, frame->roots[1], key, &present, &desc)) goto fail;
                     if (present && (desc.flags & MAL_PROPERTY_ENUMERABLE))
                         mal_rooted_key_snapshot_append(&frame->keys, key);
                 }
@@ -989,22 +934,23 @@ static MalJsonResult mal_json_serialize_heap(
         MalKey key;
         if (frame->array) {
             key = mal_key_index((u32) index);
-            frame->roots[1] = mal_value_new_undefined();
+            frame->link.index = (u32) index;
+            frame->roots[0] = mal_value_new_undefined();
         } else if (state->has_property_list) {
-            frame->roots[1] = state->property_list.values[index];
-            mal_vm_to_property_query(vm, frame->roots[1], &key);
+            frame->roots[0] = state->property_list.values[index];
+            mal_vm_to_property_query(vm, frame->roots[0], &key);
         } else {
             key = frame->keys.keys[index];
-            frame->roots[1] = mal_value_from_string(mal_ops_to_string(&vm->heap, key.value));
+            frame->roots[0] = mal_value_from_string(mal_ops_to_string(&vm->heap, key.value));
         }
-        if (!mal_vm_get_property(vm, frame->roots[0], key, &frame->roots[2]) ||
-            !mal_json_prepare_value(state, key, frame->roots[1], frame->roots[0], &frame->roots[2])) goto fail;
+        if (!mal_vm_get_property(vm, frame->roots[1], key, &frame->roots[2]) ||
+            !mal_json_prepare_value(state, key, frame->roots[0], frame->roots[1], &frame->roots[2])) goto fail;
         bool omitted = mal_json_value_is_omitted(frame->roots[2]);
         if (omitted && !frame->array) continue;
         if ((frame->any && !mal_json_builder_push(builder, ',')) ||
             !mal_json_push_indent(state, builder, frame->depth + 1)) goto fail;
         if (!frame->array &&
-            (!mal_json_builder_push_quoted(builder, mal_value_to_string(frame->roots[1])) ||
+            (!mal_json_builder_push_quoted(builder, mal_value_to_string(frame->roots[0])) ||
                 !mal_json_builder_push(builder, ':') ||
                 (state->gap_length != 0 && !mal_json_builder_push(builder, ' ')))) goto fail;
         frame->any = true;
@@ -1014,7 +960,8 @@ static MalJsonResult mal_json_serialize_heap(
             !mal_value_is_callable(frame->roots[2]) && !mal_value_to_object(frame->roots[2])->is_raw_json) {
             // This value is already transformed; the child must not call toJSON
             // or the replacer a second time.
-            frame = mal_json_serialize_frame(frame, frame->roots[2], frame->depth + 1);
+            state->path = &frame->link;
+            frame = mal_json_serialize_frame(state, frame, frame->roots[2], frame->depth + 1);
         } else if (mal_json_serialize_prepared(state, builder, frame->roots[2], frame->depth + 1)
             == MAL_JSON_THROW) goto fail;
     }
@@ -1023,6 +970,17 @@ static MalJsonResult mal_json_serialize_heap(
 fail:
     while (frame != nullptr) frame = mal_json_serialize_pop(state, frame);
     return MAL_JSON_THROW;
+}
+
+/** Writes the prepared `roots[2]`, reached through the key and holder before it. */
+static MalJsonResult mal_json_serialize_linked(
+    MalJsonState *state, MalJsonBuilder *builder, const MalValue *roots, u32 index, usize depth
+) {
+    MalJsonLink link = {.outer = state->path, .names = roots, .index = index};
+    state->path = &link;
+    MalJsonResult result = mal_json_serialize_prepared(state, builder, roots[2], depth);
+    state->path = link.outer;
+    return result;
 }
 
 static MalJsonResult mal_json_serialize_value(
@@ -1034,7 +992,8 @@ static MalJsonResult mal_json_serialize_value(
     mal_gc_root(&span, roots, 3);
     MalJsonResult result = mal_json_prepare_value(
         state, get_key, roots[0], roots[1], &roots[2])
-        ? mal_json_serialize_prepared(state, builder, roots[2], depth)
+        ? mal_json_serialize_linked(state, builder, roots,
+            get_key.kind == MAL_KEY_INDEX ? mal_key_index_value(get_key) : 0, depth)
         : MAL_JSON_THROW;
     mal_gc_unroot(&span);
     return result;
@@ -1067,7 +1026,7 @@ static MalJsonResult mal_json_serialize_member(
         (state->gap_length == 0 || mal_json_builder_push(builder, ' ')))) {
         goto done;
     }
-    result = mal_json_serialize_prepared(state, builder, roots[2], depth);
+    result = mal_json_serialize_linked(state, builder, roots, 0, depth);
     if (result != MAL_JSON_WROTE) {
         mal_text_buffer_truncate(&builder->buffer, checkpoint);
     }
@@ -2184,6 +2143,72 @@ static MalValue mal_json_frame_key(const MalJsonFrame *frame, usize position) {
         ? prop->key : mal_value_new_undefined();
 }
 
+typedef struct MalJsonStep {
+    MalValue key;
+    MalValue holder;
+    MalValue value;
+    bool index;
+} MalJsonStep;
+
+MAL_ERROR_TEXT static void mal_json_append_step(
+    MalVm *vm, MalTextBuffer *text, const char *start, const MalJsonStep *step
+) {
+    mal_text_buffer_append_ascii(text, start);
+    mal_text_buffer_append_ascii(text, step->index ? "index " : "property '");
+    mal_error_append_printed(vm, text, step->key);
+    if (!step->index) mal_text_buffer_push(text, '\'');
+}
+
+MAL_ERROR_TEXT static void mal_json_append_object(MalVm *vm, MalTextBuffer *text, const char *start, MalValue object) {
+    mal_text_buffer_append_ascii(text, start);
+    mal_text_buffer_append_ascii(text, "object with constructor '");
+    mal_error_append_constructor(vm, text, object);
+    mal_text_buffer_push(text, '\'');
+}
+
+/* Throws V8's description of the circle that the path makes from `start` back to it. */
+MAL_ERROR_TEXT static void mal_json_throw_circular(MalJsonState *state, MalValue start) {
+    MalVm *vm = state->vm;
+    const MalJsonLink *link = state->path;
+    // The outermost link is the current member of the innermost frame.
+    usize frames = state->plain == nullptr ? 0 : state->plain->count - (link != nullptr);
+    // From the outside in, the first two steps and the last two, which can be the same.
+    MalJsonStep first = {.holder = start};
+    MalJsonStep second, last, closing;
+    usize steps = 0;
+    do {
+        second = first;
+        first.value = first.holder;
+        if (link != nullptr) {
+            first.holder = link->names[1];
+            first.index = mal_value_is_undefined(link->names[0]);
+            first.key = first.index ? mal_value_from_u32(link->index) : link->names[0];
+            link = link->outer;
+        } else {
+            const MalJsonFrame *frame = &state->plain->frames[--frames];
+            first.holder = frame->value;
+            first.index = frame->array;
+            first.key = frame->array ? mal_value_from_u32((u32) (frame->position - 1))
+                : mal_json_frame_key(frame, frame->position - 1);
+        }
+        if (steps == 0) closing = first;
+        if (steps == 1) last = first;
+        steps++;
+    } while (mal_value_to_object(first.holder) != mal_value_to_object(start));
+
+    MalTextBuffer text = {.heap = &vm->heap};
+    mal_json_append_object(vm, &text, "Converting circular structure to JSON\n    --> starting at ", start);
+    const MalJsonStep *shown[] = {&first, &second, &last};
+    for (usize i = 0; i < countof(shown) && i + 1 < steps; i++) {
+        if (i == 2 && steps > 4) mal_text_buffer_append_ascii(&text, "\n    |     ...");
+        mal_json_append_step(vm, &text, "\n    |     ", shown[i]);
+        mal_json_append_object(vm, &text, " -> ", shown[i]->value);
+    }
+    mal_json_append_step(vm, &text, "\n    --- ", &closing);
+    mal_text_buffer_append_ascii(&text, " closes the circle");
+    mal_error_throw_type(vm, &text);
+}
+
 // Ancestors below this depth are found by scanning the frame stack; only deeper
 // frames enter the active set, so shallow documents never hash an object.
 #define MAL_JSON_SCANNED_ANCESTORS 64
@@ -2209,7 +2234,8 @@ static MalJsonResult mal_json_resume_generic(
         const MalJsonFrame *frame = &plain->frames[i];
         mal_rooted_value_list_append(&roots, frame->value);
         if (!frame->array) {
-            for (usize k = frame->position; k < frame->count; k++) {
+            // The member before the position is still being written, in all but the last frame.
+            for (usize k = frame->position == 0 ? 0 : frame->position - 1; k < frame->count; k++) {
                 MalValue key = mal_json_frame_key(frame, k);
                 if (!mal_value_is_undefined(key)) {
                     mal_rooted_value_list_append(&roots, key);
@@ -2221,6 +2247,7 @@ static MalJsonResult mal_json_resume_generic(
         mal_json_pointer_insert(&plain->active, mal_value_to_object(plain->frames[i].value), nullptr);
     }
     mal_json_pointer_move(&generic->active, &plain->active);
+    generic->plain = plain;
     MalJsonResult result = MAL_JSON_THROW;
     while (plain->count != 0) {
         MalJsonFrame *frame = &plain->frames[plain->count - 1];
@@ -2337,10 +2364,7 @@ static bool mal_json_try_serialize_plain(
                 goto unsupported;
             }
             if (mal_json_plain_is_active(&state, object)) {
-                for (usize i = 0; i < state.count; i++) {
-                    mal_json_pointer_insert(
-                        &generic->active, mal_value_to_object(state.frames[i].value), nullptr);
-                }
+                generic->plain = &state;
                 mal_json_throw_circular(generic, value);
                 goto failed;
             }
@@ -2472,6 +2496,8 @@ static MalValue mal_builtin_json_stringify(MalVm *vm, MalValue this_value, const
     state.gap = nullptr;
     state.latin1_gap = nullptr;
     state.gap_length = 0;
+    state.path = nullptr;
+    state.plain = nullptr;
     mal_json_pointer_init(&state.active);
     mal_rooted_value_list_init(&state.property_list);
 

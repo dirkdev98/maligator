@@ -358,7 +358,9 @@ throws("negative allocation rejects", RangeError, () => Buffer.alloc(-1));
 throws("missing allocation size rejects", TypeError, () => Buffer.alloc());
 throws("string allocation size rejects", TypeError, () => Buffer.alloc("2"));
 throws("NaN allocation size rejects", RangeError, () => Buffer.alloc(NaN));
-throws("fractional concat totalLength rejects", RangeError, () => Buffer.concat([], 1.5));
+throws("fractional concat totalLength rejects", RangeError, () =>
+	Buffer.concat([basic], 1.5),
+);
 throws("invalid ArrayBuffer range rejects", RangeError, () => Buffer.from(backing, 4, 2));
 throws("compare rejects non-byte views", TypeError, () =>
 	Buffer.compare(basic, new Uint16Array(1)),

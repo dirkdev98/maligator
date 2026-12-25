@@ -19,11 +19,13 @@
 #include "array_object.h"
 #include "blocking_job.h"
 #include "bound_function_object.h"
+#include "builtin_async_iterator.h"
 #include "builtin_iterator.h"
 #include "builtin_data_view.h"
 #include "builtin_date.h"
 #include "builtin_promise.h"
 #include "date_object.h"
+#include "error_text.h"
 #include "fs_watch.h"
 #include "function_object.h"
 #include "gc.h"
@@ -4289,11 +4291,16 @@ static MalValue node_fs_slot_function(MalVm *vm, const char *name, i32 arity,
     MalNativeFunctionCallback callback, const MalValue *slots, usize count);
 static bool node_fs_write_source(MalVm *vm, NodeFsJob *job, MalValue view, usize offset);
 
+static bool node_fs_is_custom_iterable(MalVm *vm, MalValue data);
+static bool node_fs_write_chunks(MalVm *vm, NodeFsJob *job, MalValue completion, MalValue data,
+    MalValue handle, MalValue handle_prototype, MalValue encoding, MalValue signal);
+
 /* Starts writeFile or appendFile. A FileHandle file writes at its descriptor's offset,
  * holding a reference until the write finishes. The arguments' getters can close the
- * handle, so its descriptor is read after them. */
-static bool node_fs_queue_write(
-    MalVm *vm, MalValue completion, bool callback, const MalValue *args, i32 argc, u32 flags) {
+ * handle, so its descriptor is read after them. Only the promise forms take an iterable;
+ * for a path they open a handle with `handle_prototype`. */
+static bool node_fs_queue_write(MalVm *vm, MalValue completion, bool callback, const MalValue *args, i32 argc,
+    u32 flags, MalValue handle_prototype) {
     NodeFsJob *job = calloc(1, sizeof(*job));
     if (job == nullptr) {
         mal_vm_throw_allocation_error(vm);
@@ -4313,17 +4320,25 @@ static bool node_fs_queue_write(
         &options[SIGNAL]);
     const byte *bytes;
     MalValue data = argc > 1 ? args[1] : mal_value_new_undefined();
+    bool iterable = valid && !callback && node_fs_is_custom_iterable(vm, data);
+    valid = valid && vm->completion.kind != MAL_COMPLETION_THROW;
     // Node reports data of the wrong type before an aborted signal, and that before the path.
-    if (valid && (mal_value_is_string(data) || mal_value_is_typed_array_object(data)
+    if (valid && (iterable || mal_value_is_string(data) || mal_value_is_typed_array_object(data)
             || mal_value_is_data_view_object(data))
         && !node_fs_check_aborted(vm, &options[SIGNAL])) {
         mal_gc_unroot(&options_root);
         node_fs_job_free(job);
         return callback && node_fs_call_back_aborted(vm, completion);
     }
-    if (valid && job->close_fd) {
+    if (valid && (job->close_fd || (iterable && !handle))) {
         job->path = node_fs_path_cstr(vm, file);
         valid = job->path != nullptr;
+    }
+    if (valid && iterable) {
+        bool started = node_fs_write_chunks(vm, job, completion, data,
+            handle ? file : mal_value_new_undefined(), handle_prototype, options[ENCODING], options[SIGNAL]);
+        mal_gc_unroot(&options_root);
+        return started;
     }
     if (valid) valid = node_fs_write_bytes(vm, data, options[ENCODING], &bytes, &job->length, &job->bytes);
     valid = valid && (job->bytes != nullptr || node_fs_write_source(vm, job, data, 0));
@@ -5795,7 +5810,7 @@ static MalValue node_fs_write_file_callback(
             "The \"cb\" argument must be of type function", "ERR_INVALID_ARG_TYPE");
     } else {
         if (mal_value_is_callable(values[2])) values[2] = mal_value_new_undefined();
-        node_fs_queue_write(vm, values[3], true, values, 3, flags);
+        node_fs_queue_write(vm, values[3], true, values, 3, flags, mal_value_new_undefined());
     }
     mal_gc_unroot(&root);
     return mal_value_new_undefined();
@@ -6068,7 +6083,7 @@ static bool node_fs_file_handle_start(
         MalValue write_args[] = {receiver, a[0], a[1]};
         return node_fs_queue_write(vm, values[NODE_FS_HANDLE_PROMISE], false, write_args, 3,
             (u32) mal_value_to_i32(mal_native_function_object_get_slot(
-                mal_value_to_native_function_object(callee), 2)));
+                mal_value_to_native_function_object(callee), 2)), mal_value_new_undefined());
     }
     if (kind == NODE_FS_JOB_WRITE_FD && mal_value_is_object(a[0])) {
         MalValue length;
@@ -6184,6 +6199,316 @@ static MalValue node_fs_promises_read_file(
     return promise;
 }
 
+/*
+ * writeFile and appendFile of an iterable: Node's `for await` over the chunks, which asks
+ * for one once the one before is written. The state is the function that takes the result
+ * of the step under way; its counterpart for a rejection names it.
+ */
+typedef enum NodeFsChunksSlot {
+    NODE_FS_CHUNKS_PROMISE,
+    NODE_FS_CHUNKS_HANDLE,
+    // The iterable until the handle is there.
+    NODE_FS_CHUNKS_ITERATOR,
+    NODE_FS_CHUNKS_NEXT,
+    NODE_FS_CHUNKS_ENCODING,
+    NODE_FS_CHUNKS_SIGNAL,
+    NODE_FS_CHUNKS_ERROR,
+    NODE_FS_CHUNKS_STEP,
+    NODE_FS_CHUNKS_FLAGS,
+    NODE_FS_CHUNKS_REJECTED,
+    NODE_FS_CHUNKS_SLOT_COUNT,
+} NodeFsChunksSlot;
+
+typedef enum NodeFsChunksStep {
+    NODE_FS_CHUNKS_OPEN,
+    NODE_FS_CHUNKS_READ,
+    NODE_FS_CHUNKS_WRITE,
+    NODE_FS_CHUNKS_RETURN,
+    NODE_FS_CHUNKS_SYNC,
+    NODE_FS_CHUNKS_CLOSE,
+} NodeFsChunksStep;
+
+enum {
+    // The handle was opened for this write, which closes it.
+    NODE_FS_CHUNKS_OWNED = 1 << 0,
+    NODE_FS_CHUNKS_FLUSH = 1 << 1,
+    NODE_FS_CHUNKS_FAILED = 1 << 2,
+};
+
+static bool node_fs_is_custom_iterable(MalVm *vm, MalValue data) {
+    if (mal_value_is_nil(data) || mal_value_is_string(data) || mal_value_is_typed_array_object(data)
+        || mal_value_is_data_view_object(data)) return false;
+    MalValue method;
+    static const MalIntrinsic symbols[] = {MAL_INTRINSIC_SYMBOL_ASYNC_ITERATOR, MAL_INTRINSIC_SYMBOL_ITERATOR};
+    for (usize i = 0; i < countof(symbols); i++) {
+        if (!mal_vm_get_property(vm, data, mal_intrinsic_symbol_key(vm, symbols[i]), &method)) return false;
+        if (mal_value_is_callable(method)) return true;
+    }
+    return false;
+}
+
+static MalValue node_fs_chunks_get(MalNativeFunctionObject *state, NodeFsChunksSlot slot) {
+    return mal_native_function_object_get_slot(state, slot);
+}
+
+static bool node_fs_chunks_has(MalNativeFunctionObject *state, i32 flag) {
+    return (mal_value_to_i32(node_fs_chunks_get(state, NODE_FS_CHUNKS_FLAGS)) & flag) != 0;
+}
+
+/* Takes the pending throw as the write's result, unless it already failed. */
+static void node_fs_chunks_fail(MalVm *vm, MalNativeFunctionObject *state) {
+    if (!node_fs_chunks_has(state, NODE_FS_CHUNKS_FAILED)) {
+        mal_native_function_object_set_slot(state, NODE_FS_CHUNKS_ERROR, vm->completion.value);
+        mal_native_function_object_set_slot(state, NODE_FS_CHUNKS_FLAGS, mal_value_from_i32(
+            mal_value_to_i32(node_fs_chunks_get(state, NODE_FS_CHUNKS_FLAGS)) | NODE_FS_CHUNKS_FAILED));
+    }
+    node_fs_clear_completion(vm);
+}
+
+/* Continues with `step` once `value` settles. */
+static bool node_fs_chunks_await(
+    MalVm *vm, MalNativeFunctionObject *state, NodeFsChunksStep step, MalValue value) {
+    MalRootSpan root;
+    mal_gc_root(&root, &value, 1);
+    mal_native_function_object_set_slot(state, NODE_FS_CHUNKS_STEP, mal_value_from_i32((i32) step));
+    bool resolved = mal_promise_resolve_value(vm, value, &value);
+    if (resolved) {
+        mal_promise_perform_then(vm, value, mal_value_from_native_function_object(state),
+            node_fs_chunks_get(state, NODE_FS_CHUNKS_REJECTED), mal_value_new_undefined(),
+            mal_value_new_undefined());
+    }
+    mal_gc_unroot(&root);
+    return resolved;
+}
+
+/* Runs `job`, which this takes over, on the handle's descriptor and continues with `step`. */
+static bool node_fs_chunks_start_job(MalVm *vm, MalNativeFunctionObject *state, NodeFsChunksStep step,
+    NodeFsJob *job, MalValue signal) {
+    MalValue handle = node_fs_chunks_get(state, NODE_FS_CHUNKS_HANDLE);
+    MalValue promise = node_fs_new_promise(vm);
+    MalRootSpan root;
+    mal_gc_root(&root, &promise, 1);
+    job->fd = node_fs_file_handle(handle)->fd;
+    bool started = node_fs_start_abortable_job(
+        vm, job, promise, NODE_FS_JOB_HANDLE, mal_value_new_undefined(), handle, signal);
+    if (started) {
+        node_fs_file_handle(handle)->refs++;
+        started = node_fs_chunks_await(vm, state, step, promise);
+    }
+    mal_gc_unroot(&root);
+    return started;
+}
+
+static bool node_fs_chunks_next(MalVm *vm, MalNativeFunctionObject *state) {
+    MalCompletion result = mal_vm_call_value(vm, node_fs_chunks_get(state, NODE_FS_CHUNKS_NEXT),
+        node_fs_chunks_get(state, NODE_FS_CHUNKS_ITERATOR), nullptr, 0);
+    return result.kind != MAL_COMPLETION_THROW
+        && node_fs_chunks_await(vm, state, NODE_FS_CHUNKS_READ, result.value);
+}
+
+/* Takes a reference on the handle, which holds its descriptor over all of the chunks. */
+static bool node_fs_chunks_begin(MalVm *vm, MalNativeFunctionObject *state, MalValue handle) {
+    mal_native_function_object_set_slot(state, NODE_FS_CHUNKS_HANDLE, handle);
+    node_fs_file_handle(handle)->refs++;
+    MalIteratorRecord record = {mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, &record.iterator, 2);
+    MalValue signal = node_fs_chunks_get(state, NODE_FS_CHUNKS_SIGNAL);
+    bool open = node_fs_check_aborted(vm, &signal)
+        && mal_vm_get_async_iterator(vm, node_fs_chunks_get(state, NODE_FS_CHUNKS_ITERATOR), &record);
+    if (open) {
+        mal_native_function_object_set_slot(state, NODE_FS_CHUNKS_ITERATOR, record.iterator);
+        mal_native_function_object_set_slot(state, NODE_FS_CHUNKS_NEXT, record.next_method);
+    }
+    mal_gc_unroot(&root);
+    return open && node_fs_chunks_next(vm, state);
+}
+
+static bool node_fs_chunks_write(MalVm *vm, MalNativeFunctionObject *state, MalValue chunk) {
+    MalValue signal = node_fs_chunks_get(state, NODE_FS_CHUNKS_SIGNAL);
+    if (!node_fs_check_aborted(vm, &signal)) return false;
+    MalRootSpan root;
+    mal_gc_root(&root, &chunk, 1);
+    if (!mal_value_is_string(chunk) && !mal_value_is_typed_array_object(chunk)
+        && !mal_value_is_data_view_object(chunk)) {
+        chunk = mal_node_buffer_from_value(vm, chunk, node_fs_chunks_get(state, NODE_FS_CHUNKS_ENCODING));
+    }
+    NodeFsJob *job = nullptr;
+    bool valid = vm->completion.kind != MAL_COMPLETION_THROW;
+    if (valid) {
+        job = calloc(1, sizeof(*job));
+        valid = job != nullptr;
+        if (!valid) mal_vm_throw_allocation_error(vm);
+    }
+    if (valid) {
+        job->kind = NODE_FS_JOB_WRITE;
+        const byte *bytes;
+        valid = node_fs_write_bytes(vm, chunk, node_fs_chunks_get(state, NODE_FS_CHUNKS_ENCODING),
+                &bytes, &job->length, &job->bytes)
+            && (job->bytes != nullptr || node_fs_write_source(vm, job, chunk, 0));
+    }
+    if (valid && job->length > 0) {
+        valid = node_fs_chunks_start_job(vm, state, NODE_FS_CHUNKS_WRITE, job, signal);
+    } else {
+        if (job != nullptr) node_fs_job_free(job);
+        valid = valid && node_fs_chunks_await(vm, state, NODE_FS_CHUNKS_WRITE, mal_value_new_undefined());
+    }
+    mal_gc_unroot(&root);
+    return valid;
+}
+
+/* The loop's exit by an error other than the iterator's own, which its return() doesn't change. */
+static bool node_fs_chunks_return(MalVm *vm, MalNativeFunctionObject *state) {
+    node_fs_chunks_fail(vm, state);
+    MalValue iterator = node_fs_chunks_get(state, NODE_FS_CHUNKS_ITERATOR);
+    MalValue method;
+    bool waiting = false;
+    if (mal_vm_get_property(vm, iterator, mal_intrinsic_string_key(vm, "return"), &method)
+        && !mal_value_is_nil(method)) {
+        MalCompletion result = mal_vm_call_value(vm, method, iterator, nullptr, 0);
+        waiting = result.kind != MAL_COMPLETION_THROW
+            && node_fs_chunks_await(vm, state, NODE_FS_CHUNKS_RETURN, result.value);
+    }
+    if (!waiting) node_fs_clear_completion(vm);
+    return waiting;
+}
+
+static void node_fs_chunks_settle(MalVm *vm, MalNativeFunctionObject *state) {
+    MalPromiseObject *promise = mal_value_to_promise_object(node_fs_chunks_get(state, NODE_FS_CHUNKS_PROMISE));
+    if (node_fs_chunks_has(state, NODE_FS_CHUNKS_FAILED))
+        mal_promise_reject(vm, promise, node_fs_chunks_get(state, NODE_FS_CHUNKS_ERROR));
+    else mal_promise_fulfill(vm, promise, mal_value_new_undefined());
+}
+
+/* Lets go of the handle and closes one that was opened here. */
+static void node_fs_chunks_finish(MalVm *vm, MalNativeFunctionObject *state) {
+    MalValue handle = node_fs_chunks_get(state, NODE_FS_CHUNKS_HANDLE);
+    node_fs_file_handle_unref(vm, handle);
+    if (node_fs_chunks_has(state, NODE_FS_CHUNKS_OWNED)) {
+        MalCompletion closed = node_fs_call_method(vm, handle, "close", nullptr, 0);
+        if (closed.kind != MAL_COMPLETION_THROW
+            && node_fs_chunks_await(vm, state, NODE_FS_CHUNKS_CLOSE, closed.value)) return;
+        node_fs_chunks_fail(vm, state);
+    }
+    node_fs_chunks_settle(vm, state);
+}
+
+/* `state` and `value` are rooted. */
+static void node_fs_chunks_resume(
+    MalVm *vm, MalNativeFunctionObject *state, bool rejected, MalValue value) {
+    NodeFsChunksStep step = (NodeFsChunksStep) mal_value_to_i32(node_fs_chunks_get(state, NODE_FS_CHUNKS_STEP));
+    if (rejected && step != NODE_FS_CHUNKS_RETURN)
+        vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_THROW, .value = value};
+    switch (step) {
+        case NODE_FS_CHUNKS_OPEN:
+            if (rejected) {
+                node_fs_chunks_fail(vm, state);
+                node_fs_chunks_settle(vm, state);
+                return;
+            }
+            if (node_fs_chunks_begin(vm, state, value)) return;
+            break;
+        case NODE_FS_CHUNKS_READ: {
+            if (rejected) break;
+            if (!mal_value_is_object(value)) {
+                mal_error_throw_type_words(vm, "Iterator result %1 is not an object", value, value);
+                break;
+            }
+            MalValue field;
+            if (!mal_vm_get_property(vm, value, mal_intrinsic_string_key(vm, "done"), &field)) break;
+            if (mal_value_is_truthy(field)) {
+                if (!node_fs_chunks_has(state, NODE_FS_CHUNKS_FLUSH)) break;
+                NodeFsJob *job = calloc(1, sizeof(*job));
+                if (job == nullptr) {
+                    mal_vm_throw_allocation_error(vm);
+                    break;
+                }
+                job->kind = NODE_FS_JOB_FSYNC;
+                if (node_fs_chunks_start_job(vm, state, NODE_FS_CHUNKS_SYNC, job, mal_value_new_undefined())) return;
+                break;
+            }
+            if (!mal_vm_get_property(vm, value, mal_intrinsic_string_key(vm, "value"), &field)) break;
+            if (node_fs_chunks_write(vm, state, field) || node_fs_chunks_return(vm, state)) return;
+            break;
+        }
+        case NODE_FS_CHUNKS_WRITE:
+            if (rejected ? node_fs_chunks_return(vm, state) : node_fs_chunks_next(vm, state)) return;
+            break;
+        case NODE_FS_CHUNKS_RETURN:
+        case NODE_FS_CHUNKS_SYNC:
+            break;
+        case NODE_FS_CHUNKS_CLOSE:
+            if (rejected) node_fs_chunks_fail(vm, state);
+            node_fs_chunks_settle(vm, state);
+            return;
+    }
+    if (vm->completion.kind == MAL_COMPLETION_THROW) node_fs_chunks_fail(vm, state);
+    node_fs_chunks_finish(vm, state);
+}
+
+static MalValue node_fs_chunks_settled(MalVm *vm, MalValue state, bool rejected, const MalValue *args, i32 argc) {
+    MalValue roots[] = {state, argc > 0 ? args[0] : mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    node_fs_chunks_resume(vm, mal_value_to_native_function_object(roots[0]), rejected, roots[1]);
+    mal_gc_unroot(&root);
+    return mal_value_new_undefined();
+}
+
+static MalValue node_fs_chunks_fulfilled(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver; (void) new_target;
+    return node_fs_chunks_settled(vm, callee, false, args, argc);
+}
+
+static MalValue node_fs_chunks_rejected(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver; (void) new_target;
+    return node_fs_chunks_settled(vm, mal_native_function_object_get_slot(
+        mal_value_to_native_function_object(callee), 0), true, args, argc);
+}
+
+/* Starts the write, which settles `completion`. Takes over `job`, whose fields say how to
+ * open a path; `handle` is undefined for one. Returns false with a pending throw. */
+static bool node_fs_write_chunks(MalVm *vm, NodeFsJob *job, MalValue completion, MalValue data,
+    MalValue handle, MalValue handle_prototype, MalValue encoding, MalValue signal) {
+    bool owned = mal_value_is_undefined(handle);
+    MalValue slots[NODE_FS_CHUNKS_SLOT_COUNT];
+    for (usize i = 0; i < countof(slots); i++) slots[i] = mal_value_new_undefined();
+    slots[NODE_FS_CHUNKS_PROMISE] = completion;
+    slots[NODE_FS_CHUNKS_ITERATOR] = data;
+    slots[NODE_FS_CHUNKS_ENCODING] = encoding;
+    slots[NODE_FS_CHUNKS_SIGNAL] = signal;
+    slots[NODE_FS_CHUNKS_FLAGS] = mal_value_from_i32(
+        owned ? NODE_FS_CHUNKS_OWNED | (job->flush ? NODE_FS_CHUNKS_FLUSH : 0) : 0);
+    enum { STATE, OPENED };
+    MalValue roots[] = {node_fs_slot_function(vm, "", 1, node_fs_chunks_fulfilled, slots, countof(slots)),
+        mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalNativeFunctionObject *state = mal_value_to_native_function_object(roots[STATE]);
+    mal_native_function_object_set_slot(state, NODE_FS_CHUNKS_REJECTED,
+        node_fs_slot_function(vm, "", 1, node_fs_chunks_rejected, roots, 1));
+    bool started = true;
+    if (owned) {
+        job->kind = NODE_FS_JOB_OPEN;
+        roots[OPENED] = node_fs_new_promise(vm);
+        started = node_fs_start_job(vm, job, roots[OPENED], 0, mal_value_new_undefined(), handle_prototype)
+            && node_fs_chunks_await(vm, state, NODE_FS_CHUNKS_OPEN, roots[OPENED]);
+    } else {
+        node_fs_job_free(job);
+        int fd;
+        // Node validates a closed handle's -1 like any other descriptor.
+        started = node_fs_fd(vm, mal_value_from_i32(node_fs_file_handle(handle)->fd), &fd);
+        if (started && !node_fs_chunks_begin(vm, state, handle)) {
+            node_fs_chunks_fail(vm, state);
+            node_fs_chunks_finish(vm, state);
+        }
+    }
+    mal_gc_unroot(&root);
+    return started;
+}
+
 static MalValue node_fs_promises_write_file(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee
@@ -6194,7 +6519,8 @@ static MalValue node_fs_promises_write_file(
     mal_gc_root(&root, &promise, 1);
     u32 flags = (u32) mal_value_to_i32(mal_native_function_object_get_slot(
         mal_value_to_native_function_object(callee), 2));
-    if (!node_fs_queue_write(vm, promise, false, args, argc < 3 ? argc : 3, flags)) {
+    MalValue handle_prototype = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 1);
+    if (!node_fs_queue_write(vm, promise, false, args, argc < 3 ? argc : 3, flags, handle_prototype)) {
         MalValue error = vm->completion.value;
         node_fs_clear_completion(vm);
         mal_promise_reject(vm, mal_value_to_promise_object(promise), error);
@@ -8107,39 +8433,42 @@ static bool node_fs_watch_install(MalVm *vm) {
     return true;
 }
 
-static bool node_fs_watch_options(MalVm *vm, MalValue options, bool *persistent, bool *recursive,
+/* fs.promises.watch takes no encoding in place of its options, and no "buffer" encoding. */
+static bool node_fs_watch_options(MalVm *vm, MalValue options, bool promise, bool *persistent, bool *recursive,
     bool *buffer_names, MalValue *signal) {
     *persistent = true;
     *recursive = false;
     *buffer_names = false;
     *signal = mal_value_new_undefined();
     MalValue encoding = mal_value_new_undefined();
-    if (mal_value_is_string(options)) {
+    MalRootSpan root;
+    mal_gc_root(&root, &encoding, 1);
+    bool valid = true;
+    if (mal_value_is_string(options) && !promise) {
         encoding = options;
     } else if (mal_value_is_object(options)) {
         MalValue value;
-        if (!mal_vm_get_property(vm, options, mal_intrinsic_string_key(vm, (const byte *) "persistent"), &value)) {
-            return false;
-        }
-        if (!mal_value_is_undefined(value)) *persistent = mal_value_is_truthy(value);
-        if (!mal_vm_get_property(vm, options, mal_intrinsic_string_key(vm, (const byte *) "recursive"), &value)) {
-            return false;
-        }
-        *recursive = mal_value_is_truthy(value);
-        MalRootSpan root;
-        mal_gc_root(&root, &encoding, 1);
-        bool valid = mal_vm_get_property(
-                vm, options, mal_intrinsic_string_key(vm, (const byte *) "encoding"), &encoding)
-            && node_fs_signal_option(vm, options, signal);
-        mal_gc_unroot(&root);
-        if (!valid) return false;
-    } else if (!mal_value_is_undefined(options) && !mal_value_is_null(options)) {
-        mal_node_throw_invalid_arg_type(vm, "options", "of type string or an instance of Object", options);
-        return false;
+        valid = mal_vm_get_property(vm, options, mal_intrinsic_string_key(vm, (const byte *) "persistent"), &value);
+        if (valid && !mal_value_is_undefined(value)) *persistent = mal_value_is_truthy(value);
+        valid = valid
+            && mal_vm_get_property(vm, options, mal_intrinsic_string_key(vm, (const byte *) "recursive"), &value);
+        if (valid) *recursive = mal_value_is_truthy(value);
+        valid = valid
+            && mal_vm_get_property(vm, options, mal_intrinsic_string_key(vm, (const byte *) "encoding"), &encoding);
+    } else if (!mal_value_is_undefined(options) && (promise || !mal_value_is_null(options))) {
+        mal_node_throw_invalid_arg_type(vm, "options",
+            promise ? "of type object" : "one of type string or object", options);
+        valid = false;
     }
-    *buffer_names = mal_value_is_string(encoding)
+    *buffer_names = valid && !promise && mal_value_is_string(encoding)
         && mal_string_equals_ascii(mal_value_to_string(encoding), "buffer");
-    return true;
+    if (valid && mal_value_is_truthy(encoding) && !*buffer_names && !mal_node_buffer_encoding_is_known(encoding)) {
+        mal_node_throw_invalid_arg_value(vm, "encoding", encoding, "is invalid encoding");
+        valid = false;
+    }
+    valid = valid && (!mal_value_is_object(options) || node_fs_signal_option(vm, options, signal));
+    mal_gc_unroot(&root);
+    return valid;
 }
 
 static void node_fs_watch_listen_abort(MalVm *vm, MalValue signal, MalValue handler) {
@@ -8226,7 +8555,7 @@ static MalValue node_fs_watch(
     }
     bool persistent, recursive, buffer_names;
     if (!node_fs_watch_install(vm)
-        || !node_fs_watch_options(vm, roots[1], &persistent, &recursive, &buffer_names, &roots[4])) {
+        || !node_fs_watch_options(vm, roots[1], false, &persistent, &recursive, &buffer_names, &roots[4])) {
         goto done;
     }
     static const char *const methods[] = {"close", "ref", "unref"};
@@ -8380,7 +8709,7 @@ static MalValue node_fs_watch_promise(
     MalValue result = undefined;
     bool persistent, recursive, buffer_names;
     if (!node_fs_watch_install(vm)
-        || !node_fs_watch_options(vm, roots[1], &persistent, &recursive, &buffer_names, &roots[3])) {
+        || !node_fs_watch_options(vm, roots[1], true, &persistent, &recursive, &buffer_names, &roots[3])) {
         goto done;
     }
     roots[2] = mal_value_from_object(mal_object_new(&vm->heap,
@@ -9336,7 +9665,8 @@ static void node_fs_promises_install(MalVm *vm, const MalHostInstallSlot *slots,
             kind == NODE_FS_JOB_STAT || kind == NODE_FS_JOB_LSTAT ? roots[STATS]
                 : kind == NODE_FS_JOB_READDIR ? roots[DIRENT]
                 : kind == NODE_FS_JOB_OPENDIR ? roots[DIR]
-                : kind == NODE_FS_JOB_OPEN ? roots[FILE_HANDLE] : mal_value_new_undefined(),
+                : kind == NODE_FS_JOB_OPEN || kind == NODE_FS_JOB_WRITE ? roots[FILE_HANDLE]
+                : mal_value_new_undefined(),
             kind == NODE_FS_JOB_OPENDIR ? roots[DIRENT] : mal_value_from_i32((i32) jobs[index].flags),
         };
         roots[VALUE] = mal_value_from_native_function_object(

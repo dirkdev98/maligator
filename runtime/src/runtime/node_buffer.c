@@ -1597,9 +1597,10 @@ static MalValue mal_buffer_concat(
             return mal_value_new_undefined();
         }
     }
+    if (list_length == 0) return mal_buffer_new(vm, mal_buffer_prototype_from_callee(callee), 0);
     u64 total = 0;
-    if (argc >= 2 && !mal_value_is_undefined(args[1])) {
-        u32 requested;
+    bool sized = argc >= 2 && !mal_value_is_undefined(args[1]);
+    if (sized) {
         if (!mal_ops_is_number(args[1])) {
             mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
                                "The totalLength argument must be a number");
@@ -1613,26 +1614,26 @@ static MalValue mal_buffer_concat(
                                "The totalLength argument is invalid");
             return mal_value_new_undefined();
         }
-        requested = (u32) requested_number;
-        total = requested;
-    } else {
-        for (u32 i = 0; i < list_length; i++) {
-            MalValue item;
-            if (dense_list != nullptr) {
-                (void) mal_array_object_dense_get(dense_list, i, &item);
-            } else {
-                MalKey key = mal_key_index(i);
-                if (!mal_vm_get_property(vm, list, key, &item)) {
-                    return mal_value_new_undefined();
-                }
-            }
-            MalTypedArrayObject *view = mal_buffer_concat_view(vm, item, i);
-            if (view == nullptr) return mal_value_new_undefined();
-            total += mal_typed_array_object_length(view);
-            if (total > INT32_MAX) {
-                mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Buffer is too large");
+        total = (u32) requested_number;
+    }
+    // A given length can end the copy early, but every item has to be a Uint8Array.
+    for (u32 i = 0; i < list_length; i++) {
+        MalValue item;
+        if (dense_list != nullptr) {
+            (void) mal_array_object_dense_get(dense_list, i, &item);
+        } else {
+            MalKey key = mal_key_index(i);
+            if (!mal_vm_get_property(vm, list, key, &item)) {
                 return mal_value_new_undefined();
             }
+        }
+        MalTypedArrayObject *view = mal_buffer_concat_view(vm, item, i);
+        if (view == nullptr) return mal_value_new_undefined();
+        if (sized) continue;
+        total += mal_typed_array_object_length(view);
+        if (total > INT32_MAX) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Buffer is too large");
+            return mal_value_new_undefined();
         }
     }
     MalValue result = mal_buffer_new_uninitialized(

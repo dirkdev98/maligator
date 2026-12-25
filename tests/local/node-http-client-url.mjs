@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createServer, request } from "node:http";
+import { Agent, createServer, request } from "node:http";
 
 const fetchJson = (...input) =>
 	new Promise((resolve, reject) => {
@@ -64,6 +64,57 @@ const cases = {
 			path: "/linepath",
 			host: "example.example",
 		});
+	},
+	async fields() {
+		await withServer("127.0.0.1", async (port) => {
+			const agent = new Agent({ keepAlive: true });
+			const fieldsOf = (...input) =>
+				new Promise((resolve, reject) => {
+					const outgoing = request(...input, (response) => {
+						response.resume();
+						// The agent takes the connection back once the request has closed.
+						outgoing.on("close", () => setImmediate(resolve, fields));
+					});
+					const { host, protocol, path, method, maxHeadersCount } = outgoing;
+					const fields = { host, protocol, path, method, maxHeadersCount };
+					outgoing.on("socket", () => {
+						fields.reusedSocket = outgoing.reusedSocket;
+					});
+					outgoing.on("error", reject);
+					outgoing.end();
+				});
+			const common = {
+				host: "127.0.0.1",
+				protocol: "http:",
+				path: "/",
+				method: "GET",
+				maxHeadersCount: null,
+			};
+			assert.deepEqual(
+				await fieldsOf(`http://127.0.0.1:${port}/a?b`, { method: "put", agent }),
+				{ ...common, path: "/a?b", method: "PUT", reusedSocket: false },
+			);
+			assert.deepEqual(
+				await fieldsOf({
+					hostname: "127.0.0.1",
+					host: "unused.example",
+					port,
+					agent,
+					headers: { host: "named.example" },
+				}),
+				{ ...common, reusedSocket: true },
+			);
+			agent.destroy();
+		});
+		for (const [input, host] of [
+			["http://[::1]:1/", "::1"],
+			[{ port: 1 }, "localhost"],
+			[{ host: "", port: 1 }, "localhost"],
+		]) {
+			const outgoing = request(input).on("error", () => {});
+			assert.equal(outgoing.host, host);
+			outgoing.destroy();
+		}
 	},
 	async overrides() {
 		await withServer("127.0.0.1", async (port) => {

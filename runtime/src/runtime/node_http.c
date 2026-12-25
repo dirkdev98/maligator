@@ -10651,6 +10651,7 @@ static MalValue http_client_request_constructor(
         http_define_own(vm, result, "destroyed", mal_value_new_boolean(false));
         http_define_own(vm, result, "aborted", mal_value_new_boolean(false));
         http_define_own(vm, result, "socket", mal_value_new_null());
+        http_define_own(vm, result, "maxHeadersCount", mal_value_new_null());
         http_define_own(vm, result, "reusedSocket", mal_value_new_boolean(false));
         http_define_own(vm, result, "res", mal_value_new_null());
     }
@@ -11268,6 +11269,10 @@ static MalValue http_request_common(
     roots[4] = request.value;
     state->request = roots[4];
     http_define_own(vm, state->request, "agent", roots[11]);
+    // The request's own host, before the agent's options name where to connect.
+    http_define_own(vm, state->request, "host", http_ascii_value(vm, state->host, host_len));
+    http_define_own(vm, state->request, "protocol",
+        http_ascii_value(vm, expected_protocol, strlen(expected_protocol)));
     if (state->has_timeout && !state->agent_timeout)
         http_define_own(vm, state->request, "timeout", mal_value_from_f64(state->timeout_ms));
     // Node renders a head given as a raw list in the constructor, exactly as listed: no
