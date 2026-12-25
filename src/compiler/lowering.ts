@@ -1032,7 +1032,8 @@ function planFunction(
 			access = index;
 		}
 		const dispatched = op === Op.CallValue || op === Op.CallMethod || isGuardedCall(op);
-		if (op === Op.Call || dispatched) callsCompiled = true;
+		// The fallback of a `MathCall` calls whatever took the place of the built-in.
+		if (op === Op.Call || op === Op.MathCall || dispatched) callsCompiled = true;
 		// Where the shared dispatch writes arguments that came to it in registers.
 		if (dispatched) vectorBytes = Math.max(vectorBytes, REGISTER_ARGUMENTS * 8);
 		if (
@@ -1182,6 +1183,7 @@ function planFunction(
 		stateful,
 		regions,
 		calledMembers,
+		callsCompiled,
 		vectorBase,
 		argsSlot,
 		argcSlot,
@@ -1283,6 +1285,7 @@ function encode<Relocation>(
 		stateful,
 		regions,
 		calledMembers,
+		callsCompiled,
 		vectorBase,
 		argsSlot,
 		argcSlot,
@@ -3112,7 +3115,7 @@ function encode<Relocation>(
 			});
 			checkException();
 			asm.storeFrame(RET, methodSlot);
-			asm.passArgument(6, RET);
+			passLate(6, RET);
 			asm.loadFrame(ARG1, receiverSlot);
 			asm.frameAddress(ARG2, vectorBase);
 			asm.constant32(ARG3, count);
@@ -3324,10 +3327,16 @@ function encode<Relocation>(
 		asm.constant64(ARG4, Value.undefined);
 		asm.passArgumentConstant(7, 0n);
 	};
+	/** Passes an argument that has no register on every machine. */
+	const passLate = (position: number, from: General) => {
+		if (!callsCompiled)
+			throw new Error(`${ir.name}: the frame keeps no word for argument ${position}`);
+		asm.passArgument(position, from);
+	};
 	/** Comes behind the arguments, since those in memory go through T0, which may be CALLEE. */
 	const passCallee = (callee: number) => {
 		readInto(CALLEE, callee);
-		asm.passArgument(6, CALLEE);
+		passLate(6, CALLEE);
 	};
 	/** Calls the value in CALLEE, whatever it is, with everything passed but its captures. */
 	const callDispatched = () => {
@@ -5235,7 +5244,7 @@ function encode<Relocation>(
 					asm.constant64(ARG5, 0n);
 					if (furtherFields(ir, index) > 0 || usesVector(signature)) {
 						asm.frameAddress(CALLEE, vectorBase);
-						asm.passArgument(ENTRY_VECTOR, CALLEE);
+						passLate(ENTRY_VECTOR, CALLEE);
 					}
 					asm.call(callee);
 					endExit(taken);
