@@ -5,7 +5,6 @@ import { BuildConfigError } from "../build-config-error.ts";
 import { compilerStoreDirectory } from "../cache-root.ts";
 import type { BuildOptions } from "./build.ts";
 import { enableDriverCompileCache } from "./compile-cache.ts";
-import { PACK_TARGETS } from "./pack.ts";
 
 // Taken before the driver loads, so the trace separates Node startup from module loading.
 const cliStartMs = performance.now();
@@ -177,7 +176,14 @@ async function main(): Promise<number> {
 			: PLACEMENTS.find((mode) => mode === values.placement);
 	const allocation = ALLOCATIONS.find((mode) => mode === values.allocation);
 	const limits = LIMIT_PROFILES.find((profile) => profile === values.limits);
-	const target = PACK_TARGETS.find((triple) => triple === values.target);
+	// Not a static import: Node strips the types of a module that loads before the compile
+	// cache is enabled in every process again, and this one brings a third of the driver.
+	const target =
+		values.target === undefined
+			? undefined
+			: (await import("./pack.ts")).PACK_TARGETS.find(
+					(triple) => triple === values.target,
+				);
 	const perturb = values.perturb === undefined ? undefined : Number(values.perturb);
 	if (
 		(command !== "build" && command !== "watch") ||
