@@ -27,6 +27,7 @@ import {
 } from "./cache-root.ts";
 import type { CompileOptions } from "./cli.ts";
 import type { DefinitionPath, DefinitionResult } from "./definition-program/deliver.ts";
+import type { BuildSession } from "./driver/build.ts";
 import { executionTarget, resolveExecution } from "./platform/execution.ts";
 import {
 	atProcessEnd,
@@ -35,7 +36,7 @@ import {
 } from "./process-scratch.ts";
 import { nativeRustTarget } from "./toolchain.ts";
 
-/** A file a definition was computed from, with the digest it had, or null when absent. */
+/** A path a definition was computed from, with its file's digest, or null for nothing there. */
 export interface ObservedFile {
 	readonly path: string;
 	readonly digest: string | null;
@@ -128,6 +129,25 @@ async function hostTarget() {
 	return target;
 }
 
+/** What decided which modules the program of `session` has, and what they hold. */
+function programInputs(session: BuildSession): Array<ObservedFile> {
+	// A program that does not compile has no head, only what its session found so far.
+	const head = session.stored?.head;
+	const read =
+		head?.observations ??
+		[...session.inputs].map(([file, { digest }]) => ({ path: file, digest }));
+	const digests = new Map(read.map((observed) => [observed.path, observed.digest]));
+	// An install can fill a path that led nowhere, or point a link at another version.
+	const followed = (head?.resolutions ?? [...session.resolutions.values()]).flatMap(
+		({ path: file, links, real }): Array<ObservedFile> => {
+			if (real === null) return [{ path: file, digest: null }];
+			const digest = links.length > 0 ? digests.get(real) : undefined;
+			return digest === undefined ? [] : [{ path: file, digest }];
+		},
+	);
+	return [...read, ...followed];
+}
+
 /**
  * Compiles the definition module `file` as the entry of a program for the host and
  * runs it once, returning its default export. The program's settings are fixed, so a
@@ -169,6 +189,7 @@ export async function runDefinitionProgram(
 		build(
 			{
 				entry,
+				projectRoot: host.projectRoot,
 				output: { cache, program: "definition" },
 				conditions: defaults.modules.conditions,
 				primordials: defaults.engine.primordials,
@@ -199,13 +220,9 @@ export async function runDefinitionProgram(
 			);
 			program = outcome.product.path;
 		} finally {
-			// A program that does not compile has no head, only what its session read so far.
-			const read =
-				session.stored?.head.observations ??
-				[...session.inputs].map(([observed, { digest }]) => ({ path: observed, digest }));
 			// Only the project's: what the compiler adds is not the user's to change, and an
 			// installed one has no such files.
-			files = read.filter(
+			files = programInputs(session).filter(
 				(observed) =>
 					observed.path !== entry &&
 					!observed.path.startsWith(PROGRAM_SOURCES) &&

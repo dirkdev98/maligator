@@ -56,11 +56,19 @@ export class FfiInputs {
 
 	/** The digest `file` had when it was observed, or null when there was no file to read. */
 	digest(file: string): string | null {
+		const { content } = this.#observed(file);
+		return content === "directory" || content === "unreadable" ? null : content;
+	}
+
+	/** Whether `file` was observed as the file with `digest`, or for null, as nothing at all. */
+	held(file: string, digest: string | null): boolean {
+		return this.#observed(file).content === (digest ?? "unreadable");
+	}
+
+	#observed(file: string): InputState {
 		const state = this.#states.get(file);
 		if (state === undefined) throw new Error(`${file} was not observed`);
-		return state.content === "directory" || state.content === "unreadable"
-			? null
-			: state.content;
+		return state;
 	}
 
 	/** An input that changed since it was observed. Reads only files whose `stat` changed. */

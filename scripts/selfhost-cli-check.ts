@@ -680,8 +680,8 @@ test("sees the source", () => console.log("tested " + revision));
 /** A config runs once for every edit of a file that it is computed from, and no other. */
 async function checkDevelopmentConfig(): Promise<void> {
 	const setting = (name: string) => `export const name: string = "${name}";\n`;
-	const config = (file: string) => `import { appendFileSync } from "node:fs";
-import { name } from "./settings/${file}.ts";
+	const config = (from: string) => `import { appendFileSync } from "node:fs";
+import { name } from "${from}";
 appendFileSync("config-runs.txt", ".");
 export default {
 	entry: "main.mts",
@@ -689,11 +689,24 @@ export default {
 };
 `;
 	const directory = project("development config", {
-		"maligator.build.ts": config("first"),
+		"maligator.build.ts": config("./settings/first.ts"),
 		"settings/first.ts": setting("one"),
 		"settings/second.ts": setting("one"),
 		"revisions/one.mts": "export const revision: number = 1;\n",
 		"revisions/two.mts": "export const revision: number = 2;\n",
+		...Object.fromEntries(
+			["one", "two"].flatMap((name, index) => [
+				[`versions/${index + 1}/index.ts`, setting(name)],
+				[
+					`versions/${index + 1}/package.json`,
+					JSON.stringify({
+						name: "named",
+						version: `${index + 1}.0.0`,
+						main: "index.ts",
+					}),
+				],
+			]),
+		),
 		"main.mts": `import { createServer } from "node:http";
 import { revision } from "app:revision";
 const server = createServer((_request, response) => response.end(String(revision)));
@@ -733,7 +746,7 @@ server.listen(0, "127.0.0.1", () =>
 		assert.equal(runs(), 3);
 
 		// The other import gives the same value, and is the only one that counts from here.
-		write("maligator.build.ts", config("second"));
+		write("maligator.build.ts", config("./settings/second.ts"));
 		await until(
 			"the switched config",
 			() => String(runs()),
@@ -762,6 +775,16 @@ server.listen(0, "127.0.0.1", () =>
 		write("revisions/two.mts", "export const revision: number = 22;\n");
 		await session.waitForRevision(22);
 		assert.equal(runs(), 6);
+
+		// A package counts from when it is installed, and as the version its link leads to.
+		await failsAfter(() => write("maligator.build.ts", config("named")));
+		const link = path.join(directory, "node_modules/named");
+		mkdirSync(path.dirname(link));
+		symlinkSync("../versions/1", link);
+		await session.waitForRevision(11);
+		rmSync(link);
+		symlinkSync("../versions/2", link);
+		await session.waitForRevision(22);
 	});
 }
 

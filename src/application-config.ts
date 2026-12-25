@@ -47,7 +47,7 @@ export class ObservedConfig {
 				this.#files = observed.map((file) => file.path);
 				inputs.observe(this.#files);
 				this.#stale = observed.find(
-					({ path: file, digest }) => inputs.digest(file) !== digest,
+					({ path: file, digest }) => !inputs.held(file, digest),
 				)?.path;
 			},
 		});
