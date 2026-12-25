@@ -255,7 +255,7 @@ values.toSorted(
 
 const { visit, fold, compare, from } = replacements;
 // Locked primordials refuse the replacement.
-const replaceable = Object.getOwnPropertyDescriptor(methods, "map").writable;
+const replaceable = Object.isExtensible(Array.prototype);
 let calls = 0;
 const counted = function replaced_callback(...all) {
 	calls++;

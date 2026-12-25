@@ -68,11 +68,55 @@ describe("engine.primordials: locked", () => {
 const additions = "tests/local/locked-additions.js";
 const refusals = "tests/local/locked-refusals.js";
 const worlds = "tests/local/locked-additions-worlds.mjs";
+const descriptors = "tests/local/builtin-descriptors.js";
+const copies = "tests/local/locked-descriptors.js";
 
 function runBoth(pair: BackendPairResult, env?: NodeJS.ProcessEnv): Array<string> {
 	return [pair.compiled, pair.interpreted].map((binary) =>
 		runToStdout(binary, { env, timeoutMs: 60_000 }),
 	);
+}
+
+// A context without a host has only the globals of the language and `console`. The lock
+// leaves host classes alone, and several of those define their members differently.
+const languageGlobals = new Set(
+	nodeReferenceOutput([
+		"-p",
+		"require('node:vm').runInNewContext('Object.getOwnPropertyNames(globalThis).join()')",
+	])
+		.trim()
+		.split(",")
+		.filter((name) => name !== "console"),
+);
+
+function languageAttributes(output: string): Map<string, string> {
+	const lines = output
+		.trimEnd()
+		.split("\n")
+		.map((line) => line.split("\t") as [string, string]);
+	return new Map(
+		lines.filter(([name]) => {
+			const root = /globalThis\.(\w+)/.exec(name)?.[1];
+			return root === undefined || languageGlobals.has(root);
+		}),
+	);
+}
+
+function isKnownDifference(name: string, inNode: string, attributes: string): boolean {
+	// The specification closes `%ThrowTypeError%`; V8 leaves it open.
+	if (name.includes("get Function.prototype.arguments")) return true;
+	// Locked prototypes take no new properties, which `Object.isExtensible` tells.
+	if (name.startsWith("object "))
+		return (
+			/prototype(\.\[Symbol\(Symbol\.unscopables\)\])?$/.test(name) &&
+			inNode === "extensible" &&
+			attributes === ""
+		);
+	// V8 gives the read-only match properties a setter that ignores the value.
+	if (name.startsWith("globalThis.RegExp."))
+		return inNode === "get set configurable" && attributes === "get configurable";
+	// The runtime reads both stack settings through accessors.
+	return /^globalThis\.Error\.(stackTraceLimit|prepareStackTrace)$/.test(name);
 }
 
 describe.each(["strict", "sloppy"] as const)(
@@ -117,6 +161,49 @@ describe.each(["strict", "sloppy"] as const)(
 		);
 	},
 );
+
+describe("what a program sees of a locked built-in", () => {
+	const buildPair = (fixture: string) =>
+		buildBackendPairFromOneProgramImage({
+			fixture,
+			name: path.basename(fixture, ".js"),
+			outDir,
+			config: resolveBuildConfig({}),
+		});
+
+	it(
+		"has the attributes that Node shows",
+		() => {
+			const expected = languageAttributes(nodeReferenceOutput([descriptors]));
+			const pair = buildPair(descriptors);
+			for (const output of [...runBoth(pair), ...runBoth(pair, STRESS_ENV)]) {
+				const actual = languageAttributes(output);
+				const differences = [...actual].flatMap(([name, attributes]) => {
+					const inNode = expected.get(name);
+					return inNode === undefined ||
+						inNode === attributes ||
+						isKnownDifference(name, inNode, attributes)
+						? []
+						: [`${name}: ${attributes || "none"}, in Node ${inNode || "none"}`];
+				});
+				expect(differences).toEqual([]);
+				expect(actual.get("globalThis.Date")).toBe("writable configurable");
+			}
+		},
+		scaledNativeRunTimeoutMs(240_000, STRESS_ENV),
+	);
+
+	it(
+		"can be copied, wrapped, restored and frozen as in Node",
+		() => {
+			const expected = nodeReferenceOutput([copies]);
+			const pair = buildPair(copies);
+			expect(runBoth(pair)).toEqual([expected, expected]);
+			expect(runBoth(pair, STRESS_ENV)).toEqual([expected, expected]);
+		},
+		scaledNativeRunTimeoutMs(120_000, STRESS_ENV),
+	);
+});
 
 it.runIf(buildsEvalFixtures())(
 	"code compiled at run time meets the same lock",

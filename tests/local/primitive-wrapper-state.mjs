@@ -191,7 +191,7 @@ for (const [prototype, invoke] of [
 	[Number.prototype, globalThis.privateNumber],
 	[String.prototype, globalThis.privateString],
 ]) {
-	if (Object.isFrozen(prototype)) continue;
+	if (!Object.isExtensible(prototype)) continue;
 	Object.defineProperty(prototype, "note", {
 		set(value) {
 			this.captured = value;
@@ -304,7 +304,7 @@ try {
 } catch (error) {
 	assert(error instanceof TypeError && readonly.note === 8);
 }
-if (!Object.isFrozen(Boolean.prototype)) {
+if (Object.isExtensible(Boolean.prototype)) {
 	Object.defineProperty(Boolean.prototype, "note", {
 		set(value) {
 			this.captured = value;

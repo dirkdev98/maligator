@@ -95,7 +95,7 @@ run("spread", () =>
 		},
 	),
 );
-if (Object.getOwnPropertyDescriptor(Array, "isArray").writable) {
+if (Object.isExtensible(Array.prototype)) {
 	const original = Array.isArray;
 	try {
 		run("callee-before-extra", () =>

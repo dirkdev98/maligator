@@ -81,7 +81,7 @@ if (escaped[3] !== escaped[4]) throw new Error('registry identity split');
 const iterator = globalThis.probe_2_0_suspension('suspended', save, 0);
 iterator.next();
 const descriptor = Object.getOwnPropertyDescriptor(Symbol.prototype, 'description');
-if (descriptor.configurable) {
+if (Object.isExtensible(Symbol.prototype)) {
   try {
     Object.defineProperty(Symbol.prototype, 'description', {get(){return 'replaced';}, configurable:true});
     if (iterator.next().value !== 'replaced') throw new Error('missed descriptor mutation');

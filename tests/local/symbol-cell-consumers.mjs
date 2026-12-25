@@ -532,7 +532,7 @@ changing = {
 	},
 };
 record("mutable-binding-after", changed);
-if (!Object.isFrozen(Symbol.prototype)) {
+if (Object.isExtensible(Symbol.prototype)) {
 	const original = Symbol.prototype.toString;
 	try {
 		Symbol.prototype.toString = function () {
@@ -543,7 +543,7 @@ if (!Object.isFrozen(Symbol.prototype)) {
 		Symbol.prototype.toString = original;
 	}
 } else results.push('mutable-prototype:string:"custom"');
-if (Object.getOwnPropertyDescriptor(globalThis, "Symbol").writable) {
+if (Object.isExtensible(Symbol.prototype)) {
 	const original = Symbol;
 	try {
 		globalThis.Symbol = function () {

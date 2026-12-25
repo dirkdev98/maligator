@@ -255,7 +255,7 @@ assert(
 		globalThis.observed.valueOf() === false,
 );
 assert(globalThis.exceptional(false, false) === true);
-if (!Object.isFrozen(Boolean.prototype)) {
+if (Object.isExtensible(Boolean.prototype)) {
 	const original = Boolean.prototype.valueOf;
 	try {
 		Boolean.prototype.valueOf = function () {

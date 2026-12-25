@@ -36,9 +36,9 @@ check(
 );
 check(
 	"RegExp constructor keeps its members locked",
-	!Object.getOwnPropertyDescriptor(RegExp, Symbol.species).configurable,
+	throwsTypeError(() => delete RegExp[Symbol.species]),
 );
-check("RegExp prototype remains frozen", Object.isFrozen(RegExp.prototype));
+check("RegExp prototype stays locked", !Object.isExtensible(RegExp.prototype));
 let inputCoercions = 0;
 RegExp.$_ = {
 	toString() {

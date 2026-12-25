@@ -135,7 +135,7 @@ try {
 } catch (error) {
 	assert(error instanceof TypeError);
 }
-if (!Object.isFrozen(Object.prototype)) {
+if (Object.isExtensible(Object.prototype)) {
 	const valueOf = Object.prototype.valueOf,
 		sentinel = {};
 	Object.prototype.valueOf = function () {

@@ -244,7 +244,7 @@ run("spread", () =>
 		},
 	),
 );
-if (Object.getOwnPropertyDescriptor(Number, "isFinite").writable) {
+if (Object.isExtensible(Number.prototype)) {
 	for (const [name, fn] of cases) {
 		const original = Number[name];
 		try {

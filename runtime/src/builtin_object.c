@@ -209,8 +209,8 @@ static MalDefineOwnStatus mal_builtin_object_try_define_parsed_impl(
             }
         }
 
-        bool upgrades_writable =
-            !array->length_writable && parse.has_writable && (parse.desc.flags & MAL_PROPERTY_WRITABLE);
+        bool upgrades_writable = !array->length_writable && !array->length_shown_writable &&
+            parse.has_writable && (parse.desc.flags & MAL_PROPERTY_WRITABLE);
         if (parse.has_get || parse.has_set ||
             (parse.has_enumerable && (parse.desc.flags & MAL_PROPERTY_ENUMERABLE)) ||
             (parse.has_configurable && (parse.desc.flags & MAL_PROPERTY_CONFIGURABLE)) ||
@@ -237,6 +237,10 @@ static MalDefineOwnStatus mal_builtin_object_try_define_parsed_impl(
 
         if (parse.has_writable && !(parse.desc.flags & MAL_PROPERTY_WRITABLE)) {
             array->length_writable = false;
+            if (array->length_shown_writable) {
+                array->length_shown_writable = false;
+                mal_object_note_prototype_mutation(target);
+            }
         }
         return MAL_DEFINE_OWN_APPLIED;
     }
@@ -322,12 +326,23 @@ static MalDefineOwnStatus mal_builtin_object_try_define_parsed_impl(
             desc.flags |= MAL_PROPERTY_CONFIGURABLE;
         }
         desc.flags |= existing.desc.flags & MAL_PROPERTY_INTERNAL_FLAGS;
-        if (target->header.type == MAL_HEAP_OBJECT && mapped_slot < 0 &&
-            desc.flags == existing.desc.flags &&
-            (existing_accessor
+        bool original = mal_property_flags_locked_primordial(existing.desc.flags);
+        if ((target->header.type == MAL_HEAP_OBJECT || original) && mapped_slot < 0) {
+            MalPropertyFlags changed = desc.flags ^ existing.desc.flags;
+            bool same = !(changed & MAL_PROPERTY_ACCESSOR) && (existing_accessor
                 ? desc.getter == existing.desc.getter && desc.setter == existing.desc.setter
-                : (!parse.has_value || mal_ops_same_value(desc.value, existing.desc.value)))) {
-            return MAL_DEFINE_OWN_APPLIED;
+                : (!parse.has_value || mal_ops_same_value(desc.value, existing.desc.value)));
+            if (same && changed == MAL_PROPERTY_NONE) return MAL_DEFINE_OWN_APPLIED;
+            if (original) {
+                // An original may lose attributes, as in Object.freeze, but nothing else
+                // of it changes.
+                MalPropertyFlags lost = changed & existing.desc.flags;
+                if (!same || changed != lost || (lost & MAL_PROPERTY_ENUMERABLE)) {
+                    return MAL_DEFINE_OWN_REJECTED;
+                }
+                mal_object_restrict_original(target, key, desc.flags);
+                return MAL_DEFINE_OWN_APPLIED;
+            }
         }
     }
 
@@ -382,13 +397,12 @@ MalDefineOwnStatus mal_builtin_object_try_define_parsed(
         mal_vm_function_prototype(vm, mal_value_from_object(target));
         before = mal_object_get_own(target, key);
     }
+    before.desc.flags = mal_property_flags_shown(before.desc.flags);
     MalDefineOwnStatus status =
         mal_builtin_object_try_define_parsed_impl(vm, target, key, parsed, before);
     if (status == MAL_DEFINE_OWN_REJECTED &&
         (before.present
-            ? mal_property_flags_locked_primordial(before.desc.flags) ||
-                (mal_object_is_locked_primordial(target) &&
-                 !(before.desc.flags & MAL_PROPERTY_ADDED))
+            ? mal_property_flags_locked_primordial(before.desc.flags)
             : mal_object_refuses_addition(target, key)) &&
         vm->completion.kind != MAL_COMPLETION_THROW) {
         mal_primordials_throw_property_mutation(
@@ -691,6 +705,7 @@ static MalValue mal_builtin_object_define_properties(MalVm *vm, MalValue this_va
  * need no roots between reading `desc` and initializing the cell.
  */
 MalValue mal_builtin_object_descriptor_object(MalVm *vm, MalPropertyDesc desc) {
+    desc.flags = mal_property_flags_shown(desc.flags);
     bool accessor = (desc.flags & MAL_PROPERTY_ACCESSOR) != 0;
     MalShape **shape = accessor ? &vm->accessor_descriptor_shape : &vm->data_descriptor_shape;
     if (*shape == nullptr) {
@@ -1696,14 +1711,10 @@ static bool mal_builtin_object_assign_plain_target(MalVm *vm, MalValue target_va
 static bool mal_builtin_object_assign_source_defines(MalVm *vm, const MalObject *source) {
     const MalObject *object_prototype =
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
-#if MAL_PRIMORDIALS_LOCKED
-    const bool object_prototype_intact = true;
-#else
     const bool object_prototype_intact = mal_vm_watched_objects_intact(vm);
     if (!object_prototype_intact && mal_object_prototype(object_prototype) != nullptr) {
         return false;
     }
-#endif
     MalValue proto = 0;
     for (u32 i = 0; i < source->shape->inline_count; i++) {
         MalValue key = source->shape->props[i].key;
@@ -1713,8 +1724,9 @@ static bool mal_builtin_object_assign_source_defines(MalVm *vm, const MalObject 
         }
         if (object_prototype_intact) continue;
         MalPropertyLookup inherited = mal_object_get_own(object_prototype, mal_key_from_value(key));
-        if (inherited.present && ((inherited.desc.flags & MAL_PROPERTY_ACCESSOR) ||
-                                  !(inherited.desc.flags & MAL_PROPERTY_WRITABLE))) {
+        MalPropertyFlags shown = mal_property_flags_shown(inherited.desc.flags);
+        if (inherited.present && ((shown & MAL_PROPERTY_ACCESSOR) ||
+                                  !(shown & MAL_PROPERTY_WRITABLE))) {
             return false;
         }
     }
@@ -1952,9 +1964,8 @@ static MalValue mal_builtin_object_is_extensible(MalVm *vm, MalValue this_value,
 bool mal_builtin_object_set_integrity(
     MalVm *vm, MalValue target, bool clear_writable
 ) {
-    if ((mal_value_heap_type(target) == MAL_HEAP_OBJECT ||
-         mal_value_heap_type(target) == MAL_HEAP_ARRAY_OBJECT) &&
-        !mal_object_is_locked_primordial(mal_value_to_object(target))) {
+    if (mal_value_heap_type(target) == MAL_HEAP_OBJECT ||
+        mal_value_heap_type(target) == MAL_HEAP_ARRAY_OBJECT) {
         mal_object_set_integrity_level(
             mal_value_to_object(target), clear_writable);
         return true;
@@ -2010,7 +2021,7 @@ static bool mal_builtin_object_storage_has_integrity(const MalObject *object, bo
         MAL_PROPERTY_CONFIGURABLE | (check_writable ? MAL_PROPERTY_WRITABLE : MAL_PROPERTY_NONE);
     if (object->header.type == MAL_HEAP_ARRAY_OBJECT) {
         const MalArrayObject *array = (const MalArrayObject *) object;
-        if (check_writable && array->length_writable) return false;
+        if (check_writable && (array->length_writable || array->length_shown_writable)) return false;
         if (array->dense_count != 0 && (mal_array_object_dense_element_flags(array) & failing)) {
             if (!array->dense_maybe_holey) return false;
             // Shared attributes apply only to present elements; a holey vector may be empty.
@@ -2021,7 +2032,7 @@ static bool mal_builtin_object_storage_has_integrity(const MalObject *object, bo
     }
     for (u32 i = 0; i < object->shape->inline_count; i++) {
         const MalShapeProp *prop = &object->shape->props[i];
-        if ((prop->attrs & failing) && !(mal_value_is_symbol(prop->key) &&
+        if ((mal_property_flags_shown((MalPropertyFlags) prop->attrs) & failing) && !(mal_value_is_symbol(prop->key) &&
             mal_symbol_is_private(mal_value_to_symbol(prop->key)))) return false;
     }
     return !mal_object_has_public_overflow(object) ||

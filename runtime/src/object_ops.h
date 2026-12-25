@@ -37,20 +37,21 @@ bool mal_object_is_extensible(const MalObject *object);
  */
 void mal_object_set_extensible(MalObject *object, bool extensible);
 
-/**
- * Apply sealed/frozen descriptor flags directly to an exact ordinary object or array.
- * The caller must exclude protected primordial objects whose mutation policy is
- * enforced by the VM-level define-own-property path.
- */
+/** Apply sealed/frozen descriptor flags directly to an exact ordinary object or array. */
 void mal_object_set_integrity_level(MalObject *object, bool clear_writable);
 
 /**
- * Freeze an object whose own properties all live in its shape and overflow table,
- * as the primordial lock requires: each writable data property also records
- * MAL_PROPERTY_SHADOW_WRITABLE, so OrdinarySet still lets a distinct receiver
- * shadow it.
+ * Make every own property of `object`, all of which live in its shape and overflow
+ * table, an original of the primordial lock.
  */
-void mal_object_freeze_primordial(MalObject *object);
+void mal_object_lock_originals(MalObject *object);
+
+/**
+ * Give the original `key` of a locked built-in, or of the global object, fewer shown
+ * attributes: `flags` holds the remaining ones. Its value and enumerability, which
+ * locked code relies on, stay.
+ */
+void mal_object_restrict_original(MalObject *object, MalKey key, MalPropertyFlags flags);
 
 /**
  * Return the object's current prototype.

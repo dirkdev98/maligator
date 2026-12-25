@@ -7,7 +7,7 @@ function record(label, value) {
 }
 
 function polyfill(target, name, value) {
-	if (Object.isFrozen(target)) return;
+	if (!Object.isExtensible(target)) return;
 	Object.defineProperty(target, name, { value, writable: true, configurable: true });
 }
 polyfill(String.prototype, "capitalize", function () {
@@ -31,7 +31,7 @@ polyfill(Object, "fromPairs", (pairs) => Object.fromEntries(pairs));
 polyfill(Math, "clamp", (value, low, high) => Math.min(Math.max(value, low), high));
 polyfill(Promise, "delay", (value) => Promise.resolve(value));
 if (
-	!Object.isFrozen(String.prototype) &&
+	Object.isExtensible(String.prototype) &&
 	[
 		"abc".capitalize(),
 		[1, 2].lastItem(),

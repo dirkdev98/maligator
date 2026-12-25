@@ -199,7 +199,7 @@ class Derived extends Number {
 	}
 }
 check(Math.abs(new Derived(2)) === 12, "subclass coercion");
-if (!Object.isFrozen(Number.prototype)) {
+if (Object.isExtensible(Number.prototype)) {
 	const original = Number.prototype.valueOf;
 	try {
 		Number.prototype.valueOf = function () {

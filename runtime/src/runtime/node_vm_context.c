@@ -45,8 +45,14 @@ static bool is_accessor(const MalPropertyDesc *desc) {
 }
 
 static bool is_read_only(const MalPropertyDesc *desc) {
-    return !(desc->flags &
-        (MAL_PROPERTY_ACCESSOR | MAL_PROPERTY_WRITABLE | MAL_PROPERTY_SHADOW_WRITABLE));
+    return !(desc->flags & (MAL_PROPERTY_ACCESSOR | MAL_PROPERTY_WRITABLE));
+}
+
+/* Whether the lock keeps a binding of the realm's own global object, so of its sandbox too. */
+static bool is_locked_binding(
+    const MalProxyObject *proxy, MalValue holder, const MalPropertyDesc *desc
+) {
+    return holder == proxy->target && mal_property_flags_locked_primordial(desc->flags);
 }
 
 /*
@@ -68,6 +74,7 @@ static bool find_holder(MalVm *vm, MalValue *holder, MalKey key, MalPropertyDesc
             MalPropertyLookup own = mal_object_get_own(object, key);
             if (own.present) {
                 *desc = own.desc;
+                desc->flags = mal_property_flags_shown(desc->flags);
                 return true;
             }
         } else {
@@ -174,8 +181,6 @@ static bool context_get_own_property_descriptor(
     bool ok = mal_vm_get_own_property(vm, proxy->handler, key, present, desc) &&
         (*present || mal_vm_get_own_property(vm, proxy->target, key, present, desc));
     mal_gc_unroot(&span);
-    // A primordial's marks concern only the object that holds it.
-    if (ok && *present) desc->flags &= (MalPropertyFlags) ~MAL_PROPERTY_INTERNAL_FLAGS;
     return ok;
 }
 
@@ -202,7 +207,8 @@ static bool set_on_sandbox(MalVm *vm, MalProxyObject *proxy, MalKey key, MalValu
     MalPropertyDesc desc;
     bool taken = false;
     bool shared = find_named(vm, &holder, key, &desc);
-    if (pending(vm) || (shared && is_read_only(&desc))) goto done;
+    if (pending(vm) ||
+        (shared && (is_read_only(&desc) || is_locked_binding(proxy, holder, &desc)))) goto done;
     holder = proxy->handler;
     bool declared = find_named(vm, &holder, key, &desc);
     if (pending(vm) || (declared && is_read_only(&desc))) goto done;
@@ -323,7 +329,8 @@ static bool context_define_own_property_parsed(
     bool defined = false;
     bool shared = find_named(vm, holder, key, &desc);
     if (pending(vm)) goto done;
-    if (!shared || !is_read_only(&desc) || (desc.flags & MAL_PROPERTY_CONFIGURABLE)) {
+    if (!shared || (!is_locked_binding(proxy, *holder, &desc) &&
+                    (!is_read_only(&desc) || (desc.flags & MAL_PROPERTY_CONFIGURABLE)))) {
         defined = mal_builtin_object_define_own_property_parsed(vm, proxy->handler, key, parsed);
         if (defined || pending(vm)) goto done;
         // An ordinary sandbox refuses what its own property forbids, which is final, or any

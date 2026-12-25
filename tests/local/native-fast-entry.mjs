@@ -895,7 +895,7 @@ log.push(`math missing ${globalThis.mathMissing()}`);
 const revokedNumberInput = Proxy.revocable({}, {});
 revokedNumberInput.revoke();
 log.push(`number proxy ${globalThis.numberInteger(revokedNumberInput.proxy)}`);
-if (Object.getOwnPropertyDescriptor(Number, "isInteger").writable) {
+if (Object.isExtensible(Number.prototype)) {
 	const original = Number.isInteger;
 	try {
 		Number.isInteger = () => ({ label: "patched predicate" });

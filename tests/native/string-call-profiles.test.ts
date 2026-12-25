@@ -59,7 +59,7 @@ for(let index=0;index<cases.length;index++) {
   if(!caught)throw new Error('lost callback exception '+index);
 }
 const original=String.prototype.toLowerCase;
-if(Object.getOwnPropertyDescriptor(String.prototype,'toLowerCase').writable) {
+if(Object.isExtensible(String.prototype)) {
   const iterator=globalThis.probe_${constantStringCallCases.findIndex(([callee]) => callee === "String.prototype.toLowerCase")}_suspension(value=>value);
   const first=iterator.next().value;
   try { String.prototype.toLowerCase=()=> 'changed';if(iterator.next().value!=='changed')throw new Error('missed mutation'); }
@@ -214,7 +214,7 @@ for(const method of ['toLocaleLowerCase','toLocaleUpperCase']){
  const locales={get length(){events.push('length');return 1;},get 0(){events.push('locale');return selected;}};
  console.log('repeated-getters',method,observed('Ii',locales,()=>{selected='tr';events.push('effect');}),events.join('|'));
  const original=String.prototype[method];
- if(Object.getOwnPropertyDescriptor(String.prototype,method).writable){
+ if(Object.isExtensible(String.prototype)){
   try{if(run('Ii','en-US',value=>{if(value!=='extra')String.prototype[method]=()=> 'changed';})!==false)throw new Error('lost repeated mutation');}finally{String.prototype[method]=original;}
  }
 }
@@ -239,7 +239,7 @@ for(const run of [resumedSearch,unionSearch]){
  if(!caught)throw new Error('lost resumed regexp check');
 }
 const suspendedOriginal=String.prototype.includes;
-if(Object.getOwnPropertyDescriptor(String.prototype,'includes').writable){
+if(Object.isExtensible(String.prototype)){
  const iterator=suspendedSearch('abc','b',0);iterator.next();
  try{String.prototype.includes=()=> 'changed';if(iterator.next().value!=='changed')throw new Error('lost suspended mutation');}finally{String.prototype.includes=suspendedOriginal;}
 }
@@ -256,7 +256,7 @@ for(const method of ${JSON.stringify(methods)}){
  const input=value=>({[Symbol.toPrimitive](hint){events.push(hint);return value;}});
  console.log('order',method,run(input('ab'),input('b'),input(0)),events.join('|'));
  const original=String.prototype[method];
- if(Object.getOwnPropertyDescriptor(String.prototype,method).writable){
+ if(Object.isExtensible(String.prototype)){
   try{String.prototype[method]=()=> 'changed';if(run('a','b',0)!=='changed')throw new Error('lost mutation');}finally{String.prototype[method]=original;}
  }
 }

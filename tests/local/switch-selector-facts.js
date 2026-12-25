@@ -188,7 +188,7 @@ for (const value of [object, Symbol("value"), null, undefined, 1n]) {
 equal(coercions, 0);
 equal(backedges(gate), 30);
 const originalString = String;
-if (Object.getOwnPropertyDescriptor(globalThis, "String").writable) {
+if (Object.isExtensible(String.prototype)) {
 	try {
 		globalThis.String = () => object;
 		equal(stringDispatch(String("load"), gate, true), -1);

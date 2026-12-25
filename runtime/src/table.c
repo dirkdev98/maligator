@@ -330,7 +330,8 @@ bool mal_table_has_enumerable_properties(const MalTable *table) {
 bool mal_table_properties_have_integrity(const MalTable *table, bool check_writable) {
     for (u32 i = 0; i < table->entry_count; i++) {
         u64 key = table->entries[i].key;
-        u8 flags = (u8) ((key & MAL_TABLE_FLAGS_MASK) >> MAL_TABLE_FLAGS_SHIFT);
+        MalPropertyFlags flags = mal_property_flags_shown(
+            (MalPropertyFlags) ((key & MAL_TABLE_FLAGS_MASK) >> MAL_TABLE_FLAGS_SHIFT));
         bool writable_data = (flags & (MAL_PROPERTY_ACCESSOR | MAL_PROPERTY_WRITABLE)) ==
             MAL_PROPERTY_WRITABLE;
         if (!(flags & MAL_PROPERTY_CONFIGURABLE) && !(check_writable && writable_data)) continue;

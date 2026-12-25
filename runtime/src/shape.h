@@ -168,9 +168,13 @@ MalShape *mal_shape_find_add_transition(MalShape *shape, MalKey key, u8 attrs);
 /**
  * Return the interned sealed/frozen variant of `shape`. Property order, keys,
  * and slots are unchanged; configurable is cleared on every property and
- * writable is additionally cleared when `clear_writable` is true.
+ * writable is additionally cleared when `clear_writable` is true, also where a
+ * locked original only shows them.
  */
 MalShape *mal_shape_set_integrity(MalShape *shape, bool clear_writable);
+
+/** Return the interned variant of `shape` whose properties are locked originals. */
+MalShape *mal_shape_lock(MalShape *shape);
 
 /** True for a default data-property attribute set (writable+enumerable+configurable). */
 bool mal_shape_attrs_are_default(u8 attrs);

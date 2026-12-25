@@ -181,7 +181,7 @@ try {
 const iterator = operations.suspended(() => 17);
 check(iterator.next().value === 17, "constructor arguments preserve suspension");
 const originalBoolean = Boolean;
-if (Object.getOwnPropertyDescriptor(globalThis, "Boolean").writable) {
+if (Object.isExtensible(Boolean.prototype)) {
 	let input;
 	try {
 		globalThis.Boolean = function (value) {
@@ -207,7 +207,7 @@ for (const [constructor, operation, expected] of [
 	["String", "strings", -0],
 ]) {
 	const original = globalThis[constructor];
-	if (!Object.getOwnPropertyDescriptor(globalThis, constructor).writable) continue;
+	if (!Object.isExtensible(original.prototype)) continue;
 	const received = [];
 	try {
 		globalThis[constructor] = function (value) {

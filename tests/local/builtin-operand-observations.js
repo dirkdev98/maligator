@@ -104,7 +104,7 @@ try {
 	check(error, predicateError);
 }
 
-if (Object.getOwnPropertyDescriptor(ArrayBuffer, "isView").writable) {
+if (Object.isExtensible(ArrayBuffer.prototype)) {
 	const original = ArrayBuffer.isView;
 	try {
 		ArrayBuffer.isView = function replaced(record) {

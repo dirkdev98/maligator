@@ -63,7 +63,7 @@ function* suspended(x){const k=String(x);const a=Symbol.for(k);yield a;return Sy
 const iterator=globalThis.suspended('yielded');const before=iterator.next().value;Symbol.for('between');if(iterator.next().value!==before)throw new Error('suspended identity');
 const original=Symbol.for;
 const descriptor=Object.getOwnPropertyDescriptor(Symbol,'for');
-if(descriptor.writable){let replaced=0;try{const value=globalThis.probe_0_0('mutation',()=>{Symbol.for=()=>{replaced++;return Symbol('replacement');};},0);if(value[0]===value[1]||replaced!==1)throw new Error('mutable target lost');}finally{Symbol.for=original;}}
+if(Object.isExtensible(Symbol.prototype)){let replaced=0;try{const value=globalThis.probe_0_0('mutation',()=>{Symbol.for=()=>{replaced++;return Symbol('replacement');};},0);if(value[0]===value[1]||replaced!==1)throw new Error('mutable target lost');}finally{Symbol.for=original;}}
 const a=Symbol('fresh'),b=Symbol('fresh');if(a===b)throw new Error('fresh identities merged');
 console.log('boundaries ok');
 `,

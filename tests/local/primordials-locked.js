@@ -245,7 +245,7 @@ for (const [name, value] of [
 	["Array.prototype", Array.prototype],
 	["String.prototype", String.prototype],
 ]) {
-	check(name + " is physically frozen", Object.isFrozen(value));
+	check(name + " takes no new properties", !Object.isExtensible(value));
 }
 
 check(
@@ -260,24 +260,7 @@ check(
 		arrayLike.length === 3 &&
 		Array.prototype.length === 0,
 );
-const maxNameDescriptor = Object.getOwnPropertyDescriptor(Math.max, "name");
-check(
-	"locked native functions freeze their name",
-	maxNameDescriptor.value === "max" &&
-		maxNameDescriptor.writable === false &&
-		maxNameDescriptor.configurable === false,
-);
-
 const splitDescriptor = Object.getOwnPropertyDescriptor(String.prototype, "split");
-check(
-	"protected descriptors are physical",
-	splitDescriptor.writable === false && splitDescriptor.configurable === false,
-);
-check(
-	"global aliases are physical",
-	Object.getOwnPropertyDescriptor(globalThis, "Math").writable === false &&
-		Object.getOwnPropertyDescriptor(globalThis, "Math").configurable === false,
-);
 
 check(
 	"strict method assignment throws",
@@ -515,7 +498,7 @@ const realm = new ShadowRealm();
 check(
 	"new Realm initializes locked primordials",
 	realm.evaluate(`
-	Object.isFrozen(Array.prototype) && (() => {
+	!Object.isExtensible(Array.prototype) && (() => {
 		try {
 			Math.max = 1;
 			return false;

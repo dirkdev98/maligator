@@ -34,11 +34,12 @@ typedef enum MalShapeTransitionKind {
     MAL_SHAPE_TRANSITION_ADD,
     MAL_SHAPE_TRANSITION_SEAL,
     MAL_SHAPE_TRANSITION_FREEZE,
+    MAL_SHAPE_TRANSITION_LOCK,
     MAL_SHAPE_TRANSITION_REMOVE,
 } MalShapeTransitionKind;
 
 /**
- * An interned layout edge: property append, uniform integrity transition, or a
+ * An interned layout edge: property append, uniform attribute transition, or a
  * remembered property removal. A removal edge points at a shape that another edge
  * of the tree owns, so walks that own or visit children skip it.
  */
@@ -479,23 +480,24 @@ static bool mal_shape_key_is_private(MalValue key) {
     return mal_value_is_symbol(key) && mal_value_to_symbol(key)->is_private;
 }
 
-MalShape *mal_shape_set_integrity(MalShape *shape, bool clear_writable) {
-    u8 clear = (u8) MAL_PROPERTY_CONFIGURABLE;
-    if (clear_writable) clear |= (u8) MAL_PROPERTY_WRITABLE;
+static u8 mal_shape_transition_attrs(MalShapeTransitionKind kind, const MalShapeProp *prop) {
+    // Private elements are not properties; integrity levels and the lock never reach them.
+    if (mal_shape_key_is_private(prop->key)) return prop->attrs;
+    if (kind == MAL_SHAPE_TRANSITION_LOCK) {
+        return (u8) mal_property_flags_lock((MalPropertyFlags) prop->attrs);
+    }
+    return (u8) mal_property_flags_restrict(
+        (MalPropertyFlags) prop->attrs, kind == MAL_SHAPE_TRANSITION_FREEZE);
+}
 
-    // Private elements are not properties; integrity levels never reach them.
+/** The interned variant of `shape` that gives every property the attributes of `kind`. */
+static MalShape *mal_shape_transition_all(MalShape *shape, MalShapeTransitionKind kind) {
     bool changed = false;
-    for (u32 i = 0; i < shape->inline_count; i++) {
-        if (!mal_shape_key_is_private(shape->props[i].key) && (shape->props[i].attrs & clear) != 0) {
-            changed = true;
-            break;
-        }
+    for (u32 i = 0; i < shape->inline_count && !changed; i++) {
+        changed = mal_shape_transition_attrs(kind, &shape->props[i]) != shape->props[i].attrs;
     }
     if (!changed) return shape;
 
-    u8 kind = clear_writable
-        ? MAL_SHAPE_TRANSITION_FREEZE
-        : MAL_SHAPE_TRANSITION_SEAL;
     for (MalShapeTransition *transition = shape->transitions;
          transition != nullptr; transition = transition->next) {
         if (transition->kind == kind) return transition->child;
@@ -508,11 +510,9 @@ MalShape *mal_shape_set_integrity(MalShape *shape, bool clear_writable) {
         .tree_root = shape->tree_root,
     };
     child->props = malloc(sizeof(MalShapeProp) * child->inline_count);
-    memcpy(
-        child->props, shape->props,
-        sizeof(MalShapeProp) * child->inline_count);
     for (u32 i = 0; i < child->inline_count; i++) {
-        if (!mal_shape_key_is_private(child->props[i].key)) child->props[i].attrs &= (u8) ~clear;
+        child->props[i] = shape->props[i];
+        child->props[i].attrs = mal_shape_transition_attrs(kind, &shape->props[i]);
     }
 
     mal_shape_publish_fence();
@@ -525,6 +525,15 @@ MalShape *mal_shape_set_integrity(MalShape *shape, bool clear_writable) {
     transition->next = shape->transitions;
     shape->transitions = transition;
     return child;
+}
+
+MalShape *mal_shape_set_integrity(MalShape *shape, bool clear_writable) {
+    return mal_shape_transition_all(
+        shape, clear_writable ? MAL_SHAPE_TRANSITION_FREEZE : MAL_SHAPE_TRANSITION_SEAL);
+}
+
+MalShape *mal_shape_lock(MalShape *shape) {
+    return mal_shape_transition_all(shape, MAL_SHAPE_TRANSITION_LOCK);
 }
 
 static void mal_shape_visit_child_keys(MalShape *shape, void (*visit)(MalValue)) {

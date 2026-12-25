@@ -31,7 +31,7 @@ void mal_array_object_init(MalHeap *heap, MalArrayObject *array, MalObject *prot
     mal_object_init_deferred(heap, &array->object, prototype);
     array->length = 0;
     array->length_writable = true;
-    array->length_shadow_writable = false;
+    array->length_shown_writable = false;
     array->elements = nullptr;
     array->capacity = 0;
     array->dense_count = 0;

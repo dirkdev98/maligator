@@ -1030,9 +1030,9 @@ bool mal_vm_get_own_property(
     if (mal_value_is_array_object(object_value) && mal_array_key_is_length(key)) {
         MalArrayObject *array = mal_value_to_array_object(object_value);
         *desc_out = (MalPropertyDesc) {
-            .flags = array->length_writable ? MAL_PROPERTY_WRITABLE
-                : array->length_shadow_writable ? MAL_PROPERTY_SHADOW_WRITABLE
-                : MAL_PROPERTY_NONE,
+            .flags = (array->length_writable || array->length_shown_writable
+                          ? MAL_PROPERTY_WRITABLE : MAL_PROPERTY_NONE) |
+                (array->object.primordial_locked ? MAL_PROPERTY_PRIMORDIAL : MAL_PROPERTY_NONE),
             .value = mal_value_from_u32(mal_array_object_length(array)),
             .getter = mal_value_new_undefined(),
             .setter = mal_value_new_undefined(),
@@ -1056,6 +1056,7 @@ bool mal_vm_get_own_property(
         *desc_out = mal_native_function_lazy_prototype(object, lookup.desc)
             ? mal_intrinsic_data_desc(mal_vm_function_prototype(vm, object_value), MAL_PROPERTY_WRITABLE)
             : lookup.desc;
+        desc_out->flags = mal_property_flags_shown(desc_out->flags);
         *present_out = true;
     }
     return true;
@@ -7175,10 +7176,17 @@ static bool mal_vm_array_set_length(MalVm *vm, MalArrayObject *array, MalValue v
     return mal_array_object_length(array) == new_length;
 }
 
+static void mal_vm_throw_locked_assignment(MalVm *vm, const MalObject *object, MalKey key) {
+    mal_primordials_throw_property_mutation(
+        vm, mal_object_is_locked_primordial(object)
+            ? "Cannot assign locked primordial property '"
+            : "Cannot assign locked primordial binding '", key);
+}
+
 static bool mal_vm_locked_primordial_refuses_set(const MalObject *object, MalKey key) {
     MalPropertyLookup own = mal_object_get_own(object, key);
     if (!own.present) return mal_object_refuses_addition(object, key);
-    if (own.desc.flags & MAL_PROPERTY_ADDED) return false;
+    if (!mal_property_flags_locked_primordial(own.desc.flags)) return false;
     return !(own.desc.flags & MAL_PROPERTY_ACCESSOR) ||
         !(own.desc.flags & MAL_PROPERTY_LOCKED_SETTER) ||
         !mal_value_is_callable(own.desc.setter);
@@ -7259,8 +7267,7 @@ bool mal_vm_set_property(MalVm *vm, MalValue target, MalKey key, MalValue value,
         MalObject *object = mal_value_to_object(target);
         if (mal_object_is_locked_primordial(object) &&
             mal_vm_locked_primordial_refuses_set(object, key)) {
-            mal_primordials_throw_property_mutation(
-                vm, "Cannot assign locked primordial property '", key);
+            mal_vm_throw_locked_assignment(vm, object, key);
             return false;
         }
         if (mal_object_is_arguments(object) && !object->is_prototype &&
@@ -7341,12 +7348,6 @@ bool mal_vm_set_property(MalVm *vm, MalValue target, MalKey key, MalValue value,
                 MAL_PROPERTY_CONFIGURABLE);
     }
 
-    if (own_present && mal_property_flags_locked_primordial(own_desc.flags)) {
-        mal_primordials_throw_property_mutation(
-            vm, "Cannot assign locked primordial binding '", key);
-        return false;
-    }
-
     if (own_desc.flags & MAL_PROPERTY_ACCESSOR) {
         if (!mal_value_is_callable(own_desc.setter)) {
             return false;
@@ -7360,8 +7361,7 @@ bool mal_vm_set_property(MalVm *vm, MalValue target, MalKey key, MalValue value,
         return true;
     }
 
-    if (!(own_desc.flags & MAL_PROPERTY_WRITABLE) &&
-        !(own_desc.flags & MAL_PROPERTY_SHADOW_WRITABLE)) {
+    if (!(own_desc.flags & MAL_PROPERTY_WRITABLE)) {
         return false;
     }
     if (!mal_value_is_object(receiver)) {
@@ -7409,8 +7409,7 @@ bool mal_vm_set_property(MalVm *vm, MalValue target, MalKey key, MalValue value,
     }
     if (receiver_present) {
         if (mal_property_flags_locked_primordial(receiver_desc.flags)) {
-            mal_primordials_throw_property_mutation(
-                vm, "Cannot assign locked primordial binding '", key);
+            mal_vm_throw_locked_assignment(vm, mal_value_to_object(receiver), key);
             return false;
         }
         if ((receiver_desc.flags & MAL_PROPERTY_ACCESSOR) ||
@@ -7485,7 +7484,7 @@ bool mal_vm_delete_property(MalVm *vm, MalValue object_value, MalKey key) {
             return false;
         }
         if (!present) return true;
-        if (!(desc.flags & MAL_PROPERTY_ADDED)) {
+        if (mal_property_flags_locked_primordial(desc.flags)) {
             mal_primordials_throw_property_mutation(
                 vm, "Cannot delete locked primordial property '", key);
             return false;
@@ -8235,8 +8234,7 @@ static bool mal_prototype_chain_allows_transition_store(
             continue;
         }
         return !(lookup.desc.flags & MAL_PROPERTY_ACCESSOR) &&
-            (lookup.desc.flags &
-             (MAL_PROPERTY_WRITABLE | MAL_PROPERTY_SHADOW_WRITABLE));
+            (mal_property_flags_shown(lookup.desc.flags) & MAL_PROPERTY_WRITABLE);
     }
     return true;
 }
@@ -9852,7 +9850,7 @@ static void mal_vm_op_store_object_property_ic(
         }
         // A shape symbol is added here only where define_own would shape it: an
         // ordinary object without a public table, which can hold no older symbol.
-        // A locked built-in's additions need define_own to accept and mark them.
+        // A locked built-in's additions need define_own to accept them.
         if (idx < 0 && object->extensible && !object->primordial_locked &&
             (shape_symbol
                 ? object->header.type == MAL_HEAP_OBJECT && !object->is_arguments &&
@@ -11008,7 +11006,8 @@ void mal_vm_check_global_lexical(MalVm *vm, MalString *name) {
     MalObject *global_object;
     MalPropertyLookup own = mal_vm_global_own_lookup(vm, mal_vm_global_key(name), &global_object);
     if (mal_vm_global_lexical_binding(vm, name) != nullptr ||
-        (own.present && !(own.desc.flags & MAL_PROPERTY_CONFIGURABLE))) {
+        (own.present && (mal_property_flags_locked_primordial(own.desc.flags) ||
+                         !(own.desc.flags & MAL_PROPERTY_CONFIGURABLE)))) {
         mal_vm_throw_error(
             vm, MAL_INTRINSIC_SYNTAX_ERROR_PROTOTYPE, "Cannot redeclare global lexical binding");
     }

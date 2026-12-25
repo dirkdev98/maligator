@@ -607,7 +607,7 @@ record("escaped", () => {
 	];
 });
 record("raw-template", () => String.raw(new String("ab"), "x"));
-if (!Object.isFrozen(String.prototype)) {
+if (Object.isExtensible(String.prototype)) {
 	const savedMatch = Object.getOwnPropertyDescriptor(String.prototype, Symbol.match);
 	const savedSplit = Object.getOwnPropertyDescriptor(String.prototype, Symbol.split);
 	const savedReplace = Object.getOwnPropertyDescriptor(String.prototype, Symbol.replace);

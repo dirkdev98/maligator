@@ -259,7 +259,7 @@ check(
 	"subclass prototype and payload survive",
 );
 
-if (Object.getOwnPropertyDescriptor(Number, "isFinite").writable) {
+if (Object.isExtensible(Number.prototype)) {
 	const descriptor = Object.getOwnPropertyDescriptor(Number, "isFinite");
 	let observed;
 	try {

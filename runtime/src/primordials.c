@@ -2,7 +2,6 @@
 
 #include <stdlib.h>
 
-#include "builtin_object.h"
 #include "heap_symbol.h"
 #include "intrinsics.h"
 #include "object_ops.h"
@@ -161,12 +160,12 @@ static void mal_primordials_lock_value(MalVm *vm, MalValue value, bool from_name
 
     // These kinds keep every own property in their shape and table, except an
     // array's `length` and elements and a String wrapper's non-writable `length`
-    // and indices, so they freeze in place. Other exotic objects and script
+    // and indices, so they lock in place. Other exotic objects and script
     // functions with a lazy `prototype` take the generic pass.
     MalHeapType type = object->header.type;
     if (type == MAL_HEAP_OBJECT || type == MAL_HEAP_NATIVE_FUNCTION_OBJECT ||
         type == MAL_HEAP_ARRAY_OBJECT || type == MAL_HEAP_PRIMITIVE_WRAPPER_OBJECT) {
-        mal_object_freeze_primordial(object);
+        mal_object_lock_originals(object);
         MalPropertyIter iter;
         mal_property_iter_init(&iter, object, MAL_PROPERTY_ITER_STORAGE_ORDER);
         MalKey key;
@@ -194,24 +193,14 @@ static void mal_primordials_lock_value(MalVm *vm, MalValue value, bool from_name
         MalPropertyDesc desc;
         if (!mal_vm_get_own_property(vm, value, keys.keys[i], &present, &desc)) abort();
         if (!present) continue;
-        if (!(desc.flags & MAL_PROPERTY_ACCESSOR) &&
-            (desc.flags & MAL_PROPERTY_WRITABLE)) {
-            // Freezing a writable inherited data property must not change
-            // OrdinarySet on ordinary descendants. Retain the pre-freeze
-            // writability as internal metadata so a distinct receiver can still
-            // create an own shadowing property.
-            desc.flags |= MAL_PROPERTY_SHADOW_WRITABLE;
-            if (mal_object_define_own(object, keys.keys[i], &desc) !=
-                MAL_DEFINE_OWN_APPLIED) {
-                abort();
-            }
-        }
+        MalPropertyDesc original = desc;
+        original.flags = mal_property_flags_lock(desc.flags);
+        if (mal_object_define_own(object, keys.keys[i], &original) != MAL_DEFINE_OWN_APPLIED) abort();
         mal_primordials_lock_desc_values(
             vm, &desc, is_namespace && keys.keys[i].kind == MAL_KEY_STRING);
     }
     mal_rooted_key_snapshot_dispose(&keys);
 
-    if (!mal_builtin_object_set_integrity(vm, value, true)) abort();
     object->immutable_prototype = true;
     object->primordial_locked = true;
     object->primordial_closed = closed;
@@ -225,8 +214,7 @@ static void mal_primordials_protect_global(
     MalPropertyLookup own = mal_object_get_own(global, key);
     if (!own.present) return;
 
-    own.desc.flags &= ~(MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
-    own.desc.flags |= MAL_PROPERTY_PRIMORDIAL;
+    own.desc.flags = mal_property_flags_lock(own.desc.flags);
     if (mal_object_define_own(global, key, &own.desc) != MAL_DEFINE_OWN_APPLIED) abort();
 
     // globalThis itself stays extensible. Every other object-valued registered

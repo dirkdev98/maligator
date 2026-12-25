@@ -96,7 +96,7 @@ const proxyEvents = [];
 const proxy = new Proxy(['a','b'],{get(target,key,receiver){proxyEvents.push(String(key));return Reflect.get(target,key,receiver);}});
 if (String.raw({raw:proxy},'x') !== 'axb' || proxyEvents.join('|') !== 'length|0|1') throw new Error('lost proxy reads');
 const descriptor = Object.getOwnPropertyDescriptor(String,'raw');
-if (descriptor.writable) {
+if (Object.isExtensible(String.prototype)) {
   const original = String.raw;
   let calls = 0;
   try {

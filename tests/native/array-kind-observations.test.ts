@@ -27,7 +27,7 @@ it.each([
 				"--expose-gc",
 				"--input-type=module",
 				"--eval",
-				`${primordials === "locked" ? "Object.freeze(Array);" : ""}\n${source}`,
+				`${primordials === "locked" ? "Object.preventExtensions(Array.prototype);" : ""}\n${source}`,
 			]);
 			const config = resolveBuildConfig({
 				engine: {

@@ -170,7 +170,7 @@ record("escaped-value", () => exposed("12"));
 const previous = globalThis.exposedWrapper;
 exposed("12");
 record("escaped-identity", () => previous !== globalThis.exposedWrapper);
-if (!Object.isFrozen(String.prototype)) {
+if (Object.isExtensible(String.prototype)) {
 	const original = String.prototype.toString;
 	try {
 		String.prototype.toString = () => "27";

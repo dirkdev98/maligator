@@ -40,12 +40,8 @@ typedef struct MalArrayObject {
      */
     u32 length_writable : 1;
 
-    /**
-     * A locked primordial array's `length` was writable before the lock froze it,
-     * so OrdinarySet still lets a distinct receiver shadow it
-     * (MAL_PROPERTY_SHADOW_WRITABLE).
-     */
-    u32 length_shadow_writable : 1;
+    /** `length` of a locked built-in array shows as writable (MAL_PROPERTY_SHOWN_WRITABLE). */
+    u32 length_shown_writable : 1;
 
     /**
      * Set once an array has deoptimized to table storage; it then stays table-mode

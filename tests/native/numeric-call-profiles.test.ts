@@ -85,7 +85,7 @@ if (iterator.next(marker).value !== 3) throw new Error('resume coercion');
 const original = Math.round;
 const suspended = globalThis.probe_${dynamicNumericCallCases.findIndex(([callee]) => callee === "Math.round")}_suspension(-0.25, x => x, 0);
 suspended.next();
-if (Object.getOwnPropertyDescriptor(Math, 'round').writable) {
+if (Object.isExtensible(Number.prototype)) {
   try { Math.round = () => 37; if (suspended.next().value !== 37) throw new Error('mutated target'); }
   finally { Math.round = original; }
 } else if (!Object.is(suspended.next().value, -0)) throw new Error('locked target');
@@ -154,7 +154,7 @@ for (let index = 0; index < cases.length; index++) {
   if (!caught) throw new Error('lost callback exception at ' + index);
 }
 const original = Math.round;
-if (Object.getOwnPropertyDescriptor(Math, 'round').writable) {
+if (Object.isExtensible(Number.prototype)) {
   const iterator = globalThis.probe_${numericCallCases.findIndex(([callee]) => callee === "Math.round")}_suspension(value => value);
   if (!Object.is(iterator.next().value, -0)) throw new Error('initial rounding');
   try {

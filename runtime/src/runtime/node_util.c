@@ -2154,7 +2154,7 @@ static void util_primitive_write_error(MalVm *vm, MalValue target, MalValue boxe
             util_builder_ascii(&message, type);
             util_builder_ascii(&message, "] which has only a getter");
         } else {
-            bool read_only = (prop.found && !(prop.desc.flags & MAL_PROPERTY_WRITABLE)) ||
+            bool read_only = (prop.found && !(mal_property_flags_shown(prop.desc.flags) & MAL_PROPERTY_WRITABLE)) ||
                 (mal_value_is_string(target) && (mal_array_key_is_length(key) || (key.kind == MAL_KEY_INDEX &&
                     mal_key_index_value(key) < mal_string_length(mal_value_to_string(target)))));
             util_builder_ascii(&message, read_only ? "Cannot assign to read only property '" : "Cannot create property '");

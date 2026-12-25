@@ -8,13 +8,11 @@ if (
 	prepareDescriptor === undefined ||
 	typeof prepareDescriptor.get !== "function" ||
 	typeof prepareDescriptor.set !== "function" ||
-	prepareDescriptor.configurable !== false ||
 	limitDescriptor === undefined ||
 	typeof limitDescriptor.get !== "function" ||
-	typeof limitDescriptor.set !== "function" ||
-	limitDescriptor.configurable !== false
+	typeof limitDescriptor.set !== "function"
 ) {
-	throw new Error("locked Node Error hooks are not permanent accessors");
+	throw new Error("locked Node Error hooks are not accessors");
 }
 
 Error.prepareStackTrace = undefined;

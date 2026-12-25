@@ -1017,7 +1017,7 @@ function wrapped() {
 record("wrapper-before", wrapped);
 wrapper.toUpperCase = () => "override";
 record("wrapper-after", wrapped);
-if (!Object.isFrozen(String.prototype)) {
+if (Object.isExtensible(String.prototype)) {
 	const original = String.prototype.toUpperCase;
 	try {
 		String.prototype.toUpperCase = function () {
@@ -1043,7 +1043,7 @@ record("argument-throws-first", () =>
 		})(),
 	),
 );
-if (Object.getOwnPropertyDescriptor(Math, "abs").writable) {
+if (Object.isExtensible(Number.prototype)) {
 	const original = Math.abs;
 	try {
 		Math.abs = () => "changed";

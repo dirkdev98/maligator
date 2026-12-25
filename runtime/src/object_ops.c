@@ -156,8 +156,9 @@ bool mal_object_refuses_addition(const MalObject *object, MalKey key) {
     // Nothing relies on what the program itself added further up, such as to Error
     // when the object is TypeError, so shadowing that is an ordinary addition.
     const MalObject *prototype = mal_object_prototype(object);
-    return prototype == nullptr ||
-        !(mal_object_resolve_property(prototype, key).desc.flags & MAL_PROPERTY_ADDED);
+    if (prototype == nullptr) return true;
+    MalPropertyResolution inherited = mal_object_resolve_property(prototype, key);
+    return !inherited.found || mal_property_flags_locked_primordial(inherited.desc.flags);
 }
 
 void mal_invalidate_watched_key(const MalObject *object, MalKey key) {
@@ -295,7 +296,7 @@ static bool mal_object_shapes_private(const MalObject *object) {
  * A new string-keyed data property can join the shape: no table string precedes it.
  * A dictionary-mode object always has a public table, so only a symbol-only one
  * needs the sentinel comparison. A locked built-in keeps additions in its table,
- * since a shape has no room for MAL_PROPERTY_ADDED.
+ * so no shaped store path writes to one.
  */
 static bool mal_object_shapes_strings(const MalObject *object) {
     return !object->primordial_locked && (!mal_object_has_public_overflow(object) ||
@@ -558,7 +559,10 @@ void mal_object_set_integrity_level(MalObject *object, bool clear_writable) {
         } else {
             mal_object_array_deoptimize(array);
         }
-        if (clear_writable) array->length_writable = false;
+        if (clear_writable) {
+            array->length_writable = false;
+            array->length_shown_writable = false;
+        }
     }
     bool has_shape_properties = object->shape->inline_count != 0;
     bool has_overflow_properties =
@@ -601,54 +605,44 @@ void mal_object_set_integrity_level(MalObject *object, bool clear_writable) {
             continue;
         }
         MalPropertyDesc desc = mal_property_entry_desc(mal_object_overflow(object), entry);
-        desc.flags &= ~MAL_PROPERTY_CONFIGURABLE;
-        if (clear_writable && !(desc.flags & MAL_PROPERTY_ACCESSOR)) {
-            desc.flags &= ~MAL_PROPERTY_WRITABLE;
-        }
+        desc.flags = mal_property_flags_restrict(desc.flags, clear_writable);
         mal_property_write_entry(mal_object_overflow(object), entry, &desc);
     }
 }
 
-void mal_object_freeze_primordial(MalObject *object) {
+void mal_object_lock_originals(MalObject *object) {
     if (object->header.type == MAL_HEAP_ARRAY_OBJECT) {
         MalArrayObject *array = (MalArrayObject *) object;
-        // Dense elements share one attribute set, so writable ones move to the
-        // table, where each entry carries its own marker.
-        if (array->dense_count != 0 && array->dense_elements_writable) {
-            mal_object_array_deoptimize(array);
-        }
-        array->length_shadow_writable = array->length_writable;
+        // Dense elements share one attribute set, which has no room for the marks.
+        if (array->dense_count != 0) mal_object_array_deoptimize(array);
+        array->length_shown_writable = array->length_writable;
+        array->length_writable = false;
     }
-    const MalShape *shape = object->shape;
-    for (u32 i = 0; i < shape->inline_count; i++) {
-        // A shape has no room for the marker, so the object becomes a dictionary.
-        if (!(mal_value_is_symbol(shape->props[i].key) &&
-              mal_value_to_symbol(shape->props[i].key)->is_private) &&
-            (shape->props[i].attrs & MAL_PROPERTY_WRITABLE)) {
-            mal_object_dictionarize(object);
-            break;
+    object->shape = mal_shape_lock(object->shape);
+    if (!mal_object_has_public_overflow(object)) return;
+    MalTable *table = mal_object_overflow(object);
+    MalTableIter iter;
+    mal_table_iter_init(&iter, table, MAL_TABLE_ITER_STORAGE);
+    MalKey key;
+    void *entry;
+    while (mal_table_iter_next(&iter, &key, &entry)) {
+        if (key.kind == MAL_KEY_SYMBOL &&
+            mal_symbol_is_private(mal_value_to_symbol(key.value))) {
+            continue;
         }
+        MalPropertyFlags flags = (MalPropertyFlags) mal_table_entry_property_flags(table, entry);
+        mal_table_entry_set_property_flags(table, entry, (u8) mal_property_flags_lock(flags));
     }
-    if (mal_object_has_public_overflow(object)) {
-        MalTable *table = mal_object_overflow(object);
-        MalTableIter iter;
-        mal_table_iter_init(&iter, table, MAL_TABLE_ITER_STORAGE);
-        MalKey key;
-        void *entry;
-        while (mal_table_iter_next(&iter, &key, &entry)) {
-            if (key.kind == MAL_KEY_SYMBOL &&
-                mal_symbol_is_private(mal_value_to_symbol(key.value))) {
-                continue;
-            }
-            MalPropertyDesc desc = mal_property_entry_desc(table, entry);
-            if ((desc.flags & (MAL_PROPERTY_ACCESSOR | MAL_PROPERTY_WRITABLE)) ==
-                MAL_PROPERTY_WRITABLE) {
-                desc.flags |= MAL_PROPERTY_SHADOW_WRITABLE;
-                mal_property_write_entry(table, entry, &desc);
-            }
-        }
-    }
-    mal_object_set_integrity_level(object, true);
+}
+
+void mal_object_restrict_original(MalObject *object, MalKey key, MalPropertyFlags flags) {
+    // An heir may no longer shadow a property that stops being writable.
+    mal_object_note_prototype_mutation(object);
+    if (object->watched_method_proto) mal_invalidate_watched_attributes();
+    mal_object_dictionarize(object);
+    MalTable *table = mal_object_overflow(object);
+    mal_table_entry_set_property_flags(
+        table, mal_table_lookup(table, key).entry, (u8) mal_property_flags_lock(flags));
 }
 
 MalObject *mal_object_get_prototype(const MalObject *object) {
@@ -860,14 +854,10 @@ static bool mal_object_shapes_attributed_data(
 }
 
 MalDefineOwnStatus mal_object_define_own(MalObject *object, MalKey key, const MalPropertyDesc *desc) {
-    MalPropertyDesc added;
     if (object->primordial_locked &&
         !(key.kind == MAL_KEY_SYMBOL && mal_symbol_is_private(mal_value_to_symbol(key.value))) &&
-        !mal_object_get_own(object, key).present) {
-        if (mal_object_refuses_addition(object, key)) return MAL_DEFINE_OWN_REJECTED;
-        added = *desc;
-        added.flags |= MAL_PROPERTY_ADDED;
-        desc = &added;
+        !mal_object_get_own(object, key).present && mal_object_refuses_addition(object, key)) {
+        return MAL_DEFINE_OWN_REJECTED;
     }
     mal_object_note_prototype_mutation(object);
     // Defining an integer-index property on a watched prototype (%Array.prototype% or
@@ -1439,7 +1429,9 @@ static __attribute__((noinline)) bool mal_object_set_slow(MalObject *object, Mal
         return false;
     }
 
-    if (!mal_object_desc_is_writable(resolution.desc)) {
+    // An original refuses its own change, but an heir gets a property of its own.
+    if (!((resolution.own ? resolution.desc.flags : mal_property_flags_shown(resolution.desc.flags)) &
+          MAL_PROPERTY_WRITABLE)) {
         return false;
     }
 

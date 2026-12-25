@@ -238,7 +238,7 @@ for (const [read, owner, key] of functionReads) {
 	check(typeof first === "function", "function value");
 	check(first === owner[key], "canonical object identity");
 	const descriptor = Object.getOwnPropertyDescriptor(owner, key);
-	if (descriptor.configurable) {
+	if (Object.isExtensible(Object.prototype)) {
 		const replacement = function replacement() {};
 		try {
 			Object.defineProperty(owner, key, { ...descriptor, value: replacement });
@@ -1780,7 +1780,7 @@ check(
 	"captured Symbol text and identity survive suspension without recoercion",
 );
 const symbolTextMethod = Object.getOwnPropertyDescriptor(Symbol.prototype, "toString");
-if (symbolTextMethod.writable) {
+if (Object.isExtensible(Symbol.prototype)) {
 	const mutableSymbol = globalThis.suspendedEscapingSymbolText("mutable", () => {});
 	mutableSymbol.next();
 	try {

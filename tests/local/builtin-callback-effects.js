@@ -163,7 +163,7 @@ map.forEach(async function immediate() {
 });
 check(asyncCalls, 1);
 
-if (Object.getOwnPropertyDescriptor(Map.prototype, "forEach").writable) {
+if (Object.isExtensible(Map.prototype)) {
 	const original = Map.prototype.forEach;
 	try {
 		Map.prototype.forEach = function replaced(callback, receiver) {

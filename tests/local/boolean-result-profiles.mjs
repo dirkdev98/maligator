@@ -331,7 +331,7 @@ check(
 	emptyCompleted.done && emptyCompleted.value[0] && emptyCompleted.value[1] === hostile,
 	"empty object survives mutation during suspension",
 );
-if (Object.getOwnPropertyDescriptor(globalThis, "Boolean").writable) {
+if (Object.isExtensible(Boolean.prototype)) {
 	const originalBoolean = Boolean;
 	let replacementInput;
 	try {
@@ -471,7 +471,7 @@ try {
 }
 const descriptor = Object.getOwnPropertyDescriptor(globalThis, "Boolean");
 const valueOfDescriptor = Object.getOwnPropertyDescriptor(Boolean.prototype, "valueOf");
-if (valueOfDescriptor.configurable) {
+if (Object.isExtensible(Boolean.prototype)) {
 	const order = [];
 	function replacement() {
 		order.push("call");
@@ -504,7 +504,7 @@ if (valueOfDescriptor.configurable) {
 		Object.defineProperty(Boolean.prototype, "valueOf", valueOfDescriptor);
 	}
 }
-if (descriptor.configurable) {
+if (Object.isExtensible(Boolean.prototype)) {
 	let invocations = 0;
 	try {
 		Object.defineProperty(globalThis, "Boolean", {

@@ -6,7 +6,7 @@ function record(label, value) {
 }
 
 function polyfill(target, name, value) {
-	if (Object.isFrozen(target)) return;
+	if (!Object.isExtensible(target)) return;
 	Object.defineProperty(target, name, { value, writable: true, configurable: true });
 }
 polyfill(Array.prototype, "myHelper", function () {
@@ -17,13 +17,13 @@ polyfill(String.prototype, "myHelper", function () {
 });
 polyfill(Object.prototype, "myHelper", () => "object");
 polyfill(Math, "clampTo", (value, low, high) => Math.min(Math.max(value, low), high));
-if (!Object.isFrozen(Array.prototype)) {
+if (Object.isExtensible(Array.prototype)) {
 	Array.prototype.myOther = function () {
 		return this.length * 2;
 	};
 }
 if (
-	!Object.isFrozen(Array.prototype) &&
+	Object.isExtensible(Array.prototype) &&
 	[[1, 2].myHelper(), "abc".myHelper(), {}.myHelper(), [1].myOther()].join() !==
 		"2,3,object,2"
 ) {

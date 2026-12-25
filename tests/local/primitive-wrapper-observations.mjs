@@ -537,7 +537,7 @@ const explicit = globalThis.explicitReceiver("saved", {
 assert(typeof explicit === "object" && explicit.valueOf() === "saved");
 assert(globalThis.uncertainIdentity(NaN, NaN, true));
 assert(!globalThis.uncertainIdentity(NaN, NaN, false));
-if (!Object.isFrozen(String.prototype)) {
+if (Object.isExtensible(String.prototype)) {
 	const numericDescriptor = Object.getOwnPropertyDescriptor(String.prototype, "99");
 	Object.defineProperty(String.prototype, "99", {
 		get() {
@@ -561,7 +561,7 @@ for (const [family, prototype, input] of [
 	["bigint", BigInt.prototype, 17n],
 	["symbol", Symbol.prototype, "abc"],
 ]) {
-	if (Object.isFrozen(prototype)) continue;
+	if (!Object.isExtensible(prototype)) continue;
 	const descriptor = Object.getOwnPropertyDescriptor(prototype, Symbol.toPrimitive);
 	let seen = 0;
 	Object.defineProperty(prototype, Symbol.toPrimitive, {
@@ -1548,13 +1548,12 @@ for (const [id, family] of strictCases) {
 function primitiveDescriptorMetadata() {
 	const value = Object.getOwnPropertyDescriptor(Number.prototype, "valueOf");
 	const other = Reflect.getOwnPropertyDescriptor(Number.prototype, "valueOf");
-	const locked = Object.isFrozen(Number.prototype);
 	assert(Object.keys(value).join(",") === "value,writable,enumerable,configurable");
 	assert(
 		value.value === Number.prototype.valueOf &&
-			value.writable === !locked &&
+			value.writable &&
 			!value.enumerable &&
-			value.configurable === !locked,
+			value.configurable,
 	);
 	value.value = 17;
 	assert(value !== other && other.value === Number.prototype.valueOf);
@@ -1565,17 +1564,14 @@ function primitiveDescriptorMetadata() {
 		typeof getter.get === "function" &&
 			getter.set === undefined &&
 			!getter.enumerable &&
-			getter.configurable === !Object.isFrozen(Symbol.prototype),
+			getter.configurable,
 	);
 	assert(getter.get.call(Object(Symbol("descriptor"))) === "descriptor");
 	getter.get = 19;
 	assert(getter !== second && typeof second.get === "function");
 	const name = Object.getOwnPropertyDescriptor(Number, "name");
 	assert(
-		name.value === "Number" &&
-			!name.writable &&
-			!name.enumerable &&
-			name.configurable === !Object.isFrozen(Number.prototype),
+		name.value === "Number" && !name.writable && !name.enumerable && name.configurable,
 	);
 	const length = Reflect.getOwnPropertyDescriptor(String.prototype, "length");
 	assert(

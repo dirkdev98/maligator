@@ -157,7 +157,7 @@ try {
 	constructed = error instanceof TypeError;
 }
 assert(constructed);
-if (!Object.isFrozen(Object.prototype)) {
+if (Object.isExtensible(Object.prototype)) {
 	const originalLocale = Object.prototype.toLocaleString,
 		originalString = Boolean.prototype.toString;
 	try {

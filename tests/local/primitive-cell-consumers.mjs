@@ -657,7 +657,7 @@ record("escaped-primitive", () => {
 	globalThis.sink(primitive);
 	return [primitive.includes("a"), seen];
 });
-if (!Object.isFrozen(String.prototype)) {
+if (Object.isExtensible(String.prototype)) {
 	const saved = String.prototype.includes;
 	try {
 		String.prototype.includes = function (value) {
