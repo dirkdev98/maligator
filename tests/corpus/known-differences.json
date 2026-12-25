@@ -1,0 +1,14 @@
+{
+	"better-sqlite3": {
+		"error": "a compiled program has no Node-API. Call native code through maligator:ffi instead.",
+		"reason": "It loads a native Node-API addon, which a compiled program cannot."
+	},
+	"sharp": {
+		"error": "a compiled program has no Node-API. Call native code through maligator:ffi instead.",
+		"reason": "It loads a native Node-API addon, which a compiled program cannot."
+	},
+	"undici": {
+		"error": "WebAssembly is not supported in this environment, but is required for HTTP/1 parsing",
+		"reason": "Its HTTP/1 parser is a WebAssembly module, and a program has no `WebAssembly` object. The global `fetch` and `node:http` work."
+	}
+}

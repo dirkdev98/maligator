@@ -821,9 +821,9 @@ compares their output and exit status with Node.js. It installs the pinned packa
 `.cache/corpus` without running their scripts. `--only` selects
 programs, `--explain-linking` prints what makes a program link every component, and a path
 tests an installed CLI instead of this checkout. Programs build with default settings; the
-few that need another one are listed in `scripts/corpus.ts`. A program that fails must be in
-`tests/corpus/known-failures.json`, and one that passes must not be. Extended CI runs it on
-Linux x64.
+few that need another one are listed in `scripts/corpus.ts`. A program that cannot work is in
+`tests/corpus/known-differences.json` with the error it must stop on and the reason, which
+the website's compatibility page shows. Extended CI runs the corpus on Linux x64.
 
 ## Differential fuzzing
 

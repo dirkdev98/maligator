@@ -6,7 +6,7 @@ import { NODE_SURFACE } from "../contracts/runtime/node-surface.generated.ts";
 import { nodeSurfaceStatus } from "../contracts/runtime/node-surface.ts";
 import type { NodeMember } from "../contracts/runtime/node-surface.ts";
 import { CommandProgress } from "../src/command-progress.ts";
-import knownCorpusFailures from "../tests/corpus/known-failures.json" with { type: "json" };
+import knownDifferences from "../tests/corpus/known-differences.json" with { type: "json" };
 import { renderSiteTemplate } from "../website/templates/layout.ts";
 
 const TEST262_FILE = "scripts/test262.json";
@@ -562,10 +562,10 @@ function nodeCompatibilityHtml(): string {
 }
 
 function nodeCorpusHtml(): string {
-	const rows = Object.entries(knownCorpusFailures)
+	const rows = Object.entries(knownDifferences)
 		.map(
-			([name, reason]) =>
-				`<tr><td><code class="api-name">${escapeHtml(name)}</code></td><td>${escapeHtml(reason)}</td></tr>`,
+			([name, { reason }]) =>
+				`<tr><td><code class="api-name">${escapeHtml(name)}</code></td><td>${escapeHtml(reason).replace(/`([^`]+)`/g, "<code>$1</code>")}</td></tr>`,
 		)
 		.join("\n");
 	return `<section class="inventory-group module-group" aria-labelledby="node-corpus">

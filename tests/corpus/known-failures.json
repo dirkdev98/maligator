@@ -1,4 +1,0 @@
-{
-	"luxon": "The runtime fails to produce the Amsterdam time and Dutch date.",
-	"undici": "Undici's HTTP/1 parser requires WebAssembly."
-}

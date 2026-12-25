@@ -19,7 +19,7 @@ import { EXPLAIN_LINKING, EXPLAIN_LINKING_PREFIX } from "../src/application-buil
 import { withArtifactFileLock } from "../src/artifact-store.ts";
 import type { MaligatorBuildConfig } from "../src/public-api.d.ts";
 import { sha256 } from "../src/store/store.ts";
-import knownFailures from "../tests/corpus/known-failures.json" with { type: "json" };
+import knownDifferences from "../tests/corpus/known-differences.json" with { type: "json" };
 import {
 	PerformanceProcessInterruptedError,
 	PerformanceProcessTimeoutError,
@@ -27,19 +27,12 @@ import {
 } from "./performance-process.ts";
 import { cleanTestEnvironment } from "./test-environment.ts";
 
-interface ProgramOptions {
-	readonly engine?: MaligatorBuildConfig["engine"];
-	// What stderr has to contain; null reserves the case until Maligator has its own diagnostic.
-	readonly expectedError?: string | null;
-}
+type Engine = MaligatorBuildConfig["engine"];
 
-const NO_NODE_API =
-	"a compiled program has no Node-API. Call native code through maligator:ffi instead.";
-const evalProgram = { engine: { eval: true } } as const;
-const programOptions: Readonly<Record<string, ProgramOptions>> = {
+const evalProgram: Engine = { eval: true };
+const engines: Readonly<Record<string, Engine>> = {
 	ajv: evalProgram,
-	"better-sqlite3": { expectedError: NO_NODE_API },
-	bluebird: { engine: { eval: true, primordials: "mutable" } },
+	bluebird: { eval: true, primordials: "mutable" },
 	ejs: evalProgram,
 	eslint: evalProgram,
 	fastify: evalProgram,
@@ -48,18 +41,17 @@ const programOptions: Readonly<Record<string, ProgramOptions>> = {
 	koa: evalProgram,
 	library: evalProgram,
 	"lint-plugins": evalProgram,
-	// Locale subsetting is unavailable until engine.intl.languages can add Dutch.
-	luxon: { engine: { intl: { enabled: true } } },
+	luxon: { intl: { languages: ["nl"] } },
 	mysql2: evalProgram,
 	"order-mail": evalProgram,
 	protobufjs: evalProgram,
 	"release-cli": evalProgram,
-	sharp: { expectedError: NO_NODE_API },
 	"thumbnail-queue": evalProgram,
-	undici: { expectedError: null },
 	warehouse: evalProgram,
 };
-const failures: Readonly<Record<string, string>> = knownFailures;
+/** What stderr of a program that cannot work contains instead, and why it cannot. */
+const differences: Readonly<Record<string, { error: string; reason: string }>> =
+	knownDifferences;
 
 const root = path.resolve(import.meta.dirname, "..");
 const corpus = path.join(root, "tests", "corpus");
@@ -197,7 +189,8 @@ async function runProgram(
 	cli: Readonly<[string, ...Array<string>]>,
 	cwd: string,
 ): Promise<Result> {
-	const { engine, expectedError } = programOptions[name] ?? {};
+	const engine = engines[name];
+	const expectedError = differences[name]?.error;
 	const environment = cleanTestEnvironment({ NO_COLOR: "1" });
 	const entry = path.join(cwd, "work", file);
 	const config = `${entry}.build.mjs`;
@@ -247,11 +240,7 @@ async function runProgram(
 	let verdict: Result["verdict"];
 	if (expectedError !== undefined) {
 		verdict =
-			expectedError !== null &&
-			native.exitCode === 1 &&
-			native.stderr.includes(expectedError)
-				? "OK"
-				: "RUN";
+			native.exitCode === 1 && native.stderr.includes(expectedError) ? "OK" : "RUN";
 	} else if (native.exitCode === 0) {
 		verdict = native.stdout === node.stdout ? "OK" : "OUTPUT";
 	} else {
@@ -303,7 +292,7 @@ async function main(): Promise<void> {
 		cli = [existsSync(targetPath) || target.includes(path.sep) ? targetPath : target];
 	}
 	const available = programs();
-	for (const name of [...Object.keys(failures), ...Object.keys(programOptions)])
+	for (const name of [...Object.keys(differences), ...Object.keys(engines)])
 		if (!available.has(name))
 			throw new Error(`unknown corpus program in manifest: ${name}`);
 	const names =
@@ -317,7 +306,7 @@ async function main(): Promise<void> {
 	const workspaces = new Map<string, string>();
 	const results: Record<string, Result> = {};
 	const totals = new Map<string, number>();
-	let unexpected = 0;
+	let failed = 0;
 	try {
 		for (const set of new Set(names.map((name) => available.get(name)!.set))) {
 			const workspace = mkdtempSync(path.join(installedPackages(set), "run-"));
@@ -336,21 +325,18 @@ async function main(): Promise<void> {
 				const result = await runProgram(name, file, cli, workspaces.get(set)!);
 				results[name] = result;
 				totals.set(result.verdict, (totals.get(result.verdict) ?? 0) + 1);
-				const known = Object.hasOwn(failures, name);
-				const changed = known === (result.verdict === "OK");
-				if (changed) unexpected++;
+				if (result.verdict !== "OK") failed++;
 				const detail =
 					result.detail ??
 					(result.verdict === "OUTPUT"
 						? `expected ${JSON.stringify(result.node.stdout)}, got ${JSON.stringify(result.native?.stdout)}`
 						: "");
-				const status = changed ? " (unexpected)" : known ? " (known)" : "";
 				const reason =
 					values["explain-linking"] && result.linkingUses?.length
 						? ` | ${result.linkingUses.join("; ")}`
 						: "";
 				console.log(
-					`${result.verdict.padEnd(10)} ${name}${status}${detail ? ` | ${detail.split("\n")[0]}` : ""}${reason}`,
+					`${result.verdict.padEnd(10)} ${name}${detail ? ` | ${detail.split("\n")[0]}` : ""}${reason}`,
 				);
 			}
 		});
@@ -364,7 +350,7 @@ async function main(): Promise<void> {
 		`${names.length} programs | ${[...totals]
 			.sort()
 			.map(([verdict, count]) => `${verdict} ${count}`)
-			.join(", ")} | unexpected ${unexpected}`,
+			.join(", ")}`,
 	);
 	const eligible = Object.values(results).filter(
 		(result) => !result.eval && result.bytes !== undefined,
@@ -379,7 +365,7 @@ async function main(): Promise<void> {
 		`${JSON.stringify(Object.fromEntries(names.map((name) => [name, results[name]])), null, "\t")}\n`,
 	);
 	console.log(report);
-	process.exitCode = unexpected === 0 ? 0 : 1;
+	process.exitCode = failed === 0 ? 0 : 1;
 }
 
 await main().catch((error: unknown) => {

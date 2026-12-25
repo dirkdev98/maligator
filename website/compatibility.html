@@ -5215,14 +5215,24 @@
 									</thead>
 									<tbody>
 										<tr>
-											<td><code class="api-name">luxon</code></td>
+											<td><code class="api-name">better-sqlite3</code></td>
 											<td>
-												The runtime fails to produce the Amsterdam time and Dutch date.
+												It loads a native Node-API addon, which a compiled program cannot.
+											</td>
+										</tr>
+										<tr>
+											<td><code class="api-name">sharp</code></td>
+											<td>
+												It loads a native Node-API addon, which a compiled program cannot.
 											</td>
 										</tr>
 										<tr>
 											<td><code class="api-name">undici</code></td>
-											<td>Undici's HTTP/1 parser requires WebAssembly.</td>
+											<td>
+												Its HTTP/1 parser is a WebAssembly module, and a program has no
+												<code>WebAssembly</code> object. The global <code>fetch</code> and
+												<code>node:http</code> work.
+											</td>
 										</tr>
 									</tbody>
 								</table>
