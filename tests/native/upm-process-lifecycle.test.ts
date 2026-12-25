@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { NODE_SURFACE_VERSION } from "../../contracts/runtime/node-surface.generated.ts";
 import { buildNativeBinary, HOST_MAIN, STRESS_ENV } from "../../src/test-harness.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-upm-process-"));
@@ -38,7 +39,9 @@ describe("UPM process lifecycle", () => {
 			expect(lines).toContain("BUILTIN true");
 			expect(lines).toContain("UNKNOWN true");
 			expect(lines).toContain("IDENTITY true");
-			expect(lines).toContain("RUNTIME node v26.12.0 26.12.0");
+			expect(lines).toContain(
+				`RUNTIME node v${NODE_SURFACE_VERSION} ${NODE_SURFACE_VERSION}`,
+			);
 			expect(lines).toContain("STDIO 0 function function undefined");
 			expect(lines).toContain("UMASK 63");
 			expect(lines).toContain("SIGNAL_VALIDATION true");
