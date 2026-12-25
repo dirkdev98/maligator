@@ -1296,12 +1296,11 @@ void mal_poc_console_log(MalVm *vm, const MalValue *args, int32_t count) {
     mal_gc_unroot(&span);
 }
 
-__attribute__((cold, noinline)) static MalValue mal_poc_throw_class_call(
-    MalVm *vm, const MalPocDefinition *definition) {
+static void mal_poc_throw_class_error(MalVm *vm, const MalPocDefinition *definition) {
     if (definition->name_length == 0) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             "Class constructors cannot be invoked without 'new'");
-        return MAL_VALUE_UNDEFINED;
+        return;
     }
     MalString name;
     mal_poc_name_string(&name, definition);
@@ -1309,13 +1308,27 @@ __attribute__((cold, noinline)) static MalValue mal_poc_throw_class_call(
     byte *text = mal_string_to_utf8(&name, &length);
     if (text == nullptr) {
         mal_vm_throw_allocation_error(vm);
-        return MAL_VALUE_UNDEFINED;
+        return;
     }
     char message[384];
     snprintf(message, sizeof message, "Class constructor %.*s cannot be invoked without 'new'",
         (int) (length < 300 ? length : 300), (const char *) text);
     free(text);
     mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) message);
+}
+
+__attribute__((cold, noinline)) static MalValue mal_poc_throw_class_call(
+    MalVm *vm, MalValue callee, const MalPocDefinition *definition) {
+#if MAL_REALMS
+    // A call enters the class's own realm before it refuses, so the error is of that realm.
+    MalRealm *caller_realm = vm->current_realm;
+    mal_vm_realm_switch_to(vm, mal_vm_callee_realm(vm, callee));
+    mal_poc_throw_class_error(vm, definition);
+    mal_vm_realm_switch_to(vm, caller_realm);
+#else
+    (void) callee;
+    mal_poc_throw_class_error(vm, definition);
+#endif
     return MAL_VALUE_UNDEFINED;
 }
 
@@ -1369,7 +1382,7 @@ static inline __attribute__((always_inline)) MalValue mal_poc_invoke(
         const MalPocDefinition *definition = mal_poc_function_definition(vm, closure);
         if (definition != nullptr) {
             if (definition->flags & MAL_POC_DEFINITION_CLASS)
-                return mal_poc_throw_class_call(vm, definition);
+                return mal_poc_throw_class_call(vm, callee, definition);
 #if !(MAL_PROFILE && MAL_PERF_STATS)
             if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
 #if MAL_REALMS
@@ -5053,7 +5066,7 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         }
         const MalPocDefinition *definition = mal_poc_callee_definition(vm, operands[0]);
         if (definition != nullptr && (definition->flags & MAL_POC_DEFINITION_CLASS))
-            return mal_poc_throw_class_call(vm, definition);
+            return mal_poc_throw_class_call(vm, operands[0], definition);
         return mal_poc_completion_value(mal_vm_op_call_spread(vm, operands[0], operands[1], operands[2]));
     }
     case MAL_POC_RUNTIME_ARRAY_APPEND:

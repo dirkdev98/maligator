@@ -80,6 +80,10 @@ const cases = {
 			...constructorsOf(realm).map((C) => errorOf(() => C("("))),
 			...constructorsOf(realm).map((C) => errorOf(() => C({ toString: () => null.x }))),
 		]),
+	"a class called without new refuses in its own realm": () =>
+		[a.eval("(class Named {})"), b.eval("(class {})")].map((C) => [
+			errorOf(() => C()), errorOf(() => C(...[])), errorOf(() => ({ C }).C()), errorOf(() => [1].map(C)),
+		]),
 	"a foreign eval stored as eval reaches its own global scope only": () => {
 		function evaluate(eval) {
 			let local = "local";
