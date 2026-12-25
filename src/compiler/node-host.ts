@@ -279,11 +279,11 @@ export const HOST_IMPORTS = [
  * would dominate the serial work of a large build's coordinator.
  */
 const hostImportSlots = new Map<string, Map<string, number>>();
-for (const [slot, { specifier, imported }] of HOST_IMPORTS.entries()) {
+HOST_IMPORTS.forEach(({ specifier, imported }, slot) => {
 	let names = hostImportSlots.get(specifier);
 	if (!names) hostImportSlots.set(specifier, (names = new Map<string, number>()));
 	if (!names.has(imported)) names.set(imported, slot);
-}
+});
 
 export function hostImportSlot(specifier: string, imported: string): number {
 	return hostImportSlots.get(specifier)?.get(imported) ?? -1;

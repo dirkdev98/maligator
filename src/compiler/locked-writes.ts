@@ -23,16 +23,28 @@ const DEFINES = new Set([
 const EXTENDS = new Set(["Object.assign", "Object.defineProperties"]);
 const REPARENTS = new Set(["Object.setPrototypeOf", "Reflect.setPrototypeOf"]);
 
-const NAME = `\\b(?:${[...LOCKED_MEMBERS.keys()].join("|")})\\b`;
+const INITIALS = new Set([...LOCKED_MEMBERS.keys()].map((name) => name[0]));
+const NAME = `([${[...INITIALS].join("")}]\\w*)`;
 const MEMBERS = String.raw`(?:\s*\.\s*\w+|\s*\[\s*["'][^"'\]]*["']\s*\])*`;
-/** Matches the text of every write below, so that most modules need no walk of their syntax. */
+/**
+ * The text of every write below, with the name that its path starts with. An alternation
+ * of the locked names themselves would find only those, but takes longer to compile than
+ * a small program does.
+ */
 const WRITE = new RegExp(
 	[
-		String.raw`${NAME}${MEMBERS}\s*(?:(?:[-+*/%&|^]|\*\*|<<|>>>?)?=(?![=>])|\+\+|--)`,
-		String.raw`(?:\+\+|--|\bdelete\b)\s*${NAME}`,
-		String.raw`\b(?:Object|Reflect)\s*\.\s*(?:assign|define\w+|set|setPrototypeOf)\s*\(\s*${NAME}`,
+		String.raw`(?:\+\+|--|\bdelete\b|\b(?:Object|Reflect)\s*\.\s*(?:assign|define\w+|set|setPrototypeOf)\s*\()\s*${NAME}`,
+		String.raw`\b${NAME}${MEMBERS}\s*(?:(?:[-+*/%&|^]|\*\*|<<|>>>?)?=(?![=>])|\+\+|--)`,
 	].join("|"),
+	"g",
 );
+
+/** Whether the text has a write to a locked name, so that most modules need no walk of their syntax. */
+function mayWrite(text: string): boolean {
+	for (const [, target, assigned] of text.matchAll(WRITE))
+		if (LOCKED_MEMBERS.has((target ?? assigned)!)) return true;
+	return false;
+}
 
 function propertyName(node: ESTree.MemberExpression): string | undefined {
 	const { property } = node;
@@ -150,7 +162,7 @@ export function lockedWrites(
 	program: ESTree.Program,
 	text: string,
 ): ReadonlyArray<LockedWrite> {
-	if (!WRITE.test(text)) return [];
+	if (!mayWrite(text)) return [];
 	const parents = new Map<ESTree.Node, ESTree.Node>();
 	const candidates: Array<
 		| ESTree.AssignmentExpression

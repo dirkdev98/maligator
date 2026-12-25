@@ -26,10 +26,13 @@ import {
 	WEB_GLOBAL_INSTALLERS,
 } from "./optional-globals.generated.ts";
 
-function hostGlobals(installer: string): Array<string> {
-	return HOST_IMPORTS.filter((entry) => entry.installer === installer).map(
-		({ specifier, imported }) => hostImportKey(specifier, imported),
-	);
+/** The imports that each host installer provides. */
+const hostGlobals = new Map<string, Array<string>>();
+for (const { installer, specifier, imported } of HOST_IMPORTS) {
+	const keys = hostGlobals.get(installer);
+	const key = hostImportKey(specifier, imported);
+	if (keys === undefined) hostGlobals.set(installer, [key]);
+	else keys.push(key);
 }
 
 const STDIN_IMPORT = hostImportKey("node:process", "stdin");
@@ -39,7 +42,7 @@ const PERF_HOOKS = "node_perf_hooks";
 /** The row that stops a program at the first use of a name in `leftOutNames`. */
 export const LEFT_OUT = "left_out";
 
-const hostInstallers = new Set(HOST_IMPORTS.map(({ installer }) => installer));
+const hostInstallers = new Set(hostGlobals.keys());
 hostInstallers.delete("process");
 hostInstallers.delete("workers");
 hostInstallers.delete(PERF_HOOKS);
@@ -140,7 +143,7 @@ export const INSTALLERS: ReadonlyArray<Installer> = [
 		globals: [
 			"process",
 			"global",
-			...hostGlobals("process").filter((key) => key !== STDIN_IMPORT),
+			...hostGlobals.get("process")!.filter((key) => key !== STDIN_IMPORT),
 		],
 	},
 	{ name: "node_buffer_global", globals: ["Buffer"], deferredInPortableRunner: true },
@@ -150,7 +153,7 @@ export const INSTALLERS: ReadonlyArray<Installer> = [
 			"MessageChannel",
 			"MessagePort",
 			"BroadcastChannel",
-			...hostGlobals("workers"),
+			...hostGlobals.get("workers")!,
 		],
 		requires: ["events", "message_events", "map", "set"],
 		deferredInPortableRunner: true,
@@ -162,18 +165,18 @@ export const INSTALLERS: ReadonlyArray<Installer> = [
 			...NODE_HOST_MODULES.filter(({ installer }) => installer === PERF_HOOKS)
 				.flatMap(({ named }) => named)
 				.filter((name) => name.startsWith("Performance")),
-			...hostGlobals(PERF_HOOKS),
+			...hostGlobals.get(PERF_HOOKS)!,
 		],
 		deferredInPortableRunner: true,
 	},
 	...[...hostInstallers].map((name) => ({
 		name,
-		globals: hostGlobals(name).filter((key) => key !== TTY_READ_STREAM_IMPORT),
+		globals: hostGlobals.get(name)!.filter((key) => key !== TTY_READ_STREAM_IMPORT),
 		importOnly: true,
 	})),
 	...PLATFORM_HOST_MODULES.map((module) => ({
 		name: module.installer,
-		globals: hostGlobals(module.installer),
+		globals: hostGlobals.get(module.installer)!,
 		requires: module.webFetch
 			? ["fetch", "url"]
 			: module.webStreams
@@ -209,13 +212,9 @@ const importsOnly = new Set(
 );
 
 const installerNames = new Set(INSTALLERS.map(({ name }) => name));
-const installerOf = new Map([
-	...OPTIONAL_GLOBAL_INSTALLERS,
-	...WEB_GLOBAL_INSTALLERS,
-	...INSTALLERS.flatMap(({ globals = [], name }) =>
-		globals.map((global) => [global, name] as const),
-	),
-]);
+const installerOf = new Map([...OPTIONAL_GLOBAL_INSTALLERS, ...WEB_GLOBAL_INSTALLERS]);
+for (const { globals = [], name } of INSTALLERS)
+	for (const global of globals) installerOf.set(global, name);
 
 const requiredInstallers = new Map<string, ReadonlyArray<string>>([
 	...INSTALLERS.flatMap(({ name, requires }) =>
