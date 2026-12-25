@@ -1,4 +1,3 @@
-import { posix } from "node:path";
 import { isParseError, parseModule, parseScript } from "meriyah";
 import type { ESTree } from "meriyah";
 import type { EvalPolicy } from "../build-config-values.ts";
@@ -1136,7 +1135,7 @@ export function analyzeModule(
 							return filePath(node.arguments[0]);
 						case "dirname": {
 							const file = filePath(node.arguments[0]);
-							return file === undefined ? undefined : posix.join(file, "..");
+							return file === undefined ? undefined : joinedPath(file, "..");
 						}
 						case "join":
 						case "resolve": {
@@ -1153,7 +1152,7 @@ export function analyzeModule(
 								if (name?.type !== "Literal" || typeof name.value !== "string") return;
 								names.push(name.value);
 							}
-							return posix.join(base, ...names);
+							return joinedPath(base, ...names);
 						}
 					}
 			}
@@ -1167,7 +1166,7 @@ export function analyzeModule(
 						: undefined;
 			if (typeof text !== "string" || !text.startsWith("/")) return;
 			const base = filePath(directory);
-			return base === undefined ? undefined : posix.join(base, text);
+			return base === undefined ? undefined : joinedPath(base, text);
 		};
 		const hostBinding = (node: ESTree.Node, specifier: string, name: string): boolean => {
 			if (unshadowed(node)) {
@@ -3865,6 +3864,17 @@ function declarationOf(
 }
 
 const encoder = new TextEncoder();
+
+/** `path.posix.join`, which the compiler inside a program would have to link. */
+function joinedPath(...paths: ReadonlyArray<string>): string {
+	const names: Array<string> = [];
+	for (const name of paths.join("/").split("/")) {
+		if (name === "" || name === ".") continue;
+		if (name === ".." && names.length > 0 && names.at(-1) !== "..") names.pop();
+		else names.push(name);
+	}
+	return names.join("/") || ".";
+}
 
 function walkSyntax(
 	node: unknown,
