@@ -42,6 +42,8 @@ const scenarios = {
 		for (const [locale, options] of [
 			["ja", { notation: "compact" }],
 			["de", { notation: "compact", compactDisplay: "long" }],
+			// Its thousands have a pattern of their own for negative numbers.
+			["sw", { notation: "compact" }],
 			["nl", { notation: "compact", style: "currency", currency: "EUR" }],
 			["en", { notation: "compact", useGrouping: "always" }],
 			["ar", { style: "currency", currency: "EUR" }],
@@ -55,6 +57,21 @@ const scenarios = {
 			for (const value of [0, 1, -1234.5, 999999, 12345678, 1e21, NaN])
 				print(locale, options, format.format(value), text(format.formatToParts(value)));
 		}
+	},
+	/** A BigInt has no largest value, but text above the largest number is infinite. */
+	large() {
+		for (const options of [
+			{},
+			{ style: "percent" },
+			{ notation: "scientific" },
+			{ maximumSignificantDigits: 3 },
+			{ maximumFractionDigits: 100, minimumFractionDigits: 100 },
+		]) {
+			const format = new Intl.NumberFormat("en", options);
+			for (const value of [10n ** 308n, 10n ** 309n + 5n, -(3n ** 2000n), "1e309"])
+				print(options, format.format(value));
+		}
+		print((2n ** 1100n).toLocaleString("de"));
 	},
 	plurals() {
 		for (const locale of ["en", "nl", "de", "ja", "ar", "fr"])

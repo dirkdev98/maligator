@@ -114,6 +114,8 @@ void mal_i18n_collator_free(void *handle); /* null-tolerant; ABI v2+ */
 
 /* ---- Intl.PluralRules ----
  * category: 0 zero, 1 one, 2 two, 3 few, 4 many, 5 other. */
+/* kind: 0 the decimal in `text`, 1 the integer in `text` with the prefix of `radix`, 2 negative
+ * zero, 3 NaN, 4 Infinity, 5 -Infinity, 6 the digits of a BigInt in `text`. */
 typedef struct MalI18nNumericOperand {
     const uint8_t *text;
     size_t length;

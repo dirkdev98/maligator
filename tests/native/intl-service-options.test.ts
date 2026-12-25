@@ -26,6 +26,7 @@ beforeAll(() => {
 it.each([
 	["formats ranges of numbers", "ranges"],
 	["formats compact, named and other digits of numbers", "numbers"],
+	["formats a BigInt of any size", "large"],
 	["selects plurals of a notation", "plurals"],
 	["orders words by the options and the locale's extensions", "collation"],
 	["segments words with combining marks", "segments"],

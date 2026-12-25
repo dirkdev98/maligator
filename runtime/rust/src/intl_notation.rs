@@ -28,8 +28,10 @@ impl Notation {
             if pattern.is_some() {
                 largest = magnitude;
             }
+            // Swahili has a second pattern after a semicolon, for negative numbers.
+            let positive = pattern.unwrap_or_default().split(';').next();
             // CLDR has a lone zero where a language has no short form.
-            match pattern.unwrap_or_default() {
+            match positive.unwrap_or_default() {
                 "0" => 0,
                 pattern => pattern.matches('0').count() as u8,
             }

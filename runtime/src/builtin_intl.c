@@ -1825,7 +1825,8 @@ static bool intl_numeric_input(MalVm *vm, MalValue *value, byte *stack, usize ca
     MalValue primitive = *value;
     if (mal_value_is_object(primitive) && !mal_vm_to_primitive(vm, primitive, MAL_TO_PRIMITIVE_NUMBER, &primitive)) return false;
     *value = primitive;
-    if (mal_value_is_bigint(primitive)) {
+    bool is_bigint = mal_value_is_bigint(primitive);
+    if (is_bigint) {
         MalString *text = mal_bigint_operations()->to_string(&vm->heap, mal_value_to_bigint(primitive), 10);
         if (text == nullptr) return false;
         *value = mal_value_from_string(text);
@@ -1845,6 +1846,7 @@ static bool intl_numeric_input(MalVm *vm, MalValue *value, byte *stack, usize ca
         for (usize i = 0; i < length; i++) text[i] = (byte) units[start + i];
         input->operand.text = text;
         input->operand.length = length;
+        if (is_bigint) { input->operand.kind = 6; return true; }
         if ((length == 8 && memcmp(text, "Infinity", 8) == 0) || (length == 9 && memcmp(text, "+Infinity", 9) == 0)) { input->operand.kind = 4; return true; }
         if (length == 9 && memcmp(text, "-Infinity", 9) == 0) { input->operand.kind = 5; return true; }
         if (length >= 2 && text[0] == '0') {

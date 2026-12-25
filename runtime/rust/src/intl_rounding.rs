@@ -5,6 +5,9 @@ use alloc::{
 use core::fmt;
 use fixed_decimal::{Decimal, RoundingIncrement, Sign, SignedRoundingMode, UnsignedRoundingMode};
 
+/// The kind of an operand that may exceed the range of a double, unlike all others.
+const BIGINT: i32 = 6;
+
 pub(crate) struct NumberRounding {
     pub(crate) min_integer: i32,
     pub(crate) min_fraction: i32,
@@ -77,7 +80,7 @@ impl NumberRounding {
     ) -> Result<(Decimal, i16, i16), i32> {
         let converted;
         let token = match kind {
-            0 => text,
+            0 | BIGINT => text,
             1 if matches!(radix, 2 | 8 | 16) => {
                 converted = radix_decimal(text, radix).ok_or(4)?;
                 converted.as_bytes()
@@ -86,7 +89,7 @@ impl NumberRounding {
             _ => return Err(kind),
         };
         let (mut value, mut magnitude, mut exponent) =
-            self.decimal(token, percent, &exponent_for)?;
+            self.decimal(token, kind == BIGINT, percent, &exponent_for)?;
         // ComputeExponent probes the absolute value. Directed rounding of a negative
         // operand can therefore choose a different coefficient from this probe.
         if !value.is_zero() && exponent_for(magnitude + 1) != exponent {
@@ -107,6 +110,7 @@ impl NumberRounding {
     fn decimal(
         &self,
         text: &[u8],
+        unbounded: bool,
         percent: bool,
         exponent_for: impl Fn(i16) -> i16,
     ) -> Result<(Decimal, i16, i16), i32> {
@@ -159,14 +163,17 @@ impl NumberRounding {
             .saturating_sub(leading_digits as i64)
             .saturating_sub(1)
             .saturating_add(exponent);
-        let boundary = if magnitude == 308 || magnitude == -324 {
+        if unbounded && magnitude > i64::from(i16::MAX) - 2 {
+            return Err(-1);
+        }
+        let boundary = if !unbounded && (magnitude == 308 || magnitude == -324) {
             core::str::from_utf8(text)
                 .ok()
                 .and_then(|value| value.parse::<f64>().ok())
         } else {
             None
         };
-        if magnitude > 308 || boundary.is_some_and(|value| value.is_infinite()) {
+        if !unbounded && magnitude > 308 || boundary.is_some_and(|value| value.is_infinite()) {
             return Err(if negative { 5 } else { 4 });
         }
         if magnitude < -324 || boundary.is_some_and(|value| value == 0.0) {
@@ -193,10 +200,14 @@ impl NumberRounding {
         // even when a long significand is cancelled by its source exponent.
         let cut = magnitude.min(position - 2);
         let horizon = usize::try_from(magnitude - cut + 1).map_err(|_| -1)?;
-        if horizon > 414 {
-            return Err(-1);
-        }
-        let mut digits = [0u8; 415];
+        let mut short = [0u8; 415];
+        let mut long;
+        let digits = if horizon < short.len() {
+            &mut short[..]
+        } else {
+            long = vec![0; horizon + 1];
+            &mut long[..]
+        };
         let mut length = 0;
         let mut sticky = false;
         for &digit in &coefficient[first..] {
