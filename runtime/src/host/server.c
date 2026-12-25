@@ -275,6 +275,14 @@ bool mal_http_conn_local_endpoint(MalHttpConn *conn, MalNetEndpoint *out) {
     return true;
 }
 
+void mal_http_conn_no_delay(MalHttpConn *conn, bool enabled) {
+    (void) mal_net_no_delay(conn->fd, enabled);
+}
+
+void mal_http_conn_keep_alive(MalHttpConn *conn, MalNetKeepAlive options) {
+    (void) mal_net_keep_alive(conn->fd, options);
+}
+
 bool mal_http_conn_remote_endpoint(MalHttpConn *conn, MalNetEndpoint *out) {
     if (conn == nullptr) return false;
     if (!conn->remote_endpoint_known) {

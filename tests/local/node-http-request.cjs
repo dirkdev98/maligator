@@ -189,8 +189,7 @@ const server = http.createServer(function (request, response) {
 			address.address === socket.localAddress,
 			address.family === socket.localFamily,
 			address.port === socket.localPort,
-			Object.getPrototypeOf(socket) ===
-				Object.getPrototypeOf(Object.getPrototypeOf(server)),
+			Object.getPrototypeOf(Object.getPrototypeOf(server)).isPrototypeOf(socket),
 			socket.__httpSocketRealmMarker === "request-realm",
 			!Object.prototype.hasOwnProperty.call(socket, "__httpSocketRealmMarker"),
 			request.socket === request.connection,

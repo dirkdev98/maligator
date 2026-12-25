@@ -3,7 +3,8 @@ import * as http from "node:http";
 import * as https from "node:https";
 
 // http.Server and https.Server emit 'connection' once per accepted TCP connection,
-// ahead of the TLS handshake and the requests on it, with the connection's socket.
+// ahead of the TLS handshake and the requests on it, with the connection's socket. A request
+// can tune that socket, as handlers of server-sent events do.
 
 const tls = (name) => readFileSync(`tests/fixtures/tls/${name}`);
 const credentials = {
@@ -25,6 +26,10 @@ async function exercise(name, server, request, options) {
 			(socket) => socket.remotePort === req.socket.remotePort,
 		);
 		events.push(`request ${req.url} on connection ${[...sockets].indexOf(peer) + 1}`);
+		const { socket } = req;
+		events.push(
+			`its socket: ${socket.server === server} ${socket.setNoDelay().setKeepAlive(true, 1000) === socket}`,
+		);
 		res.end("ok");
 	});
 	await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));

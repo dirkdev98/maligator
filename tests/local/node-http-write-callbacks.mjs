@@ -4,7 +4,8 @@ import os from "node:os";
 
 // Fixture for tests/native/node-http-write-callbacks.test.ts: a sent write's callback
 // gets null, and a write on a destroyed message calls back with ERR_STREAM_DESTROYED
-// on the next tick instead of emitting 'error'. When a response fails while ending,
+// on the next tick instead of emitting 'error'. A write on an ended message does emit
+// one, and never throws. When a response fails while ending,
 // end() callbacks share one error, also those of end() calls made later. Writes that
 // fail in flight get the failed write's system error, or ECANCELED once a failed read
 // has destroyed the socket, on either side of the exchange.
@@ -159,5 +160,40 @@ function uploadToClosingPeer() {
 		await delay(20);
 		console.log(`upload to closing peer: ${events.join(" | ")}`);
 		peer.close();
+		writeBothEndedMessages();
+	});
+}
+
+/** What write() and end() report on a message that ended, the body of which still arrives. */
+async function writeEnded(message) {
+	const events = [];
+	const report = (what) => (error) => events.push(`${what} ${describe(error)}`);
+	message.on("error", report("error"));
+	message.end("body");
+	events.push(`write returns ${message.write("late", report("write callback"))}`);
+	events.push(
+		`end returns the message ${message.end("late", report("end callback")) === message}`,
+	);
+	await new Promise((resolve) => message.once("close", resolve));
+	return events.join(" | ");
+}
+
+function writeBothEndedMessages() {
+	const receiver = http.createServer(async (request, response) => {
+		let body = "";
+		for await (const chunk of request) body += chunk;
+		console.log(`received ${body}`);
+		console.log(`ended response: ${await writeEnded(response)}`);
+		receiver.close();
+	});
+	receiver.listen(0, "127.0.0.1", async () => {
+		const request = http.request({
+			port: receiver.address().port,
+			host: "127.0.0.1",
+			method: "POST",
+			agent: false,
+		});
+		request.on("response", (response) => response.resume());
+		console.log(`ended request: ${await writeEnded(request)}`);
 	});
 }

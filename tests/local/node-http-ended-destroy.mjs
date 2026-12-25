@@ -18,6 +18,7 @@ const destroys = {
 	response: (_, response) => response.destroy(),
 	request: (request) => request.destroy(),
 	socket: (request) => request.socket.destroy(),
+	server: (request) => request.socket.server.closeAllConnections(),
 };
 
 /**

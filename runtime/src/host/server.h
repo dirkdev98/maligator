@@ -333,6 +333,8 @@ bool mal_http_conn_attach_context(
 /* Numeric endpoints captured from the accepted socket. */
 bool mal_http_conn_local_endpoint(MalHttpConn *conn, MalNetEndpoint *out);
 bool mal_http_conn_remote_endpoint(MalHttpConn *conn, MalNetEndpoint *out);
+void mal_http_conn_no_delay(MalHttpConn *conn, bool enabled);
+void mal_http_conn_keep_alive(MalHttpConn *conn, MalNetKeepAlive options);
 
 /* Configure the next response before mal_http_conn_respond. The completion
  * callback runs from the reactor path after the bytes flush or the connection
