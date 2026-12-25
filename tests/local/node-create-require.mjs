@@ -35,8 +35,11 @@ show("other loaders of this file", [
 ]);
 
 const load = (id) => require(id);
+let loadAssigned;
+loadAssigned = (id) => require(id);
 show("forwarder", [
 	load("./create-require-forwarded.cjs").name,
+	loadAssigned("./create-require-assigned.cjs").name,
 	load("os") === require("os"),
 ]);
 var __require = /* @__PURE__ */ ((x) => (typeof require !== "undefined" ? require : x))(
@@ -54,7 +57,7 @@ show("bundler forwarder", [
 const readWith = (file, id) => require(id).basename(file);
 show("later parameter", [
 	readWith("./commonjs-require/shadowed.css", "path"),
-	((label, id) => label + require(id).name)("later ", "./create-require-target.cjs"),
+	((label, id) => label + require(id).name)("later ", "./create-require-inline.cjs"),
 ]);
 
 const specifier = "./create-require-target.cjs";

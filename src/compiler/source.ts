@@ -3776,6 +3776,7 @@ function collectLoaders({
 			inside ||=
 				at.type === "FunctionExpression" || at.type === "ArrowFunctionExpression";
 			if (inside && at.type === "VariableDeclarator") return assign(at.id, value);
+			if (inside && at.type === "AssignmentExpression") return assign(at.left, value);
 		}
 	};
 	/** A function that calls a loader with a parameter of its own loads what callers pass there. */
@@ -3786,7 +3787,11 @@ function collectLoaders({
 		const request = owner.params.findIndex(
 			(parameter) => parameter.type === "Identifier" && parameter.name === argument.name,
 		);
-		if (request >= 0) forward(owner, { kind: "forwarder", base, request });
+		if (request < 0) return;
+		const value: LoaderValue = { kind: "forwarder", base, request };
+		const call = parents.get(owner);
+		if (call?.type === "CallExpression" && call.callee === owner) classify(owner, value);
+		else forward(owner, value);
 	};
 	// A computed key rarely means `process` among everything the global object holds.
 	const computedKey = (node: ESTree.Node, value: LoaderValue) => {
