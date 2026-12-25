@@ -4335,6 +4335,7 @@ the alternatives their license expression offers.
 | icu_segmenter            | 2.4.0            | Unicode-3.0                         |
 | icu_segmenter_data       | 2.4.0            | Unicode-3.0                         |
 | icu_time                 | 2.4.0            | Unicode-3.0                         |
+| icu_time_data            | 2.4.0            | Unicode-3.0                         |
 | inout                    | 0.2.6            | MIT OR Apache-2.0                   |
 | ixdtf                    | 0.6.7            | Unicode-3.0                         |
 | jiff-core                | 0.1.4            | Unlicense OR MIT                    |
@@ -8175,6 +8176,7 @@ Also shipped by:
 - icu_segmenter 2.4.0 (Unicode-3.0): LICENSE
 - icu_segmenter_data 2.4.0 (Unicode-3.0): LICENSE
 - icu_time 2.4.0 (Unicode-3.0): LICENSE
+- icu_time_data 2.4.0 (Unicode-3.0): LICENSE
 - ixdtf 0.6.7 (Unicode-3.0): LICENSE
 - litemap 0.8.3 (Unicode-3.0): LICENSE
 - potential_utf 0.1.6 (Unicode-3.0): LICENSE
