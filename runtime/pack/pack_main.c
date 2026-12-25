@@ -1319,10 +1319,12 @@ __attribute__((cold, noinline)) static MalValue mal_poc_throw_class_call(
     return MAL_VALUE_UNDEFINED;
 }
 
-static inline const MalPocDefinition *mal_poc_function_definition(const MalFunctionObject *closure) {
+static inline const MalPocDefinition *mal_poc_function_definition(const MalVm *vm, const MalFunctionObject *closure) {
     u32 index = (u32) mal_function_object_function_index(closure);
-    // Appended eval functions have indices beyond the pack's definition rows.
-    return index - 1 < (u32) definition_row_count ? definition_rows[index] : nullptr;
+    if (__builtin_expect(index - 1 < (u32) definition_row_count, 1)) return definition_rows[index];
+    // Functions compiled at run time have indices beyond the pack's definition rows.
+    const MalDynamicCode *code = mal_vm_dynamic_code(vm, (i32) index);
+    return code != nullptr ? code->definitions[(i32) index - code->first] : nullptr;
 }
 
 static MalValue mal_poc_completion_value(MalCompletion completion) {
@@ -1364,7 +1366,7 @@ static inline __attribute__((always_inline)) MalValue mal_poc_invoke(
     MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, int32_t count) {
     if (mal_value_is_function_object(callee)) {
         MalFunctionObject *closure = mal_value_to_function_object(callee);
-        const MalPocDefinition *definition = mal_poc_function_definition(closure);
+        const MalPocDefinition *definition = mal_poc_function_definition(vm, closure);
         if (definition != nullptr) {
             if (definition->flags & MAL_POC_DEFINITION_CLASS)
                 return mal_poc_throw_class_call(vm, definition);
