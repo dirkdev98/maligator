@@ -258,8 +258,12 @@ class LateObjects {
 		this.#late = late;
 		const needing = late.flatMap(({ needs }) => [...needs.keys()]);
 		this.#needing = new Set(needing.sort((x, y) => x - y).map((user) => blockOf[user]!));
+		// A property that nothing reads by its name is only named in the literal.
+		const taken = late.flatMap(({ literal }) =>
+			ir.literals[ir.a[literal]!]!.map((property) => property.name),
+		);
 		let name = "object";
-		while (ir.names.includes(name)) name += "'";
+		while (ir.names.includes(name) || taken.includes(name)) name += "'";
 		this.#object = graph.names.push(name) - 1;
 		// One for all records, or a join would take them for different values.
 		const none = this.#operation(Op.Undefined, 0);

@@ -101,6 +101,21 @@ test("nothing asks whether the object is there when each way in knows", () => {
 	expect([...op].filter((code) => code === Op.Branch)).toHaveLength(1);
 });
 
+test("an object gets the values of its literal, whatever its properties are called", () => {
+	const ir = planned(
+		"export function use(object, b, observe) { const p = { object, b }; for (let i = 0; i < b; i++) observe(p); return b }",
+	);
+	const made = [...ir.op.keys()].filter((at) => ir.op[at] === Op.Object);
+	expect(made).not.toEqual([]);
+	for (const at of made) {
+		const values = ir.operands.subarray(ir.b[at], ir.b[at]! + ir.c[at]!);
+		expect([...values].map((value) => [ir.op[value], ir.a[value]])).toEqual([
+			[Op.Param, 0],
+			[Op.Param, 1],
+		]);
+	}
+});
+
 test("a round of a loop that needs no object makes none for its own literal", () => {
 	const paths = pathsOf(
 		planned(
