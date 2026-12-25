@@ -2,18 +2,6 @@
 
 import "./platform-api.d.ts";
 
-/** Service selections used when Intl is enabled; an empty list includes every service. */
-export type MaligatorIntlFeature =
-	| "collator"
-	| "number-format"
-	| "date-time-format"
-	| "plural-rules"
-	| "list-format"
-	| "segmenter"
-	| "display-names"
-	| "relative-time-format"
-	| "duration-format";
-
 /**
  * How the build finds a C library's headers and binaries. Relative paths resolve
  * against the file that declares them. Name at least `pkgConfig`, `libraries`, or
@@ -535,10 +523,6 @@ export interface MaligatorBuildConfig {
 			 * @default true
 			 */
 			enabled?: boolean;
-			/** Select the services a program may use. An empty list allows all services when enabled.
-			 * @default []
-			 */
-			features?: Array<MaligatorIntlFeature>;
 			/** Languages the program can format in besides English, such as `["nl", "pt-BR"]`.
 			 * A tag without a region brings all regions of the language. `"all"` links every
 			 * language the runtime has. A locale that isn't linked falls back like one that

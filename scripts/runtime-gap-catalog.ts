@@ -19,14 +19,7 @@ export type RuntimeGapCategory =
 	| "compiler-algorithms"
 	| "unattributed-execution";
 
-export type RuntimeGapFeature =
-	| "regexp"
-	| "intl-collator"
-	| "intl-list-format"
-	| "intl-relative-time-format"
-	| "intl-duration-format"
-	| "intl-number-format"
-	| "intl-date-time-format";
+export type RuntimeGapFeature = "regexp";
 
 export interface RuntimeGapCaseDescriptor {
 	readonly id: string;
@@ -97,16 +90,7 @@ function record(value: unknown, label: string): Readonly<Record<string, unknown>
 export function runtimeGapFeatures(value: unknown): ReadonlyArray<RuntimeGapFeature> {
 	if (
 		!Array.isArray(value) ||
-		value.some(
-			(feature) =>
-				feature !== "regexp" &&
-				feature !== "intl-collator" &&
-				feature !== "intl-list-format" &&
-				feature !== "intl-relative-time-format" &&
-				feature !== "intl-duration-format" &&
-				feature !== "intl-number-format" &&
-				feature !== "intl-date-time-format",
-		) ||
+		value.some((feature) => feature !== "regexp") ||
 		new Set(value).size !== value.length
 	) {
 		throw new Error("runtime-gap features must be unique supported feature names");

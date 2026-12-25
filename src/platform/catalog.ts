@@ -216,11 +216,6 @@ const executionTypes: ReadonlyArray<PlatformTypeDefinition> = [
 						"Whether a program can use Intl. Defaults to true.",
 					),
 					property(
-						"features",
-						array(string),
-						"Requested Intl service names. An empty array selects the default complete service set when Intl is enabled; it does not mean every service survived tree shaking.",
-					),
-					property(
 						"languages",
 						union(literal("all"), array(string)),
 						'Requested languages besides English, which is always available, or "all". Defaults to an empty array.',

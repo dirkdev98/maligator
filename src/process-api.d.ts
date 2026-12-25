@@ -125,12 +125,6 @@ declare module "maligator:process" {
 			 */
 			readonly enabled: boolean;
 			/**
-			 * Requested Intl service names. An empty array selects the default complete
-			 * service set when Intl is enabled; it does not mean every service survived tree
-			 * shaking.
-			 */
-			readonly features: ReadonlyArray<string>;
-			/**
 			 * Requested languages besides English, which is always available, or "all".
 			 * Defaults to an empty array.
 			 */

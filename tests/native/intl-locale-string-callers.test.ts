@@ -22,7 +22,7 @@ it("formats BigInts, arrays, also inside themselves, and typed arrays with the o
 				engine: {
 					eval: false,
 					primordials: "mutable",
-					intl: { enabled: true, features: ["number-format"] },
+					intl: { enabled: true },
 				},
 			}),
 		});

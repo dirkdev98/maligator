@@ -18,13 +18,6 @@ beforeAll(() => {
 		name: "intl-option-protocol",
 		mainFile: HOST_MAIN,
 		outDir,
-		intlFeatures: [
-			"collator",
-			"number-format",
-			"date-time-format",
-			"plural-rules",
-			"list-format",
-		],
 	});
 });
 

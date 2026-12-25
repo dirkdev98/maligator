@@ -12,6 +12,5 @@ export type {
 	MaligatorFfiTypeFacts,
 	MaligatorFfiValueFacts,
 	MaligatorFfiVariant,
-	MaligatorIntlFeature,
 	MaligatorLibraryContract,
 } from "./public-api.d.ts";

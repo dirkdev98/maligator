@@ -46,7 +46,7 @@ describe("static-value baseline differential", () => {
 						engine: {
 							eval: true,
 							realms: true,
-							intl: { enabled: true, features: ["collator"] },
+							intl: { enabled: true },
 						},
 					}),
 					outDir,

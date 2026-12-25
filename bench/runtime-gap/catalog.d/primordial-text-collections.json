@@ -340,8 +340,7 @@
 			"sourceSeam": "runtime/src/builtin_string.c; runtime/src/builtin_intl.c",
 			"fixture": "cases/primordial-string-normalize-collation.mjs",
 			"controls": [],
-			"methods": ["String.prototype.normalize", "String.prototype.localeCompare"],
-			"features": ["intl-collator"]
+			"methods": ["String.prototype.normalize", "String.prototype.localeCompare"]
 		},
 		{
 			"id": "primordial-string-literal-rewrite-split",

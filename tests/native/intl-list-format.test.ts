@@ -25,7 +25,6 @@ beforeAll(() => {
 		name: "intl-list-format",
 		mainFile: HOST_MAIN,
 		outDir,
-		intlFeatures: ["list-format"],
 	});
 });
 

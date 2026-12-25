@@ -517,16 +517,16 @@ runRuntimeGapCase("allocation-snapshot", run, verify);
 	});
 
 	it.each([
-		["primordial-regexp-escaped-records", true, []],
-		["primordial-string-normalize-collation", false, ["collator"]],
-		["primordial-promise-batch-results", false, []],
-		["intl-list-format-reuse", false, ["list-format"]],
-		["intl-relative-time-reuse", false, ["relative-time-format"]],
-		["intl-duration-text", false, ["duration-format"]],
-		["intl-number-reuse", false, ["number-format"]],
+		["primordial-regexp-escaped-records", true],
+		["primordial-string-normalize-collation", false],
+		["primordial-promise-batch-results", false],
+		["intl-list-format-reuse", false],
+		["intl-relative-time-reuse", false],
+		["intl-duration-text", false],
+		["intl-number-reuse", false],
 	] as const)(
 		"clones %s with runnable work and its required features",
-		(sourceId, regexp, intlFeatures) => {
+		(sourceId, regexp) => {
 			const id = `unit-clone-${sourceId}-${process.pid}`;
 			const directory = path.join(RUNTIME_GAP_EXPERIMENTS, id);
 			const original = loadRuntimeGapCatalog().cases.find(({ id }) => id === sourceId)!;
@@ -550,16 +550,12 @@ runRuntimeGapCase("allocation-snapshot", run, verify);
 					readonly buildsByCase: Readonly<Record<string, { readonly engine: unknown }>>;
 				};
 				expect(plan.cases).toHaveLength(1);
-				expect(plan.cases[0]).toMatchObject({
-					id,
-					methods: original.methods,
-					features: original.features,
-				});
+				expect(plan.cases[0]).toMatchObject({ id, methods: original.methods });
+				expect(plan.cases[0]!.features).toEqual(original.features);
 				expect(plan.buildsByCase[id]!.engine).toMatchObject({
 					regexp,
 					intl: {
-						enabled: intlFeatures.length > 0,
-						features: intlFeatures,
+						enabled: true,
 					},
 				});
 				const cloned = JSON.parse(

@@ -174,7 +174,7 @@ export interface ResolvedBuildConfig {
 		realms: boolean;
 		regexp: boolean;
 		temporal: boolean;
-		intl: { enabled: boolean; features: Array<string>; languages: IntlLanguages };
+		intl: { enabled: boolean; languages: IntlLanguages };
 	};
 	ffi: Record<string, MaligatorFfiLibrary>;
 	/** Derived from the libraries' headers before compilation; empty until then. */
@@ -230,7 +230,6 @@ export function resolveBuildConfig(config: MaligatorBuildConfig): ResolvedBuildC
 			temporal: config.engine?.temporal ?? true,
 			intl: {
 				enabled: config.engine?.intl?.enabled ?? true,
-				features: config.engine?.intl?.features ?? [],
 				languages: canonicalLanguages(config.engine?.intl?.languages ?? []),
 			},
 		},

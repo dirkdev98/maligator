@@ -427,12 +427,7 @@ function platformReference(id: string, symbols: Array<ReferenceSymbol>): string 
 }
 
 const publicReferenceNames = {
-	build: new Set([
-		"defineBuild",
-		"MaligatorBuildConfig",
-		"MaligatorIntlFeature",
-		"MaligatorFfiLibrary",
-	]),
+	build: new Set(["defineBuild", "MaligatorBuildConfig", "MaligatorFfiLibrary"]),
 	library: new Set([
 		"defineLibrary",
 		"MaligatorLibraryContract",

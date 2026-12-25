@@ -1,4 +1,3 @@
-import { INTL_SERVICE_FEATURES } from "../contracts/runtime/intl-services.ts";
 import { isLanguageTag, resolveBuildConfig } from "./build-config-values.ts";
 import type { ResolvedBuildConfig } from "./build-config-values.ts";
 export { resolveBuildConfig } from "./build-config-values.ts";
@@ -13,7 +12,6 @@ import {
 	loadDefinition,
 	readLiteralDefinition,
 	SchemaViolation,
-	stringArrayLeaf,
 	stringLeaf,
 	stringRecordLeaf,
 	validateDefinition,
@@ -90,7 +88,6 @@ const CONFIG_SCHEMA: ObjectSchema = {
 				intl: {
 					object: {
 						enabled: booleanLeaf,
-						features: stringArrayLeaf,
 						languages: languagesLeaf,
 					},
 				},
@@ -144,17 +141,7 @@ export function readLiteralBuildConfig(
 
 function resolveConfigValue(value: unknown): ResolvedBuildConfig {
 	validateDefinition(value, CONFIG_SCHEMA, BUILD_CONFIG_NAME);
-	const config = resolveBuildConfig(value as MaligatorBuildConfig);
-
-	// Reject unknown engine.intl.features service names (typo protection).
-	for (const name of config.engine.intl.features) {
-		if (!(name in INTL_SERVICE_FEATURES)) {
-			throw new BuildConfigError(
-				`engine.intl.features: unknown service '${name}' (allowed: ${Object.keys(INTL_SERVICE_FEATURES).join(", ")})`,
-			);
-		}
-	}
-	return config;
+	return resolveBuildConfig(value as MaligatorBuildConfig);
 }
 
 export function assertSafeOutputName(name: string, source: string): string {

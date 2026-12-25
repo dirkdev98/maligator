@@ -1444,22 +1444,15 @@ typedef enum MalEnginePolicy {
      */
     MAL_ENGINE_POLICY_NODE_HOST = 1u << 3,
     /**
-     * `engine.intl` withholds a service that the program can reach, so the methods that
-     * use it take the locale-insensitive behaviour ECMA-402 permits. A service that is
-     * missing without this was left out by the compiler, and those methods throw.
+     * With `engine.intl.enabled: false`, locale-sensitive methods take the fallback
+     * ECMA-402 permits. If the compiler left out an enabled service, those methods throw.
      */
     MAL_ENGINE_POLICY_NO_INTL = 1u << 4,
-    MAL_ENGINE_POLICY_NO_INTL_COLLATOR = 1u << 5,
-    MAL_ENGINE_POLICY_NO_INTL_NUMBER_FORMAT = 1u << 6,
-    MAL_ENGINE_POLICY_NO_INTL_DATE_TIME_FORMAT = 1u << 7,
-    MAL_ENGINE_POLICY_NO_INTL_DURATION_FORMAT = 1u << 8,
 } MalEnginePolicy;
 
 #define MAL_ENGINE_POLICY_MASK \
     (MAL_ENGINE_POLICY_NO_REGEXP | MAL_ENGINE_POLICY_NO_EVAL | MAL_ENGINE_POLICY_NO_SHADOW_REALM | \
-        MAL_ENGINE_POLICY_NODE_HOST | MAL_ENGINE_POLICY_NO_INTL | MAL_ENGINE_POLICY_NO_INTL_COLLATOR | \
-        MAL_ENGINE_POLICY_NO_INTL_NUMBER_FORMAT | MAL_ENGINE_POLICY_NO_INTL_DATE_TIME_FORMAT | \
-        MAL_ENGINE_POLICY_NO_INTL_DURATION_FORMAT)
+        MAL_ENGINE_POLICY_NODE_HOST | MAL_ENGINE_POLICY_NO_INTL)
 
 typedef struct MalRuntimeImage {
     i32 function_count;

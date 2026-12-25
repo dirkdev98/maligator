@@ -1,4 +1,4 @@
-import { INTL_SERVICE_FEATURES } from "../../../contracts/runtime/intl-services.ts";
+import { INTL_SERVICE_INSTALLERS } from "../../../contracts/runtime/intl-services.ts";
 import type { EvalPolicy, IntlLanguages } from "../../build-config-values.ts";
 import type { Reached, ReachedBy } from "../../compiler/global-reach.ts";
 import {
@@ -38,10 +38,6 @@ const TTY_READ_STREAM_IMPORT = hostImportKey("node:tty", "ReadStream");
 const PERF_HOOKS = "node_perf_hooks";
 /** The row that stops a program at the first use of a name in `leftOutNames`. */
 export const LEFT_OUT = "left_out";
-
-function disabledRow(installer: string): string {
-	return `${installer}_disabled`;
-}
 
 const hostInstallers = new Set(HOST_IMPORTS.map(({ installer }) => installer));
 hostInstallers.delete("process");
@@ -88,22 +84,14 @@ export const INSTALLERS: ReadonlyArray<Installer> = [
 	{ name: "disposable_stack", deferredInPortableRunner: true },
 	{ name: "temporal", requires: ["bigint"], deferredInPortableRunner: true },
 	{ name: "intl", deferredInPortableRunner: true },
-	...Object.values(INTL_SERVICE_FEATURES).map(({ cargo }) => ({
-		name: cargo.replaceAll("-", "_"),
+	...INTL_SERVICE_INSTALLERS.map(({ installer }) => ({
+		name: installer,
 		deferredInPortableRunner: true,
 	})),
 	{ name: "url", deferredInPortableRunner: true },
 	{ name: "regexp", globals: ["RegExp"], deferredInPortableRunner: true },
 	{ name: "regexp_disabled", importOnly: true },
-	// Each allows the locale-insensitive fallback of a service that the engine policy
-	// withholds. A service that is only left out has none, so its use throws.
-	...[
-		"intl",
-		"intl_collator",
-		"intl_number_format",
-		"intl_date_time_format",
-		"intl_duration_format",
-	].map((name) => ({ name: disabledRow(name), importOnly: true })),
+	{ name: "intl_disabled", importOnly: true },
 	{ name: "shadow_realm_disabled", importOnly: true },
 	{ name: "unicode_normalization", deferredInPortableRunner: true },
 	{ name: "import_meta", globals: ["import.meta"], importOnly: true },
@@ -338,7 +326,6 @@ export interface EngineSelection {
 	readonly temporal: boolean;
 	readonly intl: {
 		readonly enabled: boolean;
-		readonly features: ReadonlyArray<string>;
 		readonly languages: IntlLanguages;
 	};
 }
@@ -349,11 +336,10 @@ function withheldInstallers(engine: EngineSelection | undefined): ReadonlySet<st
 	if (engine === undefined) return withheld;
 	if (!engine.regexp) withheld.add("regexp");
 	if (!engine.temporal) withheld.add("temporal");
-	if (!engine.intl.enabled) withheld.add("intl");
-	const features = new Set(engine.intl.features);
-	for (const [service, { cargo }] of Object.entries(INTL_SERVICE_FEATURES))
-		if (!engine.intl.enabled || (features.size > 0 && !features.has(service)))
-			withheld.add(cargo.replaceAll("-", "_"));
+	if (!engine.intl.enabled) {
+		withheld.add("intl");
+		for (const { installer } of INTL_SERVICE_INSTALLERS) withheld.add(installer);
+	}
 	return withheld;
 }
 
@@ -375,8 +361,8 @@ export function leftOutNames(
 		...[...installerOf].flatMap(([name, installer]) =>
 			/^[A-Za-z]\w*$/.test(name) && isLeftOut(installer) ? [name] : [],
 		),
-		...Object.values(INTL_SERVICE_FEATURES).flatMap(({ cargo, global }) =>
-			isLeftOut(cargo.replaceAll("-", "_")) ? [`Intl.${global}`] : [],
+		...INTL_SERVICE_INSTALLERS.flatMap(({ installer, global }) =>
+			isLeftOut(installer) ? [`Intl.${global}`] : [],
 		),
 	];
 }
@@ -403,10 +389,12 @@ export function selectInstallers(
 		selected.add(installer);
 		cause?.(installer, current);
 	};
-	/** The policy leaves out a row that the program can reach. */
 	const withhold = (installer: string) => {
-		const disabled = disabledRow(installer);
-		if (available.has(disabled)) select(disabled);
+		if (
+			(installer === "intl" || installer.startsWith("intl_")) &&
+			available.has("intl_disabled")
+		)
+			select("intl_disabled");
 	};
 	const missing = new Map<string, { read: string; module: string }>();
 	function requireInstaller(
@@ -429,7 +417,7 @@ export function selectInstallers(
 	let readsBody = false;
 	let usesHttpSockets = false;
 	if (engine?.regexp === false)
-		requireInstaller(disabledRow("regexp"), "the application", "engine.regexp: false");
+		requireInstaller("regexp_disabled", "the application", "engine.regexp: false");
 	for (const use of modules) {
 		const { id, globals, languageMembers, installers = [] } = use;
 		current = { use };

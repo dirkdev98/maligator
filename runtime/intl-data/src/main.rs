@@ -44,7 +44,7 @@ struct Group {
 }
 
 macro_rules! define_groups {
-    ($(#[$meta:meta] $group:ident $name:literal [$($service:ident),* $(,)?] { $($marker:path,)* })*) => {
+    ($($group:ident $name:literal [$($service:ident),* $(,)?] { $($marker:path,)* })*) => {
         fn groups() -> Vec<Group> {
             vec![$(Group {
                 name: $name,

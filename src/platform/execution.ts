@@ -62,7 +62,6 @@ export function resolveExecution(
 				...config.engine,
 				intl: {
 					...config.engine.intl,
-					features: [...config.engine.intl.features],
 					languages:
 						config.engine.intl.languages === "all"
 							? ("all" as const)

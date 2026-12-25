@@ -254,8 +254,8 @@ initialization installs it before the primordials lock
 compiler loses sight of keep every component the engine policy allows.
 
 A call such as `value[key]()` keeps the services that the locale methods of its possible
-receivers use, as far as its possible keys can name them. A service that the engine policy
-withholds leaves those methods the locale-insensitive behaviour ECMA-402 allows. In any
+receivers use, as far as its possible keys can name them. With `engine.intl.enabled: false`,
+those methods use the locale-insensitive behaviour ECMA-402 allows. In any
 other program without the service they throw a TypeError that names it: the compiler saw no
 use, for example because code obtained the method by a computed name and called it
 elsewhere.

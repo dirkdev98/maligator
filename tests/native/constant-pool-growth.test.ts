@@ -19,7 +19,7 @@ it("keeps old values and property keys valid while loaded constant pools grow", 
 				eval: false,
 				realms: false,
 				regexp: false,
-				intl: { features: ["collator"] },
+				intl: { languages: ["sv"] },
 			},
 		}),
 	});

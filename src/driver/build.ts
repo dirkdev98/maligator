@@ -2731,8 +2731,7 @@ class BuildRun {
 					temporal: engine?.temporal,
 				},
 			});
-			if (engine !== undefined)
-				config.engine.intl = { ...engine.intl, features: [...engine.intl.features] };
+			if (engine !== undefined) config.engine.intl = { ...engine.intl };
 			execution = resolveExecution(
 				{ kind: "build", production, profile: false },
 				config,

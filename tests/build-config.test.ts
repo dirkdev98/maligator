@@ -31,7 +31,7 @@ describe("resolveBuildConfig defaults", () => {
 		const config = resolveBuildConfig({});
 		expect(config.engine.primordials).toBe("locked");
 		expect(config.engine.eval).toBe(false);
-		expect(config.engine.intl).toEqual({ enabled: true, features: [], languages: [] });
+		expect(config.engine.intl).toEqual({ enabled: true, languages: [] });
 		expect(config.modules.aliases).toEqual({});
 		expect(config.modules.conditions).toEqual(["maligator", "node"]);
 	});
@@ -229,26 +229,10 @@ export default defineBuild({ entry: "src/main.ts", engine: { regexp: false } } s
 		await expect(load(dir)).rejects.toThrow(/an array of language tags or "all"/);
 	});
 
-	it("hard-errors on an unknown intl.features service name", async () => {
+	it("rejects unknown Intl configuration keys", async () => {
 		const dir = tmpdir();
-		writeConfig(
-			dir,
-			JSON.stringify({
-				engine: { intl: { enabled: true, features: ["collator", "bogus"] } },
-			}),
-		);
-		await expect(load(dir)).rejects.toThrow(/unknown service 'bogus'/);
-	});
-
-	it("accepts a valid intl.features subset", async () => {
-		const dir = tmpdir();
-		writeConfig(
-			dir,
-			JSON.stringify({
-				engine: { intl: { enabled: true, features: ["number-format"] } },
-			}),
-		);
-		expect((await load(dir)).engine.intl.features).toEqual(["number-format"]);
+		writeConfig(dir, JSON.stringify({ engine: { intl: { features: ["collator"] } } }));
+		await expect(load(dir)).rejects.toThrow(/unknown key 'engine\.intl\.features'/);
 	});
 });
 

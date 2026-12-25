@@ -181,7 +181,7 @@ singletons!(
 );
 
 macro_rules! define_source {
-    ($(#[$meta:meta] $group:ident $name:literal $services:tt { $($marker:path,)* })*) => {
+    ($($group:ident $name:literal $services:tt { $($marker:path,)* })*) => {
         icu_provider::export::make_exportable_provider!(Source, [$($($marker),*),*,]);
     };
 }

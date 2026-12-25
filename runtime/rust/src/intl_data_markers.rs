@@ -7,13 +7,11 @@
 use alloc::borrow::Cow;
 use zerovec::{VarZeroVec, ZeroVec};
 
-/// Calls `$callback!` with every group: the features that build it, its name, the
-/// services that read it and its markers. Services that share data share a group, so
+/// Calls `$callback!` with each data group, the services that read it and its markers. Services that share data share a group, so
 /// a program links that data once.
 macro_rules! intl_data_groups {
     ($callback:ident) => {
         $callback! {
-            #[cfg(feature = "intl")]
             Locale "locale" [
                 Locale, Collator, NumberFormat, DateTimeFormat, PluralRules, ListFormat,
                 Segmenter, DisplayNames, RelativeTimeFormat, DurationFormat,
@@ -25,7 +23,6 @@ macro_rules! intl_data_groups {
                 icu_locale::fallback::provider::LocaleParentsV1,
                 icu_locale::provider::LocaleScriptDirectionV1,
             }
-            #[cfg(feature = "intl-collator")]
             Collation "collation" [Collator] {
                 icu_collator::provider::CollationDiacriticsV1,
                 icu_collator::provider::CollationJamoV1,
@@ -37,30 +34,18 @@ macro_rules! intl_data_groups {
                 icu_normalizer::provider::NormalizerNfdDataV1,
                 icu_normalizer::provider::NormalizerNfdTablesV1,
             }
-            #[cfg(any(
-                feature = "intl-number-format",
-                feature = "intl-plural-rules",
-                feature = "intl-relative-time-format",
-                feature = "intl-duration-format"
-            ))]
             Plurals "plurals" [
                 NumberFormat, PluralRules, RelativeTimeFormat, DurationFormat,
             ] {
                 icu_plurals::provider::PluralsCardinalV1,
                 icu_plurals::provider::PluralsOrdinalV1,
             }
-            #[cfg(any(
-                feature = "intl-number-format",
-                feature = "intl-relative-time-format",
-                feature = "intl-duration-format"
-            ))]
             Decimal "decimal" [
                 NumberFormat, DateTimeFormat, RelativeTimeFormat, DurationFormat,
             ] {
                 icu_decimal::provider::DecimalDigitsV1,
                 icu_decimal::provider::DecimalSymbolsV1,
             }
-            #[cfg(feature = "intl-number-format")]
             Number "number" [NumberFormat] {
                 crate::intl_data_markers::NumberSpecialSymbolsV1,
                 icu_decimal::provider::DecimalCompactLongV1,
@@ -73,17 +58,14 @@ macro_rules! intl_data_groups {
                 icu_experimental::dimension::provider::currency::symbols::CurrencyDecimalSymbolsV1,
                 icu_experimental::dimension::provider::currency::symbols::CurrencySymbolsV1,
             }
-            #[cfg(any(feature = "intl-number-format", feature = "intl-duration-format"))]
             Unit "unit" [NumberFormat, DurationFormat] {
                 crate::intl_data_markers::UnitPatternsV1,
             }
-            #[cfg(any(feature = "intl-list-format", feature = "intl-duration-format"))]
             List "list" [ListFormat, DurationFormat] {
                 icu_list::provider::ListAndV1,
                 icu_list::provider::ListOrV1,
                 icu_list::provider::ListUnitV1,
             }
-            #[cfg(feature = "intl-date-time-format")]
             Date "date" [DateTimeFormat] {
                 icu_calendar::provider::CalendarJapaneseModernV1,
                 icu_calendar::provider::CalendarPreferredV1,
@@ -128,7 +110,6 @@ macro_rules! intl_data_groups {
                 icu_datetime::provider::semantic_skeletons::DatetimePatternsGlueV1,
                 icu_datetime::provider::semantic_skeletons::DatetimePatternsTimeV1,
             }
-            #[cfg(feature = "intl-relative-time-format")]
             RelativeTime "relative-time" [RelativeTimeFormat] {
                 icu_experimental::relativetime::provider::DatetimeRelativeDayLongV1,
                 icu_experimental::relativetime::provider::DatetimeRelativeDayNarrowV1,
@@ -155,17 +136,14 @@ macro_rules! intl_data_groups {
                 icu_experimental::relativetime::provider::DatetimeRelativeYearNarrowV1,
                 icu_experimental::relativetime::provider::DatetimeRelativeYearShortV1,
             }
-            #[cfg(feature = "intl-duration-format")]
             Duration "duration" [DurationFormat] {
                 icu_experimental::duration::provider::UnitsDurationDigitalV1,
             }
-            #[cfg(feature = "intl-display-names")]
             DisplayNames "display-names" [DisplayNames] {
                 icu_experimental::displaynames::provider::LocaleNamesLanguageV0,
                 icu_experimental::displaynames::provider::LocaleNamesRegionV0,
                 icu_experimental::displaynames::provider::LocaleNamesScriptV0,
             }
-            #[cfg(feature = "intl-segmenter")]
             Segmentation "segmentation" [Segmenter] {
                 icu_segmenter::provider::SegmenterBreakGraphemeClusterV1,
                 icu_segmenter::provider::SegmenterBreakSentenceV1,

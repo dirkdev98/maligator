@@ -25,7 +25,6 @@ beforeAll(() => {
 		name: "intl-duration",
 		mainFile: HOST_MAIN,
 		outDir,
-		intlFeatures: ["duration-format"],
 	});
 });
 describe.each(["compiled", "interpreted"] as const)("%s DurationFormat", (backend) => {

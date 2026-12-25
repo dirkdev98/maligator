@@ -25,7 +25,6 @@ beforeAll(() => {
 		name: "intl-datetime",
 		mainFile: HOST_MAIN,
 		outDir,
-		intlFeatures: ["date-time-format"],
 	});
 });
 describe.each(["compiled", "interpreted"] as const)("%s DateTimeFormat", (backend) => {

@@ -17,8 +17,7 @@
 				"intl-list-format-construct",
 				"intl-list-format-long"
 			],
-			"methods": ["Intl.ListFormat.prototype.format"],
-			"features": ["intl-list-format"]
+			"methods": ["Intl.ListFormat.prototype.format"]
 		},
 		{
 			"id": "intl-list-format-parts",
@@ -36,8 +35,7 @@
 				"intl-list-format-construct",
 				"intl-list-format-long"
 			],
-			"methods": ["Intl.ListFormat.prototype.formatToParts"],
-			"features": ["intl-list-format"]
+			"methods": ["Intl.ListFormat.prototype.formatToParts"]
 		},
 		{
 			"id": "intl-list-format-construct",
@@ -55,8 +53,7 @@
 				"intl-list-format-parts",
 				"intl-list-format-long"
 			],
-			"methods": ["Intl.ListFormat.prototype.format"],
-			"features": ["intl-list-format"]
+			"methods": ["Intl.ListFormat.prototype.format"]
 		},
 		{
 			"id": "intl-list-format-long",
@@ -74,8 +71,7 @@
 				"intl-list-format-parts",
 				"intl-list-format-construct"
 			],
-			"methods": ["Intl.ListFormat.prototype.format"],
-			"features": ["intl-list-format"]
+			"methods": ["Intl.ListFormat.prototype.format"]
 		},
 		{
 			"id": "intl-relative-time-reuse",
@@ -94,8 +90,7 @@
 				"intl-relative-time-parts",
 				"intl-relative-time-auto"
 			],
-			"methods": ["Intl.RelativeTimeFormat.prototype.format"],
-			"features": ["intl-relative-time-format"]
+			"methods": ["Intl.RelativeTimeFormat.prototype.format"]
 		},
 		{
 			"id": "intl-relative-time-units",
@@ -114,8 +109,7 @@
 				"intl-relative-time-parts",
 				"intl-relative-time-auto"
 			],
-			"methods": ["Intl.RelativeTimeFormat.prototype.format"],
-			"features": ["intl-relative-time-format"]
+			"methods": ["Intl.RelativeTimeFormat.prototype.format"]
 		},
 		{
 			"id": "intl-relative-time-construct",
@@ -134,8 +128,7 @@
 				"intl-relative-time-parts",
 				"intl-relative-time-auto"
 			],
-			"methods": ["Intl.RelativeTimeFormat.prototype.format"],
-			"features": ["intl-relative-time-format"]
+			"methods": ["Intl.RelativeTimeFormat.prototype.format"]
 		},
 		{
 			"id": "intl-relative-time-parts",
@@ -154,8 +147,7 @@
 				"intl-relative-time-construct",
 				"intl-relative-time-auto"
 			],
-			"methods": ["Intl.RelativeTimeFormat.prototype.formatToParts"],
-			"features": ["intl-relative-time-format"]
+			"methods": ["Intl.RelativeTimeFormat.prototype.formatToParts"]
 		},
 		{
 			"id": "intl-relative-time-auto",
@@ -178,8 +170,7 @@
 				"intl-relative-time-construct",
 				"intl-relative-time-parts"
 			],
-			"methods": ["Intl.RelativeTimeFormat.prototype.format"],
-			"features": ["intl-relative-time-format"]
+			"methods": ["Intl.RelativeTimeFormat.prototype.format"]
 		},
 		{
 			"id": "intl-duration-text",
@@ -197,8 +188,7 @@
 				"intl-duration-construct",
 				"intl-duration-all-units"
 			],
-			"methods": ["Intl.DurationFormat.prototype.format"],
-			"features": ["intl-duration-format"]
+			"methods": ["Intl.DurationFormat.prototype.format"]
 		},
 		{
 			"id": "intl-duration-digital",
@@ -216,8 +206,7 @@
 				"intl-duration-construct",
 				"intl-duration-all-units"
 			],
-			"methods": ["Intl.DurationFormat.prototype.format"],
-			"features": ["intl-duration-format"]
+			"methods": ["Intl.DurationFormat.prototype.format"]
 		},
 		{
 			"id": "intl-duration-construct",
@@ -235,8 +224,7 @@
 				"intl-duration-digital",
 				"intl-duration-all-units"
 			],
-			"methods": ["Intl.DurationFormat.prototype.format"],
-			"features": ["intl-duration-format"]
+			"methods": ["Intl.DurationFormat.prototype.format"]
 		},
 		{
 			"id": "intl-duration-all-units",
@@ -254,8 +242,7 @@
 				"intl-duration-digital",
 				"intl-duration-construct"
 			],
-			"methods": ["Intl.DurationFormat.prototype.format"],
-			"features": ["intl-duration-format"]
+			"methods": ["Intl.DurationFormat.prototype.format"]
 		},
 		{
 			"id": "intl-number-reuse",
@@ -275,8 +262,7 @@
 				"intl-number-parts",
 				"intl-number-resolved"
 			],
-			"methods": ["Intl.NumberFormat.prototype.format"],
-			"features": ["intl-number-format"]
+			"methods": ["Intl.NumberFormat.prototype.format"]
 		},
 		{
 			"id": "intl-number-strings",
@@ -296,8 +282,7 @@
 				"intl-number-parts",
 				"intl-number-resolved"
 			],
-			"methods": ["Intl.NumberFormat.prototype.format"],
-			"features": ["intl-number-format"]
+			"methods": ["Intl.NumberFormat.prototype.format"]
 		},
 		{
 			"id": "intl-number-construct",
@@ -317,8 +302,7 @@
 				"intl-number-parts",
 				"intl-number-resolved"
 			],
-			"methods": ["Intl.NumberFormat.prototype.format"],
-			"features": ["intl-number-format"]
+			"methods": ["Intl.NumberFormat.prototype.format"]
 		},
 		{
 			"id": "intl-number-locale",
@@ -338,8 +322,7 @@
 				"intl-number-parts",
 				"intl-number-resolved"
 			],
-			"methods": ["Number.prototype.toLocaleString"],
-			"features": ["intl-number-format"]
+			"methods": ["Number.prototype.toLocaleString"]
 		},
 		{
 			"id": "intl-number-parts",
@@ -359,8 +342,7 @@
 				"intl-number-locale",
 				"intl-number-resolved"
 			],
-			"methods": ["Intl.NumberFormat.prototype.formatToParts"],
-			"features": ["intl-number-format"]
+			"methods": ["Intl.NumberFormat.prototype.formatToParts"]
 		},
 		{
 			"id": "intl-number-resolved",
@@ -380,8 +362,7 @@
 				"intl-number-locale",
 				"intl-number-parts"
 			],
-			"methods": ["Intl.NumberFormat.prototype.resolvedOptions"],
-			"features": ["intl-number-format"]
+			"methods": ["Intl.NumberFormat.prototype.resolvedOptions"]
 		},
 		{
 			"id": "intl-number-unit",
@@ -399,8 +380,7 @@
 				"intl-number-unit-construct",
 				"intl-number-unit-parts"
 			],
-			"methods": ["Intl.NumberFormat.prototype.format"],
-			"features": ["intl-number-format"]
+			"methods": ["Intl.NumberFormat.prototype.format"]
 		},
 		{
 			"id": "intl-number-unit-construct",
@@ -414,8 +394,7 @@
 			"sourceSeam": "runtime/src/builtin_intl.c and runtime/rust/src/intl_number.rs",
 			"fixture": "cases/intl-number-unit-construct.mjs",
 			"controls": ["intl-number-unit", "intl-number-construct"],
-			"methods": ["Intl.NumberFormat.prototype.format"],
-			"features": ["intl-number-format"]
+			"methods": ["Intl.NumberFormat.prototype.format"]
 		},
 		{
 			"id": "intl-number-unit-parts",
@@ -429,8 +408,7 @@
 			"sourceSeam": "runtime/src/builtin_intl.c and runtime/rust/src/intl_number.rs",
 			"fixture": "cases/intl-number-unit-parts.mjs",
 			"controls": ["intl-number-unit", "intl-number-parts"],
-			"methods": ["Intl.NumberFormat.prototype.formatToParts"],
-			"features": ["intl-number-format"]
+			"methods": ["Intl.NumberFormat.prototype.formatToParts"]
 		},
 		{
 			"id": "intl-duration-parts",
@@ -444,8 +422,7 @@
 			"sourceSeam": "runtime/src/builtin_intl.c and runtime/rust/src/intl_duration.rs",
 			"fixture": "cases/intl-duration-parts.mjs",
 			"controls": ["intl-duration-text", "intl-duration-digital"],
-			"methods": ["Intl.DurationFormat.prototype.formatToParts"],
-			"features": ["intl-duration-format"]
+			"methods": ["Intl.DurationFormat.prototype.formatToParts"]
 		},
 		{
 			"id": "intl-datetime-reuse",
@@ -463,8 +440,7 @@
 				"intl-datetime-locale",
 				"intl-datetime-parts"
 			],
-			"methods": ["Intl.DateTimeFormat.prototype.format"],
-			"features": ["intl-date-time-format"]
+			"methods": ["Intl.DateTimeFormat.prototype.format"]
 		},
 		{
 			"id": "intl-datetime-construct",
@@ -478,8 +454,7 @@
 			"sourceSeam": "runtime/src/builtin_intl.c and runtime/rust/src/lib.rs",
 			"fixture": "cases/intl-datetime-construct.mjs",
 			"controls": ["intl-datetime-reuse", "intl-datetime-locale", "intl-datetime-parts"],
-			"methods": ["Intl.DateTimeFormat.prototype.format"],
-			"features": ["intl-date-time-format"]
+			"methods": ["Intl.DateTimeFormat.prototype.format"]
 		},
 		{
 			"id": "intl-datetime-locale",
@@ -497,8 +472,7 @@
 				"intl-datetime-construct",
 				"intl-datetime-parts"
 			],
-			"methods": ["Date.prototype.toLocaleDateString"],
-			"features": ["intl-date-time-format"]
+			"methods": ["Date.prototype.toLocaleDateString"]
 		},
 		{
 			"id": "intl-datetime-parts",
@@ -516,8 +490,7 @@
 				"intl-datetime-construct",
 				"intl-datetime-locale"
 			],
-			"methods": ["Intl.DateTimeFormat.prototype.formatToParts"],
-			"features": ["intl-date-time-format"]
+			"methods": ["Intl.DateTimeFormat.prototype.formatToParts"]
 		},
 		{
 			"id": "intl-datetime-locale-uncached",
@@ -535,8 +508,7 @@
 				"intl-datetime-construct",
 				"intl-datetime-reuse"
 			],
-			"methods": ["Date.prototype.toLocaleDateString"],
-			"features": ["intl-date-time-format"]
+			"methods": ["Date.prototype.toLocaleDateString"]
 		}
 	]
 }

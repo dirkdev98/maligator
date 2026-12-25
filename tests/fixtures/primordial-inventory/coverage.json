@@ -81103,16 +81103,6 @@
 			"decisions": []
 		},
 		{
-			"id": "[\"%mal_host_install_maligator_process:execution%.config.engine.intl\",\"features\"]",
-			"owner": "%mal_host_install_maligator_process:execution%.config.engine.intl",
-			"ownerPaths": ["%mal_host_install_maligator_process:execution%.config.engine.intl"],
-			"key": "features",
-			"kind": "data",
-			"operations": [],
-			"task": "N-05",
-			"decisions": []
-		},
-		{
 			"id": "[\"%mal_host_install_maligator_process:execution%.config.engine.intl\",\"languages\"]",
 			"owner": "%mal_host_install_maligator_process:execution%.config.engine.intl",
 			"ownerPaths": ["%mal_host_install_maligator_process:execution%.config.engine.intl"],
@@ -81120,18 +81110,6 @@
 			"kind": "data",
 			"operations": [],
 			"task": "N-05",
-			"decisions": []
-		},
-		{
-			"id": "[\"%mal_host_install_maligator_process:execution%.config.engine.intl.features\",\"length\"]",
-			"owner": "%mal_host_install_maligator_process:execution%.config.engine.intl.features",
-			"ownerPaths": [
-				"%mal_host_install_maligator_process:execution%.config.engine.intl.features"
-			],
-			"key": "length",
-			"kind": "data",
-			"operations": [],
-			"task": "H-10",
 			"decisions": []
 		},
 		{

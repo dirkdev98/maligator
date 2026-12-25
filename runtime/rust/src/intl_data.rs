@@ -19,7 +19,7 @@ use icu_provider_blob::BlobDataProvider;
 use once_cell::race::OnceBox;
 
 macro_rules! define_groups {
-    ($(#[$meta:meta] $group:ident $name:literal [$($service:ident),* $(,)?] { $($marker:path,)* })*) => {
+    ($($group:ident $name:literal [$($service:ident),* $(,)?] { $($marker:path,)* })*) => {
         /// The groups in the order of the runtime pack's index, whose files the driver
         /// labels with a group's position.
         #[repr(u32)]
@@ -30,7 +30,7 @@ macro_rules! define_groups {
         #[allow(dead_code)]
         mod group { $(pub(super) struct $group;)* }
 
-        $(#[$meta] const _: () = {
+        $(const _: () = {
             impl DataGroup for group::$group {
                 const GROUP: Group = Group::$group;
             }
@@ -103,7 +103,6 @@ where
 
 /// Segmentation rules that a content locale selects. The runtime segments without one,
 /// as ECMA-402 implementations do, and ICU4X has no data for the word rules.
-#[cfg(feature = "intl-segmenter")]
 macro_rules! never_asked {
     ($($marker:path),*) => {
         $(impl DataProvider<$marker> for Linked<service::Segmenter> {
@@ -113,7 +112,6 @@ macro_rules! never_asked {
         })*
     };
 }
-#[cfg(feature = "intl-segmenter")]
 never_asked!(
     icu_segmenter::provider::SegmenterBreakSentenceOverrideV1,
     icu_segmenter::provider::SegmenterBreakWordOverrideV1

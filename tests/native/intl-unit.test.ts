@@ -30,7 +30,6 @@ beforeAll(() => {
 		name: "intl-unit",
 		mainFile: HOST_MAIN,
 		outDir,
-		intlFeatures: ["number-format"],
 	});
 });
 describe.each(["compiled", "interpreted"] as const)("%s unit formatting", (backend) => {

@@ -282,16 +282,13 @@ for (const use of [() => /b/, () => "ab".match("b")]) {
 		);
 	});
 
-	test("Intl exposes the selected services and disappears when excluded", () => {
+	test("Intl exposes reached services when enabled", () => {
 		const space = workspace(
 			program(`
 console.log(typeof Intl, typeof Intl === "undefined" ? "-" : typeof Intl.Collator, typeof Intl === "undefined" ? "-" : typeof Intl.NumberFormat);
 if (typeof Intl !== "undefined" && typeof Intl.NumberFormat === "function") console.log(new Intl.NumberFormat("en-US").format(12345));
 `),
 		);
-		expect(
-			runWithEngine(space, { intl: { enabled: true, features: ["number-format"] } }),
-		).toBe("object undefined function\n12,345\n");
 		expect(runWithEngine(space, { intl: { enabled: false } })).toBe("undefined - -\n");
 		expect(runWithEngine(space, { intl: { enabled: true } })).toBe(
 			"object function function\n12,345\n",

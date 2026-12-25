@@ -29,7 +29,6 @@ it.each([
 			outDir,
 			mainFile: HOST_MAIN,
 			name,
-			intlFeatures: ["list-format"],
 		});
 		for (const binary of [pair.compiled, pair.interpreted]) {
 			expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);

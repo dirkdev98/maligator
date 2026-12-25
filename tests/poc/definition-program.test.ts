@@ -154,10 +154,10 @@ export default defineBuild({});
 		async () => {
 			const root = projectWith({
 				"maligator.build.ts":
-					'export default { engine: { intl: { features: [() => "segmenter"] } } };\n',
+					'export default { engine: { intl: { languages: [() => "de"] } } };\n',
 			});
 			await expect(loadBuildConfig(undefined, host(root))).rejects.toThrow(
-				"maligator.build.ts: 'engine.intl.features[0]' is a function",
+				"maligator.build.ts: 'engine.intl.languages[0]' is a function",
 			);
 			writeFileSync(
 				path.join(root, "maligator.build.ts"),

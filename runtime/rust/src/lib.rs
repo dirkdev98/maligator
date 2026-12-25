@@ -92,55 +92,33 @@ pub extern "C" fn mal_i18n_abi_version() -> u32 {
 
 // The Intl (ICU4X) surface. The Date timezone reader is always built. The
 // `#[no_mangle]` symbols export from inside this module regardless of Rust visibility.
-#[cfg(feature = "intl")]
 mod intl_data;
-#[cfg(feature = "intl")]
 mod intl_data_markers;
-#[cfg(any(feature = "intl-collator", feature = "intl-number-format", feature = "intl-date-time-format"))]
 mod intl_recent;
-#[cfg(feature = "intl-relative-time-format")]
 mod intl_relative_time;
-#[cfg(feature = "intl-duration-format")]
 mod intl_duration;
-#[cfg(any(feature = "intl-number-format", feature = "intl-plural-rules"))]
 mod intl_rounding;
-#[cfg(feature = "intl-plural-rules")]
 mod intl_plural;
-#[cfg(feature = "intl-number-format")]
 mod intl_number;
-#[cfg(feature = "intl-date-time-format")]
 mod intl_datetime;
-#[cfg(any(feature = "intl-number-format", feature = "intl-duration-format", feature = "intl-date-time-format"))]
 mod intl_parts;
-#[cfg(any(feature = "intl-number-format", feature = "intl-duration-format"))]
 mod intl_unit;
-#[cfg(any(feature = "intl-relative-time-format", feature = "intl-duration-format", feature = "intl-number-format"))]
 mod intl_decimal;
 
-#[cfg(feature = "intl")]
 mod intl_hour_cycles;
-#[cfg(feature = "intl")]
 mod intl_calendars;
-#[cfg(feature = "intl")]
 mod intl_locale_aliases;
-#[cfg(feature = "intl")]
 mod intl_locale_preferences;
-#[cfg(feature = "intl")]
 mod intl_subdivisions;
-#[cfg(feature = "intl")]
 mod intl_week_data;
 
-#[cfg(feature = "intl")]
 mod intl {
 use alloc::boxed::Box;
-#[cfg(any(feature = "intl-collator", feature = "intl-date-time-format"))]
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
-#[cfg(feature = "intl-segmenter")]
 use alloc::vec::Vec;
 use crate::ffi::{nullable_slice, nullable_u16_slice, write_utf8};
 use crate::intl_data::{available_locale, best_available_locale, locale_data, service, Linked};
-#[cfg(any(feature = "intl-collator", feature = "intl-date-time-format"))]
 use crate::intl_recent::Recent;
 
 // ICU4X stores only 2-3 letter languages. Longer UTS 35 languages have no
@@ -492,7 +470,6 @@ pub unsafe extern "C" fn mal_i18n_locale_field(tag_ptr: *const u8, tag_len: usiz
 // Intl.Collator — an opaque, leaked ICU4X Collator + a UTF-16 compare entry.
 // ---------------------------------------------------------------------------
 
-#[cfg(feature = "intl-collator")]
 fn compare_utf16_with_collator(
     collator: &icu_collator::Collator,
     a_ptr: *const u16,
@@ -512,7 +489,6 @@ fn compare_utf16_with_collator(
     }
 }
 
-#[cfg(feature = "intl-collator")]
 crate::thread_local! {
     /// String#localeCompare with omitted locales/options uses this exact immutable
     /// default plan. Each VM mutator stays on one thread, so TLS avoids both
@@ -524,7 +500,6 @@ crate::thread_local! {
 /// Build a Collator for `locale` with ECMA-402-mapped options. Returns an opaque
 /// (leaked) pointer, or null on failure. strength: 0 primary, 1 secondary, 2
 /// tertiary; case_first: 0 off, 1 upper, 2 lower.
-#[cfg(feature = "intl-collator")]
 #[no_mangle]
 pub unsafe extern "C" fn mal_i18n_collator_new(
     locale_ptr: *const u8,
@@ -545,7 +520,6 @@ pub unsafe extern "C" fn mal_i18n_collator_new(
         .map_or(core::ptr::null_mut(), |collator| Rc::into_raw(collator).cast_mut().cast())
 }
 
-#[cfg(feature = "intl-collator")]
 fn new_collator(locale: icu_locale::Locale, strength: i32, case_level: i32, numeric: i32, case_first: i32) -> Option<icu_collator::Collator> {
     use icu_collator::options::{CaseLevel, CollatorOptions, Strength};
     use icu_collator::preferences::{CollationCaseFirst, CollationNumericOrdering};
@@ -577,14 +551,12 @@ fn new_collator(locale: icu_locale::Locale, strength: i32, case_level: i32, nume
     Collator::try_new_unstable(&Linked::<service::Collator>::new(), prefs, options).ok()
 }
 
-#[cfg(feature = "intl-collator")]
 crate::thread_local! {
     static COLLATORS: Recent<icu_collator::Collator> = const { Recent::new() };
     /// By the locale as the program wrote it, so that a hit canonicalizes nothing.
     static PREPARED_COLLATORS: Recent<icu_collator::Collator> = const { Recent::new() };
 }
 
-#[cfg(feature = "intl-collator")]
 #[no_mangle]
 pub unsafe extern "C" fn mal_i18n_prepared_collator_compare_utf16(
     locale_ptr: *const u8, locale_len: usize, options: i32,
@@ -612,7 +584,7 @@ pub unsafe extern "C" fn mal_i18n_prepared_collator_compare_utf16(
     })
 }
 
-#[cfg(all(test, feature = "intl-collator"))]
+#[cfg(test)]
 mod collation_tests {
     use super::*;
 
@@ -642,7 +614,6 @@ mod collation_tests {
 }
 
 /// Compare two UTF-16 strings with a collator handle: -1 / 0 / 1.
-#[cfg(feature = "intl-collator")]
 #[no_mangle]
 pub unsafe extern "C" fn mal_i18n_collator_compare_utf16(
     handle: *mut core::ffi::c_void,
@@ -657,7 +628,6 @@ pub unsafe extern "C" fn mal_i18n_collator_compare_utf16(
 
 /// Compare with the thread-local Collator of the default locale. Returns 2 only if the
 /// default plan could not be constructed; ordinary results are -1 / 0 / 1.
-#[cfg(feature = "intl-collator")]
 #[no_mangle]
 pub unsafe extern "C" fn mal_i18n_default_collator_compare_utf16(
     a_ptr: *const u16,
@@ -674,7 +644,6 @@ pub unsafe extern "C" fn mal_i18n_default_collator_compare_utf16(
 
 /// Free a collator handle from `mal_i18n_collator_new`. Null-tolerant (idempotent
 /// GC finalizer).
-#[cfg(feature = "intl-collator")]
 #[no_mangle]
 pub unsafe extern "C" fn mal_i18n_collator_free(handle: *mut core::ffi::c_void) {
     if handle.is_null() {
@@ -690,7 +659,6 @@ pub unsafe extern "C" fn mal_i18n_collator_free(handle: *mut core::ffi::c_void) 
 /// Rounds `decimal` at `position` using ECMA-402's default rounding mode,
 /// halfExpand (round to nearest, ties away from zero). The icu_decimal re-export
 /// does not expose fixed_decimal's rounding-mode enum, so dispatch by hand.
-#[cfg(feature = "intl-number-format")]
 fn round_half_expand(decimal: &mut icu_decimal::input::Decimal, position: i16) {
     if decimal.digit_at(position - 1) >= 5 {
         decimal.expand(position);
@@ -702,7 +670,6 @@ fn round_half_expand(decimal: &mut icu_decimal::input::Decimal, position: i16) {
 /// Maps the C-side sign_display code to `icu_decimal::input::SignDisplay`: 0
 /// auto, 1 never, 2 always, 3 exceptZero, 4 negative (mirrors ECMA-402's
 /// signDisplay values and fixed_decimal's SignDisplay variant order).
-#[cfg(feature = "intl-number-format")]
 pub(super) fn sign_display_from_code(code: i32) -> icu_decimal::input::SignDisplay {
     use icu_decimal::input::SignDisplay;
     match code {
@@ -714,13 +681,11 @@ pub(super) fn sign_display_from_code(code: i32) -> icu_decimal::input::SignDispl
     }
 }
 
-#[cfg(feature = "intl-number-format")]
 crate::thread_local! {
     static DEFAULT_NUMBER_FORMATTER: core::cell::OnceCell<icu_decimal::DecimalFormatter> =
         const { core::cell::OnceCell::new() };
 }
 
-#[cfg(feature = "intl-number-format")]
 fn default_number_formatter() -> Option<icu_decimal::DecimalFormatter> {
     use icu_decimal::options::{DecimalFormatterOptions, GroupingStrategy};
     use icu_decimal::DecimalFormatter;
@@ -734,7 +699,6 @@ fn default_number_formatter() -> Option<icu_decimal::DecimalFormatter> {
 /// The option-free Number.prototype.toLocaleString plan: decimal style,
 /// grouping on, 1 integer digit, and 0..3 fraction digits. Keeping this narrow
 /// makes the cached formatter independent of observable locale/options parsing.
-#[cfg(feature = "intl-number-format")]
 #[no_mangle]
 pub unsafe extern "C" fn mal_i18n_number_format_default(
     text: *const u8,
@@ -770,18 +734,15 @@ pub unsafe extern "C" fn mal_i18n_number_format_default(
 
 /// One type for dates, times and both, because each instance of ICU4X's formatter compiles
 /// the names and patterns of every calendar again.
-#[cfg(feature = "intl-date-time-format")]
 type DateFormatter =
     icu_datetime::DateTimeFormatter<icu_datetime::fieldsets::enums::CompositeDateTimeFieldSet>;
 
-#[cfg(feature = "intl-date-time-format")]
 crate::thread_local! {
     static DATE_PLANS: Recent<DatePlan> = const { Recent::new() };
 }
 
 /// The fields of `dateStyle` and `timeStyle`, where a negative style is an absent one. A
 /// date without either has the medium style.
-#[cfg(feature = "intl-date-time-format")]
 fn date_fields(
     date_style: i32,
     time_style: i32,
@@ -812,7 +773,6 @@ fn date_fields(
     }
 }
 
-#[cfg(feature = "intl-date-time-format")]
 struct DatePlan {
     formatter: DateFormatter,
     related: Option<Box<icu_decimal::DecimalFormatter>>,
@@ -820,13 +780,11 @@ struct DatePlan {
 }
 
 /// What an `Intl.DateTimeFormat` owns.
-#[cfg(feature = "intl-date-time-format")]
 struct ZonedPlan {
     plan: Rc<DatePlan>,
     zone: Option<Box<crate::intl_datetime::DateZone>>,
 }
 
-#[cfg(feature = "intl-date-time-format")]
 impl ZonedPlan {
     fn heap_bytes(&self) -> usize {
         core::mem::size_of::<Self>()
@@ -835,7 +793,6 @@ impl ZonedPlan {
     }
 }
 
-#[cfg(feature = "intl-date-time-format")]
 impl DatePlan {
     fn shared(
         locale: &[u8],
@@ -936,7 +893,6 @@ impl DatePlan {
     }
 }
 
-#[cfg(feature = "intl-date-time-format")]
 #[no_mangle]
 pub unsafe extern "C" fn mal_i18n_datetime_formatter_new(
     locale_ptr: *const u8,
@@ -987,7 +943,6 @@ pub unsafe extern "C" fn mal_i18n_datetime_formatter_new(
     Box::into_raw(Box::new(handle)).cast()
 }
 
-#[cfg(feature = "intl-date-time-format")]
 #[no_mangle]
 pub unsafe extern "C" fn mal_i18n_datetime_formatter_offset_ms(
     handle: *const core::ffi::c_void, epoch: f64,
@@ -997,7 +952,6 @@ pub unsafe extern "C" fn mal_i18n_datetime_formatter_offset_ms(
 }
 
 // Field construction covers the full JavaScript date range; convenience constructors cap years.
-#[cfg(feature = "intl-date-time-format")]
 fn datetime_input(
     year: i32,
     month: i32,
@@ -1027,7 +981,6 @@ fn datetime_input(
 
 /// Format local civil fields after the caller applies TimeClip and zone conversion.
 /// Optional field spans index UTF-16 code units in the same output.
-#[cfg(feature = "intl-date-time-format")]
 #[no_mangle]
 pub unsafe extern "C" fn mal_i18n_datetime_formatter_format(
     handle: *mut core::ffi::c_void,
@@ -1081,7 +1034,6 @@ pub unsafe extern "C" fn mal_i18n_datetime_formatter_format(
 }
 
 /// Release the native plan and return its charged bytes; null releases zero.
-#[cfg(feature = "intl-date-time-format")]
 #[no_mangle]
 pub unsafe extern "C" fn mal_i18n_datetime_formatter_free(handle: *mut core::ffi::c_void) -> usize {
     if handle.is_null() {
@@ -1096,7 +1048,6 @@ pub unsafe extern "C" fn mal_i18n_datetime_formatter_free(handle: *mut core::ffi
 /// Format civil date/time components for `locale`. date_style / time_style:
 /// -1 none, 0 full, 1 long, 2 medium, 3 short. Writes UTF-16 into `out`; returns
 /// the full length, or -1 on failure.
-#[cfg(feature = "intl-date-time-format")]
 #[no_mangle]
 pub unsafe extern "C" fn mal_i18n_datetime_format(
     locale_ptr: *const u8,
@@ -1171,7 +1122,6 @@ pub struct MalI18nListLiteral {
     pub len: usize,
 }
 
-#[cfg(feature = "intl-list-format")]
 #[no_mangle]
 pub unsafe extern "C" fn mal_i18n_list_formatter_new(
     locale_ptr: *const u8,
@@ -1203,7 +1153,6 @@ pub unsafe extern "C" fn mal_i18n_list_formatter_new(
     }
 }
 
-#[cfg(feature = "intl-list-format")]
 #[no_mangle]
 pub unsafe extern "C" fn mal_i18n_list_formatter_free(handle: *mut core::ffi::c_void) {
     if !handle.is_null() {
@@ -1211,10 +1160,8 @@ pub unsafe extern "C" fn mal_i18n_list_formatter_free(handle: *mut core::ffi::c_
     }
 }
 
-#[cfg(feature = "intl-list-format")]
 struct ListElement<'a>(&'a [u16]);
 
-#[cfg(feature = "intl-list-format")]
 impl writeable::Writeable for ListElement<'_> {
     fn write_to<W: core::fmt::Write + ?Sized>(&self, sink: &mut W) -> core::fmt::Result {
         // ICU inspects a scalar prefix for conditional conjunctions. Rendering
@@ -1226,7 +1173,6 @@ impl writeable::Writeable for ListElement<'_> {
     }
 }
 
-#[cfg(feature = "intl-list-format")]
 struct ListLiterals<'a> {
     out: &'a mut [u16],
     spans: &'a mut [MalI18nListLiteral],
@@ -1235,7 +1181,6 @@ struct ListLiterals<'a> {
     element: usize,
 }
 
-#[cfg(feature = "intl-list-format")]
 impl core::fmt::Write for ListLiterals<'_> {
     fn write_str(&mut self, text: &str) -> core::fmt::Result {
         for unit in text.encode_utf16() {
@@ -1251,7 +1196,6 @@ impl core::fmt::Write for ListLiterals<'_> {
     }
 }
 
-#[cfg(feature = "intl-list-format")]
 impl ListLiterals<'_> {
     fn close_span(&mut self) -> core::fmt::Result {
         let span = self.spans.get_mut(self.element).ok_or(core::fmt::Error)?;
@@ -1261,7 +1205,6 @@ impl ListLiterals<'_> {
     }
 }
 
-#[cfg(feature = "intl-list-format")]
 impl writeable::PartsWrite for ListLiterals<'_> {
     type SubPartsWrite = Self;
 
@@ -1286,7 +1229,6 @@ impl writeable::PartsWrite for ListLiterals<'_> {
 
 /// Write UTF-16 literals and items_count + 1 spans into caller-owned buffers.
 /// Returns the required literal capacity, or -1. No input or output is retained.
-#[cfg(feature = "intl-list-format")]
 #[no_mangle]
 pub unsafe extern "C" fn mal_i18n_list_formatter_literals(
     handle: *const core::ffi::c_void,
@@ -1325,14 +1267,12 @@ pub unsafe extern "C" fn mal_i18n_list_formatter_literals(
 
 /// The segmenters, each loaded on its first use: a segmenter depends on no option, and
 /// loading the word segmenter reads the models of every linked language.
-#[cfg(feature = "intl-segmenter")]
 struct Segmenters {
     grapheme: once_cell::race::OnceBox<icu_segmenter::GraphemeClusterSegmenter>,
     word: once_cell::race::OnceBox<icu_segmenter::WordSegmenter>,
     sentence: once_cell::race::OnceBox<icu_segmenter::SentenceSegmenter>,
 }
 
-#[cfg(feature = "intl-segmenter")]
 fn segmenters() -> &'static Segmenters {
     static SEGMENTERS: Segmenters = Segmenters {
         grapheme: once_cell::race::OnceBox::new(),
@@ -1342,7 +1282,6 @@ fn segmenters() -> &'static Segmenters {
     &SEGMENTERS
 }
 
-#[cfg(feature = "intl-segmenter")]
 impl Segmenters {
     const DATA: Linked<service::Segmenter> = Linked::new();
 
@@ -1370,7 +1309,6 @@ impl Segmenters {
 /// per-segment isWordLike flag (0/1) into `wordlike_out` (meaningful only for
 /// word granularity). `cap` is the capacity of `bounds_out` in i32 elements.
 /// Returns the number of boundaries written.
-#[cfg(feature = "intl-segmenter")]
 #[no_mangle]
 pub unsafe extern "C" fn mal_i18n_segment(
     granularity: i32,
@@ -1449,7 +1387,6 @@ pub unsafe extern "C" fn mal_i18n_segment(
 /// Display name for a code. kind: 0 region, 1 script, 2 language. style: 0 long,
 /// 1 short, 2 narrow. Writes UTF-8 into `out`; returns the length, -1 when there
 /// is no name (C decides Fallback), or -2 when the code is structurally invalid.
-#[cfg(feature = "intl-display-names")]
 #[no_mangle]
 pub unsafe extern "C" fn mal_i18n_display_name(
     locale_ptr: *const u8,

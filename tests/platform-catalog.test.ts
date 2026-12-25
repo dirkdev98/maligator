@@ -59,7 +59,7 @@ describe("platform execution catalog", () => {
 		});
 		config.modules.aliases.source = "changed";
 		expect(snapshot.config.modules.aliases.source).toBe("original");
-		expect(Object.isFrozen(snapshot.config.engine.intl.features)).toBe(true);
+		expect(Object.isFrozen(snapshot.config.engine.intl.languages)).toBe(true);
 		expect(Object.isFrozen(snapshot.config.modules.aliases)).toBe(true);
 		expect(Reflect.set(snapshot, "compiled", true)).toBe(false);
 		expect(snapshot.compiled).toBe(false);

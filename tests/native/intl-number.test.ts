@@ -25,7 +25,6 @@ beforeAll(() => {
 		name: "intl-number",
 		mainFile: HOST_MAIN,
 		outDir,
-		intlFeatures: ["number-format"],
 	});
 });
 describe.each(["compiled", "interpreted"] as const)("%s NumberFormat", (backend) => {

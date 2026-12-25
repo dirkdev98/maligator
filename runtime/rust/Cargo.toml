@@ -23,84 +23,62 @@ jiff-core = { version = "=0.1.4", default-features = false, features = [
 	"tz-fat",
 ] }
 jiff-tzdb = "0.1.9"
-timezone_provider = { version = "0.2.6", optional = true }
+timezone_provider = { version = "0.2.6" }
 libc = { version = "0.2", default-features = false }
 once_cell = { version = "1", default-features = false, features = ["alloc", "race"] }
 # Locale parsing, negotiation and result stringification use icu_locale and
-# writeable in every Intl build. No ICU4X crate brings its own data: the services read
+# writeable. No ICU4X crate brings its own data: the services read
 # what the driver links from the runtime pack, see src/intl_data.rs. The versions equal
 # `runtime/intl-data/Cargo.toml`'s, whose generator writes that data.
-icu_locale = { version = "=2.4.0", default-features = false, features = [
-	"serde",
-], optional = true }
+icu_locale = { version = "=2.4.0", default-features = false, features = ["serde"] }
 icu_provider = { version = "=2.4.0", default-features = false, features = [
 	"alloc",
 	"deserialize_postcard_1",
 	"sync",
-], optional = true }
-icu_provider_blob = { version = "=2.4.0", default-features = false, optional = true }
-serde = { version = "1", default-features = false, features = [
-	"derive",
-], optional = true }
-yoke = { version = "0.8.4", default-features = false, features = [
-	"derive",
-], optional = true }
-zerofrom = { version = "0.1.8", default-features = false, features = [
-	"derive",
-], optional = true }
+] }
+icu_provider_blob = { version = "=2.4.0", default-features = false }
+serde = { version = "1", default-features = false, features = ["derive"] }
+yoke = { version = "0.8.4", default-features = false, features = ["derive"] }
+zerofrom = { version = "0.1.8", default-features = false, features = ["derive"] }
 zerovec = { version = "0.11.9", default-features = false, features = [
 	"derive",
 	"serde",
 	"yoke",
-], optional = true }
-fixed_decimal = { version = "0.7.3", optional = true }
-core_maths = { version = "0.1", optional = true }
-icu_collator = { version = "=2.4.0", default-features = false, features = [
-	"serde",
-], optional = true }
+] }
+fixed_decimal = { version = "0.7.3" }
+core_maths = { version = "0.1" }
+icu_collator = { version = "=2.4.0", default-features = false, features = ["serde"] }
 icu_normalizer = { version = "=2.4.0", default-features = false, features = [
 	"serde",
 	"utf16_iter",
 	"utf8_iter",
-], optional = true }
-icu_pattern = { version = "=0.5.1", optional = true }
+] }
+icu_pattern = { version = "=0.5.1" }
 icu_decimal = { version = "=2.4.0", default-features = false, features = [
 	"alloc",
 	"serde",
 	"unstable",
-], optional = true }
-icu_datetime = { version = "=2.4.0", default-features = false, features = [
-	"serde",
-], optional = true }
+] }
+icu_datetime = { version = "=2.4.0", default-features = false, features = ["serde"] }
 icu_calendar = { version = "=2.4.0", default-features = false, features = [
 	"alloc",
 	"serde",
-], optional = true }
-icu_time = { version = "=2.4.0", default-features = false, features = [
-	"alloc",
-	"serde",
-], optional = true }
-icu_plurals = { version = "=2.4.0", default-features = false, features = [
-	"serde",
-], optional = true }
-icu_list = { version = "=2.4.0", default-features = false, features = [
-	"alloc",
-	"serde",
-], optional = true }
+] }
+icu_time = { version = "=2.4.0", default-features = false, features = ["alloc", "serde"] }
+icu_plurals = { version = "=2.4.0", default-features = false, features = ["serde"] }
+icu_list = { version = "=2.4.0", default-features = false, features = ["alloc", "serde"] }
 icu_segmenter = { version = "=2.4.0", default-features = false, features = [
 	"auto",
 	"serde",
-], optional = true }
-hashbrown = { version = "0.17", optional = true }
+] }
+hashbrown = { version = "0.17" }
 # ICU4X ships the experimental services and currency providers in one crate.
-icu_experimental = { version = "=0.7.0", default-features = false, features = [
-	"serde",
-], optional = true }
+icu_experimental = { version = "=0.7.0", default-features = false, features = ["serde"] }
 # Writeable: stringify ICU "formatted" results that expose Writeable (not Display).
-writeable = { version = "0.6.4", optional = true }
-# temporal_rs joins here for the Temporal global.
+writeable = { version = "0.6.4" }
+# Temporal uses the C API. Intl.DurationFormat uses temporal_rs directly.
 temporal_capi = { version = "0.2.6", default-features = false, optional = true }
-temporal_rs = { version = "0.2.6", default-features = false, optional = true }
+temporal_rs = { version = "0.2.6", default-features = false }
 # regress: the ECMAScript RegExp engine (the one Boa uses). Lives in this crate
 # rather than its own because two Rust staticlibs can't co-link (duplicate std
 # panic-runtime symbols). The `utf16` feature matches over &[u16] with no UTF-8
@@ -241,7 +219,7 @@ jiff = { version = "0.2.42", default-features = false, features = [
 [features]
 # Native builds compile every feature into one archive that all build
 # configurations share; the final link keeps what the C runtime references.
-default = ["std", "intl-full", "url", "regexp"]
+default = ["std", "url", "regexp"]
 
 std = ["regress?/std", "zlib-rs?/std"]
 
@@ -288,72 +266,6 @@ node-crypto = [
 	"dep:sm3",
 	"dep:digest",
 	"dep:zeroize",
-]
-
-# The always-on Intl floor: locale parsing/negotiation (Intl.Locale,
-# getCanonicalLocales, maximize/minimize), the providers over the linked locale data
-# and result stringification. Every service feature enables it.
-intl = [
-	"dep:icu_locale",
-	"dep:icu_provider",
-	"dep:icu_provider_blob",
-	"dep:serde",
-	"dep:writeable",
-	"dep:yoke",
-	"dep:zerofrom",
-	"dep:zerovec",
-]
-
-# One feature per ECMA-402 service, with its icu sub-crates.
-intl-collator = ["intl", "dep:icu_collator", "dep:icu_normalizer"]
-intl-number-format = [
-	"intl",
-	"dep:icu_pattern",
-	"dep:icu_experimental",
-	"dep:icu_decimal",
-	"dep:fixed_decimal",
-	"dep:icu_plurals",
-]
-intl-date-time-format = [
-	"intl",
-	"intl-number-format",
-	"dep:icu_datetime",
-	"dep:icu_calendar",
-	"dep:icu_time",
-	"dep:timezone_provider",
-]
-intl-plural-rules = ["intl", "dep:fixed_decimal", "dep:icu_plurals"]
-intl-list-format = ["intl", "dep:icu_list"]
-intl-segmenter = ["intl", "dep:hashbrown", "dep:icu_segmenter"]
-intl-display-names = ["intl", "dep:icu_experimental"]
-intl-relative-time-format = [
-	"intl",
-	"dep:icu_decimal",
-	"dep:icu_plurals",
-	"dep:icu_experimental",
-]
-intl-duration-format = [
-	"intl",
-	"dep:core_maths",
-	"dep:temporal_rs",
-	"dep:fixed_decimal",
-	"dep:icu_decimal",
-	"dep:icu_plurals",
-	"dep:icu_list",
-	"dep:icu_experimental",
-]
-
-# Every service.
-intl-full = [
-	"intl-collator",
-	"intl-number-format",
-	"intl-date-time-format",
-	"intl-plural-rules",
-	"intl-list-format",
-	"intl-segmenter",
-	"intl-display-names",
-	"intl-relative-time-format",
-	"intl-duration-format",
 ]
 
 # The marker list is shared with the data generator, whose build has this feature.

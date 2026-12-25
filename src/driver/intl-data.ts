@@ -1,6 +1,6 @@
 import { hash } from "node:crypto";
 import * as path from "node:path";
-import { INTL_SERVICE_FEATURES } from "../../contracts/runtime/intl-services.ts";
+import { INTL_SERVICE_INSTALLERS } from "../../contracts/runtime/intl-services.ts";
 import { BuildConfigError } from "../build-config-error.ts";
 import { isLanguageTag } from "../build-config-values.ts";
 import type { IntlLanguages } from "../build-config-values.ts";
@@ -67,8 +67,8 @@ export function intlServices(installers: ReadonlyArray<string>): ReadonlyArray<s
 	if (!installers.includes("intl")) return [];
 	return [
 		"Locale",
-		...Object.values(INTL_SERVICE_FEATURES).flatMap(({ cargo, global }) =>
-			installers.includes(cargo.replaceAll("-", "_")) ? [global] : [],
+		...INTL_SERVICE_INSTALLERS.flatMap(({ installer, global }) =>
+			installers.includes(installer) ? [global] : [],
 		),
 	];
 }
@@ -76,7 +76,7 @@ export function intlServices(installers: ReadonlyArray<string>): ReadonlyArray<s
 /** Every service, for a product that decides at run time which ones it uses. */
 export const ALL_INTL_SERVICES: ReadonlyArray<string> = intlServices([
 	"intl",
-	...Object.values(INTL_SERVICE_FEATURES).map(({ cargo }) => cargo.replaceAll("-", "_")),
+	...INTL_SERVICE_INSTALLERS.map(({ installer }) => installer),
 ]);
 
 const hasRegion = (tag: string) => /-(?:[A-Z]{2}|\d{3})(?:-|$)/.test(tag);

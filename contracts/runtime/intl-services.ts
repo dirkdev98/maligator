@@ -1,14 +1,11 @@
-export const INTL_SERVICE_FEATURES: Record<string, { cargo: string; global: string }> = {
-	collator: { cargo: "intl-collator", global: "Collator" },
-	"number-format": { cargo: "intl-number-format", global: "NumberFormat" },
-	"date-time-format": { cargo: "intl-date-time-format", global: "DateTimeFormat" },
-	"plural-rules": { cargo: "intl-plural-rules", global: "PluralRules" },
-	"list-format": { cargo: "intl-list-format", global: "ListFormat" },
-	segmenter: { cargo: "intl-segmenter", global: "Segmenter" },
-	"display-names": { cargo: "intl-display-names", global: "DisplayNames" },
-	"relative-time-format": {
-		cargo: "intl-relative-time-format",
-		global: "RelativeTimeFormat",
-	},
-	"duration-format": { cargo: "intl-duration-format", global: "DurationFormat" },
-};
+export const INTL_SERVICE_INSTALLERS = [
+	{ installer: "intl_collator", global: "Collator" },
+	{ installer: "intl_number_format", global: "NumberFormat" },
+	{ installer: "intl_date_time_format", global: "DateTimeFormat" },
+	{ installer: "intl_plural_rules", global: "PluralRules" },
+	{ installer: "intl_list_format", global: "ListFormat" },
+	{ installer: "intl_segmenter", global: "Segmenter" },
+	{ installer: "intl_display_names", global: "DisplayNames" },
+	{ installer: "intl_relative_time_format", global: "RelativeTimeFormat" },
+	{ installer: "intl_duration_format", global: "DurationFormat" },
+];

@@ -7,7 +7,6 @@ import { assertSafeOutputName, resolveBuildConfig } from "./build-config.ts";
 import type { ResolvedBuildConfig } from "./build-config.ts";
 import { sanitizerMode } from "./build-flags.ts";
 import { supportsRuntimeCompiler } from "./driver/pack.ts";
-import type { MaligatorIntlFeature } from "./public-api.d.ts";
 import type {
 	FixtureBuildMeasurement,
 	FixtureBuildResponse,
@@ -83,8 +82,6 @@ export interface BuildOptions {
 	realmsEnabled?: boolean;
 	/** Include the Intl (ICU4X) surface. Defaults to true. */
 	intlEnabled?: boolean;
-	/** Selected Intl services (engine.intl.features service names); omitted/[] = all. */
-	intlFeatures?: Array<MaligatorIntlFeature>;
 	/** Languages besides English (engine.intl.languages). Defaults to "all". */
 	intlLanguages?: "all" | Array<string>;
 	/** Include the RegExp engine. Defaults to true. */
@@ -167,7 +164,6 @@ function fixtureBuild(
 				temporal: options.temporalEnabled,
 				intl: {
 					enabled: options.intlEnabled ?? true,
-					features: options.intlFeatures,
 					languages: options.intlLanguages ?? "all",
 				},
 			},

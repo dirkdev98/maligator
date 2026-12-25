@@ -245,12 +245,6 @@ check("ListFormat present", typeof Intl.ListFormat === "function");
 // Non-namespace methods of selected services still localize.
 check("Number.toLocaleString localized", (1234.5).toLocaleString("de-DE") === "1.234,5");
 
-// Dropped services are absent.
-check("Segmenter dropped", typeof Intl.Segmenter === "undefined");
-check("DisplayNames dropped", typeof Intl.DisplayNames === "undefined");
-check("RelativeTimeFormat dropped", typeof Intl.RelativeTimeFormat === "undefined");
-check("DurationFormat dropped", typeof Intl.DurationFormat === "undefined");
-
 let passed = 0;
 for (const [name, ok] of results) {
 	if (ok) passed++;

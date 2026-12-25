@@ -79,19 +79,8 @@ describe("@maligator/cli public TypeScript API", () => {
 
 export default defineBuild({
 	entry: "src/index.ts",
-	engine: { primordials: "mutable", intl: { enabled: true, features: ["number-format"] } },
+	engine: { primordials: "mutable", intl: { enabled: true, languages: ["de"] } },
 
-});
-
-defineBuild({
-	engine: {
-		intl: {
-			features: [
-				// @ts-expect-error Unsupported Intl services must be rejected.
-				"not-an-intl-service",
-			],
-		},
-	},
 });
 
 defineBuild({
@@ -199,7 +188,7 @@ if (execution.command === "test") {
 	execution.options.repeat;
 }
 // @ts-expect-error Execution snapshots are deeply readonly.
-execution.config.engine.intl.features.push("collator");
+execution.config.engine.intl.enabled = false;
 // @ts-expect-error Runtime process arguments are not preparation constants.
 execution.argv;
 void [command, compiled];
