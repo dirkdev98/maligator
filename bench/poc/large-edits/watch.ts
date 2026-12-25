@@ -10,6 +10,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import * as path from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 import { writeResult } from "../manifest.ts";
 import {
 	cliBuild,
@@ -40,6 +41,11 @@ const retentionEdits = 100;
 const plateauEdits = 20;
 const retentionBudget = 1.1;
 const eventTimeoutMs = 30_000;
+/**
+ * Time between a result and the next edit, as someone who types leaves. The session
+ * uses it to store the edit and prepare the next one, on the thread that hears of files.
+ */
+const pauseMs = 250;
 
 type Program = ReturnType<typeof fixture>;
 interface Edit {
@@ -50,6 +56,8 @@ interface EditClass {
 	readonly name: string;
 	/** Without one, the class rebuilds the callers that hold a copy of the edited function. */
 	readonly medianBudgetMs?: number;
+	/** Writes the next edit as soon as a result is out. */
+	readonly backToBack?: boolean;
 	readonly edit: (program: Program, index: number) => Edit;
 }
 /** B3's allowance per part of the clock, in milliseconds. */
@@ -87,6 +95,14 @@ const classes: ReadonlyArray<EditClass> = [
 		edit: (program, index) => ({
 			file: program.module,
 			text: program.moduleSource(`return n + ${1001 + index};`),
+		}),
+	},
+	{
+		name: "private edits back to back",
+		backToBack: true,
+		edit: (program, index) => ({
+			file: program.module,
+			text: program.moduleSource(`return n + ${3001 + index};`),
 		}),
 	},
 	{
@@ -350,9 +366,7 @@ async function retained(watcher: WatchProcess, program: Program) {
 		samples.push(footprintBytes(watcher.pid));
 	}
 	// The host collects garbage and returns pages once the session is idle.
-	await new Promise((resolve) => {
-		setTimeout(resolve, 3_000);
-	});
+	await pause(3_000);
 	const settledBytes = footprintBytes(watcher.pid);
 	const plateauBytes = median(samples.slice(plateauEdits / 2, plateauEdits));
 	const parity = checkProduct(program.entry, output);
@@ -406,6 +420,7 @@ try {
 						throw new Error("changed edit repeated a source version");
 					seen.add(edit.text);
 				}
+				if (!scenario.backToBack) await pause(pauseMs);
 				const sample = await editAndWait(watcher, edit);
 				if (index < warmups) {
 					row.warmup.push(sample);
