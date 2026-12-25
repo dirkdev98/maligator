@@ -569,13 +569,15 @@ function linkTargets(
 			// Both backends have to call the entry, so it stands in for the function itself.
 			if (entry !== undefined && entered.has(at)) {
 				const kinds = entry.fields.map(([, known]) => known);
+				const returns =
+					kinds[0] ??
+					(entry.signature?.returns === Type.number ? Type.number : result?.kinds);
 				separated ??=
 					callees.push({
 						kind: "symbol",
 						symbol: entry.symbol,
-						...(kinds.length > 0
-							? { returns: kinds[0]!, fields: kinds }
-							: result && { returns: result.kinds }),
+						...(returns === undefined ? {} : { returns }),
+						...(kinds.length === 0 ? {} : { fields: kinds }),
 						...(entry.signature === undefined
 							? {}
 							: { entry: { symbol: entry.symbol, signature: entry.signature } }),

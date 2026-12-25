@@ -209,6 +209,10 @@ describe("a record that something else may observe stays an object with all its 
 			"function f(a) { const p = { n: a }, q = { m: 0 }; q.m = p; p.n = 1; return q }",
 		],
 		[
+			"another object that takes it by the name a record has for it",
+			"function f(a, x) { const p = { x }, h = { p }; a.x = h.p }",
+		],
+		[
 			"a rest pattern",
 			"function f(a) { const p = { n: a, m: 0 }; p.n = 1; const { m, ...rest } = p; return rest }",
 		],

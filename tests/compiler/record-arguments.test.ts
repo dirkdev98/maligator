@@ -55,8 +55,9 @@ function codeOf(source: string, name: string) {
 	return {
 		operations: [...planFamily(module, family.name, inputs).ir.op],
 		emitted: targets.map((target) => {
-			const { relocations, frameSize } = emitFamily(module, family.name, inputs, target);
-			return { relocations, frameSize };
+			const { object, ...code } = emitFamily(module, family.name, inputs, target);
+			const generic = Buffer.from(object).includes("mal_poc_binary");
+			return { relocations: code.relocations, frameSize: code.frameSize, generic };
 		}),
 	};
 }
@@ -337,6 +338,18 @@ export const use = (a) => { try { return ${calls} } catch { return a } }
 export const other = (a) => ${calls}`);
 	expect(objects(use!.ir)).toBe(2);
 	expect(callees.map(nameOf)).toEqual(["pair"]);
+});
+
+test("a result counts as a Number only where the call passes the fields that make it one", () => {
+	const generic = (change: string) =>
+		codeOf(
+			`function put(p, value) { p[value.key] = value }
+function read(p) { return p.x }
+export const use = (a) => { const p = { x: 1 }; ${change}; try { return read(p) + 1 } catch { return a } }`,
+			"use",
+		).emitted.map((code) => code.generic);
+	expect(generic("p.x = +a")).toEqual([false, false]);
+	expect(generic("put(p, a)")).toEqual([true, true]);
 });
 
 test("a record that a call in a handler needs whole goes to the other calls as it is", () => {

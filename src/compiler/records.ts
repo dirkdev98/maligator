@@ -671,7 +671,9 @@ class RecordFields {
 			switch (ir.op[user]) {
 				case Op.SetNamed:
 				case Op.SetNamedSloppy:
-					if (this.#resolve(ir.c[user]!) === record.value) keep(group, "use", user);
+					// The object that gets the record can be anything, also the record itself.
+					if (ir.c[user] === name || this.#resolve(ir.c[user]!) === record.value)
+						keep(group, "use", user);
 					group.written = true;
 					access(user, ir.names[ir.b[user]!]!, ir.c[user]);
 					break;

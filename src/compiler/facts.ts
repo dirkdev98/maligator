@@ -1777,7 +1777,7 @@ function resolveRequest(
 	const result =
 		consumes === undefined
 			? undefined
-			: consumes.kinds && entry?.signature?.returns === Type.number
+			: consumes.kinds && givesNumber(entry)
 				? { kinds: Type.number }
 				: consumedPart(resultFacts(resolver, target, consumes), consumes);
 	if (exact && result === undefined && entry === undefined && copy === undefined)
@@ -1790,6 +1790,15 @@ function resolveRequest(
 		...(entry === undefined ? {} : { entry }),
 		...(copy === undefined ? {} : { copy }),
 	};
+}
+
+/**
+ * Whether the function itself also gives a Number for the arguments of a call that its entry
+ * suits. What an entry with the fields of a record gives rests on those fields, and a call
+ * that has to pass the object instead can find anything in them.
+ */
+function givesNumber(entry: ResolvedTarget["entry"]): boolean {
+	return entry?.signature?.returns === Type.number && entry.takes === undefined;
 }
 
 /** The body a function offers a call, which asks for the body only when it can take it. */

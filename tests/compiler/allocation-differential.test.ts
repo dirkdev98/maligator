@@ -7346,6 +7346,29 @@ for (const use of [both, mixed, joined, updated, replaced, chosen, chain, walked
 for (const use of [both, mixed, joined, updated, replaced, chosen, chain, walked]) show(attempt(() => use(noisy("a", 3), noisy("b", 4))), attempt(() => use(noisy("c", "throw"), noisy("d", 1))), attempt(() => use(noisy("e", 0), noisy("f", "throw"))))`,
 		],
 		[
+			"what a call left in a field decides the operation on it",
+			`
+const inputs = [n, "a", 41, null, undefined]
+let last
+function put(p, key, value) { p[key] = value }
+function keep(p) { last = p }
+function read(p) { return p.x }
+function both(p, q) { return p.x + q.x }
+function bump(p) { p.x += 1; return p.x }
+const attempt = (act) => { try { return act() } catch (error) { return error.message } }
+const add = (v) => { const p = { x: 1 }; put(p, "x", v); try { return read(p) + 1 } catch { return "caught" } }
+const under = (v) => { const p = { x: 1 }; put(p, "x", v); try { return read(p) < 5 } catch { return "caught" } }
+const kept = (v) => { const p = { x: 1 }; keep(p); last.x = v; try { return read(p) - 1 } catch { return "caught" } }
+const beside = (v) => { const p = { x: 1 }, q = { x: 2 }; put(q, "x", v); try { return both(p, q) + 1 } catch { return "caught" } }
+const twice = (v) => { const p = { x: 1 }; put(p, "x", v); try { return bump(p) + read(p) } catch { return "caught" } }
+const filled = (v = 3) => { const p = { x: 1 }; put(p, "x", v); try { return read(p) + 1 } catch { return "caught" } }
+const numbers = () => { const p = { x: +n }; try { return read(p) + 1 } catch { return "caught" } }
+for (const use of [add, under, kept, beside, twice, filled, numbers]) for (const order of [inputs, inputs.toReversed()]) {
+	show(...order.map((v) => attempt(() => use(v))))
+	let calls = 0; show(use({ valueOf() { calls++; return 4 } }), calls)
+}`,
+		],
+		[
 			"tests that the kind of an operand answers",
 			`
 const seen = []
@@ -7366,6 +7389,24 @@ const mutated = () => { const o = { v: n, w: 0 }; mutate(o); return o.v + o.w }
 const compared = () => { const o = { v: n }; return [same(o, o), same(o, { v: n })] }
 const counted = () => { const o = { v: n }; const next = caught(o); next(); return [next(), o.v] }
 show(saved(), mutated(), compared(), vector({ v: n }), counted())`,
+		],
+		[
+			"a name of the record on another one hands on the record itself",
+			`
+const plain = (out, x) => { const p = { x }, h = { p }; out.x = h.p }
+const nested = (out, x) => { const p = { x }, h = { q: { p } }; out.x = h.q.p }
+const written = (out, x) => { const p = { x }, h = { p }; h.p.x = [x]; out.x = h.p; return p.x }
+const computed = (out, key, x) => { const p = { x }, h = { p }; out[key] = h.p; return p.x }
+const later = (out, x) => { const p = { x }, h = { p }; out.x = h.p; out.x.x = "late"; return p.x }
+const own = (x) => { const p = { x, self: 0 }, h = { p }; p.self = h.p; return p.self === p && p.self.x }
+const thrown = (x) => { const p = { x }, h = { p }; try { throw h.p } catch (e) { return e === p && e.x } }
+const taken = { set x(p) { step("set " + typeof p, 0); this.last = p } }
+const refusing = { set x(p) { step("refused", "throw") } }
+const attempt = (act) => { try { return act() } catch (error) { return error.message } }
+for (const put of [plain, nested, written, later, (out, x) => computed(out, "x", x), (out, x) => computed(out, "y" + x, x)]) {
+	const out = {}; show(put(out, n), JSON.stringify(out)); show(put(taken, n), JSON.stringify(taken.last)); show(attempt(() => put(refusing, n)))
+}
+show(own(n), thrown(n))`,
 		],
 		[
 			"a missing field asks the prototype",
