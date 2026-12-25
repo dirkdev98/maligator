@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import type { TraceDocument } from "../../bench/poc/scaling/harness.ts";
@@ -283,6 +283,28 @@ describe.skipIf(!buildsNative)("R10 graph reuse under import changes", () => {
 		expect(traced(target, pack).details.rediscoverBecause).toBe(
 			"lib/a.js no longer awaits at top level",
 		);
+		expectCorrect(target, pack);
+	});
+
+	test("a manifest that the program imports as data through a link still decides its package's exports", () => {
+		const target = sourceProject({
+			"shared/library.json": JSON.stringify({
+				name: "linked",
+				exports: { "./manifest": "./package.json" },
+			}),
+			"node_modules/library/other.json": '{ "name": "other" }\n',
+			"main.js":
+				'import manifest from "library/manifest" with { type: "json" }\nconsole.log(manifest.name, process.argv[2])\n',
+		});
+		const { root } = target.graph;
+		symlinkSync(
+			"../../shared/library.json",
+			path.join(root, "node_modules/library/package.json"),
+		);
+		traced(target, pack);
+		rewrite(target, "shared/library.json", "./package.json", "./other.json");
+		traced(target, pack);
+		expect(outputs(target, ["7"]).product).toBe("other 7\n");
 		expectCorrect(target, pack);
 	});
 
