@@ -13,7 +13,9 @@
 		"tests/corpus/programs",
 		"tests/corpus/package-lock.json",
 		"tests/corpus/larger/programs",
+		"tests/corpus/popular/programs",
 		"tests/corpus/larger/package-lock.json",
+		"tests/corpus/popular/package-lock.json",
 		"tests/wpt/fixtures",
 		"tests/fixtures/ffi-shapes/maligator-ffi.d.ts"
 	],

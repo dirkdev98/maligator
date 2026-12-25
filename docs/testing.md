@@ -816,7 +816,8 @@ tree on exit; pass `--keep-artifacts` only when debugging binaries.
 ## Program corpus
 
 `npm run corpus` builds one small program per popular npm package from
-`tests/corpus/programs`, and the applications in `tests/corpus/larger/programs`, and
+`tests/corpus/programs` and `tests/corpus/popular/programs`, and the applications in
+`tests/corpus/larger/programs`, and
 compares their output and exit status with Node.js. It installs the pinned packages under
 `.cache/corpus` without running their scripts. `--only` selects
 programs, `--explain-linking` prints what makes a program link every component, and a path

@@ -46,8 +46,10 @@ const engines: Readonly<Record<string, Engine>> = {
 	"order-mail": evalProgram,
 	protobufjs: evalProgram,
 	"release-cli": evalProgram,
+	sinon: { primordials: "mutable" },
 	"thumbnail-queue": evalProgram,
 	warehouse: evalProgram,
+	webpack: evalProgram,
 };
 /** What stderr of a program that cannot work contains instead, and why it cannot. */
 const differences: Readonly<Record<string, { error: string; reason: string }>> =
@@ -56,7 +58,7 @@ const differences: Readonly<Record<string, { error: string; reason: string }>> =
 const root = path.resolve(import.meta.dirname, "..");
 const corpus = path.join(root, "tests", "corpus");
 // Each directory has its own packages and lockfile, and `programs` beside them.
-const sets = [corpus, path.join(corpus, "larger")];
+const sets = [corpus, path.join(corpus, "popular"), path.join(corpus, "larger")];
 
 interface Program {
 	readonly set: string;

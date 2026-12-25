@@ -9,6 +9,7 @@
 	"ignorePatterns": [
 		"tests/corpus/programs",
 		"tests/corpus/larger/programs",
+		"tests/corpus/popular/programs",
 		"tests/local",
 		"tests/wpt/fixtures",
 		"bench",
