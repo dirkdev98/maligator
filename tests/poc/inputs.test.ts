@@ -205,6 +205,15 @@ describe("inputs across processes", () => {
 		expect((await newProcess(target)).details.changedInputs).toEqual([file]);
 	});
 
+	test("a build that read half a save says that the source changed, not what was wrong with it", async () => {
+		const target = await published();
+		const file = source(target, "value.js");
+		writeFileSync(file, "");
+		await expect(newProcess(target, editedAfterValidation(file))).rejects.toThrow(
+			`${file} changed during the build`,
+		);
+	});
+
 	test("a source that changes between trusting it and reading its bytes fails the build", async () => {
 		const target = await published();
 		const before = readFileSync(target.output);

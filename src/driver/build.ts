@@ -3881,7 +3881,11 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			});
 	}
 
-	/** Throws the build's diagnostics, each once, in file and position order. */
+	/**
+	 * Throws the build's diagnostics, each once, in file and position order. They say nothing
+	 * about the program when a file was read halfway through a save, which is what the build
+	 * fails with then.
+	 */
 	#rethrow(): void {
 		const diagnostics = [...this.#diagnostics];
 		for (const failure of this.#failures) {
@@ -3892,6 +3896,8 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		if (diagnostics.length > 0 && !this.#linksPrepared)
 			for (const node of this.#nodes.values()) diagnostics.push(...ownLoadErrors(node));
 		if (diagnostics.length > 0) {
+			const changed = this.#observer.changedInput();
+			if (changed !== undefined) throw new StaleInput(changed, this.#c.destination.label);
 			const unique = new Map(
 				diagnostics.map((diagnostic) => {
 					const named = {
