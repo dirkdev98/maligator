@@ -17,6 +17,7 @@ import {
 	readdirSync,
 	readFileSync,
 	realpathSync,
+	renameSync,
 	rmSync,
 	symlinkSync,
 	writeFileSync,
@@ -910,6 +911,34 @@ test("hangs", () => {
 	assert.equal(alive(hanging), false, "a hanging test outlived `maligator test --watch`");
 }
 
+async function checkTestWatchWithoutTests(): Promise<void> {
+	const directory = project("watch without tests", {
+		"only.test.mts": `import { test } from "maligator:test";
+test("only", () => console.log("RUN"));
+`,
+	});
+	const file = path.join(directory, "only.test.mts");
+	await resident(directory, ["test", "--watch", "--status"], async (session) => {
+		const outcomes = () =>
+			[...session.stderr.matchAll(/^Test watch generation \d+: (\w+)$/gm)].map(
+				(match) => match[1],
+			);
+		const outcome = (expected: ReadonlyArray<string>) =>
+			until(
+				`the generations ${expected.join(", ")}`,
+				() => outcomes().join(),
+				(text) => text === expected.join(),
+			);
+		await outcome(["passed"]);
+		renameSync(file, `${file}.off`);
+		await outcome(["passed", "failed"]);
+		assert.match(session.stderr, /^error: no test files found$/m);
+		renameSync(`${file}.off`, file);
+		await outcome(["passed", "failed", "passed"]);
+		assert.equal(session.stdout.match(/^RUN$/gm)?.length, 2);
+	});
+}
+
 /** Sizes that the native compiler's heap, strings and source tables have to hold. */
 function checkLargeInputs(): void {
 	const comment = "x".repeat(40 * 1024 * 1024);
@@ -998,6 +1027,10 @@ const checks: ReadonlyArray<NamedCheck> = [
 	["reloads a config in dev when its own files change", checkDevelopmentConfig],
 	["reports passing, failing and unloadable test files", checkTestReports],
 	["reruns failed, changed and fresh tests in watch mode", checkTestWatch],
+	[
+		"fails without test files in watch mode, until one is back",
+		checkTestWatchWithoutTests,
+	],
 	["builds, runs and tests large inputs with and without helpers", checkLargeInputs],
 	["leaves no process, scratch or lease behind", checkLeftovers],
 ];

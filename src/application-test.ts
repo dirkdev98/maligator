@@ -315,10 +315,15 @@ function describeFailure({ name = "Error", message, stack }: TestFailure): strin
 
 export async function runApplicationTests(request: TestRequest): Promise<number> {
 	const { command, config, probe, projectRoot, report } = request;
-	const selections = () => discoverTestFiles(command.paths, projectRoot);
-	const initialFiles = selections();
-	if (initialFiles.length === 0 && !command.watch)
-		throw new ApplicationBuildError("no test files found");
+	const selections = () => {
+		const files = discoverTestFiles(command.paths, projectRoot);
+		if (files.length === 0) throw new ApplicationBuildError("no test files found");
+		return files;
+	};
+	// Watch mode waits for a first test file, but not for a path that was mistyped.
+	const initialFiles = command.watch
+		? discoverTestFiles(command.paths, projectRoot)
+		: selections();
 	const { target } = await applicationTarget(command);
 	const [{ build, BuildSession: Session }, { automaticPolicy, sharedPolicy }] =
 		await Promise.all([import("./driver/build.ts"), import("./driver/pool.ts")]);
@@ -386,6 +391,13 @@ export async function runApplicationTests(request: TestRequest): Promise<number>
 		};
 	};
 	const sessions = new Map<string, BuildSession>();
+	const closeSessionsExcept = async (kept: ReadonlySet<string>) => {
+		for (const [entry, session] of sessions) {
+			if (kept.has(entry)) continue;
+			await session.close();
+			sessions.delete(entry);
+		}
+	};
 	const printed = new Set<string>();
 	const compile = async (
 		product: TestProduct,
@@ -414,6 +426,7 @@ export async function runApplicationTests(request: TestRequest): Promise<number>
 	try {
 		const libraries = new WatchedFfi(request, pack);
 		let failedFiles: ReadonlySet<string> = new Set();
+		let nothingSelected = false;
 		/** Keeps the programs of one run until it ends. */
 		const inScope = async (work: (scope: CacheArtifactScope) => Promise<number>) => {
 			const scope = createCacheArtifactScope(cache);
@@ -456,14 +469,10 @@ export async function runApplicationTests(request: TestRequest): Promise<number>
 				);
 				replaced = [...built];
 			}
-			if (!explicit && command.watch) {
-				const active = new Set(products.map((product) => product.options.entry));
-				for (const [entry, session] of sessions) {
-					if (active.has(entry)) continue;
-					await session.close();
-					sessions.delete(entry);
-				}
-			}
+			if (!explicit && command.watch)
+				await closeSessionsExcept(
+					new Set(products.map((product) => product.options.entry)),
+				);
 			let bailed = false;
 			const results = await scheduleTestJobs(
 				programs,
@@ -508,27 +517,28 @@ export async function runApplicationTests(request: TestRequest): Promise<number>
 				},
 				additionalSessions: () => sessions.values(),
 				watchRoot: projectRoot,
+				// More than one watcher can report the removal that left no test file.
 				acceptEvent: (file) =>
-					!path.relative(projectRoot, file).split(path.sep).includes(".cache"),
+					!path.relative(projectRoot, file).split(path.sep).includes(".cache") &&
+					(!nothingSelected || existsSync(file)),
 				extraChangedInputs: () => libraries.changedInputs(),
 				async rebuild(trigger, generation) {
 					try {
-						let files = selections();
-						if (
+						nothingSelected = true;
+						const selected = selections();
+						nothingSelected = false;
+						const rerun =
 							trigger.reason === "command" &&
 							trigger.events.length === 0 &&
-							command.watchFailed &&
-							failedFiles.size > 0
-						)
-							files = files.filter((file) =>
-								failedFiles.has(path.relative(projectRoot, file)),
-							);
-						const status =
-							files.length === 0
-								? 0
-								: await inScope((scope) =>
-										run(files, trigger.reason === "command", scope),
-									);
+							command.watchFailed
+								? selected.filter((file) =>
+										failedFiles.has(path.relative(projectRoot, file)),
+									)
+								: [];
+						const files = rerun.length > 0 ? rerun : selected;
+						const status = await inScope((scope) =>
+							run(files, trigger.reason === "command", scope),
+						);
 						if (command.status)
 							report(
 								`Test watch generation ${generation}: ${status === 0 ? "passed" : "failed"}`,
@@ -536,6 +546,9 @@ export async function runApplicationTests(request: TestRequest): Promise<number>
 						return true;
 					} catch (error) {
 						if (controller.signal.aborted) return false;
+						// A session still holds what it ran, so a file that comes back unchanged
+						// would count as an edit it has seen.
+						if (nothingSelected) await closeSessionsExcept(new Set());
 						if (error instanceof ApplicationBuildError && error.diagnostics.length > 0)
 							for (const diagnostic of error.diagnostics) report(diagnostic);
 						else
