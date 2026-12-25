@@ -12,6 +12,7 @@ import type {
 	Roles,
 	Rounding,
 	Shift,
+	SwappedKind,
 } from "../machine.ts";
 import {
 	add,
@@ -28,6 +29,7 @@ import {
 	andWLowBits,
 	asr,
 	asrvW,
+	asrW,
 	Assembler,
 	ccmpEq,
 	blr,
@@ -62,9 +64,11 @@ import {
 	fmin,
 	fmovD,
 	fmovFromX,
+	fmovSFromW,
 	fmovImm,
 	fmovImmediate,
 	fmovToX,
+	fmovWFromS,
 	fmul,
 	fneg,
 	FP,
@@ -86,8 +90,10 @@ import {
 	ldur,
 	LR,
 	lslvW,
+	lslW,
 	lsr,
 	lsrvW,
+	lsrW,
 	mov,
 	movk,
 	movSp,
@@ -123,8 +129,12 @@ import {
 	subImmHigh,
 	subsW,
 	subsWImm,
+	sxthW,
 	sxtw,
 	tst,
+	rev,
+	rev16W,
+	revW,
 	tstByte,
 	tstImm,
 	tstWImm,
@@ -400,6 +410,29 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.emit(fmovToX(to, from));
 	}
 
+	bitsToDouble(to: Double, from: General): void {
+		this.emit(fmovFromX(to, from));
+	}
+
+	singleBitsToDouble(to: Double, from: General): void {
+		this.emit(fmovSFromW(to, from));
+		this.emit(fcvtDFromS(to, to));
+	}
+
+	doubleToSingleBits(to: General, from: Double): void {
+		this.emit(fcvtSFromD(D3, from));
+		this.emit(fmovWFromS(to, D3));
+	}
+
+	swapBytes(kind: SwappedKind, to: General, from: General): void {
+		if (kind === "i64") this.emit(rev(to, from));
+		else if (kind === "i32") this.emit(revW(to, from));
+		else {
+			this.emit(rev16W(to, from));
+			this.emit(kind === "i16" ? sxthW(to, to) : andWLowBits(to, to, 16));
+		}
+	}
+
 	symbolAddress(to: General, symbol: string): void {
 		this.address(to, symbol);
 	}
@@ -618,6 +651,12 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		if (kind === "left") this.emit(lslvW(to, a, by));
 		else if (kind === "right") this.emit(asrvW(to, a, by));
 		else this.emit(lsrvW(to, a, by));
+	}
+
+	shift32Immediate(kind: Shift, to: General, a: General, by: number): void {
+		if (kind === "left") this.emit(lslW(to, a, by));
+		else if (kind === "right") this.emit(asrW(to, a, by));
+		else this.emit(lsrW(to, a, by));
 	}
 
 	add32(to: General, a: General, b: General, overflow?: Label): void {

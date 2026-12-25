@@ -12137,7 +12137,7 @@
 0
 0
 
-20569c4dac4c.i:mal_dv_get_int32
+mal_dv_get_int32
 # Func Hash:
 24
 # Num Counters:
@@ -12145,7 +12145,7 @@
 # Counter Values:
 787698
 
-20569c4dac4c.i:mal_dv_get_uint16
+mal_dv_get_uint16
 # Func Hash:
 24
 # Num Counters:
@@ -12153,7 +12153,7 @@
 # Counter Values:
 57712
 
-20569c4dac4c.i:mal_dv_get_uint32
+mal_dv_get_uint32
 # Func Hash:
 24
 # Num Counters:
@@ -12161,7 +12161,7 @@
 # Counter Values:
 1479783
 
-20569c4dac4c.i:mal_dv_get_uint8
+mal_dv_get_uint8
 # Func Hash:
 24
 # Num Counters:
@@ -12177,7 +12177,7 @@
 # Counter Values:
 90697
 
-20569c4dac4c.i:mal_dv_set_float64
+mal_dv_set_float64
 # Func Hash:
 24
 # Num Counters:
@@ -12185,7 +12185,7 @@
 # Counter Values:
 8632
 
-20569c4dac4c.i:mal_dv_set_int32
+mal_dv_set_int32
 # Func Hash:
 24
 # Num Counters:
@@ -12193,7 +12193,7 @@
 # Counter Values:
 1741552
 
-20569c4dac4c.i:mal_dv_set_uint16
+mal_dv_set_uint16
 # Func Hash:
 24
 # Num Counters:
@@ -12201,7 +12201,7 @@
 # Counter Values:
 59238
 
-20569c4dac4c.i:mal_dv_set_uint32
+mal_dv_set_uint32
 # Func Hash:
 24
 # Num Counters:
@@ -12209,7 +12209,7 @@
 # Counter Values:
 24348073
 
-20569c4dac4c.i:mal_dv_set_uint8
+mal_dv_set_uint8
 # Func Hash:
 24
 # Num Counters:

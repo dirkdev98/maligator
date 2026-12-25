@@ -139,6 +139,7 @@ const HELPER_EXITS: ReadonlyMap<string, Exit> = new Map([
 	[HELPERS.getElement, POLLS],
 	[HELPERS.argumentsElement, POLLS],
 	[HELPERS.setElement, POLLS],
+	[HELPERS.define, { ...POLLS, returns: Type.undefined }],
 	[HELPERS.setElementSloppy, POLLS],
 	[HELPERS.destructure, POLLS],
 	[HELPERS.destructureSkipping, POLLS],

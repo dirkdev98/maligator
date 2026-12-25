@@ -10,6 +10,22 @@ import {
 import { BUILTINS } from "./builtins.ts";
 import { Op } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
+import { runtime } from "./runtime-operations.ts";
+
+const DEFINE_FIELD = runtime("defineField");
+const LITERAL_DEFINE = runtime("literalDefine");
+
+/** Whether an operation defines plain data under a constant name, which `HELPERS.define` caches. */
+export function definesConstantName(ir: FamilyIr, index: number): boolean {
+	if (ir.op[index] !== Op.Runtime) return false;
+	const code = ir.a[index];
+	if (code !== DEFINE_FIELD && code !== LITERAL_DEFINE) return false;
+	const start = ir.b[index]!;
+	if (ir.op[ir.operands[start + 1]!] !== Op.String) return false;
+	if (code === DEFINE_FIELD) return true;
+	const kind = ir.operands[start + 3]!;
+	return ir.op[kind] === Op.Number && ir.constants[ir.a[kind]!] === 0;
+}
 
 /** A family's names and literals, and where its state lives in each isolate's block. */
 export interface SiteLayout {
@@ -69,7 +85,12 @@ export function layoutSites(ir: FamilyIr, cellNames: ReadonlySet<number>): SiteL
 			});
 			size += NAME_SIZE;
 			siteCount++;
-		} else if (op === Op.GetElement || op === Op.UnitElement) elements.push(index);
+		} else if (
+			op === Op.GetElement ||
+			op === Op.UnitElement ||
+			definesConstantName(ir, index)
+		)
+			elements.push(index);
 		else if (op === Op.MathCall) {
 			offsets.set(index, size);
 			state.set(index, siteCount * SITE_SIZE);

@@ -173,6 +173,21 @@ function constructed(by: "construct" | "superConstruct"): Paths {
 	];
 }
 
+/** A definition, for which a key that is a constant gets a cache of its own in machine code. */
+function defined(): Paths {
+	return [
+		{
+			...ANYTHING,
+			by: "define",
+			when: "plain data under a constant key",
+			engine: "native",
+			returns: Type.undefined,
+			polls: true,
+		},
+		...dispatched(Type.undefined),
+	];
+}
+
 /** The slot of a capture context, which is no JavaScript object: only operations see it. */
 const KNOWN_SLOT = "the index of the slot is a constant";
 /** A store that has to tell the collector. */
@@ -301,7 +316,7 @@ const OPERATIONS = [
 	{ name: "defineMethod", operands: exactly(3), paths: dispatched(Type.undefined) },
 	{ name: "defineGetter", operands: exactly(3), paths: dispatched(Type.undefined) },
 	{ name: "defineSetter", operands: exactly(3), paths: dispatched(Type.undefined) },
-	{ name: "defineField", operands: exactly(3), paths: dispatched(Type.undefined) },
+	{ name: "defineField", operands: exactly(3), paths: defined() },
 	{ name: "superConstruct", operands: atLeast(3), paths: constructed("superConstruct") },
 	{ name: "superConstructSpread", operands: exactly(4), paths: dispatched(Type.object) },
 	{ name: "superGet", operands: exactly(3), paths: dispatched(ANY) },
@@ -405,7 +420,8 @@ const OPERATIONS = [
 		paths: allocated("newReceiver", Effect.collects),
 	},
 	{ name: "bigintLiteral", operands: exactly(1), paths: dispatched(Type.bigint) },
-	{ name: "literalDefine", operands: exactly(4), paths: dispatched(Type.undefined) },
+	/** Defines a property of an object literal: the object, a key, a value and the kind, 0 for plain data. */
+	{ name: "literalDefine", operands: exactly(4), paths: defined() },
 	{ name: "literalProto", operands: exactly(2), paths: dispatched(Type.undefined) },
 	{
 		name: "assignPrivateMethod",
@@ -643,6 +659,11 @@ const OPERATIONS = [
 	 * code give a marker that holds the count, and `GetNamed` reads its length.
 	 */
 	{ name: "countedCall", operands: exactly(3), paths: direct("countedCall", ANY) },
+	/**
+	 * An object literal that starts with a spread: the source, then how many properties
+	 * the literal goes on with, for which the copy leaves room.
+	 */
+	{ name: "cloneObject", operands: exactly(2), paths: dispatched(Type.object) },
 ] as const satisfies ReadonlyArray<RuntimeOperation>;
 
 export type RuntimeName = (typeof OPERATIONS)[number]["name"];

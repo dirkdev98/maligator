@@ -16,6 +16,7 @@ import type { ResultRule } from "./runtime-operations.ts";
 import { fresh } from "./scratch.ts";
 import type { Allocator } from "./scratch.ts";
 import { ANY, PRIMITIVE, Type } from "./value-types.ts";
+import { expectedRange, expectedStore, storesBits } from "./views.ts";
 
 const NUMBER = Type.number;
 /** Primitives whose ToNumeric is a Number and never runs code. */
@@ -353,7 +354,8 @@ function lowestBit(bits: number): number {
  * counters and accumulators int32 unless something else flows in. The bitwise
  * operators and `~` stay candidates whatever their operands, since ToInt32 makes any
  * Number result int32; only `>>>` can leave the range, and a BigInt result leaves
- * the speculative code. Unlike `Type`, this is a speculation: code generation checks
+ * the speculative code. So does a read of binary data that gives something else than the
+ * integer it was expected to. Unlike `Type`, this is a speculation: code generation checks
  * every result for overflow, -0 and NaN and leaves the speculative code when one
  * occurs.
  *
@@ -376,7 +378,11 @@ export function inferInt32(
 		if (op === Op.Number) {
 			const value = ir.constants[ir.a[index]!]!;
 			int32[index] = (value | 0) === value && !Object.is(value, -0) ? 1 : 0;
-		} else if (needsInt32Inputs(op) || op === Op.BitNot || isBitwise(op))
+		} else if (
+			needsInt32Inputs(op) ||
+			isInt32Operator(op) ||
+			(isRead(op) && readsInt32(ir, analysis, index))
+		)
 			int32[index] = 1;
 	}
 	const { phiStart, phiValues } = analysis.phis;
@@ -425,6 +431,37 @@ export function inferInt32(
 	if (paidFor !== undefined) work.safety = work.visits - paidFor;
 	analysis.record("int32", work);
 	return int32;
+}
+
+/** Whether `op` can be a read of binary data, which `expectedRange` knows about. */
+function isRead(op: number): boolean {
+	return op === Op.GetElement || op === Op.CallMethod || op === Op.GetNamed;
+}
+
+/** Whether what a read of binary data is expected to give can be kept as an int32. */
+function readsInt32(ir: FamilyIr, analysis: Indices, index: number): boolean {
+	const range = expectedRange(ir, index);
+	if (range === undefined || range[1] <= INT32_MAX) return range !== undefined;
+	return range[1] === UINT32_MAX && isReadAsBits(ir, analysis, index);
+}
+
+/** Whether everything that reads `value` applies ToInt32 to it, and so only sees its bits. */
+function isReadAsBits(ir: FamilyIr, analysis: Indices, value: number): boolean {
+	const { takerStart } = analysis.takers;
+	if (takerStart[value] !== takerStart[value + 1]) return false;
+	const { userStart, users } = analysis.uses;
+	for (let entry = userStart[value]!; entry < userStart[value + 1]!; entry++) {
+		const user = users[entry]!;
+		if (isInt32Operator(ir.op[user]!)) continue;
+		const store = expectedStore(ir, user);
+		if (store?.value !== value || !storesBits(store.kind)) return false;
+	}
+	return true;
+}
+
+/** Whether `op` converts its operands with ToInt32 or ToUint32. */
+export function isInt32Operator(op: number): boolean {
+	return isBitwise(op) || op === Op.BitNot;
 }
 
 /** Whether a result of `op` can only be speculated int32 when every input is. */
@@ -476,12 +513,15 @@ export const Hazard = {
 
 const INT32_MIN = -(2 ** 31);
 const INT32_MAX = 2 ** 31 - 1;
+const UINT32_MAX = 2 ** 32 - 1;
 
 export interface Int32Facts {
 	/** The `Hazard` bits of each speculated int32 operation. */
 	readonly hazards: Uint8Array;
 	/** Speculated int32 values that are never negative. */
 	readonly nonNegative: Uint8Array;
+	/** Speculated int32 values that hold the bits of a uint32, which may not fit. */
+	readonly wrapped: Uint8Array;
 }
 
 /**
@@ -515,6 +555,7 @@ export function analyzeInt32(
 	const count = ir.length;
 	const hazards = alloc.uint8(count);
 	const nonNegative = alloc.uint8(count);
+	const wrapped = alloc.uint8(count);
 	const constants: Array<number> = [];
 	const tracked: Array<number> = [];
 	for (let index = 0; index < count; index++) {
@@ -527,11 +568,11 @@ export function analyzeInt32(
 	}
 	const work = noWork();
 	work.visits = count;
-	work.bytes = hazards.byteLength + nonNegative.byteLength;
+	work.bytes = 3 * count;
 	// Constants keep their own bounds; anything else needs the analysis.
 	if (tracked.length === 0) {
 		analysis.record("ranges", work);
-		return { hazards, nonNegative };
+		return { hazards, nonNegative, wrapped };
 	}
 	const low = alloc.float64(count).fill(Infinity);
 	const high = alloc.float64(count).fill(-Infinity);
@@ -600,6 +641,18 @@ export function analyzeInt32(
 
 	let exactMin = 0;
 	let exactMax = 0;
+	const bits = new Map<number, boolean>();
+	/** `isReadAsBits`, which looks at the readers of a value once however often it is narrowed. */
+	const readAsBits = (index: number) => {
+		let known = bits.get(index);
+		if (known === undefined) bits.set(index, (known = isReadAsBits(ir, analysis, index)));
+		return known;
+	};
+	const wrap = (index: number) => {
+		wrapped[index] = 1;
+		exactMin = INT32_MIN;
+		exactMax = INT32_MAX;
+	};
 	/**
 	 * The exact bounds of operation `index` from its operands, before clamping, and the
 	 * hazards other than overflow. An operand without int32 values means the speculative
@@ -612,6 +665,7 @@ export function analyzeInt32(
 		exactMin = Infinity;
 		exactMax = -Infinity;
 		hazards[index] = 0;
+		wrapped[index] = 0;
 		if (op === Op.Phi) {
 			for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++) {
 				bounds(phiValues[entry]!, phiJumps[entry]!);
@@ -619,6 +673,12 @@ export function analyzeInt32(
 				exactMin = Math.min(exactMin, boundMin);
 				exactMax = Math.max(exactMax, boundMax);
 			}
+			return;
+		}
+		if (isRead(op)) {
+			[exactMin, exactMax] = expectedRange(ir, index)!;
+			// The pass that picks the values only takes such a read when its bits do.
+			if (exactMax > INT32_MAX) wrap(index);
 			return;
 		}
 		operandBounds(ir.a[index]!, index);
@@ -650,6 +710,7 @@ export function analyzeInt32(
 			bitwiseBounds(op, aMin, aMax, bMin, bMax);
 			exactMin = bitwiseMin;
 			exactMax = bitwiseMax;
+			if (exactMax > INT32_MAX && readAsBits(index)) wrap(index);
 			return;
 		}
 		const bZero = bMin <= 0 && bMax >= 0;
@@ -806,6 +867,10 @@ export function analyzeInt32(
 			const left = ir.a[base]!;
 			const right = ir.b[base]!;
 			links.push(base);
+			if (isRead(op)) {
+				steps = false;
+				break;
+			}
 			if (boundsAnyResult(op)) {
 				for (const operand of [left, right]) {
 					if (operand === phi || enters(operand, phi)) continue;
@@ -951,7 +1016,7 @@ export function analyzeInt32(
 	work.visits += list.visits;
 	work.bytes += list.bytes;
 	analysis.record("ranges", work);
-	return { hazards, nonNegative };
+	return { hazards, nonNegative, wrapped };
 }
 
 let bitwiseMin = 0;
@@ -1135,6 +1200,7 @@ function returnedKinds(ir: FamilyIr, call: number): number {
 export function speculatesResult(ir: FamilyIr, index: number): boolean {
 	const op = ir.op[index];
 	if (op === Op.MathCall) return true;
+	if (isRead(op!)) return expectedRange(ir, index) !== undefined;
 	if (!isGuardedCall(op!)) return false;
 	const callee = ir.callees[ir.a[index]!]!;
 	return callee.kind === "symbol" && callee.returns !== undefined;
@@ -1142,12 +1208,9 @@ export function speculatesResult(ir: FamilyIr, index: number): boolean {
 
 /** Whether any result of a family is a guess, so that its two kinds of types can differ. */
 export function guessesResults(ir: FamilyIr): boolean {
-	if (ir.op.includes(Op.MathCall)) return true;
-	return (
-		ir.callees.some(
-			(callee) => callee.kind === "symbol" && callee.returns !== undefined,
-		) && ir.op.some((_, index) => speculatesResult(ir, index))
-	);
+	for (let index = 0; index < ir.length; index++)
+		if (speculatesResult(ir, index)) return true;
+	return false;
 }
 
 const NO_TYPES = new Uint8Array();
@@ -1265,6 +1328,9 @@ export function typeOf(
 			return speculate ? NUMBER : ANY;
 		case Op.BuiltinCall:
 			return BUILTINS[ir.a[index]!]!.returns;
+		case Op.GetElement:
+		case Op.CallMethod:
+			return speculate && expectedRange(ir, index) !== undefined ? NUMBER : ANY;
 		case Op.Call:
 			return returnedKinds(ir, index);
 		case Op.Param:
@@ -1279,6 +1345,7 @@ export function typeOf(
 		case Op.GuardedCallMethod:
 			return speculate ? returnedKinds(ir, index) : ANY;
 		case Op.GetNamed:
+			if (speculate && expectedRange(ir, index) !== undefined) return NUMBER;
 			return ir.c[index] === 0 || (isGuardedCall(ir.op[ir.a[index]!]!) && !speculate)
 				? ANY
 				: ir.c[index]!;

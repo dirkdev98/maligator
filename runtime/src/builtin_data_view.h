@@ -103,6 +103,24 @@ typedef enum MalDataViewAccessor {
     MAL_DATA_VIEW_ACCESSOR_COUNT,
 } MalDataViewAccessor;
 
+/** The accessors that generated code recognizes by their callback, and performs itself. */
+MalValue mal_dv_get_int8(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee);
+MalValue mal_dv_get_uint8(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee);
+MalValue mal_dv_get_int16(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee);
+MalValue mal_dv_get_uint16(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee);
+MalValue mal_dv_get_int32(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee);
+MalValue mal_dv_get_uint32(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee);
+MalValue mal_dv_get_float32(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee);
+MalValue mal_dv_get_float64(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee);
+MalValue mal_dv_set_int8(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee);
+MalValue mal_dv_set_uint8(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee);
+MalValue mal_dv_set_int16(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee);
+MalValue mal_dv_set_uint16(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee);
+MalValue mal_dv_set_int32(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee);
+MalValue mal_dv_set_uint32(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee);
+MalValue mal_dv_set_float32(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee);
+MalValue mal_dv_set_float64(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee);
+
 /** Each accessor's callback, which identifies a loaded method as the primordial one. */
 extern const MalNativeFunctionCallback mal_data_view_accessor_callbacks[MAL_DATA_VIEW_ACCESSOR_COUNT];
 

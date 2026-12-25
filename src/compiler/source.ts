@@ -10868,19 +10868,40 @@ class FamilyLowering {
 	#dynamicObject(node: ESTree.ObjectExpression, home?: string): number {
 		const builder = this.builder;
 		const position = node.start ?? 0;
-		const object = builder.emit(
-			Op.Object,
-			position,
-			builder.literal([]),
-			builder.operandList([]),
-			0,
-		);
+		const [first] = node.properties;
+		let started: number;
+		let object: number;
+		if (first?.type === "SpreadElement") {
+			started = 1;
+			const more = node.properties.filter(({ type }) => type === "Property").length;
+			object = this.#runtime("cloneObject", first.start ?? position, [
+				this.#expression(first.argument),
+				builder.number(Math.min(more, MAX_RESERVED_FIELDS), position),
+			]);
+		} else {
+			const properties: Array<LiteralProperty> = [];
+			const values: Array<number> = [];
+			for (const property of node.properties) {
+				if (property.type !== "Property" || !isPlainProperty(property)) break;
+				const name = this.#propertyName(property.key)!;
+				values.push(this.#expression(property.value, name));
+				properties.push({ kind: "data", name });
+			}
+			started = values.length;
+			object = builder.emit(
+				Op.Object,
+				position,
+				builder.literal(properties),
+				builder.operandList(values),
+				values.length,
+			);
+		}
 		if (home !== undefined) {
 			this.#enterScope();
 			this.#declare(home, "const");
 			this.#initialize(home, object);
 		}
-		for (const property of node.properties) {
+		for (const property of node.properties.slice(started)) {
 			const at = property.start ?? position;
 			if (property.type === "SpreadElement") {
 				this.#runtime("objectSpread", at, [object, this.#expression(property.argument)]);
@@ -10970,6 +10991,32 @@ function readsInvocation(node: ESTree.Node): boolean {
 		return undefined;
 	});
 	return reads;
+}
+
+/** The fields that `cloneObject` can leave room for, which it takes as a byte. */
+const MAX_RESERVED_FIELDS = 255;
+
+/** Whether an object literal defines a data property under a name that is known here. */
+function isPlainProperty(
+	property: ESTree.Property,
+): property is ESTree.Property & { value: ESTree.Expression } {
+	const { key, value } = property;
+	if (property.computed || property.method || property.kind !== "init") return false;
+	if (
+		value.type === "AssignmentPattern" ||
+		value.type === "ArrayPattern" ||
+		value.type === "ObjectPattern" ||
+		value.type === "RestElement"
+	)
+		return false;
+	if (key.type === "Identifier") return property.shorthand || key.name !== "__proto__";
+	return (
+		key.type === "Literal" &&
+		typeof key.value === "string" &&
+		key.value !== "__proto__" &&
+		!isArrayIndex(key.value) &&
+		key.value.isWellFormed()
+	);
 }
 
 /** Whether evaluating `node` makes a function or class that takes its name from where it goes. */

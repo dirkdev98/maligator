@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 105;
+export const PACK_ABI_VERSION = 106;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -45,6 +45,7 @@ export const HELPERS = {
 	setElementSloppy: "_mal_poc_set_element_sloppy",
 	propertyKey: "_mal_poc_property_key",
 	object: "_mal_poc_object_new",
+	define: "_mal_poc_define",
 	callMethod: "_mal_poc_call_method",
 	regexpExecCall: "_mal_poc_regexp_exec_call",
 	regexpTestCall: "_mal_poc_regexp_test_call",
@@ -96,9 +97,30 @@ export const MATH_CALLBACKS = {
 	trunc: "_mal_builtin_math_trunc",
 } as const;
 
+/** The callbacks of the `DataView` accessors that generated code performs itself. */
+export const DATA_VIEW_CALLBACKS = {
+	getInt8: "_mal_dv_get_int8",
+	getUint8: "_mal_dv_get_uint8",
+	getInt16: "_mal_dv_get_int16",
+	getUint16: "_mal_dv_get_uint16",
+	getInt32: "_mal_dv_get_int32",
+	getUint32: "_mal_dv_get_uint32",
+	getFloat32: "_mal_dv_get_float32",
+	getFloat64: "_mal_dv_get_float64",
+	setInt8: "_mal_dv_set_int8",
+	setUint8: "_mal_dv_set_uint8",
+	setInt16: "_mal_dv_set_int16",
+	setUint16: "_mal_dv_set_uint16",
+	setInt32: "_mal_dv_set_int32",
+	setUint32: "_mal_dv_set_uint32",
+	setFloat32: "_mal_dv_set_float32",
+	setFloat64: "_mal_dv_set_float64",
+} as const;
+
 export const HELPER_SYMBOLS: ReadonlySet<string> = new Set([
 	...Object.values(HELPERS),
 	...Object.values(MATH_CALLBACKS),
+	...Object.values(DATA_VIEW_CALLBACKS),
 ]);
 
 /** `MalPocBinaryOp`: the operator `mal_poc_binary` applies. */
@@ -280,6 +302,7 @@ export const HeapType = {
 	nativeFunction: 7,
 	array: 9,
 	typedArray: 16,
+	dataView: 17,
 	proxy: 22,
 } as const;
 export const RealmHeapType = {
@@ -288,6 +311,7 @@ export const RealmHeapType = {
 	nativeFunction: 8,
 	array: 10,
 	typedArray: 17,
+	dataView: 18,
 	proxy: 23,
 } as const;
 /** Whether a Proxy has a [[Call]] internal method, a byte that never changes. */
@@ -327,6 +351,8 @@ export const OBJECT_COMPACT_FIELDS_OFFSET = 24;
  */
 export const OBJECT_STORAGE_OFFSET = 16;
 export const STORAGE_FIELDS_OFFSET = 8;
+/** The table of the properties that aren't in the shape, or null. */
+export const STORAGE_OVERFLOW_OFFSET = 16;
 /** `MalString`'s u32 length in UTF-16 code units, where a `MalBigInt` has its sign. */
 export const STRING_LENGTH_OFFSET = 4;
 /**
@@ -365,6 +391,7 @@ export const CACHE_WATCHED_EPOCH_OFFSET = 32;
 export const CACHE_POLY_COUNT_OFFSET = 66;
 export const CACHE_RECEIVER_TYPE_OFFSET = 68;
 export const CACHE_MODE_INHERITED_VALUE = 1;
+export const CACHE_MODE_TYPED_ARRAY_LENGTH = 10;
 export const CACHE_MODE_WATCHED_VALUE = 15;
 export const VM_WATCHED_METHODS_EPOCH_OFFSET = 110_600;
 /**
@@ -410,6 +437,15 @@ export const TYPED_ARRAY_LENGTH_OFFSET = 56;
 export const TYPED_ARRAY_FIXED_BOUNDS_OFFSET = 62;
 export const ARRAY_BUFFER_SHARED_MEMORY_OFFSET = 24;
 export const ARRAY_BUFFER_DATA_OFFSET = 32;
+/**
+ * Four flag bytes that are all zero for a buffer whose memory stays as it is: it can't
+ * resize, isn't shared or immutable, and is still attached.
+ */
+export const ARRAY_BUFFER_STATE_OFFSET = 52;
+/** `MalDataViewObject`. A view over a buffer that can't resize has a fixed extent. */
+export const DATA_VIEW_BUFFER_OFFSET = 24;
+export const DATA_VIEW_BYTE_OFFSET = 32;
+export const DATA_VIEW_LENGTH_OFFSET = 36;
 
 /** `MalTypedArrayKind` discriminants used by native integer-indexed accesses. */
 export const TypedArrayKind = {

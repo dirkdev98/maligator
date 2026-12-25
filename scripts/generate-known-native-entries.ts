@@ -31,7 +31,7 @@ function readSource(file: string): Source {
 	};
 	for (const match of text.matchAll(/(?:static\s+)?MalValue\s+(\w+)\s*\(/g))
 		define(functions, match[1]!, match.index);
-	for (const match of text.matchAll(/^[A-Z][A-Z_0-9]+\(\s*(\w+)\s*[,)]/gm))
+	for (const match of text.matchAll(/^(?:static\s+)?[A-Z][A-Z_0-9]+\(\s*(\w+)\s*[,)]/gm))
 		define(macroArguments, match[1]!, match.index);
 	for (const macro of text.matchAll(
 		/^#define\s+(\w+)\(([^)]*)\)(?:[^\n]*\\\n)*[^\n]*/gm,
@@ -40,7 +40,7 @@ function readSource(file: string): Source {
 		if (template === undefined) continue;
 		const parameters = macro[2]!.split(",").map((parameter) => parameter.trim());
 		for (const invocation of text.matchAll(
-			new RegExp(`^${macro[1]}\\(([^\\n]*)`, "gm"),
+			new RegExp(`^(?:static\\s+)?${macro[1]}\\(([^\\n]*)`, "gm"),
 		)) {
 			const values = invocation[1]!
 				.split(",")

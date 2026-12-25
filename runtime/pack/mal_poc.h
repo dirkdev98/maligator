@@ -155,6 +155,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_OBJECT_COMPACT_FIELDS_OFFSET 24
 #define MAL_POC_OBJECT_STORAGE_OFFSET 16
 #define MAL_POC_STORAGE_FIELDS_OFFSET 8
+#define MAL_POC_STORAGE_OVERFLOW_OFFSET 16
 #define MAL_POC_STRING_LENGTH_OFFSET 4
 #define MAL_POC_STRING_FLAGS_OFFSET 8
 #define MAL_POC_STRING_STORAGE_SHIFT 57
@@ -190,6 +191,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 
 /* Fixed typed-array view and backing fields used by native integer-indexed access. */
 #define MAL_POC_HEAP_TYPE_TYPED_ARRAY 16
+#define MAL_POC_HEAP_TYPE_DATA_VIEW 17
 #define MAL_POC_HEAP_TYPE_PROXY 22
 #define MAL_POC_PROXY_CALLABLE_OFFSET 40
 #define MAL_POC_TYPED_ARRAY_BUFFER_OFFSET 40
@@ -199,6 +201,11 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_TYPED_ARRAY_FIXED_BOUNDS_OFFSET 62
 #define MAL_POC_ARRAY_BUFFER_SHARED_MEMORY_OFFSET 24
 #define MAL_POC_ARRAY_BUFFER_DATA_OFFSET 32
+/* The four flag bytes from `resizable` on. */
+#define MAL_POC_ARRAY_BUFFER_STATE_OFFSET 52
+#define MAL_POC_DATA_VIEW_BUFFER_OFFSET 24
+#define MAL_POC_DATA_VIEW_BYTE_OFFSET 32
+#define MAL_POC_DATA_VIEW_LENGTH_OFFSET 36
 #define MAL_POC_TA_INT8 0
 #define MAL_POC_TA_UINT8 1
 #define MAL_POC_TA_UINT8_CLAMPED 2
@@ -224,6 +231,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_CACHE_POLY_COUNT_OFFSET 66
 #define MAL_POC_CACHE_RECEIVER_TYPE_OFFSET 68
 #define MAL_POC_CACHE_MODE_INHERITED_VALUE 1
+#define MAL_POC_CACHE_MODE_TYPED_ARRAY_LENGTH 10
 #define MAL_POC_CACHE_MODE_WATCHED_VALUE 15
 #define MAL_POC_VM_WATCHED_METHODS_EPOCH_OFFSET 110600
 #define MAL_POC_CACHE_MODE_TRANSITION 8
@@ -705,6 +713,7 @@ typedef enum MalPocRuntimeFunction {
     /* Steps the record past a value nobody reads: MAL_POC_EMPTY once its iterator is done, else undefined. */
     MAL_POC_RUNTIME_ITERATOR_SKIP,
     MAL_POC_RUNTIME_COUNTED_CALL,
+    MAL_POC_RUNTIME_CLONE_OBJECT,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
 
@@ -1000,6 +1009,8 @@ MalValue mal_poc_get_element(MalVm *vm, MalValue object, MalValue key, MalPocSit
 MalValue mal_poc_get_registered_element(MalVm *vm, MalValue object, MalValue key, MalPocSite *site);
 /** `object[key] = value` in strict code. */
 void mal_poc_set_element(MalVm *vm, MalValue object, MalValue key, MalValue value);
+/** Defines plain data under a key that is the same string each time `site` is used. */
+MalValue mal_poc_define(MalVm *vm, MalValue object, MalValue key, MalValue value, MalPocSite *site);
 void mal_poc_set_element_sloppy(MalVm *vm, MalValue object, MalValue key, MalValue value);
 /**
  * Throws for a null or undefined object, then returns ToPropertyKey(key), so a

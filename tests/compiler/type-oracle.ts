@@ -1,6 +1,7 @@
 import { dominates, dominatorTree } from "../../src/compiler/dominators.ts";
 import {
 	blockOf,
+	forEachValueOperand,
 	indexPhis,
 	indexPredecessors,
 	isBitwise,
@@ -17,6 +18,7 @@ import {
 	typeOf,
 } from "../../src/compiler/types.ts";
 import type { Int32Facts } from "../../src/compiler/types.ts";
+import { expectedRange, expectedStore, storesBits } from "../../src/compiler/views.ts";
 
 /**
  * The types of `ir` by evaluating every operation in turn until a whole round changes
@@ -52,6 +54,18 @@ export function solvedTypes(ir: FamilyIr, speculate = false): Uint8Array {
 	return types;
 }
 
+/** Per value: whether every operation that uses it applies ToInt32 to it. */
+function readAsBits(ir: FamilyIr): ReadonlyArray<boolean> {
+	const bits = Array.from(ir.op, () => true);
+	for (const [user, op] of ir.op.entries())
+		forEachValueOperand(ir, user, (value) => {
+			const store = expectedStore(ir, user);
+			const stored = store?.value === value && storesBits(store.kind);
+			if (!isBitwise(op) && op !== Op.BitNot && !stored) bits[value] = false;
+		});
+	return bits;
+}
+
 /**
  * The values `inferInt32` may speculate on, by removing values with another input until a
  * whole round removes none. `inferInt32` promises the same set while it follows only what
@@ -75,7 +89,11 @@ export function solvedInt32(ir: FamilyIr): Uint8Array {
 				return [];
 		}
 	};
+	const bits = readAsBits(ir);
 	const int32 = Uint8Array.from(ir.op, (op, index) => {
+		const range = expectedRange(ir, index);
+		if (range !== undefined)
+			return range[1] <= INT32[1] || (range[1] === UINT32_MAX && bits[index]) ? 1 : 0;
 		if (op === Op.Number)
 			return Object.is(ir.constants[ir.a[index]!]! | 0, ir.constants[ir.a[index]!]!)
 				? 1
@@ -96,6 +114,7 @@ export function solvedInt32(ir: FamilyIr): Uint8Array {
 
 type Bounds = readonly [low: number, high: number];
 const INT32: Bounds = [-(2 ** 31), 2 ** 31 - 1];
+const UINT32_MAX = 2 ** 32 - 1;
 const NOTHING: Bounds = [Infinity, -Infinity];
 
 function hull(bounds: ReadonlyArray<Bounds>): Bounds {
@@ -156,6 +175,8 @@ export function solvedRanges(ir: FamilyIr, int32: Uint8Array): Int32Facts {
 	const block = blockOf(ir);
 	const tree = dominatorTree(ir);
 	const known: Array<Bounds> = Array.from(ir.op, () => NOTHING);
+	const bits = readAsBits(ir);
+	const isWrapped = (index: number, [, high]: Bounds) => high > INT32[1] && bits[index]!;
 	const facts: Array<{
 		value: number;
 		block: number;
@@ -224,6 +245,8 @@ export function solvedRanges(ir: FamilyIr, int32: Uint8Array): Int32Facts {
 			);
 			return result(hull([NOTHING, ...entries]));
 		}
+		const range = expectedRange(ir, index);
+		if (range !== undefined) return result(isWrapped(index, range) ? INT32 : range);
 		const left = read(ir.a[index]!, index);
 		if (left === NOTHING) return result(NOTHING);
 		const zero = ([low, high]: Bounds) => low <= 0 && high >= 0;
@@ -233,7 +256,10 @@ export function solvedRanges(ir: FamilyIr, int32: Uint8Array): Int32Facts {
 		if (op === Op.BitNot) return result([-left[1] - 1, -left[0] - 1]);
 		const right = read(ir.b[index]!, index);
 		if (right === NOTHING) return result(NOTHING);
-		if (isBitwise(op)) return result(bitwise(op, left, right));
+		if (isBitwise(op)) {
+			const bounds = bitwise(op, left, right);
+			return result(isWrapped(index, bounds) ? INT32 : bounds);
+		}
 		switch (op) {
 			case Op.Add:
 				return result([left[0] + right[0], left[1] + right[1]]);
@@ -290,5 +316,15 @@ export function solvedRanges(ir: FamilyIr, int32: Uint8Array): Int32Facts {
 		nonNegative: Uint8Array.from(ir.op, (_, index) =>
 			int32[index] === 1 && known[index]![0] >= 0 ? 1 : 0,
 		),
+		wrapped: Uint8Array.from(ir.op, (_, index) => {
+			if (int32[index] === 0 || !bits[index]) return 0;
+			const range = expectedRange(ir, index);
+			if (range !== undefined) return range[1] > INT32[1] ? 1 : 0;
+			if (ir.op[index] !== Op.ShiftRightUnsigned) return 0;
+			const left = read(ir.a[index]!, index);
+			const right = read(ir.b[index]!, index);
+			if (left === NOTHING || right === NOTHING) return 0;
+			return bitwise(Op.ShiftRightUnsigned, left, right)[1] > INT32[1] ? 1 : 0;
+		}),
 	};
 }

@@ -1552,6 +1552,158 @@ ${asking(
 	},
 ];
 
+const binaryData: ReadonlyArray<PathRow> = [
+	...["Uint8ClampedArray", "Int16Array", "Uint32Array", "Float32Array"].map(
+		(kind): PathRow => ({
+			name: `${kind} elements and length over fixed, resizable and detached memory`,
+			source: `
+function probe(n, cut, buffer, change) {
+  const view = new ${kind}(buffer);
+  let total = 0, mixed = 0;
+  for (let i = 0; i < n; i++) {
+    if (i === cut) change(buffer);
+    const at = i & 3;
+    view[at] = i * 40_000_000 - 700.5;
+    const element = view[at];
+    mixed = (mixed ^ element) + (element >>> 3) | 0;
+    total += (element ?? 1) + view.length;
+  }
+  return [total, mixed];
+}
+export function run(mode, n) {
+  const options = mode === "miss" ? { maxByteLength: 64 } : {};
+  return probe(n, mode === "change" ? n / 2 : -1, new ArrayBuffer(32, options), (buffer) => buffer.transfer());
+}`,
+			runs: [
+				{
+					mode: "hit",
+					calls: { getElement: noSlowPath, setElement: noSlowPath, getNamed: noSlowPath },
+				},
+				{ mode: "miss", calls: { getElement: everyTime, setElement: everyTime } },
+				{ mode: "change", calls: { getElement: afterChange, setElement: afterChange } },
+			],
+		}),
+	),
+	...[
+		{ kind: "Int16", order: ", true" },
+		{ kind: "Uint32", order: ", (i & 1) === 0" },
+		{ kind: "Float32", order: ", false" },
+		{ kind: "Float64", order: "" },
+	].map(({ kind, order }): PathRow => ({
+		name: `DataView ${kind} access${order} in range, past the end and after shadowing`,
+		source: `
+function probe(n, cut, view, end, change) {
+  let total = 0, rejected = 0;
+  for (let i = 0; i < n; i++) {
+    if (i === cut) change(view);
+    const at = end + (i & 7);
+    try {
+      view.set${kind}(at, i * 40_000_000 - 700.5${order});
+      total += view.get${kind}(at${order});
+    } catch (error) { if (error instanceof RangeError) rejected++; }
+  }
+  return [total, rejected];
+}
+export function run(mode, n) {
+  const view = new DataView(new ArrayBuffer(24), 3, 20);
+  return probe(n, mode === "change" ? n / 2 : -1, view, { miss: 20, edge: 13 }[mode] ?? 1,
+    (target) => { target.get${kind} = target.getInt8; });
+}`,
+		runs: [
+			{ mode: "hit", calls: { callMethod: noSlowPath, getNamed: noSlowPath } },
+			{ mode: "miss", calls: { callMethod: everyTime } },
+			{ mode: "edge", calls: { callMethod: [1, 2 * iterations] } },
+			{ mode: "change", calls: { callMethod: afterChange } },
+		],
+	})),
+	{
+		name: "a uint32 element that an unexpected setter gets as a Number",
+		source: `
+function probe(n, sink) {
+  const words = new Uint32Array([4_000_000_000]);
+  let count = 2_147_483_640;
+  for (let i = 0; i < n; i++) {
+    const word = words[0];
+    count += 1;
+    sink.setUint32(i, word);
+  }
+  return [count, sink.sum];
+}
+export function run(mode, n) {
+  const sink = { sum: 0, setUint32(at, value) { this.sum += value; } };
+  return probe(n, sink);
+}`,
+		runs: [{ mode: "overflow", calls: { getElement: noSlowPath } }],
+	},
+];
+
+const copies: ReadonlyArray<PathRow> = [
+	{
+		name: "fields after an object spread of one shape and of a dictionary",
+		source: `
+function probe(n, cut, plain, other) {
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    const copy = { ...(i < cut ? plain : other), kind: i, last: 1 };
+    total += copy.kind + copy.last + copy.first + Object.keys(copy).length;
+  }
+  return total;
+}
+export function run(mode, n) {
+  const plain = { first: 1, kind: "old" };
+  const other = Object.fromEntries(Array.from({ length: 300 }, (_, i) => ["key" + i, i]));
+  other.first = 2;
+  return probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : n, plain, other);
+}`,
+		runs: ["hit", "miss", "change"].map((mode) => ({
+			mode,
+			calls: { "runtime.literalDefine": [0, 0] },
+		})),
+	},
+	...[
+		{ pattern: "[first, second]", counter: "destructure" as const },
+		{ pattern: "[first, , second]", counter: "destructureSkipping" as const },
+	].map(({ pattern, counter }): PathRow => ({
+		name: `array pattern ${pattern} over an Array and over a Set`,
+		source: `
+function probe(n, cut, list, other) {
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    const ${pattern} = i < cut ? list : other;
+    total += first * 2 + second;
+  }
+  return total;
+}
+export function run(mode, n) {
+  return probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : n, [3, 4, 5], new Set([6, 7, 8]));
+}`,
+		runs: guarded(counter),
+	})),
+	{
+		name: "array pattern over a hole, a short Array and a replaced protocol",
+		source: `
+function probe(n, input) {
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    const [first, second = 40] = input;
+    total += first + second;
+  }
+  return total;
+}
+export function run(mode, n) {
+  if (mode === "short") return probe(n, [1]);
+  if (mode === "hole") return probe(n, [1, , 3]);
+  const list = [1, 2];
+  list[Symbol.iterator] = function* () { yield 5; yield 6; };
+  return probe(n, list);
+}`,
+		runs: ["short", "hole", "protocol"].map((mode) => ({
+			mode,
+			calls: { destructure: everyTime },
+		})),
+	},
+];
+
 const rows = [
 	...kinds,
 	...literals,
@@ -1568,6 +1720,8 @@ const rows = [
 	...calls,
 	...stackPaths,
 	...prototypePaths,
+	...binaryData,
+	...copies,
 ];
 function execute(command: string, args: ReadonlyArray<string>, env?: NodeJS.ProcessEnv) {
 	const { error, status, stdout, stderr } = spawnSync(command, args, {

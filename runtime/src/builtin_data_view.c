@@ -531,12 +531,12 @@ static MalValue mal_data_view_set(MalVm *vm, MalValue this_value, const MalValue
 }
 
 #define MAL_DV_GET(fn_name, type_value) \
-    static MalValue fn_name(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) { \
+    MalValue fn_name(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) { \
         (void) new_target; \
         return mal_data_view_get(vm, this_value, args, arg_count, type_value); \
     }
 #define MAL_DV_SET(fn_name, type_value) \
-    static MalValue fn_name(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) { \
+    MalValue fn_name(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) { \
         (void) new_target; \
         return mal_data_view_set(vm, this_value, args, arg_count, type_value); \
     }
@@ -547,18 +547,18 @@ MAL_DV_GET(mal_dv_get_int16, DV_INT16)
 MAL_DV_GET(mal_dv_get_uint16, DV_UINT16)
 MAL_DV_GET(mal_dv_get_int32, DV_INT32)
 MAL_DV_GET(mal_dv_get_uint32, DV_UINT32)
-MAL_DV_GET(mal_dv_get_float16, DV_FLOAT16)
+static MAL_DV_GET(mal_dv_get_float16, DV_FLOAT16)
 MAL_DV_GET(mal_dv_get_float32, DV_FLOAT32)
 MAL_DV_GET(mal_dv_get_float64, DV_FLOAT64)
-MAL_DV_GET(mal_dv_get_bigint64, DV_BIGINT64)
-MAL_DV_GET(mal_dv_get_biguint64, DV_BIGUINT64)
+static MAL_DV_GET(mal_dv_get_bigint64, DV_BIGINT64)
+static MAL_DV_GET(mal_dv_get_biguint64, DV_BIGUINT64)
 MAL_DV_SET(mal_dv_set_int8, DV_INT8)
 MAL_DV_SET(mal_dv_set_uint8, DV_UINT8)
 MAL_DV_SET(mal_dv_set_int16, DV_INT16)
 MAL_DV_SET(mal_dv_set_uint16, DV_UINT16)
 MAL_DV_SET(mal_dv_set_int32, DV_INT32)
 MAL_DV_SET(mal_dv_set_uint32, DV_UINT32)
-MAL_DV_SET(mal_dv_set_float16, DV_FLOAT16)
+static MAL_DV_SET(mal_dv_set_float16, DV_FLOAT16)
 MAL_DV_SET(mal_dv_set_float32, DV_FLOAT32)
 MAL_DV_SET(mal_dv_set_float64, DV_FLOAT64)
 
@@ -580,8 +580,8 @@ const MalNativeFunctionCallback mal_data_view_accessor_callbacks[MAL_DATA_VIEW_A
     [MAL_DATA_VIEW_SET_FLOAT32] = mal_dv_set_float32,
     [MAL_DATA_VIEW_SET_FLOAT64] = mal_dv_set_float64,
 };
-MAL_DV_SET(mal_dv_set_bigint64, DV_BIGINT64)
-MAL_DV_SET(mal_dv_set_biguint64, DV_BIGUINT64)
+static MAL_DV_SET(mal_dv_set_bigint64, DV_BIGINT64)
+static MAL_DV_SET(mal_dv_set_biguint64, DV_BIGUINT64)
 
 static MalValue mal_dv_get_buffer(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) args;

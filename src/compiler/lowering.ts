@@ -7,6 +7,7 @@ import {
 	CACHE_RECEIVER_TYPE_OFFSET,
 	CACHE_MODE_INHERITED_VALUE,
 	CACHE_MODE_WATCHED_VALUE,
+	CACHE_MODE_TYPED_ARRAY_LENGTH,
 	VM_WATCHED_METHODS_EPOCH_OFFSET,
 	VM_ARRAY_PROTOTYPE_OFFSET,
 	VM_ARRAY_PUSH_OFFSET,
@@ -19,6 +20,7 @@ import {
 	ARRAY_CAPACITY_OFFSET,
 	OBJECT_EXTENSIBLE_FLAG,
 	OBJECT_EXTERNAL_STORAGE,
+	STORAGE_OVERFLOW_OFFSET,
 	MATH_CALLBACKS,
 	FUNCTION_ENVIRONMENT_OFFSET,
 	FUNCTION_INDEX_OFFSET,
@@ -29,6 +31,10 @@ import {
 	ARRAY_CONFIGURABLE_FLAG,
 	ARRAY_SHIFTED_FLAG,
 	ARRAY_BUFFER_DATA_OFFSET,
+	ARRAY_BUFFER_STATE_OFFSET,
+	DATA_VIEW_BUFFER_OFFSET,
+	DATA_VIEW_BYTE_OFFSET,
+	DATA_VIEW_LENGTH_OFFSET,
 	AwaitWord,
 	ARRAY_BUFFER_SHARED_MEMORY_OFFSET,
 	ARRAY_DENSE_COUNT_OFFSET,
@@ -163,7 +169,6 @@ import {
 	GlobalWrite,
 	guardedPrefix,
 	isBinary,
-	isBitwise,
 	isComparison,
 	isGuardedCall,
 	isModuleBinding,
@@ -186,7 +191,15 @@ import type {
 import { liveAfter, liveness, RegClass } from "./liveness.ts";
 import type { Liveness } from "./liveness.ts";
 import { BranchRange } from "./machine.ts";
-import type { Double, DoubleRelation, General, Label, Relation } from "./machine.ts";
+import type {
+	Double,
+	DoubleRelation,
+	General,
+	IntegerKind,
+	Label,
+	Relation,
+	Shift,
+} from "./machine.ts";
 import { encodePositions } from "./positions.ts";
 import {
 	allocate,
@@ -199,16 +212,28 @@ import {
 import type { AllocationMode, RegisterFile } from "./regalloc.ts";
 import { RUNTIME, runtime } from "./runtime-operations.ts";
 import type { Allocator } from "./scratch.ts";
-import { layoutSites } from "./sites.ts";
+import { definesConstantName, layoutSites } from "./sites.ts";
 import type { MachineFunction, Target } from "./target.ts";
 import {
 	analyzeInt32,
 	Hazard,
 	inferInt32,
 	guessesResults,
+	isInt32Operator,
 	speculatesResult,
 } from "./types.ts";
 import { NULLISH, PRIMITIVE, Type, TYPEOF_ANSWERS } from "./value-types.ts";
+import {
+	dataViewAccess,
+	elementBytes,
+	expectedElement,
+	expectedRange,
+	expectedStore,
+	expectedView,
+	isDataViewMethod,
+	readsViewLength,
+} from "./views.ts";
+import type { DataViewAccess } from "./views.ts";
 
 /**
  * Lowers one family to the code of any machine, for the runtime's `MalCompiledFunction`
@@ -282,6 +307,8 @@ const MAX_FRAME = 4095 * 4096;
  * its probes walk down toward the guard page.
  */
 const UNCHECKED_FRAME = 64 * 1024;
+/** The longest array pattern whose elements an Array hands over without a call. */
+const MAX_INLINE_PATTERN = 8;
 /** From how many sites on a function's code out of line shares a body. */
 const SHARED_SITES = 4;
 const LOAD_PRIVATE = runtime("loadPrivate");
@@ -302,6 +329,27 @@ const BOXED = 0;
 const DOUBLE = 1;
 /** An int32 in the low half of a general register or slot; the high half is unspecified. */
 const INT32 = 2;
+
+const SHIFTS: Readonly<Record<number, Shift | undefined>> = {
+	[Op.ShiftLeft]: "left",
+	[Op.ShiftRight]: "right",
+	[Op.ShiftRightUnsigned]: "rightUnsigned",
+};
+
+const INT32_MAX = 2 ** 31 - 1;
+
+/** How to load the elements of each integer `TypedArrayKind`. */
+const INTEGER_KINDS: ReadonlyArray<IntegerKind | undefined> = (() => {
+	const kinds: Array<IntegerKind | undefined> = [];
+	kinds[TypedArrayKind.int8] = "i8";
+	kinds[TypedArrayKind.uint8] = "u8";
+	kinds[TypedArrayKind.clamped] = "u8";
+	kinds[TypedArrayKind.int16] = "i16";
+	kinds[TypedArrayKind.uint16] = "u16";
+	kinds[TypedArrayKind.int32] = "i32";
+	kinds[TypedArrayKind.uint32] = "i32";
+	return kinds;
+})();
 
 const BINARY_CODES: Readonly<Record<number, number>> = {
 	[Op.Add]: BinaryCode.add,
@@ -380,15 +428,12 @@ interface Plan {
 	readonly hazards: Uint8Array;
 	/** Int32 values that are never negative. */
 	readonly nonNegative: Uint8Array;
+	/** `Int32Facts.wrapped`, or all zero. */
+	readonly wrapped: Uint8Array;
 	/** `INT32` for a speculated int32, `DOUBLE` for an unboxed Number, else `BOXED`. */
 	readonly rep: Uint8Array;
 	/** Per value: a general register, `DOUBLE_BASE` + a double register, or a sentinel. */
 	readonly location: Int16Array;
-}
-
-/** `&`, `|`, `^`, the shifts and `~`, which apply ToInt32 to Number operands. */
-function isInt32Operator(op: number): boolean {
-	return isBitwise(op) || op === Op.BitNot;
 }
 
 /**
@@ -561,6 +606,10 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 			else privateReads.push([index]);
 		}
 	}
+	for (let index = 0; index < ir.length; index++) {
+		const store = expectedStore(ir, index);
+		if (store !== undefined) numericUse[store.value] = 1;
+	}
 	// An entry takes and gives its Numbers unboxed.
 	const unboxes =
 		ir.signature !== undefined ||
@@ -637,7 +686,13 @@ function planVersions(
 	const { analysis } = body;
 	const types = analysis.speculativeTypes;
 	const int32 = inferInt32(ir, analysis, optional, alloc);
-	const { hazards, nonNegative } = analyzeInt32(ir, analysis, int32, optional, alloc);
+	const { hazards, nonNegative, wrapped } = analyzeInt32(
+		ir,
+		analysis,
+		int32,
+		optional,
+		alloc,
+	);
 	// A bitwise operator's helper returns a BigInt for an operand whose ToNumeric is
 	// one, which only an object or a BigInt can produce; `>>>` throws for it instead.
 	const mayBeBigInt = (value: number) =>
@@ -695,6 +750,7 @@ function planVersions(
 		int32,
 		hazards,
 		nonNegative,
+		wrapped,
 		rep: firstRep,
 		location: allocation.location,
 	};
@@ -711,6 +767,7 @@ function planVersions(
 			int32: none,
 			hazards: none,
 			nonNegative: none,
+			wrapped: none,
 			rep: doublesRep,
 			location,
 		};
@@ -740,6 +797,7 @@ function planVersions(
 			int32: none,
 			hazards: none,
 			nonNegative: none,
+			wrapped: none,
 			rep,
 			location: own.location,
 		};
@@ -766,7 +824,13 @@ function mayCallAt(
 	const b = ir.b[index]!;
 	if (isInt32Operator(ir.op[index]!))
 		return !int32OperandsInline(ir, index, types, int32);
-	// An int32 operation's exits compute their result inline.
+	switch (ir.op[index]) {
+		case Op.GetElement:
+		case Op.GetNamed:
+		case Op.CallMethod:
+			return true;
+	}
+	// The exits of the other int32 operations compute their result inline.
 	if (int32[index] === 1) return false;
 	switch (ir.op[index]) {
 		case Op.Phi:
@@ -1607,6 +1671,18 @@ function encode<Relocation>(
 		asm.loadFrame(temp, slot(value));
 		return temp;
 	};
+	const intToDouble = (to: Double, value: number, from: General) => {
+		if (current.wrapped[value] === 1) asm.uint32ToDouble(to, from);
+		else asm.int32ToDouble(to, from);
+	};
+	/** `to` = the box of an `INT32` value held in `from`. Clobbers TAG, and D3 for the bits of a uint32. */
+	const boxInt = (to: General, value: number, from: General) => {
+		if (current.wrapped[value] !== 1) asm.boxInt32(to, from);
+		else {
+			asm.uint32ToDouble(D3, from);
+			asm.box(to, D3);
+		}
+	};
 	/** The register holding the boxed value, `temp` when it is not already in one. */
 	const readBoxed = (value: number, temp: General): General => {
 		if (isConstant(ir.op[value]!)) {
@@ -1620,7 +1696,7 @@ function encode<Relocation>(
 			return temp;
 		}
 		if (current.rep[value] === INT32) {
-			asm.boxInt32(temp, readInt(value, temp));
+			boxInt(temp, value, readInt(value, temp));
 			return temp;
 		}
 		let from: Double;
@@ -1645,7 +1721,7 @@ function encode<Relocation>(
 			return temp;
 		}
 		if (current.rep[value] === INT32) {
-			asm.int32ToDouble(temp, readInt(value, general));
+			intToDouble(temp, value, readInt(value, general));
 			return temp;
 		}
 		asm.unbox(temp, readBoxed(value, general));
@@ -2718,6 +2794,34 @@ function encode<Relocation>(
 		return temp;
 	};
 
+	const bitwise = (op: number, to: General, left: General, right: General) => {
+		switch (op) {
+			case Op.BitAnd:
+				asm.and32(to, left, right);
+				return;
+			case Op.BitOr:
+				asm.or32(to, left, right);
+				return;
+			case Op.BitXor:
+				asm.xor32(to, left, right);
+				return;
+			default:
+				asm.shift32(SHIFTS[op]!, to, left, right);
+		}
+	};
+	/** `bitwise` with a constant on the right that an instruction can hold, or false. */
+	const bitwiseConstant = (op: number, to: General, left: General, right: number) => {
+		const bits = right | 0;
+		const shift = SHIFTS[op];
+		if (shift !== undefined ? (bits & 31) === 0 : op !== Op.BitAnd && bits === 0)
+			asm.move32(to, left);
+		else if (shift !== undefined) asm.shift32Immediate(shift, to, left, bits & 31);
+		else if (op === Op.BitAnd && bits > 0 && (bits & (bits + 1)) === 0)
+			asm.lowBits32(to, left, 32 - Math.clz32(bits));
+		else return false;
+		return true;
+	};
+
 	/**
 	 * `&`, `|`, `^`, the shifts and `~`. Number operands convert inline and the result
 	 * is an int32, or for `>>>` a uint32; any other operand takes the helper, whose
@@ -2741,29 +2845,12 @@ function encode<Relocation>(
 			(current.types[value]! & Type.number) !== 0;
 		if (inline(a) && (op === Op.BitNot || inline(b))) {
 			const left = toInt32(a, T0, slow);
-			const right = op === Op.BitNot ? left : toInt32(b, T1, slow);
-			switch (op) {
-				case Op.BitAnd:
-					asm.and32(dest, left, right);
-					break;
-				case Op.BitOr:
-					asm.or32(dest, left, right);
-					break;
-				case Op.BitXor:
-					asm.xor32(dest, left, right);
-					break;
-				case Op.ShiftLeft:
-					asm.shift32("left", dest, left, right);
-					break;
-				case Op.ShiftRight:
-					asm.shift32("right", dest, left, right);
-					break;
-				case Op.ShiftRightUnsigned:
-					asm.shift32("rightUnsigned", dest, left, right);
-					break;
-				default:
-					asm.not32(dest, left);
-			}
+			if (op === Op.BitNot) asm.not32(dest, left);
+			else if (
+				ir.op[b] !== Op.Number ||
+				!bitwiseConstant(op, dest, left, constantNumber(b))
+			)
+				bitwise(op, dest, left, toInt32(b, T1, slow));
 			if (exits && (current.hazards[index]! & Hazard.overflow) !== 0) {
 				asm.branchNegative32(
 					dest,
@@ -2815,11 +2902,12 @@ function encode<Relocation>(
 				exitTo(doubles, index, RET);
 				return;
 			}
-			// The types rule out a BigInt and the bounds a uint32 above the int32 range,
-			// so the result is an int32, which the helper may still have boxed as a double.
+			// The types rule out a BigInt and the bounds a uint32 above the int32 range that
+			// isn't read as its bits. The helper may still have boxed an int32 as a double.
 			if (located) {
 				asm.unbox(D3, RET);
-				asm.truncateToInt32(dest, D3);
+				if (current.wrapped[index] === 1) asm.toInt32(dest, D3);
+				else asm.truncateToInt32(dest, D3);
 			}
 			asm.jump(back);
 		});
@@ -3139,8 +3227,7 @@ function encode<Relocation>(
 		asm.move64(ARG0, VM);
 		callDispatched();
 		endExit(taken);
-		resultBoxed(index, RET);
-		checkException();
+		guessedResult(index);
 	};
 
 	/**
@@ -3293,7 +3380,7 @@ function encode<Relocation>(
 			} else {
 				const reg = from.at >= 0 ? from.at : T1;
 				if (from.at < 0) asm.loadFrame(T1, slot(from.value));
-				if (from.rep === INT32) asm.int32ToDouble(target, reg);
+				if (from.rep === INT32) intToDouble(target, from.value, reg);
 				else asm.unbox(target, reg);
 			}
 			if (to.at === IN_SLOT) asm.storeFrameDouble(target, slot(to.value));
@@ -3316,7 +3403,7 @@ function encode<Relocation>(
 		} else if (from.rep === INT32) {
 			const reg = from.at >= 0 ? from.at : T1;
 			if (from.at < 0) asm.loadFrame(T1, slot(from.value));
-			asm.boxInt32(target, reg);
+			boxInt(target, from.value, reg);
 		} else {
 			let source: Double;
 			if (from.at >= DOUBLE_BASE) source = from.at - DOUBLE_BASE;
@@ -3899,13 +3986,11 @@ function encode<Relocation>(
 		ir.op[object] !== Op.Object;
 
 	/**
-	 * GetIterator into the frame. An Array without named properties, on the prototype it was
-	 * made with, needs no more than its cursor while the iteration protocol is intact.
+	 * CELL = the Array in `from` when iterating it runs no code of the program and gives its
+	 * elements: it has no named properties, is on the prototype it was made with, and the
+	 * iteration protocol is intact. Otherwise branches to `miss`. Clobbers TAG and ROW.
 	 */
-	const emitIteratorOpen = (index: number, iterable: number) => {
-		const miss = asm.label();
-		const done = asm.label();
-		const from = readBoxed(iterable, T0);
+	const requirePlainIteration = (from: General, miss: number) => {
 		arrayReceiver(from, miss, miss);
 		loadVmWord(
 			TAG,
@@ -3914,6 +3999,14 @@ function encode<Relocation>(
 		asm.branch64Immediate("ne", TAG, SEMANTIC_EPOCH_INITIAL, miss);
 		// Named properties replace the prototype word by a pointer to their storage.
 		requireArrayPrototype(miss);
+	};
+
+	/** GetIterator into the frame. An Array that iterates plainly needs only its cursor. */
+	const emitIteratorOpen = (index: number, iterable: number) => {
+		const miss = asm.label();
+		const done = asm.label();
+		const from = readBoxed(iterable, T0);
+		requirePlainIteration(from, miss);
 		asm.storeFrame(from, recordWord(index, 0));
 		asm.constant64(TAG, ACTIVE_ARRAY_CURSOR);
 		asm.storeFrame(TAG, recordWord(index, 1));
@@ -4059,6 +4152,18 @@ function encode<Relocation>(
 			});
 		}
 	};
+	/** WORD = the current base of the view in CELL, about which the loop's `proof` holds. */
+	const provenElement = (proof: number, index: General, miss: number) => {
+		if (loopChecks.limit[proof]! < 0) {
+			asm.load32(TAG, CELL, TYPED_ARRAY_LENGTH_OFFSET);
+			asm.branch32("hs", index, TAG, miss);
+		}
+		asm.load64(WORD, CELL, TYPED_ARRAY_BUFFER_OFFSET);
+		asm.load32(LOADED, CELL, TYPED_ARRAY_BYTE_OFFSET);
+		asm.load64(WORD, WORD, ARRAY_BUFFER_DATA_OFFSET);
+		asm.branchZero64(WORD, true, miss);
+		asm.add64Index(WORD, WORD, LOADED);
+	};
 	/**
 	 * `fixedTypedElement` for the access at `access`, which leaves out what a proof of
 	 * its loop holds. A detach can still have taken the memory since the guard, or since
@@ -4074,19 +4179,46 @@ function encode<Relocation>(
 		const ready = asm.label();
 		asm.loadFrame(ROW, proofBase + proof * 8);
 		asm.branchNegative32(ROW, unproven);
-		if (loopChecks.limit[proof]! < 0) {
-			asm.load32(TAG, CELL, TYPED_ARRAY_LENGTH_OFFSET);
-			asm.branch32("hs", index, TAG, miss);
-		}
-		asm.load64(WORD, CELL, TYPED_ARRAY_BUFFER_OFFSET);
-		asm.load32(LOADED, CELL, TYPED_ARRAY_BYTE_OFFSET);
-		asm.load64(WORD, WORD, ARRAY_BUFFER_DATA_OFFSET);
-		asm.branchZero64(WORD, true, miss);
-		asm.add64Index(WORD, WORD, LOADED);
+		provenElement(proof, index, miss);
 		asm.bind(ready);
 		later(() => {
 			asm.bind(unproven);
 			fixedTypedElement(index, miss);
+			asm.jump(ready);
+		});
+	};
+
+	/**
+	 * `typedElement` for a view that is expected to have elements of `kind`, from its boxed
+	 * value in `object`. Anything else branches to `miss`.
+	 */
+	const expectedTypedElement = (
+		access: number,
+		object: General,
+		index: General,
+		kind: number,
+		miss: number,
+	) => {
+		const proof = loopChecks.proofOf[access]! - 1;
+		const check = () => {
+			requireCell(CELL, object, heapType.typedArray, miss);
+			fixedTypedElement(index, miss);
+			asm.branch32Immediate("ne", ROW, kind, miss);
+		};
+		if (proof < 0) {
+			check();
+			return;
+		}
+		const unproven = asm.label();
+		const ready = asm.label();
+		asm.loadFrame(ROW, proofBase + proof * 8);
+		asm.branch32Immediate("ne", ROW, kind, unproven);
+		asm.payload(CELL, object);
+		provenElement(proof, index, miss);
+		asm.bind(ready);
+		later(() => {
+			asm.bind(unproven);
+			check();
 			asm.jump(ready);
 		});
 	};
@@ -4121,13 +4253,19 @@ function encode<Relocation>(
 		asm.load32(LOADED, cache, CACHE_WATCHED_EPOCH_OFFSET);
 		asm.branch64("ne", TAG, LOADED, miss);
 	};
-	const emitCachedArrayMethod = (object: General, state: number, miss: number) => {
-		requireCell(CELL, object, heapType.array, miss);
+	/** LOADED = the method that a receiver of heap type `type` inherits, as its site remembers it. */
+	const emitCachedMethod = (
+		object: General,
+		type: number,
+		state: number,
+		miss: number,
+	) => {
+		requireCell(CELL, object, type, miss);
 		stateAddress(ROW, state + SITE_CACHE_OFFSET);
 		asm.load8(TAG, ROW, CACHE_MODE_OFFSET);
 		asm.branch32Immediate("ne", TAG, CACHE_MODE_INHERITED_VALUE, miss);
 		asm.load8(TAG, ROW, CACHE_RECEIVER_TYPE_OFFSET);
-		asm.branch32Immediate("ne", TAG, heapType.array, miss);
+		asm.branch32Immediate("ne", TAG, type, miss);
 		asm.load64(TAG, CELL, OBJECT_SHAPE_OFFSET);
 		asm.load64(WORD, ROW, CACHE_SHAPE_OFFSET);
 		asm.branch64("ne", TAG, WORD, miss);
@@ -4152,6 +4290,57 @@ function encode<Relocation>(
 		asm.bind(compare);
 		asm.branch64("ne", TAG, WORD, miss);
 		asm.load64(LOADED, ROW, CACHE_VALUE_OFFSET);
+	};
+	/**
+	 * LOADED = the length of the typed array in `object`, when the site remembers that a
+	 * receiver like it finds the intrinsic getter.
+	 */
+	const emitCachedViewLength = (
+		access: number,
+		object: General,
+		state: number,
+		miss: number,
+	) => {
+		const proof = loopChecks.proofOf[access]! - 1;
+		const check = () => {
+			requireCell(CELL, object, heapType.typedArray, miss);
+			asm.load8(TAG, CELL, TYPED_ARRAY_FIXED_BOUNDS_OFFSET);
+			asm.branch32Immediate("eq", TAG, 0, miss);
+		};
+		if (proof < 0) check();
+		else {
+			const unproven = asm.label();
+			const ready = asm.label();
+			asm.loadFrame(ROW, proofBase + proof * 8);
+			asm.branchNegative32(ROW, unproven);
+			asm.payload(CELL, object);
+			asm.bind(ready);
+			later(() => {
+				asm.bind(unproven);
+				check();
+				asm.jump(ready);
+			});
+		}
+		stateAddress(ROW, state + SITE_CACHE_OFFSET);
+		asm.load8(TAG, ROW, CACHE_MODE_OFFSET);
+		asm.branch32Immediate("ne", TAG, CACHE_MODE_TYPED_ARRAY_LENGTH, miss);
+		asm.load64(TAG, CELL, OBJECT_SHAPE_OFFSET);
+		asm.load64(WORD, ROW, CACHE_SHAPE_OFFSET);
+		asm.branch64("ne", TAG, WORD, miss);
+		// Properties past the shape's sit in external storage or in the overflow.
+		asm.load16(TAG, CELL, OBJECT_FLAGS_OFFSET);
+		asm.branchTest32(TAG, OBJECT_EXTERNAL_STORAGE, true, miss);
+		asm.load64(TAG, CELL, OBJECT_PROTOTYPE_OFFSET + STORAGE_OVERFLOW_OFFSET);
+		asm.branchZero64(TAG, false, miss);
+		asm.load64(TAG, CELL, OBJECT_PROTOTYPE_OFFSET);
+		asm.load64(WORD, ROW, CACHE_PROTO_OFFSET);
+		asm.branch64("ne", TAG, WORD, miss);
+		// A detached buffer makes the length zero, and has no data.
+		asm.load64(WORD, CELL, TYPED_ARRAY_BUFFER_OFFSET);
+		asm.load64(WORD, WORD, ARRAY_BUFFER_DATA_OFFSET);
+		asm.branchZero64(WORD, true, miss);
+		asm.load32(LOADED, CELL, TYPED_ARRAY_LENGTH_OFFSET);
+		asm.branchBit(LOADED, 31, true, miss);
 	};
 	/** LOADED = the member of a built-in object that the site keeps while no built-in changed. */
 	const emitCachedBuiltinMember = (object: General, state: number, miss: number) => {
@@ -4254,6 +4443,186 @@ function encode<Relocation>(
 			asm.store32(T2, CELL, ARRAY_LENGTH_OFFSET);
 		}
 		resultBoxed(index, LOADED);
+	};
+
+	/** The helper's result, in RET, of an operation that a version with guesses may read a Number from. */
+	const guessedResult = (index: number) => {
+		if (!current.guesses || !speculatesResult(ir, index)) {
+			resultBoxed(index, RET);
+			checkException();
+			return;
+		}
+		checkException();
+		if (locationOf(index) === NO_LOCATION) return;
+		const other = asm.label();
+		if (current.rep[index] === INT32) {
+			const [min, max] = expectedRange(ir, index)!;
+			if (max !== INT32_MAX) {
+				// The bounds that follow from the expected kind may not hold for this result.
+				exitTo(generic, index, RET);
+				return;
+			}
+			asm.branchClass(RET, INT32_CLASS, false, other);
+			if (min === 0) asm.branchNegative32(RET, other);
+			commitGeneral(index, RET);
+		} else {
+			asm.branchUnlessNumber(RET, other);
+			resultBoxed(index, RET);
+		}
+		later(() => {
+			asm.bind(other);
+			exitTo(generic, index, RET);
+		});
+	};
+	/** The element whose low bytes are in `from`, extended to 32 bits as its integer `kind` says. */
+	const integerResult = (index: number, kind: number, from: General) => {
+		if (current.rep[index] === INT32) {
+			commitGeneral(index, from);
+			return;
+		}
+		if (locationOf(index) === NO_LOCATION) return;
+		if (current.rep[index] === DOUBLE) {
+			const to = defDouble(index);
+			if (kind === TypedArrayKind.uint32) asm.uint32ToDouble(to, from);
+			else asm.int32ToDouble(to, from);
+			commitDouble(index, to);
+			return;
+		}
+		if (kind !== TypedArrayKind.uint32) {
+			asm.boxInt32(LOADED, from);
+			commitGeneral(index, LOADED);
+			return;
+		}
+		const large = asm.label();
+		const done = asm.label();
+		asm.branchBit(from, 31, true, large);
+		asm.boxInt32(LOADED, from);
+		commitGeneral(index, LOADED);
+		asm.bind(done);
+		later(() => {
+			asm.bind(large);
+			// This half of uint32 cannot be represented by an int32 tag.
+			asm.uint32ToDouble(D0, from);
+			asm.doubleToBits(LOADED, D0);
+			commitGeneral(index, LOADED);
+			asm.jump(done);
+		});
+	};
+	/** Reads the element of `kind` at `at` from WORD. */
+	const loadElementOf = (index: number, kind: number, at: General) => {
+		if (kind === TypedArrayKind.float32 || kind === TypedArrayKind.float64) {
+			const to = defDouble(index);
+			asm.loadFloat(kind === TypedArrayKind.float64 ? 8 : 4, to, WORD, at);
+			resultDouble(index, to);
+			return;
+		}
+		asm.loadInteger(INTEGER_KINDS[kind]!, LOADED, WORD, at);
+		integerResult(index, kind, LOADED);
+	};
+	/** Writes `value` as an element of `kind` at `at` from WORD. */
+	const storeElementOf = (kind: number, value: number, at: General, miss: number) => {
+		if (kind === TypedArrayKind.float32 || kind === TypedArrayKind.float64) {
+			const from = readNumber(value, D3, miss, LOADED);
+			asm.storeFloat(kind === TypedArrayKind.float64 ? 8 : 4, from, WORD, at);
+		} else if (kind === TypedArrayKind.clamped) {
+			asm.clampToUint8(LOADED, readNumber(value, D3, miss, LOADED));
+			asm.storeInteger(1, LOADED, WORD, at);
+		} else {
+			const from = toInt32(value, LOADED, miss);
+			asm.storeInteger(elementBytes(kind) as 1 | 2 | 4, from, WORD, at);
+		}
+	};
+	/**
+	 * A `DataView` accessor on an attached, writable buffer of one size that no other thread
+	 * sees. The offset and the value are Numbers already, so nothing runs between the
+	 * checks and the access.
+	 */
+	const emitDataViewAccess = (
+		index: number,
+		callee: number,
+		start: number,
+		{ callback, kind, writes, order }: DataViewAccess,
+		miss: number,
+	) => {
+		const bytes = elementBytes(kind);
+		// The callee was resolved before argument evaluation, so its identity decides.
+		requireCell(CELL, readBoxed(callee, T1), heapType.nativeFunction, miss);
+		asm.symbolAddress(WORD, callback);
+		asm.load64(TAG, CELL, NATIVE_CALLBACK_OFFSET);
+		asm.branch64("ne", TAG, WORD, miss);
+		requireCell(CELL, readBoxed(ir.operands[start]!, T1), heapType.dataView, miss);
+		asm.load64(ROW, CELL, DATA_VIEW_BUFFER_OFFSET);
+		asm.load32(TAG, ROW, ARRAY_BUFFER_STATE_OFFSET);
+		asm.branch32Immediate("ne", TAG, 0, miss);
+		const { reg } = elementIndex(ir.operands[start + 1]!, miss);
+		asm.load32(LOADED, CELL, DATA_VIEW_LENGTH_OFFSET);
+		asm.sub32UnlessBorrow(LOADED, LOADED, bytes, miss);
+		asm.branch32("hi", reg, LOADED, miss);
+		asm.load64(WORD, ROW, ARRAY_BUFFER_DATA_OFFSET);
+		asm.load32(LOADED, CELL, DATA_VIEW_BYTE_OFFSET);
+		asm.add64Index(WORD, WORD, LOADED);
+		asm.add64Index(WORD, WORD, reg);
+		const first = ROW;
+		asm.zero(first);
+		const float = kind === TypedArrayKind.float32 || kind === TypedArrayKind.float64;
+		const swapped = bytes === 2 ? (INTEGER_KINDS[kind] as "i16" | "u16") : "i32";
+		const little = () => {
+			if (writes) storeElementOf(kind, ir.operands[start + 2]!, first, miss);
+			else loadElementOf(index, kind, first);
+		};
+		const big = () => {
+			if (writes) {
+				const value = ir.operands[start + 2]!;
+				if (!float) {
+					asm.swapBytes(swapped, LOADED, toInt32(value, LOADED, miss));
+					asm.storeInteger(bytes as 2 | 4, LOADED, WORD, first);
+				} else if (bytes === 4) {
+					asm.doubleToSingleBits(LOADED, readNumber(value, D3, miss, LOADED));
+					asm.swapBytes("i32", LOADED, LOADED);
+					asm.storeInteger(4, LOADED, WORD, first);
+				} else {
+					asm.doubleToBits(LOADED, readNumber(value, D3, miss, LOADED));
+					asm.swapBytes("i64", LOADED, LOADED);
+					asm.storeIndexed64(LOADED, WORD, first);
+				}
+				return;
+			}
+			if (!float) {
+				asm.loadInteger(INTEGER_KINDS[kind]!, LOADED, WORD, first);
+				asm.swapBytes(swapped, LOADED, LOADED);
+				integerResult(index, kind, LOADED);
+				return;
+			}
+			const to = defDouble(index);
+			if (bytes === 4) {
+				asm.loadInteger("i32", LOADED, WORD, first);
+				asm.swapBytes("i32", LOADED, LOADED);
+				asm.singleBitsToDouble(to, LOADED);
+			} else {
+				asm.loadIndexed64(LOADED, WORD, first);
+				asm.swapBytes("i64", LOADED, LOADED);
+				asm.bitsToDouble(to, LOADED);
+			}
+			resultDouble(index, to);
+		};
+		if (bytes === 1 || order === "little") little();
+		else if (order === "big") big();
+		else {
+			const isBig = asm.label();
+			const done = asm.label();
+			asm.branch64Constant("ne", readBoxed(order, T1), Value.true, TAG, isBig);
+			little();
+			asm.bind(done);
+			later(() => {
+				asm.bind(isBig);
+				big();
+				asm.jump(done);
+			});
+		}
+		if (writes && locationOf(index) !== NO_LOCATION) {
+			asm.constant64(LOADED, Value.undefined);
+			resultBoxed(index, LOADED);
+		}
 	};
 
 	const loadTypedElement = (access: number, key: General, miss: number, done: number) => {
@@ -4456,6 +4825,23 @@ function encode<Relocation>(
 		const object = readBoxed(a, ARG1);
 		const miss = asm.label();
 		const done = asm.label();
+		const expected = current.guesses ? expectedElement(ir, index) : -1;
+		if (expected >= 0) {
+			const key = elementIndex(b, miss);
+			expectedTypedElement(index, object, key.reg, expected, miss);
+			loadElementOf(index, expected, key.reg);
+			asm.bind(done);
+			later(() => {
+				asm.bind(miss);
+				asm.move64(ARG1, object);
+				boxedKey(key);
+				stateAddress(ARG3, sites.state.get(index)!);
+				callHelper(HELPERS.getElement);
+				guessedResult(index);
+				asm.jump(done);
+			});
+			return;
+		}
 		if (vector !== undefined) {
 			const materialized = asm.label();
 			asm.branch64Constant("ne", object, Value.undefined, TAG, materialized);
@@ -4797,12 +5183,40 @@ function encode<Relocation>(
 				helperResult();
 				return;
 			case Op.Destructure: {
-				readInto(ARG1, a);
-				asm.frameAddress(ARG2, regionBase + regions.get(index)!);
-				asm.constant32(ARG3, c);
-				if (b !== 0) asm.constant32(ARG4, b);
-				callHelper(b === 0 ? HELPERS.destructure : HELPERS.destructureSkipping);
-				checkException();
+				const region = regionBase + regions.get(index)!;
+				const miss = asm.label();
+				const done = asm.label();
+				const inline = c > 0 && c <= MAX_INLINE_PATTERN;
+				if (inline) {
+					requirePlainIteration(readBoxed(a, T0), miss);
+					asm.load32(WORD, CELL, ARRAY_DENSE_COUNT_OFFSET);
+					asm.branch32Immediate("lo", WORD, c, miss);
+					asm.load64(WORD, CELL, ARRAY_ELEMENTS_OFFSET);
+					asm.branch64Immediate("eq", WORD, 0, miss);
+					asm.constant64(TAG, Value.hole);
+					for (let element = 0; element < c; element++) {
+						// A hole that the pattern skips is read as well, as its prototype may see.
+						asm.load64(LOADED, WORD, element * 8);
+						asm.branch64("eq", LOADED, TAG, miss);
+						asm.storeFrame(LOADED, region + element * 8);
+					}
+					asm.bind(done);
+				}
+				const call = () => {
+					asm.bind(miss);
+					readInto(ARG1, a);
+					asm.frameAddress(ARG2, region);
+					asm.constant32(ARG3, c);
+					if (b !== 0) asm.constant32(ARG4, b);
+					callHelper(b === 0 ? HELPERS.destructure : HELPERS.destructureSkipping);
+					checkException();
+				};
+				if (inline) {
+					later(() => {
+						call();
+						asm.jump(done);
+					});
+				} else call();
 				return;
 			}
 			case Op.Element: {
@@ -4995,6 +5409,15 @@ function encode<Relocation>(
 					});
 					return;
 				}
+				if (definesConstantName(ir, index)) {
+					readInto(ARG1, ir.operands[b]!);
+					readInto(ARG2, ir.operands[b + 1]!);
+					readInto(ARG3, ir.operands[b + 2]!);
+					stateAddress(ARG4, sites.state.get(index)!);
+					callHelper(HELPERS.define);
+					helperResult();
+					return;
+				}
 				if (body.iterators.has(index)) {
 					emitIteratorOpen(index, ir.operands[b]!);
 					return;
@@ -5151,17 +5574,37 @@ function encode<Relocation>(
 					asm.jump(done);
 					asm.bind(materialized);
 				}
-				const arrayMethod = name === "push" || name === "pop";
+				if (current.guesses && readsViewLength(ir, index)) {
+					emitCachedViewLength(index, object, stateOffset, miss);
+					integerResult(index, TypedArrayKind.int32, LOADED);
+					asm.bind(done);
+					later(() => {
+						asm.bind(miss);
+						asm.move64(ARG1, object);
+						siteAddress(ARG2, siteOffset);
+						stateAddress(ARG3, stateOffset);
+						callHelper(HELPERS.getNamed);
+						guessedResult(index);
+						asm.jump(done);
+					});
+					return;
+				}
+				const methodOf =
+					name === "push" || name === "pop"
+						? heapType.array
+						: isDataViewMethod(name)
+							? heapType.dataView
+							: -1;
 				const builtinMember = ir.op[a] === Op.Global;
-				const specialized = arrayMethod || builtinMember || name === "length";
+				const specialized = methodOf >= 0 || builtinMember || name === "length";
 				const loadOwnField = (fallback: number) => {
 					ownField(stateOffset, fallback, false);
 					const to = defGeneral(index);
 					asm.loadIndexed64(to, CELL, ROW);
 					resultBoxed(index, to);
 				};
-				if (arrayMethod) {
-					emitCachedArrayMethod(object, stateOffset, miss);
+				if (methodOf >= 0) {
+					emitCachedMethod(object, methodOf, stateOffset, miss);
 					resultBoxed(index, LOADED);
 				} else if (builtinMember) {
 					emitCachedBuiltinMember(object, stateOffset, miss);
@@ -5177,12 +5620,22 @@ function encode<Relocation>(
 						asm.jump(measured);
 						asm.bind(array);
 					}
-					requireCell(CELL, object, heapType.array, miss);
+					// Only a loop makes up for the code that the length of a typed array takes.
+					const view = analysis.repeats[block] === 1 ? asm.label() : miss;
+					requireCell(CELL, object, heapType.array, view);
 					asm.load32(LOADED, CELL, ARRAY_LENGTH_OFFSET);
 					asm.bind(measured);
 					asm.branchBit(LOADED, 31, true, miss);
 					asm.boxInt32(LOADED, LOADED);
 					resultBoxed(index, LOADED);
+					if (view !== miss)
+						later(() => {
+							asm.bind(view);
+							emitCachedViewLength(index, object, stateOffset, miss);
+							asm.boxInt32(LOADED, LOADED);
+							resultBoxed(index, LOADED);
+							asm.jump(done);
+						});
 				} else if (calledMembers.has(index)) {
 					// Most methods are on the prototype.
 					const own = asm.label();
@@ -5353,6 +5806,27 @@ function encode<Relocation>(
 				const miss = asm.label();
 				const done = asm.label();
 				const key = elementIndex(b, miss);
+				const store = () => {
+					asm.move64(ARG1, object);
+					boxedKey(key);
+					readInto(ARG3, c);
+					callHelper(
+						op === Op.SetElement ? HELPERS.setElement : HELPERS.setElementSloppy,
+					);
+					checkException();
+					asm.jump(done);
+				};
+				const expected = current.guesses ? expectedView(ir, a) : -1;
+				if (expected >= 0) {
+					expectedTypedElement(index, object, key.reg, expected, miss);
+					storeElementOf(expected, c, key.reg, miss);
+					asm.bind(done);
+					later(() => {
+						asm.bind(miss);
+						store();
+					});
+					return;
+				}
 				const typed = mayBeTypedArray(a, b) ? asm.label() : miss;
 				arrayReceiver(object, typed, miss);
 				denseElement(key.reg, miss);
@@ -5369,14 +5843,7 @@ function encode<Relocation>(
 						storeTypedElement(index, c, key.reg, miss, done);
 					}
 					asm.bind(miss);
-					asm.move64(ARG1, object);
-					boxedKey(key);
-					readInto(ARG3, c);
-					callHelper(
-						op === Op.SetElement ? HELPERS.setElement : HELPERS.setElementSloppy,
-					);
-					checkException();
-					asm.jump(done);
+					store();
 				});
 				return;
 			}
@@ -5432,7 +5899,7 @@ function encode<Relocation>(
 						} else loadVmWord(TAG, VM_FUNCTION_CALL_OFFSET);
 						asm.branch64("ne", callee, TAG, other);
 						asm.branchClass(readBoxed(receiver, ARG1), CALLABLE_CLASS, false, other);
-						emitDispatchedCall(index, receiver, ir.operands[b + 1]!, b + 2, c - 2);
+						emitDispatchedCall(index, receiver, ir.operands[b + 1], b + 2, c - 2);
 						later(() => {
 							asm.bind(other);
 							emitDispatchedCall(index, a, receiver, b + 1, c - 1);
@@ -5450,10 +5917,12 @@ function encode<Relocation>(
 					ir.names[ir.a[receiver]!] === "Math" &&
 					((name === "trunc" && c === 2) ||
 						((name === "max" || name === "min") && c === 3));
-				if (array || math) {
+				const access = dataViewAccess(ir, index, current.types);
+				if (array || math || access !== undefined) {
 					const miss = asm.label();
 					const done = asm.label();
-					if (math) emitMathMethod(index, a, b + 1, name, miss);
+					if (access !== undefined) emitDataViewAccess(index, a, b, access, miss);
+					else if (math) emitMathMethod(index, a, b + 1, name, miss);
 					else
 						emitArrayMutation(
 							index,

@@ -406,6 +406,23 @@ export function lsr(d: Register, n: Register, shift: number): number {
 	return (0xd340fc00 | (shift << 16) | (register(n) << 5) | register(d)) >>> 0;
 }
 
+/** LSL w<d>, w<n>, #shift */
+export function lslW(d: Register, n: Register, shift: number): number {
+	unsigned(shift, 5, "lsl shift");
+	const bits = (((32 - shift) & 31) << 16) | ((31 - shift) << 10);
+	return (0x53000000 | bits | (register(n) << 5) | register(d)) >>> 0;
+}
+/** LSR w<d>, w<n>, #shift */
+export function lsrW(d: Register, n: Register, shift: number): number {
+	unsigned(shift, 5, "lsr shift");
+	return (0x53007c00 | (shift << 16) | (register(n) << 5) | register(d)) >>> 0;
+}
+/** ASR w<d>, w<n>, #shift */
+export function asrW(d: Register, n: Register, shift: number): number {
+	unsigned(shift, 5, "asr shift");
+	return (0x13007c00 | (shift << 16) | (register(n) << 5) | register(d)) >>> 0;
+}
+
 /** MOV to or from SP, which the ORR form of MOV cannot name: ADD x<d>, x<n>, #0. */
 export function movSp(d: Register, n: Register): number {
 	return addImm(d, n, 0);
@@ -613,6 +630,26 @@ export function sxtw(d: Register, n: Register): number {
 	return (0x93407c00 | (register(n) << 5) | register(d)) >>> 0;
 }
 
+/** SXTH w<d>, w<n> */
+export function sxthW(d: Register, n: Register): number {
+	return (0x13003c00 | (register(n) << 5) | register(d)) >>> 0;
+}
+
+/** REV16 w<d>, w<n>: swaps the bytes of both halves. */
+export function rev16W(d: Register, n: Register): number {
+	return (0x5ac00400 | (register(n) << 5) | register(d)) >>> 0;
+}
+
+/** REV w<d>, w<n> */
+export function revW(d: Register, n: Register): number {
+	return (0x5ac00800 | (register(n) << 5) | register(d)) >>> 0;
+}
+
+/** REV x<d>, x<n> */
+export function rev(d: Register, n: Register): number {
+	return (0xdac00c00 | (register(n) << 5) | register(d)) >>> 0;
+}
+
 /** SMULH x<d>, x<n>, x<m>: the high 64 bits of the signed 128-bit product. */
 export function smulh(d: Register, n: Register, m: Register): number {
 	return (0x9b407c00 | (register(m) << 16) | (register(n) << 5) | register(d)) >>> 0;
@@ -723,6 +760,10 @@ export const frintz = (d: FRegister, n: FRegister) => twoFp(0x1e65c000, d, n);
 export const fmovFromX = (d: FRegister, n: Register) => twoFp(0x9e670000, d, n);
 /** FMOV x<d>, d<n>: the bits of a double register. */
 export const fmovToX = (d: Register, n: FRegister) => twoFp(0x9e660000, d, n);
+/** FMOV s<d>, w<n>: the bits of a single. */
+export const fmovSFromW = (d: FRegister, n: Register) => twoFp(0x1e270000, d, n);
+/** FMOV w<d>, s<n>: the bits of a single. */
+export const fmovWFromS = (d: Register, n: FRegister) => twoFp(0x1e260000, d, n);
 /** SCVTF d<d>, w<n> */
 export const scvtfW = (d: FRegister, n: Register) => twoFp(0x1e620000, d, n);
 /** SCVTF d<d>, x<n> */

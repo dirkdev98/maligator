@@ -42,6 +42,8 @@ export type DoubleRelation = "eq" | "ne" | "lt" | "le" | "gt" | "ge";
 /** The complement of a `DoubleRelation`, true for a NaN where the relation is false. */
 export type DoubleTest = { readonly relation: DoubleRelation; readonly negated: boolean };
 export type IntegerKind = "i8" | "u8" | "i16" | "u16" | "i32";
+/** An integer whose bytes can be in the other order. */
+export type SwappedKind = "i16" | "u16" | "i32" | "i64";
 export type Shift = "left" | "right" | "rightUnsigned";
 export type Rounding = "floor" | "ceil" | "trunc" | "round";
 
@@ -151,6 +153,11 @@ export interface Machine<Relocation = unknown> {
 	/** Clobbers TAG. */
 	constantDouble(to: Double, value: number): void;
 	doubleToBits(to: General, from: Double): void;
+	bitsToDouble(to: Double, from: General): void;
+	/** The double of the single whose bits are the low half of `from`. */
+	singleBitsToDouble(to: Double, from: General): void;
+	/** The bits of the nearest single, with a zero upper half. Clobbers D3, which may be `from`. */
+	doubleToSingleBits(to: General, from: Double): void;
 	symbolAddress(to: General, symbol: string): void;
 
 	// Memory: a base and a signed byte offset, or a base and an index
@@ -217,10 +224,17 @@ export interface Machine<Relocation = unknown> {
 	or32(to: General, a: General, b: General): void;
 	xor32(to: General, a: General, b: General): void;
 	not32(to: General, a: General): void;
+	/**
+	 * The low bytes of `from`, as many as `kind` has, in the other order. 16-bit kinds extend
+	 * to 32 bits by their sign, and the bits of `from` above them may be anything.
+	 */
+	swapBytes(kind: SwappedKind, to: General, from: General): void;
 	/** The lowest `bits` bits of `a`. */
 	lowBits32(to: General, a: General, bits: number): void;
 	/** By the low five bits of `by`. Clobbers TAG, and T1 unless that holds `by`. */
 	shift32(kind: Shift, to: General, a: General, by: General): void;
+	/** By 1 to 31. */
+	shift32Immediate(kind: Shift, to: General, a: General, by: number): void;
 	// The checked forms branch to `overflow` when the int32 result is wrong, with the operands
 	// intact, so `to` is neither of them there.
 	add32(to: General, a: General, b: General, overflow?: Label): void;

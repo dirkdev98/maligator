@@ -4,6 +4,7 @@ import { isComparison, Op } from "./ir.ts";
 import { fresh } from "./scratch.ts";
 import type { Allocator } from "./scratch.ts";
 import { mirrored, Relation, relations } from "./types.ts";
+import { readsViewLength } from "./views.ts";
 
 /**
  * The checks of element accesses that one guard before a loop answers for all its
@@ -29,7 +30,7 @@ import { mirrored, Relation, relations } from "./types.ts";
 export interface LoopChecks {
 	/** How many proofs there are. The columns below may be longer. */
 	readonly count: number;
-	/** Per operation: one more than the proof its element access may use, or 0. */
+	/** Per operation: one more than the proof its access may use, or 0. */
 	readonly proofOf: Int32Array;
 	/** Per proof: the block that heads its loop. */
 	readonly header: Int32Array;
@@ -210,9 +211,10 @@ function numberLoops({ innermost, parent, start, end }: Loops): void {
 }
 
 /**
- * Which element accesses a guard before their loop relieves of checks. One pass over
- * the accesses; an access takes the outermost loop its receiver and limit come from
- * outside of, and shares the proof of an earlier access with the same facts.
+ * Which accesses to elements, and to the length of a typed array, a guard before their
+ * loop relieves of checks. One pass over the accesses; an access takes the outermost loop
+ * its receiver and limit come from outside of, and shares the proof of an earlier access
+ * with the same facts.
  */
 export function analyzeLoopChecks(
 	analysis: FamilyAnalysis,
@@ -228,9 +230,11 @@ export function analyzeLoopChecks(
 	let count = 0;
 	let steps = 0;
 	const checks = () => ({ count, proofOf, header, receiver, limit, extra, steps });
-	// Most families have no element access or no loop, and ask nothing further.
+	const isAccess = (index: number) =>
+		isElementAccess(op[index]!) || readsViewLength(ir, index);
+	// Most families have no access or no loop, and ask nothing further.
 	let first = 0;
-	while (first < length && !isElementAccess(op[first]!)) first++;
+	while (first < length && !isAccess(first)) first++;
 	const loops = first < length ? findLoops(analysis, alloc) : undefined;
 	if (loops === undefined) return checks();
 	const { innermost, parent, start, end } = loops;
@@ -376,13 +380,17 @@ export function analyzeLoopChecks(
 		return ++count;
 	};
 	for (let index = first; index < length; index++) {
-		if (!isElementAccess(op[index]!)) continue;
+		if (!isAccess(index)) continue;
 		const block = blockOf[index]!;
 		const object = a[index]!;
 		const loop = innermost[block]! - 1;
 		if (loop < 0 || isNoView(op[object]!)) continue;
 		const outer = outermost(object, loop, -1);
 		if (outer < 0) continue;
+		if (op[index] === Op.GetNamed) {
+			proofOf[index] = proofFor(outer, object, -1, 0);
+			continue;
+		}
 		let key = b[index]!;
 		let past = 0;
 		// A read-modify-write converts its key once. A counter that is an array index is

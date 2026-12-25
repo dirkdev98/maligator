@@ -220,6 +220,7 @@ const FORMS = {
 	movRegImm32: form(0xb8, Shape.plusReg, 4),
 	movRegImm64: form(0xb8, Shape.plusReg, 8, -1, 0, true),
 	push: form(0x50, Shape.plusReg),
+	bswap: form(0x0fc8, Shape.plusReg),
 	cdq: form(0x99, Shape.none),
 	cqo: form(0x99, Shape.none, 0, -1, 0, true),
 	ret: form(0xc3, Shape.none),
@@ -605,6 +606,11 @@ export class Assembler {
 
 	movsxd(dst: Gpr, src: Gpr): void {
 		encode(this.#out, FORMS.movsxd, dst, src);
+	}
+
+	/** Reverses the bytes of a register in place. */
+	bswap(width: 32 | 64, operand: Gpr): void {
+		encode(this.#out, wide(FORMS.bswap, width), operand);
 	}
 
 	setcc(cond: Condition, dst: Gpr): void {

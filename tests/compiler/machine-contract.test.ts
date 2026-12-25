@@ -8,6 +8,8 @@ import type {
 	Relation,
 	Roles,
 	Rounding,
+	Shift,
+	SwappedKind,
 } from "../../src/compiler/machine.ts";
 import type { X64Relocation } from "../../src/compiler/x64/assembler.ts";
 import { roles as x64Roles, X64Machine } from "../../src/compiler/x64/machine.ts";
@@ -394,6 +396,32 @@ function contract(target: Target) {
 				);
 		}
 		for (const out of [dest, tag, count]) {
+			for (const from of [d0, d3]) {
+				const single = new DataView(new ArrayBuffer(4));
+				single.setFloat32(0, x);
+				if (!Number.isNaN(x))
+					add(
+						`doubleToSingleBits ${out},${from} of ${bits(x)}`,
+						[[gp + from, bits(x)]],
+						[[out, BigInt(single.getUint32(0))]],
+						{ registers: [gp + 3], operands: [gp + 3] },
+						(m) => m.doubleToSingleBits(out, from),
+					);
+				add(
+					`singleBitsToDouble ${from},${out} of ${bits(x)}`,
+					[[out, 0xffff_ffff_0000_0000n | BigInt(single.getUint32(0))]],
+					[[gp + from, double(Math.fround(x))]],
+					[],
+					(m) => m.singleBitsToDouble(from, out),
+				);
+				add(
+					`bitsToDouble ${from},${out} of ${bits(x)}`,
+					[[out, bits(x)]],
+					[[gp + from, double(x)]],
+					[],
+					(m) => m.bitsToDouble(from, out),
+				);
+			}
 			add(
 				`toInt32 ${out} of ${bits(x)}`,
 				[[gp + d3, bits(x)]],
@@ -501,6 +529,26 @@ function contract(target: Target) {
 				[],
 				(m) => m.boxPointerOrZero(to, from),
 			);
+			for (const kind of ["i16", "u16", "i32", "i64"] satisfies Array<SwappedKind>) {
+				const swapped = new DataView(new ArrayBuffer(8));
+				swapped.setBigUint64(0, BigInt.asUintN(64, x), true);
+				const value = {
+					i16: () => u32(BigInt(swapped.getInt16(0))),
+					u16: () => BigInt(swapped.getUint16(0)),
+					i32: () => BigInt(swapped.getUint32(0)),
+					i64: () => swapped.getBigUint64(0),
+				}[kind]();
+				unary(`swapBytes ${kind}`, value, (m) => m.swapBytes(kind, to, from));
+			}
+			for (const by of [1, 13, 31])
+				for (const kind of ["left", "right", "rightUnsigned"] satisfies Array<Shift>) {
+					const shifted = { left: x << BigInt(by), right: i32(x) >> BigInt(by) };
+					unary(
+						`shift32Immediate ${kind} ${by}`,
+						u32(kind === "rightUnsigned" ? u32(x) >> BigInt(by) : shifted[kind]),
+						(m) => m.shift32Immediate(kind, to, from, by),
+					);
+				}
 			for (const shift of [0, 1, 31, 32, 63])
 				unary(`shiftRight64 ${shift}`, BigInt.asUintN(64, x) >> BigInt(shift), (m) =>
 					m.shiftRight64(to, from, shift),

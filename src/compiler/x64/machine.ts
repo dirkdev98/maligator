@@ -10,6 +10,7 @@ import type {
 	Roles,
 	Rounding,
 	Shift,
+	SwappedKind,
 } from "../machine.ts";
 import {
 	Assembler,
@@ -251,6 +252,30 @@ export class X64Machine implements Machine<X64Relocation> {
 
 	doubleToBits(to: number, from: number): void {
 		this.#asm.movqFromXmm(to, from);
+	}
+
+	bitsToDouble(to: number, from: number): void {
+		this.#asm.movqToXmm(to, from);
+	}
+
+	singleBitsToDouble(to: number, from: number): void {
+		this.#asm.movqToXmm(to, from);
+		this.#asm.sse("cvtss2sd", to, to);
+	}
+
+	doubleToSingleBits(to: number, from: number): void {
+		this.#asm.sse("cvtsd2ss", D3, from);
+		this.#asm.movqFromXmm(to, D3);
+		// The conversion leaves the upper half of the register as it was.
+		this.move32(to, to);
+	}
+
+	swapBytes(kind: SwappedKind, to: number, from: number): void {
+		const width = kind === "i64" ? 64 : 32;
+		if (to !== from) this.#asm.mov(width, to, from);
+		this.#asm.bswap(width, to);
+		if (kind === "i16") this.#asm.shift("sar", 32, to, 16);
+		else if (kind === "u16") this.#asm.shift("shr", 32, to, 16);
 	}
 
 	symbolAddress(to: number, symbol: string): void {
@@ -497,6 +522,11 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.move32(reg, a);
 		this.#asm.shiftCl(SHIFT_OPS[kind], 32, reg);
 		if (reg !== to) this.move32(to, reg);
+	}
+
+	shift32Immediate(kind: Shift, to: number, a: number, by: number): void {
+		this.move32(to, a);
+		this.#asm.shift(SHIFT_OPS[kind], 32, to, by);
 	}
 
 	add32(to: number, a: number, b: number, overflow?: number): void {

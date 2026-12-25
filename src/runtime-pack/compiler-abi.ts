@@ -125,6 +125,7 @@ const REALM_TABLES: typeof TABLES = {
 		nativeFunction: "MAL_HEAP_NATIVE_FUNCTION_OBJECT",
 		array: "MAL_HEAP_ARRAY_OBJECT",
 		typedArray: "MAL_HEAP_TYPED_ARRAY_OBJECT",
+		dataView: "MAL_HEAP_DATA_VIEW_OBJECT",
 		proxy: "MAL_HEAP_PROXY_OBJECT",
 	}),
 	RealmVm: expressions({
@@ -179,6 +180,7 @@ const COMPILER_ONLY: ReadonlySet<string> = new Set([
 	"HIDDEN_FRAME",
 	// Names of symbols, segments and sections, which the linker resolves.
 	"MATH_CALLBACKS",
+	"DATA_VIEW_CALLBACKS",
 	"HELPER_SYMBOLS",
 	"DEFINITION_SEGMENT",
 	"DEFINITION_SECTION",

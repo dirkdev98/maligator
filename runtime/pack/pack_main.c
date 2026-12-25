@@ -47,6 +47,7 @@
 #include "runtime/node_module.h"
 #include "runtime/node_module_api.h"
 #include "host/standard_stream.h"
+#include "builtin_data_view.h"
 #include "typed_array_object.h"
 #include "utf8.h"
 #include "value_ops.h"
@@ -97,6 +98,7 @@ static_assert(((MAL_OBJECT_EMBEDDED << 14) & MAL_POC_OBJECT_EXTERNAL_STORAGE) ==
     "generated code tells embedded from external storage by the external bit");
 static_assert(MAL_POC_OBJECT_STORAGE_OFFSET == sizeof(MalObject), "mal_poc.h object storage word");
 static_assert(MAL_POC_STORAGE_FIELDS_OFFSET == offsetof(MalObjectStorage, fields), "mal_poc.h storage fields");
+static_assert(MAL_POC_STORAGE_OVERFLOW_OFFSET == offsetof(MalObjectStorage, overflow), "mal_poc.h storage overflow");
 static_assert(MAL_POC_STRING_LENGTH_OFFSET == offsetof(MalString, length), "mal_poc.h string length");
 static_assert(sizeof(((MalString *) nullptr)->length) == 4, "mal_poc.h string length size");
 static_assert(MAL_POC_STRING_LENGTH_OFFSET == offsetof(MalBigInt, sign) && sizeof(((MalBigInt *) nullptr)->sign) == 4,
@@ -124,6 +126,7 @@ static_assert(sizeof(((MalArrayObject *) nullptr)->dense_count) == 4, "mal_poc.h
 static_assert(
     MAL_POC_ARRAY_FLAGS_OFFSET == offsetof(MalArrayObject, dense_count) + sizeof(u32), "mal_poc.h array flags");
 static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_TYPED_ARRAY == MAL_HEAP_TYPED_ARRAY_OBJECT, "mal_poc.h heap_type_typed_array");
+static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_DATA_VIEW == MAL_HEAP_DATA_VIEW_OBJECT, "mal_poc.h data view heap type");
 static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_PROXY == MAL_HEAP_PROXY_OBJECT, "mal_poc.h proxy heap type");
 static_assert(MAL_POC_TYPEOF_ANSWERS == MAL_TYPEOF_RESULT_COUNT, "mal_poc.h typeof answers");
 static_assert(MAL_POC_PROXY_CALLABLE_OFFSET == offsetof(MalProxyObject, callable), "mal_poc.h callable proxy");
@@ -134,6 +137,14 @@ static_assert(MAL_POC_TYPED_ARRAY_LENGTH_OFFSET == offsetof(MalTypedArrayObject,
 static_assert(MAL_POC_TYPED_ARRAY_FIXED_BOUNDS_OFFSET == offsetof(MalTypedArrayObject, fixed_element_bounds), "mal_poc.h typed_array_fixed_bounds_offset");
 static_assert(MAL_POC_ARRAY_BUFFER_SHARED_MEMORY_OFFSET == offsetof(MalArrayBufferObject, shared_memory), "mal_poc.h array_buffer_shared_memory_offset");
 static_assert(MAL_POC_ARRAY_BUFFER_DATA_OFFSET == offsetof(MalArrayBufferObject, data), "mal_poc.h array_buffer_data_offset");
+static_assert(MAL_POC_ARRAY_BUFFER_STATE_OFFSET == offsetof(MalArrayBufferObject, resizable) &&
+    offsetof(MalArrayBufferObject, detached) == offsetof(MalArrayBufferObject, resizable) + 1 &&
+    offsetof(MalArrayBufferObject, shared) == offsetof(MalArrayBufferObject, resizable) + 2 &&
+    offsetof(MalArrayBufferObject, immutable) == offsetof(MalArrayBufferObject, resizable) + 3,
+    "mal_poc.h array buffer state");
+static_assert(MAL_POC_DATA_VIEW_BUFFER_OFFSET == offsetof(MalDataViewObject, buffer), "mal_poc.h data view buffer");
+static_assert(MAL_POC_DATA_VIEW_BYTE_OFFSET == offsetof(MalDataViewObject, byte_offset), "mal_poc.h data view byte offset");
+static_assert(MAL_POC_DATA_VIEW_LENGTH_OFFSET == offsetof(MalDataViewObject, byte_length), "mal_poc.h data view length");
 static_assert(MAL_POC_TA_INT8 == MAL_TA_INT8, "mal_poc.h ta_int8");
 static_assert(MAL_POC_TA_UINT8 == MAL_TA_UINT8, "mal_poc.h ta_uint8");
 static_assert(MAL_POC_TA_UINT8_CLAMPED == MAL_TA_UINT8_CLAMPED, "mal_poc.h ta_uint8_clamped");
@@ -180,6 +191,7 @@ static_assert(MAL_POC_CACHE_PROTOTYPES_OFFSET == offsetof(MalInlineCache, proto_
 static_assert(MAL_POC_CACHE_CHILD_OFFSET == offsetof(MalInlineCache, poly_shape[0]), "mal_poc.h cache_child_offset");
 static_assert(MAL_POC_OBJECT_SLOT_CAPACITY_OFFSET == offsetof(MalObject, slot_capacity), "mal_poc.h object_slot_capacity_offset");
 static_assert(MAL_POC_CACHE_MODE_WATCHED_VALUE == MAL_IC_MODE_WATCHED_VALUE, "mal_poc.h cache_mode_watched_value");
+static_assert(MAL_POC_CACHE_MODE_TYPED_ARRAY_LENGTH == MAL_IC_MODE_TYPED_ARRAY_LENGTH, "mal_poc.h typed array length cache mode");
 static_assert(MAL_REALMS || MAL_POC_VM_WATCHED_METHODS_EPOCH_OFFSET == offsetof(MalVm, semantic_epochs.watched_methods), "mal_poc.h vm_watched_methods_epoch_offset");
 static_assert(MAL_POC_VM_COMPLETION_KIND_OFFSET == offsetof(MalVm, completion.kind), "mal_poc.h completion kind");
 static_assert(sizeof(((MalVm *) nullptr)->completion.kind) == 1, "mal_poc.h completion kind size");
@@ -1679,43 +1691,6 @@ static void mal_poc_site_not_iterable(MalVm *vm, MalValue iterable, MalValue asy
     else mal_error_throw_not_iterable(vm, iterable);
 }
 
-static inline __attribute__((always_inline)) void mal_poc_destructure_steps(
-    MalVm *vm, MalValue iterable, MalValue *out, int32_t count, int32_t skipped
-) {
-    for (int32_t index = 0; index < count; index++) out[index] = MAL_VALUE_UNDEFINED;
-    // The record's iterator and next method stay rooted while the protocol runs code.
-    MalIteratorRecord record = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
-    MalRootSpan span;
-    mal_gc_root(&span, (MalValue *) &record, 2);
-    MalRootSpan outputs;
-    mal_gc_root(&outputs, out, count);
-    bool done = false;
-    if (mal_vm_get_iterator_with_error(vm, iterable, &record, mal_poc_site_not_iterable, MAL_VALUE_UNDEFINED)) {
-        for (int32_t index = 0; index < count && !done; index++) {
-            bool elision = index < 31 && (skipped >> index & 1) != 0;
-            if (!(elision ? mal_vm_iterator_skip(vm, &record, &done)
-                          : mal_vm_iterator_step(vm, &record, &out[index], &done))) {
-                done = true;
-                break;
-            }
-        }
-        if (!done) (void) mal_vm_iterator_close_normal(vm, &record);
-    }
-    // The cached dispatch that calls the iterator's methods is also that of compiled
-    // calls, whose caller polls, so it doesn't poll itself.
-    (void) mal_vm_poll_returned(vm, MAL_VALUE_UNDEFINED);
-    mal_gc_unroot(&outputs);
-    mal_gc_unroot(&span);
-}
-
-void mal_poc_destructure(MalVm *vm, MalValue iterable, MalValue *out, int32_t count) {
-    mal_poc_destructure_steps(vm, iterable, out, count, 0);
-}
-
-void mal_poc_destructure_skipping(MalVm *vm, MalValue iterable, MalValue *out, int32_t count, int32_t skipped) {
-    mal_poc_destructure_steps(vm, iterable, out, count, skipped);
-}
-
 /**
  * The interned string of `name`, which the calling isolate caches in `*key`, or 0
  * with a pending throw.
@@ -2200,6 +2175,59 @@ void mal_poc_set_element(MalVm *vm, MalValue object, MalValue key, MalValue valu
 
 void mal_poc_set_element_sloppy(MalVm *vm, MalValue object, MalValue key, MalValue value) {
     mal_poc_store_element(vm, object, key, value, false);
+}
+
+/**
+ * Whether a definition on `object` only changes its fields and its shape. A prototype's
+ * fields are remembered elsewhere, and an overflow table can have the key as well.
+ */
+static inline bool mal_poc_defines_in_shape(const MalObject *object) {
+    return object->shape->tree_root != nullptr && object->extensible && !object->is_prototype &&
+        !object->is_arguments && !object->watched_method_proto && !object->primordial_locked &&
+        !mal_object_has_public_overflow(object);
+}
+
+/** Remembers what defining `key` did to an object that had the shape `before`. */
+static void mal_poc_note_define(
+    MalVm *vm, MalObject *object, MalShape *before, MalValue key_value, MalInlineCache *cache
+) {
+    MalKey key;
+    if (!mal_poc_defines_in_shape(object) || !mal_vm_value_to_property_key(vm, key_value, &key) ||
+        key.kind != MAL_KEY_STRING) return;
+    MalShape *after = object->shape;
+    i32 index = mal_shape_find(after, key, MAL_SHAPE_FIND_DEFINE_OWN);
+    if (index < 0) return;
+    const MalShapeProp *property = &after->props[index];
+    if (property->attrs !=
+        (MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE)) return;
+    if (after == before) {
+        *cache = (MalInlineCache) {.shape = before, .slot = property->slot, .mode = MAL_IC_MODE_SHAPE};
+        return;
+    }
+    MalShapeAppendPlan plan;
+    if (!mal_object_append_plan_init(&plan, before, after, 1)) return;
+    *cache = (MalInlineCache) {.shape = before, .mode = MAL_IC_MODE_TRANSITION};
+    cache->poly_shape[0] = after;
+}
+
+MalValue mal_poc_define(MalVm *vm, MalValue target, MalValue key, MalValue value, MalPocSite *site) {
+    mal_poc_stress_effect(vm);
+    MalInlineCache *cache = mal_poc_cache(site);
+    if (!mal_value_is_heap_type(target, MAL_HEAP_OBJECT)) {
+        mal_vm_op_define_property(vm, target, key, value, true, true, true);
+        return MAL_VALUE_UNDEFINED;
+    }
+    MalObject *object = mal_value_to_object(target);
+    MalShape *before = object->shape;
+    if (before == cache->shape && mal_poc_defines_in_shape(object)) {
+        if (cache->mode == MAL_IC_MODE_SHAPE) mal_vm_object_store_hit(vm, object, cache->slot, value);
+        else mal_object_append_shaped_field(object, (MalShape *) cache->poly_shape[0], value);
+        return MAL_VALUE_UNDEFINED;
+    }
+    mal_vm_op_define_property(vm, target, key, value, true, true, true);
+    if (vm->completion.kind != MAL_COMPLETION_THROW)
+        mal_poc_note_define(vm, object, before, key, cache);
+    return MAL_VALUE_UNDEFINED;
 }
 
 MalValue mal_poc_property_key(MalVm *vm, MalValue object, MalValue key) {
@@ -2943,6 +2971,42 @@ MalValue mal_poc_iterator_close_quietly(MalVm *vm, MalValue record_value) {
     if (!mal_gc_terminating())
         vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = MAL_VALUE_UNDEFINED};
     return MAL_VALUE_UNDEFINED;
+}
+
+static inline __attribute__((always_inline)) void mal_poc_destructure_steps(
+    MalVm *vm, MalValue iterable, MalValue *out, int32_t count, int32_t skipped
+) {
+    for (int32_t index = 0; index < count; index++) out[index] = MAL_VALUE_UNDEFINED;
+    // The record and the values read so far stay rooted while the protocol runs code.
+    MalValue words[MAL_POC_ITERATOR_RECORD_WORDS] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_EMPTY};
+    MalRootSpan span;
+    mal_gc_root(&span, words, MAL_POC_ITERATOR_RECORD_WORDS);
+    MalRootSpan outputs;
+    mal_gc_root(&outputs, out, count);
+    if (mal_poc_acquire_iterator(vm, iterable, words)) {
+        MalValue record = (MalValue) (uptr) words;
+        bool done = false;
+        for (int32_t index = 0; index < count && !done; index++) {
+            bool elision = index < 31 && (skipped >> index & 1) != 0;
+            MalValue value = elision ? mal_poc_iterator_skip(vm, record) : mal_poc_iterator_step(vm, record);
+            done = mal_value_is_empty(value) || vm->completion.kind == MAL_COMPLETION_THROW;
+            if (!done && !elision) out[index] = value;
+        }
+        if (!done) (void) mal_poc_iterator_close(vm, record);
+    }
+    // The cached dispatch that calls the iterator's methods is also that of compiled
+    // calls, whose caller polls, so it doesn't poll itself.
+    (void) mal_vm_poll_returned(vm, MAL_VALUE_UNDEFINED);
+    mal_gc_unroot(&outputs);
+    mal_gc_unroot(&span);
+}
+
+void mal_poc_destructure(MalVm *vm, MalValue iterable, MalValue *out, int32_t count) {
+    mal_poc_destructure_steps(vm, iterable, out, count, 0);
+}
+
+void mal_poc_destructure_skipping(MalVm *vm, MalValue iterable, MalValue *out, int32_t count, int32_t skipped) {
+    mal_poc_destructure_steps(vm, iterable, out, count, skipped);
 }
 
 /* Every value `iterable` yields, appended to `array`. */
@@ -5951,6 +6015,9 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         }
         mal_vm_op_merge_data_properties(vm, operands[0], operands[1]);
         return MAL_VALUE_UNDEFINED;
+    case MAL_POC_RUNTIME_CLONE_OBJECT:
+        if (count != 2 || !mal_value_is_int32(operands[1])) abort();
+        return mal_vm_op_clone_object(vm, operands[0], (u8) mal_value_to_i32(operands[1]));
     case MAL_POC_RUNTIME_TO_NUMERIC:
         if (count != 1) abort();
         return mal_vm_unary_op_fast(vm, MAL_UNARY_TO_NUMERIC, operands[0]);
