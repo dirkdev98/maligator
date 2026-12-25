@@ -43,14 +43,19 @@ describe("receivers whose fields arrive through calls during construction", () =
 		},
 	);
 
-	it.each(["compiled", "interpreted"] as const)(
-		"reserve the fields an apply-forwarding constructor learned in %s mode",
-		(mode) => {
+	it.each([
+		["an apply-forwarding", "vectors", "compiled"],
+		["an apply-forwarding", "vectors", "interpreted"],
+		["a branching", "branching", "compiled"],
+		["a branching", "branching", "interpreted"],
+	] as const)(
+		"reserve the fields %s constructor learned (%s, %s mode)",
+		(_, construction, mode) => {
 			const invocation = resolveHarnessExecutionInvocation(binaries[mode]);
 			const result = spawnSync(invocation.executable, invocation.args, {
 				env: {
 					...process.env,
-					CONSTRUCT_SLACK_CASE: "vectors",
+					CONSTRUCT_SLACK_CASE: construction,
 					MAL_HOST_GC: "1",
 					MAL_GC_STATS: "1",
 					MAL_GC_AT_EXIT: "1",
@@ -59,12 +64,14 @@ describe("receivers whose fields arrive through calls during construction", () =
 				timeout: 60_000,
 			});
 			expect(result.status, result.stderr).toBe(0);
-			const constructed = Number(result.stdout.match(/^vectors (\d+) /m)?.[1]);
+			const constructed = Number(
+				new RegExp(`^${construction} (\\d+) `, "m").exec(result.stdout)?.[1],
+			);
 			const growth = Number(
 				result.stderr.match(/object_slot_grow_migrations=(\d+)/)?.[1],
 			);
 			expect(constructed).toBeGreaterThan(1000);
-			// Without a learned reservation every six-field vector migrates its slots once.
+			// Without a learned reservation every wide instance migrates its slots once.
 			expect(growth).toBeLessThan(constructed / 8);
 		},
 	);

@@ -22,6 +22,7 @@ import {
 	MATH_CALLBACKS,
 	FUNCTION_ENVIRONMENT_OFFSET,
 	FUNCTION_INDEX_OFFSET,
+	FUNCTION_WINDOW_OFFSET,
 	NATIVE_CALLBACK_OFFSET,
 	ARRAY_LENGTH_WRITABLE_FLAG,
 	ARRAY_DEOPTED_FLAG,
@@ -40,6 +41,10 @@ import {
 	BinaryCode,
 	boxNumber,
 	CACHE_MODE_OFFSET,
+	CACHE_MODE_TRANSITION,
+	CACHE_CHILD_OFFSET,
+	CACHE_PROTOTYPES_OFFSET,
+	OBJECT_SLOT_CAPACITY_OFFSET,
 	CACHE_SHAPE_OFFSET,
 	CAPTURE_SLOTS_OFFSET,
 	HEAP_DIRTY_OFFSET,
@@ -114,6 +119,8 @@ import {
 	VM_COMPILED_STATE_OFFSET,
 	VM_ROOT_FRAME_HEAD_OFFSET,
 	RootFrame,
+	VM_CALL_ENTRIES_OFFSET,
+	VM_CALL_ENTRY_COUNT_OFFSET,
 	VM_COMPLETION_KIND_OFFSET,
 	VM_ENTRY_STACK_LIMIT_OFFSET,
 	VM_PRIMORDIAL_EPOCH_OFFSET,
@@ -159,6 +166,7 @@ import {
 	isBitwise,
 	isComparison,
 	isGuardedCall,
+	isModuleBinding,
 	literalCodeUnit,
 	mayThrow,
 	Op,
@@ -279,6 +287,7 @@ const SHARED_SITES = 4;
 const LOAD_PRIVATE = runtime("loadPrivate");
 const GET_ITERATOR = runtime("getIterator");
 const NEW_CONTEXT = runtime("newContext");
+const NEW_RECEIVER = runtime("newReceiver");
 const COPY_CONTEXT = runtime("copyContext");
 /** The operations on an iterator record that take its address in the frame as well. */
 const ITERATOR_STEPS: ReadonlySet<number> = new Set(
@@ -413,6 +422,8 @@ interface Body {
 	 * resumption reads back, or handed to another operation needs a cell.
 	 */
 	readonly iterators: ReadonlySet<number>;
+	/** The strings that only name a cell in the error that assigning it may throw. */
+	readonly cellNames: ReadonlySet<number>;
 	readonly analysis: FamilyAnalysis;
 }
 
@@ -459,6 +470,23 @@ function callsCharCodeAt(ir: FamilyIr, index: number): boolean {
 	);
 }
 
+/** Whether the only use of a string is to name module cells that get assigned. */
+function onlyNamesCells(
+	ir: FamilyIr,
+	index: number,
+	{ userStart, users }: UseIndex,
+): boolean {
+	let use = userStart[index]!;
+	const end = userStart[index + 1]!;
+	if (ir.op[index] !== Op.String || use === end) return false;
+	while (use < end) {
+		const user = users[use++]!;
+		if (ir.op[user] !== Op.ModuleAssign || ir.operands[ir.b[user]! + 2] === index)
+			return false;
+	}
+	return true;
+}
+
 function stepsIterator(ir: FamilyIr, index: number): boolean {
 	return ir.op[index] === Op.Runtime && ITERATOR_STEPS.has(ir.a[index]!);
 }
@@ -471,6 +499,7 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 	const located = alloc.uint8(ir.length);
 	const privateReads: Array<Array<number>> = [];
 	const iterators = new Set<number>();
+	const cellNames = new Set<number>();
 	for (let index = 0; index < ir.length; index++) {
 		const reads = userStart[index + 1]! - userStart[index]!;
 		for (let use = userStart[index]!; use < userStart[index + 1]!; use++) {
@@ -513,6 +542,10 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 			op === Op.Destructure
 				? RegClass.none
 				: RegClass.general;
+		if (onlyNamesCells(ir, index, analysis.uses)) {
+			cellNames.add(index);
+			located[index] = RegClass.none;
+		}
 		if (op === Op.Runtime && ir.a[index] === GET_ITERATOR) {
 			let use = userStart[index]!;
 			while (use < userStart[index + 1]! && stepsIterator(ir, users[use]!)) use++;
@@ -542,7 +575,7 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 			if (kinds === Type.number) numericUse[ir.operands[first + at]!] = 1;
 		});
 	}
-	return { numericUse, fused, located, privateReads, iterators, analysis };
+	return { numericUse, fused, located, privateReads, iterators, cellNames, analysis };
 }
 
 /** `DOUBLE` for a Number worth keeping unboxed, else `BOXED`. */
@@ -757,7 +790,11 @@ function mayCallAt(
 		case Op.Resuming:
 		case Op.Restore:
 			return false;
+		case Op.ModuleInitialize:
+			return false;
 		// An empty cell throws, so only a handler still needs a value after that call.
+		case Op.ModuleAssign:
+			return ir.constants[ir.a[ir.operands[b]!]!]! >= 0 && ir.op[index + 1] === Op.Check;
 		case Op.ModuleRead:
 			return ir.c[index]! >= 0 && ir.op[index + 1] === Op.Check;
 		case Op.ToString:
@@ -885,44 +922,58 @@ function planFunction(
 	);
 	const { first, doubles, generic, live } = versions;
 
-	const sites = layoutSites(ir);
+	const sites = layoutSites(ir, body.cellNames);
 	const stateful = sites.siteCount + sites.keyCount > 0;
 
 	// Frame, from its lowest address up: the stack arguments of compiled calls, the vector of
 	// arguments a call or helper reads from memory, the saved entry registers, two words a
 	// `MathCall` fallback keeps its receiver and method in, the isolate's state block
-	// of the family when it has one, destructuring outputs and iterator records, the callee-saved
-	// registers, the caller-saved ones a loop poll keeps, a word per loop proof, the slots
-	// of values, then the frame record right below the frame pointer.
+	// of the family when it has one, destructuring outputs and iterator records, the address of
+	// a module's cells between two accesses, the callee-saved registers, the caller-saved
+	// ones a loop poll keeps, a word per loop proof, the slots of values, then the frame
+	// record right below the frame pointer.
 	let vectorBytes = 0;
 	let callsCompiled = false;
 	const regions = new Map<number, number>();
 	let regionBytes = 0;
 	/** The named reads whose value a method call calls. */
 	const calledMembers = new Set<number>();
+	/** Accesses of a module's cells that another access of them follows in the block. */
+	const cellsAgain = new Set<number>();
+	let access = -1;
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
 		if (op === Op.CallMethod || op === Op.GuardedCallMethod) {
 			const callee = op === Op.CallMethod ? ir.a[index]! : ir.operands[ir.b[index]!]!;
 			if (ir.op[callee] === Op.GetNamed) calledMembers.add(callee);
 		}
-		if (op === Op.Call || isGuardedCall(op)) callsCompiled = true;
+		if (isModuleBinding(op)) {
+			if (
+				access >= 0 &&
+				ir.a[access] === ir.a[index] &&
+				analysis.blockOf[access] === analysis.blockOf[index]
+			)
+				cellsAgain.add(access);
+			access = index;
+		}
+		const dispatched = op === Op.CallValue || op === Op.CallMethod || isGuardedCall(op);
+		if (op === Op.Call || dispatched) callsCompiled = true;
+		// Where the shared dispatch writes arguments that came to it in registers.
+		if (dispatched) vectorBytes = Math.max(vectorBytes, REGISTER_ARGUMENTS * 8);
 		if (
 			op === Op.Call ||
-			op === Op.CallValue ||
 			op === Op.Array ||
 			op === Op.Object ||
 			op === Op.MathCall ||
 			op === Op.BuiltinCall ||
-			op === Op.Runtime ||
-			op === Op.ModuleInitialize ||
-			op === Op.ModuleAssign
+			op === Op.Runtime
 		)
 			vectorBytes = Math.max(
 				vectorBytes,
 				ir.c[index]! * 8,
 				op === Op.Call ? furtherFields(ir, index) * 8 : 0,
 			);
+		else if (op === Op.CallValue) vectorBytes = Math.max(vectorBytes, ir.c[index]! * 8);
 		else if (op === Op.CallMethod)
 			// One that forwards the incoming arguments passes the object's callee behind them.
 			vectorBytes = Math.max(
@@ -986,7 +1037,8 @@ function planFunction(
 			for (const at of plan?.location ?? [])
 				if (lostInCalls(target.registers, at) && !pollSlot.has(at))
 					pollSlot.set(at, pollSlot.size);
-	const saveBase = regionBase + regionBytes;
+	const cellsSlot = regionBase + regionBytes;
+	const saveBase = cellsSlot + (cellsAgain.size > 0 ? 8 : 0);
 	const pollBase = saveBase + (savedGeneral.length + savedDouble.length) * 8;
 	const { loopChecks } = analysis;
 	const proofBase = pollBase + pollSlot.size * 8;
@@ -1075,6 +1127,8 @@ function planFunction(
 		savedDouble,
 		loopHeader,
 		pollSlot,
+		cellsAgain,
+		cellsSlot,
 		saveBase,
 		pollBase,
 		loopChecks,
@@ -1174,6 +1228,8 @@ function encode<Relocation>(
 		savedDouble,
 		loopHeader,
 		pollSlot,
+		cellsAgain,
+		cellsSlot,
 		saveBase,
 		pollBase,
 		loopChecks,
@@ -1232,6 +1288,10 @@ function encode<Relocation>(
 	 * younger than it.
 	 */
 	let fresh = -1;
+	/** The module cells that this block found to have a value, or gave one. None loses it. */
+	const initialized = new Set<number>();
+	/** The module whose cells `cellsSlot` points at, or -1. */
+	let cellsOf = -1;
 
 	/** The address of a row in the site section. */
 	const siteAddress = (to: General, offset: number) => {
@@ -1390,6 +1450,7 @@ function encode<Relocation>(
 		uninitialized: sharedBody(HELPERS.throwUninitialized),
 	};
 	type SharedBody = typeof shared.named;
+	const dispatch = { label: asm.label(), used: false };
 	/** Whether enough sites came before this code, which runs behind the blocks. */
 	const isShared = ({ helper, sites }: SharedBody) =>
 		sites >= SHARED_SITES &&
@@ -1431,7 +1492,49 @@ function encode<Relocation>(
 		}
 		asm.returnFromShared();
 	};
+	/**
+	 * Finds what a call of the function in CALLEE enters: its own code, whose captures go in
+	 * ARG5, or the runtime for anything else. The site passed the arguments already, and
+	 * only code that this compiler made takes them in registers. T0 gets the address, which
+	 * the site calls itself, so that a processor predicts each site's target on its own.
+	 */
+	const emitDispatch = () => {
+		requireAnswered();
+		asm.bind(dispatch.label);
+		asm.beginShared();
+		const miss = asm.label();
+		const hit = asm.label();
+		const passed = asm.label();
+		const done = asm.label();
+		requireCell(ARG5, CALLEE, heapType.function, miss);
+		if (realms) {
+			// Entering a function of another realm switches realms, which the runtime does.
+			asm.load64(T0, ARG5, RealmFunction.realm);
+			loadVmWord(TAG, RealmVm.currentRealm);
+			asm.branch64("ne", TAG, T0, miss);
+		}
+		asm.load32(T0, ARG5, FUNCTION_INDEX_OFFSET);
+		asm.load32(TAG, VM, VM_CALL_ENTRY_COUNT_OFFSET);
+		asm.branch32("hs", T0, TAG, miss);
+		asm.load64(TAG, VM, VM_CALL_ENTRIES_OFFSET);
+		asm.loadIndexed64(T0, TAG, T0);
+		asm.branchZero64(T0, false, asm.near(hit));
+		asm.bind(miss);
+		asm.branch32Immediate("ge", ARG3, 0, asm.near(passed));
+		for (let at = 0; at < REGISTER_ARGUMENTS; at++)
+			asm.storeFrame(ENTRY[at]!, vectorWord(at));
+		asm.frameAddress(ARG2, vectorBase);
+		asm.not32(ARG3, ARG3);
+		asm.bind(passed);
+		asm.symbolAddress(T0, HELPERS.callMethod);
+		asm.jump(done);
+		asm.bind(hit);
+		asm.load64(ARG5, ARG5, FUNCTION_ENVIRONMENT_OFFSET);
+		asm.bind(done);
+		asm.returnFromShared();
+	};
 	const emitSharedBodies = () => {
+		if (dispatch.used) emitDispatch();
 		if (shared.named.used)
 			// In: ARG1 the receiver, ARG2 the row of the name and its site.
 			emitSharedCall(shared.named, () => {
@@ -2396,7 +2499,11 @@ function encode<Relocation>(
 			asm.symbolAddress(T2, inputs.calleeRow(a));
 			asm.load32(T2, T2, DefinitionField.function);
 			asm.load32(TAG, T1, FUNCTION_INDEX_OFFSET);
-			finishIntegers("eq", 32, TAG, T2, true);
+			if (ir.c[index] === 1) {
+				asm.branch32("ne", TAG, T2, targets.falsy);
+				asm.load8(TAG, T1, FUNCTION_WINDOW_OFFSET);
+				finishImmediate("eq", 32, TAG, 0, true);
+			} else finishIntegers("eq", 32, TAG, T2, true);
 			return;
 		}
 		if (op === Op.UnitEq || op === Op.UnitNe) {
@@ -2997,6 +3104,45 @@ function encode<Relocation>(
 		});
 	};
 
+	/** Passes `count` operands from `start` as an ordinary call does. */
+	const passOrdinary = (start: number, count: number) => {
+		if (passesInRegisters(count)) {
+			passRegisters(start, count);
+			return;
+		}
+		storeArguments(start, count);
+		asm.frameAddress(ARG2, vectorBase);
+		asm.constant32(ARG3, count);
+		asm.constant64(ARG4, Value.undefined);
+		asm.passArgumentConstant(7, 0n);
+	};
+	/** Calls the value in CALLEE, whatever it is, with everything passed but its captures. */
+	const callDispatched = () => {
+		dispatch.used = true;
+		asm.callLocal(dispatch.label);
+		asm.callRegister(T0);
+	};
+	/** Calls a value that this function knows nothing of. */
+	const emitDispatchedCall = (
+		index: number,
+		callee: number,
+		receiver: number | undefined,
+		start: number,
+		count: number,
+	) => {
+		const taken = beginExit(HELPERS.callMethod);
+		readInto(CALLEE, callee);
+		asm.passArgument(6, CALLEE);
+		if (receiver === undefined) asm.constant64(ARG1, Value.undefined);
+		else readInto(ARG1, receiver);
+		passOrdinary(start, count);
+		asm.move64(ARG0, VM);
+		callDispatched();
+		endExit(taken);
+		resultBoxed(index, RET);
+		checkException();
+	};
+
 	/**
 	 * Calls the loaded function directly when its code is the callee's. The property or
 	 * binding read that loaded it already ran, so the comparison also covers a replaced
@@ -3009,32 +3155,23 @@ function encode<Relocation>(
 		const count = ir.c[index]! - prefix;
 		const returned = asm.label();
 		const speculative = current.guesses && speculatesResult(ir, index);
-		// The runtime takes the callee's registers, so a miss only changes the target.
 		const callLoaded = () => {
-			asm.call(HELPERS.callMethod);
+			callDispatched();
 			if (!speculative) return;
 			endExit(taken);
 			checkException();
 			exitTo(generic, index, RET);
 		};
 		const signature = calledSignature(ir, index);
-		// Only the callee's own code takes registers, so a miss writes the vector first.
-		const passes = signature !== undefined || passesInRegisters(count);
-		const passVector = () => {
-			asm.frameAddress(ARG2, vectorBase);
-			asm.constant32(ARG3, count);
-			asm.constant64(ARG4, Value.undefined);
-			asm.passArgumentConstant(7, 0n);
-		};
-		if (!passes) storeArguments(start + prefix, count);
 		const taken = beginExit(HELPERS.callMethod);
 		readInto(CALLEE, ir.operands[start]!);
 		asm.passArgument(6, CALLEE);
 		if (op === Op.GuardedCallMethod) {
 			readInto(ARG1, ir.operands[start + 1]!);
 		} else asm.constant64(ARG1, Value.undefined);
+		// A signature is the callee's own, so a miss passes them the ordinary way first.
+		if (signature === undefined) passOrdinary(start + prefix, count);
 		asm.move64(ARG0, VM);
-		if (!passes) passVector();
 		const miss = asm.label();
 		requireCell(ARG5, CALLEE, heapType.function, miss);
 		asm.symbolAddress(T0, inputs.calleeRow(ir.a[index]!));
@@ -3049,7 +3186,6 @@ function encode<Relocation>(
 		}
 		asm.load64(ARG5, ARG5, FUNCTION_ENVIRONMENT_OFFSET);
 		if (signature !== undefined) passArguments(signature, start + prefix, count);
-		else if (passes) passRegisters(start + prefix, count);
 		asm.call(inputs.callee(ir.a[index]!));
 		const unboxed = signature?.returns === Type.number;
 		if (unboxed) {
@@ -3059,10 +3195,7 @@ function encode<Relocation>(
 		}
 		later(() => {
 			asm.bind(miss);
-			if (passes) {
-				storeArguments(start + prefix, count);
-				passVector();
-			}
+			if (signature !== undefined) passOrdinary(start + prefix, count);
 			callLoaded();
 			if (speculative) return;
 			if (unboxed) {
@@ -3388,7 +3521,7 @@ function encode<Relocation>(
 		const kept = keptAt(current, block);
 		const slow = asm.label();
 		const resume = asm.label();
-		asm.branchStackBelow(VM_ENTRY_STACK_LIMIT_OFFSET, SPARE, slow);
+		asm.branchStackBelow(VM_ENTRY_STACK_LIMIT_OFFSET, slow);
 		asm.bind(resume);
 		later(() => {
 			asm.bind(slow);
@@ -3439,13 +3572,18 @@ function encode<Relocation>(
 			handler = ir.op[last] === Op.Check ? blockLabels[ir.c[last]!]! : exceptionExit;
 			if (loopHeader[block] === 1) poll(block);
 			fresh = -1;
+			initialized.clear();
+			cellsOf = -1;
 			for (
 				let index = ir.blockStart[block]!;
 				index < ir.blockStart[block + 1]!;
 				index++
 			) {
-				while (entry < entries.length && entries[entry]!.after + 1 === index)
+				while (entry < entries.length && entries[entry]!.after + 1 === index) {
 					asm.bind(entries[entry++]!.label);
+					// The version that this comes from may have had no use for an access.
+					cellsOf = -1;
+				}
 				emitOperation(block, index);
 				requireAnswered();
 				if (mayCollect(ir, index)) {
@@ -3615,6 +3753,40 @@ function encode<Relocation>(
 		asm.load64(WORD, ROW, at + CACHE_PROTO_OFFSET);
 		asm.branch64("ne", TAG, WORD, miss);
 		asm.load64(LOADED, ROW, at + CACHE_VALUE_OFFSET);
+	};
+	/**
+	 * Gives the object that `openObject` opened its next field, as the runtime does for a site that adds one: the
+	 * row says which shape and prototypes that goes for, and the runtime clears it when the
+	 * prototypes change. The object has to be young, so that no store into it needs a
+	 * barrier, and to have room.
+	 */
+	const addField = (value: General, stateOffset: number, miss: number) => {
+		const at = siteBase(stateOffset + SITE_CACHE_OFFSET, CACHE_MODE_OFFSET);
+		asm.load8(TAG, ROW, at + CACHE_MODE_OFFSET);
+		asm.branch32Immediate("ne", TAG, CACHE_MODE_TRANSITION, miss);
+		asm.load64(WORD, ROW, at + CACHE_SHAPE_OFFSET);
+		const old = BigInt(HEAP_OLD) << BigInt(8 * HEAP_MARK_OFFSET);
+		const observed = OBJECT_STORAGE_MASK | OBJECT_PROTOTYPE_FLAG | OBJECT_BUILTIN_FLAGS;
+		asm.branchUnlessMatch(LOADED, old | flagsInHeader(observed), T0, WORD, miss);
+		const extensible = Math.log2(OBJECT_EXTENSIBLE_FLAG) + 8 * OBJECT_FLAGS_OFFSET;
+		asm.branchBit(LOADED, extensible, false, asm.near(miss));
+		const proven = asm.label();
+		asm.load64(TAG, CELL, OBJECT_PROTOTYPE_OFFSET);
+		asm.load64(WORD, ROW, at + CACHE_OBJECT_OFFSET);
+		asm.branch64("eq", TAG, WORD, proven);
+		asm.load64(WORD, ROW, at + CACHE_PROTOTYPES_OFFSET);
+		asm.branch64("eq", TAG, WORD, proven);
+		asm.load64(WORD, ROW, at + CACHE_PROTOTYPES_OFFSET + 8);
+		asm.branch64("ne", TAG, WORD, miss);
+		asm.bind(proven);
+		asm.load64(ROW, ROW, at + CACHE_CHILD_OFFSET);
+		asm.load16(TAG, ROW, SHAPE_COUNT_OFFSET);
+		asm.load8(WORD, CELL, OBJECT_SLOT_CAPACITY_OFFSET);
+		asm.branch32("hi", TAG, WORD, miss);
+		asm.add64Shifted(WORD, CELL, TAG, 3);
+		// The field is there before the shape that makes the collector look at it.
+		asm.store64(value, WORD, OBJECT_COMPACT_FIELDS_OFFSET - 8);
+		asm.store64(ROW, CELL, OBJECT_SHAPE_OFFSET);
 	};
 	/**
 	 * The own field that a private name's hint points at, loaded into LOADED. The
@@ -4377,6 +4549,46 @@ function encode<Relocation>(
 		});
 	};
 
+	/**
+	 * Points T1 at the cells of a module, or at `cell` when it is out of reach from there.
+	 * They never move, so their address is kept for the next access in the block.
+	 */
+	const moduleCells = (index: number, cell: number) => {
+		const module = ir.a[index]!;
+		if (cellsOf === module) asm.loadFrame(T1, cellsSlot);
+		else {
+			asm.symbolAddress(T0, inputs.calleeRow(module));
+			asm.load32(T0, T0, DefinitionField.function);
+			asm.load64(T1, VM, VM_COMPILED_STATE_OFFSET);
+			asm.load64(T1, T1, STATE_MODULE_CELLS_OFFSET);
+			asm.loadIndexed64(T1, T1, T0);
+			if (cellsAgain.has(index)) {
+				asm.storeFrame(T1, cellsSlot);
+				cellsOf = module;
+			}
+		}
+		const offset = cellSlot(cell) * 8;
+		if (offset <= target.reach.word) return { offset };
+		asm.addOffset64(T1, T1, offset);
+		return { offset: 0 };
+	};
+	const cellKey = (module: number, cell: number) => module * 2 ** 32 + cellSlot(cell);
+	const hasValue = (module: number, cell: number) =>
+		initialized.has(cellKey(module, cell));
+	/** Code for a cell that `empty` is taken for, which always throws and never comes back. */
+	const throwEmptyCell = (index: number, module: number, cell: number, empty: number) => {
+		if (handler !== exceptionExit && ir.op[index + 1] !== Op.Check)
+			throw new Error(`${ir.name}: v${index} may throw inside its block`);
+		later(() => {
+			asm.bind(empty);
+			asm.symbolAddress(ARG1, inputs.calleeRow(module));
+			siteAddress(ARG2, sites.offsets.get(index)!);
+			asm.constant32(ARG3, cellSlot(cell));
+			callHelper(HELPERS.moduleRead);
+			leaveWithException(handler);
+		});
+	};
+
 	/** What the types of the version being emitted say about an operand. */
 	const versionFacts: EffectFacts = {
 		// A speculated int32 value is one, or its operation has left this version.
@@ -4535,15 +4747,9 @@ function encode<Relocation>(
 				helperResult();
 				return;
 			}
-			case Op.CallValue: {
-				storeArguments(b, c);
-				readInto(ARG1, a);
-				asm.frameAddress(ARG2, vectorBase);
-				asm.constant32(ARG3, c);
-				callHelper(HELPERS.call);
-				helperResult();
+			case Op.CallValue:
+				emitDispatchedCall(index, a, undefined, b, c);
 				return;
-			}
 			case Op.Captures: {
 				// Closures that capture nothing get no vector.
 				const slots = ir.vectors[a]!.length;
@@ -4657,47 +4863,42 @@ function encode<Relocation>(
 				return;
 			case Op.ModuleRead: {
 				const to = defGeneral(index);
-				asm.symbolAddress(T0, inputs.calleeRow(a));
-				asm.load32(T0, T0, DefinitionField.function);
-				asm.load64(T1, VM, VM_COMPILED_STATE_OFFSET);
-				asm.load64(T1, T1, STATE_MODULE_CELLS_OFFSET);
-				asm.loadIndexed64(T1, T1, T0);
-				const offset = cellSlot(c) * 8;
-				if (offset <= target.reach.word) asm.load64(to, T1, offset);
-				else {
-					asm.constant32(TAG, offset >>> 3);
-					asm.loadIndexed64(to, T1, TAG);
-				}
+				asm.load64(to, T1, moduleCells(index, c).offset);
 				if (c < 0) {
 					asm.replaceConstant64(to, Value.empty, Value.undefined);
 					resultBoxed(index, to);
 					return;
 				}
-				if (handler !== exceptionExit && ir.op[index + 1] !== Op.Check)
-					throw new Error(`${ir.name}: v${index} may throw inside its block`);
-				const empty = asm.label();
-				asm.branch64Constant("eq", to, Value.empty, TAG, empty);
+				if (!hasValue(a, c)) {
+					const empty = asm.label();
+					asm.branch64Constant("eq", to, Value.empty, TAG, empty);
+					throwEmptyCell(index, a, c, empty);
+				}
 				resultBoxed(index, to);
-				// An empty cell always throws, so this never comes back.
-				later(() => {
-					asm.bind(empty);
-					asm.symbolAddress(ARG1, inputs.calleeRow(a));
-					siteAddress(ARG2, sites.offsets.get(index)!);
-					asm.constant32(ARG3, cellSlot(c));
-					callHelper(HELPERS.moduleRead);
-					leaveWithException(handler);
-				});
+				initialized.add(cellKey(a, c));
 				return;
 			}
 			case Op.ModuleInitialize:
-			case Op.ModuleAssign:
-				storeArguments(b, c);
-				asm.symbolAddress(ARG1, inputs.calleeRow(a));
-				asm.frameAddress(ARG2, vectorBase);
-				asm.constant32(ARG3, op - Op.ModuleRead);
-				callHelper(HELPERS.moduleBinding);
-				helperResult();
+			case Op.ModuleAssign: {
+				const cell = constantNumber(ir.operands[b]!);
+				// The cells are roots that every collection reads again at its end, so a store
+				// into one needs no barrier.
+				const value = readBoxed(ir.operands[b + c - 1]!, T2);
+				const { offset } = moduleCells(index, cell);
+				if (op === Op.ModuleAssign && cell >= 0 && !hasValue(a, cell)) {
+					const empty = asm.label();
+					asm.load64(LOADED, T1, offset);
+					asm.branch64Constant("eq", LOADED, Value.empty, TAG, empty);
+					throwEmptyCell(index, a, cell, empty);
+				}
+				asm.store64(value, T1, offset);
+				initialized.add(cellKey(a, cell));
+				if (locationOf(index) !== NO_LOCATION) {
+					asm.constant64(LOADED, Value.undefined);
+					resultBoxed(index, LOADED);
+				}
 				return;
+			}
 			case Op.Runtime: {
 				const name = RUNTIME[a]!.name;
 				if (callsCharCodeAt(ir, index) && stringReads.has(ir.operands[b]!)) {
@@ -5035,6 +5236,17 @@ function encode<Relocation>(
 				const miss = asm.label();
 				const done = asm.label();
 				openObject(object, miss);
+				// Most stores into the receiver of a constructor add a field.
+				const constructed =
+					ir.op[a] === Op.This
+						? ir.constructible
+						: ir.op[a] === Op.Runtime && ir.a[a] === NEW_RECEIVER;
+				if (constructed) {
+					const present = asm.label();
+					addField(value, stateOffset, present);
+					asm.jump(done);
+					asm.bind(present);
+				}
 				ownField(stateOffset, miss, true);
 				// Only the mutator changes the marking flag and the generation of a cell, and
 				// only inside a call.
@@ -5194,51 +5406,43 @@ function encode<Relocation>(
 						helperResult();
 						return;
 					}
-					storeArguments(b + 1, c - 1);
-					readInto(ARG1, receiver);
-					asm.frameAddress(ARG2, vectorBase);
-					asm.constant32(ARG3, c - 1);
+					const called = asm.label();
 					const builtin = stringReads.get(a);
 					if (builtin !== undefined && mayBeString(receiver)) {
 						const text = asm.label();
-						const called = asm.label();
-						asm.branchClass(ARG1, STRING_CLASS, true, text);
-						readInto(CALLEE, a);
-						asm.passArgument(6, CALLEE);
-						callHelper(HELPERS.callMethod);
-						helperResult();
-						asm.bind(called);
+						asm.branchClass(readBoxed(receiver, ARG1), STRING_CLASS, true, text);
 						later(() => {
 							asm.bind(text);
-							asm.constant32(ARG4, c - 1);
-							asm.move64(ARG3, ARG2);
-							asm.move64(ARG2, ARG1);
+							storeArguments(b + 1, c - 1);
 							asm.constant32(ARG1, builtin);
+							readInto(ARG2, receiver);
+							asm.frameAddress(ARG3, vectorBase);
+							asm.constant32(ARG4, c - 1);
 							callHelper(HELPERS.builtin);
 							helperResult();
 							asm.jump(called);
 						});
-						return;
-					}
-					readInto(CALLEE, a);
-					if (name === "call" && c > 1) {
+					} else if (name === "call" && c > 1) {
 						// The original `Function.prototype.call` only passes on what it gets.
 						const other = asm.label();
+						const callee = readBoxed(a, ARG1);
 						if (realms) {
 							loadVmWord(TAG, RealmVm.intrinsics);
 							asm.load64(TAG, TAG, RealmVm.functionCall);
 						} else loadVmWord(TAG, VM_FUNCTION_CALL_OFFSET);
-						asm.branch64("ne", CALLEE, TAG, asm.near(other));
-						asm.branchClass(ARG1, CALLABLE_CLASS, false, asm.near(other));
-						asm.move64(CALLEE, ARG1);
-						asm.loadFrame(ARG1, vectorBase);
-						asm.frameAddress(ARG2, vectorWord(1));
-						asm.constant32(ARG3, c - 2);
-						asm.bind(other);
+						asm.branch64("ne", callee, TAG, other);
+						asm.branchClass(readBoxed(receiver, ARG1), CALLABLE_CLASS, false, other);
+						emitDispatchedCall(index, receiver, ir.operands[b + 1]!, b + 2, c - 2);
+						later(() => {
+							asm.bind(other);
+							emitDispatchedCall(index, a, receiver, b + 1, c - 1);
+							asm.jump(called);
+						});
+						asm.bind(called);
+						return;
 					}
-					asm.passArgument(6, CALLEE);
-					callHelper(HELPERS.callMethod);
-					helperResult();
+					emitDispatchedCall(index, a, receiver, b + 1, c - 1);
+					asm.bind(called);
 				};
 				const array = (name === "push" && c === 2) || (name === "pop" && c === 1);
 				const math =
@@ -5439,7 +5643,7 @@ function encode<Relocation>(
 	if (ir.name === ENTRY_LAUNCHER) asm.constant32(TAG, HIDDEN_FRAME);
 	const entryRow = positionRow(inputs.positions, ir.entry) + 1;
 	asm.storeWithConstant32(TAG, entryRow, FP, FrameRecord.function);
-	savedGeneral.forEach((reg, entry) => asm.storeFrame(reg, saveBase + entry * 8));
+	asm.saveRegisters(savedGeneral, saveBase);
 	savedDouble.forEach((reg, entry) =>
 		asm.storeFrameDouble(reg, saveBase + (savedGeneral.length + entry) * 8),
 	);
@@ -5456,7 +5660,12 @@ function encode<Relocation>(
 			if (returnedFields(ir) > 0) asm.storeIncomingArgument(ENTRY_VECTOR, argsSlot);
 			if (!inRegisters) spillParameters();
 		}
-		asm.storeIncomingArgument(5, envSlot);
+		if (
+			options.preciseRoots ||
+			ir.op.includes(Op.CaptureRead) ||
+			ir.op.includes(Op.Suspend)
+		)
+			asm.storeIncomingArgument(5, envSlot);
 		if (resumable || ir.op.includes(Op.This)) asm.storeIncomingArgument(1, thisSlot);
 		if (resumable || invocation) {
 			asm.storeIncomingArgument(4, invocationSlot);
@@ -5478,7 +5687,7 @@ function encode<Relocation>(
 	// What the entry check's call clobbers is in the frame, or put there around it.
 	const entered = asm.label();
 	const enterLimit = asm.label();
-	asm.branchStackBelow(VM_ENTRY_STACK_LIMIT_OFFSET, T0, enterLimit);
+	asm.branchStackBelow(VM_ENTRY_STACK_LIMIT_OFFSET, enterLimit);
 	asm.bind(entered);
 
 	// The doubles version's own exits target the generic one, so it is emitted first.
@@ -5555,7 +5764,7 @@ function encode<Relocation>(
 	function epilogue(): void {
 		if (unanswered !== undefined) answer("return");
 		asm.storeZero64(FP, FrameRecord.descriptor);
-		savedGeneral.forEach((reg, entry) => asm.loadFrame(reg, saveBase + entry * 8));
+		asm.restoreRegisters(savedGeneral, saveBase);
 		savedDouble.forEach((reg, entry) =>
 			asm.loadFrameDouble(reg, saveBase + (savedGeneral.length + entry) * 8),
 		);

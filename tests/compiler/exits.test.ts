@@ -46,7 +46,12 @@ import {
 	MIXED_RATES,
 	MIXED_READS,
 } from "./exit-programs.ts";
-import { invertedTests, testsCompletion, walkExits } from "./exit-walk.ts";
+import {
+	invertedTests,
+	isDispatchedCall,
+	testsCompletion,
+	walkExits,
+} from "./exit-walk.ts";
 import type { WalkedCall } from "./exit-walk.ts";
 import { analyzeProgram, repositoryRoot } from "./program.ts";
 import { disassemble, objdump } from "./x64-disassembler.ts";
@@ -101,11 +106,13 @@ function arm64Exits(object: Uint8Array): Array<Exit> {
 		(word & 0xffffffe0) >>> 0 === sturW(0, FP, FrameRecord.position);
 	const isJump = (word: number) => word >>> 26 === 0b000101;
 	const firstReturn = words.indexOf(RET);
-	const calls = [...words.keys()].filter((at) => isBl(words[at]!) && symbols.has(at));
+	const calls = [...words.keys()].filter(
+		(at) => (isBl(words[at]!) && symbols.has(at)) || isDispatchedCall(words[at]!),
+	);
 	return calls.map((at, index) => {
 		const before = words.subarray((calls[index - 1] ?? -1) + 1, at);
 		const after = words.subarray(at + 1, calls[index + 1]);
-		const helper = symbols.get(at)!;
+		const helper = symbols.get(at) ?? HELPERS.callMethod;
 		// A test reads the completion or compares a flag, and then branches.
 		const test = after.findIndex(
 			(word) =>
@@ -151,12 +158,13 @@ function x64Exits(object: Uint8Array): Array<Exit> {
 	const calls = [...instructions.keys()].filter(
 		(at) =>
 			instructions[at]!.mnemonic === "call" &&
-			symbols.has(instructions[at + 1]!.offset - 4),
+			(instructions[at]!.operands[0] === "rax" ||
+				symbols.has(instructions[at + 1]!.offset - 4)),
 	);
 	return calls.map((at, index) => {
 		const before = instructions.slice((calls[index - 1] ?? -1) + 1, at);
 		const after = instructions.slice(at + 1, calls[index + 1]);
-		const helper = symbols.get(instructions[at + 1]!.offset - 4)!;
+		const helper = symbols.get(instructions[at + 1]!.offset - 4) ?? HELPERS.callMethod;
 		const test = after.findIndex(
 			({ mnemonic, operands }, next) =>
 				testsCompletion(after, next) ||
@@ -518,7 +526,9 @@ console.log(outer(() => {})())
 		const calls = walkExits(arch, object, preciseRoots);
 		return {
 			reads: calls
-				.filter(({ symbol }) => symbol === HELPERS.getNamed || symbol === HELPERS.call)
+				.filter(
+					({ symbol }) => symbol === HELPERS.getNamed || symbol === HELPERS.callMethod,
+				)
 				.map((call) => {
 					const [, block, name] = nameAt(call.position!)!;
 					return { read: `${block}$${name}`, block, handler: handlers(call) || "out" };
@@ -987,7 +997,7 @@ new Box().read(() => {})
 		["the first reads in the source, in whatever order their blocks are", 16, ""],
 		[
 			"the first reads in the source of a second version, once the first one has its own",
-			4,
+			8,
 			`i = i + 1; g(i); ${"g(g[i], i[g]);".repeat(7)}`,
 		],
 	])("go to %s", (_, reads, counts) => {

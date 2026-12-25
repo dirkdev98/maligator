@@ -23,14 +23,14 @@ interface Share {
 export const LIMITS = {
 	standard: {
 		revisits: { percent: 25, least: 8 },
-		growth: { percent: 10, least: 8 },
+		growth: { percent: 10, least: 24 },
 		entry: 8,
 		record: 64,
 	},
 	/** Twice as much of everything, to see what a program would gain before `standard` changes. */
 	wide: {
 		revisits: { percent: 50, least: 16 },
-		growth: { percent: 20, least: 16 },
+		growth: { percent: 20, least: 48 },
 		entry: 16,
 		record: 128,
 	},

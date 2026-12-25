@@ -76,6 +76,7 @@ static_assert(MAL_POC_HEAP_TYPE_OFFSET == offsetof(MalHeapHeader, type), "mal_po
 static_assert(sizeof(MalHeapType) == 1, "mal_poc.h heap type size");
 static_assert(MAL_POC_HEAP_TYPE_OBJECT == MAL_HEAP_OBJECT, "mal_poc.h object heap type");
 static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_FUNCTION == MAL_HEAP_FUNCTION_OBJECT, "mal_poc.h function type");
+static_assert(MAL_POC_FUNCTION_WINDOW_OFFSET == offsetof(MalFunctionObject, construct_slack.window), "mal_poc.h function window");
 static_assert(MAL_POC_FUNCTION_INDEX_OFFSET == offsetof(MalFunctionObject, function_index), "mal_poc.h function index");
 static_assert(
     MAL_POC_FUNCTION_ENVIRONMENT_OFFSET == offsetof(MalFunctionObject, creation_env), "mal_poc.h function environment");
@@ -174,6 +175,10 @@ static_assert(MAL_POC_CACHE_WATCHED_EPOCH_OFFSET == offsetof(MalInlineCache, wat
 static_assert(MAL_POC_CACHE_POLY_COUNT_OFFSET == offsetof(MalInlineCache, poly_count), "mal_poc.h cache_poly_count_offset");
 static_assert(MAL_POC_CACHE_RECEIVER_TYPE_OFFSET == offsetof(MalInlineCache, receiver_type), "mal_poc.h cache_receiver_type_offset");
 static_assert(MAL_POC_CACHE_MODE_INHERITED_VALUE == MAL_IC_MODE_INHERITED_VALUE, "mal_poc.h cache_mode_inherited_value");
+static_assert(MAL_POC_CACHE_MODE_TRANSITION == MAL_IC_MODE_TRANSITION, "mal_poc.h cache_mode_transition");
+static_assert(MAL_POC_CACHE_PROTOTYPES_OFFSET == offsetof(MalInlineCache, proto_object[1]), "mal_poc.h cache_prototypes_offset");
+static_assert(MAL_POC_CACHE_CHILD_OFFSET == offsetof(MalInlineCache, poly_shape[0]), "mal_poc.h cache_child_offset");
+static_assert(MAL_POC_OBJECT_SLOT_CAPACITY_OFFSET == offsetof(MalObject, slot_capacity), "mal_poc.h object_slot_capacity_offset");
 static_assert(MAL_POC_CACHE_MODE_WATCHED_VALUE == MAL_IC_MODE_WATCHED_VALUE, "mal_poc.h cache_mode_watched_value");
 static_assert(MAL_REALMS || MAL_POC_VM_WATCHED_METHODS_EPOCH_OFFSET == offsetof(MalVm, semantic_epochs.watched_methods), "mal_poc.h vm_watched_methods_epoch_offset");
 static_assert(MAL_POC_VM_COMPLETION_KIND_OFFSET == offsetof(MalVm, completion.kind), "mal_poc.h completion kind");
@@ -186,6 +191,9 @@ static_assert(
 static_assert(sizeof(((MalVm *) nullptr)->entry_stack_limit) == 8, "mal_poc.h entry stack limit size");
 static_assert(
     MAL_POC_VM_COMPILED_STATE_OFFSET == offsetof(MalVm, compiled_state), "mal_poc.h compiled state offset");
+static_assert(MAL_POC_VM_CALL_ENTRIES_OFFSET == offsetof(MalVm, call_entries), "mal_poc.h call entries offset");
+static_assert(MAL_POC_VM_CALL_ENTRY_COUNT_OFFSET == offsetof(MalVm, function_capacity), "mal_poc.h call entry count offset");
+static_assert(sizeof(((MalVm *) nullptr)->function_capacity) == 4, "mal_poc.h call entry count size");
 static_assert(
     (int) offsetof(MalPocIsolateState, module_cells) - (int) offsetof(MalPocIsolateState, blocks) ==
         MAL_POC_STATE_MODULE_CELLS_OFFSET,
@@ -198,6 +206,7 @@ static_assert(sizeof(((MalVm *) nullptr)->semantic_epochs.primordial_bindings) =
 static_assert(MAL_POC_SEMANTIC_EPOCH_INITIAL == MAL_SEMANTIC_EPOCH_INITIAL, "mal_poc.h initial epoch");
 static_assert(_Generic((MalPocEntry) nullptr, MalCompiledFunction: true, default: false), "mal_poc.h entry signature");
 static_assert(offsetof(MalPocCopiedPosition, caller) == 8, "mal_poc.h copied position caller");
+static_assert(offsetof(MalPocCopiedPosition, constructs) == 12, "mal_poc.h copied position constructs");
 #if !MAL_NATIVE_FRAME_WALK
 #error "compiled frames name themselves through frame records, which this target's stack walk does not read"
 #endif
@@ -582,16 +591,18 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
             const MalPocDefinition *function = row;
             i32 inlined = -1;
             i32 caller = -1;
+            bool constructs = false;
             if (entry >= own) {
                 MalPocCopiedPosition from = copied[entry - own];
                 if (from.function == nullptr || from.function->function < 1 || from.function->function > count ||
-                    from.caller < 0 || from.caller > own) {
+                    from.caller < 0 || from.caller > own || (from.constructs & ~1) != 0) {
                     fprintf(stderr, "mal_poc: a copied position is malformed\n");
                     abort();
                 }
                 function = from.function;
                 inlined = function->function;
                 if (from.caller > 0) caller = first + from.caller - 1;
+                constructs = from.constructs != 0;
             }
             source_positions[position] = (MalSourcePos) {
                 .line = function->line + at.line,
@@ -599,6 +610,7 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
                 .initializer = (MalStackInitializer) ((u32) at.column >> MAL_POC_POSITION_INITIALIZER_SHIFT),
                 .inlined_function_index = inlined,
                 .caller_pos_id = caller,
+                .constructs = constructs,
             };
             entries[entry] = (MalLineEntry) {.start_ip = 0, .pos_id = position};
             position++;
@@ -5390,6 +5402,82 @@ static bool mal_poc_runtime_accesses_slot(int32_t function) {
 #pragma GCC diagnostic push
 // The compiler's table lists the operations that never get here. All others need a case.
 #pragma GCC diagnostic error "-Wswitch"
+/** Field slots of the largest receiver whose cell size the allocator finds without a search. */
+#define MAL_POC_SMALL_RECEIVER_SLOTS 13
+
+/** The object that a constructor fills in, once `target` has settled how many slots it gets. */
+static inline __attribute__((always_inline)) MalValue mal_poc_receiver_of(
+    MalVm *vm, MalFunctionObject *target
+) {
+    MalValue new_target = mal_value_from_function_object(target);
+    u8 slots = target->construct_slack.slots;
+    return slots <= MAL_POC_SMALL_RECEIVER_SLOTS
+        ? mal_vm_op_create_base_construct_receiver(vm, new_target, slots)
+        : mal_vm_create_base_construct_receiver_slow(vm, new_target, slots);
+}
+
+MalValue mal_poc_new_receiver(MalVm *vm, MalValue constructor) {
+    mal_poc_stress_effect(vm);
+    return mal_poc_receiver_of(vm, mal_value_to_function_object(constructor));
+}
+
+/*
+ * [[Construct]] of a compiled function of this realm, once new.target has settled how many
+ * slots a receiver gets. False leaves every other callee to the runtime, with nothing done.
+ * Always inlined: what a caller knows of the callee and new.target decides most tests.
+ */
+static inline __attribute__((always_inline)) bool mal_poc_construct_compiled(
+    MalVm *vm, MalValue callee, const MalValue *args, i32 count, MalValue new_target, MalValue *result
+) {
+    if (!mal_value_is_function_object(callee) || !mal_value_is_function_object(new_target)) return false;
+    MalFunctionObject *object = mal_value_to_function_object(callee);
+    MalFunctionObject *target = mal_value_to_function_object(new_target);
+    const MalFunction *function = mal_vm_function(vm, mal_function_object_function_index(object));
+    if (function->kind != MAL_FUNCTION_KIND_NORMAL || !function->has_prototype ||
+        function->compiled == nullptr || target->construct_slack.window != 0) return false;
+#if MAL_REALMS
+    if (mal_vm_callee_realm(vm, callee) != vm->current_realm) return false;
+#endif
+    bool derived = function->is_derived_constructor;
+    MalValue receiver = MAL_VALUE_EMPTY;
+    if (!derived) {
+        receiver = mal_poc_receiver_of(vm, target);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) {
+            *result = MAL_VALUE_UNDEFINED;
+            return true;
+        }
+    }
+    MalCalleeRoots roots;
+    mal_gc_callee_roots_begin(vm, &roots, receiver, new_target, callee, args, count);
+    MalValue value = function->compiled(
+        vm, receiver, args, count, new_target, object->creation_env, callee, nullptr);
+    mal_gc_callee_roots_end(vm, &roots);
+    if (vm->completion.kind == MAL_COMPLETION_THROW ||
+        (derived && !mal_vm_check_derived_construct_result(vm, value))) *result = MAL_VALUE_UNDEFINED;
+    else *result = mal_vm_compiled_construct_result(value, receiver);
+    return true;
+}
+
+MAL_CONSTRUCT_TEXT MalValue mal_poc_construct(
+    MalVm *vm, int32_t function, const MalValue *operands, int32_t count
+) {
+    mal_poc_stress_effect(vm);
+    MalValue result;
+    if (mal_poc_construct_compiled(vm, operands[0], operands + 2, count - 2, operands[0], &result)) return result;
+    MAL_TAIL_RETURN mal_poc_runtime(vm, function, operands, count);
+}
+
+MAL_CONSTRUCT_TEXT MalValue mal_poc_super_construct(
+    MalVm *vm, int32_t function, const MalValue *operands, int32_t count
+) {
+    mal_poc_stress_effect(vm);
+    MalValue result;
+    // A receiver that is bound already makes the runtime throw after it constructed.
+    if (mal_value_is_empty(operands[2]) &&
+        mal_poc_construct_compiled(vm, operands[0], operands + 3, count - 3, operands[1], &result)) return result;
+    MAL_TAIL_RETURN mal_poc_runtime(vm, function, operands, count);
+}
+
 MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, int32_t count) {
     if (!mal_poc_runtime_accesses_slot(function)) mal_poc_stress_effect(vm);
     switch ((MalPocRuntimeFunction) function) {
@@ -5555,6 +5643,9 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
     case MAL_POC_RUNTIME_COPY_CONTEXT:
         if (count != 1) abort();
         return mal_poc_context_clone(vm, operands[0]);
+    case MAL_POC_RUNTIME_NEW_RECEIVER:
+        if (count != 1 || !mal_value_is_function_object(operands[0])) abort();
+        return mal_poc_receiver_of(vm, mal_value_to_function_object(operands[0]));
     case MAL_POC_RUNTIME_RAW_CONTEXT:
     case MAL_POC_RUNTIME_READ_CONTEXT: {
         if (count != (function == MAL_POC_RUNTIME_READ_CONTEXT ? 3 : 2)) abort();

@@ -30,10 +30,12 @@ import {
 	asrvW,
 	Assembler,
 	ccmpEq,
+	blr,
 	cmnImm,
 	cmp,
 	cmpImm,
 	cmpLsr,
+	cmpSp,
 	cmpSxtw,
 	cmpW,
 	cmpWImm,
@@ -169,9 +171,9 @@ const BOX_DOUBLE = 31;
 
 /** Largest offset the scaled 8-byte forms encode. */
 export const DIRECT_OFFSET = 4095 * 8;
-/** Largest offset that a pair of 8-byte loads encodes. */
-const PAIR_OFFSET = 63 * 8;
 const PROBE_STEP = 4096;
+/** Largest offset that a pair of 8-byte registers encodes. */
+const PAIR_OFFSET = 63 * 8;
 /** Set in a label from `near`. */
 const NEAR = 2 ** 30;
 
@@ -512,6 +514,26 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 
 	storeFrameZero(offset: number): void {
 		this.storeFrame(ZR, offset);
+	}
+
+	saveRegisters(registers: ReadonlyArray<General>, offset: number): void {
+		const paired = offset + registers.length * 8 <= PAIR_OFFSET + 16;
+		for (let at = 0; at < registers.length; at += paired ? 2 : 1) {
+			const into = offset + at * 8;
+			if (paired && at + 1 < registers.length)
+				this.emit(stp(registers[at]!, registers[at + 1]!, SP, into));
+			else this.storeFrame(registers[at]!, into);
+		}
+	}
+
+	restoreRegisters(registers: ReadonlyArray<General>, offset: number): void {
+		const paired = offset + registers.length * 8 <= PAIR_OFFSET + 16;
+		for (let at = 0; at < registers.length; at += paired ? 2 : 1) {
+			const from = offset + at * 8;
+			if (paired && at + 1 < registers.length)
+				this.emit(ldp(registers[at]!, registers[at + 1]!, SP, from));
+			else this.loadFrame(registers[at]!, from);
+		}
 	}
 
 	loadFrameDouble(to: Double, offset: number): void {
@@ -995,6 +1017,10 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.bl(symbol);
 	}
 
+	callRegister(to: General): void {
+		this.emit(blr(to));
+	}
+
 	passArgument(position: number, from: General): void {
 		this.move64(position, from);
 	}
@@ -1038,10 +1064,10 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.emit(RETURN);
 	}
 
-	branchStackBelow(limitOffset: number, temp: General, below: Label): void {
+	branchStackBelow(limitOffset: number, below: Label): void {
 		this.emit(ldr(TAG, VM, limitOffset));
-		this.emit(movSp(temp, SP));
-		this.branch64("lo", temp, TAG, below);
+		this.emit(cmpSp(TAG));
+		this.#branchOn(Cond.LO, below);
 	}
 
 	callLocal(body: Label): void {

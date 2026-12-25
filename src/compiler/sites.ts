@@ -37,12 +37,20 @@ export interface SiteLayout {
 	readonly keyCount: number;
 }
 
+/** The name that an operation on a module cell gives when that is empty, or -1. */
+function cellName(ir: FamilyIr, index: number): number {
+	const op = ir.op[index];
+	if (op === Op.ModuleRead) return ir.c[index]! < 0 ? -1 : ir.b[index]!;
+	return op === Op.ModuleAssign ? ir.a[ir.operands[ir.b[index]! + 1]!]! : -1;
+}
+
 /**
  * Lays out a family's immutable site section and its per-isolate state block side by
  * side, so the code addresses a name through the section and its interned key and
- * inline cache through the block of the isolate it runs in.
+ * inline cache through the block of the isolate it runs in. `cellNames` are the strings
+ * that the code never makes a value of.
  */
-export function layoutSites(ir: FamilyIr): SiteLayout {
+export function layoutSites(ir: FamilyIr, cellNames: ReadonlySet<number>): SiteLayout {
 	const offsets = new Map<number, number>();
 	const state = new Map<number, number>();
 	const names: Array<{ row: number; name: string }> = [];
@@ -98,7 +106,7 @@ export function layoutSites(ir: FamilyIr): SiteLayout {
 	const strings = new Map<string, { row: number; key: number }>();
 	const firstString = { offset: size, state: keyBase + keyCount * KEY_SIZE };
 	for (let index = 0; index < ir.length; index++) {
-		if (ir.op[index] !== Op.String) continue;
+		if (ir.op[index] !== Op.String || cellNames.has(index)) continue;
 		const text = ir.names[ir.a[index]!]!;
 		let string = strings.get(text);
 		if (string === undefined) {
@@ -114,8 +122,9 @@ export function layoutSites(ir: FamilyIr): SiteLayout {
 	// Compiled code passes the name of an empty cell to the runtime, which caches no key.
 	const cells = new Map<string, number>();
 	for (let index = 0; index < ir.length; index++) {
-		if (ir.op[index] !== Op.ModuleRead || ir.c[index]! < 0) continue;
-		const name = ir.names[ir.b[index]!]!;
+		const at = cellName(ir, index);
+		if (at < 0) continue;
+		const name = ir.names[at]!;
 		let row = strings.get(name)?.row ?? cells.get(name);
 		if (row === undefined) {
 			row = size;

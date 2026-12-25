@@ -245,8 +245,9 @@ export const Op = {
 	/** As `GuardedCallValue` for a `CallMethod`, whose receiver follows the function. */
 	GuardedCallMethod: 86,
 	/**
-	 * a: callee index, b: value. Whether the value is a function whose code is the
-	 * callee's, as a guarded call tests it.
+	 * a: callee index, b: value, c: 1 when it is constructed. Whether the value is a function
+	 * whose code is the callee's, as a guarded call tests it. For a construction it also has
+	 * to have settled the size of what it constructs, which only happens while it runs.
 	 */
 	IsCallee: 87,
 	/**
@@ -473,7 +474,12 @@ export interface PositionTable {
 	 * from, whose origin it counts from, and one more than the row of the call it replaced.
 	 * The runtime shows such a row as a frame of that function above the caller's.
 	 */
-	readonly copied?: ReadonlyArray<{ readonly symbol: string; readonly caller: number }>;
+	readonly copied?: ReadonlyArray<{
+		readonly symbol: string;
+		readonly caller: number;
+		/** Whether that call is a `new`. */
+		readonly constructs: boolean;
+	}>;
 }
 
 /**
@@ -581,6 +587,7 @@ export function mayThrow(op: number): boolean {
 		case Op.CodeUnit:
 		case Op.IsCallee:
 		case Op.TypeofIs:
+		case Op.ModuleInitialize:
 			return false;
 		default:
 			return !isTerminator(op);
@@ -719,6 +726,14 @@ export function isGuardedCall(op: number): boolean {
  */
 export function guardedPrefix(op: number): number {
 	return op === Op.GuardedCallValue ? 1 : 2;
+}
+
+/** The entry of a graph's callees for a symbol, so that a module has one name in it. */
+export function symbolCallee({ callees }: Graph, symbol: string): number {
+	const known = callees.findIndex(
+		(callee) => callee.kind === "symbol" && callee.symbol === symbol,
+	);
+	return known < 0 ? callees.push({ kind: "symbol", symbol }) - 1 : known;
 }
 
 /** Whether column `a` of an operation is an index into `callees`. */

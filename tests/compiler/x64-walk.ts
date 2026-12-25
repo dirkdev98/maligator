@@ -309,19 +309,21 @@ export function walkPaths(read: Disassembly) {
 			successors.push(instruction.target!, next!);
 		else {
 			successors.push(next!);
-			if (mnemonic === "call" && !symbolCalls.has(offset)) {
+			const isLocal = instruction.target !== undefined && !symbolCalls.has(offset);
+			if (mnemonic === "call" && isLocal) {
 				const body = {
 					...clone(state),
-					body: { start: instruction.target!, rsp: state.rsp - 8 },
+					body: { start: instruction.target, rsp: state.rsp - 8 },
 					rsp: state.rsp - 8,
 				};
 				for (const register of CALLEE_SAVED)
 					if (state.registers.get(register) === OWN)
 						body.registers.set(register, `kept ${register}`);
-				flow(instruction.target!, body);
+				flow(instruction.target, body);
 				LOST_IN_CALLS.forEach((register) => state.registers.set(register, LOST));
 				for (const register of RETURNED) state.registers.set(register, OWN);
 			} else if (mnemonic === "call") {
+				if (instruction.target === undefined) readOperand(first);
 				calls.set(offset, state.rsp);
 				LOST_IN_CALLS.forEach((register) => state.registers.set(register, LOST));
 				for (const register of RETURNED) state.registers.set(register, OWN);
@@ -362,7 +364,7 @@ export function walkPaths(read: Disassembly) {
 				IMPLICIT[mnemonic]!.writes.forEach((register) => writeOperand(register, OWN));
 			} else if (
 				mnemonic === "mov" &&
-				state.registers.get(REGISTER.get(second ?? "") ?? "")?.startsWith("entry ") &&
+				isCallers(state.registers.get(REGISTER.get(second ?? "") ?? "") ?? OWN) &&
 				frameOffset(state, first!) !== undefined
 			)
 				writeOperand(first!, valueOf(second));

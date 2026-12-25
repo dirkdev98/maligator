@@ -3628,7 +3628,7 @@ bool mal_vm_object_try_store_static_remaining(
     if (ic->mode == MAL_IC_MODE_TRANSITION && object->shape == ic->shape &&
         object->storage_kind == MAL_OBJECT_COMPACT && object->extensible &&
         !object->is_prototype && !object->watched_method_proto &&
-        mal_object_prototype(object) == ic->obj) {
+        mal_ic_transition_serves(ic, mal_object_prototype(object))) {
         MalShape *child = (MalShape *) ic->poly_shape[0];
         u32 count = child->inline_count;
         if (count <= object->slot_capacity &&
@@ -8172,6 +8172,27 @@ bool mal_vm_resolve_typed_array_length(
     return true;
 }
 
+/** Prototypes a full transition row turns away before it starts over with a new one. */
+#define MAL_IC_TRANSITION_PATIENCE 255u
+
+/**
+ * Whether a transition row that already holds this store can serve one more prototype, or
+ * keeps the ones it has. Registering a row costs more than the store it saves, so a site
+ * that meets more prototypes than fit replaces them only once in a while.
+ */
+static bool mal_ic_extend_transition(MalObject *object, MalInlineCache *ic) {
+    MalObject *prototype = mal_object_prototype(object);
+    if (prototype == nullptr || ic->obj == nullptr) return false;
+    if (mal_ic_transition_serves(ic, prototype)) return true;
+    if (ic->poly_count == MAL_IC_POLY_EXTRA - 1)
+        return ic->poly_data[0]++ < MAL_IC_TRANSITION_PATIENCE;
+    // A failure leaves the row unregistered, so it has to be filled again.
+    if (!mal_object_extend_prototype_cache(object, nullptr, ic)) return false;
+    ic->poly_count++;
+    ic->proto_object[ic->poly_count] = prototype;
+    return true;
+}
+
 /**
  * Record an ordinary-object fresh-property transition. The child shape and slot
  * are immutable VM-lifetime identities. When the receiver has a prototype,
@@ -8182,9 +8203,11 @@ static bool mal_ic_record_transition(
     MalObject *object, const MalShape *source, MalValue key,
     const MalShape *child, MalInlineCache *ic
 ) {
+    if (ic->mode == MAL_IC_MODE_TRANSITION && ic->shape == source && ic->key == key &&
+        ic->poly_shape[0] == child && mal_ic_extend_transition(object, ic)) return true;
     if (mal_object_prototype(object) == nullptr) {
         mal_ic_detach_prototype_cache(ic);
-    } else if (!(ic->mode == MAL_IC_MODE_TRANSITION &&
+    } else if (!(ic->mode == MAL_IC_MODE_TRANSITION && ic->poly_count == 0 &&
                  ic->obj == mal_object_prototype(object)) &&
                !mal_object_register_prototype_cache(
                    object, nullptr, ic, false)) {
@@ -8195,6 +8218,9 @@ static bool mal_ic_record_transition(
     ic->key = key;
     ic->obj = mal_object_prototype(object);
     ic->poly_shape[0] = child;
+    ic->proto_object[1] = ic->obj;
+    ic->proto_object[2] = ic->obj;
+    ic->poly_data[0] = 0;
     ic->slot = (u8) (child->inline_count - 1);
     ic->prim_kind = 0;
     ic->poly_count = 0;

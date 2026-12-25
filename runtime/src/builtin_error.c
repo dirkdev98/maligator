@@ -897,7 +897,7 @@ static MalArrayObject *mal_error_callsite_array(MalVm *vm, const MalStackTrace *
                     if (emitted >= trace->frame_limit) goto done;
                     mal_error_dense_append(array, (u32) emitted++,
                         mal_value_from_object(mal_error_new_callsite(vm, function_index, pos_id,
-                            !inlined && record->constructor, nullptr)));
+                            inlined ? pos->constructs : record->constructor, nullptr)));
                 }
                 if (!inlined) {
                     break;

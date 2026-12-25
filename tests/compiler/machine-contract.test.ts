@@ -1268,7 +1268,7 @@ function contract(target: Target) {
 				[left, limit === 0n ? 1n : 0n],
 				[right, limit === 0n ? 0n : 1n],
 			],
-			[tag, roles.T0, count],
+			[tag, roles.T0],
 			(m) => {
 				const fits = m.label();
 				const below = m.label();
@@ -1276,7 +1276,7 @@ function contract(target: Target) {
 				m.zero(left);
 				m.zero(right);
 				m.branchIfFrameFits(0, 8192, fits);
-				m.branchStackBelow(0, count, below);
+				m.branchStackBelow(0, below);
 				m.jump(done);
 				m.bind(fits);
 				m.constant64(left, 1n);
@@ -1288,6 +1288,29 @@ function contract(target: Target) {
 			new Map([[64, limit]]),
 		);
 	}
+
+	for (const offset of [16, 4096])
+		add(
+			`saveRegisters and restoreRegisters at ${offset}`,
+			[
+				[left, 0x1111n],
+				[right, 0x2222n],
+				[marker, 0x3333n],
+			],
+			[
+				[left, 0x2222n],
+				[right, 0x3333n],
+				[marker, 0x1111n],
+			],
+			[],
+			(m) => {
+				m.enterFrame();
+				m.allocateFrame(offset + 32);
+				m.saveRegisters([left, right, marker], offset);
+				m.restoreRegisters([marker, left, right], offset);
+				m.leaveFrame();
+			},
+		);
 
 	for (const size of [64, 4096 + 64])
 		for (const shared of [false, true])
@@ -1422,7 +1445,11 @@ function contract(target: Target) {
 						[marker, values[6]!],
 					],
 					output,
-					arm ? [tag] : [],
+					[
+						...(arm ? [tag] : []),
+						// A call of an address has it in a register of its own.
+						...(shared || stackArguments || roles.T0 === result ? [] : [roles.T0]),
+					],
 					(m) => {
 						const stage = () => {
 							m.passArgument(0, dest);
@@ -1444,7 +1471,11 @@ function contract(target: Target) {
 							m.returnFromShared();
 						} else {
 							stage();
-							m.call(helper);
+							if (stackArguments) m.call(helper);
+							else {
+								m.symbolAddress(roles.T0, helper);
+								m.callRegister(roles.T0);
+							}
 							m.leaveFrame();
 						}
 					},

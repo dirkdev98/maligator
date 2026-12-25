@@ -263,6 +263,7 @@ const Following = {
 
 const ENDS_PROLOGUE: ReadonlySet<number> = new Set([
 	Opcode.call,
+	Opcode.callRegister,
 	Opcode.jmp,
 	Opcode.ret,
 	Opcode.leave,
@@ -282,6 +283,7 @@ function changesIncomingArgument({
 }: InstructionDecoder): boolean {
 	return (
 		opcode === Opcode.call ||
+		opcode === Opcode.callRegister ||
 		opcode === 0x99 ||
 		(opcode === 0xf7 && ((reg & 7) === UNARY.imul || (reg & 7) === UNARY.idiv)) ||
 		(rm >= 0 && (INCOMING & (1 << rm)) !== 0 && writesRm(opcode, reg, prefix)) ||
@@ -428,7 +430,8 @@ class FrameCheck {
 				this.#fail(`epilogue at ${at} leaves its frame record`);
 			this.#following = Following.return;
 		} else if (opcode === Opcode.push) this.#fail(`RSP written at ${at}`);
-		else if (opcode === Opcode.call) this.#call(at, calls);
+		else if (opcode === Opcode.call || opcode === Opcode.callRegister)
+			this.#call(at, calls);
 		else {
 			if (base === RBP) this.#recordAccess(at, instruction);
 			else if (base === RSP) this.#frameAccess(at, instruction);

@@ -306,16 +306,17 @@ const caches: ReadonlyArray<PathRow> = [
 	{
 		name: "cached immutable global and accessor fallback",
 		source: `
-function probe(n) {
+// Reads it once in every round, but is too large to be copied into its caller.
+function probe(n, first, last) {
   let total = 0;
-  for (let i = 0; i < n; i++) total += pathEvidenceGlobal;
+  for (let i = 0; i < n; i++) total += i === first ? pathEvidenceGlobal : i === last ? -pathEvidenceGlobal : pathEvidenceGlobal % 7;
   return total;
 }
 export function run(mode, n) {
   let gets = 0;
   Object.defineProperty(globalThis, "pathEvidenceGlobal",
     mode === "miss" ? { get() { gets++; return 17; } } : { value: 17 });
-  return [probe(n), gets];
+  return [probe(n, 3, n - 1), gets];
 }`,
 		runs: [
 			{ mode: "hit", calls: { global: noSlowPath } },
@@ -498,8 +499,8 @@ export function run(mode, n) {
 }`,
 		runs: [
 			{ mode: "hit", calls: { callMethod: noSlowPath, getNamed: noSlowPath } },
-			{ mode: "miss", calls: { callMethod: [2 * iterations, 2 * iterations + warmup] } },
-			{ mode: "change", calls: { callMethod: [iterations, iterations + warmup] } },
+			{ mode: "miss", calls: { callMethod: noSlowPath } },
+			{ mode: "change", calls: { callMethod: noSlowPath } },
 		],
 	})),
 	...[
@@ -685,6 +686,32 @@ export function run(mode, n) {
   });
   return probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : -1, change);
 }`,
+		// A replacement that is compiled too is entered without the runtime.
+		runs: ["hit", "miss", "change"].map((mode) => ({
+			mode,
+			calls: { callMethod: noSlowPath },
+		})),
+	},
+	{
+		name: "guarded method call after a builtin replaces a known method",
+		source: `
+class Good {
+  method(at) { return at * 2 + this.first; }
+  constructor() { this.first = 19; }
+}
+const receiver = new Good();
+function probe(n, cut, change) {
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    if (i === cut) change();
+    total += receiver.method(i);
+  }
+  return total;
+}
+export function run(mode, n) {
+  const change = () => Object.defineProperty(Good.prototype, "method", { value: Math.trunc });
+  return probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : -1, change);
+}`,
 		runs: guarded("callMethod"),
 	},
 	{
@@ -709,9 +736,7 @@ export function run(mode, n) {
 			{
 				mode: "hit",
 				calls: {
-					call: noSlowPath,
-					// `record.touch()` alone; a missed guard would double it.
-					callMethod: everyTime,
+					callMethod: noSlowPath,
 					"private.getNamed": everyTime,
 					getNamed: noSlowPath,
 				},
@@ -744,9 +769,7 @@ export function run(mode, n) {
 			{
 				mode: "hit",
 				calls: {
-					call: noSlowPath,
-					// `record.touch()` alone; a missed guard would double it.
-					callMethod: everyTime,
+					callMethod: noSlowPath,
 					"private.getNamed": everyTime,
 					getNamed: noSlowPath,
 				},

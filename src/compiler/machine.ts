@@ -193,6 +193,9 @@ export interface Machine<Relocation = unknown> {
 	loadFrame(to: General, offset: number): void;
 	storeFrame(from: General, offset: number): void;
 	storeFrameZero(offset: number): void;
+	/** Stores registers in words that follow each other, the first at `offset`. */
+	saveRegisters(registers: ReadonlyArray<General>, offset: number): void;
+	restoreRegisters(registers: ReadonlyArray<General>, offset: number): void;
 	loadFrameDouble(to: Double, offset: number): void;
 	storeFrameDouble(from: Double, offset: number): void;
 	frameAddress(to: General, offset: number): void;
@@ -351,6 +354,8 @@ export interface Machine<Relocation = unknown> {
 
 	// Calls and the frame's own shape. Positions count the arguments of a compiled call or a helper.
 	call(symbol: string): void;
+	/** Calls the code at the address in `to`. */
+	callRegister(to: General): void;
 	/**
 	 * One without a register goes to the lowest words of the frame, `Target.stackArguments`
 	 * bytes of them. A shared body passes none of those.
@@ -369,8 +374,8 @@ export interface Machine<Relocation = unknown> {
 	allocateFrame(size: number): void;
 	/** Undoes both and returns to the caller. */
 	leaveFrame(): void;
-	/** To `below` when the stack pointer is below the limit in the VM. Clobbers TAG and `temp`. */
-	branchStackBelow(limitOffset: number, temp: General, below: Label): void;
+	/** To `below` when the stack pointer is below the limit in the VM. Clobbers TAG. */
+	branchStackBelow(limitOffset: number, below: Label): void;
 
 	// Bodies that sites of this function share. They run on the frame of the site that called them.
 	callLocal(body: Label): void;

@@ -346,6 +346,8 @@ function isRestore(instruction: number): boolean {
 	const base = (instruction >>> 5) & 0x1f;
 	return (
 		(load && (base === 31 || base === SCRATCH_BASE)) ||
+		// A pair of saved registers.
+		(instruction & 0xffc003e0) >>> 0 === 0xa94003e0 ||
 		(instruction & 0xffc003ff) >>> 0 === (0x914003f1 & 0xffc003ff) >>> 0
 	);
 }
@@ -465,6 +467,13 @@ function verifyInstructions(
 					(offset + 8 >= end || !isBl(word(offset + 4)) || word(offset + 8) !== LDP_FRAME)
 				)
 					fail(`return address saved at ${offset} for more than a call`);
+				// Saved registers go in pairs, at an offset from SP that has a sign.
+				if (
+					(instruction & 0xff8003e0) >>> 0 === 0xa90003e0 &&
+					((instruction & (0x40 << 15)) !== 0 ||
+						((instruction >>> 15) & 0x3f) * 8 + 16 > frame)
+				)
+					fail(`pair at ${offset} outside the ${frame}-byte frame`);
 				break;
 			case instructionClass.return:
 				if (instruction !== RET) break;

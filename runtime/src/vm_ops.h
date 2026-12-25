@@ -1387,8 +1387,9 @@ typedef struct MalInlineCache {
 #endif
     // Polymorphic overflow, stored SoA (parallel `poly_shape[i]` / `poly_slot[i]`)
     // for own-slot modes. A transition-store entry uses `poly_shape[0]` for its
-    // exact child shape. In inherited modes the same pointer storage retains
-    // exact prototype objects: [0] is the receiver's first prototype and [1] is
+    // exact child shape, and the rest for further prototypes the same store may
+    // meet, since a base constructor gets a receiver of every subclass. In inherited
+    // modes the same pointer storage retains exact prototype objects: [0] is the receiver's first prototype and [1] is
     // the resolved holder. Missing mode either retains a short all-shaped chain
     // here (polymorphic across equal-layout prototype objects) or one exact
     // deep/dictionary first prototype. Exact identity matters because equal
@@ -1429,6 +1430,14 @@ typedef struct MalInlineCache {
 } MalInlineCache;
 
 static_assert(sizeof(MalInlineCache) == (sizeof(void *) == 8 ? 72 : 56), "MalInlineCache must retain its pointer-width-specific layout");
+
+/** Whether a transition row was proven for a receiver with this prototype. */
+static inline __attribute__((always_inline)) bool mal_ic_transition_serves(
+    const MalInlineCache *ic, const struct MalObject *prototype
+) {
+    return ic->obj == prototype || ic->proto_object[1] == prototype ||
+        ic->proto_object[2] == prototype;
+}
 
 /**
  * Whether a row proven under `epoch` may be filled now, so that it records the
@@ -2538,7 +2547,7 @@ static inline bool mal_vm_object_try_store(MalObject *object, MalValue key, MalV
     // this own property and registered the cache row against every prototype.
     // Structural mutations eagerly invalidate it, leaving an O(1) hit guard.
     if (ic->mode == MAL_IC_MODE_TRANSITION && object->shape == ic->shape &&
-        key == ic->key && mal_object_prototype(object) == ic->obj &&
+        key == ic->key && mal_ic_transition_serves(ic, mal_object_prototype(object)) &&
         mal_object_strings_shaped(object) && object->extensible) {
         if (object->watched_method_proto) {
             mal_invalidate_watched_key(object, mal_key_from_value(key));
@@ -3702,7 +3711,7 @@ static inline __attribute__((always_inline)) MalValue mal_vm_op_create_base_cons
     }, sizeof(MalObject));
     memcpy(object + 1, &prototype, sizeof(prototype));
     mal_object_mark_as_prototype(prototype);
-    mal_object_slot_coallocations++;
+    vm->isolate->object_slot_coallocations++;
     return mal_value_from_ordinary_object(object);
 }
 
@@ -3756,7 +3765,7 @@ static inline __attribute__((always_inline)) MalValue mal_vm_create_object_shape
     mal_object_init_shaped_cell(
         (MalObject *) cell, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]),
         shape, values, count);
-    mal_object_slot_coallocations++;
+    vm->isolate->object_slot_coallocations++;
     return mal_value_from_ordinary_object((MalObject *) cell);
 }
 

@@ -35,6 +35,28 @@ if (process.env.CONSTRUCT_SLACK_CASE === "vectors") {
 	process.exit(0);
 }
 console.log("vector total", vectorTotal);
+
+// A constructor small enough to run inside its caller, where only later instances show how
+// many fields one can have.
+class Branching {
+	constructor(at) {
+		this.at = at;
+		if (at & 1) {
+			this.a = at;
+			this.b = at;
+			this.c = at;
+			this.d = at;
+		}
+	}
+}
+let branchingCount = 0;
+let branchingTotal = 0;
+for (let i = 0; i < 2000; i++) {
+	branchingTotal += new Branching(i).at;
+	branchingCount++;
+}
+console.log("branching", branchingCount, branchingTotal);
+if (process.env.CONSTRUCT_SLACK_CASE === "branching") process.exit(0);
 console.log("vector keys", Object.keys(kept[3]).join(","));
 console.log("vector json", JSON.stringify(kept[7]));
 console.log("vector kept", kept.map((vector) => vector.x).join(","));

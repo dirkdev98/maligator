@@ -17,6 +17,7 @@ import {
 	sourcePosition,
 	withCopiedPositions,
 } from "./copies.ts";
+import { isConstruct } from "./effects.ts";
 import { EntryContradiction, fieldOrder } from "./entries.ts";
 import type { PrivateEntry, TakenRecord } from "./entries.ts";
 import { calleesWithin, decodeConstant, entryWith, familyNamed } from "./facts.ts";
@@ -42,6 +43,7 @@ import {
 	Op,
 	positionRow,
 	readsRegistersAlone,
+	symbolCallee,
 	toGraph,
 } from "./ir.ts";
 import type { FamilyIr, PositionTable, Signature } from "./ir.ts";
@@ -505,7 +507,7 @@ function isGuarded(
 	at: number,
 ): boolean {
 	const loaded = ir.a[at]!;
-	if (!target.guarded || ir.op[at] === Op.CallMethod) return target.guarded;
+	if (!target.guarded || ir.op[at] !== Op.CallValue) return target.guarded;
 	if (ir.op[loaded] === Op.FunctionValue) {
 		const callee = ir.callees[ir.a[loaded]!]!;
 		return (
@@ -565,7 +567,7 @@ function linkTargets(
 		const returned =
 			numeric?.signature.returns === Type.number ? { kinds: Type.number } : result;
 		for (const at of sites[request]!) {
-			if (copies.has(at)) continue;
+			if (copies.has(at) || isConstruct(ir, at)) continue;
 			// Both backends have to call the entry, so it stands in for the function itself.
 			if (entry !== undefined && entered.has(at)) {
 				const kinds = entry.fields.map(([, known]) => known);
@@ -676,8 +678,7 @@ function linkInputs(
 	const bodies = new Map<string, number>();
 	const bodyOf = (symbol: string): number => {
 		let body = bodies.get(symbol);
-		if (body === undefined)
-			bodies.set(symbol, (body = graph.callees.push({ kind: "symbol", symbol }) - 1));
+		if (body === undefined) bodies.set(symbol, (body = symbolCallee(graph, symbol)));
 		return body;
 	};
 	const blocks = graph.blocks.length;
@@ -1240,8 +1241,10 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 	row.set(file, fileAt);
 	row.set(aliases, aliasesAt);
 	view.setInt32(DefinitionField.copiedCount, copied.length, true);
-	copied.forEach(({ caller }, index) =>
-		view.setInt32(copiedAt + index * COPIED_ROW_SIZE + 8, caller, true),
-	);
+	for (const [index, { caller, constructs }] of copied.entries()) {
+		const at = copiedAt + index * COPIED_ROW_SIZE;
+		view.setInt32(at + 8, caller, true);
+		view.setInt32(at + 12, Number(constructs), true);
+	}
 	return row;
 }

@@ -1765,12 +1765,17 @@ function resolveRequest(
 	request: CallRequest,
 	keepCalls: boolean,
 ): ResolvedTarget | undefined {
-	const { callee, exact, consumes, kept, varying = 0 } = request;
+	const { callee, exact, constructs, consumes, kept, varying = 0 } = request;
 	const target = exact
 		? resolver.exactFunctionOf(module, callee[0]!)
 		: resolver.functionOf(module, callee);
 	if (target === undefined) return undefined;
 	const { module: at, family } = target;
+	if (constructs) {
+		const copy = keepCalls ? undefined : offeredCopy(resolver, target, varying);
+		if (copy?.constructs !== true) return undefined;
+		return { symbol: at.families.get(family)!.symbol, guarded: true, copy };
+	}
 	if (resolver.ask(at, Question.family, family)!.needsNew) return undefined;
 	const copy = kept || keepCalls ? undefined : offeredCopy(resolver, target, varying);
 	const entry = entryFor(resolver, target, request);

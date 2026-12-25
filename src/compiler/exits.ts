@@ -112,7 +112,6 @@ const HELPER_EXITS: ReadonlyMap<string, Exit> = new Map([
 	// Code asks for these once it found the binding empty.
 	[HELPERS.throwUninitialized, { ...CREATES, answer: "leave", returns: 0 }],
 	[HELPERS.moduleRead, { ...CREATES, answer: "leave" }],
-	[HELPERS.moduleBinding, CREATES],
 	[HELPERS.string, INTERNS],
 	[HELPERS.functionValue, INTERNS],
 	[HELPERS.typeof, INTERNS],
@@ -122,6 +121,7 @@ const HELPER_EXITS: ReadonlyMap<string, Exit> = new Map([
 	[HELPERS.object, CREATES],
 	[HELPERS.newContext, { ...CREATES, returns: Type.object }],
 	[HELPERS.copyContext, { ...CREATES, returns: Type.object }],
+	[HELPERS.newReceiver, { ...CREATES, returns: Type.object }],
 	[HELPERS.binary, POLLS],
 	[HELPERS.negate, POLLS],
 	[HELPERS.unary, POLLS],
@@ -161,6 +161,8 @@ const HELPER_EXITS: ReadonlyMap<string, Exit> = new Map([
 	[HELPERS.definePrivate, { ...CREATES, returns: Type.undefined }],
 	[HELPERS.hasProperty, { ...ANYTHING, returns: Type.boolean }],
 	[HELPERS.forInHas, { ...ANYTHING, returns: Type.boolean }],
+	[HELPERS.construct, { ...ANYTHING, returns: Type.object }],
+	[HELPERS.superConstruct, { ...ANYTHING, returns: Type.object }],
 	[HELPERS.assetHandle, { ...ANYTHING, returns: Type.object }],
 ]);
 

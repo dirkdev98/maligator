@@ -135,8 +135,11 @@ export function verifySsa(ir: FamilyIr): void {
 					fail(`v${index}: guarded call without its function or receiver`);
 				if (!inRange(a, ir.callees.length)) fail(`v${index}: callee ${a} out of range`);
 				break;
-			case Op.Call:
 			case Op.IsCallee:
+				if (c !== 0 && c !== 1) fail(`v${index}: callee test ${c}`);
+				if (!inRange(a, ir.callees.length)) fail(`v${index}: callee ${a} out of range`);
+				break;
+			case Op.Call:
 			case Op.FunctionValue:
 				if (!inRange(a, ir.callees.length)) fail(`v${index}: callee ${a} out of range`);
 				break;

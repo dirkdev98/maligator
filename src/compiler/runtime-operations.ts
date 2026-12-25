@@ -153,11 +153,23 @@ function inline(
 }
 
 /** A call of its own helper by machine code, and the dispatcher in the portable engine. */
-function allocated(by: "newContext" | "copyContext", effects: number): Paths {
+function allocated(
+	by: "newContext" | "copyContext" | "newReceiver",
+	effects: number,
+): Paths {
 	const makes = { ...ANYTHING, returns: Type.object, effects };
 	return [
 		{ ...makes, by, engine: "native", passes: "arguments" },
 		{ ...makes, by: "runtime", engine: "portable", passes: "vector" },
+	];
+}
+
+/** A construction, which has a short path of its own in machine code. */
+function constructed(by: "construct" | "superConstruct"): Paths {
+	const makes = { ...ANYTHING, passes: "vector", returns: Type.object } as const;
+	return [
+		{ ...makes, by, engine: "native" },
+		{ ...makes, by: "runtime", engine: "portable" },
 	];
 }
 
@@ -205,7 +217,7 @@ export const STRING_CONCAT_MAX_INPUTS = 64;
 
 const OPERATIONS = [
 	/** `new callee(...arguments)`: callee, source spelling, then the arguments. */
-	{ name: "construct", operands: atLeast(2), paths: dispatched(Type.object) },
+	{ name: "construct", operands: atLeast(2), paths: constructed("construct") },
 	/** `new callee(...array)`: callee, source spelling, then the argument array. */
 	{ name: "constructSpread", operands: exactly(3), paths: dispatched(Type.object) },
 	/** A call with an argument array: callee, receiver, argument array, source spelling. */
@@ -290,7 +302,7 @@ const OPERATIONS = [
 	{ name: "defineGetter", operands: exactly(3), paths: dispatched(Type.undefined) },
 	{ name: "defineSetter", operands: exactly(3), paths: dispatched(Type.undefined) },
 	{ name: "defineField", operands: exactly(3), paths: dispatched(Type.undefined) },
-	{ name: "superConstruct", operands: atLeast(3), paths: dispatched(Type.object) },
+	{ name: "superConstruct", operands: atLeast(3), paths: constructed("superConstruct") },
 	{ name: "superConstructSpread", operands: exactly(4), paths: dispatched(Type.object) },
 	{ name: "superGet", operands: exactly(3), paths: dispatched(ANY) },
 	{ name: "superSet", operands: exactly(5), paths: dispatched(Type.undefined) },
@@ -382,6 +394,15 @@ const OPERATIONS = [
 		name: "copyContext",
 		operands: exactly(1),
 		paths: allocated("copyContext", Effect.reads | Effect.collects),
+	},
+	/**
+	 * The object that a constructor fills in, for one that `IsCallee` found to have settled
+	 * its size. Finding the prototype runs no code.
+	 */
+	{
+		name: "newReceiver",
+		operands: exactly(1),
+		paths: allocated("newReceiver", Effect.collects),
 	},
 	{ name: "bigintLiteral", operands: exactly(1), paths: dispatched(Type.bigint) },
 	{ name: "literalDefine", operands: exactly(4), paths: dispatched(Type.undefined) },

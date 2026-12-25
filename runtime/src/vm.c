@@ -5610,7 +5610,7 @@ MalString *mal_vm_format_stack_frames(MalVm *vm, const MalStackTrace *trace) {
                     if (emitted >= trace->frame_limit) goto done;
                     emitted++;
                     mal_stack_buf_push_ascii(&buf, prefix);
-                    if (!inlined && record->constructor)
+                    if (inlined ? pos->constructs : record->constructor)
                         mal_stack_buf_push_ascii(&buf, "new ");
                     const MalString *name = mal_vm_is_dynamic_function(function_index)
                         ? mal_vm_dynamic_function_name(vm, function_index)
@@ -6183,13 +6183,7 @@ __attribute__((noinline)) static MalValue mal_vm_call_cached_native(
     return vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : value;
 }
 
-#if defined(__APPLE__)
-#define MAL_CONSTRUCT_TEXT_SECTION "__TEXT,__mal_construct,regular,pure_instructions"
-#else
-#define MAL_CONSTRUCT_TEXT_SECTION "mal_construct_text"
-#endif
-
-__attribute__((noinline, disable_tail_calls, section(MAL_CONSTRUCT_TEXT_SECTION)))
+MAL_CONSTRUCT_TEXT __attribute__((disable_tail_calls))
 MalValue mal_vm_construct_compiled(
     const MalFunction *function,
     MalVm *vm,

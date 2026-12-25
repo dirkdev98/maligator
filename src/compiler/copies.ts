@@ -5,8 +5,9 @@ import { converts, operationBytes } from "./code-size.ts";
 import type { Growth } from "./code-size.ts";
 import { recordUse } from "./demand.ts";
 import type { RecordUse } from "./demand.ts";
+import { isConstruct } from "./effects.ts";
 import type { ResolvedCall } from "./facts.ts";
-import { COMMONJS_WRAPPER } from "./graph.ts";
+import { COMMONJS_WRAPPER, MODULE_BODY } from "./graph.ts";
 import {
 	compact,
 	familyIr,
@@ -16,11 +17,13 @@ import {
 	isBinary,
 	isComparison,
 	isConstant,
+	isModuleBinding,
 	LAST_OP,
 	mayThrow,
 	numberText,
 	Op,
 	positionRow,
+	symbolCallee,
 	toGraph,
 } from "./ir.ts";
 import type { FamilyIr, Graph, LiteralProperty, PositionTable } from "./ir.ts";
@@ -28,7 +31,7 @@ import { foldBinary, foldTypeofIs, foldUnary, optimize, sameValue } from "./opti
 import type { ConstantValue } from "./optimize.ts";
 import { makeRecord } from "./records.ts";
 import type { CopiedFields, RecordEdit } from "./records.ts";
-import { RUNTIME } from "./runtime-operations.ts";
+import { RUNTIME, runtime } from "./runtime-operations.ts";
 import type { RuntimeName } from "./runtime-operations.ts";
 import { kindsByOperation } from "./types.ts";
 import { Type } from "./value-types.ts";
@@ -96,6 +99,10 @@ export interface CopyableBody extends Size {
 	readonly constants: ReadonlyArray<string>;
 	readonly names: ReadonlyArray<string>;
 	readonly literals: ReadonlyArray<ReadonlyArray<LiteralProperty>>;
+	/** Whether `new` can take it too: it always returns nothing, so its receiver is the result. */
+	readonly constructs?: true;
+	/** The symbol of its module's body, when it uses a binding of that module. */
+	readonly module?: string;
 	/** Per row: lines after the origin's line, then the 1-based column. */
 	readonly positions: ReadonlyArray<number>;
 	/** Left out when it uses no parameter as a record and returns none. */
@@ -139,7 +146,7 @@ export type CopyRejection =
  * What a direct call costs, in operations: moving the arguments, both frame records, the
  * entry check and unwinding take as many instructions as this many operations.
  */
-const CALL_OPERATIONS = 8;
+const CALL_OPERATIONS = 10;
 /** A longer body never comes down to `CALL_OPERATIONS`, whatever its arguments are. */
 const OFFERED_OPERATIONS = 32;
 /** Bounds the scan of a function that offers nothing. */
@@ -193,6 +200,8 @@ const PLAIN_RUNTIME: ReadonlySet<RuntimeName> = new Set([
 	"toNumeric",
 ]);
 
+const NEW_RECEIVER = runtime("newReceiver");
+
 const CALL_RUNTIME: ReadonlySet<RuntimeName> = new Set([
 	"callSpread",
 	"construct",
@@ -205,7 +214,9 @@ const CALL_RUNTIME: ReadonlySet<RuntimeName> = new Set([
 /** What keeps a function from offering its body, whatever its size. */
 export function bodyRejection(ir: FamilyIr): CopyRejection | undefined {
 	if (ir.async || ir.generator) return "suspension";
-	if (ir.kind === "module" || ir.classConstructor !== undefined) return "captures";
+	if (ir.kind === "module" || ir.classConstructor === "derived") return "captures";
+	// Only a `new` runs it, whose result would depend on what it returns.
+	if (ir.classConstructor !== undefined && !returnsNothing(ir)) return "captures";
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
 		switch (op) {
@@ -232,9 +243,6 @@ export function bodyRejection(ir: FamilyIr): CopyRejection | undefined {
 			case Op.Closure:
 			case Op.ConstantRead:
 			case Op.FunctionValue:
-			case Op.ModuleRead:
-			case Op.ModuleInitialize:
-			case Op.ModuleAssign:
 				return "captures";
 			case Op.Runtime: {
 				const { name } = RUNTIME[ir.a[index]!]!;
@@ -247,6 +255,12 @@ export function bodyRejection(ir: FamilyIr): CopyRejection | undefined {
 		}
 	}
 	return returnsJoinedRecord(ir) ? "no gain" : undefined;
+}
+
+function returnsNothing(ir: FamilyIr): boolean {
+	return ir.op.every(
+		(op, index) => op !== Op.Return || ir.op[ir.a[index]!] === Op.Undefined,
+	);
 }
 
 /**
@@ -280,10 +294,13 @@ function sizeOf(ir: FamilyIr, head: number): Size & Pick<CopyableBody, "numberWi
 	let operations = 0;
 	let bytes = 0;
 	let elements = 0;
+	/** The strings that name an assigned binding, which only its error needs. */
+	const names = new Set<number>();
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
 		const a = ir.a[index]!;
 		operations += LEAVES_CODE[op]!;
+		if (op === Op.ModuleAssign) names.add(ir.operands[ir.b[index]! + 1]!);
 		let from: ParameterSet = NEVER;
 		let numeric: ParameterSet = NEVER;
 		if (op === Op.Param) from = numeric = 1 << a;
@@ -311,8 +328,8 @@ function sizeOf(ir: FamilyIr, head: number): Size & Pick<CopyableBody, "numberWi
 		if (op === Op.Branch && computedFrom[a]! > 0) decides.add(computedFrom[a]!);
 	}
 	return {
-		operations,
-		bytes,
+		operations: operations - names.size,
+		bytes: bytes - names.size * operationBytes(Op.String, false),
 		converts: conversions,
 		elements,
 		decides: [...decides],
@@ -381,6 +398,7 @@ function tableOf(
 		case Op.GetNamed:
 		case Op.SetNamed:
 		case Op.SetNamedSloppy:
+		case Op.ModuleRead:
 			return ["b", "names"];
 	}
 	return undefined;
@@ -393,10 +411,10 @@ function tableOf(
 export function copyableBody(
 	ir: FamilyIr,
 	positions: PositionTable,
-	symbol: () => string,
+	symbolOf: (family: string) => string,
 ): CopyableBody | undefined {
 	const keep = (reason: CopyRejection) => {
-		observer?.body?.(symbol(), reason);
+		observer?.body?.(symbolOf(ir.name), reason);
 		return undefined;
 	};
 	if (ir.length > OFFERED_LENGTH || ir.params > OFFERED_PARAMS)
@@ -425,7 +443,9 @@ export function copyableBody(
 		const op = ir.op[index]!;
 		const operation = { a: ir.a[index]!, b: ir.b[index]!, c: ir.c[index]! };
 		const table = tableOf(op);
-		if (table !== undefined) {
+		if (isModuleBinding(op)) operation.a = 0;
+		// An unnamed cell has no entry.
+		if (table !== undefined && operation[table[0]] >= 0) {
 			const [column, name] = table;
 			const at = operation[column];
 			operation[column] =
@@ -449,7 +469,7 @@ export function copyableBody(
 		if (ir.blockStart[visited.length] === index) visited.push([]);
 		if (index >= head && !isConstant(op) && op !== Op.String) visited.at(-1)!.push(index);
 	}
-	observer?.body?.(symbol(), undefined);
+	observer?.body?.(symbolOf(ir.name), undefined);
 	const records = recordUse(ir);
 	const usesRecords =
 		records.returns !== undefined ||
@@ -470,6 +490,8 @@ export function copyableBody(
 		constants: tables.constants.entries,
 		names: tables.names.entries,
 		literals: tables.literals.entries,
+		...(ir.constructible && returnsNothing(ir) ? { constructs: true as const } : {}),
+		...(ir.op.some(isModuleBinding) ? { module: symbolOf(MODULE_BODY) } : {}),
 		positions: rows.entries.flatMap((row) => [
 			positions.rows[2 * row]!,
 			positions.rows[2 * row + 1]!,
@@ -645,13 +667,19 @@ interface Given {
 	readonly constants: ReadonlyMap<number, readonly [op: number, value: number | string]>;
 }
 
+/** Where the arguments of a call start among the operands. */
+function firstArgument(ir: FamilyIr, call: number): number {
+	const others = isConstruct(ir, call) ? 2 : ir.op[call] === Op.CallMethod ? 1 : 0;
+	return ir.b[call]! + others;
+}
+
 function argumentsOf(
 	ir: FamilyIr,
 	call: number,
 	{ params, converts, decides }: CopyableBody,
 	isNumber: (value: number) => boolean,
 ): Given {
-	const start = ir.b[call]! + (ir.op[call] === Op.CallMethod ? 1 : 0);
+	const start = firstArgument(ir, call);
 	const end = ir.b[call]! + ir.c[call]!;
 	const converted = converts.reduce((all, [needs]) => all | needs, 0);
 	const deciding = decides.reduce((all, needs) => all | needs, 0);
@@ -679,7 +707,7 @@ function argumentsOf(
  * them decides goes from a copy in its place.
  */
 export function varyingArguments(ir: FamilyIr, call: number): ParameterSet {
-	const start = ir.b[call]! + (ir.op[call] === Op.CallMethod ? 1 : 0);
+	const start = firstArgument(ir, call);
 	const end = Math.min(ir.b[call]! + ir.c[call]!, start + OFFERED_PARAMS);
 	let varying = 0;
 	for (let at = start; at < end; at++) {
@@ -732,25 +760,33 @@ function growthOf(
 	guarded: boolean,
 ): Placed {
 	const isMethod = ir.op[call] === Op.CallMethod;
+	const constructs = isConstruct(ir, call);
 	const lacks =
-		ir.c[call]! - (isMethod ? 1 : 0) < params ||
-		(!isMethod && op.slice(0, head).includes(Op.This));
+		ir.b[call]! + ir.c[call]! - firstArgument(ir, call) < params ||
+		(!isMethod && !constructs && op.slice(0, head).includes(Op.This));
 	// Whatever the call doesn't pass is one `undefined` in the caller.
 	const missing = lacks ? 1 : 0;
 	// The test, its branch, the jump after the call that a miss makes, and the join. The
 	// call itself stays, and no longer has a test of its own.
-	if (guarded)
+	if (guarded) {
+		const tested =
+			bytes + operationBytes(Op.Branch, false) + operationBytes(Op.Jump, false);
+		// A construction has no test of its own to lose, and its copy makes the receiver.
+		if (constructs)
+			return {
+				operations: placed + missing + 5,
+				bytes: tested + operationBytes(Op.Runtime, false),
+			};
 		return {
 			operations: placed + missing + 4,
 			bytes: Math.max(
 				0,
-				bytes +
-					operationBytes(Op.Branch, false) +
-					operationBytes(Op.Jump, false) +
+				tested +
 					operationBytes(ir.op[call]!, false) -
 					operationBytes(isMethod ? Op.GuardedCallMethod : Op.GuardedCallValue, false),
 			),
 		};
+	}
 	return {
 		// The join takes the place of the call, and each return is a jump to it.
 		operations:
@@ -890,6 +926,7 @@ function measure(
 						operations++;
 						bytes += operationBytes(Op.CodeUnit, false);
 					}
+			if (op === Op.ModuleAssign) operands.splice(1, 1);
 			operands.forEach(read);
 			if (operations > CALL_OPERATIONS) return "size";
 		}
@@ -970,7 +1007,7 @@ function decode(body: CopyableBody): FamilyIr {
 			blockStart: Int32Array.from(body.blockStart),
 			operands: Int32Array.from(body.operands),
 			constants: Float64Array.from(body.constants, Number),
-			callees: [],
+			callees: body.module === undefined ? [] : [{ kind: "symbol", symbol: body.module }],
 			bindings: [],
 			closures: [],
 			vectors: [],
@@ -1071,6 +1108,8 @@ interface CopiedPosition {
 	readonly column: number;
 	/** The source offset of the call it replaced. */
 	readonly call: number;
+	/** Whether that call is a `new`. */
+	readonly constructs: boolean;
 }
 
 /** A family with the bodies of its callees in place, and what its copies report. */
@@ -1091,7 +1130,7 @@ export function copiedRecords(
 		if (body.records === undefined || guarded) continue;
 		copied.set(call, body.records);
 		if (body.records.returns !== undefined) passed.add(call);
-		const first = ir.b[call]! + (ir.op[call] === Op.CallMethod ? 1 : 0);
+		const first = firstArgument(ir, call);
 		const end = ir.b[call]! + ir.c[call]!;
 		for (const [parameter, use] of body.records.parameters.entries()) {
 			if (first + parameter >= end) break;
@@ -1135,7 +1174,17 @@ export function copyBodies(
 	};
 	for (let block = 0; block < ir.blocks; block++) {
 		const source = graph.blocks[block]!;
-		if (!source.some((index) => copies.has(index))) continue;
+		const first = source.findIndex((index) => copies.has(index));
+		if (first < 0) continue;
+		// A copy splits the block, and only its first part may read parameters. A constructor
+		// with initializers reads its own behind their calls.
+		const behind = source
+			.splice(first)
+			.sort(
+				(left, right) =>
+					Number(ir.op[right] === Op.Param) - Number(ir.op[left] === Op.Param),
+			);
+		source.push(...behind);
 		let body: Array<number> = [];
 		let last = block;
 		graph.blocks[block] = body;
@@ -1147,10 +1196,17 @@ export function copyBodies(
 			}
 			const position = ir.position[call]!;
 			const isMethod = ir.op[call] === Op.CallMethod;
+			const constructs = isConstruct(ir, call);
 			const start = ir.b[call]!;
 			const missing = operation(Op.Undefined, position);
-			const passed = Array.from(ir.operands.subarray(start, start + ir.c[call]!));
-			const receiver = find(isMethod ? passed.shift()! : missing);
+			const passed = Array.from(
+				ir.operands.subarray(firstArgument(ir, call), start + ir.c[call]!),
+			);
+			const loaded = constructs ? ir.operands[start]! : ir.a[call]!;
+			const receiver = constructs
+				? operation(Op.Runtime, NOWHERE, NEW_RECEIVER, graph.operands.length, 1)
+				: find(isMethod ? ir.operands[start]! : missing);
+			if (constructs) graph.operands.push(loaded);
 			const { given, left } = fields?.get(call) ?? NO_FIELDS;
 			const key = JSON.stringify([
 				copy.symbol,
@@ -1166,7 +1222,9 @@ export function copyBodies(
 				parameter >= passed.length && parameter < params;
 			if (
 				callee.op.some((op, at) =>
-					op === Op.This ? !isMethod : op === Op.Param && lacks(callee.a[at]!),
+					op === Op.This
+						? !isMethod && !constructs
+						: op === Op.Param && lacks(callee.a[at]!),
 				)
 			)
 				body.push(missing);
@@ -1175,10 +1233,11 @@ export function copyBodies(
 				const hit = newBlock();
 				miss = newBlock();
 				const entry = graph.callees.push({ kind: "symbol", symbol: copy.symbol }) - 1;
-				const test = operation(Op.IsCallee, position, entry, ir.a[call]);
+				const test = operation(Op.IsCallee, position, entry, loaded, constructs ? 1 : 0);
 				body.push(test, operation(Op.Branch, position, test, hit, miss));
 				body = graph.blocks[hit]!;
 			}
+			if (constructs) body.push(receiver);
 			const returned = placeBody(graph, callee, copy, position, body, {
 				receiver,
 				argument: (at) =>
@@ -1187,6 +1246,7 @@ export function copyBodies(
 				operation,
 				forward,
 				positions,
+				constructs,
 			});
 			const results = [call, ...left.map(({ value }) => value)];
 			const [only] = returned;
@@ -1197,9 +1257,9 @@ export function copyBodies(
 			// The call that a miss makes is another operation, so `call` can name the result.
 			last = newBlock();
 			if (miss !== undefined) {
-				const loaded = operation(ir.op[call]!, position, ir.a[call], start, ir.c[call]);
-				graph.blocks[miss]!.push(loaded);
-				returned.push({ block: graph.blocks[miss]!, values: [loaded] });
+				const missed = operation(ir.op[call]!, position, ir.a[call], start, ir.c[call]);
+				graph.blocks[miss]!.push(missed);
+				returned.push({ block: graph.blocks[miss]!, values: [missed] });
 			}
 			for (const { block: from, values } of returned) {
 				const first = graph.operands.length;
@@ -1239,7 +1299,7 @@ interface Returned {
 function placeBody(
 	graph: Graph,
 	callee: FamilyIr,
-	{ symbol, body: { positions: rows } }: Copy,
+	{ symbol, body: { positions: rows, module: moduleOf } }: Copy,
 	call: number,
 	body: Array<number>,
 	into: {
@@ -1249,10 +1309,13 @@ function placeBody(
 		readonly operation: (op: number, position: number) => number;
 		readonly forward: Forwarding;
 		readonly positions: Array<CopiedPosition>;
+		/** Whether the receiver is what the call gives. */
+		readonly constructs: boolean;
 	},
 ): Array<Returned> {
 	const returned: Array<Returned> = [];
 	const base = graph.op.length;
+	const module = callee.op.some(isModuleBinding) ? symbolCallee(graph, moduleOf!) : -1;
 	const operands = graph.operands.length;
 	for (const value of callee.operands) graph.operands.push(base + value);
 	const tables = {
@@ -1266,7 +1329,13 @@ function placeBody(
 	/** Per row of the callee: where the copy's position for it is. */
 	const reported = into.positions.length;
 	for (let at = 0; at < rows.length; at += 2)
-		into.positions.push({ symbol, line: rows[at]!, column: rows[at + 1]!, call });
+		into.positions.push({
+			symbol,
+			line: rows[at]!,
+			column: rows[at + 1]!,
+			call,
+			constructs: into.constructs,
+		});
 	const blocks = Array.from({ length: callee.blocks }, (_, block) =>
 		block === 0 ? -1 : into.newBlock(),
 	);
@@ -1295,9 +1364,12 @@ function placeBody(
 					returned.push({
 						block: target,
 						values: [
-							columns.a,
-							...callee.operands.subarray(columns.b, columns.b + columns.c),
-						].map((returns) => base + returns),
+							into.constructs ? into.receiver : base + columns.a,
+							...Array.from(
+								callee.operands.subarray(columns.b, columns.b + columns.c),
+								(returns) => base + returns,
+							),
+						],
 					});
 					continue;
 				case Op.Jump:
@@ -1315,7 +1387,9 @@ function placeBody(
 					});
 					if (hasOperandList(op)) columns.b += operands;
 					const table = tableOf(op);
-					if (table !== undefined) columns[table[0]] += tables[table[1]];
+					if (table !== undefined && columns[table[0]] >= 0)
+						columns[table[0]] += tables[table[1]];
+					if (isModuleBinding(op)) columns.a = module;
 				}
 			}
 			graph.a[value] = columns.a;
@@ -1347,9 +1421,10 @@ export function withCopiedPositions(
 			...table.rows,
 			...positions.flatMap(({ line, column }) => [line, column]),
 		]),
-		copied: positions.map(({ symbol, call }) => ({
+		copied: positions.map(({ symbol, call, constructs }) => ({
 			symbol,
 			caller: positionRow(table, call) + 1,
+			constructs,
 		})),
 	};
 }

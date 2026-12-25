@@ -225,6 +225,7 @@ const FORMS = {
 	ret: form(0xc3, Shape.none),
 	leave: form(0xc9, Shape.none),
 	call: form(0xe8, Shape.rel32),
+	callRegister: modrm(0xff, 0, 2),
 	jmp: form(0xe9, Shape.rel32),
 	jcc: Object.values(Cc).map((cc) => form(0x0f80 + cc, Shape.rel32)),
 } as const;
@@ -416,6 +417,11 @@ export class Assembler {
 
 	callLocal(label: number): void {
 		this.#branch(FORMS.call, label);
+	}
+
+	/** CALL r64. */
+	callRegister(target: Gpr): void {
+		encode(this.#out, FORMS.callRegister, 0, target);
 	}
 
 	/** CALL rel32 to a symbol; the linker routes it through the PLT when the symbol is preemptible. */
@@ -902,6 +908,7 @@ export const INT3 = 0xcc;
 /** Opcode keys `decode` reports, for the verifier's checks. */
 export const Opcode = {
 	call: 0xe8,
+	callRegister: 0xff,
 	jmp: 0xe9,
 	ret: 0xc3,
 	leave: 0xc9,

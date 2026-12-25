@@ -195,6 +195,11 @@ export function cmpSxtw(n: Register, m: Register): number {
 	return (0xeb20c01f | (register(m) << 16) | (register(n) << 5)) >>> 0;
 }
 
+/** CMP sp, x<m> */
+export function cmpSp(m: Register): number {
+	return (0xeb2063ff | (register(m) << 16)) >>> 0;
+}
+
 /** CMP x<n>, x<m> */
 export function cmp(n: Register, m: Register): number {
 	return (0xeb00001f | (register(m) << 16) | (register(n) << 5)) >>> 0;
@@ -815,6 +820,11 @@ export function strD(t: FRegister, n: Register, offset: number): number {
 }
 
 export const RET = 0xd65f03c0;
+
+/** BLR x<target>. */
+export function blr(target: Register): number {
+	return (0xd63f0000 | (register(target) << 5)) >>> 0;
+}
 
 /** Sign-extends the low `bits` of an encoded field. */
 export function signExtend(value: number, bits: number): number {

@@ -939,6 +939,8 @@ typedef struct MalSourcePos {
     MalStackInitializer initializer;
     i32 inlined_function_index;
     i32 caller_pos_id;
+    /** Whether the inlined code stands for a `new` of that function. */
+    bool constructs;
 } MalSourcePos;
 
 typedef struct MalCompactSourcePos {
@@ -1002,10 +1004,17 @@ typedef MalValue (*MalCompiledFunction)(
 struct MalFunction;
 
 /**
- * Runs a compiled constructor. Every `[[Construct]]` does so through this function, by
- * whose section a walk of the stack tells `new Name` from a call, so that calls spend
- * nothing on it.
+ * The section of every function that enters a compiled constructor, by which a walk of the
+ * stack tells `new Name` from a call, so that calls spend nothing on it.
  */
+#if defined(__APPLE__)
+#define MAL_CONSTRUCT_TEXT \
+    __attribute__((noinline, section("__TEXT,__mal_construct,regular,pure_instructions")))
+#else
+#define MAL_CONSTRUCT_TEXT __attribute__((noinline, section("mal_construct_text")))
+#endif
+
+/** Runs a compiled constructor. */
 MalValue mal_vm_construct_compiled(
     const struct MalFunction *function, MalVm *vm, MalValue this_value, const MalValue *args,
     i32 arg_count, MalValue new_target, MalEnv *env, MalValue callee);
@@ -2253,6 +2262,14 @@ typedef struct MalVm {
      * load's immediate offset.
      */
     void *compiled_state;
+    /**
+     * Per function: the compiled entry of a strict ordinary callee, which receives
+     * `this` unchanged, or nullptr. Generic dispatch reads this dense table before the
+     * function's metadata row, and generated code at every call of a function it doesn't
+     * know; see mal_vm_refresh_call_entry.
+     */
+    MalCompiledFunction *call_entries;
+    i32 function_capacity;
 
 #if !MAL_REALMS
     /**
@@ -2286,13 +2303,6 @@ typedef struct MalVm {
      * source image until VM teardown.
      */
     MalRuntimeImage live_runtime_image;
-    /**
-     * Per function: the compiled entry of a strict ordinary callee, which receives
-     * `this` unchanged, or nullptr. Generic dispatch reads this dense table before the
-     * function's metadata row; see mal_vm_refresh_call_entry.
-     */
-    MalCompiledFunction *call_entries;
-    i32 function_capacity;
     i32 string_primary_capacity;
     i32 bigint_primary_capacity;
     MalConstantPages string_constant_pages;

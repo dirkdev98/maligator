@@ -5,6 +5,7 @@ import { refusedCopies, varyingArguments } from "./copies.ts";
 import type { CopyableBody } from "./copies.ts";
 import { argumentUse, Demands, onlyRefusesNullish } from "./demand.ts";
 import type { ArgumentUse, Demand } from "./demand.ts";
+import { isConstruct } from "./effects.ts";
 import { CommonJSParameter, COMMONJS_WRAPPER } from "./graph.ts";
 import { cellSlot, isBinary, isComparison, LAST_OP, Op } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
@@ -114,6 +115,8 @@ export interface CallRequest {
 	readonly callee: ReadonlyArray<Origin>;
 	/** The language fixes the callee, so only its result and its body are asked for. */
 	readonly exact?: true;
+	/** They are a `new` of the callee, which can only take a copy of its body. */
+	readonly constructs?: true;
 	readonly consumes?: ConsumedResult;
 	/**
 	 * Per argument: the parameters of the calling family that have to be Numbers for it to
@@ -528,6 +531,9 @@ class OriginReader {
 					case Runtime.definePrivate:
 					case Runtime.storePrivate:
 						this.#privates.push({ body, object: first, key: second, value: third });
+						break;
+					case Runtime.construct:
+						body.calls.push(index);
 						break;
 					case Runtime.directEval:
 						body.evaluates = true;
@@ -949,7 +955,7 @@ function isConstructed(body: Body, value: number, depth: number): boolean {
 		});
 		return found;
 	}
-	return ir.op[value] === Op.Runtime && ir.a[value] === Runtime.construct;
+	return isConstruct(ir, value);
 }
 
 /** Whether a specifier names a runtime module, which has no compiled family to call. */
@@ -995,13 +1001,27 @@ function requestsOf(
 	});
 	for (const index of body.calls) {
 		const exact = ir.op[index] === Op.Call;
+		const constructs = isConstruct(ir, index);
+		if (constructs && refuses(index) !== undefined) continue;
 		const named = exact ? calledFamily(ir, index) : undefined;
 		const callee = exact
 			? named === undefined
 				? NONE
 				: [named]
-			: reader.originOf(body, ir.a[index]!);
+			: reader.originOf(body, constructs ? ir.operands[ir.b[index]!]! : ir.a[index]!);
 		if (callee === SEVERAL || callee.length === 0) continue;
+		if (constructs) {
+			const key = `new ${JSON.stringify(callee)}`;
+			const same = known.get(key);
+			if (same !== undefined) same.push(index);
+			else {
+				const at = [index];
+				known.set(key, at);
+				sites.push(at);
+				requests.push({ callee, constructs });
+			}
+			continue;
+		}
 		const consumes = consumedResult(analysis, index, demands);
 		const numbers = numbersPassed(ir, numbersIn, index, specializes);
 		const records = exact ? recordsPassed(ir, recordsIn, uses, index) : undefined;

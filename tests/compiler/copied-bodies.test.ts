@@ -4,6 +4,7 @@ import { bodyRejection, chooseCopies, observeCopies } from "../../src/compiler/c
 import type { CopyDecision } from "../../src/compiler/copies.ts";
 import { familySymbol } from "../../src/compiler/graph.ts";
 import { Op, OP_NAMES } from "../../src/compiler/ir.ts";
+import { LIMITS, shareOf } from "../../src/compiler/limits.ts";
 import { analyzeProgram, planUse, watched } from "./program.ts";
 
 /**
@@ -305,7 +306,7 @@ describe("a call stays a call, for one reason", () => {
 			"a body over the size of a call after its branches are gone",
 			`function ratio(left, right, name) {
 	if (name === "none") return 0
-	return ((left - right) * (left + right)) / (left % right)
+	return ((left - right) * (left + right)) / (left % right) - (left / right + right * right - left)
 }
 export function use(left, right) { return ratio(left, right, "all") }`,
 			"size",
@@ -369,8 +370,8 @@ export function use(value, record) { return scale(+value, record) + 1 }`),
 			"call",
 		],
 		[
-			"captured state",
-			"let count = 0\nexport function use() { return count++ }",
+			"state that a closure captures",
+			"export function use(count) { return () => count++ }",
 			"captures",
 		],
 		[
@@ -414,29 +415,31 @@ export function use(record, name) { return read(record, name) }`),
 	});
 });
 
-describe("a caller grows by eight operations or a tenth, all that a copy brings included", () => {
-	const several = (call: (name: string) => string) =>
-		`[${["one", "two", "three"].map(call).join(", ")}]`;
+describe("a caller grows by its share at most, all that a copy brings included", () => {
+	/** More calls than the share of the small function around them pays for. */
+	const names = Array.from({ length: 8 }, (_, at) => `from${at}`);
+	const several = (call: (name: string) => string) => `[${names.map(call).join(", ")}]`;
+	const share = (operations: number) => shareOf(LIMITS.standard.growth, operations);
 	test.each<readonly [string, string]>([
 		[
 			"calls of a function by its name",
 			`function sum(record) { return record.a + record.b + record.c }
-export function use(one, two, three) { return ${several((name) => `sum(${name})`)} }`,
+export function use(${names.join(", ")}) { return ${several((name) => `sum(${name})`)} }`,
 		],
 		[
 			"methods, whose calls stay behind a test of the function",
 			`const reader = { end(record) { return record.end } }
-export function use(one, two, three) { return ${several((name) => `reader.end(${name})`)} }`,
+export function use(${names.join(", ")}) { return ${several((name) => `reader.end(${name})`)} }`,
 		],
 		[
 			"branches, which join where the call was",
 			`function first(record) { return record.a ? record.b : record.c }
-export function use(one, two, three) { return ${several((name) => `first(${name})`)} }`,
+export function use(${names.join(", ")}) { return ${several((name) => `first(${name})`)} }`,
 		],
 	])("%s", (_, source) => {
 		const before = planUse(main(source), { keepCalls: true }).ir.length;
 		const after = planUse(main(source)).ir.length;
-		expect(after - before).toBeLessThanOrEqual(Math.max(8, before / 10));
+		expect(after - before).toBeLessThanOrEqual(share(before));
 		expect(new Set(outcomes(source))).toEqual(new Set(["copied", "budget"]));
 	});
 
@@ -459,9 +462,9 @@ export function use(one, two, three) { return ${several((name) => `first(${name}
 		(_, marks) => {
 			const growth = Array.from({ length: 40 }, (_, at) => 5 * at).map((count) => {
 				const files = main(`${marks}
-export function use(text, a, b) { return [${elements(count)}, marks(text, a, b, "(")] }`);
+export function use(text, a, b) { return [${elements(count)}, ${several(() => 'marks(text, a, b, "(")')}] }`);
 				const before = planUse(files, { keepCalls: true }).ir.length;
-				return (planUse(files).ir.length - before) / Math.max(8, before / 10);
+				return (planUse(files).ir.length - before) / share(before);
 			});
 			expect(Math.max(...growth)).toBeGreaterThan(0);
 			expect(Math.max(...growth)).toBeLessThanOrEqual(1);
@@ -471,9 +474,9 @@ export function use(text, a, b) { return [${elements(count)}, marks(text, a, b, 
 	test("and so does its code, with the paths that rarely run", () => {
 		const read = (body: string) =>
 			outcomes(`function read(list, at) { return ${body} }
-export function use(one, two, three) { return ${several((name) => `read(${name}, 0)`)} }`);
-		expect(read("list.at")).toEqual(["copied", "copied", "copied"]);
-		expect(read("list[at]")).toEqual(["copied", "budget", "budget"]);
+export function use(${names.join(", ")}) { return ${several((name) => `read(${name}, 0)`)} }`);
+		expect(new Set(read("list.at"))).toEqual(new Set(["copied"]));
+		expect(new Set(read("list[at]"))).toEqual(new Set(["copied", "budget"]));
 	});
 });
 

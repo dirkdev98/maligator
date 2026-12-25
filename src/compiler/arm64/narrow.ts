@@ -358,6 +358,11 @@ class NarrowArm64Machine extends Arm64Machine {
 		this.#afterCall();
 	}
 
+	override callRegister(to: General): void {
+		super.callRegister(to);
+		this.#afterCall();
+	}
+
 	override callFromShared(symbol: string): void {
 		super.callFromShared(symbol);
 		this.#afterCall();
@@ -388,11 +393,11 @@ class NarrowArm64Machine extends Arm64Machine {
 		this.#resultMoved = true;
 	}
 
-	override branchStackBelow(limitOffset: number, temp: General, below: Label): void {
+	override branchStackBelow(limitOffset: number, below: Label): void {
 		this.#onBothEdges(
 			below,
-			(label) => super.branchStackBelow(limitOffset, temp, label),
-			() => this.#spoil([TAG, temp]),
+			(label) => super.branchStackBelow(limitOffset, label),
+			() => this.#spoil([TAG]),
 		);
 	}
 

@@ -8,6 +8,7 @@ import {
 } from "../../src/compiler/abi.ts";
 import {
 	Assembler,
+	blr,
 	Cond,
 	decodeLocalBranch,
 	FP,
@@ -69,6 +70,12 @@ interface Code {
 	readonly conditionByte: (at: number) => number;
 }
 
+/**
+ * Whether an ARM64 instruction calls what a register points at. That is what the function's
+ * own dispatch found for a call of a value, so the call may do all that the runtime's may.
+ */
+export const isDispatchedCall = (word: number) => (word & 0xfffffc1f) >>> 0 === blr(0);
+
 /** The registers that code of either backend keeps the VM in and copies roots through. */
 const ARM64 = { vm: 19, scratch: 16, passed: 3 };
 
@@ -120,6 +127,7 @@ function arm64Code(object: Uint8Array): Code {
 				return symbol === undefined
 					? { enters: at + (((word & 0x3ffffff) << 6) >> 6) }
 					: { calls: symbol };
+			if (isDispatchedCall(word)) return { calls: HELPERS.callMethod };
 			const target = decodeLocalBranch(word, at * 4);
 			if (target === undefined) return {};
 			return {
@@ -215,6 +223,7 @@ function x64Code(object: Uint8Array): Code {
 			if (testsCompletion(instructions, index)) return { tests: "exception" };
 			if (mnemonic === "test" && operands[0] === "al") return { tests: "flag" };
 			if (mnemonic === "call") {
+				if (operands[0] === "rax") return { calls: HELPERS.callMethod };
 				const calls = symbols.get(after(at) - 4);
 				return calls === undefined ? { enters: target! } : { calls };
 			}
@@ -404,7 +413,7 @@ export function walkExits(
 			pending = { ...pending!, known: "compared" };
 		if (step.unwinds) returnsTo = jumpedFrom = undefined;
 		if (step.returns) {
-			if (published) refuse(at, "returns with a root frame");
+			if (published && returnsTo === undefined) refuse(at, "returns with a root frame");
 			if (pending !== undefined && pending.known !== "thrown" && answer !== "return")
 				refuse(at, `returns after ${pending.call}`);
 			if (pending?.known === "thrown" && !isCleared)

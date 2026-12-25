@@ -102,6 +102,12 @@ static inline MalValue mal_poc_int32(int32_t value) {
  * VM, so a function loads its block from the VM it runs on, once per entry.
  */
 #define MAL_POC_VM_COMPILED_STATE_OFFSET 80
+/*
+ * offsetof(MalVm, call_entries), a table by function index of what an ordinary call may
+ * enter or null, and offsetof(MalVm, function_capacity), its int32_t length.
+ */
+#define MAL_POC_VM_CALL_ENTRIES_OFFSET 88
+#define MAL_POC_VM_CALL_ENTRY_COUNT_OFFSET 96
 /* From that array back to the pointer to the isolate's module cells, indexed like it. */
 #define MAL_POC_STATE_MODULE_CELLS_OFFSET (-40)
 
@@ -129,6 +135,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_HEAP_TYPE_ARRAY 9
 #define MAL_POC_HEAP_TYPE_FUNCTION 6
 #define MAL_POC_FUNCTION_INDEX_OFFSET 24
+#define MAL_POC_FUNCTION_WINDOW_OFFSET 30
 #define MAL_POC_FUNCTION_ENVIRONMENT_OFFSET 32
 #define MAL_POC_HEAP_TYPE_NATIVE_FUNCTION 7
 #define MAL_POC_NATIVE_CALLBACK_OFFSET 56
@@ -136,6 +143,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_OBJECT_PROTOTYPE_FLAG (1u << 5)
 /* `watched_method_proto` and `primordial_locked`, which mark a built-in object, whatever its heap type. */
 #define MAL_POC_OBJECT_BUILTIN_FLAGS (1u << 6 | 1u << 10)
+#define MAL_POC_OBJECT_SLOT_CAPACITY_OFFSET 6
 #define MAL_POC_OBJECT_STORAGE_MASK (3u << 14)
 #define MAL_POC_OBJECT_EXTERNAL_STORAGE (2u << 14)
 #define MAL_POC_OBJECT_SHAPE_OFFSET 8
@@ -218,6 +226,9 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_CACHE_MODE_INHERITED_VALUE 1
 #define MAL_POC_CACHE_MODE_WATCHED_VALUE 15
 #define MAL_POC_VM_WATCHED_METHODS_EPOCH_OFFSET 110600
+#define MAL_POC_CACHE_MODE_TRANSITION 8
+#define MAL_POC_CACHE_CHILD_OFFSET 32
+#define MAL_POC_CACHE_PROTOTYPES_OFFSET 40
 
 /*
  * The runtime's calling convention for a function's code: the receiver, the
@@ -304,7 +315,8 @@ typedef struct MalPocCopiedPosition {
     const MalPocDefinition *function;
     /* One more than the position table row of the call the copy replaced, or zero. */
     int32_t caller;
-    int32_t reserved;
+    /* Whether that call is a `new`. */
+    int32_t constructs;
 } MalPocCopiedPosition;
 
 /*
@@ -595,6 +607,7 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_INITIALIZE_CONTEXT,
     MAL_POC_RUNTIME_ASSIGN_CONTEXT,
     MAL_POC_RUNTIME_COPY_CONTEXT,
+    MAL_POC_RUNTIME_NEW_RECEIVER,
     MAL_POC_RUNTIME_BIGINT_LITERAL,
     MAL_POC_RUNTIME_LITERAL_DEFINE,
     MAL_POC_RUNTIME_LITERAL_PROTO,
@@ -932,6 +945,8 @@ void mal_poc_captures_store(MalVm *vm, MalEnv *captures, int32_t slot, MalValue 
  * a ReferenceError naming `name` while the binding is uninitialized.
  */
 MalValue mal_poc_new_context(MalVm *vm, MalValue count);
+/* The object that `new constructor` starts with, for a constructor that has settled its size. */
+MalValue mal_poc_new_receiver(MalVm *vm, MalValue constructor);
 MalValue mal_poc_copy_context(MalVm *vm, MalValue context);
 /** A closure of `definition`, whose code reads `captures` as its environment. */
 MalValue mal_poc_closure_new(MalVm *vm, const MalPocDefinition *definition, MalEnv *captures);
@@ -998,8 +1013,8 @@ MalValue mal_poc_object_new(
     MalVm *vm, const MalPocLiteral *literal, MalPocLiteralState *state, const MalValue *values, int32_t count);
 /**
  * `callee(...args)` with `receiver` as `this`. It takes the registers of a compiled
- * function, so it goes on to one without moving them, and a guarded call whose loaded
- * function is another one only changes its target. `new_target` and `environment` hold
+ * function, so a call whose callee is no function that compiled code may enter itself
+ * only changes its target. `new_target` and `environment` hold
  * nothing.
  */
 MalValue mal_poc_call_method(
@@ -1128,6 +1143,9 @@ MalValue mal_poc_define_private(MalVm *vm, MalValue object, MalValue key, MalVal
 MalValue mal_poc_has_property(MalVm *vm, MalValue key, MalValue object);
 MalValue mal_poc_for_in_has(MalVm *vm, MalValue source, MalValue keys, MalValue key);
 MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, int32_t count);
+/** `mal_poc_runtime` for `new callee(...)` and `super(...)`, short for a compiled constructor. */
+MalValue mal_poc_construct(MalVm *vm, int32_t function, const MalValue *operands, int32_t count);
+MalValue mal_poc_super_construct(MalVm *vm, int32_t function, const MalValue *operands, int32_t count);
 /* This helper lives in the optional assets installer so unrelated executables never link it. */
 bool mal_poc_prepare_assets(void);
 MalValue mal_poc_asset_handle(MalVm *vm, int32_t function, const MalValue *operands, int32_t count);

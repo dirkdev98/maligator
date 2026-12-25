@@ -437,7 +437,7 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 			const starts = new Set(entry.read.instructions.map(({ offset }) => offset));
 			let symbolCalls = 0;
 			for (const call of entry.read.instructions) {
-				if (call.mnemonic !== "call") continue;
+				if (call.mnemonic !== "call" || call.operands[0] === "rax") continue;
 				const field = nextOffset(entry.read, call) - 4;
 				const relocation = relocations.find((candidate) => candidate.offset === field);
 				// What several places of a function share, it calls itself.
@@ -488,12 +488,12 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 			["R_X86_64_PLT32", measure],
 		]);
 		expect(found.slice(guard + 2)).toContainEqual([
-			"R_X86_64_PLT32",
+			"R_X86_64_PC32",
 			elfName(HELPERS.callMethod),
 		]);
 		// A second class makes the receiver's method unknown.
 		const either = references("a method called on either of two classes", "report");
-		expect(either).toContainEqual(["R_X86_64_PLT32", elfName(HELPERS.callMethod)]);
+		expect(either).toContainEqual(["R_X86_64_PC32", elfName(HELPERS.callMethod)]);
 		expect(either.filter(([, symbol]) => symbol!.includes("measure"))).toEqual([]);
 	});
 
@@ -515,6 +515,8 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 					!(
 						relocation.symbol === SITES ||
 						relocation.symbol === FRAMES ||
+						// The dispatch hands a call that it has no entry for to the runtime.
+						relocation.symbol === elfName(HELPERS.callMethod) ||
 						definitions.has(relocation.symbol)
 					)
 				)

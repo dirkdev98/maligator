@@ -1,7 +1,7 @@
 import { BUILTINS } from "./builtins.ts";
 import { isBinary, isGuardedCall, LAST_OP, Op } from "./ir.ts";
 import type { FamilyIr, Graph } from "./ir.ts";
-import { Effect, RUNTIME, UNKNOWN } from "./runtime-operations.ts";
+import { Effect, RUNTIME, runtime, UNKNOWN } from "./runtime-operations.ts";
 
 /** The effects a program can observe. Without them an unread operation need not run. */
 export const OBSERVABLE = Effect.throws | Effect.writes | Effect.reenters;
@@ -66,7 +66,7 @@ const EFFECTS = (() => {
 	effects[Op.ModuleRead] = Effect.reads | Effect.throws | Effect.collects;
 	effects[Op.ModuleAssign] =
 		Effect.reads | Effect.throws | Effect.writes | Effect.collects;
-	effects[Op.ModuleInitialize] = Effect.writes | Effect.collects;
+	effects[Op.ModuleInitialize] = Effect.writes;
 	// Taking the exception ends it, even where nothing reads the value.
 	effects[Op.Exception] = Effect.reads | Effect.writes;
 	// Other jobs ran since the suspension, but taking up its state allocates nothing.
@@ -210,3 +210,10 @@ const PURE = (() => {
 		pure[op] = 1;
 	return pure;
 })();
+
+const CONSTRUCT = runtime("construct");
+
+/** Whether an operation is a `new` without a spread. */
+export function isConstruct(ir: FamilyIr, index: number): boolean {
+	return ir.op[index] === Op.Runtime && ir.a[index] === CONSTRUCT;
+}

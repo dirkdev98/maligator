@@ -372,6 +372,16 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#asm.storeImmAt(64, RSP, this.#frameOffset(offset), 0);
 	}
 
+	saveRegisters(registers: ReadonlyArray<number>, offset: number): void {
+		for (const [at, register] of registers.entries())
+			this.storeFrame(register, offset + at * 8);
+	}
+
+	restoreRegisters(registers: ReadonlyArray<number>, offset: number): void {
+		for (const [at, register] of registers.entries())
+			this.loadFrame(register, offset + at * 8);
+	}
+
 	loadFrameDouble(to: number, offset: number): void {
 		this.#asm.sseAt("movsd", to, RSP, this.#frameOffset(offset));
 	}
@@ -1043,6 +1053,10 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#asm.call(symbol);
 	}
 
+	callRegister(to: number): void {
+		this.#asm.callRegister(to);
+	}
+
 	#outgoingOffset(position: number): number {
 		// The lowest word is the return address there.
 		if (this.#shared) throw new Error(`x64: a shared body passes argument ${position}`);
@@ -1105,7 +1119,7 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#asm.ret();
 	}
 
-	branchStackBelow(limitOffset: number, _temp: number, below: number): void {
+	branchStackBelow(limitOffset: number, below: number): void {
 		this.#asm.cmpLoadAt(64, RSP, RBX, limitOffset);
 		this.#asm.jcc(Cc.b, below);
 	}

@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 104;
+export const PACK_ABI_VERSION = 105;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -26,7 +26,6 @@ export const HELPERS = {
 	builtin: "_mal_poc_builtin",
 	number: "_mal_poc_number",
 	exceptionPending: "_mal_poc_exception_pending",
-	call: "_mal_poc_call",
 	closure: "_mal_poc_closure_new",
 	captures: "_mal_poc_captures_new",
 	captureStore: "_mal_poc_captures_store",
@@ -78,8 +77,10 @@ export const HELPERS = {
 	forInHas: "_mal_poc_for_in_has",
 	newContext: "_mal_poc_new_context",
 	copyContext: "_mal_poc_copy_context",
+	newReceiver: "_mal_poc_new_receiver",
+	construct: "_mal_poc_construct",
+	superConstruct: "_mal_poc_super_construct",
 	assetHandle: "_mal_poc_asset_handle",
-	moduleBinding: "_mal_poc_module_binding",
 	moduleRead: "_mal_poc_module_read",
 	throwUninitialized: "_mal_poc_throw_uninitialized",
 	functionValue: "_mal_poc_function_value",
@@ -219,6 +220,13 @@ export const VM_COMPILED_STATE_OFFSET = 80;
  */
 export const STATE_MODULE_CELLS_OFFSET = -40;
 export const VM_ROOT_FRAME_HEAD_OFFSET = 64;
+/**
+ * `offsetof(MalVm, call_entries)` and `offsetof(MalVm, function_capacity)`: a table of
+ * that many entries, by function index. An ordinary call may enter a function through its
+ * entry. One that it may not enter, such as a class, has null there.
+ */
+export const VM_CALL_ENTRIES_OFFSET = 88;
+export const VM_CALL_ENTRY_COUNT_OFFSET = 96;
 
 /** A stack-owned MalRootFrame and its embedded MalFrameDescriptor. */
 export const RootFrame = {
@@ -246,12 +254,12 @@ export const VM_PRIMORDIAL_EPOCH_OFFSET = 110_648;
 export const SEMANTIC_EPOCH_INITIAL = 1;
 
 export const RealmVm = {
-	primordialEpoch: 74_352,
-	watchedMethodsEpoch: 74_304,
-	arrayElementsEpoch: 74_288,
-	arrayIterationEpoch: 74_320,
-	intrinsics: 22_240,
-	currentRealm: 22_256,
+	primordialEpoch: 74_344,
+	watchedMethodsEpoch: 74_296,
+	arrayElementsEpoch: 74_280,
+	arrayIterationEpoch: 74_312,
+	intrinsics: 22_232,
+	currentRealm: 22_248,
 	arrayPrototype: 32,
 	arrayPush: 48,
 	arrayPop: 2_800,
@@ -286,6 +294,8 @@ export const RealmHeapType = {
 export const PROXY_CALLABLE_OFFSET = 40;
 /** `MalFunctionObject`'s i32 index of its definition row, and its creation environment. */
 export const FUNCTION_INDEX_OFFSET = 24;
+/** Zero once a function has settled how many slots the objects it constructs get. */
+export const FUNCTION_WINDOW_OFFSET = 30;
 export const FUNCTION_ENVIRONMENT_OFFSET = 32;
 /** The realm a function was created in, which only a pack with realms records. */
 export const RealmFunction = { realm: 40 } as const;
@@ -295,6 +305,8 @@ export const OBJECT_FLAGS_OFFSET = 4;
 export const OBJECT_PROTOTYPE_FLAG = 1 << 5;
 /** `watched_method_proto` and `primordial_locked`, which mark a built-in object, whatever its heap type. */
 export const OBJECT_BUILTIN_FLAGS = (1 << 6) | (1 << 10);
+/** The byte that says how many fields a compact object has room for. */
+export const OBJECT_SLOT_CAPACITY_OFFSET = 6;
 /** The `storage_kind` bits; they are zero for compact storage. */
 export const OBJECT_STORAGE_MASK = 3 << 14;
 export const OBJECT_EXTERNAL_STORAGE = 2 << 14;
@@ -355,6 +367,14 @@ export const CACHE_RECEIVER_TYPE_OFFSET = 68;
 export const CACHE_MODE_INHERITED_VALUE = 1;
 export const CACHE_MODE_WATCHED_VALUE = 15;
 export const VM_WATCHED_METHODS_EPOCH_OFFSET = 110_600;
+/**
+ * A store that gives an object of the row's shape its next field, with the shape at
+ * `CACHE_CHILD_OFFSET`. It goes for the prototype at `CACHE_OBJECT_OFFSET` and for those at
+ * `CACHE_PROTOTYPES_OFFSET`.
+ */
+export const CACHE_MODE_TRANSITION = 8;
+export const CACHE_CHILD_OFFSET = 32;
+export const CACHE_PROTOTYPES_OFFSET = 40;
 /** `MalArrayObject`'s dense elements, the u32 count of leading dense slots, and flags. */
 export const ARRAY_ELEMENTS_OFFSET = 24;
 export const ARRAY_DENSE_COUNT_OFFSET = 40;

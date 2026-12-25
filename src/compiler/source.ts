@@ -2295,7 +2295,7 @@ export function analyzeModule(
 			positions.set(name, table);
 			const calls = described.get(name);
 			if (calls !== undefined) callSites.set(name, calls.sites);
-			const copy = copyableBody(ir, table, () => familySymbol(id, role, name));
+			const copy = copyableBody(ir, table, (family) => familySymbol(id, role, family));
 			summaries.push(
 				summarize(
 					ir,
