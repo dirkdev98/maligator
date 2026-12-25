@@ -127,16 +127,28 @@ const numeric: ReadonlyArray<PathRow> = [
 	),
 ];
 
-const fields: ReadonlyArray<PathRow> = ["compact", "embedded", "external"].map(
-	(storage) => ({
-		name: `named reads and writes with ${storage} storage`,
-		source: `
+/** What a store writes: a Number, or a reference that the collector has to hear of. */
+const storedKinds = [
+	{ kind: "Number", stored: "i", read: (value: string) => value },
+	{
+		kind: "reference",
+		stored: "cells[i & 1]",
+		read: (value: string) => `(${value} === cells[i & 1] ? 2 : 1)`,
+	},
+];
+
+const fields: ReadonlyArray<PathRow> = ["compact", "embedded", "external"].flatMap(
+	(storage) =>
+		storedKinds.map(({ kind, stored, read }) => ({
+			name: `named ${kind} reads and writes with ${storage} storage`,
+			source: `
+const cells = [{ n: 1 }, { n: 2 }];
 function probe(n, changeAt, object, change) {
   let sum = 0;
   for (let i = 0; i < n; i++) {
     if (i === changeAt) change(object);
-    object.answer = i;
-    sum += object.answer;
+    object.answer = ${stored};
+    sum += ${read("object.answer")};
   }
   return sum;
 }
@@ -156,12 +168,15 @@ export function run(mode, n) {
   const result = probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : -1, object, change);
   return [result, calls];
 }`,
-		runs: [
-			{ mode: "hit", calls: { getNamed: noSlowPath, setNamed: noSlowPath } },
-			{ mode: "miss", calls: { getNamed: everyTime, setNamed: everyTime } },
-			{ mode: "change", calls: { getNamed: afterChange, setNamed: afterChange } },
-		],
-	}),
+			runs: [
+				{
+					mode: "hit",
+					calls: { getNamed: noSlowPath, setNamed: noSlowPath, storeField: noSlowPath },
+				},
+				{ mode: "miss", calls: { getNamed: everyTime, setNamed: everyTime } },
+				{ mode: "change", calls: { getNamed: afterChange, setNamed: afterChange } },
+			],
+		})),
 );
 
 const lengths: ReadonlyArray<PathRow> = ["string", "array"].map((kind) => ({
@@ -325,15 +340,16 @@ export function run(mode, n) {
 ];
 
 const collectionPaths: ReadonlyArray<PathRow> = [
-	{
-		name: "dense array reads and stores after converting an index to an accessor",
+	...storedKinds.map(({ kind, stored, read }): PathRow => ({
+		name: `dense array ${kind} reads and stores after converting an index to an accessor`,
 		source: `
+const cells = [{ n: 1 }, { n: 2 }];
 function probe(n, cut, items, change) {
   let total = 0;
   for (let i = 0; i < n; i++) {
     if (i === cut) change(items);
-    items[0] = i;
-    total += items[0];
+    items[0] = ${stored};
+    total += ${read("items[0]")};
   }
   return total;
 }
@@ -351,7 +367,7 @@ export function run(mode, n) {
 			{ mode: "miss", calls: { getElement: everyTime, setElement: everyTime } },
 			{ mode: "change", calls: { getElement: afterChange, setElement: afterChange } },
 		],
-	},
+	})),
 	{
 		name: "an Array opened for iteration before and after it has a property with a name",
 		source: `
@@ -435,15 +451,16 @@ export function run(mode, n) {
 }`,
 		runs: guarded("iteratorStep"),
 	},
-	{
-		name: "push and pop on dense arrays and after shadowing both methods",
+	...storedKinds.map(({ kind, stored, read }): PathRow => ({
+		name: `${kind} push and pop on dense arrays and after shadowing both methods`,
 		source: `
+const cells = [{ n: 1 }, { n: 2 }];
 function probe(n, cut, input, change) {
   let total = 0;
   for (let i = 0; i < n; i++) {
     if (i === cut) change(input);
-    total += input.push(i);
-    total += input.pop();
+    total += input.push(${stored});
+    total += ${read("input.pop()")};
   }
   return total;
 }
@@ -461,7 +478,7 @@ export function run(mode, n) {
 			{ mode: "miss", calls: { callMethod: [2 * iterations, 2 * iterations + warmup] } },
 			{ mode: "change", calls: { callMethod: [iterations, iterations + warmup] } },
 		],
-	},
+	})),
 	...[
 		{ text: "crane", needle: "c", label: "Latin-1" },
 		{ text: "☕rain", needle: "☕", label: "two-byte" },

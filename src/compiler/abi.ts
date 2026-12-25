@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 99;
+export const PACK_ABI_VERSION = 100;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -38,6 +38,7 @@ export const HELPERS = {
 	setGlobalSloppy: "_mal_poc_set_global_sloppy",
 	getNamed: "_mal_poc_get",
 	setNamed: "_mal_poc_set",
+	storeField: "_mal_poc_store_field",
 	setNamedSloppy: "_mal_poc_set_sloppy",
 	getElement: "_mal_poc_get_element",
 	setElement: "_mal_poc_set_element",
@@ -157,6 +158,8 @@ export const HEAP_MARK_OFFSET = 2;
 export const HEAP_DIRTY_OFFSET = 3;
 export const HEAP_OLD = 1;
 export const HEAP_REMEMBERED = 1;
+/** An Array whose elements are remembered from its scan start on. */
+export const HEAP_REMEMBERED_RANGE = 2;
 
 /** `offsetof(MalEnv, slots)`: where a capture vector's first slot lives. */
 export const CAPTURE_SLOTS_OFFSET = 24;
@@ -329,6 +332,9 @@ export const ARRAY_DENSE_COUNT_OFFSET = 40;
 export const ARRAY_FLAGS_OFFSET = 44;
 /** `dense_elements_writable` in the u32 at `ARRAY_FLAGS_OFFSET`. */
 export const ARRAY_WRITABLE_FLAG = 1 << 4;
+/** `minor_scan_start` fills the bits from here up to `dense_pointer_free`. */
+export const ARRAY_SCAN_START_SHIFT = 11;
+export const ARRAY_POINTER_FREE_BIT = 31;
 
 /** State read by dense array mutation guards. */
 export const VM_ARRAY_PROTOTYPE_OFFSET = 56_080;

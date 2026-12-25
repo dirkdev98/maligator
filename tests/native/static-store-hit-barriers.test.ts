@@ -11,6 +11,8 @@ import {
 } from "../../src/test-harness.ts";
 
 const fixture = "tests/local/static-store-hit-barriers.js";
+/** At least nine fields of 16,384 slots in each of 12 rounds. */
+const FIELD_STORES = 9 * 16_384 * 12;
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-static-store-hit-barriers-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
@@ -37,16 +39,24 @@ describe("static store hits under incremental collection", () => {
 		}
 	}, 600_000);
 
-	it.each(["compiled", "interpreted"])(
-		"keeps stored references alive and Numbers exact while marking runs (%s)",
-		(mode) => {
+	// Without helper threads every marking step falls at the same place of the program, so
+	// a barrier that is missing there fails each time.
+	it.each(
+		["compiled", "interpreted"].flatMap((mode) => [
+			{ mode, helpers: "0", threshold: "1048576", majorEvery: "1" },
+			{ mode, helpers: "1", threshold: "262144", majorEvery: "2" },
+		]),
+	)(
+		"keeps stored references alive and Numbers exact while marking runs ($mode, helper threads $helpers)",
+		({ mode, helpers, threshold, majorEvery }) => {
 			const invocation = resolveHarnessExecutionInvocation(binaries.get(mode)!);
 			const result = spawnSync(invocation.executable, invocation.args, {
 				env: {
 					...process.env,
 					MAL_GC_STRESS: "0",
-					MAL_GC_THRESHOLD: "262144",
-					MAL_GC_MAJOR_EVERY: "2",
+					MAL_GC_HELPERS: helpers,
+					MAL_GC_THRESHOLD: threshold,
+					MAL_GC_MAJOR_EVERY: majorEvery,
 					MAL_GC_VERIFY: "1",
 					MAL_GC_STATS: "1",
 					MAL_PERF_STATS: "1",
@@ -64,9 +74,8 @@ describe("static store hits under incremental collection", () => {
 			// missing record.
 			expect(counter("cycles"), result.stderr).toBeGreaterThan(0);
 			expect(counter("remembered_owners"), result.stderr).toBeGreaterThan(0);
-			expect(counter("store_mono_hits"), result.stderr).toBeGreaterThan(
-				100 * counter("store_fallbacks"),
-			);
+			// Compiled code counts no hit, so what shows them is how few of the stores missed.
+			expect(counter("store_fallbacks"), result.stderr).toBeLessThan(FIELD_STORES / 100);
 		},
 	);
 });

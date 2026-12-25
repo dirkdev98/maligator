@@ -59,7 +59,72 @@ function check(slot, i, round, failures) {
 		fail(`spare ${moved === null ? "null" : `${moved.id}/${moved.round}`}`);
 }
 
+// The same for the elements of arrays.
 const failures = [];
+const rows = slots.map((_, i) => [i, i]);
+const stacks = slots.map((_, i) => [i, i]);
+
+function checkElement(element, i, round) {
+	if ((element?.id !== i || element.round !== round) && failures.length < 8)
+		failures.push(`element ${i} round ${round}: ${element?.id}/${element?.round}`);
+}
+
+function moveElement(from, to, round) {
+	to[1] = from[0];
+	from[0] = round | 0;
+}
+
+function moveLast(from, to) {
+	to.push(from.pop());
+}
+
+/** The collector then scans an old row from its last element on, until the second store. */
+function storeBackwards(row, id, round) {
+	row.push({ id, round });
+	row[0] = { id, round };
+}
+
+/** The first reference in an array of Numbers, whose elements the collector skipped. */
+function storeFirst(row, id, round) {
+	row[1] = { id, round };
+}
+
+/** Allocates between two owners, so collections and marking steps fall in every position. */
+function forEachSlot(visit) {
+	const garbage = [];
+	for (let i = 0; i < SLOTS; i++) {
+		visit(i, (i + HALF) % SLOTS);
+		garbage.push({ i, s: "g" + i });
+	}
+	return garbage.length;
+}
+
+for (let round = 0; round < ROUNDS; round++) {
+	// Both ways, since either side can be the one that marking reaches first.
+	for (const [sources, targets] of [
+		[rows, stacks],
+		[stacks, rows],
+	]) {
+		for (let i = 0; i < SLOTS; i++) sources[i][0] = { id: i, round, text: "t" + i };
+		forEachSlot((from, to) => moveElement(sources[from], targets[to], round));
+		for (let i = 0; i < SLOTS; i++)
+			checkElement(targets[i][1], (i + HALF) % SLOTS, round);
+
+		for (let i = 0; i < SLOTS; i++) sources[i].push({ id: i, round, text: "t" + i });
+		forEachSlot((from, to) => moveLast(sources[from], targets[to]));
+		for (let i = 0; i < SLOTS; i++)
+			checkElement(targets[i].pop(), (i + HALF) % SLOTS, round);
+	}
+
+	forEachSlot((i) => storeBackwards(rows[i], i, round));
+	const numbers = slots.map((_, i) => [i, i]);
+	forEachSlot((i) => storeFirst(numbers[i], i, round));
+	for (let i = 0; i < SLOTS; i++) {
+		checkElement(rows[i][0], i, round);
+		checkElement(rows[i].pop(), i, round);
+		checkElement(numbers[i][1], i, round);
+	}
+}
 for (let round = 0; round < ROUNDS; round++) {
 	for (let i = 0; i < SLOTS; i++) storeValues(slots[i], i, round);
 	// Allocation between the moves lets collection steps interleave with them; pairing

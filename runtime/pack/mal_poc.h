@@ -67,6 +67,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_HEAP_DIRTY_OFFSET 3
 #define MAL_POC_HEAP_OLD 1
 #define MAL_POC_HEAP_REMEMBERED 1
+#define MAL_POC_HEAP_REMEMBERED_RANGE 2
 
 /* Where a capture vector's first slot lives: offsetof(MalEnv, slots). */
 #define MAL_POC_CAPTURE_SLOTS_OFFSET 24
@@ -159,6 +160,8 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_ARRAY_DENSE_COUNT_OFFSET 40
 #define MAL_POC_ARRAY_FLAGS_OFFSET 44
 #define MAL_POC_ARRAY_WRITABLE_FLAG (1u << 4)
+#define MAL_POC_ARRAY_SCAN_START_SHIFT 11
+#define MAL_POC_ARRAY_POINTER_FREE_BIT 31
 
 #define MAL_POC_VM_ARRAY_PROTOTYPE_OFFSET 56080
 #define MAL_POC_VM_ARRAY_PUSH_OFFSET 56096
@@ -958,6 +961,11 @@ MalValue mal_poc_get(MalVm *vm, MalValue object, const MalPocName *name, MalPocS
 /** `object.name = value` in strict code, through the site's inline cache. */
 void mal_poc_set(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value);
 void mal_poc_set_sloppy(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value);
+/**
+ * Overwrites the own data field at `field`, which the caller's site found, with the
+ * collector's write barrier. Never throws.
+ */
+void mal_poc_store_field(MalVm *vm, MalValue object, MalValue *field, MalValue value);
 /** `object[key]`. */
 MalValue mal_poc_get_element(MalVm *vm, MalValue object, MalValue key, MalPocSite *site);
 MalValue mal_poc_get_registered_element(MalVm *vm, MalValue object, MalValue key, MalPocSite *site);

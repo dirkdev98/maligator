@@ -103,6 +103,7 @@ const HELPER_EXITS: ReadonlyMap<string, Exit> = new Map([
 	[HELPERS.codeUnit, LEAF],
 	[HELPERS.cachedCodeUnit, LEAF],
 	[HELPERS.captureStore, { ...LEAF, returns: Type.undefined }],
+	[HELPERS.storeField, { ...LEAF, returns: Type.undefined }],
 	[HELPERS.catch, { ...LEAF, answer: "terminated" }],
 	[HELPERS.resume, LEAF],
 	// The value it throws has its trace already.

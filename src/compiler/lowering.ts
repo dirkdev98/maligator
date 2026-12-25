@@ -34,6 +34,8 @@ import {
 	ARRAY_ELEMENTS_OFFSET,
 	ARRAY_FLAGS_OFFSET,
 	ARRAY_WRITABLE_FLAG,
+	ARRAY_POINTER_FREE_BIT,
+	ARRAY_SCAN_START_SHIFT,
 	BinaryCode,
 	boxNumber,
 	CACHE_MODE_OFFSET,
@@ -45,6 +47,7 @@ import {
 	HEAP_MARK_OFFSET,
 	HEAP_OLD,
 	HEAP_REMEMBERED,
+	HEAP_REMEMBERED_RANGE,
 	ISOLATE_MARKING_OFFSET,
 	VM_ISOLATE_OFFSET,
 	COMPLETION_THROW,
@@ -111,7 +114,7 @@ import {
 } from "./abi.ts";
 import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { dominates } from "./dominators.ts";
-import { effectsOf, OBSERVABLE, pollsOnReturn } from "./effects.ts";
+import { effectsOf, mayCollect, OBSERVABLE, pollsOnReturn } from "./effects.ts";
 import type { EffectFacts } from "./effects.ts";
 import {
 	describeExitRoots,
@@ -257,6 +260,8 @@ const UNCHECKED_FRAME = 64 * 1024;
 const SHARED_SITES = 4;
 const LOAD_PRIVATE = runtime("loadPrivate");
 const GET_ITERATOR = runtime("getIterator");
+const NEW_CONTEXT = runtime("newContext");
+const COPY_CONTEXT = runtime("copyContext");
 /** The operations on an iterator record that take its address in the frame as well. */
 const ITERATOR_STEPS: ReadonlySet<number> = new Set(
 	(
@@ -1134,6 +1139,12 @@ function encode<Relocation>(
 	let handler = exceptionExit;
 	/** The operation whose code is being emitted. */
 	let site = 0;
+	/**
+	 * The vector or context allocated by the last operation of the block that can collect,
+	 * or -1. A store into it needs no barrier: it holds nothing yet, and no value is
+	 * younger than it.
+	 */
+	let fresh = -1;
 
 	/** The address of a row in the site section. */
 	const siteAddress = (to: General, offset: number) => {
@@ -1592,9 +1603,7 @@ function encode<Relocation>(
 	// owns the SATB flag, so no collection can start between this check and the store.
 	const storeCapture = (owner: General, value: General, slot: number, slow: number) => {
 		const store = asm.label();
-		asm.load64(TAG, VM, VM_ISOLATE_OFFSET);
-		asm.load8(TAG, TAG, ISOLATE_MARKING_OFFSET);
-		asm.branch32Immediate("ne", TAG, 0, slow);
+		requireNoMarking(slow);
 		asm.load8(TAG, owner, HEAP_MARK_OFFSET);
 		asm.branchTest32(TAG, HEAP_OLD, false, store);
 		asm.load8(TAG, owner, HEAP_DIRTY_OFFSET);
@@ -1620,6 +1629,30 @@ function encode<Relocation>(
 		else asm.move64(ARG1, env);
 		asm.constant32(ARG2, slot);
 		callHelper(HELPERS.captureStore);
+	};
+
+	/** Stores into `slot` of the vector or context `env`, which `owner` points at. */
+	const storeEnvironment = (
+		env: number,
+		owner: General,
+		value: number,
+		slot: number,
+		boxed: boolean,
+	) => {
+		const item = readBoxed(value, T2);
+		if (env === fresh) {
+			asm.storeRelease64(item, owner, captureOffset(slot));
+			return;
+		}
+		const slow = asm.label();
+		const done = asm.label();
+		storeCapture(owner, item, slot, slow);
+		asm.bind(done);
+		later(() => {
+			asm.bind(slow);
+			slowCaptureStore(env, value, slot, boxed);
+			asm.jump(done);
+		});
 	};
 
 	/**
@@ -3113,6 +3146,7 @@ function encode<Relocation>(
 			const last = ir.blockStart[block + 1]! - 1;
 			handler = ir.op[last] === Op.Check ? blockLabels[ir.c[last]!]! : exceptionExit;
 			if (loopHeader[block] === 1) poll(block);
+			fresh = -1;
 			for (
 				let index = ir.blockStart[block]!;
 				index < ir.blockStart[block + 1]!;
@@ -3122,6 +3156,12 @@ function encode<Relocation>(
 					asm.bind(entries[entry++]!.label);
 				emitOperation(block, index);
 				requireAnswered();
+				if (mayCollect(ir, index)) {
+					const code = ir.op[index] === Op.Runtime ? ir.a[index] : -1;
+					const environment =
+						ir.op[index] === Op.Captures || code === NEW_CONTEXT || code === COPY_CONTEXT;
+					fresh = environment ? index : -1;
+				}
 			}
 		}
 		while (deferred.length > 0) {
@@ -3167,9 +3207,6 @@ function encode<Relocation>(
 		(current.types[value]! & (Type.string | Type.object | Type.bigint | Type.symbol)) !==
 			0;
 	/** Branches to `miss` when `reg` is a heap reference; expects `Value.heapLow` in TAG. */
-	const requireNotHeap = (reg: General, miss: number) => {
-		asm.branch64("hs", reg, TAG, miss);
-	};
 	const loadHeapLow = () => asm.constant64(TAG, Value.heapLow);
 	/** `cell` = what `value` references when that has heap type `type`; else branches to `miss`. */
 	const requireCell = (cell: General, value: General, type: number, miss: number) => {
@@ -3300,6 +3337,46 @@ function encode<Relocation>(
 		asm.branch64Immediate("eq", WORD, 0, miss);
 		asm.loadIndexed64(LOADED, WORD, index);
 		asm.branch64Constant("eq", LOADED, Value.hole, TAG, miss);
+	};
+
+	/** Leaves for `miss` while the collector marks, when an overwritten reference is its business. */
+	const requireNoMarking = (miss: number) => {
+		asm.load64(TAG, VM, VM_ISOLATE_OFFSET);
+		asm.load8(TAG, TAG, ISOLATE_MARKING_OFFSET);
+		asm.branch32Immediate("ne", TAG, 0, miss);
+	};
+	/**
+	 * Leaves for `miss` when storing `value` at `at` in the Array in CELL changes what the
+	 * collector knows of the array. This is `mal_array_object_card`: an array without
+	 * references says so, and an old one that gets a younger value has to be remembered,
+	 * whole or from the element on that its scan starts at.
+	 */
+	const requireCarded = (value: General, at: General, miss: number) => {
+		const carded = asm.label();
+		const old = asm.label();
+		loadHeapLow();
+		asm.branch64("lo", value, TAG, carded);
+		asm.load32(TAG, CELL, ARRAY_FLAGS_OFFSET);
+		asm.branchBit(TAG, ARRAY_POINTER_FREE_BIT, true, miss);
+		asm.load8(TAG, CELL, HEAP_MARK_OFFSET);
+		asm.branchTest32(TAG, HEAP_OLD, true, old);
+		asm.bind(carded);
+		later(() => {
+			asm.bind(old);
+			asm.load8(TAG, CELL, HEAP_DIRTY_OFFSET);
+			asm.branch32Immediate("eq", TAG, HEAP_REMEMBERED, carded);
+			const unlisted = asm.label();
+			asm.branch32Immediate("ne", TAG, HEAP_REMEMBERED_RANGE, unlisted);
+			// The bit above the start is the one that says the array holds no reference.
+			asm.load32(TAG, CELL, ARRAY_FLAGS_OFFSET);
+			asm.shiftRight64(TAG, TAG, ARRAY_SCAN_START_SHIFT);
+			asm.branch32("hs", at, TAG, carded);
+			asm.bind(unlisted);
+			asm.payload(TAG, value);
+			asm.load8(TAG, TAG, HEAP_MARK_OFFSET);
+			asm.branchTest32(TAG, HEAP_OLD, true, carded);
+			asm.jump(miss);
+		});
 	};
 
 	const mayBeTypedArray = (object: number, key: number) =>
@@ -3641,10 +3718,7 @@ function encode<Relocation>(
 			asm.branch32("hs", T2, WORD, miss);
 			asm.add32UnlessNegative(ROW, T2, 1, miss);
 			const value = readBoxed(argument, T0);
-			if (mayBeHeap(argument)) {
-				loadHeapLow();
-				requireNotHeap(value, miss);
-			}
+			if (mayBeHeap(argument)) requireCarded(value, T2, miss);
 			asm.load64(WORD, CELL, ARRAY_ELEMENTS_OFFSET);
 			asm.storeIndexed64(value, WORD, T2);
 			asm.store32(ROW, CELL, ARRAY_DENSE_COUNT_OFFSET);
@@ -3656,10 +3730,9 @@ function encode<Relocation>(
 			asm.loadIndexed64(LOADED, WORD, T2);
 			asm.constant64(ROW, Value.hole);
 			asm.branch64("eq", LOADED, ROW, miss);
-			loadHeapLow();
-			requireNotHeap(LOADED, miss);
-			// Removing a present own primitive tail neither consults its prototype
-			// nor needs the collector's deletion barrier.
+			// Removing a present own tail doesn't consult the prototype, and only marking
+			// asks for the reference that goes.
+			requireNoMarking(miss);
 			asm.storeIndexed64(ROW, WORD, T2);
 			asm.store32(T2, CELL, ARRAY_DENSE_COUNT_OFFSET);
 			asm.store32(T2, CELL, ARRAY_LENGTH_OFFSET);
@@ -4083,17 +4156,7 @@ function encode<Relocation>(
 				const captures = ir.c[index]!;
 				const vector = ir.vectors[ir.a[captures]!]!.indexOf(ir.bindings[a]!);
 				if (vector < 0) return;
-				const item = readBoxed(b, T2);
-				const owner = readBoxed(captures, T1);
-				const slow = asm.label();
-				const done = asm.label();
-				storeCapture(owner, item, vector, slow);
-				asm.bind(done);
-				later(() => {
-					asm.bind(slow);
-					slowCaptureStore(captures, b, vector, false);
-					asm.jump(done);
-				});
+				storeEnvironment(captures, readBoxed(captures, T1), b, vector, false);
 				return;
 			}
 			case Op.ConstantRead:
@@ -4314,17 +4377,7 @@ function encode<Relocation>(
 					asm.branch64Constant("eq", LOADED, Value.empty, TAG, miss);
 				}
 				if (write) {
-					const value = ir.operands[b + 2]!;
-					const item = readBoxed(value, T2);
-					const slow = asm.label();
-					const stored = asm.label();
-					storeCapture(T1, item, slot, slow);
-					asm.bind(stored);
-					later(() => {
-						asm.bind(slow);
-						slowCaptureStore(context, value, slot, true);
-						asm.jump(stored);
-					});
+					storeEnvironment(context, T1, ir.operands[b + 2]!, slot, true);
 					if (locationOf(index) !== NO_LOCATION) {
 						asm.constant64(LOADED, Value.undefined);
 						resultBoxed(index, LOADED);
@@ -4503,13 +4556,35 @@ function encode<Relocation>(
 				const miss = asm.label();
 				const done = asm.label();
 				namedField(object, stateOffset, miss, true);
-				asm.load64(WORD, CELL, OBJECT_COMPACT_FIELDS_OFFSET);
-				loadHeapLow();
-				requireNotHeap(WORD, miss);
-				if (mayBeHeap(c)) requireNotHeap(value, miss);
+				// Only the mutator changes the marking flag and the generation of a cell, and
+				// only inside a call.
+				const barrier = asm.label();
+				const old = asm.label();
+				requireNoMarking(barrier);
 				asm.store64(value, CELL, OBJECT_COMPACT_FIELDS_OFFSET);
+				if (mayBeHeap(c)) {
+					asm.payload(ROW, object);
+					asm.load8(TAG, ROW, HEAP_MARK_OFFSET);
+					asm.branchTest32(TAG, HEAP_OLD, true, old);
+				}
 				asm.bind(done);
 				later(() => {
+					if (mayBeHeap(c)) {
+						asm.bind(old);
+						loadHeapLow();
+						asm.branch64("lo", value, TAG, done);
+						asm.payload(TAG, value);
+						asm.load8(TAG, TAG, HEAP_MARK_OFFSET);
+						asm.branchTest32(TAG, HEAP_OLD, true, done);
+						asm.load8(TAG, ROW, HEAP_DIRTY_OFFSET);
+						asm.branch32Immediate("eq", TAG, HEAP_REMEMBERED, done);
+					}
+					asm.bind(barrier);
+					asm.add64Immediate(ARG2, CELL, OBJECT_COMPACT_FIELDS_OFFSET);
+					asm.move64(ARG1, object);
+					asm.move64(ARG3, value);
+					callHelper(HELPERS.storeField);
+					asm.jump(done);
 					asm.bind(miss);
 					asm.move64(ARG1, object);
 					asm.move64(ARG4, value);
@@ -4633,9 +4708,8 @@ function encode<Relocation>(
 				const value = readBoxed(c, ARG3);
 				asm.load32(TAG, CELL, ARRAY_FLAGS_OFFSET);
 				asm.branchTest32(TAG, ARRAY_WRITABLE_FLAG, false, miss);
-				loadHeapLow();
-				requireNotHeap(LOADED, miss);
-				if (mayBeHeap(c)) requireNotHeap(value, miss);
+				requireNoMarking(miss);
+				if (mayBeHeap(c)) requireCarded(value, key.reg, miss);
 				asm.storeIndexed64(value, WORD, key.reg);
 				asm.bind(done);
 				later(() => {

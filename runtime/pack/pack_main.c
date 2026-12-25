@@ -148,6 +148,7 @@ static_assert(MAL_POC_HEAP_MARK_OFFSET == offsetof(MalHeapHeader, mark), "mal_po
 static_assert(MAL_POC_HEAP_DIRTY_OFFSET == offsetof(MalHeapHeader, dirty), "mal_poc.h heap dirty");
 static_assert(MAL_POC_HEAP_OLD == MAL_MARK_OLD, "mal_poc.h old heap mark");
 static_assert(MAL_POC_HEAP_REMEMBERED == MAL_REMEMBERED_FULL, "mal_poc.h remembered heap state");
+static_assert(MAL_POC_HEAP_REMEMBERED_RANGE == MAL_REMEMBERED_ARRAY_RANGE, "mal_poc.h remembered array range");
 static_assert(MAL_POC_CAPTURE_SLOTS_OFFSET == offsetof(MalEnv, slots), "mal_poc.h capture slots");
 #if !MAL_REALMS
 static_assert(MAL_POC_VM_ARRAY_PROTOTYPE_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), "mal_poc.h vm_array_prototype_offset");
@@ -809,6 +810,8 @@ static void mal_poc_check_bitfields(void) {
     array.dense_deopted = 1;
     array.dense_elements_configurable = 1;
     array.dense_has_head = 1;
+    array.minor_scan_start = 5;
+    array.dense_pointer_free = 1;
     uint32_t array_flags;
     memcpy(&array_flags, (const byte *) &array + MAL_POC_ARRAY_FLAGS_OFFSET, sizeof array_flags);
     MalString string;
@@ -826,7 +829,8 @@ static void mal_poc_check_bitfields(void) {
         object_flags != (MAL_POC_OBJECT_PROTOTYPE_FLAG | MAL_POC_OBJECT_STORAGE_MASK |
             MAL_POC_OBJECT_EXTENSIBLE_FLAG) ||
         array_flags != (MAL_POC_ARRAY_WRITABLE_FLAG | MAL_POC_ARRAY_LENGTH_WRITABLE_FLAG |
-            MAL_POC_ARRAY_DEOPTED_FLAG | MAL_POC_ARRAY_CONFIGURABLE_FLAG | MAL_POC_ARRAY_SHIFTED_FLAG) ||
+            MAL_POC_ARRAY_DEOPTED_FLAG | MAL_POC_ARRAY_CONFIGURABLE_FLAG | MAL_POC_ARRAY_SHIFTED_FLAG |
+            5u << MAL_POC_ARRAY_SCAN_START_SHIFT | 1u << MAL_POC_ARRAY_POINTER_FREE_BIT) ||
         string_flags != ((UINT64_C(7) << MAL_POC_STRING_STORAGE_SHIFT) | (UINT64_C(1) << MAL_POC_STRING_LATIN1_BIT))) {
         fputs("mal_poc.h: object, array, string or symbol bits moved; rebuild the pack against them\n", stderr);
         abort();
@@ -1973,6 +1977,10 @@ static inline void mal_poc_store_named(
         return;
     }
     mal_vm_op_store_property_ic(vm, object, key, value, strict, cache);
+}
+
+void mal_poc_store_field(MalVm *vm, MalValue object, MalValue *field, MalValue value) {
+    mal_vm_object_store_data_hit(vm, mal_value_to_object(object), field, value);
 }
 
 void mal_poc_set(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value) {

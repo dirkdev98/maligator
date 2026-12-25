@@ -17,8 +17,8 @@ type Fields = {
 
 /**
  * The fields of each syntax node that hold nodes, in the order the parser writes them.
- * Listing the keys of every visited node made an array per node, most of whose names
- * lead nowhere.
+ * Asking every visited node for its keys would make an array per node, most of whose
+ * names lead nowhere.
  */
 const CHILDREN = {
 	AccessorProperty: ["key", "value", "decorators"],
