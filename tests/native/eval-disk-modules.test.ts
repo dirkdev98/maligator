@@ -4,6 +4,7 @@ import {
 	cpSync,
 	mkdirSync,
 	mkdtempSync,
+	readFileSync,
 	realpathSync,
 	rmSync,
 	symlinkSync,
@@ -773,11 +774,13 @@ import { pathToFileURL } from "node:url";
 import ui from "ui";
 import own from "private";
 import utils from "utils";
+import config from "./config.mjs";
 const { default: project } = await import(pathToFileURL(path.resolve("plugin.mjs")).href);
-console.log(JSON.stringify([ui.react.version, own, utils]));
+console.log(JSON.stringify([ui.react.version, own, utils, config, project.config]));
 console.log(JSON.stringify([project.ui.react.version, project.ui.react === project.react, project.own, project.utils]));
 if (process.env.SHARED) console.log(JSON.stringify([project.ui === ui, project.react === ui.react]));
 `,
+				"config.mjs": 'export default "program";\n',
 			});
 			writeTree(path.join(root, "cli/node_modules"), toolkit("17.0.0", "program"));
 			const built = buildNativeBinary({
@@ -800,8 +803,10 @@ if (process.env.SHARED) console.log(JSON.stringify([project.ui === ui, project.r
 import react from "react";
 import ui from "ui";
 import utils from "utils";
-export default { own, react, ui, utils };
+import config from "./config.mjs";
+export default { config, own, react, ui, utils };
 `,
+					"config.mjs": 'export default "project";\n',
 				});
 			}
 		}, 600_000);
@@ -831,7 +836,7 @@ export default { own, react, ui, utils };
 					.split("\n")
 					.map((line) => JSON.parse(line) as unknown),
 			).toEqual([
-				["17.0.0", "program", "program"],
+				["17.0.0", "program", "program", "program", "project"],
 				["17.0.0", true, "project", "project"],
 				[true, true],
 			]);
@@ -846,67 +851,89 @@ describe.skipIf(!buildsEvalFixtures()).each([
 			"package.json": manifest({ name: "workspace", version: "1.0.0" }),
 			"app/package.json": manifest({ name: "app", private: true }),
 		},
-		["workspace/app", "deployed"],
 	],
-	[
-		"a name",
-		{ "app/package.json": manifest({ private: true }) },
-		["workspace/app", "deployed"],
-	],
-	["a package.json", {}, ["workspace/app"]],
-])("an application without %s", (_, manifests, directories) => {
+	["a name", { "app/package.json": manifest({ private: true }) }],
+	["a package.json", {}],
+])("an application without %s", (_, manifests) => {
 	let root: string;
 	let binary: string;
 
 	beforeAll(() => {
 		root = realpathSync(mkdtempSync(path.join(tmpdir(), "mal-disk-application-")));
-		writeTree(path.join(root, "workspace"), {
+		const workspace = path.join(root, "workspace");
+		writeTree(workspace, {
 			...manifests,
 			"app/main.mjs": `import { readdirSync } from "node:fs";
 import registry from "./registry.cjs";
-import { Base, state } from "./state.mjs";
+import { Base, state } from "./lib/state.js";
+import { pool } from "server";
 import seen from "shared";
 const routes = readdirSync("routes").sort();
-const loaded = await Promise.all(routes.map((file) => import(new URL("routes/" + file, "file://" + process.cwd() + "/").href)));
-console.log(loaded.map(({ default: Route }) => new Route() instanceof Base), state.count, registry.names, seen);
+const paths = [(file) => "./routes/" + file, (file) => new URL("routes/" + file, "file://" + process.cwd() + "/").href];
+const loaded = await Promise.all(routes.map((file, at) => import(paths[at](file))));
+console.log(loaded.map(({ default: Route }) => new Route() instanceof Base), state.count, registry.names, seen, pool);
+console.log(loaded.map(({ place }) => place));
 `,
 			"app/node_modules/shared/package.json": manifest({ name: "shared", private: true }),
 			"app/node_modules/shared/index.js": "module.exports = [];\n",
-			"app/state.mjs": "export const state = { count: 0 };\nexport class Base {}\n",
+			"app/lib/package.json": manifest({ type: "module" }),
+			"app/lib/state.js": "export const state = { count: 0 };\nexport class Base {}\n",
 			"app/registry.cjs": "exports.names = [];\n",
+			"packages/server/package.json": manifest({ name: "server", private: true }),
+			"packages/server/index.js": 'exports.pool = require("db").pool;\n',
+			"packages/db/package.json": manifest({ name: "db", private: true }),
+			"packages/db/index.js": "exports.pool = [];\n",
 			...Object.fromEntries(
 				["one", "two"].map((name) => [
 					`app/routes/${name}.mjs`,
 					`import registry from "../registry.cjs";
-import { Base, state } from "../state.mjs";
+import { Base, state } from "../lib/state.js";
+import { pool } from "../../packages/db/index.js";
 import seen from "shared";
 state.count++;
+pool.push("${name}");
 seen.push("${name}");
 registry.names.push("${name}");
+export const place = "workspace";
 export default class extends Base {}
 `,
 				]),
 			),
 		});
+		// Only the package that needs another finds it, as pnpm links a workspace.
+		symlinkSync("../../packages/server", path.join(workspace, "app/node_modules/server"));
+		mkdirSync(path.join(workspace, "packages/server/node_modules"));
+		symlinkSync("../../db", path.join(workspace, "packages/server/node_modules/db"));
 		binary = buildNativeBinary({
-			fixture: path.join(root, "workspace/app/main.mjs"),
+			fixture: path.join(workspace, "app/main.mjs"),
 			name: "application",
-			outDir: path.join(root, "workspace/app/dist"),
+			outDir: path.join(workspace, "app/dist"),
 			config: defaultProductEvalConfig(),
 		});
-		cpSync(path.join(root, "workspace/app"), path.join(root, "deployed"), {
-			recursive: true,
-		});
+		const deployed = path.join(root, "deployed");
+		cpSync(workspace, deployed, { recursive: true, verbatimSymlinks: true });
+		for (const route of ["one", "two"]) {
+			const file = path.join(deployed, "app/routes", `${route}.mjs`);
+			writeFileSync(
+				file,
+				readFileSync(file, "utf8").replace('"workspace"', '"deployed"'),
+			);
+		}
+		mkdirSync(path.join(root, "bin"));
+		copyFileSync(binary, path.join(root, "bin/application"));
 	}, 600_000);
 
 	afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-	it.each(directories)(
-		"shares its modules with the routes it loads from the disk in %s",
-		(directory) => {
-			const cwd = path.join(root, directory);
-			const executable = path.join(cwd, "dist", path.basename(binary));
-			expect(runToStdout(executable, { cwd })).toBe(
+	it.each([
+		["workspace", "dist/application"],
+		["workspace", "../../bin/application"],
+		["deployed", "dist/application"],
+	])(
+		"shares its modules with the routes it loads from the disk in %s, run as %s",
+		(tree, file) => {
+			const cwd = path.join(root, tree, "app");
+			expect(runToStdout(path.join(cwd, file), { cwd })).toBe(
 				nodeReferenceOutput(["main.mjs"], { cwd }),
 			);
 		},

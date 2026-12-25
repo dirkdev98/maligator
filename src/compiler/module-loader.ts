@@ -7,12 +7,11 @@ import { exportedNames, moduleLinkDiagnostics, resolveExport } from "./facts.ts"
 import type { ExportScope } from "./facts.ts";
 import { canonicalHostSpecifier, isBuiltinModule } from "./node-host.ts";
 import {
-	hasName,
 	loadsCommonJS,
-	manifestContents,
 	PackageResolutionError,
 	Packages,
 	publishedContents,
+	sourceFingerprint,
 } from "./packages.ts";
 import type { PackageInputs, PackageManifest, ProgramPackage } from "./packages.ts";
 import {
@@ -60,7 +59,8 @@ export interface HostProgram extends DynamicSourcePolicy {
 	/**
 	 * The packages of those modules, three fields each: the path of its package.json, a
 	 * `ProgramPackage` as JSON, and the path of the package.json by which the program's
-	 * entry finds it when that goes through a link.
+	 * entry finds it when that goes through a link. The last three are the path of the
+	 * entry's file, its `sourceFingerprint` and undefined.
 	 */
 	readonly packages: ReadonlyArray<string | undefined>;
 	readonly entry: string;
@@ -151,9 +151,17 @@ interface ProgramModules {
 	readonly files: ReadonlySet<string>;
 	/** Those a manifest names or refines, in the order `ProgramPackage.requests` counts. */
 	readonly packages: ReadonlyArray<EmbeddedPackage>;
+	/** The file the program starts with, and the `sourceFingerprint` it had. */
+	readonly entry: { readonly path: string; readonly source: string };
 	readonly inputs: PackageInputs;
 	readonly imports: Packages;
 	readonly requires: Packages;
+}
+
+/** A directory of the project a program was built from, and where that lies on this disk. */
+interface ProjectPlace {
+	readonly built: string;
+	readonly copy: string;
 }
 
 /** The module every export of an existing module resolves to, by the identity of its storage. */
@@ -182,6 +190,10 @@ export class ModuleLoader {
 	readonly #bindings = new Map<EmbeddedPackage, string>();
 	/** Installations found to be other ones, which stay so once their files are loaded. */
 	readonly #separate = new Set<string>();
+	/** Whether a path holds the source of the program's entry. */
+	readonly #entries = new Map<string, boolean>();
+	/** The project the executable lies in, see `#onDisk`. */
+	#project: ProjectPlace | null | undefined;
 	#held: ProgramModules | undefined;
 	#home: boolean | undefined;
 
@@ -315,13 +327,17 @@ export class ModuleLoader {
 			const directory = this.#host.directory();
 			return { path: directory, url: `${fileUrl(directory)}/`, embedded: false };
 		}
-		if (/^(?:file|data):/.test(name))
-			return { path: urlPath(name) ?? name, url: name, embedded: false };
-		return {
-			path: name,
-			url: fileUrl(name),
-			embedded: this.#programModules().files.has(name),
-		};
+		const { files } = this.#programModules();
+		if (/^(?:file|data):/.test(name)) {
+			const path = urlPath(name);
+			// What `import.meta.url` of a module of the program says.
+			if (path !== undefined && files.has(path)) {
+				const place = this.#onDisk(path);
+				return { path: place, url: fileUrl(place), embedded: false };
+			}
+			return { path: path ?? name, url: name, embedded: false };
+		}
+		return { path: name, url: fileUrl(name), embedded: files.has(name) };
 	}
 
 	/** The file a worker starts with, which Node finds as `require` does, by its path alone. */
@@ -372,16 +388,17 @@ export class ModuleLoader {
 				`Only URLs with a scheme in: file, data, and node are supported by the default ESM loader. Received protocol '${url.protocol}'`,
 			);
 		const imported = ` imported from ${importer.path}`;
-		const path = urlPath(url.href);
-		if (path === undefined)
+		const requested = urlPath(url.href);
+		if (requested === undefined)
 			throw new LoadError(
 				"TypeError",
 				"ERR_INVALID_MODULE_SPECIFIER",
 				`Invalid module "${url.pathname}" must not include encoded "/" or "\\" characters${imported}`,
 			);
 		const suffix = url.search + url.hash;
-		const held = importer.embedded && this.#programModules().files.has(path);
-		if (held && suffix === "") return { kind: "embedded", path };
+		const held = importer.embedded && this.#programModules().files.has(requested);
+		if (held && suffix === "") return { kind: "embedded", path: requested };
+		const path = importer.embedded ? this.#onDisk(requested) : requested;
 		const [kind, real] = this.#host.probe(path);
 		if (kind === "directory" || path.endsWith("/"))
 			throw new LoadError(
@@ -391,7 +408,7 @@ export class ModuleLoader {
 			);
 		if (kind === "file") return this.#instance(real!, suffix);
 		// The program can give a module it holds no second instance.
-		if (held) return { kind: "embedded", path };
+		if (held) return { kind: "embedded", path: requested };
 		if (missing) return { kind: "file", path, suffix };
 		throw new LoadError(
 			"Error",
@@ -402,8 +419,9 @@ export class ModuleLoader {
 
 	/**
 	 * What a package request or an `imports` entry leads to. A module the program holds looks
-	 * among the program's packages first, then in those installed beside the executable. A
-	 * file looks on the disk, and in the program for a package the disk lacks.
+	 * among the program's packages first, then in those installed beside the executable and
+	 * beside its own source. A file looks on the disk, and in the program for a package the
+	 * disk lacks.
 	 */
 	#resolvePackage(
 		specifier: string,
@@ -444,7 +462,9 @@ export class ModuleLoader {
 				held(importer.path) ??
 				(specifier.startsWith("#")
 					? undefined
-					: (held(this.#program.entry) ?? installed(this.#program.executable)))
+					: (held(this.#program.entry) ??
+						installed(this.#program.executable) ??
+						installed(this.#onDisk(importer.path))))
 			);
 		} catch (error) {
 			if (!(error instanceof PackageResolutionError)) throw error;
@@ -461,8 +481,12 @@ export class ModuleLoader {
 
 	#findsPackage(specifier: string, importer: Importer): boolean {
 		const name = /^(?:@[^/]*\/)?[^/]*/.exec(specifier)![0];
-		const from = importer.embedded ? this.#program.executable : importer.path;
-		return this.#imports.packageRoot(from, name, this.#disk) !== undefined;
+		const places = importer.embedded
+			? [this.#program.executable, this.#onDisk(importer.path)]
+			: [importer.path];
+		return places.some(
+			(from) => this.#imports.packageRoot(from, name, this.#disk) !== undefined,
+		);
 	}
 
 	#resolveRequire(
@@ -489,7 +513,8 @@ export class ModuleLoader {
 				if (held !== undefined && program.files.has(held))
 					return { kind: "embedded", path: held };
 			}
-			for (const directory of paths ?? [directoryName(importer.path)]) {
+			const from = importer.embedded ? this.#onDisk(importer.path) : importer.path;
+			for (const directory of paths ?? [directoryName(from)]) {
 				const found = file(joinPath(directory, "noop.js"));
 				if (found !== undefined) return found;
 			}
@@ -523,9 +548,23 @@ export class ModuleLoader {
 		const loaded = { kind: "file", path: file, suffix } as const;
 		if (suffix !== "") return loaded;
 		const around = this.#imports.named(file, this.#disk);
-		// No package.json tells what the file belongs to, so its path has to.
-		if (around.length === 0 && this.#programModules().files.has(file))
-			return { kind: "embedded", path: file, file };
+		const source = this.#sourceOf(file);
+		if (source !== undefined) {
+			if (!isInstalled(file)) return { kind: "embedded", path: source, file };
+			// Another version can have taken the place of the one that was built in.
+			const { packages, imports, inputs } = this.#programModules();
+			const [found] = around;
+			const [held] = imports.named(source, inputs);
+			if (found === undefined && held === undefined)
+				return { kind: "embedded", path: source, file };
+			if (found && held && samePackage(found.manifest, held.manifest)) {
+				this.#bindings.set(
+					packages.find(({ root }) => root === held.root)!,
+					found.root,
+				);
+				return { kind: "embedded", path: source, file };
+			}
+		}
 		for (const { root, manifest } of around) {
 			const matches = this.#namesakes(manifest);
 			if (matches.length === 0) continue;
@@ -539,10 +578,67 @@ export class ModuleLoader {
 		return loaded;
 	}
 
-	/** The packages of the program that `manifest` can be of. */
+	/**
+	 * The module of the program whose source `file` is: the one that lies alike from the
+	 * program's entry, whose source is there too. That is so where the program was built
+	 * and wherever its project was copied, whatever a package.json there says.
+	 */
+	#sourceOf(file: string): string | undefined {
+		const { files, entry } = this.#programModules();
+		for (const copy of directoriesAbove(file)) {
+			const inside = file.slice(copy.length);
+			for (const built of directoriesAbove(entry.path))
+				if (
+					files.has(built + inside) &&
+					this.#holdsEntry(copy + entry.path.slice(built.length))
+				)
+					return built + inside;
+		}
+		return undefined;
+	}
+
+	#holdsEntry(file: string): boolean {
+		let holds = this.#entries.get(file);
+		if (holds === undefined) {
+			const text = this.#host.read(file);
+			holds =
+				text !== undefined &&
+				sourceFingerprint(text) === this.#programModules().entry.source;
+			this.#entries.set(file, holds);
+		}
+		return holds;
+	}
+
+	/**
+	 * Where the file `path` that the program was built from lies on this disk: in the
+	 * project around the executable if that is the program's, and otherwise where it lay.
+	 */
+	#onDisk(path: string): string {
+		const project = this.#projectAround();
+		return project && path.startsWith(`${project.built}/`)
+			? project.copy + path.slice(project.built.length)
+			: path;
+	}
+
+	/** The project whose package the executable and the source of the program's entry are in. */
+	#projectAround(): ProjectPlace | null {
+		if (this.#project !== undefined) return this.#project;
+		const { executable } = this.#program;
+		const { path } = this.#programModules().entry;
+		// A directory above that package can hold both projects.
+		const around = this.#imports.scope(executable, this.#disk)?.root;
+		for (const copy of directoriesAbove(executable))
+			if (around === undefined || `${copy}/`.startsWith(around))
+				for (const built of directoriesAbove(path))
+					if (this.#holdsEntry(copy + path.slice(built.length)))
+						return (this.#project = { built, copy });
+		return (this.#project = null);
+	}
+
+	/** The packages of the program with the name and version in `manifest`. */
 	#namesakes(manifest: PackageManifest): ReadonlyArray<EmbeddedPackage> {
 		return this.#programModules().packages.filter((candidate) =>
-			samePackage(candidate, manifest),
+			samePackage(candidate.manifest, manifest),
 		);
 	}
 
@@ -553,8 +649,7 @@ export class ModuleLoader {
 	 */
 	#bind(held: EmbeddedPackage, root: string): string | undefined {
 		const own = this.#ownInstallation(held);
-		if (own !== undefined || this.#separate.has(root) || !hasName(held.manifest))
-			return own;
+		if (own !== undefined || this.#separate.has(root)) return own;
 		const name = held.manifest.name as string;
 		const candidates = [root];
 		for (let at = root; at !== directoryName(at); at = directoryName(at)) {
@@ -586,9 +681,7 @@ export class ModuleLoader {
 		if (known !== undefined) return known;
 		const found =
 			(this.#atHome() ? this.#besideExecutable(held) : undefined) ??
-			this.#imports
-				.named(this.#program.executable, this.#disk)
-				.find(({ manifest }) => samePackage(held, manifest))?.root;
+			this.#aroundExecutable(held);
 		if (found !== undefined) this.#bindings.set(held, found);
 		return found;
 	}
@@ -606,23 +699,28 @@ export class ModuleLoader {
 	#findsHome(): boolean {
 		const { executable, entry } = this.#program;
 		if (isInstalled(executable)) return false;
-		const { packages, imports, inputs } = this.#programModules();
-		const around = this.#imports.named(executable, this.#disk);
-		const named = new Set(imports.named(entry, inputs).map(({ root }) => root));
-		const own = packages.filter(({ root }) => named.has(root));
-		if (own.length === 0) return around.length === 0;
+		if (this.#projectAround() !== null) return true;
 		// Only its packages were copied along.
 		if (this.#imports.scope(executable, this.#disk) === undefined) return true;
-		return own.some((held) => {
-			if (around.some(({ manifest }) => samePackage(held, manifest))) return true;
+		const { imports, inputs } = this.#programModules();
+		return imports.named(entry, inputs).some((held) => {
+			if (this.#aroundExecutable(held) !== undefined) return true;
 			// A workspace links its members, and the executable may lie outside its own.
 			const member = this.#besideExecutable(held);
 			return member !== undefined && !isInstalled(member);
 		});
 	}
 
-	#besideExecutable(held: EmbeddedPackage): string | undefined {
-		if (!hasName(held.manifest)) return undefined;
+	/** The package `held` that the executable lies in. A name alone doesn't tell it. */
+	#aroundExecutable({ manifest }: Pick<EmbeddedPackage, "manifest">): string | undefined {
+		return manifest.version === undefined
+			? undefined
+			: this.#imports
+					.named(this.#program.executable, this.#disk)
+					.find((around) => samePackage(manifest, around.manifest))?.root;
+	}
+
+	#besideExecutable(held: Pick<EmbeddedPackage, "manifest">): string | undefined {
 		const found = this.#imports.packageRoot(
 			this.#program.executable,
 			held.manifest.name as string,
@@ -632,11 +730,16 @@ export class ModuleLoader {
 	}
 
 	/** The real path of `directory` when it holds an installation of `held`. */
-	#installed(held: EmbeddedPackage, directory: string): string | undefined {
+	#installed(
+		held: Pick<EmbeddedPackage, "manifest">,
+		directory: string,
+	): string | undefined {
 		const [kind, real] = this.#host.probe(directory);
 		if (kind !== "directory") return undefined;
 		const found = this.#imports.scope(joinPath(real!, "package.json"), this.#disk);
-		return found?.root === real && samePackage(held, found!.manifest) ? real : undefined;
+		return found?.root === real && samePackage(held.manifest, found!.manifest)
+			? real
+			: undefined;
 	}
 
 	/**
@@ -693,7 +796,8 @@ export class ModuleLoader {
 		}
 		const packages: Array<EmbeddedPackage> = [];
 		const manifests = new Map<string, string>();
-		for (let at = 0; at < rows.length; at += 3) {
+		const end = rows.length - 3;
+		for (let at = 0; at < end; at += 3) {
 			const root = directoryName(rows[at]!);
 			const link = rows[at + 2];
 			const described = JSON.parse(rows[at + 1]!) as ProgramPackage;
@@ -724,6 +828,7 @@ export class ModuleLoader {
 		return (this.#held = {
 			files: held,
 			packages,
+			entry: { path: rows[end]!, source: rows[end + 1]! },
 			inputs,
 			imports: new Packages([...conditions]),
 			requires: new Packages([...conditions], "require"),
@@ -1011,18 +1116,22 @@ function parsedUrl(specifier: string, base: string | undefined): URL | undefined
 	}
 }
 
+/** Each directory `file` lies in, the nearest first, without a slash at the end. */
+function directoriesAbove(file: string): ReadonlyArray<string> {
+	const names = file.split("/");
+	return names
+		.slice(1)
+		.map((_, count) => names.slice(0, names.length - 1 - count).join("/"));
+}
+
 function isInstalled(file: string): boolean {
 	return file.includes("/node_modules/");
 }
 
-/** By name and version, or by all of the manifest for an application without a name. */
-function samePackage(
-	{ manifest, contents }: ProgramPackage,
-	other: PackageManifest,
-): boolean {
-	return hasName(manifest)
-		? manifest.name === other.name && manifest.version === other.version
-		: !hasName(other) && contents === manifestContents(other);
+function samePackage(left: PackageManifest, right: PackageManifest): boolean {
+	return (
+		left.name !== undefined && left.name === right.name && left.version === right.version
+	);
 }
 
 /** The module a `data:` URL holds. Its query and fragment only make it another one. */

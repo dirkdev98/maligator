@@ -96,12 +96,11 @@ import {
 } from "../compiler/node-host.ts";
 import {
 	importCandidate,
-	hasName,
 	loadsCommonJS,
-	manifestContents,
 	PackageResolutionError,
 	Packages,
 	publishedContents,
+	sourceFingerprint,
 } from "../compiler/packages.ts";
 import type { ProgramPackage } from "../compiler/packages.ts";
 import { assembleImage } from "../compiler/portable.ts";
@@ -3529,10 +3528,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 					typeof name === "string" && /^(?:@[^/]+\/)?[^/.][^/]*$/.test(name)
 						? this.#packages.packageRoot(entryFile, name, observer)
 						: undefined;
-				const contents =
-					root === requester && !hasName(scope.manifest)
-						? manifestContents(scope.manifest)
-						: publishedContents(scope.manifest);
+				const contents = publishedContents(scope.manifest);
 				rows.set(root, {
 					id: manifestId(root),
 					package: {
@@ -3554,7 +3550,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		}
 		const sorted = [...rows].sort(([, a], [, b]) => (a.id < b.id ? -1 : 1));
 		const places = new Map(sorted.map(([root], place) => [root, place]));
-		return sorted.flatMap(([root, { id, package: described, link }]) => [
+		const packages = sorted.flatMap(([root, { id, package: described, link }]) => [
 			id,
 			JSON.stringify({
 				...described,
@@ -3564,6 +3560,13 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			} satisfies ProgramPackage),
 			link,
 		]);
+		const source = observer.readText(entryFile);
+		return [
+			...packages,
+			moduleId(this.#rootDirectory, entryFile),
+			source === null ? "" : sourceFingerprint(source),
+			undefined,
+		];
 	}
 
 	#inputScope(node: Node): InputScope {

@@ -2031,7 +2031,8 @@ export interface FamilyInputs {
 /**
  * The packages a program's modules come from, three fields each: the id of the package.json,
  * a `ProgramPackage` as JSON, and the id under which the entry finds it when that goes
- * through a link. Its module loader matches installed packages with them.
+ * through a link. The last three are the id of the entry, its `sourceFingerprint` and
+ * undefined. The program's module loader recognises files on the disk with them.
  */
 export type ProgramPackages = ReadonlyArray<string | undefined>;
 
