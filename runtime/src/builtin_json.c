@@ -10,6 +10,7 @@
 #include "builtin_array.h"
 #include "checked_size.h"
 #include "endian.h"
+#include "error_text.h"
 #include "function_object.h"
 #include "gc.h"
 #include "heap_string.h"
@@ -474,11 +475,82 @@ static inline bool mal_json_use_heap_frames(MalVm *vm, usize depth) {
         (uptr) __builtin_frame_address(0) < vm->stack_limit);
 }
 
+typedef struct MalJsonLink {
+    MalValue holder;
+    MalKey key;
+    MalValue value;
+} MalJsonLink;
+
+/* The first property of the link's holder with an object that is being written. */
+MAL_ERROR_TEXT static bool mal_json_find_link(MalJsonState *state, MalJsonLink *link) {
+    MalPropertyIter properties;
+    mal_property_iter_init(&properties, mal_value_to_object(link->holder), MAL_PROPERTY_ITER_OWN_PROPERTY_ORDER);
+    MalPropertyDesc own;
+    while (mal_property_iter_next(&properties, &link->key, &own)) {
+        link->value = own.value;
+        if (link->key.kind != MAL_KEY_SYMBOL && !(own.flags & MAL_PROPERTY_ACCESSOR) &&
+            mal_value_is_object(own.value) &&
+            mal_json_pointer_find(&state->active, mal_value_to_object(own.value)) != nullptr) return true;
+    }
+    return false;
+}
+
+MAL_ERROR_TEXT static void mal_json_append_constructor(MalVm *vm, MalTextBuffer *text, MalValue object) {
+    mal_text_buffer_append_ascii(text, "object with constructor '");
+    mal_error_append_constructor(vm, text, object);
+    mal_text_buffer_push(text, '\'');
+}
+
+MAL_ERROR_TEXT static void mal_json_append_link(
+    MalVm *vm, MalTextBuffer *text, const char *start, const MalJsonLink *link
+) {
+    bool index = mal_value_is_array_object(link->holder);
+    mal_text_buffer_append_ascii(text, start);
+    mal_text_buffer_append_ascii(text, index ? "index " : "property '");
+    mal_error_append_printed(vm, text, link->key.value);
+    if (!index) mal_text_buffer_push(text, '\'');
+}
+
+/*
+ * Throws V8's description of the circle through `start`. The traversal keeps no names, so
+ * the links are found again: everything written before a link had no active object in it,
+ * or it would have closed a circle itself. That doesn't hold for what a getter, `toJSON`
+ * or replacer returned; a walk that doesn't come back leaves the circle undescribed.
+ */
+MAL_ERROR_TEXT static void mal_json_throw_circular(MalJsonState *state, MalValue start) {
+    MalVm *vm = state->vm;
+    MalTextBuffer text = {.heap = &vm->heap};
+    mal_text_buffer_append_ascii(&text, "Converting circular structure to JSON\n    --> starting at ");
+    mal_json_append_constructor(vm, &text, start);
+    MalJsonLink link = {.value = start};
+    MalJsonLink last;
+    for (usize links = 0; links < state->active.count; links++) {
+        link.holder = link.value;
+        if (!mal_json_find_link(state, &link)) break;
+        bool closes = mal_value_to_object(link.value) == mal_value_to_object(start);
+        if (closes && links > 3) mal_text_buffer_append_ascii(&text, "\n    |     ...");
+        if (closes ? links > 2 : links < 2) {
+            const MalJsonLink *shown = closes ? &last : &link;
+            mal_json_append_link(vm, &text, "\n    |     ", shown);
+            mal_text_buffer_append_ascii(&text, " -> ");
+            mal_json_append_constructor(vm, &text, shown->value);
+        }
+        if (closes) {
+            mal_json_append_link(vm, &text, "\n    --- ", &link);
+            mal_text_buffer_append_ascii(&text, " closes the circle");
+            mal_error_throw_type(vm, &text);
+            return;
+        }
+        last = link;
+    }
+    mal_text_buffer_dispose(&text);
+    mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Converting circular structure to JSON");
+}
+
 static bool mal_json_stack_push(MalJsonState *state, MalValue value) {
     MalObject *object = mal_value_to_object(value);
     if (mal_json_pointer_find(&state->active, object) != nullptr) {
-        mal_vm_throw_error(state->vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            "Converting circular structure to JSON");
+        mal_json_throw_circular(state, value);
         return false;
     }
     // The serializing frame roots every active object across callback reentry.
@@ -2265,8 +2337,11 @@ static bool mal_json_try_serialize_plain(
                 goto unsupported;
             }
             if (mal_json_plain_is_active(&state, object)) {
-                mal_vm_throw_error(generic->vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                    "Converting circular structure to JSON");
+                for (usize i = 0; i < state.count; i++) {
+                    mal_json_pointer_insert(
+                        &generic->active, mal_value_to_object(state.frames[i].value), nullptr);
+                }
+                mal_json_throw_circular(generic, value);
                 goto failed;
             }
             // A flat record is written whole, so the parent continues with its next member.

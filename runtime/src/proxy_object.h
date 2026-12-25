@@ -2,6 +2,7 @@
 
 #include "./defaults.h"
 #include "builtin_object.h"
+#include "error_text.h"
 #include "object.h"
 #include "table.h"
 #include "vm.h"
@@ -118,6 +119,8 @@ typedef struct MalProxyOperations {
     bool (*prevent_extensions)(MalVm *vm, MalProxyObject *proxy, bool *out);
     MalCompletion (*apply)(MalVm *vm, MalProxyObject *proxy, MalValue this_value, const MalValue *args, i32 arg_count);
     MalCompletion (*construct)(MalVm *vm, MalProxyObject *proxy, const MalValue *args, i32 arg_count, MalValue new_target);
+    /** mal_error_throw_refused for a proxy. */
+    void (*throw_refused)(MalVm *vm, MalProxyObject *proxy, MalKey key, MalRefusal refused);
 #if MAL_REALMS
     /*
      * What only the code of a realm asks its context global. Set by the component that

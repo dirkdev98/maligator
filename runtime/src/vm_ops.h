@@ -23,6 +23,7 @@
 #include "typed_array_object.h"
 #include "utf16.h"
 #include "value_ops.h" // mal_ops_number_value, for the numeric-index fast paths
+#include "error_text.h"
 #include "vm.h"
 
 /*
@@ -2989,6 +2990,9 @@ static inline __attribute__((always_inline)) MalValue mal_vm_indexed_fast_load(
     return mal_vm_indexed_load_keyed(vm, object_value, key_value, ic);
 }
 
+/** Throws for a store of an element that `object` refused. */
+__attribute__((cold, noinline)) void mal_vm_throw_refused_element(MalVm *vm, MalValue object, MalValue index);
+
 static inline void mal_vm_indexed_fast_store(MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, bool strict, MalInlineCache *ic) {
     if (mal_ops_is_number(key_value)) {
         f64 index = mal_ops_number_as_f64(key_value);
@@ -3002,9 +3006,7 @@ static inline void mal_vm_indexed_fast_store(MalVm *vm, MalValue object_value, M
             MalTypedArrayObject *array = mal_value_to_typed_array_object(object_value);
             if (array->buffer->immutable) {
                 if (strict) {
-                    mal_vm_throw_error(
-                        vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                        "Cannot assign to read only property");
+                    mal_vm_throw_refused_element(vm, object_value, key_value);
                 }
                 return;
             }

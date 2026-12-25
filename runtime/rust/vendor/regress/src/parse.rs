@@ -378,13 +378,8 @@ where
         // something left, it's an error (for example, an excess closing paren).
         let body = self.consume_disjunction()?;
         match self.input.peek().copied() {
-            Some(c) if c == ')' as u32 => error("Unbalanced parenthesis"),
-            Some(c) => error(format!(
-                "Unexpected char: {}",
-                char::from_u32(c)
-                    .map(String::from)
-                    .unwrap_or_else(|| format!("\\u{c:04X}"))
-            )),
+            Some(c) if c == ')' as u32 => error("Unmatched ')'"),
+            Some(_) => error("Unexpected character"),
             None => self.finalize(ir::Regex {
                 node: make_cat(vec![body, ir::Node::Goal]),
                 flags: self.flags,
@@ -444,7 +439,7 @@ where
                 '\\' => {
                     self.consume('\\');
                     let Some(c) = self.peek() else {
-                        return error("Incomplete escape");
+                        return error("\\ at end of pattern");
                     };
                     match to_char_sat(c) {
                         // Term :: Assertion :: \b
@@ -548,9 +543,14 @@ where
                         // Maybe the capture group has a name!
                         let mut group_name = None;
                         if self.try_consume_str("?") {
+                            let named = self.peek() == Some('<' as u32);
                             group_name = self.try_consume_named_capture_group_name();
                             if group_name.is_none() {
-                                return error("Invalid token at named capture group identifier");
+                                return error(if named {
+                                    "Invalid capture group name"
+                                } else {
+                                    "Invalid group"
+                                });
                             };
                         }
                         let contents = Box::new(self.consume_disjunction()?);
@@ -561,7 +561,7 @@ where
                         })
                     }
                     if !self.try_consume(')') {
-                        return error("Unbalanced parenthesis");
+                        return error("Unterminated group");
                     }
                 }
 
@@ -580,9 +580,12 @@ where
                 }
 
                 // Term :: ExtendedAtom :: InvalidBracedQuantifier
-                '{' if !self.flags.unicode => {
+                '{' => {
                     if self.try_consume_braced_quantifier().is_some() {
-                        return error("Invalid braced quantifier");
+                        return error("Nothing to repeat");
+                    }
+                    if self.flags.unicode {
+                        return error("Lone quantifier brackets");
                     }
 
                     // Term :: ExtendedAtom :: ExtendedPatternCharacter
@@ -591,13 +594,13 @@ where
                 }
 
                 // Term :: Atom :: PatternCharacter :: SourceCharacter but not ^ $ \ . * + ? ( ) [ ] { } |
-                '*' | '+' | '?' | ']' | '{' | '}' if self.flags.unicode => {
-                    return error("Invalid atom character");
+                ']' | '}' if self.flags.unicode => {
+                    return error("Lone quantifier brackets");
                 }
 
                 // Term :: ExtendedAtom :: SourceCharacter but not ^ $ \ . * + ? ( ) [ |
                 '*' | '+' | '?' => {
-                    return error("Invalid atom character");
+                    return error("Nothing to repeat");
                 }
 
                 // Term :: Atom :: PatternCharacter
@@ -611,14 +614,14 @@ where
             // We just parsed a term; try parsing a quantifier.
             if let Some(quant) = self.try_consume_quantifier()? {
                 if !quantifier_allowed {
-                    return error("Quantifier not allowed here");
+                    return error("Nothing to repeat");
                 }
                 // Validate the quantifier.
                 // Note we don't want to do this as part of parsing the quantiifer in some cases
                 // an incomplete quantifier is not recognized as a quantifier, e.g. `/{3/` is
                 // valid.
                 if matches!(quant.max, Some(max) if quant.min > max) {
-                    return error("Invalid quantifier");
+                    return error("numbers out of order in {} quantifier");
                 }
                 let quantifee = result.split_off(start_offset);
                 if self.loop_count as usize >= MAX_LOOPS {
@@ -669,20 +672,20 @@ where
                         _ => unreachable!(),
                     };
                     if target.is_some() {
-                        return error("Invalid group modifier");
+                        return error("Repeated flag in flag group");
                     }
                     *target = Some(value);
                     saw_flag = true;
                 }
                 '-' => {
                     if seen_hyphen {
-                        return error("Invalid group modifier");
+                        return error("Multiple dashes in flag group");
                     }
                     seen_hyphen = true;
                 }
                 ':' => {
                     if !saw_flag {
-                        return error("Invalid group modifier");
+                        return error("Invalid flag group");
                     }
                     self.input = cursor;
                     let mut new_flags = self.flags;
@@ -708,13 +711,13 @@ where
                     return Ok(Some(contents));
                 }
                 _ => {
-                    return error("Invalid group modifier");
+                    return error("Invalid group");
                 }
             }
 
             current = match cursor.next() {
                 Some(next) => next,
-                None => return error("Invalid group modifier"),
+                None => return error("Invalid group"),
             };
         }
     }
@@ -731,7 +734,7 @@ where
         loop {
             match self.peek().map(to_char_sat) {
                 None => {
-                    return error("Unbalanced bracket");
+                    return error("Unterminated character class");
                 }
                 Some(']') => {
                     self.consume(']');
@@ -766,9 +769,7 @@ where
             // ES6 21.2.2.15.1 "If i > j, throw a SyntaxError exception"
             if let (ClassAtom::CodePoint(c1), ClassAtom::CodePoint(c2)) = (&first, &second) {
                 if c1 > c2 {
-                    return error(
-                        "Range values reversed, start char code is greater than end char code.",
-                    );
+                    return error("Range out of order in character class");
                 }
                 result.cps.add(Interval {
                     first: *c1,
@@ -779,7 +780,7 @@ where
             }
 
             if self.flags.unicode {
-                return error("Invalid character range");
+                return error("Invalid character class");
             }
 
             // If it does not match a range treat as any match single characters.
@@ -805,7 +806,7 @@ where
                 let ec = if let Some(ec) = self.peek() {
                     ec
                 } else {
-                    return error("Unterminated escape");
+                    return error("\\ at end of pattern");
                 };
                 match to_char_sat(ec) {
                     // ClassEscape :: b
@@ -892,12 +893,12 @@ where
                     'p' | 'P' if self.flags.unicode => {
                         self.consume(ec);
                         let negate = ec == 'P' as u32;
-                        match self.try_consume_unicode_property_escape()? {
+                        match self.try_consume_unicode_property_escape().or_else(|_| error("Invalid property name in character class"))? {
                             PropertyEscapeKind::CharacterClass(s) => Ok(Some(ClassAtom::Range {
                                 iv: CodePointSet::from_sorted_disjoint_intervals(s.to_vec()),
                                 negate,
                             })),
-                            PropertyEscapeKind::StringSet(_) => error("Invalid property escape"),
+                            PropertyEscapeKind::StringSet(_) => error("Invalid property name in character class"),
                         }
                     }
                     // ClassEscape :: CharacterEscape
@@ -948,7 +949,7 @@ where
                         let last = if self.try_consume('-') {
                             let last = self.consume_class_set_character()?;
                             if first > last {
-                                return error("Invalid class set range");
+                                return error("Range out of order in character class");
                             }
                             last
                         } else {
@@ -967,10 +968,14 @@ where
             result
         };
         if !self.try_consume(']') {
-            return error("Unbalanced class set bracket");
+            return error(if self.peek().is_some() {
+                "Invalid set operation in character class"
+            } else {
+                "Unterminated character class"
+            });
         }
         if in_negated_class && result.may_contain_strings {
-            return error("Negated class set may contain strings");
+            return error("Negated character class may contain strings");
         }
         Ok(result)
     }
@@ -978,7 +983,7 @@ where
     fn consume_class_set_operand(&mut self) -> Result<ClassSetOperand, Error> {
         use ClassSetOperand::*;
         let Some(cp) = self.peek() else {
-            return error("Empty class set operand");
+            return error("Unterminated character class");
         };
         match cp {
             // ClassSetOperand :: NestedClass :: [ [lookahead ≠ ^] ClassContents[+UnicodeMode, +UnicodeSetsMode] ]
@@ -1004,14 +1009,14 @@ where
             0x5C /* \ */ => {
                 self.consume('\\');
                 let Some(cp) = self.peek() else {
-                    return error("Incomplete class set escape");
+                    return error("\\ at end of pattern");
                 };
                 match cp {
                     // ClassStringDisjunction  \q{ ClassStringDisjunctionContents }
                     0x71 /* q */ => {
                         self.consume('q');
                         if !self.try_consume('{') {
-                            return error("Invalid class set escape: expected {");
+                            return error("Invalid escape");
                         }
                         let mut alternatives = Vec::new();
                         let mut alternative = Vec::new();
@@ -1030,7 +1035,7 @@ where
                                     alternative.push(self.consume_class_set_character()?);
                                 }
                                 None => {
-                                    return error("Unbalanced class set string disjunction");
+                                    return error("Unterminated character class");
                                 }
                             }
                         }
@@ -1052,13 +1057,13 @@ where
                     0x70 | 0x50 => {
                         self.consume(cp);
                         let negate = cp == 'P' as u32;
-                        match self.try_consume_unicode_property_escape()? {
+                        match self.try_consume_unicode_property_escape().or_else(|_| error("Invalid property name in character class"))? {
                             PropertyEscapeKind::CharacterClass(intervals) => Ok(Class(ClassSet::from_codepoints(
                                 CodePointSet::from_sorted_disjoint_intervals(intervals.to_vec()),
                                 self.flags.icase,
                                 negate,
                             ))),
-                            PropertyEscapeKind::StringSet(_) if negate => error("Invalid character escape"),
+                            PropertyEscapeKind::StringSet(_) if negate => error("Invalid property name in character class"),
                             PropertyEscapeKind::StringSet(strings) => {
                                 let mut class = ClassSet::from_strings(
                                     strings.iter().map(|s| Box::from(*s)), self.flags.icase,
@@ -1088,12 +1093,12 @@ where
     // ClassSetCharacter
     fn consume_class_set_character(&mut self) -> Result<u32, Error> {
         let Some(cp) = self.next() else {
-            return error("Incomplete class set character");
+            return error("Unterminated character class");
         };
         match cp {
             0x5C /* \ */ => {
                 let Some(cp) = self.peek() else {
-                    return error("Incomplete class set escape");
+                    return error("\\ at end of pattern");
                 };
                 match cp {
                     // \b
@@ -1109,12 +1114,12 @@ where
             }
             // [lookahead ∉ ClassSetReservedDoublePunctuator] SourceCharacter but not ClassSetSyntaxCharacter
             0x28 /* ( */ | 0x29 /* ) */ | 0x7B /* { */ | 0x7D /* } */ | 0x2F /* / */
-            | 0x2D /* - */ | 0x7C /* | */ | 0x5B /* [ */ | 0x5D /* ] */ => error("Invalid class set character"),
+            | 0x2D /* - */ | 0x7C /* | */ | 0x5B /* [ */ | 0x5D /* ] */ => error("Invalid character in character class"),
             _ => {
                 if Self::is_class_set_reserved_double_punctuator(cp)
                     && let Some(cp) = self.peek()
                         && Self::is_class_set_reserved_double_punctuator(cp) {
-                            return error("Invalid class set character");
+                            return error("Invalid set operation in character class");
                         }
                 Ok(cp)
             }
@@ -1187,7 +1192,7 @@ where
                 } else if self.flags.unicode {
                     // if there was a brace '{' that doesn't parse into a valid quantifier,
                     // it's not valid with the unicode flag
-                    error("Invalid quantifier")
+                    error("Incomplete quantifier")
                 } else {
                     Ok(None)
                 }
@@ -1283,7 +1288,7 @@ where
                 {
                     return Ok((nc as u32) % 32);
                 }
-                error("Invalid character escape")
+                error("Invalid Unicode escape")
             }
             // CharacterEscape :: 0 [lookahead ∉ DecimalDigit]
             '0' if self
@@ -1308,7 +1313,7 @@ where
                         self.input = orig_input;
                         Ok(c)
                     }
-                    _ => error("Invalid character escape"),
+                    _ => error("Invalid escape"),
                 }
             }
             // CharacterEscape :: RegExpUnicodeEscapeSequence
@@ -1319,7 +1324,7 @@ where
                     // CharacterEscape :: IdentityEscape :: SourceCharacterIdentityEscape
                     Ok(c)
                 } else {
-                    error("Invalid unicode escape")
+                    error("Invalid Unicode escape")
                 }
             }
             // CharacterEscape :: [~UnicodeMode] LegacyOctalEscapeSequence
@@ -1361,14 +1366,15 @@ where
             | '/' => Ok(c),
             // CharacterEscape :: IdentityEscape :: SourceCharacterIdentityEscape
             _ if !self.flags.unicode => Ok(c),
-            _ => error("Invalid character escape"),
+            _ if ch.is_ascii_digit() => error("Invalid decimal escape"),
+            _ => error("Invalid escape"),
         }
     }
 
     // AtomEscape
     fn consume_atom_escape(&mut self) -> Result<ir::Node, Error> {
         let Some(c) = self.peek() else {
-            return error("Incomplete escape");
+            return error("\\ at end of pattern");
         };
         match to_char_sat(c) {
             'd' | 'D' => {
@@ -1421,7 +1427,7 @@ where
                             cps,
                         }))
                     }
-                    PropertyEscapeKind::StringSet(_) if negate => error("Invalid character escape"),
+                    PropertyEscapeKind::StringSet(_) if negate => error("Invalid property name"),
                     PropertyEscapeKind::StringSet(strings) => Ok(ir::Node::StringSet {
                         alternatives: strings.iter().map(|s| Box::from(*s)).collect(),
                         icase: self.flags.icase,
@@ -1439,7 +1445,7 @@ where
                         icase: self.flags.icase,
                     })
                 } else {
-                    error("Invalid character escape")
+                    error("Invalid escape")
                 }
             }
 
@@ -1468,15 +1474,13 @@ where
                 // Note multiple capture groups may have the same name; we must map all of them to their indices.
                 self.consume('k');
                 // Must have a valid group name.
+                let named = self.peek() == Some('<' as u32);
                 let Some(group_name) = self.try_consume_named_capture_group_name() else {
-                    return error("Invalid named backreference syntax");
+                    return error(if named { "Invalid capture group name" } else { "Invalid named reference" });
                 };
                 // The group name must be the name of a previously defined capture group.
                 let Some(group_indices) = self.named_group_indices.get(&group_name) else {
-                    return error(format!(
-                        "Backreference to invalid named capture group: {}",
-                        group_name
-                    ));
+                    return error("Invalid named capture referenced");
                 };
                 // Note backreferences are 1-based.
                 let node = match group_indices.len() {
@@ -1808,7 +1812,7 @@ where
 
     fn try_consume_unicode_property_escape(&mut self) -> Result<PropertyEscapeKind, Error> {
         if !self.try_consume('{') {
-            return error("Invalid character at property escape start");
+            return error("Invalid property name");
         }
 
         let mut buffer = String::new();

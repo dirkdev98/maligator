@@ -2217,10 +2217,7 @@ static MalValue util_extend(
                 continue;
             }
             if (!mal_vm_set_property(vm, roots[0], key, roots[4], roots[0])) {
-                if (vm->completion.kind != MAL_COMPLETION_THROW) {
-                    mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                        "Cannot assign to read only property of object");
-                }
+                mal_error_throw_refused(vm, roots[0], key, MAL_REFUSED_SET);
                 break;
             }
         }

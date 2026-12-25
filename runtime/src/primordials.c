@@ -2,6 +2,7 @@
 
 #include <stdlib.h>
 
+#include "error_text.h"
 #include "intrinsics.h"
 #include "object_ops.h"
 #include "property_iter.h"
@@ -92,30 +93,11 @@ void mal_primordials_throw_mutation(MalVm *vm, const byte *operation) {
 void mal_primordials_throw_property_mutation(
     MalVm *vm, const byte *operation, MalKey key
 ) {
-    if (key.kind != MAL_KEY_STRING && key.kind != MAL_KEY_INDEX) {
-        mal_primordials_throw_mutation(vm, operation);
-        return;
-    }
-
-    MalValue roots[4] = {
-        mal_value_from_string(mal_intrinsic_ascii(vm, operation)),
-        key.kind == MAL_KEY_STRING
-            ? key.value
-            : mal_value_from_string(mal_ops_to_string(&vm->heap, key.value)),
-        mal_value_from_string(mal_intrinsic_ascii(vm, "'")),
-        mal_value_new_undefined(),
-    };
-    MalRootSpan span;
-    mal_gc_root(&span, roots, 4);
-    roots[3] = mal_vm_add(vm, roots[0], roots[1]);
-    if (vm->completion.kind != MAL_COMPLETION_THROW) {
-        roots[3] = mal_vm_add(vm, roots[3], roots[2]);
-    }
-    if (vm->completion.kind != MAL_COMPLETION_THROW) {
-        mal_vm_throw_error_value(
-            vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, roots[3]);
-    }
-    mal_gc_unroot(&span);
+    MalTextBuffer text = {.heap = &vm->heap};
+    mal_text_buffer_append_ascii(&text, operation);
+    mal_error_append_printed(vm, &text, key.value);
+    mal_text_buffer_push(&text, '\'');
+    mal_error_throw_type(vm, &text);
 }
 
 #if MAL_PRIMORDIALS_LOCKED

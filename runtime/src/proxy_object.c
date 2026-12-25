@@ -1283,6 +1283,23 @@ done:
     return completion;
 }
 
+static void mal_proxy_throw_refused(MalVm *vm, MalProxyObject *proxy, MalKey key, MalRefusal refused) {
+    static const char *const names[] = {
+        [MAL_REFUSED_SET] = "set",
+        [MAL_REFUSED_DELETE] = "deleteProperty",
+        [MAL_REFUSED_DEFINE] = "defineProperty",
+    };
+    MalKey trap = mal_intrinsic_string_key(vm, names[refused]);
+    // Without the trap it's the target that refused. A trap can have revoked its proxy.
+    if (mal_value_is_object(proxy->handler) &&
+        !mal_object_resolve_property(mal_value_to_object(proxy->handler), trap).found) {
+        mal_error_throw_refused(vm, proxy->target, key, refused);
+        return;
+    }
+    mal_error_throw_type_words(
+        vm, "'%2' on proxy: trap returned falsish for property '%1'", key.value, trap.value);
+}
+
 __attribute__((constructor)) static void proxy_register_traps(void) {
     mal_proxy_traps = (MalProxyOperations) {
         .get = mal_proxy_get,
@@ -1299,5 +1316,6 @@ __attribute__((constructor)) static void proxy_register_traps(void) {
         .prevent_extensions = mal_proxy_prevent_extensions,
         .apply = mal_proxy_apply,
         .construct = mal_proxy_construct,
+        .throw_refused = mal_proxy_throw_refused,
     };
 }

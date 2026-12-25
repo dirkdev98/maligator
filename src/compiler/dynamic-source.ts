@@ -6,7 +6,7 @@ import { familyInputs } from "./facts.ts";
 import type { InputScope } from "./facts.ts";
 import { fingerprint } from "./fingerprint.ts";
 import { assembleImage, emitPortableFamily } from "./portable.ts";
-import { analyzeModule } from "./source.ts";
+import { analyzeModule, nodeSyntaxMessage } from "./source.ts";
 import type { AnalyzedModule } from "./source.ts";
 
 /** How the requesting VM runs code, which the emitted records must match exactly. */
@@ -197,7 +197,7 @@ function checkFunctionFragment(
 		if (!isParseError(error)) throw error;
 		line = error.loc.start.line;
 		column = error.loc.start.column + 1;
-		message = error.description;
+		message = nodeSyntaxMessage(error, text);
 	}
 	throw new CompileError([
 		{

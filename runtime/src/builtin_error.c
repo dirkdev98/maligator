@@ -8,6 +8,7 @@
 #include "array_object.h"
 #include "builtin_iterator.h"
 #include "checked_size.h"
+#include "error_text.h"
 #include "heap_string.h"
 #include "heap_symbol.h"
 #include "object_ops.h"
@@ -1036,7 +1037,7 @@ static MalValue mal_builtin_error_capture_stack_trace(MalVm *vm, MalValue this_v
     MalKey trace_key = mal_error_stack_key(vm);
     if (!mal_error_can_define_configurable_own(target_object, stack_key) ||
         !mal_error_can_define_configurable_own(target_object, trace_key)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot redefine property");
+        mal_error_throw_refused(vm, target, stack_key, MAL_REFUSED_DEFINE);
         return mal_value_new_undefined();
     }
 
@@ -1066,7 +1067,7 @@ static MalValue mal_builtin_error_capture_stack_trace(MalVm *vm, MalValue this_v
     mal_gc_unroot(&trace_root);
     MalPropertyLookup previous_trace = mal_object_get_own(target_object, trace_key);
     if (!mal_error_define_stack_value(vm, target_object, trace_value)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot redefine property");
+        mal_error_throw_refused(vm, target, stack_key, MAL_REFUSED_DEFINE);
         return mal_value_new_undefined();
     }
     if (mal_object_define_own(target_object, stack_key, &stack_desc) == MAL_DEFINE_OWN_REJECTED) {
@@ -1078,7 +1079,7 @@ static MalValue mal_builtin_error_capture_stack_trace(MalVm *vm, MalValue this_v
         }
         i32 id = mal_error_capture_id(trace_value);
         if (id >= 0) mal_vm_release_stack_trace(vm, id);
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot redefine property");
+        mal_error_throw_refused(vm, target, stack_key, MAL_REFUSED_DEFINE);
         return mal_value_new_undefined();
     }
 
@@ -1256,8 +1257,12 @@ static MalValue mal_builtin_error_stack_trace_limit_setter(
 }
 #endif
 
-void mal_vm_throw_error(MalVm *vm, MalIntrinsic prototype_slot, const byte *message) {
+void mal_vm_throw_error_of(MalVm *vm, MalIntrinsic prototype_slot, const byte *message) {
     mal_vm_throw_error_value(vm, prototype_slot, mal_value_from_string(mal_intrinsic_ascii(vm, message)));
+}
+
+void mal_vm_throw_type_error(MalVm *vm, const byte *message) {
+    mal_vm_throw_error_of(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message);
 }
 
 void mal_vm_throw_error_value(MalVm *vm, MalIntrinsic prototype_slot, MalValue message) {

@@ -316,6 +316,226 @@ const groups = {
 		() => new Set([1]).forEach(Symbol("tag")),
 		() => Object.groupBy([1]),
 	],
+	"names a property that can't be written": [
+		() => {
+			Object.freeze({ a: 1 }).a = 2;
+		},
+		() => {
+			Object.freeze({ a: 1 }).a++;
+		},
+		() => {
+			const key = Symbol("tag");
+			Object.freeze({ [key]: 1 })[key] = 2;
+		},
+		() => {
+			class Foo {}
+			const foo = new Foo();
+			Object.defineProperty(foo, "a", { value: 1 });
+			foo.a = 2;
+		},
+		() => {
+			Object.create(Object.freeze({ a: 1 })).a = 2;
+		},
+		() => {
+			Object.freeze([1])[0] = 2;
+		},
+		() => {
+			Object.freeze([1]).length = 2;
+		},
+		() => {
+			"abc"[0] = "z";
+		},
+		() => {
+			"abc".length = 1;
+		},
+		() => {
+			class Foo {
+				get g() {
+					return 1;
+				}
+			}
+			new Foo().g = 2;
+		},
+		() => {
+			new Map().size = 1;
+		},
+		() => {
+			class A {
+				get a() {
+					return 1;
+				}
+			}
+			class B extends A {
+				run() {
+					super.a = 1;
+				}
+			}
+			new B().run();
+		},
+		() => Object.assign(Object.freeze({ a: 1 }), { a: 2 }),
+	],
+	"names a property that can't be added": [
+		() => {
+			Object.freeze({}).a = 1;
+		},
+		() => {
+			Object.freeze({})[Symbol("tag")] = 1;
+		},
+		() => {
+			Object.preventExtensions([1])[1] = 2;
+		},
+		() => {
+			"text".a = 1;
+		},
+		() => {
+			(5).a = 1;
+		},
+		() => {
+			true[Symbol("tag")] = 1;
+		},
+		() => {
+			const list = [1];
+			Object.defineProperty(list, "length", { writable: false });
+			list[1] = 2;
+		},
+		() => {
+			class A {
+				constructor() {
+					Object.freeze(this);
+				}
+			}
+			class B extends A {
+				x = 1;
+			}
+			return new B();
+		},
+		() => Object.assign(Object.freeze({}), { b: 2 }),
+		() => Object.defineProperty(Object.freeze({}), "b", { value: 2 }),
+		() => Object.defineProperty(Object.freeze([1]), 1, { value: 2 }),
+	],
+	"names a property that can't be deleted or redefined": [
+		() => delete Object.freeze({ a: 1 }).a,
+		() => {
+			class Foo {}
+			return delete Object.freeze(Object.assign(new Foo(), { a: 1 })).a;
+		},
+		() => delete Object.freeze([1])[0],
+		() => delete [].length,
+		() => delete "abc"[0],
+		() => {
+			Object.seal([1, 2]).length = 0;
+		},
+		() => Object.defineProperty(Object.freeze({ a: 1 }), "a", { value: 2 }),
+	],
+	"names the element that an array method can't change": [
+		() => Object.freeze([1]).push(2),
+		() => Object.preventExtensions([1]).push(2),
+		() => Array.prototype.push.call(Object.freeze({ length: 0 }), 1),
+		() => Object.freeze([1]).pop(),
+		() => Object.freeze([1, 2]).shift(),
+		() => Object.freeze([1]).unshift(0),
+		() => Object.freeze([1, 2]).splice(0, 1),
+		() => Object.freeze([2, 1]).sort(),
+		() => Object.freeze([2, 1]).reverse(),
+		() => Object.freeze([2, 1]).fill(0),
+		() => Object.freeze([2, 1]).copyWithin(0, 1),
+	],
+	"names the trap that refuses a change": [
+		() => {
+			new Proxy({}, { set: () => false }).a = 2;
+		},
+		() => delete new Proxy({}, { deleteProperty: () => false }).a,
+		() =>
+			Object.defineProperty(new Proxy({}, { defineProperty: () => false }), "b", {
+				value: 2,
+			}),
+		() => {
+			new Proxy(Object.freeze({ a: 1 }), {}).a = 2;
+		},
+	],
+	"names the callback, receiver or constructor that a built-in can't use": [
+		() => [1].values().map(1),
+		() => [1].values().reduce({}),
+		() => Array.from([1], "text"),
+		() => new Promise(),
+		() => new Promise({}),
+		() => [2, 1].sort(null),
+		() => [2, 1].toSorted("text"),
+		() => new Uint8Array(2).sort({}),
+		() => Reflect.apply(1, null, []),
+		() => Reflect.construct({}, []),
+		() => Reflect.construct(Map, [], 1),
+		() => Function.prototype.call.call(1),
+		() => Function.prototype.apply.call({}),
+		() => Function.prototype.bind.call(null),
+	],
+	"names the argument that a built-in can't convert": [
+		() => new Map([1]),
+		() => new WeakMap(["text"]),
+		() => Object.fromEntries([1]),
+		() => "a".repeat(-1),
+		() => "a".repeat(Infinity),
+		() => [1].values().take(-1),
+		() => BigInt("x"),
+		() => BigInt(1.5),
+		() => BigInt(undefined),
+		() => BigInt(Symbol("tag")),
+	],
+	"says what is wrong with a pattern": [
+		...[
+			"(",
+			")",
+			"[",
+			"a**",
+			"*",
+			"(?",
+			"\\",
+			"a{2,1}",
+			"[b-a]",
+			"(?<n>a)(?<n>b)",
+			"(?<n",
+			"^*",
+		].map((pattern) => () => new RegExp(pattern)),
+		...[
+			"{1}",
+			"a{1",
+			"]",
+			"\\u{110000}",
+			"\\p{Foo}",
+			"\\-",
+			"[\\d-z]",
+			"\\k<n>",
+			"\\1",
+		].map((pattern) => () => new RegExp(pattern, "u")),
+		() => new RegExp("a/b(", "gi"),
+		() => new RegExp("a", "gg"),
+	],
+	"names the circle that JSON can't write": [
+		() => {
+			const list = [];
+			list[0] = list;
+			return JSON.stringify(list);
+		},
+		() => {
+			class Foo {}
+			const parent = new Foo(),
+				child = { text: "a", parent };
+			parent.children = [1, child];
+			return JSON.stringify({ first: {}, parent }, null, 2);
+		},
+		...[2, 3, 4, 70].map((links) => () => {
+			const start = {};
+			let last = start;
+			for (let i = 0; i < links; i++) last = last[`k${i}`] = {};
+			last.back = start;
+			return JSON.stringify(start);
+		}),
+		() => {
+			const start = { map: new Map() };
+			start.map.back = start;
+			return JSON.stringify(start, (key, value) => value);
+		},
+	],
 	"runs no code of the program": [
 		() => {
 			let calls = 0;
@@ -343,6 +563,23 @@ const groups = {
 				() => [1].map(spy),
 				() => [1].map(trapped),
 				() => (0, [spy][0])(),
+				() => {
+					Object.freeze(spy).name = 1;
+				},
+				() => {
+					Object.preventExtensions(Object.create(trapped)).key = 1;
+				},
+				() => {
+					Object.freeze({ constructor: trapped }).constructor = 1;
+				},
+				() => delete Object.freeze(Object.create(spy, { key: {} })).key,
+				() => [1].sort(spy),
+				() => {
+					const circle = Object.create(spy);
+					circle.circle = circle;
+					JSON.stringify(circle);
+				},
+				() => Reflect.construct(trapped, []),
 			])
 				try {
 					attempt();

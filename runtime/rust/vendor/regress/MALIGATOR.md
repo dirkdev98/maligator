@@ -50,6 +50,12 @@ one character. The parser differs from upstream in these rules:
 - `\b` in a `v` class is U+0008.
 - A negated class escape adds the case variants before it takes the complement.
 
+# Error texts
+
+A rejected pattern reaches the program as `Invalid regular expression: /…/: ` and the
+parser's text, so the parser uses the words of V8 where it can tell the same reasons
+apart.
+
 # Matcher allocation ownership
 
 The local backtracking backend can return empty stack, loop and capture-state

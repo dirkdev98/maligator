@@ -10,6 +10,7 @@
 
 #include "builtin_intl.h"
 #include "builtin_iterator.h"
+#include "error_text.h"
 #include "regexp_engine.h"
 #include "ascii.h"
 #include "checked_size.h"
@@ -2437,9 +2438,12 @@ static MalValue mal_builtin_string_repeat_range_numeric(
     MalRootSpan string_span;
     mal_gc_root(&string_span, &string_root, 1);
     MalValue result_value = mal_value_new_undefined();
+    f64 given = count;
     count = mal_ops_number_to_integer_or_infinity(count);
     if (count < 0 || isinf(count)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Invalid count value");
+        MalValue printed = mal_value_from_f64(given);
+        mal_error_throw_words(
+            vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Invalid count value: %1", printed, printed);
         goto done;
     }
     string = mal_value_to_string(string_root);

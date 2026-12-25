@@ -6817,7 +6817,7 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
     // EvaluateNew's IsConstructor failure belongs to the caller's running
     // execution context. Validate before crossing into a stamped callee realm.
     if (!mal_vm_is_constructor(vm, resolution.callee)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Value is not a constructor");
+        mal_error_throw_not_constructor(vm, resolution.callee);
         free(resolution.owned_args);
         return vm->completion;
     }
@@ -6910,7 +6910,7 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
             // Not a constructor: generators/async (non-normal kind) and, among
             // normal-kind functions, methods/getters/setters/arrows (which own no
             // `prototype`, unlike normal functions and class constructors).
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Value is not a constructor");
+            mal_error_throw_not_constructor(vm, resolution.callee);
             completion = vm->completion;
         } else {
             MalEnv *env = mal_value_to_function_object(resolution.callee)->creation_env;
@@ -7007,7 +7007,7 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
             }
         }
     } else {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Value is not a constructor");
+        mal_error_throw_not_constructor(vm, resolution.callee);
         completion = vm->completion;
     }
 
@@ -7027,7 +7027,7 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_native_self(
     MalValue new_target = callee;
     MalNativeFunctionObject *native_function = mal_value_to_native_function_object(callee);
     if (!mal_native_function_object_is_constructor(native_function)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Value is not a constructor");
+        mal_error_throw_not_constructor(vm, callee);
         return vm->completion;
     }
 #if MAL_REALMS

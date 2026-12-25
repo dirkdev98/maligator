@@ -13,6 +13,7 @@
 #include "builtin_string.h"
 #include "checked_size.h"
 #include "ecma_whitespace.h"
+#include "error_text.h"
 #include "function_object.h"
 #include "gc_process.h"
 #include "heap_string.h"
@@ -662,8 +663,8 @@ static bool regexp_computed_template_fill(
     return true;
 }
 
-// Compiles a pattern under parsed flags; null for a pattern the engine rejects.
-static void *regexp_compile_pattern(MalString *pattern, u32 bits) {
+// Compiles a pattern under parsed flags; null, with the reason, for a pattern the engine rejects.
+static void *regexp_compile_pattern(MalString *pattern, u32 bits, char *reason, usize reason_size) {
     // Copy instead of bridging: widening would permanently double the storage
     // of a compact pattern string that the engine only reads during compilation.
     usize pattern_length = mal_string_length(pattern);
@@ -673,7 +674,7 @@ static void *regexp_compile_pattern(MalString *pattern, u32 bits) {
     if (pattern_units == nullptr) abort();
     mal_string_copy_range_to(pattern, 0, pattern_length, pattern_units);
     void *matcher = mal_regexp_require_engine()->compile(
-        (const uint16_t *) pattern_units, pattern_length, regexp_regress_flags(bits)
+        (const uint16_t *) pattern_units, pattern_length, regexp_regress_flags(bits), reason, reason_size
     );
     if (pattern_units != stack_units) free(pattern_units);
     return matcher;
@@ -844,12 +845,18 @@ static bool regexp_bind_matcher(
     }
     u32 bits;
     if (!regexp_parse_flags(flags_str, &bits)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_SYNTAX_ERROR_PROTOTYPE, "invalid regular expression flags");
+        MalValue flags = mal_value_from_string(flags_str);
+        mal_error_throw_words(vm, MAL_INTRINSIC_SYNTAX_ERROR_PROTOTYPE,
+            "Invalid flags supplied to RegExp constructor '%1'", flags, flags);
         return false;
     }
-    void *matcher = regexp_compile_pattern(pattern, bits);
+    // The engine's reason completes the words, so it can't have a directive of its own.
+    char words[128] = "Invalid regular expression: /%1/%2: ";
+    usize prefix = strlen(words);
+    void *matcher = regexp_compile_pattern(pattern, bits, words + prefix, sizeof words - prefix);
     if (matcher == nullptr) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_SYNTAX_ERROR_PROTOTYPE, "invalid regular expression");
+        mal_error_throw_words(vm, MAL_INTRINSIC_SYNTAX_ERROR_PROTOTYPE, words,
+            mal_value_from_string(pattern), mal_value_from_string(flags_str));
         return false;
     }
     if (template != nullptr) {
@@ -880,7 +887,7 @@ static const RegexpTemplate *regexp_template_bind(
     if (template->matcher != nullptr) return template;
     u32 bits;
     if (!regexp_parse_flags(flags, &bits)) return nullptr;
-    void *matcher = regexp_compile_pattern(pattern, bits);
+    void *matcher = regexp_compile_pattern(pattern, bits, nullptr, 0);
     if (matcher == nullptr) return nullptr;
     regexp_template_fill(vm, template, pattern, flags, matcher, bits);
     return template;
@@ -975,17 +982,10 @@ static bool regexp_set_last_index_slow(MalVm *vm, MalValue r, i64 value) {
         mal_object_field_store(exact, exact->shape->props[0].slot, index_value);
         return true;
     }
-    bool ok = mal_vm_set_property(
-        vm, r, mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_LAST_INDEX), index_value, r
-    );
-    if (regexp_threw(vm)) {
-        return false;
-    }
-    if (!ok) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "cannot set lastIndex");
-        return false;
-    }
-    return true;
+    MalKey key = mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_LAST_INDEX);
+    if (!mal_vm_set_property(vm, r, key, index_value, r))
+        mal_error_throw_refused(vm, r, key, MAL_REFUSED_SET);
+    return !regexp_threw(vm);
 }
 
 static inline __attribute__((always_inline)) bool regexp_set_last_index(

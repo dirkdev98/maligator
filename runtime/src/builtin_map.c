@@ -188,7 +188,7 @@ static MalValue mal_builtin_map_construct(
             if (!stepped) goto done;
             if (!done) {
                 if (!mal_value_is_object(roots[2])) {
-                    mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Iterator entry is not an object");
+                    mal_error_throw_type_words(vm, "Iterator value %1 is not an entry object", roots[2], roots[2]);
                     mal_vm_iterator_close(vm, &record);
                     goto done;
                 }

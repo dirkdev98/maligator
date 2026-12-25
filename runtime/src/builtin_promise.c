@@ -7,6 +7,7 @@
 #include "builtin_array.h"
 #include "builtin_error.h"
 #include "builtin_iterator.h"
+#include "error_text.h"
 #include "function_object.h"
 #include "heap_string.h"
 #include "intrinsics.h"
@@ -452,13 +453,13 @@ static MalValue mal_promise_constructor(MalVm *vm, MalValue this_value, const Ma
     (void) callee;
 
     if (mal_value_is_undefined(new_target)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Constructor Promise requires 'new'");
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Promise constructor cannot be invoked without 'new'");
         return mal_value_new_undefined();
     }
 
     MalValue executor = arg_count >= 1 ? args[0] : mal_value_new_undefined();
     if (!mal_value_is_callable(executor)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Promise executor is not a function");
+        mal_error_throw_type_words(vm, "Promise resolver %1 is not a function", executor, executor);
         return mal_value_new_undefined();
     }
 

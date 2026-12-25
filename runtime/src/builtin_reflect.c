@@ -5,6 +5,7 @@
 #include "array_object.h"
 #include "bound_function_object.h"
 #include "builtin_object.h"
+#include "error_text.h"
 #include "function_object.h"
 #include "object_ops.h"
 #include "primordials.h"
@@ -44,7 +45,7 @@ static MalValue mal_reflect_apply(MalVm *vm, MalValue this_value, const MalValue
     (void) callee;
     MalValue target = mal_reflect_arg(args, arg_count, 0);
     if (!mal_value_is_callable(target)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Reflect.apply target is not a function");
+        mal_error_throw_uncallable_receiver(vm, "apply", target);
         return mal_value_new_undefined();
     }
 
@@ -76,13 +77,13 @@ static MalValue mal_reflect_construct(MalVm *vm, MalValue this_value, const MalV
     (void) callee;
     MalValue target = mal_reflect_arg(args, arg_count, 0);
     if (!mal_vm_is_constructor(vm, target)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Reflect.construct target is not a constructor");
+        mal_error_throw_not_constructor(vm, target);
         return mal_value_new_undefined();
     }
 
     MalValue new_target_arg = arg_count > 2 ? args[2] : target;
     if (!mal_vm_is_constructor(vm, new_target_arg)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Reflect.construct newTarget is not a constructor");
+        mal_error_throw_not_constructor(vm, new_target_arg);
         return mal_value_new_undefined();
     }
 

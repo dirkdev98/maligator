@@ -1983,7 +1983,7 @@ MalValue mal_builtin_typed_array_sort(MalVm *vm, MalValue this_value, const MalV
     }
     MalValue compare = arg_count >= 1 ? args[0] : mal_value_new_undefined();
     if (!mal_value_is_undefined(compare) && !mal_value_is_callable(compare)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Comparator is not a function");
+        mal_error_throw_comparator(vm, compare);
         return mal_value_new_undefined();
     }
     u32 length = mal_typed_array_object_length(array);
@@ -2145,7 +2145,7 @@ static MalValue mal_ta_to_reversed(MalVm *vm, MalValue this_value, const MalValu
 MalValue mal_builtin_typed_array_to_sorted(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     MalValue compare = arg_count >= 1 ? args[0] : mal_value_new_undefined();
     if (!mal_value_is_undefined(compare) && !mal_value_is_callable(compare)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Comparator is not a function");
+        mal_error_throw_comparator(vm, compare);
         return mal_value_new_undefined();
     }
     MalTypedArrayObject *array = mal_ta_this(vm, this_value);

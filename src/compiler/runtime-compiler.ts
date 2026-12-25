@@ -101,5 +101,5 @@ __malRuntimeCompiler = (
 	);
 	return early === undefined
 		? ["EvalError", result.diagnostics[0]!.message]
-		: ["SyntaxError", early.message];
+		: ["SyntaxError", early.message.replace(/^syntax error: /, "")];
 };

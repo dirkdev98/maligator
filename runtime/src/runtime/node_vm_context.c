@@ -291,8 +291,7 @@ static bool context_find_binding(MalVm *vm, MalProxyObject *proxy, MalKey key) {
     if (!context_get_own_property_descriptor(vm, proxy, key, &present, &desc)) return false;
     if (present) {
         if (is_read_only(&desc))
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                "Cannot assign to read only property");
+            mal_error_throw_refused(vm, mal_value_from_proxy_object(proxy), key, MAL_REFUSED_SET);
         return true;
     }
     // Of what the realm's own global object inherits, only an accessor takes the value.
@@ -494,6 +493,11 @@ static void context_declare(MalVm *vm, MalProxyObject *proxy, MalGlobalDeclarati
     mal_gc_unroot(&span);
 }
 
+static void context_throw_refused(MalVm *vm, MalProxyObject *proxy, MalKey key, MalRefusal refused) {
+    if (proxy->context_global) mal_error_throw_refused(vm, proxy->handler, key, refused);
+    else proxies.throw_refused(vm, proxy, key, refused);
+}
+
 static void register_operations(void) {
     proxies = mal_proxy_traps;
     mal_proxy_traps = (MalProxyOperations) {
@@ -511,6 +515,7 @@ static void register_operations(void) {
         .prevent_extensions = context_prevent_extensions,
         .apply = context_apply,
         .construct = context_construct,
+        .throw_refused = context_throw_refused,
         .load_binding = context_load,
         .find_binding = context_find_binding,
         .declare_binding = context_declare,

@@ -2,6 +2,7 @@
 #include "builtin_intl.h"
 
 #include "builtin_intl.h"
+#include "error_text.h"
 #include "gc.h"
 #include "heap_bigint.h"
 #include "heap_string.h"
@@ -11,6 +12,7 @@
 #include "vm_ops.h"
 
 static bool mal_bigint_primitive_to_bigint(MalVm *vm, MalValue value, MalBigInt **out) {
+    static const char inconvertible[] = "Cannot convert %1 to a BigInt";
     MalRootSpan root;
     mal_gc_root(&root, &value, 1);
     *out = nullptr;
@@ -22,10 +24,9 @@ static bool mal_bigint_primitive_to_bigint(MalVm *vm, MalValue value, MalBigInt 
         bool valid;
         MalString *string = mal_value_to_string(value);
         *out = mal_bigint_parse(&vm->heap, mal_string_code_units(string), mal_string_length(string), &valid);
-        if (!valid) mal_vm_throw_error(vm, MAL_INTRINSIC_SYNTAX_ERROR_PROTOTYPE,
-            "Cannot convert string to a BigInt");
+        if (!valid) mal_error_throw_words(vm, MAL_INTRINSIC_SYNTAX_ERROR_PROTOTYPE, inconvertible, value, value);
     } else {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot convert value to a BigInt");
+        mal_error_throw_type_words(vm, inconvertible, value, value);
     }
     mal_gc_unroot(&root);
     return *out != nullptr;

@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "ecma_whitespace.h"
+#include "error_text.h"
 #include "gc.h"
 #include "heap_string.h"
 #include "value.h"
@@ -140,8 +141,9 @@ static u32 number_magnitude(f64 number, u64 digits[NUMBER_LIMBS]) {
 
 MalBigInt *mal_bigint_from_number(MalHeap *heap, f64 number) {
     if (!isfinite(number) || trunc(number) != number) {
-        mal_vm_throw_error(mal_vm_from_heap(heap), MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
-            "The number is not an integer");
+        MalValue printed = mal_value_from_f64_convert_nan(number);
+        mal_error_throw_words(mal_vm_from_heap(heap), MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
+            "The number %1 cannot be converted to a BigInt because it is not an integer", printed, printed);
         return nullptr;
     }
     if (number >= -0x1p63 && number < 0x1p63) return mal_bigint_new(heap, (i64) number);

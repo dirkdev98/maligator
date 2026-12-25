@@ -7,6 +7,7 @@
 #include "array_object.h"
 #include "ascii.h"
 #include "builtin_iterator.h"
+#include "error_text.h"
 #include "function_object.h"
 #include "heap.h"
 #include "intrinsics.h"
@@ -79,15 +80,15 @@ done:
  * read; on failure the underlying iterator is closed (only `return` is read)
  * and a TypeError is thrown. Returns false (throw pending) on any failure.
  */
-static bool mal_ih_get_direct_with_callback(MalVm *vm, MalValue this_value, MalValue callback, const byte *message, MalIteratorRecord *record_out) {
+static bool mal_ih_get_direct_with_callback(MalVm *vm, MalValue this_value, MalValue callback, MalIteratorRecord *record_out) {
     if (!mal_value_is_object(this_value)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Iterator method called on non-object");
         return false;
     }
     if (!mal_value_is_callable(callback)) {
         MalIteratorRecord closing = {.iterator = this_value, .next_method = mal_value_new_undefined()};
+        mal_error_throw_not_callable(vm, callback);
         mal_vm_iterator_close(vm, &closing);
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message);
         return false;
     }
     return mal_ih_get_direct(vm, this_value, record_out);
@@ -875,6 +876,10 @@ static MalValue mal_ih_new(MalVm *vm, MalIteratorHelperKind kind, const MalItera
     return mal_value_from_iterator_helper_object(helper);
 }
 
+static void mal_ih_throw_limit(MalVm *vm, MalValue limit) {
+    mal_error_throw_words(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "%1 must be positive", limit, limit);
+}
+
 /** take/drop ToIntegerOrInfinity-with-RangeError, atop a full vm ToNumber. */
 static bool mal_ih_limit(MalVm *vm, MalValue value, f64 *out) {
     f64 number;
@@ -882,7 +887,7 @@ static bool mal_ih_limit(MalVm *vm, MalValue value, f64 *out) {
         return false; // TypeError on BigInt/Symbol/bad @@toPrimitive
     }
     if (isnan(number)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Iterator limit must not be NaN");
+        mal_ih_throw_limit(vm, value);
         return false;
     }
     if (isfinite(number) && number > MAL_NUMBER_MAX_SAFE_INTEGER) {
@@ -891,7 +896,7 @@ static bool mal_ih_limit(MalVm *vm, MalValue value, f64 *out) {
     }
     f64 integer = isinf(number) ? number : trunc(number);
     if (integer < 0.0) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Iterator limit must be non-negative");
+        mal_ih_throw_limit(vm, value);
         return false;
     }
     *out = integer;
@@ -923,8 +928,8 @@ static MalValue mal_ih_lazy(MalVm *vm, MalValue this_value, const MalValue *args
     // not read), closing the underlying iterator if validation is abrupt.
     if (wants_callback) {
         if (!mal_value_is_callable(callback)) {
+            mal_error_throw_not_callable(vm, callback);
             mal_ih_close_on_validation_failure(vm, this_value);
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Iterator helper callback is not a function");
             return mal_value_new_undefined();
         }
     } else {
@@ -1246,7 +1251,7 @@ static MalValue mal_ih_method_for_each(MalVm *vm, MalValue this_value, const Mal
     (void) callee;
     MalValue callback = arg_count >= 1 ? args[0] : mal_value_new_undefined();
     MalIteratorRecord record;
-    if (!mal_ih_get_direct_with_callback(vm, this_value, callback, "Iterator.prototype.forEach callback is not a function", &record)) {
+    if (!mal_ih_get_direct_with_callback(vm, this_value, callback, &record)) {
         return mal_value_new_undefined();
     }
     // Each step and the callback re-enter JS and can collect; root the record +
@@ -1293,7 +1298,7 @@ static MalValue mal_ih_method_reduce(MalVm *vm, MalValue this_value, const MalVa
     (void) callee;
     MalValue callback = arg_count >= 1 ? args[0] : mal_value_new_undefined();
     MalIteratorRecord record;
-    if (!mal_ih_get_direct_with_callback(vm, this_value, callback, "Iterator.prototype.reduce callback is not a function", &record)) {
+    if (!mal_ih_get_direct_with_callback(vm, this_value, callback, &record)) {
         return mal_value_new_undefined();
     }
 
@@ -1365,7 +1370,7 @@ enum { MAL_IH_SOME, MAL_IH_EVERY, MAL_IH_FIND };
 static MalValue mal_ih_predicate(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, i32 kind) {
     MalValue callback = arg_count >= 1 ? args[0] : mal_value_new_undefined();
     MalIteratorRecord record;
-    if (!mal_ih_get_direct_with_callback(vm, this_value, callback, "Iterator helper predicate is not a function", &record)) {
+    if (!mal_ih_get_direct_with_callback(vm, this_value, callback, &record)) {
         return mal_value_new_undefined();
     }
     // Each step, the callback, and IteratorClose's return() all re-enter JS and

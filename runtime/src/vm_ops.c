@@ -918,18 +918,9 @@ static i32 mal_module_namespace_export_for_key(const MalModuleNamespaceObject *n
 }
 
 static void mal_vm_throw_uninitialized(MalVm *vm, MalString *name) {
-    MalValue message = mal_vm_add(
-        vm, mal_value_from_string(name),
-        mal_value_from_string(mal_intrinsic_ascii(vm, "' before initialization")));
-    if (vm->completion.kind == MAL_COMPLETION_THROW) {
-        return;
-    }
-    message = mal_vm_add(
-        vm, mal_value_from_string(mal_intrinsic_ascii(vm, "Cannot access '")), message);
-    if (vm->completion.kind == MAL_COMPLETION_THROW) {
-        return;
-    }
-    mal_vm_throw_error_value(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE, message);
+    MalValue printed = mal_value_from_string(name);
+    mal_error_throw_words(
+        vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE, "Cannot access '%1' before initialization", printed, printed);
 }
 
 bool mal_vm_get_own_property(
@@ -2131,9 +2122,8 @@ void mal_vm_with_set_binding(MalVm *vm, MalValue object, MalValue name, MalValue
         mal_vm_throw_undeclared_name(vm, name);
         return;
     }
-    if (!mal_vm_set_property(vm, object, key, value, object) && strict &&
-            vm->completion.kind != MAL_COMPLETION_THROW) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot assign to read only property");
+    if (!mal_vm_set_property(vm, object, key, value, object) && strict) {
+        mal_error_throw_refused(vm, object, key, MAL_REFUSED_SET);
     }
 }
 
@@ -4405,7 +4395,7 @@ static void mal_vm_call_dispatch(MalVm *vm, MalValue callee, MalValue this_value
             vm, resolution.callee, resolution.this_value, resolution.args,
             resolution.arg_count, base, dst);
     } else {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Value is not a function");
+        mal_error_throw_not_callable(vm, resolution.callee);
         vm->value_stack_size = base;
     }
 
@@ -4457,7 +4447,7 @@ static void mal_vm_construct_dispatch(MalVm *vm, MalValue callee, i32 base, i32 
         if (callee_fn->kind != MAL_FUNCTION_KIND_NORMAL || !callee_fn->has_prototype) {
             // Not a constructor: generators/async (non-normal kind) and, among
             // normal-kind functions, methods/getters/setters/arrows (no prototype).
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Value is not a constructor");
+            mal_error_throw_not_constructor(vm, resolution.callee);
             vm->value_stack_size = base;
             free(resolution.owned_args);
             return;
@@ -4555,7 +4545,7 @@ static void mal_vm_construct_dispatch(MalVm *vm, MalValue callee, i32 base, i32 
         // construct-ness signal. A native that does not implement [[Construct]]
         // (a prototype method, accessor, parseInt, …) is not new-able.
         if (!mal_native_function_object_is_constructor(mal_value_to_native_function_object(resolution.callee))) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Value is not a constructor");
+            mal_error_throw_not_constructor(vm, resolution.callee);
             vm->value_stack_size = base;
             free(resolution.owned_args);
             return;
@@ -4584,7 +4574,7 @@ static void mal_vm_construct_dispatch(MalVm *vm, MalValue callee, i32 base, i32 
         vm->frames[caller_frame_index].registers[dst] = result;
         vm->value_stack_size = base;
     } else {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Value is not a constructor");
+        mal_error_throw_not_constructor(vm, resolution.callee);
         vm->value_stack_size = base;
     }
 
@@ -5290,7 +5280,7 @@ static __attribute__((noinline)) MalValue mal_vm_call_known_native_general(
     roots.receiver_slots[2] = callee;
     // Reflect checks constructors before reading its array-like argument list.
     if (construct && mode < 3 && (!mal_vm_is_constructor(vm, callee) || !mal_vm_is_constructor(vm, receiver))) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Value is not a constructor");
+        mal_error_throw_not_constructor(vm, mal_vm_is_constructor(vm, callee) ? receiver : callee);
         goto done;
     }
     if (mode != 0) {
@@ -10167,7 +10157,7 @@ static void mal_vm_op_store_property_keyed(
             return;
         }
         if (!ok && strict) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot assign to read only property");
+            mal_error_throw_refused(vm, object_value, key, MAL_REFUSED_SET);
         }
         return;
     }
@@ -10197,7 +10187,7 @@ static void mal_vm_op_store_property_keyed(
             if (vm->completion.kind == MAL_COMPLETION_THROW) return;
         }
         if (!stored && strict) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot create property on a primitive");
+            mal_error_throw_refused(vm, object_value, key, MAL_REFUSED_SET);
         }
         return;
     }
@@ -10210,7 +10200,7 @@ static void mal_vm_op_store_property_keyed(
         if (key.kind == MAL_KEY_INDEX) {
             if (array->buffer->immutable) {
                 if (strict) {
-                    mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot assign to read only property");
+                    mal_error_throw_refused(vm, object_value, key, MAL_REFUSED_SET);
                 }
                 return;
             }
@@ -10220,7 +10210,7 @@ static void mal_vm_op_store_property_keyed(
                    mal_vm_string_is_canonical_numeric_index(vm, mal_value_to_string(key.value))) {
             if (array->buffer->immutable) {
                 if (strict) {
-                    mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot assign to read only property");
+                    mal_error_throw_refused(vm, object_value, key, MAL_REFUSED_SET);
                 }
                 return;
             }
@@ -10237,8 +10227,12 @@ static void mal_vm_op_store_property_keyed(
     }
 
     if (!stored && strict) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot assign to read only property");
+        mal_error_throw_refused(vm, object_value, key, MAL_REFUSED_SET);
     }
+}
+
+void mal_vm_throw_refused_element(MalVm *vm, MalValue object, MalValue index) {
+    mal_error_throw_refused(vm, object, mal_key_from_value(index), MAL_REFUSED_SET);
 }
 
 // Spec Set over a value with an already-evaluated key value, signalling a throw
@@ -10317,10 +10311,13 @@ void mal_vm_op_store_super_property(
         return;
     }
 
-    bool stored = mal_vm_set_property(vm, object_value, key, value, receiver);
-    if (!stored && vm->completion.kind != MAL_COMPLETION_THROW && strict) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            "Cannot assign to read only property");
+    if (!mal_vm_set_property(vm, object_value, key, value, receiver) && strict) {
+        // The receiver only refuses what the prototype chain leaves to it.
+        MalPropertyResolution found = {0};
+        if (mal_value_is_object(object_value))
+            found = mal_object_resolve_property(mal_value_to_object(object_value), key);
+        bool inherited = found.found && !(found.desc.flags & MAL_PROPERTY_WRITABLE);
+        mal_error_throw_refused(vm, inherited ? object_value : receiver, key, MAL_REFUSED_SET);
     }
 }
 
@@ -10823,7 +10820,7 @@ static MalValue mal_vm_op_delete_property_keyed(
         return mal_value_new_undefined();
     }
     if (!deleted && strict) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot delete property");
+        mal_error_throw_refused(vm, object_value, key, MAL_REFUSED_DELETE);
         return mal_value_new_undefined();
     }
 
@@ -10859,12 +10856,7 @@ void mal_op_delete_property(MalCallable *callable, const MalInstruction *instruc
 }
 
 static void mal_vm_throw_undeclared_name(MalVm *vm, MalValue name) {
-    MalValue message = mal_vm_add(
-        vm, name, mal_value_from_string(mal_intrinsic_ascii(vm, " is not defined")));
-    if (vm->completion.kind == MAL_COMPLETION_THROW) {
-        return;
-    }
-    mal_vm_throw_error_value(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE, message);
+    mal_error_throw_words(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE, "%1 is not defined", name, name);
 }
 
 void mal_vm_op_load_undeclared(MalVm *vm, i32 name_string_index) {
@@ -11931,7 +11923,7 @@ void mal_vm_op_define_accessor(
     // object-literal and fresh-prototype callers only define configurable own
     // properties, which never reject.
     if (mal_object_define_own(object, key, &desc) != MAL_DEFINE_OWN_APPLIED) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot redefine property");
+        mal_error_throw_refused(vm, mal_value_from_object(object), key, MAL_REFUSED_DEFINE);
     }
 }
 
@@ -11985,7 +11977,7 @@ static void mal_vm_define_property_key(MalVm *vm, MalValue object_value, MalKey 
         flags == (MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE) &&
         mal_value_is_array_object(object_value)) {
         if (!mal_array_object_store(mal_value_to_array_object(object_value), key, value)) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot create array element");
+            mal_error_throw_refused(vm, object_value, key, MAL_REFUSED_DEFINE);
         }
         return;
     }
@@ -11994,9 +11986,7 @@ static void mal_vm_define_property_key(MalVm *vm, MalValue object_value, MalKey 
         MalModuleNamespaceObject *ns =
             mal_value_to_module_namespace_object(object_value);
         if (!mal_module_namespace_ensure_for_key(vm, ns, key)) return;
-        mal_vm_throw_error(
-            vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            "Cannot create property on module namespace object");
+        mal_error_throw_refused(vm, object_value, key, MAL_REFUSED_DEFINE);
         return;
     }
 
@@ -12010,7 +12000,7 @@ static void mal_vm_define_property_key(MalVm *vm, MalValue object_value, MalKey 
         };
         if (!mal_builtin_object_define_own_property_parsed(vm, object_value, key, &descriptor) &&
             vm->completion.kind != MAL_COMPLETION_THROW) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot define property");
+            mal_error_throw_refused(vm, object_value, key, MAL_REFUSED_DEFINE);
         }
         return;
     }
@@ -12020,7 +12010,7 @@ static void mal_vm_define_property_key(MalVm *vm, MalValue object_value, MalKey 
         // CreateDataPropertyOrThrow: a rejected define (e.g. a public class field
         // on a receiver a prior initializer froze) surfaces a TypeError. The op's
         // other callers target fresh extensible objects, which never reject.
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot create property on non-extensible object");
+        mal_error_throw_refused(vm, object_value, key, MAL_REFUSED_DEFINE);
         return;
     }
     // Array exotic [[DefineOwnProperty]]: defining an index at or past length

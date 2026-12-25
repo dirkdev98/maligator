@@ -1310,17 +1310,8 @@ static void mal_poc_throw_class_error(MalVm *vm, const MalPocDefinition *definit
     }
     MalString name;
     mal_poc_name_string(&name, definition);
-    usize length;
-    byte *text = mal_string_to_utf8(&name, &length);
-    if (text == nullptr) {
-        mal_vm_throw_allocation_error(vm);
-        return;
-    }
-    char message[384];
-    snprintf(message, sizeof message, "Class constructor %.*s cannot be invoked without 'new'",
-        (int) (length < 300 ? length : 300), (const char *) text);
-    free(text);
-    mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) message);
+    MalValue printed = mal_value_from_string(&name);
+    mal_error_throw_type_words(vm, "Class constructor %1 cannot be invoked without 'new'", printed, printed);
 }
 
 __attribute__((cold, noinline)) static MalValue mal_poc_throw_class_call(
@@ -1679,11 +1670,15 @@ static MalTableEntry *mal_poc_note_global_data(
     return row;
 }
 
+/* Throws a ReferenceError whose words print the name. */
+__attribute__((cold, noinline)) static void mal_poc_throw_name(MalVm *vm, const MalPocName *name, const char *words) {
+    MalValue key = 0;
+    if (mal_poc_name_key(vm, name, &key) == 0) return;
+    mal_error_throw_words(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE, words, key, key);
+}
+
 static void mal_poc_throw_not_defined(MalVm *vm, const MalPocName *name) {
-    char message[256];
-    snprintf(message, sizeof message, "%.*s is not defined", (int) name->length,
-        (const char *) name + name->offset);
-    mal_vm_throw_error(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE, (const byte *) message);
+    mal_poc_throw_name(vm, name, "%1 is not defined");
 }
 
 
@@ -2510,14 +2505,6 @@ static byte *mal_poc_utf8(MalVm *vm, MalValue value, usize *length) {
     return utf8;
 }
 
-static void mal_poc_named_type_error(MalVm *vm, MalValue name, const char *reason) {
-    if (!mal_value_is_string(name)) abort();
-    MalTextBuffer text = {.heap = &vm->heap};
-    mal_text_buffer_append_string(&text, mal_value_to_string(name));
-    mal_text_buffer_append_ascii(&text, reason);
-    mal_error_throw_type(vm, &text);
-}
-
 static void mal_poc_not_iterable(MalVm *vm, MalValue iterable, MalValue name) {
     if (mal_value_is_undefined(name)) {
         mal_error_throw_not_iterable(vm, iterable);
@@ -2729,42 +2716,17 @@ static void mal_poc_array_spread(MalVm *vm, MalValue array, MalValue iterable, M
  */
 static void mal_poc_require_destructurable(MalVm *vm, MalValue value, MalValue name, MalValue text) {
     if (!mal_value_is_null(value) && !mal_value_is_undefined(value)) return;
-    const char *kind = mal_value_is_null(value) ? "null" : "undefined";
-    usize name_length = 0;
-    usize text_length = strlen(kind);
-    byte *name_utf8 = nullptr;
-    byte *text_utf8 = nullptr;
-    if (mal_value_is_string(name) && (name_utf8 = mal_poc_utf8(vm, name, &name_length)) == nullptr) return;
-    if (mal_value_is_string(text) && (text_utf8 = mal_poc_utf8(vm, text, &text_length)) == nullptr) {
-        free(name_utf8);
-        return;
-    }
-    const char *shown = text_utf8 != nullptr ? (const char *) text_utf8 : kind;
-    int shown_length = (int) (text_length < 200 ? text_length : 200);
-    char message[640];
-    if (name_utf8 != nullptr)
-        snprintf(message, sizeof message, "Cannot destructure property '%.*s' of '%.*s' as it is %s.",
-            (int) (name_length < 200 ? name_length : 200), (const char *) name_utf8, shown_length, shown, kind);
-    else
-        snprintf(message, sizeof message, "Cannot destructure '%.*s' as it is %s.", shown_length, shown, kind);
-    free(name_utf8);
-    free(text_utf8);
-    mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) message);
-}
-
-static void mal_poc_throw_uninitialized_name(MalVm *vm, const byte *name, usize length) {
-    char message[320];
-    snprintf(message, sizeof message, "Cannot access '%.*s' before initialization",
-        (int) (length < 256 ? length : 256), (const char *) name);
-    mal_vm_throw_error(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE, (const byte *) message);
+    bool null = mal_value_is_null(value);
+    if (!mal_value_is_string(text)) text = value;
+    mal_error_throw_type_words(vm, mal_value_is_string(name)
+        ? null ? "Cannot destructure property '%1' of '%2' as it is null."
+            : "Cannot destructure property '%1' of '%2' as it is undefined."
+        : null ? "Cannot destructure '%2' as it is null." : "Cannot destructure '%2' as it is undefined.",
+        name, text);
 }
 
 void mal_poc_throw_uninitialized(MalVm *vm, MalValue name) {
-    usize length = 0;
-    byte *utf8 = mal_poc_utf8(vm, name, &length);
-    if (utf8 == nullptr) return;
-    mal_poc_throw_uninitialized_name(vm, utf8, length);
-    free(utf8);
+    mal_error_throw_words(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE, "Cannot access '%1' before initialization", name, name);
 }
 
 MalValue mal_poc_module_read(MalVm *vm, const MalPocDefinition *row, const MalPocName *name, int32_t slot) {
@@ -2775,7 +2737,7 @@ MalValue mal_poc_module_read(MalVm *vm, const MalPocDefinition *row, const MalPo
     MalHeapHeader *owner;
     MalValue value = mal_poc_function_state(vm, &index, &owner)->module_cells[index][slot];
     if (value != MAL_VALUE_EMPTY) return value;
-    if (!var) mal_poc_throw_uninitialized_name(vm, (const byte *) name + name->offset, (usize) name->length);
+    if (!var) mal_poc_throw_name(vm, name, "Cannot access '%1' before initialization");
     return MAL_VALUE_UNDEFINED;
 }
 
@@ -2821,27 +2783,9 @@ static MalValue mal_poc_require_this(MalVm *vm, MalValue receiver) {
 }
 
 static void mal_poc_bad_class_heritage(MalVm *vm, MalValue value, bool prototype) {
-    const char *description = "#<Object>";
-    int shown_length = 300;
-    byte *bytes = nullptr;
-    if (mal_value_is_array_object(value)) description = "[object Array]";
-    else if (!mal_value_is_object(value)) {
-        MalString *string = mal_ops_to_string(&vm->heap, value);
-        if (string != nullptr) {
-            usize length;
-            bytes = mal_string_to_utf8(string, &length);
-            if (bytes != nullptr) {
-                description = (const char *) bytes;
-                shown_length = (int) (length < 300 ? length : 300);
-            }
-        }
-    }
-    char message[384];
-    snprintf(message, sizeof message, prototype
-        ? "Class extends value does not have valid prototype property %.*s"
-        : "Class extends value %.*s is not a constructor or null", shown_length, description);
-    free(bytes);
-    mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) message);
+    mal_error_throw_type_words(vm, prototype
+        ? "Class extends value does not have valid prototype property %1"
+        : "Class extends value %1 is not a constructor or null", value, value);
 }
 
 static MalEnv *mal_poc_context(MalValue value) {
@@ -5150,12 +5094,9 @@ static MalValue mal_poc_load_private(MalVm *vm, MalValue object, MalValue key, b
         mal_error_throw_nullish(vm, object, name, write);
         return MAL_VALUE_UNDEFINED;
     }
-    MalTextBuffer text = {.heap = &vm->heap};
-    mal_text_buffer_append_ascii(&text, write ? "Cannot write private member " : "Cannot read private member ");
-    if (mal_value_is_string(name)) mal_text_buffer_append_string(&text, mal_value_to_string(name));
-    mal_text_buffer_append_ascii(&text, write ? " to" : " from");
-    mal_text_buffer_append_ascii(&text, " an object whose class did not declare it");
-    mal_error_throw_type(vm, &text);
+    mal_error_throw_type_words(vm, write
+        ? "Cannot write private member %1 to an object whose class did not declare it"
+        : "Cannot read private member %1 from an object whose class did not declare it", name, name);
     return MAL_VALUE_UNDEFINED;
 }
 
@@ -5188,7 +5129,7 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
     case MAL_POC_RUNTIME_CONSTRUCT_SPREAD:
         if (count < 2 || (function == MAL_POC_RUNTIME_CONSTRUCT_SPREAD && count != 3)) abort();
         if (!mal_vm_is_constructor(vm, operands[0])) {
-            mal_poc_named_type_error(vm, operands[1], " is not a constructor");
+            mal_error_throw_type_words(vm, "%1 is not a constructor", operands[1], operands[1]);
             return MAL_VALUE_UNDEFINED;
         }
         if (function == MAL_POC_RUNTIME_CONSTRUCT_SPREAD)
@@ -5225,7 +5166,7 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
     case MAL_POC_RUNTIME_CALL_SPREAD: {
         if (count != 4) abort();
         if (!mal_value_is_callable(operands[0])) {
-            mal_poc_named_type_error(vm, operands[3], " is not a function");
+            mal_error_throw_type_words(vm, "%1 is not a function", operands[3], operands[3]);
             return MAL_VALUE_UNDEFINED;
         }
         const MalPocDefinition *definition = mal_poc_callee_definition(vm, operands[0]);
@@ -5413,14 +5354,7 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         if (count != 3 || !mal_value_is_string(operands[2])) abort();
         (void) mal_poc_load_private(vm, operands[0], operands[1], true);
         if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
-        usize length;
-        byte *name = mal_poc_utf8(vm, operands[2], &length);
-        if (name == nullptr) return MAL_VALUE_UNDEFINED;
-        char message[384];
-        snprintf(message, sizeof message, "Private method '%.*s' is not writable",
-            (int) (length < 300 ? length : 300), (const char *) name);
-        free(name);
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) message);
+        mal_error_throw_type_words(vm, "Private method '%1' is not writable", operands[2], operands[2]);
         return MAL_VALUE_UNDEFINED;
     }
     case MAL_POC_RUNTIME_PUBLISH_SOURCE_BUILTIN: {
@@ -5706,14 +5640,8 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
             mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid private accessor name");
             return MAL_VALUE_UNDEFINED;
         }
-        usize length;
-        byte *text = mal_poc_utf8(vm, name, &length);
-        if (text == nullptr) return MAL_VALUE_UNDEFINED;
-        char message[384];
-        snprintf(message, sizeof message, "'%.*s' was defined without a %s",
-            (int) (length < 300 ? length : 300), (const char *) text, setter ? "setter" : "getter");
-        free(text);
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) message);
+        mal_error_throw_type_words(vm,
+            setter ? "'%1' was defined without a setter" : "'%1' was defined without a getter", name, name);
         return MAL_VALUE_UNDEFINED;
     }
     case MAL_POC_RUNTIME_ASYNC_START:

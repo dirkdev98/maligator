@@ -736,7 +736,18 @@ MalArrayObject *mal_intrinsic_new_dense_pair(
  * Allocate an error backed by the given error prototype slot with the message
  * set as an own property, and set it as the VM's throw completion.
  */
-void mal_vm_throw_error(MalVm *vm, MalIntrinsic prototype_slot, const byte *message);
+void mal_vm_throw_error_of(MalVm *vm, MalIntrinsic prototype_slot, const byte *message);
+void mal_vm_throw_type_error(MalVm *vm, const byte *message);
+
+/* TypeErrors are most of the throws, so their own entry keeps an argument out of each. */
+static inline __attribute__((always_inline)) void mal_vm_throw_error(
+    MalVm *vm, MalIntrinsic prototype_slot, const byte *message
+) {
+    if (__builtin_constant_p(prototype_slot) && prototype_slot == MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE)
+        mal_vm_throw_type_error(vm, message);
+    else mal_vm_throw_error_of(vm, prototype_slot, message);
+}
+
 
 /**
  * mal_vm_throw_error with an arbitrary value as the message.

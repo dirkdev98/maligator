@@ -260,7 +260,7 @@ static void mal_builtin_array_store_index(MalArrayObject *array, u32 index, MalV
  */
 static bool mal_builtin_array_set_or_throw(MalVm *vm, MalValue receiver, MalKey key, MalValue value) {
     if (!mal_value_is_object(receiver)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot create property on a primitive");
+        mal_error_throw_refused(vm, receiver, key, MAL_REFUSED_SET);
         return false;
     }
 
@@ -274,7 +274,7 @@ static bool mal_builtin_array_set_or_throw(MalVm *vm, MalValue receiver, MalKey 
         return false;
     }
     if (!stored) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot assign to read only property");
+        mal_error_throw_refused(vm, receiver, key, MAL_REFUSED_SET);
         return false;
     }
     return true;
@@ -288,14 +288,8 @@ static bool mal_builtin_array_delete_or_throw(MalVm *vm, MalValue receiver, MalK
         return true;
     }
     bool deleted = mal_vm_delete_property(vm, receiver, key);
-    if (vm->completion.kind == MAL_COMPLETION_THROW) {
-        return false;
-    }
-    if (!deleted) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot delete property");
-        return false;
-    }
-    return true;
+    if (!deleted) mal_error_throw_refused(vm, receiver, key, MAL_REFUSED_DELETE);
+    return vm->completion.kind != MAL_COMPLETION_THROW;
 }
 
 static bool mal_builtin_array_set_index_or_throw(MalVm *vm, MalValue receiver, f64 index, MalValue value) {
@@ -865,10 +859,9 @@ static bool mal_builtin_array_from_map(
  */
 static bool mal_builtin_array_from_set_length(MalVm *vm, MalValue a, f64 length) {
     MalValue len_val = mal_ops_number_value(length);
-    if (!mal_vm_set_property(vm, a, mal_intrinsic_string_key(vm, "length"), len_val, a)) {
-        if (vm->completion.kind != MAL_COMPLETION_THROW) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot set array length");
-        }
+    MalKey key = mal_intrinsic_string_key(vm, "length");
+    if (!mal_vm_set_property(vm, a, key, len_val, a)) {
+        mal_error_throw_refused(vm, a, key, MAL_REFUSED_SET);
         return false;
     }
     return true;
@@ -908,7 +901,7 @@ static MalValue mal_builtin_array_from(MalVm *vm, MalValue this_value, const Mal
     MalValue this_arg = arg_count >= 3 ? args[2] : mal_value_new_undefined();
 
     if (!mal_value_is_undefined(map_fn) && !mal_value_is_callable(map_fn)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Array.from mapper is not a function");
+        mal_error_throw_not_callable(vm, map_fn);
         return mal_value_new_undefined();
     }
 
@@ -4419,7 +4412,7 @@ static bool mal_builtin_array_comparator_arg(MalVm *vm, const MalValue *args, i3
         return true;
     }
 
-    mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "The comparison function must be either a function or undefined");
+    mal_error_throw_comparator(vm, *comparator_out);
     return false;
 }
 
@@ -5693,7 +5686,7 @@ static MalValue mal_builtin_array_from_async(MalVm *vm, MalValue this_value, con
     bool mapping = false;
     if (!mal_value_is_undefined(mapfn)) {
         if (!mal_value_is_callable(mapfn)) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Array.fromAsync mapper is not a function");
+            mal_error_throw_not_callable(vm, mapfn);
             mal_from_async_call1(vm, reject, vm->completion.value);
             goto done;
         }

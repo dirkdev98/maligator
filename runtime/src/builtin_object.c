@@ -498,12 +498,12 @@ bool mal_builtin_object_define_own_property_parsed(
 /**
  * Object.defineProperty / .defineProperties / .create define path: like
  * mal_builtin_object_try_define but a plain rejection (rather than a
- * ToPropertyDescriptor throw) raises the "Cannot redefine property" TypeError.
+ * ToPropertyDescriptor throw) raises a TypeError.
  */
 static void mal_builtin_object_define_from_value(MalVm *vm, MalObject *target, MalKey key, MalValue descriptor_value) {
     if (mal_builtin_object_try_define(vm, target, key, descriptor_value) == MAL_DEFINE_OWN_REJECTED &&
         vm->completion.kind != MAL_COMPLETION_THROW) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot redefine property");
+        mal_error_throw_refused(vm, mal_value_from_object(target), key, MAL_REFUSED_DEFINE);
     }
 }
 
@@ -513,10 +513,7 @@ static bool mal_builtin_object_define_value(
     if (mal_value_is_proxy_object(target)) {
         bool ok = mal_proxy_traps.define_own_property(
             vm, mal_value_to_proxy_object(target), key, descriptor);
-        if (!ok && vm->completion.kind != MAL_COMPLETION_THROW) {
-            mal_vm_throw_error(
-                vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot redefine property");
-        }
+        if (!ok) mal_error_throw_refused(vm, target, key, MAL_REFUSED_DEFINE);
         return ok;
     }
     mal_builtin_object_define_from_value(
@@ -658,19 +655,7 @@ static MalValue mal_builtin_object_define_property(MalVm *vm, MalValue this_valu
         return args[0];
     }
 
-    if (mal_value_is_proxy_object(args[0])) {
-        bool ok = mal_proxy_traps.define_own_property(vm, mal_value_to_proxy_object(args[0]), key, mal_builtin_object_arg(args, arg_count, 2));
-        if (vm->completion.kind == MAL_COMPLETION_THROW) {
-            return mal_value_new_undefined();
-        }
-        if (!ok) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot redefine property");
-            return mal_value_new_undefined();
-        }
-        return args[0];
-    }
-
-    mal_builtin_object_define_from_value(vm, mal_value_to_object(args[0]), key, mal_builtin_object_arg(args, arg_count, 2));
+    mal_builtin_object_define_value(vm, args[0], key, mal_builtin_object_arg(args, arg_count, 2));
     return args[0];
 }
 
@@ -1606,9 +1591,7 @@ static bool mal_builtin_object_assign_store(
     bool stored = mal_vm_set_property(vm, target, key, value, target);
     mal_gc_unroot(&value_span);
     if (!stored) {
-        if (vm->completion.kind != MAL_COMPLETION_THROW) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot assign to read only property");
-        }
+        mal_error_throw_refused(vm, target, key, MAL_REFUSED_SET);
         return false;
     }
     return true;
@@ -2670,7 +2653,7 @@ static MalValue mal_builtin_object_from_entries(MalVm *vm, MalValue this_value, 
 
         if (!borrowed_pair) {
             if (!mal_value_is_object(roots[1])) {
-                mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Iterator value is not an entry object");
+                mal_error_throw_type_words(vm, "Iterator value %1 is not an entry object", roots[1], roots[1]);
                 mal_vm_iterator_close(vm, &record);
                 goto done;
             }
@@ -3014,7 +2997,7 @@ static MalValue mal_builtin_object_prototype_define_accessor(MalVm *vm, MalValue
     }
 
     if (mal_object_define_own(object, key, &desc) == MAL_DEFINE_OWN_REJECTED) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot redefine property");
+        mal_error_throw_refused(vm, mal_value_from_object(object), key, MAL_REFUSED_DEFINE);
     }
 
     return mal_value_new_undefined();

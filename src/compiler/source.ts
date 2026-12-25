@@ -1,5 +1,5 @@
 import { isParseError, parseModule, parseScript } from "meriyah";
-import type { ESTree } from "meriyah";
+import type { ESTree, ParseError } from "meriyah";
 import type { EvalPolicy } from "../build-config-values.ts";
 import { ffiExportSymbol, ffiModuleName } from "../ffi/module-contract.ts";
 import { publicPlatformModuleIds } from "../platform/catalog.ts";
@@ -841,7 +841,7 @@ export function analyzeModule(
 					line: error.loc.start.line,
 					column: error.loc.start.column + 1,
 					earlyError: { phase: "parse", name: "SyntaxError" },
-					message: `${options.commonJS ? "unsupported CommonJS module syntax" : "syntax error"}: ${nodeSyntaxMessage(error.description)}`,
+					message: `${options.commonJS ? "unsupported CommonJS module syntax" : "syntax error"}: ${nodeSyntaxMessage(error, text)}`,
 				},
 			]);
 		}
@@ -3143,8 +3143,22 @@ function stripTypes(id: string, text: string): string {
 	}
 }
 
-/** Meriyah's early-error descriptions in the words V8 uses, where they differ. */
-function nodeSyntaxMessage(description: string): string {
+/** Meriyah's description of an early error in `text` in the words V8 uses, where they differ. */
+export function nodeSyntaxMessage(
+	{ description, start, end }: ParseError,
+	text: string,
+): string {
+	if (description === "Unterminated regular expression") {
+		// Meriyah also says this of a complete literal that the host's `RegExp` refuses,
+		// whose own words have the reason.
+		const [, pattern, flags] = /^\/(.*)\/(\w*)$/s.exec(text.slice(start, end)) ?? [];
+		if (pattern === undefined) return "Invalid regular expression: missing /";
+		try {
+			new RegExp(pattern, flags);
+		} catch (error) {
+			return (error as Error).message;
+		}
+	}
 	const redeclared =
 		/^Duplicate binding '(.*)'$/.exec(description) ??
 		/^'(.*)' shadowed a catch clause binding$/.exec(description) ??

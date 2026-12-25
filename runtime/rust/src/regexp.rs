@@ -2551,7 +2551,7 @@ struct CompiledPatternParts {
 /// Every evaluation of a regex literal constructs a new RegExp; the engine
 /// program and the allocation-free plan depend only on the pattern and
 /// semantic flags, so both are shared through the cache.
-fn compile_pattern(units: &[u16], flags: u32) -> Option<CompiledPatternParts> {
+fn compile_pattern(units: &[u16], flags: u32) -> Result<CompiledPatternParts, regress::Error> {
     let semantic_flags = flags & COMPILE_FLAGS;
     let cached = PATTERN_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
@@ -2567,7 +2567,7 @@ fn compile_pattern(units: &[u16], flags: u32) -> Option<CompiledPatternParts> {
     let regress = regress_flags(semantic_flags);
     let unicode_mode = regress.unicode || regress.unicode_sets;
     if let Some((re, fast)) = cached {
-        return Some(CompiledPatternParts {
+        return Ok(CompiledPatternParts {
             re,
             fast,
             unicode_mode,
@@ -2575,7 +2575,7 @@ fn compile_pattern(units: &[u16], flags: u32) -> Option<CompiledPatternParts> {
     }
 
     let characters = pattern_characters(units, unicode_mode);
-    let re = Arc::new(Regex::from_unicode(characters.into_iter(), regress).ok()?);
+    let re = Arc::new(Regex::from_unicode(characters.into_iter(), regress)?);
     let fast = compile_fast_pattern(units, semantic_flags).map(Arc::new);
     PATTERN_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
@@ -2589,7 +2589,7 @@ fn compile_pattern(units: &[u16], flags: u32) -> Option<CompiledPatternParts> {
         });
         cache.truncate(PATTERN_CACHE_CAPACITY);
     });
-    Some(CompiledPatternParts {
+    Ok(CompiledPatternParts {
         re,
         fast,
         unicode_mode,
@@ -2598,19 +2598,22 @@ fn compile_pattern(units: &[u16], flags: u32) -> Option<CompiledPatternParts> {
 
 /// Compile a pattern (UTF-16) with the given flag bitmask. Returns an opaque,
 /// leaked handle (a boxed `CompiledPattern`), or NULL if the pattern is invalid
-/// — the C side maps NULL to a SyntaxError. The caller owns one reference.
+/// — the C side maps NULL to a SyntaxError with the NUL-terminated `reason`, which has
+/// room for `reason_size` bytes. The caller owns one reference.
 #[no_mangle]
 pub unsafe extern "C" fn mal_regexp_compile(
     pattern: *const u16,
     pattern_len: usize,
     flags: u32,
+    reason: *mut u8,
+    reason_size: usize,
 ) -> *mut core::ffi::c_void {
     // Keep raw code units here: compile_pattern deliberately preserves lone
     // surrogates as their numeric values instead of replacing them.
     let units = unsafe { nullable_u16_slice(pattern, pattern_len) };
 
     match compile_pattern(units, flags) {
-        Some(CompiledPatternParts {
+        Ok(CompiledPatternParts {
             re,
             fast,
             unicode_mode,
@@ -2624,7 +2627,16 @@ pub unsafe extern "C" fn mal_regexp_compile(
             ));
             Box::into_raw(boxed) as *mut core::ffi::c_void
         }
-        None => core::ptr::null_mut(),
+        Err(error) => {
+            if reason_size != 0 {
+                let length = error.text.len().min(reason_size - 1);
+                unsafe {
+                    core::ptr::copy_nonoverlapping(error.text.as_ptr(), reason, length);
+                    reason.add(length).write(0);
+                }
+            }
+            core::ptr::null_mut()
+        }
     }
 }
 
@@ -3860,7 +3872,7 @@ mod tests {
     }
 
     unsafe fn handle(pattern: &[u16], flags: u32) -> *mut core::ffi::c_void {
-        unsafe { mal_regexp_compile(pattern.as_ptr(), pattern.len(), flags) }
+        unsafe { mal_regexp_compile(pattern.as_ptr(), pattern.len(), flags, core::ptr::null_mut(), 0) }
     }
 
     #[test]
@@ -5293,8 +5305,8 @@ mod tests {
         clear_cache();
         let pattern = utf16("(");
 
-        assert!(compile_pattern(&pattern, 0).is_none());
-        assert!(compile_pattern(&pattern, 0).is_none());
+        assert!(compile_pattern(&pattern, 0).is_err());
+        assert!(compile_pattern(&pattern, 0).is_err());
         assert_eq!(cache_len(), 0);
     }
 
@@ -5306,7 +5318,7 @@ mod tests {
 
         for index in 1..=PATTERN_CACHE_CAPACITY {
             let pattern = utf16(&format!("pattern-{index}"));
-            assert!(compile_pattern(&pattern, 0).is_some());
+            assert!(compile_pattern(&pattern, 0).is_ok());
         }
         assert_eq!(cache_len(), PATTERN_CACHE_CAPACITY);
 

@@ -27,7 +27,7 @@ const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-type-error-messages-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 describe.each(["compiled", "interpreted"] as const)(
-	"a TypeError of %s code, as in Node,",
+	"an error of %s code, as in Node,",
 	(backend) => {
 		let messages: typeof reference;
 		beforeAll(() => {
@@ -45,7 +45,7 @@ describe.each(["compiled", "interpreted"] as const)(
 	},
 );
 
-it("gives code compiled at run time the same TypeErrors", () => {
+it("gives code compiled at run time the same errors", () => {
 	const entry = path.join(outDir, "runtime.mjs");
 	const source = `"use strict"; ${readFileSync(fixture, "utf8")}`;
 	writeFileSync(entry, `(0, eval)(${JSON.stringify(source)});\n`);
@@ -56,4 +56,24 @@ it("gives code compiled at run time the same TypeErrors", () => {
 		evalEnabled: true,
 	});
 	expect(messagesOf(binary)).toEqual(reference);
+}, 1_200_000);
+
+it("says what is wrong with a pattern literal of code compiled at run time", () => {
+	const entry = path.join(outDir, "literals.mjs");
+	writeFileSync(
+		entry,
+		`const compile = [(0, eval), Function];
+		const literals = ["/(/", "/a**/g", "/[b-a]/", "/\\\\p{Foo}/u", "/a"];
+		const messages = literals.flatMap((literal) => compile.map((run) => {
+			try { return run(literal); } catch (error) { return String(error); }
+		}));
+		console.log(JSON.stringify({ messages }));`,
+	);
+	const binary = buildNativeBinary({
+		fixture: entry,
+		name: "pattern-literals",
+		outDir,
+		evalEnabled: true,
+	});
+	expect(messagesOf(binary)).toEqual(JSON.parse(nodeReferenceOutput([entry])));
 }, 1_200_000);

@@ -49,9 +49,10 @@ uint32_t mal_regexp_abi_version(void);
 #define MAL_REGEXP_EXEC_LATIN1      (1u << 5)
 
 /* Compile `pattern` (UTF-16) with `flags`. Returns an opaque handle the caller
- * owns one reference to, or NULL when the pattern is invalid (the C side throws
- * SyntaxError). */
-void *mal_regexp_compile(const uint16_t *pattern, size_t pattern_len, uint32_t flags);
+ * owns one reference to, or NULL when the pattern is invalid: the C side throws a
+ * SyntaxError with the terminated `reason`, cut off at `reason_size` bytes. */
+void *mal_regexp_compile(const uint16_t *pattern, size_t pattern_len, uint32_t flags,
+    char *reason, size_t reason_size);
 
 /* Add an owner to a live handle and return it; NULL returns NULL. Owners share
  * the last-match state, which every exec consumer reads before the next exec. */
