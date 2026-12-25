@@ -8,21 +8,24 @@
 
 extern crate alloc;
 
+mod currency_names;
 mod date_patterns;
+mod decimal_symbols;
 mod digits;
+mod display_names;
 #[path = "../../rust/src/intl_data_markers.rs"]
 mod intl_data_markers;
-mod number_symbols;
+mod number_patterns;
 mod source;
 mod units;
 
 use icu_datetime::provider::names::DatetimeNamesMonthGregorianV1;
-use icu_locale::{LanguageIdentifier, LocaleExpander, LocaleFallbacker};
+use icu_locale::{LanguageIdentifier, LocaleExpander};
 use icu_provider::export::{DataExporter, FlushMetadata};
 use icu_provider::prelude::*;
 use icu_provider_blob::export::BlobExporter;
 use icu_segmenter::provider::{SegmenterDictionaryAutoV2, SegmenterLstmAutoV1};
-use source::{locale, Source};
+use source::{locale, FALLBACKER, Source};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::path::Path;
@@ -82,7 +85,7 @@ fn chain_languages(tags: &[&str]) -> BTreeSet<String> {
     let mut languages = BTreeSet::new();
     for tag in tags {
         let mut chain =
-            LocaleFallbacker::new().for_config(Default::default()).fallback_for(locale(tag));
+            FALLBACKER.for_config(Default::default()).fallback_for(locale(tag));
         while !chain.get().is_unknown() {
             languages.insert(chain.get().language.to_string());
             chain.step();

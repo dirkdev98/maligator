@@ -1,17 +1,21 @@
 use crate::intl::parse_locale;
 use crate::intl_data::{service, Linked};
+use crate::intl_data_markers::NumberPatternsV1;
+use crate::intl_notation::{plural_operands, Notation, COMPACT};
 use crate::intl_rounding::NumberRounding;
-use alloc::boxed::Box;
+use alloc::{boxed::Box, format, vec::Vec};
 use fixed_decimal::Decimal;
 use icu_plurals::{PluralCategory, PluralRuleType, PluralRules};
+use icu_provider::prelude::*;
 
 #[path = "intl_plural_ranges.rs"]
-mod ranges;
+pub(crate) mod ranges;
 
 struct PluralPlan {
     rules: PluralRules,
     ranges: &'static [u8; 36],
     rounding: NumberRounding,
+    notation: Notation,
 }
 
 #[no_mangle]
@@ -19,6 +23,8 @@ pub unsafe extern "C" fn mal_i18n_plural_rules_new(
     locale_ptr: *const u8,
     locale_len: usize,
     ordinal: i32,
+    notation: i32,
+    compact_display: i32,
     min_integer: i32,
     min_fraction: i32,
     max_fraction: i32,
@@ -54,11 +60,27 @@ pub unsafe extern "C" fn mal_i18n_plural_rules_new(
     ) else {
         return core::ptr::null_mut();
     };
+    let records = if notation == COMPACT {
+        let system = DataMarkerAttributes::from_str_or_panic("latn");
+        let locale = NumberPatternsV1::make_locale((&locale).into());
+        let Ok(records) = provider.load_chain::<NumberPatternsV1>(system, locale) else {
+            return core::ptr::null_mut();
+        };
+        records
+    } else {
+        Vec::new()
+    };
+    let style = if compact_display == 1 { "long" } else { "short" };
+    let notation = Notation::new(notation, |magnitude| {
+        let key = format!("{style}/{magnitude}/other");
+        records.iter().find_map(|records| records.get().get(&key))
+    });
     let ranges = ranges::for_language(locale.id.language.as_str());
     Box::into_raw(Box::new(PluralPlan {
         rules,
         ranges,
         rounding,
+        notation,
     }))
     .cast()
 }
@@ -67,19 +89,30 @@ pub unsafe extern "C" fn mal_i18n_plural_rules_new(
 pub struct NumericOperand {
     text: *const u8,
     length: usize,
-    kind: i32,
-    radix: u32,
+    pub(crate) kind: i32,
+    pub(crate) radix: u32,
+}
+
+impl NumericOperand {
+    /// # Safety
+    /// The text outlives the result.
+    pub(crate) unsafe fn token(&self) -> &[u8] {
+        unsafe { crate::ffi::nullable_slice(self.text, self.length) }
+    }
 }
 
 impl PluralPlan {
-    unsafe fn operand(&self, input: &NumericOperand) -> Result<Decimal, i32> {
-        let bytes = unsafe { crate::ffi::nullable_slice(input.text, input.length) };
-        self.rounding.operand(bytes, input.kind, input.radix, false, |_| 0).map(|(value, _, _)| value)
+    /// The number as it would be formatted, and the exponent that it leaves out.
+    unsafe fn operand(&self, input: &NumericOperand) -> Result<(Decimal, i16), i32> {
+        let exponent = |magnitude| self.notation.exponent(magnitude);
+        self.rounding
+            .operand(unsafe { input.token() }, input.kind, input.radix, false, exponent)
+            .map(|(value, _, exponent)| (value, exponent))
     }
 
-    fn category(&self, input: &Result<Decimal, i32>) -> PluralCategory {
-        input.as_ref().map_or(PluralCategory::Other, |decimal| {
-            self.rules.category_for(decimal)
+    fn category(&self, input: &Result<(Decimal, i16), i32>) -> PluralCategory {
+        input.as_ref().map_or(PluralCategory::Other, |(value, exponent)| {
+            self.rules.category_for(plural_operands(value, *exponent))
         })
     }
 }
@@ -101,7 +134,7 @@ pub unsafe extern "C" fn mal_i18n_plural_category(
         return -1;
     }
     // FormatNumericToString returns unsigned digits after applying signed rounding.
-    if matches!((&x, &y), (Ok(a), Ok(b)) if a.absolute == b.absolute)
+    if matches!((&x, &y), (Ok(a), Ok(b)) if a.0.absolute == b.0.absolute && a.1 == b.1)
         || matches!((&x, &y), (Err(a), Err(b)) if a == b)
     {
         return xp as i32;

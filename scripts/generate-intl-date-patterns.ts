@@ -1,19 +1,16 @@
-import { createHash } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { CLDR_RELEASE, CldrSource, RecordTable } from "./cldr-records.ts";
 
 // ICU4X's date patterns are precomputed for a few semantic skeletons and leave out what
 // ECMA-402 lets a program ask for: numeric widths, a name next to a number, two-digit
 // years, fractions of a second and the parts that both ends of a range share. Its names
-// leave out the parts of the day, such as "in the morning". This
-// release is the one Node.js 26 formats with, so that the patterns equal Node's. ICU4X's
-// names and symbols come from a later one.
-const release = "48.2.0";
+// leave out the parts of the day, such as "in the morning".
 const digest = "01a337fcc710a7d3a83bbc7b569d8db94ec5ab5d5f25349481481df9723d1752";
 const [directory, root, output] = process.argv.slice(2);
 if (directory === undefined || root === undefined || output === undefined) {
 	throw new Error(
-		"Usage: node scripts/generate-intl-date-patterns.ts <extracted cldr-48.2.0-json-full.zip> <common/main/root.xml of release-48-2> <runtime/intl-data/src/date_patterns.rs>",
+		`Usage: node scripts/generate-intl-date-patterns.ts <extracted cldr-${CLDR_RELEASE}-json-full.zip> <common/main/root.xml of release-48-2> <runtime/intl-data/src/date_patterns.rs>`,
 	);
 }
 
@@ -94,33 +91,10 @@ interface Calendar {
 	};
 }
 
-const sources = createHash("sha256");
-function read(...path: ReadonlyArray<string>): unknown {
-	const bytes = readFileSync(join(directory!, ...path));
-	sources.update(`${path.join("/")}\0${bytes.length}\0`).update(bytes);
-	return JSON.parse(bytes.toString("utf8"));
-}
-
-const parents = (
-	read("cldr-core", "supplemental", "parentLocales.json") as {
-		supplemental: { parentLocales: { parentLocale: Record<string, string> } };
-	}
-).supplemental.parentLocales.parentLocale;
-const { likelySubtags } = (
-	read("cldr-core", "supplemental", "likelySubtags.json") as {
-		supplemental: { likelySubtags: Record<string, string> };
-	}
-).supplemental;
-const { dayPeriodRuleSet } = (
-	read("cldr-core", "supplemental", "dayPeriods.json") as {
-		supplemental: {
-			dayPeriodRuleSet: Record<
-				string,
-				Record<string, { _at?: string; _from?: string; _before?: string }>
-			>;
-		};
-	}
-).supplemental;
+const source = new CldrSource(directory);
+const dayPeriodRuleSet = source.supplemental<
+	Record<string, Record<string, { _at?: string; _from?: string; _before?: string }>>
+>("dayPeriodRuleSet", "dayPeriods");
 /**
  * The part of the day of each hour, and then `noon` where that is a part of its own. ICU
  * doesn't write `midnight`, which can be the start of a day as well as its end.
@@ -153,27 +127,6 @@ function dayPeriodRules(locale: string): string | undefined {
 	if (hours.includes(undefined!)) throw new Error(`${locale} leaves out an hour`);
 	return hours.join("") + noon;
 }
-/** CLDR's `nonlikelyScript` rule: a language in another script than its own has no parent. */
-function hasOtherScript(locale: string): boolean {
-	const [language, script, ...rest] = locale.split("-");
-	return (
-		rest.length === 0 &&
-		script?.length === 4 &&
-		likelySubtags[language!]?.split("-")[1] !== script
-	);
-}
-function parent(locale: string): string | undefined {
-	if (locale === "und") return undefined;
-	const listed = parents[locale];
-	if (listed !== undefined) return listed;
-	if (!locale.includes("-") || hasOtherScript(locale)) return "und";
-	return locale.slice(0, locale.lastIndexOf("-"));
-}
-function ancestry(locale: string): Array<string> {
-	const above = parent(locale);
-	return above === undefined ? [locale] : [locale, ...ancestry(above)];
-}
-
 const letters = (pattern: string) =>
 	(pattern.replaceAll(/'[^']*'/g, "").match(/[A-Za-z]/g) ?? []).join("");
 /** Whether every field is one that the runtime writes, which leaves out weeks and quarters. */
@@ -223,14 +176,9 @@ function records(calendar: Calendar): Map<string, string> {
  * names of the fields (5), and which parts a day has (60) with their names by width.
  */
 function shared(locale: string, calendar: Calendar): Array<[string, string]> {
-	const { fields } = (
-		read("cldr-dates-full", "main", locale, "dateFields.json") as {
-			main: Record<
-				string,
-				{ dates: { fields: Record<string, { displayName?: string }> } }
-			>;
-		}
-	).main[locale]!.dates;
+	const { fields } = source.main<{
+		dates: { fields: Record<string, { displayName?: string }> };
+	}>("dates", locale, "dateFields").dates;
 	return [
 		...STYLES.map((style, index): [string, string] => [
 			`4${index}`,
@@ -259,58 +207,33 @@ function dayPeriodNames(locale: string, names: DayPeriods): Array<[string, strin
 	];
 }
 
-const locales = readdirSync(join(directory, "cldr-dates-full", "main"))
-	.filter((name) =>
+const locales = source.sortLocales(
+	readdirSync(join(directory, "cldr-dates-full", "main")).filter((name) =>
 		existsSync(join(directory, "cldr-dates-full", "main", name, "ca-gregorian.json")),
-	)
-	.sort((a, b) => ancestry(a).length - ancestry(b).length || (a < b ? -1 : 1));
-
-const rows: Array<
-	[calendar: string, locale: string, above: string, records: Map<string, string>]
-> = [];
-const stored = new Map<string, Map<string, string>>();
+	),
+);
+const table = new RecordTable(source);
 for (const [calendar, part, file] of CALENDARS)
 	for (const locale of locales) {
-		const data = (
-			read(`cldr-${part}-full`, "main", locale, `ca-${file}.json`) as {
-				main: Record<string, { dates: { calendars: Record<string, Calendar> } }>;
-			}
-		).main[locale]!.dates.calendars[file]!;
+		const data = source.main<{ dates: { calendars: Record<string, Calendar> } }>(
+			part,
+			locale,
+			`ca-${file}`,
+		).dates.calendars[file]!;
 		const full = records(data);
 		if (calendar === "gregory")
 			for (const [key, value] of shared(locale, data)) full.set(key, value);
-		// The runtime reads a calendar's records of the locale and its parents, and then the
-		// generic calendar's, and takes the first of each key.
-		const rest = ancestry(locale)
-			.slice(1)
-			.map((above) => `${calendar} ${above}`);
-		if (calendar !== "gregory" && calendar !== "generic")
-			rest.push(...ancestry(locale).map((above) => `generic ${above}`));
-		const inherited = new Map<string, string>();
-		for (const row of rest)
-			for (const [key, value] of stored.get(row) ?? [])
-				if (!inherited.has(key)) inherited.set(key, value);
-		const own = new Map<string, string>();
-		for (const [key, value] of full)
-			if ((inherited.get(key) ?? "") !== value) own.set(key, value);
-		// An empty pattern hides an inherited one that this locale doesn't have.
-		for (const [key, value] of inherited)
-			if (value !== "" && !full.has(key)) own.set(key, "");
-		if (own.size === 0) continue;
-		stored.set(`${calendar} ${locale}`, own);
-		const above = ancestry(locale)
-			.slice(1)
-			.find((candidate) => stored.has(`${calendar} ${candidate}`));
-		rows.push([calendar, locale, above ?? "", own]);
+		table.add(
+			calendar,
+			locale,
+			full,
+			calendar === "gregory" || calendar === "generic" ? [] : ["generic"],
+		);
 	}
 
 /** The ISO 8601 calendar, the same for every locale, which the JSON data leaves out. */
 function isoCalendar(): Calendar {
-	const bytes = readFileSync(root!);
-	sources.update(`root.xml\0${bytes.length}\0`).update(bytes);
-	const xml = /<calendar type="iso8601">(.*?)<\/calendar>/s.exec(
-		bytes.toString("utf8"),
-	)![1]!;
+	const xml = /<calendar type="iso8601">(.*?)<\/calendar>/s.exec(source.xml(root!))![1]!;
 	const each = (tag: string, attribute: string, text = xml) =>
 		[
 			...text.matchAll(new RegExp(`<${tag} ${attribute}="([^"]+)">(.*?)</${tag}>`, "gs")),
@@ -342,29 +265,9 @@ function isoCalendar(): Calendar {
 		},
 	};
 }
-rows.push(["iso8601", "und", "", records(isoCalendar())]);
+table.add("iso8601", "und", records(isoCalendar()));
 
-const actual = sources.digest("hex");
-if (actual !== digest) throw new Error(`CLDR source checksum mismatch: ${actual}`);
-
-const text = [
-	"// Generated by scripts/generate-intl-date-patterns.ts; do not edit.",
-	`// CLDR ${release}; sources SHA256 ${digest}.`,
-	"// Unicode-3.0; see runtime/vendor/cldr/LICENSE and THIRD_PARTY_NOTICES.md.",
-	"/// A calendar, a locale, the parent that its records leave out what they share with, and the records.",
-	"#[rustfmt::skip]",
-	"pub(super) static ROWS: &[(&str, &str, &str, &str)] = &[",
-	...rows.map(
-		([calendar, locale, above, own]) =>
-			`("${calendar}", "${locale}", "${above}", r"${[...own]
-				.sort(([a], [b]) => (a < b ? -1 : 1))
-				.map(([key, value]) => `${key}\t${value}`)
-				.join("\n")}"),`,
-	),
-	"];",
-	"",
-].join("\n");
+source.verify(digest);
+const text = table.source("scripts/generate-intl-date-patterns.ts", digest);
 writeFileSync(output, text);
-console.log(
-	JSON.stringify({ output, rows: rows.length, bytes: Buffer.byteLength(text) }),
-);
+console.log(JSON.stringify({ output, rows: table.size, bytes: Buffer.byteLength(text) }));

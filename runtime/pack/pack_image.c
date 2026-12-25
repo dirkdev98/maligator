@@ -92,6 +92,7 @@ static const MalHostInstall test262_installs[] = {
     {.installer = mal_host_install_intrinsic_date},
     {.installer = mal_host_install_temporal},
     {.installer = mal_host_install_intl},
+    {.installer = mal_host_install_intl_supported_values},
     {.installer = mal_host_install_intl_collator},
     {.installer = mal_host_install_intl_plural_rules},
     {.installer = mal_host_install_intl_number_format},

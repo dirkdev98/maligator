@@ -961,7 +961,6 @@ impl DateFormat {
                 }
             }
         }
-        sink.flush();
         Ok(())
     }
 

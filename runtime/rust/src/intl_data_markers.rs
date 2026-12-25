@@ -7,8 +7,8 @@
 use alloc::borrow::Cow;
 use zerovec::{VarZeroVec, ZeroVec};
 
-/// Calls `$callback!` with each data group, the services that read it and its markers. Services that share data share a group, so
-/// a program links that data once.
+/// Calls `$callback!` with each data group, the services that read it and its markers.
+/// Services that share data share a group, so a program links that data once.
 macro_rules! intl_data_groups {
     ($callback:ident) => {
         $callback! {
@@ -46,17 +46,12 @@ macro_rules! intl_data_groups {
                 icu_decimal::provider::DecimalDigitsV1,
                 icu_decimal::provider::DecimalSymbolsV1,
             }
-            Number "number" [NumberFormat] {
-                crate::intl_data_markers::NumberSpecialSymbolsV1,
-                icu_decimal::provider::DecimalCompactLongV1,
-                icu_decimal::provider::DecimalCompactShortV1,
-                icu_experimental::dimension::provider::currency::essentials::CurrencyEssentialsV1,
-                icu_experimental::dimension::provider::currency::extended::CurrencyExtendedDataV1,
+            Number "number" [NumberFormat, PluralRules] {
+                crate::intl_data_markers::NumberPatternsV1,
                 icu_experimental::dimension::provider::currency::fractions::CurrencyFractionsV1,
-                icu_experimental::dimension::provider::currency::no_currency::CurrencyPatternsNoCurrencyV1,
-                icu_experimental::dimension::provider::currency::patterns::CurrencyPatternsDataV1,
-                icu_experimental::dimension::provider::currency::symbols::CurrencyDecimalSymbolsV1,
-                icu_experimental::dimension::provider::currency::symbols::CurrencySymbolsV1,
+            }
+            Currency "currency" [NumberFormat, DisplayNames] {
+                crate::intl_data_markers::CurrencyNamesV1,
             }
             Unit "unit" [NumberFormat, DurationFormat] {
                 crate::intl_data_markers::UnitPatternsV1,
@@ -137,9 +132,7 @@ macro_rules! intl_data_groups {
                 icu_experimental::duration::provider::UnitsDurationDigitalV1,
             }
             DisplayNames "display-names" [DisplayNames] {
-                icu_experimental::displaynames::provider::LocaleNamesLanguageV0,
-                icu_experimental::displaynames::provider::LocaleNamesRegionV0,
-                icu_experimental::displaynames::provider::LocaleNamesScriptV0,
+                crate::intl_data_markers::DisplayNamesV1,
             }
             Segmentation "segmentation" [Segmenter] {
                 icu_segmenter::provider::SegmenterBreakGraphemeClusterV1,
@@ -182,34 +175,67 @@ data_struct! {
 }
 
 data_struct! {
-    /// The number symbols ICU4X has no marker for.
-    NumberSpecialSymbols {
-        /// The numbering systems with symbols of their own. The first is empty and
-        /// stands for every other system.
-        systems: VarZeroVec<'data, str>,
-        /// NaN, infinity and the exponent separator of each system.
-        symbols: VarZeroVec<'data, str>,
-    }
-}
-
-data_struct! {
-    /// The date and time patterns of a calendar that its parents don't have, see
-    /// `scripts/generate-intl-date-patterns.ts`.
-    DatePatterns {
-        /// Lines of a key, a tab and a pattern. A style's pattern can have a second tab
-        /// and the numbering system of its numbers. An empty pattern hides a parent's.
+    /// CLDR texts of a locale that the locales it falls back to don't have.
+    TextRecords {
+        /// Lines of a key, a tab and a text, sorted by key. An empty text hides that of
+        /// a locale further up.
         records: Cow<'data, str>,
     }
 }
 
+impl TextRecords<'_> {
+    #[cfg_attr(feature = "datagen", allow(dead_code))]
+    pub(crate) fn get(&self, key: &str) -> Option<&str> {
+        let mut rest = &*self.records;
+        while !rest.is_empty() {
+            // The line that the middle is in. Neither a tab nor a newline is ever a part
+            // of another character.
+            let bytes = rest.as_bytes();
+            let middle = bytes.len() / 2;
+            let start =
+                bytes[..middle].iter().rposition(|byte| *byte == b'\n').map_or(0, |at| at + 1);
+            let end = bytes[middle..]
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .map_or(bytes.len(), |at| middle + at);
+            let (found, text) = rest[start..end].split_once('\t')?;
+            match key.cmp(found) {
+                core::cmp::Ordering::Less => rest = &rest[..start.saturating_sub(1)],
+                core::cmp::Ordering::Equal => return Some(text),
+                core::cmp::Ordering::Greater => rest = rest.get(end + 1..).unwrap_or(""),
+            }
+        }
+        None
+    }
+}
+
 icu_provider::data_marker!(
-    /// `DatePatterns` by locale, with the calendar as the attribute.
+    /// By locale, with the calendar as the attribute. Keys are those of
+    /// `scripts/generate-intl-date-patterns.ts`. The pattern of a style can have a second
+    /// tab and the numbering system of its numbers.
     DatePatternsV1,
-    DatePatterns<'static>
+    TextRecords<'static>
+);
+icu_provider::data_marker!(
+    /// By locale, with what is named as the attribute. A key is a code, and with `/s` or
+    /// `/n` that of its short or narrow name.
+    DisplayNamesV1,
+    TextRecords<'static>
+);
+icu_provider::data_marker!(
+    /// By locale. Keys are those of `scripts/generate-intl-currency-names.ts`.
+    CurrencyNamesV1,
+    TextRecords<'static>
+);
+icu_provider::data_marker!(
+    /// By locale, with the numbering system as the attribute. Keys are those of
+    /// `scripts/generate-intl-number-patterns.ts`. What a system leaves out is that of
+    /// `latn`, for every locale that this one falls back to.
+    NumberPatternsV1,
+    TextRecords<'static>
 );
 icu_provider::data_marker!(
     /// `UnitPatterns` by locale, with the width as the attribute.
     UnitPatternsV1,
     UnitPatterns<'static>
 );
-icu_provider::data_marker!(NumberSpecialSymbolsV1, NumberSpecialSymbols<'static>);

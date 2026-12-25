@@ -82,7 +82,7 @@ pub mod crypto_pkey;
 pub mod crypto_random;
 
 /// Identifies the flat transport contract shared with `mal_i18n.h`.
-pub const MAL_I18N_ABI_VERSION: u32 = 20;
+pub const MAL_I18N_ABI_VERSION: u32 = 21;
 
 /// Returns the ABI version baked into this archive.
 #[no_mangle]
@@ -101,10 +101,12 @@ mod intl_rounding;
 mod intl_plural;
 mod intl_number;
 mod intl_datetime;
+mod intl_display_names;
 mod intl_date_format;
 mod intl_date_names;
 mod intl_date_numbers;
 mod intl_date_patterns;
+mod intl_notation;
 mod intl_parts;
 mod intl_unit;
 mod intl_decimal;
@@ -128,14 +130,14 @@ use crate::intl_recent::Recent;
 // ICU4X stores only 2-3 letter languages. Longer UTS 35 languages have no
 // CLDR language data. Use a reserved private-use language for ICU lookups and
 // retain both original spellings (primary and transformed language) for output.
-struct LocaleTag {
-    locale: icu_locale::Locale,
-    language: Option<String>,
+pub(super) struct LocaleTag {
+    pub(super) locale: icu_locale::Locale,
+    pub(super) language: Option<String>,
     transformed_language: Option<String>,
 }
 
 impl LocaleTag {
-    fn parse(bytes: &[u8]) -> Option<Self> {
+    pub(super) fn parse(bytes: &[u8]) -> Option<Self> {
         let text = core::str::from_utf8(bytes).ok()?;
         if let Ok(locale) = text.parse() {
             return Some(Self { locale, language: None, transformed_language: None });
@@ -236,7 +238,7 @@ pub unsafe extern "C" fn mal_i18n_canonicalize_locale(tag_ptr: *const u8, tag_le
 
 /// The default locale: that of the environment when the application selected it, read
 /// from the variables Node reads, and otherwise `en-US`, which every application has.
-fn default_locale() -> &'static str {
+pub(super) fn default_locale() -> &'static str {
     static DEFAULT: once_cell::race::OnceBox<&'static str> = once_cell::race::OnceBox::new();
     *DEFAULT.get_or_init(|| {
         let value = [c"LC_ALL", c"LC_MESSAGES", c"LANG"].into_iter().find_map(|name| {
@@ -497,68 +499,201 @@ crate::thread_local! {
     /// String#localeCompare with omitted locales/options uses this exact immutable
     /// default plan. Each VM mutator stays on one thread, so TLS avoids both
     /// synchronization and per-call setup.
-    static DEFAULT_COLLATOR: core::cell::OnceCell<Option<icu_collator::Collator>> =
+    static DEFAULT_COLLATOR: core::cell::OnceCell<Option<CollatorPlan>> =
         const { core::cell::OnceCell::new() };
 }
 
-/// Build a Collator for `locale` with ECMA-402-mapped options. Returns an opaque
-/// (leaked) pointer, or null on failure. strength: 0 primary, 1 secondary, 2
-/// tertiary; case_first: 0 off, 1 upper, 2 lower.
+/// What a program asks a collator for besides the locale's own.
+struct CollatorRequest<'a> {
+    collation: &'a [u8],
+    /// The collations for searching differ, but ICU4X has no data of them.
+    search: bool,
+    /// 0 primary, 1 secondary, 2 tertiary.
+    strength: i32,
+    case_level: bool,
+    /// 0 leaves it to the locale, 1 is on and 2 is off, also for the punctuation.
+    numeric: i32,
+    ignore_punctuation: i32,
+    /// 0 leaves it to the locale, 1 is upper, 2 is lower and 3 is neither.
+    case_first: i32,
+}
+
+struct CollatorPlan {
+    collator: icu_collator::Collator,
+    /// With the extension keywords that decided something.
+    locale: String,
+    collation: &'static str,
+}
+
+#[repr(C)]
+pub struct MalI18nCollatorResolved {
+    locale: *const u8,
+    locale_len: usize,
+    collation: *const u8,
+    collation_len: usize,
+    ignore_punctuation: i32,
+    numeric: i32,
+    case_first: i32,
+}
+
+/// Build a Collator for `locale` with ECMA-402-mapped options, see `CollatorRequest`.
+/// Returns a handle, whose data `resolved` points into, or null on failure.
 #[no_mangle]
 pub unsafe extern "C" fn mal_i18n_collator_new(
     locale_ptr: *const u8,
     locale_len: usize,
+    collation_ptr: *const u8,
+    collation_len: usize,
+    search: i32,
     strength: i32,
     case_level: i32,
     numeric: i32,
     case_first: i32,
+    ignore_punctuation: i32,
+    resolved: *mut MalI18nCollatorResolved,
 ) -> *mut core::ffi::c_void {
+    use icu_collator::options::AlternateHandling;
+    use icu_collator::preferences::{CollationCaseFirst, CollationNumericOrdering};
+
     let key = unsafe { nullable_slice(locale_ptr, locale_len) };
-    COLLATORS
-        .with(|collators| {
-            collators.find_or_build(&[key], &[strength, case_level, numeric, case_first], || {
-                let locale = parse_locale(locale_ptr, locale_len)?;
-                new_collator(locale, strength, case_level, numeric, case_first)
-            })
+    let collation = unsafe { nullable_slice(collation_ptr, collation_len) };
+    let options = [search, strength, case_level, numeric, case_first, ignore_punctuation];
+    let plan = COLLATORS.with(|collators| {
+        collators.find_or_build(&[key, collation], &options, || {
+            let locale = parse_locale(locale_ptr, locale_len)?;
+            let request = CollatorRequest {
+                collation,
+                search: search != 0,
+                strength,
+                case_level: case_level != 0,
+                numeric,
+                ignore_punctuation,
+                case_first,
+            };
+            new_collator(locale, &request)
         })
-        .map_or(core::ptr::null_mut(), |collator| Rc::into_raw(collator).cast_mut().cast())
+    });
+    let Some(plan) = plan else {
+        return core::ptr::null_mut();
+    };
+    if let Some(resolved) = unsafe { resolved.as_mut() } {
+        let options = plan.collator.as_borrowed().resolved_options();
+        *resolved = MalI18nCollatorResolved {
+            locale: plan.locale.as_ptr(),
+            locale_len: plan.locale.len(),
+            collation: plan.collation.as_ptr(),
+            collation_len: plan.collation.len(),
+            ignore_punctuation: i32::from(options.alternate_handling == AlternateHandling::Shifted),
+            numeric: i32::from(options.numeric == CollationNumericOrdering::True),
+            case_first: match options.case_first {
+                CollationCaseFirst::Upper => 1,
+                CollationCaseFirst::Lower => 2,
+                _ => 0,
+            },
+        };
+    }
+    Rc::into_raw(plan).cast_mut().cast()
 }
 
-fn new_collator(locale: icu_locale::Locale, strength: i32, case_level: i32, numeric: i32, case_first: i32) -> Option<icu_collator::Collator> {
-    use icu_collator::options::{CaseLevel, CollatorOptions, Strength};
-    use icu_collator::preferences::{CollationCaseFirst, CollationNumericOrdering};
+fn new_collator(
+    mut locale: icu_locale::Locale,
+    request: &CollatorRequest<'_>,
+) -> Option<CollatorPlan> {
+    use icu_collator::options::{AlternateHandling, CaseLevel, CollatorOptions, Strength};
+    use icu_collator::preferences::{
+        CollationCaseFirst, CollationNumericOrdering, CollationType,
+    };
+    use icu_collator::provider::CollationMetadataV1;
     use icu_collator::{Collator, CollatorPreferences};
+    use icu_locale::extensions::unicode::{key, Value};
+    use icu_provider::prelude::*;
 
-    // case-first and numeric are locale preferences in ICU4X 2.x, not options.
+    const DATA: Linked<service::Collator> = Linked::new();
     let mut prefs = CollatorPreferences::from(&locale);
-    prefs.case_first = Some(match case_first {
-        1 => CollationCaseFirst::Upper,
-        2 => CollationCaseFirst::Lower,
-        _ => CollationCaseFirst::False,
-    });
-    prefs.numeric_ordering = Some(if numeric != 0 {
-        CollationNumericOrdering::True
-    } else {
-        CollationNumericOrdering::False
-    });
+    let data_locale = CollationMetadataV1::make_locale(prefs.locale_preferences);
+    let supported = |collation: &CollationType| {
+        let attributes = DataMarkerAttributes::from_str_or_panic(collation.as_str());
+        let mut data_request = DataRequest::default();
+        data_request.id =
+            DataIdentifierBorrowed::for_marker_attributes_and_locale(attributes, &data_locale);
+        data_request.metadata.silent = true;
+        let metadata: Result<DataResponse<CollationMetadataV1>, _> = DATA.load(data_request);
+        // These are no choices, but what a locale and a search come down to.
+        !matches!(collation, CollationType::Standard | CollationType::Search)
+            && !request.search
+            && metadata.is_ok()
+    };
+    let from_locale = prefs.collation_type.take().filter(supported);
+    let from_option = Value::try_from_utf8(request.collation)
+        .ok()
+        .and_then(|value| CollationType::try_from(&value).ok())
+        .filter(supported);
+    prefs.collation_type = from_option.or(from_locale);
+
+    let keywords = &mut locale.extensions.unicode.keywords;
+    let mut retain = |key, kept: bool| {
+        if !kept {
+            keywords.remove(key);
+        }
+    };
+    retain(key!("co"), from_locale.is_some() && prefs.collation_type == from_locale);
+    let numeric = match request.numeric {
+        1 => Some(CollationNumericOrdering::True),
+        2 => Some(CollationNumericOrdering::False),
+        _ => prefs.numeric_ordering,
+    };
+    retain(key!("kn"), prefs.numeric_ordering.is_some() && numeric == prefs.numeric_ordering);
+    prefs.numeric_ordering = numeric;
+    let case_first = match request.case_first {
+        1 => Some(CollationCaseFirst::Upper),
+        2 => Some(CollationCaseFirst::Lower),
+        3 => Some(CollationCaseFirst::False),
+        _ => prefs.case_first,
+    };
+    retain(key!("kf"), prefs.case_first.is_some() && case_first == prefs.case_first);
+    prefs.case_first = case_first;
+    let relevant = [key!("co"), key!("kf"), key!("kn")];
+    keywords.retain_by_key(|key| relevant.contains(key));
+    let kept = core::mem::take(keywords);
+    locale.extensions = Default::default();
+    locale.extensions.unicode.keywords = kept;
 
     let mut options = CollatorOptions::default();
-    options.strength = Some(match strength {
+    options.strength = Some(match request.strength {
         0 => Strength::Primary,
         1 => Strength::Secondary,
         _ => Strength::Tertiary,
     });
-    if case_level != 0 {
+    if request.case_level {
         options.case_level = Some(CaseLevel::On);
     }
+    options.alternate_handling = match request.ignore_punctuation {
+        1 => Some(AlternateHandling::Shifted),
+        2 => Some(AlternateHandling::NonIgnorable),
+        _ => None,
+    };
+    let collation = prefs.collation_type.as_ref().map_or("default", CollationType::as_str);
+    let collator = Collator::try_new_unstable(&DATA, prefs, options).ok()?;
+    Some(CollatorPlan { collator, locale: locale.to_string(), collation })
+}
 
-    Collator::try_new_unstable(&Linked::<service::Collator>::new(), prefs, options).ok()
+/// What `mal_i18n_prepared_collator_compare_utf16` has in `options`.
+fn prepared_request(options: i32) -> CollatorRequest<'static> {
+    CollatorRequest {
+        collation: &[],
+        search: false,
+        strength: options & 3,
+        case_level: options & 4 != 0,
+        numeric: (options >> 3) & 1,
+        ignore_punctuation: 0,
+        case_first: options >> 4,
+    }
 }
 
 crate::thread_local! {
-    static COLLATORS: Recent<icu_collator::Collator> = const { Recent::new() };
+    static COLLATORS: Recent<CollatorPlan> = const { Recent::new() };
     /// By the locale as the program wrote it, so that a hit canonicalizes nothing.
-    static PREPARED_COLLATORS: Recent<icu_collator::Collator> = const { Recent::new() };
+    static PREPARED_COLLATORS: Recent<CollatorPlan> = const { Recent::new() };
 }
 
 #[no_mangle]
@@ -582,9 +717,9 @@ pub unsafe extern "C" fn mal_i18n_prepared_collator_compare_utf16(
             if tag.len() >= 160 { return None; }
             let tag = available_locale(&tag).unwrap_or_else(|| default_locale().to_string());
             let locale = parse_locale(tag.as_ptr(), tag.len())?;
-            new_collator(locale, options & 3, (options >> 2) & 1, (options >> 3) & 1, options >> 4)
+            new_collator(locale, &prepared_request(options))
         }));
-        collator.map_or(2, |collator| compare_utf16_with_collator(&collator, a_ptr, a_len, b_ptr, b_len))
+        collator.map_or(2, |collator| compare_utf16_with_collator(&collator.collator, a_ptr, a_len, b_ptr, b_len))
     })
 }
 
@@ -601,7 +736,7 @@ mod collation_tests {
             if flags & 3 == 3 || (flags & 4 != 0 && flags & 3 != 0) { continue; }
             let mut hit = 255;
             unsafe {
-                let fresh = mal_i18n_collator_new(locale.as_ptr(), locale.len(), flags & 3, (flags >> 2) & 1, (flags >> 3) & 1, flags >> 4);
+                let fresh = mal_i18n_collator_new(locale.as_ptr(), locale.len(), core::ptr::null(), 0, 0, flags & 3, (flags >> 2) & 1, (flags >> 3) & 1, flags >> 4, 0, core::ptr::null_mut());
                 assert!(!fresh.is_null());
                 let expected = mal_i18n_collator_compare_utf16(fresh, a.as_ptr(), a.len(), b.as_ptr(), b.len());
                 mal_i18n_collator_free(fresh);
@@ -626,8 +761,8 @@ pub unsafe extern "C" fn mal_i18n_collator_compare_utf16(
     b_ptr: *const u16,
     b_len: usize,
 ) -> i32 {
-    let collator = unsafe { &*(handle as *const icu_collator::Collator) };
-    compare_utf16_with_collator(collator, a_ptr, a_len, b_ptr, b_len)
+    let plan = unsafe { &*handle.cast::<CollatorPlan>() };
+    compare_utf16_with_collator(&plan.collator, a_ptr, a_len, b_ptr, b_len)
 }
 
 /// Compare with the thread-local Collator of the default locale. Returns 2 only if the
@@ -639,9 +774,9 @@ pub unsafe extern "C" fn mal_i18n_default_collator_compare_utf16(
     b_ptr: *const u16,
     b_len: usize,
 ) -> i32 {
-    let default = || new_collator(default_locale().parse().ok()?, 2, 0, 0, 0);
+    let default = || new_collator(default_locale().parse().ok()?, &prepared_request(2));
     DEFAULT_COLLATOR.with(|slot| match slot.get_or_init(default) {
-        Some(collator) => compare_utf16_with_collator(collator, a_ptr, a_len, b_ptr, b_len),
+        Some(plan) => compare_utf16_with_collator(&plan.collator, a_ptr, a_len, b_ptr, b_len),
         None => 2,
     })
 }
@@ -653,88 +788,8 @@ pub unsafe extern "C" fn mal_i18n_collator_free(handle: *mut core::ffi::c_void) 
     if handle.is_null() {
         return;
     }
-    drop(unsafe { Rc::from_raw(handle.cast::<icu_collator::Collator>()) });
+    drop(unsafe { Rc::from_raw(handle.cast::<CollatorPlan>()) });
 }
-
-// ---------------------------------------------------------------------------
-// Intl.NumberFormat
-// ---------------------------------------------------------------------------
-
-/// Rounds `decimal` at `position` using ECMA-402's default rounding mode,
-/// halfExpand (round to nearest, ties away from zero). The icu_decimal re-export
-/// does not expose fixed_decimal's rounding-mode enum, so dispatch by hand.
-fn round_half_expand(decimal: &mut icu_decimal::input::Decimal, position: i16) {
-    if decimal.digit_at(position - 1) >= 5 {
-        decimal.expand(position);
-    } else {
-        decimal.trunc(position);
-    }
-}
-
-/// Maps the C-side sign_display code to `icu_decimal::input::SignDisplay`: 0
-/// auto, 1 never, 2 always, 3 exceptZero, 4 negative (mirrors ECMA-402's
-/// signDisplay values and fixed_decimal's SignDisplay variant order).
-pub(super) fn sign_display_from_code(code: i32) -> icu_decimal::input::SignDisplay {
-    use icu_decimal::input::SignDisplay;
-    match code {
-        1 => SignDisplay::Never,
-        2 => SignDisplay::Always,
-        3 => SignDisplay::ExceptZero,
-        4 => SignDisplay::Negative,
-        _ => SignDisplay::Auto,
-    }
-}
-
-crate::thread_local! {
-    static DEFAULT_NUMBER_FORMATTER: core::cell::OnceCell<icu_decimal::DecimalFormatter> =
-        const { core::cell::OnceCell::new() };
-}
-
-fn default_number_formatter() -> Option<icu_decimal::DecimalFormatter> {
-    use icu_decimal::options::{DecimalFormatterOptions, GroupingStrategy};
-    use icu_decimal::DecimalFormatter;
-
-    let locale = default_locale().parse::<icu_locale::Locale>().ok()?;
-    let mut options = DecimalFormatterOptions::default();
-    options.grouping_strategy = Some(GroupingStrategy::Auto);
-    DecimalFormatter::try_new_unstable(&Linked::<service::NumberFormat>::new(), (&locale).into(), options).ok()
-}
-
-/// The option-free Number.prototype.toLocaleString plan: decimal style,
-/// grouping on, 1 integer digit, and 0..3 fraction digits. Keeping this narrow
-/// makes the cached formatter independent of observable locale/options parsing.
-#[no_mangle]
-pub unsafe extern "C" fn mal_i18n_number_format_default(
-    text: *const u8,
-    length: usize,
-    out: *mut u8,
-    out_cap: i32,
-) -> i32 {
-    use icu_decimal::input::SignDisplay;
-
-    let bytes = unsafe { crate::ffi::nullable_slice(text, length) };
-    let Ok(mut decimal) = fixed_decimal::Decimal::try_from_utf8(bytes) else {
-        return -1;
-    };
-    round_half_expand(&mut decimal, -3);
-    decimal.pad_end(0);
-    decimal.apply_sign_display(SignDisplay::Auto);
-
-    DEFAULT_NUMBER_FORMATTER.with(|cache| {
-        if cache.get().is_none() {
-            let Some(formatter) = default_number_formatter() else {
-                return -1;
-            };
-            let _ = cache.set(formatter);
-        }
-        let Some(formatter) = cache.get() else {
-            return -1;
-        };
-        let text = formatter.format_to_string(&decimal);
-        unsafe { write_utf8(&text, out, out_cap) }
-    })
-}
-
 
 // ---------------------------------------------------------------------------
 // Intl.ListFormat — icu_list::ListFormatter (and/or/unit, wide/short/narrow).
@@ -977,17 +1032,23 @@ pub unsafe extern "C" fn mal_i18n_segment(
 
     if granularity == 1 {
         let Some(segmenter) = segmenters().word() else { return 0 };
-        let mut it = segmenter.as_borrowed().segment_str(&s);
-        let mut prev = it.next();
-        if let Some(p) = prev {
-            bounds.push(map(p));
+        let segmenter = segmenter.as_borrowed();
+        // ICU4X forgets that a segment is a word at a combining mark. Such a mark belongs
+        // to the character before it, so the first character decides.
+        let starts_word = |segment: &str| {
+            let first = segment.chars().next().map_or(0, char::len_utf8);
+            let mut it = segmenter.segment_str(&segment[..first]);
+            first < segment.len() && it.by_ref().nth(1).is_some() && it.is_word_like()
+        };
+        let mut it = segmenter.segment_str(&s);
+        let mut start = 0;
+        while let Some(end) = it.next() {
+            bounds.push(map(end));
+            if end > 0 {
+                word_like.push(u8::from(it.is_word_like() || starts_word(&s[start..end])));
+            }
+            start = end;
         }
-        while let Some(b) = it.next() {
-            bounds.push(map(b));
-            word_like.push(if it.is_word_like() { 1 } else { 0 });
-            prev = Some(b);
-        }
-        let _ = prev;
     } else if granularity == 2 {
         let Some(segmenter) = segmenters().sentence() else { return 0 };
         for b in segmenter.as_borrowed().segment_str(&s) {
@@ -1012,79 +1073,6 @@ pub unsafe extern "C" fn mal_i18n_segment(
         }
     }
     bounds.len()
-}
-
-// ---------------------------------------------------------------------------
-// Intl.DisplayNames — icu_experimental::displaynames (region/script/language).
-// ---------------------------------------------------------------------------
-
-/// Display name for a code. kind: 0 region, 1 script, 2 language. style: 0 long,
-/// 1 short, 2 narrow. Writes UTF-8 into `out`; returns the length, -1 when there
-/// is no name (C decides Fallback), or -2 when the code is structurally invalid.
-#[no_mangle]
-pub unsafe extern "C" fn mal_i18n_display_name(
-    locale_ptr: *const u8,
-    locale_len: usize,
-    kind: i32,
-    style: i32,
-    code_ptr: *const u8,
-    code_len: usize,
-    out: *mut u8,
-    out_cap: i32,
-) -> i32 {
-    use icu_experimental::displaynames::multi::{
-        LanguageDisplayNames, RegionDisplayNames, ScriptDisplayNames,
-    };
-    use icu_experimental::displaynames::{DisplayNamesOptions, Style};
-    use icu_locale::subtags::{Language, Region, Script};
-
-    let Some(locale) = parse_locale(locale_ptr, locale_len) else {
-        return -1;
-    };
-    let code_bytes = unsafe { core::slice::from_raw_parts(code_ptr, code_len) };
-    let Ok(code) = core::str::from_utf8(code_bytes) else {
-        return -2;
-    };
-    let prefs = (&locale).into();
-    let mut options = DisplayNamesOptions::default();
-    options.style = Some(match style {
-        1 => Style::Short,
-        2 => Style::Narrow,
-        _ => Style::Long,
-    });
-
-    let provider = Linked::<service::DisplayNames>::new();
-    let name: Option<String> = match kind {
-        0 => {
-            let Ok(region) = code.parse::<Region>() else {
-                return -2;
-            };
-            RegionDisplayNames::try_new_unstable(&provider, prefs, options)
-                .ok()
-                .and_then(|d| d.of(region).map(|s| s.to_string()))
-        }
-        1 => {
-            let Ok(script) = code.parse::<Script>() else {
-                return -2;
-            };
-            ScriptDisplayNames::try_new_unstable(&provider, prefs, options)
-                .ok()
-                .and_then(|d| d.of(script).map(|s| s.to_string()))
-        }
-        2 => {
-            let Ok(language) = code.parse::<Language>() else {
-                return -2;
-            };
-            LanguageDisplayNames::try_new_unstable(&provider, prefs, options)
-                .ok()
-                .and_then(|d| d.of(language).map(|s| s.to_string()))
-        }
-        _ => return -1,
-    };
-    match name {
-        Some(text) => unsafe { write_utf8(&text, out, out_cap) },
-        None => -1,
-    }
 }
 
 } // mod intl

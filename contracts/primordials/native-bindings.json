@@ -342,6 +342,8 @@
 	"Intl.Locale.prototype.variants<get>": "intl_locale_get_variants",
 	"Intl.NumberFormat": "intl_number_format_constructor",
 	"Intl.NumberFormat.prototype.format<get>": "intl_number_format_get_format",
+	"Intl.NumberFormat.prototype.formatRange": "intl_number_format_format_range",
+	"Intl.NumberFormat.prototype.formatRangeToParts": "intl_number_format_format_range_to_parts",
 	"Intl.NumberFormat.prototype.formatToParts": "intl_number_format_format_to_parts",
 	"Intl.NumberFormat.prototype.resolvedOptions": "intl_number_format_resolved_options",
 	"Intl.NumberFormat.supportedLocalesOf": "intl_number_format_supported_locales_of",

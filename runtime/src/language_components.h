@@ -33,6 +33,7 @@ typedef enum MalLanguageComponentId {
     MAL_LANGUAGE_COMPONENT_TEMPORAL,
     // The namespace precedes its services, which install onto it.
     MAL_LANGUAGE_COMPONENT_INTL,
+    MAL_LANGUAGE_COMPONENT_INTL_SUPPORTED_VALUES,
     MAL_LANGUAGE_COMPONENT_INTL_COLLATOR,
     MAL_LANGUAGE_COMPONENT_INTL_PLURAL_RULES,
     MAL_LANGUAGE_COMPONENT_INTL_NUMBER_FORMAT,
@@ -71,6 +72,7 @@ MAL_LANGUAGE_COMPONENT_INSTALLER(mal_host_install_intrinsic_proxy);
 MAL_LANGUAGE_COMPONENT_INSTALLER(mal_host_install_intrinsic_date);
 MAL_LANGUAGE_COMPONENT_INSTALLER(mal_host_install_temporal);
 MAL_LANGUAGE_COMPONENT_INSTALLER(mal_host_install_intl);
+MAL_LANGUAGE_COMPONENT_INSTALLER(mal_host_install_intl_supported_values);
 MAL_LANGUAGE_COMPONENT_INSTALLER(mal_host_install_intl_collator);
 MAL_LANGUAGE_COMPONENT_INSTALLER(mal_host_install_intl_plural_rules);
 MAL_LANGUAGE_COMPONENT_INSTALLER(mal_host_install_intl_number_format);

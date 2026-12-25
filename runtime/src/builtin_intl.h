@@ -23,10 +23,11 @@ typedef struct MalIntlServiceOperations {
     MalValue (*temporal_to_locale_string)(MalVm *vm, MalValue object, MalValue locales, MalValue options);
 } MalIntlServiceOperations;
 
-/** Install the Intl namespace with its locale floor (Locale, getCanonicalLocales, supportedValuesOf). */
+/** Install the Intl namespace with its locale floor (Locale, getCanonicalLocales). */
 void mal_intl_install_namespace(MalVm *vm);
 
 /** Install one service onto the already installed namespace. */
+void mal_intl_install_supported_values(MalVm *vm);
 void mal_intl_install_collator(MalVm *vm);
 void mal_intl_install_plural_rules(MalVm *vm);
 void mal_intl_install_number_format(MalVm *vm);
@@ -43,6 +44,7 @@ extern const MalIntlServiceOperations mal_intl_plural_rules_operations;
 extern const MalIntlServiceOperations mal_intl_number_format_operations;
 extern const MalIntlServiceOperations mal_intl_date_time_format_operations;
 extern const MalIntlServiceOperations mal_intl_list_format_operations;
+extern const MalIntlServiceOperations mal_intl_display_names_operations;
 extern const MalIntlServiceOperations mal_intl_relative_time_format_operations;
 extern const MalIntlServiceOperations mal_intl_duration_format_operations;
 

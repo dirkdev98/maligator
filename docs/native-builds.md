@@ -288,13 +288,20 @@ ICU4X's buffer provider (`runtime/rust/src/intl_data.rs`).
 
 To look at the files, run `node scripts/generate-intl-data.ts <new directory>`.
 
-ICU4X has the names, digits, calendars and zones of a date, but patterns only for its own
-combinations of fields. `DateTimeFormat` accepts any combination, so it chooses its pattern
-at run time out of CLDR's, as ICU does (`runtime/rust/src/intl_date_patterns.rs`).
-`scripts/generate-intl-date-patterns.ts` takes these from the CLDR release that Node.js
-formats with, to follow the field order of Node.js. `tests/native/intl-date-matrix.test.ts`
-compares them with the answers that `node scripts/record-intl-date-matrix.ts` recorded, and
-`tests/local/intl-date-matrix.differences.json` lists where they differ and why.
+ICU4X follows a newer CLDR release than Node.js and leaves some data out, such as patterns
+for any combination of the fields of a date, names in the forms of `DisplayNames` and the
+currencies' plural names. These come out of CLDR instead, from the release that Node.js
+formats with. The `scripts/generate-intl-*.ts` scripts write them from the JSON files of
+that release (`CLDR_RELEASE` in `scripts/cldr-records.ts`) as tables of text records, in
+which a locale holds only what differs from its parent. `DateTimeFormat` chooses its
+pattern at run time out of CLDR's, as ICU does (`runtime/rust/src/intl_date_patterns.rs`).
+
+`tests/native/intl-date-matrix.test.ts` and `intl-names-matrix.test.ts` compare dates and
+names with the answers that `node scripts/record-intl-matrix.ts date names` recorded. The
+`tests/local/intl-*-matrix.differences.json` files list where they differ and why.
+
+`Intl.supportedValuesOf` is a component of its own, which a program links when it mentions
+it. `scripts/generate-intl-supported-values.ts` takes its lists from Node.js.
 
 ### The global object
 

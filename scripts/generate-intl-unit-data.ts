@@ -1,20 +1,12 @@
-import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { CLDR_RELEASE, CldrSource } from "./cldr-records.ts";
 
-const revision = "7d2b9cb11cec08f4d333ad73209deb3df0711c3b";
-const unitsDigest = "70649ffcf6876bce61aa5166a1c7cf5b5b5bc54f73e2e8f2b83aabe4c1875da7";
-const grammarDigest = "083cb484b4545f06fa8b1c04f0b8b15190e4ee95e6bde748612ed6464ae345a2";
-const parentsDigest = "e6d0da73b9e49dec3d9b94ed0bc16e7704b2efb769b7094c9c238cd654afb191";
-const [directory, names, patterns, header] = process.argv.slice(2);
-if (
-	directory === undefined ||
-	names === undefined ||
-	patterns === undefined ||
-	header === undefined
-) {
+const digest = "61b58017a639af683f4769943343d1c59d31fdbd9398d3ec614156130bcfd078";
+const [directory, names, patterns] = process.argv.slice(2);
+if (directory === undefined || names === undefined || patterns === undefined) {
 	throw new Error(
-		"Usage: node scripts/generate-intl-unit-data.ts <cldr-json-checkout> <runtime/rust/src/intl_unit_names.rs> <runtime/intl-data/src/units.rs> <unit-ids.h>",
+		`Usage: node scripts/generate-intl-unit-data.ts <extracted cldr-${CLDR_RELEASE}-json-full.zip> <runtime/rust/src/intl_unit_names.rs> <runtime/intl-data/src/units.rs>`,
 	);
 }
 
@@ -66,57 +58,30 @@ const simple = [
 	"yard",
 	"year",
 ];
-const sourceDirectory = directory;
 const widths = ["long", "short", "narrow"] as const;
 const plurals = ["zero", "one", "two", "few", "many", "other"] as const;
 type Unit = Record<string, string>;
 type Units = Record<(typeof widths)[number], Record<string, Unit>>;
-type Source = { main: Record<string, { units: Units }> };
 type Derivation = { _value0: string; _value1: string };
 
-function checkedJson<T>(name: string, digest: string): T {
-	const bytes = readFileSync(join(sourceDirectory, name));
-	if (createHash("sha256").update(bytes).digest("hex") !== digest) {
-		throw new Error(`CLDR source checksum mismatch: ${name}`);
-	}
-	return JSON.parse(bytes.toString("utf8")) as T;
-}
-const parents = checkedJson<{
-	supplemental: { parentLocales: { parentLocale: Record<string, string> } };
-}>("cldr-json/cldr-core/supplemental/parentLocales.json", parentsDigest).supplemental
-	.parentLocales.parentLocale;
-const grammar = checkedJson<{
-	supplemental: { grammaticalData: Record<string, Record<string, unknown>> };
-}>("cldr-json/cldr-core/supplemental/grammaticalFeatures.json", grammarDigest)
-	.supplemental.grammaticalData;
-const unitDirectory = join(sourceDirectory, "cldr-json/cldr-units-full/main");
-const files = readdirSync(unitDirectory, { withFileTypes: true })
-	.filter((entry) => entry.isDirectory())
-	.map((entry) => `${entry.name}.json`)
-	.sort();
-const aggregate = createHash("sha256");
-const sources = files.map((name) => {
-	if (!/^[A-Za-z0-9-]+\.json$/.test(name))
-		throw new Error(`Invalid CLDR source name: ${name}`);
-	const bytes = readFileSync(join(unitDirectory, name.slice(0, -5), "units.json"));
-	aggregate.update(`${name}\0${bytes.length}\0`).update(bytes);
-	return { locale: name.slice(0, -5), bytes };
-});
-if (aggregate.digest("hex") !== unitsDigest)
-	throw new Error("CLDR unit source checksum mismatch");
-sources.sort((a, b) => (a.locale < b.locale ? -1 : a.locale > b.locale ? 1 : 0));
-if (
-	sources.some(
-		({ locale }, index) => index > 0 && sources[index - 1]!.locale >= locale,
-	) ||
-	simple.some((name, index) => index > 0 && simple[index - 1]! >= name)
-) {
+const source = new CldrSource(directory);
+const grammar = source.supplemental<Record<string, Record<string, unknown>>>(
+	"grammaticalData",
+	"grammaticalFeatures",
+);
+const sources = readdirSync(join(directory, "cldr-units-full", "main"))
+	.sort((a, b) => (a < b ? -1 : 1))
+	.map((locale) => ({
+		locale,
+		units: source.main<{ units: Units }>("units", locale, "units").units,
+	}));
+source.verify(digest);
+if (simple.some((name, index) => index > 0 && simple[index - 1]! >= name)) {
 	throw new Error("CLDR binary-search keys must be strictly ordered");
 }
 const english = sources.find(({ locale }) => locale === "en");
 if (english === undefined) throw new Error("Missing English CLDR unit fallback");
-const reference = (JSON.parse(english.bytes.toString("utf8")) as Source).main.en!.units
-	.long;
+const reference = english.units.long;
 const byName = new Map(
 	Object.keys(reference).map((key) => [key.slice(key.indexOf("-") + 1), key]),
 );
@@ -135,21 +100,8 @@ const compounds = [...byName.keys()]
 	.sort(([a, b], [c, d]) => a - c || b - d);
 for (const [a, b] of compounds) keys.push(byName.get(`${simple[a]}-per-${simple[b]}`)!);
 
-function parent(locale: string): string | undefined {
-	return (
-		parents[locale] ??
-		(locale.includes("-") ? locale.slice(0, locale.lastIndexOf("-")) : undefined)
-	);
-}
 function component(locale: string, feature: "case" | "plural"): string {
-	const visited = new Set<string>();
-	for (
-		let current: string | undefined = locale;
-		current !== undefined;
-		current = parent(current)
-	) {
-		if (visited.has(current)) throw new Error(`CLDR parent cycle: ${locale}`);
-		visited.add(current);
+	for (const current of source.ancestry(locale)) {
 		const value = grammar[current]?.[
 			`deriveComponent-feature-${feature}-structure-per`
 		] as Derivation | undefined;
@@ -159,12 +111,7 @@ function component(locale: string, feature: "case" | "plural"): string {
 			return value._value1;
 		}
 	}
-	const fallback = grammar.und?.[`deriveComponent-feature-${feature}-structure-per`] as
-		| Derivation
-		| undefined;
-	if (fallback === undefined || fallback._value0 !== "compound")
-		throw new Error("Missing CLDR per derivation");
-	return fallback._value1;
+	throw new Error("Missing CLDR per derivation");
 }
 function pattern(
 	text: string,
@@ -217,9 +164,7 @@ function internRow(
 	return id;
 }
 const locales: Array<[string, Array<number>]> = [];
-for (const { locale, bytes } of sources) {
-	const units = (JSON.parse(bytes.toString("utf8")) as Source).main[locale]?.units;
-	if (units === undefined) throw new Error(`Missing CLDR locale: ${locale}`);
+for (const { locale, units } of sources) {
 	const denominatorCase = component(locale, "case");
 	const denominatorPlural = component(locale, "plural");
 	const localeTables = widths.map((width) => {
@@ -267,8 +212,7 @@ offsets.push(textBytes);
 if (textBytes > 0xffffffff) throw new Error("CLDR text exceeds u32 offsets");
 const preamble = [
 	"// Generated by scripts/generate-intl-unit-data.ts; do not edit.",
-	`// CLDR ${revision}; unit sources SHA256 ${unitsDigest}.`,
-	`// Grammar SHA256 ${grammarDigest}; parents SHA256 ${parentsDigest}.`,
+	`// CLDR ${CLDR_RELEASE}; sources SHA256 ${digest}.`,
 	"// Unicode-3.0; see runtime/vendor/cldr/LICENSE and THIRD_PARTY_NOTICES.md.",
 	"#[rustfmt::skip]",
 ];
@@ -303,19 +247,6 @@ const lines = [
 for (const [output, text] of [
 	[names, nameLines],
 	[patterns, lines],
-	[
-		header,
-		[
-			"// Generated by scripts/generate-intl-unit-data.ts; do not edit.",
-			"#ifndef MAL_INTL_UNIT_IDS_H",
-			"#define MAL_INTL_UNIT_IDS_H",
-			"static const char *const SUPPORTED_UNITS[] = {",
-			...simple.map((unit) => `    ${JSON.stringify(unit)},`),
-			"};",
-			"#endif",
-			"",
-		],
-	],
 ] as const) {
 	mkdirSync(dirname(resolve(output)), { recursive: true });
 	writeFileSync(output, text.join("\n"));

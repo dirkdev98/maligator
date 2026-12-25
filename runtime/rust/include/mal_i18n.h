@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 /* Identifies the flat transport contract shared with lib.rs. */
-#define MAL_I18N_ABI_VERSION 20u
+#define MAL_I18N_ABI_VERSION 21u
 
 /* Status codes for fallible entry points; mapped to JS exceptions by the C side. */
 typedef enum MalI18nStatus {
@@ -86,10 +86,24 @@ int32_t mal_i18n_locale_field(const uint8_t *tag, size_t tag_len, int32_t field,
 #define MAL_LOCALE_FIELD_PREFERRED_COLLATIONS 14
 #define MAL_LOCALE_FIELD_PREFERRED_NUMBERING 15
 
-/* ---- Intl.Collator ----
- * collator_new returns an opaque, leaked handle (or NULL on failure).
- * strength: 0 primary, 1 secondary, 2 tertiary; case_first: 0 off, 1 upper, 2 lower. */
-void *mal_i18n_collator_new(const uint8_t *locale, size_t locale_len, int32_t strength, int32_t case_level, int32_t numeric, int32_t case_first);
+/* ---- Intl.Collator ---- */
+typedef struct MalI18nCollatorResolved {
+    const uint8_t *locale;
+    size_t locale_len;
+    const uint8_t *collation;
+    size_t collation_len;
+    int32_t ignore_punctuation;
+    int32_t numeric;
+    int32_t case_first; /* 0 off, 1 upper, 2 lower */
+} MalI18nCollatorResolved;
+
+/* Returns an opaque handle, or NULL on failure. The strings of `resolved` borrow it.
+ * strength: 0 primary, 1 secondary, 2 tertiary. For the rest 0 leaves it to the locale:
+ * numeric and ignore_punctuation: 1 on, 2 off; case_first: 1 upper, 2 lower, 3 off. */
+void *mal_i18n_collator_new(
+    const uint8_t *locale, size_t locale_len, const uint8_t *collation, size_t collation_len, int32_t search,
+    int32_t strength, int32_t case_level, int32_t numeric, int32_t case_first, int32_t ignore_punctuation,
+    MalI18nCollatorResolved *resolved);
 int32_t mal_i18n_collator_compare_utf16(void *handle, const uint16_t *a, size_t a_len, const uint16_t *b, size_t b_len);
 /* Default locale plan: -1/0/1, or 2 if it could not be built. */
 int32_t mal_i18n_default_collator_compare_utf16(const uint16_t *a, size_t a_len, const uint16_t *b, size_t b_len);
@@ -106,7 +120,7 @@ typedef struct MalI18nNumericOperand {
     int32_t kind;
     uint32_t radix;
 } MalI18nNumericOperand;
-void *mal_i18n_plural_rules_new(const uint8_t *locale, size_t locale_len, int32_t ordinal,
+void *mal_i18n_plural_rules_new(const uint8_t *locale, size_t locale_len, int32_t ordinal, int32_t notation, int32_t compact_display,
     int32_t min_integer, int32_t min_fraction, int32_t max_fraction, int32_t min_significant,
     int32_t max_significant, int32_t rounding_mode, int32_t increment, int32_t priority, int32_t strip_zero);
 int32_t mal_i18n_plural_category(void *handle, const MalI18nNumericOperand *start, const MalI18nNumericOperand *end);
@@ -148,7 +162,7 @@ typedef struct MalI18nNumberResolved {
     int32_t priority;
     int32_t strip_zero;
 } MalI18nNumberResolved;
-/* Spans index UTF-16 code units; unit is -1 outside DurationFormat fields and date ranges. */
+/* Spans index UTF-16 code units; unit is -1 outside DurationFormat fields and ranges. */
 typedef struct MalI18nFormattedPart {
     size_t start;
     size_t len;
@@ -159,9 +173,12 @@ int32_t mal_i18n_unit_is_valid(const uint8_t *unit, size_t length);
 int32_t mal_i18n_currency_digits(const uint8_t currency[3]);
 void *mal_i18n_number_formatter_new(const uint8_t *locale, size_t locale_len, const uint8_t *numbering, size_t numbering_len, int32_t style, int32_t notation, int32_t compact_display, const uint8_t currency[3], int32_t currency_display, int32_t currency_sign, const uint8_t *unit, size_t unit_len, int32_t unit_display, int32_t min_integer, int32_t min_fraction, int32_t max_fraction, int32_t min_significant, int32_t max_significant, int32_t grouping, int32_t sign_display, int32_t rounding_mode, int32_t increment, int32_t priority, int32_t strip_zero, MalI18nNumberResolved *resolved);
 void mal_i18n_number_formatter_resolved(void *handle, MalI18nNumberResolved *resolved);
-int32_t mal_i18n_number_formatter_format(void *handle, const uint8_t *text, size_t length, int32_t kind, uint32_t radix, uint16_t *out, size_t out_cap, MalI18nFormattedPart *spans, size_t spans_cap, size_t *spans_needed);
+/* Formats a number, or a range when end is not null. Returns the UTF-16 length, -1 on
+ * failure or -2 for a range with NaN. The unit of a range's parts is their source:
+ * shared/startRange/endRange = 0..2. */
+int32_t mal_i18n_number_formatter_format(const void *handle, const MalI18nNumericOperand *start, const MalI18nNumericOperand *end, uint16_t *out, size_t out_cap, MalI18nFormattedPart *spans, size_t spans_cap, size_t *spans_needed);
 size_t mal_i18n_number_formatter_free(void *handle);
-int32_t mal_i18n_number_format_default(const uint8_t *text, size_t length, uint8_t *out, int32_t out_cap);
+int32_t mal_i18n_number_format_default(const uint8_t *text, size_t length, uint16_t *out, size_t out_cap);
 
 /* ---- Intl.DateTimeFormat ----
  * The options of a formatter by index, where 0 is an absent one. Components: numeric,
@@ -282,10 +299,14 @@ int32_t mal_i18n_list_formatter_literals(const void *handle, const MalU16Str *it
 size_t mal_i18n_segment(int32_t granularity, const uint16_t *text, size_t text_len, int32_t *bounds_out, uint8_t *wordlike_out, size_t cap);
 
 /* ---- Intl.DisplayNames ----
- * kind: 0 region, 1 script, 2 language; style: 0 long, 1 short, 2 narrow. Writes
- * UTF-8 into out; returns the length, -1 when no name exists (caller applies the
- * Fallback option), or -2 when the code is structurally invalid. */
-int32_t mal_i18n_display_name(const uint8_t *locale, size_t locale_len, int32_t kind, int32_t style, const uint8_t *code, size_t code_len, uint8_t *out, int32_t out_cap);
+ * kind: language/region/script/currency/calendar/dateTimeField = 0..5; style:
+ * long/short/narrow = 0..2. dialect is languageDisplay "dialect" and substitute
+ * fallback "code". _new returns null for an invalid locale. _of writes UTF-8 into out
+ * and returns the length, -1 for a code without a name when not substituting, or -2
+ * for one that isn't of the kind. */
+void *mal_i18n_display_names_new(const uint8_t *locale, size_t locale_len, int32_t kind, int32_t style, bool dialect, bool substitute);
+int32_t mal_i18n_display_names_of(const void *names, const uint8_t *code, size_t code_len, uint8_t *out, int32_t out_cap);
+void mal_i18n_display_names_free(void *names);
 
 /* Intl.DurationFormat: styles long/short/narrow/numeric/2-digit/fractional = 0..5,
  * display auto/always = 0/1. The metadata pointers live until _free.

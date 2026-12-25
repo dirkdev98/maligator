@@ -199,37 +199,19 @@ pub unsafe extern "C" fn mal_i18n_datetime_formatter_format(
     spans_cap: usize,
     spans_needed: *mut usize,
 ) -> i32 {
-    let mut sink = Sink {
-        out: if out_cap == 0 {
-            &mut []
-        } else {
-            unsafe { core::slice::from_raw_parts_mut(out, out_cap) }
-        },
-        spans: if spans_cap == 0 {
-            &mut []
-        } else {
-            unsafe { core::slice::from_raw_parts_mut(spans, spans_cap) }
-        },
-        track: !spans_needed.is_null(),
-        written: 0,
-        start: 0,
-        count: 0,
-        kind: 0,
-        unit: -1,
+    let sink = unsafe { Sink::new(out, out_cap, spans, spans_cap, spans_needed) };
+    let Some(mut sink) = sink else {
+        return -1;
     };
     let format = unsafe { &*handle.cast::<DateFormat>() };
     let start = unsafe { (*start).borrow() };
     let end = unsafe { end.as_ref() }.map(|end| unsafe { end.borrow() });
     match format.format(&start, end.as_ref(), &mut sink) {
-        Ok(()) => {}
-        Err(Failure::Other) => return -1,
-        Err(Failure::NoOverlap) => return -2,
-        Err(Failure::OtherCalendar) => return -3,
+        Ok(()) => sink.finish(spans_needed),
+        Err(Failure::Other) => -1,
+        Err(Failure::NoOverlap) => -2,
+        Err(Failure::OtherCalendar) => -3,
     }
-    if !spans_needed.is_null() {
-        unsafe { *spans_needed = sink.count };
-    }
-    i32::try_from(sink.written).unwrap_or(-1)
 }
 
 /// Releases a formatter and returns its charged bytes; null releases zero.

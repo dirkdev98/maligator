@@ -1,0 +1,12 @@
+[
+	{
+		"reason": "ECMA-402 canonicalizes a code before it looks for the name, which V8 doesn't do for these.",
+		"answers": {
+			"nl": {
+				"{\"type\":\"region\"}": { "us": "Verenigde Staten" },
+				"{\"type\":\"script\"}": { "latn": "Latijns" },
+				"{\"type\":\"calendar\"}": { "GREGORY": "Gregoriaanse kalender" }
+			}
+		}
+	}
+]

@@ -47,6 +47,7 @@ icu_segmenter = { version = "=2.4.0", default-features = false, features = [
 icu_segmenter_data = "=2.4.0"
 icu_time = { version = "=2.4.0", default-features = false, features = ["datagen"] }
 icu_time_data = "=2.4.0"
+potential_utf = "0.1"
 serde = { version = "1", features = ["derive"] }
 yoke = { version = "0.8.4", features = ["derive"] }
 zerofrom = { version = "0.1.8", features = ["derive"] }

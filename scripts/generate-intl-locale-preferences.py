@@ -52,7 +52,8 @@ def main(common, numbers, output):
     types = {}
     for entry in ET.fromstring(sources.pop("bcp47/collation.xml")).findall(".//key[@name='co']/type"):
         name = entry.attrib["name"]
-        if name not in ("search", "standard") and entry.get("deprecated") != "true":
+        # ICU4X's data has no collation of the types phonetic and searchjl.
+        if name not in ("phonetic", "search", "searchjl", "standard") and entry.get("deprecated") != "true":
             for key in [name, *entry.get("alias", "").split()]:
                 types[key] = name
     raw = {}

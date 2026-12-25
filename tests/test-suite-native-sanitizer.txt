@@ -45,6 +45,7 @@ tests/native/intl-datetime.test.ts
 tests/native/intl-number.test.ts
 tests/native/intl-unit.test.ts
 tests/native/intl-options.test.ts
+tests/native/intl-service-options.test.ts
 tests/native/ffi-globals.test.ts
 tests/native/ffi-aligned-values.test.ts
 tests/native/ffi-const-results.test.ts

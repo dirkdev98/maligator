@@ -1,14 +1,16 @@
 //! Everything the files are written from: ICU4X's data crates and our own CLDR tables.
 
 use crate::intl_data_markers::{
-    intl_data_groups, DatePatterns, DatePatternsV1, NumberSpecialSymbols, NumberSpecialSymbolsV1,
-    UnitPatterns, UnitPatternsV1,
+    intl_data_groups, CurrencyNamesV1, DatePatternsV1, DisplayNamesV1, NumberPatternsV1,
+    TextRecords, UnitPatterns, UnitPatternsV1,
 };
-use crate::{date_patterns, digits::DIGITS, number_symbols::SYMBOLS, units};
+use crate::{currency_names, date_patterns, digits::DIGITS, display_names, number_patterns, units};
 use icu_decimal::provider::DecimalDigitsV1;
+use icu_locale::fallback::provider::{LocaleParentsV1, Parents};
 use icu_locale::fallback::LocaleFallbacker;
 use icu_locale::DataLocale;
 use icu_provider::prelude::*;
+use potential_utf::PotentialUtf8;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -43,6 +45,14 @@ struct CrateDigits;
 const _: () = {
     icu_decimal_data::make_provider!(CrateDigits);
     icu_decimal_data::impl_decimal_digits_v1!(CrateDigits, ITER);
+};
+
+/// ICU4X's parents of locales, see `Source`.
+struct CrateParents;
+
+const _: () = {
+    icu_locale_fallback_data::make_provider!(CrateParents);
+    icu_locale_fallback_data::impl_locale_parents_v1!(CrateParents);
 };
 
 const _: () = {
@@ -86,15 +96,6 @@ const _: () = {
     icu_datetime_data::impl_timezone_names_specific_long_v1!(Source, ITER);
     icu_datetime_data::impl_timezone_names_specific_short_v1!(Source, ITER);
     icu_datetime_data::impl_timezone_names_standard_long_v1!(Source, ITER);
-    icu_decimal_data::impl_decimal_compact_long_v1!(Source, ITER);
-    icu_decimal_data::impl_decimal_compact_short_v1!(Source, ITER);
-    icu_decimal_data::impl_decimal_symbols_v1!(Source, ITER);
-    icu_experimental_data::impl_currency_decimal_symbols_v1!(Source, ITER);
-    icu_experimental_data::impl_currency_essentials_v1!(Source, ITER);
-    icu_experimental_data::impl_currency_extended_data_v1!(Source, ITER);
-    icu_experimental_data::impl_currency_patterns_data_v1!(Source, ITER);
-    icu_experimental_data::impl_currency_patterns_no_currency_v1!(Source, ITER);
-    icu_experimental_data::impl_currency_symbols_v1!(Source, ITER);
     icu_experimental_data::impl_datetime_relative_day_long_v1!(Source, ITER);
     icu_experimental_data::impl_datetime_relative_day_narrow_v1!(Source, ITER);
     icu_experimental_data::impl_datetime_relative_day_short_v1!(Source, ITER);
@@ -119,9 +120,6 @@ const _: () = {
     icu_experimental_data::impl_datetime_relative_year_long_v1!(Source, ITER);
     icu_experimental_data::impl_datetime_relative_year_narrow_v1!(Source, ITER);
     icu_experimental_data::impl_datetime_relative_year_short_v1!(Source, ITER);
-    icu_experimental_data::impl_locale_names_language_v0!(Source, ITER);
-    icu_experimental_data::impl_locale_names_region_v0!(Source, ITER);
-    icu_experimental_data::impl_locale_names_script_v0!(Source, ITER);
     icu_experimental_data::impl_units_duration_digital_v1!(Source, ITER);
     icu_list_data::impl_list_and_v1!(Source, ITER);
     icu_list_data::impl_list_or_v1!(Source, ITER);
@@ -140,7 +138,6 @@ const _: () = {
     icu_locale_data::impl_locale_likely_subtags_script_region_v1!(Source);
     icu_locale_data::impl_locale_script_direction_v1!(Source);
     icu_locale_fallback_data::impl_locale_likely_subtags_language_v1!(Source);
-    icu_locale_fallback_data::impl_locale_parents_v1!(Source);
     icu_normalizer_data::impl_normalizer_nfd_data_v1!(Source);
     icu_normalizer_data::impl_normalizer_nfd_tables_v1!(Source);
     icu_segmenter_data::impl_segmenter_break_grapheme_cluster_v1!(Source);
@@ -188,15 +185,49 @@ macro_rules! define_source {
 }
 intl_data_groups!(define_source);
 
+/// What the runtime falls back with.
+pub static FALLBACKER: LazyLock<LocaleFallbacker> = LazyLock::new(|| {
+    LocaleFallbacker::try_new_unstable(&Source).expect("the fallback data")
+});
+
 /// The identifier ICU4X's fallback starts from for `tag`, which leaves out a script
 /// that the rest of the tag implies.
 pub fn locale(tag: &str) -> DataLocale {
     let locale: DataLocale = tag.parse().expect("a CLDR locale");
-    LocaleFallbacker::new().for_config(Default::default()).fallback_for(locale).take()
+    FALLBACKER.for_config(Default::default()).fallback_for(locale).take()
 }
 
 fn not_found<M: DataMarker>(request: DataRequest) -> DataError {
     DataErrorKind::IdentifierNotFound.with_req(M::INFO, request)
+}
+
+impl DataProvider<LocaleParentsV1> for Source {
+    /// ICU4X looks a parent up after it left out an implied script, but its own table
+    /// has CLDR's tags. Without this, `zh-Hant-MO` misses its parent, `zh-Hant-HK`.
+    fn load(&self, _: DataRequest) -> Result<DataResponse<LocaleParentsV1>, DataError> {
+        let compiled = LocaleFallbacker::new();
+        let normalized = |tag: &str| {
+            let locale: DataLocale = tag.parse().expect("a CLDR locale");
+            compiled.for_config(Default::default()).fallback_for(locale).take()
+        };
+        let parents: BTreeMap<_, _> = CrateParents::SINGLETON_LOCALE_PARENTS_V1
+            .parents
+            .iter_copied_values()
+            .map(|(tag, parent)| {
+                let tag = core::str::from_utf8(tag).expect("a CLDR locale");
+                let parent = normalized(&DataLocale::from(parent).to_string());
+                (normalized(tag).to_string(), (parent.language, parent.script, parent.region))
+            })
+            .collect();
+        let parents = parents
+            .iter()
+            .map(|(tag, parent)| (PotentialUtf8::from_str(tag), parent))
+            .collect();
+        Ok(DataResponse {
+            metadata: Default::default(),
+            payload: DataPayload::from_owned(Parents { parents }),
+        })
+    }
 }
 
 impl DataProvider<DecimalDigitsV1> for Source {
@@ -222,59 +253,85 @@ impl IterableDataProvider<DecimalDigitsV1> for Source {
     }
 }
 
-fn calendar_locale(calendar: &str, locale: DataLocale) -> DataIdentifierCow<'static> {
-    DataIdentifierCow::from_owned(
-        DataMarkerAttributes::from_str_or_panic(calendar).to_owned(),
-        locale,
-    )
+/// A table, a locale, the closest locale it falls back to with a row in that table, and
+/// the records that neither that one nor its parents have, see `TextRecords`.
+pub type Row = (&'static str, &'static str, &'static str, &'static str);
+
+fn table_locale(table: &str, locale: DataLocale) -> DataIdentifierCow<'static> {
+    DataIdentifierCow::from_owned(DataMarkerAttributes::from_str_or_panic(table).to_owned(), locale)
 }
 
-/// The parent and the records of each row of `date_patterns`.
-static DATE_PATTERNS: LazyLock<BTreeMap<DataIdentifierCow<'static>, (&str, &str)>> =
-    LazyLock::new(|| {
-        let rows: BTreeMap<_, _> = date_patterns::ROWS
+/// The parent and the records of each row.
+struct Records(BTreeMap<DataIdentifierCow<'static>, (&'static str, &'static str)>);
+
+impl Records {
+    fn new(rows: &'static [Row]) -> Self {
+        let records: BTreeMap<_, _> = rows
             .iter()
-            .map(|(calendar, tag, parent, records)| {
-                (calendar_locale(calendar, locale(tag)), (*parent, *records))
+            .map(|(table, tag, parent, records)| {
+                (table_locale(table, locale(tag)), (*parent, *records))
             })
             .collect();
-        assert_eq!(rows.len(), date_patterns::ROWS.len(), "a locale has one row per calendar");
-        rows
-    });
+        assert_eq!(records.len(), rows.len(), "a locale has one row per table");
+        Self(records)
+    }
 
-impl DataProvider<DatePatternsV1> for Source {
     /// A row leaves out what its parent has. The runtime finds that parent with ICU4X's
-    /// fallback, which follows another CLDR release than the patterns, so both have to
+    /// fallback, which follows another CLDR release than the records, so both have to
     /// name the same one.
-    fn load(&self, request: DataRequest) -> Result<DataResponse<DatePatternsV1>, DataError> {
-        let calendar = request.id.marker_attributes.as_str();
-        let (parent, records) = DATE_PATTERNS
-            .get(&calendar_locale(calendar, *request.id.locale))
-            .ok_or_else(|| not_found::<DatePatternsV1>(request))?;
-        let mut chain = LocaleFallbacker::new()
-            .for_config(Default::default())
-            .fallback_for(*request.id.locale);
+    fn load<M: DataMarker<DataStruct = TextRecords<'static>>>(
+        &self,
+        request: DataRequest,
+    ) -> Result<DataResponse<M>, DataError> {
+        let table = request.id.marker_attributes.as_str();
+        let (parent, records) = self
+            .0
+            .get(&table_locale(table, *request.id.locale))
+            .ok_or_else(|| not_found::<M>(request))?;
+        let mut chain =
+            FALLBACKER.for_config(Default::default()).fallback_for(*request.id.locale);
         let mut found = None;
         while found.is_none() && !chain.get().is_unknown() {
             chain.step();
-            found = DATE_PATTERNS
-                .contains_key(&calendar_locale(calendar, *chain.get()))
+            found = self
+                .0
+                .contains_key(&table_locale(table, *chain.get()))
                 .then(|| *chain.get());
         }
         let expected = (!parent.is_empty()).then(|| locale(parent));
-        assert_eq!(found, expected, "the {calendar} parent of {}", request.id.locale);
+        assert_eq!(found, expected, "the {table} parent of {}", request.id.locale);
         Ok(DataResponse {
             metadata: Default::default(),
-            payload: DataPayload::from_owned(DatePatterns { records: Cow::Borrowed(records) }),
+            payload: DataPayload::from_owned(TextRecords { records: Cow::Borrowed(records) }),
         })
     }
 }
 
-impl IterableDataProvider<DatePatternsV1> for Source {
-    fn iter_ids(&self) -> Result<BTreeSet<DataIdentifierCow<'_>>, DataError> {
-        Ok(DATE_PATTERNS.keys().cloned().collect())
-    }
+macro_rules! records {
+    ($($marker:ident: $module:ident,)*) => {
+        $(const _: () = {
+            static RECORDS: LazyLock<Records> = LazyLock::new(|| Records::new($module::ROWS));
+
+            impl DataProvider<$marker> for Source {
+                fn load(&self, request: DataRequest) -> Result<DataResponse<$marker>, DataError> {
+                    RECORDS.load(request)
+                }
+            }
+
+            impl IterableDataProvider<$marker> for Source {
+                fn iter_ids(&self) -> Result<BTreeSet<DataIdentifierCow<'_>>, DataError> {
+                    Ok(RECORDS.0.keys().cloned().collect())
+                }
+            }
+        };)*
+    };
 }
+records!(
+    CurrencyNamesV1: currency_names,
+    DatePatternsV1: date_patterns,
+    DisplayNamesV1: display_names,
+    NumberPatternsV1: number_patterns,
+);
 
 /// In the order `units::LOCALES` lists a locale's tables.
 const WIDTHS: [&DataMarkerAttributes; 3] = [
@@ -336,50 +393,6 @@ impl IterableDataProvider<UnitPatternsV1> for Source {
                     DataIdentifierCow::from_owned(width.to_owned(), locale(tag))
                 })
             })
-            .collect())
-    }
-}
-
-/// ICU4X's fallback ends here, for a locale without symbols of its own.
-const ROOT_SYMBOLS: [&str; 3] = ["NaN", "\u{221e}", "E"];
-
-impl DataProvider<NumberSpecialSymbolsV1> for Source {
-    fn load(
-        &self,
-        request: DataRequest,
-    ) -> Result<DataResponse<NumberSpecialSymbolsV1>, DataError> {
-        let mut entries: Vec<(&str, [&str; 3])> = if request.id.locale.is_unknown() {
-            vec![("", ROOT_SYMBOLS)]
-        } else {
-            SYMBOLS
-                .iter()
-                .filter(|(tag, _, _)| locale(tag) == *request.id.locale)
-                .map(|(_, system, symbols)| (*system, *symbols))
-                .collect()
-        };
-        entries.sort();
-        if entries.first().map(|(system, _)| *system) != Some("") {
-            return Err(not_found::<NumberSpecialSymbolsV1>(request));
-        }
-        let systems: Vec<_> = entries.iter().map(|(system, _)| *system).collect();
-        let symbols: Vec<_> = entries.iter().flat_map(|(_, symbols)| *symbols).collect();
-        Ok(DataResponse {
-            metadata: Default::default(),
-            payload: DataPayload::from_owned(NumberSpecialSymbols {
-                systems: VarZeroVec::from(&systems),
-                symbols: VarZeroVec::from(&symbols),
-            }),
-        })
-    }
-}
-
-impl IterableDataProvider<NumberSpecialSymbolsV1> for Source {
-    fn iter_ids(&self) -> Result<BTreeSet<DataIdentifierCow<'_>>, DataError> {
-        Ok(SYMBOLS
-            .iter()
-            .map(|(tag, _, _)| locale(tag))
-            .chain([DataLocale::default()])
-            .map(DataIdentifierCow::from_locale)
             .collect())
     }
 }

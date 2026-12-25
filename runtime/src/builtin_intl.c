@@ -335,86 +335,55 @@ static MalValue intl_get_canonical_locales(MalVm *vm, MalValue this_value, const
 }
 
 // ---------------------------------------------------------------------------
-// Intl.supportedValuesOf uses curated, sorted lists rather than ICU enumeration.
+// Intl.supportedValuesOf
 // ---------------------------------------------------------------------------
 
-static const char *const SUPPORTED_CALENDARS[] = {
-    "buddhist", "chinese", "coptic", "dangi", "ethioaa", "ethiopic", "gregory", "hebrew",
-    "indian", "islamic", "iso8601", "japanese", "persian", "roc",
-};
-static const char *const SUPPORTED_COLLATIONS[] = {
-    "compat", "dict", "emoji", "eor", "phonebk", "phonetic", "pinyin", "searchjl", "stroke", "trad", "unihan", "zhuyin",
-};
-static const char *const SUPPORTED_CURRENCIES[] = {
-    "AUD", "BRL", "CAD", "CHF", "CNY", "EUR", "GBP", "HKD", "INR", "JPY",
-    "KRW", "MXN", "NOK", "NZD", "RUB", "SEK", "SGD", "TRY", "USD", "ZAR",
-};
-static const char *const SUPPORTED_NUMBERING_SYSTEMS[] = {
-    "arab", "arabext", "beng", "deva", "fullwide", "gujr", "guru", "hanidec", "khmr", "knda",
-    "laoo", "latn", "mlym", "mymr", "orya", "tamldec", "telu", "thai", "tibt",
-};
-static const char *const SUPPORTED_TIME_ZONES[] = {
-    "Asia/Shanghai", "Asia/Tokyo", "Australia/Sydney", "Europe/Amsterdam", "Europe/London",
-    "Europe/Paris", "UTC", "America/Chicago", "America/Los_Angeles", "America/New_York",
-};
-#include "intl_unit_ids.h"
-
-static int intl_compare_cstr(const void *a, const void *b) {
-    return strcmp(*(const char *const *) a, *(const char *const *) b);
-}
+#include "generated/intl_supported_values.h"
 
 static MalValue intl_supported_values_of(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue nt, MalValue cl) {
     (void) this_value;
     (void) nt;
     (void) cl;
+    static const struct {
+        const char *key;
+        const char *values;
+    } LISTS[] = {
+        {"calendar", INTL_SUPPORTED_CALENDAR},
+        {"collation", INTL_SUPPORTED_COLLATION},
+        {"currency", INTL_SUPPORTED_CURRENCY},
+        {"numberingSystem", INTL_SUPPORTED_NUMBERING_SYSTEM},
+        {"timeZone", INTL_SUPPORTED_TIME_ZONE},
+        {"unit", INTL_SUPPORTED_UNIT},
+    };
     MalString *key;
     if (!mal_vm_to_string(vm, arg_count >= 1 ? args[0] : mal_value_new_undefined(), &key)) {
         return mal_value_new_undefined();
     }
-
-    const char *const *values = nullptr;
-    usize count = 0;
-    if (intl_string_eq_ascii(key, "calendar")) {
-        values = SUPPORTED_CALENDARS;
-        count = countof(SUPPORTED_CALENDARS);
-    } else if (intl_string_eq_ascii(key, "collation")) {
-        values = SUPPORTED_COLLATIONS;
-        count = countof(SUPPORTED_COLLATIONS);
-    } else if (intl_string_eq_ascii(key, "currency")) {
-        values = SUPPORTED_CURRENCIES;
-        count = countof(SUPPORTED_CURRENCIES);
-    } else if (intl_string_eq_ascii(key, "numberingSystem")) {
-        values = SUPPORTED_NUMBERING_SYSTEMS;
-        count = countof(SUPPORTED_NUMBERING_SYSTEMS);
-    } else if (intl_string_eq_ascii(key, "timeZone")) {
-        values = SUPPORTED_TIME_ZONES;
-        count = countof(SUPPORTED_TIME_ZONES);
-    } else if (intl_string_eq_ascii(key, "unit")) {
-        values = SUPPORTED_UNITS;
-        count = countof(SUPPORTED_UNITS);
-    } else {
+    const char *values = nullptr;
+    for (usize i = 0; i < countof(LISTS); i++) {
+        if (intl_string_eq_ascii(key, LISTS[i].key)) values = LISTS[i].values;
+    }
+    if (values == nullptr) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "invalid key for supportedValuesOf");
         return mal_value_new_undefined();
     }
 
-    const char **sorted = malloc(count * sizeof(char *));
-    if (sorted == nullptr) { mal_vm_throw_allocation_error(vm); return mal_value_new_undefined(); }
-    for (usize i = 0; i < count; i++) {
-        sorted[i] = values[i];
-    }
-    qsort(sorted, count, sizeof(char *), intl_compare_cstr);
-
-    MalArrayObject *result = mal_intrinsic_new_array(vm, 0);
-    MalValue result_value = mal_value_from_array_object(result);
+    MalValue result = mal_value_from_array_object(mal_intrinsic_new_array(vm, 0));
     MalRootSpan root;
-    mal_gc_root(&root, &result_value, 1);
-    (void) mal_array_object_fresh_dense_reserve_exact(result, (u32) count);
-    for (usize i = 0; i < count; i++) {
-        intl_array_push(vm, result, (u32) i, mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) sorted[i])));
+    mal_gc_root(&root, &result, 1);
+    for (u32 count = 0; *values != '\0'; count++) {
+        usize length = strcspn(values, " ");
+        MalValue value = mal_value_from_string(mal_string_new_ascii(&vm->heap, (const byte *) values, length));
+        intl_array_push(vm, mal_value_to_array_object(result), count, value);
+        values += length + (values[length] == ' ');
     }
-    free(sorted);
     mal_gc_unroot(&root);
-    return result_value;
+    return result;
+}
+
+void mal_intl_install_supported_values(MalVm *vm) {
+    MalObject *intl = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_INTL]);
+    mal_intrinsic_define_method_n(vm, intl, "supportedValuesOf", 1, intl_supported_values_of);
 }
 
 // ---------------------------------------------------------------------------
@@ -862,16 +831,7 @@ static MalValue intl_locale_preferences(MalVm *vm, MalValue self, i32 restrictio
             while (end < length && mal_string_code_unit_at(list, end) != ' ') end++;
             MalString *name = mal_string_new_slice(&vm->heap, list, start, end - start);
             roots[3] = mal_value_from_string(name);
-            if (preference != MAL_LOCALE_FIELD_PREFERRED_CALENDARS) {
-                intl_array_push(vm, result, count++, roots[3]);
-                continue;
-            }
-            for (usize i = 0; i < countof(SUPPORTED_CALENDARS); i++) {
-                if (intl_string_eq_ascii(name, SUPPORTED_CALENDARS[i])) {
-                    intl_array_push(vm, result, count++, roots[3]);
-                    break;
-                }
-            }
+            intl_array_push(vm, result, count++, roots[3]);
         }
         if (preference == MAL_LOCALE_FIELD_PREFERRED_CALENDARS && count == 0) intl_array_push(vm, result, 0, mal_value_from_string(mal_intrinsic_ascii(vm, "gregory")));
     }
@@ -1055,7 +1015,7 @@ static bool intl_option_string(MalVm *vm, MalValue options, const char *name, Ma
         return true;
     }
     MalValue value;
-    if (!mal_vm_get_property(vm, options, mal_intrinsic_string_key(vm, name), &value)) {
+    if (!mal_vm_get_property(vm, options, mal_intrinsic_static_string_key(vm, name), &value)) {
         return false;
     }
     if (mal_value_is_undefined(value)) {
@@ -1077,7 +1037,7 @@ static bool intl_option_bool(MalVm *vm, MalValue options, const char *name, bool
         return true;
     }
     MalValue value;
-    if (!mal_vm_get_property(vm, options, mal_intrinsic_string_key(vm, name), &value)) {
+    if (!mal_vm_get_property(vm, options, mal_intrinsic_static_string_key(vm, name), &value)) {
         return false;
     }
     if (mal_value_is_undefined(value)) {
@@ -1219,6 +1179,18 @@ static MalString *intl_resolve_locale(MalVm *vm, MalValue locales) {
     return available == nullptr ? intl_default_locale(vm) : available;
 }
 
+/** ResolveLocale for a service without relevant extension keys, whose locale has no extensions. */
+static MalString *intl_resolve_base_locale(MalVm *vm, MalValue locales) {
+    MalString *locale = intl_resolve_locale(vm, locales);
+    if (locale == nullptr) return nullptr;
+    const c16 *units = mal_string_code_units(locale);
+    usize length = mal_string_length(locale);
+    for (usize i = 2; i + 2 < length; i++) {
+        if (units[i] == '-' && units[i + 2] == '-') return mal_string_new_slice(&vm->heap, locale, 0, i);
+    }
+    return locale;
+}
+
 /** Case mapping needs no locale data, so it follows the first requested locale even when the application lacks it. */
 static bool intl_case_locale(MalVm *vm, MalValue locales, MalUnicodeLocale *locale) {
     MalArrayObject *list = intl_canonicalize_locale_list(vm, locales, false);
@@ -1237,7 +1209,8 @@ static bool intl_case_locale(MalVm *vm, MalValue locales, MalUnicodeLocale *loca
 }
 
 static void intl_resolved_set(MalVm *vm, MalObject *object, const char *name, MalValue value) {
-    mal_intrinsic_define_data(vm, object, name, value, MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+    MalPropertyDesc desc = mal_intrinsic_data_desc(value, MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+    mal_object_define_own(object, mal_intrinsic_static_string_key(vm, name), &desc);
 }
 
 /** Read an engine-owned Intl metadata object's exact own data slot. */
@@ -1335,13 +1308,13 @@ static bool intl_number_format_digits(
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     bool result = false, present;
-    if (!mal_vm_get_property(vm, options, mal_intrinsic_string_key(vm, "minimumIntegerDigits"), &roots[1]) || !intl_number_option(vm, roots[1], 1, 21, minimum_integer, &present)) goto done;
+    if (!mal_vm_get_property(vm, options, mal_intrinsic_static_string_key(vm, "minimumIntegerDigits"), &roots[1]) || !intl_number_option(vm, roots[1], 1, 21, minimum_integer, &present)) goto done;
     if (!present) *minimum_integer = 1;
-    if (!mal_vm_get_property(vm, options, mal_intrinsic_string_key(vm, "minimumFractionDigits"), &roots[2]) ||
-        !mal_vm_get_property(vm, options, mal_intrinsic_string_key(vm, "maximumFractionDigits"), &roots[3]) ||
-        !mal_vm_get_property(vm, options, mal_intrinsic_string_key(vm, "minimumSignificantDigits"), &roots[4]) ||
-        !mal_vm_get_property(vm, options, mal_intrinsic_string_key(vm, "maximumSignificantDigits"), &roots[5]) ||
-        !mal_vm_get_property(vm, options, mal_intrinsic_string_key(vm, "roundingIncrement"), &roots[6])) goto done;
+    if (!mal_vm_get_property(vm, options, mal_intrinsic_static_string_key(vm, "minimumFractionDigits"), &roots[2]) ||
+        !mal_vm_get_property(vm, options, mal_intrinsic_static_string_key(vm, "maximumFractionDigits"), &roots[3]) ||
+        !mal_vm_get_property(vm, options, mal_intrinsic_static_string_key(vm, "minimumSignificantDigits"), &roots[4]) ||
+        !mal_vm_get_property(vm, options, mal_intrinsic_static_string_key(vm, "maximumSignificantDigits"), &roots[5]) ||
+        !mal_vm_get_property(vm, options, mal_intrinsic_static_string_key(vm, "roundingIncrement"), &roots[6])) goto done;
     if (!intl_number_option(vm, roots[6], 1, 5000, increment, &present)) goto done;
     if (!present) *increment = 1;
     static const i32 INCREMENTS[] = {1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000};
@@ -1394,14 +1367,13 @@ static bool intl_number_format_digits(
 static MalValue intl_collator_constructor(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) this_value;
     (void) callee;
-    MalValue roots[9] = {
+    MalValue roots[6] = {
         arg_count > 0 ? args[0] : mal_value_new_undefined(),
         arg_count > 1 ? args[1] : mal_value_new_undefined(), new_target,
         mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(),
-        mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(),
     };
     MalRootSpan root_span;
-    mal_gc_root(&root_span, roots, 9);
+    mal_gc_root(&root_span, roots, countof(roots));
     MalValue result = mal_value_new_undefined();
     MalString *locale = intl_resolve_locale(vm, roots[0]);
     if (locale == nullptr) {
@@ -1409,90 +1381,70 @@ static MalValue intl_collator_constructor(MalVm *vm, MalValue this_value, const 
     }
 
     roots[3] = mal_value_from_string(locale);
+    if (!intl_coerce_options_to_object(vm, roots[1], &roots[1])) goto done;
     static const char *const USAGES[] = {"sort", "search"};
-    static const char *const CASE_FIRST_VALUES[] = {"upper", "lower", "false"};
+    static const char *const CASE_FIRST_VALUES[] = {"false", "upper", "lower"};
     static const char *const SENSITIVITIES[] = {"base", "accent", "case", "variant"};
     bool ok;
     bool present;
-    MalString *usage = intl_option_enum(vm, roots[1], "usage", USAGES, countof(USAGES), "sort", &ok);
-    if (!ok) {
-        goto done;
-    }
-    roots[4] = mal_value_from_string(usage);
-    if (!intl_check_locale_matcher(vm, roots[1])) {
-        goto done;
-    }
+    i32 usage = intl_option_enum_index(vm, roots[1], "usage", USAGES, countof(USAGES), 0, &ok);
+    if (!ok || !intl_check_locale_matcher(vm, roots[1])) goto done;
     MalString *collation = nullptr;
-    if (!intl_option_string(vm, roots[1], "collation", &collation, &present)) {
-        goto done;
-    }
+    if (!intl_option_string(vm, roots[1], "collation", &collation, &present)) goto done;
     if (collation != nullptr && !intl_is_valid_unicode_type(collation)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "invalid collation");
         goto done;
     }
-    if (collation == nullptr) collation = mal_intrinsic_ascii(vm, "default");
-    roots[7] = mal_value_from_string(collation);
+    if (collation != nullptr) roots[4] = mal_value_from_string(collation);
+    bool numeric;
     bool numeric_present;
-    bool numeric = false;
-    if (!intl_option_bool(vm, roots[1], "numeric", &numeric, &numeric_present)) {
-        goto done;
-    }
-    MalString *case_first = intl_option_enum(
-        vm, roots[1], "caseFirst", CASE_FIRST_VALUES, countof(CASE_FIRST_VALUES), "false", &ok);
-    if (!ok) {
-        goto done;
-    }
-    i32 case_first_code = 0;
-    if (intl_string_eq_ascii(case_first, "upper")) case_first_code = 1;
-    else if (intl_string_eq_ascii(case_first, "lower")) case_first_code = 2;
-    roots[6] = mal_value_from_string(case_first);
-    MalString *sensitivity = intl_option_enum(
-        vm, roots[1], "sensitivity", SENSITIVITIES, countof(SENSITIVITIES), "variant", &ok);
-    if (!ok) {
-        goto done;
-    }
-    roots[5] = mal_value_from_string(sensitivity);
-    i32 strength = 2;
-    i32 case_level = 0;
-    if (intl_string_eq_ascii(sensitivity, "base")) strength = 0;
-    else if (intl_string_eq_ascii(sensitivity, "accent")) strength = 1;
-    else if (intl_string_eq_ascii(sensitivity, "case")) {
-        strength = 0;
-        case_level = 1;
-    }
+    if (!intl_option_bool(vm, roots[1], "numeric", &numeric, &numeric_present)) goto done;
+    i32 case_first = intl_option_enum_index(vm, roots[1], "caseFirst", CASE_FIRST_VALUES, countof(CASE_FIRST_VALUES), -1, &ok);
+    if (!ok) goto done;
+    i32 sensitivity = intl_option_enum_index(vm, roots[1], "sensitivity", SENSITIVITIES, countof(SENSITIVITIES), 3, &ok);
+    if (!ok) goto done;
+    bool ignore_punctuation;
     bool ignore_present;
-    bool ignore_punctuation = false;
-    if (!intl_option_bool(vm, roots[1], "ignorePunctuation", &ignore_punctuation, &ignore_present)) {
-        goto done;
-    }
-    locale = mal_value_to_string(roots[3]);
+    if (!intl_option_bool(vm, roots[1], "ignorePunctuation", &ignore_punctuation, &ignore_present)) goto done;
+
     byte locale_buf[160];
+    byte collation_buf[64];
     usize locale_len;
-    if (!intl_tag_utf8(locale, locale_buf, sizeof(locale_buf), &locale_len)) {
+    // A longer collation is none that ICU knows.
+    usize collation_len = 0;
+    if (!intl_tag_utf8(mal_value_to_string(roots[3]), locale_buf, sizeof(locale_buf), &locale_len)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "invalid locale");
         goto done;
     }
-    void *handle = mal_i18n_collator_new(locale_buf, locale_len, strength, case_level, numeric ? 1 : 0, case_first_code);
+    if (collation != nullptr && !intl_tag_utf8(mal_value_to_string(roots[4]), collation_buf, sizeof(collation_buf), &collation_len)) collation_len = 0;
+    static const i32 STRENGTHS[] = {0, 1, 0, 2};
+    static const i32 CASE_FIRST_CODES[] = {3, 1, 2};
+    MalI18nCollatorResolved resolved;
+    void *handle = mal_i18n_collator_new(
+        locale_buf, locale_len, collation_buf, collation_len, usage, STRENGTHS[sensitivity], sensitivity == 2,
+        numeric_present ? (numeric ? 1 : 2) : 0, case_first < 0 ? 0 : CASE_FIRST_CODES[case_first],
+        ignore_present ? (ignore_punctuation ? 1 : 2) : 0, &resolved);
     if (handle == nullptr) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "could not create collator for locale");
         goto done;
     }
 
-    roots[8] = mal_value_from_object(mal_intrinsic_new_object(vm));
-    intl_resolved_set(vm, mal_value_to_object(roots[8]), "locale", roots[3]);
-    intl_resolved_set(vm, mal_value_to_object(roots[8]), "usage", roots[4]);
-    intl_resolved_set(vm, mal_value_to_object(roots[8]), "sensitivity", roots[5]);
-    intl_resolved_set(vm, mal_value_to_object(roots[8]), "ignorePunctuation", mal_value_new_boolean(ignore_punctuation));
-    intl_resolved_set(vm, mal_value_to_object(roots[8]), "collation", roots[7]);
-    intl_resolved_set(vm, mal_value_to_object(roots[8]), "numeric", mal_value_new_boolean(numeric));
-    intl_resolved_set(vm, mal_value_to_object(roots[8]), "caseFirst", roots[6]);
+    roots[5] = mal_value_from_object(mal_intrinsic_new_object(vm));
+    MalObject *data = mal_value_to_object(roots[5]);
+    intl_resolved_set(vm, data, "locale", mal_value_from_string(mal_string_new_ascii(&vm->heap, resolved.locale, resolved.locale_len)));
+    intl_resolved_set(vm, data, "usage", mal_value_from_string(mal_intrinsic_static_ascii(vm, USAGES[usage])));
+    intl_resolved_set(vm, data, "sensitivity", mal_value_from_string(mal_intrinsic_static_ascii(vm, SENSITIVITIES[sensitivity])));
+    intl_resolved_set(vm, data, "ignorePunctuation", mal_value_new_boolean(resolved.ignore_punctuation != 0));
+    intl_resolved_set(vm, data, "collation", mal_value_from_string(mal_string_new_ascii(&vm->heap, resolved.collation, resolved.collation_len)));
+    intl_resolved_set(vm, data, "numeric", mal_value_new_boolean(resolved.numeric != 0));
+    intl_resolved_set(vm, data, "caseFirst", mal_value_from_string(mal_intrinsic_static_ascii(vm, CASE_FIRST_VALUES[resolved.case_first])));
 
     MalObject *prototype = intl_resolve_prototype(vm, roots[2], MAL_INTRINSIC_INTL_COLLATOR_PROTOTYPE);
     if (prototype == nullptr) {
         mal_i18n_collator_free(handle);
         goto done;
     }
-    MalIntlObject *collator = mal_intl_object_new(&vm->heap, prototype, MAL_INTL_COLLATOR, handle, roots[8]);
+    MalIntlObject *collator = mal_intl_object_new(&vm->heap, prototype, MAL_INTL_COLLATOR, handle, roots[5]);
     result = mal_value_from_intl_object(collator);
  done:
     mal_gc_unroot(&root_span);
@@ -1688,7 +1640,7 @@ static MalValue intl_plural_rules_constructor(MalVm *vm, MalValue this_value, co
         goto done;
     }
     roots[3] = mal_value_from_object(prototype);
-    MalString *locale = intl_resolve_locale(vm, locales);
+    MalString *locale = intl_resolve_base_locale(vm, locales);
     if (locale == nullptr) {
         goto done;
     }
@@ -1707,10 +1659,15 @@ static MalValue intl_plural_rules_constructor(MalVm *vm, MalValue this_value, co
     roots[5] = mal_value_from_string(type);
     bool ordinal = intl_string_eq_ascii(type, "ordinal");
 
+    i32 notation = intl_option_enum_index(vm, options, "notation", NOTATIONS, countof(NOTATIONS), 0, &ok);
+    if (!ok) goto done;
+    i32 compact_display = intl_option_enum_index(vm, options, "compactDisplay", COMPACT_DISPLAYS, countof(COMPACT_DISPLAYS), 0, &ok);
+    if (!ok) goto done;
+
     i32 min_integer, min_fraction = 0, max_fraction = 3, min_significant = 0, max_significant = 0;
     i32 rounding, increment, priority;
     bool strip_zero;
-    if (!intl_number_format_digits(vm, options, 0, 3, false, &min_integer, &min_fraction, &max_fraction,
+    if (!intl_number_format_digits(vm, options, 0, 3, notation == 3, &min_integer, &min_fraction, &max_fraction,
             &min_significant, &max_significant, &rounding, &increment, &priority, &strip_zero)) goto done;
 
     byte locale_buf[160];
@@ -1719,7 +1676,7 @@ static MalValue intl_plural_rules_constructor(MalVm *vm, MalValue this_value, co
         mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "invalid locale");
         goto done;
     }
-    void *handle = mal_i18n_plural_rules_new(locale_buf, locale_len, ordinal, min_integer,
+    void *handle = mal_i18n_plural_rules_new(locale_buf, locale_len, ordinal, notation, compact_display, min_integer,
         min_fraction, max_fraction, min_significant, max_significant, rounding, increment, priority, strip_zero);
     if (handle == nullptr) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "could not create plural rules for locale");
@@ -1730,6 +1687,8 @@ static MalValue intl_plural_rules_constructor(MalVm *vm, MalValue this_value, co
     roots[6] = mal_value_from_object(resolved);
     intl_resolved_set(vm, resolved, "locale", mal_value_from_string(locale));
     intl_resolved_set(vm, resolved, "type", mal_value_from_string(type));
+    intl_resolved_set(vm, resolved, "notation", mal_value_from_string(mal_intrinsic_ascii(vm, NOTATIONS[notation])));
+    if (notation == 3) intl_resolved_set(vm, resolved, "compactDisplay", mal_value_from_string(mal_intrinsic_ascii(vm, COMPACT_DISPLAYS[compact_display])));
     intl_resolved_set(vm, resolved, "minimumIntegerDigits", mal_value_from_i32(min_integer));
     if (max_significant == 0 || priority != 0) {
         intl_resolved_set(vm, resolved, "minimumFractionDigits", mal_value_from_i32(min_fraction));
@@ -1773,7 +1732,7 @@ static MalValue intl_plural_rules_resolved_options(MalVm *vm, MalValue this_valu
     if (!intl_this(vm, this_value, MAL_INTL_PLURAL_RULES, &rules, "Intl.PluralRules.prototype.resolvedOptions called on incompatible receiver")) {
         return mal_value_new_undefined();
     }
-    static const char *const keys[] = {"locale", "type", "minimumIntegerDigits", "minimumFractionDigits",
+    static const char *const keys[] = {"locale", "type", "notation", "compactDisplay", "minimumIntegerDigits", "minimumFractionDigits",
         "maximumFractionDigits", "minimumSignificantDigits", "maximumSignificantDigits", "pluralCategories",
         "roundingIncrement", "roundingMode", "roundingPriority", "trailingZeroDisplay"};
     MalValue roots[] = {this_value, mal_value_new_undefined(), mal_value_new_undefined()};
@@ -1947,21 +1906,28 @@ static MalValue intl_plural_select_value(MalVm *vm, MalValue self, const MalValu
     return result;
 }
 
-static MalValue intl_number_format_render(MalVm *vm, MalValue owner, MalValue input_value, bool to_parts) {
-    MalValue roots[] = {owner, input_value};
+/** Formats `start`, or with `end` a range, which is null for a single number. */
+static MalValue intl_number_format_render(MalVm *vm, MalValue owner, MalValue start, const MalValue *end, bool to_parts) {
+    MalValue roots[] = {owner, start, end == nullptr ? mal_value_new_undefined() : *end};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalValue result = mal_value_new_undefined();
     MalIntlObject *nf = mal_value_to_intl_object(owner);
-    byte input_stack[128];
-    IntlNumericInput input = {0};
+    byte stack_text[2][128];
+    IntlNumericInput first = {0}, last = {0};
     c16 stack[256];
     MalI18nFormattedPart stack_spans[24];
     c16 *units = stack;
     MalI18nFormattedPart *spans = stack_spans;
-    if (!intl_numeric_input(vm, &roots[1], input_stack, sizeof(input_stack), &input)) goto done;
+    if (!intl_numeric_input(vm, &roots[1], stack_text[0], sizeof(stack_text[0]), &first)) goto done;
+    if (end != nullptr && !intl_numeric_input(vm, &roots[2], stack_text[1], sizeof(stack_text[1]), &last)) goto done;
+    const MalI18nNumericOperand *last_operand = end == nullptr ? nullptr : &last.operand;
     usize spans_needed = 0;
-    i32 needed = mal_i18n_number_formatter_format(nf->handle, input.operand.text, input.operand.length, input.operand.kind, input.operand.radix, (uint16_t *) units, countof(stack), to_parts ? spans : nullptr, to_parts ? countof(stack_spans) : 0, to_parts ? &spans_needed : nullptr);
+    i32 needed = mal_i18n_number_formatter_format(nf->handle, &first.operand, last_operand, (uint16_t *) units, countof(stack), to_parts ? spans : nullptr, to_parts ? countof(stack_spans) : 0, to_parts ? &spans_needed : nullptr);
+    if (needed == -2) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "invalid number range endpoint");
+        goto done;
+    }
     if (needed < 0) goto format_error;
     if ((usize) needed > countof(stack) || spans_needed > countof(stack_spans)) {
         usize bytes;
@@ -1976,9 +1942,9 @@ static MalValue intl_number_format_render(MalVm *vm, MalValue owner, MalValue in
             if (spans == nullptr) goto allocation_error;
         }
         usize expected_parts = spans_needed;
-        if (mal_i18n_number_formatter_format(nf->handle, input.operand.text, input.operand.length, input.operand.kind, input.operand.radix, (uint16_t *) units, units == stack ? countof(stack) : (usize) needed, to_parts ? spans : nullptr, to_parts ? (spans == stack_spans ? countof(stack_spans) : spans_needed) : 0, to_parts ? &spans_needed : nullptr) != needed || spans_needed != expected_parts) goto format_error;
+        if (mal_i18n_number_formatter_format(nf->handle, &first.operand, last_operand, (uint16_t *) units, units == stack ? countof(stack) : (usize) needed, to_parts ? spans : nullptr, to_parts ? (spans == stack_spans ? countof(stack_spans) : spans_needed) : 0, to_parts ? &spans_needed : nullptr) != needed || spans_needed != expected_parts) goto format_error;
     }
-    result = intl_formatted_result(vm, units, (usize) needed, spans, spans_needed, to_parts, INTL_PART_PLAIN);
+    result = intl_formatted_result(vm, units, (usize) needed, spans, spans_needed, to_parts, end == nullptr ? INTL_PART_PLAIN : INTL_PART_SOURCE);
     goto done;
  allocation_error:
     mal_vm_throw_allocation_error(vm);
@@ -1986,7 +1952,8 @@ static MalValue intl_number_format_render(MalVm *vm, MalValue owner, MalValue in
  format_error:
     mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "could not format number");
  done:
-    if (input.allocation != nullptr) free(input.allocation);
+    free(first.allocation);
+    free(last.allocation);
     if (units != stack) free(units);
     if (spans != stack_spans) free(spans);
     mal_gc_unroot(&root);
@@ -2017,32 +1984,18 @@ static MalValue intl_number_format_default(MalVm *vm, f64 number) {
             }
         }
     }
-    byte out[512];
-    i32 n = mal_i18n_number_format_default(text, length, out, (i32) sizeof(out));
-    if (n < 0) {
+    // The largest finite number with its groups, and room for wide separators and signs.
+    c16 out[1024];
+    i32 written = mal_i18n_number_format_default(text, length, (uint16_t *) out, countof(out));
+    if (written < 0 || (usize) written > countof(out)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "could not format number");
         return mal_value_new_undefined();
     }
-    if (n <= (i32) sizeof(out)) {
-        return intl_string_from_utf8(vm, out, (usize) n);
-    }
-    byte *big = malloc((usize) n);
-    if (big == nullptr) {
-        mal_vm_throw_allocation_error(vm);
-        return mal_value_new_undefined();
-    }
-    if (mal_i18n_number_format_default(text, length, big, n) != n) {
-        free(big);
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "could not format number");
-        return mal_value_new_undefined();
-    }
-    MalValue result = intl_string_from_utf8(vm, big, (usize) n);
-    free(big);
-    return result;
+    return mal_value_from_string(mal_string_new_copy(&vm->heap, out, (usize) written));
 }
 
 static MalValue intl_number_format_value(MalVm *vm, MalIntlObject *nf, f64 number) {
-    return intl_number_format_render(vm, mal_value_from_intl_object(nf), mal_ops_number_value(number), false);
+    return intl_number_format_render(vm, mal_value_from_intl_object(nf), mal_ops_number_value(number), nullptr, false);
 }
 
 static MalValue intl_number_format_constructor(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
@@ -2124,7 +2077,7 @@ static MalValue intl_number_format_constructor(MalVm *vm, MalValue this_value, c
     i32 compact_display = intl_option_enum_index(vm, options, "compactDisplay", COMPACT_DISPLAYS, countof(COMPACT_DISPLAYS), 0, &ok);
     if (!ok) goto done;
     i32 grouping = notation == 3 ? 3 : 1;
-    if (!mal_vm_get_property(vm, options, mal_intrinsic_string_key(vm, "useGrouping"), &roots[5])) goto done;
+    if (!mal_vm_get_property(vm, options, mal_intrinsic_static_string_key(vm, "useGrouping"), &roots[5])) goto done;
     if (mal_value_is_undefined(roots[5])) {
         grouping = notation == 3 ? 3 : 1;
     } else if (mal_value_is_boolean(roots[5]) && mal_value_is_truthy(roots[5])) {
@@ -2173,14 +2126,34 @@ static MalValue intl_number_format_callback(MalVm *vm, MalValue this_value, cons
     (void) this_value;
     (void) nt;
     MalValue owner = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
-    return intl_number_format_render(vm, owner, arg_count >= 1 ? args[0] : mal_value_new_undefined(), false);
+    return intl_number_format_render(vm, owner, arg_count >= 1 ? args[0] : mal_value_new_undefined(), nullptr, false);
 }
 
 static MalValue intl_number_format_format_to_parts(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue nt, MalValue cl) {
     (void) nt; (void) cl;
     MalIntlObject *nf;
     if (!intl_this(vm, this_value, MAL_INTL_NUMBER_FORMAT, &nf, "Intl.NumberFormat.prototype.formatToParts called on incompatible receiver")) return mal_value_new_undefined();
-    return intl_number_format_render(vm, this_value, arg_count >= 1 ? args[0] : mal_value_new_undefined(), true);
+    return intl_number_format_render(vm, this_value, arg_count >= 1 ? args[0] : mal_value_new_undefined(), nullptr, true);
+}
+
+static MalValue intl_number_format_range(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, bool to_parts) {
+    MalIntlObject *nf;
+    if (!intl_this(vm, this_value, MAL_INTL_NUMBER_FORMAT, &nf, "Intl.NumberFormat range method called on incompatible receiver")) return mal_value_new_undefined();
+    if (arg_count < 2 || mal_value_is_undefined(args[0]) || mal_value_is_undefined(args[1])) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "a number range requires two endpoints");
+        return mal_value_new_undefined();
+    }
+    return intl_number_format_render(vm, this_value, args[0], &args[1], to_parts);
+}
+
+static MalValue intl_number_format_format_range(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue nt, MalValue cl) {
+    (void) nt; (void) cl;
+    return intl_number_format_range(vm, this_value, args, arg_count, false);
+}
+
+static MalValue intl_number_format_format_range_to_parts(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue nt, MalValue cl) {
+    (void) nt; (void) cl;
+    return intl_number_format_range(vm, this_value, args, arg_count, true);
 }
 
 static MalValue intl_number_format_get_format(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue nt, MalValue cl) {
@@ -2293,7 +2266,7 @@ static MalValue intl_number_format_to_locale_string(MalVm *vm, MalValue number, 
     MalValue nf = intl_number_format_constructor(vm, mal_value_new_undefined(), ctor_args, 2, mal_value_new_undefined(), mal_value_new_undefined());
     if (mal_value_is_intl_object(nf)) {
         result = is_bigint
-            ? intl_number_format_render(vm, nf, ctor_args[2], false)
+            ? intl_number_format_render(vm, nf, ctor_args[2], nullptr, false)
             : intl_number_format_value(vm, mal_value_to_intl_object(nf), mal_ops_number_as_f64(number));
     }
     mal_gc_unroot(&root);
@@ -2320,6 +2293,8 @@ void mal_intl_install_number_format(MalVm *vm) {
     mal_intrinsic_define_method_n(vm, constructor_object, "supportedLocalesOf", 1, intl_number_format_supported_locales_of);
     intl_define_getter(vm, prototype, "format", intl_number_format_get_format);
     mal_intrinsic_define_method_n(vm, prototype, "formatToParts", 1, intl_number_format_format_to_parts);
+    mal_intrinsic_define_method_n(vm, prototype, "formatRange", 2, intl_number_format_format_range);
+    mal_intrinsic_define_method_n(vm, prototype, "formatRangeToParts", 2, intl_number_format_format_range_to_parts);
     mal_intrinsic_define_method_n(vm, prototype, "resolvedOptions", 0, intl_number_format_resolved_options);
 
     mal_intrinsic_define_data(vm, intl_object, "NumberFormat", vm->intrinsics[MAL_INTRINSIC_INTL_NUMBER_FORMAT_CONSTRUCTOR], MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
@@ -2362,7 +2337,7 @@ static const IntlDateOption DATE_STYLE_OPTIONS[] = {
 static bool intl_datetime_read_option(MalVm *vm, MalValue options, const IntlDateOption *option, u8 *codes) {
     if (option->values == nullptr) {
         MalValue value;
-        if (!mal_vm_get_property(vm, options, mal_intrinsic_string_key(vm, option->name), &value)) return false;
+        if (!mal_vm_get_property(vm, options, mal_intrinsic_static_string_key(vm, option->name), &value)) return false;
         bool present;
         i32 digits;
         if (!intl_number_option(vm, value, 1, option->end, &digits, &present)) return false;
@@ -2897,7 +2872,7 @@ static MalValue intl_formatted_result(MalVm *vm, const c16 *units, usize length,
     MalArrayObject *parts = mal_intrinsic_new_array(vm, 0);
     roots[1] = mal_value_from_array_object(parts);
     (void) mal_array_object_fresh_dense_reserve_exact(parts, (u32) span_count);
-    static const char *const TYPES[] = {"literal", "integer", "group", "decimal", "fraction", "minusSign", "plusSign", "nan", "infinity", "percentSign", "unit", "era", "year", "relatedYear", "yearName", "month", "day", "weekday", "dayPeriod", "hour", "minute", "second", "timeZoneName", "unknown", "currency", "compact", "exponentSeparator", "exponentMinusSign", "exponentInteger", "fractionalSecond"};
+    static const char *const TYPES[] = {"literal", "integer", "group", "decimal", "fraction", "minusSign", "plusSign", "nan", "infinity", "percentSign", "unit", "era", "year", "relatedYear", "yearName", "month", "day", "weekday", "dayPeriod", "hour", "minute", "second", "timeZoneName", "unknown", "currency", "compact", "exponentSeparator", "exponentMinusSign", "exponentInteger", "fractionalSecond", "approximatelySign"};
     static const char *const UNITS[] = {"year", "month", "week", "day", "hour", "minute", "second", "millisecond", "microsecond", "nanosecond"};
     static const char *const SOURCES[] = {"shared", "startRange", "endRange"};
     u32 index = 0;
@@ -2948,7 +2923,7 @@ static MalValue intl_list_format_constructor(MalVm *vm, MalValue this_value, con
     MalObject *prototype = intl_resolve_prototype(vm, new_target, MAL_INTRINSIC_INTL_LIST_FORMAT_PROTOTYPE);
     if (prototype == nullptr) goto done;
     roots[1] = mal_value_from_object(prototype);
-    MalString *locale = intl_resolve_locale(vm, arg_count >= 1 ? args[0] : mal_value_new_undefined());
+    MalString *locale = intl_resolve_base_locale(vm, arg_count >= 1 ? args[0] : mal_value_new_undefined());
     if (locale == nullptr) goto done;
     roots[2] = mal_value_from_string(locale);
     if (!intl_get_options_object(vm, roots[0], &roots[0]) || !intl_check_locale_matcher(vm, roots[0])) goto done;
@@ -3203,9 +3178,8 @@ void mal_intl_install_list_format(MalVm *vm) {
 }
 
 // ---------------------------------------------------------------------------
-// Intl.DisplayNames — icu::experimental::displaynames (region/script/language).
+// Intl.DisplayNames
 // ---------------------------------------------------------------------------
-
 
 static MalValue intl_display_names_constructor(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) this_value;
@@ -3214,133 +3188,109 @@ static MalValue intl_display_names_constructor(MalVm *vm, MalValue this_value, c
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Intl.DisplayNames must be called with new");
         return mal_value_new_undefined();
     }
-    MalValue locales = arg_count >= 1 ? args[0] : mal_value_new_undefined();
-    MalValue options = arg_count >= 2 ? args[1] : mal_value_new_undefined();
+    enum { OPTIONS, PROTOTYPE, LOCALE, STYLE, TYPE, FALLBACK, LANGUAGE_DISPLAY, RESOLVED, RESULT, ROOTS };
+    MalValue roots[ROOTS];
+    for (usize i = 0; i < ROOTS; i++) roots[i] = mal_value_new_undefined();
+    if (arg_count >= 2) roots[OPTIONS] = args[1];
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalValue result = mal_value_new_undefined();
+    MalObject *prototype = intl_resolve_prototype(vm, new_target, MAL_INTRINSIC_INTL_DISPLAY_NAMES_PROTOTYPE);
+    if (prototype == nullptr) goto done;
+    roots[PROTOTYPE] = mal_value_from_object(prototype);
+    MalString *locale = intl_resolve_base_locale(vm, arg_count >= 1 ? args[0] : mal_value_new_undefined());
+    if (locale == nullptr) goto done;
+    roots[LOCALE] = mal_value_from_string(locale);
+    if (!mal_value_is_object(roots[OPTIONS])) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Intl.DisplayNames options must be an object");
+        goto done;
+    }
+    if (!intl_check_locale_matcher(vm, roots[OPTIONS])) goto done;
 
-    MalString *locale = intl_resolve_locale(vm, locales);
-    if (locale == nullptr) {
-        return mal_value_new_undefined();
-    }
-    // DisplayNames uses GetOptionsObject (options is required).
-    if (!intl_get_options_object(vm, options, &options)) {
-        return mal_value_new_undefined();
-    }
-    if (!intl_check_locale_matcher(vm, options)) {
-        return mal_value_new_undefined();
-    }
-
-    static const char *const STYLES[] = {"narrow", "short", "long"};
+    static const char *const STYLES[] = {"long", "short", "narrow"};
     static const char *const TYPES[] = {"language", "region", "script", "currency", "calendar", "dateTimeField"};
     static const char *const FALLBACKS[] = {"code", "none"};
-    static const char *const LANG_DISPLAY[] = {"dialect", "standard"};
+    static const char *const LANGUAGE_DISPLAYS[] = {"dialect", "standard"};
     bool ok;
-    MalString *style = intl_option_enum(vm, options, "style", STYLES, countof(STYLES), "long", &ok);
-    if (!ok) {
-        return mal_value_new_undefined();
-    }
-    // `type` is required (no fallback); absent -> TypeError below.
-    MalString *type = intl_option_enum(vm, options, "type", TYPES, countof(TYPES), nullptr, &ok);
-    if (!ok) {
-        return mal_value_new_undefined();
-    }
+    MalString *style = intl_option_enum(vm, roots[OPTIONS], "style", STYLES, countof(STYLES), "long", &ok);
+    if (!ok) goto done;
+    roots[STYLE] = mal_value_from_string(style);
+    MalString *type = intl_option_enum(vm, roots[OPTIONS], "type", TYPES, countof(TYPES), nullptr, &ok);
+    if (!ok) goto done;
     if (type == nullptr) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Intl.DisplayNames type option is required");
-        return mal_value_new_undefined();
+        goto done;
     }
-    MalString *fallback = intl_option_enum(vm, options, "fallback", FALLBACKS, countof(FALLBACKS), "code", &ok);
-    if (!ok) {
-        return mal_value_new_undefined();
-    }
-    MalString *language_display = intl_option_enum(vm, options, "languageDisplay", LANG_DISPLAY, countof(LANG_DISPLAY), "dialect", &ok);
-    if (!ok) {
-        return mal_value_new_undefined();
-    }
+    roots[TYPE] = mal_value_from_string(type);
+    MalString *fallback = intl_option_enum(vm, roots[OPTIONS], "fallback", FALLBACKS, countof(FALLBACKS), "code", &ok);
+    if (!ok) goto done;
+    roots[FALLBACK] = mal_value_from_string(fallback);
+    MalString *language_display = intl_option_enum(vm, roots[OPTIONS], "languageDisplay", LANGUAGE_DISPLAYS, countof(LANGUAGE_DISPLAYS), "dialect", &ok);
+    if (!ok) goto done;
+    roots[LANGUAGE_DISPLAY] = mal_value_from_string(language_display);
 
     MalObject *resolved = mal_intrinsic_new_object(vm);
-    intl_resolved_set(vm, resolved, "locale", mal_value_from_string(locale));
-    intl_resolved_set(vm, resolved, "style", mal_value_from_string(style));
-    intl_resolved_set(vm, resolved, "type", mal_value_from_string(type));
-    intl_resolved_set(vm, resolved, "fallback", mal_value_from_string(fallback));
-    // languageDisplay is only present in resolvedOptions when type is "language".
-    if (intl_string_eq_ascii(type, "language")) {
-        intl_resolved_set(vm, resolved, "languageDisplay", mal_value_from_string(language_display));
+    roots[RESOLVED] = mal_value_from_object(resolved);
+    intl_resolved_set(vm, resolved, "locale", roots[LOCALE]);
+    intl_resolved_set(vm, resolved, "style", roots[STYLE]);
+    intl_resolved_set(vm, resolved, "type", roots[TYPE]);
+    intl_resolved_set(vm, resolved, "fallback", roots[FALLBACK]);
+    i32 kind = 0;
+    while (!intl_string_eq_ascii(type, TYPES[kind])) kind++;
+    if (kind == 0) intl_resolved_set(vm, resolved, "languageDisplay", roots[LANGUAGE_DISPLAY]);
+    MalIntlObject *names = mal_intl_object_new(&vm->heap, prototype, MAL_INTL_DISPLAY_NAMES, nullptr, roots[RESOLVED]);
+    roots[RESULT] = mal_value_from_intl_object(names);
+    byte tag[160];
+    usize tag_length;
+    if (intl_tag_utf8(locale, tag, sizeof(tag), &tag_length)) {
+        names->handle = mal_i18n_display_names_new(
+            tag, tag_length, kind, intl_length_code(style), intl_string_eq_ascii(language_display, "dialect"), intl_string_eq_ascii(fallback, "code")
+        );
     }
-
-    MalObject *prototype = intl_resolve_prototype(vm, new_target, MAL_INTRINSIC_INTL_DISPLAY_NAMES_PROTOTYPE);
-    if (prototype == nullptr) {
-        return mal_value_new_undefined();
+    if (names->handle == nullptr) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "could not create display names");
+        goto done;
     }
-    MalIntlObject *dn = mal_intl_object_new(&vm->heap, prototype, MAL_INTL_DISPLAY_NAMES, nullptr, mal_value_from_object(resolved));
-    return mal_value_from_intl_object(dn);
+    result = roots[RESULT];
+ done:
+    mal_gc_unroot(&root);
+    return result;
 }
 
 static MalValue intl_display_names_of(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue nt, MalValue cl) {
     (void) nt;
     (void) cl;
-    MalIntlObject *dn;
-    if (!intl_this(vm, this_value, MAL_INTL_DISPLAY_NAMES, &dn, "Intl.DisplayNames.prototype.of called on incompatible receiver")) {
+    MalIntlObject *names;
+    if (!intl_this(vm, this_value, MAL_INTL_DISPLAY_NAMES, &names, "Intl.DisplayNames.prototype.of called on incompatible receiver")) {
         return mal_value_new_undefined();
     }
     MalString *code;
     if (!mal_vm_to_string(vm, arg_count >= 1 ? args[0] : mal_value_new_undefined(), &code)) {
         return mal_value_new_undefined();
     }
-    MalString *type = intl_data_string(vm, dn->data, "type");
-    MalString *style = intl_data_string(vm, dn->data, "style");
-    MalString *fallback = intl_data_string(vm, dn->data, "fallback");
-    MalString *locale = intl_data_string(vm, dn->data, "locale");
-
-    i32 kind;
-    if (type != nullptr && intl_string_eq_ascii(type, "region")) {
-        kind = 0;
-    } else if (type != nullptr && intl_string_eq_ascii(type, "script")) {
-        kind = 1;
-    } else if (type != nullptr && intl_string_eq_ascii(type, "language")) {
-        kind = 2;
-    } else {
-        // currency/calendar/dateTimeField: not backed by ICU here -> Fallback.
-        kind = -1;
-    }
-    i32 style_code = 0;
-    if (style != nullptr && intl_string_eq_ascii(style, "short")) {
-        style_code = 1;
-    } else if (style != nullptr && intl_string_eq_ascii(style, "narrow")) {
-        style_code = 2;
-    }
-
-    byte locale_buf[160];
-    usize locale_len = 0;
-    if (locale != nullptr) {
-        intl_tag_utf8(locale, locale_buf, sizeof(locale_buf), &locale_len);
-    }
-    byte code_buf[128];
-    usize code_len;
-    if (!intl_tag_utf8(code, code_buf, sizeof(code_buf), &code_len)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "invalid code");
-        return mal_value_new_undefined();
-    }
-    byte out[256];
-    i32 n = kind >= 0 ? mal_i18n_display_name(locale_buf, locale_len, kind, style_code, code_buf, code_len, out, (i32) sizeof(out)) : -1;
-    if (n == -2) {
+    byte code_bytes[320];
+    usize code_length;
+    byte stack_name[256];
+    byte *name = stack_name;
+    i32 length = intl_tag_utf8(code, code_bytes, sizeof(code_bytes), &code_length)
+        ? mal_i18n_display_names_of(names->handle, code_bytes, code_length, name, (i32) sizeof(stack_name))
+        : -2;
+    if (length == -1) return mal_value_new_undefined();
+    if (length < 0) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "invalid code for Intl.DisplayNames");
         return mal_value_new_undefined();
     }
-    if (n >= 0) {
-        if (n <= (i32) sizeof(out)) {
-            return intl_string_from_utf8(vm, out, (usize) n);
+    if ((usize) length > sizeof(stack_name)) {
+        name = malloc((usize) length);
+        if (name == nullptr) {
+            mal_vm_throw_allocation_error(vm);
+            return mal_value_new_undefined();
         }
-        byte *big = malloc((usize) n);
-        mal_i18n_display_name(locale_buf, locale_len, kind, style_code, code_buf, code_len, big, n);
-        MalValue result = intl_string_from_utf8(vm, big, (usize) n);
-        free(big);
-        return result;
+        (void) mal_i18n_display_names_of(names->handle, code_bytes, code_length, name, length);
     }
-    // No name found: "code" fallback returns the (canonicalized) code; "none"
-    // returns undefined.
-    if (fallback != nullptr && intl_string_eq_ascii(fallback, "none")) {
-        return mal_value_new_undefined();
-    }
-    return mal_value_from_string(code);
+    MalValue result = intl_string_from_utf8(vm, name, (usize) length);
+    if (name != stack_name) free(name);
+    return result;
 }
 
 static MalValue intl_display_names_resolved_options(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue nt, MalValue cl) {
@@ -3698,7 +3648,7 @@ static MalValue intl_segmenter_constructor(MalVm *vm, MalValue this_value, const
     MalValue locales = arg_count >= 1 ? args[0] : mal_value_new_undefined();
     MalValue options = arg_count >= 2 ? args[1] : mal_value_new_undefined();
 
-    MalString *locale = intl_resolve_locale(vm, locales);
+    MalString *locale = intl_resolve_base_locale(vm, locales);
     if (locale == nullptr) {
         return mal_value_new_undefined();
     }
@@ -4106,7 +4056,7 @@ static MalValue intl_duration_format_constructor(MalVm *vm, MalValue this_value,
 
     i32 fractional_digits = -1;
     MalValue fd_value;
-    if (!mal_vm_get_property(vm, options, mal_intrinsic_string_key(vm, "fractionalDigits"), &fd_value)) goto done;
+    if (!mal_vm_get_property(vm, options, mal_intrinsic_static_string_key(vm, "fractionalDigits"), &fd_value)) goto done;
     if (!mal_value_is_undefined(fd_value)) {
         roots[8] = fd_value;
         f64 fd;
@@ -4372,7 +4322,6 @@ void mal_intl_install_namespace(MalVm *vm) {
     intl_set_to_string_tag(vm, intl, "Intl");
 
     mal_intrinsic_define_method_n(vm, intl, "getCanonicalLocales", 1, intl_get_canonical_locales);
-    mal_intrinsic_define_method_n(vm, intl, "supportedValuesOf", 1, intl_supported_values_of);
     intl_install_locale(vm, intl);
 }
 
@@ -4388,6 +4337,11 @@ static usize intl_plural_rules_release(void *handle) {
 
 static usize intl_list_format_release(void *handle) {
     mal_i18n_list_formatter_free(handle);
+    return 0;
+}
+
+static usize intl_display_names_release(void *handle) {
+    mal_i18n_display_names_free(handle);
     return 0;
 }
 
@@ -4426,6 +4380,10 @@ const MalIntlServiceOperations mal_intl_date_time_format_operations = {
 
 const MalIntlServiceOperations mal_intl_list_format_operations = {
     .release = intl_list_format_release,
+};
+
+const MalIntlServiceOperations mal_intl_display_names_operations = {
+    .release = intl_display_names_release,
 };
 
 const MalIntlServiceOperations mal_intl_relative_time_format_operations = {

@@ -396,7 +396,7 @@ pub unsafe extern "C" fn mal_i18n_duration_format(
     spans_cap: usize,
     spans_needed: *mut usize,
 ) -> i32 {
-    if (out_cap != 0 && out.is_null()) || (spans_cap != 0 && spans.is_null()) || values.is_null() {
+    if values.is_null() {
         return -1;
     }
     let Some(plan) = (unsafe { handle.cast::<DurationPlan>().as_mut() }) else {
@@ -407,34 +407,14 @@ pub unsafe extern "C" fn mal_i18n_duration_format(
     else {
         return -2;
     };
-    let mut sink = Sink {
-        out: if out_cap == 0 {
-            &mut []
-        } else {
-            unsafe { core::slice::from_raw_parts_mut(out, out_cap) }
-        },
-        spans: if spans_cap == 0 {
-            &mut []
-        } else {
-            unsafe { core::slice::from_raw_parts_mut(spans, spans_cap) }
-        },
-        track: !spans_needed.is_null(),
-        written: 0,
-        start: 0,
-        count: 0,
-        kind: 0,
-        unit: -1,
-    };
-    if plan.render(&units, negative, &mut sink).is_err() {
+    let sink = unsafe { Sink::new(out, out_cap, spans, spans_cap, spans_needed) };
+    let Some(mut sink) = sink else {
         return -1;
+    };
+    match plan.render(&units, negative, &mut sink) {
+        Ok(()) => sink.finish(spans_needed),
+        Err(_) => -1,
     }
-    sink.flush();
-    if !spans_needed.is_null() {
-        unsafe {
-            *spans_needed = sink.count;
-        }
-    }
-    sink.written as i32
 }
 
 #[no_mangle]

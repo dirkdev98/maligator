@@ -25,6 +25,7 @@ usize mal_intl_object_release_handle(MalIntlKind kind, void *handle) {
         case MAL_INTL_NUMBER_FORMAT: component = MAL_LANGUAGE_COMPONENT_INTL_NUMBER_FORMAT; break;
         case MAL_INTL_DATE_TIME_FORMAT: component = MAL_LANGUAGE_COMPONENT_INTL_DATE_TIME_FORMAT; break;
         case MAL_INTL_LIST_FORMAT: component = MAL_LANGUAGE_COMPONENT_INTL_LIST_FORMAT; break;
+        case MAL_INTL_DISPLAY_NAMES: component = MAL_LANGUAGE_COMPONENT_INTL_DISPLAY_NAMES; break;
         case MAL_INTL_RELATIVE_TIME_FORMAT: component = MAL_LANGUAGE_COMPONENT_INTL_RELATIVE_TIME_FORMAT; break;
         case MAL_INTL_DURATION_FORMAT: component = MAL_LANGUAGE_COMPONENT_INTL_DURATION_FORMAT; break;
         default: return 0;

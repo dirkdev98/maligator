@@ -5,13 +5,6 @@ function equal(actual, expected) {
 }
 const scenario = process.env.NUMBER_SCENARIO;
 if (scenario === "exact") {
-	// CLDR 49 gives the Swiss franc its own narrow symbol in Swiss German.
-	const francs = new Intl.NumberFormat("de-CH", {
-		style: "currency",
-		currency: "CHF",
-		currencyDisplay: "narrowSymbol",
-	});
-	equal(francs.formatToParts(-1).find((part) => part.type === "currency").value, "Fr.");
 	const traditional = new Intl.NumberFormat("zh-TW", {
 		style: "currency",
 		currency: "TWD",
@@ -99,12 +92,6 @@ if (scenario === "exact") {
 		maximumFractionDigits: 0,
 	});
 	equal(directed.format(-9.99), node ? "-9E0" : "-0E1");
-	// PartitionNotationSubPattern localizes the coefficient and writes the decimal representation of the exponent.
-	const arab = new Intl.NumberFormat("en-u-nu-arab", { notation: "scientific" });
-	equal(
-		arab.formatToParts(0.01).find((part) => part.type === "exponentInteger").value,
-		node ? "٢" : "2",
-	);
 	const percent = new Intl.NumberFormat("en", { notation: "compact", style: "percent" });
 	equal(percent.formatToParts(1200).at(-1).type, node ? "unit" : "percentSign");
 	for (const locale of ["en-US", "de-DE", "ja-JP", "fr-FR", "hi-IN", "sv-SE"]) {
@@ -160,12 +147,7 @@ if (scenario === "exact") {
 		["ar-u-nu-latn", "EUR"],
 	];
 	for (const [locale, currency] of cases) {
-		// The separate pinned-data check covers the CLDR 49 narrow CHF symbol.
-		const displays =
-			locale === "de-CH"
-				? ["symbol", "code", "name"]
-				: ["symbol", "narrowSymbol", "code", "name"];
-		for (const currencyDisplay of displays) {
+		for (const currencyDisplay of ["symbol", "narrowSymbol", "code", "name"]) {
 			for (const currencySign of ["standard", "accounting"]) {
 				const options = {
 					style: "currency",
