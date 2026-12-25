@@ -45,6 +45,7 @@ import {
 	toGraph,
 } from "./ir.ts";
 import type { FamilyIr, PositionTable, Signature } from "./ir.ts";
+import { makeObjectsLate } from "./late-objects.ts";
 import { optimize } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
 import { stageTimer } from "./profile.ts";
@@ -217,6 +218,17 @@ export function planFamily(
 		verifySsa(ir);
 		lap("verify");
 	}
+	const together = ir;
+	ir = makeObjectsLate(ir, {
+		revisits,
+		growth: growthLeft(module.growth(name), [[linked, called]]),
+	});
+	if (ir !== together) {
+		lap("optimize");
+		verifySsa(ir);
+		lap("verify");
+	}
+	const late = ir;
 	const resumable = lowerSuspensions(ir);
 	if (resumable !== ir) {
 		ir = resumable;
@@ -233,7 +245,13 @@ export function planFamily(
 		...(entry === undefined ? {} : { returns: resultsOf(module, entry) }),
 		positions: withCopiedPositions(shownNames(module.positions(name), ir), copied),
 		sourceOffset: (position) => sourcePosition(position, copied),
-		guards: () => guardsLeft(module.growth(name), linked, called),
+		guards: () => {
+			const left = growthLeft(module.growth(name), [
+				[linked, called],
+				[together, late],
+			]);
+			return Math.min(left.operations, Math.floor(left.bytes / GUARDED_READ_BYTES));
+		},
 		revisits: revisits.left,
 	};
 }
@@ -330,15 +348,19 @@ export function checkEntries({ ir, symbol, returns = [] }: FamilyPlan): void {
 }
 
 /**
- * How many guards a family's code may get after copies of other functions made `linked`
- * into `called`, which count against the same limit.
+ * What is left of the growth of a family after each `[before, after]` of a pass that adds
+ * code: copies of other functions, objects made late, and then guards.
  */
-function guardsLeft(limit: Growth, linked: FamilyIr, called: FamilyIr): number {
-	const copied = called === linked ? 0 : familyBytes(called) - familyBytes(linked);
-	return Math.min(
-		limit.operations - Math.max(0, called.length - linked.length),
-		Math.floor((limit.bytes - Math.max(0, copied)) / GUARDED_READ_BYTES),
-	);
+function growthLeft(
+	{ operations, bytes }: Growth,
+	passes: ReadonlyArray<readonly [before: FamilyIr, after: FamilyIr]>,
+): Growth {
+	for (const [before, after] of passes) {
+		if (before === after) continue;
+		operations -= Math.max(0, after.length - before.length);
+		bytes -= Math.max(0, familyBytes(after) - familyBytes(before));
+	}
+	return { operations, bytes };
 }
 
 /** The records a family does without. Its edit has to run before anything else is analyzed. */

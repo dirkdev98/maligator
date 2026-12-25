@@ -1,0 +1,574 @@
+import { FamilyAnalysis } from "./analysis.ts";
+import type { OptionalRevisits } from "./analysis.ts";
+import { familyBytes } from "./code-size.ts";
+import type { Growth } from "./code-size.ts";
+import { onlyRefusesNullish } from "./demand.ts";
+import { dominates } from "./dominators.ts";
+import {
+	compact,
+	forEachRead,
+	isConstant,
+	mayThrow,
+	Op,
+	successors,
+	toGraph,
+} from "./ir.ts";
+import type { FamilyIr, Graph, LiteralProperty, OperandSlot } from "./ir.ts";
+import { propagateConstants } from "./optimize.ts";
+import { makeRecord, takeLiteralsApart } from "./records.ts";
+
+/**
+ * Has a family make the object of a literal where something first needs it to be one, so
+ * that a path without such a use makes none.
+ *
+ * Each literal becomes a record of which only fields are used, which `takeLiteralsApart`
+ * then leaves out. A use that needs the object makes it from the fields as they are there,
+ * and leaves it in one more field for the uses after it. All of them have to get the same
+ * object, and to read and write its fields instead, since code that got it may have changed
+ * those or put accessors in their place.
+ */
+export function makeObjectsLate(
+	ir: FamilyIr,
+	{ revisits, growth }: { readonly revisits: OptionalRevisits; readonly growth: Growth },
+): FamilyIr {
+	if (!ir.op.includes(Op.Object)) return ir;
+	let result = ir;
+	// Once an object is made later, what it holds may be needed there alone.
+	for (;;) {
+		let analysis = FamilyAnalysis.begin(result, "optimize", revisits);
+		const late = findLateRecords(analysis, revisits);
+		if (late.length === 0) {
+			analysis.handOver();
+			return result;
+		}
+		const records = new Set<ReadonlyArray<LiteralProperty>>();
+		analysis = analysis.replace(new LateObjects(analysis, late, records).edit());
+		analysis = analysis.replace(takeLiteralsApart(analysis, { revisits }));
+		analysis = analysis.replace(propagateConstants(analysis, { revisits }));
+		const next = analysis.ir;
+		// A record that keeps its own object after all would be one more, not one less.
+		const isKept = next.op.some(
+			(op, at) => op === Op.Object && records.has(next.literals[next.a[at]!]!),
+		);
+		if (
+			isKept ||
+			next.length - ir.length > growth.operations ||
+			familyBytes(next) - familyBytes(ir) > growth.bytes
+		) {
+			analysis.finish();
+			return result;
+		}
+		analysis.handOver();
+		result = next;
+	}
+}
+
+/** Whether the object of a record is there: on no path, on some or on all of them. */
+const Made = { no: 0, maybe: 1, yes: 2 } as const;
+
+/** A literal whose object only some paths need. */
+interface LateRecord {
+	readonly literal: number;
+	/** The names of its fields, in the order that the object gets them. */
+	readonly names: ReadonlyArray<string>;
+	/** The operations that only read or write a field. */
+	readonly accesses: ReadonlySet<number>;
+	/** Those that need the object, with the places where they read it. */
+	readonly needs: ReadonlyMap<number, ReadonlyArray<OperandSlot>>;
+	/** Whether the object is there at the start of a block, for those that may use it. */
+	readonly made: ReadonlyMap<number, number>;
+}
+
+function findLateRecords(
+	analysis: FamilyAnalysis,
+	revisits: OptionalRevisits,
+): Array<LateRecord> {
+	const { ir } = analysis;
+	const found: Array<LateRecord> = [];
+	// Each question looks at a block once. More records may have it look again.
+	const payer = () => {
+		const seen = new Set<number>();
+		return (block: number) => {
+			const isFirst = !seen.has(block);
+			seen.add(block);
+			return isFirst || revisits.spend();
+		};
+	};
+	const asked = payer();
+	const followed = payer();
+	for (
+		let literal = ir.op.indexOf(Op.Object);
+		literal >= 0;
+		literal = ir.op.indexOf(Op.Object, literal + 1)
+	) {
+		const properties = ir.literals[ir.a[literal]!]!;
+		if (properties.some(({ kind }) => kind !== "data")) continue;
+		const names = [...new Set(properties.map(({ name }) => name))];
+		const uses = usesOf(analysis, literal, names);
+		if (uses === undefined || !isWorthwhile(analysis, literal, uses.needs, asked))
+			continue;
+		const made = followObject(analysis, literal, uses.needs, followed);
+		if (made !== undefined) found.push({ literal, names, ...uses, made });
+	}
+	return found;
+}
+
+/**
+ * What a family does with a literal, or undefined when it needs the object in the block that
+ * makes it, as most do, or where nothing else can make it.
+ */
+function usesOf(
+	{ ir, uses, blockOf }: FamilyAnalysis,
+	literal: number,
+	names: ReadonlyArray<string>,
+): Pick<LateRecord, "accesses" | "needs"> | undefined {
+	const accesses = new Set<number>();
+	const needs = new Map<number, ReadonlyArray<OperandSlot>>();
+	for (let at = uses.userStart[literal]!; at < uses.userStart[literal + 1]!; at++) {
+		const user = uses.users[at]!;
+		if (onlyRefusesNullish(ir, user)) continue;
+		if (accessesField(ir, user, literal, names)) {
+			accesses.add(user);
+			continue;
+		}
+		if (blockOf[user] === blockOf[literal] || !canMakeBefore(ir, user, blockOf[user]!))
+			return undefined;
+		const slots: Array<OperandSlot> = [];
+		forEachRead(ir, user, literal, (slot) => slots.push(slot));
+		needs.set(user, slots);
+	}
+	return needs.size === 0 ? undefined : { accesses, needs };
+}
+
+function accessesField(
+	ir: FamilyIr,
+	user: number,
+	literal: number,
+	names: ReadonlyArray<string>,
+): boolean {
+	const op = ir.op[user]!;
+	const isWrite = op === Op.SetNamed || op === Op.SetNamedSloppy;
+	return (
+		(isWrite || op === Op.GetNamed) &&
+		ir.a[user] === literal &&
+		!(isWrite && ir.c[user] === literal) &&
+		names.includes(ir.names[ir.b[user]!]!)
+	);
+}
+
+/**
+ * Whether an object can be made right before an operation. That may throw, and only the last
+ * operation of a block leads to its handler. A block that leads to none doesn't tell where
+ * another one would, unless what it has there may throw as well.
+ */
+function canMakeBefore(ir: FamilyIr, user: number, block: number): boolean {
+	const end = ir.blockStart[block + 1]! - 1;
+	if (ir.op[end] === Op.Check)
+		return ir.op.subarray(user + 1, end).every((op) => isConstant(op));
+	return mayThrow(ir.op[user]!) || !ir.op.includes(Op.Check);
+}
+
+function isChecked(ir: FamilyIr, block: number): boolean {
+	return ir.op[ir.blockStart[block + 1]! - 1] === Op.Check;
+}
+
+/** Whether some path returns, or makes the literal again, without a need for the object. */
+function isWorthwhile(
+	{ ir, blockOf }: FamilyAnalysis,
+	literal: number,
+	needs: LateRecord["needs"],
+	pay: (block: number) => boolean,
+): boolean {
+	const home = blockOf[literal]!;
+	const needing = new Set([...needs.keys()].map((user) => blockOf[user]!));
+	const reached = new Set([home]);
+	for (const block of reached) {
+		if (!pay(block)) return false;
+		if (ir.op[ir.blockStart[block + 1]! - 1] === Op.Return) return true;
+		// A path through a handler has thrown, which costs more than an object.
+		for (const next of successors(ir, block).slice(0, isChecked(ir, block) ? 1 : 2)) {
+			if (next === home) return true;
+			if (!needing.has(next)) reached.add(next);
+		}
+	}
+	return false;
+}
+
+/** Whether the object is there at the start of each block, or undefined for too much work. */
+function followObject(
+	{ ir, blockOf, dominators }: FamilyAnalysis,
+	literal: number,
+	needs: LateRecord["needs"],
+	pay: (block: number) => boolean,
+): LateRecord["made"] | undefined {
+	const home = blockOf[literal]!;
+	const needing = new Set([...needs.keys()].map((user) => blockOf[user]!));
+	const made = new Map<number, number>([[home, Made.no]]);
+	const work = [home];
+	for (const block of work) {
+		if (!pay(block)) return undefined;
+		const before = made.get(block)!;
+		for (const [slot, next] of successors(ir, block).entries()) {
+			// The literal is a new one each time, and nothing uses it past what it dominates.
+			if (next === home || !dominates(dominators, home, next)) continue;
+			// What leads to the handler can be that the object couldn't be made.
+			const throws = slot === 1 && isChecked(ir, block);
+			const after = !needing.has(block)
+				? before
+				: throws && before !== Made.yes
+					? Made.maybe
+					: Made.yes;
+			const known = made.get(next);
+			const either = known === undefined || known === after ? after : Made.maybe;
+			if (either === known) continue;
+			made.set(next, either);
+			work.push(next);
+		}
+	}
+	return made;
+}
+
+/** Turns literals into records of which only fields are used, and adds their objects. */
+class LateObjects {
+	readonly #analysis: FamilyAnalysis;
+	readonly #graph: Graph;
+	readonly #late: ReadonlyArray<LateRecord>;
+	/** The name of the field that holds the object. */
+	readonly #object: number;
+	/** The records that have such a field, since a use has to know whether it is there. */
+	readonly #asked = new Set<LateRecord>();
+	/** The records that an operation needs or accesses. */
+	readonly #usedBy = new Map<number, Array<LateRecord>>();
+	/** The blocks with a need for an object. Their ends don't have it until they are split. */
+	readonly #needing: ReadonlySet<number>;
+	/** Per block that was split: the one that has its end now. */
+	readonly #ends = new Map<number, number>();
+	readonly #entries = new Map<number, ReadonlyArray<readonly [number, number]>>();
+
+	/** `records` gets the literals that nothing should make in the end. */
+	constructor(
+		analysis: FamilyAnalysis,
+		late: ReadonlyArray<LateRecord>,
+		records: Set<ReadonlyArray<LiteralProperty>>,
+	) {
+		const { ir, blockOf } = analysis;
+		const graph = toGraph(ir);
+		this.#analysis = analysis;
+		this.#graph = graph;
+		this.#late = late;
+		const needing = late.flatMap(({ needs }) => [...needs.keys()]);
+		this.#needing = new Set(needing.sort((x, y) => x - y).map((user) => blockOf[user]!));
+		let name = "object";
+		while (ir.names.includes(name)) name += "'";
+		this.#object = graph.names.push(name) - 1;
+		// One for all records, or a join would take them for different values.
+		const none = this.#operation(Op.Undefined, 0);
+		graph.blocks[0]!.unshift(none);
+		for (const record of late) {
+			const { literal, needs, accesses } = record;
+			const needing = new Set<number>();
+			for (const user of [...needs.keys(), ...accesses].sort((x, y) => x - y)) {
+				const block = blockOf[user]!;
+				if (record.made.get(block) !== Made.no || needing.has(block))
+					this.#asked.add(record);
+				if (needs.has(user)) needing.add(block);
+				const known = this.#usedBy.get(user);
+				if (known === undefined) this.#usedBy.set(user, [record]);
+				else known.push(record);
+			}
+			const first = ir.b[literal]!;
+			const values = [...ir.operands.subarray(first, first + ir.c[literal]!)];
+			const properties = [...ir.literals[ir.a[literal]!]!];
+			if (this.#asked.has(record)) {
+				properties.push({ kind: "data", name });
+				values.push(none);
+			}
+			records.add(properties);
+			graph.a[literal] = graph.literals.push(properties) - 1;
+			graph.b[literal] = graph.operands.length;
+			graph.c[literal] = values.length;
+			graph.operands.push(...values);
+		}
+	}
+
+	edit(): FamilyIr {
+		const { blockOf } = this.#analysis;
+		const accesses = this.#late.flatMap((record) => [...record.accesses]);
+		// Those with a need come first, so that others can read ahead at their ends.
+		const blocks = new Set([
+			...this.#needing,
+			...accesses.map((access) => blockOf[access]!),
+		]);
+		for (const block of blocks) this.#splitBlock(block);
+		return compact(this.#graph);
+	}
+
+	#operation(op: number, position: number, a = 0, b = 0, c = 0): number {
+		const graph = this.#graph;
+		graph.a.push(a);
+		graph.b.push(b);
+		graph.c.push(c);
+		graph.position.push(position);
+		return graph.op.push(op) - 1;
+	}
+
+	#newBlock(): number {
+		this.#graph.edges.push([]);
+		return this.#graph.blocks.push([]) - 1;
+	}
+
+	#jump(from: number, to: number, position: number, passed: ReadonlyArray<number>): void {
+		const { blocks, operands } = this.#graph;
+		const first = operands.length;
+		operands.push(...passed);
+		blocks[from]!.push(this.#operation(Op.Jump, position, to, first, passed.length));
+	}
+
+	#nameOf(name: string): number {
+		const { names } = this.#graph;
+		const known = names.indexOf(name);
+		return known >= 0 ? known : names.push(name) - 1;
+	}
+
+	#read(block: number, from: number, name: number, position: number): number {
+		const value = this.#operation(Op.GetNamed, position, from, name);
+		this.#graph.blocks[block]!.push(value);
+		return value;
+	}
+
+	/** Makes the object of a record from its fields. */
+	#make(block: number, { literal, names }: LateRecord, position: number): number {
+		const graph = this.#graph;
+		const values = names.map((name) =>
+			this.#read(block, literal, this.#nameOf(name), position),
+		);
+		const object = this.#operation(Op.Object, position);
+		makeRecord(graph, object, names, values);
+		graph.blocks[block]!.push(object);
+		return object;
+	}
+
+	/** Has the operation at the end of a block lead to the handler, if there is one. */
+	#check(block: number, handler: number | undefined, position: number): number {
+		if (handler === undefined) return block;
+		const graph = this.#graph;
+		const [first] = graph.blocks[handler]!;
+		let target = handler;
+		// The object can be there on one edge and not on the other. If both shared the block
+		// that hands values to the handler, that would join them ahead of it.
+		if (graph.op[first!] === Op.Jump) {
+			target = this.#newBlock();
+			const passed = graph.operands.slice(
+				graph.b[first!],
+				graph.b[first!]! + graph.c[first!]!,
+			);
+			this.#jump(target, graph.a[first!]!, position, passed);
+		}
+		const next = this.#newBlock();
+		graph.blocks[block]!.push(this.#operation(Op.Check, position, 0, next, target));
+		return next;
+	}
+
+	/** Ends a block with a test for the object. Gives the blocks that have it and lack it. */
+	#test(block: number, { literal }: LateRecord, position: number) {
+		const object = this.#read(block, literal, this.#object, position);
+		const isMissing = this.#operation(Op.IsNullish, position, object);
+		const without = this.#newBlock();
+		const having = this.#newBlock();
+		this.#graph.blocks[block]!.push(
+			isMissing,
+			this.#operation(Op.Branch, position, isMissing, without, having),
+		);
+		return { object, without, having };
+	}
+
+	/** Adds the accesses of `run` to a block. Gives the values of its reads. */
+	#copyRun(
+		run: ReadonlyArray<number>,
+		block: number,
+		target: number,
+	): ReadonlyArray<number> {
+		const { op, b, c, position, blocks } = this.#graph;
+		const copies = new Map<number, number>();
+		const values: Array<number> = [];
+		for (const at of run) {
+			const stored = copies.get(c[at]!) ?? c[at]!;
+			const copy = this.#operation(op[at]!, position[at]!, target, b[at], stored);
+			copies.set(at, copy);
+			blocks[block]!.push(copy);
+			if (op[at] === Op.GetNamed) values.push(copy);
+		}
+		return values;
+	}
+
+	/** Goes through a block, which goes on in new ones where an object may be there or not. */
+	#splitBlock(first: number): void {
+		const graph = this.#graph;
+		const source = graph.blocks[first]!;
+		const end = source.at(-1)!;
+		const handler = graph.op[end] === Op.Check ? graph.c[end]! : undefined;
+		const made = new Map<LateRecord, number>();
+		const madeOf = (record: LateRecord) => made.get(record) ?? record.made.get(first)!;
+		let block = first;
+		graph.blocks[block] = [];
+		// Code has constants where it reads them. Ahead of everything, those of this block
+		// also serve its handler and what goes in front of it or behind it.
+		const isLeading = (at: number) => isConstant(graph.op[at]!);
+		graph.blocks[0]!.unshift(...source.filter(isLeading));
+		const pending = source.filter((at) => !isLeading(at));
+		for (let index = pending.shift(); index !== undefined; index = pending.shift()) {
+			const position = graph.position[index]!;
+			const records = this.#usedBy.get(index) ?? [];
+			let accessed: LateRecord | undefined;
+			for (const record of records) {
+				const slots = record.needs.get(index);
+				if (slots === undefined) {
+					accessed = record;
+					continue;
+				}
+				let object: number;
+				if (madeOf(record) === Made.yes)
+					object = this.#read(block, record.literal, this.#object, position);
+				else {
+					if (madeOf(record) === Made.no) {
+						object = this.#make(block, record, position);
+						block = this.#check(block, handler, position);
+					} else {
+						const test = this.#test(block, record, position);
+						const late = this.#make(test.without, record, position);
+						const without = this.#check(test.without, handler, position);
+						object = this.#operation(Op.Phi, position);
+						block = this.#newBlock();
+						graph.blocks[block]!.push(object);
+						this.#jump(test.having, block, position, [test.object]);
+						this.#jump(without, block, position, [late]);
+					}
+					if (this.#asked.has(record))
+						graph.blocks[block]!.push(
+							this.#operation(
+								Op.SetNamed,
+								position,
+								record.literal,
+								this.#object,
+								object,
+							),
+						);
+				}
+				made.set(record, Made.yes);
+				this.#replace(index, slots, object);
+			}
+			if (accessed === undefined || madeOf(accessed) !== Made.maybe) {
+				if (accessed !== undefined && madeOf(accessed) === Made.yes)
+					graph.a[index] = this.#read(block, accessed.literal, this.#object, position);
+				graph.blocks[block]!.push(index);
+				continue;
+			}
+			const run = [index];
+			for (;;) {
+				const next = this.#usedBy.get(pending[0]!);
+				if (next?.length !== 1 || next[0] !== accessed) break;
+				if (accessed.needs.has(pending[0]!)) break;
+				run.push(pending.shift()!);
+			}
+			const reads = run.filter((at) => graph.op[at] === Op.GetNamed);
+			if (block !== first || !this.#readAhead(accessed, first, run)) {
+				const test = this.#test(block, accessed, position);
+				const fields = this.#copyRun(run, test.without, accessed.literal);
+				const values = this.#copyRun(run, test.having, test.object);
+				const having = this.#check(test.having, handler, position);
+				block = this.#newBlock();
+				graph.blocks[block]!.push(...reads);
+				this.#jump(test.without, block, position, fields);
+				this.#jump(having, block, position, values);
+			}
+			// Each read becomes the phi of its copies, so that its users read that.
+			for (const at of reads) {
+				graph.op[at] = Op.Phi;
+				graph.a[at] = graph.b[at] = graph.c[at] = 0;
+			}
+			// The operation that could throw is in another block now.
+			if (handler !== undefined) {
+				graph.op[end] = Op.Jump;
+				graph.a[end] = graph.b[end]!;
+				graph.b[end] = graph.operands.length;
+				graph.c[end] = 0;
+			}
+		}
+		this.#ends.set(first, block);
+	}
+
+	#replace(index: number, slots: ReadonlyArray<OperandSlot>, object: number): void {
+		const graph = this.#graph;
+		const { ir } = this.#analysis;
+		// The operands of a literal that is a late record itself have moved.
+		const moved = graph.b[index]! - ir.b[index]!;
+		for (const slot of slots)
+			if (typeof slot === "object") graph.operands[slot.list + moved] = object;
+			else graph[slot][index] = object;
+	}
+
+	/**
+	 * Moves the accesses that a block starts with to the edges into it when each of those knows
+	 * whether the object is there, so that no code has to ask. Returns whether it did.
+	 */
+	#readAhead(record: LateRecord, block: number, run: ReadonlyArray<number>): boolean {
+		const graph = this.#graph;
+		const { ir, blockOf, predecessors } = this.#analysis;
+		const { predecessorStart, predecessors: from } = predecessors;
+		const body = graph.blocks[block]!;
+		const needing = new Set([...record.needs.keys()].map((user) => blockOf[user]!));
+		const madeAfter = (edge: number) =>
+			needing.has(edge) ? Made.yes : record.made.get(edge)!;
+		const isDue = (edge: number) => this.#needing.has(edge) && !this.#ends.has(edge);
+		if (
+			isChecked(ir, block) ||
+			body.some((index) => graph.op[index] !== Op.Phi) ||
+			run.some((at) => graph.op[at] !== Op.GetNamed && body.includes(graph.c[at]!)) ||
+			from
+				.subarray(predecessorStart[block], predecessorStart[block + 1])
+				.some((edge) => isDue(edge) || madeAfter(edge) === Made.maybe)
+		)
+			return false;
+		const position = graph.position[run[0]!]!;
+		for (const [edge, last] of this.#entriesOf(block)) {
+			const jump = graph.blocks[last]!.pop()!;
+			const first = graph.b[jump]!;
+			const passed = graph.operands.slice(first, first + graph.c[jump]!);
+			const object =
+				madeAfter(edge) === Made.no
+					? record.literal
+					: this.#read(last, record.literal, this.#object, position);
+			passed.push(...this.#copyRun(run, last, object));
+			this.#jump(last, block, graph.position[jump]!, passed);
+		}
+		body.push(...run.filter((at) => graph.op[at] === Op.GetNamed));
+		return true;
+	}
+
+	/** Has each edge into a block end with a jump. Gives where it leaves and that jump's block. */
+	#entriesOf(block: number): ReadonlyArray<readonly [edge: number, last: number]> {
+		const known = this.#entries.get(block);
+		if (known !== undefined) return known;
+		const graph = this.#graph;
+		const { predecessorStart, predecessors } = this.#analysis.predecessors;
+		const entries: Array<readonly [number, number]> = [];
+		const first = predecessorStart[block]!;
+		for (const edge of new Set(
+			predecessors.subarray(first, predecessorStart[block + 1]),
+		)) {
+			const last = this.#ends.get(edge) ?? edge;
+			const end = graph.blocks[last]!.at(-1)!;
+			if (graph.op[end] === Op.Jump) entries.push([edge, last]);
+			else
+				for (const slot of ["b", "c"] as const) {
+					if (graph[slot][end] !== block) continue;
+					const between = this.#newBlock();
+					graph[slot][end] = between;
+					this.#jump(between, block, graph.position[end]!, []);
+					entries.push([edge, between]);
+				}
+		}
+		this.#entries.set(block, entries);
+		return entries;
+	}
+}

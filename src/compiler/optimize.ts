@@ -70,7 +70,7 @@ export function optimize(ir: FamilyIr, given: OptimizeOptions = {}): FamilyIr {
  * `a` disappears with its block. Folding evaluates the operation with JavaScript's
  * own semantics, so NaN, -0 and coercions of booleans and undefined stay exact.
  */
-function propagateConstants(
+export function propagateConstants(
 	analysis: FamilyAnalysis,
 	options: OptimizeOptions,
 ): FamilyIr {

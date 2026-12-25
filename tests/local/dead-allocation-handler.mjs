@@ -19,8 +19,23 @@ function discardedRecord(name, value) {
 		return error;
 	}
 }
+function observedRecord(field, observe) {
+	const record = { field };
+	if (observe) {
+		try {
+			// Only this needs the object, so making it fails here instead of above.
+			observe(record);
+		} catch (error) {
+			return error;
+		}
+	}
+	return record.field;
+}
 const first = forwardedProperty(42, true);
 console.log(first instanceof Error, first.message);
 console.log(forwardedProperty(42, false), kept[0].field);
 const second = discardedRecord("field", 42);
 console.log(second === first, second.message);
+__mal_fail_next_cell_allocation();
+const third = observedRecord(42, (record) => kept.push(record));
+console.log(third === first, kept.length, observedRecord(7));

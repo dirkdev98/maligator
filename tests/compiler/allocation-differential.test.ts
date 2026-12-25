@@ -6729,6 +6729,12 @@ ${source}`);
 	});
 });
 
+/** Code for `x` and `pad`. What a pass may add to a function is a share of what it has. */
+const LONG = Array.from(
+	{ length: 90 },
+	(_, at) => `pad = (pad * ${at + 3} + x) | 0`,
+).join("; ");
+
 describe.skipIf(!buildsNative)("records only their own function observes", () => {
 	const stress = { MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" };
 	const prelude = `
@@ -6835,6 +6841,76 @@ const settled = (a, b) => {
 	return [text, p.x, p.y, spare.x].join()
 }
 show(settled(n, 5), settled(0, "s"))`,
+		],
+		[
+			"an object that one path needs has the fields as they are there, and stays the one that is used",
+			`
+let saved
+const use = (x, y, debug, observe) => { const p = { x }; p.x = y; if (debug) return observe(p); return p.x }
+const length = (first, second, observe) => { const p = { start: first(), end: second() }; if (observe) observe(p); return p.end - p.start }
+const from = (end, observe) => { const p = { start: 2, end }; if (observe) observe(p); return p.end - p.start }
+const accessor = (p) => { saved = p; Object.defineProperty(p, "end", { get() { p.start = 4; return step("get", 10) } }) }
+const lazy = () => ({ valueOf() { if (saved) saved.start = 4; return step("valueOf", 10) } })
+const twice = (a, b, see) => { const p = { a, b }; if (a) see(p); p.a = 7; if (b) see(p); return p.a + p.b }
+const chosen = (a, see) => { const p = { a }, q = { a: 1 }; const r = a ? p : q; if (a) see(p); p.a += 1; return r.a + ":" + q.a + (r === p) }
+const mine = (x, see) => { const p = { x, me: null }; if (x) { p.me = p; see(p) } return p.x }
+const own = []
+const keep = (p) => { own.push(p); for (const key of Object.keys(p)) if (typeof p[key] === "number") p[key] += 100 }
+let sum = (p) => p.x + p.y
+const guarded = (x, flag) => { const p = { x, y: 1 }; if (flag) return sum(p) + p.x; return p.x }
+show(guarded(n, false), guarded(n, true)); sum = (p) => { p.x += "!"; return p.y }; show(guarded(n, false), guarded(n, true))
+show(use(1, n, false), use(1, n, true, (p) => JSON.stringify(p)), length(() => step("a", n), () => step("b", 9)))
+show(length(() => step("a", n), () => step("b", 9), (p) => { step("see", 0); p.start = 1 }), from(5), from(5, accessor), saved.start)
+show(from(lazy(), (p) => { saved = p }), saved.start); saved = undefined; show(from(lazy()))
+show(twice(0, 0, keep), twice(n, 0, keep), twice(0, n, keep), twice(n, n, keep), own.length, own.at(-1) === own.at(-2), JSON.stringify(own))
+show(chosen(n, keep), chosen(0, keep), mine(0, keep), mine(n, keep), own.at(-1).me === own.at(-1))
+try { show(twice(n, 1, Object.freeze)) } catch (error) { show(error.name) }`,
+		],
+		[
+			"an object that one path needs, in loops, handlers and suspensions",
+			`
+const seen = []
+const see = (p) => { seen.push(p); for (const key of Object.keys(p)) if (typeof p[key] === "number") p[key] += 10; if (seen.length % 4 === 3) step("throw", "throw") }
+const attempt = (run) => { try { return run() } catch (error) { return "threw " + (error.message ?? JSON.stringify(error)) } }
+const loop = (rounds, at) => { const p = { sum: 0, last: -1 }; for (let i = 0; i < rounds; i++) { p.sum += i; p.last = i; if (i === at) see(p) } return p.sum + p.last }
+const each = (rounds, every) => { let sum = 0; for (let i = 0; i < rounds; i++) { const p = { i, twice: i * 2 }; if (i % every === 1) see(p); sum += p.twice + p.i } return sum }
+const caught = (x) => { const p = { x, y: 0 }; try { if (x > 1) see(p); p.y = 3 } catch (error) { p.y = error.message } return p.x + ":" + p.y }
+const handed = (x, first, second) => { const p = { x }; let q = p; try { q = first(); second() } catch { return q } return p.x }
+const thrown = (x) => { const p = { x, y: 1 }; if (x > 5) throw p; if (x > 3) { try { see(p) } finally { p.y = 9 } } return p.y + p.x }
+const pair = (x) => { const p = { x }, q = { one: 1, y: x }; if (x) ((...all) => all.forEach(see))(p, q, p); return p.x + q.y + q.one }
+function* turns(x) { const p = { x, n: 0 }; p.n++; if (x > 1) yield p; p.n++; yield p.n; return p.x }
+const slow = async (x) => { const p = { x, n: 0 }; p.n++; if (x > 1) await see(p); p.n++; return p.n + p.x }
+for (let round = 0; round < 3; round++) {
+	show(...[-1, 0, 3].map((at) => attempt(() => loop(5, at))), attempt(() => each(5, 2)), attempt(() => each(5, 9)))
+	show(...[0, 2, 4, n].flatMap((x) => [caught(x), attempt(() => thrown(x)), attempt(() => pair(x)), attempt(() => JSON.stringify([...turns(x)]))]))
+}
+show(handed(n, () => { throw 1 }, see).x, handed(n, () => ({ x: "other" }), () => { throw 1 }).x, handed(n, () => 1, () => 1))
+show(JSON.stringify(seen))
+Promise.all([0, 2, n].map((x) => slow(x).catch((error) => error.message))).then((all) => show(...all, JSON.stringify(seen.at(-1))))`,
+		],
+		[
+			"an object that one path needs, in functions long enough for tests of whether it is there",
+			`
+const seen = []
+const see = (p, ...rest) => { seen.push(p); for (const key of Object.keys(p)) if (typeof p[key] === "number") p[key] += 10; if (seen.length % 5 === 4) step("throw", "throw"); return rest.length }
+const attempt = (run) => { try { return run() } catch (error) { return "threw " + error.message } }
+const joined = (x, y) => { let pad = x; ${LONG}; const p = { a: x, b: y }, q = { a: 2, b: pad }; const r = x > 1 ? p : q; return [q.b, p.a, r.b, r === p].join() }
+const chosen = (x, y) => { let pad = x; ${LONG}; const p = { a: 2, b: pad }; p.a = p.a; const by = pad * (p.a ? y : 2); const q = { a: by, b: y }; const r = x > 1 ? q : p; return [p.a, p.b, q.a, r.b].join() }
+const compared = (x, other) => { let pad = x; ${LONG}; const p = { x, y: pad }; let same = "none"; try { if (x > 1) { same = p === other; see(other, same) } } catch { return same + ":" + p.y } return same + ":" + p.x }
+const counted = (x) => { let pad = x; ${LONG}; const p = { x, n: 0 }; let at = "start"; try { if (x > 1) { at = "first"; see(p); at = "second"; see(p, p.n) } p.n++ } catch { return at + p.n + p.x } return at + p.n + pad }
+const nested = (x, y) => { let pad = x; ${LONG}; const q = { x, y: pad }; if (x > 1) { const p = { q, n: 1, z: 2 }; if (y) see(p); return (p.q === q) + ":" + p.n + p.z } return q.y }
+const looped = (x, at) => { let pad = x; ${LONG}; const p = { sum: 0, last: -1 }; let i = 0; do { p.sum += i; p.last = i + pad; if (i === at) see(p) } while (++i < 5); return p.sum + ":" + p.last }
+const spun = (x) => { let pad = x; ${LONG}; const p = { n: 0, m: pad }; if (x > 1) see(p); while (p.n < 25) p.n += 7; return p.n + ":" + p.m }
+const written = (x, y) => { let pad = x; ${LONG}; const p = { a: x, b: y }; let t; if (x > 1) { see(p); t = p.a } else t = "small"; p.b = t; p.a = p.b; return p.a + ":" + p.b + pad }
+const guarded = (x) => { let pad = x; ${LONG}; const p = { x, y: pad }; if (x > 1) see(p); try { p.x = step("in", x); p.y = step("on", x > 5 ? "throw" : x) } catch { p.x += "!" } return p.x + ":" + p.y }
+const deny = (p) => { Object.defineProperty(p, "x", { get() { throw new Error("denied") } }) }
+const early = (x) => { let pad = x; ${LONG}; const p = { x, y: pad }; try { if (x > 1) deny(p); return p.x + p.y } catch (error) { return error.message } }
+const last = (x) => { let pad = x; ${LONG}; const p = { n: 0 }; let q = { n: pad }; do { p.n += 7; if (p.n > 12) see(p); q.n++; if (x > 1) q = p } while (p.n < 30); return p.n + ":" + q.n }
+for (let round = 0; round < 3; round++) for (const x of [0, 2, n]) {
+	show(joined(x, "y"), chosen(x, "y"), attempt(() => compared(x, { x: 5 })), attempt(() => counted(x)), attempt(() => nested(x, true)), nested(x, false))
+	show(early(x), attempt(() => last(x)), attempt(() => looped(x, 2)), looped(x, 9), attempt(() => spun(x)), attempt(() => written(x, 3)), attempt(() => guarded(x)))
+}
+show(JSON.stringify(seen))`,
 		],
 		[
 			"functions that stay calls get the fields of records in their place",
