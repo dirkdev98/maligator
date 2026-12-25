@@ -168,6 +168,16 @@ export const other = (a) => f({ x: a })`);
 	});
 });
 
+test("a call gets the object of each record when one of them is needed elsewhere", () => {
+	const [use, ...callees] = reached(`let kept
+function keep(p) { kept = p; return p.w }
+function area(p, q) { return (p.w - q.h) * p.h }
+export const use = (a, b) => { const q = { w: a, h: b }; return keep(q) + area({ w: b, h: a }, q) }
+export const both = (a, b) => area({ w: a, h: b }, { w: b, h: a })`);
+	expect(objects(use!.ir)).toBe(2);
+	expect(callees.map(nameOf).toSorted()).toEqual(["area", "keep"]);
+});
+
 test("the calls that a function has no looks left for pass their objects", () => {
 	const calls = Array.from(
 		{ length: 40 },

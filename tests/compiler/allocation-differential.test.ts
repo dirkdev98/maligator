@@ -6824,6 +6824,19 @@ const given = (value) => { const p = { in: { v: value } }; ((o) => { o.in.v = o;
 show(tree(n), swapped(n), shared(n), looped(n), handled(n), handled("throw"), given(n))`,
 		],
 		[
+			"a record from the only arm that a settled branch leaves",
+			`
+const settled = (a, b) => {
+	let text = ""
+	${Array.from({ length: 24 }, (_, at) => `text += a * ${at} + b`).join("; ")}
+	const spare = { x: b, y: b }
+	const p = true ? { x: a, y: b } : spare
+	try { p.x -= b; step(p.y) } catch { p.x = "caught" }
+	return [text, p.x, p.y, spare.x].join()
+}
+show(settled(n, 5), settled(0, "s"))`,
+		],
+		[
 			"functions that stay calls get the fields of records in their place",
 			`
 function area(o, k) { let t = 0; for (let i = 0; i < k; i++) t += (o.right - o.left) * (i & 3) - (o.bottom - o.top) + (t % 7) - (t >> 2); return t + o.left + o.top * 3 }

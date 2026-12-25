@@ -3,7 +3,7 @@ import { Taken } from "./available.ts";
 import { MOVE_BYTES, operationBytes } from "./code-size.ts";
 import { onlyRefusesNullish } from "./demand.ts";
 import type { FieldUse, RecordUse } from "./demand.ts";
-import { dominates, immediateDominators } from "./dominators.ts";
+import { dominates, dominatorTree, immediateDominators } from "./dominators.ts";
 import type { DominatorTree } from "./dominators.ts";
 import { effectsOf, OBSERVABLE } from "./effects.ts";
 import { EntryContradiction, passedTo } from "./entries.ts";
@@ -437,6 +437,7 @@ class RecordFields {
 	readonly #taking: ReadonlyMap<number, ReadonlyArray<TakenRecord>>;
 	readonly #returned: ReadonlyArray<string> | undefined;
 	readonly #folded: Folded | undefined;
+	#foldedDominators: DominatorTree | undefined;
 	readonly #records = new Map<number, PrivateRecord>();
 	/** What phis join records with and is no record itself. */
 	readonly #others = new Set<number>();
@@ -506,8 +507,11 @@ class RecordFields {
 		return (taken === Taken.truthy ? b : c)[branch] === block;
 	}
 
+	/** Which blocks come before others on every path that is left. */
 	get #dominators(): DominatorTree {
-		return this.#analysis.dominators;
+		return this.#folded === undefined
+			? this.#analysis.dominators
+			: (this.#foldedDominators ??= dominatorsOf(this.#analysis.ir, this.#folded));
 	}
 
 	/** Pays for one more look at something, for a group that has to be affordable. */
@@ -1009,7 +1013,8 @@ class RecordFields {
 				for (const other of groups) if (other !== group) follow(group, other, call);
 			}
 		}
-		const kept = this.#groups.filter(({ keeper }) => keeper !== undefined);
+		// Also those that kept their object from the start, which are in no list of groups.
+		const kept = [...following.keys()].filter(({ keeper }) => keeper !== undefined);
 		for (const leader of kept)
 			for (const [group, at] of following.get(leader) ?? []) {
 				if (group.keeper !== undefined) continue;
@@ -1346,6 +1351,22 @@ class RecordFields {
 			graph.blocks[block] = [...body.slice(0, first), ...phis, ...body.slice(first)];
 		}
 	}
+}
+
+/**
+ * The dominators once branches are folded. With an edge gone, a block can dominate one
+ * that it didn't before, such as the end of the only arm that is left.
+ */
+function dominatorsOf(ir: FamilyIr, { taken }: Folded): DominatorTree {
+	const op = ir.op.slice();
+	const a = ir.a.slice();
+	for (let block = 0; block < ir.blocks; block++) {
+		if (taken[block] === Taken.either) continue;
+		const branch = ir.blockStart[block + 1]! - 1;
+		op[branch] = Op.Jump;
+		a[branch] = (taken[block] === Taken.truthy ? ir.b : ir.c)[branch]!;
+	}
+	return dominatorTree({ ...ir, op, a });
 }
 
 /**
