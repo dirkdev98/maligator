@@ -195,7 +195,7 @@ describe("node:http outbound client", () => {
 		}
 	});
 
-	it("terminates an incomplete upload when an early response closes the peer", async () => {
+	it("closes an incomplete upload without an error when an early response closes the peer", async () => {
 		const server = createServer((socket) => {
 			let request = "";
 			let responded = false;

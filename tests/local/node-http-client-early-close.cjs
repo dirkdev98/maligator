@@ -2,7 +2,6 @@ const http = require("node:http");
 
 const port = Number(process.env.MAL_HTTP_EARLY_CLOSE_PORT);
 let responseEnded = false;
-let requestErrored = false;
 
 const request = http.request(
 	{
@@ -23,13 +22,10 @@ const request = http.request(
 	},
 );
 
-request.on("error", (error) => {
-	if (!(error instanceof Error)) throw new Error("early close error object");
-	requestErrored = true;
-});
+// The answer is complete, so the upload it cuts off is no error, which would end a program
+// without a listener for it.
 request.on("close", () => {
 	if (!responseEnded) throw new Error("early close response completion");
-	if (!requestErrored) throw new Error("early close request error");
 	console.log("HTTP CLIENT EARLY CLOSE PASS");
 });
 request.write("hello");

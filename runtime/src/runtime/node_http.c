@@ -739,7 +739,7 @@ static MAL_ISOLATE_LOCAL MalNodeHttpClientState *http_queued_tail;
 static MAL_ISOLATE_LOCAL MalNodeHttpClientState *http_clients_terminating;
 static MAL_ISOLATE_LOCAL const MalNodeHttpClientHooks *http_client_hooks;
 static MAL_ISOLATE_LOCAL bool http_roots_installed;
-static void http_response_complete(void *data, bool success, MalHttpSocketFailure failure);
+static void http_response_complete(void *data, MalHttpResponseEnd end, MalHttpSocketFailure failure);
 static void http_queue_request_body(void *data, byte *owned_bytes, usize length);
 static void http_queue_request_end(void *data, bool success);
 static MalValue http_client_error(MalVm *vm, const char *message);
@@ -6965,8 +6965,9 @@ static bool http_response_pump_segments(MalNodeHttpRequestState *state, bool rep
     return true;
 }
 
-static void http_response_complete(void *data, bool success, MalHttpSocketFailure failure) {
+static void http_response_complete(void *data, MalHttpResponseEnd end, MalHttpSocketFailure failure) {
     MalNodeHttpRequestState *state = data;
+    bool success = end != MAL_HTTP_RESPONSE_FAILED;
     if (state->response_transport_complete) return;
     state->response_in_flight = false;
     if (failure.syscall != nullptr && failure.error > 0 && failure.error <= UINT16_MAX) {
@@ -6991,10 +6992,10 @@ static void http_response_complete(void *data, bool success, MalHttpSocketFailur
         state->response_end_counted = true;
     }
     if (!success) state->ended = true;
-    if (success && !state->request_transport_complete
+    if (end == MAL_HTTP_RESPONSE_SENT && !state->request_transport_complete
         && !state->request_read_started) {
         mal_http_conn_request_discard(state->conn);
-    } else if (!success || state->request_terminal_delivered) {
+    } else if (end != MAL_HTTP_RESPONSE_SENT || state->request_terminal_delivered) {
         state->conn = nullptr;
     }
     http_request_schedule_response(state);
@@ -7084,17 +7085,20 @@ static void http_request_deliver_read(
             if (state->trailers == nullptr
                 || http_incoming_fields(vm, state->request, state->trailers, "trailers", "rawTrailers"))
                 (void) http_call_method(vm, state->request, "push", &end, 1);
-        } else if (has_request && !state->request_destroy_pending
-                   && state->response_transport_complete && !state->response_succeeded
-                   && !state->response_terminal_delivered) {
-            // The connection closed under both: Node handles the two in one socket 'close'.
-            http_response_dispatch_terminal(vm, state);
-        } else if (has_request && !state->request_settled) {
-            if (!state->request_destroy_pending) {
+        } else if (has_request) {
+            // The connection closed under both. Node handles the two in one socket 'close',
+            // or finishes a response the socket took and then leaves its request alone.
+            if (state->response_transport_complete && !state->response_terminal_delivered
+                && (state->response_succeeded || !state->request_destroy_pending)) {
+                http_response_dispatch_terminal(vm, state);
+            }
+            if (!state->request_destroy_pending && !state->request_settled
+                && vm->completion.kind != MAL_COMPLETION_THROW) {
                 http_incoming_mark_destroyed(vm, state->request, state->request_destroy_error);
                 http_incoming_abort(vm, state->request);
             }
-            if (vm->completion.kind != MAL_COMPLETION_THROW) {
+            if ((state->request_destroy_pending || !state->request_settled)
+                && vm->completion.kind != MAL_COMPLETION_THROW) {
                 http_incoming_destroy_complete(vm, state->request, state->request_destroy_error);
             }
         }
@@ -7900,8 +7904,8 @@ static bool http_request_has_host(const MalNodeHttpRequestState *state) {
     return false;
 }
 
-static void http_upgrade_closed(void *data, bool success, MalHttpSocketFailure failure) {
-    (void) success; (void) failure;
+static void http_upgrade_closed(void *data, MalHttpResponseEnd end, MalHttpSocketFailure failure) {
+    (void) end; (void) failure;
     ((MalNodeHttpRequestState *) data)->conn = nullptr;
 }
 

@@ -44,6 +44,7 @@ tests/native/node-http-connect-host.test.ts
 tests/native/node-http-connection-alias.test.ts
 tests/native/node-http-cork.test.ts
 tests/native/node-http-credit-boundary.test.ts
+tests/native/node-http-ended-destroy.test.ts
 tests/native/node-http-expect.test.ts
 tests/native/node-http-flush-headers.test.ts
 tests/native/node-http-half-close.test.ts

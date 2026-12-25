@@ -31,9 +31,14 @@ typedef struct MalHttpSocketFailure {
 } MalHttpSocketFailure;
 typedef void (*MalHttpConnectionCloseCallback)(
     void *data, MalHttpSocketFailure failure, bool ended, bool peer_ended);
-/* `failure` says why an unsuccessful response ended and is empty after a flush. */
+typedef enum MalHttpResponseEnd {
+    MAL_HTTP_RESPONSE_FAILED,      /* its connection is gone, or answers for someone else */
+    MAL_HTTP_RESPONSE_SENT,
+    MAL_HTTP_RESPONSE_SENT_CLOSED, /* the socket took all of it, and its connection is gone */
+} MalHttpResponseEnd;
+/* `failure` says why a response failed, if a socket call did, and is empty after a flush. */
 typedef void (*MalHttpResponseCompleteCallback)(
-    void *data, bool success, MalHttpSocketFailure failure);
+    void *data, MalHttpResponseEnd end, MalHttpSocketFailure failure);
 typedef void (*MalHttpResponseWriteCallback)(void *data, u64 token);
 typedef void (*MalHttpRequestDataCallback)(
     void *data, byte *owned_bytes, usize length);

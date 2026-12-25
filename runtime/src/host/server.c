@@ -204,8 +204,10 @@ typedef struct MalHttpConn {
     bool response_started;
     bool response_chunked;
     bool response_ended;
-    /* The socket took all of the response just before the connection was closed. */
+    /* What the socket made of the response when the connection was aborted: it took all of
+     * it, or what it didn't take is canceled. */
     bool response_sent;
+    bool response_canceled;
     bool read_ended;
     void (*peer_end)(void *);
     void *peer_end_data;
@@ -467,8 +469,11 @@ static void conn_close(MalHttpConn *c) {
     }
     MalHttpResponseCompleteCallback response_callback = c->response_callback;
     void *response_data = c->response_data;
-    bool response_sent = c->response_sent;
+    MalHttpResponseEnd response_end =
+        c->response_sent ? MAL_HTTP_RESPONSE_SENT_CLOSED : MAL_HTTP_RESPONSE_FAILED;
     MalHttpSocketFailure failure = c->failure;
+    MalHttpSocketFailure response_failure = c->response_canceled && failure.syscall == nullptr
+        ? (MalHttpSocketFailure) {ECANCELED, "write"} : failure;
     MalHttpRequestEndCallback request_end_callback = c->request_end_callback;
     void *request_data = c->request_data;
     bool request_stream_open = c->request_stream_open;
@@ -479,7 +484,7 @@ static void conn_close(MalHttpConn *c) {
     if (request_stream_open && request_end_callback != nullptr) {
         request_end_callback(request_data, false);
     }
-    if (response_callback != nullptr) response_callback(response_data, response_sent, failure);
+    if (response_callback != nullptr) response_callback(response_data, response_end, response_failure);
     if (context_close != nullptr) context_close(context, failure, ended, peer_ended);
     if (finish_server) server_finish_close(server);
 }
@@ -942,8 +947,9 @@ void mal_http_conn_on_raw_write(
 
 static ssize_t conn_send_queued(MalHttpConn *c, usize available);
 
+/* Whether the socket took the whole queue, without a head that still waits for its flush. */
 static bool conn_all_sent(const MalHttpConn *c) {
-    for (const MalHttpWireWrite *write = c->write_head; write != nullptr; write = write->next)
+    for (const MalHttpWireWrite *write = c->write_head; write != c->held_head; write = write->next)
         if (write->prefix_offset != write->prefix_length || write->offset != write->length
             || write->suffix_offset != write->suffix_length) return false;
     return c->tls_out == nullptr;
@@ -951,11 +957,13 @@ static bool conn_all_sent(const MalHttpConn *c) {
 
 void mal_http_conn_abort(MalHttpConn *c) {
     if (c == nullptr) return;
-    // Node's end() gives the response to the socket at once, so what fits in the socket
-    // survives a destroy() in the same turn, as in answering an upload that is refused.
-    if (c->response_ended && !c->close_pending) {
-        (void) conn_send_queued(c, INT32_MAX);
-        c->response_sent = conn_all_sent(c);
+    // Node gives the socket at once what end() completes or an earlier turn wrote, so what
+    // fits survives a destroy(), as in answering an upload that is refused.
+    if (!c->close_pending && c->write_head != c->held_head) {
+        while (conn_send_queued(c, INT32_MAX) > 0) {}
+        bool sent = conn_all_sent(c);
+        c->response_sent = c->response_ended && sent;
+        c->response_canceled = !sent;
     }
     conn_close(c);
 }
@@ -1265,7 +1273,7 @@ static bool conn_abandon_request(MalHttpConn *c) {
     if (request_stream_open && request_end_callback != nullptr) {
         request_end_callback(request_data, false);
     }
-    if (response_callback != nullptr) response_callback(response_data, false, (MalHttpSocketFailure) {0});
+    if (response_callback != nullptr) response_callback(response_data, MAL_HTTP_RESPONSE_FAILED, (MalHttpSocketFailure) {0});
     c->in_handler = false;
     if (c->close_pending) {
         conn_close(c);
@@ -1996,7 +2004,7 @@ static void conn_write_cb(void *data) {
             c->write_callback = nullptr;
             c->write_data = nullptr;
             c->in_handler = true;
-            if (response_callback != nullptr) response_callback(response_data, true, (MalHttpSocketFailure) {0});
+            if (response_callback != nullptr) response_callback(response_data, MAL_HTTP_RESPONSE_SENT, (MalHttpSocketFailure) {0});
             c->in_handler = false;
             if (c->close_pending) {
                 conn_close(c);

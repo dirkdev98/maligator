@@ -199,6 +199,7 @@ tests/native/node-http-raw-socket.test.ts
 tests/native/node-http-supplied-socket.test.ts
 tests/native/node-http-limits.test.ts
 tests/native/node-http-request.test.ts
+tests/native/node-http-ended-destroy.test.ts
 tests/native/node-http-expect.test.ts
 tests/native/node-http-upgrade.test.ts
 tests/native/node-http-uncaught.test.ts

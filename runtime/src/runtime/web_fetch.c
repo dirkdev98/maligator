@@ -3688,11 +3688,13 @@ static void mal_fetch_body_abandon(MalFetchRequest *req, const char *message);
 
 /* The response reached the socket, or the connection failed. This runs on the
  * reactor path and must not enter JavaScript. */
-static void mal_fetch_response_complete(void *data, bool success, MalHttpSocketFailure failure) {
+static void mal_fetch_response_complete(void *data, MalHttpResponseEnd end, MalHttpSocketFailure failure) {
     (void) failure;
+    bool success = end != MAL_HTTP_RESPONSE_FAILED;
     MalFetchRequest *req = data;
     req->response_done = true;
     req->response_sent = success;
+    if (end == MAL_HTTP_RESPONSE_SENT_CLOSED) req->conn = nullptr;
     if (success) req->signal = mal_value_new_undefined();
     if (!success) {
         req->conn = nullptr;

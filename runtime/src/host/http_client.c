@@ -1373,8 +1373,8 @@ static void client_read_ready(void *data) {
                 continue;
             }
             if (count == 0) {
-                client_fail(
-                    client, "HTTP peer closed before request upload completed");
+                client_fail_as(client, "HTTP peer closed before request upload completed",
+                    MAL_HTTP_CLIENT_FAILURE_PEER_CLOSED);
                 return;
             }
             if (errno == EINTR) continue;
@@ -1584,7 +1584,8 @@ MalHttpStreamEnd mal_http_client_stream_end(MalHost *host, MalHostHandle operati
     bool had_response = client->response_complete;
     client->read_ended = true;
     if (!client->response_complete) client_process_response(client);
-    else if (!client->request_complete) client_fail(client, "HTTP peer closed before request upload completed");
+    else if (!client->request_complete) client_fail_as(client,
+        "HTTP peer closed before request upload completed", MAL_HTTP_CLIENT_FAILURE_PEER_CLOSED);
     if (!had_head) return MAL_HTTP_STREAM_NO_RESPONSE;
     return !had_response && client_find(host, operation) == nullptr ? MAL_HTTP_STREAM_TRUNCATED : MAL_HTTP_STREAM_END;
 }
@@ -3088,7 +3089,8 @@ bool mal_http_client_response_complete_ack(
     // An HTTP/2 stream keeps uploading after the response; the connection watches the peer.
     if (client->h2 != nullptr) return true;
     if (client->read_ended) {
-        client_fail(client, "HTTP peer closed before request upload completed");
+        client_fail_as(client,
+        "HTTP peer closed before request upload completed", MAL_HTTP_CLIENT_FAILURE_PEER_CLOSED);
         return true;
     }
     if (!client_arm_read(client)) {
