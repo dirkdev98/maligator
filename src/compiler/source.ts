@@ -1953,7 +1953,7 @@ export function analyzeModule(
 			),
 			...(calls?.requests === undefined
 				? {}
-				: { calls: { requests: requestsWithin(calls.requests, entry) } }),
+				: { calls: { requests: requestsWithin(calls, entry) } }),
 			entry,
 		});
 		unitOf.set(name, unitOf.get(base.name)!);

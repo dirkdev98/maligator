@@ -134,7 +134,11 @@ export interface CallRequest {
  * one of its own parameters when that comes by its fields.
  */
 export type PassedRecord =
-	| { readonly names: ReadonlyArray<string> }
+	| {
+			readonly names: ReadonlyArray<string>;
+			/** Per name, like the `numbers` of a request. Left out when none may be a Number. */
+			readonly numbers?: ReadonlyArray<ParameterSet>;
+	  }
 	| { readonly parameter: number };
 
 /** What a family does with its arguments. */
@@ -152,7 +156,10 @@ export interface ParameterUse extends Omit<ArgumentUse, "calls"> {
 	readonly calls?: ReadonlyArray<readonly [callee: Origin, argument: number]>;
 }
 
-/** Parameters of a family, a bit each. */
+/** An entry has a register for this many arguments on every target. */
+export const SIGNATURE_PARAMETERS = 4;
+
+/** Parameters of a family, a bit each, and then the fields it reads of some: `readFields`. */
 export type ParameterSet = number;
 /** The set of a value that is no Number whatever the parameters are. */
 export const NEVER: ParameterSet = -1;
@@ -313,9 +320,9 @@ export function describeCalls(
 		const isClass = ir.classConstructor !== undefined;
 		const { revisits } = declaration.get(body.name)!;
 		const analysis = FamilyAnalysis.begin(ir, "calls", revisits);
-		const numbersIn = new NumberNeeds(analysis, body.name, revisits);
-		const numeric = numericUseOf(body, numbersIn);
 		const uses = argumentsOf(body, analysis, revisits);
+		const numbersIn = new NumberNeeds(analysis, body.name, uses, revisits);
+		const numeric = numericUseOf(body, numbersIn);
 		const { requests, sites } = requestsOf(
 			reader,
 			body,
@@ -980,7 +987,10 @@ function requestsOf(
 	const known = new Map<string, Array<number>>();
 	const refuses = refusedCopies(ir, () => analysis);
 	const demands = new Demands(analysis, revisits);
-	const recordsIn = new PrivateLiterals(analysis, revisits);
+	const recordsIn = new PrivateLiterals(analysis, revisits, (value) => {
+		const needs = numbersIn.of(value);
+		return needs === 0 || (specializes && passesOn(needs)) ? needs : NEVER;
+	});
 	for (const index of body.calls) {
 		const exact = ir.op[index] === Op.Call;
 		const named = exact ? calledFamily(ir, index) : undefined;
@@ -1027,11 +1037,14 @@ function requestsOf(
 		if (taking.length === 0) requests[index] = { ...requests[index]!, kept: true };
 		else if (varying !== 0) requests[index] = { ...requests[index]!, varying };
 	}
+	// A call of the function itself counts even then: it has to reach the same entry.
+	const itself = Root.function + body.name;
 	const asks = requests.map(
-		({ exact, consumes, numbers, records, kept }) =>
+		({ callee, exact, consumes, numbers, records, kept }) =>
 			!(
 				exact &&
 				kept &&
+				callee[0] !== itself &&
 				consumes === undefined &&
 				numbers === undefined &&
 				records === undefined
@@ -1092,6 +1105,8 @@ function callbacksOf(
 const NUMBER_TRACE = 32;
 /** The set of a value that is a Number when the family's own result is. */
 const OWN_RESULT: ParameterSet = 1 << 30;
+/** The fields in a `ParameterSet`, which fill what the others leave. */
+const READ_FIELDS: ParameterSet = OWN_RESULT - (1 << SIGNATURE_PARAMETERS);
 const TO_NUMERIC = runtime("toNumeric");
 const NUMERIC_UPDATE = runtime("numericUpdate");
 
@@ -1109,12 +1124,20 @@ const NUMERIC_UPDATE = runtime("numericUpdate");
 class NumberNeeds {
 	readonly #analysis: FamilyAnalysis;
 	readonly #family: string;
+	readonly #uses: ArgumentUses | undefined;
+	#fields: ReadonlyMap<string, ParameterSet> | undefined;
 	readonly #known = new Map<number, ParameterSet>();
 	readonly #revisits: OptionalRevisits;
 
-	constructor(analysis: FamilyAnalysis, family: string, revisits: OptionalRevisits) {
+	constructor(
+		analysis: FamilyAnalysis,
+		family: string,
+		uses: ArgumentUses | undefined,
+		revisits: OptionalRevisits,
+	) {
 		this.#analysis = analysis;
 		this.#family = family;
+		this.#uses = uses;
 		this.#revisits = revisits;
 	}
 
@@ -1148,7 +1171,12 @@ class NumberNeeds {
 			const a = ir.a[item]!;
 			const b = ir.b[item]!;
 			if (op === Op.Param) needs |= 1 << a;
-			else if (op === Op.Phi) {
+			else if (op === Op.GetNamed && ir.op[a] === Op.Param) {
+				this.#fields ??= readFields(this.#uses);
+				const field = this.#fields.get(fieldKey(ir.a[a]!, ir.names[b]!));
+				if (field === undefined) return NEVER;
+				needs |= field;
+			} else if (op === Op.Phi) {
 				const { phiStart, phiValues } = phis;
 				const end = phiStart[item + 1]!;
 				if (end - phiStart[item]! > NUMBER_TRACE) return NEVER;
@@ -1207,8 +1235,8 @@ function recordsPassed(
 		const value = ir.operands[ir.b[call]! + entry]!;
 		const parameter = ir.a[value]!;
 		const use = ir.op[value] === Op.Param ? uses?.parameters[parameter] : undefined;
-		const names = literals.namesOf(value);
-		if (names !== undefined) (passed ??= new Array(count).fill(null))[entry] = { names };
+		const record = literals.recordOf(value);
+		if (record !== undefined) (passed ??= new Array(count).fill(null))[entry] = record;
 		else if (uses?.bytes !== undefined && use && readsAlone(use))
 			(passed ??= new Array(count).fill(null))[entry] = { parameter };
 	}
@@ -1222,52 +1250,81 @@ function recordsPassed(
 class PrivateLiterals {
 	readonly #analysis: FamilyAnalysis;
 	readonly #revisits: OptionalRevisits;
-	readonly #names = new Map<number, ReadonlyArray<string> | undefined>();
+	/** What makes a value a Number, for those that callees may be told about. */
+	readonly #numbersOf: (value: number) => ParameterSet;
+	readonly #records = new Map<number, PassedRecord | undefined>();
 
-	constructor(analysis: FamilyAnalysis, revisits: OptionalRevisits) {
+	constructor(
+		analysis: FamilyAnalysis,
+		revisits: OptionalRevisits,
+		numbersOf: (value: number) => ParameterSet,
+	) {
 		this.#analysis = analysis;
 		this.#revisits = revisits;
+		this.#numbersOf = numbersOf;
 	}
 
-	/** The names that a value defines whichever literal it is. */
-	namesOf(value: number): ReadonlyArray<string> | undefined {
-		if (!this.#names.has(value)) {
-			const names = this.#defined(value);
-			const isPrivate = names !== undefined && this.#isPrivate(value, names, false);
-			this.#names.set(value, isPrivate ? [...names].sort() : undefined);
+	/** The names that a value defines whichever literal it is, and the kinds of those. */
+	recordOf(value: number): PassedRecord | undefined {
+		if (!this.#records.has(value)) {
+			const fields = this.#fieldsOf(value);
+			const isPrivate = fields !== undefined && this.#isPrivate(value, fields, false);
+			this.#records.set(value, isPrivate ? this.#passed(fields) : undefined);
 		}
-		return this.#names.get(value);
+		return this.#records.get(value);
 	}
 
-	#defined(value: number): ReadonlySet<string> | undefined {
+	#passed(fields: LiteralFields): PassedRecord {
+		const names = [...fields.keys()].sort();
+		// A field holds one of the values that are stored to it anywhere, in whatever order.
+		const numbers = names.map((name) =>
+			fields
+				.get(name)!
+				.reduce<ParameterSet>((needs, value) => union(needs, this.#numbersOf(value)), 0),
+		);
+		return { names, ...(numbers.every((needs) => needs === NEVER) ? {} : { numbers }) };
+	}
+
+	#fieldsOf(value: number): LiteralFields | undefined {
 		const { ir, phis } = this.#analysis;
-		if (ir.op[value] === Op.Object) return definedNames(ir, value);
+		if (ir.op[value] === Op.Object) return definedFields(ir, value);
 		if (ir.op[value] !== Op.Phi) return undefined;
 		const first = phis.phiValues[phis.phiStart[value]!]!;
 		if (ir.op[first] !== Op.Object || !this.#revisits.spend()) return undefined;
-		let shared: ReadonlySet<string> | undefined;
+		let shared: LiteralFields | undefined;
 		this.#analysis.visitPhi(value, (input) => {
-			const names = ir.op[input] === Op.Object ? definedNames(ir, input) : undefined;
+			const fields = ir.op[input] === Op.Object ? definedFields(ir, input) : undefined;
 			const joined = shared;
 			shared =
-				names === undefined || !this.#isPrivate(input, names, true)
+				fields === undefined || !this.#isPrivate(input, fields, true)
 					? undefined
-					: new Set([...names].filter((name) => joined?.has(name) ?? true));
+					: new Map(
+							[...fields]
+								.filter(([name]) => joined?.has(name) ?? true)
+								.map(([name, values]) => [
+									name,
+									[...(joined?.get(name) ?? []), ...values],
+								]),
+						);
 			return shared !== undefined;
 		});
 		return shared;
 	}
 
-	#isPrivate(value: number, names: ReadonlySet<string>, isJoined: boolean): boolean {
+	/**
+	 * Adds what the family stores to the fields, if nothing keeps it from passing them. A
+	 * store through another join goes unseen, but the record of one stays an object.
+	 */
+	#isPrivate(value: number, fields: LiteralFields, isJoined: boolean): boolean {
 		const { ir, uses } = this.#analysis;
 		for (let at = uses.userStart[value]!; at < uses.userStart[value + 1]!; at++) {
 			const user = uses.users[at]!;
 			const op = ir.op[user];
-			if (
-				op === Op.GetNamed ||
-				((op === Op.SetNamed || op === Op.SetNamedSloppy) && ir.c[user] !== value)
-			) {
-				if (!names.has(ir.names[ir.b[user]!]!)) return false;
+			const isWrite = op === Op.SetNamed || op === Op.SetNamedSloppy;
+			if (op === Op.GetNamed || (isWrite && ir.c[user] !== value)) {
+				const stored = fields.get(ir.names[ir.b[user]!]!);
+				if (stored === undefined) return false;
+				if (isWrite) stored.push(ir.c[user]!);
 			} else if (
 				op !== Op.Call &&
 				!(isJoined && op === Op.Jump) &&
@@ -1279,13 +1336,18 @@ class PrivateLiterals {
 	}
 }
 
-/** The names of a literal that defines all of them as plain data. */
-function definedNames(ir: FamilyIr, literal: number): ReadonlySet<string> | undefined {
+/** Per name: the values that a record may hold there. */
+type LiteralFields = Map<string, Array<number>>;
+
+/** The fields of a literal that defines all of them as plain data. */
+function definedFields(ir: FamilyIr, literal: number): LiteralFields | undefined {
 	const properties = ir.literals[ir.a[literal]!]!;
-	const names = new Set(properties.map(({ name }) => name));
-	return names.size > PASSED_NAMES || properties.some(({ kind }) => kind !== "data")
-		? undefined
-		: names;
+	const fields: LiteralFields = new Map();
+	for (const [at, { kind, name }] of properties.entries()) {
+		if (kind !== "data") return undefined;
+		fields.set(name, [ir.operands[ir.b[literal]! + at]!]);
+	}
+	return fields.size > PASSED_NAMES ? undefined : fields;
 }
 
 /** Whether a value is a Number once some parameters are, whatever the family returns. */
@@ -1293,8 +1355,6 @@ function passesOn(needs: ParameterSet): boolean {
 	return needs !== NEVER && (needs & OWN_RESULT) === 0;
 }
 
-/** An entry has a register for this many arguments on every target. */
-export const SIGNATURE_PARAMETERS = 4;
 /** A longer body never has enough callers in its module to be worth a second copy. */
 const NUMERIC_OPERATIONS = 128;
 
@@ -1373,6 +1433,37 @@ function argumentsOf(
 	return { parameters, ...(canTake ? { bytes: familyBytes(ir) } : {}) };
 }
 
+/**
+ * The fields that a function reads of arguments it has no other use for, each with its bit
+ * in a `ParameterSet`. Every reader of a summary finds the same ones, as far as there is
+ * room.
+ */
+export function readFields(
+	uses: ArgumentUses | undefined,
+): ReadonlyMap<string, ParameterSet> {
+	const fields = new Map<string, ParameterSet>();
+	if (uses?.bytes === undefined) return fields;
+	let bit = 1 << SIGNATURE_PARAMETERS;
+	for (const [parameter, use] of uses.parameters.entries()) {
+		if (use === null || !readsAlone(use)) continue;
+		for (const name of use.reads) {
+			if (bit === OWN_RESULT) return fields;
+			fields.set(fieldKey(parameter, name), bit);
+			bit <<= 1;
+		}
+	}
+	return fields;
+}
+
+/** Whether a set asks for more than parameters. */
+export function readsFields(needs: ParameterSet): boolean {
+	return needs !== NEVER && (needs & READ_FIELDS) !== 0;
+}
+
+export function fieldKey(parameter: number, name: string): string {
+	return `${parameter}.${name}`;
+}
+
 /** Whether a function does nothing with an argument that its fields alone can't stand for. */
 export function readsAlone({ writes, returns, compares, joins }: ParameterUse): boolean {
 	return writes === undefined && !returns && !compares && !joins;
@@ -1402,7 +1493,7 @@ function numericUseOf(body: Body, numbersIn: NumberNeeds): NumericUse | undefine
 				needs = union(needs, numbersIn.of(ir.b[index]!));
 			if (needs > 0) converts.add(needs);
 		}
-		bytes += operationBytes(op, needs !== NEVER);
+		bytes += operationBytes(op, needs !== NEVER && !readsFields(needs));
 	}
 	if (returns !== NEVER && (returns & OWN_RESULT) !== 0)
 		returns = closeOverCalls(ir, numbersIn, returns & ~OWN_RESULT, calls, [...converts]);

@@ -1,4 +1,5 @@
 import type {
+	ArgumentUses,
 	CallRequest,
 	FamilyCalls,
 	NumericUse,
@@ -6,7 +7,16 @@ import type {
 	ParameterSet,
 	PassedRecord,
 } from "./calls.ts";
-import { NEVER, readsAlone, Root, rootOf, SIGNATURE_PARAMETERS } from "./calls.ts";
+import {
+	fieldKey,
+	NEVER,
+	readFields,
+	readsAlone,
+	readsFields,
+	Root,
+	rootOf,
+	SIGNATURE_PARAMETERS,
+} from "./calls.ts";
 import { MEAN_BYTES } from "./code-size.ts";
 import { MAX_FIELDS } from "./demand.ts";
 import type { Signature } from "./ir.ts";
@@ -73,7 +83,7 @@ export function fieldOrder({
 
 /** Whether a call passes an object for every parameter that an entry gets the fields of. */
 export function passesRecords(
-	{ records }: CallRequest,
+	{ records }: Pick<CallRequest, "records">,
 	takes: ReadonlyArray<TakenRecord>,
 ): boolean {
 	return takes.every(({ parameter, names }) => defines(records?.[parameter], names));
@@ -124,20 +134,25 @@ export function privateEntries(
 	isContradicted: (entry: PrivateEntry) => boolean = () => false,
 ): Array<PrivateEntry> {
 	const shapes = recordEntries(families, limits);
-	const numbers = numericEntries(families, shapes, calleeOf, limits);
+	const passed = passedNumbers(families, shapes);
+	const numbers = numericEntries(families, shapes, passed, calleeOf, limits);
 	const entries = families.flatMap(({ name, calls }): Array<PrivateEntry> => {
 		const { fields, takes } = shapes.get(name) ?? WHOLE;
 		const numeric = numbers.get(name);
 		if (fields.length === 0 && takes.length === 0 && numeric === undefined) return [];
 		if (takes.length === 0) return [{ family: name, fields, ...numeric }];
-		const kinds = numeric?.signature?.parameters;
-		const parameters = passedTo(calls!.arguments!.parameters.length, takes).map(
-			([parameter, field]) => (field === undefined ? (kinds?.[parameter] ?? ANY) : ANY),
-		);
+		const taken = passed.get(name);
 		// More than fit in registers come in a vector, like the arguments of any function.
-		const fits = parameters.length <= SIGNATURE_PARAMETERS;
-		const signature = fits ? { signature: { parameters, returns: ANY } } : {};
-		return [{ family: name, fields, takes, ...signature }];
+		if (taken === undefined) return [{ family: name, fields, takes }];
+		const parameters = taken.places.map((_, at) =>
+			(taken.numbers & (1 << at)) === 0 ? ANY : Type.number,
+		);
+		const isNumber =
+			taken.isClosed &&
+			calls!.numeric !== undefined &&
+			returnsNumber(calls!.numeric, taken.known);
+		const returns = isNumber ? Type.number : ANY;
+		return [{ family: name, fields, takes, signature: { parameters, returns } }];
 	});
 	const contradicted = entries.filter(isContradicted);
 	if (contradicted.length === 0) return entries;
@@ -394,6 +409,185 @@ function settleTaken(
 	return changed;
 }
 
+/** An entry that takes fields, each in a register, and which of its arguments are Numbers. */
+interface FieldTaker {
+	readonly takes: ReadonlyArray<TakenRecord>;
+	readonly places: ReturnType<typeof passedTo>;
+	readonly use: NumericUse | undefined;
+	/** The bit of each place in the sets of its function, or 0 for a field only others read. */
+	readonly bits: ReadonlyArray<ParameterSet>;
+	/** The places that are Numbers in every call, a bit each. */
+	numbers: number;
+	/** The same as a set of its function. */
+	known: ParameterSet;
+	/** Whether every call that its function makes of itself goes to the entry. */
+	isClosed: boolean;
+	readonly calls: Set<FieldTaker>;
+	/** Its calls of functions that take whole arguments, with what those compute. */
+	readonly passes: Array<readonly [callee: NumericUse, request: CallRequest]>;
+	/** Per call that reaches it: the entry that makes it, or nothing for a public function. */
+	readonly callers: Array<readonly [from: FieldTaker | undefined, request: CallRequest]>;
+}
+
+/**
+ * The arguments that entries for fields take as Numbers. Such an entry has no copy for other
+ * callers, so it takes what all of them pass. All places start as Numbers and lose that by
+ * a call that passes something else, which the entries it calls in turn notice. Of what is
+ * left, an entry keeps the places that save a conversion there or in one that it calls.
+ */
+function passedNumbers(
+	families: ReadonlyArray<EntryCandidate>,
+	shapes: ReadonlyMap<string, Shape>,
+): ReadonlyMap<string, FieldTaker> {
+	const takers = new Map<string, FieldTaker>();
+	if (shapes.size === 0) return takers;
+	for (const { name, calls } of families) {
+		const { takes } = shapes.get(name) ?? WHOLE;
+		if (takes.length === 0) continue;
+		const uses = calls!.arguments!;
+		const places = passedTo(uses.parameters.length, takes);
+		if (places.length > SIGNATURE_PARAMETERS) continue;
+		const taker: FieldTaker = {
+			takes,
+			places,
+			use: calls!.numeric,
+			bits: bitsOf(places, uses),
+			numbers: 0,
+			known: 0,
+			isClosed: true,
+			calls: new Set(),
+			passes: [],
+			callers: [],
+		};
+		setNumbers(taker, (1 << places.length) - 1);
+		takers.set(name, taker);
+	}
+	if (takers.size === 0) return takers;
+	const uses = new Map(families.map(({ name, calls }) => [name, calls?.numeric]));
+	for (const { name, calls } of families) {
+		const from = takers.get(name);
+		for (const request of calls?.requests ?? []) {
+			if (request.exact !== true) continue;
+			const callee = calledFunction(request);
+			const to = takers.get(callee);
+			if (to === undefined) {
+				const use = uses.get(callee);
+				if (use !== undefined) from?.passes.push([use, request]);
+				continue;
+			}
+			const { fields } = shapes.get(callee)!;
+			const reaches = (caller: FieldTaker | undefined) =>
+				(fields.length === 0 || request.consumes?.demand !== undefined) &&
+				passesRecords(
+					{
+						records: request.records?.map((record) =>
+							recordWithin(record, caller?.takes ?? []),
+						),
+					},
+					to.takes,
+				);
+			if (reaches(undefined)) to.callers.push([undefined, request]);
+			if (from === undefined) continue;
+			if (reaches(from)) {
+				to.callers.push([from, request]);
+				from.calls.add(to);
+			} else if (from === to) to.isClosed = false;
+		}
+	}
+	const pending = new Set(takers.values());
+	for (const taker of pending) {
+		pending.delete(taker);
+		let { numbers } = taker;
+		for (const [from, request] of taker.callers)
+			for (const at of taker.places.keys())
+				if (placesNeeded(request, from, taker, at) === undefined) numbers &= ~(1 << at);
+		if (numbers === taker.numbers) continue;
+		setNumbers(taker, numbers);
+		for (const to of taker.calls) pending.add(to);
+	}
+	// What saves nothing itself can still be what another function computes with.
+	const wanted = new Map<FieldTaker, number>();
+	for (const taker of takers.values()) {
+		const { use, known, passes } = taker;
+		let saves = use === undefined ? 0 : useful(use, known);
+		for (const [callee, request] of passes) {
+			const given = useful(callee, numbersOf(request, known));
+			for (const [at, needs] of (request.numbers ?? []).entries())
+				if ((given & (1 << at)) !== 0) saves |= needs;
+		}
+		const places = [...taker.bits.keys()].filter((at) => (taker.bits[at]! & saves) !== 0);
+		wanted.set(
+			taker,
+			places.reduce((all, at) => all | (1 << at), 0),
+		);
+		pending.add(taker);
+	}
+	for (const taker of pending) {
+		pending.delete(taker);
+		for (const [from, request] of taker.callers) {
+			if (from === undefined) continue;
+			let needed = wanted.get(from)!;
+			for (const at of taker.places.keys())
+				if ((wanted.get(taker)! & (1 << at)) !== 0)
+					needed |= placesNeeded(request, from, taker, at)!;
+			if (needed === wanted.get(from)) continue;
+			wanted.set(from, needed);
+			pending.add(from);
+		}
+	}
+	for (const [taker, numbers] of wanted) setNumbers(taker, numbers);
+	return takers;
+}
+
+function setNumbers(taker: FieldTaker, numbers: number): void {
+	taker.numbers = numbers;
+	taker.known = taker.bits
+		.filter((_, at) => (numbers & (1 << at)) !== 0)
+		.reduce((known, bit) => known | bit, 0);
+}
+
+/** The bit of each place in the sets of its function, or 0 for a field only others read. */
+function bitsOf(
+	places: ReturnType<typeof passedTo>,
+	uses: ArgumentUses | undefined,
+): Array<ParameterSet> {
+	const fields = readFields(uses);
+	return places.map(([parameter, field]) =>
+		field === undefined ? 1 << parameter : (fields.get(fieldKey(parameter, field)) ?? 0),
+	);
+}
+
+/**
+ * The places of a caller's own entry that make a place of the called one a Number, or
+ * undefined when that isn't sure to be one.
+ */
+function placesNeeded(
+	{ numbers = [], records = [] }: CallRequest,
+	from: FieldTaker | undefined,
+	to: FieldTaker,
+	at: number,
+): number | undefined {
+	const [parameter, field] = to.places[at]!;
+	const record = records[parameter];
+	let needs: ParameterSet = NEVER;
+	if (field === undefined) needs = numbers[parameter] ?? NEVER;
+	else if (record && "names" in record)
+		needs = record.numbers?.[record.names.indexOf(field)] ?? NEVER;
+	else if (record && from !== undefined) {
+		const handed = from.places.findIndex(
+			([own, name]) => own === record.parameter && name === field,
+		);
+		return (from.numbers & (1 << handed)) === 0 ? undefined : 1 << handed;
+	}
+	if (needs === NEVER) return undefined;
+	if (needs === 0) return 0;
+	if (from === undefined || (needs & ~from.known) !== 0) return undefined;
+	return from.bits.reduce(
+		(places, bit, own) => ((bit & needs) === 0 ? places : places | (1 << own)),
+		0,
+	);
+}
+
 /** The function that a request names whose callee the language fixes. */
 function calledFunction({ callee }: CallRequest): string {
 	return rootOf(callee[0]!).slice(1);
@@ -475,12 +669,16 @@ interface Candidate {
 function numericEntries(
 	families: ReadonlyArray<EntryCandidate>,
 	records: ReadonlyMap<string, Shape>,
+	passed: ReadonlyMap<string, FieldTaker>,
 	calleeOf: CalleeOf,
 	limits: LimitsProfile,
 ): Map<string, Pick<PrivateEntry, "signature" | "callback">> {
 	const candidates = new Map<string, Candidate>();
 	for (const { name, calls } of families)
-		if (calls?.numeric !== undefined)
+		if (
+			calls?.numeric !== undefined &&
+			(passed.has(name) || needsParameters(calls.numeric))
+		)
 			candidates.set(name, {
 				name,
 				use: calls.numeric,
@@ -496,7 +694,7 @@ function numericEntries(
 	if (candidates.size === 0) return chosen;
 
 	const publicCalls = requestsOfCandidates(families, candidates, calleeOf);
-	offerAll(families, publicCalls, candidates, records);
+	offerAll(families, publicCalls, candidates, records, passed);
 	const all = [...candidates.values()];
 	const count = (callee: Candidate, request: CallRequest, known: number, by: number) => {
 		const set = useful(callee.use, numbersOf(request, known));
@@ -540,6 +738,14 @@ function numericEntries(
 		});
 	}
 	return chosen;
+}
+
+/** Whether Numbers for its parameters alone save anything. */
+function needsParameters({ converts, returns }: NumericUse): boolean {
+	return (
+		converts.some((needs) => !readsFields(needs)) ||
+		(returns !== undefined && !readsFields(returns))
+	);
 }
 
 function usesKind({ consumes }: CallRequest): 0 | 1 {
@@ -595,6 +801,7 @@ function offerAll(
 	publicCalls: ReadonlyArray<readonly [callee: Candidate, request: CallRequest]>,
 	candidates: ReadonlyMap<string, Candidate>,
 	records: ReadonlyMap<string, Shape>,
+	passed: ReadonlyMap<string, FieldTaker>,
 ): void {
 	const offered: Array<readonly [candidate: Candidate, known: ParameterSet]> = [];
 	const shared = new Map<Candidate, ParameterSet>();
@@ -612,19 +819,21 @@ function offerAll(
 	};
 	for (const { calls } of families)
 		for (const request of calls?.requests ?? []) {
-			if (request.consumes?.demand === undefined && request.records === undefined)
-				continue;
+			if (request.consumes?.demand === undefined) continue;
 			const name = calledFunction(request);
 			const candidate = candidates.get(name);
 			const shape = records.get(name);
 			if (candidate === undefined || shape === undefined) continue;
-			if (shape.fields.length > 0 && request.consumes?.demand === undefined) continue;
-			if (!passesRecords(request, shape.takes)) continue;
-			const passed = numbersOf(request, 0);
-			shared.set(candidate, passed & (shared.get(candidate) ?? passed));
+			if (shape.fields.length === 0 || shape.takes.length > 0) continue;
+			const given = numbersOf(request, 0);
+			shared.set(candidate, given & (shared.get(candidate) ?? given));
 		}
-	for (const [candidate, passed] of shared) {
-		const known = useful(candidate.use, passed);
+	for (const [name, { known }] of passed) {
+		const candidate = candidates.get(name);
+		if (candidate !== undefined) shared.set(candidate, known);
+	}
+	for (const [candidate, given] of shared) {
+		const known = useful(candidate.use, given);
 		if (known === 0) continue;
 		candidate.offers.set(known, { served: 0, saved: 0 });
 		offered.push([candidate, known]);
@@ -704,10 +913,11 @@ function connected(
 
 /** The requests of a function's entry, whose own parameters are known. */
 export function requestsWithin(
-	requests: ReadonlyArray<CallRequest>,
-	{ signature, takes = [] }: PrivateEntry,
+	{ requests = [], arguments: uses }: Pick<FamilyCalls, "requests" | "arguments">,
+	entry: PrivateEntry,
 ): ReadonlyArray<CallRequest> {
-	const known = numbersTaken(signature, takes);
+	const { takes = [] } = entry;
+	const known = bitsOf(numberPlaces(entry), uses).reduce((all, bit) => all | bit, 0);
 	if (known === 0 && takes.length === 0) return requests;
 	return requests.map(({ numbers, records, ...request }) => ({
 		...request,
@@ -729,44 +939,36 @@ function recordWithin(
 	record: PassedRecord | null,
 	takes: ReadonlyArray<TakenRecord>,
 ): PassedRecord | null {
-	if (record === null || "names" in record) return record;
+	if (record === null) return null;
+	if ("names" in record) return { names: record.names };
 	const taken = takes.find(({ parameter }) => parameter === record.parameter);
 	return taken === undefined ? null : { names: taken.names };
 }
 
-/** The parameters of its function that an entry takes as Numbers. */
-function numbersTaken(
-	signature: Signature | undefined,
-	takes: ReadonlyArray<TakenRecord>,
-): ParameterSet {
-	if (signature === undefined) return 0;
+/** The arguments that an entry takes as Numbers. */
+function numberPlaces({
+	signature,
+	takes = [],
+}: PrivateEntry): ReturnType<typeof passedTo> {
+	if (signature === undefined) return [];
 	const { parameters } = signature;
 	const further = takes.reduce((count, { names }) => count + names.length - 1, 0);
-	let known: ParameterSet = 0;
-	for (const [at, [parameter, field]] of passedTo(
-		parameters.length - further,
-		takes,
-	).entries())
-		if (field === undefined && parameters[at] === Type.number) known |= 1 << parameter;
-	return known;
+	return passedTo(parameters.length - further, takes).filter(
+		(_, at) => parameters[at] === Type.number,
+	);
 }
 
 /** Whether a call gives an entry the arguments it takes, and gains by calling it. */
-export function satisfies(
-	request: CallRequest,
-	{ signature, takes = [] }: PrivateEntry,
-): boolean {
+export function satisfies(request: CallRequest, entry: PrivateEntry): boolean {
+	const { signature, takes = [] } = entry;
+	// Its Numbers are what `passedNumbers` found that every call with the records passes.
+	if (takes.length > 0) return passesRecords(request, takes);
 	const { numbers, consumes } = request;
 	const gains =
 		signature === undefined ||
-		takes.length > 0 ||
 		numbers !== undefined ||
 		(consumes?.kinds === true && signature.returns === Type.number);
-	return (
-		gains &&
-		passesRecords(request, takes) &&
-		(numbersTaken(signature, takes) & ~numbersOf(request, 0)) === 0
-	);
+	return gains && numberPlaces(entry).every(([parameter]) => numbers?.[parameter] === 0);
 }
 
 /** Whether an entry takes what a builtin passes a callback and gives it a Number. */

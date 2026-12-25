@@ -6943,6 +6943,30 @@ const failing = { valueOf() { conversions++; throw new Error("no " + conversions
 for (let i = 0; i < 2; i++) try { area({ left: failing, right: 1, top: failing, bottom: 1 }, 3) } catch (error) { show(error.message, conversions) }`,
 		],
 		[
+			"fields that travel as Numbers, from inputs of any kind",
+			`
+const attempt = (run) => { try { return run() } catch (error) { return error.name } }
+const noisy = (name, value) => ({ valueOf() { return step(name, value) } })
+const inputs = [0, -0, 1.5, -7, 2147483647, NaN, Infinity, "12", "pear", null, undefined, true, 5n, Symbol.iterator, [3], n]
+function area(o, k) { let t = 0; for (let i = 0; i < k; i++) t += (o.right - o.left) * (i & 3) - (t % 7) - (t >> 2); return t + o.left * 3 }
+function span(o, k) { let t = 0; for (let i = 0; i < k; i++) t += (o.right - o.left) * (i & 3) - i; return t + o.left * 3 }
+function inverse(o) { let t = 1; for (let i = 0; i < 4; i++) t = t * 3 - i * t; return t / o.x + ":" + t / o.y }
+function least(o) { let t = 0; for (let i = 0; i < 4; i++) t += i * o.x; return t > 9 ? o.y : o.x }
+function twice(o) { let t = 0; for (let i = 0; i < 4; i++) t += i * t; return area(o, 4) + area(o, 5) + t }
+function sum(p, k) { if (k < 1) return p.x * p.y; let t = 0; for (let i = 0; i < 4; i++) t = (t * 3 + i * k) | 0; return sum(p, k - 1) + p.x * t }
+function walk(p) { if (p.x < 0) return 1 + walk(p.next); let t = 0; for (let i = 0; i < 9; i++) t = (t * 3 + i * p.x) | 0; return p.x }
+const both = (a, b) => area({ left: +a, right: b | 0 }, 3) - 1
+const mixed = (a, b) => span({ left: a, right: +b }, 3)
+const joined = (a, b) => twice(a ? { left: +a, right: 1 } : { right: 2, left: +b }) - 1
+const updated = (a, b) => { const p = { x: +a, y: b | 0 }; if (p.y) p.x = p.y * p.x; else p.y = -p.x; return inverse(p) }
+const replaced = (a, b) => { const p = { x: +a, y: 1 }; if (b) p.y = b; return inverse(p) }
+const chosen = (a, b) => 1 / least({ x: +a, y: +b })
+const chain = (a, b) => sum({ x: a | 0, y: +b }, 3) - 1
+const walked = (a, b) => walk({ x: a | 0, next: { x: b } })
+for (const use of [both, mixed, joined, updated, replaced, chosen, chain, walked]) for (const a of inputs) show(...inputs.map((b) => attempt(() => use(a, b))))
+for (const use of [both, mixed, joined, updated, replaced, chosen, chain, walked]) show(attempt(() => use(noisy("a", 3), noisy("b", 4))), attempt(() => use(noisy("c", "throw"), noisy("d", 1))), attempt(() => use(noisy("e", 0), noisy("f", "throw"))))`,
+		],
+		[
 			"tests that the kind of an operand answers",
 			`
 const seen = []

@@ -1,9 +1,12 @@
 import { describe, expect, test } from "vitest";
+import { emitFamily } from "../../src/compiler/compile.ts";
 import { EntryContradiction } from "../../src/compiler/entries.ts";
+import { familyInputs, programScope, solveProgram } from "../../src/compiler/facts.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
-import { calledSymbol, planFamily } from "../../src/compiler/plan.ts";
+import { calledSymbol, checkEntries, planFamily } from "../../src/compiler/plan.ts";
 import type { FamilyPlan } from "../../src/compiler/plan.ts";
+import { Type } from "../../src/compiler/value-types.ts";
 import { verifySsa } from "../../src/compiler/verify-ssa.ts";
 import { analyzeProgram, planUse } from "./program.ts";
 
@@ -36,6 +39,27 @@ function reached(source: string): Array<FamilyPlan> {
 
 const nameOf = ({ symbol }: FamilyPlan) =>
 	symbol.slice(symbol.lastIndexOf("$") + 1).replace("_3a", ":");
+
+/** What the only family that starts with `name` does, and what its code takes per target. */
+function codeOf(source: string, name: string) {
+	const id = "main.js";
+	const module = analyzeProgram(new Map([[id, source]]), id).get(id)!;
+	const { outline } = module;
+	const program = solveProgram(id, new Map([[id, outline]]), () => undefined);
+	const family = outline.families.find((one) => one.name.startsWith(name))!;
+	const { inputs } = familyInputs(outline, family, false, programScope(program))!;
+	const targets = [
+		{ arch: "arm64", minimumOs: "13.0", sdk: "15.0" },
+		{ arch: "x86-64" },
+	] as const;
+	return {
+		operations: [...planFamily(module, family.name, inputs).ir.op],
+		emitted: targets.map((target) => {
+			const { relocations, frameSize } = emitFamily(module, family.name, inputs, target);
+			return { relocations, frameSize };
+		}),
+	};
+}
 
 type Case = readonly [name: string, source: string];
 
@@ -165,6 +189,122 @@ export const use = (a, list) => { let it; return ${call} }
 export const other = (a) => f({ x: a })`);
 		expect(objects(use!.ir)).toBe(1);
 		expect(callees.map(nameOf)).toContain("f");
+	});
+});
+
+describe("a field that every caller has as a Number travels as one", () => {
+	/** Per entry for fields that `use` reaches: the arguments it takes as Numbers, and its result. */
+	const conventions = (source: string) =>
+		Object.fromEntries(
+			reached(source).flatMap((plan) => {
+				if (!nameOf(plan).endsWith(":fields")) return [];
+				checkEntries(plan);
+				const { parameters, returns } = plan.ir.signature!;
+				const numbers = [...parameters.keys()].filter(
+					(at) => parameters[at] === Type.number,
+				);
+				const result = returns === Type.number ? "number" : "any";
+				return [[nameOf(plan).split(":")[0]!, `${numbers.join("+")} -> ${result}`]];
+			}),
+		);
+	const width = "function width(p) { return p.end - p.start }\n";
+	const both = "function both(p) { return [p.first * 2, p.second * 3] }\n";
+
+	test.each<readonly [name: string, source: string, taken: Record<string, string>]>([
+		[
+			"from inputs of run time",
+			`${width}export const use = (a, b) => width({ start: a | 0, end: +b })`,
+			{ width: "0+1 -> number" },
+		],
+		[
+			"after a branch that updates it",
+			`${width}export const use = (a, b, flag) => { const p = { start: a | 0, end: b | 0 }; if (flag) p.end = p.start * 2; return width(p) }`,
+			{ width: "0+1 -> number" },
+		],
+		[
+			"whichever record a branch chooses",
+			`${width}export const use = (a, b, flag) => width(flag ? { start: +a, end: 1 } : { end: +b, start: 2 })`,
+			{ width: "0+1 -> number" },
+		],
+		[
+			"through a function that computes nothing with it",
+			`${width}function twice(p, list) { return [width(p), list, width(p)] }
+export const use = (a, b) => twice({ start: a | 0, end: b | 0 }, a)`,
+			{ twice: "0+1 -> any", width: "0+1 -> number" },
+		],
+		[
+			"in every round of a recursion",
+			`function sum(p, k) { if (k < 1) return p.x * p.y; return sum(p, k - 1) + p.x * k }
+export const use = (a, b) => sum({ x: a | 0, y: +b }, 3)`,
+			{ sum: "0+1+2 -> number" },
+		],
+		[
+			"in a recursion that passes another record each time",
+			`function sum(p, k) { if (k < 1) return p.x; return sum({ x: (p.x * k) | 0 }, k - 1) + p.x }
+export const use = (a) => sum({ x: a | 0 }, 3)`,
+			{ sum: "0+1 -> number" },
+		],
+		[
+			"beside one that only some callers have as a Number",
+			`${both}export const use = (a, b) => both({ first: a | 0, second: b }) + both({ first: 1, second: 2 })`,
+			{ both: "0 -> any" },
+		],
+		[
+			"beside one that nothing computes with",
+			`function scaled(p) { return [p.at, p.by * 2] }
+export const use = (a, b) => scaled({ at: a | 0, by: b | 0 })`,
+			{ scaled: "1 -> any" },
+		],
+		[
+			"but not when a store in the caller may have put something else there",
+			`${both}export const use = (a, b, flag) => { const p = { first: a | 0, second: b | 0 }; if (flag) p.second = b; return both(p) }`,
+			{ both: "0 -> any" },
+		],
+		[
+			"but not when one of the records that a branch chooses has something else there",
+			`${both}export const use = (a, b, flag) => both(flag ? { first: +a, second: b } : { first: 1, second: 2 })`,
+			{ both: "0 -> any" },
+		],
+		[
+			"but no result that comes from a call of the function itself for an object",
+			`function last(p) { if (p.x < 0) { try { return last(p.next.next) } catch {} } return p.x }
+export const use = (x, next) => last({ x: x | 0, next })`,
+			{ last: "1 -> any" },
+		],
+		[
+			"but no result of a call of the function itself that gets an object beside it",
+			`function step(p, q) { if (q.end < 1) return p.x; return step(p, q.next) + p.x }
+export const use = (x, next) => step({ x: +x }, { end: 1, next })`,
+			{ step: "0+1 -> any" },
+		],
+		[
+			"but no result that a call of the function itself gives, with an object it can't see",
+			`function walk(p) { if (p.x < 0) return 1 + walk(p.next); return p.x }
+export const use = (x, next) => walk({ x: x | 0, next })`,
+			{ walk: "1 -> any" },
+		],
+	])("%s", (_, source, taken) => {
+		expect(conventions(source)).toEqual(taken);
+	});
+
+	test("and goes on to a function that takes plain Numbers", () => {
+		const names =
+			reached(`function area(x, y) { let t = 0; for (let i = 0; i < 9; i++) t += (x - y) * i - x * (y + i); return t > 9 ? t * x : y * 3 }
+function sides(p) { return [p.x * 2, area(p.x, p.y), area(p.y, p.x), area(p.x, 1), area(2, p.y)] }
+export const use = (a, b) => sides({ x: a | 0, y: +b })`).map(nameOf);
+		expect(names).toEqual(["use", "sides:fields", "area:numbers"]);
+	});
+
+	test("so a function and its caller do what they do for plain Numbers, on each target", () => {
+		const program = (parameters: string, x: string, y: string, passed: string) =>
+			`function area(${parameters}, k) { let t = 0; for (let i = 0; i < k; i++) t += (${x} - ${y}) * (i & 3) - ${x}; return t > 9 ? t : ${y} }
+export const use = (a, b) => area(${passed}, 9) - 1
+export const again = (a, b) => area(${passed}, 8) - 2
+export const more = (a, b) => area(${passed}, 7) - 3`;
+		const fields = program("p", "p.x", "p.y", "{ x: a | 0, y: +b }");
+		const plain = program("x, y", "x", "y", "a | 0, +b");
+		for (const family of ["area:", "use"])
+			expect(codeOf(fields, family)).toEqual(codeOf(plain, family));
 	});
 });
 
