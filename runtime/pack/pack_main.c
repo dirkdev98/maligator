@@ -4514,7 +4514,8 @@ static void mal_poc_throw_import_failure(MalVm *vm, MalValue failure) {
         : strcmp(text, "TypeError") == 0 ? MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE
         : MAL_INTRINSIC_ERROR_PROTOTYPE;
     if (*code != '\0') {
-        mal_node_throw_plain_code(vm, prototype, message, code);
+        mal_node_module_throw(vm, prototype,
+            mal_string_from_utf8(&vm->heap, (const byte *) message, strlen(message)), code);
     } else {
         MalValue value = mal_value_from_string(
             mal_string_from_utf8(&vm->heap, (const byte *) message, strlen(message)));
@@ -4543,7 +4544,7 @@ static void mal_poc_run_import(MalVm *vm, void *data, MalValue argument, bool re
         if (vm->completion.kind == MAL_COMPLETION_THROW) goto settle;
         if (!mal_value_is_undefined(data)) {
             if (type == MAL_POC_IMPORT_SOURCE_TEXT) {
-                mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
                     "JSON module requires an import attribute of type json", "ERR_IMPORT_ATTRIBUTE_MISSING");
                 goto settle;
             }
@@ -4559,7 +4560,7 @@ static void mal_poc_run_import(MalVm *vm, void *data, MalValue argument, bool re
                 && (vm->module_loader == nullptr || !evaluate)
 #endif
                 ) {
-                mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
                     "Module is not a JSON module", "ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE");
                 goto settle;
             }
@@ -4571,7 +4572,7 @@ static void mal_poc_run_import(MalVm *vm, void *data, MalValue argument, bool re
         goto settle;
     }
     if (phase == MAL_POC_IMPORT_SOURCE && !mal_value_is_undefined(ns)) {
-        mal_node_throw_plain_code(vm, MAL_INTRINSIC_SYNTAX_ERROR_PROTOTYPE,
+        mal_node_throw_code(vm, MAL_INTRINSIC_SYNTAX_ERROR_PROTOTYPE,
             "Source phase imports require a WebAssembly module", "ERR_SOURCE_PHASE_NOT_DEFINED");
         goto settle;
     }
@@ -4779,7 +4780,7 @@ static MalValue mal_poc_import_image_file(MalVm *vm, MalValue specifier, MalValu
         snprintf(message, sizeof message, "Cannot find module '%s' imported from %s%s", path,
             from == nullptr ? url : from, access(path, F_OK) == 0 ? MAL_NODE_MODULE_NOT_IN_PROGRAM : "");
         free(from);
-        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "ERR_MODULE_NOT_FOUND");
+        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "ERR_MODULE_NOT_FOUND");
     }
     free(path);
     free(url);
@@ -4913,7 +4914,7 @@ static bool mal_poc_get_import_attributes(MalVm *vm, MalValue options, MalPocImp
     if (invalid_value)
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Import attribute values must be strings");
     else if (unsupported)
-        mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             "Unsupported import attribute", "ERR_IMPORT_ATTRIBUTE_UNSUPPORTED");
     else ok = true;
 done:
@@ -4941,7 +4942,7 @@ static MalValue mal_poc_import_request(MalVm *vm, MalValue specifier, MalValue i
                 // A context has no loader of its own, so what one throws is the program's.
                 MalRealm *realm = vm->current_realm;
                 if (realm->context) mal_realm_switch(vm, vm->initial_realm);
-                mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
                     "A dynamic import callback was not specified.",
                     "ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING");
                 mal_realm_switch(vm, realm);

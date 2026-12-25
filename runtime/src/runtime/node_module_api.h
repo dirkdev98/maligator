@@ -35,6 +35,12 @@ void mal_node_module_throw_addon(MalVm *vm, MalValue path);
  */
 void mal_node_module_require_miss(MalVm *vm, MalValue id, MalValue resolve, MalValue parent);
 
+/**
+ * Throws what the module system reports. Node's own errors show their code in `String(error)`
+ * and in the stack. MODULE_NOT_FOUND and ERR_DLOPEN_FAILED come from elsewhere and don't.
+ */
+void mal_node_module_throw(MalVm *vm, MalIntrinsic prototype, MalString *message, const char *code);
+
 /** Throws for a request no module answers, with the specifier as the program wrote it. */
 void mal_node_module_throw_not_found(MalVm *vm, MalString *id, const char *code);
 

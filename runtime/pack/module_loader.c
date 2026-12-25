@@ -340,13 +340,8 @@ bool mal_poc_throw_load_failure(MalVm *vm, MalValue result) {
         : MAL_INTRINSIC_ERROR_PROTOTYPE;
     if (code[0] == '\0') {
         mal_vm_throw_error_value(vm, prototype, message);
-    } else if (strcmp(code, "MODULE_NOT_FOUND") == 0 || strcmp(code, "ERR_DLOPEN_FAILED") == 0) {
-        // Node's own errors show their code in their stack, but these two come from elsewhere.
-        char *text = c_string(message);
-        mal_node_throw_plain_code(vm, prototype, text == nullptr ? "Cannot find module" : text, code);
-        free(text);
     } else {
-        mal_node_throw_code_string(vm, prototype, mal_value_to_string(message), code);
+        mal_node_module_throw(vm, prototype, mal_value_to_string(message), code);
     }
     free(constructor);
     free(code);

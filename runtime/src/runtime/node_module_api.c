@@ -115,6 +115,13 @@ static bool node_module_has_suffix(MalString *string, const char *suffix) {
 // that an alias replaces. The program wrote only the rest.
 #define NODE_MODULE_ALIAS_PREFIX "maligator:alias/"
 
+void mal_node_module_throw(MalVm *vm, MalIntrinsic prototype, MalString *message, const char *code) {
+    if (strcmp(code, "MODULE_NOT_FOUND") == 0 || strcmp(code, "ERR_DLOPEN_FAILED") == 0)
+        mal_node_throw_plain_code_string(vm, prototype, message, code);
+    else
+        mal_node_throw_code_string(vm, prototype, message, code);
+}
+
 void mal_node_module_throw_not_found(MalVm *vm, MalString *id, const char *code) {
     char *text = nullptr;
     usize length = 0;
@@ -125,7 +132,8 @@ void mal_node_module_throw_not_found(MalVm *vm, MalString *id, const char *code)
     char message[512];
     snprintf(message, sizeof message, "Cannot find module '%s'", request);
     free(text);
-    mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, code);
+    mal_node_module_throw(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+        mal_string_from_utf8(&vm->heap, message, strlen(message)), code);
 }
 
 void mal_node_module_throw_addon(MalVm *vm, MalValue path) {
@@ -175,7 +183,7 @@ static void module_throw_missing_require(MalVm *vm, MalString *id, MalValue pare
         mal_text_buffer_append_string(&message, mal_value_to_string(filename));
         roots[0] = require_field(vm, roots[0], "parent");
     }
-    mal_node_throw_plain_code_string(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+    mal_node_module_throw(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
         mal_text_buffer_finish(&vm->heap, &message), "MODULE_NOT_FOUND");
     if (vm->completion.kind == MAL_COMPLETION_THROW && mal_value_is_object(vm->completion.value)) {
         mal_intrinsic_define_data(vm, mal_value_to_object(vm->completion.value), "requireStack", roots[1],
@@ -1045,7 +1053,7 @@ static MalValue require_manifest(MalVm *vm, const char *directory) {
     }
     MalValue manifest = mal_builtin_json_parse_intrinsic(vm, mal_value_from_string(json));
     if (vm->completion.kind == MAL_COMPLETION_THROW)
-        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
             "Invalid package configuration", "ERR_INVALID_PACKAGE_CONFIG");
     return manifest;
 }
@@ -1212,7 +1220,7 @@ static void module_throw_import_not_defined(MalVm *vm, const char *key,
         key, directory == nullptr ? "" : " in package ", directory == nullptr ? "" : directory,
         directory == nullptr ? "" : "/package.json", importer == nullptr ? "" : " imported from ",
         importer == nullptr ? "" : importer);
-    mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_PACKAGE_IMPORT_NOT_DEFINED");
+    mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_PACKAGE_IMPORT_NOT_DEFINED");
 }
 
 static bool require_package_mapping(MalVm *vm, const char *directory, MalValue map,
@@ -1249,7 +1257,8 @@ static bool require_package_mapping(MalVm *vm, const char *directory, MalValue m
         if (!found) {
             snprintf(message, sizeof message, "Cannot find module '%s'%s%s", path,
                 from == nullptr ? "" : " imported from ", from == nullptr ? "" : from);
-            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message,
+            mal_node_module_throw(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+                mal_string_from_utf8(&vm->heap, message, strlen(message)),
                 esm ? "ERR_MODULE_NOT_FOUND" : "MODULE_NOT_FOUND");
         }
     } else if (vm->completion.kind != MAL_COMPLETION_THROW) {
@@ -1267,7 +1276,7 @@ static bool require_package_mapping(MalVm *vm, const char *directory, MalValue m
                 main ? "" : " for '", main ? "" : key, main ? "" : "'", directory,
                 from == nullptr ? "" : " imported from ", from == nullptr ? "" : from,
                 exports && !relative_target ? "; targets must start with \"./\"" : "");
-            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "ERR_INVALID_PACKAGE_TARGET");
+            mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "ERR_INVALID_PACKAGE_TARGET");
         } else if (exports) {
             if (strcmp(key, ".") == 0)
                 snprintf(message, sizeof message, "No \"exports\" main defined in %s/package.json%s%s",
@@ -1276,7 +1285,7 @@ static bool require_package_mapping(MalVm *vm, const char *directory, MalValue m
                 snprintf(message, sizeof message,
                     "Package subpath '%s' is not defined by \"exports\" in %s/package.json%s%s",
                     key, directory, from == nullptr ? "" : " imported from ", from == nullptr ? "" : from);
-            mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "ERR_PACKAGE_PATH_NOT_EXPORTED");
+            mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "ERR_PACKAGE_PATH_NOT_EXPORTED");
         } else {
             module_throw_import_not_defined(vm, key, directory, from);
         }
@@ -1418,7 +1427,7 @@ char *mal_node_resolve_import_path(MalVm *vm, MalString *specifier, MalString *b
 
     if (result == nullptr && vm->completion.kind != MAL_COMPLETION_THROW) {
         snprintf(message, sizeof message, "Cannot find package '%s' imported from %s", package, importer);
-        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "ERR_MODULE_NOT_FOUND");
+        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "ERR_MODULE_NOT_FOUND");
     }
 
 end:
@@ -1489,7 +1498,7 @@ static MalValue node_module_require_resolve(
         !mal_vm_get_property(vm, args[1], mal_intrinsic_string_key(vm, "paths"), &roots[0])) goto end;
     bool custom = !mal_value_is_undefined(roots[0]);
     if (custom && !mal_value_is_array_object(roots[0])) {
-        mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+        mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             "The argument 'paths' must be an array", "ERR_INVALID_ARG_VALUE");
         goto end;
     }
@@ -1575,7 +1584,7 @@ void mal_node_module_require_miss(MalVm *vm, MalValue id, MalValue resolve, MalV
         char message[PATH_MAX];
         snprintf(message, sizeof message, "No such built-in module: %s", name == nullptr ? "" : name);
         free(name);
-        mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "ERR_UNKNOWN_BUILTIN_MODULE");
+        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "ERR_UNKNOWN_BUILTIN_MODULE");
         return;
     }
     const char *reason = "";
