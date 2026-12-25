@@ -104,6 +104,27 @@ const handlers = {
 	},
 };
 
+/** Its three chunks go to whatever `move` puts below the response before each of them. */
+async function inThreeParts(response, move = () => {}) {
+	for (const part of ["one", "two", "three"]) {
+		move(part);
+		response.write(part);
+		await later();
+	}
+	response.end();
+}
+
+async function closedEarly(response) {
+	response.on("error", () => {});
+	response.write("one");
+	await later();
+	response.write("two");
+	await later();
+	response.socket.destroy();
+	response.write("three");
+	response.end();
+}
+
 /** The bytes a real connection carries for `handler`. */
 async function overConnection(name, handler) {
 	const server = http.createServer((incoming, response) => {
@@ -240,6 +261,21 @@ const scenarios = {
 			log.join(),
 		);
 
+		const parts = new http.ServerResponse(request());
+		const streams = { one: sink(), two: sink() };
+		parts.setHeader("Connection", "close");
+		await inThreeParts(parts, (part) => {
+			if (!(part in streams)) return;
+			if (parts.socket) parts.detachSocket(parts.socket);
+			parts.assignSocket(streams[part]);
+		});
+		await later();
+		const joined = plain(streams.one.bytes + streams.two.bytes);
+		console.log(
+			joined === (await overConnection("twoStreams", (_, over) => inThreeParts(over))),
+			JSON.stringify(joined),
+		);
+
 		const shared = sink();
 		for (const body of ["r1", "r2"]) {
 			const each = new http.ServerResponse(request());
@@ -285,6 +321,18 @@ const scenarios = {
 				.filter((entry) => entry !== "prefinish")
 				.sort()
 				.join(),
+		);
+
+		const closed = new http.ServerResponse(request());
+		const written = sink();
+		closed.setHeader("Connection", "close");
+		closed.assignSocket(written);
+		await closedEarly(closed);
+		await later();
+		const bytes = plain(written.bytes);
+		console.log(
+			bytes === (await overConnection("earlyClose", (_, over) => closedEarly(over))),
+			JSON.stringify(bytes),
 		);
 
 		const failing = traced(new http.ServerResponse(request()), ((log.length = 0), log));

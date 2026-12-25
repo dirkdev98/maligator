@@ -1,4 +1,6 @@
 import { expect, test } from "vitest";
+import { nodeSurfaceNativeFiles } from "../scripts/node-surface-native.ts";
+import { nodeSurfaceSourceFiles } from "../scripts/node-surface-source.ts";
 import {
 	collectJavascriptHistory,
 	collectSelfCompileHistory,
@@ -6,6 +8,7 @@ import {
 	isoWeekKey,
 	javascriptMetricsForSite,
 	latestPerWeek,
+	nodeCompatibilityHtml,
 	since,
 	summarizeTest262,
 } from "../scripts/site-data.ts";
@@ -375,4 +378,37 @@ test("site history can start at an explicit measurement", () => {
 		"start",
 		"after",
 	]);
+});
+
+/** What the support page says throws when it is called, as `module.name`. */
+function markedStubs(): Set<string> {
+	const sections = nodeCompatibilityHtml().split("<section ").slice(1);
+	return new Set(
+		sections.flatMap((section) => {
+			const id = /<h3 id="node:([^"]+)"/.exec(section)![1]!;
+			const row =
+				/Throws when called<\/span><\/td><td>(.*)<\/td>/.exec(section)?.[1] ?? "";
+			return Array.from(
+				row.matchAll(/<code>([^< ]+)(?: \((?:import|require)\))?<\/code>/g),
+				([, name]) => `${id}.${name}`,
+			);
+		}),
+	);
+}
+
+test("the support page marks each function that the runtime only has to throw", () => {
+	const stubs = [...nodeSurfaceNativeFiles(), ...nodeSurfaceSourceFiles()].flatMap(
+		({ contents }) =>
+			Array.from(
+				(contents ?? "").matchAll(
+					/"The ([^" ]+)\(\) method is not implemented"|stub\("[^"]*", \d+, "([^"]+)"\)/g,
+				),
+				([, native, source]) => (native ?? source)!,
+			),
+	);
+	expect(stubs).toContain("v8.serialize");
+	expect(stubs).toContain("test.describe.only");
+	const marked = markedStubs();
+	expect(stubs.filter((stub) => !marked.has(stub))).toEqual([]);
+	expect(marked).not.toContain("fs.readFile");
 });

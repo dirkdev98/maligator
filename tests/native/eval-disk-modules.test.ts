@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
 	copyFileSync,
 	mkdirSync,
@@ -13,7 +14,6 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
 	buildNativeBinary,
 	buildsEvalFixtures,
-	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 import { defaultProductEvalConfig } from "../helpers/native-eval-config.ts";
@@ -34,6 +34,19 @@ export class Shape { version = ${JSON.stringify(version)}; }
 	"state.cjs": "exports.count = 0;\n",
 });
 
+/** A package that leaves the choice of its `shapes` to whoever installs it. */
+const panel = {
+	"package.json": manifest({
+		name: "panel",
+		version: "1.0.0",
+		exports: "./index.mjs",
+		peerDependencies: { shapes: "*" },
+	}),
+	"index.mjs": `import { Shape } from "shapes";
+export class Panel { shape = new Shape(); }
+`,
+};
+
 /** What the program is built from, and what is installed as `orbit` where it runs. */
 const PROGRAM = {
 	"orbit/package.json": manifest({ name: "orbit", version: "2.0.0", type: "module" }),
@@ -45,6 +58,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { registry } from "./lib/api.js";
+import { Panel } from "panel";
 import { Shape, state } from "shapes";
 
 globalThis.log = [];
@@ -67,11 +81,12 @@ const reply = (file, options) => new Promise((resolve, reject) => {
 	worker.once("message", resolve);
 	worker.once("error", reject);
 });
-/** More distinct files than the plan cache holds, with the garbage they leave behind. */
+let compiled = 0;
+/** Compiles more code than the plan cache holds, none of it twice, and collects what that leaves. */
 const churn = () => {
-	for (let index = 0; index < 80; index++)
-		module_._compile("exports.at = () => " + index + ";", at("churn/" + index + ".js"));
-	globalThis.gc?.();
+	for (const end = compiled + 80; compiled < end; compiled++)
+		module_._compile("exports.at = () => " + compiled + ";", at("churn/" + compiled + ".js"));
+	(globalThis.__mal_collect_garbage ?? globalThis.gc)();
 };
 const module_ = new Module(at("churn/index.js"), null);
 
@@ -125,6 +140,12 @@ const cases = {
 		return [one === two, require("./links/one/state.cjs") === require("./links/two/state.cjs"),
 			relative(one.url), one.name];
 	},
+	"a plugin with its own copy of a peer": async () => {
+		const plugin = await load("node_modules/orbit-own-peer-plugin/index.mjs");
+		const own = new plugin.Panel().shape;
+		return [plugin.Panel === Panel, own instanceof plugin.Shape, own instanceof Shape, own.version,
+			new Panel().shape.version];
+	},
 	"a peer is the one beside the plugin": async () =>
 		(await load("node_modules/orbit-peer-plugin/index.mjs")).peer,
 	"query strings and fragments": async () => {
@@ -149,7 +170,11 @@ const cases = {
 		churn();
 		const values = [lazy(3)(4), later(5)()];
 		churn();
-		return [...values, lazy(1)(2), later(6)()];
+		const after = [lazy(1)(2), later(6)()];
+		// Compiling it again shows in the cache's counters whether it still held the plan.
+		delete require.cache[require.resolve("./saved.cjs")];
+		require("./saved.cjs");
+		return [...values, ...after];
 	},
 	"a replaced require.cache entry": () => {
 		const file = require.resolve("./common/data.json");
@@ -423,6 +448,13 @@ export default {
 import { Shape, state } from "shapes";
 export default { Shape, state, required: () => createRequire(import.meta.url)("shapes/state") };
 `,
+	"node_modules/orbit-own-peer-plugin/package.json": manifest({
+		name: "orbit-own-peer-plugin",
+		version: "1.0.0",
+		peerDependencies: { shapes: "*" },
+	}),
+	"node_modules/orbit-own-peer-plugin/index.mjs":
+		'export { Panel } from "panel";\nexport { Shape } from "shapes";\n',
 	"node_modules/orbit-peer-plugin/package.json": manifest({
 		name: "orbit-peer-plugin",
 		version: "1.0.0",
@@ -452,6 +484,7 @@ function writeTree(root: string, files: Record<string, string>): void {
 	}
 }
 
+const SAVED = "a saved export after its plan left the cache";
 /** Node has every module; a program only those it links. */
 const UNLINKED = "a Node module the program does not link";
 const ONLY_HELD = "a package that only the program has";
@@ -465,8 +498,9 @@ const caseNames = [
 /** Those that keep modules, plans or cycles alive across collections. */
 const STRESSED = [
 	"a plugin that shares the packages of the program",
+	"a plugin with its own copy of a peer",
 	"reload after a require.cache delete",
-	"a saved export after its plan left the cache",
+	SAVED,
 	"two imports of one file at once",
 	"a cycle with top-level await",
 	"both ends of a cycle with top-level await at once",
@@ -474,8 +508,11 @@ const STRESSED = [
 	"live bindings and star exports",
 ];
 
-const lineOf = (output: string, name: string) =>
-	output.split("\n").find((line) => line.startsWith(`${name}\t`));
+function lineOf(output: string, name: string): string {
+	const line = output.split("\n").find((candidate) => candidate.startsWith(`${name}\t`));
+	if (line === undefined) throw new Error(`no result of "${name}" in:\n${output}`);
+	return line;
+}
 
 describe.skipIf(!buildsEvalFixtures())("modules a program loads from the disk", () => {
 	let root: string;
@@ -488,6 +525,7 @@ describe.skipIf(!buildsEvalFixtures())("modules a program loads from the disk", 
 		const build = path.join(root, "build");
 		writeTree(build, PROGRAM);
 		writeTree(path.join(build, "orbit/node_modules/shapes"), shapes("1.0.0"));
+		writeTree(path.join(build, "orbit/node_modules/panel"), panel);
 		const built = buildNativeBinary({
 			fixture: path.join(build, "orbit/cli.mjs"),
 			name: "disk-modules",
@@ -498,9 +536,15 @@ describe.skipIf(!buildsEvalFixtures())("modules a program loads from the disk", 
 		writeTree(project, PROJECT);
 		writeTree(path.join(project, "node_modules"), PROGRAM);
 		writeTree(path.join(project, "node_modules/shapes"), shapes("1.0.0"));
+		writeTree(path.join(project, "node_modules/panel"), panel);
+		for (const plugin of ["orbit-old-plugin", "orbit-own-peer-plugin"])
+			writeTree(
+				path.join(project, "node_modules", plugin, "node_modules/shapes"),
+				shapes("0.9.0"),
+			);
 		writeTree(
-			path.join(project, "node_modules/orbit-old-plugin/node_modules/shapes"),
-			shapes("0.9.0"),
+			path.join(project, "node_modules/orbit-own-peer-plugin/node_modules/panel"),
+			panel,
 		);
 		for (const parent of ["one", "two"]) {
 			writeTree(path.join(project, "copies", parent, "node_modules/badges"), badges);
@@ -526,23 +570,43 @@ describe.skipIf(!buildsEvalFixtures())("modules a program loads from the disk", 
 
 	afterAll(() => rmSync(root, { recursive: true, force: true }));
 
+	/** What the program prints for `names`; under MAL_HOST_GC it can ask for a collection. */
+	function run(names: ReadonlyArray<string>, env: NodeJS.ProcessEnv = {}) {
+		const { status, stdout, stderr } = spawnSync(binary, {
+			cwd: project,
+			encoding: "utf8",
+			env: {
+				...process.env,
+				MAL_HOST_GC: "1",
+				...env,
+				DISK_MODULES_CASES: names.join("|"),
+			},
+			timeout: 120_000,
+		});
+		expect(status, stderr).toBe(0);
+		return { stdout, stderr };
+	}
+
+	it("runs a saved export whose plan the cache dropped", () => {
+		const { stdout, stderr } = run([SAVED], { MAL_EVAL_PLAN_CACHE_STATS: "1" });
+		expect(lineOf(stdout, SAVED)).toBe(lineOf(expected, SAVED));
+		const report = stderr
+			.split("\n")
+			.find((line) => line.startsWith('{"evalPlanCache":'))!;
+		// The cache keeps CommonJS code, and of that the case compiles only `saved.cjs` twice.
+		expect(JSON.parse(report)).toMatchObject({ evalPlanCache: { warm: 0, evicted: 1 } });
+	});
+
 	it("gives a loaded file the program's own package where the disk has none", () => {
 		writeTree(path.join(root, "alone"), { "index.mjs": 'export * from "shapes";\n' });
-		const output = runToStdout(binary, {
-			cwd: project,
-			env: { DISK_MODULES_CASES: ONLY_HELD },
-		});
-		expect(lineOf(output, ONLY_HELD)).toBe(`${ONLY_HELD}\t[true,true]`);
+		expect(lineOf(run([ONLY_HELD]).stdout, ONLY_HELD)).toBe(`${ONLY_HELD}\t[true,true]`);
 	});
 
 	it("names the Node module that the program has to import", () => {
-		const output = runToStdout(binary, {
-			cwd: project,
-			env: { DISK_MODULES_CASES: UNLINKED },
-		});
+		const { stdout } = run([UNLINKED]);
 		const message = (name: string) =>
 			`Cannot find module '${name}': the program does not contain it. Import node:zlib in the program so that modules it loads at run time can use it.`;
-		expect(JSON.parse(lineOf(output, UNLINKED)!.split("\t")[1]!)).toEqual([
+		expect(JSON.parse(lineOf(stdout, UNLINKED).split("\t")[1]!)).toEqual([
 			["Error", "ERR_MODULE_NOT_FOUND", message("node:zlib")],
 			[
 				"Error",
@@ -558,11 +622,7 @@ describe.skipIf(!buildsEvalFixtures())("modules a program loads from the disk", 
 	])("as Node does%s", (_, env, names) => {
 		let output: string;
 		beforeAll(() => {
-			output = runToStdout(binary, {
-				cwd: project,
-				env: { ...env, DISK_MODULES_CASES: names.join("|") },
-				timeoutMs: 120_000,
-			});
+			output = run(names, env).stdout;
 		}, 600_000);
 
 		it.each(names)("%s", (name) => {

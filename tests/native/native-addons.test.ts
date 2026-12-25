@@ -122,7 +122,9 @@ describe.each([
 				...(evalEnabled ? { config: defaultProductEvalConfig() } : {}),
 			}),
 		).toThrow(
-			`cannot import the native addon "${addon}": a compiled program has no Node-API. Call native code through maligator:ffi instead.`,
+			expect.objectContaining({
+				message: `${path.join(root, entry)}: ${entry}:1:20: cannot import the native addon "${addon}": a compiled program has no Node-API. Call native code through maligator:ffi instead.`,
+			}),
 		);
 	});
 

@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
 	constants,
 	cpSync,
@@ -9,13 +10,18 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { INTL_DATA_INDEX, intlDataFile } from "../../src/driver/intl-data.ts";
+import {
+	INTL_DATA_DIRECTORY,
+	INTL_DATA_INDEX,
+	intlDataFile,
+} from "../../src/driver/intl-data.ts";
 import type { IntlDataIndex } from "../../src/driver/intl-data.ts";
 import { packFile } from "../../src/driver/pack.ts";
 import type { PackManifest } from "../../src/driver/pack.ts";
 import {
 	build,
 	buildsNative,
+	cleanCopy,
 	outputs,
 	preparedPack,
 	removeProjects,
@@ -34,6 +40,31 @@ for (const tag of tags) {
 }
 const requested = new Intl.NumberFormat(["de", "nl-NL", "en"]);
 console.log(requested.resolvedOptions().locale, requested.format(1234.5));
+`;
+
+/** Prints, per service, the offered of the locales in argv[3] and what it makes of each in argv[2]. */
+const SERVICES = `const day = new Date(Date.UTC(2024, 4, 3, 13, 5));
+const services = {
+	Collator: [{}, (it) => ["z", "\u00e4", "a", "B"].sort(it.compare)],
+	DateTimeFormat: [{ dateStyle: "long", timeZone: "UTC" }, (it) => it.format(day)],
+	DisplayNames: [{ type: "region" }, (it) => ["NL", "DE"].map((code) => it.of(code))],
+	DurationFormat: [{ style: "long" }, (it) => it.format({ hours: 1, minutes: 2 })],
+	ListFormat: [{}, (it) => it.format(["a", "b", "c"])],
+	NumberFormat: [{ style: "currency", currency: "EUR" }, (it) => it.format(1234.5)],
+	PluralRules: [{ type: "ordinal" }, (it) => [1, 2, 3, 8].map((number) => it.select(number))],
+	RelativeTimeFormat: [{ numeric: "auto" }, (it) => [it.format(-1, "day"), it.format(3, "week")]],
+	Segmenter: [{ granularity: "word" }, (it) => Array.from(it.segment("one two, three"), ({ segment }) => segment)],
+};
+const [formatted, asked] = process.argv.slice(2).map((tags) => tags.split(","));
+for (const [name, [options, show]] of Object.entries(services)) {
+	console.log(name, Intl[name].supportedLocalesOf(asked).join());
+	for (const tag of formatted) {
+		const service = new Intl[name](tag, options);
+		// Node drops the region of a locale whose data is that of its language.
+		const { language } = new Intl.Locale(service.resolvedOptions().locale);
+		console.log(name, language, JSON.stringify(show(service)));
+	}
+}
 `;
 
 type Languages = "all" | ReadonlyArray<string> | undefined;
@@ -135,29 +166,87 @@ describe.skipIf(!buildsNative)("locale data", () => {
 		expect(lines).toEqual(expected);
 	});
 
-	test("changing the languages links what a clean build does and compiles nothing", () => {
-		const target = program('console.log(new Intl.NumberFormat("nl").format(1234.5));\n');
-		// The executable holds the directory that stack traces name files from, so a clean
-		// build has to compile the same files.
-		const clean = (languages: Languages) => {
-			const other = sourceProject({});
-			return built(
-				{ ...target, store: other.store, output: other.output },
-				pack,
-				languages,
-			).product!.digest;
-		};
-		const steps: ReadonlyArray<[Languages, string]> = [
-			[undefined, "1,234.5\n"],
-			[["nl"], "1.234,5\n"],
-			["all", "1.234,5\n"],
-			[undefined, "1,234.5\n"],
+	/** The data files of English, Dutch, German and no language that an executable holds. */
+	function linkedData(executable: Buffer): ReadonlyArray<string> {
+		return Object.entries(indexOf(pack).groups).flatMap(([group, { files }]) =>
+			Object.keys(files)
+				.filter((name) => /^(?:und|en|nl|de)(?:-|$)/.test(name))
+				.map((name) => intlDataFile(group, name))
+				.filter((file) =>
+					executable.includes(readFileSync(path.join(path.dirname(pack), file))),
+				),
+		);
+	}
+
+	test("changing the languages gives every service what a clean build does and compiles only the settings again", () => {
+		const target = sourceProject({
+			"services.js": SERVICES,
+			"main.js": `import "./services.js";
+import { execution } from "maligator:process";
+console.log(JSON.stringify(execution.config.engine.intl));
+`,
+		});
+		const asked = "en-GB,nl,de-DE";
+		const english = { formatted: "en-GB,en-US,en-US", offered: "en-GB" };
+		const steps: ReadonlyArray<
+			[Languages, typeof english, reported: unknown, linked: ReadonlyArray<string>]
+		> = [
+			[undefined, english, [], ["en"]],
+			[
+				["nl"],
+				{ formatted: "en-GB,nl,en-US", offered: "en-GB,nl" },
+				["nl"],
+				["en", "nl"],
+			],
+			["all", { formatted: asked, offered: asked }, "all", ["de", "en", "nl"]],
+			[undefined, english, [], ["en"]],
 		];
-		for (const [step, [languages, output]] of steps.entries()) {
-			const trace = built(target, pack, languages);
-			expect(outputs(target).product).toBe(output);
-			expect(trace.product!.digest).toBe(clean(languages));
-			if (step > 0) expect(trace.counters).toMatchObject({ emissions: 0, linkJobs: 1 });
+		// Of the locales asked for, the ones left out are formatted in the default locale.
+		const environment = { ...process.env, LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8" };
+		const run = (command: string, args: ReadonlyArray<string>) => {
+			const { status, stdout, stderr } = spawnSync(command, args, {
+				encoding: "utf8",
+				env: environment,
+			});
+			expect(status, stderr).toBe(0);
+			return stdout;
+		};
+		const node = path.join(target.graph.root, "services.js");
+		for (const [
+			step,
+			[languages, { formatted, offered }, reported, linked],
+		] of steps.entries()) {
+			const { counters } = built(target, pack, languages);
+			// Only the configuration that `maligator:process` reports compiles again, and the
+			// last step finds that of the first.
+			if (step > 0)
+				expect(counters).toMatchObject({
+					emissions: step === steps.length - 1 ? 0 : 1,
+					linkJobs: 1,
+				});
+			const output = run(target.output, [asked, asked]);
+			const config = output.lastIndexOf("{");
+			expect(JSON.parse(output.slice(config))).toEqual({
+				enabled: true,
+				languages: reported,
+			});
+			expect(output.slice(0, config)).toBe(
+				run(process.execPath, [node, formatted, offered]),
+			);
+
+			// The executable holds the directory that stack traces name files from, so a clean
+			// build has to compile the same files.
+			const clean = cleanCopy(target);
+			built(clean, pack, languages);
+			expect(run(clean.output, [asked, asked])).toBe(output);
+			const executable = readFileSync(target.output);
+			const data = linkedData(executable);
+			expect(linkedData(readFileSync(clean.output))).toEqual(data);
+			expect(executable.equals(readFileSync(clean.output))).toBe(true);
+			const names = new Set(data.map((file) => path.basename(file, ".postcard")));
+			expect([...names].filter((name) => !name.startsWith("und")).sort()).toEqual(linked);
+			// The models that split Thai or Chinese text come with a language that needs them.
+			expect(names.has("und-thai")).toBe(languages === "all");
 		}
 	});
 
@@ -170,37 +259,124 @@ console.log(Temporal.PlainDate.from("2026-03-09").toLocaleString("nl", { month: 
 		expect(outputs(target).product).toBe("1 uur en 30 minuten\nmaart\n");
 	});
 
-	test("a build opens the files that the program links and no other", () => {
-		const hello = built(program("console.log(1);\n"), pack, "all").counters;
-		const amount = 'console.log(new Intl.NumberFormat("en-GB").format(1234.5));\n';
-		const english = built(program(amount), pack, undefined).counters;
-		const { groups } = indexOf(pack);
-		const opened = Object.values(groups)
-			.filter(({ services }) =>
-				services.some((service) => service === "Locale" || service === "NumberFormat"),
-			)
-			.flatMap(({ files }) => Object.keys(files))
-			.filter((file) => file === "und" || file === "en");
-		// The index comes on top of the files it lists.
-		expect(english.packFilesVerified! - hello.packFilesVerified!).toBe(opened.length + 1);
+	/**
+	 * Names of months, weekdays, regions and currencies in `locale` that no English name
+	 * contains, without those so short that the bytes of code can spell them by chance.
+	 */
+	function ownNames(locale: string): ReadonlyArray<string> {
+		const names = (tag: string) => {
+			const date = (options: Intl.DateTimeFormatOptions, month: number, day: number) =>
+				new Intl.DateTimeFormat(tag, { ...options, timeZone: "UTC" }).format(
+					Date.UTC(2024, month, day),
+				);
+			const regions = new Intl.DisplayNames(tag, { type: "region" });
+			const currency = (code: string) =>
+				new Intl.NumberFormat(tag, {
+					style: "currency",
+					currency: code,
+					currencyDisplay: "name",
+				})
+					.formatToParts(2)
+					.find(({ type }) => type === "currency")!.value;
+			return [
+				...Array.from({ length: 12 }, (_, month) => date({ month: "long" }, month, 1)),
+				...Array.from({ length: 7 }, (_, day) => date({ weekday: "long" }, 0, 1 + day)),
+				...["NL", "DE", "FR", "RU", "JP", "GR", "EG"].map((code) => regions.of(code)!),
+				...["EUR", "USD", "RUB", "CHF", "SEK"].map(currency),
+			];
+		};
+		const english = names("en").join("\n").toLowerCase();
+		return names(locale).filter(
+			(name) =>
+				name.length >= 3 &&
+				Buffer.byteLength(name) >= 6 &&
+				!english.includes(name.toLowerCase()),
+		);
+	}
 
+	test("an executable with every service in English holds no text of another language", () => {
+		const target = program(
+			readFileSync(new URL("../../bench/size/intl-all.mjs", import.meta.url), "utf8"),
+		);
+		const languages = ["nl", "de", "fr", "ru", "ja"];
+		const texts = (encoding: "utf8" | "utf16le") => {
+			const executable = readFileSync(target.output);
+			return languages.map((language) =>
+				ownNames(language).filter((name) =>
+					executable.includes(Buffer.from(name, encoding)),
+				),
+			);
+		};
+		built(target, pack, "all");
+		const found = texts("utf8");
+		for (const [index, language] of languages.entries()) {
+			expect(ownNames(language).length, language).toBeGreaterThan(10);
+			expect(found[index], language).toEqual(ownNames(language));
+		}
+		// A dictionary that splits words holds some of the names in this encoding.
+		expect(texts("utf16le").flat()).not.toEqual([]);
+
+		built(target, pack, undefined);
+		expect(texts("utf8").flat()).toEqual([]);
+		expect(texts("utf16le").flat()).toEqual([]);
+	});
+
+	test("a program without Intl reads no locale data, whatever its languages", () => {
+		const copy = copiedPack();
+		rmSync(path.join(path.dirname(copy), INTL_DATA_DIRECTORY), { recursive: true });
+		const { files } = JSON.parse(readFileSync(copy, "utf8")) as PackManifest;
+		const target = program("console.log(1);\n");
+		const languages: ReadonlyArray<Languages> = [undefined, ["nl", "de", "ja"], "all"];
+		for (const selected of languages)
+			expect(
+				built(cleanCopy(target), copy, selected).counters,
+				`a cold build with ${JSON.stringify(selected)}`,
+			).toMatchObject({ packFilesVerified: files.length, packFilesTrusted: 0 });
+		built(target, copy, undefined);
+		for (const selected of languages)
+			expect(
+				built(target, copy, selected).counters,
+				`a warm build with ${JSON.stringify(selected)}`,
+			).toMatchObject({ packFilesVerified: 0, packFilesTrusted: files.length });
+	});
+
+	test("a date and an amount in English open the files they need and no other", () => {
+		const source = `const day = new Date(Date.UTC(2024, 4, 3));
+console.log(day.toLocaleDateString("en-GB", { dateStyle: "long", timeZone: "UTC" }));
+console.log(new Intl.NumberFormat("en-GB", { style: "currency", currency: "EUR" }).format(1234.5));
+`;
 		// Nothing opens the files that the program doesn't link, so they can be missing.
 		const copy = copiedPack();
-		for (const [group, { files }] of Object.entries(groups))
-			for (const file of Object.keys(files))
-				if (file !== "und" && file !== "en")
-					rmSync(path.join(path.dirname(copy), intlDataFile(group, file)));
-		built(program(amount), copy, undefined);
-		rmSync(path.join(path.dirname(copy), path.dirname(INTL_DATA_INDEX)), {
-			recursive: true,
-		});
-		built(program("console.log(1);\n"), copy, "all");
+		const directory = path.dirname(copy);
+		const needed: Array<string> = [];
+		for (const [group, { services, files }] of Object.entries(indexOf(copy).groups))
+			for (const name of Object.keys(files)) {
+				const file = intlDataFile(group, name);
+				if (
+					services.some((service) =>
+						["DateTimeFormat", "NumberFormat"].includes(service),
+					) &&
+					(name === "und" || name === "en")
+				)
+					needed.push(file);
+				else rmSync(path.join(directory, file));
+			}
+		expect(needed.filter((file) => file.includes("segmentation"))).toEqual([]);
+
+		const target = program(source);
+		const { files } = JSON.parse(readFileSync(copy, "utf8")) as PackManifest;
+		// The index comes on top of the files it lists.
+		expect(built(target, copy, undefined).counters.packFilesVerified).toBe(
+			files.length + needed.length + 1,
+		);
+		expect(outputs(target).product).toBe("3 May 2024\n€1,234.50\n");
 	});
 
 	test("a damaged file fails the build and keeps the last good executable", () => {
 		const copy = copiedPack();
 		const target = program('console.log(new Intl.NumberFormat("nl").format(1234.5));\n');
 		built(target, copy, ["nl"]);
+		const good = readFileSync(target.output);
 		const file = path.join(path.dirname(copy), intlDataFile("decimal", "nl"));
 		const { atime, mtime } = statSync(file);
 		const bytes = readFileSync(file);
@@ -211,7 +387,7 @@ console.log(Temporal.PlainDate.from("2026-03-09").toLocaleString("nl", { month: 
 		const failed = buildWith(target, copy, ["nl"]);
 		expect(failed.status).not.toBe(0);
 		expect(failed.stderr).toContain(`${file} is damaged`);
-		expect(outputs(target).product).toBe("1.234,5\n");
+		expect(readFileSync(target.output).equals(good)).toBe(true);
 	});
 
 	test("other data in the same pack links the program again", () => {

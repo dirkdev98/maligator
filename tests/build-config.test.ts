@@ -179,7 +179,12 @@ export default defineBuild({ entry: "src/main.ts", engine: { regexp: false } } s
 	it("hard-errors on an unknown key", async () => {
 		const dir = tmpdir();
 		writeConfig(dir, JSON.stringify({ engine: { evel: true } }));
-		await expect(load(dir)).rejects.toThrow(/unknown key 'engine\.evel'/);
+		const allowed = Object.keys(resolveBuildConfig({}).engine).join(", ");
+		await expect(load(dir)).rejects.toThrow(
+			expect.objectContaining({
+				message: `maligator.build.ts: unknown key 'engine.evel' (allowed: ${allowed})`,
+			}),
+		);
 	});
 
 	it("hard-errors on a wrong value type", async () => {

@@ -1,6 +1,10 @@
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { requireBuild } from "../../bench/poc/scaling/harness.ts";
+import { INTL_DATA_INDEX, intlDataFile } from "../../src/driver/intl-data.ts";
+import type { IntlDataIndex } from "../../src/driver/intl-data.ts";
 import {
 	build,
 	buildsNative,
@@ -455,6 +459,46 @@ try {
 		expect(link(target, "the build after the edit")).not.toContain("intl_number_format");
 		expect(run(target)).toBe("1234");
 		expectControlBytes(target, pack);
+	});
+
+	test("the last computed locale call takes its data along on a warm build", () => {
+		const target = sourceProject({
+			"price.js": 'export const price = (key) => (1234)[key]("en-GB");\n',
+			"main.js": `import { price } from "./price.js";\n${print("price(process.argv[2])")}`,
+		});
+		const { groups } = JSON.parse(
+			readFileSync(path.join(path.dirname(pack), INTL_DATA_INDEX), "utf8"),
+		) as IntlDataIndex;
+		const holdsData = () => {
+			const executable = readFileSync(target.output);
+			return Object.entries(groups).some(([group, { files }]) =>
+				Object.keys(files).some(
+					(name) =>
+						/^(?:und|en)$/.test(name) &&
+						executable.includes(
+							readFileSync(path.join(path.dirname(pack), intlDataFile(group, name))),
+						),
+				),
+			);
+		};
+		link(target, "the first build");
+		expect(run(target, "toLocaleString")).toBe("1,234");
+		expect(holdsData()).toBe(true);
+		save(target, { "price.js": "export const price = (key) => key;\n" });
+		link(target, "the build after the edit");
+		expect(run(target, "toLocaleString")).toBe("toLocaleString");
+		expect(holdsData()).toBe(false);
+		expectControlBytes(target, pack);
+	});
+
+	test("`this` of a sloppy function that is called without a receiver finds a global that the program names", () => {
+		const target = sourceProject({
+			"read.cjs":
+				"function read(key) {\n\treturn typeof this[key];\n}\nexports.found = read(process.argv[2]);\n",
+			"main.js": `import { found } from "./read.cjs";\n${print(`found, new ${UNNAMED}().locked`)}`,
+		});
+		link(target);
+		expect(run(target, UNNAMED)).toBe("function false");
 	});
 
 	test.each([

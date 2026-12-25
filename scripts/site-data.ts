@@ -532,7 +532,8 @@ function nodeMembersByStatus(
 	return byStatus;
 }
 
-function nodeCompatibilityHtml(): string {
+/** The support page's section per Node module, with a row for each status. */
+export function nodeCompatibilityHtml(): string {
 	return Object.entries(NODE_SURFACE)
 		.map(([id, members]) => {
 			const byStatus = nodeMembersByStatus(id, members);
