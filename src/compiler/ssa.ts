@@ -208,6 +208,10 @@ export class SsaBuilder {
 		return this.#graph.closures.length - 1;
 	}
 
+	vector(bindings: ReadonlyArray<string>): number {
+		return this.#graph.vectors.push(bindings) - 1;
+	}
+
 	propertyName(text: string): number {
 		return intern(this.#nameKeys, this.#graph.names, text, text);
 	}

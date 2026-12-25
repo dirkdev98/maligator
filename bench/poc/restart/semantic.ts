@@ -1,15 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { readPack } from "../../../src/driver/pack.ts";
 import { sha256 } from "../../../src/store/store.ts";
-import {
-	completeKey,
-	ProgramHarness,
-	run,
-	runNode,
-} from "../../../tests/compiler/program.ts";
-import type { KeyFunction } from "../../../tests/compiler/program.ts";
 import { cliBuild } from "../scaling/harness.ts";
 
 /**
@@ -127,39 +119,6 @@ export function buildVersions(
 	});
 }
 
-/**
- * The test double for the capture-slot edit: record keys that leave out the slots
- * through which an owner's layout reaches its closures. Built with the compiler's
- * own harness, the edit then reuses the stale `g` and publishes a wrong result,
- * which is why the build's keys must include the layout.
- */
-export function slotBlindControl(packFile: string) {
-	const pack = readPack(packFile);
-	const slotBlind: KeyFunction = (id, role, summary, inputs, target) =>
-		completeKey(id, role, summary, { ...inputs, slots: [] }, target);
-	const outputs = (keyOf: KeyFunction) => {
-		const harness = new ProgramHarness(pack, keyOf);
-		try {
-			return CAPTURE_SLOT.map((version) => ({
-				output: run(harness.build(version, "main.js").executable).stdout,
-				node: runNode(version, "main.js").stdout,
-			}));
-		} finally {
-			harness.dispose();
-		}
-	};
-	const blind = outputs(slotBlind);
-	const complete = outputs(completeKey);
-	return {
-		slotBlind: blind,
-		complete,
-		checks: {
-			slotBlindPublishesStaleResult: blind[1]!.output !== blind[1]!.node,
-			completeKeyMatchesNode: complete.every((step) => step.output === step.node),
-		},
-	};
-}
-
 export function semanticChecks(pack: string, scratch: string) {
 	const capture = buildVersions(CAPTURE_SLOT, pack, path.join(scratch, "capture"));
 	const redirect = buildVersions(REDIRECT, pack, path.join(scratch, "redirect"));
@@ -177,7 +136,6 @@ export function semanticChecks(pack: string, scratch: string) {
 					capture[2]!.emitted.length === 0 && capture[2]!.output === capture[0]!.output,
 			},
 		},
-		slotControl: slotBlindControl(pack),
 		redirect: {
 			steps: redirect.map(({ objects: _objects, ...step }) => step),
 			checks: {

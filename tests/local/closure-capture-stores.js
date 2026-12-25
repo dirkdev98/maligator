@@ -152,4 +152,25 @@ for (let i = 0; i < 6; i++) {
 }
 for (let i = 0; i < iterations.length; i++)
 	check("per-iteration owner identity", iterations[i](), i & 1 ? i : null);
+
+// The closures of a scope share a vector. It is old when the second closure fills its slot,
+// which then holds the only reference to a new object.
+function makeApart(escape, id) {
+	const first = { id };
+	escape(() => first.id);
+	const second = { id: -id };
+	escape(() => second.id);
+}
+const apart = [];
+for (let id = 1; id <= 64; id++)
+	makeApart((read) => {
+		if (apart.push(read) % 2 === 1) collect();
+	}, id);
+let churned = 0;
+for (let i = 0; i < 4000; i++) churned += makeFamily({ index: i }).read().index;
+check("allocation after the second closures", churned, 7_998_000);
+for (let i = 0; i < apart.length; i++) {
+	const id = (i >> 1) + 1;
+	check("value captured by a later closure", apart[i](), i % 2 === 0 ? id : -id);
+}
 console.log("closure-capture-stores PASS");

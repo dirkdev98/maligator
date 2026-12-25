@@ -100,9 +100,8 @@ function sourceDiagnostic(
 }
 
 /**
- * Emits one family as machine code: its plan, with the capture layout or slots from
- * `inputs`, lowered for `target` into a complete object, which is verified before it
- * is returned.
+ * Emits one family as machine code: its plan, with what `inputs` tells of the program,
+ * lowered for `target` into a complete object, which is verified before it is returned.
  */
 export function emitFamily(
 	module: AnalyzedModule,
@@ -150,8 +149,6 @@ export function emitFamily(
 					calleeRow: (index) => referenceRow(definitionSymbol(callees[index]!)),
 					guards: plan.guards,
 					revisits: plan.revisits,
-					layout: inputs.layout,
-					slots: new Map(inputs.slots),
 				},
 				format,
 				target,

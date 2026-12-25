@@ -86,6 +86,17 @@ it.each([
 						timeoutMs: 60_000,
 					}),
 				).toBe(expected);
+				// A collection of the young objects sees an old owner only through its card.
+				expect(
+					runToStdout(binary, {
+						env: {
+							MAL_HOST_GC: "1",
+							MAL_GC_THRESHOLD: "262144",
+							MAL_GC_MAJOR_EVERY: "1000",
+							MAL_GC_VERIFY: "1",
+						},
+					}),
+				).toBe(expected);
 			}
 		} finally {
 			rmSync(outDir, { recursive: true, force: true });

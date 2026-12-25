@@ -13,6 +13,15 @@ import type { SourceOrigin } from "./abi.ts";
 import { OptionalRevisits } from "./analysis.ts";
 import { describeCalls } from "./calls.ts";
 import type { CallSites, DeclaredFamily, FamilyCalls } from "./calls.ts";
+import { layOutVectors, shareVectors } from "./capture-vectors.ts";
+import type { CellNames, LateFunctions } from "./captured-bindings.ts";
+import {
+	declaredFunction,
+	findCells,
+	hasBindingInitializer,
+	isFunctionValue,
+	lexicalNames,
+} from "./captured-bindings.ts";
 import { growthLimit } from "./code-size.ts";
 import type { Growth } from "./code-size.ts";
 import { stripCompactTypes, TypeScriptStripError } from "./compact-type-strip.ts";
@@ -314,14 +323,6 @@ export interface FamilySummary {
 	readonly flow?: ValueFlow;
 	/** Its calls, what it returns and what its declaration stores, for `facts.ts`. */
 	readonly calls?: FamilyCalls;
-	/** In a closure: the owner bindings its optimized body still reads. */
-	readonly captures: ReadonlyArray<string>;
-	/**
-	 * In an owner: its capture vector, one binding per slot, in declaration order.
-	 * It is the union of what the owner's closures still read after optimization, so
-	 * an edit to one closure can move the slots another one reads.
-	 */
-	readonly layout: ReadonlyArray<string>;
 	readonly importMeta?: true;
 	readonly operations: number;
 	readonly blocks: number;
@@ -452,6 +453,8 @@ interface ModuleContext {
 	readonly templates: ReadonlyMap<number, ModuleCell>;
 	readonly meta: ModuleCell | undefined;
 	readonly closureFree: WeakSet<ESTree.Node>;
+	readonly cells: CellNames;
+	readonly late: LateFunctions;
 	readonly createdRequireSites: ReadonlyMap<ESTree.CallExpression, string>;
 	readonly scope: ReadonlyMap<string, ModuleBinding>;
 	readonly reject: (node: ESTree._Node, message: string, earlyError?: EarlyError) => void;
@@ -665,7 +668,16 @@ interface Binding {
 	readonly owner: string;
 	readonly kind: "const" | "let" | "param";
 	storage: { readonly context: BindingContext; readonly slot: number } | undefined;
+	/** The position from which a closure can hold its cell. */
+	readonly captured?: number | undefined;
 	initialized: boolean;
+	/**
+	 * While it waits for a function that uses it: the capture vectors to fill once it has
+	 * its value. None of those closures can run before.
+	 */
+	awaited?: Array<{ readonly key: string; readonly vector: number }> | undefined;
+	/** Whether a closure took its value, so that a later one would escape that closure. */
+	taken?: boolean;
 	privateKind?: "method" | "accessor";
 }
 
@@ -1504,6 +1516,14 @@ export function analyzeModule(
 		rejectEvalEarlyErrors(scriptDeclarations);
 		if (diagnostics.length > 0) throw new CompileError(diagnostics);
 	}
+	const cells: CellNames = new WeakMap();
+	const late: LateFunctions = new WeakMap();
+	const capturedInBody = body.some(
+		(statement) =>
+			statement.type === "FunctionDeclaration" || !closureFree.has(statement),
+	)
+		? findCells(body, cells, late)
+		: [];
 	if (!script) shareModuleState();
 	if (options.evalPolicy === "compile-check") {
 		const declared = new Set(scope.keys());
@@ -2161,6 +2181,8 @@ export function analyzeModule(
 				meta,
 				scope,
 				closureFree,
+				cells,
+				late,
 				createdRequireSites,
 				reject,
 				names: Object.values(PositionName).map(() => new Map()),
@@ -2186,8 +2208,8 @@ export function analyzeModule(
 	}
 
 	/**
-	 * Optimizes each family of one declaration on its own; an owner's capture vector
-	 * then holds what its surviving closures still read.
+	 * Optimizes each family of one declaration on its own. The capture vectors of an owner
+	 * then hold what its surviving closures still read.
 	 */
 	function optimizeUnit(
 		context: ModuleContext,
@@ -2211,7 +2233,7 @@ export function analyzeModule(
 			const revisits = OptionalRevisits.of(ir, limits);
 			optional.set(name, revisits);
 			growth.set(name, growthLimit(ir, limits));
-			const result = optimize(ir, { revisits });
+			const result = shareVectors(optimize(ir, { revisits }));
 			lap("optimize");
 			verifySsa(result);
 			lap("verify");
@@ -2229,6 +2251,8 @@ export function analyzeModule(
 				reachable.push(child);
 			}
 		}
+
+		for (const name of reachable) layOutVectors(name, optimized);
 
 		const kept = new Map<string, DeclaredFamily>();
 		for (const [name, { lowering }] of context.lowered) {
@@ -2251,15 +2275,6 @@ export function analyzeModule(
 				optimized.delete(name);
 				continue;
 			}
-			const captured = new Set<string>();
-			for (const closure of lowering.closures) {
-				const child = optimized.get(closure);
-				if (child && created.has(closure))
-					for (const key of capturesOf(child)) captured.add(key);
-			}
-			const layout = [...captured].sort(
-				(left, right) => lowering.ordinalOf(left) - lowering.ordinalOf(right),
-			);
 			const table = positionTable(ir, unit, lowering.initializers, context.names);
 			positions.set(name, table);
 			const calls = described.get(name);
@@ -2270,8 +2285,6 @@ export function analyzeModule(
 					ir,
 					exported,
 					lowering.owner,
-					capturesOf(ir),
-					layout,
 					unit.identity,
 					table,
 					copy === undefined ? calls?.calls : { ...calls?.calls, copy },
@@ -2680,11 +2693,7 @@ export function analyzeModule(
 		for (const { node } of functions)
 			for (const name of namesOf.get(node)!) mentioned.add(name);
 		for (const { node } of functionDeclarators) collectNames(node.init, mentioned);
-		const captured = new Map<string, number>();
-		for (const statement of body)
-			if (statement.type === "FunctionDeclaration" || !closureFree.has(statement))
-				closureNames(statement, captured);
-		for (const name of captured.keys()) mentioned.add(name);
+		for (const name of capturedInBody) mentioned.add(name);
 		for (const statement of body) {
 			walkSyntax(
 				statement,
@@ -2840,8 +2849,6 @@ export function analyzeModule(
 		ir: FamilyIr,
 		exported: boolean,
 		owner: string | null,
-		captures: ReadonlyArray<string>,
-		layout: ReadonlyArray<string>,
 		declaration: string,
 		positions: PositionTable,
 		calls: FamilyCalls | undefined,
@@ -3010,8 +3017,6 @@ export function analyzeModule(
 			})),
 			...(objects.flow === undefined ? {} : { flow: objects.flow }),
 			...(calls === undefined ? {} : { calls }),
-			captures,
-			layout,
 			operations: ir.length,
 			blocks: ir.blocks,
 		};
@@ -3311,15 +3316,6 @@ function effectiveScriptBody(body: ESTree.Program["body"]): ESTree.Program["body
 		if (declared === undefined) return [statement];
 		return functions.get(declared.id!.name) === declared ? [declared] : [];
 	});
-}
-
-/** The function a statement declares, through the labels sloppy code may put on it. */
-function declaredFunction(
-	statement: ESTree.Statement | ESTree.ModuleDeclaration,
-): ESTree.FunctionDeclaration | undefined {
-	let body = statement;
-	while (body.type === "LabeledStatement") body = body.body;
-	return body.type === "FunctionDeclaration" ? body : undefined;
 }
 
 // A loader can run inside a lazy CommonJS wrapper, so its builtin needs a
@@ -4414,8 +4410,8 @@ function awaitsOutsideFunctions(node: unknown): boolean {
 }
 
 /**
- * Collects identifier names regardless of their syntactic role. The same walk
- * can certify which functions do not need a nested-closure search.
+ * Collects identifier names regardless of their syntactic role. The same walk can certify in
+ * which functions no name needs a cell.
  */
 function collectNames(
 	node: unknown,
@@ -4476,86 +4472,16 @@ function collectNames(
 	return (
 		hasNestedClosure ||
 		(isFunction && (type !== "FunctionDeclaration" || !declarationRoot)) ||
-		(type === "PropertyDefinition" && fields.static === false && fields.value !== null)
+		(type === "PropertyDefinition" && fields.static === false && fields.value !== null) ||
+		// A clause can read what another one declares.
+		(type === "SwitchStatement" &&
+			(node as ESTree.SwitchStatement).cases.some(({ consequent }) =>
+				consequent.some((statement) => lexicalNames(statement).length > 0),
+			))
 	);
 }
 
-/** The position from which `node` runs: an initializer runs before the pattern it follows. */
-function evaluatedFrom(
-	parents: ReadonlyMap<ESTree.Node, ESTree.Node>,
-	node: ESTree.Node,
-): number {
-	let from = node.start ?? 0;
-	let child = node;
-	for (;;) {
-		const parent = parents.get(child);
-		if (parent === undefined) return from;
-		if (
-			(parent.type === "VariableDeclarator" && parent.init === child) ||
-			(parent.type === "AssignmentPattern" && parent.right === child)
-		)
-			from = Math.max(0, (parent.start ?? 0) - 1);
-		child = parent;
-	}
-}
-
-/**
- * Adds the names that a nested closure can resolve outside the closure, with the
- * position from which the first such closure can exist: 0 for a hoisted declaration,
- * the position it runs from otherwise. A name bound within a closure cannot force an unrelated binding
- * in the enclosing function into a heap cell.
- */
-function closureNames(root: ESTree.Node, names: Map<string, number>): void {
-	const parents = new Map<ESTree.Node, ESTree.Node>();
-	const enclosed = new Map<ESTree.Node, number>();
-	const references: Array<ESTree.Identifier> = [];
-	traverseEstree(root, (node, { parent }) => {
-		if (parent !== null) parents.set(node, parent);
-		const outer = parent === null ? undefined : enclosed.get(parent);
-		if (
-			node.type === "ArrowFunctionExpression" ||
-			node.type === "FunctionExpression" ||
-			node.type === "FunctionDeclaration" ||
-			outer !== undefined ||
-			(parent?.type === "PropertyDefinition" && !parent.static && node === parent.value)
-		) {
-			enclosed.set(
-				node,
-				outer ?? (node.type === "FunctionDeclaration" ? 0 : evaluatedFrom(parents, node)),
-			);
-			if (
-				node.type === "Identifier" &&
-				!(
-					parent?.type === "MemberExpression" &&
-					!parent.computed &&
-					node === parent.property
-				) &&
-				!(
-					parent?.type === "Property" &&
-					!parent.computed &&
-					node === parent.key &&
-					node !== parent.value
-				)
-			)
-				references.push(node);
-		}
-	});
-	for (const reference of references) {
-		const start = enclosed.get(reference)!;
-		if (names.get(reference.name)! <= start) continue;
-		const binding = bindingAt(parents, reference, reference.name);
-		// A function declaration's name is also bound in its surrounding scope.
-		// Its self-reference can observe a write to that binding.
-		if (
-			binding === undefined ||
-			binding.type === "FunctionDeclaration" ||
-			!enclosed.has(binding)
-		)
-			names.set(reference.name, start);
-	}
-}
-
-/** Writes are tracked by name, so shadowed writes conservatively keep a cell. */
+/** The names that code writes to, also where they stand for another variable. */
 function parameterWrites(body: ESTree.Node | null | undefined): Set<string> {
 	const writes = new Set<string>();
 	const add = (target: ESTree.Node): void => {
@@ -4829,27 +4755,6 @@ function hasStrictDirective(statements: ReadonlyArray<ESTree.Node>): boolean {
 	return false;
 }
 
-function hasBindingInitializer(param: ESTree.Node): boolean {
-	switch (param.type) {
-		case "AssignmentPattern":
-			return true;
-		case "ArrayPattern":
-			return param.elements.some(
-				(element) => element !== null && hasBindingInitializer(element),
-			);
-		case "ObjectPattern":
-			return param.properties.some(
-				(property) =>
-					property.type === "Property" &&
-					(property.computed || hasBindingInitializer(property.value)),
-			);
-		case "RestElement":
-			return hasBindingInitializer(param.argument);
-		default:
-			return false;
-	}
-}
-
 type DeclarationKind = ESTree.VariableDeclaration["kind"];
 
 function lexicalKind(kind: DeclarationKind): "let" | "const" | undefined {
@@ -4873,15 +4778,19 @@ function scopeDisposal(
 	return kind;
 }
 
-function lexicalNames(statement: ESTree.Statement): Array<string> {
-	if (statement.type === "ClassDeclaration")
-		return statement.id ? [statement.id.name] : [];
-	if (statement.type === "VariableDeclaration" && statement.kind !== "var")
-		return statement.declarations.flatMap(({ id }) => boundNames(id));
-	return [];
+/** Annex B adds a body var only where its declaration would pass the early-error checks. */
+type DeclaredFunctions = ReadonlyMap<string, ESTree.FunctionDeclaration>;
+
+/** The functions that a statement list declares, of which the last one with a name counts. */
+function functionsOf(statements: ReadonlyArray<ESTree.Statement>): DeclaredFunctions {
+	const functions = new Map<string, ESTree.FunctionDeclaration>();
+	for (const statement of statements) {
+		const declared = declaredFunction(statement);
+		if (declared) functions.set(declared.id!.name, declared);
+	}
+	return functions;
 }
 
-/** Annex B adds a body var only where its declaration would pass the early-error checks. */
 function annexBFunctions(
 	statements: ReadonlyArray<ESTree.Statement>,
 	parameters: ReadonlySet<string>,
@@ -4959,13 +4868,6 @@ function annexBFunctions(
 	return eligible;
 }
 
-function capturesOf(ir: FamilyIr): Array<string> {
-	const read = new Set<string>();
-	for (let index = 0; index < ir.length; index++)
-		if (ir.op[index] === Op.CaptureRead) read.add(ir.bindings[ir.a[index]!]!);
-	return [...read];
-}
-
 /** Lowers one family: the entry body, a function declaration or an arrow function. */
 class FamilyLowering {
 	readonly initializers: Array<{ start: number; end: number; kind: number }> = [];
@@ -4981,6 +4883,7 @@ class FamilyLowering {
 	readonly #outer: FamilyLowering | undefined;
 	readonly #scopes: Array<Map<string, Binding>> = [];
 	readonly #scopeContexts = new WeakMap<Map<string, Binding>, BindingContext>();
+	readonly #scopeCells = new WeakMap<Map<string, Binding>, ReadonlyMap<string, number>>();
 	/**
 	 * The statements `break` and `continue` may leave, innermost last: loops, and
 	 * `switch` statements, which only `break` targets.
@@ -4996,7 +4899,6 @@ class FamilyLowering {
 	/** In an async function: its result promise and the handler that rejects it. */
 	#async: { readonly promise: number; readonly rescue: CatchProtection } | undefined;
 	#generator: { readonly async: boolean } | undefined;
-	readonly #ordinals = new Map<string, number>();
 	/** Declarations per source name; a shadowing declaration gets a numbered key. */
 	readonly #declarations = new Map<string, number>();
 	/**
@@ -5018,8 +4920,6 @@ class FamilyLowering {
 	/** Inside an optional chain: the block a nullish optional link continues at. */
 	#chainExit: number | undefined;
 	#arrows = 0;
-	/** As `closureNames` collects them for this family. */
-	readonly #capturedNames = new Map<string, number>();
 	#strict = true;
 	#withDepth: number;
 	/**
@@ -5064,12 +4964,6 @@ class FamilyLowering {
 		this.builder = new SsaBuilder(header);
 	}
 
-	ordinalOf(key: string): number {
-		const ordinal = this.#ordinals.get(key);
-		if (ordinal === undefined) throw new Error(`${this.name} has no binding ${key}`);
-		return ordinal;
-	}
-
 	lowerModuleBody(
 		statements: ReadonlyArray<ESTree.Statement>,
 		commonJSExports: ReadonlyArray<string> | undefined,
@@ -5077,7 +4971,7 @@ class FamilyLowering {
 		sourceBuiltin: { id: string; commonJSExport: string } | undefined,
 		script?: ScriptDeclarations,
 	): void {
-		this.#scopes.push(new Map());
+		this.#enterScope(statements);
 		if (this.#context.evalBindings) {
 			this.#evalEnvironment = this.#declare("<eval environment>", "const", false);
 			this.#initialize("<eval environment>", this.builder.emit(Op.Param, NO_SOURCE, 0));
@@ -5134,12 +5028,6 @@ class FamilyLowering {
 				builder.switchTo(done);
 			}
 		}
-		for (const statement of statements)
-			if (
-				statement.type === "FunctionDeclaration" ||
-				!this.#context.closureFree.has(statement)
-			)
-				closureNames(statement, this.#capturedNames);
 		if (this.#context.evalCode || this.#context.runtimeScript) {
 			this.#completion = this.builder.newVariable();
 			this.#completeWith(undefined, statements[0]?.start ?? 0);
@@ -5151,11 +5039,11 @@ class FamilyLowering {
 		if (this.#context.evalCode && this.#strict) {
 			this.#markEvalScope(statements);
 			this.#functionBody(statements, []);
-		} else if (this.#context.evalCode && script)
-			this.#statements(statements, () =>
-				this.#instantiateEval(script, statements, statements[0]?.start ?? 0),
-			);
-		else this.#statements(statements);
+		} else if (this.#context.evalCode && script) {
+			this.#declareLexical(statements);
+			this.#instantiateEval(script, statements, statements[0]?.start ?? 0);
+			this.#run(statements);
+		} else this.#statements(statements);
 		if (this.#completion !== undefined && !this.builder.terminated)
 			this.builder.emit(
 				Op.Return,
@@ -5459,13 +5347,11 @@ class FamilyLowering {
 			this.#finish(exported);
 			return;
 		}
-		this.#scopes.push(new Map());
+		if (this.#outer === undefined && !this.#context.closureFree.has(node))
+			findCells(node, this.#context.cells, this.#context.late);
+		this.#enterScope(node);
 		const constructor = this.#classFunction;
 		this.#markEvalScope([node]);
-		if (!this.#context.closureFree.has(node)) {
-			for (const parameter of node.params) closureNames(parameter, this.#capturedNames);
-			if (node.body) closureNames(node.body, this.#capturedNames);
-		}
 		this.#strict =
 			((this.#outer && this.#outer.#strict) ??
 				(this.#context.strict && this.name !== COMMONJS_WRAPPER)) ||
@@ -5476,7 +5362,7 @@ class FamilyLowering {
 			node.id &&
 			node !== this.#context.dynamicFunction
 		) {
-			this.#declare(node.id.name, "const").functionName = true;
+			this.#declare(node.id.name, "const", false).functionName = true;
 			const position = node.start ?? 0;
 			const self = this.owner
 				? this.builder.emit(Op.Invocation, position, 1)
@@ -5486,11 +5372,11 @@ class FamilyLowering {
 						this.builder.callee({ kind: "local", family: this.name }),
 					);
 			this.#initialize(node.id.name, self);
-			this.#scopes.push(new Map());
+			this.#enterScope(node);
 			this.#markEvalScope([node]);
 		}
 		if (constructor?.constructorKind === "derived") {
-			const receiver = this.#declare("this", "let", true);
+			const receiver = this.#declare("this", "let");
 			this.#receiverBinding = receiver;
 			this.#initialize("this", this.builder.emit(Op.This, node.start ?? 0));
 		}
@@ -5534,7 +5420,7 @@ class FamilyLowering {
 		if (parameterEval && separate) {
 			// Parameter bindings are lexical to their initializers. An eval var
 			// must traverse this record before it reaches the function record.
-			this.#scopes.push(new Map());
+			this.#enterScope(node);
 			this.#markEvalScope([node]);
 		}
 		this.#tailLoop = this.#startTailLoop(node);
@@ -5552,7 +5438,7 @@ class FamilyLowering {
 			this.#functionBody(node.body.body, node.params, bodyEval === true && separate);
 		} else if (node.body) {
 			if (bodyEval && separate) {
-				this.#scopes.push(new Map());
+				this.#enterScope();
 				this.#createEvalVariables();
 			}
 			this.#returnExpression(node.body, node.body.start ?? 0);
@@ -5779,15 +5665,11 @@ class FamilyLowering {
 			this.#block(statements);
 			return;
 		}
-		const functions = new Map<string, ESTree.FunctionDeclaration>();
-		for (const node of statements) {
-			const declared = declaredFunction(node);
-			if (declared) functions.set(declared.id!.name, declared);
-		}
+		const functions = functionsOf(statements);
 		const parameters = this.#scopes.at(-1)!;
 		const separate = params.some(hasBindingInitializer);
 		if (separate) {
-			this.#scopes.push(new Map());
+			this.#enterScope(statements);
 			this.#markEvalScope(statements);
 			this.#variableScope = undefined;
 			if (separateEvalVariables) this.#createEvalVariables();
@@ -5825,13 +5707,9 @@ class FamilyLowering {
 			}
 		}
 		this.#variables = variables;
-		this.#scopes.push(new Map());
-		this.#statements(statements, () => {
-			// The declarations close over the body lexical environment, which already
-			// contains its uninitialized bindings.
-			for (const [name, node] of functions)
-				this.#assign(variables.get(name)!, this.#ordinaryFunction(node, name));
-		});
+		this.#enterScope(statements);
+		this.#declareLexical(statements);
+		this.#runWith(functions, statements);
 	}
 
 	#reject(node: ESTree._Node, message: string): number {
@@ -5885,16 +5763,6 @@ class FamilyLowering {
 					lockedArray: !this.#context.mutablePrimordials && this.#isGlobal("Array"),
 					lockedPrototypes: !this.#context.mutablePrimordials,
 				}));
-		// With a simple list no closure can run until all formals have their values.
-		// Unmapped formals with no later writers can be captured directly. A direct
-		// eval could write any of them.
-		const writes =
-			simple &&
-			!mapped &&
-			params.some(({ name }) => this.#capturedNames.has(name)) &&
-			this.#context.containsEval?.has(node) !== true
-				? parameterWrites(node.body)
-				: undefined;
 		const bindings = this.#scopes.at(-1)!;
 		const formals = params.map((param, index) => {
 			const position = param.start ?? 0;
@@ -5907,12 +5775,7 @@ class FamilyLowering {
 						: param;
 			for (const name of boundNames(target))
 				if (!bindings.has(name))
-					this.#declare(
-						name,
-						"param",
-						mapped || (this.#capturedNames.has(name) && (writes?.has(name) ?? true)),
-						mapped,
-					);
+					this.#declare(name, "param", mapped || undefined, mapped);
 			return {
 				target,
 				argument: this.#tailLoop
@@ -6036,12 +5899,14 @@ class FamilyLowering {
 	#declare(
 		name: string,
 		kind: Binding["kind"],
-		cell = this.#capturedNames.has(name),
+		cell?: boolean,
 		indirectArgument = false,
 	): Binding {
 		const declared = (this.#declarations.get(name) ?? 0) + 1;
 		this.#declarations.set(name, declared);
 		const key = declared === 1 ? name : `${name}#${declared}`;
+		const scope = this.#scopes.at(-1)!;
+		const captured = this.#scopeCells.get(scope)?.get(name);
 		const binding: Binding = {
 			name,
 			variable: this.builder.newVariable(),
@@ -6049,12 +5914,14 @@ class FamilyLowering {
 			owner: this.name,
 			kind,
 			storage: undefined,
+			captured,
 			initialized: false,
 		};
-		this.#ordinals.set(key, this.#ordinals.size);
-		const scope = this.#scopes.at(-1)!;
 		scope.set(name, binding);
-		if (cell || (!name.startsWith("<") && this.#evalScopes.has(scope))) {
+		if (
+			(cell ?? captured !== undefined) ||
+			(!name.startsWith("<") && this.#evalScopes.has(scope))
+		) {
 			// Mapped arguments refer to slot zero of each parameter's environment.
 			let context = indirectArgument ? undefined : this.#scopeContexts.get(scope);
 			if (!context) {
@@ -6070,6 +5937,14 @@ class FamilyLowering {
 			this.builder.setNumber(context.count, context.slots);
 		}
 		return binding;
+	}
+
+	/** `syntax` is what `findCells` keeps the cells of the scope under. */
+	#enterScope(syntax?: object): void {
+		const scope = new Map<string, Binding>();
+		this.#scopes.push(scope);
+		const cells = syntax && this.#context.cells.get(syntax);
+		if (cells) this.#scopeCells.set(scope, cells);
 	}
 
 	#createEvalVariables(): void {
@@ -6112,8 +5987,8 @@ class FamilyLowering {
 		);
 	}
 
-	#block(statements: ReadonlyArray<ESTree.Statement>): void {
-		this.#scopes.push(new Map());
+	#block(statements: ReadonlyArray<ESTree.Statement>, syntax: object = statements): void {
+		this.#enterScope(syntax);
 		this.#statements(statements);
 		this.#scopes.pop();
 	}
@@ -6131,45 +6006,84 @@ class FamilyLowering {
 		this.#finish(false);
 	}
 
-	#statements(
-		statements: ReadonlyArray<ESTree.Statement>,
-		instantiate?: () => void,
-	): void {
-		// Lexical declarations are in scope, but uninitialized, from the start of their
-		// block; the module's shared bindings live in its state instead.
-		const topLevel = this.kind === "module" && this.#scopes.length === 1;
+	#statements(statements: ReadonlyArray<ESTree.Statement>): void {
+		this.#declareLexical(statements);
+		// The functions of a module have cells in its state or need none.
+		const functions = this.#isTopLevel() ? new Map() : this.#declareFunctions(statements);
+		this.#runWith(functions, statements);
+	}
+
+	#isTopLevel(): boolean {
+		return this.kind === "module" && this.#scopes.length === 1;
+	}
+
+	/**
+	 * Lexical declarations are in scope, but uninitialized, from the start of their block. The
+	 * module's shared bindings live in its state instead.
+	 */
+	#declareLexical(statements: ReadonlyArray<ESTree.Statement>): void {
 		this.#markEvalScope(statements);
+		const declare = (name: string, kind: Binding["kind"]) => {
+			if (!this.#isTopLevel() || this.#context.scope.get(name)?.kind !== "state")
+				this.#declare(name, kind);
+		};
 		for (const statement of statements) {
-			if (statement.type === "ClassDeclaration" && statement.id) {
-				if (!topLevel || this.#context.scope.get(statement.id.name)?.kind !== "state")
-					this.#declare(statement.id.name, "let");
-				continue;
-			}
+			if (statement.type === "ClassDeclaration" && statement.id)
+				declare(statement.id.name, "let");
 			if (statement.type !== "VariableDeclaration") continue;
 			const kind = lexicalKind(statement.kind);
 			if (!kind) continue;
-			for (const declarator of statement.declarations)
-				for (const name of boundNames(declarator.id))
-					if (!topLevel || this.#context.scope.get(name)?.kind !== "state")
-						this.#declare(name, kind);
+			for (const { id } of statement.declarations)
+				for (const name of boundNames(id)) declare(name, kind);
 		}
-		if (instantiate) instantiate();
-		else if (!topLevel) this.#blockFunctions(statements);
-		this.#resourceScope(scopeDisposal(statements), statements[0]?.start ?? 0, () => {
-			for (const statement of statements) this.#statement(statement);
+	}
+
+	/** Has the names of the functions in a block without a value until those are made. */
+	#declareFunctions(statements: ReadonlyArray<ESTree.Statement>): DeclaredFunctions {
+		const functions = functionsOf(statements);
+		for (const name of functions.keys()) this.#declare(name, "let");
+		return functions;
+	}
+
+	/** Runs `statements`, making each of their `functions` before it can be used. */
+	#runWith(
+		functions: DeclaredFunctions,
+		statements: ReadonlyArray<ESTree.Statement>,
+	): void {
+		// A direct eval can use any name, so there every function is made at the start.
+		const late = this.#evalScopes.has(this.#scopes.at(-1)!)
+			? undefined
+			: this.#context.late.get(statements);
+		if (late === undefined) this.#makeFunctions(functions, functions.keys());
+		else this.#makeFunctions(functions, late.get(undefined) ?? []);
+		this.#run(statements, (statement) => {
+			const names = late?.get(statement);
+			if (names) this.#makeFunctions(functions, names);
 		});
 	}
 
-	#blockFunctions(statements: ReadonlyArray<ESTree.Statement>): void {
-		let functions: Map<string, ESTree.FunctionDeclaration> | undefined;
-		for (const node of statements) {
-			const declared = declaredFunction(node);
-			if (declared) (functions ??= new Map()).set(declared.id!.name, declared);
+	/** Makes the functions called `names`, which can all use each other. */
+	#makeFunctions(functions: DeclaredFunctions, names: Iterable<string>): void {
+		const bindings = [...names].map((name) => this.#lookup(name)!);
+		const settle = this.#tie(bindings);
+		for (const binding of bindings) {
+			const value = this.#ordinaryFunction(functions.get(binding.name)!, binding.name);
+			if (binding.initialized) this.#assign(binding, value);
+			else this.#initialize(binding.name, value);
 		}
-		if (!functions) return;
-		for (const name of functions.keys()) this.#declare(name, "let");
-		for (const [name, node] of functions)
-			this.#initialize(name, this.#ordinaryFunction(node, name));
+		settle();
+	}
+
+	#run(
+		statements: ReadonlyArray<ESTree.Statement>,
+		prepare?: (statement: ESTree.Statement) => void,
+	): void {
+		this.#resourceScope(scopeDisposal(statements), statements[0]?.start ?? 0, () => {
+			for (const statement of statements) {
+				prepare?.(statement);
+				this.#statement(statement);
+			}
+		});
 	}
 
 	#completeWith(value: number | undefined, position: number): void {
@@ -6227,7 +6141,7 @@ class FamilyLowering {
 				const object = this.#runtime("withObject", position, [
 					this.#expression(statement.object),
 				]);
-				this.#scopes.push(new Map());
+				this.#enterScope();
 				this.#declare(WITH_OBJECT, "const", false);
 				this.#initialize(WITH_OBJECT, object);
 				this.#withDepth++;
@@ -6295,7 +6209,7 @@ class FamilyLowering {
 				return;
 			}
 			case "ForStatement": {
-				this.#scopes.push(new Map());
+				this.#enterScope(statement);
 				this.#markEvalScope([statement]);
 				const { init, test, update: step } = statement;
 				const kind =
@@ -6306,7 +6220,9 @@ class FamilyLowering {
 				}
 				const context =
 					kind === "let" ? this.#scopeContexts.get(this.#scopes.at(-1)!) : undefined;
+				const variables = this.#scopes.at(-1)!;
 				const nextIteration = () => {
+					for (const binding of variables.values()) binding.taken = false;
 					if (!context) return;
 					const variable = context.binding.variable;
 					const prior = builder.read(variable, position);
@@ -6472,19 +6388,12 @@ class FamilyLowering {
 		const builder = this.builder;
 		const position = node.start ?? 0;
 		const discriminant = this.#expression(node.discriminant);
-		this.#scopes.push(new Map());
+		this.#enterScope(node);
 		this.#markEvalScope(node.cases);
 		const statements = node.cases.flatMap(({ consequent }) => consequent);
-		for (const statement of statements) {
-			if (statement.type === "VariableDeclaration") {
-				const kind = lexicalKind(statement.kind);
-				if (!kind) continue;
-				for (const declarator of statement.declarations)
-					for (const name of boundNames(declarator.id)) this.#declare(name, kind, true);
-			} else if (statement.type === "ClassDeclaration" && statement.id)
-				this.#declare(statement.id.name, "let", true);
-		}
-		this.#blockFunctions(statements);
+		this.#declareLexical(statements);
+		const functions = this.#declareFunctions(statements);
+		this.#makeFunctions(functions, functions.keys());
 		this.#resourceScope(scopeDisposal(statements), position, () => {
 			const exit = builder.newBlock();
 			const bodies = node.cases.map(() => builder.newBlock());
@@ -6537,7 +6446,7 @@ class FamilyLowering {
 		const names = declaration ? boundNames(declaration.id) : [];
 		if (kind === "var" && declaration?.init)
 			this.#declaration(left as ESTree.VariableDeclaration);
-		this.#scopes.push(new Map());
+		this.#enterScope();
 		this.#markEvalScope([node.right]);
 		if (lexical) for (const name of names) this.#declare(name, kind);
 		const object = this.#expression(node.right);
@@ -6568,7 +6477,7 @@ class FamilyLowering {
 		builder.branch(present, body, header, position);
 		builder.seal(body);
 		builder.switchTo(body);
-		this.#scopes.push(new Map());
+		this.#enterScope(node);
 		this.#markEvalScope([node.left, node.body]);
 		this.#bindLoopValue(target as ESTree.Pattern, kind, key, left.start ?? position);
 		this.#loopBody(node.body, exit, header, labels);
@@ -6633,7 +6542,7 @@ class FamilyLowering {
 		const kind = left.type === "VariableDeclaration" ? left.kind : undefined;
 		const target = left.type === "VariableDeclaration" ? left.declarations[0]!.id : left;
 		// The iterable is evaluated with the loop's bindings in scope, uninitialized.
-		this.#scopes.push(new Map());
+		this.#enterScope();
 		this.#markEvalScope([node.right]);
 		const lexical = kind && lexicalKind(kind);
 		if (lexical) for (const name of boundNames(target)) this.#declare(name, lexical);
@@ -6674,7 +6583,7 @@ class FamilyLowering {
 		builder.switchTo(body);
 		const next = node.await ? this.#iteratorField(result, "value", at) : result;
 		const cleanup = this.#enterFinally();
-		this.#scopes.push(new Map());
+		this.#enterScope(node);
 		this.#markEvalScope([node.left, node.body]);
 		const depth = this.#protections.length;
 		this.#resourceScope(kind, position, () => {
@@ -6700,7 +6609,8 @@ class FamilyLowering {
 	/** The body of `if` or a loop: a statement in its own block scope. */
 	#nested(statement: ESTree.Statement): void {
 		if (statement.type === "BlockStatement") this.#block(statement.body);
-		else if (statement.type === "FunctionDeclaration") this.#block([statement]);
+		else if (statement.type === "FunctionDeclaration")
+			this.#block([statement], statement.id!);
 		else this.#statement(statement);
 	}
 
@@ -6775,7 +6685,7 @@ class FamilyLowering {
 			builder.seal(rescue.entry);
 			builder.switchTo(rescue.entry);
 			this.#completeWith(undefined, position);
-			this.#scopes.push(new Map());
+			this.#enterScope(handler);
 			this.#markEvalScope([handler]);
 			if (param?.type === "Identifier") this.#simpleCatchScopes.add(this.#scopes.at(-1)!);
 			if (param !== null) {
@@ -7072,10 +6982,13 @@ class FamilyLowering {
 			const { id: target, init } = declarator;
 			if ((moduleVar || functionVar) && init === null) continue;
 			if (target.type === "Identifier") {
+				const self = isFunctionValue(init) ? this.#lookup(target.name) : undefined;
+				const settle = this.#tie(self ? [self] : []);
 				if (dynamicVar || scriptVar) {
 					const reference = this.#targetReference(target, init!);
 					const value = this.#expression(init!, target.name);
 					this.#writeTarget(target, value, declarator.start ?? 0, reference);
+					settle();
 					continue;
 				}
 				const module =
@@ -7084,14 +6997,8 @@ class FamilyLowering {
 					module?.kind === "function" || module?.kind === "state"
 						? module.family
 						: undefined;
-				if (
-					statement.kind === "const" &&
-					(init?.type === "FunctionExpression" ||
-						init?.type === "ArrowFunctionExpression")
-				) {
-					const binding = this.#lookup(target.name);
-					if (binding) this.#constantFunctions.set(init, binding);
-				}
+				if (statement.kind === "const" && init && self)
+					this.#constantFunctions.set(init, self);
 				const value =
 					family !== undefined && isFunctionDeclarator(statement, declarator)
 						? this.builder.emit(
@@ -7109,6 +7016,7 @@ class FamilyLowering {
 				// Annex B lets a catch parameter shadow a hoisted var during initialization.
 				if (functionVar) this.#assignIdentifier(target, value, declarator.start ?? 0);
 				else this.#initialize(target.name, value);
+				settle();
 			} else if (init) {
 				const value = this.#expression(init);
 				// V8 iterates at the token after `=`, a parenthesis included.
@@ -7343,7 +7251,7 @@ class FamilyLowering {
 		if (binding.storage === undefined) return false;
 		return (
 			this.#scopes.some((scope) => this.#evalScopes.has(scope)) ||
-			(this.#capturedNames.get(name) ?? 0) < position
+			(binding.captured ?? 0) < position
 		);
 	}
 
@@ -7725,7 +7633,7 @@ class FamilyLowering {
 				NO_SOURCE,
 				this.#contextOperands(binding, NO_SOURCE, value),
 			);
-		else this.builder.write(binding.variable, value);
+		else this.#write(binding, value);
 	}
 
 	#assign(binding: Binding, value: number, position = 0): void {
@@ -7749,7 +7657,7 @@ class FamilyLowering {
 				operands.push(this.#bindingName(binding, position));
 				this.#runtime("assignContext", position, operands);
 			}
-		} else this.builder.write(binding.variable, value);
+		} else this.#write(binding, value);
 	}
 
 	#contextOperands(
@@ -7790,8 +7698,24 @@ class FamilyLowering {
 		);
 	}
 
+	/** Whether `binding`, which is in no cell, has its value by the time this code runs. */
+	#hasValue(binding: Binding): boolean {
+		return (
+			binding.initialized ||
+			(binding.awaited !== undefined && binding.owner !== this.name)
+		);
+	}
+
+	#write(binding: Binding, value: number): void {
+		if (binding.taken || binding.owner !== this.name)
+			throw new Error(
+				`${this.name}: \`${binding.name}\` changes after a closure took it`,
+			);
+		this.builder.write(binding.variable, value);
+	}
+
 	#readBinding(binding: Binding, position: number): number {
-		if (!binding.storage && !binding.initialized)
+		if (!binding.storage && !this.#hasValue(binding))
 			return this.#runtime("uninitialized", position, [
 				this.#bindingName(binding, position),
 			]);
@@ -8558,7 +8482,11 @@ class FamilyLowering {
 		}
 		const binding = outer.#staticReceiverBinding ?? outer.#capturedReceiver();
 		const value = this.#thisRaw(position, binding);
-		return binding.storage ? this.#runtime("requireThis", position, [value]) : value;
+		// Only `super()` gives a derived constructor its receiver.
+		return binding === outer.#receiverBinding &&
+			outer.#classFunction?.constructorKind === "derived"
+			? this.#runtime("requireThis", position, [value])
+			: value;
 	}
 
 	#lexicalReceiver(): FamilyLowering | undefined {
@@ -8612,7 +8540,6 @@ class FamilyLowering {
 			storage: undefined,
 			initialized: true,
 		};
-		this.#ordinals.set(binding.key, this.#ordinals.size);
 		this.builder.writeAtEntry(
 			binding.variable,
 			this.builder.atEntry(Op.Invocation, NO_SOURCE, field),
@@ -8637,7 +8564,6 @@ class FamilyLowering {
 			initialized: true,
 		};
 		builder.writeAtEntry(binding.variable, builder.atEntry(Op.This, NO_SOURCE));
-		this.#ordinals.set(binding.key, this.#ordinals.size);
 		this.#receiverBinding = binding;
 		return binding;
 	}
@@ -9407,23 +9333,54 @@ class FamilyLowering {
 	}
 
 	#closureValue(child: FamilyLowering, position: number): number {
-		const vector = this.builder.emit(Op.Captures, position);
-		for (const binding of child.captures) {
+		const captures = [...child.captures];
+		const vector = this.builder.emit(
+			Op.Captures,
+			position,
+			this.builder.vector(captures.map((binding) => child.#captureKey(binding))),
+		);
+		for (const binding of captures) {
 			const key = child.#captureKey(binding);
-			if (!this.#ordinals.has(key)) this.#ordinals.set(key, this.#ordinals.size);
-			const value = this.#rawBinding(binding, position);
-			this.builder.emit(
-				Op.CaptureStore,
-				position,
-				this.builder.binding(key),
-				value,
-				vector,
-			);
+			if (binding.awaited && binding.owner === this.name) {
+				binding.awaited.push({ key, vector });
+				continue;
+			}
+			this.#capture(key, binding, vector, position);
 		}
 		return this.builder.emit(
 			Op.Closure,
 			position,
 			this.builder.closure(child.name),
+			vector,
+		);
+	}
+
+	/**
+	 * Lets closures use `bindings` before those have a value, as none of them runs until
+	 * then. The function that this returns hands them the values.
+	 */
+	#tie(bindings: ReadonlyArray<Binding>): () => void {
+		const tied = bindings.filter(({ storage }) => storage === undefined);
+		for (const binding of tied) binding.awaited = [];
+		return () => {
+			for (const binding of tied) {
+				const vectors = binding.awaited ?? [];
+				binding.awaited = undefined;
+				for (const { key, vector } of vectors)
+					this.#capture(key, binding, vector, NO_SOURCE);
+			}
+		};
+	}
+
+	/** Puts the value of `binding` in the vector of a closure, which keeps that one. */
+	#capture(key: string, binding: Binding, vector: number, position: number): void {
+		const value = this.#rawBinding(binding, position);
+		if (binding.owner === this.name) binding.taken = true;
+		this.builder.emit(
+			Op.CaptureStore,
+			position,
+			this.builder.binding(key),
+			value,
 			vector,
 		);
 	}
@@ -9444,11 +9401,9 @@ class FamilyLowering {
 		const index = ++this.#classes;
 		const home = `<class ${index} prototype>`;
 		const staticHome = `<class ${index} constructor>`;
-		this.#scopes.push(new Map());
+		this.#enterScope(node);
 		this.#markEvalScope([node]);
-		if (name !== undefined) {
-			this.#declare(name, "const");
-		}
+		const tied = name === undefined ? [] : [this.#declare(name, "const")];
 		const parent = node.superClass ? this.#expression(node.superClass) : undefined;
 		for (const element of node.body.body) {
 			if (
@@ -9511,7 +9466,7 @@ class FamilyLowering {
 					type: "binding",
 					value: `<class ${index} method ${key.value}>`,
 				};
-				this.#declare(value.value, "const", true);
+				tied.push(this.#declare(value.value, "const"));
 				privateElements.set(key.value, {
 					key,
 					value,
@@ -9533,6 +9488,7 @@ class FamilyLowering {
 			start: position,
 			end: position,
 		};
+		const settle = this.#tie(tied);
 		const ctor = this.#closure(
 			constructor ?? empty,
 			`<class ${label || index}>`,
@@ -9594,6 +9550,7 @@ class FamilyLowering {
 			if (first.static)
 				this.#runtime("definePrivate", at, [ctor, this.#readClassKey(key, first), fn]);
 		}
+		settle();
 		for (const { node: method, key } of methods) {
 			const prefix =
 				method.kind === "get" || method.kind === "set" ? `${method.kind} ` : "";
@@ -9640,8 +9597,8 @@ class FamilyLowering {
 			kind: PositionInitializer.static,
 		});
 		const outer = this.#variables;
-		const variables = new Map<string, Binding>();
-		this.#scopes.push(variables);
+		this.#enterScope(block);
+		const variables = this.#scopes.at(-1)!;
 		this.#markEvalScope([block]);
 		walkSyntax(
 			block.body,
@@ -10863,7 +10820,7 @@ class FamilyLowering {
 			0,
 		);
 		if (home !== undefined) {
-			this.#scopes.push(new Map());
+			this.#enterScope();
 			this.#declare(home, "const");
 			this.#initialize(home, object);
 		}

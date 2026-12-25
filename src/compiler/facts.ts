@@ -2058,10 +2058,6 @@ export interface FamilyInputs {
 	readonly moduleGraph?: ReadonlyArray<ModuleGraphEntry>;
 	readonly importConditions?: ReadonlyArray<string>;
 	readonly programPackages?: ProgramPackages;
-	/** In an owner: the binding in each capture vector slot. */
-	readonly layout: ReadonlyArray<string>;
-	/** In a closure: the slot of each owner binding it reads. */
-	readonly slots: ReadonlyArray<readonly [binding: string, slot: number]>;
 }
 
 /**
@@ -2201,8 +2197,6 @@ export function familyInputs(
 		...imported,
 		...(calls.length === 0 ? {} : { targets: calls }),
 		...(second?.entry!.callback ? { numbers: second.symbol } : {}),
-		layout: summary.layout,
-		slots: captureSlots(outline, summary),
 		...(summary.importMeta && scope?.importMeta
 			? { importMeta: scope.importMeta(outline) }
 			: {}),
@@ -2213,23 +2207,6 @@ export function familyInputs(
 		...(solved === undefined ? {} : launcherInputs(outline, summary, solved)),
 	};
 	return { inputs, reads };
-}
-
-/** The slot of each binding a closure reads in the capture vector its owner lays out. */
-function captureSlots(
-	outline: ModuleOutline,
-	summary: FamilySummary,
-): FamilyInputs["slots"] {
-	if (summary.owner === null) return [];
-	const owner = familyNamed(outline, summary.owner);
-	if (!owner)
-		throw new Error(`${outline.id}#${summary.name} has no owner ${summary.owner}`);
-	return summary.captures.map((binding) => {
-		const slot = owner.layout.indexOf(binding);
-		if (slot < 0)
-			throw new Error(`${outline.id}#${summary.owner} lays out no slot for ${binding}`);
-		return [binding, slot] as const;
-	});
 }
 
 /** For the family that prepares the program's modules before the entry runs. */

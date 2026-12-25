@@ -45,6 +45,7 @@ import {
 	toGraph,
 } from "./ir.ts";
 import type { FamilyIr, PositionTable, Signature } from "./ir.ts";
+import { makeBirthsLate } from "./late-births.ts";
 import { makeObjectsLate } from "./late-objects.ts";
 import { optimize } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
@@ -223,12 +224,13 @@ export function planFamily(
 		revisits,
 		growth: growthLeft(module.growth(name), [[linked, called]]),
 	});
+	const late = ir;
+	ir = makeBirthsLate(ir);
 	if (ir !== together) {
 		lap("optimize");
 		verifySsa(ir);
 		lap("verify");
 	}
-	const late = ir;
 	const resumable = lowerSuspensions(ir);
 	if (resumable !== ir) {
 		ir = resumable;

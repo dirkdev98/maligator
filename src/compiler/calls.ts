@@ -717,6 +717,13 @@ class OriginReader {
 			case Op.ModuleRead:
 			case Op.ConstantRead:
 				return onlyOrigin(this.originOf(body, value));
+			case Op.CaptureRead: {
+				// Each closure of the owner took a value of its own.
+				const [store, ...others] = this.#captureStores(body, value);
+				return store !== undefined && others.length === 0
+					? this.exactOf(store.body, store.value)
+					: undefined;
+			}
 			case Op.Runtime: {
 				if (ir.a[value] !== Runtime.readContext || !this.#seesContexts())
 					return undefined;

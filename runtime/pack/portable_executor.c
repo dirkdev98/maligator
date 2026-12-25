@@ -153,8 +153,6 @@ struct Family {
     /* The function its frames name: itself, or the public one of a private entry. */
     const Family *reported;
     FamilyKind kind;
-    /* The slots of every capture vector the family creates; none when zero. */
-    uint32_t capture_slots;
     /* In a closure: one past the highest capture slot it reads. */
     uint32_t capture_reads;
     /* One more than the position table row the entry check reports, zero for none. */
@@ -339,9 +337,8 @@ static uint32_t phi_count(const Family *family, int32_t block) {
     return count;
 }
 
-/* A capture vector operand: a `Captures`, or a loop's per-iteration vector through its phi. */
 static bool is_vector(const Family *family, int32_t value) {
-    return family->operations[value].op == MAL_OP_CAPTURES || family->operations[value].op == MAL_OP_PHI;
+    return family->operations[value].op == MAL_OP_CAPTURES;
 }
 
 static bool is_terminator(uint8_t op) {
@@ -496,7 +493,7 @@ static const char *prepare_operation(
         if ((uint32_t) a >= family->capture_reads) family->capture_reads = (uint32_t) a + 1;
         return nullptr;
     case MAL_OP_CAPTURE_STORE:
-        return a >= -1 && (a < 0 || (uint32_t) a < family->capture_slots) && is_vector(family, c)
+        return a >= -1 && is_vector(family, c)
                    ? nullptr
                    : "a capture store is out of range";
     case MAL_OP_RESUMING:
@@ -756,7 +753,6 @@ static const char *read_family(
     uint32_t kind = read_u32(&reader);
     // Param reads what the caller passed; the count is what the row declares.
     uint32_t parameters = read_u32(&reader);
-    family->capture_slots = read_u32(&reader);
     family->length = read_u32(&reader);
     family->blocks = read_u32(&reader);
     family->slots = read_u32(&reader);
@@ -778,7 +774,7 @@ static const char *read_family(
     if (error != nullptr) return error;
     if (family->length == 0 || family->length > INT32_MAX || operands > INT32_MAX ||
         family->blocks == 0 || family->blocks > family->length || family->slots > family->length ||
-        family->capture_slots > INT32_MAX || parameters > INT32_MAX)
+        parameters > INT32_MAX)
         return "a family's counts are out of range";
     family->operand_count = operands;
     const uint8_t *ops = read_bytes(&reader, family->length);
@@ -1200,9 +1196,12 @@ static const char *load_image(
                 const Family *created = find_family(by_symbol, image->count, symbol->bytes, symbol->length);
                 if (created == nullptr || created->kind != FAMILY_CLOSURE)
                     return "a closure reaches no closure family of the image";
-                if (created->capture_reads > family->capture_slots)
+                if (created->capture_reads > (uint32_t) family->operations[operation->b].a)
                     return "a closure reads capture slots its vector lacks";
                 operation->definition = created->index;
+            } else if (operation->op == MAL_OP_CAPTURE_STORE) {
+                if (operation->a >= family->operations[operation->c].a)
+                    return "a capture store is past the end of its vector";
             }
         }
         const char *error = lay_out_code(family, scratch);
@@ -1732,11 +1731,11 @@ static __attribute__((noinline)) MalValue execute(
             break;
         case MAL_OP_CAPTURES:
             // Closures that capture nothing get no vector.
-            if (family->capture_slots == 0) {
+            if (a == 0) {
                 result = MAL_POC_UNDEFINED;
                 runtime = false;
             } else {
-                result = root_pointer(mal_poc_captures_new(vm, (int32_t) family->capture_slots));
+                result = root_pointer(mal_poc_captures_new(vm, a));
             }
             break;
         case MAL_OP_CLOSURE:

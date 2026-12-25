@@ -6231,6 +6231,174 @@ console.log(mapped(n), captured(n))`,
 	});
 });
 
+describe.skipIf(!buildsNative)("what a closure finds in a name", () => {
+	const KEEP = `const n = +process.argv[2];
+const log = (...all) => console.log(...all);
+const kept = [];
+const keep = (f) => (kept.push(f), f);
+const all = () => {
+	const found = kept.map((f) => { try { return f(); } catch (error) { return error.name; } });
+	kept.length = 0;
+	return found;
+};
+`;
+	const closures = (source: string, entry?: string) => {
+		const files = { [entry ?? "main.js"]: KEEP + source };
+		agreeWithNode(files, undefined, [["7"], ["1"]], entry);
+		agreeWithNode(
+			files,
+			{ MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" },
+			[["7"]],
+			entry,
+			true,
+		);
+	};
+
+	test("code that runs in another order than it is written", () => {
+		closures(`function patterns(a) {
+	const [[b = a++] = (keep(() => a), [])] = [];
+	const { [(keep(() => a), "c")]: c = (a += 2), d = keep(() => a) } = {};
+	log(b, c, d(), a, all());
+}
+function heads() {
+	for (let i = 0; i++ < 3; keep(() => i)) keep(() => i);
+	log(all());
+	for (let i = 0, step = () => i++; i < 6 && kept.length < 4; step(), i += 2) keep(() => i);
+	log(all());
+	for (const x of [keep(() => typeof x)]) keep(() => x);
+	log(all().length);
+	for (const x in { p: 1, q: 2 }) keep(() => x);
+	log(all());
+}
+function clauses(x) {
+	switch (x) {
+		default:
+			let late = x;
+			keep(() => late);
+		case keep(() => x++):
+			keep(() => late);
+			x += 5;
+			break;
+		case 7:
+			keep(() => late);
+	}
+	log(all(), x);
+}
+function classes(a) {
+	class A {
+		static first = (a = a + 1);
+		static self = A.first;
+		own = a;
+		#hidden() { return a; }
+		read() { return [this.#hidden(), A.first]; }
+		static { a++; keep(() => [a, A.self]); }
+		[(keep(() => A), "key")]() { return A; }
+	}
+	const made = new A();
+	a *= 2;
+	class B extends A {
+		constructor() { const early = () => this; keep(early); keep(() => super.read()); log(all()); super(); this.late = early() === this; }
+	}
+	log(made.own, made.read(), new A().own, new B().late, made.key() === A);
+}
+function cycle(a) {
+	const early = () => odd(a);
+	try { log(early()); } catch (error) { log(error.name); }
+	const even = (m) => (m <= 0 ? a : odd(m - 1)), odd = (m) => (m <= 0 ? -a : even(m - 1));
+	log(even(4), odd(4), early());
+}
+patterns(n); heads(); clauses(n); clauses(1); classes(n); cycle(n);`);
+	});
+
+	test("generators, async functions and handlers", () => {
+		closures(`function* steps(a) {
+	const before = () => a;
+	const sent = yield before();
+	const after = () => [a, sent, before()];
+	yield after();
+	try { yield () => sent; } finally { yield after(); }
+}
+async function waits(a) {
+	const before = () => a;
+	const b = await before();
+	const after = () => [a, b, before()];
+	for (const c of [1, 2]) { await c; keep(() => [c, after()]); }
+	return all();
+}
+function handler(a) {
+	const f = () => a;
+	try { keep(() => [a, f()]); if (a) throw a; } catch { const g = () => [f(), a]; keep(g); }
+	log(all());
+}
+const walk = steps(n);
+log(walk.next().value, walk.next(8).value, walk.next().value(), walk.next().value);
+handler(n); handler(0);
+waits(n).then(log);`);
+	});
+
+	test("what a function makes only where it needs it", () => {
+		closures(`function guarded(a, ...rest) {
+	const seen = () => [a, rest.length, total];
+	let total = a;
+	if (a > 5) { keep(seen); keep(seen); total++; rest.push(total); }
+	return a;
+}
+function rounds(a) {
+	const same = () => a;
+	const found = [];
+	do { var last = [a, () => last.length]; found.push(same); } while (found.length < 3);
+	return [new Set(found).size, last[1](), last === last];
+}
+function cleanup(a) {
+	let count = 0;
+	const failed = () => ++count + a;
+	try { if (a > 5) throw new Error("no"); } catch { return [failed(), failed(), count]; }
+	return count;
+}
+function* passes(...rest) {
+	const first = () => rest.concat(yielded);
+	let yielded = 0;
+	yielded = yield 1;
+	if (yielded) yield first();
+	rest.length = 0;
+	yield first();
+}
+function ordered(a) {
+	log(typeof later === "function", a);
+	if (a > 5) { a = later(a); return a; }
+	return [again(), a];
+	function later(b) { return again() + b; }
+	function again() { return a--; }
+}
+guarded(n, 1, 2); log(all());
+log(rounds(n), cleanup(n), ordered(n));
+const walk = passes(n, 3);
+log(walk.next().value, walk.next(n > 5 ? 8 : 0).value, walk.next().value);`);
+	});
+
+	test("sloppy functions in blocks, mapped arguments and variables beside parameters", () => {
+		closures(
+			`function hoisted(a) {
+	log(typeof inner, use());
+	{ function inner() { return [a, typeof inner]; } inner(); a++; }
+	log(inner());
+	inner = 3;
+	log(typeof inner, use());
+	function use() { return typeof inner + a; }
+}
+function mapped(a, b) {
+	const read = () => [a, b, arguments.length];
+	arguments[0] = "changed";
+	b = 4;
+	return [read(), arguments[1]];
+}
+function defaults(a, b = () => a, c = (a = 5)) { var a; const inner = () => a; a = 6; return [b(), c, inner()]; }
+hoisted(n); log(mapped(n, 2), defaults(n));`,
+			"main.cjs",
+		);
+	});
+});
+
 describe.skipIf(!buildsNative)(
 	"calls and results resolved before the program runs",
 	() => {

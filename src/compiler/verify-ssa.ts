@@ -98,10 +98,8 @@ export function verifySsa(ir: FamilyIr): void {
 		}
 	const listInRange = (start: number, count: number) =>
 		count >= 0 && start >= 0 && start + count <= ir.operands.length;
-	// A loop's per-iteration vector reaches its uses through phis.
 	const isVector = (value: number) =>
-		inRange(value, ir.length) &&
-		(ir.op[value] === Op.Captures || ir.op[value] === Op.Phi);
+		inRange(value, ir.length) && ir.op[value] === Op.Captures;
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
 		const a = ir.a[index]!;
@@ -209,7 +207,11 @@ export function verifySsa(ir: FamilyIr): void {
 				if (!inRange(a, ir.constantRefs.length))
 					fail(`v${index}: constant ref ${a} out of range`);
 				break;
+			case Op.Captures:
+				if (!inRange(a, ir.vectors.length)) fail(`v${index}: vector ${a} out of range`);
+				break;
 			case Op.CaptureRead:
+				if (b < 0) fail(`v${index}: capture read of slot ${b}`);
 				if (ir.kind !== "closure") fail(`v${index}: capture read outside a closure`);
 				if (!inRange(a, ir.bindings.length)) fail(`v${index}: binding ${a} out of range`);
 				break;
@@ -365,9 +367,16 @@ export function verifySsa(ir: FamilyIr): void {
 		if (!inRange(value, ir.length)) fail(`v${index}: operand v${value} out of range`);
 		if (!definesValue(ir.op[value]!))
 			fail(`v${index}: operand v${value} defines no value`);
-		const definition = operationBlock[value]!;
-		const ok = definition === use ? value < index : dominates(tree, definition, use);
-		if (!ok) fail(`v${index}: operand v${value} does not dominate its use`);
+		let home = operationBlock[value]!;
+		if (home === use) {
+			if (value < index) return;
+		} else {
+			// A handler does not get the value of the operation that threw.
+			const end = ir.blockStart[home + 1]! - 1;
+			if (ir.op[end] === Op.Check && mayThrow(ir.op[value]!)) home = ir.b[end]!;
+			if (dominates(tree, home, use)) return;
+		}
+		fail(`v${index}: operand v${value} does not dominate its use`);
 	};
 	for (; use < ir.blocks; use++) {
 		const end = ir.blockStart[use + 1]!;

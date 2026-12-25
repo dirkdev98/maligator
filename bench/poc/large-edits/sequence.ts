@@ -2,8 +2,10 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
+import { Op } from "../../../src/compiler/ir.ts";
+import { analyzeModule } from "../../../src/compiler/source.ts";
 import type { ModuleOutline } from "../../../src/compiler/source.ts";
-import { Store } from "../../../src/store/store.ts";
+import { sha256, Store } from "../../../src/store/store.ts";
 import { pairedSummary, writeResult } from "../manifest.ts";
 import { driverCommand, matchesOracle, median, round } from "../scaling/harness.ts";
 import type { TraceDocument } from "../scaling/harness.ts";
@@ -177,15 +179,15 @@ function captureRecord(store: Store, keys: ReadonlyArray<string>) {
 	throw new Error("capture module record missing");
 }
 
-function captureSlot(record: ModuleRecord) {
-	const owner = record.outline.families.find(({ name }) => name === "pair");
-	const g = record.outline.families.find(({ name }) => name === "pair/g");
-	if (owner === undefined || g?.captures.length !== 1)
-		throw new Error("expected pair and its single-capture sibling in the outline");
-	const binding = g.captures[0]!;
-	const slot = owner.layout.indexOf(binding);
-	if (slot < 0) throw new Error(`capture ${binding} missing from owner layout`);
-	return { layout: owner.layout, binding, slot };
+/** Where `g` finds the binding that it reads, in the vector that `pair` makes for it. */
+function captureSlot(source: string) {
+	const module = analyzeModule(captureModule, "dependency", source, { digest: sha256 });
+	const layout = module.family("pair").vectors.find((vector) => vector.length > 0);
+	const { op, a, b, bindings } = module.family("pair/g");
+	const read = op.indexOf(Op.CaptureRead);
+	if (layout === undefined || read < 0)
+		throw new Error("expected a sibling that reads a capture");
+	return { layout, binding: bindings[a[read]!]!, slot: b[read]! };
 }
 
 function slotBlindControl(
@@ -310,7 +312,7 @@ function tracedRow(
 			: undefined;
 	const captureEvidence = capture
 		? {
-				...captureSlot(capture.record),
+				...captureSlot(version.pair),
 				sibling: find(sibling),
 				...(row === 3 && oldCapture
 					? { control: slotBlindControl(program, buildTarget, oldCapture, capture) }

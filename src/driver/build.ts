@@ -583,7 +583,7 @@ interface HeadGraph {
 	readonly index: HeadIndex;
 }
 
-const HEAD_SCHEMA = 20;
+const HEAD_SCHEMA = 21;
 
 /**
  * The graph of a head as a build that discovered it stored it, in a blob named by its
@@ -5558,8 +5558,8 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 }
 
 /**
- * A sibling edit can preserve the body digest and still change a closure's slots.
- * The key includes the inputs to emission so the closure uses the current layout.
+ * `inputs` is what the code takes from the rest of the program, which can change while the
+ * body stays the same.
  */
 function familyRecordKey(
 	compiler: string,

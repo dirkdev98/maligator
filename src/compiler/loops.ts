@@ -113,7 +113,7 @@ export function repeatedBlocks(
  * per header, for the loop around that. The loops are numbered so that a loop and those
  * inside it are the numbers from its header's `start` up to its `end`.
  */
-interface Loops {
+export interface Loops {
 	readonly innermost: Int32Array;
 	readonly parent: Int32Array;
 	readonly start: Int32Array;
@@ -125,7 +125,10 @@ interface Loops {
  * so whatever runs in it has passed the header, and before that an edge that entered.
  * A cycle that can be entered elsewhere, as a resumption does, is no loop here.
  */
-function findLoops(analysis: FamilyAnalysis, alloc: Allocator): Loops | undefined {
+export function findLoops(
+	analysis: FamilyAnalysis,
+	alloc: Allocator = fresh,
+): Loops | undefined {
 	const { ir } = analysis;
 	const { predecessorStart, predecessors } = analysis.predecessors;
 	let found: Loops | undefined;
@@ -167,6 +170,22 @@ function findLoops(analysis: FamilyAnalysis, alloc: Allocator): Loops | undefine
 	}
 	if (found !== undefined) numberLoops(found);
 	return found;
+}
+
+/** Whether `block` is in the innermost loop around `other`, which any block is without one. */
+export function isInLoopOf(
+	loops: Loops | undefined,
+	block: number,
+	other: number,
+): boolean {
+	const around = loops ? loops.innermost[other]! - 1 : -1;
+	if (loops === undefined || around < 0) return true;
+	const inner = loops.innermost[block]! - 1;
+	return (
+		inner >= 0 &&
+		loops.start[around]! <= loops.start[inner]! &&
+		loops.start[inner]! < loops.end[around]!
+	);
 }
 
 /** Fills `start` and `end`. An outer loop's header comes before those of its inner loops. */

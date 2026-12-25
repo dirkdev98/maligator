@@ -13,13 +13,15 @@ const PREPARE_TIMEOUT_MS = 20 * 60_000;
 
 /**
  * Each isolate builds objects of its own shape at the same sites, reads and writes
- * a module binding and globals, and interns the same names and strings, so an
- * isolate that saw another's caches, keys or bindings prints something else.
+ * a module binding and globals, interns the same names and strings, and keeps objects
+ * that only closures hold, so an isolate that saw another's caches, keys, bindings or
+ * cells prints something else.
  */
 const program = `
 const index = Number(process.argv[2]);
 const label = index === 0 ? "first" : "second";
 let calls = 0;
+const kept = [];
 globalThis.total = 0;
 if (index === 1) globalThis.marker = label;
 
@@ -32,8 +34,12 @@ function step(n) {
 	const point = make(n);
 	point.x = point.x + calls;
 	total = total + point.x + point.y;
+	const inner = { point, n: calls * 100 };
+	let changes = index;
+	kept.push(() => inner.n + inner.point.x + changes++);
+	const held = kept.map((read) => read()).join(" ");
 	const seen = typeof marker + "/" + typeof point.z;
-	console.log(label + " step " + n + ": " + point.x + "," + point.y + " " + seen + " total " + total + " max " + Math.max(point.x, point.y));
+	console.log(label + " step " + n + ": " + point.x + "," + point.y + " " + seen + " total " + total + " held " + held + " max " + Math.max(point.x, point.y));
 }
 
 globalThis.step = step;

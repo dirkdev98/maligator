@@ -1,10 +1,11 @@
 import { describe, expect, test } from "vitest";
 import { OptionalRevisits } from "../../src/compiler/analysis.ts";
-import { Op, successors } from "../../src/compiler/ir.ts";
+import { Op } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { makeObjectsLate } from "../../src/compiler/late-objects.ts";
 import { analyzeModule } from "../../src/compiler/source.ts";
 import { verifySsa } from "../../src/compiler/verify-ssa.ts";
+import { countPaths } from "./paths.ts";
 import { planUse, sha256 } from "./program.ts";
 
 /**
@@ -13,33 +14,12 @@ import { planUse, sha256 } from "./program.ts";
  * everything after that shares it.
  */
 
-interface Path {
-	/** How many times the path hands something to a function that isn't known. */
-	readonly calls: number;
-	readonly objects: number;
-}
-
-/** What each way through `use` does when nothing throws, going around a loop at most once. */
-function pathsOf(ir: FamilyIr): Array<Path> {
-	const found: Array<Path> = [];
-	const follow = (block: number, taken: ReadonlyArray<string>, before: Path): void => {
-		const ops = [...ir.op.subarray(ir.blockStart[block], ir.blockStart[block + 1])];
-		const count = (wanted: number) => ops.filter((op) => op === wanted).length;
-		const path = {
-			calls: before.calls + count(Op.CallValue),
-			objects: before.objects + count(Op.Object),
-		};
-		if (ops.at(-1) === Op.Return) found.push(path);
-		const [first, ...others] = successors(ir, block);
-		if (first === undefined) return;
-		for (const next of new Set([first, ...(ops.at(-1) === Op.Check ? [] : others)])) {
-			const edge = `${block}-${next}`;
-			if (!taken.includes(edge)) follow(next, [...taken, edge], path);
-		}
-	};
-	follow(0, [], { calls: 0, objects: 0 });
-	return found;
-}
+/** How often each path hands something to a function that isn't known, and makes an object. */
+const pathsOf = (ir: FamilyIr) =>
+	countPaths(ir, {
+		calls: (index) => ir.op[index] === Op.CallValue,
+		objects: (index) => ir.op[index] === Op.Object,
+	});
 
 function planned(source: string): FamilyIr {
 	const { ir } = planUse({ "main.js": source });
@@ -174,7 +154,7 @@ describe("a record stays the one object that its literal makes", () => {
 		],
 		[
 			"when it has an accessor",
-			"export function use(a, flag, observe) { const p = { get a() { return a } }; if (flag) observe(p); return flag }",
+			"export function use(a, flag, observe) { const p = { get a() { return a } }; if (flag) observe(p); return p.a }",
 		],
 		[
 			"when asking for it in every round of a loop is more code than a small function may get",

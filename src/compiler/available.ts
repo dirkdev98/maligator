@@ -1,7 +1,8 @@
+import { homeOf } from "./analysis.ts";
 import type { FamilyAnalysis } from "./analysis.ts";
 import { dominates } from "./dominators.ts";
 import { isPure } from "./effects.ts";
-import { equalityImmediate, isBinary, isComparison, mayThrow, Op } from "./ir.ts";
+import { equalityImmediate, isBinary, isComparison, Op } from "./ir.ts";
 import type { Graph } from "./ir.ts";
 import { Effect } from "./runtime-operations.ts";
 
@@ -182,18 +183,6 @@ export function reuseAvailableValues(rewriting: Rewriting): void {
 	};
 	const entries = (block: number) =>
 		predecessorStart[block + 1]! - predecessorStart[block]!;
-	/**
-	 * Where the value of operation `index` can be read from. A handler does not get
-	 * the value of the operation that ends a checked block, so that one's home is the
-	 * block the check continues in.
-	 */
-	const homeOf = (index: number, block: number): number => {
-		const last = ir.blockStart[block + 1]! - 1;
-		if (ir.op[last] !== Op.Check || !mayThrow(ir.op[index]!)) return block;
-		const next = ir.b[last]!;
-		return entries(next) === 1 ? next : -1;
-	};
-
 	/** The key for the truth of `condition`, and whether it states the opposite. */
 	let opposite = false;
 	const truthKey = (condition: number): number => {
@@ -247,7 +236,7 @@ export function reuseAvailableValues(rewriting: Rewriting): void {
 		if (!accessed || !literal.every(({ kind }) => kind === "data")) return;
 		const names = (nameKeys ??= collectNames());
 		(described ??= new Map()).set(object, tick);
-		const home = homeOf(object, block);
+		const home = homeOf(analysis, object, block);
 		literal.forEach(({ name: text }, field) => {
 			const name = names.get(text);
 			if (name === undefined) return;
@@ -324,10 +313,10 @@ export function reuseAvailableValues(rewriting: Rewriting): void {
 			const changed = Math.max(memory, written[name]!);
 			const fact = known(slot, block, changed);
 			if (fact !== 0) rewriting.replace(index, factValue[fact]!);
-			else learn(slot, index, homeOf(index, block));
+			else learn(slot, index, homeOf(analysis, index, block));
 		} else {
 			written[name] = ++tick;
-			learn(slot, find(graph.c[index]!), homeOf(index, block));
+			learn(slot, find(graph.c[index]!), homeOf(analysis, index, block));
 		}
 		return true;
 	};
@@ -350,7 +339,7 @@ export function reuseAvailableValues(rewriting: Rewriting): void {
 		if (isImmediateTest(index)) return;
 		const fact = known(key, block, callsHelper(op) ? 0 : memory);
 		if (fact !== 0) rewriting.replace(index, factValue[fact]!);
-		else learn(key, index, homeOf(index, block));
+		else learn(key, index, homeOf(analysis, index, block));
 	};
 	/**
 	 * A comparison with null, undefined or a boolean is one compare that its branch

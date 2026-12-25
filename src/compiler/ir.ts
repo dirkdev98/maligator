@@ -62,11 +62,11 @@ export const Op = {
 	CallValue: 33,
 	/** a: index into `closures`, b: a `Captures` vector. A new closure over that vector. */
 	Closure: 35,
-	/** a: index into `bindings`. A closure's read of an owner binding. */
+	/** a: index into `bindings`, b: slot. A closure's read of its vector. */
 	CaptureRead: 36,
 	/**
 	 * a: index into `bindings`, b: value, c: a `Captures` vector. Publishes an owner
-	 * binding to the closures over that vector.
+	 * binding to the closures over that vector, or does nothing when none of them reads it.
 	 */
 	CaptureStore: 37,
 	/** a: index into `constantRefs`. Resolved through facts before emission. */
@@ -136,12 +136,7 @@ export const Op = {
 	 * directly; otherwise it reads `Math`, the member, and calls it.
 	 */
 	MathCall: 55,
-	/**
-	 * A new capture vector, one slot per binding of the owner's layout. A family has
-	 * one for its own bindings, and a `for (let ...)` loop whose head creates closures
-	 * over the loop's bindings has one per iteration, so those closures see that
-	 * iteration's copies.
-	 */
+	/** a: index into `vectors`. A new capture vector, which closures can share. */
 	Captures: 56,
 	/**
 	 * Ends a block of a protected region: continues at block `b` when the block's
@@ -446,6 +441,8 @@ export interface FamilyIr extends FamilyHeader {
 	readonly bindings: ReadonlyArray<string>;
 	/** Child closure families this family creates. */
 	readonly closures: ReadonlyArray<string>;
+	/** Per kind of capture vector that it makes: the owner binding in each slot. */
+	readonly vectors: ReadonlyArray<ReadonlyArray<string>>;
 	readonly constantRefs: ReadonlyArray<ConstantRef>;
 	/** Property and global names that `Global`, `GetNamed` and `SetNamed` refer to. */
 	readonly names: ReadonlyArray<string>;
@@ -1020,6 +1017,7 @@ export interface Graph extends FamilyHeader {
 	readonly callees: Array<CalleeRef>;
 	readonly bindings: Array<string>;
 	readonly closures: Array<string>;
+	readonly vectors: Array<ReadonlyArray<string>>;
 	readonly constantRefs: Array<ConstantRef>;
 	readonly names: Array<string>;
 	readonly literals: Array<ReadonlyArray<LiteralProperty>>;
@@ -1056,6 +1054,7 @@ export function emptyGraph(header: FamilyHeader): Graph {
 		callees: [],
 		bindings: [],
 		closures: [],
+		vectors: [],
 		constantRefs: [],
 		names: [],
 		literals: [],
@@ -1295,6 +1294,7 @@ export function compact(
 		callees,
 		bindings: graph.bindings,
 		closures: graph.closures,
+		vectors: graph.vectors,
 		constantRefs,
 		names: graph.names,
 		literals: graph.literals,
@@ -1336,6 +1336,7 @@ export function familyIr(
 		callees: body.callees,
 		bindings: body.bindings,
 		closures: body.closures,
+		vectors: body.vectors,
 		constantRefs: body.constantRefs,
 		names: body.names,
 		literals: body.literals,
@@ -1361,6 +1362,7 @@ export function sameBody(one: FamilyIr, other: FamilyIr): boolean {
 		sameEntries(one.callees, other.callees) &&
 		sameEntries(one.bindings, other.bindings) &&
 		sameEntries(one.closures, other.closures) &&
+		sameEntries(one.vectors, other.vectors) &&
 		sameEntries(one.constantRefs, other.constantRefs) &&
 		sameEntries(one.names, other.names) &&
 		sameEntries(one.literals, other.literals)
@@ -1440,6 +1442,7 @@ export function toGraph(ir: FamilyIr): Graph {
 		callees: [...ir.callees],
 		bindings: [...ir.bindings],
 		closures: [...ir.closures],
+		vectors: [...ir.vectors],
 		constantRefs: [...ir.constantRefs],
 		names: [...ir.names],
 		literals: [...ir.literals],
@@ -1505,6 +1508,11 @@ export function canonicalBytes(ir: FamilyIr): Uint8Array {
 	for (const binding of ir.bindings) string(binding);
 	words.push(ir.closures.length);
 	for (const closure of ir.closures) string(closure);
+	words.push(ir.vectors.length);
+	for (const vector of ir.vectors) {
+		words.push(vector.length);
+		for (const binding of vector) string(binding);
+	}
 	words.push(ir.constantRefs.length);
 	for (const ref of ir.constantRefs) {
 		string(ref.specifier ?? "");

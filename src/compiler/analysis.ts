@@ -7,6 +7,8 @@ import {
 	indexPredecessors,
 	indexTakers,
 	indexUses,
+	mayThrow,
+	Op,
 } from "./ir.ts";
 import type { FamilyIr, PhiIndex, PredecessorIndex, TakerIndex, UseIndex } from "./ir.ts";
 import { LIMITS, shareOf } from "./limits.ts";
@@ -766,4 +768,20 @@ export class FamilyAnalysis {
 			...(rebuilt === undefined ? {} : { rebuilt }),
 		});
 	}
+}
+
+/**
+ * The block from which on the value of operation `index` in `block` can be read, or -1 if
+ * there is none. A handler does not get the value of the operation that ends a checked
+ * block, so that one's home is the block the check continues in.
+ */
+export function homeOf(
+	{ ir, predecessors: { predecessorStart } }: FamilyAnalysis,
+	index: number,
+	block: number,
+): number {
+	const last = ir.blockStart[block + 1]! - 1;
+	if (ir.op[last] !== Op.Check || !mayThrow(ir.op[index]!)) return block;
+	const next = ir.b[last]!;
+	return predecessorStart[next + 1]! - predecessorStart[next]! === 1 ? next : -1;
 }

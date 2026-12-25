@@ -227,10 +227,6 @@ interface CodegenInputs {
 	readonly guards: () => number;
 	/** How many `OptionalRevisits` the plan of the family left. */
 	readonly revisits: number;
-	/** In an owner: the binding held by each capture vector slot. */
-	readonly layout: ReadonlyArray<string>;
-	/** In a closure: the vector slot of each owner binding it reads. */
-	readonly slots: ReadonlyMap<string, number>;
 }
 
 export interface CodegenOptions {
@@ -957,19 +953,6 @@ function planFunction(
 			ir.position[0] ?? 0,
 		);
 	}
-	for (const binding of ir.bindings) {
-		const vectorSlotIndex =
-			ir.kind === "closure" ? inputs.slots.get(binding) : inputs.layout.indexOf(binding);
-		if (
-			vectorSlotIndex !== undefined &&
-			CAPTURE_SLOTS_OFFSET + vectorSlotIndex * 8 > target.reach.word
-		)
-			throw new CodegenLimit(
-				`unsupported capture vector of ${vectorSlotIndex + 1} slots`,
-				ir.position[0] ?? 0,
-			);
-	}
-
 	return {
 		/** How many `OptionalRevisits` are left, for each attempt to encode the function. */
 		revisits: optional.left,
@@ -1595,6 +1578,16 @@ function encode<Relocation>(
 		checkException();
 	};
 
+	/** Where capture `slot` is in its vector. */
+	const captureOffset = (slot: number) => {
+		const offset = CAPTURE_SLOTS_OFFSET + slot * 8;
+		if (offset <= target.reach.word) return offset;
+		throw new CodegenLimit(
+			`unsupported capture vector of ${slot + 1} slots`,
+			ir.position[0] ?? 0,
+		);
+	};
+
 	// Both scope contexts and capture vectors have atomic MalEnv slots. The mutator
 	// owns the SATB flag, so no collection can start between this check and the store.
 	const storeCapture = (owner: General, value: General, slot: number, slow: number) => {
@@ -1612,7 +1605,7 @@ function encode<Relocation>(
 		asm.load8(TAG, TAG, HEAP_MARK_OFFSET);
 		asm.branchTest32(TAG, HEAP_OLD, false, slow);
 		asm.bind(store);
-		asm.storeRelease64(value, owner, CAPTURE_SLOTS_OFFSET + slot * 8);
+		asm.storeRelease64(value, owner, captureOffset(slot));
 	};
 
 	const slowCaptureStore = (
@@ -4058,18 +4051,20 @@ function encode<Relocation>(
 				helperResult();
 				return;
 			}
-			case Op.Captures:
+			case Op.Captures: {
 				// Closures that capture nothing get no vector.
-				if (inputs.layout.length === 0) {
+				const slots = ir.vectors[a]!.length;
+				if (slots === 0) {
 					const at = locationOf(index);
 					if (at === IN_SLOT) asm.storeFrameZero(slot(index));
 					else if (at >= 0) asm.zero(at);
 					return;
 				}
-				asm.constant32(ARG1, inputs.layout.length);
+				asm.constant32(ARG1, slots);
 				callHelper(HELPERS.captures);
 				helperResult();
 				return;
+			}
 			case Op.Closure: {
 				readInto(ARG2, b);
 				asm.symbolAddress(ARG1, inputs.definition(a));
@@ -4078,20 +4073,16 @@ function encode<Relocation>(
 				return;
 			}
 			case Op.CaptureRead: {
-				const vector = inputs.slots.get(ir.bindings[a]!);
-				if (vector === undefined)
-					throw new Error(`${ir.name}: no capture slot for ${ir.bindings[a]}`);
 				const to = defGeneral(index);
 				asm.loadFrame(T1, envSlot);
-				asm.load64(to, T1, CAPTURE_SLOTS_OFFSET + vector * 8);
+				asm.load64(to, T1, captureOffset(b));
 				commitGeneral(index, to);
 				return;
 			}
 			case Op.CaptureStore: {
-				// A binding no live closure reads has no slot, and its stores vanish.
-				const vector = inputs.layout.indexOf(ir.bindings[a]!);
-				if (vector < 0) return;
 				const captures = ir.c[index]!;
+				const vector = ir.vectors[ir.a[captures]!]!.indexOf(ir.bindings[a]!);
+				if (vector < 0) return;
 				const item = readBoxed(b, T2);
 				const owner = readBoxed(captures, T1);
 				const slow = asm.label();

@@ -56,6 +56,16 @@ function lower(source: string): AnalyzedModule {
 	return analyzeModule("main.js", "dependency", source, { digest: sha256 });
 }
 
+function emit(module: AnalyzedModule, name: string): Uint8Array {
+	const summary = module.outline.families.find((entry) => entry.name === name)!;
+	const { inputs } = familyInputs(module.outline, summary, false)!;
+	return emitFamily(module, name, inputs, ARM64).object;
+}
+
+/** A function whose closure needs more slots than an instruction can reach. */
+const CAPTURED = Array.from({ length: 4_200 }, (_, index) => `v${index}`);
+const UNSUPPORTED = `export function wide([${CAPTURED.join()}]) { return () => [${CAPTURED.join()}] }`;
+
 function family(source: string, name = "f"): FamilyIr {
 	return lower(source).family(name);
 }
@@ -1111,19 +1121,12 @@ describe("an ended analysis", () => {
 	);
 
 	test("a family whose emission threw does not change the next one's object", () => {
-		const module = lower(
-			`export function f(a, b) { return () => a[b] === "*" ? a : b - 1 }`,
-		);
-		const closure = module.outline.families.find((entry) => entry.kind === "closure")!;
-		const inputs = familyInputs(module.outline, closure, false)!.inputs;
-		const emit = (slots: typeof inputs.slots) =>
-			sha256(emitFamily(module, closure.name, { ...inputs, slots }, ARM64).object);
-		const before = emit(inputs.slots);
+		const module = lower(`export function f(a, b) { return a[b] === "*" ? a : b - 1 }`);
+		const before = sha256(emit(module, "f"));
+		const refused = lower(UNSUPPORTED);
 		const reports = observed(() => {
-			expect(() => emit(inputs.slots.map(([name]) => [name, 5_000]))).toThrow(
-				"unsupported capture vector",
-			);
-			expect(emit(inputs.slots)).toBe(before);
+			expect(() => emit(refused, "wide")).toThrow("unsupported capture vector");
+			expect(sha256(emit(module, "f"))).toBe(before);
 		});
 		expect(reports.map(({ ended }) => ended)).toEqual(["cancelled", "finished"]);
 	});
@@ -1156,33 +1159,20 @@ describe("diagnostics", () => {
 
 	test("an observer never sees a family whose emission threw under another observer", () => {
 		const source =
-			"export function f(a, b) { return () => a[b] === '*' ? a : b - 1 } export function g(x) { return [x] }";
-		const emit = (module: AnalyzedModule, name: string) => {
-			const summary = module.outline.families.find((entry) => entry.name === name)!;
-			emitFamily(
-				module,
-				name,
-				familyInputs(module.outline, summary, false)!.inputs,
-				ARM64,
-			);
-		};
+			"export function f(a, b) { return a[b] } export function g(x) { return [x] }";
 		const module = lower(source);
-		const closure = module.outline.families.find((entry) => entry.kind === "closure")!;
-		const inputs = familyInputs(module.outline, closure, false)!.inputs;
-		const slots = inputs.slots.map(([name]): [string, number] => [name, 5_000]);
+		const refused = lower(UNSUPPORTED);
 		const earlier: Array<AnalysisReport> = [];
 		observeAnalyses((report) => earlier.push(report));
-		expect(() => emitFamily(module, closure.name, { ...inputs, slots }, ARM64)).toThrow(
-			"unsupported capture vector",
-		);
+		expect(() => emit(refused, "wide")).toThrow("unsupported capture vector");
 		const reports = observed(() => {
 			emit(module, "g");
-			emit(module, closure.name);
+			emit(module, "f");
 		});
 		expect(earlier).toEqual([]);
 		expect(reports.map(({ ir, ended, rebuilt }) => [ir, ended, rebuilt])).toEqual([
 			[module.family("g"), "finished", undefined],
-			[module.family(closure.name), "finished", undefined],
+			[module.family("f"), "finished", undefined],
 		]);
 		const alone = lower(source);
 		const [expected] = observed(() => emit(alone, "g"));

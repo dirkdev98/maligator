@@ -163,6 +163,7 @@ function synthesize(index: number, target: number): FamilyIr {
 		literals: [],
 		bindings: [],
 		closures: [],
+		vectors: [],
 		constantRefs: [],
 	};
 }
@@ -205,8 +206,6 @@ const objects = families.map((ir) => {
 			},
 			guards: () => 0,
 			revisits: OptionalRevisits.of(ir).left,
-			layout: [],
-			slots: new Map(),
 		},
 		arm64MachO("15.0", "26.0", false),
 	);

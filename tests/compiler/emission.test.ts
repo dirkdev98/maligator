@@ -81,12 +81,10 @@ function protectedCall() {
 
 describe("optimization", () => {
 	test("an owner lays out a capture slot only for bindings its surviving closures read", () => {
-		const layoutOf = (body: string) =>
-			compile(pair(body))
-				.modules.get("pair.js")!
-				.outline.families.find((family) => family.name === "pair")!.layout;
-		expect(layoutOf("a + c")).toEqual(["a", "c"]);
-		expect(layoutOf("(false ? a : 0) + c")).toEqual(["c"]);
+		const layoutsOf = (body: string) =>
+			compile(pair(body)).modules.get("pair.js")!.family("pair").vectors;
+		expect(layoutsOf("a + c")).toContainEqual(["a", "c"]);
+		expect(layoutsOf("(false ? a : 0) + c")).toContainEqual(["c"]);
 	});
 
 	test("an imported constant that guards a branch removes the branch's code", () => {
@@ -223,6 +221,22 @@ console.log(preserve({ name: "plum" }, () => {}))`,
 		const op = Uint8Array.from(ir.op);
 		op[ir.op.indexOf(Op.StrictEq)] = Op.Lt;
 		expect(() => verifySsa({ ...ir, op })).toThrow(/may throw before its last operation/);
+	});
+
+	test("a handler reading the value of the operation that threw is rejected", () => {
+		const ir = compile({
+			"main.js":
+				"function f(g, n) { try { return g() } catch { return -n } }\nconsole.log(f(Date, 1))\n",
+		})
+			.modules.get("main.js")!
+			.family("f");
+		const call = ir.op.indexOf(Op.CallValue);
+		const negation = ir.op.indexOf(Op.Neg);
+		const a = Int32Array.from(ir.a);
+		a[negation] = call;
+		expect(() => verifySsa({ ...ir, a })).toThrow(
+			`v${negation}: operand v${call} does not dominate its use`,
+		);
 	});
 
 	test("an exception taken where no operation may have thrown is rejected", () => {

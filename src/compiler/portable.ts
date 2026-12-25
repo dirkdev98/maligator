@@ -35,8 +35,7 @@ import type { AnalyzedModule } from "./source.ts";
  *     image   "MALIMAGE", u32 version, u32 engine flags, u32 family count, string source root,
  *             u32 installer count, installer names (strings), family records
  *     record  u32 byte length of the record, u32 kind (0 module body, 1 function,
- *             2 closure), u32 parameters, u32 capture slots, u32 operations,
- *             u32 blocks, u32 slots, u32 operand entries, u32 numbers, u32 callees,
+ *             2 closure), u32 parameters, u32 operations, u32 blocks, u32 slots, u32 operand entries, u32 numbers, u32 callees,
  *             u32 closures, u32 names, u32 literals, string symbol,
  *             string reported, bytes definition, u8 op[], i32 a[], i32 b[], i32 c[],
  *             i32 position[], i32 slot[], i32 blockStart[blocks + 1], i32 operands[],
@@ -48,10 +47,9 @@ import type { AnalyzedModule } from "./source.ts";
  * inputs resolved: `Call` and `FunctionValue` index only the callees the family
  * names, `Closure` only
  * the closure families it creates, and `MathCall` indexes `names` with the member of
- * `Math` it calls. `CaptureRead` holds the vector slot it reads in `a`, and
- * `CaptureStore` the slot it writes, or -1 when no closure reads the binding and the
- * store does nothing. Every capture vector a family creates has `capture slots`
- * slots, and none when that is zero. A family's `definition` is its
+ * `Math` it calls. `Captures` holds the number of slots of its vector in `a`, where zero
+ * stands for no vector, `CaptureRead` the slot it reads, and `CaptureStore` the slot it
+ * writes, or -1 when no closure reads the binding. A family's `definition` is its
  * `MalPocDefinition` row, entry zero and no state block, since the runner lays out
  * the state its isolates keep itself, followed by its position table, which
  * `positions` locates from the row's start; `position` holds one more than the
@@ -69,7 +67,7 @@ import type { AnalyzedModule } from "./source.ts";
  * families around it. `reported` is the function a private entry's frames name, and
  * empty for every other family, whose frames name itself. The entry is the family whose symbol is `ENTRY_SYMBOL`.
  */
-export const PORTABLE_IMAGE_VERSION = 82;
+export const PORTABLE_IMAGE_VERSION = 83;
 
 const IMAGE_MAGIC = "MALIMAGE";
 
@@ -147,7 +145,6 @@ export function emitPortableFamily(
 	const names = new Table(ir.names);
 	const called = new Table<string>();
 	const created = new Table<string>();
-	const slots = new Map(inputs.slots);
 	for (let index = 0; index < ir.length; index++) {
 		switch (ir.op[index]!) {
 			case Op.ConstantRead:
@@ -178,16 +175,17 @@ export function emitPortableFamily(
 			case Op.MathCall:
 				a[index] = names.indexOf(MATH_INTRINSICS[a[index]!]!.name);
 				break;
-			case Op.CaptureRead: {
-				const slot = slots.get(ir.bindings[a[index]!]!);
-				if (slot === undefined)
-					throw new Error(`${ir.name}: no capture slot for ${ir.bindings[a[index]!]}`);
-				a[index] = slot;
+			case Op.Captures:
+				a[index] = ir.vectors[a[index]!]!.length;
+				break;
+			case Op.CaptureRead:
+				a[index] = b[index]!;
+				break;
+			case Op.CaptureStore: {
+				const vector = ir.vectors[ir.a[ir.c[index]!]!]!;
+				a[index] = vector.indexOf(ir.bindings[a[index]!]!);
 				break;
 			}
-			case Op.CaptureStore:
-				a[index] = inputs.layout.indexOf(ir.bindings[a[index]!]!);
-				break;
 		}
 	}
 
@@ -203,7 +201,6 @@ export function emitPortableFamily(
 	out.u32(0);
 	out.u32(FAMILY_KINDS[ir.kind]);
 	out.u32(ir.params);
-	out.u32(inputs.layout.length);
 	out.u32(ir.length);
 	out.u32(ir.blocks);
 	out.u32(frame.count);

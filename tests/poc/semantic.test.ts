@@ -6,7 +6,6 @@ import {
 	buildVersions,
 	CAPTURE_SLOT,
 	REDIRECT,
-	slotBlindControl,
 } from "../../bench/poc/restart/semantic.ts";
 import { buildsNative, preparedPack } from "./support.ts";
 
@@ -42,14 +41,6 @@ describe.skipIf(!buildsNative)("edits that travel through program facts", () => 
 		expect(restored!.emitted).toEqual([]);
 		expect(restored!.output).toBe(first!.output);
 		expect(restored!.output).toBe(restored!.node);
-	});
-
-	test("keys that leave out closure slots publish a stale closure after a slot move", () => {
-		const control = slotBlindControl(pack);
-		expect(control.slotBlind[1]!.output).not.toBe(control.slotBlind[1]!.node);
-		expect(control.complete.map((step) => step.output)).toEqual(
-			control.complete.map((step) => step.node),
-		);
 	});
 
 	test("an imported constant redirected to another definition re-emits only its reader", () => {

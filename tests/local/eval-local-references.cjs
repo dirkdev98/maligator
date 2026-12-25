@@ -23,6 +23,15 @@ const cases = {
 		eval = globalThis.eval;
 		return eval("value");
 	},
+	functionThatOnlyEvalNames() {
+		let value = 4;
+		const kind = eval("typeof hidden");
+		value++;
+		return [kind, eval("hidden()")];
+		function hidden() {
+			return value;
+		}
+	},
 	mappedArguments() {
 		return (function (eval, value) {
 			eval("arguments[1] = 5");

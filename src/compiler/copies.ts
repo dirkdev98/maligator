@@ -964,6 +964,7 @@ function decode(body: CopyableBody): FamilyIr {
 			callees: [],
 			bindings: [],
 			closures: [],
+			vectors: [],
 			constantRefs: [],
 			names: body.names,
 			literals: body.literals,

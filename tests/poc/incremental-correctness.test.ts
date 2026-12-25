@@ -4,7 +4,6 @@ import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { requireBuild } from "../../bench/poc/scaling/harness.ts";
 import type { TraceDocument } from "../../bench/poc/scaling/harness.ts";
-import type { ModuleOutline } from "../../src/compiler/source.ts";
 import { prepareRunner, runnerForImage } from "../../src/runtime-pack/runner.ts";
 import { decodeRecord, Store } from "../../src/store/store.ts";
 import {
@@ -19,7 +18,6 @@ import {
 	leafModule,
 	preparedPack,
 	recordFiles,
-	recordValue,
 	removeProjects,
 	save,
 	sourceProject,
@@ -54,18 +52,6 @@ function emittedFamilies({ families }: TraceDocument): Array<string> {
 
 function objects({ families }: TraceDocument) {
 	return families.map(({ id, object }) => ({ id, object }));
-}
-
-function newCaptureLayout(project: Project, priorRecords: ReadonlySet<string>) {
-	const outline = recordFiles(project.store, "module")
-		.filter(({ file }) => !priorRecords.has(file))
-		.map(({ file }) => recordValue<{ outline: ModuleOutline }>(file).outline)
-		.find((outline) => outline.id === "pair.js");
-	const owner = outline?.families.find(({ name }) => name === "pair");
-	const sibling = outline?.families.find(({ name }) => name === "pair/g");
-	if (owner === undefined || sibling === undefined)
-		throw new Error("missing pair layout");
-	return { layout: owner.layout, captures: sibling.captures };
 }
 
 describe.skipIf(!buildsNative)("incremental correctness across CLI restarts", () => {
@@ -1471,33 +1457,20 @@ console.log(f(), g(), marker())
 			const g = "pair.js#pair/g";
 			const seed = rebuild(project, `${product}: seed`, args);
 			checkOutput("9 70 1\n");
-			const before = newCaptureLayout(project, new Set());
-			expect(before.captures).toHaveLength(1);
-			const capturedC = before.captures[0]!;
-			expect(before.layout.indexOf(capturedC)).toBe(1);
-			const records = new Set(
-				recordFiles(project.store, "module").map(({ file }) => file),
-			);
 
 			const noA = "(false ? a : 0) + c";
 			edit(project, "pair.js", pair(noA, 1));
 			const shrunk = rebuild(project, `${product}: remove capture`, args);
-			const after = newCaptureLayout(project, records);
-			expect(after.captures).toEqual([capturedC]);
-			expect(after.layout).toEqual([capturedC]);
 			expect(family(shrunk, g).symbol).toBe(family(seed, g).symbol);
+			expect(family(shrunk, g).object).not.toBe(family(seed, g).object);
 			checkOutput("7 70 1\n");
 
 			edit(project, "pair.js", pair(noA, 2));
 			rebuild(project, `${product}: edit marker`, args);
 			checkOutput("7 70 2\n");
-			const shrunkRecords = new Set(
-				recordFiles(project.store, "module").map(({ file }) => file),
-			);
 			edit(project, "pair.js", pair("a + c", 2));
 			const restored = rebuild(project, `${product}: restore capture`, args);
-			expect(family(restored, g).symbol).toBe(family(seed, g).symbol);
-			expect(newCaptureLayout(project, shrunkRecords)).toEqual(before);
+			expect(family(restored, g).object).toBe(family(seed, g).object);
 			checkOutput("9 70 2\n");
 		},
 	);
@@ -1882,7 +1855,11 @@ exports.other = function other(s) { return s + 1 }
 				{
 					change: "the name onto an equal function",
 					files: { "parse.cjs": exporting("s | 0", "s | 0", "B", 2) },
-					emitted: ["parse.cjs#<commonjs>", "use.cjs#<commonjs>/use"],
+					emitted: [
+						"parse.cjs#<commonjs>",
+						"parse.cjs#<commonjs>/B",
+						"use.cjs#<commonjs>/use",
+					],
 				},
 				{
 					change: "the function the name reaches",
@@ -1892,7 +1869,7 @@ exports.other = function other(s) { return s + 1 }
 				{
 					change: "the function the name left",
 					files: { "parse.cjs": exporting("`a${s}`", "`b${s}`", "B", 2) },
-					emitted: ["parse.cjs#<commonjs>/A"],
+					emitted: [],
 				},
 			],
 		},
@@ -2189,6 +2166,7 @@ exports.settle = function settle() { parse.settle() }
 					emitted: [
 						"parse.cjs#<commonjs>",
 						"parse.cjs#<commonjs>/<arrow 1>",
+						"parse.cjs#<commonjs>/B",
 						"use.cjs#<commonjs>/settle",
 						"use.cjs#<commonjs>/use",
 					],
@@ -2203,6 +2181,7 @@ exports.settle = function settle() { parse.settle() }
 					files: { "parse.cjs": parsing("module.exports = { read: B, settle: A }\n") },
 					emitted: [
 						"parse.cjs#<commonjs>",
+						"parse.cjs#<commonjs>/B",
 						"use.cjs#<commonjs>/settle",
 						"use.cjs#<commonjs>/use",
 					],
