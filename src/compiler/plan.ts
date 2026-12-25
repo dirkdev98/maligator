@@ -21,7 +21,7 @@ import { isConstruct } from "./effects.ts";
 import { EntryContradiction, fieldOrder } from "./entries.ts";
 import type { PrivateEntry, TakenRecord } from "./entries.ts";
 import { calleesWithin, decodeConstant, entryWith, familyNamed } from "./facts.ts";
-import type { FamilyInputs, ResolvedCall } from "./facts.ts";
+import type { EncodedConstant, FamilyInputs, ResolvedCall } from "./facts.ts";
 import {
 	CommonJSParameter,
 	COMMONJS_WRAPPER,
@@ -37,6 +37,7 @@ import {
 	familyIr,
 	Forwarding,
 	guardedPrefix,
+	isDeclaredCell,
 	isGuardedCall,
 	mayThrow,
 	namedKind,
@@ -49,7 +50,7 @@ import {
 import type { FamilyIr, PositionTable, Signature } from "./ir.ts";
 import { makeBirthsLate } from "./late-births.ts";
 import { makeObjectsLate } from "./late-objects.ts";
-import { optimize } from "./optimize.ts";
+import { makeConstant, optimize } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
 import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
@@ -66,6 +67,7 @@ import type { RuntimeName } from "./runtime-operations.ts";
 import { moduleFile, sourceFile } from "./source.ts";
 import type { AnalyzedModule, ModuleOutline } from "./source.ts";
 import { lowerSuspensions, releasesReceiver } from "./suspend.ts";
+import { narrowSwitches } from "./switches.ts";
 import { ANY, Type } from "./value-types.ts";
 import { verifySsa } from "./verify-ssa.ts";
 
@@ -234,8 +236,9 @@ export function planFamily(
 		lap("verify");
 	}
 	const resumable = lowerSuspensions(ir);
-	if (resumable !== ir) {
-		ir = resumable;
+	const narrowed = narrowSwitches(resumable);
+	if (narrowed !== ir) {
+		ir = narrowed;
 		lap("suspend");
 		verifySsa(ir);
 		lap("verify");
@@ -407,6 +410,7 @@ function edited(ir: FamilyIr, edit: RecordEdit | undefined): FamilyIr {
 function resolvesReads(inputs: FamilyInputs): boolean {
 	return (
 		inputs.calls.length > 0 ||
+		!!inputs.objects?.length ||
 		!!inputs.moduleReads?.length ||
 		!!inputs.namespaceReads?.length ||
 		!!inputs.hostReads?.length ||
@@ -681,6 +685,17 @@ function linkInputs(
 		if (body === undefined) bodies.set(symbol, (body = symbolCallee(graph, symbol)));
 		return body;
 	};
+	/** The known properties of each value that is a constant object. */
+	const objects = new Map<number, ReadonlyMap<string, EncodedConstant>>();
+	const readObject = (index: number, specifier: string | null, name: string) => {
+		const object = inputs.objects?.find(
+			(entry) => entry.specifier === specifier && entry.name === name,
+		);
+		if (object === undefined) return;
+		objects.set(index, new Map(object.fields));
+		// Like that of a `var`, such a read can't fail, so it goes once nothing uses it.
+		if (object.made) graph.c[index] = ~graph.c[index]!;
+	};
 	const blocks = graph.blocks.length;
 	for (let block = 0; block < blocks; block++) {
 		const body: Array<number> = [];
@@ -903,7 +918,14 @@ function linkInputs(
 					graph.a[index] = bodyOf(live.symbol);
 					graph.b[index] = graph.names.push(ref.local ?? ref.name) - 1;
 					graph.c[index] = live.slot;
+					if (isDeclaredCell(live.slot)) readObject(index, ref.specifier, ref.name);
 				}
+			} else if (graph.op[index] === Op.ModuleRead) {
+				if (isDeclaredCell(graph.c[index]!))
+					readObject(index, null, graph.names[graph.b[index]!]!);
+			} else if (graph.op[index] === Op.GetNamed && objects.has(graph.a[index]!)) {
+				const value = objects.get(graph.a[index]!)!.get(graph.names[graph.b[index]!]!);
+				if (value !== undefined) makeConstant(graph, index, decodeConstant(value));
 			} else if (
 				graph.op[index] === Op.Param &&
 				graph.a[index] === CommonJSParameter.require &&

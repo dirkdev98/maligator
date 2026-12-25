@@ -26,6 +26,8 @@ import {
 import { growthLimit } from "./code-size.ts";
 import type { Growth } from "./code-size.ts";
 import { stripCompactTypes, TypeScriptStripError } from "./compact-type-strip.ts";
+import { CALLED_WITH_OBJECT } from "./constant-objects.ts";
+import type { ConstantObject, MemberReads } from "./constant-objects.ts";
 import { copyableBody } from "./copies.ts";
 import { CompileError, NO_SOURCE_OBJECT } from "./diagnostics.ts";
 import type { Diagnostic, EarlyError } from "./diagnostics.ts";
@@ -65,6 +67,7 @@ import {
 	canonicalBytes,
 	GlobalRead,
 	GlobalWrite,
+	isDeclaredCell,
 	mayThrow,
 	moduleCell,
 	namedKind,
@@ -304,6 +307,8 @@ export interface FamilySummary {
 		readonly deferred?: true;
 		readonly dynamic?: true;
 	}>;
+	/** The properties it reads by name of what an import or a cell of its module holds. */
+	readonly members?: ReadonlyArray<MemberReads>;
 	/** Closure families this family creates. */
 	readonly closures: ReadonlyArray<string>;
 	/**
@@ -346,6 +351,7 @@ export interface ModuleOutline {
 		readonly interface: ExportInterface;
 	}>;
 	readonly constants: ReadonlyArray<ModuleConstant>;
+	readonly objects?: ReadonlyArray<ConstantObject>;
 	readonly moduleCells?: number;
 	readonly importMetaSpecifiers?: ReadonlyArray<string>;
 	readonly workerRequests?: ReadonlyArray<WorkerRequest>;
@@ -1426,6 +1432,7 @@ export function analyzeModule(
 	});
 	const constantNames = new Set<string>();
 	const isConstantName = (name: string) => constantNames.has(name);
+	let primitives: Set<string> | undefined;
 	for (const declarator of candidates)
 		if (constantExpression(declarator.init, isConstantName))
 			constantNames.add(declarator.id.name);
@@ -1621,6 +1628,7 @@ export function analyzeModule(
 			expression: constantExpression(node.init, isConstantName)!,
 		}),
 	);
+	const objects = constantObjects();
 	const definitions = constants.some((constant) =>
 		[...exportedLocals.values()].includes(constant.name),
 	)
@@ -1675,6 +1683,9 @@ export function analyzeModule(
 					),
 					local,
 					...(constantNames.has(local) ? { definitions } : {}),
+					...(objects.some(({ name }) => name === local)
+						? { object: true as const }
+						: {}),
 				};
 				break;
 			default:
@@ -1921,6 +1932,7 @@ export function analyzeModule(
 		imports,
 		exports,
 		constants,
+		...(objects.length > 0 ? { objects } : {}),
 		moduleCells,
 		...(meta ? { importMetaSpecifiers: [...metaSpecifiers] } : {}),
 		...(workerRequests.length > 0 ? { workerRequests } : {}),
@@ -2871,6 +2883,153 @@ export function analyzeModule(
 		}
 	}
 
+	/**
+	 * The constant objects of a module whose code is all known. The built-ins are locked in
+	 * such a program, so what an object inherits runs no code that could change it.
+	 */
+	function constantObjects(): Array<ConstantObject> {
+		const objects: Array<ConstantObject> = [];
+		if (
+			script ||
+			runtimeSource ||
+			moduleEval ||
+			commonJS ||
+			options.mutablePrimordials ||
+			options.sourceBuiltin !== undefined
+		)
+			return objects;
+		let firstRun: number | undefined;
+		for (const { id: pattern, init, start = 0 } of candidates) {
+			const binding = scope.get(pattern.name);
+			if (binding?.kind !== "state" || constantNames.has(pattern.name)) continue;
+			const isFrozen = freezes(init);
+			const literal = isFrozen ? init.arguments[0] : init;
+			if (literal?.type !== "ObjectExpression") continue;
+			const fields = constantFields(literal);
+			if (fields === undefined || fields.size === 0) continue;
+			firstRun ??=
+				statements.find((statement) => {
+					const declaration = declarationOf(statement);
+					return (
+						statement.type !== "ImportDeclaration" &&
+						statement.type !== "ExportAllDeclaration" &&
+						declaration !== null &&
+						declaration.type !== "FunctionDeclaration" &&
+						!(
+							declaration.type === "VariableDeclaration" &&
+							declaration.declarations.every(
+								({ id: target, init: value }) =>
+									target.type === "Identifier" && (value === null || runsNoCode(value)),
+							)
+						)
+					);
+				})?.start ?? Number.POSITIVE_INFINITY;
+			objects.push({
+				name: pattern.name,
+				slot: binding.slot,
+				early: start < firstRun,
+				...(isFrozen ? { frozen: true } : {}),
+				fields: [...fields],
+			});
+		}
+		return objects;
+	}
+
+	function freezes(node: ESTree.Expression): node is ESTree.CallExpression {
+		return (
+			node.type === "CallExpression" &&
+			node.arguments.length === 1 &&
+			node.callee.type === "MemberExpression" &&
+			staticKey(node.callee) === "freeze" &&
+			node.callee.object.type === "Identifier" &&
+			node.callee.object.name === "Object" &&
+			!scope.has("Object")
+		);
+	}
+
+	/** The properties of a literal that can be constants, unless it has any but plain ones. */
+	function constantFields(
+		literal: ESTree.ObjectExpression,
+	): Map<string, ConstantExpression> | undefined {
+		const fields = new Map<string, ConstantExpression>();
+		for (const property of literal.properties) {
+			if (property.type !== "Property" || property.kind !== "init") return undefined;
+			if (property.computed) return undefined;
+			const name = staticKey(property);
+			// A number, which only a computed read names.
+			if (name === undefined) continue;
+			if (name === "__proto__" || CALLED_WITH_OBJECT.has(name)) return undefined;
+			const value = constantExpression(
+				property.value as ESTree.Expression,
+				isConstantName,
+			);
+			// Of two properties with one name, the last one counts.
+			if (value === undefined) fields.delete(name);
+			else fields.set(name, value);
+		}
+		return fields;
+	}
+
+	/** Whether evaluating an initializer gives a value or throws, but calls nothing. */
+	function runsNoCode(node: ESTree.Node): boolean {
+		switch (node.type) {
+			case "ArrowFunctionExpression":
+			case "FunctionExpression":
+			case "Literal":
+				return true;
+			case "Identifier":
+				return scope.has(node.name) || Object.hasOwn(IMMUTABLE_GLOBALS, node.name);
+			case "ArrayExpression":
+				return node.elements.every(
+					(element) =>
+						element === null || (element.type !== "SpreadElement" && runsNoCode(element)),
+				);
+			case "ObjectExpression":
+				return node.properties.every(
+					(property) =>
+						property.type === "Property" &&
+						!property.computed &&
+						runsNoCode(property.value),
+				);
+			case "CallExpression":
+				return freezes(node) && runsNoCode(node.arguments[0]!);
+			default: {
+				const value = constantExpression(node as ESTree.Expression, isConstantName);
+				return value !== undefined && isPrimitive(value);
+			}
+		}
+	}
+
+	/** Whether nothing in an expression can be an object of another module, which converts itself. */
+	function isPrimitive(value: ConstantExpression): boolean {
+		switch (value.kind) {
+			case "literal":
+				return true;
+			case "read":
+				return value.specifier === null && primitiveNames().has(value.name);
+			case "unary":
+				return isPrimitive(value.argument);
+			case "binary":
+				return isPrimitive(value.left) && isPrimitive(value.right);
+			case "conditional":
+				return [value.test, value.then, value.otherwise].every(isPrimitive);
+		}
+	}
+
+	/** The constants of the module that follow from its own literals. */
+	function primitiveNames(): ReadonlySet<string> {
+		if (primitives !== undefined) return primitives;
+		primitives = new Set();
+		// A constant only reads those before it.
+		for (const { id: target, init } of candidates) {
+			const value = constantNames.has(target.name)
+				? constantExpression(init, isConstantName)
+				: undefined;
+			if (value !== undefined && isPrimitive(value)) primitives.add(target.name);
+		}
+		return primitives;
+	}
+
 	function summarize(
 		ir: FamilyIr,
 		exported: boolean,
@@ -3033,6 +3192,7 @@ export function analyzeModule(
 			declaration,
 			consumes,
 			reads,
+			...memberReads(ir),
 			closures,
 			globals: [...globals]
 				.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
@@ -3047,6 +3207,44 @@ export function analyzeModule(
 			blocks: ir.blocks,
 		};
 	}
+}
+
+/** `FamilySummary.members` of a body. */
+function memberReads(ir: FamilyIr): Pick<FamilySummary, "members"> {
+	const found = new Map<
+		string,
+		{
+			readonly specifier: string | null;
+			readonly name: string;
+			readonly fields: Set<string>;
+		}
+	>();
+	for (let index = 0; index < ir.length; index++) {
+		if (ir.op[index] !== Op.GetNamed) continue;
+		const object = ir.a[index]!;
+		let specifier: string | null = null;
+		let name: string;
+		if (ir.op[object] === Op.ConstantRead) {
+			const ref = ir.constantRefs[ir.a[object]!]!;
+			if (ref.specifier === null || ref.namespace || ref.dynamic) continue;
+			({ specifier, name } = ref);
+		} else if (ir.op[object] === Op.ModuleRead && isDeclaredCell(ir.c[object]!))
+			name = ir.names[ir.b[object]!]!;
+		else continue;
+		const key = `${specifier ?? ""}\t${name}`;
+		let reads = found.get(key);
+		if (reads === undefined)
+			found.set(key, (reads = { specifier, name, fields: new Set() }));
+		reads.fields.add(ir.names[ir.b[index]!]!);
+	}
+	if (found.size === 0) return {};
+	return {
+		members: [...found.values()].map(({ specifier, name, fields }) => ({
+			specifier,
+			name,
+			fields: [...fields].sort(),
+		})),
+	};
 }
 
 /** What a declaration does with the global object and `Intl`, as far as one family shows it. */

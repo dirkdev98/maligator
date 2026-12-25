@@ -222,7 +222,7 @@ import {
 	isInt32Operator,
 	speculatesResult,
 } from "./types.ts";
-import { NULLISH, PRIMITIVE, Type, TYPEOF_ANSWERS } from "./value-types.ts";
+import { NO_INT32, NULLISH, PRIMITIVE, Type, TYPEOF_ANSWERS } from "./value-types.ts";
 import {
 	dataViewAccess,
 	elementBytes,
@@ -848,6 +848,7 @@ function mayCallAt(
 		case Op.IsEmpty:
 		case Op.IsNullish:
 		case Op.TypeofIs:
+		case Op.Int32Of:
 		case Op.IsCallee:
 		case Op.Not:
 		case Op.Branch:
@@ -2605,12 +2606,15 @@ function encode<Relocation>(
 			});
 			return;
 		}
-		if (isInt32(a) && isInt32(b)) {
-			const left = readInt(a, T0);
-			const immediate = ir.op[b] === Op.Number ? constantNumber(b) : -1;
+		/** Ends a comparison of the int32 in the low half of `left` with that of `right`. */
+		const finishInt32 = (left: General, right: number) => {
+			const immediate = ir.op[right] === Op.Number ? constantNumber(right) : -1;
 			if (immediate >= 0 && immediate <= target.immediates)
 				finishImmediate(RELATIONS[op]!, 32, left, immediate, true);
-			else finishIntegers(RELATIONS[op]!, 32, left, readInt(b, T1), true);
+			else finishIntegers(RELATIONS[op]!, 32, left, readInt(right, T1), true);
+		};
+		if (isInt32(a) && isInt32(b)) {
+			finishInt32(readInt(a, T0), b);
 			return;
 		}
 		if (isNumber(a) && isNumber(b)) {
@@ -2634,6 +2638,32 @@ function encode<Relocation>(
 				}
 				return;
 			}
+		}
+		const literal = ir.op[a] === Op.Number ? a : b;
+		const compared = literal === a ? b : a;
+		if (
+			strict &&
+			ir.op[literal] === Op.Number &&
+			isInt32(literal) &&
+			current.rep[compared] === BOXED &&
+			mayBeInt32(compared)
+		) {
+			// Integers are mostly int32s, although the runtime also boxes one as a double.
+			const notInt32 = asm.label();
+			const from = readBoxed(compared, T0);
+			asm.branchClass(from, INT32_CLASS, false, notInt32);
+			finishInt32(from, literal);
+			asm.bind(done);
+			later(() => {
+				asm.bind(notInt32);
+				const notNumber = asm.label();
+				finishDoubles(readNumber(compared, D0, notNumber, T0), readDouble(literal, D1));
+				if (!targets) asm.jump(done);
+				asm.bind(notNumber);
+				constantResult(unequal);
+				if (!targets) asm.jump(done);
+			});
+			return;
 		}
 		if (strict && (isNumber(a) || isNumber(b))) {
 			// A Number is strictly equal only to a Number.
@@ -2692,6 +2722,43 @@ function encode<Relocation>(
 			}
 		});
 		asm.bind(done);
+	};
+
+	const emitInt32Of = (index: number) => {
+		const a = ir.a[index]!;
+		const other = asm.label();
+		const done = asm.label();
+		const to = current.rep[index] === INT32 ? defGeneral(index) : T2;
+		/** A NaN and what isn't an int32 come back different. */
+		const narrow = (from: Double) => {
+			asm.truncateToInt32(to, from);
+			asm.int32ToDouble(D3, to);
+			asm.branchDouble({ relation: "eq", negated: true }, D3, from, other);
+		};
+		if (current.rep[a] === INT32) asm.move32(to, readInt(a, T0));
+		else if (current.rep[a] === DOUBLE) narrow(readDouble(a, D0));
+		else {
+			const from = readBoxed(a, T0);
+			const notInt32 = asm.label();
+			asm.branchClass(from, INT32_CLASS, false, notInt32);
+			asm.move32(to, from);
+			later(() => {
+				asm.bind(notInt32);
+				narrow(readNumber(a, D0, other, T0));
+				asm.jump(done);
+			});
+		}
+		asm.bind(done);
+		if (current.rep[index] === INT32) commitGeneral(index, to);
+		else {
+			asm.int32ToDouble(D0, to);
+			resultDouble(index, D0);
+		}
+		later(() => {
+			asm.bind(other);
+			asm.constant32(to, NO_INT32);
+			asm.jump(done);
+		});
 	};
 
 	const emitNegate = (index: number) => {
@@ -5067,6 +5134,9 @@ function encode<Relocation>(
 			case Op.IsNullish:
 			case Op.TypeofIs:
 				if (body.fused[index] === 0) emitComparison(index);
+				return;
+			case Op.Int32Of:
+				emitInt32Of(index);
 				return;
 			case Op.Neg:
 				emitNegate(index);

@@ -478,6 +478,7 @@ class Reach {
 			for (const use of uses)
 				switch (use[0]) {
 					case ".":
+					case "~":
 					case "call":
 					case "through":
 					case "test":
@@ -826,6 +827,7 @@ class Reach {
 			for (const use of uses)
 				switch (use[0]) {
 					case ".":
+					case "~":
 					case "call":
 						break;
 					case "=": {
@@ -893,6 +895,7 @@ class Reach {
 						if (LEAKING_MEMBERS.has(use[1])) return lost(user);
 						break;
 					case "=":
+					case "~":
 						break;
 					case "call":
 						calls.push({ module: user, args: use[1] });

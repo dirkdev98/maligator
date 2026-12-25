@@ -63,6 +63,8 @@ export type Use =
 	| readonly [kind: "[", key: Found, at?: At]
 	/** Something is stored under a name. */
 	| readonly [kind: "=", name: string, value: Found]
+	/** A property that another use names is deleted, or gets something nobody can call. */
+	| readonly [kind: "~"]
 	| readonly [kind: "call", args: ReadonlyArray<Found>, result: Uses]
 	| readonly [
 			kind: "argument",
@@ -156,11 +158,15 @@ const Runtime = {
 	argumentsObject: runtime("argumentsObject"),
 	assignContext: runtime("assignContext"),
 	callSpread: runtime("callSpread"),
+	cloneObject: runtime("cloneObject"),
 	construct: runtime("construct"),
 	copyContext: runtime("copyContext"),
 	deleteGlobal: runtime("deleteGlobal"),
+	countedCall: runtime("countedCall"),
 	deleteProperty: runtime("deleteProperty"),
 	directEval: runtime("directEval"),
+	forInHas: runtime("forInHas"),
+	forInKeys: runtime("forInKeys"),
 	getIterator: runtime("getIterator"),
 	getPrototype: runtime("getPrototype"),
 	globalObject: runtime("globalObject"),
@@ -170,6 +176,8 @@ const Runtime = {
 	iteratorStep: runtime("iteratorStep"),
 	key: runtime("key"),
 	newContext: runtime("newContext"),
+	objectRest: runtime("objectRest"),
+	objectSpread: runtime("objectSpread"),
 	rawContext: runtime("rawContext"),
 	readContext: runtime("readContext"),
 	requireCommonJS: runtime("requireCommonJS"),
@@ -209,6 +217,26 @@ export const HARMLESS: ReadonlySet<string> = new Set([
 	"Object.isExtensible",
 	"Reflect.getPrototypeOf",
 	"Reflect.isExtensible",
+]);
+
+/** Built-ins that only read their first argument, under any name, and don't give it back. */
+const LOOKING: ReadonlySet<string> = new Set([
+	"JSON.stringify",
+	"Object.entries",
+	"Object.getOwnPropertyDescriptors",
+	"Object.getOwnPropertyNames",
+	"Object.getOwnPropertySymbols",
+	"Object.isFrozen",
+	"Object.isSealed",
+	"Object.keys",
+	"Object.values",
+	"Reflect.ownKeys",
+]);
+/** Those that keep their argument from changing, and give it back. */
+const RESTRICTING: ReadonlySet<string> = new Set([
+	"Object.freeze",
+	"Object.preventExtensions",
+	"Object.seal",
 ]);
 
 /** The methods every object inherits: what they read of their receiver. */
@@ -329,6 +357,7 @@ type RawUse = UseSite &
 		| { readonly kind: "("; readonly name: string }
 		| { readonly kind: "["; readonly key: Found }
 		| { readonly kind: "="; readonly name: string; readonly value: Found }
+		| { readonly kind: "~" }
 		| { readonly kind: "call"; readonly site: Site }
 		| {
 				readonly kind: "argument";
@@ -824,6 +853,9 @@ class FlowReader {
 				case "=":
 					keep(["=", use.name, this.#name(use.value.map(shortened))]);
 					break;
+				case "~":
+					keep(["~"]);
+					break;
 				case "(":
 					keep(["(", use.name]);
 					break;
@@ -941,13 +973,15 @@ class FlowReader {
 				file(this.#reads, slotPlace(ir.c[index]!), value);
 				break;
 			case Op.ModuleInitialize:
-			case Op.ModuleAssign:
-				file(
-					this.#stores,
-					slotPlace(numberAt(ir, operands[b[index]!]!)),
-					base + operands[b[index]! + (op[index] === Op.ModuleAssign ? 2 : 1)]!,
-				);
+			case Op.ModuleAssign: {
+				const cell = slotPlace(numberAt(ir, operands[b[index]!]!));
+				const stored = operands[b[index]! + (op[index] === Op.ModuleAssign ? 2 : 1)]!;
+				file(this.#stores, cell, base + stored);
+				// The code that makes an object can go on with it without a read of the cell.
+				if (op[stored] === Op.Object && !this.#isOnlyUse(base + stored))
+					file(this.#reads, cell, base + stored);
 				break;
+			}
 			case Op.Runtime:
 				if (a[index] === Runtime.directEval) this.#evaluates = true;
 				else if (a[index] === Runtime.scriptDeclarations)
@@ -1444,14 +1478,34 @@ class FlowReader {
 				reach(result);
 				continue;
 			}
-			const reads = builtin === undefined ? undefined : KEYED.get(builtin);
+			const original = builtin !== undefined && isOriginal(builtin) ? builtin : "";
+			if (argument === 0 && RESTRICTING.has(original)) {
+				reach(result);
+				continue;
+			}
 			const key = argumentAt(1);
+			if (
+				argument === 0
+					? LOOKING.has(original) &&
+						// A function there gets the object it replaces something in.
+						!(
+							original === "JSON.stringify" &&
+							key !== undefined &&
+							this.#originOf(key).some((origin) => origin !== Known.primitive)
+						)
+					: original === "Object.assign"
+			) {
+				uses.push({ ...at, kind: "[", key: UNKNOWN });
+				continue;
+			}
+			const reads = builtin === undefined ? undefined : KEYED.get(builtin);
 			if (reads === undefined || argument !== 0 || key === undefined) {
 				others.push(origin);
 				continue;
 			}
 			if (reads === "read") {
 				this.#keyed(key, builtin === "Reflect.get" ? result : undefined, at, uses);
+				if (builtin === "Reflect.deleteProperty") uses.push({ ...at, kind: "~" });
 				continue;
 			}
 			const written = argumentAt(2);
@@ -1486,6 +1540,7 @@ class FlowReader {
 		if (names.length === key.length) return;
 		uses.push({ ...at, kind: "[", key });
 		if (value.some(mayGive)) uses.push({ ...at, kind: "=", name: ANY_METHOD, value });
+		else uses.push({ ...at, kind: "~" });
 	}
 
 	/** What a property descriptor makes of a name: its value, or what its accessors get as `this`. */
@@ -1584,7 +1639,20 @@ class FlowReader {
 				if (position === 1) this.#keyed(operand(0), undefined, at, uses);
 				return;
 			case Runtime.deleteProperty:
-				if (position === 0) this.#keyed(operand(1), undefined, at, uses);
+				if (position === 0) {
+					this.#keyed(operand(1), undefined, at, uses);
+					uses.push({ ...at, kind: "~" });
+				}
+				return;
+			case Runtime.cloneObject:
+			case Runtime.forInHas:
+			case Runtime.forInKeys:
+			case Runtime.objectRest:
+			case Runtime.objectSpread:
+				// Those that get the copy, or have the names, only find what it holds.
+				if (position === (ir.a[index] === Runtime.objectSpread ? 1 : 0))
+					uses.push({ ...at, kind: "[", key: UNKNOWN });
+				else uses.push({ ...at, kind: "!", why: "converted or copied" });
 				return;
 			case Runtime.initializeContext:
 			case Runtime.assignContext:
@@ -1592,6 +1660,7 @@ class FlowReader {
 					this.#toContext(operand(0), numberAt(ir, operand(1) - base), at, uses, reach);
 				return;
 			case Runtime.construct:
+			case Runtime.countedCall:
 				if (position >= 2)
 					this.#passed(
 						this.#originOf(operand(0)),
@@ -1602,7 +1671,12 @@ class FlowReader {
 						uses,
 						reach,
 					);
-				else uses.push({ ...at, kind: "!", why: "constructed" });
+				else
+					uses.push({
+						...at,
+						kind: "!",
+						why: ir.a[index] === Runtime.construct ? "constructed" : "passed on",
+					});
 				return;
 			case Runtime.getIterator:
 				uses.push({ ...at, kind: "!", why: ITERATED });
@@ -2180,8 +2254,6 @@ function isLost(use: RawUse): boolean {
 	switch (use.kind) {
 		case "!":
 			return true;
-		case "[":
-			return use.key.includes(Known.unknown);
 		case "argument":
 			return use.callee.some(isOpaque);
 		case "this":

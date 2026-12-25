@@ -381,6 +381,7 @@ export function inferInt32(
 		} else if (
 			needsInt32Inputs(op) ||
 			isInt32Operator(op) ||
+			op === Op.Int32Of ||
 			(isRead(op) && readsInt32(ir, analysis, index))
 		)
 			int32[index] = 1;
@@ -1252,6 +1253,7 @@ export function typeOf(
 		case Op.Resume:
 		case Op.ResumeMode:
 		case Op.CodeUnit:
+		case Op.Int32Of:
 			return NUMBER;
 		case Op.Boolean:
 		case Op.Not:

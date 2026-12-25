@@ -403,6 +403,7 @@ static const char *prepare_operation(
     case MAL_OP_TO_STRING:
     case MAL_OP_IS_EMPTY:
     case MAL_OP_IS_NULLISH:
+    case MAL_OP_INT32OF:
         return nullptr;
     case MAL_OP_TYPEOF_IS:
         return b >= 0 && b < MAL_POC_TYPEOF_ANSWERS && (c == 0 || c == 1) ? nullptr : "a test for no answer of typeof";
@@ -1288,6 +1289,16 @@ static double number_of(MalValue value) {
     return number;
 }
 
+/* The int32 that a value is strictly equal to, or the one that `NO_INT32` in the compiler names. */
+static MalValue same_int32(MalValue value) {
+    if (is_number(value)) {
+        double number = number_of(value);
+        if (number >= INT32_MIN && number <= INT32_MAX && (double) (int32_t) number == number)
+            return mal_poc_int32((int32_t) number);
+    }
+    return mal_poc_int32(INT32_MIN);
+}
+
 /* ToInt32 of a Number whose integer part an int64 holds; false for any other value. */
 static bool int32_of(MalValue value, int32_t *out) {
     if (value >> 32 == MAL_POC_INT32_TAG >> 32) {
@@ -1583,6 +1594,9 @@ static __attribute__((noinline)) MalValue execute(
             continue;
         case MAL_OP_TYPEOF_IS:
             values[slot] = boolean(mal_poc_typeof_is(values[a], b) == (c == 0));
+            continue;
+        case MAL_OP_INT32OF:
+            values[slot] = same_int32(values[a]);
             continue;
         case MAL_OP_NOT:
             values[slot] = boolean(!truthy(vm, values[a]));

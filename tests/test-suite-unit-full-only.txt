@@ -88,4 +88,5 @@ tests/poc/site-build.test.ts
 tests/poc/bench-self-compile.test.ts
 tests/poc/bench-quick.test.ts
 tests/poc/global-reach.test.ts
+tests/poc/constant-objects.test.ts
 tests/poc/intl-data.test.ts

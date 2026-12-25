@@ -72,6 +72,8 @@ const OWN_PROGRAM: InputScope = {
 		outlineOf: () => undefined,
 		moduleOf: () => undefined,
 		factOf: () => undefined,
+		isChanged: () => true,
+		precedesCycles: () => false,
 		hasFamily: () => false,
 		startup: { order: () => [] },
 	},

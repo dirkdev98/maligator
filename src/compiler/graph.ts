@@ -150,6 +150,8 @@ export type ExportInterface =
 			readonly slot: number;
 			readonly local: string;
 			readonly definitions?: string;
+			/** It holds an object whose properties `ModuleOutline.objects` describes. */
+			readonly object?: true;
 	  }
 	| { readonly kind: "reexport"; readonly specifier: string; readonly name: string }
 	| {

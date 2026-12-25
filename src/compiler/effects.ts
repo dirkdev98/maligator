@@ -37,6 +37,7 @@ const EFFECTS = (() => {
 		Op.IsEmpty,
 		Op.IsNullish,
 		Op.TypeofIs,
+		Op.Int32Of,
 		// Strings are immutable, so a unit is no state.
 		Op.CodeUnit,
 		Op.UnitEq,

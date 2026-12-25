@@ -901,7 +901,9 @@ server.listen(0, "127.0.0.1", () => {
 			build(target, pack, ["--trace-installers"]),
 		);
 		const causes = details.installerCauses as Readonly<Record<string, string>>;
-		expect(causes[UNNAMED_ROW]).toMatch(/^main\.js:2:\d+ leak: .*Object\.keys/);
+		expect(causes[UNNAMED_ROW]).toMatch(
+			/^main\.js:2:\d+ leak: `globalThis`, computed name/,
+		);
 	});
 
 	test("a program built to trap them stops at a global that its link left out", () => {

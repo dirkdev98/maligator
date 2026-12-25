@@ -20,6 +20,8 @@ import type {
 	ResultFact,
 	Step,
 } from "./calls.ts";
+import { changesImported, changesOwn, ObjectChanges } from "./constant-objects.ts";
+import type { ConstantObject } from "./constant-objects.ts";
 import { copyTerms, mayCopy } from "./copies.ts";
 import type { CopyableBody } from "./copies.ts";
 import { formatDiagnostic, NO_SOURCE_OBJECT } from "./diagnostics.ts";
@@ -314,6 +316,7 @@ export interface ProgramFacts {
 	 */
 	readonly importErrors: ReadonlyMap<string, string>;
 	readonly cyclic: ReadonlySet<string>;
+	readonly changes: ObjectChanges;
 	readonly resolve: ImportResolver;
 	readonly constants: FactSolution<ConstantLattice>;
 	/** The module constants each constant's initializer reads, by binding. */
@@ -389,6 +392,12 @@ const Question = {
 	constant: "=",
 	/** Whether it has a family of that name, and whether a call of it needs `new`. */
 	family: "f",
+	/** The initializer of a property of a constant object. */
+	property: "@",
+	/** Whether the program may change a constant object, which other modules decide too. */
+	changes: "%",
+	/** Asked by a module that may change the object a binding holds. No answer depends on it. */
+	changedBy: "!",
 	/** What is stored to a slot. */
 	slot: "s",
 	/** What is stored to a member, by the path to it. */
@@ -425,6 +434,21 @@ export function constantKey(name: string): ReadKey {
 	return Question.constant + name;
 }
 
+/** The key for whether the program may change a constant object of a module. */
+export function changesKey(name: string): ReadKey {
+	return Question.changes + name;
+}
+
+/** The key by which a module tells that it may change the object of another one. */
+export function changedByKey(name: string): ReadKey {
+	return Question.changedBy + name;
+}
+
+/** The name in a `changedByKey`, undefined for any other question. */
+export function changedName(key: ReadKey): string | undefined {
+	return key.startsWith(Question.changedBy) ? key.slice(1) : undefined;
+}
+
 /** The part of an export that whoever resolves through it can see. */
 export function exportShape({
 	interface: entry,
@@ -438,6 +462,7 @@ export function exportShape({
 					entry.slot,
 					entry.local,
 					entry.definitions !== undefined,
+					entry.object === true,
 				])
 			: JSON.stringify(entry);
 }
@@ -611,6 +636,47 @@ function readsOf(
 	}
 }
 
+/**
+ * The value of an initializer, given that of each binding it reads, or else the first thing
+ * that `read` gives in the place of a value.
+ */
+function evaluateConstant<Other extends { readonly kind: string }>(
+	expression: ConstantExpression,
+	read: (expression: ConstantExpression & { kind: "read" }) => ConstantValue | Other,
+): ConstantValue | Other {
+	const isOther = (value: ConstantValue | Other): value is Other =>
+		typeof value === "object" && value !== null;
+	switch (expression.kind) {
+		case "literal":
+			return decodeConstant(expression.value);
+		case "read":
+			return read(expression);
+		case "unary": {
+			const argument = evaluateConstant(expression.argument, read);
+			if (isOther(argument)) return argument;
+			const op = {
+				"-": Op.Neg,
+				"+": Op.ToNumber,
+				"!": Op.Not,
+				"~": Op.BitNot,
+			}[expression.operator];
+			return foldUnary(op, argument);
+		}
+		case "binary": {
+			const left = evaluateConstant(expression.left, read);
+			if (isOther(left)) return left;
+			const right = evaluateConstant(expression.right, read);
+			if (isOther(right)) return right;
+			return foldBinary(BINARY_OPERATORS[expression.operator]!, left, right);
+		}
+		case "conditional": {
+			const test = evaluateConstant(expression.test, read);
+			if (isOther(test)) return test;
+			return evaluateConstant(test ? expression.then : expression.otherwise, read);
+		}
+	}
+}
+
 interface ConstantProblem {
 	/** One node per constant of the open modules. */
 	readonly graph: FactGraph<ConstantLattice>;
@@ -695,73 +761,35 @@ function constantProblem(
 				causes.set(node, message);
 				return { kind: "error", origin: node };
 			};
-			const evaluate = (
-				expression: ConstantExpression,
-			): ConstantLattice | ConstantValue => {
-				switch (expression.kind) {
-					case "literal":
-						return decodeConstant(expression.value);
-					case "read": {
-						const resolved = target(module, expression.specifier, expression.name);
-						const shown =
-							expression.specifier === null
-								? ""
-								: ` from ${JSON.stringify(expression.specifier)}`;
-						if (resolved.kind === "missing" || resolved.kind === "ambiguous")
-							return fail(
-								`${JSON.stringify(expression.specifier)} has no export \`${expression.name}\``,
-							);
-						if (resolved.kind !== "constant")
-							return fail(
-								`unsupported read of function \`${expression.name}\`${shown} as a constant`,
-							);
-						const read = definitions.get(resolved.key);
-						if (!read && fixed(resolved.key) === undefined)
-							return fail(
-								`unsupported read of \`${expression.name}\`${shown}: not a module constant`,
-							);
-						const before =
-							resolved.module === module.id
-								? read !== undefined && read.constant.ordinal < constant.ordinal
-								: (evaluation.get(resolved.module!) ?? Infinity) <
-									(evaluation.get(module.id) ?? -1);
-						if (!before)
-							return fail(
-								`\`${constant.name}\` reads \`${expression.name}\`${shown} before it is initialized`,
-							);
-						const fact = factOf(resolved.key);
-						if (fact.kind !== "value") return fact;
-						return decodeConstant(fact.value);
-					}
-					case "unary": {
-						const argument = evaluate(expression.argument);
-						if (isLattice(argument)) return argument;
-						const op = {
-							"-": Op.Neg,
-							"+": Op.ToNumber,
-							"!": Op.Not,
-							"~": Op.BitNot,
-						}[expression.operator];
-						return foldUnary(op, argument);
-					}
-					case "binary": {
-						const left = evaluate(expression.left);
-						if (isLattice(left)) return left;
-						const right = evaluate(expression.right);
-						if (isLattice(right)) return right;
-						return foldBinary(BINARY_OPERATORS[expression.operator]!, left, right);
-					}
-					case "conditional": {
-						const test = evaluate(expression.test);
-						if (isLattice(test)) return test;
-						return evaluate(test ? expression.then : expression.otherwise);
-					}
-				}
+			const read = ({
+				specifier,
+				name,
+			}: ConstantExpression & { kind: "read" }): ConstantLattice | ConstantValue => {
+				const resolved = target(module, specifier, name);
+				const shown = specifier === null ? "" : ` from ${JSON.stringify(specifier)}`;
+				if (resolved.kind === "missing" || resolved.kind === "ambiguous")
+					return fail(`${JSON.stringify(specifier)} has no export \`${name}\``);
+				if (resolved.kind !== "constant")
+					return fail(`unsupported read of function \`${name}\`${shown} as a constant`);
+				const definition = definitions.get(resolved.key);
+				if (!definition && fixed(resolved.key) === undefined)
+					return fail(`unsupported read of \`${name}\`${shown}: not a module constant`);
+				const before =
+					resolved.module === module.id
+						? definition !== undefined && definition.constant.ordinal < constant.ordinal
+						: (evaluation.get(resolved.module!) ?? Infinity) <
+							(evaluation.get(module.id) ?? -1);
+				if (!before)
+					return fail(
+						`\`${constant.name}\` reads \`${name}\`${shown} before it is initialized`,
+					);
+				const fact = factOf(resolved.key);
+				return fact.kind === "value" ? decodeConstant(fact.value) : fact;
 			};
 			const expression = constant.expression;
 			if (expression.kind === "read") {
 				const resolved = target(module, expression.specifier, expression.name);
-				const result = evaluate(expression);
+				const result = read(expression);
 				if (isLattice(result)) return result;
 				const fact = factOf(resolved.key);
 				return {
@@ -770,7 +798,7 @@ function constantProblem(
 					origin: fact.kind === "value" ? fact.origin : node,
 				};
 			}
-			const result = evaluate(expression);
+			const result = evaluateConstant(expression, read);
 			if (isLattice(result)) return result;
 			return { kind: "value", value: encodeConstant(result), origin: node };
 		},
@@ -938,12 +966,41 @@ export function solveProgram(
 		computedImports,
 		importErrors,
 		cyclic,
+		changes: objectChanges(scope, outlines),
 		resolve,
 		constants,
 		dependencies: problem.dependencies,
 		diagnostics,
 		visits: problem.visits(),
 	};
+}
+
+function objectChanges(
+	scope: Pick<ProgramScope, "exportsOf" | "resolve">,
+	outlines: ReadonlyMap<string, ModuleOutline>,
+): ObjectChanges {
+	const changes = new ObjectChanges();
+	for (const { objects } of outlines.values()) {
+		if (objects === undefined) continue;
+		for (const [id, outline] of outlines)
+			changes.set(id, changesImported(scope, outline));
+		break;
+	}
+	return changes;
+}
+
+/**
+ * Tells whether a module that is in no import cycle has run whenever code of one that is in
+ * a cycle does: it evaluates before all of those. With `inOrder` unset a module can wait
+ * for another one or run on demand, which leaves the order open.
+ */
+export function beforeCycles(
+	{ cyclic, evaluation }: Pick<ProgramFacts, "cyclic" | "evaluation">,
+	inOrder: boolean,
+): (moduleId: string) => boolean {
+	let first = inOrder ? Number.POSITIVE_INFINITY : -1;
+	for (const id of cyclic) first = Math.min(first, evaluation.get(id) ?? -1);
+	return (id) => (evaluation.get(id) ?? Number.POSITIVE_INFINITY) < first;
 }
 
 /** The program around the constants a refresh solves again. */
@@ -1389,12 +1446,25 @@ const ANSWERS = {
 		ofField(subject, (name) => callsOf(module, name)?.result?.fields),
 	[Question.hasField]: (module: ModuleCalls, subject: string) =>
 		ofField(subject, (name) => callsOf(module, name)?.result?.fields) !== undefined,
+	[Question.property]: ({ outline }: ModuleCalls, subject: string) => {
+		const end = subject.indexOf("\n");
+		const object = objectNamed(outline, subject.slice(0, end));
+		const value = object?.fields.find(([name]) => name === subject.slice(end + 1))?.[1];
+		return value && [value, object.early, object.frozen];
+	},
+	[Question.changes]: ({ outline }: ModuleCalls, name: string) =>
+		changesOwn(outline).has(name),
+	[Question.changedBy]: () => undefined,
 	[Question.made]: (module: ModuleCalls, subject: string) =>
 		ofField(subject, (name) => callsOf(module, name)?.instance),
 	[Question.hasMade]: (module: ModuleCalls, subject: string) =>
 		ofField(subject, (name) => callsOf(module, name)?.instance) !== undefined,
 };
 type Answers = typeof ANSWERS;
+
+function objectNamed(outline: ModuleOutline, name: string): ConstantObject | undefined {
+	return outline.objects?.find((object) => object.name === name);
+}
 
 function callsOf({ families }: ModuleCalls, name: string): FamilyCalls | undefined {
 	return families.get(name)?.calls;
@@ -1985,6 +2055,16 @@ export interface ModuleReadInput {
 	readonly slot: number;
 }
 
+/** The constants a family reads as properties of the object that a binding holds. */
+export interface ObjectInput {
+	/** Null for a cell of the same module. */
+	readonly specifier: string | null;
+	readonly name: string;
+	/** Whether the object exists whenever the family runs, so that a read can't fail. */
+	readonly made: boolean;
+	readonly fields: ReadonlyArray<readonly [name: string, value: EncodedConstant]>;
+}
+
 interface NamespaceRead {
 	readonly specifier: string;
 	readonly name: string;
@@ -2039,6 +2119,7 @@ export interface FamilyInputs {
 	/** The symbol of its entry that a builtin calls with Numbers, which its row names. */
 	readonly numbers?: string;
 	readonly constants: ReadonlyArray<ConstantInput>;
+	readonly objects?: ReadonlyArray<ObjectInput>;
 	readonly moduleReads?: ReadonlyArray<ModuleReadInput>;
 	readonly hostReads?: ReadonlyArray<{
 		readonly specifier: string;
@@ -2099,6 +2180,10 @@ export interface SolvedProgram {
 	) => Pick<ModuleOutline, "id" | "role" | "commonJS"> | undefined;
 	/** The fact of a module constant, undefined for any other binding. */
 	readonly factOf: (binding: string) => ConstantFact | undefined;
+	/** Whether a module other than its own may change a constant object. */
+	readonly isChanged: (moduleId: string, name: string) => boolean;
+	/** Whether a module in no import cycle has run whenever one that is in a cycle does. */
+	readonly precedesCycles: (moduleId: string) => boolean;
 	/** Whether a module has code for a family, which an omitted initializer doesn't. */
 	readonly hasFamily: (moduleId: string, name: string) => boolean;
 	/** The other names under which threads start a module. */
@@ -2131,6 +2216,10 @@ export function programScope(program: ProgramFacts): InputScope {
 			outlineOf,
 			moduleOf: outlineOf,
 			factOf,
+			isChanged: (id, name) =>
+				// Such an import gives the namespace of any module.
+				program.computedImports || program.changes.includes(id, name),
+			precedesCycles: beforeCycles(program, !usesModuleRecords(program)),
 			hasFamily: (id, name) => {
 				const module = outlineOf(id);
 				const family = module && familyNamed(module, name);
@@ -2171,7 +2260,12 @@ export function familyInputs(
 	const reads = new Map<string, Set<ReadKey>>();
 	const read = (moduleId: string, key: ReadKey) => {
 		// An edit of the module itself asks everything again, but others can change its facts.
-		if (moduleId === outline.id && !key.startsWith(Question.constant)) return;
+		if (
+			moduleId === outline.id &&
+			!key.startsWith(Question.constant) &&
+			!key.startsWith(Question.changes)
+		)
+			return;
 		const keys = reads.get(moduleId);
 		if (keys === undefined) reads.set(moduleId, new Set([key]));
 		else keys.add(key);
@@ -2195,6 +2289,9 @@ export function familyInputs(
 	const imported = importedInputs(outline, summary, scope && { ...scope, read });
 	if (imported === undefined) return undefined;
 
+	const objects = objectInputs(outline, summary, scope && { ...scope, read });
+	if (objects === undefined) return undefined;
+
 	const calls = resolveCalls(
 		scope === undefined || solved === undefined
 			? LOCAL_SCOPE
@@ -2208,6 +2305,7 @@ export function familyInputs(
 		summary.name === MODULE_BODY ? (solved?.aliasesOf?.(outline.id) ?? []) : [];
 	const inputs: FamilyInputs = {
 		...imported,
+		...(objects.length === 0 ? {} : { objects }),
 		...(calls.length === 0 ? {} : { targets: calls }),
 		...(second?.entry!.callback ? { numbers: second.symbol } : {}),
 		...(summary.importMeta && scope?.importMeta
@@ -2710,6 +2808,66 @@ export function moduleInitializers(
 			evaluation.push(familySymbol(id, role, MODULE_BODY));
 	}
 	return [...instantiation, ...evaluation];
+}
+
+/**
+ * The constants among the properties that a family reads by name, or undefined when that
+ * takes something the scope doesn't know yet.
+ */
+function objectInputs(
+	outline: ModuleOutline,
+	{ members = [] }: FamilySummary,
+	scope: (InputScope & Required<Pick<ExportScope, "read">>) | undefined,
+): Array<ObjectInput> | undefined {
+	const inputs: Array<ObjectInput> = [];
+	for (const { specifier, name: imported, fields } of members) {
+		let id = outline.id;
+		let name = imported;
+		if (specifier !== null) {
+			if (scope === undefined) return undefined;
+			const target = scope.resolve(outline.id, specifier);
+			const found = target === undefined ? undefined : resolveExport(scope, target, name);
+			if (found === undefined || found === "ambiguous") continue;
+			if (found.interface.kind !== "state" || !found.interface.object) continue;
+			id = found.module;
+			name = found.name;
+		} else if (objectNamed(outline, name) === undefined) continue;
+		const solved = scope?.solved;
+		if (solved === undefined) return undefined;
+		const owner = id === outline.id ? outline : solved.outlineOf(id)!;
+		const object = objectNamed(owner, name)!;
+		const known: Array<ObjectInput["fields"][number]> = [];
+		for (const field of fields) {
+			scope!.read(id, `${Question.property}${name}\n${field}`);
+			const expression = object.fields.find(([defined]) => defined === field)?.[1];
+			if (expression === undefined) continue;
+			const value = evaluateConstant(expression, (read) => {
+				const { kind, key, module } = readTarget(
+					scope!,
+					owner,
+					read.specifier,
+					read.name,
+				);
+				if (kind !== "constant") return UNKNOWN;
+				scope!.read(module!, constantKey(key.slice(module!.length + 1)));
+				const fact = solved.factOf(key);
+				return fact?.kind === "value" ? decodeConstant(fact.value) : UNKNOWN;
+			});
+			if (!isLattice(value)) known.push([field, encodeConstant(value)]);
+		}
+		if (known.length === 0) continue;
+		if (!object.frozen) {
+			scope!.read(id, changesKey(name));
+			if (changesOwn(owner).has(name) || solved.isChanged(id, name)) continue;
+		}
+		const made =
+			!solved.cyclic.has(id) &&
+			(id === outline.id
+				? object.early
+				: !solved.cyclic.has(outline.id) || solved.precedesCycles(id));
+		inputs.push({ specifier, name: imported, made, fields: known });
+	}
+	return inputs;
 }
 
 /**

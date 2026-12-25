@@ -367,28 +367,8 @@ function rewrite(
 		return index;
 	};
 	const isConstant = (index: number) => state[index] === CONSTANT;
-	const setConstant = (at: number, constant: ConstantValue) => {
-		if (constant === undefined) {
-			graph.op[at] = Op.Undefined;
-			graph.a[at] = 0;
-		} else if (constant === null) {
-			graph.op[at] = Op.Null;
-			graph.a[at] = 0;
-		} else if (typeof constant === "boolean") {
-			graph.op[at] = Op.Boolean;
-			graph.a[at] = constant ? 1 : 0;
-		} else if (typeof constant === "string") {
-			graph.op[at] = Op.String;
-			const name = graph.names.indexOf(constant);
-			graph.a[at] = name >= 0 ? name : graph.names.push(constant) - 1;
-		} else {
-			graph.op[at] = Op.Number;
-			graph.constants.push(constant);
-			graph.a[at] = graph.constants.length - 1;
-		}
-		graph.b[at] = 0;
-		graph.c[at] = 0;
-	};
+	const setConstant = (at: number, constant: ConstantValue) =>
+		makeConstant(graph, at, constant);
 
 	// Known values become constant operations. Folding needs constant operands, whose
 	// conversions have no effect, so nothing has to keep running for one.
@@ -1116,4 +1096,27 @@ function foldString(
 		default:
 			return foldBinary(op, Number(left), Number(right));
 	}
+}
+
+/** Puts a constant in the place of an operation. */
+export function makeConstant(graph: Graph, at: number, constant: ConstantValue): void {
+	if (constant === undefined) {
+		graph.op[at] = Op.Undefined;
+		graph.a[at] = 0;
+	} else if (constant === null) {
+		graph.op[at] = Op.Null;
+		graph.a[at] = 0;
+	} else if (typeof constant === "boolean") {
+		graph.op[at] = Op.Boolean;
+		graph.a[at] = constant ? 1 : 0;
+	} else if (typeof constant === "string") {
+		graph.op[at] = Op.String;
+		const name = graph.names.indexOf(constant);
+		graph.a[at] = name >= 0 ? name : graph.names.push(constant) - 1;
+	} else {
+		graph.op[at] = Op.Number;
+		graph.a[at] = graph.constants.push(constant) - 1;
+	}
+	graph.b[at] = 0;
+	graph.c[at] = 0;
 }

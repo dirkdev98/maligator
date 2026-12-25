@@ -24,16 +24,25 @@ import {
 } from "../compiler/commonjs-exports.ts";
 import { stripCompactTypes } from "../compiler/compact-type-strip.ts";
 import type { TargetOptions } from "../compiler/compile.ts";
+import {
+	changesImported,
+	EVERY_OBJECT,
+	ObjectChanges,
+} from "../compiler/constant-objects.ts";
 import { CompileError } from "../compiler/diagnostics.ts";
 import type { Diagnostic } from "../compiler/diagnostics.ts";
 import { elfSymbol } from "../compiler/elf.ts";
 import { EMBED_REQUEST_PREFIX } from "../compiler/embed-declarations.ts";
 import { EntryContradiction } from "../compiler/entries.ts";
 import {
+	beforeCycles,
 	bindingKey,
 	bindingModule,
 	asksExport,
 	changedAnswers,
+	changedByKey,
+	changedName,
+	changesKey,
 	constantKey,
 	constantReads,
 	exportShape,
@@ -49,6 +58,7 @@ import {
 	refreshConstants,
 	sameDefinition,
 	solveProgram,
+	usesModuleRecords,
 } from "../compiler/facts.ts";
 import type {
 	FamilyInputs,
@@ -531,6 +541,10 @@ interface ProgramTraits {
 	readonly namespaces?: true;
 	/** Modules evaluate through their records, so the entry's launcher reads the whole graph. */
 	readonly records?: true;
+	/** Some module can import any other one by a name it computes. */
+	readonly computedImports?: true;
+	/** Some module evaluates others on demand. */
+	readonly dynamic?: true;
 }
 
 /** The parts of a head whose size doesn't follow the program's. */
@@ -583,7 +597,7 @@ interface HeadGraph {
 	readonly index: HeadIndex;
 }
 
-const HEAD_SCHEMA = 21;
+const HEAD_SCHEMA = 22;
 
 /**
  * The graph of a head as a build that discovered it stored it, in a blob named by its
@@ -1739,6 +1753,8 @@ class BuildRun {
 	 * cold build runs only when some module defines or reads constants.
 	 */
 	#constants: Constants | undefined;
+	/** In a build on the head's graph: what the modules it reached may change of others. */
+	readonly #objectChanges = new Map<string, ObjectChanges>();
 	/** Modules whose resolution waits for the program's facts. */
 	readonly #deferred = new Set<Node>();
 	/** Why a module of the previous head's graph can't be resolved on it, which takes rediscovery. */
@@ -1762,6 +1778,8 @@ class BuildRun {
 	#base: ProductHead | undefined;
 	#program: ProgramFacts | undefined;
 	#cyclic = new Set<string>();
+	/** See `#precedesCycles`. */
+	#beforeCycles: ((moduleId: string) => boolean) | undefined;
 	/**
 	 * Set once an incremental build confirmed that no module's imports changed: the
 	 * graph is then the previous head's, whose modules are in link order already.
@@ -2044,6 +2062,8 @@ class BuildRun {
 			this.#refreshConstants(previous, edited, relinked),
 		);
 		if (changedFacts === undefined) return await this.#rediscover();
+		const changedObjects = this.#refreshObjects(previous, edited, relinked);
+		if (changedObjects === undefined) return await this.#rediscover();
 		// A namespace object holds the value of an exported constant, which no reader
 		// index lists.
 		if (previous.traits.namespaces || previous.workers !== undefined)
@@ -2073,6 +2093,10 @@ class BuildRun {
 		}
 		for (const binding of changedFacts) {
 			for (const { id } of changes.solved(binding))
+				if (!reopen.has(id)) reopen.set(id, false);
+		}
+		for (const { module, name } of changedObjects) {
+			for (const { id } of changes.objectChanged(module, name))
 				if (!reopen.has(id)) reopen.set(id, false);
 		}
 		for (const node of edited) reopen.delete(node.id);
@@ -2226,6 +2250,89 @@ class BuildRun {
 		return changed;
 	}
 
+	/**
+	 * Works out again what the `edited` modules, and those whose imports may resolve to
+	 * other bindings, change of the constant objects of others. Returns the objects that
+	 * the program now may change and didn't before, or the other way round, or undefined
+	 * when a module it has to open has no record.
+	 */
+	#refreshObjects(
+		previous: ProductHead,
+		edited: ReadonlyArray<Node>,
+		relinked: ReadonlySet<string>,
+	): Array<{ readonly module: string; readonly name: string }> | undefined {
+		const reached = new Map(edited.map((node) => [node.id, node.outline!]));
+		for (const id of relinked) {
+			if (reached.has(id)) continue;
+			const outline = this.#outlineOf(id);
+			if (outline === undefined) {
+				this.#c.trace.details.rediscoverBecause = `the record of ${id} is missing`;
+				return undefined;
+			}
+			reached.set(id, outline);
+		}
+		const touched = new Map<string, Set<string>>();
+		const touch = (module: string, name: string) => {
+			const names = touched.get(module) ?? new Set();
+			touched.set(module, names.add(name));
+		};
+		for (const [id, outline] of reached) {
+			const changed = changesImported(this.#exportScope(), outline);
+			const changes = new ObjectChanges();
+			changes.set(id, changed);
+			this.#objectChanges.set(id, changes);
+			const before = new Set<string>();
+			for (const [module, keys] of Object.entries(headEntry(previous, id)!.reads))
+				for (const key of keys) {
+					const name = changedName(key);
+					if (name === undefined) continue;
+					before.add(bindingKey(module, name));
+					if (!changed.get(module)?.has(name)) touch(module, name);
+				}
+			for (const [module, names] of changed)
+				for (const name of names)
+					if (!before.has(bindingKey(module, name))) touch(module, name);
+		}
+		const answers: Array<{ module: string; name: string }> = [];
+		for (const [module, touchedNames] of touched) {
+			const names = touchedNames.has(EVERY_OBJECT)
+				? this.#exportsOf(module)!.flatMap(({ interface: entry }) =>
+						entry.kind === "state" && entry.object ? [entry.local] : [],
+					)
+				: touchedNames;
+			for (const name of names)
+				if (
+					this.#headChanges(previous, module, name, () => true) !==
+					this.#changesObject(module, name)
+				)
+					answers.push({ module, name });
+		}
+		return answers;
+	}
+
+	/** Whether another module may change a constant object, in a build on the head's graph. */
+	#changesObject(module: string, name: string): boolean {
+		const base = this.#base!;
+		if (base.traits.computedImports) return true;
+		for (const changes of this.#objectChanges.values())
+			if (changes.includes(module, name)) return true;
+		return this.#headChanges(base, module, name, (id) => !this.#objectChanges.has(id));
+	}
+
+	/** Whether one of the modules of a head that `counts` accepts may change an object. */
+	#headChanges(
+		{ modules, index }: ProductHead,
+		module: string,
+		name: string,
+		counts: (id: string) => boolean,
+	): boolean {
+		const keys = [changedByKey(name), changedByKey(EVERY_OBJECT)];
+		return (own(index.readers, module) ?? []).some((position) => {
+			const { id, reads } = modules[position]!;
+			return counts(id) && own(reads, module)!.some((key) => keys.includes(key));
+		});
+	}
+
 	/** The previous head's entry for a module that has no node in this build. */
 	#baseModule(id: string): HeadModule | undefined {
 		return this.#base && headEntry(this.#base, id);
@@ -2308,8 +2415,10 @@ class BuildRun {
 		this.#startsWorkers = false;
 		this.#waiters.clear();
 		this.#constants = undefined;
+		this.#objectChanges.clear();
 		this.#program = undefined;
 		this.#cyclic = new Set();
+		this.#beforeCycles = undefined;
 		this.#deferred.clear();
 		this.#unresolved.clear();
 		this.#importErrors.clear();
@@ -3306,6 +3415,13 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 					node.outline,
 				),
 			);
+			if (options.persistence !== "off") {
+				const read = (id: string, key: ReadKey) => {
+					if (id !== node.id) ask(id, key, LINKS);
+				};
+				for (const [id, names] of changesImported({ ...scope, read }, node.outline))
+					for (const name of names) ask(id, changedByKey(name), LINKS);
+			}
 		}
 		// These rest on the module alone.
 		if (kept === undefined)
@@ -3712,6 +3828,11 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 				outlineOf: (id) => this.#outlineOf(id),
 				moduleOf: (id) => this.#nodes.get(id) ?? this.#baseModule(id),
 				factOf: (binding) => this.#constants!.get(binding)?.fact,
+				isChanged: (id, name) =>
+					program === undefined
+						? this.#changesObject(id, name)
+						: program.computedImports || program.changes.includes(id, name),
+				precedesCycles: (id) => this.#precedesCycles(id),
 				hasFamily: (id, name) => {
 					const current = this.#nodes.get(id)?.outline;
 					return current
@@ -3729,6 +3850,26 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 						: { program },
 			},
 		};
+	}
+
+	/** Whether a module in no import cycle has run whenever one that is in a cycle does. */
+	#precedesCycles(id: string): boolean {
+		if (this.#beforeCycles === undefined) {
+			const program = this.#program;
+			this.#beforeCycles =
+				program === undefined
+					? beforeCycles(
+							{
+								cyclic: this.#cyclic,
+								evaluation: new Map(
+									startupOrder(this.#base!).map((module, at) => [module, at]),
+								),
+							},
+							!this.#base!.traits.records && !this.#base!.traits.dynamic,
+						)
+					: beforeCycles(program, !usesModuleRecords(program));
+		}
+		return this.#beforeCycles(id);
 	}
 
 	/**
@@ -5723,6 +5864,7 @@ function traitsOf({
 	imports,
 	exports,
 	constants: _constants,
+	objects: _objects,
 	families: _families,
 	importMetaSpecifiers: _queries,
 	lockedWrites: _writes,
@@ -5783,6 +5925,12 @@ function programTraits(modules: ReadonlyArray<HeadModule>): ProgramTraits {
 		...(namespaces ? { namespaces } : {}),
 		...(launched.some((module) => needsModuleRecords(scope, module))
 			? { records: true }
+			: {}),
+		...(launched.some(({ computedImports }) => computedImports)
+			? { computedImports: true }
+			: {}),
+		...(modules.some(({ imports }) => imports.some((record) => record.dynamic))
+			? { dynamic: true }
 			: {}),
 	};
 }
@@ -6435,6 +6583,15 @@ class ChangedAnswers {
 		if (facts === undefined) this.#facts.set(id, new Set([fact]));
 		else facts.add(fact);
 		return this.#readersOf(id, (key) => key === fact);
+	}
+
+	/** Takes in that the program may change a constant object now, or no longer can. */
+	objectChanged(id: string, name: string) {
+		const question = changesKey(name);
+		const facts = this.#facts.get(id);
+		if (facts === undefined) this.#facts.set(id, new Set([question]));
+		else facts.add(question);
+		return this.#readersOf(id, (key) => key === question);
 	}
 
 	/** The askers of anything that changed. */

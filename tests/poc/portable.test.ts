@@ -18,6 +18,7 @@ import { Op } from "../../src/compiler/ir.ts";
 import { runtime } from "../../src/compiler/runtime-operations.ts";
 import { prepareRunner, runnerForImage } from "../../src/runtime-pack/runner.ts";
 import { analyzeProgram } from "../compiler/program.ts";
+import { INTEGER_SWITCHES } from "./integer-switches.ts";
 import { buildsNative, preparedPack } from "./support.ts";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
@@ -217,6 +218,7 @@ describe.skipIf(!buildsNative)("portable two-function image", () => {
 	test.each([
 		["closures, methods, accessors and per-iteration loop closures", CLOSURES],
 		["tests of what a value is", KINDS],
+		["switches over integers", INTEGER_SWITCHES],
 	])("%s in an image run as Node does", (_, program) => {
 		const space = workspace();
 		const main = path.join(space.source, "main.js");

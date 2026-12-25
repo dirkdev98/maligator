@@ -16,6 +16,9 @@ export const Type = {
 
 export const ANY = 0xff;
 
+/** What `Int32Of` gives for a value that is no int32, besides for this one itself. */
+export const NO_INT32 = -(2 ** 31);
+
 export const NULLISH = Type.undefined | Type.null;
 
 /** Types whose conversions neither run code nor throw: no BigInt, Symbol or object. */

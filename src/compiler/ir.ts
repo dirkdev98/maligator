@@ -260,6 +260,11 @@ export const Op = {
 	 * of a built-in function that the program can't replace, so nothing reads it.
 	 */
 	BuiltinCall: 89,
+	/**
+	 * a: operand. The int32 that the operand is strictly equal to, or `NO_INT32`. Nothing
+	 * is converted, so a string of digits has none.
+	 */
+	Int32Of: 90,
 } as const;
 
 /** How a `Global` treats a name the global object lacks. */
@@ -301,7 +306,7 @@ export const BINARY_OPERATORS: Readonly<Record<string, OpCode>> = {
 };
 
 /** The highest operation code. */
-export const LAST_OP = Op.BuiltinCall;
+export const LAST_OP = Op.Int32Of;
 
 export const Suspension = {
 	await: 0,
@@ -588,6 +593,7 @@ export function mayThrow(op: number): boolean {
 		case Op.IsCallee:
 		case Op.TypeofIs:
 		case Op.ModuleInitialize:
+		case Op.Int32Of:
 			return false;
 		default:
 			return !isTerminator(op);
@@ -707,6 +713,11 @@ export function isSettledCell(cell: number): boolean {
 	return ((cell < 0 ? ~cell : cell) & SETTLED_CELL) !== 0;
 }
 
+/** A settled cell that throws while it is empty, so its value is what its declaration gives. */
+export function isDeclaredCell(cell: number): boolean {
+	return cell >= 0 && isSettledCell(cell);
+}
+
 export function cellSlot(cell: number): number {
 	return (cell < 0 ? ~cell : cell) & ~SETTLED_CELL;
 }
@@ -785,6 +796,7 @@ export const OPERAND_SHAPE = (() => {
 		Op.Await,
 		Op.Restore,
 		Op.TypeofIs,
+		Op.Int32Of,
 	])
 		shape[op] = A;
 	shape[Op.Closure] = shape[Op.IsCallee] = B;
