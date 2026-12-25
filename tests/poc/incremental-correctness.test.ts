@@ -78,6 +78,37 @@ describe.skipIf(!buildsNative)("incremental correctness across CLI restarts", ()
 		return requireBuild(step, build(project, pack, args));
 	}
 
+	test("the warnings of a build are about the source it compiled", () => {
+		const project = sourceProject({
+			"lib.js": "export const read = () => 1;\n",
+			"main.js": 'import { read } from "./lib.js";\nconsole.log(read());\n',
+		});
+		const warnings = (step: string, lib?: string) => {
+			if (lib !== undefined) edit(project, "lib.js", lib);
+			const { lockedWrites, unlinkedLocales } = rebuild(project, step).details;
+			return { lockedWrites, unlinkedLocales };
+		};
+		const both = `export const read = () => {
+	Math.random = () => 4;
+	return new Intl.NumberFormat("nl").format(1.5);
+};
+`;
+		const write = { file: "lib.js", column: 2, target: "Math.random" };
+		const none = { lockedWrites: undefined, unlinkedLocales: undefined };
+
+		expect(warnings("nothing to say")).toEqual(none);
+		const added = { lockedWrites: [{ ...write, line: 2 }], unlinkedLocales: ["nl"] };
+		expect(warnings("both added", both)).toEqual(added);
+		expect(warnings("no edit").lockedWrites).toEqual(added.lockedWrites);
+		expect(warnings("both moved", `\n\n${both}`)).toEqual({
+			lockedWrites: [{ ...write, line: 4 }],
+			unlinkedLocales: ["nl"],
+		});
+		expect(
+			warnings("both gone", both.replace("nl", "en").replace("Math", "({})")),
+		).toEqual(none);
+	});
+
 	/** A call keeps a function from being copied into its callers. */
 	const kept = "function mark() {}\n";
 

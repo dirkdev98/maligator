@@ -1,4 +1,5 @@
 import type { Origin } from "./calls.ts";
+import { LOCKED_MEMBERS } from "./locked-members.generated.ts";
 
 /**
  * Every value something can hold: an `Origin` that starts with a letter of `Root` or of
@@ -15,7 +16,10 @@ export const Known = {
 	symbol: "@",
 	/** Any other primitive. */
 	primitive: "0",
-	/** A built-in, by its path from the global object. */
+	/**
+	 * What a path from the global object leads to. Its first name alone stands for whatever
+	 * the global object holds then. Only `isOriginal` tells that it is a built-in.
+	 */
 	builtin: "#",
 	/** The global object. */
 	global: "g",
@@ -29,3 +33,22 @@ export const Known = {
 } as const;
 
 export const UNKNOWN: Found = [Known.unknown];
+
+const ORIGINALS: ReadonlySet<string> = new Set(
+	[...LOCKED_MEMBERS].flatMap(([name, members]) => [
+		name,
+		...members.split(" ").map((member) => `${name}.${member}`),
+	]),
+);
+
+/**
+ * Whether a path from the global object leads to a built-in that no program can replace
+ * while those are locked, or to nothing. A program can add members to a locked built-in,
+ * but not to its prototype.
+ */
+export function isOriginal(path: string): boolean {
+	if (ORIGINALS.has(path)) return true;
+	const end = path.lastIndexOf(".");
+	const owner = path.slice(0, end);
+	return end > 0 && owner.endsWith(".prototype") && ORIGINALS.has(owner);
+}

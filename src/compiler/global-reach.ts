@@ -4,7 +4,7 @@ import { decodeConstant, resolveExport } from "./facts.ts";
 import type { ExportScope } from "./facts.ts";
 import { localeMethods } from "./locale-methods.ts";
 import { GLOBAL_OBJECT } from "./member-installers.ts";
-import { Known, UNKNOWN } from "./origins.ts";
+import { isOriginal, Known, UNKNOWN } from "./origins.ts";
 import type { Found } from "./origins.ts";
 import type { ModuleOutline } from "./source.ts";
 import {
@@ -16,7 +16,9 @@ import {
 	keyName,
 	LEAKING_MEMBERS,
 	namesGlobalObject,
+	readsReceiver,
 	RETURNED,
+	setsCaller,
 	SYMBOL_NAME,
 	WHOLE,
 } from "./value-flow.ts";
@@ -134,15 +136,16 @@ class Reach {
 	readonly #flows = new Map<string, ReadonlyArray<ValueFlow>>();
 	readonly #arrived = new Set<string>();
 	readonly #callers = new Map<string, Callers | undefined>();
-	/** Per object: what the program stores under each name, and the methods it calls on it. */
+	/** Per object: what the program stores under each name, and what gets hold of that. */
 	readonly #stored = {
 		global: new Map<string, Array<Resolved>>(),
 		intl: new Map<string, Array<Resolved>>(),
 	};
-	readonly #called = {
-		global: new Map<string, ReachedBy>(),
-		intl: new Map<string, ReachedBy>(),
+	readonly #awaited = {
+		global: new Map<string, Map<string, (target: Resolved) => void>>(),
+		intl: new Map<string, Map<string, (target: Resolved) => void>>(),
 	};
+	readonly #exportUses = new Map<string, ReadonlyArray<Seen> | undefined>();
 	#depth = 0;
 	/** Why the last search for readers gave up, for whoever asks what forced an answer. */
 	#gaveUp = "";
@@ -218,7 +221,9 @@ class Reach {
 				return;
 			}
 			case "(":
-				return this.#call(object, use[1], by);
+				return this.#await(object, use[1], `this ${object}`, (target) =>
+					this.#receive(object, target, by),
+				);
 			case "[": {
 				const keys = this.#resolve(module, use[1]);
 				if (keys === undefined) return this.#lose(object, by, "a computed name");
@@ -227,14 +232,17 @@ class Reach {
 					if (name === undefined && origin !== Known.primitive)
 						return this.#lose(object, by, "a computed name");
 					if (name === undefined || name === SYMBOL_NAME) continue;
-					if (object === "global" && namesGlobalObject(name))
-						this.#lose(object, by, `\`${name}\` by a computed name`);
+					const why = `\`${name}\` by a computed name`;
+					if (readsReceiver(name) || (object === "global" && namesGlobalObject(name)))
+						this.#lose(object, by, why);
+					if (object === "global" && name === "Intl") this.#lose("intl", by, why);
 					this.#read(object, name, by);
 				}
 				return;
 			}
 			case "call":
-				return;
+				// Only a `call` that the program gave the object can run.
+				return this.#use(object, module, ["(", "call"], by);
 			case "argument": {
 				const [, index, callee, args, hasResult] = use;
 				const argument = `argument ${index + 1}`;
@@ -266,6 +274,10 @@ class Reach {
 			case "this":
 				for (const target of this.#resolve(module, use[1]) ?? [unknownIn(module)])
 					this.#receive(object, target, by);
+				return;
+			case "through":
+				for (const target of this.#resolve(module, use[1]) ?? [unknownIn(module)])
+					this.#through(object, target, by);
 				return;
 			case ">":
 				return this.#move(object, module, use[1], by);
@@ -342,31 +354,69 @@ class Reach {
 					},
 				);
 			});
-		} else if (origin.startsWith(Known.builtin) && !origin.includes(".prototype.")) {
-			// Built-in functions ignore `this`, unless the program put its own in their place.
+			return;
+		}
+		// Built-in functions ignore `this`, but the program can put its own in their place.
+		if (origin.startsWith(Known.builtin)) {
 			const name = origin.slice(1);
-			if (!name.includes(".")) this.#call("global", name, by);
-		} else this.#lose(object, by, `\`this\` of ${described(origin)}`);
+			if (!name.includes("."))
+				return this.#await("global", name, `this ${object}`, (stored) =>
+					this.#receive(object, stored, by),
+				);
+			if (isOriginal(name) && !name.includes(".prototype.")) return;
+		}
+		this.#lose(object, by, `\`this\` of ${described(origin)}`);
+	}
+
+	/** `call`, `apply` or `bind` of a value gets the object, which the inherited ones pass on. */
+	#through(object: ObjectKind, target: Resolved, by: ReachedBy): void {
+		const { origin } = target;
+		if (origin.startsWith(Known.builtin) && !origin.includes("."))
+			this.#await("global", origin.slice(1), `through ${object}`, (stored) =>
+				this.#through(object, stored, by),
+			);
+		else if (!this.#inheritsCaller(target))
+			this.#lose(object, by, `a \`call\` of ${described(origin)}`);
+	}
+
+	/** Whether `call`, `apply` and `bind` of a value are those that every function inherits. */
+	#inheritsCaller({ module, origin }: Resolved): boolean {
+		if (origin.startsWith(Known.builtin)) return isOriginal(origin.slice(1));
+		// A record can have a method of its own under those names.
+		if (!origin.startsWith(Root.function))
+			return origin !== Known.record && isPrimitive(origin);
+		const described = this.#functionOf(module, origin.slice(1));
+		if (described === undefined || described.ownCaller) return false;
+		return !this.#readsOf(module, origin).some(
+			({ uses }) =>
+				uses !== 0 && uses.some((use) => use[0] === "=" && setsCaller(use[1])),
+		);
 	}
 
 	#store(object: ObjectKind, name: string, target: Resolved): void {
 		const { origin } = target;
-		if (isPrimitive(origin)) return;
+		if (isPrimitive(origin) && origin !== Known.record) return;
 		const stored = this.#stored[object];
 		const known = stored.get(name);
 		if (known === undefined) stored.set(name, [target]);
 		else known.push(target);
-		for (const [called, by] of this.#called[object])
-			if (mayMatch(called, name)) this.#receive(object, target, by);
+		for (const [awaited, takers] of [...this.#awaited[object]])
+			if (mayMatch(awaited, name)) for (const take of [...takers.values()]) take(target);
 	}
 
-	#call(object: ObjectKind, name: string, by: ReachedBy): void {
-		const called = this.#called[object];
-		if (called.has(name)) return;
-		called.set(name, by);
+	/** Hands everything the program stores under a name of an object to `take`, once per `purpose`. */
+	#await(
+		object: ObjectKind,
+		name: string,
+		purpose: string,
+		take: (target: Resolved) => void,
+	): void {
+		const awaited = this.#awaited[object];
+		const takers = awaited.get(name) ?? new Map<string, typeof take>();
+		if (takers.has(purpose)) return;
+		awaited.set(name, takers.set(purpose, take));
 		for (const [stored, targets] of [...this.#stored[object]])
-			if (mayMatch(name, stored))
-				for (const target of [...targets]) this.#receive(object, target, by);
+			if (mayMatch(name, stored)) for (const target of [...targets]) take(target);
 	}
 
 	#flowsOf(module: string): ReadonlyArray<ValueFlow> {
@@ -461,11 +511,16 @@ class Reach {
 					}
 					// A CommonJS module hands out its exports object, not these bindings.
 					if (isRequired && this.#isCommonJS(offered)) continue;
+					let everywhere: ReadonlyArray<Seen> | undefined;
 					for (const name of this.#namesOf(offered)) {
 						const found = this.#exported(offered, name);
 						if (found && (found.module !== module || found.origin !== place)) continue;
-						const members = this.#memberUses({ module: importer, uses }, name);
-						if (members === undefined) return undefined;
+						everywhere ??= this.#followed([{ module: importer, uses }], (method) => {
+							const target = this.#exported(offered, method);
+							return target === undefined ? [] : [target];
+						});
+						if (everywhere === undefined) return undefined;
+						const members = memberUses(everywhere, name);
 						if (found === undefined && members.length > 0)
 							return this.#giveUp(`imported by ${importer}`);
 						readers.push(...members);
@@ -480,13 +535,18 @@ class Reach {
 		if (this.#loadsAny) return this.#giveUp(LOADED_BY_NAME);
 		for (const importer of this.#scope.importersOf(module))
 			if (this.#computesRequires(importer)) return this.#giveUp(LOADED_BY_NAME);
-		const readers: Array<Seen> = [];
-		for (const object of this.#exportObjects(module)) {
-			const members = this.#memberUses(object, name);
-			if (members === undefined) return undefined;
-			readers.push(...members);
-		}
-		return readers;
+		if (name === WHOLE) return [...this.#exportObjects(module)];
+		const uses = this.#usesOfExports(module);
+		return uses && memberUses(uses, name);
+	}
+
+	/** What is done with the exports object of a CommonJS module, wherever it goes. */
+	#usesOfExports(module: string): ReadonlyArray<Seen> | undefined {
+		if (this.#exportUses.has(module)) return this.#exportUses.get(module);
+		this.#exportUses.set(module, undefined);
+		const uses = this.#followed(this.#exportObjects(module));
+		this.#exportUses.set(module, uses);
+		return uses;
 	}
 
 	/**
@@ -542,35 +602,72 @@ class Reach {
 					}
 	}
 
-	/** What a use of an object with known members does with one of them. */
-	#memberUses({ module, uses }: Seen, name: string): ReadonlyArray<Seen> | undefined {
-		if (name === WHOLE) return [{ module, uses }];
-		const lost = () => this.#giveUp(`whose module leaks in ${module}`);
-		if (uses === 0) return lost();
-		const members: Array<Seen> = [];
-		for (const use of uses)
-			switch (use[0]) {
-				case ".":
-					if (use[1] === name) members.push({ module, uses: use[2] });
-					break;
-				case ">": {
-					const readers = this.#readersOf(module, use[1]);
-					if (readers === undefined) return undefined;
-					for (const reader of readers) {
-						const further = this.#memberUses(reader, name);
-						if (further === undefined) return undefined;
-						members.push(...further);
-					}
-					break;
+	/**
+	 * Every use of an object with known members, also where it moves and in its methods, which
+	 * get it as `this`. `methodsOf` finds those, unless the uses themselves store them.
+	 */
+	#followed(
+		references: Iterable<Seen>,
+		methodsOf?: (name: string) => ReadonlyArray<Resolved>,
+	): ReadonlyArray<Seen> | undefined {
+		const found = [...references];
+		const passed = new Set<string>();
+		const once = (key: string) => !passed.has(key) && passed.add(key);
+		const stored = new Map<string, Array<Resolved>>();
+		const called = new Set<string>();
+		/** Goes on in the methods, and tells whether it could. */
+		const receives = (methods: ReadonlyArray<Resolved>): boolean => {
+			for (const { module, origin } of methods) {
+				if (!once(`method\t${module}\t${origin}`)) continue;
+				for (const target of this.#resolve(module, [origin]) ?? [unknownIn(module)]) {
+					if (isPrimitive(target.origin)) continue;
+					if (target.origin.startsWith(Known.builtin))
+						if (isOriginal(target.origin.slice(1))) continue;
+						else return false;
+					if (!target.origin.startsWith(Root.function)) return false;
+					const described = this.#functionOf(target.module, target.origin.slice(1));
+					if (described === undefined) return false;
+					if (described.receiver !== undefined)
+						found.push({ module: target.module, uses: described.receiver });
 				}
-				case "(":
-				case "=":
-				case "call":
-					break;
-				default:
-					return lost();
 			}
-		return members;
+			return true;
+		};
+		for (const { module, uses } of found) {
+			const lost = () => this.#giveUp(`whose module leaks in ${module}`);
+			if (uses === 0) return lost();
+			for (const use of uses)
+				switch (use[0]) {
+					case ".":
+					case "call":
+						break;
+					case "=": {
+						const [, name, value] = use;
+						const targets = value.map((origin) => ({ module, origin }));
+						const known = stored.get(name);
+						if (known === undefined) stored.set(name, targets);
+						else known.push(...targets);
+						if (called.has(name) && !receives(targets)) return lost();
+						break;
+					}
+					case "(":
+						if (called.has(use[1])) break;
+						called.add(use[1]);
+						if (use[1] === ANY_METHOD) return lost();
+						if (!receives(methodsOf?.(use[1]) ?? stored.get(use[1]) ?? [])) return lost();
+						break;
+					case ">": {
+						if (!once(`place\t${module}\t${use[1]}`)) break;
+						const readers = this.#readersOf(module, use[1]);
+						if (readers === undefined) return undefined;
+						found.push(...readers);
+						break;
+					}
+					default:
+						return lost();
+				}
+		}
+		return found;
 	}
 
 	/** Every call of a function, and what becomes of their results. */
@@ -610,6 +707,10 @@ class Reach {
 						queue.push(...further);
 						break;
 					}
+					case "through":
+						for (const target of this.#resolve(user, use[1]) ?? [unknownIn(user)])
+							if (!this.#inheritsCaller(target)) return lost(user);
+						break;
 					case "argument":
 						for (const { module: target, origin } of this.#resolve(user, use[2]) ?? [
 							unknownIn(user),
@@ -770,21 +871,15 @@ class Reach {
 		this.#depth++;
 		try {
 			const stored: Array<Resolved> = [];
-			for (const { module: user, uses } of this.#exportObjects(module)) {
-				if (uses === 0) return undefined;
-				for (const use of uses)
-					if (use[0] === "=") {
-						if (use[1] === WHOLE || use[1] === ANY_METHOD) return undefined;
-						if (use[1] === name)
-							stored.push(...use[2].map((origin) => ({ module: user, origin })));
-					} else if (
-						use[0] === "!" ||
-						use[0] === "argument" ||
-						use[0] === "[" ||
-						use[0] === ">"
-					)
-						return undefined;
-			}
+			const known = this.#usesOfExports(module);
+			if (known === undefined) return undefined;
+			for (const { module: user, uses } of known)
+				for (const use of uses || []) {
+					if (use[0] !== "=") continue;
+					if (use[1] === WHOLE || use[1] === ANY_METHOD) return undefined;
+					if (use[1] === name)
+						stored.push(...use[2].map((origin) => ({ module: user, origin })));
+				}
 			return stored.length === 0 ? undefined : stored;
 		} finally {
 			this.#depth--;
@@ -800,6 +895,15 @@ function bindingPlace(
 	if (entry.kind !== "function") return undefined;
 	const family = outline?.families.find(({ symbol }) => symbol === entry.symbol);
 	return family && Root.function + family.name;
+}
+
+/** What `uses`, which name every member, do with one of them. */
+function memberUses(uses: ReadonlyArray<Seen>, name: string): ReadonlyArray<Seen> {
+	return uses.flatMap(({ module, uses: known }) =>
+		(known || []).flatMap((use) =>
+			use[0] === "." && use[1] === name ? [{ module, uses: use[2] }] : [],
+		),
+	);
 }
 
 function isAt(value: unknown): value is At {

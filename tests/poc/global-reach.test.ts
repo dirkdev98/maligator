@@ -279,6 +279,196 @@ ${print("typeof globalThis.pick")}`,
 		expect(run(target, UNNAMED)).toBe("function");
 	});
 
+	const found = (expression: string) => print(`typeof ${expression}`);
+	const NAME = "process.argv[2]";
+	const required = (library: string, main: string): Files => ({
+		"library.cjs": library,
+		"user.cjs": `const library = require("./library.cjs");\n${main}`,
+		"main.js": `import "./user.cjs";\n`,
+	});
+	test.each<[string, Files]>([
+		[
+			"`this` of a method that the program keeps under a global name",
+			{
+				"main.js": `globalThis.tools = { pick(key) { return this[key]; } };\n${found(`tools.pick.call(globalThis, ${NAME})`)}`,
+			},
+		],
+		[
+			"`this` of a function that the program added to a built-in",
+			{
+				"main.js": `Reflect.pick = function (key) { return this[key]; };\n${found(`Reflect.pick.call(globalThis, ${NAME})`)}`,
+			},
+		],
+		[
+			"a method that the program copied from another global",
+			{
+				"main.js": `globalThis.first = function (key) { return this[key]; };\nglobalThis.second = first;\n${found(`globalThis.second(${NAME})`)}`,
+			},
+		],
+		[
+			"its own method under an inherited name",
+			{
+				"main.js": `globalThis.hasOwnProperty = function () { return this[${NAME}]; };\n${found(`globalThis.hasOwnProperty("x")`)}`,
+			},
+		],
+		[
+			"its own method `call`",
+			{
+				"main.js": `globalThis.call = function () { return this[${NAME}]; };\n${found("globalThis.call()")}`,
+			},
+		],
+		[
+			"a static method `call` of a class",
+			{
+				"main.js": `class Reader { static call(root, key) { return root[key]; } }\n${found(`Reader.call(globalThis, ${NAME})`)}`,
+			},
+		],
+		[
+			"a method `call` of an object of another module",
+			{
+				"hook.js": "export const hook = { call(root, key) { return root[key]; } };\n",
+				"main.js": `import { hook } from "./hook.js";\n${found(`hook.call(globalThis, ${NAME})`)}`,
+			},
+		],
+		[
+			"a method `call` that another declaration gives a function",
+			{
+				"hook.js": "export function hook() {}\nhook.call = (root, key) => root[key];\n",
+				"main.js": `import { hook } from "./hook.js";\n${found(`hook.call(globalThis, ${NAME})`)}`,
+			},
+		],
+		[
+			"a class that tests its instances",
+			{
+				"main.js": `let result;\nclass Test { static [Symbol.hasInstance](root) { result = root[${NAME}]; } }\nglobalThis instanceof Test;\n${found("result")}`,
+			},
+		],
+		[
+			"a prototype given by a constant key",
+			{
+				"key.js": `export const KEY = "__proto__";\n`,
+				"main.js": `import { KEY } from "./key.js";\nglobalThis[KEY] = { pick(key) { return this[key]; } };\n${found(`globalThis.pick(${NAME})`)}`,
+			},
+		],
+		[
+			"`valueOf` by a constant key",
+			{
+				"key.js": `export const KEY = "valueOf";\n`,
+				"main.js": `import { KEY } from "./key.js";\n${found(`globalThis[KEY]()[${NAME}]`)}`,
+			},
+		],
+		[
+			"`valueOf` that is called later",
+			{
+				"main.js": `const { valueOf } = globalThis;\n${found(`valueOf.call(globalThis)[${NAME}]`)}`,
+			},
+		],
+		[
+			"a key from an array that a callback changes",
+			{
+				"main.js": `const keys = ["atob", "btoa"];\nlet result;\nkeys.forEach((key, index, all) => {\n\tall[1] = ${NAME};\n\tresult = globalThis[key];\n});\n${found("result")}`,
+			},
+		],
+		[
+			"an accessor that a descriptor gets later",
+			{
+				"define.js": "export const define = Object.defineProperty;\n",
+				"main.js": `import { define } from "./define.js";\nconst descriptor = { configurable: true };\ndescriptor.get = function () { return this[${NAME}]; };\ndefine(globalThis, "pick", descriptor);\n${found("globalThis.pick")}`,
+			},
+		],
+		[
+			"a method that an accessor gives",
+			{
+				"main.js": `Object.defineProperty(globalThis, "pick", {\n\tget: () => function (key) { return this[key]; },\n});\n${found(`globalThis.pick(${NAME})`)}`,
+			},
+		],
+		[
+			"a method of a CommonJS module that reads its exports",
+			required(
+				"exports.root = globalThis;\nexports.get = function () { return this.root; };\n",
+				found(`library.get()[${NAME}]`),
+			),
+		],
+		[
+			"a method of a namespace that reads its exports",
+			{
+				"library.js":
+					"export const root = globalThis;\nexport function get() { return this.root; }\n",
+				"main.js": `import * as library from "./library.js";\n${found(`library.get()[${NAME}]`)}`,
+			},
+		],
+		[
+			"an exported key that a method changes",
+			required(
+				`exports.KEY = "atob";\nexports.set = function (key) { this.KEY = key; };\n`,
+				`library.set(${NAME});\n${found("globalThis[library.KEY]")}`,
+			),
+		],
+		[
+			"an exported key that an accessor gives",
+			required(
+				`Object.defineProperty(exports, "KEY", { get: () => ${NAME} });\n`,
+				found("globalThis[library.KEY]"),
+			),
+		],
+		[
+			"an exported key that another module changes through `this`",
+			{
+				...required(
+					`exports.KEY = "atob";\nrequire("./set.cjs").set.call(exports);\n`,
+					found("globalThis[library.KEY]"),
+				),
+				"set.cjs": `exports.set = function () { this.KEY = ${NAME}; };\n`,
+			},
+		],
+		[
+			"`arguments` of a sloppy function that replaces its parameter",
+			{
+				"main.cjs": `function read(root) {\n\troot = globalThis;\n\treturn arguments[0][${NAME}];\n}\n${found("read(1)")}`,
+				"main.js": `import "./main.cjs";\n`,
+			},
+		],
+		[
+			"`arguments` that a sloppy function passes on",
+			{
+				"main.cjs": `function inner(root, key) {\n\treturn root[key];\n}\nfunction read(root, key) {\n\troot = root || globalThis;\n\treturn inner.apply(this, arguments);\n}\n${found(`read(null, ${NAME})`)}`,
+				"main.js": `import "./main.cjs";\n`,
+			},
+		],
+	])("the global object keeps every global for %s", (_, files) => {
+		const target = sourceProject(files);
+		link(target);
+		expect(run(target, UNNAMED)).toBe("function");
+	});
+
+	test("a key that a CommonJS module exports links the global it names", () => {
+		const target = sourceProject(
+			required(`exports.KEY = "atob";\n`, found("globalThis[library.KEY]")),
+		);
+		expect(link(target)).not.toContain(UNNAMED_ROW);
+		expect(run(target)).toBe("function");
+	});
+
+	test.each<[string, Files]>([
+		[
+			"a key of another module",
+			{
+				"key.js": `export const KEY = "Intl";\n`,
+				"main.js": `import { KEY } from "./key.js";\n${found(`globalThis[KEY][${NAME}]`)}`,
+			},
+		],
+		[
+			"`this` of a global function",
+			{
+				"main.js": `globalThis.pick = function (key) { return this[key]; };\n${found(`pick.call(Intl, ${NAME})`)}`,
+			},
+		],
+	])("`Intl` keeps every service for %s", (_, files) => {
+		const target = sourceProject(files);
+		link(target);
+		expect(run(target, "Segmenter")).toBe("function");
+	});
+
 	test.each([
 		["destructuring", "const { NumberFormat } = Intl;"],
 		["an alias", "const intl = Intl;\nconst NumberFormat = intl.NumberFormat;"],
@@ -326,6 +516,22 @@ ${print("typeof globalThis.pick")}`,
 			locale("[1234, new Date(0)]"),
 			["toLocaleString", "en-GB"],
 			"1,234,01/01/1970, 00:00:00",
+		],
+		[
+			"a number through `Reflect.apply`",
+			{
+				"main.js": `const format = (value, key) => Reflect.apply(value[key], value, ["en-GB"]);\n${print("format(1234, process.argv[2])")}`,
+			},
+			["toLocaleString"],
+			"1,234",
+		],
+		[
+			"a number through `call` with a list of arguments",
+			{
+				"main.js": `const format = (value, key, ...rest) => {\n\tconst method = value[key];\n\treturn method.call(value, ...rest);\n};\n${print(`format(1234, process.argv[2], "en-GB")`)}`,
+			},
+			["toLocaleString"],
+			"1,234",
 		],
 		[
 			"a binding of another module",
@@ -388,6 +594,46 @@ try {
 		});
 		link(target);
 		expect(run(target, "toLocaleString")).toBe("TypeError true");
+	});
+
+	test.each<[string, Files]>([
+		[
+			"a property of an object",
+			{
+				"main.js": `import http from "node:http";
+const handlers = {};
+handlers.upgrade = (request, socket) => socket.end("HTTP/1.1 101 Switching Protocols\\r\\n\\r\\n");
+const server = http.createServer();
+for (const name of Object.keys(handlers)) server.on(name, handlers[name]);
+`,
+			},
+		],
+		[
+			"an export",
+			{
+				"handlers.js": `export const upgrade = (request, socket) => socket.end("HTTP/1.1 101 Switching Protocols\\r\\n\\r\\n");\n`,
+				"main.js": `import http from "node:http";
+import * as handlers from "./handlers.js";
+const server = http.createServer();
+for (const [name, handler] of Object.entries(handlers)) server.on(name, handler);
+`,
+			},
+		],
+	])("a listener for an upgrade gets its connection when %s names it", (_, files) => {
+		const target = sourceProject({
+			...files,
+			"main.js": `${files["main.js"]}
+import net from "node:net";
+server.listen(0, "127.0.0.1", () => {
+	const client = net.connect(server.address().port, "127.0.0.1");
+	client.on("data", (data) => console.log(String(data).split("\\r\\n")[0]));
+	client.on("close", () => server.close());
+	client.write("GET / HTTP/1.1\\r\\nHost: x\\r\\nConnection: Upgrade\\r\\nUpgrade: echo\\r\\n\\r\\n");
+});
+`,
+		});
+		link(target);
+		expect(run(target)).toBe("HTTP/1.1 101 Switching Protocols");
 	});
 
 	/** Builds `files`, saves `edit` and builds again on the same store. */

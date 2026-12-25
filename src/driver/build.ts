@@ -75,6 +75,7 @@ import {
 	scriptFile,
 } from "../compiler/graph.ts";
 import type { DataType, ImportResolver, ModuleRole } from "../compiler/graph.ts";
+import { exportedMembers } from "../compiler/language-members.ts";
 import type { LimitsName } from "../compiler/limits.ts";
 import { literalLocaleOf } from "../compiler/literal-locales.ts";
 import type { LockedWrite } from "../compiler/locked-writes.ts";
@@ -4083,6 +4084,11 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		return lost;
 	}
 
+	/** `#modules`, also for a build that found the product unchanged and has no order. */
+	#currentModules(): Iterable<Linked> {
+		return this.#order === undefined ? this.#c.previous!.head.modules : this.#modules();
+	}
+
 	/** The product's modules in link order, each as this build left it. */
 	*#modules(): Generator<Linked> {
 		for (const module of this.#order!) yield this.#linked(module);
@@ -4761,11 +4767,12 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		if (!isNode(module)) return module.languageMembers;
 		if (module.outline)
 			return [
-				...new Set(
-					module.outline.families.flatMap((family) =>
+				...new Set([
+					...module.outline.families.flatMap((family) =>
 						family.languageMembers.map(({ name }) => name),
 					),
-				),
+					...exportedMembers(module.outline.exports),
+				]),
 			];
 		return module.prior!.languageMembers;
 	}
@@ -5288,7 +5295,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		const data = this.#intl?.data;
 		if (data === undefined) return [];
 		const locales = new Set<string>();
-		for (const module of this.#order ?? this.#c.previous!.head.modules) {
+		for (const module of this.#currentModules()) {
 			if (!isProjectModule(module.id)) continue;
 			for (const member of this.#languageMembers(module)) {
 				const locale = literalLocaleOf(member);
@@ -5300,7 +5307,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 
 	/** What the project's own code writes to locked built-ins, in link order. */
 	#lockedWrites(): Array<LockedWriteAt> {
-		return [...(this.#order ?? this.#c.previous!.head.modules)].flatMap((module) => {
+		return [...this.#currentModules()].flatMap((module) => {
 			const { lockedWrites: writes } = isNode(module)
 				? (module.outline ?? module.prior!)
 				: module;

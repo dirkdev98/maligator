@@ -14,6 +14,7 @@ import {
 } from "./ir.ts";
 import type { FamilyIr, OperandSlot, PhiIndex, TakerIndex, UseIndex } from "./ir.ts";
 import { isBinding, localeMethods, mayNameLocaleMethod } from "./locale-methods.ts";
+import { LOCKED_MEMBERS } from "./locked-members.generated.ts";
 import { GLOBAL_OBJECT } from "./member-installers.ts";
 import {
 	canonicalHostSpecifier,
@@ -21,7 +22,7 @@ import {
 	NODE_HOST_NAMESPACE,
 	sourceNodeModule,
 } from "./node-host.ts";
-import { Known, UNKNOWN } from "./origins.ts";
+import { isOriginal, Known, UNKNOWN } from "./origins.ts";
 import type { Found } from "./origins.ts";
 import { runtime } from "./runtime-operations.ts";
 import { kindsByOperation } from "./types.ts";
@@ -71,6 +72,8 @@ export type Use =
 			at?: At,
 	  ]
 	| readonly [kind: "this", callee: Found, at?: At]
+	/** It is handed to `call`, `apply` or `bind` of a function that may have its own. */
+	| readonly [kind: "through", callee: Found, at?: At]
 	/** It is stored in a cell, exported or returned. */
 	| readonly [kind: ">", place: Place, at?: At]
 	| readonly [kind: "!", why: string, at?: At];
@@ -93,6 +96,8 @@ export interface FunctionFlow {
 	readonly receiver?: Uses;
 	/** What its own declaration does with the function itself. */
 	readonly self?: Uses;
+	/** It may have a `call`, `apply` or `bind` of its own. */
+	readonly ownCaller?: true;
 }
 
 export interface ValueFlow {
@@ -142,6 +147,7 @@ function isFollowed(name: string): boolean {
 }
 
 const Runtime = {
+	argumentsObject: runtime("argumentsObject"),
 	assignContext: runtime("assignContext"),
 	callSpread: runtime("callSpread"),
 	construct: runtime("construct"),
@@ -163,6 +169,7 @@ const Runtime = {
 	requireCommonJS: runtime("requireCommonJS"),
 	requireDestructurable: runtime("requireDestructurable"),
 	requireThis: runtime("requireThis"),
+	scriptDeclarations: runtime("scriptDeclarations"),
 	sloppyThis: runtime("sloppyThis"),
 	templateConcat: runtime("templateConcat"),
 	snapshotCommonJSExport: runtime("snapshotCommonJSExport"),
@@ -211,6 +218,12 @@ const INHERITED: ReadonlyMap<string, "nothing" | "key" | "all"> = new Map([
 	["valueOf", "all"],
 ]);
 
+/** Whether a member of an object leads back to it, or reads it under another name. */
+export function readsReceiver(name: string): boolean {
+	const inherited = INHERITED.get(name);
+	return name === "__proto__" || inherited === "all" || inherited === "key";
+}
+
 /** What `FlowReader` does with an operation when it scans a function. */
 const Scan = { skip: 0, collect: 1, share: 2, input: 3, runtime: 4 } as const;
 const SCANNED = new Uint8Array(256);
@@ -232,13 +245,19 @@ for (const op of [Op.CaptureStore, Op.CaptureRead]) SCANNED[op] = Scan.share;
 for (const op of [Op.Param, Op.Rest, Op.This]) SCANNED[op] = Scan.input;
 SCANNED[Op.Runtime] = Scan.runtime;
 const SCANNED_RUNTIME = new Uint8Array(256);
-for (const code of [Runtime.globalObject, Runtime.sloppyThis, Runtime.directEval])
+for (const code of [
+	Runtime.globalObject,
+	Runtime.sloppyThis,
+	Runtime.directEval,
+	Runtime.scriptDeclarations,
+])
 	SCANNED_RUNTIME[code] = Scan.collect;
 for (const code of [
 	Runtime.initializeContext,
 	Runtime.assignContext,
 	Runtime.readContext,
 	Runtime.rawContext,
+	Runtime.argumentsObject,
 ])
 	SCANNED_RUNTIME[code] = Scan.share;
 
@@ -308,7 +327,7 @@ type RawUse = UseSite &
 				readonly callee: Found;
 				readonly args: ReadonlyArray<Value>;
 		  }
-		| { readonly kind: "this"; readonly callee: Found }
+		| { readonly kind: "this" | "through"; readonly callee: Found }
 		| { readonly kind: ">"; readonly place: Place }
 		| { readonly kind: "!"; readonly why: string }
 	);
@@ -330,6 +349,8 @@ interface SharedAccesses {
 	/** Per slot number: the operations on it. */
 	readonly contextStores: Map<number, Array<Value>>;
 	readonly contextReads: Map<number, Array<Value>>;
+	/** The contexts that an `arguments` object reads and writes parameters in. */
+	readonly mapped: Array<Value>;
 }
 
 /** The accesses of one slot number, which many contexts share, by the context they reach. */
@@ -345,8 +366,10 @@ const NOWHERE: Travel = { uses: [], sites: [], closed: false, escapes: true };
 export function describeFlow(
 	declaration: Declaration,
 	place: (offset: number) => readonly [line: number, column: number],
+	/** The program can replace the built-ins, so the name of one tells nothing. */
+	mutablePrimordials: boolean,
 ): DescribedFlow {
-	return new FlowReader(declaration, place).describe();
+	return new FlowReader(declaration, place, mutablePrimordials).describe();
 }
 
 class FlowReader {
@@ -374,12 +397,17 @@ class FlowReader {
 	/** The functions that what is described so far names, which need a description too. */
 	readonly #named = new Set<string>();
 	#evaluates = false;
+	readonly #mutable: boolean;
+	/** Null when they can be any. */
+	#mappedContexts: ReadonlySet<Value> | null | undefined;
 
 	constructor(
 		declaration: Declaration,
 		place: (offset: number) => readonly [line: number, column: number],
+		mutablePrimordials: boolean,
 	) {
 		this.#place = place;
+		this.#mutable = mutablePrimordials;
 		let base = 0;
 		for (const [name, { ir, owner }] of declaration) {
 			const body: Body = { name, ir, owner, base, inputs: [], shared: [] };
@@ -400,7 +428,7 @@ class FlowReader {
 			this.#settle("intl", this.#follow(this.#intl), names, left);
 		for (const [name, value] of this.#assignedGlobals) {
 			const found = this.#originOf(value);
-			if (found.some(mayCall)) left.global.push(["=", name, this.#name(found)]);
+			if (found.some(mayGive)) left.global.push(["=", name, this.#name(found)]);
 		}
 		for (const value of this.#sloppyThis)
 			// Nobody knows what such a call gets, so only what it spells counts.
@@ -517,7 +545,7 @@ class FlowReader {
 			const { index } = use;
 			const family = use.body.name;
 			if (use.kind === "=" && use.name === SYMBOL_NAME) {
-				if (use.value.some(mayCall))
+				if (use.value.some(mayGive))
 					left[object].push(["=", use.name, this.#name(use.value)]);
 				continue;
 			}
@@ -534,11 +562,18 @@ class FlowReader {
 					break;
 				case "=":
 					names[object].push({ name: use.name, family, index });
-					if (use.value.some(mayCall))
+					if (use.value.some(mayGive))
 						left[object].push(["=", use.name, this.#name(use.value)]);
 					break;
 				case "(":
 					left[object].push(["(", use.name]);
+					break;
+				case "call":
+					// Only a `call` that the program gave the object can run.
+					left[object].push(["(", "call"]);
+					break;
+				case "through":
+					left[object].push(["through", use.callee, this.#at(use)]);
 					break;
 				case "[":
 					if (use.key.includes(Known.unknown))
@@ -597,7 +632,26 @@ class FlowReader {
 	#argumentsFor(callee: Found, args: ReadonlyArray<Value>): ReadonlyArray<Found> {
 		return callee.every((origin) => origin.startsWith(Root.function))
 			? []
-			: args.slice(0, 3).map((value) => this.#name(this.#originOf(value)));
+			: args
+					.slice(0, 3)
+					.map((value, index) =>
+						index === 2 && !this.#isOnlyUse(value)
+							? UNKNOWN
+							: this.#name(this.#originOf(value)),
+					);
+	}
+
+	/**
+	 * Whether nothing but its one user gets hold of a value. An object that something else
+	 * gets too can have changed since the literal that made it.
+	 */
+	#isOnlyUse(value: Value): boolean {
+		const body = this.#bodyOf(value);
+		const own = value - body.base;
+		if (body.ir.op[own] !== Op.Object)
+			return !this.#originOf(value).includes(Known.record);
+		const { userStart } = this.#usesIn(body);
+		return userStart[own + 1]! - userStart[own]! === 1;
 	}
 
 	/** Marks the functions of the declaration that a description names. */
@@ -715,6 +769,7 @@ class FlowReader {
 			...(rest === undefined ? {} : { rest }),
 			...(isUnread(receiver) ? {} : { receiver }),
 			...(isUnread(self) ? {} : { self }),
+			...(this.#ownsCaller(body) ? { ownCaller: true as const } : {}),
 		};
 	}
 
@@ -746,11 +801,7 @@ class FlowReader {
 					keep(["[", use.key]);
 					break;
 				case "=":
-					keep([
-						"=",
-						use.name,
-						use.value.some(mayCall) ? this.#name(use.value) : [Known.primitive],
-					]);
+					keep(["=", use.name, this.#name(use.value.map(shortened))]);
 					break;
 				case "(":
 					keep(["(", use.name]);
@@ -765,7 +816,8 @@ class FlowReader {
 					]);
 					break;
 				case "this":
-					keep(["this", use.callee]);
+				case "through":
+					keep([use.kind, use.callee]);
 					break;
 				case "call": {
 					const result = this.#resultUses(use.site, depth, nested);
@@ -876,6 +928,8 @@ class FlowReader {
 				break;
 			case Op.Runtime:
 				if (a[index] === Runtime.directEval) this.#evaluates = true;
+				else if (a[index] === Runtime.scriptDeclarations)
+					this.#declareGlobals(body, index);
 				else if (
 					a[index] === Runtime.globalObject ||
 					op[operands[b[index]!]!] === Op.Undefined
@@ -885,6 +939,14 @@ class FlowReader {
 		}
 	}
 
+	/** The functions of a script become properties of the global object. */
+	#declareGlobals({ ir, base }: Body, index: number): void {
+		const operands = listOf(ir, index);
+		for (const [at, value] of operands.entries())
+			if (ir.op[value] === Op.String && ir.op[operands[at + 1]!] === Op.FunctionValue)
+				this.#assignedGlobals.push([ir.names[ir.a[value]!]!, base + operands[at + 1]!]);
+	}
+
 	#sharedAccesses(): SharedAccesses {
 		if (this.#shared !== undefined) return this.#shared;
 		const shared: SharedAccesses = {
@@ -892,6 +954,7 @@ class FlowReader {
 			captureReads: new Map(),
 			contextStores: new Map(),
 			contextReads: new Map(),
+			mapped: [],
 		};
 		for (const body of this.#bodies) {
 			const { ir, base } = body;
@@ -902,7 +965,11 @@ class FlowReader {
 					file(shared.captureStores, `${body.name}\t${ir.bindings[a]!}`, base + b);
 				else if (ir.op[index] === Op.CaptureRead)
 					file(shared.captureReads, `${body.owner}\t${ir.bindings[a]!}`, base + index);
-				else
+				else if (a === Runtime.argumentsObject) {
+					// After the values, whether the code is sloppy, and the callee.
+					for (const context of listOf(ir, index, base).slice(3))
+						if (ir.op[context - base] !== Op.Undefined) shared.mapped.push(context);
+				} else
 					file(
 						isContextRead(a) ? shared.contextReads : shared.contextStores,
 						numberAt(ir, ir.operands[b + 1]!),
@@ -1003,8 +1070,7 @@ class FlowReader {
 			case Op.SetNamed:
 			case Op.SetNamedSloppy: {
 				const name = ir.names[ir.b[index]!]!;
-				if (slot === "a" && name === "__proto__")
-					uses.push({ ...at, kind: "!", why: "given another prototype" });
+				if (slot === "a" && name === "__proto__") lose(REPARENTED);
 				else if (slot === "a")
 					uses.push({
 						...at,
@@ -1185,9 +1251,15 @@ class FlowReader {
 		const name = isMember ? ir.names[ir.b[method]!]! : undefined;
 		if (position > 0) {
 			// `f.call(object)` passes its arguments on to `f`, and `f.bind` keeps them for it.
-			if (name === "call" || name === "bind" || name === "apply") {
+			if (name !== undefined && CALLING_MEMBERS.has(name)) {
 				const called = this.#originOf(receiver);
-				if (!called.includes(Known.unknown) && called.every(isFunction)) {
+				if (called.every((origin) => this.#inheritsCaller(origin, name))) {
+					const others = called.filter(
+						(origin) =>
+							!this.#isLocalClosure(origin) &&
+							!(origin.startsWith(Known.builtin) && isOriginal(origin.slice(1))),
+					);
+					if (others.length > 0) uses.push({ ...at, kind: "through", callee: others });
 					if (name === "apply" && position > 1)
 						uses.push({ ...at, kind: "!", why: "spread into arguments" });
 					else if (name === "bind" && position > 1)
@@ -1209,29 +1281,75 @@ class FlowReader {
 			return;
 		}
 		if (name !== undefined) {
-			const inherited = INHERITED.get(name);
-			if (inherited === "all")
-				uses.push({ ...at, kind: "!", why: `read by \`${name}\`` });
-			else if (inherited === "key" && args.length > 1)
-				this.#keyed(args[1]!, undefined, at, uses);
-			else if (name === "call") {
-				// A function that is called through its own `call`.
+			// A function that is called through its own `call`.
+			if (name === "call")
 				uses.push({
 					...at,
 					kind: "call",
 					site: { body, index, args: args.slice(2) },
 				});
-			} else uses.push({ body, index, kind: "(", name });
+			else this.#invoked(name, args[1], at, uses);
 			return;
 		}
 		if (ir.op[method] === Op.GetElement && base + ir.a[method]! === receiver) {
 			const key = this.#originOf(base + ir.b[method]!);
 			const names = namesOf(key);
-			for (const known of names) uses.push({ ...at, kind: "(", name: known });
-			if (names.length < key.length) uses.push({ ...at, kind: "(", name: ANY_METHOD });
+			for (const known of names) this.#invoked(known, args[1], at, uses);
+			if (names.length < key.length) this.#invoked(ANY_METHOD, args[1], at, uses);
 			return;
 		}
 		this.#received(this.#originOf(base + method), args.slice(1), at, uses, reach);
+	}
+
+	/** A method of the value is called: one that every object inherits, unless it has its own. */
+	#invoked(
+		name: string,
+		argument: Value | undefined,
+		at: UseSite,
+		uses: Array<RawUse>,
+	): void {
+		const inherited = INHERITED.get(name);
+		if (inherited === "all")
+			return void uses.push({ ...at, kind: "!", why: `read by \`${name}\`` });
+		if (this.#mutable)
+			uses.push({ ...at, kind: "!", why: "read by a method the program can replace" });
+		if (inherited === "key" && argument !== undefined)
+			this.#keyed(argument, undefined, at, uses);
+		uses.push({ ...at, kind: "(", name });
+	}
+
+	#isLocalClosure(origin: Origin): boolean {
+		return this.#localFunction(origin)?.ir.kind === "closure";
+	}
+
+	/**
+	 * Whether `name`, a member that calls a function, can be the one all functions inherit.
+	 * What other declarations decide is left to `through`.
+	 */
+	#inheritsCaller(origin: Origin, name: string): boolean {
+		if (origin === Known.unknown || !isFunction(origin)) return false;
+		if (origin.startsWith(Known.builtin))
+			return !this.#mutable && !isOriginal(`${origin.slice(1)}.${name}`);
+		const target = this.#localFunction(origin);
+		return target === undefined || !this.#ownsCaller(target);
+	}
+
+	/** Whether its declaration may give a function its own `call`, `apply` or `bind`. */
+	#ownsCaller({ name, ir }: Body): boolean {
+		// A class can have static methods of those names, and the inherited ones can't call it.
+		if (ir.classConstructor !== undefined) return true;
+		if (this.#travels.has(name) && this.#travels.get(name) === undefined) return true;
+		return this.#travelOf(name).uses.some(
+			(use) => use.kind === "=" && setsCaller(use.name),
+		);
+	}
+
+	/** Whether `instanceof` a value only walks prototypes, and runs no test of a class. */
+	#testsPrototype(origin: Origin): boolean {
+		return origin.startsWith(Known.builtin)
+			? isOriginal(origin.slice(1))
+			: origin.startsWith(Root.function) &&
+					this.#localFunction(origin)?.ir.classConstructor === undefined;
 	}
 
 	/** The value is the receiver of a call of `callee` with `args`. */
@@ -1251,6 +1369,7 @@ class FlowReader {
 				for (const read of target.inputs) if (ir.op[read] === Op.This) reach(base + read);
 				continue;
 			}
+			// With mutable built-ins no origin names a method of `Object.prototype`.
 			const method = origin.startsWith("#Object.prototype.")
 				? origin.slice(18)
 				: undefined;
@@ -1334,10 +1453,12 @@ class FlowReader {
 	#defined(keyValue: Value, value: Found, at: UseSite, uses: Array<RawUse>): void {
 		const key = this.#originOf(keyValue);
 		const names = namesOf(key);
-		for (const name of names) uses.push({ ...at, kind: "=", name, value });
+		for (const name of names)
+			if (name === "__proto__") uses.push({ ...at, kind: "!", why: REPARENTED });
+			else uses.push({ ...at, kind: "=", name, value });
 		if (names.length === key.length) return;
 		uses.push({ ...at, kind: "[", key });
-		if (value.some(mayCall)) uses.push({ ...at, kind: "=", name: ANY_METHOD, value });
+		if (value.some(mayGive)) uses.push({ ...at, kind: "=", name: ANY_METHOD, value });
 	}
 
 	/** What a property descriptor makes of a name: its value, or what its accessors get as `this`. */
@@ -1364,10 +1485,28 @@ class FlowReader {
 			if (kind !== "data") return opaque();
 			const found = this.#originOf(base + ir.operands[ir.b[literal]! + entry]!);
 			if (name === "value") values.push(found);
-			else if ((name === "get" || name === "set") && found.some(mayCall))
-				this.#received(found, [], at, uses, reach);
+			if ((name !== "get" && name !== "set") || !found.some(mayCall)) continue;
+			this.#received(found, [], at, uses, reach);
+			if (name === "get") values.push(this.#gives(found));
 		}
 		return values.length === 0 ? [Known.primitive] : joined(values);
+	}
+
+	/** What calling one of `getters` gives. */
+	#gives(getters: Found): Found {
+		return joined(
+			getters.map((origin) => {
+				const target = this.#localFunction(origin);
+				if (target === undefined) return UNKNOWN;
+				const { ir, base } = target;
+				if (ir.async || ir.generator) return UNKNOWN;
+				const returned: Array<Found> = [];
+				for (let index = 0; index < ir.length; index++)
+					if (ir.op[index] === Op.Return)
+						returned.push(this.#originOf(base + ir.a[index]!));
+				return returned.length === 0 ? [Known.primitive] : joined(returned);
+			}),
+		);
 	}
 
 	#runtimeUse(
@@ -1384,10 +1523,16 @@ class FlowReader {
 		const operand = (entry: number) => base + ir.operands[start + entry]!;
 		switch (ir.a[index]) {
 			case Runtime.requireDestructurable:
-			case Runtime.instanceOf:
 			case Runtime.key:
 			case Runtime.getPrototype:
 			case Runtime.requireCommonJS:
+				return;
+			case Runtime.instanceOf:
+				if (
+					position === 0 &&
+					!this.#originOf(operand(1)).every((origin) => this.#testsPrototype(origin))
+				)
+					uses.push({ ...at, kind: "!", why: "tested by a class that may read it" });
 				return;
 			case Runtime.sloppyThis:
 			case Runtime.requireThis:
@@ -1425,13 +1570,11 @@ class FlowReader {
 					uses.push({ ...at, kind: "call", site: { body, index, args: undefined } });
 				else if (position === 1) {
 					const method = operand(0) - base;
-					if (ir.op[method] === Op.GetNamed && base + ir.a[method]! === operand(1))
-						uses.push(
-							INHERITED.get(ir.names[ir.b[method]!]!) === undefined
-								? { ...at, kind: "(", name: ir.names[ir.b[method]!]! }
-								: { ...at, kind: "!", why: "passed on" },
-						);
-					else uses.push({ ...at, kind: "this", callee: UNKNOWN });
+					if (ir.op[method] === Op.GetNamed && base + ir.a[method]! === operand(1)) {
+						const name = ir.names[ir.b[method]!]!;
+						if (readsReceiver(name)) uses.push({ ...at, kind: "!", why: "passed on" });
+						else this.#invoked(name, undefined, at, uses);
+					} else uses.push({ ...at, kind: "this", callee: UNKNOWN });
 				} else uses.push({ ...at, kind: "!", why: "spread into arguments" });
 				return;
 			default:
@@ -1451,11 +1594,28 @@ class FlowReader {
 			uses.push({ ...at, kind: "!", why: "stored in an unknown scope" });
 			return;
 		}
+		if (this.#isMapped(roots))
+			uses.push({ ...at, kind: "!", why: "stored in `arguments` with its parameter" });
 		const reads = this.#sharedAccesses().contextReads.get(slot);
 		if (reads === undefined) return;
 		const { byContext, anywhere } = this.#accessesOf(reads);
 		for (const read of anywhere) reach(read);
 		for (const root of roots) for (const read of byContext.get(root) ?? []) reach(read);
+	}
+
+	/** Whether `arguments` reads and writes what one of these contexts holds. */
+	#isMapped(roots: ReadonlySet<Value>): boolean {
+		if (this.#mappedContexts === undefined) {
+			const contexts = this.#sharedAccesses().mapped.map((value) =>
+				this.#contextsOf(value),
+			);
+			this.#mappedContexts = contexts.includes(undefined)
+				? null
+				: new Set(contexts.flatMap((mapped) => [...mapped!]));
+		}
+		if (this.#mappedContexts === null) return true;
+		for (const root of roots) if (this.#mappedContexts.has(root)) return true;
+		return false;
 	}
 
 	#accessesOf(accesses: ReadonlyArray<Value>): ContextIndex {
@@ -1601,8 +1761,7 @@ class FlowReader {
 			case Op.ModuleRead:
 				return [slotPlace(ir.c[index]!)];
 			case Op.Global: {
-				const name = ir.names[a]!;
-				return ITSELF.has(name) ? [Known.global] : spelled(Known.builtin + name);
+				return [this.#globalNamed(ir.names[a]!)];
 			}
 			case Op.Param:
 				return this.#elementOf(body, a) ?? this.#argumentsOf(body, a);
@@ -1613,10 +1772,13 @@ class FlowReader {
 				if (ir.op[a] === Op.Object || ir.op[a] === Op.Array)
 					return ir.op[a] === Op.Object &&
 						INHERITED.has(name) &&
+						!this.#mutable &&
 						!ir.literals[ir.a[a]!]!.some((entry) => entry.name === name)
 						? [`#Object.prototype.${name}`]
 						: UNKNOWN;
-				return this.#originOf(base + a, depth + 1).map((origin) => member(origin, name));
+				return this.#originOf(base + a, depth + 1).map((origin) =>
+					origin === Known.global ? this.#globalNamed(name) : member(origin, name),
+				);
 			}
 			case Op.CallValue: {
 				const callee = this.#originOf(base + a, depth + 1);
@@ -1631,8 +1793,12 @@ class FlowReader {
 				const callee = this.#originOf(base + a, depth + 1);
 				if (isOnly(callee, `${Known.builtin}Symbol.for`)) return [Known.symbol];
 				// A static built-in ignores `this`, so binding one gives the same function.
-				return callee.length === 1 && /^#(?:Object|Reflect)\.\w+\.bind$/.test(callee[0]!)
-					? [callee[0]!.slice(0, -5)]
+				const bound =
+					callee.length === 1 && callee[0]!.endsWith(".bind")
+						? callee[0]!.slice(0, -5)
+						: "";
+				return /^#(?:Object|Reflect)\.\w+$/.test(bound) && isOriginal(bound.slice(1))
+					? [bound]
 					: UNKNOWN;
 			}
 			case Op.Runtime:
@@ -1641,6 +1807,19 @@ class FlowReader {
 				// What is left without kinds of its own is arithmetic.
 				return ofKinds(kindsByOperation(ir, index) ?? Type.number | Type.bigint);
 		}
+	}
+
+	/**
+	 * What the global object holds under a name. One name after another makes the path of an
+	 * origin, so a name with a dot can't be part of it.
+	 */
+	#globalNamed(name: string): Origin {
+		if (ITSELF.has(name)) return Known.global;
+		return /[.\n]/.test(name) ||
+			INHERITED.has(name) ||
+			(this.#mutable && LOCKED_MEMBERS.has(name))
+			? Known.unknown
+			: Known.builtin + name;
 	}
 
 	/** `#readOne` for what a runtime operation gives. */
@@ -1680,7 +1859,7 @@ class FlowReader {
 			case Runtime.readContext: {
 				const slot = numberAt(ir, ir.operands[start + 1]!);
 				const roots = this.#contextsOf(base + ir.operands[start]!);
-				if (roots === undefined) return UNKNOWN;
+				if (roots === undefined || this.#isMapped(roots)) return UNKNOWN;
 				const stores = this.#sharedAccesses().contextStores.get(slot);
 				if (stores === undefined) return [];
 				const { byContext, anywhere } = this.#accessesOf(stores);
@@ -1698,6 +1877,7 @@ class FlowReader {
 		array: Value,
 		reads: ReadonlySet<string>,
 	): ReadonlyArray<Value> | undefined {
+		if (this.#mutable) return undefined;
 		const seen = new Set([array]);
 		const literals: Array<Value> = [];
 		for (const value of seen) {
@@ -1720,7 +1900,7 @@ class FlowReader {
 			const isRead = this.#follow([literal]).every(
 				(use) =>
 					(use.kind === "." && (reads.has(use.name) || use.name === "length")) ||
-					(use.kind === "(" && reads.has(use.name)) ||
+					(use.kind === "(" && reads.has(use.name) && this.#keepsArray(use)) ||
 					(use.kind === "!" && use.why === ITERATED && reads.has(ITERATED)),
 			);
 			if (!isRead) return undefined;
@@ -1729,6 +1909,22 @@ class FlowReader {
 				elements.push(body.base + element);
 		}
 		return elements;
+	}
+
+	/** Whether a callback leaves out the array, which comes after the element and its index. */
+	#keepsArray({ body: { ir, base }, index }: UseSite): boolean {
+		const callback = ir.op[index] === Op.CallMethod ? listOf(ir, index)[1] : undefined;
+		return (
+			callback !== undefined &&
+			this.#originOf(base + callback).every((origin) => {
+				const target = this.#localFunction(origin);
+				return target?.inputs.every(
+					(input) =>
+						target.ir.op[input] !== Op.Rest &&
+						(target.ir.op[input] !== Op.Param || target.ir.a[input]! < 2),
+				);
+			})
+		);
 	}
 
 	/** What a callback gets as its first argument from a method that only reads its array. */
@@ -1792,6 +1988,7 @@ class FlowReader {
 			else if (use.kind === "." && !LEAKING_MEMBERS.has(use.name)) continue;
 			else if (use.kind === "=") continue;
 			else if (use.kind === ">" && use.place !== STORED_GLOBALLY) closed = false;
+			else if (use.kind === "through") closed = false;
 			else if (use.kind === "argument" && !use.callee.some(isOpaque)) closed = false;
 			else escapes = true;
 		const travel = { uses, sites, closed: closed && !escapes, escapes };
@@ -1801,8 +1998,9 @@ class FlowReader {
 }
 
 const ITERATED = "iterated";
+const REPARENTED = "given another prototype";
 export const COMPUTED_METHOD = "a method called by a computed name";
-/** The array methods that pass each element to a callback first, and let nobody change the array. */
+/** The array methods that pass each element to a callback first, and only read the array. */
 const ELEMENT_READERS: ReadonlySet<string> = new Set([
 	"every",
 	"filter",
@@ -1817,6 +2015,11 @@ const ELEMENT_READERS: ReadonlySet<string> = new Set([
 
 /** The members of a function that call it, or bind it to a receiver. */
 const CALLING_MEMBERS: ReadonlySet<string> = new Set(["apply", "bind", "call"]);
+
+/** Whether storing under a name can give a function its own `call`, `apply` or `bind`. */
+export function setsCaller(name: string): boolean {
+	return name === ANY_METHOD || CALLING_MEMBERS.has(name);
+}
 
 /** Members of a function that lead back to it, or call it in a way nobody describes. */
 export const LEAKING_MEMBERS: ReadonlySet<string> = new Set([
@@ -1895,10 +2098,20 @@ function isPlainRead(ir: FamilyIr, index: number, value: number): boolean {
 function isCall(use: RawUse): boolean {
 	return (
 		(use.kind === "call" && use.body.ir.op[use.index] !== Op.CallValue) ||
-		(use.kind === "(" && (use.name === "apply" || use.name === "bind")) ||
+		(use.kind === "(" && CALLING_MEMBERS.has(use.name)) ||
 		(use.kind === "argument" &&
 			use.argument === 0 &&
-			use.callee.includes("#Reflect.apply"))
+			(use.callee.includes("#Reflect.apply") || isNamedApply(use)))
+	);
+}
+
+/** Whether a call is of a method `apply`, whose origin mutable built-ins leave unknown. */
+function isNamedApply({ body: { ir }, index }: UseSite): boolean {
+	const method = ir.a[index]!;
+	return (
+		ir.op[index] === Op.CallMethod &&
+		ir.op[method] === Op.GetNamed &&
+		ir.names[ir.b[method]!] === "apply"
 	);
 }
 
@@ -1979,8 +2192,20 @@ function mayCall(origin: Origin): boolean {
 		letter !== Known.symbol &&
 		letter !== Known.primitive &&
 		letter !== Known.record &&
-		letter !== Known.builtin
+		(letter !== Known.builtin || !isOriginal(origin.slice(1)))
 	);
+}
+
+/** Origins are stored, and no key of interest is long. */
+function shortened(origin: Origin): Origin {
+	return origin.length > 100 && origin.startsWith(Known.text)
+		? Known.string + origin.slice(1, 65).split("\n", 1)[0]!
+		: origin;
+}
+
+/** Whether a value or one of its members can be a function of the program. */
+function mayGive(origin: Origin): boolean {
+	return mayCall(origin) || origin === Known.record;
 }
 
 function isFunction(origin: Origin): boolean {
@@ -1996,7 +2221,12 @@ function describedCallee(callee: Found): string {
 
 /** Whether what a callee does with an argument is lost already. */
 function isOpaque(origin: Origin): boolean {
-	return !mayCall(origin) || origin === Known.unknown || origin === Known.global;
+	return (
+		!mayCall(origin) ||
+		origin.startsWith(Known.builtin) ||
+		origin === Known.unknown ||
+		origin === Known.global
+	);
 }
 
 /** The names a key spells, as far as the declaration knows them. */
@@ -2041,9 +2271,8 @@ export function keyName(origin: Origin): string | undefined {
 
 function member(origin: Origin, name: string): Origin {
 	if (name.includes("\n")) return Known.unknown;
-	if (origin === Known.global)
-		return ITSELF.has(name) ? Known.global : Known.builtin + name;
-	if (origin.startsWith(Known.builtin)) return `${origin}.${name}`;
+	if (origin.startsWith(Known.builtin))
+		return name.includes(".") ? Known.unknown : `${origin}.${name}`;
 	if (origin === Root.module) return name === "exports" ? EXPORTS : Known.unknown;
 	const letter = rootOf(origin)[0];
 	return origin === EXPORTS || letter === Root.require || letter === Root.namespace

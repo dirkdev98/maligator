@@ -2179,7 +2179,7 @@ export function analyzeModule(
 		}
 		const described = describeCalls(kept);
 		const place = (offset: number) => relativePosition(unit.origin, offset);
-		const objects = describeFlow(kept, place);
+		const objects = describeFlow(kept, place, options.mutablePrimordials === true);
 		const [standing] = kept.keys();
 
 		const summaries: Array<LoweredSummary> = [];

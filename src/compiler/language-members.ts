@@ -137,11 +137,18 @@ const HTTP_SOCKET_MEMBERS = new Set([
 /** The classes a program can make a response of without a connection. */
 const HTTP_MESSAGES = new Set(["OutgoingMessage", "ServerResponse"]);
 
+/** What the names of a module's exports can select, as the keys of its namespace object. */
+export function exportedMembers(
+	exports: ReadonlyArray<{ readonly name: string }>,
+): ReadonlyArray<LanguageMember> {
+	return exports.some(({ name }) => HTTP_SOCKET_EVENTS.has(name)) ? [HTTP_SOCKETS] : [];
+}
+
 /**
  * The first use of something that may need a connection outside HTTP. A listener's event
- * counts wherever its name appears as a string or a key, since a map of listeners reaches
- * `on` through a variable. Frameworks inherit from a message class's prototype, which makes
- * no message.
+ * counts wherever its name appears as a string or as the key of something stored, since a
+ * map of listeners reaches `on` through a variable. Frameworks inherit from a message
+ * class's prototype, which makes no message.
  */
 function httpSocketsUse(ir: FamilyIr): number | undefined {
 	const messages = new Set<number>();
@@ -152,6 +159,7 @@ function httpSocketsUse(ir: FamilyIr): number | undefined {
 		if (op === Op.GetNamed || op === Op.SetNamed || op === Op.SetNamedSloppy) {
 			const name = ir.names[ir.b[index]!]!;
 			if (HTTP_SOCKET_MEMBERS.has(name)) return index;
+			if (op !== Op.GetNamed && HTTP_SOCKET_EVENTS.has(name)) return index;
 			if (op === Op.GetNamed && HTTP_MESSAGES.has(name)) messages.add(index);
 		}
 		if (
