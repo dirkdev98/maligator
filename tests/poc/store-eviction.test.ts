@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { cli } from "../../bench/poc/scaling/harness.ts";
 import {
 	inspectMaligatorCache,
@@ -203,6 +203,10 @@ describe.each([
 });
 
 describe.skipIf(!buildsNative)("an FFI module whose archive was evicted", () => {
+	let pack = "";
+	beforeAll(() => {
+		pack = preparedPack();
+	}, 30 * 60_000);
 	const program = (prefix: string) =>
 		`import { reading } from "maligator:ffi/readings";\nconsole.log("${prefix}", reading());\n`;
 	const evicted = () => {
@@ -221,7 +225,7 @@ describe.skipIf(!buildsNative)("an FFI module whose archive was evicted", () => 
 		const env = {
 			...withSharedZigCache(environment),
 			MALIGATOR_CACHE_DIR: cache,
-			MALIGATOR_RUNTIME_PACK: preparedPack(),
+			MALIGATOR_RUNTIME_PACK: pack,
 		};
 		const product = () => {
 			const built = spawnSync(

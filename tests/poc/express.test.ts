@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
-import { afterAll, expect, test } from "vitest";
+import { afterAll, beforeAll, expect, test } from "vitest";
 import { requireBuild } from "../../bench/poc/scaling/harness.ts";
 import {
 	build,
@@ -50,6 +50,10 @@ const requests: ReadonlyArray<readonly [string, RequestInit?]> = [
 	],
 ];
 
+let pack = "";
+beforeAll(() => {
+	if (buildsNative) pack = preparedPack();
+}, 30 * 60_000);
 afterAll(removeProjects);
 
 async function serve(command: string, args: ReadonlyArray<string>) {
@@ -119,7 +123,7 @@ test.skipIf(!buildsNative)(
 				"-o",
 				output,
 				"--pack",
-				preparedPack(),
+				pack,
 				"--store",
 				path.join(root, "store"),
 			],
@@ -161,7 +165,6 @@ function copyPackage(name: string, importer: string, root: string): void {
 test.skipIf(!buildsNative).each(DRIVER_HOSTS)(
 	"on the %s host, an edit in a package that Express copies into its callers changes the routes like Node, and undoing it restores the build",
 	async (host) => {
-		const pack = preparedPack();
 		const driver = driverFor(host, pack);
 		const root = scratchRoot();
 		const source = path.join(root, "app");
