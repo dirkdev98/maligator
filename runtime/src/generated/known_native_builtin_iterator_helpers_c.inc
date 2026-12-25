@@ -77,3 +77,9 @@ MalValue mal_known_native_mal_iterator_zip(MalVm *vm, MalValue receiver, const M
 MalValue mal_known_native_mal_iterator_zip_keyed(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
     return mal_iterator_zip_keyed(vm, receiver, args, count, target, callee);
 }
+MalValue mal_known_native_mal_ih_wrapper_next(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
+    return mal_ih_wrapper_next(vm, receiver, args, count, target, callee);
+}
+MalValue mal_known_native_mal_ih_wrapper_return(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
+    return mal_ih_wrapper_return(vm, receiver, args, count, target, callee);
+}

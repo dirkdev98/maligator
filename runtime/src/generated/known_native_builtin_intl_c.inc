@@ -215,3 +215,9 @@ MalValue mal_known_native_intl_get_canonical_locales(MalVm *vm, MalValue receive
 MalValue mal_known_native_intl_supported_values_of(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
     return intl_supported_values_of(vm, receiver, args, count, target, callee);
 }
+MalValue mal_known_native_intl_number_format_format_range(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
+    return intl_number_format_format_range(vm, receiver, args, count, target, callee);
+}
+MalValue mal_known_native_intl_number_format_format_range_to_parts(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
+    return intl_number_format_format_range_to_parts(vm, receiver, args, count, target, callee);
+}
