@@ -1237,6 +1237,21 @@ interface LocalAnswer {
 	readonly target: ResolvedTarget | undefined;
 }
 
+const indexedFamilies = new WeakMap<ModuleOutline, ReadonlyMap<string, FamilySummary>>();
+
+/** The declaration of a module with a name. A bundle asks for each of its thousands. */
+export function familyNamed(
+	outline: ModuleOutline,
+	name: string,
+): FamilySummary | undefined {
+	let families = indexedFamilies.get(outline);
+	if (families === undefined) {
+		families = new Map(outline.families.map((family) => [family.name, family]));
+		indexedFamilies.set(outline, families);
+	}
+	return families.get(name);
+}
+
 const indexedCalls = new WeakMap<ModuleOutline, ModuleCalls>();
 
 function moduleCalls(outline: ModuleOutline): ModuleCalls {
@@ -2064,7 +2079,7 @@ export function programScope(program: ProgramFacts): InputScope {
 			factOf,
 			hasFamily: (id, name) => {
 				const module = outlineOf(id);
-				const family = module?.families.find((entry) => entry.name === name);
+				const family = module && familyNamed(module, name);
 				return (
 					family !== undefined &&
 					!omitInitializer(module!, family, cyclic.has(id), factOf)
@@ -2161,7 +2176,7 @@ function captureSlots(
 	summary: FamilySummary,
 ): FamilyInputs["slots"] {
 	if (summary.owner === null) return [];
-	const owner = outline.families.find((family) => family.name === summary.owner);
+	const owner = familyNamed(outline, summary.owner);
 	if (!owner)
 		throw new Error(`${outline.id}#${summary.name} has no owner ${summary.owner}`);
 	return summary.captures.map((binding) => {
@@ -2597,7 +2612,7 @@ function namespaceInputs(
 				binding = entry;
 			} else {
 				const source = program.outlines.get(found.module)!;
-				const body = source.families.find((family) => family.name === MODULE_BODY);
+				const body = familyNamed(source, MODULE_BODY);
 				const omitted =
 					body !== undefined &&
 					omitInitializer(source, body, program.cyclic.has(source.id), factOf);

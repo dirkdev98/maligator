@@ -37,6 +37,7 @@ import {
 	exportShape,
 	familyDiagnostics,
 	familyInputs,
+	familyNamed,
 	importRejection,
 	moduleLinkDiagnostics,
 	namespaceRequests,
@@ -2177,7 +2178,7 @@ class BuildRun {
 		for (const binding of refreshed.changed) changed.add(binding);
 		for (const outline of open.values()) {
 			const previous = this.#baseModule(outline.id)!;
-			const body = outline.families.find((family) => family.name === MODULE_BODY);
+			const body = familyNamed(outline, MODULE_BODY);
 			if (
 				body?.optionalInitializer &&
 				this.#hasPriorFamily(previous, MODULE_BODY) !==
@@ -3446,7 +3447,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 	}
 
 	#hasFamily(outline: ModuleOutline, name: string): boolean {
-		const family = outline.families.find((entry) => entry.name === name);
+		const family = familyNamed(outline, name);
 		return family !== undefined && !this.#omitInitializer(outline, family);
 	}
 
@@ -5506,7 +5507,7 @@ function useText(
 	at: UseAt | undefined,
 	name: LanguageMember,
 ): string {
-	const origin = outline?.families.find((entry) => entry.name === family)?.origin;
+	const origin = outline && familyNamed(outline, family)?.origin;
 	const spelled = name === null ? "a computed name" : `\`${name}\``;
 	const [row, column, why] = at ?? [];
 	const place =

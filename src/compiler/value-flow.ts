@@ -449,31 +449,35 @@ class FlowReader {
 						index: use.index,
 					});
 
-		const reads: Record<Place, Uses> = {};
+		const places = new Map<Place, Uses>();
 		const wrapper = this.#byName.get(COMMONJS_WRAPPER);
-		const loads = wrapper && this.#readCommonJS(wrapper, reads);
+		const loads = wrapper && this.#readCommonJS(wrapper, places);
 		for (const [at, values] of this.#reads)
-			reads[at] = both(reads[at], this.#fateOf(values, 0, true));
+			places.set(at, both(places.get(at), this.#fateOf(values, 0, true)));
 		for (const [at, sites] of this.#importedCalls)
-			reads[at] = both(
-				reads[at],
-				this.#usesOf(
-					sites.map((site) => ({
-						kind: "call",
-						body: site.body,
-						index: site.index,
-						site,
-					})),
-					0,
-					true,
+			places.set(
+				at,
+				both(
+					places.get(at),
+					this.#usesOf(
+						sites.map((site) => ({
+							kind: "call",
+							body: site.body,
+							index: site.index,
+							site,
+						})),
+						0,
+						true,
+					),
 				),
 			);
 
 		// The entry of `exports` also tells that the module is a CommonJS one, and that of a
 		// `require` tells an unused result from one that nothing describes.
-		for (const at in reads)
-			if (at !== EXPORTS && !at.startsWith(Root.require) && isUnread(reads[at]!))
-				delete reads[at];
+		const reads: Record<Place, Uses> = {};
+		for (const [at, uses] of places)
+			if (at === EXPORTS || at.startsWith(Root.require) || !isUnread(uses))
+				reads[at] = uses;
 
 		const stores: Record<Place, Found> = {};
 		for (const [at, values] of this.#stores)
@@ -678,7 +682,7 @@ class FlowReader {
 	}
 
 	/** What a CommonJS module does with its own exports and with those of others. */
-	#readCommonJS(wrapper: Body, reads: Record<Place, Uses>): ValueFlow["loads"] {
+	#readCommonJS(wrapper: Body, reads: Map<Place, Uses>): ValueFlow["loads"] {
 		let loads: ValueFlow["loads"];
 		const parameters: Array<Array<Value>> = [[], [], []];
 		const { ir, base } = wrapper;
@@ -703,7 +707,7 @@ class FlowReader {
 				loads = "any";
 			}
 		}
-		reads[EXPORTS] = exported;
+		reads.set(EXPORTS, exported);
 		for (const use of this.#follow(parameters[CommonJSParameter.require]!)) {
 			const specifier =
 				use.kind === "call" && use.site.args?.length === 1
@@ -714,7 +718,7 @@ class FlowReader {
 				if (isHostModule(request)) continue;
 				const at = Root.require + request;
 				const site = (use as RawUse & { kind: "call" }).site;
-				reads[at] = both(reads[at], this.#resultUses(site, 0, true));
+				reads.set(at, both(reads.get(at), this.#resultUses(site, 0, true)));
 			} else if (use.kind === "call") loads ??= "own";
 			else if ((use.kind !== "." && use.kind !== "(") || use.name !== "resolve")
 				loads = "any";

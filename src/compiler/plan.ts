@@ -18,7 +18,7 @@ import {
 } from "./copies.ts";
 import { EntryContradiction } from "./entries.ts";
 import type { PrivateEntry } from "./entries.ts";
-import { calleesWithin, decodeConstant } from "./facts.ts";
+import { calleesWithin, decodeConstant, familyNamed } from "./facts.ts";
 import type { FamilyInputs, ResolvedCall } from "./facts.ts";
 import {
 	CommonJSParameter,
@@ -213,7 +213,7 @@ function resultsOf(
 	{ family, fields, signature }: PrivateEntry,
 ): ReadonlyArray<number> {
 	if (fields.length === 0) return [signature?.returns ?? ANY];
-	const known = outline.families.find(({ name }) => name === family)?.calls?.result;
+	const known = familyNamed(outline, family)?.calls?.result;
 	return fields.map((name) => known?.fields?.[name] ?? ANY);
 }
 
@@ -346,7 +346,7 @@ function passedCallbacks(
 	name: string,
 	sites: CallSites,
 ): Array<readonly [symbol: string, at: number]> {
-	const { calls } = outline.families.find((family) => family.name === name)!;
+	const { calls } = familyNamed(outline, name)!;
 	const calleeOf = calleesWithin(outline);
 	const first = calls?.requests?.length ?? 0;
 	return (calls?.callbacks ?? []).flatMap((request, index) => {
