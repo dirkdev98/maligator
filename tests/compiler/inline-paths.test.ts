@@ -1143,7 +1143,8 @@ const rows = [
 function execute(command: string, args: ReadonlyArray<string>, env?: NodeJS.ProcessEnv) {
 	const { error, status, stdout, stderr } = spawnSync(command, args, {
 		encoding: "utf8",
-		timeout: 5_000,
+		// A run that collects at every allocation takes seconds on a busy CI runner.
+		timeout: 12_000,
 		...(env === undefined ? {} : { env: { ...process.env, ...env } }),
 	});
 	if (error !== undefined) throw error;
