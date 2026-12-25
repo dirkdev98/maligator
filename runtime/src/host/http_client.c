@@ -1128,9 +1128,10 @@ static void client_process_response(MalHttpClient *client) {
     }
 }
 
-/* Appends what is left of one piece of a queued write. */
+/* Appends what is left of one piece of a queued write. Without anything pending `out` is null. */
 static byte *client_take_piece(byte *out, const byte *bytes, usize offset, usize length) {
-    if (offset < length) memcpy(out, bytes + offset, length - offset);
+    if (offset == length) return out;
+    memcpy(out, bytes + offset, length - offset);
     return out + (length - offset);
 }
 

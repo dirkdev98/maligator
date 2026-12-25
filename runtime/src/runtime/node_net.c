@@ -1413,8 +1413,9 @@ static bool net_chunk_view(MalValue chunk, const byte **view, usize *length) {
     if (!mal_value_is_typed_array_object(chunk)) return false;
     MalTypedArrayObject *array = mal_value_to_typed_array_object(chunk);
     if (mal_typed_array_object_is_out_of_bounds(array) || array->buffer->shared_memory != nullptr) return false;
-    *view = array->buffer->data + array->byte_offset;
     *length = mal_typed_array_object_byte_length(array);
+    // An empty buffer has no memory to offset into.
+    *view = *length == 0 ? nullptr : array->buffer->data + array->byte_offset;
     return true;
 }
 
