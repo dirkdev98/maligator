@@ -18,6 +18,9 @@ export interface EarlyError {
 	readonly code?: string;
 }
 
+/** Why no module that a program can load satisfies an `import source`. */
+export const NO_SOURCE_OBJECT = "Source phase imports require a WebAssembly module";
+
 /** Rejects a compilation. No output may be produced for a module that raised it. */
 export class CompileError extends Error {
 	readonly diagnostics: ReadonlyArray<Diagnostic>;

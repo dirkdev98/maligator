@@ -12,7 +12,7 @@ import { growthLimit } from "./code-size.ts";
 import type { Growth } from "./code-size.ts";
 import { stripCompactTypes, TypeScriptStripError } from "./compact-type-strip.ts";
 import { copyableBody } from "./copies.ts";
-import { CompileError } from "./diagnostics.ts";
+import { CompileError, NO_SOURCE_OBJECT } from "./diagnostics.ts";
 import type { Diagnostic, EarlyError } from "./diagnostics.ts";
 import {
 	EMBED_MODULE_PREFIX,
@@ -199,10 +199,11 @@ export interface ImportRecord {
 	 */
 	readonly dynamicOnly?: true;
 	/**
-	 * An `import defer` request, apart from any evaluation-phase request of the same
-	 * specifier: it loads and links the module without evaluating it.
+	 * Apart from any evaluation-phase request of the same specifier. `import defer` loads
+	 * and links the module without evaluating it. `import source` loads it, and then fails
+	 * to link, since only a WebAssembly module has a source object.
 	 */
-	readonly phase?: "defer";
+	readonly phase?: "defer" | "source";
 }
 
 /** A static file URL which may declare a worker entry after import resolution. */
@@ -998,7 +999,7 @@ export function analyzeModule(
 				node.source.type === "Literal" && typeof node.source.value === "string"
 					? node.source.value
 					: undefined;
-			const defer = node.phase === "defer";
+			const phase = node.phase === "defer" ? "defer" : undefined;
 			if (
 				literal === undefined ||
 				node.options ||
@@ -1007,16 +1008,16 @@ export function analyzeModule(
 			)
 				computedImports = true;
 			if (literal === undefined) {
-				computedDefer ||= defer;
+				computedDefer ||= phase !== undefined;
 				recordSourceBuiltins(node);
 				return;
 			}
 			const specifier = canonicalHostSpecifier(literal);
 			requestsNodeModule ||= specifier === "node:module";
 			if (hostImportSlot(specifier, NODE_HOST_NAMESPACE) < 0) {
-				recordImport(node, specifier, [], true, true, defer);
+				recordImport(node, specifier, [], true, true, phase);
 				for (const type of dynamicDataTypes(node, literal))
-					recordImport(node, `\0data:${type}:${specifier}`, [], true, true, defer);
+					recordImport(node, `\0data:${type}:${specifier}`, [], true, true, phase);
 			} else if (
 				specifier === "node:worker_threads" ||
 				specifier.startsWith("maligator:")
@@ -2242,14 +2243,11 @@ export function analyzeModule(
 		const specifier = importSpecifier(statement);
 		if (specifier === undefined) return;
 		const deferred = statement.phase === "defer";
-		if (statement.phase === "source") {
-			reject(statement, "Source phase imports require a WebAssembly module", {
-				phase: "resolution",
-				name: "SyntaxError",
-			});
-			return;
-		}
 		if (!loaded && hostImportSlot(specifier, NODE_HOST_NAMESPACE) >= 0) {
+			if (statement.phase === "source") {
+				reject(statement, NO_SOURCE_OBJECT, { phase: "resolution", name: "SyntaxError" });
+				return;
+			}
 			if (deferred) {
 				reject(
 					statement,
@@ -2279,6 +2277,12 @@ export function analyzeModule(
 			}
 			return;
 		}
+		if (statement.phase === "source") {
+			for (const { local } of statement.specifiers)
+				scope.set(local.name, { kind: "import", specifier, imported: "default" });
+			recordImport(statement, specifier, [], undefined, undefined, "source");
+			return;
+		}
 		const names: Array<string> = [];
 		let namespace: true | undefined;
 		for (const clause of statement.specifiers) {
@@ -2303,7 +2307,14 @@ export function analyzeModule(
 			});
 		}
 		if (namespace)
-			recordImport(statement, specifier, names, namespace, undefined, deferred);
+			recordImport(
+				statement,
+				specifier,
+				names,
+				namespace,
+				undefined,
+				deferred ? "defer" : undefined,
+			);
 		else recordNamedImports(statement, specifier, names);
 	}
 
@@ -2451,7 +2462,7 @@ export function analyzeModule(
 		names: ReadonlyArray<string>,
 		namespace?: true,
 		dynamic?: true,
-		deferred = false,
+		phase?: ImportRecord["phase"],
 	): void {
 		const requested =
 			statement.source?.type === "Literal" ? String(statement.source.value) : specifier;
@@ -2488,12 +2499,10 @@ export function analyzeModule(
 		}
 		const existing = imports.findIndex(
 			(record) =>
-				!record.resolveOnly &&
-				record.specifier === specifier &&
-				(record.phase === "defer") === deferred,
+				!record.resolveOnly && record.specifier === specifier && record.phase === phase,
 		);
 		if (existing === -1) {
-			loaded?.namespaces.set(requestKey(specifier, deferred), moduleCells++);
+			loaded?.namespaces.set(requestKey(specifier, phase === "defer"), moduleCells++);
 			imports.push({
 				specifier,
 				line: statement.source?.loc?.start.line ?? 0,
@@ -2501,7 +2510,7 @@ export function analyzeModule(
 				names,
 				...(namespace ? { namespace } : {}),
 				...(dynamic ? { dynamic, dynamicOnly: true } : {}),
-				...(deferred ? { phase: "defer" as const } : {}),
+				...(phase === undefined ? {} : { phase }),
 			});
 		} else {
 			const { dynamicOnly, ...record } = imports[existing]!;

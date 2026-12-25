@@ -293,6 +293,24 @@ it("rejects a JavaScript source phase load before evaluating the module", () => 
 	);
 }, 300_000);
 
+it("reports what a module can't find before what doesn't link in it", () => {
+	const observed = "catch((error) => console.log(error.name))";
+	compareImport(
+		"dynamic-import-load-first",
+		`await import("./missing.mjs").${observed};
+await import("./missing-source.mjs").${observed};
+await import("./source.mjs").${observed};
+`,
+		{
+			"unlinkable.mjs": 'import { absent } from "./unlinkable.mjs";\n',
+			"missing.mjs": 'import "./unlinkable.mjs";\nimport "./nowhere.mjs";\n',
+			"missing-source.mjs":
+				'import "./unlinkable.mjs";\nimport source source from "./nowhere.mjs";\n',
+			"source.mjs": 'import source from from "./source.mjs";\n',
+		},
+	);
+}, 300_000);
+
 it("defers synchronous evaluation until an export is read", () => {
 	const observe = 'console.log("loaded"); console.log(ns.value);';
 	compareImport(

@@ -23,7 +23,7 @@ import type {
 } from "./calls.ts";
 import { copyTerms, mayCopy } from "./copies.ts";
 import type { CopyableBody } from "./copies.ts";
-import { formatDiagnostic } from "./diagnostics.ts";
+import { formatDiagnostic, NO_SOURCE_OBJECT } from "./diagnostics.ts";
 import type { Diagnostic } from "./diagnostics.ts";
 import { satisfies } from "./entries.ts";
 import type { PrivateEntry } from "./entries.ts";
@@ -815,6 +815,14 @@ export function moduleLinkDiagnostics(
 ): Array<Diagnostic> {
 	const diagnostics: Array<Diagnostic> = [];
 	for (const record of module.imports) {
+		if (record.phase === "source")
+			diagnostics.push({
+				file: module.id,
+				line: record.line,
+				column: record.column,
+				earlyError: { phase: "resolution", name: "SyntaxError" },
+				message: NO_SOURCE_OBJECT,
+			});
 		const requested = JSON.stringify(withoutDataType(record.specifier));
 		for (const name of record.names) {
 			const { kind } = readTarget(scope, module, record.specifier, name);

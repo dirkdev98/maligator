@@ -3165,6 +3165,8 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		if (failed.size === 0) return;
 		const reached = new Set<string>();
 		for (const [id, cause] of importFailures(new Set(failed.keys()), requests, phase)) {
+			// A module that did not load never gets to link, whatever its requests do.
+			if (this.#importErrors.has(id)) continue;
 			const node = this.#nodes.get(id)!;
 			if (node.role !== "dependency") reached.add(id);
 			this.#importErrors.set(id, importRejection(failed.get(cause)![0]!));
