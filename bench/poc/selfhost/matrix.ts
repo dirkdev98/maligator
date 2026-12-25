@@ -190,12 +190,21 @@ export function ratioSummary(
 	};
 }
 
-const coldSeconds: Record<string, number> = {
-	startup: 0.3,
-	compiler: 6,
-	express: 1.2,
-	markdown: 1.4,
+/** Seconds of one cold build and of one watched edit. */
+const workloadSeconds: Record<string, { cold: number; watch: number }> = {
+	startup: { cold: 0.3, watch: 0.15 },
+	wide: { cold: 0.4, watch: 0.15 },
+	compiler: { cold: 6, watch: 0.65 },
+	large: { cold: 14, watch: 1 },
+	express: { cold: 1.2, watch: 0.3 },
+	prettier: { cold: 7, watch: 0.6 },
+	markdown: { cold: 1.4, watch: 0.35 },
 };
+
+/** Whether the public CLI on Node can run this many participants. */
+export function publicSlot(slot: number | "auto"): boolean {
+	return slot !== "auto" && slot <= 4;
+}
 
 export function estimateMatrix(plan: {
 	workloads: ReadonlyArray<string>;
@@ -209,15 +218,9 @@ export function estimateMatrix(plan: {
 }) {
 	const cells = plan.workloads.flatMap((workload) =>
 		plan.cases.flatMap((kind) =>
-			(kind === "public"
-				? plan.slots.filter((slot) => slot === 1 || slot === 2)
-				: plan.slots
-			).map((slot) => {
-				const cold = coldSeconds[workload]!;
+			(kind === "public" ? plan.slots.filter(publicSlot) : plan.slots).map((slot) => {
+				const { cold, watch } = workloadSeconds[workload]!;
 				const arms = plan.arms.length;
-				const watch = { startup: 0.15, compiler: 0.65, express: 0.3, markdown: 0.35 }[
-					workload
-				]!;
 				const restart = kind === "unchanged" || kind === "edit" || kind === "recovery";
 				const pairSeconds =
 					kind === "public"

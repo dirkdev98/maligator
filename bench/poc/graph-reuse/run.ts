@@ -6,7 +6,7 @@ import { sha256 } from "../../../src/store/store.ts";
 import { recordedBuild } from "../build-record.ts";
 import type { BuildRecord } from "../build-record.ts";
 import { captureRunManifest, writeResult } from "../manifest.ts";
-import { editLeaf, leafConstants, writeGraph } from "../scaling/graph.ts";
+import { DEFAULT_GRAPH, editLeaf, leafConstants, writeGraph } from "../scaling/graph.ts";
 import type { GeneratedGraph, GraphOptions } from "../scaling/graph.ts";
 import {
 	cli,
@@ -155,7 +155,12 @@ function importsWorkload(root: string, imports: number): Workload {
 
 function leavesWorkload(root: string, leaves: number): Workload {
 	const modules = Math.max(1, Math.floor(leaves / leavesPerModule));
-	const options: GraphOptions = { leaves, modules, variant: "wide", terms: 4 };
+	const options: GraphOptions = {
+		leaves,
+		modules,
+		variant: "wide",
+		terms: DEFAULT_GRAPH.terms,
+	};
 	const graph: GeneratedGraph = writeGraph(path.join(root, "graph"), options);
 	const leaf = graph.leaves[Math.floor(graph.leaves.length / 2)]!;
 	return {

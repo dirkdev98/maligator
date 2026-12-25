@@ -29,7 +29,10 @@ export interface GraphOptions {
 	readonly leaves: number;
 	readonly modules: number;
 	readonly variant: GraphVariant;
-	/** Arithmetic terms per leaf body; each adds a constant, a multiply and an add. */
+	/**
+	 * Arithmetic terms per leaf body; each adds a constant, a multiply and an add. A leaf
+	 * of a few terms is copied into its caller, so an edit to it rebuilds two families.
+	 */
 	readonly terms: number;
 }
 
@@ -55,7 +58,7 @@ export const DEFAULT_GRAPH: GraphOptions = {
 	leaves: 256,
 	modules: 32,
 	variant: "wide",
-	terms: 4,
+	terms: 8,
 };
 
 export function moduleFile(index: number): string {

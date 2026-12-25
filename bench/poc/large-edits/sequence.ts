@@ -5,7 +5,7 @@ import * as path from "node:path";
 import type { ModuleOutline } from "../../../src/compiler/source.ts";
 import { Store } from "../../../src/store/store.ts";
 import { pairedSummary, writeResult } from "../manifest.ts";
-import { cli, matchesOracle, median, round } from "../scaling/harness.ts";
+import { driverCommand, matchesOracle, median, round } from "../scaling/harness.ts";
 import type { TraceDocument } from "../scaling/harness.ts";
 import {
 	captureModule,
@@ -26,13 +26,17 @@ const rows = [
 	{ name: "inlined callee", budgetMs: 1000 },
 	{ name: "restore capture", budgetMs: 500 },
 ] as const;
-const unsupported =
-	"The PoC has no inliner. The timing stand-in edits an ordinary, called function.";
 const totalBudgetMs = 7000;
-const repeats = 5;
 const sibling = `${captureModule}#pair/g`;
 
-const { manifest, scratch, pack, compilerSha256 } = setup("sequence");
+const {
+	manifest,
+	scratch,
+	pack,
+	driver,
+	samples: repeats,
+	compilerSha256,
+} = setup("sequence", { option: "repeats", standard: 5 });
 const timed: Array<{ sourceSha256: string; rows: Array<ReturnType<typeof timedRow>> }> =
 	[];
 const diagnostics: Array<ReturnType<typeof tracedRow>> = [];
@@ -56,8 +60,9 @@ function build(
 	persist: "full" | "off",
 	traceFile?: string,
 ) {
+	const [command, prefix] = driverCommand({ driver });
 	const argv = [
-		cli,
+		...prefix,
 		"build",
 		entry,
 		"-o",
@@ -71,7 +76,7 @@ function build(
 		...(traceFile === undefined ? [] : ["--trace", traceFile]),
 	];
 	const start = performance.now();
-	const result = spawnSync(process.execPath, argv, {
+	const result = spawnSync(command, argv, {
 		encoding: "utf8",
 		timeout: 120_000,
 	});
@@ -227,20 +232,21 @@ function slotBlindControl(
 function diagnosticPosition(program: Program, buildTarget: Target, version: Version) {
 	const broken = version.module.replace(
 		"function f3(x, d) {",
-		"function f3(x, d) {\n\tdebugger;",
+		"function f3(x, d) {\n\tbreak;",
 	);
-	const line = broken.slice(0, broken.indexOf("\tdebugger;")).split("\n").length;
+	const line =
+		broken.slice(0, broken.indexOf("function f3(x, d) {")).split("\n").length + 1;
 	writeFileSync(program.module, broken);
 	try {
 		const result = build(program.entry, buildTarget, "full");
-		const expected = `${editModule}:${line}:2`;
+		const expected = `${editModule}:${line}:7`;
 		return {
 			expected,
 			diagnostic: result.stderr.trim(),
 			correct:
 				result.status === 1 &&
 				result.stderr.includes(expected) &&
-				result.stderr.includes("DebuggerStatement"),
+				result.stderr.includes("Illegal break statement"),
 		};
 	} finally {
 		writeFileSync(program.module, version.module);
@@ -392,7 +398,13 @@ const offTotals = complete.map(({ rows }) =>
 	rows.reduce((total, row) => total + row.offMs, 0),
 );
 const trace = diagnostics.map(({ evidence }) => evidence);
-const [cold, privateEdit, insertion, removal, , restored] = trace;
+const [cold, privateEdit, insertion, removal, inlined, restored] = trace;
+/** `callTarget`, the caller that holds a copy of it, and the entry, which holds that caller's. */
+const inliners = new Set([
+	`${editModule}#callTarget`,
+	`${editModule}#editProbe`,
+	"main.js#<main>",
+]);
 const privateLink = cold?.link && privateEdit?.link;
 const requirements = [
 	cold?.parity.ok === true,
@@ -414,7 +426,9 @@ const requirements = [
 		removal.parity.ok &&
 		removal.capture.control?.reusedStaleSibling &&
 		removal.capture.control.failedAsExpected,
-	null,
+	inlined?.parity.ok === true &&
+		inlined.emitted?.includes(`${editModule}#editProbe`) === true &&
+		inlined.emitted.every((id) => inliners.has(id)),
 	restored?.capture?.slot === cold?.capture?.slot &&
 		restored?.parity.siblingReturns70 &&
 		restored.parity.ok &&
@@ -444,15 +458,12 @@ const summary = rows.map((row, index) => {
 		offMedianMs,
 		sameOutput,
 		status:
-			index === 4
-				? "unsupported"
-				: fullMedianMs === null
-					? "incomplete"
-					: fullMedianMs <= row.budgetMs && sameOutput && requirements[index]
-						? "pass"
-						: "fail",
-		evidencePassed: index === 4 ? null : requirements[index] === true,
-		...(index === 4 ? { reason: unsupported } : {}),
+			fullMedianMs === null
+				? "incomplete"
+				: fullMedianMs <= row.budgetMs && sameOutput && requirements[index]
+					? "pass"
+					: "fail",
+		evidencePassed: requirements[index] === true,
 	};
 });
 const endingSha256 = compilerFingerprint();
@@ -466,7 +477,7 @@ writeResult(manifest, {
 	sourceStable,
 	endingSha256,
 	rows: summary,
-	completeSequenceWithOrdinaryCallStandIn: {
+	completeSequence: {
 		fullMedianMs,
 		offMedianMs,
 		budgetMs: totalBudgetMs,
@@ -493,6 +504,10 @@ writeResult(manifest, {
 	},
 	failure,
 });
+for (const { name, fullMedianMs, offMedianMs, status, evidencePassed } of summary)
+	console.log(
+		`${name}: ${fullMedianMs} ms, reuse off ${offMedianMs} ms, ${status}, evidence ${evidencePassed ? "passed" : "failed"}`,
+	);
 if (failure) {
 	console.error(failure);
 	process.exitCode = 1;

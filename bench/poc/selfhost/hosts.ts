@@ -1,4 +1,4 @@
-// Usage: nice -n 15 node bench/poc/selfhost/hosts.ts [--smoke] [--pairs n] [--series name] [--pack pack.json] [--native-driver exe] [--workloads startup,compiler,express,markdown] [--slots 1,2,4,8,auto] [--cases off,full,unchanged,recovery,edit,watch,public]
+// Usage: nice -n 15 node bench/poc/selfhost/hosts.ts [--smoke] [--pairs n] [--series name] [--pack pack.json] [--native-driver exe] [--workloads startup,wide,compiler,large,express,prettier,markdown] [--slots 1,2,4,8,auto] [--cases off,full,unchanged,recovery,edit,watch,public]
 import assert from "node:assert/strict";
 import {
 	cpSync,
@@ -26,6 +26,7 @@ import {
 	resultDirectory,
 	validateRunManifest,
 } from "../manifest.ts";
+import { DEFAULT_GRAPH, writeGraph } from "../scaling/graph.ts";
 import {
 	cli,
 	driverPath,
@@ -43,6 +44,7 @@ import {
 	generationIdentity,
 	generationSource,
 	interval,
+	publicSlot,
 	ratioSummary,
 	shaFile,
 	treeIdentity,
@@ -57,7 +59,15 @@ const cases = [
 	"watch",
 	"public",
 ] as const;
-const workloads = ["startup", "compiler", "express", "markdown"] as const;
+const workloads = [
+	"startup",
+	"wide",
+	"compiler",
+	"large",
+	"express",
+	"prettier",
+	"markdown",
+] as const;
 const hosts = ["node", "native"] as const;
 type Host = (typeof hosts)[number] | "control";
 type Workload = (typeof workloads)[number];
@@ -81,8 +91,11 @@ const { values } = parseArgs({
 		"application-input": { type: "string" },
 		"compiler-input": { type: "string" },
 		"compiler-input-revision": { type: "string" },
+		"prettier-input": { type: "string" },
 		"node-control": { type: "string" },
 		"node-control-revision": { type: "string" },
+		"control-pack": { type: "string" },
+		"control-driver": { type: "string" },
 		results: { type: "string" },
 		scratch: { type: "string" },
 		revision: { type: "string" },
@@ -94,7 +107,7 @@ const { values } = parseArgs({
 if (values.help) {
 	process.stdout.write(`${usage}\n`);
 	process.stdout.write(
-		"--compiler-input <dir> freezes the compiler workload. --application-input <dir> freezes Express and Markdown. --node-control <dir> adds a pinned Node driver. Supply their revisions with --compiler-input-revision and --node-control-revision or .maligator-revision files.\n" +
+		"--compiler-input <dir> freezes the compiler and large workloads, its driver and its public CLI. --application-input <dir> freezes Express and Markdown. --prettier-input <dir> holds the Prettier workload: prettier-cli.mjs beside its node_modules. --node-control <dir> adds a pinned Node driver. --control-pack <pack.json> is the pack that control revision needs when its ABI differs. --control-driver <exe> runs the control as the native driver built from that tree. Supply their revisions with --compiler-input-revision and --node-control-revision or .maligator-revision files.\n" +
 			"--native-driver-sha256 <hex> or --generations <file> verifies the supplied driver against generation C. --results <dir> sets the result directory.\n" +
 			"--scratch <dir> sets the temporary root. --revision <sha> identifies an exported snapshot. --plan=json shows the selection.\n" +
 			"--pairs <n> runs exactly n interleaved pairs per cell without identical-run controls or diagnostics, on any power source, and marks the run indicative. --series <name> names the result files (default hosts).\n",
@@ -127,7 +140,12 @@ assert(
 // Fixed pairs skip noise controls and diagnostics, so their numbers stay indicative.
 const indicative = smoke || fixedPairs !== undefined;
 const selectedWorkloads = select(
-	values.workloads ?? (smoke ? "startup,compiler" : workloads.join(",")),
+	values.workloads ??
+		(smoke
+			? "startup,compiler"
+			: workloads
+					.filter((name) => name !== "prettier" || values["prettier-input"] !== undefined)
+					.join(",")),
 	workloads,
 );
 const selectedCases = select(values.cases ?? (smoke ? "off" : cases.join(",")), cases);
@@ -149,10 +167,27 @@ const recordBudget = 1.15;
 const regressionFlag = 1.05;
 const applicationRoot = realpathSync(values["application-input"] ?? repositoryRoot);
 const compilerInputRoot = realpathSync(values["compiler-input"] ?? repositoryRoot);
+const prettierRoot =
+	values["prettier-input"] === undefined
+		? undefined
+		: realpathSync(values["prettier-input"]);
+assert(
+	prettierRoot !== undefined || !selectedWorkloads.includes("prettier"),
+	"The prettier workload needs --prettier-input",
+);
 const controlRoot =
 	values["node-control"] === undefined ? undefined : realpathSync(values["node-control"]);
 const controlCli =
 	controlRoot === undefined ? undefined : path.join(controlRoot, "src/driver/cli.ts");
+const controlDriver =
+	values["control-driver"] === undefined
+		? undefined
+		: realpathSync(values["control-driver"]);
+assert(
+	controlCli !== undefined ||
+		(controlDriver === undefined && values["control-pack"] === undefined),
+	"--control-driver and --control-pack describe the tree of --node-control",
+);
 const arms: ReadonlyArray<Host> = controlCli ? [...hosts, "control"] : hosts;
 const compilerInput = {
 	mode: values["compiler-input"] === undefined ? "current-tree" : "fixed",
@@ -167,6 +202,16 @@ const applicationInput = {
 	directory: applicationRoot,
 	lockfileSha256: shaFile(path.join(applicationRoot, "package-lock.json")),
 };
+const prettier =
+	prettierRoot === undefined
+		? null
+		: {
+				directory: prettierRoot,
+				manifestSha256: shaFile(
+					path.join(prettierRoot, "node_modules/prettier/package.json"),
+				),
+				entrySha256: shaFile(path.join(prettierRoot, "prettier-cli.mjs")),
+			};
 const nodeControl =
 	controlRoot === undefined
 		? null
@@ -189,7 +234,8 @@ assert(
 	"Digest verification requires --native-driver",
 );
 assert(
-	existsSync(path.join(compilerInputRoot, "src/driver/cli.ts")),
+	!selectedWorkloads.includes("compiler") ||
+		existsSync(path.join(compilerInputRoot, "src/driver/cli.ts")),
 	"Compiler input has no driver entry",
 );
 if (values.plan !== undefined) {
@@ -213,10 +259,11 @@ if (values.plan !== undefined) {
 				...selection,
 				compilerInput,
 				applicationInput,
+				prettier,
 				nodeControl,
 				nativeDriver: { path: values["native-driver"] ?? null, ...nativeIdentity },
 				publicUnavailableSlots: selectedCases.includes("public")
-					? slots.filter((slot) => slot !== 1 && slot !== 2)
+					? slots.filter((slot) => !publicSlot(slot))
 					: [],
 				duration: estimateMatrix(selection),
 			},
@@ -248,7 +295,7 @@ function checked(
 	argv: ReadonlyArray<string>,
 	options?: Parameters<typeof runCommand>[2],
 ) {
-	const command = runCommand(label, argv, { timeoutMs: 120_000, nice: true, ...options });
+	const command = runCommand(label, argv, { timeoutMs: 600_000, nice: true, ...options });
 	if (command.status !== 0) throw new CommandFailure(command);
 	return command;
 }
@@ -300,12 +347,14 @@ interface Build {
 }
 
 let pack: string;
+let controlPack: string;
 let executable: string;
 let manifest: ReturnType<typeof captureRunManifest> | undefined;
 const warnings: Array<string> = [];
 
 function hostCommand(host: Host): ReadonlyArray<string> {
 	if (host === "native") return [executable];
+	if (host === "control" && controlDriver !== undefined) return [controlDriver];
 	return [node, host === "control" ? controlCli! : cli];
 }
 
@@ -322,11 +371,9 @@ function buildArgs(
 		"-o",
 		run.output,
 		"--pack",
-		pack,
+		host === "control" ? controlPack : pack,
 		"--store",
 		run.store,
-		"--link",
-		"linker",
 		"--placement",
 		"production",
 		"--persist",
@@ -531,10 +578,13 @@ function audit(run: Build) {
 const inputArgs = ["7"];
 const entryPaths = {
 	compiler: path.join(compilerInputRoot, "src/driver/cli.ts"),
+	large: path.join(compilerInputRoot, "src/index.ts"),
+	prettier: path.join(prettierRoot ?? "", "prettier-cli.mjs"),
 	express: path.join(applicationRoot, "bench/http/express-server.cjs"),
 	markdown: path.join(applicationRoot, "bench/markdown/md2html.mjs"),
 };
 const traceFile = path.join(scratch, "trace.json");
+const prettierProbe = path.join(scratch, "prettier-probe.ts");
 
 function startupEntry() {
 	const directory = path.join(scratch, "startup");
@@ -554,7 +604,12 @@ function startupEntry() {
 
 function copyInput(workload: Workload, entry: string) {
 	const root = path.join(scratch, `changed-${workload}`);
-	const source = workload === "compiler" ? compilerInputRoot : applicationRoot;
+	const source =
+		workload === "compiler" || workload === "large"
+			? compilerInputRoot
+			: workload === "prettier"
+				? prettierRoot!
+				: applicationRoot;
 	const copy = (relative: string) => {
 		const to = path.join(root, relative);
 		mkdirSync(path.dirname(to), { recursive: true });
@@ -562,15 +617,21 @@ function copyInput(workload: Workload, entry: string) {
 	};
 	const file = {
 		startup: "main.js",
+		wide: "lib/m00.js",
 		compiler: "src/driver/cli.ts",
+		large: "src/cli.ts",
+		prettier: "prettier-cli.mjs",
 		express: "tests/fixtures/express-5/app.js",
 		markdown: "bench/markdown/md2html.mjs",
 	}[workload];
-	if (workload === "startup") cpSync(path.dirname(entry), root, { recursive: true });
+	if (workload === "startup" || workload === "wide")
+		cpSync(path.dirname(entry), root, { recursive: true });
 	else {
 		copy("package.json");
-		if (workload === "compiler") copy("src");
-		else {
+		if (workload === "compiler" || workload === "large") {
+			copy("src");
+			if (existsSync(path.join(source, "contracts"))) copy("contracts");
+		} else {
 			copy(path.relative(source, entry));
 			if (workload === "express") copy("tests/fixtures/express-5");
 		}
@@ -583,19 +644,29 @@ function copyInput(workload: Workload, entry: string) {
 	const original = readFileSync(target, "utf8");
 	const token = {
 		startup: 'greet("compiler")',
+		wide: "export function sum(n) {",
 		compiler: "usage:",
+		large: "`Commands:",
+		prettier: "await run();",
 		express: '.push("handler")',
 		markdown: "author: Mira Vale",
 	}[workload];
 	assert(original.includes(token), `No edit target in ${file}`);
 	return {
 		entry:
-			workload === "startup" ? target : path.join(root, path.relative(source, entry)),
+			workload === "startup"
+				? target
+				: workload === "wide"
+					? path.join(root, path.basename(entry))
+					: path.join(root, path.relative(source, entry)),
 		file,
 		change: (index = 1) => {
 			const replacement = {
 				startup: `greet("compiler ${index}")`,
+				wide: `export function sum(n) {\n\tn += ${index};`,
 				compiler: `usage ${index}:`,
+				large: `\`Commands ${index}:`,
+				prettier: `console.log(${index});\nawait run();`,
 				express: `.push("handler ${index}")`,
 				markdown: `author: Mira Vale ${index}`,
 			}[workload];
@@ -778,7 +849,7 @@ function summarizeCell(
 		process.stdout.write(`  control unavailable: ${controlUnavailable.split("\n")[0]}\n`);
 	for (const [left, right] of [
 		["native", "node"],
-		["node", "control"],
+		[controlDriver === undefined ? "node" : "native", "control"],
 	] as const) {
 		const a = series[left];
 		const b = series[right];
@@ -797,7 +868,7 @@ function summarizeCell(
 		const line = Object.entries(metrics)
 			.map(([metric, result]) => {
 				const flag =
-					left === "node" && result.slower
+					right === "control" && result.slower
 						? result.outsideNoise && !indicative
 							? " slowdown outside noise"
 							: " slower"
@@ -941,6 +1012,7 @@ function writeCase(name: string, data: unknown) {
 		for (const [file, alias] of [
 			[executable, "<native-driver>"],
 			[pack, "<pack>"],
+			[controlPack, "<control-pack>"],
 			[scratch, "<scratch>"],
 		] as const)
 			encoded = encoded.replaceAll(JSON.stringify(file).slice(1, -1), alias);
@@ -1182,18 +1254,14 @@ async function watchReplay(workload: Workload, base: Build) {
 		edit.restore();
 		const watch = new WatchProcess({
 			...run,
-			pack,
-			args: [
-				"--link",
-				"linker",
-				"--placement",
-				"development",
-				"--persist",
-				"full",
-				...workerFlags(slot),
-			],
+			pack: host === "control" ? controlPack : pack,
+			args: ["--placement", "development", "--persist", "full", ...workerFlags(slot)],
 			...(host === "native" ? { driver: executable } : {}),
-			...(host === "control" ? { nodeCli: controlCli! } : {}),
+			...(host !== "control"
+				? {}
+				: controlDriver === undefined
+					? { nodeCli: controlCli! }
+					: { driver: controlDriver }),
 			measureResources: true,
 		});
 		const started = performance.now();
@@ -1366,9 +1434,10 @@ function publicCli(workload: Workload, entry: string) {
 	const environment = { MALIGATOR_RUNTIME_PACK: pack, MALIGATOR_CACHE_DIR: store };
 	const rows = [];
 	mkdirSync(root, { recursive: true });
+	const publicSlots = slots.filter(publicSlot);
 	for (const persist of ["off", "full"]) {
 		let expected: Product | undefined;
-		for (const count of slots.filter((slot) => slot === 1 || slot === 2)) {
+		for (const count of publicSlots) {
 			const argv = [
 				node,
 				path.join(repositoryRoot, "src/index.ts"),
@@ -1399,9 +1468,7 @@ function publicCli(workload: Workload, entry: string) {
 				recordsMs: null,
 				publicationMs: median(
 					runs.map((run) =>
-						Number(
-							/ in (\d+) ms \(\d+ compiler helpers?/.exec(run.command.stderr)?.[1] ?? NaN,
-						),
+						Number(/ in (\d+) ms \(/.exec(run.command.stderr)?.[1] ?? NaN),
 					),
 				),
 				exitMs: median(runs.map((run) => run.resources.wallMs)),
@@ -1424,10 +1491,10 @@ function publicCli(workload: Workload, entry: string) {
 		}
 	}
 	const unavailable = slots
-		.filter((slot) => slot !== 1 && slot !== 2)
+		.filter((slot) => !publicSlot(slot))
 		.map((slot) => ({
 			slot,
-			reason: "Public CLI caps production compile concurrency at three participants",
+			reason: "The CLI on Node starts at most three helpers",
 		}));
 	for (const { slot, reason } of unavailable)
 		process.stdout.write(
@@ -1449,7 +1516,13 @@ async function programOutput(workload: Workload, command: ReadonlyArray<string>)
 		return { status: result.status, sha256: result.responseSha256 };
 	}
 	const argv =
-		workload === "compiler" ? ["--help"] : workload === "markdown" ? ["1"] : inputArgs;
+		workload === "compiler" || workload === "large"
+			? ["--help"]
+			: workload === "prettier"
+				? [prettierProbe]
+				: workload === "markdown"
+					? ["1"]
+					: inputArgs;
 	const result = checked(`${workload} output`, [...command, ...argv]);
 	return { status: result.status, sha256: sha256(result.stdout) };
 }
@@ -1517,6 +1590,8 @@ try {
 		);
 	const packStart = performance.now();
 	pack = realpathSync(path.resolve(resolvePack(values.pack)));
+	controlPack =
+		values["control-pack"] === undefined ? pack : realpathSync(values["control-pack"]);
 	const packResolutionMs = performance.now() - packStart;
 	if (nativeIdentity.generation) {
 		assert.equal(
@@ -1555,13 +1630,15 @@ try {
 			arms,
 			compilerInput,
 			applicationInput,
+			prettier,
 			nodeControl:
 				nodeControl === null
 					? null
 					: {
 							...nodeControl,
 							cli: controlCli,
-							pack: { path: pack, sha256: shaFile(pack) },
+							driver: controlDriver === undefined ? null : product(controlDriver),
+							pack: { path: controlPack, sha256: shaFile(controlPack) },
 						},
 			nativeDriver: {
 				...nativeIdentity,
@@ -1574,7 +1651,6 @@ try {
 			gcPolicy: "default on each host with ambient MAL_* overrides cleared",
 			packResolutionMs,
 			lockfileSha256: shaFile(path.join(repositoryRoot, "package-lock.json")),
-			link: "linker",
 			placement: "production for fresh builds, development for resident watch",
 			counters: {
 				wall: "Trace-free spawn-to-exit wall, separate process-origin records and publication in traced pairs",
@@ -1595,7 +1671,15 @@ try {
 		...captured,
 		...(values.revision === undefined ? {} : { revision: values.revision, dirty: [] }),
 	};
-	const entries = { startup: startupEntry(), ...entryPaths };
+	writeFileSync(
+		prettierProbe,
+		"const  ports:Record<string,number> = {web:80,\n api:8080}\nexport default ports\n",
+	);
+	const entries = {
+		startup: startupEntry(),
+		wide: writeGraph(path.join(scratch, "wide"), DEFAULT_GRAPH).entry,
+		...entryPaths,
+	};
 	for (const workload of selectedWorkloads) {
 		const base: Build = {
 			entry: entries[workload],
@@ -1615,7 +1699,8 @@ try {
 				);
 			for (const kind of buildCases) {
 				const edit =
-					kind === "edit" || (kind === "recovery" && workload === "compiler")
+					kind === "edit" ||
+					(kind === "recovery" && (workload === "compiler" || workload === "large"))
 						? copyInput(workload, base.entry)
 						: undefined;
 				const run = edit ? { ...base, entry: edit.entry } : base;

@@ -37,7 +37,7 @@ import { semanticChecks } from "./semantic.ts";
  * build in a separate store.
  *
  *   node bench/poc/restart/run.ts [--sizes 256,1024,4096] [--sequence-size 4096]
- *     [--repeats 3] [--edits 5] [--watch-edits 20] [--terms 4]
+ *     [--repeats 3] [--edits 5] [--watch-edits 20] [--terms 8]
  *     [--sections restart,recovery,semantic,watch,sequences] [--pack <pack.json>]
  *
  * - restart: unchanged, missing executable and a private leaf edit at every size.

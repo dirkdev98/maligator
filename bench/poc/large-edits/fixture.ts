@@ -8,6 +8,7 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
+import { sha256 } from "../../../src/store/store.ts";
 import { readLegacyGraph } from "../fixtures/legacy-graph/graph.ts";
 import { drawSample } from "../forecast/sample.ts";
 import { synthesize } from "../forecast/synthesize.ts";
@@ -52,9 +53,26 @@ export function compilerFingerprint() {
 	return sourceFingerprint(["src/compiler", "src/driver", "src/store"]);
 }
 
-export function setup(experiment: "sequence" | "watch") {
-	const { values } = parseArgs({ options: { pack: { type: "string" } } });
+/**
+ * `--driver <exe>` measures a compiled driver instead of the driver on Node, and
+ * `count` names the option that sets how many samples the experiment takes.
+ */
+export function setup(
+	experiment: "sequence" | "watch",
+	count: { readonly option: string; readonly standard: number },
+) {
+	const { values } = parseArgs({
+		options: {
+			pack: { type: "string" },
+			driver: { type: "string" },
+			[count.option]: { type: "string", default: String(count.standard) },
+		},
+	}) as { values: Record<string, string | undefined> };
+	const samples = Number(values[count.option]);
+	if (!Number.isSafeInteger(samples) || samples < 1)
+		throw new Error(`--${count.option} takes a positive integer`);
 	const pack = resolvePack(values.pack);
+	const driver = values.driver === undefined ? undefined : path.resolve(values.driver);
 	const compilerSha256 = compilerFingerprint();
 	const manifest = captureRunManifest(
 		"large-edits",
@@ -67,14 +85,18 @@ export function setup(experiment: "sequence" | "watch") {
 			workers: "auto",
 			nice: 15,
 			compilerSha256,
-			evidence: "indicative, Node-hosted PoC",
+			[count.option]: samples,
+			host:
+				driver === undefined
+					? { name: "node" }
+					: { name: "native", sha256: sha256(readFileSync(driver)) },
 		},
 		{ pack },
 	);
 	const parent = path.join(repositoryRoot, ".cache/poc/large-edits");
 	mkdirSync(parent, { recursive: true });
 	const scratch = mkdtempSync(path.join(parent, `${experiment}-`));
-	return { pack, manifest, scratch, compilerSha256 };
+	return { pack, driver, samples, manifest, scratch, compilerSha256 };
 }
 
 export function fixture(scratch: string) {
@@ -104,9 +126,11 @@ export function fixture(scratch: string) {
 			"const [first, sibling] = pair(2, 7);\nconsole.log(editProbe(n), first(), sibling());\n",
 	);
 
+	/** Too large for a caller to copy, so an edit of `privateStep` reaches no other function. */
+	const privateWork = scrambling(8);
 	function moduleSource(expression = "return n + 1000;", inserted = false, callee = 3) {
 		const probes = [
-			`function privateStep(n) { ${expression} }`,
+			`function privateStep(n) { ${privateWork} ${expression} }`,
 			"function positionProbe(n) { return n * 2; }",
 			`function callTarget(n) { return n + ${callee}; }`,
 			"export function editProbe(n) { return privateStep(n) + positionProbe(n) + callTarget(n); }",
@@ -141,12 +165,15 @@ export function captureSource(moved = false, value = 0) {
 `;
 }
 
-export function growthExpression(steps: number) {
-	const work = Array.from(
+function scrambling(steps: number) {
+	return Array.from(
 		{ length: steps },
 		(_, index) => `n = (n * 3 + ${index + 2}) % 1000003;`,
-	);
-	return [...work, "return n + 3000;"].join(" ");
+	).join(" ");
+}
+
+export function growthExpression(steps: number) {
+	return `${scrambling(steps)} return n + 3000;`;
 }
 
 export function checkProduct(entry: string, output: string, allInputs = true) {

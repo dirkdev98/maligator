@@ -182,7 +182,8 @@ function coldSection() {
 	const samples: Array<Sample> = [];
 	const expected = new Map<string, boolean>();
 	const once = (arm: Arm, roundIndex: number) => {
-		const workspace = newWorkspace(`cold-${arm.label}`);
+		// An executable holds the directory of its sources, so every arm builds in the same one.
+		const workspace = newWorkspace("cold");
 		try {
 			const sample = measure(arm, workspace, "cold", roundIndex);
 			if (!expected.has(arm.label)) {

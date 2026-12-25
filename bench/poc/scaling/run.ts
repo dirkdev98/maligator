@@ -37,7 +37,7 @@ import { warmScaling } from "./warm.ts";
  * on a fresh store, and every executable must print what Node prints.
  *
  *   node bench/poc/scaling/run.ts [--sizes 256,1024,4096] [--variants wide,dominant,cycle]
- *     [--slots 1,2,4,8] [--dedicated] [--no-auto] [--terms 4] [--repeats 3] [--pairs 0]
+ *     [--slots 1,2,4,8] [--dedicated] [--no-auto] [--terms 8] [--repeats 3] [--pairs 0]
  *     [--transport] [--transfer] [--warm <builds>] [--determinism] [--no-tiny]
  *     [--pack <pack.json>]
  *

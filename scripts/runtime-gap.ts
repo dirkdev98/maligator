@@ -10,6 +10,7 @@ import {
 	readlinkSync,
 	renameSync,
 	rmSync,
+	statSync,
 	writeFileSync,
 } from "node:fs";
 import * as os from "node:os";
@@ -24,7 +25,11 @@ import {
 	PerformanceProcessInterruptedError,
 	runBoundedProcess,
 } from "./performance-process.ts";
-import { runtimeGapBuildConfig } from "./runtime-gap-build-config.ts";
+import { buildWithPreviousRelease } from "./previous-release.ts";
+import {
+	previousReleaseConfig,
+	runtimeGapBuildConfig,
+} from "./runtime-gap-build-config.ts";
 import {
 	loadRuntimeGapCatalog,
 	loadRuntimeGapExperiment,
@@ -126,6 +131,9 @@ export interface CompilerHostGapKernelResult extends Omit<
 		readonly resourceFailure?: string;
 	};
 	readonly bun?: CompilerHostGapKernelResult["node"];
+	readonly previous?: CompilerHostGapKernelResult["node"] & {
+		readonly executableBytes: number;
+	};
 	readonly ratio: number;
 	readonly hostGapMs: number;
 	readonly deltaNsPerOperation: number;
@@ -175,6 +183,7 @@ interface FullCompilerAnalysis {
 
 interface Options {
 	readonly bun?: string;
+	readonly previous?: string;
 	readonly samples: number;
 	readonly targetNodeMs: number;
 	readonly warmupBlocks: number;
@@ -198,6 +207,7 @@ const HELP = `Usage: npm run bench:performance -- gap [options]
 
 Options:
   --bun PATH                 include Bun with identical work and rotated host order
+  --previous CLI             include the binaries another Maligator CLI builds
   --samples N                paired timing samples per host (default: 5)
   --target-node-ms N         minimum calibrated Node kernel time (default: 40)
   --warmup-blocks N          recorded warmup blocks per process (default: 5)
@@ -266,10 +276,14 @@ function parseOptions(args: ReadonlyArray<string>): Options | undefined {
 	let selfCompile: string | undefined;
 	let experimentManifest: string | undefined;
 	let bun: string | undefined;
+	let previous: string | undefined;
 	for (let index = 0; index < args.length; index++) {
 		const option = args[index]!;
 		if (option === "--bun") {
 			bun = requiredValue(args, index);
+			index++;
+		} else if (option === "--previous") {
+			previous = path.resolve(requiredValue(args, index));
 			index++;
 		} else if (option === "--samples") {
 			samples = positiveInteger(requiredValue(args, index), option);
@@ -351,6 +365,7 @@ function parseOptions(args: ReadonlyArray<string>): Options | undefined {
 		...(selfCompile === undefined ? {} : { selfCompile }),
 		...(experimentManifest === undefined ? {} : { experimentManifest }),
 		...(bun === undefined ? {} : { bun }),
+		...(previous === undefined ? {} : { previous }),
 	};
 }
 
@@ -689,6 +704,39 @@ export function calibrationScaleTimeoutCap(
 	return Math.max(1, Math.floor(scaleUnits / (warmupBlocks + 1)));
 }
 
+/** A host beside Node and this revision, which gets the same work in the rotation. */
+interface ComparisonHost {
+	readonly id: "bun" | "previous";
+	readonly command: string;
+	/** Arguments before the scale and warmup blocks. */
+	readonly prefix: ReadonlyArray<string>;
+}
+
+async function comparisonResourceSample(
+	host: ComparisonHost,
+	scale: number,
+	warmupBlocks: number,
+	timeoutMs: number,
+	reference: KernelOutput,
+): Promise<ResourceSample> {
+	if (host.id === "previous")
+		return maligatorResourceSample(
+			host.command,
+			scale,
+			warmupBlocks,
+			timeoutMs,
+			reference,
+		);
+	const measured = await timeInvocation(
+		host.command,
+		[...host.prefix, String(scale), String(warmupBlocks)],
+		cleanTestEnvironment(),
+		timeoutMs,
+	);
+	assertRuntimeGapParity(reference, measured.output);
+	return { cpuMs: measured.cpuMs, peakRssBytes: measured.peakRssBytes };
+}
+
 async function calibrateScale(
 	binary: string,
 	descriptor: KernelDescriptor,
@@ -696,7 +744,7 @@ async function calibrateScale(
 	warmupBlocks: number,
 	deadline: number,
 	caseTimeoutMs: number,
-	bun?: string,
+	comparisons: ReadonlyArray<ComparisonHost>,
 ): Promise<number> {
 	const node = await runKernel(
 		process.execPath,
@@ -710,10 +758,10 @@ async function calibrateScale(
 	);
 	assertRuntimeGapParity(node, maligator);
 	const times = [node.elapsedMs, maligator.elapsedMs];
-	if (bun !== undefined) {
+	for (const host of comparisons) {
 		const output = await runKernel(
-			bun,
-			[descriptor.fixturePath, "1", String(warmupBlocks)],
+			host.command,
+			[...host.prefix, "1", String(warmupBlocks)],
 			invocationTimeout(deadline, caseTimeoutMs),
 		);
 		assertRuntimeGapParity(node, output);
@@ -747,14 +795,10 @@ async function measureKernel(
 	descriptor: KernelDescriptor,
 	options: Pick<
 		Options,
-		| "samples"
-		| "targetNodeMs"
-		| "warmupBlocks"
-		| "skipNodeAllocation"
-		| "caseTimeoutMs"
-		| "bun"
+		"samples" | "targetNodeMs" | "warmupBlocks" | "skipNodeAllocation" | "caseTimeoutMs"
 	>,
 	deadline: number,
+	comparisons: ReadonlyArray<ComparisonHost>,
 ): Promise<CompilerHostGapKernelResult> {
 	const scale = await calibrateScale(
 		binary,
@@ -763,11 +807,11 @@ async function measureKernel(
 		options.warmupBlocks,
 		deadline,
 		options.caseTimeoutMs,
-		options.bun,
+		comparisons,
 	);
 	const nodeSamples: Array<TimedKernelSample> = [];
 	const maligatorSamples: Array<TimedKernelSample> = [];
-	const bunSamples: Array<TimedKernelSample> = [];
+	const comparisonSamples = comparisons.map(() => [] as Array<TimedKernelSample>);
 	let reference: KernelOutput | undefined;
 	for (let sample = 0; sample < options.samples; sample++) {
 		const runNode = (): Promise<KernelOutput> =>
@@ -785,19 +829,15 @@ async function measureKernel(
 		const hosts = [
 			{ run: runNode, samples: nodeSamples },
 			{ run: runMaligator, samples: maligatorSamples },
-			...(options.bun === undefined
-				? []
-				: [
-						{
-							run: () =>
-								runKernel(
-									options.bun!,
-									[descriptor.fixturePath, String(scale), String(options.warmupBlocks)],
-									invocationTimeout(deadline, options.caseTimeoutMs),
-								),
-							samples: bunSamples,
-						},
-					]),
+			...comparisons.map((host, index) => ({
+				run: () =>
+					runKernel(
+						host.command,
+						[...host.prefix, String(scale), String(options.warmupBlocks)],
+						invocationTimeout(deadline, options.caseTimeoutMs),
+					),
+				samples: comparisonSamples[index]!,
+			})),
 		];
 		const offset = sample % hosts.length;
 		for (let index = 0; index < hosts.length; index++) {
@@ -837,22 +877,24 @@ async function measureKernel(
 			reference!,
 		),
 	);
-	let bun: CompilerHostGapKernelResult["bun"];
-	if (options.bun !== undefined) {
-		const elapsed = bunSamples.map(({ elapsedMs }) => elapsedMs);
+	const compared: Partial<
+		Record<ComparisonHost["id"], CompilerHostGapKernelResult["node"]>
+	> = {};
+	for (const [index, host] of comparisons.entries()) {
+		const samples = comparisonSamples[index]!;
+		const elapsed = samples.map(({ elapsedMs }) => elapsedMs);
 		const center = median(elapsed);
-		const resource = await captureOptionalResource(async () => {
-			const measured = await timeInvocation(
-				options.bun!,
-				[descriptor.fixturePath, String(scale), String(options.warmupBlocks)],
-				cleanTestEnvironment(),
+		const resource = await captureOptionalResource(() =>
+			comparisonResourceSample(
+				host,
+				scale,
+				options.warmupBlocks,
 				invocationTimeout(deadline, options.caseTimeoutMs),
-			);
-			assertRuntimeGapParity(reference!, measured.output);
-			return { cpuMs: measured.cpuMs, peakRssBytes: measured.peakRssBytes };
-		});
-		bun = {
-			samples: bunSamples,
+				reference!,
+			),
+		);
+		compared[host.id] = {
+			samples,
 			medianMs: center,
 			medianAbsoluteDeviationMs: medianAbsoluteDeviation(elapsed),
 			nsPerOperation: (center * 1e6) / operations,
@@ -865,7 +907,17 @@ async function measureKernel(
 		scale,
 		operations,
 		checksum: reference!.checksum,
-		...(bun === undefined ? {} : { bun }),
+		...(compared.bun === undefined ? {} : { bun: compared.bun }),
+		...(compared.previous === undefined
+			? {}
+			: {
+					previous: {
+						...compared.previous,
+						executableBytes: statSync(
+							comparisons.find(({ id }) => id === "previous")!.command,
+						).size,
+					},
+				}),
 		node: {
 			samples: nodeSamples,
 			medianMs: nodeMedianMs,
@@ -1186,6 +1238,22 @@ All hosts execute the same source, scale, operation count and checksum. Host ord
 | --- | ---: | ---: | ---: | --- |
 ${bunResults.map((result) => `| ${result.id} | ${result.node.medianMs.toFixed(2)} | ${result.bun!.medianMs.toFixed(2)} | ${result.maligator.medianMs.toFixed(2)} | ${[result.node, result.bun!, result.maligator].map((host) => median(host.samples.map((sample) => sample.processWallMs!)).toFixed(2)).join(" / ")} |`).join("\n")}
 `;
+	const previousResults = report.results.filter(
+		(result) => result.previous !== undefined,
+	);
+	const mebibytes = (bytes: number | undefined) =>
+		bytes === undefined ? "n/a" : (bytes / 1024 / 1024).toFixed(1);
+	const previousSection =
+		previousResults.length === 0
+			? ""
+			: `## Previous release
+
+Both binaries run the same source, scale, operation count and checksum, and the host order rotates between samples. A ratio below 1 means this revision is faster.
+
+| Case | Previous ms | Maligator ms | Ratio | Previous/Maligator peak RSS MiB | Previous/Maligator executable MiB |
+| --- | ---: | ---: | ---: | --- | --- |
+${previousResults.map((result) => `| ${result.id} | ${result.previous!.medianMs.toFixed(2)} | ${result.maligator.medianMs.toFixed(2)} | ${(result.maligator.medianMs / result.previous!.medianMs).toFixed(2)}x | ${mebibytes(result.previous!.resource?.peakRssBytes)}/${mebibytes(result.maligator.resource?.peakRssBytes)} | ${mebibytes(result.previous!.executableBytes)}/${mebibytes(result.build.executableBytes)} |`).join("\n")}
+`;
 	return `# Runtime gap analysis
 
 Source: \`${report.source.commit}\`${report.source.dirty ? " with benchmark changes" : ""}
@@ -1217,6 +1285,8 @@ ${fullCompilerSection}
 ${categorySections}
 
 ${bunSection}
+
+${previousSection}
 `;
 }
 
@@ -1386,8 +1456,14 @@ export async function main(args: ReadonlyArray<string>): Promise<void> {
 				{
 					schema: 1,
 					workload: "performance-gap",
-					hosts: ["node", "maligator", ...(options.bun === undefined ? [] : ["bun"])],
+					hosts: [
+						"node",
+						"maligator",
+						...(options.bun === undefined ? [] : ["bun"]),
+						...(options.previous === undefined ? [] : ["previous"]),
+					],
 					bun: options.bun ?? null,
+					previous: options.previous ?? null,
 					preset: options.preset ?? null,
 					cases: descriptors,
 					buildsByCase: Object.fromEntries(
@@ -1436,6 +1512,22 @@ export async function main(args: ReadonlyArray<string>): Promise<void> {
 		).stdout.trim();
 		bun.sha256 = artifactFileDigest(bun.path);
 	}
+	const previous =
+		options.previous === undefined
+			? undefined
+			: {
+					path: options.previous,
+					version: runSynchronousProcess(
+						options.previous,
+						["--version"],
+						cleanTestEnvironment(),
+						invocationTimeout(deadline, options.caseTimeoutMs),
+					).stdout.trim(),
+				};
+	const previousBuilds = path.join(
+		path.dirname(options.output),
+		`.runtime-gap-previous-${process.pid}`,
+	);
 	let preparationMs = 0;
 	let fullCompiler: FullCompilerAnalysis | undefined;
 	const classifyFailure = (id: string, error: unknown): RuntimeGapFailure => {
@@ -1470,6 +1562,7 @@ export async function main(args: ReadonlyArray<string>): Promise<void> {
 			runtime: {
 				node: process.version,
 				...(bun === undefined ? {} : { bun }),
+				...(previous === undefined ? {} : { previous }),
 				v8: process.versions.v8,
 				platform: process.platform,
 				arch: process.arch,
@@ -1568,13 +1661,36 @@ export async function main(args: ReadonlyArray<string>): Promise<void> {
 				deadline,
 			);
 			preparationMs += build.measurement.wallMs;
+			const comparisons: Array<ComparisonHost> = [];
+			if (bun !== undefined)
+				comparisons.push({
+					id: "bun",
+					command: bun.path,
+					prefix: [descriptor.fixturePath],
+				});
+			if (previous !== undefined) {
+				const started = performance.now();
+				comparisons.push({
+					id: "previous",
+					command: await buildWithPreviousRelease(
+						previous.path,
+						descriptor.fixturePath,
+						previousReleaseConfig(descriptor.features),
+						previousBuilds,
+						invocationTimeout(deadline, Number.MAX_SAFE_INTEGER),
+					),
+					prefix: [],
+				});
+				preparationMs += performance.now() - started;
+			}
 			results.push(
 				await measureKernel(
 					build.binaryPath,
 					build,
 					descriptor,
-					{ ...options, ...(bun === undefined ? {} : { bun: bun.path }) },
+					options,
 					deadline,
+					comparisons,
 				),
 			);
 			progress.stagePassed(index + 1, descriptors.length, descriptor.id);
@@ -1604,6 +1720,8 @@ export async function main(args: ReadonlyArray<string>): Promise<void> {
 				persist("incomplete", false);
 				break;
 			}
+		} finally {
+			rmSync(previousBuilds, { recursive: true, force: true });
 		}
 		persist("running", false);
 	}

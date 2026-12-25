@@ -29,6 +29,20 @@ measured checkout's adapter when present and supplies its own for older snapshot
 `discover.ts` reads the graph from the pinned driver. Keep the frozen commit fixed
 across revisions to preserve comparability.
 
+## Ceilings of x64 changes
+
+```sh
+nice -n 15 node bench/poc/native-backends/ceilings.ts
+```
+
+The command emits the frozen sources and reads from their x64 machine code what a change
+to the backend could save at most: loads that an instruction could take as its memory
+operand, 32-bit branches whose target is within reach of an 8-bit one, traffic with the
+frame, and uses of `rbx`. It also emits them with fewer registers kept across calls and
+with every value in the frame, since the step from each to the next bounds what another
+register or splitting an interval can add. The counts are static. Those inside loops say
+more about speed, and none of them weighs how often the code runs.
+
 ## Compile cost
 
 ```sh

@@ -4,7 +4,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-import { runBoundedProcess } from "../scripts/performance-process.ts";
+import {
+	PerformanceProcessMemoryError,
+	runBoundedProcess,
+} from "../scripts/performance-process.ts";
 
 // A killed orphan stays a zombie until its new parent reaps it, which a loaded runner
 // can delay past the polling window, so a zombie counts as stopped.
@@ -41,6 +44,18 @@ async function eventuallyExists(file: string): Promise<boolean> {
 }
 
 describe("bounded performance processes", () => {
+	it("stops a group whose descendant outgrows the memory limit", async () => {
+		const grow =
+			"globalThis.held = Buffer.alloc(400 * 1024 ** 2, 1); setInterval(() => {}, 1000)";
+		await expect(
+			runBoundedProcess("/bin/sh", ["-c", `"$0" -e "$1"; true`, process.execPath, grow], {
+				environment: process.env,
+				timeoutMs: 30_000,
+				memoryLimitBytes: 300 * 1024 ** 2,
+			}),
+		).rejects.toBeInstanceOf(PerformanceProcessMemoryError);
+	});
+
 	it("streams child progress while retaining the complete result", async () => {
 		const streamed = { stdout: "", stderr: "" };
 		const result = await runBoundedProcess(

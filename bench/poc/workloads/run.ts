@@ -10,7 +10,7 @@ import {
 	repositoryRoot,
 	writeResult,
 } from "../manifest.ts";
-import { editLeaf, leafConstants, writeGraph } from "../scaling/graph.ts";
+import { DEFAULT_GRAPH, editLeaf, leafConstants, writeGraph } from "../scaling/graph.ts";
 import type { GeneratedGraph, GraphOptions, GraphVariant } from "../scaling/graph.ts";
 import {
 	median,
@@ -59,7 +59,7 @@ const rounds = Number(values.rounds);
 const growthRounds = Number(values["growth-rounds"]);
 const pack = resolvePack(values.pack);
 const INPUTS = [["7"], ["-3"], ["1.5"], ["123456"]];
-const WIDE: GraphOptions = { leaves: 256, modules: 32, variant: "wide", terms: 4 };
+const WIDE: GraphOptions = DEFAULT_GRAPH;
 const GROWTH = [1024, 4096] as const;
 
 interface Arm {

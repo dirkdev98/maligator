@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { constants } from "node:fs";
 import {
 	accessSync,
@@ -31,10 +32,13 @@ import {
 	setup,
 } from "./fixture.ts";
 
-const edits = 200;
 const warmups = 4;
 const sampleEvery = 20;
 const targetP95Ms = 100;
+const retentionEdits = 100;
+/** Edits before the memory of the session counts as its plateau. */
+const plateauEdits = 20;
+const retentionBudget = 1.1;
 const eventTimeoutMs = 30_000;
 
 type Program = ReturnType<typeof fixture>;
@@ -44,7 +48,8 @@ interface Edit {
 }
 interface EditClass {
 	readonly name: string;
-	readonly medianBudgetMs: number;
+	/** Without one, the class rebuilds the callers that hold a copy of the edited function. */
+	readonly medianBudgetMs?: number;
 	readonly edit: (program: Program, index: number) => Edit;
 }
 /** B3's allowance per part of the clock, in milliseconds. */
@@ -101,13 +106,27 @@ const classes: ReadonlyArray<EditClass> = [
 		}),
 	},
 	{
+		name: "inlined callee",
+		edit: (program, index) => ({
+			file: program.module,
+			text: program.moduleSource(undefined, false, 4 + index),
+		}),
+	},
+	{
 		name: "no-change notification",
 		medianBudgetMs: 5,
 		edit: (program) => ({ file: program.module }),
 	},
 ];
 
-const { manifest, scratch, pack, compilerSha256 } = setup("watch");
+const {
+	manifest,
+	scratch,
+	pack,
+	driver,
+	samples: edits,
+	compilerSha256,
+} = setup("watch", { option: "edits", standard: 200 });
 const output = path.join(scratch, "watch", "app");
 const store = path.join(scratch, "watch", "store");
 let fixtureEvidence: Program["fixtureEvidence"] | undefined;
@@ -115,6 +134,7 @@ let initial:
 	| { generation: number | undefined; parity: ReturnType<typeof checkProduct> }
 	| undefined;
 let failure: string | undefined;
+let retention: Awaited<ReturnType<typeof retained>> | undefined;
 let activeCase = "initial watch build";
 const results: Array<{
 	scenario: EditClass;
@@ -306,6 +326,47 @@ function diagnostic(program: Program) {
 	};
 }
 
+/** Memory the process holds, with what macOS compressed or swapped out. */
+function footprintBytes(pid: number): number {
+	const { stdout } = spawnSync("footprint", ["-f", "bytes", "-p", String(pid)], {
+		encoding: "utf8",
+	});
+	const bytes = Number(/Footprint: (\d+) B/.exec(stdout)?.[1]);
+	if (!Number.isFinite(bytes)) throw new Error(`footprint measured nothing for ${pid}`);
+	return bytes;
+}
+
+/**
+ * Alternates one private function between two bodies. Both versions stay in the store,
+ * so memory that keeps growing belongs to the session and not to new records.
+ */
+async function retained(watcher: WatchProcess, program: Program) {
+	const samples: Array<number> = [];
+	for (let index = 0; index < plateauEdits + retentionEdits; index++) {
+		await editAndWait(watcher, {
+			file: program.module,
+			text: program.moduleSource(index % 2 === 0 ? "return n + 7;" : "return n + 8;"),
+		});
+		samples.push(footprintBytes(watcher.pid));
+	}
+	// The host collects garbage and returns pages once the session is idle.
+	await new Promise((resolve) => {
+		setTimeout(resolve, 3_000);
+	});
+	const settledBytes = footprintBytes(watcher.pid);
+	const plateauBytes = median(samples.slice(plateauEdits / 2, plateauEdits));
+	const parity = checkProduct(program.entry, output);
+	return {
+		edits: retentionEdits,
+		plateauBytes,
+		settledBytes,
+		ratio: round(settledBytes / plateauBytes, 3),
+		withinBudget: settledBytes <= retentionBudget * plateauBytes,
+		parity,
+		samples,
+	};
+}
+
 try {
 	const program = fixture(scratch);
 	fixtureEvidence = program.fixtureEvidence;
@@ -316,6 +377,7 @@ try {
 		output,
 		store,
 		pack,
+		driver,
 	});
 	try {
 		const built = await watcher.build(0, 120_000);
@@ -364,6 +426,9 @@ try {
 			}
 			row.diagnostics.after = diagnostic(program);
 		}
+		activeCase = "retention";
+		console.log(`watch retention: ${retentionEdits} alternating edits`);
+		retention = await retained(watcher, program);
 	} finally {
 		await watcher.quit();
 	}
@@ -405,12 +470,14 @@ const summary = results.map(({ scenario, warmup, samples, diagnostics }) => {
 		medianMs: round(medianMs),
 		p95Ms: round(p95Ms),
 		maxMs: latencies.length ? round(Math.max(...latencies)) : null,
-		medianBudgetMs: scenario.medianBudgetMs,
-		p95BudgetMs: targetP95Ms,
+		medianBudgetMs: scenario.medianBudgetMs ?? null,
+		p95BudgetMs: scenario.medianBudgetMs === undefined ? null : targetP95Ms,
 		withinBudget:
-			samples.length === edits &&
-			medianMs <= scenario.medianBudgetMs &&
-			p95Ms <= targetP95Ms,
+			scenario.medianBudgetMs === undefined
+				? null
+				: samples.length === edits &&
+					medianMs <= scenario.medianBudgetMs &&
+					p95Ms <= targetP95Ms,
 		fallbackRate: samples.length ? fullRelinks / samples.length : null,
 		fullRelinks,
 		fallbackReasons: count(samples.map(({ fallbackReason }) => fallbackReason)),
@@ -435,13 +502,20 @@ writeResult(manifest, {
 	allowances: ALLOWANCES,
 	initial,
 	classes: summary,
+	retention,
 	firstFailingCase:
-		failure ?? summary.find((row) => !row.withinBudget || row.mismatches > 0)?.class,
+		failure ??
+		summary.find((row) => row.withinBudget === false || row.mismatches > 0)?.class,
 	failure,
 });
 for (const row of summary)
 	console.log(
 		`${row.class}: median ${row.medianMs} ms, p95 ${row.p95Ms} ms, max ${row.maxMs} ms, fallback ${row.fallbackRate}, ${JSON.stringify(row.publications)}`,
 	);
+if (retention)
+	console.log(
+		`retention: ${retention.ratio} of the plateau of ${retention.plateauBytes} bytes after ${retention.edits} edits`,
+	);
 if (failure) console.error(failure);
-if (failure || summary.some(({ mismatches }) => mismatches > 0)) process.exitCode = 1;
+if (failure || !retention?.parity.ok || summary.some(({ mismatches }) => mismatches > 0))
+	process.exitCode = 1;

@@ -5,6 +5,7 @@ import {
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	realpathSync,
 	rmSync,
 	symlinkSync,
 } from "node:fs";
@@ -87,7 +88,9 @@ export function driverPath(root: string, name: string): string {
 }
 
 /** The command and leading arguments that start the driver of `request`. */
-function driverCommand(request: Pick<BuildRequest, "driver">): [string, Array<string>] {
+export function driverCommand(
+	request: Pick<BuildRequest, "driver">,
+): [string, Array<string>] {
 	return request.driver === undefined ? [process.execPath, [cli]] : [request.driver, []];
 }
 
@@ -207,9 +210,12 @@ export function matchesOracle(
 	return { ok: mismatches.length === 0, mismatches };
 }
 
-/** A scratch directory in the OS temporary directory; callers remove it in `finally`. */
+/**
+ * A scratch directory in the OS temporary directory; callers remove it in `finally`.
+ * Its path is the real one, which the driver reports: macOS links its temporary directory.
+ */
 export function scratchDirectory(prefix: string): string {
-	return mkdtempSync(path.join(tmpdir(), `mal-poc-${prefix}-`));
+	return mkdtempSync(path.join(realpathSync(tmpdir()), `mal-poc-${prefix}-`));
 }
 
 export function median(values: ReadonlyArray<number>): number {
@@ -322,6 +328,11 @@ export class WatchProcess {
 
 	get exitCode(): number | null {
 		return this.#child.exitCode;
+	}
+
+	/** The process to measure; `/usr/bin/time` when the request measures resources. */
+	get pid(): number {
+		return this.#child.pid!;
 	}
 
 	get messages(): ReadonlyArray<WatchMessage> {

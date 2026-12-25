@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 
 export function stopProcessGroup(child: ChildProcess, signal: NodeJS.Signals): void {
@@ -29,6 +29,34 @@ export interface BoundedProcessResult {
 
 export class PerformanceProcessTimeoutError extends Error {}
 
+export class PerformanceProcessMemoryError extends Error {}
+
+/**
+ * Memory of a process group. macOS compresses and swaps out the pages of a process that
+ * outgrows the machine, which its resident size leaves out and its footprint counts.
+ */
+function groupMemoryBytes(group: number): Promise<number> {
+	const read = (command: string, args: ReadonlyArray<string>) =>
+		new Promise<string>((resolve) => {
+			// A process can exit between the listing and its measurement, which fails either tool.
+			execFile(command, [...args], (_error, stdout) => resolve(stdout));
+		});
+	const total = (output: string, pattern: RegExp) =>
+		[...output.matchAll(pattern)].reduce((sum, match) => sum + Number(match[1]), 0);
+	if (process.platform !== "darwin")
+		return read("ps", ["-o", "rss=", "-g", String(group)]).then(
+			(output) => total(output, /(\d+)/g) * 1024,
+		);
+	return read("pgrep", ["-g", String(group)])
+		.then((output) => output.split("\n").filter(Boolean))
+		.then((pids) =>
+			pids.length === 0
+				? ""
+				: read("footprint", ["-f", "bytes", ...pids.flatMap((pid) => ["-p", pid])]),
+		)
+		.then((output) => total(output, /^.*\[\d+\]: .*Footprint: (\d+) B/gm));
+}
+
 export class PerformanceProcessInterruptedError extends Error {
 	readonly signal: NodeJS.Signals;
 
@@ -46,6 +74,8 @@ export function runBoundedProcess(
 		readonly environment: NodeJS.ProcessEnv;
 		readonly timeoutMs: number;
 		readonly cwd?: string;
+		/** Stops the process group once its memory passes this, looking every second. */
+		readonly memoryLimitBytes?: number;
 		readonly onStdout?: (chunk: string) => void;
 		readonly onStderr?: (chunk: string) => void;
 	},
@@ -60,6 +90,7 @@ export function runBoundedProcess(
 		let stdout = "";
 		let stderr = "";
 		let timedOut = false;
+		let overLimitBytes: number | undefined;
 		let interrupted: NodeJS.Signals | undefined;
 		let settled = false;
 		let forceStop: NodeJS.Timeout | undefined;
@@ -75,8 +106,20 @@ export function runBoundedProcess(
 		const onTerminate = () => interrupt("SIGTERM");
 		process.once("SIGINT", onInterrupt);
 		process.once("SIGTERM", onTerminate);
+		const { memoryLimitBytes } = options;
+		let memoryCheck: NodeJS.Timeout | undefined;
+		const checkMemory = async () => {
+			const bytes = await groupMemoryBytes(child.pid!);
+			if (settled) return;
+			if (bytes > memoryLimitBytes!) {
+				overLimitBytes = bytes;
+				stopProcessGroup(child, "SIGKILL");
+			} else memoryCheck = setTimeout(() => void checkMemory(), 1_000);
+		};
+		if (memoryLimitBytes !== undefined && child.pid !== undefined) void checkMemory();
 		const cleanup = () => {
 			clearTimeout(timeout);
+			clearTimeout(memoryCheck);
 			if (forceStop !== undefined) clearTimeout(forceStop);
 			process.removeListener("SIGINT", onInterrupt);
 			process.removeListener("SIGTERM", onTerminate);
@@ -112,6 +155,14 @@ export function runBoundedProcess(
 				reject(
 					new PerformanceProcessTimeoutError(
 						`process timed out after ${options.timeoutMs} ms`,
+					),
+				);
+				return;
+			}
+			if (overLimitBytes !== undefined) {
+				reject(
+					new PerformanceProcessMemoryError(
+						`process stopped at ${overLimitBytes} bytes of memory, over its limit of ${memoryLimitBytes}`,
 					),
 				);
 				return;

@@ -46,6 +46,7 @@
 	},
 	"scripts": {
 		"bench": "node ./scripts/bench.ts",
+		"bench:applications": "node ./scripts/bench-applications.ts",
 		"bench:dx": "node ./scripts/dx-performance.ts",
 		"bench:ffi": "node ./scripts/bench-ffi.ts",
 		"bench:performance": "node ./scripts/performance.ts",

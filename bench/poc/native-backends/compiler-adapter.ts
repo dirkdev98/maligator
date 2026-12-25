@@ -10,7 +10,7 @@ import type { FamilyRecord, FrozenWorkload, Options } from "./records.ts";
 
 const digest = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
 
-function targetFor(options: Options): TargetOptions {
+export function targetFor(options: Options): TargetOptions {
 	const features = {
 		...(options.allocation === undefined ? {} : { allocation: options.allocation }),
 		...(options.preciseRoots ? { preciseRoots: true as const } : {}),
@@ -29,7 +29,11 @@ function targetFor(options: Options): TargetOptions {
 	};
 }
 
-function count({ object, text, origin }: EmittedFamily, target: Options["target"]) {
+/** The size of a family's code without its position table and padding. */
+export function count(
+	{ object, text, origin }: EmittedFamily,
+	target: Options["target"],
+) {
 	const view = new DataView(object.buffer, object.byteOffset, object.byteLength);
 	let codeBytes = view.getUint32(
 		origin - DefinitionField.line + DefinitionField.positions,
@@ -53,6 +57,36 @@ function count({ object, text, origin }: EmittedFamily, target: Options["target"
 		instructions++;
 	}
 	return { codeBytes, instructions };
+}
+
+/** Every family of a frozen workload in compile order, analyzed with this checkout's compiler. */
+export function* frozenFamilies(workload: FrozenWorkload, realms: boolean) {
+	const modules = workload.modules.map((source) =>
+		analyzeModule(source.id, source.role, source.text, {
+			digest,
+			...(source.commonJS === undefined ? {} : { commonJS: source.commonJS }),
+			...(source.sourceBuiltin === undefined
+				? {}
+				: { sourceBuiltin: source.sourceBuiltin }),
+		}),
+	);
+	const outlines = new Map(modules.map(({ outline }) => [outline.id, outline]));
+	const imports = new Map(
+		workload.modules.map((source) => [
+			source.id,
+			new Map(source.imports.map(({ specifier, module }) => [specifier, module])),
+		]),
+	);
+	const program = solveProgram(workload.entry, outlines, (id, specifier) =>
+		imports.get(id)?.get(specifier),
+	);
+	const scope = programScope(program);
+	for (const module of modules) {
+		for (const family of module.outline.families) {
+			const { inputs } = familyInputs(module.outline, family, realms, scope)!;
+			yield { module, family: family.name, inputs };
+		}
+	}
 }
 
 export interface CompileResult {
@@ -81,47 +115,23 @@ export function compile(
 	let wallMs = 0;
 	let families = 0;
 	for (const workload of workloads) {
-		const modules = workload.modules.map((source) =>
-			analyzeModule(source.id, source.role, source.text, {
-				digest,
-				...(source.commonJS === undefined ? {} : { commonJS: source.commonJS }),
-				...(source.sourceBuiltin === undefined
-					? {}
-					: { sourceBuiltin: source.sourceBuiltin }),
-			}),
-		);
-		const outlines = new Map(modules.map(({ outline }) => [outline.id, outline]));
-		const imports = new Map(
-			workload.modules.map((source) => [
-				source.id,
-				new Map(source.imports.map(({ specifier, module }) => [specifier, module])),
-			]),
-		);
-		const program = solveProgram(workload.entry, outlines, (id, specifier) =>
-			imports.get(id)?.get(specifier),
-		);
-		const scope = programScope(program);
-		for (const module of modules) {
-			const { outline } = module;
-			for (const family of outline.families) {
-				const { inputs } = familyInputs(outline, family, options.realms, scope)!;
-				const started = performance.now();
-				const before = readCounter?.() ?? 0;
-				const output = emitFamily(module, family.name, inputs, target);
-				if (readCounter !== undefined) retired += readCounter() - before;
-				wallMs += performance.now() - started;
-				const size = count(output, options.target);
-				const id = `${workload.name}:${outline.id}#${family.name}`;
-				const sha = digest(output.object);
-				checksum.update(JSON.stringify([id, sha]));
-				if (readCounter === undefined) {
-					if (Object.hasOwn(objects, id)) throw new Error(`duplicate family ${id}`);
-					objects[id] = { digest: sha, objectBytes: output.object.length, ...size };
-				}
-				families++;
-				emitted += size.instructions;
-				codeBytes += size.codeBytes;
+		for (const { module, family, inputs } of frozenFamilies(workload, options.realms)) {
+			const started = performance.now();
+			const before = readCounter?.() ?? 0;
+			const output = emitFamily(module, family, inputs, target);
+			if (readCounter !== undefined) retired += readCounter() - before;
+			wallMs += performance.now() - started;
+			const size = count(output, options.target);
+			const id = `${workload.name}:${module.outline.id}#${family}`;
+			const sha = digest(output.object);
+			checksum.update(JSON.stringify([id, sha]));
+			if (readCounter === undefined) {
+				if (Object.hasOwn(objects, id)) throw new Error(`duplicate family ${id}`);
+				objects[id] = { digest: sha, objectBytes: output.object.length, ...size };
 			}
+			families++;
+			emitted += size.instructions;
+			codeBytes += size.codeBytes;
 		}
 	}
 	if (

@@ -777,9 +777,12 @@ function buildStage(
 	const modules =
 		trace === undefined
 			? undefined
-			: [...new Set(trace.jobs.map((job) => job.module))].map((module) =>
-					path.relative(repository, realpathSync(path.resolve(repository, module))),
-				);
+			: [...new Set(trace.jobs.map((job) => job.module))]
+					// The compiler makes these itself, so no file holds them.
+					.filter((module) => !module.startsWith("maligator:"))
+					.map((module) =>
+						path.relative(repository, realpathSync(path.resolve(repository, module))),
+					);
 	return {
 		output,
 		stage: {
@@ -1077,14 +1080,22 @@ function behaviour(entry: EntryName, producers: ReadonlyArray<[string, Producer]
 	for (const [label, executable] of Object.entries(app.executables))
 		runs[label] = outcome(spawnSync(executable, [], { encoding: "utf8" }));
 	const expected = { status: nodeOnApp.status, stdout: nodeOnApp.stdout, stderr: "" };
-	const builtByC = runs.C;
+	const matchesNode = (label: string) => {
+		const run = runs[label];
+		return (
+			run !== undefined &&
+			run.status === expected.status &&
+			run.stdout === expected.stdout &&
+			run.stderr === ""
+		);
+	};
 	return {
 		help,
 		invalidInput: {
 			fixture: FIXTURES.invalid,
 			builds: invalid.builds,
 			rejectedByEveryProducer: Object.values(invalid.builds).every(
-				(build) => build.status !== 0 && build.executable === undefined,
+				(build) => build.status === 1 && build.executable === undefined,
 			),
 			diagnosticsIdentical: allEqual(Object.values(invalid.builds)),
 			node: {
@@ -1100,17 +1111,8 @@ function behaviour(entry: EntryName, producers: ReadonlyArray<[string, Producer]
 			),
 			node: expected,
 			runs,
-			builtByCMatchesNode:
-				builtByC !== undefined &&
-				builtByC.status === expected.status &&
-				builtByC.stdout === expected.stdout &&
-				builtByC.stderr === "",
-			everyBuildMatchesNode: Object.values(runs).every(
-				(run) =>
-					run.status === expected.status &&
-					run.stdout === expected.stdout &&
-					run.stderr === "",
-			),
+			builtByCMatchesNode: matchesNode("C"),
+			everyBuildMatchesNode: producers.every(([label]) => matchesNode(label)),
 		},
 	};
 }
@@ -1125,6 +1127,7 @@ const manifest = captureRunManifest(
 	{ pack },
 );
 const results: Array<Record<string, unknown>> = [];
+const failures: Array<string> = [];
 for (const entry of entries) {
 	const chains = CONFIGURATIONS.map((configuration) => chain(entry, configuration));
 	const producers: Array<[string, Producer]> = [["node", { kind: "node", path: node }]];
@@ -1136,6 +1139,7 @@ for (const entry of entries) {
 			chains[0]!.configuration.name,
 			stage.generation,
 			"producer",
+			"bin",
 			PLANS[entry].basename,
 		);
 		producers.push([
@@ -1143,14 +1147,30 @@ for (const entry of entries) {
 			{ kind: "native", path: file, expected: stage.executable.sha256 },
 		]);
 	}
+	const configurationsAgree = allEqual(
+		chains.map((each) => each.stages.map((stage) => stage.executable?.sha256)),
+	);
+	const observed = behaviour(entry, producers);
+	const checks = {
+		configurationsAgree,
+		helpIdentical: observed.help.identical,
+		invalidInputRejected: observed.invalidInput.rejectedByEveryProducer,
+		diagnosticsIdentical: observed.invalidInput.diagnosticsIdentical,
+		applicationExecutablesIdentical: observed.application.executablesIdentical,
+		applicationMatchesNode: observed.application.everyBuildMatchesNode,
+	};
+	for (const [scope, conditions] of [
+		...chains.map((each) => [each.configuration.name, each.verdicts] as const),
+		["behaviour", checks] as const,
+	])
+		for (const [name, passed] of Object.entries(conditions))
+			if (!passed) failures.push(`${entry} ${scope}: ${name}`);
 	results.push({
 		entry,
 		source: PLANS[entry].source,
 		chains,
-		configurationsAgree: allEqual(
-			chains.map((each) => each.stages.map((stage) => stage.executable?.sha256)),
-		),
-		behaviour: behaviour(entry, producers),
+		configurationsAgree,
+		behaviour: observed,
 	});
 }
 /**
@@ -1211,3 +1231,5 @@ writeResult(
 	},
 	{ variant: "generations" },
 );
+for (const failure of failures) console.error(`FAIL ${failure}`);
+if (failures.length > 0) process.exitCode = 1;

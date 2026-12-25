@@ -50,6 +50,35 @@ workloads and decides about them together: the two of `bench:quick`, and the `ja
 `http` and `self-compile` families of `npm run bench`. `--family ID` runs some of them,
 which gives evidence for those families and no decision.
 
+### Other runtimes and the previous release
+
+`bench:applications` runs the same programs on Node.js, Bun, this revision and the CLI
+of the previous release. Every host has to give Node's output, and the host order
+rotates between samples:
+
+```sh
+npm run bench:applications -- --bun /absolute/path/bun \
+  --previous /path/to/project/node_modules/.bin/maligator --plan=json
+```
+
+The workloads are both JavaScript benchmarks, Express in process and over HTTP
+keep-alive, the startup of Hello world and of Express, and three compilations: an
+Express application, a graph of small modules, and the CLI itself. `--workload ID`
+selects some of them. Pass the installed native CLI with `--cli` to include it in the
+compilations, and freeze the CLI it compiles with `--compile-input`.
+
+The report under `.cache/bench-applications/` holds every sample, the medians, and the
+paired ratio of this revision to each other host with its 95% interval. Collector
+figures come from a run of their own. Peak RSS is that of the largest single process.
+
+The previous release builds with its own cache under `.cache/performance/`, so its first
+run also compiles its runtime. A build of it is stopped once its processes hold 6 GiB
+together, and the report then says that it went over the limit. It doesn't build the
+CLI, which takes it more memory than that.
+
+`bench:performance -- gap --previous CLI` adds the previous release's binaries to the
+diagnostic cases in the same way.
+
 ### Executable size
 
 Run `npm run bench:size -- --plan=json` to inspect the fixtures, then
