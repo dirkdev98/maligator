@@ -393,8 +393,8 @@ const OPERATIONS = [
 		name: "argumentsObject",
 		operands: atLeast(3),
 		paths: [
-			// Leaves a placeholder that only reads of the incoming vector get to see.
-			inline("only fixed reads of the arguments are left", Type.object, 0),
+			// Leaves a placeholder. A use that needs the object after all builds it there.
+			inline("the uses can read the incoming arguments", Type.object, 0),
 			...dispatched(Type.object),
 		],
 	},

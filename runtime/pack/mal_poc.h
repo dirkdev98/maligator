@@ -944,6 +944,36 @@ MalValue mal_poc_string_char_code_at_call(MalVm *vm, MalValue callee, MalValue r
  * as a value only mal_poc_get reads, or whatever the call returns.
  */
 MalValue mal_poc_counted_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);
+/** The arguments a function got, as its frame keeps them. */
+typedef struct MalPocArguments {
+    const MalValue *values;
+    int32_t count;
+} MalPocArguments;
+/**
+ * `arguments[key]` for a key that names none of the incoming values. `*object` is where the
+ * frame keeps the arguments object: undefined until this builds it. `callee` is undefined
+ * for strict code, whose object throws for that name.
+ */
+MalValue mal_poc_arguments_element(
+    MalVm *vm, MalValue *object, MalValue key, const MalPocArguments *incoming,
+    MalValue callee, MalPocSite *site);
+/**
+ * `receiver.apply(operands[0], arguments)`, where `callee` is the value of that `apply`. The
+ * incoming values go straight to `receiver` when that is the original method. Otherwise it
+ * leaves the arguments object in `operands[1]`, which holds undefined until there is one.
+ * `operands[2]` is its `callee`, as above.
+ */
+MalValue mal_poc_apply_arguments(
+    MalVm *vm, MalValue callee, MalValue receiver, MalValue *operands,
+    const MalPocArguments *incoming);
+/**
+ * `receiver.call(arguments, ...)` with `count` operands, of which `operands[0]` is the
+ * arguments object and `operands[count]` its `callee`, as above. The original
+ * `Array.prototype.slice` copies the incoming values.
+ */
+MalValue mal_poc_call_with_arguments(
+    MalVm *vm, MalValue callee, MalValue receiver, MalValue *operands,
+    const MalPocArguments *incoming, int32_t count);
 bool mal_poc_exception_pending(MalVm *vm);
 /** `throw value`. Leaves the exception pending. */
 void mal_poc_throw(MalVm *vm, MalValue value);

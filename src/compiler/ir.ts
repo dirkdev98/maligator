@@ -1475,57 +1475,132 @@ export function canonicalBytes(ir: FamilyIr): Uint8Array {
 	return bytes;
 }
 
+/** An arguments object that is only built when a use needs it. */
+export interface ArgumentsObject {
+	/** Whether it has a `callee`, as one of sloppy code does. */
+	readonly sloppy: boolean;
+	/**
+	 * Whether a use may find out that it needs the object after all. That use builds it in
+	 * the place of this value, where later uses find it, so the value has to be in memory.
+	 */
+	readonly built: boolean;
+}
+
+/** How the uses of a rest array or an arguments object get by without it. */
+export interface ArgumentVector {
+	/** With fewer incoming arguments than this it is built up front. */
+	readonly minimum: number;
+	/** Nothing for a rest array. */
+	readonly object?: ArgumentsObject;
+}
+
+export interface ArgumentVectors {
+	/** By the value that stands for the arguments, and for an object by its `Rest` as well. */
+	readonly of: ReadonlyMap<number, ArgumentVector>;
+	/** The calls through `call` or `apply` that take such a value, by their index. */
+	readonly calls: ReadonlyMap<number, number>;
+}
+
+/** The greatest count of arguments that a fixed read may ask for. */
+const MAX_FIXED_COUNT = 0xfff;
+
 /**
- * Fixed own-property reads from a rest array or an unmapped arguments object
- * can use the incoming vector. If any index is absent, materialize once: an
- * inherited getter can retain the receiver and change subsequent reads.
+ * Finds the rest arrays and arguments objects whose uses can read the incoming vector.
+ *
+ * A fixed index that is absent has the object built up front, as an inherited getter can
+ * retain the receiver and change subsequent reads. A computed index, `f.apply(x, arguments)`
+ * and `slice.call(arguments)` only turn out to need the object when they run, for an index
+ * past the end or a method that isn't the original one.
+ *
+ * An object that maps parameters has their cells as further operands. The front end leaves
+ * those out where no write can pass through the object in either direction.
  */
-export function argumentVectorReads(
+export function argumentVectors(
 	ir: FamilyIr,
 	{ users, userStart }: UseIndex,
-): ReadonlyMap<number, number> {
-	const minimumCounts = new Map<number, number>();
-	if (ir.async || ir.generator) return minimumCounts;
+): ArgumentVectors {
+	const of = new Map<number, ArgumentVector>();
+	const calls = new Map<number, number>();
+	const found = { of, calls };
+	if (ir.async || ir.generator) return found;
 	for (let rest = 0; rest < ir.length; rest++) {
 		if (ir.op[rest] !== Op.Rest) continue;
 		let producer = rest;
-		const onlyUser = userStart[rest + 1]! - userStart[rest]! === 1;
+		let sloppy = false;
 		const user = users[userStart[rest]!]!;
 		if (
-			onlyUser &&
+			userStart[rest + 1]! - userStart[rest]! === 1 &&
 			ir.op[user] === Op.Runtime &&
 			RUNTIME[ir.a[user]!]!.name === "argumentsObject" &&
-			ir.c[user] === 3 &&
 			ir.operands[ir.b[user]!] === rest
 		) {
-			const mapped = ir.operands[ir.b[user]! + 1]!;
-			if (ir.a[rest] !== 0 || ir.op[mapped] !== Op.Boolean || ir.a[mapped] !== 0)
-				continue;
+			const kind = ir.operands[ir.b[user]! + 1]!;
+			if (ir.a[rest] !== 0 || ir.c[user] !== 3 || ir.op[kind] !== Op.Boolean) continue;
 			producer = user;
+			sloppy = ir.a[kind] === 1;
 		}
 		const base = ir.a[rest]!;
+		const forwarded: Array<number> = [];
 		let minimum = 0;
+		let built = false;
 		const end = userStart[producer + 1]!;
 		let at = userStart[producer]!;
 		if (at === end) continue;
 		for (; at < end; at++) {
 			const use = users[at]!;
 			const key = ir.b[use]!;
+			if (producer !== rest && forwardsArguments(ir, use, producer)) {
+				forwarded.push(use);
+				built = true;
+				continue;
+			}
 			if (ir.a[use] !== producer) break;
 			if (producer !== rest && ir.op[use] === Op.GetNamed && ir.names[key] === "length")
 				continue;
-			if (ir.op[use] !== Op.GetElement || ir.op[key] !== Op.Number) break;
-			const offset = ir.constants[ir.a[key]!]!;
-			const count = base + offset + 1;
-			if (!Number.isInteger(offset) || offset < 0 || count > 0xfff) break;
-			minimum = Math.max(minimum, count);
+			if (ir.op[use] !== Op.GetElement || key === producer) break;
+			const count = fixedCount(ir, key, base);
+			if (count !== undefined) minimum = Math.max(minimum, count);
+			else if (producer !== rest) built = true;
+			else break;
 		}
-		if (at === end) {
-			minimumCounts.set(rest, minimum);
-			minimumCounts.set(producer, minimum);
-		}
+		if (at < end) continue;
+		const vector: ArgumentVector =
+			producer === rest ? { minimum } : { minimum, object: { sloppy, built } };
+		of.set(rest, vector);
+		of.set(producer, vector);
+		for (const call of forwarded) calls.set(call, producer);
 	}
-	return minimumCounts;
+	return found;
+}
+
+/** How many arguments there have to be for the read of a fixed index `key` to find one. */
+export function fixedCount(ir: FamilyIr, key: number, base: number): number | undefined {
+	if (ir.op[key] !== Op.Number) return undefined;
+	const offset = ir.constants[ir.a[key]!]!;
+	const count = base + offset + 1;
+	return Number.isInteger(offset) && offset >= 0 && count <= MAX_FIXED_COUNT
+		? count
+		: undefined;
+}
+
+/** Whether `use` is `f.apply(x, value)` or `f.call(value)`, with at most one operand after it. */
+function forwardsArguments(ir: FamilyIr, use: number, value: number): boolean {
+	if (ir.op[use] !== Op.CallMethod) return false;
+	const method = ir.a[use]!;
+	if (ir.op[method] !== Op.GetNamed) return false;
+	const operands = ir.operands.subarray(ir.b[use], ir.b[use]! + ir.c[use]!);
+	const name = ir.names[ir.b[method]!];
+	const position =
+		name === "apply" && operands.length === 3
+			? 2
+			: name === "call" && operands.length <= 3
+				? 1
+				: -1;
+	return (
+		position > 0 &&
+		operands.indexOf(value) === position &&
+		operands.lastIndexOf(value) === position
+	);
 }
 
 /** A comparison against these literals needs only a boxed word or nullish check. */

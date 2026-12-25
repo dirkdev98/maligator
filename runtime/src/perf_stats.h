@@ -186,7 +186,6 @@ typedef struct MalPerfStats {
     u64 call_cache_dispatch_misses;
     u64 call_cache_function_call_forwards;
     u64 call_cache_function_apply_forwards;
-    u64 compiled_enter_calls;
 
     u64 promise_combinator_typed_admissions;
     u64 promise_combinator_typed_jobs;
@@ -199,7 +198,6 @@ typedef struct MalPerfStats {
     u64 promise_async_generator_direct_requests;
 
     u64 array_dense_raw_growths;
-    u64 array_iteration_exact_compiled_callback_calls;
 
     u64 node_event_singleton_inserts;
     u64 node_event_listener_array_allocations;

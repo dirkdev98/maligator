@@ -4819,6 +4819,35 @@ done:
     return ret;
 }
 
+bool mal_builtin_array_slice_arguments(
+    MalVm *vm, MalValue callee, const MalValue *values, i32 count,
+    const MalValue *bounds, i32 bound_count, MalValue *out
+) {
+    if (!mal_value_is_native_function_object(callee) ||
+        mal_native_function_object_callback(mal_value_to_native_function_object(callee)) !=
+            mal_builtin_array_slice) {
+        return false;
+    }
+#if MAL_REALMS
+    if (mal_vm_callee_realm(vm, callee) != vm->current_realm) return false;
+#endif
+    i64 start = 0;
+    i64 end = count;
+    if (bound_count >= 1 && !mal_value_is_undefined(bounds[0])) {
+        if (!mal_value_is_int32(bounds[0])) return false;
+        start = mal_builtin_array_slice_bound(mal_value_to_i32(bounds[0]), count);
+    }
+    if (bound_count >= 2 && !mal_value_is_undefined(bounds[1])) {
+        if (!mal_value_is_int32(bounds[1])) return false;
+        end = mal_builtin_array_slice_bound(mal_value_to_i32(bounds[1]), count);
+    }
+    // An arguments object is no Array, so its copy has the default species.
+    *out = mal_value_from_array_object(mal_array_object_new_from_values(
+        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]),
+        values + start, end > start ? (u32) (end - start) : 0));
+    return true;
+}
+
 static MalValue mal_builtin_array_slice_last_element(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 arg_count,
     MalValue new_target, MalValue callee

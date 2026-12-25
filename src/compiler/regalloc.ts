@@ -109,6 +109,8 @@ export interface AllocateOptions {
 	 * its register across versions needs no move when an exit switches between them.
 	 */
 	readonly preferred?: Int16Array;
+	/** Whether a value gets a slot whatever is free, since code updates it in place. */
+	readonly inMemory?: (value: number) => boolean;
 	readonly mode?: AllocationMode;
 }
 
@@ -362,6 +364,7 @@ export function allocate(
 			const kind = regClass[value]!;
 			const second = shadowClass?.[value] ?? RegClass.none;
 			if (kind === RegClass.none && second === RegClass.none) continue;
+			if (options.inMemory?.(value) === true) continue;
 			position = 2 * value + 1;
 			const calls = crosses[value] === 1;
 			if (kind !== RegClass.none) assign(value, kind, calls);

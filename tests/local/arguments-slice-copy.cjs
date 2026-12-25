@@ -74,9 +74,34 @@ function optionalCopy() {
 }
 lines.push(String(optionalCopy(1, 2, 3)));
 
+function bounds() {
+	return [
+		[].slice.call(arguments, -2),
+		[].slice.call(arguments, 1, -1),
+		[].slice.call(arguments, 2, 1),
+		[].slice.call(arguments, undefined, undefined),
+		[].slice.call(arguments, 1.7, "3"),
+	];
+}
+lines.push(JSON.stringify([bounds(), bounds(1), bounds(1, 2, 3, 4)]));
+
+function withFormals(first, second) {
+	const rest = Array.prototype.slice.call(arguments, 1);
+	rest[0] = "copied";
+	return `${first} ${second} ${rest.length}`;
+}
+lines.push(withFormals(1), withFormals(1, 2, 3));
+
+const ownSlice = { slice: { call: (list) => ((list[0] = "written"), list.length) } };
+function throughOwnSlice(first) {
+	return `${ownSlice.slice.call(arguments)} ${first}`;
+}
+lines.push(throughOwnSlice(1, 2));
+
 let total = 0;
 for (let round = 0; round < 2000; round++)
-	total += all(round, 1).length + tail(round, 2, 3).length;
+	total +=
+		all(round, 1).length + tail(round, 2, 3).length + withFormals(round, 2, 3).length;
 lines.push(`total ${total}`);
 
 console.log(lines.join("\n"));

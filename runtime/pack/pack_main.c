@@ -2033,6 +2033,77 @@ MalValue mal_poc_counted_call(MalVm *vm, MalValue callee, MalValue receiver, Mal
     return mal_poc_call_single_argument(vm, callee, receiver, argument);
 }
 
+static_assert(sizeof(MalPocArguments) == 16 && offsetof(MalPocArguments, count) == 8);
+
+/** The arguments object of a function none of whose parameters it maps. */
+static MalValue mal_poc_arguments_object(
+    MalVm *vm, const MalPocArguments *incoming, MalValue callee
+) {
+    mal_poc_stress_effect(vm);
+    MalRootSpan span;
+    mal_gc_root(&span, &callee, 1);
+    MAL_PERF_COUNT(arguments_objects);
+    MalArgumentsObject *object = mal_arguments_object_new(vm, nullptr, nullptr, 0,
+        incoming->values, incoming->count, !mal_value_is_undefined(callee), callee);
+    mal_gc_unroot(&span);
+    return mal_value_from_object(&object->object);
+}
+
+MalValue mal_poc_arguments_element(
+    MalVm *vm, MalValue *object, MalValue key, const MalPocArguments *incoming,
+    MalValue callee, MalPocSite *site
+) {
+    MalRootSpan object_span, key_span;
+    mal_gc_root(&object_span, object, 1);
+    mal_gc_root(&key_span, &key, 1);
+    if (mal_value_is_undefined(*object))
+        *object = mal_poc_arguments_object(vm, incoming, callee);
+    MalValue result = mal_poc_get_element(vm, *object, key, site);
+    mal_gc_unroot(&key_span);
+    mal_gc_unroot(&object_span);
+    return result;
+}
+
+// The caller roots the operands it passed, but not an object that takes the place of one.
+static __attribute__((noinline)) MalValue mal_poc_call_with_built_arguments(
+    MalVm *vm, MalValue callee, MalValue receiver, MalValue *operands, int32_t count,
+    int32_t position, const MalPocArguments *incoming
+) {
+    MalRootSpan span;
+    mal_gc_root(&span, &operands[position], 1);
+    if (mal_value_is_undefined(operands[position]))
+        operands[position] = mal_poc_arguments_object(vm, incoming, operands[count]);
+    MalValue result = mal_poc_call_method(vm, callee, receiver, operands, count);
+    mal_gc_unroot(&span);
+    return result;
+}
+
+MalValue mal_poc_apply_arguments(
+    MalVm *vm, MalValue callee, MalValue receiver, MalValue *operands,
+    const MalPocArguments *incoming
+) {
+    if (mal_value_is_undefined(operands[1]) &&
+        callee == vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_APPLY] &&
+        mal_value_is_callable(receiver))
+        return mal_poc_call_method(
+            vm, receiver, operands[0], incoming->values, incoming->count);
+    return mal_poc_call_with_built_arguments(vm, callee, receiver, operands, 2, 1, incoming);
+}
+
+MalValue mal_poc_call_with_arguments(
+    MalVm *vm, MalValue callee, MalValue receiver, MalValue *operands,
+    const MalPocArguments *incoming, int32_t count
+) {
+    MalValue copy;
+    mal_poc_stress_effect(vm);
+    if (mal_value_is_undefined(operands[0]) &&
+        callee == vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_CALL] &&
+        mal_builtin_array_slice_arguments(vm, receiver, incoming->values, incoming->count,
+            operands + 1, count - 1, &copy))
+        return copy;
+    return mal_poc_call_with_built_arguments(vm, callee, receiver, operands, count, 0, incoming);
+}
+
 bool mal_poc_exception_pending(MalVm *vm) {
     return vm->completion.kind == MAL_COMPLETION_THROW;
 }

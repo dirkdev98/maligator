@@ -4349,6 +4349,232 @@ function parameterWrites(body: ESTree.Node | null | undefined): Set<string> {
 	return writes;
 }
 
+/** Whether `node` is the name of a property and reads no binding. */
+function namesProperty(
+	node: ESTree.Node,
+	parent: ESTree.Node | null | undefined,
+): boolean {
+	return (
+		(parent?.type === "MemberExpression" &&
+			!parent.computed &&
+			parent.property === node) ||
+		(parent?.type === "Property" &&
+			!parent.computed &&
+			!parent.shorthand &&
+			parent.key === node)
+	);
+}
+
+/** Whether code of a function reads its own `arguments`, which its arrow functions share. */
+function readsArguments(root: ESTree.Node): boolean {
+	let reads = false;
+	traverseEstree(root, (node, { parent }) => {
+		if (
+			reads ||
+			node.type === "FunctionDeclaration" ||
+			node.type === "FunctionExpression"
+		)
+			return false;
+		reads =
+			node.type === "Identifier" &&
+			node.name === "arguments" &&
+			!namesProperty(node, parent);
+		return undefined;
+	});
+	return reads;
+}
+
+/**
+ * Whether a write to a parameter of a sloppy function can be seen in its `arguments`, or
+ * one to an element of that object in a parameter. If neither can, the parameters need no
+ * cells for the object to point to, and it holds nothing but the incoming values.
+ *
+ * Names stand for bindings here, so shadowing only makes the answer more careful:
+ * - The only thing read of `arguments`, or of a variable that starts out as it, is the
+ *   length, which no write to a parameter changes.
+ * - Otherwise no parameter is written, and it is only read by element or name. With mutable
+ *   built-ins, an inherited getter can get hold of the object that way.
+ * - Or it goes to `Array.prototype.slice.call`, which locked built-ins keep the original.
+ * - Or it goes to another method through `call` or `apply`. That code can write to it, but
+ *   no parameter is read any more by then.
+ */
+function sharesParameters(
+	parameters: ReadonlyArray<string>,
+	body: ESTree.Node | null | undefined,
+	builtins: { readonly lockedPrototypes: boolean; readonly lockedArray: boolean },
+): boolean {
+	if (parameters.length === 0) return false;
+	const names = new Set(parameters);
+	const written = [...parameterWrites(body)].some((name) => names.has(name));
+	const aliases = new Set(["arguments"]);
+	let bindsArray = names.has("Array");
+	const bind = (
+		patterns: ReadonlyArray<Parameters<typeof boundNames>[0] | null | undefined>,
+	) => {
+		bindsArray ||= patterns.some(
+			(pattern) => pattern && boundNames(pattern).includes("Array"),
+		);
+	};
+	walkSyntax(body, (node) => {
+		switch (node.type) {
+			case "VariableDeclarator":
+				bind([node.id]);
+				if (
+					node.id.type === "Identifier" &&
+					node.init?.type === "Identifier" &&
+					node.init.name === "arguments"
+				)
+					aliases.add(node.id.name);
+				break;
+			case "FunctionDeclaration":
+			case "FunctionExpression":
+				bind([node.id, ...node.params]);
+				break;
+			case "ArrowFunctionExpression":
+				bind(node.params);
+				break;
+			case "ClassDeclaration":
+			case "ClassExpression":
+				bind([node.id]);
+				break;
+			case "CatchClause":
+				bind([node.param]);
+				break;
+		}
+	});
+	let shares = false;
+	let captured = false;
+	let lastRead = -1;
+	let firstHandedOver = Infinity;
+	const ancestors: Array<ESTree.Node> = [];
+	const visit = (node: ESTree.Node): void => {
+		if (node.type === "WithStatement") shares = true;
+		if (shares || node.type !== "Identifier") return;
+		const parent = ancestors.at(-1);
+		if (namesProperty(node, parent)) return;
+		if (names.has(node.name)) {
+			captured ||= ancestors.some(isFunctionNode);
+			lastRead = Math.max(lastRead, node.start ?? Infinity);
+			return;
+		}
+		if (!aliases.has(node.name)) return;
+		if (
+			node.name === "arguments" &&
+			ancestors.some(
+				({ type }) => type === "FunctionDeclaration" || type === "FunctionExpression",
+			)
+		)
+			return;
+		if (parent?.type === "VariableDeclarator") {
+			const { id, init } = parent;
+			shares = id.type !== "Identifier" || (node === init && node.name !== "arguments");
+			return;
+		}
+		if (parent?.type === "MemberExpression") {
+			const isLength =
+				!parent.computed &&
+				parent.property.type === "Identifier" &&
+				parent.property.name === "length";
+			shares =
+				(!isLength && (written || !builtins.lockedPrototypes)) ||
+				!isValueRead(parent, ancestors);
+			return;
+		}
+		if (
+			written ||
+			parent?.type !== "CallExpression" ||
+			parent.callee.type !== "MemberExpression" ||
+			parent.callee.computed ||
+			parent.callee.property.type !== "Identifier"
+		) {
+			shares = true;
+			return;
+		}
+		const method = parent.callee.property.name;
+		const position = parent.arguments.indexOf(node);
+		if (method === "call" && position === 0 && builtins.lockedArray && !bindsArray)
+			if (isArraySlice(parent.callee.object)) return;
+		const handsOver =
+			(method === "call" && position === 0) || (method === "apply" && position === 1);
+		if (!handsOver || ancestors.some((node) => isFunctionNode(node) || isLoop(node)))
+			shares = true;
+		firstHandedOver = Math.min(firstHandedOver, parent.end ?? -1);
+	};
+	walkSyntax(body, visit, false, ancestors);
+	return (
+		shares || (firstHandedOver < Infinity && (captured || lastRead >= firstHandedOver))
+	);
+}
+
+function isFunctionNode({ type }: ESTree.Node): boolean {
+	return (
+		type === "FunctionDeclaration" ||
+		type === "FunctionExpression" ||
+		type === "ArrowFunctionExpression"
+	);
+}
+
+function isLoop({ type }: ESTree.Node): boolean {
+	return (
+		type === "ForStatement" ||
+		type === "ForInStatement" ||
+		type === "ForOfStatement" ||
+		type === "WhileStatement" ||
+		type === "DoWhileStatement"
+	);
+}
+
+/** `Array.prototype.slice` or `[].slice`, by its spelling. */
+function isArraySlice(node: ESTree.Node): boolean {
+	const memberOf = (member: ESTree.Node, name: string): ESTree.Node | undefined =>
+		member.type === "MemberExpression" &&
+		!member.computed &&
+		member.property.type === "Identifier" &&
+		member.property.name === name
+			? member.object
+			: undefined;
+	const owner = memberOf(node, "slice");
+	if (owner === undefined) return false;
+	if (owner.type === "ArrayExpression") return owner.elements.length === 0;
+	const constructor = memberOf(owner, "prototype");
+	return constructor?.type === "Identifier" && constructor.name === "Array";
+}
+
+/**
+ * Whether the member expression that `ancestors` ends with is read for its value alone: it
+ * is no target of a write and no callee, which would get the object as its receiver.
+ */
+function isValueRead(
+	member: ESTree.Node,
+	ancestors: ReadonlyArray<ESTree.Node>,
+): boolean {
+	const parent = ancestors.at(-2);
+	switch (parent?.type) {
+		case "AssignmentExpression":
+		case "AssignmentPattern":
+		case "ForInStatement":
+		case "ForOfStatement":
+			return parent.left !== member;
+		case "UpdateExpression":
+		case "ArrayPattern":
+		case "RestElement":
+			return false;
+		case "UnaryExpression":
+			return parent.operator !== "delete";
+		case "CallExpression":
+			return parent.callee !== member;
+		case "TaggedTemplateExpression":
+			return parent.tag !== member;
+		case "Property":
+			return ancestors.at(-3)?.type !== "ObjectPattern" || parent.value !== member;
+		// `arguments?.[0]()` calls through it as well.
+		case "ChainExpression":
+			return ancestors.at(-3)?.type !== "CallExpression";
+		default:
+			return true;
+	}
+}
+
 function hasStrictDirective(statements: ReadonlyArray<ESTree.Node>): boolean {
 	for (const statement of statements) {
 		if (statement.type !== "ExpressionStatement" || !("directive" in statement))
@@ -5349,7 +5575,14 @@ class FamilyLowering {
 				(this.#context.containsEval?.has(node) === true &&
 					!params.some((param) => boundNames(param).includes("arguments"))));
 		const simple = params.every((param) => param.type === "Identifier");
-		const mapped = needsArguments && !this.#strict && simple;
+		const sloppyArguments = needsArguments && !this.#strict && simple;
+		const mapped =
+			sloppyArguments &&
+			(this.#context.containsEval?.has(node) === true ||
+				sharesParameters(params.flatMap(boundNames), node.body, {
+					lockedArray: !this.#context.mutablePrimordials && this.#isGlobal("Array"),
+					lockedPrototypes: !this.#context.mutablePrimordials,
+				}));
 		// With a simple list no closure can run until all formals have their values.
 		// Unmapped formals with no later writers can be captured directly. A direct
 		// eval could write any of them.
@@ -5411,8 +5644,8 @@ class FamilyLowering {
 			} else args = builder.emit(Op.Rest, position, 0);
 			const values = [
 				args,
-				builder.emit(Op.Boolean, position, Number(mapped)),
-				mapped
+				builder.emit(Op.Boolean, position, Number(sloppyArguments)),
+				sloppyArguments
 					? this.builder.emit(Op.Invocation, position, 1)
 					: this.builder.emit(Op.Undefined, position),
 			];
@@ -5464,9 +5697,7 @@ class FamilyLowering {
 			)
 		)
 			return false;
-		const names = new Set<string>();
-		collectNames([params, body], names);
-		return names.has("arguments");
+		return [...params, body].some((part) => part && readsArguments(part));
 	}
 
 	/**

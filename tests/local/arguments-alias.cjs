@@ -1,5 +1,5 @@
-// Reads through a local `arguments` alias, next to the aliases that must still observe
-// a real arguments object.
+// Reads through a local `arguments` alias and in functions with parameters, next to the
+// ones that must still observe a real arguments object.
 
 const lines = [];
 
@@ -108,9 +108,76 @@ lines.push(
 	]),
 );
 
+function optional(a, b) {
+	if (arguments.length < 2) b = 10;
+	return a + b;
+}
+function join(a, b) {
+	return `${a}${b}${arguments.length}${this?.tag}`;
+}
+function forward(a) {
+	return join.apply(this, arguments);
+}
+function readAfterForward(a) {
+	const joined = join.apply(null, arguments);
+	return `${joined} ${a} ${arguments[0]}`;
+}
+const writer = {
+	apply(self, list) {
+		list[0] = "written";
+		return list;
+	},
+};
+function writtenByApply(a) {
+	const list = writer.apply(null, arguments);
+	return `${a} ${arguments[0]} ${list === arguments}`;
+}
+function keptByApply(a) {
+	return [writer.apply(null, arguments), writer.apply(null, arguments)];
+}
+function throughParameters(a, b) {
+	const args = arguments;
+	return `${args[1]} ${b} ${args[0]} ${args[2]} ${args.length}`;
+}
+function deleted(a) {
+	delete arguments[0];
+	return `${a} ${arguments[0]} ${arguments.length}`;
+}
+function destructuredInto(a) {
+	[arguments[0]] = [7];
+	return a;
+}
+function onlyInner(a) {
+	a = "outer";
+	return (function () {
+		return `${arguments.length}${arguments[0]}${a}`;
+	})("inner");
+}
+const [kept, again] = keptByApply("x", "y");
+lines.push(
+	JSON.stringify([
+		optional(1),
+		optional(1, 2),
+		forward.call({ tag: "t" }, 1, 2),
+		readAfterForward(1, 2),
+		writtenByApply(1),
+		kept === again,
+		kept.length,
+		throughParameters(1),
+		throughParameters(1, 2, 3),
+		deleted(1),
+		destructuredInto(1),
+		onlyInner(1),
+	]),
+);
+
 let total = 0;
 for (let round = 0; round < 2000; round++)
-	total += sum(round, 1, 2) + (list(round, 1) === null ? 0 : 1);
+	total +=
+		sum(round, 1, 2) +
+		(list(round, 1) === null ? 0 : 1) +
+		optional(round) +
+		forward.call(null, round, 1).length;
 lines.push(`total ${total}`);
 
 console.log(lines.join("\n"));

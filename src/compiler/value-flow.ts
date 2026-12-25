@@ -142,7 +142,6 @@ function isFollowed(name: string): boolean {
 }
 
 const Runtime = {
-	argumentsObject: runtime("argumentsObject"),
 	assignContext: runtime("assignContext"),
 	callSpread: runtime("callSpread"),
 	construct: runtime("construct"),
@@ -1058,8 +1057,7 @@ class FlowReader {
 				return;
 			}
 			case Op.Array:
-				if (!this.#isUnreadArguments(body, index)) lose("stored in an array");
-				return;
+				return void lose("stored in an array");
 			case Op.Return:
 				return void this.#returned(body, index, slot, uses, reach);
 			case Op.Throw:
@@ -1124,22 +1122,6 @@ class FlowReader {
 		if (travel.escapes) lose("returned to unknown callers");
 		else if (!travel.closed)
 			uses.push({ body, index, kind: ">", place: RETURNED + body.name });
-	}
-
-	/**
-	 * Whether an array only backs an `arguments` that nothing reads. A CommonJS module gets
-	 * one of all it is passed as soon as any function in it says `arguments`.
-	 */
-	#isUnreadArguments(body: Body, array: number): boolean {
-		const { ir, base } = body;
-		const { userStart, users } = this.#usesIn(body);
-		if (userStart[array + 1]! - userStart[array]! !== 1) return false;
-		const user = users[userStart[array]!]!;
-		return (
-			ir.op[user] === Op.Runtime &&
-			ir.a[user] === Runtime.argumentsObject &&
-			this.#follow([base + user]).length === 0
-		);
 	}
 
 	#stored(object: Found, name: string, at: UseSite, uses: Array<RawUse>): void {

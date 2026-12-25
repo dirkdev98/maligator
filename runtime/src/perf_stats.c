@@ -606,10 +606,8 @@ static void mal_perf_stats_print(void) {
         (unsigned long long) mal_perf_stats.arguments_objects);
     fprintf(
         stderr,
-        "[perf-array-stats] dense_raw_growths=%llu "
-        "iteration_exact_compiled_callback_calls=%llu\n",
-        (unsigned long long) mal_perf_stats.array_dense_raw_growths,
-        (unsigned long long) mal_perf_stats.array_iteration_exact_compiled_callback_calls);
+        "[perf-array-stats] dense_raw_growths=%llu\n",
+        (unsigned long long) mal_perf_stats.array_dense_raw_growths);
     fprintf(
         stderr,
         "[perf-node-events-stats] singleton_inserts=%llu listener_array_allocations=%llu "
@@ -792,14 +790,13 @@ static void mal_perf_stats_print(void) {
         stderr,
         "[perf-call-cache-stats] probes=%llu compiled_dispatches=%llu "
         "native_dispatches=%llu dispatch_misses=%llu function_call_forwards=%llu "
-        "function_apply_forwards=%llu compiled_enters=%llu\n",
+        "function_apply_forwards=%llu\n",
         (unsigned long long) mal_perf_stats.call_cache_probes,
         (unsigned long long) mal_perf_stats.call_cache_compiled_dispatches,
         (unsigned long long) mal_perf_stats.call_cache_native_dispatches,
         (unsigned long long) mal_perf_stats.call_cache_dispatch_misses,
         (unsigned long long) mal_perf_stats.call_cache_function_call_forwards,
-        (unsigned long long) mal_perf_stats.call_cache_function_apply_forwards,
-        (unsigned long long) mal_perf_stats.compiled_enter_calls);
+        (unsigned long long) mal_perf_stats.call_cache_function_apply_forwards);
     for (usize i = 0; i < MAL_PERF_NATIVE_NAME_CAPACITY; i++) {
         const MalPerfNativeName *entry = &mal_perf_native_names[i];
         if (entry->calls == 0) continue;

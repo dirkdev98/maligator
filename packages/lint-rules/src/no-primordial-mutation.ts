@@ -136,7 +136,6 @@ function ownValue(object: unknown, name: string): unknown {
 }
 
 function globalValue(name: string): unknown {
-	// oxlint-disable-next-line maligator/no-dynamic-global-access -- Oxlint runs this in Node.
 	return ownValue(globalThis, name);
 }
 

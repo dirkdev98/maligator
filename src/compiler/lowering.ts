@@ -123,7 +123,7 @@ import type { Exit, ExitSite, TakenExit } from "./exits.ts";
 import { ENTRY_LAUNCHER } from "./graph.ts";
 import {
 	isConstant,
-	argumentVectorReads,
+	argumentVectors,
 	IN_REGISTERS,
 	parametersLead,
 	parametersOf,
@@ -133,6 +133,7 @@ import {
 	calledSignature,
 	definesValue,
 	equalityImmediate,
+	fixedCount,
 	GlobalRead,
 	GlobalWrite,
 	guardedPrefix,
@@ -151,7 +152,7 @@ import {
 	successors,
 	positionTableBytes,
 } from "./ir.ts";
-import type { FamilyIr, PositionTable, Signature } from "./ir.ts";
+import type { ArgumentsObject, FamilyIr, PositionTable, Signature } from "./ir.ts";
 import { liveAfter, liveness, RegClass } from "./liveness.ts";
 import type { Liveness } from "./liveness.ts";
 import { BranchRange } from "./machine.ts";
@@ -486,6 +487,7 @@ function planVersions(
 	body: Body,
 	registers: RegisterFile,
 	mode: AllocationMode,
+	inMemory: (value: number) => boolean,
 	optional: OptionalRevisits,
 	alloc: Allocator,
 ): Versions {
@@ -542,7 +544,7 @@ function planVersions(
 		registerClasses(body, firstRep, alloc),
 		mayCalls(ir, types, speculates ? none : int32, body.fused, alloc),
 		registers,
-		shadowClass ? { shadowClass, mode } : { mode },
+		shadowClass ? { shadowClass, inMemory, mode } : { inMemory, mode },
 		alloc,
 	);
 	const first: Plan = {
@@ -585,7 +587,7 @@ function planVersions(
 			registerClasses(body, rep, alloc),
 			mayCalls(ir, genericTypes, none, body.fused, alloc),
 			registers,
-			{ preferred: (doubles ?? first).location, mode },
+			{ preferred: (doubles ?? first).location, inMemory, mode },
 			alloc,
 		);
 		for (const register of own.savedGeneral) savedGeneral.add(register);
@@ -765,13 +767,16 @@ function planFunction(
 ) {
 	const { scratch } = analysis;
 	const body = analyzeBody(ir, analysis);
-	const vectorReads = argumentVectorReads(ir, analysis.uses);
+	const argumentsIn = argumentVectors(ir, analysis.uses);
+	const builtInPlace = (value: number) =>
+		argumentsIn.of.get(value)?.object?.built === true;
 	const optional = new OptionalRevisits(inputs.revisits);
 	const versions = planVersions(
 		ir,
 		body,
 		target.registers,
 		options.allocation ?? "linear-scan",
+		builtInPlace,
 		optional,
 		scratch,
 	);
@@ -809,7 +814,11 @@ function planFunction(
 				op === Op.Call ? furtherFields(ir, index) * 8 : 0,
 			);
 		else if (op === Op.CallMethod)
-			vectorBytes = Math.max(vectorBytes, (ir.c[index]! - 1) * 8);
+			// One that forwards the incoming arguments passes the object's callee behind them.
+			vectorBytes = Math.max(
+				vectorBytes,
+				(ir.c[index]! - (argumentsIn.calls.has(index) ? 0 : 1)) * 8,
+			);
 		else if (isGuardedCall(op))
 			vectorBytes = Math.max(vectorBytes, (ir.c[index]! - guardedPrefix(op)) * 8);
 		else if (op === Op.Suspend)
@@ -885,7 +894,7 @@ function planFunction(
 					entryState: enterStateSlot,
 					region: (producer) => regionBase + regions.get(producer)!,
 				},
-				vectorReads,
+				argumentsIn,
 			)
 		: undefined;
 	// The guarded Math path owns its argument vector and up to two temporary values, and the
@@ -919,7 +928,7 @@ function planFunction(
 		/** How many `OptionalRevisits` are left, for each attempt to encode the function. */
 		revisits: optional.left,
 		body,
-		vectorReads,
+		argumentsIn,
 		first,
 		doubles,
 		generic,
@@ -1014,7 +1023,7 @@ function encode<Relocation>(
 	const optional = new OptionalRevisits(plan.revisits);
 	const {
 		body,
-		vectorReads,
+		argumentsIn,
 		first,
 		doubles,
 		generic,
@@ -3594,17 +3603,94 @@ function encode<Relocation>(
 		}
 	};
 
+	/** The `callee` of the function's arguments object, or undefined when it has none. */
+	const argumentsCallee = ({ sloppy }: ArgumentsObject, to: General) => {
+		if (sloppy) asm.loadFrame(to, invocationSlot + 8);
+		else asm.constant64(to, Value.undefined);
+	};
+	/**
+	 * `arguments[key]` from the incoming vector as long as the object isn't built. A computed
+	 * key that finds no argument there builds it, as the key can name any property and the
+	 * prototype may have the index.
+	 */
+	const emitArgumentRead = (
+		index: number,
+		value: number,
+		key: number,
+		object: ArgumentsObject,
+	) => {
+		const miss = asm.label();
+		const done = asm.label();
+		const from = readBoxed(value, ARG1);
+		asm.branch64Constant("ne", from, Value.undefined, TAG, miss);
+		if (fixedCount(ir, key, 0) !== undefined) {
+			asm.loadFrame(CELL, argsSlot);
+			asm.load64(LOADED, CELL, constantNumber(key) * 8);
+		} else {
+			const { reg } = elementIndex(key, miss);
+			asm.loadFrame(WORD, argcSlot);
+			asm.branch32("ls", WORD, reg, miss);
+			asm.loadFrame(CELL, argsSlot);
+			asm.loadIndexed64(LOADED, CELL, reg);
+		}
+		commitGeneral(index, LOADED);
+		asm.bind(done);
+		later(() => {
+			asm.bind(miss);
+			readInto(ARG2, key);
+			if (object.built) {
+				asm.frameAddress(ARG1, slot(value));
+				asm.frameAddress(ARG3, argsSlot);
+				argumentsCallee(object, ARG4);
+				stateAddress(ARG5, sites.state.get(index)!);
+				callHelper(HELPERS.argumentsElement);
+			} else {
+				readInto(ARG1, value);
+				stateAddress(ARG3, sites.state.get(index)!);
+				callHelper(HELPERS.getElement);
+			}
+			resultBoxed(index, RET);
+			checkException();
+			asm.jump(done);
+		});
+	};
+	/** `f.apply(x, arguments)` and `f.call(arguments)`, which find the object unbuilt or not. */
+	const emitArgumentsCall = (index: number, value: number) => {
+		const method = ir.a[index]!;
+		const start = ir.b[index]!;
+		const count = ir.c[index]! - 1;
+		const applies = ir.names[ir.b[method]!] === "apply";
+		storeArguments(start + 1, count);
+		argumentsCallee(argumentsIn.of.get(value)!.object!, T0);
+		asm.storeFrame(T0, vectorWord(count));
+		readInto(ARG1, method);
+		readInto(ARG2, ir.operands[start]!);
+		asm.frameAddress(ARG3, vectorBase);
+		asm.frameAddress(ARG4, argsSlot);
+		if (!applies) asm.constant32(ARG5, count);
+		callHelper(applies ? HELPERS.applyArguments : HELPERS.callWithArguments);
+		// The call may have built the object, also one that threw.
+		asm.loadFrame(TAG, vectorWord(applies ? 1 : 0));
+		asm.storeFrame(TAG, slot(value));
+		resultBoxed(index, RET);
+		checkException();
+	};
+
 	/** `object[key]`: Array and typed-array elements inline, anything else through the pack. */
 	const emitElementRead = (index: number, a: number, b: number) => {
+		const vector = argumentsIn.of.get(a);
+		if (vector?.object !== undefined) {
+			emitArgumentRead(index, a, b, vector.object);
+			return;
+		}
 		const object = readBoxed(a, ARG1);
 		const miss = asm.label();
 		const done = asm.label();
-		if (vectorReads.has(a)) {
+		if (vector !== undefined) {
 			const materialized = asm.label();
 			asm.branch64Constant("ne", object, Value.undefined, TAG, materialized);
 			asm.loadFrame(CELL, argsSlot);
-			const base = ir.op[a] === Op.Rest ? ir.a[a]! : 0;
-			asm.load64(LOADED, CELL, (base + constantNumber(b)) * 8);
+			asm.load64(LOADED, CELL, (ir.a[a]! + constantNumber(b)) * 8);
 			commitGeneral(index, LOADED);
 			asm.jump(done);
 			asm.bind(materialized);
@@ -3979,7 +4065,13 @@ function encode<Relocation>(
 				return;
 			case Op.Runtime: {
 				const name = RUNTIME[a]!.name;
-				if (vectorReads.has(index)) {
+				const vector = argumentsIn.of.get(index);
+				if (vector !== undefined) {
+					if (vector.minimum === 0) {
+						asm.constant64(TAG, Value.undefined);
+						commitGeneral(index, TAG);
+						return;
+					}
 					const actual = readBoxed(ir.operands[b]!, T0);
 					const materialized = asm.label();
 					const done = asm.label();
@@ -4099,7 +4191,7 @@ function encode<Relocation>(
 				return;
 			}
 			case Op.Rest: {
-				const limit = vectorReads.get(index);
+				const limit = argumentsIn.of.get(index)?.minimum;
 				const allocate = () => {
 					asm.loadFrame(ARG1, argsSlot);
 					asm.loadFrame(ARG2, argcSlot);
@@ -4111,7 +4203,8 @@ function encode<Relocation>(
 					helperResult();
 				};
 				if (limit === undefined) allocate();
-				else {
+				// Nothing reads the value of an object that is not built up front.
+				else if (limit > 0) {
 					const materialize = asm.label();
 					const done = asm.label();
 					asm.loadFrame(TAG, argcSlot);
@@ -4175,7 +4268,7 @@ function encode<Relocation>(
 				const miss = asm.label();
 				const done = asm.label();
 				const name = ir.names[b]!;
-				if (vectorReads.has(a)) {
+				if (argumentsIn.of.has(a)) {
 					const materialized = asm.label();
 					asm.branch64Constant("ne", object, Value.undefined, TAG, materialized);
 					asm.loadFrame(LOADED, argcSlot);
@@ -4417,6 +4510,11 @@ function encode<Relocation>(
 				return;
 			case Op.CallMethod: {
 				const receiver = ir.operands[b]!;
+				const forwarded = argumentsIn.calls.get(index);
+				if (forwarded !== undefined) {
+					emitArgumentsCall(index, forwarded);
+					return;
+				}
 				const emitCall = () => {
 					storeArguments(b + 1, c - 1);
 					readInto(ARG1, a);

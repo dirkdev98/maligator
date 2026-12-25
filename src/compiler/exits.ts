@@ -2,7 +2,7 @@ import { HELPERS } from "./abi.ts";
 import type { FamilyAnalysis } from "./analysis.ts";
 import { mayCollect, mayReenter } from "./effects.ts";
 import { Op, successors } from "./ir.ts";
-import type { FamilyIr } from "./ir.ts";
+import type { ArgumentVectors, FamilyIr } from "./ir.ts";
 import { liveAfter } from "./liveness.ts";
 import type { Liveness } from "./liveness.ts";
 import {
@@ -136,6 +136,7 @@ const HELPER_EXITS: ReadonlyMap<string, Exit> = new Map([
 	[HELPERS.setNamed, POLLS],
 	[HELPERS.setNamedSloppy, POLLS],
 	[HELPERS.getElement, POLLS],
+	[HELPERS.argumentsElement, POLLS],
 	[HELPERS.setElement, POLLS],
 	[HELPERS.setElementSloppy, POLLS],
 	[HELPERS.destructure, POLLS],
@@ -378,13 +379,13 @@ export function describeExitRoots(
 	located: Uint8Array,
 	live: Liveness,
 	frame: RootInputs,
-	vectorReads: ReadonlyMap<number, number>,
+	vectors: ArgumentVectors,
 ): ExitRoots {
 	const { ir } = analysis;
 	const reads = collectingReads(ir);
 	const values = exactRootCandidates(ir, located, liveRootCandidates(live, reads));
-	const words = frameInputRoots(ir, new Set(reads), frame, vectorReads);
-	const vectors = captureVectors(ir, analysis.phis);
+	const words = frameInputRoots(ir, new Set(reads), frame, vectors);
+	const captures = captureVectors(ir, analysis.phis);
 	// Another word can have this place in a frame that is never resumed.
 	const entryState = ir.op[0] === Op.Resuming ? frame.entryState : undefined;
 	let capacity = 0;
@@ -401,7 +402,7 @@ export function describeExitRoots(
 					throw new Error(`${ir.name}: no root map for read position ${read}`);
 				for (const value of candidates)
 					if (!usedOperands || liveAfter(live, value, read))
-						references.push({ value, word: -1, raw: vectors[value] === 1 });
+						references.push({ value, word: -1, raw: captures[value] === 1 });
 				for (const word of words.get(read)!) inFrame.add(word);
 			}
 			for (const word of own) inFrame.add(word);

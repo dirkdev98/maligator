@@ -21,12 +21,15 @@ and these Oxlint rules:
   rejects what they report: runtime eval throws, and built-in prototypes are locked. The
   open-world build that allows them gives up the optimizations that rely on locked
   built-ins and known source.
-- `import/no-dynamic-require` for `require()` and `import()`. A computed `require`
-  throws at runtime, and a computed `import()` can only load modules the file also
-  imports by a literal name.
-- `no-func-assign` and `no-class-assign`. Reassigning a declaration can prevent
-  calls, Array callbacks and constructors from being inlined. Keep the declaration
-  stable and use a separate `let` binding where the function or class can change.
+- `import/no-dynamic-require` for `require()` and `import()`. A computed `require` only
+  finds modules the file also requires by a literal name, and a computed `import()`
+  modules the program names elsewhere. Any other name throws at runtime.
+- `no-func-assign`. A call of a function that is reassigned somewhere is never inlined,
+  so an object it returns is allocated. Keep the declaration stable and use a separate
+  `let` binding where the function can change. Passing the function on, such as to
+  `map`, costs the same either way.
+- `no-class-assign`. Once another class can take the place of a declared one, a call of
+  a static method looks up the method each time. `new` costs the same either way.
 - `no-restricted-imports` for `vm` and `node:vm`. The default build cannot compile code
   at runtime, and `vm` contexts need `engine.realms`.
 - `no-sparse-arrays` for literal holes such as `[1, , 2]`. A short `slice()`
@@ -34,11 +37,12 @@ and these Oxlint rules:
   the general path, which sets up the result length before copying the elements.
   Use explicit `undefined` for empty entries when their presence is immaterial.
   Keep holes when code tests for absent indices or relies on skipped callbacks.
-- `prefer-rest-params`. Any use of `arguments` beyond its length, a constant index or
-  forwarding it allocates the object on every call and keeps the function from being
-  inlined.
-- `unicorn/prefer-global-this`. A free `global` links the complete `process`
-  implementation, and `self` and `window` keep unused built-ins in the image.
+- `prefer-rest-params`. Reading the length or an element of `arguments`, copying it with
+  `Array.prototype.slice.call(arguments)` and forwarding it with `f.apply(x, arguments)`
+  need no object. Any other use, such as iterating or spreading it, allocates the object
+  on every call, and reading from it is slower than from a rest parameter's array.
+- `unicorn/prefer-global-this`. Reading `global` links the complete `process`
+  implementation. `self` and `window` don't exist at runtime.
 
 ## Default rules
 
@@ -89,14 +93,15 @@ objects they cannot see created.
 
 ### `maligator/no-dynamic-global-access`
 
-- **Reports** a use of `globalThis` or `global` other than a member access with a fixed
-  key, `typeof`, or an `===`/`!==` comparison: a computed key, an alias,
-  destructuring, `in`, or passing the global object on.
+- **Reports** a use of `globalThis` or `global` that hides which globals are read: a
+  computed key, also with `in`, enumerating or spreading the object, storing it in an
+  object or array, and passing it to a built-in function such as `Object.keys`. The rule
+  looks through a `const` alias in the same file.
 - **Why:** the compiler links a host installer, such as `process`, `Buffer` or the
-  timers, only for the globals a program reads by name. Such a use keeps every
-  installer in the image.
-- **Instead,** read each global by name. Type assertions are erased first, so
-  `(globalThis as Globals).count` is a named read.
+  timers, only for the globals a program reads by name. It follows the object through
+  variables, exports and the program's own functions. Where it loses track, the
+  executable keeps every global the computed name can be, up to all of them.
+- **Instead,** read each global by name. A `const` that holds a literal is a name too.
 - **Fine when** the code runs under Node or in a browser, not in a Maligator build.
 
 ### `maligator/no-function-source`
@@ -130,13 +135,13 @@ objects they cannot see created.
 
 ### `maligator/strict-commonjs`
 
-- **Reports** a CommonJS file that does not start with `"use strict"`: a `.cjs` or
-  `.cts` file, or a file without `import` or `export` that reads `require`, `module`
-  or `exports`.
-- **Why:** one sloppy file costs the whole program. Its functions can reach the global
-  object through `this`, so the build keeps every installer that object could reach,
-  including the complete `process` implementation, and stops trimming unused
-  built-ins.
+- **Reports** a CommonJS file that does not start with `"use strict"` and has a function
+  that pays for it: one that reads `this`, or that writes a parameter and reads more of
+  `arguments` than its length. CommonJS files are `.cjs` and `.cts` files, and files
+  without `import` or `export` that read `require`, `module` or `exports`.
+- **Why:** a sloppy function converts `this` to an object on every call, which allocates
+  one for a string or number. Its `arguments` follows writes to the parameters, so every
+  call allocates an object that links the two.
 - **Instead,** add `"use strict"` at the top, which the rule suggests, or write an ES
   module.
 - **Fine when** the file relies on sloppy-mode behavior, such as `with` or writes that
@@ -187,8 +192,9 @@ test fixtures:
 - `tests/native/examples.test.ts` compiles each pair with the default closed-world
   build and checks that the good form behaves like Node and the bad form pays the
   rule's cost: readers that miss their shape cache, shapes that grow with the data,
-  calls that fail to inline, extra writes when slicing an array, installers the
-  program never reads, an error the default build raises, or output that differs from Node.
+  objects that every call allocates, calls that look up their function, extra writes when
+  slicing an array, installers the program never reads, an error the default build
+  raises, or output that differs from Node.
   When a compiler change removes that cost, this test fails, and the rule should be
   narrowed or removed.
 - `tests/<rule>.test.ts` covers what the rule reports and skips, through Oxlint's

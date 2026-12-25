@@ -110,6 +110,14 @@ MalValue mal_builtin_array_pop(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue new_target, MalValue callee
 );
 
+/**
+ * What `callee`, when it is this realm's own `Array.prototype.slice`, copies from an
+ * arguments object that holds `values`. Declines a bound that has to be converted.
+ */
+bool mal_builtin_array_slice_arguments(
+    MalVm *vm, MalValue callee, const MalValue *values, i32 count,
+    const MalValue *bounds, i32 bound_count, MalValue *out);
+
 static inline __attribute__((always_inline)) bool mal_builtin_array_pop_dense(
     MalArrayObject *array, MalValue *out
 ) {

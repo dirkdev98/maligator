@@ -25,8 +25,11 @@ interface Run {
 	shapeMisses: number;
 	/** Shapes created after startup: one per new key path. */
 	shapeCreates: number;
-	compiledEntries: number;
-	arrayCallbackCalls: number;
+	/** Objects with named keys allocated on the heap. */
+	objects: number;
+	argumentsObjects: number;
+	/** Calls that find out at run time which compiled function they reach. */
+	dispatches: number;
 	arrayMutations: number;
 	/** Host installers the linked binary defines. */
 	installers: Array<string>;
@@ -73,12 +76,9 @@ function run(file: string): Run {
 			.map(ic)
 			.reduce((total, count) => total + count, 0),
 		shapeCreates: counter(result.stderr, "[perf-shape-transition-stats]", "creates"),
-		compiledEntries: counter(result.stderr, "[perf-call-cache-stats]", "compiled_enters"),
-		arrayCallbackCalls: counter(
-			result.stderr,
-			"[perf-array-stats]",
-			"iteration_exact_compiled_callback_calls",
-		),
+		objects: counter(result.stderr, "[perf-allocation-stats]", "shaped_objects"),
+		argumentsObjects: counter(result.stderr, "[perf-arguments-stats]", "objects"),
+		dispatches: counter(result.stderr, "[perf-call-cache-stats]", "compiled_dispatches"),
 		arrayMutations: counter(
 			result.stderr,
 			"[perf-collection-profile] kind=array ",
@@ -115,7 +115,7 @@ function extraArrayMutations(bad: Run, good: Run): void {
 }
 
 function perRoundCost(
-	field: "compiledEntries" | "arrayCallbackCalls",
+	field: "objects" | "argumentsObjects" | "dispatches",
 ): (bad: Run, good: Run) => void {
 	return (bad, good) => {
 		behavesLikeNode(bad);
@@ -149,15 +149,16 @@ function differsFromNode(bad: Run): void {
 const costs: Record<string, (bad: Run, good: Run) => void> = {
 	"monomorphic-instances": shapeMisses,
 	"monomorphic-objects": shapeMisses,
-	"no-class-assign": perRoundCost("compiledEntries"),
+	"no-class-assign": perRoundCost("dispatches"),
 	"no-delete-property": shapeMisses,
 	"no-dynamic-global-access": extraInstallers,
-	"no-func-assign": perRoundCost("arrayCallbackCalls"),
+	"no-func-assign": perRoundCost("objects"),
 	"no-function-source": differsFromNode,
 	"no-primordial-mutation": rejectedAtRuntime,
 	"no-sparse-arrays": extraArrayMutations,
 	"prefer-map": shapeGrowth,
-	"strict-commonjs": extraInstallers,
+	"prefer-rest-params": perRoundCost("argumentsObjects"),
+	"strict-commonjs": perRoundCost("argumentsObjects"),
 };
 
 const pairs = readdirSync(examples).flatMap((rule) =>

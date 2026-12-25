@@ -1,5 +1,5 @@
 import { forEachValueOperand, mayThrow, Op, successors, Suspension } from "./ir.ts";
-import type { FamilyIr, PhiIndex } from "./ir.ts";
+import type { ArgumentVectors, FamilyIr, PhiIndex } from "./ir.ts";
 import type { Liveness } from "./liveness.ts";
 
 /** Project allocation ranges onto the read positions at which a family may collect. */
@@ -109,8 +109,16 @@ export function frameInputRoots(
 	ir: FamilyIr,
 	reads: ReadonlySet<number>,
 	frame: RootInputs,
-	vectorReads?: ReadonlyMap<number, number>,
+	vectors?: ArgumentVectors,
 ): ReadonlyMap<number, ReadonlySet<number>> {
+	/** What a use of the incoming vector reads, and with it what it builds the object from. */
+	const vectorOf = (value: number): ReadonlyArray<number> => {
+		const vector = vectors?.of.get(value);
+		if (frame.args === undefined || vector === undefined) return [];
+		return vector.object?.built && vector.object.sloppy
+			? [frame.args, frame.callee]
+			: [frame.args];
+	};
 	return implicitRootReads(
 		ir,
 		reads,
@@ -121,7 +129,9 @@ export function frameInputRoots(
 				case Op.Rest:
 					return frame.args === undefined ? [] : [frame.args];
 				case Op.GetElement:
-					return frame.args !== undefined && vectorReads?.has(a) ? [frame.args] : [];
+					return vectorOf(a);
+				case Op.CallMethod:
+					return vectorOf(vectors?.calls.get(index) ?? -1);
 				case Op.This:
 					return [frame.thisValue];
 				case Op.CaptureRead:

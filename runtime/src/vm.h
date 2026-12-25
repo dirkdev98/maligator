@@ -3305,7 +3305,6 @@ static inline MalNativeFrame *mal_vm_push_native_frame(
 /** The entry's own frame row, which publishes its source position, or nullptr after
  * recording a RangeError. A successful entry requires a matching leave. */
 static inline MalNativeFrame *mal_vm_enter_compiled_row(MalVm *vm, i32 function_index) {
-    MAL_PERF_COUNT(compiled_enter_calls);
     i32 count = vm->native_frame_count;
     // A zero limit admits every address.
     if (__builtin_expect(mal_vm_native_stack_address() < mal_vm_entry_stack_limit(vm) ||
@@ -4108,7 +4107,6 @@ static inline __attribute__((always_inline)) MalCompletion mal_vm_call_builtin_c
     MalExactScriptCall *exact = vm->exact_script_call;
     if (exact != nullptr && exact->callee == callback) {
         if (exact->compiled_callback != nullptr) {
-            MAL_PERF_COUNT(array_iteration_exact_compiled_callback_calls);
             return mal_vm_call_exact_script_compiled_callback(
                 vm, exact, this_arg, args, arg_count);
         }
