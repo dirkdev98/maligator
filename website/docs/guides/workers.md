@@ -18,7 +18,7 @@ maligator run pool.ts
 
 The application prints `6`, then `3` and `7`, then `true` for the cancellation check. The `finally` block drains and joins the pool.
 
-[createWorkerUrl](/api/workers#createWorkerUrl) takes a static specifier and `import.meta.url`. The compiler bundles the worker graph into the application image. Workers do not load arbitrary source files at runtime. The erased generic describes the module you expect; it is not runtime type validation.
+[createWorkerUrl](/api/workers#createWorkerUrl) takes a static specifier and `import.meta.url`. The compiler bundles the worker graph into the application image. A worker loads a file from the disk only with [`engine.eval: true`](/guides/build-configuration#load-modules-at-run-time). The erased generic describes the module you expect; it is not runtime type validation.
 
 For a `Worker` from `node:worker_threads`, the build finds the file from the way the program names it: `new URL("./worker.js", import.meta.url)`, `path.join(__dirname, "worker.js")`, `import.meta.dirname`, `require.resolve("./worker.js")`, or the module's own file through `__filename`. A plain `"./worker.js"` counts from the project directory, and needs the program to start there, as in Node.js. A name that the program computes, such as one from an environment variable, is not found, and starting that worker throws.
 

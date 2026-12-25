@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
@@ -70,9 +70,19 @@ describe("native builtin loading", () => {
 		(id) => compare("created", [id]),
 	);
 	it("finds no unlinked builtin through a computed wrapper require", () =>
-		verify("selective", [], "Error: Cannot find module 'node:os'\n"));
+		verify(
+			"selective",
+			[],
+			"Error: Cannot find module 'node:os': the program does not contain it. Import it by its literal name.\n" +
+				`Require stack:\n- ${resolve(fixtures.selective)}\n`,
+		));
 	it("finds no unlinked builtin through a wrapper require obtained from eval", () =>
-		verify("eval", ["node:os"], "Error: Cannot find module 'node:os'\n"));
+		verify(
+			"eval",
+			["node:os"],
+			"Error: Cannot find module 'node:os': the program does not contain it. Import node:os in the program so that modules it loads at run time can use it.\n" +
+				`Require stack:\n- ${resolve(fixtures.eval)}\n`,
+		));
 	it("loads literal getBuiltinModule names without the builtin loader", () =>
 		compare("literal", []));
 	it.each(["node:os", "node:test"])("does not load an unlinked %s", (id) =>

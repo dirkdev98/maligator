@@ -445,3 +445,4 @@ tests/native/portable-executor.test.ts
 tests/native/runtime-eval.test.ts
 tests/native/eval-instances.test.ts
 tests/native/eval-plan-cache.test.ts
+tests/native/eval-disk-modules.test.ts

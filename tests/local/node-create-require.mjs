@@ -49,7 +49,11 @@ show("resolve", [
 try {
 	require("./create-require-missing.cjs");
 } catch (error) {
-	show("missing", [error.code, error.message.split("\n")[0]]);
+	// A program without eval adds why it cannot look for the file.
+	show("missing", [
+		error.code,
+		error.message.startsWith("Cannot find module './create-require-missing.cjs'"),
+	]);
 }
 try {
 	require(["./create-require", "nowhere.cjs"].join("-"));

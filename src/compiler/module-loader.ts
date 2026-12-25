@@ -1,0 +1,874 @@
+import { detectCommonJSExports, isCommonJSNamedExport } from "./commonjs-exports.ts";
+import { stripCompactTypes } from "./compact-type-strip.ts";
+import { CompileError } from "./diagnostics.ts";
+import { analyzeLoaded, emitImage } from "./dynamic-source.ts";
+import type { DynamicSourcePolicy } from "./dynamic-source.ts";
+import { exportedNames, moduleLinkDiagnostics, resolveExport } from "./facts.ts";
+import type { ExportScope } from "./facts.ts";
+import { canonicalHostSpecifier, isBuiltinModule } from "./node-host.ts";
+import { loadsCommonJS, PackageResolutionError, Packages } from "./packages.ts";
+import type { PackageInputs, PackageManifest } from "./packages.ts";
+import {
+	baseName,
+	directoryName,
+	fileUrl,
+	joinPath,
+	resolvePath,
+	urlPath,
+} from "./posix-path.ts";
+import { ALIAS_REQUEST_PREFIX } from "./request-aliases.ts";
+import { detectsModuleSyntax, isTypeScript, requestKey } from "./source.ts";
+import type { AnalyzedModule, ModuleOutline } from "./source.ts";
+
+/*
+ * Loads modules from the disk while a program runs: it resolves requests, reads and
+ * compiles files and links them, and the runtime's `module_loader.c` creates what it
+ * describes in the program's realm.
+ *
+ * Identities:
+ * - A file is its real path. An ES module is that path's URL with the query and fragment
+ *   of its request, as in Node; CommonJS modules live in `require.cache` by path.
+ * - A package the program holds is known by the name and version in its package.json, and
+ *   a module in it by its path inside the package. Where the program was built never counts.
+ *   Each such package stands for one installation, which `#bind` picks when a file of one
+ *   is first met. A file of that installation is the module the program holds; a file of
+ *   any other one, or of a package the program holds twice at that version, loads itself.
+ *
+ * Lifetimes: a module of the graph stays for the life of the isolate, as in Node, and so
+ * does its code. The code of a CommonJS module lives as long as any of its functions, so it
+ * goes once the program deletes the module from `require.cache` and drops its exports. Code
+ * holds its own reference to the plan it runs. The cache of plans only saves compiling a
+ * CommonJS text again, and what leaves it keeps running.
+ */
+
+/** A module that exists: its index in the program's module graph, or a native built-in's name. */
+type Known = number | string;
+
+/** The program a loader runs in, as its build recorded it. */
+export interface HostProgram extends DynamicSourcePolicy {
+	readonly conditions: ReadonlyArray<string>;
+	/** Absolute paths, where the program was built, of the modules it holds. */
+	readonly files: ReadonlyArray<string>;
+	/**
+	 * The packages of those modules, three fields each: the path of its package.json, the
+	 * manifest as JSON, and the path of the package.json by which the program's entry finds
+	 * it when that goes through a link.
+	 */
+	readonly packages: ReadonlyArray<string | undefined>;
+	readonly entry: string;
+	readonly executable: string;
+}
+
+/** What the runtime tells about the disk and the program. Absent values are undefined. */
+export interface ModuleHost {
+	program(): HostProgram;
+	/** The current directory with a trailing slash. */
+	directory(): string;
+	/** `file`, `directory`, `other` or `missing`, and the real path of the first two. */
+	probe(file: string): readonly [ReturnType<PackageInputs["resolve"]>["kind"], string?];
+	read(file: string): string | undefined;
+	embedded(file: string): number | undefined;
+	builtin(name: string): Known | undefined;
+	/** The exports of a module, two fields each: a name, and an identity its storage alone has. */
+	exports(module: Known): ReadonlyArray<string | number>;
+	/** `$NODE_PATH` and the other directories every `require` searches last. */
+	globalPaths(): ReadonlyArray<string>;
+}
+
+type LoadedKind = "module" | "commonjs" | "json";
+
+/**
+ * A module the runtime appends to the graph, at the index of its place in the list. The
+ * runtime reads these by position.
+ */
+export type LoadedModule = readonly [
+	url: string,
+	path: string,
+	kind: LoadedKind,
+	/** The code of an ES module, whose launcher returns what `lowerLauncher` describes. */
+	image: Uint8Array | undefined,
+	/** What it evaluates first, in order, as the program's own graph encodes it. */
+	requests: ReadonlyArray<number>,
+	/** The namespace each cell of its body holds: slot, module, whether it is deferred. */
+	cells: ReadonlyArray<Known | boolean>,
+	/**
+	 * Its namespace by code unit order, four fields each. `own` is an export of a module of
+	 * this list by its place there, `copy` an export of another module by name, and
+	 * `namespace` a namespace itself, which the last field makes a deferred one.
+	 */
+	exports: ReadonlyArray<string | Known | boolean>,
+];
+
+/** `error`, a constructor's name, a code or the empty string, and a message. */
+export type LoadFailure = readonly ["error", string, string, string];
+
+/** A failure the program sees, with the constructor and code Node gives it. */
+class LoadError extends Error {
+	readonly constructorName: string;
+	readonly code: string;
+
+	constructor(constructorName: string, code: string, message: string) {
+		super(message);
+		this.constructorName = constructorName;
+		this.code = code;
+	}
+}
+
+interface Importer {
+	readonly path: string;
+	/** What relative ES module requests resolve against. */
+	readonly url: string;
+	/** A module the program holds, which finds its own packages before the disk's. */
+	readonly embedded: boolean;
+}
+
+type Located =
+	| { readonly kind: "builtin"; readonly module: Known }
+	/** `file` is the path on disk that led to a module the program holds. */
+	| { readonly kind: "embedded"; readonly path: string; readonly file?: string }
+	| { readonly kind: "file"; readonly path: string; readonly suffix: string };
+
+interface EmbeddedPackage {
+	readonly root: string;
+	readonly manifest: PackageManifest;
+	readonly link: string | undefined;
+}
+
+/** The modules the program holds, and how requests resolve among them. */
+interface ProgramModules {
+	readonly files: ReadonlySet<string>;
+	readonly packages: ReadonlyArray<EmbeddedPackage>;
+	readonly inputs: PackageInputs;
+	readonly imports: Packages;
+	readonly requires: Packages;
+}
+
+/** The module every export of an existing module resolves to, by the identity of its storage. */
+const STORAGE = "\0storage";
+
+interface FreshModule {
+	readonly url: string;
+	readonly path: string;
+	readonly index: number;
+	readonly kind: LoadedKind;
+	readonly analyzed: AnalyzedModule | undefined;
+	readonly exports: ModuleOutline["exports"];
+	readonly targets: Map<string, Known>;
+}
+
+export class ModuleLoader {
+	readonly #host: ModuleHost;
+	readonly #program: HostProgram;
+	readonly #disk: PackageInputs;
+	readonly #imports: Packages;
+	readonly #requires: Packages;
+	/** Graph indices of the modules loaded so far, by URL. */
+	readonly #loaded = new Map<string, number>();
+	readonly #bindings = new Map<EmbeddedPackage, string>();
+	#held: ProgramModules | undefined;
+
+	constructor(host: ModuleHost) {
+		this.#host = host;
+		this.#program = host.program();
+		this.#disk = {
+			resolve: (file) => {
+				const [kind, real] = host.probe(file);
+				return { kind, real: real ?? null };
+			},
+			readText: (file) => host.read(file) ?? null,
+		};
+		const conditions = Array.from(this.#program.conditions);
+		this.#imports = new Packages(conditions);
+		this.#requires = new Packages(conditions, "require");
+	}
+
+	/**
+	 * Loads and links the module `specifier` names for `importer` and what it requests
+	 * that the graph, of `count` modules, lacks. Without an importer it is the URL of the
+	 * file a worker starts with. Returns the module and those it adds.
+	 */
+	load(
+		specifier: string,
+		importer: string | undefined,
+		type: string,
+		count: number,
+	): readonly [Known, ...ReadonlyArray<LoadedModule>] | LoadFailure {
+		return reported(() => {
+			// The runtime appended none of a load that failed on its side.
+			for (const [url, index] of this.#loaded)
+				if (index >= count) this.#loaded.delete(url);
+			const fresh: Array<FreshModule> = [];
+			const root = this.#locate(
+				importer === undefined
+					? this.#resolveEntry(specifier)
+					: this.#resolveImport(specifier, this.#importer(importer)),
+				type,
+				count,
+				fresh,
+			);
+			// Loading a module adds what it requests to the end of the list.
+			for (const { url, path, analyzed, targets } of fresh) {
+				if (analyzed === undefined) continue;
+				const from = { path, url, embedded: false };
+				for (const { specifier: written, phase } of analyzed.outline.imports) {
+					const key = requestKey(written, phase === "defer");
+					if (targets.has(key) || !analyzed.requestCells!.has(key)) continue;
+					const data = /^\0data:([a-z]+):([^]*)$/u.exec(written);
+					const located = this.#resolveImport(data?.[2] ?? written, from);
+					targets.set(key, this.#locate(located, data?.[1] ?? "", count, fresh));
+				}
+			}
+			const modules = this.#link(fresh);
+			for (const { url, index } of fresh) this.#loaded.set(url, index);
+			return [root, ...modules] as const;
+		});
+	}
+
+	/**
+	 * What `require` finds: the path that names it in `require.cache`, how it loads, and
+	 * the path in the program when the program holds it. Of a built-in, only its name.
+	 */
+	resolveRequire(
+		specifier: string,
+		importer: string | undefined,
+		paths: ReadonlyArray<string> | undefined,
+	):
+		| readonly [path: string, kind?: LoadedKind | "addon", embedded?: string]
+		| LoadFailure {
+		return reported(() => {
+			const from = this.#importer(importer);
+			if (namesBuiltin(specifier)) {
+				this.#builtin(specifier, true);
+				return [specifier];
+			}
+			const located = this.#resolveRequire(specifier, from, paths);
+			if (located === undefined)
+				throw new LoadError(
+					"Error",
+					"MODULE_NOT_FOUND",
+					`Cannot find module '${specifier}'`,
+				);
+			const path =
+				located.kind === "embedded" ? (located.file ?? located.path) : located.path;
+			return located.kind === "embedded"
+				? [path, undefined, located.path]
+				: [path, this.#formatOf(path, true)];
+		});
+	}
+
+	/** The URL `import.meta.resolve` returns. */
+	resolveUrl(specifier: string, importer: string): string | LoadFailure {
+		return reported(() => {
+			const from = this.#importer(importer);
+			if (namesBuiltin(specifier)) return canonicalHostSpecifier(specifier);
+			const located = this.#resolveImport(specifier, from, true);
+			if (located.kind === "builtin") return canonicalHostSpecifier(specifier);
+			return located.kind === "file"
+				? fileUrl(located.path) + located.suffix
+				: fileUrl(located.file ?? located.path);
+		});
+	}
+
+	/** The code of a CommonJS file's wrapper, which its launcher returns. */
+	compileCommonJS(text: string, path: string): Uint8Array | LoadFailure {
+		return reported(() =>
+			emitImage(
+				analyzeLoaded(path, text, this.#program, true),
+				this.#program,
+				"file:///",
+			),
+		);
+	}
+
+	/** The name of a file as the importer of what it requests. */
+	fileUrl(path: string): string {
+		return fileUrl(resolvePath(this.#host.directory(), path));
+	}
+
+	/**
+	 * Who makes a request: a file read from the disk by its URL, a module the program holds
+	 * by its path, or code that belongs to no module, which resolves from the current
+	 * directory.
+	 */
+	#importer(name: string | undefined): Importer {
+		if (name === undefined) {
+			const directory = this.#host.directory();
+			return { path: directory, url: `${fileUrl(directory)}/`, embedded: false };
+		}
+		if (name.startsWith("file:"))
+			return { path: urlPath(name)!, url: name, embedded: false };
+		return {
+			path: name,
+			url: fileUrl(name),
+			embedded: this.#programModules().files.has(name),
+		};
+	}
+
+	/** The file a worker starts with, which Node finds as `require` does. */
+	#resolveEntry(url: string): Located {
+		const path = urlPath(url) ?? url;
+		const located = this.#resolveRequire(path, this.#importer(undefined), undefined);
+		if (located === undefined)
+			throw new LoadError("Error", "MODULE_NOT_FOUND", `Cannot find module '${path}'`);
+		return located.kind === "file"
+			? this.#instance(located.path, url.slice(url.search(/[?#]|$/)))
+			: located;
+	}
+
+	#resolveImport(specifier: string, importer: Importer, missing = false): Located {
+		if (namesBuiltin(specifier))
+			return { kind: "builtin", module: this.#builtin(specifier, false) };
+		const relative = /^\.{0,2}\//.test(specifier);
+		const url = parsedUrl(specifier, relative ? importer.url : undefined);
+		if (url !== undefined) return this.#resolveUrl(url, importer, missing);
+		if (relative || /^[a-z][a-z\d+.-]*:/i.test(specifier))
+			throw new LoadError("TypeError", "ERR_INVALID_URL", "Invalid URL");
+		const imported = ` imported from ${importer.path}`;
+		const located = this.#resolvePackage(specifier, importer, "import", imported);
+		if (located !== undefined) return located;
+		if (specifier.startsWith("#") || this.#findsPackage(specifier, importer))
+			throw new LoadError(
+				"Error",
+				"ERR_MODULE_NOT_FOUND",
+				`Cannot find module '${specifier}'${imported}`,
+			);
+		const name = /^(?:@[^/]*\/)?[^/]*/.exec(specifier)![0];
+		throw new LoadError(
+			"Error",
+			"ERR_MODULE_NOT_FOUND",
+			`Cannot find package '${name}'${imported}`,
+		);
+	}
+
+	#resolveUrl(url: URL, importer: Importer, missing: boolean): Located {
+		if (url.protocol !== "file:")
+			throw new LoadError(
+				"Error",
+				"ERR_UNSUPPORTED_ESM_URL_SCHEME",
+				`Only URLs with a scheme in: file and node are supported by the default ESM loader. Received protocol '${url.protocol}'`,
+			);
+		const imported = ` imported from ${importer.path}`;
+		const path = urlPath(url.href);
+		if (path === undefined)
+			throw new LoadError(
+				"TypeError",
+				"ERR_INVALID_MODULE_SPECIFIER",
+				`Invalid module "${url.pathname}" must not include encoded "/" or "\\" characters${imported}`,
+			);
+		const suffix = url.search + url.hash;
+		const held = importer.embedded && this.#programModules().files.has(path);
+		if (held && suffix === "") return { kind: "embedded", path };
+		const [kind, real] = this.#host.probe(path);
+		if (kind === "directory" || path.endsWith("/"))
+			throw new LoadError(
+				"Error",
+				"ERR_UNSUPPORTED_DIR_IMPORT",
+				`Directory import '${path}' is not supported resolving ES modules${imported}`,
+			);
+		if (kind === "file") return this.#instance(real!, suffix);
+		// The program can give a module it holds no second instance.
+		if (held) return { kind: "embedded", path };
+		if (missing) return { kind: "file", path, suffix };
+		throw new LoadError(
+			"Error",
+			"ERR_MODULE_NOT_FOUND",
+			`Cannot find module '${path}'${imported}`,
+		);
+	}
+
+	/**
+	 * What a package request or an `imports` entry leads to. A module the program holds looks
+	 * among the program's packages first, then in those installed beside the executable. A
+	 * file looks on the disk, and in the program for a package the disk lacks.
+	 */
+	#resolvePackage(
+		specifier: string,
+		importer: Importer,
+		mode: "import" | "require",
+		imported = "",
+	): Located | undefined {
+		const program = this.#programModules();
+		const disk = mode === "import" ? this.#imports : this.#requires;
+		const held = (from: string): Located | undefined => {
+			const packages = mode === "import" ? program.imports : program.requires;
+			const path = packages.resolve(from, specifier, program.inputs);
+			return path !== undefined && program.files.has(path)
+				? { kind: "embedded", path }
+				: undefined;
+		};
+		const installed = (from: string): Located | undefined => {
+			const path = disk.resolve(from, specifier, this.#disk);
+			return path === undefined ? undefined : this.#instance(path, "");
+		};
+		try {
+			if (!importer.embedded)
+				return (
+					installed(importer.path) ??
+					(specifier.startsWith("#") || this.#findsPackage(specifier, importer)
+						? undefined
+						: held(this.#program.entry))
+				);
+			return (
+				held(importer.path) ??
+				(specifier.startsWith("#")
+					? undefined
+					: (held(this.#program.entry) ?? installed(this.#program.executable)))
+			);
+		} catch (error) {
+			if (!(error instanceof PackageResolutionError)) throw error;
+			throw new LoadError(
+				error.code === "ERR_INVALID_MODULE_SPECIFIER" ||
+					error.code === "ERR_PACKAGE_IMPORT_NOT_DEFINED"
+					? "TypeError"
+					: "Error",
+				error.code,
+				error.message + imported,
+			);
+		}
+	}
+
+	#findsPackage(specifier: string, importer: Importer): boolean {
+		const name = /^(?:@[^/]*\/)?[^/]*/.exec(specifier)![0];
+		const from = importer.embedded ? this.#program.executable : importer.path;
+		return this.#imports.packageRoot(from, name, this.#disk) !== undefined;
+	}
+
+	#resolveRequire(
+		specifier: string,
+		importer: Importer,
+		directories: ReadonlyArray<string> | undefined,
+	): Exclude<Located, { kind: "builtin" }> | undefined {
+		const packages = this.#requires;
+		const paths =
+			directories &&
+			Array.from(directories, (directory) =>
+				resolvePath(this.#host.directory(), directory),
+			);
+		const path = /^\.{0,2}(?:\/|$)/.test(specifier);
+		const file = (from: string) => {
+			const found = packages.resolve(from, specifier, this.#disk);
+			return found === undefined ? undefined : this.#instance(found, "");
+		};
+		if (path) {
+			if (specifier === "") return undefined;
+			if (importer.embedded && paths === undefined) {
+				const program = this.#programModules();
+				const held = program.requires.resolve(importer.path, specifier, program.inputs);
+				if (held !== undefined && program.files.has(held))
+					return { kind: "embedded", path: held };
+			}
+			for (const directory of paths ?? [directoryName(importer.path)]) {
+				const found = file(joinPath(directory, "noop.js"));
+				if (found !== undefined) return found;
+			}
+			return undefined;
+		}
+		for (const from of paths?.map((directory) => joinPath(directory, "noop.js")) ?? [
+			undefined,
+		]) {
+			const located = this.#resolvePackage(
+				specifier,
+				from === undefined
+					? importer
+					: { path: from, url: fileUrl(from), embedded: false },
+				"require",
+			);
+			if (located !== undefined) return located as Exclude<Located, { kind: "builtin" }>;
+		}
+		if (specifier.startsWith("#")) return undefined;
+		for (const directory of this.#host.globalPaths()) {
+			const found = packages.resolveIn(directory, specifier, this.#disk);
+			if (found !== undefined) return this.#instance(found, "");
+		}
+		return undefined;
+	}
+
+	/** The module a file on the disk is; see the identities above. */
+	#instance(file: string, suffix: string): Exclude<Located, { kind: "builtin" }> {
+		const loaded = { kind: "file", path: file, suffix } as const;
+		if (suffix !== "") return loaded;
+		const scope = this.#namedPackage(file);
+		if (scope === undefined) return loaded;
+		const { root, manifest } = scope;
+		const [match, ...others] = this.#programModules().packages.filter((candidate) =>
+			samePackage(candidate.manifest, manifest),
+		);
+		if (match === undefined || others.length > 0) return loaded;
+		if (this.#bind(match, root) !== root) return loaded;
+		const path = match.root + file.slice(root.length);
+		return this.#programModules().files.has(path)
+			? { kind: "embedded", path, file }
+			: loaded;
+	}
+
+	/**
+	 * The installation that a package of the program stands for: the one the executable
+	 * finds, else the outermost one that requests from `root` upwards could find, which is
+	 * where a program and its plugins share their packages.
+	 */
+	#bind(held: EmbeddedPackage, root: string): string {
+		const known = this.#bindings.get(held);
+		if (known !== undefined) return known;
+		const { executable } = this.#program;
+		const name = held.manifest.name as string;
+		const installed = (directory: string): string | undefined => {
+			const [kind, real] = this.#host.probe(directory);
+			if (kind !== "directory") return undefined;
+			const found = this.#imports.scope(joinPath(real!, "package.json"), this.#disk);
+			return found?.root === real && samePackage(held.manifest, found!.manifest)
+				? real
+				: undefined;
+		};
+		const beside = this.#imports.packageRoot(executable, name, this.#disk);
+		const around = this.#namedPackage(executable);
+		let bound =
+			(beside && installed(beside)) ??
+			(around && samePackage(held.manifest, around.manifest) ? around.root : undefined);
+		if (bound === undefined) {
+			bound = root;
+			for (let at = root; at !== directoryName(at); at = directoryName(at))
+				if (baseName(at) !== "node_modules")
+					bound = installed(joinPath(directoryName(at), "node_modules", name)) ?? bound;
+		}
+		this.#bindings.set(held, bound);
+		return bound;
+	}
+
+	/** The nearest package around a file whose manifest identifies it. */
+	#namedPackage(file: string): { root: string; manifest: PackageManifest } | undefined {
+		let scope = this.#imports.scope(file, this.#disk);
+		while (scope !== undefined && !identifies(scope.manifest))
+			scope =
+				scope.root === "/" ? undefined : this.#imports.scope(scope.root, this.#disk);
+		return scope;
+	}
+
+	#programModules(): ProgramModules {
+		if (this.#held !== undefined) return this.#held;
+		const { files, packages: rows, conditions } = this.#program;
+		const held = new Set<string>();
+		const directories = new Set<string>();
+		for (let at = 0; at < files.length; at++) {
+			held.add(files[at]!);
+			for (
+				let directory = directoryName(files[at]!);
+				!directories.has(directory);
+				directory = directoryName(directory)
+			)
+				directories.add(directory);
+		}
+		const packages: Array<EmbeddedPackage> = [];
+		const manifests = new Map<string, string>();
+		for (let at = 0; at < rows.length; at += 3) {
+			const root = directoryName(rows[at]!);
+			const link = rows[at + 2];
+			manifests.set(rows[at]!, rows[at + 1]!);
+			packages.push({
+				root,
+				manifest: JSON.parse(rows[at + 1]!) as PackageManifest,
+				link: link === undefined ? undefined : directoryName(link),
+			});
+		}
+		const links = packages.filter(({ link }) => link !== undefined);
+		const inputs: PackageInputs = {
+			resolve(file) {
+				const target = links.find(
+					({ link }) => file === link || file.startsWith(`${link}/`),
+				);
+				const real = target ? target.root + file.slice(target.link!.length) : file;
+				const kind =
+					held.has(real) || manifests.has(real)
+						? "file"
+						: directories.has(real)
+							? "directory"
+							: "missing";
+				return { kind, real: kind === "missing" ? null : real };
+			},
+			readText: (file) => manifests.get(file) ?? null,
+		};
+		return (this.#held = {
+			files: held,
+			packages: packages.filter(({ manifest }) => identifies(manifest)),
+			inputs,
+			imports: new Packages([...conditions]),
+			requires: new Packages([...conditions], "require"),
+		});
+	}
+
+	#builtin(specifier: string, required: boolean): Known {
+		const missing = required ? "MODULE_NOT_FOUND" : "ERR_MODULE_NOT_FOUND";
+		// The file that replaces a built-in was already missing in the build.
+		if (specifier.startsWith(ALIAS_REQUEST_PREFIX))
+			throw new LoadError(
+				"Error",
+				missing,
+				`Cannot find module '${specifier.slice(ALIAS_REQUEST_PREFIX.length)}'`,
+			);
+		const name = canonicalHostSpecifier(specifier);
+		const module = this.#host.builtin(name);
+		if (module !== undefined) return module;
+		if (!isBuiltinModule(name))
+			throw new LoadError(
+				"Error",
+				"ERR_UNKNOWN_BUILTIN_MODULE",
+				`No such built-in module: ${specifier}`,
+			);
+		throw new LoadError(
+			"Error",
+			missing,
+			`Cannot find module '${specifier}': the program does not contain it. Import ${name} in the program so that modules it loads at run time can use it.`,
+		);
+	}
+
+	#locate(
+		located: Located,
+		type: string,
+		count: number,
+		fresh: Array<FreshModule>,
+	): Known {
+		if (located.kind === "builtin") return located.module;
+		if (located.kind === "embedded") return this.#host.embedded(located.path)!;
+		const { path } = located;
+		const url = fileUrl(path) + located.suffix;
+		const kind = this.#formatOf(path, false);
+		if (kind === "json" && type !== "json")
+			throw new LoadError(
+				"TypeError",
+				"ERR_IMPORT_ATTRIBUTE_MISSING",
+				`Module "${url}" needs an import attribute of "type: json"`,
+			);
+		if (kind !== "json" && type !== "")
+			throw new LoadError(
+				"TypeError",
+				"ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE",
+				`Module "${url}" is not of type "${type}"`,
+			);
+		const known =
+			this.#loaded.get(url) ?? fresh.find((module) => module.url === url)?.index;
+		if (known !== undefined) return known;
+		const analyzed =
+			kind === "module"
+				? analyzeLoaded(path, this.#read(path), this.#program, false)
+				: undefined;
+		const index = count + fresh.length;
+		const names =
+			kind === "commonjs"
+				? ["default", "module.exports", ...this.#commonJSExports(path)]
+				: ["default"];
+		fresh.push({
+			url,
+			path,
+			index,
+			kind,
+			analyzed,
+			exports:
+				analyzed?.outline.exports ??
+				names.map((name, slot) => ({
+					name,
+					interface: { kind: "state", symbol: url, slot, local: name },
+				})),
+			targets: new Map(),
+		});
+		return index;
+	}
+
+	#read(path: string): string {
+		const text = this.#host.read(path);
+		if (text !== undefined) return text;
+		throw new LoadError("Error", "ERR_MODULE_NOT_FOUND", `Cannot read module '${path}'`);
+	}
+
+	#formatOf(path: string, required: false): LoadedKind;
+	#formatOf(path: string, required: boolean): LoadedKind | "addon";
+	#formatOf(path: string, required: boolean): LoadedKind | "addon" {
+		const extension = /[^/](\.[^./]*)$/.exec(path)?.[1] ?? "";
+		if (extension === ".json") return "json";
+		if (extension === ".node") {
+			if (required) return "addon";
+			throw new LoadError(
+				"Error",
+				"ERR_DLOPEN_FAILED",
+				`Cannot load the native addon '${path}': a compiled program has no Node-API. Call native code through maligator:ffi instead.`,
+			);
+		}
+		if (!required && extension !== "" && !/^\.[cm]?[jt]s$/.test(extension))
+			throw new LoadError(
+				"TypeError",
+				"ERR_UNKNOWN_FILE_EXTENSION",
+				`Unknown file extension "${extension}" for ${path}`,
+			);
+		const type = this.#imports.scope(path, this.#disk)?.manifest.type;
+		return loadsCommonJS(path, type, () => {
+			const text = this.#read(path);
+			return detectsModuleSyntax(
+				text,
+				isTypeScript(path) ? () => stripCompactTypes(text, path) : undefined,
+			);
+		})
+			? "commonjs"
+			: "module";
+	}
+
+	/** The names Node gives an ES module's import of a CommonJS file. */
+	#commonJSExports(path: string): Array<string> {
+		const names = new Set<string>();
+		const files = [path];
+		for (const file of files) {
+			const { exports, reexports } = detectCommonJSExports(file, () => {
+				const text = this.#read(file);
+				return isTypeScript(file) ? stripCompactTypes(text, file) : text;
+			});
+			for (const name of exports) if (isCommonJSNamedExport(name)) names.add(name);
+			for (const specifier of reexports) {
+				if (namesBuiltin(specifier)) continue;
+				let target;
+				try {
+					target = this.#requires.resolve(file, specifier, this.#disk);
+				} catch (error) {
+					// Its `require` reports this when it runs.
+					if (!(error instanceof PackageResolutionError)) throw error;
+				}
+				if (
+					target !== undefined &&
+					/\.(?:c?js|c?ts)$/u.test(target) &&
+					!files.includes(target)
+				)
+					files.push(target);
+			}
+		}
+		return [...names].sort();
+	}
+
+	#link(fresh: ReadonlyArray<FreshModule>): Array<LoadedModule> {
+		const known = new Map<string, Known>();
+		const idOf = (module: Known) => {
+			const loaded =
+				typeof module === "number" ? fresh[module - fresh[0]!.index] : undefined;
+			const id = loaded?.url ?? `\0${typeof module}:${module}`;
+			known.set(id, module);
+			return id;
+		};
+		const exported = new Map<string, ModuleOutline["exports"]>();
+		const stored: Array<ModuleOutline["exports"][number]> = [];
+		const storage = new Map<string, readonly [Known, string]>();
+		const byUrl = new Map<string, FreshModule>();
+		// An export's description names its place among the exports its module defines itself.
+		const places = new Map<unknown, readonly [index: number, place: number]>();
+		for (const added of fresh) {
+			byUrl.set(idOf(added.index), added);
+			exported.set(added.url, added.exports);
+			let place = 0;
+			for (const { interface: entry } of added.exports)
+				if (entry.kind === "state" || entry.kind === "function")
+					places.set(entry, [added.index, place++]);
+		}
+		const scope: ExportScope = {
+			resolve: (id, specifier) => {
+				if (specifier === STORAGE) return STORAGE;
+				const target = byUrl.get(id)?.targets;
+				const module = target?.get(specifier) ?? target?.get(requestKey(specifier, true));
+				return module === undefined ? undefined : idOf(module);
+			},
+			exportsOf: (id) => {
+				if (id === STORAGE) return stored;
+				const entries = exported.get(id);
+				const module = known.get(id);
+				if (entries !== undefined || module === undefined) return entries;
+				const held = this.#host.exports(module);
+				const list: Array<ModuleOutline["exports"][number]> = [];
+				for (let at = 0; at < held.length; at += 2) {
+					const name = held[at] as string;
+					const cell = String(held[at + 1]);
+					list.push({
+						name,
+						interface: { kind: "reexport", specifier: STORAGE, name: cell },
+					});
+					if (storage.has(cell)) continue;
+					storage.set(cell, [module, name]);
+					stored.push({
+						name: cell,
+						interface: { kind: "state", symbol: STORAGE, slot: 0, local: cell },
+					});
+				}
+				exported.set(id, list);
+				return list;
+			},
+		};
+		for (const { analyzed, url } of fresh) {
+			if (analyzed === undefined) continue;
+			const [error] = moduleLinkDiagnostics(scope, { ...analyzed.outline, id: url });
+			if (error !== undefined) throw new CompileError([{ ...error, file: url }]);
+		}
+		return fresh.map(({ url, path, kind, analyzed, targets }) => {
+			const cells: Array<Known | boolean> = [];
+			const requests: Array<number> = [];
+			for (const [key, slot] of analyzed?.requestCells ?? []) {
+				const target = targets.get(key)!;
+				const deferred = key.startsWith(requestKey("", true));
+				cells.push(slot, target, deferred);
+				// A native built-in has nothing to evaluate.
+				if (typeof target === "number") requests.push(deferred ? ~target : target);
+			}
+			const exports: Array<string | Known | boolean> = [];
+			for (const name of exportedNames(scope, url)) {
+				const found = resolveExport(scope, url, name);
+				if (found === undefined || found === "ambiguous") continue;
+				const entry = found.interface;
+				const place = places.get(entry);
+				if (entry.kind === "namespace")
+					exports.push(
+						name,
+						"namespace",
+						known.get(found.module)!,
+						entry.deferred === true,
+					);
+				else if (place !== undefined) exports.push(name, "own", place[0], place[1]);
+				else exports.push(name, "copy", ...storage.get(found.name)!);
+			}
+			const image = analyzed && emitImage(analyzed, this.#program, "file:///");
+			return [url, path, kind, image, requests, cells, exports] as const;
+		});
+	}
+}
+
+/** Runs an operation, reporting what the program should catch as a value the runtime reads. */
+function reported<T>(operation: () => T): T | LoadFailure {
+	try {
+		return operation();
+	} catch (error) {
+		if (error instanceof LoadError)
+			return ["error", error.constructorName, error.code, error.message];
+		if (!(error instanceof CompileError)) throw error;
+		// The specification reports an early error whatever else the compiler cannot compile.
+		const cause =
+			error.diagnostics.find(({ earlyError }) => earlyError?.name === "SyntaxError") ??
+			error.diagnostics[0]!;
+		const file = cause.file.startsWith("file:") ? cause.file : `/${cause.file}`;
+		return [
+			"error",
+			"SyntaxError",
+			"",
+			`${cause.message} (${file}:${cause.line}:${cause.column})`,
+		];
+	}
+}
+
+function namesBuiltin(specifier: string): boolean {
+	return /^(?:node|maligator):/.test(specifier) || isBuiltinModule(specifier);
+}
+
+function parsedUrl(specifier: string, base: string | undefined): URL | undefined {
+	try {
+		return new URL(specifier, base);
+	} catch {
+		return undefined;
+	}
+}
+
+function identifies({ name, version }: PackageManifest): boolean {
+	return typeof name === "string" && typeof version === "string";
+}
+
+function samePackage(left: PackageManifest, right: PackageManifest): boolean {
+	return identifies(left) && left.name === right.name && left.version === right.version;
+}

@@ -2,8 +2,9 @@ import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { embeddedCompilerIdentity } from "#driver/embedded";
 import { SOURCE_NODE_SURFACE_FILES } from "../../contracts/runtime/host-modules.ts";
+import { Packages, PackageResolutionError } from "../compiler/packages.ts";
 import { sha256 } from "../store/store.ts";
-import { Packages, PackageResolutionError, RealPaths } from "./resolve.ts";
+import { RealPaths } from "./resolve.ts";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 let identity: string | undefined;
@@ -124,16 +125,9 @@ export function hashCompilerSources(checkout = repositoryRoot): string {
 		}
 	}
 	const parts = [...digests.keys()].sort().flatMap((file) => [file, digests.get(file)!]);
-	// The compiler requires cjs-module-lexer's CommonJS entry and imports meriyah.
-	const manifest = path.join(root, "package.json");
-	for (const [name, packages] of [
-		["cjs-module-lexer", new Packages(["node"], "require")],
-		["meriyah", imports],
-	] as const) {
-		const entry = packages.resolve(manifest, name, inputs);
-		if (entry === undefined) throw new Error(`cannot find ${name} from ${root}`);
-		parts.push(name, sha256(readFileSync(entry)));
-	}
+	const meriyah = imports.resolve(path.join(root, "package.json"), "meriyah", inputs);
+	if (meriyah === undefined) throw new Error(`cannot find meriyah from ${root}`);
+	parts.push("meriyah", sha256(readFileSync(meriyah)));
 	return sha256(parts.join("\n"));
 }
 
@@ -142,13 +136,12 @@ function diskInputs() {
 	const paths = new RealPaths();
 	return {
 		resolve: (file: string) => paths.resolve(file),
-		read(file: string): { bytes: Uint8Array | null } {
+		readText(file: string): string | null {
 			try {
-				return { bytes: readFileSync(file) };
+				return readFileSync(file, "utf8");
 			} catch (error) {
 				const code = (error as NodeJS.ErrnoException).code;
-				if (code === "ENOENT" || code === "ENOTDIR" || code === "EISDIR")
-					return { bytes: null };
+				if (code === "ENOENT" || code === "ENOTDIR" || code === "EISDIR") return null;
 				throw error;
 			}
 		},

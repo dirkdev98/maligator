@@ -23,6 +23,7 @@
 #include "generator_object.h"
 #include "heap_string.h"
 #include "intrinsics.h"
+#include "module_loader.h"
 #include "microtask.h"
 #include "module_links.h"
 #include "object_ops.h"
@@ -932,6 +933,9 @@ static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *progra
     vm->rejection_error = nullptr;
 	vm->entry_async_promise = mal_value_new_undefined();
 	vm->worker_module_function = 0;
+#if MAL_REALMS
+	vm->worker_module_url = nullptr;
+#endif
     vm->errors_forwarded = false;
     vm->rejection_reasons_forwarded = false;
     vm->uncaught_reported = false;
@@ -958,6 +962,8 @@ static void mal_vm_init_language_state(MalVm *vm, const MalRuntimeImage *program
     vm->runtime_source = nullptr;
     vm->runtime_compiler_realm = nullptr;
     vm->runtime_plan_cache = nullptr;
+    vm->module_loader = nullptr;
+    vm->module_loader_state = MAL_VALUE_UNDEFINED;
     vm->realms = nullptr;
     vm->initial_realm = mal_realm_new(vm);
     // Enter the initial realm: sets both VM aliases and primes heap.current_realm.
@@ -1056,8 +1062,8 @@ MalValue mal_vm_cjs_require(MalVm *vm, i32 id) {
         MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, false);
 }
 
-static bool mal_vm_cjs_add_child(MalVm *vm, MalValue parent, MalValue child, bool cached) {
-    if (mal_value_is_undefined(parent)) return true;
+bool mal_vm_cjs_add_child(MalVm *vm, MalValue parent, MalValue child, bool cached) {
+    if (!mal_value_is_object(parent)) return true;
     MalValue children;
     if (!mal_vm_get_property(vm, parent, mal_intrinsic_string_key(vm, "children"), &children)) return false;
     if (!mal_value_is_truthy(children)) return true;
@@ -1075,8 +1081,8 @@ static bool mal_vm_cjs_add_child(MalVm *vm, MalValue parent, MalValue child, boo
     return vm->completion.kind != MAL_COMPLETION_THROW;
 }
 
-static void mal_vm_cjs_remove_child(MalVm *vm, MalValue parent, MalValue child) {
-    if (mal_value_is_undefined(parent)) return;
+void mal_vm_cjs_remove_child(MalVm *vm, MalValue parent, MalValue child) {
+    if (!mal_value_is_object(parent)) return;
     MalValue roots[] = {vm->completion.value, MAL_VALUE_UNDEFINED};
     MalCompletion pending = vm->completion;
     MalRootSpan root;
@@ -1094,6 +1100,38 @@ static void mal_vm_cjs_remove_child(MalVm *vm, MalValue parent, MalValue child) 
     }
     if (vm->completion.kind != MAL_COMPLETION_THROW) vm->completion = pending;
     mal_gc_unroot(&root);
+}
+
+MalValue mal_vm_cjs_new_module(
+    MalVm *vm, MalValue filename, MalValue dirname, MalValue parent, bool main) {
+    MalValue roots[] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    roots[1] = mal_value_from_object(mal_intrinsic_new_object(vm));
+    MalObject *module = mal_intrinsic_new_object(vm);
+    roots[0] = mal_value_from_object(module);
+#if MAL_REALMS
+    if (vm->module_loader != nullptr)
+        mal_object_set_prototype(module, mal_value_to_object(mal_module_loader_value(vm, MAL_MODULE_LOADER_PROTOTYPE)));
+#endif
+    MalPropertyFlags visible = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE;
+    bool has_path = !mal_value_is_undefined(filename);
+    if (has_path) {
+        MalValue module_id = main ? mal_value_from_string(mal_intrinsic_ascii(vm, ".")) : filename;
+        mal_intrinsic_define_data(vm, module, "id", module_id, visible);
+        mal_intrinsic_define_data(vm, module, "path", dirname, visible);
+    }
+    mal_object_set(module, mal_intrinsic_string_key(vm, (const byte *) "exports"), roots[1]);
+    if (has_path) {
+        mal_intrinsic_define_data(vm, module, "filename", filename, visible);
+        mal_intrinsic_define_data(vm, module, "loaded", MAL_VALUE_FALSE, visible);
+        mal_intrinsic_define_data(vm, module, "parent", main ? MAL_VALUE_NULL : parent,
+            MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+        MalValue children = mal_value_from_array_object(mal_intrinsic_new_dense_array(vm, 0));
+        mal_intrinsic_define_data(vm, module, "children", children, visible);
+    }
+    mal_gc_unroot(&root);
+    return roots[0];
 }
 
 MalValue mal_vm_cjs_require_wrapper(MalVm *vm, i32 id, MalValue wrapper, MalValue filename,
@@ -1132,25 +1170,9 @@ MalValue mal_vm_cjs_require_wrapper(MalVm *vm, i32 id, MalValue wrapper, MalValu
     };
     MalRootSpan args_span;
     mal_gc_root(&args_span, args, countof(args));
-    args[Exports] = mal_value_from_object(mal_intrinsic_new_object(vm));
-    args[Module] = mal_value_from_object(mal_intrinsic_new_object(vm));
-    MalObject *module = mal_value_to_object(args[Module]);
-    MalPropertyFlags visible = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE;
+    args[Module] = mal_vm_cjs_new_module(vm, filename, dirname, parent, main);
+    args[Exports] = mal_object_get_own(mal_value_to_object(args[Module]), exports_key).desc.value;
     bool has_path = !mal_value_is_undefined(filename);
-    if (has_path) {
-        MalValue module_id = main ? mal_value_from_string(mal_intrinsic_ascii(vm, ".")) : filename;
-        mal_intrinsic_define_data(vm, module, "id", module_id, visible);
-        mal_intrinsic_define_data(vm, module, "path", dirname, visible);
-    }
-    mal_object_set(module, exports_key, args[Exports]);
-    if (has_path) {
-        mal_intrinsic_define_data(vm, module, "filename", filename, visible);
-        mal_intrinsic_define_data(vm, module, "loaded", MAL_VALUE_FALSE, visible);
-        mal_intrinsic_define_data(vm, module, "parent", main ? MAL_VALUE_NULL : parent,
-            MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
-        MalValue children = mal_value_from_array_object(mal_intrinsic_new_dense_array(vm, 0));
-        mal_intrinsic_define_data(vm, module, "children", children, visible);
-    }
     if (!mal_vm_cjs_add_child(vm, parent, args[Module], false)) {
         mal_gc_unroot(&args_span);
         return MAL_VALUE_UNDEFINED;
@@ -1159,6 +1181,9 @@ MalValue mal_vm_cjs_require_wrapper(MalVm *vm, i32 id, MalValue wrapper, MalValu
     slot = &vm->cjs_registry[id];
     slot->module_object = args[Module];
     slot->loaded = true;
+#if MAL_REALMS
+    if (has_path && vm->module_loader != nullptr) vm->module_loader->enter(vm, filename, args[Module]);
+#endif
 
     i32 function_index = vm->runtime_image->cjs_module_function_indices[id];
     const MalFunction *function = mal_vm_function(vm, function_index);
@@ -1187,6 +1212,9 @@ MalValue mal_vm_cjs_require_wrapper(MalVm *vm, i32 id, MalValue wrapper, MalValu
         // a fresh module object rather than return this attempt's partial exports.
         slot->module_object = mal_value_new_undefined();
         slot->loaded = false;
+#if MAL_REALMS
+        if (has_path && vm->module_loader != nullptr) vm->module_loader->drop(vm, filename);
+#endif
         mal_vm_cjs_remove_child(vm, parent, args[Module]);
         mal_gc_unroot(&args_span);
         return MAL_VALUE_UNDEFINED;

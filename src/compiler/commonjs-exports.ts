@@ -1,9 +1,8 @@
-import { createRequire } from "node:module";
-import type * as CommonJSLexer from "cjs-module-lexer";
+// The CommonJS entry is the JavaScript lexer, which the package gives no `import`: its
+// ES module needs WebAssembly.
+import lexer from "../../node_modules/cjs-module-lexer/lexer.js";
 
-// The CommonJS entry is the JavaScript lexer. The ESM entry requires WebAssembly.
-const require = createRequire(import.meta.url);
-const { parse } = require("cjs-module-lexer") as typeof CommonJSLexer;
+const { parse } = lexer;
 
 export function detectCommonJSExports(
 	file: string,

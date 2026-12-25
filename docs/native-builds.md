@@ -324,6 +324,13 @@ RegExp engine still links by use.
 carries no host manifest, so an eval-enabled link keeps every language component the
 engine policy allows.
 
+The component also loads modules from the disk: `src/compiler/module-loader.ts` resolves,
+compiles and links them with the resolver of the build (`src/compiler/packages.ts`), and
+`runtime/pack/module_loader.c` reads files and creates the modules. It has file and path
+operations of its own, because a Node module that it imported would link into every
+program with eval. The image of the program lists the packages its modules come from, and
+the header of the loader describes how a file on the disk finds them.
+
 ## Rust archive
 
 Packs build Rust with thin LTO and eight codegen units, which is faster on several cores

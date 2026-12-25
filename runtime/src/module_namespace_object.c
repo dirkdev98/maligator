@@ -7,6 +7,7 @@
 #include "function_object.h"
 #include "promise_object.h"
 #include "vm.h"
+#include "module_loader.h"
 
 MalValue mal_module_namespace_read(MalVm *vm, const MalModuleNamespaceExport *entry) {
 #if MAL_REALMS
@@ -233,17 +234,51 @@ static void module_execute_async(MalVm *vm, MalValue record) {
     mal_gc_unroot(&span);
 }
 
+static bool module_record_slot(const MalVm *vm, i32 slot) {
+#if MAL_REALMS
+    if (vm->module_loader != nullptr) return slot >= 0;
+#endif
+    return slot >= 0 && slot < vm->runtime_image->global_count;
+}
+
+MalValue mal_module_record(const MalVm *vm, i32 slot) {
+#if MAL_REALMS
+    i32 added = slot - vm->runtime_image->global_count;
+    if (added >= 0) {
+        MalValue record;
+        return mal_array_object_dense_get(
+            mal_value_to_array_object(mal_module_loader_value(vm, MAL_MODULE_LOADER_RECORDS)),
+            (u32) added, &record) ? record : MAL_VALUE_UNDEFINED;
+    }
+#endif
+    return vm->globals[slot];
+}
+
+static void module_record_store(MalVm *vm, i32 slot, MalValue record) {
+#if MAL_REALMS
+    i32 added = slot - vm->runtime_image->global_count;
+    if (added >= 0) {
+        mal_array_object_store(
+            mal_value_to_array_object(mal_module_loader_value(vm, MAL_MODULE_LOADER_RECORDS)),
+            mal_key_index((u32) added), record);
+        return;
+    }
+#endif
+    vm->globals[slot] = record;
+}
+
 MalValue mal_module_evaluate(MalVm *vm, MalValue init_fn, i32 status_slot,
     i32 error_slot, i32 record_slot, i32 context_slot, i32 parent_slot) {
     i32 slots[4] = {status_slot, error_slot, record_slot, context_slot};
     for (i32 i = 0; i < 4; i++) {
-        if (slots[i] < 0 || slots[i] >= vm->runtime_image->global_count) {
+        if (i == 2 ? !module_record_slot(vm, slots[i])
+            : slots[i] < 0 || slots[i] >= vm->runtime_image->global_count) {
             mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
                 "Invalid module evaluation cells");
             return mal_value_new_undefined();
         }
     }
-    MalValue roots[4] = {init_fn, vm->globals[record_slot], vm->globals[context_slot],
+    MalValue roots[4] = {init_fn, mal_module_record(vm, record_slot), vm->globals[context_slot],
         mal_value_new_undefined()};
     MalRootSpan span;
     mal_gc_root(&span, roots, 4);
@@ -256,7 +291,7 @@ MalValue mal_module_evaluate(MalVm *vm, MalValue init_fn, i32 status_slot,
     }
     if (!mal_value_is_array_object(roots[1])) {
         roots[1] = module_array(vm, MODULE_FIELD_COUNT);
-        vm->globals[record_slot] = roots[1];
+        module_record_store(vm, record_slot, roots[1]);
         module_store_number(roots[1], MODULE_STATE, MODULE_LINKED);
         module_store_number(roots[1], MODULE_PENDING, 0);
         module_store_number(roots[1], MODULE_ORDER, -1);
@@ -287,7 +322,7 @@ MalValue mal_module_evaluate(MalVm *vm, MalValue init_fn, i32 status_slot,
         if (completion.kind != MAL_COMPLETION_NORMAL) goto failed;
         module_store(record, MODULE_BODY, roots[3]);
         bool has_tla = mal_value_is_function_object(roots[3]) &&
-            vm->runtime_image->functions[mal_value_to_function_object(roots[3])->function_index].kind == MAL_FUNCTION_KIND_ASYNC;
+            mal_vm_function(vm, mal_value_to_function_object(roots[3])->function_index)->kind == MAL_FUNCTION_KIND_ASYNC;
         module_store(record, MODULE_HAS_TLA, mal_value_new_boolean(has_tla));
         if (has_tla || module_number(record, MODULE_PENDING) > 0) {
             i32 order = module_number(context, CONTEXT_ORDER);
@@ -316,12 +351,12 @@ MalValue mal_module_evaluate(MalVm *vm, MalValue init_fn, i32 status_slot,
         }
     }
     if (parent_slot >= 0) {
-        if (parent_slot >= vm->runtime_image->global_count ||
-            !mal_value_is_array_object(vm->globals[parent_slot])) {
+        if (!module_record_slot(vm, parent_slot) ||
+            !mal_value_is_array_object(mal_module_record(vm, parent_slot))) {
             mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid module parent");
             goto done;
         }
-        MalValue parent = vm->globals[parent_slot];
+        MalValue parent = mal_module_record(vm, parent_slot);
         if (module_number(record, MODULE_STATE) == MODULE_EVALUATING) {
             i32 low = module_number(record, MODULE_LOW);
             if (low < module_number(parent, MODULE_LOW)) module_store_number(parent, MODULE_LOW, low);

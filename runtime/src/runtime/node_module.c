@@ -356,6 +356,10 @@ void mal_node_throw_plain_code(MalVm *vm, MalIntrinsic prototype, const char *me
     node_throw_error(vm, mal_node_plain_code_error(vm, prototype, message, code));
 }
 
+void mal_node_throw_plain_code_string(MalVm *vm, MalIntrinsic prototype, MalString *message, const char *code) {
+    node_throw_error(vm, node_new_error(vm, prototype, message, code, false));
+}
+
 static void mal_node_copy_utf8(const MalString *string, char *out, usize capacity) {
     usize length = 0;
     byte *utf8 = mal_string_to_utf8((MalString *) string, &length);

@@ -81,6 +81,7 @@ void mal_node_throw_code_string(
 /** Native binding and system errors carry an enumerable code on a regular Error subclass. */
 MalValue mal_node_plain_code_error(MalVm *vm, MalIntrinsic prototype, const char *message, const char *code);
 void mal_node_throw_plain_code(MalVm *vm, MalIntrinsic prototype, const char *message, const char *code);
+void mal_node_throw_plain_code_string(MalVm *vm, MalIntrinsic prototype, MalString *message, const char *code);
 
 /** Node's "Received ..." clause for `value`, as ERR_INVALID_ARG_TYPE renders it. */
 bool mal_node_describe_received(MalVm *vm, MalValue value, char *out, usize capacity);

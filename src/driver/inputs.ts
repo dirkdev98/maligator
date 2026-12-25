@@ -9,6 +9,8 @@ import { directoryMembership, RealPaths, sameResolution } from "./resolve.ts";
 import type { Resolution } from "./resolve.ts";
 import type { Trace } from "./trace.ts";
 
+const decoder = new TextDecoder();
+
 /** An input a product rests on. */
 export interface Observation {
 	readonly path: string;
@@ -208,6 +210,11 @@ export class Observer {
 
 	read(file: string): ObservedSource {
 		return this.#observe(file, true) as InputState & ObservedSource;
+	}
+
+	readText(file: string): string | null {
+		const { bytes } = this.read(file);
+		return bytes === null ? null : decoder.decode(bytes);
 	}
 
 	#observe(file: string, needsBytes: boolean): InputState {

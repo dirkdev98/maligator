@@ -6,6 +6,7 @@ import { familyInputs } from "./facts.ts";
 import type { InputScope } from "./facts.ts";
 import { assembleImage, emitPortableFamily } from "./portable.ts";
 import { analyzeModule } from "./source.ts";
+import type { AnalyzedModule } from "./source.ts";
 
 /** How the requesting VM runs code, which the emitted records must match exactly. */
 export interface DynamicSourcePolicy {
@@ -111,6 +112,25 @@ export function compileDynamicSource(request: DynamicSourceRequest): DynamicSour
 			return { kind: "rejected", diagnostics: error.diagnostics };
 		throw error;
 	}
+	const globals = new Set<string>();
+	for (const family of module.outline.families)
+		for (const { name } of family.globals) globals.add(name);
+	return {
+		kind: "image",
+		image: emitImage(module, policy, ""),
+		globals: [...globals].sort(),
+	};
+}
+
+/**
+ * An image of the module's own families. Every global stays a binding the requesting
+ * realm resolves when the code reads it, so the image claims no installers of its own.
+ */
+export function emitImage(
+	module: AnalyzedModule,
+	policy: DynamicSourcePolicy,
+	sourceRoot: string,
+): Uint8Array {
 	const { outline } = module;
 	const records = outline.families.map((family) => {
 		const answer = familyInputs(outline, family, true, OWN_PROGRAM);
@@ -124,16 +144,22 @@ export function compileDynamicSource(request: DynamicSourceRequest): DynamicSour
 			policy.preciseRoots,
 		).record;
 	});
-	const globals = new Set<string>();
-	for (const family of outline.families)
-		for (const { name } of family.globals) globals.add(name);
-	return {
-		kind: "image",
-		// Every global stays a binding the requesting realm resolves when the code
-		// reads it, so the image claims no installers of its own.
-		image: assembleImage(records, "", [], policy.mutablePrimordials, policy.realms),
-		globals: [...globals].sort(),
-	};
+	return assembleImage(records, sourceRoot, [], policy.mutablePrimordials, policy.realms);
+}
+
+/** Analyzes a file read while the program runs, named by its absolute path. */
+export function analyzeLoaded(
+	file: string,
+	text: string,
+	policy: DynamicSourcePolicy,
+	commonJS: boolean,
+): AnalyzedModule {
+	return analyzeModule(file.slice(1), "entry", text, {
+		digest: fingerprint,
+		loaded: true,
+		...(commonJS ? { commonJS: [] } : {}),
+		...(policy.mutablePrimordials ? { mutablePrimordials: true } : {}),
+	});
 }
 
 function checkFunctionFragment(

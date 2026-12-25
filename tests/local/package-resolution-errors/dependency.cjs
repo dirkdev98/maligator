@@ -5,6 +5,8 @@ function report(error) {
 			error.code,
 			error.message,
 			error.requireStack,
+			String(error),
+			error.stack.split("\n")[0],
 		]),
 	);
 }

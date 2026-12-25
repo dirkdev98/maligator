@@ -1,5 +1,6 @@
 #include "workers.h"
 
+#include <limits.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -27,6 +28,7 @@
 #include "sha256.h"
 #include "node_module.h"
 #include "node_rejection.h"
+#include "node_url.h"
 #include "gc.h"
 #include "gc_process.h"
 #include "host.h"
@@ -750,6 +752,8 @@ struct MalWorkerDomain {
     MalWorkerEntry *entries;
     usize count;
     char *pool_entry;
+    /* Where the entries of the program are when this domain adds a file from the disk. */
+    MalWorkerDomain *parent;
 };
 
 static _Atomic(u32) g_live_workers;
@@ -766,6 +770,7 @@ void mal_worker_domain_release(MalWorkerDomain *domain) {
     }
     free(domain->entries);
     free(domain->pool_entry);
+    mal_worker_domain_release(domain->parent);
     free(domain);
 }
 
@@ -779,7 +784,7 @@ static const MalWorkerEntry *domain_lookup(const MalWorkerDomain *domain, const 
         if (order < 0) upper = middle;
         else lower = middle + 1;
     }
-    return nullptr;
+    return domain_lookup(domain->parent, href);
 }
 
 static int domain_entry_order(const void *left, const void *right) {
@@ -3405,6 +3410,9 @@ static void *worker_thread_main(void *arg) {
     if (vm != nullptr) {
         mal_vm_init(vm, image);
         vm->worker_module_function = thread->entry->module_function;
+#if MAL_REALMS
+        if (vm->worker_module_function == 0) vm->worker_module_url = thread->entry->href;
+#endif
         vm->errors_forwarded = true;
         // Each API's parent sees one form of a rejection, whatever the worker's program links.
         vm->rejection_reasons_forwarded = !thread->node;
@@ -4289,8 +4297,51 @@ static MalValue url_descriptor_for(MalVm *vm, MalWorkerDomain *domain, const Mal
     return descriptor;
 }
 
-// Resolve `specifier` against `base` (file URLs only) and return the registered
-// entry's frozen descriptor. Unregistered entries throw: workers are static.
+/*
+ * The domain of a worker that runs a file from the disk, which only a program that loads
+ * modules from there can start, or null. The file may still be missing: the worker reports
+ * that, as in Node.
+ */
+static MalWorkerDomain *domain_for_file(MalVm *vm, const char *href) {
+#if MAL_REALMS
+    if (vm->module_loader == nullptr || href == nullptr || strncmp(href, "file://", 7) != 0) return nullptr;
+    MalWorkerDomain *parent = g_isolate->domain;
+    // A module's URL is that of its real path, with the query and fragment of the request.
+    const char *suffix = href + strcspn(href, "?#");
+    char *path = nullptr;
+    usize length;
+    char real[PATH_MAX];
+    MalString *text = mal_string_from_utf8(&vm->heap, (const byte *) href, strlen(href));
+    if (text == nullptr || !mal_node_file_url_string_to_path_bytes(vm, text, &path, &length)) return nullptr;
+    char *file = realpath(path, real) != nullptr ? file_url_from_path(real) : nullptr;
+    free(path);
+    char *canonical = nullptr;
+    if (file == nullptr) canonical = strdup(href);
+    else if ((canonical = malloc(strlen(file) + strlen(suffix) + 1)) != nullptr)
+        strcat(strcpy(canonical, file), suffix);
+    free(file);
+    MalWorkerEntry *entry = calloc(1, sizeof *entry);
+    if (entry == nullptr || canonical == nullptr) {
+        free(entry);
+        free(canonical);
+        return nullptr;
+    }
+    *entry = (MalWorkerEntry) {.href = canonical, .image = vm->runtime_image};
+    MalWorkerDomain *domain = mal_worker_domain_adopt(entry, 1, nullptr);
+    if (domain == nullptr) return nullptr;
+    if (parent != nullptr && parent->pool_entry != nullptr) domain->pool_entry = strdup(parent->pool_entry);
+    mal_worker_domain_retain(parent);
+    domain->parent = parent;
+    return domain;
+#else
+    (void) vm;
+    (void) href;
+    return nullptr;
+#endif
+}
+
+// Resolve `specifier` against `base` (file URLs only) and return the entry's frozen
+// descriptor: a registered one, or a file from the disk.
 static MalValue create_worker_url(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
     (void) receiver; (void) new_target; (void) callee;
@@ -4308,12 +4359,17 @@ static MalValue create_worker_url(MalVm *vm, MalValue receiver, const MalValue *
     free(specifier);
     free(base);
     const MalWorkerEntry *entry = domain_lookup(g_isolate->domain, resolved);
+    MalWorkerDomain *loaded = entry == nullptr ? domain_for_file(vm, resolved) : nullptr;
     free(resolved);
-    if (entry == nullptr) {
-        throw_type(vm, "createWorkerUrl: entry is not a statically registered worker module");
+    if (entry == nullptr && loaded == nullptr) {
+        if (!thrown(vm)) throw_type(vm, "createWorkerUrl: entry is not a statically registered worker module. "
+            "Set engine.eval to start workers from files on the disk.");
         return mal_value_new_undefined();
     }
-    return url_descriptor_for(vm, g_isolate->domain, entry);
+    MalValue descriptor = url_descriptor_for(vm, loaded != nullptr ? loaded : g_isolate->domain,
+        loaded != nullptr ? loaded->entries : entry);
+    mal_worker_domain_release(loaded);
+    return descriptor;
 }
 
 i32 mal_workers_module_function(MalVm *vm, MalValue descriptor) {
@@ -4664,14 +4720,16 @@ static MalValue worker_construct(MalVm *vm, const MalValue *args, i32 argc, MalV
     UrlRecord *url = argc > 0 ? url_record(args[0]) : nullptr;
     MalWorkerDomain *domain = url != nullptr ? url->domain : g_isolate->domain;
     const MalWorkerEntry *entry = url != nullptr ? url->entry : domain_lookup(domain, href);
+    // Option getters may install another domain before admission commits.
+    if (entry != nullptr) mal_worker_domain_retain(domain);
+    else if ((domain = domain_for_file(vm, href)) != nullptr) entry = domain->entries;
     free(href);
     if (entry == nullptr) {
-        throw_type(vm, "The worker's file is not part of this program. Name it where the worker starts, "
-            "as new URL(\"./worker.js\", import.meta.url) or path.join(__dirname, \"worker.js\")");
+        if (!thrown(vm)) throw_type(vm, "The worker's file is not part of this program. Name it where the "
+            "worker starts, as new URL(\"./worker.js\", import.meta.url) or path.join(__dirname, "
+            "\"worker.js\"), or set engine.eval to start workers from files on the disk.");
         return mal_value_new_undefined();
     }
-    // Option getters may install another domain before admission commits.
-    mal_worker_domain_retain(domain);
     MalValue result = worker_construct_entry(vm, args, argc, node, domain, entry);
     mal_worker_domain_release(domain);
     return result;

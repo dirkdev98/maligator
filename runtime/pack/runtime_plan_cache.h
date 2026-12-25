@@ -16,6 +16,8 @@ typedef enum MalRuntimeGoal {
     MAL_RUNTIME_GOAL_SCRIPT,
     /* A dynamic function of the request's kind. */
     MAL_RUNTIME_GOAL_FUNCTION,
+    /* The wrapper of a CommonJS file, which its image names. */
+    MAL_RUNTIME_GOAL_COMMONJS,
 } MalRuntimeGoal;
 
 /*
@@ -31,7 +33,8 @@ typedef struct MalRuntimeRequest {
     MalDynamicFunctionKind kind;
     /* The source, or a function's body. */
     MalValue text;
-    /* Functions: the joined parameter list, kept apart from the body. Otherwise undefined. */
+    /* Functions: the joined parameter list, kept apart from the body. CommonJS: the file's
+     * path. Otherwise undefined. */
     MalValue parameters;
     /* Direct eval: the caller's scope layout, which also carries its strictness,
      * syntactic context and private names. Otherwise undefined. */

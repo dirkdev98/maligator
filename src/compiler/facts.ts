@@ -449,8 +449,36 @@ function starTarget(
 	module: string,
 	specifier: string,
 ): string | undefined {
-	if (hostImportSlot(specifier, "default") >= 0) return specifier;
-	return scope.resolve(module, specifier);
+	return (
+		scope.resolve(module, specifier) ??
+		(hostImportSlot(specifier, "default") >= 0 ? specifier : undefined)
+	);
+}
+
+/** The names a namespace of `module` could have, before ambiguous ones drop out. */
+export function exportedNames(scope: ExportScope, module: string): Array<string> {
+	const names = new Set<string>();
+	const visited = new Set<string>();
+	const collect = (id: string) => {
+		if (visited.has(id)) return;
+		visited.add(id);
+		if (hostImportSlot(id, "default") >= 0)
+			for (const host of HOST_IMPORTS)
+				if (
+					host.specifier === id &&
+					host.imported !== "default" &&
+					host.imported !== NODE_HOST_NAMESPACE
+				)
+					names.add(host.imported);
+		for (const { name, interface: entry } of scope.exportsOf(id) ?? []) {
+			if (entry.kind === "star") {
+				const target = starTarget(scope, id, entry.specifier);
+				if (target !== undefined) collect(target);
+			} else if (id === module || name !== "default") names.add(name);
+		}
+	};
+	collect(module);
+	return [...names].sort();
 }
 
 /** ResolveExport follows aliases and star edges to the binding that owns the export. */
@@ -1877,6 +1905,8 @@ interface DynamicImport {
 	readonly specifier: string;
 	readonly module?: string;
 	readonly error?: string;
+	/** The module that asks the running program for one the build did not find. */
+	readonly importer?: string;
 	readonly initializers: ReadonlyArray<string>;
 }
 
@@ -1922,11 +1952,19 @@ export interface FamilyInputs {
 	 */
 	readonly moduleGraph?: ReadonlyArray<ModuleGraphEntry>;
 	readonly importConditions?: ReadonlyArray<string>;
+	readonly programPackages?: ProgramPackages;
 	/** In an owner: the binding in each capture vector slot. */
 	readonly layout: ReadonlyArray<string>;
 	/** In a closure: the slot of each owner binding it reads. */
 	readonly slots: ReadonlyArray<readonly [binding: string, slot: number]>;
 }
+
+/**
+ * The packages a program's modules come from, three fields each: the id of the package.json,
+ * the parts of it that name and resolve the package, and the id under which the entry finds
+ * it when that goes through a link. Its module loader matches installed packages with them.
+ */
+export type ProgramPackages = ReadonlyArray<string | undefined>;
 
 /** What a program tells about the families of its modules, as far as a build knows it. */
 export interface InputScope extends Pick<ExportScope, "exportsOf" | "resolve"> {
@@ -1951,6 +1989,8 @@ export interface SolvedProgram {
 	/** The other names under which threads start a module. */
 	readonly aliasesOf?: (moduleId: string) => ReadonlyArray<string>;
 	readonly importConditions?: ReadonlyArray<string>;
+	/** Set for a program that loads modules from the disk while it runs. */
+	readonly programPackages?: () => ProgramPackages;
 	/**
 	 * What a launcher starts. An edit on the graph of an earlier build has just the
 	 * evaluation order, which is all it takes unless modules evaluate through records.
@@ -2090,7 +2130,7 @@ function captureSlots(
 function launcherInputs(
 	outline: ModuleOutline,
 	summary: FamilySummary,
-	{ factOf, hasFamily, importConditions, startup }: SolvedProgram,
+	{ factOf, hasFamily, importConditions, programPackages, startup }: SolvedProgram,
 ): Partial<FamilyInputs> {
 	const { program } = startup;
 	if (program === undefined)
@@ -2101,6 +2141,9 @@ function launcherInputs(
 	return {
 		...namespaceInputs(program, factOf),
 		...(program.computedImports && importConditions ? { importConditions } : {}),
+		...(program.computedImports && programPackages
+			? { programPackages: programPackages() }
+			: {}),
 		...evaluationInputs(program, hasFamily),
 	};
 }
@@ -2491,29 +2534,8 @@ function namespaceInputs(
 	const namespaces: Array<NamespaceDefinition> = [];
 	// A namespace export adds the namespace it holds, which this loop then visits.
 	for (const { module, deferred } of requested.values()) {
-		const names = new Set<string>();
-		const visited = new Set<string>();
-		const collect = (id: string) => {
-			if (visited.has(id)) return;
-			visited.add(id);
-			if (hostImportSlot(id, "default") >= 0)
-				for (const host of HOST_IMPORTS)
-					if (
-						host.specifier === id &&
-						host.imported !== "default" &&
-						host.imported !== NODE_HOST_NAMESPACE
-					)
-						names.add(host.imported);
-			for (const { name, interface: entry } of scope.exportsOf(id) ?? []) {
-				if (entry.kind === "star") {
-					const target = starTarget(scope, id, entry.specifier);
-					if (target !== undefined) collect(target);
-				} else if (id === module || name !== "default") names.add(name);
-			}
-		};
-		collect(module);
 		const exports: Array<NamespaceDefinition["exports"][number]> = [];
-		for (const name of [...names].sort()) {
+		for (const name of exportedNames(scope, module)) {
 			const found = resolveExport(scope, module, name);
 			if (found === undefined || found === "ambiguous") continue;
 			const entry = found.interface;
@@ -2628,7 +2650,12 @@ function importedInputs(
 			if (specifier === null) continue;
 			const target = scope.resolve(outline.id, specifier);
 			if (target === undefined) {
-				dynamicImports.push({ specifier, initializers: [] });
+				if (solved === undefined) return undefined;
+				dynamicImports.push({
+					specifier,
+					importer: outline.id,
+					initializers: [],
+				});
 				continue;
 			}
 			// Which modules the import evaluates follows from the whole program.

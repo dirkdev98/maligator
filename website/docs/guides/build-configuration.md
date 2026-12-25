@@ -36,7 +36,7 @@ RegExp is enabled by default. With `engine.regexp: false`, the RegExp constructo
 
 Temporal and Intl are enabled by default, and a program links each only when it can reach it. Set `engine.temporal: false` or `engine.intl.enabled: false` to leave the global out. An empty `engine.intl.features` list allows all services. With a nonempty list, the namespace exposes `Intl.Locale` and the selected services that the program can reach. Locale-sensitive methods such as `toLocaleString` use their built-in fallback for a service that the configuration disables.
 
-Set `engine.eval: true` to compile source at run time with `eval`, `Function`, and the other function constructors, on every build target. The executable then carries the runtime compiler: a macOS arm64 executable is about 37 MB, the first eval takes about 30 ms, and it raises peak memory by about 100 MB. The runtime compiler works in a private realm, so an eval-enabled program runs on the realms runtime. That runtime skips some fast paths for built-ins, so hot code that calls global built-ins can run noticeably slower. `ShadowRealm` stays hidden unless `engine.realms: true` exposes it. `engine.eval: "compile-check"` keeps eval off at run time and fails the build where the source calls the global `eval` or `Function`, or constructs with `new Function`.
+Set `engine.eval: true` to compile source at run time with `eval`, `Function`, and the other function constructors, on every build target. The executable then carries the runtime compiler: a macOS arm64 executable is about 38 MB, the first eval takes about 30 ms, and it raises peak memory by about 100 MB. The runtime compiler works in a private realm, so an eval-enabled program runs on the realms runtime. That runtime skips some fast paths for built-ins, so hot code that calls global built-ins can run noticeably slower. `ShadowRealm` stays hidden unless `engine.realms: true` exposes it. `engine.eval: "compile-check"` keeps eval off at run time and fails the build where the source calls the global `eval` or `Function`, or constructs with `new Function`.
 
 Builds link language and host components by use, including the RegExp matcher, Unicode normalization, Temporal, Intl services, TLS, and compression. They also link Ada and the C++ runtime when a retained API needs the URL parser. See the [native build reference](https://github.com/dirkdev98/maligator/blob/main/docs/native-builds.md#rust-archive).
 
@@ -45,6 +45,26 @@ Reflective access such as `Object.keys(globalThis)` or `globalThis[name]` keeps 
 Code from `new Function`, indirect eval such as `(0, eval)(source)`, and the other function constructors runs as global code, so with locked primordials and without realms the rest of the program keeps its whole-program optimizations. A direct `eval(source)` call can read and assign the bindings in scope at the call and call what they hold, which in a CommonJS module include `module`, `exports` and `require`; the build treats those values as reachable from unseen code and keeps optimizing everything else, such as other modules and functions the call cannot see. As in Node, function code in a CommonJS module is sloppy unless it opts into strict mode, so a direct eval's `var` declarations there become variables of the calling function. A script entry that shares its top-level declarations with global code makes the build optimize the whole program as open to unseen code.
 
 The [configuration reference](/api/build#MaligatorBuildConfig) lists each default and interaction. [Compatibility](/compatibility) lists supported Web and Node APIs.
+
+## Load modules at run time
+
+A build contains the modules it can find from the entry, by a literal `import` or `require`. With `engine.eval: true`, the program also loads modules from the disk while it runs, such as a configuration file or a plugin. `import(x)`, `require(x)`, `createRequire`, `require.resolve`, `module._compile` and `new Worker(file)` accept JavaScript, TypeScript and JSON files:
+
+```typescript
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const file = pathToFileURL(resolve("tool.config.ts"));
+const { default: config } = await import(file.href);
+```
+
+A loaded file resolves its own requests from its place on disk, as in Node. Three things depend on the program:
+
+- **Packages the program contains.** When a loaded file finds the installation of a package that the program contains, by name and version, it gets the program's module, so both share its classes and state. The program's installation is the one that the executable finds in the `node_modules` directories around it. If there is none, it is the outermost installation around the first file that asks. Any other installation loads from the disk and keeps its own state, also at the same version. If the disk doesn't have a package, a loaded file gets the one that the entry of the program gets.
+- **Node modules.** A loaded file can use the Node modules that the program links. Import a module in the program, for example with `import "node:zlib"`, to make it available.
+- **Native addons.** Requiring a `.node` file throws an error with the code `ERR_DLOPEN_FAILED`, in every build. A static `import` of one fails the build. Call native code through [`maligator:ffi`](/guides/c-libraries).
+
+Without `engine.eval`, a request for a module that the build did not include fails with `ERR_MODULE_NOT_FOUND` or `MODULE_NOT_FOUND`.
 
 ## Languages
 

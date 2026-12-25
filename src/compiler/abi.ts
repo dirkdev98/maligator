@@ -225,9 +225,9 @@ export const VM_PRIMORDIAL_EPOCH_OFFSET = 110_648;
 export const SEMANTIC_EPOCH_INITIAL = 1;
 
 export const RealmVm = {
-	primordialEpoch: 74_336,
-	watchedMethodsEpoch: 74_288,
-	arrayElementsEpoch: 74_272,
+	primordialEpoch: 74_352,
+	watchedMethodsEpoch: 74_304,
+	arrayElementsEpoch: 74_288,
 	intrinsics: 22_240,
 	arrayPrototype: 32,
 	arrayPush: 48,

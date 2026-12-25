@@ -161,7 +161,7 @@ export function planFamily(
 		separate.size === 0 && returned === undefined
 			? called
 			: takeRecordsApart(called, symbol, separate, returned);
-	let ir = linkInputs(apart, id, inputs, revisits);
+	let ir = linkInputs(apart, inputs, revisits);
 	if (ir === linked && analyzed === body && ir !== body) FamilyAnalysis.relink(body, ir);
 	// The kinds of its parameters let an entry drop the conversions its body has.
 	const shortens = ir === apart && (apart !== called || analyzed !== body);
@@ -493,7 +493,6 @@ function linkTargets(
 /** Resolves reads and inserts the dependency bodies ahead of the entry's own evaluation. */
 function linkInputs(
 	ir: FamilyIr,
-	id: string,
 	inputs: FamilyInputs,
 	revisits: OptionalRevisits,
 ): FamilyIr {
@@ -666,56 +665,59 @@ function linkInputs(
 						graph.names.push(imported.specifier) - 1,
 					);
 					body.push(specifier);
-					if (imported.module === undefined && imported.error === undefined) {
+					if (imported.importer !== undefined) {
 						const importer = operation(
 							Op.String,
 							position,
-							graph.names.push(sourceFile(id)) - 1,
+							graph.names.push(sourceFile(imported.importer)) - 1,
 						);
 						body.push(importer);
 						graph.op[index] = Op.Runtime;
 						graph.a[index] = runtime("importRegisteredModule");
 						graph.b[index] = graph.operands.push(specifier, importer) - 2;
 						graph.c[index] = 2;
-						body.push(index);
-						continue;
-					}
-					let module = operation(Op.Undefined, position, 0);
-					body.push(module);
-					if (imported.error !== undefined) {
-						module = operation(Op.String, position, graph.names.push(imported.error) - 1);
+					} else {
+						let module = operation(Op.Undefined, position, 0);
 						body.push(module);
-					} else if (imported.module !== undefined) {
-						const key = operation(
-							Op.String,
-							position,
-							graph.names.push(moduleFile(imported.module)) - 1,
+						if (imported.error !== undefined) {
+							module = operation(
+								Op.String,
+								position,
+								graph.names.push(imported.error) - 1,
+							);
+							body.push(module);
+						} else if (imported.module !== undefined) {
+							const key = operation(
+								Op.String,
+								position,
+								graph.names.push(moduleFile(imported.module)) - 1,
+							);
+							module = operation(
+								Op.Runtime,
+								position,
+								runtime("moduleNamespace"),
+								graph.operands.push(key) - 1,
+								1,
+							);
+							body.push(key, module);
+						}
+						const functions = imported.initializers.map((symbol) =>
+							operation(
+								Op.FunctionValue,
+								position,
+								graph.callees.push({ kind: "symbol", symbol }) - 1,
+							),
 						);
-						module = operation(
-							Op.Runtime,
-							position,
-							runtime("moduleNamespace"),
-							graph.operands.push(key) - 1,
-							1,
-						);
-						body.push(key, module);
+						body.push(...functions);
+						const start = graph.operands.length;
+						for (const initializer of functions) graph.operands.push(initializer);
+						const array = operation(Op.Array, position, 0, start, functions.length);
+						body.push(array);
+						graph.op[index] = Op.Runtime;
+						graph.a[index] = runtime("importModule");
+						graph.b[index] = graph.operands.push(specifier, module, array) - 3;
+						graph.c[index] = 3;
 					}
-					const functions = imported.initializers.map((symbol) =>
-						operation(
-							Op.FunctionValue,
-							position,
-							graph.callees.push({ kind: "symbol", symbol }) - 1,
-						),
-					);
-					body.push(...functions);
-					const start = graph.operands.length;
-					for (const initializer of functions) graph.operands.push(initializer);
-					const array = operation(Op.Array, position, 0, start, functions.length);
-					body.push(array);
-					graph.op[index] = Op.Runtime;
-					graph.a[index] = runtime("importModule");
-					graph.b[index] = graph.operands.push(specifier, module, array) - 3;
-					graph.c[index] = 3;
 				} else if (namespace !== undefined) {
 					const key = operation(
 						Op.String,
@@ -898,6 +900,15 @@ function linkInputs(
 									array(files),
 									array(aliases),
 									array((inputs.importConditions ?? ["node"]).map(string)),
+									...(inputs.programPackages === undefined
+										? []
+										: [
+												array(
+													inputs.programPackages.map((text) =>
+														text === undefined ? value(Op.Undefined) : string(text),
+													),
+												),
+											]),
 								]);
 					graph.b[index] = graph.operands.push(modules, loaded, indexEntries) - 3;
 					graph.c[index] = 3;

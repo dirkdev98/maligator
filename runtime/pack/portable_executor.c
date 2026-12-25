@@ -938,8 +938,8 @@ static const char *load_image(const uint8_t *bytes, size_t image_bytes, MalPorta
         const MalPocDefinition *row = &family->definition->row;
         positions += row->position_count;
         image->precise &= (row->flags & MAL_POC_DEFINITION_PRECISE_ROOTS) != 0;
-        image->process_state |= (row->flags & (MAL_POC_DEFINITION_COMMONJS |
-            MAL_POC_DEFINITION_MODULE_GRAPH | MAL_POC_DEFINITION_WORKER_ENTRY)) != 0;
+        image->process_state |= (row->flags &
+            (MAL_POC_DEFINITION_MODULE_GRAPH | MAL_POC_DEFINITION_WORKER_ENTRY)) != 0;
     }
     if (positions > INT32_MAX) return "too many source positions";
     if (reader.at != reader.end) return "the image has trailing bytes";

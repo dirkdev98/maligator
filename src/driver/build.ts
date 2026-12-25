@@ -50,6 +50,7 @@ import {
 import type {
 	FamilyInputs,
 	InputScope,
+	ProgramPackages,
 	LaunchedModule,
 	LaunchScope,
 	ProgramFacts,
@@ -88,10 +89,21 @@ import {
 	sourceNodeModule,
 	WORKERS_MODULE,
 } from "../compiler/node-host.ts";
+import {
+	importCandidate,
+	loadsCommonJS,
+	PackageResolutionError,
+	Packages,
+} from "../compiler/packages.ts";
 import { assembleImage } from "../compiler/portable.ts";
 import type { AllocationMode } from "../compiler/regalloc.ts";
 import type { RequestAliases } from "../compiler/request-aliases.ts";
-import { detectsModuleSyntax, isTypeScript, moduleFile } from "../compiler/source.ts";
+import {
+	addonImport,
+	detectsModuleSyntax,
+	isTypeScript,
+	moduleFile,
+} from "../compiler/source.ts";
 import type {
 	FamilySummary,
 	UseAt,
@@ -209,11 +221,9 @@ import type {
 	ProductKind,
 } from "./protocol.ts";
 import {
-	importCandidate,
+	importMetaResolution,
 	ModuleAliases,
 	NO_ALIASES,
-	PackageResolutionError,
-	Packages,
 	RealPaths,
 	sameResolution,
 } from "./resolve.ts";
@@ -1724,8 +1734,9 @@ class BuildRun {
 	constructor(context: RunContext) {
 		this.#c = context;
 		this.#aliases = new ModuleAliases(context.options.aliases);
-		this.#packages = new Packages(context.options.conditions);
-		this.#requiredPackages = new Packages(context.options.conditions, "require");
+		const conditions = context.options.conditions ?? DEFAULT_EXPORT_CONDITIONS;
+		this.#packages = new Packages(conditions);
+		this.#requiredPackages = new Packages(conditions, "require");
 		this.#observer = new Observer(
 			context.trace,
 			context.destination.label,
@@ -2230,8 +2241,9 @@ class BuildRun {
 		this.#base = undefined;
 		this.#observer.forget();
 		// They keep the manifests they read, which the observer then would not see again.
-		this.#packages = new Packages(this.#c.options.conditions);
-		this.#requiredPackages = new Packages(this.#c.options.conditions, "require");
+		const conditions = this.#c.options.conditions ?? DEFAULT_EXPORT_CONDITIONS;
+		this.#packages = new Packages(conditions);
+		this.#requiredPackages = new Packages(conditions, "require");
 		this.#headGraph = false;
 		// Node runs the entry from its real path too, unless `--preserve-symlinks-main`.
 		const entry = this.#observer.resolve(this.#c.entry).real ?? this.#c.entry;
@@ -2335,7 +2347,9 @@ class BuildRun {
 				file: at.id,
 				line: at.line,
 				column: at.column,
-				message: `unsupported module format ${JSON.stringify(id)}`,
+				message: file.endsWith(".node")
+					? addonImport(id)
+					: `unsupported module format ${JSON.stringify(id)}`,
 			});
 			return;
 		}
@@ -2377,15 +2391,14 @@ class BuildRun {
 	 */
 	#loadsCommonJS(file: string, bytes: Uint8Array): boolean {
 		if (this.#c.options.scriptGoals !== undefined) return false;
-		if (file.endsWith(".cjs")) return true;
-		if (alwaysModule(file)) return false;
 		const { type } = packageScope(file, this.#observer);
-		if (type !== undefined) return type === "commonjs";
-		const source = new TextDecoder().decode(bytes);
-		return !detectsModuleSyntax(
-			source,
-			isTypeScript(file) ? () => this.#eraseSource(file, bytes, source) : undefined,
-		);
+		return loadsCommonJS(file, type, () => {
+			const source = new TextDecoder().decode(bytes);
+			return detectsModuleSyntax(
+				source,
+				isTypeScript(file) ? () => this.#eraseSource(file, bytes, source) : undefined,
+			);
+		});
 	}
 
 	#eraseSource(file: string, bytes: Uint8Array, source: string): string {
@@ -2467,7 +2480,7 @@ class BuildRun {
 				...(record.require === undefined ? {} : { require: true as const }),
 			};
 			const previous = node.prior?.imports[index];
-			const module = discovering
+			const found = discovering
 				? this.#importedModule(
 						node,
 						record,
@@ -2483,6 +2496,9 @@ class BuildRun {
 					  previous.resolveOnly === record.resolveOnly
 					? previous.module
 					: undefined;
+			// The program throws when it requires an addon, so that it can do without.
+			const module =
+				record.require !== undefined && found?.endsWith(".node") ? undefined : found;
 			if (
 				(record.resolveOnly || record.require !== undefined || record.dynamicOnly) &&
 				module === undefined
@@ -3384,12 +3400,49 @@ class BuildRun {
 		);
 	}
 
+	#programPackages({ entry, evaluation }: ProgramFacts): ProgramPackages {
+		const rows = new Map<string, readonly [string, string, string | undefined]>();
+		const observer = this.#observer;
+		const manifestId = (root: string) =>
+			moduleId(this.#rootDirectory, path.join(root, "package.json"));
+		const entryFile = path.join(this.#rootDirectory, loadedFile(entry));
+		for (const id of evaluation.keys()) {
+			const name = loadedFile(id);
+			// Modules of the library and those the build generates have no package.
+			if (name.startsWith("maligator:")) continue;
+			const file = path.join(this.#rootDirectory, name);
+			let scope = this.#packages.scope(file, observer);
+			while (scope !== undefined && !rows.has(scope.root)) {
+				const { root } = scope;
+				const { name, version, type, main, exports, imports } = scope.manifest;
+				const link =
+					typeof name === "string" && /^(?:@[^/]+\/)?[^/.][^/]*$/.test(name)
+						? this.#packages.packageRoot(entryFile, name, observer)
+						: undefined;
+				rows.set(root, [
+					manifestId(root),
+					JSON.stringify({ name, version, type, main, exports, imports }),
+					link !== undefined && link !== root && observer.resolve(link).real === root
+						? manifestId(link)
+						: undefined,
+				]);
+				// A package.json without a name only refines the package around it.
+				scope =
+					typeof name === "string" || root === path.dirname(root)
+						? undefined
+						: this.#packages.scope(root, observer);
+			}
+		}
+		return [...rows.values()].sort(([a], [b]) => (a < b ? -1 : 1)).flat();
+	}
+
 	#inputScope(node: Node): InputScope {
 		const program = this.#program;
 		const scope = {
 			...this.#exportScope(),
 			importMeta: (outline: ModuleOutline) =>
-				this.#packages.importMeta(
+				importMetaResolution(
+					this.#packages,
 					node.path,
 					outline.importMetaSpecifiers!,
 					this.#observer,
@@ -3412,6 +3465,9 @@ class BuildRun {
 				},
 				aliasesOf: (id) => this.#aliasesOf(id),
 				importConditions: this.#c.options.conditions ?? DEFAULT_EXPORT_CONDITIONS,
+				...(this.#c.options.engine?.eval === true
+					? { programPackages: () => this.#programPackages(this.#program!) }
+					: {}),
 				startup:
 					program === undefined
 						? { order: () => startupOrder(this.#base!) }
@@ -6015,14 +6071,6 @@ function isExecutableFile(file: string): boolean {
 /** `isExecutableFile` for an image, which a runner reads rather than the system executes. */
 function isRegularFile(file: string): boolean {
 	return lstatSync(file, { throwIfNoEntry: false })?.isFile() ?? false;
-}
-
-/**
- * Whether Node loads a file as an ES module whatever its package.json says; a `.js`
- * or `.ts` file follows the package's `type`.
- */
-function alwaysModule(file: string): boolean {
-	return file.endsWith(".mjs") || file.endsWith(".mts");
 }
 
 /**

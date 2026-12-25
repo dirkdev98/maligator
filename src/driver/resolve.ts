@@ -2,11 +2,12 @@ import { hash } from "node:crypto";
 import { lstatSync, readdirSync, readlinkSync } from "node:fs";
 import type { Dirent } from "node:fs";
 import * as path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import { BuildConfigError } from "../build-config-error.ts";
-import { DEFAULT_EXPORT_CONDITIONS } from "../build-config-values.ts";
 import type { ImportMetaResolution } from "../compiler/facts.ts";
 import { isBuiltinModule } from "../compiler/node-host.ts";
+import { PackageResolutionError } from "../compiler/packages.ts";
+import type { PackageInputs, Packages } from "../compiler/packages.ts";
 import { ALIAS_REQUEST_PREFIX } from "../compiler/request-aliases.ts";
 import type { RequestAliases } from "../compiler/request-aliases.ts";
 import { spelledIn } from "../compiler/source.ts";
@@ -34,18 +35,6 @@ export interface Resolution {
 	readonly missing?: string;
 	/** The directory entries enumerated while collecting an asset tree. */
 	readonly members?: string | null;
-}
-
-interface PackageInputs {
-	resolve(file: string): Resolution;
-	read(file: string): { readonly bytes: Uint8Array | null };
-}
-
-interface PackageManifest {
-	readonly name?: unknown;
-	readonly main?: unknown;
-	readonly exports?: unknown;
-	readonly imports?: unknown;
 }
 
 const decoder = new TextDecoder();
@@ -122,12 +111,6 @@ export class ModuleAliases {
 
 export const NO_ALIASES = new ModuleAliases();
 
-function packagePatternOrder(left: string, right: string): number {
-	return right.indexOf("*") - left.indexOf("*") || right.length - left.length;
-}
-
-export class PackageResolutionError extends Error {}
-
 /** The URL of `file` relative to the one of `importer`, which holds wherever both move to. */
 function fileReference(importer: string, file: string): string {
 	const reference = path.posix.relative(
@@ -137,374 +120,40 @@ function fileReference(importer: string, file: string): string {
 	return reference.startsWith("../") ? reference : `./${reference}`;
 }
 
-/** Resolves the static ESM package graph through the build's input observer. */
-export class Packages {
-	readonly #conditions: ReadonlySet<string>;
-	readonly #mode: "import" | "require";
-	readonly #manifests = new Map<string, PackageManifest | null>();
-
-	constructor(
-		conditions: ReadonlyArray<string> = DEFAULT_EXPORT_CONDITIONS,
-		mode: "import" | "require" = "import",
-	) {
-		this.#mode = mode;
-		this.#conditions = new Set([mode, ...conditions]);
-	}
-
-	resolve(
-		importer: string,
-		specifier: string,
-		inputs: PackageInputs,
-		allowMissing = false,
-	): string | undefined {
-		if (this.#mode === "require" && /^(?:\.{1,2}(?:\/|$)|\/)/.test(specifier))
-			return this.#legacy(path.resolve(path.dirname(importer), specifier), inputs);
-		if (specifier.startsWith("#")) {
-			const scope = this.#scope(importer, inputs);
-			const root = scope?.root;
-			const map = scope?.manifest.imports;
-			if (specifier === "#" || specifier.startsWith("#/"))
-				throw new PackageResolutionError("invalid package imports specifier");
-			if (root === undefined || !isRecord(map)) return undefined;
-			const match = this.#match(map, specifier, true);
-			if (typeof match !== "string") return undefined;
-			return match.startsWith("./")
-				? this.#file(
-						importCandidate(path.join(root, "package.json"), match),
-						inputs,
-						allowMissing,
-					)
-				: this.#package(path.join(root, "package.json"), match, inputs);
-		}
-		return this.#package(importer, specifier, inputs);
-	}
-
-	importMeta(
-		importer: string,
-		specifiers: ReadonlyArray<string>,
-		inputs: PackageInputs,
-		aliases: ModuleAliases,
-	): ImportMetaResolution {
-		const scope = this.#scope(importer, inputs);
-		const map = scope?.manifest.imports;
-		const exact = new Set(specifiers);
-		const patterns: Array<readonly [string, string | undefined]> = [];
-		if (isRecord(map)) {
-			for (const key of Object.keys(map).sort(packagePatternOrder)) {
-				const star = key.indexOf("*");
-				if (star === -1) exact.add(key);
-				else if (star === key.lastIndexOf("*")) {
-					const target = this.#target(map[key], "*", true);
-					patterns.push([key, typeof target === "string" ? target : undefined]);
-				}
-			}
-		}
-		const table = [...exact].map((specifier) => {
-			let reference: string | undefined;
-			const { target, aliased } = aliases.reported(specifier);
-			try {
-				const file =
-					aliased && path.isAbsolute(target)
-						? (inputs.resolve(target).real ?? target)
-						: this.resolve(importer, target, inputs, true);
-				if (file !== undefined) reference = fileReference(importer, file);
-			} catch (error) {
-				if (!(error instanceof PackageResolutionError)) throw error;
-			}
-			return [specifier, reference] as const;
-		});
-		return {
-			table,
-			patterns,
-			...(scope
-				? { scope: fileReference(importer, path.join(scope.root, "package.json")) }
-				: {}),
-		};
-	}
-
-	#package(
-		importer: string,
-		specifier: string,
-		inputs: PackageInputs,
-	): string | undefined {
-		const parts = specifier.split("/");
-		const length = specifier.startsWith("@") ? 2 : 1;
-		const segments = parts.slice(0, length);
-		if (
-			segments.length < length ||
-			segments.some((part) => !part || /^[.]|[%\\:#]/.test(part))
-		)
-			throw new PackageResolutionError("invalid package name");
-		const name = segments.join("/");
-		const subpath = parts.length === length ? "." : `./${parts.slice(length).join("/")}`;
-		const scope = this.#scope(importer, inputs);
-		if (
-			scope?.manifest.name === name &&
-			scope.manifest.exports !== undefined &&
-			scope.manifest.exports !== null
-		)
-			return this.#export(scope.root, scope.manifest.exports, subpath, inputs);
-		for (let directory = path.dirname(importer); ;) {
-			if (path.basename(directory) !== "node_modules") {
-				const root = path.join(directory, "node_modules", name);
-				if (inputs.resolve(root).kind === "directory") {
-					const manifest = this.#manifest(root, inputs);
-					if (
-						manifest !== null &&
-						manifest.exports !== undefined &&
-						manifest.exports !== null
-					)
-						return this.#export(root, manifest.exports, subpath, inputs);
-					if (subpath !== ".") {
-						const file = importCandidate(path.join(root, "package.json"), subpath);
-						return this.#mode === "require" && file !== undefined
-							? this.#legacy(file, inputs)
-							: this.#file(file, inputs);
-					}
-					const main =
-						typeof manifest?.main === "string" ? path.resolve(root, manifest.main) : null;
-					if (main !== null) {
-						const exact = this.#file(main, inputs);
-						if (exact !== undefined) return exact;
-						for (const suffix of [
-							".js",
-							".json",
-							".node",
-							"/index.js",
-							"/index.json",
-							"/index.node",
-						]) {
-							const file = this.#file(main + suffix, inputs);
-							if (file !== undefined) return file;
-						}
-					}
-					for (const index of ["index.js", "index.json", "index.node"]) {
-						const file = this.#file(path.join(root, index), inputs);
-						if (file !== undefined) return file;
-					}
-					return undefined;
-				}
-			}
-			const parent = path.dirname(directory);
-			if (parent === directory) return undefined;
-			directory = parent;
-		}
-	}
-
-	#export(
-		root: string,
-		exports: unknown,
-		subpath: string,
-		inputs: PackageInputs,
-	): string | undefined {
-		const keys = isRecord(exports) ? Object.keys(exports) : [];
-		const mapped = keys.some((key) => key.startsWith("."));
-		if (mapped && keys.some((key) => !key.startsWith(".")))
-			throw new PackageResolutionError("package exports mixes subpaths and conditions");
-		let target: string | null | undefined;
+/** What `import.meta.resolve` answers in `importer` for the specifiers it may be given. */
+export function importMetaResolution(
+	packages: Packages,
+	importer: string,
+	specifiers: ReadonlyArray<string>,
+	inputs: PackageInputs,
+	aliases: ModuleAliases,
+): ImportMetaResolution {
+	const scope = packages.scope(importer, inputs);
+	const map = scope?.manifest.imports;
+	const exact = new Set(specifiers);
+	if (map !== null && typeof map === "object" && !Array.isArray(map))
+		for (const key of Object.keys(map)) if (!key.includes("*")) exact.add(key);
+	const table = [...exact].map((specifier) => {
+		let reference: string | undefined;
+		const { target, aliased } = aliases.reported(specifier);
 		try {
-			target = mapped
-				? this.#match(exports as Record<string, unknown>, subpath, false)
-				: subpath === "."
-					? this.#target(exports, undefined, false)
-					: undefined;
+			const file =
+				aliased && path.isAbsolute(target)
+					? (inputs.resolve(target).real ?? target)
+					: packages.resolve(importer, target, inputs, true);
+			if (file !== undefined) reference = fileReference(importer, file);
 		} catch (error) {
-			if (!(error instanceof InvalidPackageTarget)) throw error;
-			throw new InvalidPackageTarget(
-				`${error.message} for subpath ${JSON.stringify(subpath)} in ${path.join(root, "package.json")}`,
-			);
+			if (!(error instanceof PackageResolutionError)) throw error;
 		}
-		if (typeof target !== "string")
-			throw new PackageResolutionError(
-				`package subpath ${JSON.stringify(subpath)} is not defined by "exports" in ${path.join(root, "package.json")}`,
-			);
-		return this.#file(importCandidate(path.join(root, "package.json"), target), inputs);
-	}
-
-	#match(
-		map: Record<string, unknown>,
-		subpath: string,
-		imports: boolean,
-	): string | null | undefined {
-		if (!subpath.includes("*") && !subpath.endsWith("/") && Object.hasOwn(map, subpath))
-			return this.#target(map[subpath], undefined, imports);
-		const patterns = Object.keys(map)
-			.filter((key) => key.includes("*") && key.indexOf("*") === key.lastIndexOf("*"))
-			.sort(packagePatternOrder);
-		for (const key of patterns) {
-			const [prefix, suffix] = key.split("*") as [string, string];
-			if (
-				subpath.length < key.length ||
-				!subpath.startsWith(prefix) ||
-				!subpath.endsWith(suffix)
-			)
-				continue;
-			return this.#target(
-				map[key],
-				subpath.slice(prefix.length, subpath.length - suffix.length),
-				imports,
-			);
-		}
-		return undefined;
-	}
-
-	#target(
-		target: unknown,
-		match: string | undefined,
-		imports: boolean,
-	): string | null | undefined {
-		if (target === null) return null;
-		if (typeof target === "string") {
-			const value = match === undefined ? target : target.replaceAll("*", () => match);
-			if (target.startsWith("./") && validTarget(value.slice(2))) return value;
-			if (imports && !/^[./#]|[:\\]/.test(target)) return value;
-			throw new InvalidPackageTarget(`invalid package target ${JSON.stringify(target)}`);
-		}
-		if (Array.isArray(target)) {
-			let last: InvalidPackageTarget | null = null;
-			for (const option of target) {
-				try {
-					const value = this.#target(option, match, imports);
-					if (typeof value === "string") return value;
-					if (value === null) last = null;
-				} catch (error) {
-					if (!(error instanceof InvalidPackageTarget)) throw error;
-					last = error;
-				}
-			}
-			if (last !== null) throw last;
-			return null;
-		}
-		if (isRecord(target)) {
-			const keys = Object.keys(target);
-			if (keys.some((key) => /^(0|[1-9][0-9]*)$/.test(key) && Number(key) < 0xffffffff))
-				throw new PackageResolutionError("package conditions cannot be array indices");
-			for (const key of keys) {
-				if (key !== "default" && !this.#conditions.has(key)) continue;
-				const value = this.#target(target[key], match, imports);
-				if (value !== undefined) return value;
-			}
-			return undefined;
-		}
-		throw new InvalidPackageTarget("invalid package target");
-	}
-
-	#scope(
-		importer: string,
-		inputs: PackageInputs,
-	): { root: string; manifest: PackageManifest } | undefined {
-		for (let root = path.dirname(importer); path.basename(root) !== "node_modules";) {
-			const manifest = this.#manifest(root, inputs);
-			if (manifest !== null) return { root, manifest };
-			const parent = path.dirname(root);
-			if (parent === root) break;
-			root = parent;
-		}
-		return undefined;
-	}
-
-	#manifest(root: string, inputs: PackageInputs): PackageManifest | null {
-		const cached = this.#manifests.get(root);
-		if (cached !== undefined) return cached;
-		const file = path.join(root, "package.json");
-		const actual = inputs.resolve(file);
-		const bytes = actual.real === null ? null : inputs.read(actual.real).bytes;
-		let manifest: PackageManifest | null = null;
-		if (bytes !== null) {
-			try {
-				const parsed: unknown = JSON.parse(decoder.decode(bytes));
-				if (isRecord(parsed)) manifest = parsed;
-			} catch {
-				throw new PackageResolutionError(`invalid package.json ${file}`);
-			}
-		}
-		this.#manifests.set(root, manifest);
-		return manifest;
-	}
-
-	#file(
-		file: string | undefined,
-		inputs: PackageInputs,
-		allowMissing = false,
-	): string | undefined {
-		if (file === undefined)
-			throw new PackageResolutionError("invalid package target path");
-		const resolved = inputs.resolve(file);
-		return resolved.kind === "file"
-			? resolved.real!
-			: allowMissing && resolved.kind === "missing"
-				? file
-				: undefined;
-	}
-
-	#legacy(file: string, inputs: PackageInputs): string | undefined {
-		for (const suffix of ["", ".js", ".json", ".node"]) {
-			const target = this.#file(file + suffix, inputs);
-			if (target !== undefined) return target;
-		}
-		if (inputs.resolve(file).kind !== "directory") return undefined;
-		const manifest = this.#manifest(file, inputs);
-		const main =
-			typeof manifest?.main === "string" ? path.resolve(file, manifest.main) : null;
-		if (main !== null) {
-			for (const suffix of [
-				"",
-				".js",
-				".json",
-				".node",
-				"/index.js",
-				"/index.json",
-				"/index.node",
-			]) {
-				const target = this.#file(main + suffix, inputs);
-				if (target !== undefined) return target;
-			}
-		}
-		for (const name of ["index.js", "index.json", "index.node"]) {
-			const target = this.#file(path.join(file, name), inputs);
-			if (target !== undefined) return target;
-		}
-		return undefined;
-	}
-}
-
-class InvalidPackageTarget extends PackageResolutionError {}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function validTarget(target: string): boolean {
-	try {
-		return (
-			target.split(/[/\\]/).every((part) => {
-				const decoded = decodeURIComponent(part).toLowerCase();
-				return (
-					decoded !== "" &&
-					decoded !== "." &&
-					decoded !== ".." &&
-					decoded !== "node_modules" &&
-					!/[/\\?#]/.test(decoded)
-				);
-			}) && !target.includes("\\")
-		);
-	} catch {
-		return false;
-	}
-}
-
-/**
- * The file an import loads before links are followed: the specifier resolved as a
- * URL against the importer's real path, as Node's loader does, so percent escapes
- * decode and `..` climbs lexically. Undefined for a specifier no file URL path can
- * spell, such as one encoding a `/`, which Node rejects as invalid.
- */
-export function importCandidate(importer: string, specifier: string): string | undefined {
-	try {
-		return fileURLToPath(new URL(specifier, pathToFileURL(importer)));
-	} catch {
-		return undefined;
-	}
+		return [specifier, reference] as const;
+	});
+	return {
+		table,
+		patterns: packages.importPatterns(importer, inputs),
+		...(scope
+			? { scope: fileReference(importer, path.join(scope.root, "package.json")) }
+			: {}),
+	};
 }
 
 /** Whether two resolutions of one path observed the same links and found the same file. */

@@ -603,6 +603,7 @@ function installerDefines(
 }
 const packSources = [
 	"mal_poc.h",
+	"module_graph.h",
 	"pack_installers.h",
 	"pack_main.c",
 	"pack_state.h",
@@ -895,12 +896,13 @@ function requireReleaseProfile(
 }
 
 const runtimeCompilerSources = [
+	"module_loader.c",
 	"portable_executor.c",
 	"prepared_builtins.c",
 	"runtime_compiler.c",
 	"runtime_plan_cache.c",
 ];
-const runtimeCompilerHeaders = ["runtime_plan_cache.h"];
+const runtimeCompilerHeaders = ["runtime_compiler.h", "runtime_plan_cache.h"];
 const runtimeCompilerEntry = path.join(
 	repositoryRoot,
 	"src",

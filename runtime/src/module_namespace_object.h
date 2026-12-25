@@ -84,6 +84,12 @@ typedef enum MalModuleStatus {
     MAL_MODULE_STATUS_EVALUATED,
 } MalModuleStatus;
 
+/*
+ * The evaluation record in `slot`. The records of modules a program loads while it runs
+ * follow its globals, whose count is fixed; see module_loader.h.
+ */
+MalValue mal_module_record(const MalVm *vm, i32 slot);
+
 /* What GatherAsynchronousTransitiveDependencies and ReadyForSyncExecution read of a record. */
 typedef struct MalModuleRecordState {
     MalModuleStatus status;

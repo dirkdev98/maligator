@@ -38,6 +38,10 @@ For an uncaught error, start with the first stack frame in your code. The frame 
 
 `eval is disabled in this build` means a dynamic compilation call ran under the default `engine.eval: false`. Set `engine.eval: true` to embed the runtime compiler, or `"compile-check"` to reject statically visible calls during the build instead. A `TypeError` mentioning `engine.regexp is false` means executed code needed the matcher. Enable RegExp or use string-only operations. See [engine choices](/guides/build-configuration).
 
+## A module is missing at run time
+
+`the program does not contain it` means that the module's file exists, but the program asked for it by a name the build could not see, such as a computed path. Import the module with a literal specifier, or set `engine.eval: true` to [load modules from the disk](/guides/build-configuration#load-modules-at-run-time). With `engine.eval: true`, a missing `node:` module has to be imported somewhere in the program.
+
 ## Import syntax is rejected
 
 For `The import keyword can only be used with the module goal`, check the nearest `package.json`. Set `"type": "module"` for `.js` and `.ts` files, or use `.mjs` and `.mts`. This also enables top-level `await`. See [ES module setup](/guides/typescript#use-es-modules).

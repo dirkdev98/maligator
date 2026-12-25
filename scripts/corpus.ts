@@ -29,14 +29,16 @@ import { cleanTestEnvironment } from "./test-environment.ts";
 
 interface ProgramOptions {
 	readonly engine?: MaligatorBuildConfig["engine"];
-	// null reserves a runtime error case until Maligator has its own diagnostic.
+	// What stderr has to contain; null reserves the case until Maligator has its own diagnostic.
 	readonly expectedError?: string | null;
 }
 
+const NO_NODE_API =
+	"a compiled program has no Node-API. Call native code through maligator:ffi instead.";
 const evalProgram = { engine: { eval: true } } as const;
 const programOptions: Readonly<Record<string, ProgramOptions>> = {
 	ajv: evalProgram,
-	"better-sqlite3": { expectedError: null },
+	"better-sqlite3": { expectedError: NO_NODE_API },
 	bluebird: { engine: { eval: true, primordials: "mutable" } },
 	ejs: evalProgram,
 	eslint: evalProgram,
@@ -52,7 +54,7 @@ const programOptions: Readonly<Record<string, ProgramOptions>> = {
 	"order-mail": evalProgram,
 	protobufjs: evalProgram,
 	"release-cli": evalProgram,
-	sharp: { expectedError: null },
+	sharp: { expectedError: NO_NODE_API },
 	"thumbnail-queue": evalProgram,
 	undici: { expectedError: null },
 	warehouse: evalProgram,
@@ -247,7 +249,7 @@ async function runProgram(
 		verdict =
 			expectedError !== null &&
 			native.exitCode === 1 &&
-			native.stderr.split("\n").includes(expectedError)
+			native.stderr.includes(expectedError)
 				? "OK"
 				: "RUN";
 	} else if (native.exitCode === 0) {

@@ -1,5 +1,6 @@
 #include "builtin_bigint.h"
 #include "mal_poc.h"
+#include "module_graph.h"
 #include "pack_state.h"
 #include "pack_installers.h"
 
@@ -11,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include <stddef.h>
 
@@ -33,6 +35,7 @@
 #include "hex.h"
 #include "intrinsics.h"
 #include "microtask.h"
+#include "module_loader.h"
 #include "module_namespace_object.h"
 #include "promise_object.h"
 #include "proxy_object.h"
@@ -2771,6 +2774,20 @@ static MalValue mal_poc_namespace(MalVm *vm, MalValue id, bool deferred) {
     return value;
 }
 
+#if MAL_REALMS
+/*
+ * A module registration's cells live as long as the registration, which the isolate
+ * keeps as long as the namespaces that read them.
+ */
+const MalValue *mal_poc_graph_cell(MalVm *vm, MalValue owner, i32 slot) {
+    i32 function = mal_function_object_function_index(mal_value_to_function_object(owner));
+    const MalPocDefinition *row = mal_poc_definition_at(vm, function);
+    if (row == nullptr || slot >= mal_poc_module_cells(row)) return nullptr;
+    MalHeapHeader *code;
+    return &mal_poc_function_state(vm, &function, &code)->module_cells[function][slot];
+}
+#endif
+
 static void mal_poc_populate_namespace(MalVm *vm, MalValue object, MalValue descriptors) {
     if (!mal_value_is_module_namespace_object(object) || !mal_value_is_array_object(descriptors))
         goto invalid;
@@ -2807,22 +2824,17 @@ static void mal_poc_populate_namespace(MalVm *vm, MalValue object, MalValue desc
             free(exports);
             goto invalid;
         }
-        i32 function = mal_function_object_function_index(mal_value_to_function_object(fields[1]));
         i32 encoded = mal_value_to_i32(fields[2]);
         i32 slot = encoded < 0 ? ~encoded : encoded;
 #if MAL_REALMS
-        // A module registration's cells live as long as the registration, which the
-        // isolate keeps as long as the namespaces its code populates.
-        const MalPocDefinition *row = mal_poc_definition_at(vm, function);
-        if (row == nullptr || slot >= mal_poc_module_cells(row)) {
+        entry->hoisted = encoded < 0;
+        entry->cell = mal_poc_graph_cell(vm, fields[1], slot);
+        if (entry->cell == nullptr) {
             free(exports);
             goto invalid;
         }
-        MalHeapHeader *owner;
-        MalPocIsolateState *state = mal_poc_function_state(vm, &function, &owner);
-        entry->hoisted = encoded < 0;
-        entry->cell = &state->module_cells[function][slot];
 #else
+        i32 function = mal_function_object_function_index(mal_value_to_function_object(fields[1]));
         if (function < 1 || function > definition_row_count ||
             slot >= mal_poc_module_cells(definition_rows[function])) {
             free(exports);
@@ -3052,9 +3064,25 @@ static MalValue mal_poc_import_meta(MalVm *vm, const MalValue *operands, i32 cou
     bool main = operands[1] == MAL_VALUE_TRUE;
     if (!mal_value_is_function_object(owner)) abort();
     i32 function = mal_function_object_function_index(mal_value_to_function_object(owner));
+#if MAL_REALMS
+    // A module read from the disk is known by the URL it was requested with.
+    char *loaded = nullptr;
+    if (mal_vm_is_dynamic_function(function)) {
+        MalValue importer = mal_poc_portable_importer(vm, function);
+        usize size = 0;
+        if (mal_value_is_string(importer)) loaded = (char *) mal_poc_utf8(vm, importer, &size);
+        if (loaded == nullptr) return MAL_VALUE_UNDEFINED;
+        loaded[size] = '\0';
+        main = vm->worker_module_url != nullptr && strcmp(loaded, vm->worker_module_url) == 0;
+        loaded[strcspn(loaded, "?#")] = '\0';
+    } else
+#endif
     if (vm->worker_module_function > 0) main = function == vm->worker_module_function;
-    i32 file = vm->runtime_image->functions[function].file_index;
-    const char *url = vm->runtime_image->files[file];
+    const char *url =
+#if MAL_REALMS
+        loaded != nullptr ? loaded :
+#endif
+        vm->runtime_image->files[mal_vm_function(vm, function)->file_index];
     char *filename = mal_poc_entry_path(url);
     if (filename == nullptr) abort();
     MalValue roots[] = {
@@ -3064,6 +3092,10 @@ static MalValue mal_poc_import_meta(MalVm *vm, const MalValue *operands, i32 cou
     MalRootSpan span;
     mal_gc_root(&span, roots, countof(roots));
     roots[0] = mal_value_from_string(mal_string_from_utf8(&vm->heap, (const byte *) url, strlen(url)));
+#if MAL_REALMS
+    if (loaded != nullptr) roots[0] = mal_poc_portable_importer(vm, function);
+    free(loaded);
+#endif
     roots[1] = mal_value_from_string(mal_string_from_utf8(&vm->heap, (const byte *) filename, strlen(filename)));
     const char *last = strrchr(filename, '/');
     if (last == nullptr) abort();
@@ -3072,6 +3104,9 @@ static MalValue mal_poc_import_meta(MalVm *vm, const MalValue *operands, i32 cou
     free(filename);
     MalValue resolve[] = {roots[0], roots[1], MAL_VALUE_UNDEFINED,
         MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+#if MAL_REALMS
+    if (mal_vm_is_dynamic_function(function)) resolve[1] = roots[0];
+#endif
     if (count == countof(resolve)) memcpy(&resolve[2], &operands[2], 3 * sizeof(MalValue));
     MalCompletion factory = mal_vm_call_value(vm,
         vm->intrinsics[MAL_INTRINSIC_CREATE_IMPORT_META_RESOLVE], MAL_VALUE_UNDEFINED, resolve, count);
@@ -3115,15 +3150,73 @@ static MalValue mal_poc_string_code_units(MalVm *vm, MalString *hex) {
     return mal_value_from_string(result);
 }
 
+#if MAL_REALMS
+/*
+ * A CommonJS module of code registered while the program runs, such as the compiler's own.
+ * It requires nothing and belongs to no `require.cache`.
+ */
+static MalValue mal_poc_require_registered_commonjs(MalVm *vm, MalValue wrapper, i32 function) {
+    MalHeapHeader *owner;
+    MalValue *module = &mal_poc_function_state(vm, &function, &owner)->evaluations[2 * function];
+    MalKey key = mal_intrinsic_string_key(vm, "exports");
+    if (*module == 0) {
+        MalValue args[5] = {
+            mal_value_from_object(mal_intrinsic_new_object(vm)), MAL_VALUE_UNDEFINED,
+            mal_value_from_object(mal_intrinsic_new_object(vm)), MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED,
+        };
+        mal_object_set(mal_value_to_object(args[2]), key, args[0]);
+        *module = args[2];
+        mal_gc_card(owner, args[2]);
+        if (mal_vm_call_value(vm, wrapper, args[0], args, countof(args)).kind == MAL_COMPLETION_THROW) {
+            *module = 0;
+            return MAL_VALUE_UNDEFINED;
+        }
+    }
+    MalValue exports = MAL_VALUE_UNDEFINED;
+    mal_vm_get_property(vm, *module, key, &exports);
+    return exports;
+}
+
+/*
+ * What `require.cache` says of a module the program holds. Its entry decides, as in Node:
+ * without one the module runs again, and another object's `exports` replace the module's.
+ */
+static bool mal_poc_commonjs_replaced(MalVm *vm, i32 function, MalValue parent, MalValue *exports) {
+    if (vm->module_loader == nullptr) return false;
+    char *filename = mal_poc_entry_path(vm->runtime_image->files[vm->runtime_image->functions[function].file_index]);
+    if (filename == nullptr) return false;
+    MalValue path = mal_value_from_string(mal_string_from_utf8(&vm->heap, (const byte *) filename, strlen(filename)));
+    free(filename);
+    MalCjsModuleSlot *slot = &vm->cjs_registry[commonjs_ids[function]];
+    MalValue cached = vm->module_loader->cached(vm, path, slot->loaded ? slot->module_object : MAL_VALUE_UNDEFINED);
+    if (!mal_value_is_object(cached)) {
+        slot->loaded = false;
+        slot->module_object = MAL_VALUE_UNDEFINED;
+        return false;
+    }
+    if (slot->loaded && cached == slot->module_object) return false;
+    if (mal_vm_cjs_add_child(vm, parent, cached, true))
+        mal_vm_get_property(vm, cached, mal_intrinsic_string_key(vm, "exports"), exports);
+    return true;
+}
+#endif
+
 static MalValue mal_poc_require_commonjs(MalVm *vm, MalValue wrapper, MalValue parent) {
     i32 function = mal_value_is_function_object(wrapper)
         ? mal_function_object_function_index(mal_value_to_function_object(wrapper)) : -1;
+#if MAL_REALMS
+    if (mal_vm_is_dynamic_function(function)) return mal_poc_require_registered_commonjs(vm, wrapper, function);
+#endif
     if (function < 1 || function > definition_row_count ||
         !(definition_rows[function]->flags & MAL_POC_DEFINITION_COMMONJS)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid CommonJS wrapper");
         return MAL_VALUE_UNDEFINED;
     }
     i32 id = commonjs_ids[function];
+#if MAL_REALMS
+    MalValue replaced = MAL_VALUE_UNDEFINED;
+    if (mal_poc_commonjs_replaced(vm, function, parent, &replaced)) return replaced;
+#endif
     if (vm->cjs_registry[id].loaded)
         return mal_vm_cjs_require_wrapper(vm, id, wrapper, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, parent, false);
     i32 file = vm->runtime_image->functions[function].file_index;
@@ -3145,6 +3238,14 @@ static MalValue mal_poc_require_commonjs(MalVm *vm, MalValue wrapper, MalValue p
     MalValue result = mal_vm_cjs_require_wrapper(vm, id, wrapper, paths[0], paths[1], parent, main);
     mal_gc_unroot(&root);
     return result;
+}
+
+/* The path a CommonJS module object holds as its own data, or undefined. */
+static MalValue mal_poc_module_filename(MalVm *vm, MalValue module) {
+    if (!mal_value_is_object(module)) return MAL_VALUE_UNDEFINED;
+    MalPropertyLookup found = mal_object_get_own(
+        mal_value_to_object(module), mal_intrinsic_string_key(vm, "filename"));
+    return found.present && mal_value_is_string(found.desc.value) ? found.desc.value : MAL_VALUE_UNDEFINED;
 }
 
 static MalValue mal_poc_source_builtin_namespace(MalVm *vm, MalString *name);
@@ -3184,6 +3285,12 @@ static MalValue mal_poc_require_callback(MalVm *vm, MalValue receiver, const Mal
     }
     MalValue linked = mal_node_module_get_linked(vm, mal_value_to_string(args[0]));
     if (vm->completion.kind == MAL_COMPLETION_THROW || !mal_value_is_undefined(linked)) return linked;
+#if MAL_REALMS
+    if (vm->module_loader != nullptr) {
+        MalValue parent = mal_native_function_object_get_slot(require, 1);
+        return vm->module_loader->require(vm, args[0], mal_poc_module_filename(vm, parent), parent);
+    }
+#endif
     mal_node_module_require_miss(vm, args[0], mal_native_function_object_get_slot(require, 3),
         mal_native_function_object_get_slot(require, 1));
     return MAL_VALUE_UNDEFINED;
@@ -3258,7 +3365,8 @@ static MalValue mal_poc_require_function(MalVm *vm, MalValue fields, MalValue mo
     mal_intrinsic_define_data(vm, mal_value_to_object(values[3]), "main", vm->intrinsics[MAL_INTRINSIC_CJS_MAIN_MODULE],
         MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
     if (mal_vm_get_property(vm, module, mal_intrinsic_string_key(vm, "path"), &values[4])) {
-        values[5] = mal_node_module_add_require_resolve(vm, values[3], values[4], values[2], module);
+        values[5] = mal_node_module_add_require_resolve(
+            vm, values[3], values[4], values[2], module, mal_poc_module_filename(vm, module));
         mal_native_function_object_set_slot(mal_value_to_native_function_object(values[3]), 3, values[5]);
     }
 end:
@@ -3401,6 +3509,9 @@ static bool mal_poc_module_graph(MalVm *vm) {
 static i32 mal_poc_module_function(MalValue body) {
     if (!mal_value_is_function_object(body)) return -1;
     i32 function = mal_function_object_function_index(mal_value_to_function_object(body));
+#if MAL_REALMS
+    if (mal_vm_is_dynamic_function(function)) return function;
+#endif
     return function >= 1 && function <= definition_row_count ? function : -1;
 }
 
@@ -3427,11 +3538,11 @@ static bool mal_poc_module_has_tla(MalVm *vm, MalArrayObject *modules, i32 modul
     MalValue body = MAL_VALUE_UNDEFINED;
     (void) mal_array_object_dense_get(modules, 2 * (u32) module, &body);
     i32 function = mal_poc_module_function(body);
-    return function > 0 && vm->runtime_image->functions[function].kind == MAL_FUNCTION_KIND_ASYNC;
+    return function > 0 && mal_vm_function(vm, function)->kind == MAL_FUNCTION_KIND_ASYNC;
 }
 
 static MalModuleRecordState mal_poc_record_state(MalVm *vm, i32 module) {
-    return mal_module_record_state(vm->globals[MAL_POC_GRAPH_RECORDS + module]);
+    return mal_module_record_state(mal_module_record(vm, MAL_POC_GRAPH_RECORDS + module));
 }
 
 /* Scratch for a walk over the module table, one entry per module. */
@@ -3594,7 +3705,7 @@ static MalValue mal_poc_module_evaluate(MalVm *vm, i32 module, i32 parent) {
     i32 record = MAL_POC_GRAPH_RECORDS + module;
     // Only a new record runs its initializer.
     MalValue initializer = MAL_VALUE_UNDEFINED;
-    if (!mal_value_is_array_object(vm->globals[record])) {
+    if (!mal_value_is_array_object(mal_module_record(vm, record))) {
         MalValue index = mal_value_from_i32(module);
         initializer = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(
             &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
@@ -3798,13 +3909,11 @@ static bool mal_poc_graph_has_tla(MalVm *vm, MalArrayObject *modules, i32 module
     return tla;
 }
 
-/* The `filename` a CommonJS module object holds as its own data, which names it in errors. */
+/* The path that names a CommonJS module in errors. */
 static char *mal_poc_parent_path(MalVm *vm, MalValue parent) {
-    if (!mal_value_is_object(parent)) return nullptr;
-    MalPropertyLookup found = mal_object_get_own(mal_value_to_object(parent), mal_intrinsic_string_key(vm, "filename"));
-    if (!found.present || !mal_value_is_string(found.desc.value)) return nullptr;
+    MalValue filename = mal_poc_module_filename(vm, parent);
     usize length = 0;
-    return (char *) mal_poc_utf8(vm, found.desc.value, &length);
+    return mal_value_is_string(filename) ? (char *) mal_poc_utf8(vm, filename, &length) : nullptr;
 }
 
 static void mal_poc_throw_required(MalVm *vm, MalValue path, MalValue parent, bool cycle) {
@@ -3931,7 +4040,7 @@ static MalValue mal_poc_require_module(MalVm *vm, MalValue namespace, MalValue p
     }
     if (!mal_value_is_array_object(vm->globals[MAL_POC_GRAPH_REQUIRED]))
         vm->globals[MAL_POC_GRAPH_REQUIRED] = mal_value_from_array_object(
-            mal_intrinsic_new_dense_array(vm, 2 * (u32) (vm->runtime_image->global_count - MAL_POC_GRAPH_RECORDS)));
+            mal_intrinsic_new_dense_array(vm, mal_value_to_array_object(vm->globals[MAL_POC_GRAPH_MODULES])->length));
     MalArrayObject *cache = mal_value_to_array_object(vm->globals[MAL_POC_GRAPH_REQUIRED]);
     mal_array_object_store(cache, mal_key_index(2 * (u32) module), MAL_VALUE_TRUE);
     mal_array_object_store(cache, mal_key_index(2 * (u32) module + 1), roots[MAL_POC_REQUIRE_RESULT]);
@@ -3940,6 +4049,145 @@ end:
     mal_gc_unroot(&span);
     return vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : roots[MAL_POC_REQUIRE_RESULT];
 }
+
+#if MAL_REALMS
+i32 mal_poc_graph_count(MalVm *vm) {
+    return (i32) (mal_value_to_array_object(vm->globals[MAL_POC_GRAPH_MODULES])->length / 2);
+}
+
+static void mal_poc_graph_push(MalValue table, MalValue first, MalValue second) {
+    MalArrayObject *array = mal_value_to_array_object(table);
+    u32 length = array->length;
+    mal_array_object_store(array, mal_key_index(length), first);
+    mal_array_object_store(array, mal_key_index(length + 1), second);
+}
+
+MalValue mal_poc_graph_add(MalVm *vm, MalPocAddedModule module) {
+    MalValue index = mal_value_from_i32(mal_poc_graph_count(vm));
+    MalValue ns = mal_vm_op_create_module_namespace(vm, -1, 0, nullptr, nullptr);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    mal_poc_graph_push(vm->globals[MAL_POC_GRAPH_LOADED], ns, index);
+    mal_poc_graph_push(vm->globals[MAL_POC_GRAPH_MODULES], module.body, module.requests);
+    MalArrayObject *records = mal_value_to_array_object(mal_module_loader_value(vm, MAL_MODULE_LOADER_RECORDS));
+    mal_array_object_store(records, mal_key_index(records->length), MAL_VALUE_UNDEFINED);
+    if (mal_value_is_array_object(vm->globals[MAL_POC_GRAPH_REQUIRED]))
+        mal_poc_graph_push(vm->globals[MAL_POC_GRAPH_REQUIRED], MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
+    return ns;
+}
+
+MalValue mal_poc_graph_namespace(MalVm *vm, i32 module, bool deferred) {
+    MalArrayObject *loaded = mal_value_to_array_object(vm->globals[MAL_POC_GRAPH_LOADED]);
+    MalValue evaluated = MAL_VALUE_UNDEFINED;
+    for (u32 index = 0; index < loaded->length; index += 2) {
+        MalValue candidate = loaded->elements[index];
+        if (!mal_value_is_module_namespace_object(candidate) ||
+            loaded->elements[index + 1] != mal_value_from_i32(module)) continue;
+        if (mal_value_to_module_namespace_object(candidate)->deferred == deferred) return candidate;
+        if (!deferred) continue;
+        evaluated = candidate;
+    }
+    if (mal_value_is_undefined(evaluated)) return MAL_VALUE_UNDEFINED;
+    // Only a request made while the program runs asks for one the launcher did not prepare.
+    MalModuleNamespaceObject *source = mal_value_to_module_namespace_object(evaluated);
+    MalValue ns = mal_vm_op_create_module_namespace(vm, -1, 0, nullptr, nullptr);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    MalModuleNamespaceObject *created = mal_value_to_module_namespace_object(ns);
+    created->exports = calloc((usize) source->export_count + 1, sizeof *created->exports);
+    if (created->exports == nullptr) abort();
+    memcpy(created->exports, source->exports, (usize) source->export_count * sizeof *created->exports);
+    created->export_count = source->export_count;
+    for (i32 index = 0; index < created->export_count; index++) {
+        mal_gc_card(&created->object.header, mal_value_from_string(created->exports[index].name));
+        mal_gc_card(&created->object.header, created->exports[index].value);
+    }
+    MalValue slot = mal_value_from_i32(module);
+    MalValue evaluate = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(
+        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+        mal_intrinsic_ascii(vm, ""), mal_poc_evaluate_deferred, &slot, 1));
+    mal_module_namespace_configure_deferred_evaluator(vm, created, evaluate);
+    mal_poc_graph_push(vm->globals[MAL_POC_GRAPH_LOADED], ns, slot);
+    return ns;
+}
+
+static MalValue mal_poc_native_builtin_namespace(MalVm *vm, MalString *name);
+
+MalValue mal_poc_graph_builtin(MalVm *vm, MalString *name, i32 *module) {
+    MalValue ns = mal_poc_source_builtin_namespace(vm, name);
+    *module = mal_value_is_undefined(ns) ? -1 : mal_poc_loaded_module(vm, ns);
+    if (mal_value_is_undefined(ns)) ns = mal_poc_prepared_builtin(vm, name);
+    if (mal_value_is_undefined(ns) && vm->completion.kind != MAL_COMPLETION_THROW)
+        ns = mal_poc_native_builtin_namespace(vm, name);
+    return ns;
+}
+
+MalObject *mal_poc_graph_files(MalVm *vm) {
+    return mal_value_to_object(vm->globals[MAL_POC_GRAPH_FILES]);
+}
+
+MalValue mal_poc_graph_conditions(MalVm *vm) {
+    return vm->globals[MAL_POC_GRAPH_IMPORT_CONDITIONS];
+}
+
+i32 mal_poc_graph_index(MalVm *vm, MalValue namespace) {
+    return mal_poc_loaded_module(vm, namespace);
+}
+
+MalValue mal_poc_graph_path(MalVm *vm, MalValue id) {
+    usize length = 0;
+    byte *text = mal_poc_utf8(vm, id, &length);
+    if (text == nullptr) return MAL_VALUE_UNDEFINED;
+    char *url = mal_poc_file_url(program_source_root, (const char *) text, length);
+    free(text);
+    char *path = mal_poc_entry_path(url);
+    free(url);
+    MalValue result = path == nullptr ? MAL_VALUE_UNDEFINED
+        : mal_value_from_string(mal_string_from_utf8(&vm->heap, (const byte *) path, strlen(path)));
+    free(path);
+    return result;
+}
+
+void mal_poc_graph_set_cell(MalVm *vm, MalValue owner, i32 slot, MalValue value) {
+    MalValue operands[2] = {mal_value_from_i32(slot), value};
+    mal_poc_module_binding(vm, mal_poc_definition_at(vm,
+        mal_function_object_function_index(mal_value_to_function_object(owner))),
+        operands, MAL_POC_MODULE_INITIALIZE);
+}
+
+char *mal_poc_graph_entry_path(MalVm *vm) {
+    const char *path = vm->runtime_image->entry_path;
+    return strdup(path != nullptr ? path : "/");
+}
+
+MalValue mal_poc_graph_require(MalVm *vm, MalValue namespace, MalValue path, MalValue parent) {
+    return mal_poc_require_module(vm, namespace, path, parent, false);
+}
+
+bool mal_poc_graph_require_file(MalVm *vm, MalValue path, MalValue parent, MalValue *exports) {
+    *exports = MAL_VALUE_UNDEFINED;
+    usize length = 0;
+    char *requested = (char *) mal_poc_utf8(vm, path, &length);
+    if (requested == nullptr) return true;
+    const MalRuntimeImage *image = vm->runtime_image;
+    for (i32 id = 0; id < image->cjs_module_count; id++) {
+        i32 function = image->cjs_module_function_indices[id];
+        char *file = mal_poc_entry_path(image->files[image->functions[function].file_index]);
+        bool same = file != nullptr && strcmp(file, requested) == 0;
+        free(file);
+        if (!same) continue;
+        free(requested);
+        // The module's body may collect: the callers root what they hold.
+        mal_gc_native_rooted_begin(vm);
+        *exports = mal_poc_require_commonjs(vm, mal_poc_function_value(vm, definition_rows[function]), parent);
+        mal_gc_native_rooted_end(vm);
+        return true;
+    }
+    free(requested);
+    MalPropertyLookup found = mal_object_get_own(mal_poc_graph_files(vm), mal_key_from_value(path));
+    if (!found.present || !mal_value_is_module_namespace_object(found.desc.value)) return false;
+    *exports = mal_poc_require_module(vm, found.desc.value, path, parent, false);
+    return true;
+}
+#endif
 
 /* A source built-in's default export is its CommonJS value. */
 static MalValue mal_poc_source_builtin(MalVm *vm, MalString *name) {
@@ -3988,7 +4236,10 @@ static bool mal_poc_install_module_files(MalVm *vm, MalValue index) {
     if (!mal_value_is_array_object(index)) return false;
     MalArrayObject *image = mal_value_to_array_object(index);
     MalValue files, aliases, conditions;
-    if (image->length != 3 ||
+    MalValue installed = MAL_VALUE_UNDEFINED;
+    // A program that loads modules from the disk also names the packages of its own.
+    if ((image->length != 3 && (image->length != 4 || !mal_array_object_dense_get(image, 3, &installed) ||
+            !mal_value_is_array_object(installed))) ||
         !mal_array_object_dense_get(image, 0, &files) || !mal_value_is_array_object(files) ||
         !mal_array_object_dense_get(image, 1, &aliases) || !mal_value_is_array_object(aliases) ||
         !mal_array_object_dense_get(image, 2, &conditions) || !mal_value_is_array_object(conditions))
@@ -4007,6 +4258,11 @@ static bool mal_poc_install_module_files(MalVm *vm, MalValue index) {
         MalValue key;
         if (!mal_array_object_dense_get(keys, at, &key) || !mal_value_is_string(key)) return false;
     }
+#if MAL_REALMS
+    if (vm->module_loader != nullptr)
+        mal_array_object_store(mal_value_to_array_object(vm->module_loader_state),
+            mal_key_index(MAL_MODULE_LOADER_PACKAGES), installed);
+#endif
     vm->globals[MAL_POC_GRAPH_ALIASES] = aliases;
     vm->globals[MAL_POC_GRAPH_IMPORT_CONDITIONS] = conditions;
     MalArrayObject *entries = mal_value_to_array_object(files);
@@ -4081,11 +4337,25 @@ static void mal_poc_evaluate_module_graph(MalVm *vm, MalValue modules, MalValue 
             return;
         }
     }
+#if MAL_REALMS
+    if (vm->worker_module_url != nullptr) {
+        MalValue url = mal_value_from_string(mal_string_from_utf8(&vm->heap,
+            (const byte *) vm->worker_module_url, strlen(vm->worker_module_url)));
+        MalValue ns = vm->module_loader == nullptr ? MAL_VALUE_UNDEFINED
+            : vm->module_loader->import(vm, url, MAL_VALUE_NULL, "");
+        if (vm->completion.kind == MAL_COMPLETION_THROW) return;
+        module = mal_poc_loaded_module(vm, ns);
+    }
+#endif
     MalValue entry = mal_poc_module_evaluate(vm, module, -1);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return;
     // The global roots the promise while the rejection handler allocates.
     vm->globals[MAL_POC_GRAPH_ENTRY] = entry;
-    if (vm->worker_module_function > 0) {
+    if (vm->worker_module_function > 0
+#if MAL_REALMS
+        || vm->worker_module_url != nullptr
+#endif
+        ) {
         vm->entry_async_promise = entry;
         return;
     }
@@ -4167,6 +4437,7 @@ static MalValue mal_poc_import_evaluated(MalVm *vm, MalValue receiver, const Mal
     return MAL_VALUE_UNDEFINED;
 }
 
+#if !MAL_REALMS
 static MalValue mal_poc_import_deferred_namespace(MalVm *vm, i32 module) {
     MalArrayObject *loaded = mal_value_to_array_object(vm->globals[MAL_POC_GRAPH_LOADED]);
     for (u32 index = 0; index < loaded->length; index += 2) {
@@ -4178,6 +4449,7 @@ static MalValue mal_poc_import_deferred_namespace(MalVm *vm, i32 module) {
     }
     return MAL_VALUE_UNDEFINED;
 }
+#endif
 
 /* FinishLoadingImportedModule waits only for asynchronous dependencies of a deferred import. */
 static bool mal_poc_import_through_graph(MalVm *vm, MalValue job, i32 module, bool defer) {
@@ -4220,7 +4492,8 @@ static bool mal_poc_import_through_graph(MalVm *vm, MalValue job, i32 module, bo
     return length > 0 && vm->completion.kind != MAL_COMPLETION_THROW;
 }
 
-static MalValue mal_poc_resolve_import(MalVm *vm, MalValue specifier, MalValue importer, bool *evaluate);
+static MalValue mal_poc_resolve_import(
+    MalVm *vm, MalValue specifier, MalValue importer, MalPocImportType type, bool *evaluate);
 static MalValue mal_poc_import_alias(MalVm *vm, MalValue specifier, MalValue importer, MalPocImportType type);
 
 /*
@@ -4278,9 +4551,14 @@ static void mal_poc_run_import(MalVm *vm, void *data, MalValue argument, bool re
             evaluate = true;
         } else if (type != MAL_POC_IMPORT_TEXT && type != MAL_POC_IMPORT_BYTES) {
             // Any file has text and bytes, so the module of one the program lacks is missing.
-            ns = mal_poc_resolve_import(vm, specifier, importer, &evaluate);
+            ns = mal_poc_resolve_import(vm, specifier, importer, type, &evaluate);
             if (vm->completion.kind == MAL_COMPLETION_THROW) goto settle;
-            if (type == MAL_POC_IMPORT_JSON && !mal_value_is_undefined(ns)) {
+            if (type == MAL_POC_IMPORT_JSON && !mal_value_is_undefined(ns)
+#if MAL_REALMS
+                // The loader checked the file it read.
+                && (vm->module_loader == nullptr || !evaluate)
+#endif
+                ) {
                 mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
                     "Module is not a JSON module", "ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE");
                 goto settle;
@@ -4304,7 +4582,11 @@ static void mal_poc_run_import(MalVm *vm, void *data, MalValue argument, bool re
         if (mal_poc_module_graph(vm)) {
             i32 module = mal_poc_loaded_module(vm, ns);
             if (phase == MAL_POC_IMPORT_DEFER && module >= 0) {
+#if MAL_REALMS
+                ns = mal_poc_graph_namespace(vm, module, true);
+#else
                 ns = mal_poc_import_deferred_namespace(vm, module);
+#endif
                 mal_array_object_store(job, mal_key_index(MAL_POC_IMPORT_NAMESPACE), ns);
             }
             if (module < 0 || mal_value_is_undefined(ns))
@@ -4493,8 +4775,9 @@ static MalValue mal_poc_import_image_file(MalVm *vm, MalValue specifier, MalValu
     }
     if (path != nullptr && mal_value_is_undefined(ns) && vm->completion.kind != MAL_COMPLETION_THROW) {
         char *from = mal_poc_entry_path(url);
-        char message[2 * PATH_MAX + 100];
-        snprintf(message, sizeof message, "Cannot find module '%s' imported from %s", path, from == nullptr ? url : from);
+        char message[2 * PATH_MAX + 200];
+        snprintf(message, sizeof message, "Cannot find module '%s' imported from %s%s", path,
+            from == nullptr ? url : from, access(path, F_OK) == 0 ? MAL_NODE_MODULE_NOT_IN_PROGRAM : "");
         free(from);
         mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, message, "ERR_MODULE_NOT_FOUND");
     }
@@ -4503,7 +4786,20 @@ static MalValue mal_poc_import_image_file(MalVm *vm, MalValue specifier, MalValu
     return ns;
 }
 
-static MalValue mal_poc_resolve_import(MalVm *vm, MalValue specifier, MalValue importer, bool *evaluate) {
+static MalValue mal_poc_native_builtin_namespace(MalVm *vm, MalString *name) {
+    static const struct { const char *name; i32 slot; } builtins[] = MAL_POC_BUILTIN_NAMESPACES;
+    for (usize index = 0; index < countof(builtins); index++) {
+        if (!mal_string_equals_ascii(name, builtins[index].name)) continue;
+        MalValue builtin = vm->globals[builtins[index].slot];
+        if (mal_value_is_module_namespace_object(builtin)) return builtin;
+        break;
+    }
+    return MAL_VALUE_UNDEFINED;
+}
+
+static MalValue mal_poc_resolve_import(
+    MalVm *vm, MalValue specifier, MalValue importer, MalPocImportType type, bool *evaluate) {
+    (void) type;
     MalString *name = mal_value_to_string(specifier);
     MalValue ns = mal_poc_source_builtin_namespace(vm, name);
     if (!mal_value_is_undefined(ns)) {
@@ -4518,13 +4814,29 @@ static MalValue mal_poc_resolve_import(MalVm *vm, MalValue specifier, MalValue i
         return ns;
     }
 #endif
-    static const struct { const char *name; i32 slot; } builtins[] = MAL_POC_BUILTIN_NAMESPACES;
-    for (usize index = 0; index < countof(builtins); index++) {
-        if (!mal_string_equals_ascii(name, builtins[index].name)) continue;
-        MalValue builtin = vm->globals[builtins[index].slot];
-        if (mal_value_is_module_namespace_object(builtin)) return builtin;
-        break;
+    ns = mal_poc_native_builtin_namespace(vm, name);
+    if (!mal_value_is_undefined(ns)) return ns;
+#if MAL_REALMS
+    if (vm->module_loader != nullptr) {
+        ns = mal_poc_import_alias(vm, specifier, importer, MAL_POC_IMPORT_SOURCE_TEXT);
+        if (mal_value_is_undefined(ns)) {
+            // Its source file names a module of the program, a URL one from the disk.
+            MalString *text = mal_value_to_string(importer);
+            static const char scheme[] = "file:";
+            usize unit = 0;
+            while (unit < sizeof scheme - 1 && unit < mal_string_length(text) &&
+                mal_string_code_unit_at(text, unit) == (c16) scheme[unit]) unit++;
+            MalValue from = unit == sizeof scheme - 1 ? importer : mal_poc_graph_path(vm, importer);
+            MalRootSpan root;
+            mal_gc_root(&root, &from, 1);
+            if (vm->completion.kind != MAL_COMPLETION_THROW)
+                ns = vm->module_loader->import(vm, specifier, from, import_types[type]);
+            mal_gc_unroot(&root);
+        }
+        *evaluate = mal_value_is_string(ns) || mal_poc_loaded_module(vm, ns) >= 0;
+        return ns;
     }
+#endif
     ns = mal_poc_import_image_file(vm, specifier, importer);
     if (!mal_value_is_undefined(ns)) {
         *evaluate = true;

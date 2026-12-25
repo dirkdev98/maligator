@@ -77,7 +77,37 @@ it("names the package, its unexported subpath and the importer in a build error"
 				config: resolveBuildConfig({ engine: { eval: false, primordials: "mutable" } }),
 			}),
 		).toThrow(
-			/static-import\.mjs[^\n]*sealed\/private[^\n]*subpath "\.\/private"[^\n]*sealed\/package\.json/,
+			/static-import\.mjs[^\n]*sealed\/private[^\n]*subpath '\.\/private'[^\n]*sealed\/package\.json/,
 		);
+	});
+});
+
+it("names the setting when the disk has the module but the program does not", () => {
+	withPackage((outDir) => {
+		const fixture = join(outDir, "computed.cjs");
+		writeFileSync(join(outDir, "present.cjs"), "module.exports = 1;\n");
+		writeFileSync(
+			fixture,
+			`const { createRequire } = require("node:module");
+const request = [".", "present.cjs"].join("/");
+const show = (error) => console.log(error.code, error.message.split("\\n")[0].replaceAll(__dirname, "<root>"));
+try { require(request); } catch (error) { show(error); }
+try { createRequire(__filename)(request); } catch (error) { show(error); }
+import(request).catch(show);
+`,
+		);
+		const binary = buildNativeBinary({
+			fixture,
+			outDir,
+			name: "present-on-disk",
+			config: resolveBuildConfig({ engine: { eval: false } }),
+		});
+		const advice =
+			": the program does not contain it. Set engine.eval to load modules from the disk while it runs.";
+		expect(runToStdout(binary).trimEnd().split("\n")).toEqual([
+			`MODULE_NOT_FOUND Cannot find module './present.cjs'${advice}`,
+			`MODULE_NOT_FOUND Cannot find module './present.cjs'${advice}`,
+			`ERR_MODULE_NOT_FOUND Cannot find module '<root>/present.cjs' imported from <root>/computed.cjs${advice}`,
+		]);
 	});
 });

@@ -2635,6 +2635,10 @@ typedef struct MalVm {
      */
     MalValue entry_async_promise;
     i32 worker_module_function;
+#if MAL_REALMS
+    /* The URL of a worker whose entry is a file on the disk instead of a function. */
+    const char *worker_module_url;
+#endif
     // Child isolates forward uncaught failures to their parent, so an unhandled rejection
     // is fatal there regardless of host personality.
     bool errors_forwarded;
@@ -2887,6 +2891,10 @@ typedef struct MalVm {
     MalRealm *runtime_compiler_realm;
     /* Plans the runtime compiler keeps for reuse in this isolate. */
     struct MalRuntimePlanCache *runtime_plan_cache;
+    /* What loads modules from the disk, or null in a program that holds all of its own. */
+    const struct MalModuleLoader *module_loader;
+    /* The loader's values, a dense array by MalModuleLoaderSlot; a root. */
+    MalValue module_loader_state;
 #endif
 
     /** Doesn't return: a program that checks its own link stops where it uses what that left out. */
@@ -4045,6 +4053,15 @@ MalCompletion mal_vm_construct_direct_with_target(
  */
 MalValue mal_vm_cjs_require(MalVm *vm, i32 id);
 MalValue mal_vm_cjs_require_wrapper(MalVm *vm, i32 id, MalValue wrapper, MalValue filename, MalValue dirname, MalValue parent, bool main);
+
+/** A CommonJS module object that has not run, with empty `exports`. */
+MalValue mal_vm_cjs_new_module(MalVm *vm, MalValue filename, MalValue dirname, MalValue parent, bool main);
+/**
+ * Adds a module to `parent.children`, or takes it out while the exception of its code is
+ * pending. A `cached` one may be there already. Both skip a parent that is no object.
+ */
+bool mal_vm_cjs_add_child(MalVm *vm, MalValue parent, MalValue child, bool cached);
+void mal_vm_cjs_remove_child(MalVm *vm, MalValue parent, MalValue child);
 
 /**
  * The `this` a callee sees after sloppy-mode substitution (undefined/null this in

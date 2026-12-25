@@ -2919,6 +2919,7 @@ static void mal_gc_scan_roots(MalVm *vm) {
         mal_gc_shade_in(&g_gc_thread, &vm->async_context->header);
     }
 #if MAL_REALMS
+    mal_gc_mark_value(vm->module_loader_state);
     // Every realm's globals and intrinsics are roots. The VM aliases point into the
     // current realm, which this loop already covers.
     for (MalRealm *realm = vm->realms; realm != nullptr; realm = realm->next) {

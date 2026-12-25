@@ -1,7 +1,7 @@
 #include "pack_installers.h"
 #include "portable_executor.h"
 #include "portable_ops.h"
-#include "runtime_plan_cache.h"
+#include "runtime_compiler.h"
 
 #include "array_object.h"
 #include "ascii.h"
@@ -38,7 +38,7 @@ static const uint8_t component_image[] = {
 static const char *const installer_names[] = MAL_RUNNER_INSTALLER_NAMES;
 
 /* The global binding through which the component's entry hands back its compile function. */
-static const byte compiler_binding[] = "__malRuntimeCompiler";
+static const char compiler_binding[] = "__malRuntimeCompiler";
 
 /* The image is immutable and its plan holds no VM state, so every isolate binds the same one. */
 static MalPortablePlan *component_plan;
@@ -86,9 +86,11 @@ installed:
     free(done);
     vm->web_groups_published = published;
     if (vm->completion.kind == MAL_COMPLETION_THROW) return;
-    mal_vm_set_property(vm, mal_realm_global(vm->current_realm),
-        mal_intrinsic_string_key(vm, compiler_binding), MAL_VALUE_UNDEFINED,
-        mal_realm_global(vm->current_realm));
+    MalValue global = mal_realm_global(vm->current_realm);
+    mal_vm_set_property(
+        vm, global, mal_intrinsic_string_key(vm, compiler_binding), MAL_VALUE_UNDEFINED, global);
+    mal_vm_set_property(vm, global, mal_intrinsic_string_key(vm, MAL_POC_MODULE_LOADER_BINDING),
+        mal_poc_module_host(vm), global);
 }
 
 static bool fail(MalVm *vm, const char *message) {
@@ -116,11 +118,10 @@ static bool compiler_failed(MalVm *vm, const char *message) {
     return false;
 }
 
-/* The compile function of the isolate's compiler realm, or undefined until its component ran. */
-static MalValue compile_function(MalVm *vm) {
+static MalValue component_function(MalVm *vm, const char *binding) {
     MalPropertyLookup found = mal_object_get_own(
         mal_value_to_object(mal_realm_global(vm->runtime_compiler_realm)),
-        mal_intrinsic_string_key(vm, compiler_binding));
+        mal_intrinsic_string_key(vm, binding));
     return found.present ? found.desc.value : MAL_VALUE_UNDEFINED;
 }
 
@@ -166,6 +167,30 @@ static const struct {
     [MAL_DYNAMIC_FUNCTION_ASYNC_GENERATOR] = {MAL_INTRINSIC_ASYNC_GENERATOR_FUNCTION_PROTOTYPE, "async function*"},
 };
 
+bool mal_poc_call_compiler(
+    MalVm *vm, const char *binding, const MalValue *args, i32 count, MalValue *result) {
+    if (mal_gc_poll_termination(vm)) return false;
+    i32 interval = mal_eval_compiler_stress_interval();
+    i32 previous = interval != 0 ? mal_gc_swap_stress_interval(interval) : 0;
+    // The compile function is undefined until the component ran.
+    bool started = (vm->runtime_compiler_realm != nullptr &&
+        !mal_value_is_undefined(component_function(vm, compiler_binding))) || start_compiler(vm);
+    MalCompletion completion = vm->completion;
+    if (started) {
+        MalRealm *caller = vm->current_realm;
+        mal_realm_switch(vm, vm->runtime_compiler_realm);
+        completion = mal_vm_call_value(
+            vm, component_function(vm, binding), MAL_VALUE_UNDEFINED, args, count);
+        mal_realm_switch(vm, caller);
+    }
+    if (previous != 0) mal_gc_swap_stress_interval(previous);
+    if (!started) return false;
+    if (mal_gc_poll_termination(vm)) return false;
+    if (completion.kind != MAL_COMPLETION_NORMAL) return compiler_failed(vm, "the runtime compiler failed");
+    *result = completion.value;
+    return true;
+}
+
 /*
  * Compiles a request with the isolate's compiler and loads the plan of its code,
  * charged to this isolate. The compiler runs no code of the caller, so a failure
@@ -173,13 +198,10 @@ static const struct {
  * the private one.
  */
 static MalPortablePlan *compile_in_realm(MalVm *vm, const MalRuntimeRequest *request, bool *syntax_error) {
-    if ((vm->runtime_compiler_realm == nullptr || mal_value_is_undefined(compile_function(vm))) &&
-        !start_compiler(vm)) return nullptr;
-    MalRealm *caller = vm->current_realm;
     bool function = request->goal == MAL_RUNTIME_GOAL_FUNCTION;
+    bool commonjs = request->goal == MAL_RUNTIME_GOAL_COMMONJS;
     // The arguments of the component's compile function, in its order.
     MalValue roots[] = {
-        compile_function(vm),
         request->text,
         MAL_RUNNER_MUTABLE_PRIMORDIALS ? MAL_VALUE_TRUE : MAL_VALUE_FALSE,
         MAL_RUNNER_REALMS ? MAL_VALUE_TRUE : MAL_VALUE_FALSE,
@@ -192,21 +214,20 @@ static MalPortablePlan *compile_in_realm(MalVm *vm, const MalRuntimeRequest *req
         mal_value_new_boolean(request->shadowed_primordials),
         MAL_VALUE_UNDEFINED,
     };
-    enum { ARGUMENTS = 9, RESULT };
+    enum { RESULT = 9 };
     MalRootSpan span;
     mal_gc_root(&span, roots, countof(roots));
-    mal_realm_switch(vm, vm->runtime_compiler_realm);
-    MalCompletion result = mal_vm_call_value(vm, roots[0], MAL_VALUE_UNDEFINED, roots + 1, ARGUMENTS);
-    mal_realm_switch(vm, caller);
     MalPortablePlan *plan = nullptr;
-    if (mal_gc_poll_termination(vm)) goto done;
-    if (result.kind != MAL_COMPLETION_NORMAL) {
-        compiler_failed(vm, "the runtime compiler failed");
-        goto done;
+    if (commonjs) {
+        roots[1] = roots[0];
+        roots[0] = mal_value_from_string(mal_intrinsic_ascii(vm, "compileCommonJS"));
+        roots[2] = request->parameters;
     }
-    roots[RESULT] = result.value;
-    if (mal_value_is_array_object(result.value)) {
-        MalArrayObject *pair = mal_value_to_array_object(result.value);
+    if (!mal_poc_call_compiler(vm, commonjs ? MAL_POC_MODULE_LOADER_BINDING : compiler_binding,
+            roots, commonjs ? 3 : RESULT, &roots[RESULT]) ||
+        (commonjs && mal_poc_throw_load_failure(vm, roots[RESULT]))) goto done;
+    if (mal_value_is_array_object(roots[RESULT])) {
+        MalArrayObject *pair = mal_value_to_array_object(roots[RESULT]);
         MalValue name;
         MalValue detail;
         if (!mal_array_object_dense_get(pair, 0, &name) || !mal_value_is_string(name) ||
@@ -221,8 +242,8 @@ static MalPortablePlan *compile_in_realm(MalVm *vm, const MalRuntimeRequest *req
         goto done;
     }
     MalTypedArraySpan bytes;
-    if (!mal_value_is_typed_array_object(result.value) ||
-        !mal_typed_array_object_fixed_span(mal_value_to_typed_array_object(result.value), &bytes)) {
+    if (!mal_value_is_typed_array_object(roots[RESULT]) ||
+        !mal_typed_array_object_fixed_span(mal_value_to_typed_array_object(roots[RESULT]), &bytes)) {
         fail(vm, "the runtime compiler returned no image");
     } else {
         const char *error = mal_portable_plan_load(bytes.data, bytes.length, vm, &plan);
@@ -256,15 +277,12 @@ static void trim_plans(MalVm *vm) {
  * the compiler returned, so a request the code it runs makes again finds it instead of
  * waiting on it.
  */
-static MalPortablePlan *compile_code(MalVm *vm, const MalRuntimeRequest *request, bool *syntax_error) {
+MalPortablePlan *mal_poc_compile(MalVm *vm, const MalRuntimeRequest *request, bool *syntax_error) {
     if (mal_gc_poll_termination(vm)) return nullptr;
     MalRuntimePlanCache *cache = plan_cache(vm);
     MalPortablePlan *plan = cache != nullptr ? mal_runtime_plan_cache_find(cache, request) : nullptr;
     if (plan != nullptr) return plan;
-    i32 interval = mal_eval_compiler_stress_interval();
-    i32 previous = interval != 0 ? mal_gc_swap_stress_interval(interval) : 0;
     plan = compile_in_realm(vm, request, syntax_error);
-    if (previous != 0) mal_gc_swap_stress_interval(previous);
     if (cache != nullptr) mal_runtime_plan_cache_compiled(cache, request, plan);
     return plan;
 }
@@ -332,7 +350,7 @@ static MalValue run_source(MalVm *vm, MalRuntimeGoal goal, MalValue text, MalVal
         .shadowed_primordials = may_shadow_primordials(goal, target),
     };
     MalPortablePlan *plan = vm->completion.kind == MAL_COMPLETION_THROW ? nullptr
-        : compile_code(vm, &request, syntax_error);
+        : mal_poc_compile(vm, &request, syntax_error);
     MalValue result = MAL_VALUE_UNDEFINED;
     if (plan != nullptr) {
         MalRealm *caller = vm->current_realm;
@@ -387,7 +405,7 @@ static bool check_script(MalVm *vm, MalValue source) {
         .parameters = MAL_VALUE_UNDEFINED, .layout = MAL_VALUE_UNDEFINED,
         .shadowed_primordials = may_shadow_primordials(MAL_RUNTIME_GOAL_SCRIPT, vm->current_realm),
     };
-    MalPortablePlan *plan = compile_code(vm, &request, nullptr);
+    MalPortablePlan *plan = mal_poc_compile(vm, &request, nullptr);
     if (plan != nullptr) mal_portable_plan_release(plan);
     mal_gc_unroot(&span);
     return plan != nullptr;
@@ -483,7 +501,7 @@ static MalValue create_dynamic_function(MalVm *vm, const MalValue *args, i32 cou
         .parameters = roots[PARAMETERS], .layout = MAL_VALUE_UNDEFINED,
         .shadowed_primordials = may_shadow_primordials(MAL_RUNTIME_GOAL_FUNCTION, vm->current_realm),
     };
-    MalPortablePlan *plan = compile_code(vm, &request, nullptr);
+    MalPortablePlan *plan = mal_poc_compile(vm, &request, nullptr);
     if (plan == nullptr) goto done;
     MalObject *prototype;
     if (!mal_vm_get_prototype_from_constructor(
@@ -536,6 +554,7 @@ static void install_eval(
     vm->runtime_source = &runtime_source;
     mal_poc_install_direct_eval(vm, perform_eval);
     mal_poc_install_prepared_builtins(vm, &mal_poc_prepared_builtins);
+    mal_poc_install_module_loader(vm);
 }
 
 static const MalHostInstaller installers[] = {install_eval};

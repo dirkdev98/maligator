@@ -5215,29 +5215,10 @@
 									</thead>
 									<tbody>
 										<tr>
-											<td><code class="api-name">better-sqlite3</code></td>
-											<td>The package needs a native addon to open a database.</td>
-										</tr>
-										<tr>
-											<td><code class="api-name">lint-plugins</code></td>
-											<td>
-												ESLint imports the workspace's configuration from disk at run
-												time.
-											</td>
-										</tr>
-										<tr>
 											<td><code class="api-name">luxon</code></td>
 											<td>
 												The runtime fails to produce the Amsterdam time and Dutch date.
 											</td>
-										</tr>
-										<tr>
-											<td><code class="api-name">release-cli</code></td>
-											<td>The program imports its plugins from disk at run time.</td>
-										</tr>
-										<tr>
-											<td><code class="api-name">sharp</code></td>
-											<td>The package loads a native addon to process images.</td>
 										</tr>
 										<tr>
 											<td><code class="api-name">undici</code></td>
@@ -5254,7 +5235,8 @@
 							<h3>Full Node.js built-ins claimed</h3>
 							<p>
 								None. Even the broadest modules above expose a deliberate subset. Native
-								addons using N-API are outside this compatibility layer.
+								addons using N-API are outside this compatibility layer: requiring one
+								throws <code>ERR_DLOPEN_FAILED</code>.
 							</p>
 						</div>
 						<strong>0</strong>

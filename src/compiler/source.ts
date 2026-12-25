@@ -85,6 +85,7 @@ import {
 import type { NodeSurfacePlatform } from "./node-host.ts";
 import { optimize } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
+import { joinPath } from "./posix-path.ts";
 import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
 import {
@@ -152,6 +153,12 @@ export interface AnalyzeOptions {
 	 */
 	readonly runtimeScript?: true;
 	readonly dynamicFunction?: true;
+	/**
+	 * A module or CommonJS file read from the disk while the program runs. It names what
+	 * it requests as the source spells it, since its loader decides which module that is,
+	 * and reads imports through the namespaces the loader puts in cells of its body.
+	 */
+	readonly loaded?: true;
 	/**
 	 * Family summaries of an earlier revision of the module. A declaration whose
 	 * identity matches one of theirs takes its summaries from there, and its body is
@@ -336,6 +343,8 @@ export type ModuleShape = Omit<ModuleOutline, "families">;
 
 export interface AnalyzedModule {
 	readonly outline: ModuleOutline;
+	/** Of a module read at run time: the body's cell for the namespace of each request. */
+	readonly requestCells?: ReadonlyMap<string, number>;
 	readonly text: string;
 	/**
 	 * The optimized SSA of a family, before facts specialize it. A declaration whose
@@ -387,6 +396,20 @@ type ModuleBinding =
 
 type ModuleCell = Extract<ModuleBinding, { kind: "state" }>;
 
+/** How the loader of a module read at run time links it; see `AnalyzeOptions.loaded`. */
+interface LoadedLinks {
+	/** The body's cell with the namespace of each requested module, by `requestKey`. */
+	readonly namespaces: Map<string, number>;
+	readonly instantiates: () => boolean;
+	/** What holds each export the module defines itself, in the order of its outline. */
+	readonly exports: Array<{ readonly family: string; readonly slot?: number }>;
+}
+
+/** Names a request apart from an `import defer` of the same module. */
+export function requestKey(specifier: string, deferred: boolean): string {
+	return deferred ? `\0defer:${specifier}` : specifier;
+}
+
 interface ModuleContext {
 	readonly id: string;
 	readonly ffiLibrary: string | undefined;
@@ -396,6 +419,7 @@ interface ModuleContext {
 	readonly script: boolean;
 	readonly evalCode: boolean;
 	readonly runtimeScript: boolean;
+	readonly loaded: LoadedLinks | undefined;
 	readonly dynamicFunction: ESTree.FunctionExpression | undefined;
 	readonly evalSites: WeakSet<ESTree.CallExpression> | undefined;
 	readonly containsEval: WeakSet<ESTree.Node> | undefined;
@@ -700,7 +724,12 @@ export function analyzeModule(
 	const evalCode = options.evalCode !== undefined;
 	const runtimeScript = options.runtimeScript === true;
 	// Its text is all it brings: imports and built-in modules are found when it runs.
-	const runtimeSource = runtimeScript || evalCode;
+	const loaded: LoadedLinks | undefined = options.loaded && {
+		namespaces: new Map(),
+		instantiates: () => hoistedFunctions.length > 0,
+		exports: [],
+	};
+	const runtimeSource = runtimeScript || evalCode || loaded !== undefined;
 	const evalLayout = options.evalCode === true ? undefined : options.evalCode;
 	if (evalCode && !options.script) throw new Error(`${id}: eval code is a Script`);
 	const evalBindings = evalLayout && new Map<string, EvalScopeBinding>();
@@ -711,7 +740,7 @@ export function analyzeModule(
 	const { aliases } = options;
 	let text =
 		options.erasedSource ??
-		(!runtimeSource && isTypeScript(id) ? stripTypes(id, input) : input);
+		(!runtimeScript && !evalCode && isTypeScript(id) ? stripTypes(id, input) : input);
 	const json = options.commonJS !== undefined && id.endsWith(".json");
 	const diagnostics: Array<Diagnostic> = [];
 	const reject = (node: ESTree._Node, message: string, earlyError?: EarlyError): void => {
@@ -824,7 +853,7 @@ export function analyzeModule(
 	const scope = new Map<string, ModuleBinding>();
 	const imports: Array<ImportRecord> = [];
 	const hostInitializers = new Set<string>();
-	for (const source of commonJS?.requires ?? []) {
+	for (const source of loaded ? [] : (commonJS?.requires ?? [])) {
 		const request = String(source.value);
 		if (canonicalHostSpecifier(request) === "node:worker_threads")
 			hostInitializers.add("node:worker_threads");
@@ -836,7 +865,7 @@ export function analyzeModule(
 			require: request,
 		});
 	}
-	for (const source of commonJS?.resolves ?? []) {
+	for (const source of loaded ? [] : (commonJS?.resolves ?? [])) {
 		imports.push({
 			specifier: source.value,
 			line: source.loc?.start.line ?? 0,
@@ -853,7 +882,7 @@ export function analyzeModule(
 	const exportedLocals = new Map<string, string>();
 	const exports: Array<ModuleOutline["exports"][number]> = [];
 	let moduleCells = 0;
-	for (const name of commonJS?.exports ?? []) {
+	for (const name of loaded ? [] : (commonJS?.exports ?? [])) {
 		exports.push({
 			name,
 			interface: {
@@ -1135,7 +1164,7 @@ export function analyzeModule(
 							return filePath(node.arguments[0]);
 						case "dirname": {
 							const file = filePath(node.arguments[0]);
-							return file === undefined ? undefined : joinedPath(file, "..");
+							return file === undefined ? undefined : joinPath(file, "..");
 						}
 						case "join":
 						case "resolve": {
@@ -1152,7 +1181,7 @@ export function analyzeModule(
 								if (name?.type !== "Literal" || typeof name.value !== "string") return;
 								names.push(name.value);
 							}
-							return joinedPath(base, ...names);
+							return joinPath(base, ...names);
 						}
 					}
 			}
@@ -1166,7 +1195,7 @@ export function analyzeModule(
 						: undefined;
 			if (typeof text !== "string" || !text.startsWith("/")) return;
 			const base = filePath(directory);
-			return base === undefined ? undefined : joinedPath(base, text);
+			return base === undefined ? undefined : joinPath(base, text);
 		};
 		const hostBinding = (node: ESTree.Node, specifier: string, name: string): boolean => {
 			if (unshadowed(node)) {
@@ -1285,7 +1314,7 @@ export function analyzeModule(
 	// Forward references stay in the body so evaluation observes their TDZ.
 	const candidates: Array<ConstantDeclarator> = [];
 	// Another script can read a script's constants before they are initialized.
-	for (const statement of script ? [] : statements) {
+	for (const statement of script || loaded ? [] : statements) {
 		const declaration = declarationOf(statement);
 		if (declaration?.type !== "VariableDeclaration" || declaration.kind !== "const")
 			continue;
@@ -1517,6 +1546,7 @@ export function analyzeModule(
 		switch (binding?.kind) {
 			case "function":
 				entry = { kind: "function", symbol: familySymbol(id, role, binding.family) };
+				loaded?.exports.push({ family: binding.family });
 				break;
 			case "constant":
 				entry = { kind: "constant", definitions, local };
@@ -1536,6 +1566,10 @@ export function analyzeModule(
 				entry = binding;
 				break;
 			case "state":
+				loaded?.exports.push({
+					family: MODULE_BODY,
+					slot: binding.hoisted ? ~binding.slot : binding.slot,
+				});
 				entry = {
 					kind: "state",
 					symbol: familySymbol(id, role, MODULE_BODY),
@@ -1584,7 +1618,8 @@ export function analyzeModule(
 	// a complete lowering lists their families: the entry body first, then functions.
 	const units: Array<LoweringUnit> = [];
 	if (
-		role !== "dependency" ||
+		// The loader of a CommonJS file runs its wrapper itself.
+		(role !== "dependency" && !(loaded && commonJS)) ||
 		body.length > 0 ||
 		moduleCells > 0 ||
 		hostInitializers.size > 0 ||
@@ -1612,7 +1647,7 @@ export function analyzeModule(
 						null,
 					).lowerModuleBody(
 						body,
-						commonJS?.exports,
+						loaded ? undefined : commonJS?.exports,
 						topLevelAwait,
 						sourceBuiltin,
 						scriptDeclarations,
@@ -1642,7 +1677,7 @@ export function analyzeModule(
 		hostInitializers.has("node:worker_threads") ||
 		workerRequests.length > 0 ||
 		topLevelAwait;
-	const moduleEntry = !options.commonJS && options.script === undefined;
+	const moduleEntry = !options.commonJS && options.script === undefined && !loaded;
 	if (isEntryRole(role))
 		units.push(
 			loweringUnit(
@@ -1668,7 +1703,7 @@ export function analyzeModule(
 				[
 					initializesImports,
 					moduleEntry,
-					...(runtimeSource ? [evalCode, evalLayout ?? null] : []),
+					...(runtimeSource ? [evalCode, evalLayout ?? null, loaded !== undefined] : []),
 				],
 			),
 		);
@@ -1866,6 +1901,7 @@ export function analyzeModule(
 
 	return {
 		outline,
+		...(loaded ? { requestCells: loaded.namespaces } : {}),
 		text: input,
 		work,
 		family,
@@ -2037,6 +2073,7 @@ export function analyzeModule(
 				script,
 				evalCode,
 				runtimeScript,
+				loaded,
 				dynamicFunction,
 				evalSites: dynamicSites?.sites,
 				containsEval: dynamicSites?.contains,
@@ -2046,7 +2083,7 @@ export function analyzeModule(
 				strict,
 				text,
 				json,
-				entry: isEntryRole(role),
+				entry: isEntryRole(role) && !loaded,
 				templates,
 				meta,
 				scope,
@@ -2197,7 +2234,7 @@ export function analyzeModule(
 			});
 			return;
 		}
-		if (hostImportSlot(specifier, NODE_HOST_NAMESPACE) >= 0) {
+		if (!loaded && hostImportSlot(specifier, NODE_HOST_NAMESPACE) >= 0) {
 			if (deferred) {
 				reject(
 					statement,
@@ -2258,7 +2295,7 @@ export function analyzeModule(
 		specifier: string,
 		names: ReadonlyArray<string>,
 	): boolean {
-		if (hostImportSlot(specifier, NODE_HOST_NAMESPACE) < 0) return false;
+		if (loaded || hostImportSlot(specifier, NODE_HOST_NAMESPACE) < 0) return false;
 		hostInitializers.add(specifier);
 		for (const name of names)
 			if (hostImportForPlatform(specifier, name, options.nodeSurfacePlatform) < 0)
@@ -2382,6 +2419,7 @@ export function analyzeModule(
 		const relative = requested.startsWith("./") || requested.startsWith("../");
 		if (
 			dynamic ||
+			loaded ||
 			specifier.startsWith("\0data:") ||
 			sourceNodeModule(specifier) !== undefined ||
 			isPlatformSourceModule(specifier) ||
@@ -2397,7 +2435,9 @@ export function analyzeModule(
 				statement.source!,
 				specifier.startsWith("maligator:")
 					? `unknown Maligator module ${JSON.stringify(specifier)}; the modules are ${publicPlatformModuleIds().join(", ")}`
-					: `unsupported import specifier ${JSON.stringify(specifier)}`,
+					: specifier.endsWith(".node")
+						? addonImport(specifier)
+						: `unsupported import specifier ${JSON.stringify(specifier)}`,
 			);
 			return;
 		}
@@ -2408,6 +2448,7 @@ export function analyzeModule(
 				(record.phase === "defer") === deferred,
 		);
 		if (existing === -1) {
+			loaded?.namespaces.set(requestKey(specifier, deferred), moduleCells++);
 			imports.push({
 				specifier,
 				line: statement.source?.loc?.start.line ?? 0,
@@ -2820,7 +2861,8 @@ export function analyzeModule(
 		return {
 			name: ir.name,
 			...(importMeta ? { importMeta: true as const } : {}),
-			...(ir.name === COMMONJS_WRAPPER ? { requires: true as const } : {}),
+			// The loader of a file read at run time passes a `require` of its own.
+			...(ir.name === COMMONJS_WRAPPER && !loaded ? { requires: true as const } : {}),
 			...(createdRequires ? { createdRequires: true as const } : {}),
 			symbol: familySymbol(id, role, ir.name),
 			kind: ir.kind,
@@ -2914,7 +2956,7 @@ function codeInputs(
 
 /** Whether a module holds TypeScript, which Node decides by the file extension alone. */
 export function isTypeScript(id: string): boolean {
-	return id.endsWith(".ts") || id.endsWith(".mts");
+	return /\.[cm]?ts$/.test(id);
 }
 
 /** The parameters of Node's CommonJS wrapper, which a top-level lexical declaration cannot repeat. */
@@ -3864,17 +3906,6 @@ function declarationOf(
 }
 
 const encoder = new TextEncoder();
-
-/** `path.posix.join`, which the compiler inside a program would have to link. */
-function joinedPath(...paths: ReadonlyArray<string>): string {
-	const names: Array<string> = [];
-	for (const name of paths.join("/").split("/")) {
-		if (name === "" || name === ".") continue;
-		if (name === ".." && names.length > 0 && names.at(-1) !== "..") names.pop();
-		else names.push(name);
-	}
-	return names.join("/") || ".";
-}
 
 function walkSyntax(
 	node: unknown,
@@ -5106,11 +5137,52 @@ class FamilyLowering {
 	}
 
 	/**
+	 * What the loader of a module read at run time links and evaluates: the wrapper of a
+	 * CommonJS file. Of an ES module, an array of its body, its instantiation if it has
+	 * one, and a value with a cell slot for each export it defines itself, in order.
+	 */
+	#returnLoaded({ exports, instantiates }: LoadedLinks): void {
+		const builder = this.builder;
+		const family = (name: string) =>
+			builder.emit(
+				Op.FunctionValue,
+				NO_SOURCE,
+				builder.callee({ kind: "local", family: name }),
+			);
+		const values: Array<number> = [];
+		if (this.#context.scope.has(COMMONJS_WRAPPER)) {
+			builder.emit(Op.Return, NO_SOURCE, family(COMMONJS_WRAPPER));
+			return;
+		}
+		values.push(
+			family(MODULE_BODY),
+			instantiates() ? family(MODULE_INSTANTIATE) : builder.emit(Op.Undefined, NO_SOURCE),
+		);
+		for (const { family: name, slot } of exports)
+			values.push(
+				family(name),
+				slot === undefined
+					? builder.emit(Op.Undefined, NO_SOURCE)
+					: builder.number(slot, NO_SOURCE),
+			);
+		builder.emit(
+			Op.Return,
+			NO_SOURCE,
+			builder.emit(Op.Array, NO_SOURCE, 0, builder.operandList(values), values.length),
+		);
+	}
+
+	/**
 	 * The entry launcher: it evaluates the entry body, after the module initialization
 	 * linking puts ahead of it. Eval code's launcher returns the body's completion value.
 	 */
 	lowerLauncher(): void {
 		const builder = this.builder;
+		if (this.#context.loaded) {
+			this.#returnLoaded(this.#context.loaded);
+			this.#finish(false);
+			return;
+		}
 		const values = this.#context.evalBindings
 			? [builder.emit(Op.Param, NO_SOURCE, 0)]
 			: [];
@@ -7610,7 +7682,10 @@ class FamilyLowering {
 					node.source.type === "Literal" && typeof node.source.value === "string"
 						? node.source.value
 						: undefined;
-				const dynamic = this.#context.evalCode || this.#context.runtimeScript;
+				const dynamic =
+					this.#context.evalCode ||
+					this.#context.runtimeScript ||
+					this.#context.loaded !== undefined;
 				if (dynamic || node.options || node.phase || literal?.endsWith(".json"))
 					return this.#runtime("importModuleRequest", position, [
 						this.#expression(node.source),
@@ -8579,6 +8654,23 @@ class FamilyLowering {
 		position: number,
 	): number {
 		const builder = this.builder;
+		const { loaded } = this.#context;
+		if (loaded !== undefined) {
+			const deferred = binding.kind === "namespace" && binding.deferred === true;
+			const slot = loaded.namespaces.get(requestKey(binding.specifier, deferred))!;
+			const namespace = this.#readCell(
+				{ kind: "state", slot, hoisted: true, mutable: false },
+				position,
+			);
+			return binding.kind === "namespace"
+				? namespace
+				: builder.emit(
+						Op.GetNamed,
+						position,
+						namespace,
+						builder.propertyName(binding.imported),
+					);
+		}
 		return builder.emit(
 			Op.ConstantRead,
 			position,
@@ -10771,6 +10863,11 @@ export function moduleFile(id: string): string {
 	// The pathname setter leaves these alone, though a file name may hold them.
 	url.pathname = `/${id.slice(climb.length).replace(/[%\\\n\r\t]/g, (character) => encodeURIComponent(character))}`;
 	return climb + url.pathname.slice(1);
+}
+
+/** Why a program cannot import the native addon `name`. */
+export function addonImport(name: string): string {
+	return `cannot import the native addon ${JSON.stringify(name)}: a compiled program has no Node-API. Call native code through maligator:ffi instead.`;
 }
 
 /**

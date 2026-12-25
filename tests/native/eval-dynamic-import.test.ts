@@ -176,13 +176,15 @@ const KEY_ENTRIES = {
 };
 
 /** Keys whose outcome Node shares: source builtins and a missing package. */
-const NODE_KEYS = ["node:test", "node:http2", "maligator-eval-missing-key"];
+const NODE_KEYS = [
+	"node:test",
+	"node:http2",
+	"node:missing-example",
+	"maligator-eval-missing-key",
+];
 
-/**
- * Keys that ordinary and runtime code both find missing, where Node reports an unknown
- * builtin or refuses the scheme.
- */
-const UNREACHABLE_KEYS = ["node:missing-example", "maligator:internal/http2"];
+/** What ordinary and runtime code both find missing, where Node refuses the scheme. */
+const UNREACHABLE_KEYS = ["maligator:internal/http2"];
 
 const caseLine = (output: string, name: string) =>
 	output.split("\n").find((line) => line.startsWith(`${name}\t`));
