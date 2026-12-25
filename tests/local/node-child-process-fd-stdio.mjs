@@ -133,6 +133,23 @@ const pastStandardStreams = {
 		console.log(await text(createConnection(server.address().port, "127.0.0.1")));
 		server.close();
 	},
+	async captured() {
+		const run = (command, options) => {
+			const { output, status, error } = spawnSync("/bin/sh", ["-c", command], options);
+			console.log(output, status, error?.code);
+		};
+		const stdio = ["pipe", "pipe", "ignore", "pipe", "ignore", "pipe"];
+		run("cat >&3; echo five >&5", { input: "asked", stdio });
+		run("echo three >&3", { encoding: "utf8", stdio });
+		// More than a pipe holds, on two descriptors at once.
+		run("head -c 300000 /dev/zero >&3; head -c 300000 /dev/zero | wc -c", {
+			stdio: ["ignore", "pipe", "ignore", "pipe"],
+		});
+		run("echo 123456789 >&3; sleep 5", {
+			maxBuffer: 4,
+			stdio: ["ignore", "pipe", "ignore", "pipe"],
+		});
+	},
 	async refused() {
 		for (const stdio of [
 			["ignore", "ignore", "ignore", {}],

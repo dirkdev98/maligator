@@ -8,7 +8,7 @@
  * A thin, engine-neutral POSIX wrapper the `node:child_process` runtime layer
  * sits on: it knows only C strings, fds, and byte buffers — no MalValue, no GC,
  * no JS. It launches an executable with posix_spawn (never a shell), wires up its
- * descriptors per the requested modes, drains stdout/stderr and feeds
+ * descriptors per the requested modes, drains the child's output and feeds
  * stdin concurrently (so a child that fills one pipe while the parent blocks on
  * another never deadlocks), and reports how the child terminated. The program starts
  * with every signal at its default and an empty mask, whatever the spawning thread
@@ -43,8 +43,15 @@ typedef struct MalProcRequest {
     bool detached;       /* lead a new session, so the child outlives the parent's terminal */
     i64 timeout_ms;      /* mal_proc_run kills the child after this long; <= 0 waits forever */
     int kill_signal;     /* signal for timeout and max_buffer kills; 0 selects SIGTERM */
-    usize max_buffer;    /* mal_proc_run kills once stdout+stderr exceed this; 0 is unlimited */
+    usize max_buffer;    /* mal_proc_run kills once all output exceeds this; 0 is unlimited */
 } MalProcRequest;
+
+/* What the child wrote to one of its descriptors: heap-owned, NUL-terminated, null when nothing. */
+typedef struct MalProcCapture {
+    byte *data;
+    usize len;
+    usize cap;
+} MalProcCapture;
 
 /* How the child terminated plus any captured output. */
 typedef struct MalProcResult {
@@ -56,10 +63,8 @@ typedef struct MalProcResult {
     bool signaled;    /* child terminated by an uncaught signal */
     int term_signal;  /* signal number (valid when `signaled`) */
 
-    byte *stdout_data; /* heap-owned captured stdout, NUL-terminated; NULL unless PIPE */
-    usize stdout_len;
-    byte *stderr_data; /* heap-owned captured stderr, NUL-terminated; NULL unless PIPE */
-    usize stderr_len;
+    MalProcCapture *captures; /* indexed by the child's descriptor; null unless launched */
+    int capture_count;
 
     int io_errno; /* errno of a parent-side I/O / wait failure (0 when none) */
 

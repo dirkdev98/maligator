@@ -434,43 +434,34 @@ bool mal_proc_kill(const MalProcChild *child, int signal) {
 }
 
 /* ---------------------------------------------------------------------------
- * Parent side: concurrent stdin feed + stdout/stderr drain, then reap.
+ * Parent side: concurrent stdin feed + output drain, then reap.
  * --------------------------------------------------------------------------- */
 
-static bool mal_proc_buf_append(byte **data, usize *len, usize *cap, const byte *src, usize n) {
-    if (n > SIZE_MAX - *len - 1) {
-        return false;
+static bool mal_proc_capture(MalProcCapture *capture, const byte *src, usize n) {
+    if (n > SIZE_MAX - capture->len - 1) return false;
+    usize needed = capture->len + n + 1;
+    if (needed > capture->cap) {
+        usize cap = capture->cap != 0 ? capture->cap : 256;
+        while (needed > cap) cap = cap > SIZE_MAX / 2 ? needed : cap * 2;
+        byte *grown = realloc(capture->data, cap);
+        if (grown == NULL) return false;
+        capture->data = grown;
+        capture->cap = cap;
     }
-    if (*len + n + 1 > *cap) {
-        usize ncap = *cap != 0 ? *cap : 256;
-        while (*len + n + 1 > ncap) {
-            if (ncap > SIZE_MAX / 2) {
-                ncap = *len + n + 1;
-                break;
-            }
-            ncap *= 2;
-        }
-        byte *grown = realloc(*data, ncap);
-        if (grown == NULL) {
-            return false;
-        }
-        *data = grown;
-        *cap = ncap;
-    }
-    memcpy(*data + *len, src, n);
-    *len += n;
-    (*data)[*len] = '\0';
+    memcpy(capture->data + capture->len, src, n);
+    capture->len += n;
+    capture->data[capture->len] = '\0';
     return true;
 }
 
 /* Drain `fd` until EAGAIN or EOF. Returns `fd` while it stays open, -1 once it is
  * closed (EOF or error); a real read error is reported through *io_errno. */
-static int mal_proc_read_into(int fd, byte **data, usize *len, usize *cap, int *io_errno) {
+static int mal_proc_read_into(int fd, MalProcCapture *capture, int *io_errno) {
     for (;;) {
         byte tmp[4096];
         ssize_t r = read(fd, tmp, sizeof(tmp));
         if (r > 0) {
-            if (!mal_proc_buf_append(data, len, cap, tmp, (usize) r)) {
+            if (!mal_proc_capture(capture, tmp, (usize) r)) {
                 *io_errno = ENOMEM;
                 close(fd);
                 return -1;
@@ -589,63 +580,46 @@ static i64 mal_proc_now_ms(void) {
 }
 
 /* Run the parent I/O loop until the child's pipes are drained, or until it is
- * killed for exceeding `timeout_ms` or `max_buffer`. */
-static void mal_proc_pump(
-    const MalProcRequest *req, pid_t pid, int in_fd, int out_fd, int err_fd, MalProcResult *out
-) {
+ * killed for exceeding `timeout_ms` or `max_buffer`. `ends` has the parent's end of each of
+ * the child's descriptors, or a negative `fd`, which poll() skips; all are closed. */
+static void mal_proc_pump(const MalProcRequest *req, pid_t pid, struct pollfd *ends, MalProcResult *out) {
     i64 deadline = req->timeout_ms > 0 ? mal_proc_now_ms() + req->timeout_ms : 0;
     int kill_signal = req->kill_signal != 0 ? req->kill_signal : SIGTERM;
-    if (in_fd >= 0 && (req->input == NULL || req->input_len == 0)) {
-        close(in_fd); /* nothing to send: hand the child immediate EOF on stdin */
-        in_fd = -1;
+    int count = req->stdio_count;
+    if (ends[0].fd >= 0 && (req->input == NULL || req->input_len == 0)) {
+        close(ends[0].fd); /* nothing to send: hand the child immediate EOF on stdin */
+        ends[0].fd = -1;
     }
     MalProcSigpipeGuard sigpipe = {0};
     bool broken_pipe = false;
-    if (in_fd >= 0 && !mal_proc_sigpipe_begin(in_fd, &sigpipe)) {
+    if (ends[0].fd >= 0 && !mal_proc_sigpipe_begin(ends[0].fd, &sigpipe)) {
         out->io_errno = errno;
         goto close_fds;
     }
-    int fds[] = {in_fd, out_fd, err_fd};
-    for (usize i = 0; i < sizeof(fds) / sizeof(fds[0]); i++) {
-        if (fds[i] >= 0 && mal_proc_set_nonblock(fds[i]) != 0) {
+    int undrained = 0;
+    for (int i = 0; i < count; i++) {
+        if (ends[i].fd < 0) continue;
+        if (mal_proc_set_nonblock(ends[i].fd) != 0) {
             out->io_errno = errno;
             goto close_fds;
         }
+        ends[i].events = i == 0 ? POLLOUT : POLLIN;
+        undrained++;
     }
 
-    usize out_cap = 0;
-    usize err_cap = 0;
     usize in_off = 0;
+    usize captured = 0;
 
     // A killed child's pipes are abandoned rather than drained, as libuv does:
     // grandchildren may hold them open indefinitely.
     bool killed = false;
-    while (!killed && (in_fd >= 0 || out_fd >= 0 || err_fd >= 0)) {
-        struct pollfd pfds[3];
-        int which[3];
-        nfds_t n = 0;
-        if (in_fd >= 0) {
-            pfds[n] = (struct pollfd) {.fd = in_fd, .events = POLLOUT};
-            which[n] = 0;
-            n++;
-        }
-        if (out_fd >= 0) {
-            pfds[n] = (struct pollfd) {.fd = out_fd, .events = POLLIN};
-            which[n] = 1;
-            n++;
-        }
-        if (err_fd >= 0) {
-            pfds[n] = (struct pollfd) {.fd = err_fd, .events = POLLIN};
-            which[n] = 2;
-            n++;
-        }
-
+    while (!killed && undrained > 0) {
         int wait_ms = -1;
         if (deadline != 0) {
             i64 remaining = deadline - mal_proc_now_ms();
             wait_ms = remaining <= 0 ? 0 : remaining > INT_MAX ? INT_MAX : (int) remaining;
         }
-        int r = poll(pfds, n, wait_ms);
+        int r = poll(ends, (nfds_t) count, wait_ms);
         if (r < 0) {
             if (errno == EINTR) {
                 continue;
@@ -660,25 +634,18 @@ static void mal_proc_pump(
             break;
         }
 
-        for (nfds_t i = 0; i < n; i++) {
-            if (pfds[i].revents == 0) {
-                continue;
+        for (int i = 0; i < count; i++) {
+            if (ends[i].fd < 0 || ends[i].revents == 0) continue;
+            if (i == 0) {
+                ends[i].fd = mal_proc_write_from(
+                    ends[i].fd, req->input, req->input_len, &in_off, &broken_pipe, &out->io_errno);
+            } else {
+                usize before = out->captures[i].len;
+                ends[i].fd = mal_proc_read_into(ends[i].fd, &out->captures[i], &out->io_errno);
+                captured += out->captures[i].len - before;
             }
-            switch (which[i]) {
-                case 0:
-                    in_fd = mal_proc_write_from(
-                        in_fd, req->input, req->input_len, &in_off, &broken_pipe, &out->io_errno);
-                    break;
-                case 1:
-                    out_fd = mal_proc_read_into(out_fd, &out->stdout_data, &out->stdout_len, &out_cap, &out->io_errno);
-                    break;
-                case 2:
-                    err_fd = mal_proc_read_into(err_fd, &out->stderr_data, &out->stderr_len, &err_cap, &out->io_errno);
-                    break;
-                default:
-                    break;
-            }
-            if (req->max_buffer != 0 && !killed && out->stdout_len + out->stderr_len > req->max_buffer) {
+            if (ends[i].fd < 0) undrained--;
+            if (req->max_buffer != 0 && !killed && captured > req->max_buffer) {
                 (void) kill(pid, kill_signal);
                 out->buffer_exceeded = true;
                 killed = true;
@@ -687,15 +654,7 @@ static void mal_proc_pump(
     }
 
 close_fds:
-    if (in_fd >= 0) {
-        close(in_fd);
-    }
-    if (out_fd >= 0) {
-        close(out_fd);
-    }
-    if (err_fd >= 0) {
-        close(err_fd);
-    }
+    for (int i = 0; i < count; i++) if (ends[i].fd >= 0) close(ends[i].fd);
     mal_proc_sigpipe_end(&sigpipe, broken_pipe);
 }
 
@@ -706,14 +665,18 @@ int mal_proc_run(const MalProcRequest *req, MalProcResult *out) {
         out->launch_errno = errno;
         return -1;
     }
-    int ends[3] = {-1, -1, -1};
-    for (int i = 0; i < 3; i++) {
-        if (req->stdio[i].mode != MAL_PROC_STDIO_PIPE) continue;
+    struct pollfd *ends = calloc((usize) req->stdio_count, sizeof *ends);
+    out->captures = calloc((usize) req->stdio_count, sizeof *out->captures);
+    out->capture_count = req->stdio_count;
+    if (ends == nullptr || out->captures == nullptr) out->io_errno = ENOMEM;
+    for (int i = 0; ends != nullptr && i < req->stdio_count; i++) {
+        ends[i].fd = -1;
+        if (req->stdio[i].mode != MAL_PROC_STDIO_PIPE || out->io_errno != 0) continue;
         int pipe[2] = {-1, -1};
         if (mal_proc_make_pipe(pipe, req->stdio_count) != 0) out->io_errno = errno;
-        // The child reads its standard input and writes the other two.
+        // The child reads its standard input and writes the others.
         sources[i] = pipe[i == 0 ? 0 : 1];
-        ends[i] = pipe[i == 0 ? 1 : 0];
+        ends[i].fd = pipe[i == 0 ? 1 : 0];
     }
     pid_t pid = 0;
     if (out->io_errno == 0) {
@@ -721,13 +684,14 @@ int mal_proc_run(const MalProcRequest *req, MalProcResult *out) {
     }
     mal_proc_close_sources(sources, req->stdio_count);
     if (out->io_errno != 0 || out->launch_errno != 0) {
-        for (int i = 0; i < 3; i++) if (ends[i] >= 0) close(ends[i]);
+        for (int i = 0; ends != nullptr && i < req->stdio_count; i++) if (ends[i].fd >= 0) close(ends[i].fd);
+        free(ends);
         return -1;
     }
 
     out->pid = (int) pid;
-    /* It closes every descriptor it gets. */
-    mal_proc_pump(req, pid, ends[0], ends[1], ends[2], out);
+    mal_proc_pump(req, pid, ends, out);
+    free(ends);
 
     int status = 0;
     pid_t w;
@@ -750,12 +714,10 @@ int mal_proc_run(const MalProcRequest *req, MalProcResult *out) {
 }
 
 void mal_proc_result_dispose(MalProcResult *out) {
-    free(out->stdout_data);
-    free(out->stderr_data);
-    out->stdout_data = NULL;
-    out->stderr_data = NULL;
-    out->stdout_len = 0;
-    out->stderr_len = 0;
+    for (int i = 0; out->captures != nullptr && i < out->capture_count; i++) free(out->captures[i].data);
+    free(out->captures);
+    out->captures = nullptr;
+    out->capture_count = 0;
 }
 
 const char *mal_proc_signal_name(int sig) {

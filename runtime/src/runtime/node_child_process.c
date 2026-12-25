@@ -288,14 +288,14 @@ static MalValue mal_ncp_failure_message(MalVm *vm, const char *cmd, const byte *
 
 /* One captured stream as Node presents it: a Buffer adopting the collected bytes,
  * a string in `encoding`, or null when the stream was not piped. */
-static MalValue mal_ncp_output(MalVm *vm, byte **data, usize len, bool captured, MalValue encoding) {
-    if (!captured) return mal_value_new_null();
+static MalValue mal_ncp_output(MalVm *vm, MalProcCapture *capture, MalValue encoding) {
     if (mal_value_is_undefined(encoding)) {
-        byte *bytes = *data;
-        *data = nullptr;
-        return mal_node_buffer_from_owned_bytes(vm, bytes, len);
+        byte *bytes = capture->data;
+        capture->data = nullptr;
+        return mal_node_buffer_from_owned_bytes(vm, bytes, capture->len);
     }
-    return mal_node_buffer_encode_bytes(vm, *data != nullptr ? *data : (const byte *) "", len, encoding, false);
+    return mal_node_buffer_encode_bytes(
+        vm, capture->data != nullptr ? capture->data : (const byte *) "", capture->len, encoding, false);
 }
 
 static char *mal_ncp_join_argv(char *const *argv) {
@@ -980,8 +980,6 @@ static MalValue mal_node_process_command(MalVm *vm, const MalValue *args, i32 ar
         goto cleanup;
     }
 
-    bool out_cap = stdio.streams[1].mode == MAL_PROC_STDIO_PIPE;
-    bool err_cap = stdio.streams[2].mode == MAL_PROC_STDIO_PIPE;
     bool exec_kind = kind != MAL_NCP_SPAWN_SYNC;
     int rc = mal_proc_run(&req, &res);
     int error = 0;
@@ -994,7 +992,8 @@ static MalValue mal_node_process_command(MalVm *vm, const MalValue *args, i32 ar
     } else if (rc != 0) {
         error = res.io_errno;
     }
-    if (inherit_stderr && res.stderr_len > 0) mal_ncp_write_stderr(res.stderr_data, res.stderr_len);
+    if (inherit_stderr && res.launched && res.captures[2].len > 0)
+        mal_ncp_write_stderr(res.captures[2].data, res.captures[2].len);
 
     // vals: error, status, signal, output, pid, stdout, stderr, result.
     MalValue vals[8];
@@ -1018,13 +1017,22 @@ static MalValue mal_node_process_command(MalVm *vm, const MalValue *args, i32 ar
     if (res.launched) {
         // The failure message decodes stderr before a Buffer adopts its bytes.
         if (failed_command != nullptr && mal_value_is_undefined(encoding)) {
-            vals[7] = mal_ncp_failure_message(vm, failed_command, res.stderr_data, res.stderr_len);
+            vals[7] = mal_ncp_failure_message(vm, failed_command, res.captures[2].data, res.captures[2].len);
             if (vm->completion.kind == MAL_COMPLETION_THROW) goto vals_done;
         }
-        vals[5] = mal_ncp_output(vm, &res.stdout_data, res.stdout_len, out_cap, encoding);
-        if (vm->completion.kind == MAL_COMPLETION_THROW) goto vals_done;
-        vals[6] = mal_ncp_output(vm, &res.stderr_data, res.stderr_len, err_cap, encoding);
-        if (vm->completion.kind == MAL_COMPLETION_THROW) goto vals_done;
+        vals[3] = mal_value_from_array_object(mal_array_object_new_from_values(&vm->heap,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), nullptr, 0));
+        for (int i = 0; i < res.capture_count; i++) {
+            bool captured = i > 0 && stdio.streams[i].mode == MAL_PROC_STDIO_PIPE;
+            MalValue output = captured ? mal_ncp_output(vm, &res.captures[i], encoding) : mal_value_new_null();
+            if (vm->completion.kind == MAL_COMPLETION_THROW) goto vals_done;
+            if (!mal_array_object_fresh_dense_append(mal_value_to_array_object(vals[3]), output)) {
+                mal_vm_throw_allocation_error(vm);
+                goto vals_done;
+            }
+            if (i == 1) vals[5] = output;
+            if (i == 2) vals[6] = output;
+        }
         if (failed_command != nullptr && !mal_value_is_undefined(encoding)) {
             byte *err_bytes = NULL;
             usize err_len = 0;
@@ -1036,9 +1044,6 @@ static MalValue mal_node_process_command(MalVm *vm, const MalValue *args, i32 ar
             free(err_bytes);
             if (vm->completion.kind == MAL_COMPLETION_THROW) goto vals_done;
         }
-        MalValue output[3] = {mal_value_new_null(), vals[5], vals[6]};
-        vals[3] = mal_value_from_array_object(mal_array_object_new_from_values(
-            &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), output, 3));
     } else {
         vals[3] = mal_value_new_null();
     }

@@ -33,6 +33,7 @@ it.each([
 	["reports a closed descriptor before allocating internal pipes", "closed"],
 	["connects descriptors past the standard streams as spawn() was asked", "extra"],
 	["gives a child the stream of another child, a file and a socket", "streams"],
+	["returns what a synchronous child writes to each of its pipes", "captured"],
 	["refuses entries that name no descriptor", "refused"],
 	["crosses standard output descriptors for synchronous children", "crossed-sync"],
 	["crosses standard output descriptors for asynchronous children", "crossed-async"],
