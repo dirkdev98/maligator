@@ -680,7 +680,7 @@ static void os_install_priority(MalVm *vm, MalObject *constants) {
 static void os_install_string(MalVm *vm, MalObject *module, const byte *key, const byte *value) {
     mal_intrinsic_define_data(vm, module, key,
         mal_value_from_string(mal_string_new_ascii(&vm->heap, value, strlen(value))),
-        MAL_PROPERTY_ENUMERABLE);
+        MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
 }
 
 static void os_install_constants_export(MalVm *vm, MalObject *module, const byte *key) {
@@ -706,28 +706,28 @@ static void os_install_constants_export(MalVm *vm, MalObject *module, const byte
 }
 
 #define OS_EXPORTS(X) \
-    X(os_hostname, "hostname", mal_intrinsic_define_method_n, 0, os_hostname) \
-    X(os_homedir, "homedir", mal_intrinsic_define_method_n, 0, os_homedir) \
-    X(os_type, "type", mal_intrinsic_define_method_n, 0, os_type) \
-    X(os_endianness, "endianness", mal_intrinsic_define_method_n, 0, os_endianness) \
-    X(os_arch, "arch", mal_intrinsic_define_method_n, 0, os_arch) \
-    X(os_release, "release", mal_intrinsic_define_method_n, 0, os_release) \
-    X(os_platform, "platform", mal_intrinsic_define_method_n, 0, os_platform) \
-    X(os_tmpdir, "tmpdir", mal_intrinsic_define_method_n, 0, os_tmpdir) \
-    X(os_available_parallelism, "availableParallelism", mal_intrinsic_define_method_n, 0, os_available_parallelism) \
-    X(os_cpus, "cpus", mal_intrinsic_define_method_n, 0, os_cpus) \
-    X(os_machine, "machine", mal_intrinsic_define_method_n, 0, os_machine) \
-    X(os_version, "version", mal_intrinsic_define_method_n, 0, os_version) \
-    X(os_freemem, "freemem", mal_intrinsic_define_method_n, 0, os_freemem) \
-    X(os_totalmem, "totalmem", mal_intrinsic_define_method_n, 0, os_totalmem) \
-    X(os_uptime, "uptime", mal_intrinsic_define_method_n, 0, os_uptime) \
-    X(os_loadavg, "loadavg", mal_intrinsic_define_method_n, 0, os_loadavg) \
-    X(os_user_info, "userInfo", mal_intrinsic_define_method_n, 0, os_user_info) \
+    X(os_hostname, "hostname", mal_intrinsic_define_visible_method_n, 0, os_hostname) \
+    X(os_homedir, "homedir", mal_intrinsic_define_visible_method_n, 0, os_homedir) \
+    X(os_type, "type", mal_intrinsic_define_visible_method_n, 0, os_type) \
+    X(os_endianness, "endianness", mal_intrinsic_define_visible_method_n, 0, os_endianness) \
+    X(os_arch, "arch", mal_intrinsic_define_visible_method_n, 0, os_arch) \
+    X(os_release, "release", mal_intrinsic_define_visible_method_n, 0, os_release) \
+    X(os_platform, "platform", mal_intrinsic_define_visible_method_n, 0, os_platform) \
+    X(os_tmpdir, "tmpdir", mal_intrinsic_define_visible_method_n, 0, os_tmpdir) \
+    X(os_available_parallelism, "availableParallelism", mal_intrinsic_define_visible_method_n, 0, os_available_parallelism) \
+    X(os_cpus, "cpus", mal_intrinsic_define_visible_method_n, 0, os_cpus) \
+    X(os_machine, "machine", mal_intrinsic_define_visible_method_n, 0, os_machine) \
+    X(os_version, "version", mal_intrinsic_define_visible_method_n, 0, os_version) \
+    X(os_freemem, "freemem", mal_intrinsic_define_visible_method_n, 0, os_freemem) \
+    X(os_totalmem, "totalmem", mal_intrinsic_define_visible_method_n, 0, os_totalmem) \
+    X(os_uptime, "uptime", mal_intrinsic_define_visible_method_n, 0, os_uptime) \
+    X(os_loadavg, "loadavg", mal_intrinsic_define_visible_method_n, 0, os_loadavg) \
+    X(os_user_info, "userInfo", mal_intrinsic_define_visible_method_n, 1, os_user_info) \
     X(os_eol, "EOL", os_install_string, "\n") \
     X(os_dev_null, "devNull", os_install_string, "/dev/null") \
-    X(os_network_interfaces, "networkInterfaces", mal_intrinsic_define_method_n, 0, os_network_interfaces) \
-    X(os_get_priority, "getPriority", mal_intrinsic_define_method_n, 1, os_get_priority) \
-    X(os_set_priority, "setPriority", mal_intrinsic_define_method_n, 2, os_set_priority) \
+    X(os_network_interfaces, "networkInterfaces", mal_intrinsic_define_visible_method_n, 0, os_network_interfaces) \
+    X(os_get_priority, "getPriority", mal_intrinsic_define_visible_method_n, 1, os_get_priority) \
+    X(os_set_priority, "setPriority", mal_intrinsic_define_visible_method_n, 2, os_set_priority) \
     X(os_constants, "constants", os_install_constants_export)
 MAL_DEFINE_NODE_EXPORTS(os, OS_EXPORTS)
 

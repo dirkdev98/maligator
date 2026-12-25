@@ -540,6 +540,9 @@ enum {
 static MalValue vm_define_function(
     MalVm *vm, MalValue *roots, MalValue target, const char *name, i32 length,
     MalNativeFunctionCallback callback, i32 extra_slots) {
+    // A class method is hidden; the module is an object literal.
+    MalPropertyFlags flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE
+        | (target == roots[INSTALL_MODULE] ? MAL_PROPERTY_ENUMERABLE : MAL_PROPERTY_NONE);
     MalValue slots[VM_SLOT_COUNT + 1] = {
         roots[INSTALL_CONTEXT_BRAND], roots[INSTALL_SCRIPT_BRAND],
         roots[INSTALL_DEFAULT_LOADER], roots[INSTALL_SCRIPT_CTOR]};
@@ -550,7 +553,7 @@ static MalValue vm_define_function(
             mal_intrinsic_ascii(vm, (const byte *) name), length, callback,
             slots, VM_SLOT_COUNT + extra_slots));
     mal_intrinsic_define_data(vm, mal_value_to_object(target), (const byte *) name,
-        roots[INSTALL_TEMP], MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+        roots[INSTALL_TEMP], flags);
     return roots[INSTALL_TEMP];
 }
 
@@ -585,7 +588,7 @@ static void vm_install_module(MalVm *vm, MalValue *roots) {
     vm_define_function(vm, roots, prototype, "createCachedData", 0,
         node_vm_script_create_cached_data, 0);
 
-    vm_define_function(vm, roots, module, "compileFunction", 1, node_vm_compile_function, 0);
+    vm_define_function(vm, roots, module, "compileFunction", 2, node_vm_compile_function, 0);
     vm_define_function(vm, roots, module, "createContext", 0, node_vm_create_context, 0);
     vm_define_function(vm, roots, module, "createScript", 2, node_vm_create_script, 1);
     vm_define_function(vm, roots, module, "isContext", 1, node_vm_is_context, 0);

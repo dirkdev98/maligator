@@ -1013,12 +1013,16 @@ static MalValue ee_invoke_once_wrapper(MalVm *vm, const MalValue *args, i32 argc
     }
     mal_native_function_object_set_slot(function, EE_ONCE_EVENT, mal_value_new_empty());
     MalValue receiver = mal_native_function_object_get_slot(function, EE_ONCE_TARGET);
-    MalKey event = mal_key_from_value(saved_event);
     MalValue listener = mal_native_function_object_get_slot(function, EE_ONCE_LISTENER);
+    // A subclass follows its listeners by overriding removeListener, as Readable does.
+    MalValue removal[] = {saved_event, callee, MAL_VALUE_UNDEFINED};
     MalRootSpan root;
-    mal_gc_root(&root, &saved_event, 1);
-    if (!ee_change_singleton(vm, receiver, saved_event, callee, false, false))
-        ee_remove_one(vm, receiver, event, callee, true);
+    mal_gc_root(&root, removal, countof(removal));
+    removal[0] = ee_key_value(vm, mal_key_from_value(saved_event));
+    MalValue removed;
+    if (mal_vm_get_property(vm, receiver, ee_hot_key(vm, MAL_HOT_KEY_REMOVE_LISTENER), &removal[2])
+        && !mal_node_events_call_listener_method(vm, removal[2], receiver, removal, 2, &removed))
+        mal_vm_call_value(vm, removal[2], receiver, removal, 2);
     mal_gc_unroot(&root);
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
         return mal_value_new_undefined();
@@ -2809,7 +2813,7 @@ void mal_host_install_node_events(
     mal_object_register_deferred_data_initializer(MAL_HEAP_OBJECT, ee_materialize_table);
 
     mal_intrinsic_define_data(vm, (MalObject *) constructor, (const byte *) "prototype",
-                              roots[0], MAL_PROPERTY_NONE);
+                              roots[0], MAL_PROPERTY_WRITABLE);
     mal_intrinsic_define_data(vm, prototype, (const byte *) "constructor", roots[1],
                               MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
     mal_intrinsic_define_data(vm, prototype, (const byte *) "_eventsCount", mal_value_from_i32(0), EE_WEC);
@@ -2897,7 +2901,7 @@ void mal_host_install_node_events(
         ee_name_key(vm, "defaultMaxListeners"),
         (const byte *) "get", 0, ee_get_default_max_listeners,
         (const byte *) "set", 1, ee_set_default_max_listeners,
-        MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+        MAL_PROPERTY_ENUMERABLE);
 
     mal_node_module_publish(vm, "node:events", slots, count, roots[1]);
     ee_publish_defaults(vm, slots, count);

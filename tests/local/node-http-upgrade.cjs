@@ -128,6 +128,24 @@ const scenarios = {
 		await withServer("chunkedBody", {}, (server) => gather(server, seen));
 		log([...seen].join("\n"));
 	},
+	async serverCutOff() {
+		await withServer("cutOff", {}, (server) => {
+			server.on("clientError", (error, socket) => {
+				log("client error", error.code);
+				socket.destroy();
+			});
+			server.on(kind, (request, socket) => {
+				request.resume();
+				socket.resume();
+				socket.on("error", () => {});
+				socket.on("end", () => {
+					log("socket end");
+					socket.end();
+				});
+				socket.on("close", () => log("socket close"));
+			});
+		});
+	},
 	async serverUnheard() {
 		await withServer("ignored", {}, () => {});
 	},

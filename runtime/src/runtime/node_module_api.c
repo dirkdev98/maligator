@@ -1743,17 +1743,17 @@ static void module_install_extras(MalVm *vm, MalObject *module) {
         {"flushCompileCache", 0, module_noop},
         {"getCompileCacheDir", 0, module_noop},
         {"syncBuiltinESMExports", 0, module_noop},
-        {"register", 3, module_noop},
+        {"register", 1, module_noop},
         {"registerHooks", 1, module_register_hooks},
         {"findSourceMap", 1, module_noop},
         {"getSourceMapsSupport", 0, module_get_source_maps_support},
-        {"setSourceMapsSupport", 2, module_set_source_maps_support},
+        {"setSourceMapsSupport", 1, module_set_source_maps_support},
         {"stripTypeScriptTypes", 1, module_strip_typescript_types},
-        {"findPackageJSON", 2, module_find_package_json},
+        {"findPackageJSON", 1, module_find_package_json},
         {"_nodeModulePaths", 1, module_node_module_paths},
     };
     for (usize i = 0; i < countof(methods); i++) {
-        mal_intrinsic_define_method_n(vm, module, (const byte *) methods[i].name, methods[i].length,
+        mal_intrinsic_define_visible_method_n(vm, module, (const byte *) methods[i].name, methods[i].length,
             methods[i].callback);
     }
     const char *status_names[] = {"FAILED", "ENABLED", "ALREADY_ENABLED", "DISABLED"};
@@ -1790,19 +1790,19 @@ void mal_host_install_node_module(
             mal_native_function_object_new_arity(
                 &vm->heap,
                 mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-                mal_intrinsic_ascii(vm, "Module"), 2, node_module_constructor);
+                mal_intrinsic_ascii(vm, "Module"), 0, node_module_constructor);
         mal_native_function_object_set_constructor(constructor);
         roots[0] = mal_value_from_native_function_object(constructor);
         module = roots[0];
         mal_intrinsic_define_data(
             vm, (MalObject *) constructor, "prototype", roots[1],
-            MAL_PROPERTY_NONE);
+            MAL_PROPERTY_WRITABLE);
         mal_intrinsic_define_data(
             vm, mal_value_to_object(roots[1]), "constructor", roots[0],
             MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
-        mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[0]),
+        mal_intrinsic_define_visible_method_n(vm, mal_value_to_object(roots[0]),
             "createRequire", 1, node_module_create_require);
-        mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[0]),
+        mal_intrinsic_define_visible_method_n(vm, mal_value_to_object(roots[0]),
             "isBuiltin", 1, node_module_is_builtin);
         roots[2] = node_module_builtin_modules(vm);
         mal_intrinsic_define_data(

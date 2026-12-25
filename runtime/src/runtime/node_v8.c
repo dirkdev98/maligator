@@ -203,7 +203,7 @@ void mal_host_install_node_v8(
         module = mal_value_from_object(mal_intrinsic_new_object(vm));
         MalRootSpan root;
         mal_gc_root(&root, &module, 1);
-        mal_intrinsic_define_method_n(vm, mal_value_to_object(module),
+        mal_intrinsic_define_visible_method_n(vm, mal_value_to_object(module),
             "setFlagsFromString", 1, node_v8_set_flags_from_string);
         static const struct {
             const char *name;
@@ -220,18 +220,18 @@ void mal_host_install_node_v8(
             {"setHeapSnapshotNearHeapLimit", 1, node_v8_set_heap_snapshot_near_heap_limit},
         };
         for (usize i = 0; i < countof(methods); i++) {
-            mal_intrinsic_define_method_n(vm, mal_value_to_object(module), (const byte *) methods[i].name,
+            mal_intrinsic_define_visible_method_n(vm, mal_value_to_object(module), (const byte *) methods[i].name,
                 methods[i].length, methods[i].callback);
         }
         MalValue snapshot = mal_value_from_object(mal_intrinsic_new_object(vm));
         MalRootSpan snapshot_root;
         mal_gc_root(&snapshot_root, &snapshot, 1);
-        mal_intrinsic_define_method_n(vm, mal_value_to_object(snapshot), (const byte *) "isBuildingSnapshot", 0,
+        mal_intrinsic_define_visible_method_n(vm, mal_value_to_object(snapshot), (const byte *) "isBuildingSnapshot", 0,
             node_v8_is_building_snapshot);
         static const char *const snapshot_methods[] = {
             "addSerializeCallback", "addDeserializeCallback", "setDeserializeMainFunction"};
         for (usize i = 0; i < countof(snapshot_methods); i++) {
-            mal_intrinsic_define_method_n(vm, mal_value_to_object(snapshot), (const byte *) snapshot_methods[i], 2,
+            mal_intrinsic_define_visible_method_n(vm, mal_value_to_object(snapshot), (const byte *) snapshot_methods[i], 2,
                 node_v8_not_building_snapshot);
         }
         mal_intrinsic_define_data(vm, mal_value_to_object(module), (const byte *) "startupSnapshot", snapshot,

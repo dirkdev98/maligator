@@ -30,6 +30,27 @@ if (isMainThread) {
 	// A function has no source text in a compiled program, so only its throw compares.
 	for (const result of await Promise.all([...runs, run("throw", "function")]))
 		console.log(JSON.stringify(result));
+
+	const missing = new URL(`./${["no", "such", "worker"].join("-")}.mjs`, import.meta.url);
+	const events = [];
+	await new Promise((resolve) => {
+		new Worker(missing)
+			.on("online", () => events.push("online"))
+			.on("error", ({ code, message, requireStack }) => {
+				events.push([
+					code,
+					message === `Cannot find module '${missing.pathname}'`,
+					requireStack,
+				]);
+			})
+			.on("exit", (code) => resolve(events.push(code)));
+	});
+	console.log(JSON.stringify(events));
+
+	// Nobody listens for this one's 'error'.
+	const uncaught = new Promise((resolve) => process.once("uncaughtException", resolve));
+	new Worker(missing);
+	console.log("uncaught", (await uncaught).code);
 } else {
 	const { route, kind } = workerData;
 	const failure = kind === "function" ? () => {} : failures[kind]();

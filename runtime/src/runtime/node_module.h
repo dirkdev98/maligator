@@ -26,6 +26,8 @@ typedef struct MalNodeSurfaceMember {
     i32 arity;
     const char *message;
     f64 number;
+    // Zero for the flags of an ordinary export: writable, enumerable and configurable.
+    MalPropertyFlags flags;
 } MalNodeSurfaceMember;
 
 void mal_node_module_publish_surface(MalVm *vm, const char *id,

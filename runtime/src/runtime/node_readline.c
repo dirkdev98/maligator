@@ -26,6 +26,7 @@
 #include "vm_ops.h"
 #include "web_host_timer.h"
 
+#define RL_HIDDEN (MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE)
 #define RL_VISIBLE \
     (MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE)
 #define RL_STATE_KEY "maligator.readline.state"
@@ -953,22 +954,21 @@ static MalValue rl_method_get_cursor_pos(
 }
 
 static void rl_define(MalVm *vm, MalObject *target, const char *name, i32 length,
-    MalNativeFunctionCallback callback, bool flag) {
+    MalNativeFunctionCallback callback, bool flag, u32 flags) {
     MalValue slot = mal_value_new_boolean(flag);
     MalValue function = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
         mal_intrinsic_ascii(vm, (const byte *) name), length, callback, &slot, 1));
     MalRootSpan root;
     mal_gc_root(&root, &function, 1);
-    mal_intrinsic_define_data(vm, target, (const byte *) name, function,
-        MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+    mal_intrinsic_define_data(vm, target, (const byte *) name, function, flags);
     mal_gc_unroot(&root);
 }
 
 /* An Interface constructor for `prototype`, inheriting statics from `parent`. */
-static MalValue rl_new_interface(MalVm *vm, MalValue prototype, MalValue parent) {
+static MalValue rl_new_interface(MalVm *vm, i32 length, MalValue prototype, MalValue parent) {
     MalNativeFunctionObject *constructor = mal_native_function_object_new_with_slots_arity(&vm->heap,
-        mal_value_to_object(parent), mal_intrinsic_ascii(vm, (const byte *) "Interface"), 4,
+        mal_value_to_object(parent), mal_intrinsic_ascii(vm, (const byte *) "Interface"), length,
         rl_interface_constructor, &prototype, 1);
     mal_native_function_object_set_constructor(constructor);
     mal_native_function_object_set_handles_new_target_prototype(constructor);
@@ -991,20 +991,20 @@ static void rl_export_base_interface(MalVm *vm, MalObject *module) {
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalObject *prototype = mal_value_to_object(roots[0]);
-    rl_define(vm, prototype, "setPrompt", 1, rl_method_set_prompt, false);
-    rl_define(vm, prototype, "getPrompt", 0, rl_method_get_prompt, false);
-    rl_define(vm, prototype, "prompt", 1, rl_method_prompt, false);
-    rl_define(vm, prototype, "close", 0, rl_method_close, false);
-    rl_define(vm, prototype, "pause", 0, rl_method_pause, false);
-    rl_define(vm, prototype, "resume", 0, rl_method_resume, false);
-    rl_define(vm, prototype, "write", 2, rl_method_write, false);
-    rl_define(vm, prototype, "getCursorPos", 0, rl_method_get_cursor_pos, false);
+    rl_define(vm, prototype, "setPrompt", 1, rl_method_set_prompt, false, RL_HIDDEN);
+    rl_define(vm, prototype, "getPrompt", 0, rl_method_get_prompt, false, RL_HIDDEN);
+    rl_define(vm, prototype, "prompt", 1, rl_method_prompt, false, RL_HIDDEN);
+    rl_define(vm, prototype, "close", 0, rl_method_close, false, RL_HIDDEN);
+    rl_define(vm, prototype, "pause", 0, rl_method_pause, false, RL_HIDDEN);
+    rl_define(vm, prototype, "resume", 0, rl_method_resume, false, RL_HIDDEN);
+    rl_define(vm, prototype, "write", 2, rl_method_write, false, RL_HIDDEN);
+    rl_define(vm, prototype, "getCursorPos", 0, rl_method_get_cursor_pos, false, RL_HIDDEN);
     roots[1] = mal_value_from_native_function_object(mal_native_function_object_new_arity(&vm->heap,
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
         mal_intrinsic_ascii(vm, (const byte *) "[Symbol.asyncIterator]"), 0, rl_method_async_iterator));
     MalPropertyDesc iterator_desc = mal_intrinsic_data_desc(roots[1], MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
     mal_object_define_own(prototype, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ASYNC_ITERATOR), &iterator_desc);
-    roots[1] = rl_new_interface(vm, roots[0], vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
+    roots[1] = rl_new_interface(vm, 4, roots[0], vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
     mal_intrinsic_define_data(vm, module, (const byte *) "Interface", roots[1], MAL_PROPERTY_NONE);
     mal_gc_unroot(&root);
 }
@@ -1026,8 +1026,8 @@ static MalValue rl_build_interface(MalVm *vm, bool promises) {
     if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
     roots[1] = rl_get(vm, roots[0], "prototype");
     roots[1] = mal_value_from_object(mal_object_new(&vm->heap, mal_value_to_object(roots[1])));
-    rl_define(vm, mal_value_to_object(roots[1]), "question", promises ? 2 : 3, rl_method_question, promises);
-    result = rl_new_interface(vm, roots[1], roots[0]);
+    rl_define(vm, mal_value_to_object(roots[1]), "question", promises ? 2 : 3, rl_method_question, promises, RL_HIDDEN);
+    result = rl_new_interface(vm, promises ? 0 : 4, roots[1], roots[0]);
 done:
     mal_gc_unroot(&root);
     return result;
@@ -1636,13 +1636,13 @@ static MalValue rl_build_module(MalVm *vm, bool promises) {
     mal_gc_root(&root, roots, countof(roots));
     MalObject *module = mal_value_to_object(roots[0]);
     mal_intrinsic_define_data(vm, module, (const byte *) "Interface", roots[1], RL_VISIBLE);
-    rl_define(vm, module, "createInterface", 4, rl_create_interface, promises);
+    rl_define(vm, module, "createInterface", 4, rl_create_interface, promises, RL_VISIBLE);
     if (!promises) {
-        mal_intrinsic_define_method_n(vm, module, (const byte *) "clearLine", 3, mal_node_readline_clear_line);
-        mal_intrinsic_define_method_n(vm, module, (const byte *) "clearScreenDown", 2, mal_node_readline_clear_screen_down);
-        mal_intrinsic_define_method_n(vm, module, (const byte *) "cursorTo", 4, mal_node_readline_cursor_to);
-        mal_intrinsic_define_method_n(vm, module, (const byte *) "moveCursor", 4, mal_node_readline_move_cursor);
-        mal_intrinsic_define_method_n(vm, module, (const byte *) "emitKeypressEvents", 2, rl_emit_keypress_events);
+        mal_intrinsic_define_visible_method_n(vm, module, (const byte *) "clearLine", 3, mal_node_readline_clear_line);
+        mal_intrinsic_define_visible_method_n(vm, module, (const byte *) "clearScreenDown", 2, mal_node_readline_clear_screen_down);
+        mal_intrinsic_define_visible_method_n(vm, module, (const byte *) "cursorTo", 4, mal_node_readline_cursor_to);
+        mal_intrinsic_define_visible_method_n(vm, module, (const byte *) "moveCursor", 4, mal_node_readline_move_cursor);
+        mal_intrinsic_define_visible_method_n(vm, module, (const byte *) "emitKeypressEvents", 1, rl_emit_keypress_events);
     }
     mal_gc_unroot(&root);
     return roots[0];

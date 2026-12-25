@@ -791,87 +791,6 @@ static bool node_fs_fd(MalVm *vm, MalValue value, int *fd) {
     return true;
 }
 
-static bool node_fs_non_negative_integer(
-    MalVm *vm, MalValue value, const char *message, usize maximum, usize *result) {
-    if (!mal_ops_is_number(value)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            (const byte *) message);
-        return false;
-    }
-    f64 number = mal_ops_number_as_f64(value);
-    if (!isfinite(number) || number < 0 || trunc(number) != number || number > (f64) maximum) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
-            (const byte *) message);
-        return false;
-    }
-    *result = (usize) number;
-    return true;
-}
-
-static bool node_fs_read_position(
-    MalVm *vm, MalValue value, bool *has_position, i64 *position) {
-    if (mal_value_is_undefined(value) || mal_value_is_null(value)) {
-        *has_position = false;
-        *position = 0;
-        return true;
-    }
-    if (!mal_ops_is_number(value)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            (const byte *) "read position must be an integer or null");
-        return false;
-    }
-    f64 number = mal_ops_number_as_f64(value);
-    if (!isfinite(number) || number < -1 || trunc(number) != number
-        || number > 9007199254740991.0) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
-            (const byte *) "read position must be an integer from -1 through 2^53 - 1");
-        return false;
-    }
-    *has_position = number >= 0;
-    *position = number >= 0 ? (i64) number : 0;
-    return true;
-}
-
-static bool node_fs_read_options(
-    MalVm *vm, MalValue options, usize capacity,
-    usize *offset, usize *length, bool *has_position, i64 *position) {
-    *offset = 0;
-    *length = capacity;
-    *has_position = false;
-    *position = 0;
-    if (mal_value_is_undefined(options)) return true;
-    if (!mal_value_is_object(options) || mal_value_is_null(options)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            (const byte *) "read options must be an object");
-        return false;
-    }
-    MalValue value;
-    if (!mal_vm_get_property(
-            vm, options, mal_intrinsic_string_key(vm, (const byte *) "offset"), &value)) {
-        return false;
-    }
-    if (!mal_value_is_undefined(value)
-        && !node_fs_non_negative_integer(
-            vm, value, "read offset is out of range", capacity, offset)) {
-        return false;
-    }
-    if (!mal_vm_get_property(
-            vm, options, mal_intrinsic_string_key(vm, (const byte *) "length"), &value)) {
-        return false;
-    }
-    *length = capacity - *offset;
-    if (!mal_value_is_undefined(value)
-        && !node_fs_non_negative_integer(
-            vm, value, "read length is out of range", capacity - *offset, length)) {
-        return false;
-    }
-    if (!mal_vm_get_property(
-            vm, options, mal_intrinsic_string_key(vm, (const byte *) "position"), &value)) {
-        return false;
-    }
-    return node_fs_read_position(vm, value, has_position, position);
-}
-
 typedef enum NodeFsReadLengthDefault : u8 {
     // Positional fs.read and readSync arguments: a missing length reads nothing.
     NODE_FS_READ_LENGTH_GIVEN,
@@ -911,29 +830,6 @@ static bool node_fs_read_buffer_type(MalVm *vm, MalValue buffer) {
 static usize node_fs_read_capacity(MalValue buffer) {
     MalBufferSourceSpan span;
     return mal_buffer_source_span(buffer, &span) == MAL_BUFFER_SOURCE_SPAN_OK ? span.length : 0;
-}
-
-// ERR_INVALID_ARG_VALUE cuts its util.inspect() of the value to 128 characters.
-static void node_fs_throw_invalid_arg_value(
-    MalVm *vm, const char *name, MalValue value, const char *reason) {
-    MalTextBuffer message = {.heap = &vm->heap};
-    mal_text_buffer_append_ascii(&message, (const byte *) "The argument '");
-    mal_text_buffer_append_ascii(&message, (const byte *) name);
-    mal_text_buffer_append_ascii(&message, (const byte *) "' ");
-    mal_text_buffer_append_ascii(&message, (const byte *) reason);
-    mal_text_buffer_append_ascii(&message, (const byte *) ". Received ");
-    usize prefix = message.length;
-    if (!mal_node_util_inspect_into(vm, &message, value, &(MalNodeInspectOptions) {
-            .options = mal_value_new_undefined()})) {
-        mal_text_buffer_dispose(&message);
-        return;
-    }
-    if (message.length - prefix > 128) {
-        mal_text_buffer_truncate(&message, prefix + 128);
-        mal_text_buffer_append_ascii(&message, (const byte *) "...");
-    }
-    mal_node_throw_code_string(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-        mal_text_buffer_finish(&vm->heap, &message), "ERR_INVALID_ARG_VALUE");
 }
 
 static bool node_fs_read_range_position(MalVm *vm, MalValue value, i32 length, NodeFsReadRange *range) {
@@ -998,14 +894,14 @@ static bool node_fs_read_range(MalVm *vm, const NodeFsReadArguments *arguments,
     usize capacity = mal_buffer_source_span(arguments->buffer, &span) == MAL_BUFFER_SOURCE_SPAN_OK
         ? span.length : 0;
     if (capacity == 0) {
-        node_fs_throw_invalid_arg_value(
+        mal_node_throw_invalid_arg_value(
             vm, "buffer", arguments->buffer, "is empty and cannot be written");
         return false;
     }
     /* Node has no check of its own and writes into an immutable buffer. Rejecting one
      * where Node rejects an empty buffer keeps a read that writes nothing valid. */
     if (span.buffer->immutable) {
-        node_fs_throw_invalid_arg_value(
+        mal_node_throw_invalid_arg_value(
             vm, "buffer", arguments->buffer, "is immutable and cannot be written");
         return false;
     }
@@ -1363,9 +1259,39 @@ static bool node_fs_write_string_plan(MalVm *vm, MalValue data, MalValue encodin
     if (plan->encoding == MAL_BUFFER_HEX && length % 2 != 0) {
         char reason[72];
         snprintf(reason, sizeof reason, "is invalid for data of length %zu", length);
-        node_fs_throw_invalid_arg_value(vm, "encoding", encoding, reason);
+        mal_node_throw_invalid_arg_value(vm, "encoding", encoding, reason);
         return false;
     }
+    return true;
+}
+
+/* Node's checks on the range of a view to write. Any length that is not a number reaches
+ * the end of the view. */
+static bool node_fs_write_range(MalVm *vm, MalValue offset_value, MalValue length_value,
+    usize capacity, usize *offset, usize *length) {
+    f64 start = 0;
+    if (!mal_value_is_nil(offset_value)
+        && !mal_node_validate_integer(vm, offset_value, "offset", 0, 9007199254740991.0, &start)) {
+        return false;
+    }
+    char limit[48];
+    if (start > (f64) capacity) {
+        snprintf(limit, sizeof limit, "<= %zu", capacity);
+        mal_node_throw_out_of_range(vm, "offset", limit, offset_value);
+        return false;
+    }
+    *offset = (usize) start;
+    *length = capacity - *offset;
+    if (!mal_ops_is_number(length_value)) return true;
+    f64 requested = mal_ops_number_as_f64(length_value);
+    if (requested > (f64) *length || requested < 0) {
+        if (requested < 0) snprintf(limit, sizeof limit, ">= 0");
+        else snprintf(limit, sizeof limit, "<= %zu", *length);
+        mal_node_throw_out_of_range(vm, "length", limit, length_value);
+        return false;
+    }
+    if (!mal_node_validate_integer(vm, length_value, "length", 0, INT32_MAX, &requested)) return false;
+    *length = (usize) requested;
     return true;
 }
 
@@ -1416,38 +1342,40 @@ static bool node_fs_prepare_fd_write(MalVm *vm, const MalValue *args, i32 argc,
                 "of type string or an instance of Buffer, TypedArray, or DataView", data);
             return false;
         }
+        NodeFsReadArguments range = {
+            .buffer = data,
+            .offset = argc > 2 ? args[2] : mal_value_new_undefined(),
+            .length = argc > 3 ? args[3] : mal_value_new_undefined(),
+            .position = argc > 4 ? args[4] : mal_value_new_undefined(),
+            .options = argc > 2 ? args[2] : mal_value_new_undefined(),
+        };
         if (callback != nullptr) {
-            *callback = argc > 2 ? args[--argc] : mal_value_new_undefined();
-        }
-        MalBufferSourceSpan span;
-        if (mal_buffer_source_span(data, &span) != MAL_BUFFER_SOURCE_SPAN_OK) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                (const byte *) "write buffer is detached or out of bounds");
-            return false;
-        }
-        length = span.length;
-        has_position = false;
-        position = 0;
-        if (argc <= 2 || (argc == 3 && (mal_value_is_object(args[2])
-                || mal_value_is_undefined(args[2])))) {
-            MalValue options = argc == 3 ? args[2] : mal_value_new_undefined();
-            if (!node_fs_read_options(vm, options, span.length,
-                    &offset, &length, &has_position, &position)) {
+            // The callback may stand in for any trailing argument, the offset included.
+            *callback = argc > 5 ? args[5] : mal_value_new_undefined();
+            for (i32 i = 4; i >= 2 && !mal_value_is_truthy(*callback); i--) {
+                *callback = argc > i ? args[i] : mal_value_new_undefined();
+            }
+            if (!mal_value_is_callable(*callback)) {
+                mal_node_throw_invalid_arg_type(vm, "cb", "of type function", *callback);
                 return false;
             }
-        } else {
-            if (!mal_value_is_nil(args[2]) && !node_fs_non_negative_integer(vm,
-                    args[2], "write offset is out of range", span.length, &offset)) return false;
-            length = span.length - offset;
-            if (argc > 3 && !mal_value_is_undefined(args[3]) && !node_fs_non_negative_integer(vm,
-                    args[3], "write length is out of range", length, &length)) return false;
-            if (!node_fs_read_position(vm, argc > 4 ? args[4] : mal_value_new_undefined(),
-                    &has_position, &position)) return false;
+            if (mal_value_is_callable(range.offset)) range.offset = mal_value_new_undefined();
         }
-        if (mal_buffer_source_span(data, &span) != MAL_BUFFER_SOURCE_SPAN_OK
-            || offset > span.length || length > span.length - offset) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                "write buffer is detached or out of bounds");
+        if (mal_value_is_null(range.offset)
+            || (mal_value_is_object(range.offset) && !mal_value_is_callable(range.offset))) {
+            range.offset = range.length = range.position = mal_value_new_undefined();
+            MalRootSpan root;
+            mal_gc_root(&root, &range.buffer, NODE_FS_READ_ARGUMENT_COUNT);
+            bool read = node_fs_read_option_values(vm, range.options, &range);
+            mal_gc_unroot(&root);
+            if (!read) return false;
+        }
+        node_fs_write_position(range.position, &has_position, &position);
+        MalBufferSourceSpan span;
+        if (mal_buffer_source_span(data, &span) != MAL_BUFFER_SOURCE_SPAN_OK) {
+            span = (MalBufferSourceSpan) {0};
+        }
+        if (!node_fs_write_range(vm, range.offset, range.length, span.length, &offset, &length)) {
             return false;
         }
         bytes = span.data == nullptr ? (const byte *) "" : span.data + offset;
@@ -5321,7 +5249,7 @@ static bool node_fs_buffer_vectors(MalVm *vm, MalValue buffers, bool destination
         *vectors = nullptr;
         if (valid) {
             // As fs.read rejects an immutable buffer; a view that receives nothing may be.
-            node_fs_throw_invalid_arg_value(
+            mal_node_throw_invalid_arg_value(
                 vm, "buffers", buffers, "holds an immutable buffer and cannot be written");
             return false;
         }
@@ -7719,9 +7647,9 @@ static MalValue node_fs_make_fn_slot(MalVm *vm, MalObject *fn_proto, const char 
     return value;
 }
 
-static MalValue node_fs_make_constructor_slot(MalVm *vm, MalObject *fn_proto, const char *name,
+static MalValue node_fs_make_constructor_slot(MalVm *vm, MalObject *fn_proto, const char *name, i32 length,
     MalNativeFunctionCallback cb, MalValue proto) {
-    MalValue value = node_fs_make_fn_slot(vm, fn_proto, name, 0, cb, proto);
+    MalValue value = node_fs_make_fn_slot(vm, fn_proto, name, length, cb, proto);
     MalNativeFunctionObject *constructor = mal_value_to_native_function_object(value);
     mal_native_function_object_set_constructor(constructor);
     mal_intrinsic_define_data(vm, (MalObject *) constructor, (const byte *) "prototype", proto,
@@ -7801,7 +7729,7 @@ static const struct {
     {"exists", 2, NODE_FS_JOB_EXISTS, false},
     {"readv", 4, NODE_FS_JOB_READV, false},
     {"writev", 4, NODE_FS_JOB_WRITEV, false},
-    {"statfs", 3, NODE_FS_JOB_STATFS, false},
+    {"statfs", 1, NODE_FS_JOB_STATFS, false},
     {"mkdirSync", 2, NODE_FS_JOB_MKDIR, true},
     {"fchmodSync", 2, NODE_FS_JOB_FCHMOD, true},
     {"futimesSync", 3, NODE_FS_JOB_FUTIMES, true},
@@ -8611,7 +8539,7 @@ static MalValue node_fs_export(
     }
     if (strcmp(name, "Stats") == 0) {
         return node_fs_make_constructor_slot(
-            vm, fn_proto, "Stats", node_fs_stats_constructor, protos[0]);
+            vm, fn_proto, "Stats", 18, node_fs_stats_constructor, protos[0]);
     }
     if (strcmp(name, "access") == 0) {
         return node_fs_make_regular_fn(vm, fn_proto, "access", 3,
@@ -8629,11 +8557,11 @@ static MalValue node_fs_export(
         return node_fs_make_fn(vm, fn_proto, "accessSync", 2, node_fs_access_sync);
     }
     if (strcmp(name, "Dir") == 0) {
-        return node_fs_make_constructor_slot(vm, fn_proto, "Dir", node_fs_dir_constructor, protos[2]);
+        return node_fs_make_constructor_slot(vm, fn_proto, "Dir", 3, node_fs_dir_constructor, protos[2]);
     }
     if (strcmp(name, "Dirent") == 0) {
         return node_fs_make_constructor_slot(
-            vm, fn_proto, "Dirent", node_fs_dirent_constructor, protos[1]);
+            vm, fn_proto, "Dirent", 3, node_fs_dirent_constructor, protos[1]);
     }
     if (strcmp(name, "opendirSync") == 0 || strcmp(name, "opendir") == 0) {
         bool sync = strcmp(name, "opendirSync") == 0;
@@ -8645,22 +8573,22 @@ static MalValue node_fs_export(
         return node_fs_make_fn(vm, fn_proto, "existsSync", 1, node_fs_exists_sync);
     }
     if (strcmp(name, "readFileSync") == 0) {
-        return node_fs_make_fn(vm, fn_proto, "readFileSync", 1, node_fs_read_file_sync);
+        return node_fs_make_fn(vm, fn_proto, "readFileSync", 2, node_fs_read_file_sync);
     }
     if (strcmp(name, "writeFileSync") == 0) {
-        return node_fs_make_fn(vm, fn_proto, "writeFileSync", 2, node_fs_write_file_sync);
+        return node_fs_make_fn(vm, fn_proto, "writeFileSync", 3, node_fs_write_file_sync);
     }
     if (strcmp(name, "appendFileSync") == 0) {
-        return node_fs_make_fn(vm, fn_proto, "appendFileSync", 2, node_fs_append_file_sync);
+        return node_fs_make_fn(vm, fn_proto, "appendFileSync", 3, node_fs_append_file_sync);
     }
     if (strcmp(name, "linkSync") == 0) {
         return node_fs_make_fn(vm, fn_proto, "linkSync", 2, node_fs_link_sync);
     }
     if (strcmp(name, "readlinkSync") == 0) {
-        return node_fs_make_fn(vm, fn_proto, "readlinkSync", 1, node_fs_readlink_sync);
+        return node_fs_make_fn(vm, fn_proto, "readlinkSync", 2, node_fs_readlink_sync);
     }
     if (strcmp(name, "symlinkSync") == 0) {
-        return node_fs_make_fn(vm, fn_proto, "symlinkSync", 2, node_fs_symlink_sync);
+        return node_fs_make_fn(vm, fn_proto, "symlinkSync", 3, node_fs_symlink_sync);
     }
     if (strcmp(name, "chmodSync") == 0) {
         return node_fs_make_fn(vm, fn_proto, "chmodSync", 2, node_fs_chmod_sync);
@@ -8718,9 +8646,9 @@ static MalValue node_fs_export(
         i32 arity;
         NodeFsJobKind kind;
     } callbacks[] = {
-        {"readFile", 3, NODE_FS_JOB_READ_FILE}, {"write", 3, NODE_FS_JOB_WRITE_FD},
-        {"stat", 2, NODE_FS_JOB_STAT}, {"readdir", 3, NODE_FS_JOB_READDIR},
-        {"readdirSync", 1, NODE_FS_JOB_READDIR}, {"link", 3, NODE_FS_JOB_LINK},
+        {"readFile", 3, NODE_FS_JOB_READ_FILE}, {"write", 6, NODE_FS_JOB_WRITE_FD},
+        {"stat", 1, NODE_FS_JOB_STAT}, {"readdir", 3, NODE_FS_JOB_READDIR},
+        {"readdirSync", 2, NODE_FS_JOB_READDIR}, {"link", 3, NODE_FS_JOB_LINK},
         {"readlink", 3, NODE_FS_JOB_READLINK}, {"symlink", 4, NODE_FS_JOB_SYMLINK},
     };
     for (usize i = 0; i < countof(callbacks); i++) {
@@ -8754,10 +8682,10 @@ static MalValue node_fs_export(
         return node_fs_make_fn(vm, fn_proto, "mkdtempDisposableSync", 2, node_fs_mkdtemp_disposable_sync);
     }
     if (strcmp(name, "rmSync") == 0) {
-        return node_fs_make_fn(vm, fn_proto, "rmSync", 1, node_fs_rm_sync);
+        return node_fs_make_fn(vm, fn_proto, "rmSync", 2, node_fs_rm_sync);
     }
     if (strcmp(name, "rmdirSync") == 0) {
-        return node_fs_make_fn(vm, fn_proto, "rmdirSync", 1, node_fs_rmdir_sync);
+        return node_fs_make_fn(vm, fn_proto, "rmdirSync", 2, node_fs_rmdir_sync);
     }
     return mal_value_new_undefined();
 }
@@ -8980,7 +8908,7 @@ static void node_fs_add_stream_export(MalVm *vm, const NodeFsStreamExport *strea
     MalObject *fn_proto = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
     roots[1] = node_fs_make_fn_slot(vm, fn_proto, stream->factory, 2, stream->create, roots[0]);
     mal_intrinsic_define_data(vm, module, (const byte *) stream->factory, roots[1], NODE_FS_VISIBLE);
-    roots[1] = node_fs_make_constructor_slot(vm, fn_proto, stream->name, stream->create, roots[0]);
+    roots[1] = node_fs_make_constructor_slot(vm, fn_proto, stream->name, 2, stream->create, roots[0]);
     mal_intrinsic_define_data(vm, module, (const byte *) stream->name, roots[1], NODE_FS_VISIBLE);
     mal_intrinsic_define_data(vm, module, (const byte *) stream->alias, roots[1], NODE_FS_VISIBLE);
     mal_gc_unroot(&root);
@@ -9118,7 +9046,7 @@ void mal_host_install_node_fs_read_file(
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     roots[1] = node_fs_make_fn(vm, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-        "readFileSync", 1, node_fs_read_file_sync);
+        "readFileSync", 2, node_fs_read_file_sync);
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), "readFileSync",
         roots[1], NODE_FS_VISIBLE);
     mal_node_module_export(vm, slots, count, roots[0]);
@@ -9325,7 +9253,7 @@ static void node_fs_promises_install(MalVm *vm, const MalHostInstallSlot *slots,
     mal_native_function_object_set_async(mal_value_to_native_function_object(roots[VALUE]));
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[PROMISES]), "cp", roots[VALUE],
         NODE_FS_VISIBLE);
-    roots[VALUE] = node_fs_make_fn_slot(vm, fn_proto, "glob", 1, node_fs_glob, roots[DIRENT]);
+    roots[VALUE] = node_fs_make_fn_slot(vm, fn_proto, "glob", 2, node_fs_glob, roots[DIRENT]);
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[PROMISES]), "glob", roots[VALUE],
         NODE_FS_VISIBLE);
 
@@ -9358,7 +9286,7 @@ static void node_fs_promises_install(MalVm *vm, const MalHostInstallSlot *slots,
     mal_native_function_object_set_async(mal_value_to_native_function_object(roots[VALUE]));
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[PROMISES]), "mkdtempDisposable",
         roots[VALUE], NODE_FS_VISIBLE);
-    roots[VALUE] = node_fs_make_fn(vm, fn_proto, "watch", 2, node_fs_watch_promise);
+    roots[VALUE] = node_fs_make_fn(vm, fn_proto, "watch", 1, node_fs_watch_promise);
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[PROMISES]), "watch", roots[VALUE],
         NODE_FS_VISIBLE);
     if (!mal_vm_get_property(vm, roots[MODULE], mal_intrinsic_string_key(vm, "constants"),

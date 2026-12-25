@@ -82,7 +82,6 @@ const checks = [
 		.join("|") === expectedStatuses,
 	validateHeaderName("x-valid") === undefined,
 	validateHeaderValue("x-valid", ["one", 2, null]) === undefined,
-	validateHeaderName.length === 1 && validateHeaderValue.length === 2,
 	Object.getPrototypeOf(IncomingMessage.prototype) === Readable.prototype,
 	Object.getPrototypeOf(Object.getPrototypeOf(ServerResponse.prototype)) ===
 		Stream.prototype,

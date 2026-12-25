@@ -19,7 +19,9 @@
 #include "heap_string.h"
 #include "intrinsics.h"
 #include "node_buffer.h"
+#include "node_inspect.h"
 #include "node_module.h"
+#include "node_net.h"
 #include "microtask.h"
 #include "node_events.h"
 #include "node_stream.h"
@@ -78,25 +80,6 @@ static byte *mal_ncp_to_cstr(MalVm *vm, MalValue v, const char *name) {
 
 static bool mal_ncp_str_eq_ascii(const MalString *s, const char *ascii) {
     return mal_string_equals_ascii(s, ascii);
-}
-
-/* Map one `stdio` entry (a "pipe"/"inherit"/"ignore" string) to a stream mode,
- * falling back to `dflt` for anything else. */
-static MalProcStdio mal_ncp_stdio_mode(MalValue v, MalProcStdio dflt) {
-    if (!mal_value_is_string(v)) {
-        return dflt;
-    }
-    const MalString *s = mal_value_to_string(v);
-    if (mal_ncp_str_eq_ascii(s, "inherit")) {
-        return MAL_PROC_STDIO_INHERIT;
-    }
-    if (mal_ncp_str_eq_ascii(s, "ignore")) {
-        return MAL_PROC_STDIO_IGNORE;
-    }
-    if (mal_ncp_str_eq_ascii(s, "pipe")) {
-        return MAL_PROC_STDIO_PIPE;
-    }
-    return dflt;
 }
 
 static MalKey mal_ncp_name_key(MalVm *vm, const char *name) {
@@ -346,17 +329,141 @@ typedef struct MalNcpAsync {
     i64 timeout_ms;
     int kill_signal;
     bool exec;
-    u32 stdio_length;
+    // The streams whose descriptors the child gets, so that this process stops reading them.
+    MalValue shared;
 } MalNcpAsync;
 static MalValue mal_node_spawn_request(MalVm *vm, const MalProcRequest *request, const MalNcpAsync *async);
+static int mal_node_child_stream_descriptor(MalValue stream);
+
+typedef struct MalNcpStdio {
+    MalProcStream *streams;
+    u32 count;
+    int ipc_index;
+    // An array of the streams the child shares, or undefined.
+    MalValue shared;
+} MalNcpStdio;
+
+static bool mal_ncp_stdio_name(MalValue value, MalProcStdio *mode) {
+    static const struct { const char *name; MalProcStdio mode; } names[] = {
+        {"pipe", MAL_PROC_STDIO_PIPE}, {"overlapped", MAL_PROC_STDIO_PIPE},
+        {"ignore", MAL_PROC_STDIO_IGNORE}, {"inherit", MAL_PROC_STDIO_INHERIT}};
+    for (usize i = 0; mal_value_is_string(value) && i < countof(names); i++) {
+        if (!mal_ncp_str_eq_ascii(mal_value_to_string(value), names[i].name)) continue;
+        *mode = names[i].mode;
+        return true;
+    }
+    return false;
+}
+
+static void mal_ncp_stdio_descriptor(MalProcStream *stream, MalValue number) {
+    stream->fd = mal_ops_number_value_to_i32(number);
+    stream->mode = stream->fd < 0 ? MAL_PROC_STDIO_IGNORE : MAL_PROC_STDIO_FD;
+}
+
+/* Node's getValidStdio for entry `index`. `value` and `stdio->shared` are rooted. */
+static bool mal_ncp_stdio_entry(MalVm *vm, MalValue value, u32 index, bool async, MalNcpStdio *stdio) {
+    MalProcStream *stream = &stdio->streams[index];
+    if (mal_value_is_nil(value)) {
+        stream->mode = index < 3 ? MAL_PROC_STDIO_PIPE : MAL_PROC_STDIO_IGNORE;
+        return true;
+    }
+    if (mal_ncp_stdio_name(value, &stream->mode)) return true;
+    if (mal_value_is_string(value) && mal_ncp_str_eq_ascii(mal_value_to_string(value), "ipc")) {
+        if (!async || stdio->ipc_index >= 0) {
+            mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+                async ? "Child process can have only one IPC pipe" : "IPC cannot be used with synchronous forks",
+                async ? "ERR_IPC_ONE_PIPE" : "ERR_IPC_SYNC_FORK");
+            return false;
+        }
+        stdio->ipc_index = (int) index;
+        stream->mode = MAL_PROC_STDIO_IPC;
+        return true;
+    }
+    if (mal_ops_is_number(value)) {
+        if (mal_ops_number_as_f64(value) < 0) stream->mode = MAL_PROC_STDIO_PIPE;
+        else mal_ncp_stdio_descriptor(stream, value);
+        return true;
+    }
+    if (mal_value_is_object(value)) {
+        MalValue fd;
+        if (!mal_vm_get_property(vm, value, mal_ncp_name_key(vm, "fd"), &fd)) return false;
+        if (mal_ops_is_number(fd)) {
+            mal_ncp_stdio_descriptor(stream, fd);
+            return true;
+        }
+        stream->fd = mal_node_child_stream_descriptor(value);
+        if (stream->fd < 0) stream->fd = mal_node_net_descriptor(value);
+        if (stream->fd >= 0) {
+            stream->mode = MAL_PROC_STDIO_FD;
+            if (mal_value_is_undefined(stdio->shared)) {
+                stdio->shared = mal_value_from_array_object(mal_array_object_new_from_values(&vm->heap,
+                    mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), &value, 1));
+            } else if (!mal_array_object_fresh_dense_append(mal_value_to_array_object(stdio->shared), value)) {
+                mal_vm_throw_allocation_error(vm);
+                return false;
+            }
+            return true;
+        }
+    }
+    MalBufferSourceSpan span;
+    if (!mal_value_is_string(value) && mal_buffer_source_span(value, &span) == MAL_BUFFER_SOURCE_SPAN_NOT_BUFFER_SOURCE) {
+        mal_node_throw_invalid_arg_value(vm, "stdio", value, "is invalid");
+        return false;
+    }
+    if (!async) {
+        stream->mode = index < 3 ? MAL_PROC_STDIO_PIPE : MAL_PROC_STDIO_IGNORE;
+        return true;
+    }
+    MalTextBuffer message = {.heap = &vm->heap};
+    mal_text_buffer_append_ascii(&message, (const byte *)
+        "Asynchronous forks do not support Buffer, TypedArray, DataView or string input: ");
+    if (mal_node_util_inspect_into(vm, &message, value, &(MalNodeInspectOptions) {.options = mal_value_new_undefined()})) {
+        mal_node_throw_code_string(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            mal_text_buffer_finish(&vm->heap, &message), "ERR_INVALID_SYNC_FORK_INPUT");
+    } else {
+        mal_text_buffer_dispose(&message);
+    }
+    return false;
+}
+
+/* Reads the `stdio` option, an array or the name every standard stream gets. */
+static bool mal_ncp_read_stdio(MalVm *vm, MalValue option, bool async, MalNcpStdio *stdio) {
+    MalProcStdio mode = MAL_PROC_STDIO_PIPE;
+    bool list = mal_value_is_array_object(option);
+    if (!list && !mal_ncp_stdio_name(option, &mode)) {
+        mal_node_throw_invalid_arg_value(vm, "stdio", option, "is invalid");
+        return false;
+    }
+    u32 length = list ? mal_array_object_length(mal_value_to_array_object(option)) : 0;
+    stdio->count = length > 3 ? length : 3;
+    stdio->streams = length <= INT_MAX ? calloc(stdio->count, sizeof(MalProcStream)) : nullptr;
+    if (stdio->streams == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return false;
+    }
+    for (u32 i = 0; i < stdio->count; i++) stdio->streams[i].mode = mode;
+    MalValue roots[] = {option, mal_value_new_undefined()};
+    MalRootSpan root;
+    MalRootSpan shared_root;
+    mal_gc_root(&root, roots, countof(roots));
+    mal_gc_root(&shared_root, &stdio->shared, 1);
+    bool ok = true;
+    for (u32 i = 0; list && ok && i < stdio->count; i++) {
+        roots[1] = mal_value_new_undefined();
+        ok = (i >= length || mal_vm_get_property(vm, roots[0], mal_key_index(i), &roots[1]))
+            && mal_ncp_stdio_entry(vm, roots[1], i, async, stdio);
+    }
+    mal_gc_unroot(&shared_root);
+    mal_gc_unroot(&root);
+    return ok;
+}
 
 static MalValue mal_node_process_command(MalVm *vm, const MalValue *args, i32 argc, MalNcpKind kind) {
     byte *file_c = NULL;
     char **argv = NULL;
     u32 argv_args = 0; // count of allocated arg strings, argv[1 .. argv_args]
     byte *exec_path = nullptr;
-    int ipc_index = -1;
-    u32 stdio_length = 3;
+    MalNcpStdio stdio = {.ipc_index = -1, .shared = mal_value_new_undefined()};
     byte *cwd_c = NULL;
     char **envp = NULL;
     usize envp_count = 0;
@@ -373,9 +480,6 @@ static MalValue mal_node_process_command(MalVm *vm, const MalValue *args, i32 ar
     MalValue opts_val = mal_value_new_undefined();
     MalValue tmp = mal_value_new_undefined();
     MalValue encoding = mal_value_new_undefined();
-    MalProcStdio in_mode = MAL_PROC_STDIO_PIPE;
-    MalProcStdio out_mode = MAL_PROC_STDIO_PIPE;
-    MalProcStdio err_mode = MAL_PROC_STDIO_PIPE;
     bool detached = false;
     bool inherit_stderr = false;
     bool command_kind = kind == MAL_NCP_EXEC_SYNC || kind == MAL_NCP_EXEC;
@@ -383,7 +487,6 @@ static MalValue mal_node_process_command(MalVm *vm, const MalValue *args, i32 ar
     bool use_shell = command_kind;
     MalValue callback = mal_value_new_undefined();
     byte *argv0_c = NULL;
-    int stdio_fd[3] = {-1, -1, -1};
     i64 timeout_ms = 0;
     int kill_signal = SIGTERM;
     bool collects_output = kind != MAL_NCP_SPAWN && kind != MAL_NCP_FORK;
@@ -391,7 +494,9 @@ static MalValue mal_node_process_command(MalVm *vm, const MalValue *args, i32 ar
     MalValue roots[7] = {mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(),
         mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
+    MalRootSpan stdio_root;
     mal_gc_root(&root, roots, countof(roots));
+    mal_gc_root(&stdio_root, &stdio.shared, 1);
 
     if (argc < 1 && kind == MAL_NCP_FORK) {
         mal_node_throw_invalid_arg_type(vm, "modulePath", "of type string or an instance of Buffer or URL", MAL_VALUE_UNDEFINED);
@@ -617,58 +722,35 @@ static MalValue mal_node_process_command(MalVm *vm, const MalValue *args, i32 ar
         goto cleanup;
     }
     inherit_stderr = (kind == MAL_NCP_EXEC_SYNC || kind == MAL_NCP_EXEC_FILE_SYNC) && !mal_value_is_truthy(tmp);
-    if (mal_value_is_array_object(tmp)) {
-        u32 n = mal_array_object_length(mal_value_to_array_object(tmp));
-        MalProcStdio modes[3] = {MAL_PROC_STDIO_PIPE, MAL_PROC_STDIO_PIPE, MAL_PROC_STDIO_PIPE};
-        roots[3] = tmp;
-        for (u32 i = 0; i < n; i++) {
-            MalValue el;
-            if (!mal_vm_get_property(vm, roots[3], mal_key_index(i), &el)) {
-                goto cleanup;
-            }
-            if (mal_value_is_string(el) && mal_ncp_str_eq_ascii(mal_value_to_string(el), "ipc")) {
-                if (!async_kind || ipc_index >= 0 || i > INT_MAX) {
-                    mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
-                        async_kind ? "Child process can have only one IPC pipe" : "IPC cannot be used with synchronous forks",
-                        async_kind ? "ERR_IPC_ONE_PIPE" : "ERR_IPC_SYNC_FORK");
-                    goto cleanup;
-                }
-                ipc_index = (int) i;
-                if (i < 3) modes[i] = MAL_PROC_STDIO_INHERIT;
-            } else if (i >= 3) {
-                continue;
-            } else if (mal_ops_is_number(el) && !(mal_ops_number_as_f64(el) < 0)) {
-                stdio_fd[i] = mal_ops_number_value_to_i32(el);
-                modes[i] = stdio_fd[i] < 0 ? MAL_PROC_STDIO_IGNORE : MAL_PROC_STDIO_FD;
-            } else {
-                modes[i] = mal_ncp_stdio_mode(el, MAL_PROC_STDIO_PIPE);
-            }
+    roots[3] = tmp;
+    if (kind == MAL_NCP_FORK && !mal_value_is_array_object(roots[3])) {
+        // fork() adds its channel behind the three standard streams.
+        if (!mal_value_is_string(roots[3])) {
+            if (!mal_ncp_option(vm, opts_val, "silent", &tmp)) goto cleanup;
+            roots[3] = mal_ncp_string(vm, mal_value_is_truthy(tmp) ? "pipe" : "inherit");
         }
-        if (kind == MAL_NCP_FORK && ipc_index < 0) {
-            mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
-                "Forked processes must have an IPC channel, missing value 'ipc' in options.stdio",
-                "ERR_CHILD_PROCESS_IPC_REQUIRED");
+        MalValue names[] = {roots[3], roots[3], roots[3], mal_value_new_undefined()};
+        if (!mal_ncp_stdio_name(roots[3], &(MalProcStdio) {0})) {
+            mal_node_throw_invalid_arg_value(vm, "stdio", roots[3], "is invalid");
             goto cleanup;
         }
-        if (ipc_index >= 0 && n > 3) stdio_length = n;
-        in_mode = modes[0];
-        out_mode = modes[1];
-        err_mode = modes[2];
-    } else if (mal_value_is_string(tmp)) {
-        MalProcStdio m = mal_ncp_stdio_mode(tmp, MAL_PROC_STDIO_PIPE);
-        in_mode = out_mode = err_mode = m;
-        if (kind == MAL_NCP_FORK) ipc_index = 3;
-    } else if (kind == MAL_NCP_FORK) {
-        ipc_index = 3;
-        if (!mal_ncp_option(vm, opts_val, "silent", &tmp)) goto cleanup;
-        in_mode = out_mode = err_mode = mal_value_is_truthy(tmp) ? MAL_PROC_STDIO_PIPE : MAL_PROC_STDIO_INHERIT;
+        names[3] = mal_ncp_string(vm, "ipc");
+        roots[3] = mal_value_from_array_object(mal_array_object_new_from_values(&vm->heap,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), names, 4));
     }
-    if (ipc_index >= 0 && advanced) {
+    if (!mal_value_is_truthy(roots[3])) roots[3] = mal_ncp_string(vm, "pipe");
+    if (!mal_ncp_read_stdio(vm, roots[3], async_kind, &stdio)) goto cleanup;
+    if (kind == MAL_NCP_FORK && stdio.ipc_index < 0) {
+        mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+            "Forked processes must have an IPC channel, missing value 'ipc' in options.stdio",
+            "ERR_CHILD_PROCESS_IPC_REQUIRED");
+        goto cleanup;
+    }
+    if (stdio.ipc_index >= 0 && advanced) {
         mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
             "Advanced subprocess serialization is not implemented", "ERR_NOT_IMPLEMENTED");
         goto cleanup;
     }
-    if (ipc_index == 3 && stdio_length < 4) stdio_length = 4;
     // env: an explicit object supplies the child's *entire* environment. Snapshot
     // its own enumerable keys, then perform ordinary reads so accessors participate.
     if (!mal_ncp_option(vm, opts_val, "env", &tmp)) {
@@ -858,22 +940,18 @@ static MalValue mal_node_process_command(MalVm *vm, const MalValue *args, i32 ar
     }
 
     MalProcRequest req = {
-        .ipc = ipc_index >= 0,
-        .ipc_index = ipc_index,
         .file = spawn_file,
         .argv = argv,
         .envp = envp,
         .cwd = (const char *) cwd_c,
-        .stdin_mode = in_mode,
-        .stdout_mode = out_mode,
-        .stderr_mode = err_mode,
+        .stdio = stdio.streams,
+        .stdio_count = (int) stdio.count,
         .input = input_bytes,
         .input_len = input_len,
         .detached = detached,
         .timeout_ms = timeout_ms,
         .kill_signal = kill_signal,
         .max_buffer = max_buffer,
-        .stdio_fd = {stdio_fd[0], stdio_fd[1], stdio_fd[2]},
     };
 
     if (async_kind) {
@@ -895,15 +973,15 @@ static MalValue mal_node_process_command(MalVm *vm, const MalValue *args, i32 ar
             .timeout_ms = timeout_ms,
             .kill_signal = kill_signal,
             .exec = kind == MAL_NCP_EXEC || kind == MAL_NCP_EXEC_FILE,
-            .stdio_length = stdio_length,
+            .shared = stdio.shared,
         };
         ret = mal_node_spawn_request(vm, &req, &async);
         if (command != shell_command) free(command);
         goto cleanup;
     }
 
-    bool out_cap = out_mode == MAL_PROC_STDIO_PIPE;
-    bool err_cap = err_mode == MAL_PROC_STDIO_PIPE;
+    bool out_cap = stdio.streams[1].mode == MAL_PROC_STDIO_PIPE;
+    bool err_cap = stdio.streams[2].mode == MAL_PROC_STDIO_PIPE;
     bool exec_kind = kind != MAL_NCP_SPAWN_SYNC;
     int rc = mal_proc_run(&req, &res);
     int error = 0;
@@ -997,8 +1075,10 @@ vals_done:
     mal_gc_unroot(&vals_root);
 
 cleanup:
+    mal_gc_unroot(&stdio_root);
     mal_gc_unroot(&root);
     mal_proc_result_dispose(&res);
+    free(stdio.streams);
     free(failed_command);
     free(argv0_c);
     free(shell_command);
@@ -1079,6 +1159,8 @@ typedef struct MalNodeChildPipe {
     bool readable;
     // Not armed until the stream's next _read.
     bool paused;
+    // Another child reads or writes it instead.
+    bool shared;
     // Closing leaves the descriptor open, as libuv never closes stdio.
     bool inherited;
     // A pending read does not keep the event loop alive, after the stream's unref().
@@ -1089,6 +1171,12 @@ typedef struct MalNodeChildPipe {
     struct MalNodeChildPipe *reader_next;
 } MalNodeChildPipe;
 
+/* A net.Socket for a descriptor past the standard streams. */
+typedef struct MalNodeChildSocket {
+    MalValue stream;
+    bool shared;
+} MalNodeChildSocket;
+
 typedef struct MalNodeChild {
     MalVm *vm;
     MalValue object;
@@ -1098,6 +1186,8 @@ typedef struct MalNodeChild {
     MalProcResult result;
     MalReactorProcess exit_watch;
     MalNodeChildPipe pipes[3];
+    MalNodeChildSocket *sockets;
+    u32 socket_count;
     char *file;
     char *command;
     usize max_buffer;
@@ -1195,15 +1285,14 @@ static void mal_node_pipe_close_fd(MalVm *vm, MalNodeChildPipe *pipe) {
 static void mal_node_child_free(MalVm *vm, MalNodeChild *child) {
     mal_node_child_unqueue(child);
     mal_ipc_dispose(vm, child->object);
-    if (child->process.ipc_fd >= 0) close(child->process.ipc_fd);
     mal_reactor_cancel_process(&child->exit_watch);
     mal_proc_detach(&child->process);
     for (int i = 0; i < 3; i++) {
-        if (child->process.stdio[i] >= 0) close(child->process.stdio[i]);
         mal_node_pipe_close_fd(vm, &child->pipes[i]);
         free(child->pipes[i].captured);
     }
     if (child->timeout_timer != 0) mal_host_clear_timeout(vm, child->timeout_timer);
+    free(child->sockets);
     free(child->file);
     free(child->command);
     free(child);
@@ -1250,6 +1339,7 @@ static void mal_node_child_scan_roots(MalVm *vm, void *data) {
             mal_gc_mark_value(child->pipes[i].write_callback);
             mal_gc_mark_value(child->pipes[i].final_callback);
         }
+        for (u32 i = 0; i < child->socket_count; i++) mal_gc_mark_value(child->sockets[i].stream);
     }
 }
 
@@ -1593,13 +1683,8 @@ static MalValue mal_node_pipe_close_listener(
     return mal_value_new_undefined();
 }
 
-/* Node's stdin stops reading once paused, so a paused stdin no longer keeps the process
- * alive; the stream's next _read arms it again. */
-static MalValue mal_node_reader_pause_listener(
-    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
-    (void) self; (void) args; (void) argc; (void) nt;
-    MalNodeChildPipe *pipe = mal_node_pipe_from_callee(vm, callee);
-    if (pipe == nullptr || pipe->fd < 0 || pipe->paused) return mal_value_new_undefined();
+static void mal_node_pipe_stop_reading(MalVm *vm, MalNodeChildPipe *pipe) {
+    if (pipe->fd < 0 || pipe->paused || !pipe->readable) return;
     (void) mal_reactor_cancel_op(&mal_host(vm)->reactor, &pipe->op);
     mal_node_pipe_unqueue(pipe);
     pipe->paused = true;
@@ -1611,7 +1696,43 @@ static MalValue mal_node_reader_pause_listener(
         mal_node_stream_state_set(vm, state, "_malReading", mal_value_new_boolean(false));
         mal_node_stream_state_set(vm, state, "reading", mal_value_new_boolean(false));
     }
+}
+
+/* Node's stdin stops reading once paused, so a paused stdin no longer keeps the process
+ * alive; the stream's next _read arms it again. */
+static MalValue mal_node_reader_pause_listener(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) self; (void) args; (void) argc; (void) nt;
+    MalNodeChildPipe *pipe = mal_node_pipe_from_callee(vm, callee);
+    if (pipe != nullptr) mal_node_pipe_stop_reading(vm, pipe);
     return mal_value_new_undefined();
+}
+
+static MalNodeChildPipe *mal_node_child_pipe_of(MalValue stream) {
+    for (MalNodeChild *child = mal_node_children; child != nullptr; child = child->next) {
+        for (int i = 0; i < 3; i++) if (child->pipes[i].stream == stream) return &child->pipes[i];
+    }
+    return nullptr;
+}
+
+static int mal_node_child_stream_descriptor(MalValue stream) {
+    MalNodeChildPipe *pipe = mal_node_child_pipe_of(stream);
+    return pipe != nullptr ? pipe->fd : -1;
+}
+
+/* Leaves the data of a stream to the child that got its descriptor. */
+static void mal_node_child_share_stream(MalVm *vm, MalValue stream) {
+    MalNodeChildPipe *pipe = mal_node_child_pipe_of(stream);
+    if (pipe != nullptr) {
+        pipe->shared = true;
+        mal_node_pipe_stop_reading(vm, pipe);
+    }
+    for (MalNodeChild *child = mal_node_children; child != nullptr; child = child->next) {
+        for (u32 i = 0; i < child->socket_count; i++) {
+            if (child->sockets[i].stream == stream) child->sockets[i].shared = true;
+        }
+    }
+    mal_ncp_call_method(vm, stream, "pause", nullptr, 0);
 }
 
 static MalValue mal_ncp_slot_function(MalVm *vm, const char *name, i32 arity,
@@ -1830,17 +1951,21 @@ static bool mal_ncp_stream_has_listeners(MalVm *vm, MalValue stream, const char 
 }
 
 /* Node resumes stdio nobody consumes once the child exits, so its 'close' still fires. */
+static void mal_node_child_flush_stream(MalVm *vm, MalValue stream) {
+    MalValue state, flowing = mal_value_new_undefined();
+    if (!mal_vm_get_property(vm, stream, mal_ncp_name_key(vm, "_readableState"), &state)) return;
+    if (mal_value_is_object(state)
+        && !mal_vm_get_property(vm, state, mal_ncp_name_key(vm, "flowing"), &flowing)) return;
+    if (mal_value_is_truthy(flowing) || mal_ncp_stream_has_listeners(vm, stream, "data")
+        || mal_ncp_stream_has_listeners(vm, stream, "readable")) return;
+    if (vm->completion.kind != MAL_COMPLETION_THROW) mal_ncp_call_method(vm, stream, "resume", nullptr, 0);
+}
+
 static void mal_node_child_flush_stdio(MalVm *vm, MalNodeChild *child) {
-    for (int i = 1; i < 3 && vm->completion.kind != MAL_COMPLETION_THROW; i++) {
-        MalValue stream = child->pipes[i].stream;
-        if (mal_value_is_undefined(stream)) continue;
-        MalValue state, flowing = mal_value_new_undefined();
-        if (!mal_vm_get_property(vm, stream, mal_ncp_name_key(vm, "_readableState"), &state)) return;
-        if (mal_value_is_object(state)
-            && !mal_vm_get_property(vm, state, mal_ncp_name_key(vm, "flowing"), &flowing)) return;
-        if (mal_value_is_truthy(flowing) || mal_ncp_stream_has_listeners(vm, stream, "data")
-            || mal_ncp_stream_has_listeners(vm, stream, "readable")) continue;
-        if (vm->completion.kind != MAL_COMPLETION_THROW) mal_ncp_call_method(vm, stream, "resume", nullptr, 0);
+    for (u32 i = 1; i < 3 + child->socket_count && vm->completion.kind != MAL_COMPLETION_THROW; i++) {
+        MalValue stream = i < 3 ? child->pipes[i].stream : child->sockets[i - 3].stream;
+        bool shared = i < 3 ? child->pipes[i].shared : child->sockets[i - 3].shared;
+        if (!shared && !mal_value_is_undefined(stream)) mal_node_child_flush_stream(vm, stream);
     }
 }
 
@@ -2076,6 +2201,41 @@ static void mal_ncp_spawn_tick(MalVm *vm, void *data, MalValue object, bool reje
     mal_node_child_emit(vm, object, "spawn", nullptr, 0);
 }
 
+static MalValue mal_node_child_socket_close(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) self; (void) args; (void) argc; (void) nt;
+    MalNodeChild *child = mal_node_child_find(vm,
+        mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0));
+    if (child == nullptr) return mal_value_new_undefined();
+    child->open_readables--;
+    mal_node_child_maybe_close(vm, child);
+    return mal_value_new_undefined();
+}
+
+/* Takes `fd`, the parent's end of a channel past the standard streams. */
+static bool mal_node_child_open_socket(MalVm *vm, MalNodeChild *child, MalNodeChildSocket *socket, int fd) {
+    MalNetTransfer transfer = {.fd = fd};
+    MalValue undefined = mal_value_new_undefined();
+    mal_host_install_node_net(vm, nullptr, 0, nullptr);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+    MalCompletion constructed = mal_vm_construct_value(
+        vm, vm->intrinsics[MAL_INTRINSIC_NODE_NET_SOCKET_CONSTRUCTOR], nullptr, 0);
+    if (constructed.kind == MAL_COMPLETION_THROW) goto done;
+    socket->stream = constructed.value;
+    if (!mal_node_net_adopt(vm, socket->stream, &(MalNodeNetAdoption) {.transfer = &transfer,
+            .server = undefined, .tls_options = undefined, .tls_hostname = undefined})) goto done;
+    child->open_readables++;
+    MalValue listen[2] = {mal_ncp_string(vm, "close"), undefined};
+    MalRootSpan root;
+    mal_gc_root(&root, listen, countof(listen));
+    listen[1] = mal_ncp_slot_function(vm, "onclose", 0, mal_node_child_socket_close, &child->object, 1);
+    mal_ncp_call_method(vm, socket->stream, "on", listen, 2);
+    mal_gc_unroot(&root);
+done:
+    mal_net_transfer_drop(&transfer);
+    return vm->completion.kind != MAL_COMPLETION_THROW;
+}
+
 static MalValue mal_node_spawn_request(MalVm *vm, const MalProcRequest *request, const MalNcpAsync *async) {
     MalNodeChild *child = calloc(1, sizeof(*child));
     if (child == nullptr) {
@@ -2089,7 +2249,12 @@ static MalValue mal_node_spawn_request(MalVm *vm, const MalProcRequest *request,
     }
     child->file = strdup(request->file);
     child->command = strdup(async->command != nullptr ? async->command : request->file);
-    if (child->file == nullptr || child->command == nullptr) {
+    child->socket_count = (u32) request->stdio_count - 3;
+    child->sockets = calloc(child->socket_count + 1, sizeof(MalNodeChildSocket));
+    int *ends = malloc((usize) request->stdio_count * sizeof(int));
+    if (child->file == nullptr || child->command == nullptr || child->sockets == nullptr || ends == nullptr) {
+        free(ends);
+        free(child->sockets);
         free(child->file);
         free(child->command);
         free(child);
@@ -2113,7 +2278,9 @@ static MalValue mal_node_spawn_request(MalVm *vm, const MalProcRequest *request,
             .stream = mal_value_new_undefined(), .write_callback = mal_value_new_undefined(),
             .final_callback = mal_value_new_undefined()};
     }
-    mal_proc_spawn(request, &child->process);
+    for (u32 i = 0; i < child->socket_count; i++) child->sockets[i].stream = mal_value_new_undefined();
+    int ipc_fd = -1;
+    mal_proc_spawn(request, &child->process, ends);
     child->next = mal_node_children;
     mal_node_children = child;
     int launch_errno = child->process.launch_errno;
@@ -2133,38 +2300,47 @@ static MalValue mal_node_spawn_request(MalVm *vm, const MalProcRequest *request,
     roots[1] = mal_ncp_string_array(vm, request->argv);
     if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
     mal_ncp_define(vm, roots[0], "spawnargs", roots[1]);
-    MalValue stdio[3];
-    static const char *const names[] = {"stdin", "stdout", "stderr"};
-    for (int i = 0; i < 3; i++) {
-        child->pipes[i].fd = child->process.stdio[i];
-        child->process.stdio[i] = -1;
-        if (child->pipes[i].fd >= 0
-            && !mal_node_pipe_stream(vm, &child->pipes[i], mal_value_new_undefined(), -1)) {
-            if (vm->completion.kind != MAL_COMPLETION_THROW) {
-                mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Could not watch child stdio");
-            }
-            goto done;
-        }
-        stdio[i] = mal_value_is_undefined(child->pipes[i].stream) ? mal_value_new_null() : child->pipes[i].stream;
-        mal_ncp_define(vm, roots[0], names[i], stdio[i]);
-    }
     roots[1] = mal_value_from_array_object(mal_array_object_new_from_values(
-        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), stdio, 3));
-    for (u32 i = 3; i < async->stdio_length; i++) {
-        if (!mal_array_object_fresh_dense_append(mal_value_to_array_object(roots[1]), mal_value_new_null())) {
+        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), nullptr, 0));
+    static const char *const names[] = {"stdin", "stdout", "stderr"};
+    for (int i = 0; i < request->stdio_count; i++) {
+        int fd = ends[i];
+        ends[i] = -1;
+        MalValue *stream = i < 3 ? &child->pipes[i].stream : &child->sockets[i - 3].stream;
+        if (request->stdio[i].mode == MAL_PROC_STDIO_IPC) {
+            ipc_fd = fd;
+        } else if (fd >= 0 && i >= 3) {
+            if (!mal_node_child_open_socket(vm, child, &child->sockets[i - 3], fd)) goto done;
+        } else if (fd >= 0) {
+            child->pipes[i].fd = fd;
+            if (!mal_node_pipe_stream(vm, &child->pipes[i], mal_value_new_undefined(), -1)) {
+                if (vm->completion.kind != MAL_COMPLETION_THROW) {
+                    mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "Could not watch child stdio");
+                }
+                goto done;
+            }
+        }
+        MalValue entry = mal_value_is_undefined(*stream) ? mal_value_new_null() : *stream;
+        if (i < 3) mal_ncp_define(vm, roots[0], names[i], entry);
+        if (!mal_array_object_fresh_dense_append(mal_value_to_array_object(roots[1]), entry)) {
             mal_vm_throw_allocation_error(vm);
             goto done;
         }
     }
     mal_ncp_define(vm, roots[0], "stdio", roots[1]);
-    if (child->process.ipc_fd >= 0) {
-        int fd = child->process.ipc_fd;
-        child->process.ipc_fd = -1;
+    u32 shared = mal_value_is_undefined(async->shared)
+        ? 0 : mal_array_object_length(mal_value_to_array_object(async->shared));
+    for (u32 i = 0; i < shared; i++) {
+        if (!mal_vm_get_property(vm, async->shared, mal_key_index(i), &roots[1])) goto done;
+        mal_node_child_share_stream(vm, roots[1]);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+    }
+    if (ipc_fd >= 0 && child->process.pid > 0) {
+        int fd = ipc_fd;
+        ipc_fd = -1;
         if (!mal_ipc_open(vm, child->object, fd, &child->local_ipc_disconnect)) goto done;
-        if (child->process.pid > 0) {
-            child->spawn_emitted = true;
-            mal_vm_enqueue_next_tick_job(vm, mal_ncp_spawn_tick, nullptr, child->object);
-        }
+        child->spawn_emitted = true;
+        mal_vm_enqueue_next_tick_job(vm, mal_ncp_spawn_tick, nullptr, child->object);
     }
     if (child->process.pid > 0) {
         child->exit_watch = (MalReactorProcess) {.pid = child->process.pid, .referenced = true,
@@ -2197,6 +2373,9 @@ static MalValue mal_node_spawn_request(MalVm *vm, const MalProcRequest *request,
         }
     }
 done:
+    if (ipc_fd >= 0) close(ipc_fd);
+    for (int i = 0; i < request->stdio_count; i++) if (ends[i] >= 0) close(ends[i]);
+    free(ends);
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
         mal_node_child_unlink(child);
         mal_node_child_free(vm, child);
@@ -2344,15 +2523,16 @@ void mal_host_install_node_child_process(
         MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
     static const struct {
         const char *name;
+        i32 length;
         MalNativeFunctionCallback callback;
     } functions[] = {
-        {"exec", mal_node_exec},
-        {"execFile", mal_node_exec_file},
-        {"execFileSync", mal_node_exec_file_sync},
-        {"execSync", mal_node_exec_sync},
-        {"fork", mal_node_fork},
-        {"spawn", mal_node_spawn},
-        {"spawnSync", mal_node_spawn_sync},
+        {"exec", 3, mal_node_exec},
+        {"execFile", 4, mal_node_exec_file},
+        {"execFileSync", 3, mal_node_exec_file_sync},
+        {"execSync", 2, mal_node_exec_sync},
+        {"fork", 1, mal_node_fork},
+        {"spawn", 3, mal_node_spawn},
+        {"spawnSync", 3, mal_node_spawn_sync},
     };
     MalString *custom_name = mal_intrinsic_ascii(vm, (const byte *) "nodejs.util.promisify.custom");
     MalSymbol *custom = mal_symbol_registry_find(&vm->symbol_registry, custom_name);
@@ -2363,7 +2543,7 @@ void mal_host_install_node_child_process(
     for (usize i = 0; i < countof(functions); i++) {
         roots[1] = mal_value_from_native_function_object(mal_native_function_object_new_arity(
             &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_intrinsic_ascii(vm, (const byte *) functions[i].name), 3, functions[i].callback));
+            mal_intrinsic_ascii(vm, (const byte *) functions[i].name), functions[i].length, functions[i].callback));
         mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), (const byte *) functions[i].name, roots[1],
             MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
         if (i < 2) {

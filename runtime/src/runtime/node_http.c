@@ -1217,7 +1217,7 @@ static MalValue http_incoming_detached_close(
 static void http_incoming_mark_destroyed(MalVm *vm, MalValue message, MalValue error) {
     http_put(vm, message, "destroyed", mal_value_new_boolean(true));
     http_put(vm, message, "readable", mal_value_new_boolean(false));
-    mal_node_stream_set_error(vm, message, error);
+    mal_node_stream_record_error(vm, message, error);
     MalPropertyLookup readable = mal_object_get_own(mal_value_to_object(message),
         mal_intrinsic_static_string_key(vm, (const byte *) "_readableState"));
     if (readable.present && mal_value_is_object(readable.desc.value)) {
@@ -2175,6 +2175,21 @@ static bool http_server_drain_socket_close(MalVm *vm) {
     }
     MalNodeHttpSocketState *state = *link;
     if (state == nullptr || http_ready_dequeued < state->close_after) return false;
+    // Node's socket emits 'end' as it reads the peer's end of stream. Its close and what
+    // that reports come a turn later, after the ticks of a stream on top of the socket.
+    if (state->peer_ended && !state->peer_end_emitted) {
+        state->peer_end_emitted = true;
+        MalValue receiver = state->receiver;
+        MalRootSpan receiver_root;
+        mal_gc_root(&receiver_root, &receiver, 1);
+        http_socket_unqueue_events(state);
+        http_socket_deliver_input(vm, state);
+        http_socket_writes_run(vm, state, state->written_token, mal_value_new_null());
+        http_put(vm, receiver, "readable", mal_value_new_boolean(false));
+        if (vm->completion.kind != MAL_COMPLETION_THROW) http_emit(vm, receiver, "end");
+        mal_gc_unroot(&receiver_root);
+        return true;
+    }
     *link = state->next;
     if (http_closed_sockets_tail == state) http_closed_sockets_tail = previous;
     MalValue roots[] = {state->receiver, state->close_error,
@@ -2185,13 +2200,6 @@ static bool http_server_drain_socket_close(MalVm *vm) {
     http_socket_unqueue_events(state);
     http_socket_deliver_input(vm, state);
     http_socket_writes_run(vm, state, state->written_token, mal_value_new_null());
-    // Node's socket emits 'end' as it reads the peer's end of stream, ahead of anything
-    // its close then reports.
-    if (state->peer_ended && !state->peer_end_emitted) {
-        state->peer_end_emitted = true;
-        http_put(vm, roots[0], "readable", mal_value_new_boolean(false));
-        if (vm->completion.kind != MAL_COMPLETION_THROW) http_emit(vm, roots[0], "end");
-    }
     bool finished = state->end_requested && state->ended && !state->finish_emitted;
     if (state->close_errno != 0) {
         roots[1] = mal_node_socket_error(
@@ -4388,9 +4396,13 @@ static void http_lookup_start(MalVm *vm, void *data, MalValue done, bool is_reje
     };
     mal_node_net_lookup(vm, mal_native_function_object_get_slot(callback, HTTP_LOOKUP_HOST), &options, done);
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
-        MalValue error = vm->completion.value;
-        vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
-        http_lookup_done(vm, mal_value_new_undefined(), &error, 1, mal_value_new_undefined(), done);
+        MalValue roots[] = {vm->completion.value, done};
+        MalRootSpan root;
+        mal_gc_root(&root, roots, countof(roots));
+        // The connection would otherwise wait for an address forever.
+        if (mal_host_recover_uncaught(vm))
+            http_lookup_done(vm, mal_value_new_undefined(), roots, 1, mal_value_new_undefined(), done);
+        mal_gc_unroot(&root);
     }
 }
 
@@ -5207,7 +5219,7 @@ static void http_client_close_unassigned(MalVm *vm, MalNodeHttpClientState *stat
     if (mal_value_is_nil(error) && !state->aborted)
         error = http_client_coded_error(vm, "socket hang up", "ECONNRESET");
     if (!mal_value_is_nil(error)) http_emit_error(vm, state->request, error);
-    if (vm->completion.kind != MAL_COMPLETION_THROW && !(state->factory_error && mal_value_is_nil(state->agent)))
+    if (!(state->factory_error && mal_value_is_nil(state->agent)) && mal_host_recover_uncaught(vm))
         http_outgoing_emit_close(vm, state->request);
 }
 
@@ -7150,14 +7162,17 @@ static void http_response_dispatch_terminal(
         // precede 'finish', as the socket's write callbacks do in Node.
         http_response_detach_writes(request, SIZE_MAX);
         http_response_call_written(vm, request);
+        if (!mal_host_recover_uncaught(vm)) return;
         http_define(
             vm, request->response, "writableFinished",
             mal_value_new_boolean(true));
         // Node 26's onFinish calls the end() callbacks before the 'finish' listeners,
         // and the server's own 'finish' listener, which settles the request, runs first.
         http_end_callbacks_run(vm, &request->end_callbacks, mal_value_new_null());
-        bool request_ending = vm->completion.kind != MAL_COMPLETION_THROW
-            && http_incoming_finish(vm, request);
+        // A throwing callback keeps the listeners from 'finish' alone.
+        bool finishing = vm->completion.kind != MAL_COMPLETION_THROW;
+        if (!mal_host_recover_uncaught(vm)) return;
+        bool request_ending = http_incoming_finish(vm, request);
         if (request->socket_close_listener != nullptr && vm->completion.kind != MAL_COMPLETION_THROW) {
             MalPropertyLookup socket = mal_object_get_own_static(
                 vm, mal_value_to_object(request->request), (const byte *) "socket");
@@ -7168,8 +7183,9 @@ static void http_response_dispatch_terminal(
             if (socket.present) (void) http_call_method(vm, socket.desc.value, "removeListener", arguments, 2);
             request->socket_close_listener = nullptr;
         }
-        if (vm->completion.kind != MAL_COMPLETION_THROW) http_emit(vm, request->response, "finish");
         if (vm->completion.kind != MAL_COMPLETION_THROW) {
+            if (finishing) http_emit(vm, request->response, "finish");
+            if (!mal_host_recover_uncaught(vm)) return;
             http_put(
                 vm, request->response, "destroyed", mal_value_new_boolean(true));
             // Node emits the response's 'close' on a tick, behind the dumped request's
@@ -7234,25 +7250,25 @@ static void http_response_dispatch_terminal(
         http_end_callbacks_run(vm, &request->end_callbacks, roots[0]);
         socket = mal_value_is_undefined(roots[2]) ? nullptr : http_closed_socket_for_receiver(vm, roots[2]);
         if (socket != nullptr && socket->close_errno != 0 && !socket->failure_reported
-            && vm->completion.kind != MAL_COMPLETION_THROW) {
+            && mal_host_recover_uncaught(vm)) {
             roots[3] = write_failed && socket->close_errno == request->response_write_errno
                 ? roots[0]
                 : mal_node_socket_error(
                       vm, socket->close_errno, socket->close_read ? "read" : "write", nullptr, 0);
-            if (vm->completion.kind != MAL_COMPLETION_THROW) http_socket_report_failure(vm, socket, roots[3]);
+            if (mal_host_recover_uncaught(vm)) http_socket_report_failure(vm, socket, roots[3]);
         }
         if (socket != nullptr && !socket->failure_reported && !mal_value_is_undefined(socket->close_error)
-            && vm->completion.kind != MAL_COMPLETION_THROW) {
+            && mal_host_recover_uncaught(vm)) {
             http_socket_report_failure(vm, socket, socket->close_error);
         }
         // Node's socket close aborts the request before the close listeners run.
         // Its response listener runs where it was registered in that list.
-        if (vm->completion.kind != MAL_COMPLETION_THROW) http_incoming_abort_on_close(vm, request);
-        if (vm->completion.kind != MAL_COMPLETION_THROW && request->socket_close_listener == nullptr) {
+        if (mal_host_recover_uncaught(vm)) http_incoming_abort_on_close(vm, request);
+        if (mal_host_recover_uncaught(vm) && request->socket_close_listener == nullptr) {
             http_outgoing_flag(vm, request->response, HTTP_OUTGOING_CLOSED, true);
             http_emit(vm, request->response, "close");
         }
-        if (vm->completion.kind != MAL_COMPLETION_THROW) (void) http_server_drain_socket_close(vm);
+        if (mal_host_recover_uncaught(vm)) (void) http_server_drain_socket_close(vm);
         mal_gc_unroot(&root);
     }
     http_request_maybe_complete(request);
@@ -7873,26 +7889,6 @@ static bool http_incoming_fields(
     return ok;
 }
 
-static void http_request_fail(MalNodeHttpRequestState *state, const char *message) {
-    if (state->response_in_flight) {
-        if (!state->ended) mal_http_conn_abort(state->conn);
-        return;
-    }
-    if (!state->ended && state->conn != nullptr) {
-        state->response_in_flight = true;
-        state->head_committed = true;
-        http_outgoing_flag(state->vm, state->response, HTTP_OUTGOING_COMMITTED, true);
-        mal_http_conn_on_response_complete(
-            state->conn, http_response_complete, state);
-        mal_http_conn_respond(
-            state->conn, 500, "Internal Server Error", nullptr, 0,
-            message, strlen(message));
-        state->ended = true;
-    } else if (!state->ended && state->conn == nullptr) {
-        http_request_queue_completion(state);
-    }
-}
-
 static bool http_request_has_host(const MalNodeHttpRequestState *state) {
     for (usize i = 0; i < state->header_count; i++) {
         const MalNodeHttpIncomingHeader *header = &state->headers[i];
@@ -8117,7 +8113,6 @@ static void http_request_dispatch(MalVm *vm, MalNodeHttpRequestState *state) {
         else
             refusal = 417;
     }
-    bool dispatched;
     if (refusal != 0) {
         // As Node does, the missing-Host 400 passes its Connection: close to writeHead
         // rather than calling setHeader, which a response subclass may override.
@@ -8132,35 +8127,29 @@ static void http_request_dispatch(MalVm *vm, MalNodeHttpRequestState *state) {
             head[1] = mal_value_from_array_object(mal_array_object_new_from_values(&vm->heap,
                 mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), connection, 2));
         }
-        dispatched = http_call_method(vm, roots[1], "writeHead", head, refusal == 400 ? 2 : 1)
-            && http_call_method(vm, roots[1], "end", nullptr, 0);
+        if (http_call_method(vm, roots[1], "writeHead", head, refusal == 400 ? 2 : 1))
+            (void) http_call_method(vm, roots[1], "end", nullptr, 0);
         mal_gc_unroot(&head_root);
     } else {
         MalValue emit_args[] = {
             mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) event)),
             roots[0], roots[1],
         };
-        dispatched = http_call_method(vm, state->server_receiver, "emit", emit_args, 3);
+        (void) http_call_method(vm, state->server_receiver, "emit", emit_args, 3);
     }
     mal_gc_unroot(&root);
-    if (!dispatched) goto fail;
 done:
     mal_gc_unroot(&request_values_root);
+    (void) mal_host_recover_uncaught(vm);
 #if MAL_REALMS
     mal_realm_switch(vm, saved_realm);
 #endif
     return;
 
 fail:
-    mal_gc_unroot(&request_values_root);
-    vm->completion = (MalCompletion) {
-        .kind = MAL_COMPLETION_NORMAL,
-        .value = mal_value_new_undefined(),
-    };
-    http_request_fail(state, "request handler error");
-#if MAL_REALMS
-    mal_realm_switch(vm, saved_realm);
-#endif
+    // The program never got this request, so nothing else can answer it.
+    if (!state->ended) mal_http_conn_abort(state->conn);
+    goto done;
 }
 
 static MalValue http_client_error(MalVm *vm, const char *message) {
@@ -8274,9 +8263,14 @@ static void http_client_dispatch_write(
     http_client_detach_writes(state, completed);
     // Node's socket emits 'drain' before the callbacks of the writes that drained it,
     // and an ended request emits none.
-    if (http_client_pump(vm, state)) http_client_maybe_drain(vm, state);
+    if (http_client_pump(vm, state)) {
+        http_client_maybe_drain(vm, state);
+    } else {
+        http_client_cancel(vm, state, vm->completion.value);
+        vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
+    }
     http_client_call_written(vm, state);
-    if (vm->completion.kind != MAL_COMPLETION_THROW && progress->end_stream) {
+    if (mal_host_recover_uncaught(vm) && progress->end_stream) {
         state->upload_complete = true;
         http_define(
             vm, state->request, "writableFinished", mal_value_new_boolean(true));
@@ -8285,7 +8279,7 @@ static void http_client_dispatch_write(
         http_end_callbacks_run(vm, &state->end_callbacks, mal_value_new_null());
         if (vm->completion.kind != MAL_COMPLETION_THROW) http_emit(vm, state->request, "finish");
     }
-    if (vm->completion.kind != MAL_COMPLETION_THROW
+    if (mal_host_recover_uncaught(vm)
         && state->response_complete && !state->upload_complete
         && state->segment_count == 0 && !state->cancelled) {
         (void) mal_http_client_response_complete_ack(
@@ -8638,8 +8632,9 @@ static void http_client_dispatch_terminal(
     if (state->response_destroyed) {
         errors[1] = errors[0];
     } else if (!success) {
-        // A hang-up that cuts a response short is the response's failure alone.
-        if (mal_value_is_nil(errors[0]) && !(response_cut && hung_up)) {
+        // A hang-up fails the request only while it has no response. It cuts short one that
+        // is still coming in, and leaves a complete one alone.
+        if (mal_value_is_nil(errors[0]) && !(state->response_head_seen && hung_up)) {
             errors[0] = http_client_failure_error(vm, state, hung_up, result);
         }
         if (response_cut) {
@@ -8653,6 +8648,8 @@ static void http_client_dispatch_terminal(
     bool error_emitted = state->destroy_error_queued;
     if (!success && !before_connection) {
         errors[2] = mal_value_is_nil(errors[0]) ? errors[1] : errors[0];
+        if (mal_value_is_nil(errors[2]) && !state->response_destroyed)
+            errors[2] = http_client_failure_error(vm, state, hung_up, result);
         // A failed write calls the pending writes back with its error before the socket
         // emits it. A failed read destroys Node's socket, which emits its error first;
         // libuv then cancels the write the closed handle still queued.
@@ -8661,53 +8658,48 @@ static void http_client_dispatch_terminal(
                 http_emit_error(vm, state->request, errors[0]);
                 error_emitted = true;
             }
-            if (vm->completion.kind != MAL_COMPLETION_THROW)
+            if (mal_host_recover_uncaught(vm))
                 errors[2] = mal_node_socket_error(vm, ECANCELED, "write", nullptr, 0);
         }
         http_client_fail_writes(vm, state, errors[2]);
         // The unfinished upload's last write fails, and Node's onFinish passes its error on.
-        if (!mal_value_is_nil(errors[2]) && vm->completion.kind != MAL_COMPLETION_THROW)
+        if (!mal_value_is_nil(errors[2]) && mal_host_recover_uncaught(vm))
             http_end_callbacks_run(vm, &state->end_callbacks, errors[2]);
     }
     if (!error_emitted && !mal_value_is_nil(errors[0])
-        && vm->completion.kind != MAL_COMPLETION_THROW) {
+        && mal_host_recover_uncaught(vm)) {
         http_emit_error(vm, state->request, errors[0]);
     }
     if (!state->response_destroyed) http_put(vm, state->request, "destroyed", mal_value_new_boolean(true));
     if (response_cut && !state->response_destroyed && mal_value_is_nil(state->response_destroy_error)
-        && vm->completion.kind != MAL_COMPLETION_THROW) {
+        && mal_host_recover_uncaught(vm)) {
         http_incoming_mark_destroyed(vm, state->response, errors[1]);
         http_incoming_abort(vm, state->response);
     }
     // res.destroy() closes the response before the request; a response the connection
     // cut short closes after it, as Node's socket close handler orders them.
     http_put(vm, state->request, "writable", mal_value_new_boolean(false));
-    if (vm->completion.kind != MAL_COMPLETION_THROW) {
+    if (mal_host_recover_uncaught(vm)) {
         if (state->response_destroyed) {
             http_incoming_destroy_complete(vm, state->response, errors[1]);
             http_enqueue_destroy_task(vm, "requestClose", http_client_response_request_close, &state->request, 1);
         } else {
             http_outgoing_emit_close(vm, state->request);
-            if (response_cut && vm->completion.kind != MAL_COMPLETION_THROW)
+            if (response_cut && mal_host_recover_uncaught(vm))
                 http_incoming_destroy_complete(vm, state->response, errors[1]);
         }
     }
-    if (before_connection && vm->completion.kind != MAL_COMPLETION_THROW) {
+    if (before_connection && mal_host_recover_uncaught(vm)) {
         // Node fails writes queued on a socket that never connected after it closes.
         errors[1] = http_client_coded_error(
             vm, "Socket closed before the connection was established",
             "ERR_SOCKET_CLOSED_BEFORE_CONNECTION");
         http_client_fail_writes(vm, state, errors[1]);
-        if (vm->completion.kind != MAL_COMPLETION_THROW)
+        if (mal_host_recover_uncaught(vm))
             http_end_callbacks_run(vm, &state->end_callbacks, errors[1]);
     }
     mal_gc_unroot(&root);
-    if (vm->completion.kind == MAL_COMPLETION_THROW) {
-        vm->completion = (MalCompletion) {
-            .kind = MAL_COMPLETION_NORMAL,
-            .value = mal_value_new_undefined(),
-        };
-    }
+    (void) mal_host_recover_uncaught(vm);
 #if MAL_REALMS
     mal_realm_switch(vm, saved_realm);
 #endif
@@ -8736,7 +8728,7 @@ static void http_client_dispatch_terminating(
     if (state->cancelled && !state->socket_published)
         http_client_close_unassigned(vm, state);
     else http_client_dispatch_terminal(vm, state, task, result);
-    http_agent_service_queue(vm, state->agent, state->name);
+    if (mal_host_recover_uncaught(vm)) http_agent_service_queue(vm, state->agent, state->name);
     http_clients_terminating = state->next;
     http_client_free(state);
 }
@@ -8842,17 +8834,7 @@ static bool http_client_drain_shared(MalVm *vm) {
         mal_realm_switch(vm, state->realm);
 #endif
         http_client_dispatch_progress(vm, state, data);
-        // An upgrade listener's exception is the program's: the connection is its own by then.
-        bool own_throw = state->upgraded && state->released;
-        if (vm->completion.kind == MAL_COMPLETION_THROW && !state->cancelled && !own_throw) {
-            http_client_cancel(vm, state, vm->completion.value);
-        }
-        if (vm->completion.kind == MAL_COMPLETION_THROW && !own_throw) {
-            vm->completion = (MalCompletion) {
-                .kind = MAL_COMPLETION_NORMAL,
-                .value = mal_value_new_undefined(),
-            };
-        }
+        (void) mal_host_recover_uncaught(vm);
 #if MAL_REALMS
         mal_realm_switch(vm, saved_realm);
 #endif
@@ -11837,6 +11819,9 @@ static MalValue http_upgrade_stream(MalVm *vm, MalValue request, MalValue socket
         mal_native_function_object_set_slot(
             mal_value_to_native_function_object(roots[0]), HTTP_UPGRADE_STREAM, roots[2]);
         mal_intrinsic_define_method_n(vm, mal_value_to_object(socket), (const byte *) "write", 3, http_server_socket_write);
+        MalNodeHttpSocketState *state = http_socket_for_receiver(socket);
+        if (state != nullptr && state->conn != nullptr)
+            mal_http_conn_on_raw_write(state->conn, http_socket_write_flushed, state);
         ok = http_upgrade_listen(vm, socket, "error", roots[0], HTTP_UPGRADE_SOCKET_ERROR)
             && http_upgrade_listen(vm, socket, "close", roots[0], HTTP_UPGRADE_SOCKET_CLOSE)
             && http_upgrade_listen(vm, roots[2], "close", roots[0], HTTP_UPGRADE_CLOSE)
@@ -12954,8 +12939,8 @@ static void http_detached_install(MalVm *vm, MalObject *module, MalObject *outgo
     mal_intrinsic_define_method_n(vm, outgoing, "addTrailers", 1, http_outgoing_add_trailers);
     mal_intrinsic_define_method_n(vm, response, "assignSocket", 1, http_response_assign_socket);
     mal_intrinsic_define_method_n(vm, response, "detachSocket", 1, http_response_detach_socket);
-    mal_intrinsic_define_method_n(vm, module, "websocketMask", 5, http_websocket_mask);
-    mal_intrinsic_define_method_n(vm, module, "websocketUnmask", 2, http_websocket_unmask);
+    mal_intrinsic_define_visible_method_n(vm, module, "websocketMask", 5, http_websocket_mask);
+    mal_intrinsic_define_visible_method_n(vm, module, "websocketUnmask", 2, http_websocket_unmask);
 }
 
 void mal_host_install_node_http_sockets(
@@ -13202,7 +13187,7 @@ static void http_install(
         mal_native_function_object_new_arity(
             &vm->heap,
             mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_intrinsic_static_ascii(vm, (const byte *) "validateHeaderName"), 1,
+            mal_intrinsic_static_ascii(vm, (const byte *) "validateHeaderName"), 0,
             http_validate_header_name));
     mal_intrinsic_define_data(
         vm, mal_value_to_object(roots[HTTP_MODULE]), (const byte *) "validateHeaderName",
@@ -13211,16 +13196,16 @@ static void http_install(
         mal_native_function_object_new_arity(
             &vm->heap,
             mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_intrinsic_static_ascii(vm, (const byte *) "validateHeaderValue"), 2,
+            mal_intrinsic_static_ascii(vm, (const byte *) "validateHeaderValue"), 0,
             http_validate_header_value));
     mal_intrinsic_define_data(
         vm, mal_value_to_object(roots[HTTP_MODULE]), (const byte *) "validateHeaderValue",
         roots[HTTP_EXPORT_METHOD], HTTP_VISIBLE);
-    mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[HTTP_MODULE]), (const byte *) "isValidHeaderName", 1,
+    mal_intrinsic_define_visible_method_n(vm, mal_value_to_object(roots[HTTP_MODULE]), (const byte *) "isValidHeaderName", 1,
         http_is_valid_header_name);
-    mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[HTTP_MODULE]), (const byte *) "isValidHeaderValue", 2,
+    mal_intrinsic_define_visible_method_n(vm, mal_value_to_object(roots[HTTP_MODULE]), (const byte *) "isValidHeaderValue", 2,
         http_is_valid_header_value);
-    mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[HTTP_MODULE]), (const byte *) "setMaxIdleHTTPParsers", 1,
+    mal_intrinsic_define_visible_method_n(vm, mal_value_to_object(roots[HTTP_MODULE]), (const byte *) "setMaxIdleHTTPParsers", 1,
         http_set_max_idle_parsers);
     if (websocket != nullptr) websocket(vm, mal_value_to_object(roots[HTTP_MODULE]));
     // Node's default --max-http-header-size.

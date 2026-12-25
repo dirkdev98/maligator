@@ -2037,6 +2037,28 @@ bool mal_node_util_inspect_into(
     return ok;
 }
 
+void mal_node_throw_invalid_arg_value(
+    MalVm *vm, const char *name, MalValue value, const char *reason) {
+    MalTextBuffer message = {.heap = &vm->heap};
+    mal_text_buffer_append_ascii(&message, (const byte *) "The argument '");
+    mal_text_buffer_append_ascii(&message, (const byte *) name);
+    mal_text_buffer_append_ascii(&message, (const byte *) "' ");
+    mal_text_buffer_append_ascii(&message, (const byte *) reason);
+    mal_text_buffer_append_ascii(&message, (const byte *) ". Received ");
+    usize prefix = message.length;
+    if (!mal_node_util_inspect_into(vm, &message, value, &(MalNodeInspectOptions) {
+            .options = mal_value_new_undefined()})) {
+        mal_text_buffer_dispose(&message);
+        return;
+    }
+    if (message.length - prefix > 128) {
+        mal_text_buffer_truncate(&message, prefix + 128);
+        mal_text_buffer_append_ascii(&message, (const byte *) "...");
+    }
+    mal_node_throw_code_string(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+        mal_text_buffer_finish(&vm->heap, &message), "ERR_INVALID_ARG_VALUE");
+}
+
 static bool util_format_inspected(
     MalVm *vm, MalTextBuffer *out, const MalNodeInspectOptions *options, MalValue value, c16 mode) {
     UtilCtx ctx;

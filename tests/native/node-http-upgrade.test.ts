@@ -59,6 +59,7 @@ const behaviors = [
 	["serverSplit", "gives a listener every byte after the head, wherever packets split"],
 	["serverBody", "keeps a request body with the request and hands over what follows"],
 	["serverChunkedBody", "ends a chunked request body before the socket's first byte"],
+	["serverCutOff", "reports a client that leaves during the body to its socket alone"],
 	["serverUnheard", "answers an unheard upgrade and closes an unheard CONNECT"],
 	["serverDeclined", "asks shouldUpgradeCallback which requests change protocol"],
 	["serverThrows", "leaves the socket open when the listener throws"],

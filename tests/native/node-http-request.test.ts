@@ -470,7 +470,7 @@ describe("node:http request bridge", () => {
 
 				const reentrant = await fetch(`${base}/reentrant-commit`);
 				expect(reentrant.status).toBe(500);
-				expect(await reentrant.text()).toBe("request handler error");
+				expect(await reentrant.text()).toMatch(/^uncaught: /);
 				const removeAfterWrite = await fetch(`${base}/remove-after-write`);
 				expect(await removeAfterWrite.text()).toBe(
 					"aCannot remove headers after they are sent to the client",
@@ -727,7 +727,7 @@ describe("node:http request bridge", () => {
 					body: Buffer.alloc(128 * 1024, 120),
 				});
 				expect(failedHandler.status).toBe(500);
-				expect(await failedHandler.text()).toBe("request handler error");
+				expect(await failedHandler.text()).toBe("uncaught: upload handler failed");
 				const afterFailedHandler = await fetch(`${base}/metadata`, {
 					headers: { "x-test": "request-header" },
 				});

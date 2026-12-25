@@ -58,6 +58,22 @@ it("notifies on idle sockets and rearms on activity without keeping the process 
 	}
 }, 120_000);
 
+it("runs the write and end callbacks of a connection that fails or is destroyed", () => {
+	const fixture = "tests/local/node-net-failed-writes.mjs";
+	const reference = nodeReferenceOutput([fixture]);
+	const pair = buildBackendPairFromOneProgramImage({
+		fixture,
+		name: "node-net-failed-writes",
+		mainFile: HOST_MAIN,
+		outDir,
+	});
+	for (const binary of [pair.compiled, pair.interpreted]) {
+		for (const env of [{}, STRESS_ENV]) {
+			expect(runToStdout(binary, { env })).toBe(reference);
+		}
+	}
+});
+
 it("reports the refused endpoint through socket errors and the fetch rejection cause", () => {
 	const fixture = "tests/local/node-connect-errors.mjs";
 	const pair = buildBackendPairFromOneProgramImage({

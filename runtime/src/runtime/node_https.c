@@ -371,7 +371,7 @@ void mal_host_install_node_https(
         mal_native_function_object_new_with_slots_arity(
             &vm->heap,
             mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_intrinsic_ascii(vm, (const byte *) "request"), 3,
+            mal_intrinsic_ascii(vm, (const byte *) "request"), 0,
             mal_node_https_request, roots + HTTPS_MODULE, 1));
     roots[HTTPS_GET] = mal_value_from_native_function_object(
         mal_native_function_object_new_with_slots_arity(

@@ -83,14 +83,13 @@ static int mal_proc_set_nonblock(int fd) {
     return fcntl(fd, F_SETFL, flags | O_NONBLOCK);
 }
 
-/* Keep pipe endpoints away from dup2's standard-stream targets. pipe() may
- * return 0/1/2 when the parent closed stdio; retaining those numbers lets an
- * earlier stream dup overwrite a later stream. */
-static int mal_proc_move_above_stdio(int fd) {
-    if (fd > STDERR_FILENO) {
+/* Keeps an endpoint away from the descriptors the child gets, `0` to `count - 1`: pipe()
+ * may return one of those, and an earlier assignment would then overwrite it. */
+static int mal_proc_move_above_stdio(int fd, int count) {
+    if (fd >= count) {
         return fd;
     }
-    int moved = fcntl(fd, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+    int moved = fcntl(fd, F_DUPFD_CLOEXEC, count);
     if (moved < 0) {
         return -1;
     }
@@ -99,12 +98,12 @@ static int mal_proc_move_above_stdio(int fd) {
 }
 
 /* A pipe with both ends close-on-exec (darwin lacks pipe2). */
-static int mal_proc_make_pipe(int fds[2]) {
+static int mal_proc_make_pipe(int fds[2], int count) {
     if (pipe(fds) != 0) {
         return -1;
     }
     for (usize i = 0; i < 2; i++) {
-        int moved = mal_proc_move_above_stdio(fds[i]);
+        int moved = mal_proc_move_above_stdio(fds[i], count);
         if (moved < 0) {
             int e = errno;
             close(fds[0]);
@@ -143,27 +142,18 @@ static void mal_proc_close_pipe(int fds[2]) {
  * become the program or could not.
  * --------------------------------------------------------------------------- */
 
-/* Descriptors of this process for the streams of a child, -1 for a mode without one. */
-typedef struct MalProcStreams {
-    int stdio[3];
-    int ipc;
-} MalProcStreams;
-
+/* `sources` holds this process's descriptor for each one of the child, -1 without one. */
 static int mal_proc_add_actions(
-    posix_spawn_file_actions_t *actions, const MalProcRequest *req, const MalProcStreams *streams
+    posix_spawn_file_actions_t *actions, const MalProcRequest *req, const int *sources
 ) {
-    const MalProcStdio modes[3] = {req->stdin_mode, req->stdout_mode, req->stderr_mode};
     int error = 0;
-    for (int target = 0; target < 3 && error == 0; target++) {
-        if (modes[target] == MAL_PROC_STDIO_IGNORE) {
+    for (int target = 0; target < req->stdio_count && error == 0; target++) {
+        if (sources[target] >= 0) {
+            error = posix_spawn_file_actions_adddup2(actions, sources[target], target);
+        } else if (target <= STDERR_FILENO && req->stdio[target].mode == MAL_PROC_STDIO_IGNORE) {
             error = posix_spawn_file_actions_addopen(
                 actions, target, "/dev/null", target == STDIN_FILENO ? O_RDONLY : O_WRONLY, 0);
-        } else if (modes[target] != MAL_PROC_STDIO_INHERIT) {
-            error = posix_spawn_file_actions_adddup2(actions, streams->stdio[target], target);
         }
-    }
-    if (error == 0 && streams->ipc >= 0) {
-        error = posix_spawn_file_actions_adddup2(actions, streams->ipc, req->ipc_index);
     }
     if (error == 0 && req->cwd != nullptr) {
         error = posix_spawn_file_actions_addchdir_np(actions, req->cwd);
@@ -231,7 +221,7 @@ static int mal_proc_spawn_file(
 
 /* Starts the program of `req`. Returns 0 with its PID, or an errno. */
 static int mal_proc_launch(
-    const MalProcRequest *req, char *const *envp, const MalProcStreams *streams, pid_t *pid
+    const MalProcRequest *req, char *const *envp, const int *sources, pid_t *pid
 ) {
     posix_spawn_file_actions_t actions;
     posix_spawnattr_t attributes;
@@ -239,7 +229,7 @@ static int mal_proc_launch(
     if (error != 0) return error;
     error = posix_spawnattr_init(&attributes);
     if (error == 0) {
-        error = mal_proc_add_actions(&actions, req, streams);
+        error = mal_proc_add_actions(&actions, req, sources);
         if (error == 0) error = mal_proc_set_attributes(&attributes, req);
         if (error == 0) error = mal_proc_spawn_file(req, envp, &actions, &attributes, pid);
         (void) posix_spawnattr_destroy(&attributes);
@@ -259,12 +249,12 @@ static char *const *mal_proc_environment(const MalProcRequest *req) {
 
 /* libuv-style stdio channel: a stream socket pair, so writes can suppress SIGPIPE
  * per call and the child sees a full-duplex descriptor as it does under Node. */
-static int mal_proc_make_channel(int fds[2]) {
+static int mal_proc_make_channel(int fds[2], int count) {
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) {
         return -1;
     }
     for (usize i = 0; i < 2; i++) {
-        int moved = mal_proc_move_above_stdio(fds[i]);
+        int moved = mal_proc_move_above_stdio(fds[i], count);
         if (moved < 0 || mal_proc_set_cloexec(moved) != 0) {
             int e = errno;
             close(moved >= 0 ? moved : fds[i]);
@@ -297,45 +287,58 @@ static int mal_proc_make_channel(int fds[2]) {
     return 0;
 }
 
-static int mal_proc_child_fd(const MalProcRequest *req, int index, MalProcStdio mode, int channel) {
-    if (mode == MAL_PROC_STDIO_PIPE) return channel;
-    if (mode == MAL_PROC_STDIO_FD) return req->stdio_fd[index];
-    return -1;
+/* The parent's descriptor a stream shares, or -1. A standard stream is inherited by leaving
+ * it alone, but any other descriptor is closed in the child unless it is assigned. */
+static int mal_proc_shared_fd(const MalProcRequest *req, int index) {
+    if (req->stdio[index].mode == MAL_PROC_STDIO_FD) return req->stdio[index].fd;
+    return req->stdio[index].mode == MAL_PROC_STDIO_INHERIT && index > STDERR_FILENO ? index : -1;
 }
 
-static void mal_proc_close_stdio_copies(int copies[3]) {
-    for (int i = 0; i < 3; i++) {
-        if (copies[i] >= 0) close(copies[i]);
-        copies[i] = -1;
+static void mal_proc_close_sources(int *sources, int count) {
+    for (int i = 0; i < count; i++) {
+        if (sources[i] >= 0) close(sources[i]);
     }
+    free(sources);
 }
 
-static int mal_proc_prepare_stdio(const MalProcRequest *req, MalProcRequest *prepared, int copies[3]) {
-    *prepared = *req;
-    const MalProcStdio modes[3] = {req->stdin_mode, req->stdout_mode, req->stderr_mode};
+/* Programs expect their standard streams to block, and one shared with this process may be
+ * a pipe that it reads or writes through the event loop. */
+static void mal_proc_block_standard_stream(int fd) {
+    int flags = fcntl(fd, F_GETFL);
+    if (flags >= 0 && (flags & O_NONBLOCK) != 0) (void) fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
+}
+
+/* Returns the sources of a request with its shared descriptors filled in, or null with errno. */
+static int *mal_proc_prepare_sources(const MalProcRequest *req) {
     // Snapshot borrowed descriptors before opening pipes: standard descriptors can
     // cross, and a closed supplied descriptor must not become an internal pipe.
-    for (int i = 0; i < 3; i++) {
-        if (modes[i] != MAL_PROC_STDIO_FD) continue;
+    for (int i = 0; i < req->stdio_count; i++) {
+        int shared = mal_proc_shared_fd(req, i);
+        if (shared < 0 && req->stdio[i].mode != MAL_PROC_STDIO_FD) continue;
         int flags;
-        do { flags = fcntl(req->stdio_fd[i], F_GETFD); } while (flags < 0 && errno == EINTR);
-        if (flags < 0) return -1;
+        do { flags = fcntl(shared, F_GETFD); } while (flags < 0 && errno == EINTR);
+        if (flags < 0) return nullptr;
     }
-    for (int i = 0; i < 3; i++) {
-        if (modes[i] != MAL_PROC_STDIO_FD) continue;
-        int fd;
-        do { fd = fcntl(req->stdio_fd[i], F_DUPFD_CLOEXEC, STDERR_FILENO + 1); }
-        while (fd < 0 && errno == EINTR);
-        if (fd < 0) {
+    int *sources = malloc((usize) req->stdio_count * sizeof(int));
+    if (sources == nullptr) return nullptr;
+    for (int i = 0; i < req->stdio_count; i++) sources[i] = -1;
+    for (int i = 0; i < req->stdio_count; i++) {
+        int shared = mal_proc_shared_fd(req, i);
+        if (shared < 0) continue;
+        do { sources[i] = fcntl(shared, F_DUPFD_CLOEXEC, req->stdio_count); }
+        while (sources[i] < 0 && errno == EINTR);
+        if (sources[i] < 0) {
             int error = errno;
-            mal_proc_close_stdio_copies(copies);
+            mal_proc_close_sources(sources, req->stdio_count);
             errno = error;
-            return -1;
+            return nullptr;
         }
-        copies[i] = fd;
-        prepared->stdio_fd[i] = fd;
     }
-    return 0;
+    for (int i = 0; i <= STDERR_FILENO; i++) {
+        if (sources[i] >= 0) mal_proc_block_standard_stream(sources[i]);
+        else if (req->stdio[i].mode == MAL_PROC_STDIO_INHERIT) mal_proc_block_standard_stream(i);
+    }
+    return sources;
 }
 
 /* The environment of a child with an IPC channel, whose first entry names its descriptor. */
@@ -355,62 +358,41 @@ static char **mal_proc_ipc_environment(char *const *envp, const char *descriptor
     return result;
 }
 
-int mal_proc_spawn(const MalProcRequest *req, MalProcChild *child) {
-    *child = (MalProcChild) {.ipc_fd = -1, .stdio = {-1, -1, -1}};
-    MalProcRequest prepared;
-    int stdio_copies[3] = {-1, -1, -1};
-    if (mal_proc_prepare_stdio(req, &prepared, stdio_copies) != 0) {
+int mal_proc_spawn(const MalProcRequest *req, MalProcChild *child, int *ends) {
+    *child = (MalProcChild) {0};
+    for (int i = 0; i < req->stdio_count; i++) ends[i] = -1;
+    int *sources = mal_proc_prepare_sources(req);
+    if (sources == nullptr) {
         child->launch_errno = errno;
         return -1;
     }
-    req = &prepared;
-    int channels[3][2] = {{-1, -1}, {-1, -1}, {-1, -1}};
-    int ipc[2] = {-1, -1};
     char **ipc_environment = nullptr;
     char *const *envp = mal_proc_environment(req);
     char descriptor[48];
-    const MalProcStdio modes[3] = {req->stdin_mode, req->stdout_mode, req->stderr_mode};
     int error = 0;
     pid_t pid = 0;
-    for (int i = 0; i < 3 && error == 0; i++) {
-        if (modes[i] == MAL_PROC_STDIO_PIPE && mal_proc_make_channel(channels[i]) != 0) error = errno;
-    }
-    if (error == 0 && req->ipc) {
-        if (mal_proc_make_channel(ipc) != 0) error = errno;
-        else if (ipc[1] == req->ipc_index) {
-            // Duplicating a descriptor onto itself would leave it closed on exec.
-            int moved = fcntl(ipc[1], F_DUPFD_CLOEXEC, ipc[1] + 1);
-            if (moved < 0) error = errno;
-            else {
-                close(ipc[1]);
-                ipc[1] = moved;
-            }
+    for (int i = 0; i < req->stdio_count && error == 0; i++) {
+        MalProcStdio mode = req->stdio[i].mode;
+        if (mode != MAL_PROC_STDIO_PIPE && mode != MAL_PROC_STDIO_IPC) continue;
+        int channel[2];
+        if (mal_proc_make_channel(channel, req->stdio_count) != 0) {
+            error = errno;
+            break;
         }
-        snprintf(descriptor, sizeof(descriptor), "NODE_CHANNEL_FD=%d", req->ipc_index);
+        ends[i] = channel[0];
+        sources[i] = channel[1];
+        if (mode != MAL_PROC_STDIO_IPC) continue;
+        snprintf(descriptor, sizeof(descriptor), "NODE_CHANNEL_FD=%d", i);
         ipc_environment = mal_proc_ipc_environment(envp, descriptor);
-        if (error == 0 && ipc_environment == nullptr) error = ENOMEM;
+        if (ipc_environment == nullptr) error = ENOMEM;
         envp = ipc_environment;
     }
-    if (error == 0) {
-        MalProcStreams streams = {.ipc = ipc[1]};
-        for (int i = 0; i < 3; i++) streams.stdio[i] = mal_proc_child_fd(req, i, modes[i], channels[i][1]);
-        error = mal_proc_launch(req, envp, &streams, &pid);
-    }
+    if (error == 0) error = mal_proc_launch(req, envp, sources, &pid);
     free(ipc_environment);
-    mal_proc_close_stdio_copies(stdio_copies);
-    for (int i = 0; i < 3; i++) {
-        if (channels[i][1] >= 0) close(channels[i][1]);
-        child->stdio[i] = channels[i][0];
-    }
-    if (error != 0) {
-        child->launch_errno = error;
-        mal_proc_close_pipe(ipc);
-        return -1;
-    }
-    if (ipc[1] >= 0) close(ipc[1]);
-    child->ipc_fd = ipc[0];
-    child->pid = (int) pid;
-    return 0;
+    mal_proc_close_sources(sources, req->stdio_count);
+    child->launch_errno = error;
+    child->pid = error == 0 ? (int) pid : 0;
+    return error == 0 ? 0 : -1;
 }
 
 MalProcResult mal_proc_child_result(const MalProcChild *child, int status, int error) {
@@ -719,40 +701,33 @@ close_fds:
 
 int mal_proc_run(const MalProcRequest *req, MalProcResult *out) {
     memset(out, 0, sizeof(*out));
-    MalProcRequest prepared;
-    int stdio_copies[3] = {-1, -1, -1};
-    if (mal_proc_prepare_stdio(req, &prepared, stdio_copies) != 0) {
+    int *sources = mal_proc_prepare_sources(req);
+    if (sources == nullptr) {
         out->launch_errno = errno;
         return -1;
     }
-    req = &prepared;
-
-    const MalProcStdio modes[3] = {req->stdin_mode, req->stdout_mode, req->stderr_mode};
-    int pipes[3][2] = {{-1, -1}, {-1, -1}, {-1, -1}};
-    MalProcStreams streams = {.ipc = -1};
+    int ends[3] = {-1, -1, -1};
     for (int i = 0; i < 3; i++) {
-        if (modes[i] == MAL_PROC_STDIO_PIPE && mal_proc_make_pipe(pipes[i]) != 0) out->io_errno = errno;
+        if (req->stdio[i].mode != MAL_PROC_STDIO_PIPE) continue;
+        int pipe[2] = {-1, -1};
+        if (mal_proc_make_pipe(pipe, req->stdio_count) != 0) out->io_errno = errno;
         // The child reads its standard input and writes the other two.
-        streams.stdio[i] = mal_proc_child_fd(req, i, modes[i], pipes[i][i == 0 ? 0 : 1]);
+        sources[i] = pipe[i == 0 ? 0 : 1];
+        ends[i] = pipe[i == 0 ? 1 : 0];
     }
     pid_t pid = 0;
     if (out->io_errno == 0) {
-        out->launch_errno = mal_proc_launch(req, mal_proc_environment(req), &streams, &pid);
+        out->launch_errno = mal_proc_launch(req, mal_proc_environment(req), sources, &pid);
     }
-    mal_proc_close_stdio_copies(stdio_copies);
+    mal_proc_close_sources(sources, req->stdio_count);
     if (out->io_errno != 0 || out->launch_errno != 0) {
-        for (int i = 0; i < 3; i++) mal_proc_close_pipe(pipes[i]);
+        for (int i = 0; i < 3; i++) if (ends[i] >= 0) close(ends[i]);
         return -1;
-    }
-    for (int i = 0; i < 3; i++) {
-        int *child_end = &pipes[i][i == 0 ? 0 : 1];
-        if (*child_end >= 0) close(*child_end);
-        *child_end = -1;
     }
 
     out->pid = (int) pid;
     /* It closes every descriptor it gets. */
-    mal_proc_pump(req, pid, pipes[0][1], pipes[1][0], pipes[2][0], out);
+    mal_proc_pump(req, pid, ends[0], ends[1], ends[2], out);
 
     int status = 0;
     pid_t w;

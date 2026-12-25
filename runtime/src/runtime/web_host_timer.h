@@ -134,6 +134,10 @@ void mal_host_register_exit_notify(MalHostExitNotify notify);
 /* Isolate-local stop request (worker terminate / worker process.exit): the loop
  * returns at its next checkpoint once `check` reports true. */
 void mal_host_set_termination_check(MalHostTerminationCheck check);
+/* Gives a macrotask's pending throw to the uncaught handler, once. False leaves it pending,
+ * for the loop to end the program on. A macrotask with work left after a listener threw
+ * calls this itself, as Node carries on with an exception the program handled. */
+bool mal_host_recover_uncaught(MalVm *vm);
 int mal_host_finish_process(MalVm *vm, int default_code);
 
 /* Free all remaining timer tasks (teardown). */

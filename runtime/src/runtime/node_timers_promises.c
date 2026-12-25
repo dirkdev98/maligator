@@ -460,9 +460,9 @@ void mal_host_install_node_timers_promises(
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalObject *module = mal_value_to_object(roots[0]);
-    mal_intrinsic_define_method_n(vm, module, (const byte *) "setTimeout", 3, tp_set_timeout);
-    mal_intrinsic_define_method_n(vm, module, (const byte *) "setImmediate", 2, tp_set_immediate);
-    mal_intrinsic_define_method_n(vm, module, (const byte *) "setInterval", 3, tp_set_interval);
+    mal_intrinsic_define_visible_method_n(vm, module, (const byte *) "setTimeout", 2, tp_set_timeout);
+    mal_intrinsic_define_visible_method_n(vm, module, (const byte *) "setImmediate", 1, tp_set_immediate);
+    mal_intrinsic_define_visible_method_n(vm, module, (const byte *) "setInterval", 2, tp_set_interval);
     MalObject *scheduler_prototype = mal_value_to_object(roots[1]);
     mal_intrinsic_define_method_n(vm, scheduler_prototype, (const byte *) "yield", 0, tp_scheduler_yield);
     mal_intrinsic_define_method_n(vm, scheduler_prototype, (const byte *) "wait", 2, tp_scheduler_wait);

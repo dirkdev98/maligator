@@ -67,12 +67,12 @@
     {nullptr, "_initPaths", MAL_NODE_SURFACE_FUNCTION, "", 0, .message = "The module._initPaths() method is not implemented"}, \
     {nullptr, "_load", MAL_NODE_SURFACE_FUNCTION, "", 3, .message = "The module._load() method is not implemented"}, \
     {nullptr, "_preloadModules", MAL_NODE_SURFACE_FUNCTION, "", 1, .message = "The module._preloadModules() method is not implemented"}, \
-    {nullptr, "_readPackage", MAL_NODE_SURFACE_FUNCTION, "_readPackage", 1, .message = "The module._readPackage() method is not implemented"}, \
+    {nullptr, "_readPackage", MAL_NODE_SURFACE_FUNCTION, "_readPackage", 1, .message = "The module._readPackage() method is not implemented", .flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE}, \
     {nullptr, "_resolveFilename", MAL_NODE_SURFACE_FUNCTION, "", 4, .message = "The module._resolveFilename() method is not implemented"}, \
     {nullptr, "_resolveLookupPaths", MAL_NODE_SURFACE_FUNCTION, "", 2, .message = "The module._resolveLookupPaths() method is not implemented"}, \
-    {nullptr, "_stat", MAL_NODE_SURFACE_FUNCTION, "stat", 1, .message = "The module._stat() method is not implemented"}, \
+    {nullptr, "_stat", MAL_NODE_SURFACE_FUNCTION, "stat", 1, .message = "The module._stat() method is not implemented", .flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE}, \
     {nullptr, "runMain", MAL_NODE_SURFACE_FUNCTION, "executeUserEntryPoint", 0, .message = "The module.runMain() method is not implemented"}, \
-    {nullptr, "wrap", MAL_NODE_SURFACE_FUNCTION, "wrap", 1, .message = "The module.wrap() method is not implemented"}, \
+    {nullptr, "wrap", MAL_NODE_SURFACE_FUNCTION, "wrap", 1, .message = "The module.wrap() method is not implemented", .flags = MAL_PROPERTY_WRITABLE}, \
     {"Module", "SourceMap", MAL_NODE_SURFACE_FUNCTION, "SourceMap", 1, .message = "The module.Module.SourceMap() method is not implemented"}, \
     {"Module", "_findPath", MAL_NODE_SURFACE_FUNCTION, "", 3, .message = "The module.Module._findPath() method is not implemented"}, \
     {"Module", "_initPaths", MAL_NODE_SURFACE_FUNCTION, "", 0, .message = "The module.Module._initPaths() method is not implemented"}, \
@@ -100,9 +100,9 @@
     MAL_NODE_SURFACE_TARGET_node_cluster
 #define MAL_NODE_SURFACE_TARGET_node_console
 #define MAL_NODE_SURFACE_node_console \
-    {nullptr, "_ignoreErrors", MAL_NODE_SURFACE_BOOLEAN, .number = 1}, \
-    {nullptr, "_stderrErrorHandler", MAL_NODE_SURFACE_FUNCTION, "", 1, .message = "The console._stderrErrorHandler() method is not implemented"}, \
-    {nullptr, "_stdoutErrorHandler", MAL_NODE_SURFACE_FUNCTION, "", 1, .message = "The console._stdoutErrorHandler() method is not implemented"}, \
+    {nullptr, "_ignoreErrors", MAL_NODE_SURFACE_BOOLEAN, .number = 1, .flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE}, \
+    {nullptr, "_stderrErrorHandler", MAL_NODE_SURFACE_FUNCTION, "", 1, .message = "The console._stderrErrorHandler() method is not implemented", .flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE}, \
+    {nullptr, "_stdoutErrorHandler", MAL_NODE_SURFACE_FUNCTION, "", 1, .message = "The console._stdoutErrorHandler() method is not implemented", .flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE}, \
     {nullptr, "context", MAL_NODE_SURFACE_FUNCTION, "context", 1, .message = "The console.context() method is not implemented"}, \
     {nullptr, "createTask", MAL_NODE_SURFACE_FUNCTION, "createTask", 0, .message = "The console.createTask() method is not implemented"}, \
     MAL_NODE_SURFACE_TARGET_node_console
@@ -112,12 +112,12 @@
     {nullptr, "createMac", MAL_NODE_SURFACE_FUNCTION, "createMac", 3, .message = "The crypto.createMac() method is not implemented"}, \
     {nullptr, "decapsulate", MAL_NODE_SURFACE_FUNCTION, "decapsulate", 3, .message = "The crypto.decapsulate() method is not implemented"}, \
     {nullptr, "encapsulate", MAL_NODE_SURFACE_FUNCTION, "encapsulate", 2, .message = "The crypto.encapsulate() method is not implemented"}, \
-    {nullptr, "fips", MAL_NODE_SURFACE_NUMBER, .number = 0}, \
+    {nullptr, "fips", MAL_NODE_SURFACE_NUMBER, .number = 0, .flags = MAL_PROPERTY_WRITABLE}, \
     {nullptr, "getMacs", MAL_NODE_SURFACE_FUNCTION, "", 0, .message = "The crypto.getMacs() method is not implemented"}, \
     {nullptr, "parsePKCS12", MAL_NODE_SURFACE_FUNCTION, "parsePKCS12", 1, .message = "The crypto.parsePKCS12() method is not implemented"}, \
-    {nullptr, "prng", MAL_NODE_SURFACE_FUNCTION, "randomBytes", 2, .message = "The crypto.prng() method is not implemented"}, \
-    {nullptr, "pseudoRandomBytes", MAL_NODE_SURFACE_FUNCTION, "randomBytes", 2, .message = "The crypto.pseudoRandomBytes() method is not implemented"}, \
-    {nullptr, "rng", MAL_NODE_SURFACE_FUNCTION, "randomBytes", 2, .message = "The crypto.rng() method is not implemented"}, \
+    {nullptr, "prng", MAL_NODE_SURFACE_FUNCTION, "randomBytes", 2, .message = "The crypto.prng() method is not implemented", .flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE}, \
+    {nullptr, "pseudoRandomBytes", MAL_NODE_SURFACE_FUNCTION, "randomBytes", 2, .message = "The crypto.pseudoRandomBytes() method is not implemented", .flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE}, \
+    {nullptr, "rng", MAL_NODE_SURFACE_FUNCTION, "randomBytes", 2, .message = "The crypto.rng() method is not implemented", .flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE}, \
     {nullptr, "setEngine", MAL_NODE_SURFACE_FUNCTION, "setEngine", 2, .message = "The crypto.setEngine() method is not implemented"}, \
     {nullptr, "setFips", MAL_NODE_SURFACE_FUNCTION, "setFips", 1, .message = "The crypto.setFips() method is not implemented"}, \
     {"Certificate", "exportChallenge", MAL_NODE_SURFACE_FUNCTION, "exportChallenge", 2, .message = "The crypto.Certificate.exportChallenge() method is not implemented"}, \
@@ -236,14 +236,14 @@
     MAL_NODE_SURFACE_TARGET_node_os
 #define MAL_NODE_SURFACE_TARGET_node_zlib
 #define MAL_NODE_SURFACE_node_zlib \
-    {nullptr, "ZipBuffer", MAL_NODE_SURFACE_FUNCTION, "ZipBuffer", 1, .message = "The zlib.ZipBuffer() method is not implemented"}, \
-    {nullptr, "ZipEntry", MAL_NODE_SURFACE_FUNCTION, "ZipEntry", 0, .message = "The zlib.ZipEntry() method is not implemented"}, \
-    {nullptr, "ZipFile", MAL_NODE_SURFACE_FUNCTION, "ZipFile", 0, .message = "The zlib.ZipFile() method is not implemented"}, \
-    {nullptr, "createZipArchive", MAL_NODE_SURFACE_FUNCTION, "", 0, .message = "The zlib.createZipArchive() method is not implemented"}, \
-    {nullptr, "createZipArchiveSync", MAL_NODE_SURFACE_FUNCTION, "", 0, .message = "The zlib.createZipArchiveSync() method is not implemented"}, \
-    {nullptr, "getMaxZipContentSize", MAL_NODE_SURFACE_FUNCTION, "", 0, .message = "The zlib.getMaxZipContentSize() method is not implemented"}, \
-    {nullptr, "setMaxZipContentSize", MAL_NODE_SURFACE_FUNCTION, "", 0, .message = "The zlib.setMaxZipContentSize() method is not implemented"}, \
-    {nullptr, "zipFiles", MAL_NODE_SURFACE_FUNCTION, "", 0, .message = "The zlib.zipFiles() method is not implemented"}, \
+    {nullptr, "ZipBuffer", MAL_NODE_SURFACE_FUNCTION, "ZipBuffer", 1, .message = "The zlib.ZipBuffer() method is not implemented", .flags = MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE}, \
+    {nullptr, "ZipEntry", MAL_NODE_SURFACE_FUNCTION, "ZipEntry", 0, .message = "The zlib.ZipEntry() method is not implemented", .flags = MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE}, \
+    {nullptr, "ZipFile", MAL_NODE_SURFACE_FUNCTION, "ZipFile", 0, .message = "The zlib.ZipFile() method is not implemented", .flags = MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE}, \
+    {nullptr, "createZipArchive", MAL_NODE_SURFACE_FUNCTION, "", 0, .message = "The zlib.createZipArchive() method is not implemented", .flags = MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE}, \
+    {nullptr, "createZipArchiveSync", MAL_NODE_SURFACE_FUNCTION, "", 0, .message = "The zlib.createZipArchiveSync() method is not implemented", .flags = MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE}, \
+    {nullptr, "getMaxZipContentSize", MAL_NODE_SURFACE_FUNCTION, "", 0, .message = "The zlib.getMaxZipContentSize() method is not implemented", .flags = MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE}, \
+    {nullptr, "setMaxZipContentSize", MAL_NODE_SURFACE_FUNCTION, "", 0, .message = "The zlib.setMaxZipContentSize() method is not implemented", .flags = MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE}, \
+    {nullptr, "zipFiles", MAL_NODE_SURFACE_FUNCTION, "", 0, .message = "The zlib.zipFiles() method is not implemented", .flags = MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE}, \
     {"ZipEntry", "create", MAL_NODE_SURFACE_FUNCTION, "", 0, .message = "The zlib.ZipEntry.create() method is not implemented"}, \
     {"ZipEntry", "createStream", MAL_NODE_SURFACE_FUNCTION, "", 0, .message = "The zlib.ZipEntry.createStream() method is not implemented"}, \
     {"ZipEntry", "createSymlink", MAL_NODE_SURFACE_FUNCTION, "", 0, .message = "The zlib.ZipEntry.createSymlink() method is not implemented"}, \

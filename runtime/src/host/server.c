@@ -1569,7 +1569,10 @@ static void conn_process_stream(MalHttpConn *c) {
         if (c->read_ended) {
             result = mal_http_codec_finish(&c->codec);
             if (result == MAL_HTTP_CODEC_ERROR) {
-                conn_end_error(c);
+                // The socket belongs to the application once it took the upgrade, so its
+                // end is no failed request, even within the request's body.
+                if (c->upgrade_accepted) conn_read_abandoned(c);
+                else conn_end_error(c);
                 return;
             }
             if (result == MAL_HTTP_CODEC_EVENT) continue;

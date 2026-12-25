@@ -1839,11 +1839,11 @@ static void dns_install_queries(MalVm *vm, MalObject *target, bool promise) {
         {"resolveTlsa", "TLSA"}, {"resolveTxt", "TXT"},
     };
     for (usize i = 0; i < countof(typed); i++) {
-        dns_define_function(vm, target, typed[i].name, promise ? 2 : 3, dns_resolve_fixed,
+        dns_define_function(vm, target, typed[i].name, 2, dns_resolve_fixed,
             mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) typed[i].type)), flag);
     }
     dns_define_function(vm, target, "resolve", promise ? 2 : 3, dns_resolve, mal_value_new_undefined(), flag);
-    dns_define_function(vm, target, "reverse", promise ? 1 : 2,
+    dns_define_function(vm, target, "reverse", 2,
         promise ? dns_promises_reverse : dns_reverse, mal_value_new_undefined(), flag);
     dns_define_function(vm, target, "getServers", 0, dns_get_servers, mal_value_new_undefined(), flag);
     dns_define_function(vm, target, "setServers", 1, dns_set_servers, mal_value_new_undefined(), flag);

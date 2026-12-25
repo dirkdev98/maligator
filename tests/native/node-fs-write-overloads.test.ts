@@ -9,7 +9,7 @@ import {
 } from "../../src/test-harness.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
-it("matches Node's descriptor write overloads and optional read arguments", () => {
+it("matches Node's descriptor write and read overloads and their range checks", () => {
 	const fixture = "tests/local/node-fs-write-overloads.mjs";
 	const expected = nodeReferenceOutput([fixture]);
 	const outDir = mkdtempSync(join(tmpdir(), "mal-write-overloads-build-"));

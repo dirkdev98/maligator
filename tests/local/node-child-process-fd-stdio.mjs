@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import {
 	closeSync,
+	createWriteStream,
 	mkdtempSync,
 	openSync,
 	readFileSync,
@@ -8,6 +9,7 @@ import {
 	writeFileSync,
 	writeSync,
 } from "node:fs";
+import { createConnection, createServer, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -39,7 +41,122 @@ async function launch(stdio) {
 	return [...result, child.stdout, child.stderr, error];
 }
 
-if (mode === "crossed-sync" || mode === "crossed-async") {
+const once = (emitter, event) =>
+	new Promise((resolve) => emitter.once(event, (...values) => resolve(values)));
+const text = async (stream) => {
+	let result = "";
+	for await (const chunk of stream) result += chunk;
+	return result;
+};
+const shell = (command, stdio) => spawn("/bin/sh", ["-c", command], { stdio });
+
+/** Runs `use` with the path of a file it may write. */
+async function withFile(use) {
+	const directory = mkdtempSync(join(tmpdir(), "mal-fd-stdio-"));
+	try {
+		await use(join(directory, "file"));
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+}
+
+const pastStandardStreams = {
+	async extra() {
+		const duplex = shell("read line <&3; echo got $line >&3; echo five >&5", [
+			"ignore",
+			"ignore",
+			"inherit",
+			"pipe",
+			"ignore",
+			"overlapped",
+		]);
+		console.log(duplex.stdio.map((stream) => stream instanceof Socket));
+		duplex.stdio[3].write("asked\n");
+		console.log(await Promise.all([text(duplex.stdio[3]), text(duplex.stdio[5])]));
+
+		// 'close' waits for the extra streams too, which nobody has to read.
+		const unread = shell("echo unread >&3", ["ignore", "ignore", "inherit", "pipe"]);
+		console.log(await once(unread, "close"));
+
+		const closed = shell("(echo x >&3) 2>/dev/null || echo closed >&4", [
+			"ignore",
+			"ignore",
+			"inherit",
+			"ignore",
+			"pipe",
+		]);
+		console.log(await text(closed.stdio[4]));
+
+		await withFile(async (path) => {
+			const fd = openSync(path, "w+");
+			const child = shell("echo four >&4; echo three >&3", [
+				"ignore",
+				"ignore",
+				"inherit",
+				fd,
+				{ fd },
+			]);
+			await once(child, "close");
+			const { status } = spawnSync("/bin/sh", ["-c", "echo sync >&3"], {
+				stdio: ["ignore", "ignore", "inherit", fd],
+			});
+			// Not one of this program's descriptors: they are close-on-exec.
+			const inherit = Array.from({ length: fd + 1 }, () => "ignore").with(fd, "inherit");
+			const inherited = shell(`echo inherited >&${fd}`, inherit);
+			await once(inherited, "close");
+			closeSync(fd);
+			console.log(child.stdio, status, readFileSync(path, "utf8"));
+		});
+	},
+	async streams() {
+		const first = shell("echo one; echo two", ["ignore", "pipe", "inherit"]);
+		const second = spawn("cat", { stdio: [first.stdout, "pipe", "inherit"] });
+		console.log(await text(second.stdout));
+		first.stdout.destroy();
+
+		await withFile(async (path) => {
+			const file = createWriteStream(path);
+			await once(file, "open");
+			await once(
+				shell("echo out; echo extra >&3", ["ignore", file, "inherit", file]),
+				"close",
+			);
+			console.log(readFileSync(path, "utf8"));
+			file.destroy();
+		});
+
+		const server = createServer((socket) => {
+			const child = shell("echo from the child", ["ignore", socket, "inherit"]);
+			child.on("close", () => socket.destroy());
+		});
+		await once(server.listen(0, "127.0.0.1"), "listening");
+		console.log(await text(createConnection(server.address().port, "127.0.0.1")));
+		server.close();
+	},
+	async refused() {
+		for (const stdio of [
+			["ignore", "ignore", "ignore", {}],
+			["ignore", true],
+			["ignore", "ignore", "ignore", "bogus"],
+			["bogus"],
+			"bogus",
+			5,
+			["ignore", "ignore", "ignore", 200],
+			["ipc", "ignore", "ignore", "ipc"],
+		]) {
+			try {
+				shell("true", stdio);
+				console.log("spawned");
+			} catch (error) {
+				console.log(error.name, error.code, error.message);
+			}
+		}
+	},
+};
+
+if (mode in pastStandardStreams) {
+	await pastStandardStreams[mode]();
+} else if (mode === "crossed-sync" || mode === "crossed-async") {
 	const result = await launch(["ignore", 2, 1]);
 	if (result[0] !== 0 || result[1] !== null || result[4] !== undefined)
 		throw new Error(JSON.stringify(result));

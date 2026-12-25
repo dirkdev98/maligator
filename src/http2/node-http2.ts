@@ -480,13 +480,13 @@ export function getDefaultSettings(): Settings {
 	};
 }
 
-export function getPackedSettings(settings: Settings = {}): Buffer {
-	return packSettings(settingEntries(settings));
+export function getPackedSettings(settings?: Settings): Buffer {
+	return packSettings(settingEntries(settings === undefined ? {} : settings));
 }
 
 export function getUnpackedSettings(
 	buffer: ArrayBufferView,
-	options?: { validate?: boolean },
+	options: { validate?: boolean } = {},
 ): Settings {
 	if (!ArrayBuffer.isView(buffer))
 		throw invalidArgType("buf", "an instance of Buffer, TypedArray, or DataView", buffer);
@@ -2714,7 +2714,7 @@ export function createSecureServer(
 /** Runs the server side of HTTP/2 on a socket that is already connected. */
 export function performServerHandshake(
 	socket: net.Socket,
-	options?: ServerOptions,
+	options: ServerOptions = {},
 ): ServerHttp2Session {
 	if (!(socket instanceof net.Socket))
 		throw invalidArgType("socket", "an instance of net.Socket", socket);
@@ -2739,12 +2739,12 @@ export class Http2ServerRequest extends Readable {
 		stream: ServerHttp2Stream,
 		headers: IncomingHeaders,
 		options?: Record<string, unknown>,
-		rawHeaders: Array<string> = [],
+		rawHeaders?: Array<string>,
 	) {
 		super({ autoDestroy: false, ...options });
 		this[kStream] = stream;
 		this.headers = headers;
-		this.rawHeaders = rawHeaders;
+		this.rawHeaders = rawHeaders ?? [];
 		stream.on("data", (chunk: Buffer) => {
 			if (!this.push(chunk)) stream.pause();
 		});

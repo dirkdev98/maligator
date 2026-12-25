@@ -116,6 +116,55 @@ try {
 			fs.closeSync(fd);
 		}
 	}
+	const ranges = [
+		[-1],
+		[7],
+		[1.5],
+		["1"],
+		[1n],
+		[0, -1],
+		[0, 7],
+		[2, 5],
+		[0, 1.5],
+		[0, "1"],
+		[0, 2, -1],
+		[0, 2, -2],
+		[0, 2, 1.5],
+		[0, 2, "1"],
+		[0, 2, 2n],
+		[0, 2, -2n],
+		[0, 2, 2n ** 64n],
+		[0, 2, 2 ** 53],
+		[null, 2, 1],
+		[{ offset: 7 }],
+		[{ length: 7 }],
+		[{ offset: 1, length: 2, position: 3n }],
+		[{ position: {} }],
+	];
+	for (const kind of ["read", "write"]) {
+		for (const operands of ranges) {
+			for (const form of ["sync", "callback"]) {
+				fs.writeFileSync(file, "abcdef");
+				const fd = fs.openSync(file, "r+");
+				const buffer = Buffer.from("123456");
+				try {
+					const size =
+						form === "sync"
+							? fs[`${kind}Sync`](fd, buffer, ...operands)
+							: await new Promise((resolve, reject) =>
+									fs[kind](fd, buffer, ...operands, (error, count) =>
+										error ? reject(error) : resolve(count),
+									),
+								);
+					console.log(kind, form, size, String(buffer), fs.readFileSync(file, "utf8"));
+				} catch (error) {
+					report(error);
+				} finally {
+					fs.closeSync(fd);
+				}
+			}
+		}
+	}
 } finally {
 	fs.rmSync(directory, { recursive: true, force: true });
 }

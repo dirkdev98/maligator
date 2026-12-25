@@ -1503,7 +1503,7 @@ static MalValue zlib_crc32(MalVm *vm, MalValue receiver, const MalValue *args,
 }
 
 static void zlib_define_function(MalVm *vm, MalValue module, const char *name,
-    MalNativeFunctionCallback callback, MalValue *slots, u32 count, u32 arity, bool constructor) {
+    MalNativeFunctionCallback callback, MalValue *slots, u32 count, u32 arity, bool constructor, MalPropertyFlags flags) {
     MalNativeFunctionObject *native = mal_native_function_object_new_with_slots(
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
         mal_intrinsic_ascii(vm, (const byte *) name), callback, slots, count);
@@ -1519,7 +1519,7 @@ static void zlib_define_function(MalVm *vm, MalValue module, const char *name,
         mal_intrinsic_define_data(vm, mal_value_to_object(slots[1]), (const byte *) "constructor",
             function, MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
     }
-    mal_intrinsic_define_data(vm, mal_value_to_object(module), (const byte *) name, function, ZLIB_VISIBLE);
+    mal_intrinsic_define_data(vm, mal_value_to_object(module), (const byte *) name, function, flags);
     mal_gc_unroot(&root);
 }
 
@@ -1635,15 +1635,15 @@ static void zlib_install(
         mal_object_set_prototype_pointer(mal_value_to_object(roots[SLOT_PROTO]),
             mal_value_to_object(roots[is_zstd ? ZSTD : ZLIB]));
         zlib_define_function(vm, roots[MODULE], kind->class_name, callbacks->create,
-            roots + SLOT_KIND, 2, 1, true);
+            roots + SLOT_KIND, 2, 1, true, ZLIB_VISIBLE);
         zlib_define_function(vm, roots[MODULE], kind->create, callbacks->create,
-            roots + SLOT_KIND, 2, 1, false);
+            roots + SLOT_KIND, 2, 1, false, MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
         zlib_define_function(vm, roots[MODULE], kind->sync, callbacks->sync,
-            roots + SLOT_KIND, 2, 2, false);
+            roots + SLOT_KIND, 2, 2, false, ZLIB_VISIBLE);
         zlib_define_function(vm, roots[MODULE], kind->async, callbacks->async,
-            roots + SLOT_KIND, 1, 3, false);
+            roots + SLOT_KIND, 1, 3, false, ZLIB_VISIBLE);
     }
-    zlib_define_function(vm, roots[MODULE], "crc32", zlib_crc32, nullptr, 0, 2, false);
+    zlib_define_function(vm, roots[MODULE], "crc32", zlib_crc32, nullptr, 0, 1, false, ZLIB_VISIBLE);
 
     roots[CONSTANTS] = mal_value_from_object(mal_intrinsic_new_object(vm));
     static const struct {
@@ -1816,7 +1816,7 @@ static void zlib_install(
                 constant.desc.value, MAL_PROPERTY_NONE);
     }
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[MODULE]), (const byte *) "constants",
-        roots[CONSTANTS], ZLIB_VISIBLE);
+        roots[CONSTANTS], MAL_PROPERTY_ENUMERABLE);
     static const struct {
         const char *name;
         i32 value;
@@ -1841,7 +1841,7 @@ static void zlib_install(
             &name);
     }
     mal_intrinsic_define_data(vm, mal_value_to_object(roots[MODULE]), (const byte *) "codes",
-        roots[CONSTANTS], ZLIB_VISIBLE);
+        roots[CONSTANTS], MAL_PROPERTY_ENUMERABLE);
     if (encoders == nullptr) {
         mal_node_module_export(vm, slots, count, roots[MODULE]);
     } else {

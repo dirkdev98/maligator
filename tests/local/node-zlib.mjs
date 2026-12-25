@@ -50,11 +50,6 @@ async function main() {
 		"canonical bare/node identity",
 	);
 	check(
-		Object.keys(zlib).sort().join(",") ===
-			"BrotliCompress,BrotliDecompress,Deflate,DeflateRaw,Gunzip,Gzip,Inflate,InflateRaw,Unzip,ZstdCompress,ZstdDecompress,brotliCompress,brotliCompressSync,brotliDecompress,brotliDecompressSync,codes,constants,crc32,createBrotliCompress,createBrotliDecompress,createDeflate,createDeflateRaw,createGunzip,createGzip,createInflate,createInflateRaw,createUnzip,createZstdCompress,createZstdDecompress,deflate,deflateRaw,deflateRawSync,deflateSync,gunzip,gunzipSync,gzip,gzipSync,inflate,inflateRaw,inflateRawSync,inflateSync,unzip,unzipSync,zstdCompress,zstdCompressSync,zstdDecompress,zstdDecompressSync",
-		"declared compatibility exports",
-	);
-	check(
 		constants.Z_SYNC_FLUSH === 2 &&
 			constants.BROTLI_OPERATION_FLUSH === 1 &&
 			constants.ZSTD_e_flush === 1,

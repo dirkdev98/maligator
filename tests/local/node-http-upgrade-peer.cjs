@@ -103,6 +103,15 @@ const clients = {
 		const head = requestHead(kind, "Transfer-Encoding: chunked\r\n");
 		report(await exchange([head, "3\r\nbod\r\n", "3\r\nied\r\n0\r\n\r\nEARLY"]));
 	},
+	async cutOff() {
+		const socket = await open();
+		socket.on("error", () => {});
+		socket.write(`${requestHead(kind, "Content-Length: 6\r\n")}bod`);
+		await later(20);
+		socket.end();
+		await new Promise((done) => socket.on("close", done));
+		report("gone");
+	},
 	async ignored() {
 		report(await exchange([requestHead(kind)], 300));
 	},

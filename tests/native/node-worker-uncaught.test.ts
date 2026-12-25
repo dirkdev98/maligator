@@ -40,7 +40,7 @@ describe.each([
 	});
 });
 
-it("gives Node's parent the same failure from a worker without `process`", () => {
+it("gives Node's parent the same failure from a worker without `process` or a file", () => {
 	const failures = "tests/local/node-worker-failures.mjs";
 	const reference = nodeReferenceOutput([failures]);
 	const { compiled, interpreted } = buildBackendPairFromOneProgramImage({

@@ -2821,7 +2821,7 @@ void mal_host_install_node_sqlite(
         mal_value_to_object(
             vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE])));
     roots[2] = sqlite_constructor(
-        vm, "DatabaseSync", 1, sqlite_database_constructor, roots[0]);
+        vm, "DatabaseSync", 0, sqlite_database_constructor, roots[0]);
     roots[3] = sqlite_constructor(
         vm, "StatementSync", 0, sqlite_illegal_constructor, roots[1]);
 

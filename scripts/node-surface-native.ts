@@ -3,6 +3,53 @@ import { NATIVE_NODE_MODULES } from "../contracts/runtime/host-modules.ts";
 import { nodeSurface } from "../contracts/runtime/node-surface.ts";
 import type { NodeShape } from "../contracts/runtime/node-surface.ts";
 
+const HIDDEN = "MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE";
+const READ_ONLY = "MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE";
+
+/** Exports that Node defines with other flags than an assignment gives them. */
+const EXPORT_FLAGS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+	"node:console": {
+		_ignoreErrors: HIDDEN,
+		_stderrErrorHandler: HIDDEN,
+		_stdoutErrorHandler: HIDDEN,
+	},
+	"node:crypto": {
+		fips: "MAL_PROPERTY_WRITABLE",
+		prng: HIDDEN,
+		pseudoRandomBytes: HIDDEN,
+		rng: HIDDEN,
+	},
+	"node:module": {
+		_readPackage: HIDDEN,
+		_stat: HIDDEN,
+		wrap: "MAL_PROPERTY_WRITABLE",
+	},
+	"node:zlib": Object.fromEntries(
+		[
+			"ZipBuffer",
+			"ZipEntry",
+			"ZipFile",
+			"createZipArchive",
+			"createZipArchiveSync",
+			"getMaxZipContentSize",
+			"setMaxZipContentSize",
+			"zipFiles",
+		].map((name) => [name, READ_ONLY]),
+	),
+};
+
+function cMember(
+	owner: string,
+	key: string,
+	shape: NodeShape,
+	alias: string | undefined,
+	id: string,
+): string | undefined {
+	const value = cValue(owner, key, shape, alias, id);
+	const flags = owner ? undefined : EXPORT_FLAGS[id]?.[key];
+	return value && flags ? `${value.slice(0, -1)}, .flags = ${flags}}` : value;
+}
+
 function cValue(
 	owner: string,
 	key: string,
@@ -85,8 +132,8 @@ export function nodeSurfaceNativeFiles(): Array<GeneratedFile> {
 				(owner === "constants" && (id === "node:os" || id.startsWith("node:fs")))
 			)
 				continue;
-			const left = macShape ? cValue(owner, key, macShape, alias, id) : undefined;
-			const right = linuxShape ? cValue(owner, key, linuxShape, alias, id) : undefined;
+			const left = macShape ? cMember(owner, key, macShape, alias, id) : undefined;
+			const right = linuxShape ? cMember(owner, key, linuxShape, alias, id) : undefined;
 			if (left === right) {
 				if (left !== undefined) shared.push(left);
 			} else {

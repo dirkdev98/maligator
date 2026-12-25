@@ -5657,7 +5657,7 @@ void mal_readable_stream_install(MalVm *vm, MalObject *global_this) {
     mal_builtin_members_define(vm, byob_reader_proto, MAL_BUILTIN_MEMBER_readable_stream_5);
 
     MalObject *byob_request_proto = rs_install_class(vm, global_this,
-        (const byte *) "ReadableStreamBYOBRequest", 2,
+        (const byte *) "ReadableStreamBYOBRequest", 0,
         rs_byob_request_constructor,
         MAL_INTRINSIC_READABLE_STREAM_BYOB_REQUEST_CONSTRUCTOR,
         MAL_INTRINSIC_READABLE_STREAM_BYOB_REQUEST_PROTOTYPE);

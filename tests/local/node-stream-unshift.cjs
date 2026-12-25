@@ -88,6 +88,44 @@ const scenarios = {
 		await later();
 		console.log(seen.join("|"));
 	},
+	async withoutDataListener() {
+		const seen = [];
+		const header = source();
+		const body = new PassThrough();
+		body.on("data", (chunk) => seen.push(`piped ${chunk}`));
+		header.once("data", (chunk) => {
+			header.unshift(chunk.subarray(1));
+			header.pipe(body);
+		});
+		await later();
+		header.push("Hrest");
+		await later();
+		for (const method of ["unshift", "push"]) {
+			const stream = source();
+			stream.resume();
+			await later();
+			stream[method](method);
+			stream.on("data", (chunk) => seen.push(`listened ${chunk}`));
+			await later();
+		}
+		console.log(seen.join("|"));
+	},
+	async bufferInDecodedText() {
+		const mixed = () => {
+			const stream = source();
+			stream.setEncoding("utf8");
+			stream.push("abc");
+			stream.unshift(Buffer.from("Z"));
+			return stream;
+		};
+		console.log(text(mixed().read()), text(mixed().read(3)), text(mixed().read(1)));
+		const alone = source({ encoding: "utf8" });
+		alone.unshift(Buffer.from("é"));
+		console.log(alone.readableLength, text(alone.read()));
+		const flowing = mixed();
+		flowing.on("data", (chunk) => console.log("data", text(chunk)));
+		await later();
+	},
 	async piped() {
 		const from = new Duplex({ read() {}, write: (_chunk, _encoding, done) => done() });
 		const to = new PassThrough();

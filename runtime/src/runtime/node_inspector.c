@@ -25,8 +25,8 @@ void mal_host_install_node_inspector(
     MalRootSpan root;
     mal_gc_root(&root, &module, 1);
     MalObject *object = mal_value_to_object(module);
-    mal_intrinsic_define_method_n(vm, object, "close", 0, node_inspector_inactive);
-    mal_intrinsic_define_method_n(vm, object, "url", 0, node_inspector_inactive);
+    mal_intrinsic_define_visible_method_n(vm, object, "close", 0, node_inspector_inactive);
+    mal_intrinsic_define_visible_method_n(vm, object, "url", 0, node_inspector_inactive);
     MAL_NODE_MODULE_PUBLISH(vm, "node:inspector", slots, count, module, node_inspector);
     mal_gc_unroot(&root);
 }

@@ -1749,6 +1749,7 @@ void mal_host_install_process(
 
     const MalPropertyFlags data_flags =
         MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE;
+    const MalPropertyFlags fixed_flags = MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE;
     MalValue exit_roots[] = {
         mal_value_from_array_object(mal_intrinsic_new_array(vm, 1)),
         mal_value_new_undefined(), mal_value_new_undefined(),
@@ -1767,7 +1768,7 @@ void mal_host_install_process(
             mal_intrinsic_ascii(vm, (const byte *) "set exitCode"), 1,
             mal_process_set_exit_code, exit_roots, 1));
     MalPropertyDesc exit_descriptor = mal_intrinsic_accessor_desc(exit_roots[1], exit_roots[2],
-        MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+        MAL_PROPERTY_ENUMERABLE);
     mal_object_define_own(process, mal_intrinsic_string_key(vm, (const byte *) "exitCode"),
         &exit_descriptor);
     mal_gc_unroot(&exit_root);
@@ -1796,7 +1797,7 @@ void mal_host_install_process(
         vm, process, (const byte *) "execPath", path_value, data_flags);
     path_value = mal_process_utf8_string(vm, argv0);
     mal_intrinsic_define_data(
-        vm, process, (const byte *) "argv0", path_value, data_flags);
+        vm, process, (const byte *) "argv0", path_value, MAL_PROPERTY_ENUMERABLE);
     mal_gc_unroot(&path_root);
 
     if (!mal_workers_is_worker()) mal_ipc_inherit(vm, process_val);
@@ -1842,13 +1843,13 @@ void mal_host_install_process(
     };
     MalRootSpan compat_root;
     mal_gc_root(&compat_root, compat, countof(compat));
-    mal_intrinsic_define_data(vm, process, (const byte *) "version", compat[4], data_flags);
+    mal_intrinsic_define_data(vm, process, (const byte *) "version", compat[4], fixed_flags);
     mal_intrinsic_define_data(vm, mal_value_to_object(compat[0]), (const byte *) "node",
         compat[5], data_flags);
-    mal_intrinsic_define_data(vm, process, (const byte *) "versions", compat[0], data_flags);
+    mal_intrinsic_define_data(vm, process, (const byte *) "versions", compat[0], fixed_flags);
     mal_intrinsic_define_data(vm, mal_value_to_object(compat[1]), (const byte *) "name",
         compat[6], data_flags);
-    mal_intrinsic_define_data(vm, process, (const byte *) "release", compat[1], data_flags);
+    mal_intrinsic_define_data(vm, process, (const byte *) "release", compat[1], fixed_flags);
     static const struct { const char *name; bool value; } features[] = {
         {"inspector", false}, {"debug", false}, {"uv", true}, {"ipv6", true},
         {"tls_alpn", true}, {"tls_sni", true}, {"tls_ocsp", false}, {"tls", true},
@@ -1859,33 +1860,33 @@ void mal_host_install_process(
         mal_intrinsic_define_data(vm, mal_value_to_object(compat[2]),
             (const byte *) features[i].name, mal_value_new_boolean(features[i].value), data_flags);
     }
-    mal_intrinsic_define_data(vm, process, (const byte *) "features", compat[2], data_flags);
+    mal_intrinsic_define_data(vm, process, (const byte *) "features", compat[2], MAL_PROPERTY_ENUMERABLE);
     mal_intrinsic_define_data(vm, process, (const byte *) "execArgv", compat[3], data_flags);
     mal_intrinsic_define_data(vm, process, (const byte *) "title", compat[6], data_flags);
     mal_gc_unroot(&compat_root);
 
-    mal_intrinsic_define_method_n(vm, process, (const byte *) "cwd", 0, mal_process_cwd);
-    mal_intrinsic_define_method_n(vm, process, (const byte *) "chdir", 1, mal_process_chdir);
-    mal_intrinsic_define_method_n(vm, process, (const byte *) "getuid", 0, mal_process_getuid);
-    mal_intrinsic_define_method_n(vm, process, (const byte *) "geteuid", 0, mal_process_geteuid);
-    mal_intrinsic_define_method_n(vm, process, (const byte *) "getgid", 0, mal_process_getgid);
-    mal_intrinsic_define_method_n(vm, process, (const byte *) "getegid", 0, mal_process_getegid);
-    mal_intrinsic_define_method_n(
+    mal_intrinsic_define_visible_method_n(vm, process, (const byte *) "cwd", 0, mal_process_cwd);
+    mal_intrinsic_define_visible_method_n(vm, process, (const byte *) "chdir", 1, mal_process_chdir);
+    mal_intrinsic_define_visible_method_n(vm, process, (const byte *) "getuid", 0, mal_process_getuid);
+    mal_intrinsic_define_visible_method_n(vm, process, (const byte *) "geteuid", 0, mal_process_geteuid);
+    mal_intrinsic_define_visible_method_n(vm, process, (const byte *) "getgid", 0, mal_process_getgid);
+    mal_intrinsic_define_visible_method_n(vm, process, (const byte *) "getegid", 0, mal_process_getegid);
+    mal_intrinsic_define_visible_method_n(
         vm, process, (const byte *) "getgroups", 0, mal_process_getgroups);
-    mal_intrinsic_define_method_n(
+    mal_intrinsic_define_visible_method_n(
         vm, process, (const byte *) "nextTick", 1, mal_process_next_tick);
-    MalValue hrtime = mal_intrinsic_define_method_n(
+    MalValue hrtime = mal_intrinsic_define_visible_method_n(
         vm, process, (const byte *) "hrtime", 1, mal_process_hrtime);
     MalRootSpan hrtime_root;
     mal_gc_root(&hrtime_root, &hrtime, 1);
-    mal_intrinsic_define_method_n(vm, mal_value_to_object(hrtime),
+    mal_intrinsic_define_visible_method_n(vm, mal_value_to_object(hrtime),
         (const byte *) "bigint", 0, mal_process_hrtime_bigint);
     mal_gc_unroot(&hrtime_root);
-    mal_intrinsic_define_method_n(
-        vm, process, (const byte *) "emitWarning", 1, mal_process_emit_warning);
-    mal_intrinsic_define_method_n(vm, process, (const byte *) "exit", 1, mal_process_exit);
-    mal_intrinsic_define_method_n(vm, process, (const byte *) "kill", 2, mal_process_kill);
-    mal_intrinsic_define_method_n(vm, process, (const byte *) "umask", 1, mal_process_umask);
+    mal_intrinsic_define_visible_method_n(
+        vm, process, (const byte *) "emitWarning", 4, mal_process_emit_warning);
+    mal_intrinsic_define_visible_method_n(vm, process, (const byte *) "exit", 1, mal_process_exit);
+    mal_intrinsic_define_visible_method_n(vm, process, (const byte *) "kill", 2, mal_process_kill);
+    mal_intrinsic_define_visible_method_n(vm, process, (const byte *) "umask", 1, mal_process_umask);
     static const struct {
         const char *name;
         i32 length;
@@ -1898,7 +1899,7 @@ void mal_host_install_process(
         {"availableMemory", 0, mal_process_available_memory},
         {"constrainedMemory", 0, mal_process_constrained_memory},
         {"abort", 0, mal_process_abort},
-        {"reallyExit", 1, mal_process_really_exit},
+        {"reallyExit", 0, mal_process_really_exit},
         {"setUncaughtExceptionCaptureCallback", 1, mal_process_set_capture_callback},
         {"hasUncaughtExceptionCaptureCallback", 0, mal_process_has_capture_callback},
         {"setSourceMapsEnabled", 1, mal_process_set_source_maps_enabled},
@@ -1906,11 +1907,11 @@ void mal_host_install_process(
         {"unref", 1, mal_process_unref},
         {"setgroups", 1, mal_process_setgroups},
         {"initgroups", 2, mal_process_initgroups},
-        {"execve", 3, mal_process_execve},
-        {"loadEnvFile", 1, mal_process_load_env_file},
+        {"execve", 1, mal_process_execve},
+        {"loadEnvFile", 0, mal_process_load_env_file},
     };
     for (usize i = 0; i < countof(methods); i++) {
-        mal_intrinsic_define_method_n(vm, process, (const byte *) methods[i].name,
+        mal_intrinsic_define_visible_method_n(vm, process, (const byte *) methods[i].name,
             methods[i].length, methods[i].callback);
     }
     static const char *const identity_setters[] = {"setuid", "seteuid", "setgid", "setegid"};
@@ -1954,12 +1955,12 @@ void mal_host_install_process(
         };
         MalRootSpan legacy_root;
         mal_gc_root(&legacy_root, legacy, countof(legacy));
-        mal_intrinsic_define_data(vm, process, (const byte *) "moduleLoadList", legacy[0], data_flags);
+        mal_intrinsic_define_data(vm, process, (const byte *) "moduleLoadList", legacy[0], fixed_flags);
         mal_intrinsic_define_data(vm, mal_value_to_object(legacy[1]), (const byte *) "target_defaults",
             legacy[2], data_flags);
         mal_intrinsic_define_data(vm, mal_value_to_object(legacy[1]), (const byte *) "variables",
             legacy[3], data_flags);
-        mal_intrinsic_define_data(vm, process, (const byte *) "config", legacy[1], data_flags);
+        mal_intrinsic_define_data(vm, process, (const byte *) "config", legacy[1], fixed_flags);
         MalCompletion flags = mal_vm_construct_value(
             vm, vm->intrinsics[MAL_INTRINSIC_SET_CONSTRUCTOR], nullptr, 0);
         if (flags.kind == MAL_COMPLETION_NORMAL) {
@@ -1972,26 +1973,26 @@ void mal_host_install_process(
         }
         mal_gc_unroot(&legacy_root);
     }
-    mal_intrinsic_define_method_n(vm, process, (const byte *) "getBuiltinModule", 1,
+    mal_intrinsic_define_visible_method_n(vm, process, (const byte *) "getBuiltinModule", 1,
         mal_process_get_builtin_module);
-    MalValue memory = mal_intrinsic_define_method_n(vm, process, (const byte *) "memoryUsage", 0,
+    MalValue memory = mal_intrinsic_define_visible_method_n(vm, process, (const byte *) "memoryUsage", 0,
         mal_process_memory_usage);
     MalRootSpan memory_root;
     mal_gc_root(&memory_root, &memory, 1);
-    mal_intrinsic_define_method_n(vm, mal_value_to_object(memory), (const byte *) "rss", 0,
+    mal_intrinsic_define_visible_method_n(vm, mal_value_to_object(memory), (const byte *) "rss", 0,
         mal_process_memory_rss);
     mal_gc_unroot(&memory_root);
-    mal_intrinsic_define_method_n(vm, process, (const byte *) "getActiveResourcesInfo", 0,
+    mal_intrinsic_define_visible_method_n(vm, process, (const byte *) "getActiveResourcesInfo", 0,
         mal_process_active_resources);
     MalValue report = mal_value_from_object(mal_intrinsic_new_object(vm));
     MalRootSpan report_root;
     mal_gc_root(&report_root, &report, 1);
-    mal_intrinsic_define_method_n(vm, mal_value_to_object(report), (const byte *) "getReport", 0,
+    mal_intrinsic_define_visible_method_n(vm, mal_value_to_object(report), (const byte *) "getReport", 0,
         mal_process_get_report);
     mal_intrinsic_define_data(vm, process, (const byte *) "report", report, data_flags);
     mal_gc_unroot(&report_root);
     mal_intrinsic_define_data(
-        vm, process, (const byte *) "pid", mal_value_from_f64((f64) getpid()), data_flags);
+        vm, process, (const byte *) "pid", mal_value_from_f64((f64) getpid()), fixed_flags);
     mal_intrinsic_define_data(
         vm, process, (const byte *) "ppid", mal_value_from_f64((f64) getppid()), data_flags);
 #if defined(__APPLE__)
@@ -2003,7 +2004,7 @@ void mal_host_install_process(
 #endif
     MalRootSpan platform_root;
     mal_gc_root(&platform_root, &platform, 1);
-    mal_intrinsic_define_data(vm, process, (const byte *) "platform", platform, data_flags);
+    mal_intrinsic_define_data(vm, process, (const byte *) "platform", platform, fixed_flags);
     mal_gc_unroot(&platform_root);
 #if defined(__aarch64__) || defined(__arm64__)
     MalValue arch = mal_process_utf8_string(vm, "arm64");
@@ -2014,7 +2015,7 @@ void mal_host_install_process(
 #endif
     MalRootSpan arch_root;
     mal_gc_root(&arch_root, &arch, 1);
-    mal_intrinsic_define_data(vm, process, (const byte *) "arch", arch, data_flags);
+    mal_intrinsic_define_data(vm, process, (const byte *) "arch", arch, fixed_flags);
     mal_gc_unroot(&arch_root);
 
     // A free `process` identifier resolves through the ordinary global object, so

@@ -31,6 +31,7 @@ enum { MAL_TIOCGWINSZ = TIOCGWINSZ };
 #include "object.h"
 #include "posix_signal.h"
 #include "property_store.h"
+#include "standard_stream.h"
 #include "value.h"
 #include "value_ops.h"
 #include "vm_ops.h"
@@ -489,17 +490,7 @@ MalValue mal_node_fd_stream_write(
      * program's output in the order it wrote it. */
     if (fd == STDOUT_FILENO || fd == STDERR_FILENO)
         fflush(fd == STDOUT_FILENO ? stdout : stderr);
-    int write_error = 0;
-    usize offset = 0;
-    while (offset < length) {
-        ssize_t written = write(fd, bytes + offset, length - offset);
-        if (written < 0 && errno == EINTR) continue;
-        if (written <= 0) {
-            write_error = errno;
-            break;
-        }
-        offset += (usize) written;
-    }
+    int write_error = mal_standard_stream_write(fd, bytes, length);
     free(owned);
     MalValue roots[] = {self, callback, mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
@@ -625,7 +616,7 @@ void mal_host_install_node_tty(
         mal_value_from_object(mal_object_new(&vm->heap, object_prototype));
     values[TTY_ISATTY] = tty_new_function(vm, "isatty", 1, tty_isatty);
     values[TTY_READ_STREAM] =
-        tty_new_function(vm, "ReadStream", 1, tty_read_stream);
+        tty_new_function(vm, "ReadStream", 2, tty_read_stream);
     values[TTY_WRITE_STREAM] =
         tty_new_function(vm, "WriteStream", 1, tty_write_stream);
     tty_initialize_constructor(

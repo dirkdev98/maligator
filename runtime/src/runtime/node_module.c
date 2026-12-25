@@ -154,8 +154,8 @@ void mal_node_module_publish_surface(MalVm *vm, const char *id,
             continue;
         roots[2] = node_surface_value(vm, owner, member);
         if (mal_value_is_undefined(roots[2])) continue;
-        mal_intrinsic_define_data(vm, owner, member->key, roots[2],
-            MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+        mal_intrinsic_define_data(vm, owner, member->key, roots[2], member->flags != 0 ? member->flags
+            : MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
         if (vm->completion.kind == MAL_COMPLETION_THROW) break;
     }
     if (vm->completion.kind != MAL_COMPLETION_THROW)

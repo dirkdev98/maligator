@@ -200,6 +200,7 @@ tests/native/node-http-limits.test.ts
 tests/native/node-http-request.test.ts
 tests/native/node-http-expect.test.ts
 tests/native/node-http-upgrade.test.ts
+tests/native/node-http-uncaught.test.ts
 tests/native/node-http-handoff-endings.test.ts
 tests/native/node-http-trailers.test.ts
 tests/native/node-http-response-stream.test.ts

@@ -714,6 +714,12 @@ MalValue mal_intrinsic_define_method(MalVm *vm, MalObject *object, const byte *n
 MalValue mal_intrinsic_define_method_n(MalVm *vm, MalObject *object, const byte *name, i32 length, MalNativeFunctionCallback callback);
 
 /**
+ * mal_intrinsic_define_method_n for a function that JavaScript would assign or put in an
+ * object literal, such as a Node module's exports: programs spread and enumerate those.
+ */
+MalValue mal_intrinsic_define_visible_method_n(MalVm *vm, MalObject *object, const byte *name, i32 length, MalNativeFunctionCallback callback);
+
+/**
  * Allocate an ordinary object backed by %Object.prototype%.
  */
 MalObject *mal_intrinsic_new_object(MalVm *vm);

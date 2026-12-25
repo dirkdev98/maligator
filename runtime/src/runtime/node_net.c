@@ -368,6 +368,11 @@ bool mal_node_net_reads_transport(MalValue socket) {
     return net_state(socket) != nullptr;
 }
 
+int mal_node_net_descriptor(MalValue socket) {
+    MalNodeNetSocketState *state = net_state(socket);
+    return state == nullptr || !state->connected ? -1 : mal_tcp_descriptor(mal_host(state->vm), state->operation);
+}
+
 void mal_node_net_copy_reads(MalValue socket) {
     MalNodeNetSocketState *state = net_state(socket);
     if (state == nullptr) return;
@@ -1297,6 +1302,8 @@ static bool net_pump_writes(MalNodeNetSocketState *state) {
     if (state->resolving || state->destroyed || state->write_in_flight || state->write_head == nullptr) {
         return true;
     }
+    // The connection's terminal is on its way and fails what is queued.
+    if (!mal_tcp_is_open(mal_host(state->vm), state->operation)) return true;
     if (state->secure && state->tls_first_write == 0) return net_submit_tls_batch(state);
     MalNodeNetWrite *write = state->write_head;
     usize selected = write->length - write->offset;
@@ -1543,21 +1550,21 @@ static MalValue net_socket_end(
     (void) new_target;
     (void) callee;
     MalNodeNetSocketState *state = net_state(receiver);
+    bool chunk = argc > 0 && !mal_value_is_nil(args[0]) && !mal_value_is_callable(args[0]);
+    MalValue destroyed = mal_value_new_undefined();
+    if (state == nullptr && !net_get(vm, receiver, "destroyed", &destroyed)) return mal_value_new_undefined();
+    // Without a transport to end, only the callback is left to answer.
+    if (state == nullptr ? mal_value_is_truthy(destroyed) : !chunk && (state->destroyed || state->ending))
+        return mal_node_stream_end(vm, receiver, args, argc);
     if (state == nullptr) return receiver;
     MalValue callback = mal_value_new_undefined();
     if (argc > 0 && mal_value_is_callable(args[argc - 1])) {
         callback = args[argc - 1];
         argc--;
     }
-    bool chunk = argc > 0 && !mal_value_is_nil(args[0]);
     if (chunk && (state->destroyed || state->ending)) {
         net_write(vm, receiver, state, args, argc, callback, true);
         return vm->completion.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : receiver;
-    }
-    if (state->destroyed) {
-        // Node's Writable still ends a stream destroyed without an error; the callback never runs.
-        if (mal_value_is_nil(state->destroy_error)) net_mark_write_ending(vm, receiver);
-        return receiver;
     }
     if (mal_value_is_callable(callback)) mal_node_stream_append_end_callback(vm, receiver, callback);
     if (chunk) {
@@ -1603,6 +1610,21 @@ static MalValue net_destroy_error_task(
     MalValue error = mal_native_function_object_get_slot(task, 1);
     net_emit(vm, socket, "error", &error, 1);
     return mal_value_new_undefined();
+}
+
+/* Slots: [socket, error]. */
+static MalValue net_fail_end_task(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) receiver; (void) args; (void) argc; (void) new_target;
+    MalNativeFunctionObject *task = mal_value_to_native_function_object(callee);
+    mal_node_stream_fail_end_callbacks(vm, mal_native_function_object_get_slot(task, 0),
+        mal_native_function_object_get_slot(task, 1));
+    return mal_value_new_undefined();
+}
+
+static MalValue net_end_destroyed_error(MalVm *vm) {
+    return mal_node_code_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+        "Cannot call end after a stream was destroyed", "ERR_STREAM_DESTROYED");
 }
 
 static MalValue net_unconnected_close_task(
@@ -1659,8 +1681,16 @@ static MalValue net_socket_destroy(
     state->destroy_error = argc > 0 ? args[0] : mal_value_new_undefined();
     net_put(vm, receiver, "destroyed", mal_value_new_boolean(true));
     net_set(vm, receiver, "connecting", mal_value_new_boolean(false));
+    if (state->write_head == nullptr && mal_node_stream_awaits_finish(vm, receiver)) {
+        MalValue error = mal_value_is_nil(state->destroy_error) ? net_end_destroyed_error(vm) : state->destroy_error;
+        MalRootSpan root;
+        mal_gc_root(&root, &error, 1);
+        net_next_tick(vm, receiver, net_fail_end_task, &error, 1);
+        mal_gc_unroot(&root);
+    }
     // The error follows _destroy's callback. The close still comes from the transport.
     if (!mal_value_is_nil(state->destroy_error)) {
+        mal_node_stream_record_error(vm, receiver, state->destroy_error);
         net_next_tick(vm, receiver, net_destroy_error_task, &state->destroy_error, 1);
     }
     if (state->resolving) {
@@ -1892,10 +1922,12 @@ static MalValue net_create_connection(
 
 static void net_scan_servers(MalVm *vm);
 
-static void net_scan_roots(MalVm *vm, void *data) {
-    (void) data;
-    net_scan_servers(vm);
-    for (MalNodeNetSocketState *state = net_sockets; state != nullptr; state = state->next) {
+/* Sockets whose close is being reported. No receiver finds them, but their writes' callbacks
+ * are still to be called. */
+static MAL_ISOLATE_LOCAL MalNodeNetSocketState *net_closing;
+
+static void net_scan_sockets(MalVm *vm, const MalNodeNetSocketState *state) {
+    for (; state != nullptr; state = state->next) {
         if (state->vm != vm) continue;
         mal_gc_mark_value(state->receiver);
         mal_gc_mark_value(state->destroy_error);
@@ -1918,6 +1950,13 @@ static void net_scan_roots(MalVm *vm, void *data) {
     }
 }
 
+static void net_scan_roots(MalVm *vm, void *data) {
+    (void) data;
+    net_scan_servers(vm);
+    net_scan_sockets(vm, net_sockets);
+    net_scan_sockets(vm, net_closing);
+}
+
 /* Keep the callback and its context in the scanned queue while updating Writable state. */
 static void net_finish_head_write(MalVm *vm, MalNodeNetSocketState *state, MalValue error) {
     MalNodeNetWrite *write = state->write_head;
@@ -1938,6 +1977,21 @@ static void net_finish_head_write(MalVm *vm, MalNodeNetSocketState *state, MalVa
     mal_async_context_scope_enter(vm, &scope, async_context);
     mal_vm_call_value(vm, callback, mal_value_new_undefined(), &error, 1);
     mal_async_context_scope_exit(vm, &scope);
+    mal_gc_unroot(&root);
+}
+
+/* Fails the writes a lost connection leaves as Node's Writable does: the one it had begun
+ * with `current`, those behind it and end()'s callbacks with `rest`. Once a callback
+ * throws, the others are dropped. */
+static void net_fail_writes(MalVm *vm, MalNodeNetSocketState *state, MalValue current, MalValue rest) {
+    MalValue roots[] = {current, rest};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    state->destroyed = true;
+    state->backpressured = false;
+    for (usize i = 0; state->write_head != nullptr && vm->completion.kind != MAL_COMPLETION_THROW; i = 1)
+        net_finish_head_write(vm, state, roots[i]);
+    if (vm->completion.kind != MAL_COMPLETION_THROW) mal_node_stream_fail_end_callbacks(vm, state->receiver, roots[1]);
     mal_gc_unroot(&root);
 }
 
@@ -2001,6 +2055,9 @@ static void net_fail_tls_writes(MalVm *vm, MalNodeNetSocketState *state, int err
         MalValue reason = token > submitted && !mal_value_is_nil(state->destroy_error) ? state->destroy_error : error;
         net_finish_head_write(vm, state, token <= state->tls_completed_token ? mal_value_new_null() : reason);
     }
+    if (vm->completion.kind != MAL_COMPLETION_THROW)
+        mal_node_stream_fail_end_callbacks(vm, state->receiver,
+            mal_value_is_nil(state->destroy_error) ? error : state->destroy_error);
     mal_gc_unroot(&root);
 }
 
@@ -2755,6 +2812,8 @@ static void net_dispatch_terminal(
     MalVm *vm, MalNodeNetSocketState *state, MalHostTask *task,
     MalTcpTerminal *terminal) {
     MalValue socket = state->receiver;
+    state->next = net_closing;
+    net_closing = state;
     MalValue owners[] = {socket, state->tls_parent};
     MalRootSpan socket_root;
     mal_gc_root(&socket_root, owners, countof(owners));
@@ -2764,6 +2823,8 @@ static void net_dispatch_terminal(
     MalValue error = state->destroy_error;
     MalRootSpan root;
     mal_gc_root(&root, &error, 1);
+    // TLS refuses what waits for its handshake, so its failure is a write's.
+    bool write_failed = terminal != nullptr && (terminal->write_failed || terminal->error == EPROTO);
     bool tls_client_error = state->tls_server && !state->tls_bare && !state->secure
         && task->result == MAL_HOST_TERMINAL_ERROR && mal_value_is_nil(error);
     bool tls_handshake_timeout = tls_client_error && terminal != nullptr && terminal->deadline_expired;
@@ -2798,10 +2859,18 @@ static void net_dispatch_terminal(
         } else if (tls_failure && !state->tls_server) {
             // OpenSSL's reason for a failed client handshake, as Node reports it.
             error = mal_node_plain_code_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, terminal->tls_failure, failure_code);
+        } else if (state->connected && terminal != nullptr) {
+            error = mal_node_socket_error(vm, code, write_failed ? "write" : "read", nullptr, 0);
         } else {
             error = net_error(vm, code);
         }
     }
+    // A write the connection refused fails before the socket does, and one it still held
+    // after. One made before there was a connection learns so once the socket is closed.
+    bool unsent = state->write_head != nullptr;
+    bool refused = mal_value_is_nil(state->destroy_error) && !mal_value_is_nil(error)
+        && (!unsent || (state->connected && write_failed));
+    if (refused) net_fail_writes(vm, state, error, error);
     net_set(vm, state->receiver, "connecting", mal_value_new_boolean(false));
     net_set(vm, state->receiver, "pending", mal_value_new_boolean(false));
     net_put(vm, state->receiver, "destroyed", mal_value_new_boolean(true));
@@ -2813,11 +2882,21 @@ static void net_dispatch_terminal(
         mal_value_from_f64((f64) state->bytes_written), MAL_PROPERTY_CONFIGURABLE);
     if (vm->completion.kind != MAL_COMPLETION_THROW
         && mal_value_is_nil(state->destroy_error) && !mal_value_is_nil(error)) {
+        mal_node_stream_record_error(vm, state->receiver, error);
         net_emit(vm, state->receiver, tls_handshake_timeout ? "_tlsError" : "error", &error, 1);
     }
     MalValue close_arg = mal_value_new_boolean(had_error);
-    if (vm->completion.kind != MAL_COMPLETION_THROW) {
+    if (unsent && !refused && state->connected) {
+        MalValue cancelled = mal_node_socket_error(vm, ECANCELED, "write", nullptr, 0);
+        net_fail_writes(vm, state, cancelled, mal_value_is_nil(error) ? cancelled : error);
+    }
+    if (mal_host_recover_uncaught(vm)) {
         net_emit(vm, state->receiver, "close", &close_arg, 1);
+    }
+    if (unsent && !state->connected && mal_host_recover_uncaught(vm)) {
+        MalValue unconnected = mal_node_code_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
+            "Socket closed before the connection was established", "ERR_SOCKET_CLOSED_BEFORE_CONNECTION");
+        net_fail_writes(vm, state, unconnected, mal_value_is_nil(error) ? unconnected : error);
     }
     if (mal_value_is_object(owners[1])) {
         net_put(vm, owners[1], "destroyed", mal_value_new_boolean(true));
@@ -2825,6 +2904,8 @@ static void net_dispatch_terminal(
         net_put(vm, owners[1], "writable", mal_value_new_boolean(false));
         if (vm->completion.kind != MAL_COMPLETION_THROW) net_emit(vm, owners[1], "close", &close_arg, 1);
     }
+    net_closing = state->next;
+    state->next = nullptr;
     mal_gc_unroot(&root);
     mal_gc_unroot(&socket_root);
 }
@@ -3924,12 +4005,12 @@ bool mal_node_net_drain(MalVm *vm) {
 }
 
 static MalValue net_constructor(
-    MalVm *vm, const char *name, MalNativeFunctionCallback callback,
+    MalVm *vm, const char *name, i32 length, MalNativeFunctionCallback callback,
     MalValue prototype) {
     MalNativeFunctionObject *constructor = mal_native_function_object_new_arity(
         &vm->heap,
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-        mal_intrinsic_ascii(vm, (const byte *) name), 1, callback);
+        mal_intrinsic_ascii(vm, (const byte *) name), length, callback);
     mal_native_function_object_set_constructor(constructor);
     MalValue value = mal_value_from_native_function_object(constructor);
     mal_intrinsic_define_data(vm, (MalObject *) constructor,
@@ -3994,7 +4075,7 @@ void mal_host_install_node_net(
         "get bufferSize", 0, net_buffer_size, nullptr, 0, nullptr, MAL_PROPERTY_CONFIGURABLE);
     mal_intrinsic_define_accessor_n(vm, mal_value_to_object(roots[1]), mal_intrinsic_static_string_key(vm, "readyState"),
         "get readyState", 0, net_ready_state, nullptr, 0, nullptr, MAL_PROPERTY_CONFIGURABLE);
-    roots[2] = net_constructor(vm, "Socket", net_socket_constructor, roots[1]);
+    roots[2] = net_constructor(vm, "Socket", 1, net_socket_constructor, roots[1]);
     mal_object_set_prototype(mal_value_to_object(roots[2]), mal_value_to_object(
         vm->intrinsics[MAL_INTRINSIC_NODE_DUPLEX_CONSTRUCTOR]));
     roots[3] = mal_value_from_object(mal_object_new(&vm->heap,
@@ -4022,7 +4103,7 @@ void mal_host_install_node_net(
             mal_object_define_own(prototype, mal_key_from_value(dispose_key), &descriptor);
             mal_gc_unroot(&dispose_root);
         }
-        MalValue constructor = net_constructor(vm, "Server", net_server_constructor, roots[3]);
+        MalValue constructor = net_constructor(vm, "Server", 2, net_server_constructor, roots[3]);
         MalRootSpan constructor_root;
         mal_gc_root(&constructor_root, &constructor, 1);
         mal_object_set_prototype(mal_value_to_object(constructor), mal_value_to_object(
@@ -4043,7 +4124,7 @@ void mal_host_install_node_net(
     roots[4] = mal_value_from_native_function_object(
         mal_native_function_object_new_arity(&vm->heap,
             mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_intrinsic_ascii(vm, (const byte *) "connect"), 2,
+            mal_intrinsic_ascii(vm, (const byte *) "connect"), 0,
             net_create_connection));
     static const char *names[] = {"Socket", "isIP", "connect", "createConnection", "isIPv4", "isIPv6"};
     MalValue values[] = {roots[2], roots[3], roots[4], roots[4], roots[5], roots[6]};

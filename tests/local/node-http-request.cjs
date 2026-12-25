@@ -63,7 +63,18 @@ function thrownError(callback) {
 	}
 }
 
+// A handler that throws leaves its response to the program, which answers it here.
+let handling;
+process.on("uncaughtException", (error) => {
+	if (handling.writableEnded) return;
+	if (handling.headersSent) return void handling.destroy();
+	delete handling.statusCode;
+	handling.statusCode = 500;
+	handling.end(`uncaught: ${error.message}`);
+});
+
 const server = http.createServer(function (request, response) {
+	handling = response;
 	if (request.url === "/many-headers") {
 		let valid = true;
 		for (let i = 0; i < 40; i++) {

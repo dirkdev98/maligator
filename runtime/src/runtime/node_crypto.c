@@ -11340,17 +11340,17 @@ static const CryptoExport CRYPTO_EXPORTS[] = {
     {"hash", 3, mal_node_crypto_hash},
     {"pbkdf2", 6, mal_node_crypto_pbkdf2},
     {"pbkdf2Sync", 5, mal_node_crypto_pbkdf2_sync},
-    {"scrypt", 5, mal_node_crypto_scrypt},
-    {"scryptSync", 4, mal_node_crypto_scrypt_sync},
+    {"scrypt", 4, mal_node_crypto_scrypt},
+    {"scryptSync", 3, mal_node_crypto_scrypt_sync},
     {"hkdf", 6, mal_node_crypto_hkdf},
     {"hkdfSync", 5, mal_node_crypto_hkdf_sync},
     {"randomFill", 4, mal_node_crypto_random_fill},
     {"randomFillSync", 1, mal_node_crypto_random_fill_sync},
-    {"randomUUIDv7", 0, mal_node_crypto_random_uuid_v7},
+    {"randomUUIDv7", 1, mal_node_crypto_random_uuid_v7},
     {"createSecretKey", 2, mal_node_crypto_create_secret_key},
     {"createCipheriv", 4, mal_node_crypto_create_cipheriv},
     {"createDecipheriv", 4, mal_node_crypto_create_decipheriv},
-    {"getCipherInfo", 2, mal_node_crypto_get_cipher_info},
+    {"getCipherInfo", 1, mal_node_crypto_get_cipher_info},
     {"getHashes", 0, mal_node_crypto_get_hashes},
     {"getCiphers", 0, mal_node_crypto_get_ciphers},
     {"getCurves", 0, mal_node_crypto_get_curves},
@@ -11462,8 +11462,7 @@ static bool crypto_finish_full_install(MalVm *vm, MalObject *module) {
     MalValue constants = crypto_constants_object(vm);
     MalRootSpan root;
     mal_gc_root(&root, &constants, 1);
-    mal_intrinsic_define_data(vm, module, (const byte *) "constants", constants,
-        MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+    mal_intrinsic_define_data(vm, module, (const byte *) "constants", constants, MAL_PROPERTY_ENUMERABLE);
     mal_gc_unroot(&root);
 
     if (!crypto_roots_installed) {

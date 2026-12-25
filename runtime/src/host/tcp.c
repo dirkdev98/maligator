@@ -46,6 +46,7 @@ typedef struct MalTcpConnection {
     MalTimer connect_deadline;
     MalTimer handshake_deadline;
     bool deadline_expired;
+    bool write_failed;
     bool connecting;
     bool tls_connected_reported;
     bool awaiting_identity;
@@ -135,6 +136,7 @@ static void tcp_complete(
     if (terminal != nullptr) {
         terminal->error = error;
         terminal->deadline_expired = connection->deadline_expired;
+        terminal->write_failed = connection->write_failed;
         terminal->tls_failure[0] = '\0';
         if (error == EPROTO && connection->tls != nullptr) {
             intptr_t length = connection->tls_operations->session_info(connection->tls, MAL_TLS_INFO_FAILURE,
@@ -550,6 +552,7 @@ static bool tcp_flush_raw(MalTcpConnection *connection) {
         if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
             return tcp_arm_write(connection);
         }
+        connection->write_failed = true;
         return false;
     }
     if (connection->write_head != nullptr) return tcp_arm_write(connection);
@@ -572,6 +575,7 @@ static bool tcp_flush_tls(MalTcpConnection *connection) {
             // Every application write already completed, so a reset peer refuses only the
             // close_notify, which the shutdown does not wait for.
             if (connection->tls_close_queued) return tcp_finish_shutdown(connection);
+            connection->write_failed = true;
             return false;
         }
         if (connection->awaiting_identity || mal_tls_client_is_handshaking(connection->tls) != 0) return true;
@@ -743,6 +747,15 @@ void mal_tcp_set_handshake_deadline(MalHost *host, MalHostHandle operation, u32 
 void mal_tcp_set_write_limit(MalHost *host, MalHostHandle operation, usize limit) {
     MalTcpConnection *connection = tcp_find(host, operation);
     if (connection != nullptr) connection->write_limit = limit;
+}
+
+bool mal_tcp_is_open(MalHost *host, MalHostHandle operation) {
+    return tcp_find(host, operation) != nullptr;
+}
+
+int mal_tcp_descriptor(MalHost *host, MalHostHandle operation) {
+    MalTcpConnection *connection = tcp_find(host, operation);
+    return connection != nullptr ? connection->fd : -1;
 }
 
 bool mal_tcp_write_owned(

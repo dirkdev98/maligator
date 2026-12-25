@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -71,6 +71,69 @@ test("every catalogued named export loads alongside the namespace and CommonJS o
 			`module.exports = [${requires.join(", ")}];`,
 		),
 	).toBe("all modules loaded\n");
+});
+
+/** Node's flags and arity of every export, from the program's own reflection. */
+const describeExports = `
+const flags = ({ get, writable, enumerable, configurable }) => ({
+	enumerable, configurable, ...(get ? {} : { writable }),
+});
+console.log(JSON.stringify(Object.fromEntries(Object.entries(modules).map(([id, exports]) => [
+	id,
+	Object.fromEntries(Object.getOwnPropertyNames(exports).map((name) => {
+		const property = Object.getOwnPropertyDescriptor(exports, name);
+		const { value } = property;
+		return [name, { ...flags(property), ...(typeof value === "function" ? { length: value.length } : {}) }];
+	})),
+]))));
+`;
+
+test("gives every export the property flags and function length it has in Node", () => {
+	const ids = Object.keys(NODE_SURFACE);
+	const program = [
+		...ids.map((id, index) => `import module${index} from ${JSON.stringify(id)};`),
+		`const modules = { console, ${ids.map((id, index) => `${JSON.stringify(id)}: module${index}`).join(", ")} };`,
+		describeExports,
+	].join("\n");
+	type Exports = Record<string, Record<string, Record<string, unknown>>>;
+	const node = JSON.parse(
+		execFileSync(
+			process.execPath,
+			["--no-warnings", "--input-type=module", "--eval", program],
+			{ encoding: "utf8" },
+		),
+	) as Exports;
+	const actual = JSON.parse(runSurfaceProgram(program)) as Exports;
+	const differences: Array<string> = [];
+	for (const [id, expected] of Object.entries(node)) {
+		for (const [name, property] of Object.entries(expected)) {
+			// The catalogue records absent exports. Node loads some exports lazily
+			// through an accessor, which has no writable flag or function length to compare.
+			const own = Object.hasOwn(actual[id]!, name) ? actual[id]![name]! : {};
+			for (const key of Object.keys(property)) {
+				if (key in own && own[key] !== property[key])
+					differences.push(`${id} ${name}: ${key} ${String(own[key])}`);
+			}
+		}
+	}
+	expect(differences).toEqual([]);
+});
+
+test("spreads, assigns and enumerates built-in modules and the console", () => {
+	expect(
+		runSurfaceProgram(
+			`
+import modules from "./builtins.cjs";
+const [os, http] = modules;
+const logger = Object.assign({}, console);
+console.log(typeof { ...os }.platform, typeof { ...http }.setMaxIdleHTTPParsers, typeof { ...console }.log, typeof logger.log);
+const names = [];
+for (const name in os) names.push(name);
+console.log(names.includes("cpus"), Object.keys(process).includes("cwd"));
+`,
+			'module.exports = [require("node:os"), require("node:http")];',
+		),
+	).toBe("function function function function\ntrue true\n");
 });
 
 test("detects a v8 serialization stub as a function without calling it", () => {

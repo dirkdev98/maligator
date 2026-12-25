@@ -420,6 +420,8 @@ typedef struct MalNodeUtilTypeExport {
     const char *name;
     MalNativeFunctionCallback callback;
     bool javascript_wrapper;
+    // Node defines these over a lazily loaded node:crypto.
+    bool fixed;
 } MalNodeUtilTypeExport;
 
 static MalValue util_types_function_kind(
@@ -486,8 +488,8 @@ static const MalNodeUtilTypeExport util_type_exports[] = {
     {"isModuleNamespaceObject", util_types_is_module_namespace_object},
     {"isProxy", util_types_is_proxy},
     {"isExternal", util_types_is_external},
-    {"isKeyObject", util_types_is_key_object, true},
-    {"isCryptoKey", util_types_is_crypto_key, true},
+    {"isKeyObject", util_types_is_key_object, true, true},
+    {"isCryptoKey", util_types_is_crypto_key, true, true},
     {"isMapIterator", util_types_is_map_iterator},
     {"isSetIterator", util_types_is_set_iterator},
     {"isInt8Array", util_types_is_int8_array, true},
@@ -2709,7 +2711,7 @@ static void util_install_abort_controller(
     X(util_get_system_error_map, "getSystemErrorMap", util_install_export, 0, util_get_system_error_map) \
     X(util_get_system_error_message, "getSystemErrorMessage", util_install_export, 1, util_get_system_error_message) \
     X(util_get_system_error_name, "getSystemErrorName", util_install_export, 1, util_get_system_error_name) \
-    X(util_is_deep_strict_equal, "isDeepStrictEqual", util_install_export, 2, util_is_deep_strict_equal) \
+    X(util_is_deep_strict_equal, "isDeepStrictEqual", util_install_export, 3, util_is_deep_strict_equal) \
     X(util_is_partial_deep_strict_equal, "isPartialDeepStrictEqual", util_install_export, 2, util_is_partial_deep_strict_equal) \
     X(util_mark_promise_as_handled, "markPromiseAsHandled", util_install_export, 1, util_mark_promise_as_handled) \
     X(util_strip_vt_control_characters, "stripVTControlCharacters", util_install_export, 1, util_strip_vt_control_characters) \
@@ -2717,15 +2719,15 @@ static void util_install_abort_controller(
     X(util_transferable_abort_signal, "transferableAbortSignal", util_install_export, 1, util_transferable_abort_signal) \
     X(util_debounce, "debounce", util_install_export, 2, util_debounce) \
     X(util_debuglog, "debuglog", util_install_export, 2, util_debuglog) \
-    X(mal_node_util_format, "format", util_install_export, 1, mal_node_util_format) \
-    X(mal_node_util_format_with_options, "formatWithOptions", util_install_export, 2, mal_node_util_format_with_options) \
+    X(mal_node_util_format, "format", util_install_export, 0, mal_node_util_format) \
+    X(mal_node_util_format_with_options, "formatWithOptions", util_install_export, 1, mal_node_util_format_with_options) \
     X(util_inherits, "inherits", util_install_export, 2, util_inherits) \
     X(mal_node_util_inspect, "inspect", util_install_export, 2, mal_node_util_inspect) \
     X(util_is_array, "isArray", util_install_export, 1, util_is_array) \
     X(util_parse_args, "parseArgs", util_install_export, 0, util_parse_args) \
     X(util_parse_env, "parseEnv", util_install_export, 1, util_parse_env) \
     X(util_promisify, "promisify", util_install_export, 1, util_promisify) \
-    X(util_style_text, "styleText", util_install_export, 2, util_style_text) \
+    X(util_style_text, "styleText", util_install_export, 3, util_style_text) \
     X(util_to_usv_string, "toUSVString", util_install_export, 1, util_to_usv_string)
 MAL_DEFINE_NODE_EXPORTS(util, UTIL_FUNCTION_EXPORTS)
 
@@ -2787,7 +2789,8 @@ void mal_host_install_node_util(
             mal_gc_unroot(&prototype_root);
         }
 		mal_intrinsic_define_data(vm, mal_value_to_object(values[types_index]),
-			(const byte *) export->name, values[namespace_index], UTIL_VISIBLE);
+			(const byte *) export->name, values[namespace_index],
+			export->fixed ? MAL_PROPERTY_ENUMERABLE : UTIL_VISIBLE);
 	}
 	values[namespace_index] = mal_value_from_object(mal_intrinsic_new_object(vm));
     MalObject *namespace = mal_value_to_object(values[namespace_index]);

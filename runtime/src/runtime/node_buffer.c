@@ -2970,8 +2970,7 @@ void mal_host_install_node_buffer(
         "MAX_STRING_LENGTH", mal_value_from_f64((f64) MAL_STRING_MAX_CODE_UNITS),
         MAL_PROPERTY_ENUMERABLE);
     mal_intrinsic_define_data(vm, module_default, "constants", roots[1],
-        MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE |
-            MAL_PROPERTY_CONFIGURABLE);
+        MAL_PROPERTY_ENUMERABLE);
     mal_intrinsic_define_data(vm, module_default, "kMaxLength",
         mal_value_from_i32(MAL_BUFFER_MAX_LENGTH), MAL_BUFFER_VISIBLE);
     mal_intrinsic_define_data(vm, module_default, "kStringMaxLength",

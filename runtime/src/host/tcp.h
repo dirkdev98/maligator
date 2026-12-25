@@ -38,6 +38,8 @@ typedef struct MalTcpTerminal {
     int error;
     /* The connect or handshake deadline set on the connection ended it. */
     bool deadline_expired;
+    /* A write to the connected socket failed, rather than a read. */
+    bool write_failed;
     /* OpenSSL's reason text for an EPROTO TLS failure with a known cause, else empty. */
     char tls_failure[48];
 } MalTcpTerminal;
@@ -61,6 +63,10 @@ void mal_tcp_set_connect_deadline(MalHost *host, MalHostHandle operation, u32 ti
  * from now. The deadline is absolute, so a peer trickling handshake bytes cannot extend it,
  * and it keeps no event loop alive on its own. */
 void mal_tcp_set_handshake_deadline(MalHost *host, MalHostHandle operation, u32 timeout_ms);
+/* False once the operation ended, also while its terminal is still queued. */
+bool mal_tcp_is_open(MalHost *host, MalHostHandle operation);
+/* The connection's descriptor, still owned by it, or -1. */
+int mal_tcp_descriptor(MalHost *host, MalHostHandle operation);
 /* Protocols with bounded whole-frame writes can select their own queue budget. */
 void mal_tcp_set_write_limit(MalHost *host, MalHostHandle operation, usize limit);
 /* Takes ownership on success. With a flushed output, a synchronous write leaves

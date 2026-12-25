@@ -1467,11 +1467,11 @@ static MalValue perf_create_histogram(MalVm *vm, MalValue receiver, const MalVal
     return node_histogram_new(vm, 0, true);
 }
 
-static MalValue perf_class(MalVm *vm, MalObject *module, const char *name, MalValue prototype,
+static MalValue perf_class(MalVm *vm, MalObject *module, const char *name, i32 length, MalValue prototype,
     MalNativeFunctionCallback construct) {
     MalNativeFunctionObject *constructor = mal_native_function_object_new_arity(&vm->heap,
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-        mal_intrinsic_ascii(vm, (const byte *) name), 0, construct);
+        mal_intrinsic_ascii(vm, (const byte *) name), length, construct);
     mal_native_function_object_set_constructor(constructor);
     MalValue value = mal_value_from_native_function_object(constructor);
     MalRootSpan root;
@@ -1632,13 +1632,13 @@ void mal_host_install_node_perf_hooks(
     perf_state[PERF_ENTRY_PROTO] = perf_prototype(vm, object_prototype);
     perf_entry_accessors(vm, perf_state[PERF_ENTRY_PROTO], ENTRY_NAME, ENTRY_DETAIL);
     perf_method(vm, perf_state[PERF_ENTRY_PROTO], "toJSON", 0, perf_entry_to_json);
-    perf_class(vm, module, "PerformanceEntry", perf_state[PERF_ENTRY_PROTO], perf_illegal_constructor);
+    perf_class(vm, module, "PerformanceEntry", 0, perf_state[PERF_ENTRY_PROTO], perf_illegal_constructor);
     perf_state[PERF_MARK_PROTO] = perf_prototype(vm, perf_state[PERF_ENTRY_PROTO]);
-    perf_class(vm, module, "PerformanceMark", perf_state[PERF_MARK_PROTO], perf_illegal_constructor);
+    perf_class(vm, module, "PerformanceMark", 1, perf_state[PERF_MARK_PROTO], perf_illegal_constructor);
     perf_state[PERF_MEASURE_PROTO] = perf_prototype(vm, perf_state[PERF_ENTRY_PROTO]);
-    perf_class(vm, module, "PerformanceMeasure", perf_state[PERF_MEASURE_PROTO], perf_illegal_constructor);
+    perf_class(vm, module, "PerformanceMeasure", 0, perf_state[PERF_MEASURE_PROTO], perf_illegal_constructor);
     perf_state[PERF_RESOURCE_PROTO] = perf_prototype(vm, perf_state[PERF_ENTRY_PROTO]);
-    perf_class(vm, module, "PerformanceResourceTiming", perf_state[PERF_RESOURCE_PROTO], perf_illegal_constructor);
+    perf_class(vm, module, "PerformanceResourceTiming", 0, perf_state[PERF_RESOURCE_PROTO], perf_illegal_constructor);
     perf_install_resource_accessors(vm);
     perf_enumerable_method(vm, perf_state[PERF_RESOURCE_PROTO], "toJSON", 0, perf_resource_to_json);
 
@@ -1646,13 +1646,13 @@ void mal_host_install_node_perf_hooks(
     perf_method(vm, perf_state[PERF_LIST_PROTO], "getEntries", 0, perf_get_entries);
     perf_method(vm, perf_state[PERF_LIST_PROTO], "getEntriesByName", 1, perf_get_entries_by_name);
     perf_method(vm, perf_state[PERF_LIST_PROTO], "getEntriesByType", 1, perf_get_entries_by_type);
-    perf_class(vm, module, "PerformanceObserverEntryList", perf_state[PERF_LIST_PROTO], perf_illegal_constructor);
+    perf_class(vm, module, "PerformanceObserverEntryList", 0, perf_state[PERF_LIST_PROTO], perf_illegal_constructor);
 
     perf_state[PERF_OBSERVER_PROTO] = perf_prototype(vm, object_prototype);
     perf_method(vm, perf_state[PERF_OBSERVER_PROTO], "observe", 1, perf_observer_observe);
     perf_method(vm, perf_state[PERF_OBSERVER_PROTO], "disconnect", 0, perf_observer_disconnect);
     perf_method(vm, perf_state[PERF_OBSERVER_PROTO], "takeRecords", 0, perf_observer_take_records);
-    roots[1] = perf_class(vm, module, "PerformanceObserver", perf_state[PERF_OBSERVER_PROTO], perf_observer_constructor);
+    roots[1] = perf_class(vm, module, "PerformanceObserver", 1, perf_state[PERF_OBSERVER_PROTO], perf_observer_constructor);
     {
         static const char *const supported[] = {"dns", "function", "gc", "http", "http2", "mark", "measure", "net", "quic", "resource"};
         MalValue names[countof(supported)];
@@ -1667,7 +1667,7 @@ void mal_host_install_node_perf_hooks(
     }
 
     perf_histogram_prototype = perf_prototype(vm, object_prototype);
-    perf_class(vm, nullptr, "RecordableHistogram", perf_histogram_prototype, perf_illegal_constructor);
+    perf_class(vm, nullptr, "RecordableHistogram", 0, perf_histogram_prototype, perf_illegal_constructor);
 
     // One performance object: the web platform's global when present, else a new one published as the global.
     MalValue global = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
@@ -1706,13 +1706,13 @@ void mal_host_install_node_perf_hooks(
     perf_state[PERF_PERFORMANCE] = roots[2];
     MalValue performance_prototype = perf_prototype(vm,
         mal_value_from_object(mal_object_get_prototype(mal_value_to_object(roots[2]))));
-    perf_class(vm, module, "Performance", performance_prototype, perf_illegal_constructor);
+    perf_class(vm, module, "Performance", 0, performance_prototype, perf_illegal_constructor);
     mal_object_set_prototype(mal_value_to_object(roots[2]), mal_value_to_object(performance_prototype));
     static const struct { const char *name; i32 length; MalNativeFunctionCallback callback; } methods[] = {
         {"mark", 1, perf_mark}, {"measure", 1, perf_measure}, {"getEntries", 0, perf_get_entries},
         {"getEntriesByName", 1, perf_get_entries_by_name}, {"getEntriesByType", 1, perf_get_entries_by_type},
         {"clearMarks", 0, perf_clear_marks}, {"clearMeasures", 0, perf_clear_measures},
-        {"eventLoopUtilization", 0, perf_event_loop_utilization}, {"timerify", 1, perf_timerify},
+        {"eventLoopUtilization", 2, perf_event_loop_utilization}, {"timerify", 1, perf_timerify},
         {"toJSON", 0, perf_to_json},
     };
     for (usize i = 0; i < countof(methods); i++) {
@@ -1757,11 +1757,11 @@ void mal_host_install_node_perf_hooks(
     mal_intrinsic_define_data(vm, module, (const byte *) "performance", roots[2], PERF_HOOKS_VISIBLE);
 
     static const struct { const char *name; i32 length; MalNativeFunctionCallback callback; } functions[] = {
-        {"monitorEventLoopDelay", 1, node_monitor_event_loop_delay}, {"createHistogram", 1, perf_create_histogram},
-        {"eventLoopUtilization", 0, perf_event_loop_utilization}, {"timerify", 1, perf_timerify},
+        {"monitorEventLoopDelay", 0, node_monitor_event_loop_delay}, {"createHistogram", 0, perf_create_histogram},
+        {"eventLoopUtilization", 2, perf_event_loop_utilization}, {"timerify", 1, perf_timerify},
     };
     for (usize i = 0; i < countof(functions); i++) {
-        mal_intrinsic_define_method_n(vm, module, (const byte *) functions[i].name, functions[i].length, functions[i].callback);
+        mal_intrinsic_define_visible_method_n(vm, module, (const byte *) functions[i].name, functions[i].length, functions[i].callback);
     }
     roots[1] = mal_value_from_object(mal_intrinsic_new_object(vm));
     static const struct { const char *name; i32 value; } constants[] = {
@@ -1777,7 +1777,7 @@ void mal_host_install_node_perf_hooks(
         mal_intrinsic_define_data(vm, mal_value_to_object(roots[1]), (const byte *) constants[i].name,
             mal_value_from_i32(constants[i].value), MAL_PROPERTY_ENUMERABLE);
     }
-    mal_intrinsic_define_data(vm, module, (const byte *) "constants", roots[1], PERF_HOOKS_VISIBLE);
+    mal_intrinsic_define_data(vm, module, (const byte *) "constants", roots[1], MAL_PROPERTY_ENUMERABLE);
     vm->intrinsics[MAL_INTRINSIC_NODE_PERF_HOOKS_MODULE] = roots[0];
     vm->mark_resource_timing = perf_mark_fetch;
     node_perf_hooks_define_globals(vm, roots[0]);

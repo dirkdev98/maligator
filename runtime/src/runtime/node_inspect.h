@@ -22,6 +22,10 @@ typedef struct MalNodeInspectOptions {
 bool mal_node_util_inspect_into(
     MalVm *vm, MalTextBuffer *out, MalValue value, const MalNodeInspectOptions *options);
 
+/** ERR_INVALID_ARG_VALUE: "The argument 'name' <reason>. Received ...", the inspected value cut
+ * to 128 characters. */
+void mal_node_throw_invalid_arg_value(MalVm *vm, const char *name, MalValue value, const char *reason);
+
 /** Append util.formatWithOptions(options, ...args); `colors` forces colored inspection. */
 bool mal_node_util_format_into(
     MalVm *vm, MalTextBuffer *out, MalValue options, bool colors, const MalValue *args, i32 argc);

@@ -20,7 +20,7 @@ The application prints `6`, then `3` and `7`, then `true` for the cancellation c
 
 [createWorkerUrl](/api/workers#createWorkerUrl) takes a static specifier and `import.meta.url`. The compiler bundles the worker graph into the application image. A worker loads a file from the disk only with [`engine.eval: true`](/guides/build-configuration#load-modules-at-run-time). The erased generic describes the module you expect; it is not runtime type validation.
 
-For a `Worker` from `node:worker_threads`, the build finds the file from the way the program names it: `new URL("./worker.js", import.meta.url)`, `path.join(__dirname, "worker.js")`, `path.resolve("worker.js")`, `import.meta.dirname`, `require.resolve("./worker.js")`, or the module's own file through `__filename`. A plain `"./worker.js"` counts from the project directory, and needs the program to start there, as in Node.js. With eval disabled, starting a worker for a file the build did not include throws. Use `engine.eval: true` to load a worker whose filename comes from the environment.
+For a `Worker` from `node:worker_threads`, the build finds the file from the way the program names it: `new URL("./worker.js", import.meta.url)`, `path.join(__dirname, "worker.js")`, `path.resolve("worker.js")`, `import.meta.dirname`, `require.resolve("./worker.js")`, or the module's own file through `__filename`. A plain `"./worker.js"` counts from the project directory, and needs the program to start there, as in Node.js. With eval disabled, a worker for a file the build did not include reports that through its `error` event. Use `engine.eval: true` to load a worker whose filename comes from the environment.
 
 ## Submit arguments and receive results
 

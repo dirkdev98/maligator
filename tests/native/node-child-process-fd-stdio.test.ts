@@ -31,6 +31,9 @@ it.each([
 	["shares the output position when both child streams use one descriptor", "shared"],
 	["coerces numeric descriptors as Node does", "fractional"],
 	["reports a closed descriptor before allocating internal pipes", "closed"],
+	["connects descriptors past the standard streams as spawn() was asked", "extra"],
+	["gives a child the stream of another child, a file and a socket", "streams"],
+	["refuses entries that name no descriptor", "refused"],
 	["crosses standard output descriptors for synchronous children", "crossed-sync"],
 	["crosses standard output descriptors for asynchronous children", "crossed-async"],
 ])("%s", (_name, mode) => {

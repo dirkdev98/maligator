@@ -916,7 +916,7 @@ static_assert(countof(console_global_methods) == countof(console_instance_method
 
 static void console_define_methods(MalVm *vm, MalObject *target, const ConsoleMethod *methods) {
     for (usize i = 0; i < countof(console_global_methods); i++) {
-        mal_intrinsic_define_method_n(vm, target, (const byte *) methods[i].name, 0, methods[i].callback);
+        mal_intrinsic_define_visible_method_n(vm, target, (const byte *) methods[i].name, 0, methods[i].callback);
     }
 }
 

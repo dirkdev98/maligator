@@ -45,6 +45,7 @@
 #endif
 #include "runtime/node_module.h"
 #include "runtime/node_module_api.h"
+#include "host/standard_stream.h"
 #include "typed_array_object.h"
 #include "utf8.h"
 #include "value_ops.h"
@@ -1020,6 +1021,7 @@ static MalValue mal_poc_test262_start(
 #endif
 
 MalPocIsolate *mal_poc_isolate_new(int argc, char **argv) {
+    mal_standard_streams_protect();
     mal_poc_prepare_image();
     MalPocIsolate *isolate = calloc(1, sizeof *isolate);
     if (isolate == nullptr) abort();

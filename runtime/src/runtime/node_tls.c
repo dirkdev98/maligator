@@ -1690,8 +1690,8 @@ static MalValue node_tls_create_server(
 }
 
 static MalValue node_tls_class(
-    MalVm *vm, MalObject *module, const char *name, MalNativeFunctionCallback callback,
-    MalValue parent, const char *factory_name, MalNativeFunctionCallback factory,
+    MalVm *vm, MalObject *module, const char *name, i32 length, MalNativeFunctionCallback callback,
+    MalValue parent, const char *factory_name, i32 factory_length, MalNativeFunctionCallback factory,
     const MalValue *slots, u32 slot_count) {
     MalValue parent_prototype = mal_value_new_undefined();
     MalValue parent_constructor = mal_value_new_undefined();
@@ -1708,7 +1708,7 @@ static MalValue node_tls_class(
     mal_gc_root(&root, roots, countof(roots));
     MalNativeFunctionObject *constructor = mal_native_function_object_new_with_slots_arity(&vm->heap,
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-        mal_intrinsic_ascii(vm, (const byte *) name), 1, callback, slots, slot_count);
+        mal_intrinsic_ascii(vm, (const byte *) name), length, callback, slots, slot_count);
     mal_native_function_object_set_constructor(constructor);
     roots[2] = mal_value_from_native_function_object(constructor);
     if (mal_value_is_object(roots[1])) mal_object_set_prototype((MalObject *) constructor, mal_value_to_object(roots[1]));
@@ -1719,7 +1719,7 @@ static MalValue node_tls_class(
     if (factory != nullptr) {
         roots[3] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
             &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_intrinsic_ascii(vm, (const byte *) factory_name), 2, factory, &roots[2], 1));
+            mal_intrinsic_ascii(vm, (const byte *) factory_name), factory_length, factory, &roots[2], 1));
         mal_intrinsic_define_data(vm, module, (const byte *) factory_name, roots[3], TLS_VISIBLE);
     }
     MalValue result = roots[2];
@@ -1784,8 +1784,8 @@ static void node_tls_install_server(
         &socket_prototype, 1));
     MalRootSpan root;
     mal_gc_root(&root, &listener, 1);
-    MalValue server = node_tls_class(vm, module, "Server", node_tls_server_constructor,
-        mal_node_net_server_prototype(), "createServer", node_tls_create_server, &listener, 1);
+    MalValue server = node_tls_class(vm, module, "Server", 2, node_tls_server_constructor,
+        mal_node_net_server_prototype(), "createServer", 2, node_tls_create_server, &listener, 1);
     mal_gc_unroot(&root);
     if (mal_value_is_object(server)) {
         MalValue prototype = mal_vm_function_prototype(vm, server);
@@ -1796,8 +1796,8 @@ static void node_tls_install_server(
                 mal_node_tls_server_add_context);
         }
     }
-    (void) node_tls_class(vm, module, "SecureContext", node_tls_secure_context_constructor,
-        mal_value_new_undefined(), "createSecureContext", node_tls_create_secure_context, nullptr, 0);
+    (void) node_tls_class(vm, module, "SecureContext", 4, node_tls_secure_context_constructor,
+        mal_value_new_undefined(), "createSecureContext", 1, node_tls_create_secure_context, nullptr, 0);
 }
 
 // Rustls here is built without certificate compression, so no algorithm is negotiable.
@@ -1808,11 +1808,11 @@ static MalValue node_tls_get_certificate_compression_algorithms(
 }
 
 static void node_tls_install_extras(MalVm *vm, MalObject *module) {
-    mal_intrinsic_define_method_n(vm, module, (const byte *) "getCertificateCompressionAlgorithms", 0,
+    mal_intrinsic_define_visible_method_n(vm, module, (const byte *) "getCertificateCompressionAlgorithms", 0,
         node_tls_get_certificate_compression_algorithms);
-    mal_intrinsic_define_method_n(vm, module, (const byte *) "getCiphers", 0, node_tls_get_ciphers);
-    mal_intrinsic_define_method_n(vm, module, (const byte *) "getCACertificates", 1, node_tls_get_ca_certificates);
-    mal_intrinsic_define_method_n(vm, module, (const byte *) "checkServerIdentity", 2, node_tls_check_server_identity);
+    mal_intrinsic_define_visible_method_n(vm, module, (const byte *) "getCiphers", 0, node_tls_get_ciphers);
+    mal_intrinsic_define_visible_method_n(vm, module, (const byte *) "getCACertificates", 0, node_tls_get_ca_certificates);
+    mal_intrinsic_define_visible_method_n(vm, module, (const byte *) "checkServerIdentity", 2, node_tls_check_server_identity);
     for (usize i = 0; i < countof(node_tls_defaults); i++) {
         mal_intrinsic_define_data(vm, module, (const byte *) node_tls_defaults[i].name,
             mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) node_tls_defaults[i].value)), TLS_VISIBLE);
@@ -1826,7 +1826,7 @@ static void node_tls_install_extras(MalVm *vm, MalObject *module) {
     MalRootSpan root;
     mal_gc_root(&root, &getter, 1);
     MalPropertyDesc desc = mal_intrinsic_accessor_desc(getter, mal_value_new_undefined(),
-        MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+        MAL_PROPERTY_ENUMERABLE);
     mal_object_define_own(module, mal_intrinsic_string_key(vm, (const byte *) "rootCertificates"), &desc);
     mal_gc_unroot(&root);
 }
@@ -1863,13 +1863,13 @@ void mal_host_install_node_tls(
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalValue module = roots[0];
-    roots[1] = node_tls_class(vm, mal_value_to_object(module), "TLSSocket", node_tls_socket_constructor,
-        vm->intrinsics[MAL_INTRINSIC_NODE_NET_SOCKET_PROTOTYPE], nullptr, nullptr, nullptr, 0);
+    roots[1] = node_tls_class(vm, mal_value_to_object(module), "TLSSocket", 2, node_tls_socket_constructor,
+        vm->intrinsics[MAL_INTRINSIC_NODE_NET_SOCKET_PROTOTYPE], nullptr, 0, nullptr, nullptr, 0);
     roots[1] = mal_vm_function_prototype(vm, roots[1]);
     mal_node_net_tls_methods(vm, mal_value_to_object(roots[1]));
     roots[2] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-        mal_intrinsic_ascii(vm, (const byte *) "connect"), 1, node_tls_connect, &roots[1], 1));
+        mal_intrinsic_ascii(vm, (const byte *) "connect"), 0, node_tls_connect, &roots[1], 1));
     mal_intrinsic_define_data(
         vm, mal_value_to_object(module), (const byte *) "connect", roots[2],
         TLS_VISIBLE);
