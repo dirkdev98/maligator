@@ -45,7 +45,6 @@
 #include "node_events.h"
 #include "node_buffer.h"
 #include "node_module.h"
-#include "text_buffer.h"
 #include "node_tty.h"
 #include "workers.h"
 #include "object.h"
@@ -54,6 +53,7 @@
 #include "property_iter.h"
 #include "property_store.h"
 #include "table.h"
+#include "text_buffer.h"
 #include "utf8.h"
 #include "value.h"
 #include "value_ops.h"
@@ -586,14 +586,40 @@ static int mal_process_signal_number(const MalString *signal) {
     return number;
 }
 
-static void mal_process_throw_unknown_signal(MalVm *vm, MalValue signal) {
+/* Node compares `value` with `value | 0` loosely, so "42" is a pid as well. */
+static bool mal_process_kill_pid(MalVm *vm, MalValue value, i32 *pid) {
+    if (!mal_value_is_nil(value) && !mal_value_is_object(value) && !mal_value_is_symbol(value)) {
+        f64 number;
+        if (!mal_vm_to_number(vm, value, &number)) return false;
+        *pid = mal_ops_number_to_i32(number);
+        if ((f64) *pid == number) return true;
+    }
+    mal_node_throw_invalid_arg_type(vm, "pid", "of type number", value);
+    return false;
+}
+
+/* An integer goes to the system as it is, which rejects one that isn't a signal; every
+ * other value is a name, SIGTERM when it is falsy. */
+static bool mal_process_kill_signal(MalVm *vm, MalValue value, i32 *number) {
+    if (mal_ops_is_number(value)) {
+        *number = mal_ops_number_value_to_i32(value);
+        if ((f64) *number == mal_ops_number_as_f64(value)) return true;
+    }
+    if (!mal_value_is_truthy(value)) {
+        *number = SIGTERM;
+        return true;
+    }
     MalString *name;
-    if (!mal_vm_to_string(vm, signal, &name)) return;
-    MalTextBuffer text = {0};
-    mal_text_buffer_append_ascii(&text, "Unknown signal: ");
-    mal_text_buffer_append_string(&text, name);
+    if (!mal_vm_to_string(vm, value, &name)) return false;
+    *number = mal_process_signal_number(name);
+    if (*number != 0) return true;
+    MalTextBuffer message = {.heap = &vm->heap};
+    mal_text_buffer_append_ascii(&message, "Unknown signal: ");
+    mal_text_buffer_append_string(&message, name);
     mal_node_throw_code_string(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-        mal_text_buffer_finish(&vm->heap, &text), "ERR_UNKNOWN_SIGNAL");
+        mal_text_buffer_finish(&vm->heap, &message), "ERR_UNKNOWN_SIGNAL");
+    mal_text_buffer_dispose(&message);
+    return false;
 }
 
 static MalValue mal_process_kill(
@@ -601,32 +627,16 @@ static MalValue mal_process_kill(
     (void) self;
     (void) nt;
     (void) callee;
-    if (argc < 1 || !mal_ops_is_number(args[0])) {
-        mal_node_throw_invalid_arg_type(
-            vm, "pid", "of type number", argc < 1 ? mal_value_new_undefined() : args[0]);
-        return mal_value_new_undefined();
+    MalValue undefined = mal_value_new_undefined();
+    i32 pid, signal;
+    if (!mal_process_kill_pid(vm, argc > 0 ? args[0] : undefined, &pid)
+        || !mal_process_kill_signal(vm, argc > 1 ? args[1] : undefined, &signal)) {
+        return undefined;
     }
-    f64 pid_number = mal_ops_number_as_f64(args[0]);
-    if (!isfinite(pid_number) || trunc(pid_number) != pid_number
-        || pid_number < INT_MIN || pid_number > INT_MAX) {
-        mal_node_throw_invalid_arg_type(vm, "pid", "of type number", args[0]);
-        return mal_value_new_undefined();
-    }
-    int signal_number = SIGTERM;
-    f64 number = argc >= 2 && mal_ops_is_number(args[1]) ? mal_ops_number_as_f64(args[1]) : NAN;
-    if (trunc(number) == number && fabs(number) <= INT_MAX) {
-        signal_number = (int) number;
-    } else if (argc >= 2 && mal_value_is_truthy(args[1])) {
-        signal_number = mal_value_is_string(args[1]) ? mal_process_signal_number(mal_value_to_string(args[1])) : 0;
-        if (signal_number == 0) {
-            mal_process_throw_unknown_signal(vm, args[1]);
-            return mal_value_new_undefined();
-        }
-    }
-    if (kill((pid_t) pid_number, signal_number) != 0) {
+    if (kill((pid_t) pid, signal) != 0) {
         MalValue error = mal_node_socket_error(vm, errno, "kill", nullptr, 0);
         vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_THROW, .value = error};
-        return mal_value_new_undefined();
+        return undefined;
     }
     return mal_value_new_boolean(true);
 }
@@ -879,9 +889,9 @@ static MalValue mal_process_object(MalVm *vm) {
 
 /* Call the JS-visible `emit`, so a subclassed or patched emit still sees the
  * host-originated events. */
-static void mal_process_emit(MalVm *vm, const char *event, MalValue argument) {
+static void mal_process_emit_with(MalVm *vm, const char *event, MalValue argument, MalValue extra, i32 argc) {
     MalValue roots[] = {mal_process_object(vm), mal_value_new_undefined(),
-                        mal_value_new_undefined(), argument};
+                        mal_value_new_undefined(), argument, extra};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     if (mal_value_is_object(roots[0])) {
@@ -889,35 +899,39 @@ static void mal_process_emit(MalVm *vm, const char *event, MalValue argument) {
         if (mal_vm_get_property(
                 vm, roots[0], mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_EMIT), &roots[1])
             && mal_value_is_callable(roots[1])) {
-            mal_vm_call_value(vm, roots[1], roots[0], roots + 2, 2);
+            mal_vm_call_value(vm, roots[1], roots[0], roots + 2, 1 + argc);
         }
     }
     mal_gc_unroot(&root);
 }
 
-static void mal_process_sync_signal(MalVm *vm, MalHostSignal signal) {
-    if (mal_workers_is_worker()) return;
-    MalHost *host = mal_host(vm);
-    if (host == nullptr) {
-        return;
-    }
-    u32 listeners = mal_node_events_listener_count(
-        vm, mal_process_object(vm), mal_host_signal_name(signal));
-    if (listeners > 0) {
-        (void) mal_host_signal_listen(&host->reactor, signal);
-    } else {
-        mal_host_signal_unlisten(&host->reactor, signal);
-    }
+static void mal_process_emit(MalVm *vm, const char *event, MalValue argument) {
+    mal_process_emit_with(vm, event, argument, mal_value_new_undefined(), 1);
 }
 
-/* node:events change hook: re-derive both dispositions from the current listener
+/* node:events change hook: re-derive every disposition from the current listener
  * counts. Re-deriving rather than tracking transitions is what makes
  * removeAllListeners() — which clears every event at once — come out right. */
 static void mal_process_listeners_changed(MalVm *vm, MalValue receiver, void *owner) {
     (void) owner;
     mal_ipc_process_listeners_changed(vm, receiver);
-    for (int i = 0; i < MAL_HOST_SIGNAL_COUNT; i++) {
-        mal_process_sync_signal(vm, (MalHostSignal) i);
+    MalHost *host = mal_host(vm);
+    if (host == nullptr || mal_workers_is_worker()) return;
+    // Listeners of either name keep a signal that has two.
+    u32 listened = 0;
+    const char *name;
+    for (i32 i = 0; (name = mal_host_signal_constant_name(i)) != nullptr; i++) {
+        if (mal_node_events_listener_count(vm, mal_process_object(vm), name) > 0) {
+            listened |= 1u << mal_host_signal_constant_number(i);
+        }
+    }
+    for (i32 i = 0; mal_host_signal_constant_name(i) != nullptr; i++) {
+        int number = mal_host_signal_constant_number(i);
+        if ((listened & 1u << number) != 0) {
+            (void) mal_host_signal_listen(&host->reactor, number);
+        } else {
+            mal_host_signal_unlisten(&host->reactor, number);
+        }
     }
 }
 
@@ -926,21 +940,17 @@ static void mal_process_listeners_changed(MalVm *vm, MalValue receiver, void *ow
 bool mal_process_deliver_pending_signal(MalVm *vm) {
     MalHost *host = mal_host(vm);
     if (host == nullptr || mal_workers_is_worker()) return false;
-    for (int i = 0; i < MAL_HOST_SIGNAL_COUNT; i++) {
-        MalHostSignal signal = (MalHostSignal) i;
-        if (!mal_host_signal_take(&host->reactor, signal)) {
-            continue;
-        }
-        const char *name = mal_host_signal_name(signal);
-        MalValue argument =
-            mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) name));
-        MalRootSpan root;
-        mal_gc_root(&root, &argument, 1);
-        mal_process_emit(vm, name, argument);
-        mal_gc_unroot(&root);
-        return true;
+    int number = mal_host_signal_take(&host->reactor);
+    if (number == 0) return false;
+    const char *name;
+    for (i32 i = 0; (name = mal_host_signal_constant_name(i)) != nullptr; i++) {
+        if (mal_host_signal_constant_number(i) != number
+            || mal_node_events_listener_count(vm, mal_process_object(vm), name) == 0) continue;
+        mal_process_emit_with(vm, name, mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) name)),
+            mal_value_from_i32(number), 2);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) break;
     }
-    return false;
+    return true;
 }
 
 static bool mal_process_emit_before_exit(MalVm *vm) {

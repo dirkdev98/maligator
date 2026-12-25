@@ -139,6 +139,10 @@ describe.each(["compiled", "interpreted"] as const)("%s DateTimeFormat", (backen
 			behavior: "formats the fields that a Temporal object has",
 		},
 		{
+			scenario: "temporal_hour_width",
+			behavior: "gives a Temporal value's hour the width of the locale beside a zone too",
+		},
+		{
 			scenario: "temporal_range",
 			behavior: "formats ranges of two values of the same type",
 		},

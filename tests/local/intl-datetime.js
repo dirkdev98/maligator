@@ -483,6 +483,16 @@ if (scenario === "styles") {
 } else if (scenario === "zone_links") {
 	for (const timeZone of ["gmt", "Etc/UTC", "asia/calcutta", "US/Eastern"])
 		rows.push(new Intl.DateTimeFormat("en", { timeZone }).resolvedOptions().timeZone);
+} else if (scenario === "temporal_hour_width") {
+	const zoned = Temporal.ZonedDateTime.from("2024-03-05T02:30:00[UTC]");
+	for (const locale of ["nl", "de", "pl", "en-GB", "it", "en-US", "es"])
+		for (const options of [undefined, { hour: "numeric", minute: "numeric" }])
+			rows.push([
+				locale,
+				zoned.toLocaleString(locale, options),
+				zoned.toPlainTime().toLocaleString(locale, options),
+			]);
+	rows.push(zoned.toInstant().toLocaleString("nl", { timeZoneName: "short" }));
 } else if (scenario === "temporal_range") {
 	const formatter = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC" });
 	const ends = {

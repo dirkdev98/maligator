@@ -9,6 +9,7 @@
 #include "builtin_intl.h"
 #include "builtin_temporal.h"
 #include "date_object.h"
+#include "ecma_whitespace.h"
 #include "gc.h"
 #include "heap_string.h"
 #include "mal_i18n.h"
@@ -386,10 +387,7 @@ typedef struct {
     usize i;
 } DateCursor;
 
-static bool date_cursor_eof(const DateCursor *c) {
-    return c->i >= c->len;
-}
-
+/** The unit at the cursor, or 0 at the end. A NUL ends the text too, as it does in V8. */
 static c16 date_cursor_peek(const DateCursor *c) {
     return c->i < c->len ? c->u[c->i] : 0;
 }
@@ -402,15 +400,16 @@ static bool date_cursor_eat(DateCursor *c, c16 ch) {
     return false;
 }
 
+static bool date_is_digit(c16 unit) {
+    return unit >= '0' && unit <= '9';
+}
+
 /** Read exactly `count` ASCII digits into *out. */
 static bool date_read_digits(DateCursor *c, i32 count, i32 *out) {
     i32 value = 0;
     for (i32 k = 0; k < count; k++) {
-        if (c->i >= c->len) {
-            return false;
-        }
-        c16 ch = c->u[c->i];
-        if (ch < '0' || ch > '9') {
+        c16 ch = date_cursor_peek(c);
+        if (!date_is_digit(ch)) {
             return false;
         }
         value = value * 10 + (ch - '0');
@@ -420,389 +419,512 @@ static bool date_read_digits(DateCursor *c, i32 count, i32 *out) {
     return true;
 }
 
-/** Parse the ISO 8601 Date Time String Format. Returns the time value, or NaN. */
-static f64 date_parse_iso(const c16 *u, usize len) {
+/** Read a fraction of a second of any length, dropping what is beyond milliseconds. */
+static bool date_read_fraction(DateCursor *c, i32 *ms) {
+    i32 digits = 0;
+    for (; date_is_digit(date_cursor_peek(c)); c->i++, digits++) {
+        if (digits < 3) *ms = *ms * 10 + (date_cursor_peek(c) - '0');
+    }
+    for (i32 missing = digits; missing < 3; missing++) *ms *= 10;
+    return digits > 0;
+}
+
+/**
+ * Parse the ISO 8601 Date Time String Format into *out, NaN for a string that has its
+ * date and `T` but no valid time. Returns false for any other string, which is the
+ * legacy parser's. Like V8 this takes a fraction of any length and an offset without a
+ * colon. PostgreSQL's output, with a space for the `T` and offsets of whole hours, is
+ * legacy as well, but common enough to read here, where it takes half the time.
+ */
+static bool date_parse_iso(const c16 *u, usize len, f64 *out) {
     DateCursor c = {u, len, 0};
 
     i32 year;
     i32 month = 1, date = 1, hour = 0, minute = 0, second = 0, ms = 0;
-    bool has_time = false;
-    bool has_tz = false;
     bool has_full_date = false;
-    bool postgres_style = false;
-    i64 tz_offset_ms = 0;
 
     // Year: a leading sign introduces the 6-digit expanded form (±YYYYYY).
-    bool expanded = false;
-    i32 year_sign = 1;
-    if (date_cursor_peek(&c) == '+') {
+    c16 first = date_cursor_peek(&c);
+    if (first == '+' || first == '-') {
         c.i++;
-        expanded = true;
-    } else if (date_cursor_peek(&c) == '-') {
-        c.i++;
-        expanded = true;
-        year_sign = -1;
-    }
-    if (expanded) {
-        i32 y6;
-        if (!date_read_digits(&c, 6, &y6)) {
-            return NAN;
-        }
-        year = year_sign * y6;
         // "-000000" denotes year 0 BCE, which the format forbids.
-        if (year_sign < 0 && y6 == 0) {
-            return NAN;
+        if (!date_read_digits(&c, 6, &year) || (first == '-' && year == 0)) {
+            return false;
         }
-    } else {
-        i32 y4;
-        if (!date_read_digits(&c, 4, &y4)) {
-            return NAN;
-        }
-        year = y4;
+        if (first == '-') year = -year;
+    } else if (!date_read_digits(&c, 4, &year)) {
+        return false;
     }
 
     // Optional -MM and -DD.
     if (date_cursor_eat(&c, '-')) {
-        if (!date_read_digits(&c, 2, &month)) {
-            return NAN;
+        if (!date_read_digits(&c, 2, &month) || month < 1 || month > 12) {
+            return false;
         }
         if (date_cursor_eat(&c, '-')) {
-            if (!date_read_digits(&c, 2, &date)) {
-                return NAN;
+            if (!date_read_digits(&c, 2, &date) || date < 1 || date > 31) {
+                return false;
             }
             has_full_date = true;
         }
     }
 
-    // Node also accepts PostgreSQL's ISO-like output, which uses a space before
-    // the time, variable fractional precision, and compact timezone offsets.
-    if (date_cursor_peek(&c) == 'T'
-        || (has_full_date && date_cursor_peek(&c) == ' ')) {
-        postgres_style = date_cursor_peek(&c) == ' ';
-        c.i++;
-        has_time = true;
-        if (!date_read_digits(&c, 2, &hour) || !date_cursor_eat(&c, ':') || !date_read_digits(&c, 2, &minute)) {
-            return NAN;
-        }
-        if (date_cursor_eat(&c, ':')) {
-            if (!date_read_digits(&c, 2, &second)) {
-                return NAN;
-            }
-            if (date_cursor_eat(&c, '.')) {
-                if (postgres_style) {
-                    i32 digits = 0;
-                    while (!date_cursor_eof(&c)
-                           && date_cursor_peek(&c) >= '0'
-                           && date_cursor_peek(&c) <= '9') {
-                        if (digits < 3) ms = ms * 10 + (date_cursor_peek(&c) - '0');
-                        digits++;
-                        c.i++;
-                    }
-                    if (digits == 0) return NAN;
-                    while (digits < 3) {
-                        ms *= 10;
-                        digits++;
-                    }
-                } else if (!date_read_digits(&c, 3, &ms)) {
-                    return NAN;
-                }
-            }
-        }
-        if (date_cursor_eat(&c, 'Z')) {
-            has_tz = true;
-        } else if (date_cursor_peek(&c) == '+' || date_cursor_peek(&c) == '-') {
-            i32 sign = date_cursor_peek(&c) == '-' ? -1 : 1;
-            c.i++;
-            i32 oh, om = 0;
-            if (!date_read_digits(&c, 2, &oh)) {
-                return NAN;
-            }
-            if (date_cursor_eat(&c, ':')) {
-                if (!date_read_digits(&c, 2, &om)) return NAN;
-            } else if (postgres_style && c.i + 2 <= c.len) {
-                if (!date_read_digits(&c, 2, &om)) return NAN;
-            } else if (!postgres_style) {
-                return NAN;
-            }
-            if (oh > 23 || om > 59) {
-                return NAN;
-            }
-            has_tz = true;
-            tz_offset_ms = (i64) sign *
-                ((i64) oh * 3600000 + (i64) om * 60000);
-        }
+    i64 day_ms = date_days_from_integral_civil(year, month, date) * 86400000;
+    c16 separator = date_cursor_peek(&c);
+    if (separator == 0) {
+        // A date without a time is in UTC; one with a time and no offset is local.
+        *out = (f64) day_ms;
+        return true;
     }
-
-    if (!date_cursor_eof(&c)) {
-        return NAN;
-    }
-
-    // Field range validation (per the grammar's stated ranges).
-    if (month < 1 || month > 12 || date < 1 || date > 31 || minute > 59 || second > 59) {
-        return NAN;
-    }
-    if (hour > 24 || (hour == 24 && (minute != 0 || second != 0 || ms != 0))) {
-        return NAN;
-    }
-
-    i64 day_number = date_days_from_integral_civil(year, month, date);
-    i64 time_within_day = (i64) hour * 3600000 +
-        (i64) minute * 60000 + (i64) second * 1000 + ms;
-    f64 t = (f64) (day_number * 86400000 + time_within_day);
-
-    if (has_tz) {
-        t -= (f64) tz_offset_ms;
-    } else if (has_time) {
-        // A date-time without a designator is local time; a date-only form is UTC.
-        t = date_utc_from_local(t);
-    }
-    return t;
-}
-
-// ---------------------------------------------------------------------------
-// Legacy (non-ISO) parsing. The spec leaves these forms implementation-defined
-// but requires Date.parse to round-trip Date.prototype.toString and
-// toUTCString. We accept those (and tolerant variants): month names, a day, a
-// year (optionally signed), an HH:mm[:ss[.sss]] time, and a GMT/UTC[±HHMM] (or
-// 'Z') zone, in any order; weekday names and a trailing "(...)" comment are
-// ignored.
-// ---------------------------------------------------------------------------
-
-static bool date_token_eq_ci(const c16 *tok, usize len, const char *ascii) {
-    return mal_ascii_units_equal_ci(tok, len, ascii);
-}
-
-/** 0-based month for a token whose first three letters name a month, else -1. */
-static i32 date_month_from_name(const c16 *tok, usize len) {
-    static const char *names[12] = {
-        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"
-    };
-    if (len < 3) {
-        return -1;
-    }
-    for (i32 i = 0; i < 12; i++) {
-        if (mal_ascii_units_equal_ci(tok, 3, names[i])) {
-            return i;
-        }
-    }
-    return -1;
-}
-
-static bool date_is_weekday_name(const c16 *tok, usize len) {
-    static const char *names[7] = {"sun", "mon", "tue", "wed", "thu", "fri", "sat"};
-    if (len < 3) {
+    // Without the `T` a small year is a month or stands for one in a later century.
+    bool postgres_style = has_full_date && year >= 100 && separator == ' '
+        && first != '+' && first != '-';
+    if (!postgres_style && separator != 'T' && separator != 't') {
         return false;
     }
-    for (i32 i = 0; i < 7; i++) {
-        if (mal_ascii_units_equal_ci(tok, 3, names[i])) {
+    c.i++;
+    // A letter makes it another word than `T`. From here on a mistake is one in the time.
+    if (!postgres_style && !date_is_digit(date_cursor_peek(&c))) {
+        return false;
+    }
+    *out = NAN;
+    bool failed = !postgres_style;
+
+    if (!date_read_digits(&c, 2, &hour) || !date_cursor_eat(&c, ':') || !date_read_digits(&c, 2, &minute)) {
+        return failed;
+    }
+    if (date_cursor_eat(&c, ':')) {
+        if (!date_read_digits(&c, 2, &second)
+            || (date_cursor_eat(&c, '.') && !date_read_fraction(&c, &ms))) {
+            return failed;
+        }
+    }
+    if (minute > 59 || second > 59 || hour > 24
+        || (hour == 24 && (minute != 0 || second != 0 || ms != 0))) {
+        return failed;
+    }
+
+    bool has_offset = false;
+    i64 offset_ms = 0;
+    c16 zone = date_cursor_peek(&c);
+    if (zone == 'Z' || zone == 'z') {
+        c.i++;
+        has_offset = true;
+    } else if (zone == '+' || zone == '-') {
+        c.i++;
+        i32 offset_hour, offset_minute = 0;
+        if (!date_read_digits(&c, 2, &offset_hour)) {
+            return failed;
+        }
+        bool whole_hours = postgres_style && date_cursor_peek(&c) == 0;
+        if (!whole_hours) {
+            (void) date_cursor_eat(&c, ':');
+            if (!date_read_digits(&c, 2, &offset_minute)) return failed;
+        }
+        if (offset_hour > 23 || offset_minute > 59) {
+            return failed;
+        }
+        has_offset = true;
+        offset_ms = ((i64) offset_hour * 60 + offset_minute) * (zone == '-' ? -60000 : 60000);
+    }
+    if (date_cursor_peek(&c) != 0) {
+        return failed;
+    }
+
+    i64 time = day_ms + (i64) hour * 3600000 + (i64) minute * 60000 + (i64) second * 1000 + ms;
+    *out = has_offset ? (f64) (time - offset_ms) : date_utc_from_local((f64) time);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Date.parse of other strings. The spec fixes only what toString and toUTCString write;
+// programs depend on what V8 takes, such as its own toLocaleString("en-US"), so this
+// is V8's grammar: numbers, words and signs that fill a day, a time and an offset.
+// ---------------------------------------------------------------------------
+
+typedef enum {
+    DATE_TOKEN_END,
+    DATE_TOKEN_NUMBER,
+    // One of : - + . ( )
+    DATE_TOKEN_SYMBOL,
+    DATE_TOKEN_SPACE,
+    DATE_TOKEN_MONTH,
+    DATE_TOKEN_MERIDIEM,
+    DATE_TOKEN_ZONE,
+    DATE_TOKEN_TIME_SEPARATOR,
+    // A word without a meaning; allowed before the first number only.
+    DATE_TOKEN_WORD,
+    // Punctuation and parenthesized text, which separate and mean nothing else.
+    DATE_TOKEN_IGNORED,
+} DateTokenKind;
+
+typedef struct {
+    DateTokenKind kind;
+    // The number, symbol, 1-based month, hours of a meridiem or offset of a zone.
+    i32 value;
+    // Units read, which tells "05" from "5" and "Z" from "UTC".
+    usize length;
+} DateToken;
+
+typedef struct {
+    const c16 *units;
+    usize length;
+    usize index;
+    DateToken token;
+} DateScanner;
+
+static const struct {
+    byte prefix[3];
+    u8 kind;
+    i8 value;
+} DATE_WORDS[] = {
+    {"jan", DATE_TOKEN_MONTH, 1}, {"feb", DATE_TOKEN_MONTH, 2}, {"mar", DATE_TOKEN_MONTH, 3},
+    {"apr", DATE_TOKEN_MONTH, 4}, {"may", DATE_TOKEN_MONTH, 5}, {"jun", DATE_TOKEN_MONTH, 6},
+    {"jul", DATE_TOKEN_MONTH, 7}, {"aug", DATE_TOKEN_MONTH, 8}, {"sep", DATE_TOKEN_MONTH, 9},
+    {"oct", DATE_TOKEN_MONTH, 10}, {"nov", DATE_TOKEN_MONTH, 11}, {"dec", DATE_TOKEN_MONTH, 12},
+    {"am", DATE_TOKEN_MERIDIEM, 0}, {"pm", DATE_TOKEN_MERIDIEM, 12},
+    {"ut", DATE_TOKEN_ZONE, 0}, {"utc", DATE_TOKEN_ZONE, 0},
+    {"z", DATE_TOKEN_ZONE, 0}, {"gmt", DATE_TOKEN_ZONE, 0},
+    {"cdt", DATE_TOKEN_ZONE, -5}, {"cst", DATE_TOKEN_ZONE, -6},
+    {"edt", DATE_TOKEN_ZONE, -4}, {"est", DATE_TOKEN_ZONE, -5},
+    {"mdt", DATE_TOKEN_ZONE, -6}, {"mst", DATE_TOKEN_ZONE, -7},
+    {"pdt", DATE_TOKEN_ZONE, -7}, {"pst", DATE_TOKEN_ZONE, -8},
+    {"t", DATE_TOKEN_TIME_SEPARATOR, 0},
+};
+
+/** The unit at the cursor. A NUL ends the text, as it does in V8. */
+static c16 date_scanner_unit(const DateScanner *scanner) {
+    return scanner->index < scanner->length ? scanner->units[scanner->index] : 0;
+}
+
+static bool date_is_word_unit(c16 unit) {
+    return unit >= 'A' && !mal_ecma_is_string_whitespace(unit);
+}
+
+static DateToken date_scan_number(DateScanner *scanner) {
+    usize start = scanner->index;
+    while (date_scanner_unit(scanner) == '0') scanner->index++;
+    // Nine digits fit an i32; what follows counts toward the length only.
+    i32 value = 0;
+    for (i32 significant = 0; date_is_digit(date_scanner_unit(scanner)); significant++) {
+        if (significant < 9) value = value * 10 + (date_scanner_unit(scanner) - '0');
+        scanner->index++;
+    }
+    return (DateToken) {DATE_TOKEN_NUMBER, value, scanner->index - start};
+}
+
+static DateToken date_scan_word(DateScanner *scanner) {
+    byte prefix[3] = {0, 0, 0};
+    usize start = scanner->index;
+    for (; date_is_word_unit(date_scanner_unit(scanner)); scanner->index++) {
+        c16 unit = date_scanner_unit(scanner);
+        usize at = scanner->index - start;
+        if (at < countof(prefix)) {
+            prefix[at] = unit > 0x7F ? 0x7F : (byte) (unit >= 'A' && unit <= 'Z' ? unit + 32 : unit);
+        }
+    }
+    usize length = scanner->index - start;
+    for (usize i = 0; i < countof(DATE_WORDS); i++) {
+        // Only a month may be longer than its abbreviation.
+        if (memcmp(prefix, DATE_WORDS[i].prefix, sizeof(prefix)) == 0
+            && (length <= sizeof(prefix) || DATE_WORDS[i].kind == DATE_TOKEN_MONTH)) {
+            return (DateToken) {(DateTokenKind) DATE_WORDS[i].kind, DATE_WORDS[i].value, length};
+        }
+    }
+    return (DateToken) {DATE_TOKEN_WORD, 0, length};
+}
+
+/** Move past the parenthesized text at the cursor, or to the end when it isn't closed. */
+static void date_skip_parentheses(DateScanner *scanner) {
+    i32 depth = 0;
+    do {
+        c16 unit = date_scanner_unit(scanner);
+        if (unit == 0) return;
+        if (unit == '(') depth++;
+        if (unit == ')') depth--;
+        scanner->index++;
+    } while (depth > 0);
+}
+
+static DateToken date_scan(DateScanner *scanner) {
+    c16 unit = date_scanner_unit(scanner);
+    if (unit == 0) return (DateToken) {DATE_TOKEN_END, 0, 0};
+    if (date_is_digit(unit)) return date_scan_number(scanner);
+    if (date_is_word_unit(unit)) return date_scan_word(scanner);
+    if (unit == '(') {
+        date_skip_parentheses(scanner);
+        return (DateToken) {DATE_TOKEN_IGNORED, 0, 0};
+    }
+    scanner->index++;
+    if (unit == ':' || unit == '-' || unit == '+' || unit == '.' || unit == ')') {
+        return (DateToken) {DATE_TOKEN_SYMBOL, unit, 1};
+    }
+    return (DateToken) {
+        mal_ecma_is_string_whitespace(unit) ? DATE_TOKEN_SPACE : DATE_TOKEN_IGNORED, 0, 1};
+}
+
+/** Take the current token and scan the next one. */
+static DateToken date_next(DateScanner *scanner) {
+    DateToken token = scanner->token;
+    scanner->token = date_scan(scanner);
+    return token;
+}
+
+static bool date_token_is_symbol(DateToken token, c16 symbol) {
+    return token.kind == DATE_TOKEN_SYMBOL && token.value == symbol;
+}
+
+static bool date_token_is_sign(DateToken token) {
+    return date_token_is_symbol(token, '+') || date_token_is_symbol(token, '-');
+}
+
+static bool date_token_is_z(DateToken token) {
+    return token.kind == DATE_TOKEN_ZONE && token.length == 1;
+}
+
+static bool date_skip_symbol(DateScanner *scanner, c16 symbol) {
+    if (!date_token_is_symbol(scanner->token, symbol)) return false;
+    (void) date_next(scanner);
+    return true;
+}
+
+/** Whether the current token is a number of exactly `digits` digits between two bounds. */
+static bool date_at_fixed_number(const DateScanner *scanner, usize digits, i32 low, i32 high) {
+    return scanner->token.kind == DATE_TOKEN_NUMBER && scanner->token.length == digits
+        && scanner->token.value >= low && scanner->token.value <= high;
+}
+
+/** The milliseconds of a fraction, dropping what is beyond them. */
+static i32 date_fraction_milliseconds(DateToken token) {
+    if (token.length == 1) return token.value * 100;
+    if (token.length == 2) return token.value * 10;
+    i32 value = token.value;
+    for (usize length = token.length < 9 ? token.length : 9; length > 3; length--) value /= 10;
+    return value;
+}
+
+typedef struct {
+    i32 day[3];
+    i32 day_count;
+    // 1-based; 0 without a month name.
+    i32 named_month;
+    // Hour, minute, second, millisecond.
+    i32 time[4];
+    i32 time_count;
+    // -1 without AM or PM.
+    i32 meridiem_hours;
+    // 0 without an offset.
+    i32 offset_sign;
+    // -1 until known.
+    i32 offset_hour;
+    i32 offset_minute;
+} DateParts;
+
+static bool date_add_day_part(DateParts *parts, i32 value) {
+    if (parts->day_count == countof(parts->day)) return false;
+    parts->day[parts->day_count++] = value;
+    return true;
+}
+
+static bool date_add_time_part(DateParts *parts, i32 value) {
+    if (parts->time_count == countof(parts->time)) return false;
+    parts->time[parts->time_count++] = value;
+    return true;
+}
+
+static void date_add_last_time_part(DateParts *parts, i32 value) {
+    (void) date_add_time_part(parts, value);
+    parts->time_count = countof(parts->time);
+}
+
+/** Whether `value` can be the minute, second or millisecond that comes next. */
+static bool date_time_expects(const DateParts *parts, i32 value) {
+    return value >= 0
+        && (((parts->time_count == 1 || parts->time_count == 2) && value < 60)
+            || (parts->time_count == 3 && value < 1000));
+}
+
+static void date_set_offset_hours(DateParts *parts, i32 hours) {
+    parts->offset_sign = hours < 0 ? -1 : 1;
+    parts->offset_hour = hours < 0 ? -hours : hours;
+    parts->offset_minute = 0;
+}
+
+/** Read the ISO date a string starts with, or as much of it as there is, and return
+ * the token that follows. */
+static DateToken date_parse_legacy_iso_prefix(DateScanner *scanner, DateParts *parts) {
+    if (date_token_is_sign(scanner->token)) {
+        DateToken sign = date_next(scanner);
+        if (scanner->token.kind != DATE_TOKEN_NUMBER || scanner->token.length != 6) return sign;
+        i32 year = date_next(scanner).value;
+        if (sign.value == '-' && year == 0) return sign;
+        (void) date_add_day_part(parts, sign.value == '-' ? -year : year);
+    } else if (date_at_fixed_number(scanner, 4, 0, 9999)) {
+        (void) date_add_day_part(parts, date_next(scanner).value);
+    } else {
+        return date_next(scanner);
+    }
+    if (date_skip_symbol(scanner, '-') && date_at_fixed_number(scanner, 2, 1, 12)) {
+        (void) date_add_day_part(parts, date_next(scanner).value);
+        if (date_skip_symbol(scanner, '-') && date_at_fixed_number(scanner, 2, 1, 31)) {
+            (void) date_add_day_part(parts, date_next(scanner).value);
+        }
+    }
+    return date_next(scanner);
+}
+
+static bool date_parse_legacy_number(DateScanner *scanner, DateParts *parts, i32 value) {
+    if (date_skip_symbol(scanner, ':')) {
+        if (date_skip_symbol(scanner, ':')) {
+            // "10::" is an hour with zero minutes.
+            if (parts->time_count != 0) return false;
+            (void) date_add_time_part(parts, value);
+            (void) date_add_time_part(parts, 0);
             return true;
         }
+        if (!date_add_time_part(parts, value)) return false;
+        (void) date_skip_symbol(scanner, '.');
+        return true;
     }
-    return false;
+    if (date_skip_symbol(scanner, '.') && date_time_expects(parts, value)) {
+        (void) date_add_time_part(parts, value);
+        if (scanner->token.kind != DATE_TOKEN_NUMBER) return false;
+        date_add_last_time_part(parts, date_fraction_milliseconds(date_next(scanner)));
+        return true;
+    }
+    if (parts->offset_hour >= 0 && parts->offset_minute < 0 && value < 60) {
+        parts->offset_minute = value;
+        return true;
+    }
+    if (date_time_expects(parts, value)) {
+        date_add_last_time_part(parts, value);
+        DateToken after = scanner->token;
+        return after.kind == DATE_TOKEN_END || after.kind == DATE_TOKEN_SPACE
+            || date_token_is_z(after) || date_token_is_sign(after);
+    }
+    if (!date_add_day_part(parts, value)) return false;
+    (void) date_skip_symbol(scanner, '-');
+    return true;
 }
 
-static f64 date_parse_legacy(const c16 *u, usize len) {
-    f64 year = NAN;
-    i32 month = -1, day = -1;
-    i32 hour = 0, minute = 0, second = 0, ms = 0;
-    bool has_time = false, has_tz = false;
-    f64 tz_offset_ms = 0.0;
-
-    usize i = 0;
-    while (i < len) {
-        c16 ch = u[i];
-        if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == ',') {
-            i++;
-            continue;
-        }
-        // A parenthesized comment (e.g. the time-zone name) is ignored.
-        if (ch == '(') {
-            i32 depth = 0;
-            while (i < len) {
-                if (u[i] == '(') {
-                    depth++;
-                } else if (u[i] == ')') {
-                    depth--;
-                    if (depth == 0) {
-                        i++;
-                        break;
-                    }
-                }
-                i++;
-            }
-            continue;
-        }
-        if (mal_ascii_is_alpha(ch)) {
-            usize start = i;
-            while (i < len && mal_ascii_is_alpha(u[i])) {
-                i++;
-            }
-            const c16 *tok = u + start;
-            usize tlen = i - start;
-            i32 mi = date_month_from_name(tok, tlen);
-            if (mi >= 0 && month < 0) {
-                month = mi;
-                continue;
-            }
-            if (date_token_eq_ci(tok, tlen, "gmt") || date_token_eq_ci(tok, tlen, "utc")
-                || date_token_eq_ci(tok, tlen, "ut") || date_token_eq_ci(tok, tlen, "z")) {
-                has_tz = true;
-                tz_offset_ms = 0.0;
-                continue;
-            }
-            if (date_is_weekday_name(tok, tlen)) {
-                continue;
-            }
-            return NAN;
-        }
-        // A sign introduces either a tz offset (after the date/time and zone are
-        // established) or a negative year.
-        if (ch == '+' || ch == '-') {
-            i32 sign = ch == '-' ? -1 : 1;
-            usize p = i + 1;
-            usize dstart = p;
-            while (p < len && u[p] >= '0' && u[p] <= '9') {
-                p++;
-            }
-            usize digits = p - dstart;
-            if (digits == 0) {
-                return NAN;
-            }
-            bool offset_context = has_tz || (!isnan(year) && month >= 0 && day >= 0);
-            if (offset_context) {
-                // ±HH:MM or ±HHMM or ±HH offset.
-                i32 oh = 0, om = 0;
-                if (digits >= 3) {
-                    // HHMM packed (read first len-2 as hours).
-                    i32 hv = 0;
-                    for (usize k = dstart; k < p - 2; k++) {
-                        hv = hv * 10 + (u[k] - '0');
-                    }
-                    oh = hv;
-                    om = (u[p - 2] - '0') * 10 + (u[p - 1] - '0');
-                } else {
-                    for (usize k = dstart; k < p; k++) {
-                        oh = oh * 10 + (u[k] - '0');
-                    }
-                    if (p < len && u[p] == ':') {
-                        p++;
-                        usize mstart = p;
-                        while (p < len && u[p] >= '0' && u[p] <= '9') {
-                            p++;
-                        }
-                        for (usize k = mstart; k < p; k++) {
-                            om = om * 10 + (u[k] - '0');
-                        }
-                    }
-                }
-                if (oh > 23 || om > 59) {
-                    return NAN;
-                }
-                has_tz = true;
-                tz_offset_ms = (f64) sign * ((f64) oh * MS_PER_HOUR + (f64) om * MS_PER_MINUTE);
-                i = p;
-                continue;
-            }
-            // Signed year.
-            if (!isnan(year)) {
-                return NAN;
-            }
-            i32 yv = 0;
-            for (usize k = dstart; k < p; k++) {
-                yv = yv * 10 + (u[k] - '0');
-            }
-            year = (f64) (sign * yv);
-            i = p;
-            continue;
-        }
-        if (ch >= '0' && ch <= '9') {
-            usize start = i;
-            while (i < len && u[i] >= '0' && u[i] <= '9') {
-                i++;
-            }
-            usize digits = i - start;
-            i32 value = 0;
-            for (usize k = start; k < i; k++) {
-                value = value * 10 + (u[k] - '0');
-            }
-            // A ':' marks this as the hour of an HH:mm[:ss[.sss]] time.
-            if (i < len && u[i] == ':') {
-                has_time = true;
-                hour = value;
-                i++;
-                if (i >= len || u[i] < '0' || u[i] > '9') {
-                    return NAN;
-                }
-                minute = 0;
-                while (i < len && u[i] >= '0' && u[i] <= '9') {
-                    minute = minute * 10 + (u[i] - '0');
-                    i++;
-                }
-                if (i < len && u[i] == ':') {
-                    i++;
-                    second = 0;
-                    while (i < len && u[i] >= '0' && u[i] <= '9') {
-                        second = second * 10 + (u[i] - '0');
-                        i++;
-                    }
-                    if (i < len && u[i] == '.') {
-                        i++;
-                        i32 frac = 0, fdigits = 0;
-                        while (i < len && u[i] >= '0' && u[i] <= '9') {
-                            if (fdigits < 3) {
-                                frac = frac * 10 + (u[i] - '0');
-                                fdigits++;
-                            }
-                            i++;
-                        }
-                        while (fdigits < 3) {
-                            frac *= 10;
-                            fdigits++;
-                        }
-                        ms = frac;
-                    }
-                }
-                continue;
-            }
-            // A 4+-digit run, or a value too large to be a day, is the year.
-            if (isnan(year) && (digits >= 4 || value > 31)) {
-                year = (f64) value;
-            } else if (day < 0) {
-                day = value;
-            } else if (isnan(year)) {
-                year = (f64) value;
-            } else {
-                return NAN;
-            }
-            continue;
-        }
-        return NAN;
-    }
-
-    if (isnan(year) || month < 0 || day < 0) {
-        return NAN;
-    }
-    if (month > 11 || day < 1 || day > 31 || minute > 59 || second > 59) {
-        return NAN;
-    }
-    if (hour > 24 || (hour == 24 && (minute != 0 || second != 0 || ms != 0))) {
-        return NAN;
-    }
-
-    f64 t = date_make_date(
-        date_make_day(year, (f64) month, (f64) day),
-        date_make_time((f64) hour, (f64) minute, (f64) second, (f64) ms)
-    );
-    if (has_tz) {
-        t = t - tz_offset_ms;
+static bool date_parse_legacy_offset(DateScanner *scanner, DateParts *parts, DateToken sign) {
+    parts->offset_sign = sign.value == '-' ? -1 : 1;
+    DateToken number = {0};
+    if (scanner->token.kind == DATE_TOKEN_NUMBER) number = date_next(scanner);
+    if (date_token_is_symbol(scanner->token, ':')) {
+        // The number after the colon fills in the minutes.
+        parts->offset_hour = number.value;
+        parts->offset_minute = -1;
+    } else if (number.length == 1 || number.length == 2) {
+        parts->offset_hour = number.value;
+        parts->offset_minute = 0;
+    } else if (number.length == 3 || number.length == 4) {
+        parts->offset_hour = number.value / 100;
+        parts->offset_minute = number.value % 100;
     } else {
-        t = date_utc_from_local(t);
+        return false;
     }
-    return t;
+    return true;
 }
 
-/** Parse a date string: ISO 8601 first, then the legacy toString/toUTCString
- * forms. Parsing neither runs JavaScript nor collects, so flat UTF-16 text can be
+static bool date_parse_legacy_parts(DateScanner *scanner, DateParts *parts) {
+    DateToken token = date_parse_legacy_iso_prefix(scanner, parts);
+    bool has_read_number = parts->day_count != 0;
+    for (; token.kind != DATE_TOKEN_END; token = date_next(scanner)) {
+        if (token.kind == DATE_TOKEN_NUMBER) {
+            has_read_number = true;
+            if (!date_parse_legacy_number(scanner, parts, token.value)) return false;
+        } else if (token.kind == DATE_TOKEN_MERIDIEM && parts->time_count != 0) {
+            parts->meridiem_hours = token.value;
+        } else if (token.kind == DATE_TOKEN_MONTH) {
+            parts->named_month = token.value;
+            (void) date_skip_symbol(scanner, '-');
+        } else if (token.kind == DATE_TOKEN_ZONE && has_read_number) {
+            date_set_offset_hours(parts, token.value);
+        } else if (token.kind == DATE_TOKEN_WORD || token.kind == DATE_TOKEN_MERIDIEM
+                   || token.kind == DATE_TOKEN_ZONE || token.kind == DATE_TOKEN_TIME_SEPARATOR) {
+            // A word before the first number is ignored, unless they touch.
+            if (has_read_number || scanner->token.kind == DATE_TOKEN_NUMBER) return false;
+        } else if (date_token_is_sign(token)
+                   && (parts->time_count != 0
+                       || (parts->offset_hour == 0 && parts->offset_minute == 0))) {
+            has_read_number = true;
+            if (!date_parse_legacy_offset(scanner, parts, token)) return false;
+        } else if ((date_token_is_sign(token) || date_token_is_symbol(token, ')'))
+                   && has_read_number) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool date_in_range(i32 value, i32 low, i32 high) {
+    return value >= low && value <= high;
+}
+
+/** The time value of what was read, or NaN when it isn't a date. */
+static f64 date_parts_time_value(DateParts *parts) {
+    if (parts->day_count == 0) return NAN;
+    // What wasn't read is 1, the year too: V8 puts "Mar 5" in 2001.
+    while (parts->day_count < 3) parts->day[parts->day_count++] = 1;
+    const i32 *day_parts = parts->day;
+    i32 year;
+    i32 month = parts->named_month;
+    i32 day;
+    if (month == 0) {
+        if (!date_in_range(day_parts[0], 1, 31)) {
+            year = day_parts[0];
+            month = day_parts[1];
+            day = day_parts[2];
+        } else {
+            month = day_parts[0];
+            day = day_parts[1];
+            year = day_parts[2];
+        }
+    } else if (!date_in_range(day_parts[0], 1, 31)) {
+        year = day_parts[0];
+        day = day_parts[1];
+    } else {
+        day = day_parts[0];
+        year = day_parts[1];
+    }
+    if (date_in_range(year, 0, 49)) year += 2000;
+    else if (date_in_range(year, 50, 99)) year += 1900;
+    // Years outside these bounds are outside the time range as well.
+    if (!date_in_range(year, -300000, 300000) || !date_in_range(month, 1, 12)
+        || !date_in_range(day, 1, 31)) {
+        return NAN;
+    }
+
+    i32 hour = parts->time[0], minute = parts->time[1];
+    i32 second = parts->time[2], millisecond = parts->time[3];
+    if (parts->meridiem_hours >= 0) {
+        if (!date_in_range(hour, 0, 12)) return NAN;
+        hour = hour % 12 + parts->meridiem_hours;
+    }
+    if ((!date_in_range(hour, 0, 23) || minute > 59 || second > 59 || millisecond > 999)
+        && (hour != 24 || minute != 0 || second != 0 || millisecond != 0)) {
+        return NAN;
+    }
+
+    i64 time = date_days_from_integral_civil(year, month, day) * 86400000
+        + (i64) hour * 3600000 + (i64) minute * 60000 + (i64) second * 1000 + millisecond;
+    if (parts->offset_sign == 0) return date_utc_from_local((f64) time);
+    i64 offset_minutes = (parts->offset_hour < 0 ? 0 : (i64) parts->offset_hour * 60)
+        + (parts->offset_minute < 0 ? 0 : parts->offset_minute);
+    // V8 counts an offset in seconds, in an i32.
+    if (offset_minutes > INT32_MAX / 60) return NAN;
+    return (f64) (time - parts->offset_sign * offset_minutes * 60000);
+}
+
+static f64 date_parse_legacy(const c16 *units, usize length) {
+    DateScanner scanner = {.units = units, .length = length};
+    scanner.token = date_scan(&scanner);
+    DateParts parts = {.meridiem_hours = -1, .offset_hour = -1, .offset_minute = -1};
+    return date_parse_legacy_parts(&scanner, &parts) ? date_parts_time_value(&parts) : NAN;
+}
+
+/** Parse a date string. Parsing neither runs JavaScript nor collects, so flat UTF-16 text can be
  * read in place. Latin-1 text is widened on the stack, which parses faster than
  * reading it through an encoding-dispatching accessor. */
 static f64 date_parse_string_value(MalString *string) {
@@ -826,8 +948,8 @@ static f64 date_parse_string_value(MalString *string) {
         }
         source = units;
     }
-    f64 parsed = date_parse_iso(source, length);
-    if (isnan(parsed)) parsed = date_parse_legacy(source, length);
+    f64 parsed;
+    if (!date_parse_iso(source, length, &parsed)) parsed = date_parse_legacy(source, length);
     if (units != stack_units) free(units);
     return mal_date_time_clip(parsed);
 }

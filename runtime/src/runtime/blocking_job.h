@@ -9,7 +9,7 @@
  * filesystem API shares one pending list, GC root source and macrotask drain.
  */
 
-#define MAL_BLOCKING_JOB_VALUES 3
+#define MAL_BLOCKING_JOB_VALUES 4
 
 /*
  * Settle a finished job. `data` is the payload, or null when teardown cancelled the work;

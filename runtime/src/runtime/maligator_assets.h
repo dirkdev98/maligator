@@ -14,11 +14,14 @@ void mal_host_install_maligator_assets(
 /** Creates a handle from a compiler-resolved JSON declaration. */
 MalValue mal_asset_handle(MalVm *vm, MalValue json);
 
+#define MAL_ASSET_ALL_FILES (-1)
+
 /**
  * Write an embedded asset below `base` once per content identity and return the
- * malloc'd path of its file or directory. Returns 0 or an errno.
+ * malloc'd path of its file or directory. File `member`, or each one for
+ * `MAL_ASSET_ALL_FILES`, is written again when something removed it. Returns 0 or an errno.
  */
-int mal_asset_materialize(const MalAsset *asset, const char *base, char **out_path);
+int mal_asset_materialize(const MalAsset *asset, i32 member, const char *base, char **out_path);
 
 /** One member file of an asset handle, embedded or read from disk. */
 typedef struct MalAssetMember {

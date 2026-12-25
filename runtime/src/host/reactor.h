@@ -196,6 +196,12 @@ int mal_reactor_add_process(MalReactor *r, MalReactorProcess *process);
 void mal_reactor_cancel_process(MalReactorProcess *process);
 void mal_reactor_process_set_referenced(MalReactorProcess *process, bool referenced);
 
+#if defined(__linux__)
+/* Report a SIGCHLD to the reactors that wait for children without a pidfd.
+ * Async-signal-safe. */
+void mal_reactor_child_signal(void);
+#endif
+
 /* Register / cancel a one-shot timer. */
 void mal_reactor_add_timer(MalReactor *r, MalTimer *t);
 void mal_reactor_cancel_timer(MalReactor *r, MalTimer *t);

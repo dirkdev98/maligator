@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { constants } from "node:os";
 import importedProcess from "node:process";
 
 const signalMode = process.env.NODE_SIGNAL_MODE;
@@ -31,6 +32,48 @@ if (signalMode !== undefined) {
 			break;
 		case "once":
 			process.once("SIGINT", onInterrupt);
+			break;
+		case "every": {
+			// A signal listener alone doesn't keep the event loop running.
+			setInterval(() => {}, 1000);
+			for (const name of Object.keys(constants.signals) as Array<NodeJS.Signals>) {
+				// Nothing can listen to these.
+				if (name === "SIGKILL" || name === "SIGSTOP") continue;
+				const args = await new Promise<Array<unknown>>((resolve) => {
+					process.once(name, (...args) => resolve(args));
+					process.kill(process.pid, name);
+				});
+				console.log("RECEIVED " + args.join(" "));
+			}
+			process.exit(0);
+			break;
+		}
+		case "restored":
+			process.once("SIGUSR2", (signal, number) => {
+				process.kill(process.pid, number);
+			});
+			process.kill(process.pid, "SIGUSR2");
+			break;
+		case "kill-arguments":
+			for (const [pid, signal] of [
+				[process.pid, 0],
+				[String(process.pid), 0],
+				[process.pid, "SIGNOPE"],
+				[process.pid, "sigterm"],
+				[process.pid, 1.5],
+				[process.pid, -1],
+				[process.pid, 999],
+				["pid", 0],
+				[1.5, 0],
+				[null, 0],
+			] as Array<[number, number]>)
+				try {
+					console.log("KILL " + process.kill(pid, signal));
+				} catch (error) {
+					const { name, code, message, errno, syscall } = error as NodeJS.ErrnoException;
+					console.log("KILL " + [name, code, message, errno, syscall].join(" | "));
+				}
+			process.exit(0);
 			break;
 		case "removed":
 			process.on("SIGTERM", onTerminate);

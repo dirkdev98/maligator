@@ -8,13 +8,17 @@
 /* The handler stores through these from an arbitrary interruption point, so the
  * flags must be lock-free; a spin-lock fallback inside a signal handler would
  * deadlock against the thread it interrupted. */
-static_assert(ATOMIC_CHAR_LOCK_FREE == 2, "signal flags must be lock-free");
+static_assert(ATOMIC_INT_LOCK_FREE == 2, "the pending signals must be lock-free");
 static_assert(ATOMIC_POINTER_LOCK_FREE == 2, "signal reactor slot must be lock-free");
 
-static _Atomic(unsigned char) mal_host_signal_pending[MAL_HOST_SIGNAL_COUNT];
+/* Every signal with a name is a standard one, below the realtime signals. */
+enum { MAL_HOST_SIGNAL_LIMIT = 32 };
+
+/* One bit per signal number. */
+static _Atomic(u32) mal_host_signal_pending;
 static _Atomic(MalReactor *) mal_host_signal_reactor;
-static bool mal_host_signal_installed[MAL_HOST_SIGNAL_COUNT];
-static struct sigaction mal_host_signal_previous[MAL_HOST_SIGNAL_COUNT];
+static bool mal_host_signal_installed[MAL_HOST_SIGNAL_LIMIT];
+static struct sigaction mal_host_signal_previous[MAL_HOST_SIGNAL_LIMIT];
 
 static const struct {
     const char *name;
@@ -91,55 +95,20 @@ int mal_host_signal_number_named(const char *name) {
     return 0;
 }
 
-static int mal_host_signal_number(MalHostSignal signal) {
-    switch (signal) {
-        case MAL_HOST_SIGNAL_INT:
-            return SIGINT;
-        case MAL_HOST_SIGNAL_TERM:
-            return SIGTERM;
-        case MAL_HOST_SIGNAL_HUP:
-            return SIGHUP;
-        default:
-            return 0;
-    }
-}
-
-const char *mal_host_signal_name(MalHostSignal signal) {
-    switch (signal) {
-        case MAL_HOST_SIGNAL_INT:
-            return "SIGINT";
-        case MAL_HOST_SIGNAL_TERM:
-            return "SIGTERM";
-        case MAL_HOST_SIGNAL_HUP:
-            return "SIGHUP";
-        default:
-            return "";
-    }
-}
-
-bool mal_host_signal_lookup(const char *name, MalHostSignal *out) {
-    for (int i = 0; i < MAL_HOST_SIGNAL_COUNT; i++) {
-        if (strcmp(name, mal_host_signal_name((MalHostSignal) i)) == 0) {
-            *out = (MalHostSignal) i;
-            return true;
-        }
-    }
-    return false;
+static bool mal_host_signal_in_range(int number) {
+    return number > 0 && number < MAL_HOST_SIGNAL_LIMIT;
 }
 
 /* Async-signal-safe. Flag first, then wake: the event loop rechecks the flags
  * after every reactor wait, and mal_reactor_wake's coalescing flag also keeps
  * mal_reactor_has_pending true, so a delivery that races the loop's idle check
  * still gets one more pass instead of exiting underneath it. */
-static void mal_host_signal_handler(int signo) {
+void mal_host_signal_handler(int signo) {
     int saved_errno = errno;
-    for (int i = 0; i < MAL_HOST_SIGNAL_COUNT; i++) {
-        if (mal_host_signal_number((MalHostSignal) i) == signo) {
-            atomic_store_explicit(
-                &mal_host_signal_pending[i], 1, memory_order_release);
-            break;
-        }
-    }
+#if defined(__linux__)
+    if (signo == SIGCHLD) mal_reactor_child_signal();
+#endif
+    atomic_fetch_or_explicit(&mal_host_signal_pending, 1u << signo, memory_order_release);
     MalReactor *reactor =
         atomic_load_explicit(&mal_host_signal_reactor, memory_order_acquire);
     if (reactor != nullptr) {
@@ -148,15 +117,15 @@ static void mal_host_signal_handler(int signo) {
     errno = saved_errno;
 }
 
-bool mal_host_signal_listen(MalReactor *reactor, MalHostSignal signal) {
-    if (reactor == nullptr || signal < 0 || signal >= MAL_HOST_SIGNAL_COUNT) {
-        return false;
+int mal_host_signal_listen(MalReactor *reactor, int number) {
+    if (reactor == nullptr || !mal_host_signal_in_range(number)) {
+        return EINVAL;
     }
     MalReactor *owner = nullptr;
     if (!atomic_compare_exchange_strong_explicit(&mal_host_signal_reactor, &owner, reactor,
-            memory_order_acq_rel, memory_order_acquire) && owner != reactor) return false;
-    if (mal_host_signal_installed[signal]) {
-        return true;
+            memory_order_acq_rel, memory_order_acquire) && owner != reactor) return EBUSY;
+    if (mal_host_signal_installed[number]) {
+        return 0;
     }
     struct sigaction action;
     memset(&action, 0, sizeof action);
@@ -166,25 +135,23 @@ bool mal_host_signal_listen(MalReactor *reactor, MalHostSignal signal) {
     // surfacing EINTR just because a listener is registered; the reactor wait
     // tolerates either outcome.
     action.sa_flags = SA_RESTART;
-    if (sigaction(mal_host_signal_number(signal), &action,
-                  &mal_host_signal_previous[signal])
-        != 0) {
-        return false;
+    if (sigaction(number, &action, &mal_host_signal_previous[number]) != 0) {
+        return errno;
     }
-    mal_host_signal_installed[signal] = true;
-    return true;
+    mal_host_signal_installed[number] = true;
+    return 0;
 }
 
-void mal_host_signal_unlisten(MalReactor *reactor, MalHostSignal signal) {
+void mal_host_signal_unlisten(MalReactor *reactor, int number) {
     if (reactor != atomic_load_explicit(&mal_host_signal_reactor, memory_order_acquire)
-        || signal < 0 || signal >= MAL_HOST_SIGNAL_COUNT
-        || !mal_host_signal_installed[signal]) {
+        || !mal_host_signal_in_range(number)
+        || !mal_host_signal_installed[number]
+        || number == SIGCHLD) {
         return;
     }
-    sigaction(mal_host_signal_number(signal), &mal_host_signal_previous[signal],
-              nullptr);
-    mal_host_signal_installed[signal] = false;
-    atomic_store_explicit(&mal_host_signal_pending[signal], 0, memory_order_release);
+    sigaction(number, &mal_host_signal_previous[number], nullptr);
+    mal_host_signal_installed[number] = false;
+    atomic_fetch_and_explicit(&mal_host_signal_pending, ~(1u << number), memory_order_release);
 }
 
 typedef void (*MalHostSignalExitHook)(void);
@@ -212,9 +179,9 @@ void mal_host_signal_before_default_exit(void (*hook)(void)) {
     action.sa_handler = mal_host_signal_exit_handler;
     sigfillset(&action.sa_mask);
     action.sa_flags = SA_RESETHAND;
-    static const MalHostSignal exiting[] = {MAL_HOST_SIGNAL_INT, MAL_HOST_SIGNAL_TERM};
+    static const int exiting[] = {SIGINT, SIGTERM};
     for (usize i = 0; i < countof(exiting); i++) {
-        MalHostSignal signal = exiting[i];
+        int signal = exiting[i];
         if (mal_host_signal_installed[signal]) {
             // A listener's handler is in place; unlisten restores this one instead.
             if (mal_host_signal_is_default(&mal_host_signal_previous[signal])) {
@@ -223,29 +190,28 @@ void mal_host_signal_before_default_exit(void (*hook)(void)) {
             continue;
         }
         struct sigaction current;
-        int number = mal_host_signal_number(signal);
-        if (sigaction(number, nullptr, &current) == 0 && mal_host_signal_is_default(&current)) {
-            (void) sigaction(number, &action, nullptr);
+        if (sigaction(signal, nullptr, &current) == 0 && mal_host_signal_is_default(&current)) {
+            (void) sigaction(signal, &action, nullptr);
         }
     }
 }
 
-bool mal_host_signal_take(MalReactor *reactor, MalHostSignal signal) {
-    if (reactor != atomic_load_explicit(&mal_host_signal_reactor, memory_order_acquire)
-        || signal < 0 || signal >= MAL_HOST_SIGNAL_COUNT) {
-        return false;
+int mal_host_signal_take(MalReactor *reactor) {
+    if (reactor != atomic_load_explicit(&mal_host_signal_reactor, memory_order_acquire)) {
+        return 0;
     }
-    // A single RMW, so a delivery racing the read cannot be dropped the way a
-    // load-then-store pair would drop it.
-    return atomic_exchange_explicit(
-               &mal_host_signal_pending[signal], 0, memory_order_acq_rel)
-        != 0;
+    u32 pending = atomic_load_explicit(&mal_host_signal_pending, memory_order_acquire);
+    if (pending == 0) return 0;
+    int number = __builtin_ctz(pending);
+    // Clears only this bit, so a delivery racing the read stays for the next call.
+    atomic_fetch_and_explicit(&mal_host_signal_pending, ~(1u << number), memory_order_acq_rel);
+    return number;
 }
 
 void mal_host_signal_reset(MalReactor *reactor) {
     if (reactor != atomic_load_explicit(&mal_host_signal_reactor, memory_order_acquire)) return;
-    for (int i = 0; i < MAL_HOST_SIGNAL_COUNT; i++) {
-        mal_host_signal_unlisten(reactor, (MalHostSignal) i);
+    for (int number = 1; number < MAL_HOST_SIGNAL_LIMIT; number++) {
+        mal_host_signal_unlisten(reactor, number);
     }
     atomic_store_explicit(&mal_host_signal_reactor, nullptr, memory_order_release);
 }

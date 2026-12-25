@@ -1,7 +1,9 @@
+import { execFile } from "node:child_process";
 import { hash } from "node:crypto";
 import {
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	realpathSync,
 	rmSync,
@@ -9,6 +11,7 @@ import {
 } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import { buildNativeBinary, runToStdout, STRESS_ENV } from "../../src/test-harness.ts";
@@ -36,6 +39,11 @@ describe("embedded maligator:assets in a built executable", () => {
 			`import { embedDirectory, embedFile } from "maligator:assets";
 const base = ${JSON.stringify(baseDirectory)};
 const tree = embedDirectory("./source");
+if (process.env.ASSET_BASE !== undefined) {
+	const asset = process.env.ASSET_TARGET === "file" ? tree.get("nested/bytes.bin") : tree;
+	console.log(asset.materialize({ baseDirectory: process.env.ASSET_BASE }));
+	process.exit(0);
+}
 const hello = embedFile("./source/hello.txt");
 const lines = [];
 lines.push([hello.path, hello.size, hello.type, hello.digest].join(" "));
@@ -93,6 +101,53 @@ console.log(lines.join("\\n"));
 
 	it("serves the embedded copies after the sources are gone", () => {
 		assertRun();
+	});
+
+	async function materialize(
+		base: string,
+		target: "directory" | "file",
+	): Promise<string> {
+		const { stdout } = await promisify(execFile)(binary, {
+			env: { ...process.env, ASSET_BASE: base, ASSET_TARGET: target },
+		});
+		return stdout.trim();
+	}
+
+	function treeContents(directory: string): Array<[string, string]> {
+		return readdirSync(directory, { recursive: true, withFileTypes: true })
+			.filter((entry) => entry.isFile())
+			.map((entry) => path.join(entry.parentPath, entry.name))
+			.sort()
+			.map((file) => [path.relative(directory, file), readFileSync(file, "latin1")]);
+	}
+
+	it.each([
+		["a file", ["config.json"]],
+		["a directory", ["nested"]],
+		["the completion marker and a file", [".maligator-asset-complete", "hello.txt"]],
+		["everything", ["."]],
+	])(
+		"brings back %s that a cleaner removed, for processes starting at once",
+		async (_, gone) => {
+			const base = mkdtempSync(path.join(root, "cleaned-"));
+			const directory = await materialize(base, "directory");
+			const complete = treeContents(directory);
+			for (const name of gone) rmSync(path.join(directory, name), { recursive: true });
+			const paths = await Promise.all(
+				Array.from({ length: 4 }, () => materialize(base, "directory")),
+			);
+			expect(new Set(paths)).toEqual(new Set([directory]));
+			expect(treeContents(directory)).toEqual(complete);
+			expect(readdirSync(base)).toEqual([path.basename(directory)]);
+		},
+	);
+
+	it("brings back a single member file that a cleaner removed", async () => {
+		const base = mkdtempSync(path.join(root, "cleaned-"));
+		const file = await materialize(base, "file");
+		rmSync(file);
+		expect(await materialize(base, "file")).toBe(file);
+		expect(readFileSync(file)).toEqual(Buffer.from([0, 1, 2, 255]));
 	});
 
 	it("keeps detached handle methods alive under GC stress", () => {

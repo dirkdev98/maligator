@@ -538,10 +538,36 @@ static bool node_fs_encoding_option(
     return true;
 }
 
+/* Node's validateAbortSignal for `options.signal`: any object with an `aborted`. */
+static bool node_fs_signal_option(MalVm *vm, MalValue options, MalValue *signal) {
+    if (!mal_vm_get_property(vm, options, mal_intrinsic_string_key(vm, "signal"), signal)) return false;
+    if (mal_value_is_undefined(*signal)) return true;
+    if (mal_value_is_object(*signal) && !mal_value_is_callable(*signal)) {
+        bool present = mal_vm_has_property(vm, *signal, mal_intrinsic_string_key(vm, "aborted"));
+        if (present || vm->completion.kind == MAL_COMPLETION_THROW) return present;
+    }
+    mal_node_throw_invalid_arg_type(vm, "options.signal", "an instance of AbortSignal", *signal);
+    return false;
+}
+
+/* Throws Node's AbortError when the rooted `signal`, which may be undefined, has aborted. */
+static bool node_fs_check_aborted(MalVm *vm, const MalValue *signal) {
+    if (mal_value_is_undefined(*signal)) return true;
+    MalValue value;
+    if (!mal_vm_get_property(vm, *signal, mal_intrinsic_string_key(vm, "aborted"), &value)) return false;
+    if (!mal_value_is_truthy(value)) return true;
+    if (!mal_vm_get_property(vm, *signal, mal_intrinsic_string_key(vm, "reason"), &value)) return false;
+    MalValue error = mal_node_abort_error(vm, value);
+    vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_THROW, .value = error};
+    return false;
+}
+
+/* `encoding` and `signal` are rooted. */
 static bool node_fs_read_file_options(
     MalVm *vm, MalValue options, bool descriptor, MalValue *encoding,
-    u32 *flags, bool *native_flags) {
+    u32 *flags, bool *native_flags, MalValue *signal) {
     *encoding = mal_value_new_undefined();
+    *signal = mal_value_new_undefined();
     *flags = MAL_POSIX_OPEN_READ;
     *native_flags = false;
     if (mal_value_is_undefined(options) || mal_value_is_null(options)) return true;
@@ -559,6 +585,7 @@ static bool node_fs_read_file_options(
         || !node_fs_encoding_option(vm, option, "readFile", encoding)) {
         return false;
     }
+    if (!node_fs_signal_option(vm, options, signal)) return false;
     if (descriptor) return true;
     if (!mal_vm_get_property(
             vm, options, mal_intrinsic_string_key(vm, (const byte *) "flag"), &option)) {
@@ -613,15 +640,16 @@ static MalValue node_fs_read_file_sync(
         path = node_fs_path_cstr(vm, file);
         if (path == nullptr) return mal_value_new_undefined();
     }
-    MalValue encoding = mal_value_new_undefined();
-    MalRootSpan encoding_root;
-    mal_gc_root(&encoding_root, &encoding, 1);
+    enum { ENCODING, SIGNAL };
+    MalValue values[] = {mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan values_root;
+    mal_gc_root(&values_root, values, countof(values));
     u32 flags;
     bool native_flags;
     if (!node_fs_read_file_options(vm,
             argc >= 2 ? args[1] : mal_value_new_undefined(), descriptor,
-            &encoding, &flags, &native_flags)) {
-        mal_gc_unroot(&encoding_root);
+            &values[ENCODING], &flags, &native_flags, &values[SIGNAL])) {
+        mal_gc_unroot(&values_root);
         free(path);
         return mal_value_new_undefined();
     }
@@ -632,18 +660,20 @@ static MalValue node_fs_read_file_sync(
     if (err != 0) {
         node_fs_throw_errno(vm, err, syscall, strcmp(syscall, "close") == 0 ? nullptr : path);
         free(path);
-        mal_gc_unroot(&encoding_root);
+        mal_gc_unroot(&values_root);
         return mal_value_new_undefined();
     }
     free(path);
-    MalValue result = node_fs_read_file_result(vm, data, length, encoding);
-    mal_gc_unroot(&encoding_root);
+    MalValue result = node_fs_read_file_result(vm, data, length, values[ENCODING]);
+    mal_gc_unroot(&values_root);
     return result;
 }
 
+/* `encoding` and `signal` are rooted. */
 static bool node_fs_write_file_options(
     MalVm *vm, MalValue options, bool descriptor, u32 default_flags,
-    u32 *flags, bool *native_flags, u32 *mode, MalValue *encoding, bool *flush) {
+    u32 *flags, bool *native_flags, u32 *mode, MalValue *encoding, bool *flush, MalValue *signal) {
+    *signal = mal_value_new_undefined();
     *flags = default_flags;
     *native_flags = false;
     *mode = 0666;
@@ -661,7 +691,8 @@ static bool node_fs_write_file_options(
     MalValue option;
     if (!mal_vm_get_property(vm, options,
             mal_intrinsic_string_key(vm, (const byte *) "encoding"), &option)
-        || !node_fs_encoding_option(vm, option, "writeFile", encoding)) {
+        || !node_fs_encoding_option(vm, option, "writeFile", encoding)
+        || !node_fs_signal_option(vm, options, signal)) {
         return false;
     }
     if (!descriptor && !mal_vm_get_property(
@@ -707,14 +738,15 @@ static MalValue node_fs_write_file_impl(
     u32 flags;
     bool native_flags;
     u32 mode;
-    MalValue encoding = mal_value_new_undefined();
-    MalRootSpan encoding_root;
-    mal_gc_root(&encoding_root, &encoding, 1);
+    enum { ENCODING, SIGNAL };
+    MalValue values[] = {mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan values_root;
+    mal_gc_root(&values_root, values, countof(values));
     bool flush;
     if (!node_fs_write_file_options(
             vm, argc >= 3 ? args[2] : mal_value_new_undefined(), descriptor,
-            default_flags, &flags, &native_flags, &mode, &encoding, &flush)) {
-        mal_gc_unroot(&encoding_root);
+            default_flags, &flags, &native_flags, &mode, &values[ENCODING], &flush, &values[SIGNAL])) {
+        mal_gc_unroot(&values_root);
         free(path);
         return mal_value_new_undefined();
     }
@@ -722,9 +754,9 @@ static MalValue node_fs_write_file_impl(
     usize length;
     byte *owned;
     if (!node_fs_write_bytes(vm,
-            argc >= 2 ? args[1] : mal_value_new_undefined(), encoding,
+            argc >= 2 ? args[1] : mal_value_new_undefined(), values[ENCODING],
             &bytes, &length, &owned)) {
-        mal_gc_unroot(&encoding_root);
+        mal_gc_unroot(&values_root);
         free(path);
         return mal_value_new_undefined();
     }
@@ -734,7 +766,7 @@ static MalValue node_fs_write_file_impl(
         if (open_err != 0) {
             free(owned);
             node_fs_throw_errno(vm, open_err, "open", path);
-            mal_gc_unroot(&encoding_root);
+            mal_gc_unroot(&values_root);
             free(path);
             return mal_value_new_undefined();
         }
@@ -750,17 +782,17 @@ static MalValue node_fs_write_file_impl(
     free(owned);
     if (err != 0) {
         node_fs_throw_errno(vm, err, syscall, path);
-        mal_gc_unroot(&encoding_root);
+        mal_gc_unroot(&values_root);
         free(path);
         return mal_value_new_undefined();
     }
     if (close_err != 0) {
         node_fs_throw_errno_with_dest(vm, close_err, "close", nullptr, nullptr);
-        mal_gc_unroot(&encoding_root);
+        mal_gc_unroot(&values_root);
         free(path);
         return mal_value_new_undefined();
     }
-    mal_gc_unroot(&encoding_root);
+    mal_gc_unroot(&values_root);
     free(path);
     return mal_value_new_undefined();
 }
@@ -3658,6 +3690,7 @@ typedef struct NodeFsJob {
     bool buffer_result;
     bool bigint;
     bool allow_missing;
+    bool aborted;
     int error;
     const char *syscall;
     NodeFsCp *cp;
@@ -3675,7 +3708,7 @@ typedef struct NodeFsJob {
 #define NODE_FS_JOB_CALLBACK (1u << 31)
 #define NODE_FS_JOB_HANDLE (1u << 30)
 
-enum { NODE_FS_JOB_COMPLETION, NODE_FS_JOB_OPTIONS, NODE_FS_JOB_EXTRA };
+enum { NODE_FS_JOB_COMPLETION, NODE_FS_JOB_OPTIONS, NODE_FS_JOB_EXTRA, NODE_FS_JOB_SIGNAL };
 
 // The filtered-copy root registration belongs to this mutator's isolate.
 static MAL_ISOLATE_LOCAL bool node_fs_cp_roots_installed;
@@ -4152,6 +4185,11 @@ static void node_fs_job_settle(
             node_fs_clear_completion(vm);
         }
     }
+    // An abort doesn't reach the I/O that is under way, but nobody gets its result.
+    if (mal_value_is_null(roots[SETTLE_ERROR]) && !node_fs_check_aborted(vm, &values[NODE_FS_JOB_SIGNAL])) {
+        roots[SETTLE_ERROR] = vm->completion.value;
+        node_fs_clear_completion(vm);
+    }
     i32 result_count = 0;
     if (mal_value_is_null(roots[SETTLE_ERROR]) && job != nullptr && !missing) {
         MalValue options = values[NODE_FS_JOB_OPTIONS];
@@ -4191,10 +4229,10 @@ static void node_fs_job_settle(
     mal_gc_unroot(&root);
 }
 
-/* `mode` is NODE_FS_JOB_CALLBACK, NODE_FS_JOB_HANDLE or zero for a promise. */
-static bool node_fs_start_job(
-    MalVm *vm, NodeFsJob *job, MalValue completion, u32 mode, MalValue encoding, MalValue extra
-) {
+/* `mode` is NODE_FS_JOB_CALLBACK, NODE_FS_JOB_HANDLE or zero for a promise. An aborted
+ * `signal`, undefined without one, replaces the job's result. */
+static bool node_fs_start_abortable_job(MalVm *vm, NodeFsJob *job, MalValue completion, u32 mode,
+    MalValue encoding, MalValue extra, MalValue signal) {
     // The pool reserves the footprint when it starts the job; one that finds the pool full
     // waits for this VM's running jobs, as libuv queues work and Node holds the buffers.
     MalBlockingWorkReservation reservation = {0};
@@ -4213,6 +4251,7 @@ static bool node_fs_start_job(
             [NODE_FS_JOB_COMPLETION] = completion,
             [NODE_FS_JOB_OPTIONS] = encoding,
             [NODE_FS_JOB_EXTRA] = extra,
+            [NODE_FS_JOB_SIGNAL] = signal,
         },
     };
     switch (mal_blocking_job_start(vm, &blocking, &reservation)) {
@@ -4227,6 +4266,21 @@ static bool node_fs_start_job(
     }
     node_fs_job_free(job);
     return false;
+}
+
+static bool node_fs_start_job(
+    MalVm *vm, NodeFsJob *job, MalValue completion, u32 mode, MalValue encoding, MalValue extra
+) {
+    return node_fs_start_abortable_job(
+        vm, job, completion, mode, encoding, extra, mal_value_new_undefined());
+}
+
+/* Like Node, a callback gets the error of an already aborted signal before the call returns. */
+static bool node_fs_call_back_aborted(MalVm *vm, MalValue callback) {
+    MalValue error = vm->completion.value;
+    node_fs_clear_completion(vm);
+    return mal_vm_call_value(vm, callback, mal_value_new_undefined(), &error, 1).kind
+        != MAL_COMPLETION_THROW;
 }
 
 static bool node_fs_is_file_handle(MalValue value);
@@ -4251,29 +4305,40 @@ static bool node_fs_queue_write(
         // Node validates a closed handle's -1 like any other descriptor.
         job->fd = node_fs_file_handle(file)->fd;
         if (job->fd < 0 && !node_fs_fd(vm, mal_value_from_i32(job->fd), &job->fd)) goto failed;
-    } else if (job->close_fd) {
-        job->path = node_fs_path_cstr(vm, file);
-        if (job->path == nullptr) goto failed;
-    } else if (!node_fs_fd(vm, file, &job->fd)) goto failed;
-    MalValue encoding = mal_value_new_undefined();
-    MalRootSpan encoding_root;
-    mal_gc_root(&encoding_root, &encoding, 1);
+    } else if (!job->close_fd && !node_fs_fd(vm, file, &job->fd)) goto failed;
+    enum { ENCODING, SIGNAL };
+    MalValue options[] = {mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan options_root;
+    mal_gc_root(&options_root, options, countof(options));
     bool valid = node_fs_write_file_options(vm,
         argc > 2 ? args[2] : mal_value_new_undefined(), !job->close_fd,
-        flags, &job->flags, &job->native_flags, &job->mode, &encoding, &job->flush);
+        flags, &job->flags, &job->native_flags, &job->mode, &options[ENCODING], &job->flush,
+        &options[SIGNAL]);
     const byte *bytes;
     MalValue data = argc > 1 ? args[1] : mal_value_new_undefined();
-    if (valid) valid = node_fs_write_bytes(vm, data, encoding, &bytes, &job->length, &job->bytes);
-    mal_gc_unroot(&encoding_root);
+    // Node reports data of the wrong type before an aborted signal, and that before the path.
+    if (valid && (mal_value_is_string(data) || mal_value_is_typed_array_object(data)
+            || mal_value_is_data_view_object(data))
+        && !node_fs_check_aborted(vm, &options[SIGNAL])) {
+        mal_gc_unroot(&options_root);
+        node_fs_job_free(job);
+        return callback && node_fs_call_back_aborted(vm, completion);
+    }
+    if (valid && job->close_fd) {
+        job->path = node_fs_path_cstr(vm, file);
+        valid = job->path != nullptr;
+    }
+    if (valid) valid = node_fs_write_bytes(vm, data, options[ENCODING], &bytes, &job->length, &job->bytes);
+    mal_gc_unroot(&options_root);
     if (!valid || (job->bytes == nullptr && !node_fs_write_source(vm, job, data, 0))) goto failed;
     if (!handle) {
-        return node_fs_start_job(vm, job, completion,
-            callback ? NODE_FS_JOB_CALLBACK : 0, mal_value_new_undefined(), mal_value_new_undefined());
+        return node_fs_start_abortable_job(vm, job, completion, callback ? NODE_FS_JOB_CALLBACK : 0,
+            mal_value_new_undefined(), mal_value_new_undefined(), options[SIGNAL]);
     }
     // Node ignores flush for a FileHandle, which it never closes here.
     job->flush = false;
-    if (!node_fs_start_job(vm, job, completion, NODE_FS_JOB_HANDLE,
-            mal_value_new_undefined(), file)) return false;
+    if (!node_fs_start_abortable_job(vm, job, completion, NODE_FS_JOB_HANDLE,
+            mal_value_new_undefined(), file, options[SIGNAL])) return false;
     node_fs_file_handle(file)->refs++;
     return true;
 failed:
@@ -5044,6 +5109,7 @@ enum {
     NODE_FS_JOB_VALUE_CALLBACK,
     NODE_FS_JOB_VALUE_OPTIONS,
     NODE_FS_JOB_VALUE_EXTRA,
+    NODE_FS_JOB_VALUE_SIGNAL,
     NODE_FS_JOB_VALUE_RESULT,
     NODE_FS_JOB_VALUE_COUNT = NODE_FS_JOB_VALUE_RESULT + 2,
 };
@@ -5387,10 +5453,15 @@ static bool node_fs_job_arguments(MalVm *vm, NodeFsJob *job, MalValue callee,
         case NODE_FS_JOB_READ_FILE: {
             bool descriptor = mal_ops_is_number(a[0]);
             *callback = optional ? a[1] : a[2];
-            if (!(descriptor ? node_fs_fd(vm, a[0], &job->fd) : node_fs_job_path(vm, job, a[0]))
-                || !node_fs_read_file_options(vm, optional ? mal_value_new_undefined() : a[1],
+            if (!node_fs_read_file_options(vm, optional ? mal_value_new_undefined() : a[1],
                     descriptor, &values[NODE_FS_JOB_VALUE_OPTIONS], &job->flags,
-                    &job->native_flags)) return false;
+                    &job->native_flags, &values[NODE_FS_JOB_VALUE_SIGNAL])) return false;
+            // Node checks the signal before the path. A callback form reports it to the callback.
+            if (!node_fs_check_aborted(vm, &values[NODE_FS_JOB_VALUE_SIGNAL])) {
+                job->aborted = true;
+                return false;
+            }
+            if (!(descriptor ? node_fs_fd(vm, a[0], &job->fd) : node_fs_job_path(vm, job, a[0]))) return false;
             // The promise form reads options.encoding again once the bytes arrive.
             if (promise && mal_value_is_object(a[1]) && !mal_value_is_null(a[1])) {
                 values[NODE_FS_JOB_VALUE_OPTIONS] = a[1];
@@ -5606,11 +5677,14 @@ static MalValue node_fs_job_callback(
     NodeFsJob *job = ok ? calloc(1, sizeof(*job)) : nullptr;
     if (ok && job == nullptr) mal_vm_throw_allocation_error(vm);
     if (job == nullptr) goto failed;
-    if (!node_fs_job_arguments(vm, job, callee, args, argc, values, false)) {
+    bool valid = node_fs_job_arguments(vm, job, callee, args, argc, values, false);
+    MalValue callback = values[NODE_FS_JOB_VALUE_CALLBACK];
+    if (!valid) {
+        bool aborted = job->aborted;
         node_fs_job_free(job);
+        if (aborted && mal_value_is_callable(callback)) (void) node_fs_call_back_aborted(vm, callback);
         goto failed;
     }
-    MalValue callback = values[NODE_FS_JOB_VALUE_CALLBACK];
     if (!mal_value_is_callable(callback)
         && !(job->kind == NODE_FS_JOB_CLOSE && mal_value_is_undefined(callback))) {
         node_fs_job_free(job);
@@ -5628,8 +5702,9 @@ static MalValue node_fs_job_callback(
         mal_vm_enqueue_next_tick(vm, bound);
         node_fs_job_free(job);
     } else {
-        if (!node_fs_start_job(vm, job, callback, NODE_FS_JOB_CALLBACK,
-                    values[NODE_FS_JOB_VALUE_OPTIONS], values[NODE_FS_JOB_VALUE_EXTRA])) goto failed;
+        if (!node_fs_start_abortable_job(vm, job, callback, NODE_FS_JOB_CALLBACK,
+                    values[NODE_FS_JOB_VALUE_OPTIONS], values[NODE_FS_JOB_VALUE_EXTRA],
+                    values[NODE_FS_JOB_VALUE_SIGNAL])) goto failed;
     }
     MalValue result = values[NODE_FS_JOB_VALUE_COUNT];
     mal_gc_unroot(&root);
@@ -5658,8 +5733,9 @@ static MalValue node_fs_job_promise(
         if (!node_fs_job_arguments(vm, job, callee, args, argc, values, true)) {
             node_fs_job_free(job);
         } else {
-            started = node_fs_start_job(vm, job, values[NODE_FS_JOB_VALUE_COUNT],
-                0, values[NODE_FS_JOB_VALUE_OPTIONS], values[NODE_FS_JOB_VALUE_EXTRA]);
+            started = node_fs_start_abortable_job(vm, job, values[NODE_FS_JOB_VALUE_COUNT],
+                0, values[NODE_FS_JOB_VALUE_OPTIONS], values[NODE_FS_JOB_VALUE_EXTRA],
+                values[NODE_FS_JOB_VALUE_SIGNAL]);
         }
     }
     if (!started) {
@@ -6028,9 +6104,10 @@ static bool node_fs_file_handle_start(
         node_fs_job_free(job);
         return node_fs_file_handle_settle_early(vm, values, kind, values[NODE_FS_JOB_VALUE_EXTRA]);
     }
-    if (!node_fs_start_job(vm, job, values[NODE_FS_HANDLE_PROMISE],
+    if (!node_fs_start_abortable_job(vm, job, values[NODE_FS_HANDLE_PROMISE],
             NODE_FS_JOB_HANDLE, values[kind == NODE_FS_JOB_READ_FILE
-                ? NODE_FS_JOB_VALUE_OPTIONS : NODE_FS_JOB_VALUE_EXTRA], receiver)) return false;
+                ? NODE_FS_JOB_VALUE_OPTIONS : NODE_FS_JOB_VALUE_EXTRA], receiver,
+            values[NODE_FS_JOB_VALUE_SIGNAL])) return false;
     handle->refs++;
     return true;
 }
@@ -8047,7 +8124,7 @@ static void node_fs_watch_listen_abort(MalVm *vm, MalValue signal, MalValue hand
     MalValue values[] = {signal, handler, mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, values, countof(values));
-    if (mal_vm_get_property(vm, values[0], mal_intrinsic_string_key(vm, (const byte *) "failed"), &values[2])
+    if (mal_vm_get_property(vm, values[0], mal_intrinsic_string_key(vm, (const byte *) "aborted"), &values[2])
         && mal_value_is_truthy(values[2])) {
         mal_vm_call_value(vm, values[1], mal_value_new_undefined(), nullptr, 0);
     } else if (vm->completion.kind != MAL_COMPLETION_THROW) {

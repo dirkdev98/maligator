@@ -437,7 +437,12 @@ impl DateLocale {
         let hour = self.hour(options);
         let (date, time) = (options.style(Opt::DateStyle), options.style(Opt::TimeStyle));
         let (mut pattern, mut counting) = if date.is_none() && time.is_none() {
-            (patterns.best(&skeleton(&components(options, kind)?, hour), true), "")
+            let components = components(options, kind)?;
+            // Like V8, a Temporal value's hour has the width that the locale gives it, "02:30"
+            // in Dutch, also beside a zone, where a Date's becomes "2:30".
+            let temporal = kind != Kind::Number || options.get(Opt::Defaults) == ZONED;
+            let match_hour = !temporal || components.get(Opt::Hour) != NUMERIC;
+            (patterns.best(&skeleton(&components, hour), match_hour), "")
         } else {
             let (date, time) = match kind {
                 Kind::Number | Kind::Instant | Kind::PlainDateTime => (date, time),

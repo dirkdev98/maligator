@@ -23,6 +23,7 @@
 #include "vm_ops.h"
 
 #define MAL_ASSET_COMPLETION_MARKER ".maligator-asset-complete"
+#define MAL_ASSET_SCRATCH_PREFIX ".maligator-asset-tmp-"
 
 /* A negative status no errno uses: the path exists but is not a regular file. */
 #define ASSET_IRREGULAR (-1)
@@ -622,21 +623,23 @@ static bool asset_materialize_base(
     return true;
 }
 
-/* Materialize an embedded asset and return the path of `member`, or of the asset. */
+/* Materialize an embedded asset and return the path of file `member`, or of the asset
+ * for `MAL_ASSET_ALL_FILES`. */
 static MalValue asset_materialize_embedded(
-    MalVm *vm, const MalAsset *asset, const char *member, const MalValue *args, i32 argc) {
+    MalVm *vm, const MalAsset *asset, i32 member, const MalValue *args, i32 argc) {
     char *owned_base;
     const char *base;
     if (!asset_materialize_base(vm, args, argc, &owned_base, &base)) return mal_value_new_undefined();
     char *materialized = nullptr;
-    int err = mal_asset_materialize(asset, base, &materialized);
+    int err = mal_asset_materialize(asset, member, base, &materialized);
     if (err != 0) {
         asset_throw_errno(vm, err, "cannot materialize into", base);
         free(owned_base);
         return mal_value_new_undefined();
     }
     free(owned_base);
-    char *path = member == nullptr ? materialized : asset_join(materialized, member);
+    char *path = member == MAL_ASSET_ALL_FILES ? materialized
+        : asset_join(materialized, asset->files[member].path);
     if (path != materialized) free(materialized);
     if (path == nullptr) {
         mal_vm_throw_allocation_error(vm);
@@ -671,9 +674,9 @@ static MalValue asset_file_materialize(
     MalValue first = mal_native_function_object_get_slot(function, 0);
     if (!mal_value_is_int32(first)) return asset_materialize_live(vm, first, false);
     const MalAsset *asset = asset_embedded(vm, mal_value_to_i32(first));
-    if (!asset->directory) return asset_materialize_embedded(vm, asset, nullptr, args, argc);
+    if (!asset->directory) return asset_materialize_embedded(vm, asset, MAL_ASSET_ALL_FILES, args, argc);
     i32 index = mal_value_to_i32(mal_native_function_object_get_slot(function, 1));
-    return asset_materialize_embedded(vm, asset, asset->files[index].path, args, argc);
+    return asset_materialize_embedded(vm, asset, index, args, argc);
 }
 
 static MalValue asset_function(
@@ -875,7 +878,7 @@ static MalValue asset_directory_materialize(
     MalValue state = mal_native_function_object_get_slot(
         mal_value_to_native_function_object(callee), 0);
     if (mal_value_is_int32(state))
-        return asset_materialize_embedded(vm, asset_embedded(vm, mal_value_to_i32(state)), nullptr, args, argc);
+        return asset_materialize_embedded(vm, asset_embedded(vm, mal_value_to_i32(state)), MAL_ASSET_ALL_FILES, args, argc);
     MalRootSpan root;
     mal_gc_root(&root, &state, 1);
     MalValue path;
@@ -1071,51 +1074,57 @@ static char *asset_identity(const MalAsset *asset) {
     return identity;
 }
 
-/* A marker is trusted only below a private directory owned by this user. */
-static int asset_cache_valid(
-    const char *target, const char *identity, bool *out_exists, bool *out_valid) {
-    *out_exists = false;
-    *out_valid = false;
+/* Whether `target` is there. Its contents are trusted only below a private directory
+ * owned by this user. */
+static int asset_directory_exists(const char *target, bool *out_exists) {
     bool private_directory = false;
     int err = mal_posix_fs_private_directory(target, &private_directory);
+    *out_exists = err == 0;
     if (err == ENOENT) return 0;
     if (err != 0) return err;
-    *out_exists = true;
-    if (!private_directory) return EACCES;
+    return private_directory ? 0 : EACCES;
+}
 
+/* Whether the marker says that every file was written with these contents. */
+static int asset_is_marked(const char *target, const char *identity, bool *out_marked) {
+    *out_marked = false;
     char *marker = asset_join(target, MAL_ASSET_COMPLETION_MARKER);
     if (marker == nullptr) return ENOMEM;
     byte *contents = nullptr;
     usize length = 0;
-    err = mal_posix_fs_read_file(marker, &contents, &length);
+    int err = mal_posix_fs_read_file(marker, &contents, &length);
     free(marker);
     if (err == ENOENT) return 0;
     if (err != 0) return err;
-    *out_valid = length == strlen(identity) && memcmp(contents, identity, length) == 0;
+    *out_marked = length == strlen(identity) && memcmp(contents, identity, length) == 0;
     free(contents);
     return 0;
+}
+
+/* The mode keeps the asset's own directory private if a cleaner removed that as well. */
+static int asset_make_parent(char *path) {
+    char *slash = strrchr(path, '/');
+    if (slash == nullptr) return 0;
+    *slash = '\0';
+    int err = mal_posix_fs_mkdir_mode(path, true, 0700, nullptr);
+    *slash = '/';
+    return err;
+}
+
+static bool asset_storable_path(const char *path) {
+    return asset_safe_relative_path(path) && strcmp(path, MAL_ASSET_COMPLETION_MARKER) != 0;
 }
 
 static int asset_write_tree(const MalAsset *asset, const char *root, const char *identity) {
     for (i32 i = 0; i < asset->file_count; i++) {
         const MalAssetFile *file = &asset->files[i];
-        if (!asset_safe_relative_path(file->path)
-            || strcmp(file->path, MAL_ASSET_COMPLETION_MARKER) == 0) {
-            return EINVAL;
-        }
+        if (!asset_storable_path(file->path)) return EINVAL;
         char *destination = asset_join(root, file->path);
         if (destination == nullptr) return ENOMEM;
-        char *slash = strrchr(destination, '/');
-        if (slash != nullptr) {
-            *slash = '\0';
-            int err = mal_posix_fs_mkdir(destination, true);
-            *slash = '/';
-            if (err != 0) {
-                free(destination);
-                return err;
-            }
+        int err = asset_make_parent(destination);
+        if (err == 0) {
+            err = mal_posix_fs_write_file(destination, (const byte *) file->data, file->length);
         }
-        int err = mal_posix_fs_write_file(destination, (const byte *) file->data, file->length);
         free(destination);
         if (err != 0) return err;
     }
@@ -1127,7 +1136,92 @@ static int asset_write_tree(const MalAsset *asset, const char *root, const char 
     return err;
 }
 
-int mal_asset_materialize(const MalAsset *asset, const char *base, char **out_path) {
+/* Puts one file in place by renaming a finished copy from `scratch`, a directory made on
+ * first use, so another process sees the whole file or none. */
+static int asset_replace_file(
+    const char *base, char **scratch, char *destination, const byte *data, usize length) {
+    if (*scratch == nullptr) {
+        char *prefix = asset_join(base, MAL_ASSET_SCRATCH_PREFIX);
+        if (prefix == nullptr) return ENOMEM;
+        int err = mal_posix_fs_mkdtemp(prefix, scratch);
+        free(prefix);
+        if (err != 0) {
+            free(*scratch);
+            *scratch = nullptr;
+            return err;
+        }
+    }
+    char *copy = asset_join(*scratch, "file");
+    if (copy == nullptr) return ENOMEM;
+    int err = mal_posix_fs_write_file(copy, data, length);
+    if (err == 0) err = asset_make_parent(destination);
+    if (err == 0) err = mal_posix_fs_rename(copy, destination);
+    free(copy);
+    return err;
+}
+
+/*
+ * Brings back what a cleaner of temporary files took from `target`: it removes single
+ * files by age and leaves the others, the marker too. The directory itself stays, since
+ * other processes may use its files or repair it at the same moment; its name fixes the
+ * contents, so whoever renames last writes the same bytes. Without a marker every file is
+ * written again; with one, only `member` is looked at, or each file for
+ * `MAL_ASSET_ALL_FILES`.
+ */
+static int asset_repair(const MalAsset *asset, i32 member, const char *base, const char *target,
+    const char *identity) {
+    bool marked;
+    int err = asset_is_marked(target, identity, &marked);
+    char *scratch = nullptr;
+    for (i32 i = 0; err == 0 && i < asset->file_count; i++) {
+        if (marked && member != MAL_ASSET_ALL_FILES && member != i) continue;
+        const MalAssetFile *file = &asset->files[i];
+        if (!asset_storable_path(file->path)) {
+            err = EINVAL;
+            break;
+        }
+        char *path = asset_join(target, file->path);
+        if (path == nullptr) {
+            err = ENOMEM;
+            break;
+        }
+        MalPosixStat stats;
+        bool intact = marked && mal_posix_fs_stat(path, &stats) == 0
+            && stats.type == MAL_POSIX_FT_FILE && stats.size == (f64) file->length;
+        if (!intact) {
+            err = asset_replace_file(base, &scratch, path, (const byte *) file->data, file->length);
+        }
+        free(path);
+    }
+    if (err == 0 && !marked) {
+        char *marker = asset_join(target, MAL_ASSET_COMPLETION_MARKER);
+        err = marker == nullptr ? ENOMEM
+            : asset_replace_file(base, &scratch, marker, (const byte *) identity, strlen(identity));
+        free(marker);
+    }
+    if (scratch != nullptr) mal_posix_fs_rm(scratch, true, true);
+    free(scratch);
+    return err;
+}
+
+/* Writes the whole asset next to `target` and renames it there. */
+static int asset_create(
+    const MalAsset *asset, const char *base, const char *target, const char *identity) {
+    char *prefix = asset_join(base, MAL_ASSET_SCRATCH_PREFIX);
+    if (prefix == nullptr) return ENOMEM;
+    char *scratch = nullptr;
+    int err = mal_posix_fs_mkdtemp(prefix, &scratch);
+    free(prefix);
+    if (err == 0) {
+        err = asset_write_tree(asset, scratch, identity);
+        if (err == 0) err = mal_posix_fs_rename(scratch, target);
+        if (err != 0) mal_posix_fs_rm(scratch, true, true);
+    }
+    free(scratch);
+    return err;
+}
+
+int mal_asset_materialize(const MalAsset *asset, i32 member, const char *base, char **out_path) {
     int err = mal_posix_fs_mkdir(base, true);
     if (err != 0) return err;
 
@@ -1144,46 +1238,23 @@ int mal_asset_materialize(const MalAsset *asset, const char *base, char **out_pa
     }
 
     bool exists;
-    bool valid;
-    err = asset_cache_valid(target, identity, &exists, &valid);
-    if (err != 0) goto fail;
-    if (valid) goto ready;
-    if (exists) {
-        err = mal_posix_fs_rm(target, true, false);
-        if (err != 0 && err != ENOENT) goto fail;
-    }
-
-    char *temp_prefix = asset_join(base, ".maligator-asset-tmp-");
-    char *temp = nullptr;
-    if (temp_prefix == nullptr) {
-        err = ENOMEM;
-        goto fail;
-    }
-    err = mal_posix_fs_mkdtemp(temp_prefix, &temp);
-    free(temp_prefix);
-    if (err != 0) {
-        free(temp);
-        goto fail;
-    }
-    err = asset_write_tree(asset, temp, identity);
-    if (err == 0) err = mal_posix_fs_rename(temp, target);
-    if (err != 0) {
-        bool race_exists;
-        bool race_valid;
-        int race_err = asset_cache_valid(target, identity, &race_exists, &race_valid);
-        mal_posix_fs_rm(temp, true, true);
-        free(temp);
-        if (race_err == 0 && race_valid) {
-            err = 0;
-            goto ready;
+    err = asset_directory_exists(target, &exists);
+    if (err == 0 && !exists) {
+        err = asset_create(asset, base, target, identity);
+        // Another process can have been first, which fails the rename.
+        if (err != 0) {
+            int race_err = asset_directory_exists(target, &exists);
+            if (race_err != 0) err = race_err;
+            else if (exists) err = 0;
         }
-        if (race_err != 0) err = race_err;
-        goto fail;
     }
-    free(temp);
-
-ready:
+    if (err == 0 && exists) err = asset_repair(asset, member, base, target, identity);
     free(identity);
+    if (err != 0) {
+        free(target);
+        return err;
+    }
+
     if (asset->directory) {
         *out_path = target;
         return 0;
@@ -1195,11 +1266,6 @@ ready:
     *out_path = asset_join(target, asset->files[0].path);
     free(target);
     return *out_path != nullptr ? 0 : ENOMEM;
-
-fail:
-    free(identity);
-    free(target);
-    return err;
 }
 
 MalValue mal_asset_handle(MalVm *vm, MalValue json) {

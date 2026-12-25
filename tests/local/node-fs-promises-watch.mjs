@@ -30,4 +30,16 @@ try {
 	clearInterval(timer);
 	rmSync(dir, { recursive: true, force: true });
 }
+const aborted = mkdtempSync(path.join(tmpdir(), "mal-fs-promises-watch-"));
+const hang = setTimeout(() => {
+	throw new Error("promises.watch ignored an aborted signal");
+}, 10_000);
+try {
+	for await (const _ of watch(aborted, { signal: AbortSignal.abort() }));
+} catch (error) {
+	console.log("promises already aborted", error.name, error.code);
+} finally {
+	clearTimeout(hang);
+	rmSync(aborted, { recursive: true, force: true });
+}
 if (!renamed) throw new Error("Timed out waiting for a promises.watch notification");

@@ -19,38 +19,36 @@
  * or change that owner's dispositions; teardown clears only its own reactor.
  */
 
-typedef enum MalHostSignal {
-    MAL_HOST_SIGNAL_INT,
-    MAL_HOST_SIGNAL_TERM,
-    MAL_HOST_SIGNAL_HUP,
-    MAL_HOST_SIGNAL_COUNT,
-} MalHostSignal;
-
-/** The Node-visible name of a bridged signal ("SIGINT" / "SIGTERM"). */
-const char *mal_host_signal_name(MalHostSignal signal);
+/** The signals this host has a name for, by index; null and 0 past the last one. Two
+ * names can share a number (SIGABRT and SIGIOT). */
 const char *mal_host_signal_constant_name(i32 index);
 int mal_host_signal_constant_number(i32 index);
+
+/** The number of a Node signal name, or 0 for a name this host doesn't have. */
 int mal_host_signal_number_named(const char *name);
 
-/** Map a Node signal name to its slot; false for a signal this host cannot bridge. */
-bool mal_host_signal_lookup(const char *name, MalHostSignal *out);
-
 /**
- * Install the bridging handler for `signal`, waking `reactor` on delivery.
- * A different reactor cannot replace the process owner. Returns false when the
- * disposition could not be installed, leaving the previous one in place.
+ * Install the bridging handler for signal `number`, waking `reactor` on delivery.
+ * A different reactor cannot replace the process owner. Returns 0, or the errno of a
+ * disposition that could not be installed, leaving the previous one in place; the
+ * system refuses SIGKILL and SIGSTOP with EINVAL.
  */
-bool mal_host_signal_listen(MalReactor *reactor, MalHostSignal signal);
+int mal_host_signal_listen(MalReactor *reactor, int number);
 
 /**
  * Restore the disposition that was in effect before mal_host_signal_listen —
  * normally SIG_DFL, so the signal's default action (terminating the process)
- * resumes once the last listener is gone. Idempotent.
+ * resumes once the last listener is gone. SIGCHLD, whose default is to do nothing,
+ * keeps the handler, since the reactor may rely on it by then. Idempotent.
  */
-void mal_host_signal_unlisten(MalReactor *reactor, MalHostSignal signal);
+void mal_host_signal_unlisten(MalReactor *reactor, int number);
 
-/** Consume a pending delivery. Main-thread only; coalesces repeats. */
-bool mal_host_signal_take(MalReactor *reactor, MalHostSignal signal);
+/** The bridging handler, for the reactor's own use of SIGCHLD. */
+void mal_host_signal_handler(int signo);
+
+/** Consume one pending delivery and return its number, or 0 when there is none.
+ * Main-thread only; coalesces repeats. */
+int mal_host_signal_take(MalReactor *reactor);
 
 /** Restore every bridged disposition and drop the reactor reference (teardown). */
 void mal_host_signal_reset(MalReactor *reactor);

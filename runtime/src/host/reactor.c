@@ -11,6 +11,7 @@
 
 #include "gc_process.h"
 #include "monotonic_clock.h"
+#include "posix_signal.h"
 
 #if defined(__APPLE__) || defined(__FreeBSD__)
 #define MAL_REACTOR_KQUEUE 1
@@ -1117,13 +1118,18 @@ static _Atomic(int) mal_child_signal_write_fd = -1;
 
 static_assert(ATOMIC_INT_LOCK_FREE == 2, "signal pipe descriptor must be lock-free");
 
-static void mal_child_signal_handler(int signal) {
-    (void) signal;
+void mal_reactor_child_signal(void) {
     int saved_errno = errno;
     int fd = atomic_load_explicit(&mal_child_signal_write_fd, memory_order_acquire);
+    if (fd < 0) return;
     unsigned char byte = 1;
     while (write(fd, &byte, 1) < 0 && errno == EINTR) {}
     errno = saved_errno;
+}
+
+static void mal_child_signal_handler(int signal) {
+    (void) signal;
+    mal_reactor_child_signal();
 }
 
 // A single self-pipe receives process-wide signals. Each subscribed reactor gets
@@ -1163,7 +1169,9 @@ static int mal_reactor_move_above_stdio(int fd) {
 static int mal_child_signal_start(void) {
     struct sigaction current;
     if (sigaction(SIGCHLD, nullptr, &current) < 0) return errno;
-    if (current.sa_handler != SIG_DFL || (current.sa_flags & SA_NOCLDWAIT) != 0) return EBUSY;
+    // With a process.on("SIGCHLD") listener the bridging handler reports children here.
+    bool bridged = current.sa_handler == mal_host_signal_handler;
+    if ((!bridged && current.sa_handler != SIG_DFL) || (current.sa_flags & SA_NOCLDWAIT) != 0) return EBUSY;
 
     int fds[2];
     if (pipe2(fds, O_CLOEXEC) < 0) return errno;
@@ -1182,7 +1190,7 @@ static int mal_child_signal_start(void) {
                 .sa_flags = SA_NOCLDSTOP | SA_RESTART};
             sigemptyset(&action.sa_mask);
             atomic_store_explicit(&mal_child_signal_write_fd, fds[1], memory_order_release);
-            if (sigaction(SIGCHLD, &action, nullptr) == 0) return 0;
+            if (bridged || sigaction(SIGCHLD, &action, nullptr) == 0) return 0;
             error = errno;
             atomic_store_explicit(&mal_child_signal_write_fd, -1, memory_order_relaxed);
         }

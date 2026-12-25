@@ -12,6 +12,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-process-events-"));
 
@@ -253,6 +254,28 @@ describe("process as an EventEmitter", () => {
 		expect(session.lines.filter((line) => line.startsWith("SIGNAL "))).toEqual([
 			"SIGNAL SIGINT 1",
 		]);
+	});
+
+	it.each(["every", "kill-arguments"])(
+		"sends and receives signals as Node.js does (%s)",
+		(mode) => {
+			const env = { NODE_SIGNAL_MODE: mode };
+			const expected = nodeReferenceOutput(["tests/local/node-process-events.mts"], {
+				env: { ...process.env, ...env },
+			});
+			expect(runToStdout(events, { env })).toBe(expected);
+		},
+	);
+
+	it("ends the process by a signal whose listener is gone", async () => {
+		const session = await withFixture(
+			events,
+			{ NODE_SIGNAL_MODE: "restored" },
+			async (f) => {
+				await f.line("READY");
+			},
+		);
+		expectTermination(session, { status: null, signal: "SIGUSR2" });
 	});
 
 	it.each(["removed", "remove-all"])(
