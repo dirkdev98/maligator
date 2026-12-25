@@ -1763,6 +1763,8 @@ interface ResolvedTarget {
 		readonly symbol: string;
 		/** Per field it returns in place of the object, in order: its kinds as `Type` bits. */
 		readonly fields: ReadonlyArray<readonly [name: string, kinds: number]>;
+		/** The names of the object that some path of the caller makes from them, in order. */
+		readonly whole?: ReadonlyArray<string>;
 		/** The records that the call passes by their fields. */
 		readonly takes?: ReadonlyArray<TakenRecord>;
 		readonly signature?: Signature;
@@ -1792,10 +1794,10 @@ export function resolveCalls(
 	const module = moduleCalls(outline);
 	let resolver: Resolver | undefined;
 	for (const [index, request] of calls.requests.entries()) {
-		const local = localAnswer(module, request);
+		const local = localAnswer(module, request, calls.requests);
 		if (local.leaves) {
 			resolver ??= new Resolver(scope);
-			const target = resolveRequest(resolver, module, request, keepCalls);
+			const target = resolveRequest(resolver, module, request, calls.requests, keepCalls);
 			if (target !== undefined) resolved.push({ request: index, ...target });
 			continue;
 		}
@@ -1813,16 +1815,21 @@ export function resolveCalls(
 function leavesModule(outline: ModuleOutline, calls: FamilyCalls | undefined): boolean {
 	if (calls?.requests === undefined) return false;
 	const module = moduleCalls(outline);
-	return calls.requests.some((request) => localAnswer(module, request).leaves);
+	const { requests } = calls;
+	return requests.some((request) => localAnswer(module, request, requests).leaves);
 }
 
 /** Holds for every product, so a copy that some of them don't take is part of it. */
-function localAnswer(module: ModuleCalls, request: CallRequest): LocalAnswer {
+function localAnswer(
+	module: ModuleCalls,
+	request: CallRequest,
+	others: ReadonlyArray<CallRequest>,
+): LocalAnswer {
 	let answer = module.answers.get(request);
 	if (answer === undefined) {
 		const resolver = module.local;
 		resolver.leaves = false;
-		const target = resolveRequest(resolver, module, request, false);
+		const target = resolveRequest(resolver, module, request, others, false);
 		answer = { leaves: resolver.leaves, target };
 		module.answers.set(request, answer);
 	}
@@ -1833,6 +1840,8 @@ function resolveRequest(
 	resolver: Resolver,
 	module: ModuleCalls,
 	request: CallRequest,
+	/** Those of its family, whose results it may pass. */
+	others: ReadonlyArray<CallRequest>,
 	keepCalls: boolean,
 ): ResolvedTarget | undefined {
 	const { callee, exact, constructs, consumes, kept, varying = 0 } = request;
@@ -1848,9 +1857,14 @@ function resolveRequest(
 	}
 	if (resolver.ask(at, Question.family, family)!.needsNew) return undefined;
 	const copy = kept || keepCalls ? undefined : offeredCopy(resolver, target, varying);
-	const entry = entryFor(resolver, target, request);
+	const entry = entryFor(resolver, target, request, (made) => {
+		const maker = resolver.exactFunctionOf(module, others[made]!.callee[0]!);
+		return (
+			(maker && resolver.ask(maker.module, Question.entry, maker.family))?.fields ?? []
+		);
+	});
 	const result =
-		consumes === undefined
+		consumes === undefined || !(consumes.kinds || consumes.fields)
 			? undefined
 			: consumes.kinds && givesNumber(entry)
 				? { kinds: Type.number }
@@ -1893,6 +1907,7 @@ function entryFor(
 	resolver: Resolver,
 	{ module, family }: Callee,
 	request: CallRequest,
+	fieldsGiven: (request: number) => ReadonlyArray<string>,
 ): ResolvedTarget["entry"] {
 	const { numbers, consumes, records } = request;
 	// An entry takes Numbers, gives one, or does without a record of its callers.
@@ -1905,7 +1920,7 @@ function entryFor(
 		return undefined;
 	const found = resolver.ask(module, Question.entry, family);
 	if (found === undefined) return undefined;
-	if (!satisfies(request, found)) return undefined;
+	if (!satisfies(request, found, fieldsGiven)) return undefined;
 	const { symbol, fields, signature, takes } = found;
 	const shared = {
 		symbol,
@@ -1914,12 +1929,11 @@ function entryFor(
 	};
 	if (fields.length === 0) return { ...shared, fields: [] };
 	if (consumes?.demand?.every((name) => fields.includes(name)) !== true) return undefined;
+	if (consumes.whole && found.whole === undefined) return undefined;
 	return {
 		...shared,
-		fields: fields.map(
-			(name) =>
-				[name, resolver.ask(module, Question.field, `${family}\n${name}`)!] as const,
-		),
+		...(consumes.whole ? { whole: found.whole! } : {}),
+		fields: fields.map((name, at) => [name, found.kinds![at]!] as const),
 	};
 }
 

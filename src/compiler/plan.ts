@@ -17,6 +17,7 @@ import {
 	sourcePosition,
 	withCopiedPositions,
 } from "./copies.ts";
+import type { RecordUse } from "./demand.ts";
 import { isConstruct } from "./effects.ts";
 import { EntryContradiction, fieldOrder } from "./entries.ts";
 import type { PrivateEntry, TakenRecord } from "./entries.ts";
@@ -154,7 +155,6 @@ export function planFamily(
 		return input.symbol;
 	};
 	checkTargets(module.outline, inputs);
-	const separable = separateCalls(body, sites, inputs);
 	const revisits = new OptionalRevisits(module.revisits(name));
 	const copies = keepCalls
 		? new Map()
@@ -172,9 +172,9 @@ export function planFamily(
 			);
 	const returned =
 		entry !== undefined && entry.fields.length > 0 ? entry.fields : undefined;
-	const calls = new Map([...separable].filter(([call]) => !copies.has(call)));
-	const taking = takingCalls(body, sites, inputs, copies, separable);
 	const { copied: bodies, passed } = copiedRecords(body, copies);
+	const calls = separateCalls(module, name, inputs, body, sites, copies, bodies);
+	const taking = takingCalls(body, sites, inputs, copies, calls);
 	for (const [call, takes] of taking)
 		for (const { parameter } of takes)
 			passed.add(body.operands[body.b[call]! + parameter]!);
@@ -249,7 +249,7 @@ export function planFamily(
 		reported: familySymbol(id, role, entry?.family ?? name),
 		callees: ir.callees.map(symbolOf),
 		numbers: inputs.numbers,
-		...(entry === undefined ? {} : { returns: resultsOf(module, entry) }),
+		...(entry === undefined ? {} : { returns: resultsOf(entry) }),
 		positions: withCopiedPositions(shownNames(module.positions(name), ir), copied),
 		sourceOffset: (position) => sourcePosition(position, copied),
 		guards: () => {
@@ -277,14 +277,9 @@ function shownNames(table: PositionTable, ir: FamilyIr): PositionTable {
 	return { ...table, names };
 }
 
-/** What the callers of a private entry read from the summaries about its results. */
-function resultsOf(
-	{ outline }: AnalyzedModule,
-	{ family, fields, signature }: PrivateEntry,
-): ReadonlyArray<number> {
-	if (fields.length === 0) return [signature?.returns ?? ANY];
-	const known = familyNamed(outline, family)?.calls?.result;
-	return fields.map((name) => known?.fields?.[name] ?? ANY);
+/** What the callers of a private entry count on, per result. */
+function resultsOf({ kinds, signature }: PrivateEntry): ReadonlyArray<number> {
+	return kinds ?? [signature?.returns ?? ANY];
 }
 
 /**
@@ -439,19 +434,30 @@ function isWorthGuessing({ kinds, fields }: ResultFact, operations: number): boo
 
 /** The calls a private entry answers, each with the fields that entry returns. */
 function separateCalls(
+	{ outline }: AnalyzedModule,
+	name: string,
+	{ targets }: FamilyInputs,
 	ir: FamilyIr,
 	sites: CallSites,
-	{ targets }: FamilyInputs,
+	copies: ReadonlyMap<number, unknown>,
+	copied: ReadonlyMap<number, RecordUse>,
 ): SplitResults {
 	const calls = new Map<number, SplitResult>();
+	const { requests } = familyNamed(outline, name)?.calls ?? {};
 	for (const { request, entry } of targets ?? [])
 		if (entry !== undefined && entry.fields.length > 0) {
-			const result = { entry: entry.symbol, fields: entry.fields.map(([name]) => name) };
-			for (const at of sites[request]!) calls.set(at, result);
+			const { hands, whole } = requests?.[request]?.consumes ?? {};
+			const result = {
+				entry: entry.symbol,
+				fields: entry.fields.map(([field]) => field),
+				isOptional: hands !== undefined || whole === true,
+				whole: entry.whole,
+			};
+			for (const at of sites[request]!) if (!copies.has(at)) calls.set(at, result);
 		}
 	if (calls.size === 0) return calls;
 	const analysis = FamilyAnalysis.begin(ir, "calls");
-	const separable = separableCalls(analysis, calls);
+	const separable = separableCalls(analysis, calls, copied);
 	analysis.handOver();
 	return separable;
 }

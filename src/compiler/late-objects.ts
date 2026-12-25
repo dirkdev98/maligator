@@ -136,6 +136,60 @@ function usesOf(
 	return needs.size === 0 ? undefined : { accesses, needs };
 }
 
+/** What a family does with a record that some paths need the object of. */
+export interface LateUse {
+	/** The names it reads, apart from the calls. */
+	readonly names: ReadonlyArray<string>;
+	/** The calls that get its fields, all of which come before the object is there. */
+	readonly calls: ReadonlySet<number>;
+}
+
+/**
+ * What a family does with a record that `value` is each time it is made, as long as that
+ * makes its object late: every use but reads of fields and the calls that `takes` holds for
+ * needs the object, in a block of its own that some path leaves out. Without `revisits`, who
+ * asks has paid for the same question before.
+ */
+export function lateUse(
+	analysis: FamilyAnalysis,
+	value: number,
+	revisits: OptionalRevisits | undefined,
+	takes: (call: number) => boolean,
+): LateUse | undefined {
+	const { ir, uses, blockOf } = analysis;
+	const names = new Set<string>();
+	const calls = new Set<number>();
+	const needs = new Map<number, ReadonlyArray<OperandSlot>>();
+	for (let at = uses.userStart[value]!; at < uses.userStart[value + 1]!; at++) {
+		const user = uses.users[at]!;
+		const op = ir.op[user];
+		if (op === Op.Jump) return undefined;
+		if (op === Op.GetNamed) names.add(ir.names[ir.b[user]!]!);
+		else if (onlyRefusesNullish(ir, user)) continue;
+		else if (op === Op.Call && (calls.has(user) || takes(user))) calls.add(user);
+		else if (
+			op === Op.SetNamed ||
+			op === Op.SetNamedSloppy ||
+			blockOf[user] === blockOf[value] ||
+			!canMakeBefore(ir, user, blockOf[user]!)
+		)
+			return undefined;
+		else needs.set(user, []);
+	}
+	if (needs.size === 0 || calls.size + names.size === 0) return undefined;
+	// Its own block is where most of the uses above are.
+	const pay = (block: number) =>
+		block === blockOf[value] || revisits === undefined || revisits.spend();
+	if (!isWorthwhile(analysis, value, needs, pay)) return undefined;
+	const made = followObject(analysis, value, needs, pay);
+	const needing = new Set([...needs.keys()].map((user) => blockOf[user]!));
+	for (const call of calls) {
+		const block = blockOf[call]!;
+		if (made?.get(block) !== Made.no || needing.has(block)) return undefined;
+	}
+	return { names: [...names], calls };
+}
+
 function accessesField(
 	ir: FamilyIr,
 	user: number,

@@ -313,6 +313,14 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#asm.storeAt(64, base, offset, from);
 	}
 
+	loadDouble(to: number, base: number, offset: number): void {
+		this.#asm.sseAt("movsd", to, base, offset);
+	}
+
+	storeDouble(from: number, base: number, offset: number): void {
+		this.#asm.storeFloatAt(8, base, offset, from);
+	}
+
 	storePair64(a: number, b: number, base: number, offset: number): void {
 		this.store64(a, base, offset);
 		this.store64(b, base, offset + 8);

@@ -37,6 +37,13 @@ export interface PrivateEntry {
 	 * else of the object it makes. Empty when it returns what the function returns.
 	 */
 	readonly fields: ReadonlyArray<string>;
+	/**
+	 * Those are all the fields of the object, which has them in this order. So a caller can
+	 * make that object on the paths that need it.
+	 */
+	readonly whole?: ReadonlyArray<string>;
+	/** What each of `fields` is when its callers keep to its signature. Left out for no fields. */
+	readonly kinds?: ReadonlyArray<number>;
 	/** The parameters that it gets the fields of, as arguments in the place of the object. */
 	readonly takes?: ReadonlyArray<TakenRecord>;
 	/** Left out when it takes an argument vector like the public entry. */
@@ -81,12 +88,24 @@ export function fieldOrder({
 	]);
 }
 
-/** Whether a call passes an object for every parameter that an entry gets the fields of. */
-export function passesRecords(
+/** The fields that the entry gives which answers a request of the same family. */
+type FieldsGiven = (request: number) => ReadonlyArray<string>;
+
+/** Whether a call passes a record for every parameter that an entry gets the fields of. */
+function passesRecords(
 	{ records }: Pick<CallRequest, "records">,
 	takes: ReadonlyArray<TakenRecord>,
+	fieldsGiven: FieldsGiven,
 ): boolean {
-	return takes.every(({ parameter, names }) => defines(records?.[parameter], names));
+	return takes.every(({ parameter, names }) => {
+		const record = records?.[parameter];
+		return record && "made" in record
+			? record.made.every((request) => {
+					const given = fieldsGiven(request);
+					return names.every((name) => given.includes(name));
+				})
+			: defines(record, names);
+	});
 }
 
 function defines(
@@ -137,22 +156,49 @@ export function privateEntries(
 	const passed = passedNumbers(families, shapes);
 	const numbers = numericEntries(families, shapes, passed, calleeOf, limits);
 	const entries = families.flatMap(({ name, calls }): Array<PrivateEntry> => {
-		const { fields, takes } = shapes.get(name) ?? WHOLE;
+		const { fields, takes, whole } = shapes.get(name) ?? WHOLE;
 		const numeric = numbers.get(name);
 		if (fields.length === 0 && takes.length === 0 && numeric === undefined) return [];
-		if (takes.length === 0) return [{ family: name, fields, ...numeric }];
+		if (fields.length === 0 && takes.length === 0)
+			return [{ family: name, fields, ...numeric }];
 		const taken = passed.get(name);
-		// More than fit in registers come in a vector, like the arguments of any function.
-		if (taken === undefined) return [{ family: name, fields, takes }];
+		const { fields: own, calls: returned } = calls!.result ?? {};
+		// Of what another function made, only `passedNumbers` knows anything.
+		const kinds = fields.map((field) =>
+			taken?.made.has(field)
+				? Type.number
+				: returned === undefined
+					? (own?.[field] ?? ANY)
+					: ANY,
+		);
+		const shape = {
+			fields,
+			...(fields.length === 0 ? {} : { kinds }),
+			...(whole === undefined ? {} : { whole }),
+			...(takes.length === 0 ? {} : { takes }),
+		};
+		// Any others come in a vector, like the arguments of any function.
+		if (taken?.hasSignature !== true) return [{ family: name, ...shape }];
 		const parameters = taken.places.map((_, at) =>
 			(taken.numbers & (1 << at)) === 0 ? ANY : Type.number,
 		);
+		if (fields.length > 0) {
+			const [returns, ...further] = kinds.map((kind) =>
+				kind === Type.number ? kind : ANY,
+			);
+			const signature = {
+				parameters,
+				returns: returns!,
+				...(further.length === 0 ? {} : { further }),
+			};
+			return [{ family: name, ...shape, signature }];
+		}
 		const isNumber =
 			taken.isClosed &&
 			calls!.numeric !== undefined &&
 			returnsNumber(calls!.numeric, taken.known);
 		const returns = isNumber ? Type.number : ANY;
-		return [{ family: name, fields, takes, signature: { parameters, returns } }];
+		return [{ family: name, ...shape, signature: { parameters, returns } }];
 	});
 	const contradicted = entries.filter(isContradicted);
 	if (contradicted.length === 0) return entries;
@@ -161,148 +207,215 @@ export function privateEntries(
 }
 
 /** The records that an entry does without. */
-type Shape = Required<Pick<PrivateEntry, "fields" | "takes">>;
+type Shape = Required<Pick<PrivateEntry, "fields" | "takes">> &
+	Pick<PrivateEntry, "whole">;
 
 const WHOLE: Shape = { fields: [], takes: [] };
 
-/** Per function that gets an entry for the records it takes or returns: which ones. */
-function recordEntries(
-	families: ReadonlyArray<EntryCandidate>,
-	limits: LimitsProfile,
-): Map<string, Shape> {
-	const returned = returnedFields(families, limits);
-	const taken = takenRecords(families, returned, limits);
-	const shapes = new Map<string, Shape>();
-	for (const [name, { fields }] of returned) shapes.set(name, { fields, takes: [] });
-	for (const [name, taker] of taken)
-		shapes.set(name, {
-			fields: taker.splits ? returned.get(name)!.fields : [],
-			takes: takesOf(taker),
-		});
-	return shapes;
-}
-
-interface ReturnedFields {
-	readonly fields: ReadonlyArray<string>;
-	/** How many requests use the result for nothing else. */
-	readonly requests: number;
-}
-
-/** Per function that can return the fields of its object to enough callers: those fields. */
-function returnedFields(
-	families: ReadonlyArray<EntryCandidate>,
-	limits: LimitsProfile,
-): Map<string, ReturnedFields> {
-	const records = new Map<
-		string,
-		{ bytes: number; fields: Set<string>; requests: number }
-	>();
-	for (const { name, calls } of families)
-		if (calls?.result?.record !== undefined)
-			records.set(name, { ...calls.result.record, fields: new Set(), requests: 0 });
-	const entries = new Map<string, ReturnedFields>();
-	if (records.size === 0) return entries;
-	const defined = new Map(
-		families.map(({ name, calls }) => [name, calls?.result?.fields ?? {}]),
-	);
-	for (const { calls } of families)
-		for (const request of calls?.requests ?? []) {
-			const demand = request.consumes?.demand;
-			if (demand === undefined) continue;
-			const family = calledFunction(request);
-			const record = records.get(family);
-			const has = defined.get(family)!;
-			if (record === undefined || !demand.every((name) => Object.hasOwn(has, name)))
-				continue;
-			record.requests++;
-			for (const name of demand) record.fields.add(name);
-		}
-	for (const { name, operations } of families) {
-		const record = records.get(name);
-		if (
-			record !== undefined &&
-			record.fields.size <= MAX_FIELDS &&
-			operations <= limits.record * record.requests &&
-			record.bytes <= limits.record * MEAN_BYTES * record.requests
-		)
-			entries.set(name, {
-				fields: [...record.fields].sort(),
-				requests: record.requests,
-			});
-	}
-	return entries;
-}
-
-/** A function with parameters that an entry could get the fields of. */
-interface Taker {
+/** A function that makes records for its callers, or takes them from those, or both. */
+interface Sharer {
 	readonly name: string;
 	readonly operations: number;
-	readonly bytes: number;
+	/** Per code it could have, by estimate: of an entry that gives fields, and one that takes them. */
+	readonly makerBytes: number;
+	readonly takerBytes: number;
+	/** How many it has, or without limit when nothing is known of them. */
 	readonly parameters: number;
 	/** Per parameter that its entry takes apart: the names it needs. Loses entries only. */
 	readonly names: Map<number, Set<string>>;
 	/** The parameters it hands to another function, or to itself, and as which argument. */
-	readonly hands: Array<readonly [parameter: number, to: Taker, argument: number]>;
-	/** The calls that pass it records, with the function that makes each if that is one too. */
-	readonly calls: Array<readonly [from: Taker | undefined, request: CallRequest]>;
-	/** What to look at again once this one loses a parameter or needs another name. */
-	readonly affects: Set<Taker>;
-	/** Whether its entry returns the fields of its object as well. */
+	readonly hands: Array<readonly [parameter: number, to: Sharer, argument: number]>;
+	/** Its calls of functions like it, and the calls that others make of it. */
+	readonly asks: Array<SharedCall>;
+	readonly calls: Array<SharedCall>;
+	/** What to look at again once this one loses something or needs another name. */
+	readonly affects: Set<Sharer>;
+	/** What each record it makes defines, and the functions that make some of them for it. */
+	readonly defined: ReadonlySet<string>;
+	/** Whether that is all, in the same order each time. */
+	readonly isAlike: boolean;
+	readonly makers: Array<Sharer>;
+	/** Whether its entry returns the fields of its object. */
 	splits: boolean;
+	/** The names that its callers may ask for. Only grows. */
+	readonly wanted: Set<string>;
+	/** How many requests do with those. */
+	answers: number;
+}
+
+/** A request whose callee takes or makes records, and what it does with them. */
+interface SharedCall {
+	/** The function it is in, when that takes or makes records itself. */
+	readonly from: Sharer | undefined;
+	readonly to: Sharer;
+	readonly request: CallRequest;
+	/** Per argument that calls make: those calls, or undefined for one of another kind. */
+	readonly made: ReadonlyArray<ReadonlyArray<SharedCall> | undefined>;
+	/** What else gets the result, and as which argument. */
+	readonly hands: ReadonlyArray<readonly [to: Sharer | undefined, argument: number]>;
 }
 
 /**
- * Chooses the parameters that entries get the fields of, for calls that make an object for
- * nothing else.
+ * Chooses the fields that entries return and the parameters that they get the fields of, for
+ * calls that make an object for nothing else.
  *
- * A function that hands such an object on needs an entry of the other one that does without
- * it too. So each starts with every parameter it can take apart, and its calls count as if
- * they pass on the fields. From there functions only lose parameters: those that too few
- * calls pass a record for, and those that they hand to a parameter that is lost. In the end
- * no entry stays that only other entries call.
+ * Each choice rests on others: a record that one call makes for another is only gone when
+ * both functions do without it, and so is one that a function hands on, or that it returns
+ * as another one made it. So each starts with all it could do without, and its calls count
+ * as if they ask for that. From there functions only lose: the result that too few calls take
+ * apart, the parameters that too few calls pass a record for, and those that they hand to a
+ * parameter that is lost. In the end no entry stays that only other entries call.
  */
-function takenRecords(
+function recordEntries(
 	families: ReadonlyArray<EntryCandidate>,
-	returned: ReadonlyMap<string, ReturnedFields>,
 	limits: LimitsProfile,
-): Map<string, Taker> {
-	const takers = new Map<string, Taker>();
+): Map<string, Shape> {
+	const sharers = findSharers(families);
+	const publicCalls = linkSharers(families, sharers);
+	const pending = new Set(sharers.values());
+	for (const sharer of pending) {
+		pending.delete(sharer);
+		let changed = false;
+		while (
+			followHands(sharer) ||
+			settleMade(sharer, limits) ||
+			settleTaken(sharer, limits)
+		)
+			changed = true;
+		if (changed) for (const affected of sharer.affects) pending.add(affected);
+	}
+	return shapesOf(publicCalls);
+}
+
+function findSharers(families: ReadonlyArray<EntryCandidate>): Map<string, Sharer> {
+	const defined = definedFields(families);
+	const sharers = new Map<string, Sharer>();
 	for (const { name, operations, calls } of families) {
 		const { bytes, parameters = [] } = calls?.arguments ?? {};
-		if (bytes === undefined) continue;
+		const made = defined.get(name);
+		if (bytes === undefined && made === undefined) continue;
 		const names = new Map(
 			parameters.flatMap((use, at) =>
-				use !== null && readsAlone(use) ? [[at, new Set(use.reads)] as const] : [],
+				bytes !== undefined && use !== null && readsAlone(use)
+					? [[at, new Set(use.reads)] as const]
+					: [],
 			),
 		);
-		takers.set(name, {
+		sharers.set(name, {
 			name,
 			operations,
-			bytes,
-			parameters: parameters.length,
+			makerBytes: calls?.result?.record?.bytes ?? 0,
+			takerBytes: bytes ?? 0,
+			parameters:
+				calls?.arguments?.parameters.length ??
+				calls?.result?.record?.parameters ??
+				Number.POSITIVE_INFINITY,
 			names,
 			hands: [],
+			asks: [],
 			calls: [],
 			affects: new Set(),
-			splits: returned.has(name),
+			defined: made?.names ?? new Set(),
+			isAlike: made?.isAlike === true,
+			makers: [],
+			splits: made !== undefined,
+			wanted: new Set(),
+			answers: 0,
 		});
 	}
-	if (takers.size === 0) return takers;
-	const takerOf = (callee: Origin) =>
-		callee.startsWith(Root.function) ? takers.get(callee.slice(1)) : undefined;
+	return sharers;
+}
+
+/**
+ * Per function that returns nothing but records: the names that all of them define, and
+ * whether those are all the names of each, in one order.
+ */
+function definedFields(
+	families: ReadonlyArray<EntryCandidate>,
+): Map<string, { readonly names: ReadonlySet<string>; readonly isAlike: boolean }> {
+	const results = new Map(
+		families.flatMap(({ name, calls }) =>
+			calls?.result?.record === undefined ? [] : [[name, calls.result] as const],
+		),
+	);
+	const defined = new Map<string, { names: ReadonlySet<string>; isAlike: boolean }>();
+	for (const name of results.keys()) {
+		let shared: Array<string> | undefined;
+		let isAlike = true;
+		const makers = new Set([name]);
+		for (const maker of makers) {
+			const result = results.get(maker);
+			if (result === undefined) {
+				shared = undefined;
+				break;
+			}
+			for (const callee of result.calls ?? []) makers.add(callee.slice(1));
+			const { fields, record } = result;
+			if (fields === undefined) continue;
+			const own = Object.keys(fields);
+			isAlike &&= record!.alike === true;
+			isAlike &&= JSON.stringify(own) === JSON.stringify(shared ?? own);
+			shared = (shared ?? own).filter((of) => Object.hasOwn(fields, of));
+		}
+		if (shared !== undefined) defined.set(name, { names: new Set(shared), isAlike });
+	}
+	return defined;
+}
+
+/** Tells the functions of each other's calls, and returns all that public bodies make. */
+function linkSharers(
+	families: ReadonlyArray<EntryCandidate>,
+	sharers: ReadonlyMap<string, Sharer>,
+): Array<SharedCall> {
+	const all: Array<SharedCall> = [];
+	if (sharers.size === 0) return all;
+	const sharerOf = (callee: Origin) =>
+		callee.startsWith(Root.function) ? sharers.get(callee.slice(1)) : undefined;
 	for (const { name, calls } of families) {
-		const from = takers.get(name);
-		for (const request of calls?.requests ?? []) {
-			if (request.records === undefined) continue;
-			const to = takerOf(request.callee[0]!);
+		const from = sharers.get(name);
+		const requests = calls?.requests ?? [];
+		/** What a call is linked with is known once every request has its place. */
+		const linked = new Map<number, SharedCall & { made: Array<Array<SharedCall>> }>();
+		for (const [place, request] of requests.entries()) {
+			const { records, consumes } = request;
+			if (
+				records === undefined &&
+				consumes?.demand === undefined &&
+				consumes?.returned !== true
+			)
+				continue;
+			const to = request.exact ? sharerOf(request.callee[0]!) : undefined;
 			if (to === undefined) continue;
-			to.calls.push([from, request]);
+			const hands = (consumes?.hands ?? []).map(
+				([callee, argument]) => [sharerOf(callee), argument] as const,
+			);
+			linked.set(place, { from, to, request, made: [], hands });
+		}
+		for (const call of linked.values()) {
+			const { to, request, made, hands } = call;
+			for (const [argument, record] of request.records?.entries() ?? [])
+				if (record && "made" in record)
+					made[argument] = record.made.flatMap((place) => linked.get(place) ?? []);
+			all.push(call);
+			to.calls.push(call);
+			from?.asks.push(call);
 			from?.affects.add(to);
+			if (request.consumes?.returned) {
+				from?.makers.push(to);
+				if (from !== undefined) to.affects.add(from);
+			}
+			// Whether one of them can do with fields decides for all.
+			for (const [taker] of hands) {
+				if (taker === undefined) continue;
+				to.affects.add(taker);
+				taker.affects.add(to);
+				for (const [other] of hands) if (other !== undefined) taker.affects.add(other);
+			}
 		}
 		for (const parameter of from?.names.keys() ?? [])
 			for (const [callee, argument] of calls!.arguments!.parameters[parameter]!.calls ??
 				[]) {
-				const to = takerOf(callee);
+				const to = sharerOf(callee);
 				if (to === undefined) from!.names.delete(parameter);
 				// An argument past the parameters of a function is lost there.
 				else if (argument < to.parameters) {
@@ -311,25 +424,95 @@ function takenRecords(
 				}
 			}
 	}
-	const pending = new Set(takers.values());
-	for (const taker of pending) {
-		pending.delete(taker);
-		let changed = false;
-		while (followHands(taker) || settleTaken(taker, returned, limits)) changed = true;
-		if (changed) for (const affected of taker.affects) pending.add(affected);
+	return all;
+}
+
+/**
+ * The names that a call needs of the record it gets, or undefined when it needs the object
+ * or its callee makes no record with all of them.
+ */
+function neededOf({ from, to, request, hands }: SharedCall): Set<string> | undefined {
+	const { demand, returned, whole } = request.consumes ?? {};
+	if (!to.splits) return undefined;
+	if (returned === true) return from?.splits === true ? new Set(from.wanted) : undefined;
+	if (demand === undefined) return undefined;
+	if (whole === true && !to.isAlike) return undefined;
+	const needed = new Set([...demand, ...(whole === true ? to.defined : [])]);
+	for (const [taker, argument] of hands) {
+		if (taker === undefined) return undefined;
+		if (argument >= taker.parameters) continue;
+		const names = taker.names.get(argument);
+		if (names === undefined) return undefined;
+		for (const name of names) needed.add(name);
 	}
-	const reached = new Set<Taker>();
-	for (const taker of takers.values())
-		if (taker.calls.some(([, request]) => passesRecords(request, takesOf(taker))))
-			reached.add(taker);
-	for (const { names, hands } of reached)
-		for (const [parameter, to] of hands) if (names.has(parameter)) reached.add(to);
-	return new Map(
-		[...takers].filter(([, taker]) => taker.names.size > 0 && reached.has(taker)),
+	return [...needed].every((name) => to.defined.has(name)) ? needed : undefined;
+}
+
+/** Whether an argument of a call is a record with the names that its callee needs there. */
+function passesRecord(
+	{ from, request, made }: SharedCall,
+	parameter: number,
+	needed: ReadonlySet<string>,
+): boolean {
+	const record = request.records?.[parameter];
+	if (!record) return false;
+	if ("parameter" in record) return from?.names.has(record.parameter) === true;
+	if ("names" in record) return defines(record, needed);
+	const makers = made[parameter]!;
+	return (
+		makers.length === record.made.length &&
+		makers.every((maker) => neededOf(maker) !== undefined)
 	);
 }
 
-function takesOf({ names }: Taker): Array<TakenRecord> {
+/** What the entries do without in the end, starting from the calls of public bodies. */
+function shapesOf(publicCalls: ReadonlyArray<SharedCall>): Map<string, Shape> {
+	const reached = new Map<Sharer, Set<string>>();
+	/** Per function: those that return its records as they are. */
+	const passing = new Map<Sharer, Set<Sharer>>();
+	const enter = (call: SharedCall, isEntry: boolean) => {
+		const { from, to, request } = call;
+		const needed = neededOf(call);
+		if (to.names.size === 0 && !to.splits) return;
+		if (to.splits && (needed === undefined || (request.consumes!.returned && !isEntry)))
+			return;
+		for (const [parameter, names] of to.names) {
+			const record = request.records?.[parameter];
+			if (record && "parameter" in record && !isEntry) return;
+			if (!passesRecord(call, parameter, names)) return;
+		}
+		const fields = reached.get(to) ?? new Set();
+		reached.set(to, fields);
+		if (!to.splits) return;
+		if (request.consumes!.returned)
+			passing.set(to, (passing.get(to) ?? new Set()).add(from!));
+		else for (const name of needed!) fields.add(name);
+	};
+	for (const call of publicCalls) enter(call, false);
+	for (const { asks } of reached.keys()) for (const call of asks) enter(call, true);
+	const pending = new Set(passing.keys());
+	for (const maker of pending) {
+		pending.delete(maker);
+		const fields = reached.get(maker)!;
+		const before = fields.size;
+		for (const from of passing.get(maker)!)
+			for (const name of reached.get(from)!) fields.add(name);
+		if (fields.size > before)
+			for (const next of maker.makers) if (passing.has(next)) pending.add(next);
+	}
+	return new Map(
+		[...reached].flatMap(([sharer, fields]) => {
+			const takes = takesOf(sharer);
+			if (fields.size + takes.length === 0) return [];
+			const { name, defined, isAlike } = sharer;
+			const whole =
+				isAlike && fields.size === defined.size ? { whole: [...defined] } : {};
+			return [[name, { fields: [...fields].sort(), ...whole, takes }]];
+		}),
+	);
+}
+
+function takesOf({ names }: Sharer): Array<TakenRecord> {
 	return [...names].map(([parameter, of]) => ({ parameter, names: [...of].sort() }));
 }
 
@@ -337,7 +520,7 @@ function takesOf({ names }: Taker): Array<TakenRecord> {
  * Leaves out the parameters that a function hands to one that needs the object, and adds the
  * names that the others are read for. Returns whether anything changed.
  */
-function followHands({ names, hands }: Taker): boolean {
+function followHands({ names, hands }: Sharer): boolean {
 	let changed = false;
 	for (const [parameter, to, argument] of hands) {
 		const own = names.get(parameter);
@@ -351,6 +534,30 @@ function followHands({ names, hands }: Taker): boolean {
 	return changed;
 }
 
+/**
+ * Keeps the object of a function that makes one unless enough calls do with some fields of
+ * it. Returns whether anything changed.
+ */
+function settleMade(sharer: Sharer, limits: LimitsProfile): boolean {
+	const { operations, makerBytes, calls, makers, wanted } = sharer;
+	if (!sharer.splits) return false;
+	const before = wanted.size;
+	sharer.answers = 0;
+	for (const call of calls) {
+		const needed = neededOf(call);
+		if (needed === undefined) continue;
+		sharer.answers++;
+		for (const name of needed) wanted.add(name);
+	}
+	sharer.splits =
+		wanted.size <= MAX_FIELDS &&
+		operations <= limits.record * sharer.answers &&
+		makerBytes <= limits.record * MEAN_BYTES * sharer.answers &&
+		makers.every(({ splits }) => splits);
+	if (!sharer.splits) sharer.answers = 0;
+	return !sharer.splits || wanted.size > before;
+}
+
 /** The most arguments that an entry gets in the place of those of its function. */
 const PASSED_FIELDS = MAX_FIELDS;
 
@@ -359,31 +566,21 @@ const PASSED_FIELDS = MAX_FIELDS;
  * all of them, unless that doesn't pay for the entry or returning fields alone saves more.
  * Returns whether any is lost.
  */
-function settleTaken(
-	taker: Taker,
-	returned: ReadonlyMap<string, ReturnedFields>,
-	limits: LimitsProfile,
-): boolean {
-	const { name, names, calls, operations, bytes, parameters } = taker;
+function settleTaken(taker: Sharer, limits: LimitsProfile): boolean {
+	const { names, calls, operations, takerBytes, parameters } = taker;
 	if (names.size === 0) return false;
 	/** The calls of other functions, by what their entry can do without. */
 	const votes = new Map<number, number>();
-	for (const [from, { records, consumes }] of calls) {
-		if (from === taker) continue;
+	for (const call of calls) {
+		if (call.from === taker) continue;
 		let taken: ParameterSet = 0;
-		for (const [parameter, needed] of names) {
-			const record = records![parameter];
-			const isPassed =
-				record && "parameter" in record
-					? from?.names.has(record.parameter)
-					: defines(record, needed);
-			if (isPassed) taken |= 1 << parameter;
-		}
-		const vote = 2 * taken + (taker.splits && consumes?.demand !== undefined ? 1 : 0);
+		for (const [parameter, needed] of names)
+			if (passesRecord(call, parameter, needed)) taken |= 1 << parameter;
+		const vote = 2 * taken + (neededOf(call) === undefined ? 0 : 1);
 		if (taken !== 0) votes.set(vote, (votes.get(vote) ?? 0) + 1);
 	}
 	let best = 0;
-	let most = returned.get(name)?.requests ?? 0;
+	let most = taker.answers;
 	for (const offer of new Set([...votes.keys()].flatMap((vote) => [vote, vote & ~1]))) {
 		const taken = offer >> 1;
 		let passed = parameters - sizeOf(taken);
@@ -395,7 +592,7 @@ function settleTaken(
 		if (
 			served * sizeOf(offer) <= most ||
 			operations > limits.record * served ||
-			bytes > limits.record * MEAN_BYTES * served
+			takerBytes > limits.record * MEAN_BYTES * served
 		)
 			continue;
 		most = served * sizeOf(offer);
@@ -404,14 +601,31 @@ function settleTaken(
 	const before = names.size;
 	for (const parameter of names.keys())
 		if ((best & (2 << parameter)) === 0) names.delete(parameter);
-	const changed = names.size < before || (taker.splits && (best & 1) === 0);
-	taker.splits &&= (best & 1) === 1;
+	// Without records to take, what it returns is all that its entry is for.
+	if (names.size === 0) return before > 0;
+	const splits = taker.splits && (best & 1) === 1;
+	const changed = names.size < before || splits !== taker.splits;
+	if (!splits) taker.answers = 0;
+	taker.splits = splits;
 	return changed;
 }
 
-/** An entry that takes fields, each in a register, and which of its arguments are Numbers. */
+/** The most arguments that an entry gets without a vector for them and their count. */
+const ENTRY_PLACES = 8;
+
+/** An entry that takes or returns fields, and which of its arguments and results are Numbers. */
 interface FieldTaker {
+	/** Whether it gets its arguments by their place. The others pass and return no Numbers. */
+	readonly hasSignature: boolean;
 	readonly takes: ReadonlyArray<TakenRecord>;
+	/** Per field of the literals it returns, what that is whatever it gets. */
+	readonly kinds: Readonly<Record<string, number>> | undefined;
+	/** Per field of the literals it returns, what makes that a Number. */
+	readonly makes: Readonly<Record<string, ParameterSet>>;
+	/** The fields it returns that are Numbers. */
+	made: ReadonlySet<string>;
+	/** The entries whose fields it returns, or nothing for a call that gives an object. */
+	readonly returned: Array<FieldTaker | undefined>;
 	readonly places: ReturnType<typeof passedTo>;
 	readonly use: NumericUse | undefined;
 	/** The bit of each place in the sets of its function, or 0 for a field only others read. */
@@ -422,27 +636,30 @@ interface FieldTaker {
 	known: ParameterSet;
 	/** Whether every call that its function makes of itself goes to the entry. */
 	isClosed: boolean;
-	readonly calls: Set<FieldTaker>;
 	/** Its calls of functions that take whole arguments, with what those compute. */
 	readonly passes: Array<readonly [callee: NumericUse, request: CallRequest]>;
-	/**
-	 * Per call that reaches it: the entry that makes it, or nothing for a public function, and
-	 * the names of the fields that other calls of the same function may store to.
-	 */
-	readonly callers: Array<
-		readonly [
-			from: FieldTaker | undefined,
-			request: CallRequest,
-			written: ReadonlySet<string>,
-		]
-	>;
+	readonly callers: Array<TakerCall>;
+}
+
+/** A call that reaches an entry for fields. */
+interface TakerCall {
+	/** The entry that makes it, or nothing for a public function. */
+	readonly from: FieldTaker | undefined;
+	readonly request: CallRequest;
+	/** The names of the fields that other calls of the same function may store to. */
+	readonly written: ReadonlySet<string>;
+	/** The requests of that function, and those that entries answer. */
+	readonly others: ReadonlyArray<CallRequest>;
+	readonly answered: ReadonlySet<CallRequest>;
 }
 
 /**
- * The arguments that entries for fields take as Numbers. Such an entry has no copy for other
- * callers, so it takes what all of them pass. All places start as Numbers and lose that by
- * a call that passes something else, which the entries it calls in turn notice. Of what is
- * left, an entry keeps the places that save a conversion there or in one that it calls.
+ * The arguments that entries for fields take as Numbers, and the fields that they return as
+ * one. Such an entry has no copy for other callers, so it takes what all of them pass. All
+ * places start as Numbers and lose that by a call that passes something else, which the
+ * entries it calls in turn notice, and those that get a field it returns. Of what is left, an
+ * entry keeps the places that save a conversion there or in one that it calls, or that make a
+ * field a Number.
  */
 function passedNumbers(
 	families: ReadonlyArray<EntryCandidate>,
@@ -451,38 +668,97 @@ function passedNumbers(
 	const takers = new Map<string, FieldTaker>();
 	if (shapes.size === 0) return takers;
 	for (const { name, calls } of families) {
-		const { takes } = shapes.get(name) ?? WHOLE;
-		if (takes.length === 0) continue;
-		const uses = calls!.arguments!;
-		const places = passedTo(uses.parameters.length, takes);
-		if (places.length > SIGNATURE_PARAMETERS) continue;
+		const shape = shapes.get(name);
+		if (shape === undefined) continue;
+		const { takes, fields } = shape;
+		const uses = calls!.arguments;
+		const record = fields.length === 0 ? undefined : calls!.result!.record!;
+		const parameters = record === undefined ? uses!.parameters.length : record.parameters;
+		const places = passedTo(parameters ?? uses?.parameters.length ?? 0, takes);
+		const hasSignature = parameters !== undefined && places.length <= ENTRY_PLACES;
 		const taker: FieldTaker = {
+			hasSignature,
 			takes,
+			kinds: calls!.result?.fields,
+			makes: record?.numbers ?? {},
+			returned: [],
+			made: new Set(hasSignature ? fields : []),
 			places,
 			use: calls!.numeric,
 			bits: bitsOf(places, uses),
 			numbers: 0,
 			known: 0,
 			isClosed: true,
-			calls: new Set(),
 			passes: [],
 			callers: [],
 		};
-		setNumbers(taker, (1 << places.length) - 1);
+		if (hasSignature) setNumbers(taker, (1 << places.length) - 1);
 		takers.set(name, taker);
 	}
 	if (takers.size === 0) return takers;
 	const uses = new Map(families.map(({ name, calls }) => [name, calls]));
+	/**
+	 * Whether a call that an entry makes, or any other body, can reach the entry of its callee.
+	 * It gets there with the record of any function that makes one, since that may be copied.
+	 */
+	const mayReach = (
+		{ exact, callee, consumes, records }: CallRequest,
+		others: ReadonlyArray<CallRequest>,
+		from: FieldTaker | undefined,
+		fieldsGiven: FieldsGiven = (made) =>
+			shapes.get(calledFunction(others[made]!))?.fields ?? [],
+	): boolean => {
+		const shape = exact === true ? shapes.get(calledFunction({ callee })) : undefined;
+		return (
+			shape !== undefined &&
+			(shape.fields.length === 0 ||
+				consumes?.demand !== undefined ||
+				(from !== undefined && consumes?.returned === true)) &&
+			passesRecords(
+				{ records: records?.map((record) => recordWithin(record, from?.takes ?? [])) },
+				shape.takes,
+				fieldsGiven,
+			)
+		);
+	};
+	/** Whether that holds without a copy, so for the calls that make its records as well. */
+	const isAnswered = (
+		request: CallRequest,
+		others: ReadonlyArray<CallRequest>,
+		from: FieldTaker | undefined,
+		answered: ReadonlySet<CallRequest>,
+		asked = new Set<CallRequest>(),
+	): boolean => {
+		// A loop may pass what a call returns to that call. The others it gets decide then.
+		if (answered.has(request) || asked.has(request)) return true;
+		asked.add(request);
+		// A call that leads to a handler can't take several fields.
+		if (
+			request.consumes?.handled &&
+			(shapes.get(calledFunction(request))?.fields.length ?? 0) > 1
+		)
+			return false;
+		return mayReach(request, others, from, (made) => {
+			const maker = others[made]!;
+			return isAnswered(maker, others, from, answered, asked)
+				? (shapes.get(calledFunction(maker))?.fields ?? [])
+				: [];
+		});
+	};
 	for (const { name, calls } of families) {
 		const from = takers.get(name);
+		const others = calls?.requests ?? [];
+		/** The calls that an entry answers, by whether the call is one of an entry. */
+		const outside = new Set<CallRequest>();
+		const within = new Set<CallRequest>();
 		const written = new Set<string>();
-		for (const { exact, callee, records = [] } of calls?.requests ?? [])
+		for (const { exact, callee, records = [] } of others)
 			if (exact === true)
 				for (const [at, use] of (
 					uses.get(calledFunction({ callee }))?.arguments?.parameters ?? []
 				).entries())
 					if (records[at]) for (const field of use?.writes ?? []) written.add(field);
-		for (const request of calls?.requests ?? []) {
+		for (const request of others) {
 			if (request.exact !== true) continue;
 			const callee = calledFunction(request);
 			const to = takers.get(callee);
@@ -491,41 +767,70 @@ function passedNumbers(
 				if (use !== undefined) from?.passes.push([use, request]);
 				continue;
 			}
-			const { fields } = shapes.get(callee)!;
-			const reaches = (caller: FieldTaker | undefined) =>
-				(fields.length === 0 || request.consumes?.demand !== undefined) &&
-				passesRecords(
-					{
-						records: request.records?.map((record) =>
-							recordWithin(record, caller?.takes ?? []),
-						),
-					},
-					to.takes,
-				);
-			if (reaches(undefined)) to.callers.push([undefined, request, written]);
-			if (from === undefined) continue;
-			if (reaches(from)) {
-				to.callers.push([from, request, written]);
-				from.calls.add(to);
-			} else if (from === to) to.isClosed = false;
+			for (const caller of from === undefined ? [undefined] : [undefined, from]) {
+				const answered = caller === undefined ? outside : within;
+				if (isAnswered(request, others, caller, answered)) answered.add(request);
+				if (mayReach(request, others, caller))
+					to.callers.push({ from: caller, request, written, others, answered });
+				else if (caller === to) to.isClosed = false;
+			}
 		}
+		if (from === undefined) continue;
+		// What a call returns for the entry is a Number only when an entry says so.
+		if (from.made.size > 0)
+			for (const request of others)
+				if (request.consumes?.returned)
+					from.returned.push(
+						within.has(request) ? takers.get(calledFunction(request)) : undefined,
+					);
+		// The body reads the fields of a parameter from its object once a call got that.
+		const whole = new Set(
+			others.flatMap((request) =>
+				within.has(request)
+					? []
+					: (request.records ?? []).flatMap((record) =>
+							record && "parameter" in record ? [record.parameter] : [],
+						),
+			),
+		);
+		if (whole.size > 0)
+			setNumbers(
+				from,
+				from.places.reduce(
+					(numbers, [parameter, field], at) =>
+						field !== undefined && whole.has(parameter) ? numbers & ~(1 << at) : numbers,
+					from.numbers,
+				),
+			);
 	}
-	const pending = new Set(takers.values());
-	for (const taker of pending) {
-		pending.delete(taker);
-		let { numbers } = taker;
-		for (const [from, request, written] of taker.callers)
-			for (const [at, [parameter, field]] of taker.places.entries())
-				if (
-					(field !== undefined &&
-						written.has(field) &&
-						"names" in request.records![parameter]!) ||
-					placesNeeded(request, from, taker, at) === undefined
-				)
-					numbers &= ~(1 << at);
-		if (numbers === taker.numbers) continue;
-		setNumbers(taker, numbers);
-		for (const to of taker.calls) pending.add(to);
+	const makesNumber = ({ kinds, makes, known, returned }: FieldTaker, field: string) => {
+		const needs = makes[field] ?? NEVER;
+		return (
+			(kinds === undefined ||
+				kinds[field] === Type.number ||
+				(needs !== NEVER && (needs & ~known) === 0)) &&
+			returned.every((maker) => maker?.made.has(field) === true)
+		);
+	};
+	for (let changed = true; changed;) {
+		changed = false;
+		for (const taker of takers.values()) {
+			let { numbers } = taker;
+			for (const caller of taker.callers)
+				for (const [at, [parameter, field]] of taker.places.entries())
+					if (
+						(field !== undefined &&
+							caller.written.has(field) &&
+							"names" in caller.request.records![parameter]!) ||
+						placesNeeded(caller, taker, at, takers) === undefined
+					)
+						numbers &= ~(1 << at);
+			const made = [...taker.made].filter((field) => makesNumber(taker, field));
+			if (numbers === taker.numbers && made.length === taker.made.size) continue;
+			setNumbers(taker, numbers);
+			taker.made = new Set(made);
+			changed = true;
+		}
 	}
 	// What saves nothing itself can still be what another function computes with.
 	const wanted = new Map<FieldTaker, number>();
@@ -537,21 +842,23 @@ function passedNumbers(
 			for (const [at, needs] of (request.numbers ?? []).entries())
 				if ((given & (1 << at)) !== 0) saves |= needs;
 		}
+		for (const field of taker.made) saves |= taker.makes[field] ?? 0;
 		const places = [...taker.bits.keys()].filter((at) => (taker.bits[at]! & saves) !== 0);
 		wanted.set(
 			taker,
 			places.reduce((all, at) => all | (1 << at), 0),
 		);
-		pending.add(taker);
 	}
+	const pending = new Set(takers.values());
 	for (const taker of pending) {
 		pending.delete(taker);
-		for (const [from, request] of taker.callers) {
+		for (const caller of taker.callers) {
+			const { from } = caller;
 			if (from === undefined) continue;
 			let needed = wanted.get(from)!;
 			for (const at of taker.places.keys())
 				if ((wanted.get(taker)! & (1 << at)) !== 0)
-					needed |= placesNeeded(request, from, taker, at)!;
+					needed |= placesNeeded(caller, taker, at, takers)!;
 			if (needed === wanted.get(from)) continue;
 			wanted.set(from, needed);
 			pending.add(from);
@@ -584,17 +891,25 @@ function bitsOf(
  * undefined when that isn't sure to be one.
  */
 function placesNeeded(
-	{ numbers = [], records = [] }: CallRequest,
-	from: FieldTaker | undefined,
+	{ from, request, others, answered }: TakerCall,
 	to: FieldTaker,
 	at: number,
+	takers: ReadonlyMap<string, FieldTaker>,
 ): number | undefined {
+	const { numbers = [], records = [] } = request;
 	const [parameter, field] = to.places[at]!;
 	const record = records[parameter];
 	let needs: ParameterSet = NEVER;
 	if (field === undefined) needs = numbers[parameter] ?? NEVER;
 	else if (record && "names" in record)
 		needs = record.numbers?.[record.names.indexOf(field)] ?? NEVER;
+	else if (record && "made" in record)
+		return record.made.every((place) => {
+			const maker = others[place]!;
+			return answered.has(maker) && takers.get(calledFunction(maker))!.made.has(field);
+		})
+			? 0
+			: undefined;
 	else if (record && from !== undefined) {
 		const handed = from.places.findIndex(
 			([own, name]) => own === record.parameter && name === field,
@@ -716,7 +1031,7 @@ function numericEntries(
 	if (candidates.size === 0) return chosen;
 
 	const publicCalls = requestsOfCandidates(families, candidates, calleeOf);
-	offerAll(families, publicCalls, candidates, records, passed);
+	offerAll(publicCalls, candidates, passed);
 	const all = [...candidates.values()];
 	const count = (callee: Candidate, request: CallRequest, known: number, by: number) => {
 		const set = useful(callee.use, numbersOf(request, known));
@@ -819,10 +1134,8 @@ function requestsOfCandidates(
 
 /** Offers every entry that a chain of calls from the public bodies could ask for. */
 function offerAll(
-	families: ReadonlyArray<EntryCandidate>,
 	publicCalls: ReadonlyArray<readonly [callee: Candidate, request: CallRequest]>,
 	candidates: ReadonlyMap<string, Candidate>,
-	records: ReadonlyMap<string, Shape>,
 	passed: ReadonlyMap<string, FieldTaker>,
 ): void {
 	const offered: Array<readonly [candidate: Candidate, known: ParameterSet]> = [];
@@ -839,17 +1152,6 @@ function offerAll(
 		offers.set(known, own);
 		offered.push([candidate, known]);
 	};
-	for (const { calls } of families)
-		for (const request of calls?.requests ?? []) {
-			if (request.consumes?.demand === undefined) continue;
-			const name = calledFunction(request);
-			const candidate = candidates.get(name);
-			const shape = records.get(name);
-			if (candidate === undefined || shape === undefined) continue;
-			if (shape.fields.length === 0 || shape.takes.length > 0) continue;
-			const given = numbersOf(request, 0);
-			shared.set(candidate, given & (shared.get(candidate) ?? given));
-		}
 	for (const [name, { known }] of passed) {
 		const candidate = candidates.get(name);
 		if (candidate !== undefined) shared.set(candidate, known);
@@ -938,11 +1240,16 @@ export function requestsWithin(
 	{ requests = [], arguments: uses }: Pick<FamilyCalls, "requests" | "arguments">,
 	entry: PrivateEntry,
 ): ReadonlyArray<CallRequest> {
-	const { takes = [] } = entry;
+	const { takes = [], fields } = entry;
 	const known = bitsOf(numberPlaces(entry), uses).reduce((all, bit) => all | bit, 0);
-	if (known === 0 && takes.length === 0) return requests;
-	return requests.map(({ numbers, records, ...request }) => ({
+	const passesOn =
+		fields.length > 0 && requests.some(({ consumes }) => consumes?.returned);
+	if (known === 0 && takes.length === 0 && !passesOn) return requests;
+	return requests.map(({ numbers, records, consumes, ...request }) => ({
 		...request,
+		...(consumes === undefined
+			? {}
+			: { consumes: passesOn && consumes.returned ? { demand: fields } : consumes }),
 		...(numbers === undefined
 			? {}
 			: {
@@ -963,6 +1270,7 @@ function recordWithin(
 ): PassedRecord | null {
 	if (record === null) return null;
 	if ("names" in record) return { names: record.names };
+	if ("made" in record) return record;
 	const taken = takes.find(({ parameter }) => parameter === record.parameter);
 	return taken === undefined ? null : { names: taken.names };
 }
@@ -981,15 +1289,22 @@ function numberPlaces({
 }
 
 /** Whether a call gives an entry the arguments it takes, and gains by calling it. */
-export function satisfies(request: CallRequest, entry: PrivateEntry): boolean {
+export function satisfies(
+	request: CallRequest,
+	entry: PrivateEntry,
+	fieldsGiven: FieldsGiven,
+): boolean {
 	const { signature, takes = [] } = entry;
-	// Its Numbers are what `passedNumbers` found that every call with the records passes.
-	if (takes.length > 0) return passesRecords(request, takes);
+	// Its Numbers are what `passedNumbers` found that every such call passes.
+	if (takes.length > 0 || entry.fields.length > 0)
+		return passesRecords(request, takes, fieldsGiven);
 	const { numbers, consumes } = request;
 	const gains =
 		signature === undefined ||
 		numbers !== undefined ||
-		(consumes?.kinds === true && signature.returns === Type.number);
+		(consumes?.kinds === true &&
+			entry.fields.length === 0 &&
+			signature.returns === Type.number);
 	return gains && numberPlaces(entry).every(([parameter]) => numbers?.[parameter] === 0);
 }
 

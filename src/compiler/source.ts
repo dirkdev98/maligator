@@ -1999,7 +1999,14 @@ export function analyzeModule(
 			exported: false,
 			body: options.digest(
 				new TextEncoder().encode(
-					JSON.stringify([base.body, entry.fields, entry.signature, entry.takes]),
+					JSON.stringify([
+						base.body,
+						entry.fields,
+						entry.signature,
+						entry.takes,
+						entry.kinds,
+						entry.whole,
+					]),
 				),
 			),
 			...(calls?.requests === undefined
@@ -10181,6 +10188,11 @@ class FamilyLowering {
 			const binding = this.#context.scope.get(callee.name);
 			if (binding?.kind === "function") {
 				if (!binding.early) return this.#rejectLate(callee);
+				return call(Op.Call, builder.callee({ kind: "local", family: binding.family }));
+			}
+			if (binding?.kind === "state" && !binding.mutable && binding.family !== undefined) {
+				// The read throws until the `const` holds its function, and it holds no other.
+				this.#readCell(binding, callee.start ?? 0, callee.name);
 				return call(Op.Call, builder.callee({ kind: "local", family: binding.family }));
 			}
 			if (

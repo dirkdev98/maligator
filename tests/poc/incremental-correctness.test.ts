@@ -1615,6 +1615,16 @@ export function other(i) { return measure({ size: i, end: 5, start: 2 }) }
 export function given(p) { return measure(p) }
 export function noise() { return [last.start, ${noise}] }
 `;
+	const spanning = (
+		body: string,
+		noise = 1,
+	) => `${kept}const shared = { end: 9, start: "1" }
+function span(i, by) { mark(); ${body} }
+function width(p, by) { mark(); return (p.end - p.start) * by }
+export function use(i) { return width(span(i, 2), 3) + 1 }
+export function other(i) { const p = span(i, 4); return width(p, 5) - p.end }
+export function noise() { return [shared.end, ${noise}] }
+`;
 	const scaling = (
 		result: string,
 		passed = "+i",
@@ -2010,6 +2020,69 @@ console.log(use(7), other(7), given({ start: 1, end: "2", size: 3 }), noise())
 				{
 					change: "only reads again",
 					files: { "measure.js": measuring("p.size * p.start", undefined, 2) },
+					emitted: [],
+				},
+			],
+		},
+		"a record that one function makes and another reads": {
+			files: {
+				"main.js": `import { noise, other, use } from "./span.js"
+console.log(use(7), other(7), noise())
+`,
+				"span.js": spanning("return { start: i | 0, end: by * 3 }"),
+			},
+			edits: [
+				{
+					change: "another function",
+					files: { "span.js": spanning("return { start: i | 0, end: by * 3 }", 2) },
+					emitted: ["span.js#noise"],
+				},
+				{
+					change: "the value of a field",
+					files: { "span.js": spanning("return { start: i | 8, end: by * 3 }", 2) },
+					emitted: ["span.js#span", "span.js#span:fields"],
+				},
+				{
+					change: "the kind of a field",
+					files: { "span.js": spanning("return { start: `${i}`, end: by * 3 }", 2) },
+					emitted: [
+						"span.js#other",
+						"span.js#span",
+						"span.js#span:fields",
+						"span.js#use",
+						"span.js#width:fields",
+					],
+				},
+				{
+					change: "an object that others have",
+					files: {
+						"span.js": spanning("return i ? shared : { start: i | 0, end: by * 3 }", 2),
+					},
+					emitted: [
+						"span.js#other",
+						"span.js#span",
+						"span.js#span:numbers",
+						"span.js#use",
+					],
+				},
+				{
+					change: "a getter",
+					files: {
+						"span.js": spanning(
+							"return { start: i | 0, get end() { return by * 3 } }",
+							2,
+						),
+					},
+					emitted: [
+						"span.js#other",
+						"span.js#span",
+						"span.js#span/<get end>",
+						"span.js#use",
+					],
+				},
+				{
+					change: "its own object again",
+					files: { "span.js": spanning("return { start: i | 0, end: by * 3 }", 2) },
 					emitted: [],
 				},
 			],

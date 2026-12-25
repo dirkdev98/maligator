@@ -4,11 +4,12 @@ import { familyBytes, FRAME_BYTES, MOVE_BYTES, operationBytes } from "./code-siz
 import { refusedCopies, varyingArguments } from "./copies.ts";
 import type { CopyableBody } from "./copies.ts";
 import { argumentUse, Demands, onlyRefusesNullish } from "./demand.ts";
-import type { ArgumentUse, Demand } from "./demand.ts";
+import type { ArgumentUse, CarriedDemand, Demand, Hand } from "./demand.ts";
 import { isConstruct } from "./effects.ts";
 import { CommonJSParameter, COMMONJS_WRAPPER } from "./graph.ts";
 import { cellSlot, isBinary, isComparison, LAST_OP, Op } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
+import { lateUse } from "./late-objects.ts";
 import { runtime } from "./runtime-operations.ts";
 import { kindsByOperation } from "./types.ts";
 import { ANY, Type } from "./value-types.ts";
@@ -90,10 +91,22 @@ export interface FamilyResult extends ResultFact {
 	readonly constructs?: ReadonlyArray<Origin>;
 	/**
 	 * Every path returns an object literal of plain data properties that nothing else
-	 * reads or writes, so a private entry can return the fields alone. With the machine
-	 * code of such an entry, by estimate.
+	 * reads or writes, or the result of one of `calls` as it is, all of functions in the
+	 * module. So a private entry can return the fields alone, as long as those functions make
+	 * a record too.
 	 */
-	readonly record?: { readonly bytes: number };
+	readonly record?: MadeRecord;
+}
+
+export interface MadeRecord {
+	/** The machine code of an entry that returns the fields, by estimate. */
+	readonly bytes: number;
+	/** All of its literals have the same names in the same order: that of `fields`. */
+	readonly alike?: true;
+	/** How many parameters such an entry takes, unless the family needs an argument vector. */
+	readonly parameters?: number;
+	/** Per field of its literals: the parameters that have to be Numbers for it to be one. */
+	readonly numbers?: Readonly<Record<string, ParameterSet>>;
 }
 
 /** What a call's own family does with the result, so that nothing else becomes a dependency. */
@@ -106,8 +119,25 @@ export interface ConsumedResult {
 	 * of `fields` hold only while the object defines every name that is read.
 	 */
 	readonly others?: ReadonlyArray<string>;
-	/** Of a function of the same module: the fields that are all it asks of the result. */
+	/**
+	 * Of a function of the same module: the fields that are all it asks of the result, apart
+	 * from what `hands` do.
+	 */
 	readonly demand?: Demand;
+	/** The calls that get the result too: the function each calls, and as which argument. */
+	readonly hands?: ReadonlyArray<readonly [callee: Origin, argument: number]>;
+	/** Some path needs the object itself, which takes all of its fields to make there. */
+	readonly whole?: true;
+	/**
+	 * It only returns the result, so its own entry for fields asks for those that its callers
+	 * ask of it.
+	 */
+	readonly returned?: true;
+	/**
+	 * A handler may run when the call throws. The call then ends its block, so nothing after it
+	 * there can read a second field that an entry returns.
+	 */
+	readonly handled?: true;
 }
 
 /** The calls of a family that ask the same: one callee, and one use of its result. */
@@ -133,8 +163,9 @@ export interface CallRequest {
 
 /**
  * An argument that a caller can pass by its fields: an object literal of data properties
- * with those names, which the caller itself only reads, writes and passes to such calls, or
- * one of its own parameters when that comes by its fields.
+ * with those names, which the caller itself only reads, writes and passes to such calls, one
+ * of its own parameters when that comes by its fields, or the result of a call. That is one
+ * when its function makes a record and all the other calls that get it take fields.
  */
 export type PassedRecord =
 	| {
@@ -142,7 +173,9 @@ export type PassedRecord =
 			/** Per name, like the `numbers` of a request. Left out when none may be a Number. */
 			readonly numbers?: ReadonlyArray<ParameterSet>;
 	  }
-	| { readonly parameter: number };
+	| { readonly parameter: number }
+	/** The requests of the family whose results it can be. */
+	| { readonly made: ReadonlyArray<number> };
 
 /** What a family does with its arguments. */
 export interface ArgumentUses {
@@ -159,7 +192,10 @@ export interface ParameterUse extends Omit<ArgumentUse, "calls"> {
 	readonly calls?: ReadonlyArray<readonly [callee: Origin, argument: number]>;
 }
 
-/** An entry has a register for this many arguments on every target. */
+/**
+ * A function with more parameters than this gets no entry of its own convention. One that
+ * takes records apart can get more arguments.
+ */
 export const SIGNATURE_PARAMETERS = 4;
 
 /** Parameters of a family, a bit each, and then the fields it reads of some: `readFields`. */
@@ -324,6 +360,8 @@ export function describeCalls(
 		const { revisits } = declaration.get(body.name)!;
 		const analysis = FamilyAnalysis.begin(ir, "calls", revisits);
 		const uses = argumentsOf(body, analysis, revisits);
+		const returns = new Returns(analysis);
+		const passedOn = isClass ? NO_CALLS : callsPassedOn(analysis, returns);
 		const numbersIn = new NumberNeeds(analysis, body.name, uses, revisits);
 		const numeric = numericUseOf(body, numbersIn);
 		const { requests, sites } = requestsOf(
@@ -333,11 +371,13 @@ export function describeCalls(
 			uses,
 			numbersIn,
 			numeric !== undefined && (numeric.converts.length > 0 || numeric.returns! > 0),
+			passedOn,
 			revisits,
 		);
 		const result = isClass
 			? undefined
-			: (suspendedResult(ir) ?? resultOf(reader, body, analysis, revisits));
+			: (suspendedResult(ir) ??
+				resultOf(reader, body, analysis, returns, passedOn, numbersIn, revisits));
 		const instance = isClass ? instanceOf(analysis) : undefined;
 		analysis.handOver();
 		const passed = callbacksOf(reader, body, revisits);
@@ -987,6 +1027,7 @@ function requestsOf(
 	uses: ArgumentUses | undefined,
 	numbersIn: NumberNeeds,
 	specializes: boolean,
+	passedOn: ReadonlySet<number>,
 	revisits: OptionalRevisits,
 ): { requests: Array<CallRequest>; sites: Array<Array<number>> } {
 	const { ir } = body;
@@ -994,8 +1035,11 @@ function requestsOf(
 	const sites: Array<Array<number>> = [];
 	const known = new Map<string, Array<number>>();
 	const refuses = refusedCopies(ir, () => analysis);
-	const demands = new Demands(analysis, revisits);
-	const recordsIn = new PrivateLiterals(analysis, revisits, (value) => {
+	const mayTake = (call: number, argument: number) =>
+		argument < SIGNATURE_PARAMETERS && callsLocal(ir, call);
+	const demands = new Demands(analysis, revisits, mayTake);
+	const late = new LateUses(analysis, revisits, mayTake);
+	const recordsIn = new PrivateRecords(analysis, revisits, demands, late, (value) => {
 		const needs = numbersIn.of(value);
 		return needs === 0 || (specializes && passesOn(needs)) ? needs : NEVER;
 	});
@@ -1022,9 +1066,16 @@ function requestsOf(
 			}
 			continue;
 		}
-		const consumes = consumedResult(analysis, index, demands);
 		const numbers = numbersPassed(ir, numbersIn, index, specializes);
 		const records = exact ? recordsPassed(ir, recordsIn, uses, index) : undefined;
+		const asked = passedOn.has(index)
+			? RETURNED
+			: (consumedResult(analysis, index, demands, late) ??
+				(records !== undefined && isUnused(analysis, index) ? NO_FIELDS : undefined));
+		const consumes =
+			(asked?.demand ?? asked?.returned) !== undefined && refuses(index) === "handler"
+				? { ...asked, handled: true as const }
+				: asked;
 		// One answer serves every call of a request, so calls share one only when all they ask
 		// is equal, and whether they need a guard. The usual request is its one origin, which
 		// starts with a letter.
@@ -1036,7 +1087,15 @@ function requestsOf(
 				? exact
 					? `!${callee[0]!}`
 					: callee[0]!
-				: JSON.stringify([callee, exact, consumes, numbers, records]);
+				: // A record names the one call that makes it.
+					JSON.stringify([
+						callee,
+						exact,
+						consumes,
+						numbers,
+						records,
+						...(consumes?.hands === undefined && !consumes?.whole ? [] : [index]),
+					]);
 		const same = known.get(key);
 		if (same !== undefined) {
 			same.push(index);
@@ -1072,10 +1131,36 @@ function requestsOf(
 				records === undefined
 			),
 	);
+	const asking = sites.filter((_, index) => asks[index]);
 	return {
-		requests: requests.filter((_, index) => asks[index]),
-		sites: sites.filter((_, index) => asks[index]),
+		requests: namingMakers(
+			requests.filter((_, index) => asks[index]),
+			asking,
+		),
+		sites: asking,
 	};
+}
+
+/** The requests with each call that makes a record replaced by the place of its request. */
+function namingMakers(
+	requests: Array<CallRequest>,
+	sites: CallSites,
+): Array<CallRequest> {
+	const isMade = (record: PassedRecord | null) => record !== null && "made" in record;
+	if (!requests.some(({ records }) => records?.some(isMade))) return requests;
+	const places = new Map(sites.map(([first], place) => [first, place]));
+	return requests.map((request) =>
+		request.records?.some(isMade)
+			? {
+					...request,
+					records: request.records.map((record) =>
+						record !== null && "made" in record
+							? { made: record.made.map((call) => places.get(call)!) }
+							: record,
+					),
+				}
+			: request,
+	);
 }
 
 /**
@@ -1218,6 +1303,11 @@ class NumberNeeds {
 	}
 }
 
+/** Whether an operation calls a function of its module that the language fixes. */
+function callsLocal(ir: FamilyIr, index: number): boolean {
+	return ir.op[index] === Op.Call && ir.callees[ir.a[index]!]!.kind === "local";
+}
+
 function callsFamily(ir: FamilyIr, call: number, family: string): boolean {
 	const callee = ir.callees[ir.a[call]!]!;
 	return callee.kind === "local" && callee.family === family;
@@ -1247,7 +1337,7 @@ const PASSED_NAMES = 16;
 /** The records among the arguments of a call; undefined when there are none. */
 function recordsPassed(
 	ir: FamilyIr,
-	literals: PrivateLiterals,
+	known: PrivateRecords,
 	uses: ArgumentUses | undefined,
 	call: number,
 ): Array<PassedRecord | null> | undefined {
@@ -1257,7 +1347,7 @@ function recordsPassed(
 		const value = ir.operands[ir.b[call]! + entry]!;
 		const parameter = ir.a[value]!;
 		const use = ir.op[value] === Op.Param ? uses?.parameters[parameter] : undefined;
-		const record = literals.recordOf(value);
+		const record = known.recordOf(value);
 		if (record !== undefined) (passed ??= new Array(count).fill(null))[entry] = record;
 		else if (uses?.bytes !== undefined && use && readsAlone(use))
 			(passed ??= new Array(count).fill(null))[entry] = { parameter };
@@ -1266,12 +1356,15 @@ function recordsPassed(
 }
 
 /**
- * The literals, and the joins of literals, of which a family uses nothing but fields, apart
- * from the calls that get one. Reading the inputs of a join takes one of its revisits.
+ * The literals and results of calls, and the joins of either, of which a family uses nothing
+ * but fields, apart from the calls that get one. Reading the inputs of a join takes one of its
+ * revisits.
  */
-class PrivateLiterals {
+class PrivateRecords {
 	readonly #analysis: FamilyAnalysis;
 	readonly #revisits: OptionalRevisits;
+	readonly #demands: Demands;
+	readonly #late: LateUses;
 	/** What makes a value a Number, for those that callees may be told about. */
 	readonly #numbersOf: (value: number) => ParameterSet;
 	readonly #records = new Map<number, PassedRecord | undefined>();
@@ -1279,21 +1372,52 @@ class PrivateLiterals {
 	constructor(
 		analysis: FamilyAnalysis,
 		revisits: OptionalRevisits,
+		demands: Demands,
+		late: LateUses,
 		numbersOf: (value: number) => ParameterSet,
 	) {
 		this.#analysis = analysis;
 		this.#revisits = revisits;
+		this.#demands = demands;
+		this.#late = late;
 		this.#numbersOf = numbersOf;
 	}
 
-	/** The names that a value defines whichever literal it is, and the kinds of those. */
+	/**
+	 * The names that a value defines whichever literal it is, and the kinds of those, or the
+	 * calls that make it.
+	 */
 	recordOf(value: number): PassedRecord | undefined {
 		if (!this.#records.has(value)) {
 			const fields = this.#fieldsOf(value);
-			const isPrivate = fields !== undefined && this.#isPrivate(value, fields, false);
-			this.#records.set(value, isPrivate ? this.#passed(fields) : undefined);
+			const isPrivate =
+				fields !== undefined &&
+				(this.#isPrivate(value, fields, false) ||
+					this.#late.of(value)?.names.every((name) => fields.has(name)) === true);
+			this.#records.set(value, isPrivate ? this.#passed(fields) : this.#madeBy(value));
 		}
 		return this.#records.get(value);
+	}
+
+	/** The calls that a value comes from, when it comes from nothing else. */
+	#madeBy(value: number): PassedRecord | undefined {
+		const { ir } = this.#analysis;
+		const found = new Set([value]);
+		const made: Array<number> = [];
+		for (const item of found)
+			if (ir.op[item] === Op.Phi) {
+				if (!this.#revisits.spend()) return undefined;
+				this.#analysis.visitPhi(item, (input) => {
+					found.add(input);
+					return true;
+				});
+			} else if (
+				callsLocal(ir, item) &&
+				(this.#demands.carried(item) ?? (item === value && this.#late.of(item)))
+			)
+				made.push(item);
+			else return undefined;
+		return { made };
 	}
 
 	#passed(fields: LiteralFields): PassedRecord {
@@ -1355,6 +1479,44 @@ class PrivateLiterals {
 				return false;
 		}
 		return true;
+	}
+}
+
+/** The records that calls get the fields of before some path makes the object, each found once. */
+class LateUses {
+	readonly #analysis: FamilyAnalysis;
+	readonly #revisits: OptionalRevisits;
+	readonly #mayTake: (call: number, argument: number) => boolean;
+	readonly #known = new Map<number, CarriedDemand | undefined>();
+
+	constructor(
+		analysis: FamilyAnalysis,
+		revisits: OptionalRevisits,
+		mayTake: (call: number, argument: number) => boolean,
+	) {
+		this.#analysis = analysis;
+		this.#revisits = revisits;
+		this.#mayTake = mayTake;
+	}
+
+	of(value: number): CarriedDemand | undefined {
+		if (!this.#known.has(value)) this.#known.set(value, this.#find(value));
+		return this.#known.get(value);
+	}
+
+	#find(value: number): CarriedDemand | undefined {
+		const { ir } = this.#analysis;
+		if (ir.op[value] === Op.Phi) return undefined;
+		const hands: Array<Hand> = [];
+		const use = lateUse(this.#analysis, value, this.#revisits, (call) => {
+			for (let at = 0; at < ir.c[call]!; at++) {
+				if (ir.operands[ir.b[call]! + at] !== value) continue;
+				if (!this.#mayTake(call, at)) return false;
+				hands.push([call, at]);
+			}
+			return true;
+		});
+		return use && { names: use.names.toSorted(), hands };
 	}
 }
 
@@ -1589,6 +1751,7 @@ function consumedResult(
 	analysis: FamilyAnalysis,
 	call: number,
 	demands: Demands,
+	late: LateUses,
 ): ConsumedResult | undefined {
 	const { ir, uses } = analysis;
 	let kinds = false;
@@ -1610,17 +1773,19 @@ function consumedResult(
 				fields.push(name);
 	}
 	const reads = onlyFields && fields.length > 0;
-	const demanded =
-		ir.op[call] === Op.Call && ir.callees[ir.a[call]!]!.kind === "local"
-			? demands.carried(call)
-			: undefined;
+	const carried = callsLocal(ir, call) ? demands.carried(call) : undefined;
+	const demanded = carried ?? (callsLocal(ir, call) ? late.of(call) : undefined);
 	if (!kinds && !reads && demanded === undefined) return undefined;
 	const others = [...names].filter((name) => !fields.includes(name));
 	return {
 		...(kinds ? { kinds: true } : {}),
 		...(reads ? { fields: fields.sort() } : {}),
 		...(reads && others.length > 0 ? { others: others.sort() } : {}),
-		...(demanded === undefined ? {} : { demand: demanded }),
+		...(demanded === undefined ? {} : { demand: demanded.names }),
+		...(demanded === undefined || demanded.hands.length === 0
+			? {}
+			: { hands: demanded.hands.map(([to, at]) => [calledFamily(ir, to)!, at]) }),
+		...(carried === demanded ? {} : { whole: true }),
 	};
 }
 
@@ -1650,11 +1815,47 @@ function kindsOf(analysis: FamilyAnalysis, value: number): number {
 	return kindsByOperation(analysis.ir, value) ?? analysis.types[value]!;
 }
 
+const NO_CALLS: ReadonlySet<number> = new Set();
+const RETURNED: ConsumedResult = { returned: true };
+/** Of a result that nothing uses, which an entry for fields can give as well. */
+const NO_FIELDS: ConsumedResult = { demand: [] };
+
+function isUnused({ uses }: FamilyAnalysis, value: number): boolean {
+	return uses.userStart[value] === uses.userStart[value + 1];
+}
+
+/**
+ * The calls whose results a family only returns, in case it returns nothing but those of
+ * functions in its module and literals.
+ */
+function callsPassedOn(analysis: FamilyAnalysis, returns: Returns): ReadonlySet<number> {
+	const { ir } = analysis;
+	const returned = new Set<number>();
+	for (let block = 0; block < ir.blocks; block++) {
+		const last = ir.blockStart[block + 1]! - 1;
+		if (ir.op[last] === Op.Return) returned.add(ir.a[last]!);
+	}
+	const calls = new Set<number>();
+	for (const value of returned)
+		if (ir.op[value] === Op.Phi)
+			analysis.visitPhi(value, (input) => {
+				returned.add(input);
+				return true;
+			});
+		else if (callsLocal(ir, value)) calls.add(value);
+		else if (ir.op[value] !== Op.Object) return NO_CALLS;
+	for (const call of calls) if (!returns.only(call)) return NO_CALLS;
+	return calls;
+}
+
 /** What a family returns, or undefined when that says nothing. */
 function resultOf(
 	reader: OriginReader,
 	body: Body,
 	analysis: FamilyAnalysis,
+	returns: Returns,
+	passedOn: ReadonlySet<number>,
+	numbersIn: NumberNeeds,
 	revisits: OptionalRevisits,
 ): FamilyResult | undefined {
 	const { ir } = body;
@@ -1662,7 +1863,6 @@ function resultOf(
 	const constructs: Array<Origin> = [];
 	const values: Array<number> = [];
 	const returned = new Set<number>();
-	const returns = new Returns(analysis);
 	/** The values that meet at phis before one is returned. */
 	let joined = 0;
 	for (let block = 0; block < ir.blocks; block++) {
@@ -1710,7 +1910,7 @@ function resultOf(
 	}
 	// Most families return something no description covers, so the types come last.
 	let known = NOTHING;
-	let record = calls.length + constructs.length === 0;
+	let record = calls.length === passedOn.size && constructs.length === 0;
 	for (const value of values) {
 		const kinds = kindsOf(analysis, value);
 		if (kinds === ANY) return undefined;
@@ -1725,13 +1925,48 @@ function resultOf(
 	// An entry that returns the fields looks at each input of a phi once per field, which
 	// is paid here, since a chosen entry has to finish.
 	const carried = joined * Object.keys(known.fields ?? {}).length;
-	record &&= known.kinds === Type.object && revisits.spend(carried);
+	record &&=
+		(known.kinds === Type.object || values.length === 0) && revisits.spend(carried);
 	return {
 		...known,
 		...(calls.length > 0 ? { calls } : {}),
 		...(constructs.length > 0 ? { constructs } : {}),
-		...(record ? { record: { bytes: familyBytes(ir) + carried * MOVE_BYTES } } : {}),
+		...(record
+			? {
+					record: {
+						bytes: familyBytes(ir) + carried * MOVE_BYTES,
+						...(areAlike(ir, values) ? { alike: true } : {}),
+						...(takesRegisters(body)
+							? { parameters: ir.params, ...numbersMade(ir, values, numbersIn) }
+							: {}),
+					},
+				}
+			: {}),
 	};
+}
+
+function areAlike(ir: FamilyIr, literals: ReadonlyArray<number>): boolean {
+	const shapes = literals.map((literal) =>
+		JSON.stringify(ir.literals[ir.a[literal]!]!.map(({ name }) => name)),
+	);
+	return shapes.every((shape) => shape === shapes[0]);
+}
+
+/** What makes the fields of literals Numbers, for those that parameters can make one. */
+function numbersMade(
+	ir: FamilyIr,
+	literals: ReadonlyArray<number>,
+	numbersIn: NumberNeeds,
+): Pick<MadeRecord, "numbers"> {
+	const needed = new Map<string, ParameterSet>();
+	for (const literal of literals)
+		for (const [at, { name }] of ir.literals[ir.a[literal]!]!.entries()) {
+			const needs = numbersIn.of(ir.operands[ir.b[literal]! + at]!);
+			const known = needed.get(name) ?? 0;
+			needed.set(name, passesOn(needs) ? union(known, needs) : NEVER);
+		}
+	const numbers = [...needed].filter(([, needs]) => needs !== NEVER);
+	return numbers.length === 0 ? {} : { numbers: Object.fromEntries(numbers) };
 }
 
 /** Whether a literal keeps the fields it was made with, given that `literalFields` holds. */

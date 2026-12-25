@@ -40,6 +40,21 @@ function reached(source: string): Array<FamilyPlan> {
 const nameOf = ({ symbol }: FamilyPlan) =>
 	symbol.slice(symbol.lastIndexOf("$") + 1).replace("_3a", ":");
 
+/** The plans of every function as a build makes them, with the bodies that calls copy. */
+function builtPlans(source: string): Array<FamilyPlan> {
+	const id = "main.js";
+	const module = analyzeProgram(new Map([[id, source]]), id).get(id)!;
+	const { outline } = module;
+	const program = solveProgram(id, new Map([[id, outline]]), () => undefined);
+	return outline.families.map((family) =>
+		planFamily(
+			module,
+			family.name,
+			familyInputs(outline, family, false, programScope(program))!.inputs,
+		),
+	);
+}
+
 /** What the only family that starts with `name` does, and what its code takes per target. */
 function codeOf(source: string, name: string) {
 	const id = "main.js";
@@ -170,6 +185,10 @@ describe("a call passes the object when the function", () => {
 			"function g(p, q) { kept = q; return p.x }\nfunction f(p) { return g(p, p) }",
 		],
 		["reads a field that the object lacks", "function f(p) { return p.x + p.other }"],
+		[
+			"passes it to one that puts it in a record of its own",
+			"function g(p, q) { return { x: 1, of: p.x ? p : q } }\nfunction f(p) { return g(p, p).x + p.x }",
+		],
 	])("%s", (_, callee) => {
 		const source = `let kept\n${callee}
 export const use = (a, list) => f({ x: a }, list) * 2
@@ -246,6 +265,14 @@ export const use = (a) => sum({ x: a | 0 }, 3)`,
 			{ sum: "0+1 -> number" },
 		],
 		[
+			"in a recursion that returns what it gets from itself",
+			`let steps = 0
+function more() { return ++steps % 3 > 0 }
+function last(p) { if (more()) return last(p); return p.x }
+export const use = (a) => last({ x: a | 0 })`,
+			{ last: "0 -> number" },
+		],
+		[
 			"beside one that only some callers have as a Number",
 			`${both}export const use = (a, b) => both({ first: a | 0, second: b }) + both({ first: 1, second: 2 })`,
 			{ both: "0 -> any" },
@@ -287,13 +314,31 @@ export const use = (x, next) => last({ x: x | 0, next })`,
 			"but no result of a call of the function itself that gets an object beside it",
 			`function step(p, q) { if (q.end < 1) return p.x; return step(p, q.next) + p.x }
 export const use = (x, next) => step({ x: +x }, { end: 1, next })`,
-			{ step: "0+1 -> any" },
+			{ step: "1 -> any" },
 		],
 		[
 			"but no result that a call of the function itself gives, with an object it can't see",
 			`function walk(p) { if (p.x < 0) return 1 + walk(p.next); return p.x }
 export const use = (x, next) => walk({ x: x | 0, next })`,
 			{ walk: "1 -> any" },
+		],
+		[
+			"when a function made them of Numbers",
+			`${width}function range(start, end) { return { start, end } }
+export const use = (a, b) => width(range(a | 0, +b))`,
+			{ range: "0+1 -> number", width: "0+1 -> number" },
+		],
+		[
+			"but not when that function got something else from one of its callers",
+			`${width}function range(start, end) { return { start, end } }
+export const use = (a, b) => [width(range(a | 0, b)), width(range(1, 2))]`,
+			{ range: "0 -> any", width: " -> any" },
+		],
+		[
+			"in more places than there are registers",
+			`function sum(p, q) { return p.x * q.x + p.y * q.y + p.z * q.z }
+export const use = (a, b) => sum({ x: a | 0, y: +b, z: 1 }, { x: 1, y: a | 0, z: +b })`,
+			{ sum: "0+1+2+3+4+5 -> number" },
 		],
 	])("%s", (_, source, taken) => {
 		expect(conventions(source)).toEqual(taken);
@@ -317,6 +362,126 @@ export const more = (a, b) => area(${passed}, 7) - 3`;
 		const plain = program("x, y", "x", "y", "a | 0, +b");
 		for (const family of ["area:", "use"])
 			expect(codeOf(fields, family)).toEqual(codeOf(plain, family));
+	});
+
+	test.each<Case>([
+		[
+			"that a call gives which gets an object",
+			`function moved(p) { return { x: p.x + p.y, y: 2 } }
+export const use = (a, b) => moved(moved(b)).x + moved(moved({ x: a | 0, y: 1 })).x`,
+		],
+		[
+			"that a call gives which leads to a handler",
+			`function halves(p) { return { x: p.x * 0.5, y: p.y * 0.5 } }
+function shrunk(p) { let x = 0; try { const q = halves(p); x = q.x * q.y } catch {} return { x: p.x - x, y: p.y - p.x } }
+export const use = (a, b) => { const p = halves(shrunk({ x: +a, y: +b })); return p.x * p.y }`,
+		],
+	])("and no entry relies on one %s", (_, source) => {
+		expect(() => builtPlans(source).forEach(checkEntries)).not.toThrow();
+	});
+});
+
+describe("a record that one function makes and others read is never an object", () => {
+	const range = "function range(start, end) { return { start, end } }\n";
+	const width = "function width(p) { return p.end - p.start }\n";
+
+	test.each<readonly [name: string, source: string, called: ReadonlyArray<string>]>([
+		[
+			"when it goes from call to call",
+			`${range}${width}export const use = (a, b) => width(range(a, b))`,
+			["range:fields", "width:fields"],
+		],
+		[
+			"when the caller reads it as well",
+			`${range}${width}export const use = (a, b) => { const p = range(a, b); return width(p) * p.start }`,
+			["range:fields", "width:fields"],
+		],
+		[
+			"when a function takes one record and returns another",
+			`${range}${width}function shifted(p, by) { return { end: p.end + by, start: p.start + by } }
+export const use = (a, b) => width(shifted(shifted(range(a, b), 1), a))`,
+			["range:fields", "shifted:fields", "width:fields"],
+		],
+		[
+			"when a function returns what another one made",
+			`${range}${width}function shifted(p, by) { return range(p.start + by, p.end + by) }
+export const use = (a, b) => width(shifted(range(a, b), 1))`,
+			["range:fields", "shifted:fields", "width:fields"],
+		],
+		[
+			"when either of two calls made it",
+			`${range}${width}function until(end) { return { start: 0, end } }
+export const use = (a, b) => width(a ? range(a, b) : until(b))`,
+			["range:fields", "until:fields", "width:fields"],
+		],
+		[
+			"in a recursion that makes one from another",
+			`${width}function deeper(n) { if (n < 1) return { start: 1, end: 2 }; const p = deeper(n - 1); return { start: p.end, end: width(p) } }
+export const use = (a) => width(deeper(a))`,
+			["deeper:fields", "width:fields"],
+		],
+		[
+			"when they are constants of a module that runs code before it",
+			`const found = globalThis.found()
+const range = (start, end) => ({ start, end }), width = (p) => p.end - p.start
+export const use = (a, b) => width(range(a, b))`,
+			["range:fields", "width:fields"],
+		],
+	])("%s", (_, source, called) => {
+		const [use, ...callees] = reached(source);
+		expect(callees.map(nameOf).toSorted()).toEqual(called);
+		for (const { ir } of [use!, ...callees]) expect(recordOperations(ir)).toBe(0);
+	});
+
+	test("where a rare path keeps it, which makes the object there", () => {
+		const [use, ...callees] = reached(`const kept = []
+${range}${width}export const use = (a, b) => { let t = 0; for (let i = 0; i < b; i++) { const p = range(a, i); t += width(p) * (i & 3) - p.start; if (i === 99) kept.push(p) } return t > 9 ? t : b }`);
+		expect(callees.map(nameOf).toSorted()).toEqual(["range:fields", "width:fields"]);
+		expect(objects(use!.ir)).toBe(1);
+	});
+
+	test("though its last reader has nothing to give back", () => {
+		const [use, ...callees] = reached(`let seen = 0
+function moved(p) { seen += p.x; return { x: p.x + 1, y: p.y } }
+export const use = (a, b) => { const p = moved({ x: a, y: b }); moved(p); return p.x }`);
+		expect(callees.map(nameOf)).toEqual(["moved:fields"]);
+		expect(objects(use!.ir)).toBe(0);
+	});
+
+	test.each<Case>([
+		["has a getter", "return { get start() { return a }, end: b }"],
+		["is sometimes one that others have", "return a ? shared : { start: a, end: b }"],
+		["was stored", "const p = { start: a, end: b }; shared = p; return p"],
+		["has another prototype", "return { __proto__: shared, start: a, end: b }"],
+	])("unless it %s", (_, body) => {
+		const callees = reached(`let shared = { start: 1, end: 2 }
+function range(a, b) { ${body} }
+${width}export const use = (a, b) => width(range(a, b))`)
+			.slice(1)
+			.map(nameOf);
+		expect(callees).toContain("range");
+		expect(callees).toContain("width");
+	});
+
+	test.each<Case>([
+		["compared with another", "p === q ? 1 : width(p) + width(q)"],
+		["written to", "(p.end = a, width(p) + width(q))"],
+		["passed to code that it can't see", "a(p) + width(p) + width(q)"],
+	])("unless it is %s", (_, result) => {
+		const callees = reached(`${range}${width}export const use = (a, b) => {
+	const p = range(a, b), q = range(b, a)
+	return ${result}
+}`);
+		expect(callees.map(nameOf)).toContain("range");
+	});
+
+	test("unless the function that makes it can be another one at run time", () => {
+		const callees = reached(`${width}let range = (start, end) => ({ start, end })
+export const change = (other) => { range = other }
+export const use = (a, b) => width(range(a, b))`)
+			.slice(1)
+			.map(nameOf);
+		expect(callees).toEqual(["width"]);
 	});
 });
 
@@ -378,6 +543,15 @@ export const use = (flag, a) => [${calls.join(", ")}]`);
 	);
 	expect(passing.length).toBeLessThan(40);
 	expect(objects(use!.ir)).toBe(2 * passing.length);
+});
+
+test("an entry that reads nothing of its last argument still links", () => {
+	const { operations } = codeOf(
+		`function first(p, by, q) { return { x: p.x * by } }
+export const use = (a, b) => first({ x: a }, b, { x: b }).x + first({ x: b }, a, { x: a }).x`,
+		"first:",
+	);
+	expect(operations).not.toContain(Op.Object);
 });
 
 describe("the summary of a function tells what it does with each argument", () => {

@@ -177,6 +177,7 @@ import {
 	Op,
 	furtherFields,
 	returnedFields,
+	SIGNATURE_REGISTERS,
 	Suspension,
 	positionRow,
 	successors,
@@ -618,6 +619,10 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 		const op = ir.op[index]!;
 		if (op === Op.Return && ir.signature?.returns === Type.number)
 			numericUse[ir.a[index]!] = 1;
+		if (op === Op.Return)
+			ir.signature?.further?.forEach((kinds, at) => {
+				if (kinds === Type.number) numericUse[ir.operands[ir.b[index]! + at]!] = 1;
+			});
 		if (op !== Op.Call && !isGuardedCall(op)) continue;
 		const first = ir.b[index]! + (op === Op.Call ? 0 : guardedPrefix(op));
 		calledSignature(ir, index)?.parameters.forEach((kinds, at) => {
@@ -625,6 +630,11 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 		});
 	}
 	return { numericUse, fused, located, privateReads, iterators, cellNames, analysis };
+}
+
+/** Whether some arguments of an entry come in a vector of its caller. */
+function usesVector({ parameters }: Signature): boolean {
+	return parameters.length > SIGNATURE_REGISTERS;
 }
 
 /** `DOUBLE` for a Number worth keeping unboxed, else `BOXED`. */
@@ -3161,12 +3171,27 @@ function encode<Relocation>(
 	};
 	/** Puts the arguments of a call where a private entry with this signature takes them. */
 	const passArguments = ({ parameters }: Signature, start: number, count: number) => {
-		for (const [at, kinds] of parameters.entries()) {
+		// Those in memory go first, since a register for one can be that of an argument.
+		const places = [...parameters.keys()];
+		const inMemory = places.splice(SIGNATURE_REGISTERS);
+		for (const at of [...inMemory, ...places]) {
+			const kinds = parameters[at];
 			const value = at < count ? ir.operands[start + at]! : undefined;
-			if (kinds === Type.number) {
-				if (value === undefined || !isNumber(value))
-					throw new Error(`${ir.name}: v${site} passes no Number as argument ${at}`);
-				const from = readDouble(value, at);
+			const isUnboxed = kinds === Type.number;
+			if (isUnboxed && (value === undefined || !isNumber(value)))
+				throw new Error(`${ir.name}: v${site} passes no Number as argument ${at}`);
+			if (at >= SIGNATURE_REGISTERS) {
+				const to = vectorWord(at - SIGNATURE_REGISTERS);
+				if (isUnboxed) asm.storeFrameDouble(readDouble(value!, D0), to);
+				else if (value !== undefined) asm.storeFrame(readBoxed(value, T0), to);
+				else {
+					asm.constant64(T0, Value.undefined);
+					asm.storeFrame(T0, to);
+				}
+				continue;
+			}
+			if (isUnboxed) {
+				const from = readDouble(value!, at);
 				asm.moveDouble(at, from);
 				continue;
 			}
@@ -3193,12 +3218,26 @@ function encode<Relocation>(
 	const spillParameters = () => {
 		for (const index of parameters) {
 			const at = ir.a[index]!;
+			if (at >= SIGNATURE_REGISTERS) continue;
 			if (takes!.parameters[at] === Type.number) asm.storeFrameDouble(at, slot(index));
 			else asm.storeFrame(ENTRY[at]!, slot(index));
 		}
 	};
 	const takeParameter = (index: number, kinds: number) => {
 		const at = ir.a[index]!;
+		if (at >= SIGNATURE_REGISTERS) {
+			// The caller keeps its vector until the function returns, which writes to it last.
+			const offset = (at - SIGNATURE_REGISTERS) * 8;
+			asm.loadFrame(T0, argsSlot);
+			if (kinds === Type.number) {
+				asm.loadDouble(D0, T0, offset);
+				resultDouble(index, D0);
+			} else {
+				asm.load64(T0, T0, offset);
+				resultBoxed(index, T0);
+			}
+			return;
+		}
 		if (kinds === Type.number) {
 			if (!inRegisters) asm.loadFrameDouble(D0, slot(index));
 			resultDouble(index, inRegisters ? at : D0);
@@ -3206,6 +3245,20 @@ function encode<Relocation>(
 			if (!inRegisters) asm.loadFrame(T0, slot(index));
 			resultBoxed(index, inRegisters ? ENTRY[at]! : T0);
 		}
+	};
+
+	/**
+	 * Takes all parameters of a body that starts with them, at the first one that it needs. One
+	 * in memory goes through a register that can be the one of another parameter, so it waits.
+	 */
+	const takeParameters = (first: number) => {
+		const needed = parameters.filter((index) => locationOf(index) !== NO_LOCATION);
+		if (needed[0] !== first) return;
+		const isInMemory = (index: number) => ir.a[index]! >= SIGNATURE_REGISTERS;
+		for (const memory of [false, true])
+			for (const index of needed)
+				if (isInMemory(index) === memory)
+					takeParameter(index, takes!.parameters[ir.a[index]!]!);
 	};
 
 	/**
@@ -5074,7 +5127,8 @@ function encode<Relocation>(
 				return;
 			case Op.Param: {
 				if (takes !== undefined) {
-					takeParameter(index, takes.parameters[a]!);
+					if (inRegisters) takeParameters(index);
+					else takeParameter(index, takes.parameters[a]!);
 					return;
 				}
 				const missing = asm.label();
@@ -5174,7 +5228,7 @@ function encode<Relocation>(
 					asm.move64(ARG0, VM);
 					asm.constant64(ARG1, Value.undefined);
 					asm.constant64(ARG5, 0n);
-					if (furtherFields(ir, index) > 0) {
+					if (furtherFields(ir, index) > 0 || usesVector(signature)) {
 						asm.frameAddress(CALLEE, vectorBase);
 						asm.passArgument(ENTRY_VECTOR, CALLEE);
 					}
@@ -5290,6 +5344,14 @@ function encode<Relocation>(
 				return;
 			}
 			case Op.Element: {
+				if (
+					ir.op[a] === Op.Call &&
+					calledSignature(ir, a)?.further?.[b - 1] === Type.number
+				) {
+					asm.loadFrameDouble(D0, vectorWord(b - 1));
+					resultDouble(index, D0);
+					return;
+				}
 				const to = defGeneral(index);
 				asm.loadFrame(
 					to,
@@ -6022,8 +6084,14 @@ function encode<Relocation>(
 				} else {
 					if (c > 0) {
 						asm.loadFrame(CELL, argsSlot);
-						for (let entry = 0; entry < c; entry++)
-							asm.store64(readBoxed(ir.operands[b + entry]!, T0), CELL, entry * 8);
+						for (let entry = 0; entry < c; entry++) {
+							const field = ir.operands[b + entry]!;
+							if (ir.signature?.further?.[entry] !== Type.number)
+								asm.store64(readBoxed(field, T0), CELL, entry * 8);
+							else if (isNumber(field))
+								asm.storeDouble(readDouble(field, D0), CELL, entry * 8);
+							else throw new Error(`${ir.name}: v${index} returns no Number`);
+						}
 					}
 					if (returnsDouble) {
 						if (!isNumber(a)) throw new Error(`${ir.name}: v${index} returns no Number`);
@@ -6196,7 +6264,8 @@ function encode<Relocation>(
 		} else if (ir.signature === undefined) {
 			if (parameters.length > 0) loadParameters();
 		} else {
-			if (returnedFields(ir) > 0) asm.storeIncomingArgument(ENTRY_VECTOR, argsSlot);
+			if (returnedFields(ir) > 0 || usesVector(ir.signature))
+				asm.storeIncomingArgument(ENTRY_VECTOR, argsSlot);
 			if (!inRegisters) spillParameters();
 		}
 		if (
@@ -6246,6 +6315,7 @@ function encode<Relocation>(
 	if (inRegisters)
 		for (const index of parameters) {
 			const at = ir.a[index]!;
+			if (at >= SIGNATURE_REGISTERS) continue;
 			if (takes!.parameters[at] === Type.number) asm.loadFrameDouble(at, slot(index));
 			else asm.loadFrame(ENTRY[at]!, slot(index));
 		}
@@ -6263,6 +6333,19 @@ function encode<Relocation>(
 		const further = returnedFields(ir);
 		if (further > 0) {
 			asm.loadFrame(ARG2, argsSlot);
+			// The collector may look at a double there, which must not look like a pointer.
+			for (const [entry, kinds] of ir.signature?.further?.entries() ?? []) {
+				if (kinds !== Type.number) continue;
+				const isValue = asm.label();
+				const isNaN = asm.label();
+				asm.load64(T0, ARG2, entry * 8);
+				asm.branchUnlessNumber(T0, isNaN);
+				asm.jump(isValue);
+				asm.bind(isNaN);
+				asm.constant64(T0, Value.nan);
+				asm.store64(T0, ARG2, entry * 8);
+				asm.bind(isValue);
+			}
 			asm.constant32(ARG3, further);
 		}
 		const leave = further > 0 ? HELPERS.leaveFields : HELPERS.leave;

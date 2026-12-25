@@ -472,6 +472,14 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.emit(isScaled(offset, 8) ? str(from, base, offset) : stur(from, base, offset));
 	}
 
+	loadDouble(to: Double, base: General, offset: number): void {
+		this.emit(ldrD(to, base, offset));
+	}
+
+	storeDouble(from: Double, base: General, offset: number): void {
+		this.emit(strD(from, base, offset));
+	}
+
 	storePair64(a: General, b: General, base: General, offset: number): void {
 		this.emit(stp(a, b, base, offset));
 	}

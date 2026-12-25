@@ -169,6 +169,8 @@ export interface Machine<Relocation = unknown> {
 	loadPair64(a: General, b: General, base: General, offset: number): void;
 	store32(from: General, base: General, offset: number): void;
 	store64(from: General, base: General, offset: number): void;
+	loadDouble(to: Double, base: General, offset: number): void;
+	storeDouble(from: Double, base: General, offset: number): void;
 	/** Stores `a` at `offset` and `b` behind it. */
 	storePair64(a: General, b: General, base: General, offset: number): void;
 	storeZero64(base: General, offset: number): void;

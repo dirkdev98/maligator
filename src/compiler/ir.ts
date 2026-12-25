@@ -326,14 +326,21 @@ export const OP_NAMES: Readonly<Record<number, string>> = Object.fromEntries(
 
 /**
  * What a private entry and its callers agree on: the kinds of each parameter and of the
- * result, as `Type` bits. Every argument comes in a register, a missing one as
- * `undefined`, and each backend passes a Number in the representation it keeps Numbers
- * in. A call by any other way reaches the public entry, which takes an argument vector.
+ * result, as `Type` bits. The first `SIGNATURE_REGISTERS` arguments come in registers and the
+ * others in a vector of the caller, a missing one as `undefined`, and each backend passes a
+ * Number in the representation it keeps Numbers in. A call by any other way reaches the public
+ * entry, which takes an argument vector.
  */
 export interface Signature {
 	readonly parameters: ReadonlyArray<number>;
+	/** Of an entry that returns fields: the kinds of the first. */
 	readonly returns: number;
+	/** The kinds of the other fields, which it leaves in the vector. */
+	readonly further?: ReadonlyArray<number>;
 }
+
+/** An entry has a register for this many arguments on every target. */
+export const SIGNATURE_REGISTERS = 4;
 
 /** A direct call target: an import binding resolved through facts, or a family of the same module. */
 export type CalleeRef =

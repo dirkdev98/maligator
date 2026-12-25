@@ -134,7 +134,7 @@ export function other(n) { return advance(+n, 4) - 1 }`;
 		expect(
 			conventions(`function place(n, width) { return { line: n * 2, column: n + width } }
 export function use(n) { const { line, column } = place(+n, 4); return line + column }`),
-		).toEqual(["0+1 -> boxed"]);
+		).toEqual(["0+1 -> number"]);
 	});
 });
 

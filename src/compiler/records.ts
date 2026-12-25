@@ -11,12 +11,14 @@ import type { TakenRecord } from "./entries.ts";
 import {
 	compact,
 	Forwarding,
+	forEachRead,
 	forEachValueOperand,
 	isTerminator,
 	Op,
 	toGraph,
 } from "./ir.ts";
 import type { FamilyIr, Graph } from "./ir.ts";
+import { lateUse } from "./late-objects.ts";
 import { kindsByOperation } from "./types.ts";
 import { ANY, PRIMITIVE } from "./value-types.ts";
 
@@ -25,6 +27,10 @@ export interface SplitResult {
 	/** The symbol of that entry, which goes when the result can't be taken apart. */
 	readonly entry: string;
 	readonly fields: ReadonlyArray<string>;
+	/** Other calls get the record too or a path needs its object, so it may have to stay one. */
+	readonly isOptional: boolean;
+	/** The names of that object in order, when the fields are all it has. */
+	readonly whole?: ReadonlyArray<string> | undefined;
 }
 
 /** The split results of a family, by the operation that makes the record. */
@@ -33,11 +39,13 @@ export type SplitResults = ReadonlyMap<number, SplitResult>;
 /**
  * Leaves out the calls whose record cannot be taken apart: one that meets another value
  * at a phi, and one that returns several fields where a handler may read what its block
- * held when the call threw, since only the call may be the last operation there.
+ * held when the call threw, since only the call may be the last operation there. The record
+ * that a copied body returns can meet them when it has all their fields.
  */
 export function separableCalls(
 	analysis: FamilyAnalysis,
 	calls: Map<number, SplitResult>,
+	copied: ReadonlyMap<number, RecordUse>,
 ): SplitResults {
 	const { ir } = analysis;
 	let checked = false;
@@ -56,7 +64,14 @@ export function separableCalls(
 	for (const phi of joined) for (const next of takersOf(phi)) joined.add(next);
 	const whole = new Set<number>();
 	for (const phi of joined)
-		if (!inputsOf(phi).every((input) => calls.has(input) || joined.has(input)))
+		if (
+			!inputsOf(phi).every(
+				(input) =>
+					calls.has(input) ||
+					joined.has(input) ||
+					copied.get(input)?.returns !== undefined,
+			)
+		)
 			whole.add(phi);
 	for (const value of whole) {
 		calls.delete(value);
@@ -179,13 +194,15 @@ export interface RecordPlan {
  * Finds the records that a family needn't make once it is linked, all in one look at the
  * revision that linking starts from. The edit has to run while `analysis` is live.
  *
- * Those of `calls` and `returned` are private for certain: the caller has shown that nothing
- * else observes them, and the callee returns nothing else, so no limit may keep one of
- * them whole. Both paid for their phis before the entry was chosen, and neither writes to
- * them. One that can't be taken apart contradicts its entry: that of the callee, or `symbol`
- * for one the family returns. For the others it is optional work, like that of
- * `takeLiteralsApart`. An entry gets the fields of all the arguments it takes them of, or the
- * call goes to the public one, which then returns the object too.
+ * Those of `calls` that no other call gets and the literals of `returned` are private for
+ * certain: the caller has shown that nothing else observes them, and the callee returns
+ * nothing else, so no limit may keep one of them whole. Both paid for their phis before the
+ * entry was chosen, and neither writes to them. One that can't be taken apart contradicts its
+ * entry: that of the callee, or `symbol` for one the family returns. For the others it is
+ * optional work, like that of `takeLiteralsApart`. An entry gets the fields of all the
+ * arguments it takes them of, or the call goes to the public one, which then returns the
+ * object too. What a family returns can stay a record when another function makes some of it:
+ * nothing else has it, so the family returns what it reads of it.
  */
 export function takeApart(
 	analysis: FamilyAnalysis,
@@ -199,10 +216,21 @@ export function takeApart(
 		copied,
 		taking,
 	});
-	const required = [...calls.keys()];
-	if (returned !== undefined)
-		for (const value of returnedValues(analysis))
-			if (ir.op[value] === Op.Object) required.push(value);
+	const required: Array<number> = [];
+	const optional = new Set(passed);
+	for (const [call, { isOptional }] of calls)
+		if (isOptional) optional.add(call);
+		else required.push(call);
+	if (returned !== undefined) {
+		const values = [...returnedValues(analysis)];
+		// A literal can meet the result of a call, and stays whole when that does.
+		const passesOn = values.some((value) => ir.op[value] === Op.Call);
+		for (const value of values)
+			if (ir.op[value] === Op.Call) optional.add(value);
+			else if (ir.op[value] === Op.Object)
+				if (passesOn) optional.add(value);
+				else required.push(value);
+	}
 	for (const maker of required) {
 		if (fields.add(maker, true)) continue;
 		throw new EntryContradiction(
@@ -210,8 +238,13 @@ export function takeApart(
 			`${ir.name}: v${maker} is no record of which only fields are used`,
 		);
 	}
-	for (const value of passed) fields.add(value);
-	return fields.follow()
+	/** The records that the summary of the family knows of, which looked at their uses. */
+	const paid = new Set(calls.keys());
+	for (const [call, takes] of taking)
+		for (const { parameter } of takes) paid.add(ir.operands[ir.b[call]! + parameter]!);
+	for (const value of optional)
+		if (!fields.add(value)) fields.addLate(value, paid.has(value));
+	return fields.follow() || returned !== undefined
 		? {
 				edit: (graph, forward) => fields.edit(graph, forward, copied.size > 0),
 				entered: fields.entered(),
@@ -229,7 +262,8 @@ export function withTakenRecords(
 	takes: ReadonlyArray<TakenRecord>,
 ): { readonly ir: FamilyIr; readonly moved: number } {
 	const given = passedTo(ir.params, takes);
-	const graph = toGraph({ ...ir, params: given.length });
+	// No closure has the code of an entry, so no program reads its `length`.
+	const graph = toGraph({ ...ir, params: given.length, functionLength: 0 });
 	const received: Array<number> = [];
 	for (const index of graph.blocks[0]!) {
 		if (ir.op[index] !== Op.Param) continue;
@@ -348,6 +382,11 @@ interface Group {
 	readonly holders: Set<Group>;
 	/** What keeps the objects of the records, if something does. */
 	keeper: Keeper | undefined;
+	/**
+	 * Some path needs the object, which is made where the record is for `makeObjectsLate` to
+	 * move. Only the calls that come before that do without it.
+	 */
+	isLate?: true;
 }
 
 /** A value that is a private record: what makes one, or a phi of several. */
@@ -542,6 +581,67 @@ class RecordFields {
 		if (group.keeper === undefined) this.#groups.push(group);
 		else this.#report(group);
 		return group.keeper === undefined;
+	}
+
+	/**
+	 * Adds a record that can't be taken apart since some path needs its object, for the calls
+	 * that get its fields before that.
+	 */
+	addLate(maker: number, isPaid: boolean): void {
+		const { ir } = this.#analysis;
+		const kept = this.#records.get(maker)?.group;
+		if (kept?.keeper?.because !== "use" || kept.records.length > 1) return;
+		const names = this.#namesOf(maker);
+		if (names === undefined) return;
+		const given: Array<readonly [call: number, parameter: number, name: string]> = [];
+		const revisits = isPaid ? undefined : this.#revisits;
+		const use = lateUse(this.#analysis, maker, revisits, (call) => {
+			const passed = this.#passedTo(call, maker);
+			if (typeof passed === "string") return false;
+			if (passed.some(([, { written }]) => written.length > 0)) return false;
+			for (const [parameter, taken] of passed)
+				for (const name of taken.names) given.push([call, parameter, name]);
+			return true;
+		});
+		const known = new Set(names);
+		if (
+			use === undefined ||
+			(ir.op[maker] === Op.Object && use.calls.size === 0) ||
+			![...use.names, ...given.map(([, , name]) => name)].every((name) => known.has(name))
+		)
+			return;
+		const group: Group = {
+			required: false,
+			records: [],
+			accesses: [],
+			checks: [],
+			written: false,
+			last: -1,
+			holders: new Set(),
+			keeper: undefined,
+			isLate: true,
+		};
+		this.#records.delete(maker);
+		this.#reach(maker, group);
+		const [record] = group.records;
+		for (const [index, parameter, name] of given) {
+			this.#fieldOf(record!, name, index);
+			group.last = Math.max(group.last, this.#analysis.blockOf[index]!);
+			group.accesses.push({ index, record: record!, name, parameter, found: -1 });
+		}
+		if (ir.op[maker] !== Op.Object)
+			for (const name of names) this.#fieldOf(record!, name, maker);
+		this.#groups.push(group);
+	}
+
+	/** The names of the object that a record would be, in order, when that is always the same. */
+	#namesOf(maker: number): ReadonlyArray<string> | undefined {
+		const { ir } = this.#analysis;
+		if (ir.op[maker] === Op.Object)
+			return ir.literals[ir.a[maker]!]!.map(({ name }) => name);
+		const copied = this.#copied.get(maker);
+		if (copied !== undefined) return copied.alike ? copied.returns : undefined;
+		return this.#calls.get(maker)?.whole;
 	}
 
 	#collect(maker: number, group: Group): void {
@@ -1180,10 +1280,11 @@ class RecordFields {
 		const joined = new Set<number>();
 		const returns = new Set<number>();
 		const given = new Map<number, Map<number, Map<string, number>>>();
-		for (const { keeper, records, accesses, checks } of this.#groups) {
+		for (const { keeper, records, accesses, checks, isLate } of this.#groups) {
 			if (keeper !== undefined) continue;
 			for (const { value, home } of records)
-				if (ir.op[value] === Op.Object) removed.add(value);
+				if (isLate) continue;
+				else if (ir.op[value] === Op.Object) removed.add(value);
 				else if (ir.op[value] === Op.Phi) {
 					removed.add(value);
 					joined.add(home);
@@ -1207,6 +1308,7 @@ class RecordFields {
 				} else graph.c[index] = graph.operands.push(found) - graph.b[index]!;
 			}
 		}
+		this.#readReturned(graph, returns);
 		if (sweeps) this.#sweep(removed);
 		for (const call of this.entered()) {
 			const takes = this.#taking.get(call);
@@ -1223,6 +1325,8 @@ class RecordFields {
 			graph.blocks[block] = graph.blocks[block]!.flatMap((index) =>
 				removed.has(index) ? [] : [index, ...(this.#elements.get(index) ?? [])],
 			);
+		for (const { keeper, isLate, records } of this.#groups)
+			if (keeper === undefined && isLate) this.#makeObject(graph, records[0]!);
 		for (const block of joined) this.#passFewer(graph, block, removed);
 		this.#placePhis(graph);
 		const copied = new Map<number, CopiedFields>();
@@ -1234,6 +1338,57 @@ class RecordFields {
 				copied.set(call, { given: copied.get(call)?.given ?? new Map(), left });
 		}
 		return copied;
+	}
+
+	/** Has a family make the object of a record itself that a call gives the fields of. */
+	#makeObject(graph: Graph, { value: maker, home, fields }: PrivateRecord): void {
+		const { ir, uses } = this.#analysis;
+		if (ir.op[maker] === Op.Object) return;
+		const names = this.#namesOf(maker)!;
+		graph.a.push(0);
+		graph.b.push(0);
+		graph.c.push(0);
+		graph.position.push(ir.position[maker]!);
+		const object = graph.op.push(Op.Object) - 1;
+		for (let at = uses.userStart[maker]!; at < uses.userStart[maker + 1]!; at++) {
+			const user = uses.users[at]!;
+			// The lists of calls that get fields have moved, and nothing reads the old ones.
+			forEachRead(ir, user, maker, (slot) => {
+				if (typeof slot === "object") graph.operands[slot.list] = object;
+				else graph[slot][user] = object;
+			});
+		}
+		makeRecord(
+			graph,
+			object,
+			names,
+			names.map((name) => fields.get(name)!.values[0]!),
+		);
+		const block = graph.blocks[home]!;
+		const further = this.#elements.get(maker)?.length ?? 0;
+		block.splice(block.indexOf(maker) + 1 + further, 0, object);
+	}
+
+	/** Has a return read the fields of a record that stays an object. */
+	#readReturned(graph: Graph, returns: ReadonlySet<number>): void {
+		const names = this.#returned;
+		if (names === undefined) return;
+		const { ir } = this.#analysis;
+		for (let block = 0; block < ir.blocks; block++) {
+			const last = ir.blockStart[block + 1]! - 1;
+			if (ir.op[last] !== Op.Return || returns.has(last)) continue;
+			const reads = names.map((name) => {
+				graph.a.push(ir.a[last]!);
+				graph.b.push(graph.names.push(name) - 1);
+				graph.c.push(0);
+				graph.position.push(ir.position[last]!);
+				return graph.op.push(Op.GetNamed) - 1;
+			});
+			graph.blocks[block]!.splice(-1, 0, ...reads);
+			graph.a[last] = reads[0]!;
+			graph.b[last] = graph.operands.length;
+			graph.c[last] = graph.operands.push(...reads.slice(1)) - graph.b[last];
+		}
 	}
 
 	/** Passes fields in the places of the records that an entry takes them of. */

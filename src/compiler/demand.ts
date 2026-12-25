@@ -44,11 +44,22 @@ export function onlyRefusesNullish(
 	return ir.op[index] === Op.Runtime && ir.a[index] === REQUIRE_DESTRUCTURABLE;
 }
 
+/** A value as one argument of a call. */
+export type Hand = readonly [call: number, argument: number];
+
+/** What a family asks of the result of a call, apart from what the calls that get it do. */
+export interface CarriedDemand {
+	readonly names: Demand;
+	readonly hands: ReadonlyArray<Hand>;
+}
+
 /** Phis that pass a value on to each other, whose records are taken apart together or not at all. */
 interface PhiGroup {
 	readonly names: Set<string>;
 	reads: number;
 	inputs: number;
+	/** The calls that get a value of the group. */
+	readonly hands: Array<Hand>;
 	/** Whether the family carries its fields, once a result asked. */
 	carried: boolean | undefined;
 }
@@ -66,12 +77,20 @@ interface PhiGroup {
 export class Demands {
 	readonly #analysis: FamilyAnalysis;
 	readonly #revisits: OptionalRevisits;
+	/** Whether a call could do with the fields of an argument. */
+	readonly #mayTake: ((call: number, argument: number) => boolean) | undefined;
 	/** Per phi: its group, or undefined when something keeps the values of that group. */
 	readonly #groups = new Map<number, PhiGroup | undefined>();
 
-	constructor(analysis: FamilyAnalysis, revisits: OptionalRevisits) {
+	/** Without `mayTake`, a value that any call gets has to be itself. */
+	constructor(
+		analysis: FamilyAnalysis,
+		revisits: OptionalRevisits,
+		mayTake?: (call: number, argument: number) => boolean,
+	) {
 		this.#analysis = analysis;
 		this.#revisits = revisits;
+		this.#mayTake = mayTake;
 	}
 
 	/**
@@ -88,30 +107,33 @@ export class Demands {
 	 * looked at. The first result that meets them pays for all, so an entry that returns
 	 * fields is only chosen for work that its callers can afford.
 	 */
-	carried(call: number): Demand | undefined {
+	carried(call: number): CarriedDemand | undefined {
 		const asked = this.#ask(call);
-		if (asked === undefined || asked.names.length === 0) return undefined;
+		if (asked === undefined || asked.names.length + asked.hands.length === 0)
+			return undefined;
 		for (const group of asked.groups)
 			if (!(group.carried ??= this.#pay(group))) return undefined;
-		return asked.names;
+		return asked;
 	}
 
 	/**
 	 * Pays for the phis of the fields, unless they take more code than the reads they
 	 * replace. Finding the group took a revisit per input, which is the price of one field.
 	 */
-	#pay({ names, reads, inputs }: PhiGroup): boolean {
+	#pay({ names, reads, inputs, hands }: PhiGroup): boolean {
+		const accesses = reads + hands.length * names.size;
 		return (
-			inputs * names.size * MOVE_BYTES <= reads * operationBytes(Op.GetNamed, false) &&
+			inputs * names.size * MOVE_BYTES <= accesses * operationBytes(Op.GetNamed, false) &&
 			this.#revisits.spend(inputs * Math.max(0, names.size - 1))
 		);
 	}
 
 	#ask(
 		value: number,
-	): { names: Array<string>; groups: ReadonlySet<PhiGroup> } | undefined {
+	): (CarriedDemand & { readonly groups: ReadonlySet<PhiGroup> }) | undefined {
 		const names = new Set<string>();
-		const reads = this.#readsOf(value, names);
+		const hands: Array<Hand> = [];
+		const reads = this.#readsOf(value, names, hands);
 		if (reads === undefined) return undefined;
 		const groups = new Set<PhiGroup>();
 		if (reads.isTaken)
@@ -121,8 +143,11 @@ export class Demands {
 				if (groups.has(group)) continue;
 				groups.add(group);
 				for (const name of group.names) names.add(name);
+				hands.push(...group.hands);
 			}
-		return names.size > MAX_FIELDS ? undefined : { names: [...names].sort(), groups };
+		return names.size > MAX_FIELDS
+			? undefined
+			: { names: [...names].sort(), hands, groups };
 	}
 
 	#groupOf(phi: number): PhiGroup | undefined {
@@ -137,12 +162,18 @@ export class Demands {
 	#join(phis: Set<number>): PhiGroup | undefined {
 		const { ir } = this.#analysis;
 		const { phiStart, phiValues } = this.#analysis.phis;
-		const group: PhiGroup = { names: new Set(), reads: 0, inputs: 0, carried: undefined };
+		const group: PhiGroup = {
+			names: new Set(),
+			reads: 0,
+			inputs: 0,
+			hands: [],
+			carried: undefined,
+		};
 		for (const phi of phis) {
 			// A search that stopped halfway left the phis it saw without a group.
 			if (this.#groups.has(phi)) return undefined;
 			if (!this.#revisits.spend()) return undefined;
-			const reads = this.#readsOf(phi, group.names);
+			const reads = this.#readsOf(phi, group.names, group.hands);
 			if (reads === undefined || group.names.size > MAX_FIELDS) return undefined;
 			// Most searches end at the first use, so the other inputs are paid for after it.
 			const inputs = phiStart[phi + 1]! - phiStart[phi]!;
@@ -156,10 +187,14 @@ export class Demands {
 		return group;
 	}
 
-	/** Adds the names that a value is read for to `names`, unless something else uses it. */
+	/**
+	 * Adds the names that a value is read for to `names` and the calls that get it to `hands`,
+	 * unless something else uses it.
+	 */
 	#readsOf(
 		value: number,
 		names: Set<string>,
+		hands: Array<Hand>,
 	): { count: number; isTaken: boolean } | undefined {
 		const { ir, uses } = this.#analysis;
 		let count = 0;
@@ -178,6 +213,15 @@ export class Demands {
 					break;
 				case Op.Jump:
 					isTaken = true;
+					break;
+				case Op.Call:
+					// A user is listed once for each time it reads the value.
+					if (at > uses.userStart[value]! && uses.users[at - 1] === user) break;
+					for (let argument = 0; argument < ir.c[user]!; argument++) {
+						if (ir.operands[ir.b[user]! + argument] !== value) continue;
+						if (this.#mayTake?.(user, argument) !== true) return undefined;
+						hands.push([user, argument]);
+					}
 					break;
 				default:
 					return undefined;
@@ -198,6 +242,8 @@ export interface RecordUse {
 	readonly parameters: ReadonlyArray<FieldUse | null>;
 	/** The fields that every literal it returns defines, when it returns nothing else. */
 	readonly returns: ReadonlyArray<string> | undefined;
+	/** Those are all the fields that each of them has, in this order. */
+	readonly alike?: true;
 }
 
 /** Looks at each operation of a function once. */
@@ -239,7 +285,10 @@ export function recordUse(ir: FamilyIr): RecordUse {
 	}
 	const made = [...returned].map((value) => literals.get(value));
 	const [first, ...others] = made;
+	const isAlike = (other: ReadonlySet<string> | undefined) =>
+		JSON.stringify([...(other ?? [])]) === JSON.stringify([...first!]);
 	return {
+		...(first !== undefined && others.every(isAlike) ? { alike: true } : {}),
 		parameters: parameters.map(
 			(use) => use && { names: [...use.names].sort(), written: [...use.written].sort() },
 		),
