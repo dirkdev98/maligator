@@ -396,10 +396,24 @@ class NarrowArm64Machine extends Arm64Machine {
 		);
 	}
 
-	override leaveSharedWhen(byteOffset: number, value: number, to: Label): void {
+	override branchUnlessMatch(
+		flags: General,
+		mask: bigint,
+		a: General,
+		b: General,
+		to: Label,
+	): void {
 		this.#onBothEdges(
 			to,
-			(label) => super.leaveSharedWhen(byteOffset, value, label),
+			(label) => super.branchUnlessMatch(flags, mask, a, b, label),
+			() => this.#spoil([TAG]),
+		);
+	}
+
+	override leaveSharedUnlessZero(byteOffset: number, to: Label): void {
+		this.#onBothEdges(
+			to,
+			(label) => super.leaveSharedUnlessZero(byteOffset, label),
 			() => this.#spoil([TAG]),
 		);
 	}

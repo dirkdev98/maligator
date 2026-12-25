@@ -40,9 +40,7 @@ import {
 	BinaryCode,
 	boxNumber,
 	CACHE_MODE_OFFSET,
-	CACHE_MODE_SHAPE,
 	CACHE_SHAPE_OFFSET,
-	CACHE_SLOT_OFFSET,
 	CAPTURE_SLOTS_OFFSET,
 	HEAP_DIRTY_OFFSET,
 	HEAP_MARK_OFFSET,
@@ -51,7 +49,6 @@ import {
 	HEAP_REMEMBERED_RANGE,
 	ISOLATE_MARKING_OFFSET,
 	VM_ISOLATE_OFFSET,
-	COMPLETION_THROW,
 	DefinitionField,
 	EXHAUSTED_ARRAY_CURSOR,
 	FRAME_RECORD_SIZE,
@@ -68,6 +65,7 @@ import {
 	int32Of,
 	OBJECT_COMPACT_FIELDS_OFFSET,
 	OBJECT_FLAGS_OFFSET,
+	OBJECT_BUILTIN_FLAGS,
 	OBJECT_PROTOTYPE_FLAG,
 	OBJECT_SHAPE_OFFSET,
 	SHAPE_COUNT_OFFSET,
@@ -81,6 +79,7 @@ import {
 	NAME_SIZE,
 	SITE_CACHE_OFFSET,
 	SITE_CONSTANT_OFFSET,
+	SITE_OWN_SHAPE_OFFSET,
 	SITE_SIZE,
 	UnaryCode,
 	SITE_SYMBOL,
@@ -899,8 +898,14 @@ function planFunction(
 	let callsCompiled = false;
 	const regions = new Map<number, number>();
 	let regionBytes = 0;
+	/** The named reads whose value a method call calls. */
+	const calledMembers = new Set<number>();
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
+		if (op === Op.CallMethod || op === Op.GuardedCallMethod) {
+			const callee = op === Op.CallMethod ? ir.a[index]! : ir.operands[ir.b[index]!]!;
+			if (ir.op[callee] === Op.GetNamed) calledMembers.add(callee);
+		}
 		if (op === Op.Call || isGuardedCall(op)) callsCompiled = true;
 		if (
 			op === Op.Call ||
@@ -1049,6 +1054,7 @@ function planFunction(
 		sites,
 		stateful,
 		regions,
+		calledMembers,
 		vectorBase,
 		argsSlot,
 		argcSlot,
@@ -1147,6 +1153,7 @@ function encode<Relocation>(
 		sites,
 		stateful,
 		regions,
+		calledMembers,
 		vectorBase,
 		argsSlot,
 		argcSlot,
@@ -1345,7 +1352,7 @@ function encode<Relocation>(
 	/** Branches to `to` when an exception is pending. Clobbers TAG. */
 	const branchIfPending = (to: Label) => {
 		asm.load8(TAG, VM, VM_COMPLETION_KIND_OFFSET);
-		asm.branch32Immediate("eq", TAG, COMPLETION_THROW, to);
+		asm.branchZero32(TAG, false, to);
 	};
 	/** Leaves for the handler when an exception is pending. Clobbers TAG. */
 	const checkException = () => {
@@ -1420,11 +1427,7 @@ function encode<Relocation>(
 		if (exit.answer !== "none") {
 			answer("test");
 			// The exit follows the shared bodies, whatever the size of the function.
-			asm.leaveSharedWhen(
-				VM_COMPLETION_KIND_OFFSET,
-				COMPLETION_THROW,
-				asm.near(exceptionExit),
-			);
+			asm.leaveSharedUnlessZero(VM_COMPLETION_KIND_OFFSET, asm.near(exceptionExit));
 		}
 		asm.returnFromShared();
 	};
@@ -2837,10 +2840,10 @@ function encode<Relocation>(
 			});
 			checkException();
 			asm.storeFrame(RET, methodSlot);
-			asm.move64(ARG1, RET);
-			asm.loadFrame(ARG2, receiverSlot);
-			asm.frameAddress(ARG3, vectorBase);
-			asm.constant32(ARG4, count);
+			asm.passArgument(6, RET);
+			asm.loadFrame(ARG1, receiverSlot);
+			asm.frameAddress(ARG2, vectorBase);
+			asm.constant32(ARG3, count);
 			callHelper(HELPERS.callMethod, {
 				words: [...argumentsOnStack, receiverSlot, methodSlot],
 				usedOperands: true,
@@ -3008,7 +3011,7 @@ function encode<Relocation>(
 		const speculative = current.guesses && speculatesResult(ir, index);
 		// The runtime takes the callee's registers, so a miss only changes the target.
 		const callLoaded = () => {
-			asm.call(HELPERS.callLoaded);
+			asm.call(HELPERS.callMethod);
 			if (!speculative) return;
 			endExit(taken);
 			checkException();
@@ -3024,7 +3027,7 @@ function encode<Relocation>(
 			asm.passArgumentConstant(7, 0n);
 		};
 		if (!passes) storeArguments(start + prefix, count);
-		const taken = beginExit(HELPERS.callLoaded);
+		const taken = beginExit(HELPERS.callMethod);
 		readInto(CALLEE, ir.operands[start]!);
 		asm.passArgument(6, CALLEE);
 		if (op === Op.GuardedCallMethod) {
@@ -3507,62 +3510,111 @@ function encode<Relocation>(
 	};
 	/**
 	 * Moves CELL, an object with at least one field and its flags in TAG, so that
-	 * `OBJECT_COMPACT_FIELDS_OFFSET` from it reaches the first field. A shape with fields
-	 * never sits on deferred storage. When they aren't in the cell, that leaves embedded
+	 * `OBJECT_COMPACT_FIELDS_OFFSET` from it reaches the first field when they aren't in the
+	 * cell. A shape with fields never sits on deferred storage, which leaves embedded
 	 * storage, whose record begins after the prefix, and external storage, which points at
 	 * its record there.
 	 */
+	const storedFields = () => {
+		const record = asm.label();
+		asm.add64Immediate(CELL, CELL, OBJECT_STORAGE_OFFSET);
+		asm.branchBit(TAG, Math.log2(OBJECT_EXTERNAL_STORAGE), false, asm.near(record));
+		asm.load64(CELL, CELL, 0);
+		asm.bind(record);
+		asm.load64(CELL, CELL, STORAGE_FIELDS_OFFSET);
+		asm.sub64Immediate(CELL, CELL, OBJECT_COMPACT_FIELDS_OFFSET);
+	};
+	/** Does so when that is where they are. */
 	const fieldBase = () => {
 		const stored = asm.label();
 		const fields = asm.label();
 		asm.branchTest32(TAG, OBJECT_STORAGE_MASK, true, stored);
 		asm.bind(fields);
 		later(() => {
-			const record = asm.label();
 			asm.bind(stored);
-			asm.add64Immediate(CELL, CELL, OBJECT_STORAGE_OFFSET);
-			asm.branchBit(TAG, Math.log2(OBJECT_EXTERNAL_STORAGE), false, asm.near(record));
-			asm.load64(CELL, CELL, 0);
-			asm.bind(record);
-			asm.load64(CELL, CELL, STORAGE_FIELDS_OFFSET);
-			asm.sub64Immediate(CELL, CELL, OBJECT_COMPACT_FIELDS_OFFSET);
+			storedFields();
 			asm.jump(fields);
 		});
 	};
 	/**
-	 * CELL = the address of the own data field a named access's site caches for the
-	 * object in `object`, less `OBJECT_COMPACT_FIELDS_OFFSET`; otherwise branches to
-	 * `miss`. This is the runtime's monomorphic hit, `mal_vm_property_try_load_static`
-	 * or `mal_vm_object_try_store_static`; a store also needs an object that is no
-	 * prototype. Objects that outgrew their cell keep their fields behind a storage
-	 * record, which the out-of-line half follows.
+	 * CELL = the object in `object`, LOADED its first word, which ends in its flags, and
+	 * T0 its shape; otherwise branches to `miss`.
 	 */
-	const namedField = (
-		object: General,
-		stateOffset: number,
-		miss: number,
-		store: boolean,
-	) => {
-		requireCell(CELL, object, heapType.object, miss);
-		// The state block's base reaches every cache field of the early sites directly.
-		let at = stateOffset + SITE_CACHE_OFFSET;
-		if (at + CACHE_MODE_OFFSET <= target.reach.byte) asm.loadFrame(ROW, stateSlot);
-		else {
-			stateAddress(ROW, at);
-			at = 0;
+	const openObject = (object: General, miss: number) => {
+		asm.constant64(TAG, BigInt(Value.objectClass) << 48n);
+		asm.branch64("lo", object, TAG, miss);
+		asm.payload(CELL, object);
+		asm.loadPair64(LOADED, T0, CELL, OBJECT_SHAPE_OFFSET - 8);
+	};
+	/** Bits of `MalObject`'s flag halfword where `openObject` leaves them. */
+	const flagsInHeader = (flags: number) =>
+		BigInt(flags) << BigInt(8 * OBJECT_FLAGS_OFFSET);
+	/** Puts in ROW what `offset` into the state block counts from, and returns the rest of it. */
+	const siteBase = (offset: number, last: number) => {
+		if (offset + last <= target.reach.byte) {
+			asm.loadFrame(ROW, stateSlot);
+			return offset;
 		}
-		asm.load8(TAG, ROW, at + CACHE_MODE_OFFSET);
-		asm.branch32Immediate("ne", TAG, CACHE_MODE_SHAPE, miss);
-		asm.load64(TAG, CELL, OBJECT_SHAPE_OFFSET);
+		stateAddress(ROW, offset);
+		return 0;
+	};
+	/**
+	 * ROW = the index, in words from CELL, of the own data field that a named access's site
+	 * keeps for the shape of the object that `openObject` opened; otherwise branches to
+	 * `miss`. A shape says all about its fields but where an object has them, and only
+	 * ordinary objects and callables without special fields keep them in their cell. A store
+	 * also needs an object whose writes nothing else has to know of.
+	 *
+	 * An object that outgrew its cell keeps its fields behind a storage record. Exotic
+	 * objects always do, some with fields that only the runtime can read, so there the heap
+	 * type counts too. The fields that a closure shares with the others of its definition are
+	 * all read-only, so no store finds one here. The out-of-line half moves CELL so that the
+	 * index holds.
+	 */
+	const ownField = (stateOffset: number, miss: number, store: boolean) => {
+		const elsewhere = asm.label();
+		const found = asm.label();
+		const at = siteBase(stateOffset + SITE_OWN_SHAPE_OFFSET, 8);
+		asm.loadPair64(WORD, ROW, ROW, at);
+		const observed = store ? OBJECT_PROTOTYPE_FLAG | OBJECT_BUILTIN_FLAGS : 0;
+		asm.branchUnlessMatch(
+			LOADED,
+			flagsInHeader(OBJECT_STORAGE_MASK | observed),
+			T0,
+			WORD,
+			elsewhere,
+		);
+		asm.bind(found);
+		later(() => {
+			asm.bind(elsewhere);
+			if (store) asm.branchUnlessMatch(LOADED, flagsInHeader(observed), T0, WORD, miss);
+			else asm.branch64("ne", T0, WORD, miss);
+			const ordinary = asm.label();
+			asm.lowBits32(TAG, LOADED, 8);
+			asm.branch32Immediate("eq", TAG, heapType.object, asm.near(ordinary));
+			asm.branch32Immediate("ne", TAG, heapType.function, miss);
+			asm.bind(ordinary);
+			asm.shiftRight64(TAG, LOADED, 8 * OBJECT_FLAGS_OFFSET);
+			storedFields();
+			asm.jump(found);
+		});
+	};
+	/**
+	 * LOADED = the value that a named read's site keeps for a name on the prototype chain
+	 * of the object that `openObject` opened; otherwise branches to `miss` with what that
+	 * left intact. This is the runtime's hit on a row that a change to the chain clears:
+	 * the shape lacks the name, and a compact object has no properties outside its shape.
+	 */
+	const inheritedValue = (stateOffset: number, miss: number) => {
+		const at = siteBase(stateOffset + SITE_CACHE_OFFSET, CACHE_MODE_OFFSET);
+		asm.load16(TAG, ROW, at + CACHE_POLY_COUNT_OFFSET);
+		asm.branch32Immediate("ne", TAG, (CACHE_MODE_INHERITED_VALUE << 8) | 1, miss);
 		asm.load64(WORD, ROW, at + CACHE_SHAPE_OFFSET);
+		asm.branchUnlessMatch(LOADED, flagsInHeader(OBJECT_STORAGE_MASK), T0, WORD, miss);
+		asm.load64(TAG, CELL, OBJECT_PROTOTYPE_OFFSET);
+		asm.load64(WORD, ROW, at + CACHE_PROTO_OFFSET);
 		asm.branch64("ne", TAG, WORD, miss);
-		asm.load16(TAG, CELL, OBJECT_FLAGS_OFFSET);
-		if (store) {
-			asm.branchTest32(TAG, OBJECT_PROTOTYPE_FLAG, true, miss);
-		}
-		fieldBase();
-		asm.load8(TAG, ROW, at + CACHE_SLOT_OFFSET);
-		asm.add64Shifted(CELL, CELL, TAG, 3);
+		asm.load64(LOADED, ROW, at + CACHE_VALUE_OFFSET);
 	};
 	/**
 	 * The own field that a private name's hint points at, loaded into LOADED. The
@@ -3632,7 +3684,7 @@ function encode<Relocation>(
 	const requireNoMarking = (miss: number) => {
 		asm.load64(TAG, VM, VM_ISOLATE_OFFSET);
 		asm.load8(TAG, TAG, ISOLATE_MARKING_OFFSET);
-		asm.branch32Immediate("ne", TAG, 0, miss);
+		asm.branchZero32(TAG, false, miss);
 	};
 	/**
 	 * Leaves for `miss` when storing `value` at `at` in the Array in CELL changes what the
@@ -3929,8 +3981,11 @@ function encode<Relocation>(
 		asm.branch64("ne", TAG, WORD, miss);
 		asm.load64(LOADED, ROW, CACHE_VALUE_OFFSET);
 	};
-	const emitCachedMathMember = (object: General, state: number, miss: number) => {
-		requireCell(CELL, object, heapType.object, miss);
+	/** LOADED = the member of a built-in object that the site keeps while no built-in changed. */
+	const emitCachedBuiltinMember = (object: General, state: number, miss: number) => {
+		asm.constant64(TAG, BigInt(Value.objectClass) << 48n);
+		asm.branch64("lo", object, TAG, miss);
+		asm.payload(CELL, object);
 		stateAddress(ROW, state + SITE_CACHE_OFFSET);
 		asm.load8(TAG, ROW, CACHE_MODE_OFFSET);
 		asm.branch32Immediate("ne", TAG, CACHE_MODE_WATCHED_VALUE, miss);
@@ -4896,19 +4951,19 @@ function encode<Relocation>(
 					asm.bind(materialized);
 				}
 				const arrayMethod = name === "push" || name === "pop";
-				const mathMember = ir.op[a] === Op.Global && ir.names[ir.a[a]!] === "Math";
-				const specialized = arrayMethod || mathMember || name === "length";
-				const emitOwnSlot = (fallback: number) => {
-					namedField(object, stateOffset, fallback, false);
+				const builtinMember = ir.op[a] === Op.Global;
+				const specialized = arrayMethod || builtinMember || name === "length";
+				const loadOwnField = (fallback: number) => {
+					ownField(stateOffset, fallback, false);
 					const to = defGeneral(index);
-					asm.load64(to, CELL, OBJECT_COMPACT_FIELDS_OFFSET);
+					asm.loadIndexed64(to, CELL, ROW);
 					resultBoxed(index, to);
 				};
 				if (arrayMethod) {
 					emitCachedArrayMethod(object, stateOffset, miss);
 					resultBoxed(index, LOADED);
-				} else if (mathMember) {
-					emitCachedMathMember(object, stateOffset, miss);
+				} else if (builtinMember) {
+					emitCachedBuiltinMember(object, stateOffset, miss);
 					resultBoxed(index, LOADED);
 				} else if (name === "length") {
 					// A string's length is its own property, which no prototype can shadow.
@@ -4927,14 +4982,29 @@ function encode<Relocation>(
 					asm.branchBit(LOADED, 31, true, miss);
 					asm.boxInt32(LOADED, LOADED);
 					resultBoxed(index, LOADED);
-				} else emitOwnSlot(miss);
+				} else if (calledMembers.has(index)) {
+					// Most methods are on the prototype.
+					const own = asm.label();
+					openObject(object, miss);
+					inheritedValue(stateOffset, own);
+					resultBoxed(index, LOADED);
+					later(() => {
+						asm.bind(own);
+						loadOwnField(miss);
+						asm.jump(done);
+					});
+				} else {
+					openObject(object, miss);
+					loadOwnField(miss);
+				}
 				asm.bind(done);
 				shared.named.sites++;
 				later(() => {
 					asm.bind(miss);
 					if (specialized) {
 						const fallback = asm.label();
-						emitOwnSlot(fallback);
+						openObject(object, fallback);
+						loadOwnField(fallback);
 						asm.jump(done);
 						asm.bind(fallback);
 					}
@@ -4964,18 +5034,16 @@ function encode<Relocation>(
 				const value = readBoxed(c, ARG3);
 				const miss = asm.label();
 				const done = asm.label();
-				namedField(object, stateOffset, miss, true);
+				openObject(object, miss);
+				ownField(stateOffset, miss, true);
 				// Only the mutator changes the marking flag and the generation of a cell, and
 				// only inside a call.
 				const barrier = asm.label();
 				const old = asm.label();
 				requireNoMarking(barrier);
-				asm.store64(value, CELL, OBJECT_COMPACT_FIELDS_OFFSET);
-				if (mayBeHeap(c)) {
-					asm.payload(ROW, object);
-					asm.load8(TAG, ROW, HEAP_MARK_OFFSET);
-					asm.branchTest32(TAG, HEAP_OLD, true, old);
-				}
+				asm.storeIndexed64(value, CELL, ROW);
+				if (mayBeHeap(c))
+					asm.branchTest32(LOADED, HEAP_OLD << (8 * HEAP_MARK_OFFSET), true, old);
 				asm.bind(done);
 				later(() => {
 					if (mayBeHeap(c)) {
@@ -4985,11 +5053,12 @@ function encode<Relocation>(
 						asm.payload(TAG, value);
 						asm.load8(TAG, TAG, HEAP_MARK_OFFSET);
 						asm.branchTest32(TAG, HEAP_OLD, true, done);
-						asm.load8(TAG, ROW, HEAP_DIRTY_OFFSET);
+						asm.payload(TAG, object);
+						asm.load8(TAG, TAG, HEAP_DIRTY_OFFSET);
 						asm.branch32Immediate("eq", TAG, HEAP_REMEMBERED, done);
 					}
 					asm.bind(barrier);
-					asm.add64Immediate(ARG2, CELL, OBJECT_COMPACT_FIELDS_OFFSET);
+					asm.add64Shifted(ARG2, CELL, ROW, 3);
 					asm.move64(ARG1, object);
 					asm.move64(ARG3, value);
 					callHelper(HELPERS.storeField);
@@ -5126,20 +5195,24 @@ function encode<Relocation>(
 						return;
 					}
 					storeArguments(b + 1, c - 1);
-					readInto(ARG2, receiver);
-					asm.frameAddress(ARG3, vectorBase);
-					asm.constant32(ARG4, c - 1);
+					readInto(ARG1, receiver);
+					asm.frameAddress(ARG2, vectorBase);
+					asm.constant32(ARG3, c - 1);
 					const builtin = stringReads.get(a);
 					if (builtin !== undefined && mayBeString(receiver)) {
 						const text = asm.label();
 						const called = asm.label();
-						asm.branchClass(ARG2, STRING_CLASS, true, text);
-						readInto(ARG1, a);
+						asm.branchClass(ARG1, STRING_CLASS, true, text);
+						readInto(CALLEE, a);
+						asm.passArgument(6, CALLEE);
 						callHelper(HELPERS.callMethod);
 						helperResult();
 						asm.bind(called);
 						later(() => {
 							asm.bind(text);
+							asm.constant32(ARG4, c - 1);
+							asm.move64(ARG3, ARG2);
+							asm.move64(ARG2, ARG1);
 							asm.constant32(ARG1, builtin);
 							callHelper(HELPERS.builtin);
 							helperResult();
@@ -5147,7 +5220,7 @@ function encode<Relocation>(
 						});
 						return;
 					}
-					readInto(ARG1, a);
+					readInto(CALLEE, a);
 					if (name === "call" && c > 1) {
 						// The original `Function.prototype.call` only passes on what it gets.
 						const other = asm.label();
@@ -5155,14 +5228,15 @@ function encode<Relocation>(
 							loadVmWord(TAG, RealmVm.intrinsics);
 							asm.load64(TAG, TAG, RealmVm.functionCall);
 						} else loadVmWord(TAG, VM_FUNCTION_CALL_OFFSET);
-						asm.branch64("ne", ARG1, TAG, asm.near(other));
-						asm.branchClass(ARG2, CALLABLE_CLASS, false, asm.near(other));
-						asm.move64(ARG1, ARG2);
-						asm.loadFrame(ARG2, vectorBase);
-						asm.frameAddress(ARG3, vectorWord(1));
-						asm.constant32(ARG4, c - 2);
+						asm.branch64("ne", CALLEE, TAG, asm.near(other));
+						asm.branchClass(ARG1, CALLABLE_CLASS, false, asm.near(other));
+						asm.move64(CALLEE, ARG1);
+						asm.loadFrame(ARG1, vectorBase);
+						asm.frameAddress(ARG2, vectorWord(1));
+						asm.constant32(ARG3, c - 2);
 						asm.bind(other);
 					}
+					asm.passArgument(6, CALLEE);
 					callHelper(HELPERS.callMethod);
 					helperResult();
 				};

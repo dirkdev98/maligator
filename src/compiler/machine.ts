@@ -127,6 +127,14 @@ export interface Machine<Relocation = unknown> {
 	branchBit(a: General, bit: number, set: boolean, to: Label): void;
 	/** Whether the low 32 bits of `a` have any bit of `mask`. */
 	branchTest32(a: General, mask: number, any: boolean, to: Label): void;
+	/** Unless `a` equals `b` and `flags` has no bit of `mask`, all 64 bits each. Clobbers TAG. */
+	branchUnlessMatch(
+		flags: General,
+		mask: bigint,
+		a: General,
+		b: General,
+		to: Label,
+	): void;
 	/** On the low byte, which is all that a C `bool` defines. */
 	branchByte(a: General, nonzero: boolean, to: Label): void;
 	branchDouble(test: DoubleTest, a: Double, b: Double, to: Label): void;
@@ -150,6 +158,8 @@ export interface Machine<Relocation = unknown> {
 	load16(to: General, base: General, offset: number): void;
 	load32(to: General, base: General, offset: number): void;
 	load64(to: General, base: General, offset: number): void;
+	/** Loads `a` from `offset` and `b` from behind it. One of them may be the base. */
+	loadPair64(a: General, b: General, base: General, offset: number): void;
 	store32(from: General, base: General, offset: number): void;
 	store64(from: General, base: General, offset: number): void;
 	/** Stores `a` at `offset` and `b` behind it. */
@@ -368,8 +378,8 @@ export interface Machine<Relocation = unknown> {
 	beginShared(): void;
 	callFromShared(symbol: string): void;
 	returnFromShared(): void;
-	/** Leaves the body and the site for `to`, a `near` label, when a byte in the VM equals `value`. Clobbers TAG. */
-	leaveSharedWhen(byteOffset: number, value: number, to: Label): void;
+	/** Leaves the body and the site for `to`, a `near` label, unless a byte in the VM is zero. Clobbers TAG. */
+	leaveSharedUnlessZero(byteOffset: number, to: Label): void;
 
 	/**
 	 * The code, whose length suits a table of 32-bit numbers behind it. Throws `BranchRange`

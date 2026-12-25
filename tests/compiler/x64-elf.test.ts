@@ -489,7 +489,7 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 		]);
 		expect(found.slice(guard + 2)).toContainEqual([
 			"R_X86_64_PLT32",
-			elfName(HELPERS.callLoaded),
+			elfName(HELPERS.callMethod),
 		]);
 		// A second class makes the receiver's method unknown.
 		const either = references("a method called on either of two classes", "report");

@@ -174,6 +174,13 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#asm.jcc(any ? Cc.ne : Cc.e, to);
 	}
 
+	branchUnlessMatch(flags: number, mask: bigint, a: number, b: number, to: number): void {
+		this.branch64("ne", a, b, to);
+		this.constant64(TAG, mask);
+		this.#asm.test(64, flags, TAG);
+		this.#asm.jcc(Cc.ne, to);
+	}
+
 	branchByte(a: number, nonzero: boolean, to: number): void {
 		this.#asm.test(8, a, a);
 		this.#asm.jcc(nonzero ? Cc.ne : Cc.e, to);
@@ -264,6 +271,13 @@ export class X64Machine implements Machine<X64Relocation> {
 
 	load64(to: number, base: number, offset: number): void {
 		this.#asm.loadAt(64, to, base, offset);
+	}
+
+	loadPair64(a: number, b: number, base: number, offset: number): void {
+		const last = a === base ? a : b;
+		if (last === a) this.load64(b, base, offset + 8);
+		this.load64(a, base, offset);
+		if (last === b) this.load64(b, base, offset + 8);
 	}
 
 	store32(from: number, base: number, offset: number): void {
@@ -1116,10 +1130,10 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#shared = false;
 	}
 
-	leaveSharedWhen(byteOffset: number, value: number, to: number): void {
+	leaveSharedUnlessZero(byteOffset: number, to: number): void {
 		const keep = this.label();
-		this.#asm.aluImmAt("cmp", 8, RBX, byteOffset, value);
-		this.#asm.jcc(Cc.ne, keep);
+		this.#asm.aluImmAt("cmp", 8, RBX, byteOffset, 0);
+		this.#asm.jcc(Cc.e, keep);
 		this.#asm.aluImm("add", 64, RSP, 8);
 		this.jump(to);
 		this.bind(keep);

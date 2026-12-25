@@ -29,6 +29,7 @@ import {
 	asr,
 	asrvW,
 	Assembler,
+	ccmpEq,
 	cmnImm,
 	cmp,
 	cmpImm,
@@ -70,6 +71,7 @@ import {
 	frintz,
 	fsqrt,
 	fsub,
+	ldp,
 	ldpPost,
 	ldr,
 	ldrb,
@@ -120,7 +122,9 @@ import {
 	subsW,
 	subsWImm,
 	sxtw,
+	tst,
 	tstByte,
+	tstImm,
 	tstWImm,
 	ucvtfW,
 	ZR,
@@ -165,6 +169,8 @@ const BOX_DOUBLE = 31;
 
 /** Largest offset the scaled 8-byte forms encode. */
 export const DIRECT_OFFSET = 4095 * 8;
+/** Largest offset that a pair of 8-byte loads encodes. */
+const PAIR_OFFSET = 63 * 8;
 const PROBE_STEP = 4096;
 /** Set in a label from `near`. */
 const NEAR = 2 ** 30;
@@ -320,6 +326,23 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.#branchOn(any ? Cond.NE : Cond.EQ, to);
 	}
 
+	branchUnlessMatch(
+		flags: General,
+		mask: bigint,
+		a: General,
+		b: General,
+		to: Label,
+	): void {
+		let test = tstImm(flags, mask);
+		if (test === undefined) {
+			this.constant64(TAG, mask);
+			test = tst(flags, TAG);
+		}
+		this.emit(test);
+		this.emit(ccmpEq(a, b));
+		this.#branchOn(Cond.NE, to);
+	}
+
 	branchByte(a: General, nonzero: boolean, to: Label): void {
 		this.emit(tstByte(a));
 		this.#branchOn(nonzero ? Cond.NE : Cond.EQ, to);
@@ -393,6 +416,17 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 
 	load64(to: General, base: General, offset: number): void {
 		this.emit(isScaled(offset, 8) ? ldr(to, base, offset) : ldur(to, base, offset));
+	}
+
+	loadPair64(a: General, b: General, base: General, offset: number): void {
+		if (offset <= PAIR_OFFSET) this.emit(ldp(a, b, base, offset));
+		else if (a === base) {
+			this.load64(b, base, offset + 8);
+			this.load64(a, base, offset);
+		} else {
+			this.load64(a, base, offset);
+			this.load64(b, base, offset + 8);
+		}
 	}
 
 	store32(from: General, base: General, offset: number): void {
@@ -1027,8 +1061,8 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.emit(RETURN);
 	}
 
-	leaveSharedWhen(byteOffset: number, value: number, to: Label): void {
+	leaveSharedUnlessZero(byteOffset: number, to: Label): void {
 		this.emit(ldrb(TAG, VM, byteOffset));
-		this.branch32Immediate("eq", TAG, value, to);
+		this.branchZero32(TAG, false, to);
 	}
 }

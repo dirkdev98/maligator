@@ -113,11 +113,10 @@ static_assert(MAL_POC_STRING_PARENT_OFFSET == offsetof(MalString, parent), "mal_
 static_assert(MAL_POC_STRING_SLICE_START_OFFSET == offsetof(MalString, slice_offset), "mal_poc.h string slice start");
 static_assert(MAL_POC_SITE_CACHE_OFFSET == offsetof(MalPocSite, cache), "mal_poc.h site cache offset");
 static_assert(MAL_POC_CACHE_SHAPE_OFFSET == offsetof(MalInlineCache, shape), "mal_poc.h cache shape");
-static_assert(MAL_POC_CACHE_SLOT_OFFSET == offsetof(MalInlineCache, slot), "mal_poc.h cache slot");
-static_assert(sizeof(((MalInlineCache *) nullptr)->slot) == 1, "mal_poc.h cache slot size");
+static_assert(MAL_POC_SITE_OWN_SHAPE_OFFSET == offsetof(MalPocSite, own_shape), "mal_poc.h site own shape");
+static_assert(MAL_POC_SITE_OWN_FIELD_OFFSET == offsetof(MalPocSite, own_field), "mal_poc.h site own field");
 static_assert(MAL_POC_CACHE_MODE_OFFSET == offsetof(MalInlineCache, mode), "mal_poc.h cache mode");
 static_assert(sizeof(((MalInlineCache *) nullptr)->mode) == 1, "mal_poc.h cache mode size");
-static_assert(MAL_POC_CACHE_MODE_SHAPE == MAL_IC_MODE_SHAPE, "mal_poc.h shape cache mode");
 static_assert(MAL_POC_ARRAY_ELEMENTS_OFFSET == offsetof(MalArrayObject, elements), "mal_poc.h array elements");
 static_assert(MAL_POC_ARRAY_DENSE_COUNT_OFFSET == offsetof(MalArrayObject, dense_count), "mal_poc.h dense count");
 static_assert(sizeof(((MalArrayObject *) nullptr)->dense_count) == 4, "mal_poc.h dense count size");
@@ -179,7 +178,7 @@ static_assert(MAL_POC_CACHE_MODE_WATCHED_VALUE == MAL_IC_MODE_WATCHED_VALUE, "ma
 static_assert(MAL_REALMS || MAL_POC_VM_WATCHED_METHODS_EPOCH_OFFSET == offsetof(MalVm, semantic_epochs.watched_methods), "mal_poc.h vm_watched_methods_epoch_offset");
 static_assert(MAL_POC_VM_COMPLETION_KIND_OFFSET == offsetof(MalVm, completion.kind), "mal_poc.h completion kind");
 static_assert(sizeof(((MalVm *) nullptr)->completion.kind) == 1, "mal_poc.h completion kind size");
-static_assert(MAL_POC_COMPLETION_THROW == MAL_COMPLETION_THROW, "mal_poc.h throw completion");
+static_assert(MAL_COMPLETION_NORMAL == 0, "mal_poc.h normal completion");
 static_assert(MAL_POC_VM_STACK_LIMIT_OFFSET == offsetof(MalVm, stack_limit), "mal_poc.h stack limit offset");
 static_assert(sizeof(((MalVm *) nullptr)->stack_limit) == 8, "mal_poc.h stack limit size");
 static_assert(
@@ -790,6 +789,8 @@ static void mal_poc_check_bitfields(void) {
     MalObject object;
     memset(&object, 0, sizeof object);
     object.is_prototype = true;
+    object.watched_method_proto = true;
+    object.primordial_locked = true;
     object.extensible = true;
     object.storage_kind = 3;
     uint16_t object_flags;
@@ -818,7 +819,7 @@ static void mal_poc_check_bitfields(void) {
     uint32_t symbol_flags;
     memcpy(&symbol_flags, (const byte *) &symbol + MAL_POC_SYMBOL_FLAGS_OFFSET, sizeof symbol_flags);
     if (symbol_flags != 5u << MAL_POC_SYMBOL_HINT_SHIFT ||
-        object_flags != (MAL_POC_OBJECT_PROTOTYPE_FLAG | MAL_POC_OBJECT_STORAGE_MASK |
+        object_flags != (MAL_POC_OBJECT_PROTOTYPE_FLAG | MAL_POC_OBJECT_BUILTIN_FLAGS | MAL_POC_OBJECT_STORAGE_MASK |
             MAL_POC_OBJECT_EXTENSIBLE_FLAG) ||
         array_flags != (MAL_POC_ARRAY_WRITABLE_FLAG | MAL_POC_ARRAY_LENGTH_WRITABLE_FLAG |
             MAL_POC_ARRAY_DEOPTED_FLAG | MAL_POC_ARRAY_CONFIGURABLE_FLAG | MAL_POC_ARRAY_SHIFTED_FLAG |
@@ -1476,6 +1477,9 @@ static __attribute__((noinline)) MalValue mal_poc_invoke_array_method(
 #endif
 }
 
+static MalValue mal_poc_call_script(
+    MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, int32_t count);
+
 /** Whether `callee` is the realm's `Function.prototype.call` or `apply` for something to call. */
 static inline __attribute__((always_inline)) bool mal_poc_forwards(
     const MalVm *vm, MalValue callee, MalValue receiver) {
@@ -1493,9 +1497,9 @@ static __attribute__((noinline)) MalValue mal_poc_forward(
     MalVm *vm, MalValue callee, MalValue target, const MalValue *args, int32_t count) {
     MalValue receiver = count > 0 ? args[0] : MAL_VALUE_UNDEFINED;
     if (callee == vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_CALL])
-        return mal_poc_call_method(vm, target, receiver, args + (count > 0), count > 0 ? count - 1 : 0);
+        return mal_poc_call_script(vm, target, receiver, args + (count > 0), count > 0 ? count - 1 : 0);
     if (count < 2 || mal_value_is_nil(args[1]))
-        return mal_poc_call_method(vm, target, receiver, nullptr, 0);
+        return mal_poc_call_script(vm, target, receiver, nullptr, 0);
     // The callee can change the array, so it gets the elements in a copy.
     MalValue items[8];
     if (mal_value_is_array_object(args[1])) {
@@ -1506,7 +1510,7 @@ static __attribute__((noinline)) MalValue mal_poc_forward(
             for (i32 index = 0; index < length; index++) items[index] = array->elements[index];
             MalRootSpan span;
             mal_gc_root(&span, items, length);
-            MalValue result = mal_poc_call_method(vm, target, receiver, items, length);
+            MalValue result = mal_poc_call_script(vm, target, receiver, items, length);
             mal_gc_unroot(&span);
             return result;
         }
@@ -1514,7 +1518,8 @@ static __attribute__((noinline)) MalValue mal_poc_forward(
     return mal_vm_call_native_result(vm, callee, target, args, count);
 }
 
-static inline __attribute__((always_inline)) MalValue mal_poc_invoke(
+/* Every call that the function object itself can't answer. */
+static inline __attribute__((always_inline)) MalValue mal_poc_invoke_any(
     MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, int32_t count) {
     if (mal_value_is_function_object(callee)) {
         MalFunctionObject *closure = mal_value_to_function_object(callee);
@@ -1557,16 +1562,53 @@ static inline __attribute__((always_inline)) MalValue mal_poc_invoke(
     return mal_poc_invoke_fallback(vm, callee, receiver, args, count);
 }
 
-static __attribute__((noinline)) MalValue mal_poc_invoke_stressed(
+static __attribute__((noinline)) MalValue mal_poc_invoke_resolved(
     MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, int32_t count) {
-    mal_gc_safepoint(vm);
-    return mal_poc_invoke(vm, callee, receiver, args, count);
+    return mal_poc_invoke_any(vm, callee, receiver, args, count);
+}
+
+/* The code that a plain call of `callee` runs, or null when more than entering it is needed. */
+static inline __attribute__((always_inline)) MalPocEntry mal_poc_plain_entry(MalVm *vm, MalValue callee) {
+#if !MAL_REALMS && !(MAL_PROFILE && MAL_PERF_STATS)
+    i32 index = mal_vm_compiled_call_index(vm, callee);
+    if (__builtin_expect(index >= 0, 1)) return (MalPocEntry) vm->call_entries[index];
+#else
+    (void) vm;
+    (void) callee;
+#endif
+    return nullptr;
+}
+
+static inline __attribute__((always_inline)) MalValue mal_poc_invoke(
+    MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, int32_t count) {
+    MalPocEntry entry = mal_poc_plain_entry(vm, callee);
+    if (__builtin_expect(entry == nullptr, 0)) return mal_poc_invoke_resolved(vm, callee, receiver, args, count);
+    return entry(vm, receiver, args, count, MAL_VALUE_UNDEFINED,
+        mal_value_to_function_object(callee)->creation_env, callee, nullptr);
+}
+
+/* Takes the registers of `mal_poc_call_method`, which then needs to move none of them. */
+static __attribute__((noinline)) MalValue mal_poc_call_resolved(
+    MalVm *vm, MalValue receiver, const MalValue *args, int32_t count,
+    MalValue new_target, void *environment, MalValue callee) {
+    (void) new_target;
+    (void) environment;
+    if (__builtin_expect(vm->gc_stress_enabled, 0)) mal_gc_safepoint(vm);
+    return mal_poc_invoke_any(vm, callee, receiver, args, count);
+}
+
+/* `mal_poc_invoke` for a call that compiled code makes, where a stressed collector runs. */
+static MalValue mal_poc_call_script(
+    MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, int32_t count) {
+    MalPocEntry entry = mal_poc_plain_entry(vm, callee);
+    if (__builtin_expect(entry == nullptr, 0))
+        return mal_poc_call_resolved(vm, receiver, args, count, MAL_VALUE_UNDEFINED, nullptr, callee);
+    return entry(vm, receiver, args, count, MAL_VALUE_UNDEFINED,
+        mal_value_to_function_object(callee)->creation_env, callee, nullptr);
 }
 
 MalValue mal_poc_call(MalVm *vm, MalValue callee, const MalValue *args, int32_t count) {
-    if (__builtin_expect(vm->gc_stress_enabled, 0))
-        return mal_poc_invoke_stressed(vm, callee, MAL_VALUE_UNDEFINED, args, count);
-    return mal_poc_invoke(vm, callee, MAL_VALUE_UNDEFINED, args, count);
+    return mal_poc_call_script(vm, callee, MAL_VALUE_UNDEFINED, args, count);
 }
 
 static MalEnv *mal_poc_new_captures(MalVm *vm, int32_t count) {
@@ -1680,6 +1722,21 @@ static MalValue mal_poc_name_key(MalVm *vm, const MalPocName *name, MalValue *ke
 
 static MalInlineCache *mal_poc_cache(MalPocSite *site) {
     return (MalInlineCache *) site->cache;
+}
+
+/* Lets compiled code answer the site's next access to an object of `shape`. */
+static inline __attribute__((always_inline)) void mal_poc_note_own_field(
+    MalPocSite *site, const MalShape *shape, u32 slot
+) {
+    site->own_shape = shape;
+    site->own_field = MAL_POC_OBJECT_COMPACT_FIELDS_OFFSET / sizeof(MalValue) + slot;
+}
+
+/* The same for what the site's cache holds, when that is an own field. */
+static void mal_poc_note_cached_field(MalPocSite *site) {
+    const MalInlineCache *cache = mal_poc_cache(site);
+    if (cache->mode == MAL_IC_MODE_SHAPE && cache->prim_kind == 0 && cache->shape != nullptr)
+        mal_poc_note_own_field(site, cache->shape, cache->slot);
 }
 
 static inline __attribute__((always_inline)) MalTableEntry *mal_poc_global_data_row(
@@ -1948,8 +2005,37 @@ static __attribute__((noinline)) MalValue mal_poc_get_slow(
     if (key == 0) return MAL_VALUE_UNDEFINED;
     MalTableEntry *row = mal_poc_note_global_data(vm, object, mal_key_from_value(key), cache, false);
     if (row != nullptr) return row->payload.value;
-    return ordinary ? mal_vm_op_load_property_ic(vm, object, key, cache)
-                    : mal_poc_get_from_builtin(vm, object, key, cache);
+    if (!ordinary) return mal_poc_get_from_builtin(vm, object, key, cache);
+    value = mal_vm_op_load_property_ic(vm, object, key, cache);
+    mal_poc_note_cached_field(site);
+    return value;
+}
+
+static __attribute__((noinline)) MalValue mal_poc_get_inherited_other(
+    MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site
+) {
+    MalInlineCache *cache = mal_poc_cache(site);
+    MalValue getter;
+    if (mal_vm_inherited_accessor_row_holds(object, cache->key, cache, &getter) &&
+        mal_value_is_function_object(getter))
+        return mal_poc_call_script(vm, getter, object, nullptr, 0);
+    return mal_poc_get_slow(vm, object, name, site);
+}
+
+// Out of line, since a getter's call would give every other read a frame to set up. The
+// generated caller publishes its roots before this helper can run a getter.
+static __attribute__((noinline)) MalValue mal_poc_get_inherited(
+    MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site
+) {
+    const MalInlineCache *cache = mal_poc_cache(site);
+    const MalObject *own = mal_vm_as_object(object);
+    // Only ordinary objects are compact, and none of them has a property outside its shape.
+    if (own == nullptr || own->storage_kind != MAL_OBJECT_COMPACT || own->shape != cache->shape ||
+        mal_object_prototype(own) != cache->proto_object[0])
+        MAL_TAIL_RETURN mal_poc_get_inherited_other(vm, object, name, site);
+    // A getter of a private field left the field's slot.
+    if (cache->slot != MAL_IC_VALUE_SLOT) return mal_object_field_load_shaped(own, cache->slot);
+    return mal_poc_call_script(vm, cache->value, object, nullptr, 0);
 }
 
 MalValue mal_poc_get(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site) {
@@ -1957,21 +2043,27 @@ MalValue mal_poc_get(MalVm *vm, MalValue object, const MalPocName *name, MalPocS
     MalValue out;
     switch (cache->mode) {
         case MAL_IC_MODE_SHAPE: {
-            const bool callable = (object & MAL_VALUE_CLASS_MASK) == MAL_VALUE_CALLABLE;
             if (!mal_value_is_object(object)) break;
-            const MalHeapType type = mal_value_heap_type(object);
-            if (!callable && type != MAL_HEAP_OBJECT && type != MAL_HEAP_ARGUMENTS_OBJECT) break;
             const MalObject *own = (const MalObject *) mal_value_to_heap(object);
-            if (own->shape == cache->shape) {
-                mal_perf_ic_load_mono_hit();
-                if (callable) MAL_PERF_COUNT(ic_load_callable_shape_hits);
-                return mal_object_field_load_shaped(own, cache->slot);
+            const u32 slot = cache->slot;
+            const bool same = own->shape == cache->shape;
+            if (!same && (cache->prim_kind != 0 || !mal_shape_slot_holds_data_key(own->shape, slot, cache->key)))
+                break;
+            // Compact storage says that the object is an ordinary one or a callable.
+            if (own->storage_kind != MAL_OBJECT_COMPACT) {
+                const MalHeapType type = own->header.type;
+                if (type != MAL_HEAP_OBJECT && type != MAL_HEAP_ARGUMENTS_OBJECT &&
+                    (object & MAL_VALUE_CLASS_MASK) != MAL_VALUE_CALLABLE)
+                    break;
             }
-            if (mal_vm_object_try_load_slot_key(own, cache, &out)) {
-                if (callable) MAL_PERF_COUNT(ic_load_callable_shape_hits);
-                return out;
-            }
-            break;
+#if MAL_PERF_STATS
+            if (same) mal_perf_ic_load_mono_hit();
+            else MAL_PERF_COUNT(ic_load_slot_key_hits);
+            if ((object & MAL_VALUE_CLASS_MASK) == MAL_VALUE_CALLABLE)
+                MAL_PERF_COUNT(ic_load_callable_shape_hits);
+#endif
+            mal_poc_note_own_field(site, own->shape, slot);
+            return mal_object_field_load_shaped(own, slot);
         }
         case MAL_IC_MODE_STRING_LENGTH:
             if (mal_value_is_string(object)) {
@@ -2003,14 +2095,7 @@ MalValue mal_poc_get(MalVm *vm, MalValue object, const MalPocName *name, MalPocS
             break;
         }
         case MAL_IC_MODE_INHERITED_GETTER:
-            if (mal_vm_compact_private_getter_try_load(mal_vm_as_object(object), cache, &out))
-                return out;
-            // The generated caller publishes its roots before this helper can run a getter.
-            if (mal_vm_inherited_accessor_row_holds(object, cache->key, cache, &out) &&
-                mal_value_is_function_object(out)) {
-                return mal_poc_call_method(vm, out, object, nullptr, 0);
-            }
-            break;
+            MAL_TAIL_RETURN mal_poc_get_inherited(vm, object, name, site);
         case MAL_IC_MODE_PRIMITIVE_VALUE:
             if (mal_vm_primitive_value_row_try_load(vm, object, cache, &out)) return out;
             break;
@@ -2031,7 +2116,7 @@ MalValue mal_poc_get(MalVm *vm, MalValue object, const MalPocName *name, MalPocS
         default:
             break;
     }
-    return mal_poc_get_slow(vm, object, name, site);
+    MAL_TAIL_RETURN mal_poc_get_slow(vm, object, name, site);
 }
 
 static inline void mal_poc_store_named(
@@ -2040,7 +2125,10 @@ static inline void mal_poc_store_named(
     MalInlineCache *cache = mal_poc_cache(site);
     if (mal_poc_try_store_global_data(vm, object, cache, value)) return;
     if (cache->mode == MAL_IC_MODE_GLOBAL_DATA) *cache = (MalInlineCache) {0};
-    if (mal_vm_property_try_store_static(vm, object, value, cache)) return;
+    if (mal_vm_property_try_store_static(vm, object, value, cache)) {
+        mal_poc_note_cached_field(site);
+        return;
+    }
     MalValue key = mal_poc_name_key(vm, name, &site->key);
     if (key == 0) return;
     MalTableEntry *row = mal_poc_note_global_data(vm, object, mal_key_from_value(key), cache, true);
@@ -2049,6 +2137,7 @@ static inline void mal_poc_store_named(
         return;
     }
     mal_vm_op_store_property_ic(vm, object, key, value, strict, cache);
+    mal_poc_note_cached_field(site);
 }
 
 void mal_poc_store_field(MalVm *vm, MalValue object, MalValue *field, MalValue value) {
@@ -2178,13 +2267,6 @@ MalValue mal_poc_object_new(
 }
 
 MalValue mal_poc_call_method(
-    MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, int32_t count) {
-    if (__builtin_expect(vm->gc_stress_enabled, 0))
-        return mal_poc_invoke_stressed(vm, callee, receiver, args, count);
-    return mal_poc_invoke(vm, callee, receiver, args, count);
-}
-
-MalValue mal_poc_call_loaded(
     MalVm *vm,
     MalValue receiver,
     const MalValue *args,
@@ -2195,7 +2277,7 @@ MalValue mal_poc_call_loaded(
 ) {
     (void) new_target;
     (void) environment;
-    return mal_poc_call_method(vm, callee, receiver, args, count);
+    return mal_poc_call_script(vm, callee, receiver, args, count);
 }
 
 // Keep the ordinary call's argument vector out of the guarded entries' frames.
@@ -2305,7 +2387,7 @@ static __attribute__((noinline)) MalValue mal_poc_call_with_built_arguments(
     mal_gc_root(&span, &operands[position], 1);
     if (mal_value_is_undefined(operands[position]))
         operands[position] = mal_poc_arguments_object(vm, incoming, operands[count]);
-    MalValue result = mal_poc_call_method(vm, callee, receiver, operands, count);
+    MalValue result = mal_poc_call_script(vm, callee, receiver, operands, count);
     mal_gc_unroot(&span);
     return result;
 }
@@ -2317,7 +2399,7 @@ MalValue mal_poc_apply_arguments(
     if (mal_value_is_undefined(operands[1]) &&
         callee == vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_APPLY] &&
         mal_value_is_callable(receiver))
-        return mal_poc_call_method(
+        return mal_poc_call_script(
             vm, receiver, operands[0], incoming->values, incoming->count);
     return mal_poc_call_with_built_arguments(vm, callee, receiver, operands, 2, 1, incoming);
 }
@@ -2327,16 +2409,16 @@ MalValue mal_poc_apply_rest(
     const MalPocArguments *incoming, int32_t first
 ) {
     if (!mal_value_is_undefined(operands[1]))
-        return mal_poc_call_method(vm, callee, receiver, operands, 2);
+        return mal_poc_call_script(vm, callee, receiver, operands, 2);
     int32_t count = incoming->count > first ? incoming->count - first : 0;
     const MalValue *values = count > 0 ? incoming->values + first : nullptr;
     if (callee == vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_APPLY] &&
         mal_value_is_callable(receiver))
-        return mal_poc_call_method(vm, receiver, operands[0], values, count);
+        return mal_poc_call_script(vm, receiver, operands[0], values, count);
     MalRootSpan span;
     mal_gc_root(&span, &operands[1], 1);
     operands[1] = mal_poc_array_new(vm, values, count);
-    MalValue result = mal_poc_call_method(vm, callee, receiver, operands, 2);
+    MalValue result = mal_poc_call_script(vm, callee, receiver, operands, 2);
     mal_gc_unroot(&span);
     return result;
 }

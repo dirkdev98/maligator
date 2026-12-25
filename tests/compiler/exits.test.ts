@@ -2,14 +2,12 @@ import { readFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
-	COMPLETION_THROW,
 	FrameRecord,
 	HELPERS,
 	VM_COMPLETION_KIND_OFFSET,
 	VM_ROOT_FRAME_HEAD_OFFSET,
 } from "../../src/compiler/abi.ts";
 import {
-	cmpWImm,
 	decodeLocalBranch,
 	FP,
 	isAddImm,
@@ -108,12 +106,10 @@ function arm64Exits(object: Uint8Array): Array<Exit> {
 		const before = words.subarray((calls[index - 1] ?? -1) + 1, at);
 		const after = words.subarray(at + 1, calls[index + 1]);
 		const helper = symbols.get(at)!;
-		// The second word of a test sets the flags, whatever it looks at.
+		// A test reads the completion or compares a flag, and then branches.
 		const test = after.findIndex(
-			(word, next) =>
-				(word === cmpWImm(ARM64.scratch, COMPLETION_THROW) &&
-					after[next - 1] === readCompletion) ||
-				(helper === HELPERS.enter && word === tstByte(0)),
+			(word) =>
+				word === readCompletion || (helper === HELPERS.enter && word === tstByte(0)),
 		);
 		const named = before.findIndex(isPosition);
 		const branch = after.findIndex((word) => decodeLocalBranch(word, 0) !== undefined);

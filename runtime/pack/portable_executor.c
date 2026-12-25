@@ -1218,7 +1218,7 @@ static const char *load_image(
 }
 
 static bool exception_pending(MalVm *vm) {
-    return ((const uint8_t *) vm)[MAL_POC_VM_COMPLETION_KIND_OFFSET] == MAL_POC_COMPLETION_THROW;
+    return ((const uint8_t *) vm)[MAL_POC_VM_COMPLETION_KIND_OFFSET] != 0;
 }
 
 static uintptr_t vm_word(MalVm *vm, size_t offset) {
@@ -1715,7 +1715,8 @@ static __attribute__((noinline)) MalValue execute(
             break;
         case MAL_OP_CALL_METHOD:
             gather(list, values, family->operands, b, c);
-            result = mal_poc_call_method(vm, values[a], list[0], list + 1, c - 1);
+            result = mal_poc_call_method(
+                vm, list[0], list + 1, c - 1, MAL_POC_UNDEFINED, nullptr, values[a]);
             break;
         case MAL_OP_ARRAY:
             gather(list, values, family->operands, b, c);
@@ -1876,7 +1877,8 @@ static __attribute__((noinline)) MalValue execute(
             found[1] = mal_poc_get(vm, found[0], operation->name, site_at(state, operation->state) + 1);
             if (exception_pending(vm)) break;
             gather(list, values, family->operands, b, c);
-            result = mal_poc_call_method(vm, found[1], found[0], list, c);
+            result = mal_poc_call_method(
+                vm, found[0], list, c, MAL_POC_UNDEFINED, nullptr, found[1]);
             break;
         case MAL_OP_BUILTIN_CALL:
             gather(list, values, family->operands, b, c);

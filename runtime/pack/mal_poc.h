@@ -75,12 +75,8 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_ACTIVE_ARRAY_CURSOR MAL_POC_INT32_TAG
 #define MAL_POC_EXHAUSTED_ARRAY_CURSOR (MAL_POC_INT32_TAG | 2)
 
-/*
- * offsetof(MalVm, completion.kind): a byte that equals MAL_POC_COMPLETION_THROW
- * exactly while an exception is pending.
- */
+/* offsetof(MalVm, completion.kind): a byte that is zero except while an exception is pending. */
 #define MAL_POC_VM_COMPLETION_KIND_OFFSET 0
-#define MAL_POC_COMPLETION_THROW 1
 
 /*
  * offsetof(MalVm, stack_limit) and offsetof(MalVm, entry_stack_limit), uintptr_t
@@ -138,6 +134,8 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_NATIVE_CALLBACK_OFFSET 56
 #define MAL_POC_OBJECT_FLAGS_OFFSET 4
 #define MAL_POC_OBJECT_PROTOTYPE_FLAG (1u << 5)
+/* `watched_method_proto` and `primordial_locked`, which mark a built-in object, whatever its heap type. */
+#define MAL_POC_OBJECT_BUILTIN_FLAGS (1u << 6 | 1u << 10)
 #define MAL_POC_OBJECT_STORAGE_MASK (3u << 14)
 #define MAL_POC_OBJECT_EXTERNAL_STORAGE (2u << 14)
 #define MAL_POC_OBJECT_SHAPE_OFFSET 8
@@ -204,14 +202,12 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_TA_FLOAT64 8
 #define MAL_POC_TA_FLOAT16 11
 
-/*
- * The runtime's inline cache inside a MalPocSite: a row in MAL_POC_CACHE_MODE_SHAPE
- * holds a receiver shape and the field index of the property's own data slot.
- */
-#define MAL_POC_SITE_CACHE_OFFSET 8
-#define MAL_POC_SITE_CONSTANT_OFFSET 80
+/* The words of a MalPocSite, and the fields of the runtime's inline cache inside it. */
+#define MAL_POC_SITE_OWN_SHAPE_OFFSET 0
+#define MAL_POC_SITE_OWN_FIELD_OFFSET 8
+#define MAL_POC_SITE_CONSTANT_OFFSET 8
+#define MAL_POC_SITE_CACHE_OFFSET 24
 #define MAL_POC_CACHE_SHAPE_OFFSET 0
-#define MAL_POC_CACHE_SLOT_OFFSET 56
 #define MAL_POC_CACHE_MODE_OFFSET 67
 #define MAL_POC_CACHE_VALUE_OFFSET 16
 #define MAL_POC_CACHE_OBJECT_OFFSET 24
@@ -222,7 +218,6 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_CACHE_MODE_INHERITED_VALUE 1
 #define MAL_POC_CACHE_MODE_WATCHED_VALUE 15
 #define MAL_POC_VM_WATCHED_METHODS_EPOCH_OFFSET 110600
-#define MAL_POC_CACHE_MODE_SHAPE 0
 
 /*
  * The runtime's calling convention for a function's code: the receiver, the
@@ -467,12 +462,21 @@ typedef struct MalPocName {
  * string, zero until the isolate first uses the name, and the runtime's inline cache
  * for the access. The string is an atom and the cached shapes are immortal, both for
  * the life of the isolate's VM, so a site needs no root.
+ *
+ * `own_shape` is a shape that has the name as an own data property, writable when the
+ * site stores, and `own_field` where that field is in a compact object, in words from
+ * its start. This holds for as long as the shape exists, whatever happens to the cache,
+ * so it is replaced but never cleared.
  */
 typedef struct MalPocSite {
+    const void *own_shape;
+    union {
+        uint64_t own_field;
+        /* An immutable own global data property's value remains rooted by its slot. */
+        MalValue constant;
+    };
     MalValue key;
     uint64_t cache[9];
-    /* An immutable own global data property's value remains rooted by its slot. */
-    MalValue constant;
 } MalPocSite;
 
 typedef enum MalPocLiteralKind {
@@ -992,14 +996,13 @@ MalValue mal_poc_property_key(MalVm *vm, MalValue object, MalValue key);
  */
 MalValue mal_poc_object_new(
     MalVm *vm, const MalPocLiteral *literal, MalPocLiteralState *state, const MalValue *values, int32_t count);
-/** `callee(...args)` with `receiver` as `this`. */
-MalValue mal_poc_call_method(
-    MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, int32_t count);
 /**
- * `mal_poc_call_method` with the registers a compiled function takes, for a guarded call
- * whose loaded function is another one. `environment` holds nothing then.
+ * `callee(...args)` with `receiver` as `this`. It takes the registers of a compiled
+ * function, so it goes on to one without moving them, and a guarded call whose loaded
+ * function is another one only changes its target. `new_target` and `environment` hold
+ * nothing.
  */
-MalValue mal_poc_call_loaded(
+MalValue mal_poc_call_method(
     MalVm *vm,
     MalValue receiver,
     const MalValue *args,

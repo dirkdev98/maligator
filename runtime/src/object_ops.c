@@ -1264,14 +1264,16 @@ bool mal_object_delete_own(MalObject *object, MalKey key) {
  */
 static MAL_ISOLATE_LOCAL MalObjectSetSite g_object_set_sites[MAL_OBJECT_SET_SITES];
 
-static MalObjectSetSite *mal_object_set_site(const MalShape *shape, MalValue key) {
+static MalObjectSetSite *mal_object_set_site(
+    const MalShape *shape, const MalObject *prototype, MalValue key
+) {
     MalIsolateLocals *isolate = mal_isolate_locals();
     MalObjectSetSite *sites = isolate->object_set_sites;
     if (__builtin_expect(sites == nullptr, 0)) {
         memset(g_object_set_sites, 0, sizeof(g_object_set_sites));
         sites = isolate->object_set_sites = g_object_set_sites;
     }
-    return mal_object_set_entry(sites, shape, key);
+    return mal_object_set_entry(sites, shape, prototype, key);
 }
 
 // Prototype mutations bump the epoch, and so does freeing a prototype before its
@@ -1299,7 +1301,8 @@ static inline __attribute__((always_inline)) bool mal_object_try_cached_set(
     MalIsolateLocals *isolate = mal_isolate_locals();
     MalObjectSetSite *sites = isolate->object_set_sites;
     if (sites == nullptr || isolate->prototype_chain_epoch == 0) return false;
-    const MalObjectSetSite *site = mal_object_set_entry(sites, object->shape, key.value);
+    const MalObject *prototype = mal_object_prototype(object);
+    const MalObjectSetSite *site = mal_object_set_entry(sites, object->shape, prototype, key.value);
     if (site->shape != object->shape || site->key != key.value) {
         return false;
     }
@@ -1308,7 +1311,7 @@ static inline __attribute__((always_inline)) bool mal_object_try_cached_set(
         mal_object_field_store_shaped(object, site->slot, value);
         return true;
     }
-    if (site->prototype != mal_object_prototype(object) ||
+    if (site->prototype != prototype ||
         site->epoch != isolate->prototype_chain_epoch) {
         return false;
     }
@@ -1332,10 +1335,11 @@ static void mal_object_record_add(
             return;
         }
     }
-    *mal_object_set_site(shape, key.value) = (MalObjectSetSite) {
+    const MalObject *prototype = mal_object_prototype(object);
+    *mal_object_set_site(shape, prototype, key.value) = (MalObjectSetSite) {
         .shape = shape,
         .key = key.value,
-        .prototype = mal_object_prototype(object),
+        .prototype = prototype,
         .epoch = mal_prototype_chain_epoch,
         .child = (MalShape *) child,
     };
@@ -1450,7 +1454,7 @@ static __attribute__((noinline)) bool mal_object_set_slow(MalObject *object, Mal
             u32 slot = object->shape->props[idx].slot;
             mal_object_field_store(object, slot, value);
             if (mal_object_set_is_cacheable(object, key)) {
-                *mal_object_set_site(object->shape, key.value) = (MalObjectSetSite) {
+                *mal_object_set_site(object->shape, mal_object_prototype(object), key.value) = (MalObjectSetSite) {
                     .shape = object->shape,
                     .key = key.value,
                     .slot = slot,

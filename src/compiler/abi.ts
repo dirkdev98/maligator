@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 103;
+export const PACK_ABI_VERSION = 104;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -47,7 +47,6 @@ export const HELPERS = {
 	propertyKey: "_mal_poc_property_key",
 	object: "_mal_poc_object_new",
 	callMethod: "_mal_poc_call_method",
-	callLoaded: "_mal_poc_call_loaded",
 	regexpExecCall: "_mal_poc_regexp_exec_call",
 	regexpTestCall: "_mal_poc_regexp_test_call",
 	stringCharCodeAtCall: "_mal_poc_string_char_code_at_call",
@@ -189,11 +188,10 @@ export const ACTIVE_ARRAY_CURSOR = Value.int32Tag;
 export const EXHAUSTED_ARRAY_CURSOR = Value.int32Tag | 2n;
 
 /**
- * `offsetof(MalVm, completion.kind)`, a byte that is `MAL_COMPLETION_THROW` exactly
- * while an exception is pending, so code tests it inline after a helper call.
+ * `offsetof(MalVm, completion.kind)`, a byte that is zero except while an exception is
+ * pending, so code tests it inline after a helper call.
  */
 export const VM_COMPLETION_KIND_OFFSET = 0;
-export const COMPLETION_THROW = 1;
 
 /**
  * `offsetof(MalVm, stack_limit)`: the lowest address SP may reach once a frame is
@@ -292,9 +290,11 @@ export const FUNCTION_ENVIRONMENT_OFFSET = 32;
 /** The realm a function was created in, which only a pack with realms records. */
 export const RealmFunction = { realm: 40 } as const;
 export const NATIVE_CALLBACK_OFFSET = 56;
-/** `MalObject`'s flag halfword, holding `is_prototype` and `storage_kind`. */
+/** `MalObject`'s flag halfword. */
 export const OBJECT_FLAGS_OFFSET = 4;
 export const OBJECT_PROTOTYPE_FLAG = 1 << 5;
+/** `watched_method_proto` and `primordial_locked`, which mark a built-in object, whatever its heap type. */
+export const OBJECT_BUILTIN_FLAGS = (1 << 6) | (1 << 10);
 /** The `storage_kind` bits; they are zero for compact storage. */
 export const OBJECT_STORAGE_MASK = 3 << 14;
 export const OBJECT_EXTERNAL_STORAGE = 2 << 14;
@@ -336,12 +336,15 @@ export const STRING_LATIN1_BIT = 63;
 /** Set in an atom, the one string of its content that literals and property keys share. */
 export const STRING_ATOM_BIT = 62;
 export const STRING_UNITS_OFFSET = 16;
-/** The `MalInlineCache` inside a `MalPocSite`, and the fields of a monomorphic row. */
-export const SITE_CACHE_OFFSET = 8;
+/**
+ * The first two words of a `MalPocSite`: a shape that has the site's name as an own data
+ * property, writable for a store, and which word of a compact object that field is.
+ */
+export const SITE_OWN_SHAPE_OFFSET = 0;
+export const SITE_OWN_FIELD_OFFSET = 8;
+/** The `MalInlineCache` inside a `MalPocSite`, and its fields. */
+export const SITE_CACHE_OFFSET = 24;
 export const CACHE_SHAPE_OFFSET = 0;
-/** A byte: the field index of a monomorphic own-slot row. */
-export const CACHE_SLOT_OFFSET = 56;
-/** A byte that is `CACHE_MODE_SHAPE` for a monomorphic own-slot row. */
 export const CACHE_MODE_OFFSET = 67;
 export const CACHE_VALUE_OFFSET = 16;
 export const CACHE_OBJECT_OFFSET = 24;
@@ -352,7 +355,6 @@ export const CACHE_RECEIVER_TYPE_OFFSET = 68;
 export const CACHE_MODE_INHERITED_VALUE = 1;
 export const CACHE_MODE_WATCHED_VALUE = 15;
 export const VM_WATCHED_METHODS_EPOCH_OFFSET = 110_600;
-export const CACHE_MODE_SHAPE = 0;
 /** `MalArrayObject`'s dense elements, the u32 count of leading dense slots, and flags. */
 export const ARRAY_ELEMENTS_OFFSET = 24;
 export const ARRAY_DENSE_COUNT_OFFSET = 40;
@@ -633,11 +635,12 @@ export const LITERAL_STATE_SIZE = 8;
 /** `MalPocLiteralEntry`: a name, then the definition kind and padding. */
 export const LITERAL_ENTRY_SIZE = 16;
 /**
- * `MalPocSite`, one access site's state in an isolate: the name's interned string,
- * the runtime's inline cache, and the value of an immutable own global binding.
+ * `MalPocSite`, one access site's state in an isolate: its own field, the name's interned
+ * string and the runtime's inline cache. The site of a global read keeps the value of an
+ * immutable binding where others keep the field.
  */
-export const SITE_SIZE = 88;
-export const SITE_CONSTANT_OFFSET = 80;
+export const SITE_SIZE = 96;
+export const SITE_CONSTANT_OFFSET = 8;
 /** An interned-key word of a state block. */
 export const KEY_SIZE = 8;
 

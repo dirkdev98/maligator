@@ -19,6 +19,7 @@ describe("ordinary property transition inline cache", () => {
 	let compiled: string;
 	let interpreted: string;
 	let negativeCache: string;
+	const subclasses = new Map<boolean, string>();
 
 	beforeAll(() => {
 		compiled = buildNativeBinary({
@@ -42,7 +43,39 @@ describe("ordinary property transition inline cache", () => {
 			outDir,
 			environment: { ...process.env, MAL_PERF_STATS: "1" },
 		});
+		for (const mode of [true, false])
+			subclasses.set(
+				mode,
+				buildNativeBinary({
+					fixture: "tests/local/subclass-store-transitions.js",
+					name: `subclass-store-transitions-${mode}`,
+					compiled: mode,
+					outDir,
+					environment: { ...process.env, MAL_PERF_STATS: "1" },
+				}),
+			);
 	}, 600_000);
+
+	it.each([
+		["compiled", true],
+		["interpreted", false],
+	])(
+		"serves the subclasses that take turns in a base constructor from one site in %s mode",
+		(_name, mode) => {
+			const result = spawnSync(subclasses.get(mode)!, [], {
+				env: { ...process.env, MAL_PERF_STATS: "1", MAL_PERF_CONTROL: "1" },
+				encoding: "utf-8",
+			});
+			if (result.error !== undefined) throw result.error;
+			expect(result.status, result.stderr || result.stdout).toBe(0);
+			assertExactLines(result.stdout, ["subclass-store-transitions PASS"]);
+			const stats = result.stderr
+				.split("\n")
+				.find((candidate) => candidate.startsWith("[perf-ic-stats]"));
+			// A site that can keep only one of them refills its row for each of 4000 instances.
+			expect(field(stats ?? "", "store_transition_fills")).toBeLessThan(100);
+		},
+	);
 
 	it("caches rooted dynamic-key misses without retaining lookup scans", () => {
 		const result = spawnSync(negativeCache, [], {

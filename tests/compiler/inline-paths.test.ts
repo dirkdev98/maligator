@@ -137,11 +137,15 @@ const storedKinds = [
 	},
 ];
 
-const fields: ReadonlyArray<PathRow> = ["compact", "embedded", "external"].flatMap(
-	(storage) =>
-		storedKinds.map(({ kind, stored, read }) => ({
-			name: `named ${kind} reads and writes with ${storage} storage`,
-			source: `
+const fields: ReadonlyArray<PathRow> = [
+	"compact",
+	"embedded",
+	"external",
+	"class",
+].flatMap((storage) =>
+	storedKinds.map(({ kind, stored, read }) => ({
+		name: `named ${kind} reads and writes with ${storage} storage`,
+		source: `
 const cells = [{ n: 1 }, { n: 2 }];
 function probe(n, changeAt, object, change) {
   let sum = 0;
@@ -157,9 +161,11 @@ export function run(mode, n) {
   let object = ${
 		storage === "embedded"
 			? "{ answer: 0, a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7 }"
-			: "{ answer: 0 }"
+			: storage === "class"
+				? "class { static answer = 0; }"
+				: "{ answer: 0 }"
 	};
-  for (let i = 0; i < ${storage === "compact" ? 0 : 12}; i++)
+  for (let i = 0; i < ${storage === "compact" || storage === "class" ? 0 : 12}; i++)
     object["field" + i] = i;
   const change = (target) => Object.defineProperty(target, "answer", {
     get() { calls++; return value + 1; },
@@ -168,15 +174,15 @@ export function run(mode, n) {
   const result = probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : -1, object, change);
   return [result, calls];
 }`,
-			runs: [
-				{
-					mode: "hit",
-					calls: { getNamed: noSlowPath, setNamed: noSlowPath, storeField: noSlowPath },
-				},
-				{ mode: "miss", calls: { getNamed: everyTime, setNamed: everyTime } },
-				{ mode: "change", calls: { getNamed: afterChange, setNamed: afterChange } },
-			],
-		})),
+		runs: [
+			{
+				mode: "hit",
+				calls: { getNamed: noSlowPath, setNamed: noSlowPath, storeField: noSlowPath },
+			},
+			{ mode: "miss", calls: { getNamed: everyTime, setNamed: everyTime } },
+			{ mode: "change", calls: { getNamed: afterChange, setNamed: afterChange } },
+		],
+	})),
 );
 
 const lengths: ReadonlyArray<PathRow> = ["string", "array"].map((kind) => ({
@@ -679,7 +685,7 @@ export function run(mode, n) {
   });
   return probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : -1, change);
 }`,
-		runs: guarded("callLoaded"),
+		runs: guarded("callMethod"),
 	},
 	{
 		name: "direct calls to a private entry with mixed arguments",
@@ -704,7 +710,8 @@ export function run(mode, n) {
 				mode: "hit",
 				calls: {
 					call: noSlowPath,
-					callLoaded: noSlowPath,
+					// `record.touch()` alone; a missed guard would double it.
+					callMethod: everyTime,
 					"private.getNamed": everyTime,
 					getNamed: noSlowPath,
 				},
@@ -738,7 +745,8 @@ export function run(mode, n) {
 				mode: "hit",
 				calls: {
 					call: noSlowPath,
-					callLoaded: noSlowPath,
+					// `record.touch()` alone; a missed guard would double it.
+					callMethod: everyTime,
 					"private.getNamed": everyTime,
 					getNamed: noSlowPath,
 				},
@@ -1044,6 +1052,123 @@ export function run(mode, n) {
     result = probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : -1,
       list, expected, change);
   } finally { Object.defineProperty(Array.prototype, "pop", descriptor); }
+  return [result, gets];
+}`,
+		runs: guarded("getNamed"),
+	},
+	{
+		name: "one site with receivers of every kind",
+		source: `
+function probeRead(object) { try { return object.x; } catch (error) { return error.name; } }
+function probeStore(object, value) {
+  try { object.x = value; return object.x; } catch (error) { return error.name; }
+}
+function probeRename(target, name) { try { target.name = name; } catch (error) { return error.name; } }
+function probeName(target) { return target.name; }
+function probeCall(object) { return object.answer(); }
+function probeMethod(object, value) { object.answer = value; }
+class Hidden { #x = 5; get x() { return this.#x; } }
+class One { answer() { return 1; } }
+class Two { answer() { return 2; } }
+export function run(mode, n) {
+  const withX = (target) => { target.x = 7; return target; };
+  const receivers = [
+    { x: 1 }, class { static x = 2; }, withX([]), withX(new Map()), withX(/a/),
+    withX(function () { return arguments; }(1)), withX(() => 0), withX(Math.max.bind(null)),
+    Object.freeze({ x: 3 }), Object.create({ x: 4 }), Object.create({ get x() { return 5; } }),
+    new Proxy({ x: 6 }, {}), new Hidden(), class extends (class { static x = 8; }) {},
+    "s", 5, null, undefined, Symbol("q"), Object.assign(Object.create(null), { x: 9 }),
+  ];
+  const seen = [];
+  for (let i = 0; i < 6; i++) {
+    seen.push(receivers.map((object) => probeRead(object)));
+    if (mode === "write") seen.push(receivers.map((object, at) => probeStore(object, at + i)));
+  }
+  // Instances of both classes have the same shape, and so have a prototype and its twins.
+  const answers = [new One(), new Two(), { answer: () => 3 }, Object.create({ answer: () => 4 })];
+  const called = [0, 0, 1, 1, 2, 2, 3, 3, 0, 1].map((at) => probeCall(answers[at]));
+  // Every use of a site goes through one call, since each inlined copy has a site of its own.
+  const parent = { answer: () => 5 };
+  const child = Object.create(parent);
+  for (let i = 0; i < 40; i++) {
+    called.push(probeCall(child));
+    probeMethod(i === 30 ? parent : { answer: null }, () => 6);
+  }
+  // Closures share the read-only name of their definition until one gets its own.
+  const make = () => function shared() {};
+  const named = Array.from({ length: 12 }, (_, at) =>
+    at === 10 ? make() : Object.defineProperty(make(), "name", { writable: true }));
+  const renamed = named.map((target, at) => probeRename(target, "own" + at));
+  return [seen, called, renamed, [...named, make()].map(probeName)];
+}`,
+		runs: [
+			{ mode: "read", calls: {} },
+			{ mode: "write", calls: {} },
+		],
+	},
+	{
+		name: "a stream state that shares the shape of plain objects",
+		source: `
+import { Readable } from "node:stream";
+const state = () => new Readable({ read() {} })._readableState;
+const others = Reflect.ownKeys(state()).filter((key) => key !== "pipes");
+function strip(target) { for (const key of others) delete target[key]; return target; }
+export function run(mode, n) {
+  const seen = [];
+  for (let i = 0; i < n; i++) {
+    const value = (i % 10 === 9 ? strip(state()) : { pipes: [i] }).pipes;
+    if (i % 10 === 9) seen.push(typeof value, Array.isArray(value), value.length);
+  }
+  return seen;
+}`,
+		runs: [{ mode: "read", calls: {} }],
+	},
+	{
+		name: "a method two prototypes up, behind a Proxy or after it becomes an accessor",
+		source: `
+class Base { constructor() { this.first = 19; } answer(at) { return this.first + at; } }
+class Middle extends Base {}
+class Leaf extends Middle {}
+function probe(n, cut, receiver, change) {
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    if (i === cut) change();
+    total += receiver.answer(i);
+  }
+  return total;
+}
+export function run(mode, n) {
+  let gets = 0;
+  const receiver = mode === "miss" ? new Proxy(new Leaf(), {}) : new Leaf();
+  const change = () => Object.defineProperty(Middle.prototype, "answer", {
+    get() { gets++; return (at) => at; },
+  });
+  return [probe(n, mode === "change" ? n / 2 : -1, receiver, change), gets];
+}`,
+		runs: guarded("getNamed"),
+	},
+	{
+		name: "a built-in function's member after it becomes an accessor",
+		pack: "mutable",
+		source: `
+function probe(n, cut, expected, change) {
+  let hits = 0;
+  for (let i = 0; i < n; i++) {
+    if (i === cut) change();
+    if (Array.isArray === expected) hits++;
+  }
+  return hits;
+}
+export function run(mode, n) {
+  const descriptor = Object.getOwnPropertyDescriptor(Array, "isArray");
+  let gets = 0;
+  const change = () => Object.defineProperty(Array, "isArray", {
+    get() { gets++; return () => 17; },
+  });
+  let result;
+  try { result = probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : -1,
+    descriptor.value, change); }
+  finally { Object.defineProperty(Array, "isArray", descriptor); }
   return [result, gets];
 }`,
 		runs: guarded("getNamed"),

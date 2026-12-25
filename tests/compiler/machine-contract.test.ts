@@ -757,6 +757,20 @@ function contract(target: Target) {
 						[],
 						(m, exit) => m.branchBit(a, bit, when, exit),
 					);
+				// The mask is one immediate, or a constant that no instruction holds.
+				for (const mask of [0xc000_0000_0000n, 0x8000_0000_0000_0005n])
+					for (const other of [left, right])
+						branch(
+							`branchUnlessMatch ${mask} ${when} ${other} with ${a} = ${x}`,
+							[
+								[dest, x],
+								[left, 5n],
+								[right, when ? 5n : 0x1_0000_0005n],
+							],
+							(x & mask) !== 0n || (!when && other === right),
+							[tag],
+							(m, exit) => m.branchUnlessMatch(dest, mask, left, other, exit),
+						);
 				branch(
 					`branchTest32 ${when} of ${x}`,
 					input,
@@ -951,6 +965,23 @@ function contract(target: Target) {
 				);
 			}
 		}
+		if (offset >= 0 && offset < 4096 && directOffset(64, offset, false))
+			for (const [first, second, base] of [
+				[dest, right, left],
+				[left, right, left],
+				[dest, left, left],
+			] as const)
+				add(
+					`loadPair64 ${first},${second},${base} at ${offset}`,
+					[[base, pointer(64 - offset)]],
+					[
+						[first, fixture],
+						[second, ~fixture & 0xffff_ffff_ffff_ffffn],
+					],
+					[],
+					(m) => m.loadPair64(first, second, base, offset),
+					new Map([...read, [72, ~fixture & 0xffff_ffff_ffff_ffffn]]),
+				);
 		for (const width of [32, 64] as const) {
 			if (!directOffset(width, offset, true)) continue;
 			const data = 0x8877_6655_4433_2211n;
@@ -1298,11 +1329,11 @@ function contract(target: Target) {
 							m.frameAddress(count, 24);
 							m.load64(right, count, 0);
 							m.loadFrameDouble(d3, 32);
-							m.leaveSharedWhen(0, 7, m.near(epilogue));
+							m.leaveSharedUnlessZero(0, m.near(epilogue));
 							m.returnFromShared();
 						}
 					},
-					new Map([[64, leave ? 7n : 8n]]),
+					new Map([[64, leave ? 7n : 0x100n]]),
 				);
 			}
 

@@ -77,6 +77,11 @@ export function stp(a: Register, b: Register, base: Register, offset: number): n
 	);
 }
 
+/** LDP x<a>, x<b>, [x<base>, #offset] */
+export function ldp(a: Register, b: Register, base: Register, offset: number): number {
+	return (stp(a, b, base, offset) | (1 << 22)) >>> 0;
+}
+
 /** STP w<a>, w<b>, [x<base>, #offset] */
 export function stpW(a: Register, b: Register, base: Register, offset: number): number {
 	if (!(offset % 4 === 0 && offset >= -256 && offset <= 252))
@@ -447,6 +452,24 @@ export function tstWImm(n: Register, bitmask: number): number {
 	const encoded = logicalImmediate(pattern | (pattern << 32n));
 	if (encoded === undefined) fail(`tst immediate ${bitmask.toString(16)}`);
 	return (0x7200001f | (encoded << 10) | (register(n) << 5)) >>> 0;
+}
+
+/** TST x<n>, #bitmask, or undefined for a mask that is no bitmask immediate. */
+export function tstImm(n: Register, bitmask: bigint): number | undefined {
+	const encoded = logicalImmediate(bitmask);
+	return encoded === undefined
+		? undefined
+		: (0xf200001f | (encoded << 10) | (register(n) << 5)) >>> 0;
+}
+
+/** TST x<n>, x<m> */
+export function tst(n: Register, m: Register): number {
+	return (0xea00001f | (register(m) << 16) | (register(n) << 5)) >>> 0;
+}
+
+/** CCMP x<n>, x<m>, #0, eq: compares when Z is set, and otherwise clears it. */
+export function ccmpEq(n: Register, m: Register): number {
+	return (0xfa400000 | (register(m) << 16) | (register(n) << 5)) >>> 0;
 }
 
 /** LDRH w<t>, [x<n>, #offset] */

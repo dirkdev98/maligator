@@ -1,5 +1,4 @@
 import {
-	COMPLETION_THROW,
 	FrameRecord,
 	HELPERS,
 	HIDDEN_FRAME,
@@ -10,7 +9,6 @@ import {
 import {
 	Assembler,
 	Cond,
-	cmpWImm,
 	decodeLocalBranch,
 	FP,
 	isAddImm,
@@ -44,7 +42,7 @@ interface Step {
 	readonly passes?: number;
 	/** The helper or function it calls. */
 	readonly calls?: string;
-	/** Compares whether an exception is pending, or the flag that a call returned. */
+	/** Looks whether an exception is pending, or at the flag that a call returned. */
 	readonly tests?: "exception" | "flag";
 	readonly returns?: boolean;
 	/** Puts undefined where the function returns its result. */
@@ -53,8 +51,8 @@ interface Step {
 	readonly unwinds?: boolean;
 	/** The instruction it can go to besides the next one. */
 	readonly target?: number;
-	/** The outcome of the comparison before it that takes it to `target`. */
-	readonly on?: "equal" | "unequal";
+	/** What the look before it found when it goes to `target`. */
+	readonly on?: "pending" | "clear";
 	/** Code of the function that it calls. */
 	readonly enters?: number;
 	/** Whether the next instruction can't follow it. */
@@ -96,7 +94,9 @@ function arm64Code(object: Uint8Array): Code {
 		(word & 0xffe0001f) >>> 0 === movzW(to, 0) ? (word >>> 5) & 0xffff : undefined;
 	return {
 		places: [...words.keys()],
-		conditionByte: (at) => text.offset + 4 * at,
+		// CBZ and CBNZ differ in the opcode, B.cond in the condition.
+		conditionByte: (at) =>
+			text.offset + 4 * at + (testsRegister(words[at]!) === undefined ? 0 : 3),
 		next: (at) => at + 1,
 		step(at) {
 			const word = words[at]!;
@@ -113,11 +113,7 @@ function arm64Code(object: Uint8Array): Code {
 			if (word === storePassed) return { names: "passed" };
 			const passes = small(word, ARM64.passed);
 			if (passes !== undefined) return { passes };
-			if (
-				word === cmpWImm(ARM64.scratch, COMPLETION_THROW) &&
-				words[at - 1] === readCompletion
-			)
-				return { tests: "exception" };
+			if (word === readCompletion) return { tests: "exception" };
 			if (word === tstByte(0)) return { tests: "flag" };
 			const symbol = symbols.get(at);
 			if (isBl(word))
@@ -126,16 +122,29 @@ function arm64Code(object: Uint8Array): Code {
 					: { calls: symbol };
 			const target = decodeLocalBranch(word, at * 4);
 			if (target === undefined) return {};
-			const conditional = word >>> 24 === 0x54;
-			const condition = conditional ? word & 0xf : undefined;
 			return {
 				target: target / 4,
 				ends: word >>> 26 === 0b000101,
-				...(condition === Cond.EQ && { on: "equal" }),
-				...(condition === Cond.NE && { on: "unequal" }),
+				...arm64Outcome(word, words[at - 1] === readCompletion),
 			};
 		},
 	};
+}
+
+/** Whether a CBNZ or a CBZ of a 32-bit register is there, by its mnemonic. */
+const testsRegister = (word: number) =>
+	word >>> 24 === 0x35 ? "cbnz" : word >>> 24 === 0x34 ? "cbz" : undefined;
+
+/** What a branch goes by: the completion that was just loaded, or a flag that is false. */
+function arm64Outcome(word: number, loaded: boolean): Pick<Step, "on"> {
+	const register = testsRegister(word);
+	if (register !== undefined)
+		return loaded && (word & 0x1f) === ARM64.scratch
+			? { on: register === "cbnz" ? "pending" : "clear" }
+			: {};
+	if (word >>> 24 !== 0x54) return {};
+	if ((word & 0xf) === Cond.EQ) return { on: "pending" };
+	return (word & 0xf) === Cond.NE ? { on: "clear" } : {};
 }
 
 /** The instructions that put a value in a register, the last one first. */
@@ -145,16 +154,20 @@ function constant(register: number, value: bigint): ReadonlyArray<number> {
 	return [...new Uint32Array(asm.finish().code.slice().buffer)].toReversed();
 }
 
-/** Whether x64 code compares the VM's completion kind here, in memory or once it is loaded. */
+/** Whether x64 code compares the VM's completion kind with zero here, in memory or once it is loaded. */
 export function testsCompletion(
 	instructions: Disassembly["instructions"],
 	index: number,
 ): boolean {
 	const { mnemonic, operands } = instructions[index]!;
 	const kind = "byte ptr [rbx]";
-	if (mnemonic !== "cmp" || Number(operands[1]) !== COMPLETION_THROW) return false;
+	if (mnemonic === "cmp" && operands[0] === kind) return Number(operands[1]) === 0;
 	const loaded = instructions[index - 1]?.operands;
-	return operands[0] === kind || (loaded?.[1] === kind && loaded[0] === operands[0]);
+	return (
+		mnemonic === "test" &&
+		loaded?.[1] === kind &&
+		operands.every((operand) => operand === loaded[0])
+	);
 }
 
 /** A constant above the signed range as objdump writes it. */
@@ -206,15 +219,20 @@ function x64Code(object: Uint8Array): Code {
 				return calls === undefined ? { enters: target! } : { calls };
 			}
 			if (target === undefined) return {};
+			// A completion is zero without an exception, and a flag with one.
+			const equal = testsCompletion(instructions, index - 1) ? "clear" : "pending";
 			return {
 				target,
 				ends: mnemonic === "jmp",
-				...(mnemonic === "je" && { on: "equal" }),
-				...(mnemonic === "jne" && { on: "unequal" }),
+				...(mnemonic === "je" && { on: equal }),
+				...(mnemonic === "jne" && { on: opposite(equal) }),
 			};
 		},
 	};
 }
+
+const opposite = (outcome: "pending" | "clear") =>
+	outcome === "pending" ? "clear" : "pending";
 
 /** The exception of the last call, as far as a path through the code knows about it. */
 interface Pending {
@@ -404,11 +422,11 @@ export function walkExits(
 			}
 			continue;
 		}
-		const go = (to: number, outcome?: "equal" | "unequal") => {
+		const go = (to: number, outcome?: "pending" | "clear") => {
 			const found = { ...pending!, known: "thrown" } as const;
 			const left =
 				pending?.known === "compared" && step.on !== undefined
-					? outcome === "equal"
+					? outcome === "pending"
 						? found
 						: undefined
 					: pending;
@@ -425,7 +443,7 @@ export function walkExits(
 		// Only a site that jumps to a shared body passes it anything.
 		if (jumps && passed !== undefined) jumpedFrom = at;
 		if (step.target !== undefined) go(step.target, step.on);
-		if (!step.ends) go(code.next(at), step.on === "equal" ? "unequal" : "equal");
+		if (!step.ends) go(code.next(at), opposite(step.on ?? "clear"));
 	}
 	return [...calls.values()];
 }
@@ -470,7 +488,7 @@ function destinations(stepAt: (at: number) => Step, next: (at: number) => number
 		let at = from;
 		while (stepAt(at).on === undefined) at = next(at);
 		const { on, target } = stepAt(at);
-		return on === "equal"
+		return on === "pending"
 			? ([target!, next(at)] as const)
 			: ([next(at), target!] as const);
 	};

@@ -352,10 +352,14 @@ typedef struct MalObjectSetSite {
 
 #define MAL_OBJECT_SET_SITES 512
 
+/**
+ * The prototype counts too: instances of each subclass add the same names to the same
+ * empty shape in a base constructor, and must not evict each other's row.
+ */
 static inline MalObjectSetSite *mal_object_set_entry(
-    MalObjectSetSite *sites, const MalShape *shape, MalValue key
+    MalObjectSetSite *sites, const MalShape *shape, const MalObject *prototype, MalValue key
 ) {
-    uptr hash = ((uptr) shape >> 4) ^ ((uptr) key >> 3) * 0x9e3779b1u;
+    uptr hash = ((uptr) shape >> 4) ^ ((uptr) prototype >> 3) ^ ((uptr) key >> 3) * 0x9e3779b1u;
     return &sites[(hash ^ hash >> 9) % MAL_OBJECT_SET_SITES];
 }
 
@@ -367,10 +371,11 @@ static inline MalShape *mal_object_cached_string_add_shape(
         mal_object_has_public_overflow(object) || mal_object_is_process_environment(object)) return nullptr;
     MalObjectSetSite *sites = isolate->object_set_sites;
     if (sites == nullptr) return nullptr;
-    const MalObjectSetSite *site = mal_object_set_entry(sites, object->shape, key);
+    const MalObject *prototype = mal_object_prototype(object);
+    const MalObjectSetSite *site = mal_object_set_entry(sites, object->shape, prototype, key);
     if (site->shape != object->shape || site->key != key || site->child == nullptr ||
         site->epoch == 0 || site->epoch != isolate->prototype_chain_epoch ||
-        site->prototype != mal_object_prototype(object)) return nullptr;
+        site->prototype != prototype) return nullptr;
     return site->child;
 }
 

@@ -35,13 +35,9 @@ describe("function own-slot property cache", () => {
 		).toBe(expected);
 	});
 
-	it("serves script, native, and bound function properties through noncollecting monomorphic hits", () => {
-		expect(field(icStats(), "load_mono_hits")).toBeGreaterThan(5_900);
-	});
-
-	it("answers own-slot hits on function receivers before the shared row search", () => {
-		// The steady loop reads two own properties of an Express-style app 2,000 times.
-		expect(field(icStats(), "load_callable_shape_hits")).toBeGreaterThanOrEqual(4_000);
+	it("reads a function's own properties without repeating the general lookup", () => {
+		// The steady loops make 10,000 such reads; a site that kept missing would show them here.
+		expect(field(icStats(), "load_fallbacks")).toBeLessThan(1_000);
 	});
 
 	function icStats(): string {

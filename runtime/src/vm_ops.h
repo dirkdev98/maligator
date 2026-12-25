@@ -2013,21 +2013,24 @@ static inline __attribute__((always_inline)) bool mal_vm_inherited_value_row_try
     const MalVm *vm, MalValue receiver, const MalInlineCache *ic, MalValue *out
 ) {
     if (ic->poly_count > 0) {
-        bool dictionary_receiver =
-            ic->receiver_type == MAL_IC_RECEIVER_DICTIONARY;
-        // A dictionary row names its receiver, whose identity implies its type.
-        if (dictionary_receiver
-                ? !mal_value_is_object(receiver)
-                : !mal_value_is_heap_type(receiver, ic->receiver_type)) {
-            return false;
-        }
-        const MalObject *object = (const MalObject *) mal_value_to_heap(receiver);
-        if (object->shape != ic->shape ||
-            mal_object_prototype(object) != ic->proto_object[0] ||
-            (dictionary_receiver
-                 ? object != ic->obj || !mal_object_has_public_overflow(object)
-                 : mal_object_has_public_overflow(object))) {
-            return false;
+        const MalObject *object;
+        if (__builtin_expect(ic->receiver_type == MAL_IC_RECEIVER_DICTIONARY, 0)) {
+            // A dictionary row names its receiver, whose identity implies its type.
+            if (!mal_value_is_object(receiver)) return false;
+            object = (const MalObject *) mal_value_to_heap(receiver);
+            if (object != ic->obj || object->shape != ic->shape ||
+                mal_object_prototype(object) != ic->proto_object[0] ||
+                !mal_object_has_public_overflow(object)) {
+                return false;
+            }
+        } else {
+            if (!mal_value_is_heap_type(receiver, ic->receiver_type)) return false;
+            object = (const MalObject *) mal_value_to_heap(receiver);
+            if (object->shape != ic->shape ||
+                mal_object_prototype(object) != ic->proto_object[0] ||
+                mal_object_has_public_overflow(object)) {
+                return false;
+            }
         }
         *out = ic->value;
         mal_perf_ic_load_inherited_hit();
