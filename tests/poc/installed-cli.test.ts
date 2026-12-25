@@ -366,7 +366,7 @@ console.log(name, platform(), embedFile("../label.txt").text().trim());
 			"package.json": '{ "name": "app", "type": "module" }\n',
 			"main.mjs": "",
 		});
-		const products = path.join(project, ".cache/mal-build/production");
+		const products = path.join(project, ".cache/mal-build/development");
 		const refusal = () => {
 			const refused = installed(project, cli, ["build", "main.mjs"]);
 			expect(refused.status).toBe(1);
@@ -380,7 +380,7 @@ console.log(name, platform(), embedFile("../label.txt").text().trim());
 		chmodSync(path.dirname(products), 0o555);
 		try {
 			expect(refusal()).toMatch(
-				/^error: .*production can't be written, .* build again\n$/,
+				/^error: .*development can't be written, .* build again\n$/,
 			);
 		} finally {
 			chmodSync(path.dirname(products), 0o755);

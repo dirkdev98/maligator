@@ -10,7 +10,7 @@ The build links your program with the runtime from the npm package. It needs [no
 
 Every build compiles the same way. `--production` records the intent, which your program reads from [execution](/api/process#execution).
 
-The output name comes from `outputName`, the unscoped package name, or the project directory. The executable is `.cache/mal-build/production/<name>`, and the command prints its path.
+The output name comes from `outputName`, the unscoped package name, or the project directory. The executable is `.cache/mal-build/production/<name>`, or `.cache/mal-build/development/<name>` without `--production`, and the command prints its path.
 
 ## Create a deployable artifact
 

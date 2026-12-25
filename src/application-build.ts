@@ -133,12 +133,13 @@ export async function prepareApplicationBuild(
 		command.kind === "build" && command.name !== undefined
 			? assertSafeOutputName(command.name, "build --name")
 			: resolveOutputName(config, projectRoot);
-	// Only `build` names a file for the user to keep. The others run what they built.
+	// Only `build` names a file for the user to keep. The others run what they built. A
+	// program can tell a production build from another, so one never replaces the other.
 	const output =
 		command.kind === "build"
 			? path.join(
 					maligatorBuildDirectory(projectRoot),
-					"production",
+					command.production ? "production" : "development",
 					...(target === host ? [] : [target]),
 					name,
 				)

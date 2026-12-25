@@ -215,6 +215,26 @@ describe.skipIf(!buildsNative)("maligator application commands", () => {
 	);
 
 	test(
+		"a build without --production keeps the executable of one with it",
+		() => {
+			const root = projectWith({
+				"main.mjs":
+					'import { execution } from "maligator:process";\n' +
+					"console.log(execution.production);\n",
+			});
+			const executables = [["--production"], []].map((options) => {
+				const built = maligator(root, ["build", "main.mjs", ...options]);
+				expect(built.status, built.stderr).toBe(0);
+				return built.stdout.trim();
+			});
+			expect(
+				executables.map((file) => spawnSync(file, { encoding: "utf8" }).stdout),
+			).toEqual(["true\n", "false\n"]);
+		},
+		BUILD_TIMEOUT_MS,
+	);
+
+	test(
 		"build leaves the names of the runtime's functions out of the executable",
 		() => {
 			const root = projectWith(PROGRAM);

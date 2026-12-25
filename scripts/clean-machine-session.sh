@@ -28,7 +28,7 @@ if message=$("$maligator" build 2>&1); then
 	echo "built $message on a disk that has no room for it" >&2
 	exit 1
 fi
-expect "$message" "error: the disk that holds $small/.cache/mal-build/production is full; free some space and try again"
+expect "$message" "error: the disk that holds $small/.cache/mal-build/development is full; free some space and try again"
 cd "$project"
 
 "$maligator" dev >dev.log 2>&1 &

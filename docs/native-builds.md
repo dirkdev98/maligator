@@ -93,8 +93,8 @@ the same contents, the compiler and its arguments.
 An explicit `build --target <rust-triple>` links against the runtime pack prepared
 for that target. A source checkout prepares the selected pack automatically. The
 arm64 and x86-64 Linux packs build the runtime with Zig. Cross-built executables live under
-`.cache/mal-build/production/<rust-triple>/`; `maligator run` remains a native-host
-command.
+`.cache/mal-build/<mode>/<rust-triple>/`, where the mode is `production` or
+`development`; `maligator run` remains a native-host command.
 
 ## Runtime packs
 
@@ -378,7 +378,8 @@ Maligator keeps reusable inputs separate from project outputs:
 <user-cache>/maligator/v1/zig/local/                     Zig cross-build objects and manifests
 <user-cache>/maligator/v1/zig/global/                    Zig's shared runtime and libraries
 <user-cache>/maligator/v1/programs/                      executables `run`, `dev`, `test` and computed configs start
-<project>/.cache/mal-build/production/                   executables `build` links
+<project>/.cache/mal-build/production/                   executables `build --production` links
+<project>/.cache/mal-build/development/                  executables `build` links without it
 <project>/.cache/mal-build/test/                         entries of test programs
 <project>/.cache/mal-build/definitions/                  entries of configs and contracts that compute their value
 ```

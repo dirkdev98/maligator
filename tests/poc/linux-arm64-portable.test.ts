@@ -244,7 +244,7 @@ function publicOutput(scratch: string, triple: string) {
 		(onArm64Linux && triple === target) || (onX64Linux && triple === x64Target);
 	return path.join(
 		maligatorBuildDirectory(scratch),
-		"production",
+		"development",
 		...(isHost ? [] : [triple]),
 		"app",
 	);

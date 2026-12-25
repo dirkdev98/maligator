@@ -28,14 +28,14 @@ maligator build [entry] [--config path] [--name name]
   [--jobs count] [--no-cache] [--profile] [--verbose]
 ```
 
-Compiles a native executable. Stdout contains the executable path, or the artifact directory when you pass `--artifact`. Progress goes to stderr. An explicit entry overrides `config.entry`, and `--name` overrides `outputName`. Without either name, uses the unscoped package name or project directory. The executable is `.cache/mal-build/production/<name>` in the project root, or `.cache/mal-build/production/<rust-triple>/<name>` for a target other than the host.
+Compiles a native executable. Stdout contains the executable path, or the artifact directory when you pass `--artifact`. Progress goes to stderr. An explicit entry overrides `config.entry`, and `--name` overrides `outputName`. Without either name, uses the unscoped package name or project directory. The executable is `.cache/mal-build/<mode>/<name>` in the project root, where the mode is `production` with `--production` and `development` without it, or `.cache/mal-build/<mode>/<rust-triple>/<name>` for a target other than the host.
 
 A program the compiler rejects fails with exit status 1 and one `file:line:column: message` line per diagnostic on stderr, and publishes no executable. Diagnostic paths are relative to the package root.
 
 | Flag                   | Behavior                                                                                                                                               |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `--target`             | `aarch64-apple-darwin`, `aarch64-unknown-linux-gnu` or `x86_64-unknown-linux-gnu`. Defaults to the host.                                               |
-| `--production`         | Record production intent in `execution`. Required by `--artifact`.                                                                                     |
+| `--production`         | Record production intent in `execution` and write to `production/`. Required by `--artifact`.                                                          |
 | `--artifact`           | Write a deployable directory. Requires `--production` and an absent or empty destination.                                                              |
 | `--profile`            | Link the sampling runtime. Needs a source checkout. See the [profiling reference](https://github.com/dirkdev98/maligator/blob/main/docs/profiling.md). |
 | `--jobs`, `--no-cache` | See [compiler records and cores](#compile).                                                                                                            |
