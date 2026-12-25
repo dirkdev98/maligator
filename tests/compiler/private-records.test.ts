@@ -94,6 +94,80 @@ describe("a record that never leaves its function is no object", () => {
 	});
 });
 
+describe("a record that only code that never runs hands on is no object", () => {
+	test.each<Case>([
+		[
+			"to a call",
+			"function f(a, y, log) { const p = { n: a }; p.n = y; if (false) log(p); return p.n }",
+		],
+		[
+			"in a loop",
+			"function f(go, log) { const p = { n: 0 }; while (go(p.n)) { p.n = go(); if (false) log(p) } return p.n }",
+		],
+		[
+			"in an arm that writes it too",
+			"function f(y, log) { const p = { n: 0 }; if (true) p.n = y(); else { log(p); p.n = 2 } return p.n }",
+		],
+		[
+			"to a join with a value of unknown origin",
+			"function f(y, other) { let p = { n: y }; if (false) p = other; return p.n }",
+		],
+		[
+			"in a block whose handler runs",
+			"function f(a, y) { const p = { n: 0 }; try { p.n = 1; y(); p.n = 2; if (false) a(p) } catch { return p.n } return p.n }",
+		],
+		[
+			"in a block that can no longer throw",
+			"function f(a, y) { const p = { n: a }; let r = 0; try { p.n = y; if (false) a(p) } catch { r = 1 } return p.n + r }",
+		],
+	])("%s", (_, source) => {
+		expect(recordOperations(optimized(source))).toBe(0);
+	});
+});
+
+describe("a record that a private record holds is no object either", () => {
+	test.each<Case>([
+		[
+			"read",
+			"function f(x, y) { const p = { a: { v: x }, b: { v: y } }; return p.b.v - p.a.v }",
+		],
+		[
+			"written under two names",
+			"function f(a) { const p = { in: { n: 0 } }; const q = p.in; q.n = a(); return p.in.n }",
+		],
+		[
+			"held twice by one record",
+			"function f(a) { const o = { n: 0 }, p = { x: o, y: o }; p.x.n = a(); return p.y.n }",
+		],
+		[
+			"held by a record that is held itself",
+			"function f(a) { const p = { a: { b: { c: a } } }; p.a.b.c += 1; return p.a.b.c }",
+		],
+		[
+			"written in a loop",
+			"function f(go) { const p = { at: { n: 0 }, to: 3 }; while (go(p.at.n)) p.at.n++; return p.at.n + p.to }",
+		],
+	])("%s", (_, source) => {
+		expect(recordOperations(optimized(source))).toBe(0);
+	});
+
+	test("but a field that got another object since gives that one", () => {
+		const ir = optimized(
+			"function f(a) { const p = { in: { n: 0 } }; p.in = a; return p.in.n }",
+		);
+		const read = ir.op.indexOf(Op.GetNamed);
+		expect(ir.op[ir.a[read]!]).toBe(Op.Param);
+	});
+
+	test("but it stays one, with its holder, when that keeps its object for its size", () => {
+		const updates = "if (go()) p.n = go(); ".repeat(40);
+		const ir = optimized(
+			`function f(go) { const p = { n: 0, in: { v: go() } }; ${updates}return p.n + p.in.v }`,
+		);
+		expect(objects(ir)).toBe(2);
+	});
+});
+
 describe("a record that something else may observe stays an object with all its writes", () => {
 	test.each<Case>([
 		[
@@ -110,6 +184,22 @@ describe("a record that something else may observe stays an object with all its 
 			"function f(a) { const p = { n: a }; p.n = 1; return p === a || p.n }",
 		],
 		["itself as a field", "function f(a) { const p = { n: a }; p.n = p; return p.n }"],
+		[
+			"a call on a path that may run",
+			"function f(flag, y, log) { const p = { n: 0 }; p.n = y; if (flag) log(p); return p.n }",
+		],
+		[
+			"a call after one that never runs",
+			"function f(y, log) { const p = { n: 0 }; p.n = y; if (false) log(p); log(p); return p.n }",
+		],
+		[
+			"an object that a call gets with the record in it",
+			"function f(a) { const p = { in: { n: 0 } }; a(p); p.in.n = 1; return p.in.n }",
+		],
+		[
+			"one of two records that hold different ones",
+			"function f(flag, a) { const o = { n: a }; const p = flag ? { in: o } : { in: { n: 1 } }; p.in.n = 2; return o.n }",
+		],
 		[
 			"another object that takes it as a field",
 			"function f(a) { const p = { n: a }, q = { m: 0 }; q.m = p; p.n = 1; return q }",

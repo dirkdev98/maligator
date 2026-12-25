@@ -1,6 +1,6 @@
 import type { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { MOVE_BYTES, operationBytes } from "./code-size.ts";
-import { Op } from "./ir.ts";
+import { forEachValueOperand, Op } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { runtime } from "./runtime-operations.ts";
 
@@ -20,6 +20,17 @@ export type Demand = ReadonlyArray<string>;
  * one receives all of them, so without a limit fields and callers would multiply.
  */
 export const MAX_FIELDS = 8;
+
+/**
+ * What a function does with a parameter as long as it gets an object that defines `names`
+ * itself, as plain data: nothing else observes the object. The names it only writes count
+ * too, since a write may not run, and one to a missing name can call a setter.
+ */
+export interface FieldUse {
+	readonly names: ReadonlyArray<string>;
+	/** Those of `names` that it may write. */
+	readonly written: ReadonlyArray<string>;
+}
 
 const REQUIRE_DESTRUCTURABLE = runtime("requireDestructurable");
 
@@ -177,4 +188,62 @@ export class Demands {
 		const { takerStart, takers } = this.#analysis.takers;
 		return takers.subarray(takerStart[value], takerStart[value + 1]);
 	}
+}
+
+/** How a function uses records, as its callers need to know to do without them. */
+export interface RecordUse {
+	/** Per parameter: the fields that are all it uses, or null when it needs the object. */
+	readonly parameters: ReadonlyArray<FieldUse | null>;
+	/** The fields that every literal it returns defines, when it returns nothing else. */
+	readonly returns: ReadonlyArray<string> | undefined;
+}
+
+/** Looks at each operation of a function once. */
+export function recordUse(ir: FamilyIr): RecordUse {
+	interface Fields {
+		readonly names: Set<string>;
+		readonly written: Set<string>;
+	}
+	const parameters = Array.from({ length: ir.params }, (): Fields | null => ({
+		names: new Set(),
+		written: new Set(),
+	}));
+	/** Per literal: the names it defines, while only its own fields are used before a return. */
+	const literals = new Map<number, ReadonlySet<string>>();
+	const returned = new Set<number>();
+	for (let index = 0; index < ir.length; index++) {
+		const op = ir.op[index]!;
+		if (op === Op.Object) {
+			const properties = ir.literals[ir.a[index]!]!;
+			if (properties.every(({ kind }) => kind === "data"))
+				literals.set(index, new Set(properties.map(({ name }) => name)));
+		} else if (op === Op.Return) returned.add(ir.a[index]!);
+		const isWrite = op === Op.SetNamed || op === Op.SetNamedSloppy;
+		const name = isWrite || op === Op.GetNamed ? ir.names[ir.b[index]!]! : undefined;
+		forEachValueOperand(ir, index, (value, slot) => {
+			const isField = name !== undefined && slot === "a";
+			const isPrivate = isField || onlyRefusesNullish(ir, index);
+			if (ir.op[value] === Op.Param) {
+				const parameter = ir.a[value]!;
+				const use = parameters[parameter];
+				if (!isPrivate) parameters[parameter] = null;
+				else if (use && isField) {
+					use.names.add(name);
+					if (isWrite) use.written.add(name);
+				}
+			} else if (isField ? literals.get(value)?.has(name) === false : !isPrivate)
+				if (op !== Op.Return) literals.delete(value);
+		});
+	}
+	const made = [...returned].map((value) => literals.get(value));
+	const [first, ...others] = made;
+	return {
+		parameters: parameters.map(
+			(use) => use && { names: [...use.names].sort(), written: [...use.written].sort() },
+		),
+		returns:
+			first === undefined || others.includes(undefined)
+				? undefined
+				: [...first].filter((name) => others.every((other) => other!.has(name))),
+	};
 }

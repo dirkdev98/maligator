@@ -18,8 +18,9 @@ import {
 	sameBody,
 	toGraph,
 } from "./ir.ts";
-import type { FamilyIr } from "./ir.ts";
-import { takeLiteralsApart } from "./records.ts";
+import type { FamilyIr, Graph } from "./ir.ts";
+import type { FoldedRecords } from "./records.ts";
+import { takeFoldedApart, takeLiteralsApart } from "./records.ts";
 import { RUNTIME, runtime } from "./runtime-operations.ts";
 import { kindsByOperation } from "./types.ts";
 import { PRIMITIVE, Type } from "./value-types.ts";
@@ -273,11 +274,12 @@ function propagateConstants(
 		}
 	}
 
-	return rewrite(analysis, state, value, executable, phisOf);
+	return rewrite(analysis, options.revisits!, state, value, executable, phisOf);
 }
 
 function rewrite(
 	analysis: FamilyAnalysis,
+	revisits: OptionalRevisits,
 	state: Uint8Array,
 	value: ReadonlyArray<ConstantValue>,
 	executable: Uint8Array,
@@ -449,6 +451,17 @@ function rewrite(
 				: effectsOf(graph, index, isOwnData ? ownDataFacts : operandFacts),
 	});
 
+	// What kept the object of a record may be in a block that no longer runs.
+	const folds = executable.includes(0) || taken.some((edge) => edge !== Taken.either);
+	const records =
+		folds && ir.op.includes(Op.Object)
+			? takeFoldedApart(analysis, graph, { executable, taken, find }, revisits)
+			: undefined;
+	const fieldPhis = new Map(records?.phis.map((phi) => [phi.phi, phi]));
+	for (const phi of fieldPhis.keys()) forward[phi] = phi;
+	for (const index of records?.removed ?? []) effects[index] = 0;
+	for (const [read, by] of records?.reads ?? []) forward[read] = by;
+
 	// Backward liveness from effects and terminators. A jump argument is read only
 	// through the phi it feeds, so a dead phi takes its inputs with it.
 	const live = new Uint8Array(graph.op.length);
@@ -473,6 +486,11 @@ function rewrite(
 		const index = work.pop()!;
 		const op = graph.op[index]!;
 		if (op === Op.Jump) continue;
+		const field = fieldPhis.get(index);
+		if (field !== undefined) {
+			field.inputs.forEach((input) => markLive(input));
+			continue;
+		}
 		if (op === Op.Phi) {
 			const { phiStart, phiValues, phiJumps } = analysis.phis;
 			for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++)
@@ -527,10 +545,50 @@ function rewrite(
 		}
 		graph.blocks[target] = body;
 	}
+	placeFieldPhis(
+		analysis,
+		graph,
+		executable,
+		[...fieldPhis.values()].filter(({ phi }) => live[phi] === 1),
+	);
 	// Judged by the result: laying a graph out again can move blocks and drop table entries
 	// even when nothing above changed an operation.
 	const rebuilt = compact(graph, find);
 	return sameBody(ir, rebuilt) ? ir : rebuilt;
+}
+
+/** Puts the phis of fields in their blocks, with an input for each edge that is left. */
+function placeFieldPhis(
+	{ ir, predecessors: { predecessorStart, predecessors } }: FamilyAnalysis,
+	graph: Graph,
+	executable: Uint8Array,
+	phis: FoldedRecords["phis"],
+): void {
+	for (const { phi, block, inputs } of phis) {
+		const edges: Array<{ from: number; slot: number }> = [];
+		const left: Array<number> = [];
+		const first = predecessorStart[block]!;
+		for (let at = first; at < predecessorStart[block + 1]!; at++) {
+			const from = predecessors[at]!;
+			if (executable[from] === 0) continue;
+			const branch = ir.blockStart[from + 1]! - 1;
+			const isSecond =
+				ir.op[branch] !== Op.Jump &&
+				(ir.b[branch] !== block || (at > first && predecessors[at - 1] === from));
+			// What was a branch may have one way left, which is a jump now.
+			const end = graph.blocks[from]!.at(-1)!;
+			const isOnly = ir.op[branch] !== Op.Jump && graph.op[end] === Op.Jump;
+			if (isOnly && (graph.a[end] !== block || (isSecond && ir.b[branch] === block)))
+				continue;
+			edges.push({ from, slot: isSecond && !isOnly ? 1 : 0 });
+			left.push(inputs[at - first]!);
+		}
+		graph.edges[block] = edges;
+		graph.phiInputs.set(phi, left);
+		const body = graph.blocks[block]!;
+		const end = body.findIndex((index) => graph.op[index] !== Op.Phi);
+		graph.blocks[block] = [...body.slice(0, end), phi, ...body.slice(end)];
+	}
 }
 
 /**

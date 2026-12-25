@@ -321,14 +321,16 @@ describe.skipIf(!buildsNative)("mutable primordials", () => {
 			const missing = (flag) => { const p = flag ? { end: 1 } : { size: 2 }; return p.end }
 			const own = (value) => { const p = { end: 0 }; p.end = value; return p.end }
 			const added = (value) => { const p = { size: 0 }; p.end = value; return p.end }
-			console.log(missing(true), missing(false), own(3), added(4))
+			function store(p, enabled) { if (enabled) p.end = 1; return p.end }
+			const passed = (enabled) => [store({ size: 2 }, enabled), store({ end: 2 }, enabled)]
+			console.log(missing(true), missing(false), own(3), added(4), passed(true), passed(false))
 			let writes = 0
 			Object.defineProperty(Object.prototype, "end", {
 				configurable: true,
 				get() { return "inherited " + Object.keys(this) },
 				set(value) { writes += value },
 			})
-			console.log(missing(true), missing(false), own(3), added(4), writes)
+			console.log(missing(true), missing(false), own(3), added(4), passed(true), passed(false), writes)
 		`,
 		],
 		[
@@ -6757,6 +6759,48 @@ function handed(use) { const p = { n: 1 }; use(p); p.n += 1; return p.n }
 function nested(value) { const p = { n: 0 }, q = { p: null }; q.p = p; p.n = value; const { ...copy } = p; p.n = "after"; return [q, copy] }
 function shared(flag, use) { const q = { n: 0 }; use(q); let p = { n: 1 }; if (flag) p = q; p.n += 2; return p.n + ":" + q.n }
 show(nested(n), shared(true, (q) => { q.n = n }), shared(false, (q) => { q.n = n })); show(names(true), names(false), twice(true), twice(false), handed((p) => { p.n = n }), handed((p) => { Object.defineProperty(p, "n", { get: () => step("get", 5), set() { step("set") } }) }))`,
+		],
+		[
+			"small functions read, write and make the records of their callers",
+			`
+function width(p) { return p.end - p.start }
+function span(start, end) { return { end, start } }
+function either(a, b) { if (a > b) return { start: b, end: a, turned: "yes" }; return { start: a, end: b, turned: "no" } }
+function update(p, enabled, y) { if (enabled) p.x = y }
+function climb(p) { for (let i = 0; i < 3 && p.at < 9; i++) { p.at++; p.steps += p.at } }
+const passed = (a, b) => width(span(a, b))
+const picked = (flag, a, b) => width(flag ? { start: a, end: b } : { start: b, end: a, more: [a] })
+const ordered = (a, b) => { const p = either(a, b); return width(p) + p.turned }
+const updated = (enabled, y) => { const p = { x: "first" }; update(p, enabled, y); return p.x }
+const climbed = (rounds) => { const p = { at: 0, steps: "" }; for (let i = 0; i < rounds && i < 4; i++) climb(p); return p.steps + "/" + p.at }
+const once = (value) => width({ start: { valueOf: () => step("start", 1) }, end: { valueOf: () => step("end", value) } })
+show(passed(n, 9), picked(n > 1, n, 9), picked(false, n, 9), ordered(n, 3), ordered(3, n), updated(true, n), updated(false, n), climbed(n), once(n))`,
+		],
+		[
+			"small functions keep the records of their callers, replace a field or throw between two",
+			`
+const kept = []
+function keep(p) { kept.push(p); return p.x }
+function set(p, x) { p.x = x; return p }
+function move(p, q) { p.x = 1; return q.x }
+function fill(p, value) { p.x = value; step("fill", value); p.y = value }
+const later = () => { for (const p of kept) p.x += "!" }
+const seen = (x) => { const p = { x, y: 0 }; const first = keep(p); p.y = first; later(); return p.x }
+const same = (x) => { const p = { x }; return set(p, 1) === p && set({ x }, 2).x + move(p, p) + move({ x: 5 }, p) }
+const failed = (value) => { const p = { x: "x", y: "y" }; try { fill(p, 1); fill(p, value) } catch (error) { p.y += error.message } return p.x + p.y }
+show(seen(n), seen("s"), same(n), failed("throw"), failed(n), JSON.stringify(kept), kept[0] === kept[1])`,
+		],
+		[
+			"records in records, and what only code that never runs observes",
+			`
+const DEBUG = false
+const tree = (a) => { const p = { left: { v: a }, right: { v: 1 } }; const q = p.left; q.v += 1; p.right.v = p.left.v; return p.right.v + ":" + (p.left === q) }
+const swapped = (a) => { const p = { in: { v: a } }, old = p.in; p.in = { v: "new" }; old.v = "old"; return p.in.v + old.v }
+const shared = (a) => { const o = { v: 0 }, p = { x: o, y: o }; p.x.v = a; if (DEBUG) step(p); return p.y.v }
+const looped = (rounds) => { const p = { at: { n: 0 }, all: "" }; while (p.at.n < rounds && p.at.n < 5) { p.at.n++; p.all += p.at.n; if (DEBUG) step(p.at) } return p.all }
+const handled = (value) => { const p = { v: 0 }; try { p.v = 1; step("h", value); p.v = 2; if (DEBUG) step(p) } catch { return "caught " + p.v } return p.v }
+const given = (value) => { const p = { in: { v: value } }; ((o) => { o.in.v = o; o.in = { v: 2 } })(p); return p.in.v }
+show(tree(n), swapped(n), shared(n), looped(n), handled(n), handled("throw"), given(n))`,
 		],
 		[
 			"a missing field asks the prototype",

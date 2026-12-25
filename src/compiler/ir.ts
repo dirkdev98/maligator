@@ -1395,6 +1395,31 @@ function existingJumpArgument(
 	return graph.operands[graph.b[last]! + phi]!;
 }
 
+/** What a rewriting pass replaced each value by. */
+export class Forwarding {
+	readonly #by = new Map<number, number>();
+
+	set(value: number, by: number): void {
+		this.#by.set(value, by);
+	}
+
+	/**
+	 * What stands for a value in the end. Replacements that were replaced themselves make a
+	 * chain, so each value on it leads straight to its end from then on.
+	 */
+	readonly find = (value: number): number => {
+		let found = value;
+		for (let next = this.#by.get(found); next !== undefined; next = this.#by.get(found))
+			found = next;
+		for (let at = value; at !== found;) {
+			const next = this.#by.get(at)!;
+			this.#by.set(at, found);
+			at = next;
+		}
+		return found;
+	};
+}
+
 /** A graph holding the operations of a compact family, for rewriting passes. */
 export function toGraph(ir: FamilyIr): Graph {
 	// Copies, not `push(...column)`: a column holds an entry per operation, and spread

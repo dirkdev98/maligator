@@ -12,6 +12,7 @@ import { familyBytes, GUARDED_READ_BYTES } from "./code-size.ts";
 import type { Growth } from "./code-size.ts";
 import {
 	chooseCopies,
+	copiedRecords,
 	copyBodies,
 	sourcePosition,
 	withCopiedPositions,
@@ -33,6 +34,7 @@ import {
 	calledSignature,
 	compact,
 	familyIr,
+	Forwarding,
 	guardedPrefix,
 	isGuardedCall,
 	mayThrow,
@@ -48,7 +50,7 @@ import type { ConstantValue } from "./optimize.ts";
 import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
 import { separableCalls, takeApart } from "./records.ts";
-import type { SplitResult, SplitResults } from "./records.ts";
+import type { PlannedRecords, RecordEdit, SplitResult, SplitResults } from "./records.ts";
 import { runtime } from "./runtime-operations.ts";
 import type { RuntimeName } from "./runtime-operations.ts";
 import { moduleFile, sourceFile } from "./source.ts";
@@ -150,23 +152,24 @@ export function planFamily(
 				revisits,
 			);
 	const linked = linkTargets(module, analyzed, sites, inputs, separable, copies);
-	const {
-		ir: called,
-		positions: copied,
-		separate,
-	} = copies.size === 0
-		? { ir: linked, positions: [], separate: separable }
-		: copyBodies(linked, copies, separable, revisits);
 	const returned =
 		entry !== undefined && entry.fields.length > 0 ? entry.fields : undefined;
-	const apart =
-		separate.size === 0 && returned === undefined
-			? called
-			: takeRecordsApart(called, symbol, separate, returned);
-	let ir = linkInputs(apart, inputs, revisits);
+	const calls = new Map([...separable].filter(([call]) => !copies.has(call)));
+	const { ir: called, positions: copied } = withoutRecords(
+		body,
+		{ symbol, calls, returned, ...copiedRecords(body, copies) },
+		revisits,
+		(edit) =>
+			copies.size > 0
+				? copyBodies(linked, copies, edit, revisits)
+				: { ir: edited(linked, edit), positions: [] },
+	);
+	let ir = linkInputs(called, inputs, revisits);
 	if (ir === linked && analyzed === body && ir !== body) FamilyAnalysis.relink(body, ir);
-	// The kinds of its parameters let an entry drop the conversions its body has.
-	const shortens = ir === apart && (apart !== called || analyzed !== body);
+	// The kinds of its parameters let an entry drop the conversions its body has, and those
+	// of fields that entries return do the same in their caller.
+	const shortens =
+		ir === called && (calls.size > 0 || returned !== undefined || analyzed !== body);
 	if (ir.constantRefs.length === 0 && (shortens || copies.size > 0)) {
 		if (shortens) {
 			ir = optimize(ir, { revisits });
@@ -290,21 +293,44 @@ export function checkEntries({ ir, symbol, returns = [] }: FamilyPlan): void {
 function guardsLeft(limit: Growth, linked: FamilyIr, called: FamilyIr): number {
 	const copied = called === linked ? 0 : familyBytes(called) - familyBytes(linked);
 	return Math.min(
-		limit.operations - (called.length - linked.length),
-		Math.floor((limit.bytes - copied) / GUARDED_READ_BYTES),
+		limit.operations - Math.max(0, called.length - linked.length),
+		Math.floor((limit.bytes - Math.max(0, copied)) / GUARDED_READ_BYTES),
 	);
 }
 
-function takeRecordsApart(
-	ir: FamilyIr,
-	symbol: string,
-	calls: SplitResults,
-	returned: ReadonlyArray<string> | undefined,
-): FamilyIr {
-	const analysis = FamilyAnalysis.begin(ir, "calls");
-	const apart = takeApart(analysis, symbol, calls, returned);
-	analysis.finish();
-	return apart;
+/** Has `place` build a family with the edit that leaves out the records it does without. */
+function withoutRecords<Placed>(
+	body: FamilyIr,
+	records: PlannedRecords & { readonly passed: ReadonlySet<number> },
+	revisits: OptionalRevisits,
+	place: (edit: RecordEdit | undefined) => Placed,
+): Placed {
+	if (
+		records.calls.size === 0 &&
+		records.returned === undefined &&
+		records.passed.size === 0
+	)
+		return place(undefined);
+	const analysis = FamilyAnalysis.begin(body, "calls", revisits);
+	const edit = takeApart(analysis, records, revisits);
+	if (edit === undefined) analysis.handOver();
+	return place(
+		edit &&
+			((graph, forward) => {
+				const copied = edit(graph, forward);
+				analysis.handOver();
+				return copied;
+			}),
+	);
+}
+
+/** A family without the records that `edit` leaves out. */
+function edited(ir: FamilyIr, edit: RecordEdit | undefined): FamilyIr {
+	if (edit === undefined) return ir;
+	const graph = toGraph(ir);
+	const forward = new Forwarding();
+	edit(graph, forward);
+	return compact(graph, forward.find);
 }
 
 /** Whether a plan reads another module's facts, or evaluates other modules first. */

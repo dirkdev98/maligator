@@ -3,12 +3,15 @@ import type { OptionalRevisits } from "./analysis.ts";
 import type { CallSites } from "./calls.ts";
 import { converts, operationBytes } from "./code-size.ts";
 import type { Growth } from "./code-size.ts";
+import { recordUse } from "./demand.ts";
+import type { RecordUse } from "./demand.ts";
 import type { ResolvedCall } from "./facts.ts";
 import { COMMONJS_WRAPPER } from "./graph.ts";
 import {
 	compact,
 	familyIr,
 	forEachValueOperand,
+	Forwarding,
 	hasOperandList,
 	isBinary,
 	isComparison,
@@ -23,7 +26,7 @@ import {
 import type { FamilyIr, Graph, LiteralProperty, PositionTable } from "./ir.ts";
 import { foldBinary, foldUnary, optimize, sameValue } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
-import type { SplitResult, SplitResults } from "./records.ts";
+import type { CopiedFields, RecordEdit } from "./records.ts";
 import { RUNTIME } from "./runtime-operations.ts";
 import type { RuntimeName } from "./runtime-operations.ts";
 import { kindsByOperation } from "./types.ts";
@@ -94,6 +97,8 @@ export interface CopyableBody extends Size {
 	readonly literals: ReadonlyArray<ReadonlyArray<LiteralProperty>>;
 	/** Per row: lines after the origin's line, then the 1-based column. */
 	readonly positions: ReadonlyArray<number>;
+	/** Left out when it uses no parameter as a record and returns none. */
+	readonly records?: RecordUse;
 }
 
 /** Why a call of a resolved function stays a call. */
@@ -438,8 +443,13 @@ export function copyableBody(
 		if (index >= head && !isConstant(op) && op !== Op.String) visited.at(-1)!.push(index);
 	}
 	observer?.body?.(symbol(), undefined);
+	const records = recordUse(ir);
+	const usesRecords =
+		records.returns !== undefined ||
+		records.parameters.some((use) => use !== null && use.names.length > 0);
 	return {
 		...size,
+		...(usesRecords ? { records } : {}),
 		params: ir.params,
 		head,
 		op: Array.from(ir.op),
@@ -960,15 +970,51 @@ function decode(body: CopyableBody): FamilyIr {
 	);
 }
 
+const NO_FIELDS: CopiedFields = { given: new Map(), left: [] };
+
 /**
- * The body of a copy without the branches that its constant arguments decide. It gets its
- * walk here, before it is in place, so that its caller doesn't need another one, and what
- * that looks at again counts as the caller's.
+ * The body of a copy without the branches that its constant arguments decide, and with the
+ * fields of the records that its caller does without. The values of those come in as
+ * further parameters, and each return gives those that the caller goes on with after its
+ * own value. It gets its walk here, before it is in place, so that its caller doesn't need
+ * another one, and what that looks at again counts as the caller's. A record that the walk
+ * can't take apart is made here, and nothing else changes.
  */
-function shortened({ body, constants }: Copy, revisits: OptionalRevisits): FamilyIr {
+function specialized(
+	{ body, constants }: Copy,
+	{ given, left }: CopiedFields,
+	revisits: OptionalRevisits,
+): FamilyIr {
 	const ir = decode(body);
-	if (constants.size === 0) return ir;
+	if (constants.size === 0 && given.size === 0 && left.length === 0) return ir;
 	const graph = toGraph(ir);
+	const operation = (op: number, a: number, b = 0, c = 0) => {
+		graph.a.push(a);
+		graph.b.push(b);
+		graph.c.push(c);
+		graph.position.push(0);
+		return graph.op.push(op) - 1;
+	};
+	const received: Array<number> = [];
+	const records = new Map<number, number>();
+	for (let index = 0; index < body.head; index++)
+		if (ir.op[index] === Op.Param) records.set(ir.a[index]!, index);
+	for (const [parameter, fields] of given) {
+		const names = [...fields.keys()];
+		const values = names.map(() => {
+			const value = operation(Op.Param, body.params + received.length);
+			received.push(value);
+			return value;
+		});
+		const record = records.get(parameter);
+		if (record === undefined) continue;
+		graph.op[record] = Op.Object;
+		graph.a[record] =
+			graph.literals.push(names.map((name) => ({ kind: "data", name }))) - 1;
+		graph.b[record] = graph.operands.length;
+		graph.c[record] = values.length;
+		graph.operands.push(...values);
+	}
 	for (let index = 0; index < body.head; index++) {
 		const constant = ir.op[index] === Op.Param && constants.get(ir.a[index]!);
 		if (!constant) continue;
@@ -981,6 +1027,29 @@ function shortened({ body, constants }: Copy, revisits: OptionalRevisits): Famil
 					? graph.names.push(String(value)) - 1
 					: Number(value);
 	}
+	graph.blocks[0] = [...received, ...graph.blocks[0]!];
+	if (left.length > 0)
+		for (const block of graph.blocks) {
+			const end = block.pop()!;
+			if (graph.op[end] === Op.Return) {
+				const returned = graph.a[end]!;
+				const values = left.map(({ parameter, name }) =>
+					operation(
+						Op.GetNamed,
+						parameter === undefined ? returned : records.get(parameter)!,
+						graph.names.push(name) - 1,
+					),
+				);
+				block.push(...values);
+				// Nothing reads a record that the caller has the fields of.
+				if (left.some(({ parameter }) => parameter === undefined))
+					graph.a[end] = values[0]!;
+				graph.b[end] = graph.operands.length;
+				graph.c[end] = values.length;
+				graph.operands.push(...values);
+			}
+			block.push(end);
+		}
 	return optimize(compact(graph), { revisits });
 }
 
@@ -1002,26 +1071,51 @@ interface CopiedPosition {
 export interface CopiedFamily {
 	readonly ir: FamilyIr;
 	readonly positions: ReadonlyArray<CopiedPosition>;
-	/** `separate`, with the records the copies make in place of the calls that did. */
-	readonly separate: SplitResults;
 }
 
-/** Puts each chosen body in the place of its call, whose operations are still unlinked. */
+/** The records that go into chosen copies or come out of them, as `takeApart` asks for them. */
+export function copiedRecords(
+	ir: FamilyIr,
+	copies: ReadonlyMap<number, Copy>,
+): { readonly copied: ReadonlyMap<number, RecordUse>; readonly passed: Set<number> } {
+	const copied = new Map<number, RecordUse>();
+	const passed = new Set<number>();
+	for (const [call, { body, guarded }] of copies) {
+		// The call that a miss makes needs the object.
+		if (body.records === undefined || guarded) continue;
+		copied.set(call, body.records);
+		if (body.records.returns !== undefined) passed.add(call);
+		const first = ir.b[call]! + (ir.op[call] === Op.CallMethod ? 1 : 0);
+		const end = ir.b[call]! + ir.c[call]!;
+		for (const [parameter, use] of body.records.parameters.entries()) {
+			if (first + parameter >= end) break;
+			const value = ir.operands[first + parameter]!;
+			const isRecord = ir.op[value] === Op.Object || ir.op[value] === Op.Phi;
+			if (use !== null && ir.literals.length > 0 && isRecord) passed.add(value);
+		}
+	}
+	return { copied, passed };
+}
+
+/**
+ * Puts each chosen body in the place of its call, whose operations are still unlinked, once
+ * `edit` has left out the records that the family does without.
+ */
 export function copyBodies(
 	ir: FamilyIr,
 	copies: ReadonlyMap<number, Copy>,
-	separate: SplitResults,
+	edit: RecordEdit | undefined,
 	revisits: OptionalRevisits,
 ): CopiedFamily {
 	const graph = toGraph(ir);
 	const positions: Array<CopiedPosition> = [];
-	const forward = new Map<number, number>();
-	// A value is forwarded to what its replacement stands for by then, so that a chain of
-	// copies that return each other's results isn't followed again for every reader.
-	const find = (value: number): number => forward.get(value) ?? value;
+	const forward = new Forwarding();
+	const { find } = forward;
+	const fields = edit?.(graph, forward);
 	/** The copies that differ in nothing, laid out once. */
 	const bodies = new Map<string, FamilyIr>();
-	const records = new Map(separate);
+	/** Per block with a copy: the one that has its end now. */
+	const ends = new Map<number, number>();
 	const operation = (op: number, position: number, a = 0, b = 0, c = 0) => {
 		graph.a.push(a);
 		graph.b.push(b);
@@ -1037,6 +1131,7 @@ export function copyBodies(
 		const source = graph.blocks[block]!;
 		if (!source.some((index) => copies.has(index))) continue;
 		let body: Array<number> = [];
+		let last = block;
 		graph.blocks[block] = body;
 		for (const call of source) {
 			const copy = copies.get(call);
@@ -1050,12 +1145,22 @@ export function copyBodies(
 			const missing = operation(Op.Undefined, position);
 			const passed = Array.from(ir.operands.subarray(start, start + ir.c[call]!));
 			const receiver = find(isMethod ? passed.shift()! : missing);
-			const key = JSON.stringify([copy.symbol, [...copy.constants]]);
-			const callee = bodies.get(key) ?? shortened(copy, revisits);
+			const { given, left } = fields?.get(call) ?? NO_FIELDS;
+			const key = JSON.stringify([
+				copy.symbol,
+				[...copy.constants],
+				Array.from(given, ([parameter, values]) => [parameter, ...values.keys()]),
+				left.map(({ parameter = -1, name }) => [parameter, name]),
+			]);
+			const callee = bodies.get(key) ?? specialized(copy, { given, left }, revisits);
 			bodies.set(key, callee);
+			const { params } = copy.body;
+			const received = [...given.values()].flatMap((values) => [...values.values()]);
+			const lacks = (parameter: number) =>
+				parameter >= passed.length && parameter < params;
 			if (
 				callee.op.some((op, at) =>
-					op === Op.This ? !isMethod : op === Op.Param && callee.a[at]! >= passed.length,
+					op === Op.This ? !isMethod : op === Op.Param && lacks(callee.a[at]!),
 				)
 			)
 				body.push(missing);
@@ -1070,49 +1175,55 @@ export function copyBodies(
 			}
 			const returned = placeBody(graph, callee, copy, position, body, {
 				receiver,
-				argument: (at) => find(passed[at] ?? missing),
+				argument: (at) =>
+					find(at < params ? (passed[at] ?? missing) : received[at - params]!),
 				newBlock,
 				operation,
 				forward,
 				positions,
 			});
-			const split = separate.get(call);
-			if (split !== undefined) {
-				records.delete(call);
-				for (const { value } of returned) records.set(value, split);
-			}
+			const results = [call, ...left.map(({ value }) => value)];
 			const [only] = returned;
 			if (miss === undefined && callee.blocks === 1 && only !== undefined) {
-				forward.set(call, find(only.value));
+				for (const [at, value] of results.entries()) forward.set(value, only.values[at]!);
 				continue;
 			}
 			// The call that a miss makes is another operation, so `call` can name the result.
-			const next = newBlock();
+			last = newBlock();
 			if (miss !== undefined) {
 				const loaded = operation(ir.op[call]!, position, ir.a[call], start, ir.c[call]);
 				graph.blocks[miss]!.push(loaded);
-				returned.push({ block: graph.blocks[miss]!, value: loaded });
+				returned.push({ block: graph.blocks[miss]!, values: [loaded] });
 			}
-			for (const { block: from, value } of returned)
-				from.push(operation(Op.Jump, position, next, graph.operands.push(value) - 1, 1));
-			const result = operation(Op.Phi, position);
-			forward.set(call, result);
-			body = graph.blocks[next]!;
-			body.push(result);
+			for (const { block: from, values } of returned) {
+				const first = graph.operands.length;
+				graph.operands.push(...values);
+				from.push(operation(Op.Jump, position, last, first, values.length));
+			}
+			body = graph.blocks[last]!;
+			for (const value of results) {
+				const result = operation(Op.Phi, position);
+				forward.set(value, result);
+				body.push(result);
+			}
 		}
+		if (last !== block) ends.set(block, last);
 	}
-	const placed = new Map<number, SplitResult>();
-	const copied = compact(graph, find, (index) => {
-		for (const [value, split] of records)
-			if (index[value]! >= 0) placed.set(index[value]!, split);
-	});
-	return { ir: copied, positions, separate: placed };
+	// The phis of fields name the block that each value comes from.
+	if (ends.size > 0)
+		for (const edges of graph.edges)
+			for (const [at, { from, slot }] of edges.entries())
+				edges[at] = { from: ends.get(from) ?? from, slot };
+	return { ir: compact(graph, find), positions };
 }
 
-/** Where a copy ends: the block, still without its last operation, and what it returns. */
+/**
+ * Where a copy ends: the block, still without its last operation, and what it returns,
+ * followed by the fields that it leaves.
+ */
 interface Returned {
 	readonly block: Array<number>;
-	readonly value: number;
+	readonly values: ReadonlyArray<number>;
 }
 
 /**
@@ -1130,7 +1241,7 @@ function placeBody(
 		readonly argument: (at: number) => number;
 		readonly newBlock: () => number;
 		readonly operation: (op: number, position: number) => number;
-		readonly forward: Map<number, number>;
+		readonly forward: Forwarding;
 		readonly positions: Array<CopiedPosition>;
 	},
 ): Array<Returned> {
@@ -1175,7 +1286,13 @@ function placeBody(
 					into.forward.set(value, into.receiver);
 					continue;
 				case Op.Return:
-					returned.push({ block: target, value: base + columns.a });
+					returned.push({
+						block: target,
+						values: [
+							columns.a,
+							...callee.operands.subarray(columns.b, columns.b + columns.c),
+						].map((returns) => base + returns),
+					});
 					continue;
 				case Op.Jump:
 					columns.a = blocks[columns.a]!;

@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from "vitest";
-import { OptionalRevisits } from "../../src/compiler/analysis.ts";
+import { observeAnalyses, OptionalRevisits } from "../../src/compiler/analysis.ts";
 import { bodyRejection, chooseCopies, observeCopies } from "../../src/compiler/copies.ts";
 import type { CopyDecision } from "../../src/compiler/copies.ts";
 import { familySymbol } from "../../src/compiler/graph.ts";
@@ -175,6 +175,123 @@ describe("a record a small function makes for its caller is never made", () => {
 export function use(a, b) { return place(a, b).column }`);
 		expect(operations(files, [Op.Object, Op.GetNamed, ...CALLS])).toEqual([]);
 	});
+});
+
+describe("a record that only copied bodies use is never made", () => {
+	const RECORDS = [Op.Object, Op.GetNamed, Op.SetNamed];
+	const width = "function width(p) { return p.end - p.start }\n";
+
+	test.each<readonly [string, string]>([
+		["read", `${width}export function use(a, b) { return width({ start: a, end: b }) }`],
+		[
+			"destructured",
+			`function width({ start, end }) { return end - start }
+export function use(a, b) { return width({ start: a, end: b }) }`,
+		],
+		[
+			"written on one path",
+			`function update(p, enabled, y) { if (enabled) p.x = y }
+export function use(x, enabled, y) { const p = { x }; update(p, enabled, y); return p.x }`,
+		],
+		[
+			"written in a loop of the caller",
+			`function bump(p) { p.n = p.n + 1 }
+export function use(a, go) { const p = { n: a | 0 }; while (go(p.n)) bump(p); return p.n }`,
+		],
+		[
+			"made by one body and read by the next",
+			`${width}function span(start, end) { return { start, end } }
+export function use(a, b) { return width(span(a, b)) }`,
+		],
+		[
+			"one of two",
+			`${width}export function use(flag, a, b) { return width(flag ? { start: a, end: b } : { start: b, end: a }) }`,
+		],
+		[
+			"read under two names",
+			`function apart(p, q) { return p.x - q.y }
+export function use(x, y) { const p = { x, y }; return apart(p, p) }`,
+		],
+		[
+			"with an array in a field that nothing reads",
+			`${width}export function use(a, b) { return width({ start: a, end: b, all: [a, b] }) }`,
+		],
+	])("%s", (_, source) => {
+		expect(operations(main(source), [...RECORDS, Op.Array, Op.Call])).toEqual([]);
+	});
+
+	test.each<readonly [string, string]>([
+		[
+			"that keep it",
+			`let last; function width(p) { last = p; return p.end }
+export function use(a, b) { return [width({ start: a, end: b }), last] }`,
+		],
+		[
+			"that hand it on",
+			`function tell(p, log) { log(p); return p.end }
+export function use(a, log) { return tell({ end: a }, log) }`,
+		],
+		[
+			"that return it",
+			`function set(p, x) { p.x = x; return p }
+export function use(x) { return set({ x: 0 }, x).x }`,
+		],
+		[
+			"that write it under one name and read it under another",
+			`function move(p, q) { p.x = 1; return q.x }
+export function use(x) { const p = { x }; return move(p, p) }`,
+		],
+		[
+			"that read a field its prototype may answer",
+			`${width}export function use(a) { return width({ end: a }) }`,
+		],
+		[
+			"that write a field a setter of its prototype may take",
+			`function update(p, enabled, y) { if (enabled) p.x = y }
+export function use(enabled, y) { const p = { z: 1 }; update(p, enabled, y); return p.x }`,
+		],
+	])("but by bodies %s", (_, source) => {
+		expect(operations(main(source), [Op.Object])).toEqual(["Object"]);
+	});
+
+	/** The operations of `use`, and what its analyses looked at on the way to them. */
+	function planned(source: string) {
+		let visits = 0;
+		observeAnalyses(({ questions }) => {
+			for (const question of Object.values(questions)) visits += question.visits;
+		});
+		try {
+			const { ir } = planUse(main(source));
+			return { operations: [...ir.op], visits };
+		} finally {
+			observeAnalyses(undefined);
+		}
+	}
+
+	test.each<readonly [string, source: string, scalar: string]>([
+		[
+			"copied",
+			`${width}export function use(start, end) { UNRELATED return width({ start, end }) }`,
+			"export function use(start, end) { UNRELATED return end - start }",
+		],
+		[
+			"handed on where nothing runs",
+			"export function use(start, end, log) { UNRELATED const p = { start }; p.start = end; if (false) log(p); return p.start }",
+			"export function use(start, end, log) { UNRELATED if (false) log(end); return end }",
+		],
+	])(
+		"a record that is %s costs the same work however long its function is",
+		(_, source, scalar) => {
+			const [short, long] = [32, 128].map((count) => {
+				const [record, fields] = [source, scalar].map((text) =>
+					planned(text.replace("UNRELATED", "start = (start + 13) | 0; ".repeat(count))),
+				);
+				expect(record!.operations).toEqual(fields!.operations);
+				return record!.visits - fields!.visits;
+			});
+			expect(long).toBe(short);
+		},
+	);
 });
 
 describe("a call stays a call, for one reason", () => {

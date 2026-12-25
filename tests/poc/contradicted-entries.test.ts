@@ -76,9 +76,9 @@ describe.skipIf(!buildsNative)("a build whose entries contradict their code", ()
 	 * Owner: J. The entry of `point` returns its fields to `length`, and `kept` keeps the
 	 * object. The entry of `span` has nothing to do with either.
 	 */
-	const splitting = (point: string) => `let last;
+	const SPLITTING = `let last;
 function scaled(n) { return n * 2 - 1; }
-function point(x, y) { ${point} }
+function point(x, y) { return { x: scaled(+x) + scaled(+y), y: scaled(+y) }; }
 function length(x, y) { const { x: a, y: b } = point(x, y); return x * y - a * b; }
 function area(n) { return length(+n, 5) | 0; }
 function kept(x, y) { const at = point(x, y); if (at) last = at; return at.x; }
@@ -88,33 +88,20 @@ const n = process.argv.length;
 console.log(length(+n, 2), area(n), kept(n, 3), last.x, last.y, width(n, 7), scaled(+n));
 `;
 
-	test.each<readonly [name: string, point: string, neighbour: string]>([
-		[
-			"a call returns",
-			"return { x: scaled(+x) + scaled(+y), y: scaled(+y) };",
-			"scaled:numbers",
-		],
-		["a copied body makes", "return { x: +x, y };", "length:numbers"],
-	])(
-		"does without an entry for the fields of a record that %s and that stays whole",
-		(_, point, neighbour) => {
-			const target = sourceProject({ "main.js": splitting(point) });
-			const nameOf = (id: string) => id.slice(id.lastIndexOf("#") + 1);
-			const chosen = entriesOf(cleanCopy(target)).linked.map(nameOf);
-			expect(chosen).toEqual(
-				expect.arrayContaining(["point:fields", neighbour, "span:fields"]),
-			);
-			const { linked, contradicted } = entriesOf(target, [
-				"--fault",
-				"contradict-fields",
-			]);
-			expect(contradicted).toHaveLength(1);
-			const left = linked.map(nameOf);
-			expect(left).toContain("span:fields");
-			expect(left).not.toContain("point:fields");
-			expect(left).not.toContain(neighbour);
-		},
-	);
+	test("does without an entry for the fields of a record that a caller keeps", () => {
+		const target = sourceProject({ "main.js": SPLITTING });
+		const nameOf = (id: string) => id.slice(id.lastIndexOf("#") + 1);
+		const chosen = entriesOf(cleanCopy(target)).linked.map(nameOf);
+		expect(chosen).toEqual(
+			expect.arrayContaining(["point:fields", "scaled:numbers", "span:fields"]),
+		);
+		const { linked, contradicted } = entriesOf(target, ["--fault", "contradict-fields"]);
+		expect(contradicted).toHaveLength(1);
+		const left = linked.map(nameOf);
+		expect(left).toContain("span:fields");
+		expect(left).not.toContain("point:fields");
+		expect(left).not.toContain("scaled:numbers");
+	});
 
 	test("leaves nothing that the next build would keep", () => {
 		const target = sourceProject(program(1));
