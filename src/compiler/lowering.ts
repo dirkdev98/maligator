@@ -205,8 +205,8 @@ import { PRIMITIVE, Type } from "./value-types.ts";
  * A `MathCall` is typed Number, and a guarded call what its callee is known to return.
  * When `Math` was modified and the call it then makes returns something else, or the
  * guard fails, the code exits to a generic version of the same family,
- * emitted after it in the same function: every value lives boxed in its slot there,
- * so the exit stores the live values and continues at the next operation.
+ * emitted after it in the same function: every value is boxed there, so the exit boxes
+ * the live values, moves them to their places and continues at the next operation.
  */
 
 interface CodegenInputs {

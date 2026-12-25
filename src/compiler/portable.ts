@@ -65,10 +65,10 @@ import type { AnalyzedModule } from "./source.ts";
  * `MalPocLaunch.source_root`.
  *
  * `slot` is the word of the frame that holds an operation's value, below `slots`, or -1
- * when it gives none. Values that are never live together share a word, so a frame's size
- * follows from how many values are live at once and not from the size of the body. Each
- * different constant keeps a word, which the frame starts with. The words a root row
- * names above the slots are the inputs of `PortableRoot`.
+ * when it gives none. Values that are never live together share a word, and each different
+ * constant keeps one, which the frame starts with. So a frame grows with the values live at
+ * once and the constants, and not with the operations. A root row names slots, and above
+ * them the inputs of `PortableRoot` and the elements of destructurings and resumptions.
  *
  * Callees and closures are symbols, which the runner resolves against the image's
  * families when it loads it, so a record stays valid wherever an edit moves the

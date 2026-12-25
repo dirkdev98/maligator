@@ -89,7 +89,7 @@ typedef struct Operation {
     bool steps;
     /* A comparison: whether the next step branches on its result. */
     bool branches;
-    /* Jump: whether its arguments can move in order, since none reads a parameter an earlier one set. */
+    /* Jump: whether its arguments can move in order, since none reads a slot an earlier one set. */
     bool sequential;
     /* GetElement: whether its key is a string the registration keeps. */
     bool registered_key;
@@ -316,10 +316,15 @@ static bool in_range(int32_t value, uint32_t count) {
     return value >= 0 && (uint32_t) value < count;
 }
 
-static bool list_in_range(const Family *family, int32_t start, int32_t count, uint32_t operands) {
+/* Whether an operand names an operation that gives a value, and so has a slot. */
+static bool is_value(const Family *family, int32_t value) {
+    return in_range(value, family->length) && in_range(family->operations[value].slot, family->slots);
+}
+
+static bool is_value_list(const Family *family, int32_t start, int32_t count, uint32_t operands) {
     if (start < 0 || count < 0 || (uint64_t) start + (uint64_t) count > operands) return false;
     for (int32_t entry = start; entry < start + count; entry++) {
-        if (!in_range(family->operands[entry], family->length)) return false;
+        if (!is_value(family, family->operands[entry])) return false;
     }
     return true;
 }
@@ -353,13 +358,12 @@ static const char *prepare_operation(
     int32_t a = operation->a;
     int32_t b = operation->b;
     int32_t c = operation->c;
-    uint32_t length = family->length;
     if (operation->op >= sizeof operand_shapes) return "an operation is unknown to this runner";
     const uint8_t shape = operand_shapes[operation->op];
-    if (((shape & MAL_OPERAND_A) && !in_range(a, length)) || ((shape & MAL_OPERAND_B) && !in_range(b, length)) ||
-        ((shape & MAL_OPERAND_C) && !in_range(c, length)))
-        return "an operand is out of range";
-    if ((shape & MAL_OPERAND_LIST) && !list_in_range(family, b, c, operands)) return "an operand list is out of range";
+    if (((shape & MAL_OPERAND_A) && !is_value(family, a)) || ((shape & MAL_OPERAND_B) && !is_value(family, b)) ||
+        ((shape & MAL_OPERAND_C) && !is_value(family, c)))
+        return "an operand names no value";
+    if ((shape & MAL_OPERAND_LIST) && !is_value_list(family, b, c, operands)) return "an operand list names no values";
     switch (operation->op) {
     case MAL_OP_PARAM:
         return a >= 0 ? nullptr : "a parameter index is negative";
@@ -755,7 +759,7 @@ static const char *read_family(
     if (family->length == 0 || family->length > INT32_MAX || operands > INT32_MAX ||
         family->blocks == 0 || family->blocks > family->length || family->slots > family->length ||
         family->capture_slots > INT32_MAX || parameters > INT32_MAX)
-        return "a family has no operations or blocks";
+        return "a family's counts are out of range";
     family->operand_count = operands;
     const uint8_t *ops = read_bytes(&reader, family->length);
     const uint8_t *fields[5];
@@ -1623,6 +1627,7 @@ static __attribute__((noinline)) MalValue execute(
         case MAL_OP_JUMP: {
             const int32_t *parameters = &family->operands[operation->parameters];
             const int32_t *arguments = &family->operands[b];
+            // In order, since a parameter that nothing reads may share the slot of a later one.
             if (operation->sequential) {
                 for (int32_t entry = 0; entry < c; entry++) values[parameters[entry]] = values[arguments[entry]];
             } else {
