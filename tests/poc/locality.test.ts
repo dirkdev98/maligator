@@ -3,12 +3,15 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { editLeaf, leafConstants, moduleFile } from "../../bench/poc/scaling/graph.ts";
+import { storedHead } from "../../bench/poc/scaling/harness.ts";
 import type { TraceDocument } from "../../bench/poc/scaling/harness.ts";
 import {
 	build,
 	buildsNative,
+	cleanCopy,
 	expectControlBytes,
 	matchesNode,
+	outputs,
 	preparedPack,
 	project,
 	removeProjects,
@@ -337,6 +340,97 @@ describe.skipIf(!buildsNative)("R10 edit work as the module graph grows", () => 
 				expect(cold).toEqual([...cold].sort((left, right) => left - right));
 				expect(new Set(cold).size).toBe(cold.length);
 			}
+		},
+		180_000,
+	);
+
+	test.each(["restart", "watch"] as const)(
+		"a private edit visits only affected graph entries and installer summaries at 100 and 1,000 modules (%s)",
+		async (mode) => {
+			for (const modules of [100, 1_000]) {
+				const target = wideProgram(1, modules);
+				rewrite(target, EDITED, (text) =>
+					text.replace("valueOf() + 1;", "valueOf() + new Map().size + 1;"),
+				);
+				await withRebuilds(
+					mode,
+					target,
+					pack,
+					async (rebuildAfter) => {
+						const file = path.join(target.graph.root, EDITED);
+						const edit = readFileSync(file, "utf8").replace(
+							"valueOf() + new Map().size + 1;",
+							"valueOf() + 9;",
+						);
+						const { counters } = await rebuildAfter(() =>
+							save(target, { [EDITED]: edit }),
+						);
+						expect(counters).toMatchObject({
+							changedModuleVisits: 1,
+							graphChangeVisits: 2,
+							installerSummaryVisits: 1,
+						});
+						expect(checksum(target.output)).toBe(nodeChecksum(target));
+						const clean = cleanCopy(target);
+						traced(clean, pack, ["--workers", "0", "--trace-brief"]);
+						expect(readFileSync(target.output).equals(readFileSync(clean.output))).toBe(
+							true,
+						);
+						expect(storedHead(target.store).head).toEqual(storedHead(clean.store).head);
+					},
+					["--placement", "production", "--workers", "0", "--trace-brief"],
+				);
+			}
+		},
+		180_000,
+	);
+
+	test.each(["restart", "watch"] as const)(
+		"a failed dynamic import forgets its old reads and can be repaired from either file (%s)",
+		async (mode) => {
+			const provider =
+				"export function value(x) { return x }\nexport function other() { return 1 }\n";
+			const compute = "export function g(x) { return value(x) + 1 }";
+			const good = `import { value, other } from "./provider.mjs";
+${compute}
+console.log("late", g(1), typeof other);
+`;
+			const broken = `import { value, missing } from "./provider.mjs";
+${compute}
+console.log("late", g(1), missing);
+`;
+			const target = program({
+				"main.js": `import { other } from "./provider.mjs";
+console.log(typeof other);
+try { await import("./late.mjs"); } catch (error) { console.log(error.name); }
+`,
+				"provider.mjs": provider,
+				"late.mjs": good,
+			});
+			await withRebuilds(
+				mode,
+				target,
+				pack,
+				async (rebuildAfter) => {
+					await rebuildAfter(() => save(target, { "late.mjs": broken }));
+					expect(outputs(target).product).toBe("function\nSyntaxError\n");
+					const revised = provider.replace("return x", "return x + 3");
+					const { counters } = await rebuildAfter(() =>
+						save(target, { "provider.mjs": revised }),
+					);
+					expect(outputs(target).product).toBe("function\nSyntaxError\n");
+					expectControlBytes(target, pack);
+					expect(counters.modulesReopened).toBe(0);
+					await rebuildAfter(() => save(target, { "late.mjs": good }));
+					expect(outputs(target).product).toBe("function\nlate 5 function\n");
+					await rebuildAfter(() => save(target, { "late.mjs": broken }));
+					await rebuildAfter(() =>
+						save(target, { "provider.mjs": `${revised}export const missing = 7;\n` }),
+					);
+					expect(outputs(target).product).toBe("function\nlate 5 7\n");
+				},
+				["--placement", "production", "--workers", "0", "--trace-brief"],
+			);
 		},
 		180_000,
 	);

@@ -153,6 +153,8 @@ import { compilerCheckout, compilerIdentity, hashCompilerSources } from "./ident
 import { PatchDeclined, PublishedImage } from "./image/image.ts";
 import type { FamilyChange, PreparedPatch } from "./image/image.ts";
 import {
+	countedInstallerUses,
+	countInstallerUses,
 	EVAL_CODE_USE,
 	GLOBAL_OBJECT_USE,
 	INSTALLERS,
@@ -167,6 +169,7 @@ import type {
 	GlobalUse,
 	InstallerCause,
 	InstallerUse,
+	InstallerUseCounts,
 } from "./image/installers.ts";
 import { Observer, readInputState, unchangedInput } from "./inputs.ts";
 import type { InputState, Observation, ObservedSource, RecordedInput } from "./inputs.ts";
@@ -495,6 +498,8 @@ interface ProgramTraits {
 
 /** The parts of a head whose size doesn't follow the program's. */
 interface HeadFields {
+	readonly installerUses: InstallerUseCounts;
+	readonly installers: ReadonlyArray<string>;
 	readonly assetDigest?: string;
 	/** The Intl services the program links and what `IntlData` they came with. */
 	readonly intl?: { readonly services: ReadonlyArray<string>; readonly digest: string };
@@ -541,7 +546,7 @@ interface HeadGraph {
 	readonly index: HeadIndex;
 }
 
-const HEAD_SCHEMA = 16;
+const HEAD_SCHEMA = 17;
 
 /**
  * The graph of a head as a build that discovered it stored it, in a blob named by its
@@ -604,6 +609,10 @@ const CHANGES_SHARE = 1 / 4;
  * reached its modules in.
  */
 interface HeadIndex {
+	/** Positions of every module backed by the same observed file. */
+	readonly sources: Readonly<Record<string, ReadonlyArray<number>>>;
+	/** Real paths of package manifests, including targets of linked package.json files. */
+	readonly linkedManifests: Readonly<Record<string, true>>;
 	/** Position in `modules`, by module id. */
 	readonly positions: Readonly<Record<string, number>>;
 	/** Positions of the modules that asked something of a module, by its id. */
@@ -803,7 +812,7 @@ export class BuildSession {
 		const watched = this.#committedPaths();
 		return (
 			watched !== undefined &&
-			(watched.observations.has(file) || watched.resolutions.has(file))
+			(watched.observationPositions.has(file) || watched.resolutions.has(file))
 		);
 	}
 
@@ -815,7 +824,9 @@ export class BuildSession {
 	 */
 	holdsCommitted(file: string): boolean {
 		const watched = this.#committedPaths();
-		const committed = watched?.observations.get(file);
+		const position = watched?.observationPositions.get(file);
+		const committed =
+			position === undefined ? undefined : this.stored!.head.observations[position];
 		const resolutions = watched?.resolutions.get(file);
 		if (committed === undefined && resolutions === undefined) return false;
 		const paths = new RealPaths();
@@ -851,7 +862,11 @@ export class BuildSession {
 	#committedPaths(): CommittedPaths | undefined {
 		const head = this.stored?.head;
 		if (head === undefined) return undefined;
-		if (this.#watched?.head !== head) this.#watched = committedPaths(head);
+		if (
+			this.#watched?.index !== head.index.sources ||
+			this.#watched.resolved !== head.resolutions
+		)
+			this.#watched = committedPaths(head);
 		return this.#watched;
 	}
 
@@ -1548,6 +1563,7 @@ interface Node {
 	families: Array<{ readonly state: FamilyState; readonly fresh: boolean }> | undefined;
 	bucket: Bucket | undefined;
 	record: ModuleRecord | undefined;
+	installerUse?: InstallerUse;
 	recordLoaded: boolean;
 	/** The record of the revision the previous head linked, when the source changed since. */
 	priorRecord: ModuleRecord | undefined;
@@ -1624,6 +1640,11 @@ interface RunContext {
 class BuildRun {
 	readonly #c: RunContext;
 	readonly #observer: Observer;
+	readonly #changedObservations: Array<readonly [number, Observation]> = [];
+	#resolvedInputRevision = 0;
+	#installerInputs: Array<InstallerUse> | undefined;
+	#installerCounts: Record<string, number> | undefined;
+	#selectedInstallers: ReadonlyArray<string> | undefined;
 	readonly #nodes = new Map<string, Node>();
 	readonly #waiters = new Map<string, Set<Node>>();
 	readonly #work = new Set<Promise<void>>();
@@ -1773,24 +1794,31 @@ class BuildRun {
 				).length > 0
 			)
 				return await this.#rediscover();
-			const changed = trace.stage("validate-inputs", () =>
-				previous.observations
-					.filter(({ path, digest }) => this.#observer.digest(path) !== digest)
-					.map((entry) => entry.path),
-			);
+			const changed: Array<string> = [];
+			trace.stage("validate-inputs", () => {
+				previous.observations.forEach(({ path: file, digest }, position) => {
+					const current = this.#observer.digest(file);
+					if (current === digest) return;
+					changed.push(file);
+					this.#changedObservations.push([position, { path: file, digest: current }]);
+				});
+			});
 			trace.count("changedFiles", changed.length);
 			const resolveAgain = () =>
-				trace.stage("validate-resolutions", () =>
-					previous.resolutions
-						.filter(
-							(entry) =>
-								!sameResolution(
-									entry,
-									this.#observer.resolve(entry.path, entry.members !== undefined),
-								),
+				trace.stage("validate-resolutions", () => {
+					const moved: Array<string> = [];
+					for (const entry of previous.resolutions) {
+						if (
+							!sameResolution(
+								entry,
+								this.#observer.resolve(entry.path, entry.members !== undefined),
+							)
 						)
-						.map((entry) => entry.path),
-				);
+							moved.push(entry.path);
+					}
+					this.#resolvedInputRevision = this.#observer.resolutionRevision;
+					return moved;
+				});
 			// A production build relinks a development product, so its output stays the
 			// one a clean link produces.
 			const verified =
@@ -1836,20 +1864,22 @@ class BuildRun {
 				trace.mark("published");
 				return this.#finish("unchanged", verified.product);
 			}
-			// One file can be several modules, such as a module, a script and data.
-			const dirty = previous.modules.filter((module) => changed.includes(module.path));
-			const sources = new Set(dirty.map((module) => module.path));
-			const manifest = (file: string) => path.basename(file) === "package.json";
-			const linkedManifests = new Set(
-				previous.resolutions
-					.filter((entry) => manifest(entry.path))
-					.map((entry) => entry.real),
-			);
 			// A manifest decides more than the module that imports it as data.
 			const others = changed.filter(
-				(file) => !sources.has(file) || manifest(file) || linkedManifests.has(file),
+				(file) =>
+					own(previous.index.sources, file) === undefined ||
+					path.basename(file) === "package.json" ||
+					own(previous.index.linkedManifests, file) !== undefined,
 			);
-			if (others.length === 0) return await this.#incremental(previous, dirty);
+			if (others.length === 0) {
+				const positions = changed.flatMap((file) => previous.index.sources[file]!);
+				positions.sort((left, right) => left - right);
+				trace.count("changedModuleVisits", positions.length);
+				return await this.#incremental(
+					previous,
+					positions.map((position) => previous.modules[position]!),
+				);
+			}
 			trace.details.rediscoverBecause = others;
 		}
 		return await this.#rediscover();
@@ -3089,6 +3119,7 @@ class BuildRun {
 			if (node.role !== "dependency") reached.add(id);
 			this.#importErrors.set(id, importRejection(failed.get(cause)![0]!));
 			node.outline = emptyOutline(node);
+			node.reads = new Map();
 			node.imports = node.imports!.filter(
 				({ module, resolveOnly }) =>
 					resolveOnly || (module !== undefined && this.#nodes.has(module)),
@@ -3906,6 +3937,7 @@ class BuildRun {
 	}
 
 	async #prepareAssets(): Promise<void> {
+		if (this.#headGraph && this.#base!.assetDigest === undefined) return;
 		const declarations = this.#assetDeclarations(this.#order!, this.#rootDirectory);
 		if (declarations.length === 0) return;
 		const { options, session } = this.#c;
@@ -3959,6 +3991,7 @@ class BuildRun {
 	 */
 	#verifyBuckets(): Array<Node> {
 		const { trace } = this.#c;
+		this.#archiveIdentities.clear();
 		const lost = trace.stage("buckets", () => this.#assembleBuckets());
 		const base = this.#base;
 		if (base === undefined) return lost;
@@ -4129,7 +4162,7 @@ class BuildRun {
 			trace.count("linkInputs");
 			trace.count("linkInputBytes", statSync(input).size);
 		}
-		if (options.explainLinking) this.#explainInstallers(installerUses);
+		if (options.explainLinking) this.#explainInstallers();
 		const development = native.placement === "development";
 		const reserve = development ? this.#reserveBytes() : undefined;
 		trace.details.publication = {
@@ -4284,13 +4317,8 @@ class BuildRun {
 		if (changed.length > 0 && !development)
 			return link(`the code of ${changed[0]!.id} changed`);
 		// Code that a constant removes is in no archive, but its globals select installers.
-		if (
-			!this.#keepsInstallerUses(head) &&
-			!sameList(
-				this.#installers(this.#installerUses()),
-				this.#installers([...head.modules, ...(head.reach?.uses ?? [])]),
-			)
-		)
+		const installers = this.#installers(this.#installerUses());
+		if (!sameList(installers, head.installers))
 			return link("the installers the program selects changed");
 		// The same installers use the same locale data as long as the pack and policy have it.
 		if (this.#intlData(head.intl?.services ?? [])?.digest !== head.intl?.digest)
@@ -4443,29 +4471,56 @@ class BuildRun {
 		return module.prior!.symbols;
 	}
 
+	#installerUse(module: Linked): InstallerUse {
+		if (!isNode(module)) return module;
+		return (module.installerUse ??= {
+			id: module.id,
+			globals: this.#globals(module),
+			languageMembers: this.#languageMembers(module),
+		});
+	}
+
 	/** What the product's modules, as this build left them, select installers by. */
 	#installerUses(): Array<InstallerUse> {
-		return [
-			...Array.from(this.#modules(), (module) => ({
-				id: module.id,
-				globals: this.#globals(module),
-				languageMembers: this.#languageMembers(module),
-			})),
-			...(this.#objectReach()?.uses ?? []),
-		];
+		if (this.#installerInputs !== undefined) return this.#installerInputs;
+		const { trace } = this.#c;
+		const prior = this.#headGraph ? this.#base : undefined;
+		const counts = { ...prior?.installerUses };
+		const uses: Array<InstallerUse> = [];
+		for (const module of prior === undefined ? this.#modules() : this.#touched()) {
+			trace.count("installerSummaryVisits");
+			const use = this.#installerUse(module);
+			if (prior !== undefined)
+				countInstallerUses(counts, this.#baseModule(module.id)!, -1);
+			countInstallerUses(counts, use, 1);
+			uses.push(use);
+		}
+		// Edited uses come first so a newly required missing row still names its module.
+		if (prior !== undefined) uses.push(countedInstallerUses(counts));
+		uses.push(...(this.#objectReach()?.uses ?? []));
+		this.#installerCounts = Object.fromEntries(
+			Object.keys(counts)
+				.sort()
+				.map((key) => [key, counts[key]!]),
+		);
+		this.#installerInputs = uses;
+		return uses;
 	}
 
 	/** Puts in the trace which use made the program link each installer. */
-	#explainInstallers(modules: ReadonlyArray<InstallerUse>): void {
+	#explainInstallers(): void {
 		const reached = this.#reachObjects();
 		const passed = new Map(
 			(reached === undefined ? [] : reachedUses(reached)).map(({ use, by }) => [use, by]),
 		);
-		const byUse = [...passed].map(([use, by]) => ({ use, by, key: JSON.stringify(use) }));
 		const causes: Record<string, string> = {};
 		const everything = new Set<string>();
-		this.#installers(modules, (installer, { use, global, member }) => {
-			const by = byUse.find(({ key }) => key === JSON.stringify(use))?.by;
+		const uses = [
+			...Array.from(this.#modules(), (module) => this.#installerUse(module)),
+			...passed.keys(),
+		];
+		this.#installers(uses, (installer, { use, global, member }) => {
+			const by = passed.get(use);
 			const cause =
 				by === undefined
 					? this.#ownUse(use.id, global, member)
@@ -4499,20 +4554,6 @@ class BuildRun {
 				return useText(outline, module, family.name, found.at, global ?? member!);
 		}
 		return module;
-	}
-
-	/** Whether this build left what the previous product selected its installers by as it was. */
-	#keepsInstallerUses(head: ProductHead): boolean {
-		if (!this.#headGraph) return false;
-		if (JSON.stringify(this.#objectReach()) !== JSON.stringify(head.reach)) return false;
-		return this.#touched().every((node) => {
-			this.#c.trace.count("installerVisits");
-			const linked = headEntry(head, node.id)!;
-			return (
-				JSON.stringify([this.#globals(node), this.#languageMembers(node)]) ===
-				JSON.stringify([linked.globals, linked.languageMembers])
-			);
-		});
 	}
 
 	/** What the program reads of the global object and `Intl` where they left their declarations. */
@@ -4597,18 +4638,23 @@ class BuildRun {
 		modules: ReadonlyArray<InstallerUse>,
 		cause?: InstallerCause,
 	): ReadonlyArray<string> {
+		const primary = cause === undefined && modules === this.#installerInputs;
+		if (primary && this.#selectedInstallers !== undefined)
+			return this.#selectedInstallers;
 		const { product, options } = this.#c;
 		// A C entry object can call any runtime API, and eval code can name any global,
 		// so like a program that reads the global object they reach every installer
 		// the pack provides.
 		const reached = [
 			...modules,
-			...modules.flatMap(({ id }) => {
-				const installers = options.ffi?.modules.get(id)?.installers;
-				return installers === undefined
-					? []
-					: [{ id, globals: [], languageMembers: [], installers }];
-			}),
+			...(options.ffi === undefined
+				? []
+				: Array.from(options.ffi.modules).flatMap(([id, { installers }]) =>
+						installers !== undefined &&
+						(this.#nodes.has(id) || this.#baseModule(id) !== undefined)
+							? [{ id, globals: [], languageMembers: [], installers }]
+							: [],
+					)),
 			...(options.fixtureEntry === undefined
 				? []
 				: [
@@ -4627,7 +4673,9 @@ class BuildRun {
 			options.engine,
 			cause,
 		);
-		return programInstallers(selected, product);
+		const installers = programInstallers(selected, product);
+		if (primary) this.#selectedInstallers = installers;
+		return installers;
 	}
 
 	#globals(module: Linked): ReadonlyArray<GlobalUse> {
@@ -4917,42 +4965,53 @@ class BuildRun {
 	#persistHead(product: CommittedProduct): void {
 		const { options, productKey, store, trace } = this.#c;
 		if (options.persistence === "off") return;
-		const entries = new Map<string, HeadModule>();
-		for (const node of this.#nodes.values()) entries.set(node.id, this.#headEntry(node));
-		const modules = this.#order!.map((module) => {
-			const entry = entries.get(module.id);
-			if (entry) return entry;
-			if (isNode(module)) throw new Error(`${module.id} has no head entry`);
-			return module;
-		});
+		const base = this.#headGraph ? this.#base : undefined;
+		const sameInputs =
+			base !== undefined &&
+			this.#observer.observationCount === base.observations.length &&
+			this.#observer.resolutionRevision === this.#resolvedInputRevision;
+		const resolutions = sameInputs ? base.resolutions : this.#observer.resolutions();
+		let modules: ReadonlyArray<HeadModule> | undefined;
+		let moduleChanges: Replacements<HeadModule> = [];
 		let index: HeadIndex;
 		let edited: EditedLists | undefined;
-		if (this.#headGraph) {
-			const base = this.#base!;
+		if (base !== undefined) {
+			moduleChanges = this.#touched().map((node) => [
+				base.index.positions[node.id]!,
+				this.#headEntry(node),
+			]);
 			({ index, edited } = updatedIndex(
 				base.index,
-				[...entries.values()].map((after) => ({
-					before: headEntry(base, after.id)!,
+				moduleChanges.map(([position, after]) => ({
+					before: base.modules[position]!,
 					after,
 				})),
 				trace,
 			));
+			if (!sameInputs)
+				index = { ...index, linkedManifests: linkedManifestPaths(resolutions) };
 		} else {
+			modules = this.#order!.map((module) => {
+				if (!isNode(module)) throw new Error(`${module.id} has no build node`);
+				return this.#headEntry(module);
+			});
 			trace.count("indexRebuilds");
-			index = graphIndex(modules, this.#program?.evaluation, trace);
+			index = graphIndex(modules, resolutions, this.#program?.evaluation, trace);
 		}
 		const reach = this.#objectReach();
 		// Roles follow from the graph.
 		const workers = this.#headGraph
 			? this.#base!.workers
-			: modules.filter(({ role }) => startsThread(role)).map(({ id }) => id);
+			: modules!.filter(({ role }) => startsThread(role)).map(({ id }) => id);
 		const fields: HeadFields = {
+			installerUses: this.#installerCounts!,
+			installers: this.#selectedInstallers!,
 			...(this.#assetDigest === undefined ? {} : { assetDigest: this.#assetDigest }),
 			...(this.#intl === undefined
 				? {}
 				: { intl: { services: this.#intl.services, digest: this.#intl.data.digest } }),
 			// An edit that changes one of these discovers the graph again; see `graphChange`.
-			traits: this.#headGraph ? this.#base!.traits : programTraits(modules),
+			traits: base?.traits ?? programTraits(modules!),
 			root: this.#rootDirectory,
 			entry: this.#c.entry,
 			product: {
@@ -4962,15 +5021,35 @@ class BuildRun {
 			},
 			...(reach === undefined ? {} : { reach }),
 		};
+		const observer = this.#observer;
+		const changedObservations = this.#changedObservations;
 		const content: HeadGraph = {
 			...(workers === undefined || workers.length === 0 ? {} : { workers }),
-			...(this.#cyclic.size > 0 ? { cyclicModules: [...this.#cyclic] } : {}),
-			observations: this.#observer.observations(),
-			resolutions: this.#observer.resolutions(),
-			modules,
+			...(this.#cyclic.size > 0
+				? { cyclicModules: base?.cyclicModules ?? [...this.#cyclic] }
+				: {}),
+			get observations() {
+				return sameInputs
+					? withReplacements(base.observations, changedObservations)
+					: observer.observations();
+			},
+			resolutions,
+			get modules() {
+				return (modules ??= withReplacements(base!.modules, moduleChanges));
+			},
 			index,
 		};
-		const graph = this.#changedGraph(content, edited) ?? this.#writeGraph(content);
+		const graph =
+			this.#changedGraph(
+				content,
+				sameInputs && edited !== undefined
+					? {
+							modules: moduleChanges,
+							observations: changedObservations,
+							lists: edited,
+						}
+					: undefined,
+			) ?? this.#writeGraph(content);
 		const record: ProductRecord = {
 			schema: HEAD_SCHEMA,
 			graph: graph.digest,
@@ -4980,7 +5059,7 @@ class BuildRun {
 		const written = store.counters.recordBytesWritten;
 		this.#writeRecords([{ kind: "product", key: productKey, value: record }]);
 		trace.count("headBytesWritten", store.counters.recordBytesWritten - written);
-		this.#head = { head: { ...fields, ...content }, graph };
+		this.#head = { head: composedHead(record, graph.base)!, graph };
 	}
 
 	/**
@@ -4990,11 +5069,14 @@ class BuildRun {
 	 */
 	#changedGraph(
 		graph: HeadGraph,
-		edited: EditedLists | undefined,
+		edited: GraphEdits | undefined,
 	): StoredGraph | undefined {
 		const previous = this.#c.previous?.graph;
 		if (previous === undefined) return undefined;
-		const changes = graphChanges(previous, graph, edited);
+		const changes =
+			edited === undefined
+				? graphChanges(previous, graph, this.#c.trace)
+				: editedGraphChanges(previous, graph.index, edited, this.#c.trace);
 		if (
 			changes === undefined ||
 			Buffer.byteLength(JSON.stringify(changes)) > previous.size * CHANGES_SHARE
@@ -5039,6 +5121,7 @@ class BuildRun {
 		if (outline === undefined) return { ...node.prior!, constants };
 		const aliases = this.#aliasesOf(node.id);
 		const objects = objectTraits(outline);
+		const { globals, languageMembers } = this.#installerUse(node);
 		return {
 			id: node.id,
 			path: node.path,
@@ -5053,8 +5136,8 @@ class BuildRun {
 			imports: this.#importUses(node),
 			exports: node.exports!,
 			reads: node.reads ? sortedReads(node.reads) : (node.prior?.reads ?? {}),
-			globals: this.#globals(node),
-			languageMembers: this.#languageMembers(node),
+			globals,
+			languageMembers,
 			...(objects === undefined ? {} : { objects }),
 			constants,
 			symbols: this.#symbols(node),
@@ -5083,12 +5166,7 @@ class BuildRun {
 	#published(product: PublishedProduct): void {
 		const head = this.#head;
 		if (head === undefined) return;
-		const archives: Record<string, FileIdentity> = {};
-		for (const module of this.#modules()) {
-			const identity = this.#archiveIdentities.get(module.bucket!.archive);
-			if (identity) archives[module.bucket!.archive] = identity;
-		}
-		this.#recordIdentities(head, product, archives);
+		this.#recordIdentities(head, product, Object.fromEntries(this.#archiveIdentities));
 	}
 
 	/**
@@ -5518,8 +5596,9 @@ function solveRequirement(head: ProductHead, id: string): string | undefined {
  * walk again.
  */
 interface CommittedPaths {
-	readonly head: ProductHead;
-	readonly observations: ReadonlyMap<string, Observation>;
+	readonly index: HeadIndex["sources"];
+	readonly resolved: ReadonlyArray<Resolution>;
+	readonly observationPositions: ReadonlyMap<string, number>;
 	readonly resolutions: ReadonlyMap<string, ReadonlyArray<Resolution>>;
 }
 
@@ -5536,8 +5615,11 @@ function committedPaths(head: ProductHead): CommittedPaths {
 		if (resolution.missing !== undefined) add(resolution.missing, resolution);
 	}
 	return {
-		head,
-		observations: new Map(head.observations.map((entry) => [entry.path, entry])),
+		index: head.index.sources,
+		resolved: head.resolutions,
+		observationPositions: new Map(
+			head.observations.map((entry, position) => [entry.path, position]),
+		),
 		resolutions,
 	};
 }
@@ -5666,6 +5748,16 @@ class RecordMap<V> implements ReadonlyMap<string, V> {
 	}
 }
 
+function linkedManifestPaths(
+	resolutions: ReadonlyArray<Resolution>,
+): HeadIndex["linkedManifests"] {
+	const manifests: Record<string, true> = {};
+	for (const { path: file, real } of resolutions)
+		if (real !== null && real !== file && file.endsWith(`${path.sep}package.json`))
+			manifests[real] = true;
+	return manifests;
+}
+
 /**
  * Indexes the modules of a graph, given in link order. Keys are module ids, which end
  * in a module extension, and bindings, which hold a `#`, so none names an inherited
@@ -5673,15 +5765,18 @@ class RecordMap<V> implements ReadonlyMap<string, V> {
  */
 function graphIndex(
 	modules: ReadonlyArray<HeadModule>,
+	resolutions: ReadonlyArray<Resolution>,
 	order: ReadonlyMap<string, number> | undefined,
 	trace: Trace,
 ): HeadIndex {
 	const positions: Record<string, number> = {};
+	const sources: Record<string, Array<number>> = {};
 	const readers: Record<string, Array<number>> = {};
 	const constantReaders: Record<string, Array<string>> = {};
 	const reexporters: Record<string, Array<number>> = {};
 	modules.forEach((module, position) => {
 		positions[module.id] = position;
+		(sources[module.path] ??= []).push(position);
 		for (const id of Object.keys(module.reads)) (readers[id] ??= []).push(position);
 		for (const id of module.reexports ?? []) (reexporters[id] ??= []).push(position);
 		for (const [dependency, reader] of constantEdges(module))
@@ -5712,6 +5807,8 @@ function graphIndex(
 	for (const [id, at] of order ?? []) evaluation[at] = positions[id]!;
 	return {
 		positions,
+		sources,
+		linkedManifests: linkedManifestPaths(resolutions),
 		readers,
 		constantReaders,
 		dynamicOnly,
@@ -5772,32 +5869,36 @@ function withEditedLists(
 }
 
 /**
- * What `graph` changes in the base of the previous head. An edit on that head's graph
- * names the lists it `edited`; a graph that was discovered again can differ in any list,
- * and in what no change can express. Undefined when it does, when it rests on other
- * paths than the base, or when one of them leads elsewhere.
+ * What a rediscovered graph changes in the base of the previous head. Returns
+ * undefined when its shape or the paths it resolved cannot be represented by edits.
  */
 function graphChanges(
-	{ base, changes: earlier }: StoredGraph,
+	{ base }: StoredGraph,
 	graph: HeadGraph,
-	edited: EditedLists | undefined,
+	trace: Trace,
 ): GraphChanges | undefined {
 	const { observations, resolutions } = base;
-	if (edited === undefined && !sameShape(base, graph)) return undefined;
+	trace.count("graphChangeVisits", base.modules.length + graph.modules.length);
+	if (!sameShape(base, graph)) return undefined;
+	const nextObservations = graph.observations;
 	const touched = (name: keyof EditedLists) =>
-		edited === undefined
-			? Object.keys({ ...base.index[name], ...graph.index[name] })
-			: [...Object.keys(earlier?.[name] ?? {}), ...edited[name].keys()];
+		new Set([...Object.keys(base.index[name]), ...Object.keys(graph.index[name])]);
 	if (
-		graph.observations.length !== observations.length ||
-		graph.observations.some(({ path }, at) => path !== observations[at]!.path) ||
+		nextObservations.length !== observations.length ||
+		nextObservations.some(({ path }, at) => {
+			trace.count("graphChangeVisits");
+			return path !== observations[at]!.path;
+		}) ||
 		graph.resolutions.length !== resolutions.length ||
-		graph.resolutions.some(
-			(entry, at) =>
-				entry.path !== resolutions[at]!.path || !sameResolution(entry, resolutions[at]!),
-		)
+		graph.resolutions.some((entry, at) => {
+			trace.count("graphChangeVisits");
+			return (
+				entry.path !== resolutions[at]!.path || !sameResolution(entry, resolutions[at]!)
+			);
+		})
 	)
 		return undefined;
+	trace.count("graphChangeVisits", graph.modules.length + nextObservations.length);
 	return {
 		// An unchanged entry is the base's own object, unless a build made it again.
 		modules: replacements(
@@ -5807,7 +5908,7 @@ function graphChanges(
 		),
 		observations: replacements(
 			observations,
-			graph.observations,
+			nextObservations,
 			(left, right) => left.digest === right.digest,
 		),
 		readers: changedLists(base.index.readers, graph.index.readers, touched("readers")),
@@ -5819,11 +5920,62 @@ function graphChanges(
 	};
 }
 
+interface GraphEdits {
+	readonly modules: Replacements<HeadModule>;
+	readonly observations: Replacements<Observation>;
+	readonly lists: EditedLists;
+}
+
+function editedGraphChanges(
+	{ base, changes: earlier }: StoredGraph,
+	index: HeadIndex,
+	edited: GraphEdits,
+	trace: Trace,
+): GraphChanges {
+	function update<T>(
+		original: ReadonlyArray<T>,
+		saved: Replacements<T> | undefined,
+		edits: Replacements<T>,
+		same: (left: T, right: T) => boolean,
+	): Replacements<T> {
+		if (edits.length === 0) return saved ?? [];
+		const changes = new Map(saved);
+		trace.count("graphChangeVisits", edits.length);
+		for (const [position, entry] of edits) {
+			if (same(original[position]!, entry)) changes.delete(position);
+			else changes.set(position, entry);
+		}
+		return [...changes].sort(([left], [right]) => left - right);
+	}
+	const touched = (name: keyof EditedLists) =>
+		new Set([...Object.keys(earlier?.[name] ?? {}), ...edited.lists[name].keys()]);
+	return {
+		modules: update(
+			base.modules,
+			earlier?.modules,
+			edited.modules,
+			(left, right) => JSON.stringify(left) === JSON.stringify(right),
+		),
+		observations: update(
+			base.observations,
+			earlier?.observations,
+			edited.observations,
+			(left, right) => left.digest === right.digest,
+		),
+		readers: changedLists(base.index.readers, index.readers, touched("readers")),
+		constantReaders: changedLists(
+			base.index.constantReaders,
+			index.constantReaders,
+			touched("constantReaders"),
+		),
+	};
+}
+
 /** Whether two graphs agree in all that `GraphChanges` has no form for but their paths. */
 function sameShape(left: HeadGraph, right: HeadGraph): boolean {
 	const shape = ({ modules, index, workers, cyclicModules }: HeadGraph) =>
 		JSON.stringify([
-			modules.map(({ id }) => id),
+			modules.map(({ id, path }) => [id, path]),
 			index.dynamicOnly,
 			index.reexporters,
 			index.evaluation,
@@ -5844,19 +5996,25 @@ function replacements<T>(
 	);
 }
 
-/** `entries` with the replacements in place, or undefined when one names another entry than it replaces. */
 function withReplacements<T>(
 	entries: ReadonlyArray<T>,
 	replaced: Replacements<T>,
-	name: (entry: T) => string,
-): ReadonlyArray<T> | undefined {
-	const merged = [...entries];
-	for (const [position, entry] of replaced) {
-		const before = merged[position];
-		if (before === undefined || name(before) !== name(entry)) return undefined;
-		merged[position] = entry;
-	}
+): ReadonlyArray<T> {
+	if (replaced.length === 0) return entries;
+	const merged = entries.slice();
+	for (const [position, entry] of replaced) merged[position] = entry;
 	return merged;
+}
+
+function replacementsFit<T>(
+	entries: ReadonlyArray<T>,
+	replaced: Replacements<T>,
+	name: (entry: T) => string,
+): boolean {
+	return replaced.every(([position, entry]) => {
+		const before = entries[position];
+		return before !== undefined && name(before) === name(entry);
+	});
 }
 
 /** The lists under `keys` that differ between two indexes, empty for one that is gone. */
@@ -5879,32 +6037,32 @@ function composedHead(
 	{ schema: _baseSchema, ...base }: GraphBase,
 ): ProductHead | undefined {
 	if (changes === undefined) return { ...fields, ...base };
-	const modules = withReplacements(base.modules, changes.modules, ({ id }) => id);
-	const observations = withReplacements(
-		base.observations,
-		changes.observations,
-		({ path }) => path,
-	);
+	let modules: ReadonlyArray<HeadModule> | undefined;
+	let observations: ReadonlyArray<Observation> | undefined;
 	const { readers, constantReaders } = base.index;
 	const removes = <T>(lists: Lists<T>, changed: Lists<T>) =>
 		Object.entries(changed).every(
 			([key, list]) => list.length > 0 || own(lists, key) !== undefined,
 		);
 	if (
-		modules === undefined ||
-		observations === undefined ||
+		!replacementsFit(base.modules, changes.modules, ({ id }) => id) ||
+		!replacementsFit(base.observations, changes.observations, ({ path }) => path) ||
 		!removes(readers, changes.readers) ||
 		!removes(constantReaders, changes.constantReaders) ||
 		Object.values(changes.readers).some((list) =>
-			list.some((position) => modules[position] === undefined),
+			list.some((position) => base.modules[position] === undefined),
 		)
 	)
 		return undefined;
 	return {
 		...fields,
 		...base,
-		observations,
-		modules,
+		get observations() {
+			return (observations ??= withReplacements(base.observations, changes.observations));
+		},
+		get modules() {
+			return (modules ??= withReplacements(base.modules, changes.modules));
+		},
 		index: withEditedLists(
 			base.index,
 			new Map(Object.entries(changes.readers)),

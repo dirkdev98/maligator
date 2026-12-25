@@ -143,6 +143,13 @@ export class Observer {
 	readonly #resolved: Map<string, Resolution>;
 	readonly #walked = new Map<string, Resolution>();
 	readonly #usedResolutions = new Set<string>();
+	/** Changes when this build learns another resolution or directory membership. */
+	resolutionRevision = 0;
+
+	get observationCount(): number {
+		return this.#used.size;
+	}
+
 	/** Whether this build read a file that the next one can trust by its identity. */
 	learned = false;
 
@@ -165,6 +172,7 @@ export class Observer {
 		let walked = this.#walked.get(file);
 		if (walked && (!membership || walked.members !== undefined)) return walked;
 		walked = this.#walk(this.#paths, file, membership);
+		this.resolutionRevision++;
 		this.#walked.set(file, walked);
 		this.#resolved.set(file, walked);
 		return walked;
@@ -186,6 +194,8 @@ export class Observer {
 			throw new BuildConfigError(
 				`embedded directory '${file}' changed while it was being collected`,
 			);
+		if (previous.members === members) return;
+		this.resolutionRevision++;
 		const walked = { ...previous, members };
 		this.#walked.set(file, walked);
 		this.#resolved.set(file, walked);

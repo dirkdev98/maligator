@@ -319,6 +319,42 @@ export type InstallerCause = (
 	},
 ) => void;
 
+/** Counts only names that can affect selection, including its cross-module rules. */
+export type InstallerUseCounts = Readonly<Record<string, number>>;
+
+export function countInstallerUses(
+	counts: Record<string, number>,
+	{ globals, languageMembers }: InstallerUse,
+	delta: 1 | -1,
+): void {
+	function update(key: string) {
+		const next = (counts[key] ?? 0) + delta;
+		if (next === 0) delete counts[key];
+		else counts[key] = next;
+	}
+	for (const { name, optional } of globals)
+		if (name === GLOBAL_OBJECT || installerOf.has(name))
+			update(`${optional ? "o" : "g"}${name}`);
+	for (const member of languageMembers)
+		if (
+			member === FETCH_BODY ||
+			member === HTTP_SOCKETS ||
+			languageMemberInstallers(member).length > 0
+		)
+			update(`m${member ?? ""}`);
+}
+
+export function countedInstallerUses(counts: InstallerUseCounts): InstallerUse {
+	const globals: Array<GlobalUse> = [];
+	const languageMembers: Array<LanguageMember> = [];
+	for (const key of Object.keys(counts)) {
+		const name = key.slice(1);
+		if (key[0] === "m") languageMembers.push(name || null);
+		else globals.push({ name, optional: key[0] === "o" });
+	}
+	return { id: "the application", globals, languageMembers };
+}
+
 /** Engine capabilities of an application linked against a general-purpose pack. */
 export interface EngineSelection {
 	readonly eval?: EvalPolicy;
@@ -397,6 +433,8 @@ export function selectInstallers(
 			select("intl_disabled");
 	};
 	const missing = new Map<string, { read: string; module: string }>();
+	const visited = new Set<string>();
+	const optionalVisited = new Set<string>();
 	function requireInstaller(
 		installer: string,
 		module: string,
@@ -405,6 +443,8 @@ export function selectInstallers(
 	) {
 		if (omitted.has(installer)) return withhold(installer);
 		if (available.has(installer)) {
+			if (visited.has(installer) || (optional && optionalVisited.has(installer))) return;
+			(optional ? optionalVisited : visited).add(installer);
 			select(installer);
 			for (const requirement of requiredInstallers.get(installer) ?? [])
 				requireInstaller(requirement, module, read, optional);

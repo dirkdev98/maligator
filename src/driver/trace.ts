@@ -124,9 +124,11 @@ export interface JobSpan {
  * head (`nodesCreated` build nodes, `importEdgesCopied` from the head into them,
  * `linkOrderEntries` written to a new link order, `indexRebuilds` of a graph-wide
  * index, `indexUpdates` of one list of a persisted index and `reachabilitySteps`,
- * the import edges followed to find which modules static imports reach), what selects
- * the runtime installers (`installerVisits` modules compared with the previous head and
- * `reachVisits` modules read to follow the global object through the program),
+ * the import edges followed to find which modules static imports reach),
+ * work on the committed graph (`changedModuleVisits` for modules found by edited path and
+ * `graphChangeVisits` for entries compared to the stored graph), what selects the runtime
+ * installers (`installerSummaryVisits` for module summaries counted and `reachVisits` for
+ * modules read to follow the global object through the program),
  * integrity verification (`linkInputsVerified`, `productBytesHashed`, and
  * `inputsRechecked` right before publication), what the build trusted from unchanged
  * file identities instead of hashing (`linkInputsTrusted`,
@@ -175,8 +177,10 @@ export const COUNTERS = [
 	"linkOrderEntries",
 	"indexRebuilds",
 	"indexUpdates",
+	"changedModuleVisits",
+	"graphChangeVisits",
+	"installerSummaryVisits",
 	"reachabilitySteps",
-	"installerVisits",
 	"reachVisits",
 	"programSolves",
 	"recordReads",
