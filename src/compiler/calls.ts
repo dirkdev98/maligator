@@ -6,7 +6,7 @@ import type { CopyableBody } from "./copies.ts";
 import { argumentUse, Demands, onlyRefusesNullish } from "./demand.ts";
 import type { ArgumentUse, Demand } from "./demand.ts";
 import { CommonJSParameter, COMMONJS_WRAPPER } from "./graph.ts";
-import { isBinary, isComparison, LAST_OP, Op } from "./ir.ts";
+import { cellSlot, isBinary, isComparison, LAST_OP, Op } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { runtime } from "./runtime-operations.ts";
 import { kindsByOperation } from "./types.ts";
@@ -497,7 +497,7 @@ class OriginReader {
 				this.#slots.push({
 					body,
 					object: index,
-					slot: cell(numberAt(ir, operands[start]!)),
+					slot: cellSlot(numberAt(ir, operands[start]!)),
 					value: operands[start + (assigned ? 2 : 1)]!,
 					assigned,
 				});
@@ -611,7 +611,7 @@ class OriginReader {
 				return namespace ? rooted(Root.namespace, specifier) : imported(specifier, name);
 			}
 			case Op.ModuleRead:
-				return [`${Root.slot}${cell(ir.c[value]!)}`];
+				return [`${Root.slot}${cellSlot(ir.c[value]!)}`];
 			case Op.CaptureRead:
 				return this.#storedAt(this.#captureStores(body, value));
 			case Op.GetNamed: {
@@ -955,11 +955,6 @@ function isConstructed(body: Body, value: number, depth: number): boolean {
 /** Whether a specifier names a runtime module, which has no compiled family to call. */
 function isBuiltin(specifier: string): boolean {
 	return specifier.startsWith("node:");
-}
-
-/** Cells of hoisted bindings are named by their complement where they are read. */
-export function cell(slot: number): number {
-	return slot < 0 ? ~slot : slot;
 }
 
 function numberAt(ir: FamilyIr, value: number): number {

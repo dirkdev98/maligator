@@ -1,5 +1,4 @@
 import {
-	cell,
 	EXPORTS,
 	importOf,
 	join,
@@ -39,7 +38,7 @@ import {
 	withoutDataType,
 } from "./graph.ts";
 import type { ExportInterface, ImportResolver } from "./graph.ts";
-import { BINARY_OPERATORS, numberText, Op } from "./ir.ts";
+import { BINARY_OPERATORS, cellSlot, numberText, Op, runtimeCell } from "./ir.ts";
 import type { Signature } from "./ir.ts";
 import {
 	canonicalHostSpecifier,
@@ -1670,7 +1669,7 @@ class Resolver {
 		if (entry.kind !== "function" && entry.kind !== "state") return undefined;
 		const target = this.#module(found.module);
 		if (target === undefined) return undefined;
-		if (entry.kind === "state") return { module: target, slot: cell(entry.slot) };
+		if (entry.kind === "state") return { module: target, slot: cellSlot(entry.slot) };
 		const family = target.outline.families.find(({ symbol }) => symbol === entry.symbol);
 		return family && { module: target, family: family.name };
 	}
@@ -2639,7 +2638,11 @@ function namespaceInputs(
 					body !== undefined &&
 					omitInitializer(source, body, program.cyclic.has(source.id), factOf);
 				if (entry.kind === "state" && !omitted) {
-					binding = { kind: "state", symbol: entry.symbol, slot: entry.slot };
+					binding = {
+						kind: "state",
+						symbol: entry.symbol,
+						slot: runtimeCell(entry.slot),
+					};
 				} else {
 					const fact = factOf(bindingKey(found.module, found.name));
 					if (fact?.kind !== "value")

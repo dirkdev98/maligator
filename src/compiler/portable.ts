@@ -3,7 +3,14 @@ import { FamilyAnalysis } from "./analysis.ts";
 import type { FamilyInputs } from "./facts.ts";
 import { MODULE_BODY } from "./graph.ts";
 import { familySymbol } from "./graph.ts";
-import { definesValue, MATH_INTRINSICS, mayThrow, Op, positionRow } from "./ir.ts";
+import {
+	definesValue,
+	MATH_INTRINSICS,
+	mayThrow,
+	Op,
+	positionRow,
+	runtimeCell,
+} from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { liveness, RegClass } from "./liveness.ts";
 import type { Liveness } from "./liveness.ts";
@@ -151,8 +158,11 @@ export function emitPortableFamily(
 				throw new Error(
 					`${ir.name}: constant read v${index} reached encoding unresolved`,
 				);
-			case Op.Call:
 			case Op.ModuleRead:
+				a[index] = called.indexOf(callees[a[index]!]!);
+				c[index] = runtimeCell(c[index]!);
+				break;
+			case Op.Call:
 			case Op.ModuleInitialize:
 			case Op.ModuleAssign:
 			case Op.FunctionValue:

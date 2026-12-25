@@ -65,6 +65,7 @@ import {
 	GlobalRead,
 	GlobalWrite,
 	mayThrow,
+	moduleCell,
 	namedKind,
 	NO_SOURCE,
 	Op,
@@ -411,6 +412,11 @@ type ModuleBinding =
 			readonly slot: number;
 			readonly hoisted: boolean;
 			readonly mutable: boolean;
+			/**
+			 * Whether only its declaration gives it a value or, where it is hoisted, only
+			 * module-level code does.
+			 */
+			readonly settled?: boolean;
 			readonly family?: string;
 	  };
 
@@ -935,7 +941,8 @@ export function analyzeModule(
 			interface: {
 				kind: "state",
 				symbol: familySymbol(id, role, MODULE_BODY),
-				slot: moduleCells++,
+				// The wrapper gives it a value once, at its end.
+				slot: moduleCell(moduleCells++, false, true),
 				local: name,
 			},
 		});
@@ -1496,7 +1503,9 @@ export function analyzeModule(
 	if (diagnostics.length > 0) throw new CompileError(diagnostics);
 	const namesOf = new Map<ESTree.Node, Set<string>>();
 	const closureFree = new WeakSet<ESTree.Node>();
-	const writes = new Set<string>();
+	const nestedWrites = new Set<string>();
+	const writes = { names: new Set<string>(), nested: { names: nestedWrites } };
+	const isWritten = (name: string) => writes.names.has(name) || nestedWrites.has(name);
 	for (const statement of statements) {
 		const declaration = declarationOf(statement);
 		if (declaration === null || statement.type === "ImportDeclaration") continue;
@@ -1541,7 +1550,7 @@ export function analyzeModule(
 		const name = node.id!.name;
 		const binding = scope.get(name);
 		if (binding?.kind !== "state") {
-			if (!moduleEval && !writes.has(name)) continue;
+			if (!moduleEval && !isWritten(name)) continue;
 			scope.set(name, {
 				kind: "state",
 				slot: moduleCells++,
@@ -1657,7 +1666,12 @@ export function analyzeModule(
 				entry = {
 					kind: "state",
 					symbol: familySymbol(id, role, MODULE_BODY),
-					slot: binding.hoisted ? ~binding.slot : binding.slot,
+					// A function of another module can have a deferred one evaluated.
+					slot: moduleCell(
+						binding.slot,
+						binding.hoisted,
+						binding.settled === true && !binding.hoisted,
+					),
 					local,
 					...(constantNames.has(local) ? { definitions } : {}),
 				};
@@ -2609,7 +2623,13 @@ export function analyzeModule(
 				const constant =
 					statement.type === "VariableDeclaration" && statement.kind !== "let";
 				const slot = moduleCells++;
-				scope.set(name, { kind: "state", slot, hoisted: false, mutable: !constant });
+				scope.set(name, {
+					kind: "state",
+					slot,
+					hoisted: false,
+					mutable: !constant,
+					settled: constant,
+				});
 				lexical.push({ name, slot, constant });
 			}
 		const functionNames = evalCode
@@ -2690,6 +2710,7 @@ export function analyzeModule(
 	}
 
 	function shareModuleState(): void {
+		const settled = (name: string) => !moduleEval && !isWritten(name);
 		const mentioned = new Set(exportedLocals.values());
 		for (const { node } of functions)
 			for (const name of namesOf.get(node)!) mentioned.add(name);
@@ -2708,6 +2729,7 @@ export function analyzeModule(
 									slot: moduleCells++,
 									hoisted: true,
 									mutable: true,
+									settled: !moduleEval && !nestedWrites.has(name),
 								});
 						}
 				},
@@ -2723,6 +2745,7 @@ export function analyzeModule(
 					slot: moduleCells++,
 					hoisted: false,
 					mutable: true,
+					settled: settled(statement.id.name),
 				});
 			if (statement.type !== "VariableDeclaration" || statement.kind === "var") continue;
 			for (const declarator of statement.declarations) {
@@ -2741,6 +2764,7 @@ export function analyzeModule(
 						slot: moduleCells++,
 						hoisted: false,
 						mutable: statement.kind === "let",
+						settled: statement.kind !== "let" || settled(name),
 						...(binding?.kind === "function" ? { family: binding.family } : {}),
 					});
 				}
@@ -4410,6 +4434,12 @@ function awaitsOutsideFunctions(node: unknown): boolean {
 	return false;
 }
 
+interface Writes {
+	readonly names: Set<string>;
+	/** Those of the functions and classes in the code, where they are apart. */
+	readonly nested?: Writes;
+}
+
 /**
  * Collects identifier names regardless of their syntactic role. The same walk can certify in
  * which functions no name needs a cell.
@@ -4417,7 +4447,7 @@ function awaitsOutsideFunctions(node: unknown): boolean {
 function collectNames(
 	node: unknown,
 	names: Set<string>,
-	writes?: Set<string>,
+	writes?: Writes,
 	closureFree?: WeakSet<ESTree.Node>,
 	declarationRoot = false,
 ): boolean {
@@ -4446,11 +4476,16 @@ function collectNames(
 					: undefined;
 		if (target !== undefined) {
 			const pattern = target as ESTree.Node;
-			if (pattern.type === "Identifier") writes.add(pattern.name);
+			if (pattern.type === "Identifier") writes.names.add(pattern.name);
 			else if (pattern.type === "ArrayPattern" || pattern.type === "ObjectPattern")
-				for (const name of boundNames(pattern)) writes.add(name);
+				for (const name of boundNames(pattern)) writes.names.add(name);
 		}
 	}
+	const isFunction =
+		type === "ArrowFunctionExpression" ||
+		type === "FunctionExpression" ||
+		type === "FunctionDeclaration";
+	const inner = isFunction || type === "ClassBody" ? (writes?.nested ?? writes) : writes;
 	let hasNestedClosure = false;
 	for (const key in fields) {
 		if (key === "loc" || key === "range") continue;
@@ -4458,15 +4493,11 @@ function collectNames(
 		if (
 			value !== null &&
 			typeof value === "object" &&
-			collectNames(value, names, writes, closureFree)
+			collectNames(value, names, inner, closureFree)
 		)
 			hasNestedClosure = true;
 	}
 	if (closureFree === undefined) return false;
-	const isFunction =
-		type === "ArrowFunctionExpression" ||
-		type === "FunctionExpression" ||
-		type === "FunctionDeclaration";
 	// Lowering a function scans its parameters and body for closures. The name
 	// walk already visited those subtrees, including parameter defaults.
 	if (isFunction && !hasNestedClosure) closureFree.add(node as ESTree.Node);
@@ -8865,7 +8896,7 @@ class FamilyLowering {
 			position,
 			builder.callee({ kind: "local", family: MODULE_BODY }),
 			name === undefined ? -1 : builder.propertyName(name),
-			binding.hoisted ? ~binding.slot : binding.slot,
+			moduleCell(binding.slot, binding.hoisted, binding.settled === true),
 		);
 	}
 

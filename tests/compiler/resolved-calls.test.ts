@@ -424,11 +424,11 @@ describe("following a call stops where names and functions multiply", () => {
 	const each = (count: number, text: (at: number) => string) =>
 		Array.from({ length: count }, (_, at) => text(at)).join("\n");
 
-	/** Every level names the function of the level before it twice. */
+	/** Every level names the function of the level before it twice, with calls in between. */
 	const aliased = (levels: number) =>
 		program(
 			`const target = () => 1; var f0 = target;
-${each(levels, (at) => `var a${at} = f${at}, f${at + 1} = f${at}; f${at + 1} = a${at};`)}`,
+${each(levels, (at) => `var a${at} = f${at}; use(); var f${at + 1} = f${at}; use(); f${at + 1} = a${at}; use();`)}`,
 			`export function use() { return f${levels}() }`,
 		);
 

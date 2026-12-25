@@ -20,6 +20,7 @@ import {
 	readsReceiver,
 	RETURNED,
 	setsCaller,
+	slotPlace,
 	SYMBOL_NAME,
 	WHOLE,
 } from "./value-flow.ts";
@@ -974,7 +975,7 @@ class Reach {
 		module: string,
 		entry: ModuleOutline["exports"][number]["interface"],
 	): Place | undefined {
-		if (entry.kind === "state") return `${Root.slot}${entry.slot}`;
+		if (entry.kind === "state") return slotPlace(entry.slot);
 		if (entry.kind !== "function") return undefined;
 		let places = this.#functionPlaces.get(module);
 		if (places === undefined) {

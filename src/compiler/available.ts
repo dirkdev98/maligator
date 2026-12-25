@@ -2,7 +2,16 @@ import { homeOf } from "./analysis.ts";
 import type { FamilyAnalysis } from "./analysis.ts";
 import { dominates } from "./dominators.ts";
 import { isPure } from "./effects.ts";
-import { equalityImmediate, isBinary, isComparison, Op } from "./ir.ts";
+import { MODULE_BODY } from "./graph.ts";
+import {
+	cellSlot,
+	equalityImmediate,
+	isBinary,
+	isComparison,
+	isSettledCell,
+	moduleCell,
+	Op,
+} from "./ir.ts";
 import type { Graph } from "./ir.ts";
 import { Effect } from "./runtime-operations.ts";
 
@@ -78,6 +87,7 @@ function accessesName(op: number): boolean {
  *   once other code ran, rather than kept across the call.
  * - A capture slot never changes either, but its fact stays in its block: a read is
  *   two loads, cheaper than a register held across blocks.
+ * - The value of a module cell ends like that of a property, unless the cell is settled.
  * - An own data property ends with its layout at the first operation that may run
  *   other code. A proven write to the same name through any reference ends only its
  *   value, since the reference may be the same object.
@@ -153,6 +163,9 @@ export function reuseAvailableValues(rewriting: Rewriting): void {
 	 * sibling arm only makes it more careful.
 	 */
 	let written: Array<number> = [];
+
+	/** Per slot, when the family last wrote to a module cell with it, whatever the module. */
+	let assigned: Map<number, number> | undefined;
 
 	const factValue = [0, 0];
 	const factHome = [0, 0];
@@ -321,6 +334,39 @@ export function reuseAvailableValues(rewriting: Rewriting): void {
 		return true;
 	};
 
+	/** Whether module-level code runs between two operations of the family. */
+	let interleaves: boolean | undefined;
+	const readCell = (index: number, block: number): boolean => {
+		const cell = graph.c[index]!;
+		const key = intern(Op.ModuleRead, graph.a[index]!, cell);
+		const settled =
+			isSettledCell(cell) &&
+			(cell >= 0 ||
+				!(interleaves ??=
+					ir.name === MODULE_BODY ||
+					ir.op.includes(Op.Await) ||
+					ir.op.includes(Op.Suspend)));
+		const fact = known(
+			key,
+			block,
+			settled ? 0 : Math.max(memory, assigned?.get(cellSlot(cell)) ?? 0),
+		);
+		if (fact !== 0) rewriting.replace(index, factValue[fact]!);
+		else learn(key, index, homeOf(analysis, index, block));
+		return fact !== 0;
+	};
+	const writeCell = (index: number, block: number) => {
+		const start = graph.b[index]!;
+		const signed = graph.constants[graph.a[graph.operands[start]!]!]!;
+		(assigned ??= new Map()).set(cellSlot(signed), ++tick);
+		const value = find(graph.operands[start + graph.c[index]! - 1]!);
+		const home = homeOf(analysis, index, block);
+		for (const settled of [false, true]) {
+			const cell = moduleCell(cellSlot(signed), signed < 0, settled);
+			learn(intern(Op.ModuleRead, graph.a[index]!, cell), value, home);
+		}
+	};
+
 	const compute = (index: number, block: number) => {
 		const op = graph.op[index]!;
 		let a = keyOf(graph.a[index]!);
@@ -417,7 +463,11 @@ export function reuseAvailableValues(rewriting: Rewriting): void {
 					continue;
 				}
 				learn(key, index, block);
-			} else if (accessesName(op)) own = access(index, block);
+			} else if (op === Op.ModuleRead) {
+				if (readCell(index, block)) continue;
+			} else if (op === Op.ModuleInitialize || op === Op.ModuleAssign)
+				writeCell(index, block);
+			else if (accessesName(op)) own = access(index, block);
 			const found = rewriting.effectsOf(index, own);
 			effects[index] = found;
 			if ((found & Effect.reenters) !== 0) memory = ++tick;

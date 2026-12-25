@@ -982,6 +982,96 @@ console.log(returned(from + 1), thrown(from + 2), left(from + 3));
 		agreeWithNode(CALLS);
 	});
 
+	test("module variables agree that change between two reads of them", () => {
+		agreeWithNode({
+			"main.js": `
+import { before, early, limit, late, setLate, names, waiting, Shape } from "./values.js";
+import { helper } from "./helper.cjs";
+let position = 0;
+var phase = "none";
+const seen = [];
+const note = (...values) => { seen.push(values.join()); };
+const next = () => { position++; };
+export function wrap() {
+  const from = position;
+  if (from) position = 0;
+  return [from, position].join();
+}
+export function scan(n) {
+  const start = position;
+  while (position < n) { const at = position; next(); if (position === at) return -1; }
+  position += start;
+  return [start, position, limit, limit + position].join();
+}
+function twice(call) {
+  const first = [phase, late, limit];
+  call(first);
+  return [...first, phase, late, limit].join();
+}
+function guarded(call) {
+  try { position = 40; call(); position = 41; return "none" }
+  catch (error) { return error + position + limit }
+  finally { position = 42; note(position, limit) }
+}
+function* steps() { yield phase; yield phase; return phase }
+const paused = steps();
+note(paused.next().value, twice(() => setLate(7)), twice(() => setLate(8)));
+phase = "first";
+note(paused.next().value, twice(() => {}), scan(3), scan(9));
+for (phase of ["loop", "again"]) note(twice(() => setLate(phase)), phase, position);
+note(wrap(), wrap());
+note(paused.next().value, guarded(() => { throw "thrown" }), guarded(() => {}), position);
+note(before, early, names.join("|"), helper(limit), new Shape(limit).size, new Shape(2) instanceof Shape);
+const pending = waiting();
+setLate("resolved");
+note(await pending, late);
+var marks = "";
+const mark = () => {
+  const old = marks;
+  class Counter { static #total = 0; static { if (!old) marks = "+" } add() { return (Counter.#total += limit) } }
+  return [old, marks, new Counter().add(), new Counter().add()].join();
+};
+note(mark(), mark(), marks);
+if (process.argv.length > 2) note(process.argv[2]);
+for (const line of seen) console.log(line);
+`,
+			"values.js": `
+import { probe } from "./cycle.js";
+export const limit = 5;
+export let late = 1;
+export const setLate = (value) => { const old = late; late = value; return [old, late] };
+export const names = [];
+var stage = "start";
+names.push(stage);
+if (names.length) stage = "later";
+names.push(stage);
+export var early = "set";
+export const before = probe;
+export async function waiting() {
+  const first = late;
+  await null;
+  return [first, late, early, limit].join();
+}
+export class Shape { constructor(size) { this.size = size + limit } }
+export function peek(call) {
+  const found = [early, typeof early];
+  call();
+  try { found.push(limit) } catch (error) { found.push(error.name) }
+  try { found.push(limit) } catch (error) { found.push(error.message) }
+  return found.join();
+}
+`,
+			"cycle.js": `
+import { peek, early } from "./values.js";
+export const probe = peek(() => {}) + early;
+`,
+			"helper.cjs": `
+let calls = 0;
+exports.helper = (limit) => { calls++; return [calls, limit, calls].join("/") };
+`,
+		});
+	});
+
 	test("a default expression exports the value at evaluation", () => {
 		agreeWithNode(
 			{

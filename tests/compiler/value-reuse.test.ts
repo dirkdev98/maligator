@@ -64,6 +64,106 @@ describe("a capture slot is read once per block", () => {
 	});
 });
 
+describe("a module variable is read once until it can have another value", () => {
+	const f = (body: string) => `export function f(g) { ${body} }`;
+	test.each<Case>([
+		["a const", `const a = g(); ${f("g(a); return a")}`, "ModuleRead", 1],
+		[
+			"a const in each round of a loop, once read ahead of it",
+			`const a = g(); ${f("let s = a; for (const x of g) s += x(a); return s")}`,
+			"ModuleRead",
+			1,
+		],
+		[
+			"a class that nothing assigns to",
+			`class A {} ${f("return [new A(g()), g instanceof A]")}`,
+			"ModuleRead",
+			1,
+		],
+		[
+			"a let that nothing assigns to, in a coroutine",
+			`let a = g(); export async function f(g) { await g(a); return a }`,
+			"ModuleRead",
+			1,
+		],
+		[
+			"a var that only module-level code assigns to",
+			`var a; if (g()) a = 1; for (a of g()) f(a); ${f("g(a); return a")}`,
+			"ModuleRead",
+			1,
+		],
+		[
+			"a let that a function assigns to, without a call in between",
+			`let a = g(); export const set = (x) => { a = x }; ${f("return [a, typeof a, a === g]")}`,
+			"ModuleRead",
+			1,
+		],
+		[
+			"what the function assigned itself",
+			`let a = g(); ${f("a = g(); return [a, a]")}`,
+			"ModuleRead",
+			0,
+		],
+		[
+			"a let after another one is assigned to",
+			`let a = g(), b = g(); ${f("const x = a; b = 1; return [x, a, b]")}`,
+			"ModuleRead",
+			1,
+		],
+	])("%s", check);
+
+	test.each<Case>([
+		[
+			"a const on two paths",
+			`const a = g(); ${f("return g() ? [a] : [a, 1]")}`,
+			"ModuleRead",
+			2,
+		],
+		[
+			"a let across a call that may assign to it",
+			`let a = g(); export const set = (x) => { a = x }; ${f("g(a); return a")}`,
+			"ModuleRead",
+			2,
+		],
+		[
+			"a let after a path that assigns to it",
+			`let a = g(); ${f("const x = a; if (x) a = 1; return a")}`,
+			"ModuleRead",
+			2,
+		],
+		[
+			"a var in a coroutine that waits",
+			`var a = g(); export async function f(g) { await g(a); return a }`,
+			"ModuleRead",
+			2,
+		],
+		[
+			"a var in a generator that waits",
+			`var a = g(); export function* f(g) { yield a; return a }`,
+			"ModuleRead",
+			2,
+		],
+		[
+			"a var that a static block assigns to",
+			`var a = g(); class A { static { a = 2 } } ${f("g(a); return a")}`,
+			"ModuleRead",
+			2,
+		],
+		[
+			"a var that a destructuring in a function assigns to",
+			`var a = g(); export const set = (x) => { [{ a }] = x }; ${f("g(a); return a")}`,
+			"ModuleRead",
+			2,
+		],
+		[
+			"the read that threw in a protected block",
+			`const a = g(); ${f("try { g(a) } catch { return a }")}`,
+			"ModuleRead",
+			2,
+		],
+	])("%s is read again", check);
+});
+
 describe("a pure expression is computed once where its first result is still there", () => {
 	test.each<Case>([
 		[

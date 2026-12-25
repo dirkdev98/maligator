@@ -1998,14 +1998,14 @@ console.log(use(7), other(7), given({ start: 1, end: "2", size: 3 }), noise())
 					files: {
 						"measure.js": measuring("(last = p).size * p.start", "{ start: i }", 2),
 					},
-					emitted: ["measure.js#measure", "measure.js#other"],
+					emitted: ["measure.js#measure", "measure.js#noise", "measure.js#other"],
 				},
 				{
 					change: "an object that it writes to",
 					files: {
 						"measure.js": measuring("(p.other = 3, p.size * p.start)", "{ start: i }", 2),
 					},
-					emitted: ["measure.js#measure"],
+					emitted: ["measure.js#measure", "measure.js#noise"],
 				},
 				{
 					change: "only reads again",

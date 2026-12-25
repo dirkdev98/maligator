@@ -3,6 +3,7 @@ import { EXPORTS, importOf, Root, rootOf, stepOf } from "./calls.ts";
 import type { Declaration, Origin } from "./calls.ts";
 import { CommonJSParameter, COMMONJS_WRAPPER } from "./graph.ts";
 import {
+	cellSlot,
 	forEachRead,
 	forEachValueOperand,
 	GlobalRead,
@@ -2338,8 +2339,8 @@ function importRoot(name: string, specifier: string): Origin {
 export { importOf };
 
 /** A complement marks a cell that reads as undefined while it is empty. */
-export function slotPlace(slot: number): Place {
-	return `${Root.slot}${slot < 0 ? ~slot : slot}`;
+export function slotPlace(cell: number): Place {
+	return `${Root.slot}${cellSlot(cell)}`;
 }
 
 /** Where an operation comes from: some that move a value have only the value's own place. */

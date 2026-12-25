@@ -177,8 +177,8 @@ export const Op = {
 	/** a: operand. Whether it is null or undefined, as `?.` and `??` test. */
 	IsNullish: 67,
 	/**
-	 * a: module body callee, b: name index, or -1 for a cell no binding names, c: slot of
-	 * the cell, complemented when an empty one reads as `undefined` like a `var` does.
+	 * a: module body callee, b: name index, or -1 for a cell no binding names, c: the
+	 * `moduleCell`.
 	 */
 	ModuleRead: 68,
 	/** a: module body callee; operands: signed slot and value. */
@@ -677,6 +677,35 @@ export function definesValue(op: number): boolean {
 
 export function isModuleBinding(op: number): boolean {
 	return op === Op.ModuleRead || op === Op.ModuleInitialize || op === Op.ModuleAssign;
+}
+
+const SETTLED_CELL = 1 << 30;
+
+/**
+ * What a `ModuleRead` or the interface of an export calls a module cell. That is the
+ * complement of its slot where an empty cell reads as `undefined`, like a `var` does.
+ *
+ * A settled cell only gets its value from its declaration, so a read that doesn't throw
+ * gives the value for good. One that is hoisted too may read as `undefined` first and get
+ * several values, but all from module-level code, which can't run during a function that
+ * doesn't pause.
+ */
+export function moduleCell(slot: number, hoisted: boolean, settled: boolean): number {
+	const cell = settled ? slot | SETTLED_CELL : slot;
+	return hoisted ? ~cell : cell;
+}
+
+export function isSettledCell(cell: number): boolean {
+	return ((cell < 0 ? ~cell : cell) & SETTLED_CELL) !== 0;
+}
+
+export function cellSlot(cell: number): number {
+	return (cell < 0 ? ~cell : cell) & ~SETTLED_CELL;
+}
+
+/** The same cell as the runtime takes it, which doesn't know about settled ones. */
+export function runtimeCell(cell: number): number {
+	return cell < 0 ? ~cellSlot(cell) : cellSlot(cell);
 }
 
 export function isGuardedCall(op: number): boolean {

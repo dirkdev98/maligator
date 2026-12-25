@@ -137,6 +137,7 @@ import {
 	REGISTER_ARGUMENTS,
 	calledSignature,
 	definesValue,
+	cellSlot,
 	equalityImmediate,
 	fixedCount,
 	GlobalRead,
@@ -4242,7 +4243,7 @@ function encode<Relocation>(
 				asm.load64(T1, VM, VM_COMPILED_STATE_OFFSET);
 				asm.load64(T1, T1, STATE_MODULE_CELLS_OFFSET);
 				asm.loadIndexed64(T1, T1, T0);
-				const offset = (c < 0 ? ~c : c) * 8;
+				const offset = cellSlot(c) * 8;
 				if (offset <= target.reach.word) asm.load64(to, T1, offset);
 				else {
 					asm.constant32(TAG, offset >>> 3);
@@ -4263,7 +4264,7 @@ function encode<Relocation>(
 					asm.bind(empty);
 					asm.symbolAddress(ARG1, inputs.calleeRow(a));
 					siteAddress(ARG2, sites.offsets.get(index)!);
-					asm.constant32(ARG3, c);
+					asm.constant32(ARG3, cellSlot(c));
 					callHelper(HELPERS.moduleRead);
 					leaveWithException(handler);
 				});

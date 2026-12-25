@@ -670,6 +670,14 @@ function linkInputs(
 		if (current !== block) graph.blocks[current] = body.slice(start);
 	};
 	const direct = new Map<number, number>();
+	// Reads of one cell have to name its module alike to be found equal.
+	const bodies = new Map<string, number>();
+	const bodyOf = (symbol: string): number => {
+		let body = bodies.get(symbol);
+		if (body === undefined)
+			bodies.set(symbol, (body = graph.callees.push({ kind: "symbol", symbol }) - 1));
+		return body;
+	};
 	const blocks = graph.blocks.length;
 	for (let block = 0; block < blocks; block++) {
 		const body: Array<number> = [];
@@ -889,8 +897,7 @@ function linkInputs(
 					graph.c[index] = 1;
 				} else if (live !== undefined) {
 					graph.op[index] = Op.ModuleRead;
-					graph.a[index] =
-						graph.callees.push({ kind: "symbol", symbol: live.symbol }) - 1;
+					graph.a[index] = bodyOf(live.symbol);
 					graph.b[index] = graph.names.push(ref.local ?? ref.name) - 1;
 					graph.c[index] = live.slot;
 				}
