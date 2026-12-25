@@ -198,7 +198,7 @@ Native coverage is also deliberately non-Cartesian. The explicit
 `tests/test-suite-native-sanitizer.txt` manifest owns files with elevated C/Rust UB
 risk: allocator and GC lifetime, suspended or re-entrant work, untrusted byte and
 buffer boundaries, interpreter memory access, and native FFI services. Those files
-run under UBSan on Darwin arm64 and ASan+UBSan on Linux x86-64. Sanitizer runs enable
+run under UBSan on macOS and ASan+UBSan on Linux. Sanitizer runs enable
 `MAL_GC_AT_EXIT=1` so VM teardown is exercised and leak detection checks allocations
 that survive cleanup. Every other authored native test runs once in the ordinary
 native dimension. The standalone sanitizer runner defaults to at most two Vitest
@@ -276,8 +276,8 @@ as `linux-diagnostic-<run>-<attempt>`. The entry point receives its directory th
 `DIAGNOSTIC_DIR`; keep generated evidence beneath `.cache/linux-diagnostic`.
 
 The native-remainder workflow runs on pushes to `main`, Saturdays at 02:43 UTC,
-and manual dispatch. Linux x64 and macOS ARM each run separate native and
-sanitizer shards with a three-hour limit per job. For a push, a Linux job gives CI
+and manual dispatch. Linux x64, Linux ARM64 and macOS ARM each run separate native
+and sanitizer shards with a three-hour limit per job. For a push, a Linux job gives CI
 smoke time to claim a macOS runner before submitting the last sanitizer shard.
 GitHub queues that shard until a macOS runner frees up. The slot check is bounded so
 a delayed or superseded CI run cannot hold up the remainder.

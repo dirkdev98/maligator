@@ -77,7 +77,9 @@ jobs:
         id: runtime-pack
         uses: ./.github/actions/runtime-pack
         with:
-          target: ${{ runner.os == 'Linux' && 'x86_64-unknown-linux-gnu' || 'aarch64-apple-darwin' }}
+          target: >-
+            ${{ runner.os == 'macOS' && 'aarch64-apple-darwin' ||
+            format('{0}-unknown-linux-gnu', runner.arch == 'ARM64' && 'aarch64' || 'x86_64') }}
           sanitizer: >-
             ${{ inputs.lane == 'sanitizer' && (runner.os == 'Linux' && 'asan' || 'ubsan') || 'none' }}
           cache: ${{ github.event_name != 'schedule' && 'true' || 'false' }}

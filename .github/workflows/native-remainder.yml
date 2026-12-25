@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   native-remainder:
-    name: ${{ startsWith(matrix.os, 'macos') && 'macOS ARM' || 'Linux' }} remaining ${{ matrix.lane }} ${{ matrix.shard }}/${{ matrix.shards }}
+    name: ${{ startsWith(matrix.os, 'macos') && 'macOS ARM' || endsWith(matrix.os, '-arm') && 'Linux ARM64' || 'Linux' }} remaining ${{ matrix.lane }} ${{ matrix.shard }}/${{ matrix.shards }}
     permissions:
       contents: read
       # The cache-line save step deletes the snapshot it superseded.
@@ -31,6 +31,11 @@ jobs:
           - { os: ubuntu-26.04, lane: native, shard: 3, shards: 3 }
           - { os: ubuntu-26.04, lane: sanitizer, shard: 1, shards: 2 }
           - { os: ubuntu-26.04, lane: sanitizer, shard: 2, shards: 2 }
+          - { os: ubuntu-26.04-arm, lane: native, shard: 1, shards: 3 }
+          - { os: ubuntu-26.04-arm, lane: native, shard: 2, shards: 3 }
+          - { os: ubuntu-26.04-arm, lane: native, shard: 3, shards: 3 }
+          - { os: ubuntu-26.04-arm, lane: sanitizer, shard: 1, shards: 2 }
+          - { os: ubuntu-26.04-arm, lane: sanitizer, shard: 2, shards: 2 }
           - { os: macos-15, lane: native, shard: 1, shards: 3, weights: "3,3,2" }
           - { os: macos-15, lane: native, shard: 2, shards: 3, weights: "3,3,2" }
           - { os: macos-15, lane: native, shard: 3, shards: 3, weights: "3,3,2" }

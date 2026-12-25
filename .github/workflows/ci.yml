@@ -232,6 +232,16 @@ jobs:
           MALIGATOR_RUNTIME_PACK: ${{ steps.runtime-pack.outputs.pack-json }}
         run: npm run test:native -- tests/native/isolate-roots.test.ts --maxWorkers=1
 
+      # The check tier runs these on Linux only.
+      - name: Verify modules, languages and target decisions
+        env:
+          MALIGATOR_RUNTIME_PACK: ${{ steps.runtime-pack.outputs.pack-json }}
+        run: |
+          npm run test:native -- tests/native/node-module-surface.test.ts \
+            tests/native/node-computed-builtin.test.ts tests/native/intl-default-locale.test.ts
+          npm run test:unit -- tests/build-config.test.ts tests/poc/intl-data.test.ts \
+            tests/compiler/fact-solver.test.ts tests/compiler/x64-elf.test.ts
+
       - name: Retain native libraries for later runs
         if: always()
         uses: ./.github/actions/save-native-cache

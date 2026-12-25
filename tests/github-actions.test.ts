@@ -81,6 +81,8 @@ describe("GitHub Actions", () => {
 		).toEqual([
 			"macos-15/native",
 			"macos-15/sanitizer",
+			"ubuntu-26.04-arm/native",
+			"ubuntu-26.04-arm/sanitizer",
 			"ubuntu-26.04/native",
 			"ubuntu-26.04/sanitizer",
 		]);
