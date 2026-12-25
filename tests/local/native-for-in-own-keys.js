@@ -102,4 +102,17 @@ const proxy = new Proxy(record, {
 });
 console.log(readRecord(proxy), seen.join(","));
 
+/** The names a `for…in` lists for `own` once `inherited` is its prototype. */
+function namesOver(own, inherited) {
+	Object.setPrototypeOf(own, inherited);
+	const names = [];
+	for (const name in own) names.push(name);
+	return names.join(",");
+}
+console.log(
+	namesOver([1, 2], { length: 3, 0: 4, kept: 1 }),
+	namesOver({}, Object.setPrototypeOf([1], { length: 3, kept: 1 })),
+	namesOver(function () {}, { length: 1, name: 2, prototype: 3, kept: 1 }),
+);
+
 console.log("native-for-in-own-keys PASS");

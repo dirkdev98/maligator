@@ -10727,6 +10727,13 @@ MalValue mal_for_in_keys(MalVm *vm, MalValue source) {
             }
         }
 
+        // An array's `length` is no table entry either, and it hides an inherited one.
+        if (current->header.type == MAL_HEAP_ARRAY_OBJECT) {
+            mal_object_define_own(seen, mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_LENGTH), &marker);
+        }
+        // Nor is the `prototype` of a function, until something reads it.
+        mal_vm_prepare_script_function_own_keys(vm, mal_value_from_object(current));
+
         // A TypedArray's exotic own keys are its enumerable integer indices,
         // also not table-backed; enumerate them ahead of the ordinary keys.
         if (current->header.type == MAL_HEAP_TYPED_ARRAY_OBJECT) {

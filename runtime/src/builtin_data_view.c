@@ -600,7 +600,10 @@ static MalValue mal_dv_get_byte_length(MalVm *vm, MalValue this_value, const Mal
         return mal_value_new_undefined();
     }
     u32 byte_length;
-    mal_data_view_extent(view, &byte_length);
+    if (!mal_data_view_extent(view, &byte_length)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "DataView is out of bounds of its ArrayBuffer");
+        return mal_value_new_undefined();
+    }
     return mal_value_from_u32(byte_length);
 }
 
@@ -613,7 +616,8 @@ static MalValue mal_dv_get_byte_offset(MalVm *vm, MalValue this_value, const Mal
         return mal_value_new_undefined();
     }
     if (mal_data_view_is_out_of_bounds(view)) {
-        return mal_value_from_i32(0);
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "DataView is out of bounds of its ArrayBuffer");
+        return mal_value_new_undefined();
     }
     return mal_value_from_u32(view->byte_offset);
 }

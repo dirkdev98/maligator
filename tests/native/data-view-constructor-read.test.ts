@@ -46,6 +46,9 @@ describe.each([true, false])("temporary DataView reads (compiled: %s)", (compile
 		],
 		["rejects a non-buffer constructor argument", "invalid-buffer"],
 		["reads an attached resizable buffer", "resizable"],
+		["has no length while its buffer is too short", "length-out-of-bounds"],
+		["has no offset while its buffer is too short", "offset-out-of-bounds"],
+		["has both again once its buffer grows", "back-in-bounds"],
 		["loads the getter before evaluating arguments", "lookup-before-argument"],
 		["calls a patched getter with the constructed receiver", "patched-method"],
 	])("%s", (_description, ...labels) => {

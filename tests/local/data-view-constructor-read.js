@@ -83,6 +83,14 @@ const resizable = new ArrayBuffer(8, { maxByteLength: 16 });
 new Uint8Array(resizable)[7] = 77;
 console.log("resizable", new DataView(resizable).getUint8(7));
 
+const shrunk = new ArrayBuffer(16, { maxByteLength: 16 });
+const outside = new DataView(shrunk, 8, 4);
+shrunk.resize(10);
+observeError("length-out-of-bounds", () => outside.byteLength);
+observeError("offset-out-of-bounds", () => outside.byteOffset);
+shrunk.resize(12);
+console.log("back-in-bounds", outside.byteLength, outside.byteOffset);
+
 const changedDuringArgument = new ArrayBuffer(4);
 const originalUint8 = DataView.prototype.getUint8;
 function changeMethod() {
