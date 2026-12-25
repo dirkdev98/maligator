@@ -124,7 +124,7 @@ describe.skipIf(!buildsNative)("R10 reverse dependencies", () => {
 			emitted: ["use/i05.js#read5"],
 			modulesReopened: 1,
 			moduleVisits: 0,
-			familyVisits: 2,
+			familyVisits: 1,
 			solverVisits: 1,
 			nodesCreated: 2,
 			indexRebuilds: 0,
@@ -184,6 +184,119 @@ describe.skipIf(!buildsNative)("R10 reverse dependencies", () => {
 		});
 		traced(target, pack);
 		rewrite(target, "base.js", "export const K = 1\n", "export const K = 10\n");
+		traced(target, pack);
+		expectCorrect(target, pack);
+	});
+
+	/** Functions that `readers` of a module read `x` in, among others that read nothing. */
+	function besideReaders(readers: number, others: number) {
+		const names = Array.from({ length: readers }, (_, at) => `read${at}`);
+		const target = sourceProject({
+			"dep.js": "export const x = 10\n",
+			"reader.js": [
+				'import { x } from "./dep.js"',
+				...names.map((name, at) => `export function ${name}() { return x + ${at} }`),
+				...Array.from(
+					{ length: others },
+					(_, at) => `export function other${at}(a) { return a * ${at} }`,
+				),
+			].join("\n"),
+			"main.js": `import { ${names.join(", ")} } from "./reader.js"\nconsole.log(${names.map((name) => `${name}()`).join(", ")})\n`,
+		});
+		return { target, names };
+	}
+
+	test.each([[1], [2]])(
+		"an edit that %i functions of a module read looks at them alone, however many it has",
+		(readers) => {
+			const [few, many] = [16, 128].map((others) => {
+				const { target, names } = besideReaders(readers, others);
+				traced(target, pack);
+				rewrite(target, "dep.js", "x = 10", "x = 11");
+				const { counters, families } = traced(target, pack);
+				expect(
+					families.filter(({ action }) => action === "emitted").map(({ id }) => id),
+				).toEqual(names.map((name) => `reader.js#${name}`));
+				expectCorrect(target, pack);
+				const { familyVisits, familyKeys, importChecks, readerChecks } = counters;
+				return { familyVisits, familyKeys, importChecks, readerChecks };
+			});
+			expect(many).toEqual(few);
+			expect(many).toMatchObject({ familyVisits: readers, familyKeys: readers });
+		},
+	);
+
+	test("a constant that takes an equal value from another module follows that one from then on", () => {
+		const target = sourceProject({
+			"a.js": "export const A = 3\n",
+			"b.js": "export const B = 3\n",
+			"chosen.js":
+				'import { A } from "./a.js"\nimport { B } from "./b.js"\nexport const chosen = A\nexport const both = [A, B].length\n',
+			"reader.js":
+				'import { chosen } from "./chosen.js"\nexport function read() { return chosen }\nexport function other(a) { return a }\n',
+			"main.js":
+				'import { read, other } from "./reader.js"\nimport { both } from "./chosen.js"\nconsole.log(read(), other(both))\n',
+		});
+		const edited = (file: string, from: string, to: string) => {
+			rewrite(target, file, from, to);
+			const { emitted, familyVisits, rediscoverBecause } = work(traced(target, pack));
+			expect(rediscoverBecause).toBe(null);
+			expectCorrect(target, pack);
+			return { read: emitted.includes("reader.js#read"), familyVisits };
+		};
+		traced(target, pack);
+		edited("chosen.js", "chosen = A", "chosen = B");
+		const unread = edited("a.js", "A = 3", "A = 4");
+		const read = edited("b.js", "B = 3", "B = 5");
+		expect([unread.read, read.read]).toEqual([false, true]);
+		expect(read.familyVisits).toBe(unread.familyVisits! + 1);
+	});
+
+	test("a field that a function starts to return reaches only who asked for it", () => {
+		const target = sourceProject({
+			"make.js": "export function make(a) { return { v: a } }\n",
+			"reader.js": `import { make } from "./make.js"
+let last
+export function missing(a) { const made = make(a); last = made; return made.w }
+export function present(a) { return make(a).v }
+export function other(a) { return a + last.v }
+`,
+			"main.js":
+				'import { missing, present, other } from "./reader.js"\nconst n = Number(process.argv[2])\nconsole.log(missing(n), present(n), other(n))\n',
+		});
+		traced(target, pack);
+		rewrite(target, "make.js", "{ v: a }", "{ v: a, w: a | 0 }");
+		const { emitted, familyVisits } = work(traced(target, pack));
+		expect(emitted).not.toContain("reader.js#other");
+		// Both callers and `make` itself, but not `other`.
+		expect(familyVisits).toBe(3);
+		expectCorrect(target, pack);
+	});
+
+	test("a module that another program resolved since is looked at as a whole", () => {
+		const target = sourceProject({
+			"dep.js": "export const x = 1\nexport const y = 1\n",
+			"reader.js":
+				'import { x, y } from "./dep.js"\nexport function first() { return x }\nexport function second() { return y }\n',
+			"main.js":
+				'import { first, second } from "./reader.js"\nconsole.log(first(), second())\n',
+			"again.js":
+				'import { first, second } from "./reader.js"\nconsole.log(second(), first())\n',
+		});
+		const other: Project = {
+			...target,
+			graph: {
+				...target.graph,
+				entry: path.join(target.graph.root, "again.js"),
+			},
+			output: `${target.output}-again`,
+		};
+		traced(target, pack);
+		traced(other, pack);
+		rewrite(target, "dep.js", "x = 1", "x = 2");
+		traced(other, pack);
+		// The record of the reader now has `first` as the other program does, with 2.
+		rewrite(target, "dep.js", "x = 2\nexport const y = 1", "x = 1\nexport const y = 3");
 		traced(target, pack);
 		expectCorrect(target, pack);
 	});

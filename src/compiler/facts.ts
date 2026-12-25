@@ -416,6 +416,11 @@ const Question = {
 	hasMade: "h",
 } as const;
 
+/** Whether a question is what a name of an export resolves to. */
+export function asksExport(key: ReadKey): boolean {
+	return key.startsWith(Question.export);
+}
+
 /** The key for the fact of a module's constant. */
 export function constantKey(name: string): ReadKey {
 	return Question.constant + name;

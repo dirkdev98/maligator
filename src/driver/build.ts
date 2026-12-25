@@ -32,6 +32,7 @@ import { EntryContradiction } from "../compiler/entries.ts";
 import {
 	bindingKey,
 	bindingModule,
+	asksExport,
 	changedAnswers,
 	constantKey,
 	constantReads,
@@ -425,7 +426,28 @@ interface FamilyState {
 interface ModuleRecord {
 	readonly outline: ModuleOutline;
 	readonly families: ReadonlyArray<FamilyState>;
+	/** What the build that wrote the record asked other modules to resolve the first families. */
+	readonly asked?: Asked;
 }
+
+/**
+ * Who asked what when a module was resolved, so that a changed answer leads to the
+ * families that rest on it without a look at the others. The record can come from a
+ * build of another program, so it only counts for a head that names the same digest.
+ */
+interface Asked {
+	/** Digest over the keys of the families and `by`. */
+	readonly digest: string;
+	/** How many of the record's families were resolved, which come first. */
+	readonly families: number;
+	/** The positions of those that asked, by module id and question; see `LINKS`. */
+	readonly by: Askers;
+}
+
+type Askers = Readonly<Record<string, Readonly<Record<ReadKey, ReadonlyArray<number>>>>>;
+
+/** The position in `Askers` that stands for linking the module's imports. */
+const LINKS = -1;
 
 /** One link input: an archive holding exactly the current families of a module. */
 interface Bucket {
@@ -479,6 +501,8 @@ interface HeadModule {
 	readonly exports: ModuleOutline["exports"];
 	/** What its links and the inputs of its families asked of modules, by module id. */
 	readonly reads: Readonly<Record<string, ReadonlyArray<ReadKey>>>;
+	/** The digest of `ModuleRecord.asked`, for a module that asked anything. */
+	readonly asked?: string;
 	/** The free globals its families use, which select the installers a link names. */
 	readonly globals: ReadonlyArray<GlobalUse>;
 	readonly languageMembers: ReadonlyArray<LanguageMember>;
@@ -559,7 +583,7 @@ interface HeadGraph {
 	readonly index: HeadIndex;
 }
 
-const HEAD_SCHEMA = 17;
+const HEAD_SCHEMA = 18;
 
 /**
  * The graph of a head as a build that discovered it stored it, in a blob named by its
@@ -1582,8 +1606,8 @@ interface Node {
 	priorRecord: ModuleRecord | undefined;
 	priorRecordLoaded: boolean;
 	resolving: boolean;
-	/** See `HeadModule.reads`; undefined until the module is resolved. */
-	reads: ReadonlyMap<string, ReadonlySet<ReadKey>> | undefined;
+	/** What its links and families asked; undefined until the module is resolved. */
+	asked: Asked | undefined;
 	/** The module record must be rewritten: new outline or new families. */
 	changed: boolean;
 }
@@ -2000,18 +2024,24 @@ class BuildRun {
 			}
 		}
 		this.#headGraph = true;
-		const reopen = new Set<string>();
+		const changes = new ChangedAnswers(previous, trace);
+		/** With whether something changed that no question of the module stands for. */
+		const reopen = new Map<string, boolean>();
+		/** The modules whose imports may resolve to other bindings than before. */
+		const relinked = new Set<string>();
 		for (const node of edited) {
 			const before = this.#priorRecord(node)?.outline;
 			if (before === undefined) {
 				trace.details.rediscoverBecause = `the record of ${node.id} is missing`;
 				return await this.#rediscover();
 			}
-			const changed = changedAnswers(before, node.outline!);
-			for (const id of readersOf(previous, node.id, changed)) reopen.add(id);
+			for (const { id, keys } of changes.answered(node.id, before, node.outline!)) {
+				reopen.set(id, false);
+				if (keys.some(asksExport)) relinked.add(id);
+			}
 		}
 		const changedFacts = trace.stage("refresh-constants", () =>
-			this.#refreshConstants(previous, edited, reopen),
+			this.#refreshConstants(previous, edited, relinked),
 		);
 		if (changedFacts === undefined) return await this.#rediscover();
 		// A namespace object holds the value of an exported constant, which no reader
@@ -2038,16 +2068,15 @@ class BuildRun {
 				if (
 					this.#hasPriorFamily(node.prior!, name) !== this.#hasFamily(node.outline!, name)
 				)
-					reopen.add(entry);
+					reopen.set(entry, true);
 			}
 		}
 		for (const binding of changedFacts) {
-			const module = bindingModule(binding);
-			const fact = constantKey(binding.slice(module.length + 1));
-			for (const id of readersOf(previous, module, (key) => key === fact)) reopen.add(id);
+			for (const { id } of changes.solved(binding))
+				if (!reopen.has(id)) reopen.set(id, false);
 		}
 		for (const node of edited) reopen.delete(node.id);
-		for (const id of reopen) {
+		for (const id of reopen.keys()) {
 			const reason = solveRequirement(previous, id);
 			if (reason !== undefined) {
 				trace.details.rediscoverBecause = reason;
@@ -2058,7 +2087,8 @@ class BuildRun {
 		// reports what its importers do wrong, as a clean build would.
 		await trace.stageAsync("emit", async () => {
 			for (const node of edited) this.#resolve(node);
-			for (const id of reopen) this.#reopen(this.#node(id));
+			for (const [id, whole] of reopen)
+				this.#reopen(this.#node(id), whole ? undefined : changes);
 			await this.#drain();
 		});
 		const [reason] = this.#unresolved;
@@ -2101,6 +2131,7 @@ class BuildRun {
 			const before = new Map(
 				this.#priorRecord(node)?.outline.constants.map((entry) => [entry.name, entry]),
 			);
+			trace.count("constantChecks", outline.constants.length);
 			for (const constant of outline.constants) {
 				const old = before.get(constant.name);
 				if (old && sameDefinition(old, constant)) continue;
@@ -2121,6 +2152,7 @@ class BuildRun {
 		// A read's position check and kind follow the definition it reads, not only its
 		// value, so whatever reads a changed or removed definition is solved again.
 		for (const outline of open.values()) {
+			trace.count("constantChecks", outline.constants.length);
 			for (const constant of outline.constants) {
 				if (constantReads(scope, outline, constant).some((key) => touched.has(key)))
 					dirty.add(bindingKey(outline.id, constant.name));
@@ -2142,6 +2174,7 @@ class BuildRun {
 			if (!open.has(id) && this.#baseModule(id)!.constants.length === 0) continue;
 			const outline = open.get(id) ?? loadOutline(id);
 			if (outline === undefined) return undefined;
+			trace.count("constantChecks", outline.constants.length);
 			for (const constant of outline.constants) {
 				if (
 					sameList(
@@ -2364,7 +2397,7 @@ class BuildRun {
 			priorRecord: undefined,
 			priorRecordLoaded: false,
 			resolving: false,
-			reads: undefined,
+			asked: undefined,
 			changed: false,
 		};
 		this.#c.trace.count("nodesCreated");
@@ -3127,7 +3160,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 	}
 
 	/** Re-resolves an unchanged module that imports a changed interface or reads a changed fact. */
-	#reopen(node: Node): void {
+	#reopen(node: Node, changes?: ChangedAnswers): void {
 		this.#c.trace.count("modulesReopened");
 		if (node.outline === undefined) {
 			const record = this.#moduleRecord(node);
@@ -3139,7 +3172,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		}
 		node.families = undefined;
 		node.bucket = undefined;
-		this.#resolve(node);
+		this.#resolve(node, changes);
 	}
 
 	/**
@@ -3196,7 +3229,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			if (node.role !== "dependency") reached.add(id);
 			this.#importErrors.set(id, importRejection(failed.get(cause)![0]!));
 			node.outline = emptyOutline(node);
-			node.reads = new Map();
+			node.asked = askedOf([], new Map());
 			node.imports = node.imports!.filter(
 				({ module, resolveOnly }) =>
 					resolveOnly || (module !== undefined && this.#nodes.has(module)),
@@ -3213,9 +3246,10 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 	/**
 	 * Decides every family of a module once the interfaces it reads are known: a
 	 * family emitted in this build, a record with an equal key, or a new emission on
-	 * the module's owner.
+	 * the module's owner. With `changes`, the source is the one that the previous head
+	 * resolved, so only the families that asked for one of them are decided again.
 	 */
-	#resolve(node: Node): void {
+	#resolve(node: Node, changes?: ChangedAnswers): void {
 		if (node.resolving || node.outline === undefined) return;
 		for (const { module: imported, resolveOnly } of node.imports!) {
 			if (resolveOnly || imported === undefined) continue;
@@ -3238,24 +3272,45 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		node.resolving = true;
 		const { trace, compiler, options } = this.#c;
 		const output = this.#c.product.request;
-		const reads = new Map<string, Set<ReadKey>>();
-		const read = (id: string, keys: Iterable<ReadKey>) => {
-			let asked = reads.get(id);
-			if (asked === undefined) reads.set(id, (asked = new Set()));
-			for (const key of keys) asked.add(key);
+		const record = this.#moduleRecord(node);
+		const kept = changes && this.#keptFamilies(node, record, changes);
+		const asked = new Map<string, Map<ReadKey, Array<number>>>();
+		const ask = (id: string, key: ReadKey, position: number) => {
+			let keys = asked.get(id);
+			if (keys === undefined) {
+				keys = new Map<ReadKey, Array<number>>();
+				asked.set(id, keys);
+			}
+			const askers = keys.get(key);
+			if (askers === undefined) keys.set(key, [position]);
+			else if (askers.at(-1) !== position) askers.push(position);
 		};
+		if (kept !== undefined)
+			for (const [id, keys] of Object.entries(record!.asked!.by))
+				for (const [key, askers] of Object.entries(keys))
+					for (const position of askers)
+						if (!kept.again.has(position)) ask(id, key, position);
 		const scope = this.#exportScope();
-		const diagnostics = moduleLinkDiagnostics(
-			{
-				...scope,
-				read: (id, key) => {
-					if (id !== node.id) read(id, [key]);
-				},
-			},
-			node.outline,
-		);
-		for (const summary of node.outline.families)
-			diagnostics.push(...familyDiagnostics(scope, node.outline, summary));
+		const diagnostics: Array<Diagnostic> = [];
+		if (kept === undefined || kept.again.has(LINKS)) {
+			for (const { names } of node.outline.imports)
+				trace.count("importChecks", names.length);
+			diagnostics.push(
+				...moduleLinkDiagnostics(
+					{
+						...scope,
+						read: (id, key) => {
+							if (id !== node.id) ask(id, key, LINKS);
+						},
+					},
+					node.outline,
+				),
+			);
+		}
+		// These rest on the module alone.
+		if (kept === undefined)
+			for (const summary of node.outline.families)
+				diagnostics.push(...familyDiagnostics(scope, node.outline, summary));
 		if (diagnostics.length > 0) {
 			if (this.#base === undefined && this.#constants === undefined) {
 				node.resolving = false;
@@ -3265,11 +3320,28 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			this.#diagnostics.push(...diagnostics);
 			return;
 		}
-		const answers: Array<{ summary: FamilySummary; inputs: FamilyInputs }> = [];
+		const answers: Array<{
+			position: number;
+			summary: FamilySummary;
+			inputs: FamilyInputs;
+		}> = [];
 		const inputScope = this.#inputScope(node);
-		for (const summary of node.outline.families) {
-			if (this.#constants !== undefined && this.#omitInitializer(node.outline, summary))
+		const again =
+			kept === undefined
+				? node.outline.families
+				: [...kept.again]
+						.filter((position) => position !== LINKS)
+						.sort((left, right) => left - right)
+						.map((position) => familyNamed(node.outline!, kept.states[position]!.name)!);
+		const positions = kept && new Map(kept.states.map(({ name }, at) => [name, at]));
+		for (const summary of again) {
+			if (
+				kept === undefined &&
+				this.#constants !== undefined &&
+				this.#omitInitializer(node.outline, summary)
+			)
 				continue;
+			trace.count("familyVisits");
 			const answer = familyInputs(node.outline, summary, keepsCalls(output), inputScope);
 			if (answer === undefined) {
 				if (this.#constants === undefined) {
@@ -3282,18 +3354,18 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 				else throw new Error(`${node.id}#${summary.name} has no inputs after the solve`);
 				return;
 			}
-			for (const [id, keys] of answer.reads) read(id, keys);
-			answers.push({ summary, inputs: answer.inputs });
+			const position = positions?.get(summary.name) ?? answers.length;
+			for (const [id, keys] of answer.reads)
+				for (const key of keys) ask(id, key, position);
+			answers.push({ position, summary, inputs: answer.inputs });
 		}
-		// They replace what the module read before, also when its inputs come out the same.
-		node.reads = reads;
-		const record = this.#moduleRecord(node);
 		const known = new Map(
 			[...(this.#priorRecord(node)?.families ?? []), ...(record?.families ?? [])].map(
 				(family) => [family.key, family],
 			),
 		);
-		const slots: Array<{ state: FamilyState; fresh: boolean } | undefined> = [];
+		const slots: Array<{ state: FamilyState; fresh: boolean } | undefined> =
+			kept?.states.map((state) => ({ state, fresh: false })) ?? [];
 		const missing = Object.create(null) as Record<string, FamilyInputs>;
 		const missingSlots: Array<{
 			index: number;
@@ -3301,8 +3373,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			key: string;
 			digest: string;
 		}> = [];
-		for (const { summary, inputs } of answers) {
-			trace.count("familyVisits");
+		for (const { position, summary, inputs } of answers) {
 			const digest = inputsDigest(inputs);
 			const key =
 				options.persistence === "off"
@@ -3311,10 +3382,10 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			if (options.persistence !== "off") trace.count("familyKeys");
 			const fresh = node.emitted.get(summary.name);
 			if (fresh?.inputs === digest) {
-				slots.push({
+				slots[position] = {
 					state: { name: summary.name, key, output: toRecord(fresh) },
 					fresh: true,
-				});
+				};
 				continue;
 			}
 			if (fresh !== undefined) trace.count("rejectedOutputs");
@@ -3324,12 +3395,12 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 					? candidate
 					: undefined;
 			if (reusable) {
-				slots.push({ state: reusable, fresh: false });
+				slots[position] = { state: reusable, fresh: false };
 				continue;
 			}
 			missing[summary.name] = inputs;
-			missingSlots.push({ index: slots.length, name: summary.name, key, digest });
-			slots.push(undefined);
+			missingSlots.push({ index: position, name: summary.name, key, digest });
+			slots[position] = undefined;
 		}
 		const complete = (emitted: ReadonlyArray<FamilyOutput>) => {
 			const byName = new Map(emitted.map((family) => [family.name, family]));
@@ -3344,7 +3415,14 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 				slots[index] = { state: { name, key, output: toRecord(output) }, fresh: true };
 			}
 			node.families = slots.map((slot) => slot!);
-			if (missingSlots.length > 0 || !record) node.changed = true;
+			// They replace what the module asked before, also when its inputs come out the same.
+			if (options.persistence !== "off") node.asked = askedOf(node.families, asked);
+			if (
+				missingSlots.length > 0 ||
+				!record ||
+				record.asked?.digest !== node.asked?.digest
+			)
+				node.changed = true;
 			// Every family is decided, so the parse and lowered bodies can go; a later
 			// recovery that needs them again analyzes the module anew.
 			if (node.owner !== undefined) {
@@ -3389,6 +3467,24 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 				complete(result.reply.emitted);
 			}),
 		);
+	}
+
+	/**
+	 * The families of an unchanged module as the previous head has them, with the positions
+	 * of those that rest on what changed. Undefined when the module's record is not the one
+	 * that this head was made with.
+	 */
+	#keptFamilies(
+		{ id, prior }: Node,
+		record: ModuleRecord | undefined,
+		changes: ChangedAnswers,
+	): KeptFamilies | undefined {
+		const asked = record?.asked;
+		if (asked === undefined || asked.digest !== prior?.asked) return undefined;
+		return {
+			states: record!.families.slice(0, asked.families),
+			again: changes.askers(id, asked.by),
+		};
 	}
 
 	/**
@@ -5091,6 +5187,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 				outline: node.outline,
 				// Bounded, so a module edited many times does not grow its record forever.
 				families: [...current, ...older].slice(0, current.length * 2 + 16),
+				...(node.asked === undefined ? {} : { asked: node.asked }),
 			};
 			records.push({ kind: "module", key: moduleKey(compiler, node), value: record });
 		}
@@ -5276,7 +5373,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			digest: node.digest,
 			imports: this.#importUses(node),
 			exports: node.exports!,
-			reads: node.reads ? sortedReads(node.reads) : (node.prior?.reads ?? {}),
+			...readsOf(node),
 			globals,
 			languageMembers,
 			...(objects === undefined ? {} : { objects }),
@@ -6307,24 +6404,114 @@ function hasComplexExports(exports: ModuleOutline["exports"]): boolean {
 	);
 }
 
-/** The modules of a head that asked module `id` something that `changed`. */
-function readersOf(
-	{ modules, index }: ProductHead,
-	id: string,
-	changed: (key: ReadKey) => boolean,
-): Array<string> {
-	return (own(index.readers, id) ?? []).flatMap((position) => {
-		const reader = modules[position]!;
-		return own(reader.reads, id)?.some(changed) ? [reader.id] : [];
-	});
+/** What an edit changed of the answers that the modules of a head got from each other. */
+class ChangedAnswers {
+	readonly #head: ProductHead;
+	readonly #trace: Trace;
+	/** By module id, for a module whose source changed. */
+	readonly #answers = new Map<string, (key: ReadKey) => boolean>();
+	/** The questions for constants whose facts changed, by module id. */
+	readonly #facts = new Map<string, Set<ReadKey>>();
+
+	constructor(head: ProductHead, trace: Trace) {
+		this.#head = head;
+		this.#trace = trace;
+	}
+
+	/** Takes in the new source of a module. Returns who asked for what it answers differently. */
+	answered(id: string, before: ModuleOutline, after: ModuleOutline) {
+		const changed = changedAnswers(before, after);
+		this.#answers.set(id, changed);
+		return this.#readersOf(id, changed);
+	}
+
+	/** Takes in a constant whose fact changed or that is gone, and returns who asked for it. */
+	solved(binding: string) {
+		const id = bindingModule(binding);
+		const fact = constantKey(binding.slice(id.length + 1));
+		const facts = this.#facts.get(id);
+		if (facts === undefined) this.#facts.set(id, new Set([fact]));
+		else facts.add(fact);
+		return this.#readersOf(id, (key) => key === fact);
+	}
+
+	/** The askers of anything that changed. */
+	askers(asker: string, by: Askers): Set<number> {
+		const found = new Set<number>();
+		for (const id of new Set([...this.#answers.keys(), ...this.#facts.keys()])) {
+			const asked = Object.entries(own(by, id) ?? {});
+			this.#trace.count("readerChecks", asked.length);
+			for (const [key, positions] of asked)
+				if (
+					this.#facts.get(id)?.has(key) ||
+					// Its own source did not change.
+					(id !== asker && this.#answers.get(id)?.(key))
+				)
+					for (const position of positions) found.add(position);
+		}
+		return found;
+	}
+
+	/** The modules that asked module `id` something that `changed`, and what. */
+	#readersOf(id: string, changed: (key: ReadKey) => boolean) {
+		const { modules, index } = this.#head;
+		return (own(index.readers, id) ?? []).flatMap((position) => {
+			const reader = modules[position]!;
+			const asked = own(reader.reads, id) ?? [];
+			this.#trace.count("readerChecks", asked.length);
+			const keys = asked.filter(changed);
+			return keys.length > 0 ? [{ id: reader.id, keys }] : [];
+		});
+	}
 }
 
-function sortedReads(
-	reads: ReadonlyMap<string, ReadonlySet<ReadKey>>,
-): HeadModule["reads"] {
-	return Object.fromEntries(
-		[...reads.keys()].sort().map((id) => [id, [...reads.get(id)!].sort()]),
+/** The families of a module that a build keeps or decides again. */
+interface KeptFamilies {
+	readonly states: ReadonlyArray<FamilyState>;
+	/** The positions to decide again, with `LINKS` for the imports. */
+	readonly again: ReadonlySet<number>;
+}
+
+/** The questions of a module in an order that doesn't depend on how it was resolved. */
+function askedOf(
+	families: ReadonlyArray<{ readonly state: FamilyState }>,
+	asked: ReadonlyMap<string, ReadonlyMap<ReadKey, ReadonlyArray<number>>>,
+): Asked {
+	const by: Askers = Object.fromEntries(
+		[...asked.keys()].sort().map((id) => {
+			const keys = asked.get(id)!;
+			return [
+				id,
+				Object.fromEntries(
+					[...keys.keys()]
+						.sort()
+						.map((key) => [key, [...keys.get(key)!].sort((left, right) => left - right)]),
+				),
+			];
+		}),
 	);
+	const rests = [families.map(({ state }) => state.key), by];
+	return {
+		digest: sha256(JSON.stringify(rests)),
+		families: families.length,
+		by,
+	};
+}
+
+/** What the head says of the questions of a module, those of its previous one if this build asked none. */
+function readsOf({ asked, prior }: Node): Pick<HeadModule, "reads" | "asked"> {
+	if (asked === undefined)
+		return {
+			reads: prior?.reads ?? {},
+			...(prior?.asked === undefined ? {} : { asked: prior.asked }),
+		};
+	const reads = Object.fromEntries(
+		Object.entries(asked.by).map(([id, keys]) => [id, Object.keys(keys)]),
+	);
+	return {
+		reads,
+		...(Object.keys(reads).length === 0 ? {} : { asked: asked.digest }),
+	};
 }
 
 function sameList<T>(left: ReadonlyArray<T>, right: ReadonlyArray<T>): boolean {
