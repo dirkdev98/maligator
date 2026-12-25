@@ -78,6 +78,10 @@ describe("a record that never leaves its function is no object", () => {
 			"function f(go) { let p = { n: 0 }; while (go(p.n)) p = { n: p.n + 1 }; return p.n }",
 		],
 		[
+			"kept in some rounds of a loop and replaced in others",
+			"function f(go) { let p = { n: 0 }; while (go(p.n)) { if (go(1)) continue; p = { n: p.n + 1 } } return p.n }",
+		],
+		[
 			"exchanged with another in a loop",
 			"function f(go) { let a = { n: 0 }, b = { n: 1 }; while (go()) { const t = a; a = b; b = t; a.n++ } return a.n - b.n }",
 		],

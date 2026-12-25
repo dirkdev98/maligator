@@ -6778,6 +6778,16 @@ function inner(limit) { const p = { n: 0 }; let turns = 0; while (step("n" + p.n
 show(count(n), text(n), exchange(n), exchange(2), least(n), inner(n))`,
 		],
 		[
+			"loops keep a record in some rounds and replace or write it in others",
+			`
+function skip(limit) { let p = { n: 0 }; let i = 0; while (i < limit && i < 9) { i++; if (i & 1) continue; p = { n: p.n + i } } return p.n }
+function wrote(limit) { let p = { n: 0, last: "none" }; let i = 0; while (i < limit && i < 9) { i++; if (i % 3 === 1) { p.n += i; continue } if (i % 3 === 2) { p.last = i; continue } p = { last: p.last + "/" + i, n: p.n * 2 } } return p.n + ":" + p.last }
+function traded(limit) { let p = { n: 0 }, q = { n: 100 }; let i = 0; while (i < limit && i < 9) { i++; if (i & 1) continue; if (i & 2) { const t = p; p = q; q = t; continue } p.n++; q = { n: q.n + p.n } } return p.n + "," + q.n }
+function again(limit) { let p = { n: 1 }; a: for (;;) { for (let i = 0; i < limit && i < 9; i++) { if (i === 2) continue; if (step("at" + p.n, p.n) > 20) break a; if (i === 3) { p = { n: p.n * 2 }; continue a } p.n++ } return p.n } return -p.n }
+function thrown(limit) { let p = { n: 0 }; let i = 0; while (i < limit && i < 9) { i++; try { if (i & 1) continue; if (i === 4) throw p; p = { n: p.n + i } } catch (error) { p.n = error.n + 50 } } return p.n }
+for (const limit of [n, 2, 5]) show(skip(limit), wrote(limit), traded(limit), again(limit), thrown(limit))`,
+		],
+		[
 			"a record stays one object under two names, in another object, for a caller and in a comparison",
 			`
 function names(flag) { const a = { n: 0 }; let p = { n: 1 }; if (flag) p = a; p.n = 7; return a.n }

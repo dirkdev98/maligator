@@ -637,7 +637,7 @@ class RecordFields {
 			});
 		let isPassed = false;
 		// The record itself, and every operation whose value can only be that record.
-		const names = [value];
+		const names = new Set([value]);
 		for (const name of names) {
 			if (group.keeper !== undefined) break;
 			isPassed = this.#collectNamed(record, name, names) || isPassed;
@@ -646,7 +646,7 @@ class RecordFields {
 	}
 
 	/** The same for the uses of one `name` of a record. Adds the names that follow from it. */
-	#collectNamed(record: PrivateRecord, name: number, names: Array<number>): boolean {
+	#collectNamed(record: PrivateRecord, name: number, names: Set<number>): boolean {
 		const { ir, blockOf, uses } = this.#analysis;
 		const { group } = record;
 		const first = uses.userStart[name]!;
@@ -722,8 +722,9 @@ class RecordFields {
 		for (let at = takerStart[name]!; at < takerStart[name + 1]!; at++) {
 			const phi = takers[at]!;
 			if (!this.#runs(blockOf[phi]!)) continue;
-			if (this.#resolve(phi) === record.value) {
-				names.push(phi);
+			// One that takes itself, in a round of a loop that keeps the record, is a taker still.
+			if (phi !== record.value && this.#resolve(phi) === record.value) {
+				names.add(phi);
 				continue;
 			}
 			record.takenIn.add(blockOf[phi]!);
@@ -739,7 +740,7 @@ class RecordFields {
 	 * each read of it is another name of the record. A literal that other records meet at a
 	 * phi doesn't tell which one a read gets.
 	 */
-	#hold(literal: number, name: number, group: Group, names: Array<number>): void {
+	#hold(literal: number, name: number, group: Group, names: Set<number>): void {
 		const { ir } = this.#analysis;
 		const holder = this.#records.get(literal);
 		const properties = ir.literals[ir.a[literal]!]!;
@@ -759,7 +760,7 @@ class RecordFields {
 			if (!fields.has(field)) continue;
 			else if (stored !== undefined || ir.op[index] !== Op.GetNamed)
 				return keep(group, "use", index);
-			else if (!names.includes(index)) names.push(index);
+			else names.add(index);
 		group.holders.add(holder.group);
 	}
 
