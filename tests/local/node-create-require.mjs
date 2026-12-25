@@ -50,6 +50,13 @@ show("bundler forwarder", [
 	__require("./create-require-bundled.cjs").name,
 ]);
 
+// The program can't hold a stylesheet, which only the second parameter would load.
+const readWith = (file, id) => require(id).basename(file);
+show("later parameter", [
+	readWith("./commonjs-require/shadowed.css", "path"),
+	((label, id) => label + require(id).name)("later ", "./create-require-target.cjs"),
+]);
+
 const specifier = "./create-require-target.cjs";
 show("computed", require(specifier) === target);
 show("resolve", [

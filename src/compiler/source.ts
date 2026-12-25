@@ -193,6 +193,8 @@ export interface ImportRecord {
 	/** A CommonJS filename lookup with no module evaluation edge. */
 	readonly resolveOnly?: true;
 	readonly createdRequireBase?: string;
+	/** The function called may be the program's own, so only a file that holds a module counts. */
+	readonly guessed?: true;
 	readonly dynamic?: true;
 	/**
 	 * Only dynamic imports request the module: it adds no evaluation edge, and a
@@ -869,7 +871,7 @@ export function analyzeModule(
 	const scope = new Map<string, ModuleBinding>();
 	const imports: Array<ImportRecord> = [];
 	const hostInitializers = new Set<string>();
-	for (const source of loaded ? [] : (commonJS?.requires ?? [])) {
+	for (const { source, guessed } of loaded ? [] : (commonJS?.requires ?? [])) {
 		const request = String(source.value);
 		if (canonicalHostSpecifier(request) === "node:worker_threads")
 			hostInitializers.add("node:worker_threads");
@@ -879,6 +881,7 @@ export function analyzeModule(
 			column: (source.loc?.start.column ?? 0) + 1,
 			names: [],
 			require: request,
+			...(guessed ? { guessed } : {}),
 		});
 	}
 	for (const source of loaded ? [] : (commonJS?.resolves ?? [])) {
@@ -991,7 +994,7 @@ export function analyzeModule(
 	let computedImports = options.evalPolicy === true && isEntryRole(role);
 	let computedDefer = false;
 	let requestsNodeModule = (commonJS?.requires ?? []).some(
-		({ value }) => canonicalHostSpecifier(value) === "node:module",
+		({ source }) => canonicalHostSpecifier(source.value) === "node:module",
 	);
 	if (/\bimport(?:\s|\/\*[^]*?\*\/|\/\/[^\r\n\u2028\u2029]*)*[.(]/u.test(text))
 		walkSyntax(statements, (node) => {
@@ -1109,19 +1112,40 @@ export function analyzeModule(
 		const unshadowed = (node: ESTree.Node | undefined): node is ESTree.Identifier =>
 			node?.type === "Identifier" &&
 			!ancestors.some((parent) => localBindings(parent).has(node.name));
-		const alias = (node: ESTree.Node | undefined): ESTree.Node | undefined => {
-			if (node?.type !== "Identifier") return node;
-			const owner = ancestors.findLast((parent) => localBindings(parent).has(node.name));
+		const reading = new Set<ESTree.Node>();
+		/** Reads `node`, or the initializer of the constant it names in the scope of that constant. */
+		const throughConstant = <T>(
+			node: ESTree.Node | undefined,
+			read: (value: ESTree.Node | undefined) => T,
+		): T => {
+			if (node?.type !== "Identifier") return read(node);
+			const depth = ancestors.findLastIndex((parent) =>
+				localBindings(parent).has(node.name),
+			);
+			const owner = ancestors[depth];
 			const constants =
 				owner === undefined
 					? initializers
 					: owner.type === "BlockStatement"
 						? constantsOf(owner.body)
 						: undefined;
-			return constants?.get(node.name) ?? node;
+			const value = constants?.get(node.name);
+			// Two constants can name each other, which only fails once they are evaluated.
+			if (value === undefined || reading.has(value)) return read(node);
+			const inner = ancestors.splice(depth + 1);
+			reading.add(value);
+			try {
+				return throughConstant(value, read);
+			} finally {
+				reading.delete(value);
+				ancestors.push(...inner);
+			}
 		};
-		const factory = (node: ESTree.Node): WorkerRequest["factory"] => {
-			const callee = alias(node);
+		const literalText = (node: ESTree.Node | undefined): string | undefined =>
+			node?.type === "Literal" && typeof node.value === "string" ? node.value : undefined;
+		const factory = (node: ESTree.Node): WorkerRequest["factory"] =>
+			throughConstant(node, factoryOf);
+		const factoryOf = (callee: ESTree.Node | undefined): WorkerRequest["factory"] => {
 			const receiver = callee?.type === "MemberExpression" ? callee.object : callee;
 			if (!unshadowed(receiver)) return;
 			const binding = scope.get(receiver.name);
@@ -1160,8 +1184,9 @@ export function analyzeModule(
 		 * file and `..` its directory. A function counts by its name, since a file that is
 		 * registered without need only costs its size.
 		 */
-		const filePath = (source: ESTree.Node | undefined): string | undefined => {
-			const node = alias(source);
+		const filePath = (node: ESTree.Node | undefined): string | undefined =>
+			throughConstant(node, filePathOf);
+		const filePathOf = (node: ESTree.Node | undefined): string | undefined => {
 			switch (node?.type) {
 				case "Identifier":
 					if (commonJS === undefined || scope.has(node.name) || !unshadowed(node)) return;
@@ -1208,9 +1233,9 @@ export function analyzeModule(
 							if (base === undefined) return;
 							const names: Array<string> = [];
 							for (const argument of node.arguments.slice(module ? 0 : 1)) {
-								const name = alias(argument);
-								if (name?.type !== "Literal" || typeof name.value !== "string") return;
-								names.push(name.value);
+								const name = throughConstant(argument, literalText);
+								if (name === undefined) return;
+								names.push(name);
 							}
 							return joinPath(base, ...names);
 						}
@@ -1255,22 +1280,17 @@ export function analyzeModule(
 			origin?: WorkerRequest["factory"],
 			explicit = false,
 		): void => {
-			const literal = alias(source);
-			if (
-				literal?.type !== "Literal" ||
-				typeof literal.value !== "string" ||
-				filePath(base) !== "."
-			)
-				return;
+			const specifier = throughConstant(source, literalText);
+			if (specifier === undefined || filePath(base) !== ".") return;
 			if (
 				!explicit &&
 				origin === undefined &&
-				!/\.[cm]?[jt]s(?:[?#]|$)/.test(literal.value) &&
-				!(aliases !== undefined && Object.hasOwn(aliases, literal.value))
+				!/\.[cm]?[jt]s(?:[?#]|$)/.test(specifier) &&
+				!(aliases !== undefined && Object.hasOwn(aliases, specifier))
 			)
 				return;
 			workerRequests.push({
-				specifier: literal.value,
+				specifier,
 				line: source?.loc?.start.line ?? 1,
 				column: (source?.loc?.start.column ?? 0) + 1,
 				...(origin === undefined ? {} : { factory: origin }),
@@ -1300,17 +1320,13 @@ export function analyzeModule(
 					)
 						request(node.arguments[0], node.arguments[1]);
 					else if (calledName(callee) === "Worker") {
-						const entry = alias(node.arguments[0]);
+						const entry = throughConstant(node.arguments[0], literalText);
 						// A module names its own file all the time, so only a worker's counts.
-						if (filePath(entry) === ".") requestFile(node, ".", "module");
+						if (filePath(node.arguments[0]) === ".") requestFile(node, ".", "module");
 						// Node reads a relative path from the working directory, where a program
 						// that is started from its project finds it.
-						else if (
-							entry?.type === "Literal" &&
-							typeof entry.value === "string" &&
-							/^\.\.?\//.test(entry.value)
-						)
-							requestFile(node, entry.value, "project");
+						else if (entry !== undefined && /^\.\.?\//.test(entry))
+							requestFile(node, entry, "project");
 					}
 					return;
 				}
@@ -3333,8 +3349,8 @@ type LoaderValue =
 	| { readonly kind: "prototype" }
 	/** `base` is known only for the calls in `createdRequireSites`. */
 	| { readonly kind: "require"; readonly base: string | undefined }
-	/** A function that passes what it is called with to a loader of that base. */
-	| { readonly kind: "forwarder"; readonly base: string }
+	/** A function that passes its parameter at index `request` to a loader of that base. */
+	| { readonly kind: "forwarder"; readonly base: string; readonly request: number }
 	| { readonly kind: "lookup" }
 	| { readonly kind: "process" }
 	| { readonly kind: "global" }
@@ -3619,32 +3635,34 @@ function collectLoaders({
 		for (const name of boundNames(id))
 			exportedVariables.set(name, variableAt(parents, id, name));
 
-	const literalRequest = (call: ESTree.CallExpression) => {
-		const request = call.arguments[0];
+	const literalRequest = (call: ESTree.CallExpression, at = 0) => {
+		const request = call.arguments[at];
 		return request?.type === "Literal" && typeof request.value === "string"
 			? request
 			: undefined;
 	};
 	const replaced = new Set<ESTree.Node>();
 	/** The request of a call to a `require`. Several flows can reach one call, and an alias applies once. */
-	const resolvedRequest = (call: ESTree.CallExpression) => {
-		const request = literalRequest(call);
+	const resolvedRequest = (call: ESTree.CallExpression, at?: number) => {
+		const request = literalRequest(call, at);
 		if (request !== undefined && !replaced.has(request)) {
 			replaced.add(request);
 			request.value = aliasedRequest(aliases, request.value, "require");
 		}
 		return request;
 	};
-	const seen = new Set<string>();
+	const seen = new Map<string, number>();
 	/** Records a loader's request and gives the loader its result leads to, if any. */
 	const load = (
 		call: ESTree.CallExpression,
-		base: string | undefined,
+		value: Extract<LoaderValue, { readonly base: string | undefined }>,
 	): LoaderValue | undefined => {
-		const request = resolvedRequest(call);
+		const { base } = value;
+		const at = value.kind === "forwarder" ? value.request : 0;
+		const request = resolvedRequest(call, at);
 		if (request === undefined) {
 			onComputedLoad(call);
-			if (base !== undefined) forward(call, base);
+			if (base !== undefined) forwardParameter(call.arguments[at], base);
 			return undefined;
 		}
 		if (hostImportSlot(canonicalHostSpecifier(request.value), "default") >= 0)
@@ -3653,16 +3671,19 @@ function collectLoaders({
 		if (recordSourceBuiltinLoad(request, request.value, imports) || base === undefined)
 			return undefined;
 		const specifier = `\0createRequire:${JSON.stringify([base, request.value])}`;
-		if (seen.has(specifier)) return undefined;
-		seen.add(specifier);
-		imports.push({
+		const known = seen.get(specifier);
+		const guessed = value.kind === "forwarder";
+		if (known !== undefined && (guessed || !imports[known]!.guessed)) return undefined;
+		seen.set(specifier, known ?? imports.length);
+		imports[known ?? imports.length] = {
 			specifier,
 			line: request.loc?.start.line ?? 0,
 			column: (request.loc?.start.column ?? 0) + 1,
 			names: [],
 			require: request.value,
 			createdRequireBase: base,
-		});
+			...(guessed ? { guessed } : {}),
+		};
 		return undefined;
 	};
 	// The runtime answers only with modules whose installers the program links, so a
@@ -3719,15 +3740,13 @@ function collectLoaders({
 	const handOn = (node: ESTree.Node, value: LoaderValue) => {
 		if (!["process", "global", "forwarder"].includes(value.kind)) onComputedLoad(node);
 	};
-	// A computed key rarely means `process` among everything the global object holds.
 	/**
-	 * The function around `node`, which hands on a loader or calls it with a computed
-	 * request, can load what its callers name, such as the `__require` of a bundler.
+	 * The function around `node`, which hands on a loader, can load what its callers name
+	 * first, such as the `__require` of a bundler.
 	 */
-	const forward = (node: ESTree.Node, base: string) => {
-		const value: LoaderValue = { kind: "forwarder", base };
+	const forward = (node: ESTree.Node, value: LoaderValue) => {
 		let inside = false;
-		for (let at = parents.get(node); at !== undefined; at = parents.get(at)) {
+		for (let at: ESTree.Node | undefined = node; at !== undefined; at = parents.get(at)) {
 			if (at.type === "FunctionDeclaration" && at.id)
 				return follow(at, at.id.name, value);
 			inside ||=
@@ -3735,6 +3754,17 @@ function collectLoaders({
 			if (inside && at.type === "VariableDeclarator") return assign(at.id, value);
 		}
 	};
+	/** A function that calls a loader with a parameter of its own loads what callers pass there. */
+	const forwardParameter = (argument: ESTree.Node | undefined, base: string) => {
+		if (argument?.type !== "Identifier") return;
+		const owner = variableAt(parents, argument, argument.name);
+		if (owner === undefined || !("params" in owner)) return;
+		const request = owner.params.findIndex(
+			(parameter) => parameter.type === "Identifier" && parameter.name === argument.name,
+		);
+		if (request >= 0) forward(owner, { kind: "forwarder", base, request });
+	};
+	// A computed key rarely means `process` among everything the global object holds.
 	const computedKey = (node: ESTree.Node, value: LoaderValue) => {
 		if (value.kind !== "global") onComputedLoad(node);
 	};
@@ -3784,8 +3814,7 @@ function collectLoaders({
 				return classify(parent, { kind: "require", base });
 			}
 			if ("base" in value || value.kind === "lookup") {
-				const result =
-					value.kind === "lookup" ? lookup(parent) : load(parent, value.base);
+				const result = value.kind === "lookup" ? lookup(parent) : load(parent, value);
 				if (result !== undefined) classify(parent, result);
 				return;
 			}
@@ -3818,14 +3847,14 @@ function collectLoaders({
 					const call = parents.get(parent);
 					if (call?.type !== "CallExpression" || call.callee !== parent) return;
 					const request = resolvedRequest(call);
-					if (request && sourceNodeModule(request.value) === undefined)
-						load(call, value.base);
+					if (request && sourceNodeModule(request.value) === undefined) load(call, value);
 					return;
 				}
 			}
 		}
 		handOn(node, value);
-		if (value.kind === "require" && value.base !== undefined) forward(node, value.base);
+		if (value.kind === "require" && value.base !== undefined)
+			forward(node, { kind: "forwarder", base: value.base, request: 0 });
 	};
 
 	for (const { clause, name, value } of imported) follow(clause, name, value);
@@ -3862,20 +3891,29 @@ function collectLoaders({
 	for (const { node, value } of pending) classify(node, value);
 }
 
+/** A literal request of a CommonJS module, `guessed` when it goes through a parameter. */
+interface RequiredFile {
+	readonly source: ESTree.StringLiteral;
+	readonly guessed?: true;
+}
+
 function commonJSDeclarations(
 	program: ESTree.Program,
 	exportNames: ReadonlyArray<string>,
 ): {
 	statements: Array<ESTree.FunctionDeclaration>;
-	requires: Array<ESTree.StringLiteral>;
+	requires: Array<RequiredFile>;
 	resolves: Array<ESTree.StringLiteral>;
 	exports: Array<string>;
 } {
-	const requires = new Map<string, ESTree.StringLiteral>();
+	const requires = new Map<string, RequiredFile>();
 	const resolves = new Map<string, ESTree.StringLiteral>();
 	const ancestors: Array<ESTree.Node> = [];
-	/** Whether code inside the module binds the name. At its top level that is the wrapper's. */
-	const isShadowed = (node: ESTree.Identifier) => {
+	/**
+	 * What code inside the module binds the name to. At its top level that is the wrapper's
+	 * `require`, and a parameter can receive it, as in the factory of a UMD module.
+	 */
+	const requireAt = (node: ESTree.Identifier): "module" | "parameter" | "other" => {
 		const parents = new Map<ESTree.Node, ESTree.Node>();
 		let child: ESTree.Node = node;
 		for (const parent of ancestors.toReversed()) {
@@ -3883,7 +3921,12 @@ function commonJSDeclarations(
 			parents.set(child, parent);
 			child = parent;
 		}
-		return bindingAt(parents, node, node.name) !== undefined;
+		const binding = bindingAt(parents, node, node.name);
+		if (binding === undefined) return "module";
+		return "params" in binding &&
+			binding.params.some((parameter) => boundNames(parameter).includes(node.name))
+			? "parameter"
+			: "other";
 	};
 	const visit = (node: ESTree.Node) => {
 		if (node.type === "CallExpression") {
@@ -3891,7 +3934,10 @@ function commonJSDeclarations(
 			const name = node.arguments[0];
 			if (name?.type === "Literal" && typeof name.value === "string") {
 				if (callee.type === "Identifier" && callee.name === "require") {
-					if (!isShadowed(callee)) requires.set(name.value, name);
+					const from = requireAt(callee);
+					if (from === "module") requires.set(name.value, { source: name });
+					else if (from === "parameter" && !requires.has(name.value))
+						requires.set(name.value, { source: name, guessed: true });
 				} else if (
 					callee.type === "MemberExpression" &&
 					callee.object.type === "Identifier" &&
@@ -3900,7 +3946,7 @@ function commonJSDeclarations(
 						? callee.property.type === "Literal" && callee.property.value === "resolve"
 						: callee.property.type === "Identifier" &&
 							callee.property.name === "resolve") &&
-					!isShadowed(callee.object)
+					requireAt(callee.object) !== "other"
 				) {
 					resolves.set(name.value, name);
 				}

@@ -632,6 +632,10 @@ static MalValue node_module_attach_require_table(
     if (argc < 3 || !mal_value_is_native_function_object(args[0])) return mal_value_new_undefined();
     MalNativeFunctionObject *require = mal_value_to_native_function_object(args[0]);
     if (require->callback != node_module_require) return mal_value_new_undefined();
+    // A method named createRequire can return a loader that was made elsewhere.
+    if (!mal_value_is_undefined(mal_native_function_object_get_slot(require, REQUIRE_TABLE))) {
+        return mal_value_new_undefined();
+    }
     mal_native_function_object_set_slot(require, REQUIRE_TABLE, args[1]);
     MalValue resolve = mal_native_function_object_get_slot(require, REQUIRE_RESOLVER);
     mal_native_function_object_set_slot(mal_value_to_native_function_object(resolve), RESOLVE_FILENAMES, args[2]);

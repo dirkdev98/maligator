@@ -2592,8 +2592,12 @@ class BuildRun {
 					? previous.module
 					: undefined;
 			// The program throws when it requires an addon, so that it can do without.
-			const module =
-				record.require !== undefined && found?.endsWith(".node") ? undefined : found;
+			const unusable =
+				record.require !== undefined &&
+				found !== undefined &&
+				(found.endsWith(".node") ||
+					(record.guessed && !importsSource(found) && !found.endsWith(".json")));
+			const module = unusable ? undefined : found;
 			if (
 				(record.resolveOnly || record.require !== undefined || record.dynamicOnly) &&
 				module === undefined

@@ -26,3 +26,10 @@ try {
 }
 require = replacement;
 console.log("reassigned after first use", read());
+require = original;
+(function (factory) {
+	factory(require, exports);
+})(function (require, exports) {
+	exports.passed = require("./passed.cjs");
+});
+console.log("passed to a factory", exports.passed);

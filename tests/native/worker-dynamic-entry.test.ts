@@ -61,3 +61,28 @@ parentPort.postMessage(42);
 	for (const binary of [pair.compiled, pair.interpreted])
 		expect(runToStdout(binary, { timeoutMs: 30_000 })).toBe("42\n");
 }, 300_000);
+
+it("compiles paths whose constants name each other", () => {
+	const main = path.join(outDir, "named-each-other.mjs");
+	writeFileSync(
+		main,
+		`import { dirname } from "node:path";
+function above(directory) {
+	const parent = dirname(directory);
+	{
+		const directory = dirname(parent);
+		return directory;
+	}
+}
+console.log(above("/a/b/c"));
+`,
+	);
+	const binary = buildNativeBinary({
+		fixture: main,
+		name: "named-each-other",
+		mainFile: HOST_MAIN,
+		outDir,
+		compiled: true,
+	});
+	expect(runToStdout(binary)).toBe("/a\n");
+}, 300_000);
