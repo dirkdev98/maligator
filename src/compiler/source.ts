@@ -7273,7 +7273,8 @@ class FamilyLowering {
 
 	/**
 	 * Whether other code can reach `name` before the pattern at `position` declares it:
-	 * through the shared module state, a direct eval, or a closure that already exists.
+	 * through the shared module state, a direct eval, or a closure that already exists, such
+	 * as one that makes what the pattern reads. That one counts from where the pattern starts.
 	 * A binding of a loop's body is a new one in each iteration, so a closure written
 	 * after the pattern never holds the one the pattern declares.
 	 */
@@ -7283,7 +7284,7 @@ class FamilyLowering {
 		if (binding.storage === undefined) return false;
 		return (
 			this.#scopes.some((scope) => this.#evalScopes.has(scope)) ||
-			(binding.captured ?? 0) < position
+			(binding.captured ?? 0) <= position
 		);
 	}
 
