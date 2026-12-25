@@ -37,7 +37,7 @@ const hang = setTimeout(() => {
 try {
 	for await (const _ of watch(aborted, { signal: AbortSignal.abort() }));
 } catch (error) {
-	console.log("promises already aborted", error.name, error.code);
+	console.log("promises already aborted", error.name, error.code, JSON.stringify(error));
 } finally {
 	clearTimeout(hang);
 	rmSync(aborted, { recursive: true, force: true });
@@ -67,4 +67,19 @@ for (const options of [
 		);
 	}
 }
+const missing = path.join(tmpdir(), "mal-never-there");
+for (const [label, ...input] of [
+	["a missing file", missing],
+	["a number", 5],
+	["a bad option", tmpdir(), { persistent: 1 }],
+]) {
+	const iterator = watch(...input);
+	console.log(
+		"promises first next of",
+		label,
+		await iterator.next().catch((error) => `${error.name} ${error.code}`),
+	);
+}
+const unused = watch(missing);
+console.log("promises unused", await unused.return(), await unused.next());
 if (!renamed) throw new Error("Timed out waiting for a promises.watch notification");

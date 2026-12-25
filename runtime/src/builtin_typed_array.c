@@ -460,7 +460,9 @@ static MalValue mal_typed_array_construct(MalVm *vm, MalTypedArrayKind kind, con
             }
             // GetMethod(@@iterator): a present-but-non-callable value is a TypeError.
             if (!mal_value_is_nil(iterator_method) && !mal_value_is_callable(iterator_method)) {
-                mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Symbol.iterator is not a function");
+                mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                    "TypedArray's constructor requires that the property of the first argument, "
+                    "items[Symbol.iterator], when exists, be a function");
                 return mal_value_new_undefined();
             }
         }
@@ -2359,7 +2361,9 @@ static MalValue mal_ta_from(MalVm *vm, MalValue this_value, const MalValue *args
         return mal_value_new_undefined();
     }
     if (!mal_value_is_nil(iterator_method) && !mal_value_is_callable(iterator_method)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Symbol.iterator is not a function");
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "%TypedArray%.from requires that the property of the first argument, items[Symbol.iterator], "
+            "when exists, be a function");
         return mal_value_new_undefined();
     }
     // Every phase below re-enters JS and can collect: iterator.next / array-like

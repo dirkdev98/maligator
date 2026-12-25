@@ -79,6 +79,7 @@ import { lockedWrites } from "./locked-writes.ts";
 import type { LockedWrite } from "./locked-writes.ts";
 import { GLOBAL_OBJECT } from "./member-installers.ts";
 import type { LanguageMember } from "./member-installers.ts";
+import { replaceModuleRequire } from "./module-require.ts";
 import {
 	canonicalHostSpecifier,
 	HOST_IMPORTS,
@@ -800,6 +801,8 @@ export function analyzeModule(
 				globalReturn: true,
 				webcompat: true,
 			});
+			// A module that a program loads at run time has Node's `Module.prototype.require`.
+			if (!options.loaded) replaceModuleRequire(program, text);
 			if (aliases) replaceAliasedRequests(program, aliases, true);
 		} else if (options.script) {
 			const scriptOptions = {
@@ -6637,7 +6640,7 @@ class FamilyLowering {
 		const iterable = this.#expression(node.right);
 		this.#scopes.pop();
 		const at = node.right.start ?? position;
-		if (!node.await) this.#nameValue("iterated", at, printedValue(node.right));
+		this.#nameValue("iterated", at, printedValue(node.right));
 		const record = this.#runtime(node.await ? "getAsyncIterator" : "getIterator", at, [
 			iterable,
 		]);
@@ -7110,10 +7113,13 @@ class FamilyLowering {
 				const value = this.#expression(init);
 				// V8 iterates at the token after `=`, a parenthesis included.
 				const equals = tokenAt(this.#context.text, target.end ?? 0, "=", false);
+				const at = tokenAt(this.#context.text, equals + 1, "", false);
+				// It names a literal only where it iterates one, outside of parentheses.
+				const literal = target.type === "ArrayPattern" && at === init.start;
 				this.#bind(target, value, {
-					text: renderedValue(init),
+					text: renderedValue(init) ?? (literal ? printedLiteral(init) : undefined),
 					nested: false,
-					at: tokenAt(this.#context.text, equals + 1, "", false),
+					at,
 					...(dynamicVar || scriptVar || functionVar ? { assignment: true } : {}),
 				});
 			} else {
@@ -10462,9 +10468,12 @@ class FamilyLowering {
 			}
 			const iterable = this.#expression(element.argument);
 			flush();
+			const spread = element.argument.start ?? position;
+			if (argumentsArray)
+				this.#nameValue("iterated", spread, printedValue(element.argument));
 			builder.emit(
 				Op.Runtime,
-				element.argument.start ?? position,
+				spread,
 				runtime("arraySpread"),
 				builder.operandList([
 					array,
@@ -11002,6 +11011,15 @@ function renderedValue(node: ESTree.Expression): string | undefined {
 		default:
 			return undefined;
 	}
+}
+
+/** A literal, or an operator on one operand, as V8 prints it. */
+function printedLiteral(node: ESTree.Expression): string | undefined {
+	return node.type === "Literal" ||
+		node.type === "ObjectExpression" ||
+		node.type === "UnaryExpression"
+		? printedValue(node)
+		: undefined;
 }
 
 const INTERMEDIATE = "(intermediate value)";

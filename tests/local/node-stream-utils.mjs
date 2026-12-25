@@ -68,7 +68,7 @@ setTimeout(() => console.log("destroy", destroyError), 0);
 
 const controller = new AbortController();
 const aborted = new Readable({ read() {} });
-aborted.on("error", (error) => console.log("abort", error.name, error.code));
+aborted.on("error", (error) => console.log("abort", JSON.stringify(error)));
 console.log(addAbortSignal(controller.signal, aborted) === aborted);
 controller.abort();
 

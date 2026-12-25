@@ -644,17 +644,20 @@ MalValue mal_node_inspect_custom_symbol(MalVm *vm) {
 }
 
 MalValue mal_node_abort_error(MalVm *vm, MalValue cause) {
-    mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "The operation was aborted", "ABORT_ERR");
+    mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "The operation was aborted");
     MalValue roots[] = {vm->completion.value, cause};
     vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     if (mal_value_is_object(roots[0])) {
-        mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), (const byte *) "name",
-            mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "AbortError")),
-            MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
-        mal_intrinsic_define_data(vm, mal_value_to_object(roots[0]), (const byte *) "cause",
-            roots[1], MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+        MalObject *error = mal_value_to_object(roots[0]);
+        u8 hidden = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE;
+        if (!mal_value_is_undefined(roots[1])) mal_intrinsic_define_data(vm, error, "cause", roots[1], hidden);
+        // Node's constructor assigns both, so they show in `Object.keys` and JSON.
+        mal_intrinsic_define_data(vm, error, "code",
+            mal_value_from_string(mal_intrinsic_ascii(vm, "ABORT_ERR")), hidden | MAL_PROPERTY_ENUMERABLE);
+        mal_intrinsic_define_data(vm, error, "name",
+            mal_value_from_string(mal_intrinsic_ascii(vm, "AbortError")), hidden | MAL_PROPERTY_ENUMERABLE);
     }
     mal_gc_unroot(&root);
     return roots[0];

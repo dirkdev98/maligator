@@ -917,7 +917,7 @@ static MalValue mal_builtin_array_from(MalVm *vm, MalValue this_value, const Mal
     // GetMethod(items, @@iterator) does GetV → ToObject(items); a null/undefined
     // source therefore throws a TypeError before anything else.
     if (mal_value_is_nil(source)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Array.from called on null or undefined");
+        mal_error_throw_not_iterable(vm, source);
         return mal_value_new_undefined();
     }
 
@@ -931,7 +931,8 @@ static MalValue mal_builtin_array_from(MalVm *vm, MalValue this_value, const Mal
     }
     if (!mal_value_is_nil(method) && !mal_value_is_callable(method)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            "Array.from iterator is not callable");
+            "%Array%.from requires that the property of the first argument, items[Symbol.iterator], "
+            "when exists, be a function");
         return mal_value_new_undefined();
     }
     bool direct_array_copy = plain_mode && mal_value_is_undefined(map_fn) &&
@@ -5714,7 +5715,9 @@ static MalValue mal_builtin_array_from_async(MalVm *vm, MalValue this_value, con
             }
             have_iterator = true;
         } else if (!mal_value_is_undefined(async_method) && !mal_value_is_nil(async_method)) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Symbol.asyncIterator is not callable");
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                "Array.fromAsync requires that the property of the first argument, items[Symbol.asyncIterator], "
+                "when exists, be a function");
             mal_from_async_call1(vm, reject, vm->completion.value);
             goto done;
         } else {
@@ -5762,7 +5765,7 @@ static MalValue mal_builtin_array_from_async(MalVm *vm, MalValue this_value, con
     // primitives are read through auto-boxing Get (so an inherited `length` and
     // indexed properties on, e.g., Number.prototype are honored).
     if (mal_value_is_nil(async_items)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Array.fromAsync called on null or undefined");
+        mal_error_throw_nullish(vm, async_items, vm->intrinsics[MAL_INTRINSIC_SYMBOL_ASYNC_ITERATOR], false);
         mal_from_async_call1(vm, reject, vm->completion.value);
         goto done;
     }

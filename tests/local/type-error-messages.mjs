@@ -222,8 +222,66 @@ const groups = {
 			return a;
 		},
 		() => (([a]) => a)(),
+		() => {
+			const [a] = 5;
+			return a;
+		},
+		() => {
+			const [a] = null;
+			return a;
+		},
+		() => {
+			const [a] = {};
+			return a;
+		},
+		() => {
+			const [a] = -5;
+			return a;
+		},
+		() => Math.max(...undefined),
+		() => {
+			const list = undefined;
+			return Math.max(...list);
+		},
+		() => {
+			const list = null;
+			return Math.max(1, ...list);
+		},
 		() => new Map(5),
 		() => new Set(true),
+		() => Array.from(undefined),
+		() => Array.from({ [Symbol.iterator]: 1 }),
+		() => new Uint8Array({ [Symbol.iterator]: 1 }),
+		() => Uint8Array.from(null),
+		() => Iterator.from(5),
+		() => Iterator.concat(5),
+		() =>
+			[1]
+				.values()
+				.flatMap(() => 5)
+				.next(),
+	],
+	"names what can't be iterated asynchronously": [
+		async () => {
+			for await (const x of 5) return x;
+		},
+		async () => {
+			const list = 5;
+			for await (const x of list) return x;
+		},
+		async () => {
+			let list;
+			for await (const x of list) return x;
+		},
+		async () => {
+			const list = { [Symbol.asyncIterator]: 1 };
+			for await (const x of list) return x;
+		},
+		async () => {
+			for await (const x of { [Symbol.asyncIterator]: () => 5 }) return x;
+		},
+		() => Array.fromAsync(null),
+		() => Array.fromAsync({ [Symbol.asyncIterator]: 1 }),
 	],
 	"names the private member that an object lacks": [
 		() => {
@@ -535,6 +593,11 @@ const groups = {
 			start.map.back = start;
 			return JSON.stringify(start, (key, value) => value);
 		},
+		(function () {
+			const list = arguments;
+			list[0] = { list };
+			return () => JSON.stringify(list);
+		})(1),
 	],
 	"names the circle by the properties that JSON took": [
 		() => {
@@ -647,17 +710,16 @@ const groups = {
 	],
 };
 
-const messageOf = (action) => {
+const messageOf = async (action) => {
 	try {
-		return `no error: ${action()}`;
+		return `no error: ${await action()}`;
 	} catch (error) {
 		return `${error.name}: ${error.message}`;
 	}
 };
-console.log(
-	JSON.stringify(
-		Object.fromEntries(
-			Object.entries(groups).map(([group, actions]) => [group, actions.map(messageOf)]),
-		),
-	),
-);
+Promise.all(
+	Object.entries(groups).map(async ([group, actions]) => [
+		group,
+		await Promise.all(actions.map(messageOf)),
+	]),
+).then((messages) => console.log(JSON.stringify(Object.fromEntries(messages))));

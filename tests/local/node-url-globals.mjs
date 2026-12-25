@@ -29,6 +29,23 @@ checks.push(
 	}) === "TypeError ERR_INVALID_URL x undefined",
 );
 
+const invalidQuery = (init) => {
+	try {
+		new URLSearchParams(init);
+	} catch (error) {
+		return `${error.name} ${error.code} ${error.message}`;
+	}
+};
+const invalidPair =
+	"TypeError ERR_INVALID_TUPLE Each query pair must be an iterable [name, value] tuple";
+checks.push(
+	...[[5], [["name"]], [["name", "value", "more"]]].map(
+		(init) => invalidQuery(init) === invalidPair,
+	),
+	invalidQuery({ [Symbol.iterator]: 1 }) ===
+		"TypeError ERR_ARG_NOT_ITERABLE Query pairs must be iterable",
+);
+
 const url = new URL("https://example.com/search?" + query);
 const original = { imported: { type: "Identifier", name: "value" } };
 const cloned = structuredClone(original);

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import {
 	Stats,
 	appendFileSync,
@@ -11,6 +12,7 @@ import {
 	watchFile,
 	writeFileSync,
 } from "node:fs";
+import { createServer } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 
@@ -195,6 +197,28 @@ async function watchAtomicReplacement() {
 	}
 }
 
+async function watchSpecialFiles() {
+	const dir = path.join(root, "special");
+	mkdirSync(dir);
+	// Opening a pipe can block and opening a socket fails.
+	execFileSync("mkfifo", [path.join(dir, "pipe")]);
+	const server = createServer();
+	const start = process.cwd();
+	// The whole path can be longer than a socket's address.
+	process.chdir(dir);
+	await new Promise((resolve) => server.listen("socket", resolve));
+	process.chdir(start);
+	const watcher = watch(dir);
+	const [, name] = await untilEvent(
+		watcher,
+		(_eventType, filename) => filename === "beside.txt",
+		() => writeFileSync(path.join(dir, "beside.txt"), "x"),
+	);
+	console.log("beside a pipe and a socket", name);
+	watcher.close();
+	await new Promise((resolve) => server.close(resolve));
+}
+
 async function watchErrors() {
 	try {
 		watch(path.join(root, "missing"));
@@ -299,6 +323,7 @@ try {
 	await watchSingleFile();
 	await watchLargeDirectory();
 	await watchAtomicReplacement();
+	await watchSpecialFiles();
 	await watchErrors();
 	watchEncodings();
 	await statPolling();

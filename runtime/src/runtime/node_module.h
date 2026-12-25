@@ -109,7 +109,8 @@ MalValue mal_node_registered_symbol(MalVm *vm, const char *key);
 /** Symbol.for("nodejs.util.inspect.custom"), the key of custom util.inspect hooks. */
 MalValue mal_node_inspect_custom_symbol(MalVm *vm);
 
-/** Node's AbortError ("The operation was aborted", code ABORT_ERR) with `cause`, returned unthrown. */
+/** Node's AbortError ("The operation was aborted", code ABORT_ERR), returned unthrown, with
+ * `cause` unless that is undefined. */
 MalValue mal_node_abort_error(MalVm *vm, MalValue cause);
 
 /* Socket syscall failure as exposed by Node. A missing address omits the endpoint,

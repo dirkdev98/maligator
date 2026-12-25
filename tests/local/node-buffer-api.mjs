@@ -445,6 +445,8 @@ for (const [label, list, length] of [
 	["a number for a length of zero", [5], 0],
 ])
 	show(`concat ${label} to a length`, () => Buffer.concat(list, length));
+for (const length of [-1, 1.5, "3", NaN, null, 2 ** 53])
+	show(`concat to a length of ${length}`, () => Buffer.concat([data], length));
 
 show("Buffer method lookup observes prototype replacement and instance shadowing", () => {
 	const bytes = Buffer.from([17]);

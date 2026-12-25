@@ -241,13 +241,15 @@ static char *fs_watch_absolute(const MalFsWatch *state, const char *relative) {
 static void fs_watch_rescan(MalVm *vm, MalFsWatch *state, FsWatchDir *dir, bool announce);
 
 /* Regular files get their own descriptor; a recursive watch turns subdirectories into
- * watched directories that own theirs, so their entry keeps -1. */
+ * watched directories that own theirs, so their entry keeps -1. So does an entry that
+ * can't be opened, such as a socket: the directory still reports that it comes or goes. */
 static int fs_watch_child(MalVm *vm, MalFsWatch *state, FsWatchDir *dir, const char *name,
     bool announce) {
     if (state->closed || state->error != 0) return -1;
-    int fd = openat(dir->fd, name, O_EVTONLY | O_CLOEXEC | O_NOFOLLOW);
+    // A pipe without a writer would block an open that waits.
+    int fd = openat(dir->fd, name, O_EVTONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) {
-        if (errno != ENOENT && errno != ENOTDIR && errno != ELOOP) state->error = errno;
+        if (errno == EMFILE || errno == ENFILE || errno == ENOMEM) state->error = errno;
         return -1;
     }
     struct stat st;
@@ -571,7 +573,7 @@ static int fs_watch_open(MalFsWatch *state) {
     state->directory = (st.mode & S_IFMT) == S_IFDIR;
     state->recursive = state->recursive && state->directory;
 #if defined(__APPLE__)
-    state->target_fd = open(state->path, O_EVTONLY | O_CLOEXEC);
+    state->target_fd = open(state->path, O_EVTONLY | O_CLOEXEC | O_NONBLOCK);
     if (state->target_fd < 0) return errno;
     state->fd = kqueue();
     if (state->fd < 0) return errno;

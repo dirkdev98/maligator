@@ -15,6 +15,11 @@ typedef struct MalVm MalVm;
  */
 bool mal_vm_get_async_iterator(MalVm *vm, MalValue value, MalIteratorRecord *record_out);
 
+/* Reports a value without a usable method of either kind at the source expression. */
+bool mal_vm_get_async_iterator_with_error(
+    MalVm *vm, MalValue value, MalIteratorRecord *record_out,
+    MalIteratorTypeError report, MalValue context);
+
 /**
  * GetIteratorFromMethod for the async protocol, given an already-fetched,
  * callable iterator method (so callers that must decide between the iterable and

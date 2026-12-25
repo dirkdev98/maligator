@@ -1601,20 +1601,10 @@ static MalValue mal_buffer_concat(
     u64 total = 0;
     bool sized = argc >= 2 && !mal_value_is_undefined(args[1]);
     if (sized) {
-        if (!mal_ops_is_number(args[1])) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                               "The totalLength argument must be a number");
+        f64 requested;
+        if (!mal_node_validate_integer(vm, args[1], "length", 0, 9007199254740991.0, &requested))
             return mal_value_new_undefined();
-        }
-        f64 requested_number = mal_ops_to_number(args[1]);
-        if (isnan(requested_number) || !isfinite(requested_number) ||
-            requested_number < 0 || trunc(requested_number) != requested_number ||
-            requested_number > INT32_MAX) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
-                               "The totalLength argument is invalid");
-            return mal_value_new_undefined();
-        }
-        total = (u32) requested_number;
+        total = (u64) requested;
     }
     // A given length can end the copy early, but every item has to be a Uint8Array.
     for (u32 i = 0; i < list_length; i++) {
@@ -1629,12 +1619,11 @@ static MalValue mal_buffer_concat(
         }
         MalTypedArrayObject *view = mal_buffer_concat_view(vm, item, i);
         if (view == nullptr) return mal_value_new_undefined();
-        if (sized) continue;
-        total += mal_typed_array_object_length(view);
-        if (total > INT32_MAX) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Buffer is too large");
-            return mal_value_new_undefined();
-        }
+        if (!sized) total += mal_typed_array_object_length(view);
+    }
+    if (total > INT32_MAX) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Buffer is too large");
+        return mal_value_new_undefined();
     }
     MalValue result = mal_buffer_new_uninitialized(
         vm, mal_buffer_prototype_from_callee(callee), (u32) total);

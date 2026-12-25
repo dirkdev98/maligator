@@ -8449,6 +8449,10 @@ static bool node_fs_watch_options(MalVm *vm, MalValue options, bool promise, boo
     } else if (mal_value_is_object(options)) {
         MalValue value;
         valid = mal_vm_get_property(vm, options, mal_intrinsic_string_key(vm, (const byte *) "persistent"), &value);
+        if (valid && promise && !mal_value_is_undefined(value) && !mal_value_is_boolean(value)) {
+            mal_node_throw_invalid_arg_type(vm, "options.persistent", "of type boolean", value);
+            valid = false;
+        }
         if (valid && !mal_value_is_undefined(value)) *persistent = mal_value_is_truthy(value);
         valid = valid
             && mal_vm_get_property(vm, options, mal_intrinsic_string_key(vm, (const byte *) "recursive"), &value);
@@ -8585,16 +8589,41 @@ static NodeFsWatcher *node_fs_watch_iterator_state(MalValue callee) {
     return node_fs_watcher_find(iterator);
 }
 
+static bool node_fs_watch_iterator_start(MalVm *vm, MalValue iterator, MalValue filename, MalValue options);
+
+/* The slots of an iterator's `next`, until its first call or `return` empties the first. */
+enum { NODE_FS_WATCH_FILENAME, NODE_FS_WATCH_OPTIONS, NODE_FS_WATCH_SLOTS };
+
+/* Takes what `next` starts with, or returns false when the iterator started or ended before. */
+static bool node_fs_watch_iterator_take(MalValue next, MalValue taken[NODE_FS_WATCH_SLOTS]) {
+    MalNativeFunctionObject *function = mal_value_to_native_function_object(next);
+    for (i32 slot = 0; slot < NODE_FS_WATCH_SLOTS; slot++) {
+        taken[slot] = mal_native_function_object_get_slot(function, slot);
+        mal_native_function_object_set_slot(function, slot, MAL_VALUE_EMPTY);
+    }
+    return taken[NODE_FS_WATCH_FILENAME] != MAL_VALUE_EMPTY;
+}
+
 static MalValue node_fs_watch_iterator_next(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
-    (void) receiver; (void) args; (void) argc; (void) new_target; (void) callee;
-    NodeFsWatcher *state = node_fs_watcher_find(receiver);
-    MalValue values[] = {mal_value_from_promise_object(mal_promise_object_new(&vm->heap,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_PROMISE_PROTOTYPE]))), mal_value_new_undefined()};
+    (void) args; (void) argc; (void) new_target;
+    MalValue values[2 + NODE_FS_WATCH_SLOTS] = {mal_value_from_promise_object(mal_promise_object_new(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_PROMISE_PROTOTYPE]))), mal_value_new_undefined(),
+        mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, values, countof(values));
     MalValue promise = values[0];
     MalPromiseObject *object = mal_value_to_promise_object(promise);
+    MalValue *taken = &values[2];
+    if (node_fs_watch_iterator_take(callee, taken) && !node_fs_watch_iterator_start(
+            vm, receiver, taken[NODE_FS_WATCH_FILENAME], taken[NODE_FS_WATCH_OPTIONS])) {
+        values[1] = vm->completion.value;
+        vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
+        mal_promise_reject(vm, object, values[1]);
+        mal_gc_unroot(&root);
+        return promise;
+    }
+    NodeFsWatcher *state = node_fs_watcher_find(receiver);
     if (state != nullptr && state->failed) {
         values[1] = state->failure_reason;
         if (state->watch == nullptr) node_fs_watcher_free(state);
@@ -8666,7 +8695,10 @@ static void node_fs_watch_fail(MalVm *vm, MalFsWatch *watch, int errno_value, vo
 
 static MalValue node_fs_watch_iterator_return(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
-    (void) args; (void) argc; (void) new_target; (void) callee;
+    (void) args; (void) argc; (void) new_target;
+    MalValue unused[NODE_FS_WATCH_SLOTS];
+    (void) node_fs_watch_iterator_take(
+        mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0), unused);
     NodeFsWatcher *state = node_fs_watcher_find(receiver);
     if (state != nullptr) node_fs_watch_iterator_finish(vm, state, false, mal_value_new_undefined());
     MalValue promise = mal_value_from_promise_object(mal_promise_object_new(&vm->heap,
@@ -8699,47 +8731,59 @@ static MalValue node_fs_watch_iterator_aborted(
     return mal_value_new_undefined();
 }
 
+static bool node_fs_watch_iterator_start(MalVm *vm, MalValue iterator, MalValue filename, MalValue options) {
+    MalValue roots[] = {iterator, filename, options, mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    bool persistent, recursive, buffer_names;
+    if (!node_fs_watch_install(vm)
+        || !node_fs_watch_options(vm, roots[2], true, &persistent, &recursive, &buffer_names, &roots[3])) {
+        goto done;
+    }
+    NodeFsWatcher *state = node_fs_watch_start(vm, roots[1], roots[0], persistent, recursive, buffer_names);
+    if (state == nullptr) goto done;
+    state->iterator = true;
+    if (mal_value_is_object(roots[3])) {
+        MalValue slots[] = {roots[0], roots[3]};
+        roots[4] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(&vm->heap,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+            mal_intrinsic_ascii(vm, (const byte *) "onAborted"), node_fs_watch_iterator_aborted, slots, 2));
+        node_fs_watch_listen_abort(vm, roots[3], roots[4]);
+    }
+done:
+    mal_gc_unroot(&root);
+    if (vm->completion.kind != MAL_COMPLETION_THROW) return true;
+    node_fs_watch_abandon(roots[0]);
+    return false;
+}
+
+/* An async generator in Node, so the watch starts, and refuses its arguments, at the first `next`. */
 static MalValue node_fs_watch_promise(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver; (void) new_target; (void) callee;
     MalValue undefined = mal_value_new_undefined();
-    MalValue roots[] = {argc > 0 ? args[0] : undefined, argc > 1 ? args[1] : undefined, undefined, undefined};
+    MalValue roots[] = {argc > 0 ? args[0] : undefined, argc > 1 ? args[1] : undefined, undefined, undefined, undefined};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    MalValue result = undefined;
-    bool persistent, recursive, buffer_names;
-    if (!node_fs_watch_install(vm)
-        || !node_fs_watch_options(vm, roots[1], true, &persistent, &recursive, &buffer_names, &roots[3])) {
-        goto done;
-    }
+    MalObject *functions = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
+    const MalPropertyFlags hidden = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE;
     roots[2] = mal_value_from_object(mal_object_new(&vm->heap,
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ASYNC_ITERATOR_PROTOTYPE])));
-    mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[2]), (const byte *) "next", 0,
-        node_fs_watch_iterator_next);
-    mal_intrinsic_define_method_n(vm, mal_value_to_object(roots[2]), (const byte *) "return", 0,
-        node_fs_watch_iterator_return);
-    MalValue self = mal_value_from_native_function_object(mal_native_function_object_new_arity(&vm->heap,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-        mal_intrinsic_ascii(vm, (const byte *) "[Symbol.asyncIterator]"), 0, node_fs_watch_iterator_self));
-    MalPropertyDesc descriptor = {.value = self, .flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE};
+    static_assert(NODE_FS_WATCH_FILENAME == 0 && NODE_FS_WATCH_OPTIONS == 1);
+    roots[3] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
+        &vm->heap, functions, mal_intrinsic_ascii(vm, "next"), 0, node_fs_watch_iterator_next, roots,
+        NODE_FS_WATCH_SLOTS));
+    mal_intrinsic_define_data(vm, mal_value_to_object(roots[2]), "next", roots[3], hidden);
+    roots[4] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
+        &vm->heap, functions, mal_intrinsic_ascii(vm, "return"), 0, node_fs_watch_iterator_return, &roots[3], 1));
+    mal_intrinsic_define_data(vm, mal_value_to_object(roots[2]), "return", roots[4], hidden);
+    MalPropertyDesc descriptor = {.flags = hidden,
+        .value = mal_value_from_native_function_object(mal_native_function_object_new_arity(&vm->heap, functions,
+            mal_intrinsic_ascii(vm, "[Symbol.asyncIterator]"), 0, node_fs_watch_iterator_self))};
     mal_object_define_own(mal_value_to_object(roots[2]),
         mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ASYNC_ITERATOR), &descriptor);
-    NodeFsWatcher *state = node_fs_watch_start(vm, roots[0], roots[2], persistent, recursive, buffer_names);
-    if (state == nullptr) goto done;
-    state->iterator = true;
-    if (mal_value_is_object(roots[3])) {
-        MalValue slots[] = {roots[2], roots[3]};
-        roots[1] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(&vm->heap,
-            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_intrinsic_ascii(vm, (const byte *) "onAborted"), node_fs_watch_iterator_aborted, slots, 2));
-        node_fs_watch_listen_abort(vm, roots[3], roots[1]);
-        if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
-    }
-    result = roots[2];
-done:
-    if (vm->completion.kind == MAL_COMPLETION_THROW) node_fs_watch_abandon(roots[2]);
     mal_gc_unroot(&root);
-    return result;
+    return roots[2];
 }
 
 static NodeFsStatWatcher *node_fs_stat_watcher_find_path(MalVm *vm, const char *path) {

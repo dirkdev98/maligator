@@ -2270,9 +2270,6 @@ static MalValue util_abort_error_for(MalVm *vm, MalValue reason, const char *mes
             MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
         mal_gc_unroot(&root);
     }
-    if (mal_value_is_undefined(reason) && mal_value_is_object(error)) {
-        mal_object_delete_own(mal_value_to_object(error), mal_intrinsic_string_key(vm, (const byte *) "cause"));
-    }
     return error;
 }
 

@@ -115,6 +115,18 @@ const cases = {
 			assert.equal(outgoing.host, host);
 			outgoing.destroy();
 		}
+		const options = {
+			socketPath: "/never/there.sock",
+			maxHeaderSize: 4096,
+			insecureHTTPParser: false,
+			joinDuplicateHeaders: true,
+		};
+		const outgoing = request(options).on("error", () => {});
+		assert.deepEqual(
+			Object.fromEntries(Object.keys(options).map((key) => [key, outgoing[key]])),
+			options,
+		);
+		outgoing.destroy();
 	},
 	async overrides() {
 		await withServer("127.0.0.1", async (port) => {

@@ -38,9 +38,9 @@ static bool mal_ih_get_direct(MalVm *vm, MalValue this_value, MalIteratorRecord 
 }
 
 // Unlike GetIterator, an absent @@iterator treats the object itself as the iterator.
-static bool mal_ih_get_flattenable(MalVm *vm, MalValue obj, MalIteratorRecord *record_out) {
+static bool mal_ih_get_flattenable(MalVm *vm, MalValue obj, const char *refusal, MalIteratorRecord *record_out) {
     if (!mal_value_is_object(obj)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Value is not an object");
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, refusal);
         return false;
     }
     MalValue roots[3] = {obj, mal_value_new_undefined(), mal_value_new_undefined()};
@@ -274,7 +274,7 @@ static bool mal_ih_step_flatmap(
             return false;
         }
         MalIteratorRecord inner;
-        if (!mal_ih_get_flattenable(vm, mapped.value, &inner)) {
+        if (!mal_ih_get_flattenable(vm, mapped.value, "Iterator.prototype.flatMap called on non-object", &inner)) {
             self->done = true;
             mal_vm_iterator_close(vm, &outer);
             return false;
@@ -1552,7 +1552,7 @@ static MalValue mal_iterator_from(MalVm *vm, MalValue this_value, const MalValue
         }
         record.iterator = completion.value;
         record.next_method = next;
-    } else if (!mal_ih_get_flattenable(vm, source, &record)) {
+    } else if (!mal_ih_get_flattenable(vm, source, "Iterator.from called on non-object", &record)) {
         // Step 2: any other non-object throws (no respecting iterability of
         // primitives); objects fall back to GetIteratorDirect when @@iterator
         // is absent.
@@ -1651,7 +1651,7 @@ static MalValue mal_iterator_concat(MalVm *vm, MalValue this_value, const MalVal
     for (i32 i = 0; i < arg_count; i++) {
         MalValue item = args[i];
         if (!mal_value_is_object(item)) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Iterator.concat argument is not an object");
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Iterator.concat called on non-object");
             return mal_value_new_undefined();
         }
         MalValue method;
@@ -1660,7 +1660,7 @@ static MalValue mal_iterator_concat(MalVm *vm, MalValue this_value, const MalVal
         }
         // GetMethod: undefined/null means "no method", which concat rejects.
         if (mal_value_is_nil(method) || !mal_value_is_callable(method)) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Iterator.concat argument is not iterable");
+            mal_error_throw_type_words(vm, "%1 is not iterable", item, item);
             return mal_value_new_undefined();
         }
         mal_array_object_store(iterables, mal_key_index(i), item);
@@ -1854,7 +1854,7 @@ static MalValue mal_iterator_zip(MalVm *vm, MalValue this_value, const MalValue 
             break;
         }
         MalIteratorRecord record;
-        if (!mal_ih_get_flattenable(vm, value, &record)) {
+        if (!mal_ih_get_flattenable(vm, value, "Value is not an object", &record)) {
             mal_ih_zip_close_collected(vm, sources, methods, count);
             mal_vm_iterator_close(vm, &input_iter);
             return mal_value_new_undefined();
@@ -1921,7 +1921,7 @@ static MalValue mal_iterator_zip_keyed(MalVm *vm, MalValue this_value, const Mal
             continue;
         }
         MalIteratorRecord record;
-        if (!mal_ih_get_flattenable(vm, value, &record)) {
+        if (!mal_ih_get_flattenable(vm, value, "Value is not an object", &record)) {
             mal_ih_zip_close_collected(vm, sources, methods, stored);
             mal_rooted_key_snapshot_dispose(&own_keys);
             return mal_value_new_undefined();

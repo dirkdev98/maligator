@@ -11063,21 +11063,9 @@ static MalValue stream_abort_error(MalVm *vm, MalValue signal) {
     MalValue roots[2] = {signal, mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, 2);
-    MalObject *error = mal_object_new(&vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ERROR_PROTOTYPE]));
-    roots[1] = mal_value_from_object(error);
-    mal_intrinsic_define_data(vm, error, (const byte *) "message",
-        mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "The operation was aborted")),
-        MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
-    mal_intrinsic_define_data(vm, error, (const byte *) "name",
-        mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "AbortError")),
-        MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
-    mal_intrinsic_define_data(vm, error, (const byte *) "code",
-        mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "ABORT_ERR")), STREAM_VISIBLE);
     MalValue reason;
-    if (stream_probe(vm, roots[0], "reason", &reason)) {
-        mal_intrinsic_define_data(vm, error, (const byte *) "cause", reason,
-            MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
-    }
+    if (stream_probe(vm, roots[0], "reason", &reason)) roots[1] = reason;
+    roots[1] = mal_node_abort_error(vm, roots[1]);
     mal_gc_unroot(&root);
     return roots[1];
 }

@@ -130,6 +130,7 @@ try { require("node:tty"); } catch (error) { note(error); }
 const imported = import("node:tty").catch(note);
 imported.then(() => console.log(JSON.stringify([
 	require("app-store").name,
+	module.require("app-store").name,
 	show(require.resolve("app-store")),
 	require("app-path") === path,
 	require("node:os").platform(),
@@ -157,6 +158,7 @@ export const created = [load("app-store").name, load("node:os").platform()];
 			),
 		).toEqual([
 			[
+				"store",
 				"store",
 				"src/store.cjs",
 				true,

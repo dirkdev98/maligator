@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "arguments_object.h"
 #include "builtin_array.h"
 #include "checked_size.h"
 #include "endian.h"
@@ -2162,7 +2163,9 @@ MAL_ERROR_TEXT static void mal_json_append_step(
 MAL_ERROR_TEXT static void mal_json_append_object(MalVm *vm, MalTextBuffer *text, const char *start, MalValue object) {
     mal_text_buffer_append_ascii(text, start);
     mal_text_buffer_append_ascii(text, "object with constructor '");
-    mal_error_append_constructor(vm, text, object);
+    // V8's other messages give an arguments object the name of its constructor, `Object`.
+    if (mal_object_is_arguments(mal_value_to_object(object))) mal_text_buffer_append_ascii(text, "Arguments");
+    else mal_error_append_constructor(vm, text, object);
     mal_text_buffer_push(text, '\'');
 }
 

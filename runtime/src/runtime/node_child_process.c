@@ -2076,13 +2076,7 @@ static MalValue mal_node_child_abort_task(
     mal_gc_root(&root, roots, countof(roots));
     mal_object_set(mal_value_to_object(roots[0]), mal_ncp_name_key(vm, "killed"), mal_value_new_boolean(true));
     if (!mal_vm_get_property(vm, roots[1], mal_ncp_name_key(vm, "reason"), &roots[3])) goto done;
-    mal_node_throw_plain_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, "The operation was aborted", "ABORT_ERR");
-    roots[2] = vm->completion.value;
-    vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
-    mal_intrinsic_define_data(vm, mal_value_to_object(roots[2]), (const byte *) "name",
-        mal_ncp_string(vm, "AbortError"), MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
-    mal_intrinsic_define_data(vm, mal_value_to_object(roots[2]), (const byte *) "cause", roots[3],
-        MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+    roots[2] = mal_node_abort_error(vm, roots[3]);
     if (child->exec) {
         // Node's execFile reports the abort at once instead of waiting for 'close'.
         roots[4] = child->callback;

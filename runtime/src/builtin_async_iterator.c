@@ -348,7 +348,8 @@ bool mal_vm_async_iterator_from_method(
     }
     if (!mal_value_is_object(completion.value)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            method_is_async ? "Async iterator is not an object" : "Iterator is not an object");
+            method_is_async ? "Result of the Symbol.asyncIterator method is not an object"
+                : "Result of the Symbol.iterator method is not an object");
         return false;
     }
     MalIteratorRecord record = {
@@ -368,7 +369,10 @@ bool mal_vm_async_iterator_from_method(
     return ok;
 }
 
-bool mal_vm_get_async_iterator(MalVm *vm, MalValue value, MalIteratorRecord *record_out) {
+bool mal_vm_get_async_iterator_with_error(
+    MalVm *vm, MalValue value, MalIteratorRecord *record_out,
+    MalIteratorTypeError report, MalValue context
+) {
     MalValue method;
     if (!mal_vm_get_property(vm, value, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ASYNC_ITERATOR), &method)) {
         return false;
@@ -381,15 +385,20 @@ bool mal_vm_get_async_iterator(MalVm *vm, MalValue value, MalIteratorRecord *rec
     // GetMethod: a @@asyncIterator that is present but not callable is a TypeError
     // — do NOT fall back to @@iterator (the sync method is never even looked up).
     if (!mal_value_is_nil(method)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Symbol.asyncIterator is not a function");
+        if (report != nullptr) report(vm, value, context);
+        else mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Symbol.asyncIterator is not a function");
         return false;
     }
 
     // Undefined/null @@asyncIterator: wrap the sync iterator (async-from-sync).
     MalIteratorRecord sync_record;
-    if (!mal_vm_get_iterator(vm, value, &sync_record)) {
+    if (!mal_vm_get_iterator_with_error(vm, value, &sync_record, report, context)) {
         return false;
     }
     mal_async_from_sync_wrap(vm, &sync_record, record_out);
     return true;
+}
+
+bool mal_vm_get_async_iterator(MalVm *vm, MalValue value, MalIteratorRecord *record_out) {
+    return mal_vm_get_async_iterator_with_error(vm, value, record_out, nullptr, MAL_VALUE_UNDEFINED);
 }

@@ -11273,6 +11273,11 @@ static MalValue http_request_common(
     http_define_own(vm, state->request, "host", http_ascii_value(vm, state->host, host_len));
     http_define_own(vm, state->request, "protocol",
         http_ascii_value(vm, expected_protocol, strlen(expected_protocol)));
+    static const char *const given[] = {"socketPath", "insecureHTTPParser", "maxHeaderSize", "joinDuplicateHeaders"};
+    for (usize index = 0; index < countof(given); index++) {
+        if (!http_client_option(vm, roots[0], given[index], &roots[6])) goto fail_state;
+        if (!mal_value_is_undefined(roots[6])) http_define_own(vm, state->request, given[index], roots[6]);
+    }
     if (state->has_timeout && !state->agent_timeout)
         http_define_own(vm, state->request, "timeout", mal_value_from_f64(state->timeout_ms));
     // Node renders a head given as a raw list in the constructor, exactly as listed: no

@@ -1544,22 +1544,23 @@ MalValue mal_poc_array_new(MalVm *vm, const MalValue *values, int32_t count) {
     return mal_value_from_array_object(array);
 }
 
-static void mal_poc_throw_not_iterable(MalVm *vm, MalTextBuffer *text) {
-    // V8 says of a call that it may not have been one.
+static void mal_poc_throw_not_iterable(MalVm *vm, MalTextBuffer *text, bool async) {
+    // V8 says of a call that it may not have been one, and drops its parentheses only here.
     static const char call[] = "(...)";
     usize ending = sizeof call - 1;
     bool called = text->status == MAL_TEXT_BUFFER_OK && text->length > ending;
     for (usize index = 0; called && index < ending; index++)
         called = mal_text_buffer_code_unit_at(text, text->length - ending + index) == (c16) call[index];
-    if (called) text->length -= ending;
-    mal_text_buffer_append_ascii(text, called ? " is not a function or its return value is not iterable" : " is not iterable");
+    if (called && !async) text->length -= ending;
+    if (called) mal_text_buffer_append_ascii(text, " is not a function or its return value");
+    mal_text_buffer_append_ascii(text, async ? " is not async iterable" : " is not iterable");
     mal_error_throw_type(vm, text);
 }
 
-static void mal_poc_site_not_iterable(MalVm *vm, MalValue iterable, MalValue context) {
-    (void) context;
+static void mal_poc_site_not_iterable(MalVm *vm, MalValue iterable, MalValue async) {
     MalTextBuffer text = {.heap = &vm->heap};
-    if (mal_poc_append_site_name(vm, MAL_POC_NAME_ITERATED, &text)) mal_poc_throw_not_iterable(vm, &text);
+    if (mal_poc_append_site_name(vm, MAL_POC_NAME_ITERATED, &text))
+        mal_poc_throw_not_iterable(vm, &text, async == MAL_VALUE_TRUE);
     else mal_error_throw_not_iterable(vm, iterable);
 }
 
@@ -2525,14 +2526,24 @@ static void mal_poc_not_iterable(MalVm *vm, MalValue iterable, MalValue name) {
     }
     MalTextBuffer text = {.heap = &vm->heap};
     mal_text_buffer_append_string(&text, mal_value_to_string(name));
-    mal_poc_throw_not_iterable(vm, &text);
+    mal_poc_throw_not_iterable(vm, &text, false);
 }
 
+/* An array literal passes the name of what it spreads. Arguments leave it to the position table. */
 static void mal_poc_not_spreadable(MalVm *vm, MalValue iterable, MalValue name) {
-    if (mal_value_is_undefined(name))
+    MalTextBuffer text = {.heap = &vm->heap};
+    if (!mal_value_is_undefined(name)) {
+        mal_poc_not_iterable(vm, iterable, name);
+    } else if (mal_value_is_nil(iterable) && mal_poc_append_site_name(vm, MAL_POC_NAME_ITERATED, &text)) {
+        // V8 repeats the value where the property belongs.
+        mal_text_buffer_append_ascii(&text, " is not iterable (cannot read property ");
+        mal_error_append_printed(vm, &text, iterable);
+        mal_text_buffer_push(&text, ')');
+        mal_error_throw_type(vm, &text);
+    } else {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             "Spread syntax requires ...iterable[Symbol.iterator] to be a function");
-    else mal_poc_not_iterable(vm, iterable, name);
+    }
 }
 
 static MalValue mal_poc_new_iterator_record(MalVm *vm, MalValue words[static MAL_POC_ITERATOR_RECORD_WORDS]) {
@@ -2548,7 +2559,8 @@ static MalValue mal_poc_get_async_iterator(MalVm *vm, MalValue iterable) {
     MalIteratorRecord record = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     MalRootSpan span;
     mal_gc_root(&span, (MalValue *) &record, 2);
-    bool found = mal_vm_get_async_iterator(vm, iterable, &record);
+    bool found = mal_vm_get_async_iterator_with_error(
+        vm, iterable, &record, mal_poc_site_not_iterable, MAL_VALUE_TRUE);
     mal_gc_unroot(&span);
     if (!found) return MAL_VALUE_UNDEFINED;
     return mal_poc_new_iterator_record(vm, (MalValue[]) {record.iterator, record.next_method, MAL_VALUE_EMPTY});

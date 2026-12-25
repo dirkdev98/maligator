@@ -588,21 +588,24 @@ static bool usp_to_usv_string(MalVm *vm, MalValue input, MalValue *out) {
     return true;
 }
 
+static bool usp_throw_invalid_pair(MalVm *vm) {
+    mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+        "Each query pair must be an iterable [name, value] tuple", "ERR_INVALID_TUPLE");
+    return false;
+}
+
 /* Current Web IDL sequence conversion propagates abrupt completions without
  * IteratorClose. Inner sequences are fully converted and staged before the URL
  * constructor enforces its exactly-two-items requirement. */
 static bool usp_convert_inner_sequence(MalVm *vm, MalValue input, MalValue *sequence_out) {
-    if (!mal_value_is_object(input)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            "URLSearchParams pair must be an iterable object");
-        return false;
-    }
+    if (!mal_value_is_object(input)) return usp_throw_invalid_pair(vm);
 
     MalValue method;
     if (!mal_vm_get_property(vm, input,
             mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ITERATOR), &method)) {
         return false;
     }
+    if (!mal_value_is_callable(method)) return usp_throw_invalid_pair(vm);
     MalIteratorRecord record;
     if (!mal_vm_get_iterator_from_method(vm, input, method, &record)) {
         return false;
@@ -682,11 +685,7 @@ static bool usp_fill_from_sequence(
         MalValue pair_value;
         mal_array_object_dense_get(outer, i, &pair_value);
         MalArrayObject *pair = mal_value_to_array_object(pair_value);
-        if (mal_array_object_length(pair) != 2) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                "URLSearchParams pair must contain exactly two items");
-            return false;
-        }
+        if (mal_array_object_length(pair) != 2) return usp_throw_invalid_pair(vm);
         MalValue name;
         MalValue value;
         mal_array_object_dense_get(pair, 0, &name);
@@ -793,8 +792,8 @@ static bool usp_fill_from_init(MalVm *vm, MalUrlSearchParamsObject *p, MalValue 
     }
     if (!mal_value_is_nil(method)) {
         if (!mal_value_is_callable(method)) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                "URLSearchParams init iterator is not callable");
+            mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                "Query pairs must be iterable", "ERR_ARG_NOT_ITERABLE");
             return false;
         }
         MalValue sequence = mal_value_new_undefined();
