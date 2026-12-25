@@ -188,6 +188,29 @@ describe.skipIf(!buildsNative)("what a program links of the global object", () =
 			},
 		},
 		{
+			form: "an accessor",
+			named: {
+				"main.js": `Object.defineProperty(globalThis, "answer", { get() { return 42; } });\n${print("globalThis.answer")}`,
+			},
+			prints: "42",
+			unknown: {
+				"main.js": `const descriptor = { configurable: true };
+descriptor.get = function () { return this[process.argv[2]]; };
+Object.defineProperty(globalThis, "pick", descriptor);
+${print("typeof globalThis.pick")}`,
+			},
+		},
+		{
+			form: "another prototype",
+			named: {
+				"main.js": `globalThis.answer = { __proto__: { value: 42 } };\n${print("globalThis.answer.value")}`,
+			},
+			prints: "42",
+			unknown: {
+				"main.js": `globalThis.__proto__ = { get pick() { return this[process.argv[2]]; } };\n${print("typeof globalThis.pick")}`,
+			},
+		},
+		{
 			form: "a built-in that another module names",
 			named: {
 				"define.js": "export const define = Object.defineProperty;\n",

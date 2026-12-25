@@ -1004,7 +1004,9 @@ class FlowReader {
 			case Op.SetNamed:
 			case Op.SetNamedSloppy: {
 				const name = ir.names[ir.b[index]!]!;
-				if (slot === "a")
+				if (slot === "a" && name === "__proto__")
+					uses.push({ ...at, kind: "!", why: "given another prototype" });
+				else if (slot === "a")
 					uses.push({
 						...at,
 						kind: "=",
@@ -1364,13 +1366,20 @@ class FlowReader {
 		reach: (value: Value) => void,
 	): Found {
 		if (descriptor === undefined) return [Known.primitive];
+		const opaque = (): Found => {
+			uses.push({ ...at, kind: "!", why: "given a property that may have an accessor" });
+			return UNKNOWN;
+		};
 		const body = this.#bodyOf(descriptor);
 		const { ir, base } = body;
 		const literal = descriptor - base;
-		if (ir.op[literal] !== Op.Object) return UNKNOWN;
+		if (ir.op[literal] !== Op.Object) return opaque();
+		// Another use can add an accessor, or replace one.
+		const { userStart } = this.#usesIn(body);
+		if (userStart[literal + 1]! - userStart[literal]! !== 1) return opaque();
 		const values: Array<Found> = [];
 		for (const [entry, { kind, name }] of ir.literals[ir.a[literal]!]!.entries()) {
-			if (kind !== "data") return UNKNOWN;
+			if (kind !== "data") return opaque();
 			const found = this.#originOf(base + ir.operands[ir.b[literal]! + entry]!);
 			if (name === "value") values.push(found);
 			else if ((name === "get" || name === "set") && found.some(mayCall))
