@@ -520,6 +520,10 @@ function sessionTraces(file: string) {
 	return { traces, close };
 }
 
+/** Whether a watch session reports a build that stopped because a newer edit replaced one of its inputs. */
+const overtaken = (message: { readonly ok?: unknown; readonly error?: unknown }) =>
+	message.ok === false && / changed during the build[;,]/.test(String(message.error));
+
 /**
  * Builds `target` cold, then gives `use` a way to edit and rebuild it: with a new process
  * for every build, or in one watch session. A session may also build for a late event of
@@ -558,16 +562,21 @@ export async function withRebuilds(
 			const changed = edit();
 			// A worker's entry is an input by its real path, other modules as they were imported.
 			const paths = [changed, realpathSync(changed)];
+			// One save can give several events, and a later one overtakes the build of the first.
 			const report = await watcher.next(
-				({ type, changedInputs }) =>
-					type === "build" &&
-					((changedInputs as Array<string> | undefined) ?? []).some((input) =>
+				(message) =>
+					message.type === "build" &&
+					!overtaken(message) &&
+					((message.changedInputs as Array<string> | undefined) ?? []).some((input) =>
 						paths.includes(input),
 					),
 				after,
 				30_000,
 			);
-			expect(report?.ok, `the watch session rebuilds for ${changed}`).toBe(true);
+			expect(
+				report?.ok,
+				`the watch session rebuilds for ${changed}: ${String(report?.error)}`,
+			).toBe(true);
 			requested.add(report!);
 			// The report is printed before its trace is written.
 			return await vi.waitFor(() => {
@@ -584,7 +593,7 @@ export async function withRebuilds(
 				(message.ok
 					? message.mode !== "unchanged" ||
 						(message.changedInputs as Array<string>).length > 0
-					: !/ changed during the build[;,]/.test(String(message.error))),
+					: !overtaken(message)),
 		);
 		expect(unexpected, "builds that no edit asked for").toEqual([]);
 	} finally {
