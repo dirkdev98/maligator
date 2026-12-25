@@ -520,6 +520,11 @@ static void net_read_unblock(MalVm *vm, MalNodeNetSocketState *state) {
         (void) mal_tcp_read_resume(mal_host(vm), state->operation);
 }
 
+void mal_node_net_stop_reading(MalValue socket) {
+    MalNodeNetSocketState *state = net_state(socket);
+    if (state != nullptr) net_read_block(state->vm, state);
+}
+
 static void net_state_free(MalNodeNetSocketState *state) {
     if (state->tls_completion.waker.fn != nullptr) mal_host_cancel_check(mal_host(state->vm), &state->tls_completion);
     if (state->read_backpressured) net_read_backpressured--;
@@ -1554,7 +1559,7 @@ static MalValue net_socket_end(
     MalValue destroyed = mal_value_new_undefined();
     if (state == nullptr && !net_get(vm, receiver, "destroyed", &destroyed)) return mal_value_new_undefined();
     // Without a transport to end, only the callback is left to answer.
-    if (state == nullptr ? mal_value_is_truthy(destroyed) : !chunk && (state->destroyed || state->ending))
+    if (state == nullptr ? !chunk || mal_value_is_truthy(destroyed) : !chunk && (state->destroyed || state->ending))
         return mal_node_stream_end(vm, receiver, args, argc);
     if (state == nullptr) return receiver;
     MalValue callback = mal_value_new_undefined();

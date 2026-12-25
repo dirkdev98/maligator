@@ -1737,6 +1737,7 @@ static void mal_node_child_share_stream(MalVm *vm, MalValue stream) {
             if (child->sockets[i].stream == stream) child->sockets[i].shared = true;
         }
     }
+    mal_node_net_stop_reading(stream);
     mal_ncp_call_method(vm, stream, "pause", nullptr, 0);
 }
 

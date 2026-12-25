@@ -33,6 +33,9 @@ bool mal_node_net_drain(MalVm *vm);
 bool mal_node_net_reads_transport(MalValue socket);
 /* The descriptor of the connection `socket` reads, which the socket keeps owning, or -1. */
 int mal_node_net_descriptor(MalValue socket);
+/* Stops reading until the program reads `socket` again, for another process that got its
+ * descriptor. Nothing for a socket node:net does not read. */
+void mal_node_net_stop_reading(MalValue socket);
 /* Has node:net deliver each read of `socket` as a copy of its own size, for a consumer that keeps
  * small slices of each chunk; see mal_tcp_set_copy_reads. Nothing for a socket it does not read. */
 void mal_node_net_copy_reads(MalValue socket);

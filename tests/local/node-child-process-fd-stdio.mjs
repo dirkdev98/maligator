@@ -114,6 +114,18 @@ const pastStandardStreams = {
 		console.log(await text(second.stdout));
 		first.stdout.destroy();
 
+		// The parent leaves alone what arrives before the child gets to read it.
+		const early = shell("sleep 0.1; echo deep >&3", [
+			"ignore",
+			"ignore",
+			"inherit",
+			"pipe",
+		]);
+		const late = spawn("/bin/sh", ["-c", "sleep 0.3; cat"], {
+			stdio: [early.stdio[3], "pipe", "inherit"],
+		});
+		console.log(await text(late.stdout));
+
 		await withFile(async (path) => {
 			const file = createWriteStream(path);
 			await once(file, "open");
@@ -126,11 +138,17 @@ const pastStandardStreams = {
 		});
 
 		const server = createServer((socket) => {
-			const child = shell("echo from the child", ["ignore", socket, "inherit"]);
+			const child = shell("sleep 0.2; read line; echo the child got $line", [
+				socket,
+				socket,
+				"inherit",
+			]);
 			child.on("close", () => socket.destroy());
 		});
 		await once(server.listen(0, "127.0.0.1"), "listening");
-		console.log(await text(createConnection(server.address().port, "127.0.0.1")));
+		const client = createConnection(server.address().port, "127.0.0.1");
+		client.write("a line\n");
+		console.log(await text(client));
 		server.close();
 	},
 	async captured() {

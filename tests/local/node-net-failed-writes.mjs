@@ -55,6 +55,9 @@ const cases = {
 		socket.write("a", report("write"));
 		socket.end(report("end"));
 	},
+	"ended without a connection"() {
+		watch(new net.Socket()).end(report("end"));
+	},
 	"destroyed while it connects"() {
 		const socket = watch(net.connect(1, "127.0.0.1"));
 		socket.write("a", report("write"));
