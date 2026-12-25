@@ -534,21 +534,6 @@ done:
     return vm->completion.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : result;
 }
 
-/* assetProxy(handle): the dev server URL this command serves the handle from. */
-static MalValue http_asset_proxy(
-    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
-    (void) self; (void) nt; (void) callee;
-    char *url = argc > 0 ? mal_asset_proxy_url(vm, args[0]) : nullptr;
-    if (url == nullptr) return mal_value_new_undefined();
-    MalString *string = mal_string_from_utf8(&vm->heap, (const byte *) url, strlen(url));
-    free(url);
-    if (string == nullptr) {
-        mal_vm_throw_allocation_error(vm);
-        return mal_value_new_undefined();
-    }
-    return mal_value_from_string(string);
-}
-
 /* listen(options): a running server, `{ port, close() }`. */
 static MalValue http_listen(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
@@ -562,19 +547,13 @@ void mal_host_install_maligator_internal_http(
     // Handlers receive Requests and the native paths build Responses either way.
     if (mal_web_fetch_ensure(vm) == nullptr) return;
     for (i32 i = 0; i < count; i++) {
-        if (strcmp(slots[i].name, "watching") == 0) {
-            // Only a whole-program build proves that no declaration watches.
-            vm->globals[slots[i].slot] = mal_value_new_boolean(
-                slots[i].data == nullptr || strcmp(slots[i].data, "false") != 0);
-            continue;
-        }
         MalNativeFunctionCallback callback = nullptr;
         i32 length = 1;
         if (strcmp(slots[i].name, "listen") == 0) callback = http_listen;
         else if (strcmp(slots[i].name, "assetResponse") == 0) {
             callback = http_asset_response;
             length = 3;
-        } else if (strcmp(slots[i].name, "assetProxy") == 0) callback = http_asset_proxy;
+        }
         if (callback == nullptr) continue;
         vm->globals[slots[i].slot] = mal_value_from_native_function_object(
             mal_native_function_object_new_with_slots_arity(&vm->heap,

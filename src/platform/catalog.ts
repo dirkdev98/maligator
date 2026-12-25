@@ -47,6 +47,11 @@ export type PlatformTypeDefinition = PlatformProperty &
 export interface PlatformExport extends PlatformDocumentation {
 	readonly name: string;
 	readonly type: PlatformType;
+	/**
+	 * The file of a source module that defines the export. An import of the name loads
+	 * that file alone, so a program links only the runtime parts its own imports need.
+	 */
+	readonly sourceFile?: string;
 	readonly contract: {
 		readonly phase: "preparation" | "runtime";
 		readonly value: "deep-frozen-data" | "callable" | "runtime-data";
@@ -1168,6 +1173,7 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 		exports: [
 			{
 				name: "serve",
+				sourceFile: "http/serve.ts",
 				type: { kind: "signature", source: "(options: ServeOptions) => Server" },
 				description:
 					"Listen and answer each request with `fetch`. Invalid options and bind failures throw.",
@@ -1182,6 +1188,7 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 			},
 			{
 				name: "serveAsset",
+				sourceFile: "http/serve.ts",
 				type: {
 					kind: "signature",
 					source:
@@ -1200,6 +1207,7 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 			},
 			{
 				name: "proxy",
+				sourceFile: "http/client.ts",
 				type: { kind: "signature", source: "(target: string) => Handler" },
 				description:
 					"A handler that forwards each request to the same path below `target` and returns the answer.",
@@ -1211,6 +1219,7 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 			},
 			{
 				name: "fetch",
+				sourceFile: "http/client.ts",
 				type: { kind: "signature", source: "typeof globalThis.fetch" },
 				description:
 					"The Fetch API's `fetch`, the same function as the global one. Importing it links the HTTP client without installing the global.",
@@ -1270,23 +1279,6 @@ export const PLATFORM_MODULES: ReadonlyArray<PlatformModule> = [
 				"(handle: Assets.EmbeddedFile | Assets.EmbeddedDirectory, request: Request, route: { readonly prefix: string; readonly fallback?: string; readonly immutable: ReadonlyArray<string> }) => Response",
 				"The response an asset route gives a request.",
 			),
-			workerExport(
-				"assetProxy",
-				"(handle: Assets.EmbeddedFile | Assets.EmbeddedDirectory) => string | undefined",
-				"The URL of the watcher a handle's files come from in this command.",
-			),
-			{
-				name: "watching",
-				type: boolean,
-				description:
-					"Whether a declaration may be served from its watcher. A whole-program build knows its declarations, so the compiler folds this and drops forwarding when none watches.",
-				contract: {
-					phase: "runtime",
-					value: "runtime-data",
-					identity: "module",
-					effects: NO_PLATFORM_EFFECTS,
-				},
-			},
 		],
 	},
 	{

@@ -36,16 +36,4 @@ declare module "maligator:internal/http" {
 			readonly immutable: ReadonlyArray<string>;
 		},
 	) => Response;
-	/**
-	 * The URL of the watcher a handle's files come from in this command.
-	 */
-	export const assetProxy: (
-		handle: Assets.EmbeddedFile | Assets.EmbeddedDirectory,
-	) => string | undefined;
-	/**
-	 * Whether a declaration may be served from its watcher. A whole-program build knows
-	 * its declarations, so the compiler folds this and drops forwarding when none
-	 * watches.
-	 */
-	export const watching: boolean;
 }

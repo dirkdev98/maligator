@@ -708,35 +708,34 @@ static void asset_define_method(
 
 /*
  * A frozen file handle. Embedded handles carry (asset index, file index); live ones
- * carry (absolute path, member path). A declared handle also keeps its declaration,
- * which says where `maligator:http` proxies it. Methods read their state from their
- * own slots, so a detached method keeps working.
+ * carry (absolute path, member path). Methods read their state from their own slots, so
+ * a detached method keeps working.
  */
 static MalValue asset_file_handle(
-    MalVm *vm, MalValue first, MalValue second, MalValue declaration, const char *member) {
-    MalValue roots[5] = {
-        first, second, declaration, mal_value_new_undefined(), mal_value_new_undefined(),
+    MalVm *vm, MalValue first, MalValue second, const char *member) {
+    MalValue roots[4] = {
+        first, second, mal_value_new_undefined(), mal_value_new_undefined(),
     };
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    roots[3] = mal_value_from_object(mal_intrinsic_new_object(vm));
-    MalObject *handle = mal_value_to_object(roots[3]);
-    roots[4] = asset_string(vm, member);
+    roots[2] = mal_value_from_object(mal_intrinsic_new_object(vm));
+    MalObject *handle = mal_value_to_object(roots[2]);
+    roots[3] = asset_string(vm, member);
     if (vm->completion.kind != MAL_COMPLETION_THROW) {
-        mal_intrinsic_define_data(vm, handle, (const byte *) "path", roots[4], ASSET_FIELD);
-        roots[4] = asset_string(vm, mal_asset_media_type(member));
+        mal_intrinsic_define_data(vm, handle, (const byte *) "path", roots[3], ASSET_FIELD);
+        roots[3] = asset_string(vm, mal_asset_media_type(member));
     }
     if (vm->completion.kind != MAL_COMPLETION_THROW) {
-        mal_intrinsic_define_data(vm, handle, (const byte *) "type", roots[4], ASSET_FIELD);
-        asset_define_getter(vm, handle, "size", "get size", asset_file_size, roots, 3);
-        asset_define_getter(vm, handle, "digest", "get digest", asset_file_digest, roots, 3);
-        asset_define_method(vm, handle, "bytes", 0, asset_file_bytes_method, roots, 3);
-        asset_define_method(vm, handle, "text", 0, asset_file_text, roots, 3);
-        asset_define_method(vm, handle, "json", 0, asset_file_json, roots, 3);
-        asset_define_method(vm, handle, "materialize", 1, asset_file_materialize, roots, 3);
-        mal_builtin_object_set_integrity(vm, roots[3], true);
+        mal_intrinsic_define_data(vm, handle, (const byte *) "type", roots[3], ASSET_FIELD);
+        asset_define_getter(vm, handle, "size", "get size", asset_file_size, roots, 2);
+        asset_define_getter(vm, handle, "digest", "get digest", asset_file_digest, roots, 2);
+        asset_define_method(vm, handle, "bytes", 0, asset_file_bytes_method, roots, 2);
+        asset_define_method(vm, handle, "text", 0, asset_file_text, roots, 2);
+        asset_define_method(vm, handle, "json", 0, asset_file_json, roots, 2);
+        asset_define_method(vm, handle, "materialize", 1, asset_file_materialize, roots, 2);
+        mal_builtin_object_set_integrity(vm, roots[2], true);
     }
-    MalValue result = roots[3];
+    MalValue result = roots[2];
     mal_gc_unroot(&root);
     return vm->completion.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : result;
 }
@@ -756,7 +755,7 @@ static MalValue asset_live_member(MalVm *vm, const char *root, const char *membe
     values[1] = asset_string(vm, member);
     MalValue result = vm->completion.kind == MAL_COMPLETION_THROW
         ? mal_value_new_undefined()
-        : asset_file_handle(vm, values[0], values[1], mal_value_new_undefined(), member);
+        : asset_file_handle(vm, values[0], values[1], member);
     mal_gc_unroot(&span);
     return result;
 }
@@ -802,7 +801,7 @@ static MalValue asset_directory_files(
         roots[1] = mal_value_from_array_object(mal_intrinsic_new_dense_array(vm, (u32) asset->file_count));
         for (i32 i = 0; i < asset->file_count; i++) {
             MalValue handle = asset_file_handle(
-                vm, state, mal_value_from_i32(i), mal_value_new_undefined(), asset->files[i].path);
+                vm, state, mal_value_from_i32(i), asset->files[i].path);
             if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
             mal_array_object_store(mal_value_to_array_object(roots[1]), mal_key_index((u32) i), handle);
         }
@@ -846,7 +845,7 @@ static MalValue asset_directory_get(
         for (i32 i = 0; i < asset->file_count; i++) {
             if (strcmp(asset->files[i].path, member) != 0) continue;
             result = asset_file_handle(
-                vm, state, mal_value_from_i32(i), mal_value_new_undefined(), asset->files[i].path);
+                vm, state, mal_value_from_i32(i), asset->files[i].path);
             break;
         }
     } else {
@@ -956,7 +955,7 @@ static inline __attribute__((always_inline)) MalValue asset_install_one(MalVm *v
     if (index >= 0) {
         const MalAsset *asset = asset_embedded(vm, index);
         result = asset_file_handle(vm, mal_value_from_i32(index), mal_value_from_i32(0),
-            mal_value_new_undefined(), asset->files[0].path);
+            asset->files[0].path);
         goto done;
     }
     if (!mal_vm_get_property(vm, roots[1], mal_intrinsic_string_key(vm, (const byte *) "path"), &path))
@@ -964,16 +963,11 @@ static inline __attribute__((always_inline)) MalValue asset_install_one(MalVm *v
     char *absolute = asset_cstr(vm, path, "path");
     if (absolute == nullptr) goto done;
     const char *name = strrchr(absolute, '/');
+    const char *file = name == nullptr ? absolute : name + 1;
     roots[0] = path;
-    mal_builtin_object_set_integrity(vm, roots[1], true);
-    MalValue declaration = roots[1];
-    MalValue member[2] = {declaration, asset_string(vm, name == nullptr ? absolute : name + 1)};
-    MalRootSpan member_root;
-    mal_gc_root(&member_root, member, countof(member));
+    roots[1] = asset_string(vm, file);
     if (vm->completion.kind != MAL_COMPLETION_THROW)
-        result = asset_file_handle(
-            vm, roots[0], member[1], member[0], name == nullptr ? absolute : name + 1);
-    mal_gc_unroot(&member_root);
+        result = asset_file_handle(vm, roots[0], roots[1], file);
     free(absolute);
 done:
     mal_gc_unroot(&root);
@@ -1053,20 +1047,6 @@ void mal_asset_member_dispose(MalAssetMember *member) {
     free(member->live_path);
     free(member->path);
     *member = (MalAssetMember) {0};
-}
-
-char *mal_asset_proxy_url(MalVm *vm, MalValue handle) {
-    bool directory = false;
-    MalNativeFunctionObject *method = asset_handle_method(vm, handle, &directory);
-    if (method == nullptr) return nullptr;
-    MalValue declaration = mal_native_function_object_get_slot(method, directory ? 0 : 2);
-    MalValue url;
-    if (!mal_value_is_object(declaration)
-        || !mal_vm_get_property(vm, declaration,
-            mal_intrinsic_string_key(vm, (const byte *) "proxy"), &url)
-        || !mal_value_is_string(url))
-        return nullptr;
-    return asset_cstr(vm, url, "proxy");
 }
 
 void mal_host_install_maligator_assets(

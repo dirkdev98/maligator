@@ -447,6 +447,47 @@ print(["%", "j"].join(""));
 		expect(built.trace?.details.installers).toEqual(["console", "map", "process"]);
 	});
 
+	test.each([
+		["a server", `import { serve } from "maligator:http";\nconsole.log(typeof serve);\n`],
+		[
+			"a server of embedded files",
+			`import { embedDirectory } from "maligator:assets";
+import { serveAsset } from "maligator:http";
+console.log(typeof serveAsset(embedDirectory("./files")));
+`,
+		],
+		[
+			"a re-exported server",
+			`import { serve } from "./server.js";\nconsole.log(typeof serve);\n`,
+		],
+	])("%s links no HTTP client", (_, main) => {
+		const target = sourceProject({
+			"main.js": main,
+			"server.js": `export { serve } from "maligator:http";\n`,
+			"files/page.txt": "page\n",
+		});
+		const built = build(target, pack);
+		expect(built.status, built.stderr).toBe(0);
+		expect(built.trace?.details.installers).toContain("maligator_internal_http");
+		expect(built.trace?.details.installers).not.toContain("maligator_internal_fetch");
+		expect(run(target.output, []).stdout).toBe("function\n");
+	});
+
+	test.each([
+		`import { fetch, proxy } from "maligator:http";\nconst http = { fetch, proxy };\n`,
+		`import * as http from "maligator:http";\n`,
+		`const http = await import("maligator:http");\n`,
+	])("the HTTP client works through %j", (main) => {
+		const target = sourceProject({
+			"main.js": `${main}const page = await http.fetch("data:text/plain,page");
+console.log(await page.text(), typeof http.proxy("http://127.0.0.1/"));
+`,
+		});
+		const built = build(target, pack);
+		expect(built.status, built.stderr).toBe(0);
+		expect(run(target.output, []).stdout).toBe("page function\n");
+	});
+
 	test("the performance clock links no perf_hooks", () => {
 		const target = sourceProject({
 			"main.js": `console.log(typeof performance === "object" && performance.now() > 0);\n`,

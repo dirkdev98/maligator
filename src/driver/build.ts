@@ -87,6 +87,7 @@ import {
 	hostImportSlot,
 	INTERNAL_WORKERS_MODULE,
 	isPlatformSourceModule,
+	PLATFORM_FILE_PREFIX,
 	PROCESS_MODULE,
 	sourceNodeModule,
 	WORKERS_MODULE,
@@ -2712,9 +2713,13 @@ class BuildRun {
 		const { kind, name, include, exclude, dot, proxy } = asset;
 		// A program that embeds the files never opens them.
 		const path = this.#hasLiveAssets() ? asset.path : undefined;
-		const data = JSON.stringify({ kind, name, path, include, exclude, dot, proxy });
+		const data = JSON.stringify({ kind, name, path, include, exclude, dot });
+		const handle = `__maligator_asset(${JSON.stringify(data)})`;
 		return new TextEncoder().encode(
-			`export default __maligator_asset(${JSON.stringify(data)});`,
+			proxy === undefined
+				? `export default ${handle};`
+				: `import { watched } from ${JSON.stringify(`${PLATFORM_FILE_PREFIX}http/watched.ts`)};
+export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		);
 	}
 
@@ -2867,6 +2872,8 @@ class BuildRun {
 				throw new Error(`missing platform source for ${at.specifier}`);
 			return libraryModule(platform.sourceFile);
 		}
+		if (at.specifier.startsWith(PLATFORM_FILE_PREFIX))
+			return libraryModule(at.specifier.slice(PLATFORM_FILE_PREFIX.length));
 		const source = sourceNodeModule(at.specifier);
 		if (source !== undefined) return libraryModule(source);
 

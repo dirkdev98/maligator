@@ -82,6 +82,8 @@ import {
 	INTERNAL_WORKERS_MODULE,
 	isPlatformSourceModule,
 	NODE_HOST_NAMESPACE,
+	PLATFORM_FILE_PREFIX,
+	platformExportRequest,
 	sourceNodeModule,
 	sourceNodeModuleIds,
 } from "./node-host.ts";
@@ -913,7 +915,7 @@ export function analyzeModule(
 			if (specifier === undefined) continue;
 			const names = statement.specifiers.map((clause) => exportName(clause.local));
 			const host = recordHostExport(statement, specifier, names);
-			if (!host) recordImport(statement, specifier, names);
+			if (!host) recordNamedImports(statement, specifier, names);
 			for (const [index, clause] of statement.specifiers.entries()) {
 				const name = names[index]!;
 				const slot = host ? hostImportSlot(specifier, name) : -1;
@@ -922,7 +924,7 @@ export function analyzeModule(
 					name: exportName(clause.exported),
 					interface: host
 						? { kind: "host", slot }
-						: { kind: "reexport", specifier, name },
+						: { kind: "reexport", specifier: providerOf(specifier, name), name },
 				});
 			}
 		} else if (statement.type === "ExportAllDeclaration") {
@@ -2296,11 +2298,35 @@ export function analyzeModule(
 			names.push(imported);
 			scope.set(clause.local.name, {
 				kind: "import",
-				specifier,
+				specifier: providerOf(specifier, imported),
 				imported,
 			});
 		}
-		recordImport(statement, specifier, names, namespace, undefined, deferred);
+		if (namespace)
+			recordImport(statement, specifier, names, namespace, undefined, deferred);
+		else recordNamedImports(statement, specifier, names);
+	}
+
+	/** The request that provides `name` of `specifier`. A loaded module links by namespace. */
+	function providerOf(specifier: string, name: string): string {
+		return loaded ? specifier : platformExportRequest(specifier, name);
+	}
+
+	function recordNamedImports(
+		statement: ESTree.ImportDeclaration | ESTree.ExportNamedDeclaration,
+		specifier: string,
+		names: ReadonlyArray<string>,
+	): void {
+		const requests = new Map<string, Array<string>>();
+		for (const name of names) {
+			const request = providerOf(specifier, name);
+			const requested = requests.get(request);
+			if (requested === undefined) requests.set(request, [name]);
+			else requested.push(name);
+		}
+		if (requests.size === 0) recordImport(statement, specifier, names);
+		for (const [request, requested] of requests)
+			recordImport(statement, request, requested);
 	}
 
 	function recordHostExport(
@@ -2436,6 +2462,7 @@ export function analyzeModule(
 			specifier.startsWith("\0data:") ||
 			sourceNodeModule(specifier) !== undefined ||
 			isPlatformSourceModule(specifier) ||
+			specifier.startsWith(PLATFORM_FILE_PREFIX) ||
 			specifier.startsWith(EMBED_REQUEST_PREFIX) ||
 			specifier.startsWith(ALIAS_REQUEST_PREFIX)
 				? false

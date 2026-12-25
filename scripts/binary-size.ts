@@ -126,8 +126,8 @@ const fixtures: Array<{
 		name: "serve",
 		file: "bench/size/serve.mjs",
 		bun: false,
-		maxBytes: 5_100_000,
-		forbidden: ["sqlite3.o", "argon2", "bytecode interpreter"],
+		maxBytes: 2_750_000,
+		forbidden: ["brotli", "TLS", "ring", "sqlite3.o", "argon2", "bytecode interpreter"],
 	},
 	{
 		name: "fetch",
@@ -168,7 +168,7 @@ const fixtures: Array<{
 		name: "http-bare",
 		file: "bench/http/server_mal.js",
 		bun: false,
-		maxBytes: 5_100_000,
+		maxBytes: 2_750_000,
 		forbidden: ["sqlite3.o", "argon2"],
 	},
 	{

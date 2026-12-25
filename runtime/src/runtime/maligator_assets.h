@@ -38,9 +38,6 @@ typedef struct MalAssetMember {
 int mal_asset_member(MalVm *vm, MalValue handle, const char *member, MalAssetMember *out);
 void mal_asset_member_dispose(MalAssetMember *member);
 
-/** The dev server a handle's files come from in this command, or null; caller frees. */
-char *mal_asset_proxy_url(MalVm *vm, MalValue handle);
-
 /** The media type implied by a path's extension. */
 const char *mal_asset_media_type(const char *path);
 

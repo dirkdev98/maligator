@@ -194,6 +194,18 @@ export function isPlatformSourceModule(specifier: string): boolean {
 	return PLATFORM_SOURCE_MODULES.has(specifier);
 }
 
+/** Starts a request for one file of a platform source module. */
+export const PLATFORM_FILE_PREFIX = "\0platform:";
+
+/** The request that loads export `name` of `specifier`, from the file that defines it. */
+export function platformExportRequest(specifier: string, name: string): string {
+	const file = isPlatformSourceModule(specifier)
+		? lookupPlatformModule(specifier)?.exports.find((entry) => entry.name === name)
+				?.sourceFile
+		: undefined;
+	return file === undefined ? specifier : PLATFORM_FILE_PREFIX + file;
+}
+
 function platformModule(
 	specifier: string,
 	options: Omit<NodeHostModule, "specifier" | "installer" | "named"> = {},
