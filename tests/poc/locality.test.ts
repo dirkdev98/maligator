@@ -518,6 +518,32 @@ try { await import("./late.mjs"); } catch (error) { console.log(error.name); }
 		180_000,
 	);
 
+	test.each([0, 2])(
+		"a module that is imported before it turns out to start a worker is the only one compiled twice (%i helpers)",
+		(helpers) => {
+			const target = wideProgram(1, 128, {
+				files: {
+					"both.js": `import { isMainThread } from "node:worker_threads";
+import { sum } from "./${moduleFile(0)}";
+export const add = (n) => sum(n);
+if (!isMainThread) console.log("worker", add(1));
+`,
+				},
+				main: `import { Worker } from "node:worker_threads";
+import { add } from "./both.js";
+console.log("main", add(1));
+new Worker(new URL("./both.js", import.meta.url));
+`,
+			});
+			const { counters } = traced(target, pack, ["--workers", String(helpers)]);
+			expect(counters.parses).toBe(target.options.modules + 1);
+			const { product, node } = outputs(target);
+			expect(product).toBe(node);
+			expectControlBytes(target, pack);
+		},
+		180_000,
+	);
+
 	// Neither is reached by an edit of a leaf, so its cost can't depend on them.
 	const BESIDE = {
 		"a CommonJS dependency": {

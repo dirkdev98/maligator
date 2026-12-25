@@ -1760,6 +1760,8 @@ class BuildRun {
 	readonly #workerRequestNodes = new Set<Node>();
 	#startsWorkers = false;
 	#workerRoleChanged = false;
+	/** What this build compiled before it learned which modules start a worker. */
+	#compiled: ReadonlyMap<string, Node> = new Map();
 	/** Null once the previous product failed verification. */
 	#productCheck: VerifiedProduct | null | undefined;
 	/** The head this build committed, until its identities are recorded. */
@@ -2303,7 +2305,10 @@ class BuildRun {
 		});
 		// A static import can reach an entry before its declaration is resolved.
 		// Rediscover with the entry roles known so those bodies carry their worker rows.
-		if (this.#workerRoleChanged) return await this.#rediscover();
+		if (this.#workerRoleChanged) {
+			this.#compiled = new Map(this.#nodes);
+			return await this.#rediscover();
+		}
 		return await this.#publish();
 	}
 
@@ -2418,6 +2423,20 @@ class BuildRun {
 		const record = this.#moduleRecord(node);
 		if (record) {
 			this.#adoptOutline(node, record.outline);
+			return;
+		}
+		const compiled = this.#compiled.get(id);
+		if (
+			compiled?.role === role &&
+			compiled.digest === node.digest &&
+			compiled.outline !== undefined &&
+			compiled.loadErrors.length === 0
+		) {
+			node.owner = compiled.owner;
+			node.compileJob = compiled.compileJob;
+			node.changed = compiled.changed;
+			for (const [name, family] of compiled.emitted) node.emitted.set(name, family);
+			this.#adoptOutline(node, compiled.outline);
 			return;
 		}
 		// With no earlier revision to compare against, emit eagerly in the compile job;
