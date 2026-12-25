@@ -26,7 +26,7 @@ import type { CopyableBody } from "./copies.ts";
 import { formatDiagnostic, NO_SOURCE_OBJECT } from "./diagnostics.ts";
 import type { Diagnostic } from "./diagnostics.ts";
 import { satisfies } from "./entries.ts";
-import type { PrivateEntry } from "./entries.ts";
+import type { PrivateEntry, TakenRecord } from "./entries.ts";
 import {
 	COMMONJS_WRAPPER,
 	ENTRY_LAUNCHER,
@@ -1266,6 +1266,25 @@ export function familyNamed(
 	return families.get(name);
 }
 
+const indexedEntries = new WeakMap<ModuleOutline, ReadonlyMap<string, PrivateEntry>>();
+
+/** The private entry of a module with a symbol. */
+export function entryWith(
+	outline: ModuleOutline,
+	symbol: string,
+): PrivateEntry | undefined {
+	let entries = indexedEntries.get(outline);
+	if (entries === undefined) {
+		entries = new Map(
+			outline.families.flatMap((family) =>
+				family.entry === undefined ? [] : [[family.symbol, family.entry] as const],
+			),
+		);
+		indexedEntries.set(outline, entries);
+	}
+	return entries.get(symbol);
+}
+
 const indexedCalls = new WeakMap<ModuleOutline, ModuleCalls>();
 
 function moduleCalls(outline: ModuleOutline): ModuleCalls {
@@ -1675,6 +1694,8 @@ interface ResolvedTarget {
 		readonly symbol: string;
 		/** Per field it returns in place of the object, in order: its kinds as `Type` bits. */
 		readonly fields: ReadonlyArray<readonly [name: string, kinds: number]>;
+		/** The records that the call passes by their fields. */
+		readonly takes?: ReadonlyArray<TakenRecord>;
 		readonly signature?: Signature;
 	};
 	/** The callee's body, when it offers one that a call of the family can take. */
@@ -1790,15 +1811,24 @@ function entryFor(
 	{ module, family }: Callee,
 	request: CallRequest,
 ): ResolvedTarget["entry"] {
-	const { numbers, consumes } = request;
-	// An entry takes Numbers, gives one or returns the fields its callers read.
-	if (numbers === undefined && !consumes?.kinds && consumes?.demand === undefined)
+	const { numbers, consumes, records } = request;
+	// An entry takes Numbers, gives one, or does without a record of its callers.
+	if (
+		numbers === undefined &&
+		records === undefined &&
+		!consumes?.kinds &&
+		consumes?.demand === undefined
+	)
 		return undefined;
 	const found = resolver.ask(module, Question.entry, family);
 	if (found === undefined) return undefined;
-	const { symbol, fields, signature } = found;
-	if (signature !== undefined && !satisfies(request, signature)) return undefined;
-	const shared = { symbol, ...(signature === undefined ? {} : { signature }) };
+	if (!satisfies(request, found)) return undefined;
+	const { symbol, fields, signature, takes } = found;
+	const shared = {
+		symbol,
+		...(signature === undefined ? {} : { signature }),
+		...(takes === undefined ? {} : { takes }),
+	};
 	if (fields.length === 0) return { ...shared, fields: [] };
 	if (consumes?.demand?.every((name) => fields.includes(name)) !== true) return undefined;
 	return {

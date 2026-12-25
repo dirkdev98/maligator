@@ -192,6 +192,18 @@ export const use = (list) => place(list.length).at`,
 				).length,
 		],
 		[
+			"the operations an entry that gets fields may have",
+			(limits) =>
+				many.filter(
+					(size) =>
+						entries(
+							`function scaled(p) { let n = p.at; ${"n = n * 3 - 1; ".repeat(size)}return n }
+export const use = (list) => scaled({ at: list })`,
+							{ limits },
+						).length > 0,
+				).length,
+		],
+		[
 			"the looks for callbacks",
 			(limits) =>
 				entries(

@@ -3,8 +3,8 @@ import type { OptionalRevisits } from "./analysis.ts";
 import { familyBytes, FRAME_BYTES, MOVE_BYTES, operationBytes } from "./code-size.ts";
 import { refusedCopies, varyingArguments } from "./copies.ts";
 import type { CopyableBody } from "./copies.ts";
-import { Demands, onlyRefusesNullish } from "./demand.ts";
-import type { Demand } from "./demand.ts";
+import { argumentUse, Demands, onlyRefusesNullish } from "./demand.ts";
+import type { ArgumentUse, Demand } from "./demand.ts";
 import { CommonJSParameter, COMMONJS_WRAPPER } from "./graph.ts";
 import { isBinary, isComparison, LAST_OP, Op } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
@@ -120,10 +120,36 @@ export interface CallRequest {
 	 * be one, or `NEVER`. Left out when that says nothing about any argument.
 	 */
 	readonly numbers?: ReadonlyArray<ParameterSet>;
+	/** Per argument: the record it is, or null. Left out when no argument is one. */
+	readonly records?: ReadonlyArray<PassedRecord | null>;
 	/** None of its calls can take a copy of the callee's body, so none depends on it. */
 	readonly kept?: true;
 	/** The parameters that get a constant from none of the calls that can. */
 	readonly varying?: ParameterSet;
+}
+
+/**
+ * An argument that a caller can pass by its fields: an object literal of data properties
+ * with those names, which the caller itself only reads, writes and passes to such calls, or
+ * one of its own parameters when that comes by its fields.
+ */
+export type PassedRecord =
+	| { readonly names: ReadonlyArray<string> }
+	| { readonly parameter: number };
+
+/** What a family does with its arguments. */
+export interface ArgumentUses {
+	/** Per parameter, null when the family may keep an object it gets there. */
+	readonly parameters: ReadonlyArray<ParameterUse | null>;
+	/**
+	 * The machine code of an entry that takes the fields of some of them, by estimate. Left
+	 * out when the family can't have one.
+	 */
+	readonly bytes?: number;
+}
+
+export interface ParameterUse extends Omit<ArgumentUse, "calls"> {
+	readonly calls?: ReadonlyArray<readonly [callee: Origin, argument: number]>;
 }
 
 /** Parameters of a family, a bit each. */
@@ -178,6 +204,7 @@ export interface FamilyCalls {
 	/** In a class without a parent: the fields each instance has once constructed. */
 	readonly instance?: Readonly<Record<string, number>>;
 	readonly numeric?: NumericUse;
+	readonly arguments?: ArgumentUses;
 	/** Its body, when a caller can gain by a copy of it. */
 	readonly copy?: CopyableBody;
 	/** In the family that stands for the declaration. */
@@ -288,10 +315,12 @@ export function describeCalls(
 		const analysis = FamilyAnalysis.begin(ir, "calls", revisits);
 		const numbersIn = new NumberNeeds(analysis, body.name, revisits);
 		const numeric = numericUseOf(body, numbersIn);
+		const uses = argumentsOf(body, analysis, revisits);
 		const { requests, sites } = requestsOf(
 			reader,
 			body,
 			analysis,
+			uses,
 			numbersIn,
 			numeric !== undefined && (numeric.converts.length > 0 || numeric.returns! > 0),
 			revisits,
@@ -311,6 +340,7 @@ export function describeCalls(
 			result,
 			instance,
 			numeric,
+			arguments: uses,
 			copy: undefined,
 			definitions: undefined,
 		};
@@ -939,6 +969,7 @@ function requestsOf(
 	reader: OriginReader,
 	body: Body,
 	analysis: FamilyAnalysis,
+	uses: ArgumentUses | undefined,
 	numbersIn: NumberNeeds,
 	specializes: boolean,
 	revisits: OptionalRevisits,
@@ -949,6 +980,7 @@ function requestsOf(
 	const known = new Map<string, Array<number>>();
 	const refuses = refusedCopies(ir, () => analysis);
 	const demands = new Demands(analysis, revisits);
+	const recordsIn = new PrivateLiterals(analysis, revisits);
 	for (const index of body.calls) {
 		const exact = ir.op[index] === Op.Call;
 		const named = exact ? calledFamily(ir, index) : undefined;
@@ -960,15 +992,19 @@ function requestsOf(
 		if (callee === SEVERAL || callee.length === 0) continue;
 		const consumes = consumedResult(analysis, index, demands);
 		const numbers = numbersPassed(ir, numbersIn, index, specializes);
+		const records = exact ? recordsPassed(ir, recordsIn, uses, index) : undefined;
 		// One answer serves every call of a request, so calls share one only when all they ask
 		// is equal, and whether they need a guard. The usual request is its one origin, which
 		// starts with a letter.
 		const key =
-			callee.length === 1 && consumes === undefined && numbers === undefined
+			callee.length === 1 &&
+			consumes === undefined &&
+			numbers === undefined &&
+			records === undefined
 				? exact
 					? `!${callee[0]!}`
 					: callee[0]!
-				: JSON.stringify([callee, exact, consumes, numbers]);
+				: JSON.stringify([callee, exact, consumes, numbers, records]);
 		const same = known.get(key);
 		if (same !== undefined) {
 			same.push(index);
@@ -982,6 +1018,7 @@ function requestsOf(
 			...(exact ? { exact } : {}),
 			...(consumes === undefined ? {} : { consumes }),
 			...(numbers === undefined ? {} : { numbers }),
+			...(records === undefined ? {} : { records }),
 		});
 	}
 	for (const [index, at] of sites.entries()) {
@@ -991,8 +1028,14 @@ function requestsOf(
 		else if (varying !== 0) requests[index] = { ...requests[index]!, varying };
 	}
 	const asks = requests.map(
-		({ exact, consumes, numbers, kept }) =>
-			!(exact && kept && consumes === undefined && numbers === undefined),
+		({ exact, consumes, numbers, records, kept }) =>
+			!(
+				exact &&
+				kept &&
+				consumes === undefined &&
+				numbers === undefined &&
+				records === undefined
+			),
 	);
 	return {
 		requests: requests.filter((_, index) => asks[index]),
@@ -1148,6 +1191,103 @@ function numbersPassed(
 	return passed;
 }
 
+/** The most names of a literal that are worth telling the functions it is passed to. */
+const PASSED_NAMES = 16;
+
+/** The records among the arguments of a call; undefined when there are none. */
+function recordsPassed(
+	ir: FamilyIr,
+	literals: PrivateLiterals,
+	uses: ArgumentUses | undefined,
+	call: number,
+): Array<PassedRecord | null> | undefined {
+	const count = Math.min(ir.c[call]!, SIGNATURE_PARAMETERS);
+	let passed: Array<PassedRecord | null> | undefined;
+	for (let entry = 0; entry < count; entry++) {
+		const value = ir.operands[ir.b[call]! + entry]!;
+		const parameter = ir.a[value]!;
+		const use = ir.op[value] === Op.Param ? uses?.parameters[parameter] : undefined;
+		const names = literals.namesOf(value);
+		if (names !== undefined) (passed ??= new Array(count).fill(null))[entry] = { names };
+		else if (uses?.bytes !== undefined && use && readsAlone(use))
+			(passed ??= new Array(count).fill(null))[entry] = { parameter };
+	}
+	return passed;
+}
+
+/**
+ * The literals, and the joins of literals, of which a family uses nothing but fields, apart
+ * from the calls that get one. Reading the inputs of a join takes one of its revisits.
+ */
+class PrivateLiterals {
+	readonly #analysis: FamilyAnalysis;
+	readonly #revisits: OptionalRevisits;
+	readonly #names = new Map<number, ReadonlyArray<string> | undefined>();
+
+	constructor(analysis: FamilyAnalysis, revisits: OptionalRevisits) {
+		this.#analysis = analysis;
+		this.#revisits = revisits;
+	}
+
+	/** The names that a value defines whichever literal it is. */
+	namesOf(value: number): ReadonlyArray<string> | undefined {
+		if (!this.#names.has(value)) {
+			const names = this.#defined(value);
+			const isPrivate = names !== undefined && this.#isPrivate(value, names, false);
+			this.#names.set(value, isPrivate ? [...names].sort() : undefined);
+		}
+		return this.#names.get(value);
+	}
+
+	#defined(value: number): ReadonlySet<string> | undefined {
+		const { ir, phis } = this.#analysis;
+		if (ir.op[value] === Op.Object) return definedNames(ir, value);
+		if (ir.op[value] !== Op.Phi) return undefined;
+		const first = phis.phiValues[phis.phiStart[value]!]!;
+		if (ir.op[first] !== Op.Object || !this.#revisits.spend()) return undefined;
+		let shared: ReadonlySet<string> | undefined;
+		this.#analysis.visitPhi(value, (input) => {
+			const names = ir.op[input] === Op.Object ? definedNames(ir, input) : undefined;
+			const joined = shared;
+			shared =
+				names === undefined || !this.#isPrivate(input, names, true)
+					? undefined
+					: new Set([...names].filter((name) => joined?.has(name) ?? true));
+			return shared !== undefined;
+		});
+		return shared;
+	}
+
+	#isPrivate(value: number, names: ReadonlySet<string>, isJoined: boolean): boolean {
+		const { ir, uses } = this.#analysis;
+		for (let at = uses.userStart[value]!; at < uses.userStart[value + 1]!; at++) {
+			const user = uses.users[at]!;
+			const op = ir.op[user];
+			if (
+				op === Op.GetNamed ||
+				((op === Op.SetNamed || op === Op.SetNamedSloppy) && ir.c[user] !== value)
+			) {
+				if (!names.has(ir.names[ir.b[user]!]!)) return false;
+			} else if (
+				op !== Op.Call &&
+				!(isJoined && op === Op.Jump) &&
+				!onlyRefusesNullish(ir, user)
+			)
+				return false;
+		}
+		return true;
+	}
+}
+
+/** The names of a literal that defines all of them as plain data. */
+function definedNames(ir: FamilyIr, literal: number): ReadonlySet<string> | undefined {
+	const properties = ir.literals[ir.a[literal]!]!;
+	const names = new Set(properties.map(({ name }) => name));
+	return names.size > PASSED_NAMES || properties.some(({ kind }) => kind !== "data")
+		? undefined
+		: names;
+}
+
 /** Whether a value is a Number once some parameters are, whatever the family returns. */
 function passesOn(needs: ParameterSet): boolean {
 	return needs !== NEVER && (needs & OWN_RESULT) === 0;
@@ -1171,24 +1311,79 @@ for (const op of [
 	LEAVES_CODE[op] = 0;
 
 /**
- * What a function saves with Numbers for parameters. A function that can observe its
- * argument vector or how it was called keeps the public entry alone.
+ * Whether a function can have an entry that gets each argument by itself. One that can
+ * observe its argument vector or how it was called keeps the public entry alone.
  */
-function numericUseOf(
-	{ name, ir, evaluates }: Body,
-	numbersIn: NumberNeeds,
-): NumericUse | undefined {
-	if (
-		ir.length > NUMERIC_OPERATIONS ||
-		ir.params > SIGNATURE_PARAMETERS ||
-		ir.kind === "module" ||
-		ir.classConstructor !== undefined ||
-		ir.async ||
-		ir.generator ||
-		evaluates ||
-		name === COMMONJS_WRAPPER
-	)
-		return undefined;
+function takesRegisters(body: Body): boolean {
+	const { ir } = body;
+	return (
+		ir.params <= SIGNATURE_PARAMETERS &&
+		ir.classConstructor === undefined &&
+		seesArgumentsAlone(body)
+	);
+}
+
+/** Whether what a function does with its arguments follows from the uses of its parameters. */
+function seesArgumentsAlone({ name, ir, evaluates }: Body): boolean {
+	return (
+		ir.kind !== "module" &&
+		name !== COMMONJS_WRAPPER &&
+		!evaluates &&
+		!ir.async &&
+		!ir.generator &&
+		!ir.op.includes(Op.Rest) &&
+		!ir.op.includes(Op.Invocation)
+	);
+}
+
+/** What a function does with its arguments, or undefined when it may keep each of them. */
+function argumentsOf(
+	body: Body,
+	analysis: FamilyAnalysis,
+	revisits: OptionalRevisits,
+): ArgumentUses | undefined {
+	const { ir } = body;
+	if (ir.params === 0 || !seesArgumentsAlone(body)) return undefined;
+	const parameters: Array<ParameterUse | null> = Array.from(
+		{ length: ir.params },
+		() => ({ reads: [] }),
+	);
+	for (let index = 0; index < ir.blockStart[1]!; index++) {
+		if (ir.op[index] !== Op.Param) continue;
+		parameters[ir.a[index]!] = null;
+		const use = argumentUse(analysis, index, revisits);
+		if (use === undefined) continue;
+		const { calls: given, ...own } = use;
+		const calls: Array<readonly [Origin, number]> = [];
+		for (const [call, argument] of given) {
+			const callee = calledFamily(ir, call);
+			if (callee !== undefined) calls.push([callee, argument]);
+		}
+		if (calls.length === given.length)
+			parameters[ir.a[index]!] = { ...own, ...(calls.length === 0 ? {} : { calls }) };
+	}
+	if (parameters.every((use) => use === null)) return undefined;
+	const canTake =
+		parameters.some(
+			(use) =>
+				use !== null &&
+				readsAlone(use) &&
+				(use.reads.length > 0 || use.calls !== undefined),
+		) && takesRegisters(body);
+	return { parameters, ...(canTake ? { bytes: familyBytes(ir) } : {}) };
+}
+
+/** Whether a function does nothing with an argument that its fields alone can't stand for. */
+export function readsAlone({ writes, returns, compares, joins }: ParameterUse): boolean {
+	return writes === undefined && !returns && !compares && !joins;
+}
+
+/**
+ * What a function saves with Numbers for parameters.
+ */
+function numericUseOf(body: Body, numbersIn: NumberNeeds): NumericUse | undefined {
+	const { name, ir } = body;
+	if (ir.length > NUMERIC_OPERATIONS || !takesRegisters(body)) return undefined;
 	const converts = new Set<ParameterSet>();
 	const calls: Array<number> = [];
 	let operations = 0;
@@ -1196,7 +1391,6 @@ function numericUseOf(
 	let returns: ParameterSet = ir.op.includes(Op.Return) ? 0 : NEVER;
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
-		if (op === Op.Rest || op === Op.Invocation) return undefined;
 		if (LEAVES_CODE[op] === 1) operations++;
 		if (op === Op.Call && callsFamily(ir, index, name)) calls.push(index);
 		let needs = NEVER;

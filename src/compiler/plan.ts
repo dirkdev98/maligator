@@ -17,9 +17,9 @@ import {
 	sourcePosition,
 	withCopiedPositions,
 } from "./copies.ts";
-import { EntryContradiction } from "./entries.ts";
-import type { PrivateEntry } from "./entries.ts";
-import { calleesWithin, decodeConstant, familyNamed } from "./facts.ts";
+import { EntryContradiction, fieldOrder } from "./entries.ts";
+import type { PrivateEntry, TakenRecord } from "./entries.ts";
+import { calleesWithin, decodeConstant, entryWith, familyNamed } from "./facts.ts";
 import type { FamilyInputs, ResolvedCall } from "./facts.ts";
 import {
 	CommonJSParameter,
@@ -49,12 +49,18 @@ import { optimize } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
 import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
-import { separableCalls, takeApart } from "./records.ts";
-import type { PlannedRecords, RecordEdit, SplitResult, SplitResults } from "./records.ts";
+import { separableCalls, takeApart, withTakenRecords } from "./records.ts";
+import type {
+	PlannedRecords,
+	RecordEdit,
+	RecordPlan,
+	SplitResult,
+	SplitResults,
+} from "./records.ts";
 import { runtime } from "./runtime-operations.ts";
 import type { RuntimeName } from "./runtime-operations.ts";
 import { moduleFile, sourceFile } from "./source.ts";
-import type { AnalyzedModule } from "./source.ts";
+import type { AnalyzedModule, ModuleOutline } from "./source.ts";
 import { lowerSuspensions, releasesReceiver } from "./suspend.ts";
 import { ANY, Type } from "./value-types.ts";
 import { verifySsa } from "./verify-ssa.ts";
@@ -119,12 +125,18 @@ export function planFamily(
 	const lap = stageTimer(profile);
 	const symbol = familySymbol(id, role, name);
 	const entry = module.entry(name);
-	const body = module.family(name);
+	const { ir: body, moved } =
+		entry?.takes === undefined
+			? { ir: module.family(name), moved: 0 }
+			: withTakenRecords(module.family(name), entry.takes);
 	const analyzed =
 		entry?.signature === undefined
 			? body
 			: familyIr({ ...body, signature: entry.signature }, body);
-	const sites = module.callSites(name);
+	const sites =
+		moved === 0
+			? module.callSites(name)
+			: module.callSites(name).map((calls) => calls.map((at) => at + moved));
 	const symbolOf = (callee: FamilyIr["callees"][number]): string => {
 		if (callee.kind === "local") return familySymbol(id, role, callee.family);
 		if (callee.kind === "symbol") return callee.symbol;
@@ -135,6 +147,7 @@ export function planFamily(
 		if (!input) throw new Error(`${id}#${name}: no input for call of ${callee.imported}`);
 		return input.symbol;
 	};
+	checkTargets(module.outline, inputs);
 	const separable = separateCalls(body, sites, inputs);
 	const revisits = new OptionalRevisits(module.revisits(name));
 	const copies = keepCalls
@@ -151,25 +164,38 @@ export function planFamily(
 				},
 				revisits,
 			);
-	const linked = linkTargets(module, analyzed, sites, inputs, separable, copies);
 	const returned =
 		entry !== undefined && entry.fields.length > 0 ? entry.fields : undefined;
 	const calls = new Map([...separable].filter(([call]) => !copies.has(call)));
-	const { ir: called, positions: copied } = withoutRecords(
+	const taking = takingCalls(body, sites, inputs, copies);
+	const { copied: bodies, passed } = copiedRecords(body, copies);
+	for (const [call, takes] of taking)
+		for (const { parameter } of takes)
+			passed.add(body.operands[body.b[call]! + parameter]!);
+	const records = planRecords(
 		body,
-		{ symbol, calls, returned, ...copiedRecords(body, copies) },
+		{ symbol, calls, returned, copied: bodies, taking, passed },
 		revisits,
-		(edit) =>
-			copies.size > 0
-				? copyBodies(linked, copies, edit, revisits)
-				: { ir: edited(linked, edit), positions: [] },
 	);
+	const linked = linkTargets(
+		module,
+		analyzed,
+		sites,
+		inputs,
+		records?.entered ?? new Set(),
+		copies,
+	);
+	const { ir: called, positions: copied } =
+		copies.size > 0
+			? copyBodies(linked, copies, records?.edit, revisits)
+			: { ir: edited(linked, records?.edit), positions: [] };
 	let ir = linkInputs(called, inputs, revisits);
 	if (ir === linked && analyzed === body && ir !== body) FamilyAnalysis.relink(body, ir);
 	// The kinds of its parameters let an entry drop the conversions its body has, and those
 	// of fields that entries return do the same in their caller.
 	const shortens =
-		ir === called && (calls.size > 0 || returned !== undefined || analyzed !== body);
+		moved > 0 ||
+		(ir === called && (calls.size > 0 || returned !== undefined || analyzed !== body));
 	if (ir.constantRefs.length === 0 && (shortens || copies.size > 0)) {
 		if (shortens) {
 			ir = optimize(ir, { revisits });
@@ -237,6 +263,23 @@ function resultsOf(
 }
 
 /**
+ * Refuses inputs that give an entry other fields than its module does, or in another order.
+ * Fields travel by their place alone, so each side would read what the other means as
+ * something else, and nothing in either body shows it.
+ */
+function checkTargets(outline: ModuleOutline, { targets = [] }: FamilyInputs): void {
+	for (const { entry } of targets) {
+		if (entry === undefined || (entry.fields.length === 0 && entry.takes === undefined))
+			continue;
+		const { symbol, fields, takes } = entry;
+		const declared = entryWith(outline, symbol);
+		const given = fieldOrder({ fields: fields.map(([name]) => name), takes });
+		if (declared === undefined || fieldOrder(declared) !== given)
+			throw new EntryContradiction(symbol, `${symbol} has other fields in its module`);
+	}
+}
+
+/**
  * Refuses a plan whose code couldn't keep what a private entry was chosen for: its own, or
  * one it calls. The summaries that decide on entries follow from the same operations by
  * weaker rules, so this doesn't happen as long as those rules are right. A wrong one then
@@ -298,29 +341,30 @@ function guardsLeft(limit: Growth, linked: FamilyIr, called: FamilyIr): number {
 	);
 }
 
-/** Has `place` build a family with the edit that leaves out the records it does without. */
-function withoutRecords<Placed>(
+/** The records a family does without. Its edit has to run before anything else is analyzed. */
+function planRecords(
 	body: FamilyIr,
 	records: PlannedRecords & { readonly passed: ReadonlySet<number> },
 	revisits: OptionalRevisits,
-	place: (edit: RecordEdit | undefined) => Placed,
-): Placed {
+): RecordPlan | undefined {
 	if (
 		records.calls.size === 0 &&
 		records.returned === undefined &&
 		records.passed.size === 0
 	)
-		return place(undefined);
+		return undefined;
 	const analysis = FamilyAnalysis.begin(body, "calls", revisits);
-	const edit = takeApart(analysis, records, revisits);
-	if (edit === undefined) analysis.handOver();
-	return place(
-		edit &&
-			((graph, forward) => {
-				const copied = edit(graph, forward);
+	const plan = takeApart(analysis, records, revisits);
+	if (plan === undefined) analysis.handOver();
+	return (
+		plan && {
+			...plan,
+			edit: (graph, forward) => {
+				const copied = plan.edit(graph, forward);
 				analysis.handOver();
 				return copied;
-			}),
+			},
+		}
 	);
 }
 
@@ -382,6 +426,21 @@ function separateCalls(
 	return separable;
 }
 
+/** The calls that can pass an entry the fields of records, with the arguments those are. */
+function takingCalls(
+	ir: FamilyIr,
+	sites: CallSites,
+	{ targets }: FamilyInputs,
+	copies: ReadonlyMap<number, unknown>,
+): Map<number, ReadonlyArray<TakenRecord>> {
+	const calls = new Map<number, ReadonlyArray<TakenRecord>>();
+	for (const { request, entry } of targets ?? [])
+		if (entry?.takes !== undefined)
+			for (const at of sites[request]!)
+				if (ir.op[at] === Op.Call && !copies.has(at)) calls.set(at, entry.takes);
+	return calls;
+}
+
 /** The functions of its module that a family passes to builtins, by the call that does. */
 function passedCallbacks(
 	{ outline }: AnalyzedModule,
@@ -439,7 +498,7 @@ function linkTargets(
 	ir: FamilyIr,
 	sites: CallSites,
 	inputs: FamilyInputs,
-	separate: SplitResults,
+	entered: ReadonlySet<number>,
 	copies: ReadonlyMap<number, unknown>,
 ): FamilyIr {
 	const { targets } = inputs;
@@ -464,7 +523,9 @@ function linkTargets(
 		const entries = new Map<boolean, number>();
 		let separated: number | undefined;
 		const numeric =
-			entry?.signature !== undefined && entry.fields.length === 0
+			entry?.signature !== undefined &&
+			entry.fields.length === 0 &&
+			entry.takes === undefined
 				? { symbol: entry.symbol, signature: entry.signature }
 				: undefined;
 		// With these arguments the result is a Number, whatever other calls return.
@@ -472,19 +533,23 @@ function linkTargets(
 			numeric?.signature.returns === Type.number ? { kinds: Type.number } : result;
 		for (const at of sites[request]!) {
 			if (copies.has(at)) continue;
-			if (entry !== undefined && separate.has(at)) {
+			// Both backends have to call the entry, so it stands in for the function itself.
+			if (entry !== undefined && entered.has(at)) {
 				const kinds = entry.fields.map(([, known]) => known);
 				separated ??=
 					callees.push({
 						kind: "symbol",
 						symbol: entry.symbol,
-						returns: kinds[0]!,
-						fields: kinds,
+						...(kinds.length > 0
+							? { returns: kinds[0]!, fields: kinds }
+							: result && { returns: result.kinds }),
 						...(entry.signature === undefined
 							? {}
 							: { entry: { symbol: entry.symbol, signature: entry.signature } }),
 					}) - 1;
 				a[at] = separated;
+				if (kinds.length === 0 && result?.fields !== undefined)
+					fields.set(at, result.fields);
 				continue;
 			}
 			const loaded = a[at]!;

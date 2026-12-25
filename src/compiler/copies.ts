@@ -26,6 +26,7 @@ import {
 import type { FamilyIr, Graph, LiteralProperty, PositionTable } from "./ir.ts";
 import { foldBinary, foldUnary, optimize, sameValue } from "./optimize.ts";
 import type { ConstantValue } from "./optimize.ts";
+import { makeRecord } from "./records.ts";
 import type { CopiedFields, RecordEdit } from "./records.ts";
 import { RUNTIME } from "./runtime-operations.ts";
 import type { RuntimeName } from "./runtime-operations.ts";
@@ -1008,12 +1009,7 @@ function specialized(
 		});
 		const record = records.get(parameter);
 		if (record === undefined) continue;
-		graph.op[record] = Op.Object;
-		graph.a[record] =
-			graph.literals.push(names.map((name) => ({ kind: "data", name }))) - 1;
-		graph.b[record] = graph.operands.length;
-		graph.c[record] = values.length;
-		graph.operands.push(...values);
+		makeRecord(graph, record, names, values);
 	}
 	for (let index = 0; index < body.head; index++) {
 		const constant = ir.op[index] === Op.Param && constants.get(ir.a[index]!);

@@ -1631,6 +1631,17 @@ export function use(i) { return ${read} }
 export function other(i) { const at = place(i); return at.line + 1 }
 export function noise() { return ${noise} }
 `;
+	const measuring = (
+		result: string,
+		left = "{ start: i, end: 9, size: 4 }",
+		noise = 1,
+	) => `${kept}let last = { start: 0 }
+function measure(p) { mark(); return ${result} }
+export function use(i) { return measure(${left}) + 1 }
+export function other(i) { return measure({ size: i, end: 5, start: 2 }) }
+export function given(p) { return measure(p) }
+export function noise() { return [last.start, ${noise}] }
+`;
 	const scaling = (
 		result: string,
 		passed = "+i",
@@ -1969,6 +1980,60 @@ console.log(use(7), other(7))
 						),
 					},
 					emitted: ["place.js#other", "place.js#place", "place.js#place/<get column>"],
+				},
+			],
+		},
+		"a record of which a function reads fields": {
+			files: {
+				"main.js": `import { given, noise, other, use } from "./measure.js"
+console.log(use(7), other(7), given({ start: 1, end: "2", size: 3 }), noise())
+`,
+				"measure.js": measuring("p.end - p.start"),
+			},
+			edits: [
+				{
+					change: "another function",
+					files: { "measure.js": measuring("p.end - p.start", undefined, 2) },
+					emitted: ["measure.js#noise"],
+				},
+				{
+					change: "what it computes from the same fields",
+					files: { "measure.js": measuring("p.end * p.start", undefined, 2) },
+					emitted: ["measure.js#measure", "measure.js#measure:fields"],
+				},
+				{
+					change: "another field in the place of one",
+					files: { "measure.js": measuring("p.size * p.start", undefined, 2) },
+					emitted: [
+						"measure.js#measure",
+						"measure.js#measure:fields",
+						"measure.js#other",
+						"measure.js#use",
+					],
+				},
+				{
+					change: "a caller whose object lacks a field",
+					files: { "measure.js": measuring("p.size * p.start", "{ start: i }", 2) },
+					emitted: ["measure.js#use"],
+				},
+				{
+					change: "an object that it saves",
+					files: {
+						"measure.js": measuring("(last = p).size * p.start", "{ start: i }", 2),
+					},
+					emitted: ["measure.js#measure", "measure.js#other"],
+				},
+				{
+					change: "an object that it writes to",
+					files: {
+						"measure.js": measuring("(p.other = 3, p.size * p.start)", "{ start: i }", 2),
+					},
+					emitted: ["measure.js#measure"],
+				},
+				{
+					change: "only reads again",
+					files: { "measure.js": measuring("p.size * p.start", undefined, 2) },
+					emitted: [],
 				},
 			],
 		},

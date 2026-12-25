@@ -6,7 +6,8 @@ import type { FieldUse, RecordUse } from "./demand.ts";
 import { dominates, immediateDominators } from "./dominators.ts";
 import type { DominatorTree } from "./dominators.ts";
 import { effectsOf, OBSERVABLE } from "./effects.ts";
-import { EntryContradiction } from "./entries.ts";
+import { EntryContradiction, passedTo } from "./entries.ts";
+import type { TakenRecord } from "./entries.ts";
 import {
 	compact,
 	Forwarding,
@@ -103,6 +104,8 @@ export interface Folded {
 	readonly taken: Uint8Array;
 	/** What an operation's value was replaced by, or the operation itself. */
 	readonly find: (value: number) => number;
+	/** Whether an operation gives a constant, so that nothing asks for its operands. */
+	readonly isConstant: (index: number) => boolean;
 }
 
 /** How a pass that folds branches goes on without the records it can do without. */
@@ -153,7 +156,9 @@ export interface PlannedRecords {
 	 * records it gets, and as the maker of the one that the body returns.
 	 */
 	readonly copied: ReadonlyMap<number, RecordUse>;
-	/** Literals and joins of them that a copied call gets, and the calls that return one. */
+	/** Calls of an entry that gets the fields of some arguments, which counts as reading those. */
+	readonly taking: ReadonlyMap<number, ReadonlyArray<TakenRecord>>;
+	/** Literals and joins of them that such a call gets, and the copied calls that return one. */
 	readonly passed: Iterable<number>;
 }
 
@@ -162,6 +167,13 @@ export type RecordEdit = (
 	graph: Graph,
 	forward: Forwarding,
 ) => ReadonlyMap<number, CopiedFields>;
+
+/** What a family does without once it is linked. */
+export interface RecordPlan {
+	readonly edit: RecordEdit;
+	/** The calls that an entry answers with fields, or gets fields from. */
+	readonly entered: ReadonlySet<number>;
+}
 
 /**
  * Finds the records that a family needn't make once it is linked, all in one look at the
@@ -172,15 +184,21 @@ export type RecordEdit = (
  * them whole. Both paid for their phis before the entry was chosen, and neither writes to
  * them. One that can't be taken apart contradicts its entry: that of the callee, or `symbol`
  * for one the family returns. For the others it is optional work, like that of
- * `takeLiteralsApart`.
+ * `takeLiteralsApart`. An entry gets the fields of all the arguments it takes them of, or the
+ * call goes to the public one, which then returns the object too.
  */
 export function takeApart(
 	analysis: FamilyAnalysis,
-	{ symbol, calls, returned, copied, passed }: PlannedRecords,
+	{ symbol, calls, returned, copied, taking, passed }: PlannedRecords,
 	revisits: OptionalRevisits,
-): RecordEdit | undefined {
+): RecordPlan | undefined {
 	const { ir } = analysis;
-	const fields = new RecordFields(analysis, revisits, { calls, returned, copied });
+	const fields = new RecordFields(analysis, revisits, {
+		calls,
+		returned,
+		copied,
+		taking,
+	});
 	const required = [...calls.keys()];
 	if (returned !== undefined)
 		for (const value of returnedValues(analysis))
@@ -194,8 +212,60 @@ export function takeApart(
 	}
 	for (const value of passed) fields.add(value);
 	return fields.follow()
-		? (graph, forward) => fields.edit(graph, forward, copied.size > 0)
+		? {
+				edit: (graph, forward) => fields.edit(graph, forward, copied.size > 0),
+				entered: fields.entered(),
+			}
 		: undefined;
+}
+
+/**
+ * The body of an entry that gets the fields of some parameters. A literal makes the object of
+ * each from them, so whatever the body does with it holds as long as the caller has no other
+ * use for its own. Returns how far the operations of the body moved, too.
+ */
+export function withTakenRecords(
+	ir: FamilyIr,
+	takes: ReadonlyArray<TakenRecord>,
+): { readonly ir: FamilyIr; readonly moved: number } {
+	const given = passedTo(ir.params, takes);
+	const graph = toGraph({ ...ir, params: given.length });
+	const received: Array<number> = [];
+	for (const index of graph.blocks[0]!) {
+		if (ir.op[index] !== Op.Param) continue;
+		const parameter = ir.a[index]!;
+		const taken = takes.find((record) => record.parameter === parameter);
+		const first = given.findIndex(([of]) => of === parameter);
+		if (taken === undefined) {
+			graph.a[index] = first;
+			continue;
+		}
+		const values = taken.names.map((_, at) => {
+			graph.a.push(first + at);
+			graph.b.push(0);
+			graph.c.push(0);
+			graph.position.push(ir.position[index]!);
+			return graph.op.push(Op.Param) - 1;
+		});
+		received.push(...values);
+		makeRecord(graph, index, taken.names, values);
+	}
+	graph.blocks[0]!.unshift(...received);
+	return { ir: compact(graph), moved: received.length };
+}
+
+/** Turns an operation into a literal with the given fields. */
+export function makeRecord(
+	graph: Graph,
+	index: number,
+	names: ReadonlyArray<string>,
+	values: ReadonlyArray<number>,
+): void {
+	graph.op[index] = Op.Object;
+	graph.a[index] = graph.literals.push(names.map((name) => ({ kind: "data", name }))) - 1;
+	graph.b[index] = graph.operands.length;
+	graph.c[index] = values.length;
+	graph.operands.push(...values);
 }
 
 /** Why a record keeps its object. */
@@ -301,7 +371,7 @@ interface Access {
 	readonly name: string;
 	/** What it stores in the field, unless it is a read. */
 	readonly stored?: number;
-	/** For a call: the parameter that gets the record. */
+	/** For a call: the argument that is the record. */
 	readonly parameter?: number;
 	/** What a read finds in the field, once the walk has been there. */
 	found: number;
@@ -364,6 +434,7 @@ class RecordFields {
 	readonly #analysis: FamilyAnalysis;
 	readonly #calls: SplitResults;
 	readonly #copied: ReadonlyMap<number, RecordUse>;
+	readonly #taking: ReadonlyMap<number, ReadonlyArray<TakenRecord>>;
 	readonly #returned: ReadonlyArray<string> | undefined;
 	readonly #folded: Folded | undefined;
 	readonly #records = new Map<number, PrivateRecord>();
@@ -395,6 +466,7 @@ class RecordFields {
 			readonly calls?: SplitResults;
 			readonly returned?: ReadonlyArray<string> | undefined;
 			readonly copied?: ReadonlyMap<number, RecordUse>;
+			readonly taking?: ReadonlyMap<number, ReadonlyArray<TakenRecord>>;
 			readonly folded?: Folded;
 		} = {},
 	) {
@@ -402,6 +474,7 @@ class RecordFields {
 		this.#revisits = revisits;
 		this.#calls = split.calls ?? new Map();
 		this.#copied = split.copied ?? new Map();
+		this.#taking = split.taking ?? new Map();
 		this.#returned = split.returned;
 		this.#folded = split.folded;
 	}
@@ -413,6 +486,14 @@ class RecordFields {
 
 	#runs(block: number): boolean {
 		return this.#folded === undefined || this.#folded.executable[block] === 1;
+	}
+
+	/** Whether folding left an operation that asks nothing of its operands any more. */
+	#isSettled(index: number): boolean {
+		if (this.#folded === undefined) return false;
+		return this.#analysis.ir.op[index] === Op.Branch
+			? this.#folded.taken[this.#analysis.blockOf[index]!] !== Taken.either
+			: this.#folded.isConstant(index);
 	}
 
 	/** Whether control can go from one block to the other. */
@@ -629,7 +710,7 @@ class RecordFields {
 					break;
 				}
 				default:
-					keep(group, "use", user);
+					if (!this.#isSettled(user)) keep(group, "use", user);
 			}
 		}
 		if (group.keeper !== undefined || lastTaken < 0) return isPassed;
@@ -679,14 +760,23 @@ class RecordFields {
 	}
 
 	/**
-	 * What the copy that replaces `call` does with `value`, per parameter that gets it, or
-	 * what keeps the object: the call, or a body that writes one object under two names.
+	 * What the copy that replaces `call` does with `value`, or the entry that answers it, per
+	 * argument that is this value. Or what keeps the object: the call, or a body that writes
+	 * one object under two names.
 	 */
 	#passedTo(
 		call: number,
 		value: number,
 	): ReadonlyArray<readonly [number, FieldUse]> | KeptBecause {
 		const { op, a, b, c, operands } = this.#analysis.ir;
+		const taking = this.#taking.get(call);
+		if (taking !== undefined) {
+			const given = operands.subarray(b[call], b[call]! + c[call]!);
+			const taken = taking.filter(({ parameter }) => given[parameter] === value);
+			return taken.length === given.filter((passed) => passed === value).length
+				? taken.map(({ parameter, names }) => [parameter, { names, written: [] }])
+				: "use";
+		}
 		const copied = this.#copied.get(call);
 		if (copied === undefined || (op[call] !== Op.Call && a[call] === value)) return "use";
 		const first = b[call]! + (op[call] === Op.CallMethod ? 1 : 0);
@@ -891,12 +981,61 @@ class RecordFields {
 					phi.inputs[edge] = this.#valueIn(field, block);
 		}
 		this.#keepShorter();
-		// Holders come before what they hold.
-		for (const group of this.#groups)
-			for (const { keeper } of group.holders)
-				if (keeper !== undefined) keep(group, "use", keeper.at);
+		this.#keepTogether();
 		for (const group of this.#groups) this.#report(group);
 		return this.#groups.some(({ keeper }) => keeper === undefined);
+	}
+
+	/**
+	 * Keeps the records that go with one that is kept: what it holds, and those that a call
+	 * passes to an entry or gets from it.
+	 */
+	#keepTogether(): void {
+		const { ir } = this.#analysis;
+		const following = new Map<Group, Array<readonly [group: Group, at: number]>>();
+		const follow = (leader: Group, group: Group, at: number) => {
+			const known = following.get(leader);
+			if (known === undefined) following.set(leader, [[group, at]]);
+			else known.push([group, at]);
+		};
+		for (const group of this.#groups)
+			for (const holder of group.holders) follow(holder, group, holder.records[0]!.value);
+		for (const [call, takes] of this.#taking) {
+			const values = takes.map(({ parameter }) => ir.operands[ir.b[call]! + parameter]!);
+			if (this.#calls.has(call)) values.push(call);
+			const groups = values.flatMap((value) => this.#groupOf(value) ?? []);
+			for (const group of groups) {
+				if (groups.length < values.length) keep(group, "use", call);
+				for (const other of groups) if (other !== group) follow(group, other, call);
+			}
+		}
+		const kept = this.#groups.filter(({ keeper }) => keeper !== undefined);
+		for (const leader of kept)
+			for (const [group, at] of following.get(leader) ?? []) {
+				if (group.keeper !== undefined) continue;
+				keep(group, "use", at);
+				kept.push(group);
+			}
+	}
+
+	#groupOf(value: number): Group | undefined {
+		return this.#records.get(value)?.group;
+	}
+
+	/** The calls that answer with fields or get them, now that it is known what is kept. */
+	entered(): ReadonlySet<number> {
+		const { ir } = this.#analysis;
+		const isApart = (value: number) => {
+			const group = this.#groupOf(value);
+			return group !== undefined && group.keeper === undefined;
+		};
+		const answered = [...this.#calls.keys()].filter(isApart);
+		const taking = [...this.#taking.keys()].filter((call) =>
+			this.#taking
+				.get(call)!
+				.every(({ parameter }) => isApart(ir.operands[ir.b[call]! + parameter]!)),
+		);
+		return new Set([...answered, ...taking]);
 	}
 
 	/** Leaves out the groups whose phis take more code than their objects and accesses. */
@@ -1061,9 +1200,17 @@ class RecordFields {
 			}
 		}
 		if (sweeps) this.#sweep(removed);
+		for (const call of this.entered()) {
+			const takes = this.#taking.get(call);
+			if (takes === undefined) continue;
+			this.#passFields(graph, call, takes, given.get(call) ?? new Map());
+			given.delete(call);
+		}
 		const changed = new Set(joined);
 		for (const index of removed) changed.add(blockOf[index]!);
-		for (const maker of this.#elements.keys()) changed.add(blockOf[maker]!);
+		for (const maker of this.#elements.keys())
+			if (this.#groupOf(maker)!.keeper !== undefined) this.#elements.delete(maker);
+			else changed.add(blockOf[maker]!);
 		for (const block of changed)
 			graph.blocks[block] = graph.blocks[block]!.flatMap((index) =>
 				removed.has(index) ? [] : [index, ...(this.#elements.get(index) ?? [])],
@@ -1079,6 +1226,24 @@ class RecordFields {
 				copied.set(call, { given: copied.get(call)?.given ?? new Map(), left });
 		}
 		return copied;
+	}
+
+	/** Passes fields in the places of the records that an entry takes them of. */
+	#passFields(
+		graph: Graph,
+		call: number,
+		takes: ReadonlyArray<TakenRecord>,
+		values: ReadonlyMap<number, ReadonlyMap<string, number>>,
+	): void {
+		const { ir } = this.#analysis;
+		const passed = passedTo(ir.c[call]!, takes).map(([argument, field]) =>
+			field === undefined
+				? ir.operands[ir.b[call]! + argument]!
+				: values.get(argument)!.get(field)!,
+		);
+		graph.b[call] = graph.operands.length;
+		graph.c[call] = passed.length;
+		graph.operands.push(...passed);
 	}
 
 	/** What a pass that is rewriting the family itself has to do to leave the records out. */

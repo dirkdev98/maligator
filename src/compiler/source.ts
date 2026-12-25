@@ -1925,8 +1925,8 @@ export function analyzeModule(
 		unit.summaries!.map((summary) => ({ ...summary, origin: unit.origin })),
 	);
 	const outline = { ...shape, families };
-	const entryName = ({ family, fields }: PrivateEntry) =>
-		`${family}:${fields.length > 0 ? "fields" : "numbers"}`;
+	const entryName = ({ family, fields, takes }: PrivateEntry) =>
+		`${family}:${fields.length > 0 || takes !== undefined ? "fields" : "numbers"}`;
 	const added = privateEntries(
 		families,
 		calleesWithin(outline),
@@ -1948,7 +1948,7 @@ export function analyzeModule(
 			exported: false,
 			body: options.digest(
 				new TextEncoder().encode(
-					JSON.stringify([base.body, entry.fields, entry.signature]),
+					JSON.stringify([base.body, entry.fields, entry.signature, entry.takes]),
 				),
 			),
 			...(calls?.requests === undefined

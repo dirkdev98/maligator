@@ -1,6 +1,8 @@
+import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { WatchProcess } from "../../bench/poc/scaling/harness.ts";
+import { prepareRunner } from "../../src/runtime-pack/runner.ts";
 import {
 	build,
 	buildsNative,
@@ -16,7 +18,8 @@ import type { Project } from "./support.ts";
 /**
  * Owner: G2. An entry that the code of a body turns out not to keep costs the entry and
  * those chosen with it, never the build. `contradict-entries` makes that happen to all,
- * `contradict-fields` to an entry for the fields of a record that a caller keeps.
+ * `contradict-fields` to an entry for the fields of a record that a caller keeps, and
+ * `contradict-arguments` to entries whose callers pass them other fields than they get.
  */
 
 afterAll(removeProjects);
@@ -46,8 +49,11 @@ describe.skipIf(!buildsNative)("a build whose entries contradict their code", ()
 	const entriesOf = (target: Project, args: ReadonlyArray<string> = []) => {
 		const { status, stderr, trace } = build(target, pack, args);
 		expect(status, stderr).toBe(0);
-		const { product, node } = outputs(target);
-		expect(product).toBe(node);
+		const printed = args.includes("portable")
+			? spawnSync(prepareRunner(pack).runner, [target.output], { encoding: "utf8" })
+					.stdout
+			: outputs(target).product;
+		expect(printed).toBe(outputs(target).node);
 		return {
 			linked: trace!.families
 				.map(({ id }) => id)
@@ -102,6 +108,39 @@ console.log(length(+n, 2), area(n), kept(n, 3), last.x, last.y, width(n, 7), sca
 		expect(left).not.toContain("point:fields");
 		expect(left).not.toContain("scaled:numbers");
 	});
+
+	const TAKING = `let last;
+function scaled(size) { let sum = 0; for (let i = 0; i < 9; i++) sum += size.by * i; return sum; }
+function span(edges, unit) {
+	let wide = 0;
+	for (let i = 0; i < unit; i++) wide += edges.to * scaled({ by: i }) - edges.from;
+	return wide;
+}
+function doubled(n) { let sum = 0; for (let i = 0; i < 9; i++) sum += n * i; return sum; }
+const n = process.argv.length;
+console.log(span({ from: n, to: 9 }, 3), span({ to: 4, from: 7 }, 2), scaled({ by: n }), doubled(+n));
+`;
+
+	test.each([
+		["native", []],
+		["portable", ["--product", "portable"]],
+	] as const)(
+		"does without entries that get other fields than callers pass, %s",
+		(_, args) => {
+			const target = sourceProject({ "main.js": TAKING });
+			const clean = cleanCopy(target);
+			const nameOf = (id: string) => id.slice(id.lastIndexOf("#") + 1);
+			const chosen = entriesOf(clean, args).linked.map(nameOf);
+			expect(chosen).toEqual(
+				expect.arrayContaining(["scaled:fields", "span:fields", "doubled:numbers"]),
+			);
+			const refused = entriesOf(target, [...args, "--fault", "contradict-arguments"]);
+			expect(refused.contradicted.length).toBeGreaterThan(0);
+			expect(refused.linked.map(nameOf)).toEqual(["doubled:numbers"]);
+			expect(entriesOf(target, args).linked.map(nameOf)).toEqual(chosen);
+			expect(executableDigest(target)).toBe(executableDigest(clean));
+		},
+	);
 
 	test("leaves nothing that the next build would keep", () => {
 		const target = sourceProject(program(1));

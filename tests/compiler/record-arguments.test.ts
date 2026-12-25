@@ -1,0 +1,240 @@
+import { describe, expect, test } from "vitest";
+import { EntryContradiction } from "../../src/compiler/entries.ts";
+import { Op } from "../../src/compiler/ir.ts";
+import type { FamilyIr } from "../../src/compiler/ir.ts";
+import { calledSymbol, planFamily } from "../../src/compiler/plan.ts";
+import type { FamilyPlan } from "../../src/compiler/plan.ts";
+import { verifySsa } from "../../src/compiler/verify-ssa.ts";
+import { analyzeProgram, planUse } from "./program.ts";
+
+/**
+ * Owner: J, records passed to calls that stay calls. A function that only reads fields of
+ * an argument gets those from the callers whose object defines them, and neither side makes
+ * the object. All other callers go on passing it to the function itself.
+ */
+
+/** The operations that make a record, or read or write a field of one by its name. */
+const RECORD_OPERATIONS = [Op.Object, Op.GetNamed, Op.SetNamed] as ReadonlyArray<number>;
+const recordOperations = ({ op }: FamilyIr) =>
+	[...op].filter((code) => RECORD_OPERATIONS.includes(code)).length;
+const objects = ({ op }: FamilyIr) => [...op].filter((code) => code === Op.Object).length;
+
+/** The plans of `use` and of every function that calls lead to from there. */
+function reached(source: string): Array<FamilyPlan> {
+	const use = planUse({ "main.js": source }, { keepCalls: true });
+	const plans = new Map<string, FamilyPlan>([[use.symbol, use]]);
+	for (const plan of plans.values()) {
+		verifySsa(plan.ir);
+		for (let index = 0; index < plan.ir.length; index++) {
+			if (plan.ir.op[index] !== Op.Call) continue;
+			const symbol = calledSymbol(plan, plan.ir.a[index]!);
+			if (!plans.has(symbol)) plans.set(symbol, use.planOf(symbol));
+		}
+	}
+	return [...plans.values()];
+}
+
+const nameOf = ({ symbol }: FamilyPlan) =>
+	symbol.slice(symbol.lastIndexOf("$") + 1).replace("_3a", ":");
+
+type Case = readonly [name: string, source: string];
+
+describe("a function that only reads fields of its argument gets those alone", () => {
+	test.each<readonly [name: string, source: string, called: ReadonlyArray<string>]>([
+		[
+			"from two callers that order them differently",
+			`function width(p) { return p.end - p.start }
+export const use = (a, b) => width({ start: a, end: b }) - width({ end: a, start: b })`,
+			["width:fields"],
+		],
+		[
+			"next to arguments that are no records",
+			`function scaled(by, p, more) { return (p.end - p.start) * by + more }
+export const use = (a, b) => scaled(a, { start: a, end: b }, b)`,
+			["scaled:fields"],
+		],
+		[
+			"in more places than there are registers",
+			`function area(p, q) { return (p.right - p.left) * (p.bottom - p.top) * q.x - q.y }
+export const use = (a, b) => area({ left: a, right: b, top: 1, bottom: 2 }, { x: a, y: b })`,
+			["area:fields"],
+		],
+		[
+			"through a function that hands the argument on",
+			`function width(p) { return p.end - p.start }
+function twice(p) { return width(p) + width(p) }
+export const use = (a, b) => twice({ start: a, end: b })`,
+			["twice:fields", "width:fields"],
+		],
+		[
+			"in every round of a recursion",
+			`function walk(p, n) { return n < 1 ? p.x : walk(p, n - 1) * p.y + walk({ x: n, y: p.x }, n - 2) }
+export const use = (a, b) => walk({ x: a, y: b }, 3)`,
+			["walk:fields"],
+		],
+		[
+			"across functions that call each other",
+			`function even(p, n) { return n < 1 ? p.x : odd(p, n - 1) }
+function odd(p, n) { return n < 1 ? p.y : even(p, n - 1) }
+export const use = (a, b) => even({ x: a, y: b }, 3)`,
+			["even:fields", "odd:fields"],
+		],
+		[
+			"when a branch of the caller chooses the record",
+			`function width(p) { return p.end - p.start }
+export const use = (flag, a, b) => width(flag ? { start: a, end: b } : { start: b, end: a })`,
+			["width:fields"],
+		],
+		[
+			"when a missing argument has a default",
+			`function size({ start, end = 9 } = {}) { return end - start }
+export const use = (a, b) => size({ start: a, end: b })`,
+			["size:fields"],
+		],
+		[
+			"after asking in every way whether it is there",
+			`function size(p) {
+	if (!p || p === undefined || p == null || typeof p === "undefined") return 0
+	return (p ?? { start: 1 }).start
+}
+export const use = (a) => size({ start: a })`,
+			["size:fields"],
+		],
+	])("%s", (_, source, called) => {
+		const [use, ...callees] = reached(source);
+		expect(callees.map(nameOf).toSorted()).toEqual(called);
+		for (const { ir } of [use!, ...callees]) expect(recordOperations(ir)).toBe(0);
+	});
+
+	test("once for all callers, whose other arguments stay as they are", () => {
+		const source = `function scaled(p, by) { return p.at * by }
+export const use = (a, list) => scaled({ at: a }, 2) + scaled({ at: 1 }, a) + scaled(list, 3)`;
+		const [use, ...callees] = reached(source);
+		expect(callees.map(nameOf).toSorted()).toEqual(["scaled", "scaled:fields"]);
+		expect(recordOperations(use!.ir)).toBe(0);
+	});
+});
+
+describe("a call passes the object when the function", () => {
+	test.each<Case>([
+		["stores it", "function f(p) { kept = p; return p.x }"],
+		["stores it in another object", "function f(p, list) { list[0] = p; return p.x }"],
+		["leaves it to a closure", "function f(p) { kept = () => p; return p.x }"],
+		["writes to it", "function f(p) { p.x = 2; return p.x }"],
+		["returns it", "function f(p) { if (p.x) return p; return 1 }"],
+		["compares it with an object", "function f(p, list) { return p === list ? 1 : p.x }"],
+		["reads its arguments", "function f(p) { return p.x + arguments.length }"],
+		["asks how it was called", "function f(p) { return new.target ? 1 : p.x }"],
+		["takes the others together", "function f(...all) { return all[0].x }"],
+		["reads a field by a computed name", "function f(p, list) { return p[list] + p.x }"],
+		["asks for its names", "function f(p) { return 'x' in p ? p.x : 0 }"],
+		["calls a method of it", "function f(p) { return p.x() }"],
+		["converts it", "function f(p) { return p.x + `${p}` }"],
+		["compares it with a string", "function f(p) { return p == 'x' ? 1 : p.x }"],
+		[
+			"passes it to code that it can't see",
+			"function f(p, list) { return list(p) + p.x }",
+		],
+		["passes it to a builtin", "function f(p) { return Object.keys(p).length + p.x }"],
+		[
+			"passes it to one that stores it",
+			"function g(p) { kept = p }\nfunction f(p) { g(p); return p.x }",
+		],
+		[
+			"passes it to one that stores this argument and reads another",
+			"function g(p, q) { kept = q; return p.x }\nfunction f(p) { return g(p, p) }",
+		],
+		["reads a field that the object lacks", "function f(p) { return p.x + p.other }"],
+	])("%s", (_, callee) => {
+		const source = `let kept\n${callee}
+export const use = (a, list) => f({ x: a }, list) * 2
+export const others = (a, list) => [f(a, list), f(list, a), kept]`;
+		const [use, ...callees] = reached(source);
+		expect(objects(use!.ir)).toBe(1);
+		expect(callees.map(nameOf)).toContain("f");
+	});
+
+	test.each<Case>([
+		["its literal has a getter", "f({ get x() { return a } })"],
+		["its literal has another prototype", "f({ __proto__: list, x: a })"],
+		["it isn't always a record", "f(a ? { x: a } : list)"],
+		["the caller hands it on as well", "[f(it = { x: a }), list(it)]"],
+	])("could take the fields, but %s", (_, call) => {
+		const [use, ...callees] = reached(`function f(p) { return p.x * 2 }
+export const use = (a, list) => { let it; return ${call} }
+export const other = (a) => f({ x: a })`);
+		expect(objects(use!.ir)).toBe(1);
+		expect(callees.map(nameOf)).toContain("f");
+	});
+});
+
+test("the calls that a function has no looks left for pass their objects", () => {
+	const calls = Array.from(
+		{ length: 40 },
+		(_, at) => `f(flag ? { x: ${at} } : { x: a, y: 1 })`,
+	);
+	const [use, ...callees] = reached(`function f(p) { return p.x * 2 }
+export const use = (flag, a) => [${calls.join(", ")}]`);
+	expect(callees.map(nameOf).toSorted()).toEqual(["f", "f:fields"]);
+	const { op, a } = use!.ir;
+	const passing = [...op.keys()].filter(
+		(at) => op[at] === Op.Call && calledSymbol(use!, a[at]!).endsWith("$f"),
+	);
+	expect(passing.length).toBeLessThan(40);
+	expect(objects(use!.ir)).toBe(2 * passing.length);
+});
+
+describe("the summary of a function tells what it does with each argument", () => {
+	const usesOf = (source: string) =>
+		analyzeProgram(new Map([["main.js", source]]), "main.js")
+			.get("main.js")!
+			.outline.families.find(({ name }) => name === "f")!.calls?.arguments?.parameters;
+
+	test("so one that writes to an object doesn't count as one that keeps it", () => {
+		expect(usesOf("let kept; function f(p, q) { p.n = p.m + q.n; kept = q }")).toEqual([
+			{ reads: ["m"], writes: ["n"] },
+			null,
+		]);
+	});
+
+	test("apart for reads, writes, results, comparisons and calls", () => {
+		const uses = usesOf(`function g(p) {}
+function f(a, b, c, d) { g(d); b.y = 1; if (c === b) return a; return a.x }`);
+		expect(uses).toEqual([
+			{ reads: ["x"], returns: true },
+			{ reads: [], writes: ["y"], compares: true },
+			{ reads: [], compares: true },
+			{ reads: [], calls: [[expect.any(String), 0]] },
+		]);
+	});
+});
+
+describe("fields travel by their place", () => {
+	const source = `function width(p) { return p.end - p.start }
+export const use = (a, b) => width({ start: a, end: b })`;
+
+	/** The entry that the plan of `use` refuses when its inputs describe other `names`. */
+	function refused(names: ReadonlyArray<string>): string | undefined {
+		const module = analyzeProgram(new Map([["main.js", source]]), "main.js").get(
+			"main.js",
+		)!;
+		const { inputs } = planUse({ "main.js": source });
+		const targets = inputs.targets!.map((target) => ({
+			...target,
+			entry: { ...target.entry!, takes: [{ parameter: 0, names }] },
+		}));
+		try {
+			planFamily(module, "use", { ...inputs, targets });
+		} catch (error) {
+			if (error instanceof EntryContradiction) return error.symbol;
+			throw error;
+		}
+		return undefined;
+	}
+
+	test("so a caller that has them in another order or number refuses the entry", () => {
+		expect(refused(["end", "start"])).toBeUndefined();
+		for (const names of [["start", "end"], ["end"], ["end", "start", "x"], []])
+			expect(refused(names)).toMatch(/width/u);
+	});
+});

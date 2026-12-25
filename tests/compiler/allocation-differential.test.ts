@@ -72,6 +72,27 @@ function build(space: Workspace, output: string, args: ReadonlyArray<string>): s
 	return output;
 }
 
+/** Every equality, presence test and `typeof` of values whose operations tell their kind. */
+function operandTests(): Array<string> {
+	const values = [
+		...["undefined", "null", "({ a: 1 })", "[1]", "(() => 1)", "typeof n", "'object'"],
+		...["+n", "0", "n > 1", "10n", "Symbol()"],
+	];
+	const answers = ["undefined", "object", "function", "string", "number", "boolean"];
+	const tests = values.flatMap((value) => [
+		`!${value}`,
+		`(${value} ?? "none") === "none"`,
+		`(${value} ? 1 : 2) === 1`,
+		...[...answers, "bigint", "symbol", "none"].map(
+			(answer) => `typeof ${value} === "${answer}"`,
+		),
+		...values.flatMap((other) =>
+			["==", "!=", "===", "!=="].map((operator) => `${value} ${operator} ${other}`),
+		),
+	]);
+	return tests.map((test, at) => `seen.push(((n) => ${test})(n) ? ${at % 10} : "-")`);
+}
+
 /** Builds what the CLI has no flag for, since it exists for tests only. */
 function buildNarrow(space: Workspace, options: { pack: string; preciseRoots: boolean }) {
 	const products = {
@@ -6801,6 +6822,48 @@ const looped = (rounds) => { const p = { at: { n: 0 }, all: "" }; while (p.at.n 
 const handled = (value) => { const p = { v: 0 }; try { p.v = 1; step("h", value); p.v = 2; if (DEBUG) step(p) } catch { return "caught " + p.v } return p.v }
 const given = (value) => { const p = { in: { v: value } }; ((o) => { o.in.v = o; o.in = { v: 2 } })(p); return p.in.v }
 show(tree(n), swapped(n), shared(n), looped(n), handled(n), handled("throw"), given(n))`,
+		],
+		[
+			"functions that stay calls get the fields of records in their place",
+			`
+function area(o, k) { let t = 0; for (let i = 0; i < k; i++) t += (o.right - o.left) * (i & 3) - (o.bottom - o.top) + (t % 7) - (t >> 2); return t + o.left + o.top * 3 }
+function outer(o, k) { let s = 0; for (let i = 0; i < 3; i++) s += area(o, k + i) - area({ left: i, right: k, top: s, bottom: o.left }, i + 2); return s }
+function walk(p, k) { if (k < 1) return p.x + p.y; let s = walk(p, k - 1) + p.x * k; for (let i = 0; i < 2; i++) s ^= p.y + i; return s }
+function add(p, q) { let x = p.x + q.x, y = p.y + q.y; for (let i = 0; i < 3; i++) { x = (x * 3 + i) | 0; y = (y * 5 - i) | 0 } return { x, y } }
+function option({ a = 1, b } = {}) { let s = a; for (let i = 0; i < 5; i++) s = (s * 7 + b) | 0; return s }
+function asked(o) { let s = 0; for (let i = 0; i < 5; i++) s += i * n; if (o == null || typeof o !== "object") return s; return s + (o ? o.a : "none") }
+const joined = (flag) => area(flag ? { left: n, right: 9, top: 2, bottom: 5 } : { bottom: 5, top: n, right: 1, left: 3, more: [n] }, 4)
+const looped = () => { const o = { left: 1, right: 2, top: 3, bottom: 4 }; let s = ""; for (let i = 0; i < 4; i++) { o.left = i; o.right += n; s += area(o, i + 2) + " " } return s }
+const added = () => { const r = add({ x: n, y: 2 }, { x: 5, y: n }); return r.x - r.y }
+show(outer({ left: n, right: 9, top: 2, bottom: 5 }, 7), walk({ x: n, y: 4 }, 5), joined(n > 1), joined(false), looped(), added(), JSON.stringify(add({ x: n, y: 2 }, { x: 5, y: n })))
+show(option({ a: undefined, b: n }), option({ a: 5, b: n }), option(), asked({ a: n }), asked(null), asked(n))
+const seen = new Proxy({ left: 1, right: { valueOf: () => step("right", 5) }, top: 2, bottom: n }, { get: (o, k) => step(k, o[k]) })
+show(area(seen, 2))
+let conversions = 0
+const failing = { valueOf() { conversions++; throw new Error("no " + conversions) } }
+for (let i = 0; i < 2; i++) try { area({ left: failing, right: 1, top: failing, bottom: 1 }, 3) } catch (error) { show(error.message, conversions) }`,
+		],
+		[
+			"tests that the kind of an operand answers",
+			`
+const seen = []
+${operandTests().join("\n")}
+show(seen.join(""), n)`,
+		],
+		[
+			"functions that observe the object of a record get it",
+			`
+let last
+function save(o) { let s = 0; for (let i = 0; i < 4; i++) s += o.v * i; last = o; return s }
+function mutate(o) { for (let i = 0; i < 4; i++) o.v = (o.v * 3 + i) | 0; o.w = o.v ^ 5 }
+function same(o, p) { let s = o.v; for (let i = 0; i < 6; i++) s = (s * 5 + p.v) | 0; return o === p ? s : -s }
+function vector(o) { let s = o.v; for (let i = 0; i < 6; i++) s = (s * 5 + i) | 0; arguments[0].v = 1; return s + o.v + arguments.length }
+function caught(o) { let s = o.v; for (let i = 0; i < 6; i++) s = (s * 5 + i) | 0; return () => o.v++ + s }
+const saved = () => { const o = { v: n }; const s = save(o); o.v = 77; return [s, last.v, last === o] }
+const mutated = () => { const o = { v: n, w: 0 }; mutate(o); return o.v + o.w }
+const compared = () => { const o = { v: n }; return [same(o, o), same(o, { v: n })] }
+const counted = () => { const o = { v: n }; const next = caught(o); next(); return [next(), o.v] }
+show(saved(), mutated(), compared(), vector({ v: n }), counted())`,
 		],
 		[
 			"a missing field asks the prototype",

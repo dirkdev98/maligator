@@ -23,7 +23,7 @@ import type { FoldedRecords } from "./records.ts";
 import { takeFoldedApart, takeLiteralsApart } from "./records.ts";
 import { RUNTIME, runtime } from "./runtime-operations.ts";
 import { kindsByOperation } from "./types.ts";
-import { PRIMITIVE, Type } from "./value-types.ts";
+import { ANY, NULLISH, PRIMITIVE, Type } from "./value-types.ts";
 
 /** A compile-time JavaScript value: a primitive that is no symbol or BigInt. */
 export type ConstantValue = number | boolean | undefined | null | string;
@@ -105,6 +105,12 @@ function propagateConstants(
 		value[index] = nextValue;
 		valueWork.push(index);
 	};
+	// What an operation gives on every path settles what a constant operand would.
+	const lowerByKinds = (index: number) => {
+		const settled = settledByKinds(ir, index);
+		if (settled === undefined) lower(index, BOTTOM);
+		else lower(index, CONSTANT, settled);
+	};
 	const reach = (target: number) => {
 		if (executable[target] === 1) {
 			for (const phi of phisOf(target)) evaluatePhi(phi);
@@ -172,7 +178,7 @@ function propagateConstants(
 			case Op.BitNot: {
 				const operandState = state[a]!;
 				if (operandState === TOP) return;
-				if (operandState === BOTTOM) lower(index, BOTTOM);
+				if (operandState === BOTTOM) lowerByKinds(index);
 				else lower(index, CONSTANT, foldUnary(op, value[a]));
 				return;
 			}
@@ -223,14 +229,11 @@ function propagateConstants(
 				reach(ir.a[index]!);
 				return;
 			case Op.Branch: {
-				const condition = state[a]!;
-				if (condition === TOP) return;
-				if (condition === CONSTANT) {
-					reach(value[a] ? ir.b[index]! : ir.c[index]!);
-				} else {
-					reach(ir.b[index]!);
-					reach(ir.c[index]!);
-				}
+				if (state[a] === TOP) return;
+				const truthy =
+					state[a] === CONSTANT ? Boolean(value[a]) : truthOf(kindsOf(ir, a));
+				if (truthy !== false) reach(ir.b[index]!);
+				if (truthy !== true) reach(ir.c[index]!);
 				return;
 			}
 			case Op.Check:
@@ -241,7 +244,7 @@ function propagateConstants(
 				if (isBinary(op)) {
 					const b = ir.b[index]!;
 					if (state[a] === TOP || state[b] === TOP) return;
-					if (state[a] === BOTTOM || state[b] === BOTTOM) lower(index, BOTTOM);
+					if (state[a] === BOTTOM || state[b] === BOTTOM) lowerByKinds(index);
 					else lower(index, CONSTANT, foldBinary(op, value[a], value[b]));
 					return;
 				}
@@ -275,6 +278,27 @@ function propagateConstants(
 	}
 
 	return rewrite(analysis, options.revisits!, state, value, executable, phisOf);
+}
+
+/** Per block that can run: the edge that its branch always takes, a `Taken`. */
+function takenEdges(
+	ir: FamilyIr,
+	executable: Uint8Array,
+	state: Uint8Array,
+	value: ReadonlyArray<ConstantValue>,
+): Uint8Array {
+	const taken = new Uint8Array(ir.blocks);
+	for (let target = 0; target < ir.blocks; target++) {
+		const last = ir.blockStart[target + 1]! - 1;
+		if (ir.op[last] !== Op.Branch || executable[target] === 0) continue;
+		const condition = ir.a[last]!;
+		const truthy =
+			state[condition] === CONSTANT
+				? Boolean(value[condition])
+				: truthOf(kindsOf(ir, condition));
+		if (truthy !== undefined) taken[target] = truthy ? Taken.truthy : Taken.falsy;
+	}
+	return taken;
 }
 
 function rewrite(
@@ -318,17 +342,12 @@ function rewrite(
 	}
 	const graph = toGraph(ir);
 	const forward: Array<number> = Array.from({ length: ir.length }, (_, index) => index);
-	/** Per block, the edge a branch on a constant takes. */
-	const taken = new Uint8Array(ir.blocks);
-	for (let target = 0; target < ir.blocks; target++) {
-		const last = ir.blockStart[target + 1]! - 1;
-		if (ir.op[last] === Op.Branch && state[ir.a[last]!] === CONSTANT)
-			taken[target] = value[ir.a[last]!] ? Taken.truthy : Taken.falsy;
-	}
+	const taken = takenEdges(ir, executable, state, value);
 	const find = (index: number): number => {
 		while (forward[index] !== index) index = forward[index]!;
 		return index;
 	};
+	const isConstant = (index: number) => state[index] === CONSTANT;
 	const setConstant = (at: number, constant: ConstantValue) => {
 		if (constant === undefined) {
 			graph.op[at] = Op.Undefined;
@@ -455,7 +474,12 @@ function rewrite(
 	const folds = executable.includes(0) || taken.some((edge) => edge !== Taken.either);
 	const records =
 		folds && ir.op.includes(Op.Object)
-			? takeFoldedApart(analysis, graph, { executable, taken, find }, revisits)
+			? takeFoldedApart(
+					analysis,
+					graph,
+					{ executable, taken, find, isConstant },
+					revisits,
+				)
 			: undefined;
 	const fieldPhis = new Map(records?.phis.map((phi) => [phi.phi, phi]));
 	for (const phi of fieldPhis.keys()) forward[phi] = phi;
@@ -810,6 +834,90 @@ function suspensionBetween(
 			}
 		return false;
 	};
+}
+
+/** The types of a value as far as its operation tells, without the solve that a phi needs. */
+function kindsOf(ir: FamilyIr, value: number): number {
+	return kindsByOperation(ir, value) ?? ANY;
+}
+
+/** Whether a value of `types` is one of `wanted`, when all of them agree on that. */
+function isWithin(types: number, wanted: number): boolean | undefined {
+	if ((types & wanted) === 0) return false;
+	return (types & ~wanted) === 0 ? true : undefined;
+}
+
+/** What a condition of these types is, when their values agree on that. */
+function truthOf(types: number): boolean | undefined {
+	if ((types & ~NULLISH) === 0) return false;
+	return (types & ~(Type.object | Type.symbol)) === 0 ? true : undefined;
+}
+
+function negated(answer: boolean | undefined): boolean | undefined {
+	return answer === undefined ? undefined : !answer;
+}
+
+const TYPEOF_ANSWERS: ReadonlyArray<readonly [types: number, answer: string]> = [
+	[Type.undefined, "undefined"],
+	[Type.null | Type.object, "object"],
+	[Type.object, "function"],
+	[Type.string, "string"],
+	[Type.number, "number"],
+	[Type.boolean, "boolean"],
+	[Type.bigint, "bigint"],
+	[Type.symbol, "symbol"],
+];
+
+/** Whether `typeof` of a value gives `answer`, when the kinds of the value settle that. */
+function answersTypeof(ir: FamilyIr, value: number, answer: string): boolean | undefined {
+	if (ir.op[value] === Op.Object) return answer === "object";
+	const kinds = kindsOf(ir, value);
+	const answers = TYPEOF_ANSWERS.filter(([types]) => (kinds & types) !== 0);
+	if (answers.every(([, given]) => given !== answer)) return false;
+	return answers.length === 1 ? true : undefined;
+}
+
+/**
+ * What a test yields when the kinds of its operands leave one answer, such as an
+ * object literal compared with the `undefined` that asks for a default.
+ */
+function settledByKinds(ir: FamilyIr, index: number): boolean | undefined {
+	const op = ir.op[index]!;
+	const a = ir.a[index]!;
+	switch (op) {
+		case Op.IsNullish:
+			return isWithin(kindsOf(ir, a), NULLISH);
+		case Op.Not:
+			return negated(truthOf(kindsOf(ir, a)));
+		case Op.Eq:
+		case Op.StrictEq:
+			return settledEquality(ir, a, ir.b[index]!, op === Op.Eq);
+		case Op.Ne:
+		case Op.StrictNe:
+			return negated(settledEquality(ir, a, ir.b[index]!, op === Op.Ne));
+		default:
+			return undefined;
+	}
+}
+
+function settledEquality(
+	ir: FamilyIr,
+	left: number,
+	right: number,
+	isLoose: boolean,
+): boolean | undefined {
+	for (const [asked, text] of [
+		[left, right],
+		[right, left],
+	] as const)
+		if (ir.op[asked] === Op.TypeOf && ir.op[text] === Op.String)
+			return answersTypeof(ir, ir.a[asked]!, ir.names[ir.a[text]!]!);
+	const x = kindsOf(ir, left);
+	const y = kindsOf(ir, right);
+	if (!isLoose) return (x & y) === 0 ? false : undefined;
+	// Only `undefined` and `null` never convert the other side.
+	if ((x & ~NULLISH) === 0) return isWithin(y, NULLISH);
+	return (y & ~NULLISH) === 0 ? isWithin(x, NULLISH) : undefined;
 }
 
 /** SameValue: distinguishes -0 from +0 and treats NaN as equal to itself. */

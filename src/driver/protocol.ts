@@ -26,6 +26,8 @@ export type ProductKind = "native" | "portable";
  * `contradict-entries`, every private entry turns out not to keep what it was chosen for.
  * With `contradict-fields`, an entry that returns the fields of an object is also called
  * where the caller keeps the object, which only taking that object apart can find out.
+ * With `contradict-arguments`, callers pass the fields of an object in another order than
+ * the entry gets them, or leave out the only one.
  * With `forget-callees`, a job that finds a family's inputs itself leaves out the callees.
  */
 export const OUTPUT_FAULTS = [
@@ -33,6 +35,7 @@ export const OUTPUT_FAULTS = [
 	"refuse-portable-output",
 	"contradict-entries",
 	"contradict-fields",
+	"contradict-arguments",
 	"forget-callees",
 ] as const;
 export type OutputFault = (typeof OUTPUT_FAULTS)[number];

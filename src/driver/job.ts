@@ -245,6 +245,7 @@ export class JobHandler {
 		const digest = inputsDigest(inputs);
 		if (this.#fault === "contradict-fields")
 			inputs = withKeptResultsSplit(module, inputs);
+		if (this.#fault === "contradict-arguments") inputs = withMisplacedArguments(inputs);
 		if (output.kind === "portable") {
 			const family = emitPortableFamily(
 				module,
@@ -315,6 +316,21 @@ function withKeptResultsSplit(
 			...target,
 			entry: { symbol, fields: entry.fields.map((name) => [name, ANY] as const) },
 		};
+	});
+	return { ...inputs, targets };
+}
+
+/** For `contradict-arguments`: calls pass fields that their entry doesn't get there. */
+function withMisplacedArguments(inputs: FamilyInputs): FamilyInputs {
+	if (inputs.targets === undefined) return inputs;
+	const targets = inputs.targets.map((target) => {
+		const { entry } = target;
+		if (entry?.takes === undefined) return target;
+		const takes = entry.takes.map(({ parameter, names }) => ({
+			parameter,
+			names: names.length > 1 ? names.toReversed() : [],
+		}));
+		return { ...target, entry: { ...entry, takes } };
 	});
 	return { ...inputs, targets };
 }

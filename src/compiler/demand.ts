@@ -3,6 +3,8 @@ import { MOVE_BYTES, operationBytes } from "./code-size.ts";
 import { forEachValueOperand, Op } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { runtime } from "./runtime-operations.ts";
+import { kindsByOperation } from "./types.ts";
+import { ANY, NULLISH, Type } from "./value-types.ts";
 
 /**
  * What a family asks of a value: the names of the properties that are all it reads of
@@ -245,5 +247,121 @@ export function recordUse(ir: FamilyIr): RecordUse {
 			first === undefined || others.includes(undefined)
 				? undefined
 				: [...first].filter((name) => others.every((other) => other!.has(name))),
+	};
+}
+
+/**
+ * What a function does with one of its arguments, an object that defines every name in
+ * `reads` and `writes` itself, as plain data. Nothing keeps the object beyond the call: a
+ * function that may do so has no description of the argument.
+ */
+export interface ArgumentUse {
+	readonly reads: ReadonlyArray<string>;
+	readonly writes?: ReadonlyArray<string>;
+	/** Its result can be the argument. */
+	readonly returns?: true;
+	/** It tells the argument from another object. */
+	readonly compares?: true;
+	/** A phi joins it with a value that is no object literal, which only an object can do. */
+	readonly joins?: true;
+	/** The calls that get the argument as well, which add what they do with it. */
+	readonly calls: ReadonlyArray<readonly [call: number, argument: number]>;
+}
+
+/**
+ * Follows a parameter through the uses of its value, and through the phis where another
+ * value replaces a missing one. Undefined when an operation may keep the object, or give it
+ * to code that no call names. Each phi takes one of the `revisits` of the family.
+ */
+export function argumentUse(
+	analysis: FamilyAnalysis,
+	parameter: number,
+	revisits: OptionalRevisits,
+): ArgumentUse | undefined {
+	const { ir, uses } = analysis;
+	const reads = new Set<string>();
+	const writes = new Set<string>();
+	const calls: Array<readonly [number, number]> = [];
+	let returns = false;
+	let compares = false;
+	let joins = false;
+	/** Whether it asks if the argument is there, without which no phi stands in for it. */
+	let isTested = false;
+	const names = new Set([parameter]);
+	for (const value of names) {
+		if (value !== parameter && !(isTested && revisits.spend())) return undefined;
+		let isTaken = false;
+		for (let at = uses.userStart[value]!; at < uses.userStart[value + 1]!; at++) {
+			const user = uses.users[at]!;
+			const a = ir.a[user]!;
+			const b = ir.b[user]!;
+			const c = ir.c[user]!;
+			switch (ir.op[user]) {
+				case Op.GetNamed:
+					reads.add(ir.names[b]!);
+					break;
+				case Op.SetNamed:
+				case Op.SetNamedSloppy:
+					if (c === value) return undefined;
+					writes.add(ir.names[b]!);
+					break;
+				case Op.Runtime:
+					if (!onlyRefusesNullish(ir, user)) return undefined;
+					break;
+				case Op.IsNullish:
+				case Op.Not:
+				case Op.Branch:
+				case Op.TypeOf:
+					isTested = true;
+					break;
+				case Op.StrictEq:
+				case Op.StrictNe: {
+					const other = kindsByOperation(ir, a === value ? b : a) ?? ANY;
+					if ((other & Type.object) !== 0) compares = true;
+					else isTested = true;
+					break;
+				}
+				case Op.Eq:
+				case Op.Ne:
+					// Any other comparison may convert the object, which runs its methods.
+					if (((kindsByOperation(ir, a === value ? b : a) ?? ANY) & ~NULLISH) !== 0)
+						return undefined;
+					isTested = true;
+					break;
+				case Op.Return:
+					if (a !== value) return undefined;
+					returns = true;
+					break;
+				case Op.Jump:
+					isTaken = true;
+					break;
+				case Op.Call:
+					// A user is listed once for each time it reads the value.
+					if (at > uses.userStart[value]! && uses.users[at - 1] === user) break;
+					for (let entry = 0; entry < c; entry++)
+						if (ir.operands[b + entry] === value) calls.push([user, entry]);
+					break;
+				default:
+					return undefined;
+			}
+		}
+		if (!isTaken) continue;
+		const { takerStart, takers } = analysis.takers;
+		for (let at = takerStart[value]!; at < takerStart[value + 1]!; at++) {
+			const phi = takers[at]!;
+			names.add(phi);
+			analysis.visitPhi(phi, (input) => {
+				joins ||= !names.has(input) && ir.op[input] !== Op.Object;
+				return !joins;
+			});
+		}
+	}
+	return {
+		reads: [...reads].sort(),
+		...(writes.size === 0 ? {} : { writes: [...writes].sort() }),
+		...(returns ? { returns } : {}),
+		...(compares ? { compares } : {}),
+		...(joins ? { joins } : {}),
+		calls,
 	};
 }

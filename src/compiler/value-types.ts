@@ -16,6 +16,8 @@ export const Type = {
 
 export const ANY = 0xff;
 
+export const NULLISH = Type.undefined | Type.null;
+
 /** Types whose conversions neither run code nor throw: no BigInt, Symbol or object. */
 export const PRIMITIVE =
 	Type.number | Type.boolean | Type.undefined | Type.null | Type.string;
