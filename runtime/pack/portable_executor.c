@@ -701,20 +701,40 @@ static const char *read_definition(Family *family, const uint8_t *bytes, uint32_
         (!(row->flags & MAL_POC_DEFINITION_WORKER_ENTRY) &&
             (row->worker_alias_bytes > 0 || (row->flags & MAL_POC_DEFINITION_POOL_ENTRY))) ||
         (uint64_t) row->positions != row_size ||
-        row_size + (uint64_t) row->position_count * sizeof(MalPocPosition) != row_bytes ||
+        row_size > row_bytes ||
         row->entry != nullptr || row->numbers != nullptr ||
         row->function != 0 || row->site_count != 0 || row->key_count != 0 ||
         row->parameter_count != (int32_t) parameters || row->line < 1 || row->column < 0)
         return "a definition row is malformed";
     if (row->worker_alias_bytes > 0 && bytes[aliases + (uint32_t) row->worker_alias_bytes - 1] != '\0')
         return "a worker entry alias is unterminated";
-    const MalPocPosition *positions = (const MalPocPosition *) ((const uint8_t *) row + row->positions);
+    const uint8_t *table = (const uint8_t *) row;
+    MalPocPositionReader positions = {.at = table + row->positions, .end = table + row_bytes};
+    for (const uint8_t *byte = positions.at; byte < positions.end; byte++)
+        if (*byte > 0x7f) return "a position table word can look like code";
     for (int32_t i = 0; i < row->position_count; i++) {
-        const MalPocPosition at = positions[i];
+        const MalPocPosition at = mal_poc_read_position(&positions);
         if (at.line < 0 || at.line > INT32_MAX - row->line || at.column < 1 ||
             (at.line == 0 && at.column > INT32_MAX - row->column))
             return "a position table row is malformed";
     }
+    uint32_t names = row->position_count > 0 ? mal_poc_read_number(&positions) : 0;
+    uint64_t named = 0;
+    for (uint32_t i = 0; i < names && !positions.failed; i++) {
+        uint32_t place = mal_poc_read_number(&positions);
+        named += place >> 2;
+        uint32_t continued = mal_poc_read_number(&positions);
+        uint32_t length = mal_poc_read_number(&positions);
+        if (named >= (uint64_t) row->position_count || (place & 3) > MAL_POC_NAME_PRIVATE || continued > i ||
+            length > (size_t) (positions.end - positions.at))
+            return "a position table name is malformed";
+        positions.at += length;
+    }
+    if (row->position_count > 0 && (positions.failed || positions.at == positions.end ||
+        *positions.at++ != MAL_POC_POSITIONS_END))
+        return "a position table has no end";
+    // Padding follows it.
+    if (positions.failed || positions.end - positions.at >= 4) return "a position table has another length";
     if (memchr((const uint8_t *) (row + 1) + padded(name), '\0', (size_t) row->file_length) != nullptr)
         return "a file name holds a NUL";
     definition->family = family;

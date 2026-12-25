@@ -6,7 +6,6 @@ import {
 	DefinitionField,
 	ELF_DEFINITION_SECTION,
 	FrameRecord,
-	POSITION_ROW_SIZE,
 	FRAMES_SYMBOL,
 	HELPERS,
 	SITE_SYMBOL,
@@ -18,6 +17,7 @@ import type { EmittedFamily } from "../../src/compiler/compile.ts";
 import { readElf, RelocationType, writeElfObject } from "../../src/compiler/elf.ts";
 import { familyInputs, programScope, solveProgram } from "../../src/compiler/facts.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
+import { encodePositions } from "../../src/compiler/positions.ts";
 import {
 	Assembler,
 	Cc,
@@ -766,10 +766,15 @@ function verifierFixture(
 	}
 	const { code, relocations } = asm.finish();
 	const codeSize = Math.ceil(code.length / 8) * 8;
-	const text = new Uint8Array(codeSize + POSITION_ROW_SIZE);
+	const positions = encodePositions({
+		offsets: Int32Array.of(0),
+		rows: Int32Array.of(0, 1),
+		names: [],
+	});
+	const text = new Uint8Array(codeSize + positions.length);
 	text.set(code);
 	text.fill(0xcc, code.length, codeSize);
-	new DataView(text.buffer).setInt32(codeSize + 4, 1, true);
+	text.set(positions, codeSize);
 	const row = new Uint8Array(DEFINITION_HEADER_SIZE);
 	const fields = new DataView(row.buffer);
 	fields.setInt32(DefinitionField.positions, codeSize, true);
@@ -869,7 +874,7 @@ test.each<[string, (fixture: VerifierFixture) => void, string]>([
 	[
 		"checks the text size including positions",
 		({ view, dataOffset, codeSize }) =>
-			view.setInt32(dataOffset + DefinitionField.positions, codeSize - 8, true),
+			view.setInt32(dataOffset + DefinitionField.positions, codeSize + 8, true),
 		"bytes for",
 	],
 	[
@@ -978,8 +983,13 @@ test.each<[string, (fixture: VerifierFixture) => void, string]>([
 	],
 	[
 		"checks source positions",
-		({ view, textOffset, codeSize }) => view.setInt32(textOffset + codeSize + 4, 0, true),
+		({ view, textOffset, codeSize }) => view.setUint8(textOffset + codeSize, 0),
 		"position row 0 is 0:0",
+	],
+	[
+		"rejects bytes after the source positions",
+		({ view, textOffset, codeSize }) => view.setUint8(textOffset + codeSize + 3, 1),
+		"a position table of 4 bytes ends at 3",
 	],
 	[
 		"rejects padding before the last instructions",

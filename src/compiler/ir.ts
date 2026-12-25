@@ -1,3 +1,4 @@
+import { PositionName } from "./abi.ts";
 import { RUNTIME } from "./runtime-operations.ts";
 import { fresh } from "./scratch.ts";
 import type { Allocator } from "./scratch.ts";
@@ -455,7 +456,7 @@ export interface FamilyIr extends FamilyHeader {
 /**
  * The source positions a family's code reports in stack traces, one row per
  * distinct position of an operation that may throw, counted from the origin of the
- * declaration that lowered the family (see `POSITION_ROW_SIZE`). Rows depend only
+ * declaration that lowered the family (see `encodePositions`). Rows depend only
  * on the declaration's text, so moving the declaration keeps them.
  */
 export interface PositionTable {
@@ -463,6 +464,13 @@ export interface PositionTable {
 	readonly offsets: Int32Array;
 	/** Per row: lines after the origin's line, then the 1-based column and initializer bits. */
 	readonly rows: Int32Array;
+	/** What operations at some rows use, for their TypeErrors, by ascending row. */
+	readonly names: ReadonlyArray<{
+		readonly row: number;
+		/** One of `PositionName`. */
+		readonly kind: number;
+		readonly text: string;
+	}>;
 	/**
 	 * Of the last rows, which operations of copied bodies report: the function each came
 	 * from, whose origin it counts from, and one more than the row of the call it replaced.
@@ -489,12 +497,37 @@ export function positionRow(table: PositionTable, offset: number): number {
 	return table.offsets[low] === offset ? low : -1;
 }
 
-/** A position table as `MalPocPosition` rows. */
-export function positionTableBytes(table: PositionTable): Uint8Array {
-	const bytes = new Uint8Array(table.rows.length * 4);
-	const view = new DataView(bytes.buffer);
-	table.rows.forEach((value, index) => view.setInt32(index * 4, value, true));
-	return bytes;
+/** The runtime operations that leave the name for their TypeError to the position table. */
+const NAMED_RUNTIME: ReadonlyMap<number, number> = new Map(
+	RUNTIME.flatMap(({ name }, index): Array<readonly [number, number]> => {
+		switch (name) {
+			case "regexpExecCall":
+			case "regexpTestCall":
+			case "stringCharCodeAtCall":
+				return [[index, PositionName.called]];
+			case "loadPrivate":
+			case "storePrivate":
+			case "hasPrivate":
+			case "privateAccessorGet":
+			case "privateAccessorSet":
+			case "assignPrivateMethod":
+				return [[index, PositionName.private]];
+			default:
+				return [];
+		}
+	}),
+);
+
+/** Which `PositionName` the TypeError of an operation shows, if it has one. */
+export function namedKind(
+	ir: Pick<FamilyIr, "op" | "a">,
+	index: number,
+): number | undefined {
+	const op = ir.op[index]!;
+	if (op === Op.Runtime) return NAMED_RUNTIME.get(ir.a[index]!);
+	if (op === Op.CallValue || op === Op.CallMethod || isGuardedCall(op))
+		return PositionName.called;
+	return op === Op.Destructure ? PositionName.iterated : undefined;
 }
 
 export function isTerminator(op: number): boolean {

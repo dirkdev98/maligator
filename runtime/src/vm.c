@@ -19,6 +19,7 @@
 #include "checked_size.h"
 #include "fiber.h"
 #include "function_object.h"
+#include "error_text.h"
 #include "gc.h"
 #include "generator_object.h"
 #include "heap_string.h"
@@ -5247,20 +5248,29 @@ usize mal_vm_profile_frames(MalVm *vm, MalProfileFrame *frames, usize capacity, 
 #endif
 #endif
 
-i32 mal_vm_innermost_compiled_function(MalVm *vm) {
+bool mal_vm_innermost_compiled_frame(MalVm *vm, MalNativeFrame *out) {
 #if MAL_NATIVE_FRAME_WALK
     MalWalkedFrame frames[16];
     MalCompiledFrameWalk walk = mal_compiled_frame_walk_start(vm);
     usize count = mal_vm_walk_compiled_frames(&walk, frames, sizeof frames / sizeof frames[0]);
     for (usize index = 0; index < count; index++) {
-        if (!mal_native_frame_hidden(&frames[index].row)) return frames[index].row.function_index;
+        if (mal_native_frame_hidden(&frames[index].row)) continue;
+        *out = frames[index].row;
+        return true;
     }
 #else
     for (i32 index = vm->native_frame_count - 1; index >= 0; index--) {
-        if (!mal_native_frame_hidden(&vm->native_frames[index])) return vm->native_frames[index].function_index;
+        if (mal_native_frame_hidden(&vm->native_frames[index])) continue;
+        *out = vm->native_frames[index];
+        return true;
     }
 #endif
-    return -1;
+    return false;
+}
+
+i32 mal_vm_innermost_compiled_function(MalVm *vm) {
+    MalNativeFrame frame;
+    return mal_vm_innermost_compiled_frame(vm, &frame) ? frame.function_index : -1;
 }
 
 i32 mal_vm_innermost_function(MalVm *vm) {
@@ -6048,7 +6058,7 @@ static __attribute__((noinline)) MalCompletion mal_vm_call_value_general(
         // IsCallable, but the native backend dispatches user calls straight
         // through here, so the throw must live in this shared entry point too
         // (mirroring mal_vm_call_dispatch).
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Value is not a function");
+        mal_error_throw_not_callable(vm, resolution.callee);
         completion = vm->completion;
     }
 

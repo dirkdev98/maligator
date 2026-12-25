@@ -9,8 +9,6 @@ import {
 	DefinitionField,
 	FrameRecord,
 	FRAMES_SYMBOL,
-	validPositionRow,
-	POSITION_ROW_SIZE,
 	SITE_SECTION,
 	SITE_SEGMENT,
 	SITE_SYMBOL,
@@ -26,6 +24,7 @@ import {
 	ZR,
 } from "./arm64/assembler.ts";
 import { forEachRelocation, readMachO, relocationsOf, RelocationType } from "./macho.ts";
+import { verifyPositions } from "./positions.ts";
 import type { RowTargets } from "./target.ts";
 import { VerificationError } from "./verify-ssa.ts";
 
@@ -246,14 +245,14 @@ export function verifyArm64Text(
 ): void {
 	if (size % 4 !== 0 || size <= 0 || positionCount < 0)
 		fail(`code size ${size} with ${positionCount} positions`);
-	if (textSize !== size + positionCount * POSITION_ROW_SIZE)
+	if (textSize < size)
 		fail(`text of ${textSize} bytes for ${size} of code and ${positionCount} positions`);
 	const word = (offset: number) => view.getUint32(textOffset + offset, true);
-	for (let row = 0; row < positionCount; row++) {
-		const line = view.getInt32(textOffset + size + row * POSITION_ROW_SIZE, true);
-		const column = view.getInt32(textOffset + size + row * POSITION_ROW_SIZE + 4, true);
-		if (!validPositionRow(line, column)) fail(`position row ${row} is ${line}:${column}`);
-	}
+	verifyPositions(
+		new Uint8Array(view.buffer, view.byteOffset + textOffset + size, textSize - size),
+		positionCount,
+		fail,
+	);
 
 	// Prologue: frame record, code that runs before any frame exists, such as a check
 	// that a large frame fits, then SP lowered in steps of at most 4 KiB, each probed.

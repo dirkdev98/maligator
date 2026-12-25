@@ -30,6 +30,7 @@
 #include "builtin_promise.h"
 #include "builtin_set.h"
 #include "builtin_string.h"
+#include "error_text.h"
 #include "function_object.h"
 #include "gc.h"
 #include "generator_object.h"
@@ -6196,7 +6197,7 @@ static bool mal_vm_has_cacheable(MalValue object_value, MalValue key_value, MalK
 
 MalValue mal_vm_in_operator(MalVm *vm, MalValue left, MalValue right) {
     if (!mal_value_is_object(right)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot use 'in' operator on a non-object");
+        mal_error_throw_in(vm, left, right);
         return mal_value_new_undefined();
     }
     i32 cached = mal_vm_has_cached(vm, right, left);
@@ -7003,7 +7004,7 @@ bool mal_vm_get_property_with_receiver(MalVm *vm, MalValue object_value, MalKey 
     }
 
     if (mal_value_is_nil(object_value)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot read properties of null or undefined");
+        mal_error_throw_nullish(vm, object_value, key.value, false);
         return false;
     }
 
@@ -7624,7 +7625,7 @@ bool mal_vm_ordinary_has_instance(MalVm *vm, MalValue target, MalValue value) {
     }
 
     if (!mal_value_is_object(prototype_value)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Function has non-object prototype in instanceof check");
+        mal_error_throw_instance_prototype(vm, prototype_value);
         return false;
     }
 
@@ -7719,7 +7720,7 @@ static MalValue mal_vm_op_load_property_keyed(MalVm *vm, MalValue object_value, 
 // vm->completion). Shared by the interpreter op and the native-C backend.
 MalValue mal_vm_op_load_property(MalVm *vm, MalValue object_value, MalValue key_value) {
     if (mal_value_is_nil(object_value)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot read properties of null or undefined");
+        mal_error_throw_nullish(vm, object_value, key_value, false);
         return mal_value_new_undefined();
     }
 
@@ -9410,8 +9411,7 @@ static MalValue mal_vm_op_load_property_ic_impl(
     bool static_probe_missed
 ) {
     if (mal_value_is_nil(object_value)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            "Cannot read properties of null or undefined");
+        mal_error_throw_nullish(vm, object_value, key_value, false);
         return MAL_VALUE_UNDEFINED;
     }
     MalValue roots[] = {object_value, key_value};
@@ -9657,8 +9657,8 @@ static __attribute__((noinline)) MalValue mal_vm_op_load_property_ic_static_miss
     MalVm *vm, MalValue object_value, i32 atom, MalInlineCache *ic
 ) {
     if (mal_value_is_nil(object_value)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            "Cannot read properties of null or undefined");
+        mal_error_throw_nullish(
+            vm, object_value, mal_value_from_string(vm->string_constant_atoms[atom]), false);
         return MAL_VALUE_UNDEFINED;
     }
     MalString *name = vm->string_constant_atoms[atom];
@@ -10118,7 +10118,7 @@ void mal_op_load_property_static_known_own_slot_fallback(
 // pass through untouched. Signals a throw via vm->completion.
 MalValue mal_vm_op_to_property_key(MalVm *vm, MalValue object_value, MalValue key_value) {
     if (mal_value_is_nil(object_value)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot read properties of null or undefined");
+        mal_error_throw_nullish(vm, object_value, key_value, false);
         return mal_value_new_undefined();
     }
     if ((mal_value_is_int32(key_value) && mal_value_to_i32(key_value) >= 0) ||
@@ -10246,7 +10246,7 @@ static void mal_vm_op_store_property_keyed(
 // (which passes its statically-known strictness).
 void mal_vm_op_store_property(MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, bool strict) {
     if (mal_value_is_nil(object_value)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot set properties of null or undefined");
+        mal_error_throw_nullish(vm, object_value, key_value, true);
         return;
     }
     MalKey key;
@@ -10309,7 +10309,7 @@ void mal_vm_op_store_super_property(
     MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, MalValue receiver, bool strict
 ) {
     if (mal_value_is_nil(object_value)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot set properties of null or undefined");
+        mal_error_throw_nullish(vm, object_value, key_value, true);
         return;
     }
     MalKey key;
@@ -10365,8 +10365,7 @@ MalValue mal_vm_load_super_property_miss(
     MalVm *vm, MalValue base, MalValue key_value, MalValue receiver, MalInlineCache *ic
 ) {
     if (mal_value_is_nil(base)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            "Cannot read properties of null or undefined");
+        mal_error_throw_nullish(vm, base, key_value, false);
         return MAL_VALUE_UNDEFINED;
     }
 

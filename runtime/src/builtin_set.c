@@ -4,6 +4,7 @@
 #include <math.h>
 
 #include "builtin_iterator.h"
+#include "error_text.h"
 #include "heap_string.h"
 #include "heap_symbol.h"
 #include "set_object.h"
@@ -393,7 +394,7 @@ MalValue mal_builtin_set_prototype_for_each(MalVm *vm, MalValue this_value, cons
     }
 
     if (arg_count < 1 || !mal_value_is_callable(args[0])) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Set.prototype.forEach callback is not a function");
+        mal_error_throw_callback(vm, args, arg_count, 0);
         return mal_value_new_undefined();
     }
 

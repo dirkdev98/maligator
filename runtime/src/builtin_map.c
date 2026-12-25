@@ -4,6 +4,7 @@
 #include "array_object.h"
 #include "builtin_iterator.h"
 #include "builtin_set.h"
+#include "error_text.h"
 #include "heap_string.h"
 #include "heap_symbol.h"
 #include "map_object.h"
@@ -250,7 +251,7 @@ static MalValue mal_builtin_map_group_by(MalVm *vm, MalValue this_value, const M
     (void) callee;
 
     if (arg_count < 2 || !mal_value_is_callable(args[1])) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Callback is not a function");
+        mal_error_throw_callback(vm, args, arg_count, 1);
         return mal_value_new_undefined();
     }
 
@@ -644,7 +645,7 @@ static MalValue mal_builtin_map_get_or_insert(MalVm *vm, MalMapObject *map, MalV
  */
 static MalValue mal_builtin_map_get_or_insert_computed(MalVm *vm, MalMapObject *map, MalValue key, MalValue callback) {
     if (!mal_value_is_callable(callback)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Callback is not a function");
+        mal_error_throw_not_callable(vm, callback);
         return mal_value_new_undefined();
     }
 
@@ -705,7 +706,7 @@ MalValue mal_builtin_map_prototype_for_each(MalVm *vm, MalValue this_value, cons
     }
 
     if (arg_count < 1 || !mal_value_is_callable(args[0])) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Map.prototype.forEach callback is not a function");
+        mal_error_throw_callback(vm, args, arg_count, 0);
         return mal_value_new_undefined();
     }
 
@@ -892,7 +893,7 @@ static MalValue mal_builtin_weak_map_prototype_get_or_insert_computed(MalVm *vm,
 
     MalValue callback = arg_count >= 2 ? args[1] : mal_value_new_undefined();
     if (!mal_value_is_callable(callback)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Callback is not a function");
+        mal_error_throw_not_callable(vm, callback);
         return mal_value_new_undefined();
     }
 

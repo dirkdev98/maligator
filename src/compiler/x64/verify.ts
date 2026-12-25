@@ -4,8 +4,6 @@ import {
 	FrameRecord,
 	FRAMES_SYMBOL,
 	HELPER_SYMBOLS,
-	validPositionRow,
-	POSITION_ROW_SIZE,
 	SITE_SYMBOL,
 } from "../abi.ts";
 import {
@@ -17,6 +15,7 @@ import {
 	SymbolBinding,
 	SymbolType,
 } from "../elf.ts";
+import { verifyPositions } from "../positions.ts";
 import { VerificationError } from "../verify-ssa.ts";
 import { rowPointers, verifyDefinitionRow } from "../verify.ts";
 import type { RowTargets } from "../verify.ts";
@@ -138,7 +137,7 @@ export function verifyX64Object(bytes: Uint8Array, expected: X64ObjectExpectatio
 	if (codeSize <= 0 || positionCount < 0)
 		fail(`code size ${codeSize} with ${positionCount} positions`);
 	if (codeSize % 8 !== 0) fail(`code of ${codeSize} bytes misaligns its positions`);
-	if (text!.size !== codeSize + positionCount * POSITION_ROW_SIZE)
+	if (text!.size < codeSize)
 		fail(
 			`text of ${text!.size} bytes for ${codeSize} of code and ${positionCount} positions`,
 		);
@@ -214,17 +213,7 @@ export function verifyX64Object(bytes: Uint8Array, expected: X64ObjectExpectatio
 		fail("definition row does not point at the family and the rows it names");
 
 	const textBytes = image.content(text!);
-	const table = new DataView(
-		textBytes.buffer,
-		textBytes.byteOffset + codeSize,
-		textBytes.length - codeSize,
-	);
-	for (let entry = 0; entry < positionCount; entry++) {
-		const line = table.getInt32(entry * POSITION_ROW_SIZE, true);
-		const column = table.getInt32(entry * POSITION_ROW_SIZE + 4, true);
-		if (!validPositionRow(line, column))
-			fail(`position row ${entry} is ${line}:${column}`);
-	}
+	verifyPositions(textBytes.subarray(codeSize), positionCount, fail);
 	verifyCode(textBytes.subarray(0, codeSize), image, text!.index, expected, fail);
 }
 

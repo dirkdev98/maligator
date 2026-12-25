@@ -15,6 +15,7 @@
 #include "builtin_set.h"
 #include "builtin_typed_array.h"
 #include "checked_size.h"
+#include "error_text.h"
 #include "function_object.h"
 #include "gc.h"
 #include "heap_string.h"
@@ -413,7 +414,7 @@ static bool mal_builtin_array_callback_arg(MalVm *vm, const MalValue *args, i32 
         return true;
     }
 
-    mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Callback is not a function");
+    mal_error_throw_callback(vm, args, arg_count, 0);
     return false;
 }
 

@@ -7,6 +7,7 @@
 
 #include "array_buffer_object.h"
 #include "base64.h"
+#include "error_text.h"
 #include "mal_simdutf.h"
 #include "builtin_bigint.h"
 #include "builtin_iterator.h"
@@ -1582,7 +1583,7 @@ static MalValue mal_ta_iterate(MalVm *vm, MalValue this_value, const MalValue *a
     }
     MalValue callback = arg_count >= 1 ? args[0] : mal_value_new_undefined();
     if (!mal_value_is_callable(callback)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Callback is not a function");
+        mal_error_throw_not_callable(vm, callback);
         return mal_value_new_undefined();
     }
     MalValue this_arg = arg_count >= 2 ? args[1] : mal_value_new_undefined();
@@ -1748,7 +1749,7 @@ static MalValue mal_ta_reduce_impl(MalVm *vm, MalValue this_value, const MalValu
     }
     MalValue callback = arg_count >= 1 ? args[0] : mal_value_new_undefined();
     if (!mal_value_is_callable(callback)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Callback is not a function");
+        mal_error_throw_not_callable(vm, callback);
         return mal_value_new_undefined();
     }
     u32 length = mal_typed_array_object_length(array);

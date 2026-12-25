@@ -353,6 +353,60 @@ typedef struct MalPocPosition {
     int32_t column;
 } MalPocPosition;
 
+/* What a name in a position table names, for the TypeError of the operation there. */
+typedef enum MalPocNameKind {
+    MAL_POC_NAME_CALLED,
+    MAL_POC_NAME_ITERATED,
+    MAL_POC_NAME_PRIVATE,
+} MalPocNameKind;
+
+/* Before a byte of a name: it has its high bit too, or it is one of these two itself. */
+#define MAL_POC_NAME_ESCAPE_HIGH 1
+#define MAL_POC_NAME_ESCAPE_CONTROL 2
+/* The byte after the names, which only padding follows. */
+#define MAL_POC_POSITIONS_END 1
+
+/*
+ * Reads the byte stream a position table is; the compiler's `encodePositions` describes
+ * it. A read that would pass `end` fails, and so does every read after it.
+ */
+typedef struct MalPocPositionReader {
+    const uint8_t *at;
+    const uint8_t *end;
+    MalPocPosition last;
+    bool failed;
+} MalPocPositionReader;
+
+static inline __attribute__((noinline)) uint32_t mal_poc_read_number(MalPocPositionReader *reader) {
+    uint32_t value = 0;
+    for (int shift = 0; shift < 36 && reader->at < reader->end; shift += 6) {
+        uint8_t part = *reader->at++;
+        value |= (uint32_t) (part & 0x3f) << shift;
+        if (part < 0x40) return value;
+    }
+    reader->failed = true;
+    return 0;
+}
+
+static inline int32_t mal_poc_read_difference(uint32_t value) {
+    return (int32_t) (value >> 1 ^ (0u - (value & 1)));
+}
+
+/*
+ * The next row. Differences wrap, so the reader's user checks the row. Out of line, since
+ * every program has this code and only its launch and its errors run it.
+ */
+static inline __attribute__((noinline)) MalPocPosition mal_poc_read_position(MalPocPositionReader *reader) {
+    uint32_t moved = mal_poc_read_number(reader);
+    if (moved & 1) {
+        uint32_t lines = (uint32_t) mal_poc_read_difference(mal_poc_read_number(reader));
+        reader->last = (MalPocPosition) {.line = (int32_t) ((uint32_t) reader->last.line + lines)};
+    }
+    reader->last.column =
+        (int32_t) ((uint32_t) reader->last.column + (uint32_t) mal_poc_read_difference(moved >> 1));
+    return reader->last;
+}
+
 /*
  * The runtime's descriptor of compiled code, MalCompiledFrameDesc in
  * runtime/src/vm.h, sitting in the section its stack walk reads. The pack defines

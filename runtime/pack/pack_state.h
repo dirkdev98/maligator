@@ -35,4 +35,4 @@ MalValue mal_poc_load_context_global(
 #endif
 const char *mal_poc_row_file(const MalPocDefinition *row);
 char *mal_poc_file_url(const char *root, const char *file, usize file_length);
-const MalPocPosition *mal_poc_row_positions(const MalPocDefinition *row, bool launched);
+MalPocPositionReader mal_poc_row_positions(const MalPocDefinition *row, bool launched);

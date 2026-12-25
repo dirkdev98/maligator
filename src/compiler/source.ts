@@ -3,7 +3,12 @@ import type { ESTree } from "meriyah";
 import type { EvalPolicy } from "../build-config-values.ts";
 import { ffiExportSymbol, ffiModuleName } from "../ffi/module-contract.ts";
 import { publicPlatformModuleIds } from "../platform/catalog.ts";
-import { POSITION_LIMIT, PositionInitializer, ScriptDeclaration } from "./abi.ts";
+import {
+	POSITION_LIMIT,
+	PositionInitializer,
+	PositionName,
+	ScriptDeclaration,
+} from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
 import { OptionalRevisits } from "./analysis.ts";
 import { describeCalls } from "./calls.ts";
@@ -51,6 +56,7 @@ import {
 	GlobalRead,
 	GlobalWrite,
 	mayThrow,
+	namedKind,
 	NO_SOURCE,
 	Op,
 	positionRow,
@@ -448,6 +454,11 @@ interface ModuleContext {
 	readonly createdRequireSites: ReadonlyMap<ESTree.CallExpression, string>;
 	readonly scope: ReadonlyMap<string, ModuleBinding>;
 	readonly reject: (node: ESTree._Node, message: string, earlyError?: EarlyError) => void;
+	/**
+	 * How V8 names what an operation uses, by `PositionName` and the operation's position,
+	 * or undefined for a position with two such operations.
+	 */
+	readonly names: ReadonlyArray<Map<number, string | undefined>>;
 	readonly lowered: Map<
 		string,
 		{ ir: FamilyIr; lowering: FamilyLowering; exported: boolean }
@@ -508,6 +519,7 @@ type Member =
 	| { readonly kind: "element"; readonly object: number; readonly key: number }
 	| {
 			readonly kind: "private";
+			readonly name: string;
 			readonly object: number;
 			readonly key: number;
 			readonly method?: number;
@@ -2084,26 +2096,35 @@ export function analyzeModule(
 		ir: FamilyIr,
 		unit: LoweringUnit,
 		initializers: FamilyLowering["initializers"],
+		texts: ModuleContext["names"],
 	): PositionTable {
 		const offsets = new Set<number>();
+		const named = texts.map(() => new Set<number>());
 		if (ir.entry >= unit.start && ir.entry < unit.end) offsets.add(ir.entry);
 		for (let index = 0; index < ir.length; index++) {
 			const offset = ir.position[index]!;
 			if (mayThrow(ir.op[index]!) && offset >= unit.start && offset < unit.end)
 				offsets.add(offset);
+			const kind = namedKind(ir, index);
+			if (kind !== undefined) named[kind]!.add(offset);
 		}
 		const kept: Array<number> = [];
 		const rows: Array<number> = [];
+		const names: Array<PositionTable["names"][number]> = [];
 		for (const offset of [...offsets].sort((left, right) => left - right)) {
 			const [line, column] = relativePosition(unit.origin, offset);
 			if (line > POSITION_LIMIT || column > POSITION_LIMIT) continue;
 			const initializer = initializers.findLast(
 				({ start, end }) => offset >= start && offset < end,
 			);
+			texts.forEach((byOffset, kind) => {
+				const text = named[kind]!.has(offset) ? byOffset.get(offset) : undefined;
+				if (text !== undefined) names.push({ row: kept.length, kind, text });
+			});
 			kept.push(offset);
 			rows.push(line, column | (initializer?.kind ?? 0));
 		}
-		return { offsets: Int32Array.from(kept), rows: Int32Array.from(rows) };
+		return { offsets: Int32Array.from(kept), rows: Int32Array.from(rows), names };
 	}
 
 	/**
@@ -2139,6 +2160,7 @@ export function analyzeModule(
 				closureFree,
 				createdRequireSites,
 				reject,
+				names: Object.values(PositionName).map(() => new Map()),
 				lowered: new Map(),
 			};
 			unit.run(context);
@@ -2235,7 +2257,7 @@ export function analyzeModule(
 			const layout = [...captured].sort(
 				(left, right) => lowering.ordinalOf(left) - lowering.ordinalOf(right),
 			);
-			const table = positionTable(ir, unit, lowering.initializers);
+			const table = positionTable(ir, unit, lowering.initializers, context.names);
 			positions.set(name, table);
 			const calls = described.get(name);
 			if (calls !== undefined) callSites.set(name, calls.sites);
@@ -3026,6 +3048,7 @@ function codeInputs(
 	const reported: Array<number> = [positionRow(table, ir.entry)];
 	for (let index = 0; index < ir.length; index++)
 		if (mayThrow(ir.op[index]!)) reported.push(positionRow(table, ir.position[index]!));
+	const names = new TextEncoder().encode(JSON.stringify(table.names));
 	const words = Int32Array.from([
 		moduleCells,
 		revisits,
@@ -3036,9 +3059,10 @@ function codeInputs(
 		...reported,
 		...callSites.flatMap((sites) => [sites.length, ...sites]),
 	]);
-	const bytes = new Uint8Array(canonical.length + words.byteLength);
+	const bytes = new Uint8Array(canonical.length + words.byteLength + names.length);
 	bytes.set(canonical);
 	bytes.set(new Uint8Array(words.buffer), canonical.length);
+	bytes.set(names, canonical.length + words.byteLength);
 	return bytes;
 }
 
@@ -7068,7 +7092,7 @@ class FamilyLowering {
 				return;
 			case "ArrayPattern":
 				if (!source.assignment && this.#simpleArrayPattern(target))
-					this.#destructure(target, value, source.at);
+					this.#destructure(target, value, source);
 				else this.#arrayPattern(target, value, source);
 				return;
 			default:
@@ -7282,7 +7306,10 @@ class FamilyLowering {
 			Op.Runtime,
 			at,
 			runtime("getIterator"),
-			builder.operandList([value, this.#string(pattern, name ?? "value")]),
+			builder.operandList([
+				value,
+				name === undefined ? builder.emit(Op.Undefined, at) : this.#string(pattern, name),
+			]),
 			2,
 		);
 		const done = builder.newVariable();
@@ -7550,7 +7577,11 @@ class FamilyLowering {
 		}
 	}
 
-	#destructure(pattern: ESTree.ArrayPattern, value: number, at: number): void {
+	#destructure(
+		pattern: ESTree.ArrayPattern,
+		value: number,
+		{ at, text }: PatternSource,
+	): void {
 		const names: Array<{
 			name: string;
 			index: number;
@@ -7579,6 +7610,7 @@ class FamilyLowering {
 			names.push({ name: target.name, index, initializer });
 		});
 		const position = pattern.start ?? 0;
+		if (text !== undefined) this.#nameValue("iterated", at, text);
 		const result = this.builder.emit(
 			Op.Destructure,
 			at,
@@ -7771,6 +7803,7 @@ class FamilyLowering {
 			case "BinaryExpression": {
 				if (node.operator === "in" && node.left.type === "PrivateIdentifier") {
 					const key = this.#privateKey(node.left);
+					this.#nameValue("private", position, `#${node.left.name}`);
 					return this.#runtime("hasPrivate", position, [
 						this.#expression(node.right),
 						key,
@@ -8390,6 +8423,7 @@ class FamilyLowering {
 			receiver,
 			[template, ...this.#values(quasi.expressions)],
 			position,
+			tag,
 		);
 	}
 
@@ -8416,8 +8450,15 @@ class FamilyLowering {
 	}
 
 	#sourceName(node: ESTree.Expression): number {
-		const text = this.#context.text.slice(node.start, node.end);
-		return this.#string(node, text || "(intermediate value)");
+		return this.#string(node, printedValue(node));
+	}
+
+	/** Keeps how V8 names what the operation at `position` uses, for the position table. */
+	#nameValue(kind: keyof typeof PositionName, position: number, name: string): void {
+		const names = this.#context.names[PositionName[kind]]!;
+		// A tagged template has the position of a call that gives its tag.
+		const same = !names.has(position) || names.get(position) === name;
+		names.set(position, same ? name : undefined);
 	}
 
 	#runtime(name: RuntimeName, position: number, values: ReadonlyArray<number>): number {
@@ -9933,12 +9974,14 @@ class FamilyLowering {
 							: name === "charCodeAt"
 								? "stringCharCodeAtCall"
 								: undefined;
-				if (entry !== undefined)
+				if (entry !== undefined) {
+					this.#nameValue("called", position, printedValue(callee));
 					return this.#runtime(entry, position, [
 						method,
 						member.object,
 						...this.#values(node.arguments),
 					]);
+				}
 			}
 			return this.#invoke(method, receiverOf(member), node.arguments, position, callee);
 		}
@@ -10006,7 +10049,7 @@ class FamilyLowering {
 						first,
 						this.#sourceName(callee),
 					])
-				: this.#invokeValues(value, receiver, values, position),
+				: this.#invokeValues(value, receiver, values, position, callee),
 		);
 		builder.jump(join, position);
 		builder.seal(join);
@@ -10284,7 +10327,7 @@ class FamilyLowering {
 				4,
 			);
 		}
-		return this.#invokeValues(callee, receiver, this.#values(args), position);
+		return this.#invokeValues(callee, receiver, this.#values(args), position, source);
 	}
 
 	#invokeValues(
@@ -10292,8 +10335,10 @@ class FamilyLowering {
 		receiver: number | undefined,
 		values: ReadonlyArray<number>,
 		position: number,
+		source?: ESTree.Expression,
 	): number {
 		const builder = this.builder;
+		if (source !== undefined) this.#nameValue("called", position, printedValue(source));
 		return receiver === undefined
 			? builder.emit(
 					Op.CallValue,
@@ -10486,6 +10531,7 @@ class FamilyLowering {
 				kind: "private",
 				object,
 				key: this.#privateKey(property),
+				name: `#${property.name}`,
 				...(kind === "method"
 					? { method: this.#string(property, `#${property.name}`) }
 					: {}),
@@ -10499,12 +10545,14 @@ class FamilyLowering {
 	}
 
 	#get(member: Member, position: number): number {
-		if (member.kind === "private")
+		if (member.kind === "private") {
+			this.#nameValue("private", position, member.name);
 			return this.#runtime(
 				member.accessor ? "privateAccessorGet" : "loadPrivate",
 				position,
 				[member.object, member.key],
 			);
+		}
 		if (member.kind === "super")
 			return this.#runtime("superGet", position, [
 				member.object,
@@ -10518,6 +10566,7 @@ class FamilyLowering {
 
 	#set(member: Member, value: number, position: number): void {
 		if (member.kind === "private") {
+			this.#nameValue("private", position, member.name);
 			if (member.accessor)
 				this.#runtime("privateAccessorSet", position, [member.object, member.key, value]);
 			else if (member.method === undefined)
@@ -10907,6 +10956,116 @@ function renderedValue(node: ESTree.Expression): string | undefined {
 		}
 		default:
 			return undefined;
+	}
+}
+
+const INTERMEDIATE = "(intermediate value)";
+/** Enough to recognize an expression by, and what keeps the texts of a long chain short. */
+const PRINTED_LENGTH = 240;
+
+/** How V8's TypeErrors name the value of an expression, such as `a.b(...).c`. */
+function printedValue(node: ESTree.Expression | ESTree.Super): string {
+	return printed(node).slice(0, PRINTED_LENGTH);
+}
+
+function printed(node: ESTree.Expression | ESTree.Super): string {
+	const links: Array<string> = [];
+	let base = node;
+	for (;;) {
+		if (base.type === "MemberExpression") {
+			links.push(printedKey(base));
+			base = base.object;
+		} else if (base.type === "CallExpression") {
+			links.push("(...)");
+			base = base.callee;
+		} else if (base.type === "TaggedTemplateExpression") {
+			links.push("(...)");
+			base = base.tag;
+		} else break;
+	}
+	let text = printedOperand(base);
+	while (links.length > 0 && text.length < PRINTED_LENGTH) text += links.pop()!;
+	return text;
+}
+
+function printedKey({ computed, optional, property }: ESTree.MemberExpression): string {
+	if (property.type === "PrivateIdentifier")
+		return `${optional ? "?." : ""}[#${property.name}]`;
+	const name = computed ? stringValue(property) : (property as ESTree.Identifier).name;
+	if (name !== undefined) return `${optional ? "?" : ""}.${name}`;
+	return `${optional ? "?." : ""}[${printedValue(property)}]`;
+}
+
+/** The value of a string literal, or of a template without expressions. */
+function stringValue(node: ESTree.Expression): string | undefined {
+	if (node.type === "Literal" && typeof node.value === "string") return node.value;
+	if (node.type === "TemplateLiteral" && node.expressions.length === 0)
+		return node.quasis[0]?.value.cooked ?? undefined;
+	return undefined;
+}
+
+function printedOperand(node: ESTree.Expression | ESTree.Super): string {
+	const text = stringValue(node as ESTree.Expression);
+	if (text !== undefined) return `"${text}"`;
+	switch (node.type) {
+		case "Identifier":
+			return node.name;
+		case "ThisExpression":
+			return "this";
+		case "Literal":
+			if ("regex" in node && node.regex)
+				return `/${node.regex.pattern}/${node.regex.flags}`;
+			return "bigint" in node && node.bigint ? INTERMEDIATE : String(node.value);
+		case "TemplateLiteral":
+			return node.expressions.map(printedValue).join("");
+		case "ArrayExpression": {
+			const elements = node.elements.map((element) =>
+				element === null
+					? ""
+					: element.type === "SpreadElement"
+						? `(...${printedValue(element.argument)})`
+						: printedValue(element),
+			);
+			return `[${elements.join(",")}]`;
+		}
+		case "ObjectExpression":
+			return `{${INTERMEDIATE.repeat(node.properties.length)}}`;
+		case "UnaryExpression": {
+			const { operator, argument } = node;
+			if (operator === "-" && argument.type === "Literal")
+				return `-${printedValue(argument)}`;
+			const space = /[a-z]/.test(operator) ? " " : "";
+			return `(${operator}${space}${printedValue(argument)})`;
+		}
+		case "UpdateExpression": {
+			const target = printedValue(node.argument);
+			return node.prefix ? `(${node.operator}${target})` : `(${target}${node.operator})`;
+		}
+		case "BinaryExpression":
+		case "LogicalExpression": {
+			const left: ESTree.Expression | ESTree.PrivateIdentifier = node.left;
+			const text =
+				left.type === "PrivateIdentifier" ? `#${left.name}` : printedValue(left);
+			// V8 merges a chain of one operator into one operation.
+			const chained =
+				left.type === node.type &&
+				(left as ESTree.BinaryExpression).operator === node.operator;
+			return `(${chained ? text.slice(1, -1) : text} ${node.operator} ${printedValue(node.right)})`;
+		}
+		case "SequenceExpression":
+			return `(${node.expressions.map(printedValue).join(" , ")})`;
+		case "AssignmentExpression":
+			return node.left.type === "Identifier" || node.left.type === "MemberExpression"
+				? printedValue(node.left)
+				: INTERMEDIATE;
+		case "ConditionalExpression":
+			return INTERMEDIATE.repeat(3);
+		case "ImportExpression":
+			return `import(${printedValue(node.source)})`;
+		case "MetaProperty":
+			return node.meta.name === "new" ? ".new.target" : INTERMEDIATE;
+		default:
+			return INTERMEDIATE;
 	}
 }
 

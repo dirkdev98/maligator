@@ -3323,6 +3323,8 @@ static inline bool mal_vm_enter_compiled(MalVm *vm, i32 function_index) {
 #if MAL_NATIVE_FRAME_WALK
 #endif
 
+/** Copies the innermost visible compiled frame on the running stack, or returns false without one. */
+bool mal_vm_innermost_compiled_frame(MalVm *vm, MalNativeFrame *out);
 /** The innermost visible compiled JavaScript function on the running stack, or -1. */
 i32 mal_vm_innermost_compiled_function(MalVm *vm);
 /** The innermost JavaScript function on the running stack, interpreted or compiled, or -1. */

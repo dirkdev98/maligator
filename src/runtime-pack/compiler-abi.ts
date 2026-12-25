@@ -69,6 +69,12 @@ const TABLES: Readonly<Record<string, (member: string) => string | undefined>> =
 	AwaitWord: prefixed("MAL_POC_AWAIT_"),
 	ScriptDeclaration: prefixed("MAL_POC_SCRIPT_"),
 	LiteralKind: prefixed("MAL_POC_LITERAL_"),
+	PositionName: expressions({
+		called: "MAL_POC_NAME_CALLED",
+		iterated: "MAL_POC_NAME_ITERATED",
+		private: "MAL_POC_NAME_PRIVATE",
+	}),
+	NameEscape: prefixed("MAL_POC_NAME_ESCAPE_"),
 	PositionInitializer: expressions({
 		instance: "MAL_STACK_INITIALIZER_INSTANCE << MAL_POC_POSITION_INITIALIZER_SHIFT",
 		static: "MAL_STACK_INITIALIZER_STATIC << MAL_POC_POSITION_INITIALIZER_SHIFT",
@@ -134,7 +140,7 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	VM_ROOT_FRAME_HEAD_OFFSET: "offsetof(MalVm, root_frame_head)",
 	DEFINITION_HEADER_SIZE: "sizeof(MalPocDefinition)",
 	DEFINITION_ALIGNMENT: "_Alignof(MalPocDefinition)",
-	POSITION_ROW_SIZE: "sizeof(MalPocPosition)",
+	POSITIONS_END: "MAL_POC_POSITIONS_END",
 	POSITION_LIMIT: "MAL_POC_POSITION_COLUMN_MASK",
 	COPIED_ROW_SIZE: "sizeof(MalPocCopiedPosition)",
 	FRAME_RECORD_SIZE: "sizeof(MalPocFrame)",

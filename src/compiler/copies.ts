@@ -1215,6 +1215,7 @@ export function withCopiedPositions(
 ): PositionTable {
 	if (positions.length === 0) return table;
 	return {
+		names: table.names,
 		offsets: Int32Array.from([
 			...table.offsets,
 			...positions.map((_, at) => COPIED_POSITIONS + at),

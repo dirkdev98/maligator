@@ -200,7 +200,7 @@ MalValue mal_vm_new_builtin_iterator(MalVm *vm, MalIteratorKind kind, MalValue t
  * Returns false when something threw (TypeError for non-iterable values);
  * the throw completion is left on the vm.
  */
-typedef void (*MalIteratorTypeError)(MalVm *vm, MalValue context);
+typedef void (*MalIteratorTypeError)(MalVm *vm, MalValue iterable, MalValue context);
 
 /* Report an absent or non-callable iterator method at the source expression. */
 bool mal_vm_get_iterator_with_error(

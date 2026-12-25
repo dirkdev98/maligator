@@ -6,6 +6,7 @@
 #include "builtin_array.h"
 #include "builtin_generator.h"
 #include "regexp_engine.h"
+#include "error_text.h"
 #include "function_object.h"
 #include "gc.h"
 #include "heap_string.h"
@@ -1211,7 +1212,7 @@ bool mal_vm_get_iterator_with_error(
     MalIteratorTypeError report, MalValue context
 ) {
     if (report != nullptr && mal_value_is_nil(value)) {
-        report(vm, context);
+        report(vm, value, context);
         return false;
     }
     // The default method only creates the builtin iterator, so skip its lookup and call.
@@ -1230,7 +1231,7 @@ bool mal_vm_get_iterator_with_error(
         MAL_PERF_COUNT(iterator_method_cached_lookups);
     }
     if (report != nullptr && !mal_value_is_callable(method)) {
-        report(vm, context);
+        report(vm, value, context);
         return false;
     }
     return mal_vm_get_iterator_from_method(vm, value, method, record_out);
@@ -1252,7 +1253,7 @@ bool mal_vm_get_iterator_method(MalVm *vm, MalValue value, MalValue *method_out)
 bool mal_vm_get_iterator_from_method(
     MalVm *vm, MalValue value, MalValue method, MalIteratorRecord *record_out) {
     if (!mal_value_is_callable(method)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Value is not iterable");
+        mal_error_throw_not_iterable(vm, value);
         return false;
     }
 
@@ -1268,7 +1269,7 @@ bool mal_vm_get_iterator_from_method(
     }
 
     if (!mal_value_is_object(iterator)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Iterator is not an object");
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Result of the Symbol.iterator method is not an object");
         return false;
     }
 

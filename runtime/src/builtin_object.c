@@ -7,6 +7,7 @@
 #include "arguments_object.h"
 #include "builtin_iterator.h"
 #include "checked_size.h"
+#include "error_text.h"
 #include "heap_string.h"
 #include "heap_symbol.h"
 #include "module_namespace_object.h"
@@ -2722,7 +2723,7 @@ static MalValue mal_builtin_object_group_by(MalVm *vm, MalValue this_value, cons
     (void) this_value;
 
     if (arg_count < 2 || !mal_value_is_callable(args[1])) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Callback is not a function");
+        mal_error_throw_callback(vm, args, arg_count, 1);
         return mal_value_new_undefined();
     }
 

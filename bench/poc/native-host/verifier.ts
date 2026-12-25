@@ -195,7 +195,7 @@ const objects = families.map((ir) => {
 		{
 			row: definition,
 			reported: definition,
-			positions: { offsets: new Int32Array(0), rows: new Int32Array(0) },
+			positions: { offsets: new Int32Array(0), rows: new Int32Array(0), names: [] },
 			callee: (index) => calleeSymbols[index]!,
 			definition: () => {
 				throw new Error("synthetic families create no closures");

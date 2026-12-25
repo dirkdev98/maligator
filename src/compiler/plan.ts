@@ -36,7 +36,9 @@ import {
 	guardedPrefix,
 	isGuardedCall,
 	mayThrow,
+	namedKind,
 	Op,
+	positionRow,
 	readsRegistersAlone,
 	toGraph,
 } from "./ir.ts";
@@ -200,11 +202,25 @@ export function planFamily(
 		callees: ir.callees.map(symbolOf),
 		numbers: inputs.numbers,
 		...(entry === undefined ? {} : { returns: resultsOf(module, entry) }),
-		positions: withCopiedPositions(module.positions(name), copied),
+		positions: withCopiedPositions(shownNames(module.positions(name), ir), copied),
 		sourceOffset: (position) => sourcePosition(position, copied),
 		guards: () => guardsLeft(module.growth(name), linked, called),
 		revisits: revisits.left,
 	};
+}
+
+/** The table with only those names that an operation of the linked body can still show. */
+function shownNames(table: PositionTable, ir: FamilyIr): PositionTable {
+	if (table.names.length === 0) return table;
+	const shown = new Map<number, Set<number>>();
+	for (let index = 0; index < ir.length; index++) {
+		const kind = namedKind(ir, index);
+		if (kind === undefined) continue;
+		const rows = shown.get(kind) ?? new Set();
+		shown.set(kind, rows.add(positionRow(table, ir.position[index]!)));
+	}
+	const names = table.names.filter(({ row, kind }) => shown.get(kind)?.has(row));
+	return { ...table, names };
 }
 
 /** What the callers of a private entry read from the summaries about its results. */

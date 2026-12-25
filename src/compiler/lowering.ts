@@ -151,13 +151,13 @@ import {
 	Suspension,
 	positionRow,
 	successors,
-	positionTableBytes,
 } from "./ir.ts";
 import type { ArgumentsObject, FamilyIr, PositionTable, Signature } from "./ir.ts";
 import { liveAfter, liveness, RegClass } from "./liveness.ts";
 import type { Liveness } from "./liveness.ts";
 import { BranchRange } from "./machine.ts";
 import type { Double, DoubleRelation, General, Label, Relation } from "./machine.ts";
+import { encodePositions } from "./positions.ts";
 import {
 	allocate,
 	assignSlots,
@@ -4848,7 +4848,7 @@ function encode<Relocation>(
 	epilogue();
 
 	const { code, relocations } = asm.finish();
-	const table = positionTableBytes(inputs.positions);
+	const table = encodePositions(inputs.positions);
 	const text = new Uint8Array(code.length + table.length);
 	text.set(code);
 	text.set(table, code.length);

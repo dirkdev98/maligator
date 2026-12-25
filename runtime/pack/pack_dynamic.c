@@ -279,13 +279,14 @@ bool mal_poc_register_portable(
         row->function = code->first + i;
         files[i] = mal_poc_file_url(source_root, mal_poc_row_file(row), (usize) row->file_length);
         charged += strlen(files[i]) + 1;
-        const MalPocPosition *table = mal_poc_row_positions(row, true);
+        MalPocPositionReader table = mal_poc_row_positions(row, true);
         MalLineEntry *line_entries = &entries[position];
         for (i32 j = 0; j < row->position_count; j++, position++) {
+            const MalPocPosition at = mal_poc_read_position(&table);
             source[position] = (MalSourcePos) {
-                .line = row->line + table[j].line,
-                .column = (table[j].line == 0 ? row->column : 0) + (table[j].column & MAL_POC_POSITION_COLUMN_MASK) - 1,
-                .initializer = (MalStackInitializer) ((u32) table[j].column >> MAL_POC_POSITION_INITIALIZER_SHIFT),
+                .line = row->line + at.line,
+                .column = (at.line == 0 ? row->column : 0) + (at.column & MAL_POC_POSITION_COLUMN_MASK) - 1,
+                .initializer = (MalStackInitializer) ((u32) at.column >> MAL_POC_POSITION_INITIALIZER_SHIFT),
                 .inlined_function_index = -1,
                 .caller_pos_id = -1,
             };

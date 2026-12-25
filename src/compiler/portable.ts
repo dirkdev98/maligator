@@ -3,18 +3,12 @@ import { FamilyAnalysis } from "./analysis.ts";
 import type { FamilyInputs } from "./facts.ts";
 import { MODULE_BODY } from "./graph.ts";
 import { familySymbol } from "./graph.ts";
-import {
-	definesValue,
-	MATH_INTRINSICS,
-	mayThrow,
-	Op,
-	positionRow,
-	positionTableBytes,
-} from "./ir.ts";
+import { definesValue, MATH_INTRINSICS, mayThrow, Op, positionRow } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { liveness, RegClass } from "./liveness.ts";
 import type { Liveness } from "./liveness.ts";
 import { definitionRow, planFamily } from "./plan.ts";
+import { encodePositions } from "./positions.ts";
 import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
 import { assignSlots } from "./regalloc.ts";
@@ -229,7 +223,7 @@ export function emitPortableFamily(
 	for (let index = 0; index < ir.length; index++)
 		if (mayThrow(ir.op[index]!) || ir.op[index] === Op.Suspend)
 			rows[index] = positionRow(positions, ir.position[index]!) + 1;
-	const table = positionTableBytes(positions);
+	const table = encodePositions(positions);
 	const definition = definitionRow(ir, {
 		file: sourceFile(id),
 		origin: module.origin(name),

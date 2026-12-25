@@ -122,8 +122,14 @@ for (const values of [
 	if (!rejected) throw new Error("Invalid sum element was ignored");
 }
 for (const [action, message] of [
-	[() => Math.sumPrecise(1), "Value is not iterable"],
-	[() => Math.sumPrecise(), "Cannot read properties of null or undefined"],
+	[
+		() => Math.sumPrecise(1),
+		"number 1 is not iterable (cannot read property Symbol(Symbol.iterator))",
+	],
+	[
+		() => Math.sumPrecise(),
+		"undefined is not iterable (cannot read property Symbol(Symbol.iterator))",
+	],
 	[() => Math.sumPrecise([1, "2"]), "Math.sumPrecise expects only Number values"],
 	[() => Math.sumPrecise([NaN, "2"]), "Math.sumPrecise expects only Number values"],
 	[

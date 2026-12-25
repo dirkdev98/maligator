@@ -395,7 +395,7 @@ export const DefinitionField = {
 	nameLength: 20,
 	/** `DefinitionFlag` bits. */
 	flags: 24,
-	/** Rows of the family's position table; see `POSITION_ROW_SIZE`. */
+	/** Rows of the family's position table. */
 	positionCount: 28,
 	/** Where the position table starts, in bytes from the entry. */
 	positions: 32,
@@ -473,27 +473,31 @@ export const AwaitWord = {
 } as const;
 
 /**
- * A position table row: the lines after the family's origin line, then the 1-based
- * column, counted from the origin's column on the origin's own line. Tables follow
- * the family's code in its text, so a patch that moves the code moves its table.
- * Lines and columns stay below 2^24, so no word of a table encodes a branch or an
- * address computation, and a column is never zero, so neither is a table's last
- * word.
- */
-export const POSITION_ROW_SIZE = 8;
-/**
  * `sizeof(MalPocCopiedPosition)`: what one copied position stands for, at the end of the
  * definition row. First the definition row of the function its body came from, whose
  * origin the position counts from, then one more than the position row of the call it
  * replaced.
  */
 export const COPIED_ROW_SIZE = 16;
-/** The largest line delta or column a position table holds. */
+/**
+ * The largest line delta or column a position table holds. A row is the lines after the
+ * family's origin line and the 1-based column, counted from the origin's column on the
+ * origin's own line. The table follows the family's code in its text, so a patch that
+ * moves the code moves its table. No word of a table looks like a branch or an address
+ * computation, and its last word isn't zero; see `encodePositions`.
+ */
 export const POSITION_LIMIT = 2 ** 24 - 1;
 export const PositionInitializer = {
 	instance: 1 << 24,
 	static: 2 << 24,
 } as const;
+
+/** What a position table's name names: a called value, an iterated one, or a private member. */
+export const PositionName = { called: 0, iterated: 1, private: 2 } as const;
+/** Stands before a byte of a name that a position table can't hold as it is. */
+export const NameEscape = { high: 1, control: 2 } as const;
+/** Ends every position table that has rows. */
+export const POSITIONS_END = 1;
 
 export function validPositionRow(line: number, column: number): boolean {
 	const initializer = column & ~POSITION_LIMIT;

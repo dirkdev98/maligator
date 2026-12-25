@@ -29,6 +29,7 @@
 #include "builtin_promise.h"
 #include "builtin_regexp.h"
 #include "builtin_string.h"
+#include "error_text.h"
 #include "gc.h"
 #include "generator_object.h"
 #include "builtin_async_iterator.h"
@@ -346,6 +347,8 @@ __attribute__((weak, visibility("hidden"))) void mal_poc_release(MalVm *vm) {
 
 /* Every definition row by its function index, from 1; index 0 is the entry. */
 static MalPocDefinition **definition_rows;
+/* The rows of the executable, which come before those the launch added. */
+static i32 linked_row_count;
 static i32 definition_row_count;
 static i32 *commonjs_ids;
 
@@ -442,9 +445,11 @@ static char *mal_poc_entry_path(const char *url) {
  * A linked row's table follows its function's code. A launch row has no code of its
  * own to follow, so its table follows the row.
  */
-const MalPocPosition *mal_poc_row_positions(const MalPocDefinition *row, bool launched) {
+MalPocPositionReader mal_poc_row_positions(const MalPocDefinition *row, bool launched) {
     const byte *base = launched ? (const byte *) row : (const byte *) row->entry;
-    return (const MalPocPosition *) (base + row->positions);
+    // The compiler checked what it wrote, and a runner what it loaded.
+    return (MalPocPositionReader) {
+        .at = (const uint8_t *) (base + row->positions), .end = (const uint8_t *) UINTPTR_MAX};
 }
 
 /*
@@ -468,6 +473,7 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
         }
         linked++;
     }
+    linked_row_count = linked;
     bool malformed = launch->definition_count < 0 || (launch->definition_count > 0 && launch->definitions == nullptr) ||
         launch->source_root == nullptr;
     for (i32 index = 0; !malformed && index < launch->definition_count; index++) {
@@ -568,13 +574,13 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
             entry_path = mal_poc_entry_path(files[file_index]);
         if (row->flags & MAL_POC_DEFINITION_COMMONJS)
             stack_files[file_index] = mal_poc_entry_path(files[file_index]);
-        const MalPocPosition *rows = mal_poc_row_positions(row, index > linked);
+        MalPocPositionReader rows = mal_poc_row_positions(row, index > linked);
         MalLineEntry *entries = &line_entries[position];
         i32 first = position;
         i32 own = row->position_count - row->copied_count;
         const MalPocCopiedPosition *copied = mal_poc_copied_positions(row);
         for (i32 entry = 0; entry < row->position_count; entry++) {
-            MalPocPosition at = rows[entry];
+            MalPocPosition at = mal_poc_read_position(&rows);
             if (at.line < 0 || (at.column & MAL_POC_POSITION_COLUMN_MASK) < 1 ||
                 ((u32) at.column >> MAL_POC_POSITION_INITIALIZER_SHIFT) > MAL_STACK_INITIALIZER_STATIC) {
                 fprintf(stderr, "mal_poc: a position table row is malformed\n");
@@ -1344,10 +1350,91 @@ static MalValue mal_poc_completion_value(MalCompletion completion) {
     return completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : completion.value;
 }
 
+/* The longest name the compiler stores, of 240 UTF-16 units, with every byte escaped. */
+#define MAL_POC_NAME_BYTES (240 * 3 * 2)
+
+/*
+ * Appends the name that the position table has for the operation in progress, or returns
+ * false. Reading the table is slow, which only an error about to be thrown pays for.
+ */
+__attribute__((cold, noinline)) static bool mal_poc_append_site_name(
+    MalVm *vm, MalPocNameKind kind, MalTextBuffer *text) {
+    MalNativeFrame frame;
+    if (!mal_vm_innermost_compiled_frame(vm, &frame) || frame.position_entry < 1) return false;
+    const MalPocDefinition *definition = mal_poc_definition_at(vm, frame.function_index);
+    i32 row = frame.position_entry - 1;
+    if (definition == nullptr || row >= definition->position_count) return false;
+    bool launched = frame.function_index > linked_row_count;
+    i32 own = definition->position_count - definition->copied_count;
+    if (row >= own) {
+        // The function a copied body came from has the name, at the position the copy kept.
+        MalPocPositionReader rows = mal_poc_row_positions(definition, launched);
+        for (i32 index = 0; index <= row; index++) (void) mal_poc_read_position(&rows);
+        const MalPocPosition kept = rows.last;
+        definition = mal_poc_copied_positions(definition)[row - own].function;
+        launched = false;
+        rows = mal_poc_row_positions(definition, false);
+        i32 count = definition->position_count - definition->copied_count;
+        for (row = 0; row < count; row++) {
+            MalPocPosition at = mal_poc_read_position(&rows);
+            if (at.line == kept.line && at.column == kept.column) break;
+        }
+        if (row == count) return false;
+    }
+    MalPocPositionReader names = mal_poc_row_positions(definition, launched);
+    for (i32 index = 0; index < definition->position_count; index++) (void) mal_poc_read_position(&names);
+    u32 count = mal_poc_read_number(&names);
+    // A name continues an earlier one, so its parts turn up from the last to the first.
+    byte parts[MAL_POC_NAME_BYTES];
+    usize start = sizeof parts;
+    for (u32 wanted = 0;;) {
+        MalPocPositionReader entry = names;
+        u32 named = 0;
+        u32 continued = 0;
+        u32 length = 0;
+        u32 index = 1;
+        for (; index <= count; index++) {
+            u32 place = mal_poc_read_number(&entry);
+            named += place >> 2;
+            continued = mal_poc_read_number(&entry);
+            length = mal_poc_read_number(&entry);
+            if (wanted == 0 ? named == (u32) row && (place & 3) == (u32) kind : index == wanted) break;
+            entry.at += length;
+        }
+        if (index > count || length > start) return false;
+        start -= length;
+        memcpy(parts + start, entry.at, length);
+        if (continued == 0) break;
+        wanted = continued;
+    }
+    usize length = 0;
+    for (usize at = start; at < sizeof parts; at++) {
+        byte part = parts[at];
+        bool escape = part == MAL_POC_NAME_ESCAPE_HIGH || part == MAL_POC_NAME_ESCAPE_CONTROL;
+        if (escape && at + 1 < sizeof parts)
+            parts[length++] = (byte) (parts[++at] | (part == MAL_POC_NAME_ESCAPE_HIGH ? 0x80 : 0));
+        else parts[length++] = part;
+    }
+    MalString *name = mal_string_from_utf8(&vm->heap, parts, length);
+    if (name == nullptr) text->status = MAL_TEXT_BUFFER_ALLOCATION_FAILURE;
+    else mal_text_buffer_append_string(text, name);
+    return true;
+}
+
+__attribute__((cold, noinline)) static void mal_poc_throw_not_callable(MalVm *vm, MalValue callee) {
+    MalTextBuffer text = {.heap = &vm->heap};
+    if (!mal_poc_append_site_name(vm, MAL_POC_NAME_CALLED, &text)) {
+        mal_error_throw_not_callable(vm, callee);
+        return;
+    }
+    mal_text_buffer_append_ascii(&text, " is not a function");
+    mal_error_throw_type(vm, &text);
+}
+
 __attribute__((noinline)) static MalValue mal_poc_invoke_fallback(
     MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, int32_t count) {
     if (!mal_value_is_callable(callee)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) "value is not a function");
+        mal_poc_throw_not_callable(vm, callee);
         return MAL_VALUE_UNDEFINED;
     }
     return mal_poc_completion_value(mal_vm_call_value(vm, callee, receiver, args, count));
@@ -1464,6 +1551,26 @@ MalValue mal_poc_array_new(MalVm *vm, const MalValue *values, int32_t count) {
     return mal_value_from_array_object(array);
 }
 
+static void mal_poc_throw_not_iterable(MalVm *vm, MalTextBuffer *text, bool async) {
+    // V8 says of a call that it may not have been one.
+    static const char call[] = "(...)";
+    usize ending = sizeof call - 1;
+    bool called = text->status == MAL_TEXT_BUFFER_OK && text->length > ending;
+    for (usize index = 0; called && index < ending; index++)
+        called = mal_text_buffer_code_unit_at(text, text->length - ending + index) == (c16) call[index];
+    if (called) text->length -= ending;
+    mal_text_buffer_append_ascii(text, called ? " is not a function or its return value is not " : " is not ");
+    mal_text_buffer_append_ascii(text, async ? "async iterable" : "iterable");
+    mal_error_throw_type(vm, text);
+}
+
+static void mal_poc_not_destructurable(MalVm *vm, MalValue iterable, MalValue context) {
+    (void) context;
+    MalTextBuffer text = {.heap = &vm->heap};
+    if (mal_poc_append_site_name(vm, MAL_POC_NAME_ITERATED, &text)) mal_poc_throw_not_iterable(vm, &text, false);
+    else mal_error_throw_not_iterable(vm, iterable);
+}
+
 static inline __attribute__((always_inline)) void mal_poc_destructure_steps(
     MalVm *vm, MalValue iterable, MalValue *out, int32_t count, int32_t skipped
 ) {
@@ -1475,7 +1582,7 @@ static inline __attribute__((always_inline)) void mal_poc_destructure_steps(
     MalRootSpan outputs;
     mal_gc_root(&outputs, out, count);
     bool done = false;
-    if (mal_vm_get_iterator(vm, iterable, &record)) {
+    if (mal_vm_get_iterator_with_error(vm, iterable, &record, mal_poc_not_destructurable, MAL_VALUE_UNDEFINED)) {
         for (int32_t index = 0; index < count && !done; index++) {
             bool elision = index < 31 && (skipped >> index & 1) != 0;
             if (!(elision ? mal_vm_iterator_skip(vm, &record, &done)
@@ -2405,23 +2512,27 @@ static byte *mal_poc_utf8(MalVm *vm, MalValue value, usize *length) {
 
 static void mal_poc_named_type_error(MalVm *vm, MalValue name, const char *reason) {
     if (!mal_value_is_string(name)) abort();
-    usize length;
-    byte *bytes = mal_poc_utf8(vm, name, &length);
-    if (bytes == nullptr) return;
-    char message[384];
-    snprintf(message, sizeof message, "%.*s %s",
-        (int) (length < 300 ? length : 300), (const char *) bytes, reason);
-    free(bytes);
-    mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, (const byte *) message);
+    MalTextBuffer text = {.heap = &vm->heap};
+    mal_text_buffer_append_string(&text, mal_value_to_string(name));
+    mal_text_buffer_append_ascii(&text, reason);
+    mal_error_throw_type(vm, &text);
 }
 
-static void mal_poc_not_iterable(MalVm *vm, MalValue name) {
+static void mal_poc_not_iterable(MalVm *vm, MalValue iterable, MalValue name) {
     if (mal_value_is_undefined(name)) {
+        mal_error_throw_not_iterable(vm, iterable);
+        return;
+    }
+    MalTextBuffer text = {.heap = &vm->heap};
+    mal_text_buffer_append_string(&text, mal_value_to_string(name));
+    mal_poc_throw_not_iterable(vm, &text, false);
+}
+
+static void mal_poc_not_spreadable(MalVm *vm, MalValue iterable, MalValue name) {
+    if (mal_value_is_undefined(name))
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
             "Spread syntax requires ...iterable[Symbol.iterator] to be a function");
-    } else {
-        mal_poc_named_type_error(vm, name, "is not iterable");
-    }
+    else mal_poc_not_iterable(vm, iterable, name);
 }
 
 static MalValue mal_poc_get_iterator_record(MalVm *vm, MalValue iterable, MalValue name, bool async) {
@@ -2437,6 +2548,13 @@ static MalValue mal_poc_get_iterator_record(MalVm *vm, MalValue iterable, MalVal
         mal_poc_cursor_store(env, &cursor);
         mal_gc_unroot(&span);
         return mal_value_from_heap(&env->header);
+    }
+    if (async && (mal_value_is_null(iterable) || mal_value_is_undefined(iterable)) && mal_value_is_string(name)) {
+        MalTextBuffer text = {.heap = &vm->heap};
+        mal_text_buffer_append_string(&text, mal_value_to_string(name));
+        mal_poc_throw_not_iterable(vm, &text, true);
+        mal_gc_unroot(&span);
+        return MAL_VALUE_UNDEFINED;
     }
     bool found = async ? mal_vm_get_async_iterator(vm, iterable, &record)
         : mal_vm_get_iterator_with_error(vm, iterable, &record, mal_poc_not_iterable, name);
@@ -2474,6 +2592,11 @@ static MalValue mal_poc_iterator_invoke(
             return MAL_VALUE_UNDEFINED;
         if (mal_value_is_null(record.next_method) || mal_value_is_undefined(record.next_method))
             return MAL_VALUE_EMPTY;
+    }
+    if (!mal_value_is_callable(record.next_method)) {
+        // The name at this position can be of the call that gave the iterable.
+        mal_error_throw_not_callable(vm, record.next_method);
+        return MAL_VALUE_UNDEFINED;
     }
     return mal_poc_invoke(vm, record.next_method, record.iterator, &sent, pass_value ? 1 : 0);
 }
@@ -2587,7 +2710,7 @@ static void mal_poc_array_spread(MalVm *vm, MalValue array, MalValue iterable, M
     MalRootSpan span;
     mal_gc_root(&span, roots, 4);
     MalIteratorRecord *record = (MalIteratorRecord *) &roots[1];
-    if (mal_vm_get_iterator_with_error(vm, iterable, record, mal_poc_not_iterable, name)) {
+    if (mal_vm_get_iterator_with_error(vm, iterable, record, mal_poc_not_spreadable, name)) {
         for (;;) {
             bool done = false;
             if (!mal_vm_iterator_step_fast(vm, record, &roots[3], &done) || done) break;
@@ -5000,6 +5123,47 @@ static MalValue mal_poc_import_registered_module(MalVm *vm, MalValue specifier, 
     return mal_poc_import_request(vm, specifier, importer, MAL_VALUE_UNDEFINED, MAL_POC_IMPORT_EVALUATION);
 }
 
+/* The name of the private member that the operation in progress uses, which its symbol lacks. */
+static MalValue mal_poc_private_name(MalVm *vm) {
+    MalTextBuffer text = {.heap = &vm->heap};
+    if (!mal_poc_append_site_name(vm, MAL_POC_NAME_PRIVATE, &text)) return MAL_VALUE_UNDEFINED;
+    if (text.status == MAL_TEXT_BUFFER_OK) return mal_value_from_string(mal_text_buffer_finish(&vm->heap, &text));
+    mal_error_throw_type(vm, &text);
+    return MAL_VALUE_UNDEFINED;
+}
+
+static MalValue mal_poc_has_private(MalVm *vm, MalValue object, MalValue key) {
+    if (mal_value_is_object(object)) return mal_vm_op_has_private(vm, object, key);
+    MalValue name = mal_poc_private_name(vm);
+    if (vm->completion.kind != MAL_COMPLETION_THROW) mal_error_throw_in(vm, name, object);
+    return MAL_VALUE_UNDEFINED;
+}
+
+/* The value of a private member, or undefined with a TypeError that `write` words when it is absent. */
+static MalValue mal_poc_load_private(MalVm *vm, MalValue object, MalValue key, bool write) {
+    MalValue value;
+    if (mal_value_is_object(object) &&
+        mal_object_get_private(mal_value_to_object(object), mal_value_to_symbol(key), &value)) return value;
+    MalValue name = mal_poc_private_name(vm);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    if (mal_value_is_null(object) || mal_value_is_undefined(object)) {
+        mal_error_throw_nullish(vm, object, name, write);
+        return MAL_VALUE_UNDEFINED;
+    }
+    MalTextBuffer text = {.heap = &vm->heap};
+    mal_text_buffer_append_ascii(&text, write ? "Cannot write private member " : "Cannot read private member ");
+    if (mal_value_is_string(name)) mal_text_buffer_append_string(&text, mal_value_to_string(name));
+    mal_text_buffer_append_ascii(&text, write ? " to" : " from");
+    mal_text_buffer_append_ascii(&text, " an object whose class did not declare it");
+    mal_error_throw_type(vm, &text);
+    return MAL_VALUE_UNDEFINED;
+}
+
+static void mal_poc_store_private(MalVm *vm, MalValue object, MalValue key, MalValue value) {
+    (void) mal_poc_load_private(vm, object, key, true);
+    if (vm->completion.kind != MAL_COMPLETION_THROW) mal_vm_op_store_private(vm, object, key, value);
+}
+
 void mal_poc_install_direct_eval(MalVm *vm, MalPocDirectEval eval) {
     mal_poc_state_of(vm)->direct_eval = eval;
 }
@@ -5024,7 +5188,7 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
     case MAL_POC_RUNTIME_CONSTRUCT_SPREAD:
         if (count < 2 || (function == MAL_POC_RUNTIME_CONSTRUCT_SPREAD && count != 3)) abort();
         if (!mal_vm_is_constructor(vm, operands[0])) {
-            mal_poc_named_type_error(vm, operands[1], "is not a constructor");
+            mal_poc_named_type_error(vm, operands[1], " is not a constructor");
             return MAL_VALUE_UNDEFINED;
         }
         if (function == MAL_POC_RUNTIME_CONSTRUCT_SPREAD)
@@ -5061,7 +5225,7 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
     case MAL_POC_RUNTIME_CALL_SPREAD: {
         if (count != 4) abort();
         if (!mal_value_is_callable(operands[0])) {
-            mal_poc_named_type_error(vm, operands[3], "is not a function");
+            mal_poc_named_type_error(vm, operands[3], " is not a function");
             return MAL_VALUE_UNDEFINED;
         }
         const MalPocDefinition *definition = mal_poc_callee_definition(vm, operands[0]);
@@ -5181,16 +5345,16 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         if (count != 2) abort();
         MalValue value;
         if (mal_vm_private_try_load(operands[0], operands[1], &value)) return value;
-        return mal_vm_op_load_private(vm, operands[0], operands[1]);
+        return mal_poc_load_private(vm, operands[0], operands[1], false);
     }
     case MAL_POC_RUNTIME_STORE_PRIVATE:
         if (count != 3) abort();
         if (!mal_vm_private_try_store(operands[0], operands[1], operands[2]))
-            mal_vm_op_store_private(vm, operands[0], operands[1], operands[2]);
+            mal_poc_store_private(vm, operands[0], operands[1], operands[2]);
         return MAL_VALUE_UNDEFINED;
     case MAL_POC_RUNTIME_HAS_PRIVATE:
         if (count != 2) abort();
-        return mal_vm_op_has_private(vm, operands[0], operands[1]);
+        return mal_poc_has_private(vm, operands[0], operands[1]);
     case MAL_POC_RUNTIME_NEW_CONTEXT:
         if (count != 1) abort();
         return mal_poc_context_allocate(vm, operands[0]);
@@ -5247,7 +5411,7 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         return MAL_VALUE_UNDEFINED;
     case MAL_POC_RUNTIME_ASSIGN_PRIVATE_METHOD: {
         if (count != 3 || !mal_value_is_string(operands[2])) abort();
-        (void) mal_vm_op_load_private(vm, operands[0], operands[1]);
+        (void) mal_poc_load_private(vm, operands[0], operands[1], true);
         if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
         usize length;
         byte *name = mal_poc_utf8(vm, operands[2], &length);
@@ -5528,7 +5692,7 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
     case MAL_POC_RUNTIME_PRIVATE_ACCESSOR_SET: {
         bool setter = function == MAL_POC_RUNTIME_PRIVATE_ACCESSOR_SET;
         if (count != (setter ? 3 : 2)) abort();
-        MalValue record = mal_vm_op_load_private(vm, operands[0], operands[1]);
+        MalValue record = mal_poc_load_private(vm, operands[0], operands[1], setter);
         if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
         MalValue method, name;
         if (!mal_value_is_array_object(record) ||
