@@ -416,9 +416,13 @@ const COMMAND_HELP = {
 					command.target = target;
 				},
 			),
-			flag("--production", "Build with production optimizations", (command) => {
-				command.production = true;
-			}),
+			flag(
+				"--production",
+				"Mark the build as production, which `execution` reports",
+				(command) => {
+					command.production = true;
+				},
+			),
 			value(
 				"--artifact",
 				"directory",

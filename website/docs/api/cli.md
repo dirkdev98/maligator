@@ -49,7 +49,7 @@ Artifacts include the executable in `bin/`, a manifest, checksums, and license f
 
 Builds link against a runtime pack prepared for the target. `@maligator/runtime-<platform>` has the packs of one target, for every choice of `engine.primordials`, `engine.realms` and `engine.eval`. The CLI depends on the runtime of its own platform, and a build for another target [adds the one it needs](/guides/native-toolchain#build-for-another-target). The CLI in a source checkout prepares packs from the checkout's runtime sources instead and reuses them from the user cache, so only the first build after a runtime change compiles the runtime.
 
-`MALIGATOR_RUNTIME_PACK` names a prepared `pack.json` to link against instead; the manifest must exist and match the build target and primordial policy, and it must carry the runtime compiler component exactly when `engine.eval` is `true`.
+`MALIGATOR_RUNTIME_PACK` names a prepared `pack.json` to link against instead; the manifest must exist and match the target, primordial policy and runtime variant, including profiling and sanitizers. With `engine.eval: true`, use a realms pack with the runtime compiler component from the same compiler revision. Other builds use a pack without that component.
 
 ## run {#run}
 
@@ -57,7 +57,7 @@ Builds link against a runtime pack prepared for the target. `@maligator/runtime-
 maligator run [entry] [--config path] [--jobs count] [--no-cache] [--verbose] [-- args...]
 ```
 
-Compiles the entry like `build` and then becomes the application: it keeps the process id, environment, working directory and standard streams, and gets the arguments after `--`. Exit status and signals are therefore the application's own. A program that does not compile starts nothing. Nothing is written to the project except under `.cache`; the executable stays in the user cache while the application runs. A config is optional when you pass the entry explicitly.
+Compiles the entry like `build` and then becomes the application: it keeps the process id, environment, working directory and standard streams, and gets the arguments after `--`. Exit status and signals are therefore the application's own. A program that does not compile starts nothing. Nothing is written to the project except under `.cache`; the user cache holds the executable while the application runs. A config is optional when you pass the entry explicitly.
 
 ## Compiler records and cores {#compile}
 
@@ -146,7 +146,7 @@ line or documentation block remains subject to the native runtime's string limit
 maligator ffi types [--out path] [--config path] [--target rust-triple]
 ```
 
-Writes TypeScript declarations for every library under `ffi`: one `declare module "maligator:ffi/<name>"` block each, with the header documentation. The default file is `maligator-ffi.d.ts` in the project root. Builds warn when that file no longer matches the libraries' headers and facts; run `ffi types` again then. The file records a digest of its declarations, so reformatting it does not trigger the warning.
+Writes TypeScript declarations for every library under `ffi`: one `declare module "maligator:ffi/<name>"` block each, with the header documentation. The default file is `maligator-ffi.d.ts` in the project root. Builds warn when that file differs from the libraries' headers and facts; run `ffi types` again then. The file records a digest of its declarations, so reformatting it does not trigger the warning.
 
 ## ffi check {#ffi-check}
 

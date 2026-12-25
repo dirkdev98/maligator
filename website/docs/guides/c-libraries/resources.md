@@ -1,14 +1,20 @@
-A pointer the library allocates, or a struct that owns memory, needs to be released. Give its type a `handle` fact that names the function that releases it:
+A pointer the library allocates, or a struct that owns memory, needs to be released. Give its type a `handle` fact that names the function that releases it. This contract uses the macOS raylib setup from [Bind a C library](/guides/c-libraries).
 
 ```typescript native/raylib.ffi.ts
 import { defineLibrary } from "@maligator/cli";
 
 export default defineLibrary({
 	headers: ["raylib.h"],
-	find: [{ pkgConfig: "raylib" }],
+	find: [
+		{
+			pkgConfig: "raylib",
+			frameworks: ["Cocoa", "IOKit", "OpenGL", "QuartzCore", "CoreVideo"],
+		},
+	],
 	types: {
 		Image: { handle: { destroy: "UnloadImage", collect: true } },
 		Texture: { handle: { destroy: "UnloadTexture" } },
+		Font: { handle: { destroy: "UnloadFont" } },
 	},
 	functions: { GetFontDefault: { returns: { borrowed: true } } },
 });

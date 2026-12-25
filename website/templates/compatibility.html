@@ -9,7 +9,7 @@
 			content="A searchable inventory of Maligator's verified Web Platform Test coverage and partial Node.js compatibility."
 		/>
 		<meta name="color-scheme" content="light" />
-		<title>Compatibility inventory — Maligator</title>
+		<title>Compatibility inventory | Maligator</title>
 		<style>
 			:root {
 				--paper-deep: #f4e6c5;
@@ -232,8 +232,8 @@
 			}
 			.inventory-heading span {
 				color: var(--muted);
-				font: 0.68rem/1.3 var(--mono);
-				white-space: nowrap;
+				font: 0.75rem/1.45 var(--mono);
+				max-width: 46rem;
 			}
 			.table-wrap {
 				overflow-x: auto;
@@ -264,32 +264,12 @@
 				font: 800 0.84rem/1.45 var(--mono);
 				white-space: nowrap;
 			}
-			.inventory-group td:nth-child(2) {
+			.inventory-group ul {
+				margin: 1rem;
+				padding-inline-start: 1.25rem;
+			}
+			.module-group th:first-child {
 				width: 12rem;
-			}
-			.caveat {
-				display: grid;
-				grid-template-columns: minmax(0, 1fr) auto;
-				gap: 2rem;
-				align-items: center;
-				margin-top: 1.2rem;
-				padding: clamp(1.3rem, 4vw, 2rem);
-				border: 2px solid var(--ink);
-				border-radius: 1rem;
-				background: color-mix(in srgb, var(--coral) 8%, var(--panel));
-			}
-			.caveat h3 {
-				margin: 0 0 0.4rem;
-				font-size: 1.35rem;
-			}
-			.caveat p {
-				max-width: 48rem;
-				margin: 0;
-				color: var(--muted);
-			}
-			.caveat strong {
-				font: 950 clamp(2.5rem, 6vw, 4.8rem)/1 var(--mono);
-				letter-spacing: -0.08em;
 			}
 
 			@media (max-width: 820px) {
@@ -335,9 +315,6 @@
 				.api-name {
 					white-space: normal;
 				}
-				.caveat {
-					grid-template-columns: 1fr;
-				}
 			}
 
 			@media (prefers-reduced-motion: reduce) {
@@ -347,8 +324,7 @@
 			}
 
 			.legend-card,
-			.inventory-card,
-			.caveat {
+			.inventory-card {
 				border-radius: 0.65rem;
 				box-shadow: none;
 			}
@@ -369,7 +345,7 @@
 		<main id="main">
 			<section class="hero wrap">
 				<div>
-					<p class="eyebrow">Compatibility · current main</p>
+					<p class="eyebrow">Compatibility</p>
 					<h1>Support,<br /><span>item by item.</span></h1>
 					<p class="lede">
 						A searchable inventory of what passes, what is partial, and what only exists
@@ -391,12 +367,12 @@
 					<div class="section-head">
 						<div>
 							<p class="kicker">Read the labels literally</p>
-							<h2>No umbrella claims.</h2>
+							<h2>How to read the inventory</h2>
 						</div>
 						<p class="section-copy">
-							A passing file is evidence for that file. A recognized module is not the
-							whole Node.js module. The inventory names exact exposed APIs and keeps its
-							pinned WPT revision visible so gaps remain visible.
+							Web Platform Test results apply to the pinned files listed below. The
+							Node.js inventory shows which members each module exposes and which throw
+							when called.
 						</p>
 					</div>
 					<div class="legend-grid">
@@ -457,23 +433,49 @@
 						</div>
 						<p class="section-copy">
 							Check named exports, CommonJS properties, statics and prototype members
-							against the Node.js 26.13 surface. Absent members have no implementation.
+							against the Node.js __NODE_SURFACE_VERSION__ surface. Native addons require
+							Node-API, which Maligator does not provide. Requiring an addon throws
+							<code>ERR_DLOPEN_FAILED</code>. Use
+							<a href="/guides/c-libraries">maligator:ffi</a> to call C libraries.
 						</p>
 					</div>
 					<div class="inventory">
+						<section
+							class="inventory-group module-group"
+							aria-labelledby="language-differences"
+						>
+							<div class="inventory-heading">
+								<h3 id="language-differences">Language and Web API differences</h3>
+							</div>
+							<ul>
+								<li>
+									<a href="/guides/build-configuration#languages">Intl languages</a> are
+									linked at build time. The executable carries English by default. Word
+									segmentation uses the general Unicode rules for scripts whose
+									dictionaries or models are missing.
+								</li>
+								<li>
+									<code>toLocaleUpperCase</code> and
+									<code>toLocaleLowerCase</code> validate the full locale list as ECMA-402
+									specifies. Node.js can skip invalid later entries.
+								</li>
+								<li>
+									<code>Iterator.zip</code> and <code>Math.sumPrecise</code> are available
+									in Maligator. They are absent from the reference release.
+								</li>
+								<li>
+									Typed array construction reads the new target's prototype before
+									stepping the source iterable, in the order ECMAScript specifies.
+								</li>
+								<li>
+									<code>for await</code> over a <code>ReadableStream</code> uses the
+									Streams standard's extra settlement job. Maligator also serializes calls
+									to the iterator while a read is pending.
+								</li>
+							</ul>
+						</section>
 						<!-- node-compatibility:start -->
 						<!-- node-compatibility:end -->
-					</div>
-					<div class="caveat">
-						<div>
-							<h3>Full Node.js built-ins claimed</h3>
-							<p>
-								None. Even the broadest modules above expose a deliberate subset. Native
-								addons using N-API are outside this compatibility layer: requiring one
-								throws <code>ERR_DLOPEN_FAILED</code>.
-							</p>
-						</div>
-						<strong>0</strong>
 					</div>
 				</div>
 			</section>

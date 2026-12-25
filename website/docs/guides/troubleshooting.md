@@ -21,14 +21,14 @@ If the editor cannot resolve `maligator:workers`, load [the package types](/guid
 Syntax errors, invalid JSON modules, and unresolved imports show `file:line:column` when the compiler has a source location. The code frame shows the source line with a caret marking where to look. Here the caret points to a semicolon where the parser expected an initializer.
 
 ```text
-/projects/example/src/index.ts:1:16: Unexpected token: ';'
+/projects/example/src/index.ts:1:16: syntax error: Unexpected token: ';'
   const answer = ;
                  ^
 ```
 
 ## Runtime stack traces
 
-For an uncaught error, start with the first stack frame in your code. The frame gives the function and its original source path, line, and column. Read the following frames to see the callers. Use `maligator run --verbose` when you also need build diagnostics.
+For an uncaught error, start with the first stack frame in your code. The frame gives the function and its original source path, line, and column. Read the following frames to see the callers. A module's own frame can appear as `<anonymous>`. Use `maligator run --verbose` when you also need build diagnostics.
 
 ## Edits are slow to trigger a rebuild
 
@@ -40,11 +40,15 @@ For an uncaught error, start with the first stack frame in your code. The frame 
 
 ## A module is missing at run time
 
-`the program does not contain it` means that the module's file exists, but the program asked for it by a name the build could not see, such as a computed path. Import the module with a literal specifier, or set `engine.eval: true` to [load modules from the disk](/guides/build-configuration#load-modules-at-run-time). With `engine.eval: true`, a missing `node:` module has to be imported somewhere in the program.
+For a disk path, `the program does not contain it` means the file exists but the build did not include it. Import it with a literal specifier, or set `engine.eval: true` to [load modules from disk](/guides/build-configuration#load-modules-at-run-time). For a `node:` module, follow `Import it by its literal name` to link it into the program.
+
+`ERR_METHOD_NOT_IMPLEMENTED` means the program resolved a Node.js function or class but Maligator supplies only a throwing stub. A check such as `typeof serialize === "function"` can succeed. Check the member on [Compatibility](/compatibility#node).
 
 ## Import syntax is rejected
 
 For `The import keyword can only be used with the module goal`, check the nearest `package.json`. Set `"type": "module"` for `.js` and `.ts` files, or use `.mjs` and `.mts`. This also enables top-level `await`. See [ES module setup](/guides/typescript#use-es-modules).
+
+A static JSON import needs its type attribute, as in `import settings from "./settings.json" with { type: "json" }`.
 
 ## Worker entry or admission fails
 

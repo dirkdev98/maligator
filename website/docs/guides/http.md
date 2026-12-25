@@ -38,7 +38,7 @@ serve({
 });
 ```
 
-A response body stream that fails after the response started can no longer change the answer: the client receives a truncated body, and the error goes to the server's log through `console.error`. The `error` handler is not called for it, because the `Response` it returns could not be sent. A client that disconnects cancels the body stream instead, which is not logged.
+If a response body stream fails after headers are sent, the client receives a truncated body and the server logs the error through `console.error`. The `error` handler can supply a response only before headers are sent. A client that disconnects cancels the body stream instead, which is not logged.
 
 `server.close()` stops accepting connections and fulfills once in-flight requests have finished. `await using` closes the server at the end of its scope, and a `signal` option closes it when an `AbortSignal` aborts.
 
@@ -110,9 +110,11 @@ createServer((_request, response) => {
 }).listen(3000, "127.0.0.1", () => ready());
 ```
 
+For an `upgrade` or `connect` event, the listener takes ownership of the socket and receives the unread bytes in `head`. With no server listener, an upgrade is handled as an ordinary HTTP request and a CONNECT closes the connection.
+
 ## Use node:http2
 
-`node:http2` provides Node’s HTTP/2 sessions and streams for clients and servers. `createSecureServer` negotiates `h2` through ALPN and, with `allowHTTP1: true`, answers HTTP/1.1 clients through the same request handler. `createServer` speaks cleartext HTTP/2 only, as in Node. Use `connect` when a service requires HTTP/2 itself or when you need streams, trailers or pushed responses on one session. Its options pass through to `tls.connect`, so PEM `ca`, `cert` and `key` options, or a PKCS#12 `pfx` file with its `passphrase`, present a client certificate to servers that require one. A `pfx` file loads when Node's would: AES and 3DES encryption load, while the RC2 of `openssl pkcs12 -legacy` and macOS Keychain exports fails with Node's `ERR_CRYPTO_UNSUPPORTED_OPERATION`. Re-export such a file with OpenSSL 3 to use it. Name the module with a literal specifier, such as `import http2 from "node:http2"` or `require("http2")`: a name computed at runtime doesn't reach it, which keeps its code out of programs that never use it.
+`node:http2` provides Node’s HTTP/2 sessions and streams for clients and servers. `createSecureServer` negotiates `h2` through ALPN and, with `allowHTTP1: true`, answers HTTP/1.1 clients through the same request handler. `createServer` speaks cleartext HTTP/2 only, as in Node. Use `connect` when a service requires HTTP/2 itself or when you need streams, trailers or pushed responses on one session. Its options pass through to `tls.connect`, so PEM `ca`, `cert` and `key` options, or a PKCS#12 `pfx` file with its `passphrase`, present a client certificate to servers that require one. A `pfx` file loads when Node's would: AES and 3DES encryption load, while the RC2 of `openssl pkcs12 -legacy` and macOS Keychain exports fails with Node's `ERR_CRYPTO_UNSUPPORTED_OPERATION`. Re-export such a file with OpenSSL 3 to use it. Link the module with a literal specifier such as `import http2 from "node:http2"` or `require("http2")`. See [runtime module loading](/guides/build-configuration#load-modules-at-run-time) for computed names.
 
 ```typescript src/index.ts
 import { readFileSync } from "node:fs";

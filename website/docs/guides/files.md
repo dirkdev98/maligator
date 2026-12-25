@@ -146,4 +146,4 @@ try {
 
 Invalid paths and URLs throw a `TypeError` when creating a handle. Stream offsets and chunk sizes throw a `RangeError` when out of range. A watch rejects with the signal's reason when aborted.
 
-Libraries written against Node can keep using `node:fs` and `node:fs/promises`, including the `FileHandle` stream methods. All of them run file operations on the same pool of threads, so a slow disk doesn't block the event loop.
+Libraries written against Node can keep using `node:fs` and `node:fs/promises`, including the `FileHandle` stream methods. The asynchronous APIs share the file worker pool. Synchronous calls such as `readFileSync()` block the event loop.

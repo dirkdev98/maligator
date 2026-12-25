@@ -2,11 +2,15 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, statSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { NODE_SURFACE } from "../contracts/runtime/node-surface.generated.ts";
+import {
+	NODE_SURFACE,
+	NODE_SURFACE_VERSION,
+} from "../contracts/runtime/node-surface.generated.ts";
 import { nodeSurfaceStatus } from "../contracts/runtime/node-surface.ts";
 import type { NodeMember } from "../contracts/runtime/node-surface.ts";
 import { CommandProgress } from "../src/command-progress.ts";
 import knownDifferences from "../tests/corpus/known-differences.json" with { type: "json" };
+import dateDifferences from "../tests/local/intl-date-matrix.differences.json" with { type: "json" };
 import { renderSiteTemplate } from "../website/templates/layout.ts";
 
 const TEST262_FILE = "scripts/test262.json";
@@ -502,7 +506,13 @@ const nodeStatusLabels = {
 type NodeStatus = keyof typeof nodeStatusLabels;
 
 const nodeModuleNotes: Readonly<Record<string, string>> = {
+	"node:crypto":
+		"The one-shot hash accepts ArrayBuffer. Argon2 reads each option once, rejects invalid option types with TypeError and enforces host resource limits before running.",
 	"node:fs/promises": "lchmod is implemented on macOS and throws on Linux.",
+	"node:http2":
+		"Maligator resets a stream that declares itself as its own dependency. Node.js closes the session.",
+	"node:test":
+		"Suites collect synchronously and tests run in sequence. Callback completion, nested tests, concurrency and asynchronous suite collection throw ERR_NOT_IMPLEMENTED.",
 	"node:vm": "Running source strings requires engine.eval.",
 };
 
@@ -580,6 +590,19 @@ function nodeCorpusHtml(): string {
 </section>`;
 }
 
+function intlDateDifferencesHtml(): string {
+	const cases = dateDifferences
+		.map(
+			({ reason }) =>
+				`<li>${escapeHtml(reason).replace(/`([^`]+)`/g, "<code>$1</code>")}</li>`,
+		)
+		.join("\n");
+	return `<section class="inventory-group module-group" aria-labelledby="intl-date">
+	<div class="inventory-heading"><h3 id="intl-date">Date and time differences</h3></div>
+	<ul>${cases}</ul>
+</section>`;
+}
+
 interface WptManifest {
 	revision: string;
 	tests: Array<{ path: string }>;
@@ -627,7 +650,7 @@ function updateCompatibility(): void {
 	let html = renderSiteTemplate(
 		readFileSync("website/templates/compatibility.html", "utf8"),
 		"compatibility",
-	);
+	).replaceAll("__NODE_SURFACE_VERSION__", NODE_SURFACE_VERSION);
 	html = replaceRegion(
 		html,
 		"compatibility-summary",
@@ -639,7 +662,7 @@ function updateCompatibility(): void {
 	html = replaceRegion(
 		html,
 		"node-compatibility",
-		`${nodeCompatibilityHtml()}\n${nodeCorpusHtml()}`,
+		[nodeCorpusHtml(), intlDateDifferencesHtml(), nodeCompatibilityHtml()].join("\n"),
 		COMPATIBILITY_FILE,
 	);
 	html = replaceRegion(

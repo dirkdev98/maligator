@@ -75,8 +75,8 @@ Add the suggestion to the contract, beside `find`:
 functions: { stats_mean: { params: { values: { array: { length: "count" } } } } },
 ```
 
-`values` now takes a JavaScript array or a `Float64Array`, and `count` disappears from
-the signature because the binding passes the array's length. Generate declarations and
+The binding takes a JavaScript array or a `Float64Array` for `values` and passes its
+length as `count`. Generate declarations and
 call both functions:
 
 ```shell
@@ -435,4 +435,4 @@ contract; they do not establish the linked binary's ABI or every ownership rule.
 rerun starts a fresh process, so C state starts over. Edits to contracts, headers,
 sources, or resolved library files rebuild the bindings, and so does a new header that
 comes earlier on the include path. When a library does not compile, the session reports
-it and waits for an edit. Portable wire output rejects C libraries.
+it and waits for an edit.

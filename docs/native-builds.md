@@ -115,9 +115,9 @@ the compiler frontend built as a portable image, with the executor that runs it,
 `lib/libmal_runtime_compiler.a`. A build with `engine.eval: true` selects a pack with
 the component and links it; every other build selects a pack without one. The
 component also carries the built-ins implemented in TypeScript as portable images,
-so an eval-enabled program compiles only those it imports by name. The first
-`import()`, `require` or `getBuiltinModule` that names another one evaluates it in
-the program's realm, once per isolate. The build rejects a component that another
+so an eval-enabled program compiles only those it imports by name. At runtime, the first
+request for an available embedded built-in evaluates its image, once per isolate.
+Native dependencies still have to be linked. The build rejects a component that another
 compiler revision prepared, or whose built-ins came from other sources than the ones
 the build compiles. The component compiles
 eval code in a private realm of the running process, so it needs a realms-enabled
@@ -140,7 +140,7 @@ runtime statically: ASan with UBSan, or ThreadSanitizer. Install the target's Li
 compiler-rt archives alongside Clang. When preparing such a pack on macOS, set
 `MALIGATOR_LINUX_COMPILER_RT_DIR` to the Linux compiler-rt library directory.
 
-A pack compiles the runtime's C and its own with the execution counts in
+A pack compiles the runtime C sources with the execution counts in
 `runtime/profile/runtime.proftext`, which the pack's identity covers. The counts need
 an `llvm-profdata` of the compiler's LLVM major version: Xcode's for a macOS pack, and
 for a Linux pack the one of Zig's Clang. Without it the pack compiles without counts,
@@ -218,7 +218,7 @@ The second command prints the runner. Start the image with `<runner> entry.image
 Production placement links the whole executable again, so its bytes don't depend on
 earlier builds. `maligator build`, `run` and `test` use it. Development placement leaves
 room between functions and patches an edit into the previous executable. `maligator dev`
-uses it on macOS, unless the project has C libraries.
+uses it on macOS when the project has no C libraries.
 
 ## Builtin lookup
 
@@ -273,9 +273,9 @@ The Rust archive holds no locale data. A pack has it as files under `intl/`, one
 of services that read the same data and per language, with `und` files for what belongs
 to no language, such as the root collation and digits. `runtime/intl-data` writes them
 from ICU4X's data crates, which its `Cargo.lock` pins, and from the CLDR tables beside its
-source. Pack preparation runs it, since the files are some 14 MB that follow from those
-inputs, and it fails when the runtime can ask for data that no file has
-(`runtime/rust/src/intl_data_markers.rs` lists what that is).
+source. Pack preparation generates the files from those inputs and fails if a data marker
+the runtime asks for is missing. See
+[`intl_data_markers.rs`](../runtime/rust/src/intl_data_markers.rs) for the required markers.
 
 A link that includes an Intl service selects the files of its services and of
 `engine.intl.languages`, checks them against `intl/index.json` and puts them in one
@@ -292,7 +292,7 @@ ICU4X has the names, digits, calendars and zones of a date, but patterns only fo
 combinations of fields. `DateTimeFormat` accepts any combination, so it chooses its pattern
 at run time out of CLDR's, as ICU does (`runtime/rust/src/intl_date_patterns.rs`).
 `scripts/generate-intl-date-patterns.ts` takes these from the CLDR release that Node.js
-formats with, so that the fields and their order equal Node's. `tests/native/intl-date-matrix.test.ts`
+formats with, to follow the field order of Node.js. `tests/native/intl-date-matrix.test.ts`
 compares them with the answers that `node scripts/record-intl-date-matrix.ts` recorded, and
 `tests/local/intl-date-matrix.differences.json` lists where they differ and why.
 
@@ -313,8 +313,9 @@ unbound `this` counts for the names it reads and writes, as in `this.Buffer`. A 
 read such as `this[name]` finds only the globals that the program keeps for another
 reason. Read the global from `globalThis` instead.
 
-`npm run driver -- build entry.ts --trace <file> --trace-installers` names the function,
-position and use that selected each component. With `MALIGATOR_TRAP_LEFT_OUT=1`, native
+With `MALIGATOR_DRIVER_PACK` set to the target's manifest,
+`npm run driver -- build entry.ts -o app --trace installers.json --trace-installers`
+names the function, position and use that selected each component. With `MALIGATOR_TRAP_LEFT_OUT=1`, native
 builds make programs that abort where they use a global or an Intl service that the link
 left out. Run a test suite with it to check the selection.
 
@@ -375,8 +376,8 @@ Maligator keeps reusable inputs separate from project outputs:
 <project>/.cache/mal-build/definitions/                  entries of configs and contracts that compute their value
 ```
 
-The user cache follows the platform convention (`~/Library/Caches` on macOS,
-`$XDG_CACHE_HOME` or `~/.cache` on Linux, and LocalAppData on Windows);
+The user cache lives under `~/Library/Caches` on macOS and under
+`$XDG_CACHE_HOME` (default `~/.cache`) on Linux.
 `MALIGATOR_CACHE_DIR` replaces `<user-cache>/maligator` as a whole. Cache keys include
 relevant source content, producer protocol, normalized feature config, target, the
 identity of the tools that produce the artifact, build environment, and exact compile
@@ -389,8 +390,11 @@ recorded as metadata, not used as a blanket invalidation key.
 The compiler keeps a content-addressed record per module, function and object in
 `compiler-store`, which every command shares; `--no-cache` uses a temporary store
 instead. An edit compiles again only what its input records changed. A key covers the
-compiler's own sources, so another version never reads old records. `npm run driver -- build --store <dir> --persist full|keys|off --trace
-<file.json>` shows what a build reused.
+compiler's own sources, so another version never reads old records. With
+`MALIGATOR_DRIVER_PACK` set, run
+`npm run driver -- build entry.ts -o app --store .cache/store --persist full --trace trace.json`
+to see what the build reused. Use `--persist keys` to compute keys without writing
+records or `--persist off` to build without the store.
 
 ## Compiler helpers
 
@@ -409,9 +413,9 @@ that captured input. A runtime source change during preprocessing aborts the bui
 before publishing objects, so concurrent edits cannot pair a cache key with different
 compiler input. Feature changes recompile only translation units whose code changed. The
 native Rust archive is keyed by its sources, target, tools and build environment, not by
-the feature configuration, so every configuration shares it. Final products stay
-statically linked and self-contained. Test/program verdicts and benchmark measurements
-are always executed and are never cache entries.
+the feature configuration, so every configuration shares it. Final products include
+the linked runtime and can also link system libraries or shared C libraries declared
+by the application. Test verdicts and benchmark measurements always come from a run.
 
 A restore writes each cached output to a file of its own, and a link reads its own
 copies of the objects and archives it links, so neither a running program nor a linker

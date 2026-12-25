@@ -495,8 +495,8 @@ export interface MaligatorBuildConfig {
 		primordials?: "locked" | "mutable";
 		/** Control dynamic compilation in the application image. `false` makes eval and
 		 * function constructors throw at runtime. `true` links the runtime compiler on every
-		 * build target and requires `engine.regexp`: a macOS arm64 executable is about 37 MB,
-		 * and the first eval takes about 30 ms and raises peak memory by about 100 MB.
+		 * build target and requires `engine.regexp: true`: a macOS arm64 executable is about
+		 * 40 MB, and the first eval takes about 30 ms and raises peak memory by about 100 MB.
 		 * `"compile-check"` also rejects statically visible dynamic compilation calls during
 		 * the build.
 		 * @default false

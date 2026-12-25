@@ -297,9 +297,9 @@ live postgres.js suites. Scheduled and explicitly dispatched runs have their own
 queues so a push cannot replace them while they wait.
 
 Extended CI also runs on pushes to `main` and manual dispatch. Independent Linux jobs
-run the full-only unit tests, the installed CLI check and compiled WPT. The short checks
-run Rust runtime tests, the notice check, focused Test262 and WPT GC
-coverage, and the GC helper race check under ThreadSanitizer. The full Test262 corpus
+run the full-only unit tests, the installed CLI check, compiled WPT and the npm program
+corpus. The short checks run Rust runtime tests, the notice check, focused Test262 and
+WPT GC coverage, and the GC helper race check under ThreadSanitizer. The full Test262 corpus
 runs in its own workflow after CI; these jobs do not update either baseline.
 
 The **Primordial catalog** workflow runs on manual dispatch and on pushes to `main`
@@ -571,7 +571,7 @@ tagged with that feature runs but can't pass: the missing hook reads as `undefin
 which such tests often accept too. Skipped tests carry their reason in `skips`, and
 combined skips remain visible in the total inventory. The site's percentage is
 `PASSED / (PASSED + FAILED + SKIPPED)`; it does not remove skips from the denominator.
-An ordinary check exits nonzero for regressions from previously passing files;
+An ordinary check exits nonzero when a file regresses from a baseline pass;
 known baseline failures can therefore coexist with a successful gate.
 
 ### Test262 inventory and audit
@@ -979,20 +979,17 @@ call paths that call `read()` with another receiver. Each shape choice keeps its
 option half the time, and the async path, expressions and carried state three quarters
 of the time, so a case usually wraps its operation in a few kinds of code, and plain
 or near-plain cases, where a slow operation shows its full ratio, keep a share. About
-a third of cases keep a single operation for the same reason. Newer forms come from
-choices drawn after all others: half the time they replace the first operation's
-innermost read context, the innermost read context of each operation after it, the
-call path or the consumer, but only when that isn't plain, so the plain shares stay as
-they were. A read that draws a context can nest up to three more around it, each less
-likely than the last, unless its operation depends on its receiver or frame. A shape
+a third of cases keep a single operation for the same reason. Some cases replace the
+first operation's innermost read context, the call path or the consumer with another
+non-plain form. A read that draws a context can nest up to three more around it, each
+less likely than the last, unless its operation depends on its receiver or frame. A shape
 such as `read in try-finally inside class-method` names the layers from the operation
 outward. The work stays under the slowdown bars on its own, so a slowdown points at
 the operation or its shape. Reduction drops the operations, shape choices, nesting
 layers, helper calls and mixed representations a disagreement or slowdown doesn't
 need, and shrinks scaffolding and receiver sites to the smallest size that still shows
-it. Issue titles and signatures name every operation that remains. Plain
-single-operation findings keep the signatures of cases filed before shapes existed;
-any other shape adds its label to the signature and to the issue title.
+it. Issue titles and signatures name every operation that remains and include the label
+for a non-plain shape.
 
 Named bounds in the [generator](../scripts/fuzz/generator.ts) limit how big a program
 gets: operations per case, scaffolding statements per helper, receiver types per call
