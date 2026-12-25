@@ -90,6 +90,17 @@ check(
 	"fatal rejects mismatched surrogate",
 	throwsTypeError(() => fatalLe.decode(new Uint8Array([0x00, 0xd8, 0x61, 0x00]))),
 );
+let fatalError;
+try {
+	fatalLe.decode(new Uint8Array([0x00]));
+} catch (error) {
+	fatalError = error;
+}
+check(
+	"fatal error carries Node's code and message",
+	fatalError.code === "ERR_ENCODING_INVALID_ENCODED_DATA" &&
+		fatalError.message === "The encoded data was not valid for encoding utf-16le",
+);
 check(
 	"fatal decoder remains reusable",
 	fatalLe.decode(new Uint8Array([0x61, 0x00])) === "a",

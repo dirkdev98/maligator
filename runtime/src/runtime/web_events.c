@@ -12,7 +12,9 @@
 #include "heap.h"
 #include "heap_string.h"
 #include "heap_symbol.h"
+#include "microtask.h"
 #include "monotonic_clock.h"
+#include "node_module.h"
 #include "web_host_timer.h" // AbortSignal.timeout
 #include "intrinsics.h"
 #include "object.h"
@@ -48,6 +50,7 @@ enum { EVENT_TYPE, EVENT_TARGET, EVENT_TIMESTAMP, EVENT_FLAGS };
 enum {
     EVENT_BUBBLES = 1, EVENT_CANCELABLE = 2, EVENT_COMPOSED = 4, EVENT_CANCELED = 8,
     EVENT_STOPPED = 16, EVENT_IMMEDIATE = 32, EVENT_DISPATCHING = 64, EVENT_TRUSTED = 128,
+    EVENT_PASSIVE = 256,
 };
 
 static MalKey event_state_key(MalVm *vm) {
@@ -66,6 +69,12 @@ static i32 event_flags(MalArrayObject *state) {
 
 static void event_change_flags(MalArrayObject *state, i32 set, i32 clear) {
     mal_array_object_store(state, mal_key_index(EVENT_FLAGS), mal_value_from_i32((event_flags(state) & ~clear) | set));
+}
+
+/* Only a cancelable event outside a passive listener can be canceled. */
+static void event_cancel(MalArrayObject *state) {
+    if ((event_flags(state) & (EVENT_CANCELABLE | EVENT_PASSIVE)) == EVENT_CANCELABLE)
+        event_change_flags(state, EVENT_CANCELED, 0);
 }
 
 void mal_event_begin_delivery(MalVm *vm, MalValue event, MalValue target) {
@@ -346,93 +355,155 @@ static void event_target_trace(MalHeapHeader *cell) {
         t->native_ops->trace(t->native);
     }
     for (i32 i = 0; i < t->count; i++) {
-        mal_gc_mark_value(mal_value_from_string(t->listeners[i].type));
-        mal_gc_mark_value(t->listeners[i].callback);
+        MalEventListener *listener = &t->listeners[i];
+        mal_gc_mark_value(mal_value_from_string(listener->type));
+        mal_gc_mark_value(listener->callback);
+        mal_gc_mark_value(listener->signal);
+        // An aborted signal has no list of its listeners, so a target nobody touches again
+        // lets go of them here. They stay marked for a snapshot this trace belongs to, and
+        // the entry stays in place for a dispatch that holds its index.
+        if (!listener->removed && !mal_event_listener_active(listener)) {
+            listener->removed = true;
+            listener->callback = mal_value_new_undefined();
+            listener->signal = mal_value_new_undefined();
+        }
     }
     mal_gc_mark_values(t->dependents, t->dependent_count);
     mal_gc_mark_values(t->abort_algorithms, t->abort_algorithm_count);
     mal_gc_mark_value(t->abort_reason);
 }
 
-static void event_target_add(MalEventTargetObject *t, MalString *type, MalValue cb, bool once) {
-    for (i32 i = 0; i < t->count; i++) {
-        if (!t->listeners[i].removed && mal_string_equals(t->listeners[i].type, type)
-            && t->listeners[i].callback == cb) {
-            return; // duplicate (same type + callback): a no-op per spec
-        }
-    }
-    if (t->count == t->cap) {
-        t->cap = t->cap == 0 ? 4 : t->cap * 2;
-        t->listeners = realloc(t->listeners, sizeof(MalEventListener) * (usize) t->cap);
-    }
-    t->listeners[t->count].type = type;
-    t->listeners[t->count].callback = cb;
-    t->listeners[t->count].once = once;
-    t->listeners[t->count].removed = false;
-    t->count++;
-    mal_gc_card(&t->object.header, mal_value_from_string(type));
-    mal_gc_card(&t->object.header, cb);
+typedef struct EventListenerOptions {
+    MalValue signal;
+    bool once;
+    bool capture;
+    bool passive;
+} EventListenerOptions;
+
+/* Shade what `listener` holds before its entry is dropped or overwritten. */
+static void event_listener_barrier(const MalEventListener *listener) {
+    mal_gc_write_barrier(mal_value_from_string(listener->type));
+    mal_gc_write_barrier(listener->callback);
+    mal_gc_write_barrier(listener->signal);
 }
 
-static void event_target_remove_at(MalEventTargetObject *t, i32 index) {
-    if (t->dispatch_depth > 0) {
-        mal_gc_write_barrier(mal_value_from_string(t->listeners[index].type));
-        mal_gc_write_barrier(t->listeners[index].callback);
-        t->listeners[index].removed = true;
-        return;
-    }
-    for (i32 i = 0; i < t->count; i++) {
-        mal_gc_write_barrier(mal_value_from_string(t->listeners[i].type));
-        mal_gc_write_barrier(t->listeners[i].callback);
-    }
-    for (i32 i = index + 1; i < t->count; i++) {
-        t->listeners[i - 1] = t->listeners[i];
-    }
-    t->count--;
-}
-
+/* Drop the entries of ended listeners. A dispatch holds indices into the list, so it
+ * compacts only once the outermost one is done. */
 static void event_target_compact(MalEventTargetObject *t) {
+    if (t->dispatch_depth > 0) return;
     i32 write = 0;
     for (i32 i = 0; i < t->count; i++) {
-        if (t->listeners[i].removed) {
-            mal_gc_write_barrier(mal_value_from_string(t->listeners[i].type));
-            mal_gc_write_barrier(t->listeners[i].callback);
-        } else {
-            t->listeners[write++] = t->listeners[i];
-        }
+        event_listener_barrier(&t->listeners[i]);
+        if (mal_event_listener_active(&t->listeners[i])) t->listeners[write++] = t->listeners[i];
     }
     t->count = write;
 }
 
-static void event_target_remove(MalEventTargetObject *t, const MalString *type, MalValue cb) {
+/* The index of the active listener with this type, callback and capture, or -1. */
+static i32 event_target_find(
+    const MalEventTargetObject *t, const MalString *type, MalValue callback, bool capture) {
     for (i32 i = 0; i < t->count; i++) {
-        if (!t->listeners[i].removed && mal_string_equals(t->listeners[i].type, type)
-            && t->listeners[i].callback == cb) {
-            event_target_remove_at(t, i);
-            return;
+        const MalEventListener *listener = &t->listeners[i];
+        if (listener->callback == callback && listener->capture == capture
+            && mal_event_listener_active(listener) && mal_string_equals(listener->type, type)) {
+            return i;
         }
     }
+    return -1;
+}
+
+static void event_target_add(
+    MalEventTargetObject *t, MalString *type, MalValue cb, const EventListenerOptions *options) {
+    if (event_target_find(t, type, cb, options->capture) >= 0) return;
+    if (t->count == t->cap) event_target_compact(t);
+    if (t->count == t->cap) {
+        t->cap = t->cap == 0 ? 4 : t->cap * 2;
+        t->listeners = realloc(t->listeners, sizeof(MalEventListener) * (usize) t->cap);
+    }
+    t->listeners[t->count++] = (MalEventListener) {.type = type, .callback = cb,
+        .signal = options->signal, .once = options->once, .capture = options->capture,
+        .passive = options->passive};
+    mal_gc_card(&t->object.header, mal_value_from_string(type));
+    mal_gc_card(&t->object.header, cb);
+    mal_gc_card(&t->object.header, options->signal);
+}
+
+static void event_target_remove_at(MalEventTargetObject *t, i32 index) {
+    t->listeners[index].removed = true;
+    event_target_compact(t);
+}
+
+static void event_target_remove(
+    MalEventTargetObject *t, const MalString *type, MalValue cb, bool capture) {
+    i32 index = event_target_find(t, type, cb, capture);
+    if (index >= 0) event_target_remove_at(t, index);
 }
 
 static MalEventTargetObject *event_target_this(MalValue self) {
     return mal_value_is_event_target_object(self) ? mal_value_to_event_target_object(self) : nullptr;
 }
 
+static void event_throw_reason(MalVm *vm, void *data, MalValue reason, bool is_reject) {
+    (void) data;
+    (void) is_reject;
+    vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_THROW, .value = reason};
+}
+
+/* An error of a listener never reaches the dispatcher: a job of its own throws it, so the
+ * dispatch goes on first and the error ends as that of any other callback. Node takes a tick. */
+static void event_report(MalVm *vm, MalValue reason) {
+    if (vm->host_node) mal_vm_enqueue_next_tick_job(vm, event_throw_reason, nullptr, reason);
+    else mal_vm_enqueue_host_job(vm, event_throw_reason, nullptr, true, reason);
+}
+
+void mal_event_report_thrown(MalVm *vm) {
+    // The throw that unwinds a worker about to exit is no error; the caller unwinds as well.
+    if (vm->completion.kind != MAL_COMPLETION_THROW || mal_gc_terminating()) return;
+    MalValue reason = vm->completion.value;
+    vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = MAL_VALUE_UNDEFINED};
+    event_report(vm, reason);
+}
+
+static MalValue event_listener_rejected(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) self; (void) nt; (void) callee;
+    event_report(vm, argc > 0 ? args[0] : MAL_VALUE_UNDEFINED);
+    return mal_value_new_undefined();
+}
+
+/* Node handles the rejection of what a listener returns itself, so that it is an uncaught
+ * exception and never an unhandled rejection. */
+static void event_watch_result(MalVm *vm, MalValue result) {
+    MalValue roots[] = {result, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (mal_vm_get_static(vm, roots[0], (const byte *) "then", &roots[1]) && mal_value_is_callable(roots[1])) {
+        roots[3] = mal_value_from_native_function_object(mal_native_function_object_new_arity(&vm->heap,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+            mal_intrinsic_ascii(vm, (const byte *) ""), 1, event_listener_rejected));
+        mal_vm_call_value(vm, roots[1], roots[0], &roots[2], 2);
+    }
+    mal_gc_unroot(&root);
+}
+
 /* A listener that is an object has its handleEvent looked up at every dispatch and called
  * with the object as `this`. */
-static void event_listener_call(MalVm *vm, MalValue listener, MalValue target, const MalValue *event) {
-    if (mal_value_is_callable(listener)) {
-        mal_vm_call_value(vm, listener, target, event, 1);
-        return;
+void mal_event_listener_call(MalVm *vm, MalValue listener, MalValue target, const MalValue *event) {
+    MalValue handler = listener;
+    if (!mal_value_is_callable(listener)) {
+        target = listener;
+        (void) mal_vm_get_static(vm, listener, (const byte *) "handleEvent", &handler);
     }
-    MalValue handler;
-    if (mal_vm_get_static(vm, listener, (const byte *) "handleEvent", &handler) && mal_value_is_callable(handler)) {
-        mal_vm_call_value(vm, handler, listener, event, 1);
+    if (vm->completion.kind != MAL_COMPLETION_THROW && mal_value_is_callable(handler)) {
+        MalCompletion called = mal_vm_call_value(vm, handler, target, event, 1);
+        if (vm->host_node && called.kind != MAL_COMPLETION_THROW && mal_value_is_object(called.value))
+            event_watch_result(vm, called.value);
     }
+    mal_event_report_thrown(vm);
 }
 
 /* Dispatch `event` on `target` (both must be rooted by the caller). Fires matching
- * listeners in insertion order over a rooted snapshot; honors once +
+ * listeners in insertion order over a rooted snapshot; honors once, passive, signal and
  * stopImmediatePropagation. Returns !event.defaultPrevented. Single-target model:
  * no capture/bubble phases. */
 static bool mal_event_dispatch(MalVm *vm, MalValue target_val, MalValue event_val) {
@@ -443,7 +514,7 @@ static bool mal_event_dispatch(MalVm *vm, MalValue target_val, MalValue event_va
 
     i32 n = 0;
     for (i32 i = 0; i < t->count; i++) {
-        if (!t->listeners[i].removed && mal_string_equals(t->listeners[i].type, etype)) {
+        if (mal_event_listener_active(&t->listeners[i]) && mal_string_equals(t->listeners[i].type, etype)) {
             n++;
         }
     }
@@ -452,7 +523,7 @@ static bool mal_event_dispatch(MalVm *vm, MalValue target_val, MalValue event_va
         i32 *indices = malloc(sizeof(i32) * (usize) n);
         i32 j = 0;
         for (i32 i = 0; i < t->count; i++) {
-            if (!t->listeners[i].removed && mal_string_equals(t->listeners[i].type, etype)) {
+            if (mal_event_listener_active(&t->listeners[i]) && mal_string_equals(t->listeners[i].type, etype)) {
                 cbs[j] = t->listeners[i].callback;
                 indices[j] = i;
                 j++;
@@ -461,40 +532,33 @@ static bool mal_event_dispatch(MalVm *vm, MalValue target_val, MalValue event_va
         MalRootSpan rs;
         mal_gc_root(&rs, cbs, n); // the snapshot survives once-removal + callbacks
         t->dispatch_depth++;
-        for (j = 0; j < n && !(event_flags(state) & EVENT_IMMEDIATE); j++) {
+        for (j = 0; j < n && !(event_flags(state) & EVENT_IMMEDIATE) && vm->completion.kind != MAL_COMPLETION_THROW; j++) {
             i32 listener_index = indices[j];
-            if (t->listeners[listener_index].removed) {
+            if (!mal_event_listener_active(&t->listeners[listener_index])) {
                 continue;
             }
+            if (t->listeners[listener_index].passive) event_change_flags(state, EVENT_PASSIVE, 0);
             if (t->listeners[listener_index].once) {
                 // Remove before invoking so a nested dispatch cannot observe it.
                 event_target_remove_at(t, listener_index);
             }
-            event_listener_call(vm, cbs[j], target_val, &event_val);
-            if (vm->completion.kind == MAL_COMPLETION_THROW) {
-                // A listener's exception is reported, not propagated (spec).
-                vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL,
-                    .value = mal_value_new_undefined()};
-            }
+            mal_event_listener_call(vm, cbs[j], target_val, &event_val);
+            event_change_flags(state, 0, EVENT_PASSIVE);
         }
         t->dispatch_depth--;
-        if (t->dispatch_depth == 0) {
-            event_target_compact(t);
-        }
+        event_target_compact(t);
         mal_gc_unroot(&rs);
         free(cbs);
         free(indices);
     }
     if (t->is_abort_signal && mal_string_equals_ascii(etype, "abort")
-        && !(event_flags(state) & EVENT_IMMEDIATE)) {
+        && !(event_flags(state) & EVENT_IMMEDIATE) && vm->completion.kind != MAL_COMPLETION_THROW) {
         MalValue onabort;
         if (mal_vm_get_property(vm, target_val, mal_intrinsic_string_key(vm, "onabort"), &onabort)
             && mal_value_is_callable(onabort)) {
-            mal_vm_call_value(vm, onabort, target_val, &event_val, 1);
+            mal_event_listener_call(vm, onabort, target_val, &event_val);
         }
-        if (vm->completion.kind == MAL_COMPLETION_THROW) {
-            vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = MAL_VALUE_UNDEFINED};
-        }
+        mal_event_report_thrown(vm); // by a getter
     }
     mal_event_end_delivery(vm, event_val);
     return !(event_flags(state) & EVENT_CANCELED);
@@ -510,29 +574,109 @@ static MalValue event_target_constructor(
     return mal_value_from_event_target_object(mal_event_target_object_new(&vm->heap, proto));
 }
 
+/* Read the options of addEventListener in Node's order. False with a pending exception. The
+ * caller roots `out->signal`. */
+static bool event_listener_options(MalVm *vm, MalValue options, EventListenerOptions *out) {
+    if (mal_value_is_nil(options)) return true;
+    if (mal_value_is_boolean(options)) {
+        out->capture = mal_value_is_truthy(options);
+        return true;
+    }
+    if (!mal_value_is_object(options)) {
+        mal_node_throw_invalid_arg_type(vm, "options", "of type object", options);
+        return false;
+    }
+    struct { const char *name; bool *value; } flags[] = {
+        {"once", &out->once}, {"capture", &out->capture}, {"passive", &out->passive}};
+    for (usize i = 0; i < countof(flags); i++) {
+        *flags[i].value = ev_get_bool(vm, options, (const byte *) flags[i].name);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
+    }
+    if (!mal_vm_get_static(vm, options, (const byte *) "signal", &out->signal)) return false;
+    if (mal_value_is_undefined(out->signal) || mal_abort_signal_is_signal(out->signal)) return true;
+    // As in Node, an object with `aborted` is a signal, such as that of a polyfill.
+    if (mal_value_is_object(out->signal) && !mal_value_is_callable(out->signal)
+        && mal_vm_has_property(vm, out->signal, mal_intrinsic_static_string_key(vm, (const byte *) "aborted"))) {
+        return true;
+    }
+    if (vm->completion.kind != MAL_COMPLETION_THROW)
+        mal_node_throw_invalid_arg_type(vm, "options.signal", "an instance of AbortSignal", out->signal);
+    return false;
+}
+
+enum { FOREIGN_TARGET, FOREIGN_TYPE, FOREIGN_CALLBACK, FOREIGN_CAPTURE, FOREIGN_SLOTS };
+
+static MalValue event_foreign_signal_aborted(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
+    (void) vm; (void) self; (void) args; (void) argc; (void) nt;
+    MalNativeFunctionObject *fn = mal_value_to_native_function_object(callee);
+    event_target_remove(mal_value_to_event_target_object(mal_native_function_object_get_slot(fn, FOREIGN_TARGET)),
+        mal_value_to_string(mal_native_function_object_get_slot(fn, FOREIGN_TYPE)),
+        mal_native_function_object_get_slot(fn, FOREIGN_CALLBACK),
+        mal_value_is_truthy(mal_native_function_object_get_slot(fn, FOREIGN_CAPTURE)));
+    return mal_value_new_undefined();
+}
+
+/* A signal of another implementation tells about its abort through its own addEventListener.
+ * False with a pending exception. */
+static bool event_follow_foreign_signal(MalVm *vm, MalValue signal, const MalValue slots[FOREIGN_SLOTS]) {
+    MalValue roots[] = {signal, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (mal_vm_get_static(vm, roots[0], (const byte *) "addEventListener", &roots[1])) {
+        roots[2] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "abort"));
+        roots[3] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots(&vm->heap,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+            mal_intrinsic_ascii(vm, (const byte *) ""), event_foreign_signal_aborted, slots, FOREIGN_SLOTS));
+        roots[4] = mal_value_from_object(mal_intrinsic_new_object(vm));
+        ev_set(vm, mal_value_to_object(roots[4]), (const byte *) "once", mal_value_new_boolean(true));
+        mal_vm_call_value(vm, roots[1], roots[0], &roots[2], 3);
+    }
+    mal_gc_unroot(&root);
+    return vm->completion.kind != MAL_COMPLETION_THROW;
+}
+
+/* addEventListener after its receiver and argument count hold. `type` and `options->signal`
+ * are slots the caller roots. */
+static void event_target_listen(MalVm *vm, MalValue self, MalValue callback, MalValue type_arg,
+    MalValue options_arg, MalValue *type, EventListenerOptions *options) {
+    if (!event_listener_options(vm, options_arg, options)) return;
+    bool foreign = !mal_value_is_undefined(options->signal) && !mal_abort_signal_is_signal(options->signal);
+    if (foreign) {
+        bool aborted = ev_get_bool(vm, options->signal, (const byte *) "aborted");
+        if (aborted || vm->completion.kind == MAL_COMPLETION_THROW) return;
+    } else if (mal_abort_signal_is_aborted(options->signal)) {
+        return;
+    }
+    if (mal_value_is_nil(callback)) return;
+    if (!mal_value_is_object(callback)) {
+        mal_node_throw_invalid_arg_type(vm, "listener", "an instance of EventListener", callback);
+        return;
+    }
+    MalString *text;
+    if (!mal_vm_to_string(vm, type_arg, &text)) return;
+    *type = mal_value_from_string(text);
+    if (foreign) {
+        MalValue slots[] = {self, *type, callback, mal_value_new_boolean(options->capture)};
+        if (!event_follow_foreign_signal(vm, options->signal, slots)) return;
+        options->signal = mal_value_new_undefined();
+    }
+    event_target_add(mal_value_to_event_target_object(self), text, callback, options);
+}
+
 static MalValue event_target_add_listener(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) nt;
     (void) callee;
-    MalEventTargetObject *t = event_target_this(self);
-    if (t == nullptr || argc < 2 || mal_value_is_null(args[1]) || mal_value_is_undefined(args[1])) {
-        return mal_value_new_undefined();
-    }
-    if (!mal_value_is_object(args[1])) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            "The \"listener\" argument must be an instance of EventListener");
-        return mal_value_new_undefined();
-    }
-    MalString *type;
-    if (!mal_vm_to_string(vm, args[0], &type)) {
-        return mal_value_new_undefined();
-    }
-    MalValue type_val = mal_value_from_string(type);
-    MalRootSpan rs;
-    mal_gc_root(&rs, &type_val, 1); // survives the options.once read (may run a getter)
-    bool once = argc >= 3 && mal_value_is_object(args[2]) && ev_get_bool(vm, args[2], (const byte *) "once");
-    event_target_add(t, mal_value_to_string(type_val), args[1], once);
-    mal_gc_unroot(&rs);
+    if (event_target_this(self) == nullptr || argc < 2) return mal_value_new_undefined();
+    MalValue type = mal_value_new_undefined();
+    EventListenerOptions options = {.signal = mal_value_new_undefined()};
+    MalRootSpan type_root, signal_root;
+    mal_gc_root(&type_root, &type, 1);
+    mal_gc_root(&signal_root, &options.signal, 1);
+    event_target_listen(vm, self, args[1], args[0], argc >= 3 ? args[2] : MAL_VALUE_UNDEFINED, &type, &options);
+    mal_gc_unroot(&signal_root);
+    mal_gc_unroot(&type_root);
     return mal_value_new_undefined();
 }
 
@@ -548,7 +692,17 @@ static MalValue event_target_remove_listener(
     if (!mal_vm_to_string(vm, args[0], &type)) {
         return mal_value_new_undefined();
     }
-    event_target_remove(t, type, args[1]);
+    MalValue capture = argc >= 3 ? args[2] : MAL_VALUE_UNDEFINED;
+    MalValue type_val = mal_value_from_string(type);
+    MalRootSpan root;
+    mal_gc_root(&root, &type_val, 1); // survives a getter of options.capture
+    if (!mal_value_is_object(capture)
+        || mal_vm_get_static(vm, capture, (const byte *) "capture", &capture)) {
+        // Node takes only `true` itself here, though addEventListener converts the option.
+        bool wanted = vm->host_node ? capture == mal_value_new_boolean(true) : mal_value_is_truthy(capture);
+        event_target_remove(t, mal_value_to_string(type_val), args[1], wanted);
+    }
+    mal_gc_unroot(&root);
     return mal_value_new_undefined();
 }
 
@@ -641,7 +795,7 @@ static MalValue event_set_field(MalVm *vm, MalValue self, const MalValue *args, 
         i32 field = mal_value_to_i32(mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0));
         bool value = argc > 0 && mal_value_is_truthy(args[0]);
         if (field == FIELD_STOPPED && value) event_change_flags(state, EVENT_STOPPED, 0);
-        if (field == FIELD_RETURN && !value && (event_flags(state) & EVENT_CANCELABLE)) event_change_flags(state, EVENT_CANCELED, 0);
+        if (field == FIELD_RETURN && !value) event_cancel(state);
     }
     return mal_value_new_undefined();
 }
@@ -728,7 +882,7 @@ static MalValue event_prevent_default(
     (void) nt;
     (void) callee;
     MalArrayObject *state = event_state(vm, self);
-    if (state != nullptr && (event_flags(state) & EVENT_CANCELABLE)) event_change_flags(state, EVENT_CANCELED, 0);
+    if (state != nullptr) event_cancel(state);
     return mal_value_new_undefined();
 }
 

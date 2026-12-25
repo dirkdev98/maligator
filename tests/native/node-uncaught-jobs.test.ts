@@ -63,15 +63,27 @@ describe.each(["compiled", "interpreted"] as const)("%s queued callbacks", (back
 			expect(result.stderr).toBe("");
 		});
 
-		it.each(["nextTick", "microtask", "abort"])(
-			"continues after a handled %s callback throw",
-			(mode) => {
-				const result = run(mode);
-				expect(result.status, result.stderr).toBe(0);
-				expect(result.stdout).toBe(`uncaughtException ${mode}\ncontinued\n`);
-				expect(result.stderr).toBe("");
-			},
-		);
+		it.each([
+			"nextTick",
+			"microtask",
+			"abort",
+			"listener",
+			"listener object",
+			"async listener",
+			"onabort",
+		])("continues after a handled %s callback throw", (mode) => {
+			const result = run(mode);
+			expect(result.status, result.stderr).toBe(0);
+			expect(result.stdout).toBe(`uncaughtException ${mode}\ncontinued\n`);
+			expect(result.stderr).toBe("");
+		});
+
+		it("calls the other listeners before a listener's throw ends the program", () => {
+			const result = run("listener-fatal");
+			expect(result.status, result.stderr).toBe(1);
+			expect(result.stdout).toBe("next listener\ndispatched true\n");
+			expect(result.stderr).toContain("Uncaught Error: listener-fatal");
+		});
 
 		it("reports a fatal script throw before running its queued callback", () => {
 			const result = run("top-level");

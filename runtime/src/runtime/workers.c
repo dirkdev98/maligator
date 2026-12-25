@@ -1845,9 +1845,11 @@ static u32 listeners_count(const Listeners *listeners, const char *name) {
 }
 
 // Emit to a snapshot of matching listeners so listener edits during emit do not
-// skip or repeat entries. Returns false if a listener threw.
+// skip or repeat entries. Returns false if a listener threw, which stops the ones after it.
+// A port is an EventTarget in Node, also for listeners added with `on`: with
+// `report_errors` each error is reported and the next listener still runs.
 static bool listeners_emit(MalVm *vm, Listeners *listeners, MalValue receiver, const char *name,
-    const MalValue *args, i32 argc) {
+    const MalValue *args, i32 argc, bool report_errors) {
     u32 count = listeners_count(listeners, name);
     if (count == 0) return true;
     MalValue inline_callbacks[4];
@@ -1875,6 +1877,7 @@ static bool listeners_emit(MalVm *vm, Listeners *listeners, MalValue receiver, c
     bool ok = true;
     for (u32 i = 0; i < n && ok; i++) {
         mal_vm_call_value(vm, callbacks[i], receiver, args, argc);
+        if (report_errors) mal_event_report_thrown(vm);
         ok = !thrown(vm);
     }
     mal_gc_unroot(&root);
@@ -1883,49 +1886,33 @@ static bool listeners_emit(MalVm *vm, Listeners *listeners, MalValue receiver, c
 }
 
 // EventTarget listeners registered through addEventListener on the wrapper.
-static bool event_target_emit(MalVm *vm, MalValue target, const char *name, MalValue event) {
-    if (!mal_value_is_object(target)) return true;
+static void event_target_emit(MalVm *vm, MalValue target, const char *name, MalValue event) {
+    if (!mal_value_is_object(target)) return;
     MalObject *object = mal_value_to_object(target);
-    if (object->header.type != MAL_HEAP_EVENT_TARGET_OBJECT) return true;
+    if (object->header.type != MAL_HEAP_EVENT_TARGET_OBJECT) return;
     MalEventTargetObject *et = (MalEventTargetObject *) object;
     i32 count = et->count;
-    if (count == 0) return true;
+    if (count == 0) return;
     // Slots 0 and 1 keep target and event alive: a handleEvent getter runs JS between calls.
     MalValue inline_callbacks[2 + 4];
     usize slots = (usize) count + 2;
     MalValue *callbacks = slots <= countof(inline_callbacks) ? inline_callbacks : malloc(slots * sizeof(MalValue));
-    if (callbacks == nullptr) return true;
+    if (callbacks == nullptr) return;
     callbacks[0] = target;
     callbacks[1] = event;
     i32 n = 2;
     for (i32 i = 0; i < count; i++) {
         MalEventListener *listener = &et->listeners[i];
-        if (listener->removed || !mal_string_equals_ascii(listener->type, name)) continue;
+        if (!mal_event_listener_active(listener) || !mal_string_equals_ascii(listener->type, name)) continue;
         callbacks[n++] = listener->callback;
         if (listener->once) listener->removed = true;
     }
     MalRootSpan root;
     mal_gc_root(&root, callbacks, n);
-    bool ok = true;
-    for (i32 i = 2; i < n && ok; i++) {
-        MalValue callback = callbacks[i];
-        MalValue receiver = callbacks[0];
-        if (!mal_value_is_callable(callback)) {
-            MalValue handle;
-            if (!get_named(vm, callback, "handleEvent", &handle)) {
-                ok = false;
-                break;
-            }
-            receiver = callback;
-            callback = handle;
-            if (!mal_value_is_callable(callback)) continue;
-        }
-        mal_vm_call_value(vm, callback, receiver, &callbacks[1], 1);
-        ok = !thrown(vm);
-    }
+    for (i32 i = 2; i < n && !thrown(vm); i++)
+        mal_event_listener_call(vm, callbacks[i], callbacks[0], &callbacks[1]);
     mal_gc_unroot(&root);
     if (callbacks != inline_callbacks) free(callbacks);
-    return ok;
 }
 
 static bool event_target_has_listener(MalValue target, const char *name) {
@@ -1933,7 +1920,7 @@ static bool event_target_has_listener(MalValue target, const char *name) {
     MalEventTargetObject *et = mal_value_to_event_target_object(target);
     for (i32 i = 0; i < et->count; i++) {
         MalEventListener *listener = &et->listeners[i];
-        if (!listener->removed && mal_string_equals_ascii(listener->type, name)) return true;
+        if (mal_event_listener_active(listener) && mal_string_equals_ascii(listener->type, name)) return true;
     }
     return false;
 }
@@ -2005,45 +1992,32 @@ static MalValue error_event_new(MalVm *vm, MalValue error, MalValue target) {
     return result;
 }
 
-static bool port_dispatch(MalVm *vm, PortRecord *port, const char *name, MalValue data, MalValue ports) {
+static MalValue port_handler(MalValue wrapper, const char *name) {
+    PortRecord *port = receiver_record(wrapper);
+    if (port == nullptr) return MAL_VALUE_UNDEFINED;
+    if (strcmp(name, "message") == 0) return port->onmessage;
+    return strcmp(name, "messageerror") == 0 ? port->onmessageerror : MAL_VALUE_UNDEFINED;
+}
+
+static void port_dispatch(MalVm *vm, PortRecord *port, const char *name, MalValue data, MalValue ports) {
     MalValue roots[] = {port->wrapper, data, port->forward, mal_value_new_undefined(), ports};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    bool ok = true;
     bool is_close = strcmp(name, "close") == 0;
     if (!mal_value_is_undefined(roots[2])) {
         WorkerRecord *worker = worker_record(roots[2]);
-        if (worker != nullptr && !is_close) {
-            ok = listeners_emit(vm, &worker->emitter->listeners, roots[2], name, &roots[1], 1);
-        }
-        mal_gc_unroot(&root);
-        return ok;
-    }
-    ok = listeners_emit(vm, &port->listeners, roots[0], name, &roots[1], is_close ? 0 : 1);
-    if (ok) {
-        PortRecord *live = receiver_record(roots[0]);
-        MalValue handler = live == nullptr ? mal_value_new_undefined()
-            : strcmp(name, "message") == 0 ? live->onmessage
-            : strcmp(name, "messageerror") == 0 ? live->onmessageerror
-            : mal_value_new_undefined();
-        if (event_target_has_listener(roots[0], name) || mal_value_is_callable(handler)) {
-            roots[3] = message_event_new(vm, name, roots[1], roots[0], roots[4]);
-            ok = event_target_emit(vm, roots[0], name, roots[3]);
-            // EventTarget listeners may replace the handler before its turn.
-            live = receiver_record(roots[0]);
-            handler = live == nullptr ? mal_value_new_undefined()
-                : strcmp(name, "message") == 0 ? live->onmessage
-                : strcmp(name, "messageerror") == 0 ? live->onmessageerror
-                : mal_value_new_undefined();
-            if (ok && mal_value_is_callable(handler)) {
-                mal_vm_call_value(vm, handler, roots[0], &roots[3], 1);
-                ok = !thrown(vm);
-            }
-            mal_event_end_delivery(vm, roots[3]);
-        }
+        if (worker != nullptr && !is_close)
+            listeners_emit(vm, &worker->emitter->listeners, roots[2], name, &roots[1], 1, false);
+    } else if (listeners_emit(vm, &port->listeners, roots[0], name, &roots[1], is_close ? 0 : 1, true)
+        && (event_target_has_listener(roots[0], name) || mal_value_is_callable(port_handler(roots[0], name)))) {
+        roots[3] = message_event_new(vm, name, roots[1], roots[0], roots[4]);
+        event_target_emit(vm, roots[0], name, roots[3]);
+        // Read after the listeners, which may replace the handler before its turn.
+        MalValue handler = port_handler(roots[0], name);
+        if (!thrown(vm) && mal_value_is_callable(handler)) mal_event_listener_call(vm, handler, roots[0], &roots[3]);
+        mal_event_end_delivery(vm, roots[3]);
     }
     mal_gc_unroot(&root);
-    return ok;
 }
 
 static void port_record_release(PortRecord *port) {
@@ -2640,7 +2614,7 @@ static MalValue emitter_emit(MalVm *vm, MalValue receiver, const MalValue *args,
     char *name = value_to_cstring(args[0]);
     if (name == nullptr) return mal_value_new_boolean(false);
     bool any = listeners_count(listeners, name) > 0;
-    listeners_emit(vm, listeners, receiver, name, args + 1, argc - 1);
+    listeners_emit(vm, listeners, receiver, name, args + 1, argc - 1, false);
     free(name);
     return mal_value_new_boolean(any);
 }
@@ -3638,17 +3612,17 @@ static bool worker_finish(MalVm *vm, WorkerRecord *worker) {
             if (listeners_count(&worker->emitter->listeners, "error") == 0) {
                 vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_THROW, .value = roots[1]};
             } else {
-                listeners_emit(vm, &worker->emitter->listeners, roots[0], "error", &roots[1], 1);
+                listeners_emit(vm, &worker->emitter->listeners, roots[0], "error", &roots[1], 1, false);
             }
             ok = mal_host_recover_uncaught(vm);
         }
-        if (ok) ok = listeners_emit(vm, &worker->emitter->listeners, roots[0], "exit", &roots[2], 1);
+        if (ok) ok = listeners_emit(vm, &worker->emitter->listeners, roots[0], "exit", &roots[2], 1, false);
     } else {
         if (thread->reason == REASON_ERROR) {
             MalValue event = error_event_new(vm, roots[1], roots[0]);
             MalRootSpan root;
             mal_gc_root(&root, &event, 1);
-            ok = event_target_emit(vm, roots[0], "error", event);
+            event_target_emit(vm, roots[0], "error", event);
             mal_event_end_delivery(vm, event);
             mal_gc_unroot(&root);
         }
@@ -3904,7 +3878,7 @@ static bool workers_drain(MalVm *vm) {
         bool ok = true;
         if (worker != nullptr && online && !worker->online) {
             worker->online = true;
-            if (worker->node) ok = listeners_emit(vm, &worker->emitter->listeners, worker->wrapper, "online", nullptr, 0);
+            if (worker->node) ok = listeners_emit(vm, &worker->emitter->listeners, worker->wrapper, "online", nullptr, 0, false);
         }
         if (worker != nullptr && ready && !worker->ready_settled) {
             worker->ready_settled = true;

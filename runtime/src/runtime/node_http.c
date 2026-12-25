@@ -19,6 +19,7 @@
 #include "mal_url.h"
 #include "async_context.h"
 #include "array_object.h"
+#include "builtin_string.h"
 #include "array_buffer_object.h"
 #include "function_object.h"
 #include "gc.h"
@@ -10508,6 +10509,125 @@ static MalValue http_incoming_set_connection(
     return mal_value_new_undefined();
 }
 
+/* Fields the parser gives each message it makes. One made with `new` reads them through these
+ * accessors, which define the field on it at the first read, so parsing pays nothing for them. */
+typedef struct {
+    const char *name;
+    const char *getter;
+    const char *setter;
+    const char *raw; // the raw list a *Distinct field groups by name
+    bool list;
+} HttpIncomingField;
+
+static const HttpIncomingField http_incoming_lazy_fields[] = {
+    {"headers", "get headers", "set headers", nullptr, false},
+    {"headersDistinct", "get headersDistinct", "set headersDistinct", "rawHeaders", false},
+    {"rawHeaders", "get rawHeaders", "set rawHeaders", nullptr, true},
+    {"rawTrailers", "get rawTrailers", "set rawTrailers", nullptr, true},
+    {"trailers", "get trailers", "set trailers", nullptr, false},
+    {"trailersDistinct", "get trailersDistinct", "set trailersDistinct", "rawTrailers", false},
+};
+
+static const HttpIncomingField *http_incoming_lazy_field(MalValue callee) {
+    return &http_incoming_lazy_fields[mal_value_to_i32(
+        mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0))];
+}
+
+/* As in Node, only a raw list is an enumerable property of the message itself. */
+static void http_incoming_define_lazy(MalVm *vm, MalValue receiver, const HttpIncomingField *field, MalValue value) {
+    // A read of the prototype itself must not replace the accessor for every message.
+    if (!mal_value_is_object(receiver)
+        || receiver == vm->intrinsics[MAL_INTRINSIC_NODE_HTTP_INCOMING_MESSAGE_PROTOTYPE]) return;
+    MalPropertyDesc desc = mal_intrinsic_data_desc(value, field->list ? HTTP_VISIBLE
+        : MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+    mal_object_define_own(mal_value_to_object(receiver),
+        mal_intrinsic_static_string_key(vm, (const byte *) field->name), &desc);
+}
+
+/* Group the name and value pairs of `raw` by lowercase name. False with a pending exception. */
+static bool http_incoming_distinct(MalVm *vm, MalValue raw, MalValue groups) {
+    MalValue roots[] = {raw, groups, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    bool ok = true;
+    u32 length = mal_value_is_array_object(raw) ? (u32) mal_array_object_length(mal_value_to_array_object(raw)) : 0;
+    for (u32 i = 0; ok && i + 1 < length; i += 2) {
+        MalString *name;
+        MalKey key;
+        ok = mal_vm_get_property(vm, roots[0], mal_key_index(i), &roots[2])
+            && mal_vm_get_property(vm, roots[0], mal_key_index(i + 1), &roots[3])
+            && mal_vm_to_string(vm, roots[2], &name);
+        if (!ok) break;
+        roots[2] = mal_value_from_string(name);
+        roots[2] = mal_builtin_string_case_known(vm, name, false, MAL_UNICODE_LOCALE_ROOT);
+        ok = vm->completion.kind != MAL_COMPLETION_THROW && mal_vm_to_property_query(vm, roots[2], &key);
+        if (!ok) break;
+        MalPropertyLookup group = mal_object_get_own(mal_value_to_object(roots[1]), key);
+        roots[4] = group.present ? group.desc.value
+            : mal_value_from_array_object(mal_intrinsic_new_dense_array(vm, 0));
+        MalArrayObject *values = mal_value_to_array_object(roots[4]);
+        mal_array_object_store(values, mal_key_index((u32) mal_array_object_length(values)), roots[3]);
+        if (!group.present) mal_object_set(mal_value_to_object(roots[1]), key, roots[4]);
+    }
+    mal_gc_unroot(&root);
+    return ok;
+}
+
+static MalValue http_incoming_get_lazy(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) args; (void) argc; (void) new_target;
+    const HttpIncomingField *field = http_incoming_lazy_field(callee);
+    MalValue roots[] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    roots[0] = field->list ? mal_value_from_array_object(mal_intrinsic_new_dense_array(vm, 0))
+        : field->raw != nullptr ? mal_value_from_object(mal_object_new(&vm->heap, nullptr))
+        : mal_value_from_object(mal_intrinsic_new_object(vm));
+    if (field->raw == nullptr
+        || (mal_vm_get_property(vm, receiver, mal_intrinsic_static_string_key(vm, (const byte *) field->raw), &roots[1])
+            && http_incoming_distinct(vm, roots[1], roots[0]))) {
+        http_incoming_define_lazy(vm, receiver, field, roots[0]);
+    }
+    mal_gc_unroot(&root);
+    return roots[0];
+}
+
+static MalValue http_incoming_set_lazy(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) new_target;
+    http_incoming_define_lazy(vm, receiver, http_incoming_lazy_field(callee), argc > 0 ? args[0] : MAL_VALUE_UNDEFINED);
+    return mal_value_new_undefined();
+}
+
+static void http_incoming_install_fields(MalVm *vm, MalObject *prototype) {
+    MalObject *function_prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
+    MalValue accessors[] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, accessors, countof(accessors));
+    for (usize i = 0; i < countof(http_incoming_lazy_fields); i++) {
+        const HttpIncomingField *field = &http_incoming_lazy_fields[i];
+        MalValue index = mal_value_from_i32((i32) i);
+        accessors[0] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
+            &vm->heap, function_prototype, mal_intrinsic_static_ascii(vm, (const byte *) field->getter), 0,
+            http_incoming_get_lazy, &index, 1));
+        accessors[1] = mal_value_from_native_function_object(mal_native_function_object_new_with_slots_arity(
+            &vm->heap, function_prototype, mal_intrinsic_static_ascii(vm, (const byte *) field->setter), 1,
+            http_incoming_set_lazy, &index, 1));
+        MalPropertyDesc desc = mal_intrinsic_accessor_desc(accessors[0], accessors[1], MAL_PROPERTY_NONE);
+        mal_object_define_own(prototype, mal_intrinsic_static_string_key(vm, (const byte *) field->name), &desc);
+    }
+    mal_gc_unroot(&root);
+    // Plain defaults, which the parser's own fields and an assignment shadow.
+    static const char *const nulls[] = {
+        "httpVersion", "httpVersionMajor", "httpVersionMinor", "method", "statusCode", "statusMessage", "upgrade"};
+    for (usize i = 0; i < countof(nulls); i++)
+        mal_intrinsic_define_data(vm, prototype, (const byte *) nulls[i], mal_value_new_null(), HTTP_VISIBLE);
+    mal_intrinsic_define_data(vm, prototype, (const byte *) "aborted", mal_value_new_boolean(false), HTTP_VISIBLE);
+    mal_intrinsic_define_data(vm, prototype, (const byte *) "complete", mal_value_new_boolean(false), HTTP_VISIBLE);
+    mal_intrinsic_define_data(vm, prototype, (const byte *) "url",
+        mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "")), HTTP_VISIBLE);
+}
+
 static MalValue http_client_request_constructor(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
@@ -13163,6 +13283,7 @@ static void http_install(
         mal_intrinsic_static_string_key(vm, (const byte *) "connection"),
         (const byte *) "get connection", 0, http_incoming_get_connection,
         (const byte *) "set connection", 1, http_incoming_set_connection, 0);
+    http_incoming_install_fields(vm, mal_value_to_object(roots[HTTP_INCOMING_PROTOTYPE]));
     static const struct {
         const char *name;
         i32 length;

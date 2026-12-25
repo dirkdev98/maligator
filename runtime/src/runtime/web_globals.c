@@ -34,6 +34,7 @@
 #include "microtask.h"
 #include "monotonic_clock.h"
 #include "node_byte_array.h"
+#include "node_module.h"
 #include "object.h"
 #include "object_ops.h"
 #include "property_iter.h"
@@ -307,6 +308,35 @@ static usize mal_web_utf16_stream_prefix(
     return len - pending;
 }
 
+/* A null result is a failed allocation, which the throwers of a coded error report. */
+static MalString *mal_web_encoding_message(MalVm *vm, const char *before, MalString *encoding, const char *after) {
+    MalValue rooted = mal_value_from_string(encoding);
+    MalRootSpan root;
+    mal_gc_root(&root, &rooted, 1);
+    MalTextBuffer text = {.heap = &vm->heap};
+    MalString *message = nullptr;
+    if (mal_text_buffer_append_ascii(&text, (const byte *) before) == MAL_TEXT_BUFFER_OK
+        && mal_text_buffer_append_string(&text, encoding) == MAL_TEXT_BUFFER_OK
+        && mal_text_buffer_append_ascii(&text, (const byte *) after) == MAL_TEXT_BUFFER_OK) {
+        message = mal_text_buffer_finish(&vm->heap, &text);
+    } else {
+        mal_text_buffer_dispose(&text);
+    }
+    mal_gc_unroot(&root);
+    return message;
+}
+
+/* Node decodes a single-byte encoding in script and the others natively, so only the error of
+ * the first is one of its own error classes. */
+static void mal_web_throw_invalid_encoded_data(MalVm *vm, MalTextDecoderState state) {
+    MalString *message = mal_web_encoding_message(vm, "The encoded data was not valid for encoding ",
+        mal_value_to_string(mal_text_decoder_state_encoding(vm, state)), "");
+    bool single_byte = (state & MAL_TEXT_DECODER_ENCODING_MASK) >> MAL_TEXT_DECODER_ENCODING_SHIFT
+        == MAL_TEXT_ENCODING_SINGLE_BYTE;
+    (single_byte ? mal_node_throw_code_string : mal_node_throw_plain_code_string)(
+        vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_ENCODING_INVALID_ENCODED_DATA");
+}
+
 bool mal_text_decoder_state_init(
     MalVm *vm, MalValue label, MalValue options, MalTextDecoderState *out) {
     u32 state = (u32) MAL_TEXT_ENCODING_UTF8 << MAL_TEXT_DECODER_ENCODING_SHIFT;
@@ -316,8 +346,9 @@ bool mal_text_decoder_state_init(
             return false;
         }
         if (!mal_web_text_encoding(label_string, &state)) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
-                "TextDecoder: unsupported encoding label");
+            mal_node_throw_code_string(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
+                mal_web_encoding_message(vm, "The \"", label_string, "\" encoding is not supported"),
+                "ERR_ENCODING_NOT_SUPPORTED");
             return false;
         }
     }
@@ -443,8 +474,7 @@ MalValue mal_text_decoder_state_decode(
             vm, (u8) (flags >> MAL_TEXT_DECODER_SINGLE_BYTE_SHIFT), &span, &had_error);
         if (string == nullptr) return mal_value_new_undefined();
         if (had_error && (flags & MAL_TEXT_DECODER_FATAL) != 0) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                "TextDecoder.decode: input is not valid for the selected encoding");
+            mal_web_throw_invalid_encoded_data(vm, flags);
             return mal_value_new_undefined();
         }
         return mal_value_from_string(string);
@@ -533,8 +563,7 @@ MalValue mal_text_decoder_state_decode(
         }
         *decoder = state;
         if ((flags & MAL_TEXT_DECODER_FATAL) != 0 && had_error) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                "TextDecoder.decode: input is not valid for the selected encoding");
+            mal_web_throw_invalid_encoded_data(vm, flags);
             return mal_value_new_undefined();
         }
         return mal_value_from_string(string);
@@ -560,8 +589,7 @@ MalValue mal_text_decoder_state_decode(
     *decoder = state;
     if ((flags & MAL_TEXT_DECODER_FATAL) != 0 && had_error) {
         free(units);
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-            "TextDecoder.decode: input is not valid for the selected encoding");
+        mal_web_throw_invalid_encoded_data(vm, flags);
         return mal_value_new_undefined();
     }
     MalValue s =

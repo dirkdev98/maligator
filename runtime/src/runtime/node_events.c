@@ -2322,7 +2322,7 @@ static MalValue ee_static_get_event_listeners(
         u32 length = 0;
         for (i32 i = 0; i < events->count; i++) {
             MalEventListener *listener = &events->listeners[i];
-            if (listener->removed || !mal_value_is_string(roots[1])
+            if (!mal_event_listener_active(listener) || !mal_value_is_string(roots[1])
                 || !mal_string_equals(listener->type, mal_value_to_string(roots[1]))) {
                 continue;
             }

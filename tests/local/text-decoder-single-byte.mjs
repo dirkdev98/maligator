@@ -59,7 +59,7 @@ const cases = {
 			try {
 				console.log(label, new TextDecoder(label).encoding);
 			} catch (error) {
-				console.log(label, error.name);
+				console.log(label, error.name, error.code, error.message);
 			}
 		}
 	},
@@ -69,7 +69,7 @@ const cases = {
 			try {
 				console.log(decoder.decode(new Uint8Array([byte])));
 			} catch (error) {
-				console.log(byte, error.name);
+				console.log(byte, error.name, error.code, error.message);
 			}
 		}
 	},

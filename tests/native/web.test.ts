@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -106,4 +106,17 @@ describe.each(FIXTURES)("$name", ({ name, fixture, interpreted }) => {
 		]);
 		expect(raw.includes(sentinel)).toBe(true);
 	});
+});
+
+it("ends a web program on a listener's throw after the other listeners ran", () => {
+	const binary = buildNativeBinary({
+		fixture: "tests/local/event-listener-throw.js",
+		name: "webtest-event-listener-throw",
+		mainFile: HOST_MAIN,
+		outDir,
+	});
+	const result = spawnSync(binary, { encoding: "utf8", timeout: 20_000 });
+	expect(result.status, result.stderr).toBe(1);
+	expect(result.stdout).toBe("next listener\ndispatched true\n");
+	expect(result.stderr).toContain("Uncaught Error: from the listener");
 });

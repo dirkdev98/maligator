@@ -8,19 +8,24 @@
 /*
  * DOM EventTarget + AbortSignal (runtime layer). One heap type backs both:
  * EventTarget instances and AbortSignal instances (AbortSignal.prototype inherits
- * EventTarget.prototype). The native (type, callback, once) listener list lives in
- * the struct, together with AbortSignal's native aborted/reason state. A GC tracer
- * marks the listener types, callbacks, and abort reason; a finalizer frees the
- * array.
+ * EventTarget.prototype). The native listener list lives in the struct, together with
+ * AbortSignal's native aborted/reason state. A GC tracer marks the listener types,
+ * callbacks, signals, and abort reason; a finalizer frees the array.
  *
  * Event and AbortController are plain ordinary objects (no native state), so they
  * need no heap type here.
  */
 
+/* `signal` is the AbortSignal the listener was added with, or undefined. The listener refers to
+ * the signal and never the other way around, so a long-lived signal keeps no target alive.
+ * mal_event_listener_active tells whether that signal, or a removal, ended the listener. */
 typedef struct MalEventListener {
     MalString *type;
     MalValue callback;
+    MalValue signal;
     bool once;
+    bool capture;
+    bool passive;
     bool removed;
 } MalEventListener;
 
@@ -61,6 +66,12 @@ MalEventTargetObject *mal_event_target_object_new(MalHeap *heap, MalObject *prot
 bool mal_abort_signal_is_signal(MalValue signal);
 bool mal_abort_signal_is_aborted(MalValue signal);
 MalValue mal_abort_signal_reason(MalValue signal);
+
+/* False for an entry of the listener list that no event may reach any more. */
+static inline bool mal_event_listener_active(const MalEventListener *listener) {
+    return !listener->removed && !mal_abort_signal_is_aborted(listener->signal);
+}
+
 MalValue mal_abort_signal_create_dependent(MalVm *vm, MalValue source);
 /* A fresh AbortSignal that only runtime code can abort, as an AbortController's. */
 MalValue mal_abort_signal_create(MalVm *vm);
@@ -80,4 +91,9 @@ void mal_events_install(MalVm *vm, MalObject *global_this);
 /* Bracket host deliveries that call handlers outside EventTarget.dispatchEvent. */
 void mal_event_begin_delivery(MalVm *vm, MalValue event, MalValue target);
 void mal_event_end_delivery(MalVm *vm, MalValue event);
+/* Call one listener with the rooted `event`. What it throws is reported, so that the listeners
+ * after it still run. An exception is left pending only when the worker is exiting: stop then. */
+void mal_event_listener_call(MalVm *vm, MalValue listener, MalValue target, const MalValue *event);
+/* Turn a pending exception into an uncaught one that is thrown once the current dispatch is over. */
+void mal_event_report_thrown(MalVm *vm);
 MalValue mal_event_new(MalVm *vm, const char *type, bool trusted);

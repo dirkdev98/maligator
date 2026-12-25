@@ -1,4 +1,10 @@
-import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
+import {
+	isMainThread,
+	MessageChannel,
+	parentPort,
+	Worker,
+	workerData,
+} from "node:worker_threads";
 
 const post = (...values) => parentPort.postMessage(values.join(" "));
 const rejectAndWait = (reason, after) => {
@@ -67,6 +73,28 @@ const cases = {
 	"a listener can exit the worker"() {
 		process.on("uncaughtException", () => process.exit(7));
 		throwAndWait("timer", "unreachable");
+	},
+	"a throw of one port listener leaves the others their turn"() {
+		onException();
+		const { port1, port2 } = new MessageChannel();
+		const fail = (name) => {
+			post(name);
+			throw new Error(name);
+		};
+		port1.on("message", () => fail("on"));
+		port1.addEventListener("message", () => fail("listener"));
+		port1.onmessage = () => {
+			port1.close();
+			fail("onmessage");
+		};
+		port2.postMessage("");
+	},
+	"an exit in an abort listener ends the dispatch"() {
+		const controller = new AbortController();
+		controller.signal.addEventListener("abort", () => process.exit(5));
+		controller.signal.addEventListener("abort", () => post("unreachable"));
+		controller.abort();
+		post("unreachable");
 	},
 };
 

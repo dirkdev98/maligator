@@ -14,7 +14,7 @@ const fixture = "tests/local/node-http-incoming-headers.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-node-http-incoming-headers-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
-it("gives incoming headers Object.prototype and keeps a __proto__ field out of them, as Node does", () => {
+it("gives incoming fields the shapes and defaults of Node and keeps a __proto__ field out of them, as Node does", () => {
 	const expected = nodeReferenceOutput([fixture]);
 	const pair = buildBackendPairFromOneProgramImage({
 		fixture,

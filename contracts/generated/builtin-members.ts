@@ -983,6 +983,7 @@ export const NATIVE_BUILTIN_MEMBER_NAMES: ReadonlyArray<string> = [
 	"reverse",
 	"round",
 	"search",
+	"searchParams",
 	"set",
 	"setPrototypeOf",
 	"shift",
