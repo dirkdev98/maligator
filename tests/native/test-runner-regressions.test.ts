@@ -43,8 +43,8 @@ describe("maligator:test runner startup regressions", () => {
 	it("runs a test file with Intl and Temporal disabled", () => {
 		const directory = path.join(root, "language-components");
 		write(
-			path.join(directory, "maligator.build.mjs"),
-			`export default { engine: { primordials: "mutable", intl: { enabled: false }, temporal: false } };\n`,
+			path.join(directory, "maligator.build.ts"),
+			`export default { engine: { intl: { enabled: false }, temporal: false } };\n`,
 		);
 		const testFile = path.join(directory, "language-components.test.mjs");
 		write(

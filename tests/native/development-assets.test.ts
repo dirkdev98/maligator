@@ -70,7 +70,7 @@ console.log(JSON.stringify([${patternListings()}]));
 `,
 		);
 		writeFileSync(
-			path.join(root, "maligator.build.mjs"),
+			path.join(root, "maligator.build.ts"),
 			"export default { engine: { realms: false, intl: { enabled: false } } };\n",
 		);
 	});
