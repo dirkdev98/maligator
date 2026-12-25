@@ -4,7 +4,7 @@ import { embeddedLibrarySource } from "#driver/embedded";
 import { BuildConfigError } from "../build-config-error.ts";
 import { fileIdentity, sameIdentity, sha256 } from "../store/store.ts";
 import type { FileIdentity } from "../store/store.ts";
-import { staleInput } from "./destination.ts";
+import { StaleInput } from "./destination.ts";
 import { directoryMembership, RealPaths, sameResolution } from "./resolve.ts";
 import type { Resolution } from "./resolve.ts";
 import type { Trace } from "./trace.ts";
@@ -248,7 +248,7 @@ export class Observer {
 				this.#trace.count("sourceBytesRead", state.bytes?.length ?? 0);
 			// Other bytes than the build already relied on aren't recorded: the session keeps
 			// them pending for a build that starts from them.
-			if (seen && state.digest !== seen.digest) throw staleInput(file, this.#product);
+			if (seen && state.digest !== seen.digest) throw new StaleInput(file, this.#product);
 			this.#learn(file, state);
 		}
 		this.#seen.set(file, state);

@@ -15,6 +15,7 @@ import {
 	applicationTarget,
 	locatePack,
 	printApplicationBuildSummary,
+	reportWatchedFailure,
 	residentStore,
 	WatchedFfi,
 	withApplicationBuildErrors,
@@ -495,7 +496,7 @@ export async function runApplicationTests(request: TestRequest): Promise<number>
 			if (passed + failed + skipped + todo === 0 && probe === undefined) {
 				report(
 					command.nameFilter === undefined
-						? "error: the test files hold no tests"
+						? "error: the test files hold no tests of maligator:test; files that use node:test run with maligator run"
 						: `error: no test matches --run ${JSON.stringify(command.nameFilter)}`,
 				);
 				return 1;
@@ -549,11 +550,9 @@ export async function runApplicationTests(request: TestRequest): Promise<number>
 						// A session still holds what it ran, so a file that comes back unchanged
 						// would count as an edit it has seen.
 						if (nothingSelected) await closeSessionsExcept(new Set());
-						if (error instanceof ApplicationBuildError && error.diagnostics.length > 0)
-							for (const diagnostic of error.diagnostics) report(diagnostic);
-						else
-							report(`error: ${error instanceof Error ? error.message : String(error)}`);
-						if (command.status) report(`Test watch generation ${generation}: failed`);
+						const failed = await reportWatchedFailure(error, projectRoot, report);
+						if (command.status && failed)
+							report(`Test watch generation ${generation}: failed`);
 						return false;
 					}
 				},

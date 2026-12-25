@@ -23,7 +23,7 @@ import {
 } from "../process-scratch.ts";
 import { identityOf, readWithIdentity, sameIdentity, sha256 } from "../store/store.ts";
 import type { FileIdentity, Store } from "../store/store.ts";
-import { staleInput } from "./destination.ts";
+import { StaleInput } from "./destination.ts";
 import type { Destination } from "./destination.ts";
 import { isWholeImage } from "./image/extent.ts";
 import { productDigest, verifiedDigest } from "./image/image.ts";
@@ -268,11 +268,7 @@ export function republish(
 	return trace.stage("publish", () =>
 		destination.activate(trace, () => {
 			const changed = request.changedInput();
-			if (changed !== undefined) {
-				throw new Error(
-					`${changed} changed during the build; build again to publish the change`,
-				);
-			}
+			if (changed !== undefined) throw new StaleInput(changed, destination.label);
 			assertUnchanged(current);
 			request.commit(current);
 			destination.settle();
@@ -334,8 +330,7 @@ export function confirmUnchanged(
 			const moved = resolveAgain();
 			if (moved.length > 0) return moved;
 			const changed = changedInput();
-			if (changed !== undefined)
-				throw new Error(`${changed} changed during the build; build again`);
+			if (changed !== undefined) throw new StaleInput(changed, destination.label);
 			assertUnchanged(current);
 			destination.settle();
 			return moved;
@@ -391,7 +386,7 @@ async function publish(
 		return trace.stage("publish", () =>
 			destination.activate(trace, () => {
 				const changed = request.changedInput();
-				if (changed !== undefined) throw staleInput(changed, destination.label);
+				if (changed !== undefined) throw new StaleInput(changed, destination.label);
 				if (patch) {
 					const current = identityOf(patch.previous.path);
 					if (current === undefined || !sameIdentity(current, patch.previous.identity))

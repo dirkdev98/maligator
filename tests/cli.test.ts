@@ -656,6 +656,24 @@ describe("maligator init", () => {
 		}
 	});
 
+	it("leaves the type of a project with CommonJS files open", () => {
+		const dir = tmpdir();
+		try {
+			const manifest = '{"name":"garden","version":"1.0.0"}\n';
+			writeFileSync(path.join(dir, "package.json"), manifest);
+			mkdirSync(path.join(dir, "lib"));
+			writeFileSync(path.join(dir, "lib/plants.js"), 'module.exports = ["fern"];\n');
+			const result = invokeCli(["init"], dir);
+			expect(result.status, result.stderr).toBe(0);
+			expect(readFileSync(path.join(dir, "package.json"), "utf8")).toBe(manifest);
+			expect(result.stdout).toContain(path.join("lib", "plants.js"));
+			// A module there needs the extension that says so.
+			expect(readdirSync(path.join(dir, "src"))).toContain("index.mts");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	it("extends existing project metadata without changing its settings", () => {
 		const dir = tmpdir();
 		try {

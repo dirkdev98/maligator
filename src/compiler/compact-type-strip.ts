@@ -169,7 +169,7 @@ export class TypeScriptStripError extends SyntaxError {
 
 function fail(filePath: string, offset: number, syntax: string): never {
 	throw new TypeScriptStripError(
-		`Compact TypeScript stripper does not support ${syntax} in ${filePath} at offset ${offset}`,
+		`invalid TypeScript, ${syntax} in ${filePath} at offset ${offset}`,
 		offset,
 		false,
 	);

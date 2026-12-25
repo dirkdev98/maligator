@@ -2,9 +2,9 @@ import { spawn } from "node:child_process";
 import * as path from "node:path";
 import * as tty from "node:tty";
 import {
-	ApplicationBuildError,
 	prepareApplicationBuild,
 	printApplicationBuildSummary,
+	reportWatchedFailure,
 	WatchedFfi,
 	withApplicationBuildErrors,
 } from "./application-build.ts";
@@ -172,12 +172,9 @@ export async function superviseDevelopment(request: DevelopmentRequest): Promise
 					} catch (error) {
 						releaseCacheArtifactScope(scope);
 						if (signal.aborted) return false;
+						if (!(await reportWatchedFailure(error, projectRoot, report))) return false;
 						failed = true;
 						status(number, "build failed");
-						if (error instanceof ApplicationBuildError && error.diagnostics.length > 0) {
-							for (const diagnostic of error.diagnostics) report(diagnostic);
-						} else
-							report(`error: ${error instanceof Error ? error.message : String(error)}`);
 						if (application?.running())
 							report("Rebuild failed; the last application keeps running");
 						return false;

@@ -1,4 +1,11 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	writeFileSync,
+} from "node:fs";
 import * as path from "node:path";
 import { writeFileAtomically } from "./atomic-file.ts";
 import { BUILD_CONFIG_NAME } from "./build-config.ts";
@@ -11,6 +18,28 @@ function findConventionalEntry(cwd: string): string | undefined {
 		for (const name of ENTRY_CANDIDATES) {
 			const entry = `${name}.${extension}`;
 			if (existsSync(path.join(cwd, entry))) return entry;
+		}
+	}
+	return undefined;
+}
+
+/** A `.js` file of the project that only loads as CommonJS, as it does without a `type`. */
+function findCommonJS(directory: string): string | undefined {
+	for (const entry of readdirSync(directory, { withFileTypes: true })) {
+		const file = path.join(directory, entry.name);
+		if (entry.isDirectory()) {
+			if (entry.name === "node_modules" || entry.name.startsWith(".")) continue;
+			// A directory with a package.json has a type of its own.
+			if (existsSync(path.join(file, "package.json"))) continue;
+			const found = findCommonJS(file);
+			if (found !== undefined) return found;
+		} else if (entry.isFile() && entry.name.endsWith(".js")) {
+			const source = readFileSync(file, "utf8");
+			if (
+				!/^\s*(?:import|export)\b/mu.test(source) &&
+				/\brequire\s*\(|\bmodule\.exports\b|\bexports\.\w/u.test(source)
+			)
+				return file;
 		}
 	}
 	return undefined;
@@ -163,6 +192,13 @@ export function initProject(cwd: string = process.cwd()): {
 	edit("package.json", '{\n\t"type": "module"\n}\n', (source, parsed, config) => {
 		if (config.type === "commonjs") extension = "mts";
 		if (Object.hasOwn(config, "type")) return undefined;
+		const commonJS = findCommonJS(cwd);
+		if (commonJS !== undefined) {
+			extension = "mts";
+			throw new InitError(
+				`a type would change how ${path.relative(cwd, commonJS)} loads, which is CommonJS`,
+			);
+		}
 		return insertMember(
 			source,
 			parsed.indexOf("{"),

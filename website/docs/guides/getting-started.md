@@ -12,9 +12,9 @@ cd hello-maligator
 maligator init
 ```
 
-`init` looks for `index.ts` and `main.ts` in `src/` and then the project root, followed by the same names with `.mts`. If it finds no entry and no build config, it writes `src/index.ts`, `src/greeting.ts`, and `src/greeting.test.ts`. In a package with `"type": "commonjs"`, it writes the starter with `.mts` extensions. It keeps existing entry files and build configs and prints commands to run, watch, and test the project.
+`init` looks for `index.ts` and `main.ts` in `src/` and then the project root, followed by the same names with `.mts`. If it finds no entry and no build config, it writes `src/index.ts`, `src/greeting.ts`, and `src/greeting.test.ts`. In a CommonJS package, it writes the starter with `.mts` extensions. It keeps existing entry files and build configs and prints commands to run, watch, and test the project.
 
-`init` adds `"type": "module"` to `package.json` when the field is missing and adds `@maligator/cli` to the TypeScript config's `compilerOptions.types`. It creates either file if needed. Use a project-local CLI installation to resolve the package declarations in your editor.
+`init` adds `"type": "module"` to `package.json` when the field is missing and no `.js` file of the project is CommonJS, and adds `@maligator/cli` to the TypeScript config's `compilerOptions.types`. It creates either file if needed. Use a project-local CLI installation to resolve the package declarations in your editor.
 
 For a project-local installation, use `npm install --save-dev @maligator/cli@alpha` and prefix the commands below with `npx`.
 

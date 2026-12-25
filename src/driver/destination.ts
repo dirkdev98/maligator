@@ -270,10 +270,16 @@ export class DestinationError extends Error {
 }
 
 /** The failure of a build whose input changed after it read it. */
-export function staleInput(input: string, output: string): Error {
-	return new Error(
-		`${input} changed during the build; ${output} was not replaced, build again to publish the change`,
-	);
+export class StaleInput extends Error {
+	readonly input: string;
+
+	constructor(input: string, output: string) {
+		super(
+			`${input} changed during the build; ${output} was not replaced, build again to publish the change`,
+		);
+		this.name = "StaleInput";
+		this.input = input;
+	}
 }
 
 /** What a build keeps beside its destination until it ends. */

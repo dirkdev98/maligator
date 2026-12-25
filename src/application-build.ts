@@ -394,6 +394,27 @@ export async function withApplicationBuildErrors<T>(
 	}
 }
 
+/**
+ * Reports why a build in a watch session gave no program. Returns whether it failed: an
+ * input that changed during it only makes the session build again.
+ */
+export async function reportWatchedFailure(
+	error: unknown,
+	projectRoot: string,
+	report: (line: string) => void,
+): Promise<boolean> {
+	const { StaleInput } = await import("./driver/destination.ts");
+	if (error instanceof StaleInput) {
+		const input = path.relative(projectRoot, error.input);
+		report(`${input} changed during the build; building again`);
+		return false;
+	}
+	if (error instanceof ApplicationBuildError && error.diagnostics.length > 0)
+		for (const diagnostic of error.diagnostics) report(diagnostic);
+	else report(`error: ${error instanceof Error ? error.message : String(error)}`);
+	return true;
+}
+
 function resolveEntry(
 	command: ApplicationBuildRequest["command"],
 	config: ResolvedBuildConfig,

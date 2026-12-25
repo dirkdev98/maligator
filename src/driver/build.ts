@@ -155,7 +155,7 @@ import {
 	observeLiveAsset,
 	resolveAsset,
 } from "./assets.ts";
-import { destinationOf, staleInput } from "./destination.ts";
+import { destinationOf, StaleInput } from "./destination.ts";
 import type { Destination, ProgramOutput } from "./destination.ts";
 import { compilerCheckout, compilerIdentity, hashCompilerSources } from "./identity.ts";
 import { PatchDeclined, PublishedImage } from "./image/image.ts";
@@ -3829,7 +3829,9 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 				(notified === "any"
 					? this.#observer.changedInput()
 					: this.#observer.changedInput(notified)) ?? this.#c.changedConfig?.();
-			return changed === undefined ? undefined : staleInput(changed, destination.label);
+			return changed === undefined
+				? undefined
+				: new StaleInput(changed, destination.label);
 		};
 		const reason = stale();
 		if (reason === undefined) return;
