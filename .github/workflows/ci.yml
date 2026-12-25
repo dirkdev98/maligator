@@ -240,7 +240,7 @@ jobs:
           npm run test:native -- tests/native/node-module-surface.test.ts \
             tests/native/node-computed-builtin.test.ts tests/native/intl-default-locale.test.ts
           npm run test:unit -- tests/build-config.test.ts tests/compiler/fact-solver.test.ts \
-            tests/compiler/x64-elf.test.ts
+            tests/compiler/x64-elf.test.ts tests/site-data.test.ts
 
       - name: Retain native libraries for later runs
         if: always()

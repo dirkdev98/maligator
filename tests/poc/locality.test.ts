@@ -1,7 +1,14 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	readFileSync,
+	realpathSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import * as path from "node:path";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { pathToFileURL } from "node:url";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { editLeaf, leafConstants, moduleFile } from "../../bench/poc/scaling/graph.ts";
 import { storedHead } from "../../bench/poc/scaling/harness.ts";
 import type { TraceDocument } from "../../bench/poc/scaling/harness.ts";
@@ -380,6 +387,82 @@ describe.skipIf(!buildsNative)("R10 edit work as the module graph grows", () => 
 					},
 					["--placement", "production", "--workers", "0", "--trace-brief"],
 				);
+			}
+		},
+		180_000,
+	);
+
+	test.each(["restart", "watch"] as const)(
+		"an edited linked manifest takes one path lookup at 100 and 1,000 modules (%s)",
+		async (mode) => {
+			for (const modules of [100, 1_000]) {
+				const manifest = "shared/library.json";
+				const packageFile = (entry: string) =>
+					JSON.stringify({ name: "linked", exports: { "./manifest": entry } });
+				const target = wideProgram(1, modules, {
+					files: {
+						[manifest]: packageFile("./package.json"),
+						"node_modules/library/other.json": '{ "name": "other" }\n',
+					},
+					main: `import manifest from "library/manifest" with { type: "json" };
+console.log(manifest.name);
+`,
+				});
+				symlinkSync(
+					"../../shared/library.json",
+					path.join(target.graph.root, "node_modules/library/package.json"),
+				);
+				const file = realpathSync(path.join(target.graph.root, manifest));
+				const counts = path.join(target.root, "manifest-lookups");
+				writeFileSync(counts, "");
+				const probe = path.join(target.root, "manifest-lookups.mjs");
+				// The driver has no manifest counter. Its index stores true for each linked path.
+				writeFileSync(
+					probe,
+					`import { appendFileSync } from "node:fs";
+const hasOwn = Object.hasOwn;
+Object.hasOwn = (record, key) => {
+	const found = hasOwn(record, key);
+	if (found && key === ${JSON.stringify(file)} && record[key] === true)
+		appendFileSync(${JSON.stringify(counts)}, "1");
+	return found;
+};
+`,
+				);
+				const args = ["--placement", "production", "--workers", "0", "--trace-brief"];
+				const options = [
+					process.env.NODE_OPTIONS,
+					`--import=${pathToFileURL(probe).href}`,
+				]
+					.filter(Boolean)
+					.join(" ");
+				vi.stubEnv("NODE_OPTIONS", options);
+				try {
+					await withRebuilds(
+						mode,
+						target,
+						pack,
+						async (rebuildAfter) => {
+							expect(outputs(target, [INPUT]).product).toMatch(/\nlinked\n$/);
+							await rebuildAfter(() =>
+								save(target, { [manifest]: packageFile("./other.json") }),
+							);
+							expect(readFileSync(counts, "utf8")).toBe("1");
+							const { product, node } = outputs(target, [INPUT]);
+							expect(product).toMatch(/\nother\n$/);
+							expect(product).toBe(node);
+							const clean = cleanCopy(target);
+							traced(clean, pack, args);
+							expect(readFileSync(target.output).equals(readFileSync(clean.output))).toBe(
+								true,
+							);
+							expect(storedHead(target.store).head).toEqual(storedHead(clean.store).head);
+						},
+						args,
+					);
+				} finally {
+					vi.unstubAllEnvs();
+				}
 			}
 		},
 		180_000,

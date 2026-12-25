@@ -23,13 +23,13 @@ const cases = {
 	"a missing addon at a computed path": () => require(path.join(__dirname, "addon", "missing.node")),
 };
 for (const [name, load] of Object.entries(cases)) {
-	let result = "loaded";
+	let result = ["loaded"];
 	try {
 		load();
 	} catch (error) {
-		result = [error instanceof Error, error.code, error.message.split("\\n")[0].replaceAll(__dirname, "<root>")].join(" ");
+		result = [error instanceof Error, error.code, error.message.replaceAll(__dirname, "<root>")];
 	}
-	console.log(name + "\\t" + result);
+	console.log(JSON.stringify([name, result]));
 }
 `,
 	"static.mjs": 'import sample from "./addon/sample.node";\nconsole.log(sample);\n',
@@ -60,8 +60,11 @@ module.exports = (name) => {
 `,
 };
 
-const refusal = (file: string) =>
-	`true ERR_DLOPEN_FAILED Cannot load the native addon '<root>/${file}': a compiled program has no Node-API. Call native code through maligator:ffi instead.`;
+const refusal = (file: string) => [
+	true,
+	"ERR_DLOPEN_FAILED",
+	`Cannot load the native addon '<root>/${file}': a compiled program has no Node-API. Call native code through maligator:ffi instead.`,
+];
 
 const REFUSED = {
 	"a literal request": "addon/sample.node",
@@ -78,7 +81,7 @@ describe.each([
 ])("a native addon %s", (label, evalEnabled) => {
 	const skip = evalEnabled && !buildsEvalFixtures();
 	let root: string;
-	let lines: Map<string, string>;
+	let lines: Map<string, [boolean, string, string]>;
 
 	beforeAll(() => {
 		if (skip) return;
@@ -98,7 +101,7 @@ describe.each([
 			runToStdout(binary)
 				.trimEnd()
 				.split("\n")
-				.map((line) => line.split("\t") as [string, string]),
+				.map((line) => JSON.parse(line) as [string, [boolean, string, string]]),
 		);
 	}, 300_000);
 
@@ -106,9 +109,12 @@ describe.each([
 		if (root !== undefined) rmSync(root, { recursive: true, force: true });
 	});
 
-	it.skipIf(skip).each(Object.entries(REFUSED))("refuses %s", (name, file) => {
-		expect(lines.get(name)).toBe(refusal(file));
-	});
+	it.skipIf(skip).each(Object.entries(REFUSED))(
+		"reports the complete refusal for %s",
+		(name, file) => {
+			expect(lines.get(name)).toEqual(refusal(file));
+		},
+	);
 
 	it.skipIf(skip).each([
 		["static.mjs", "./addon/sample.node"],
@@ -129,11 +135,16 @@ describe.each([
 	});
 
 	it.skipIf(skip)("reports a missing addon as a missing file", () => {
-		expect(lines.get("a missing addon")).toBe(
-			`true MODULE_NOT_FOUND Cannot find module './addon/missing.node'`,
-		);
-		expect(lines.get("a missing addon at a computed path")).toBe(
-			`true MODULE_NOT_FOUND Cannot find module '<root>/addon/missing.node'`,
-		);
+		for (const [name, request] of [
+			["a missing addon", "./addon/missing.node"],
+			["a missing addon at a computed path", "<root>/addon/missing.node"],
+		] as const) {
+			const [isError, code, message] = lines.get(name)!;
+			expect([isError, code, message.split("\n")[0]], name).toEqual([
+				true,
+				"MODULE_NOT_FOUND",
+				`Cannot find module '${request}'`,
+			]);
+		}
 	});
 });

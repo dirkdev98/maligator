@@ -437,7 +437,7 @@ export default { entry: "main.mjs" };
 	});
 
 	test(
-		"switches the languages of a program to what a clean build links",
+		"switches Intl languages from the installation and matches each clean build",
 		() => {
 			const project = projectWith(realpathSync(scratchRoot()), {
 				"package.json": '{ "name": "app", "type": "module" }\n',
@@ -453,6 +453,21 @@ console.log(JSON.stringify({
 }));
 `,
 			});
+			const profile = `(version 1) (allow default) (deny network*) (deny file-read* (subpath ${JSON.stringify(realpathSync(repositoryRoot))}))`;
+			const run = (executable: string, args: ReadonlyArray<string>, home: string) => {
+				const environment = { LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8" };
+				const result = linksMachO
+					? installed(
+							project,
+							"/usr/bin/sandbox-exec",
+							["-p", profile, executable, ...args],
+							home,
+							environment,
+						)
+					: installed(project, executable, args, home, environment);
+				expect(result.status, result.stderr).toBe(0);
+				return result.stdout;
+			};
 			const warm = realpathSync(scratchRoot());
 			const build = (
 				root: string,
@@ -462,12 +477,8 @@ console.log(JSON.stringify({
 					path.join(project, "maligator.build.ts"),
 					`export default ${JSON.stringify({ engine: { intl: { languages } } })};\n`,
 				);
-				const result = installed(project, cli, ["build", "main.mjs"], root);
-				expect(result.status, result.stderr).toBe(0);
-				const executable = result.stdout.trim();
-				const { status, stderr, stdout } = installed(project, executable, []);
-				expect(status, stderr).toBe(0);
-				return { digest: sha256(executable), output: JSON.parse(stdout) as unknown };
+				const executable = run(cli, ["build", "main.mjs", "--jobs", "3"], root).trim();
+				return { digest: sha256(executable), output: run(executable, [], root) };
 			};
 			const english = {
 				languages: [],
@@ -501,18 +512,21 @@ console.log(JSON.stringify({
 				[undefined, english],
 			] as const) {
 				const switched = build(warm, languages);
-				expect(switched.output).toEqual(output);
+				expect(JSON.parse(switched.output)).toEqual(output);
 				// The path of a project is part of its programs, so the clean build needs the same one.
 				const records = path.join(project, ".cache");
 				renameSync(records, `${records}-warm`);
-				expect(build(realpathSync(scratchRoot()), languages)).toEqual(switched);
-				rmSync(records, {
-					recursive: true,
-					force: true,
-					maxRetries: 10,
-					retryDelay: 100,
-				});
-				renameSync(`${records}-warm`, records);
+				try {
+					expect(build(realpathSync(scratchRoot()), languages)).toEqual(switched);
+				} finally {
+					rmSync(records, {
+						recursive: true,
+						force: true,
+						maxRetries: 10,
+						retryDelay: 100,
+					});
+					renameSync(`${records}-warm`, records);
+				}
 			}
 		},
 		BRIDGE_TIMEOUT_MS,

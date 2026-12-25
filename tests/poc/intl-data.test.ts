@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import {
 	constants,
 	cpSync,
+	existsSync,
 	readFileSync,
 	rmSync,
 	statSync,
@@ -10,6 +11,8 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { storedHead } from "../../bench/poc/scaling/harness.ts";
+import { readHead } from "../../src/driver/build.ts";
 import {
 	INTL_DATA_DIRECTORY,
 	INTL_DATA_INDEX,
@@ -18,12 +21,14 @@ import {
 import type { IntlDataIndex } from "../../src/driver/intl-data.ts";
 import { packFile } from "../../src/driver/pack.ts";
 import type { PackManifest } from "../../src/driver/pack.ts";
+import { Store } from "../../src/store/store.ts";
 import {
 	build,
 	buildsNative,
 	cleanCopy,
 	outputs,
 	preparedPack,
+	recordFiles,
 	removeProjects,
 	scratchRoot,
 	sourceProject,
@@ -178,7 +183,7 @@ describe.skipIf(!buildsNative)("locale data", () => {
 		);
 	}
 
-	test("changing the languages gives every service what a clean build does and compiles only the settings again", () => {
+	test("changing the languages matches a clean build’s output, linked data and bytes while reusing compiled code", () => {
 		const target = sourceProject({
 			"services.js": SERVICES,
 			"main.js": `import "./services.js";
@@ -212,11 +217,13 @@ console.log(JSON.stringify(execution.config.engine.intl));
 			return stdout;
 		};
 		const node = path.join(target.graph.root, "services.js");
+		const selections: Array<string> = [];
+		const store = new Store(target.store);
 		for (const [
 			step,
 			[languages, { formatted, offered }, reported, linked],
 		] of steps.entries()) {
-			const { counters } = built(target, pack, languages);
+			const { counters, product } = built(target, pack, languages);
 			// Only the configuration that `maligator:process` reports compiles again, and the
 			// last step finds that of the first.
 			if (step > 0)
@@ -241,13 +248,22 @@ console.log(JSON.stringify(execution.config.engine.intl));
 			expect(run(clean.output, [asked, asked])).toBe(output);
 			const executable = readFileSync(target.output);
 			const data = linkedData(executable);
-			expect(linkedData(readFileSync(clean.output))).toEqual(data);
+			// This digest commits to every linked tag and each group's language and payload.
+			const head = recordFiles(target.store, "product")
+				.map(({ file }) => readHead(store, path.basename(file, ".json"))?.head)
+				.find((head) => head?.product.digest === product!.digest);
+			const selection = head?.intl;
+			expect(selection?.digest).toMatch(/^[a-f0-9]{64}$/);
+			expect(selection).toEqual(storedHead(clean.store).head.intl);
+			selections.push(selection!.digest);
 			expect(executable.equals(readFileSync(clean.output))).toBe(true);
 			const names = new Set(data.map((file) => path.basename(file, ".postcard")));
 			expect([...names].filter((name) => !name.startsWith("und")).sort()).toEqual(linked);
 			// The models that split Thai or Chinese text come with a language that needs them.
 			expect(names.has("und-thai")).toBe(languages === "all");
 		}
+		expect(new Set(selections.slice(0, -1)).size).toBe(steps.length - 1);
+		expect(selections.at(-1)).toBe(selections[0]);
 	});
 
 	test("the locale methods of Temporal link the services that they format with", () => {
@@ -321,23 +337,33 @@ console.log(Temporal.PlainDate.from("2026-03-09").toLocaleString("nl", { month: 
 		expect(texts("utf16le").flat()).toEqual([]);
 	});
 
-	test("a program without Intl reads no locale data, whatever its languages", () => {
+	test("Hello World reads and hashes no locale data on cold or warm builds", () => {
 		const copy = copiedPack();
-		rmSync(path.join(path.dirname(copy), INTL_DATA_DIRECTORY), { recursive: true });
 		const { files } = JSON.parse(readFileSync(copy, "utf8")) as PackManifest;
-		const target = program("console.log(1);\n");
+		const target = program('console.log("Hello World");\n');
 		const languages: ReadonlyArray<Languages> = [undefined, ["nl", "de", "ja"], "all"];
+		const packBytes = files.reduce((total, file) => total + file.size, 0);
 		for (const selected of languages)
 			expect(
 				built(cleanCopy(target), copy, selected).counters,
 				`a cold build with ${JSON.stringify(selected)}`,
-			).toMatchObject({ packFilesVerified: files.length, packFilesTrusted: 0 });
+			).toMatchObject({
+				packFilesVerified: files.length,
+				packBytesVerified: packBytes,
+				packFilesTrusted: 0,
+			});
 		built(target, copy, undefined);
 		for (const selected of languages)
 			expect(
 				built(target, copy, selected).counters,
 				`a warm build with ${JSON.stringify(selected)}`,
-			).toMatchObject({ packFilesVerified: 0, packFilesTrusted: files.length });
+			).toMatchObject({
+				packFilesVerified: 0,
+				packBytesVerified: 0,
+				packFilesTrusted: files.length,
+			});
+		rmSync(path.join(path.dirname(copy), INTL_DATA_DIRECTORY), { recursive: true });
+		built(cleanCopy(target), copy, "all");
 	});
 
 	test("a date and an amount in English open the files they need and no other", () => {
@@ -372,7 +398,7 @@ console.log(new Intl.NumberFormat("en-GB", { style: "currency", currency: "EUR" 
 		expect(outputs(target).product).toBe("3 May 2024\n€1,234.50\n");
 	});
 
-	test("a damaged file fails the build and keeps the last good executable", () => {
+	test("a damaged locale file keeps the last good executable and leaves a new destination absent", () => {
 		const copy = copiedPack();
 		const target = program('console.log(new Intl.NumberFormat("nl").format(1234.5));\n');
 		built(target, copy, ["nl"]);
@@ -388,6 +414,12 @@ console.log(new Intl.NumberFormat("en-GB", { style: "currency", currency: "EUR" 
 		expect(failed.status).not.toBe(0);
 		expect(failed.stderr).toContain(`${file} is damaged`);
 		expect(readFileSync(target.output).equals(good)).toBe(true);
+
+		const fresh = cleanCopy(target);
+		const refused = buildWith(fresh, copy, ["nl"]);
+		expect(refused.status).not.toBe(0);
+		expect(refused.stderr).toContain(`${file} is damaged`);
+		expect(existsSync(fresh.output)).toBe(false);
 	});
 
 	test("other data in the same pack links the program again", () => {

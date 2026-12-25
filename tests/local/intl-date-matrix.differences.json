@@ -197,7 +197,7 @@
 	},
 	{
 		"reason": "Node.js counts the days before 1582 in the Julian calendar for the calendars that ICU derives from the Gregorian one. ECMA-402 has the proleptic Gregorian calendar for all.",
-		"fields": "differ",
+		"differentParts": ["day"],
 		"answers": {
 			"th": {
 				"{}": {
@@ -214,7 +214,7 @@
 	},
 	{
 		"reason": "V8 finds the fields in `resolvedOptions` by the letters of the pattern, and takes those of quoted words for fields as well.",
-		"fields": "differ",
+		"differentParts": ["day"],
 		"answers": {
 			"pt-BR": {
 				"{\"year\":\"numeric\",\"month\":\"long\"}": {
@@ -225,7 +225,7 @@
 	},
 	{
 		"reason": "V8 leaves the related Gregorian year and the name of a year out of `resolvedOptions`.",
-		"fields": "differ",
+		"differentParts": ["year"],
 		"answers": {
 			"zh-u-ca-chinese": {
 				"{}": {
@@ -246,7 +246,7 @@
 	},
 	{
 		"reason": "Node.js writes an empty part for the era of the ISO 8601 calendar, which has none.",
-		"fields": "differ",
+		"differentParts": ["era"],
 		"answers": {
 			"en-u-ca-iso8601": {
 				"{\"era\":\"short\",\"year\":\"numeric\",\"month\":\"short\",\"day\":\"numeric\"}": {

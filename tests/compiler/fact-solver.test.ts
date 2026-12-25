@@ -355,9 +355,8 @@ test.each([8, 32, 128])(
 	},
 );
 
-test("refreshing a wide fan records each constant once in initialization order", () => {
+function refreshFan(count: number) {
 	const id = "fan.js";
-	const count = 20_000;
 	const names = Array.from({ length: count }, (_, index) => `reader${index}`);
 	const first = analyzeModule(id, "entry", "const value = 1; const reader = value", {
 		digest: sha256,
@@ -387,22 +386,36 @@ test("refreshing a wide fan records each constant once in initialization order",
 	const readers = names.map((name) => bindingKey(id, name));
 	const writes: Array<string> = [];
 	outlines.set(id, edited);
-	const result = refreshConstants(
-		{
-			evaluation: before.evaluation,
-			exportsOf: (module) => outlines.get(module)?.exports,
-			resolve: resolveSpecifier,
-			solved: (binding) => table.get(binding),
-			record: (binding, answer) => {
-				writes.push(binding);
-				table.set(binding, answer);
+	// Moving the waiting tail on each dequeue makes a single wake-up cost quadratic.
+	const shift = Array.prototype.shift as (this: Array<unknown>) => unknown;
+	let elementsMoved = 0;
+	let result: ReturnType<typeof refreshConstants>;
+	// oxlint-disable-next-line eslint/no-extend-native, maligator/no-primordial-mutation -- This synchronous Node probe counts the queue tail moved by the native call.
+	Array.prototype.shift = function (this: Array<unknown>) {
+		elementsMoved += Math.max(0, this.length - 1);
+		return shift.call(this);
+	};
+	try {
+		result = refreshConstants(
+			{
+				evaluation: before.evaluation,
+				exportsOf: (module) => outlines.get(module)?.exports,
+				resolve: resolveSpecifier,
+				solved: (binding) => table.get(binding),
+				record: (binding, answer) => {
+					writes.push(binding);
+					table.set(binding, answer);
+				},
+				readersOf: (binding) => (binding === root ? readers : []),
+				outlineOf: (module) => outlines.get(module),
 			},
-			readersOf: (binding) => (binding === root ? readers : []),
-			outlineOf: (module) => outlines.get(module),
-		},
-		[edited],
-		[readers.at(-1)!, root, ...readers.slice(0, 100).reverse()],
-	);
+			[edited],
+			[readers.at(-1)!, root, ...readers.slice(0, 100).reverse()],
+		);
+	} finally {
+		// oxlint-disable-next-line eslint/no-extend-native, maligator/no-primordial-mutation -- The probe is scoped to one refresh.
+		Array.prototype.shift = shift;
+	}
 
 	expect(result).toMatchObject({
 		indexed: count + 1,
@@ -411,6 +424,13 @@ test("refreshing a wide fan records each constant once in initialization order",
 	});
 	expect(writes).toEqual([root, ...readers]);
 	expect(table).toEqual(solvedConstants(solveProgram(id, outlines, resolveSpecifier)));
+	return result!.visits + elementsMoved;
+}
+
+test("refreshing a wide fan keeps initialization order and work grows with the readers", () => {
+	const small = refreshFan(20_000);
+	const large = refreshFan(40_000);
+	expect(large).toBeLessThanOrEqual(small * 2.5);
 });
 
 test("refreshing unpublished modules keeps the order of tied constants without repeats", () => {
