@@ -539,6 +539,9 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
     i32 position = 0;
     const char *entry_path = mal_runtime_image.entry_path;
     i32 commonjs = 0;
+    i32 file_index = 0;
+    program_source_root = strdup(launch->source_root);
+    if (program_source_root == nullptr) abort();
     for (i32 index = 1; index <= count; index++) {
         MalPocDefinition *row = definition_rows[index];
         if (row->flags & MAL_POC_DEFINITION_COMMONJS) {
@@ -550,18 +553,19 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
             name = string++;
             mal_poc_name_string(&strings[name], row);
         }
-        char *file = mal_poc_file_url(launch->source_root, mal_poc_row_file(row), (usize) row->file_length);
-        if (program_source_root == nullptr) {
-            program_source_root = strdup(launch->source_root);
-            if (program_source_root == nullptr) abort();
+        // Functions of one file lie together, so a program with thousands of functions in
+        // hundreds of files looks its files up once each instead of once per function.
+        const MalPocDefinition *before = definition_rows[index - 1];
+        if (before == nullptr || before->file_length != row->file_length ||
+            memcmp(mal_poc_row_file(before), mal_poc_row_file(row), (usize) row->file_length) != 0) {
+            char *file = mal_poc_file_url(launch->source_root, mal_poc_row_file(row), (usize) row->file_length);
+            file_index = 0;
+            while (file_index < file_count && strcmp(files[file_index], file) != 0) file_index++;
+            if (file_index == file_count) files[file_count++] = file;
+            else free(file);
         }
-        if (row == launch->entry_definition || row->entry == (void *) mal_app_main) {
-            entry_path = mal_poc_entry_path(file);
-        }
-        i32 file_index = 0;
-        while (file_index < file_count && strcmp(files[file_index], file) != 0) file_index++;
-        if (file_index == file_count) files[file_count++] = file;
-        else free(file);
+        if (row == launch->entry_definition || row->entry == (void *) mal_app_main)
+            entry_path = mal_poc_entry_path(files[file_index]);
         if (row->flags & MAL_POC_DEFINITION_COMMONJS)
             stack_files[file_index] = mal_poc_entry_path(files[file_index]);
         const MalPocPosition *rows = mal_poc_row_positions(row, index > linked);
