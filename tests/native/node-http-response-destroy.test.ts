@@ -22,7 +22,7 @@ afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 describe.each(["compiled", "interpreted"] as const)(
 	"HTTP response destruction in %s code",
 	(backend) => {
-		it("aborts the response once and keeps the server usable", () => {
+		it("aborts the response once, after what end() sent, and keeps the server usable", () => {
 			for (const env of [{}, STRESS_ENV])
 				expect(runToStdout(binaries[backend], { env })).toContain(
 					"HTTP RESPONSE DESTROY PASS",

@@ -204,6 +204,8 @@ typedef struct MalHttpConn {
     bool response_started;
     bool response_chunked;
     bool response_ended;
+    /* The socket took all of the response just before the connection was closed. */
+    bool response_sent;
     bool read_ended;
     void (*peer_end)(void *);
     void *peer_end_data;
@@ -465,6 +467,7 @@ static void conn_close(MalHttpConn *c) {
     }
     MalHttpResponseCompleteCallback response_callback = c->response_callback;
     void *response_data = c->response_data;
+    bool response_sent = c->response_sent;
     MalHttpSocketFailure failure = c->failure;
     MalHttpRequestEndCallback request_end_callback = c->request_end_callback;
     void *request_data = c->request_data;
@@ -476,7 +479,7 @@ static void conn_close(MalHttpConn *c) {
     if (request_stream_open && request_end_callback != nullptr) {
         request_end_callback(request_data, false);
     }
-    if (response_callback != nullptr) response_callback(response_data, false, failure);
+    if (response_callback != nullptr) response_callback(response_data, response_sent, failure);
     if (context_close != nullptr) context_close(context, failure, ended, peer_ended);
     if (finish_server) server_finish_close(server);
 }
@@ -937,8 +940,24 @@ void mal_http_conn_on_raw_write(
     c->raw_write_data = data;
 }
 
+static ssize_t conn_send_queued(MalHttpConn *c, usize available);
+
+static bool conn_all_sent(const MalHttpConn *c) {
+    for (const MalHttpWireWrite *write = c->write_head; write != nullptr; write = write->next)
+        if (write->prefix_offset != write->prefix_length || write->offset != write->length
+            || write->suffix_offset != write->suffix_length) return false;
+    return c->tls_out == nullptr;
+}
+
 void mal_http_conn_abort(MalHttpConn *c) {
-    if (c != nullptr) conn_close(c);
+    if (c == nullptr) return;
+    // Node's end() gives the response to the socket at once, so what fits in the socket
+    // survives a destroy() in the same turn, as in answering an upload that is refused.
+    if (c->response_ended && !c->close_pending) {
+        (void) conn_send_queued(c, INT32_MAX);
+        c->response_sent = conn_all_sent(c);
+    }
+    conn_close(c);
 }
 
 void mal_http_server_set_client_error(
@@ -1874,6 +1893,59 @@ static void conn_read_cb(void *data) {
     else conn_process_stream(c);
 }
 
+/* Sends up to `available` bytes of the queue in one call; the result is writev()'s. */
+static ssize_t conn_send_queued(MalHttpConn *c, usize available) {
+    struct iovec iov[MAL_HTTP_WRITE_IOV];
+    int iov_count = 0;
+    for (MalHttpWireWrite *cursor = c->write_head;
+         cursor != nullptr && cursor != c->held_head && available > 0
+         && iov_count < MAL_HTTP_WRITE_IOV;
+         cursor = cursor->next) {
+        byte *parts[] = {
+            cursor->prefix + cursor->prefix_offset,
+            cursor->bytes == nullptr ? nullptr : cursor->bytes + cursor->offset,
+            cursor->suffix + cursor->suffix_offset,
+        };
+        usize lengths[] = {
+            cursor->prefix_length - cursor->prefix_offset,
+            cursor->length - cursor->offset,
+            cursor->suffix_length - cursor->suffix_offset,
+        };
+        for (int part = 0;
+             part < 3 && available > 0 && iov_count < MAL_HTTP_WRITE_IOV;
+             part++) {
+            usize length = lengths[part] > available ? available : lengths[part];
+            if (length == 0) continue;
+            iov[iov_count++] = (struct iovec) {
+                .iov_base = parts[part],
+                .iov_len = length,
+            };
+            available -= length;
+        }
+    }
+    ssize_t n = conn_writev(c, iov, iov_count);
+    usize count = n > 0 ? (usize) n : 0;
+    for (MalHttpWireWrite *cursor = c->write_head;
+         cursor != nullptr && count > 0; cursor = cursor->next) {
+        usize prefix = cursor->prefix_length - cursor->prefix_offset;
+        usize consumed = prefix > count ? count : prefix;
+        cursor->prefix_offset += consumed;
+        count -= consumed;
+
+        usize body = cursor->length - cursor->offset;
+        consumed = body > count ? count : body;
+        cursor->offset += consumed;
+        if (cursor->plain_length > 0) c->queued_plain_bytes -= consumed;
+        count -= consumed;
+
+        usize suffix = cursor->suffix_length - cursor->suffix_offset;
+        consumed = suffix > count ? count : suffix;
+        cursor->suffix_offset += consumed;
+        count -= consumed;
+    }
+    return n;
+}
+
 static void conn_write_cb(void *data) {
     MalHttpConn *c = data;
     usize turn = 0;
@@ -1957,61 +2029,14 @@ static void conn_write_cb(void *data) {
         }
 
         if (turn >= MAL_HTTP_WRITE_TURN) break;
-        struct iovec iov[MAL_HTTP_WRITE_IOV];
-        int iov_count = 0;
         // Let the first send try the queued HTTP response in one call. The byte
         // budget then yields before a second large send on this connection.
         usize available = MAL_HTTP_WRITE_TURN - turn;
         if (turn == 0 && c->tls == nullptr)
             available = !write->raw && c->response_started ? INT32_MAX : MAL_HTTP_WRITE_MAX;
-        for (MalHttpWireWrite *cursor = write;
-             cursor != nullptr && cursor != c->held_head && available > 0
-             && iov_count < MAL_HTTP_WRITE_IOV;
-             cursor = cursor->next) {
-            byte *parts[] = {
-                cursor->prefix + cursor->prefix_offset,
-                cursor->bytes == nullptr ? nullptr : cursor->bytes + cursor->offset,
-                cursor->suffix + cursor->suffix_offset,
-            };
-            usize lengths[] = {
-                cursor->prefix_length - cursor->prefix_offset,
-                cursor->length - cursor->offset,
-                cursor->suffix_length - cursor->suffix_offset,
-            };
-            for (int part = 0;
-                 part < 3 && available > 0 && iov_count < MAL_HTTP_WRITE_IOV;
-                 part++) {
-                usize length = lengths[part] > available ? available : lengths[part];
-                if (length == 0) continue;
-                iov[iov_count++] = (struct iovec) {
-                    .iov_base = parts[part],
-                    .iov_len = length,
-                };
-                available -= length;
-            }
-        }
-        ssize_t n = conn_writev(c, iov, iov_count);
+        ssize_t n = conn_send_queued(c, available);
         if (n > 0) {
-            usize count = (usize) n;
-            turn += count;
-            for (MalHttpWireWrite *cursor = write;
-                 cursor != nullptr && count > 0; cursor = cursor->next) {
-                usize prefix = cursor->prefix_length - cursor->prefix_offset;
-                usize consumed = prefix > count ? count : prefix;
-                cursor->prefix_offset += consumed;
-                count -= consumed;
-
-                usize body = cursor->length - cursor->offset;
-                consumed = body > count ? count : body;
-                cursor->offset += consumed;
-                if (cursor->plain_length > 0) c->queued_plain_bytes -= consumed;
-                count -= consumed;
-
-                usize suffix = cursor->suffix_length - cursor->suffix_offset;
-                consumed = suffix > count ? count : suffix;
-                cursor->suffix_offset += consumed;
-                count -= consumed;
-            }
+            turn += (usize) n;
             continue;
         }
         if (n < 0 && errno == EINTR) continue;
