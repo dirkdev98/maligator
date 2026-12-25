@@ -1,16 +1,10 @@
 import { DefinitionField, LiteralKind } from "./abi.ts";
 import { FamilyAnalysis } from "./analysis.ts";
+import { BUILTINS } from "./builtins.ts";
 import type { FamilyInputs } from "./facts.ts";
 import { MODULE_BODY } from "./graph.ts";
 import { familySymbol } from "./graph.ts";
-import {
-	definesValue,
-	MATH_INTRINSICS,
-	mayThrow,
-	Op,
-	positionRow,
-	runtimeCell,
-} from "./ir.ts";
+import { definesValue, mayThrow, Op, positionRow, runtimeCell } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { liveness, RegClass } from "./liveness.ts";
 import type { Liveness } from "./liveness.ts";
@@ -74,7 +68,7 @@ import type { AnalyzedModule } from "./source.ts";
  * families around it. `reported` is the function a private entry's frames name, and
  * empty for every other family, whose frames name itself. The entry is the family whose symbol is `ENTRY_SYMBOL`.
  */
-export const PORTABLE_IMAGE_VERSION = 85;
+export const PORTABLE_IMAGE_VERSION = 86;
 
 const IMAGE_MAGIC = "MALIMAGE";
 
@@ -183,7 +177,7 @@ export function emitPortableFamily(
 				a[index] = created.indexOf(familySymbol(id, role, ir.closures[a[index]!]!));
 				break;
 			case Op.MathCall:
-				a[index] = names.indexOf(MATH_INTRINSICS[a[index]!]!.name);
+				a[index] = names.indexOf(BUILTINS[a[index]!]!.name);
 				break;
 			case Op.Captures:
 				a[index] = ir.vectors[a[index]!]!.length;

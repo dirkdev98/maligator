@@ -105,8 +105,12 @@ static_assert(MAL_POC_STRING_UNITS_OFFSET == offsetof(MalString, latin1_units) &
         MAL_POC_STRING_UNITS_OFFSET == offsetof(MalString, inline_latin1_units),
     "mal_poc.h string units");
 static_assert(MAL_POC_STRING_INLINE_STORAGE == MAL_STRING_STORAGE_INLINE, "mal_poc.h inline string storage");
-// Generated code treats every kind from DEPENDENT up as indirect by testing one bit.
+// Generated code treats every kind from DEPENDENT up as indirect by testing one bit, and
+// tells a slice from a rope by another. No value is a BUILDER, only the parent of a slice.
 static_assert(MAL_POC_STRING_INDIRECT_STORAGE == MAL_STRING_STORAGE_DEPENDENT, "mal_poc.h indirect string storage");
+static_assert((MAL_POC_STRING_INDIRECT_STORAGE | MAL_POC_STRING_ROPE_STORAGE) == MAL_STRING_STORAGE_CONS, "mal_poc.h rope string storage");
+static_assert(MAL_POC_STRING_PARENT_OFFSET == offsetof(MalString, parent), "mal_poc.h string parent");
+static_assert(MAL_POC_STRING_SLICE_START_OFFSET == offsetof(MalString, slice_offset), "mal_poc.h string slice start");
 static_assert(MAL_POC_SITE_CACHE_OFFSET == offsetof(MalPocSite, cache), "mal_poc.h site cache offset");
 static_assert(MAL_POC_CACHE_SHAPE_OFFSET == offsetof(MalInlineCache, shape), "mal_poc.h cache shape");
 static_assert(MAL_POC_CACHE_SLOT_OFFSET == offsetof(MalInlineCache, slot), "mal_poc.h cache slot");
@@ -156,6 +160,7 @@ static_assert(MAL_POC_CAPTURE_SLOTS_OFFSET == offsetof(MalEnv, slots), "mal_poc.
 #if !MAL_REALMS
 static_assert(MAL_POC_VM_ARRAY_PROTOTYPE_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), "mal_poc.h vm_array_prototype_offset");
 static_assert(MAL_POC_VM_ARRAY_PUSH_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_PUSH]), "mal_poc.h vm_array_push_offset");
+static_assert(MAL_POC_VM_FUNCTION_CALL_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_CALL]), "mal_poc.h vm_function_call_offset");
 static_assert(MAL_POC_VM_ARRAY_POP_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_POP]), "mal_poc.h vm_array_pop_offset");
 #endif
 static_assert(MAL_REALMS || MAL_POC_VM_ARRAY_ELEMENTS_EPOCH_OFFSET == offsetof(MalVm, semantic_epochs.array_elements), "mal_poc.h vm_array_elements_epoch_offset");
@@ -1203,6 +1208,26 @@ static inline void mal_poc_stress_effect(MalVm *vm) {
     if (vm->gc_stress_enabled) mal_gc_safepoint(vm);
 }
 
+static const MalNativeFunctionCallback known_builtins[] = {MAL_POC_BUILTINS};
+static_assert(countof(known_builtins) == MAL_POC_BUILTIN_COUNT);
+
+static MalValue mal_poc_call_known(
+    MalVm *vm, MalNativeFunctionCallback callback, MalValue receiver, const MalValue *args, i32 count) {
+    MalCalleeRoots roots;
+    mal_gc_callee_roots_begin(vm, &roots, receiver, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, args, count);
+    mal_poc_stress_effect(vm);
+    vm->gc_native_frames++;
+    MalValue result = callback(vm, receiver, args, count, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
+    vm->gc_native_frames--;
+    mal_gc_callee_roots_end(vm, &roots);
+    return result;
+}
+
+MalValue mal_poc_builtin(
+    MalVm *vm, int32_t builtin, MalValue receiver, const MalValue *args, int32_t count) {
+    return mal_poc_call_known(vm, known_builtins[builtin], receiver, args, count);
+}
+
 MalValue mal_poc_binary(MalVm *vm, int32_t op, MalValue left, MalValue right) {
     if (op == MAL_POC_STRICT_EQ || op == MAL_POC_STRICT_NE) {
         bool equal = mal_ops_strict_equal_boxed(left, right);
@@ -1451,6 +1476,44 @@ static __attribute__((noinline)) MalValue mal_poc_invoke_array_method(
 #endif
 }
 
+/** Whether `callee` is the realm's `Function.prototype.call` or `apply` for something to call. */
+static inline __attribute__((always_inline)) bool mal_poc_forwards(
+    const MalVm *vm, MalValue callee, MalValue receiver) {
+    return __builtin_expect(
+        (callee == vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_CALL] ||
+            callee == vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_APPLY]) &&
+            mal_value_is_callable(receiver), 0);
+}
+
+/**
+ * Calls `target` as `target.call(...args)` or `target.apply(...args)` does. Neither shows in
+ * a stack trace, so the frame of the built-in function isn't missed.
+ */
+static __attribute__((noinline)) MalValue mal_poc_forward(
+    MalVm *vm, MalValue callee, MalValue target, const MalValue *args, int32_t count) {
+    MalValue receiver = count > 0 ? args[0] : MAL_VALUE_UNDEFINED;
+    if (callee == vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_CALL])
+        return mal_poc_call_method(vm, target, receiver, args + (count > 0), count > 0 ? count - 1 : 0);
+    if (count < 2 || mal_value_is_nil(args[1]))
+        return mal_poc_call_method(vm, target, receiver, nullptr, 0);
+    // The callee can change the array, so it gets the elements in a copy.
+    MalValue items[8];
+    if (mal_value_is_array_object(args[1])) {
+        const MalArrayObject *array = mal_value_to_array_object(args[1]);
+        i32 length = (i32) array->length;
+        if (array->length <= countof(items) && array->dense_count >= array->length &&
+            !array->dense_maybe_holey) {
+            for (i32 index = 0; index < length; index++) items[index] = array->elements[index];
+            MalRootSpan span;
+            mal_gc_root(&span, items, length);
+            MalValue result = mal_poc_call_method(vm, target, receiver, items, length);
+            mal_gc_unroot(&span);
+            return result;
+        }
+    }
+    return mal_vm_call_native_result(vm, callee, target, args, count);
+}
+
 static inline __attribute__((always_inline)) MalValue mal_poc_invoke(
     MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, int32_t count) {
     if (mal_value_is_function_object(callee)) {
@@ -1483,6 +1546,8 @@ static inline __attribute__((always_inline)) MalValue mal_poc_invoke(
     }
     if (mal_value_is_native_function_object(callee)) {
         if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+        if (mal_poc_forwards(vm, callee, receiver))
+            return mal_poc_forward(vm, callee, receiver, args, count);
         if (mal_value_is_array_object(receiver))
             return mal_poc_invoke_array_method(vm, callee, receiver, args, count);
 #if !(MAL_PROFILE && MAL_PERF_STATS)
@@ -2154,15 +2219,39 @@ MalValue mal_poc_regexp_test_call(MalVm *vm, MalValue callee, MalValue receiver,
     return result == MAL_VALUE_EMPTY ? mal_poc_call_single_argument(vm, callee, receiver, argument) : result;
 }
 
+MalValue mal_poc_lookup_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue key) {
+    mal_poc_stress_effect(vm);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    // A lookup makes nothing and runs no code of the program, so it needs neither roots nor
+    // the bookkeeping of a native call.
+    const MalValue *intrinsics = vm->intrinsics;
+    if (mal_value_is_map_object(receiver)) {
+        MalMapObject *map = mal_value_to_map_object(receiver);
+        if (callee == intrinsics[MAL_INTRINSIC_MAP_PROTOTYPE_GET])
+            return mal_map_object_get_hinted(map, key);
+        if (callee == intrinsics[MAL_INTRINSIC_MAP_PROTOTYPE_HAS])
+            return mal_value_new_boolean(mal_map_object_find_hinted(map, key) != 0);
+    } else if (mal_value_is_set_object(receiver)) {
+        if (callee == intrinsics[MAL_INTRINSIC_SET_PROTOTYPE_HAS])
+            return mal_value_new_boolean(mal_set_object_has(mal_value_to_set_object(receiver), key));
+    }
+    return mal_poc_call_single_argument(vm, callee, receiver, key);
+}
+
 MalValue mal_poc_string_char_code_at_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument) {
     mal_poc_stress_effect(vm);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    bool known = callee == MAL_POC_EMPTY;
     if (mal_value_is_string(receiver) && mal_ops_is_number(argument) &&
-        mal_value_is_native_function_object(callee) &&
-        mal_native_function_object_callback(mal_value_to_native_function_object(callee)) ==
-            mal_builtin_string_char_code_at_callback) {
+        (known ||
+            (mal_value_is_native_function_object(callee) &&
+                mal_native_function_object_callback(mal_value_to_native_function_object(callee)) ==
+                    mal_builtin_string_char_code_at_callback))) {
         return mal_builtin_string_char_code_at_number(receiver, mal_ops_number_as_f64(argument));
     }
+    if (known)
+        return mal_poc_call_known(
+            vm, mal_builtin_string_char_code_at_callback, receiver, &argument, 1);
     return mal_poc_call_single_argument(vm, callee, receiver, argument);
 }
 
@@ -2231,6 +2320,25 @@ MalValue mal_poc_apply_arguments(
         return mal_poc_call_method(
             vm, receiver, operands[0], incoming->values, incoming->count);
     return mal_poc_call_with_built_arguments(vm, callee, receiver, operands, 2, 1, incoming);
+}
+
+MalValue mal_poc_apply_rest(
+    MalVm *vm, MalValue callee, MalValue receiver, MalValue *operands,
+    const MalPocArguments *incoming, int32_t first
+) {
+    if (!mal_value_is_undefined(operands[1]))
+        return mal_poc_call_method(vm, callee, receiver, operands, 2);
+    int32_t count = incoming->count > first ? incoming->count - first : 0;
+    const MalValue *values = count > 0 ? incoming->values + first : nullptr;
+    if (callee == vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_APPLY] &&
+        mal_value_is_callable(receiver))
+        return mal_poc_call_method(vm, receiver, operands[0], values, count);
+    MalRootSpan span;
+    mal_gc_root(&span, &operands[1], 1);
+    operands[1] = mal_poc_array_new(vm, values, count);
+    MalValue result = mal_poc_call_method(vm, callee, receiver, operands, 2);
+    mal_gc_unroot(&span);
+    return result;
 }
 
 MalValue mal_poc_call_with_arguments(

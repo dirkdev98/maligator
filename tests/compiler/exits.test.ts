@@ -338,7 +338,6 @@ describe.each(["arm64", "x86-64"] as const)("exits on %s", (arch) => {
 			for (const body of [
 				"return g(o)",
 				"return o.text(g)",
-				"return Math.max(o, g)",
 				"return o.charCodeAt(g)",
 				"return new g(o)",
 				"for (const each of o) count++",
@@ -352,6 +351,8 @@ describe.each(["arm64", "x86-64"] as const)("exits on %s", (arch) => {
 				"o.text = g",
 				"return o + g",
 				"return -o",
+				"return Math.max(o, g)",
+				"return Array.isArray(o)",
 				"const [first] = o; return first",
 				"return missing",
 			])

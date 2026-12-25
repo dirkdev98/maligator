@@ -4,10 +4,14 @@ import { isTerminator, mayThrow, Op } from "../../src/compiler/ir.ts";
 import { Effect } from "../../src/compiler/runtime-operations.ts";
 
 function effectsWith(op: number, facts: { primitive: boolean }): number {
-	return effectsOf({ op: [op], a: [0], b: [0], c: [0], constantRefs: [] }, 0, {
-		isPrimitive: () => facts.primitive,
-		mayBeString: () => true,
-	});
+	return effectsOf(
+		{ op: [op], a: [0], b: [0], c: [0], constantRefs: [], operands: [] },
+		0,
+		{
+			isPrimitive: () => facts.primitive,
+			mayBeString: () => true,
+		},
+	);
 }
 
 const describedAs = (effect: number, facts: { primitive: boolean }) => (op: number) =>

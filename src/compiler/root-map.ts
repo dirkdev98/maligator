@@ -118,7 +118,7 @@ export function frameInputRoots(
 	const vectorOf = (value: number): ReadonlyArray<number> => {
 		const vector = vectors?.of.get(value);
 		if (frame.args === undefined || vector === undefined) return [];
-		return vector.object?.built && vector.object.sloppy
+		return vector.built && vector.object?.sloppy
 			? [frame.args, frame.callee]
 			: [frame.args];
 	};

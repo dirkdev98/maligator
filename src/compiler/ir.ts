@@ -129,8 +129,8 @@ export const Op = {
 	/** a: condition, b: block when truthy, c: block when falsy. */
 	Branch: 54,
 	/**
-	 * a: index into `MATH_INTRINSICS`, b: first argument in `operands`, c: argument
-	 * count. `Math.<name>(...args)` on the global `Math`, which the optimizer forms
+	 * a: index into `BUILTINS`, b: first argument in `operands`, c: argument
+	 * count. `Math.<name>(...args)` in a program that may replace it, which the optimizer forms
 	 * only where reading `Math` and its member later is unobservable. While the
 	 * runtime reports every primordial binding unmodified, it computes the builtin
 	 * directly; otherwise it reads `Math`, the member, and calls it.
@@ -254,6 +254,11 @@ export const Op = {
 	 * What comparing `typeof` of the operand with that string gives.
 	 */
 	TypeofIs: 88,
+	/**
+	 * a: index into `BUILTINS`, b: first argument in `operands`, c: argument count. A call
+	 * of a built-in function that the program can't replace, so nothing reads it.
+	 */
+	BuiltinCall: 89,
 } as const;
 
 /** How a `Global` treats a name the global object lacks. */
@@ -294,20 +299,8 @@ export const BINARY_OPERATORS: Readonly<Record<string, OpCode>> = {
 	"!==": Op.StrictNe,
 };
 
-/** The `Math` members a `MathCall` names, and how many arguments each converts. */
-export const MATH_INTRINSICS = [
-	{ name: "sqrt", arity: 1 },
-	{ name: "floor", arity: 1 },
-	{ name: "ceil", arity: 1 },
-	{ name: "trunc", arity: 1 },
-	{ name: "round", arity: 1 },
-	{ name: "abs", arity: 1 },
-	{ name: "max", arity: -1 },
-	{ name: "min", arity: -1 },
-] as const;
-
 /** The highest operation code. */
-export const LAST_OP = Op.TypeofIs;
+export const LAST_OP = Op.BuiltinCall;
 
 export const Suspension = {
 	await: 0,
@@ -417,6 +410,8 @@ export interface FamilyHeader {
 	 * Unset for other sloppy functions, which are indistinguishable from strict ones.
 	 */
 	readonly sloppy?: boolean;
+	/** Whether the program can't replace a built-in function in the object that has it. */
+	readonly fixedBuiltins?: boolean;
 	/**
 	 * The launcher of an ES module entry, which Node evaluates inside a promise job:
 	 * the jobs its evaluation queues run before any `process.nextTick` callback.
@@ -797,6 +792,7 @@ export const OPERAND_SHAPE = (() => {
 		Op.Object,
 		Op.Jump,
 		Op.MathCall,
+		Op.BuiltinCall,
 		Op.Runtime,
 		Op.ModuleInitialize,
 		Op.ModuleAssign,
@@ -1077,6 +1073,7 @@ export function emptyGraph(header: FamilyHeader): Graph {
 		async: header.async === true,
 		generator: header.generator === true,
 		sloppy: header.sloppy === true,
+		fixedBuiltins: header.fixedBuiltins === true,
 		moduleEntry: header.moduleEntry === true,
 		entry: header.entry,
 		signature: header.signature,
@@ -1356,6 +1353,7 @@ export function familyIr(
 		async: header.async === true,
 		generator: header.generator === true,
 		sloppy: header.sloppy === true,
+		fixedBuiltins: header.fixedBuiltins === true,
 		moduleEntry: header.moduleEntry === true,
 		entry: header.entry,
 		signature: header.signature,
@@ -1528,7 +1526,8 @@ export function canonicalBytes(
 		(ir.async ? 1 : 0) |
 			(ir.generator ? 2 : 0) |
 			(ir.moduleEntry ? 4 : 0) |
-			(ir.sloppy ? 8 : 0),
+			(ir.sloppy ? 8 : 0) |
+			(ir.fixedBuiltins ? 16 : 0),
 		ir.length,
 		ir.blocks,
 		ir.operands.length,
@@ -1598,17 +1597,17 @@ export function canonicalBytes(
 export interface ArgumentsObject {
 	/** Whether it has a `callee`, as one of sloppy code does. */
 	readonly sloppy: boolean;
-	/**
-	 * Whether a use may find out that it needs the object after all. That use builds it in
-	 * the place of this value, where later uses find it, so the value has to be in memory.
-	 */
-	readonly built: boolean;
 }
 
 /** How the uses of a rest array or an arguments object get by without it. */
 export interface ArgumentVector {
 	/** With fewer incoming arguments than this it is built up front. */
 	readonly minimum: number;
+	/**
+	 * Whether a use may find out that it needs the object after all. That use builds it in
+	 * the place of this value, where later uses find it, so the value has to be in memory.
+	 */
+	readonly built: boolean;
 	/** Nothing for a rest array. */
 	readonly object?: ArgumentsObject;
 }
@@ -1629,7 +1628,8 @@ const MAX_FIXED_COUNT = 0xfff;
  * A fixed index that is absent has the object built up front, as an inherited getter can
  * retain the receiver and change subsequent reads. A computed index, `f.apply(x, arguments)`
  * and `slice.call(arguments)` only turn out to need the object when they run, for an index
- * past the end or a method that isn't the original one.
+ * past the end or a method that isn't the original one. A rest array has the first and the
+ * second of these uses.
  *
  * An object that maps parameters has their cells as further operands. The front end leaves
  * those out where no write can pass through the object in either direction.
@@ -1668,7 +1668,7 @@ export function argumentVectors(
 		for (; at < end; at++) {
 			const use = users[at]!;
 			const key = ir.b[use]!;
-			if (producer !== rest && forwardsArguments(ir, use, producer)) {
+			if (forwardsArguments(ir, use, producer, producer !== rest)) {
 				forwarded.push(use);
 				built = true;
 				continue;
@@ -1684,7 +1684,7 @@ export function argumentVectors(
 		}
 		if (at < end) continue;
 		const vector: ArgumentVector =
-			producer === rest ? { minimum } : { minimum, object: { sloppy, built } };
+			producer === rest ? { minimum, built } : { minimum, built, object: { sloppy } };
 		of.set(rest, vector);
 		of.set(producer, vector);
 		for (const call of forwarded) calls.set(call, producer);
@@ -1702,8 +1702,16 @@ export function fixedCount(ir: FamilyIr, key: number, base: number): number | un
 		: undefined;
 }
 
-/** Whether `use` is `f.apply(x, value)` or `f.call(value)`, with at most one operand after it. */
-function forwardsArguments(ir: FamilyIr, use: number, value: number): boolean {
+/**
+ * Whether `use` is `f.apply(x, value)` or, for an arguments object, `f.call(value)` with at
+ * most one operand after it.
+ */
+function forwardsArguments(
+	ir: FamilyIr,
+	use: number,
+	value: number,
+	isObject: boolean,
+): boolean {
 	if (ir.op[use] !== Op.CallMethod) return false;
 	const method = ir.a[use]!;
 	if (ir.op[method] !== Op.GetNamed) return false;
@@ -1712,7 +1720,7 @@ function forwardsArguments(ir: FamilyIr, use: number, value: number): boolean {
 	const position =
 		name === "apply" && operands.length === 3
 			? 2
-			: name === "call" && operands.length <= 3
+			: isObject && name === "call" && operands.length <= 3
 				? 1
 				: -1;
 	return (

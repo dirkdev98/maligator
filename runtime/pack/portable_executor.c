@@ -469,6 +469,7 @@ static const char *prepare_operation(
     case MAL_OP_ARRAY:
     case MAL_OP_OBJECT:
     case MAL_OP_MATH_CALL:
+    case MAL_OP_BUILTIN_CALL:
     case MAL_OP_CALL_VALUE:
     case MAL_OP_CALL_METHOD:
     case MAL_OP_JUMP:
@@ -536,6 +537,8 @@ static const char *prepare_operation(
         operation->name = new_name(family->arena, names[a].bytes, names[a].length);
         operation->math = new_name(family->arena, math->bytes, math->length);
         return operation->name != nullptr && operation->math != nullptr ? nullptr : "out of memory";
+    case MAL_OP_BUILTIN_CALL:
+        return in_range(a, MAL_POC_BUILTIN_COUNT) ? nullptr : "a built-in function is out of range";
     case MAL_OP_CALL_METHOD:
         return c >= 1 ? nullptr : "a method call has no receiver";
     case MAL_OP_MODULE_INITIALIZE:
@@ -1874,6 +1877,10 @@ static __attribute__((noinline)) MalValue execute(
             if (exception_pending(vm)) break;
             gather(list, values, family->operands, b, c);
             result = mal_poc_call_method(vm, found[1], found[0], list, c);
+            break;
+        case MAL_OP_BUILTIN_CALL:
+            gather(list, values, family->operands, b, c);
+            result = mal_poc_builtin(vm, a, MAL_POC_UNDEFINED, list, c);
             break;
         case MAL_OP_RESUMING:
             result = entry_state != nullptr ? MAL_POC_TRUE : MAL_POC_FALSE;

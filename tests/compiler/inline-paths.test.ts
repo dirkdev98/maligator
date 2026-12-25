@@ -260,38 +260,38 @@ export function run(mode, n, kind) {
 };
 
 const mathNames = ["sqrt", "abs", "min", "max", "floor", "ceil", "trunc", "round"];
-const math = mathNames.map((name) =>
+const math = [...mathNames, "sign", "imul"].map((name) =>
 	arithmetic(
 		`Math.${name} with Numbers and coercion`,
-		`Math.${name}(x${name === "min" || name === "max" ? ", c" : ""})`,
+		`Math.${name}(x${["min", "max", "imul"].includes(name) ? ", c" : ""})`,
 		`[mode === "zeros" ? -0 : mode === "large" ? 2 ** 70 : mode === "nan" ? NaN
 			: mode === "near-tie" ? 0.49999999999999994 : mode === "negative-tie" ? -0.5
 			: mode === "infinite" ? -Infinity : -2.5, { valueOf() { return 2.5; } }, 0, 2]`,
 		[
 			{
 				mode: "hit",
-				calls: { call: noSlowPath, callLoaded: noSlowPath, callMethod: noSlowPath },
+				calls: { builtin: noSlowPath, callMethod: noSlowPath },
 			},
 			{
 				mode: "zeros",
-				calls: { call: noSlowPath, callLoaded: noSlowPath, callMethod: noSlowPath },
+				calls: { builtin: noSlowPath, callMethod: noSlowPath },
 			},
 			{
 				mode: "large",
-				calls: { call: noSlowPath, callLoaded: noSlowPath, callMethod: noSlowPath },
+				calls: { builtin: noSlowPath, callMethod: noSlowPath },
 			},
 			{
 				mode: "nan",
-				calls: { call: noSlowPath, callLoaded: noSlowPath, callMethod: noSlowPath },
+				calls: { builtin: noSlowPath, callMethod: noSlowPath },
 			},
 			...(name === "round"
 				? ["near-tie", "negative-tie", "infinite"].map((mode) => ({
 						mode,
-						calls: { call: noSlowPath, callMethod: noSlowPath },
+						calls: { builtin: noSlowPath, callMethod: noSlowPath },
 					}))
 				: []),
-			{ mode: "miss", calls: { callMethod: everyTime } },
-			{ mode: "change", calls: { callMethod: afterChange } },
+			{ mode: "miss", calls: { builtin: everyTime, callMethod: noSlowPath } },
+			{ mode: "change", calls: { builtin: afterChange, callMethod: noSlowPath } },
 		],
 	),
 );
@@ -1252,6 +1252,87 @@ export function run(mode, n) {
   return all.map((x) => probe(n / all.length, x));
 }`;
 
+/** Calls that the compiler settles because nothing can replace the function. */
+const settled: ReadonlyArray<PathRow> = [
+	{
+		name: "Array.isArray",
+		source: asking(
+			"Array.isArray(x)",
+			"!Array.isArray(x)",
+			`({
+    hit: [[], [1], new (class extends Array {})(), {}, null, undefined, 1, "text", () => 1, new Map()],
+    miss: [new Proxy([], {}), new Proxy({}, {})],
+  })[mode]`,
+		),
+		runs: [
+			{ mode: "hit", calls: { builtin: [0, 0], callMethod: noSlowPath } },
+			{ mode: "miss", calls: { builtin: [iterations, 4 * iterations] } },
+		],
+	},
+	{
+		name: "a unit of a string",
+		source: `
+function probe(n, cut, text, other) {
+  let total = 0;
+  for (let i = 0; i < n; i++) total += (i < cut ? text : other).charCodeAt(i % 3);
+  return total;
+}
+export function run(mode, n) {
+  const other = { charCodeAt: (at) => at };
+  return probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : n, "a\u20acb", other);
+}`,
+		runs: guarded("stringCharCodeAtCall"),
+	},
+	{
+		name: "a unit of a slice",
+		source: `
+function probe(n, cut, text, other) {
+  let total = 0;
+  for (let i = 0; i < n; i++) total += (i < cut ? text : other).charCodeAt(i % 3);
+  return total;
+}
+export function run(mode, n) {
+  const slice = "the lantern coast at noon".slice(4, 17);
+  const rope = "ab".repeat(n) + "cd".repeat(n);
+  return probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : n, slice, rope);
+}`,
+		runs: guarded("codeUnit"),
+	},
+	{
+		name: "a method of a string",
+		source: `
+function probe(n, cut, text, other) {
+  let total = 0;
+  for (let i = 0; i < n; i++) if ((i < cut ? text : other).includes("b")) total++;
+  return total;
+}
+export function run(mode, n) {
+  return probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : n, "abc", ["b"]);
+}`,
+		runs: guarded("callMethod"),
+	},
+	{
+		name: "a rest array that is only applied",
+		source: `
+const kept = [];
+const probeApply = (f, receiver, ...rest) => f.apply(receiver, rest);
+const probeKeep = (f, receiver, ...rest) => (kept[0] = rest, f.apply(receiver, rest));
+export function run(mode, n) {
+  const own = () => 0;
+  own.apply = (receiver, list) => list.length;
+  let total = 0;
+  for (let i = 0; i < n; i++)
+    total += (mode === "kept" ? probeKeep : probeApply)(mode === "own" ? own : Math.max, null, i, 5);
+  return total;
+}`,
+		runs: [
+			{ mode: "hit", calls: { array: [0, 0], applyRest: everyTime } },
+			{ mode: "own", calls: { array: [0, 0], applyRest: everyTime } },
+			{ mode: "kept", calls: { array: everyTime, applyRest: [0, 0] } },
+		],
+	},
+];
+
 const kinds: ReadonlyArray<PathRow> = [
 	"undefined",
 	"object",
@@ -1334,6 +1415,7 @@ const rows = [
 	...collectionPaths,
 	typed,
 	...math,
+	...settled,
 	...bindings,
 	...calls,
 	...stackPaths,

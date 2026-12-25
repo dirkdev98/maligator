@@ -11,6 +11,7 @@ import {
 	VM_ARRAY_PROTOTYPE_OFFSET,
 	VM_ARRAY_PUSH_OFFSET,
 	VM_ARRAY_POP_OFFSET,
+	VM_FUNCTION_CALL_OFFSET,
 	VM_ARRAY_ELEMENTS_EPOCH_OFFSET,
 	VM_ARRAY_ITERATION_EPOCH_OFFSET,
 	OBJECT_PROTOTYPE_OFFSET,
@@ -87,11 +88,17 @@ import {
 	STATIC_CLASS_HIGH,
 	STRING_CLASS,
 	SYMBOL_CLASS,
+	ARRAY_CLASS,
+	CALLABLE_CLASS,
 	BIGINT_CLASS,
+	OBJECT_CLASS,
 	PROXY_CALLABLE_OFFSET,
 	STRING_ATOM_BIT,
 	STRING_FLAGS_OFFSET,
 	STRING_INDIRECT_STORAGE,
+	STRING_PARENT_OFFSET,
+	STRING_ROPE_STORAGE,
+	STRING_SLICE_START_OFFSET,
 	STRING_INLINE_STORAGE,
 	STRING_LATIN1_BIT,
 	STRING_LENGTH_OFFSET,
@@ -117,6 +124,8 @@ import {
 	VM_STACK_LIMIT_OFFSET,
 } from "./abi.ts";
 import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
+import { BUILTINS, STRING_BUILTINS } from "./builtins.ts";
+import type { BuiltinName } from "./builtins.ts";
 import { dominates } from "./dominators.ts";
 import { effectsOf, mayCollect, OBSERVABLE, pollsOnReturn } from "./effects.ts";
 import type { EffectFacts } from "./effects.ts";
@@ -152,7 +161,6 @@ import {
 	isComparison,
 	isGuardedCall,
 	literalCodeUnit,
-	MATH_INTRINSICS,
 	mayThrow,
 	Op,
 	furtherFields,
@@ -161,7 +169,13 @@ import {
 	positionRow,
 	successors,
 } from "./ir.ts";
-import type { ArgumentsObject, FamilyIr, PositionTable, Signature } from "./ir.ts";
+import type {
+	ArgumentsObject,
+	FamilyIr,
+	PositionTable,
+	Signature,
+	UseIndex,
+} from "./ir.ts";
 import { liveAfter, liveness, RegClass } from "./liveness.ts";
 import type { Liveness } from "./liveness.ts";
 import { BranchRange } from "./machine.ts";
@@ -403,6 +417,49 @@ interface Body {
 	readonly analysis: FamilyAnalysis;
 }
 
+/** Whether an operation is a call of `Array.isArray`, which a branch can take the answer of. */
+function isArrayTest(ir: FamilyIr, index: number): boolean {
+	return ir.op[index] === Op.BuiltinCall && BUILTINS[ir.a[index]!]!.name === "isArray";
+}
+
+/**
+ * The reads of a method that only calls of it on the same object use, where a string has it
+ * from its prototype and the program can't put another in its place. By their index, the
+ * index of that method in `BUILTINS`. Such a call needs no value of the read for a string.
+ */
+function stringMethods(ir: FamilyIr, { users, userStart }: UseIndex) {
+	const methods = new Map<number, number>();
+	if (!ir.fixedBuiltins) return methods;
+	for (let read = 0; read < ir.length; read++) {
+		if (ir.op[read] !== Op.GetNamed) continue;
+		const builtin = STRING_BUILTINS.get(ir.names[ir.b[read]!]!);
+		if (builtin === undefined) continue;
+		const uses = users.subarray(userStart[read], userStart[read + 1]);
+		if (uses.length > 0 && uses.every((use) => callsMethod(ir, use, read)))
+			methods.set(read, builtin);
+	}
+	return methods;
+}
+
+/** Whether `use` does nothing with the method that `read` gives but call it on its object. */
+function callsMethod(ir: FamilyIr, use: number, read: number): boolean {
+	const operands = ir.operands.subarray(ir.b[use], ir.b[use]! + ir.c[use]!);
+	if (ir.op[use] === Op.CallMethod)
+		return ir.a[use] === read && operands[0] === ir.a[read] && !operands.includes(read);
+	return (
+		callsCharCodeAt(ir, use) &&
+		operands[0] === read &&
+		operands[1] === ir.a[read] &&
+		operands[2] !== read
+	);
+}
+
+function callsCharCodeAt(ir: FamilyIr, index: number): boolean {
+	return (
+		ir.op[index] === Op.Runtime && RUNTIME[ir.a[index]!]!.name === "stringCharCodeAtCall"
+	);
+}
+
 function stepsIterator(ir: FamilyIr, index: number): boolean {
 	return ir.op[index] === Op.Runtime && ITERATOR_STEPS.has(ir.a[index]!);
 }
@@ -427,6 +484,7 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 				user === Op.Not ||
 				user === Op.Branch ||
 				user === Op.MathCall ||
+				user === Op.BuiltinCall ||
 				user === Op.Jump
 			) {
 				numericUse[index] = 1;
@@ -436,6 +494,7 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 		const op = ir.op[index]!;
 		if (
 			(isComparison(op) ||
+				isArrayTest(ir, index) ||
 				op === Op.UnitEq ||
 				op === Op.UnitNe ||
 				op === Op.IsCallee ||
@@ -731,6 +790,10 @@ function mayCallAt(
 		case Op.Neg:
 		case Op.ToNumber:
 			return !number(a);
+		case Op.BuiltinCall:
+			return (
+				isArrayTest(ir, index) || !ir.operands.subarray(b, b + ir.c[index]!).every(number)
+			);
 		default:
 			return true;
 	}
@@ -809,8 +872,8 @@ function planFunction(
 	const { scratch } = analysis;
 	const body = analyzeBody(ir, analysis);
 	const argumentsIn = argumentVectors(ir, analysis.uses);
-	const builtInPlace = (value: number) =>
-		argumentsIn.of.get(value)?.object?.built === true;
+	const stringReads = stringMethods(ir, analysis.uses);
+	const builtInPlace = (value: number) => argumentsIn.of.get(value)?.built === true;
 	const optional = new OptionalRevisits(inputs.revisits);
 	const versions = planVersions(
 		ir,
@@ -845,6 +908,7 @@ function planFunction(
 			op === Op.Array ||
 			op === Op.Object ||
 			op === Op.MathCall ||
+			op === Op.BuiltinCall ||
 			op === Op.Runtime ||
 			op === Op.ModuleInitialize ||
 			op === Op.ModuleAssign
@@ -977,6 +1041,7 @@ function planFunction(
 		revisits: optional.left,
 		body,
 		argumentsIn,
+		stringReads,
 		first,
 		doubles,
 		generic,
@@ -1074,6 +1139,7 @@ function encode<Relocation>(
 	const {
 		body,
 		argumentsIn,
+		stringReads,
 		first,
 		doubles,
 		generic,
@@ -2292,6 +2358,33 @@ function encode<Relocation>(
 			asm.bind(done);
 			return;
 		}
+		if (op === Op.BuiltinCall) {
+			// `Array.isArray`. An Array has a value class of its own, and only a Proxy needs more.
+			const yes = targets?.truthy ?? asm.label();
+			const no = targets?.falsy ?? asm.label();
+			const proxy = asm.label();
+			const from = readBoxed(ir.operands[b]!, T0);
+			asm.branchClass(from, ARRAY_CLASS, true, yes);
+			asm.branchClass(from, OBJECT_CLASS, false, no);
+			asm.payload(T2, from);
+			asm.load8(TAG, T2, HEAP_TYPE_OFFSET);
+			asm.branch32Immediate("eq", TAG, heapType.proxy, proxy);
+			if (targets === undefined) {
+				asm.bind(no);
+				constantResult(false);
+				asm.jump(done);
+				asm.bind(yes);
+				constantResult(true);
+				asm.bind(done);
+			} else if (targets.next !== no) asm.jump(no);
+			later(() => {
+				asm.bind(proxy);
+				callBuiltin(index);
+				asm.branch64Constant("eq", RET, Value.true, T0, yes);
+				asm.jump(no);
+			});
+			return;
+		}
 		if (op === Op.IsCallee) {
 			// The planner puts the branch right behind it, so no caller needs the value.
 			if (targets === undefined)
@@ -2632,6 +2725,79 @@ function encode<Relocation>(
 		resultBoxed(index, RET);
 	};
 
+	/** Computes a `Math` function here when all arguments are Numbers, or goes to `fallback`. */
+	const computeMath = (index: number, name: BuiltinName, fallback: Label) => {
+		const start = ir.b[index]!;
+		const count = ir.c[index]!;
+		if (name === "imul") {
+			const left = toInt32(ir.operands[start]!, T0, fallback);
+			const right = toInt32(ir.operands[start + 1]!, T1, fallback);
+			asm.multiply32(T2, left, right);
+			if (current.rep[index] === DOUBLE) {
+				const to = defDouble(index);
+				asm.int32ToDouble(to, T2);
+				commitDouble(index, to);
+			} else {
+				const to = defGeneral(index);
+				asm.boxInt32(to, T2);
+				commitGeneral(index, to);
+			}
+			return;
+		}
+		const argument = (entry: number, temp: Double) =>
+			readNumber(ir.operands[start + entry]!, temp, fallback, T0);
+		const to = current.rep[index] === DOUBLE ? defDouble(index) : D2;
+		if (name === "max" || name === "min") {
+			if (count === 0) {
+				asm.constantDouble(to, name === "max" ? -Infinity : Infinity);
+			} else {
+				let accumulator = argument(0, D0);
+				for (let entry = 1; entry < count; entry++) {
+					const next = argument(entry, D1);
+					if (name === "max") asm.maxDouble(D0, accumulator, next);
+					else asm.minDouble(D0, accumulator, next);
+					accumulator = D0;
+				}
+				asm.moveDouble(to, accumulator);
+			}
+			resultDouble(index, to);
+			return;
+		}
+		const x = argument(0, D0);
+		switch (name) {
+			case "sqrt":
+				asm.sqrtDouble(to, x);
+				break;
+			case "floor":
+			case "ceil":
+			case "trunc":
+			case "round":
+				asm.round(name, to, x);
+				break;
+			case "abs":
+				asm.absDouble(to, x);
+				break;
+			case "sign": {
+				// NaN and both zeros are their own sign. The others need no branch, which would
+				// go wrong half of the time for mixed signs.
+				const same = asm.label();
+				asm.moveDouble(D2, x);
+				asm.branchDoubleFalsy(D2, asm.near(same));
+				asm.doubleToBits(T0, D2);
+				asm.constant32(T1, 1);
+				asm.constant32(T2, -1);
+				asm.select64Immediate(T0, "lt", 64, T0, 0, T2, T1);
+				asm.int32ToDouble(D2, T0);
+				asm.bind(same);
+				asm.moveDouble(to, D2);
+				break;
+			}
+			default:
+				throw new Error(`${ir.name}: no code for ${name}`);
+		}
+		resultDouble(index, to);
+	};
+
 	/**
 	 * `Math.<name>(...)`: while the runtime's primordial-binding epoch is still the
 	 * initial one, `Math` and its members are the realm's own, so reading them runs
@@ -2639,52 +2805,14 @@ function encode<Relocation>(
 	 * fallback reads both and calls the member, as the source does.
 	 */
 	const emitMathCall = (index: number) => {
-		const intrinsic = MATH_INTRINSICS[ir.a[index]!]!;
+		const { name } = BUILTINS[ir.a[index]!]!;
 		const start = ir.b[index]!;
 		const count = ir.c[index]!;
 		const fallback = asm.label();
 		const done = asm.label();
 		loadVmWord(TAG, realms ? RealmVm.primordialEpoch : VM_PRIMORDIAL_EPOCH_OFFSET);
 		asm.branch64Immediate("ne", TAG, SEMANTIC_EPOCH_INITIAL, fallback);
-		const argument = (entry: number, temp: Double) =>
-			readNumber(ir.operands[start + entry]!, temp, fallback, T0);
-		let result: Double;
-		const to = current.rep[index] === DOUBLE ? defDouble(index) : D2;
-		if (intrinsic.arity < 0) {
-			if (count === 0) {
-				asm.constantDouble(to, intrinsic.name === "max" ? -Infinity : Infinity);
-			} else {
-				let accumulator = argument(0, D0);
-				for (let entry = 1; entry < count; entry++) {
-					const next = argument(entry, D1);
-					if (intrinsic.name === "max") asm.maxDouble(D0, accumulator, next);
-					else asm.minDouble(D0, accumulator, next);
-					accumulator = D0;
-				}
-				asm.moveDouble(to, accumulator);
-			}
-			result = to;
-		} else {
-			const x = argument(0, D0);
-			switch (intrinsic.name) {
-				case "sqrt":
-					asm.sqrtDouble(to, x);
-					break;
-				case "floor":
-				case "ceil":
-				case "trunc":
-				case "round":
-					asm.round(intrinsic.name, to, x);
-					break;
-				case "abs":
-					asm.absDouble(to, x);
-					break;
-				default:
-					throw new Error(`${ir.name}: no code for Math.${intrinsic.name}`);
-			}
-			result = to;
-		}
-		resultDouble(index, result);
+		computeMath(index, name, fallback);
 		asm.bind(done);
 		const offset = sites.offsets.get(index)!;
 		const state = sites.state.get(index)!;
@@ -2730,6 +2858,36 @@ function encode<Relocation>(
 			asm.bind(exit);
 			exitTo(generic, index, RET);
 		});
+	};
+
+	/** A call of a built-in function that nothing can replace. */
+	const emitBuiltinCall = (index: number) => {
+		const { name } = BUILTINS[ir.a[index]!]!;
+		if (name === "isArray") {
+			if (body.fused[index] === 0) emitComparison(index);
+			return;
+		}
+		const slow = asm.label();
+		const done = asm.label();
+		computeMath(index, name, slow);
+		asm.bind(done);
+		later(() => {
+			asm.bind(slow);
+			callBuiltin(index);
+			resultBoxed(index, RET);
+			asm.jump(done);
+		});
+	};
+	/** Has the runtime perform a `BuiltinCall`, whose result is in RET. */
+	const callBuiltin = (index: number) => {
+		const count = ir.c[index]!;
+		storeArguments(ir.b[index]!, count);
+		asm.constant32(ARG1, ir.a[index]!);
+		asm.constant64(ARG2, Value.undefined);
+		asm.frameAddress(ARG3, vectorBase);
+		asm.constant32(ARG4, count);
+		callHelper(HELPERS.builtin);
+		checkException();
 	};
 
 	const passBoxed = (value: number, at: number) => {
@@ -3993,6 +4151,7 @@ function encode<Relocation>(
 		value: number,
 		key: number,
 		object: ArgumentsObject,
+		built: boolean,
 	) => {
 		const miss = asm.label();
 		const done = asm.label();
@@ -4013,7 +4172,7 @@ function encode<Relocation>(
 		later(() => {
 			asm.bind(miss);
 			readInto(ARG2, key);
-			if (object.built) {
+			if (built) {
 				asm.frameAddress(ARG1, slot(value));
 				asm.frameAddress(ARG3, argsSlot);
 				argumentsCallee(object, ARG4);
@@ -4029,21 +4188,30 @@ function encode<Relocation>(
 			asm.jump(done);
 		});
 	};
-	/** `f.apply(x, arguments)` and `f.call(arguments)`, which find the object unbuilt or not. */
+	/** `f.apply(x, arguments)` and `f.call(arguments)`, which find the object or array unbuilt or not. */
 	const emitArgumentsCall = (index: number, value: number) => {
 		const method = ir.a[index]!;
 		const start = ir.b[index]!;
 		const count = ir.c[index]! - 1;
 		const applies = ir.names[ir.b[method]!] === "apply";
+		const { object } = argumentsIn.of.get(value)!;
 		storeArguments(start + 1, count);
-		argumentsCallee(argumentsIn.of.get(value)!.object!, T0);
-		asm.storeFrame(T0, vectorWord(count));
+		if (object !== undefined) {
+			argumentsCallee(object, T0);
+			asm.storeFrame(T0, vectorWord(count));
+		}
 		readInto(ARG1, method);
 		readInto(ARG2, ir.operands[start]!);
 		asm.frameAddress(ARG3, vectorBase);
 		asm.frameAddress(ARG4, argsSlot);
-		if (!applies) asm.constant32(ARG5, count);
-		callHelper(applies ? HELPERS.applyArguments : HELPERS.callWithArguments);
+		if (object === undefined) {
+			asm.constant32(ARG5, ir.a[value]!);
+			callHelper(HELPERS.applyRest);
+		} else if (applies) callHelper(HELPERS.applyArguments);
+		else {
+			asm.constant32(ARG5, count);
+			callHelper(HELPERS.callWithArguments);
+		}
 		// The call may have built the object, also one that threw.
 		asm.loadFrame(TAG, vectorWord(applies ? 1 : 0));
 		asm.storeFrame(TAG, slot(value));
@@ -4055,7 +4223,7 @@ function encode<Relocation>(
 	const emitElementRead = (index: number, a: number, b: number) => {
 		const vector = argumentsIn.of.get(a);
 		if (vector?.object !== undefined) {
-			emitArgumentRead(index, a, b, vector.object);
+			emitArgumentRead(index, a, b, vector.object, vector.built);
 			return;
 		}
 		const object = readBoxed(a, ARG1);
@@ -4089,6 +4257,68 @@ function encode<Relocation>(
 			resultBoxed(index, RET);
 			checkException();
 			asm.jump(done);
+		});
+	};
+
+	/**
+	 * Loads the unit of the string `a` at `b` into RET, or goes to `miss` when `a` is no
+	 * string or has no unit there. Clobbers the argument registers.
+	 */
+	const loadCodeUnit = (a: number, b: number, miss: Label) => {
+		const object = readBoxed(a, ARG1);
+		const indirect = asm.label();
+		const loaded = asm.label();
+		asm.branchClass(object, STRING_CLASS, false, miss);
+		// A boxed int32's low word is the int32, so the bounds check and the
+		// indexed load take either form.
+		const unboxed = current.rep[b] === INT32;
+		const key = unboxed ? readInt(b, ARG2) : readBoxed(b, ARG2);
+		if (!unboxed) asm.branchClass(key, INT32_CLASS, false, miss);
+		asm.payload(ARG3, object);
+		asm.load32(CELL, ARG3, STRING_LENGTH_OFFSET);
+		asm.branch32("hs", key, CELL, miss);
+		const loadStorage = () => {
+			asm.load64(CELL, ARG3, STRING_FLAGS_OFFSET);
+			asm.shiftRight64(ROW, CELL, STRING_STORAGE_SHIFT);
+		};
+		// Loads the unit at `at` of the flat string in ARG3.
+		const loadFlat = (at: General) => {
+			const twoByte = asm.label();
+			asm.lowBits32(ROW, ROW, 3);
+			asm.embeddedOrPointer(
+				WORD,
+				ARG3,
+				STRING_UNITS_OFFSET,
+				ROW,
+				STRING_INLINE_STORAGE,
+				LOADED,
+			);
+			asm.branchBit(CELL, STRING_LATIN1_BIT, false, asm.near(twoByte));
+			asm.loadInteger("u8", RET, WORD, at);
+			asm.jump(loaded);
+			asm.bind(twoByte);
+			asm.loadInteger("u16", RET, WORD, at);
+		};
+		loadStorage();
+		asm.branchTest32(ROW, STRING_INDIRECT_STORAGE, true, indirect);
+		loadFlat(key);
+		asm.bind(loaded);
+		later(() => {
+			const rope = asm.label();
+			asm.bind(indirect);
+			asm.branchTest32(ROW, STRING_ROPE_STORAGE, true, rope);
+			asm.load32(LOADED, ARG3, STRING_SLICE_START_OFFSET);
+			asm.add32(ARG2, key, LOADED);
+			asm.load64(ARG3, ARG3, STRING_PARENT_OFFSET);
+			loadStorage();
+			loadFlat(ARG2);
+			asm.jump(loaded);
+			asm.bind(rope);
+			asm.move64(ARG1, object);
+			if (unboxed) asm.boxInt32(ARG2, key);
+			else asm.move64(ARG2, key);
+			callHelper(HELPERS.codeUnit);
+			asm.jump(loaded);
 		});
 	};
 
@@ -4208,6 +4438,9 @@ function encode<Relocation>(
 				return;
 			case Op.MathCall:
 				emitMathCall(index);
+				return;
+			case Op.BuiltinCall:
+				emitBuiltinCall(index);
 				return;
 			case Op.Call: {
 				const signature = calledSignature(ir, index);
@@ -4412,6 +4645,20 @@ function encode<Relocation>(
 				return;
 			case Op.Runtime: {
 				const name = RUNTIME[a]!.name;
+				if (callsCharCodeAt(ir, index) && stringReads.has(ir.operands[b]!)) {
+					const slow = asm.label();
+					const done = asm.label();
+					loadCodeUnit(ir.operands[b + 1]!, ir.operands[b + 2]!, slow);
+					asm.boxInt32(RET, RET);
+					resultBoxed(index, RET);
+					asm.bind(done);
+					later(() => {
+						asm.bind(slow);
+						callRuntime(index, a, b, c);
+						asm.jump(done);
+					});
+					return;
+				}
 				const vector = argumentsIn.of.get(index);
 				if (vector !== undefined) {
 					if (vector.minimum === 0) {
@@ -4547,7 +4794,8 @@ function encode<Relocation>(
 				return;
 			}
 			case Op.Rest: {
-				const limit = argumentsIn.of.get(index)?.minimum;
+				const vector = argumentsIn.of.get(index);
+				const limit = vector?.minimum;
 				const allocate = () => {
 					asm.loadFrame(ARG1, argsSlot);
 					asm.loadFrame(ARG2, argcSlot);
@@ -4559,6 +4807,10 @@ function encode<Relocation>(
 					helperResult();
 				};
 				if (limit === undefined) allocate();
+				else if (limit === 0 && vector?.object === undefined) {
+					asm.constant64(LOADED, Value.undefined);
+					commitGeneral(index, LOADED);
+				}
 				// Nothing reads the value of an object that is not built up front.
 				else if (limit > 0) {
 					const materialize = asm.label();
@@ -4624,6 +4876,16 @@ function encode<Relocation>(
 				const miss = asm.label();
 				const done = asm.label();
 				const name = ir.names[b]!;
+				if (stringReads.has(index) && mayBeString(a)) {
+					const text = asm.label();
+					asm.branchClass(object, STRING_CLASS, true, text);
+					later(() => {
+						asm.bind(text);
+						asm.constant64(LOADED, Value.empty);
+						resultBoxed(index, LOADED);
+						asm.jump(done);
+					});
+				}
 				if (argumentsIn.of.has(a)) {
 					const materialized = asm.label();
 					asm.branch64Constant("ne", object, Value.undefined, TAG, materialized);
@@ -4747,53 +5009,14 @@ function encode<Relocation>(
 				emitElementRead(index, a, b);
 				return;
 			case Op.CodeUnit: {
-				const object = readBoxed(a, ARG1);
 				const to = defGeneral(index);
 				const minusOne = asm.label();
-				const indirect = asm.label();
-				const twoByte = asm.label();
-				const loaded = asm.label();
 				const done = asm.label();
-				asm.branchClass(object, STRING_CLASS, false, minusOne);
-				// A boxed int32's low word is the int32, so the bounds check and the
-				// indexed load take either form.
-				const unboxed = current.rep[b] === INT32;
-				const key = unboxed ? readInt(b, ARG2) : readBoxed(b, ARG2);
-				if (!unboxed) asm.branchClass(key, INT32_CLASS, false, minusOne);
-				asm.payload(ARG3, object);
-				asm.load32(CELL, ARG3, STRING_LENGTH_OFFSET);
-				asm.branch32("hs", key, CELL, minusOne);
-				// A flat string reads its unit in place; slices and ropes walk to theirs
-				// in the pack.
-				asm.load64(CELL, ARG3, STRING_FLAGS_OFFSET);
-				asm.shiftRight64(ROW, CELL, STRING_STORAGE_SHIFT);
-				asm.branchTest32(ROW, STRING_INDIRECT_STORAGE, true, indirect);
-				asm.lowBits32(ROW, ROW, 3);
-				asm.embeddedOrPointer(
-					WORD,
-					ARG3,
-					STRING_UNITS_OFFSET,
-					ROW,
-					STRING_INLINE_STORAGE,
-					LOADED,
-				);
-				asm.branchBit(CELL, STRING_LATIN1_BIT, false, asm.near(twoByte));
-				asm.loadInteger("u8", RET, WORD, key);
-				asm.jump(loaded);
-				asm.bind(twoByte);
-				asm.loadInteger("u16", RET, WORD, key);
-				asm.bind(loaded);
+				loadCodeUnit(a, b, minusOne);
 				asm.boxInt32(to, RET);
 				asm.bind(done);
 				commitGeneral(index, to);
 				later(() => {
-					asm.bind(indirect);
-					asm.move64(ARG1, object);
-					if (unboxed) asm.boxInt32(ARG2, key);
-					else asm.move64(ARG2, key);
-					callHelper(HELPERS.codeUnit);
-					asm.boxInt32(to, RET);
-					asm.jump(done);
 					asm.bind(minusOne);
 					asm.constant64(to, Value.int32Tag | 0xffff_ffffn);
 					asm.jump(done);
@@ -4892,16 +5115,57 @@ function encode<Relocation>(
 					emitArgumentsCall(index, forwarded);
 					return;
 				}
+				const name = ir.op[a] === Op.GetNamed ? ir.names[ir.b[a]!] : undefined;
 				const emitCall = () => {
+					if ((name === "get" || name === "has") && c === 2) {
+						readInto(ARG1, a);
+						readInto(ARG2, receiver);
+						readInto(ARG3, ir.operands[b + 1]!);
+						callHelper(HELPERS.lookupCall);
+						helperResult();
+						return;
+					}
 					storeArguments(b + 1, c - 1);
-					readInto(ARG1, a);
 					readInto(ARG2, receiver);
 					asm.frameAddress(ARG3, vectorBase);
 					asm.constant32(ARG4, c - 1);
+					const builtin = stringReads.get(a);
+					if (builtin !== undefined && mayBeString(receiver)) {
+						const text = asm.label();
+						const called = asm.label();
+						asm.branchClass(ARG2, STRING_CLASS, true, text);
+						readInto(ARG1, a);
+						callHelper(HELPERS.callMethod);
+						helperResult();
+						asm.bind(called);
+						later(() => {
+							asm.bind(text);
+							asm.constant32(ARG1, builtin);
+							callHelper(HELPERS.builtin);
+							helperResult();
+							asm.jump(called);
+						});
+						return;
+					}
+					readInto(ARG1, a);
+					if (name === "call" && c > 1) {
+						// The original `Function.prototype.call` only passes on what it gets.
+						const other = asm.label();
+						if (realms) {
+							loadVmWord(TAG, RealmVm.intrinsics);
+							asm.load64(TAG, TAG, RealmVm.functionCall);
+						} else loadVmWord(TAG, VM_FUNCTION_CALL_OFFSET);
+						asm.branch64("ne", ARG1, TAG, asm.near(other));
+						asm.branchClass(ARG2, CALLABLE_CLASS, false, asm.near(other));
+						asm.move64(ARG1, ARG2);
+						asm.loadFrame(ARG2, vectorBase);
+						asm.frameAddress(ARG3, vectorWord(1));
+						asm.constant32(ARG4, c - 2);
+						asm.bind(other);
+					}
 					callHelper(HELPERS.callMethod);
 					helperResult();
 				};
-				const name = ir.op[a] === Op.GetNamed ? ir.names[ir.b[a]!] : undefined;
 				const array = (name === "push" && c === 2) || (name === "pop" && c === 1);
 				const math =
 					ir.op[receiver] === Op.Global &&

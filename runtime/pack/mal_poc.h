@@ -153,6 +153,9 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_STRING_FLAGS_OFFSET 8
 #define MAL_POC_STRING_STORAGE_SHIFT 57
 #define MAL_POC_STRING_INDIRECT_STORAGE (1u << 2)
+#define MAL_POC_STRING_ROPE_STORAGE 1
+#define MAL_POC_STRING_PARENT_OFFSET 16
+#define MAL_POC_STRING_SLICE_START_OFFSET 24
 #define MAL_POC_STRING_INLINE_STORAGE 1
 #define MAL_POC_STRING_LATIN1_BIT 63
 #define MAL_POC_STRING_ATOM_BIT 62
@@ -167,6 +170,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_VM_ARRAY_PROTOTYPE_OFFSET 56080
 #define MAL_POC_VM_ARRAY_PUSH_OFFSET 56096
 #define MAL_POC_VM_ARRAY_POP_OFFSET 58848
+#define MAL_POC_VM_FUNCTION_CALL_OFFSET 56128
 #define MAL_POC_VM_ARRAY_ELEMENTS_EPOCH_OFFSET 110584
 #define MAL_POC_VM_ARRAY_ITERATION_EPOCH_OFFSET 110616
 #define MAL_POC_OBJECT_PROTOTYPE_OFFSET 16
@@ -873,6 +877,10 @@ MalValue mal_poc_process_argv(MalVm *vm, int32_t index);
 /** ToNumber, including ToPrimitive on objects. */
 MalValue mal_poc_number(MalVm *vm, MalValue value);
 MalValue mal_poc_to_number(MalVm *vm, MalValue value);
+#define MAL_POC_BUILTIN_COUNT 40
+/** Calls the function that the compiler's `BUILTINS` has at `builtin`, and roots its operands. */
+MalValue mal_poc_builtin(
+    MalVm *vm, int32_t builtin, MalValue receiver, const MalValue *args, int32_t count);
 /** A binary operator (MalPocBinaryOp) with the complete language semantics. */
 MalValue mal_poc_binary(MalVm *vm, int32_t op, MalValue left, MalValue right);
 /** `value === s` for a one-unit string `s`. Never runs JavaScript, allocates or throws. */
@@ -1002,6 +1010,9 @@ MalValue mal_poc_call_loaded(
 );
 MalValue mal_poc_regexp_exec_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);
 MalValue mal_poc_regexp_test_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);
+/** A call with one argument of a method named `get` or `has`, which a collection answers directly. */
+MalValue mal_poc_lookup_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue key);
+/** `callee` is MAL_POC_EMPTY where the receiver is a string whose method nothing can replace. */
 MalValue mal_poc_string_char_code_at_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);
 /*
  * A call with one argument whose result code asks for its `length` and nothing else.
@@ -1031,6 +1042,13 @@ MalValue mal_poc_arguments_element(
 MalValue mal_poc_apply_arguments(
     MalVm *vm, MalValue callee, MalValue receiver, MalValue *operands,
     const MalPocArguments *incoming);
+/**
+ * As `mal_poc_apply_arguments`, for the rest array of the incoming values from `first` on.
+ * It leaves that array in `operands[1]` when the method isn't the original one.
+ */
+MalValue mal_poc_apply_rest(
+    MalVm *vm, MalValue callee, MalValue receiver, MalValue *operands,
+    const MalPocArguments *incoming, int32_t first);
 /**
  * `receiver.call(arguments, ...)` with `count` operands, of which `operands[0]` is the
  * arguments object and `operands[count]` its `callee`, as above. The original

@@ -1,4 +1,5 @@
 import type { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
+import { BUILTINS } from "./builtins.ts";
 import { dominates } from "./dominators.ts";
 import {
 	isBinary,
@@ -1262,6 +1263,8 @@ export function typeOf(
 			return ir.constantRefs[ir.a[index]!]!.specifier === null ? PRIMITIVE : ANY;
 		case Op.MathCall:
 			return speculate ? NUMBER : ANY;
+		case Op.BuiltinCall:
+			return BUILTINS[ir.a[index]!]!.returns;
 		case Op.Call:
 			return returnedKinds(ir, index);
 		case Op.Param:

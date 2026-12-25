@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 102;
+export const PACK_ABI_VERSION = 103;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -23,6 +23,7 @@ export const HELPERS = {
 	negate: "_mal_poc_negate",
 	unary: "_mal_poc_unary",
 	toNumber: "_mal_poc_to_number",
+	builtin: "_mal_poc_builtin",
 	number: "_mal_poc_number",
 	exceptionPending: "_mal_poc_exception_pending",
 	call: "_mal_poc_call",
@@ -53,6 +54,8 @@ export const HELPERS = {
 	countedCall: "_mal_poc_counted_call",
 	argumentsElement: "_mal_poc_arguments_element",
 	applyArguments: "_mal_poc_apply_arguments",
+	applyRest: "_mal_poc_apply_rest",
+	lookupCall: "_mal_poc_lookup_call",
 	callWithArguments: "_mal_poc_call_with_arguments",
 	throw: "_mal_poc_throw",
 	catch: "_mal_poc_catch",
@@ -157,6 +160,12 @@ export const STRING_CLASS = -6;
 export const SYMBOL_CLASS = -5;
 /** `value >> 48` (arithmetic) of a BigInt. */
 export const BIGINT_CLASS = -4;
+/** `value >> 48` (arithmetic) of an object that is neither an Array nor a function. */
+export const OBJECT_CLASS = -3;
+/** `value >> 48` (arithmetic) of an Array. */
+export const ARRAY_CLASS = -2;
+/** `value >> 48` (arithmetic) of a function that isn't a Proxy. */
+export const CALLABLE_CLASS = -1;
 
 /** Capture stores check the isolate's SATB flag and the heap's remembered set. */
 export const VM_ISOLATE_OFFSET = 16;
@@ -248,6 +257,7 @@ export const RealmVm = {
 	arrayPrototype: 32,
 	arrayPush: 48,
 	arrayPop: 2_800,
+	functionCall: 80,
 } as const;
 
 /**
@@ -309,14 +319,18 @@ export const STORAGE_FIELDS_OFFSET = 8;
 export const STRING_LENGTH_OFFSET = 4;
 /**
  * `MalString`'s word holding its 3-bit storage kind at `STRING_STORAGE_SHIFT` and
- * its `latin1` flag. Kinds with `STRING_INDIRECT_STORAGE` set (slices, ropes and
- * builders) reach their units through other strings; the rest are flat, with a
- * pointer to their units at `STRING_UNITS_OFFSET`, or the units themselves there
- * when inline.
+ * its `latin1` flag. Kinds with `STRING_INDIRECT_STORAGE` set reach their units
+ * through other strings: a slice through the flat one at `STRING_PARENT_OFFSET`, from
+ * the unit at `STRING_SLICE_START_OFFSET` on, and a rope, which has `STRING_ROPE_STORAGE`
+ * set as well, through two of any kind. The rest are flat, with a pointer to their units
+ * at `STRING_UNITS_OFFSET`, or the units themselves there when inline.
  */
 export const STRING_FLAGS_OFFSET = 8;
 export const STRING_STORAGE_SHIFT = 57;
 export const STRING_INDIRECT_STORAGE = 1 << 2;
+export const STRING_ROPE_STORAGE = 1;
+export const STRING_PARENT_OFFSET = 16;
+export const STRING_SLICE_START_OFFSET = 24;
 export const STRING_INLINE_STORAGE = 1;
 export const STRING_LATIN1_BIT = 63;
 /** Set in an atom, the one string of its content that literals and property keys share. */
@@ -353,6 +367,7 @@ export const ARRAY_POINTER_FREE_BIT = 31;
 export const VM_ARRAY_PROTOTYPE_OFFSET = 56_080;
 export const VM_ARRAY_PUSH_OFFSET = 56_096;
 export const VM_ARRAY_POP_OFFSET = 58_848;
+export const VM_FUNCTION_CALL_OFFSET = 56_128;
 export const VM_ARRAY_ELEMENTS_EPOCH_OFFSET = 110_584;
 /** Read when an iterator is opened: the initial epoch protects what array iteration looks up. */
 export const VM_ARRAY_ITERATION_EPOCH_OFFSET = 110_616;

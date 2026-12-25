@@ -1,3 +1,4 @@
+import { BUILTINS } from "./builtins.ts";
 import { isBinary, isGuardedCall, LAST_OP, Op } from "./ir.ts";
 import type { FamilyIr, Graph } from "./ir.ts";
 import { Effect, RUNTIME, UNKNOWN } from "./runtime-operations.ts";
@@ -82,7 +83,8 @@ const EFFECTS = (() => {
 /** What the code of operation `index` may do, whatever its operands are. */
 function codeEffects(ir: Pick<FamilyIr, "op" | "a">, index: number): number {
 	const op = ir.op[index]!;
-	return op === Op.Runtime ? runtimeEffects[ir.a[index]!]! : EFFECTS[op]!;
+	if (op === Op.Runtime) return runtimeEffects[ir.a[index]!]!;
+	return op === Op.BuiltinCall ? BUILTINS[ir.a[index]!]!.effects : EFFECTS[op]!;
 }
 
 /**
@@ -144,7 +146,7 @@ export interface EffectFacts {
  * about its code instead, which may take a path that its operands rule out.
  */
 export function effectsOf(
-	ir: Pick<FamilyIr | Graph, "op" | "a" | "b" | "c" | "constantRefs">,
+	ir: Pick<FamilyIr | Graph, "op" | "a" | "b" | "c" | "operands" | "constantRefs">,
 	index: number,
 	facts: EffectFacts,
 ): number {
@@ -163,6 +165,12 @@ export function effectsOf(
 			: Effect.collects;
 	}
 	if (op === Op.Runtime) return runtimeEffects[a]!;
+	if (op === Op.BuiltinCall) {
+		const start = ir.b[index]!;
+		for (let entry = start; entry < start + ir.c[index]!; entry++)
+			if (!facts.isPrimitive(ir.operands[entry]!)) return BUILTINS[a]!.effects;
+		return Effect.collects;
+	}
 	// The inline cache of an own data property may still be cold, and filling it allocates.
 	if (op === Op.GetNamed)
 		return facts.isOwnData?.(index) === true ? Effect.reads | Effect.collects : UNKNOWN;

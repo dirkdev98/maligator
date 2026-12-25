@@ -1,4 +1,5 @@
 import * as abi from "../compiler/abi.ts";
+import { BUILTINS } from "../compiler/builtins.ts";
 import { Op, ResumeMode, Suspension } from "../compiler/ir.ts";
 import { Effect, RUNTIME } from "../compiler/runtime-operations.ts";
 import { TYPEOF_ANSWERS } from "../compiler/value-types.ts";
@@ -23,6 +24,14 @@ export function runtimeCases(
 	operations: ReadonlyArray<{ readonly name: string }>,
 ): string {
 	return operations.map(({ name }) => `case ${runtimeEnumerator(name)}:`).join(" ");
+}
+
+/** The entry of a built-in function in a C array of callbacks, which `known_native_entries.inc` names after it. */
+function builtinCallback(
+	{ owner, name }: (typeof BUILTINS)[number],
+	index: number,
+): string {
+	return `[${index}] = mal_known_native_mal_builtin_${owner.toLowerCase().replace(".", "_")}_${upperSnake(name).toLowerCase()},`;
 }
 
 /** Members the header names with `prefix`, spelled its own way where `spellings` says so. */
@@ -128,6 +137,7 @@ const REALM_TABLES: typeof TABLES = {
 		arrayPrototype: realmIntrinsic("MAL_INTRINSIC_ARRAY_PROTOTYPE"),
 		arrayPush: realmIntrinsic("MAL_INTRINSIC_ARRAY_PROTOTYPE_PUSH"),
 		arrayPop: realmIntrinsic("MAL_INTRINSIC_ARRAY_PROTOTYPE_POP"),
+		functionCall: realmIntrinsic("MAL_INTRINSIC_FUNCTION_PROTOTYPE_CALL"),
 	}),
 	RealmFunction: expressions({ realm: "offsetof(MalFunctionObject, realm)" }),
 };
@@ -143,6 +153,9 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	STRING_CLASS: "(int64_t) MAL_VALUE_STRING >> 48",
 	SYMBOL_CLASS: "(int64_t) MAL_VALUE_SYMBOL >> 48",
 	BIGINT_CLASS: "(int64_t) MAL_VALUE_BIGINT >> 48",
+	OBJECT_CLASS: "(int64_t) MAL_VALUE_OBJECT >> 48",
+	ARRAY_CLASS: "(int64_t) MAL_VALUE_ARRAY >> 48",
+	CALLABLE_CLASS: "(int64_t) MAL_VALUE_CALLABLE >> 48",
 	VM_ROOT_FRAME_HEAD_OFFSET: "offsetof(MalVm, root_frame_head)",
 	DEFINITION_HEADER_SIZE: "sizeof(MalPocDefinition)",
 	DEFINITION_ALIGNMENT: "_Alignof(MalPocDefinition)",
@@ -283,6 +296,7 @@ export function compilerAbiAssertions(header: string): string {
 			Object.fromEntries(TYPEOF_ANSWERS.map(({ answer }, index) => [answer, index])),
 		),
 		assertion("TYPEOF_ANSWERS.length", TYPEOF_ANSWERS.length, "MAL_POC_TYPEOF_ANSWERS"),
+		assertion("BUILTINS.length", BUILTINS.length, "MAL_POC_BUILTIN_COUNT"),
 		...RUNTIME.map(({ name }, index) =>
 			assertion(`RUNTIME.${name}`, index, runtimeEnumerator(name)),
 		),
@@ -310,6 +324,7 @@ export function compilerAbiAssertions(header: string): string {
 		"#if MAL_REALMS",
 		...realms,
 		"#endif",
+		`#define MAL_POC_BUILTINS ${BUILTINS.map(builtinCallback).join(" ")}`,
 		`#define MAL_POC_RUNTIME_SLOT_ACCESSES ${runtimeCases(RUNTIME.filter(accessesSlot))}`,
 		`#define MAL_POC_RUNTIME_ELSEWHERE ${runtimeCases(RUNTIME.filter((operation) => dispatcherPath(operation) === undefined))}`,
 		"",

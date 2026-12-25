@@ -148,7 +148,9 @@ export class ProgramHarness {
 			...this.target,
 			...(options.preciseRoots ? { preciseRoots: true as const } : {}),
 		};
-		const modules = analyzeProgram(files, entry);
+		const modules = analyzeProgram(files, entry, {
+			mutablePrimordials: this.#pack.primordials === "mutable",
+		});
 		const program = solveProgram(
 			entry,
 			new Map([...modules].map(([id, module]) => [id, module.outline])),
@@ -236,7 +238,10 @@ export class ProgramHarness {
 	}
 }
 
-type BuildOptions = Pick<AnalyzeOptions, "limits" | "contradicted">;
+type BuildOptions = Pick<
+	AnalyzeOptions,
+	"limits" | "contradicted" | "mutablePrimordials"
+>;
 
 /** Analyzes every module reachable from `entry`, without solving facts. */
 export function analyzeProgram(

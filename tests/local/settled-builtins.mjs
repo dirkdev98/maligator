@@ -1,0 +1,321 @@
+// Calls of built-in functions with every kind of operand, in code that may skip the read of
+// the function, and next to objects of the program that have members of the same names.
+
+function show(name, run) {
+	let answer;
+	try {
+		const value = run();
+		answer =
+			typeof value === "string" || Array.isArray(value)
+				? JSON.stringify(value)
+				: Object.is(value, -0)
+					? "-0"
+					: String(value);
+	} catch (error) {
+		answer = error.name;
+	}
+	console.log(`${name}: ${answer}`);
+}
+
+const revoked = Proxy.revocable([], {});
+revoked.revoke();
+const order = [];
+const ordered = (name, value) => ({
+	valueOf() {
+		order.push(name);
+		return value;
+	},
+});
+const throwing = {
+	valueOf() {
+		throw new RangeError("no number");
+	},
+};
+const operands = {
+	zero: 0,
+	negativeZero: -0,
+	nan: NaN,
+	one: 1,
+	fraction: -2.5,
+	infinite: -Infinity,
+	wide: 2 ** 32 + 5,
+	huge: -1e300,
+	text: "12",
+	word: "x",
+	null: null,
+	undefined,
+	true: true,
+	array: [3],
+	proxied: new Proxy([], {}),
+	twice: new Proxy(new Proxy([], {}), {}),
+	object: {},
+	revoked: revoked.proxy,
+	derived: new (class Rows extends Array {})(),
+	typed: new Uint8Array(1),
+	function: () => 1,
+	symbol: Symbol("s"),
+	bigint: 3n,
+	converted: ordered("converted", -4),
+	throwing,
+};
+
+const settled = {
+	isArray: (x) => Array.isArray(x),
+	branch: (x) => (Array.isArray(x) ? "array" : "other"),
+	opposite: (x) => (!Array.isArray(x) ? "other" : "array"),
+	unread: (x) => {
+		Array.isArray(x);
+		return "unread";
+	},
+	sign: (x) => Math.sign(x),
+	imul: (x) => Math.imul(x, 7),
+	imulRight: (x) => Math.imul(0x7fffffff, x),
+	imulOne: (x) => Math.imul(x),
+	abs: (x) => Math.abs(x),
+	max: (x) => Math.max(x, -3),
+	round: (x) => Math.round(x),
+};
+for (const [name, call] of Object.entries(settled))
+	for (const [kind, operand] of Object.entries(operands))
+		show(`${name} ${kind}`, () => call(operand));
+
+show("no argument", () => [Array.isArray(), Math.sign(), Math.imul(), Math.max()]);
+show("further arguments", () => [Array.isArray(1, []), Math.sign(-1, throwing)]);
+order.length = 0;
+show("order", () => Math.imul(ordered("left", 3), ordered("right", "5")));
+console.log(order.join());
+
+{
+	const Math = { imul: () => "local imul", sign: () => "local sign" };
+	const Array = { isArray: () => "local isArray" };
+	show("shadowed by a block", () => Math.imul(2, 3) + Math.sign(2) + Array.isArray(1));
+}
+show("shadowed by a class's own name", () => {
+	const Named = class Math {
+		static imul() {
+			return "static";
+		}
+		static call() {
+			return Math.imul(1, 2);
+		}
+	};
+	return Named.call();
+});
+show("shadowed by a function's own name", () =>
+	(function Array() {
+		return typeof Array.isArray;
+	})(),
+);
+
+// Methods of strings, called on strings and on everything else.
+const methods = {
+	at: (s, a) => s.at(a),
+	charAt: (s, a) => s.charAt(a),
+	charCodeAt: (s, a) => s.charCodeAt(a),
+	codePointAt: (s, a) => s.codePointAt(a),
+	endsWith: (s, a, b) => s.endsWith(a, b),
+	includes: (s, a) => s.includes(a),
+	indexOf: (s, a, b) => s.indexOf(a, b),
+	padStart: (s, a, b) => s.padStart(a, b),
+	repeat: (s, a) => s.repeat(a),
+	replace: (s, a, b) => s.replace(a, b),
+	slice: (s, a, b) => s.slice(a, b),
+	split: (s, a, b) => s.split(a, b),
+	startsWith: (s, a, b) => s.startsWith(a, b),
+	toString: (s) => s.toString(),
+	trim: (s) => s.trim(),
+};
+const rope = "ab".repeat(20) + String.fromCharCode(0x20ac) + "tail".repeat(9);
+const own = {
+	charCodeAt(...given) {
+		return [this === own, given.length];
+	},
+	slice(from) {
+		return `own ${from}`;
+	},
+	toString: () => "own text",
+	at: 5,
+};
+const receivers = {
+	short: "abcb",
+	empty: "",
+	rope,
+	part: rope.slice(3, 60),
+	latinPart: "the lantern coast at noon".slice(4, 23),
+	wide: " é€\u{1f600}x ",
+	own,
+	array: ["a", "b", "c"],
+	boxed: new String("xbz"),
+	number: 5,
+	undefined,
+	null: null,
+	symbol: Symbol("a"),
+	bigint: 12n,
+};
+const argumentLists = [
+	[],
+	[1, 3],
+	[-1],
+	[1.5],
+	[2 ** 32],
+	["b", "Q"],
+	["1"],
+	[/b/g, (found) => found + found],
+	[ordered("argument", 1)],
+	[throwing],
+	[Symbol("k")],
+	[{ [Symbol.replace]: () => "replaced", [Symbol.split]: () => "split" }],
+];
+for (const [name, call] of Object.entries(methods))
+	for (const [kind, receiver] of Object.entries(receivers))
+		argumentLists.forEach((list, index) =>
+			show(`${name} ${kind} ${index}`, () => call(receiver, list[0], list[1])),
+		);
+
+order.length = 0;
+const lazy = {
+	get charCodeAt() {
+		order.push("read");
+		return () => 7;
+	},
+};
+show("the method is read before the arguments", () => {
+	return lazy.charCodeAt((order.push("argument"), 1));
+});
+console.log(order.join());
+show("a missing receiver throws before the arguments", () => {
+	let evaluated = 0;
+	try {
+		undefined.charCodeAt(evaluated++);
+	} catch (error) {
+		return [error.name, evaluated];
+	}
+});
+show("a method that is also read", () => {
+	const text = String(rope);
+	const cut = text.slice(1, 3);
+	const { slice } = text;
+	return [cut, text.slice === String.prototype.slice, slice.call("text", 2)];
+});
+show("an optional method", () => ["abc".charCodeAt?.(1), "abc".missing?.(1)]);
+(async (text) => {
+	const later = text.slice(await 1) + text.charCodeAt(await 2);
+	console.log("across a suspension", later);
+})("hello");
+
+const shared = { id: 1 };
+const keys = [
+	0,
+	-0,
+	NaN,
+	1,
+	1.5,
+	2 ** 40,
+	String(rope),
+	"a" + String(rope),
+	shared,
+	{},
+	undefined,
+	null,
+	7n,
+	Symbol.iterator,
+];
+const filled = [
+	0,
+	NaN,
+	1,
+	1.5,
+	2 ** 40,
+	String(rope),
+	shared,
+	undefined,
+	7n,
+	Symbol.iterator,
+];
+const lookups = {
+	map: new Map(filled.map((key, index) => [key, index])),
+	numbers: new Map([
+		[0, "zero"],
+		[1, "one"],
+	]),
+	texts: new Map([[String(rope), "rope"]]),
+	emptyMap: new Map(),
+	derivedMap: new (class Counting extends Map {
+		get(key) {
+			return ["counted", super.get(key)];
+		}
+	})([[1, 2]]),
+	ownGet: Object.assign(new Map([[1, 2]]), { get: () => "own" }),
+	set: new Set(filled),
+	emptySet: new Set(),
+	weakMap: new WeakMap([[shared, "weak"]]),
+	weakSet: new WeakSet([shared]),
+	parameters: new URLSearchParams("1=one&null=none"),
+	plain: { get: (key) => typeof key, has: (key) => typeof key },
+	borrowed: { get: Map.prototype.get, has: Set.prototype.has },
+	swapped: Object.assign(new Set([1]), {
+		get: Map.prototype.get,
+		has: Map.prototype.has,
+	}),
+	proxied: new Proxy(new Map([[1, 2]]), {}),
+	array: [],
+};
+const get = (from, key) => from.get(key);
+const has = (from, key) => from.has(key);
+for (const [name, from] of Object.entries(lookups))
+	keys.forEach((key, index) => {
+		if (name === "parameters" && typeof key === "symbol") return;
+		show(`get ${name} ${index}`, () => get(from, key));
+		show(`has ${name} ${index}`, () => has(from, key));
+	});
+show("a missing key and more arguments", () => [
+	lookups.map.has(),
+	lookups.map.get(),
+	lookups.map.get(1, 2),
+]);
+
+const units = (text) => {
+	const found = [];
+	for (let at = 0; at <= text.length; at++)
+		found.push(text.charCodeAt(at), text[at] === "n");
+	return found;
+};
+let built = "";
+for (let index = 0; index < 40; index++) built += `n${index}`;
+const latin = built;
+built += "\u20ac";
+for (const [name, text] of Object.entries({
+	latin,
+	built,
+	part: latin.slice(9, 40),
+	wide: built.slice(30),
+}))
+	show(`units ${name}`, () => units(text));
+
+const Shadowing = class Array {
+	constructor(...values) {
+		this.answers = values.map(() => 0);
+		this.own = Array.isArray(values);
+	}
+	static isArray() {
+		return "own";
+	}
+	static ask(value) {
+		return Array.isArray(value);
+	}
+};
+show("a class with the name of a global", () => [
+	new Shadowing(1).own,
+	Shadowing.ask([]),
+]);
+show("fresh values", () => {
+	const rest = (...values) => Array.isArray(values);
+	return [[], [1], {}, () => 1, `${rope}`].map(Array.isArray).concat(
+		Array.isArray([]),
+		Array.isArray([1]),
+		Array.isArray({}),
+		Array.isArray(() => 1),
+		Array.isArray("text"),
+		rest(1),
+	);
+});

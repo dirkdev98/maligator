@@ -1,4 +1,5 @@
 import { FamilyAnalysis } from "./analysis.ts";
+import { BUILTINS } from "./builtins.ts";
 import { EXPORTS, importOf, Root, rootOf, stepOf } from "./calls.ts";
 import type { Declaration, Origin } from "./calls.ts";
 import { CommonJSParameter, COMMONJS_WRAPPER } from "./graph.ts";
@@ -1184,6 +1185,9 @@ class FlowReader {
 				return;
 			case Op.Runtime:
 				this.#runtimeUse(body, index, slot, uses, reach);
+				return;
+			case Op.BuiltinCall:
+				if (BUILTINS[ir.a[index]!]!.converts) lose("converted or copied");
 				return;
 			case Op.Await:
 				return void lose("awaited");

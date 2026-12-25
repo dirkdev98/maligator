@@ -1,5 +1,6 @@
 import { HELPERS } from "./abi.ts";
 import type { FamilyAnalysis } from "./analysis.ts";
+import { BUILTINS } from "./builtins.ts";
 import { mayCollect, mayReenter } from "./effects.ts";
 import { Op, successors } from "./ir.ts";
 import type { ArgumentVectors, FamilyIr } from "./ir.ts";
@@ -183,7 +184,12 @@ const DISPATCHER_EXITS: ReadonlyArray<Exit | undefined> = RUNTIME.map(({ paths }
 	};
 });
 
-function effectsOfPath({ effects }: OperationPath) {
+/** What the runtime does for each function of `BUILTINS`, of which some run code of the program. */
+const BUILTIN_EXITS: ReadonlyArray<Exit> = BUILTINS.map((builtin) =>
+	effectsOfPath(builtin).reenters ? POLLS : CREATES,
+);
+
+function effectsOfPath({ effects }: Pick<OperationPath, "effects">) {
 	return {
 		collects: (effects & Effect.collects) !== 0,
 		reenters: (effects & Effect.reenters) !== 0,
@@ -192,7 +198,7 @@ function effectsOfPath({ effects }: OperationPath) {
 
 /**
  * The description of a call of `symbol`, which is a helper or a function. For the
- * dispatcher it depends on the operation that `caller` names.
+ * dispatcher and for a built-in function it depends on the operation that `caller` names.
  */
 export function exitOf(
 	symbol: string,
@@ -202,6 +208,8 @@ export function exitOf(
 		const exit = DISPATCHER_EXITS[caller.ir.a[caller.index]!];
 		if (exit !== undefined) return exit;
 	}
+	if (symbol === HELPERS.builtin && caller?.ir.op[caller.index] === Op.BuiltinCall)
+		return BUILTIN_EXITS[caller.ir.a[caller.index]!]!;
 	return HELPER_EXITS.get(symbol) ?? ANYTHING;
 }
 

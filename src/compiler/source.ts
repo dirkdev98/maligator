@@ -11,6 +11,7 @@ import {
 } from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
 import { OptionalRevisits } from "./analysis.ts";
+import { builtinOf } from "./builtins.ts";
 import { describeCalls } from "./calls.ts";
 import type { CallSites, DeclaredFamily, FamilyCalls } from "./calls.ts";
 import { layOutVectors, shareVectors } from "./capture-vectors.ts";
@@ -4993,7 +4994,10 @@ class FamilyLowering {
 			: (context.evalLayout?.environments.some(
 					({ object, variables }) => object !== undefined || variables !== undefined,
 				) ?? false);
-		this.builder = new SsaBuilder(header);
+		this.builder = new SsaBuilder({
+			...header,
+			fixedBuiltins: !context.mutablePrimordials,
+		});
 	}
 
 	lowerModuleBody(
@@ -9993,6 +9997,8 @@ class FamilyLowering {
 					: builder.emit(Op.ToNumber, position, first, 1);
 			}
 		}
+		const builtin = plain ? this.#lockedBuiltin(node) : -1;
+		if (builtin >= 0) return call(Op.BuiltinCall, builtin);
 		if (callee.type === "MemberExpression") {
 			// The callee is read from its object before the arguments are evaluated, and
 			// the object is the receiver.
@@ -10044,6 +10050,23 @@ class FamilyLowering {
 		const value = this.#expression(callee);
 		if (node.optional) this.#skipNullish(value, position);
 		return this.#invoke(value, undefined, node.arguments, position, callee);
+	}
+
+	/** The index in `BUILTINS` of what a call names, or -1 when the program could replace that. */
+	#lockedBuiltin({ callee, arguments: args }: ESTree.CallExpression): number {
+		if (
+			this.#context.mutablePrimordials ||
+			this.#withDepth > 0 ||
+			this.#observesEvalVariables ||
+			callee.type !== "MemberExpression" ||
+			callee.computed ||
+			callee.object.type !== "Identifier" ||
+			callee.property.type !== "Identifier"
+		)
+			return -1;
+		const { object } = callee;
+		const builtin = builtinOf(object.name, callee.property.name, args.length);
+		return builtin >= 0 && this.#isGlobal(object.name) ? builtin : -1;
 	}
 
 	#directEval(

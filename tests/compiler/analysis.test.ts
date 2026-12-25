@@ -52,8 +52,12 @@ const ARM64 = { arch: "arm64", minimumOs: "15.0", sdk: "15.0" } as const;
 
 afterEach(() => observeAnalyses(undefined));
 
-function lower(source: string): AnalyzedModule {
-	return analyzeModule("main.js", "dependency", source, { digest: sha256 });
+/** With `mutablePrimordials`, a call of a `Math` function is a guess. */
+function lower(source: string, mutablePrimordials = false): AnalyzedModule {
+	return analyzeModule("main.js", "dependency", source, {
+		digest: sha256,
+		mutablePrimordials,
+	});
 }
 
 function emit(module: AnalyzedModule, name: string): Uint8Array {
@@ -244,7 +248,7 @@ describe("one computation serves every reader of a revision", () => {
 
 	test("arm64 solves speculative types only for a body that guesses a result", () => {
 		const emitted = (source: string) => {
-			const module = lower(source);
+			const module = lower(source, true);
 			const summary = module.outline.families.find((entry) => entry.name === "f")!;
 			const reports = observed(() => {
 				emitFamily(
@@ -391,7 +395,7 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 			try {
 				let object = "";
 				const reports = observed(() => {
-					object = emit(lower(source), "f", ARM64);
+					object = emit(lower(source, true), "f", ARM64);
 				});
 				expect(attempts).toEqual([false, true]);
 				expect(live).toHaveBeenCalledTimes(1);
@@ -405,7 +409,7 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 					expect(questions[question].requests, question).toBe(1);
 				attempts.length = 0;
 				alwaysFar = true;
-				expect(emit(lower(source), "f", ARM64)).toBe(object);
+				expect(emit(lower(source, true), "f", ARM64)).toBe(object);
 				expect(attempts).toEqual([false]);
 			} finally {
 				allocate.mockRestore();
@@ -768,6 +772,7 @@ test("a change in any column of a body makes it another body", () => {
 		"async",
 		"generator",
 		"sloppy",
+		"fixedBuiltins",
 		"moduleEntry",
 		"entry",
 		"signature",
@@ -788,7 +793,7 @@ test("a change in any column of a body makes it another body", () => {
 
 describe("answers belong to one revision and one assumption", () => {
 	test("a Math result is a Number only under the speculation, whichever is asked first", () => {
-		const ir = family("function f(x) { return Math.sqrt(x) }");
+		const ir = lower("function f(x) { return Math.sqrt(x) }", true).family("f");
 		const call = ir.op.indexOf(Op.MathCall);
 		const speculativeFirst = FamilyAnalysis.begin(ir, "optimize");
 		expect(speculativeFirst.speculativeTypes[call]).toBe(Type.number);

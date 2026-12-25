@@ -563,7 +563,19 @@ const OPERATIONS = [
 	{
 		name: "stringCharCodeAtCall",
 		operands: exactly(3),
-		paths: direct("stringCharCodeAtCall", ANY),
+		paths: [
+			...direct("stringCharCodeAtCall", ANY),
+			inline("a string has a unit at the index", Type.number, 0),
+			{
+				by: "codeUnit",
+				when: "the string has no storage of its own",
+				engine: "native",
+				returns: ANY,
+				effects: 0,
+				exception: "never",
+				polls: false,
+			},
+		],
 	},
 	/**
 	 * Global EvalDeclarationInstantiation: a record for Annex B flags or undefined,

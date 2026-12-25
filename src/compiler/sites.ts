@@ -7,7 +7,8 @@ import {
 	NAME_SIZE,
 	SITE_SIZE,
 } from "./abi.ts";
-import { MATH_INTRINSICS, Op } from "./ir.ts";
+import { BUILTINS } from "./builtins.ts";
+import { Op } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 
 /** A family's names and literals, and where its state lives in each isolate's block. */
@@ -66,7 +67,7 @@ export function layoutSites(ir: FamilyIr): SiteLayout {
 			state.set(index, siteCount * SITE_SIZE);
 			names.push(
 				{ row: size, name: "Math" },
-				{ row: size + NAME_SIZE, name: MATH_INTRINSICS[ir.a[index]!]!.name },
+				{ row: size + NAME_SIZE, name: BUILTINS[ir.a[index]!]!.name },
 			);
 			size += 2 * NAME_SIZE;
 			siteCount += 2;

@@ -24,8 +24,11 @@ import { solvedInt32, solvedRanges, solvedTypes } from "./type-oracle.ts";
  * restored slot, and what reads those. The answer stays that of the full solver.
  */
 
-function family(source: string): FamilyIr {
-	const module = analyzeModule("main.js", "dependency", source, { digest: sha256 });
+function family(source: string, mutablePrimordials = false): FamilyIr {
+	const module = analyzeModule("main.js", "dependency", source, {
+		digest: sha256,
+		mutablePrimordials,
+	});
 	return lowerSuspensions(module.family("f"));
 }
 
@@ -202,6 +205,7 @@ describe("code that reads nothing of a late type is not evaluated again", () => 
 test("a guess about a call widens only the types that assume nothing", () => {
 	const ir = family(
 		"function f(go, a) { let x = 0, y = 0; while (go()) { y = x; x = Math.abs(a) } return y }",
+		true,
 	);
 	const solved = solve(ir);
 	expect(returned(ir, solved.speculativeTypes)).toBe(Type.number);

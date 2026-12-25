@@ -1,5 +1,6 @@
 import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { reuseAvailableValues, Taken } from "./available.ts";
+import { BUILTINS, builtinOf } from "./builtins.ts";
 import { Demands, onlyRefusesNullish } from "./demand.ts";
 import { effectsOf, OBSERVABLE } from "./effects.ts";
 import {
@@ -12,7 +13,6 @@ import {
 	isComparison,
 	isTerminator,
 	literalCodeUnit,
-	MATH_INTRINSICS,
 	mayThrow,
 	Op,
 	sameBody,
@@ -226,6 +226,21 @@ export function propagateConstants(
 						}
 					}
 				} else lower(index, BOTTOM);
+				return;
+			}
+			case Op.BuiltinCall: {
+				const start = ir.b[index]!;
+				const inputs = ir.operands.subarray(start, start + ir.c[index]!);
+				if (inputs.some((input) => state[input] === BOTTOM)) lowerByKinds(index);
+				else if (inputs.every((input) => state[input] === CONSTANT))
+					lower(
+						index,
+						CONSTANT,
+						foldBuiltin(
+							BUILTINS[a]!,
+							Array.from(inputs, (input) => value[input]),
+						),
+					);
 				return;
 			}
 			case Op.Jump:
@@ -681,9 +696,8 @@ function fuseMathCalls(analysis: FamilyAnalysis): FamilyIr {
 			readCount(global) !== 2
 		)
 			continue;
-		const name = ir.names[ir.b[member]!];
-		const intrinsic = MATH_INTRINSICS.findIndex((entry) => entry.name === name);
-		if (intrinsic < 0 || ir.c[call]! - 1 < MATH_INTRINSICS[intrinsic]!.arity) continue;
+		const intrinsic = builtinOf("Math", ir.names[ir.b[member]!]!, ir.c[call]! - 1);
+		if (intrinsic < 0) continue;
 		let between = true;
 		for (let index = global + 1; index < call && between; index++)
 			between = index === member || (effectsOf(ir, index, facts) & OBSERVABLE) === 0;
@@ -893,6 +907,19 @@ function settledByKinds(ir: FamilyIr, index: number): boolean | undefined {
 			const settled = answersTypeof(ir, a, TYPEOF_ANSWERS[ir.b[index]!]!.answer);
 			return ir.c[index] === 1 ? negated(settled) : settled;
 		}
+		case Op.BuiltinCall: {
+			if (BUILTINS[a]!.name !== "isArray") return undefined;
+			const value = ir.operands[ir.b[index]!]!;
+			const given = ir.op[value]!;
+			if (given === Op.Array || given === Op.Rest) return true;
+			// No other operation that makes an object of its own makes an Array or a Proxy.
+			return given === Op.Object ||
+				given === Op.Closure ||
+				given === Op.FunctionValue ||
+				(kindsOf(ir, value) & Type.object) === 0
+				? false
+				: undefined;
+		}
 		case Op.Not:
 			return negated(truthOf(kindsOf(ir, a)));
 		case Op.Eq:
@@ -946,6 +973,20 @@ function testTypeof(graph: Graph, index: number, find: (value: number) => number
 	graph.a[index] = graph.a[asked]!;
 	graph.b[index] = answer;
 	graph.c[index] = op === Op.Ne || op === Op.StrictNe ? 1 : 0;
+}
+
+/** What a `BuiltinCall` gives for compile-time values. */
+function foldBuiltin(
+	builtin: (typeof BUILTINS)[number],
+	values: ReadonlyArray<ConstantValue>,
+): ConstantValue {
+	// `Array.isArray`, as no constant is an Array.
+	if (builtin.owner !== "Math") return false;
+	const { name } = builtin;
+	const numbers = values.map(Number);
+	return name === "max" || name === "min"
+		? Math[name](...numbers)
+		: Math[name](numbers[0]!, numbers[1]!);
 }
 
 /** What `TypeofIs` gives for a compile-time value. */

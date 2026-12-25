@@ -54,6 +54,7 @@ for (const [bytes, ops] of [
 			Op.Exception,
 		],
 	],
+	[64, [Op.BuiltinCall]],
 	[96, [Op.Branch, Op.CaptureStore, Op.ModuleRead]],
 	[144, [Op.GetNamed, Op.GuardedCallValue, Op.GuardedCallMethod, Op.CodeUnit]],
 	[176, [Op.SetNamed, Op.SetNamedSloppy, Op.Not]],

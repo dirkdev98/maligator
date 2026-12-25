@@ -1,3 +1,4 @@
+import { BUILTINS } from "./builtins.ts";
 import { dominates, dominatorTree } from "./dominators.ts";
 import {
 	isConstant,
@@ -8,7 +9,6 @@ import {
 	hasOperandList,
 	isTerminator,
 	LAST_OP,
-	MATH_INTRINSICS,
 	mayThrow,
 	Op,
 	Suspension,
@@ -272,12 +272,11 @@ export function verifySsa(ir: FamilyIr): void {
 			case Op.CallMethod:
 				if (c < 1) fail(`v${index}: method call without a receiver`);
 				break;
-			case Op.MathCall: {
-				const intrinsic = MATH_INTRINSICS[a];
-				if (!inRange(a, MATH_INTRINSICS.length) || c < Math.max(intrinsic!.arity, 0))
-					fail(`v${index}: Math call ${a} with ${c} arguments`);
+			case Op.MathCall:
+			case Op.BuiltinCall:
+				if (!inRange(a, BUILTINS.length) || c < BUILTINS[a]!.arity)
+					fail(`v${index}: built-in ${a} with ${c} arguments`);
 				break;
-			}
 			case Op.Jump:
 				if (!inRange(a, ir.blocks)) fail(`v${index}: jump target ${a}`);
 				if (a === 0) fail(`v${index}: jump to the entry block`);
