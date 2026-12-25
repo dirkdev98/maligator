@@ -299,6 +299,85 @@ test("reads the replacement", () => {
 		expect(reserved.stderr).toMatch(/modules\.aliases.*"app-store".*reserved/);
 	});
 
+	describe("`imports` entries that name a built-in", () => {
+		const manifest = (imports: Readonly<Record<string, unknown>>) =>
+			JSON.stringify({ name: "app", type: "module", imports });
+
+		test("load it in static and dynamic imports, as in Node", () => {
+			const root = projectWith({
+				"package.json": manifest({
+					"#fs": { node: "fs", default: "./absent.mjs" },
+					"#by-kind": { import: "os", require: "./absent.cjs" },
+					"#node/*": "*",
+				}),
+				"main.mjs": `import { existsSync } from "#fs";
+import { sep } from "#node/path";
+export { EOL } from "#by-kind";
+const dynamic = await import("#fs");
+const { platform } = await import("#by-kind");
+console.log(existsSync("main.mjs"), sep, dynamic.existsSync === existsSync, platform());
+console.log(import.meta.resolve("#fs"), import.meta.resolve("#by-kind"));
+`,
+			});
+			const node = execFileSync(process.execPath, ["main.mjs"], {
+				cwd: root,
+				encoding: "utf8",
+			});
+			const { status, stdout, stderr } = maligator(root, ["run", "main.mjs"]);
+			expect(status, stderr).toBe(0);
+			expect(stdout).toBe(node);
+		});
+
+		// Node looks for a file with the name of the built-in here.
+		test("load it in require, by the conditions of require", () => {
+			const files = {
+				"package.json": manifest({
+					"#fs": { node: "fs", default: "./absent.cjs" },
+					"#by-kind": { import: "./absent.mjs", require: "path" },
+				}),
+				"main.cjs": `console.log(JSON.stringify([
+	require("#fs") === require("node:fs"),
+	require("#by-kind") === require("node:path"),
+]));
+`,
+			};
+			expect(printed(files, {}, "main.cjs")).toEqual([[true, true]]);
+		});
+
+		test("follow an edit of package.json", async () => {
+			const root = projectWith({
+				"package.json": manifest({ "#separator": "path" }),
+				"main.mjs": 'import { sep } from "#separator";\nconsole.log(sep);\n',
+				"separator.mjs": 'export const sep = "from a file";\n',
+			});
+			const session = new BuildSession();
+			const run = async () => {
+				const { product } = await build(
+					{
+						entry: path.join(root, "main.mjs"),
+						output: path.join(root, "../out/app"),
+						pack,
+						store: path.join(root, "../store"),
+						schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },
+						persistence: "full",
+					},
+					undefined,
+					session,
+				);
+				return execFileSync(product.path, { encoding: "utf8" }).trim();
+			};
+			try {
+				expect(await run()).toBe("/");
+				write(root, { "package.json": manifest({ "#separator": "./separator.mjs" }) });
+				expect(await run()).toBe("from a file");
+				write(root, { "package.json": manifest({ "#separator": "path" }) });
+				expect(await run()).toBe("/");
+			} finally {
+				await session.close();
+			}
+		});
+	});
+
 	describe("reuse", () => {
 		const files: Files = {
 			"main.mjs":

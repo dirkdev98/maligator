@@ -4306,8 +4306,7 @@ static MalWorkerDomain *domain_for_file(MalVm *vm, const char *href) {
 #if MAL_REALMS
     if (vm->module_loader == nullptr || href == nullptr || strncmp(href, "file://", 7) != 0) return nullptr;
     MalWorkerDomain *parent = g_isolate->domain;
-    // A module's URL is that of its real path, with the query and fragment of the request.
-    const char *suffix = href + strcspn(href, "?#");
+    // Node starts a worker by the path of its file, so its URL has no query or fragment.
     char *path = nullptr;
     usize length;
     char real[PATH_MAX];
@@ -4315,11 +4314,7 @@ static MalWorkerDomain *domain_for_file(MalVm *vm, const char *href) {
     if (text == nullptr || !mal_node_file_url_string_to_path_bytes(vm, text, &path, &length)) return nullptr;
     char *file = realpath(path, real) != nullptr ? file_url_from_path(real) : nullptr;
     free(path);
-    char *canonical = nullptr;
-    if (file == nullptr) canonical = strdup(href);
-    else if ((canonical = malloc(strlen(file) + strlen(suffix) + 1)) != nullptr)
-        strcat(strcpy(canonical, file), suffix);
-    free(file);
+    char *canonical = file == nullptr ? strdup(href) : file;
     MalWorkerEntry *entry = calloc(1, sizeof *entry);
     if (entry == nullptr || canonical == nullptr) {
         free(entry);

@@ -77,20 +77,26 @@ export class ModuleAliases {
 		);
 	}
 
-	/** What the front end needs to know of the aliases that a module may request. */
-	requestsIn(source: Uint8Array): RequestAliases | undefined {
-		if (this.#requests.size === 0) return undefined;
+	/**
+	 * What the front end needs to know of the aliases that a module may request, added to
+	 * what its package's `imports` already say.
+	 */
+	requestsIn(source: Uint8Array, imports?: RequestAliases): RequestAliases | undefined {
+		if (this.#requests.size === 0) return imports;
 		const quoted = (specifier: string) => [`"${specifier}"`, `'${specifier}'`];
 		const spelled = spelledIn(
 			decoder.decode(source),
 			[...this.#requests.keys()].flatMap(quoted),
 		);
-		if (spelled.size === 0) return undefined;
-		return Object.fromEntries(
-			[...this.#requests]
-				.filter(([specifier]) => quoted(specifier).some((text) => spelled.has(text)))
-				.sort(([left], [right]) => (left < right ? -1 : 1)),
-		);
+		if (spelled.size === 0) return imports;
+		return {
+			...imports,
+			...Object.fromEntries(
+				[...this.#requests]
+					.filter(([specifier]) => quoted(specifier).some((text) => spelled.has(text)))
+					.sort(([left], [right]) => (left < right ? -1 : 1)),
+			),
+		};
 	}
 
 	/** For a request as the source spells it. */
@@ -110,6 +116,39 @@ export class ModuleAliases {
 }
 
 export const NO_ALIASES = new ModuleAliases();
+
+/**
+ * The built-ins that `imports` entries of its package give the requests of a module. The
+ * front end links a built-in by its name, so it has to know before anything is resolved.
+ */
+export function importedBuiltins(
+	imports: Packages,
+	requires: Packages,
+	file: string,
+	source: Uint8Array,
+	inputs: PackageInputs,
+): RequestAliases | undefined {
+	if (imports.scope(file, inputs)?.manifest.imports === undefined) return undefined;
+	const builtin = (packages: Packages, specifier: string) => {
+		try {
+			return packages.importedBuiltin(file, specifier, inputs);
+		} catch (error) {
+			// The request reports this when it is resolved.
+			if (!(error instanceof PackageResolutionError)) throw error;
+			return undefined;
+		}
+	};
+	const found: Record<string, RequestAliases[string]> = {};
+	const spelled = decoder.decode(source).matchAll(/(["'])(#[^"'\\\s]+)\1/gu);
+	for (const specifier of new Set(Array.from(spelled, ([, , text]) => text!))) {
+		const imported = builtin(imports, specifier);
+		const required = builtin(requires, specifier);
+		if (imported !== undefined || required !== undefined)
+			found[specifier] =
+				imported === required ? imported! : { import: imported, require: required };
+	}
+	return Object.keys(found).length === 0 ? undefined : found;
+}
 
 /** The URL of `file` relative to the one of `importer`, which holds wherever both move to. */
 function fileReference(importer: string, file: string): string {
@@ -137,6 +176,10 @@ export function importMetaResolution(
 		let reference: string | undefined;
 		const { target, aliased } = aliases.reported(specifier);
 		try {
+			const builtin = aliased
+				? undefined
+				: packages.importedBuiltin(importer, target, inputs);
+			if (builtin !== undefined) return [specifier, builtin] as const;
 			const file =
 				aliased && path.isAbsolute(target)
 					? (inputs.resolve(target).real ?? target)

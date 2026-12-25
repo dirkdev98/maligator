@@ -2007,8 +2007,8 @@ export interface FamilyInputs {
 
 /**
  * The packages a program's modules come from, three fields each: the id of the package.json,
- * the parts of it that name and resolve the package, and the id under which the entry finds
- * it when that goes through a link. Its module loader matches installed packages with them.
+ * a `ProgramPackage` as JSON, and the id under which the entry finds it when that goes
+ * through a link. Its module loader matches installed packages with them.
  */
 export type ProgramPackages = ReadonlyArray<string | undefined>;
 

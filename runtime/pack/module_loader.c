@@ -337,6 +337,7 @@ bool mal_poc_throw_load_failure(MalVm *vm, MalValue result) {
     if (constructor == nullptr || code == nullptr) abort();
     MalIntrinsic prototype = strcmp(constructor, "SyntaxError") == 0 ? MAL_INTRINSIC_SYNTAX_ERROR_PROTOTYPE
         : strcmp(constructor, "TypeError") == 0 ? MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE
+        : strcmp(constructor, "RangeError") == 0 ? MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE
         : MAL_INTRINSIC_ERROR_PROTOTYPE;
     if (code[0] == '\0') {
         mal_vm_throw_error_value(vm, prototype, message);
@@ -504,6 +505,14 @@ static void name_json_error(MalVm *vm, MalValue path) {
 
 static MalValue load_graph(MalVm *vm, MalValue request, MalValue from, const char *type);
 
+/* The value of a JSON module. */
+static MalValue parse_json(MalVm *vm, MalValue text, MalValue path) {
+    MalValue value = mal_builtin_json_parse_intrinsic(vm, text);
+    if (!failed(vm)) return value;
+    name_json_error(vm, path);
+    return MAL_VALUE_UNDEFINED;
+}
+
 /* Runs a file that `require.cache` lacks as the module object `module`. */
 static void run_file(MalVm *vm, MalValue path, const char *kind, MalValue module, MalValue parent) {
     MalKey exports = mal_intrinsic_string_key(vm, "exports");
@@ -522,9 +531,8 @@ static void run_file(MalVm *vm, MalValue path, const char *kind, MalValue module
             mal_node_throw_errno(vm, errno, "open", name, nullptr);
             free(name);
         } else if (!failed(vm) && strcmp(kind, "json") == 0) {
-            roots[0] = mal_builtin_json_parse_intrinsic(vm, roots[0]);
-            if (failed(vm)) name_json_error(vm, path);
-            else mal_vm_set_property(vm, module, exports, roots[0], module);
+            roots[0] = parse_json(vm, roots[0], path);
+            if (!failed(vm)) mal_vm_set_property(vm, module, exports, roots[0], module);
         } else if (!failed(vm)) {
             (void) compile_module(vm, module, roots[0], path);
         }
@@ -579,12 +587,56 @@ static MalRealm *enter_program(MalVm *vm) {
     return caller;
 }
 
+/* Names what `request` resolves to for every importer in the directory of `from`. */
+static MalValue resolution_key(MalVm *vm, MalValue request, MalValue from) {
+    if (!mal_value_is_string(from)) return MAL_VALUE_UNDEFINED;
+    MalString *importer = mal_value_to_string(from);
+    usize end = mal_string_length(importer);
+    while (end > 0 && mal_string_code_unit_at(importer, end - 1) != '/') end--;
+    MalValue directory = mal_value_from_string(mal_string_new_slice(&vm->heap, importer, 0, end));
+    MalRootSpan span;
+    mal_gc_root(&span, &directory, 1);
+    static const c16 separator = 0;
+    MalString *parts[] = {mal_value_to_string(directory), mal_string_new_copy(&vm->heap, &separator, 1),
+        mal_value_to_string(request)};
+    MalString *key;
+    bool made = mal_string_new_parts_checked(&vm->heap, parts, countof(parts), &key);
+    mal_gc_unroot(&span);
+    return made ? mal_value_from_string(key) : MAL_VALUE_UNDEFINED;
+}
+
+/*
+ * The exports `require.cache` has for what a request resolved to before, without a look at
+ * the disk. False leaves it to the resolver, also when a module the program holds has
+ * different entries under its two paths.
+ */
+static bool require_resolved(MalVm *vm, MalValue found, MalValue parent, MalValue *exports) {
+    MalValue held = element(found, 2);
+    MalValue module = table_get(vm, MAL_MODULE_LOADER_CACHE, element(found, 0));
+    if (!mal_value_is_object(module) || (mal_value_is_string(held) &&
+            table_get(vm, MAL_MODULE_LOADER_CACHE, held) != module)) return false;
+    MalRootSpan span;
+    mal_gc_root(&span, &module, 1);
+    if (mal_vm_cjs_add_child(vm, parent, module, true))
+        mal_vm_get_property(vm, module, mal_intrinsic_string_key(vm, "exports"), exports);
+    mal_gc_unroot(&span);
+    return true;
+}
+
 static MalValue loader_require(MalVm *vm, MalValue request, MalValue from, MalValue parent) {
-    enum { REQUEST, FROM, PARENT, FOUND, RESULT, ROOTS };
-    MalValue roots[ROOTS] = {request, from, parent, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    enum { REQUEST, FROM, PARENT, FOUND, RESULT, KEY, ROOTS };
+    MalValue roots[ROOTS] = {request, from, parent, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     MalRootSpan span;
     mal_gc_root(&span, roots, ROOTS);
     MalRealm *caller = enter_program(vm);
+    roots[KEY] = resolution_key(vm, request, from);
+    if (failed(vm)) goto done;
+    if (mal_value_is_string(roots[KEY])) roots[FOUND] = table_get(vm, MAL_MODULE_LOADER_RESOLVED, roots[KEY]);
+    if (mal_value_is_array_object(roots[FOUND])) {
+        if (require_resolved(vm, roots[FOUND], parent, &roots[RESULT])) goto done;
+        // Without its entry the same file runs again, as in Node, whatever the request would find now.
+        roots[REQUEST] = element(roots[FOUND], 0);
+    }
     if (!perform(vm, "resolveRequire", roots, 2, &roots[FOUND])) {
         if (failed(vm)) add_require_stack(vm, parent);
         goto done;
@@ -597,6 +649,8 @@ static MalValue loader_require(MalVm *vm, MalValue request, MalValue from, MalVa
         if (!failed(vm)) mal_vm_get_property(vm, ns, mal_intrinsic_string_key(vm, "default"), &roots[RESULT]);
         goto done;
     }
+    if (mal_value_is_string(roots[KEY])) table_set(vm, MAL_MODULE_LOADER_RESOLVED, roots[KEY], roots[FOUND]);
+    if (failed(vm)) goto done;
     if (mal_value_is_string(held)) {
         if (!mal_string_equals(mal_value_to_string(path), mal_value_to_string(held)) &&
             mal_value_is_undefined(table_get(vm, MAL_MODULE_LOADER_FOUND, held))) {
@@ -675,7 +729,8 @@ HOST_FUNCTION(evaluate_commonjs) {
 }
 
 /* The fields of a `LoadedModule`; see module-loader.ts. */
-enum { MODULE_URL, MODULE_PATH, MODULE_KIND, MODULE_IMAGE, MODULE_REQUESTS, MODULE_CELLS, MODULE_EXPORTS };
+enum { MODULE_URL, MODULE_PATH, MODULE_KIND, MODULE_IMAGE, MODULE_REQUESTS, MODULE_CELLS, MODULE_EXPORTS,
+    MODULE_TEXT };
 
 /*
  * What an added module's exports read, in `launched` by its place in the load: of an ES
@@ -685,6 +740,8 @@ static MalValue launch_module(MalVm *vm, MalValue module) {
     MalValue kind = element(module, MODULE_KIND);
     MalValue image = element(module, MODULE_IMAGE);
     MalValue exports = element(module, MODULE_EXPORTS);
+    if (mal_value_is_string(element(module, MODULE_TEXT)))
+        return parse_json(vm, element(module, MODULE_TEXT), element(module, MODULE_PATH));
     if (mal_string_equals_ascii(mal_value_to_string(kind), "json"))
         return load_file(vm, element(module, MODULE_PATH), "json", MAL_VALUE_UNDEFINED, false);
     if (mal_value_is_undefined(image))
@@ -955,6 +1012,7 @@ void mal_poc_install_module_loader(MalVm *vm) {
     MalValue constructor = vm->intrinsics[MAL_INTRINSIC_NODE_MODULE_API_MODULE];
     state[MAL_MODULE_LOADER_CACHE] = mal_value_from_object(mal_object_new(&vm->heap, nullptr));
     state[MAL_MODULE_LOADER_FOUND] = mal_value_from_object(mal_object_new(&vm->heap, nullptr));
+    state[MAL_MODULE_LOADER_RESOLVED] = mal_value_from_object(mal_object_new(&vm->heap, nullptr));
     state[MAL_MODULE_LOADER_PROTOTYPE] = mal_value_is_object(constructor)
         ? mal_vm_function_prototype(vm, constructor) : mal_value_from_object(mal_intrinsic_new_object(vm));
     state[MAL_MODULE_LOADER_RECORDS] = new_array(vm);

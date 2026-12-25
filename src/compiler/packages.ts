@@ -1,3 +1,5 @@
+import { fingerprint } from "./fingerprint.ts";
+import { canonicalHostSpecifier, isBuiltinModule } from "./node-host.ts";
 import {
 	baseName,
 	directoryName,
@@ -20,10 +22,33 @@ export interface PackageInputs {
 export interface PackageManifest {
 	readonly name?: unknown;
 	readonly version?: unknown;
+	readonly private?: unknown;
 	readonly type?: unknown;
 	readonly main?: unknown;
 	readonly exports?: unknown;
 	readonly imports?: unknown;
+}
+
+/** A package that modules of a program come from, as its build tells the program's module loader. */
+export interface ProgramPackage {
+	/** The parts that name the package and resolve requests in it. */
+	readonly manifest: PackageManifest;
+	/** See `publishedContents`. */
+	readonly contents?: string;
+	/** The packages its modules import from, by their place in the table that holds this one. */
+	readonly requests: ReadonlyArray<number>;
+}
+
+/**
+ * What installations of one published package have in common, or undefined for a package
+ * that isn't published. A registry gives out one `package.json` for a name and a version.
+ * Nothing makes a private package count its versions, so that two different ones may both
+ * be `utils` at `0.0.0`, and nothing else in their manifests has to tell them apart.
+ */
+export function publishedContents(manifest: PackageManifest): string | undefined {
+	return manifest.version === undefined || manifest.private === true
+		? undefined
+		: fingerprint(new TextEncoder().encode(JSON.stringify(manifest)));
 }
 
 function packagePatternOrder(left: string, right: string): number {
@@ -67,29 +92,48 @@ export class Packages {
 				/(?:^|\/)\.{0,2}$/.test(specifier),
 			);
 		if (specifier.startsWith("#")) {
-			const scope = this.scope(importer, inputs);
-			const root = scope?.root;
-			const map = scope?.manifest.imports;
-			if (specifier === "#" || specifier.startsWith("#/"))
-				throw new PackageResolutionError(
-					"invalid package imports specifier",
-					"ERR_INVALID_MODULE_SPECIFIER",
-				);
-			const match = isRecord(map) ? this.#match(map, specifier, true) : undefined;
-			if (root === undefined || typeof match !== "string")
-				throw new PackageResolutionError(
-					`Package import specifier "${specifier}" is not defined${root === undefined ? "" : ` in package ${root}/package.json`}`,
-					"ERR_PACKAGE_IMPORT_NOT_DEFINED",
-				);
-			return match.startsWith("./")
-				? this.#file(
-						importCandidate(joinPath(root, "package.json"), match),
-						inputs,
-						allowMissing,
-					)
-				: this.#package(joinPath(root, "package.json"), match, inputs);
+			const [manifest, target] = this.#importTarget(importer, specifier, inputs);
+			if (target.startsWith("./"))
+				return this.#exact(importCandidate(manifest, target), inputs, allowMissing);
+			return isBuiltinModule(target)
+				? undefined
+				: this.#package(manifest, target, inputs);
 		}
 		return this.#package(importer, specifier, inputs);
+	}
+
+	/** The built-in an `imports` entry leads to, for which `resolve` finds no file. */
+	importedBuiltin(
+		importer: string,
+		specifier: string,
+		inputs: PackageInputs,
+	): string | undefined {
+		if (!specifier.startsWith("#")) return undefined;
+		const [, target] = this.#importTarget(importer, specifier, inputs);
+		return isBuiltinModule(target) ? canonicalHostSpecifier(target) : undefined;
+	}
+
+	/** The path of the package.json whose `imports` has `specifier`, and what it leads to. */
+	#importTarget(
+		importer: string,
+		specifier: string,
+		inputs: PackageInputs,
+	): readonly [manifest: string, target: string] {
+		const scope = this.scope(importer, inputs);
+		const root = scope?.root;
+		const map = scope?.manifest.imports;
+		if (specifier === "#" || specifier.startsWith("#/"))
+			throw new PackageResolutionError(
+				"invalid package imports specifier",
+				"ERR_INVALID_MODULE_SPECIFIER",
+			);
+		const match = isRecord(map) ? this.#match(map, specifier, true) : undefined;
+		if (root === undefined || typeof match !== "string")
+			throw new PackageResolutionError(
+				`Package import specifier "${specifier}" is not defined${root === undefined ? "" : ` in package ${root}/package.json`}`,
+				"ERR_PACKAGE_IMPORT_NOT_DEFINED",
+			);
+		return [joinPath(root, "package.json"), match];
 	}
 
 	/** The `imports` patterns that apply in `importer`, in the order they are tried. */
@@ -156,7 +200,7 @@ export class Packages {
 			const file = importCandidate(joinPath(root, "package.json"), subpath);
 			return this.#mode === "require" && file !== undefined
 				? this.#legacy(file, inputs, subpath.endsWith("/"))
-				: this.#file(file, inputs);
+				: this.#exact(file, inputs);
 		}
 		return this.#main(root, manifest, inputs);
 	}
@@ -191,7 +235,7 @@ export class Packages {
 					: `Package subpath '${subpath}' is not defined by "exports" in ${root}/package.json`,
 				"ERR_PACKAGE_PATH_NOT_EXPORTED",
 			);
-		return this.#file(importCandidate(joinPath(root, "package.json"), target), inputs);
+		return this.#exact(importCandidate(joinPath(root, "package.json"), target), inputs);
 	}
 
 	#match(
@@ -277,6 +321,29 @@ export class Packages {
 		return undefined;
 	}
 
+	/**
+	 * The packages around `file` that their manifests name, the one it belongs to first.
+	 * That is the nearest with a version: a package often has a package.json of its own
+	 * for a directory in it. An application may have no version anywhere.
+	 */
+	named(
+		file: string,
+		inputs: PackageInputs,
+	): ReadonlyArray<{ root: string; manifest: PackageManifest }> {
+		const unversioned = [];
+		for (let from = file; ;) {
+			const scope = this.scope(from, inputs);
+			if (scope === undefined) return unversioned;
+			const { name, version } = scope.manifest;
+			if (typeof name === "string") {
+				if (typeof version === "string") return [scope, ...unversioned];
+				unversioned.push(scope);
+			}
+			if (scope.root === "/") return unversioned;
+			from = scope.root;
+		}
+	}
+
 	#manifest(root: string, inputs: PackageInputs): PackageManifest | null {
 		const cached = this.#manifests.get(root);
 		if (cached !== undefined) return cached;
@@ -313,6 +380,25 @@ export class Packages {
 			: allowMissing && resolved.kind === "missing"
 				? file
 				: undefined;
+	}
+
+	/** The file a request names in full: an import doesn't look for one in a directory. */
+	#exact(
+		file: string | undefined,
+		inputs: PackageInputs,
+		allowMissing = false,
+	): string | undefined {
+		const found = this.#file(file, inputs, allowMissing);
+		if (
+			found === undefined &&
+			this.#mode === "import" &&
+			inputs.resolve(file!).kind === "directory"
+		)
+			throw new PackageResolutionError(
+				`Directory import '${file}' is not supported resolving ES modules`,
+				"ERR_UNSUPPORTED_DIR_IMPORT",
+			);
+		return found;
 	}
 
 	#legacy(file: string, inputs: PackageInputs, directory = false): string | undefined {

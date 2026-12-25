@@ -41,6 +41,8 @@ typedef enum MalModuleLoaderSlot {
     MAL_MODULE_LOADER_REGISTRATIONS,
     /* The path on disk that led to a module the program holds, by its path in the program. */
     MAL_MODULE_LOADER_FOUND,
+    /* What `require` resolved, by the directory of the importer and the request. */
+    MAL_MODULE_LOADER_RESOLVED,
     MAL_MODULE_LOADER_SLOTS,
 } MalModuleLoaderSlot;
 

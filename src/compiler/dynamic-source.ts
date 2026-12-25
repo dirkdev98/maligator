@@ -4,6 +4,7 @@ import type { Diagnostic } from "./diagnostics.ts";
 import type { EvalScopeLayout } from "./eval-scope.ts";
 import { familyInputs } from "./facts.ts";
 import type { InputScope } from "./facts.ts";
+import { fingerprint } from "./fingerprint.ts";
 import { assembleImage, emitPortableFamily } from "./portable.ts";
 import { analyzeModule } from "./source.ts";
 import type { AnalyzedModule } from "./source.ts";
@@ -147,14 +148,14 @@ export function emitImage(
 	return assembleImage(records, sourceRoot, [], policy.mutablePrimordials, policy.realms);
 }
 
-/** Analyzes a file read while the program runs, named by its absolute path. */
+/** Analyzes a module read while the program runs. `id` names it after the source root of its image. */
 export function analyzeLoaded(
-	file: string,
+	id: string,
 	text: string,
 	policy: DynamicSourcePolicy,
 	commonJS: boolean,
 ): AnalyzedModule {
-	return analyzeModule(file.slice(1), "entry", text, {
+	return analyzeModule(id, "entry", text, {
 		digest: fingerprint,
 		loaded: true,
 		...(commonJS ? { commonJS: [] } : {}),
@@ -207,18 +208,4 @@ function checkFunctionFragment(
 			message,
 		},
 	]);
-}
-
-/**
- * Family identities only have to be distinct within one compilation, which keeps no
- * store, so a fast non-cryptographic hash serves where builds use SHA-256.
- */
-function fingerprint(bytes: Uint8Array): string {
-	let low = 0x811c9dc5;
-	let high = 0xcbf29ce4;
-	for (const byte of bytes) {
-		low = Math.imul(low ^ byte, 0x01000193);
-		high = Math.imul(high ^ byte ^ (low >>> 24), 0x01000193);
-	}
-	return `${(high >>> 0).toString(16).padStart(8, "0")}${(low >>> 0).toString(16).padStart(8, "0")}:${bytes.length}`;
 }

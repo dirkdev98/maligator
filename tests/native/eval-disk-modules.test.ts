@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import {
 	copyFileSync,
+	cpSync,
 	mkdirSync,
 	mkdtempSync,
 	realpathSync,
@@ -14,6 +15,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
 	buildNativeBinary,
 	buildsEvalFixtures,
+	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 import { defaultProductEvalConfig } from "../helpers/native-eval-config.ts";
@@ -53,7 +55,8 @@ const PROGRAM = {
 	"orbit/lib/api.js": `export const registry = [];
 export const register = (name) => registry.push(name);
 `,
-	"orbit/cli.mjs": `import { createRequire, Module } from "node:module";
+	"orbit/cli.mjs": `import { rmSync, writeFileSync } from "node:fs";
+import { createRequire, Module } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
@@ -203,6 +206,60 @@ const cases = {
 		const [name, code] = await failure(() => require("./race/slow-required.mjs"));
 		return [name, code];
 	},
+	"JSON with a query or a fragment is read again": async () => {
+		const json = { with: { type: "json" } };
+		const versions = [];
+		const read = (suffix) => import(pathToFileURL(at("changing.json")).href + suffix, json);
+		for (const [version, suffix] of ["", "?t=2", "?t=2", "#t"].entries()) {
+			writeFileSync(at("changing.json"), JSON.stringify({ version }));
+			versions.push((await read(suffix)).default);
+		}
+		writeFileSync(at("changing.json"), "{");
+		const { name, message } = await read("?bad").catch((error) => error);
+		return [versions, versions[1] === versions[2], require("./changing.json") === versions[0],
+			name, relative(message).split(":")[0]];
+	},
+	"a request keeps the file it found": () => {
+		for (const file of ["kept", "kept.js"]) rmSync(at(file), { force: true });
+		writeFileSync(at("kept.js"), "module.exports = { from: 'kept.js' };");
+		const first = require("./kept");
+		writeFileSync(at("kept"), "module.exports = { from: 'kept' };");
+		const second = require("./kept");
+		delete require.cache[at("kept.js")];
+		const third = require("./kept");
+		return [first === second, first === third, third];
+	},
+	"an imports entry that names a built-in": async () => {
+		const { names, resolved } = await load("builtin-imports.mjs");
+		return [names, resolved, (await load("builtin-imports.cjs")).default.imported()];
+	},
+	"stack frames": async () => {
+		const frame = (stack) => /[^ (]+:\\d+:\\d+/.exec(stack.split("\\n")[1])[0]
+			.replace(project, "<project>");
+		return [frame(require("./frames.cjs").stack), frame((await load("frames.mjs")).stack)];
+	},
+	"a directory of a package": () => failure(() => load("imports-directory.mjs"))
+		.then(([name, code, message]) => [name, code, message.split("|")[0]]),
+	"modules in data URLs": async () => {
+		const json = { with: { type: "json" } };
+		const script = (text) => "data:text/javascript," + encodeURIComponent(text);
+		const { default: value, meta } = await import(script(
+			"import { basename } from 'node:path'; import more from 'data:text/javascript;base64,ZXhwb3J0IGRlZmF1bHQgIsOpIjs=';"
+			+ "export default [basename('/a/b'), more]; export const meta = [Object.keys(import.meta), import.meta.resolve('node:fs')];"));
+		const state = script("export default {}");
+		return [value, meta, (await import(state)).default === (await import(state)).default,
+			(await import('data:application/json,{"a":[1]}', json)).default,
+			(await import("data:application/json;base64,eyJiIjoyfQ==", json)).default,
+			...await Promise.all([
+				() => import('data:application/json,{"a":1}'),
+				() => import(script("export default 1"), json),
+				() => import("data:text/plain,x"),
+				() => import("data:text/javascript"),
+				() => import(script("import './sibling.mjs'")),
+				() => import(script("throw new RangeError('from data')")),
+				() => import("data:application/json,{", json),
+			].map(failure))];
+	},
 	"code compiled as a module": () => {
 		const created = new Module(at("made/index.js"), null);
 		created.filename = at("made/index.js");
@@ -224,6 +281,7 @@ const cases = {
 	"eval in a loaded module": async () => (await load("evaluated.mjs")).results,
 	"a worker from an ES module": () => reply(at("worker.mjs"), { workerData: { count: 2 } }),
 	"a worker from a CommonJS file": () => reply(pathToFileURL(at("worker.cjs"))),
+	"a worker's URL has no query or fragment": () => reply(new URL("meta-worker.mjs?a=1#b", pathToFileURL(project + "/"))),
 	"a worker from TypeScript": () => reply(at("worker.ts")),
 	"a worker started by a loaded module": async () => (await load("starts-worker.mjs")).answer,
 	"a missing worker file": () => failure(() => reply(at("absent-worker.mjs"))),
@@ -247,6 +305,7 @@ const cases = {
 		require.cache[at("throws.cjs")] === undefined,
 		(await failure(() => load("common")))[1],
 	],
+	"a required imports entry that names a built-in": () => require("./builtin-requires.cjs"),
 	"a package that only the program has": async () => {
 		const loaded = await import(pathToFileURL(path.join(project, "../alone/index.mjs")).href);
 		return [loaded.Shape === Shape, loaded.state === state];
@@ -283,7 +342,11 @@ for (const [name, run] of Object.entries(cases)) {
 
 /** What a project holds when the program runs in it, none of which the build saw. */
 const PROJECT = {
-	"package.json": manifest({ name: "sample", version: "1.0.0" }),
+	"package.json": manifest({
+		name: "sample",
+		version: "1.0.0",
+		imports: { "#fs": { node: "fs", default: "./absent.js" }, "#node/*": "*" },
+	}),
 	"data.json": manifest({ answer: 42 }),
 	"sibling.mjs": `export const url = import.meta.url;
 export default "sibling";
@@ -378,6 +441,29 @@ createRequire(import.meta.url)("./self.mjs");
 	"evaluated.mjs": `const local = 3;
 export const results = [eval("local + 1"), (await eval("import('./sibling.mjs')")).default,
 	(await new Function("return import('./sibling.mjs')")()).default];
+`,
+	"builtin-imports.mjs": `import fs, { existsSync } from "#fs";
+import * as path from "#node/path";
+import * as original from "node:fs";
+const dynamic = await import("#fs");
+export const names = [fs === original.default, existsSync === original.existsSync, dynamic === original, path.basename("/a/b")];
+export const resolved = import.meta.resolve("#fs");
+`,
+	"builtin-imports.cjs":
+		'exports.imported = async () => (await import("#fs")).default === require("node:fs");\n',
+	"builtin-requires.cjs":
+		'module.exports = [require("#fs") === require("node:fs"), require("#node/path").basename("/a/b")];\n',
+	"frames.cjs": "exports.stack = new Error().stack;\n",
+	"frames.mjs": "export const { stack } = new Error();\n",
+	"imports-directory.mjs": 'import "tools-directory/lib";\n',
+	"node_modules/tools-directory/lib/index.js": "\n",
+	"node_modules/tools-directory/package.json": manifest({
+		name: "tools-directory",
+		version: "1.0.0",
+	}),
+	"meta-worker.mjs": `import { parentPort } from "node:worker_threads";
+const { url, filename, main } = import.meta;
+parentPort.postMessage([url.slice(-16), filename.slice(-16), main]);
 `,
 	"worker.mjs": `import { parentPort, workerData, isMainThread } from "node:worker_threads";
 import sibling from "./sibling.mjs";
@@ -488,12 +574,15 @@ const SAVED = "a saved export after its plan left the cache";
 /** Node has every module; a program only those it links. */
 const UNLINKED = "a Node module the program does not link";
 const ONLY_HELD = "a package that only the program has";
+/** Node 26 looks for a file under the name of the built-in and throws. */
+const REQUIRED_IMPORT = "a required imports entry that names a built-in";
+const NOT_AS_NODE = [UNLINKED, ONLY_HELD, REQUIRED_IMPORT];
 
 const caseNames = [
 	...PROGRAM["orbit/cli.mjs"].matchAll(/^\t"(.*)": (?:async )?\(\) =>/gm),
 ]
 	.map((match) => match[1]!)
-	.filter((name) => name !== UNLINKED && name !== ONLY_HELD);
+	.filter((name) => !NOT_AS_NODE.includes(name));
 
 /** Those that keep modules, plans or cycles alive across collections. */
 const STRESSED = [
@@ -518,6 +607,7 @@ describe.skipIf(!buildsEvalFixtures())("modules a program loads from the disk", 
 	let root: string;
 	let project: string;
 	let binary: string;
+	let uninstalled: string;
 	let expected: string;
 
 	beforeAll(() => {
@@ -561,6 +651,9 @@ describe.skipIf(!buildsEvalFixtures())("modules a program loads from the disk", 
 			symlinkSync("../store/linked", path.join(project, "links", link));
 		binary = path.join(project, "node_modules/orbit/orbit");
 		copyFileSync(built, binary);
+		uninstalled = path.join(root, "uninstalled/orbit");
+		mkdirSync(path.dirname(uninstalled));
+		copyFileSync(built, uninstalled);
 		// Where the program was built must not matter.
 		rmSync(build, { recursive: true });
 		expected = nodeReferenceOutput(["--expose-gc", "node_modules/orbit/cli.mjs"], {
@@ -571,8 +664,12 @@ describe.skipIf(!buildsEvalFixtures())("modules a program loads from the disk", 
 	afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 	/** What the program prints for `names`; under MAL_HOST_GC it can ask for a collection. */
-	function run(names: ReadonlyArray<string>, env: NodeJS.ProcessEnv = {}) {
-		const { status, stdout, stderr } = spawnSync(binary, {
+	function run(
+		names: ReadonlyArray<string>,
+		env: NodeJS.ProcessEnv = {},
+		executable = binary,
+	) {
+		const { status, stdout, stderr } = spawnSync(executable, {
 			cwd: project,
 			encoding: "utf8",
 			env: {
@@ -616,17 +713,172 @@ describe.skipIf(!buildsEvalFixtures())("modules a program loads from the disk", 
 		]);
 	});
 
+	it("loads the built-in that an imports entry names for require", () => {
+		const output = runToStdout(binary, {
+			cwd: project,
+			env: { DISK_MODULES_CASES: REQUIRED_IMPORT },
+		});
+		expect(lineOf(output, REQUIRED_IMPORT)).toBe(`${REQUIRED_IMPORT}\t[true,"b"]`);
+	});
+
 	describe.each([
-		["", {}, caseNames],
-		[" under GC stress", STRESS_ENV, STRESSED],
-	])("as Node does%s", (_, env, names) => {
+		["", () => binary, {}, caseNames],
+		[" with the executable outside its package", () => uninstalled, {}, caseNames],
+		[" under GC stress", () => binary, STRESS_ENV, STRESSED],
+	])("as Node does%s", (_, executable, env, names) => {
 		let output: string;
 		beforeAll(() => {
-			output = run(names, env).stdout;
+			output = run(names, env, executable()).stdout;
 		}, 600_000);
 
 		it.each(names)("%s", (name) => {
 			expect(lineOf(output, name)).toBe(lineOf(expected, name));
 		});
 	});
+});
+
+/** `ui` reaches `react` only through `core`, which it requires. */
+const toolkit = (react: string, unpublished: string) => ({
+	"ui/package.json": manifest({ name: "ui", version: "1.0.0" }),
+	"ui/index.js": 'exports.react = require("core").react;\n',
+	"core/package.json": manifest({ name: "core", version: "1.0.0" }),
+	"core/index.js": 'exports.react = require("react");\n',
+	"react/package.json": manifest({ name: "react", version: react }),
+	"react/index.js": `exports.version = ${JSON.stringify(react)};\n`,
+	"private/package.json": manifest({ name: "private", version: "0.0.0", private: true }),
+	"private/index.js": `module.exports = ${JSON.stringify(unpublished)};\n`,
+	"utils/package.json": manifest({
+		name: "utils",
+		version: "0.0.0",
+		description: unpublished,
+	}),
+	"utils/index.js": `module.exports = ${JSON.stringify(unpublished)};\n`,
+});
+
+describe.skipIf(!buildsEvalFixtures())(
+	"a program whose packages are installed only in the project it runs in",
+	() => {
+		let root: string;
+		let binary: string;
+
+		beforeAll(() => {
+			root = realpathSync(mkdtempSync(path.join(tmpdir(), "mal-disk-peers-")));
+			writeTree(path.join(root, "cli"), {
+				"main.mjs": `import path from "node:path";
+import { pathToFileURL } from "node:url";
+import ui from "ui";
+import own from "private";
+import utils from "utils";
+const { default: project } = await import(pathToFileURL(path.resolve("plugin.mjs")).href);
+console.log(JSON.stringify([ui.react.version, own, utils]));
+console.log(JSON.stringify([project.ui.react.version, project.ui.react === project.react, project.own, project.utils]));
+if (process.env.SHARED) console.log(JSON.stringify([project.ui === ui, project.react === ui.react]));
+`,
+			});
+			writeTree(path.join(root, "cli/node_modules"), toolkit("17.0.0", "program"));
+			const built = buildNativeBinary({
+				fixture: path.join(root, "cli/main.mjs"),
+				name: "disk-peers",
+				outDir: path.join(root, "out"),
+				config: defaultProductEvalConfig(),
+			});
+			binary = path.join(root, "bin/cli");
+			mkdirSync(path.dirname(binary));
+			copyFileSync(built, binary);
+			for (const [name, react] of [
+				["other-peer", "18.0.0"],
+				["same-peer", "17.0.0"],
+			] as const) {
+				writeTree(path.join(root, name, "node_modules"), toolkit(react, "project"));
+				writeTree(path.join(root, name), {
+					"plugin.mjs": `import own from "private";
+import react from "react";
+import ui from "ui";
+import utils from "utils";
+export default { own, react, ui, utils };
+`,
+				});
+			}
+		}, 600_000);
+
+		afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+		it("loads the project's package when it finds another peer, however deep", () => {
+			const cwd = path.join(root, "other-peer");
+			expect(runToStdout(binary, { cwd })).toBe(
+				nodeReferenceOutput([path.join(root, "cli/main.mjs")], { cwd }),
+			);
+		});
+
+		it("shares a package whose peers are the program's, but none that isn't published", () => {
+			expect(
+				runToStdout(binary, {
+					cwd: path.join(root, "same-peer"),
+					env: { SHARED: "1" },
+				})
+					.trim()
+					.split("\n")
+					.map((line) => JSON.parse(line) as unknown),
+			).toEqual([
+				["17.0.0", "program", "program"],
+				["17.0.0", true, "project", "project"],
+				[true, true],
+			]);
+		});
+	},
+);
+
+describe.skipIf(!buildsEvalFixtures())("an application without a version", () => {
+	let root: string;
+	let binary: string;
+
+	beforeAll(() => {
+		root = realpathSync(mkdtempSync(path.join(tmpdir(), "mal-disk-application-")));
+		writeTree(path.join(root, "workspace"), {
+			"package.json": manifest({ name: "workspace", version: "1.0.0" }),
+			"app/package.json": manifest({ name: "app", private: true }),
+			"app/main.mjs": `import { readdirSync } from "node:fs";
+import registry from "./registry.cjs";
+import { Base, state } from "./state.mjs";
+const routes = readdirSync("routes").sort();
+const loaded = await Promise.all(routes.map((file) => import(new URL("routes/" + file, "file://" + process.cwd() + "/").href)));
+console.log(loaded.map(({ default: Route }) => new Route() instanceof Base), state.count, registry.names);
+`,
+			"app/state.mjs": "export const state = { count: 0 };\nexport class Base {}\n",
+			"app/registry.cjs": "exports.names = [];\n",
+			...Object.fromEntries(
+				["one", "two"].map((name) => [
+					`app/routes/${name}.mjs`,
+					`import registry from "../registry.cjs";
+import { Base, state } from "../state.mjs";
+state.count++;
+registry.names.push("${name}");
+export default class extends Base {}
+`,
+				]),
+			),
+		});
+		binary = buildNativeBinary({
+			fixture: path.join(root, "workspace/app/main.mjs"),
+			name: "application",
+			outDir: path.join(root, "workspace/app/dist"),
+			config: defaultProductEvalConfig(),
+		});
+		cpSync(path.join(root, "workspace/app"), path.join(root, "deployed"), {
+			recursive: true,
+		});
+	}, 600_000);
+
+	afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+	it.each(["workspace/app", "deployed"])(
+		"shares its modules with the routes it loads from the disk in %s",
+		(directory) => {
+			const cwd = path.join(root, directory);
+			const executable = path.join(cwd, "dist", path.basename(binary));
+			expect(runToStdout(executable, { cwd })).toBe(
+				nodeReferenceOutput(["main.mjs"], { cwd }),
+			);
+		},
+	);
 });

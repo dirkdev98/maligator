@@ -3084,7 +3084,8 @@ static MalValue mal_poc_import_meta(MalVm *vm, const MalValue *operands, i32 cou
 #endif
         vm->runtime_image->files[mal_vm_function(vm, function)->file_index];
     char *filename = mal_poc_entry_path(url);
-    if (filename == nullptr) abort();
+    // Only a module of a `data:` URL has no file.
+    if (filename == nullptr && !(mal_vm_is_dynamic_function(function) && strncmp(url, "data:", 5) == 0)) abort();
     MalValue roots[] = {
         MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED,
         MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED,
@@ -3096,12 +3097,14 @@ static MalValue mal_poc_import_meta(MalVm *vm, const MalValue *operands, i32 cou
     if (loaded != nullptr) roots[0] = mal_poc_portable_importer(vm, function);
     free(loaded);
 #endif
-    roots[1] = mal_value_from_string(mal_string_from_utf8(&vm->heap, (const byte *) filename, strlen(filename)));
-    const char *last = strrchr(filename, '/');
-    if (last == nullptr) abort();
-    usize length = last == filename ? 1 : (usize) (last - filename);
-    roots[2] = mal_value_from_string(mal_string_from_utf8(&vm->heap, (const byte *) filename, length));
-    free(filename);
+    if (filename != nullptr) {
+        roots[1] = mal_value_from_string(mal_string_from_utf8(&vm->heap, (const byte *) filename, strlen(filename)));
+        const char *last = strrchr(filename, '/');
+        if (last == nullptr) abort();
+        usize length = last == filename ? 1 : (usize) (last - filename);
+        roots[2] = mal_value_from_string(mal_string_from_utf8(&vm->heap, (const byte *) filename, length));
+        free(filename);
+    }
     MalValue resolve[] = {roots[0], roots[1], MAL_VALUE_UNDEFINED,
         MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
 #if MAL_REALMS
@@ -3118,8 +3121,10 @@ static MalValue mal_poc_import_meta(MalVm *vm, const MalValue *operands, i32 cou
     MalObject *meta = mal_object_new(&vm->heap, nullptr);
     roots[4] = mal_value_from_object(meta);
     MalPropertyFlags flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE;
-    mal_intrinsic_define_data(vm, meta, "dirname", roots[2], flags);
-    mal_intrinsic_define_data(vm, meta, "filename", roots[1], flags);
+    if (mal_value_is_string(roots[1])) {
+        mal_intrinsic_define_data(vm, meta, "dirname", roots[2], flags);
+        mal_intrinsic_define_data(vm, meta, "filename", roots[1], flags);
+    }
     mal_intrinsic_define_data(vm, meta, "main", mal_value_new_boolean(main), flags);
     mal_intrinsic_define_data(vm, meta, "resolve", roots[3], flags);
     mal_intrinsic_define_data(vm, meta, "url", roots[0], flags);
@@ -4799,6 +4804,17 @@ static MalValue mal_poc_native_builtin_namespace(MalVm *vm, MalString *name) {
     return MAL_VALUE_UNDEFINED;
 }
 
+#if MAL_REALMS
+static bool mal_poc_starts_with(MalValue text, const char *prefix) {
+    MalString *string = mal_value_to_string(text);
+    usize length = strlen(prefix);
+    usize unit = 0;
+    while (unit < length && unit < mal_string_length(string) &&
+        mal_string_code_unit_at(string, unit) == (c16) prefix[unit]) unit++;
+    return unit == length;
+}
+#endif
+
 static MalValue mal_poc_resolve_import(
     MalVm *vm, MalValue specifier, MalValue importer, MalPocImportType type, bool *evaluate) {
     (void) type;
@@ -4822,13 +4838,9 @@ static MalValue mal_poc_resolve_import(
     if (vm->module_loader != nullptr) {
         ns = mal_poc_import_alias(vm, specifier, importer, MAL_POC_IMPORT_SOURCE_TEXT);
         if (mal_value_is_undefined(ns)) {
-            // Its source file names a module of the program, a URL one from the disk.
-            MalString *text = mal_value_to_string(importer);
-            static const char scheme[] = "file:";
-            usize unit = 0;
-            while (unit < sizeof scheme - 1 && unit < mal_string_length(text) &&
-                mal_string_code_unit_at(text, unit) == (c16) scheme[unit]) unit++;
-            MalValue from = unit == sizeof scheme - 1 ? importer : mal_poc_graph_path(vm, importer);
+            // Its source file names a module of the program, a URL one loaded while it runs.
+            MalValue from = mal_poc_starts_with(importer, "file:") || mal_poc_starts_with(importer, "data:")
+                ? importer : mal_poc_graph_path(vm, importer);
             MalRootSpan root;
             mal_gc_root(&root, &from, 1);
             if (vm->completion.kind != MAL_COMPLETION_THROW)

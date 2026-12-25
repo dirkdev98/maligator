@@ -97,7 +97,9 @@ import {
 	loadsCommonJS,
 	PackageResolutionError,
 	Packages,
+	publishedContents,
 } from "../compiler/packages.ts";
+import type { ProgramPackage } from "../compiler/packages.ts";
 import { assembleImage } from "../compiler/portable.ts";
 import type { AllocationMode } from "../compiler/regalloc.ts";
 import type { RequestAliases } from "../compiler/request-aliases.ts";
@@ -227,6 +229,7 @@ import type {
 	ProductKind,
 } from "./protocol.ts";
 import {
+	importedBuiltins,
 	importMetaResolution,
 	ModuleAliases,
 	NO_ALIASES,
@@ -2314,7 +2317,18 @@ class BuildRun {
 			scriptFile(id) === undefined ? undefined : this.#c.options.scriptGoals?.[file];
 		const requestAliases = observed.generated
 			? undefined
-			: this.#aliasesOfRole(file, role).requestsIn(observed.bytes!);
+			: this.#aliasesOfRole(file, role).requestsIn(
+					observed.bytes!,
+					file.startsWith(LIBRARY_ROOT)
+						? undefined
+						: importedBuiltins(
+								this.#packages,
+								this.#requiredPackages,
+								file,
+								observed.bytes!,
+								this.#observer,
+							),
+				);
 		const node: Node = {
 			loadErrors: [],
 			id,
@@ -3446,16 +3460,42 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 	}
 
 	#programPackages({ entry, evaluation }: ProgramFacts): ProgramPackages {
-		const rows = new Map<string, readonly [string, string, string | undefined]>();
+		const rows = new Map<
+			string,
+			{ id: string; package: Omit<ProgramPackage, "requests">; link: string | undefined }
+		>();
+		const requests = new Map<string, Set<string>>();
 		const observer = this.#observer;
 		const manifestId = (root: string) =>
 			moduleId(this.#rootDirectory, path.join(root, "package.json"));
 		const entryFile = path.join(this.#rootDirectory, loadedFile(entry));
-		for (const id of evaluation.keys()) {
+		// Modules of the library and those the build generates have no package.
+		const fileOf = (id: string) => {
 			const name = loadedFile(id);
-			// Modules of the library and those the build generates have no package.
-			if (name.startsWith("maligator:")) continue;
-			const file = path.join(this.#rootDirectory, name);
+			return name.startsWith("maligator:")
+				? undefined
+				: path.join(this.#rootDirectory, name);
+		};
+		const packageOf = (id: string) => {
+			const file = evaluation.has(id) ? fileOf(id) : undefined;
+			return file === undefined
+				? undefined
+				: this.#packages.named(file, observer)[0]?.root;
+		};
+		for (const id of evaluation.keys()) {
+			const file = fileOf(id);
+			if (file === undefined) continue;
+			const requester = packageOf(id);
+			if (requester !== undefined) {
+				const requested = requests.get(requester) ?? new Set<string>();
+				requests.set(requester, requested);
+				const { imports } = this.#nodes.get(id) ?? this.#baseModule(id)!;
+				for (const { module, resolveOnly } of imports!) {
+					const root =
+						resolveOnly || module === undefined ? undefined : packageOf(module);
+					if (root !== undefined && root !== requester) requested.add(root);
+				}
+			}
 			let scope = this.#packages.scope(file, observer);
 			while (scope !== undefined && !rows.has(scope.root)) {
 				const { root } = scope;
@@ -3464,21 +3504,38 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 					typeof name === "string" && /^(?:@[^/]+\/)?[^/.][^/]*$/.test(name)
 						? this.#packages.packageRoot(entryFile, name, observer)
 						: undefined;
-				rows.set(root, [
-					manifestId(root),
-					JSON.stringify({ name, version, type, main, exports, imports }),
-					link !== undefined && link !== root && observer.resolve(link).real === root
-						? manifestId(link)
-						: undefined,
-				]);
-				// A package.json without a name only refines the package around it.
+				const contents = publishedContents(scope.manifest);
+				rows.set(root, {
+					id: manifestId(root),
+					package: {
+						manifest: { name, version, type, main, exports, imports },
+						...(contents === undefined ? {} : { contents }),
+					},
+					link:
+						link !== undefined && link !== root && observer.resolve(link).real === root
+							? manifestId(link)
+							: undefined,
+				});
+				// See `Packages.named` for which manifests tell what a file belongs to.
 				scope =
-					typeof name === "string" || root === path.dirname(root)
+					(typeof name === "string" && typeof version === "string") ||
+					root === path.dirname(root)
 						? undefined
 						: this.#packages.scope(root, observer);
 			}
 		}
-		return [...rows.values()].sort(([a], [b]) => (a < b ? -1 : 1)).flat();
+		const sorted = [...rows].sort(([, a], [, b]) => (a.id < b.id ? -1 : 1));
+		const places = new Map(sorted.map(([root], place) => [root, place]));
+		return sorted.flatMap(([root, { id, package: described, link }]) => [
+			id,
+			JSON.stringify({
+				...described,
+				requests: [...(requests.get(root) ?? [])]
+					.map((requested) => places.get(requested)!)
+					.sort((a, b) => a - b),
+			} satisfies ProgramPackage),
+			link,
+		]);
 	}
 
 	#inputScope(node: Node): InputScope {

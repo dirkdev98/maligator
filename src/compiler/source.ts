@@ -3607,7 +3607,7 @@ function collectLoaders({
 		const request = literalRequest(call);
 		if (request !== undefined && !replaced.has(request)) {
 			replaced.add(request);
-			request.value = aliasedRequest(aliases, request.value);
+			request.value = aliasedRequest(aliases, request.value, "require");
 		}
 		return request;
 	};

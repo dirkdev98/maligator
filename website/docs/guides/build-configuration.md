@@ -58,9 +58,9 @@ const file = pathToFileURL(resolve("tool.config.ts"));
 const { default: config } = await import(file.href);
 ```
 
-A loaded file resolves its own requests from its place on disk, as in Node. Three things depend on the program:
+`import(x)` also accepts a `data:` URL with JavaScript or JSON. A loaded file resolves its own requests from its place on disk, as in Node. Three things depend on the program:
 
-- **Packages the program contains.** When a loaded file finds the installation of a package that the program contains, by name and version, it gets the program's module, so both share its classes and state. The program's installation is the one that the executable finds in the `node_modules` directories around it. If there is none, it is the outermost installation around the first file that asks. Any other installation loads from the disk and keeps its own state, also at the same version. If the disk doesn't have a package, a loaded file gets the one that the entry of the program gets.
+- **Packages the program contains.** When a loaded file finds the installation of a package that the program contains, by name and version, it gets the program's module, so both share its classes and state. The program's installation is the one that the executable finds in the `node_modules` directories around it. If there is none, it is the outermost installation around the first file that asks that is the same package: its `package.json` has the same content, and so do those of the packages that the program loads through it. A private package or one without a version can differ while its `package.json` doesn't, so the program's module then stays separate from it. Any other installation loads from the disk and keeps its own state, also at the same version. If the disk doesn't have a package, a loaded file gets the one that the entry of the program gets.
 - **Node modules.** A loaded file can use the Node modules that the program links. Import a module in the program, for example with `import "node:zlib"`, to make it available.
 - **Native addons.** Requiring a `.node` file throws an error with the code `ERR_DLOPEN_FAILED`, in every build. A static `import` of one fails the build. Call native code through [`maligator:ffi`](/guides/c-libraries).
 

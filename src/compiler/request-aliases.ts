@@ -9,19 +9,25 @@ import { bindingAt } from "./lexical-binding.ts";
  */
 export const ALIAS_REQUEST_PREFIX = "maligator:alias/";
 
+type RequestMode = "import" | "require";
+
 /**
  * How the front end reads each aliased request of a module: as the built-in its alias
  * names, behind `ALIAS_REQUEST_PREFIX`, or as written when only the resolver has to know.
+ * The conditions of a package's `imports` can make it differ between the two modes.
  */
-export type RequestAliases = Readonly<Record<string, string>>;
+export type RequestAliases = Readonly<
+	Record<string, string | Readonly<Partial<Record<RequestMode, string>>>>
+>;
 
 export function aliasedRequest(
 	aliases: RequestAliases | undefined,
 	request: string,
+	mode: RequestMode,
 ): string {
-	return aliases !== undefined && Object.hasOwn(aliases, request)
-		? aliases[request]!
-		: request;
+	if (aliases === undefined || !Object.hasOwn(aliases, request)) return request;
+	const alias = aliases[request]!;
+	return (typeof alias === "string" ? alias : alias[mode]) ?? request;
 }
 
 /**
@@ -34,9 +40,12 @@ export function replaceAliasedRequests(
 	aliases: RequestAliases,
 	commonJS: boolean,
 ): void {
-	const replace = (node: ESTree.Node | null | undefined) => {
+	const replace = (
+		node: ESTree.Node | null | undefined,
+		mode: RequestMode = "import",
+	) => {
 		if (node?.type === "Literal" && typeof node.value === "string")
-			node.value = aliasedRequest(aliases, node.value);
+			node.value = aliasedRequest(aliases, node.value, mode);
 	};
 	const parents = new Map<ESTree.Node, ESTree.Node>();
 	const requires: Array<{ name: ESTree.Node; request: ESTree.Node | undefined }> = [];
@@ -66,5 +75,5 @@ export function replaceAliasedRequests(
 	});
 	// Bundled code often passes a `require` of its own to each of its modules.
 	for (const { name, request } of requires)
-		if (bindingAt(parents, name, "require") === undefined) replace(request);
+		if (bindingAt(parents, name, "require") === undefined) replace(request, "require");
 }
