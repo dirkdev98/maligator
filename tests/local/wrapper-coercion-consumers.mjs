@@ -364,7 +364,7 @@ check(
 	loose(input) === false && events.join(",") === "input:number",
 	"object equality must not become primitive equality",
 );
-if (!Object.isFrozen(Number)) {
+if (!Object.isFrozen(Number.prototype)) {
 	const descriptor = Object.getOwnPropertyDescriptor(Number.prototype, "valueOf");
 	try {
 		Number.prototype.valueOf = function () {

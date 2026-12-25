@@ -1575,7 +1575,7 @@ function primitiveDescriptorMetadata() {
 		name.value === "Number" &&
 			!name.writable &&
 			!name.enumerable &&
-			name.configurable === !Object.isFrozen(Number),
+			name.configurable === !Object.isFrozen(Number.prototype),
 	);
 	const length = Reflect.getOwnPropertyDescriptor(String.prototype, "length");
 	assert(

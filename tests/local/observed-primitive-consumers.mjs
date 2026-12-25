@@ -1043,7 +1043,7 @@ record("argument-throws-first", () =>
 		})(),
 	),
 );
-if (!Object.isFrozen(Math)) {
+if (Object.getOwnPropertyDescriptor(Math, "abs").writable) {
 	const original = Math.abs;
 	try {
 		Math.abs = () => "changed";

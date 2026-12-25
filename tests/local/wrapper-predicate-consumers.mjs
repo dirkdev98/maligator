@@ -259,7 +259,7 @@ check(
 	"subclass prototype and payload survive",
 );
 
-if (!Object.isFrozen(Number)) {
+if (Object.getOwnPropertyDescriptor(Number, "isFinite").writable) {
 	const descriptor = Object.getOwnPropertyDescriptor(Number, "isFinite");
 	let observed;
 	try {

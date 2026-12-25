@@ -543,7 +543,7 @@ if (!Object.isFrozen(Symbol.prototype)) {
 		Symbol.prototype.toString = original;
 	}
 } else results.push('mutable-prototype:string:"custom"');
-if (!Object.isFrozen(Symbol)) {
+if (Object.getOwnPropertyDescriptor(globalThis, "Symbol").writable) {
 	const original = Symbol;
 	try {
 		globalThis.Symbol = function () {

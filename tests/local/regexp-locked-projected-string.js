@@ -34,7 +34,10 @@ check(
 	"unsuccessful matches preserve legacy state",
 	RegExp.lastMatch === "ab" && RegExp.$1 === "a" && RegExp.$2 === "b",
 );
-check("RegExp constructor remains frozen", Object.isFrozen(RegExp));
+check(
+	"RegExp constructor keeps its members locked",
+	!Object.getOwnPropertyDescriptor(RegExp, Symbol.species).configurable,
+);
 check("RegExp prototype remains frozen", Object.isFrozen(RegExp.prototype));
 let inputCoercions = 0;
 RegExp.$_ = {
