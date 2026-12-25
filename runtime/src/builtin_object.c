@@ -937,10 +937,6 @@ static MalValue mal_builtin_object_get_own_property_descriptors(MalVm *vm, MalVa
         MalKey key;
         MalPropertyDesc desc;
         while (mal_property_iter_next(&iter, &key, &desc)) {
-            if (key.kind == MAL_KEY_SYMBOL &&
-                mal_symbol_is_private(mal_value_to_symbol(key.value))) {
-                continue;
-            }
             MalPropertyDesc result_desc = mal_intrinsic_data_desc(
                 mal_builtin_object_descriptor_object(vm, desc),
                 MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE |
@@ -1078,8 +1074,7 @@ static MalValue mal_builtin_object_collect_plain_symbols(
     MalPropertyDesc desc;
     u32 index = 0;
     while (mal_property_iter_next(&iter, &key, &desc)) {
-        if (key.kind == MAL_KEY_SYMBOL &&
-            !mal_symbol_is_private(mal_value_to_symbol(key.value))) {
+        if (key.kind == MAL_KEY_SYMBOL) {
             if (reserved) mal_array_object_fresh_dense_append_reserved(result, key.value);
             else mal_array_object_store(result, mal_key_index(index), key.value);
             index++;

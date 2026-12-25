@@ -476,7 +476,7 @@ static bool crypto_byte_source_span(
         snprintf(message, sizeof(message),
             "The \"%s\" argument must be an instance of ArrayBuffer, Buffer, "
             "TypedArray, or DataView.", name);
-        crypto_throw(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message);
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_INVALID_ARG_TYPE");
         return false;
     }
     return mal_node_crypto_byte_span(vm, value, out, owned);
@@ -2839,8 +2839,8 @@ static MalValue mal_node_crypto_timing_safe_equal(
     if (left.length != right.length) {
         crypto_scrub_free(owned_left, left.length);
         crypto_scrub_free(owned_right, right.length);
-        crypto_throw(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
-            "Input buffers must have the same byte length");
+        mal_node_throw_plain_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
+            "Input buffers must have the same byte length", "ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH");
         return mal_value_new_undefined();
     }
     const volatile u8 *left_bytes = (const volatile u8 *) left.data;
@@ -3988,6 +3988,8 @@ static bool crypto_receiver_key(MalVm *vm, MalValue receiver, const byte **data,
 }
 
 static bool crypto_pkey_der(MalValue value, const byte **data, usize *length);
+static MalArrayBufferObject *crypto_web_stored(MalValue key);
+static bool crypto_key_material(MalValue value, const byte **data, usize *length);
 
 static bool crypto_is_private_pkey(MalValue value) {
     return mal_object_prototype(mal_value_to_object(value)) == mal_value_to_object(crypto_private_key_prototype);
@@ -4163,6 +4165,7 @@ static void crypto_install_key_objects(MalVm *vm, MalObject *module) {
     crypto_sign_prototype = mal_value_new_undefined();
     crypto_verify_prototype = mal_value_new_undefined();
     crypto_keys_ready = true;
+    vm->crypto_key_material = crypto_key_material;
     mal_intrinsic_define_data(vm, module, (const byte *) "KeyObject", roots[2],
         MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
     mal_gc_unroot(&root);
@@ -6431,6 +6434,17 @@ static MalPkey *crypto_pkey_behind(MalValue value, MalValue symbol) {
  * caller to free, or null for any other value. */
 static MalPkey *crypto_pkey_from_object(MalValue value) {
     return crypto_pkey_behind(value, crypto_pkey_handle_symbol);
+}
+
+/* What deep equality compares besides a key's properties: the bytes behind a KeyObject or a
+ * CryptoKey, borrowed until the next allocation. */
+static bool crypto_key_material(MalValue value, const byte **data, usize *length) {
+    if (crypto_secret_key_bytes(value, data, length) || crypto_pkey_der(value, data, length)) return true;
+    const MalArrayBufferObject *stored = crypto_web_stored(value);
+    if (stored == nullptr) return false;
+    *data = stored->data;
+    *length = stored->byte_length;
+    return true;
 }
 
 /* Gives the rooted `object` the decoded key `key` (consumed) behind `symbol`, replacing any

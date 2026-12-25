@@ -18,6 +18,7 @@
 #include "heap_string.h"
 #include "heap_symbol.h"
 #include "intrinsics.h"
+#include "iterator_object.h"
 #include "map_object.h"
 #include "node_module.h"
 #include "object.h"
@@ -32,6 +33,8 @@
 #include "value.h"
 #include "value_ops.h"
 #include "vm_ops.h"
+#include "web_headers_object.h"
+#include "web_url_object.h"
 
 #define UTIL_VISIBLE \
     (MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE)
@@ -1116,6 +1119,7 @@ typedef enum UtilKind : u8 {
     UTIL_KIND_ARRAY_BUFFER,
     UTIL_KIND_PROMISE,
     UTIL_KIND_WEAK,
+    UTIL_KIND_ITERATOR,
 } UtilKind;
 
 static i32 util_compare_entries(const UtilCtx *ctx, const UtilEntry *left, const UtilEntry *right) {
@@ -1181,6 +1185,16 @@ static usize util_group_columns(
         line_widths[i] = line + 2;
     }
     return count;
+}
+
+/* Rewrite the entries, which `scratch` holds from entries_start on, one to a line. */
+static void util_entry_lines(UtilCtx *ctx, const UtilEntries *entries, usize entries_start) {
+    for (usize i = 0; i < entries->count; i++) {
+        util_ascii(ctx, i == 0 ? "\n" : ",\n");
+        util_spaces(ctx->out, ctx->indentation + 2);
+        const UtilEntry *entry = &entries->items[i];
+        util_append_slice(ctx->out, &ctx->scratch, entry->offset - entries_start, entry->length);
+    }
 }
 
 static void util_reduce(
@@ -1250,13 +1264,7 @@ static void util_reduce(
                 util_append_slice(out, &ctx->scratch, entry->offset - entries_start, entry->length);
             }
         } else {
-            for (usize i = 0; i < count; i++) {
-                util_unit(ctx, i == 0 ? '\n' : ',');
-                if (i != 0) util_unit(ctx, '\n');
-                util_spaces(out, ctx->indentation + 2);
-                UtilEntry *entry = &entries->items[i];
-                util_append_slice(out, &ctx->scratch, entry->offset - entries_start, entry->length);
-            }
+            util_entry_lines(ctx, entries, entries_start);
         }
         util_unit(ctx, '\n');
         util_spaces(out, ctx->indentation);
@@ -1423,6 +1431,91 @@ static bool util_fmt_collection_entries(
     return ok;
 }
 
+static bool util_is_collection_iterator(MalValue value) {
+    return mal_value_is_heap_type(value, MAL_HEAP_ITERATOR_OBJECT)
+        && mal_value_to_iterator_object(value)->kind <= MAL_ITERATOR_SET_ENTRIES;
+}
+
+static bool util_iterator_yields_pairs(MalIteratorKind kind) {
+    return kind == MAL_ITERATOR_MAP_ENTRIES || kind == MAL_ITERATOR_SET_ENTRIES;
+}
+
+/* The members a Map or Set iterator has yet to produce, which it still produces afterwards. */
+typedef struct UtilCollectionCursor {
+    bool map;
+    MalMapIter map_iter;
+    MalSetIter set_iter;
+} UtilCollectionCursor;
+
+static UtilCollectionCursor util_collection_cursor(const MalIteratorObject *iterator) {
+    UtilCollectionCursor cursor = {.map = iterator->kind <= MAL_ITERATOR_MAP_ENTRIES};
+    if (cursor.map) {
+        mal_map_iter_init(&cursor.map_iter, mal_value_to_map_object(iterator->target)->entries);
+        cursor.map_iter.index = (usize) iterator->index;
+    } else {
+        mal_set_iter_init(&cursor.set_iter, mal_value_to_set_object(iterator->target)->entries);
+        cursor.set_iter.index = (usize) iterator->index;
+    }
+    return cursor;
+}
+
+static bool util_collection_next(UtilCollectionCursor *cursor, MalValue pair[2]) {
+    if (cursor->map) return mal_map_iter_next(&cursor->map_iter, &pair[0], &pair[1]);
+    if (!mal_set_iter_next(&cursor->set_iter, &pair[0])) return false;
+    pair[1] = pair[0];
+    return true;
+}
+
+static bool util_fmt_iterator_pair(UtilCtx *ctx, const MalValue pair[2], i32 recurse) {
+    UtilEntries entries = {0};
+    util_unit(ctx, '[');
+    usize entries_start = ctx->out->length;
+    bool ok = true;
+    for (usize i = 0; ok && i < 2; i++) {
+        usize start;
+        util_entry_begin(ctx, &entries, &start);
+        ok = util_fmt_value(ctx, pair[i], recurse) && util_entry_end(ctx, &entries, start);
+    }
+    if (ok) {
+        util_reduce(ctx, pair[0], UTIL_KIND_ITERATOR, &entries, entries_start, 1, 0, false,
+            UTIL_EXTRAS_ARRAY, recurse, "]");
+    }
+    util_entries_dispose(&entries);
+    return ok;
+}
+
+static bool util_fmt_iterator_entries(UtilCtx *ctx, MalValue value, i32 recurse, UtilEntries *entries) {
+    const MalIteratorObject *iterator = mal_value_to_iterator_object(value);
+    if (iterator->done) return true;
+    MalIteratorKind kind = iterator->kind;
+    MalValue pair[2] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    usize size = 0;
+    for (UtilCollectionCursor rest = util_collection_cursor(iterator); util_collection_next(&rest, pair);) size++;
+    f64 limit = fmax(0, fmin(ctx->max_array_length, (f64) size));
+    usize shown = 0;
+    MalRootSpan root;
+    mal_gc_root(&root, pair, 2);
+    bool ok = true;
+    ctx->indentation += 2;
+    UtilCollectionCursor cursor = util_collection_cursor(iterator);
+    if (cursor.map) mal_map_storage_pin(cursor.map_iter.storage);
+    else mal_set_storage_pin(cursor.set_iter.storage);
+    while (ok && (f64) shown < limit && util_collection_next(&cursor, pair)) {
+        usize start;
+        util_entry_begin(ctx, entries, &start);
+        ok = util_iterator_yields_pairs(kind) ? util_fmt_iterator_pair(ctx, pair, recurse)
+            : util_fmt_value(ctx, pair[kind == MAL_ITERATOR_MAP_VALUES], recurse);
+        if (ok) util_entry_end(ctx, entries, start);
+        shown++;
+    }
+    if (cursor.map) mal_map_storage_unpin(cursor.map_iter.storage);
+    else mal_set_storage_unpin(cursor.set_iter.storage);
+    ctx->indentation -= 2;
+    mal_gc_unroot(&root);
+    if (ok && shown < size) util_remaining(ctx, entries, size - shown, "item");
+    return ok;
+}
+
 static void util_fmt_array_buffer_entry(UtilCtx *ctx, MalValue value, UtilEntries *entries) {
     MalArrayBufferObject *buffer = mal_value_to_array_buffer_object(value);
     usize start;
@@ -1439,8 +1532,9 @@ static void util_fmt_array_buffer_entry(UtilCtx *ctx, MalValue value, UtilEntrie
     static const char digits[] = "0123456789abcdef";
     for (u32 i = 0; i < shown; i++) {
         if (i > 0) util_unit(ctx, ' ');
-        util_unit(ctx, (c16) digits[buffer->data[i] >> 4]);
-        util_unit(ctx, (c16) digits[buffer->data[i] & 15]);
+        u8 octet = (u8) buffer->data[i];
+        util_unit(ctx, (c16) digits[octet >> 4]);
+        util_unit(ctx, (c16) digits[octet & 15]);
     }
     if (shown < length) {
         util_ascii(ctx, " ... ");
@@ -1630,6 +1724,17 @@ static bool util_fmt_raw(UtilCtx *ctx, MalValue value, i32 recurse) {
         kind = UTIL_KIND_WEAK;
         util_write_prefix(ctx, &names, mal_value_is_weak_map_object(value) ? "WeakMap" : "WeakSet", -1);
         util_unit(ctx, '{');
+    } else if (util_is_collection_iterator(value)) {
+        kind = UTIL_KIND_ITERATOR;
+        MalIteratorKind iterates = mal_value_to_iterator_object(value)->kind;
+        bool map = iterates <= MAL_ITERATOR_MAP_ENTRIES;
+        util_unit(ctx, '[');
+        if (names.tag != nullptr && !util_string_is(names.tag, map ? "Map Iterator" : "Set Iterator")) {
+            mal_text_buffer_append_string(ctx->out, names.tag);
+            util_ascii(ctx, "] [");
+        }
+        util_ascii(ctx, map ? "Map " : "Set ");
+        util_ascii(ctx, util_iterator_yields_pairs(iterates) ? "Entries] {" : "Iterator] {");
     } else if (is_wrapper) {
         bool alone = keys.count == 0;
         if (!util_fmt_boxed_base(ctx, value, &names, alone)) goto done;
@@ -1706,6 +1811,7 @@ static bool util_fmt_raw(UtilCtx *ctx, MalValue value, i32 recurse) {
             util_entry_end(ctx, &entries, start);
             break;
         }
+        case UTIL_KIND_ITERATOR: formatted = util_fmt_iterator_entries(ctx, value, recurse, &entries); break;
         case UTIL_KIND_OBJECT: break;
     }
     usize output_entries = entries.count;
@@ -1717,6 +1823,8 @@ static bool util_fmt_raw(UtilCtx *ctx, MalValue value, i32 recurse) {
     }
     ctx->seen_count--;
     if (!formatted) goto done;
+    // An exhausted iterator keeps the spaces on both sides of its entries, as in Node.
+    if (entries.count == 0) util_unit(ctx, ' ');
 
     i32 reference = util_circular_index(ctx, object, false);
     if (reference > 0) {
@@ -1781,6 +1889,207 @@ static bool util_is_prototype_object(UtilCtx *ctx, MalValue value) {
     return util_own_named(ctx->vm, constructor, "prototype", &prototype) && prototype == value;
 }
 
+/* Registered by the installers of the objects it formats, so that a program without them
+ * links none of it. */
+typedef bool (*UtilWebFormat)(UtilCtx *ctx, MalValue value, i32 recurse, bool *handled);
+static MAL_ISOLATE_LOCAL UtilWebFormat util_web_format;
+
+/* Node gives these classes an inspect.custom method that formats a string of its own with
+ * util.inspect, so indentation and nesting start afresh in it. */
+typedef struct UtilView {
+    MalTextBuffer text;
+    MalTextBuffer *out;
+    i32 indentation;
+    i32 current_depth;
+} UtilView;
+
+static void util_view_begin(UtilCtx *ctx, UtilView *view) {
+    *view = (UtilView) {.out = ctx->out, .indentation = ctx->indentation, .current_depth = ctx->current_depth};
+    ctx->out = &view->text;
+    ctx->indentation = 0;
+    ctx->current_depth = 0;
+}
+
+static void util_view_end(UtilCtx *ctx, UtilView *view) {
+    ctx->out = view->out;
+    ctx->indentation = view->indentation;
+    ctx->current_depth = view->current_depth;
+    const MalTextBuffer *text = &view->text;
+    if (text->status != MAL_TEXT_BUFFER_OK) ctx->out->status = text->status;
+    usize last = 0;
+    for (usize i = 0; ctx->indentation != 0 && i < text->length; i++) {
+        if (mal_text_buffer_code_unit_at(text, i) != '\n') continue;
+        util_append_slice(ctx->out, text, last, i + 1 - last);
+        util_spaces(ctx->out, ctx->indentation);
+        last = i + 1;
+    }
+    util_append_slice(ctx->out, text, last, text->length - last);
+    mal_text_buffer_dispose(&view->text);
+}
+
+static bool util_view_url(UtilCtx *ctx, MalValue url) {
+    static const char *const names[] = {
+        "href", "origin", "protocol", "username", "password", "host", "hostname", "port",
+        "pathname", "search", "searchParams", "hash",
+    };
+    MalValue roots[2] = {mal_value_from_object(mal_intrinsic_new_object(ctx->vm)), MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, 2);
+    bool ok = true;
+    for (usize i = 0; ok && i < countof(names); i++) {
+        ok = util_get(ctx, url, names[i], &roots[1]);
+        if (ok) {
+            mal_intrinsic_define_data(ctx->vm, mal_value_to_object(roots[0]), (const byte *) names[i],
+                roots[1], UTIL_VISIBLE);
+        }
+    }
+    ok = ok && util_fmt_raw(ctx, roots[0], 0);
+    mal_gc_unroot(&root);
+    return ok;
+}
+
+static bool util_view_headers(UtilCtx *ctx, const MalHeadersObject *headers) {
+    MalVm *vm = ctx->vm;
+    MalValue roots[2] = {mal_value_from_object(mal_intrinsic_new_object(vm)), MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, 2);
+    for (i32 i = 0; i < headers->count; i++) {
+        MalKey name = mal_key_from_value(mal_value_from_string(headers->entries[i].name));
+        roots[1] = mal_value_from_string(headers->entries[i].value);
+        MalValue earlier;
+        if (util_own_data(roots[0], name, &earlier)) {
+            MalTextBuffer joined = {0};
+            mal_text_buffer_append_string(&joined, mal_value_to_string(earlier));
+            mal_text_buffer_append_ascii(&joined, (const byte *) ", ");
+            mal_text_buffer_append_string(&joined, mal_value_to_string(roots[1]));
+            roots[1] = inspect_finish(vm, &joined);
+            if (util_throwing(ctx)) break;
+        }
+        MalPropertyDesc desc = mal_intrinsic_data_desc(roots[1], UTIL_VISIBLE);
+        mal_object_define_own(mal_value_to_object(roots[0]), name, &desc);
+    }
+    bool ok = !util_throwing(ctx) && util_fmt_raw(ctx, roots[0], 0);
+    mal_gc_unroot(&root);
+    return ok;
+}
+
+static void util_view_search_params(UtilCtx *ctx, const MalUrlSearchParamsObject *params) {
+    util_unit(ctx, '{');
+    usize entries_start = ctx->out->length;
+    UtilEntries entries = {0};
+    usize width = 0;
+    for (i32 i = 0; i < params->count; i++) {
+        usize start;
+        util_entry_begin(ctx, &entries, &start);
+        util_fmt_primitive(ctx, mal_value_from_string(params->pairs[i].name), true);
+        util_ascii(ctx, " => ");
+        util_fmt_primitive(ctx, mal_value_from_string(params->pairs[i].value), true);
+        util_entry_end(ctx, &entries, start);
+        width += util_width(ctx, start, ctx->out->length - start) + (i > 0 ? 2 : 0);
+    }
+    if ((f64) width > ctx->break_length) {
+        mal_text_buffer_truncate(&ctx->scratch, 0);
+        util_append_slice(&ctx->scratch, ctx->out, entries_start, ctx->out->length - entries_start);
+        mal_text_buffer_truncate(ctx->out, entries_start);
+        util_entry_lines(ctx, &entries, entries_start);
+    }
+    util_ascii(ctx, params->count > 0 ? " }" : "}");
+    util_entries_dispose(&entries);
+}
+
+static bool util_view_search_params_iterator(UtilCtx *ctx, const MalUrlSearchParamsIteratorObject *iterator) {
+    MalVm *vm = ctx->vm;
+    MalValue roots[2] = {mal_value_from_array_object(mal_intrinsic_new_array(vm, 0)), MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, 2);
+    u32 count = 0;
+    for (u64 i = iterator->index; i < (u64) iterator->params->count; i++) {
+        MalUspPair pair = iterator->params->pairs[i];
+        MalValue values[2] = {mal_value_from_string(pair.name), mal_value_from_string(pair.value)};
+        if (iterator->kind == MAL_URL_SEARCH_PARAMS_ITERATOR_ENTRIES) {
+            roots[1] = mal_value_from_array_object(mal_intrinsic_new_array(vm, 0));
+            for (u32 j = 0; j < 2; j++) {
+                mal_array_object_store(mal_value_to_array_object(roots[1]), mal_key_index(j), values[j]);
+            }
+        } else {
+            roots[1] = values[iterator->kind == MAL_URL_SEARCH_PARAMS_ITERATOR_VALUES];
+        }
+        mal_array_object_store(mal_value_to_array_object(roots[0]), mal_key_index(count++), roots[1]);
+    }
+    // Node breaks the lines where the values as one array would.
+    usize start = ctx->out->length;
+    bool ok = util_fmt_value(ctx, roots[0], 0);
+    bool lines = false;
+    for (usize i = start; !lines && i < ctx->out->length; i++) {
+        lines = mal_text_buffer_code_unit_at(ctx->out, i) == '\n';
+    }
+    mal_text_buffer_truncate(ctx->out, start);
+    util_unit(ctx, '{');
+    if (count == 0) util_unit(ctx, ' ');
+    for (u32 i = 0; ok && i < count; i++) {
+        util_ascii(ctx, i > 0 ? "," : "");
+        util_ascii(ctx, lines ? "\n  " : " ");
+        ctx->current_depth = 0;
+        ok = mal_array_object_dense_get(mal_value_to_array_object(roots[0]), i, &roots[1])
+            && util_fmt_value(ctx, roots[1], 0);
+    }
+    util_ascii(ctx, " }");
+    mal_gc_unroot(&root);
+    return ok;
+}
+
+/* `handled` stays false for a value that has no view of its own at this depth. */
+static bool util_fmt_view(UtilCtx *ctx, MalValue value, i32 recurse, bool *handled) {
+    MalHeapType type = mal_value_heap_type(value);
+    bool exceeded = (f64) recurse > ctx->depth;
+    switch (type) {
+        case MAL_HEAP_URL_OBJECT:
+            if (exceeded) return true;
+            break;
+        case MAL_HEAP_HEADERS_OBJECT: break;
+        case MAL_HEAP_URL_SEARCH_PARAMS_OBJECT:
+        case MAL_HEAP_URL_SEARCH_PARAMS_ITERATOR_OBJECT:
+            if (!exceeded) break;
+            util_styled(ctx, "[Object]", UTIL_STYLE_SPECIAL);
+            *handled = true;
+            return true;
+        default: return true;
+    }
+    *handled = true;
+    UtilView view;
+    util_view_begin(ctx, &view);
+    if (type == MAL_HEAP_HEADERS_OBJECT) {
+        util_ascii(ctx, "Headers ");
+    } else if (type == MAL_HEAP_URL_SEARCH_PARAMS_ITERATOR_OBJECT) {
+        util_ascii(ctx, "URLSearchParams Iterator ");
+    } else {
+        bool null_prototype;
+        MalString *name = util_constructor_name(ctx, mal_value_to_object(value), &null_prototype);
+        if (name != nullptr) mal_text_buffer_append_string(ctx->out, name);
+        else util_ascii(ctx, type == MAL_HEAP_URL_OBJECT ? "URL" : "URLSearchParams");
+        util_unit(ctx, ' ');
+    }
+    f64 depth = ctx->depth;
+    bool ok = true;
+    if (type == MAL_HEAP_URL_OBJECT) {
+        ok = util_view_url(ctx, value);
+    } else if (type == MAL_HEAP_HEADERS_OBJECT) {
+        ok = util_view_headers(ctx, mal_value_to_headers_object(value));
+    } else if (type == MAL_HEAP_URL_SEARCH_PARAMS_OBJECT) {
+        util_view_search_params(ctx, mal_value_to_url_search_params_object(value));
+    } else {
+        ctx->depth = depth - recurse - 1;
+        ok = util_view_search_params_iterator(ctx, (const MalUrlSearchParamsIteratorObject *) mal_value_to_object(value));
+        ctx->depth = depth;
+    }
+    util_view_end(ctx, &view);
+    return ok;
+}
+
+void mal_node_inspect_register_web_objects(void) {
+    util_web_format = util_fmt_view;
+}
+
 static MalValue util_options_object(UtilCtx *ctx);
 
 static bool util_fmt_value(UtilCtx *ctx, MalValue value, i32 recurse) {
@@ -1835,6 +2144,10 @@ static bool util_fmt_value(UtilCtx *ctx, MalValue value, i32 recurse) {
                 }
                 goto done;
             }
+        } else if (util_web_format != nullptr) {
+            bool handled = false;
+            ok = util_web_format(ctx, target, recurse, &handled);
+            if (handled || !ok) goto done;
         }
     }
     MalObject *object = mal_value_to_object(target);
@@ -1935,16 +2248,20 @@ static void util_ctx_dispose(UtilCtx *ctx) {
     mal_text_buffer_dispose(&ctx->scratch);
 }
 
-static MalValue util_stylize(
+static MalValue util_stylize_no_color(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
+    (void) vm; (void) receiver; (void) new_target; (void) callee;
+    return argc > 0 ? args[0] : mal_value_new_undefined();
+}
+
+static MalValue util_stylize_with_color(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver;
     (void) new_target;
     (void) callee;
+    if (argc < 2 || !mal_value_is_string(args[1])) return argc > 0 ? args[0] : mal_value_new_undefined();
     MalString *text;
-    if (!mal_vm_to_string(vm, argc > 0 ? args[0] : mal_value_new_undefined(), &text)) {
-        return mal_value_new_undefined();
-    }
-    if (argc < 2 || !mal_value_is_string(args[1])) return mal_value_from_string(text);
+    if (!mal_vm_to_string(vm, args[0], &text)) return mal_value_new_undefined();
     MalValue rooted = mal_value_from_string(text);
     MalRootSpan root;
     mal_gc_root(&root, &rooted, 1);
@@ -1964,6 +2281,10 @@ static MalValue util_stylize(
     util_style_end(&ctx, close);
     util_ctx_dispose(&ctx);
     mal_gc_unroot(&root);
+    if (close < 0) {
+        mal_text_buffer_dispose(&out);
+        return args[0];
+    }
     return inspect_finish(vm, &out);
 }
 
@@ -1976,9 +2297,9 @@ static MalValue util_options_object(UtilCtx *ctx) {
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
     MalValue stylize = ctx->colors
         ? mal_value_from_native_function_object(mal_native_function_object_new_arity(&vm->heap,
-            function_prototype, mal_intrinsic_ascii(vm, (const byte *) "stylizeWithColor"), 2, util_stylize))
+            function_prototype, mal_intrinsic_ascii(vm, (const byte *) "stylizeWithColor"), 2, util_stylize_with_color))
         : mal_value_from_native_function_object(mal_native_function_object_new_arity(&vm->heap,
-            function_prototype, mal_intrinsic_ascii(vm, (const byte *) "stylizeNoColor"), 1, util_stylize));
+            function_prototype, mal_intrinsic_ascii(vm, (const byte *) "stylizeNoColor"), 1, util_stylize_no_color));
     mal_intrinsic_define_data(vm, options, (const byte *) "stylize", stylize, UTIL_VISIBLE);
     struct { const char *name; MalValue value; } fields[] = {
         {"showHidden", mal_value_new_boolean(ctx->show_hidden)},

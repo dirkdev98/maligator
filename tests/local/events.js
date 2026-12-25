@@ -138,6 +138,39 @@ et.removeEventListener("a", listener);
 et.dispatchEvent(new Event("a"));
 check("removeEventListener", fired === 1);
 
+const listenerObject = {
+	seen: [],
+	handleEvent(event) {
+		this.seen.push(event.type);
+	},
+};
+et.addEventListener("object", listenerObject);
+et.addEventListener("object", listenerObject);
+et.dispatchEvent(new Event("object"));
+check(
+	"listener object receives the event as this",
+	listenerObject.seen.join() === "object",
+);
+let replaced = 0;
+listenerObject.handleEvent = () => replaced++;
+et.dispatchEvent(new Event("object"));
+check("handleEvent is read at each dispatch", replaced === 1);
+et.removeEventListener("object", { handleEvent: listenerObject.handleEvent });
+et.dispatchEvent(new Event("object"));
+check("an equal listener object removes nothing", replaced === 2);
+et.removeEventListener("object", listenerObject);
+et.dispatchEvent(new Event("object"));
+check("removeEventListener takes a listener object", replaced === 2);
+const objectController = new AbortController();
+let abortedType;
+objectController.signal.addEventListener("abort", {
+	handleEvent(event) {
+		abortedType = event.type;
+	},
+});
+objectController.abort();
+check("AbortSignal calls a listener object", abortedType === "abort");
+
 let onceCount = 0;
 et.addEventListener("b", () => onceCount++, { once: true });
 et.dispatchEvent(new Event("b"));

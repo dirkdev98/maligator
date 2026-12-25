@@ -15,6 +15,7 @@
 #include "date_object.h"
 #include "entropy.h"
 #include "web_events_object.h"
+#include "web_text_encodings.h"
 #include "function_object.h"
 #include "gc.h"
 #include "gc_cpu_linux.h"
@@ -179,63 +180,13 @@ typedef enum {
     MAL_TEXT_ENCODING_UTF8,
     MAL_TEXT_ENCODING_UTF16LE,
     MAL_TEXT_ENCODING_UTF16BE,
-    MAL_TEXT_ENCODING_INVALID,
+    MAL_TEXT_ENCODING_SINGLE_BYTE,
 } MalTextEncoding;
-
-static bool mal_web_is_encoding_label_whitespace(c16 unit) {
-    return unit == ' ' || unit == '\t' || unit == '\n' || unit == '\r' || unit == '\f';
-}
-
-/* Match an Encoding Standard label after trimming ASCII whitespace and folding
- * ASCII case. */
-static bool mal_web_encoding_label_matches(
-    const MalString *s, const char *const *aliases, usize alias_count) {
-    usize len = mal_string_length(s);
-    const c16 *u = mal_string_code_units(s);
-    for (usize a = 0; a < alias_count; a++) {
-        const char *alias = aliases[a];
-        usize alen = strlen(alias);
-        // WHATWG strips leading/trailing ASCII whitespace before matching.
-        usize start = 0;
-        usize end = len;
-        while (start < end && mal_web_is_encoding_label_whitespace(u[start])) {
-            start++;
-        }
-        while (end > start && mal_web_is_encoding_label_whitespace(u[end - 1])) {
-            end--;
-        }
-        if (end - start != alen) {
-            continue;
-        }
-        if (mal_ascii_units_equal_ci(u + start, end - start, alias)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-static MalTextEncoding mal_web_text_encoding(const MalString *label) {
-    static const char *const utf8_aliases[] = {"utf-8", "utf8", "unicode-1-1-utf-8",
-        "unicode11utf8", "unicode20utf8", "x-unicode20utf8"};
-    static const char *const utf16le_aliases[] = {
-        "csunicode", "iso-10646-ucs-2", "ucs-2", "unicode", "unicodefeff", "utf-16", "utf-16le"};
-    static const char *const utf16be_aliases[] = {"unicodefffe", "utf-16be"};
-    if (mal_web_encoding_label_matches(label, utf8_aliases, countof(utf8_aliases))) {
-        return MAL_TEXT_ENCODING_UTF8;
-    }
-    if (mal_web_encoding_label_matches(label, utf16le_aliases, countof(utf16le_aliases))) {
-        return MAL_TEXT_ENCODING_UTF16LE;
-    }
-    if (mal_web_encoding_label_matches(label, utf16be_aliases, countof(utf16be_aliases))) {
-        return MAL_TEXT_ENCODING_UTF16BE;
-    }
-    return MAL_TEXT_ENCODING_INVALID;
-}
 
 /* Per-instance TextDecoder options and streaming state, packed as an int32 stored
  * on the instance under a private "brand" symbol carried in each function's slot
  * 0 (the StringDecoder pattern). At most three bytes can be pending for each of
- * the supported encodings. The brand doubles as a receiver check. */
+ * the UTF encodings. The brand doubles as a receiver check. */
 #define MAL_TEXT_DECODER_FATAL 1
 #define MAL_TEXT_DECODER_IGNORE_BOM 2
 #define MAL_TEXT_DECODER_ENCODING_SHIFT 2
@@ -246,6 +197,50 @@ static MalTextEncoding mal_web_text_encoding(const MalString *label) {
 #define MAL_TEXT_DECODER_PENDING_COUNT_MASK (3 << MAL_TEXT_DECODER_PENDING_COUNT_SHIFT)
 #define MAL_TEXT_DECODER_PENDING_BYTES_SHIFT 8
 #define MAL_TEXT_DECODER_BASE_MASK 0x0f
+// A single-byte encoding never has pending bytes, so its index takes their place.
+#define MAL_TEXT_DECODER_SINGLE_BYTE_SHIFT MAL_TEXT_DECODER_PENDING_BYTES_SHIFT
+
+static bool mal_web_is_encoding_label_whitespace(c16 unit) {
+    return unit == ' ' || unit == '\t' || unit == '\n' || unit == '\r' || unit == '\f';
+}
+
+static bool mal_web_encoding_label_matches(
+    const c16 *label, usize length, const char *const *aliases, usize alias_count) {
+    for (usize a = 0; a < alias_count; a++) {
+        if (mal_ascii_units_equal_ci(label, length, aliases[a])) return true;
+    }
+    return false;
+}
+
+/* The encoding bits of the state for an Encoding Standard label. False for a label that
+ * names none of the supported encodings. */
+static bool mal_web_text_encoding(const MalString *label, u32 *out) {
+    static const char *const utf8_aliases[] = {"utf-8", "utf8", "unicode-1-1-utf-8",
+        "unicode11utf8", "unicode20utf8", "x-unicode20utf8"};
+    static const char *const utf16le_aliases[] = {
+        "csunicode", "iso-10646-ucs-2", "ucs-2", "unicode", "unicodefeff", "utf-16", "utf-16le"};
+    static const char *const utf16be_aliases[] = {"unicodefffe", "utf-16be"};
+    const c16 *units = mal_string_code_units(label);
+    usize length = mal_string_length(label);
+    while (length > 0 && mal_web_is_encoding_label_whitespace(units[length - 1])) length--;
+    while (length > 0 && mal_web_is_encoding_label_whitespace(units[0])) units++, length--;
+    MalTextEncoding encoding;
+    if (mal_web_encoding_label_matches(units, length, utf8_aliases, countof(utf8_aliases))) {
+        encoding = MAL_TEXT_ENCODING_UTF8;
+    } else if (mal_web_encoding_label_matches(units, length, utf16le_aliases, countof(utf16le_aliases))) {
+        encoding = MAL_TEXT_ENCODING_UTF16LE;
+    } else if (mal_web_encoding_label_matches(units, length, utf16be_aliases, countof(utf16be_aliases))) {
+        encoding = MAL_TEXT_ENCODING_UTF16BE;
+    } else {
+        int single_byte = mal_single_byte_encoding_find(units, length);
+        if (single_byte < 0) return false;
+        *out = (u32) MAL_TEXT_ENCODING_SINGLE_BYTE << MAL_TEXT_DECODER_ENCODING_SHIFT
+            | (u32) single_byte << MAL_TEXT_DECODER_SINGLE_BYTE_SHIFT;
+        return true;
+    }
+    *out = (u32) encoding << MAL_TEXT_DECODER_ENCODING_SHIFT;
+    return true;
+}
 
 static MalKey mal_web_text_decoder_brand_key(MalValue callee) {
     MalValue brand = mal_native_function_object_get_slot(
@@ -314,20 +309,18 @@ static usize mal_web_utf16_stream_prefix(
 
 bool mal_text_decoder_state_init(
     MalVm *vm, MalValue label, MalValue options, MalTextDecoderState *out) {
-    MalTextEncoding encoding = MAL_TEXT_ENCODING_UTF8;
+    u32 state = (u32) MAL_TEXT_ENCODING_UTF8 << MAL_TEXT_DECODER_ENCODING_SHIFT;
     if (!mal_value_is_undefined(label)) {
         MalString *label_string;
         if (!mal_vm_to_string(vm, label, &label_string)) {
             return false;
         }
-        encoding = mal_web_text_encoding(label_string);
-        if (encoding == MAL_TEXT_ENCODING_INVALID) {
+        if (!mal_web_text_encoding(label_string, &state)) {
             mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
                 "TextDecoder: unsupported encoding label");
             return false;
         }
     }
-    u32 state = (u32) encoding << MAL_TEXT_DECODER_ENCODING_SHIFT;
     if (mal_value_is_object(options)) {
         MalValue value;
         if (!mal_vm_get_property(vm, options,
@@ -373,6 +366,10 @@ static MalValue mal_web_text_decoder_ctor(
 MalValue mal_text_decoder_state_encoding(MalVm *vm, MalTextDecoderState state) {
     MalTextEncoding encoding =
         (MalTextEncoding) ((state & MAL_TEXT_DECODER_ENCODING_MASK) >> MAL_TEXT_DECODER_ENCODING_SHIFT);
+    if (encoding == MAL_TEXT_ENCODING_SINGLE_BYTE) {
+        return mal_value_from_string(
+            mal_single_byte_encoding_name(vm, (u8) (state >> MAL_TEXT_DECODER_SINGLE_BYTE_SHIFT)));
+    }
     const byte *name = encoding == MAL_TEXT_ENCODING_UTF16LE ? (const byte *) "utf-16le"
         : encoding == MAL_TEXT_ENCODING_UTF16BE                  ? (const byte *) "utf-16be"
                                                                  : (const byte *) "utf-8";
@@ -439,6 +436,19 @@ MalValue mal_text_decoder_state_decode(
     }
     MalTextEncoding encoding =
         (MalTextEncoding) ((flags & MAL_TEXT_DECODER_ENCODING_MASK) >> MAL_TEXT_DECODER_ENCODING_SHIFT);
+
+    if (encoding == MAL_TEXT_ENCODING_SINGLE_BYTE) {
+        bool had_error;
+        MalString *string = mal_single_byte_decode(
+            vm, (u8) (flags >> MAL_TEXT_DECODER_SINGLE_BYTE_SHIFT), &span, &had_error);
+        if (string == nullptr) return mal_value_new_undefined();
+        if (had_error && (flags & MAL_TEXT_DECODER_FATAL) != 0) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+                "TextDecoder.decode: input is not valid for the selected encoding");
+            return mal_value_new_undefined();
+        }
+        return mal_value_from_string(string);
+    }
 
     usize old_pending =
         (state & MAL_TEXT_DECODER_PENDING_COUNT_MASK) >> MAL_TEXT_DECODER_PENDING_COUNT_SHIFT;

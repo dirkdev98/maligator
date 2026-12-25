@@ -438,6 +438,23 @@ check(
 	warmedTotal === 24 && lengthSum(warmed, 4) === 12,
 );
 delete Buffer.prototype.length;
+const errorOf = (fn) => {
+	try {
+		fn();
+	} catch (error) {
+		return `${error.name} ${error.code}: ${error.message}`;
+	}
+};
+check(
+	"Buffer.from names the type it rejects",
+	errorOf(() => Buffer.from(5)) ===
+		"TypeError ERR_INVALID_ARG_TYPE: The first argument must be of type string or an instance of Buffer, ArrayBuffer, or Array or an Array-like Object. Received type number (5)",
+);
+check(
+	"an unknown encoding is named",
+	errorOf(() => Buffer.from("a", "nope")) ===
+		"TypeError ERR_UNKNOWN_ENCODING: Unknown encoding: nope",
+);
 check("deleting the override restores the exotic length", lengthSum(warmed, 1) === 6);
 
 let passed = 0;

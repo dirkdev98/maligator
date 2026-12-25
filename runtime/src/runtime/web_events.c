@@ -418,6 +418,19 @@ static MalEventTargetObject *event_target_this(MalValue self) {
     return mal_value_is_event_target_object(self) ? mal_value_to_event_target_object(self) : nullptr;
 }
 
+/* A listener that is an object has its handleEvent looked up at every dispatch and called
+ * with the object as `this`. */
+static void event_listener_call(MalVm *vm, MalValue listener, MalValue target, const MalValue *event) {
+    if (mal_value_is_callable(listener)) {
+        mal_vm_call_value(vm, listener, target, event, 1);
+        return;
+    }
+    MalValue handler;
+    if (mal_vm_get_static(vm, listener, (const byte *) "handleEvent", &handler) && mal_value_is_callable(handler)) {
+        mal_vm_call_value(vm, handler, listener, event, 1);
+    }
+}
+
 /* Dispatch `event` on `target` (both must be rooted by the caller). Fires matching
  * listeners in insertion order over a rooted snapshot; honors once +
  * stopImmediatePropagation. Returns !event.defaultPrevented. Single-target model:
@@ -457,7 +470,7 @@ static bool mal_event_dispatch(MalVm *vm, MalValue target_val, MalValue event_va
                 // Remove before invoking so a nested dispatch cannot observe it.
                 event_target_remove_at(t, listener_index);
             }
-            mal_vm_call_value(vm, cbs[j], target_val, &event_val, 1);
+            event_listener_call(vm, cbs[j], target_val, &event_val);
             if (vm->completion.kind == MAL_COMPLETION_THROW) {
                 // A listener's exception is reported, not propagated (spec).
                 vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL,
@@ -502,8 +515,13 @@ static MalValue event_target_add_listener(
     (void) nt;
     (void) callee;
     MalEventTargetObject *t = event_target_this(self);
-    if (t == nullptr || argc < 2 || !mal_value_is_callable(args[1])) {
-        return mal_value_new_undefined(); // v1: only callable listeners (no handleEvent)
+    if (t == nullptr || argc < 2 || mal_value_is_null(args[1]) || mal_value_is_undefined(args[1])) {
+        return mal_value_new_undefined();
+    }
+    if (!mal_value_is_object(args[1])) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "The \"listener\" argument must be an instance of EventListener");
+        return mal_value_new_undefined();
     }
     MalString *type;
     if (!mal_vm_to_string(vm, args[0], &type)) {

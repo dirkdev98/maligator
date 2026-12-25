@@ -118,6 +118,7 @@ static bool mal_property_iter_next_storage(MalPropertyIter *iter, MalKey *key_ou
     MalKey key;
     void *entry;
     while (mal_table_iter_next(&iter->table_iter, &key, &entry)) {
+        if (mal_property_iter_key_is_private(key.value)) continue;
         MalPropertyDesc desc = mal_property_entry_desc(mal_object_overflow(iter->object), entry);
 
         if (!mal_property_iter_desc_matches(iter, desc)) {
@@ -208,7 +209,7 @@ static bool mal_property_iter_next_kind(MalPropertyIter *iter, MalKeyKind kind, 
     void *entry;
 
     while (mal_table_iter_next(&iter->table_iter, &key, &entry)) {
-        if (key.kind != kind) {
+        if (key.kind != kind || mal_property_iter_key_is_private(key.value)) {
             continue;
         }
 

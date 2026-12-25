@@ -360,6 +360,21 @@ void mal_node_throw_plain_code_string(MalVm *vm, MalIntrinsic prototype, MalStri
     node_throw_error(vm, node_new_error(vm, prototype, message, code, false));
 }
 
+void mal_node_throw_invalid_url(MalVm *vm, MalValue input, MalValue base) {
+    MalValue roots[] = {input, base, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    roots[2] = mal_node_plain_code_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid URL", "ERR_INVALID_URL");
+    if (mal_value_is_object(roots[2])) {
+        MalObject *error = mal_value_to_object(roots[2]);
+        u8 flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE;
+        mal_intrinsic_define_data(vm, error, "input", roots[0], flags);
+        if (!mal_value_is_undefined(roots[1])) mal_intrinsic_define_data(vm, error, "base", roots[1], flags);
+    }
+    node_throw_error(vm, roots[2]);
+    mal_gc_unroot(&root);
+}
+
 static void mal_node_copy_utf8(const MalString *string, char *out, usize capacity) {
     usize length = 0;
     byte *utf8 = mal_string_to_utf8((MalString *) string, &length);

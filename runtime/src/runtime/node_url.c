@@ -1427,18 +1427,6 @@ static bool url_lower_protocol_is(const c16 *units, usize length, const char *co
 
 static const char *const url_hostless_names[] = {"javascript", "javascript:"};
 
-static void url_throw_invalid_url(MalVm *vm, MalValue input) {
-    mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid URL", "ERR_INVALID_URL");
-    MalValue error = vm->completion.value;
-    if (!mal_value_is_object(error)) return;
-    MalValue roots[] = {error, input};
-    MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    url_set(vm, roots[0], "input", roots[1]);
-    vm->completion.value = roots[0];
-    mal_gc_unroot(&root);
-}
-
 static const char *url_escaped_code(c16 unit) {
     switch (unit) {
     case '\t': return "%09";
@@ -1742,7 +1730,7 @@ static MalValue url_parse_into(MalVm *vm, UrlParseTarget target, MalValue input,
                     || (!ipv6 && (c == ':' || c == '[' || c == ']'));
             }
             if (forbidden) {
-                url_throw_invalid_url(vm, roots[1]);
+                mal_node_throw_invalid_url(vm, roots[1], mal_value_new_undefined());
                 goto done;
             }
         }

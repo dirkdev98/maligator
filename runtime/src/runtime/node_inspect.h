@@ -39,5 +39,8 @@ MalValue mal_node_util_format(
 MalValue mal_node_util_format_with_options(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee);
 
+/** Format URL, URLSearchParams and Headers objects as Node's custom inspectors for them do. */
+void mal_node_inspect_register_web_objects(void);
+
 /** Define inspect.custom, inspect.defaultOptions, inspect.styles and inspect.colors on `inspect`. */
 void mal_node_inspect_install_tables(MalVm *vm, MalObject *inspect);

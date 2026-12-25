@@ -10,6 +10,7 @@
 #include "function_object.h"
 #include "gc.h"
 #include "intrinsics.h"
+#include "node_inspect.h"
 #include "object.h"
 #include "object_ops.h"
 #include "property_store.h"
@@ -1183,6 +1184,7 @@ MAL_DEFINE_CUSTOM_MEMBER_GROUP(headers, MAL_HEADERS)
 #undef MAL_HEADERS
 
 void mal_headers_install(MalVm *vm, MalObject *global_this) {
+    mal_node_inspect_register_web_objects();
     MalObject *fn_proto = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
     MalObject *obj_proto = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
 

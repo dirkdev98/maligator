@@ -1,4 +1,5 @@
-import { webcrypto } from "node:crypto";
+import { createSecretKey, webcrypto } from "node:crypto";
+import { inspect } from "node:util";
 const subtle = webcrypto.subtle;
 const scenario = process.env.WEBCRYPTO_SECRET_CASE;
 const hex = (buffer) => Buffer.from(buffer).toString("hex");
@@ -275,4 +276,30 @@ if (scenario === "ctr") {
 	await derive("no usages", password, pbkdf2, { name: "AES-GCM", length: 128 }, []);
 	await derive("bad usage", password, pbkdf2, { name: "AES-GCM", length: 128 }, ["sign"]);
 	console.log(typeof subtle.deriveKey, subtle.deriveKey.length);
+}
+if (scenario === "hidden") {
+	const material = bytes("8f9ea1b2c3d4e5f60718293a4b5c6d7e");
+	const cryptoKey = await subtle.importKey(
+		"raw",
+		material,
+		{ name: "HMAC", hash: "SHA-256" },
+		false,
+		["sign"],
+	);
+	const reveals = (value) => {
+		const text = inspect(value, { showHidden: true, depth: Infinity, getters: true });
+		return text.includes("8f 9e a1") || text.includes("ArrayBuffer");
+	};
+	for (const key of [createSecretKey(material), cryptoKey]) {
+		console.log(key.constructor.name);
+		console.log("inspect", reveals(key), "nested", reveals({ list: [key] }));
+		console.log("symbols", Object.getOwnPropertySymbols(key));
+		console.log("spread", reveals({ ...key }), "assign", reveals(Object.assign({}, key)));
+		console.log(
+			"descriptors",
+			Reflect.ownKeys(Object.getOwnPropertyDescriptors(key)).some(
+				(name) => typeof name === "symbol",
+			),
+		);
+	}
 }

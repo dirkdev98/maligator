@@ -1,4 +1,5 @@
 import assert from "node:assert";
+import { createSecretKey } from "node:crypto";
 import { _extend, isDeepStrictEqual, isPartialDeepStrictEqual } from "node:util";
 
 const loose = (a, b) => {
@@ -168,4 +169,15 @@ for (const [target, key] of [
 	} catch (error) {
 		console.log(error.name, error.message);
 	}
+}
+const secretKey = (text) => createSecretKey(Buffer.from(text));
+for (const [label, other] of [
+	["same key material", "secret-a"],
+	["other key material", "secret-b"],
+]) {
+	console.log(
+		label,
+		isDeepStrictEqual(secretKey("secret-a"), secretKey(other)),
+		loose(secretKey("secret-a"), secretKey(other)),
+	);
 }

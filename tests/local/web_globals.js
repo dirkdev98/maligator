@@ -65,13 +65,6 @@ check(
 	dec.decode(new Uint8Array([0xef, 0xbb, 0xbf, 104, 105])) === "hi",
 );
 check("TextDecoder utf-8 alias", new TextDecoder("UTF-8").encoding === "utf-8");
-let decThrew = false;
-try {
-	new TextDecoder("latin1");
-} catch (e) {
-	decThrew = e instanceof RangeError;
-}
-check("TextDecoder rejects non-utf8", decThrew);
 
 // --- TextDecoder fatal / ignoreBOM options ---
 const decDefault = new TextDecoder("utf-8");

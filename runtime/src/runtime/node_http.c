@@ -343,6 +343,12 @@ typedef struct MalNodeHttpRequestBody {
     struct MalNodeHttpRequestBody *next;
 } MalNodeHttpRequestBody;
 
+/* The length a committed head names, or -1, and the body bytes the application gave for it. */
+typedef struct MalNodeHttpBodyLength {
+    i64 declared;
+    u64 written;
+} MalNodeHttpBodyLength;
+
 // Response segments the transport has not acknowledged: their body bytes, the queued
 // writes they complete, and the write token of the last one.
 typedef struct MalNodeHttpResponseSegment {
@@ -405,6 +411,9 @@ typedef struct MalNodeHttpRequestState {
     // Writes whose segments the transport acknowledged, awaiting their JavaScript turn.
     u32 acknowledged_writes;
     u32 group_entries;
+    // Node's kCorked: cork() calls not yet matched by uncork(). Negative after an
+    // unmatched uncork(), which Node allows.
+    i32 corked;
     usize segment_bytes;
     // Node's writableHighWaterMark: the server's highWaterMark, or the stream default read
     // on first use; negative until then.
@@ -412,12 +421,13 @@ typedef struct MalNodeHttpRequestState {
     // Each segment's write token; an acknowledgement names the latest one written.
     u64 next_write_token;
     u64 ready_write_token;
-    // The framing an implicit commit asked for, read by a writeHead that a wrapper reaches.
-    i64 implicit_length;
     MalNodeHttpRequestBody *body_head;
     MalNodeHttpRequestBody *body_tail;
     /* Owned; the fields that followed the body, until the request's end is delivered. */
     MalHttpCodecHead *trailers;
+    // Until the head is committed, `declared` is the length an implicit commit asked for,
+    // read by a writeHead that a wrapper reaches.
+    MalNodeHttpBodyLength body_length;
     bool request_transport_complete;
     bool request_terminal_delivered;
     bool request_end_success;
@@ -438,9 +448,6 @@ typedef struct MalNodeHttpRequestState {
     bool response_in_flight;
     bool response_chunked;
     // Node's kNeedDrain: a write returned false and no 'drain' has followed.
-    // Node's kCorked: cork() calls not yet matched by uncork(). Negative after an
-    // unmatched uncork(), which Node allows.
-    i32 corked;
     bool need_drain;
     bool final_submitted;
     bool suppress_response_body;
@@ -560,6 +567,7 @@ typedef struct MalNodeHttpClientState {
     byte *pending_head;
     usize pending_head_length;
     i64 content_length;
+    MalNodeHttpBodyLength body_length;
     // The body goes out as chunks; otherwise it is `content_length` long or unframed.
     bool request_chunked;
     bool wire_keep_alive;
@@ -3434,6 +3442,28 @@ static MalValue http_outgoing_get_raw_header_names(
     return http_outgoing_header_names(vm, receiver, true);
 }
 
+/* Counts `length` body bytes of a message whose head is committed. Under Node's
+ * strictContentLength it throws where they, or with the `last` of them the whole body,
+ * differ from the length the head names; the transport settles the difference otherwise. */
+static bool http_body_length_admit(
+    MalVm *vm, MalValue message, MalNodeHttpBodyLength *body, usize length, bool last) {
+    if (body->declared < 0) return true;
+    u64 total = body->written + length;
+    if (last ? total != (u64) body->declared : total > (u64) body->declared) {
+        MalPropertyLookup strict = mal_object_get_own_static(
+            vm, mal_value_to_object(message), (const byte *) "strictContentLength");
+        if (strict.present && !(strict.desc.flags & MAL_PROPERTY_ACCESSOR) && mal_value_is_truthy(strict.desc.value)) {
+            char text[160];
+            snprintf(text, sizeof text, "Response body's content-length of %llu byte(s) does not match the "
+                "content-length of %lld byte(s) set in header", (unsigned long long) total, (long long) body->declared);
+            mal_node_throw_code(vm, MAL_INTRINSIC_ERROR_PROTOTYPE, text, "ERR_HTTP_CONTENT_LENGTH_MISMATCH");
+            return false;
+        }
+    }
+    body->written = total;
+    return true;
+}
+
 static bool http_response_start(
     MalVm *vm, MalNodeHttpRequestState *state, MalValue receiver,
     MalArrayObject *record, i64 automatic_length, bool streaming);
@@ -3710,7 +3740,8 @@ static MalValue http_response_write(
     if (!http_response_enqueue(vm, state, bytes, length, store, callback, false)) {
         return mal_value_new_undefined();
     }
-    if (!http_response_start_implicit(vm, state, receiver, -1, true)) {
+    if (!http_response_start_implicit(vm, state, receiver, -1, true)
+        || !http_body_length_admit(vm, receiver, &state->body_length, length, false)) {
         http_response_rollback_enqueue(state, previous_tail);
         return mal_value_new_undefined();
     }
@@ -4284,7 +4315,7 @@ static bool http_client_parse_url(
     value = mal_value_from_string(source);
     url = mal_url_parse(mal_string_code_units(source), mal_string_length(source), nullptr, 0, false);
     if (url == nullptr) {
-        mal_node_throw_plain_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid URL", "ERR_INVALID_URL");
+        mal_node_throw_invalid_url(vm, value, mal_value_new_undefined());
         goto done;
     }
     i32 username_length = mal_url_username(url, nullptr, 0);
@@ -4608,6 +4639,7 @@ static bool http_client_start_request(
     state->pending_head = request;
     state->pending_head_length = request_length;
     state->content_length = content_length;
+    state->body_length = (MalNodeHttpBodyLength) {.declared = content_length};
     state->request_chunked = chunked;
     request = nullptr;
     state->headers_committed = true;
@@ -4899,7 +4931,8 @@ static MalValue http_client_write(
     if (!http_client_enqueue(vm, state, bytes, length, store, callback, false)) {
         return mal_value_new_boolean(false);
     }
-    if (!http_client_start_request(vm, state, nullptr, -1, true)) {
+    if (!http_client_start_request(vm, state, nullptr, -1, true)
+        || !http_body_length_admit(vm, state->request, &state->body_length, length, false)) {
         http_client_rollback_enqueue(state, previous_tail);
         return mal_value_new_boolean(false);
     }
@@ -6221,7 +6254,8 @@ static MalValue http_client_end(
         return mal_value_new_undefined();
     }
     if (!http_client_start_request(
-            vm, state, nullptr, fresh ? (i64) length : -1, !fresh)) {
+            vm, state, nullptr, fresh ? (i64) length : -1, !fresh)
+        || !http_body_length_admit(vm, receiver, &state->body_length, length, true)) {
         http_client_rollback_enqueue(state, previous_tail);
         state->ending = false;
         return mal_value_new_undefined();
@@ -6382,6 +6416,8 @@ static bool http_response_framing(
     return vm->completion.kind != MAL_COMPLETION_THROW;
 }
 
+static void http_throw_invalid_status(MalVm *vm, MalValue value);
+
 static bool http_response_start_commit(
     MalVm *vm, MalNodeHttpRequestState *state, MalValue receiver,
     MalArrayObject *record, i64 automatic_length, bool streaming) {
@@ -6396,8 +6432,7 @@ static bool http_response_start_commit(
         || !isfinite(status_number) || floor(status_number) != status_number
         || status_number < 100 || status_number > 999) {
         if (vm->completion.kind != MAL_COMPLETION_THROW) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
-                               "Invalid status code");
+            http_throw_invalid_status(vm, status_value);
         }
         return false;
     }
@@ -6408,6 +6443,7 @@ static bool http_response_start_commit(
     state->suppress_response_body = framing.bodiless;
     if (framing.close) mal_http_conn_close_after_response(state->conn);
     state->response_chunked = framing.chunked;
+    state->body_length = (MalNodeHttpBodyLength) {.declared = framing.bodiless ? -1 : framing.length};
 
     MalValue status_message_value;
     if (!mal_vm_get_property(
@@ -6651,7 +6687,7 @@ static MalValue http_response_write_head(
     } else if (ok) {
         bool implicit = state->implicit_commit;
         ok = http_response_start(
-            vm, state, roots[0], record, implicit ? state->implicit_length : -1,
+            vm, state, roots[0], record, implicit ? state->body_length.declared : -1,
             !implicit || state->implicit_streaming);
     }
     mal_gc_unroot(&root);
@@ -6879,7 +6915,7 @@ static bool http_response_start_implicit(
     }
     if (implicit_header_wrapped || write_head_wrapped) {
         state->implicit_commit = true;
-        state->implicit_length = automatic_length;
+        state->body_length.declared = automatic_length;
         state->implicit_streaming = streaming;
         if (implicit_header_wrapped) {
             mal_vm_call_value(vm, roots[1], roots[0], nullptr, 0);
@@ -7398,7 +7434,8 @@ static MalValue http_response_end(
     }
     if (!http_response_start_implicit(
             vm, state, receiver, fresh_response ? (i64) length : -1,
-            !fresh_response)) {
+            !fresh_response)
+        || !http_body_length_admit(vm, receiver, &state->body_length, length, true)) {
         http_response_rollback_enqueue(state, previous_tail);
         state->ending = false;
         return mal_value_new_undefined();
@@ -7754,6 +7791,8 @@ static bool http_incoming_singleton_header(const MalString *name) {
 static bool http_incoming_header_add(
     MalVm *vm, MalObject *headers, MalValue lower_name,
     MalValue value, MalValue *scratch) {
+    // Node assigns to a plain object, whose __proto__ setter ignores a string.
+    if (mal_string_equals_ascii(mal_value_to_string(lower_name), (const byte *) "__proto__")) return true;
     MalKey key;
     if (!mal_vm_to_property_query(vm, lower_name, &key)) return false;
 
@@ -7871,7 +7910,7 @@ static bool http_incoming_headers_in_layout(
     raw[2 * count] = mal_value_from_array_object(mal_array_object_new_from_values(
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), raw, 2 * count));
     *headers_out = mal_value_from_object(mal_object_new_shaped(
-        &vm->heap, nullptr, layout->shape, values, count));
+        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]), layout->shape, values, count));
     *raw_headers_out = raw[2 * count];
     mal_gc_unroot(&root);
     return true;
@@ -7894,7 +7933,7 @@ static bool http_incoming_headers(
     };
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    MalObject *normalized = mal_object_new(&vm->heap, nullptr);
+    MalObject *normalized = mal_intrinsic_new_object(vm);
     roots[0] = mal_value_from_object(normalized);
     (void) mal_object_properties(normalized);
     MalArrayObject *raw = mal_intrinsic_new_dense_array(vm, (u32) (count * 2));
@@ -10659,6 +10698,15 @@ static bool http_client_option(
             vm, options, mal_intrinsic_string_key(vm, (const byte *) name), out);
 }
 
+/* Node's validateHost: a string, or nothing at all. */
+static bool http_client_host_option(
+    MalVm *vm, MalValue options, const char *name, const char *label, MalValue *out) {
+    if (!http_client_option(vm, options, name, out)) return false;
+    if (mal_value_is_nil(*out) || mal_value_is_string(*out)) return true;
+    mal_node_throw_invalid_arg_type(vm, label, "of type string or one of undefined or null", *out);
+    return false;
+}
+
 static bool http_client_replace_string(
     MalVm *vm, MalValue value, char **target, usize *length) {
     char *replacement;
@@ -10676,12 +10724,20 @@ static bool http_client_set_port(MalVm *vm, MalValue value, u16 *port) {
     f64 number;
     if (!mal_vm_to_number(vm, value, &number)) return false;
     if (!isfinite(number) || floor(number) != number || number < 0 || number > 65535) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
-                           "HTTP port must be an integer from 0 through 65535");
+        char received[320];
+        if (!mal_node_describe_received(vm, value, received, sizeof received)) return false;
+        char message[400];
+        snprintf(message, sizeof message, "Port should be >= 0 and < 65536. Received %s.", received);
+        mal_node_throw_code(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, message, "ERR_SOCKET_BAD_PORT");
         return false;
     }
     *port = (u16) number;
     return true;
+}
+
+static void http_client_throw_unescaped_path(MalVm *vm) {
+    mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+        "Request path contains unescaped characters", "ERR_UNESCAPED_CHARACTERS");
 }
 
 static bool http_client_validate_endpoint(
@@ -10701,8 +10757,7 @@ static bool http_client_validate_endpoint(
     for (usize i = 0; i < path_len; i++) {
         unsigned char ch = (unsigned char) path[i];
         if (ch <= 0x20 || ch == 0x7f) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                               "HTTP path contains invalid characters");
+            http_client_throw_unescaped_path(vm);
             return false;
         }
     }
@@ -10885,18 +10940,18 @@ static MalValue http_request_common(
     }
     const char *expected_protocol = secure ? "https:" : "http:";
     bool valid_protocol = strcmp(protocol, expected_protocol) == 0;
-    if (!http_client_option(vm, roots[0], "hostname", &roots[3])) {
+    if (!http_client_host_option(vm, roots[0], "hostname", "options.hostname", &roots[3])) {
         goto fail_endpoint;
     }
-    if (!mal_value_is_undefined(roots[3])) {
+    if (!mal_value_is_nil(roots[3])) {
         if (!http_client_replace_string(vm, roots[3], &state->host, &host_len)) {
             goto fail_endpoint;
         }
     } else if (options_only) {
-        if (!http_client_option(vm, roots[0], "host", &roots[4])) {
+        if (!http_client_host_option(vm, roots[0], "host", "options.host", &roots[4])) {
             goto fail_endpoint;
         }
-        if (!mal_value_is_undefined(roots[4])
+        if (!mal_value_is_nil(roots[4])
             && !http_client_replace_string(
                 vm, roots[4], &state->host, &host_len)) {
             goto fail_endpoint;
@@ -11007,9 +11062,12 @@ static MalValue http_request_common(
     free(protocol);
     protocol = nullptr;
     if (!http_client_option(vm, roots[0], "method", &roots[2])) goto fail_state;
-    if (mal_value_is_undefined(roots[2])) {
+    if (mal_value_is_nil(roots[2])) {
         state->method = http_copy_bytes("GET", 3);
         state->method_len = 3;
+    } else if (!mal_value_is_string(roots[2])) {
+        mal_node_throw_invalid_arg_type(vm, "options.method", "of type string", roots[2]);
+        goto fail_state;
     } else if (!http_client_ascii_string(
                    vm, roots[2], &state->method, &state->method_len)) {
         goto fail_state;
@@ -11024,8 +11082,8 @@ static MalValue http_request_common(
         char ch = state->method[i];
         if (ch >= 'a' && ch <= 'z') state->method[i] = (char) (ch - 0x20);
         else if (ch <= 0x20 || ch >= 0x7f) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                               "Invalid HTTP method");
+            http_throw_header_error(vm, "ERR_INVALID_HTTP_TOKEN",
+                "Method must be a valid HTTP token [\"%s\"]", roots[2], mal_value_new_undefined());
             goto fail_state;
         }
     }

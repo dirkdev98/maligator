@@ -61,7 +61,8 @@ typedef struct MalHttpClientWireWrite {
     byte suffix[8];
     usize suffix_length;
     usize suffix_offset;
-    /* The application's part of `length`; zero keeps a write out of the queued bytes. */
+    /* What the application handed over, which completion reports; zero keeps a write out of
+     * the queued bytes. */
     usize plain_length;
     u64 token;
     MalHostHandle raw_operation;
@@ -2993,13 +2994,16 @@ MalHttpClientWriteResult mal_http_client_write_frame(
     if (length != 0 && !client->upgraded && (client->queued_plain_bytes >= budget || length > budget - client->queued_plain_bytes)) {
         return MAL_HTTP_CLIENT_WRITE_WOULD_BLOCK;
     }
-    if (client->request_remaining >= 0
-        && ((u64) length > (u64) client->request_remaining
-            || (end_stream && (u64) length != (u64) client->request_remaining))) {
-        return MAL_HTTP_CLIENT_WRITE_CLOSED;
-    }
     MalHttpClientWireWrite *write = calloc(1, sizeof(*write));
     if (write == nullptr) return MAL_HTTP_CLIENT_WRITE_WOULD_BLOCK;
+    // A server reads what follows the declared length as another request, so the surplus
+    // never leaves. It would take the next request for a missing rest, so a request that
+    // ends short is the connection's last.
+    usize submitted = length;
+    if (client->request_remaining >= 0) {
+        if ((u64) length > (u64) client->request_remaining) length = (usize) client->request_remaining;
+        if (end_stream && (u64) length != (u64) client->request_remaining) client->keep_alive = false;
+    }
     write->length = length;
     bool chunked = client->request_chunked && client->h2 == nullptr;
     if (chunked && end_stream && client->request_trailers != nullptr) {
@@ -3016,7 +3020,7 @@ MalHttpClientWriteResult mal_http_client_write_frame(
         borrowed = chunked = false;
     }
     write->bytes = bytes;
-    write->plain_length = length;
+    write->plain_length = submitted;
     write->token = token;
     write->notify = true;
     write->end_stream = end_stream;

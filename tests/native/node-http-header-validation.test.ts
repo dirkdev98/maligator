@@ -39,3 +39,11 @@ it("reports writeHead's invalid fields and status message as Node does", () => {
 it("reports invalid request headers as Node's ClientRequest constructor does", () => {
 	expectNodeErrors("request");
 });
+
+it("codes an invalid status as Node does", () => {
+	expectNodeErrors("status");
+});
+
+it("codes invalid request options as Node's ClientRequest constructor does", () => {
+	expectNodeErrors("options");
+});

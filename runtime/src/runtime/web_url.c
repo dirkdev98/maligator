@@ -15,6 +15,8 @@
 #include "intrinsics.h"
 #include "map_object.h"
 #include "mal_url.h" // Rust FFI: ada-url handle + component accessors
+#include "node_inspect.h"
+#include "node_module.h"
 #include "object.h"
 #include "object_ops.h"
 #include "property_store.h"
@@ -98,16 +100,21 @@ static void url_finalize(MalHeapHeader *cell) {
     }
 }
 
+static bool url_input_string(MalVm *vm, const MalValue *args, i32 argc, MalString **input) {
+    if (argc >= 1) return mal_vm_to_string(vm, args[0], input);
+    mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+        "The \"url\" argument must be specified", "ERR_MISSING_ARGS");
+    return false;
+}
+
 /* Convert (input, base?) in Web IDL order. The bridge completes USVString
- * conversion for UTF-16 inputs. Null means a pending throw or a parse failure. */
-static void *url_parse_args(MalVm *vm, const MalValue *args, i32 argc) {
+ * conversion for UTF-16 inputs. Null means a pending throw or a parse failure, for which
+ * `strings` has the converted input and base. */
+static void *url_parse_args(MalVm *vm, const MalValue *args, i32 argc, MalValue strings[2]) {
+    strings[0] = strings[1] = mal_value_new_undefined();
     MalString *input;
-    if (argc < 1 || !mal_vm_to_string(vm, args[0], &input)) {
-        if (argc < 1) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "URL requires an argument");
-        }
-        return nullptr;
-    }
+    if (!url_input_string(vm, args, argc, &input)) return nullptr;
+    strings[0] = mal_value_from_string(input);
     bool has_base = argc >= 2 && !mal_value_is_undefined(args[1]);
     if (!has_base && input->latin1 && input->storage < MAL_STRING_STORAGE_DEPENDENT) {
         MalStringSegment segment = mal_string_flat_segment(input);
@@ -120,6 +127,7 @@ static void *url_parse_args(MalVm *vm, const MalValue *args, i32 argc) {
         if (!mal_vm_to_string(vm, args[1], &base)) {
             return nullptr;
         }
+        strings[1] = mal_value_from_string(base);
         base_units = mal_string_code_units(base);
         base_len = mal_string_length(base);
     }
@@ -131,10 +139,11 @@ static MalValue url_constructor(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) this_value;
     (void) callee;
-    void *handle = url_parse_args(vm, args, argc);
+    MalValue strings[2];
+    void *handle = url_parse_args(vm, args, argc, strings);
     if (handle == nullptr) {
         if (vm->completion.kind != MAL_COMPLETION_THROW) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid URL");
+            mal_node_throw_invalid_url(vm, strings[0], strings[1]);
         }
         return mal_value_new_undefined();
     }
@@ -147,7 +156,8 @@ static MalValue url_parse(
     (void) self;
     (void) nt;
     (void) callee;
-    void *handle = url_parse_args(vm, args, argc);
+    MalValue strings[2];
+    void *handle = url_parse_args(vm, args, argc, strings);
     if (handle == nullptr) {
         return vm->completion.kind == MAL_COMPLETION_THROW
             ? mal_value_new_undefined()
@@ -163,9 +173,7 @@ static MalValue url_can_parse(
     (void) nt;
     (void) callee;
     MalString *input;
-    if (argc < 1 || !mal_vm_to_string(vm, args[0], &input)) {
-        return mal_value_new_boolean(false);
-    }
+    if (!url_input_string(vm, args, argc, &input)) return mal_value_new_undefined();
     bool has_base = argc >= 2 && !mal_value_is_undefined(args[1]);
     const c16 *base_units = nullptr;
     usize base_len = 0;
@@ -349,7 +357,7 @@ static MalValue url_set_href(
     MalUrlObject *url = mal_value_to_url_object(self);
     if (!mal_url_set_href(
             url->handle, mal_string_code_units(value), mal_string_length(value))) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid URL");
+        mal_node_throw_invalid_url(vm, mal_value_from_string(value), mal_value_new_undefined());
         return mal_value_new_undefined();
     }
     if (url->search_params != nullptr) url_read_search_params(vm, url, url->search_params);
@@ -1534,6 +1542,7 @@ MAL_DEFINE_CUSTOM_MEMBER_GROUP(url_accessors_2, MAL_URL_ACCESSORS_2)
 
 void mal_url_install(MalVm *vm, MalObject *global_this) {
     vm->url_search_params_copy = usp_copy_to_array;
+    mal_node_inspect_register_web_objects();
     MalObject *fn_proto = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
     MalObject *obj_proto = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
 

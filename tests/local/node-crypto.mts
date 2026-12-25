@@ -286,6 +286,18 @@ check(
 	"timingSafeEqual differing ArrayBufferViews",
 	!timingSafeEqual(equalLeft, new Uint8Array([1, 2, 4])),
 );
+const codeOf = (run: () => unknown) => {
+	try {
+		run();
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code;
+	}
+};
+check(
+	"timingSafeEqual codes a length mismatch",
+	codeOf(() => timingSafeEqual(new Uint8Array(1), new Uint8Array(2))) ===
+		"ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH",
+);
 check(
 	"timingSafeEqual accepts empty views",
 	timingSafeEqual(new Uint8Array(), new DataView(new ArrayBuffer(0))),

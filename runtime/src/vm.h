@@ -2892,6 +2892,8 @@ typedef struct MalVm {
 
     /** Doesn't return: a program that checks its own link stops where it uses what that left out. */
     void (*stop_at_left_out)(MalVm *vm, const char *name);
+    /** Set by node:crypto: a key's bytes, which its properties leave out, for deep equality. */
+    bool (*crypto_key_material)(MalValue value, const byte **data, usize *length);
 } MalVm;
 
 static inline bool mal_vm_is_dynamic_function(i32 index) {

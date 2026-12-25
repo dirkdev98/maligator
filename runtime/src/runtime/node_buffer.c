@@ -104,6 +104,16 @@ bool mal_node_buffer_resolve_encoding(MalString *string, MalBufferEncoding *out)
     }
 }
 
+static void mal_buffer_throw_unknown_encoding(MalVm *vm, MalValue encoding) {
+    MalString *name;
+    if (!mal_vm_to_string(vm, encoding, &name)) return;
+    MalTextBuffer text = {0};
+    mal_text_buffer_append_ascii(&text, "Unknown encoding: ");
+    mal_text_buffer_append_string(&text, name);
+    mal_node_throw_code_string(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+        mal_text_buffer_finish(&vm->heap, &text), "ERR_UNKNOWN_ENCODING");
+}
+
 static bool mal_buffer_encoding(
     MalVm *vm, MalValue value, MalBufferEncoding fallback,
     bool fallback_non_string, bool fallback_unknown, MalBufferEncoding *out
@@ -126,8 +136,7 @@ static bool mal_buffer_encoding(
             *out = fallback;
             return true;
         }
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                           "Unknown Buffer encoding");
+        mal_buffer_throw_unknown_encoding(vm, value);
         return false;
     }
     return true;
@@ -625,8 +634,7 @@ static MalValue mal_node_buffer_encode(
     if (!mal_value_is_string(encoding)
         || !mal_node_buffer_resolve_encoding(mal_value_to_string(encoding), &resolved)) {
         if (throw_on_unknown) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                               "Unknown Buffer encoding");
+            mal_buffer_throw_unknown_encoding(vm, encoding);
             return mal_value_new_undefined();
         }
         // Node's ParseEncoding falls back to BUFFER, so digest() returns the raw
@@ -1260,8 +1268,7 @@ static MalValue mal_buffer_from(
     (void) self;
     (void) nt;
     if (argc >= 1 && mal_ops_is_number(args[0])) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                           "Buffer.from does not accept a number");
+        mal_byte_array_throw_invalid_source(vm, args[0]);
         return mal_value_new_undefined();
     }
     return mal_buffer_from_impl(vm, mal_buffer_prototype_from_callee(callee), args, argc);
@@ -1409,8 +1416,8 @@ static MalValue mal_buffer_byte_length(
     if (mal_value_is_array_buffer_object(value)) {
         return mal_value_from_f64((f64) mal_value_to_array_buffer_object(value)->byte_length);
     }
-    mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                       "Buffer.byteLength requires a string or byte source");
+    mal_node_throw_invalid_arg_type(
+        vm, "string", "of type string or an instance of Buffer or ArrayBuffer", value);
     return mal_value_new_undefined();
 }
 
@@ -1468,8 +1475,7 @@ static MalValue mal_buffer_concat(
     (void) nt;
     MalValue list = argc >= 1 ? args[0] : mal_value_new_undefined();
     if (!mal_value_is_object(list)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                           "Buffer.concat requires an array of Buffers");
+        mal_node_throw_invalid_arg_type(vm, "list", "an instance of Array", list);
         return mal_value_new_undefined();
     }
     u32 list_length;

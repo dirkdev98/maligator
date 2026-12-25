@@ -41,8 +41,9 @@ static void mal_test262_record_print(const byte *bytes, usize length) {
     memcpy(fields + start, field, sizeof field - 1);
     char *hex = fields + start + sizeof field - 1;
     for (usize i = 0; i < length; i++) {
-        *hex++ = "0123456789abcdef"[bytes[i] >> 4];
-        *hex++ = "0123456789abcdef"[bytes[i] & 15];
+        u8 octet = (u8) bytes[i];
+        *hex++ = "0123456789abcdef"[octet >> 4];
+        *hex++ = "0123456789abcdef"[octet & 15];
     }
     async_prints.fields = fields;
     async_prints.length = end;

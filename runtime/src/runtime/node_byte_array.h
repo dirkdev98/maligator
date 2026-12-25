@@ -119,6 +119,9 @@ static inline MalValue mal_byte_array_adopt_encoded(
     return mal_byte_array_adopt(vm, prototype, bytes, length, false, is_buffer);
 }
 
+/** Buffer.from's ERR_INVALID_ARG_TYPE for a value without bytes. */
+void mal_byte_array_throw_invalid_source(MalVm *vm, MalValue source);
+
 MalValue mal_node_byte_array_from_array_like(
     MalVm *vm, MalObject *prototype, MalValue source, bool is_buffer);
 

@@ -481,11 +481,11 @@ describe("node:http request bridge", () => {
 					expect(invalid.status).toBe(500);
 					expect(await invalid.text()).toBe("Invalid content-length header");
 				}
-				for (const route of ["short-content-length", "long-content-length"]) {
-					await expect(
-						fetch(`${base}/${route}`).then((response) => response.text()),
-					).rejects.toThrow();
-				}
+				await expect(
+					fetch(`${base}/short-content-length`).then((response) => response.text()),
+				).rejects.toThrow();
+				const surplus = await fetch(`${base}/long-content-length`);
+				expect(await surplus.text()).toBe("x");
 
 				await new Promise<void>((resolve, reject) => {
 					const socket = createConnection({ host: "127.0.0.1", port }, () => {

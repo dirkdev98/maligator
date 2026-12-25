@@ -793,15 +793,18 @@ static bool conn_response_queue_frame(
         budget = c->queued_plain_bytes + INT32_MAX;
     }
     if (c == nullptr || bytes == nullptr || !c->response_started || c->response_ended
-        || (length != 0 && (c->queued_plain_bytes >= budget || length > budget - c->queued_plain_bytes))
-        || (c->response_remaining >= 0
-            && (u64) length > (u64) c->response_remaining)
-        || (end_stream && c->response_remaining >= 0
-            && (u64) length != (u64) c->response_remaining)) {
+        || (length != 0 && (c->queued_plain_bytes >= budget || length > budget - c->queued_plain_bytes))) {
         return false;
     }
     MalHttpWireWrite *write = calloc(1, sizeof(*write));
     if (write == nullptr) return false;
+    // A peer reads what follows the declared length as the next response, so the surplus
+    // never leaves. It would take the next response for a missing rest, so a response that
+    // ends short takes the connection with it.
+    if (c->response_remaining >= 0) {
+        if ((u64) length > (u64) c->response_remaining) length = (usize) c->response_remaining;
+        if (end_stream && (u64) length != (u64) c->response_remaining) mal_http_conn_close_after_response(c);
+    }
     write->length = length;
     byte *trailed = nullptr;
     if (end_stream && c->response_trailers != nullptr && c->response_chunked) {

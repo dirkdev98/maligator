@@ -14,6 +14,21 @@ query.append("label", "first");
 query.append("label", "second");
 checks.push(query.toString() === "label=first&label=second");
 
+const invalidUrl = (parse) => {
+	try {
+		parse();
+	} catch (error) {
+		return `${error.name} ${error.code} ${error.input} ${error.base}`;
+	}
+};
+checks.push(
+	invalidUrl(() => new URL("x")) === "TypeError ERR_INVALID_URL x undefined",
+	invalidUrl(() => new URL("x", "y")) === "TypeError ERR_INVALID_URL x y",
+	invalidUrl(() => {
+		new URL("http://a/").href = "x";
+	}) === "TypeError ERR_INVALID_URL x undefined",
+);
+
 const url = new URL("https://example.com/search?" + query);
 const original = { imported: { type: "Identifier", name: "value" } };
 const cloned = structuredClone(original);

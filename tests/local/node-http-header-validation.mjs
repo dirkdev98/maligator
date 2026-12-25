@@ -62,6 +62,39 @@ const cases = {
 		);
 		server.close();
 	},
+	async status() {
+		const server = createServer((_request, response) => {
+			for (const status of [99, 1000, "abc"])
+				report(`writeHead(${status})`, () => response.writeHead(status));
+			for (const status of [42, "xx"]) {
+				report(`statusCode ${status}`, () => {
+					response.statusCode = status;
+					response.end();
+				});
+			}
+			response.statusCode = 200;
+			response.end();
+		});
+		await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+		await new Promise((resolve) =>
+			get({ host: "127.0.0.1", port: server.address().port }, (response) => {
+				console.log(response.statusCode);
+				response.resume();
+				response.on("end", resolve);
+			}),
+		);
+		server.close();
+	},
+	options() {
+		const options = { host: "127.0.0.1", port: 9 };
+		report("url", () => request("nope"));
+		report("path", () => request({ ...options, path: "/a b" }));
+		report("method token", () => request({ ...options, method: "A B" }));
+		report("method type", () => request({ ...options, method: 5 }));
+		report("host", () => request({ ...options, host: 5 }));
+		report("hostname", () => request({ ...options, hostname: {} }));
+		report("port", () => request({ ...options, port: 99999 }));
+	},
 	request() {
 		const options = { host: "127.0.0.1", port: 9 };
 		report("object name", () => request({ ...options, headers: { "bad name": "1" } }));

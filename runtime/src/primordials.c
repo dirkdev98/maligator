@@ -2,7 +2,6 @@
 
 #include <stdlib.h>
 
-#include "heap_symbol.h"
 #include "intrinsics.h"
 #include "object_ops.h"
 #include "property_iter.h"
@@ -171,10 +170,6 @@ static void mal_primordials_lock_value(MalVm *vm, MalValue value, bool from_name
         MalKey key;
         MalPropertyDesc desc;
         while (mal_property_iter_next(&iter, &key, &desc)) {
-            if (key.kind == MAL_KEY_SYMBOL &&
-                mal_symbol_is_private(mal_value_to_symbol(key.value))) {
-                continue;
-            }
             mal_primordials_lock_desc_values(
                 vm, &desc, is_namespace && key.kind == MAL_KEY_STRING);
         }

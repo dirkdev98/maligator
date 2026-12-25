@@ -25,7 +25,8 @@ typedef struct MalPropertyIter {
 } MalPropertyIter;
 
 /**
- * Initialize an iterator over an object's own properties.
+ * Initialize an iterator over an object's own properties. Private symbols, which key class
+ * members and the runtime's own state (key material among it), are never produced.
  */
 void mal_property_iter_init(MalPropertyIter *iter, MalObject *object, MalPropertyIterKind kind);
 

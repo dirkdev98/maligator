@@ -33,6 +33,7 @@ describe.each(["compiled", "interpreted"] as const)(
 			["jwk", "round-trips AES and HMAC keys through JWK"],
 			["generate", "generates AES and HMAC keys"],
 			["hkdf", "derives HKDF bits"],
+			["hidden", "keeps key bytes out of inspection and reflection"],
 			["derive-key", "derives AES and HMAC keys from PBKDF2 and HKDF"],
 		])("%s: %s like Node", (scenario) => {
 			const env = { WEBCRYPTO_SECRET_CASE: scenario, ...STRESS_ENV };

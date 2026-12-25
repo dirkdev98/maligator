@@ -132,6 +132,18 @@ for (const signal of [0, "SIGTERM"]) {
 		error?.code === "ESRCH" && error.syscall === "kill",
 	);
 }
+const unknownSignal = (() => {
+	try {
+		process.kill(process.pid, "SIGNOPE");
+	} catch (error) {
+		return error as NodeJS.ErrnoException;
+	}
+})();
+check(
+	"kill names an unknown signal",
+	unknownSignal?.code === "ERR_UNKNOWN_SIGNAL" &&
+		unknownSignal.message === "Unknown signal: SIGNOPE",
+);
 check("pid is positive", typeof process.pid === "number" && process.pid > 0);
 check(
 	"platform is supported",

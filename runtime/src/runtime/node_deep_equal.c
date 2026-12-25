@@ -707,6 +707,16 @@ static i32 deep_regexps(DeepCtx *ctx, MalValue a, MalValue b) {
     return result;
 }
 
+/* Keys keep their bytes out of their properties, so those cannot tell two keys apart. */
+static bool deep_key_material_equal(MalVm *vm, MalValue a, MalValue b) {
+    const byte *data_a, *data_b;
+    usize length_a = 0, length_b = 0;
+    bool key_a = vm->crypto_key_material(a, &data_a, &length_a);
+    bool key_b = vm->crypto_key_material(b, &data_b, &length_b);
+    return key_a == key_b && length_a == length_b
+        && (length_a == 0 || memcmp(data_a, data_b, length_a) == 0);
+}
+
 static i32 deep_objects(DeepCtx *ctx, MalValue a, MalValue b) {
     MalVm *vm = ctx->vm;
     MalObject *object_a = deep_object(a);
@@ -726,6 +736,7 @@ static i32 deep_objects(DeepCtx *ctx, MalValue a, MalValue b) {
     if (result != DEEP_TRUE) return result;
     a = mal_proxy_unwrap_target(a);
     b = mal_proxy_unwrap_target(b);
+    if (vm->crypto_key_material != nullptr && !deep_key_material_equal(vm, a, b)) return DEEP_FALSE;
     if (mal_value_is_array_object(a)) {
         if (!mal_value_is_array_object(b)) return DEEP_FALSE;
         u32 length_a = mal_array_object_length(mal_value_to_array_object(a));

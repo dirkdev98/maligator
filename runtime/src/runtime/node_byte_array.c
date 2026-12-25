@@ -3,6 +3,7 @@
 #include <math.h>
 
 #include "intrinsics.h"
+#include "node_module.h"
 #include "typed_array_conversion.h"
 #include "value_ops.h"
 #include "vm_ops.h"
@@ -59,6 +60,11 @@ static u32 mal_byte_array_copy_dense_numbers(MalValue source, byte *bytes, u32 l
     return index;
 }
 
+void mal_byte_array_throw_invalid_source(MalVm *vm, MalValue source) {
+    mal_node_throw_invalid_arg_type(vm, "first argument", "of type string or an instance of Buffer, "
+        "ArrayBuffer, or Array or an Array-like Object", source);
+}
+
 MalValue mal_node_byte_array_from_array_like(
     MalVm *vm, MalObject *prototype, MalValue source, bool is_buffer
 ) {
@@ -96,8 +102,7 @@ MalValue mal_node_byte_array_from_array_like(
             return mal_value_new_undefined();
         }
         if (mal_value_is_undefined(length_value)) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                               "The first argument must be a string, ArrayBuffer, or array-like object");
+            mal_byte_array_throw_invalid_source(vm, source);
             return mal_value_new_undefined();
         }
         f64 number;
@@ -138,8 +143,7 @@ MalValue mal_node_byte_array_from_array_like(
         return roots[0];
     }
 
-    mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                       "The first argument must be a string, ArrayBuffer, or array-like object");
+    mal_byte_array_throw_invalid_source(vm, source);
     return mal_value_new_undefined();
 }
 

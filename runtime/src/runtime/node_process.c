@@ -45,6 +45,7 @@
 #include "node_events.h"
 #include "node_buffer.h"
 #include "node_module.h"
+#include "text_buffer.h"
 #include "node_tty.h"
 #include "workers.h"
 #include "object.h"
@@ -585,42 +586,41 @@ static int mal_process_signal_number(const MalString *signal) {
     return number;
 }
 
+static void mal_process_throw_unknown_signal(MalVm *vm, MalValue signal) {
+    MalString *name;
+    if (!mal_vm_to_string(vm, signal, &name)) return;
+    MalTextBuffer text = {0};
+    mal_text_buffer_append_ascii(&text, "Unknown signal: ");
+    mal_text_buffer_append_string(&text, name);
+    mal_node_throw_code_string(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+        mal_text_buffer_finish(&vm->heap, &text), "ERR_UNKNOWN_SIGNAL");
+}
+
 static MalValue mal_process_kill(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) self;
     (void) nt;
     (void) callee;
     if (argc < 1 || !mal_ops_is_number(args[0])) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                           "The \"pid\" argument must be of type number");
+        mal_node_throw_invalid_arg_type(
+            vm, "pid", "of type number", argc < 1 ? mal_value_new_undefined() : args[0]);
         return mal_value_new_undefined();
     }
     f64 pid_number = mal_ops_number_as_f64(args[0]);
     if (!isfinite(pid_number) || trunc(pid_number) != pid_number
         || pid_number < INT_MIN || pid_number > INT_MAX) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE,
-                           "The value of \"pid\" is out of range");
+        mal_node_throw_invalid_arg_type(vm, "pid", "of type number", args[0]);
         return mal_value_new_undefined();
     }
     int signal_number = SIGTERM;
-    if (argc >= 2 && !mal_value_is_undefined(args[1])) {
-        if (mal_ops_is_number(args[1])) {
-            f64 number = mal_ops_number_as_f64(args[1]);
-            if (!isfinite(number) || trunc(number) != number || number < 0 || number > INT_MAX) {
-                mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Invalid signal number");
-                return mal_value_new_undefined();
-            }
-            signal_number = (int) number;
-        } else if (!mal_value_is_string(args[1])) {
-            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                               "The \"signal\" argument must be a string");
+    f64 number = argc >= 2 && mal_ops_is_number(args[1]) ? mal_ops_number_as_f64(args[1]) : NAN;
+    if (trunc(number) == number && fabs(number) <= INT_MAX) {
+        signal_number = (int) number;
+    } else if (argc >= 2 && mal_value_is_truthy(args[1])) {
+        signal_number = mal_value_is_string(args[1]) ? mal_process_signal_number(mal_value_to_string(args[1])) : 0;
+        if (signal_number == 0) {
+            mal_process_throw_unknown_signal(vm, args[1]);
             return mal_value_new_undefined();
-        } else {
-            signal_number = mal_process_signal_number(mal_value_to_string(args[1]));
-            if (signal_number == 0) {
-                mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Unknown signal");
-                return mal_value_new_undefined();
-            }
         }
     }
     if (kill((pid_t) pid_number, signal_number) != 0) {

@@ -203,3 +203,33 @@ util.inspect.defaultOptions.maxStringLength = 4;
 console.log(util.inspect("abcdefgh"), util.inspect(["abcdefgh"]));
 util.inspect.defaultOptions.maxStringLength = 10000;
 console.log(util.inspect("abcdefgh"));
+const allBytes = Uint8Array.from({ length: 256 }, (_, index) => index).buffer;
+console.log(util.inspect(allBytes, { maxArrayLength: null }));
+
+const url = new URL("https://user:pw@example.com:8080/a?q=1&r=2#h");
+console.log(url, { nested: { url } }, [url.searchParams]);
+console.log(new URLSearchParams(), new URLSearchParams("a=1&a=it's"));
+console.log(new URLSearchParams({ long: "v".repeat(50), other: "w".repeat(50) }));
+console.log(
+	url.searchParams.keys(),
+	url.searchParams.values(),
+	url.searchParams.entries(),
+);
+console.log(new Headers({ "x-one": "1", "x-two": "2" }), new Headers());
+
+const map = new Map([
+	["k", 1],
+	["l", { m: 2 }],
+]);
+const partlyRead = map.entries();
+partlyRead.next();
+console.log(map.keys(), map.values(), map.entries(), partlyRead, partlyRead.next().value);
+console.log(new Set([1, [2]]).values(), new Set([1]).entries(), new Map().keys());
+
+const stylized = {
+	[util.inspect.custom](depth, options) {
+		return ["number", "nope"].map((style) => options.stylize("text", style)).join("|");
+	},
+};
+for (const colors of [false, true])
+	console.log(JSON.stringify(util.inspect(stylized, { colors })));
