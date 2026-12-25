@@ -1,10 +1,9 @@
-#ifdef calloc
-#undef calloc
-#endif
 #include "arrays.h"
 #include <assert.h>
 #include <stdatomic.h>
+#include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 struct ArrayResource { int value; };
 static _Atomic int created, destroyed, freed_arrays, started, fail_next, failed_allocations;
@@ -16,9 +15,14 @@ static void (*on_destroy)(void);
 static void (*watch)(void);
 static char text[2];
 static int first_frees, second_frees;
-void *array_test_calloc(size_t count, size_t width) {
+/* The runtime links against this definition too, so an armed failure hits the result's conversion. */
+void *calloc(size_t count, size_t width) {
     if (atomic_exchange(&fail_next, 0)) { atomic_fetch_add(&failed_allocations, 1); return NULL; }
-    return calloc(count, width);
+    if (width != 0 && count > SIZE_MAX / width) return NULL;
+    size_t bytes = count * width;
+    void *memory;
+    if (posix_memalign(&memory, 16, bytes == 0 ? 1 : bytes) != 0) return NULL;
+    return memset(memory, 0, bytes);
 }
 static ArrayResource *make_resource(int value) {
     ArrayResource *resource = malloc(sizeof(*resource));

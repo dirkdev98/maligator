@@ -103,6 +103,7 @@ import {
 	VM_COMPLETION_KIND_OFFSET,
 	VM_ENTRY_STACK_LIMIT_OFFSET,
 	VM_PRIMORDIAL_EPOCH_OFFSET,
+	RealmFunction,
 	RealmVm,
 	RealmHeapType,
 	VM_STACK_LIMIT_OFFSET,
@@ -2568,9 +2569,9 @@ function encode<Relocation>(
 			checkException();
 			exitTo(generic, index, RET);
 		};
-		const signature = realms ? undefined : calledSignature(ir, index);
+		const signature = calledSignature(ir, index);
 		// Only the callee's own code takes registers, so a miss writes the vector first.
-		const passes = signature !== undefined || (!realms && passesInRegisters(count));
+		const passes = signature !== undefined || passesInRegisters(count);
 		const passVector = () => {
 			asm.frameAddress(ARG2, vectorBase);
 			asm.constant32(ARG3, count);
@@ -2586,43 +2587,44 @@ function encode<Relocation>(
 		} else asm.constant64(ARG1, Value.undefined);
 		asm.move64(ARG0, VM);
 		if (!passes) passVector();
-		// Entering a function of another realm switches realms, which the runtime does.
-		if (realms) callLoaded();
-		else {
-			const miss = asm.label();
-			requireCell(ARG5, CALLEE, heapType.function, miss);
-			asm.symbolAddress(T0, inputs.calleeRow(ir.a[index]!));
-			asm.load32(T0, T0, DefinitionField.function);
-			asm.load32(TAG, ARG5, FUNCTION_INDEX_OFFSET);
-			asm.branch32("ne", TAG, T0, miss);
-			asm.load64(ARG5, ARG5, FUNCTION_ENVIRONMENT_OFFSET);
-			if (signature !== undefined) passArguments(signature, start + prefix, count);
-			else if (passes) passRegisters(start + prefix, count);
-			asm.call(inputs.callee(ir.a[index]!));
-			const unboxed = signature?.returns === Type.number;
+		const miss = asm.label();
+		requireCell(ARG5, CALLEE, heapType.function, miss);
+		asm.symbolAddress(T0, inputs.calleeRow(ir.a[index]!));
+		asm.load32(T0, T0, DefinitionField.function);
+		asm.load32(TAG, ARG5, FUNCTION_INDEX_OFFSET);
+		asm.branch32("ne", TAG, T0, miss);
+		if (realms) {
+			// Entering a function of another realm switches realms, which the runtime does.
+			asm.load64(T0, ARG5, RealmFunction.realm);
+			loadVmWord(TAG, RealmVm.currentRealm);
+			asm.branch64("ne", TAG, T0, miss);
+		}
+		asm.load64(ARG5, ARG5, FUNCTION_ENVIRONMENT_OFFSET);
+		if (signature !== undefined) passArguments(signature, start + prefix, count);
+		else if (passes) passRegisters(start + prefix, count);
+		asm.call(inputs.callee(ir.a[index]!));
+		const unboxed = signature?.returns === Type.number;
+		if (unboxed) {
+			endExit(taken);
+			takeResult(index, signature);
+			asm.bind(returned);
+		}
+		later(() => {
+			asm.bind(miss);
+			if (passes) {
+				storeArguments(start + prefix, count);
+				passVector();
+			}
+			callLoaded();
+			if (speculative) return;
 			if (unboxed) {
 				endExit(taken);
-				takeResult(index, signature);
-				asm.bind(returned);
+				resultBoxed(index, RET);
+				checkException();
 			}
-			later(() => {
-				asm.bind(miss);
-				if (passes) {
-					storeArguments(start + prefix, count);
-					passVector();
-				}
-				callLoaded();
-				if (speculative) return;
-				if (unboxed) {
-					endExit(taken);
-					resultBoxed(index, RET);
-					checkException();
-				}
-				asm.jump(returned);
-			});
-			if (unboxed) return;
-		}
-		if (realms && speculative) return;
+			asm.jump(returned);
+		});
+		if (unboxed) return;
 		asm.bind(returned);
 		endExit(taken);
 		resultBoxed(index, RET);

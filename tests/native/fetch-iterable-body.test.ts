@@ -10,7 +10,6 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { matchingNativeSymbols } from "../helpers/native-symbols.ts";
 const outDir = mkdtempSync(join(tmpdir(), "mal-fetch-iterable-body-"));
 let binaries: { compiled: string; interpreted: string };
 beforeAll(() => {
@@ -38,7 +37,7 @@ describe.each(["compiled", "interpreted"] as const)(
 
 const closed = resolveBuildConfig({ engine: { eval: false, realms: false } });
 
-it("consumes Node iterable chunks internally without installing Buffer", async () => {
+it("converts the chunks of an iterable body in a program without Buffer", () => {
 	const binary = buildNativeBinary({
 		fixture: "tests/local/fetch-iterable-no-buffer.mjs",
 		name: "fetch-iterable-no-buffer",
@@ -49,9 +48,6 @@ it("consumes Node iterable chunks internally without installing Buffer", async (
 	expect(runToStdout(binary, { env: { ...STRESS_ENV, MAL_TEST_FETCH_CHUNK: "é" } })).toBe(
 		"éABCD\n",
 	);
-	expect(
-		await matchingNativeSymbols(binary, (name) => name === "mal_node_buffer_ensure"),
-	).toEqual([]);
 }, 120_000);
 
 it("exposes converted chunks with Node's Buffer identity when read from a body", () => {

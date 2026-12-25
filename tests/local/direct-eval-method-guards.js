@@ -29,7 +29,11 @@ function evaluate(source) {
 const hotCalls = 20000;
 if (process.env.DIRECT_EVAL_CASE === "unrelated") {
 	const calls = Number(process.env.DIRECT_EVAL_CALLS ?? hotCalls);
-	console.log("unrelated", calls, runSteps(new Counter(0), calls), evaluate("6 * 7"));
+	// The compiler knows this receiver's constructor, so only the eval could hide its method.
+	const counter = new Counter(0);
+	let total = 0;
+	for (let i = 0; i < calls; i++) total += counter.step();
+	console.log("unrelated", calls, total, evaluate("6 * 7"));
 	process.exit(0);
 }
 

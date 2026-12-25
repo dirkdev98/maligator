@@ -11,6 +11,7 @@ import {
 	evalProgram,
 	prepareHostEvalPack,
 	removeProjects,
+	residentMemoryEnvironment,
 	sourceProject,
 } from "../poc/support.ts";
 import type { Project } from "../poc/support.ts";
@@ -601,7 +602,10 @@ console.log(first.evaluate("typeof mark"), second.evaluate("typeof mark"));
 
 	test("closures outlive the eviction of their plans and memory returns between rounds", () => {
 		const target = evalProgram(pack, "locked", LIVE_CLOSURES);
-		const { stdout, report } = runOne(target, { MAL_HOST_GC: "1" });
+		const { stdout, report } = runOne(target, {
+			...residentMemoryEnvironment(),
+			MAL_HOST_GC: "1",
+		});
 		expect(stdout).toBe("499500 499500 true 42\n");
 		expect(report.evictions).toBeGreaterThan(0);
 		expect(report.entries).toBeLessThanOrEqual(report.capacity);
@@ -610,7 +614,7 @@ console.log(first.evaluate("typeof mark"), second.evaluate("typeof mark"));
 
 	test("repeated hits retain nothing past their registrations", () => {
 		const target = evalProgram(pack, "locked", REPEATED_HITS);
-		const { stdout, report } = runOne(target);
+		const { stdout, report } = runOne(target, residentMemoryEnvironment());
 		expect(stdout).toBe("330000 true\n");
 		expect(report).toMatchObject({ cold: 1, warm: 109_999, compiles: 1 });
 	}, 300_000);

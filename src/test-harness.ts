@@ -420,7 +420,10 @@ export function assertExactLines(stdout: string, expected: Array<string>): void 
  * line it prints. Rejects on early exit or timeout. The caller drives it with
  * `fetch` and must `child.kill()` when done (use {@link withServer}).
  */
-export function waitForPort(child: ChildProcess, timeoutMs = 15000): Promise<number> {
+export function waitForPort(
+	child: ChildProcess,
+	timeoutMs = scaledNativeRunTimeoutMs(),
+): Promise<number> {
 	return new Promise((resolve, reject) => {
 		let buf = "";
 		const timer = setTimeout(
@@ -478,14 +481,15 @@ export async function withServer<T>(
 	body: (baseUrl: string) => Promise<T>,
 ): Promise<T> {
 	const invocation = resolveHarnessExecutionInvocation(binary);
+	const childEnv = { ...process.env, ...env };
 	const child = spawn(invocation.executable, invocation.args, {
 		stdio: ["ignore", "pipe", "pipe"],
-		env: { ...process.env, ...env },
+		env: childEnv,
 	});
 	let stderr = "";
 	child.stderr?.on("data", (d: Buffer) => (stderr += d.toString()));
 	try {
-		const port = await waitForPort(child);
+		const port = await waitForPort(child, scaledNativeRunTimeoutMs(undefined, childEnv));
 		return await body(`http://127.0.0.1:${port}`);
 	} catch (error) {
 		throw new RunError(`server test failed: ${(error as Error).message}`, "", stderr);

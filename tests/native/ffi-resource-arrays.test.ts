@@ -3,7 +3,6 @@ import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { expect, it } from "vitest";
-import { ffiResourceArrayCompilerEnvironment } from "../helpers/ffi-resource-array-compiler.ts";
 
 const repository = path.resolve(import.meta.dirname, "../..");
 it("owns resource-array elements transactionally", () => {
@@ -16,15 +15,7 @@ it("owns resource-array elements transactionally", () => {
 		const built = spawnSync(
 			process.execPath,
 			[path.join(repository, "src/index.ts"), "build", "--production"],
-			{
-				cwd: directory,
-				encoding: "utf8",
-				timeout: 240_000,
-				env: ffiResourceArrayCompilerEnvironment({
-					...process.env,
-					MALIGATOR_RUNTIME_PACK: undefined,
-				}),
-			},
+			{ cwd: directory, encoding: "utf8", timeout: 240_000 },
 		);
 		expect(
 			built.status,

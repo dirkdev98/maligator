@@ -229,6 +229,7 @@ export const RealmVm = {
 	watchedMethodsEpoch: 74_304,
 	arrayElementsEpoch: 74_288,
 	intrinsics: 22_240,
+	currentRealm: 22_256,
 	arrayPrototype: 32,
 	arrayPush: 48,
 	arrayPop: 2_800,
@@ -259,6 +260,8 @@ export const RealmHeapType = {
 /** `MalFunctionObject`'s i32 index of its definition row, and its creation environment. */
 export const FUNCTION_INDEX_OFFSET = 24;
 export const FUNCTION_ENVIRONMENT_OFFSET = 32;
+/** The realm a function was created in, which only a pack with realms records. */
+export const RealmFunction = { realm: 40 } as const;
 export const NATIVE_CALLBACK_OFFSET = 56;
 /** `MalObject`'s flag halfword, holding `is_prototype` and `storage_kind`. */
 export const OBJECT_FLAGS_OFFSET = 4;

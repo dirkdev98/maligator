@@ -154,7 +154,13 @@ export async function prepareNativeFfi(
 				"-o",
 				object,
 			]),
-			{ cwd: host.projectRoot, env: environment, encoding: "utf8" },
+			{
+				cwd: host.projectRoot,
+				// Zig's own cache knows the headers an object read, not where one that would
+				// win over them was missing, so it would return an old object once that exists.
+				env: { ...environment, ZIG_LOCAL_CACHE_DIR: path.join(scratch, "zig") },
+				encoding: "utf8",
+			},
 		);
 		if (result.error) throw result.error;
 		if (result.status !== 0)

@@ -219,10 +219,11 @@ the C runtime with `MAL_TSAN=1` and has a distinct build identity. TSan cannot b
 combined with ASan or UBSan, and the ordinary sanitizer manifest does not replace
 this race check. Extended CI runs it on the collector's core suites.
 
-`runToStdout` starts with a 20-second default child deadline. Sanitizer
-instrumentation and maximal GC stress (`MAL_GC_STRESS=1`) each multiply it by three;
-combined runs receive 180 seconds because both costs apply. An explicit child
-deadline uses the same factors. Outer test and CI job budgets remain separate.
+`runToStdout`, and `withServer` for the port its server prints, start with a 20-second
+default child deadline. Sanitizer instrumentation and maximal GC stress
+(`MAL_GC_STRESS=1`) each multiply it by three; combined runs receive 180 seconds
+because both costs apply. An explicit child deadline uses the same factors. Outer test
+and CI job budgets remain separate.
 
 ## GitHub Actions
 

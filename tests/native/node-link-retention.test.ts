@@ -120,6 +120,25 @@ describe("node host installer link retention", () => {
 		expect(processInstallers).not.toContain(BUILTIN_REGISTRY_LOOKUP);
 	});
 
+	it("links no Buffer for the chunks of an iterable Fetch body", async () => {
+		const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-node-link-fetch-body-"));
+		try {
+			const binary = buildNativeBinary({
+				fixture: "tests/local/fetch-iterable-no-buffer.mjs",
+				name: "node-link-fetch-body",
+				outDir,
+				evalEnabled: false,
+				realmsEnabled: false,
+				production: true,
+			});
+			expect(
+				await matchingNativeSymbols(binary, (name) => name === "mal_node_buffer_ensure"),
+			).toEqual([]);
+		} finally {
+			rmSync(outDir, { recursive: true, force: true });
+		}
+	});
+
 	it("links only the module a literal getBuiltinModule call names", () => {
 		expect(nodeModules(literalBuiltinInstallers)).toEqual(
 			[...nodeModules(processInstallers), "mal_host_install_node_os"].sort(),

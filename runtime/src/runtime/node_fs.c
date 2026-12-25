@@ -7990,6 +7990,9 @@ static void node_fs_watch_cleanup(MalVm *vm) {
         if (state->vm == vm && state->watch == nullptr) node_fs_watcher_free(state);
         state = next;
     }
+    // The next VM on this thread makes its own prototypes.
+    node_fs_watcher_proto = MAL_VALUE_UNDEFINED;
+    node_fs_stat_watcher_proto = MAL_VALUE_UNDEFINED;
 }
 
 static void node_fs_watch_close_handle(NodeFsWatcher *state) {

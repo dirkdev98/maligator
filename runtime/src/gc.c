@@ -2772,7 +2772,17 @@ static void mal_gc_scan_native_stack(const MalHeapCellIndex *index, uptr low, up
     }
 }
 
+/* Has to reach below the frame of the task the loop runs next: a stale word left under
+ * it can keep a dead cell through every collection that task requests. */
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+// Redzones make the frame of a long async function larger than the ordinary window.
+#define MAL_GC_CLEARED_STACK_BYTES (64u * 1024u)
+#endif
+#endif
+#ifndef MAL_GC_CLEARED_STACK_BYTES
 #define MAL_GC_CLEARED_STACK_BYTES (16u * 1024u)
+#endif
 #define MAL_GC_STACK_CLEAR_WINDOW ((usize) 256 * 1024)
 
 /* ASan's stack redzone would leave stale words just below the caller's frame. */

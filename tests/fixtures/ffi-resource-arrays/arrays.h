@@ -21,7 +21,6 @@ int arrays_freed(void);
 int array_started(void);
 int allocation_failures(void);
 void allocation_reset(void);
-void *array_test_calloc(size_t count, size_t width);
 char *buffer_alias(char **other);
 void buffer_free_first(void *value);
 void buffer_free_second(void *value);

@@ -287,12 +287,19 @@ static void event_scan_roots(MalVm *vm, void *data) {
     mal_gc_mark_values(event_roots, countof(event_roots));
 }
 
+/* The next VM on this thread makes its own classes. */
+static void event_roots_clear(MalVm *vm) {
+    (void) vm;
+    for (usize i = 0; i < countof(event_roots); i++) event_roots[i] = MAL_VALUE_UNDEFINED;
+}
+
 bool mal_web_node_events_ensure(MalVm *vm) {
     if (mal_value_is_object(event_roots[MAL_WEB_NODE_MESSAGE_EVENT])) return true;
     if (!mal_value_is_object(vm->intrinsics[MAL_INTRINSIC_EVENT_CONSTRUCTOR])
         || !mal_value_is_object(vm->intrinsics[MAL_INTRINSIC_EVENT_PROTOTYPE])) {
         return false;
     }
+    if (!mal_vm_register_runtime_cleanup(vm, event_roots_clear)) return false;
     mal_gc_register_root_source(event_scan_roots, nullptr);
     event_roots[EVENT_SLOTS_SYMBOL] = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
     MalValue constructor = MAL_VALUE_UNDEFINED;

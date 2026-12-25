@@ -136,6 +136,19 @@ export function prepareHostEvalPack(primordials: PrimordialPolicy = "locked"): s
 	}).packJson;
 }
 
+/**
+ * For programs that measure their own `rss`. AddressSanitizer keeps freed memory resident
+ * to catch late uses, by default more of it than such a program may grow.
+ */
+export function residentMemoryEnvironment(): NodeJS.ProcessEnv {
+	const options = process.env.ASAN_OPTIONS;
+	return options === undefined
+		? {}
+		: {
+				ASAN_OPTIONS: `${options}:quarantine_size_mb=1:thread_local_quarantine_size_kb=16`,
+			};
+}
+
 /** Builds `source` as an eval-enabled executable against a pack with the runtime compiler. */
 export function evalProgram(
 	pack: string,

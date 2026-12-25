@@ -3,11 +3,15 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { sanitizerMode } from "../../src/build-flags.ts";
-import { supportsRuntimeCompiler } from "../../src/driver/pack.ts";
-import { preparePack } from "../../src/runtime-pack/prepare.ts";
+import {
+	readPackManifest,
+	resolvePack,
+	supportsRuntimeCompiler,
+} from "../../src/driver/pack.ts";
 import {
 	assertResultPass,
 	buildNativeBinary,
+	buildNativeBinaryResult,
 	HOST_MAIN,
 	runToStdout,
 	STRESS_ENV,
@@ -40,36 +44,28 @@ describe("engine.eval: false runtime gate", () => {
 		assertResultPass(runToStdout(evalOffBin, { env: STRESS_ENV }));
 	});
 
-	const sanitizer = sanitizerMode();
-	const componentSanitizer = supportsRuntimeCompiler(
+	const hasComponent = supportsRuntimeCompiler(
 		nativeRustTarget(process.platform, process.arch),
-		sanitizer,
-	)
-		? sanitizer
-		: undefined;
+		sanitizerMode(),
+	);
 
-	it.skipIf(componentSanitizer === undefined)(
+	it.skipIf(!hasComponent)(
 		"leaves out the runtime compiler component that the eval-on binary links",
 		() => {
-			const evalOnBin = buildNativeBinary({
+			const evalOn = buildNativeBinaryResult({
 				fixture: "tests/local/eval_disabled.js",
 				name: "eval-enabled",
 				mainFile: HOST_MAIN,
 				outDir,
 				evalEnabled: true,
 			});
-			const { pack } = preparePack({
-				primordials: "mutable",
-				realmsEnabled: true,
-				runtimeCompiler: true,
-				sanitizer: componentSanitizer,
-			});
 			// The archive is almost entirely the embedded frontend image, which the eval
 			// row keeps reachable; eval code also reaches every installer on top of it.
+			const pack = resolvePack(evalOn.pack, readPackManifest(evalOn.pack));
 			const component = statSync(pack.runtimeCompiler!.archive).size;
-			expect(statSync(evalOnBin).size - statSync(evalOffBin).size).toBeGreaterThan(
-				component,
-			);
+			expect(
+				statSync(evalOn.binaryPath).size - statSync(evalOffBin).size,
+			).toBeGreaterThan(component);
 		},
 	);
 });

@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
@@ -46,9 +49,7 @@ describe("recoverable allocation failure", () => {
 						runToStdout(binary, {
 							env: { ...stress, MAL_ALLOC_FAIL_TEST: "1", MAL_GC_AT_EXIT: "1" },
 						}),
-					).toBe(
-						"true Out of memory\n42\ntrue Out of memory\ntrue Out of memory\ntrue\n",
-					);
+					).toBe("true Out of memory\n42 42\ntrue Out of memory\n");
 				}
 			}
 		} finally {
@@ -56,6 +57,3 @@ describe("recoverable allocation failure", () => {
 		}
 	});
 });
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";

@@ -1792,6 +1792,8 @@ export function compilePackEntry(
 			path.join(path.dirname(manifest), "include"),
 			"-I",
 			path.join(runtimeDirectory, "vendor/llhttp/include"),
+			// Zig defines NDEBUG for optimized code, and these entries check with `assert`.
+			"-UNDEBUG",
 			...extraArguments,
 			"-c",
 			source,

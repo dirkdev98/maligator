@@ -113,11 +113,13 @@ const REALM_TABLES: typeof TABLES = {
 		primordialEpoch: "offsetof(MalVm, semantic_epochs.primordial_bindings)",
 		watchedMethodsEpoch: "offsetof(MalVm, semantic_epochs.watched_methods)",
 		arrayElementsEpoch: "offsetof(MalVm, semantic_epochs.array_elements)",
+		currentRealm: "offsetof(MalVm, current_realm)",
 		intrinsics: "offsetof(MalVm, intrinsics)",
 		arrayPrototype: realmIntrinsic("MAL_INTRINSIC_ARRAY_PROTOTYPE"),
 		arrayPush: realmIntrinsic("MAL_INTRINSIC_ARRAY_PROTOTYPE_PUSH"),
 		arrayPop: realmIntrinsic("MAL_INTRINSIC_ARRAY_PROTOTYPE_POP"),
 	}),
+	RealmFunction: expressions({ realm: "offsetof(MalFunctionObject, realm)" }),
 };
 
 function realmIntrinsic(intrinsic: string): string {

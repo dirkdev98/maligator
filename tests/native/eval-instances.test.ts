@@ -15,6 +15,7 @@ import {
 	evalProgram,
 	prepareHostEvalPack,
 	removeProjects,
+	residentMemoryEnvironment,
 	scratchRoot,
 	sourceProject,
 } from "../poc/support.ts";
@@ -512,7 +513,9 @@ describe.skipIf(!buildsEvalFixtures())("instances of runtime code", () => {
 		])(
 			"%s",
 			(_, source, expected) => {
-				expect(run(evalProgram(pack, "locked", source))).toBe(expected);
+				expect(
+					run(evalProgram(pack, "locked", source), residentMemoryEnvironment()),
+				).toBe(expected);
 			},
 			120_000,
 		);
