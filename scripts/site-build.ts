@@ -14,7 +14,7 @@ const CONTAINER_CONTEXT = ".cache/site-container/current";
 /** The section the driver links a program's embedded files into. */
 const ASSET_SECTION = "mal_poc_assets";
 /** What the x86-64 server measured, plus 5%. */
-const LINUX_X64_SERVER_BYTE_LIMIT = 6_190_000;
+const LINUX_X64_SERVER_BYTE_LIMIT = 3_390_000;
 
 const { values } = parseArgs({
 	options: { container: { type: "boolean", default: false }, target: { type: "string" } },
