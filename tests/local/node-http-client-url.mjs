@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { createServer, request } from "node:http";
 
-const fetchJson = (input, options) =>
+const fetchJson = (...input) =>
 	new Promise((resolve, reject) => {
-		const outgoing = request(input, options, (response) => {
+		const outgoing = request(...input, (response) => {
 			let body = "";
 			response.on("data", (chunk) => {
 				body += chunk.toString();
@@ -16,7 +16,13 @@ const fetchJson = (input, options) =>
 	});
 async function withServer(host, run) {
 	const server = createServer((incoming, response) =>
-		response.end(JSON.stringify({ path: incoming.url, host: incoming.headers.host })),
+		response.end(
+			JSON.stringify({
+				method: incoming.method,
+				path: incoming.url,
+				host: incoming.headers.host,
+			}),
+		),
 	);
 	await new Promise((resolve) => server.listen({ port: 0, host }, resolve));
 	try {
@@ -39,7 +45,11 @@ const cases = {
 	async ipv6() {
 		await withServer("::1", async (port) => {
 			const result = await fetchJson(`http://[::1]:${port}/route?value=yes#ignored`);
-			assert.deepEqual(result, { path: "/route?value=yes", host: `[::1]:${port}` });
+			assert.deepEqual(result, {
+				method: "GET",
+				path: "/route?value=yes",
+				host: `[::1]:${port}`,
+			});
 		});
 	},
 	async canonical() {
@@ -63,6 +73,7 @@ const cases = {
 				path: "/overridden?value=yes",
 			});
 			assert.deepEqual(result, {
+				method: "GET",
 				path: "/overridden?value=yes",
 				host: `127.0.0.1:${port}`,
 			});
@@ -78,6 +89,21 @@ const cases = {
 			"relative/path",
 		]) {
 			assert.throws(() => request(url), { code: "ERR_INVALID_URL" });
+		}
+	},
+	async empty() {
+		await withServer("localhost", async (port) => {
+			const result = await fetchJson({ hostname: "", method: "", port });
+			assert.deepEqual(result, { method: "GET", path: "/", host: `localhost:${port}` });
+		});
+	},
+	async method() {
+		for (const method of ["a@b", "GE T", "GET\r\n", "ü"]) {
+			assert.throws(() => request({ method }), {
+				name: "TypeError",
+				code: "ERR_INVALID_HTTP_TOKEN",
+				message: `Method must be a valid HTTP token ["${method}"]`,
+			});
 		}
 	},
 	async protocol() {

@@ -317,7 +317,7 @@ throws("BigInt elements reject numeric conversion", TypeError, () =>
 );
 check("conversion stops at the throwing element", !readPastThrow);
 
-const arrayLike = Buffer.from({ 0: 257, 1: -2, length: "2" });
+const arrayLike = Buffer.from({ 0: 257, 1: -2, length: 2 });
 check(
 	"array-like length and element coercion",
 	arrayLike[0] === 1 && arrayLike[1] === 254,

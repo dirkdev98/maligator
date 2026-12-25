@@ -1,5 +1,7 @@
 import { EventEmitter, once } from "node:events";
 import {
+	createReadStream,
+	createWriteStream,
 	mkdtempSync,
 	read,
 	readFileSync,
@@ -535,7 +537,118 @@ async function nodeStreams() {
 	}
 }
 
+async function argumentsMayCloseTheHandle() {
+	const target = path.join(root, "closing");
+	const operations = {
+		"writeFile signal": (handle, close) =>
+			handle.writeFile("new", {
+				get signal() {
+					return close();
+				},
+			}),
+		"writeFile aborted": (handle, close) =>
+			handle.writeFile("new", {
+				signal: {
+					get aborted() {
+						close();
+						return false;
+					},
+				},
+			}),
+		"writeFile throwing getter": (handle, close) =>
+			handle.writeFile("new", {
+				get encoding() {
+					close();
+					throw new RangeError("encoding");
+				},
+			}),
+		"appendFile encoding": (handle, close) =>
+			handle.appendFile("new", {
+				get encoding() {
+					return close();
+				},
+			}),
+		"readFile encoding": (handle, close) =>
+			handle.readFile({
+				get encoding() {
+					close();
+					return "utf8";
+				},
+			}),
+		"promises.readFile": (handle, close) =>
+			fsp.readFile(handle, {
+				get signal() {
+					return close();
+				},
+			}),
+		"promises.writeFile": (handle, close) =>
+			fsp.writeFile(handle, "new", {
+				get signal() {
+					return close();
+				},
+			}),
+		"read position": async (handle, close) => {
+			const { bytesRead } = await handle.read({
+				get position() {
+					close();
+					return 0;
+				},
+			});
+			return bytesRead;
+		},
+		"write offset": async (handle, close) => {
+			const { bytesWritten } = await handle.write(Buffer.from("new"), {
+				get offset() {
+					close();
+					return 0;
+				},
+			});
+			return bytesWritten;
+		},
+		"stat bigint": async (handle, close) => {
+			const { size } = await handle.stat({
+				get bigint() {
+					close();
+					return false;
+				},
+			});
+			return size;
+		},
+		createReadStream: (fd, close) =>
+			createReadStream(null, {
+				fd,
+				get start() {
+					close();
+					return 0;
+				},
+			}),
+		createWriteStream: (fd, close) =>
+			createWriteStream(null, {
+				fd,
+				get start() {
+					close();
+					return 0;
+				},
+			}),
+	};
+	for (const [name, start] of Object.entries(operations)) {
+		writeFileSync(target, "content");
+		const handle = await fsp.open(target, "r+");
+		let closing;
+		const outcome = await settle(
+			(async () => start(handle, () => void (closing ??= handle.close())))(),
+		);
+		await closing;
+		print(`${name} may close the handle`, [
+			outcome,
+			handle.fd,
+			readFileSync(target, "utf8"),
+		]);
+	}
+}
+
 await closeWaitsForOperations();
+await argumentsMayCloseTheHandle();
 await closedHandleRejects();
 await readOverloads();
 await readsFillTransferredStores();

@@ -1948,19 +1948,26 @@ static bool util_view_url(UtilCtx *ctx, MalValue url) {
     return ok;
 }
 
+/* Like Node, each header shows under the spelling that first named it. */
 static bool util_view_headers(UtilCtx *ctx, const MalHeadersObject *headers) {
     MalVm *vm = ctx->vm;
     MalValue roots[2] = {mal_value_from_object(mal_intrinsic_new_object(vm)), MAL_VALUE_UNDEFINED};
     MalRootSpan root;
     mal_gc_root(&root, roots, 2);
     for (i32 i = 0; i < headers->count; i++) {
-        MalKey name = mal_key_from_value(mal_value_from_string(headers->entries[i].name));
+        const MalString *lowercase = headers->entries[i].name;
+        i32 first = 0;
+        while (!mal_string_equals(headers->entries[first].name, lowercase)) first++;
+        MalKey name;
+        if (!mal_vm_to_property_query(
+                vm, mal_value_from_string(headers->entries[first].spelling), &name)) break;
         roots[1] = mal_value_from_string(headers->entries[i].value);
         MalValue earlier;
         if (util_own_data(roots[0], name, &earlier)) {
             MalTextBuffer joined = {0};
             mal_text_buffer_append_string(&joined, mal_value_to_string(earlier));
-            mal_text_buffer_append_ascii(&joined, (const byte *) ", ");
+            mal_text_buffer_append_ascii(&joined,
+                mal_string_equals_ascii(lowercase, "cookie") ? "; " : ", ");
             mal_text_buffer_append_string(&joined, mal_value_to_string(roots[1]));
             roots[1] = inspect_finish(vm, &joined);
             if (util_throwing(ctx)) break;

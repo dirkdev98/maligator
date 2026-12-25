@@ -597,8 +597,10 @@ static c16 date_scanner_unit(const DateScanner *scanner) {
     return scanner->index < scanner->length ? scanner->units[scanner->index] : 0;
 }
 
+/** V8's date scanner takes the line separators, unlike other whitespace, for letters. */
 static bool date_is_word_unit(c16 unit) {
-    return unit >= 'A' && !mal_ecma_is_string_whitespace(unit);
+    return unit >= 'A'
+        && (unit == 0x2028 || unit == 0x2029 || !mal_ecma_is_string_whitespace(unit));
 }
 
 static DateToken date_scan_number(DateScanner *scanner) {

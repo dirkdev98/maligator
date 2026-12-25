@@ -109,9 +109,8 @@ static bool url_input_string(MalVm *vm, const MalValue *args, i32 argc, MalStrin
 
 /* Convert (input, base?) in Web IDL order. The bridge completes USVString
  * conversion for UTF-16 inputs. Null means a pending throw or a parse failure, for which
- * `strings` has the converted input and base. */
+ * the rooted `strings` have the converted input and base. */
 static void *url_parse_args(MalVm *vm, const MalValue *args, i32 argc, MalValue strings[2]) {
-    strings[0] = strings[1] = mal_value_new_undefined();
     MalString *input;
     if (!url_input_string(vm, args, argc, &input)) return nullptr;
     strings[0] = mal_value_from_string(input);
@@ -139,14 +138,15 @@ static MalValue url_constructor(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) this_value;
     (void) callee;
-    MalValue strings[2];
+    MalValue strings[] = {mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, strings, countof(strings));
     void *handle = url_parse_args(vm, args, argc, strings);
-    if (handle == nullptr) {
-        if (vm->completion.kind != MAL_COMPLETION_THROW) {
-            mal_node_throw_invalid_url(vm, strings[0], strings[1]);
-        }
-        return mal_value_new_undefined();
+    if (handle == nullptr && vm->completion.kind != MAL_COMPLETION_THROW) {
+        mal_node_throw_invalid_url(vm, strings[0], strings[1]);
     }
+    mal_gc_unroot(&root);
+    if (handle == nullptr) return mal_value_new_undefined();
     MalObject *proto = url_instance_proto(vm, nt, MAL_INTRINSIC_URL_PROTOTYPE);
     return url_create(vm, proto, handle);
 }
@@ -156,8 +156,11 @@ static MalValue url_parse(
     (void) self;
     (void) nt;
     (void) callee;
-    MalValue strings[2];
+    MalValue strings[] = {mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, strings, countof(strings));
     void *handle = url_parse_args(vm, args, argc, strings);
+    mal_gc_unroot(&root);
     if (handle == nullptr) {
         return vm->completion.kind == MAL_COMPLETION_THROW
             ? mal_value_new_undefined()
@@ -179,9 +182,12 @@ static MalValue url_can_parse(
     usize base_len = 0;
     if (has_base) {
         MalString *base;
-        if (!mal_vm_to_string(vm, args[1], &base)) {
-            return mal_value_new_boolean(false);
-        }
+        MalValue input_value = mal_value_from_string(input);
+        MalRootSpan root;
+        mal_gc_root(&root, &input_value, 1);
+        bool converted = mal_vm_to_string(vm, args[1], &base);
+        mal_gc_unroot(&root);
+        if (!converted) return mal_value_new_boolean(false);
         base_units = mal_string_code_units(base);
         base_len = mal_string_length(base);
     }

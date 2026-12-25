@@ -2276,7 +2276,7 @@ static MalValue mal_response_clone(
         MalHeadersObject *original = mal_value_to_headers_object(source->headers);
         headers->guard = original->guard;
         for (i32 i = 0; i < original->count; i++) {
-            if (!mal_headers_append_entry(headers, original->entries[i].name, original->entries[i].value)) {
+            if (!mal_headers_append_entry(headers, original->entries[i])) {
                 mal_vm_throw_allocation_error(vm);
                 goto failed;
             }
@@ -3083,7 +3083,7 @@ static MalValue mal_request_constructor(
     if (!init.has_headers && mal_value_is_headers_object(slots[REQUEST_SOURCE_HEADERS])) {
         MalHeadersObject *original = mal_value_to_headers_object(slots[REQUEST_SOURCE_HEADERS]);
         for (i32 i = 0; i < original->count; i++) {
-            if (!mal_headers_append_entry(headers, original->entries[i].name, original->entries[i].value)) {
+            if (!mal_headers_append_entry(headers, original->entries[i])) {
                 mal_vm_throw_allocation_error(vm);
                 goto request_error;
             }

@@ -128,6 +128,19 @@ async function schedule() {
 	}
 }
 
+async function numericName() {
+	class NumericAgent extends transport.Agent {
+		getName() {
+			return "12";
+		}
+	}
+	const agent = new NumericAgent({ keepAlive: true });
+	const freed = new Promise((resolve) => agent.once("free", resolve));
+	await consume(start(agent));
+	assert.deepEqual(agent.freeSockets[12], [await freed]);
+	agent.destroy();
+}
+
 async function totalLimit() {
 	const agent = new transport.Agent({ keepAlive: true, maxTotalSockets: 1 });
 	const a = start(agent);
@@ -250,6 +263,7 @@ const cases = {
 	activeTimeout,
 	idleTimeout,
 	names,
+	numericName,
 };
 cases[process.env.AGENT_CASE]()
 	.then(() => console.log("PASS"))

@@ -1178,6 +1178,9 @@ static MalValue mal_buffer_is_utf8(
         vm, argc > 0 ? args[0] : mal_value_new_undefined(), new_target, true);
 }
 
+static MalValue mal_buffer_from_object(
+    MalVm *vm, MalObject *prototype, const MalValue *args, i32 argc);
+
 static MalValue mal_buffer_from_impl(
     MalVm *vm, MalObject *prototype, const MalValue *args, i32 argc
 ) {
@@ -1226,7 +1229,79 @@ static MalValue mal_buffer_from_impl(
         return mal_buffer_new_view(vm, prototype, backing, offset, length);
     }
 
-    return mal_node_byte_array_from_array_like(vm, prototype, source, true);
+    // An array or view skips Node's lookup of its valueOf, which returns the object itself.
+    if (!mal_value_is_object(source) || mal_value_is_array_object(source)
+        || mal_value_is_typed_array_object(source) || mal_value_is_data_view_object(source)) {
+        return mal_node_byte_array_from_array_like(vm, prototype, source, true);
+    }
+    return mal_buffer_from_object(vm, prototype, args, argc);
+}
+
+/* Takes Node's sources in its order: what valueOf() returns, an array-like, a Buffer's
+ * toJSON() form and the string that Symbol.toPrimitive returns. */
+static MalValue mal_buffer_from_object(
+    MalVm *vm, MalObject *prototype, const MalValue *args, i32 argc
+) {
+    enum { SOURCE, VALUE, ENCODING, LENGTH, PROTOTYPE };
+    MalValue roots[] = {args[0], mal_value_new_undefined(),
+        argc >= 2 ? args[1] : mal_value_new_undefined(),
+        argc >= 3 ? args[2] : mal_value_new_undefined(), mal_value_from_object(prototype)};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalValue source = roots[SOURCE];
+    MalValue result = mal_value_new_undefined();
+    if (mal_value_is_callable(source)) goto invalid;
+    if (!mal_vm_get_property(vm, source, mal_intrinsic_string_key(vm, "valueOf"), &roots[VALUE])) goto done;
+    if (mal_value_is_truthy(roots[VALUE])) {
+        MalCompletion primitive = mal_vm_call_value(vm, roots[VALUE], source, nullptr, 0);
+        if (primitive.kind == MAL_COMPLETION_THROW) goto done;
+        roots[VALUE] = primitive.value;
+        if (mal_value_is_string(primitive.value) || (mal_value_is_object(primitive.value)
+                && !mal_value_is_callable(primitive.value) && primitive.value != source)) {
+            result = mal_buffer_from_impl(vm, prototype, &roots[VALUE], 3);
+            goto done;
+        }
+    }
+    if (!mal_vm_get_property(vm, source, mal_intrinsic_string_key(vm, "length"), &roots[VALUE])) goto done;
+    if (mal_ops_is_number(roots[VALUE])) {
+        result = mal_node_byte_array_from_array_like(vm, prototype, source, true);
+        goto done;
+    }
+    bool empty = !mal_value_is_undefined(roots[VALUE]);
+    if (!empty) {
+        if (!mal_vm_get_property(vm, source, mal_intrinsic_string_key(vm, "buffer"), &roots[VALUE])) goto done;
+        empty = mal_value_is_array_buffer_object(roots[VALUE]);
+    }
+    if (empty) {
+        result = mal_buffer_new(vm, prototype, 0);
+        goto done;
+    }
+    if (!mal_vm_get_property(vm, source, mal_intrinsic_string_key(vm, "type"), &roots[VALUE])) goto done;
+    if (mal_value_is_string(roots[VALUE])
+        && mal_string_equals_ascii(mal_value_to_string(roots[VALUE]), "Buffer")) {
+        if (!mal_vm_get_property(vm, source, mal_intrinsic_string_key(vm, "data"), &roots[VALUE])) goto done;
+        if (mal_value_is_array_object(roots[VALUE])) {
+            result = mal_node_byte_array_from_array_like(vm, prototype, roots[VALUE], true);
+            goto done;
+        }
+    }
+    if (!mal_vm_get_property(vm, source,
+            mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_TO_PRIMITIVE), &roots[VALUE])) goto done;
+    if (mal_value_is_callable(roots[VALUE])) {
+        MalValue hint = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "string"));
+        MalCompletion primitive = mal_vm_call_value(vm, roots[VALUE], source, &hint, 1);
+        if (primitive.kind == MAL_COMPLETION_THROW) goto done;
+        roots[VALUE] = primitive.value;
+        if (mal_value_is_string(primitive.value)) {
+            result = mal_buffer_from_impl(vm, prototype, &roots[VALUE], 2);
+            goto done;
+        }
+    }
+invalid:
+    mal_byte_array_throw_invalid_source(vm, source);
+done:
+    mal_gc_unroot(&root);
+    return result;
 }
 
 MalValue mal_node_buffer_from_value(MalVm *vm, MalValue value, MalValue encoding) {
@@ -1468,13 +1543,26 @@ static MalValue mal_buffer_compare(
         right, 0, mal_typed_array_object_length(right));
 }
 
+static MalTypedArrayObject *mal_buffer_concat_view(MalVm *vm, MalValue item, u32 index) {
+    if (mal_value_is_typed_array_object(item)
+        && mal_value_to_typed_array_object(item)->kind == MAL_TA_UINT8) {
+        return mal_value_to_typed_array_object(item);
+    }
+    char name[24];
+    snprintf(name, sizeof name, "list[%u]", index);
+    mal_node_throw_invalid_arg_type(vm, name, "an instance of Buffer or Uint8Array", item);
+    return nullptr;
+}
+
 static MalValue mal_buffer_concat(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee
 ) {
     (void) self;
     (void) nt;
     MalValue list = argc >= 1 ? args[0] : mal_value_new_undefined();
-    if (!mal_value_is_object(list)) {
+    bool is_array;
+    if (!mal_vm_is_array(vm, list, &is_array)) return mal_value_new_undefined();
+    if (!is_array) {
         mal_node_throw_invalid_arg_type(vm, "list", "an instance of Array", list);
         return mal_value_new_undefined();
     }
@@ -1538,7 +1626,7 @@ static MalValue mal_buffer_concat(
                     return mal_value_new_undefined();
                 }
             }
-            MalTypedArrayObject *view = mal_buffer_byte_view(vm, item);
+            MalTypedArrayObject *view = mal_buffer_concat_view(vm, item, i);
             if (view == nullptr) return mal_value_new_undefined();
             total += mal_typed_array_object_length(view);
             if (total > INT32_MAX) {
@@ -1563,7 +1651,7 @@ static MalValue mal_buffer_concat(
             MalKey key = mal_key_index(i);
             if (!mal_vm_get_property(vm, list, key, &item)) goto concat_error;
         }
-        MalTypedArrayObject *view = mal_buffer_byte_view(vm, item);
+        MalTypedArrayObject *view = mal_buffer_concat_view(vm, item, i);
         if (view == nullptr) goto concat_error;
         u32 available = mal_typed_array_object_length(view);
         u32 copy = available < total - written ? available : (u32) total - written;

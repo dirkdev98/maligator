@@ -216,6 +216,14 @@ console.log(
 	url.searchParams.entries(),
 );
 console.log(new Headers({ "x-one": "1", "x-two": "2" }), new Headers());
+const repeated = new Headers([
+	["X-One", "1"],
+	["x-one", "2"],
+	["Cookie", "a=1"],
+	["cookie", "b=2"],
+	["12", "numeric"],
+]);
+console.log(repeated, new Headers(repeated));
 
 const map = new Map([
 	["k", 1],

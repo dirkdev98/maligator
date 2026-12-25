@@ -2900,19 +2900,22 @@ static void http_throw_invalid_char(MalVm *vm, MalValue header) {
         "Invalid character in header content [\"%s\"]", mal_value_from_string(name), mal_value_new_undefined());
 }
 
+static bool http_token(MalString *string) {
+    usize length = mal_string_length(string);
+    const c16 *units = mal_string_code_units(string);
+    usize i = 0;
+    while (i < length && http_token_unit(units[i])) i++;
+    return length > 0 && i == length;
+}
+
 static bool http_header_name_view(
     MalVm *vm, MalValue value, MalNodeHttpResponseNameView *out) {
     MAL_PERF_COUNT(http_response_header_name_coercions);
-    if (mal_value_is_string(value)) {
+    if (mal_value_is_string(value) && http_token(mal_value_to_string(value))) {
         MalString *string = mal_value_to_string(value);
-        usize length = mal_string_length(string);
-        const c16 *units = mal_string_code_units(string);
-        usize i = 0;
-        while (i < length && http_token_unit(units[i])) i++;
-        if (length > 0 && i == length) {
-            *out = (MalNodeHttpResponseNameView) {units, length};
-            return true;
-        }
+        *out = (MalNodeHttpResponseNameView) {
+            mal_string_code_units(string), mal_string_length(string)};
+        return true;
     }
     http_throw_invalid_token(vm, value);
     return false;
@@ -5087,7 +5090,8 @@ static MalArrayObject *http_agent_bucket(MalVm *vm, MalValue agent, const char *
     MalValue map = http_agent_data(vm, agent, field);
     if (!mal_value_is_object(map) || !mal_value_is_string(name)) return nullptr;
     MalObject *object = mal_value_to_object(map);
-    MalKey key = mal_key_from_value(name);
+    MalKey key;
+    if (!mal_vm_to_property_query(vm, name, &key)) return nullptr;
     MalPropertyLookup found = mal_object_get_own(object, key);
     if (found.present && mal_value_is_array_object(found.desc.value)) return mal_value_to_array_object(found.desc.value);
     if (!create) return nullptr;
@@ -5117,7 +5121,10 @@ static void http_agent_remove(MalVm *vm, MalValue agent, const char *field, MalV
     }
     if (mal_array_object_length(items) == 0) {
         MalValue map = http_agent_data(vm, agent, field);
-        if (mal_value_is_object(map)) mal_object_delete_own(mal_value_to_object(map), mal_key_from_value(name));
+        MalKey key;
+        if (mal_value_is_object(map) && mal_vm_to_property_query(vm, name, &key)) {
+            mal_object_delete_own(mal_value_to_object(map), key);
+        }
     }
 }
 
@@ -11063,17 +11070,17 @@ static MalValue http_request_common(
     if (!http_client_host_option(vm, roots[0], "hostname", "options.hostname", &roots[3])) {
         goto fail_endpoint;
     }
-    if (!mal_value_is_nil(roots[3])) {
+    if (mal_value_is_truthy(roots[3])) {
         if (!http_client_replace_string(vm, roots[3], &state->host, &host_len)) {
             goto fail_endpoint;
         }
-    } else if (options_only) {
+    } else if (options_only || !mal_value_is_nil(roots[3])) {
+        // An empty hostname also replaces that of the URL.
         if (!http_client_host_option(vm, roots[0], "host", "options.host", &roots[4])) {
             goto fail_endpoint;
         }
-        if (!mal_value_is_nil(roots[4])
-            && !http_client_replace_string(
-                vm, roots[4], &state->host, &host_len)) {
+        if (!mal_value_is_truthy(roots[4])) roots[4] = http_ascii_value(vm, "localhost", 9);
+        if (!http_client_replace_string(vm, roots[4], &state->host, &host_len)) {
             goto fail_endpoint;
         }
     }
@@ -11182,30 +11189,23 @@ static MalValue http_request_common(
     free(protocol);
     protocol = nullptr;
     if (!http_client_option(vm, roots[0], "method", &roots[2])) goto fail_state;
-    if (mal_value_is_nil(roots[2])) {
-        state->method = http_copy_bytes("GET", 3);
-        state->method_len = 3;
-    } else if (!mal_value_is_string(roots[2])) {
+    if (!mal_value_is_nil(roots[2]) && !mal_value_is_string(roots[2])) {
         mal_node_throw_invalid_arg_type(vm, "options.method", "of type string", roots[2]);
         goto fail_state;
-    } else if (!http_client_ascii_string(
-                   vm, roots[2], &state->method, &state->method_len)) {
+    }
+    if (!mal_value_is_truthy(roots[2])) {
+        roots[2] = http_ascii_value(vm, "GET", 3);
+    } else if (!http_token(mal_value_to_string(roots[2]))) {
+        http_throw_header_error(vm, "ERR_INVALID_HTTP_TOKEN",
+            "Method must be a valid HTTP token [\"%s\"]", roots[2], mal_value_new_undefined());
         goto fail_state;
     }
-    if (state->method == nullptr || state->method_len == 0) {
-        if (state->method == nullptr) mal_vm_throw_allocation_error(vm);
-        else mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-                                "HTTP method must not be empty");
+    if (!http_client_ascii_string(vm, roots[2], &state->method, &state->method_len)) {
         goto fail_state;
     }
     for (usize i = 0; i < state->method_len; i++) {
         char ch = state->method[i];
         if (ch >= 'a' && ch <= 'z') state->method[i] = (char) (ch - 0x20);
-        else if (ch <= 0x20 || ch >= 0x7f) {
-            http_throw_header_error(vm, "ERR_INVALID_HTTP_TOKEN",
-                "Method must be a valid HTTP token [\"%s\"]", roots[2], mal_value_new_undefined());
-            goto fail_state;
-        }
     }
     if (!http_client_option(vm, roots[0], "timeout", &roots[6])) goto fail_state;
     if (!mal_value_is_undefined(roots[6])

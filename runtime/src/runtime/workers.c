@@ -3304,7 +3304,9 @@ static MalSerializedValue *worker_serialize_node_error(MalVm *vm, MalValue error
             MalString *text = mal_value_to_string(name);
             if (mal_string_equals_ascii(text, "message") || mal_string_equals_ascii(text, "stack") ||
                 mal_string_equals_ascii(text, "cause")) continue;
-            MalPropertyLookup own = mal_object_get_own(mal_value_to_object(error), mal_key_from_value(name));
+            MalKey key;
+            if (!mal_vm_to_property_query(vm, name, &key)) break;
+            MalPropertyLookup own = mal_object_get_own(mal_value_to_object(error), key);
             if (!own.present || (own.desc.flags & MAL_PROPERTY_ACCESSOR)) continue;
             // Read-only and hidden properties also reach the clone, which copies enumerable ones.
             own.desc.flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE;
@@ -3314,7 +3316,7 @@ static MalSerializedValue *worker_serialize_node_error(MalVm *vm, MalValue error
             vm->completion.kind = MAL_COMPLETION_NORMAL;
             if (cloneable == nullptr) continue;
             mal_serialized_value_release(cloneable);
-            mal_object_define_own(mal_value_to_object(roots[1]), mal_key_from_value(name), &own.desc);
+            mal_object_define_own(mal_value_to_object(roots[1]), key, &own.desc);
         }
         roots[2] = mal_value_from_array_object(mal_array_object_new_from_values(
             &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), roots, 2));
@@ -3543,7 +3545,8 @@ static MalValue worker_error_with_properties(MalVm *vm, MalValue pair) {
         for (u32 i = 0; i < mal_array_object_length(keys); i++) {
             MalValue name;
             mal_array_object_dense_get(keys, i, &name);
-            MalKey key = mal_key_from_value(name);
+            MalKey key;
+            if (!mal_vm_to_property_query(vm, name, &key)) break;
             // An own `name` overrides the read-only one of a locked Error.prototype.
             MalPropertyDesc desc = mal_object_get_own(properties, key).desc;
             mal_object_define_own(mal_value_to_object(roots[1]), key, &desc);

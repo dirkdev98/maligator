@@ -23,7 +23,7 @@ afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 describe.each(["compiled", "interpreted"] as const)(
 	"HTTP client URLs in %s code",
 	(backend) => {
-		it.each(["ipv6", "canonical", "overrides", "invalid", "protocol"])(
+		it.each(["ipv6", "canonical", "overrides", "invalid", "empty", "method", "protocol"])(
 			"handles %s",
 			(selection) => {
 				for (const stress of [{}, STRESS_ENV])

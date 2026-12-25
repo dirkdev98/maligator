@@ -50,6 +50,7 @@ const behaviors = [
 	["activeTimeout", "lets a request finish after its Agent emits a timeout"],
 	["idleTimeout", "closes idle sockets at the Agent deadline"],
 	["names", "keys sockets by local endpoint, family and TLS policy"],
+	["numericName", "lists an idle socket under a name that reads as an index"],
 ] as const;
 it.each(behaviors)("%s %s", async (scenario) => {
 	for (const secure of [false, true]) {

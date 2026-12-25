@@ -66,6 +66,13 @@ h.append("Set-Cookie", "a=1");
 h.append("set-cookie", "b=2");
 check("get combines duplicate values", h.get("X-A") === "1, 2");
 check("get combines Set-Cookie for compatibility", h.get("set-cookie") === "a=1, b=2");
+check(
+	"get joins repeated cookies as one Cookie header",
+	new Headers([
+		["Cookie", "a=1"],
+		["cookie", "b=2"],
+	]).get("cookie") === "a=1; b=2",
+);
 check("getSetCookie preserves separate values", h.getSetCookie().join("|") === "a=1|b=2");
 
 const initializedDuplicates = new Headers([

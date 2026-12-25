@@ -1082,8 +1082,8 @@ static bool node_fs_write_bytes(
         *bytes = *owned;
         return true;
     }
-    mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
-        (const byte *) "write data must be a string, TypedArray, or DataView");
+    mal_node_throw_invalid_arg_type(vm, "data",
+        "of type string or an instance of Buffer, TypedArray, or DataView", data);
     return false;
 }
 
@@ -4290,7 +4290,8 @@ static MalValue node_fs_slot_function(MalVm *vm, const char *name, i32 arity,
 static bool node_fs_write_source(MalVm *vm, NodeFsJob *job, MalValue view, usize offset);
 
 /* Starts writeFile or appendFile. A FileHandle file writes at its descriptor's offset,
- * holding a reference until the write finishes. */
+ * holding a reference until the write finishes. The arguments' getters can close the
+ * handle, so its descriptor is read after them. */
 static bool node_fs_queue_write(
     MalVm *vm, MalValue completion, bool callback, const MalValue *args, i32 argc, u32 flags) {
     NodeFsJob *job = calloc(1, sizeof(*job));
@@ -4301,11 +4302,7 @@ static bool node_fs_queue_write(
     MalValue file = argc > 0 ? args[0] : mal_value_new_undefined();
     bool handle = node_fs_is_file_handle(file);
     job->close_fd = !handle && !mal_ops_is_number(file);
-    if (handle) {
-        // Node validates a closed handle's -1 like any other descriptor.
-        job->fd = node_fs_file_handle(file)->fd;
-        if (job->fd < 0 && !node_fs_fd(vm, mal_value_from_i32(job->fd), &job->fd)) goto failed;
-    } else if (!job->close_fd && !node_fs_fd(vm, file, &job->fd)) goto failed;
+    if (!handle && !job->close_fd && !node_fs_fd(vm, file, &job->fd)) goto failed;
     enum { ENCODING, SIGNAL };
     MalValue options[] = {mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan options_root;
@@ -4329,18 +4326,21 @@ static bool node_fs_queue_write(
         valid = job->path != nullptr;
     }
     if (valid) valid = node_fs_write_bytes(vm, data, options[ENCODING], &bytes, &job->length, &job->bytes);
-    mal_gc_unroot(&options_root);
-    if (!valid || (job->bytes == nullptr && !node_fs_write_source(vm, job, data, 0))) goto failed;
-    if (!handle) {
-        return node_fs_start_abortable_job(vm, job, completion, callback ? NODE_FS_JOB_CALLBACK : 0,
-            mal_value_new_undefined(), mal_value_new_undefined(), options[SIGNAL]);
+    valid = valid && (job->bytes != nullptr || node_fs_write_source(vm, job, data, 0));
+    // Node validates a closed handle's -1 like any other descriptor.
+    if (valid && handle) valid = node_fs_fd(vm, mal_value_from_i32(node_fs_file_handle(file)->fd), &job->fd);
+    if (!valid) {
+        mal_gc_unroot(&options_root);
+        goto failed;
     }
     // Node ignores flush for a FileHandle, which it never closes here.
-    job->flush = false;
-    if (!node_fs_start_abortable_job(vm, job, completion, NODE_FS_JOB_HANDLE,
-            mal_value_new_undefined(), file, options[SIGNAL])) return false;
-    node_fs_file_handle(file)->refs++;
-    return true;
+    if (handle) job->flush = false;
+    bool started = node_fs_start_abortable_job(vm, job, completion,
+        handle ? NODE_FS_JOB_HANDLE : callback ? NODE_FS_JOB_CALLBACK : 0,
+        mal_value_new_undefined(), handle ? file : mal_value_new_undefined(), options[SIGNAL]);
+    mal_gc_unroot(&options_root);
+    if (started && handle) node_fs_file_handle(file)->refs++;
+    return started;
 failed:
     node_fs_job_free(job);
     return false;
@@ -5895,7 +5895,8 @@ static void node_fs_file_handle_close_fd(
 
 static void node_fs_file_handle_unref(MalVm *vm, MalValue value) {
     MalNodeFsFileHandleObject *handle = node_fs_file_handle(value);
-    if (--handle->refs > 0) return;
+    // A web stream can take its reference on a handle that its options closed.
+    if (--handle->refs > 0 || handle->fd < 0) return;
     // The handle's own reference goes first, in close(), which left its promise here.
     MalValue promise = handle->close_promise;
     node_fs_file_handle_set_close_promise(handle, mal_value_new_undefined());
@@ -6094,7 +6095,9 @@ static bool node_fs_file_handle_start(
         i32 count = 1 + (argc < 4 ? argc : 4);
         valid = node_fs_job_arguments(vm, job, callee, forwarded, count, values, true);
     }
-    if (!valid) {
+    // An option getter can close the handle that promises.readFile got, which Node then
+    // validates as a descriptor. A FileHandle method's own reference keeps it open.
+    if (!valid || !node_fs_fd(vm, mal_value_from_i32(handle->fd), &job->fd)) {
         node_fs_job_free(job);
         return false;
     }
@@ -6140,7 +6143,14 @@ static MalValue node_fs_file_handle_method(
     } else if (node_fs_file_handle(receiver)->fd < 0) {
         node_fs_file_handle_throw_closed(vm, node_fs_job_kind(callee));
     } else {
+        // Like Node's fsCall, a reference taken before the arguments are read keeps the
+        // descriptor open when one of their getters closes the handle.
+        node_fs_file_handle(receiver)->refs++;
         started = node_fs_file_handle_start(vm, values, callee, args, argc);
+        MalValue promise = node_fs_file_handle_promise(vm, values, started);
+        node_fs_file_handle_unref(vm, receiver);
+        mal_gc_unroot(&root);
+        return promise;
     }
     MalValue promise = node_fs_file_handle_promise(vm, values, started);
     mal_gc_unroot(&root);
@@ -6329,6 +6339,10 @@ static void node_fs_web_stream_settle(
 static bool node_fs_web_stream_read(MalVm *vm, MalValue state) {
     MalNodeFsFileHandleObject *handle =
         node_fs_file_handle(node_fs_web_stream_slot(state, NODE_FS_WEB_STREAM_HANDLE));
+    if (handle->fd < 0) {
+        node_fs_file_handle_throw_closed(vm, NODE_FS_JOB_READ);
+        return false;
+    }
     NodeFsWebStreamRead *read = calloc(1, sizeof(*read));
     if (read == nullptr) {
         mal_vm_throw_allocation_error(vm);
@@ -6837,6 +6851,9 @@ static MalValue node_fs_stream_on_handle_close(
 /* Node's importFd for a FileHandle: the stream holds a handle reference until it closes,
  * and the handle's 'close' destroys the stream. */
 static bool node_fs_stream_adopt_handle(MalVm *vm, MalValue state, MalValue stream, MalValue handle) {
+    // An option getter can have closed the handle after its descriptor was read.
+    int fd;
+    if (!node_fs_fd(vm, mal_value_from_i32(node_fs_file_handle(handle)->fd), &fd)) return false;
     node_fs_stream_set(vm, state, "handle", handle);
     node_fs_file_handle(handle)->refs++;
     MalValue roots[] = {stream, node_fs_string_from_cstr(vm, "close"), mal_value_new_undefined()};
@@ -8005,6 +8022,12 @@ static void node_fs_watch_close_handle(NodeFsWatcher *state) {
     mal_fs_watch_stop(state->watch);
 }
 
+/* Stops the watcher of a `watch` that throws, which nobody else can close. */
+static void node_fs_watch_abandon(MalValue receiver) {
+    NodeFsWatcher *state = node_fs_watcher_find(receiver);
+    if (state != nullptr && !state->closed) node_fs_watch_close_handle(state);
+}
+
 static MalValue node_fs_watch_tick(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver; (void) args; (void) argc; (void) new_target;
@@ -8103,14 +8126,13 @@ static bool node_fs_watch_options(MalVm *vm, MalValue options, bool *persistent,
             return false;
         }
         *recursive = mal_value_is_truthy(value);
-        if (!mal_vm_get_property(vm, options, mal_intrinsic_string_key(vm, (const byte *) "encoding"), &encoding)
-            || !mal_vm_get_property(vm, options, mal_intrinsic_string_key(vm, (const byte *) "signal"), signal)) {
-            return false;
-        }
-        if (!mal_value_is_undefined(*signal) && !mal_value_is_object(*signal)) {
-            mal_node_throw_invalid_arg_type(vm, "options.signal", "an instance of AbortSignal", *signal);
-            return false;
-        }
+        MalRootSpan root;
+        mal_gc_root(&root, &encoding, 1);
+        bool valid = mal_vm_get_property(
+                vm, options, mal_intrinsic_string_key(vm, (const byte *) "encoding"), &encoding)
+            && node_fs_signal_option(vm, options, signal);
+        mal_gc_unroot(&root);
+        if (!valid) return false;
     } else if (!mal_value_is_undefined(options) && !mal_value_is_null(options)) {
         mal_node_throw_invalid_arg_type(vm, "options", "of type string or an instance of Object", options);
         return false;
@@ -8224,6 +8246,7 @@ static MalValue node_fs_watch(
     }
     result = roots[3];
 done:
+    if (vm->completion.kind == MAL_COMPLETION_THROW) node_fs_watch_abandon(roots[3]);
     mal_gc_unroot(&root);
     return result;
 }
@@ -8385,6 +8408,7 @@ static MalValue node_fs_watch_promise(
     }
     result = roots[2];
 done:
+    if (vm->completion.kind == MAL_COMPLETION_THROW) node_fs_watch_abandon(roots[2]);
     mal_gc_unroot(&root);
     return result;
 }

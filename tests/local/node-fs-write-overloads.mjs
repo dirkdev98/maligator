@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { open } from "node:fs/promises";
+import { appendFile, open, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -116,6 +116,23 @@ try {
 			fs.closeSync(fd);
 		}
 	}
+	const writers = {
+		writeFileSync: (data) => fs.writeFileSync(file, data),
+		appendFileSync: (data) => fs.appendFileSync(file, data),
+		writeFile: (data) => fs.writeFile(file, data, () => {}),
+		appendFile: (data) => fs.appendFile(file, data, () => {}),
+		"promises.writeFile": (data) => writeFile(file, data),
+		"promises.appendFile": (data) => appendFile(file, data),
+	};
+	for (const [name, write] of Object.entries(writers))
+		for (const data of [5, true, null, undefined, {}, Symbol("data")])
+			try {
+				await write(data);
+				console.log(name, "accepted", String(data));
+			} catch (error) {
+				console.log(name);
+				report(error);
+			}
 	const ranges = [
 		[-1],
 		[7],

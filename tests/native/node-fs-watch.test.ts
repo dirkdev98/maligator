@@ -51,6 +51,26 @@ describe.each([
 	});
 });
 
+// Node leaves the watcher of `fs.watch` running, which keeps its process alive.
+it("leaves no watcher behind when a watch rejects its signal", () => {
+	const binary = buildNativeBinary({
+		fixture: "tests/local/node-fs-watch-invalid-signal.mjs",
+		name: "node-fs-watch-invalid-signal",
+		mainFile: HOST_MAIN,
+		outDir,
+	});
+	const rejections = (name: string) => [
+		...["object", "string", "number"].map(
+			(kind) => `${name} ${kind} TypeError ERR_INVALID_ARG_TYPE`,
+		),
+		`${name} listenerless TypeError undefined`,
+	];
+	expect(runToStdout(binary, { timeoutMs: 30_000 }).trim().split("\n")).toEqual([
+		...rejections("watch"),
+		...rejections("promises.watch"),
+	]);
+});
+
 it.runIf(process.platform === "darwin")(
 	"reports descriptor exhaustion while starting a directory watch",
 	() => {

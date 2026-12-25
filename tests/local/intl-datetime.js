@@ -485,14 +485,20 @@ if (scenario === "styles") {
 		rows.push(new Intl.DateTimeFormat("en", { timeZone }).resolvedOptions().timeZone);
 } else if (scenario === "temporal_hour_width") {
 	const zoned = Temporal.ZonedDateTime.from("2024-03-05T02:30:00[UTC]");
-	for (const locale of ["nl", "de", "pl", "en-GB", "it", "en-US", "es"])
-		for (const options of [undefined, { hour: "numeric", minute: "numeric" }])
+	for (const locale of ["nl", "de", "pl", "en-GB", "it", "en-US", "es", "ja"])
+		for (const options of [
+			undefined,
+			{ hour: "numeric", minute: "numeric" },
+			{ hour: "2-digit" },
+			{ hour: "2-digit", minute: "2-digit" },
+		])
 			rows.push([
 				locale,
 				zoned.toLocaleString(locale, options),
 				zoned.toPlainTime().toLocaleString(locale, options),
 			]);
 	rows.push(zoned.toInstant().toLocaleString("nl", { timeZoneName: "short" }));
+	rows.push(zoned.toLocaleString("en-US", { hour: "2-digit", timeZoneName: "short" }));
 } else if (scenario === "temporal_range") {
 	const formatter = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC" });
 	const ends = {

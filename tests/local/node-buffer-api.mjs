@@ -398,6 +398,42 @@ show("File text", () => [
 show("File missing args", () => new File(["a"]));
 show("named exports", () => [typeof bufferAtob, INSPECT_MAX_BYTES]);
 
+const convertible = {
+	"JSON form": { type: "Buffer", data: [1, 2, 300] },
+	"JSON form without an array": { type: "Buffer", data: "ab" },
+	"another type": { type: "Bytes", data: [1] },
+	"array-like": { length: 2, 0: 7, 1: 8 },
+	"array-like with a text length": { length: "2", 0: 7, 1: 8 },
+	valueOf: { valueOf: () => "text" },
+	"valueOf before length": { length: 1, 0: 9, valueOf: () => [5] },
+	"valueOf itself": {
+		valueOf() {
+			return this;
+		},
+	},
+	"Symbol.toPrimitive": { [Symbol.toPrimitive]: (hint) => hint },
+	"numeric Symbol.toPrimitive": { [Symbol.toPrimitive]: () => 5 },
+	"String object": new String("boxed"),
+	"Number object": new Number(5),
+	"empty object": {},
+	function: () => {},
+};
+for (const [label, value] of Object.entries(convertible))
+	show(`from ${label}`, () => Buffer.from(value));
+show("from a Date", () => {
+	const date = new Date(0);
+	return Buffer.from(date).toString() === String(date);
+});
+for (const [label, list] of Object.entries({
+	object: {},
+	"array-like": { length: 1, 0: data },
+	string: "ab",
+	"array with a number": [data, 5],
+	"array with another view": [new Uint16Array(1)],
+	"proxy of an array": new Proxy([data, new Uint8Array([3])], {}),
+}))
+	show(`concat ${label}`, () => Buffer.concat(list));
+
 show("Buffer method lookup observes prototype replacement and instance shadowing", () => {
 	const bytes = Buffer.from([17]);
 	const original = Buffer.prototype.readUInt8;

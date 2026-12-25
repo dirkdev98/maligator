@@ -218,7 +218,21 @@ static bool mal_headers_name_equals_bytes_ci(
     return equal;
 }
 
-bool mal_headers_append_entry(MalHeadersObject *h, MalString *name, MalString *value) {
+static void mal_headers_store_entry(MalHeadersObject *h, i32 index, MalHeaderEntry entry) {
+    h->entries[index] = entry;
+    mal_gc_card(&h->object.header, mal_value_from_string(entry.name));
+    mal_gc_card(&h->object.header, mal_value_from_string(entry.spelling));
+    mal_gc_card(&h->object.header, mal_value_from_string(entry.value));
+}
+
+/* The barriers of an entry that leaves the list. */
+static void mal_headers_drop_entry(const MalHeaderEntry *entry) {
+    mal_gc_write_barrier(mal_value_from_string(entry->name));
+    mal_gc_write_barrier(mal_value_from_string(entry->spelling));
+    mal_gc_write_barrier(mal_value_from_string(entry->value));
+}
+
+bool mal_headers_append_entry(MalHeadersObject *h, MalHeaderEntry entry) {
     if (h->count == h->cap) {
         // Grow into a temporary: committing cap before the realloc would leave the
         // list claiming capacity it does not have when the allocation fails.
@@ -229,11 +243,7 @@ bool mal_headers_append_entry(MalHeadersObject *h, MalString *name, MalString *v
         h->entries = entries;
         h->cap = cap;
     }
-    h->entries[h->count].name = name;
-    h->entries[h->count].value = value;
-    h->count++;
-    mal_gc_card(&h->object.header, mal_value_from_string(name));
-    mal_gc_card(&h->object.header, mal_value_from_string(value));
+    mal_headers_store_entry(h, h->count++, entry);
     return true;
 }
 
@@ -268,7 +278,10 @@ void mal_headers_append_bytes(
     }
     MalString *v = mal_string_new_ascii(&vm->heap, (const byte *) value + value_start,
         value_end - value_start);
-    if (!mal_headers_append_entry(h, mal_value_to_string(roots[1]), v)) {
+    // Node lowercases the names that arrive from a peer.
+    MalString *lowercase = mal_value_to_string(roots[1]);
+    if (!mal_headers_append_entry(
+            h, (MalHeaderEntry) {.name = lowercase, .spelling = lowercase, .value = v})) {
         mal_vm_throw_allocation_error(vm);
     }
     mal_gc_unroot(&rs);
@@ -280,8 +293,7 @@ static void mal_headers_remove(MalHeadersObject *h, const MalString *name) {
         if (!mal_string_equals(h->entries[i].name, name)) {
             h->entries[w++] = h->entries[i];
         } else {
-            mal_gc_write_barrier(mal_value_from_string(h->entries[i].name));
-            mal_gc_write_barrier(mal_value_from_string(h->entries[i].value));
+            mal_headers_drop_entry(&h->entries[i]);
         }
     }
     h->count = w;
@@ -322,6 +334,12 @@ static bool mal_headers_append_values(
     MalRootSpan rs;
     mal_gc_root(&rs, roots, 4);
 
+    MalString *spelling;
+    if (!mal_vm_to_string(vm, roots[1], &spelling)) {
+        mal_gc_unroot(&rs);
+        return false;
+    }
+    roots[1] = mal_value_from_string(spelling);
     MalString *name;
     if (!mal_headers_normalized_name(vm, roots[1], &roots[3], &name)) {
         mal_gc_unroot(&rs);
@@ -341,7 +359,8 @@ static bool mal_headers_append_values(
         return false;
     }
     bool mutable = mal_headers_can_mutate(vm, h);
-    if (mutable && !mal_headers_append_entry(h, name, value)) {
+    if (mutable && !mal_headers_append_entry(
+            h, (MalHeaderEntry) {.name = name, .spelling = spelling, .value = value})) {
         mal_vm_throw_allocation_error(vm);
         mutable = false;
     }
@@ -355,6 +374,7 @@ static void mal_headers_trace(MalHeapHeader *cell) {
     MalHeadersObject *h = (MalHeadersObject *) cell;
     for (i32 i = 0; i < h->count; i++) {
         mal_gc_mark_value(mal_value_from_string(h->entries[i].name));
+        mal_gc_mark_value(mal_value_from_string(h->entries[i].spelling));
         mal_gc_mark_value(mal_value_from_string(h->entries[i].value));
     }
 }
@@ -396,6 +416,9 @@ static bool mal_headers_to_byte_string(MalVm *vm, MalValue input, MalValue *out)
     *out = mal_value_from_string(string);
     return true;
 }
+
+static MalValue mal_headers_method_entries(
+    MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee);
 
 /* Web IDL sequence conversion does not IteratorClose when IteratorStepValue or
  * element conversion is abrupt. Keep each converted inner sequence staged so
@@ -625,6 +648,20 @@ static bool mal_headers_convert_record(
     return ok;
 }
 
+/* Stages the list of a Headers itself, as Node does while its iterator is the built-in
+ * one: what the iterator yields has lost the spelling and the order of the names. */
+static void mal_headers_convert_headers(
+    MalVm *vm, const MalHeadersObject *headers, MalValue *sequence_out) {
+    MalArrayObject *sequence = mal_intrinsic_new_array(vm, 0);
+    *sequence_out = mal_value_from_array_object(sequence);
+    for (i32 i = 0; i < headers->count; i++) {
+        mal_array_object_store(sequence, mal_key_index(i),
+            mal_value_from_array_object(mal_intrinsic_new_dense_pair(vm,
+                mal_value_from_string(headers->entries[i].spelling),
+                mal_value_from_string(headers->entries[i].value))));
+    }
+}
+
 bool mal_headers_init_convert(MalVm *vm, MalValue input, MalHeadersInit *init) {
     if (mal_value_is_undefined(input)) return true;
     if (!mal_value_is_object(input)) {
@@ -648,6 +685,12 @@ bool mal_headers_init_convert(MalVm *vm, MalValue input, MalHeadersInit *init) {
             mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
                 "Headers init iterator is not callable");
             return false;
+        }
+        if (mal_value_is_headers_object(input) && mal_value_is_native_function_object(method)
+            && mal_native_function_object_callback(mal_value_to_native_function_object(method))
+                == mal_headers_method_entries) {
+            mal_headers_convert_headers(vm, mal_value_to_headers_object(input), &init->sequence);
+            return true;
         }
         return mal_headers_convert_sequence(vm, input, method, &init->sequence);
     }
@@ -752,26 +795,22 @@ static MalValue mal_headers_method_set(
             mal_gc_native_rooted_end(vm);
             return mal_value_new_undefined();
         }
-        MalString *name = tmp->entries[0].name;
-        MalString *value = tmp->entries[0].value;
+        MalHeaderEntry entry = tmp->entries[0];
         i32 first = -1;
         i32 w = 0;
         for (i32 i = 0; i < h->count; i++) {
-            if (!mal_string_equals(h->entries[i].name, name)) {
+            if (!mal_string_equals(h->entries[i].name, entry.name)) {
                 h->entries[w++] = h->entries[i];
                 continue;
             }
-            mal_gc_write_barrier(mal_value_from_string(h->entries[i].name));
-            mal_gc_write_barrier(mal_value_from_string(h->entries[i].value));
+            mal_headers_drop_entry(&h->entries[i]);
             if (first < 0) {
                 first = w;
-                h->entries[w++] = (MalHeaderEntry) {.name = name, .value = value};
-                mal_gc_card(&h->object.header, mal_value_from_string(name));
-                mal_gc_card(&h->object.header, mal_value_from_string(value));
+                mal_headers_store_entry(h, w++, entry);
             }
         }
         h->count = w;
-        if (first < 0 && !mal_headers_append_entry(h, name, value)) {
+        if (first < 0 && !mal_headers_append_entry(h, entry)) {
             mal_vm_throw_allocation_error(vm);
         }
     }
@@ -831,6 +870,11 @@ static MalValue mal_headers_method_delete(
     return mal_value_new_undefined();
 }
 
+/* Fetch combines values with a comma, and Node a Cookie's with a semicolon. */
+static c16 mal_headers_separator(const MalString *name) {
+    return mal_string_equals_ascii(name, "cookie") ? ';' : ',';
+}
+
 MalValue mal_headers_join(MalVm *vm, MalHeadersObject *h, const MalString *name) {
     MalString *first = nullptr;
     usize total = 0;
@@ -857,7 +901,7 @@ MalValue mal_headers_join(MalVm *vm, MalHeadersObject *h, const MalString *name)
             continue;
         }
         if (seen++ > 0) {
-            buf[offset++] = ',';
+            buf[offset++] = mal_headers_separator(name);
             buf[offset++] = ' ';
         }
         MalString *value = h->entries[i].value;
@@ -972,7 +1016,7 @@ static MalValue mal_headers_join_sorted_range(
     usize offset = 0;
     for (i32 i = start; i < end; i++) {
         if (i > start) {
-            buf[offset++] = ',';
+            buf[offset++] = mal_headers_separator(h->entries[indices[start]].name);
             buf[offset++] = ' ';
         }
         MalString *value = h->entries[indices[i]].value;

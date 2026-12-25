@@ -42,6 +42,9 @@ const cases = {
 	"a rejection without an error fails the worker with one that quotes the reason"() {
 		rejectAndWait(undefined, "unreachable");
 	},
+	"an error that fails the worker keeps a property with an index for a name"() {
+		throw Object.assign(new Error("indexed"), { 12: "twelve", named: "kept" });
+	},
 	"a timer's throw reaches the worker's own listener"() {
 		onException();
 		throwAndWait("timer", "continued");
@@ -107,7 +110,10 @@ const run = (name) =>
 			workerData: name,
 		})
 			.on("message", (event) => events.push(event))
-			.on("error", (error) => (failure = [`error ${error.name} ${error.message}`]))
+			.on("error", (error) => {
+				const own = Object.values(error).sort();
+				failure = [["error", error.name, error.message, ...own].join(" ")];
+			})
 			.on("exit", (code) => resolve([...events, ...failure, `exit ${code}`]));
 	});
 
