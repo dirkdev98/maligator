@@ -4,6 +4,8 @@ import * as path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type * as abiModule from "../../src/compiler/abi.ts";
 import type * as operationsModule from "../../src/compiler/runtime-operations.ts";
+import { RUNTIME } from "../../src/compiler/runtime-operations.ts";
+import { runtimeEnumerator } from "../../src/runtime-pack/compiler-abi.ts";
 import { buildsNative } from "./support.ts";
 
 // Preparation compiles the runtime when the artifact cache lacks it.
@@ -81,7 +83,7 @@ describe.skipIf(!buildsNative)("preparing a pack for a compiler", () => {
 		[
 			"lacks a runtime operation of the header",
 			{ operations: ({ RUNTIME }) => ({ RUNTIME: RUNTIME.slice(0, -1) }) },
-			"MAL_POC_RUNTIME_COUNTED_CALL",
+			runtimeEnumerator(RUNTIME.at(-1)!.name),
 		],
 	])(
 		"fails and publishes nothing when the compiler %s",

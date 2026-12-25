@@ -22,6 +22,7 @@ const N_STAB = 0xe0;
 const N_TYPE = 0x0e;
 const N_SECT = 0x0e;
 const N_EXT = 0x01;
+const S_ATTR_PURE_INSTRUCTIONS = 0x80000000;
 
 export interface ImageSegment {
 	readonly name: string;
@@ -39,6 +40,8 @@ export interface ImageSection {
 	readonly fileOffset: number;
 	/** Index of the segment command that holds it, as chained fixups number segments. */
 	readonly segmentIndex: number;
+	/** Whether it holds only machine code. */
+	readonly isCode: boolean;
 }
 
 interface FileRange {
@@ -139,6 +142,7 @@ export function readMetadata(source: Source, fileSize: number): ImageMetadata | 
 					size: Number(bytes.readBigUInt64LE(entry + 40)),
 					fileOffset: bytes.readUInt32LE(entry + 48),
 					segmentIndex,
+					isCode: (bytes.readUInt32LE(entry + 64) & S_ATTR_PURE_INSTRUCTIONS) !== 0,
 				});
 			}
 		} else if (command === LC_SYMTAB) {
@@ -218,7 +222,10 @@ export interface DefinedSymbol {
 interface ImageSymbols {
 	/** Defined external symbols by name. */
 	readonly defined: Map<string, DefinedSymbol>;
-	/** Sorted, unique start addresses of every symbol defined in `__TEXT,__text`. */
+	/**
+	 * Sorted, unique start addresses of every symbol defined in a section of code. The
+	 * runtime keeps functions it recognizes by their address in sections of their own.
+	 */
 	readonly textStarts: Float64Array;
 }
 
@@ -226,11 +233,6 @@ export function readSymbols(source: Source, metadata: ImageMetadata): ImageSymbo
 	const { symtab } = metadata;
 	const table = source(symtab.symbols, 16 * symtab.count);
 	const strings = source(symtab.strings, symtab.stringSize);
-	const text =
-		1 +
-		metadata.sections.findIndex(
-			(section) => section.segment === "__TEXT" && section.name === "__text",
-		);
 	const defined = new Map<string, DefinedSymbol>();
 	const starts: Array<number> = [];
 	for (let index = 0; index < symtab.count; index++) {
@@ -238,7 +240,7 @@ export function readSymbols(source: Source, metadata: ImageMetadata): ImageSymbo
 		const type = table[entry + 4]!;
 		if ((type & N_STAB) !== 0 || (type & N_TYPE) !== N_SECT) continue;
 		const address = Number(table.readBigUInt64LE(entry + 8));
-		if (table[entry + 5] === text) starts.push(address);
+		if (metadata.sections[table[entry + 5]! - 1]?.isCode) starts.push(address);
 		if ((type & N_EXT) === 0) continue;
 		const name = table.readUInt32LE(entry);
 		defined.set(strings.toString("latin1", name, strings.indexOf(0, name)), {

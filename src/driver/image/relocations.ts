@@ -51,7 +51,7 @@ export interface ProgramText {
 	readonly digest: string;
 	/** Defined text symbols between the reserve and the end marker that are families. */
 	readonly families: ReadonlyArray<{ readonly name: string; readonly address: number }>;
-	/** Sorted, unique start addresses of every symbol in `__TEXT,__text`. */
+	/** Sorted, unique start addresses of every symbol in a section of code. */
 	readonly textStarts: Float64Array;
 	/** The first byte that may hold a family and the address of the end marker. */
 	readonly start: number;

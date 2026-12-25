@@ -1650,6 +1650,7 @@ export class Box { constructor(of) { this.of = of } get(key) { return this.of[ke
 	const picking = (last: string, noise = 1) => `export function pick(record, name) {
 	if (name === "from") return record.from
 	if (name === "to") return record.to
+	if (name === "by") return record.by
 	return ${last}
 }
 export function first(record) { return pick(record, "from") }
@@ -2059,6 +2060,8 @@ console.log(use(7), other(7), noise())
 						"span.js": spanning("return i ? shared : { start: i | 0, end: by * 3 }", 2),
 					},
 					emitted: [
+						// It read a constant of the object, which others can change now.
+						"span.js#noise",
 						"span.js#other",
 						"span.js#span",
 						"span.js#span:numbers",
@@ -2074,6 +2077,7 @@ console.log(use(7), other(7), noise())
 						),
 					},
 					emitted: [
+						"span.js#noise",
 						"span.js#other",
 						"span.js#span",
 						"span.js#span/<get end>",

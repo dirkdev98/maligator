@@ -955,6 +955,25 @@ function testTypeof(graph: Graph, index: number, find: (value: number) => number
 	graph.c[index] = op === Op.Ne || op === Op.StrictNe ? 1 : 0;
 }
 
+type MathName = Extract<(typeof BUILTINS)[number], { owner: "Math" }>["name"];
+
+/**
+ * By name instead of `Math[name]`: a program that calls whatever `Math` holds can reach
+ * every built-in where primordials are mutable, which would link Intl to run-time code.
+ */
+const FOLDED_MATH: Readonly<Record<MathName, (...numbers: Array<number>) => number>> = {
+	abs: Math.abs,
+	ceil: Math.ceil,
+	floor: Math.floor,
+	imul: Math.imul,
+	max: Math.max,
+	min: Math.min,
+	round: Math.round,
+	sign: Math.sign,
+	sqrt: Math.sqrt,
+	trunc: Math.trunc,
+};
+
 /** What a `BuiltinCall` gives for compile-time values. */
 function foldBuiltin(
 	builtin: (typeof BUILTINS)[number],
@@ -962,11 +981,7 @@ function foldBuiltin(
 ): ConstantValue {
 	// `Array.isArray`, as no constant is an Array.
 	if (builtin.owner !== "Math") return false;
-	const { name } = builtin;
-	const numbers = values.map(Number);
-	return name === "max" || name === "min"
-		? Math[name](...numbers)
-		: Math[name](numbers[0]!, numbers[1]!);
+	return FOLDED_MATH[builtin.name](...values.map((value) => Number(value)));
 }
 
 /** What `TypeofIs` gives for a compile-time value. */

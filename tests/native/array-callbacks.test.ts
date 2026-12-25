@@ -101,10 +101,10 @@ describe.each(["mutable", "locked"] as const)(
 		);
 
 		test.runIf(primordials === "mutable")(
-			"a builtin that was replaced calls nothing through a prepared entry",
+			"a builtin that was replaced calls nothing itself",
 			() => {
 				expect(printed).toBe(nodeReferenceOutput([SELECTION]));
-				expect(entries.get("replaced_callback")).toBe("ordinary");
+				expect(entries.has("replaced_callback")).toBe(false);
 			},
 		);
 
