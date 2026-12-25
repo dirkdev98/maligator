@@ -3938,11 +3938,15 @@ function commonJSDeclarations(
 	const requires = new Map<string, RequiredFile>();
 	const resolves = new Map<string, ESTree.StringLiteral>();
 	const ancestors: Array<ESTree.Node> = [];
+	// How the module's own loader can get into a parameter: as an argument, as in a UMD
+	// module, or stored, as in a bundle that asks it for what the bundle lacks.
+	let passed = false;
+	let stored = false;
 	/**
-	 * What code inside the module binds the name to. At its top level that is the wrapper's
-	 * `require`, and a parameter can receive it, as in the factory of a UMD module.
+	 * What code inside the module binds `require` or `module` to. At its top level that is
+	 * the wrapper's, and a parameter can receive it, as in the factory of a UMD module.
 	 */
-	const requireAt = (node: ESTree.Identifier): "module" | "parameter" | "other" => {
+	const loaderAt = (node: ESTree.Identifier): "module" | "parameter" | "other" => {
 		const parents = new Map<ESTree.Node, ESTree.Node>();
 		let child: ESTree.Node = node;
 		for (const parent of ancestors.toReversed()) {
@@ -3957,13 +3961,29 @@ function commonJSDeclarations(
 			? "parameter"
 			: "other";
 	};
+	const isOwnLoader = (value: ESTree.Node): boolean =>
+		value.type === "ObjectExpression"
+			? value.properties.some(
+					(property) => property.type === "Property" && isOwnLoader(property.value),
+				)
+			: value.type === "Identifier" &&
+				(value.name === "require" || value.name === "module") &&
+				loaderAt(value) === "module";
 	const visit = (node: ESTree.Node) => {
-		if (node.type === "CallExpression") {
+		const parent = ancestors.at(-1);
+		if (node.type === "Identifier" && node.name === "require" && parent !== undefined) {
+			const read =
+				(parent.type === "CallExpression" && parent.callee === node) ||
+				parent.type === "MemberExpression" ||
+				testsOnly(parent, node);
+			stored ||= !read && loaderAt(node) === "module";
+		} else if (node.type === "CallExpression") {
 			const { callee } = node;
 			const name = node.arguments[0];
+			passed ||= node.arguments.some(isOwnLoader);
 			if (name?.type === "Literal" && typeof name.value === "string") {
 				if (callee.type === "Identifier" && callee.name === "require") {
-					const from = requireAt(callee);
+					const from = loaderAt(callee);
 					if (from === "module") requires.set(name.value, { source: name });
 					else if (from === "parameter" && !requires.has(name.value))
 						requires.set(name.value, { source: name, guessed: true });
@@ -3975,7 +3995,7 @@ function commonJSDeclarations(
 						? callee.property.type === "Literal" && callee.property.value === "resolve"
 						: callee.property.type === "Identifier" &&
 							callee.property.name === "resolve") &&
-					requireAt(callee.object) !== "other"
+					loaderAt(callee.object) !== "other"
 				) {
 					resolves.set(name.value, name);
 				}
@@ -3983,6 +4003,10 @@ function commonJSDeclarations(
 		}
 	};
 	walkSyntax(program, visit, false, ancestors);
+	// The modules in a bundle name each other by paths that can also be files beside it.
+	for (const [name, { guessed }] of requires)
+		if (guessed && !passed && !(stored && !/^(\.{0,2}\/|\.{1,2}$)/.test(name)))
+			requires.delete(name);
 	const identifier = (name: string): ESTree.Identifier => ({
 		type: "Identifier",
 		name,

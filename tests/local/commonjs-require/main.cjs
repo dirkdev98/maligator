@@ -33,3 +33,4 @@ require = original;
 	exports.passed = require("./passed.cjs");
 });
 console.log("passed to a factory", exports.passed);
+console.log("bundled", require("./bundle.cjs"));
