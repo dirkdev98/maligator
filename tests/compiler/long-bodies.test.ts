@@ -9,7 +9,7 @@ import { planFamily } from "../../src/compiler/plan.ts";
 import { analyzeModule } from "../../src/compiler/source.ts";
 import { verifySsa } from "../../src/compiler/verify-ssa.ts";
 import { prepareRunner, runnerForImage } from "../../src/runtime-pack/runner.ts";
-import { buildsNative, preparedPack } from "../poc/support.ts";
+import { buildsNative, hostTarget, preparedPack } from "../poc/support.ts";
 import { repositoryRoot, sha256 } from "./program.ts";
 
 const cli = path.join(repositoryRoot, "src/driver/cli.ts");
@@ -270,6 +270,59 @@ describe.skipIf(!buildsNative)("bodies of thousands of statements", () => {
 			const portable = build(space, image, ["--product", "portable"]);
 			expect(portable.status, portable.stderr).toBe(0);
 			expect(run(runnerForImage(runners, readFileSync(image)), [image])).toEqual(node);
+		},
+		120_000,
+	);
+});
+
+function wideClosure(count: number): string {
+	const names = Array.from({ length: count }, (_, index) => `v${index}`);
+	return `function capture(${names.join(", ")}) {
+  return () => [${names.join(", ")}]
+}
+const seed = Number(process.argv[2])
+const inputs = Array.from({ length: ${count} }, (_, index) => seed + index)
+const read = capture(...inputs)
+const values = read()
+console.log(values.length, values.reduce((sum, value) => sum + value, 0))
+`;
+}
+
+describe.skipIf(!buildsNative)("capture vectors at the target's address limit", () => {
+	let pack: string;
+	beforeAll(() => {
+		pack = preparedPack();
+	}, 30 * 60_000);
+
+	test.each(
+		[4094, 5001].flatMap((count) =>
+			(["linear-scan", "spill-only"] as const).map((allocation) => ({
+				count,
+				allocation,
+			})),
+		),
+	)(
+		"$count captures with $allocation",
+		({ count, allocation }) => {
+			const space = workspace(wideClosure(count));
+			const executable = path.join(space.root, "app");
+			const result = build(space, executable, [
+				"--pack",
+				pack,
+				"--allocation",
+				allocation,
+			]);
+			if (hostTarget !== "x86_64-unknown-linux-gnu") {
+				expect(result.status).toBe(1);
+				expect(result.stderr).toContain("unsupported capture vector of 4094 slots");
+				return;
+			}
+
+			const args = ["7"];
+			const node = run(process.execPath, [space.entry, ...args]);
+			expect(node.status).toBe(0);
+			expect(result.status, result.stderr).toBe(0);
+			expect(run(executable, args)).toEqual(node);
 		},
 		120_000,
 	);

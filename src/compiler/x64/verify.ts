@@ -24,11 +24,17 @@ import {
 	INT3,
 	InstructionDecoder,
 	Opcode,
+	R8,
+	R9,
 	RBP,
 	RBX,
+	RCX,
 	RDI,
+	RDX,
 	RIP,
+	RSI,
 	RSP,
+	UNARY,
 } from "./assembler.ts";
 
 export interface X64ObjectExpectation {
@@ -232,8 +238,6 @@ const INCOMING_SEVENTH = 16;
 const INCOMING_EIGHTH = 24;
 /** The bytes at the bottom of a frame that a compiled callee may write, its stack arguments. */
 const OUTGOING = 16;
-/** The words of a shared body's stack arguments, below its return address. */
-const OUTGOING_BELOW = 24;
 const MOVSD_LOAD = 0x0f10;
 const MOVSD_STORE = 0x0f11;
 
@@ -263,8 +267,8 @@ const Following = {
 	any: 0,
 	frame: 1,
 	return: 2,
-	sharedCall: 3,
-	sharedAdd: 4,
+	callSymbol: 3,
+	restoreAlignment: 4,
 	sharedJump: 5,
 } as const;
 
@@ -278,13 +282,58 @@ const ENDS_PROLOGUE: ReadonlySet<number> = new Set([
 /** Where code runs, for the branches between places: a shared body has its index. */
 const Place = { unreserved: -2, function: -1 } as const;
 
+const INCOMING =
+	(1 << RDI) | (1 << RSI) | (1 << RDX) | (1 << RCX) | (1 << R8) | (1 << R9);
+
+function changesIncomingArgument({
+	opcode,
+	reg,
+	rm,
+	prefix,
+}: InstructionDecoder): boolean {
+	return (
+		opcode === Opcode.call ||
+		opcode === 0x99 ||
+		(opcode === 0xf7 && ((reg & 7) === UNARY.imul || (reg & 7) === UNARY.idiv)) ||
+		(rm >= 0 && (INCOMING & (1 << rm)) !== 0 && writesRm(opcode, reg, prefix)) ||
+		((INCOMING & (1 << reg)) !== 0 && (opcode === 0xb8 || writesReg(opcode, prefix)))
+	);
+}
+
+/** A pre-frame call may clobber arguments on a path that returns without a frame. */
+function verifyFrameEntry(
+	decoder: InstructionDecoder,
+	start: number,
+	reserve: number,
+	fail: (message: string) => never,
+): void {
+	const reached = new Uint8Array(reserve - start);
+	const work = [{ at: start, lost: false }];
+	while (work.length > 0) {
+		let { at, lost } = work.pop()!;
+		while (at !== reserve) {
+			const seen = lost ? 2 : 1;
+			const offset = at - start;
+			if ((reached[offset]! & seen) !== 0) break;
+			reached[offset] = reached[offset]! | seen;
+			const next = decoder.read(at);
+			const { opcode, target } = decoder;
+			if (opcode === Opcode.ret) break;
+			lost ||= changesIncomingArgument(decoder);
+			if (Opcode.isJcc(opcode)) work.push({ at: target, lost });
+			at = opcode === Opcode.jmp ? target : next;
+		}
+		if (at === reserve && lost) fail("a path into the frame loses incoming arguments");
+	}
+}
+
 /**
- * Walks the instructions of a function once, in the order of its code. What it accepts is
- * the shape that the lowering gives a frame, which makes these hold on every path:
+ * Checks the frame shape in code order, then follows the branches before the
+ * reservation. Together they show these hold on every path:
  *
  * - The frame is reserved once, touching each page, and RSP moves nowhere else, except in
  *   a shared body around its call.
- * - RBX takes the VM from RDI, which nothing wrote before.
+ * - Every path into the frame preserves the arguments, and RBX takes the VM from RDI.
  * - A callee-saved register is written only after the prologue saved it, its slot isn't
  *   written again through RSP, by a callee or as part of the frame record either, and
  *   every return restores all that were saved.
@@ -299,6 +348,7 @@ class FrameCheck {
 	#following: number = Following.frame;
 	#error: string | undefined;
 	#reserved = 0;
+	#entryCodeAt = -1;
 	#reserveAt = -1;
 	#probed = true;
 	#hasVm = false;
@@ -313,8 +363,6 @@ class FrameCheck {
 	/** The shared bodies that were called: where each starts, and ends once that is known. */
 	readonly #bodies: Array<{ readonly start: number; end: number }> = [];
 	#shared = -1;
-	#sharedBytes = 0;
-	#below = 0;
 	/** The branches out of shared bodies, each of which first drops the return address. */
 	readonly #leaving = new Set<number>();
 	/** Code that starts in the middle of a sequence, where no branch may land. */
@@ -347,13 +395,14 @@ class FrameCheck {
 	#step(at: number, next: number, instruction: InstructionDecoder, calls: number): void {
 		const { opcode, reg, base } = instruction;
 		if (at === 0) {
+			this.#close(at);
 			if (opcode !== Opcode.push || reg !== RBP)
 				this.#fail("prologue does not set up the frame pointer");
 			return;
 		}
 		if (this.#following !== Following.any) {
 			this.#close(at);
-			this.#follow(at, instruction, calls);
+			this.#follow(at, next, instruction, calls);
 			return;
 		}
 		if (this.#phase !== Phase.body) {
@@ -399,30 +448,31 @@ class FrameCheck {
 	}
 
 	/** An instruction that only one other may come before. */
-	#follow(at: number, instruction: InstructionDecoder, calls: number): void {
+	#follow(
+		at: number,
+		next: number,
+		instruction: InstructionDecoder,
+		calls: number,
+	): void {
 		const { opcode, rm, reg, immediate, w } = instruction;
 		switch (this.#following) {
 			case Following.frame:
 				if (opcode !== Opcode.movStore || !w || rm !== RBP || reg !== RSP)
 					this.#fail("prologue does not set up the frame pointer");
+				this.#entryCodeAt = next;
 				this.#following = Following.any;
 				return;
 			case Following.return:
 				if (opcode !== Opcode.ret) this.#fail(`epilogue before ${at} does not return`);
 				this.#following = Following.any;
 				return;
-			case Following.sharedCall:
+			case Following.callSymbol:
 				if (opcode !== Opcode.call || calls >= 0)
 					this.#fail(`RSP moved before ${at} for something else than a call`);
-				this.#following = Following.sharedAdd;
+				this.#following = Following.restoreAlignment;
 				return;
-			case Following.sharedAdd:
-				if (
-					!movesRsp(instruction) ||
-					(reg & 7) !== ALU_ADD ||
-					!w ||
-					immediate !== this.#sharedBytes
-				)
+			case Following.restoreAlignment:
+				if (!movesRsp(instruction) || (reg & 7) !== ALU_ADD || !w || immediate !== 8)
 					this.#fail(`RSP is not put back at ${at}`);
 				this.#following = Following.any;
 				return;
@@ -529,7 +579,6 @@ class FrameCheck {
 		if (this.#previousOpcode !== Opcode.jmp && this.#previousOpcode !== Opcode.ret)
 			this.#fail(`code runs into the shared body at ${at}`);
 		this.#shared = body;
-		this.#below = 0;
 	}
 
 	#moveShared(at: number, { reg, immediate, w }: InstructionDecoder): void {
@@ -537,24 +586,13 @@ class FrameCheck {
 			this.#fail(`RSP written at ${at}`);
 			return;
 		}
-		if ((reg & 7) === ALU_SUB) {
-			if (immediate % 16 !== 8 || immediate < this.#below)
-				this.#fail(`shared body moves RSP by ${immediate} at ${at}`);
-			this.#sharedBytes = immediate;
-			this.#below = 0;
-			this.#following = Following.sharedCall;
-		} else {
-			if (immediate !== 8) this.#fail(`shared body moves RSP by ${immediate} at ${at}`);
-			this.#following = Following.sharedJump;
-		}
+		if (immediate !== 8) this.#fail(`shared body moves RSP by ${immediate} at ${at}`);
+		this.#following = (reg & 7) === ALU_SUB ? Following.callSymbol : Following.sharedJump;
 	}
 
 	#returnShared(at: number, next: number): void {
 		if (this.#shared < 0) this.#fail(`return at ${at} without the epilogue`);
-		else {
-			if (this.#below !== 0) this.#fail(`arguments below RSP at ${at} without a call`);
-			this.#bodies[this.#shared]!.end = next;
-		}
+		else this.#bodies[this.#shared]!.end = next;
 		this.#shared = -1;
 	}
 
@@ -607,12 +645,6 @@ class FrameCheck {
 		}
 		const writes = writesRm(opcode, reg, prefix) || opcode === MOVSD_STORE;
 		const end = disp + reach(instruction);
-		if (this.#shared >= 0 && writes && disp < 0) {
-			if (index >= 0 || disp < -OUTGOING_BELOW || end > -8)
-				this.#fail(`store at ${at} below the stack`);
-			this.#below = OUTGOING_BELOW;
-			return;
-		}
 		// The return address of a shared body lies between RSP and the frame.
 		const moved = this.#shared >= 0 ? 8 : 0;
 		if (index >= 0 || disp < moved || end - moved > this.#frameSize)
@@ -624,11 +656,11 @@ class FrameCheck {
 	}
 
 	/**
-	 * CDQ, CQO and IDIV only write volatile registers, and the other forms at most one
-	 * general register.
+	 * CDQ, CQO and IDIV write only volatile registers.
 	 */
 	#writes(at: number, { opcode, rm, reg, prefix }: InstructionDecoder): void {
 		if (
+			this.#phase === Phase.prologue &&
 			!this.#hasVm &&
 			((rm === RDI && writesRm(opcode, reg, prefix)) ||
 				(reg === RDI && (opcode === 0xb8 || writesReg(opcode, prefix))))
@@ -661,7 +693,11 @@ class FrameCheck {
 	}
 
 	/** `branches` holds where each branch is and the start of the instruction it goes to. */
-	finish(branches: ReadonlyArray<number>, fail: (message: string) => never): void {
+	finish(
+		decoder: InstructionDecoder,
+		branches: ReadonlyArray<number>,
+		fail: (message: string) => never,
+	): void {
 		if (this.#error !== undefined) fail(this.#error);
 		if (this.#phase < Phase.prologue)
 			fail(`prologue reserves ${this.#reserved} bytes, expected ${this.#frameSize}`);
@@ -688,6 +724,8 @@ class FrameCheck {
 						: from === to;
 			if (!allowed) fail(`branch at ${at} goes to another part of the function`);
 		}
+		if (this.#entryCodeAt < this.#reserveAt)
+			verifyFrameEntry(decoder, this.#entryCodeAt, this.#reserveAt, fail);
 	}
 }
 
@@ -795,5 +833,5 @@ function verifyCode(
 	if (linkError !== undefined) fail(linkError);
 	if (linked !== relocationCount)
 		fail("a relocation is not on an instruction's displacement");
-	frame.finish(branches, fail);
+	frame.finish(decoder, branches, fail);
 }

@@ -718,6 +718,7 @@ type Step = (
 const FUNCTION = {
 	entry: (asm) => asm.push(RBP),
 	setFrame: (asm) => asm.mov(64, RBP, RSP),
+	preFrame: () => {},
 	frame: (asm) => asm.aluImm("sub", 64, RSP, 64),
 	saveVm: (asm) => asm.storeAt(64, RSP, 16, RBX),
 	saveValue: (asm) => asm.storeAt(64, RSP, 24, R12),
@@ -737,10 +738,9 @@ const FUNCTION = {
 	leave: (asm) => asm.leave(),
 	ret: (asm) => asm.ret(),
 	shared: (asm) => asm.loadAt(64, RAX, RSP, 40),
-	argument: (asm) => asm.storeAt(64, RSP, -24, RAX),
-	lower: (asm) => asm.aluImm("sub", 64, RSP, 24),
+	lower: (asm) => asm.aluImm("sub", 64, RSP, 8),
 	callFromShared: (asm) => asm.call("callee"),
-	raise: (asm) => asm.aluImm("add", 64, RSP, 24),
+	raise: (asm) => asm.aluImm("add", 64, RSP, 8),
 	test: (asm) => asm.aluImm("cmp", 32, RAX, 1),
 	keep: (asm, to) => asm.jcc(Cc.ne, to("sharedReturn")),
 	drop: (asm) => asm.aluImm("add", 64, RSP, 8),
@@ -982,8 +982,8 @@ test.each<[string, (fixture: VerifierFixture) => void, string]>([
 		"position row 0 is 0:0",
 	],
 	[
-		"checks the padding bytes",
-		({ writeCode, codeSize }) => writeCode(codeSize - 1, 0xc3),
+		"rejects padding before the last instructions",
+		({ writeCode, at }) => writeCode(at.out, 0xcc),
 		"is not a run of int3",
 	],
 	[
@@ -1080,6 +1080,63 @@ test("the x64 verifier rejects a call of another function's definition row", () 
 	expect(() => verifyX64Object(bytes, { ...expected, referencedRows })).toThrow(
 		"call into data",
 	);
+});
+
+test("the x64 verifier rejects a path that calls before entering the frame", () => {
+	const { bytes, expected } = verifierFixture({
+		preFrame: (asm, to) => {
+			asm.jcc(Cc.ae, to("frame"));
+			asm.call("callee");
+		},
+	});
+	expect(() => verifyX64Object(bytes, expected)).toThrow("loses incoming arguments");
+});
+
+test("the x64 verifier accepts the returning overflow path before a large frame", () => {
+	const page = 4096;
+	const pages = 17;
+	const { bytes, expected } = verifierFixture(
+		{
+			preFrame: (asm, to) => {
+				asm.leaAt(RAX, RSP, -page * pages);
+				asm.cmpLoadAt(64, RAX, RDI, 0);
+				asm.jcc(Cc.ae, to("frame"));
+				asm.call(elfName(HELPERS.stackOverflow));
+				asm.leave();
+				asm.ret();
+			},
+			frame: (asm) => {
+				for (let index = 0; index < pages; index++) {
+					asm.aluImm("sub", 64, RSP, page);
+					asm.storeImmAt(64, RSP, 0, 0);
+				}
+			},
+		},
+		page * pages,
+	);
+	expect(() => verifyX64Object(bytes, expected)).not.toThrow();
+});
+
+test("the x64 verifier rejects a path that changes an argument before entering the frame", () => {
+	const { bytes, expected } = verifierFixture({
+		preFrame: (asm, to) => {
+			asm.jcc(Cc.ae, to("frame"));
+			asm.mov(64, RCX, RAX);
+		},
+	});
+	expect(() => verifyX64Object(bytes, expected)).toThrow("loses incoming arguments");
+});
+
+test("the x64 verifier rejects a shared body that passes an argument on the stack", () => {
+	const { bytes, expected } = verifierFixture({
+		shared: (asm) => {
+			asm.loadAt(64, RAX, RSP, 40);
+			asm.storeAt(64, RSP, -24, RAX);
+		},
+		lower: (asm) => asm.aluImm("sub", 64, RSP, 24),
+		raise: (asm) => asm.aluImm("add", 64, RSP, 24),
+	});
+	expect(() => verifyX64Object(bytes, expected)).toThrow("RSP-relative access");
 });
 
 const nothing: Step = () => {};
@@ -1277,7 +1334,7 @@ test.each<
 	],
 	[
 		"a branch into a shared body",
-		{ branch: (asm, to) => asm.jmp(to("argument")) },
+		{ branch: (asm, to) => asm.jmp(to("shared")) },
 		"to another part of the function",
 	],
 	[
@@ -1306,14 +1363,9 @@ test.each<
 		"RSP misaligned",
 	],
 	[
-		"a shared body that moves the stack by an even number of words",
-		{ lower: (asm) => asm.aluImm("sub", 64, RSP, 32) },
-		"moves RSP by 32",
-	],
-	[
-		"a shared body that leaves its arguments below the stack",
-		{ lower: (asm) => asm.aluImm("sub", 64, RSP, 8) },
-		"moves RSP by 8",
+		"a shared body that reserves more than its alignment word",
+		{ lower: (asm) => asm.aluImm("sub", 64, RSP, 24) },
+		"moves RSP by 24",
 	],
 	[
 		"a shared body that does more on a moved stack than a call",
@@ -1322,7 +1374,7 @@ test.each<
 	],
 	[
 		"a shared body that puts back another size",
-		{ raise: (asm) => asm.aluImm("add", 64, RSP, 8) },
+		{ raise: (asm) => asm.aluImm("add", 64, RSP, 24) },
 		"RSP is not put back",
 	],
 	[

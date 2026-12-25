@@ -249,8 +249,6 @@ const MAX_FRAME = 4095 * 4096;
  * its probes walk down toward the guard page.
  */
 const UNCHECKED_FRAME = 64 * 1024;
-/** Where a closure's capture vector ends that every machine can address. */
-const MAX_CAPTURE_OFFSET = 4095 * 8;
 /** From how many sites on a function's code out of line shares a body. */
 const SHARED_SITES = 4;
 const LOAD_PRIVATE = runtime("loadPrivate");
@@ -917,7 +915,7 @@ function planFunction(
 			ir.kind === "closure" ? inputs.slots.get(binding) : inputs.layout.indexOf(binding);
 		if (
 			vectorSlotIndex !== undefined &&
-			CAPTURE_SLOTS_OFFSET + vectorSlotIndex * 8 > MAX_CAPTURE_OFFSET
+			CAPTURE_SLOTS_OFFSET + vectorSlotIndex * 8 > target.reach.word
 		)
 			throw new CodegenLimit(
 				`unsupported capture vector of ${vectorSlotIndex + 1} slots`,

@@ -355,6 +355,87 @@ test.each([8, 32, 128])(
 	},
 );
 
+test("refreshing a wide fan records each constant once in initialization order", () => {
+	const id = "fan.js";
+	const count = 20_000;
+	const names = Array.from({ length: count }, (_, index) => `reader${index}`);
+	const first = analyzeModule(id, "entry", "const value = 1; const reader = value", {
+		digest: sha256,
+	}).outline;
+	const [seed, reader] = first.constants;
+	const initial: ModuleOutline = {
+		...first,
+		constants: [
+			seed!,
+			...names.map((name, index) => ({ ...reader!, name, ordinal: index + 1 })),
+		],
+	};
+	const outlines = new Map([[id, initial]]);
+	const before = solveProgram(id, outlines, resolveSpecifier);
+	const table = solvedConstants(before);
+	const edited: ModuleOutline = {
+		...initial,
+		constants: [
+			{
+				...seed!,
+				expression: { kind: "literal", value: { kind: "number", value: "2" } },
+			},
+			...initial.constants.slice(1),
+		],
+	};
+	const root = bindingKey(id, "value");
+	const readers = names.map((name) => bindingKey(id, name));
+	const writes: Array<string> = [];
+	outlines.set(id, edited);
+	const result = refreshConstants(
+		{
+			evaluation: before.evaluation,
+			exportsOf: (module) => outlines.get(module)?.exports,
+			resolve: resolveSpecifier,
+			solved: (binding) => table.get(binding),
+			record: (binding, answer) => {
+				writes.push(binding);
+				table.set(binding, answer);
+			},
+			readersOf: (binding) => (binding === root ? readers : []),
+			outlineOf: (module) => outlines.get(module),
+		},
+		[edited],
+		[readers.at(-1)!, root, ...readers.slice(0, 100).reverse()],
+	);
+
+	expect(result).toMatchObject({
+		indexed: count + 1,
+		visits: count + 1,
+		diagnostics: [],
+	});
+	expect(writes).toEqual([root, ...readers]);
+	expect(table).toEqual(solvedConstants(solveProgram(id, outlines, resolveSpecifier)));
+});
+
+test("refreshing unpublished modules keeps the order of tied constants without repeats", () => {
+	const outlines = ["first.js", "second.js"].map(
+		(id) =>
+			analyzeModule(id, "dependency", "const value = 1", { digest: sha256 }).outline,
+	);
+	const [first, second] = outlines.map(({ id }) => bindingKey(id, "value"));
+	const writes: Array<string> = [];
+	refreshConstants(
+		{
+			evaluation: new Map(),
+			exportsOf: () => undefined,
+			resolve: resolveSpecifier,
+			solved: () => undefined,
+			record: (binding) => writes.push(binding),
+			readersOf: () => [],
+			outlineOf: (id) => outlines.find((outline) => outline.id === id),
+		},
+		outlines,
+		[first!, second!, first!],
+	);
+	expect(writes).toEqual([first, second]);
+});
+
 test("refreshing the constants of any edit in an import cycle agrees with solving the program", () => {
 	const programs = ringPrograms();
 	const facts = programs.flatMap(({ constants }) => [...constants.values.values()]);

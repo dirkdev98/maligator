@@ -943,6 +943,63 @@ export interface ConstantProgram extends ProgramScope {
 	outlineOf(moduleId: string): ModuleOutline | undefined;
 }
 
+interface PendingConstant {
+	readonly binding: string;
+	readonly module: number;
+	readonly ordinal: number;
+	readonly arrival: number;
+}
+
+function initializesFirst(left: PendingConstant, right: PendingConstant): boolean {
+	if (left.module !== right.module) return left.module < right.module;
+	if (left.ordinal !== right.ordinal) return left.ordinal < right.ordinal;
+	// Unordered modules can share a position. Keep the order in which they were reached.
+	return left.arrival < right.arrival;
+}
+
+class ConstantQueue {
+	readonly #heap: Array<PendingConstant> = [];
+	readonly #pending = new Set<string>();
+	#arrival = 0;
+
+	push(binding: string, module: number, ordinal: number): void {
+		if (this.#pending.has(binding)) return;
+		this.#pending.add(binding);
+		const entry = { binding, module, ordinal, arrival: this.#arrival++ };
+		const heap = this.#heap;
+		let at = heap.length;
+		while (at > 0) {
+			const parent = (at - 1) >> 1;
+			const earlier = heap[parent]!;
+			if (initializesFirst(earlier, entry)) break;
+			heap[at] = earlier;
+			at = parent;
+		}
+		heap[at] = entry;
+	}
+
+	pop(): string | undefined {
+		const heap = this.#heap;
+		const first = heap[0];
+		if (first === undefined) return undefined;
+		const last = heap.pop()!;
+		this.#pending.delete(first.binding);
+		if (heap.length > 0) {
+			let at = 0;
+			for (let child = 1; child < heap.length; child = 2 * at + 1) {
+				const right = heap[child + 1];
+				if (right !== undefined && initializesFirst(right, heap[child]!)) child++;
+				const earlier = heap[child]!;
+				if (initializesFirst(last, earlier)) break;
+				heap[at] = earlier;
+				at = child;
+			}
+			heap[at] = last;
+		}
+		return first.binding;
+	}
+}
+
 /**
  * Solves the `dirty` constants of a solved program again, and every constant that reads
  * one whose fact changes, which opens only the modules that define them. `dirty` holds
@@ -975,12 +1032,7 @@ export function refreshConstants(
 		(binding) => program.solved(binding)?.fact,
 	);
 	const opened = new Set(edited.map(({ id }) => id));
-	const order = (binding: string): readonly [number, number] => {
-		const { module, constant } = problem.definitions.get(binding)!;
-		return [program.evaluation.get(module.id) ?? -1, constant.ordinal];
-	};
-	/** Last to initialize first, so the next constant to solve comes off the end. */
-	const waiting: Array<string> = [];
+	const waiting = new ConstantQueue();
 	const reach = (binding: string): boolean => {
 		const id = bindingModule(binding);
 		if (!opened.has(id)) {
@@ -990,25 +1042,19 @@ export function refreshConstants(
 			problem.open(outline);
 		}
 		// An edited module may no longer define a constant that read the changed one.
-		if (!problem.definitions.has(binding)) return true;
-		const [module, ordinal] = order(binding);
-		let low = 0;
-		let high = waiting.length;
-		while (low < high) {
-			const middle = (low + high) >> 1;
-			const [otherModule, otherOrdinal] = order(waiting[middle]!);
-			if (otherModule > module || (otherModule === module && otherOrdinal > ordinal))
-				low = middle + 1;
-			else high = middle;
-		}
-		if (waiting[low] !== binding) waiting.splice(low, 0, binding);
+		const definition = problem.definitions.get(binding);
+		if (definition !== undefined)
+			waiting.push(
+				binding,
+				program.evaluation.get(id) ?? -1,
+				definition.constant.ordinal,
+			);
 		return true;
 	};
 	for (const binding of dirty) if (!reach(binding)) return undefined;
 	const changed: Array<string> = [];
 	const facts = new Map<string, ConstantLattice>();
-	while (waiting.length > 0) {
-		const binding = waiting.pop()!;
+	for (let binding = waiting.pop(); binding !== undefined; binding = waiting.pop()) {
 		const before = program.solved(binding)?.fact;
 		const fact = problem.graph.transfer(
 			binding,
