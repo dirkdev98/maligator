@@ -146,12 +146,16 @@ static void mal_poc_resolve_installer_table(void) {
     mal_poc_select_members(2, &mal_poc_installer_map);
     mal_poc_select_members(3, &mal_poc_installer_set);
     // Eval is part of the language surface too: an eval-enabled program's table lists
-    // the runtime compiler's row, which installs the runtime source hooks.
+    // the runtime compiler's row, which installs the runtime source hooks. The compiler's
+    // realm runs the table's other rows, which the test's realm hides, so their classes
+    // need the members the image selects.
     const MalPocInstaller *eval_row = nullptr;
     i32 eval_at = 0;
     for (i32 row = 0; row < mal_poc_installer_count; row++) {
         const MalPocInstaller *installer = mal_poc_installer_rows[row];
-        if (installer != nullptr && installer->name != nullptr && strcmp(installer->name, "eval") == 0) {
+        if (installer == nullptr) continue;
+        mal_poc_select_members(row, installer);
+        if (installer->name != nullptr && strcmp(installer->name, "eval") == 0) {
             eval_row = installer;
             eval_at = row;
         }
