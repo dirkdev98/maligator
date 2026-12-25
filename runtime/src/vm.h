@@ -1771,15 +1771,6 @@ static inline MalEnv *mal_vm_capture_owner_at(MalEnv *env, i32 owner_function_in
 #define MAL_NATIVE_FRAME_WALK 0
 #endif
 
-#if defined(__APPLE__)
-#define MAL_COMPILED_TEXT_SECTION "__TEXT,__mal_js,regular,pure_instructions"
-#define MAL_COMPILED_FRAME_DESC_SECTION "__DATA,__mal_frames"
-#else
-// A C-identifier name makes the linker define __start_/__stop_ bounds for it.
-#define MAL_COMPILED_TEXT_SECTION "mal_js_text"
-#define MAL_COMPILED_FRAME_DESC_SECTION "mal_js_frames"
-#endif
-
 struct MalCompiledFrameDesc;
 
 /**
@@ -1801,7 +1792,6 @@ typedef struct MalNativeFrame {
      */
     uptr frame;
 #endif
-    /** Unwritten in a walked record whose descriptor holds the index. */
     i32 function_index;
     /** One past the entry in the function's position table; zero means no position. */
     i32 position_entry;
@@ -1809,27 +1799,15 @@ typedef struct MalNativeFrame {
 
 #if MAL_NATIVE_FRAME_WALK
 /**
- * A generated function that owns a frame record. Every descriptor sits in
- * MAL_COMPILED_FRAME_DESC_SECTION, so a walk knows each frame-owning function without
- * entries registering themselves, and learns a record's offset the first time it
- * finds one; see mal_vm_walk_compiled_frames.
+ * One kind of code that keeps frame records, all at the same distance from their frame
+ * pointers. Every descriptor sits in one section, so a walk knows each kind without
+ * registration; see mal_compiled_frames_load.
  */
 typedef struct MalCompiledFrameDesc {
-    const void *code;
-    /**
-     * The function's index lives here rather than in every record: in the link slot
-     * when set, else in function_index. A relocated overlay's index depends on where it
-     * was spliced, so its records carry the index (record_index).
-     */
-    const i32 *function_index_slot;
-    i32 function_index;
-    bool record_index;
-    /** The record's offset from the function's frame pointer; zero until a walk finds it. */
-    i32 frame_offset;
+    // A walk reads the section as an array, which the alignment keeps contiguous.
+    /** The record's offset from the frame pointer; zero until its code has run. */
+    _Alignas(16) i32 record_offset;
 } MalCompiledFrameDesc;
-// A walk reads the section as an array. Compilers may align a global this large to 16
-// bytes, so a size that is a multiple of 16 keeps the descriptors contiguous.
-static_assert(sizeof(MalCompiledFrameDesc) % 16 == 0, "frame descriptor section stride");
 #endif
 
 #define MAL_NATIVE_CONSTRUCTOR_FRAME ((uptr) 1)

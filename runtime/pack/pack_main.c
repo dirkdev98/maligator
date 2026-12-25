@@ -198,16 +198,9 @@ static_assert(offsetof(MalPocCopiedPosition, caller) == 8, "mal_poc.h copied pos
 #error "compiled frames name themselves through frame records, which this target's stack walk does not read"
 #endif
 static_assert(sizeof(MalPocFrameDescriptor) == sizeof(MalCompiledFrameDesc), "mal_poc.h frame descriptor size");
-static_assert(offsetof(MalPocFrameDescriptor, code) == offsetof(MalCompiledFrameDesc, code), "mal_poc.h descriptor code");
 static_assert(
-    offsetof(MalPocFrameDescriptor, function_index_slot) == offsetof(MalCompiledFrameDesc, function_index_slot),
-    "mal_poc.h descriptor index slot");
-static_assert(
-    offsetof(MalPocFrameDescriptor, record_index) == offsetof(MalCompiledFrameDesc, record_index),
-    "mal_poc.h descriptor record index");
-static_assert(
-    offsetof(MalPocFrameDescriptor, frame_offset) == offsetof(MalCompiledFrameDesc, frame_offset),
-    "mal_poc.h descriptor frame offset");
+    offsetof(MalPocFrameDescriptor, record_offset) == offsetof(MalCompiledFrameDesc, record_offset),
+    "mal_poc.h descriptor record offset");
 static_assert(sizeof(MalPocFrame) == sizeof(MalNativeFrame), "mal_poc.h frame record size");
 static_assert(offsetof(MalPocFrame, descriptor) == offsetof(MalNativeFrame, desc), "mal_poc.h record descriptor");
 static_assert(offsetof(MalPocFrame, frame) == offsetof(MalNativeFrame, frame), "mal_poc.h record frame");
@@ -223,18 +216,8 @@ static_assert(MAL_POC_EMPTY == MAL_VALUE_EMPTY, "mal_poc.h empty encoding");
 static_assert(MAL_POC_CONSTRUCTOR_FRAME == MAL_NATIVE_CONSTRUCTOR_FRAME, "constructor frame tag");
 #include "compiler_abi.h"
 
-/*
- * The descriptor every compiled frame record names. A walk attributes a return
- * address to the descriptor with the greatest code address at or below it, and
- * compiled code shares its text section with the runtime's C code, so this one
- * starts at address zero and covers every frame; the record check alone tells
- * compiled frames apart. Its records carry their function's index, since the
- * descriptor stands for every compiled function, all of which keep their record at
- * the same offset from their frame pointer.
- */
-__attribute__((used, section(MAL_POC_FRAMES_SECTION), aligned(16))) MalPocFrameDescriptor mal_poc_frames = {
-    .code = nullptr,
-    .record_index = true,
+__attribute__((used, section(MAL_POC_FRAMES_SECTION))) MalPocFrameDescriptor mal_poc_frames = {
+    .record_offset = -(int32_t) sizeof(MalPocFrame),
 };
 
 /*

@@ -1456,19 +1456,8 @@ static MalPocSite *site_at(uint8_t *state, int32_t offset) {
     return (MalPocSite *) (state + offset);
 }
 
-#if MAL_RUNNER_REALMS
-/*
- * A walk learns one distance between a descriptor's records and their frame pointers.
- * Compiled code of the same program keeps its records at another distance than `run`,
- * so sharing its descriptor would hide the frames of whichever a walk met second.
- */
-static __attribute__((used, section(MAL_POC_FRAMES_SECTION), aligned(16)))
-MalPocFrameDescriptor run_frames = {.code = nullptr, .record_index = true};
-#define RUN_FRAMES run_frames
-#else
-/* Without realms no compiled code runs beside this executor. */
-#define RUN_FRAMES mal_poc_frames
-#endif
+/* Where a stack walk finds the records of `run`, which `run` itself measures. */
+static __attribute__((used, section(MAL_POC_FRAMES_SECTION))) MalPocFrameDescriptor run_frames;
 
 static MalValue execute(
     MalVm *vm, const MalPortableBinding *binding, const Family *family, MalValue this_value, MalEnv *captures, const MalValue *args, int32_t argc,
@@ -1483,10 +1472,10 @@ static MalValue execute(
  * compiled function's does. The walk finds the record in the frame of the caller of
  * whichever call it passes, so it may sit in this frame while `execute` makes the
  * calls; it is cleared before this returns, so no record outlives its activation.
- * The walk learns the record's offset from the frame pointer once, so `run` is never
- * inlined into a caller whose frame would place it elsewhere.
+ * Every activation has to keep it at the same distance from the frame pointer, so `run`
+ * is never inlined, and AddressSanitizer, which moves locals, leaves it alone.
  */
-static __attribute__((noinline)) MalValue run(
+static __attribute__((noinline, no_sanitize("address"))) MalValue run(
     MalVm *vm, const MalPortableBinding *binding, const Family *family, MalValue this_value, MalEnv *captures, const MalValue *args, int32_t argc,
     MalValue new_target, MalValue callee, void *entry_state) {
     const MalPocDefinition *row = binding->rows[family->index];
@@ -1498,7 +1487,7 @@ static __attribute__((noinline)) MalValue run(
         && new_target != MAL_POC_UNDEFINED;
     /* Published before the stack check, so an overflow names this function's entry as a compiled one's does. */
     volatile MalPocFrame record = {
-        .descriptor = (const MalPocFrameDescriptor *) ((uintptr_t) &RUN_FRAMES |
+        .descriptor = (const MalPocFrameDescriptor *) ((uintptr_t) &run_frames |
             (constructor ? MAL_POC_CONSTRUCTOR_FRAME : 0)),
         .frame = (uintptr_t) __builtin_frame_address(0),
         // The entry launcher's record is hidden, as compiled code hides it.
@@ -1506,6 +1495,8 @@ static __attribute__((noinline)) MalValue run(
             binding->rows[family->reported->index]->function,
         .position = (int32_t) family->entry,
     };
+    // Isolates on other threads measure the same.
+    __atomic_store_n(&run_frames.record_offset, (int32_t) ((uintptr_t) &record - record.frame), __ATOMIC_RELAXED);
     MalValue result = MAL_POC_UNDEFINED;
     if (limit != 0 && (sp < frame || sp - frame < limit))
         mal_poc_stack_overflow(vm);

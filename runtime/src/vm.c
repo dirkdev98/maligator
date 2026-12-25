@@ -5006,88 +5006,40 @@ static MalStackTrace *mal_vm_stack_trace_new(MalVm *vm, usize frame_capacity) {
 }
 
 #if MAL_NATIVE_FRAME_WALK
-/* Every frame descriptor in the executable, sorted by code address on the first walk.
- * Walks learn record offsets as they go, so one lock serves both. */
-static pthread_mutex_t g_compiled_frames_lock = PTHREAD_MUTEX_INITIALIZER;
-static MalCompiledFrameDesc **g_compiled_frames;
+static pthread_once_t g_compiled_frames_once = PTHREAD_ONCE_INIT;
+static MalCompiledFrameDesc *g_compiled_frames;
 static usize g_compiled_frame_count;
-static bool g_compiled_frames_loaded;
-static uptr g_compiled_text_start;
-static uptr g_compiled_text_end;
 static uptr g_construct_text_start;
 static uptr g_construct_text_end;
 
 #if !defined(__APPLE__)
 extern const char __start_mal_construct_text[] __attribute__((weak));
 extern const char __stop_mal_construct_text[] __attribute__((weak));
-extern const char __start_mal_js_text[] __attribute__((weak));
-extern const char __stop_mal_js_text[] __attribute__((weak));
 extern MalCompiledFrameDesc __start_mal_js_frames[] __attribute__((weak));
 extern MalCompiledFrameDesc __stop_mal_js_frames[] __attribute__((weak));
 #endif
 
-static int mal_compiled_frame_compare(const void *left, const void *right) {
-    uptr a = (uptr) (*(MalCompiledFrameDesc *const *) left)->code;
-    uptr b = (uptr) (*(MalCompiledFrameDesc *const *) right)->code;
-    return a < b ? -1 : a > b;
-}
-
-/* Generated code links into the runtime's executable, so its sections bound every
- * frame-owning function. Without them a walk finds no compiled frames. */
+/* Without the sections a walk finds no compiled frames. */
 static void mal_compiled_frames_load(void) {
-    g_compiled_frames_loaded = true;
-    MalCompiledFrameDesc *descs = nullptr;
-    usize count = 0;
 #if defined(__APPLE__)
     Dl_info info;
     if (dladdr((const void *) mal_compiled_frames_load, &info) == 0 || info.dli_fbase == nullptr) return;
     const struct mach_header_64 *header = (const struct mach_header_64 *) info.dli_fbase;
     unsigned long size = 0;
-    const u8 *text = getsectiondata(header, "__TEXT", "__mal_js", &size);
-    if (text != nullptr) {
-        g_compiled_text_start = (uptr) text;
-        g_compiled_text_end = (uptr) text + size;
-    }
-    text = getsectiondata(header, "__TEXT", "__mal_construct", &size);
+    const u8 *text = getsectiondata(header, "__TEXT", "__mal_construct", &size);
     if (text != nullptr) {
         g_construct_text_start = (uptr) text;
         g_construct_text_end = (uptr) text + size;
     }
-    descs = (MalCompiledFrameDesc *) getsectiondata(header, "__DATA", "__mal_frames", &size);
-    count = descs == nullptr ? 0 : size / sizeof *descs;
+    g_compiled_frames = (MalCompiledFrameDesc *) getsectiondata(header, "__DATA", "__mal_frames", &size);
+    g_compiled_frame_count = g_compiled_frames == nullptr ? 0 : size / sizeof *g_compiled_frames;
 #else
-    // A linker may merge the compiled section into standard text, so missing bounds
-    // stay unknown and leave the descriptor lookup as the only filter.
-    g_compiled_text_start = (uptr) __start_mal_js_text;
-    g_compiled_text_end = (uptr) __stop_mal_js_text;
     g_construct_text_start = (uptr) __start_mal_construct_text;
     g_construct_text_end = (uptr) __stop_mal_construct_text;
-    descs = __start_mal_js_frames;
-    count = descs == nullptr ? 0 : (usize) (__stop_mal_js_frames - __start_mal_js_frames);
+    g_compiled_frames = __start_mal_js_frames;
+    g_compiled_frame_count = g_compiled_frames == nullptr
+        ? 0 : (usize) (__stop_mal_js_frames - __start_mal_js_frames);
 #endif
-    if (count == 0) return;
-    MalCompiledFrameDesc **frames = malloc(count * sizeof *frames);
-    if (frames == nullptr) return;
-    for (usize index = 0; index < count; index++) frames[index] = &descs[index];
-    qsort(frames, count, sizeof *frames, mal_compiled_frame_compare);
-    g_compiled_frames = frames;
-    g_compiled_frame_count = count;
-}
-
-static MalCompiledFrameDesc *mal_compiled_frame_containing(uptr address) {
-    // Unknown bounds leave the record's descriptor check as the only filter.
-    if (g_compiled_text_end != 0 &&
-            (address < g_compiled_text_start || address >= g_compiled_text_end)) {
-        return nullptr;
-    }
-    usize low = 0;
-    usize high = g_compiled_frame_count;
-    while (low < high) {
-        usize middle = low + (high - low) / 2;
-        if ((uptr) g_compiled_frames[middle]->code <= address) low = middle + 1;
-        else high = middle;
-    }
-    return low == 0 ? nullptr : g_compiled_frames[low - 1];
 }
 
 static uptr mal_vm_running_stack_top(const MalVm *vm) {
@@ -5105,37 +5057,26 @@ static bool mal_vm_returns_to_construct(uptr return_address) {
 typedef struct MalWalkedFrame {
     /** The compiled function's frame pointer, which orders it against interpreted frames. */
     uptr frame;
-    /** The record as of the walk, with the function index its descriptor may hold. */
+    /** The record as of the walk. */
     MalNativeFrame row;
     bool constructor;
 } MalWalkedFrame;
 
 /*
- * The live record of `desc`'s function in the frame at `caller`, whose callee's frame
- * is at `frame`, or nullptr while the function has none. The record lies between the
- * callee's frame record and the function's own; the first walk to find it there
- * learns its offset, which is fixed for the function's code. Only a record naming
- * this frame counts, so stale records of earlier activations and spilled copies of
- * the descriptor never match.
+ * The live record in the frame at `caller`, whose callee's frame is at `frame`, or
+ * nullptr when no code that keeps records owns it. Every frame is asked, the runtime's
+ * own too, so the record has to be in its place: a search through a frame would also
+ * find a descriptor and a frame pointer that an earlier walk left side by side there.
  */
 static __attribute__((no_sanitize("address", "thread"))) const MalNativeFrame *mal_compiled_frame_record(
-    MalCompiledFrameDesc *desc, uptr frame, uptr caller
+    uptr frame, uptr caller
 ) {
-    if (desc->frame_offset != 0) {
-        const MalNativeFrame *record = (const MalNativeFrame *) (caller + (uptr) (intptr_t) desc->frame_offset);
-        if ((uptr) record <= frame) return nullptr;
-        return ((uptr) record->desc & ~MAL_NATIVE_CONSTRUCTOR_FRAME) == (uptr) desc && record->frame == caller ? record : nullptr;
-    }
-    for (uptr slot = frame + 2 * sizeof(uptr); slot + sizeof(MalNativeFrame) <= caller;
-         slot += sizeof(uptr)) {
-        const MalNativeFrame *record = (const MalNativeFrame *) slot;
-        if (((uptr) record->desc & ~MAL_NATIVE_CONSTRUCTOR_FRAME) == (uptr) desc && record->frame == caller) {
-#if !__has_feature(address_sanitizer)
-            // ASan realigns the locals of every activation, which moves the record.
-            desc->frame_offset = (i32) ((intptr_t) slot - (intptr_t) caller);
-#endif
-            return record;
-        }
+    for (usize index = 0; index < g_compiled_frame_count; index++) {
+        const MalCompiledFrameDesc *desc = &g_compiled_frames[index];
+        const i32 offset = __atomic_load_n(&desc->record_offset, __ATOMIC_RELAXED);
+        const MalNativeFrame *record = (const MalNativeFrame *) (caller + (uptr) (intptr_t) offset);
+        if (offset != 0 && (uptr) record > frame && record->frame == caller &&
+            ((uptr) record->desc & ~MAL_NATIVE_CONSTRUCTOR_FRAME) == (uptr) desc) return record;
     }
     return nullptr;
 }
@@ -5163,41 +5104,25 @@ static __attribute__((noinline, no_sanitize("address", "thread"))) usize mal_vm_
     if (walk->ended) return 0;
     uptr frame = walk->frame != 0 ? walk->frame : (uptr) __builtin_frame_address(0);
     usize count = 0;
-    pthread_mutex_lock(&g_compiled_frames_lock);
-    if (!g_compiled_frames_loaded) mal_compiled_frames_load();
+    pthread_once(&g_compiled_frames_once, mal_compiled_frames_load);
     while (count < capacity) {
         const uptr *link = (const uptr *) frame;
         uptr caller = link[0];
-        uptr return_address = link[1];
         if (caller <= frame || caller >= walk->top || (caller & (sizeof(uptr) - 1)) != 0) {
             walk->ended = true;
             break;
         }
-        // A call that ends its function returns to the first byte of the next one.
-        MalCompiledFrameDesc *desc = mal_compiled_frame_containing(return_address - 1);
-        const MalNativeFrame *record = desc == nullptr ? nullptr : mal_compiled_frame_record(desc, frame, caller);
-#if MAL_REALMS
-        // Code compiled at run time is interpreted by a function with a descriptor of
-        // its own, whose code no more has a known start than the program's.
-        for (usize index = 0; record == nullptr && index < g_compiled_frame_count; index++) {
-            desc = g_compiled_frames[index];
-            record = mal_compiled_frame_record(desc, frame, caller);
-        }
-#endif
+        const MalNativeFrame *record = mal_compiled_frame_record(frame, caller);
         if (record != nullptr) {
-            i32 function_index = desc->record_index ? record->function_index
-                : desc->function_index_slot != nullptr ? *desc->function_index_slot
-                : desc->function_index;
             out[count++] = (MalWalkedFrame) {
                 .frame = caller,
-                .row = {.function_index = function_index, .position_entry = record->position_entry},
+                .row = {.function_index = record->function_index, .position_entry = record->position_entry},
                 .constructor = ((uptr) record->desc & MAL_NATIVE_CONSTRUCTOR_FRAME) != 0 ||
                     mal_vm_returns_to_construct(((const uptr *) caller)[1]),
             };
         }
         frame = caller;
     }
-    pthread_mutex_unlock(&g_compiled_frames_lock);
     walk->frame = frame;
     return count;
 }

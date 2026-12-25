@@ -175,26 +175,23 @@ static MalValue cleanup_function(
     return mal_value_new_undefined();
 }
 
-#define MAL_COMPILED_FRAME \
-    __attribute__((section(MAL_COMPILED_TEXT_SECTION), noinline, disable_tail_calls))
-
-/* Written by stack walks, which learn the record's frame offset on first use. */
-static MalCompiledFrameDesc read_owner_frame_desc
-    __attribute__((section(MAL_COMPILED_FRAME_DESC_SECTION))) = {
-        .code = (const void *) read_owner,
-        .function_index = READ_OWNER_INDEX,
-    };
+/* Where a stack walk finds the record, which `read_owner` measures. */
+static __attribute__((used, section(MAL_POC_FRAMES_SECTION))) MalPocFrameDescriptor read_owner_frames;
 
 /* The record is complete before the stack check: an overflow's own capture walks this frame. */
 static bool enter_read_owner(MalVm *vm, MalNativeFrame *record, void *frame_address) {
-    record->desc = &read_owner_frame_desc;
+    read_owner_frames.record_offset = (i32) ((uptr) record - (uptr) frame_address);
+    record->desc = (const MalCompiledFrameDesc *) &read_owner_frames;
     record->frame = (uptr) frame_address;
+    record->function_index = READ_OWNER_INDEX;
     record->position_entry = 0;
     return mal_vm_native_stack_address() >= mal_vm_entry_stack_limit(vm) ||
         mal_vm_enter_compiled_frame_limit(vm, record);
 }
 
-MAL_COMPILED_FRAME static MalValue read_owner(MalVm *vm, MalValue owner, bool root_owner) {
+__attribute__((noinline, disable_tail_calls)) static MalValue read_owner(
+    MalVm *vm, MalValue owner, bool root_owner
+) {
     MalNativeFrame record;
     if (!enter_read_owner(vm, &record, __builtin_frame_address(0))) {
         return mal_value_new_undefined();

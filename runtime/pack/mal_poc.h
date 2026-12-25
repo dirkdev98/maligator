@@ -414,16 +414,12 @@ static inline __attribute__((noinline)) MalPocPosition mal_poc_read_position(Mal
 }
 
 /*
- * The runtime's descriptor of compiled code, MalCompiledFrameDesc in
- * runtime/src/vm.h, sitting in the section its stack walk reads. The pack defines
- * one, `mal_poc_frames`, which every compiled function's frame record names.
+ * The runtime's descriptor of code that keeps frame records, MalCompiledFrameDesc in
+ * runtime/src/vm.h, sitting in the section its stack walk reads. The record of every
+ * compiled function names `mal_poc_frames`.
  */
 typedef struct MalPocFrameDescriptor {
-    const void *code;
-    const int32_t *function_index_slot;
-    int32_t function_index;
-    bool record_index;
-    int32_t frame_offset;
+    _Alignas(16) int32_t record_offset;
 } MalPocFrameDescriptor;
 
 #if defined(__APPLE__)
