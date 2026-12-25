@@ -1100,20 +1100,52 @@ export function emptyGraph(header: FamilyHeader): Graph {
 	};
 }
 
-function graphSuccessors(graph: Graph, block: number): Array<number> {
+/** The last operation of `block`, which ends it. */
+function terminatorOf(graph: Graph, block: number): number {
 	const body = graph.blocks[block]!;
 	const last = body[body.length - 1];
 	if (last === undefined)
 		throw new Error(`${graph.name}: block ${block} has no terminator`);
-	switch (graph.op[last]) {
-		case Op.Jump:
-			return [graph.a[last]!];
-		case Op.Branch:
-		case Op.Check:
-			return [graph.b[last]!, graph.c[last]!];
-		default:
-			return [];
+	return last;
+}
+
+/**
+ * The reachable blocks in reverse postorder. The search takes a branch's falsy successor
+ * first, so a loop body follows its header and a then-block precedes its else-block.
+ * Taking the body first would lay it out after all the code following the loop, and every
+ * value the loop carries would then stay live across that code.
+ */
+function reversePostorder(graph: Graph, reached: Uint8Array): Array<number> {
+	const { op, a, b, c } = graph;
+	const order: Array<number> = [];
+	const stack = [0];
+	/** Per block on the stack: its successors that are left to visit. */
+	const left = [waysOut(op[terminatorOf(graph, 0)]!)];
+	reached[0] = 1;
+	while (stack.length > 0) {
+		const top = stack.length - 1;
+		const block = stack[top]!;
+		const way = left[top]!;
+		if (way === 0) {
+			order.push(block);
+			stack.pop();
+			left.pop();
+			continue;
+		}
+		left[top] = way - 1;
+		const last = terminatorOf(graph, block);
+		const successor = way === 2 ? c[last]! : op[last] === Op.Jump ? a[last]! : b[last]!;
+		if (reached[successor] === 1) continue;
+		reached[successor] = 1;
+		stack.push(successor);
+		left.push(waysOut(op[terminatorOf(graph, successor)]!));
 	}
+	return order.reverse();
+}
+
+function waysOut(terminator: number): number {
+	if (terminator === Op.Jump) return 1;
+	return terminator === Op.Branch || terminator === Op.Check ? 2 : 0;
 }
 
 /**
@@ -1122,112 +1154,68 @@ function graphSuccessors(graph: Graph, block: number): Array<number> {
  * `phiInputs`, aligned with the predecessor edges in `edges`, or, for a graph read
  * back from compact SSA, from the predecessors' existing jump arguments. `placed`
  * receives where each operation of the graph went, or -1 for one that is gone.
+ *
+ * Every pass that changes a family ends here, so it works on plain columns: an array or
+ * a callback per operation or block would cost more than the rest of the layout.
  */
 export function compact(
 	graph: Graph,
 	replace: (value: number) => number = (value) => value,
 	placed?: (index: Int32Array) => void,
 ): FamilyIr {
-	// Reverse postorder over reachable blocks. The search takes a branch's falsy
-	// successor first, so a loop body follows its header and a then-block precedes
-	// its else-block. Taking the body first would lay it out after all the code
-	// following the loop, and every value the loop carries would then stay live
-	// across that code.
-	const visited = new Uint8Array(graph.blocks.length);
-	const postorder: Array<number> = [];
-	const stack: Array<[number, number]> = [[0, 0]];
-	visited[0] = 1;
-	while (stack.length > 0) {
-		const top = stack[stack.length - 1]!;
-		const next = graphSuccessors(graph, top[0]);
-		if (top[1] < next.length) {
-			const successor = next[next.length - 1 - top[1]++]!;
-			if (visited[successor] === 0) {
-				visited[successor] = 1;
-				stack.push([successor, 0]);
-			}
-		} else {
-			postorder.push(top[0]);
-			stack.pop();
-		}
-	}
-	const order = postorder.reverse();
-	// Predecessor edges in layout order, for phis whose inputs are read back from
-	// existing jump arguments; scanning every block per phi block would be quadratic.
-	const predecessors = new Map<number, Array<{ from: number; slot: number }>>();
-	for (const from of order) {
-		graphSuccessors(graph, from).forEach((target, slot) => {
-			const list = predecessors.get(target);
-			if (list) list.push({ from, slot });
-			else predecessors.set(target, [{ from, slot }]);
-		});
-	}
+	const { op, a, b, c, position, operands, blocks, phiInputs } = graph;
+	const reached = new Uint8Array(blocks.length);
+	const order = reversePostorder(graph, reached);
 
-	const op = [...graph.op];
-	const a = [...graph.a];
-	const b = [...graph.b];
-	const c = [...graph.c];
-	const position = [...graph.position];
-	const blocks = graph.blocks.map((body) => [...body]);
-	const jumpArguments = new Map<number, Array<number>>();
-	/** The block that carries a branch edge into a block with phis, keyed by branch block. */
-	const edgeBlocks = new Map<number, Array<number>>();
-
-	for (const block of order) {
-		const phis = blocks[block]!.filter((index) => op[index] === Op.Phi);
-		if (phis.length === 0) continue;
-		const fromBuilder = phis.some((phi) => graph.phiInputs.has(phi));
-		const incoming: Array<{ from: number; slot: number; edge: number }> = [];
-		if (fromBuilder) {
-			graph.edges[block]!.forEach((edge, index) => {
-				if (visited[edge.from] === 1) incoming.push({ ...edge, edge: index });
+	/** What a jump passes on, where that isn't its own list. */
+	const jumpArguments = new Map<number, ReadonlyArray<number>>();
+	/** The blocks that carry an edge of a branch into a block with phis; see `routed`. */
+	const edges: Array<{ branch: number; target: number; passes: ReadonlyArray<number> }> =
+		[];
+	/** Per branch and way out of it, `2 * branch + slot`: its entry in `edges`. */
+	const routed = new Map<number, number>();
+	if (phiInputs.size > 0)
+		for (const block of order) {
+			const phis = blocks[block]!.filter((index) => op[index] === Op.Phi);
+			if (!phis.some((phi) => phiInputs.has(phi))) continue;
+			graph.edges[block]!.forEach(({ from, slot }, edge) => {
+				if (reached[from] === 0) return;
+				const passes = phis.map((phi, at) => {
+					const inputs = phiInputs.get(phi);
+					return inputs ? inputs[edge]! : existingJumpArgument(graph, from, block, at);
+				});
+				const last = terminatorOf(graph, from);
+				if (op[last] === Op.Jump) jumpArguments.set(last, passes);
+				// A branch or exceptional edge: route it through a block that only jumps.
+				else
+					routed.set(
+						2 * last + slot,
+						edges.push({ branch: last, target: block, passes }) - 1,
+					);
 			});
-		} else {
-			for (const { from, slot } of predecessors.get(block) ?? [])
-				incoming.push({ from, slot, edge: -1 });
 		}
-		for (const { from, slot, edge } of incoming) {
-			const args = phis.map((phi, phiIndex) => {
-				const inputs = graph.phiInputs.get(phi);
-				return inputs
-					? inputs[edge]!
-					: existingJumpArgument(graph, from, block, phiIndex);
-			});
-			const body = blocks[from]!;
-			const last = body[body.length - 1]!;
-			if (op[last] === Op.Jump) {
-				jumpArguments.set(last, args);
-				continue;
-			}
-			// A branch or exceptional edge: route it through a block that only jumps.
-			const edgeBlock = blocks.length;
-			op.push(Op.Jump);
-			a.push(block);
-			b.push(0);
-			c.push(0);
-			position.push(position[last]!);
-			const jump = op.length - 1;
-			jumpArguments.set(jump, args);
-			blocks.push([jump]);
-			if (slot === 0) b[last] = edgeBlock;
-			else c[last] = edgeBlock;
-			const list = edgeBlocks.get(from) ?? [];
-			list.push(edgeBlock);
-			edgeBlocks.set(from, list);
-		}
-	}
-	// Edge blocks follow the branch that owns them.
-	const layout: Array<number> = [];
-	for (const block of order) layout.push(block, ...(edgeBlocks.get(block) ?? []));
-	const blockIndex = new Int32Array(blocks.length).fill(-1);
-	layout.forEach((block, index) => {
-		blockIndex[block] = index;
-	});
 
 	const valueIndex = new Int32Array(op.length).fill(-1);
+	const blockIndex = new Int32Array(blocks.length);
+	const edgeIndex = new Int32Array(edges.length);
+	/** Edge blocks follow the branch that owns them, in the order they were made. */
+	const edgesOf = (last: number): ReadonlyArray<number> => {
+		if (edges.length === 0) return [];
+		return [routed.get(2 * last), routed.get(2 * last + 1)]
+			.filter((edge) => edge !== undefined)
+			.sort((one, other) => one - other);
+	};
 	let length = 0;
-	for (const block of layout) {
-		for (const index of blocks[block]!) valueIndex[index] = length++;
+	let count = 0;
+	for (const block of order) {
+		const body = blocks[block]!;
+		blockIndex[block] = count++;
+		for (let entry = 0; entry < body.length; entry++) valueIndex[body[entry]!] = length++;
+		if (edges.length > 0)
+			for (const edge of edgesOf(body[body.length - 1]!)) {
+				edgeIndex[edge] = count++;
+				length++;
+			}
 	}
 	placed?.(valueIndex);
 	const resolve = (value: number): number => {
@@ -1237,14 +1225,13 @@ export function compact(
 		return mapped;
 	};
 
-	const out = {
-		op: new Uint8Array(length),
-		a: new Int32Array(length),
-		b: new Int32Array(length),
-		c: new Int32Array(length),
-		position: new Int32Array(length),
-	};
+	const outOp = new Uint8Array(length);
+	const outA = new Int32Array(length);
+	const outB = new Int32Array(length);
+	const outC = new Int32Array(length);
+	const outPosition = new Int32Array(length);
 	const outOperands: Array<number> = [];
+	const blockStart = new Int32Array(count + 1);
 	// Only the callees and constants the laid-out operations still name stay in their
 	// tables: emission resolves every entry through facts, and a summary lists only
 	// the reads and calls of operations, so an entry left behind by code that turned
@@ -1253,80 +1240,93 @@ export function compact(
 	const calleeIndex = new Map<number, number>();
 	const constantRefs: Array<ConstantRef> = [];
 	const constantRefIndex = new Map<number, number>();
-	const blockStart = new Int32Array(layout.length + 1);
-	const tables = { op, a, b, c, operands: graph.operands };
 	let at = 0;
-	layout.forEach((block, blockPosition) => {
-		blockStart[blockPosition] = at;
-		for (const index of blocks[block]!) {
+	let laidOut = 0;
+	for (const block of order) {
+		blockStart[laidOut++] = at;
+		const body = blocks[block]!;
+		for (let entry = 0; entry < body.length; entry++) {
+			const index = body[entry]!;
 			const code = op[index]!;
-			let outA = a[index]!;
-			let outB = b[index]!;
-			let outC = c[index]!;
+			let first = a[index]!;
+			let second = b[index]!;
+			let third = c[index]!;
+			const shape = OPERAND_SHAPE[code]!;
 			if (code === Op.Jump) {
-				const args =
-					jumpArguments.get(index) ??
-					Array.from({ length: outC }, (_, entry) => graph.operands[outB + entry]!);
-				outB = outOperands.length;
-				for (const value of args) outOperands.push(resolve(value));
-				outC = args.length;
-				outA = blockIndex[outA]!;
-			} else if (code === Op.Branch) {
-				outA = resolve(outA);
-				outB = blockIndex[outB]!;
-				outC = blockIndex[outC]!;
-			} else if (code === Op.Check) {
-				outB = blockIndex[outB]!;
-				outC = blockIndex[outC]!;
+				const passes = jumpArguments.get(index);
+				const start = outOperands.length;
+				if (passes) for (const value of passes) outOperands.push(resolve(value));
+				else
+					for (let item = second, end = second + third; item < end; item++)
+						outOperands.push(resolve(operands[item]!));
+				first = blockIndex[first]!;
+				second = start;
+				third = outOperands.length - start;
+			} else if (code === Op.Branch || code === Op.Check) {
+				if (code === Op.Branch) first = resolve(first);
+				const truthy = routed.get(2 * index);
+				const falsy = routed.get(2 * index + 1);
+				second = truthy === undefined ? blockIndex[second]! : edgeIndex[truthy]!;
+				third = falsy === undefined ? blockIndex[third]! : edgeIndex[falsy]!;
 			} else {
-				const listStart = outOperands.length;
-				let isList = false;
-				forEachValueOperand(tables, index, (value, slot) => {
-					if (slot === "a") outA = resolve(value);
-					else if (slot === "b") outB = resolve(value);
-					else if (slot === "c") outC = resolve(value);
-					else {
-						isList = true;
-						outOperands.push(resolve(value));
-					}
-				});
-				if (isList || hasOperandList(code)) outB = listStart;
+				if ((shape & A) !== 0) first = resolve(first);
+				if ((shape & LIST) !== 0) {
+					const start = outOperands.length;
+					for (let item = second, end = second + third; item < end; item++)
+						outOperands.push(resolve(operands[item]!));
+					second = start;
+				} else {
+					if ((shape & B) !== 0) second = resolve(second);
+					if ((shape & C) !== 0) third = resolve(third);
+				}
 				if (namesCallee(code)) {
-					let entry = calleeIndex.get(outA);
-					if (entry === undefined) {
-						entry = callees.push(graph.callees[outA]!) - 1;
-						calleeIndex.set(outA, entry);
+					let named = calleeIndex.get(first);
+					if (named === undefined) {
+						named = callees.push(graph.callees[first]!) - 1;
+						calleeIndex.set(first, named);
 					}
-					outA = entry;
+					first = named;
 				} else if (code === Op.ConstantRead) {
-					let entry = constantRefIndex.get(outA);
-					if (entry === undefined) {
-						entry = constantRefs.push(graph.constantRefs[outA]!) - 1;
-						constantRefIndex.set(outA, entry);
+					let named = constantRefIndex.get(first);
+					if (named === undefined) {
+						named = constantRefs.push(graph.constantRefs[first]!) - 1;
+						constantRefIndex.set(first, named);
 					}
-					outA = entry;
+					first = named;
 				}
 			}
-			out.op[at] = code;
-			out.a[at] = outA;
-			out.b[at] = outB;
-			out.c[at] = outC;
-			out.position[at] = position[index]!;
+			outOp[at] = code;
+			outA[at] = first;
+			outB[at] = second;
+			outC[at] = third;
+			outPosition[at] = position[index]!;
 			at++;
 		}
-	});
-	blockStart[layout.length] = at;
+		if (edges.length > 0)
+			for (const edge of edgesOf(body[body.length - 1]!)) {
+				const { branch, target, passes } = edges[edge]!;
+				blockStart[laidOut++] = at;
+				outOp[at] = Op.Jump;
+				outA[at] = blockIndex[target]!;
+				outB[at] = outOperands.length;
+				for (const value of passes) outOperands.push(resolve(value));
+				outC[at] = passes.length;
+				outPosition[at] = position[branch]!;
+				at++;
+			}
+	}
+	blockStart[count] = at;
 	return familyIr(graph, {
 		length,
-		op: out.op,
-		a: out.a,
-		b: out.b,
-		c: out.c,
-		position: out.position,
-		blocks: layout.length,
+		op: outOp,
+		a: outA,
+		b: outB,
+		c: outC,
+		position: outPosition,
+		blocks: count,
 		blockStart,
-		operands: Int32Array.from(outOperands),
-		constants: Float64Array.from(graph.constants),
+		operands: new Int32Array(outOperands),
+		constants: new Float64Array(graph.constants),
 		callees,
 		bindings: graph.bindings,
 		closures: graph.closures,
@@ -1462,19 +1462,27 @@ export class Forwarding {
 	};
 }
 
+/**
+ * A column as an array that can grow. Every pass copies all columns of a family, and a
+ * loop does that some ten times faster than `Array.from`, which iterates a typed array.
+ */
+function entriesOf(column: ArrayLike<number>): Array<number> {
+	const entries: Array<number> = [];
+	for (let index = 0; index < column.length; index++) entries.push(column[index]!);
+	return entries;
+}
+
 /** A graph holding the operations of a compact family, for rewriting passes. */
 export function toGraph(ir: FamilyIr): Graph {
-	// Copies, not `push(...column)`: a column holds an entry per operation, and spread
-	// arguments overflow the stack once a family has about a hundred thousand.
 	const graph: Graph = {
 		...emptyGraph(ir),
-		op: Array.from(ir.op),
-		a: Array.from(ir.a),
-		b: Array.from(ir.b),
-		c: Array.from(ir.c),
-		position: Array.from(ir.position),
-		operands: Array.from(ir.operands),
-		constants: Array.from(ir.constants),
+		op: entriesOf(ir.op),
+		a: entriesOf(ir.a),
+		b: entriesOf(ir.b),
+		c: entriesOf(ir.c),
+		position: entriesOf(ir.position),
+		operands: entriesOf(ir.operands),
+		constants: entriesOf(ir.constants),
 		callees: [...ir.callees],
 		bindings: [...ir.bindings],
 		closures: [...ir.closures],
@@ -1497,11 +1505,14 @@ export function toGraph(ir: FamilyIr): Graph {
  * The canonical bytes of a family: every operation, operand, constant and name it
  * refers to, without source positions. Two families with equal bytes compile to the
  * same code under equal inputs, so a digest of these bytes identifies the body
- * independently of its siblings and of where it sits in the file.
+ * independently of its siblings and of where it sits in the file. `words` and `text` hold
+ * what else the bytes should tell apart, and take on the family's own.
  */
-export function canonicalBytes(ir: FamilyIr): Uint8Array {
-	const words: Array<number> = [];
-	const text: Array<string> = [];
+export function canonicalBytes(
+	ir: FamilyIr,
+	words: Array<number> = [],
+	text: Array<string> = [],
+): Uint8Array {
 	const string = (value: string) => {
 		words.push(text.length);
 		text.push(value);
@@ -1520,13 +1531,9 @@ export function canonicalBytes(ir: FamilyIr): Uint8Array {
 			(ir.sloppy ? 8 : 0),
 		ir.length,
 		ir.blocks,
+		ir.operands.length,
+		ir.constants.length,
 	);
-	for (let index = 0; index < ir.length; index++)
-		words.push(ir.op[index]!, ir.a[index]!, ir.b[index]!, ir.c[index]!);
-	for (const start of ir.blockStart) words.push(start);
-	words.push(ir.operands.length);
-	for (const operand of ir.operands) words.push(operand);
-	words.push(ir.constants.length);
 	for (const callee of ir.callees) {
 		if (callee.kind === "import") {
 			string("import");
@@ -1566,18 +1573,24 @@ export function canonicalBytes(ir: FamilyIr): Uint8Array {
 			string(property.name);
 		}
 	}
-	const encoder = new TextEncoder();
-	const encodedText = encoder.encode(JSON.stringify(text));
-	const bytes = new Uint8Array(
-		words.length * 4 + ir.constants.byteLength + encodedText.length,
-	);
-	const view = new DataView(bytes.buffer);
-	words.forEach((word, index) => view.setInt32(index * 4, word, true));
+	const encodedText = new TextEncoder().encode(JSON.stringify(text));
+	const columns = [ir.op, ir.a, ir.b, ir.c, ir.blockStart, ir.operands];
+	let size = 1 + words.length;
+	for (const column of columns) size += column.length;
+	const bytes = new Uint8Array(size * 4 + ir.constants.byteLength + encodedText.length);
+	const body = new Int32Array(bytes.buffer, 0, size);
+	body[0] = words.length;
+	body.set(words, 1);
+	let at = 1 + words.length;
+	for (const column of columns) {
+		body.set(column, at);
+		at += column.length;
+	}
 	bytes.set(
 		new Uint8Array(ir.constants.buffer, ir.constants.byteOffset, ir.constants.byteLength),
-		words.length * 4,
+		size * 4,
 	);
-	bytes.set(encodedText, words.length * 4 + ir.constants.byteLength);
+	bytes.set(encodedText, size * 4 + ir.constants.byteLength);
 	return bytes;
 }
 

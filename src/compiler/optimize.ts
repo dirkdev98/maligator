@@ -344,7 +344,8 @@ function rewrite(
 		if (bound <= MAX_STRING_LENGTH) templateLengthBounds.set(index, bound);
 	}
 	const graph = toGraph(ir);
-	const forward: Array<number> = Array.from({ length: ir.length }, (_, index) => index);
+	const forward: Array<number> = [];
+	for (let index = 0; index < ir.length; index++) forward.push(index);
 	const taken = takenEdges(ir, executable, state, value);
 	const find = (index: number): number => {
 		while (forward[index] !== index) index = forward[index]!;
@@ -376,7 +377,7 @@ function rewrite(
 
 	// Known values become constant operations. Folding needs constant operands, whose
 	// conversions have no effect, so nothing has to keep running for one.
-	const foldedPhis: Array<Array<number>> = Array.from({ length: ir.blocks }, () => []);
+	const foldedPhis = new Map<number, Array<number>>();
 	for (let index = 0; index < ir.length; index++) {
 		if (!reachable(index) || state[index] !== CONSTANT) continue;
 		const op = ir.op[index]!;
@@ -389,7 +390,10 @@ function rewrite(
 		)
 			continue;
 		setConstant(index, value[index]);
-		if (op === Op.Phi) foldedPhis[block[index]!]!.push(index);
+		if (op !== Op.Phi) continue;
+		const folded = foldedPhis.get(block[index]!);
+		if (folded) folded.push(index);
+		else foldedPhis.set(block[index]!, [index]);
 	}
 
 	// A phi whose reachable inputs are one value besides itself forwards to it.
@@ -460,8 +464,7 @@ function rewrite(
 	};
 	const ownDataFacts = { ...operandFacts, isOwnData: () => true };
 	const refusesNothing = (index: number) =>
-		onlyRefusesNullish(ir, index) &&
-		(typeOf(ir.operands[ir.b[index]!]!) & NULLISH) === 0;
+		onlyRefusesNullish(ir, index) && (typeOf(ir.operands[ir.b[index]!]!) & NULLISH) === 0;
 	const effects = new Uint8Array(ir.length);
 	reuseAvailableValues({
 		analysis,
@@ -544,7 +547,7 @@ function rewrite(
 		let first = ir.blockStart[target]! + phis.length;
 		// Taking the pending exception must precede materializing any folded phis.
 		if (ir.op[first] === Op.Exception) body.push(first++);
-		for (const phi of foldedPhis[target]!) if (live[phi] === 1) body.push(phi);
+		for (const phi of foldedPhis.get(target) ?? []) if (live[phi] === 1) body.push(phi);
 		for (let index = first; index < ir.blockStart[target + 1]!; index++) {
 			const op = ir.op[index]!;
 			if (op === Op.Branch && taken[target] !== Taken.either) {

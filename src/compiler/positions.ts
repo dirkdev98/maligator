@@ -52,12 +52,13 @@ export function encodePositions({ rows, names }: PositionTable): Uint8Array {
 		while (shared > 0 && !known.has(name.slice(0, shared)))
 			do shared--;
 			while (shared > 0 && !".([?".includes(name[shared]!));
-		const added = Array.from(encoder.encode(name.slice(shared))).flatMap((byte) => {
-			if (byte > 0x7f) return [NameEscape.high, byte & 0x7f];
-			return byte === NameEscape.high || byte === NameEscape.control
-				? [NameEscape.control, byte]
-				: byte;
-		});
+		const added: Array<number> = [];
+		for (const byte of encoder.encode(name.slice(shared))) {
+			if (byte > 0x7f) added.push(NameEscape.high, byte & 0x7f);
+			else if (byte === NameEscape.high || byte === NameEscape.control)
+				added.push(NameEscape.control, byte);
+			else added.push(byte);
+		}
 		number((row - previous) * 4 + kind);
 		number(known.get(name.slice(0, shared)) ?? 0);
 		number(added.length);

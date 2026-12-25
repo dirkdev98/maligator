@@ -2250,7 +2250,7 @@ export function analyzeModule(
 			growth.set(name, growthLimit(ir, limits));
 			const result = shareVectors(optimize(ir, { revisits }));
 			lap("optimize");
-			verifySsa(result);
+			if (result !== ir) verifySsa(result);
 			lap("verify");
 			optimized.set(name, result);
 		}
@@ -3064,7 +3064,7 @@ interface OptionalWork {
 }
 
 /**
- * A family's canonical body followed by its position table, the row each operation
+ * A family's canonical body together with its position table, the row each operation
  * that may throw reports, the operations of each described call, and the optional work it
  * has left, which together decide its code. The calls belong here because another family of
  * the declaration can change which of them ask for the same callee. What is left follows
@@ -3077,26 +3077,26 @@ function codeInputs(
 	{ revisits, growth }: OptionalWork,
 	moduleCells: number,
 ): Uint8Array {
-	const canonical = canonicalBytes(ir);
-	const reported: Array<number> = [positionRow(table, ir.entry)];
+	const { rows, names } = table;
+	const words = [moduleCells, revisits, growth.operations, growth.bytes, rows.length];
+	for (const row of rows) words.push(row);
+	words.push(positionRow(table, ir.entry));
+	const reported = words.push(0);
 	for (let index = 0; index < ir.length; index++)
-		if (mayThrow(ir.op[index]!)) reported.push(positionRow(table, ir.position[index]!));
-	const names = new TextEncoder().encode(JSON.stringify(table.names));
-	const words = Int32Array.from([
-		moduleCells,
-		revisits,
-		growth.operations,
-		growth.bytes,
-		table.rows.length,
-		...table.rows,
-		...reported,
-		...callSites.flatMap((sites) => [sites.length, ...sites]),
-	]);
-	const bytes = new Uint8Array(canonical.length + words.byteLength + names.length);
-	bytes.set(canonical);
-	bytes.set(new Uint8Array(words.buffer), canonical.length);
-	bytes.set(names, canonical.length + words.byteLength);
-	return bytes;
+		if (mayThrow(ir.op[index]!)) words.push(positionRow(table, ir.position[index]!));
+	words[reported - 1] = words.length - reported;
+	words.push(callSites.length);
+	for (const sites of callSites) {
+		words.push(sites.length);
+		for (const site of sites) words.push(site);
+	}
+	const text: Array<string> = [];
+	words.push(names.length);
+	for (const { row, kind, text: name } of names) {
+		words.push(row, kind);
+		text.push(name);
+	}
+	return canonicalBytes(ir, words, text);
 }
 
 /** The parameters of Node's CommonJS wrapper, which a top-level lexical declaration cannot repeat. */

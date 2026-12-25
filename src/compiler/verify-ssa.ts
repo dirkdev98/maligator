@@ -15,6 +15,7 @@ import {
 } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { RUNTIME, takesOperands } from "./runtime-operations.ts";
+import { Scratch } from "./scratch.ts";
 import { TYPEOF_ANSWERS } from "./value-types.ts";
 
 /**
@@ -33,6 +34,8 @@ export class VerificationError extends Error {
 		this.rule = rule;
 	}
 }
+
+const scratch = new Scratch();
 
 /**
  * Checks the SSA contract `ir.ts` describes: blocks own contiguous operations with
@@ -53,15 +56,16 @@ export function verifySsa(ir: FamilyIr): void {
 	if (ir.blockStart[0] !== 0 || ir.blockStart[ir.blocks] !== ir.length)
 		fail("block table bounds");
 
-	const operationBlock = new Int32Array(ir.length);
-	const phiCount = new Int32Array(ir.blocks);
+	scratch.reset();
+	const operationBlock = scratch.int32(ir.length);
+	const phiCount = scratch.int32(ir.blocks);
 	for (let blockIndex = 0; blockIndex < ir.blocks; blockIndex++) {
 		const start = ir.blockStart[blockIndex]!;
 		const end = ir.blockStart[blockIndex + 1]!;
 		if (end <= start) fail(`block ${blockIndex} is empty`);
-		operationBlock.fill(blockIndex, start, end);
 		let inPhis = true;
 		for (let index = start; index < end; index++) {
+			operationBlock[index] = blockIndex;
 			const op = ir.op[index]!;
 			if (op === Op.Phi) {
 				if (!inPhis) fail(`v${index}: phi after a non-phi in block ${blockIndex}`);
@@ -297,8 +301,8 @@ export function verifySsa(ir: FamilyIr): void {
 
 	// Number each terminator's two possible edges. A predecessor list links edge
 	// IDs so duplicate targets and arbitrary block numbering need no special case.
-	const firstPredecessor = new Uint32Array(ir.blocks);
-	const nextPredecessor = new Uint32Array(ir.blocks * 2 + 1);
+	const firstPredecessor = scratch.int32(ir.blocks);
+	const nextPredecessor = scratch.int32(ir.blocks * 2 + 1);
 	const twoWay = (op: number) => op === Op.Branch || op === Op.Check;
 	for (let source = ir.blocks - 1; source >= 0; source--) {
 		const last = ir.blockStart[source + 1]! - 1;
@@ -363,7 +367,7 @@ export function verifySsa(ir: FamilyIr): void {
 		}
 	}
 
-	const tree = dominatorTree(ir);
+	const tree = dominatorTree(ir, scratch);
 	if (tree.reachable !== ir.blocks) fail("unreachable blocks");
 
 	let index = 0;

@@ -39,7 +39,7 @@ function fail(message: string): never {
 }
 
 function register(value: Register): number {
-	if (!(Number.isInteger(value) && value >= 0 && value <= 31)) fail(`register ${value}`);
+	if ((value & 31) !== value) fail(`register ${value}`);
 	return value;
 }
 
