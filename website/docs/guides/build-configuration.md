@@ -87,6 +87,8 @@ The executable holds the text of the linked languages for the services it uses a
 
 `Intl.Segmenter` finds words in Thai, Khmer, Lao, Burmese, Chinese and Japanese with a dictionary or model that comes with the language. Without the language, it splits such text by the general Unicode rules.
 
+`Intl.Collator` compares with `usage: "search"` by the rules for sorting. Node.js has other rules for searching in some languages: a German search takes `ä` and `ae` for the same letter.
+
 The build prints a note when the source of the project names a locale that isn't linked, such as `new Intl.NumberFormat("de-DE")` with English only. The check covers literal locales in project code.
 
 ## Choose package export conditions
