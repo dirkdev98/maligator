@@ -45,6 +45,14 @@ describe.skipIf(!buildsNative)("what a program links of the global object", () =
 		return stdout.trimEnd();
 	}
 
+	/** A reader of globals that only `user.js` imports, in a program that creates a loader. */
+	const loading = (main: string): Files => ({
+		"reader.js": `export const read = (name) => typeof globalThis[name];\n`,
+		"user.js": `import { read } from "./reader.js";\nexport const found = read("atob");\n`,
+		"other.cjs": "exports.other = 1;\n",
+		"main.js": `import { createRequire } from "node:module";\nimport { found } from "./user.js";\n${main}`,
+	});
+
 	/**
 	 * Per form, a program that says which names it reads and one that doesn't. The first
 	 * links none of the others, and the second finds the one that its argument names.
@@ -162,6 +170,14 @@ describe.skipIf(!buildsNative)("what a program links of the global object", () =
 				"keys.js": "export const NAME = process.argv[2];\n",
 				"main.js": `import { NAME } from "./keys.js";\n${print("typeof globalThis[NAME]")}`,
 			},
+		},
+		{
+			form: "a module beside one that a created loader names",
+			named: loading(`createRequire(import.meta.url)("./other.cjs");\n${print("found")}`),
+			prints: "function",
+			unknown: loading(
+				print(`createRequire(import.meta.url)("./reader.js").read(process.argv[2])`),
+			),
 		},
 		{
 			form: "a test against a global class",
@@ -311,6 +327,12 @@ ${print("typeof globalThis.pick")}`,
 		"main.js": `import "./user.cjs";\n`,
 	});
 	test.each<[string, Files]>([
+		[
+			"a module that a created loader finds by a computed name",
+			loading(
+				`const load = createRequire(import.meta.url);\nload("./reader.js");\n${print(`load(["./reader.js"].pop()).read(${NAME})`)}`,
+			),
+		],
 		[
 			"`this` of a method that the program keeps under a global name",
 			{

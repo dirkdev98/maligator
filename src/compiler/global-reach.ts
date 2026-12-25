@@ -52,9 +52,11 @@ export interface ObjectTraits {
 export function objectTraits(outline: ModuleOutline): ObjectTraits | undefined {
 	let roams = false;
 	let loadsAny = outline.computedImports === true;
-	for (const { flow, createdRequires } of outline.families) {
+	for (const { flow } of outline.families) {
 		if (flow?.global ?? flow?.intl ?? flow?.methods) roams = true;
-		if (flow?.loads === "any" || createdRequires) loadsAny = true;
+		// A loader from `createRequire` only finds what its module requests with it, and the
+		// modules of those requests leak.
+		if (flow?.loads === "any") loadsAny = true;
 	}
 	if (!roams && !loadsAny) return undefined;
 	return {
