@@ -388,6 +388,25 @@ ${print("typeof globalThis.pick")}`,
 			},
 		],
 		[
+			"a function that is given a test for its instances",
+			{
+				"main.js": `let result;\nfunction Shape() {}\nObject.defineProperty(Shape, Symbol.hasInstance, { value: (root) => { result = root[${NAME}]; } });\nglobalThis instanceof Shape;\n${found("result")}`,
+			},
+		],
+		[
+			"a function of another module that is given a test for its instances",
+			{
+				"shape.js": `export let result;\nexport function Shape() {}\nReflect.defineProperty(Shape, Symbol.hasInstance, { value(root) { result = root[${NAME}]; } });\n`,
+				"main.js": `import { result, Shape } from "./shape.js";\nglobalThis instanceof Shape;\n${found("result")}`,
+			},
+		],
+		[
+			"a method `call` that a local function gets",
+			{
+				"main.js": `function read(name) {\n\tconst hook = () => {};\n\thook.call = (root, key) => root[key];\n\treturn hook.call(globalThis, name);\n}\n${found(`read(${NAME})`)}`,
+			},
+		],
+		[
 			"a prototype given by a constant key",
 			{
 				"key.js": `export const KEY = "__proto__";\n`,
@@ -484,6 +503,46 @@ ${print("typeof globalThis.pick")}`,
 		link(target);
 		expect(run(target, UNNAMED)).toBe("function");
 	});
+
+	const lines = (count: number, line: (index: number) => string) =>
+		Array.from({ length: count }, (_, index) => `${line(index)}\n`).join("");
+	const FUNCTIONS = 1_000;
+	test.each<[string, Files]>([
+		[
+			"results that pass through",
+			{
+				"main.js": `export function f0() { return globalThis; }\n${lines(FUNCTIONS, (index) => `export function f${index + 1}() { return f${index}(); }`)}${found(`f${FUNCTIONS}()[${NAME}]`)}`,
+			},
+		],
+		[
+			"returned functions of",
+			{
+				"main.js": `import "./chain.cjs";\n`,
+				"chain.cjs": `function f0() { return () => globalThis; }\n${lines(FUNCTIONS, (index) => `function f${index + 1}() { return f${index}; }`)}let last = f${FUNCTIONS};\nwhile (last !== globalThis) last = last();\n${found(`last[${NAME}]`)}`,
+			},
+		],
+		[
+			"callbacks that pass through",
+			{
+				"main.js": `${lines(FUNCTIONS, (index) => `export function f${index}(next) { next(f${index + 1}); return next; }`)}export function f${FUNCTIONS}(root) { if (root === globalThis) ${found(`root[${NAME}]`)} }\nexport const hook = f${FUNCTIONS};\nf0(() => {});\nhook.call(undefined, globalThis);\n`,
+			},
+		],
+	])("the global object keeps every global for %s a thousand functions", (_, files) => {
+		const target = sourceProject(files);
+		link(target);
+		expect(run(target, UNNAMED)).toBe("function");
+	});
+
+	// Comparing every export with every other takes minutes for this many.
+	test("a namespace of thousands of functions builds in seconds", () => {
+		const count = 4_000;
+		const target = sourceProject({
+			"library.js": lines(count, (index) => `export function f${index}(x) { return x; }`),
+			"main.js": `import * as library from "./library.js";\nlet found = 0;\n${lines(count, (index) => `found += library.f${index}.call(globalThis, 1);`)}${print("found")}`,
+		});
+		expect(link(target)).not.toContain(UNNAMED_ROW);
+		expect(run(target)).toBe(String(count));
+	}, 60_000);
 
 	test("a key that a CommonJS module exports links the global it names", () => {
 		const target = sourceProject(

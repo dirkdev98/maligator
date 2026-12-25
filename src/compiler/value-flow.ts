@@ -285,6 +285,8 @@ for (const op of [
 
 const ALTERNATIVES = 24;
 const DEPTH = 5;
+/** How many functions a search may be in the middle of, which bounds the stack it needs. */
+const TRAVEL_DEPTH = 100;
 /** How far the results of calls are followed into further calls. */
 const NESTING = 3;
 
@@ -389,6 +391,7 @@ class FlowReader {
 	readonly #accessed = new Map<ReadonlyArray<Value>, ContextIndex>();
 	readonly #contexts = new Map<Value, ReadonlySet<Value> | undefined>();
 	readonly #found = new Map<Value, Found>();
+	#travelDepth = 0;
 	readonly #travels = new Map<string, Travel | undefined>();
 	readonly #global: Array<Value> = [];
 	readonly #intl: Array<Value> = [];
@@ -2017,8 +2020,11 @@ class FlowReader {
 
 	#travelOf(name: string): Travel {
 		if (this.#travels.has(name)) return this.#travels.get(name) ?? NOWHERE;
+		if (this.#travelDepth === TRAVEL_DEPTH) return NOWHERE;
 		this.#travels.set(name, undefined);
+		this.#travelDepth++;
 		const uses = this.#follow(this.#functions.get(name) ?? []);
+		this.#travelDepth--;
 		const sites = [...(this.#directCalls.get(name) ?? [])];
 		let closed = this.#byName.get(name)!.ir.kind === "closure";
 		let escapes = false;
@@ -2055,9 +2061,12 @@ const ELEMENT_READERS: ReadonlySet<string> = new Set([
 /** The members of a function that call it, or bind it to a receiver. */
 const CALLING_MEMBERS: ReadonlySet<string> = new Set(["apply", "bind", "call"]);
 
-/** Whether storing under a name can give a function its own `call`, `apply` or `bind`. */
+/**
+ * Whether storing under a name can give a function a member that the engine or a caller runs
+ * in the place of an inherited one: `call`, `apply`, `bind` or the test of `instanceof`.
+ */
 export function setsCaller(name: string): boolean {
-	return name === ANY_METHOD || CALLING_MEMBERS.has(name);
+	return name === ANY_METHOD || name === SYMBOL_NAME || CALLING_MEMBERS.has(name);
 }
 
 /** Members of a function that lead back to it, or call it in a way nobody describes. */
@@ -2080,7 +2089,7 @@ const LEADING_TO_MODULES: ReadonlySet<string> = new Set([
 /** The `require` of a CommonJS module. */
 const REQUIRE: Origin = `${Known.parameter}require`;
 
-function file<K, V>(lists: Map<K, Array<V>>, key: K, entry: V): void {
+export function file<K, V>(lists: Map<K, Array<V>>, key: K, entry: V): void {
 	const known = lists.get(key);
 	if (known === undefined) lists.set(key, [entry]);
 	else known.push(entry);

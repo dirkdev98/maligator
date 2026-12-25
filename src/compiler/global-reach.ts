@@ -10,6 +10,7 @@ import type { ModuleOutline } from "./source.ts";
 import {
 	ANY_METHOD,
 	COMPUTED_METHOD,
+	file,
 	HARMLESS,
 	KEYED,
 	RETURNS_TARGET,
@@ -97,6 +98,15 @@ interface Seen {
 	readonly module: string;
 	readonly uses: Uses;
 }
+/** What the declarations of a module recorded, by what a search asks for. */
+interface ModuleFlow {
+	readonly flows: ReadonlyArray<ValueFlow>;
+	readonly functions: ReadonlyMap<string, FunctionFlow>;
+	readonly reads: ReadonlyMap<Place, ReadonlyArray<Seen>>;
+	readonly stores: ReadonlyMap<Place, Found>;
+	/** It can load what it requires by a name it computes. */
+	readonly computesRequires: boolean;
+}
 interface Callers {
 	readonly calls: ReadonlyArray<{
 		readonly module: string;
@@ -109,9 +119,27 @@ interface Resolved {
 	readonly module: string;
 	readonly origin: Origin;
 }
+/** The names under which a module offers bindings, its own and those of others. */
+interface Offered {
+	readonly byBinding: ReadonlyMap<string, ReadonlyArray<string>>;
+	/** Names for which no binding can be told. */
+	readonly unclear: ReadonlyArray<string>;
+}
+/** What a module does with each binding it takes from another one. */
+interface Taken {
+	/** By the binding, for what it imports by name. */
+	readonly named: ReadonlyMap<string, ReadonlyArray<Uses>>;
+	/** It imports a name for which no binding can be told. */
+	readonly isUnclear: boolean;
+	/** What it does with each module object it gets. */
+	readonly objects: ReadonlyArray<Uses>;
+}
+type Members = ReadonlyMap<string, ReadonlyArray<Seen>>;
 
 const LOST: Callers = { calls: [], results: [], known: false };
 const DEPTH = 24;
+/** How many functions a search may be in the middle of, which bounds the stack it needs. */
+const CALLER_DEPTH = 100;
 const LOADED_BY_NAME = "which the program can load by a name it computes";
 
 export function reachObjects(
@@ -133,7 +161,7 @@ class Reach {
 	readonly #methods = new Map<string, ReachedBy>();
 	readonly #consulted = new Set<string>();
 	readonly #exports: ExportScope;
-	readonly #flows = new Map<string, ReadonlyArray<ValueFlow>>();
+	readonly #flows = new Map<string, ModuleFlow>();
 	readonly #arrived = new Set<string>();
 	readonly #callers = new Map<string, Callers | undefined>();
 	readonly #plain = new Map<string, boolean>();
@@ -147,7 +175,17 @@ class Reach {
 		intl: new Map<string, Map<string, (target: Resolved) => void>>(),
 	};
 	readonly #exportUses = new Map<string, ReadonlyArray<Seen> | undefined>();
+	readonly #functionPlaces = new Map<string, ReadonlyMap<string, Place>>();
+	readonly #exportedPlaces = new Map<string, ReadonlySet<Place>>();
+	readonly #resolvedExports = new Map<string, Resolved | undefined>();
+	readonly #offered = new Map<string, Offered>();
+	readonly #passedOn = new Map<string, ReadonlySet<string>>();
+	readonly #taken = new Map<string, Taken>();
+	readonly #members = new Map<Uses, Members | undefined>();
+	/** What is left to do for each place an object arrived at. */
+	readonly #pending: Array<() => void> = [];
 	#depth = 0;
+	#callerDepth = 0;
 	/** Why the last search for readers gave up, for whoever asks what forced an answer. */
 	#gaveUp = "";
 
@@ -159,12 +197,13 @@ class Reach {
 
 	run(roaming: Iterable<string>): Reached {
 		for (const module of roaming)
-			for (const { global = [], intl = [], methods = [] } of this.#flowsOf(module)) {
+			for (const { global = [], intl = [], methods = [] } of this.#flowOf(module).flows) {
 				this.#uses("global", module, global, { module, at: undefined, why: "" });
 				this.#uses("intl", module, intl, { module, at: undefined, why: "" });
 				for (const [receiver, key, at] of methods)
 					this.#method(module, receiver, key, { module, at, why: COMPUTED_METHOD });
 			}
+		for (const go of this.#pending) go();
 		return {
 			globals: this.#reached.global,
 			intl: this.#reached.intl,
@@ -325,7 +364,7 @@ class Reach {
 		const key = `${object}\t${module}\t${place}`;
 		if (this.#arrived.has(key)) return;
 		this.#arrived.add(key);
-		go();
+		this.#pending.push(go);
 	}
 
 	/** The object is what everyone who reads `place` gets. */
@@ -475,10 +514,7 @@ class Reach {
 	#store(object: ObjectKind, name: string, target: Resolved): void {
 		const { origin } = target;
 		if (isPrimitive(origin) && origin !== Known.record) return;
-		const stored = this.#stored[object];
-		const known = stored.get(name);
-		if (known === undefined) stored.set(name, [target]);
-		else known.push(target);
+		file(this.#stored[object], name, target);
 		for (const [awaited, takers] of [...this.#awaited[object]])
 			if (mayMatch(awaited, name)) for (const take of [...takers.values()]) take(target);
 	}
@@ -498,24 +534,31 @@ class Reach {
 			if (mayMatch(name, stored)) for (const target of [...targets]) take(target);
 	}
 
-	#flowsOf(module: string): ReadonlyArray<ValueFlow> {
+	#flowOf(module: string): ModuleFlow {
 		const known = this.#flows.get(module);
 		if (known !== undefined) return known;
-		this.#consulted.add(module);
-		const flows =
-			this.#scope
-				.outlineOf(module)
-				?.families.flatMap(({ flow }) => (flow === undefined ? [] : [flow])) ?? [];
-		this.#flows.set(module, flows);
-		return flows;
+		const flows: Array<ValueFlow> = [];
+		const functions = new Map<string, FunctionFlow>();
+		const reads = new Map<Place, Array<Seen>>();
+		const stores = new Map<Place, Array<Origin>>();
+		for (const { flow } of this.#outline(module)?.families ?? []) {
+			if (flow === undefined) continue;
+			flows.push(flow);
+			for (const [name, described] of Object.entries(flow.functions ?? {}))
+				functions.set(name, described);
+			for (const [place, uses] of Object.entries(flow.reads ?? {}))
+				file(reads, place, { module, uses });
+			for (const [place, found] of Object.entries(flow.stores ?? {}))
+				for (const origin of found) file(stores, place, origin);
+		}
+		const computesRequires = flows.some(({ loads }) => loads !== undefined);
+		const flow = { flows, functions, reads, stores, computesRequires };
+		this.#flows.set(module, flow);
+		return flow;
 	}
 
 	#functionOf(module: string, name: string): FunctionFlow | undefined {
-		for (const { functions } of this.#flowsOf(module)) {
-			const described = functions?.[name];
-			if (described !== undefined) return described;
-		}
-		return undefined;
+		return this.#flowOf(module).functions.get(name);
 	}
 
 	#parameter(module: string, name: string, index: number): Uses {
@@ -525,16 +568,12 @@ class Reach {
 		return index >= rest ? 0 : (parameters[index] ?? []);
 	}
 
-	/** Whether a module can load what it requires by a name it computes. */
 	#computesRequires(module: string): boolean {
-		return this.#flowsOf(module).some(({ loads }) => loads !== undefined);
+		return this.#flowOf(module).computesRequires;
 	}
 
 	#readsOf(module: string, place: Place): ReadonlyArray<Seen> {
-		return this.#flowsOf(module).flatMap(({ reads }) => {
-			const uses = reads?.[place];
-			return uses === undefined ? [] : [{ module, uses }];
-		});
+		return this.#flowOf(module).reads.get(place) ?? [];
 	}
 
 	/** What everyone who can read a place does with what it holds, when all of them are known. */
@@ -557,56 +596,123 @@ class Reach {
 
 	/** Reads by importers of a binding that an ES module exports: a cell or a function. */
 	#bindingReaders(module: string, place: Place): ReadonlyArray<Seen> | undefined {
-		const { exportsOf } = this.#scope;
-		const isExported = (exportsOf(module) ?? []).some(
-			({ interface: entry }) => bindingPlace(this.#outline(module), entry) === place,
-		);
-		if (!isExported) return [];
+		if (!this.#exportedPlacesOf(module).has(place)) return [];
 		if (this.#loadsAny) return this.#giveUp(LOADED_BY_NAME);
 		const readers: Array<Seen> = [];
+		const binding = bindingKey({ module, origin: place });
 		// The modules through which the binding can be had, by any name.
 		const offering = new Set([module]);
-		for (const offered of offering)
+		for (const offered of offering) {
+			const { byBinding, unclear } = this.#offeredBy(offered);
+			const names = byBinding.get(binding) ?? [];
 			for (const importer of this.#scope.importersOf(offered)) {
 				if (this.#computesRequires(importer)) return this.#giveUp(LOADED_BY_NAME);
-				for (const { interface: entry } of exportsOf(importer) ?? [])
-					if (
-						(entry.kind === "reexport" ||
-							entry.kind === "star" ||
-							entry.kind === "namespace") &&
-						this.#scope.resolve(importer, entry.specifier) === offered
-					)
-						offering.add(importer);
-				for (const { imported, isRequired, uses } of this.#requestsOf(
-					importer,
-					offered,
-				)) {
-					if (imported !== undefined) {
-						const found = this.#exported(offered, imported);
-						if (found === undefined) return this.#giveUp(`imported by ${importer}`);
-						if (found.module === module && found.origin === place)
-							readers.push({ module: importer, uses });
-						continue;
-					}
-					// A CommonJS module hands out its exports object, not these bindings.
-					if (isRequired && this.#isCommonJS(offered)) continue;
-					let everywhere: ReadonlyArray<Seen> | undefined;
-					for (const name of this.#namesOf(offered)) {
-						const found = this.#exported(offered, name);
-						if (found && (found.module !== module || found.origin !== place)) continue;
-						everywhere ??= this.#followed([{ module: importer, uses }], (method) => {
-							const target = this.#exported(offered, method);
-							return target === undefined ? [] : [target];
-						});
-						if (everywhere === undefined) return undefined;
-						const members = memberUses(everywhere, name);
-						if (found === undefined && members.length > 0)
-							return this.#giveUp(`imported by ${importer}`);
-						readers.push(...members);
-					}
+				if (this.#passesOn(importer).has(offered)) offering.add(importer);
+				const { named, isUnclear, objects } = this.#takenFrom(importer, offered);
+				if (isUnclear) return this.#giveUp(`imported by ${importer}`);
+				for (const uses of named.get(binding) ?? [])
+					readers.push({ module: importer, uses });
+				if (names.length === 0 && unclear.length === 0) continue;
+				for (const object of objects) {
+					const members = this.#membersOf(importer, offered, object);
+					if (members === undefined) return undefined;
+					if (unclear.some((name) => members.has(name)))
+						return this.#giveUp(`imported by ${importer}`);
+					for (const name of names) readers.push(...(members.get(name) ?? []));
 				}
 			}
+		}
 		return readers;
+	}
+
+	/** The cells and functions of a module that it exports. */
+	#exportedPlacesOf(module: string): ReadonlySet<Place> {
+		let places = this.#exportedPlaces.get(module);
+		if (places === undefined) {
+			const found = new Set<Place>();
+			for (const { interface: entry } of this.#scope.exportsOf(module) ?? []) {
+				const place = this.#bindingPlace(module, entry);
+				if (place !== undefined) found.add(place);
+			}
+			this.#exportedPlaces.set(module, (places = found));
+		}
+		return places;
+	}
+
+	#offeredBy(module: string): Offered {
+		let offered = this.#offered.get(module);
+		if (offered === undefined) {
+			const byBinding = new Map<string, Array<string>>();
+			const unclear: Array<string> = [];
+			for (const name of this.#namesOf(module)) {
+				const found = this.#exported(module, name);
+				if (found === undefined) unclear.push(name);
+				else file(byBinding, bindingKey(found), name);
+			}
+			this.#offered.set(module, (offered = { byBinding, unclear }));
+		}
+		return offered;
+	}
+
+	/** The modules whose exports a module exports in turn. */
+	#passesOn(module: string): ReadonlySet<string> {
+		let targets = this.#passedOn.get(module);
+		if (targets === undefined) {
+			const found = new Set<string>();
+			for (const { interface: entry } of this.#scope.exportsOf(module) ?? [])
+				if (
+					entry.kind === "reexport" ||
+					entry.kind === "star" ||
+					entry.kind === "namespace"
+				) {
+					const target = this.#scope.resolve(module, entry.specifier);
+					if (target !== undefined) found.add(target);
+				}
+			this.#passedOn.set(module, (targets = found));
+		}
+		return targets;
+	}
+
+	#takenFrom(importer: string, module: string): Taken {
+		const key = `${importer}	${module}`;
+		let taken = this.#taken.get(key);
+		if (taken === undefined) {
+			const named = new Map<string, Array<Uses>>();
+			const objects: Array<Uses> = [];
+			let isUnclear = false;
+			for (const { imported, isRequired, uses } of this.#requestsOf(importer, module)) {
+				if (imported !== undefined) {
+					const found = this.#exported(module, imported);
+					if (found === undefined) isUnclear = true;
+					else file(named, bindingKey(found), uses);
+				}
+				// A CommonJS module hands out its exports object, not these bindings.
+				else if (!isRequired || !this.#isCommonJS(module)) objects.push(uses);
+			}
+			this.#taken.set(key, (taken = { named, isUnclear, objects }));
+		}
+		return taken;
+	}
+
+	/** What `importer` does with each member of a module object, when it keeps it to itself. */
+	#membersOf(importer: string, module: string, object: Uses): Members | undefined {
+		if (this.#members.has(object))
+			return (
+				this.#members.get(object) ?? this.#giveUp(`whose module leaks in ${importer}`)
+			);
+		// Asked for again while it is being found, it counts as leaking.
+		this.#members.set(object, undefined);
+		const uses = this.#followed([{ module: importer, uses: object }], (method) => {
+			const target = this.#exported(module, method);
+			return target === undefined ? [] : [target];
+		});
+		if (uses === undefined) return undefined;
+		const members = new Map<string, Array<Seen>>();
+		for (const { module: user, uses: known } of uses)
+			for (const use of known || [])
+				if (use[0] === ".") file(members, use[1], { module: user, uses: use[2] });
+		this.#members.set(object, members);
+		return members;
 	}
 
 	/** Reads of one member of what a CommonJS module exports, or of the whole for `WHOLE`. */
@@ -651,12 +757,12 @@ class Reach {
 			// Nothing describes a load whose result no operation of its own reads.
 			if (objects.length === 0 && (dynamic || isRequired)) yield { isRequired, uses: 0 };
 			if (isRequired) continue;
-			for (const { reads } of this.#flowsOf(importer))
-				for (const [at, uses] of Object.entries(reads ?? {})) {
-					if (!at.startsWith(Root.import)) continue;
-					const [imported, from] = importOf(at);
-					if (from === specifier) yield { imported, isRequired, uses };
-				}
+			for (const [at, reads] of this.#flowOf(importer).reads) {
+				if (!at.startsWith(Root.import)) continue;
+				const [imported, from] = importOf(at);
+				if (from !== specifier) continue;
+				for (const { uses } of reads) yield { imported, isRequired, uses };
+			}
 		}
 	}
 
@@ -667,18 +773,17 @@ class Reach {
 			for (const { imported, uses } of this.#requestsOf(importer, module))
 				if (imported === undefined) yield { module: importer, uses };
 		// Its ES module side keeps the members that imports can name in cells.
-		for (const { stores } of this.#flowsOf(module))
-			for (const [place, found] of Object.entries(stores ?? {}))
-				for (const origin of found)
-					if (rootOf(origin) === EXPORTS) {
-						const member = origin.slice(EXPORTS.length + 2);
-						for (const seen of this.#bindingReaders(module, place) ?? [
-							{ module, uses: 0 as const },
-						])
-							yield member === ""
-								? seen
-								: { module: seen.module, uses: [[".", member, seen.uses]] };
-					}
+		for (const [place, found] of this.#flowOf(module).stores)
+			for (const origin of found)
+				if (rootOf(origin) === EXPORTS) {
+					const member = origin.slice(EXPORTS.length + 2);
+					for (const seen of this.#bindingReaders(module, place) ?? [
+						{ module, uses: 0 as const },
+					])
+						yield member === ""
+							? seen
+							: { module: seen.module, uses: [[".", member, seen.uses]] };
+				}
 	}
 
 	/**
@@ -757,8 +862,14 @@ class Reach {
 	#callersOf(module: string, name: string): Callers {
 		const key = `${module}\t${name}`;
 		if (this.#callers.has(key)) return this.#callers.get(key) ?? LOST;
+		if (this.#callerDepth === CALLER_DEPTH) {
+			this.#giveUp("which goes through too many functions");
+			return LOST;
+		}
 		this.#callers.set(key, undefined);
+		this.#callerDepth++;
 		const found = this.#findCallers(module, name) ?? LOST;
+		this.#callerDepth--;
 		this.#callers.set(key, found);
 		return found;
 	}
@@ -841,12 +952,39 @@ class Reach {
 
 	/** The binding a module exports under a name, as an origin in the module that owns it. */
 	#exported(module: string, name: string): Resolved | undefined {
+		const key = `${module}\t${name}`;
+		if (this.#resolvedExports.has(key)) return this.#resolvedExports.get(key);
+		const exported = this.#resolveExport(module, name);
+		this.#resolvedExports.set(key, exported);
+		return exported;
+	}
+
+	#resolveExport(module: string, name: string): Resolved | undefined {
 		const found = resolveExport(this.#exports, module, name);
 		if (found === undefined || found === "ambiguous") return undefined;
 		if (found.interface.kind === "host") return { module, origin: Known.unknown };
 		if (found.interface.kind === "namespace") return undefined;
-		const place = bindingPlace(this.#outline(found.module), found.interface);
+		const place = this.#bindingPlace(found.module, found.interface);
 		return { module: found.module, origin: place ?? Known.constant + found.name };
+	}
+
+	#bindingPlace(
+		module: string,
+		entry: ModuleOutline["exports"][number]["interface"],
+	): Place | undefined {
+		if (entry.kind === "state") return `${Root.slot}${entry.slot}`;
+		if (entry.kind !== "function") return undefined;
+		let places = this.#functionPlaces.get(module);
+		if (places === undefined) {
+			places = new Map(
+				this.#outline(module)?.families.map(({ symbol, name }) => [
+					symbol,
+					Root.function + name,
+				]),
+			);
+			this.#functionPlaces.set(module, places);
+		}
+		return places.get(entry.symbol);
 	}
 
 	/** Everything a value can be, across bindings; undefined when something else could be. */
@@ -886,11 +1024,8 @@ class Reach {
 				return at;
 			case Root.slot: {
 				if (member !== undefined) return undefined;
-				const stored = this.#flowsOf(module).flatMap(({ stores }) => {
-					const value = stores?.[root];
-					return value === undefined ? [] : [value];
-				});
-				return stored.length === 0 ? undefined : within(stored.flat());
+				const stored = this.#flowOf(module).stores.get(root);
+				return stored && within(stored);
 			}
 			case Known.constant: {
 				const expression = this.#outline(module)?.constants.find(
@@ -981,14 +1116,8 @@ class Reach {
 	}
 }
 
-function bindingPlace(
-	outline: ModuleOutline | undefined,
-	entry: ModuleOutline["exports"][number]["interface"],
-): Place | undefined {
-	if (entry.kind === "state") return `${Root.slot}${entry.slot}`;
-	if (entry.kind !== "function") return undefined;
-	const family = outline?.families.find(({ symbol }) => symbol === entry.symbol);
-	return family && Root.function + family.name;
+function bindingKey({ module, origin }: Resolved): string {
+	return `${module}\t${origin}`;
 }
 
 /** What `uses`, which name every member, do with one of them. */
