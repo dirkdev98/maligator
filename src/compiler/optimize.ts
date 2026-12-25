@@ -1,6 +1,6 @@
 import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { reuseAvailableValues, Taken } from "./available.ts";
-import { Demands } from "./demand.ts";
+import { Demands, onlyRefusesNullish } from "./demand.ts";
 import { effectsOf, OBSERVABLE } from "./effects.ts";
 import {
 	compact,
@@ -459,6 +459,9 @@ function rewrite(
 		mayBeString: (operand: number) => (typeOf(operand) & Type.string) !== 0,
 	};
 	const ownDataFacts = { ...operandFacts, isOwnData: () => true };
+	const refusesNothing = (index: number) =>
+		onlyRefusesNullish(ir, index) &&
+		(typeOf(ir.operands[ir.b[index]!]!) & NULLISH) === 0;
 	const effects = new Uint8Array(ir.length);
 	reuseAvailableValues({
 		analysis,
@@ -472,7 +475,7 @@ function rewrite(
 		},
 		setConstant,
 		effectsOf: (index, isOwnData) =>
-			templateLengthBounds.has(index)
+			templateLengthBounds.has(index) || refusesNothing(index)
 				? 0
 				: effectsOf(graph, index, isOwnData ? ownDataFacts : operandFacts),
 	});
