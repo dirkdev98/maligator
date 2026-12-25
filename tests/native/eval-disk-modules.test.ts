@@ -764,6 +764,7 @@ describe.skipIf(!buildsEvalFixtures())(
 		beforeAll(() => {
 			root = realpathSync(mkdtempSync(path.join(tmpdir(), "mal-disk-peers-")));
 			writeTree(path.join(root, "cli"), {
+				"package.json": manifest({ name: "cli", version: "1.0.0" }),
 				"main.mjs": `import path from "node:path";
 import { pathToFileURL } from "node:url";
 import ui from "ui";
@@ -791,6 +792,7 @@ if (process.env.SHARED) console.log(JSON.stringify([project.ui === ui, project.r
 			] as const) {
 				writeTree(path.join(root, name, "node_modules"), toolkit(react, "project"));
 				writeTree(path.join(root, name), {
+					"package.json": manifest({ name, version: "1.0.0" }),
 					"plugin.mjs": `import own from "private";
 import react from "react";
 import ui from "ui";
@@ -803,12 +805,18 @@ export default { own, react, ui, utils };
 
 		afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-		it("loads the project's package when it finds another peer, however deep", () => {
-			const cwd = path.join(root, "other-peer");
-			expect(runToStdout(binary, { cwd })).toBe(
-				nodeReferenceOutput([path.join(root, "cli/main.mjs")], { cwd }),
-			);
-		});
+		it.each(["../bin/cli", "bin/cli", "node_modules/cli/bin/cli"])(
+			"loads the project's packages when they or their peers differ, run as %s",
+			(executable) => {
+				const cwd = path.join(root, "other-peer");
+				const file = path.join(cwd, executable);
+				mkdirSync(path.dirname(file), { recursive: true });
+				if (file !== binary) copyFileSync(binary, file);
+				expect(runToStdout(file, { cwd })).toBe(
+					nodeReferenceOutput([path.join(root, "cli/main.mjs")], { cwd }),
+				);
+			},
+		);
 
 		it("shares a package whose peers are the program's, but none that isn't published", () => {
 			expect(
@@ -840,10 +848,13 @@ describe.skipIf(!buildsEvalFixtures())("an application without a version", () =>
 			"app/main.mjs": `import { readdirSync } from "node:fs";
 import registry from "./registry.cjs";
 import { Base, state } from "./state.mjs";
+import seen from "shared";
 const routes = readdirSync("routes").sort();
 const loaded = await Promise.all(routes.map((file) => import(new URL("routes/" + file, "file://" + process.cwd() + "/").href)));
-console.log(loaded.map(({ default: Route }) => new Route() instanceof Base), state.count, registry.names);
+console.log(loaded.map(({ default: Route }) => new Route() instanceof Base), state.count, registry.names, seen);
 `,
+			"app/node_modules/shared/package.json": manifest({ name: "shared", private: true }),
+			"app/node_modules/shared/index.js": "module.exports = [];\n",
 			"app/state.mjs": "export const state = { count: 0 };\nexport class Base {}\n",
 			"app/registry.cjs": "exports.names = [];\n",
 			...Object.fromEntries(
@@ -851,7 +862,9 @@ console.log(loaded.map(({ default: Route }) => new Route() instanceof Base), sta
 					`app/routes/${name}.mjs`,
 					`import registry from "../registry.cjs";
 import { Base, state } from "../state.mjs";
+import seen from "shared";
 state.count++;
+seen.push("${name}");
 registry.names.push("${name}");
 export default class extends Base {}
 `,

@@ -181,6 +181,7 @@ export class ModuleLoader {
 	/** Installations found to be other ones, which stay so once their files are loaded. */
 	readonly #separate = new Set<string>();
 	#held: ProgramModules | undefined;
+	#home: boolean | undefined;
 
 	constructor(host: ModuleHost) {
 		this.#host = host;
@@ -540,9 +541,9 @@ export class ModuleLoader {
 	}
 
 	/**
-	 * The installation that a package of the program stands for: the one the executable
-	 * finds, else the outermost one that requests from `root` upwards could find and that
-	 * `#standsFor` accepts, which is where a program and its plugins share their packages.
+	 * The installation that a package of the program stands for: its own one, else the
+	 * outermost one that requests from `root` upwards could find and that `#standsFor`
+	 * accepts, which is where a program and its plugins share their packages.
 	 */
 	#bind(held: EmbeddedPackage, root: string): string | undefined {
 		const own = this.#ownInstallation(held);
@@ -569,27 +570,64 @@ export class ModuleLoader {
 		return undefined;
 	}
 
-	/** The installation of a package that is bound already, or that the executable finds. */
+	/**
+	 * The installation of a package that is bound already, that the executable lies in, or
+	 * that it finds at home.
+	 */
 	#ownInstallation(held: EmbeddedPackage): string | undefined {
 		const known = this.#bindings.get(held);
 		if (known !== undefined) return known;
-		const { executable } = this.#program;
-		const beside = this.#imports.packageRoot(
-			executable,
-			held.manifest.name as string,
-			this.#disk,
-		);
 		const found =
-			(beside && this.#installed(held, beside)) ??
+			(this.#atHome() ? this.#besideExecutable(held) : undefined) ??
 			this.#imports
-				.named(executable, this.#disk)
+				.named(this.#program.executable, this.#disk)
 				.find(({ manifest }) => samePackage(held.manifest, manifest))?.root;
 		if (found !== undefined) this.#bindings.set(held, found);
 		return found;
 	}
 
+	/**
+	 * Whether the executable lies among the packages its program was built from, in that
+	 * checkout or a copy of it. In a project that installed it or got a copy, it finds the
+	 * project's packages: one with the same name and version may import another `react`
+	 * there, and an unpublished one may be another package altogether.
+	 */
+	#atHome(): boolean {
+		return (this.#home ??= this.#findsHome());
+	}
+
+	#findsHome(): boolean {
+		const { executable, entry } = this.#program;
+		if (isInstalled(executable)) return false;
+		const { imports, inputs } = this.#programModules();
+		const around = this.#imports.named(executable, this.#disk);
+		const own = imports.named(entry, inputs);
+		if (own.length === 0) return around.length === 0;
+		// Only its packages were copied along.
+		if (this.#imports.scope(executable, this.#disk) === undefined) return true;
+		return own.some((held) => {
+			if (around.some(({ manifest }) => samePackage(held.manifest, manifest)))
+				return true;
+			// A workspace links its members, and the executable may lie outside its own.
+			const member = this.#besideExecutable(held);
+			return member !== undefined && !isInstalled(member);
+		});
+	}
+
+	#besideExecutable(held: Pick<EmbeddedPackage, "manifest">): string | undefined {
+		const found = this.#imports.packageRoot(
+			this.#program.executable,
+			held.manifest.name as string,
+			this.#disk,
+		);
+		return found && this.#installed(held, found);
+	}
+
 	/** The real path of `directory` when it holds an installation of `held`. */
-	#installed(held: EmbeddedPackage, directory: string): string | undefined {
+	#installed(
+		held: Pick<EmbeddedPackage, "manifest">,
+		directory: string,
+	): string | undefined {
 		const [kind, real] = this.#host.probe(directory);
 		if (kind !== "directory") return undefined;
 		const found = this.#imports.scope(joinPath(real!, "package.json"), this.#disk);
@@ -599,11 +637,11 @@ export class ModuleLoader {
 	}
 
 	/**
-	 * Whether an installation the executable doesn't find is the package `held`, loaded from
-	 * another place. It is when it has the same published contents, and every package that
-	 * the modules of `held` import is the one the program holds, too: a module of the
-	 * program always gets the program's `react`, also where the project beside this
-	 * installation has another. `group` has the installations this assumes.
+	 * Whether an installation in another place is the package `held`. It is when it has the
+	 * same published contents, and every package that the modules of `held` import is the
+	 * one the program holds, too: a module of the program always gets the program's
+	 * `react`, also where the project beside this installation has another. `group` has the
+	 * installations this assumes.
 	 */
 	#standsFor(
 		held: EmbeddedPackage,
@@ -968,6 +1006,10 @@ function parsedUrl(specifier: string, base: string | undefined): URL | undefined
 	} catch {
 		return undefined;
 	}
+}
+
+function isInstalled(file: string): boolean {
+	return file.includes("/node_modules/");
 }
 
 function samePackage(left: PackageManifest, right: PackageManifest): boolean {
