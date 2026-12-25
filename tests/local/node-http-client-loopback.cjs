@@ -115,7 +115,12 @@ server.listen(0, "127.0.0.1", () => {
 		() => http.request({ protocol: "https:", hostname: "localhost", port }),
 		/protocol/i,
 	);
-	expectThrow("port", () => http.request({ hostname: "localhost", port: 65536 }), /port/);
+	expectThrow(
+		"port",
+		() => http.request({ hostname: "localhost", port: 65536 }),
+		/^Port should be/,
+		"ERR_SOCKET_BAD_PORT",
+	);
 	expectThrow(
 		"path",
 		() => http.request({ hostname: "localhost", port, path: "/bad path" }),
