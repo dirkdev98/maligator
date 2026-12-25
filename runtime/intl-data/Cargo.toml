@@ -45,9 +45,12 @@ icu_segmenter = { version = "=2.4.0", default-features = false, features = [
 	"datagen",
 ] }
 icu_segmenter_data = "=2.4.0"
+icu_time = { version = "=2.4.0", default-features = false, features = ["datagen"] }
+icu_time_data = "=2.4.0"
 serde = { version = "1", features = ["derive"] }
 yoke = { version = "0.8.4", features = ["derive"] }
 zerofrom = { version = "0.1.8", features = ["derive"] }
+zerotrie = "0.2"
 zerovec = { version = "0.11.9", features = ["databake", "derive", "serde", "yoke"] }
 
 [features]

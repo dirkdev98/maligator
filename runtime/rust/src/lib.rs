@@ -82,7 +82,7 @@ pub mod crypto_pkey;
 pub mod crypto_random;
 
 /// Identifies the flat transport contract shared with `mal_i18n.h`.
-pub const MAL_I18N_ABI_VERSION: u32 = 19;
+pub const MAL_I18N_ABI_VERSION: u32 = 20;
 
 /// Returns the ABI version baked into this archive.
 #[no_mangle]
@@ -101,6 +101,10 @@ mod intl_rounding;
 mod intl_plural;
 mod intl_number;
 mod intl_datetime;
+mod intl_date_format;
+mod intl_date_names;
+mod intl_date_numbers;
+mod intl_date_patterns;
 mod intl_parts;
 mod intl_unit;
 mod intl_decimal;
@@ -191,7 +195,7 @@ fn maximize_locale(id: &mut icu_locale::LanguageIdentifier) {
     }
 }
 
-fn canonicalize_locale_extension_types(locale: &mut icu_locale::Locale) {
+pub(super) fn canonicalize_locale_extension_types(locale: &mut icu_locale::Locale) {
     use crate::intl_locale_aliases::{TRANSFORM_TYPES, UNICODE_TYPES};
     let keywords = &mut locale.extensions.unicode.keywords;
     if !keywords.is_empty() {
@@ -301,7 +305,7 @@ fn subdivision_region(
     (region != subdivision.region && crate::intl_subdivisions::valid(&canonical.to_string())).then_some(region)
 }
 
-fn locale_hour_cycle(mut locale: icu_locale::Locale) -> String {
+pub(super) fn locale_hour_cycle(mut locale: icu_locale::Locale) -> String {
     use icu_locale::extensions::unicode::key;
     if let Some(value) = locale.extensions.unicode.keywords.get(&key!("hc")) {
         return value.to_string();
@@ -653,7 +657,7 @@ pub unsafe extern "C" fn mal_i18n_collator_free(handle: *mut core::ffi::c_void) 
 }
 
 // ---------------------------------------------------------------------------
-// Intl.NumberFormat — decimal + percent (style currency/unit/compact are TODO).
+// Intl.NumberFormat
 // ---------------------------------------------------------------------------
 
 /// Rounds `decimal` at `position` using ECMA-402's default rounding mode,
@@ -732,376 +736,6 @@ pub unsafe extern "C" fn mal_i18n_number_format_default(
 }
 
 
-/// One type for dates, times and both, because each instance of ICU4X's formatter compiles
-/// the names and patterns of every calendar again.
-type DateFormatter =
-    icu_datetime::DateTimeFormatter<icu_datetime::fieldsets::enums::CompositeDateTimeFieldSet>;
-
-crate::thread_local! {
-    static DATE_PLANS: Recent<DatePlan> = const { Recent::new() };
-}
-
-/// The fields of `dateStyle` and `timeStyle`, where a negative style is an absent one. A
-/// date without either has the medium style.
-fn date_fields(
-    date_style: i32,
-    time_style: i32,
-) -> icu_datetime::fieldsets::enums::CompositeDateTimeFieldSet {
-    use icu_datetime::fieldsets::{self, enums};
-    use icu_datetime::options::{Length, TimePrecision, YearStyle};
-    let length = |style: i32| match style {
-        0 | 1 => Length::Long, // "full" maps to the closest available, "long"
-        3 => Length::Short,
-        _ => Length::Medium,
-    };
-    let precision = if time_style == 3 { TimePrecision::Minute } else { TimePrecision::Second };
-    if date_style < 0 && time_style >= 0 {
-        let time = fieldsets::T::medium()
-            .with_length(length(time_style))
-            .with_time_precision(precision);
-        return enums::CompositeDateTimeFieldSet::Time(enums::TimeFieldSet::T(time));
-    }
-    let date = fieldsets::YMD::medium()
-        .with_length(length(date_style))
-        .with_year_style(YearStyle::NoEra);
-    if time_style < 0 {
-        enums::CompositeDateTimeFieldSet::Date(enums::DateFieldSet::YMD(date))
-    } else {
-        enums::CompositeDateTimeFieldSet::DateTime(enums::DateAndTimeFieldSet::YMDT(
-            date.with_time(precision),
-        ))
-    }
-}
-
-struct DatePlan {
-    formatter: DateFormatter,
-    related: Option<Box<icu_decimal::DecimalFormatter>>,
-    numbering: Box<icu_provider::DataMarkerAttributes>,
-}
-
-/// What an `Intl.DateTimeFormat` owns.
-struct ZonedPlan {
-    plan: Rc<DatePlan>,
-    zone: Option<Box<crate::intl_datetime::DateZone>>,
-}
-
-impl ZonedPlan {
-    fn heap_bytes(&self) -> usize {
-        core::mem::size_of::<Self>()
-            + self.plan.heap_bytes()
-            + self.zone.as_deref().map_or(0, crate::intl_datetime::DateZone::heap_bytes)
-    }
-}
-
-impl DatePlan {
-    fn shared(
-        locale: &[u8],
-        calendar: &[u8],
-        numbering: &[u8],
-        date_style: i32,
-        time_style: i32,
-    ) -> Option<Rc<Self>> {
-        DATE_PLANS.with(|plans| {
-            plans.find_or_build(&[locale, calendar, numbering], &[date_style, time_style], || {
-                Self::new(locale, calendar, numbering, date_style, time_style)
-            })
-        })
-    }
-
-    fn new(
-        locale: &[u8],
-        calendar: &[u8],
-        numbering: &[u8],
-        date_style: i32,
-        time_style: i32,
-    ) -> Option<Self> {
-        use icu_calendar::Calendar;
-
-        let locale = parse_locale(locale.as_ptr(), locale.len())?;
-        let mut prefs = icu_datetime::DateTimeFormatterPreferences::from(&locale);
-        let option_value = |bytes: &[u8]| {
-            core::str::from_utf8(bytes)
-                .ok()
-                .and_then(|text| icu_locale::extensions::unicode::Value::try_from_str(text).ok())
-        };
-        if !calendar.is_empty() {
-            if let Some(value) = option_value(calendar) {
-                if let Ok(algorithm) = (&value).try_into() {
-                    prefs.calendar_algorithm = Some(algorithm);
-                }
-            }
-        }
-        if !numbering.is_empty() {
-            if let Some(value) = option_value(numbering) {
-                if crate::intl_decimal::supports_digits(&value.to_string()) {
-                    if let Ok(numbering) = (&value).try_into() {
-                        prefs.numbering_system = Some(numbering);
-                    }
-                }
-            }
-        }
-        let provider = crate::intl_decimal::DecimalProvider::<service::DateTimeFormat>::new();
-        let fields = date_fields(date_style, time_style);
-        let formatter = DateFormatter::try_new_unstable(&provider, prefs, fields).ok()?;
-        let calendar = formatter.calendar().calendar_algorithm()?.as_str();
-        let related = if date_style >= 0 && matches!(calendar, "chinese" | "dangi") {
-            let mut options = icu_decimal::options::DecimalFormatterOptions::default();
-            options.grouping_strategy = Some(icu_decimal::options::GroupingStrategy::Never);
-            let decimal = icu_decimal::DecimalFormatter::try_new_unstable(
-                &provider,
-                (&prefs).into(),
-                options,
-            );
-            Some(Box::new(decimal.ok()?))
-        } else {
-            None
-        };
-        Some(DatePlan { formatter, related, numbering: provider.numbering_system.into_inner()? })
-    }
-
-    fn formatted(
-        &self,
-        input: &icu_time::DateTime<icu_calendar::cal::Iso>,
-    ) -> Option<(
-        icu_datetime::FormattedDateTime<'_>,
-        Option<fixed_decimal::Decimal>,
-    )> {
-        let converted = self.related.as_ref().map(|_| icu_time::DateTime {
-            date: input.date.to_calendar(self.formatter.calendar()),
-            time: input.time,
-        });
-        let related = converted.as_ref().and_then(|value| {
-            value
-                .date
-                .year()
-                .cyclic()
-                .map(|year| fixed_decimal::Decimal::from(year.related_iso))
-        });
-        let formatted = match &converted {
-            Some(value) => self.formatter.format_same_calendar(value).ok()?,
-            None => self.formatter.format(input),
-        };
-        Some((formatted, related))
-    }
-    fn heap_bytes(&self) -> usize {
-        core::mem::size_of::<Self>()
-            + if self.related.is_some() {
-                core::mem::size_of::<icu_decimal::DecimalFormatter>()
-            } else {
-                0
-            }
-    }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn mal_i18n_datetime_formatter_new(
-    locale_ptr: *const u8,
-    locale_len: usize,
-    calendar_ptr: *const u8,
-    calendar_len: usize,
-    numbering_ptr: *const u8,
-    numbering_len: usize,
-    date_style: i32,
-    time_style: i32,
-    zone: *mut core::ffi::c_void,
-    resolved: *mut crate::intl_datetime::MalI18nDateTimeResolved,
-) -> *mut core::ffi::c_void {
-    use icu_calendar::Calendar;
-    let zone = (!zone.is_null())
-        .then(|| unsafe { Box::from_raw(zone.cast::<crate::intl_datetime::DateZone>()) });
-    let Some(plan) = DatePlan::shared(
-        unsafe { nullable_slice(locale_ptr, locale_len) },
-        unsafe { nullable_slice(calendar_ptr, calendar_len) },
-        unsafe { nullable_slice(numbering_ptr, numbering_len) },
-        date_style,
-        time_style,
-    ) else {
-        return core::ptr::null_mut();
-    };
-    let handle = ZonedPlan { plan, zone };
-    let Some(algorithm) = handle.plan.formatter.calendar().calendar_algorithm() else {
-        return core::ptr::null_mut();
-    };
-    let calendar = algorithm.as_str();
-    if !resolved.is_null() {
-        let numbering = handle.plan.numbering.as_str().as_bytes();
-        if numbering.len() > 8 {
-            return core::ptr::null_mut();
-        }
-        let mut result = crate::intl_datetime::MalI18nDateTimeResolved {
-            calendar: calendar.as_ptr(),
-            calendar_len: calendar.len(),
-            numbering: [0; 8],
-            numbering_len: numbering.len(),
-            heap_bytes: handle.heap_bytes(),
-        };
-        result.numbering[..numbering.len()].copy_from_slice(numbering);
-        unsafe {
-            *resolved = result;
-        }
-    }
-    Box::into_raw(Box::new(handle)).cast()
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn mal_i18n_datetime_formatter_offset_ms(
-    handle: *const core::ffi::c_void, epoch: f64,
-) -> i64 {
-    let plan = unsafe { &*handle.cast::<ZonedPlan>() };
-    crate::intl_datetime::DateZone::offset_ms(plan.zone.as_deref(), epoch)
-}
-
-// Field construction covers the full JavaScript date range; convenience constructors cap years.
-fn datetime_input(
-    year: i32,
-    month: i32,
-    day: i32,
-    hour: i32,
-    minute: i32,
-    second: i32,
-) -> Option<icu_time::DateTime<icu_calendar::cal::Iso>> {
-    let mut fields = icu_calendar::types::DateFields::default();
-    fields.extended_year = Some(year);
-    fields.ordinal_month = Some(u8::try_from(month).ok()?);
-    fields.day = Some(u8::try_from(day).ok()?);
-    let date = icu_calendar::Date::try_new_iso(year, fields.ordinal_month?, fields.day?)
-        .or_else(|_| {
-            icu_calendar::Date::try_from_fields(fields, Default::default(), icu_calendar::cal::Iso)
-        })
-        .ok()?;
-    let time = icu_time::Time::try_new(
-        u8::try_from(hour).ok()?,
-        u8::try_from(minute).ok()?,
-        u8::try_from(second).ok()?,
-        0,
-    )
-    .ok()?;
-    Some(icu_time::DateTime { date, time })
-}
-
-/// Format local civil fields after the caller applies TimeClip and zone conversion.
-/// Optional field spans index UTF-16 code units in the same output.
-#[no_mangle]
-pub unsafe extern "C" fn mal_i18n_datetime_formatter_format(
-    handle: *mut core::ffi::c_void,
-    year: i32,
-    month: i32,
-    day: i32,
-    hour: i32,
-    minute: i32,
-    second: i32,
-    out: *mut u16,
-    out_cap: usize,
-    spans: *mut crate::intl_parts::MalI18nFormattedPart,
-    spans_cap: usize,
-    spans_needed: *mut usize,
-) -> i32 {
-    if (out_cap != 0 && out.is_null()) || (spans_cap != 0 && spans.is_null()) {
-        return -1;
-    }
-    let Some(ZonedPlan { plan, .. }) = (unsafe { handle.cast::<ZonedPlan>().as_ref() }) else {
-        return -1;
-    };
-    let Some(input) = datetime_input(year, month, day, hour, minute, second) else {
-        return -1;
-    };
-    let Some((formatted, related_year)) = plan.formatted(&input) else {
-        return -1;
-    };
-    let Ok((written, count)) = crate::intl_datetime::write(
-        &formatted,
-        if out_cap == 0 {
-            &mut []
-        } else {
-            unsafe { core::slice::from_raw_parts_mut(out, out_cap) }
-        },
-        if spans_cap == 0 {
-            &mut []
-        } else {
-            unsafe { core::slice::from_raw_parts_mut(spans, spans_cap) }
-        },
-        !spans_needed.is_null(),
-        plan.related.as_deref().zip(related_year.as_ref()),
-    ) else {
-        return -1;
-    };
-    if !spans_needed.is_null() {
-        unsafe {
-            *spans_needed = count;
-        }
-    }
-    i32::try_from(written).unwrap_or(-1)
-}
-
-/// Release the native plan and return its charged bytes; null releases zero.
-#[no_mangle]
-pub unsafe extern "C" fn mal_i18n_datetime_formatter_free(handle: *mut core::ffi::c_void) -> usize {
-    if handle.is_null() {
-        return 0;
-    }
-    let plan = unsafe { Box::from_raw(handle.cast::<ZonedPlan>()) };
-    let bytes = plan.heap_bytes();
-    drop(plan);
-    bytes
-}
-
-/// Format civil date/time components for `locale`. date_style / time_style:
-/// -1 none, 0 full, 1 long, 2 medium, 3 short. Writes UTF-16 into `out`; returns
-/// the full length, or -1 on failure.
-#[no_mangle]
-pub unsafe extern "C" fn mal_i18n_datetime_format(
-    locale_ptr: *const u8,
-    locale_len: usize,
-    calendar_ptr: *const u8,
-    calendar_len: usize,
-    numbering_ptr: *const u8,
-    numbering_len: usize,
-    year: i32,
-    month: i32,
-    day: i32,
-    hour: i32,
-    minute: i32,
-    second: i32,
-    date_style: i32,
-    time_style: i32,
-    out: *mut u16,
-    out_cap: usize,
-) -> i32 {
-    if out_cap != 0 && out.is_null() {
-        return -1;
-    }
-    let Some(input) = datetime_input(year, month, day, hour, minute, second) else {
-        return -1;
-    };
-    let output = if out_cap == 0 {
-        &mut []
-    } else {
-        unsafe { core::slice::from_raw_parts_mut(out, out_cap) }
-    };
-
-    let Some(plan) = DatePlan::shared(
-        unsafe { nullable_slice(locale_ptr, locale_len) },
-        unsafe { nullable_slice(calendar_ptr, calendar_len) },
-        unsafe { nullable_slice(numbering_ptr, numbering_len) },
-        date_style,
-        time_style,
-    ) else {
-        return -1;
-    };
-    let Some((formatted, related_year)) = plan.formatted(&input) else {
-        return -1;
-    };
-    crate::intl_datetime::write(
-        &formatted,
-        output,
-        &mut [],
-        false,
-        plan.related.as_deref().zip(related_year.as_ref()),
-    )
-    .ok()
-    .and_then(|(written, _)| i32::try_from(written).ok())
-    .unwrap_or(-1)
-}
 // ---------------------------------------------------------------------------
 // Intl.ListFormat — icu_list::ListFormatter (and/or/unit, wide/short/narrow).
 // ---------------------------------------------------------------------------

@@ -440,6 +440,22 @@ static MalValue duration_subtract(
     return duration_add_or_subtract(vm, this_value, args, arg_count, true);
 }
 
+/** Defines a toLocaleString, which without its Intl service is toString as ECMA-262 has it. */
+#define TEMPORAL_TO_LOCALE_STRING(type) \
+    static MalValue type##_to_locale_string( \
+        MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, \
+        MalValue new_target, MalValue callee \
+    ) { \
+        MalTemporalObject *object; \
+        if (!type##_this(vm, this_value, &object)) return mal_value_new_undefined(); \
+        MalValue locales = arg_count > 0 ? args[0] : mal_value_new_undefined(); \
+        MalValue options = arg_count > 1 ? args[1] : mal_value_new_undefined(); \
+        MalValue result; \
+        return mal_intl_temporal_to_locale_string(vm, object, locales, options, &result) \
+            ? result \
+            : type##_to_string_no_options(vm, this_value, args, arg_count, new_target, callee); \
+    }
+
 static MalValue duration_to_string_default(MalVm *vm, MalValue this_value) {
     MalTemporalObject *object;
     if (!duration_this(vm, this_value, &object)) return mal_value_new_undefined();
@@ -488,22 +504,7 @@ static MalValue duration_to_string_no_options(
     return duration_to_string_default(vm, this_value);
 }
 
-static MalValue duration_to_locale_string(
-    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count,
-    MalValue new_target, MalValue callee
-) {
-    (void) new_target; (void) callee;
-    MalTemporalObject *object;
-    if (!duration_this(vm, this_value, &object)) return mal_value_new_undefined();
-    MalValue result;
-    if (mal_intl_duration_to_locale_string(
-            vm, this_value,
-            arg_count > 0 ? args[0] : mal_value_new_undefined(),
-            arg_count > 1 ? args[1] : mal_value_new_undefined(), &result)) {
-        return result;
-    }
-    return duration_to_string_default(vm, this_value);
-}
+TEMPORAL_TO_LOCALE_STRING(duration)
 
 static MalValue duration_value_of(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count,
@@ -1960,6 +1961,8 @@ static MalValue plain_time_to_string_no_options(
     return plain_time_to_string_default(vm, this_value);
 }
 
+TEMPORAL_TO_LOCALE_STRING(plain_time)
+
 static MalValue plain_time_value_of(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count,
     MalValue new_target, MalValue callee
@@ -2484,6 +2487,8 @@ static MalValue plain_date_to_string_no_options(
     (void) args; (void) arg_count; (void) new_target; (void) callee;
     return plain_date_to_string_impl(vm, this_value, mal_value_new_undefined(), false);
 }
+
+TEMPORAL_TO_LOCALE_STRING(plain_date)
 
 static MalValue plain_date_value_of(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count,
@@ -3063,6 +3068,8 @@ static MalValue plain_date_time_to_string_no_options(
         vm, this_value, mal_value_new_undefined(), false);
 }
 
+TEMPORAL_TO_LOCALE_STRING(plain_date_time)
+
 static MalValue plain_date_time_value_of(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count,
     MalValue new_target, MalValue callee
@@ -3520,6 +3527,8 @@ static MalValue plain_year_month_to_string_no_options(
         vm, this_value, mal_value_new_undefined(), false);
 }
 
+TEMPORAL_TO_LOCALE_STRING(plain_year_month)
+
 static MalValue plain_year_month_value_of(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count,
     MalValue new_target, MalValue callee
@@ -3809,6 +3818,8 @@ static MalValue plain_month_day_to_string_no_options(
     return plain_month_day_to_string_impl(
         vm, this_value, mal_value_new_undefined(), false);
 }
+
+TEMPORAL_TO_LOCALE_STRING(plain_month_day)
 
 static MalValue plain_month_day_value_of(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count,
@@ -4298,6 +4309,8 @@ static MalValue instant_to_string_no_options(
     (void) args; (void) arg_count; (void) new_target; (void) callee;
     return instant_to_string_impl(vm, this_value, mal_value_new_undefined(), false);
 }
+
+TEMPORAL_TO_LOCALE_STRING(instant)
 
 static MalValue instant_value_of(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count,
@@ -5175,6 +5188,8 @@ static MalValue zoned_date_time_to_string_no_options(
         vm, this_value, mal_value_new_undefined(), false);
 }
 
+TEMPORAL_TO_LOCALE_STRING(zoned_date_time)
+
 static MalValue zoned_date_time_value_of(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count,
     MalValue new_target, MalValue callee
@@ -5462,7 +5477,7 @@ static void temporal_install_plain_date(MalVm *vm, MalObject *temporal) {
     mal_intrinsic_define_method_n(vm, prototype, "toJSON", 0,
                                   plain_date_to_string_no_options);
     mal_intrinsic_define_method_n(vm, prototype, "toLocaleString", 0,
-                                  plain_date_to_string_no_options);
+                                  plain_date_to_locale_string);
     mal_intrinsic_define_method_n(vm, prototype, "toString", 0, plain_date_to_string);
     mal_intrinsic_define_method_n(vm, prototype, "toPlainDateTime", 0,
                                   plain_date_to_plain_date_time);
@@ -5555,7 +5570,7 @@ static void temporal_install_plain_date_time(MalVm *vm, MalObject *temporal) {
     mal_intrinsic_define_method_n(vm, prototype, "toJSON", 0,
                                   plain_date_time_to_string_no_options);
     mal_intrinsic_define_method_n(vm, prototype, "toLocaleString", 0,
-                                  plain_date_time_to_string_no_options);
+                                  plain_date_time_to_locale_string);
     mal_intrinsic_define_method_n(vm, prototype, "toPlainDate", 0,
                                   plain_date_time_to_plain_date);
     mal_intrinsic_define_method_n(vm, prototype, "toPlainTime", 0,
@@ -5631,7 +5646,7 @@ static void temporal_install_plain_year_month(MalVm *vm, MalObject *temporal) {
     mal_intrinsic_define_method_n(vm, prototype, "toJSON", 0,
                                   plain_year_month_to_string_no_options);
     mal_intrinsic_define_method_n(vm, prototype, "toLocaleString", 0,
-                                  plain_year_month_to_string_no_options);
+                                  plain_year_month_to_locale_string);
     mal_intrinsic_define_method_n(vm, prototype, "toString", 0,
                                   plain_year_month_to_string);
     mal_intrinsic_define_method_n(vm, prototype, "toPlainDate", 1,
@@ -5690,7 +5705,7 @@ static void temporal_install_plain_month_day(MalVm *vm, MalObject *temporal) {
     mal_intrinsic_define_method_n(vm, prototype, "toJSON", 0,
                                   plain_month_day_to_string_no_options);
     mal_intrinsic_define_method_n(vm, prototype, "toLocaleString", 0,
-                                  plain_month_day_to_string_no_options);
+                                  plain_month_day_to_locale_string);
     mal_intrinsic_define_method_n(vm, prototype, "toString", 0,
                                   plain_month_day_to_string);
     mal_intrinsic_define_method_n(vm, prototype, "valueOf", 0,
@@ -5780,7 +5795,7 @@ static void temporal_install_zoned_date_time(MalVm *vm, MalObject *temporal) {
     mal_intrinsic_define_method_n(vm, prototype, "toJSON", 0,
                                   zoned_date_time_to_string_no_options);
     mal_intrinsic_define_method_n(vm, prototype, "toLocaleString", 0,
-                                  zoned_date_time_to_string_no_options);
+                                  zoned_date_time_to_locale_string);
     mal_intrinsic_define_method_n(vm, prototype, "toPlainDate", 0,
                                   zoned_date_time_to_plain_date);
     mal_intrinsic_define_method_n(vm, prototype, "toPlainDateTime", 0,
@@ -5853,7 +5868,7 @@ static void temporal_install_instant(MalVm *vm, MalObject *temporal) {
     mal_intrinsic_define_method_n(vm, prototype, "toJSON", 0,
                                   instant_to_string_no_options);
     mal_intrinsic_define_method_n(vm, prototype, "toLocaleString", 0,
-                                  instant_to_string_no_options);
+                                  instant_to_locale_string);
     mal_intrinsic_define_method_n(vm, prototype, "toString", 0, instant_to_string);
     mal_intrinsic_define_method_n(vm, prototype, "toZonedDateTimeISO", 1,
                                   instant_to_zoned_date_time_iso);
@@ -5919,7 +5934,7 @@ static void temporal_install_plain_time(MalVm *vm, MalObject *temporal) {
     mal_intrinsic_define_method_n(vm, prototype, "toJSON", 0,
                                   plain_time_to_string_no_options);
     mal_intrinsic_define_method_n(vm, prototype, "toLocaleString", 0,
-                                  plain_time_to_string_no_options);
+                                  plain_time_to_locale_string);
     mal_intrinsic_define_method_n(vm, prototype, "toString", 0, plain_time_to_string);
     mal_intrinsic_define_method_n(vm, prototype, "until", 1, plain_time_until);
     mal_intrinsic_define_method_n(vm, prototype, "valueOf", 0, plain_time_value_of);
@@ -6096,8 +6111,60 @@ static bool temporal_duration_units(const MalTemporalObject *object, f64 units[1
     return true;
 }
 
+static bool temporal_moment(const MalTemporalObject *object, MalTemporalMoment *moment) {
+    *moment = (MalTemporalMoment) {.kind = object->kind};
+    const Calendar *calendar = nullptr;
+    switch (object->kind) {
+#define PLAIN_MOMENT(kind, type, read_calendar) \
+        case kind: { \
+            temporal_rs_##type##_epoch_ms_for_utc_result result = temporal_rs_##type##_epoch_ms_for_utc(object->handle); \
+            assert(result.is_ok); \
+            moment->epoch_ms = (f64) result.ok; \
+            read_calendar; \
+            break; \
+        }
+        PLAIN_MOMENT(MAL_TEMPORAL_PLAIN_DATE, PlainDate, calendar = temporal_rs_PlainDate_calendar(object->handle))
+        PLAIN_MOMENT(MAL_TEMPORAL_PLAIN_DATE_TIME, PlainDateTime, {
+            calendar = temporal_rs_PlainDateTime_calendar(object->handle);
+            // Before 1970, temporal_rs rounds a part of a millisecond up.
+            f64 millisecond = fmod(moment->epoch_ms, 1000);
+            if (millisecond < 0) millisecond += 1000;
+            if (millisecond != temporal_rs_PlainDateTime_millisecond(object->handle)) moment->epoch_ms--;
+        })
+        PLAIN_MOMENT(MAL_TEMPORAL_PLAIN_MONTH_DAY, PlainMonthDay, calendar = temporal_rs_PlainMonthDay_calendar(object->handle))
+        PLAIN_MOMENT(MAL_TEMPORAL_PLAIN_YEAR_MONTH, PlainYearMonth, calendar = temporal_rs_PlainYearMonth_calendar(object->handle))
+        PLAIN_MOMENT(MAL_TEMPORAL_PLAIN_TIME, PlainTime, (void) 0)
+#undef PLAIN_MOMENT
+        case MAL_TEMPORAL_INSTANT:
+            moment->epoch_ms = (f64) temporal_rs_Instant_epoch_milliseconds(object->handle);
+            break;
+        case MAL_TEMPORAL_ZONED_DATE_TIME: {
+            moment->epoch_ms = (f64) temporal_rs_ZonedDateTime_epoch_milliseconds(object->handle);
+            calendar = temporal_rs_ZonedDateTime_calendar(object->handle);
+            TEMPORAL_WRITE(write, 64);
+            temporal_rs_TimeZone_identifier(temporal_rs_ZonedDateTime_timezone(object->handle), &write.diplomat);
+            // No identifier comes near the limit, and an empty zone is rejected.
+            if (write.diplomat.len <= sizeof(moment->zone)) {
+                memcpy(moment->zone, write.diplomat.buf, write.diplomat.len);
+                moment->zone_length = write.diplomat.len;
+            }
+            temporal_write_destroy(&write);
+            break;
+        }
+        case MAL_TEMPORAL_DURATION:
+            return false;
+    }
+    if (calendar != nullptr) {
+        DiplomatStringView identifier = temporal_rs_Calendar_identifier(calendar);
+        moment->calendar = (const byte *) identifier.data;
+        moment->calendar_length = identifier.len;
+    }
+    return true;
+}
+
 const MalTemporalOperations mal_temporal_operations = {
     .release = temporal_release,
+    .moment = temporal_moment,
     .duration_units = temporal_duration_units,
     .date_to_temporal_instant = date_proto_to_temporal_instant,
 };

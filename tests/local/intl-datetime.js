@@ -17,44 +17,12 @@ if (scenario === "styles") {
 			{ timeStyle: "short" },
 			{ dateStyle: "medium", timeStyle: "medium" },
 		]) {
-			if (locale === "en-US" && options.timeStyle !== undefined) continue;
 			rows.push([
 				locale,
 				options,
 				parts(new Intl.DateTimeFormat(locale, options), epoch),
 			]);
 		}
-} else if (scenario === "pinned") {
-	const date = [
-		{ type: "month", value: "Nov" },
-		{ type: "literal", value: " " },
-		{ type: "day", value: "14" },
-		{ type: "literal", value: ", " },
-		{ type: "year", value: "2023" },
-	];
-	const clock = [
-		{ type: "hour", value: "1" },
-		{ type: "literal", value: ":" },
-		{ type: "minute", value: "45" },
-		{ type: "literal", value: ":" },
-		{ type: "second", value: "06" },
-		{ type: "literal", value: "\u202f" },
-		{ type: "dayPeriod", value: "PM" },
-	];
-	// Bundled CLDR preserves its narrow no-break separator before the day period.
-	for (const [options, expected] of [
-		[{ timeStyle: "medium" }, clock],
-		[{ timeStyle: "short" }, [...clock.slice(0, 3), ...clock.slice(5)]],
-		[
-			{ dateStyle: "medium", timeStyle: "medium" },
-			[...date, { type: "literal", value: ", " }, ...clock],
-		],
-	]) {
-		const actual = parts(new Intl.DateTimeFormat("en-US", options), epoch);
-		if (JSON.stringify(actual) !== JSON.stringify(expected))
-			throw new Error("pinned date field boundary changed");
-	}
-	rows.push("ok");
 } else if (scenario === "canonical_options") {
 	const locale = "en-US-u-nu-arab";
 	const upper = new Intl.DateTimeFormat(locale, {
@@ -356,6 +324,205 @@ if (scenario === "styles") {
 		} catch (error) {
 			rows.push([events, error === marker]);
 		}
+	}
+} else if (scenario === "read_order") {
+	const values = { hour: "numeric", fractionalSecondDigits: 2, formatMatcher: "basic" };
+	const reads = [];
+	const options = new Proxy(values, {
+		get(target, name) {
+			reads.push(name);
+			collect();
+			return target[name];
+		},
+	});
+	rows.push(new Intl.DateTimeFormat("en", options).format(epoch), reads.splice(0));
+	rows.push(new Date(epoch).toLocaleTimeString("en", options), reads);
+} else if (scenario === "option_errors") {
+	for (const options of [
+		{ weekday: "numeric" },
+		{ era: "2-digit" },
+		{ year: "long" },
+		{ month: "full" },
+		{ day: "short" },
+		{ dayPeriod: "numeric" },
+		{ hour: "" },
+		{ fractionalSecondDigits: 0 },
+		{ fractionalSecondDigits: 4 },
+		{ timeZoneName: "narrow" },
+		{ hourCycle: "h25" },
+		{ hour12: "false" },
+		{ localeMatcher: "best" },
+		{ formatMatcher: "best" },
+		{ dateStyle: "numeric" },
+		{ timeZone: "Europe/Nowhere" },
+		{ dateStyle: "short", year: "numeric" },
+		{ timeStyle: "short", fractionalSecondDigits: 3 },
+		{ timeStyle: "short", weekday: "invalid" },
+		{ dateStyle: "short", hour12: true },
+	]) {
+		try {
+			rows.push(new Intl.DateTimeFormat("en", options).resolvedOptions());
+		} catch (error) {
+			rows.push([options, error.name]);
+		}
+	}
+} else if (scenario === "date_methods") {
+	const methods = ["toLocaleString", "toLocaleDateString", "toLocaleTimeString"];
+	for (const locale of ["en-GB", "ja"])
+		for (const options of [
+			undefined,
+			{},
+			{ weekday: "short" },
+			{ month: "long" },
+			{ hour: "numeric" },
+			{ year: "2-digit", minute: "numeric" },
+			{ era: "short" },
+			{ timeZoneName: "short" },
+			{ hour12: true },
+		])
+			for (const method of methods)
+				rows.push([method, options, new Date(epoch)[method](locale, options)]);
+} else if (scenario === "locale_keys") {
+	for (const [locale, options] of [
+		["en-u-ca-buddhist-hc-h23-nu-thai", { hour: "numeric" }],
+		["en-u-ca-buddhist-hc-h23-nu-thai", { calendar: "gregory", hour: "numeric" }],
+		["en-u-ca-buddhist-nu-thai", { calendar: "buddhist", numberingSystem: "latn" }],
+		["en-u-hc-h23", { hour: "numeric", hour12: true }],
+		["en-u-hc-h23", { hour: "numeric", hourCycle: "h11" }],
+		["en-u-hc-h23", {}],
+		["ja-u-hc-h12", { timeStyle: "short", hour12: false }],
+		["en-u-ca-foo-hc-h25-nu-foo", { hour: "numeric" }],
+		["en-u-nu-native", {}],
+	]) {
+		const formatter = new Intl.DateTimeFormat(locale, options);
+		rows.push([formatter.resolvedOptions(), formatter.format(epoch)]);
+	}
+} else if (scenario === "temporal") {
+	const zoned =
+		Temporal.Instant.fromEpochMilliseconds(epoch).toZonedDateTimeISO("Asia/Tokyo");
+	const values = {
+		instant: zoned.toInstant(),
+		date: zoned.toPlainDate(),
+		dateTime: zoned.toPlainDateTime(),
+		time: zoned.toPlainTime(),
+		yearMonth: zoned.toPlainDate().withCalendar("gregory").toPlainYearMonth(),
+		monthDay: zoned.toPlainDate().withCalendar("gregory").toPlainMonthDay(),
+	};
+	const all = {
+		weekday: "short",
+		era: "short",
+		year: "numeric",
+		month: "short",
+		day: "numeric",
+		hour: "numeric",
+		minute: "numeric",
+		timeZoneName: "short",
+	};
+	const outcome = (run) => {
+		try {
+			return run();
+		} catch (error) {
+			return error.name;
+		}
+	};
+	for (const options of [
+		{},
+		all,
+		{ dateStyle: "full" },
+		{ timeStyle: "long" },
+		{ dateStyle: "long", timeStyle: "short" },
+		{ year: "numeric" },
+		{ hour: "numeric" },
+		{ timeZoneName: "short" },
+		{ hour: "numeric", hour12: true },
+	]) {
+		const formatter = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", ...options });
+		for (const [name, value] of Object.entries(values))
+			rows.push([
+				name,
+				options,
+				outcome(() => parts(formatter, value)),
+				outcome(() => value.toLocaleString("en-GB", options)),
+			]);
+		rows.push(outcome(() => zoned.toLocaleString("en-GB", options)));
+	}
+	rows.push(outcome(() => new Intl.DateTimeFormat("en").format(zoned)));
+	rows.push(outcome(() => zoned.toLocaleString("en", { timeZone: "UTC" })));
+	rows.push(outcome(() => values.date.toLocaleString("en", { timeZone: "UTC" })));
+	for (const calendar of ["iso8601", "gregory", "buddhist"]) {
+		const date = Temporal.PlainDate.from("2026-03-09").withCalendar(calendar);
+		for (const value of [date, date.toPlainYearMonth(), date.toPlainMonthDay()])
+			for (const locale of ["en", "th", "en-u-ca-iso8601"])
+				rows.push([calendar, locale, outcome(() => value.toLocaleString(locale))]);
+		const inZone = date.toZonedDateTime("UTC");
+		rows.push(outcome(() => inZone.toLocaleString("en")));
+	}
+	for (const timeZone of ["+00:00", "-01:00"])
+		for (const timeZoneName of ["short", "longGeneric", "longOffset"])
+			rows.push(
+				values.instant
+					.toZonedDateTimeISO(timeZone)
+					.toLocaleString("en", { timeZoneName }),
+			);
+	const milliseconds = new Intl.DateTimeFormat("en", {
+		year: "numeric",
+		second: "numeric",
+		fractionalSecondDigits: 3,
+	});
+	rows.push(milliseconds.format(Temporal.PlainDateTime.from("1969-12-31T23:59:59.9999")));
+} else if (scenario === "hour12_alone") {
+	const formatter = new Intl.DateTimeFormat("ja-u-hc-h12", { hour12: true });
+	const time = Temporal.PlainTime.from("13:45:06");
+	rows.push(formatter.resolvedOptions().locale, formatter.format(time));
+	rows.push(time.toLocaleString("en-GB", { hour12: true }));
+	rows.push(time.toLocaleString("en-US", { hourCycle: "h23" }));
+} else if (scenario === "own_limits") {
+	const first = Temporal.PlainDate.from("-271821-04-19");
+	const last = Temporal.PlainDateTime.from("+275760-09-13T23:59");
+	rows.push(first.toLocaleString("en"), last.toLocaleString("en"));
+} else if (scenario === "zone_links") {
+	for (const timeZone of ["gmt", "Etc/UTC", "asia/calcutta", "US/Eastern"])
+		rows.push(new Intl.DateTimeFormat("en", { timeZone }).resolvedOptions().timeZone);
+} else if (scenario === "temporal_range") {
+	const formatter = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC" });
+	const ends = {
+		date: ["2026-03-09", "2026-03-11"].map((text) => Temporal.PlainDate.from(text)),
+		time: ["09:00", "17:30"].map((text) => Temporal.PlainTime.from(text)),
+		yearMonth: [2026, 2027].map((year) =>
+			Temporal.PlainYearMonth.from({ year, month: 3, calendar: "gregory" }),
+		),
+		instant: [0, 1e9].map((value) => Temporal.Instant.fromEpochMilliseconds(value)),
+		number: [0, 1e9],
+		zoned: [0, 1e9].map((value) =>
+			Temporal.Instant.fromEpochMilliseconds(value).toZonedDateTimeISO("UTC"),
+		),
+		mixed: [Temporal.PlainDate.from("2026-03-09"), 0],
+		missing: [0, undefined],
+		reversed: [1e9, 0],
+	};
+	for (const [name, [start, end]] of Object.entries(ends))
+		try {
+			rows.push([name, formatter.formatRangeToParts(start, end)]);
+			rows.push(formatter.formatRange(start, end));
+		} catch (error) {
+			rows.push([name, error.name]);
+		}
+} else if (scenario === "temporal_duration") {
+	const duration = Temporal.Duration.from({ hours: 1, minutes: 30, seconds: 5 });
+	for (const [locale, options] of [
+		["en"],
+		["nl", { style: "long" }],
+		["de", { style: "digital" }],
+	])
+		rows.push(
+			duration.toLocaleString(locale, options),
+			duration.toLocaleString(locale, options) ===
+				new Intl.DurationFormat(locale, options).format(duration),
+		);
+	try {
+		duration.toLocaleString("en", { style: "invalid" });
+	} catch (error) {
+		rows.push(error.name);
 	}
 } else {
 	throw new Error("unknown date-time scenario");

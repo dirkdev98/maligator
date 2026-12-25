@@ -27,8 +27,8 @@ MalValue mal_builtin_date_utc_known(MalVm *vm, const MalValue *args, i32 arg_cou
  */
 f64 mal_date_now_ms(void);
 
-/** Apply TimeClip before local civil projection (month 1-12); false for invalid time. */
-bool mal_date_to_offset_components(f64 time_value, i64 offset_ms, i32 *year, i32 *month, i32 *day, i32 *hour, i32 *minute, i32 *second);
+/** TimeClip: NaN for a time value past the limits. */
+f64 mal_date_time_clip(f64 time_value);
 
 /** Fixed locale-insensitive formatter used when Intl.DateTimeFormat is absent. */
 MalValue mal_date_fallback_locale_string(MalVm *vm, f64 time_value, i32 which);

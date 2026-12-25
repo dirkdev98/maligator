@@ -288,6 +288,14 @@ ICU4X's buffer provider (`runtime/rust/src/intl_data.rs`).
 
 To look at the files, run `node scripts/generate-intl-data.ts <new directory>`.
 
+ICU4X has the names, digits, calendars and zones of a date, but patterns only for its own
+combinations of fields. `DateTimeFormat` accepts any combination, so it chooses its pattern
+at run time out of CLDR's, as ICU does (`runtime/rust/src/intl_date_patterns.rs`).
+`scripts/generate-intl-date-patterns.ts` takes these from the CLDR release that Node.js
+formats with, so that the fields and their order equal Node's. `tests/native/intl-date-matrix.test.ts`
+compares them with the answers that `node scripts/record-intl-date-matrix.ts` recorded, and
+`tests/local/intl-date-matrix.differences.json` lists where they differ and why.
+
 ### The global object
 
 The compiler follows the global object and `Intl` from where a program obtains them to

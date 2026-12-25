@@ -473,7 +473,7 @@ export function selectInstallers(
 	if (selected.has("streams") && (selected.has("workers") || selected.has("basics")))
 		requireInstaller("stream_transfer", "the application", "transferable streams");
 	for (const [installer, need] of formats)
-		if (selected.has(FORMATTED_BY.get(installer)!)) need();
+		if (FORMATTED_BY.get(installer)!.some((row) => selected.has(row))) need();
 	if (missing.size > 0) {
 		const lines = [...missing].map(
 			([installer, { read, module }]) =>

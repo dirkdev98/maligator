@@ -67,6 +67,7 @@ macro_rules! intl_data_groups {
                 icu_list::provider::ListUnitV1,
             }
             Date "date" [DateTimeFormat] {
+                crate::intl_data_markers::DatePatternsV1,
                 icu_calendar::provider::CalendarJapaneseModernV1,
                 icu_calendar::provider::CalendarPreferredV1,
                 icu_datetime::provider::names::DatetimeNamesDayperiodV1,
@@ -95,20 +96,16 @@ macro_rules! intl_data_groups {
                 icu_datetime::provider::names::DatetimeNamesYearJapaneseV1,
                 icu_datetime::provider::names::DatetimeNamesYearPersianV1,
                 icu_datetime::provider::names::DatetimeNamesYearRocV1,
-                icu_datetime::provider::semantic_skeletons::DatetimePatternsDateBuddhistV1,
-                icu_datetime::provider::semantic_skeletons::DatetimePatternsDateChineseV1,
-                icu_datetime::provider::semantic_skeletons::DatetimePatternsDateCopticV1,
-                icu_datetime::provider::semantic_skeletons::DatetimePatternsDateDangiV1,
-                icu_datetime::provider::semantic_skeletons::DatetimePatternsDateEthiopianV1,
-                icu_datetime::provider::semantic_skeletons::DatetimePatternsDateGregorianV1,
-                icu_datetime::provider::semantic_skeletons::DatetimePatternsDateHebrewV1,
-                icu_datetime::provider::semantic_skeletons::DatetimePatternsDateHijriV1,
-                icu_datetime::provider::semantic_skeletons::DatetimePatternsDateIndianV1,
-                icu_datetime::provider::semantic_skeletons::DatetimePatternsDateJapaneseV1,
-                icu_datetime::provider::semantic_skeletons::DatetimePatternsDatePersianV1,
-                icu_datetime::provider::semantic_skeletons::DatetimePatternsDateRocV1,
-                icu_datetime::provider::semantic_skeletons::DatetimePatternsGlueV1,
-                icu_datetime::provider::semantic_skeletons::DatetimePatternsTimeV1,
+                icu_datetime::provider::time_zones::TimezoneNamesEssentialsV1,
+                icu_datetime::provider::time_zones::TimezoneNamesGenericLongV1,
+                icu_datetime::provider::time_zones::TimezoneNamesGenericShortV1,
+                icu_datetime::provider::time_zones::TimezoneNamesLocationsOverrideV1,
+                icu_datetime::provider::time_zones::TimezoneNamesLocationsRootV1,
+                icu_datetime::provider::time_zones::TimezoneNamesSpecificLongV1,
+                icu_datetime::provider::time_zones::TimezoneNamesSpecificShortV1,
+                icu_datetime::provider::time_zones::TimezoneNamesStandardLongV1,
+                icu_time::provider::iana::TimezoneIdentifiersIanaCoreV1,
+                icu_time::provider::TimezonePeriodsV1,
             }
             RelativeTime "relative-time" [RelativeTimeFormat] {
                 icu_experimental::relativetime::provider::DatetimeRelativeDayLongV1,
@@ -195,6 +192,21 @@ data_struct! {
     }
 }
 
+data_struct! {
+    /// The date and time patterns of a calendar that its parents don't have, see
+    /// `scripts/generate-intl-date-patterns.ts`.
+    DatePatterns {
+        /// Lines of a key, a tab and a pattern. A style's pattern can have a second tab
+        /// and the numbering system of its numbers. An empty pattern hides a parent's.
+        records: Cow<'data, str>,
+    }
+}
+
+icu_provider::data_marker!(
+    /// `DatePatterns` by locale, with the calendar as the attribute.
+    DatePatternsV1,
+    DatePatterns<'static>
+);
 icu_provider::data_marker!(
     /// `UnitPatterns` by locale, with the width as the attribute.
     UnitPatternsV1,

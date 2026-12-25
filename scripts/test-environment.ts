@@ -8,6 +8,10 @@ const ambientRuntimeVariables = new Set([
 	"LSAN_OPTIONS",
 	"NODE_OPTIONS",
 	"UBSAN_OPTIONS",
+	// What the default locale of Intl follows.
+	"LANG",
+	"LC_ALL",
+	"LC_MESSAGES",
 ]);
 const ambientRuntimePrefixes = ["DYLD_", "LD_", "MALLOC_", "Malloc"];
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "temporal_object.h"
 #include "value.h"
 #include "unicode.h"
 
@@ -18,7 +19,8 @@ typedef struct MalIntlServiceOperations {
     MalValue (*locale_compare_prepared_tag)(MalVm *vm, MalValue source, MalValue that, MalString *locale, u8 options);
     MalValue (*number_to_locale_string)(MalVm *vm, MalValue number, MalValue locales, MalValue options);
     MalValue (*date_to_locale_string)(MalVm *vm, f64 time_value, MalValue locales, MalValue options, i32 which);
-    MalValue (*duration_to_locale_string)(MalVm *vm, MalValue duration, MalValue locales, MalValue options);
+    /** A Temporal.Duration for DurationFormat, any other Temporal object for DateTimeFormat. */
+    MalValue (*temporal_to_locale_string)(MalVm *vm, MalValue object, MalValue locales, MalValue options);
 } MalIntlServiceOperations;
 
 /** Install the Intl namespace with its locale floor (Locale, getCanonicalLocales, supportedValuesOf). */
@@ -68,15 +70,16 @@ MalValue mal_intl_number_to_locale_string(MalVm *vm, MalValue number, MalValue l
 /**
  * Date.prototype.toLocale{,Date,Time}String: format `time_value` with a
  * transient Intl.DateTimeFormat from (locales, options). `which`: 0 both date +
- * time, 1 date only, 2 time only (the default styles when options omit them).
+ * time, 1 date only, 2 time only.
  */
 MalValue mal_intl_date_to_locale_string(MalVm *vm, f64 time_value, MalValue locales, MalValue options, i32 which);
 
 /**
- * Temporal.Duration.prototype.toLocaleString through a transient Intl.DurationFormat.
- * False when the engine policy withholds the service, for the caller to fall back.
+ * toLocaleString of a Temporal object: formats it with a transient formatter from
+ * (locales, options) into `result`, undefined with a pending throw. False when the engine
+ * policy withholds the service, for the caller to fall back.
  */
-bool mal_intl_duration_to_locale_string(MalVm *vm, MalValue duration, MalValue locales, MalValue options, MalValue *out);
+bool mal_intl_temporal_to_locale_string(MalVm *vm, MalTemporalObject *object, MalValue locales, MalValue options, MalValue *result);
 
 // Canonicalize the entire locale list before selecting the first requested case mapping.
 bool mal_intl_case_locale(MalVm *vm, MalValue locales, MalUnicodeLocale *locale);

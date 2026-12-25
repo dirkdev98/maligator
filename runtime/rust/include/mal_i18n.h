@@ -7,6 +7,7 @@
  */
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -15,7 +16,7 @@ extern "C" {
 #endif
 
 /* Identifies the flat transport contract shared with lib.rs. */
-#define MAL_I18N_ABI_VERSION 19u
+#define MAL_I18N_ABI_VERSION 20u
 
 /* Status codes for fallible entry points; mapped to JS exceptions by the C side. */
 typedef enum MalI18nStatus {
@@ -147,7 +148,7 @@ typedef struct MalI18nNumberResolved {
     int32_t priority;
     int32_t strip_zero;
 } MalI18nNumberResolved;
-/* Spans index UTF-16 code units; unit is -1 outside DurationFormat fields. */
+/* Spans index UTF-16 code units; unit is -1 outside DurationFormat fields and date ranges. */
 typedef struct MalI18nFormattedPart {
     size_t start;
     size_t len;
@@ -162,25 +163,91 @@ int32_t mal_i18n_number_formatter_format(void *handle, const uint8_t *text, size
 size_t mal_i18n_number_formatter_free(void *handle);
 int32_t mal_i18n_number_format_default(const uint8_t *text, size_t length, uint8_t *out, int32_t out_cap);
 
-/* Date styles: -1 none, 0 full, 1 long, 2 medium, 3 short.
- * Formatting returns the full UTF-16 length, including units beyond capacity. */
-int32_t mal_i18n_datetime_format(const uint8_t *locale, size_t locale_len, const uint8_t *calendar, size_t calendar_len, const uint8_t *numbering, size_t numbering_len, int32_t year, int32_t month, int32_t day, int32_t hour, int32_t minute, int32_t second, int32_t date_style, int32_t time_style, uint16_t *out, size_t out_cap);
-/* Calendar bytes are static; numbering bytes are copied from the selected provider. */
-typedef struct MalI18nDateTimeResolved {
+/* ---- Intl.DateTimeFormat ----
+ * The options of a formatter by index, where 0 is an absent one. Components: numeric,
+ * 2-digit, short, long, narrow = 1..5, or a number of digits. */
+typedef enum MalI18nDateTimeOption {
+    MAL_DATE_HOUR12,      /* false, true */
+    MAL_DATE_HOUR_CYCLE,  /* h11, h12, h23, h24 */
+    MAL_DATE_WEEKDAY,
+    MAL_DATE_ERA,
+    MAL_DATE_YEAR,
+    MAL_DATE_MONTH,
+    MAL_DATE_DAY,
+    MAL_DATE_DAY_PERIOD,
+    MAL_DATE_HOUR,
+    MAL_DATE_MINUTE,
+    MAL_DATE_SECOND,
+    MAL_DATE_FRACTIONAL_SECOND_DIGITS,
+    MAL_DATE_TIME_ZONE_NAME, /* short, long, shortOffset, longOffset, shortGeneric, longGeneric */
+    MAL_DATE_DATE_STYLE,  /* full, long, medium, short */
+    MAL_DATE_TIME_STYLE,
+    MAL_DATE_REQUIRED,    /* a MalI18nDateTimeFields */
+    MAL_DATE_DEFAULTS,
+    MAL_DATE_OPTION_COUNT,
+} MalI18nDateTimeOption;
+/* ECMA-402's `required` and `defaults`. */
+typedef enum MalI18nDateTimeFields {
+    MAL_DATE_FIELDS_ALL,
+    MAL_DATE_FIELDS_DATE,
+    MAL_DATE_FIELDS_TIME,
+    MAL_DATE_FIELDS_ZONED = 5, /* also the zone's name, only as defaults */
+} MalI18nDateTimeFields;
+/* What is formatted: a time value or a Temporal object. */
+typedef enum MalI18nDateTimeKind {
+    MAL_DATE_KIND_NUMBER,
+    MAL_DATE_KIND_INSTANT,
+    MAL_DATE_KIND_PLAIN_DATE,
+    MAL_DATE_KIND_PLAIN_DATE_TIME,
+    MAL_DATE_KIND_PLAIN_TIME,
+    MAL_DATE_KIND_PLAIN_YEAR_MONTH,
+    MAL_DATE_KIND_PLAIN_MONTH_DAY,
+} MalI18nDateTimeKind;
+typedef struct MalI18nDateTimeRequest {
+    const uint8_t *locale;
+    size_t locale_len;
     const uint8_t *calendar;
     size_t calendar_len;
-    uint8_t numbering[8];
+    const uint8_t *numbering;
+    size_t numbering_len;
+    uint8_t options[MAL_DATE_OPTION_COUNT];
+} MalI18nDateTimeRequest;
+typedef struct MalI18nDateTimeResolved {
+    const uint8_t *locale;
+    size_t locale_len;
+    const uint8_t *calendar;
+    size_t calendar_len;
+    const uint8_t *numbering;
     size_t numbering_len;
     size_t heap_bytes;
+    uint8_t options[MAL_DATE_OPTION_COUNT];
 } MalI18nDateTimeResolved;
+typedef struct MalI18nDateTimeValue {
+    int32_t kind;
+    /* From the start of 1970, in UTC for a value without a zone. */
+    double epoch_ms;
+    /* That of a Temporal object, or empty. */
+    const uint8_t *calendar;
+    size_t calendar_len;
+} MalI18nDateTimeValue;
+typedef enum MalI18nDateTimeFailure {
+    MAL_DATE_FAILURE_INTERNAL = -1,
+    /* The options ask for no field that the value has. */
+    MAL_DATE_FAILURE_NO_OVERLAP = -2,
+    MAL_DATE_FAILURE_CALENDAR = -3,
+} MalI18nDateTimeFailure;
 typedef struct MalI18nDateZone MalI18nDateZone;
 MalI18nDateZone *mal_i18n_datetime_zone_new(const uint8_t *zone, size_t zone_len, uint8_t *identifier, size_t identifier_cap, size_t *identifier_len);
-int64_t mal_i18n_datetime_zone_offset_ms(const MalI18nDateZone *zone, double epoch);
 void mal_i18n_datetime_zone_free(MalI18nDateZone *zone);
-/* Takes ownership of zone even when formatter construction fails. */
-void *mal_i18n_datetime_formatter_new(const uint8_t *locale, size_t locale_len, const uint8_t *calendar, size_t calendar_len, const uint8_t *numbering, size_t numbering_len, int32_t date_style, int32_t time_style, MalI18nDateZone *zone, MalI18nDateTimeResolved *resolved);
-int64_t mal_i18n_datetime_formatter_offset_ms(const void *handle, double epoch);
-int32_t mal_i18n_datetime_formatter_format(void *handle, int32_t year, int32_t month, int32_t day, int32_t hour, int32_t minute, int32_t second, uint16_t *out, size_t out_cap, MalI18nFormattedPart *spans, size_t spans_cap, size_t *spans_needed);
+/* Takes ownership of zone, which is null for the system's, also when it returns null. */
+void *mal_i18n_datetime_formatter_new(const MalI18nDateTimeRequest *request, MalI18nDateZone *zone);
+/* The texts live as long as the formatter. Returns false on failure. */
+bool mal_i18n_datetime_formatter_resolved(const void *handle, MalI18nDateTimeResolved *resolved);
+/* Formats one date, or a range when end is not null, whose values have the same kind. The
+ * unit of a part is -1, or for a range its source: shared, startRange, endRange = 0..2.
+ * Returns the full UTF-16 length, including units beyond capacity, or a
+ * MalI18nDateTimeFailure. */
+int32_t mal_i18n_datetime_formatter_format(const void *handle, const MalI18nDateTimeValue *start, const MalI18nDateTimeValue *end, uint16_t *out, size_t out_cap, MalI18nFormattedPart *spans, size_t spans_cap, size_t *spans_needed);
 size_t mal_i18n_datetime_formatter_free(void *handle);
 
 /* ---- Intl.ListFormat ----

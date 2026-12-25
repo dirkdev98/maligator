@@ -24,6 +24,7 @@ const parsed = Temporal.Duration.from("P1DT2H3M4.005006007S");
 check(parsed.toString() === "P1DT2H3M4.005006007S");
 check(parsed.toJSON() === parsed.toString());
 check(parsed.toLocaleString("en-GB") === new Intl.DurationFormat("en-GB").format(parsed));
+check(parsed.toLocaleString() === new Intl.DurationFormat().format(parsed));
 check(parsed.negated().abs().toString() === parsed.toString());
 const largeDuration = new Temporal.Duration(
 	1000000000,

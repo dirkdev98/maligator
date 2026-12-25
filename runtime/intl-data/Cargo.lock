@@ -519,6 +519,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "icu_time_data"
+version = "2.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a6d7d711f44237fa9300406ab6e521148594056862343370b5df265a0d15c088"
+
+[[package]]
 name = "libm"
 version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -571,9 +577,12 @@ dependencies = [
  "icu_provider_blob",
  "icu_segmenter",
  "icu_segmenter_data",
+ "icu_time",
+ "icu_time_data",
  "serde",
  "yoke",
  "zerofrom",
+ "zerotrie",
  "zerovec",
 ]
 

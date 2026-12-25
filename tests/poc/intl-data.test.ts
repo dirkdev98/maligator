@@ -161,6 +161,15 @@ describe.skipIf(!buildsNative)("locale data", () => {
 		}
 	});
 
+	test("the locale methods of Temporal link the services that they format with", () => {
+		const target = program(`const duration = Temporal.Duration.from("PT1H30M");
+console.log(duration.toLocaleString("nl", { style: "long" }));
+console.log(Temporal.PlainDate.from("2026-03-09").toLocaleString("nl", { month: "long" }));
+`);
+		built(target, pack, ["nl"]);
+		expect(outputs(target).product).toBe("1 uur en 30 minuten\nmaart\n");
+	});
+
 	test("a build opens the files that the program links and no other", () => {
 		const hello = built(program("console.log(1);\n"), pack, "all").counters;
 		const amount = 'console.log(new Intl.NumberFormat("en-GB").format(1234.5));\n';

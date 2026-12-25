@@ -1,6 +1,13 @@
+use crate::ffi::nullable_slice;
+use crate::intl_date_format::{DateFormat, Failure, Kind, MalI18nDateTimeResolved, Options, Value};
+use crate::intl_parts::{MalI18nFormattedPart, Sink};
+use alloc::boxed::Box;
+
+/// The zone of a formatter. One without a zone follows that of the system.
 pub(super) enum DateZone {
     Fixed(i64),
-    Named(crate::native_timezone::TimeZone, usize),
+    Utc,
+    Named { name: &'static str, zone: crate::native_timezone::TimeZone, tzif_bytes: usize },
 }
 
 impl DateZone {
@@ -44,21 +51,28 @@ impl DateZone {
         let normalizer = timezone_provider::CompiledNormalizer;
         let normalized = normalizer.normalized(input).ok()?;
         let primary = normalizer.canonicalized(normalized).ok()?;
+        // A link keeps its own name in `resolvedOptions`, while it formats as its zone.
+        let written = normalizer.identifier(normalized).ok()?;
         let name = normalizer.identifier(primary).ok()?;
         let zone = if name == "UTC" {
-            Self::Fixed(0)
+            Self::Utc
         } else {
-            let (_, tzif) = jiff_tzdb::get(name)?;
-            Self::Named(crate::native_timezone::TimeZone::from_tzif(None, tzif)?, tzif.len())
+            let (name, tzif) = jiff_tzdb::get(name)?;
+            Self::Named {
+                name,
+                zone: crate::native_timezone::TimeZone::from_tzif(None, tzif)?,
+                tzif_bytes: tzif.len(),
+            }
         };
-        identifier.get_mut(..name.len())?.copy_from_slice(name.as_bytes());
-        Some((zone, name.len()))
+        identifier.get_mut(..written.len())?.copy_from_slice(written.as_bytes());
+        Some((zone, written.len()))
     }
 
     pub(super) fn offset_ms(zone: Option<&Self>, epoch: f64) -> i64 {
         match zone {
             Some(Self::Fixed(offset)) => *offset,
-            Some(Self::Named(zone, _)) => crate::offset_ms_at(zone, epoch as i64),
+            Some(Self::Utc) => 0,
+            Some(Self::Named { zone, .. }) => crate::offset_ms_at(zone, epoch as i64),
             None => crate::mal_i18n_local_offset_ms(epoch as i64),
         }
     }
@@ -66,9 +80,20 @@ impl DateZone {
     pub(super) fn heap_bytes(&self) -> usize {
         core::mem::size_of::<Self>()
             + match self {
-                Self::Fixed(_) => 0,
-                Self::Named(_, tzif_bytes) => *tzif_bytes,
+                Self::Fixed(_) | Self::Utc => 0,
+                Self::Named { tzif_bytes, .. } => *tzif_bytes,
             }
+    }
+
+    /// The IANA identifier whose names it has, or none for an offset.
+    pub(super) fn name(zone: Option<&Self>) -> Option<&'static str> {
+        match zone {
+            Some(Self::Fixed(0)) => Some("GMT"),
+            Some(Self::Fixed(_)) => None,
+            Some(Self::Utc) => Some("UTC"),
+            Some(Self::Named { name, .. }) => Some(name),
+            None => Some(crate::system_time_zone().name()),
+        }
     }
 }
 
@@ -86,122 +111,132 @@ pub unsafe extern "C" fn mal_i18n_datetime_zone_new(
         return core::ptr::null_mut();
     };
     unsafe { *identifier_len = len };
-    alloc::boxed::Box::into_raw(alloc::boxed::Box::new(zone)).cast()
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn mal_i18n_datetime_zone_offset_ms(
-    zone: *const core::ffi::c_void, epoch: f64,
-) -> i64 {
-    DateZone::offset_ms(unsafe { zone.cast::<DateZone>().as_ref() }, epoch)
+    Box::into_raw(Box::new(zone)).cast()
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn mal_i18n_datetime_zone_free(zone: *mut core::ffi::c_void) {
     if !zone.is_null() {
-        drop(unsafe { alloc::boxed::Box::from_raw(zone.cast::<DateZone>()) });
+        drop(unsafe { Box::from_raw(zone.cast::<DateZone>()) });
     }
 }
 
+/// The texts and options of a formatter, which borrow for a call.
 #[repr(C)]
-pub struct MalI18nDateTimeResolved {
-    pub(super) calendar: *const u8,
-    pub(super) calendar_len: usize,
-    pub(super) numbering: [u8; 8],
-    pub(super) numbering_len: usize,
-    pub(super) heap_bytes: usize,
+pub struct MalI18nDateTimeRequest {
+    locale: *const u8,
+    locale_len: usize,
+    calendar: *const u8,
+    calendar_len: usize,
+    numbering: *const u8,
+    numbering_len: usize,
+    options: Options,
 }
 
-pub(super) struct DateWriter<'a> {
-    pub(super) output: crate::intl_parts::Sink<'a>,
-    pub(super) related_year: Option<(
-        &'a icu_decimal::DecimalFormatter,
-        &'a fixed_decimal::Decimal,
-    )>,
+/// A date to format, or one end of a range.
+#[repr(C)]
+pub struct MalI18nDateTimeValue {
+    kind: Kind,
+    epoch_ms: f64,
+    calendar: *const u8,
+    calendar_len: usize,
 }
 
-impl DateWriter<'_> {
-    #[inline(never)]
-    fn enter_part(&mut self, part: writeable::Part) -> Option<(i32, i32)> {
-        if !self.output.track || self.output.kind == 22 || part.category != "datetime" {
-            return None;
+impl MalI18nDateTimeValue {
+    unsafe fn borrow(&self) -> Value<'_> {
+        Value {
+            kind: self.kind,
+            epoch_ms: self.epoch_ms,
+            calendar: unsafe { nullable_slice(self.calendar, self.calendar_len) },
         }
-        let kind = match part.value {
-            "era" => 11,
-            "year" => 12,
-            "relatedYear" => 13,
-            "yearName" => 14,
-            "month" => 15,
-            "day" => 16,
-            "weekday" => 17,
-            "dayPeriod" => 18,
-            "hour" => 19,
-            "minute" => 20,
-            "second" => 21,
-            "timeZoneName" => 22,
-            _ => 23,
-        };
-        self.output.enter(kind, self.output.unit)
-    }
-
-    /// ICU uses UTS35 Latin related-year digits; ECMA-402 uses the selected numbering system.
-    #[inline(never)]
-    fn write_related_year(&mut self) -> Option<core::fmt::Result> {
-        use writeable::Writeable;
-        let (formatter, year) = self.related_year?;
-        Some(self.output.tagged(13, |sink| formatter.format(year).write_to(sink)))
     }
 }
 
-impl core::fmt::Write for DateWriter<'_> {
-    fn write_str(&mut self, text: &str) -> core::fmt::Result {
-        self.output.write_str(text)
-    }
-    fn write_char(&mut self, value: char) -> core::fmt::Result {
-        self.output.write_char(value)
-    }
+/// Takes ownership of `zone`, also when it returns null.
+#[no_mangle]
+pub unsafe extern "C" fn mal_i18n_datetime_formatter_new(
+    request: *const MalI18nDateTimeRequest,
+    zone: *mut core::ffi::c_void,
+) -> *mut core::ffi::c_void {
+    let zone = (!zone.is_null()).then(|| unsafe { Box::from_raw(zone.cast::<DateZone>()) });
+    let request = unsafe { &*request };
+    let format = DateFormat::new(
+        unsafe { nullable_slice(request.locale, request.locale_len) },
+        unsafe { nullable_slice(request.calendar, request.calendar_len) },
+        unsafe { nullable_slice(request.numbering, request.numbering_len) },
+        request.options,
+        zone,
+    );
+    format.map_or(core::ptr::null_mut(), |format| Box::into_raw(Box::new(format)).cast())
 }
 
-impl writeable::PartsWrite for DateWriter<'_> {
-    type SubPartsWrite = Self;
-    fn with_part(
-        &mut self,
-        part: writeable::Part,
-        mut write: impl FnMut(&mut Self) -> core::fmt::Result,
-    ) -> core::fmt::Result {
-        if part == icu_datetime::parts::RELATED_YEAR {
-            if let Some(result) = self.write_related_year() {
-                return result;
-            }
+/// Fills `resolved`, whose texts live as long as the formatter, or returns false.
+#[no_mangle]
+pub unsafe extern "C" fn mal_i18n_datetime_formatter_resolved(
+    handle: *const core::ffi::c_void,
+    resolved: *mut MalI18nDateTimeResolved,
+) -> bool {
+    let format = unsafe { &*handle.cast::<DateFormat>() };
+    match format.resolved() {
+        Ok(value) => {
+            unsafe { *resolved = value };
+            true
         }
-        let interrupted = self.enter_part(part);
-        write(self)?;
-        self.output.leave(interrupted);
-        Ok(())
+        Err(_) => false,
     }
 }
 
-pub(super) fn write(
-    formatted: &impl writeable::Writeable,
-    out: &mut [u16],
-    spans: &mut [crate::intl_parts::MalI18nFormattedPart],
-    track: bool,
-    related_year: Option<(&icu_decimal::DecimalFormatter, &fixed_decimal::Decimal)>,
-) -> Result<(usize, usize), core::fmt::Error> {
-    let mut sink = DateWriter {
-        related_year,
-        output: crate::intl_parts::Sink {
-            out,
-            spans,
-            track,
-            written: 0,
-            start: 0,
-            count: 0,
-            kind: 0,
-            unit: -1,
+/// Writes the date `start`, or a range when `end` is not null, and returns the length of the
+/// whole text, or one of the negative `MalI18nDateTimeFailure`s.
+#[no_mangle]
+pub unsafe extern "C" fn mal_i18n_datetime_formatter_format(
+    handle: *const core::ffi::c_void,
+    start: *const MalI18nDateTimeValue,
+    end: *const MalI18nDateTimeValue,
+    out: *mut u16,
+    out_cap: usize,
+    spans: *mut MalI18nFormattedPart,
+    spans_cap: usize,
+    spans_needed: *mut usize,
+) -> i32 {
+    let mut sink = Sink {
+        out: if out_cap == 0 {
+            &mut []
+        } else {
+            unsafe { core::slice::from_raw_parts_mut(out, out_cap) }
         },
+        spans: if spans_cap == 0 {
+            &mut []
+        } else {
+            unsafe { core::slice::from_raw_parts_mut(spans, spans_cap) }
+        },
+        track: !spans_needed.is_null(),
+        written: 0,
+        start: 0,
+        count: 0,
+        kind: 0,
+        unit: -1,
     };
-    formatted.write_to_parts(&mut sink)?;
-    sink.output.flush();
-    Ok((sink.output.written, sink.output.count))
+    let format = unsafe { &*handle.cast::<DateFormat>() };
+    let start = unsafe { (*start).borrow() };
+    let end = unsafe { end.as_ref() }.map(|end| unsafe { end.borrow() });
+    match format.format(&start, end.as_ref(), &mut sink) {
+        Ok(()) => {}
+        Err(Failure::Other) => return -1,
+        Err(Failure::NoOverlap) => return -2,
+        Err(Failure::OtherCalendar) => return -3,
+    }
+    if !spans_needed.is_null() {
+        unsafe { *spans_needed = sink.count };
+    }
+    i32::try_from(sink.written).unwrap_or(-1)
+}
+
+/// Releases a formatter and returns its charged bytes; null releases zero.
+#[no_mangle]
+pub unsafe extern "C" fn mal_i18n_datetime_formatter_free(handle: *mut core::ffi::c_void) -> usize {
+    if handle.is_null() {
+        return 0;
+    }
+    unsafe { Box::from_raw(handle.cast::<DateFormat>()) }.heap_bytes()
 }

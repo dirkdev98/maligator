@@ -306,6 +306,12 @@ ${print("typeof globalThis.pick")}`,
 		["a string", locale(`"a"`), ["localeCompare", "B"], "-1"],
 		["a Date", locale("new Date(0)"), ["toLocaleDateString", "en-GB"], "01/01/1970"],
 		[
+			"a Temporal.PlainDate",
+			locale(`Temporal.PlainDate.from("2028-02-29")`),
+			["toLocaleString", "en-GB"],
+			"29/02/2028",
+		],
+		[
 			"a Temporal.Duration",
 			locale(`Temporal.Duration.from("PT1H2M")`),
 			["toLocaleString", "en-GB"],

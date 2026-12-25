@@ -8,6 +8,7 @@
 
 extern crate alloc;
 
+mod date_patterns;
 mod digits;
 #[path = "../../rust/src/intl_data_markers.rs"]
 mod intl_data_markers;

@@ -27,6 +27,7 @@
 #include "temporal_object.h"
 #include "shape.h"
 #include "value_ops.h"
+#include "utf8.h"
 #include "utf16.h"
 #include "vm.h"
 #include "vm_ops.h"
@@ -1549,9 +1550,9 @@ static MalValue intl_collator_get_compare(MalVm *vm, MalValue this_value, const 
     }
     if (mal_value_is_undefined(collator->bound)) {
         MalValue slots[1] = {this_value};
-        MalNativeFunctionObject *fn = mal_native_function_object_new_with_slots(
+        MalNativeFunctionObject *fn = mal_native_function_object_new_with_slots_arity(
             &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_intrinsic_ascii(vm, ""), intl_collator_compare_callback, slots, 1
+            mal_intrinsic_ascii(vm, ""), 2, intl_collator_compare_callback, slots, 1
         );
         collator->bound = mal_value_from_native_function_object(fn);
         // Lazily cached bound compare fn on a possibly-old Intl object -> young fn.
@@ -1845,7 +1846,13 @@ static MalString *intl_data_string(MalVm *vm, MalValue data, const char *key) {
     return nullptr;
 }
 
-static MalValue intl_formatted_result(MalVm *vm, const c16 *units, usize length, const MalI18nFormattedPart *spans, usize span_count, bool to_parts, bool with_unit);
+/** What a part has besides its type and value, whose index is the `unit` of its span. */
+typedef enum IntlPartDetail {
+    INTL_PART_PLAIN,
+    INTL_PART_UNIT,
+    INTL_PART_SOURCE,
+} IntlPartDetail;
+static MalValue intl_formatted_result(MalVm *vm, const c16 *units, usize length, const MalI18nFormattedPart *spans, usize span_count, bool to_parts, IntlPartDetail detail);
 
 /** signDisplay values in FFI-code order (mirrors mal_i18n.h / SignDisplay in lib.rs). */
 static const char *const INTL_SIGN_DISPLAYS[] = {"auto", "never", "always", "exceptZero", "negative"};
@@ -1971,7 +1978,7 @@ static MalValue intl_number_format_render(MalVm *vm, MalValue owner, MalValue in
         usize expected_parts = spans_needed;
         if (mal_i18n_number_formatter_format(nf->handle, input.operand.text, input.operand.length, input.operand.kind, input.operand.radix, (uint16_t *) units, units == stack ? countof(stack) : (usize) needed, to_parts ? spans : nullptr, to_parts ? (spans == stack_spans ? countof(stack_spans) : spans_needed) : 0, to_parts ? &spans_needed : nullptr) != needed || spans_needed != expected_parts) goto format_error;
     }
-    result = intl_formatted_result(vm, units, (usize) needed, spans, spans_needed, to_parts, false);
+    result = intl_formatted_result(vm, units, (usize) needed, spans, spans_needed, to_parts, INTL_PART_PLAIN);
     goto done;
  allocation_error:
     mal_vm_throw_allocation_error(vm);
@@ -2187,9 +2194,9 @@ static MalValue intl_number_format_get_format(MalVm *vm, MalValue this_value, co
     }
     if (mal_value_is_undefined(nf->bound)) {
         MalValue slots[1] = {this_value};
-        MalNativeFunctionObject *fn = mal_native_function_object_new_with_slots(
+        MalNativeFunctionObject *fn = mal_native_function_object_new_with_slots_arity(
             &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_intrinsic_ascii(vm, ""), intl_number_format_callback, slots, 1
+            mal_intrinsic_ascii(vm, ""), 1, intl_number_format_callback, slots, 1
         );
         nf->bound = mal_value_from_native_function_object(fn);
         // Lazily cached bound format fn on a possibly-old Intl object -> young fn.
@@ -2319,167 +2326,183 @@ void mal_intl_install_number_format(MalVm *vm) {
 }
 
 
-// Output slots must stay rooted while later option getters can collect.
-static bool intl_datetime_locale_options(MalVm *vm, MalValue *options, MalValue *calendar, MalValue *numbering) {
-    if (!intl_coerce_options_to_object(vm, *options, options) || !intl_check_locale_matcher(vm, *options)) return false;
-    static const char *const names[] = {"calendar", "numberingSystem"};
-    MalValue *outputs[] = {calendar, numbering};
-    for (usize i = 0; i < countof(names); i++) {
+static const char *const DATE_FIELD_VALUES[] = {"numeric", "2-digit", "short", "long", "narrow"};
+static const char *const DATE_HOUR_CYCLES[] = {"h11", "h12", "h23", "h24"};
+static const char *const DATE_ZONE_NAMES[] = {"short", "long", "shortOffset", "longOffset", "shortGeneric", "longGeneric"};
+static const char *const DATE_STYLES[] = {"full", "long", "medium", "short"};
+
+/** An option of DateTimeFormat whose value `values[i]` crosses to Rust as `i + 1`. */
+typedef struct IntlDateOption {
+    const char *name;
+    u8 index;
+    const char *const *values;
+    /** The values it accepts, as a range of `values`. */
+    u8 first;
+    u8 end;
+} IntlDateOption;
+
+static const IntlDateOption DATE_COMPONENTS[] = {
+    {"weekday", MAL_DATE_WEEKDAY, DATE_FIELD_VALUES, 2, 5},
+    {"era", MAL_DATE_ERA, DATE_FIELD_VALUES, 2, 5},
+    {"year", MAL_DATE_YEAR, DATE_FIELD_VALUES, 0, 2},
+    {"month", MAL_DATE_MONTH, DATE_FIELD_VALUES, 0, 5},
+    {"day", MAL_DATE_DAY, DATE_FIELD_VALUES, 0, 2},
+    {"dayPeriod", MAL_DATE_DAY_PERIOD, DATE_FIELD_VALUES, 2, 5},
+    {"hour", MAL_DATE_HOUR, DATE_FIELD_VALUES, 0, 2},
+    {"minute", MAL_DATE_MINUTE, DATE_FIELD_VALUES, 0, 2},
+    {"second", MAL_DATE_SECOND, DATE_FIELD_VALUES, 0, 2},
+    {"fractionalSecondDigits", MAL_DATE_FRACTIONAL_SECOND_DIGITS, nullptr, 0, 3},
+    {"timeZoneName", MAL_DATE_TIME_ZONE_NAME, DATE_ZONE_NAMES, 0, countof(DATE_ZONE_NAMES)},
+};
+static const IntlDateOption DATE_STYLE_OPTIONS[] = {
+    {"dateStyle", MAL_DATE_DATE_STYLE, DATE_STYLES, 0, countof(DATE_STYLES)},
+    {"timeStyle", MAL_DATE_TIME_STYLE, DATE_STYLES, 0, countof(DATE_STYLES)},
+};
+
+static bool intl_datetime_read_option(MalVm *vm, MalValue options, const IntlDateOption *option, u8 *codes) {
+    if (option->values == nullptr) {
+        MalValue value;
+        if (!mal_vm_get_property(vm, options, mal_intrinsic_string_key(vm, option->name), &value)) return false;
         bool present;
-        MalString *value = nullptr;
-        if (!intl_option_string(vm, *options, names[i], &value, &present)) return false;
-        if (present) {
-            *outputs[i] = mal_value_from_string(value);
+        i32 digits;
+        if (!intl_number_option(vm, value, 1, option->end, &digits, &present)) return false;
+        if (present) codes[option->index] = (u8) digits;
+        return true;
+    }
+    bool ok;
+    i32 index = intl_option_enum_index(vm, options, option->name, option->values + option->first, option->end - option->first, -1, &ok);
+    if (index >= 0) codes[option->index] = (u8) (option->first + index + 1);
+    return ok;
+}
+
+/** The own slots a formatter is read into, which stay rooted while later getters can collect. */
+typedef enum IntlDateRoot {
+    DATE_ROOT_LOCALES,
+    DATE_ROOT_OPTIONS,
+    DATE_ROOT_LOCALE,
+    DATE_ROOT_CALENDAR,
+    DATE_ROOT_NUMBERING,
+    DATE_ROOT_ZONE,
+    DATE_ROOT_COUNT,
+} IntlDateRoot;
+
+/** The `calendar` or `numberingSystem` option as UTF-8, or empty for one too long to be supported. */
+static usize intl_datetime_keyword(MalValue value, byte *out, usize capacity) {
+    usize length;
+    return mal_value_is_string(value) && intl_tag_utf8(mal_value_to_string(value), out, capacity, &length) ? length : 0;
+}
+
+/**
+ * ECMA-402's CreateDateTimeFormat, with a native formatter as its result, or null with a
+ * pending throw. `roots` starts with the locales and options and receives the identifier
+ * of the zone. A Temporal.ZonedDateTime brings its own `zone_name`.
+ */
+static void *intl_datetime_create(MalVm *vm, MalValue *roots, u8 required, u8 defaults, const byte *zone_name, usize zone_name_length) {
+    MalString *locale = intl_resolve_locale(vm, roots[DATE_ROOT_LOCALES]);
+    if (locale == nullptr) return nullptr;
+    roots[DATE_ROOT_LOCALE] = mal_value_from_string(locale);
+    MalI18nDateTimeRequest request = {0};
+    request.options[MAL_DATE_REQUIRED] = required;
+    request.options[MAL_DATE_DEFAULTS] = defaults;
+    MalString *zone_option = nullptr;
+    // Undefined options have no property to read.
+    if (!mal_value_is_undefined(roots[DATE_ROOT_OPTIONS])) {
+        MalValue *options = &roots[DATE_ROOT_OPTIONS];
+        if (!intl_coerce_options_to_object(vm, *options, options) || !intl_check_locale_matcher(vm, *options)) return nullptr;
+        static const char *const names[] = {"calendar", "numberingSystem"};
+        for (usize i = 0; i < countof(names); i++) {
+            bool present;
+            MalString *value = nullptr;
+            if (!intl_option_string(vm, *options, names[i], &value, &present)) return nullptr;
+            if (!present) continue;
+            roots[DATE_ROOT_CALENDAR + i] = mal_value_from_string(value);
             if (!intl_is_valid_unicode_type(value)) {
                 mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "invalid calendar or numberingSystem");
-                return false;
+                return nullptr;
             }
         }
-    }
-    return true;
-}
-
-typedef struct IntlDateOptionBytes {
-    byte stack[256];
-    byte *allocation;
-    byte *calendar;
-    byte *numbering;
-    usize calendar_len;
-    usize numbering_len;
-} IntlDateOptionBytes;
-
-static bool intl_datetime_option_bytes(MalVm *vm, MalValue calendar_value, MalValue numbering_value, IntlDateOptionBytes *out) {
-    MalString *calendar = mal_value_is_string(calendar_value) ? mal_value_to_string(calendar_value) : nullptr;
-    MalString *numbering = mal_value_is_string(numbering_value) ? mal_value_to_string(numbering_value) : nullptr;
-    out->calendar_len = calendar == nullptr ? 0 : mal_string_length(calendar);
-    out->numbering_len = numbering == nullptr ? 0 : mal_string_length(numbering);
-    usize capacity;
-    if (!mal_checked_size_add(out->calendar_len, out->numbering_len, SIZE_MAX - 2, &capacity)) goto allocation_error;
-    capacity += 2;
-    out->calendar = out->stack;
-    if (capacity > sizeof(out->stack)) {
-        out->allocation = malloc(capacity);
-        if (out->allocation == nullptr) goto allocation_error;
-        out->calendar = out->allocation;
-    }
-    out->numbering = out->calendar + out->calendar_len + 1;
-    if ((calendar != nullptr && !intl_tag_utf8(calendar, out->calendar, out->calendar_len + 1, &out->calendar_len)) ||
-        (numbering != nullptr && !intl_tag_utf8(numbering, out->numbering, out->numbering_len + 1, &out->numbering_len))) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "could not encode date options");
-        return false;
-    }
-    return true;
- allocation_error:
-    mal_vm_throw_allocation_error(vm);
-    return false;
-}
-
-/** Map a style string to a code: 0 full, 1 long, 2 medium, 3 short; -1 none; -2 invalid. */
-static i32 intl_date_style_code(const MalString *style) {
-    if (style == nullptr) {
-        return -1;
-    }
-    if (intl_string_eq_ascii(style, "full")) {
-        return 0;
-    }
-    if (intl_string_eq_ascii(style, "long")) {
-        return 1;
-    }
-    if (intl_string_eq_ascii(style, "medium")) {
-        return 2;
-    }
-    if (intl_string_eq_ascii(style, "short")) {
-        return 3;
-    }
-    return -2;
-}
-
-static bool intl_datetime_read_zone(MalVm *vm, MalValue options, MalI18nDateZone **zone, MalValue *identifier) {
-    bool present;
-    MalString *value = nullptr;
-    if (!intl_option_string(vm, options, "timeZone", &value, &present)) return false;
-    byte name[128];
-    usize name_length;
-    if (present) {
-        byte input[128];
-        usize length;
-        if (intl_tag_utf8(value, input, sizeof(input), &length)) {
-            *zone = mal_i18n_datetime_zone_new(input, length, name, sizeof(name), &name_length);
+        bool hour12, present;
+        if (!intl_option_bool(vm, *options, "hour12", &hour12, &present)) return nullptr;
+        if (present) request.options[MAL_DATE_HOUR12] = hour12 ? 2 : 1;
+        static const IntlDateOption hour_cycle = {"hourCycle", MAL_DATE_HOUR_CYCLE, DATE_HOUR_CYCLES, 0, countof(DATE_HOUR_CYCLES)};
+        if (!intl_datetime_read_option(vm, *options, &hour_cycle, request.options) ||
+            !intl_option_string(vm, *options, "timeZone", &zone_option, &present)) return nullptr;
+        if (present) {
+            roots[DATE_ROOT_ZONE] = mal_value_from_string(zone_option);
+            if (zone_name != nullptr) {
+                mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "a Temporal.ZonedDateTime has a time zone of its own");
+                return nullptr;
+            }
         }
-        if (*zone == nullptr) {
+        bool has_component = false;
+        for (usize i = 0; i < countof(DATE_COMPONENTS); i++) {
+            if (!intl_datetime_read_option(vm, *options, &DATE_COMPONENTS[i], request.options)) return nullptr;
+            has_component |= request.options[DATE_COMPONENTS[i].index] != 0;
+        }
+        static const char *const matchers[] = {"basic", "best fit"};
+        bool ok;
+        (void) intl_option_enum_index(vm, *options, "formatMatcher", matchers, countof(matchers), 1, &ok);
+        if (!ok) return nullptr;
+        for (usize i = 0; i < countof(DATE_STYLE_OPTIONS); i++) {
+            if (!intl_datetime_read_option(vm, *options, &DATE_STYLE_OPTIONS[i], request.options)) return nullptr;
+        }
+        bool date_style = request.options[MAL_DATE_DATE_STYLE] != 0;
+        bool time_style = request.options[MAL_DATE_TIME_STYLE] != 0;
+        const char *conflict = nullptr;
+        if (has_component && (date_style || time_style)) conflict = "dateStyle and timeStyle can't be combined with other date and time options";
+        else if (required == MAL_DATE_FIELDS_DATE && time_style) conflict = "a date has no timeStyle";
+        else if (required == MAL_DATE_FIELDS_TIME && date_style) conflict = "a time has no dateStyle";
+        if (conflict != nullptr) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, conflict);
+            return nullptr;
+        }
+    }
+
+    MalI18nDateZone *zone = nullptr;
+    byte zone_input[128];
+    if (zone_option != nullptr) {
+        zone_name = zone_input;
+        if (!intl_tag_utf8(mal_value_to_string(roots[DATE_ROOT_ZONE]), zone_input, sizeof(zone_input), &zone_name_length)) zone_name_length = 0;
+    }
+    byte identifier[128];
+    usize identifier_length;
+    if (zone_name != nullptr) {
+        zone = mal_i18n_datetime_zone_new(zone_name, zone_name_length, identifier, sizeof(identifier), &identifier_length);
+        if (zone == nullptr) {
             mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "invalid time zone");
-            return false;
+            return nullptr;
         }
-    } else if (identifier != nullptr) {
-        i32 length = mal_i18n_local_tz_name(name, (i32) sizeof(name));
-        name_length = (usize) (length <= (i32) sizeof(name) ? length : (i32) sizeof(name));
+        roots[DATE_ROOT_ZONE] = mal_value_from_string(mal_string_new_ascii(&vm->heap, identifier, identifier_length));
     }
-    if (identifier != nullptr) *identifier = mal_value_from_string(mal_string_new_ascii(&vm->heap, name, name_length));
-    return true;
+
+    byte calendar[64], numbering[64];
+    request.calendar = calendar;
+    request.calendar_len = intl_datetime_keyword(roots[DATE_ROOT_CALENDAR], calendar, sizeof(calendar));
+    request.numbering = numbering;
+    request.numbering_len = intl_datetime_keyword(roots[DATE_ROOT_NUMBERING], numbering, sizeof(numbering));
+    byte *tag = mal_string_to_utf8(mal_value_to_string(roots[DATE_ROOT_LOCALE]), &request.locale_len);
+    if (tag == nullptr) {
+        mal_i18n_datetime_zone_free(zone);
+        mal_vm_throw_allocation_error(vm);
+        return nullptr;
+    }
+    request.locale = tag;
+    void *handle = mal_i18n_datetime_formatter_new(&request, zone);
+    free(tag);
+    if (handle == nullptr) mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "could not build date formatter");
+    return handle;
 }
 
-static MalValue intl_datetime_format_epoch(MalVm *vm, MalString *locale, f64 epoch, i32 date_code, i32 time_code,
-        const IntlDateOptionBytes *options, const MalI18nDateZone *zone) {
-    i32 year, month, day, hour, minute, second;
-    i64 offset = mal_i18n_datetime_zone_offset_ms(zone, epoch);
-    if (!mal_date_to_offset_components(epoch, offset, &year, &month, &day, &hour, &minute, &second)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "invalid time value");
-        return mal_value_new_undefined();
-    }
-    byte locale_buf[160];
-    usize locale_len = 0;
-    if (locale != nullptr) {
-        intl_tag_utf8(locale, locale_buf, sizeof(locale_buf), &locale_len);
-    }
-    const byte *calendar = options == nullptr ? nullptr : options->calendar;
-    usize calendar_len = options == nullptr ? 0 : options->calendar_len;
-    const byte *numbering = options == nullptr ? nullptr : options->numbering;
-    usize numbering_len = options == nullptr ? 0 : options->numbering_len;
-    c16 out[256];
-    i32 n = mal_i18n_datetime_format(locale_buf, locale_len, calendar, calendar_len, numbering, numbering_len, year, month, day, hour, minute, second, date_code, time_code, (uint16_t *) out, countof(out));
-    if (n < 0) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "could not format date");
-        return mal_value_new_undefined();
-    }
-    if ((usize) n <= countof(out)) {
-        return mal_value_from_string(mal_string_new_copy(&vm->heap, out, (usize) n));
-    }
-    usize bytes;
-    if (!mal_checked_size_multiply((usize) n, sizeof(c16), SIZE_MAX, &bytes)) {
-        mal_vm_throw_allocation_error(vm);
-        return mal_value_new_undefined();
-    }
-    c16 *big = malloc(bytes);
-    if (big == nullptr) {
-        mal_vm_throw_allocation_error(vm);
-        return mal_value_new_undefined();
-    }
-    if (mal_i18n_datetime_format(locale_buf, locale_len, calendar, calendar_len, numbering, numbering_len, year, month, day, hour, minute, second, date_code, time_code, (uint16_t *) big, (usize) n) != n) {
-        free(big);
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "could not format date");
-        return mal_value_new_undefined();
-    }
-    MalValue result = mal_value_from_string(mal_string_new_copy(&vm->heap, big, (usize) n));
-    free(big);
-    return result;
-}
-
-static MalValue intl_datetime_format_epoch_handle(MalVm *vm, void *handle, f64 epoch, bool to_parts) {
-    i32 year, month, day, hour, minute, second;
-    i64 offset = mal_i18n_datetime_formatter_offset_ms(handle, epoch);
-    if (!mal_date_to_offset_components(epoch, offset, &year, &month, &day, &hour, &minute, &second)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "invalid time value");
-        return mal_value_new_undefined();
-    }
+/** Formats a date, or a range when `end` is not null. */
+static MalValue intl_datetime_format_values(MalVm *vm, const void *handle, const MalI18nDateTimeValue *start, const MalI18nDateTimeValue *end, bool to_parts) {
     c16 stack[256];
-    MalI18nFormattedPart stack_spans[24];
+    MalI18nFormattedPart stack_spans[48];
     c16 *out = stack;
     MalI18nFormattedPart *spans = stack_spans;
     MalValue result = mal_value_new_undefined();
     usize spans_needed = 0;
-    i32 n = mal_i18n_datetime_formatter_format(handle, year, month, day, hour, minute, second,
-        (uint16_t *) out, countof(stack), to_parts ? spans : nullptr,
-        to_parts ? countof(stack_spans) : 0, to_parts ? &spans_needed : nullptr);
+    i32 n = mal_i18n_datetime_formatter_format(handle, start, end, (uint16_t *) out, countof(stack),
+        to_parts ? spans : nullptr, to_parts ? countof(stack_spans) : 0, to_parts ? &spans_needed : nullptr);
     if (n < 0) goto format_error;
     if ((usize) n > countof(stack) || spans_needed > countof(stack_spans)) {
         usize bytes;
@@ -2494,22 +2517,82 @@ static MalValue intl_datetime_format_epoch_handle(MalVm *vm, void *handle, f64 e
             if (spans == nullptr) goto allocation_error;
         }
         usize expected_parts = spans_needed;
-        if (mal_i18n_datetime_formatter_format(handle, year, month, day, hour, minute, second,
-                (uint16_t *) out, out == stack ? countof(stack) : (usize) n,
-                to_parts ? spans : nullptr, to_parts ? (spans == stack_spans ? countof(stack_spans) : spans_needed) : 0,
-                to_parts ? &spans_needed : nullptr) != n || spans_needed != expected_parts) goto format_error;
+        n = mal_i18n_datetime_formatter_format(handle, start, end, (uint16_t *) out, out == stack ? countof(stack) : (usize) n,
+            to_parts ? spans : nullptr, to_parts ? (spans == stack_spans ? countof(stack_spans) : spans_needed) : 0,
+            to_parts ? &spans_needed : nullptr);
+        if (n < 0) goto format_error;
+        assert(spans_needed == expected_parts);
     }
-    result = intl_formatted_result(vm, out, (usize) n, spans, spans_needed, to_parts, false);
+    result = intl_formatted_result(vm, out, (usize) n, spans, spans_needed, to_parts, end == nullptr ? INTL_PART_PLAIN : INTL_PART_SOURCE);
     goto done;
  allocation_error:
     mal_vm_throw_allocation_error(vm);
     goto done;
  format_error:
-    mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "could not format date");
+    switch ((MalI18nDateTimeFailure) n) {
+        case MAL_DATE_FAILURE_NO_OVERLAP:
+            mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "the value has none of the fields that the options ask for");
+            break;
+        case MAL_DATE_FAILURE_CALENDAR:
+            mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "the value has another calendar than the formatter");
+            break;
+        case MAL_DATE_FAILURE_INTERNAL:
+            mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "could not format date");
+            break;
+    }
  done:
     if (out != stack) free(out);
     if (spans != stack_spans) free(spans);
     return result;
+}
+
+/** Fills `out` from a Temporal object other than a Duration. Its calendar is static. */
+static void intl_datetime_temporal_value(const MalTemporalMoment *moment, MalI18nDateTimeValue *out) {
+    static const u8 KINDS[] = {
+        [MAL_TEMPORAL_INSTANT] = MAL_DATE_KIND_INSTANT,
+        [MAL_TEMPORAL_PLAIN_DATE] = MAL_DATE_KIND_PLAIN_DATE,
+        [MAL_TEMPORAL_PLAIN_DATE_TIME] = MAL_DATE_KIND_PLAIN_DATE_TIME,
+        [MAL_TEMPORAL_PLAIN_MONTH_DAY] = MAL_DATE_KIND_PLAIN_MONTH_DAY,
+        [MAL_TEMPORAL_PLAIN_TIME] = MAL_DATE_KIND_PLAIN_TIME,
+        [MAL_TEMPORAL_PLAIN_YEAR_MONTH] = MAL_DATE_KIND_PLAIN_YEAR_MONTH,
+        // Only its own toLocaleString formats it, as a time value in its zone.
+        [MAL_TEMPORAL_ZONED_DATE_TIME] = MAL_DATE_KIND_NUMBER,
+    };
+    *out = (MalI18nDateTimeValue) {KINDS[moment->kind], moment->epoch_ms, moment->calendar, moment->calendar_length};
+}
+
+/** ToDateTimeFormattable: a Temporal object as it is, and the time value of anything else. */
+static bool intl_datetime_to_formattable(MalVm *vm, MalValue input, MalI18nDateTimeValue *out, bool *is_zoned) {
+    *is_zoned = false;
+    if (mal_value_is_temporal_object(input)) {
+        // Temporal objects exist only once the Temporal component is linked.
+        const MalTemporalOperations *temporal = mal_language_component_operations(MAL_LANGUAGE_COMPONENT_TEMPORAL);
+        MalTemporalMoment moment;
+        if (temporal->moment(mal_value_to_temporal_object(input), &moment)) {
+            *is_zoned = moment.kind == MAL_TEMPORAL_ZONED_DATE_TIME;
+            intl_datetime_temporal_value(&moment, out);
+            return true;
+        }
+    }
+    *out = (MalI18nDateTimeValue) {.kind = MAL_DATE_KIND_NUMBER};
+    return mal_vm_to_number(vm, input, &out->epoch_ms);
+}
+
+/** False, with a pending throw, for an invalid time value. Temporal has limits of its own, a day wider. */
+static bool intl_datetime_check_range(MalVm *vm, MalI18nDateTimeValue *value) {
+    if (value->kind != MAL_DATE_KIND_NUMBER) return true;
+    value->epoch_ms = mal_date_time_clip(value->epoch_ms);
+    if (isfinite(value->epoch_ms)) return true;
+    mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "invalid time value");
+    return false;
+}
+
+static bool intl_datetime_check_value(MalVm *vm, MalI18nDateTimeValue *value, bool is_zoned) {
+    if (is_zoned) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "use toLocaleString to format a Temporal.ZonedDateTime");
+        return false;
+    }
+    return intl_datetime_check_range(vm, value);
 }
 
 static MalValue intl_datetime_format_result(MalVm *vm, MalValue owner, MalValue input, bool to_parts) {
@@ -2517,10 +2600,12 @@ static MalValue intl_datetime_format_result(MalVm *vm, MalValue owner, MalValue 
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalValue result = mal_value_new_undefined();
-    f64 epoch;
-    if (mal_value_is_undefined(roots[1])) epoch = mal_date_now_ms();
-    else if (!mal_vm_to_number(vm, roots[1], &epoch)) goto done;
-    result = intl_datetime_format_epoch_handle(vm, mal_value_to_intl_object(roots[0])->handle, epoch, to_parts);
+    MalI18nDateTimeValue value = {.kind = MAL_DATE_KIND_NUMBER};
+    bool is_zoned = false;
+    if (mal_value_is_undefined(roots[1])) value.epoch_ms = mal_date_now_ms();
+    else if (!intl_datetime_to_formattable(vm, roots[1], &value, &is_zoned)) goto done;
+    if (!intl_datetime_check_value(vm, &value, is_zoned)) goto done;
+    result = intl_datetime_format_values(vm, mal_value_to_intl_object(roots[0])->handle, &value, nullptr, to_parts);
  done:
     mal_gc_unroot(&root);
     return result;
@@ -2529,85 +2614,64 @@ static MalValue intl_datetime_format_result(MalVm *vm, MalValue owner, MalValue 
 static MalValue intl_date_time_format_constructor(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) this_value;
     (void) callee;
-    MalValue locales = arg_count >= 1 ? args[0] : mal_value_new_undefined();
-    MalValue options = arg_count >= 2 ? args[1] : mal_value_new_undefined();
-
-    MalValue roots[11] = {locales, options, new_target, mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined()};
+    enum { PROTOTYPE = DATE_ROOT_COUNT, INSTANCE, COUNT };
+    MalValue roots[COUNT + 1];
+    for (usize i = 0; i < countof(roots); i++) roots[i] = mal_value_new_undefined();
+    if (arg_count >= 1) roots[DATE_ROOT_LOCALES] = args[0];
+    if (arg_count >= 2) roots[DATE_ROOT_OPTIONS] = args[1];
+    roots[COUNT] = new_target;
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalValue result = mal_value_new_undefined();
-    IntlDateOptionBytes option_bytes = {0};
-    MalI18nDateZone *zone = nullptr;
     MalObject *prototype = intl_resolve_prototype(vm, new_target, MAL_INTRINSIC_INTL_DATE_TIME_FORMAT_PROTOTYPE);
-    if (prototype == nullptr) {
+    if (prototype == nullptr) goto done;
+    roots[PROTOTYPE] = mal_value_from_object(prototype);
+    MalIntlObject *dtf = mal_intl_object_new(&vm->heap, prototype, MAL_INTL_DATE_TIME_FORMAT, nullptr, mal_value_new_undefined());
+    roots[INSTANCE] = mal_value_from_intl_object(dtf);
+    void *handle = intl_datetime_create(vm, roots, MAL_DATE_FIELDS_ALL, MAL_DATE_FIELDS_DATE, nullptr, 0);
+    if (handle == nullptr) goto done;
+    MalI18nDateTimeResolved native;
+    if (!mal_i18n_datetime_formatter_resolved(handle, &native)) {
+        (void) mal_i18n_datetime_formatter_free(handle);
+        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "could not build date formatter");
         goto done;
     }
-    roots[3] = mal_value_from_object(prototype);
-    MalString *locale = intl_resolve_locale(vm, locales);
-    if (locale == nullptr) {
-        goto done;
-    }
-    roots[4] = mal_value_from_string(locale);
-    if (!intl_datetime_locale_options(vm, &roots[1], &roots[9], &roots[10])) goto done;
-    options = roots[1];
-    if (!intl_datetime_read_zone(vm, options, &zone, &roots[7])) goto done;
-    bool present;
-    MalString *date_style = nullptr;
-    if (!intl_option_string(vm, options, "dateStyle", &date_style, &present)) {
-        goto done;
-    }
-    if (date_style != nullptr) roots[5] = mal_value_from_string(date_style);
-    MalString *time_style = nullptr;
-    if (!intl_option_string(vm, options, "timeStyle", &time_style, &present)) {
-        goto done;
-    }
-    if (time_style != nullptr) roots[6] = mal_value_from_string(time_style);
-    i32 date_code = intl_date_style_code(date_style);
-    i32 time_code = intl_date_style_code(time_style);
-    if (date_code == -2 || time_code == -2) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "invalid dateStyle/timeStyle");
-        goto done;
-    }
-    if (date_code == -1 && time_code == -1) {
-        date_code = 2; // empty options default to a medium date
+    dtf->handle = handle;
+    mal_heap_charge_external(&vm->heap, native.heap_bytes);
+    if (mal_value_is_undefined(roots[DATE_ROOT_ZONE])) {
+        byte name[128];
+        i32 length = mal_i18n_local_tz_name(name, (i32) sizeof(name));
+        if (length > (i32) sizeof(name)) length = (i32) sizeof(name);
+        roots[DATE_ROOT_ZONE] = mal_value_from_string(mal_string_new_ascii(&vm->heap, name, (usize) length));
     }
 
-    byte locale_buf[160];
-    usize locale_len;
-    if (!intl_tag_utf8(locale, locale_buf, sizeof(locale_buf), &locale_len)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "could not build date formatter");
-        goto done;
-    }
-    if (!intl_datetime_option_bytes(vm, roots[9], roots[10], &option_bytes)) goto done;
-    MalIntlObject *dtf = mal_intl_object_new(&vm->heap, prototype, MAL_INTL_DATE_TIME_FORMAT, nullptr, roots[8]);
-    roots[8] = mal_value_from_intl_object(dtf);
-    MalI18nDateTimeResolved native = {0};
-    dtf->handle = mal_i18n_datetime_formatter_new(locale_buf, locale_len, option_bytes.calendar, option_bytes.calendar_len, option_bytes.numbering, option_bytes.numbering_len, date_code, time_code, zone, &native);
-    zone = nullptr;
-    if (dtf->handle == nullptr) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "could not build date formatter");
-        goto done;
-    }
-    mal_heap_charge_external(&vm->heap, native.heap_bytes);
-    roots[9] = mal_value_from_string(mal_string_new_ascii(&vm->heap, native.calendar, native.calendar_len));
-    roots[10] = mal_value_from_string(mal_string_new_ascii(&vm->heap, native.numbering, native.numbering_len));
-    static const char *const KEYS[] = {"locale", "calendar", "numberingSystem", "timeZone", "dateStyle", "timeStyle"};
-    static const u8 SLOTS[] = {4, 9, 10, 7, 5, 6};
-    MalString *keys[countof(KEYS)];
-    MalValue values[countof(KEYS)];
-    u32 count = 0;
-    for (usize i = 0; i < countof(KEYS); i++) {
-        if (mal_value_is_undefined(roots[SLOTS[i]])) continue;
-        keys[count] = mal_value_to_string(mal_intrinsic_string_key(vm, KEYS[i]).value);
-        values[count++] = roots[SLOTS[i]];
-    }
-    MalShape *shape = mal_shape_from_string_keys(&vm->heap, keys, count);
-    dtf->data = mal_vm_create_object_shaped(vm, shape, values, count);
+    MalObject *resolved = mal_intrinsic_new_object(vm);
+    dtf->data = mal_value_from_object(resolved);
     mal_gc_card(&dtf->object.header, dtf->data);
-    result = roots[8];
+    intl_resolved_set(vm, resolved, "timeZone", roots[DATE_ROOT_ZONE]);
+    // The other texts replace the values that were read, whose slots are free by now.
+    roots[DATE_ROOT_LOCALE] = mal_value_from_string(mal_string_new_ascii(&vm->heap, native.locale, native.locale_len));
+    intl_resolved_set(vm, resolved, "locale", roots[DATE_ROOT_LOCALE]);
+    roots[DATE_ROOT_CALENDAR] = mal_value_from_string(mal_string_new_ascii(&vm->heap, native.calendar, native.calendar_len));
+    intl_resolved_set(vm, resolved, "calendar", roots[DATE_ROOT_CALENDAR]);
+    roots[DATE_ROOT_NUMBERING] = mal_value_from_string(mal_string_new_ascii(&vm->heap, native.numbering, native.numbering_len));
+    intl_resolved_set(vm, resolved, "numberingSystem", roots[DATE_ROOT_NUMBERING]);
+    if (native.options[MAL_DATE_HOUR_CYCLE] != 0) {
+        intl_resolved_set(vm, resolved, "hourCycle", mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) DATE_HOUR_CYCLES[native.options[MAL_DATE_HOUR_CYCLE] - 1])));
+        intl_resolved_set(vm, resolved, "hour12", mal_value_new_boolean(native.options[MAL_DATE_HOUR12] == 2));
+    }
+    bool styled = native.options[MAL_DATE_DATE_STYLE] != 0 || native.options[MAL_DATE_TIME_STYLE] != 0;
+    const IntlDateOption *options = styled ? DATE_STYLE_OPTIONS : DATE_COMPONENTS;
+    usize option_count = styled ? countof(DATE_STYLE_OPTIONS) : countof(DATE_COMPONENTS);
+    for (usize i = 0; i < option_count; i++) {
+        u8 code = native.options[options[i].index];
+        if (code == 0) continue;
+        intl_resolved_set(vm, resolved, options[i].name, options[i].values == nullptr
+            ? mal_value_from_i32(code)
+            : mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) options[i].values[code - 1])));
+    }
+    result = roots[INSTANCE];
  done:
-    mal_i18n_datetime_zone_free(zone);
-    if (option_bytes.allocation != nullptr) free(option_bytes.allocation);
     mal_gc_unroot(&root);
     return result;
 }
@@ -2637,9 +2701,9 @@ static MalValue intl_date_time_format_get_format(MalVm *vm, MalValue this_value,
     }
     if (mal_value_is_undefined(dtf->bound)) {
         MalValue slots[1] = {this_value};
-        MalNativeFunctionObject *fn = mal_native_function_object_new_with_slots(
+        MalNativeFunctionObject *fn = mal_native_function_object_new_with_slots_arity(
             &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_intrinsic_ascii(vm, ""), intl_date_time_format_callback, slots, 1
+            mal_intrinsic_ascii(vm, ""), 1, intl_date_time_format_callback, slots, 1
         );
         dtf->bound = mal_value_from_native_function_object(fn);
         // Lazily cached bound format fn on a possibly-old Intl object -> young fn.
@@ -2657,47 +2721,35 @@ static MalValue intl_date_time_format_resolved_options(MalVm *vm, MalValue this_
     if (!intl_this(vm, this_value, MAL_INTL_DATE_TIME_FORMAT, &dtf, "Intl.DateTimeFormat.prototype.resolvedOptions called on incompatible receiver")) {
         return mal_value_new_undefined();
     }
-    static const char *const keys[] = {"locale", "calendar", "numberingSystem", "timeZone", "dateStyle", "timeStyle"};
+    static const char *const keys[] = {
+        "locale", "calendar", "numberingSystem", "timeZone", "hourCycle", "hour12",
+        "weekday", "era", "year", "month", "day", "dayPeriod", "hour", "minute", "second",
+        "fractionalSecondDigits", "timeZoneName", "dateStyle", "timeStyle",
+    };
     return intl_resolved_copy(vm, dtf->data, keys, countof(keys));
 }
 
-// Interval collapsing still needs native range patterns; endpoints format independently.
-static MalValue intl_date_time_format_range_string(MalVm *vm, MalValue owner, MalValue start_arg, MalValue end_arg) {
-    MalValue roots[] = {owner, start_arg, end_arg, mal_value_new_undefined(), mal_value_new_undefined()};
+static MalValue intl_datetime_range_result(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, bool to_parts) {
+    MalIntlObject *dtf;
+    if (!intl_this(vm, this_value, MAL_INTL_DATE_TIME_FORMAT, &dtf, "Intl.DateTimeFormat range method called on incompatible receiver")) return mal_value_new_undefined();
+    if (arg_count < 2 || mal_value_is_undefined(args[0]) || mal_value_is_undefined(args[1])) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "a date range needs a start and an end");
+        return mal_value_new_undefined();
+    }
+    MalValue roots[] = {this_value, args[0], args[1]};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalValue result = mal_value_new_undefined();
-    if (mal_value_is_undefined(roots[1]) || mal_value_is_undefined(roots[2])) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "formatRange requires two arguments");
+    MalI18nDateTimeValue start, end;
+    bool start_zoned, end_zoned;
+    if (!intl_datetime_to_formattable(vm, roots[1], &start, &start_zoned) ||
+        !intl_datetime_to_formattable(vm, roots[2], &end, &end_zoned)) goto done;
+    if (start.kind != end.kind || start_zoned != end_zoned) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "the ends of a date range must have the same type");
         goto done;
     }
-    f64 start, end;
-    if (!mal_vm_to_number(vm, roots[1], &start) || !mal_vm_to_number(vm, roots[2], &end)) goto done;
-    MalIntlObject *dtf = mal_value_to_intl_object(roots[0]);
-    roots[3] = intl_datetime_format_epoch_handle(vm, dtf->handle, start, false);
-    if (!mal_value_is_string(roots[3])) goto done;
-    if (start == end) { result = roots[3]; goto done; }
-    roots[4] = intl_datetime_format_epoch_handle(vm, dtf->handle, end, false);
-    if (!mal_value_is_string(roots[4])) goto done;
-    MalString *left = mal_value_to_string(roots[3]);
-    MalString *right = mal_value_to_string(roots[4]);
-    usize left_length = mal_string_length(left), right_length = mal_string_length(right);
-    usize total, bytes;
-    if (!mal_checked_size_add(left_length, right_length, SIZE_MAX - 3, &total) ||
-        !mal_checked_size_multiply(total + 3, sizeof(c16), SIZE_MAX, &bytes)) goto allocation_error;
-    total += 3;
-    c16 *buffer = malloc(bytes);
-    if (buffer == nullptr) goto allocation_error;
-    memcpy(buffer, mal_string_code_units(left), left_length * sizeof(c16));
-    buffer[left_length] = ' ';
-    buffer[left_length + 1] = 0x2013;
-    buffer[left_length + 2] = ' ';
-    memcpy(buffer + left_length + 3, mal_string_code_units(right), right_length * sizeof(c16));
-    result = mal_value_from_string(mal_string_new_copy(&vm->heap, buffer, total));
-    free(buffer);
-    goto done;
- allocation_error:
-    mal_vm_throw_allocation_error(vm);
+    if (!intl_datetime_check_value(vm, &start, start_zoned) || !intl_datetime_check_value(vm, &end, end_zoned)) goto done;
+    result = intl_datetime_format_values(vm, dtf->handle, &start, &end, to_parts);
  done:
     mal_gc_unroot(&root);
     return result;
@@ -2706,43 +2758,13 @@ static MalValue intl_date_time_format_range_string(MalVm *vm, MalValue owner, Ma
 static MalValue intl_date_time_format_range(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue nt, MalValue cl) {
     (void) nt;
     (void) cl;
-    MalIntlObject *dtf;
-    if (!intl_this(vm, this_value, MAL_INTL_DATE_TIME_FORMAT, &dtf, "Intl.DateTimeFormat.prototype.formatRange called on incompatible receiver")) {
-        return mal_value_new_undefined();
-    }
-    return intl_date_time_format_range_string(
-        vm, this_value, arg_count >= 1 ? args[0] : mal_value_new_undefined(), arg_count >= 2 ? args[1] : mal_value_new_undefined()
-    );
+    return intl_datetime_range_result(vm, this_value, args, arg_count, false);
 }
 
 static MalValue intl_date_time_format_range_to_parts(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue nt, MalValue cl) {
     (void) nt;
     (void) cl;
-    MalIntlObject *dtf;
-    if (!intl_this(vm, this_value, MAL_INTL_DATE_TIME_FORMAT, &dtf, "Intl.DateTimeFormat.prototype.formatRangeToParts called on incompatible receiver")) {
-        return mal_value_new_undefined();
-    }
-    MalValue formatted = intl_date_time_format_range_string(
-        vm, this_value, arg_count >= 1 ? args[0] : mal_value_new_undefined(), arg_count >= 2 ? args[1] : mal_value_new_undefined()
-    );
-    if (!mal_value_is_string(formatted)) {
-        return mal_value_new_undefined();
-    }
-    // Range field/source spans still depend on the native interval plan.
-    MalValue roots[] = {formatted, mal_value_new_undefined(), mal_value_new_undefined()};
-    MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    MalArrayObject *parts = mal_intrinsic_new_array(vm, 0);
-    roots[1] = mal_value_from_array_object(parts);
-    MalObject *part = mal_intrinsic_new_object(vm);
-    roots[2] = mal_value_from_object(part);
-    intl_resolved_set(vm, part, "type", mal_value_from_string(mal_intrinsic_ascii(vm, "literal")));
-    intl_resolved_set(vm, part, "value", roots[0]);
-    intl_resolved_set(vm, part, "source", mal_value_from_string(mal_intrinsic_ascii(vm, "shared")));
-    intl_array_push(vm, parts, 0, roots[2]);
-    MalValue result = roots[1];
-    mal_gc_unroot(&root);
-    return result;
+    return intl_datetime_range_result(vm, this_value, args, arg_count, true);
 }
 
 static MalValue intl_date_time_format_supported_locales_of(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue nt, MalValue cl) {
@@ -2752,59 +2774,62 @@ static MalValue intl_date_time_format_supported_locales_of(MalVm *vm, MalValue t
     return intl_supported_locales_of_impl(vm, args, arg_count);
 }
 
+/** Formats one value with a formatter that nothing else uses. */
+static MalValue intl_datetime_format_once(MalVm *vm, MalValue locales, MalValue options, u8 required, u8 defaults,
+        MalI18nDateTimeValue *value, const byte *zone, usize zone_length) {
+    MalValue roots[DATE_ROOT_COUNT];
+    for (usize i = 0; i < countof(roots); i++) roots[i] = mal_value_new_undefined();
+    roots[DATE_ROOT_LOCALES] = locales;
+    roots[DATE_ROOT_OPTIONS] = options;
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalValue result = mal_value_new_undefined();
+    void *handle = intl_datetime_create(vm, roots, required, defaults, zone, zone_length);
+    if (handle != nullptr) {
+        if (intl_datetime_check_range(vm, value)) result = intl_datetime_format_values(vm, handle, value, nullptr, false);
+        (void) mal_i18n_datetime_formatter_free(handle);
+    }
+    mal_gc_unroot(&root);
+    return result;
+}
 
 static MalValue intl_date_time_format_to_locale_string(MalVm *vm, f64 time_value, MalValue locales, MalValue options, i32 which) {
     if (!isfinite(time_value)) {
         return mal_value_from_string(mal_intrinsic_ascii(vm, "Invalid Date"));
     }
-    if (mal_value_is_undefined(locales) && mal_value_is_undefined(options)) {
-        // With both inputs undefined CanonicalizeLocaleList and GetOption have
-        // no observable user-code seams, so skip their transient list/options
-        // work and use the per-method default DateTimeFormat plan directly.
-        i32 date_code = which == 2 ? -1 : 2;
-        i32 time_code = which == 1 ? -1 : 2;
-        return intl_datetime_format_epoch(
-            vm, intl_default_locale(vm), time_value, date_code, time_code, nullptr, nullptr);
+    MalI18nDateTimeValue value = {.kind = MAL_DATE_KIND_NUMBER, .epoch_ms = time_value};
+    static const u8 FIELDS[] = {MAL_DATE_FIELDS_ALL, MAL_DATE_FIELDS_DATE, MAL_DATE_FIELDS_TIME};
+    return intl_datetime_format_once(vm, locales, options, FIELDS[which], FIELDS[which], &value, nullptr, 0);
+}
+
+static MalValue intl_date_time_format_temporal_to_locale_string(MalVm *vm, MalValue object, MalValue locales, MalValue options) {
+    const MalTemporalOperations *temporal = mal_language_component_operations(MAL_LANGUAGE_COMPONENT_TEMPORAL);
+    MalTemporalMoment moment;
+    bool read = temporal->moment(mal_value_to_temporal_object(object), &moment);
+    assert(read);
+    (void) read;
+    MalI18nDateTimeValue value;
+    intl_datetime_temporal_value(&moment, &value);
+    u8 required = MAL_DATE_FIELDS_ALL, defaults = MAL_DATE_FIELDS_ALL;
+    switch (moment.kind) {
+        case MAL_TEMPORAL_PLAIN_DATE:
+        case MAL_TEMPORAL_PLAIN_MONTH_DAY:
+        case MAL_TEMPORAL_PLAIN_YEAR_MONTH:
+            required = defaults = MAL_DATE_FIELDS_DATE;
+            break;
+        case MAL_TEMPORAL_PLAIN_TIME:
+            required = defaults = MAL_DATE_FIELDS_TIME;
+            break;
+        case MAL_TEMPORAL_ZONED_DATE_TIME:
+            defaults = MAL_DATE_FIELDS_ZONED;
+            break;
+        case MAL_TEMPORAL_DURATION:
+        case MAL_TEMPORAL_INSTANT:
+        case MAL_TEMPORAL_PLAIN_DATE_TIME:
+            break;
     }
-    MalValue roots[] = {locales, options, mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined(), mal_value_new_undefined()};
-    MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    MalValue result = mal_value_new_undefined();
-    IntlDateOptionBytes option_bytes = {0};
-    MalI18nDateZone *zone = nullptr;
-    MalString *locale = intl_resolve_locale(vm, roots[0]);
-    if (locale == nullptr) goto done;
-    roots[2] = mal_value_from_string(locale);
-    if (!intl_datetime_locale_options(vm, &roots[1], &roots[3], &roots[4])) goto done;
-    if (!intl_datetime_read_zone(vm, roots[1], &zone, nullptr)) goto done;
-    bool present;
-    MalString *date_style = nullptr;
-    if (!intl_option_string(vm, roots[1], "dateStyle", &date_style, &present)) goto done;
-    if (present) roots[5] = mal_value_from_string(date_style);
-    MalString *time_style = nullptr;
-    if (!intl_option_string(vm, roots[1], "timeStyle", &time_style, &present)) goto done;
-    if (present) roots[6] = mal_value_from_string(time_style);
-    i32 date_code = intl_date_style_code(date_style);
-    i32 time_code = intl_date_style_code(time_style);
-    if (date_code == -2 || time_code == -2) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "invalid dateStyle/timeStyle");
-        goto done;
-    }
-    if ((which == 1 && time_code >= 0) || (which == 2 && date_code >= 0)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "date style is incompatible with this method");
-        goto done;
-    }
-    if (date_code == -1 && time_code == -1) {
-        date_code = which == 2 ? -1 : 2;
-        time_code = which == 1 ? -1 : 2;
-    }
-    if (!intl_datetime_option_bytes(vm, roots[3], roots[4], &option_bytes)) goto done;
-    result = intl_datetime_format_epoch(vm, locale, time_value, date_code, time_code, &option_bytes, zone);
- done:
-    mal_i18n_datetime_zone_free(zone);
-    if (option_bytes.allocation != nullptr) free(option_bytes.allocation);
-    mal_gc_unroot(&root);
-    return result;
+    bool is_zoned = moment.kind == MAL_TEMPORAL_ZONED_DATE_TIME;
+    return intl_datetime_format_once(vm, locales, options, required, defaults, &value, is_zoned ? moment.zone : nullptr, moment.zone_length);
 }
 
 void mal_intl_install_date_time_format(MalVm *vm) {
@@ -2862,7 +2887,7 @@ static MalObject *intl_parts_push(MalVm *vm, MalArrayObject *parts, u32 *index, 
     return part;
 }
 
-static MalValue intl_formatted_result(MalVm *vm, const c16 *units, usize length, const MalI18nFormattedPart *spans, usize span_count, bool to_parts, bool with_unit) {
+static MalValue intl_formatted_result(MalVm *vm, const c16 *units, usize length, const MalI18nFormattedPart *spans, usize span_count, bool to_parts, IntlPartDetail detail) {
     MalValue roots[] = {mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
@@ -2872,16 +2897,20 @@ static MalValue intl_formatted_result(MalVm *vm, const c16 *units, usize length,
     MalArrayObject *parts = mal_intrinsic_new_array(vm, 0);
     roots[1] = mal_value_from_array_object(parts);
     (void) mal_array_object_fresh_dense_reserve_exact(parts, (u32) span_count);
-    static const char *const TYPES[] = {"literal", "integer", "group", "decimal", "fraction", "minusSign", "plusSign", "nan", "infinity", "percentSign", "unit", "era", "year", "relatedYear", "yearName", "month", "day", "weekday", "dayPeriod", "hour", "minute", "second", "timeZoneName", "unknown", "currency", "compact", "exponentSeparator", "exponentMinusSign", "exponentInteger"};
+    static const char *const TYPES[] = {"literal", "integer", "group", "decimal", "fraction", "minusSign", "plusSign", "nan", "infinity", "percentSign", "unit", "era", "year", "relatedYear", "yearName", "month", "day", "weekday", "dayPeriod", "hour", "minute", "second", "timeZoneName", "unknown", "currency", "compact", "exponentSeparator", "exponentMinusSign", "exponentInteger", "fractionalSecond"};
     static const char *const UNITS[] = {"year", "month", "week", "day", "hour", "minute", "second", "millisecond", "microsecond", "nanosecond"};
+    static const char *const SOURCES[] = {"shared", "startRange", "endRange"};
     u32 index = 0;
     for (usize i = 0; i < span_count; i++) {
         assert(spans[i].kind >= 0 && spans[i].kind < (i32) countof(TYPES));
         MalValue text = mal_value_from_string(mal_string_new_slice(&vm->heap, pool, spans[i].start, spans[i].len));
         MalObject *part = intl_parts_push(vm, parts, &index, TYPES[spans[i].kind], text);
-        if (with_unit && spans[i].unit >= 0) {
+        if (detail == INTL_PART_UNIT && spans[i].unit >= 0) {
             assert(spans[i].unit < (i32) countof(UNITS));
             intl_resolved_set(vm, part, "unit", mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) UNITS[spans[i].unit])));
+        } else if (detail == INTL_PART_SOURCE) {
+            assert(spans[i].unit >= 0 && spans[i].unit < (i32) countof(SOURCES));
+            intl_resolved_set(vm, part, "source", mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) SOURCES[spans[i].unit])));
         }
     }
     MalValue result = roots[1];
@@ -4214,7 +4243,7 @@ static MalValue intl_duration_format_result(MalVm *vm, MalValue this_value, cons
             goto done;
         }
     }
-    result = intl_formatted_result(vm, out, (usize) n, spans, spans_needed, to_parts, true);
+    result = intl_formatted_result(vm, out, (usize) n, spans, spans_needed, to_parts, INTL_PART_UNIT);
     goto done;
  allocation_error:
     mal_vm_throw_allocation_error(vm);
@@ -4265,12 +4294,14 @@ static MalValue intl_duration_format_supported_locales_of(MalVm *vm, MalValue th
 }
 
 static MalValue intl_duration_format_to_locale_string(MalVm *vm, MalValue duration, MalValue locales, MalValue options) {
-    MalValue roots[3] = {locales, options, duration};
+    MalValue roots[] = {duration, locales, options, mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    MalValue result = mal_value_new_undefined();
-    MalValue df = intl_duration_format_constructor(vm, mal_value_new_undefined(), roots, 2, vm->intrinsics[MAL_INTRINSIC_INTL_DURATION_FORMAT_CONSTRUCTOR], mal_value_new_undefined());
-    if (mal_value_is_intl_object(df)) result = intl_duration_format_result(vm, df, &roots[2], 1, false);
+    MalValue constructor = vm->intrinsics[MAL_INTRINSIC_INTL_DURATION_FORMAT_CONSTRUCTOR];
+    roots[3] = intl_duration_format_constructor(vm, mal_value_new_undefined(), &roots[1], 2, constructor, constructor);
+    MalValue result = mal_value_is_undefined(roots[3])
+        ? mal_value_new_undefined()
+        : intl_duration_format_result(vm, roots[3], &roots[0], 1, false);
     mal_gc_unroot(&root);
     return result;
 }
@@ -4390,6 +4421,7 @@ const MalIntlServiceOperations mal_intl_number_format_operations = {
 const MalIntlServiceOperations mal_intl_date_time_format_operations = {
     .release = mal_i18n_datetime_formatter_free,
     .date_to_locale_string = intl_date_time_format_to_locale_string,
+    .temporal_to_locale_string = intl_date_time_format_temporal_to_locale_string,
 };
 
 const MalIntlServiceOperations mal_intl_list_format_operations = {
@@ -4402,5 +4434,5 @@ const MalIntlServiceOperations mal_intl_relative_time_format_operations = {
 
 const MalIntlServiceOperations mal_intl_duration_format_operations = {
     .release = mal_i18n_duration_free,
-    .duration_to_locale_string = intl_duration_format_to_locale_string,
+    .temporal_to_locale_string = intl_duration_format_to_locale_string,
 };

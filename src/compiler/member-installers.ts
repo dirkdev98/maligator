@@ -60,9 +60,9 @@ const intlByMember = new Map(
  * The rows without which a program has no object that a locale method would format with
  * the service.
  */
-export const FORMATTED_BY: ReadonlyMap<string, string> = new Map([
-	["intl_date_time_format", "date"],
-	["intl_duration_format", "temporal"],
+export const FORMATTED_BY: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
+	["intl_date_time_format", ["date", "temporal"]],
+	["intl_duration_format", ["temporal"]],
 ]);
 
 /** Whether a program that reads this member can need other installers than one that does not. */

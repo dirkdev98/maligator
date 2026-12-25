@@ -1,0 +1,258 @@
+[
+	{
+		"reason": "ICU4X has the zone names of a newer CLDR release than Node.js: `TU` and `التوقيت العالمي` for UTC, offsets that follow the sign's place in the language, and no American abbreviations in Dutch.",
+		"answers": {
+			"nl": {
+				"{\"timeZone\":\"America/New_York\",\"year\":\"numeric\",\"month\":\"numeric\",\"day\":\"numeric\",\"hour\":\"numeric\",\"minute\":\"numeric\",\"timeZoneName\":\"short\"}": {
+					"2026-03-08T06:59Z": "{day:8}-{month:3}-{year:2026}, {hour:01}:{minute:59} {timeZoneName:GMT-5}",
+					"2026-03-08T07:00Z": "{day:8}-{month:3}-{year:2026}, {hour:03}:{minute:00} {timeZoneName:GMT-4}",
+					"2026-11-01T06:30Z": "{day:1}-{month:11}-{year:2026}, {hour:01}:{minute:30} {timeZoneName:GMT-5}"
+				},
+				"{\"timeZone\":\"America/New_York\",\"hour\":\"numeric\",\"minute\":\"numeric\",\"timeZoneName\":\"short\"}": {
+					"2026-03-08T06:59Z/2026-11-01T06:30Z": "«{day:8}-{month:3}-{year:2026}, {hour:01}:{minute:59} {timeZoneName:GMT-5}· – »{day:1}-{month:11}-{year:2026}, {hour:01}:{minute:30} {timeZoneName:GMT-5}"
+				}
+			},
+			"fr": {
+				"{\"timeZoneName\":\"short\"}": {
+					"start": "{day:09}/{month:03}/{year:2026} {timeZoneName:TU}"
+				},
+				"{\"hour\":\"numeric\",\"minute\":\"numeric\",\"timeZoneName\":\"short\"}": {
+					"start": "{hour:09}:{minute:05} {timeZoneName:TU}"
+				},
+				"{\"timeStyle\":\"long\"}": {
+					"start": "{hour:09}:{minute:05}:{second:03} {timeZoneName:TU}"
+				},
+				"{\"dateStyle\":\"long\",\"timeStyle\":\"long\"}": {
+					"start": "{day:9} {month:mars} {year:2026} à {hour:09}:{minute:05}:{second:03} {timeZoneName:TU}"
+				},
+				"{\"hour\":\"numeric\",\"minute\":\"numeric\",\"hour12\":true,\"timeZoneName\":\"short\"}": {
+					"to fraction": "·{hour:9}:{minute:05} {dayPeriod:AM} {timeZoneName:TU}",
+					"to second": "·{hour:9}:{minute:05} {dayPeriod:AM} {timeZoneName:TU}",
+					"to minute": "«{hour:9}:{minute:05}· – »{hour:9}:{minute:45}· {dayPeriod:AM} {timeZoneName:TU}",
+					"to hour": "«{hour:9}:{minute:05}· – »{hour:11}:{minute:05}· {dayPeriod:AM} {timeZoneName:TU}",
+					"to afternoon": "«{hour:9}:{minute:05} {dayPeriod:AM}· – »{hour:5}:{minute:05} {dayPeriod:PM}· {timeZoneName:TU}",
+					"to day": "«{day:09}/{month:03}/{year:2026} {hour:9}:{minute:05} {dayPeriod:AM} {timeZoneName:TU}· – »{day:11}/{month:03}/{year:2026} {hour:9}:{minute:05} {dayPeriod:AM} {timeZoneName:TU}",
+					"to month": "«{day:09}/{month:03}/{year:2026} {hour:9}:{minute:05} {dayPeriod:AM} {timeZoneName:TU}· – »{day:10}/{month:04}/{year:2026} {hour:9}:{minute:05} {dayPeriod:AM} {timeZoneName:TU}",
+					"to year": "«{day:09}/{month:03}/{year:2026} {hour:9}:{minute:05} {dayPeriod:AM} {timeZoneName:TU}· – »{day:09}/{month:03}/{year:2027} {hour:9}:{minute:05} {dayPeriod:AM} {timeZoneName:TU}"
+				}
+			},
+			"ar": {
+				"{\"timeZoneName\":\"short\"}": {
+					"start": "{day:9}‏/{month:3}‏/{year:2026}، {timeZoneName:التوقيت العالمي}"
+				},
+				"{\"timeZoneName\":\"shortOffset\"}": {
+					"start": "{day:9}‏/{month:3}‏/{year:2026}، {timeZoneName:غرينتش‎+0}"
+				},
+				"{\"timeZoneName\":\"longOffset\"}": {
+					"start": "{day:9}‏/{month:3}‏/{year:2026}، {timeZoneName:غرينتش‎+00:00}"
+				},
+				"{\"hour\":\"numeric\",\"minute\":\"numeric\",\"timeZoneName\":\"short\"}": {
+					"start": "{hour:9}:{minute:05} {dayPeriod:ص} {timeZoneName:التوقيت العالمي}"
+				},
+				"{\"timeStyle\":\"long\"}": {
+					"start": "{hour:9}:{minute:05}:{second:03} {dayPeriod:ص} {timeZoneName:التوقيت العالمي}"
+				},
+				"{\"dateStyle\":\"long\",\"timeStyle\":\"long\"}": {
+					"start": "{day:9} {month:مارس} {year:2026} في {hour:9}:{minute:05}:{second:03} {dayPeriod:ص} {timeZoneName:التوقيت العالمي}"
+				},
+				"{\"hour\":\"numeric\",\"minute\":\"numeric\",\"hour12\":true,\"timeZoneName\":\"short\"}": {
+					"to fraction": "·{hour:9}:{minute:05} {dayPeriod:ص} {timeZoneName:التوقيت العالمي}",
+					"to second": "·{hour:9}:{minute:05} {dayPeriod:ص} {timeZoneName:التوقيت العالمي}",
+					"to minute": "«{hour:9}:{minute:05}·–»{hour:9}:{minute:45}· {dayPeriod:ص} {timeZoneName:التوقيت العالمي}",
+					"to hour": "«{hour:9}:{minute:05}·–»{hour:11}:{minute:05}· {dayPeriod:ص} {timeZoneName:التوقيت العالمي}",
+					"to afternoon": "«{hour:9}:{minute:05} {dayPeriod:ص}· – »{hour:5}:{minute:05} {dayPeriod:م}· {timeZoneName:التوقيت العالمي}",
+					"to day": "«{day:9}‏/{month:3}‏/{year:2026}، {hour:9}:{minute:05} {dayPeriod:ص} {timeZoneName:التوقيت العالمي}· – »{day:11}‏/{month:3}‏/{year:2026}، {hour:9}:{minute:05} {dayPeriod:ص} {timeZoneName:التوقيت العالمي}",
+					"to month": "«{day:9}‏/{month:3}‏/{year:2026}، {hour:9}:{minute:05} {dayPeriod:ص} {timeZoneName:التوقيت العالمي}· – »{day:10}‏/{month:4}‏/{year:2026}، {hour:9}:{minute:05} {dayPeriod:ص} {timeZoneName:التوقيت العالمي}",
+					"to year": "«{day:9}‏/{month:3}‏/{year:2026}، {hour:9}:{minute:05} {dayPeriod:ص} {timeZoneName:التوقيت العالمي}· – »{day:9}‏/{month:3}‏/{year:2027}، {hour:9}:{minute:05} {dayPeriod:ص} {timeZoneName:التوقيت العالمي}"
+				}
+			},
+			"pt-BR": {
+				"{\"timeZoneName\":\"shortOffset\"}": {
+					"start": "{day:09}/{month:03}/{year:2026}, {timeZoneName:+0 GMT}"
+				},
+				"{\"timeZoneName\":\"longOffset\"}": {
+					"start": "{day:09}/{month:03}/{year:2026}, {timeZoneName:+00:00 GMT}"
+				}
+			}
+		}
+	},
+	{
+		"reason": "ICU has no generic name for UTC and writes its offset, ICU4X writes its name.",
+		"answers": {
+			"en-US": {
+				"{\"timeZoneName\":\"shortGeneric\"}": {
+					"start": "{month:3}/{day:9}/{year:2026}, {timeZoneName:UTC}"
+				},
+				"{\"timeZoneName\":\"longGeneric\"}": {
+					"start": "{month:3}/{day:9}/{year:2026}, {timeZoneName:Coordinated Universal Time}"
+				}
+			},
+			"en-GB": {
+				"{\"timeZoneName\":\"shortGeneric\"}": {
+					"start": "{day:09}/{month:03}/{year:2026}, {timeZoneName:UTC}"
+				},
+				"{\"timeZoneName\":\"longGeneric\"}": {
+					"start": "{day:09}/{month:03}/{year:2026}, {timeZoneName:Coordinated Universal Time}"
+				}
+			},
+			"nl": {
+				"{\"timeZoneName\":\"shortGeneric\"}": {
+					"start": "{day:9}-{month:3}-{year:2026}, {timeZoneName:UTC}"
+				},
+				"{\"timeZoneName\":\"longGeneric\"}": {
+					"start": "{day:9}-{month:3}-{year:2026}, {timeZoneName:gecoördineerde wereldtijd}"
+				}
+			},
+			"de": {
+				"{\"timeZoneName\":\"shortGeneric\"}": {
+					"start": "{day:9}.{month:3}.{year:2026}, {timeZoneName:UTC}"
+				},
+				"{\"timeZoneName\":\"longGeneric\"}": {
+					"start": "{day:9}.{month:3}.{year:2026}, {timeZoneName:Koordinierte Weltzeit}"
+				}
+			},
+			"fr": {
+				"{\"timeZoneName\":\"shortGeneric\"}": {
+					"start": "{day:09}/{month:03}/{year:2026} {timeZoneName:TU}"
+				},
+				"{\"timeZoneName\":\"longGeneric\"}": {
+					"start": "{day:09}/{month:03}/{year:2026} {timeZoneName:temps universel coordonné}"
+				}
+			},
+			"ja": {
+				"{\"timeZoneName\":\"shortGeneric\"}": {
+					"start": "{year:2026}/{month:3}/{day:9} {timeZoneName:UTC}"
+				},
+				"{\"timeZoneName\":\"longGeneric\"}": {
+					"start": "{year:2026}/{month:3}/{day:9} {timeZoneName:協定世界時}"
+				}
+			},
+			"zh": {
+				"{\"timeZoneName\":\"shortGeneric\"}": {
+					"start": "{year:2026}/{month:3}/{day:9} {timeZoneName:UTC}"
+				},
+				"{\"timeZoneName\":\"longGeneric\"}": {
+					"start": "{year:2026}/{month:3}/{day:9} {timeZoneName:协调世界时}"
+				}
+			},
+			"ar": {
+				"{\"timeZoneName\":\"shortGeneric\"}": {
+					"start": "{day:9}‏/{month:3}‏/{year:2026}، {timeZoneName:التوقيت العالمي}"
+				},
+				"{\"timeZoneName\":\"longGeneric\"}": {
+					"start": "{day:9}‏/{month:3}‏/{year:2026}، {timeZoneName:التوقيت العالمي المنسق}"
+				}
+			},
+			"th": {
+				"{\"timeZoneName\":\"shortGeneric\"}": {
+					"start": "{day:9}/{month:3}/{year:2569} {timeZoneName:UTC}"
+				},
+				"{\"timeZoneName\":\"longGeneric\"}": {
+					"start": "{day:9}/{month:3}/{year:2569} {timeZoneName:เวลาสากลเชิงพิกัด}"
+				}
+			},
+			"fa": {
+				"{\"timeZoneName\":\"shortGeneric\"}": {
+					"start": "{year:۱۴۰۴}/{month:۱۲}/{day:۱۸}, {timeZoneName:UTC}"
+				},
+				"{\"timeZoneName\":\"longGeneric\"}": {
+					"start": "{year:۱۴۰۴}/{month:۱۲}/{day:۱۸}, {timeZoneName:زمان هماهنگ جهانی}"
+				}
+			},
+			"ko": {
+				"{\"timeZoneName\":\"shortGeneric\"}": {
+					"start": "{year:2026}. {month:3}. {day:9}. {timeZoneName:UTC}"
+				},
+				"{\"timeZoneName\":\"longGeneric\"}": {
+					"start": "{year:2026}. {month:3}. {day:9}. {timeZoneName:협정 세계시}"
+				}
+			},
+			"pt-BR": {
+				"{\"timeZoneName\":\"shortGeneric\"}": {
+					"start": "{day:09}/{month:03}/{year:2026}, {timeZoneName:UTC}"
+				},
+				"{\"timeZoneName\":\"longGeneric\"}": {
+					"start": "{day:09}/{month:03}/{year:2026}, {timeZoneName:Horário Universal Coordenado}"
+				}
+			}
+		}
+	},
+	{
+		"reason": "ICU adds the country to a generic zone name when a clock change is near, and names a zone whose offset differed at the time. ICU4X writes the plain name, and the offset.",
+		"answers": {
+			"en-GB": {
+				"{\"timeZone\":\"Europe/Amsterdam\",\"year\":\"numeric\",\"month\":\"numeric\",\"day\":\"numeric\",\"hour\":\"numeric\",\"minute\":\"numeric\",\"timeZoneName\":\"longGeneric\"}": {
+					"2026-10-25T00:30Z": "{day:25}/{month:10}/{year:2026}, {hour:02}:{minute:30} {timeZoneName:Central European Time}"
+				},
+				"{\"timeZone\":\"Asia/Kolkata\",\"year\":\"numeric\",\"month\":\"numeric\",\"day\":\"numeric\",\"hour\":\"numeric\",\"minute\":\"numeric\",\"timeZoneName\":\"longGeneric\"}": {
+					"1941-10-01T00:00Z": "{day:01}/{month:10}/{year:1941}, {hour:06}:{minute:30} {timeZoneName:GMT+06:30}"
+				}
+			},
+			"nl": {
+				"{\"timeZone\":\"Asia/Kolkata\",\"year\":\"numeric\",\"month\":\"numeric\",\"day\":\"numeric\",\"hour\":\"numeric\",\"minute\":\"numeric\",\"timeZoneName\":\"longGeneric\"}": {
+					"1941-10-01T00:00Z": "{day:1}-{month:10}-{year:1941}, {hour:06}:{minute:30} {timeZoneName:GMT+06:30}"
+				}
+			}
+		}
+	},
+	{
+		"reason": "Node.js counts the days before 1582 in the Julian calendar for the calendars that ICU derives from the Gregorian one. ECMA-402 has the proleptic Gregorian calendar for all.",
+		"fields": "differ",
+		"answers": {
+			"th": {
+				"{}": {
+					"-000043-03-15T00:00Z/0014-08-19T00:00Z": "«{day:15}/{month:3}/{year:500}· – »{day:19}/{month:8}/{year:557}"
+				},
+				"{\"dateStyle\":\"long\"}": {
+					"1500-02-28T00:00Z": "{day:28} {month:กุมภาพันธ์} {year:2043}"
+				},
+				"{\"year\":\"numeric\",\"month\":\"numeric\",\"day\":\"numeric\",\"era\":\"short\"}": {
+					"-000043-03-15T00:00Z": "{day:15}/{month:3}/{era:พ.ศ.} {year:500}"
+				}
+			}
+		}
+	},
+	{
+		"reason": "V8 finds the fields in `resolvedOptions` by the letters of the pattern, and takes those of quoted words for fields as well.",
+		"fields": "differ",
+		"answers": {
+			"pt-BR": {
+				"{\"year\":\"numeric\",\"month\":\"long\"}": {
+					"resolved": "locale: pt-BR, calendar: gregory, numberingSystem: latn, timeZone: UTC, year: numeric, month: long"
+				}
+			}
+		}
+	},
+	{
+		"reason": "V8 leaves the related Gregorian year and the name of a year out of `resolvedOptions`.",
+		"fields": "differ",
+		"answers": {
+			"zh-u-ca-chinese": {
+				"{}": {
+					"resolved": "locale: zh-u-ca-chinese, calendar: chinese, numberingSystem: latn, timeZone: UTC, year: numeric, month: short, day: numeric"
+				}
+			},
+			"en-u-ca-chinese": {
+				"{}": {
+					"resolved": "locale: en-u-ca-chinese, calendar: chinese, numberingSystem: latn, timeZone: UTC, year: numeric, month: numeric, day: numeric"
+				}
+			},
+			"ko-u-ca-dangi": {
+				"{}": {
+					"resolved": "locale: ko-u-ca-dangi, calendar: dangi, numberingSystem: latn, timeZone: UTC, year: numeric, month: numeric, day: numeric"
+				}
+			}
+		}
+	},
+	{
+		"reason": "Node.js writes an empty part for the era of the ISO 8601 calendar, which has none.",
+		"fields": "differ",
+		"answers": {
+			"en-u-ca-iso8601": {
+				"{\"era\":\"short\",\"year\":\"numeric\",\"month\":\"short\",\"day\":\"numeric\"}": {
+					"start": "{era:BC} {year:2026} {month:Mar} {day:9}"
+				}
+			}
+		}
+	}
+]

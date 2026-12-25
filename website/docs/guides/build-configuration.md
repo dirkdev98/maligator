@@ -81,7 +81,9 @@ export default defineBuild({
 
 A tag without a region, such as `nl`, brings all regions of the language. A tag with a region brings that region and what it falls back to, so `pt-BR` includes `pt` but not `pt-PT`. English is always included. `"all"` links every language that the runtime has, which adds megabytes to an executable.
 
-The executable holds the text of the linked languages for the services it uses and reads no locale data from the machine it runs on. A formatter uses the first requested locale that is linked and otherwise the default locale; `supportedLocalesOf` and `resolvedOptions` report which. The default locale follows `LC_ALL`, `LC_MESSAGES` and `LANG` if that language is linked and is `en-US` otherwise. Case mapping, as in `toLocaleUpperCase("tr")`, works for every language.
+The executable holds the text of the linked languages for the services it uses and reads no locale data from the machine it runs on. A formatter uses the first requested locale that is linked and otherwise the default locale; `supportedLocalesOf` and `resolvedOptions` report which. The default locale follows the first of `LC_ALL`, `LC_MESSAGES` and `LANG` that is set if that language is linked, and is `en-US` otherwise. Case mapping, as in `toLocaleUpperCase("tr")`, works for every language.
+
+`Intl.DateTimeFormat` and the `toLocaleString` methods of `Date` and `Temporal` support every option of ECMA-402, and write the same fields in the same order as Node.js. A few names, mostly of time zones, come from a newer version of the Unicode locale data and can read differently.
 
 `Intl.Segmenter` finds words in Thai, Khmer, Lao, Burmese, Chinese and Japanese with a dictionary or model that comes with the language. Without the language, it splits such text by the general Unicode rules.
 

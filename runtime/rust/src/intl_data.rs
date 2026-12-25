@@ -25,10 +25,10 @@ macro_rules! define_groups {
         #[repr(u32)]
         #[allow(dead_code)]
         #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-        enum Group { $($group),* }
+        pub(crate) enum Group { $($group),* }
 
         #[allow(dead_code)]
-        mod group { $(pub(super) struct $group;)* }
+        mod group { $(pub(crate) struct $group;)* }
 
         $(const _: () = {
             impl DataGroup for group::$group {
@@ -43,16 +43,16 @@ macro_rules! define_groups {
 }
 intl_data_groups!(define_groups);
 
-trait DataGroup {
+pub(crate) trait DataGroup {
     const GROUP: Group;
 }
 
 /// Implemented for the groups whose files the driver links with a service.
 #[diagnostic::on_unimplemented(message = "`{Service}` does not link the data of `{Self}`")]
-trait ReadBy<Service> {}
+pub(crate) trait ReadBy<Service> {}
 
 /// A marker that `intl_data_groups!` lists, so that the pack has data for it.
-trait LinkedMarker: DataMarker {
+pub(crate) trait LinkedMarker: DataMarker {
     type Group: DataGroup;
 }
 
@@ -78,6 +78,69 @@ impl<Service> Linked<Service> {
     pub(crate) const fn new() -> Self {
         Self(PhantomData)
     }
+}
+
+impl<Service> Linked<Service> {
+    /// The data of `M` as that of `T`, so that markers with one data struct, such as the
+    /// month names of each calendar, share the code that reads them.
+    pub(crate) fn load_as<M, T>(&self, request: DataRequest) -> Result<DataPayload<T>, DataError>
+    where
+        M: LinkedMarker,
+        M::Group: ReadBy<Service>,
+        T: DynamicDataMarker<DataStruct = M::DataStruct>,
+        for<'de> <T::DataStruct as yoke::Yokeable<'de>>::Output: serde::Deserialize<'de>,
+    {
+        load_dynamic(<M::Group as DataGroup>::GROUP, M::INFO, request)
+    }
+
+    /// The data of `M` for a locale and for every one it falls back to that has some.
+    pub(crate) fn load_chain<M>(
+        &self,
+        attributes: &DataMarkerAttributes,
+        locale: DataLocale,
+    ) -> Result<Vec<DataPayload<M>>, DataError>
+    where
+        M: LinkedMarker,
+        M::Group: ReadBy<Service>,
+        for<'de> <M::DataStruct as yoke::Yokeable<'de>>::Output: serde::Deserialize<'de>,
+    {
+        let mut payloads = Vec::new();
+        let mut locale = locale;
+        loop {
+            let mut request = DataRequest::default();
+            request.id =
+                DataIdentifierBorrowed::for_marker_attributes_and_locale(attributes, &locale);
+            request.metadata.silent = true;
+            let response: DataResponse<M> = match self.load(request) {
+                Err(error) if error.kind == DataErrorKind::IdentifierNotFound => break,
+                response => response?,
+            };
+            // Absent when the data is that of the locale itself.
+            let found = response.metadata.locale.unwrap_or(locale);
+            payloads.push(response.payload);
+            if found.is_unknown() {
+                break;
+            }
+            let mut chain =
+                locale_data().fallbacker.for_config(M::INFO.fallback_config).fallback_for(found);
+            chain.step();
+            locale = chain.take();
+        }
+        Ok(payloads)
+    }
+}
+
+fn load_dynamic<T: DynamicDataMarker>(
+    group: Group,
+    marker: DataMarkerInfo,
+    request: DataRequest,
+) -> Result<DataPayload<T>, DataError>
+where
+    for<'de> <T::DataStruct as yoke::Yokeable<'de>>::Output: serde::Deserialize<'de>,
+{
+    let response: DataResponse<T> =
+        GroupProvider(group).as_deserializing().load_data(marker, request)?;
+    Ok(response.payload)
 }
 
 impl<Service, M: LinkedMarker> DataProvider<M> for Linked<Service>

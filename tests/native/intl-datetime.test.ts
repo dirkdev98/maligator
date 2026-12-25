@@ -28,14 +28,6 @@ beforeAll(() => {
 	});
 });
 describe.each(["compiled", "interpreted"] as const)("%s DateTimeFormat", (backend) => {
-	it("preserves bundled day-period separators and field boundaries", () => {
-		for (const stress of environments)
-			expect(
-				runToStdout(pair[backend], {
-					env: { TZ: "UTC", DATETIME_SCENARIO: "pinned", ...stress },
-				}).trim(),
-			).toBe('["ok"]');
-	});
 	it("canonicalizes explicit Unicode option values", () => {
 		for (const stress of environments)
 			expect(
@@ -50,6 +42,23 @@ describe.each(["compiled", "interpreted"] as const)("%s DateTimeFormat", (backen
 				env: { DATETIME_SCENARIO: "time_zone_ascii_offset" },
 			}).trim(),
 		).toBe('["RangeError"]');
+	});
+	// V8 keeps the extension key, and leaves these options out of a Temporal value's defaults.
+	it("lets hour12 replace a locale's hour cycle, also for a Temporal value's default fields", () => {
+		expect(
+			runToStdout(pair[backend], { env: { DATETIME_SCENARIO: "hour12_alone" } }).trim(),
+		).toBe('["ja","午後1:45:06","1:45:06 pm","13:45:06"]');
+	});
+	it("formats the whole range of Temporal, which is wider than that of Date", () => {
+		expect(
+			runToStdout(pair[backend], { env: { DATETIME_SCENARIO: "own_limits" } }).trim(),
+		).toBe('["4/19/271822","9/13/275760, 11:59:00 PM"]');
+	});
+	// Node.js reports the zone that a link leads to.
+	it("reports a time zone by the name that was asked for", () => {
+		expect(
+			runToStdout(pair[backend], { env: { DATETIME_SCENARIO: "zone_links" } }).trim(),
+		).toBe('["GMT","Etc/UTC","Asia/Calcutta","US/Eastern"]');
 	});
 	it.each([
 		{
@@ -108,6 +117,34 @@ describe.each(["compiled", "interpreted"] as const)("%s DateTimeFormat", (backen
 		{
 			scenario: "range_coercion",
 			behavior: "coerces both range endpoints before validating time",
+		},
+		{
+			scenario: "read_order",
+			behavior: "reads each option once and in order",
+		},
+		{
+			scenario: "option_errors",
+			behavior: "rejects unknown values and styles next to components",
+		},
+		{
+			scenario: "date_methods",
+			behavior: "gives each Date locale method its own default fields",
+		},
+		{
+			scenario: "locale_keys",
+			behavior: "applies and reports the Unicode extension keys of a locale",
+		},
+		{
+			scenario: "temporal",
+			behavior: "formats the fields that a Temporal object has",
+		},
+		{
+			scenario: "temporal_range",
+			behavior: "formats ranges of two values of the same type",
+		},
+		{
+			scenario: "temporal_duration",
+			behavior: "formats a Temporal.Duration as DurationFormat does",
 		},
 	])("$behavior", ({ scenario }) => {
 		const env = { DATETIME_SCENARIO: scenario, TZ: "UTC", MAL_HOST_GC: "1" };

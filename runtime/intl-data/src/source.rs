@@ -1,20 +1,22 @@
 //! Everything the files are written from: ICU4X's data crates and our own CLDR tables.
 
 use crate::intl_data_markers::{
-    intl_data_groups, NumberSpecialSymbols, NumberSpecialSymbolsV1, UnitPatterns, UnitPatternsV1,
+    intl_data_groups, DatePatterns, DatePatternsV1, NumberSpecialSymbols, NumberSpecialSymbolsV1,
+    UnitPatterns, UnitPatternsV1,
 };
-use crate::{digits::DIGITS, number_symbols::SYMBOLS, units};
+use crate::{date_patterns, digits::DIGITS, number_symbols::SYMBOLS, units};
 use icu_decimal::provider::DecimalDigitsV1;
 use icu_locale::fallback::LocaleFallbacker;
 use icu_locale::DataLocale;
 use icu_provider::prelude::*;
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 use zerovec::{VarZeroVec, ZeroVec};
 
 // An `ITER` macro calls its crate's other macros without their path.
 #[allow(unused_imports)]
-use {icu_calendar_data::*, icu_collator_data::*, icu_datetime_data::*, icu_decimal_data::*, icu_experimental_data::*, icu_list_data::*, icu_locale_data::*, icu_locale_fallback_data::*, icu_normalizer_data::*, icu_plurals_data::*, icu_segmenter_data::*};
+use {icu_calendar_data::*, icu_collator_data::*, icu_datetime_data::*, icu_decimal_data::*, icu_experimental_data::*, icu_list_data::*, icu_locale_data::*, icu_locale_fallback_data::*, icu_normalizer_data::*, icu_plurals_data::*, icu_segmenter_data::*, icu_time_data::*};
 
 /// The module paths the data crates' macros expect at their call site.
 mod icu {
@@ -29,6 +31,7 @@ mod icu {
     pub use icu_normalizer as normalizer;
     pub use icu_plurals as plurals;
     pub use icu_segmenter as segmenter;
+    pub use icu_time as time;
 }
 
 /// The data of every marker in `intl_data_groups!`, mostly from the ICU4X data crates.
@@ -75,20 +78,14 @@ const _: () = {
     icu_datetime_data::impl_datetime_names_year_japanese_v1!(Source, ITER);
     icu_datetime_data::impl_datetime_names_year_persian_v1!(Source, ITER);
     icu_datetime_data::impl_datetime_names_year_roc_v1!(Source, ITER);
-    icu_datetime_data::impl_datetime_patterns_date_buddhist_v1!(Source, ITER);
-    icu_datetime_data::impl_datetime_patterns_date_chinese_v1!(Source, ITER);
-    icu_datetime_data::impl_datetime_patterns_date_coptic_v1!(Source, ITER);
-    icu_datetime_data::impl_datetime_patterns_date_dangi_v1!(Source, ITER);
-    icu_datetime_data::impl_datetime_patterns_date_ethiopian_v1!(Source, ITER);
-    icu_datetime_data::impl_datetime_patterns_date_gregorian_v1!(Source, ITER);
-    icu_datetime_data::impl_datetime_patterns_date_hebrew_v1!(Source, ITER);
-    icu_datetime_data::impl_datetime_patterns_date_hijri_v1!(Source, ITER);
-    icu_datetime_data::impl_datetime_patterns_date_indian_v1!(Source, ITER);
-    icu_datetime_data::impl_datetime_patterns_date_japanese_v1!(Source, ITER);
-    icu_datetime_data::impl_datetime_patterns_date_persian_v1!(Source, ITER);
-    icu_datetime_data::impl_datetime_patterns_date_roc_v1!(Source, ITER);
-    icu_datetime_data::impl_datetime_patterns_glue_v1!(Source, ITER);
-    icu_datetime_data::impl_datetime_patterns_time_v1!(Source, ITER);
+    icu_datetime_data::impl_timezone_names_essentials_v1!(Source, ITER);
+    icu_datetime_data::impl_timezone_names_generic_long_v1!(Source, ITER);
+    icu_datetime_data::impl_timezone_names_generic_short_v1!(Source, ITER);
+    icu_datetime_data::impl_timezone_names_locations_override_v1!(Source, ITER);
+    icu_datetime_data::impl_timezone_names_locations_root_v1!(Source, ITER);
+    icu_datetime_data::impl_timezone_names_specific_long_v1!(Source, ITER);
+    icu_datetime_data::impl_timezone_names_specific_short_v1!(Source, ITER);
+    icu_datetime_data::impl_timezone_names_standard_long_v1!(Source, ITER);
     icu_decimal_data::impl_decimal_compact_long_v1!(Source, ITER);
     icu_decimal_data::impl_decimal_compact_short_v1!(Source, ITER);
     icu_decimal_data::impl_decimal_symbols_v1!(Source, ITER);
@@ -149,6 +146,8 @@ const _: () = {
     icu_segmenter_data::impl_segmenter_break_grapheme_cluster_v1!(Source);
     icu_segmenter_data::impl_segmenter_break_sentence_v1!(Source);
     icu_segmenter_data::impl_segmenter_break_word_v1!(Source);
+    icu_time_data::impl_timezone_identifiers_iana_core_v1!(Source);
+    icu_time_data::impl_timezone_periods_v1!(Source);
 };
 
 /// The data crates leave out the identifier of a marker without languages.
@@ -178,6 +177,8 @@ singletons!(
     icu_segmenter::provider::SegmenterBreakGraphemeClusterV1,
     icu_segmenter::provider::SegmenterBreakSentenceV1,
     icu_segmenter::provider::SegmenterBreakWordV1,
+    icu_time::provider::iana::TimezoneIdentifiersIanaCoreV1,
+    icu_time::provider::TimezonePeriodsV1,
 );
 
 macro_rules! define_source {
@@ -218,6 +219,60 @@ impl IterableDataProvider<DecimalDigitsV1> for Source {
             DataIdentifierCow::from_marker_attributes(DataMarkerAttributes::from_str_or_panic(system))
         }));
         Ok(ids)
+    }
+}
+
+fn calendar_locale(calendar: &str, locale: DataLocale) -> DataIdentifierCow<'static> {
+    DataIdentifierCow::from_owned(
+        DataMarkerAttributes::from_str_or_panic(calendar).to_owned(),
+        locale,
+    )
+}
+
+/// The parent and the records of each row of `date_patterns`.
+static DATE_PATTERNS: LazyLock<BTreeMap<DataIdentifierCow<'static>, (&str, &str)>> =
+    LazyLock::new(|| {
+        let rows: BTreeMap<_, _> = date_patterns::ROWS
+            .iter()
+            .map(|(calendar, tag, parent, records)| {
+                (calendar_locale(calendar, locale(tag)), (*parent, *records))
+            })
+            .collect();
+        assert_eq!(rows.len(), date_patterns::ROWS.len(), "a locale has one row per calendar");
+        rows
+    });
+
+impl DataProvider<DatePatternsV1> for Source {
+    /// A row leaves out what its parent has. The runtime finds that parent with ICU4X's
+    /// fallback, which follows another CLDR release than the patterns, so both have to
+    /// name the same one.
+    fn load(&self, request: DataRequest) -> Result<DataResponse<DatePatternsV1>, DataError> {
+        let calendar = request.id.marker_attributes.as_str();
+        let (parent, records) = DATE_PATTERNS
+            .get(&calendar_locale(calendar, *request.id.locale))
+            .ok_or_else(|| not_found::<DatePatternsV1>(request))?;
+        let mut chain = LocaleFallbacker::new()
+            .for_config(Default::default())
+            .fallback_for(*request.id.locale);
+        let mut found = None;
+        while found.is_none() && !chain.get().is_unknown() {
+            chain.step();
+            found = DATE_PATTERNS
+                .contains_key(&calendar_locale(calendar, *chain.get()))
+                .then(|| *chain.get());
+        }
+        let expected = (!parent.is_empty()).then(|| locale(parent));
+        assert_eq!(found, expected, "the {calendar} parent of {}", request.id.locale);
+        Ok(DataResponse {
+            metadata: Default::default(),
+            payload: DataPayload::from_owned(DatePatterns { records: Cow::Borrowed(records) }),
+        })
+    }
+}
+
+impl IterableDataProvider<DatePatternsV1> for Source {
+    fn iter_ids(&self) -> Result<BTreeSet<DataIdentifierCow<'_>>, DataError> {
+        Ok(DATE_PATTERNS.keys().cloned().collect())
     }
 }
 

@@ -314,7 +314,7 @@ static f64 date_make_date(f64 day, f64 time) {
 }
 
 /** TimeClip(§21.4.1.14). */
-static f64 date_time_clip(f64 t) {
+f64 mal_date_time_clip(f64 t) {
     if (!isfinite(t)) {
         return NAN;
     }
@@ -829,7 +829,7 @@ static f64 date_parse_string_value(MalString *string) {
     f64 parsed = date_parse_iso(source, length);
     if (isnan(parsed)) parsed = date_parse_legacy(source, length);
     if (units != stack_units) free(units);
-    return date_time_clip(parsed);
+    return mal_date_time_clip(parsed);
 }
 
 // ---------------------------------------------------------------------------
@@ -1043,7 +1043,7 @@ static MalValue date_constructor(MalVm *vm, MalValue this_value, const MalValue 
             // [[DateValue]] is always already TimeClipped (or NaN).
             date_value = mal_value_to_date_object(value)->date_value;
         } else if (mal_ops_is_number(value)) {
-            date_value = date_time_clip(mal_ops_number_as_f64(value));
+            date_value = mal_date_time_clip(mal_ops_number_as_f64(value));
         } else {
             MalValue primitive;
             if (!mal_vm_to_primitive(vm, value, MAL_TO_PRIMITIVE_DEFAULT, &primitive)) {
@@ -1056,7 +1056,7 @@ static MalValue date_constructor(MalVm *vm, MalValue this_value, const MalValue 
                 if (!date_to_number(vm, primitive, &number)) {
                     return mal_value_new_undefined();
                 }
-                date_value = date_time_clip(number);
+                date_value = mal_date_time_clip(number);
             }
         }
     } else {
@@ -1073,7 +1073,7 @@ static MalValue date_constructor(MalVm *vm, MalValue this_value, const MalValue 
             date_make_day(year, comps[1], comps[2]),
             date_make_time(comps[3], comps[4], comps[5], comps[6])
         );
-        date_value = date_time_clip(date_utc_from_local(final_date));
+        date_value = mal_date_time_clip(date_utc_from_local(final_date));
     }
 
     MalValue prototype_root = mal_value_new_undefined();
@@ -1125,7 +1125,7 @@ MalValue mal_builtin_date_utc_known(MalVm *vm, const MalValue *args, i32 arg_cou
         date_make_day(full_year, comps[1], comps[2]),
         date_make_time(comps[3], comps[4], comps[5], comps[6])
     );
-    return mal_ops_number_value(date_time_clip(t));
+    return mal_ops_number_value(mal_date_time_clip(t));
 }
 
 static MalValue date_now(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
@@ -1296,7 +1296,7 @@ static MalValue date_proto_set_time(MalVm *vm, MalValue this_value, const MalVal
     if (!date_to_number(vm, arg_count >= 1 ? args[0] : mal_value_new_undefined(), &time)) {
         return mal_value_new_undefined();
     }
-    return date_set_result(date, date_time_clip(time));
+    return date_set_result(date, mal_date_time_clip(time));
 }
 
 /**
@@ -1350,7 +1350,7 @@ static MalValue date_set_time_fields(MalVm *vm, MalValue this_value, bool utc, c
     f64 milli = present[3] ? vals[3] : components.millisecond;
     f64 new_date = date_make_date(
         components.day_number, date_make_time(h, m, s, milli));
-    return date_set_result(date, date_time_clip(utc ? new_date : date_utc_from_local(new_date)));
+    return date_set_result(date, mal_date_time_clip(utc ? new_date : date_utc_from_local(new_date)));
 }
 
 /**
@@ -1408,7 +1408,7 @@ static MalValue date_set_date_fields(MalVm *vm, MalValue this_value, bool utc, c
     f64 day = present[2] ? vals[2] : components.date;
     f64 new_date = date_make_date(
         date_make_day(year, month, day), components.time_within_day);
-    return date_set_result(date, date_time_clip(utc ? new_date : date_utc_from_local(new_date)));
+    return date_set_result(date, mal_date_time_clip(utc ? new_date : date_utc_from_local(new_date)));
 }
 
 #define DATE_TIME_SETTER(fn_name, utc_flag, first_field)                                                          \
@@ -1697,28 +1697,6 @@ static MalValue date_proto_to_locale_time_string(MalVm *vm, MalValue this_value,
 
 f64 mal_date_now_ms(void) {
     return date_now_ms();
-}
-
-bool mal_date_to_offset_components(f64 time_value, i64 offset_ms, i32 *year, i32 *month, i32 *day, i32 *hour, i32 *minute, i32 *second) {
-    time_value = date_time_clip(time_value);
-    if (!isfinite(time_value)) {
-        return false;
-    }
-    f64 local = time_value + (f64) offset_ms;
-    DateComponents components;
-    date_project_components(
-        local,
-        DATE_COMPONENT_CIVIL | DATE_COMPONENT_HOUR |
-            DATE_COMPONENT_MINUTE | DATE_COMPONENT_SECOND,
-        &components
-    );
-    *year = (i32) components.year;
-    *month = (i32) components.month + 1;
-    *day = (i32) components.date;
-    *hour = (i32) components.hour;
-    *minute = (i32) components.minute;
-    *second = (i32) components.second;
-    return true;
 }
 
 MalValue mal_date_fallback_locale_string(MalVm *vm, f64 time_value, i32 which) {

@@ -119,6 +119,9 @@ MalValue mal_known_native_instant_subtract(MalVm *vm, MalValue receiver, const M
 MalValue mal_known_native_instant_to_string_no_options(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
     return instant_to_string_no_options(vm, receiver, args, count, target, callee);
 }
+MalValue mal_known_native_instant_to_locale_string(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
+    return instant_to_locale_string(vm, receiver, args, count, target, callee);
+}
 MalValue mal_known_native_instant_to_string(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
     return instant_to_string(vm, receiver, args, count, target, callee);
 }
@@ -211,6 +214,9 @@ MalValue mal_known_native_plain_date_subtract(MalVm *vm, MalValue receiver, cons
 }
 MalValue mal_known_native_plain_date_to_string_no_options(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
     return plain_date_to_string_no_options(vm, receiver, args, count, target, callee);
+}
+MalValue mal_known_native_plain_date_to_locale_string(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
+    return plain_date_to_locale_string(vm, receiver, args, count, target, callee);
 }
 MalValue mal_known_native_plain_date_to_plain_date_time(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
     return plain_date_to_plain_date_time(vm, receiver, args, count, target, callee);
@@ -332,6 +338,9 @@ MalValue mal_known_native_plain_date_time_subtract(MalVm *vm, MalValue receiver,
 MalValue mal_known_native_plain_date_time_to_string_no_options(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
     return plain_date_time_to_string_no_options(vm, receiver, args, count, target, callee);
 }
+MalValue mal_known_native_plain_date_time_to_locale_string(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
+    return plain_date_time_to_locale_string(vm, receiver, args, count, target, callee);
+}
 MalValue mal_known_native_plain_date_time_to_plain_date(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
     return plain_date_time_to_plain_date(vm, receiver, args, count, target, callee);
 }
@@ -392,6 +401,9 @@ MalValue mal_known_native_plain_month_day_month_code(MalVm *vm, MalValue receive
 MalValue mal_known_native_plain_month_day_to_string_no_options(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
     return plain_month_day_to_string_no_options(vm, receiver, args, count, target, callee);
 }
+MalValue mal_known_native_plain_month_day_to_locale_string(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
+    return plain_month_day_to_locale_string(vm, receiver, args, count, target, callee);
+}
 MalValue mal_known_native_plain_month_day_to_plain_date(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
     return plain_month_day_to_plain_date(vm, receiver, args, count, target, callee);
 }
@@ -448,6 +460,9 @@ MalValue mal_known_native_plain_time_subtract(MalVm *vm, MalValue receiver, cons
 }
 MalValue mal_known_native_plain_time_to_string_no_options(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
     return plain_time_to_string_no_options(vm, receiver, args, count, target, callee);
+}
+MalValue mal_known_native_plain_time_to_locale_string(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
+    return plain_time_to_locale_string(vm, receiver, args, count, target, callee);
 }
 MalValue mal_known_native_plain_time_to_string(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
     return plain_time_to_string(vm, receiver, args, count, target, callee);
@@ -511,6 +526,9 @@ MalValue mal_known_native_plain_year_month_subtract(MalVm *vm, MalValue receiver
 }
 MalValue mal_known_native_plain_year_month_to_string_no_options(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
     return plain_year_month_to_string_no_options(vm, receiver, args, count, target, callee);
+}
+MalValue mal_known_native_plain_year_month_to_locale_string(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
+    return plain_year_month_to_locale_string(vm, receiver, args, count, target, callee);
 }
 MalValue mal_known_native_plain_year_month_to_plain_date(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
     return plain_year_month_to_plain_date(vm, receiver, args, count, target, callee);
@@ -640,6 +658,9 @@ MalValue mal_known_native_zoned_date_time_to_instant(MalVm *vm, MalValue receive
 }
 MalValue mal_known_native_zoned_date_time_to_string_no_options(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
     return zoned_date_time_to_string_no_options(vm, receiver, args, count, target, callee);
+}
+MalValue mal_known_native_zoned_date_time_to_locale_string(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
+    return zoned_date_time_to_locale_string(vm, receiver, args, count, target, callee);
 }
 MalValue mal_known_native_zoned_date_time_to_plain_date(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee) {
     return zoned_date_time_to_plain_date(vm, receiver, args, count, target, callee);

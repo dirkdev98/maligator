@@ -129,12 +129,15 @@ __attribute__((noinline)) MalValue mal_intl_date_to_locale_string(MalVm *vm, f64
     return date_time_format->date_to_locale_string(vm, time_value, locales, options, which);
 }
 
-bool mal_intl_duration_to_locale_string(MalVm *vm, MalValue duration, MalValue locales, MalValue options, MalValue *out) {
-    *out = mal_value_new_undefined();
-    const MalIntlServiceOperations *duration_format = intl_installed_service(
-        vm, MAL_INTRINSIC_INTL_DURATION_FORMAT_CONSTRUCTOR, MAL_LANGUAGE_COMPONENT_INTL_DURATION_FORMAT);
-    if (duration_format == nullptr && !intl_falls_back(vm, "Intl.DurationFormat")) return true;
-    if (duration_format == nullptr) return false;
-    *out = duration_format->duration_to_locale_string(vm, duration, locales, options);
+__attribute__((noinline)) bool mal_intl_temporal_to_locale_string(MalVm *vm, MalTemporalObject *object, MalValue locales, MalValue options, MalValue *result) {
+    bool duration = object->kind == MAL_TEMPORAL_DURATION;
+    const MalIntlServiceOperations *service = duration
+        ? intl_installed_service(vm, MAL_INTRINSIC_INTL_DURATION_FORMAT_CONSTRUCTOR, MAL_LANGUAGE_COMPONENT_INTL_DURATION_FORMAT)
+        : intl_installed_service(vm, MAL_INTRINSIC_INTL_DATE_TIME_FORMAT_CONSTRUCTOR, MAL_LANGUAGE_COMPONENT_INTL_DATE_TIME_FORMAT);
+    if (service == nullptr) {
+        *result = mal_value_new_undefined();
+        return !intl_falls_back(vm, duration ? "Intl.DurationFormat" : "Intl.DateTimeFormat");
+    }
+    *result = service->temporal_to_locale_string(vm, mal_value_from_temporal_object(object), locales, options);
     return true;
 }
