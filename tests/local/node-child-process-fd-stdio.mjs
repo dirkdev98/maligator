@@ -102,7 +102,9 @@ const pastStandardStreams = {
 			});
 			// Not one of this program's descriptors: they are close-on-exec.
 			const inherit = Array.from({ length: fd + 1 }, () => "ignore").with(fd, "inherit");
-			const inherited = shell(`echo inherited >&${fd}`, inherit);
+			// Some shells redirect only to one-digit descriptors, so Node writes here.
+			const write = `require("node:fs").writeSync(${fd}, "inherited\\n")`;
+			const inherited = spawn(node, ["-e", write], { stdio: inherit });
 			await once(inherited, "close");
 			closeSync(fd);
 			console.log(child.stdio, status, readFileSync(path, "utf8"));

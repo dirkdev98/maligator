@@ -22,40 +22,57 @@ import {
 	numericCallCases,
 } from "../helpers/numeric-call-profiles.ts";
 
+/** Runs `source` in both backends, plain and under GC stress, and compares with Node. */
+function expectNodeResult(primordials: "locked" | "mutable", source: string): void {
+	const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-numeric-call-profiles-"));
+	try {
+		const fixture = path.join(outDir, "numeric-call-profiles.mjs");
+		writeFileSync(fixture, source);
+		const expected = nodeReferenceOutput([fixture]);
+		const pair = buildBackendPairFromOneProgramImage({
+			fixture,
+			name: "numeric-call-profiles",
+			config: resolveBuildConfig({ engine: { primordials } }),
+			outDir,
+		});
+		for (const binary of [pair.compiled, pair.interpreted]) {
+			expect(runToStdout(binary)).toBe(expected);
+			expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
+		}
+	} finally {
+		rmSync(outDir, { recursive: true, force: true });
+	}
+}
+
 describe("numeric call profile differential", () => {
-	it.each(["locked", "mutable"] as const)(
-		"preserves partially static numeric calls across coercion, loop joins and suspension with %s primordials",
-		(primordials) => {
-			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-dynamic-numeric-profiles-"));
-			try {
-				const cases = dynamicNumericCallCases.flatMap((entry, index) =>
-					dynamicCallProfiles.map((profile) => ({
-						entry,
-						profile,
-						name: `probe_${index}_${profile}`,
-					})),
-				);
-				const fixture = path.join(outDir, "dynamic-numeric-profiles.mjs");
-				writeFileSync(
-					fixture,
-					`${cases.map(({ entry, profile, name }) => dynamicCallProfileSource(entry, profile, "+x", name)).join("\n")}
+	it.each(
+		(["locked", "mutable"] as const).flatMap((primordials) =>
+			dynamicCallProfiles.map((profile) => ({ primordials, profile })),
+		),
+	)(
+		"preserves partially static numeric calls ($profile) with $primordials primordials",
+		({ primordials, profile }) => {
+			const counts = profile === "loop" || profile === "repeatedLoop" ? [0, 3] : [3];
+			expectNodeResult(
+				primordials,
+				`${dynamicNumericCallCases.map((entry, index) => dynamicCallProfileSource(entry, profile, "+x", `probe_${index}`)).join("\n")}
 function encode(value) {
   if (Object.is(value, -0)) return '-0';
   if (typeof value === 'number' && Number.isFinite(value)) return 'number:' + value.toPrecision(12);
   return typeof value + ':' + String(value);
 }
-const cases = [${cases.map(({ name, profile }) => `[globalThis.${name},${profile === "suspension"},${profile === "loop" || profile === "repeatedLoop"}]`).join(",")}];
+const cases = [${dynamicNumericCallCases.map((_, index) => `globalThis.probe_${index}`).join(",")}];
 for (let index = 0; index < cases.length; index++) {
-  const [run, generator, usesCount] = cases[index];
+  const run = cases[index];
   for (const value of [-0, 0, NaN, Infinity, -Infinity, 1.25, 8]) {
-    for (const count of usesCount ? [0, 3] : [3]) {
+    for (const count of ${JSON.stringify(counts)}) {
       const events = [];
       const input = {[Symbol.toPrimitive](hint){events.push('convert:' + hint);return value;}};
       const effect = result => {events.push(encode(result));return result;};
       let outcome;
       try {
         const result = run(input, effect, count);
-        if (generator) {
+        if (${profile === "suspension"}) {
           const first = result.next();
           const last = result.next();
           outcome = [encode(first.value), first.done, encode(last.value), last.done].join('|');
@@ -68,10 +85,23 @@ for (let index = 0; index < cases.length; index++) {
   let caught = false;
   try {
     const result = run({[Symbol.toPrimitive](){throw sentinel;}}, () => {throw new Error('consumer before conversion');}, 3);
-    if (generator) result.next();
+    if (${profile === "suspension"}) result.next();
   } catch (error) { caught = error === sentinel; }
   if (!caught) throw new Error('lost conversion exception at ' + index);
 }
+`,
+			);
+		},
+		600_000,
+	);
+
+	it.each(["locked", "mutable"] as const)(
+		"coerces numeric operands at loop joins and on resumption with %s primordials",
+		(primordials) => {
+			const round = dynamicNumericCallCases.find(([callee]) => callee === "Math.round")!;
+			expectNodeResult(
+				primordials,
+				`${dynamicCallProfileSource(round, "suspension", "+x")}
 function mixed(x, n) {
   let result = x;
   for (let i = 0; i < n; i++) result = Math.abs(+x);
@@ -83,7 +113,7 @@ function* resumed() { const x = yield 1; return Math.abs(x); }
 const iterator = resumed(); iterator.next();
 if (iterator.next(marker).value !== 3) throw new Error('resume coercion');
 const original = Math.round;
-const suspended = globalThis.probe_${dynamicNumericCallCases.findIndex(([callee]) => callee === "Math.round")}_suspension(-0.25, x => x, 0);
+const suspended = globalThis.probe(-0.25, x => x, 0);
 suspended.next();
 if (Object.isExtensible(Number.prototype)) {
   try { Math.round = () => 37; if (suspended.next().value !== 37) throw new Error('mutated target'); }
@@ -94,21 +124,7 @@ async function* generated(x) { const value = +x; yield Math.min(value, 0); retur
 const asyncIterator = generated(-3);
 console.log('async', await awaited(-3), (await asyncIterator.next()).value, (await asyncIterator.next()).value);
 `,
-				);
-				const expected = nodeReferenceOutput([fixture]);
-				const pair = buildBackendPairFromOneProgramImage({
-					fixture,
-					name: "dynamic-numeric-profiles",
-					config: resolveBuildConfig({ engine: { primordials } }),
-					outDir,
-				});
-				for (const binary of [pair.compiled, pair.interpreted]) {
-					expect(runToStdout(binary)).toBe(expected);
-					expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
-				}
-			} finally {
-				rmSync(outDir, { recursive: true, force: true });
-			}
+			);
 		},
 		600_000,
 	);
@@ -116,19 +132,16 @@ console.log('async', await awaited(-3), (await asyncIterator.next()).value, (awa
 	it.each(["locked", "mutable"] as const)(
 		"preserves certified numeric call profiles, effects and suspension with %s primordials",
 		(primordials) => {
-			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-numeric-call-profiles-"));
-			try {
-				const cases = numericCallCases.flatMap((entry, index) =>
-					constantCallProfiles.map((profile) => ({
-						name: `probe_${index}_${profile}`,
-						entry,
-						profile,
-					})),
-				);
-				const fixture = path.join(outDir, "numeric-call-profiles.mjs");
-				writeFileSync(
-					fixture,
-					`${cases.map(({ entry, profile, name }) => constantCallProfileSource(entry, profile, name)).join("\n")}
+			const cases = numericCallCases.flatMap((entry, index) =>
+				constantCallProfiles.map((profile) => ({
+					name: `probe_${index}_${profile}`,
+					entry,
+					profile,
+				})),
+			);
+			expectNodeResult(
+				primordials,
+				`${cases.map(({ entry, profile, name }) => constantCallProfileSource(entry, profile, name)).join("\n")}
 function encode(value) {
   if (Object.is(value, -0)) return '-0';
   return typeof value + ':' + String(value);
@@ -187,21 +200,7 @@ for (const run of [
 }
 console.log('constructed', Reflect.construct(Number,[-1n]).valueOf());
 `,
-				);
-				const expected = nodeReferenceOutput([fixture]);
-				const pair = buildBackendPairFromOneProgramImage({
-					fixture,
-					name: "numeric-call-profiles",
-					config: resolveBuildConfig({ engine: { primordials } }),
-					outDir,
-				});
-				for (const binary of [pair.compiled, pair.interpreted]) {
-					expect(runToStdout(binary)).toBe(expected);
-					expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
-				}
-			} finally {
-				rmSync(outDir, { recursive: true, force: true });
-			}
+			);
 		},
 		600_000,
 	);
