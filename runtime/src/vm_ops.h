@@ -3472,7 +3472,6 @@ static inline __attribute__((always_inline)) bool mal_vm_deferred_array_values_t
             mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]))
         return false;
     *cursor = (MalDeferredValuesCursor) {.index = 0, .active = true};
-    MAL_PERF_COUNT(iterator_deferred_array_begins);
     mal_perf_collection_iteration_start(array);
     return true;
 }

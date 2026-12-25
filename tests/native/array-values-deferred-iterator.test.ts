@@ -36,7 +36,7 @@ describe("array for-of without an allocated iterator", () => {
 		}));
 	}, 600_000);
 
-	it("defers array iterators until a close can observe one", () => {
+	it("makes an iterator only for the close that can observe one", () => {
 		const result = spawnSync(compiled, [], {
 			env: { ...process.env, MAL_PERF_STATS: "1" },
 			encoding: "utf-8",
@@ -47,7 +47,7 @@ describe("array for-of without an allocated iterator", () => {
 			result.stderr
 				.split("\n")
 				.find((candidate) => candidate.startsWith("[perf-map-stats]")) ?? "";
-		expect(counter(line, "deferred_array_iterators")).toBeGreaterThanOrEqual(2000);
+		expect(counter(line, "builtin_iterators")).toBeLessThan(2000);
 		expect(counter(line, "deferred_array_materializations")).toBe(1);
 	});
 

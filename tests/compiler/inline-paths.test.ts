@@ -101,9 +101,9 @@ const numeric: ReadonlyArray<PathRow> = [
 		"x < c && x ? 1 : 0",
 		'[0.5, "0.5", 1, 1]',
 		[
-			{ mode: "hit", calls: { binary: noSlowPath, toBoolean: noSlowPath } },
-			{ mode: "miss", calls: { binary: everyTime, toBoolean: everyTime } },
-			{ mode: "change", calls: { binary: afterChange, toBoolean: afterChange } },
+			{ mode: "hit", calls: { binary: noSlowPath } },
+			{ mode: "miss", calls: { binary: everyTime } },
+			{ mode: "change", calls: { binary: afterChange } },
 		],
 	),
 	arithmetic(
@@ -113,15 +113,15 @@ const numeric: ReadonlyArray<PathRow> = [
 		[
 			{
 				mode: "hit",
-				calls: { binary: noSlowPath, strictEquals: noSlowPath, toBoolean: noSlowPath },
+				calls: { binary: noSlowPath, strictEquals: noSlowPath },
 			},
 			{
 				mode: "negative",
-				calls: { binary: noSlowPath, strictEquals: noSlowPath, toBoolean: noSlowPath },
+				calls: { binary: noSlowPath, strictEquals: noSlowPath },
 			},
 			{
 				mode: "change",
-				calls: { binary: noSlowPath, strictEquals: noSlowPath, toBoolean: noSlowPath },
+				calls: { binary: noSlowPath, strictEquals: noSlowPath },
 			},
 		],
 	),
@@ -350,6 +350,67 @@ export function run(mode, n) {
 			{ mode: "hit", calls: { getElement: noSlowPath, setElement: noSlowPath } },
 			{ mode: "miss", calls: { getElement: everyTime, setElement: everyTime } },
 			{ mode: "change", calls: { getElement: afterChange, setElement: afterChange } },
+		],
+	},
+	{
+		name: "an Array opened for iteration before and after it has a property with a name",
+		source: `
+function probe(n, cut, list, change) {
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    if (i === cut) change(list);
+    for (const item of list) total += item;
+  }
+  return total;
+}
+export function run(mode, n) {
+  const change = (list) => { list.label = "marsh"; };
+  return probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : -1, [3, 4], change);
+}`,
+		runs: guarded("openIterator"),
+	},
+	{
+		name: "an Array opened for iteration after its prototype iterates in another way",
+		pack: "mutable",
+		source: `
+function probe(n, cut, list, change) {
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    if (i === cut) change();
+    for (const item of list) total += item;
+  }
+  return total;
+}
+export function run(mode, n) {
+  const key = Symbol.iterator;
+  const iterate = Object.getOwnPropertyDescriptor(Array.prototype, key);
+  const change = () => { Array.prototype[key] = function* () { yield this.length * 100; }; };
+  try {
+    return probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : -1, [3, 4], change);
+  } finally { Object.defineProperty(Array.prototype, key, iterate); }
+}`,
+		runs: guarded("openIterator"),
+	},
+	{
+		name: "a cursor that a suspension of its loop outlives, next to one that none does",
+		source: `
+function* probe(n, list) {
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    for (const item of list) total += item;
+    for (const item of list) total += yield item;
+  }
+  return total;
+}
+export function run(mode, n) {
+  const values = probe(n, mode === "custom" ? new Set([3]) : [3]);
+  let step = values.next();
+  while (!step.done) step = values.next(step.value + 1);
+  return step.value;
+}`,
+		runs: [
+			{ mode: "array", calls: { getIterator: everyTime, openIterator: noSlowPath } },
+			{ mode: "custom", calls: { getIterator: everyTime, openIterator: everyTime } },
 		],
 	},
 	{
@@ -1095,9 +1156,13 @@ function probe(n, cut, values, other) {
 }
 export function run(mode, n) {
   return probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : n,
-    [2, -0, 0, NaN, 0.125, true, undefined, null], ["", "crane", "", "t", "0", "", "", "x"]);
+    [2, -0, 0, NaN, 0.125, true, undefined, null],
+    ["", "crane", 0n, -7n, Symbol.iterator, {}, false, probe]);
 }`,
-		runs: guarded("toBoolean"),
+		runs: [
+			{ mode: "hit", calls: {} },
+			{ mode: "change", calls: {} },
+		],
 	},
 	{
 		name: "live int32, double and boxed values across arithmetic exits",

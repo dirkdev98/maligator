@@ -112,6 +112,10 @@ const OWN = "own";
 const LOST = "lost";
 const isCallers = (value: string) => value === LOST || value.startsWith("entry ");
 
+/** Whether a call can have stored a frame word that this code did not store itself. */
+const isFilled = ({ areas }: AbstractState, word: number) =>
+	[...areas].some(([area, end]) => area <= word && word < end);
+
 interface AbstractState {
 	/** The body this code is in, of those the function calls itself, and the RSP it starts with. */
 	body: { start: number; rsp: number } | undefined;
@@ -207,8 +211,15 @@ export function walkPaths(read: Disassembly) {
 			known.registers.set(register, met);
 			changed = true;
 		}
+		// One path can store the words that a call on the other one fills.
+		for (const [slot, value] of state.stack) {
+			if (known.stack.has(slot) || !isFilled(known, slot) || isFilled(state, slot))
+				continue;
+			known.stack.set(slot, meet(value, OWN));
+			changed = true;
+		}
 		for (const [slot, value] of known.stack) {
-			const other = state.stack.get(slot);
+			const other = state.stack.get(slot) ?? (isFilled(state, slot) ? OWN : undefined);
 			const met = other === undefined ? undefined : meet(value, other);
 			if (met === value) continue;
 			if (met === undefined) known.stack.delete(slot);
@@ -266,10 +277,7 @@ export function walkPaths(read: Disassembly) {
 			const word = wordOf(at);
 			const stored = state.stack.get(word);
 			if (stored === LOST) undefinedRead("a frame word that is lost");
-			else if (
-				stored === undefined &&
-				![...state.areas].some(([area, end]) => area <= word && word < end)
-			)
+			else if (stored === undefined && !isFilled(state, word))
 				undefinedRead("a frame word that some path does not store");
 		};
 		const valueOf = (operand: string | undefined) => {

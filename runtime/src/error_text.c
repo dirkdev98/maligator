@@ -221,6 +221,10 @@ void mal_error_throw_not_iterable(MalVm *vm, MalValue value) {
         vm, "%u is not iterable (cannot read property Symbol(Symbol.iterator))", value, value);
 }
 
+void mal_error_throw_iterator_result(MalVm *vm, MalValue result) {
+    mal_error_throw_type_words(vm, "Iterator result %1 is not an object", result, result);
+}
+
 void mal_error_throw_in(MalVm *vm, MalValue key, MalValue target) {
     mal_error_throw_type_words(vm, "Cannot use 'in' operator to search for '%1' in %2", key, target);
 }

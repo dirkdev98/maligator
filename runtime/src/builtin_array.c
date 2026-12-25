@@ -5551,7 +5551,7 @@ static MalValue mal_array_from_async_step(MalVm *vm, MalValue this_value, const 
         case MAL_FROM_ASYNC_PHASE_ITER_NEXT: {
             // `resumed` is the awaited iterator result object.
             if (!mal_value_is_object(resumed)) {
-                mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Iterator result is not an object");
+                mal_error_throw_iterator_result(vm, resumed);
                 mal_from_async_call1(vm, reject, vm->completion.value);
                 return mal_value_new_undefined();
             }

@@ -1668,6 +1668,22 @@ module.exports = module;`,
 		agreeWithNode(ITERATION);
 	});
 
+	test.each([
+		["conservative", false],
+		["exact", true],
+	])(
+		"loops keep their place while they nest, recurse and collect with %s roots",
+		(_, exact) => {
+			agreeWithNode(
+				PLACES_OF_LOOPS,
+				{ MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" },
+				[[]],
+				undefined,
+				exact,
+			);
+		},
+	);
+
 	test("object and array patterns with defaults and rest, and rest parameters, agree", () => {
 		agreeWithNode(PATTERNS);
 	});
@@ -5082,6 +5098,60 @@ for (const ch of "h\u00e9" + n) text += ch.toUpperCase()
 console.log(total([1, 2, -5, n, 200, 7]), firstOver([1, n, 9], 4), text, trace(n))
 for (const [index, value] of ["x", "y"].entries()) console.log(index, value)
 try { for (const value of n) console.log(value) } catch (error) { console.log(error.name) }
+`;
+
+const PLACES_OF_LOOPS = `const log = [];
+function counted(n, name, closes) {
+  return {
+    [Symbol.iterator]() {
+      let i = 0;
+      return {
+        next: () => (i < n ? { value: { i: i++ }, done: false } : { value: "end", done: true }),
+        return() { log.push(name); return closes(); },
+      };
+    },
+  };
+}
+const attempt = (f) => { try { return f() } catch (error) { return error.name + ": " + error.message } };
+const pairs = (left, right) => {
+  const out = [];
+  for (const x of left) for (const y of right) { if (y === 3) break; out.push(x + ":" + y); }
+  return out.join();
+};
+const find = (values) => { for (const value of values) if (value.i === 1) return "at " + value.i; return "none"; };
+const fails = (values) => { for (const value of values) if (value.i === 1) throw new RangeError("in the loop"); };
+const grows = (values) => { let seen = 0; for (const value of values) { if (seen < 5) values.push([value]); seen++; } return seen; };
+const shrinks = (values) => { const seen = []; for (const value of values) { seen.push(value); values.length = 2; } return seen.join(); };
+const each = (values) => { const seen = []; for (const value of values) seen.push(String(value)); return seen.join("|"); };
+const takeApart = ([a, , b = "none " + a, ...rest]) => [a, b, rest.length].join();
+const depth = (node) => { let total = node.length; for (const child of node) total += depth(child); return total; };
+function* steps(values) {
+  let total = 0;
+  for (const value of values) total += value;
+  yield total;
+  for (const value of values) yield value * 2;
+  yield* values;
+  yield* "h\u00e9\u{1F600}";
+}
+async function waits(values) {
+  let total = 0;
+  for (const value of values) { for (const other of values) total += other; total += await value; }
+  return total;
+}
+const fine = () => ({});
+console.log(pairs([1, 2], [2, 3, 4]), pairs("ab", new Set([1, 2])), find(counted(3, "a", fine)), find([{ i: 0 }]));
+console.log(attempt(() => fails(counted(3, "b", fine))), attempt(() => fails(counted(3, "c", () => { throw new Error("closing") }))));
+console.log(attempt(() => find(counted(3, "d", () => { throw new Error("closing") }))), attempt(() => find(counted(3, "e", () => 5))));
+console.log(grows([1]), shrinks([1, 2, 3, 4]), each([1, , 3]), each("a\u{1F600}b" + log.length), each(new Map([[1, 2]])));
+console.log(takeApart([1, 2]), takeApart("abcdef"), takeApart(new Set([5, 6, 7, 8])), depth([[[]], [[], [[]]]]));
+console.log([...steps([1, 2, 3])].join());
+for (const wrong of [5, undefined, { [Symbol.iterator]: () => 3 }, { [Symbol.iterator]: () => ({ next: 7 }) }, { [Symbol.iterator]: () => ({ next: () => "x" }) }])
+  console.log(attempt(() => each(wrong)));
+const accessor = [1, 2, 3];
+Object.defineProperty(accessor, 1, { get: () => "read" });
+class Own extends Array { *[Symbol.iterator]() { yield "own"; } }
+console.log(each(accessor), each(Own.of(1, 2)));
+waits([1, 2, 3]).then((total) => console.log(total, log.join()));
 `;
 
 const PATTERNS = `const double = (x) => x * 2

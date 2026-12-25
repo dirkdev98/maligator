@@ -97,7 +97,6 @@ const CREATES: Exit = { ...ANYTHING, reenters: false };
 const INTERNS: Exit = { ...LEAF, collects: true };
 
 const HELPER_EXITS: ReadonlyMap<string, Exit> = new Map([
-	[HELPERS.toBoolean, LEAF],
 	// Flattening a string takes memory that the collector does not hand out.
 	[HELPERS.strictEquals, LEAF],
 	[HELPERS.stringEqualsCodeUnit, LEAF],
@@ -152,6 +151,7 @@ const HELPER_EXITS: ReadonlyMap<string, Exit> = new Map([
 	[HELPERS.await, { ...POLLS, answer: "return" }],
 	[HELPERS.generatorComplete, { ...POLLS, answer: "return" }],
 	[HELPERS.getIterator, { ...ANYTHING, returns: Type.object }],
+	[HELPERS.openIterator, { ...ANYTHING, returns: Type.undefined }],
 	[HELPERS.iteratorClose, { ...ANYTHING, returns: Type.undefined }],
 	[HELPERS.iteratorCloseQuietly, { ...ANYTHING, returns: Type.undefined }],
 	[HELPERS.assetHandle, { ...ANYTHING, returns: Type.object }],

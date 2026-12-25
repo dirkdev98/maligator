@@ -47,7 +47,7 @@ describe("groupBy over an Array without an allocated iterator", () => {
 			result.stderr
 				.split("\n")
 				.find((candidate) => candidate.startsWith("[perf-map-stats]")) ?? "";
-		expect(counter(line, "deferred_array_iterators")).toBeGreaterThanOrEqual(2000);
+		expect(counter(line, "builtin_iterators")).toBeLessThan(2000);
 		expect(counter(line, "deferred_array_materializations")).toBeGreaterThan(0);
 	});
 

@@ -706,7 +706,7 @@ test("an exit that does more than the passes were told stops the build", () => {
 	expect(take({ poll: 0 }, HELPERS.getNamed)).toThrow("may do more");
 	expect(take("entry", HELPERS.captures)).toThrow("may do more");
 	for (const allowed of [
-		take(0, HELPERS.toBoolean),
+		take(0, HELPERS.strictEquals),
 		take(1, HELPERS.string),
 		take(2, HELPERS.getNamed, false),
 		take(2, HELPERS.callMethod),

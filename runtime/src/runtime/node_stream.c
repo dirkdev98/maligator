@@ -11,6 +11,7 @@
 #include "builtin_data_view.h"
 #include "builtin_iterator.h"
 #include "builtin_promise.h"
+#include "error_text.h"
 #include "function_object.h"
 #include "gc.h"
 #include "heap_string.h"
@@ -10282,7 +10283,7 @@ static void op_source_result(MalVm *vm, MalNativeFunctionObject *op, MalValue re
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     if (!mal_value_is_object(roots[1])) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Iterator result is not an object");
+        mal_error_throw_iterator_result(vm, roots[1]);
     } else if (stream_load(vm, roots[1], STREAM_LOAD_DONE, &roots[2])) {
         if (mal_value_is_truthy(roots[2])) {
             op_flag(op, OP_EOF | OP_SOURCE_CLOSED, true);
@@ -10340,7 +10341,7 @@ static void op_inner_result(MalVm *vm, MalNativeFunctionObject *op, MalValue res
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     if (!mal_value_is_object(roots[1])) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Iterator result is not an object");
+        mal_error_throw_iterator_result(vm, roots[1]);
     } else if (stream_load(vm, roots[1], STREAM_LOAD_DONE, &roots[2])) {
         if (mal_value_is_truthy(roots[2])) {
             op_store(op, OP_INNER, mal_value_new_undefined());

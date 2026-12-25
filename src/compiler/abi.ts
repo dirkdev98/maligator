@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 98;
+export const PACK_ABI_VERSION = 99;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -24,7 +24,6 @@ export const HELPERS = {
 	unary: "_mal_poc_unary",
 	toNumber: "_mal_poc_to_number",
 	number: "_mal_poc_number",
-	toBoolean: "_mal_poc_to_boolean",
 	exceptionPending: "_mal_poc_exception_pending",
 	call: "_mal_poc_call",
 	closure: "_mal_poc_closure_new",
@@ -64,6 +63,7 @@ export const HELPERS = {
 	toString: "_mal_poc_to_string",
 	runtime: "_mal_poc_runtime",
 	getIterator: "_mal_poc_get_iterator",
+	openIterator: "_mal_poc_open_iterator",
 	iteratorStep: "_mal_poc_iterator_step",
 	iteratorSkip: "_mal_poc_iterator_skip",
 	iteratorClose: "_mal_poc_iterator_close",
@@ -147,6 +147,8 @@ export const INT32_CLASS = -8;
 export const STATIC_CLASS_HIGH = 0xfff9;
 /** `value >> 48` (arithmetic) of a string. */
 export const STRING_CLASS = -6;
+/** `value >> 48` (arithmetic) of a symbol. */
+export const SYMBOL_CLASS = -5;
 
 /** Capture stores check the isolate's SATB flag and the heap's remembered set. */
 export const VM_ISOLATE_OFFSET = 16;
@@ -159,9 +161,11 @@ export const HEAP_REMEMBERED = 1;
 /** `offsetof(MalEnv, slots)`: where a capture vector's first slot lives. */
 export const CAPTURE_SLOTS_OFFSET = 24;
 
-/** Iterator records are private MalEnv vectors. The flag word distinguishes an active Array cursor. */
-export const ITERATOR_RECORD_COUNT_OFFSET = 20;
-export const DEFERRED_ITERATOR_RECORD_SLOTS = 3;
+/**
+ * An iterator record is this many words, in the frame or in a private MalEnv vector. The
+ * last one tells an active Array cursor from other records.
+ */
+export const ITERATOR_RECORD_WORDS = 3;
 export const ACTIVE_ARRAY_CURSOR = Value.int32Tag;
 export const EXHAUSTED_ARRAY_CURSOR = Value.int32Tag | 2n;
 
@@ -228,6 +232,7 @@ export const RealmVm = {
 	primordialEpoch: 74_352,
 	watchedMethodsEpoch: 74_304,
 	arrayElementsEpoch: 74_288,
+	arrayIterationEpoch: 74_320,
 	intrinsics: 22_240,
 	currentRealm: 22_256,
 	arrayPrototype: 32,
@@ -286,7 +291,7 @@ export const OBJECT_COMPACT_FIELDS_OFFSET = 24;
  */
 export const OBJECT_STORAGE_OFFSET = 16;
 export const STORAGE_FIELDS_OFFSET = 8;
-/** `MalString`'s u32 length in UTF-16 code units. */
+/** `MalString`'s u32 length in UTF-16 code units, where a `MalBigInt` has its sign. */
 export const STRING_LENGTH_OFFSET = 4;
 /**
  * `MalString`'s word holding its 3-bit storage kind at `STRING_STORAGE_SHIFT` and
@@ -330,6 +335,8 @@ export const VM_ARRAY_PROTOTYPE_OFFSET = 56_080;
 export const VM_ARRAY_PUSH_OFFSET = 56_096;
 export const VM_ARRAY_POP_OFFSET = 58_848;
 export const VM_ARRAY_ELEMENTS_EPOCH_OFFSET = 110_584;
+/** Read when an iterator is opened: the initial epoch protects what array iteration looks up. */
+export const VM_ARRAY_ITERATION_EPOCH_OFFSET = 110_616;
 export const OBJECT_PROTOTYPE_OFFSET = 16;
 export const ARRAY_LENGTH_OFFSET = 32;
 export const ARRAY_CAPACITY_OFFSET = 36;

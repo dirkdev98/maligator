@@ -73,11 +73,8 @@ for (const mode of ["locked", "mutable"] as const) {
 		mode,
 		"iteration loops after unrelated polyfills",
 		(stderr, loops) => {
-			// Each round iterates one array and one string without an iterator object,
-			// the record loop runs once per round on top.
-			expect(counter(stderr, /\bdeferred_array_iterators=(\d+)/)).toBeGreaterThanOrEqual(
-				2 * loops,
-			);
+			// Each round iterates two arrays and one string.
+			expect(counter(stderr, /\bbuiltin_iterators=(\d+)/)).toBeLessThan(loops);
 			expect(counter(stderr, /\bdeferred_string_iterators=(\d+)/)).toBeGreaterThanOrEqual(
 				loops,
 			);

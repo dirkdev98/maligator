@@ -70,8 +70,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 
 /* Where a capture vector's first slot lives: offsetof(MalEnv, slots). */
 #define MAL_POC_CAPTURE_SLOTS_OFFSET 24
-#define MAL_POC_ITERATOR_RECORD_COUNT_OFFSET 20
-#define MAL_POC_DEFERRED_ITERATOR_RECORD_SLOTS 3
+#define MAL_POC_ITERATOR_RECORD_WORDS 3
 #define MAL_POC_ACTIVE_ARRAY_CURSOR MAL_POC_INT32_TAG
 #define MAL_POC_EXHAUSTED_ARRAY_CURSOR (MAL_POC_INT32_TAG | 2)
 
@@ -165,6 +164,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_VM_ARRAY_PUSH_OFFSET 56096
 #define MAL_POC_VM_ARRAY_POP_OFFSET 58848
 #define MAL_POC_VM_ARRAY_ELEMENTS_EPOCH_OFFSET 110584
+#define MAL_POC_VM_ARRAY_ITERATION_EPOCH_OFFSET 110616
 #define MAL_POC_OBJECT_PROTOTYPE_OFFSET 16
 #define MAL_POC_ARRAY_LENGTH_OFFSET 32
 #define MAL_POC_ARRAY_CAPACITY_OFFSET 36
@@ -1080,7 +1080,13 @@ MalValue mal_poc_module_binding(MalVm *vm, const MalPocDefinition *row, const Ma
 MalValue mal_poc_module_read(MalVm *vm, const MalPocDefinition *row, const MalPocName *name, int32_t slot);
 /* Throws the ReferenceError of a binding that is read or assigned while it is empty. */
 void mal_poc_throw_uninitialized(MalVm *vm, MalValue name);
-MalValue mal_poc_get_iterator(MalVm *vm, MalValue iterable, MalValue name);
+/*
+ * An iterator record is a value that `mal_poc_get_iterator` makes, or the address of
+ * MAL_POC_ITERATOR_RECORD_WORDS words in the caller's frame that `mal_poc_open_iterator`
+ * fills. The words are the caller's roots: the first two can be heap references.
+ */
+MalValue mal_poc_get_iterator(MalVm *vm, MalValue iterable);
+MalValue mal_poc_open_iterator(MalVm *vm, MalValue iterable, MalValue *words);
 MalValue mal_poc_iterator_step(MalVm *vm, MalValue record);
 MalValue mal_poc_iterator_skip(MalVm *vm, MalValue record);
 MalValue mal_poc_iterator_close(MalVm *vm, MalValue record);

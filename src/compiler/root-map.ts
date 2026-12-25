@@ -1,3 +1,4 @@
+import { ITERATOR_RECORD_WORDS } from "./abi.ts";
 import { forEachValueOperand, mayThrow, Op, successors, Suspension } from "./ir.ts";
 import type { ArgumentVectors, FamilyIr, PhiIndex } from "./ir.ts";
 import type { Liveness } from "./liveness.ts";
@@ -52,8 +53,8 @@ export function captureVectors(
 }
 
 /**
- * Some inputs bypass SSA locations: entry metadata and the output words of
- * destructuring and resume. A successful producer replaces its whole output range;
+ * Some inputs bypass SSA locations: entry metadata, iterator records and the output
+ * words of destructuring and resume. A successful producer replaces its whole output range;
  * its exception edge observes the inputs to the producer.
  */
 function implicitRootReads(
@@ -103,6 +104,8 @@ export interface RootInputs {
 	readonly callee: number;
 	readonly entryState: number;
 	readonly region: (producer: number) => number;
+	/** The operations whose iterator record is in the frame. */
+	readonly iterators?: ReadonlySet<number>;
 }
 
 export function frameInputRoots(
@@ -159,12 +162,20 @@ export function frameInputRoots(
 					];
 				case Op.Return:
 					return ir.generator ? [frame.entryState] : [];
+				case Op.Runtime: {
+					// The words of a record are the iterable and a number, or the iterator and `next`.
+					const record = ir.c[index]! > 0 ? ir.operands[ir.b[index]!]! : -1;
+					if (!frame.iterators?.has(record)) return [];
+					return [frame.region(record), frame.region(record) + 8];
+				}
 				default:
 					return [];
 			}
 		},
 		(index) => {
 			const op = ir.op[index]!;
+			if (frame.iterators?.has(index))
+				return [frame.region(index), ITERATOR_RECORD_WORDS];
 			if (op !== Op.Destructure && op !== Op.Resume) return undefined;
 			return [frame.region(index), op === Op.Resume ? ir.a[index]! : ir.c[index]!];
 		},

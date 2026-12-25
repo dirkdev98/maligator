@@ -512,6 +512,8 @@ const NAMED_RUNTIME: ReadonlyMap<number, number> = new Map(
 			case "privateAccessorSet":
 			case "assignPrivateMethod":
 				return [[index, PositionName.private]];
+			case "getIterator":
+				return [[index, PositionName.iterated]];
 			default:
 				return [];
 		}

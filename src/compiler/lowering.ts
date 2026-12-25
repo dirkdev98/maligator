@@ -12,6 +12,7 @@ import {
 	VM_ARRAY_PUSH_OFFSET,
 	VM_ARRAY_POP_OFFSET,
 	VM_ARRAY_ELEMENTS_EPOCH_OFFSET,
+	VM_ARRAY_ITERATION_EPOCH_OFFSET,
 	OBJECT_PROTOTYPE_OFFSET,
 	ARRAY_LENGTH_OFFSET,
 	ARRAY_CAPACITY_OFFSET,
@@ -47,7 +48,6 @@ import {
 	ISOLATE_MARKING_OFFSET,
 	VM_ISOLATE_OFFSET,
 	COMPLETION_THROW,
-	DEFERRED_ITERATOR_RECORD_SLOTS,
 	DefinitionField,
 	EXHAUSTED_ARRAY_CURSOR,
 	FRAME_RECORD_SIZE,
@@ -60,7 +60,7 @@ import {
 	HELPERS,
 	INT32_CLASS,
 	KEY_SIZE,
-	ITERATOR_RECORD_COUNT_OFFSET,
+	ITERATOR_RECORD_WORDS,
 	int32Of,
 	OBJECT_COMPACT_FIELDS_OFFSET,
 	OBJECT_FLAGS_OFFSET,
@@ -82,6 +82,7 @@ import {
 	SITE_SYMBOL,
 	STORAGE_FIELDS_OFFSET,
 	STRING_CLASS,
+	SYMBOL_CLASS,
 	STRING_FLAGS_OFFSET,
 	STRING_INDIRECT_STORAGE,
 	STRING_INLINE_STORAGE,
@@ -178,7 +179,7 @@ import {
 	guessesResults,
 	speculatesResult,
 } from "./types.ts";
-import { PRIMITIVE, Type } from "./value-types.ts";
+import { NULLISH, PRIMITIVE, Type } from "./value-types.ts";
 
 /**
  * Lowers one family to the code of any machine, for the runtime's `MalCompiledFunction`
@@ -259,6 +260,13 @@ const UNCHECKED_FRAME = 64 * 1024;
 /** From how many sites on a function's code out of line shares a body. */
 const SHARED_SITES = 4;
 const LOAD_PRIVATE = runtime("loadPrivate");
+const GET_ITERATOR = runtime("getIterator");
+/** The operations on an iterator record that take its address in the frame as well. */
+const ITERATOR_STEPS: ReadonlySet<number> = new Set(
+	(
+		["iteratorStep", "iteratorSkip", "iteratorClose", "iteratorCloseQuietly"] as const
+	).map((name) => runtime(name)),
+);
 /** Position of the vector that a private entry leaves its further fields in. */
 const ENTRY_VECTOR = 6;
 
@@ -373,7 +381,17 @@ interface Body {
 	readonly located: Uint8Array;
 	/** The private reads, in runs that are each in the order of the source, as blocks mostly are. */
 	readonly privateReads: ReadonlyArray<ReadonlyArray<number>>;
+	/**
+	 * The operations whose iterator record is in the frame. No operation that steps or
+	 * closes a record keeps it, so only one that is live across a suspension, which a
+	 * resumption reads back, or handed to another operation needs a cell.
+	 */
+	readonly iterators: ReadonlySet<number>;
 	readonly analysis: FamilyAnalysis;
+}
+
+function stepsIterator(ir: FamilyIr, index: number): boolean {
+	return ir.op[index] === Op.Runtime && ITERATOR_STEPS.has(ir.a[index]!);
 }
 
 function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
@@ -383,6 +401,7 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 	const fused = alloc.uint8(ir.length);
 	const located = alloc.uint8(ir.length);
 	const privateReads: Array<Array<number>> = [];
+	const iterators = new Set<number>();
 	for (let index = 0; index < ir.length; index++) {
 		const reads = userStart[index + 1]! - userStart[index]!;
 		for (let use = userStart[index]!; use < userStart[index + 1]!; use++) {
@@ -403,7 +422,12 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 		}
 		const op = ir.op[index]!;
 		if (
-			(isComparison(op) || op === Op.UnitEq || op === Op.UnitNe || op === Op.IsCallee) &&
+			(isComparison(op) ||
+				op === Op.UnitEq ||
+				op === Op.UnitNe ||
+				op === Op.IsCallee ||
+				op === Op.IsEmpty ||
+				op === Op.IsNullish) &&
 			reads === 1 &&
 			ir.op[index + 1] === Op.Branch &&
 			ir.a[index + 1] === index
@@ -417,6 +441,14 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 			op === Op.Destructure
 				? RegClass.none
 				: RegClass.general;
+		if (op === Op.Runtime && ir.a[index] === GET_ITERATOR) {
+			let use = userStart[index]!;
+			while (use < userStart[index + 1]! && stepsIterator(ir, users[use]!)) use++;
+			if (use === userStart[index + 1]!) {
+				iterators.add(index);
+				located[index] = RegClass.none;
+			}
+		}
 		if (op === Op.Runtime && ir.a[index] === LOAD_PRIVATE) {
 			const run = privateReads.at(-1);
 			if (run !== undefined && ir.position[run.at(-1)!]! <= ir.position[index]!)
@@ -438,7 +470,7 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 			if (kinds === Type.number) numericUse[ir.operands[first + at]!] = 1;
 		});
 	}
-	return { numericUse, fused, located, privateReads, analysis };
+	return { numericUse, fused, located, privateReads, iterators, analysis };
 }
 
 /** `DOUBLE` for a Number worth keeping unboxed, else `BOXED`. */
@@ -462,12 +494,11 @@ function mayCalls(
 	ir: FamilyIr,
 	types: Uint8Array,
 	int32: Uint8Array,
-	fused: Uint8Array,
 	alloc: Allocator,
 ): Uint8Array {
 	const mayCall = alloc.uint8(ir.length);
 	for (let index = 0; index < ir.length; index++)
-		mayCall[index] = mayCallAt(ir, index, types, int32, fused) ? 1 : 0;
+		mayCall[index] = mayCallAt(ir, index, types, int32) ? 1 : 0;
 	return mayCall;
 }
 
@@ -548,7 +579,7 @@ function planVersions(
 		ir,
 		live,
 		registerClasses(body, firstRep, alloc),
-		mayCalls(ir, types, speculates ? none : int32, body.fused, alloc),
+		mayCalls(ir, types, speculates ? none : int32, alloc),
 		registers,
 		shadowClass ? { shadowClass, inMemory, mode } : { inMemory, mode },
 		alloc,
@@ -591,7 +622,7 @@ function planVersions(
 			ir,
 			live,
 			registerClasses(body, rep, alloc),
-			mayCalls(ir, genericTypes, none, body.fused, alloc),
+			mayCalls(ir, genericTypes, none, alloc),
 			registers,
 			{ preferred: (doubles ?? first).location, inMemory, mode },
 			alloc,
@@ -624,7 +655,6 @@ function mayCallAt(
 	index: number,
 	types: Uint8Array,
 	int32: Uint8Array,
-	fused: Uint8Array,
 ): boolean {
 	const number = (value: number) => types[value] === Type.number;
 	const a = ir.a[index]!;
@@ -649,6 +679,8 @@ function mayCallAt(
 		case Op.IsEmpty:
 		case Op.IsNullish:
 		case Op.IsCallee:
+		case Op.Not:
+		case Op.Branch:
 		case Op.Resuming:
 		case Op.Restore:
 			return false;
@@ -684,21 +716,9 @@ function mayCallAt(
 		case Op.Neg:
 		case Op.ToNumber:
 			return !number(a);
-		case Op.Not:
-			return truthinessCalls(types[a]!);
-		case Op.Branch:
-			return fused[a] === 1 ? false : truthinessCalls(types[a]!);
 		default:
 			return true;
 	}
-}
-
-/** ToBoolean is inline for Numbers, booleans, undefined and null. */
-function truthinessCalls(type: number): boolean {
-	return (
-		type !== Type.number &&
-		(type & ~(Type.boolean | Type.undefined | Type.null | Type.number)) !== 0
-	);
 }
 
 /**
@@ -794,7 +814,7 @@ function planFunction(
 	// Frame, from its lowest address up: the stack arguments of compiled calls, the vector of
 	// arguments a call or helper reads from memory, the saved entry registers, two words a
 	// `MathCall` fallback keeps its receiver and method in, the isolate's state block
-	// of the family when it has one, destructuring outputs, the callee-saved
+	// of the family when it has one, destructuring outputs and iterator records, the callee-saved
 	// registers, the caller-saved ones a loop poll keeps, a word per loop proof, the slots
 	// of values, then the frame record right below the frame pointer.
 	let vectorBytes = 0;
@@ -832,6 +852,10 @@ function planFunction(
 		else if (op === Op.Destructure || op === Op.Resume) {
 			regions.set(index, regionBytes);
 			regionBytes += (op === Op.Resume ? ir.a[index]! : ir.c[index]!) * 8;
+		}
+		if (body.iterators.has(index)) {
+			regions.set(index, regionBytes);
+			regionBytes += ITERATOR_RECORD_WORDS * 8;
 		}
 	}
 	// A callee may write its stack arguments, also those that a call has no use for.
@@ -914,6 +938,7 @@ function planFunction(
 					callee: invocationSlot + 8,
 					entryState: enterStateSlot,
 					region: (producer) => regionBase + regions.get(producer)!,
+					iterators: body.iterators,
 				},
 				argumentsIn,
 			)
@@ -1546,11 +1571,18 @@ function encode<Relocation>(
 			asm.storeFrame(readBoxed(ir.operands[start + entry]!, T0), vectorWord(entry));
 	};
 
+	/** The frame offset of a word of an iterator record that is in the frame. */
+	const recordWord = (record: number, word: number) =>
+		regionBase + regions.get(record)! + word * 8;
+	const recordAddress = (to: General, record: number) =>
+		asm.frameAddress(to, recordWord(record, 0));
 	const callRuntime = (index: number, code: number, start: number, count: number) => {
 		const { by, passes } = nativeCall(code);
 		if (passes === "arguments") {
 			for (let argument = 0; argument < count; argument++) {
-				readInto(ARGS[argument + 1]!, ir.operands[start + argument]!);
+				const value = ir.operands[start + argument]!;
+				if (body.iterators.has(value)) recordAddress(ARGS[argument + 1]!, value);
+				else readInto(ARGS[argument + 1]!, value);
 			}
 		} else {
 			storeArguments(start, count);
@@ -1598,48 +1630,106 @@ function encode<Relocation>(
 	};
 
 	/**
-	 * Branches on ToBoolean of a value. Numbers, booleans, undefined and null answer
-	 * inline; anything else asks the pack, which never throws or runs code for it.
+	 * Goes to one of two blocks. `branch` leaves for a label when the test holds or when it
+	 * doesn't, and falls through otherwise, into the block that follows if that is a target.
 	 */
-	const truthiness = (value: number, truthy: number, falsy: number) => {
+	const decide = (
+		{ truthy, falsy, next }: BranchTargets,
+		branch: (holds: boolean, to: Label) => void,
+	) => {
+		if (truthy === next) branch(false, falsy);
+		else {
+			branch(true, truthy);
+			if (falsy !== next) asm.jump(falsy);
+		}
+	};
+
+	/** Branches on ToBoolean of a value, which takes a test per type that it may have. */
+	const truthiness = (value: number, targets: BranchTargets) => {
+		const { truthy, falsy, next } = targets;
+		const jumpTruthy = () => {
+			if (truthy !== next) asm.jump(truthy);
+		};
 		if (current.rep[value] === INT32) {
-			asm.branch32Immediate("eq", readInt(value, T0), 0, falsy);
-			asm.jump(truthy);
+			const from = readInt(value, T0);
+			decide(targets, (holds, to) =>
+				asm.branch32Immediate(holds ? "ne" : "eq", from, 0, to),
+			);
 			return;
 		}
 		if (current.rep[value] === DOUBLE || isNumber(value)) {
-			const from = readDouble(value, D0);
-			asm.branchDoubleFalsy(from, falsy);
-			asm.jump(truthy);
+			asm.branchDoubleFalsy(readDouble(value, D0), falsy);
+			jumpTruthy();
 			return;
 		}
 		const from = readBoxed(value, T0);
-		asm.branch64Constant("eq", from, Value.true, T1, truthy);
-		asm.branch64Constant("eq", from, Value.false, T1, falsy);
-		asm.branch64Constant("eq", from, Value.undefined, T1, falsy);
-		asm.branch64Constant("eq", from, Value.null, T1, falsy);
-		const notInt32 = asm.label();
-		asm.branchClass(from, INT32_CLASS, false, notInt32);
-		asm.branch32Immediate("eq", from, 0, falsy);
-		asm.jump(truthy);
-		asm.bind(notInt32);
-		if ((current.types[value]! & Type.number) !== 0) {
-			// A double is falsy as -0 or NaN.
-			const notNumber = asm.label();
-			asm.branchUnlessNumber(from, notNumber);
+		const types = current.types[value]!;
+		/** The types that no test has ruled out yet. */
+		let left = types & ~(NULLISH | Type.boolean);
+		if (left === types) {
+			// No immediate.
+		} else if (types === Type.boolean) {
+			decide(targets, (holds, to) =>
+				asm.branch64Constant(holds ? "eq" : "ne", from, Value.true, T1, to),
+			);
+			return;
+		} else {
+			// null, undefined, true and false are consecutive words, of which only true is truthy.
+			asm.constant64(T1, Value.null);
+			asm.sub64(T1, from, T1);
+			const last = (types & Type.boolean) === 0 ? 1 : 3;
+			if (last === 3)
+				asm.branch64Immediate("eq", T1, Number(Value.true - Value.null), truthy);
+			if ((left & ~(Type.object | Type.symbol)) === 0) {
+				if (left === 0) asm.jump(falsy);
+				else
+					decide(targets, (holds, to) =>
+						asm.branch64Immediate(holds ? "hi" : "ls", T1, last, to),
+					);
+				return;
+			}
+			asm.branch64Immediate("ls", T1, last, falsy);
+		}
+		if ((left & Type.object) !== 0) {
+			left &= ~Type.object;
+			if (left !== 0) {
+				asm.constant64(TAG, BigInt(Value.objectClass) << 48n);
+				asm.branch64("hs", from, TAG, truthy);
+			}
+		}
+		if ((left & Type.number) !== 0) {
+			left &= ~Type.number;
+			const notInt32 = asm.label();
+			asm.branchClass(from, INT32_CLASS, false, notInt32);
+			asm.branch32Immediate("eq", from, 0, falsy);
+			asm.jump(truthy);
+			asm.bind(notInt32);
+			const heap = asm.label();
+			if (left !== 0) {
+				asm.constant64(TAG, Value.heapLow);
+				asm.branch64("hs", from, TAG, heap);
+			}
 			asm.unbox(D0, from);
 			asm.branchDoubleFalsy(D0, falsy);
+			if (left === 0) {
+				jumpTruthy();
+				return;
+			}
 			asm.jump(truthy);
-			asm.bind(notNumber);
+			asm.bind(heap);
 		}
-		if (!truthinessCalls(current.types[value]!)) {
-			asm.jump(truthy);
+		if ((left & Type.symbol) !== 0) {
+			left &= ~Type.symbol;
+			if (left !== 0) asm.branchClass(from, SYMBOL_CLASS, true, truthy);
+		}
+		if (left === 0) {
+			jumpTruthy();
 			return;
 		}
-		asm.move64(ARG1, from);
-		callHelper(HELPERS.toBoolean);
-		asm.branchByte(RET, true, truthy);
-		asm.jump(falsy);
+		// The length of a string and the sign of a BigInt are the same word of their cells.
+		asm.payload(T1, from);
+		asm.load32(T1, T1, STRING_LENGTH_OFFSET);
+		decide(targets, (holds, to) => asm.branch32Immediate(holds ? "ne" : "eq", T1, 0, to));
 	};
 
 	/**
@@ -1958,14 +2048,8 @@ function encode<Relocation>(
 			value: (to: General) => void,
 			last: boolean,
 		) => {
-			if (targets) {
-				const next = last ? targets.next : undefined;
-				if (targets.truthy === next) branch(false, targets.falsy);
-				else {
-					branch(true, targets.truthy);
-					if (targets.falsy !== next) asm.jump(targets.falsy);
-				}
-			} else {
+			if (targets) decide(last ? targets : { ...targets, next: undefined }, branch);
+			else {
 				const to = defGeneral(index);
 				value(to);
 				commitGeneral(index, to);
@@ -2021,6 +2105,28 @@ function encode<Relocation>(
 				commitGeneral(index, to);
 			}
 		};
+		if (op === Op.IsEmpty) {
+			const from = readBoxed(a, T0);
+			finish(
+				(holds, to) =>
+					asm.branch64Constant(holds ? "eq" : "ne", from, Value.empty, TAG, to),
+				(to) => {
+					asm.constant64(TAG, Value.empty);
+					asm.boolean(to, "eq", 64, from, TAG, SPARE);
+				},
+				true,
+			);
+			return;
+		}
+		if (op === Op.IsNullish) {
+			// undefined is one above null, so the difference is at most one, unsigned, for
+			// exactly those two.
+			const from = readBoxed(a, T0);
+			asm.constant64(TAG, Value.null);
+			asm.sub64(T1, from, TAG);
+			finishImmediate("ls", 64, T1, 1, true);
+			return;
+		}
 		if (op === Op.IsCallee) {
 			// The planner puts the branch right behind it, so no caller needs the value.
 			if (targets === undefined)
@@ -3210,8 +3316,40 @@ function encode<Relocation>(
 		ir.op[object] !== Op.Object;
 
 	/**
+	 * GetIterator into the frame. An Array without named properties, on the prototype it was
+	 * made with, needs no more than its cursor while the iteration protocol is intact.
+	 */
+	const emitIteratorOpen = (index: number, iterable: number) => {
+		const miss = asm.label();
+		const done = asm.label();
+		const from = readBoxed(iterable, T0);
+		arrayReceiver(from, miss, miss);
+		loadVmWord(
+			TAG,
+			realms ? RealmVm.arrayIterationEpoch : VM_ARRAY_ITERATION_EPOCH_OFFSET,
+		);
+		asm.branch64Immediate("ne", TAG, SEMANTIC_EPOCH_INITIAL, miss);
+		// Named properties replace the prototype word by a pointer to their storage.
+		requireArrayPrototype(miss);
+		asm.storeFrame(from, recordWord(index, 0));
+		asm.constant64(TAG, ACTIVE_ARRAY_CURSOR);
+		asm.storeFrame(TAG, recordWord(index, 1));
+		asm.storeFrame(TAG, recordWord(index, 2));
+		asm.bind(done);
+		later(() => {
+			asm.bind(miss);
+			readInto(ARG1, iterable);
+			recordAddress(ARG2, index);
+			callHelper(HELPERS.openIterator);
+			checkException();
+			asm.jump(done);
+		});
+	};
+
+	/**
 	 * The active Array record remembers the intrinsic next from acquisition. Re-read
-	 * length and elements on each step because the loop can mutate either.
+	 * length and elements on each step because the loop can mutate either. Clobbers T0,
+	 * which holds the vector of a record that isn't in the frame.
 	 */
 	const emitIteratorStep = (
 		index: number,
@@ -3222,14 +3360,21 @@ function encode<Relocation>(
 		const miss = asm.label();
 		const exhausted = asm.label();
 		const done = asm.label();
-		const record = readBoxed(ir.operands[start]!, T0);
-		asm.payload(T0, record);
-		asm.load32(WORD, T0, ITERATOR_RECORD_COUNT_OFFSET);
-		asm.branch32Immediate("ne", WORD, DEFERRED_ITERATOR_RECORD_SLOTS, miss);
-		asm.load64(WORD, T0, CAPTURE_SLOTS_OFFSET + 16);
+		const record = ir.operands[start]!;
+		const inFrame = body.iterators.has(record);
+		const loadWord = (to: General, word: number) =>
+			inFrame
+				? asm.loadFrame(to, recordWord(record, word))
+				: asm.load64(to, T0, CAPTURE_SLOTS_OFFSET + word * 8);
+		const storeWord = (from: General, word: number) =>
+			inFrame
+				? asm.storeFrame(from, recordWord(record, word))
+				: asm.store64(from, T0, CAPTURE_SLOTS_OFFSET + word * 8);
+		if (!inFrame) asm.payload(T0, readBoxed(record, T0));
+		loadWord(WORD, 2);
 		asm.branch64Constant("ne", WORD, ACTIVE_ARRAY_CURSOR, TAG, miss);
-		asm.load64(CELL, T0, CAPTURE_SLOTS_OFFSET);
-		asm.load64(T2, T0, CAPTURE_SLOTS_OFFSET + 8);
+		loadWord(CELL, 0);
+		loadWord(T2, 1);
 		asm.payload(CELL, CELL);
 		asm.load32(WORD, CELL, ARRAY_LENGTH_OFFSET);
 		asm.branch32("hs", T2, WORD, exhausted);
@@ -3237,13 +3382,13 @@ function encode<Relocation>(
 		// The unsigned index stays in range because it was below a u32 length.
 		// Both cursor writes store immediates, so tracing needs no release store.
 		asm.add64Immediate(T2, T2, 1);
-		asm.store64(T2, T0, CAPTURE_SLOTS_OFFSET + 8);
+		storeWord(T2, 1);
 		resultBoxed(index, LOADED);
 		asm.bind(done);
 		later(() => {
 			asm.bind(exhausted);
 			asm.constant64(WORD, EXHAUSTED_ARRAY_CURSOR);
-			asm.store64(WORD, T0, CAPTURE_SLOTS_OFFSET + 16);
+			storeWord(WORD, 2);
 			asm.constant64(LOADED, Value.empty);
 			resultBoxed(index, LOADED);
 			asm.jump(done);
@@ -3371,6 +3516,19 @@ function encode<Relocation>(
 		asm.branch32Immediate("ne", TAG, heapType.array, notArray);
 	};
 
+	/**
+	 * Branches to `miss` unless the Array in CELL keeps the running realm's
+	 * `Array.prototype` in the word for its prototype. Clobbers TAG and ROW.
+	 */
+	const requireArrayPrototype = (miss: number) => {
+		if (realms) {
+			loadVmWord(TAG, RealmVm.intrinsics);
+			asm.load64(TAG, TAG, RealmVm.arrayPrototype);
+		} else loadVmWord(TAG, VM_ARRAY_PROTOTYPE_OFFSET);
+		asm.payload(TAG, TAG);
+		asm.load64(ROW, CELL, OBJECT_PROTOTYPE_OFFSET);
+		asm.branch64("ne", TAG, ROW, miss);
+	};
 	const loadVmWord = (to: General, offset: number) => asm.loadFar64(to, VM, offset);
 	const checkWatchedMethod = (cache: General, miss: number) => {
 		loadVmWord(
@@ -3485,13 +3643,7 @@ function encode<Relocation>(
 				realms ? RealmVm.arrayElementsEpoch : VM_ARRAY_ELEMENTS_EPOCH_OFFSET,
 			);
 			asm.branch64Immediate("ne", TAG, SEMANTIC_EPOCH_INITIAL, miss);
-			if (realms) {
-				loadVmWord(TAG, RealmVm.intrinsics);
-				asm.load64(TAG, TAG, RealmVm.arrayPrototype);
-			} else loadVmWord(TAG, VM_ARRAY_PROTOTYPE_OFFSET);
-			asm.payload(TAG, TAG);
-			asm.load64(ROW, CELL, OBJECT_PROTOTYPE_OFFSET);
-			asm.branch64("ne", TAG, ROW, miss);
+			requireArrayPrototype(miss);
 			asm.load32(WORD, CELL, ARRAY_CAPACITY_OFFSET);
 			asm.branch32("hs", T2, WORD, miss);
 			asm.add32UnlessNegative(ROW, T2, 1, miss);
@@ -3831,6 +3983,8 @@ function encode<Relocation>(
 			case Op.UnitEq:
 			case Op.UnitNe:
 			case Op.IsCallee:
+			case Op.IsEmpty:
+			case Op.IsNullish:
 				if (body.fused[index] === 0) emitComparison(index);
 				return;
 			case Op.Neg:
@@ -3841,7 +3995,7 @@ function encode<Relocation>(
 				const falsy = asm.label();
 				const done = asm.label();
 				const to = defGeneral(index);
-				truthiness(a, truthy, falsy);
+				truthiness(a, { truthy, falsy, next: truthy });
 				asm.bind(truthy);
 				asm.constant64(to, Value.false);
 				asm.jump(done);
@@ -4027,25 +4181,6 @@ function encode<Relocation>(
 			case Op.ToString:
 				emitStringConversion(index, a, false);
 				return;
-			case Op.IsEmpty: {
-				const from = readBoxed(a, T0);
-				const to = defGeneral(index);
-				asm.constant64(TAG, Value.empty);
-				asm.boolean(to, "eq", 64, from, TAG, SPARE);
-				commitGeneral(index, to);
-				return;
-			}
-			case Op.IsNullish: {
-				const from = readBoxed(a, T0);
-				const to = defGeneral(index);
-				// undefined is one above null, so the difference is at most one, unsigned,
-				// for exactly those two.
-				asm.constant64(TAG, Value.null);
-				asm.sub64(TAG, from, TAG);
-				asm.booleanImmediate(to, "ls", 64, TAG, 1, SPARE);
-				commitGeneral(index, to);
-				return;
-			}
 			case Op.ModuleRead: {
 				const to = defGeneral(index);
 				asm.symbolAddress(T0, inputs.calleeRow(a));
@@ -4154,6 +4289,10 @@ function encode<Relocation>(
 						callRuntime(index, a, b, c);
 						asm.jump(done);
 					});
+					return;
+				}
+				if (body.iterators.has(index)) {
+					emitIteratorOpen(index, ir.operands[b]!);
 					return;
 				}
 				// Skipping an active array cursor differs from a step only in the runtime call.
@@ -4615,16 +4754,15 @@ function encode<Relocation>(
 				if (a !== following) asm.jump(blockLabels[a]!);
 				return;
 			case Op.Branch: {
-				const truthy = blockLabels[b]!;
-				const falsy = blockLabels[c]!;
+				const targets = {
+					truthy: blockLabels[b]!,
+					falsy: blockLabels[c]!,
+					next: following >= 0 ? blockLabels[following] : undefined,
+				};
 				if (body.fused[a] === 1) {
 					site = a;
-					emitComparison(a, {
-						truthy,
-						falsy,
-						next: following >= 0 ? blockLabels[following] : undefined,
-					});
-				} else truthiness(a, truthy, falsy);
+					emitComparison(a, targets);
+				} else truthiness(a, targets);
 				return;
 			}
 			case Op.Check:

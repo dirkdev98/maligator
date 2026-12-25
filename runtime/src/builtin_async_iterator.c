@@ -2,6 +2,7 @@
 
 #include "builtin_generator.h"
 #include "builtin_promise.h"
+#include "error_text.h"
 #include "function_object.h"
 #include "gc.h"
 #include "intrinsics.h"
@@ -118,7 +119,7 @@ static MalValue mal_async_from_sync_continuation(
     MalValue cap_reject
 ) {
     if (!mal_value_is_object(result)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Iterator result is not an object");
+        mal_error_throw_iterator_result(vm, result);
         return mal_afs_reject_pending(vm, cap_promise, cap_reject);
     }
     MalValue roots[2] = {result, sync_iterator};

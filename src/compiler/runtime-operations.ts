@@ -205,8 +205,17 @@ const OPERATIONS = [
 	 */
 	{
 		name: "getIterator",
-		operands: exactly(2),
-		paths: direct("getIterator", Type.object),
+		operands: exactly(1),
+		paths: [
+			inline("an Array is iterated as it was made", ANY),
+			...direct("getIterator", Type.object),
+			{
+				...ANYTHING,
+				by: "openIterator",
+				when: "the frame holds the record",
+				engine: "native",
+			},
+		],
 	},
 	/**
 	 * IteratorStepValue on a record: the next value, or the empty marker `IsEmpty`

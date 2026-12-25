@@ -438,13 +438,13 @@ static void mal_perf_stats_print(void) {
     fprintf(
         stderr,
         "[perf-map-stats] get_set_cache_checks=%llu get_set_cache_hits=%llu "
-        "get_set_cache_misses=%llu deferred_array_iterators=%llu "
+        "get_set_cache_misses=%llu builtin_iterators=%llu "
         "deferred_array_materializations=%llu deferred_string_iterators=%llu "
         "iterator_method_cached_lookups=%llu\n",
         (unsigned long long) mal_perf_stats.map_get_set_cache_checks,
         (unsigned long long) mal_perf_stats.map_get_set_cache_hits,
         (unsigned long long) mal_perf_stats.map_get_set_cache_misses,
-        (unsigned long long) mal_perf_stats.iterator_deferred_array_begins,
+        (unsigned long long) mal_perf_stats.iterator_objects,
         (unsigned long long) mal_perf_stats.iterator_deferred_array_materializations,
         (unsigned long long) mal_perf_stats.iterator_deferred_string_begins,
         (unsigned long long) mal_perf_stats.iterator_method_cached_lookups);

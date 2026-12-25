@@ -51,6 +51,8 @@ MAL_ERROR_TEXT void mal_error_throw_callback(MalVm *vm, const MalValue *args, i3
 MAL_ERROR_TEXT void mal_error_throw_comparator(MalVm *vm, MalValue comparator);
 /** Throws for iterating a value whose expression has no name. */
 MAL_ERROR_TEXT void mal_error_throw_not_iterable(MalVm *vm, MalValue value);
+/** Throws for a step or a close of an iterator that gave a primitive. */
+MAL_ERROR_TEXT void mal_error_throw_iterator_result(MalVm *vm, MalValue result);
 /** Throws for `key in target` with a primitive target. */
 MAL_ERROR_TEXT void mal_error_throw_in(MalVm *vm, MalValue key, MalValue target);
 /** Throws for `instanceof` a function with this `prototype`. */

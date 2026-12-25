@@ -164,10 +164,10 @@ typedef struct MalPerfStats {
     u64 map_get_set_cache_checks;
     u64 map_get_set_cache_hits;
     u64 map_get_set_cache_misses;
-    u64 iterator_deferred_array_begins;
     u64 iterator_deferred_string_begins;
     u64 iterator_deferred_array_materializations;
     /** Built-in Map, Set, Array and String iterator objects allocated. */
+    u64 iterator_objects;
     /** GetV(x, @@iterator) answered from the watched lookup cache. */
     u64 iterator_method_cached_lookups;
     /** Iterator results on the shared `{ value, done }` shape read without a property lookup. */

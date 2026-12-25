@@ -71,6 +71,7 @@ MalIntrinsic mal_vm_iterator_prototype_slot(MalIteratorKind kind) {
 }
 
 MalValue mal_vm_new_builtin_iterator(MalVm *vm, MalIteratorKind kind, MalValue target) {
+    MAL_PERF_COUNT(iterator_objects);
     MalIteratorObject *iterator = mal_iterator_object_new(
         &vm->heap,
         mal_value_to_object(vm->intrinsics[mal_vm_iterator_prototype_slot(kind)]),
@@ -606,7 +607,6 @@ bool mal_vm_deferred_array_values_begin(
     cursor->collection = false;
     cursor->pinned = false;
     cursor->active = true;
-    MAL_PERF_COUNT(iterator_deferred_array_begins);
     mal_perf_collection_iteration_start(mal_value_to_array_object(source));
     return true;
 }
@@ -1407,7 +1407,7 @@ __attribute__((noinline)) bool mal_vm_iterator_read_result_general(
     MalVm *vm, MalValue result, MalValue *value_out, bool *done_out
 ) {
     if (!mal_value_is_object(result)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Iterator result is not an object");
+        mal_error_throw_iterator_result(vm, result);
         return false;
     }
 
@@ -1611,7 +1611,7 @@ static bool mal_vm_iterator_close_normal_impl(MalVm *vm, const MalIteratorRecord
     }
 
     if (!mal_value_is_object(result)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Iterator return result is not an object");
+        mal_error_throw_iterator_result(vm, result);
         return false;
     }
 

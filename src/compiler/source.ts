@@ -6637,9 +6637,10 @@ class FamilyLowering {
 		const iterable = this.#expression(node.right);
 		this.#scopes.pop();
 		const at = node.right.start ?? position;
-		const record = node.await
-			? this.#runtime("getAsyncIterator", at, [iterable])
-			: this.#runtime("getIterator", at, [iterable, this.#sourceName(node.right)]);
+		if (!node.await) this.#nameValue("iterated", at, printedValue(node.right));
+		const record = this.#runtime(node.await ? "getAsyncIterator" : "getIterator", at, [
+			iterable,
+		]);
 		const header = builder.enterLoop(position);
 		const body = builder.newBlock();
 		const closing = builder.newBlock();
@@ -7354,16 +7355,8 @@ class FamilyLowering {
 		const { at, text: name } = source;
 		const builder = this.builder;
 		const position = pattern.start ?? 0;
-		const record = builder.emit(
-			Op.Runtime,
-			at,
-			runtime("getIterator"),
-			builder.operandList([
-				value,
-				name === undefined ? builder.emit(Op.Undefined, at) : this.#string(pattern, name),
-			]),
-			2,
-		);
+		if (name !== undefined) this.#nameValue("iterated", at, name);
+		const record = this.#runtime("getIterator", at, [value]);
 		const done = builder.newVariable();
 		builder.write(done, builder.emit(Op.Boolean, position, 0));
 		const cleanup = this.#enterFinally();
@@ -8104,9 +8097,9 @@ class FamilyLowering {
 		const builder = this.builder;
 		const async = this.#generator?.async;
 		const undefinedValue = builder.emit(Op.Undefined, position);
-		const record = async
-			? this.#runtime("getAsyncIterator", position, [iterable])
-			: this.#runtime("getIterator", position, [iterable, undefinedValue]);
+		const record = this.#runtime(async ? "getAsyncIterator" : "getIterator", position, [
+			iterable,
+		]);
 		const sent = builder.newVariable();
 		const mode = builder.newVariable();
 		builder.write(sent, undefinedValue);
