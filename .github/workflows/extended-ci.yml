@@ -2,7 +2,7 @@ name: Extended CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, perf/faster-github-actions-ci]
   workflow_dispatch:
 
 permissions:
