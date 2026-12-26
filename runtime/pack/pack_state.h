@@ -12,7 +12,6 @@ typedef struct MalPocIsolateState {
     /* Each prepared built-in's namespace, error and registration once it was loaded; a root. */
     MalValue prepared_instances;
 #endif
-    MalLineEntry *positions;
     MalValue *evaluations;
     /* What mal_poc_function_value created, by function index. */
     MalValue *function_values;
@@ -36,5 +35,7 @@ MalValue mal_poc_load_context_global(
 const char *mal_poc_row_file(const MalPocDefinition *row);
 char *mal_poc_file_url(const char *root, const char *file, usize file_length);
 MalPocPositionReader mal_poc_row_positions(const MalPocDefinition *row, bool launched);
+/* Reads the positions of `row` into `out`; `first` is the id of the first one. */
+void mal_poc_read_positions(const MalPocDefinition *row, bool launched, i32 first, MalSourcePos *out);
 /* What the last `copied_count` of a row's positions stand for. */
 const MalPocCopiedPosition *mal_poc_copied_positions(const MalPocDefinition *row);

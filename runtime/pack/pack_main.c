@@ -473,6 +473,51 @@ MalPocPositionReader mal_poc_row_positions(const MalPocDefinition *row, bool lau
         .at = (const uint8_t *) (base + row->positions), .end = (const uint8_t *) UINTPTR_MAX};
 }
 
+void mal_poc_read_positions(const MalPocDefinition *row, bool launched, i32 first, MalSourcePos *out) {
+    MalPocPositionReader rows = mal_poc_row_positions(row, launched);
+    const i32 own = row->position_count - row->copied_count;
+    const MalPocCopiedPosition *copied = mal_poc_copied_positions(row);
+    for (i32 index = 0; index < row->position_count; index++) {
+        const MalPocPosition at = mal_poc_read_position(&rows);
+        const MalPocCopiedPosition *from = index >= own ? &copied[index - own] : nullptr;
+        const MalPocDefinition *function = from != nullptr ? from->function : row;
+        out[index] = (MalSourcePos) {
+            .line = function->line + at.line,
+            .column = (at.line == 0 ? function->column : 0) + (at.column & MAL_POC_POSITION_COLUMN_MASK) - 1,
+            .initializer = (MalStackInitializer) ((u32) at.column >> MAL_POC_POSITION_INITIALIZER_SHIFT),
+            .inlined_function_index = from != nullptr ? function->function : -1,
+            .caller_pos_id = from != nullptr && from->caller > 0 ? first + from->caller - 1 : -1,
+            .constructs = from != nullptr && from->constructs != 0,
+        };
+    }
+}
+
+/* The positions of each function that a trace has shown, by its index. Isolates share them. */
+static _Atomic(MalSourcePos *) *read_positions;
+
+static void mal_poc_read_source_position(const MalRuntimeImage *image, i32 id, MalSourcePos *out) {
+    (void) image;
+    // A function without positions starts where the next one does, so the last that starts at
+    // `id` or before it has it.
+    const MalFunction *functions = mal_runtime_image.functions;
+    i32 low = 1;
+    i32 high = mal_runtime_image.function_count - 1;
+    while (low < high) {
+        i32 middle = low + (high - low + 1) / 2;
+        if (functions[middle].first_position <= id) low = middle;
+        else high = middle - 1;
+    }
+    MalSourcePos *positions = atomic_load_explicit(&read_positions[low], memory_order_acquire);
+    if (positions == nullptr) {
+        MalSourcePos *read = malloc((usize) functions[low].position_count * sizeof *read);
+        if (read == nullptr) abort();
+        mal_poc_read_positions(definition_rows[low], low > linked_row_count, functions[low].first_position, read);
+        if (atomic_compare_exchange_strong(&read_positions[low], &positions, read)) positions = read;
+        else free(read);
+    }
+    *out = positions[id - functions[low].first_position];
+}
+
 /*
  * Extends the image every VM runs, `mal_runtime_image`, in place: the linked image's
  * functions, then one row per definition, the linked ones before those the launch
@@ -550,9 +595,8 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
     // A file per distinct row file at most, and one per row bounds that.
     const char **files = calloc((usize) count, sizeof *files);
     const char **stack_files = calloc((usize) count, sizeof *stack_files);
-    MalSourcePos *source_positions = calloc((usize) positions + 1, sizeof *source_positions);
-    MalLineEntry *line_entries = calloc((usize) positions + 1, sizeof *line_entries);
-    if (functions == nullptr || files == nullptr || stack_files == nullptr || source_positions == nullptr || line_entries == nullptr) abort();
+    read_positions = calloc((usize) count + 1, sizeof *read_positions);
+    if (functions == nullptr || files == nullptr || stack_files == nullptr || read_positions == nullptr) abort();
     functions[0] = mal_runtime_image.functions[0];
     i32 base = mal_runtime_image.string_constant_count;
     MalString *strings = mal_runtime_image.string_constants;
@@ -595,49 +639,9 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
             entry_path = mal_poc_entry_path(files[file_index]);
         if (row->flags & MAL_POC_DEFINITION_COMMONJS)
             stack_files[file_index] = mal_poc_entry_path(files[file_index]);
-        MalPocPositionReader rows = mal_poc_row_positions(row, index > linked);
-        MalLineEntry *entries = &line_entries[position];
-        i32 first = position;
-        i32 own = row->position_count - row->copied_count;
-        const MalPocCopiedPosition *copied = mal_poc_copied_positions(row);
-        for (i32 entry = 0; entry < row->position_count; entry++) {
-            MalPocPosition at = mal_poc_read_position(&rows);
-            if (at.line < 0 || (at.column & MAL_POC_POSITION_COLUMN_MASK) < 1 ||
-                ((u32) at.column >> MAL_POC_POSITION_INITIALIZER_SHIFT) > MAL_STACK_INITIALIZER_STATIC) {
-                fprintf(stderr, "mal_poc: a position table row is malformed\n");
-                abort();
-            }
-            const MalPocDefinition *function = row;
-            i32 inlined = -1;
-            i32 caller = -1;
-            bool constructs = false;
-            if (entry >= own) {
-                MalPocCopiedPosition from = copied[entry - own];
-                if (from.function == nullptr || from.function->function < 1 || from.function->function > count ||
-                    from.caller < 0 || from.caller > row->position_count || from.caller == entry + 1 ||
-                    (from.constructs & ~1) != 0) {
-                    fprintf(stderr, "mal_poc: a copied position is malformed\n");
-                    abort();
-                }
-                function = from.function;
-                inlined = function->function;
-                if (from.caller > 0) caller = first + from.caller - 1;
-                constructs = from.constructs != 0;
-            }
-            source_positions[position] = (MalSourcePos) {
-                .line = function->line + at.line,
-                .column = (at.line == 0 ? function->column : 0) + (at.column & MAL_POC_POSITION_COLUMN_MASK) - 1,
-                .initializer = (MalStackInitializer) ((u32) at.column >> MAL_POC_POSITION_INITIALIZER_SHIFT),
-                .inlined_function_index = inlined,
-                .caller_pos_id = caller,
-                .constructs = constructs,
-            };
-            entries[entry] = (MalLineEntry) {.start_ip = 0, .pos_id = position};
-            position++;
-        }
         functions[index] = (MalFunction) {
             .compiled = (MalCompiledFunction) row->entry,
-            .positions = entries,
+            .first_position = position,
             .name_string_index = name,
             .kind = row->flags & MAL_POC_DEFINITION_GENERATOR
                 ? (row->flags & MAL_POC_DEFINITION_ASYNC
@@ -659,8 +663,10 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
             // A launch row's code is the portable executor's, which reads a vector.
             .takes_register_arguments = index <= linked,
             .ignores_further_arguments = (row->flags & MAL_POC_DEFINITION_READS_REGISTERS_ALONE) != 0,
+            .consecutive_positions = true,
             .numbers = row->numbers != nullptr ? (MalNumbersFunction) row->numbers->entry : nullptr,
         };
+        position += row->position_count;
     }
     if (mal_runtime_image.global_count != 0) abort();
     mal_runtime_image.global_count =
@@ -679,7 +685,8 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
     mal_runtime_image.stack_files = stack_files;
     mal_runtime_image.stack_file_count = file_count;
     mal_runtime_image.file_count = file_count;
-    mal_runtime_image.source_positions = source_positions;
+    mal_runtime_image.reads_source_positions = true;
+    mal_runtime_image.read_source_position = mal_poc_read_source_position;
     mal_runtime_image.source_position_count = position;
     mal_runtime_image.initialize_isolate = mal_poc_initialize_isolate;
 }
@@ -1633,8 +1640,12 @@ static __attribute__((noinline)) MalValue mal_poc_call_resolved(
 static MalValue mal_poc_call_script(
     MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, int32_t count) {
     MalPocEntry entry = mal_poc_plain_entry(vm, callee);
-    if (__builtin_expect(entry == nullptr, 0))
-        return mal_poc_call_resolved(vm, receiver, args, count, MAL_VALUE_UNDEFINED, nullptr, callee);
+    if (__builtin_expect(entry == nullptr, 0)) {
+        if (count > MAL_POC_DISPATCHED_ARGUMENTS)
+            return mal_poc_call_resolved(vm, receiver, args, count, MAL_VALUE_UNDEFINED, nullptr, callee);
+        return mal_poc_call_dispatched(vm, receiver, count > 0 ? args[0] : MAL_VALUE_UNDEFINED, ~count,
+            count > 1 ? args[1] : MAL_VALUE_UNDEFINED, nullptr, callee, nullptr);
+    }
     return entry(vm, receiver, args, count, MAL_VALUE_UNDEFINED,
         mal_value_to_function_object(callee)->creation_env, callee, nullptr);
 }

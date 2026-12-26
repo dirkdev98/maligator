@@ -131,7 +131,6 @@ static void mal_poc_release_portable(MalDynamicCode *code) {
         MalClosureMetadata *metadata = &code->metadata[i];
         if (metadata->named != metadata) free(metadata->named);
     }
-    free(state->positions);
     free(state->evaluations);
     free(state->module_cells);
     free(state->cells);
@@ -142,7 +141,7 @@ static void mal_poc_release_portable(MalDynamicCode *code) {
     free(code->metadata);
     free((void *) code->image.functions);
     free((void *) code->image.files);
-    free((void *) code->image.source_positions);
+    if (!code->image.reads_source_positions) free((void *) code->image.source_positions);
 }
 
 bool mal_poc_portable_installer_available(const char *name) {
@@ -222,6 +221,20 @@ bool mal_poc_portable_roots_compatible(const MalVm *vm, bool precise) {
     return precise || vm->runtime_image->conservative_stack_roots;
 }
 
+/* The first trace with a function of this code reads all its positions, which one isolate owns. */
+static void mal_poc_read_dynamic_position(const MalRuntimeImage *image, i32 id, MalSourcePos *out) {
+    MalDynamicCode *code = (MalDynamicCode *) ((byte *) image - offsetof(MalDynamicCode, image));
+    MalSourcePos *positions = malloc((usize) image->source_position_count * sizeof *positions);
+    if (positions == nullptr) abort();
+    for (i32 index = 0; index < image->function_count; index++) {
+        i32 first = image->functions[index].first_position;
+        mal_poc_read_positions(code->definitions[index], true, first, positions + first);
+    }
+    code->image.source_positions = positions;
+    code->image.reads_source_positions = false;
+    *out = positions[id];
+}
+
 bool mal_poc_register_portable(
     MalVm *vm, MalPocDefinition **rows, i32 count, const char *source_root,
     bool precise, void *owner, void (*release)(void *), usize owner_bytes,
@@ -232,14 +245,10 @@ bool mal_poc_register_portable(
     for (i32 i = 0; i < count; i++) positions += rows[i]->position_count;
     MalFunction *functions = calloc((usize) count, sizeof *functions);
     const char **files = calloc((usize) count, sizeof *files);
-    MalLineEntry *entries = calloc((usize) positions + 1, sizeof *entries);
-    MalSourcePos *source = calloc((usize) positions + 1, sizeof *source);
     MalClosureMetadata *metadata = calloc((usize) count, sizeof *metadata);
     MalPocIsolateState *state = mal_poc_allocate_state(rows, 0, count);
-    state->positions = entries;
     state->evaluations = calloc(2 * (usize) count, sizeof(MalValue));
-    if (functions == nullptr || files == nullptr || entries == nullptr || source == nullptr ||
-        metadata == nullptr || state->evaluations == nullptr) abort();
+    if (functions == nullptr || files == nullptr || metadata == nullptr || state->evaluations == nullptr) abort();
     MalPocFunctionSource *function_source = malloc(sizeof *function_source);
     if (function_source == nullptr) abort();
     *function_source = (MalPocFunctionSource) {
@@ -255,7 +264,8 @@ bool mal_poc_register_portable(
     MalDynamicCode *code = mal_heap_alloc(&vm->heap, sizeof *code, MAL_HEAP_DYNAMIC_CODE);
     code->image = (MalRuntimeImage) {
         .functions = functions, .function_count = count, .files = files, .file_count = count,
-        .source_positions = source, .source_position_count = positions,
+        .source_position_count = positions, .reads_source_positions = true,
+        .read_source_position = mal_poc_read_dynamic_position,
     };
     code->metadata = metadata;
     code->definitions = (const void *const *) rows;
@@ -271,37 +281,17 @@ bool mal_poc_register_portable(
     }
     // A cached plan registers without compiling, so only these charges pace collection then.
     usize charged = owner_bytes + state->bytes + sizeof *function_source +
-        (usize) count * (sizeof *functions + sizeof *files + sizeof *metadata + 2 * sizeof(MalValue)) +
-        ((usize) positions + 1) * (sizeof *entries + sizeof *source);
+        (usize) count * (sizeof *functions + sizeof *files + sizeof *metadata + 2 * sizeof(MalValue));
     // Copied positions name functions of later rows.
     for (i32 i = 0; i < count; i++) rows[i]->function = code->first + i;
     i32 position = 0;
     for (i32 i = 0; i < count; i++) {
         MalPocDefinition *row = rows[i];
-        const i32 first = position;
-        const i32 own = row->position_count - row->copied_count;
-        const MalPocCopiedPosition *copied = mal_poc_copied_positions(row);
         files[i] = mal_poc_file_url(source_root, mal_poc_row_file(row), (usize) row->file_length);
         charged += strlen(files[i]) + 1;
-        MalPocPositionReader table = mal_poc_row_positions(row, true);
-        MalLineEntry *line_entries = &entries[position];
-        for (i32 j = 0; j < row->position_count; j++, position++) {
-            const MalPocPosition at = mal_poc_read_position(&table);
-            const MalPocCopiedPosition *from = j >= own ? &copied[j - own] : nullptr;
-            const MalPocDefinition *function = from != nullptr ? from->function : row;
-            source[position] = (MalSourcePos) {
-                .line = function->line + at.line,
-                .column = (at.line == 0 ? function->column : 0) + (at.column & MAL_POC_POSITION_COLUMN_MASK) - 1,
-                .initializer = (MalStackInitializer) ((u32) at.column >> MAL_POC_POSITION_INITIALIZER_SHIFT),
-                .inlined_function_index = from != nullptr ? function->function : -1,
-                .caller_pos_id = from != nullptr && from->caller > 0 ? first + from->caller - 1 : -1,
-                .constructs = from != nullptr && from->constructs != 0,
-            };
-            entries[position] = (MalLineEntry) {.pos_id = position};
-        }
         functions[i] = (MalFunction) {
             .compiled = (MalCompiledFunction) row->entry,
-            .positions = line_entries,
+            .first_position = position,
             .name_string_index = -1,
             .kind = row->flags & MAL_POC_DEFINITION_GENERATOR
                 ? (row->flags & MAL_POC_DEFINITION_ASYNC
@@ -319,7 +309,9 @@ bool mal_poc_register_portable(
             .has_prototype = (row->flags & (MAL_POC_DEFINITION_CONSTRUCTOR | MAL_POC_DEFINITION_GENERATOR)) != 0,
             .is_class_constructor = (row->flags & MAL_POC_DEFINITION_CLASS) != 0,
             .is_derived_constructor = (row->flags & MAL_POC_DEFINITION_DERIVED) != 0,
+            .consecutive_positions = true,
         };
+        position += row->position_count;
         MalString *name = row->flags & MAL_POC_DEFINITION_WIDE_NAME
             ? mal_string_new_copy(&vm->heap, (const c16 *) (row + 1), (usize) row->name_length)
             : mal_string_new_latin1_copy(&vm->heap, (const u8 *) (row + 1), (usize) row->name_length);

@@ -671,15 +671,14 @@ static void mal_vm_adopt_program_image(MalVm *vm, const MalRuntimeImage *program
 
     i32 function_count = program->function_count;
     vm->function_capacity = function_count > 0 ? function_count : 1;
-    MalFunction *functions = malloc(sizeof(MalFunction) * (usize) vm->function_capacity);
+    vm->shares_functions = !program->native_function_rows;
     if (program->native_function_rows) {
+        MalFunction *functions = malloc(sizeof(MalFunction) * (usize) vm->function_capacity);
         for (i32 i = 0; i < function_count; i++) {
             functions[i] = mal_vm_expand_native_function(&program->native_functions[i]);
         }
-    } else if (function_count > 0) {
-        memcpy(functions, program->functions, sizeof(MalFunction) * (usize) function_count);
+        vm->live_runtime_image.functions = functions;
     }
-    vm->live_runtime_image.functions = functions;
     vm->live_runtime_image.native_function_rows = false;
 
     i32 string_count = program->string_constant_count;
@@ -755,7 +754,7 @@ static void mal_vm_adopt_program_image(MalVm *vm, const MalRuntimeImage *program
         (usize) vm->file_capacity, sizeof(MalString *));
 
     vm->source_position_capacity = 0;
-    if (!program->compact_source_position_rows) {
+    if (!program->reads_source_positions) {
         i32 source_position_count = program->source_position_count;
         vm->source_position_capacity = source_position_count > 0 ? source_position_count : 1;
         MalSourcePos *source_positions = malloc(
@@ -1368,7 +1367,7 @@ void mal_vm_free(MalVm *vm) {
 
     // The VM-owned constant/template tables (the instruction/code-unit data their
     // rows point at is owned elsewhere — static, or the caller's loaded runtime image).
-    free((MalFunction *) vm->live_runtime_image.functions);
+    if (!vm->shares_functions) free((MalFunction *) vm->live_runtime_image.functions);
     free(vm->string_constant_atoms);
     free((MalString *) vm->live_runtime_image.string_constants);
     free((MalBigInt *) vm->live_runtime_image.bigint_constants);
@@ -1383,7 +1382,7 @@ void mal_vm_free(MalVm *vm) {
     free((MalSourceBuiltinProvider *) vm->live_runtime_image.source_builtin_providers);
     free(vm->file_string_atoms);
     free((char **) vm->live_runtime_image.files);
-    if (!vm->live_runtime_image.compact_source_position_rows)
+    if (!vm->live_runtime_image.reads_source_positions)
         free((MalSourcePos *) vm->live_runtime_image.source_positions);
 
     // Free any microtasks left queued (e.g. the program exited with pending
@@ -1850,7 +1849,7 @@ static bool mal_vm_reserve_constant_pages(
 
 static bool mal_vm_materialize_source_positions(MalVm *vm) {
     MalRuntimeImage *image = &vm->live_runtime_image;
-    if (!image->compact_source_position_rows) return true;
+    if (!image->reads_source_positions) return true;
     i32 count = image->source_position_count;
     MalSourcePos *positions = malloc(sizeof(*positions) * (usize) count);
     if (positions == nullptr) {
@@ -1861,7 +1860,7 @@ static bool mal_vm_materialize_source_positions(MalVm *vm) {
         (void) mal_image_source_position(image, i, &positions[i]);
     }
     image->source_positions = positions;
-    image->compact_source_position_rows = false;
+    image->reads_source_positions = false;
     vm->source_position_capacity = count;
     return true;
 }
@@ -2156,10 +2155,14 @@ i32 mal_vm_splice_runtime_image(MalVm *vm, const MalRuntimeImage *loaded) {
     // owned by the loaded arena and are safely mutated once during this splice.
     i32 new_functions = fn_base + loaded->function_count;
     i32 previous_function_capacity = vm->function_capacity;
-    if (new_functions > vm->function_capacity) {
+    if (new_functions > vm->function_capacity || (vm->shares_functions && new_functions > fn_base)) {
         vm->function_capacity = mal_vm_grown_capacity(vm->function_capacity, new_functions);
-        live->functions = realloc(
-            (MalFunction *) live->functions, sizeof(MalFunction) * (usize) vm->function_capacity);
+        const MalFunction *shared = vm->shares_functions ? live->functions : nullptr;
+        MalFunction *grown = realloc(shared != nullptr ? nullptr : (MalFunction *) live->functions,
+            sizeof(MalFunction) * (usize) vm->function_capacity);
+        if (shared != nullptr && fn_base > 0) memcpy(grown, shared, sizeof(MalFunction) * (usize) fn_base);
+        live->functions = grown;
+        vm->shares_functions = false;
     }
     MalFunction *functions = (MalFunction *) live->functions;
     for (i32 f = 0; f < loaded->function_count; f++) {

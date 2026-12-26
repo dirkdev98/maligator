@@ -587,3 +587,46 @@ group = "conversions";
 		return [String(1), Number.isInteger(1)];
 	});
 }
+
+group = "handed on";
+{
+	const pass =
+		(name) =>
+		(object, ...rest) =>
+			object[name].apply(object, rest);
+	const at = pass("at");
+	const push = pass("push");
+	const get = pass("get");
+	const add = pass("add");
+	const list = [1, , "three"];
+	show("reads", () => [
+		at(list, -1),
+		at(list, 1),
+		at(list),
+		at("text", 1),
+		at(list, 0, 5),
+	]);
+	show("reads of what has none", () =>
+		at({ at: Array.prototype.at, length: 1, 0: "own" }, 0),
+	);
+	show("nothing to read", () => at(null, 0));
+	show("grows", () => [
+		push(list),
+		push(list, 4),
+		push(list, 5, 6),
+		push(list, 7, 8, 9),
+		list,
+	]);
+	show("grows a frozen one", () => push(Object.freeze([1]), 2));
+	show("collections", () => {
+		const map = new Map([["a", 1]]);
+		return [
+			get(map, "a"),
+			get(map),
+			get(map, "a", "b"),
+			add(new Set(), 1, 2),
+			add(new Set()),
+		];
+	});
+	show("another receiver", () => Map.prototype.get.apply(new Set(["a"]), ["a"]));
+}

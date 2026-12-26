@@ -943,14 +943,6 @@ typedef struct MalSourcePos {
     bool constructs;
 } MalSourcePos;
 
-typedef struct MalCompactSourcePos {
-    u16 line;
-    u16 column;
-    u16 inlined_function;
-    u16 caller_position;
-} MalCompactSourcePos;
-static_assert(sizeof(MalCompactSourcePos) == 8, "compact source position width");
-
 /**
  * Calling a generator function runs its parameter prologue eagerly, then the
  * MAL_OP_GENERATOR_START prologue instruction suspends and returns a generator
@@ -1135,6 +1127,8 @@ typedef struct MalFunction {
     union {
         const MalLineEntry *positions;
         const u16 *native_positions;
+        /** The position id of the first entry with `consecutive_positions`; the others follow it. */
+        i32 first_position;
     };
 
     i32 name_string_index;
@@ -1186,6 +1180,8 @@ typedef struct MalFunction {
 
     bool commonjs_wrapper : 1;
     bool strict : 1;
+    /** Whether `first_position` stands for a table of `position_count` entries. */
+    bool consecutive_positions : 1;
     /**
      * Sloppy code whose entry binds `this` itself. Its row says `strict`, so calls
      * pass the receiver through and stay direct.
@@ -1484,8 +1480,8 @@ typedef struct MalRuntimeImage {
     bool native_function_rows;
     /** The entry evaluates inside the ES module loader's microtask checkpoint. */
     bool module_entry;
-    /** The stack reader decodes these positions, and splicing widens the table. */
-    bool compact_source_position_rows;
+    /** Whether `read_source_position` stands for the table of positions. */
+    bool reads_source_positions;
 
     /** Populate split generated tables before their first use. */
     void (*initialize_generated_data)(void);
@@ -1558,7 +1554,11 @@ typedef struct MalRuntimeImage {
     i32 source_position_count;
     union {
         const MalSourcePos *source_positions;
-        const MalCompactSourcePos *compact_source_positions;
+        /**
+         * Reads the position `id` from the tables that the program's code has, since hardly
+         * any position is ever in a trace.
+         */
+        void (*read_source_position)(const struct MalRuntimeImage *image, i32 id, MalSourcePos *out);
     };
 
     /** Immutable assets embedded into this native executable. */
@@ -1595,17 +1595,8 @@ typedef struct MalRuntimeImage {
 static inline bool mal_image_source_position(
     const MalRuntimeImage *image, i32 id, MalSourcePos *out) {
     if (id < 0 || id >= image->source_position_count) return false;
-    if (image->compact_source_position_rows) {
-        MalCompactSourcePos compact = image->compact_source_positions[id];
-        *out = (MalSourcePos) {
-            .line = compact.line,
-            .column = compact.column,
-            .inlined_function_index = (i32) compact.inlined_function - 1,
-            .caller_pos_id = (i32) compact.caller_position - 1,
-        };
-    } else {
-        *out = image->source_positions[id];
-    }
+    if (image->reads_source_positions) image->read_source_position(image, id, out);
+    else *out = image->source_positions[id];
     return true;
 }
 
@@ -2317,6 +2308,8 @@ typedef struct MalVm {
     i32 *function_cjs_module_bases;
     /** Whether a splice gave some function a nonzero base, so a require must find its caller. */
     bool cjs_module_bases_vary;
+    /** Whether the live functions are still the program's own table, which other isolates read. */
+    bool shares_functions;
 
     /**
      * Per-function, VM-owned property-site caches shared by compiled and
@@ -3318,7 +3311,8 @@ static inline i32 mal_function_position_entry_id(const MalFunction *function, i3
         u16 id = function->native_positions[entry];
         return id == UINT16_MAX ? -1 : (i32) id;
     }
-    return entry < count ? function->positions[entry].pos_id : -1;
+    if (entry >= count) return -1;
+    return function->consecutive_positions ? function->first_position + entry : function->positions[entry].pos_id;
 }
 
 static inline i32 mal_vm_native_frame_pos_id(const MalVm *vm, const MalNativeFrame *frame) {
