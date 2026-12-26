@@ -230,6 +230,8 @@ static void lifetime(MalVm *vm, const char *file, const char *other_file) {
     printf("function slot span: peak %d, retained %d\n", peak_span, retained_span);
     printf("occupied function slots: peak %d, retained %d\n", peak_occupied, retained_occupied);
     printf("peak RSS growth %ld bytes\n", rss_growth);
+    // A failed requirement aborts, which would lose the figures.
+    fflush(stdout);
     REQUIRE(peak_occupied > retained_occupied && peak_span <= 16 && rss_growth < 32 * 1024 * 1024);
 }
 

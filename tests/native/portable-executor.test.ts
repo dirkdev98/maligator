@@ -9,6 +9,7 @@ import {
 	buildsNative,
 	prepareHostPack,
 	removeProjects,
+	residentMemoryEnvironment,
 	scratchRoot,
 	sourceProject,
 } from "../poc/support.ts";
@@ -157,7 +158,11 @@ describe.skipIf(!buildsNative)("portable plans registered into a live VM", () =>
 		test(`closures, continuations and lazy stacks retain their own plans with ${mode} roots`, () => {
 			const plan = buildImage(lifetime, precise);
 			const other = buildImage('globalThis.entry = () => "another plan";', precise);
-			const output = run(plan.image, ["lifetime", plan.image, other.image]);
+			const output = run(
+				plan.image,
+				["lifetime", plan.image, other.image],
+				residentMemoryEnvironment(),
+			);
 			expect(output).toMatch(/^ready\nkept\nkept\nkept\nError: kept\n/);
 			const oracle = execFileSync(
 				process.execPath,
@@ -197,7 +202,11 @@ describe.skipIf(!buildsNative)("portable plans registered into a live VM", () =>
 });
 
 let fixtureRunner: string | undefined;
-function run(startup: string, args: ReadonlyArray<string>): string {
+function run(
+	startup: string,
+	args: ReadonlyArray<string>,
+	environment: NodeJS.ProcessEnv = {},
+): string {
 	if (fixtureRunner === undefined) {
 		const sanitizer =
 			process.env.MAL_ASAN === "1"
@@ -212,6 +221,6 @@ function run(startup: string, args: ReadonlyArray<string>): string {
 	}
 	return execFileSync(fixtureRunner, [startup, ...args], {
 		encoding: "utf8",
-		env: { ...process.env, MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" },
+		env: { ...process.env, ...environment, MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" },
 	});
 }
