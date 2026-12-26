@@ -319,7 +319,7 @@ impl Difference {
                 b'y' | b'U' | b'r' | b'u' => 1,
                 b'M' | b'L' => 2,
                 b'd' | b'E' | b'c' => 3,
-                b'a' => 4,
+                b'a' | b'B' => 4,
                 b'h' | b'H' | b'K' | b'k' => 5,
                 b'm' => 6,
                 b's' => 7,

@@ -583,6 +583,14 @@ struct Piece {
     source: i32,
 }
 
+impl Piece {
+    fn day_period<'a>(&self, names: &'a Names, moment: &Moment) -> Option<&'a str> {
+        let (minutes, seconds) = self.shows;
+        let on_the_hour = !(minutes && moment.minute() != 0 || seconds && moment.second() != 0);
+        names.day_period(moment.hour(), on_the_hour)
+    }
+}
+
 /// Turns patterns into pieces with the names they need.
 struct Compiler<'a> {
     locale: &'a DateLocale,
@@ -698,6 +706,19 @@ impl DatePlan {
         self.range.get_or_init(|| self.new_range().ok()).as_ref()
     }
 
+    fn day_period_differs(&self, start: &Moment, end: &Moment) -> bool {
+        for piece in &self.pieces {
+            if matches!(piece.item, Item::Field(Field { letter: b'B', .. })) {
+                if let Some(Lookup::Names(names)) =
+                    piece.lookup.map(|index| &self.lookups.0[index].1)
+                {
+                    return piece.day_period(names, start) != piece.day_period(names, end);
+                }
+            }
+        }
+        start.hour() / 12 != end.hour() / 12
+    }
+
     fn new_range(&self) -> Result<RangePlan, Unavailable> {
         const DIFFERENCES: [Difference; DIFFERENCE_COUNT] = [
             Difference::Era,
@@ -797,16 +818,15 @@ impl<'a> Moment<'a> {
         self.time / 1000 % 60
     }
 
-    fn difference(&self, other: &Self) -> Option<Difference> {
+    fn difference(&self, other: &Self, plan: &DatePlan) -> Option<Difference> {
         let era = |moment: &Self| moment.date.year().era().map(|year| year.era);
         let year = |moment: &Self| moment.date.year().era_year_or_related_iso();
-        let half = |moment: &Self| moment.hour() / 12;
         [
             (era(self) != era(other), Difference::Era),
             (year(self) != year(other), Difference::Year),
             (self.date.month().ordinal != other.date.month().ordinal, Difference::Month),
             (self.date.day_of_month() != other.date.day_of_month(), Difference::Day),
-            (half(self) != half(other), Difference::DayPeriod),
+            (plan.day_period_differs(self, other), Difference::DayPeriod),
             (self.hour() != other.hour(), Difference::Hour),
             (self.minute() != other.minute(), Difference::Minute),
             (self.second() != other.second(), Difference::Second),
@@ -926,7 +946,7 @@ impl DateFormat {
             self.write(&plan.pieces, &plan.lookups, [&start; 2], SINGLE, sink)?;
             return Ok(());
         };
-        let range = match start.difference(&end) {
+        let range = match start.difference(&end, plan) {
             Some(difference) => {
                 let range = plan.range().ok_or(Failure::Other)?;
                 range.by_difference[difference as usize].as_ref().map(|pieces| (pieces, range))
@@ -1018,11 +1038,7 @@ impl DateFormat {
                 sink.write_str(names.weekday(moment.date.weekday()).ok_or(fmt::Error)?)
             }
             (b'a' | b'B', Some(names)) => {
-                let (minutes, seconds) = piece.shows;
-                let on_the_hour =
-                    !(minutes && moment.minute() != 0 || seconds && moment.second() != 0);
-                let name = names.day_period(hour, on_the_hour);
-                sink.write_str(name.ok_or(fmt::Error)?)
+                sink.write_str(piece.day_period(names, moment).ok_or(fmt::Error)?)
             }
             (b'H', _) => number(sink, hour.into()),
             (b'k', _) => number(sink, if hour == 0 { 24 } else { hour.into() }),
