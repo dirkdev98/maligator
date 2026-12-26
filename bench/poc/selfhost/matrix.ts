@@ -150,6 +150,7 @@ export function generationIdentity(file?: string, explicit?: string) {
 			({ configuration }) => configuration.name === "native-helpers",
 		);
 		const last = helpers?.stages.at(-1);
+		const sha256 = last?.executable?.sha256;
 		const excluded = ["node", "nodeThroughPath", "clang"].every((key) => {
 			const control = chain.data.controls[key];
 			return control?.status === 71 && control.stderr.includes("Operation not permitted");
@@ -158,7 +159,8 @@ export function generationIdentity(file?: string, explicit?: string) {
 			driver?.configurationsAgree === true &&
 				helpers &&
 				last?.status === 0 &&
-				last.executable &&
+				typeof sha256 === "string" &&
+				/^[a-f0-9]{64}$/.test(sha256) &&
 				driver.chains.length === GENERATION_ARMS.length &&
 				GENERATION_ARMS.every((name) =>
 					driver.chains.some(
@@ -169,7 +171,7 @@ export function generationIdentity(file?: string, explicit?: string) {
 								(generation, index) =>
 									stages[index]?.generation === generation &&
 									stages[index]?.status === 0 &&
-									stages[index]?.executable?.sha256 === last.executable?.sha256,
+									stages[index]?.executable?.sha256 === sha256,
 							) &&
 							[...CHAIN_VERDICTS, ...DRIVER_VERDICTS].every(
 								(key) => verdicts?.[key] === true,
@@ -187,7 +189,7 @@ export function generationIdentity(file?: string, explicit?: string) {
 			fileSha256: createHash("sha256").update(bytes).digest("hex"),
 			packSha256: chain.data.pack.sha256,
 			sourceSha256: chain.data.source.sha256,
-			sha256: last.executable.sha256,
+			sha256,
 		};
 	}
 	const expected = explicit?.toLowerCase() ?? generation?.sha256;

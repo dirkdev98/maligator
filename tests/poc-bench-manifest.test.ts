@@ -252,7 +252,19 @@ describe("self-host matrix", () => {
 		})),
 		verdicts: verdicts as Record<string, boolean>,
 	}));
-	function driverGeneration(name: string, arms = chains, diagnosticsIdentical = true) {
+	function driverGeneration(
+		name: string,
+		arms: ReadonlyArray<
+			Omit<(typeof chains)[number], "stages"> & {
+				stages: ReadonlyArray<{
+					generation: string;
+					status: number;
+					executable: { sha256?: string };
+				}>;
+			}
+		> = chains,
+		diagnosticsIdentical = true,
+	) {
 		return writeJson(name, {
 			data: {
 				source: { sha256 },
@@ -277,6 +289,17 @@ describe("self-host matrix", () => {
 	test("complete driver-only generation evidence pins the native C executable", () => {
 		const file = driverGeneration("complete-generations.json");
 		expect(generationIdentity(file).expected).toBe(sha256);
+	});
+
+	test("generation evidence requires an executable digest even when all stages agree", () => {
+		const file = driverGeneration(
+			"missing-digests.json",
+			chains.map((chain) => ({
+				...chain,
+				stages: chain.stages.map((stage) => ({ ...stage, executable: {} })),
+			})),
+		);
+		expect(() => generationIdentity(file)).toThrow(/lacks a verified driver C/);
 	});
 
 	test("a generation digest pin rejects an override that differs from verified C", () => {
