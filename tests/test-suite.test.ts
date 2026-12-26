@@ -17,9 +17,23 @@ import { parse } from "yaml";
 const root = path.resolve(import.meta.dirname, "..");
 
 function runSuite(...args: Array<string>): string {
+	return runSuiteWithEnvironment({}, ...args);
+}
+
+function runSuiteWithEnvironment(
+	environment: NodeJS.ProcessEnv,
+	...args: Array<string>
+): string {
 	return execFileSync(process.execPath, ["scripts/test-suite.ts", ...args], {
 		cwd: root,
 		encoding: "utf8",
+		env: {
+			...process.env,
+			MALIGATOR_DRIVER_PACK: undefined,
+			MALIGATOR_RUNTIME_PACK: undefined,
+			MALIGATOR_SANITIZER_RUNTIME_PACK: undefined,
+			...environment,
+		},
 	});
 }
 
@@ -382,12 +396,13 @@ describe("test suite planner", () => {
 					),
 				) as { stages: Array<{ files: Array<string> }> }
 			).stages.flatMap((stage) => stage.files);
-		expect(files("--sanitizer-workers", "2")).toEqual(files());
+		expect(files("--sanitizer-workers", "1")).toEqual(files());
 	});
 
-	it("allocates sanitizer files and nested builds within the requested worker budget", () => {
+	it("gives a serial sanitizer override every build job even with a prepared pack", () => {
 		const plan = JSON.parse(
-			runSuite(
+			runSuiteWithEnvironment(
+				{ MALIGATOR_SANITIZER_RUNTIME_PACK: "sanitizer/pack.json" },
 				"full",
 				"--native-remainder",
 				"--lane",
@@ -395,7 +410,7 @@ describe("test suite planner", () => {
 				"--workers",
 				"3",
 				"--sanitizer-workers",
-				"2",
+				"1",
 				"--plan=json",
 			),
 		) as {
@@ -408,24 +423,56 @@ describe("test suite planner", () => {
 		};
 		const [stage] = plan.stages;
 		expect(stage!.files.length).toBeGreaterThan(1);
-		const [testWorkers, childBuildJobs, sharedBuildJobs] = (
-			{ 1: [1, 1, 0], 2: [2, 1, 0], 3: [2, 1, 1] } as Record<
-				number,
-				[number, number, number]
-			>
-		)[plan.workers]!;
 		expect(stage!.workers).toEqual({
-			testWorkers,
-			childBuildJobs,
-			sharedBuildJobs,
+			testWorkers: 1,
+			childBuildJobs: plan.workers,
+			sharedBuildJobs: 0,
 			preparationBuildJobs: plan.workers,
 		});
 		expect(stage!.environment).toMatchObject({
-			MAL_SANITIZER_WORKERS: String(testWorkers),
-			MAL_BUILD_JOBS: String(childBuildJobs),
-			CARGO_BUILD_JOBS: String(childBuildJobs),
+			MALIGATOR_RUNTIME_PACK: "sanitizer/pack.json",
+			MAL_SANITIZER_WORKERS: "1",
+			MAL_BUILD_JOBS: String(plan.workers),
+			CARGO_BUILD_JOBS: String(plan.workers),
 		});
 	});
+
+	it.each([3, 4])(
+		"uses the %i-worker budget in both prepared native stages",
+		(workers) => {
+			const plan = JSON.parse(
+				runSuiteWithEnvironment(
+					{
+						GITHUB_ACTIONS: "true",
+						MALIGATOR_NATIVE_SHARED_RESTORED: "present",
+						MALIGATOR_RUNTIME_PACK: "native/pack.json",
+						MALIGATOR_SANITIZER_RUNTIME_PACK: "sanitizer/pack.json",
+					},
+					"check",
+					"--workers",
+					String(workers),
+					"--plan=json",
+				),
+			) as {
+				workers: number;
+				stages: Array<{ name: string; workers: unknown; environment: NodeJS.ProcessEnv }>;
+			};
+			for (const name of ["check: native normal", "check: native sanitizer-primary"]) {
+				const stage = plan.stages.find((candidate) => candidate.name === name)!;
+				expect(stage.workers).toEqual({
+					testWorkers: plan.workers,
+					childBuildJobs: 1,
+					sharedBuildJobs: 0,
+					preparationBuildJobs: plan.workers,
+				});
+				expect(stage.environment).toMatchObject({
+					MAL_TEST_WORKERS: String(plan.workers),
+					MAL_SANITIZER_WORKERS: String(plan.workers),
+					MAL_BUILD_JOBS: "1",
+				});
+			}
+		},
+	);
 
 	it("selects the complete native remainder without repeating check or standards coverage", () => {
 		const filesIn = (...args: Array<string>) => {
