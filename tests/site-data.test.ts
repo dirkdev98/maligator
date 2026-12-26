@@ -79,7 +79,8 @@ test("benchmark history retains each changed commit and skips unrelated snapshot
 });
 
 test("JavaScript site metrics accept only the complete production benchmark contract", () => {
-	const metrics = javascriptMetricsForSite(javascriptBaseline(1_300));
+	const baseline = javascriptBaseline(1_300);
+	const metrics = javascriptMetricsForSite(baseline);
 	expect(metrics).toMatchObject({
 		workload: "javascript-v1",
 		runs: 7,
@@ -88,7 +89,16 @@ test("JavaScript site metrics accept only the complete production benchmark cont
 		closedInterpretedMs: 4_000,
 		openInterpretedMs: 6_000,
 	});
-	expect(JSON.stringify(metrics)).not.toMatch(/node|ratio/i);
+	const { optimizationFlags, lto, strip, compilerVersion, target } =
+		baseline.javascript.nativeBuild;
+	expect(metrics?.nativeBuild).toEqual({
+		optimizationFlags,
+		lto,
+		strip,
+		compilerVersion,
+		target,
+	});
+	expect(Object.keys(metrics ?? {}).filter((key) => /node|ratio/i.test(key))).toEqual([]);
 	expect(
 		javascriptMetricsForSite(javascriptBaseline(1_300, { schema: 2 })),
 	).toBeUndefined();

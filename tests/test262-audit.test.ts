@@ -1,6 +1,13 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -503,7 +510,8 @@ describe("Test262 audit", () => {
 					inventory: { ...combined.inventory, file: `${name}.jsonl` },
 				}),
 			);
-			return spawnSync(
+			const output = path.join(directory, `${name}-audit.json`);
+			const result = spawnSync(
 				process.execPath,
 				[
 					"scripts/test262-audit.ts",
@@ -511,6 +519,8 @@ describe("Test262 audit", () => {
 					revision,
 					"--baseline",
 					path.join(directory, "baseline.json"),
+					"--output",
+					output,
 					file,
 				],
 				{
@@ -518,10 +528,13 @@ describe("Test262 audit", () => {
 					env: { ...process.env, MALIGATOR_CACHE_DIR: directory },
 				},
 			);
+			return { result, output };
 		};
 		const clean = audit("clean", runRows());
-		expect(clean.stdout).toContain('"passed":true');
-		expect(clean.status).toBe(0);
+		expect(clean.result.status, clean.result.stderr).toBe(0);
+		expect(JSON.parse(readFileSync(clean.output, "utf8"))).toMatchObject({
+			passed: true,
+		});
 		const skipped = audit(
 			"skipped",
 			changed("test/a.js", "sloppy", {
@@ -529,8 +542,13 @@ describe("Test262 audit", () => {
 				actual: undefined,
 			}),
 		);
-		expect(skipped.stdout).toContain("unplanned-skip:");
-		expect(skipped.status).toBe(1);
+		expect(skipped.result.status, skipped.result.stderr).toBe(1);
+		const verdict = JSON.parse(readFileSync(skipped.output, "utf8")) as {
+			passed: boolean;
+			faults: Record<string, number>;
+		};
+		expect(verdict.passed).toBe(false);
+		expect(verdict.faults["unplanned-skip"]).toBeGreaterThan(0);
 	});
 });
 

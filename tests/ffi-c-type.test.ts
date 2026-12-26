@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatCDeclaration, parseCType, unnamedTagKey } from "../src/ffi/c-type.ts";
+import { formatCDeclaration, parseCType } from "../src/ffi/c-type.ts";
 
 describe("C type spellings", () => {
 	it.each([
@@ -99,11 +99,24 @@ describe("C type spellings", () => {
 	});
 
 	it("keys unnamed tags by the location clang prints", () => {
-		expect(parseCType("struct (unnamed struct at /usr/include/x (1).h:3:9)")).toEqual({
-			kind: "record",
-			tag: "struct",
-			name: unnamedTagKey("/usr/include/x (1).h", 3, 9),
+		const spellings = [
+			"/usr/include/x (1).h:3:9",
+			"/usr/include/y (1).h:3:9",
+			"/usr/include/x (1).h:4:9",
+			"/usr/include/x (1).h:3:10",
+		];
+		const records = spellings.map((location) =>
+			parseCType(`struct (unnamed struct at ${location})`),
+		);
+		const names = records.map((record) => {
+			if (record.kind !== "record" || record.tag !== "struct")
+				throw new Error("expected an unnamed struct");
+			return record.name;
 		});
+		expect(new Set(names).size).toBe(spellings.length);
+		expect(parseCType("struct (unnamed struct at /usr/include/x (1).h:3:9)")).toEqual(
+			records[0],
+		);
 	});
 	it.each([
 		"Envelope::",
@@ -111,11 +124,12 @@ describe("C type spellings", () => {
 		"Envelope::(unnamed struct)::",
 		"Envelope::(anonymous union)::Named::(unnamed struct)::",
 	])("resolves anonymous declarations inside %s", (scope) => {
-		expect(parseCType(`struct ${scope}(anonymous at /usr/include/shape.h:5:9)`)).toEqual({
-			kind: "record",
-			tag: "struct",
-			name: unnamedTagKey("/usr/include/shape.h", 5, 9),
-		});
+		const parse = (column: number) =>
+			parseCType(`struct ${scope}(anonymous at /usr/include/shape.h:5:${column})`);
+		expect(parse(9)).toEqual(
+			parseCType("struct (anonymous at /usr/include/shape.h:5:9)"),
+		);
+		expect(parse(9)).not.toEqual(parse(10));
 	});
 
 	it("records pointer nullability and keeps pointer constness", () => {

@@ -111,18 +111,20 @@ describe("platform execution catalog", () => {
 
 	it("validates provider values against the documented schema", () => {
 		const platform = lookupPlatformModule("maligator:process")!;
+		const execution = platform.exports.find(({ name }) => name === "execution");
+		if (execution === undefined) throw new Error("Missing execution export");
 		const snapshot = resolveExecution(command(["test"]), resolveBuildConfig({}), plan);
+		expect(validatePlatformValue(platform, execution.type, executionData(snapshot))).toBe(
+			true,
+		);
 		expect(
-			validatePlatformValue(platform, platform.exports[0]!.type, executionData(snapshot)),
-		).toBe(true);
-		expect(
-			validatePlatformValue(platform, platform.exports[0]!.type, {
+			validatePlatformValue(platform, execution.type, {
 				...snapshot,
 				command: "doctor",
 			}),
 		).toBe(false);
 		expect(
-			validatePlatformValue(platform, platform.exports[0]!.type, {
+			validatePlatformValue(platform, execution.type, {
 				...snapshot,
 				options: {},
 			}),

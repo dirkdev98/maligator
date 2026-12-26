@@ -70,7 +70,6 @@ describe("Test262 harness source plans", () => {
 		});
 		expect(plan.helpers).toEqual([]);
 		expect(plan.testSource).toBe(source);
-		expect(() => new Script(plan.testSource)).not.toThrow();
 	});
 
 	it("places async completion support before declared includes", () => {

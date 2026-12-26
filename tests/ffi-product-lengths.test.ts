@@ -6,6 +6,7 @@ import { beforeAll, expect, it } from "vitest";
 import { planBindings } from "../src/ffi/binding-plan.ts";
 import { extractCModel } from "../src/ffi/c-extract.ts";
 import type { CModel } from "../src/ffi/c-model.ts";
+import { parseCType } from "../src/ffi/c-type.ts";
 import { loadLibraryContract } from "../src/ffi/contract.ts";
 import { generateDeclarations } from "../src/ffi/declarations.ts";
 import contract from "./fixtures/ffi-product-lengths/grid.ffi.ts";
@@ -47,7 +48,7 @@ it.each([
 		"a product length applies to input buffers and arrays of a function",
 	],
 	[
-		"a factor that is not an integer input",
+		"a parameter that counts itself",
 		{ fill_pixels: { params: { pixels: { bytes: { length: "width * pixels" } } } } },
 		"a parameter cannot count itself",
 	],
@@ -58,6 +59,25 @@ it.each([
 	],
 ])("rejects a product length on %s", (_name, functions, message) => {
 	expect(() => planBindings(model, { types: {}, functions })).toThrow(message);
+});
+
+it("rejects a noninteger factor in a product length", () => {
+	const functions = model.functions.map((entry) =>
+		entry.name === "fill_pixels"
+			? {
+					...entry,
+					params: entry.params.map((param) =>
+						param.name === "height" ? { ...param, type: parseCType("double") } : param,
+					),
+				}
+			: entry,
+	);
+	expect(() =>
+		planBindings(
+			{ ...model, functions },
+			{ types: {}, functions: { fill_pixels: contract.functions.fill_pixels } },
+		),
+	).toThrow(/params\.pixels\.bytes\.length.*height.*integer input/);
 });
 
 it("rejects a product length without a parameter", async () => {
@@ -79,7 +99,7 @@ it("rejects a product length without a parameter", async () => {
 				{ contract: "grid.ffi.ts" },
 				literalDefinitionHost(directory),
 			),
-		).rejects.toThrow("a product such as 'width * height * 4'");
+		).rejects.toThrow(/params\.pixels\.bytes\.length/);
 	} finally {
 		rmSync(directory, { recursive: true, force: true });
 	}

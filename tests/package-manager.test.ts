@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -343,7 +344,12 @@ test.each([
 });
 
 test("formats a pasteable command with quoted shell metacharacters and empty arguments", () => {
+	const args = ["@example/widgets@1.2.3", "a b'c$(printf changed)", ""];
+	const command = formatCommand({
+		command: process.execPath,
+		args: ["-e", "console.log(JSON.stringify(process.argv.slice(1)))", "--", ...args],
+	});
 	expect(
-		formatCommand({ command: "npm", args: ["@example/widgets@1.2.3", "a b'c$(d)", ""] }),
-	).toBe("npm @example/widgets@1.2.3 'a b'\\''c$(d)' ''");
+		JSON.parse(execFileSync("/bin/sh", ["-c", command], { cwd: root, encoding: "utf8" })),
+	).toEqual(args);
 });

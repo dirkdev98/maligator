@@ -109,9 +109,13 @@ describe("returned C function contracts", () => {
 			},
 			functions: {},
 		});
-		expect([...generateDeclarations([{ name: "callables", plan }])].join("")).toContain(
-			"export interface CallableTable extends CallableState {",
+		const declarations = [...generateDeclarations([{ name: "callables", plan }])].join(
+			"",
 		);
+		const table = declarations.match(
+			/export interface CallableTable extends CallableState \{([\s\S]*?)\n\t\}/,
+		)?.[1];
+		expect(table).toMatch(/\btransform:\s*\(\(\w+: number\) => number\) \| null/);
 	});
 	it("rejects callable facts on an input", () => {
 		expect(() =>
@@ -169,11 +173,11 @@ describe("returned C function contracts", () => {
 		]);
 	});
 	it.each([
-		{},
-		{ lifetime: "call" },
-		{ lifetime: "library", params: { value: {} } },
-		{ lifetime: "library", params: { "0": {} } },
-	])("rejects an incomplete callable contract %j", async (callable) => {
+		[{}, /callable\.lifetime.*library.*owner/],
+		[{ lifetime: "call" }, /callable\.lifetime.*library.*owner/],
+		[{ lifetime: "library", params: { value: {} } }, /callable\.params\.value.*1-based/],
+		[{ lifetime: "library", params: { "0": {} } }, /callable\.params\.0.*1-based/],
+	] as const)("rejects an incomplete callable contract %j", async (callable, reason) => {
 		const directory = mkdtempSync(path.join(tmpdir(), "mal-callable-facts-"));
 		try {
 			writeFileSync(
@@ -190,7 +194,7 @@ describe("returned C function contracts", () => {
 					{ contract: "library.ffi.ts" },
 					literalDefinitionHost(directory),
 				),
-			).rejects.toThrow("callable");
+			).rejects.toThrow(reason);
 		} finally {
 			rmSync(directory, { recursive: true, force: true });
 		}

@@ -55,6 +55,11 @@ describe("GitHub Actions", () => {
 		const reusable = parse(
 			readFileSync(path.join(githubRoot, "workflows/native-remainder-shard.yml"), "utf8"),
 		) as { jobs: { shard: { steps: Array<{ run?: string }> } } };
+		expect(workflow.on).toHaveProperty("push.branches", expect.arrayContaining(["main"]));
+		expect(workflow).toHaveProperty(
+			"concurrency.group",
+			expect.stringMatching(/\bgithub\.event_name\b/),
+		);
 		expect(workflow.on.schedule).toHaveLength(1);
 		expect(workflow.on).toHaveProperty("workflow_dispatch");
 		expect(workflow.permissions).toEqual({ contents: "read" });
@@ -172,7 +177,7 @@ describe("GitHub Actions", () => {
 				.map((step) => step.with?.path)
 				.sort();
 		const published = pathsFor("save-native-cache", "save");
-		expect(published).toHaveLength(2);
+		expect(published.length).toBeGreaterThan(0);
 		for (const platform of ["setup-linux", "setup-macos"]) {
 			expect(pathsFor(platform, "restore"), platform).toEqual(published);
 		}

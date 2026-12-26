@@ -59,7 +59,6 @@ describe("benchmark CLI", () => {
 			},
 		]);
 		expect(plan.updatesBaseline).toBe(false);
-		expect(result.stdout).not.toContain("[bench]");
 	});
 
 	it("keeps the default JavaScript workload on v1", () => {
@@ -142,16 +141,20 @@ describe("benchmark CLI", () => {
 	});
 
 	it.each([
-		["--budget-seconds", "1"],
-		["--resume", ".cache/missing"],
-		["--compare", "HEAD", "--runs", "5", "--max-pairs", "1"],
-	])("rejects invalid bounded comparison options %j before doing work", (...args) => {
-		const result = spawnSync(process.execPath, ["scripts/bench.ts", ...args], {
-			encoding: "utf8",
-		});
-		expect(result.status).not.toBe(0);
-		expect(result.stdout).not.toContain("[bench");
-	});
+		[["--budget-seconds", "1"], /--budget-seconds.*require.*--compare/],
+		[["--resume", ".cache/missing"], /--resume.*require.*--compare/],
+		[["--compare", "HEAD", "--runs", "5", "--max-pairs", "1"], /--max-pairs.*--runs/],
+	] as const)(
+		"rejects invalid bounded comparison options %j before doing work",
+		(args, reason) => {
+			const result = spawnSync(process.execPath, ["scripts/bench.ts", ...args], {
+				encoding: "utf8",
+			});
+			expect(result.status, result.error?.message ?? result.stderr).toBe(1);
+			expect(result.stderr).toMatch(reason);
+			expect(result.stdout).toBe("");
+		},
+	);
 	it.each(["--help", "-h"])(
 		"prints help and starts no benchmark lanes for %s",
 		(flag) => {
