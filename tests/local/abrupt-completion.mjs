@@ -689,7 +689,7 @@ await observe(
 		),
 );
 await observe(
-	"promise finally adopts the callback result through its species",
+	"promise finally preserves the original settlement after adopting the callback result",
 	async (note) => {
 		class Species extends Promise {
 			static get resolve() {
@@ -703,9 +703,8 @@ await observe(
 		}
 		const fulfilled = new Input((resolve) => resolve("original fulfillment"));
 		const rejected = new Input((_, reject) => reject("original rejection"));
-		const preserved = fulfilled.finally(() => note("fulfilled callback", 1));
-		const outcomes = await Promise.allSettled([
-			preserved,
+		return Promise.allSettled([
+			fulfilled.finally(() => note("fulfilled callback", 1)),
 			rejected.finally(() => note("rejected callback", 2)),
 			fulfilled.finally(() => fail("callback failure")),
 			fulfilled.finally(() => ({
@@ -713,9 +712,28 @@ await observe(
 			})),
 			fulfilled.finally({}),
 		]);
-		return [preserved instanceof Species, outcomes];
 	},
 );
+await observe("promise finally uses its species to adopt the callback value", (note) => {
+	function Species(executor) {
+		executor(
+			(value) => note(["resolve", value].join(" ")),
+			() => {},
+		);
+		return {
+			then(restore) {
+				return restore();
+			},
+		};
+	}
+	return Promise.prototype.finally.call(
+		{
+			constructor: { [Symbol.species]: Species },
+			then: (finish) => finish("original"),
+		},
+		() => "callback value",
+	);
+});
 
 /** The lines of the innermost `count` frames of `error`, counted from where `origin` was made. */
 function lines(error, origin, count = 2) {

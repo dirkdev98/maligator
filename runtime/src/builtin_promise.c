@@ -937,11 +937,12 @@ static MalValue mal_promise_resolve(MalVm *vm, MalValue constructor, MalValue x)
         return mal_value_new_undefined();
     }
 
-    mal_vm_call_value(vm, cap_resolve, mal_value_new_undefined(), &x, 1);
-    if (vm->completion.kind == MAL_COMPLETION_THROW) {
-        return mal_value_new_undefined();
-    }
-    return cap_promise;
+    // A user-provided resolve need not hold a reference to the capability result.
+    MalRootSpan span;
+    mal_gc_root(&span, &cap_promise, 1);
+    MalCompletion completion = mal_vm_call_value(vm, cap_resolve, mal_value_new_undefined(), &x, 1);
+    mal_gc_unroot(&span);
+    return completion.kind == MAL_COMPLETION_THROW ? mal_value_new_undefined() : cap_promise;
 }
 
 static MalValue mal_promise_resolve_static(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
