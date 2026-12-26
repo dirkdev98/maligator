@@ -1,10 +1,9 @@
 import { readFileSync, rmSync } from "node:fs";
 import * as path from "node:path";
 import { deserialize, serialize } from "node:v8";
-import type { TargetOptions } from "../../../src/compiler/compile.ts";
 import { analyzeModule } from "../../../src/compiler/source.ts";
 import { JobHandler } from "../../../src/driver/job.ts";
-import { readPackManifest } from "../../../src/driver/pack.ts";
+import { nativeTargetForPack, readPackManifest } from "../../../src/driver/pack.ts";
 import type { CompileRequest, JobReply } from "../../../src/driver/protocol.ts";
 import { segmentPayload, sha256, Store } from "../../../src/store/store.ts";
 import type { GeneratedGraph } from "./graph.ts";
@@ -22,13 +21,7 @@ import { median, round, scratchDirectory } from "./harness.ts";
  * projected from these numbers, not run.
  */
 export function probeTransfer(graph: GeneratedGraph, pack: string) {
-	const manifest = readPackManifest(pack);
-	const target: TargetOptions =
-		manifest.target === "aarch64-apple-darwin"
-			? { arch: "arm64", minimumOs: manifest.minimumOs, sdk: manifest.sdk.version }
-			: manifest.target === "aarch64-unknown-linux-gnu"
-				? { arch: "arm64", format: "elf" }
-				: { arch: "x86-64" };
+	const target = nativeTargetForPack(readPackManifest(pack));
 	const storeRoot = scratchDirectory("transfer");
 	try {
 		const store = new Store(storeRoot);
