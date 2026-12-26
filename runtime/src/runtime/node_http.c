@@ -5343,6 +5343,13 @@ static MalValue http_agent_publish_socket(MalVm *vm, MalValue receiver, const Ma
     if (state != nullptr && state->cancelled) {
         http_client_close_unassigned(vm, state);
     } else if (state != nullptr && state->assigned != nullptr) {
+        MalValue join;
+        if (!mal_vm_get_static(vm, request, (const byte *) "joinDuplicateHeaders", &join)) {
+            http_client_cancel(vm, state, vm->completion.value);
+            return mal_value_new_undefined();
+        }
+        if (state->cancelled) return mal_value_new_undefined();
+        state->join_duplicate_headers = mal_value_is_truthy(join);
         state->socket_published = true;
         if (state->has_timeout) http_client_listen_timeout(state);
         http_define(vm, request, "socket", state->assigned->socket);
@@ -11284,14 +11291,11 @@ static MalValue http_request_common(
         if (!mal_value_is_undefined(roots[6])) http_define_own(vm, state->request, given[index], roots[6]);
     }
     if (!http_client_option(vm, roots[0], "joinDuplicateHeaders", &roots[6])) goto fail_state;
-    if (!mal_value_is_undefined(roots[6])) {
-        if (!mal_value_is_boolean(roots[6])) {
-            mal_node_throw_invalid_arg_type(vm, "options.joinDuplicateHeaders", "of type boolean", roots[6]);
-            goto fail_state;
-        }
-        state->join_duplicate_headers = mal_value_is_truthy(roots[6]);
-        http_define_own(vm, state->request, "joinDuplicateHeaders", roots[6]);
+    if (!mal_value_is_undefined(roots[6]) && !mal_value_is_boolean(roots[6])) {
+        mal_node_throw_invalid_arg_type(vm, "options.joinDuplicateHeaders", "of type boolean", roots[6]);
+        goto fail_state;
     }
+    http_define_own(vm, state->request, "joinDuplicateHeaders", roots[6]);
     if (state->has_timeout && !state->agent_timeout)
         http_define_own(vm, state->request, "timeout", mal_value_from_f64(state->timeout_ms));
     // Node renders a head given as a raw list in the constructor, exactly as listed: no

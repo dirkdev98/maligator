@@ -154,36 +154,50 @@ const cases = {
 			});
 		});
 		await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+		const agent = new Agent({ maxSockets: 1 });
 		try {
-			for (const [options, expected] of [
-				[{}, "12"],
-				[{ joinDuplicateHeaders: true }, "12, 18"],
-			]) {
-				const headers = await new Promise((resolve, reject) => {
-					const outgoing = request(
-						{
-							host: "127.0.0.1",
-							port: server.address().port,
-							agent: false,
-							...options,
-						},
-						(response) => {
-							response.on("error", reject);
-							response.on("end", () =>
-								resolve([response.headers.age, response.rawHeaders]),
-							);
-							response.resume();
-						},
-					);
-					outgoing.on("error", reject);
-					outgoing.end();
-				});
-				assert.deepEqual(headers, [
-					expected,
-					["Age", "12", "aGe", "18", "Content-Length", "0", "Connection", "close"],
-				]);
-			}
+			const requests = [
+				[{ joinDuplicateHeaders: false }, true, "12, 18"],
+				[{}, undefined, "12"],
+				[{ joinDuplicateHeaders: true }, undefined, "12, 18"],
+				[{ joinDuplicateHeaders: true }, false, "12"],
+			];
+			await Promise.all(
+				requests.map(async ([options, override, expected]) => {
+					const headers = await new Promise((resolve, reject) => {
+						const outgoing = request(
+							{
+								host: "127.0.0.1",
+								port: server.address().port,
+								agent,
+								...options,
+							},
+							(response) => {
+								response.on("error", reject);
+								response.on("end", () =>
+									resolve([response.headers.age, response.rawHeaders]),
+								);
+								response.resume();
+							},
+						);
+						assert.ok(Object.hasOwn(outgoing, "joinDuplicateHeaders"));
+						if (override !== undefined) {
+							outgoing.joinDuplicateHeaders = override;
+							outgoing.once("socket", () => {
+								outgoing.joinDuplicateHeaders = !override;
+							});
+						}
+						outgoing.on("error", reject);
+						outgoing.end();
+					});
+					assert.deepEqual(headers, [
+						expected,
+						["Age", "12", "aGe", "18", "Content-Length", "0", "Connection", "close"],
+					]);
+				}),
+			);
 		} finally {
+			agent.destroy();
 			await new Promise((resolve) => server.close(resolve));
 		}
 		assert.throws(() => request({ joinDuplicateHeaders: "yes" }), {
