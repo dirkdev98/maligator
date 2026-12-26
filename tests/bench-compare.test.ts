@@ -11,6 +11,21 @@ test("changed source files select transparent benchmark lanes", () => {
 	expect(lanesForChangedFiles(["README.md"], lanes)).toEqual([]);
 });
 
+test("changing the Express benchmark fixture selects HTTP measurements", () => {
+	const lanes = ["javascript", "javascript-v2", "http", "self-compile"];
+	expect(lanesForChangedFiles(["tests/fixtures/express-5/app.js"], lanes)).toEqual([
+		"http",
+	]);
+});
+
+test.each(["package.json", "package-lock.json"])(
+	"changing the root %s selects every benchmark lane",
+	(file) => {
+		const lanes = ["javascript", "javascript-v2", "http", "self-compile"];
+		expect(lanesForChangedFiles([file], lanes)).toEqual(lanes);
+	},
+);
+
 test("raw JavaScript samples do not become separate classified metrics", () => {
 	expect(
 		classifyMetricSamples("javascriptV2.samples.closed-compiled.0.wallMs", [

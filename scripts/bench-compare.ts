@@ -38,7 +38,8 @@ export const BENCHMARK_LANE_RULES: ReadonlyArray<{
 	pattern: RegExp;
 	lanes: ReadonlyArray<string>;
 }> = [
-	{ pattern: /^(scripts\/bench|bench\/)/, lanes: ["*"] },
+	{ pattern: /^(scripts\/bench|bench\/|package(?:-lock)?\.json$)/, lanes: ["*"] },
+	{ pattern: /^tests\/fixtures\/express-5\//, lanes: ["http"] },
 	{
 		pattern: /^runtime\/src\/runtime\/(node_http|web_)|^runtime\/src\/host\//,
 		lanes: ["http"],
