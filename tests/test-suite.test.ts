@@ -283,15 +283,14 @@ describe("test suite planner", () => {
 		const workflow = parse(
 			readFileSync(path.join(root, ".github/workflows/ci.yml"), "utf8"),
 		) as {
-			jobs: {
-				"linux-quality": { steps: Array<{ run?: string }> };
-				"linux-standards": { strategy: { matrix: { part: Array<LaneSelection> } } };
-				"linux-lanes": {
-					strategy: {
-						matrix: { part: Array<LaneSelection> };
-					};
-				};
-			};
+			jobs: Record<
+				string,
+				{
+					steps?: Array<{ run?: string }>;
+					needs?: Array<string>;
+					strategy?: { matrix: { arch?: Array<string>; part?: Array<LaneSelection> } };
+				}
+			>;
 		};
 		type PlannedStage = {
 			name: string;
@@ -302,24 +301,29 @@ describe("test suite planner", () => {
 		const complete = JSON.parse(runSuite("check", "--plan=json")) as {
 			stages: Array<PlannedStage>;
 		};
-		const qualityLanes = workflow.jobs["linux-quality"].steps.flatMap(({ run }) =>
-			Array.from(
-				(run ?? "")
-					.replace(/\\\r?\n/g, " ")
-					.matchAll(
-						/\bnpm\s+run\s+test:check\s+--\s+[^\r\n;]*?--lane(?:=|\s+)([\w-]+)(?=\s|$)/g,
-					),
-				([, lane]) => lane!,
-			),
-		);
+		const qualityLanes =
+			workflow.jobs["linux-quality"]?.steps?.flatMap(({ run }) =>
+				Array.from(
+					(run ?? "")
+						.replace(/\\\r?\n/g, " ")
+						.matchAll(
+							/\bnpm\s+run\s+test:check\s+--\s+[^\r\n;]*?--lane(?:=|\s+)([\w-]+)(?=\s|$)/g,
+						),
+					([, lane]) => lane!,
+				),
+			) ?? [];
 		expect(
 			qualityLanes,
 			"expected exactly one test:check --lane invocation in linux-quality",
 		).toHaveLength(1);
+		const arch = process.arch === "arm64" ? "arm64" : "x64";
+		const checkJobs = workflow.jobs["linux-check"]?.needs ?? [];
 		const lanes: Array<LaneSelection> = [
 			{ lane: qualityLanes[0]! },
-			...workflow.jobs["linux-lanes"].strategy.matrix.part,
-			...workflow.jobs["linux-standards"].strategy.matrix.part,
+			...checkJobs.flatMap((job) => {
+				const matrix = workflow.jobs[job]?.strategy?.matrix;
+				return matrix?.arch?.includes(arch) ? (matrix.part ?? []) : [];
+			}),
 		];
 		const selected = lanes.flatMap(({ lane, shard, shards }) => {
 			const plan = JSON.parse(
