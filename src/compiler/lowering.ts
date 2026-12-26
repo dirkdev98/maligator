@@ -4355,18 +4355,20 @@ function encode<Relocation>(
 	};
 	/**
 	 * Whether a test that is fused with a branch leaves T0 to the shape that is open: it does
-	 * for operands in registers. Without targets of its own, code that calls loses the rest.
+	 * for operands in registers, unless it has to box one. The bits of a double can be those
+	 * of any shape. Without targets of its own, code that calls loses the rest.
 	 */
 	const keepsOpened = (test: number): boolean => {
 		const op = ir.op[test]!;
+		const [a, b] = [ir.a[test]!, ir.b[test]!];
 		if (op !== Op.IsNullish && op !== Op.TypeofIs && !isBinary(op)) return false;
-		if (locationOf(ir.a[test]!) < 0) return false;
-		const other = ir.b[test]!;
+		if (locationOf(a) < 0) return false;
+		if (!isBinary(op)) return current.rep[a] === BOXED;
+		const immediate = isConstant(ir.op[b]!) || ir.op[b] === Op.String;
+		if (!immediate && locationOf(b) < 0) return false;
 		return (
-			!isBinary(op) ||
-			locationOf(other) >= 0 ||
-			isConstant(ir.op[other]!) ||
-			ir.op[other] === Op.String
+			(isNumber(a) && isNumber(b)) ||
+			(current.rep[a] === BOXED && (immediate || current.rep[b] === BOXED))
 		);
 	};
 	/** Bits of `MalObject`'s flag halfword where `openObject` leaves them. */

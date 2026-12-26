@@ -304,6 +304,27 @@ const math = [...mathNames, "sign", "imul"].map((name) =>
 
 const caches: ReadonlyArray<PathRow> = [
 	{
+		name: "fields read before and after a test of an unboxed Number",
+		source: `
+function probe(n, first, second, buffer) {
+  const numbers = new Float64Array(buffer);
+  let changed = 0;
+  for (let i = 0; i < n; i++) {
+    const item = (i & 1) === 0 ? first : second;
+    const number = numbers[i & 7];
+    const left = item.left;
+    if (number === undefined) return changed;
+    if (item.right !== left) changed++;
+  }
+  return changed;
+}
+export function run(mode, n) {
+  const make = (value) => ({ left: value, middle: 1, right: value });
+  return probe(n, make(3), make(4), new Float64Array(8).fill(0.5).buffer);
+}`,
+		runs: [{ mode: "hit", calls: { getNamed: noSlowPath } }],
+	},
+	{
 		name: "cached immutable global and accessor fallback",
 		source: `
 // Reads it once in every round, but is too large to be copied into its caller.
