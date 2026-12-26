@@ -229,7 +229,7 @@ export async function runWptSelection(
 	const { testWorkers, childBuildJobs } = nestedTestWorkerAllocation(
 		options.workers,
 		programs.length,
-		false,
+		"prepared-native",
 	);
 	const buildEnvironment: NodeJS.ProcessEnv = {
 		...environment,
