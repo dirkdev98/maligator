@@ -34,6 +34,7 @@ import {
 	type CommandRecord,
 } from "../controls/command.ts";
 import { legacyRevision, legacyTreeFlag } from "../controls/legacy-tree.ts";
+import { textSection } from "../controls/native-inspection.ts";
 import {
 	captureRunManifest,
 	pairedSummary,
@@ -84,19 +85,6 @@ function sourceDigest(program: Program): string {
 			.update(readFileSync(path.join(directory, name)));
 	}
 	return hash.digest("hex");
-}
-
-/** The bytes of one `__TEXT` section, summed over an archive's members. */
-function textSection(file: string, section: string): number {
-	const output = runCommand("size", ["/usr/bin/size", "-m", file]).stdout;
-	// Executables print `Section __text`, archive members `Section (__TEXT, __text)`.
-	const pattern = new RegExp(
-		`Section (?:${section}|\\(__TEXT, ${section}\\)): (\\d+)`,
-		"g",
-	);
-	let bytes = 0;
-	for (const match of output.matchAll(pattern)) bytes += Number(match[1]);
-	return bytes;
 }
 
 function preparePack(): string {

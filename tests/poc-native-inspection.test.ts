@@ -1,0 +1,89 @@
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import * as path from "node:path";
+import { expect, test } from "vitest";
+import {
+	inspectCompiledUnits,
+	sizeTextSymbols,
+	textSection,
+} from "../bench/poc/controls/native-inspection.ts";
+
+function tools(directory: string, listing: string, sections: string) {
+	const command = (name: string, body: string) => {
+		const file = path.join(directory, name);
+		writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+		return file;
+	};
+	return { nm: command("nm", listing), size: command("size", sections) };
+}
+
+test("native fixture sizing rejects a failed compile and removes its intermediates", async () => {
+	const directory = mkdtempSync(path.join(tmpdir(), "mal-native-inspect-"));
+	try {
+		const compiler = path.join(directory, "compiler");
+		writeFileSync(
+			compiler,
+			"#!/bin/sh\necho 'controlled compile failure' >&2\nexit 7\n",
+			{ mode: 0o755 },
+		);
+		await expect(
+			inspectCompiledUnits(
+				[{ id: "fixture-unit", sourceChunks: ["int main(void) { return 0; }"] }],
+				{ directory, jobs: 1, compiler, flags: [] },
+				() => {
+					throw new Error("failed object was inspected");
+				},
+			),
+		).rejects.toMatchObject({
+			name: "AggregateError",
+			message: "native compilation or inspection failed for 1 of 1 units",
+			errors: [
+				expect.objectContaining({
+					message: expect.stringContaining("controlled compile failure"),
+				}),
+			],
+		});
+		expect(readdirSync(directory)).toEqual(["compiler"]);
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+});
+
+test("native inspection distinguishes a missing section from a failed size command", () => {
+	const directory = mkdtempSync(path.join(tmpdir(), "mal-native-inspect-"));
+	try {
+		const object = "sample.o";
+		const valid = tools(directory, "", "echo 'Section (__TEXT, __const): 12'");
+		expect(textSection(object, "__text", valid.size)).toBe(0);
+		expect(() => sizeTextSymbols(object, valid)).toThrow(
+			/no readable __TEXT,__text section/,
+		);
+		const failed = tools(directory, "", "echo 'cannot read object' >&2; exit 1");
+		expect(() => textSection(object, "__text", failed.size)).toThrow(
+			/sample\.o.*cannot read object/s,
+		);
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+});
+
+test("native attribution rejects an incomplete object listing even when it printed symbol rows", () => {
+	const directory = mkdtempSync(path.join(tmpdir(), "mal-native-inspect-"));
+	try {
+		const listing = "echo '00000000 (__TEXT,__text) external _example'";
+		const sections = "echo 'Section (__TEXT, __text): 16 (addr 0x0, offset 32)'";
+		const valid = tools(directory, listing, sections);
+		expect(sizeTextSymbols("sample.o", valid)).toEqual({
+			text: 16,
+			symbols: new Map([["_example", 16]]),
+		});
+		const failed = tools(
+			directory,
+			`${listing}; echo 'listing failed' >&2; exit 1`,
+			sections,
+		);
+		expect(() => sizeTextSymbols("sample.o", failed)).toThrow(/listing failed/);
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+});
