@@ -301,7 +301,11 @@ function defines(
 export interface RecordUse {
 	/** Per parameter: the fields that are all it uses, or null when it needs the object. */
 	readonly parameters: ReadonlyArray<FieldUse | null>;
-	/** The fields that every literal it returns defines, when it returns nothing else. */
+	/**
+	 * The fields that every literal it returns defines, when it returns nothing else. An array
+	 * and an object that it may return don't share a `length`, since a write to it can change
+	 * other fields of the array.
+	 */
 	readonly returns: ReadonlyArray<string> | undefined;
 	/** Those are all the fields that each of them has, in this order. */
 	readonly alike?: true;
@@ -350,6 +354,10 @@ export function recordUse(ir: FamilyIr): RecordUse {
 	const [first, ...others] = made;
 	const isAlike = (other: ReadonlySet<string> | undefined) =>
 		JSON.stringify([...(other ?? [])]) === JSON.stringify([...first!]);
+	const isShared = (name: string) =>
+		others.every((other) => other!.has(name)) &&
+		(name !== "length" ||
+			others.every((other) => other!.has(ITERATED) === first!.has(ITERATED)));
 	return {
 		...(first !== undefined && others.every(isAlike) ? { alike: true } : {}),
 		parameters: parameters.map(
@@ -362,7 +370,7 @@ export function recordUse(ir: FamilyIr): RecordUse {
 		returns:
 			first === undefined || others.includes(undefined)
 				? undefined
-				: [...first].filter((name) => others.every((other) => other!.has(name))),
+				: [...first].filter(isShared),
 	};
 }
 

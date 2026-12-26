@@ -104,6 +104,7 @@ describe("objects and arrays a paused helper traces", () => {
 					);
 				} else {
 					expect(stats("concurrent_handbacks")).toBeGreaterThan(0);
+					expect(stats("retired_raw_frees")).toBeGreaterThan(0);
 				}
 			});
 		});

@@ -683,7 +683,6 @@
 				"tests/poc/self-build.test.ts": [33.2, 39.4],
 				"tests/poc/semantic.test.ts": [13.6, 13.6],
 				"tests/poc/site-build.test.ts": [15.1, 15.1],
-				"tests/poc/standalone-macho.test.ts": [7.2, 7.2],
 				"tests/poc/store-eviction.test.ts": [22, 35.1],
 				"tests/poc/temporaries.test.ts": [2.8, 2.8],
 				"tests/poc/two-function.test.ts": [6.4, 7.5],

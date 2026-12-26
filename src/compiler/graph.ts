@@ -139,9 +139,12 @@ export function importFailures(
  * interface carries a digest of every constant definition in the module, since a
  * private constant can feed an exported one, so an edit that may change any
  * exported value also changes the interface.
+ *
+ * A `binding` is the name the module exports when that only gives a second name to a
+ * function or cell. Whoever reads it can't tell, but star exports of the two conflict.
  */
 export type ExportInterface =
-	| { readonly kind: "function"; readonly symbol: string }
+	| { readonly kind: "function"; readonly symbol: string; readonly binding?: string }
 	| { readonly kind: "host"; readonly slot: number }
 	| { readonly kind: "constant"; readonly definitions: string; readonly local?: string }
 	| {
@@ -149,6 +152,7 @@ export type ExportInterface =
 			readonly symbol: string;
 			readonly slot: number;
 			readonly local: string;
+			readonly binding?: string;
 			readonly definitions?: string;
 			/** It holds an object whose properties `ModuleOutline.objects` describes. */
 			readonly object?: true;

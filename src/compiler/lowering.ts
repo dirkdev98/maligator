@@ -789,12 +789,12 @@ function usesVector({ parameters }: Signature): boolean {
 	return parameters.length > SIGNATURE_REGISTERS;
 }
 
-/** `DOUBLE` for a Number worth keeping unboxed, else `BOXED`. */
 /** Where and how a body resumes: always a boxed int32, which only comparisons read. */
 function isResumeCode(ir: FamilyIr, value: number): boolean {
 	return ir.op[value] === Op.Resume || ir.op[value] === Op.ResumeMode;
 }
 
+/** `DOUBLE` for a Number worth keeping unboxed, else `BOXED`. */
 function unboxedRep(ir: FamilyIr, body: Body, types: Uint8Array, value: number): number {
 	return types[value] === Type.number &&
 		!isResumeCode(ir, value) &&

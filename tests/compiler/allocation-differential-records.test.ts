@@ -330,6 +330,16 @@ for (const put of [plain, nested, written, later, (out, x) => computed(out, "x",
 show(own(n), thrown(n))`,
 		],
 		[
+			"a write to a record shows under the name that a dropped branch left it",
+			`
+const DEBUG = false
+const returned = (x) => { const inner = { v: x }, o = { inner, k: x }; if (DEBUG) show(o); o.k++; const p = o.inner; inner.v = o.k; return p }
+const joined = (x, y) => { const inner = { v: x }, o = { inner, k: x }; if (DEBUG) show(o); o.k++; const p = y ? o.inner : null; inner.v = o.k; return p }
+const captured = (x) => { const inner = { v: x }, o = { inner, k: x }; if (DEBUG) show(o); o.k++; const p = o.inner; inner.v = o.k; return () => p }
+const stored = (x) => { const inner = { v: x }, o = { inner, k: x }; if (DEBUG) show(o); o.k++; const { inner: p } = o; inner.v = o.k; return [p] }
+show(...[returned(n), joined(n, true), joined(n, false), captured(n)(), stored(n)].map((value) => JSON.stringify(value)))`,
+		],
+		[
 			"a missing field asks the prototype",
 			`
 function missing(flag, base) { const p = flag ? { end: 1 } : { __proto__: base, size: 2 }; return p.end }
@@ -388,6 +398,20 @@ function* turns(limit) { let p = [0, ""]; while (p[0] < limit && p[0] < 3) { con
 const it = turns(n); show(it.next().value, it.next("a").value, it.next("b").value, it.next("c").value)
 async function slow() { let p = [1, 2], q = 0; for (let i = 0; i < 3; i++) { [p[0], q] = [await q, p[0]]; p = [p[1], p[0]] } return [p, q] }
 slow().then((value) => show(JSON.stringify(value)))`,
+		],
+		[
+			"an array that a function returns is cut like any other",
+			`
+const pair = () => [1, 2], either = (flag) => flag ? [1, 2] : { 0: 3, 1: 4, length: 9 };
+const cut = (p, length) => { p.length = length; return p[1] };
+const own = (length) => { const p = pair(); p.length = length; const [x, y = "gone"] = p; return x + ":" + y };
+const held = (length) => { const o = { p: pair() }; o.p.length = length; return o.p[1] };
+const joined = (flag, length) => { let p = pair(); if (flag) p = [3, 4]; p.length = length; return p[1] };
+const mixed = (flag, length) => { const p = either(flag); p.length = length; return p[1] + ":" + p.length };
+const grown = () => { const p = pair(); p[1] = 5; p[4] = 6; return p[1] + ":" + p.length };
+for (const length of [0, 1, 2, 3, -1, 1.5]) for (const run of [() => cut(pair(), length), () => own(length), () => held(length), () => joined(true, length), () => joined(false, length), () => mixed(true, length), () => mixed(false, length)])
+	try { show(run()) } catch (error) { show(error.name) }
+show(grown())`,
 		],
 		[
 			"an assignment pattern leaves what the iterator and its handler can see",

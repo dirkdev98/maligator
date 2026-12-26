@@ -125,6 +125,39 @@ function predecessorLoop(left, right, count) {
 	return left;
 }
 
+function deadWriteAfterThrow(value) {
+	let kept = value;
+	try {
+		for (let index = 0; index < 3; index++) {
+			throw value;
+			kept = index;
+		}
+	} catch {
+		return kept;
+	}
+}
+
+function deadWriteAfterBreak(value) {
+	let kept = value;
+	for (const item of [1, 2]) {
+		break;
+		kept = item;
+	}
+	return kept;
+}
+
+function deadWriteAfterContinue(value) {
+	let kept = value;
+	outer: for (const item of [1, 2]) {
+		for (const inner of [3, 4]) {
+			continue outer;
+			kept = inner;
+		}
+		kept = item;
+	}
+	return kept;
+}
+
 assert(numericLoop(1000) === 499500, "numeric induction variable");
 assert(denseFill(100) === 9900, "dense indexed fill");
 assert(exceptionLocal(null) === 2, "exception-edge local");
@@ -149,6 +182,9 @@ assert(
 assert(exceptionalSnapshot(1) === 2, "first exceptional edge keeps its earlier write");
 assert(exceptionalSnapshot(2) === 3, "second exceptional edge keeps its earlier write");
 assert(exceptionalSnapshot(0) === 4, "normal edge reaches the final write");
+assert(deadWriteAfterThrow(5) === 5, "write after a throw doesn't reach the handler");
+assert(deadWriteAfterBreak(5) === 5, "write after a break doesn't leave the loop");
+assert(deadWriteAfterContinue(5) === 5, "write after a continue doesn't reach the loop");
 const left = {};
 const right = {};
 assert(

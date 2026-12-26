@@ -312,7 +312,13 @@ async function echo(label, serverOptions, clientOptions) {
 }
 
 {
-	const server = tls.createServer({ cert: CERT, key: KEY }, (socket) => socket.resume());
+	const clientClosed = Promise.withResolvers();
+	const server = tls.createServer({ cert: CERT, key: KEY }, (socket) => {
+		socket.resume();
+		// macOS can drop the reset of a destroyed loopback client under load, and the server's
+		// side of the connection then stays open.
+		clientClosed.promise.then(() => socket.destroy());
+	});
 	await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 	const client = await connectClient(server.address().port, { ca: CA });
 	await new Promise((resolve) => client.once("secureConnect", resolve));
@@ -358,7 +364,7 @@ async function echo(label, serverOptions, clientOptions) {
 
 	const reason = new Error("cancel pending writes");
 	const cancelled = [];
-	const closed = new Promise((resolve) => client.on("close", resolve));
+	client.on("close", clientClosed.resolve);
 	client.on("error", (error) => cancelled.push(["socket", error === reason]));
 	for (const part of ["a", "b"]) {
 		client.write(part, (error) => {
@@ -371,7 +377,7 @@ async function echo(label, serverOptions, clientOptions) {
 		});
 	}
 	client.destroy(reason);
-	await closed;
+	await clientClosed.promise;
 	console.log("TLS cancelled writes", JSON.stringify(cancelled));
 	await new Promise((resolve) => server.close(resolve));
 }

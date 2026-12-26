@@ -1,4 +1,5 @@
 import { afterAll, describe, test } from "vitest";
+import { LIMITS } from "../../src/compiler/limits.ts";
 import {
 	expectConsumedFamilies,
 	kept,
@@ -62,7 +63,9 @@ export function use(i) { return [scale(i, 2)] }
 export function noise() { return ${noise} }
 export class Box { constructor(of) { this.of = of } get(key) { return this.of[key] } }
 `;
+	/** Too long for a copy unless a constant picks the field. */
 	const picking = (last: string, noise = 1) => `export function pick(record, name) {
+	${Array.from({ length: LIMITS.standard.copy / 4 }, (_, at) => `if (name === "f${at}") return record.f${at}`).join("\n\t")}
 	if (name === "from") return record.from
 	if (name === "to") return record.to
 	if (name === "by") return record.by

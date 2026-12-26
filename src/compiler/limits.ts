@@ -8,6 +8,13 @@ export interface LimitsProfile {
 	readonly revisits: Share;
 	/** What copies of other functions and guards may add to a function together. */
 	readonly growth: Share;
+	/**
+	 * The largest body that a call gets a copy of, in operations that leave code. A direct
+	 * call costs as much as ten: moving the arguments, both frame records, the entry check
+	 * and unwinding. A copy saves that whatever its size, so a longer one gains less for the
+	 * code it takes, and keeps a call from an entry that would do without its records.
+	 */
+	readonly copy: number;
 	/** The size of an entry for Numbers, in operations of the usual size, per call that asks for it. */
 	readonly entry: number;
 	/** The same for an entry that returns fields, each call of which makes one small object less. */
@@ -27,18 +34,20 @@ interface Share {
 export const LIMITS = {
 	standard: {
 		revisits: { percent: 25, least: 8, looping: 48 },
-		growth: { percent: 10, least: 24, looping: 56 },
+		growth: { percent: 10, least: 48, looping: 224 },
+		copy: 20,
 		entry: 8,
 		record: 64,
-		callback: 12,
+		callback: 24,
 	},
 	/** Twice as much of everything, to see what a program would gain before `standard` changes. */
 	wide: {
 		revisits: { percent: 50, least: 16, looping: 96 },
-		growth: { percent: 20, least: 48, looping: 112 },
+		growth: { percent: 20, least: 96, looping: 448 },
+		copy: 40,
 		entry: 16,
 		record: 128,
-		callback: 24,
+		callback: 48,
 	},
 } as const satisfies Record<string, LimitsProfile>;
 
