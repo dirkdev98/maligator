@@ -615,6 +615,12 @@ function checkExpress(): void {
 		timeout: 30_000,
 		killSignal: "SIGKILL",
 	});
+	if (ran.error !== undefined) throw ran.error;
+	assert.equal(
+		ran.status,
+		0,
+		`Express smoke failed (${ran.signal ?? ran.status}): ${ran.stderr}`,
+	);
 	assert.equal(ran.stdout, "EXPRESS_ASSETS_SMOKE static payload\n", ran.stderr);
 }
 
