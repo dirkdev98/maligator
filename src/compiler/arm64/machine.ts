@@ -1079,6 +1079,7 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.emit(fmul(D1, D1, D0));
 		this.emit(fsub(D1, from, D1));
 		this.emit(fcvtzsX(to, D1));
+		this.emit(movW(to, to));
 	}
 
 	toInt64Exact(to: General, from: Double, fail: Label): void {

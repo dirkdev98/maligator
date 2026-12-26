@@ -91,6 +91,12 @@ const ARM64: Target = {
 	doubleOperand: (name) => name,
 };
 
+/** Without the instruction for ToInt32, which the first ARMv8 processors don't have. */
+const ARM64_BASELINE: Target = {
+	...ARM64,
+	machine: () => new Arm64Machine(false, false),
+};
+
 function contract(target: Target) {
 	const { gp, fp } = registers(target.arch);
 	const { left, right, dest, marker, roles, doubleOperand: operand } = target;
@@ -518,6 +524,9 @@ function contract(target: Target) {
 				min ? [to] : [],
 				(m, exit) => m.negate32(to, from, exit),
 				min ? [] : [[to, u32(-x)]],
+			);
+			add(`tagInt32 ${cx}`, [[to, u32(x)]], [[to, Value.int32Tag | u32(x)]], [tag], (m) =>
+				m.tagInt32(to),
 			);
 			unary("boxInt32", Value.int32Tag | u32(x), (m) => m.boxInt32(to, from), [tag]);
 			unary("payload", x & Value.payload, (m) => m.payload(to, from));
@@ -1566,7 +1575,10 @@ const runsArm64 = process.arch === "arm64" && process.env.MAL_MACHINE_ZIG === un
 
 test.each(
 	runsArm64
-		? [{ operands: "scratch", target: ARM64 }]
+		? [
+				{ operands: "scratch", target: ARM64 },
+				{ operands: "baseline", target: ARM64_BASELINE },
+			]
 		: [
 				{ operands: "scratch", target: X64 },
 				{ operands: "allocated", target: X64_ALLOCATED },
