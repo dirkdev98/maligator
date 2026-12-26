@@ -51,7 +51,8 @@ type Lane =
 	| "compiler"
 	| "rust"
 	| "driver"
-	| "slow-units";
+	| "slow-units"
+	| "remainder";
 const lanes: ReadonlyArray<Lane> = [
 	"quality",
 	"native",
@@ -61,6 +62,7 @@ const lanes: ReadonlyArray<Lane> = [
 	"rust",
 	"driver",
 	"slow-units",
+	"remainder",
 ];
 
 interface Command {
@@ -135,6 +137,7 @@ Options:
   --exclude-quality       omit type-check/lint and report the excluded coverage
   --lane NAME             run one disjoint lane: quality, native, sanitizer, standards, compiler, rust, driver, slow-units
   --native-remainder      full tier's native complement only, including macOS leak checks
+                         use --lane remainder to shard normal and sanitizer stages together
   --shard INDEX/COUNT     run one duration-balanced part of the selected --lane
   --shard-weights N,...  give each shard a relative share of the lane (default: equal)
   --test262-baseline PATH  explicit Test262 comparison input for every standards stage
@@ -283,6 +286,8 @@ function parseArguments(): {
 	if (nativeRemainder && tier !== "full") {
 		exitWithUsage("--native-remainder requires the full tier");
 	}
+	if (lane === "remainder" && !nativeRemainder)
+		exitWithUsage("--lane remainder requires --native-remainder");
 	if (shard !== undefined && lane === undefined) exitWithUsage("--shard requires --lane");
 	if (shardWeights !== undefined) {
 		if (
@@ -472,6 +477,10 @@ function stageEnvironment(command: Command): NodeJS.ProcessEnv {
 		MAL_SANITIZER_WORKERS: String(allocation.testWorkers),
 		MAL_PREPARATION_BUILD_JOBS: String(allocation.preparationBuildJobs),
 		...command.env,
+		...(commandLane(command) === "sanitizer" &&
+		process.env.MALIGATOR_SANITIZER_RUNTIME_PACK !== undefined
+			? { MALIGATOR_RUNTIME_PACK: process.env.MALIGATOR_SANITIZER_RUNTIME_PACK }
+			: {}),
 	};
 }
 
@@ -836,7 +845,7 @@ const included = (command: Command) =>
 	(!nativeRemainder ||
 		remainingNativeCommands.includes(command) ||
 		leakCommands.includes(command)) &&
-	(lane === undefined || commandLane(command) === lane);
+	(lane === undefined || lane === "remainder" || commandLane(command) === lane);
 function testFiles(command: Command): Array<string> {
 	return command.args.filter((argument) => argument.endsWith(".test.ts"));
 }
@@ -852,16 +861,21 @@ function median(values: Iterable<ShardSeconds>): ShardSeconds {
 
 /** Split the selected stages' test files, keeping each file-less stage whole. */
 function shardCommands(commands: Array<Command>, request: ShardRequest): Array<Command> {
-	const durations = readShardDurations(root, process.platform, lane);
-	const observedFiles = commands.flatMap(testFiles).flatMap((file) => {
-		const seconds = durations.files.get(file);
-		return seconds === undefined ? [] : [seconds];
-	});
-	const fallbackSeconds = median(
-		observedFiles.length > 0 ? observedFiles : durations.files.values(),
-	);
+	const normal = readShardDurations(root, process.platform, lane);
+	const sanitized =
+		lane === "remainder"
+			? readShardDurations(root, process.platform, "sanitizer")
+			: normal;
 	const items: Array<ShardItem> = commands.flatMap((command, stage) => {
+		const durations = commandLane(command) === "sanitizer" ? sanitized : normal;
 		const files = testFiles(command);
+		const observed = files.flatMap((file) => {
+			const duration = durations.files.get(file);
+			return duration === undefined ? [] : [duration];
+		});
+		const fallbackSeconds = median(
+			observed.length > 0 ? observed : durations.files.values(),
+		);
 		if (files.length === 0) {
 			return [
 				{
