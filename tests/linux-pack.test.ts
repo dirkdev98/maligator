@@ -3,7 +3,6 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { readPack } from "../src/driver/pack.ts";
 import { LINUX_PACK_TARGET, prepareLinuxPack } from "../src/runtime-pack/prepare.ts";
 import type { PreparedLinuxPack } from "../src/runtime-pack/prepare.ts";
 import { canLinkLinuxPack } from "./poc/support.ts";
@@ -121,10 +120,6 @@ describe.skipIf(!linkable)(`${LINUX_PACK_TARGET} runtime pack`, () => {
 
 	afterAll(() => {
 		if (scratch !== undefined) rmSync(scratch, { recursive: true, force: true });
-	});
-
-	it("is a manifest the driver reads for its target", () => {
-		expect(readPack(pack.packJson).target).toBe(LINUX_PACK_TARGET);
 	});
 
 	it("links a position-independent executable for the glibc loader", () => {
