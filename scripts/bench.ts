@@ -430,6 +430,7 @@ function benchmarkBuildEnvironment(
 }
 
 function benchJavascript(
+	progress: CommandProgress,
 	lane: JavascriptLane,
 	runs: number,
 	selectedModes: ReadonlyArray<JavascriptMode>,
@@ -559,6 +560,7 @@ function waitReachable(url: string): void {
 }
 
 function compareHttpSamples(
+	progress: CommandProgress,
 	workload: SnapshotHttpWorkload,
 	malTarget: string,
 	nodeTarget: string,
@@ -663,6 +665,7 @@ async function stopMeasuredRuntimeProcess(
 }
 
 async function benchHttp(
+	progress: CommandProgress,
 	runs: number,
 	durationSeconds: number,
 	concurrency: number,
@@ -707,6 +710,7 @@ async function benchHttp(
 		sampleSnapshotHttp("bare", malUrl, "2s", concurrency);
 		sampleSnapshotHttp("bare", nodeUrl, "2s", concurrency);
 		bare = compareHttpSamples(
+			progress,
 			"bare",
 			malUrl,
 			nodeUrl,
@@ -759,6 +763,7 @@ async function benchHttp(
 				`${workload.paths.map((value) => `${nodeOrigin}${value}`).join("\n")}\n`,
 			);
 			workloads[workload.name] = compareHttpSamples(
+				progress,
 				workload.name,
 				malUrls,
 				nodeUrls,
@@ -1027,188 +1032,207 @@ function parseOptions(args: Array<string>): Options | undefined {
 	return options;
 }
 
-const options = parseOptions(process.argv.slice(2));
-if (options === undefined) process.exit(0);
+function selectBenchmark(args: Array<string>) {
+	const options = parseOptions(args);
+	if (options === undefined) return;
 
-const allLanes = ["javascript", "javascript-v2", "http", "self-compile"];
-const changedSelection = options.changed
-	? selectChangedBenchmarkLanes(options.compareRef ?? "HEAD", allLanes)
-	: undefined;
-const requestedLanes =
-	options.lanes.length > 0
-		? options.lanes
-		: changedSelection !== undefined
-			? changedSelection.lanes
-			: options.full
-				? allLanes
-				: ["javascript", "http"];
-const unknown = requestedLanes.filter((lane) => !allLanes.includes(lane));
-if (unknown.length > 0)
-	throw new Error(`unknown benchmark family: ${unknown.join(", ")}`);
-if (
-	options.mode !== undefined &&
-	!requestedLanes.some((lane) => lane === "javascript" || lane === "javascript-v2")
-) {
-	throw new Error("--mode requires a javascript benchmark family");
+	const allLanes = ["javascript", "javascript-v2", "http", "self-compile"];
+	const changedSelection = options.changed
+		? selectChangedBenchmarkLanes(options.compareRef ?? "HEAD", allLanes)
+		: undefined;
+	const requestedLanes =
+		options.lanes.length > 0
+			? options.lanes
+			: changedSelection !== undefined
+				? changedSelection.lanes
+				: options.full
+					? allLanes
+					: ["javascript", "http"];
+	const unknown = requestedLanes.filter((lane) => !allLanes.includes(lane));
+	if (unknown.length > 0)
+		throw new Error(`unknown benchmark family: ${unknown.join(", ")}`);
+	if (
+		options.mode !== undefined &&
+		!requestedLanes.some((lane) => lane === "javascript" || lane === "javascript-v2")
+	) {
+		throw new Error("--mode requires a javascript benchmark family");
+	}
+	return { options, requestedLanes, changedSelection };
 }
-if (options.plan) {
+
+function describeBenchmarkPlan(options: Options, requestedLanes: ReadonlyArray<string>) {
 	const comparison = options.compareRef !== undefined;
 	const snapshotRuns = comparison ? 1 : options.runs;
-	console.log(
-		JSON.stringify(
-			{
-				schema: 1,
-				lanes: requestedLanes,
-				comparison: comparison
-					? {
-							baseRef: options.compareRef,
-							warmupSnapshots: 2,
-							minimumMeasuredSnapshots: options.runs * 2,
-							maximumMeasuredSnapshots:
-								(options.maxPairs ?? Math.max(options.runs, 15)) * 2,
-							budgetSeconds: options.budgetSeconds ?? null,
-							resumeDirectory: options.resumeDirectory ?? null,
-							capturedSource: true,
-							copiesInstalledDependencies: true,
-							httpGcDiagnostic: requestedLanes.includes("http")
-								? { workload: "routes", freshPairs: 1, afterOrdinaryPairs: true }
-								: null,
-							incompleteExitCode: 2,
-						}
-					: null,
-				perSnapshot: {
-					runs: snapshotRuns,
-					javascript: requestedLanes
-						.filter((lane): lane is JavascriptLane => lane in JAVASCRIPT_WORKLOADS)
-						.map((lane) => ({
-							...JAVASCRIPT_WORKLOADS[lane],
-							modes: options.mode === undefined ? JAVASCRIPT_MODES : [options.mode],
-							warmupRounds: 1,
-							measuredRounds: snapshotRuns,
-						})),
-					selfCompile: requestedLanes.includes("self-compile")
-						? { warmupPairs: 1, measuredPairs: snapshotRuns }
+	return {
+		schema: 1,
+		lanes: requestedLanes,
+		comparison: comparison
+			? {
+					baseRef: options.compareRef,
+					warmupSnapshots: 2,
+					minimumMeasuredSnapshots: options.runs * 2,
+					maximumMeasuredSnapshots: (options.maxPairs ?? Math.max(options.runs, 15)) * 2,
+					budgetSeconds: options.budgetSeconds ?? null,
+					resumeDirectory: options.resumeDirectory ?? null,
+					capturedSource: true,
+					copiesInstalledDependencies: true,
+					httpGcDiagnostic: requestedLanes.includes("http")
+						? { workload: "routes", freshPairs: 1, afterOrdinaryPairs: true }
 						: null,
-				},
-				updatesBaseline: options.update,
-			},
-			null,
-			2,
-		),
-	);
-	process.exit(0);
-}
-if (changedSelection !== undefined) {
-	console.log(
-		`changed benchmark selection: ${changedSelection.files.length} files -> ${requestedLanes.length === 0 ? "no families" : requestedLanes.join(", ")}`,
-	);
+					incompleteExitCode: 2,
+				}
+			: null,
+		perSnapshot: {
+			runs: snapshotRuns,
+			javascript: requestedLanes
+				.filter((lane): lane is JavascriptLane => lane in JAVASCRIPT_WORKLOADS)
+				.map((lane) => ({
+					...JAVASCRIPT_WORKLOADS[lane],
+					modes: options.mode === undefined ? JAVASCRIPT_MODES : [options.mode],
+					warmupRounds: 1,
+					measuredRounds: snapshotRuns,
+				})),
+			selfCompile: requestedLanes.includes("self-compile")
+				? { warmupPairs: 1, measuredPairs: snapshotRuns }
+				: null,
+		},
+		updatesBaseline: options.update,
+	};
 }
 
-if (options.compareRef !== undefined) {
-	if (requestedLanes.length === 0) {
-		console.log("No benchmark families correspond to the changed files.");
+export function planBenchmark(args: Array<string>) {
+	const selection = selectBenchmark(args);
+	if (selection !== undefined)
+		return describeBenchmarkPlan(selection.options, selection.requestedLanes);
+}
+
+async function runBenchmark(args: Array<string>): Promise<void> {
+	const selection = selectBenchmark(args);
+	if (selection === undefined) process.exit(0);
+	const { options, requestedLanes, changedSelection } = selection;
+	if (options.plan) {
+		console.log(JSON.stringify(describeBenchmarkPlan(options, requestedLanes), null, 2));
 		process.exit(0);
 	}
-	const comparison = await runBenchmarkComparison({
-		baseRef: options.compareRef,
-		lanes: requestedLanes,
-		pairs: options.runs,
-		maxPairs: options.maxPairs,
-		budgetSeconds: options.budgetSeconds,
-		resumeDirectory: options.resumeDirectory,
-		httpGcDiagnostics: requestedLanes.includes("http"),
-		extraArgs: [
-			"--http-seconds",
-			String(options.httpSeconds),
-			...(options.nativeCacheDirectory === undefined
-				? []
-				: ["--native-cache-dir", options.nativeCacheDirectory]),
-			...(options.mode === undefined ? [] : ["--mode", options.mode]),
-		],
-	});
-	process.exit(comparison.exitCode);
-}
-
-if (requestedLanes.length === 0) {
-	console.log("No benchmark families selected.");
-	process.exit(0);
-}
-
-const savedBaseline = readBenchmarkBaseline<BenchmarkSnapshot>(BASELINE_FILE);
-const baseline = savedBaseline?.schema === BENCHMARK_SCHEMA ? savedBaseline : undefined;
-if (savedBaseline !== undefined && baseline === undefined) {
-	console.log(
-		`Skipping benchmark baseline schema ${savedBaseline.schema} (expected ${BENCHMARK_SCHEMA}).`,
-	);
-}
-const progress = new CommandProgress("bench");
-
-const source = benchmarkSource();
-let javascript: JavascriptMetrics | undefined;
-let javascriptV2: JavascriptMetrics | undefined;
-let http: HttpMetrics | undefined;
-let selfCompile: SelfCompileMetrics | undefined;
-const implementations: Record<string, () => void | Promise<void>> = {
-	javascript: () => {
-		javascript = benchJavascript(
-			"javascript",
-			options.runs,
-			options.mode === undefined ? JAVASCRIPT_MODES : [options.mode],
-			options.nativeCacheDirectory,
+	if (changedSelection !== undefined) {
+		console.log(
+			`changed benchmark selection: ${changedSelection.files.length} files -> ${requestedLanes.length === 0 ? "no families" : requestedLanes.join(", ")}`,
 		);
-	},
-	"javascript-v2": () => {
-		javascriptV2 = benchJavascript(
-			"javascript-v2",
-			options.runs,
-			options.mode === undefined ? JAVASCRIPT_MODES : [options.mode],
-			options.nativeCacheDirectory,
-		);
-	},
-	http: async () => {
-		http = await benchHttp(
-			options.runs,
-			options.httpSeconds,
-			50,
-			options.nativeCacheDirectory,
-		);
-	},
-	"self-compile": () => {
-		selfCompile = benchSelfCompile(options.runs, options.nativeCacheDirectory, (detail) =>
-			progress.detail(`self-compile ${detail}`),
-		);
-	},
-};
-
-progress.start(`${requestedLanes.length} families · ${options.runs} samples`);
-for (const [index, lane] of requestedLanes.entries()) {
-	progress.stage(index + 1, requestedLanes.length, lane);
-	try {
-		await implementations[lane]!();
-		progress.stagePassed(index + 1, requestedLanes.length, lane);
-	} catch (error) {
-		progress.stageFailed(index + 1, requestedLanes.length, lane);
-		progress.failed();
-		throw error;
 	}
+
+	if (options.compareRef !== undefined) {
+		if (requestedLanes.length === 0) {
+			console.log("No benchmark families correspond to the changed files.");
+			process.exit(0);
+		}
+		const comparison = await runBenchmarkComparison({
+			baseRef: options.compareRef,
+			lanes: requestedLanes,
+			pairs: options.runs,
+			maxPairs: options.maxPairs,
+			budgetSeconds: options.budgetSeconds,
+			resumeDirectory: options.resumeDirectory,
+			httpGcDiagnostics: requestedLanes.includes("http"),
+			extraArgs: [
+				"--http-seconds",
+				String(options.httpSeconds),
+				...(options.nativeCacheDirectory === undefined
+					? []
+					: ["--native-cache-dir", options.nativeCacheDirectory]),
+				...(options.mode === undefined ? [] : ["--mode", options.mode]),
+			],
+		});
+		process.exit(comparison.exitCode);
+	}
+
+	if (requestedLanes.length === 0) {
+		console.log("No benchmark families selected.");
+		process.exit(0);
+	}
+
+	const savedBaseline = readBenchmarkBaseline<BenchmarkSnapshot>(BASELINE_FILE);
+	const baseline = savedBaseline?.schema === BENCHMARK_SCHEMA ? savedBaseline : undefined;
+	if (savedBaseline !== undefined && baseline === undefined) {
+		console.log(
+			`Skipping benchmark baseline schema ${savedBaseline.schema} (expected ${BENCHMARK_SCHEMA}).`,
+		);
+	}
+	const progress = new CommandProgress("bench");
+
+	const source = benchmarkSource();
+	let javascript: JavascriptMetrics | undefined;
+	let javascriptV2: JavascriptMetrics | undefined;
+	let http: HttpMetrics | undefined;
+	let selfCompile: SelfCompileMetrics | undefined;
+	const implementations: Record<string, () => void | Promise<void>> = {
+		javascript: () => {
+			javascript = benchJavascript(
+				progress,
+				"javascript",
+				options.runs,
+				options.mode === undefined ? JAVASCRIPT_MODES : [options.mode],
+				options.nativeCacheDirectory,
+			);
+		},
+		"javascript-v2": () => {
+			javascriptV2 = benchJavascript(
+				progress,
+				"javascript-v2",
+				options.runs,
+				options.mode === undefined ? JAVASCRIPT_MODES : [options.mode],
+				options.nativeCacheDirectory,
+			);
+		},
+		http: async () => {
+			http = await benchHttp(
+				progress,
+				options.runs,
+				options.httpSeconds,
+				50,
+				options.nativeCacheDirectory,
+			);
+		},
+		"self-compile": () => {
+			selfCompile = benchSelfCompile(
+				options.runs,
+				options.nativeCacheDirectory,
+				(detail) => progress.detail(`self-compile ${detail}`),
+			);
+		},
+	};
+
+	progress.start(`${requestedLanes.length} families · ${options.runs} samples`);
+	for (const [index, lane] of requestedLanes.entries()) {
+		progress.stage(index + 1, requestedLanes.length, lane);
+		try {
+			await implementations[lane]!();
+			progress.stagePassed(index + 1, requestedLanes.length, lane);
+		} catch (error) {
+			progress.stageFailed(index + 1, requestedLanes.length, lane);
+			progress.failed();
+			throw error;
+		}
+	}
+
+	// Only the selected sections are present, so `--update` keeps the others' baselines.
+	const entry: BenchmarkSnapshot = {
+		schema: BENCHMARK_SCHEMA,
+		source,
+		...(javascript === undefined ? {} : { javascript }),
+		...(javascriptV2 === undefined ? {} : { javascriptV2 }),
+		...(http === undefined ? {} : { http }),
+		...(selfCompile === undefined ? {} : { selfCompile }),
+	};
+	if (options.jsonOut !== undefined) {
+		mkdirSync(path.dirname(options.jsonOut), { recursive: true });
+		writeFileSync(options.jsonOut, `${JSON.stringify(entry)}\n`);
+		console.log(`Benchmark snapshot written to ${options.jsonOut}.`);
+	}
+	report(entry, baseline);
+	persistBenchmarkBaseline(BASELINE_FILE, baseline, entry, options.update);
+	if (options.update) console.log(`\nUpdated selected sections in ${BASELINE_FILE}.`);
+	else console.log("\n(run with --update to replace the selected baseline sections)");
+	progress.complete();
 }
 
-// Only the selected sections are present, so `--update` keeps the others' baselines.
-const entry: BenchmarkSnapshot = {
-	schema: BENCHMARK_SCHEMA,
-	source,
-	...(javascript === undefined ? {} : { javascript }),
-	...(javascriptV2 === undefined ? {} : { javascriptV2 }),
-	...(http === undefined ? {} : { http }),
-	...(selfCompile === undefined ? {} : { selfCompile }),
-};
-if (options.jsonOut !== undefined) {
-	mkdirSync(path.dirname(options.jsonOut), { recursive: true });
-	writeFileSync(options.jsonOut, `${JSON.stringify(entry)}\n`);
-	console.log(`Benchmark snapshot written to ${options.jsonOut}.`);
-}
-report(entry, baseline);
-persistBenchmarkBaseline(BASELINE_FILE, baseline, entry, options.update);
-if (options.update) console.log(`\nUpdated selected sections in ${BASELINE_FILE}.`);
-else console.log("\n(run with --update to replace the selected baseline sections)");
-progress.complete();
+if (import.meta.main) await runBenchmark(process.argv.slice(2));

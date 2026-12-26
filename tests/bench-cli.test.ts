@@ -3,20 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
-
-interface JavascriptPlan {
-	lanes: Array<string>;
-	perSnapshot: {
-		javascript: Array<{
-			fixture: string;
-			id: string;
-			modes: Array<string>;
-			warmupRounds: number;
-			measuredRounds: number;
-		}>;
-	};
-	updatesBaseline: boolean;
-}
+import { planBenchmark } from "../scripts/bench.ts";
 
 describe("benchmark CLI", () => {
 	it.each([
@@ -26,20 +13,12 @@ describe("benchmark CLI", () => {
 		"closed-interpreted",
 		"open-interpreted",
 	])("plans JavaScript v2 against Node with mode %s without running it", (mode) => {
-		const result = spawnSync(
-			process.execPath,
-			[
-				"scripts/bench.ts",
-				"javascript-v2",
-				"--runs",
-				"5",
-				"--plan=json",
-				...(mode === undefined ? [] : ["--mode", mode]),
-			],
-			{ encoding: "utf8" },
-		);
-		expect(result.status, result.stderr).toBe(0);
-		const plan = JSON.parse(result.stdout) as JavascriptPlan;
+		const plan = planBenchmark([
+			"javascript-v2",
+			"--runs",
+			"5",
+			...(mode === undefined ? [] : ["--mode", mode]),
+		])!;
 		expect(plan.lanes).toEqual(["javascript-v2"]);
 		expect(plan.perSnapshot.javascript).toEqual([
 			{
@@ -62,11 +41,7 @@ describe("benchmark CLI", () => {
 	});
 
 	it("keeps the default JavaScript workload on v1", () => {
-		const result = spawnSync(process.execPath, ["scripts/bench.ts", "--plan=json"], {
-			encoding: "utf8",
-		});
-		expect(result.status, result.stderr).toBe(0);
-		const plan = JSON.parse(result.stdout) as JavascriptPlan;
+		const plan = planBenchmark([])!;
 		expect(plan.lanes).toEqual(["javascript", "http"]);
 		expect(plan.perSnapshot.javascript).toMatchObject([
 			{
@@ -114,26 +89,16 @@ describe("benchmark CLI", () => {
 	});
 
 	it("plans a separate routes GC diagnostic after ordinary HTTP pairs", () => {
-		const result = spawnSync(
-			process.execPath,
-			[
-				"scripts/bench.ts",
-				"http",
-				"--compare",
-				"HEAD",
-				"--runs",
-				"1",
-				"--max-pairs",
-				"1",
-				"--plan=json",
-			],
-			{ encoding: "utf8" },
-		);
-		expect(result.status, result.stderr).toBe(0);
-		const plan = JSON.parse(result.stdout) as {
-			comparison: { httpGcDiagnostic: unknown };
-		};
-		expect(plan.comparison.httpGcDiagnostic).toEqual({
+		const plan = planBenchmark([
+			"http",
+			"--compare",
+			"HEAD",
+			"--runs",
+			"1",
+			"--max-pairs",
+			"1",
+		])!;
+		expect(plan.comparison?.httpGcDiagnostic).toEqual({
 			workload: "routes",
 			freshPairs: 1,
 			afterOrdinaryPairs: true,
