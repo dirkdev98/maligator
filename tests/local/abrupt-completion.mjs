@@ -647,6 +647,26 @@ await observe("a combinator closes its input once when resolve throws", (note) =
 	}
 	return Refusing.all(counting(note)).then(undefined, (error) => `rejected ${error}`);
 });
+await observe("Promise.any propagates its empty input reject throw once", (note) => {
+	const marker = {};
+	let calls = 0;
+	function Result(executor) {
+		executor(
+			() => {},
+			(error) => {
+				note(error instanceof AggregateError && error.errors.length === 0);
+				if (++calls === 1) throw marker;
+			},
+		);
+	}
+	Result.resolve = (value) => value;
+	try {
+		Promise.any.call(Result, counting(note, { count: 0 }));
+	} catch (error) {
+		return error === marker;
+	}
+	return false;
+});
 await observe("a promise callback that throws runs once", async (note) => {
 	const attempt = Promise.resolve().then(() => fail(note("callback", "thrown")));
 	const outcomes = await Promise.allSettled([

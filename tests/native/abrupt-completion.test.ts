@@ -199,6 +199,7 @@ const CASES: ReadonlyArray<OrderedCase> = [
 		"next,value,close",
 		"rejected resolve",
 	],
+	["Promise.any propagates its empty input reject throw once", "next,true", true],
 	["a promise callback that throws runs once", "callback,finally", ["thrown", "thrown"]],
 	[
 		"promise finally adopts the callback result through its species",
