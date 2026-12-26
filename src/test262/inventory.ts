@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Test262Policy, Test262Variant } from "./policy.ts";
+import { TEST262_RESULTS } from "./types.ts";
 import type { Test262Output, Test262Result } from "./types.ts";
 import type { Test262Actual, Test262Expectation, Test262Layer } from "./verdict.ts";
 
@@ -226,9 +227,101 @@ export function serializeTest262Inventory(rows: ReadonlyArray<Test262Row>): {
 	return { text, digest: createHash("sha256").update(text).digest("hex") };
 }
 
-export function parseTest262Inventory(text: string): Array<Test262Row> {
-	return text
-		.split("\n")
-		.filter((line) => line.length > 0)
-		.map((line) => JSON.parse(line) as Test262Row);
+export type Test262ReferenceRow = Pick<
+	Test262Row,
+	"path" | "strictness" | "goal" | "verdict"
+>;
+
+const verdicts: ReadonlySet<unknown> = new Set(TEST262_RESULTS);
+const expectedPhases: ReadonlySet<unknown> = new Set([
+	"parse",
+	"resolution",
+	"runtime",
+	"completion",
+]);
+const actualPhases: ReadonlySet<unknown> = new Set([
+	...expectedPhases,
+	"compile",
+	"compiled",
+	"harness",
+]);
+
+function isObject(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function referenceRow(
+	row: unknown,
+): row is Test262ReferenceRow & Record<string, unknown> {
+	return (
+		isObject(row) &&
+		typeof row.path === "string" &&
+		row.path.length > 0 &&
+		(row.strictness === "strict" || row.strictness === "sloppy") &&
+		(row.goal === "script" || row.goal === "module") &&
+		verdicts.has(row.verdict)
+	);
+}
+
+function reportRow(
+	row: Test262ReferenceRow & Record<string, unknown>,
+): row is Test262Row & Record<string, unknown> {
+	return (
+		typeof row.key === "string" &&
+		typeof row.corpus === "string" &&
+		(row.backend === "compiled" || row.backend === "native") &&
+		(row.mode === "normal" || row.mode === "gc-stress") &&
+		(row.policy === "complete" || row.policy === "bail") &&
+		typeof row.reproducer === "string" &&
+		isObject(row.expected) &&
+		expectedPhases.has(row.expected.phase) &&
+		(row.expected.error === undefined || typeof row.expected.error === "string") &&
+		(row.expected.async === undefined || row.expected.async === true) &&
+		(row.expected.missingHostFeature === undefined ||
+			typeof row.expected.missingHostFeature === "string") &&
+		(row.actual === undefined ||
+			(isObject(row.actual) &&
+				actualPhases.has(row.actual.phase) &&
+				(row.actual.error === undefined || typeof row.actual.error === "string") &&
+				(row.actual.async === undefined ||
+					row.actual.async === "complete" ||
+					row.actual.async === "failed" ||
+					row.actual.async === "missing"))) &&
+		(row.skipReason === undefined || typeof row.skipReason === "string") &&
+		(row.reason === undefined || typeof row.reason === "string")
+	);
+}
+
+function parseInventory<T>(
+	text: string,
+	file: string,
+	parse: (row: unknown) => row is T,
+): Array<T> {
+	return text.split("\n").flatMap((line, index) => {
+		if (line.trim() === "") return [];
+		const location = `${file}:${index + 1}`;
+		let row: unknown;
+		try {
+			row = JSON.parse(line);
+		} catch (error) {
+			throw new Error(`${location}: invalid inventory JSON`, { cause: error });
+		}
+		if (!parse(row)) throw new Error(`${location}: invalid inventory row`);
+		return [row];
+	});
+}
+
+export function parseTest262Inventory(text: string, file: string): Array<Test262Row> {
+	return parseInventory(
+		text,
+		file,
+		(row): row is Test262Row => referenceRow(row) && reportRow(row),
+	);
+}
+
+export function parseTest262Reference(
+	text: string,
+	file: string,
+): Array<Test262ReferenceRow> {
+	return parseInventory(text, file, referenceRow);
 }

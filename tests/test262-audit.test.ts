@@ -269,6 +269,42 @@ describe("Test262 reports", () => {
 });
 
 describe("Test262 audit", () => {
+	it.each(["regressions", "improvements"] as const)(
+		"rejects omitted %s from a complete report even when its folds are correct",
+		(kind) => {
+			const rows = runRows((entries) =>
+				entries.map((entry) =>
+					entry.path === "test/a.js"
+						? row(entry.path, entry.strictness, "FAILED", failed("runtime", "SC03"))
+						: entry.path === "test/legacy.js"
+							? row(entry.path, entry.strictness, "PASSED")
+							: entry,
+				),
+			);
+			const complete = report(rows);
+			expect(faults({ reports: [complete] })).toEqual(new Set());
+			expect(
+				faults({
+					reports: [{ ...complete, report: { ...complete.report, [kind]: [] } }],
+				}),
+			).toEqual(new Set(["transitions"]));
+		},
+	);
+
+	it.each(["regressions", "improvements"] as const)(
+		"rejects spurious %s from a shard even when its folds are correct",
+		(kind) => {
+			const [first, second] = shards(runRows(), 2);
+			expect(
+				faults({
+					reports: [
+						{ ...first!, report: { ...first!.report, [kind]: ["test/a.js"] } },
+						second!,
+					],
+				}),
+			).toEqual(new Set(["transitions"]));
+		},
+	);
 	it("accepts a complete run, alone or as interleaved shards", () => {
 		expect(faults({ reports: [report(runRows())] })).toEqual(new Set());
 		expect(faults({ reports: shards(runRows(), 2) })).toEqual(new Set());
@@ -475,7 +511,12 @@ describe("Test262 audit", () => {
 			results: baseline,
 		});
 		writeFileSync(path.join(directory, "baseline.json"), baselineText);
-		const audit = (name: string, rows: ReadonlyArray<Test262Row>) => {
+		const audit = (
+			name: string,
+			rows: ReadonlyArray<Test262Row>,
+			updateInventory = (text: string) => text,
+			reference?: string,
+		) => {
 			const pinned = rows.map((entry) => ({
 				...entry,
 				corpus: revision,
@@ -486,10 +527,8 @@ describe("Test262 audit", () => {
 					entry.goal,
 				),
 			}));
-			writeFileSync(
-				path.join(directory, `${name}.jsonl`),
-				serializeTest262Inventory(pinned).text,
-			);
+			const inventory = updateInventory(serializeTest262Inventory(pinned).text);
+			writeFileSync(path.join(directory, `${name}.jsonl`), inventory);
 			const { report: combined } = report(pinned);
 			const file = path.join(directory, `${name}.json`);
 			writeFileSync(
@@ -500,7 +539,11 @@ describe("Test262 audit", () => {
 						path: "baseline.json",
 						digest: createHash("sha256").update(baselineText).digest("hex"),
 					},
-					inventory: { ...combined.inventory, file: `${name}.jsonl` },
+					inventory: {
+						...combined.inventory,
+						file: `${name}.jsonl`,
+						digest: createHash("sha256").update(inventory).digest("hex"),
+					},
 				}),
 			);
 			return spawnSync(
@@ -511,6 +554,7 @@ describe("Test262 audit", () => {
 					revision,
 					"--baseline",
 					path.join(directory, "baseline.json"),
+					...(reference === undefined ? [] : ["--reference", reference]),
 					file,
 				],
 				{
@@ -519,7 +563,16 @@ describe("Test262 audit", () => {
 				},
 			);
 		};
-		const clean = audit("clean", runRows());
+		const reference = path.join(directory, "reference.jsonl");
+		writeFileSync(
+			reference,
+			runRows()
+				.map(({ path, strictness, goal, verdict }) =>
+					JSON.stringify({ path, strictness, goal, verdict }),
+				)
+				.join("\n"),
+		);
+		const clean = audit("clean", runRows(), undefined, reference);
 		expect(clean.stdout).toContain('"passed":true');
 		expect(clean.status).toBe(0);
 		const skipped = audit(
@@ -531,6 +584,14 @@ describe("Test262 audit", () => {
 		);
 		expect(skipped.stdout).toContain("unplanned-skip:");
 		expect(skipped.status).toBe(1);
+		const missing = audit("missing", runRows(), (text) => `\nnull\n${text}`);
+		expect(missing.status).toBe(1);
+		expect(missing.stderr).toContain("missing.jsonl:2: invalid inventory row");
+		const invalid = audit("bad-verdict", runRows(), (text) =>
+			text.replace('"verdict":"PASSED"', '"verdict":"INVENTED"'),
+		);
+		expect(invalid.status).toBe(1);
+		expect(invalid.stderr).toContain("bad-verdict.jsonl:1: invalid inventory row");
 	});
 });
 
