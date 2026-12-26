@@ -3,11 +3,23 @@ import { readFile } from "node:fs";
 
 let passed = 0;
 let total = 0;
+const jobs = [];
 
 function check(condition, name) {
 	total++;
 	if (condition) passed++;
 	else console.log("FAIL: " + name);
+}
+
+function observe(schedule, run) {
+	jobs.push(
+		new Promise((resolve) => {
+			schedule((...args) => {
+				run(...args);
+				resolve();
+			});
+		}),
+	);
 }
 
 check(
@@ -60,7 +72,7 @@ const syncResult = first.run(
 					first.getStore() === undefined && second.getStore() === "second",
 					"exit masks only its own store",
 				);
-				queueMicrotask(() => {
+				observe(queueMicrotask, () => {
 					check(first.getStore() === undefined, "exit propagates its mask");
 				});
 			});
@@ -175,51 +187,58 @@ const pending = new Promise((resolve) => {
 	resolvePending = resolve;
 });
 first.run("registered", () => {
-	pending.then(() => {
-		check(first.getStore() === "registered", "pending reaction captures registration");
-	});
+	jobs.push(
+		pending.then(() => {
+			check(first.getStore() === "registered", "pending reaction captures registration");
+		}),
+	);
 });
 first.run("resolver", () => resolvePending());
 
 first.run("microtask", () => {
-	queueMicrotask(() => {
+	observe(queueMicrotask, () => {
 		check(first.getStore() === "microtask", "queueMicrotask propagation");
 	});
-	Promise.resolve().then(() => {
-		check(first.getStore() === "microtask", "settled Promise propagation");
-	});
-	(async () => {
-		await 1;
-		check(first.getStore() === "microtask", "async-await propagation");
-	})();
+	jobs.push(
+		Promise.resolve().then(() => {
+			check(first.getStore() === "microtask", "settled Promise propagation");
+		}),
+		(async () => {
+			await 1;
+			check(first.getStore() === "microtask", "async-await propagation");
+		})(),
+	);
 });
 
+const nextTimer = (callback) => setTimeout(callback, 0);
 first.run("timer-one", () => {
-	setTimeout(() => {
-		check(first.getStore() === "timer-one", "setTimeout propagation");
-	}, 0);
+	observe(nextTimer, () =>
+		check(first.getStore() === "timer-one", "setTimeout propagation"),
+	);
 });
 first.run("timer-two", () => {
-	setTimeout(() => {
-		check(first.getStore() === "timer-two", "overlapping timer isolation");
-	}, 0);
+	observe(nextTimer, () =>
+		check(first.getStore() === "timer-two", "overlapping timer isolation"),
+	);
 });
 first.run("immediate", () => {
-	setImmediate(() => {
-		check(first.getStore() === "immediate", "setImmediate propagation");
-	});
+	observe(setImmediate, () =>
+		check(first.getStore() === "immediate", "setImmediate propagation"),
+	);
 });
 first.run("filesystem", () => {
-	readFile("package.json", "utf8", (error, source) => {
-		check(
-			error === null &&
-				source.includes('"name": "maligator"') &&
-				first.getStore() === "filesystem",
-			"filesystem callback propagation",
-		);
-	});
+	observe(
+		(callback) => readFile("package.json", "utf8", callback),
+		(error, source) => {
+			check(
+				error === null &&
+					source.includes('"name": "maligator"') &&
+					first.getStore() === "filesystem",
+				"filesystem callback propagation",
+			);
+		},
+	);
 });
 
-setTimeout(() => {
-	console.log("RESULT " + passed + "/" + total);
-}, 10);
+await Promise.all(jobs);
+console.log("RESULT " + passed + "/" + total);
