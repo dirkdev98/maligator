@@ -22,6 +22,7 @@ import { maligatorCacheDirectory } from "../src/cache-root.ts";
 const usage = `usage: node scripts/ci-native-cache.ts import DIRECTORY [--shared]
        node scripts/ci-native-cache.ts export DIRECTORY --shared
        node scripts/ci-native-cache.ts export DIRECTORY [--without SHARED]
+       node scripts/ci-native-cache.ts export DIRECTORY --pack-identities
 
 Moves completed Rust libraries, runtime C objects and archives and the Test262 input
 index between the Maligator cache and a GitHub Actions cache directory. All of them are
@@ -50,6 +51,7 @@ const STAGES = [
 const GENERATION = "generation.json";
 
 const SHARED_STAGES = new Set(["rust-library", "runtime-object", "runtime-archive"]);
+const PACK_IDENTITY_STAGES = new Set(["rust-library", "runtime-archive"]);
 const RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
 // Snapshots compress about 3.5x in the Actions cache. The newest snapshot of every line
 // and shared snapshot must stay inside the repository's 10 GB allowance, or eviction
@@ -178,6 +180,21 @@ function validBlob(file: string, digest: string, size: number): boolean {
 
 function appendGitHubFile(file: string | undefined, line: string): void {
 	if (file !== undefined && file !== "") appendFileSync(file, `${line}\n`);
+}
+
+// Pack hits read archive identities and validate the copies already in the pack.
+// The ordinary cache still requires the blobs before it can restore a library.
+export function copyPackIdentities(
+	source: string,
+	destination: string,
+	usedSinceMs = 0,
+): number {
+	const entries = readEntries(source).filter(
+		(entry) => PACK_IDENTITY_STAGES.has(entry.stageName) && entry.mtimeMs >= usedSinceMs,
+	);
+	for (const { manifest } of entries)
+		copyAtomically(path.join(source, manifest), path.join(destination, manifest));
+	return entries.length;
 }
 
 export function importSnapshot(
@@ -395,6 +412,14 @@ function main(): void {
 	}
 	const root = maligatorCacheDirectory();
 	const snapshot = path.resolve(directory);
+	if (command === "export" && flags.join(" ") === "--pack-identities") {
+		const store = path.join(root, ARTIFACT_STORE_DIRECTORY);
+		const usedSince = Number(process.env.MALIGATOR_NATIVE_CACHE_IMPORTED_AT) || 0;
+		console.log(
+			`[ci-native-cache] exported ${copyPackIdentities(store, snapshot, usedSince)} pack identities`,
+		);
+		return;
+	}
 	if (command === "import" && flags.length === 0) importSnapshot(snapshot, root);
 	else if (command === "import" && flags.join(" ") === "--shared")
 		importSnapshot(snapshot, root, "shared");

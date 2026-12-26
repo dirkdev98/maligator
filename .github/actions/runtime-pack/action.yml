@@ -149,33 +149,14 @@ runs:
         pattern: ${{ inputs.fixture-artifacts }}
         path: ${{ env.TMPDIR }}/maligator-fixture-packs
 
-    - name: Use only the prepared fixture packs
+    - name: Install this run's prepared fixture packs
       if: inputs.fixture-artifacts != ''
       id: import-fixtures
       shell: bash
       env:
         TARGET: ${{ inputs.target }}
         SANITIZER: ${{ inputs.sanitizer }}
-      run: |
-        shopt -s nullglob
-        packs=("$TMPDIR"/maligator-fixture-packs/*/*/pack.json)
-        if (( ${#packs[@]} == 0 )); then
-          echo 'No prepared fixture packs were downloaded.' >&2
-          exit 1
-        fi
-        markers=("$TMPDIR"/maligator-fixture-packs/*/base)
-        if (( ${#markers[@]} != 1 )); then
-          echo 'Expected exactly one base fixture pack.' >&2
-          exit 1
-        fi
-        base="$(dirname "${markers[0]}")/$(cat "${markers[0]}")/pack.json"
-        test -f "$base"
-        jq -es --arg target "$TARGET" --arg sanitizer "$SANITIZER" \
-          'all(.[]; .target == $target and (.sanitizer // "none") == $sanitizer)' "${packs[@]}" > /dev/null
-        inventory=$(printf '%s\n' "${packs[@]}" | jq -Rsc 'split("\n")[:-1]')
-        echo "pack-json=$base" >> "$GITHUB_OUTPUT"
-        echo "MALIGATOR_NATIVE_FIXTURE_PACKS=$inventory" >> "$GITHUB_ENV"
-        echo "MALIGATOR_DRIVER_PACK=$base" >> "$GITHUB_ENV"
+      run: node scripts/install-ci-fixture-packs.ts "$TMPDIR/maligator-fixture-packs" "$TARGET" "$SANITIZER"
 
     - name: Prepare the runtime pack
       id: prepare
@@ -297,6 +278,13 @@ runs:
         if [[ "$MATCHED_KEY" != "$PREFIX$digest" ]]; then
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
         fi
+
+    - name: Export the fixture packs' library identities
+      if: inputs.fixture-shard != ''
+      shell: bash
+      env:
+        MALIGATOR_NATIVE_CACHE_IMPORTED_AT: ${{ steps.line.outputs.used-since }}
+      run: node scripts/ci-native-cache.ts export "$RUNNER_TEMP/maligator-pack-export/pack-identities" --pack-identities
 
     - name: Save the pack's runtime libraries
       id: save

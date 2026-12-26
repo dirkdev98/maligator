@@ -65,7 +65,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-fixture-packs-${{ inputs.os }}-${{ matrix.lane }}-${{ matrix.part }}
-          path: ${{ runner.temp }}/maligator-pack-export/packs
+          path: |
+            ${{ runner.temp }}/maligator-pack-export/packs
+            ${{ runner.temp }}/maligator-pack-export/pack-identities
           if-no-files-found: error
           overwrite: true
           retention-days: 7

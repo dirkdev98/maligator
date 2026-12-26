@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import type { SpawnSyncReturns } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -9,6 +10,19 @@ const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const driverConfig = path.join(repositoryRoot, "tests/local/cli-web-driver.build.ts");
 // The configuration needs mutable primordials; the pack the suite names has locked ones.
 const environment = { ...process.env, [RUNTIME_PACK_OVERRIDE]: undefined };
+
+function childDiagnostic({
+	status,
+	error,
+	signal,
+	stderr,
+	stdout,
+}: SpawnSyncReturns<string>) {
+	if (status !== null) return stderr || stdout;
+	return [error?.message, `signal=${signal ?? "none"}`, stderr || stdout]
+		.filter(Boolean)
+		.join("\n");
+}
 
 describe("Node CLI native driver integration", () => {
 	it("runs web-platform callbacks through the selected host event-loop driver", () => {
@@ -29,7 +43,7 @@ describe("Node CLI native driver integration", () => {
 			},
 		);
 
-		expect(result.status, result.stderr || result.stdout).toBe(0);
+		expect(result.status, childDiagnostic(result)).toBe(0);
 		expect(result.stdout).toContain("CLI_EVENT_LOOP_CALLBACK");
 	});
 });
@@ -57,17 +71,15 @@ setTimeout(() => console.log("timer ran"), 1);
 			[cli, "build", entry, "--config", driverConfig, "--production"],
 			options,
 		);
-		expect(built.status, built.stderr || built.error?.message).toBe(0);
+		expect(built.status, childDiagnostic(built)).toBe(0);
 		const native = spawnSync(built.stdout.trim(), [], options);
 		const development = spawnSync(
 			process.execPath,
 			[cli, "run", entry, "--config", driverConfig],
 			options,
 		);
-		expect(native.status, native.stderr || native.error?.message).toBe(0);
-		expect(development.status, development.stderr || development.error?.message).toBe(
-			native.status,
-		);
+		expect(native.status, childDiagnostic(native)).toBe(0);
+		expect(development.status, childDiagnostic(development)).toBe(native.status);
 		expect(native.stdout).toContain("timer ran");
 		expect(development.stdout).toBe(native.stdout);
 		expect(native.stderr).toContain("Uncaught (in promise) web-only rejection");

@@ -292,6 +292,10 @@ describe("GitHub Actions", () => {
 		expect(upload?.with?.name).toBe(
 			"linux-fixture-packs-${{ inputs.os }}-${{ matrix.lane }}-${{ matrix.part }}",
 		);
+		expect(upload?.with?.path?.trim().split("\n")).toEqual([
+			"${{ runner.temp }}/maligator-pack-export/packs",
+			"${{ runner.temp }}/maligator-pack-export/pack-identities",
+		]);
 		const runtimePackAction = "./.github/actions/runtime-pack";
 		const shard = jobs("native-remainder-shard.yml").shard;
 		const actionInput = (job: Job | undefined) =>
