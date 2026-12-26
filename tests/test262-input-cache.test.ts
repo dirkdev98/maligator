@@ -1,4 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
 	cpSync,
 	existsSync,
@@ -11,8 +12,11 @@ import {
 } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { parse } from "yaml";
+import { cleanTestEnvironment } from "../scripts/test-environment.ts";
 import {
 	artifactActionKey,
 	artifactOutput,
@@ -91,6 +95,100 @@ function fixture(directory = testDirectory()) {
 		revision: git(repository, "rev-parse", "HEAD"),
 	};
 }
+
+it("imports a Test262 baseline on a publisher with an empty corpus cache", () => {
+	const options = fixture();
+	const publication = path.join(options.directory, "publication");
+	const baseline = path.join(publication, "scripts", "test262.json");
+	const report = path.join(
+		publication,
+		".cache/test262-publish/report-compiled-normal-combined.json",
+	);
+	mkdirSync(path.dirname(baseline), { recursive: true });
+	mkdirSync(path.dirname(report), { recursive: true });
+	const previous = JSON.stringify({
+		sha: options.revision,
+		results: { "test/raw.js": "FAILED", "test/module.js": "PASSED" },
+	});
+	writeFileSync(baseline, previous);
+	git(publication, "init", "--quiet");
+	git(publication, "add", "scripts/test262.json");
+	git(
+		publication,
+		"-c",
+		"user.name=Test",
+		"-c",
+		"user.email=test@localhost",
+		"commit",
+		"--quiet",
+		"-m",
+		"baseline",
+	);
+	writeFileSync(
+		report,
+		JSON.stringify({
+			schemaVersion: 3,
+			corpus: {
+				revision: options.revision,
+				tree: git(options.repository, "rev-parse", "HEAD^{tree}"),
+			},
+			backend: "compiled",
+			mode: "normal",
+			policy: "complete",
+			complete: true,
+			selectedTests: 2,
+			baseline: { digest: createHash("sha256").update(previous).digest("hex") },
+			summary: { PASSED: 2 },
+			skips: {},
+			code: { compiledFiles: 2, functionCount: 0, instructionCount: 0 },
+			results: { "test/raw.js": "PASSED", "test/module.js": "PASSED" },
+		}),
+	);
+	writeFileSync(
+		path.join(publication, "package.json"),
+		JSON.stringify({
+			scripts: {
+				"test262:prepare":
+					'node --import ./pin.mjs "$TEST262_FIXTURE_SOURCE/scripts/test262-prepare.ts"',
+				"test262:update-baseline":
+					'node --import ./pin.mjs "$TEST262_FIXTURE_SOURCE/scripts/test262.ts" --canonical --update-baseline',
+			},
+		}),
+	);
+	writeFileSync(
+		path.join(publication, "pin.mjs"),
+		`import { TEST262_METADATA } from ${JSON.stringify(pathToFileURL(path.join(root, "src/test262/constants.ts")).href)};
+		TEST262_METADATA.revision = ${JSON.stringify(options.revision)};`,
+	);
+	writeFileSync(
+		path.join(publication, "package-lock.json"),
+		JSON.stringify({ lockfileVersion: 3, packages: { "": {} } }),
+	);
+	const workflow = parse(
+		readFileSync(path.join(root, ".github/workflows/test262-publish.yml"), "utf8"),
+	) as {
+		jobs: { publish: { steps: Array<{ name: string; run?: string }> } };
+	};
+	const step = workflow.jobs.publish.steps.find(
+		({ name }) => name === "Import an improvement-only baseline",
+	);
+	if (step?.run === undefined) throw new Error("Test262 baseline import step is missing");
+	execFileSync("bash", ["-eo", "pipefail", "-c", step.run], {
+		cwd: publication,
+		env: cleanTestEnvironment({
+			MALIGATOR_CACHE_DIR: options.cacheDirectory,
+			TEST262_FIXTURE_SOURCE: root,
+			TEST262_CANONICAL_CHILD: "1",
+			GIT_CONFIG_COUNT: "1",
+			GIT_CONFIG_KEY_0: `url.file://${options.repository}.insteadOf`,
+			GIT_CONFIG_VALUE_0: "https://github.com/tc39/test262",
+		}),
+		stdio: "pipe",
+	});
+	expect(JSON.parse(readFileSync(baseline, "utf8"))).toMatchObject({
+		results: { "test/raw.js": "PASSED", "test/module.js": "PASSED" },
+	});
+});
 
 function compositionFixture(directory?: string) {
 	const options = fixture(directory);

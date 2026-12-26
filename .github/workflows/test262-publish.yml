@@ -112,6 +112,7 @@ jobs:
         if: steps.summary.outputs.improve == 'true'
         run: |
           npm ci --no-audit --no-fund
+          npm run test262:prepare
           npm run test262:update-baseline -- --from-report .cache/test262-publish/report-compiled-normal-combined.json
 
       - name: Check that the tested revision is still main
