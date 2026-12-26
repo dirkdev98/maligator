@@ -245,7 +245,8 @@ function auditReport(
 			const reported = report[kind];
 			const expected = transitions[kind];
 			if (
-				reported === undefined ||
+				!Array.isArray(reported) ||
+				reported.some((entry) => typeof entry !== "string") ||
 				!isDeepStrictEqual([...reported].sort(), expected.sort())
 			)
 				fail({
