@@ -295,6 +295,30 @@ describe.skipIf(!buildsNative)("portable two-function image", () => {
 });
 
 // A portable build reads no pack and links nothing, so it needs neither on any host.
+test.skipIf(!buildsNative)(
+	"the differential CLI rejects matching stdout from signalled processes",
+	() => {
+		const directory = mkdtempSync(path.join(tmpdir(), "mal-diff-compiled-"));
+		try {
+			const fixture = path.join(directory, "fixture.mjs");
+			writeFileSync(fixture, 'process.kill(process.pid, "SIGKILL");');
+			const result = spawnSync(process.execPath, ["scripts/diff-compiled.ts", fixture], {
+				cwd: repositoryRoot,
+				encoding: "utf8",
+				timeout: 240_000,
+				killSignal: "SIGKILL",
+			});
+			expect(result.status, result.stderr).toBe(1);
+			expect(result.stdout).toMatch(
+				/DIVERGENCE\n  compiled: SIGKILL, interpreter: SIGKILL/,
+			);
+		} finally {
+			rmSync(directory, { recursive: true, force: true });
+		}
+	},
+	300_000,
+);
+
 describe("portable image rebuilds", () => {
 	test("an unchanged image rebuild does no work and keeps the image", () => {
 		const space = workspace();

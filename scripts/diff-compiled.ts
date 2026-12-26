@@ -9,7 +9,7 @@
  * Usage: node scripts/diff-compiled.ts <fixture.js> [--stress]
  * Exit 0 iff the native and interpreted outputs match.
  */
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import * as path from "node:path";
 import { resolveBuildConfig } from "../src/build-config.ts";
 import { buildBackendPairFromOneProgramImage } from "../src/test-harness.ts";
@@ -22,20 +22,19 @@ if (fixture === undefined) {
 const stress = process.argv.includes("--stress");
 const repoRoot = path.resolve(import.meta.dirname, "..");
 
-function run(binary: string): { out: string; code: number } {
-	try {
-		const out = execFileSync(binary, {
-			encoding: "utf-8",
-			env: stress
-				? { ...process.env, MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" }
-				: process.env,
-			timeout: 30000,
-		});
-		return { out, code: 0 };
-	} catch (error) {
-		const e = error as { stdout?: string; status?: number };
-		return { out: e.stdout ?? "", code: e.status ?? -1 };
-	}
+function run(binary: string) {
+	return spawnSync(binary, {
+		encoding: "utf-8",
+		env: stress
+			? { ...process.env, MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" }
+			: process.env,
+		timeout: 30_000,
+		killSignal: "SIGKILL",
+	});
+}
+
+function completion(result: ReturnType<typeof run>): string {
+	return result.error?.message ?? result.signal ?? `exit ${result.status}`;
 }
 
 const binaries = buildBackendPairFromOneProgramImage({
@@ -47,17 +46,23 @@ const binaries = buildBackendPairFromOneProgramImage({
 const compiled = run(binaries.compiled);
 const interp = run(binaries.interpreted);
 
-if (compiled.out === interp.out && compiled.code === interp.code) {
+if (
+	compiled.error === undefined &&
+	interp.error === undefined &&
+	compiled.status !== null &&
+	compiled.status === interp.status &&
+	compiled.stdout === interp.stdout
+) {
 	console.log(
-		`MATCH (${compiled.out.split("\n").length - 1} lines, exit ${compiled.code})`,
+		`MATCH (${compiled.stdout.split("\n").length - 1} lines, exit ${compiled.status})`,
 	);
 	process.exit(0);
 }
 
 console.log("DIVERGENCE");
-console.log(`  compiled exit=${compiled.code}, interpreter exit=${interp.code}`);
-const cl = compiled.out.split("\n");
-const il = interp.out.split("\n");
+console.log(`  compiled: ${completion(compiled)}, interpreter: ${completion(interp)}`);
+const cl = (compiled.stdout ?? "").split("\n");
+const il = (interp.stdout ?? "").split("\n");
 const max = Math.max(cl.length, il.length);
 for (let i = 0; i < max; i++) {
 	if (cl[i] !== il[i]) {
