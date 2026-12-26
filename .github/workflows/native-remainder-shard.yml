@@ -50,7 +50,7 @@ jobs:
         inputs.darwin && 'macos' || 'linux', inputs.lane, inputs.shard) || '' }}
     steps:
       - name: Require the main branch
-        if: github.event_name != 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref != 'refs/heads/perf/faster-github-actions-ci'
+        if: github.event_name != 'workflow_dispatch' && github.ref != 'refs/heads/main'
         run: exit 1
 
       - name: Report disk space before setup
@@ -170,16 +170,6 @@ jobs:
             ${{ inputs.darwin && (inputs.lane == 'sanitizer' || inputs.lane == 'remainder') &&
             env.MALIGATOR_NATIVE_CACHE_RESTORED == '' && env.MALIGATOR_NATIVE_SHARED_RESTORED == '' &&
             '--sanitizer-workers 1' || '' }}
-
-      - name: Record canary fixture timing and pack diagnostics
-        if: "!cancelled() && runner.os == 'Linux'"
-        shell: bash
-        run: |
-          shopt -s nullglob
-          logs=(.cache/mal-build/test-suite/runs/*/stage-*.log)
-          if (( ${#logs[@]} )); then
-            grep -aEh 'tests/native/(promise-all-dense|ffi-test-watch)\.test\.ts|reports a crash in C and recovers on the next edit|No prepared fixture pack for' "${logs[@]}" || test "$?" = 1
-          fi
 
       - name: Report disk usage
         if: always()
