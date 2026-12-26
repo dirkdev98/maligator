@@ -10,20 +10,20 @@ export function compareAllocations(
 	legacy: ReadonlyArray<AllocationSample>,
 	poc: ReadonlyArray<AllocationSample>,
 ) {
-	const series = (runs: ReadonlyArray<AllocationSample>) => {
+	const summarize = (runs: ReadonlyArray<AllocationSample>) => {
 		const values = runs.map(({ status, gc }) =>
 			status === 0 ? (gc.allocated_bytes ?? Number.NaN) : Number.NaN,
 		);
 		return values.length > 0 &&
 			values.every((value) => Number.isFinite(value) && value >= 0)
-			? values
+			? { median: median(values), spread: Math.max(...values) - Math.min(...values) }
 			: undefined;
 	};
-	const left = series(legacy);
-	const right = series(poc);
-	const legacyMedianBytes = left === undefined ? null : median(left);
-	const pocMedianBytes = right === undefined ? null : median(right);
-	if (legacyMedianBytes === null || pocMedianBytes === null || !left || !right) {
+	const left = summarize(legacy);
+	const right = summarize(poc);
+	const legacyMedianBytes = left?.median ?? null;
+	const pocMedianBytes = right?.median ?? null;
+	if (left === undefined || right === undefined) {
 		return {
 			legacyMedianBytes,
 			pocMedianBytes,
@@ -32,10 +32,8 @@ export function compareAllocations(
 			verdict: "unavailable",
 		};
 	}
-	const spread = (values: ReadonlyArray<number>) =>
-		Math.max(...values) - Math.min(...values);
-	const noiseBytes = Math.max(spread(left), spread(right));
-	const deltaBytes = pocMedianBytes - legacyMedianBytes;
+	const noiseBytes = Math.max(left.spread, right.spread);
+	const deltaBytes = right.median - left.median;
 	return {
 		legacyMedianBytes,
 		pocMedianBytes,
