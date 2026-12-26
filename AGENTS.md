@@ -111,8 +111,9 @@ stays pending until the required coverage succeeds. A red run doesn't hold back 
 keep watching CI and make the failure the next fix. A push to `main` replaces only a
 waiting run, never a running one. Check acceptance of a pushed commit with `npm run
 ci:status -- <sha>`, and wait on one in the background with `npm run ci:status -- <sha>
---wait` instead of a hand-written watcher. Open logs or artifacts only for a failure;
-don't download, hash or re-verify artifacts of green runs. Without push authority,
+--wait` instead of a hand-written watcher. The waiter checks every 15 seconds
+subject to GitHub's rate limits, and loads job details when reporting a verdict.
+Open logs or artifacts only for a failure. Without push authority,
 report what ran locally and what remains for CI instead of substituting a local gate.
 Check is a curated gate, not every native fixture or the full standards corpus; use
 `test:help`, tier `--list`/`--plan=json`, the manifests and [CI

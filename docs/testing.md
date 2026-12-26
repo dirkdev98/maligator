@@ -364,6 +364,9 @@ A run is named after the commit it tested, because a run started after CI record
 `main` of that moment as its head, and the report job annotates it with the regression
 and improvement counts. `npm run ci:status -- <sha>` uses both to report a pushed
 commit's push runs, Test262 included, in one view.
+With `--wait`, it rechecks the workflow runs every 15 seconds subject to GitHub's
+rate limits. It uses conditional requests between polls and shows job details for
+completed workflows when it prints the verdict.
 If a required run was cancelled or skipped, the commit's coverage is incomplete.
 
 ### Driver lane
