@@ -156,6 +156,13 @@ membership(multicast4, "dropMembership", "239.255.42.1", "invalid-interface");
 membership(multicast4, "dropMembership", "239.255.42.1");
 multicast4.close();
 
+const implicitMulticast = createSocket("udp4");
+implicitMulticast.addMembership("239.255.42.2", "127.0.0.1");
+const implicitAddress = implicitMulticast.address();
+console.log("multicast implicit bind", implicitAddress.address, implicitAddress.port > 0);
+implicitMulticast.dropMembership("239.255.42.2", "127.0.0.1");
+await new Promise((resolve) => implicitMulticast.close(resolve));
+
 const multicast6 = createSocket("udp6");
 try {
 	multicast6.bind(0, "::");

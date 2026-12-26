@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -554,6 +555,18 @@ static bool dgram_start(MalVm *vm, MalDgramSocket *state) {
     return true;
 }
 
+static int dgram_bind_endpoint(MalVm *vm, MalDgramSocket *state, const MalNodeNetAddress *endpoint) {
+    int error = dgram_open(state, &endpoint->storage, endpoint->length);
+    if (error != 0) return error;
+    if (!dgram_start(vm, state)) {
+        close(state->fd);
+        state->fd = -1;
+        return EIO;
+    }
+    state->bound = true;
+    return 0;
+}
+
 static MalValue dgram_bind_done(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver; (void) new_target;
@@ -571,14 +584,8 @@ static MalValue dgram_bind_done(
         int error = EINVAL;
         MalValue ip = argc > 1 ? args[1] : mal_value_new_undefined();
         if (mal_node_dns_ip_literal(ip, state->family, port, &endpoint))
-            error = dgram_open(state, &endpoint.storage, endpoint.length);
-        if (error == 0 && !dgram_start(vm, state)) {
-            close(state->fd);
-            state->fd = -1;
-            error = EIO;
-        }
+            error = dgram_bind_endpoint(vm, state, &endpoint);
         if (error) roots[0] = dgram_address_error(vm, error, "bind", ip, port);
-        else state->bound = true;
     }
     if (state->bound) {
         MalValue event = dgram_ascii(vm, "listening");
@@ -1353,6 +1360,30 @@ static MalValue dgram_set_multicast_interface(
     return mal_value_new_undefined();
 }
 
+static bool dgram_membership_interface(const char *text, int family, struct in_addr *ipv4, unsigned int *index) {
+    if (family == AF_INET) return inet_pton(AF_INET, text, ipv4) == 1;
+    const char *separator = strchr(text, '%');
+    usize address_length = separator == nullptr ? strlen(text) : (usize) (separator - text);
+    char address[INET6_ADDRSTRLEN];
+    if (address_length >= sizeof address) return false;
+    memcpy(address, text, address_length);
+    address[address_length] = '\0';
+    struct in6_addr ipv6;
+    if (inet_pton(AF_INET6, address, &ipv6) != 1) return false;
+    if (separator == nullptr) return true;
+    const char *name = separator + 1;
+    usize length = strlen(name);
+    if (length == 0 || length >= IF_NAMESIZE) return false;
+    if (strspn(name, "0123456789") == length) {
+        unsigned long parsed = strtoul(name, nullptr, 10);
+        if (parsed == 0 || parsed > UINT32_MAX) return false;
+        *index = (unsigned int) parsed;
+    } else {
+        *index = if_nametoindex(name);
+    }
+    return *index != 0;
+}
+
 static MalValue dgram_membership(MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, bool add) {
     MalValue undefined = mal_value_new_undefined();
     const char *syscall = add ? "addMembership" : "dropMembership";
@@ -1367,35 +1398,38 @@ static MalValue dgram_membership(MalVm *vm, MalValue receiver, const MalValue *a
     }
     char group_text[MAL_NET_ADDRESS_MAX];
     if (!dgram_ascii_string(vm, group, group_text, sizeof(group_text))) return undefined;
-    MalNodeNetAddress selected = {0};
+    struct ip_mreq ipv4 = {0};
+    struct ipv6_mreq ipv6 = {0};
+    bool v4 = state->family == AF_INET;
+    if (inet_pton(state->family, group_text,
+            v4 ? (void *) &ipv4.imr_multiaddr : (void *) &ipv6.ipv6mr_multiaddr) != 1) {
+        dgram_throw_system(vm, EINVAL, syscall);
+        return undefined;
+    }
     if (!mal_value_is_nil(interface)) {
         MalString *text;
         if (!mal_vm_to_string(vm, interface, &text)) return undefined;
-        if (mal_node_dns_ip_literal(mal_value_from_string(text), state->family, 0, &selected) == 0
-            || strlen(selected.text) != mal_string_length(text)
-            || (state->family == AF_INET6 && strchr(selected.text, '%') != nullptr
-                && ((struct sockaddr_in6 *) &selected.storage)->sin6_scope_id == 0)) {
+        char selector[INET6_ADDRSTRLEN + IF_NAMESIZE];
+        if (!dgram_ascii_string(vm, mal_value_from_string(text), selector, sizeof selector)) return undefined;
+        if (strlen(selector) != mal_string_length(text)
+            || !dgram_membership_interface(selector, state->family, &ipv4.imr_interface, &ipv6.ipv6mr_interface)) {
             dgram_throw_system(vm, EINVAL, syscall);
             return undefined;
         }
     }
-    int result = -1;
-    errno = EINVAL;
-    if (state->family == AF_INET) {
-        struct ip_mreq request = {0};
-        if (inet_pton(AF_INET, group_text, &request.imr_multiaddr) == 1) {
-            request.imr_interface = ((struct sockaddr_in *) &selected.storage)->sin_addr;
-            result = setsockopt(state->fd, IPPROTO_IP, add ? IP_ADD_MEMBERSHIP : IP_DROP_MEMBERSHIP, &request,
-                sizeof(request));
-        }
-    } else {
-        struct ipv6_mreq request = {0};
-        if (inet_pton(AF_INET6, group_text, &request.ipv6mr_multiaddr) == 1) {
-            request.ipv6mr_interface = ((struct sockaddr_in6 *) &selected.storage)->sin6_scope_id;
-            result = setsockopt(state->fd, IPPROTO_IPV6, add ? IPV6_JOIN_GROUP : IPV6_LEAVE_GROUP, &request,
-                sizeof(request));
+    if (add && !state->bound && !state->binding) {
+        MalNodeNetAddress endpoint;
+        int error = EINVAL;
+        if (mal_node_dns_ip_literal(dgram_default_address(vm, state, undefined, true), state->family, 0, &endpoint))
+            error = dgram_bind_endpoint(vm, state, &endpoint);
+        if (error != 0) {
+            dgram_throw_system(vm, error, syscall);
+            return undefined;
         }
     }
+    int result = v4
+        ? setsockopt(state->fd, IPPROTO_IP, add ? IP_ADD_MEMBERSHIP : IP_DROP_MEMBERSHIP, &ipv4, sizeof ipv4)
+        : setsockopt(state->fd, IPPROTO_IPV6, add ? IPV6_JOIN_GROUP : IPV6_LEAVE_GROUP, &ipv6, sizeof ipv6);
     if (result != 0) dgram_throw_system(vm, errno, syscall);
     return undefined;
 }
