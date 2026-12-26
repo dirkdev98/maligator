@@ -1315,6 +1315,30 @@ console.log(...seen, FIRST, SECOND)
 		);
 	});
 
+	test("a value that names a var of a later statement holds undefined", () => {
+		buildMatchingNode(
+			{
+				"main.js": `import { first, second } from "./values.js"
+var routes = { home: Home, list: [Item], own: routes }
+var Home = "home", Item = 3
+var copy = plain
+var plain = 5
+class Holder { static value = Later; static values = [Later] }
+var Later = process.argv[2]
+let lexical
+try { lexical = { Hidden } } catch (error) { lexical = error.name }
+const Hidden = "hidden"
+console.log(routes, copy, Holder.value, Holder.values, lexical, Home, Item, plain, Later, Hidden)
+console.log(first.next === undefined, typeof first.next, first.next?.tag, second.tag)
+`,
+				"values.js": `export var first = { next: second }
+export var second = { tag: "second" }
+`,
+			},
+			pack,
+		);
+	});
+
 	test("a module in an import cycle sees undefined for the var of one that hasn't run", () => {
 		buildMatchingNode(
 			{

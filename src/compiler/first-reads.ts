@@ -21,6 +21,8 @@ export function namesReadLater(
 	valueNames: ReadonlyMap<ESTree.Node, Names>,
 ): Set<string> {
 	const read = new Set<string>();
+	/** What has been read without running the code behind it. */
+	const taken = new Set<string>();
 	const later = new Set<string>();
 	/** What the code behind a name mentions, which runs once something uses the name. */
 	const behind = new Map<string, Array<Names>>();
@@ -47,9 +49,9 @@ export function namesReadLater(
 		if (node.type === "ClassDeclaration" && node.id) {
 			const { name } = node.id;
 			const extended = new Set<string>();
-			const inert = isInert(node, extended);
+			const inert = isInert(node, taken, extended);
 			use(inert ? extended : namesOf.get(node)!);
-			if (!read.has(name)) later.add(name);
+			if (!read.has(name) && !taken.has(name)) later.add(name);
 			if (inert) hide(name, namesOf.get(node)!);
 			continue;
 		}
@@ -62,10 +64,10 @@ export function namesReadLater(
 			if (init === null) continue;
 			const names = valueNames.get(declarator)!;
 			const extended = new Set<string>();
-			const inert = id.type === "Identifier" && isInert(init, extended);
+			const inert = id.type === "Identifier" && isInert(init, taken, extended);
 			use(inert ? extended : names);
 			for (const name of boundNames(id)) {
-				if (!read.has(name)) later.add(name);
+				if (!read.has(name) && !taken.has(name)) later.add(name);
 				if (inert) hide(name, names);
 			}
 		}
@@ -75,12 +77,15 @@ export function namesReadLater(
 
 /**
  * Whether evaluating an expression or a class runs no code of the program, other than what
- * reading the prototype of a class in `extended` does.
+ * reading the prototype of a class in `extended` does. The names whose values it reads go in
+ * `taken`.
  */
-function isInert(node: ESTree.Node, extended: Set<string>): boolean {
+function isInert(node: ESTree.Node, taken: Set<string>, extended: Set<string>): boolean {
 	switch (node.type) {
-		case "Literal":
 		case "Identifier":
+			taken.add(node.name);
+			return true;
+		case "Literal":
 		case "FunctionExpression":
 		case "ArrowFunctionExpression":
 			return true;
@@ -88,14 +93,14 @@ function isInert(node: ESTree.Node, extended: Set<string>): boolean {
 			return node.expressions.length === 0;
 		case "ArrayExpression":
 			return node.elements.every(
-				(element) => element === null || isInert(element, extended),
+				(element) => element === null || isInert(element, taken, extended),
 			);
 		case "ObjectExpression":
 			return node.properties.every(
 				(property) =>
 					property.type === "Property" &&
 					!property.computed &&
-					isInert(property.value, extended),
+					isInert(property.value, taken, extended),
 			);
 		case "ClassDeclaration":
 		case "ClassExpression":
@@ -109,7 +114,7 @@ function isInert(node: ESTree.Node, extended: Set<string>): boolean {
 							(element.type === "PropertyDefinition" &&
 								(!element.static ||
 									element.value === null ||
-									isInert(element.value, extended)))) &&
+									isInert(element.value, taken, extended)))) &&
 						!element.computed &&
 						!element.decorators?.length,
 				)
