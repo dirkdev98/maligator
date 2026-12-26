@@ -3323,7 +3323,7 @@ function encode<Relocation>(
 				ir.a[next] === ir.a[index]! + 1 &&
 				locationOf(index) >= 0 &&
 				locationOf(next) >= 0 &&
-				ir.a[next]! * 8 <= target.reach.word
+				ir.a[next] * 8 <= target.reach.word
 			) {
 				asm.loadPair64(defGeneral(index), defGeneral(next), T1, ir.a[index]! * 8);
 				at++;
