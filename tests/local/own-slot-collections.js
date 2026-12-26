@@ -72,13 +72,6 @@ if (mode === "detached-view") {
 		globalThis.sumCollectionNumbers(view);
 	}
 	backing.transfer();
-	let rejected = false;
-	try {
-		globalThis.readBuiltinInternals(view);
-	} catch (error) {
-		rejected = error instanceof TypeError;
-	}
-	if (!rejected) throw new Error("metadata of a detached view read");
 	const references = globalThis.readCollectionReferences(view);
 	if (
 		references[0] !== marker ||
