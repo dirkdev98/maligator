@@ -31,6 +31,9 @@ inputs:
   fixture-shard:
     description: Portion of the fixture pack selection to prepare for a workflow artifact.
     default: ""
+  fixture-pack-set:
+    description: Include all fixture packs, only the base, or the variants other than the base.
+    default: all
   fixture-artifacts:
     description: Pattern selecting the prepared fixture pack artifacts of this workflow run.
     default: ""
@@ -56,6 +59,7 @@ runs:
         SANITIZERS: ${{ inputs.sanitizers }}
         FIXTURE_FILES: ${{ inputs.fixture-files }}
         FIXTURE_SHARD: ${{ inputs.fixture-shard }}
+        FIXTURE_PACK_SET: ${{ inputs.fixture-pack-set }}
       run: |
         base="maligator-ready-pack-v1-$RUNNER_OS-$RUNNER_ARCH-$ImageOS-$TARGET"
         kinds="$KIND $SANITIZER $SANITIZERS"
@@ -66,7 +70,7 @@ runs:
           while IFS= read -r file; do files+=("$file"); done <<< "$file_lines"
           lane=native
           if [[ "$SANITIZER" != none ]]; then lane=sanitizer; fi
-          selection=$(node scripts/native-test-pack.ts --lane "$lane" --shard "$FIXTURE_SHARD" --list -- "${files[@]}" | jq -ceS 'select(length > 0)')
+          selection=$(node scripts/native-test-pack.ts --lane "$lane" --pack-set "$FIXTURE_PACK_SET" --shard "$FIXTURE_SHARD" --list -- "${files[@]}" | jq -ceS 'select(length > 0)')
           echo "base-prefix=$base-$variants-" >> "$GITHUB_OUTPUT"
           variants=$(printf '%s\n' "$kinds $selection" | shasum -a 256 | cut -c1-16)
         fi
@@ -169,17 +173,22 @@ runs:
         SANITIZERS: ${{ inputs.sanitizers }}
         FIXTURE_FILES: ${{ inputs.fixture-files }}
         FIXTURE_SHARD: ${{ inputs.fixture-shard }}
+        FIXTURE_PACK_SET: ${{ inputs.fixture-pack-set }}
       run: |
         fixture_packs=
         case "$KIND" in
           driver)
-            if [[ -n "$FIXTURE_FILES" ]]; then
-              file_lines="$(jq -er '.[]' <<< "$FIXTURE_FILES")"
+            if [[ -n "$FIXTURE_FILES" || "$FIXTURE_PACK_SET" == base ]]; then
               files=()
-              while IFS= read -r file; do files+=("$file"); done <<< "$file_lines"
+              selection=(--pack-set "$FIXTURE_PACK_SET")
+              if [[ "$FIXTURE_PACK_SET" != base ]]; then
+                file_lines="$(jq -er '.[]' <<< "$FIXTURE_FILES")"
+                while IFS= read -r file; do files+=("$file"); done <<< "$file_lines"
+                selection+=(--shard "$FIXTURE_SHARD")
+              fi
               lane=native
               if [[ "$SANITIZER" != none ]]; then lane=sanitizer; fi
-              fixture_packs="$(node scripts/native-test-pack.ts --lane "$lane" --shard "$FIXTURE_SHARD" -- "${files[@]}")"
+              fixture_packs="$(node scripts/native-test-pack.ts --lane "$lane" "${selection[@]}" -- "${files[@]}")"
               pack_json="$(jq -r '.packJson // ""' <<< "$fixture_packs")"
               evidence=$(jq -c '{packs: [.prepared[] | {identity: (.pack | split("/") | .[-2]), source}],
                 base: (.packJson // "" | split("/") | .[-2])}' <<< "$fixture_packs")

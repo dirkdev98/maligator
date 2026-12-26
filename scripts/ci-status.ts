@@ -4,8 +4,10 @@ import { setTimeout as sleep } from "node:timers/promises";
 const HELP = `Usage: npm run ci:status -- <commit> [--wait]
 
 Reports the push runs of one commit pushed to main, Test262 included, with the jobs that
-did not pass and the Test262 regression count. The website deploy runs only for pushes
-that change its paths. Pass the commit a push ended on: only the tip of a push gets runs.
+did not pass and the Test262 regression count. CI includes the Linux native remainder
+and Extended CI.
+The website deploy runs only for pushes that change its paths. Pass the commit a push
+ended on: only the tip of a push gets runs.
 
 A CI dispatch by the catalog refresh bot is reported as CI-only coverage.
 The hourly Darwin remainder line reports the latest applicable main run separately.
@@ -56,8 +58,6 @@ const PUSH_WORKFLOWS: ReadonlyArray<{
 	readonly pathFiltered?: boolean;
 }> = [
 	{ file: "ci.yml", name: "CI" },
-	{ file: "native-remainder.yml", name: "Native remainder" },
-	{ file: "extended-ci.yml", name: "Extended CI" },
 	{ file: "website-build.yml", name: "Deploy website", pathFiltered: true },
 ];
 
@@ -280,6 +280,36 @@ function commitStatus(github: GitHub, sha: string): CommitStatus {
 		runs.find((run) => matchesWorkflow(run, "test262.yml")) ??
 		legacyTest262Run(github, sha);
 	const ciVerdict = runVerdict(ciRun);
+	let ciJobs: ReadonlyArray<WorkflowJob> | undefined;
+	for (const { file, name, coverage } of [
+		{
+			file: "native-remainder.yml",
+			name: "Native remainder",
+			coverage: "Linux remainder coverage",
+		},
+		{
+			file: "extended-ci.yml",
+			name: "Extended CI",
+			coverage: "Extended CI / Extended CI coverage",
+		},
+	]) {
+		const standalone = runs.find((run) => matchesWorkflow(run, file));
+		if (standalone !== undefined) {
+			workflows.push({ name, run: standalone, pathFiltered: undefined, missing: "" });
+			verdicts.push(runVerdict(standalone));
+		} else if (ciRun && ciVerdict === "passed") {
+			ciJobs ??= runJobs(github, ciRun);
+			if (!ciJobs.some((job) => job.name === coverage && job.conclusion === "success")) {
+				verdicts.push("incomplete");
+				workflows.push({
+					name,
+					run: undefined,
+					pathFiltered: undefined,
+					missing: "no successful coverage job in CI",
+				});
+			}
+		}
+	}
 	workflows.push({
 		name: "Test262",
 		run: test262Run,

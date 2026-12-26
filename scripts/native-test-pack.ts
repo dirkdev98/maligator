@@ -6,6 +6,7 @@ import { isLinuxPackTarget, supportsPackSanitizer } from "../src/driver/pack.ts"
 import { nativeRustTarget } from "../src/toolchain.ts";
 import { nativeTestWorkload } from "../src/worker-budget.ts";
 import { nativeTestPackVariants } from "./native-test-pack-selection.ts";
+import type { NativeTestPackVariant } from "./native-test-pack-selection.ts";
 import { cleanTestEnvironment } from "./test-environment.ts";
 import { parseShard } from "./test-suite-shards.ts";
 import type { ShardRequest } from "./test-suite-shards.ts";
@@ -48,11 +49,29 @@ interface NativeTestPackPreparation {
 	prepared: Array<{ pack: string; source: PackSource }>;
 }
 
+type PackSet = "all" | "base" | "variants";
+
+function isBasePack(variant: NativeTestPackVariant): boolean {
+	return (
+		variant.primordials === "locked" &&
+		!variant.realmsEnabled &&
+		!variant.runtimeCompiler &&
+		!variant.profileEnabled &&
+		!variant.perfStats
+	);
+}
+
 async function selectedPackVariants(
 	args: ReadonlyArray<string>,
 	shard: ShardRequest | undefined,
-) {
-	const variants = await nativeTestPackVariants(args);
+	packSet: PackSet,
+): Promise<Array<NativeTestPackVariant>> {
+	if (packSet === "base") return [{ primordials: "locked" }];
+	const selected = await nativeTestPackVariants(args);
+	const variants =
+		packSet === "variants"
+			? selected.filter((variant) => !isBasePack(variant))
+			: selected;
 	if (shard === undefined) return variants;
 	// Embedding the runtime compiler adds a self-build to preparation. Spread those
 	// variants across the shards before distributing the rest of the packs.
@@ -68,6 +87,7 @@ async function prepareNativeTestPacks(
 	environment: NodeJS.ProcessEnv,
 	testArguments: ReadonlyArray<string>,
 	shard?: ShardRequest,
+	packSet: PackSet = "all",
 ): Promise<NativeTestPackPreparation> {
 	const sanitizer = sanitizerMode(environment);
 	const supplied =
@@ -91,7 +111,7 @@ async function prepareNativeTestPacks(
 			prepared: override ? [{ pack: override, source: "supplied" }] : [],
 		};
 	}
-	const variants = await selectedPackVariants(testArguments, shard);
+	const variants = await selectedPackVariants(testArguments, shard, packSet);
 	const { preparePack, prepareLinuxPack } =
 		await import("../src/runtime-pack/prepare.ts");
 	const jobs = environment.MAL_PREPARATION_BUILD_JOBS;
@@ -109,12 +129,9 @@ async function prepareNativeTestPacks(
 	let packJson = supplied;
 	const packs = new Map<string, PackSource>();
 	try {
-		for (const { perfStats, ...variant } of variants) {
-			const base =
-				variant.primordials === "locked" &&
-				!variant.realmsEnabled &&
-				!variant.profileEnabled &&
-				!perfStats;
+		for (const selection of variants) {
+			const { perfStats, ...variant } = selection;
+			const base = isBasePack(selection);
 			if (base && supplied) {
 				packs.set(supplied, "supplied");
 				continue;
@@ -171,18 +188,26 @@ if (import.meta.main) {
 			lane: { type: "string" },
 			list: { type: "boolean" },
 			shard: { type: "string" },
+			"pack-set": { type: "string", default: "all" },
 		},
 		allowPositionals: true,
 	});
 	if (values.lane !== "native" && values.lane !== "sanitizer") {
 		throw new Error(
-			"usage: node scripts/native-test-pack.ts --lane native|sanitizer [--list] [--shard INDEX/COUNT] -- FILE...",
+			"usage: node scripts/native-test-pack.ts --lane native|sanitizer [--list] [--pack-set all|base|variants] [--shard INDEX/COUNT] -- FILE...",
 		);
 	}
 	const testArguments = ["run", ...positionals];
 	const shard = values.shard === undefined ? undefined : parseShard(values.shard);
+	const packSet = values["pack-set"];
+	if (packSet !== "all" && packSet !== "base" && packSet !== "variants")
+		throw new Error("--pack-set must be all, base or variants");
+	if (packSet === "base" && shard !== undefined)
+		throw new Error("the base pack cannot be sharded");
 	if (values.list) {
-		console.log(JSON.stringify(await selectedPackVariants(testArguments, shard)));
+		console.log(
+			JSON.stringify(await selectedPackVariants(testArguments, shard, packSet)),
+		);
 	} else {
 		const base = cleanTestEnvironment({
 			MAL_PREPARATION_BUILD_JOBS: process.env.MAL_PREPARATION_BUILD_JOBS,
@@ -195,8 +220,9 @@ if (import.meta.main) {
 			environment,
 			testArguments,
 			shard,
+			packSet,
 		);
-		if (!planned || (shard === undefined && !packJson))
+		if (!planned || (packSet !== "variants" && shard === undefined && !packJson))
 			throw new Error("no native test pack available for this host");
 		console.log(JSON.stringify({ packJson, packs, prepared }));
 	}

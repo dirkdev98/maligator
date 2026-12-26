@@ -72,7 +72,11 @@ describe("native test pack cache input", () => {
 					{ encoding: "utf8", env: environment },
 				),
 			) as Array<unknown>;
-		const shards = [list("--shard", "1/2"), list("--shard", "2/2")];
+		const shards = [
+			list("--pack-set", "base"),
+			list("--pack-set", "variants", "--shard", "1/2"),
+			list("--pack-set", "variants", "--shard", "2/2"),
+		];
 		expect(shards.every((shard) => shard.length > 0)).toBe(true);
 		expect(
 			shards

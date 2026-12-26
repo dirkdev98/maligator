@@ -73,71 +73,24 @@ describe("GitHub Actions", () => {
 		).toBe(true);
 	});
 
-	it("partitions the Linux remainder on pushes and cold scheduled runs", () => {
-		type Shard = {
-			lane: string;
-			shard: number;
-			shards: number;
-		};
+	it("admits standalone Linux remainder on the schedule and manual dispatch", () => {
 		const workflow = parse(
 			readFileSync(path.join(githubRoot, "workflows/native-remainder.yml"), "utf8"),
 		) as {
 			on: {
-				push: { branches: Array<string> };
 				schedule: Array<{ cron: string }>;
-				workflow_dispatch: unknown;
+				workflow_dispatch: { inputs: { cold: { type: string; default: boolean } } };
 			};
-			permissions: Record<string, string>;
-			jobs: Record<
-				string,
-				{
-					uses: string;
-					with: { os: string; cold: string };
-					strategy: { matrix: { part: Array<Shard> } };
-				}
-			>;
+			jobs: Record<string, { with: { cold: string } }>;
 		};
-		const reusable = parse(
-			readFileSync(path.join(githubRoot, "workflows/native-remainder-shard.yml"), "utf8"),
-		) as { jobs: { shard: { steps: Array<{ run?: string }> } } };
-		expect(workflow.on).toHaveProperty("push.branches", expect.arrayContaining(["main"]));
-		expect(workflow).toHaveProperty(
-			"concurrency.group",
-			expect.stringMatching(/\bgithub\.event_name\b/),
-		);
+		expect(Object.keys(workflow.on).sort()).toEqual(["schedule", "workflow_dispatch"]);
 		expect(workflow.on.schedule).toHaveLength(1);
-		expect(workflow.on).toHaveProperty("workflow_dispatch");
-		expect(workflow.permissions).toEqual({ contents: "read" });
-
-		const dimensions = new Map<string, Array<number>>();
-		for (const job of Object.values(workflow.jobs).filter(({ uses }) =>
-			uses.endsWith("/native-remainder-shard.yml"),
-		)) {
-			expect(job.with.cold).toBe("${{ github.event_name == 'schedule' }}");
-			for (const { lane, shard, shards: count } of job.strategy.matrix.part) {
-				const key = `${job.with.os}/${lane}/${count}`;
-				dimensions.set(key, [...(dimensions.get(key) ?? []), shard]);
-			}
-		}
-		expect(
-			[...dimensions.keys()].map((key) => key.split("/").slice(0, 2).join("/")).sort(),
-		).toEqual([
-			"ubuntu-26.04-arm/native",
-			"ubuntu-26.04-arm/sanitizer",
-			"ubuntu-26.04/native",
-			"ubuntu-26.04/sanitizer",
-		]);
-		for (const [key, shards] of dimensions) {
-			const count = Number(key.split("/")[2]);
-			expect(shards.sort(), key).toEqual(
-				Array.from({ length: count }, (_, index) => index + 1),
-			);
-		}
-		const steps = reusable.jobs.shard.steps;
-		expect(
-			steps.some((step) => step.run?.includes("npm run test:native:remainder -- ")),
-		).toBe(true);
-		expect(steps.some((step) => /test262|test:full/.test(step.run ?? ""))).toBe(false);
+		expect(workflow.on.workflow_dispatch.inputs.cold).toMatchObject({
+			type: "boolean",
+			default: false,
+		});
+		for (const job of Object.values(workflow.jobs))
+			expect(job.with.cold).toBe("${{ github.event_name == 'schedule' || inputs.cold }}");
 	});
 
 	it("admits the Darwin remainder only through hourly scheduling or a named dispatch", () => {
@@ -226,12 +179,17 @@ describe("GitHub Actions", () => {
 			"linux-quality",
 			"linux-lanes",
 			"linux-arm64-lanes",
+			"linux-sanitizer-lanes",
+			"linux-arm64-sanitizer-lanes",
 			"linux-standards",
+			"linux-arm64-standards",
 		];
-		for (const job of ["linux-check", "linux-quality", "linux-standards"])
+		for (const job of ["linux-check", "linux-quality"])
 			expect(workflow.jobs[job]?.strategy?.matrix.arch, job).toEqual(["x64", "arm64"]);
-		expect(workflow.jobs["linux-lanes"]?.strategy?.matrix.arch).toEqual(["x64"]);
-		expect(workflow.jobs["linux-arm64-lanes"]?.strategy?.matrix.arch).toEqual(["arm64"]);
+		for (const job of checkLanes.slice(1))
+			expect(workflow.jobs[job]?.strategy?.matrix.arch, job).toEqual([
+				job.includes("arm64") ? "arm64" : "x64",
+			]);
 		expect(aggregate.needs).toEqual(expect.arrayContaining(checkLanes));
 		expect(aggregate.if).toBe("!cancelled()");
 		const verdict = aggregate.steps.find(({ env }) => env?.QUALITY_RESULT !== undefined);
@@ -247,15 +205,15 @@ describe("GitHub Actions", () => {
 				(step) => step.run === "node scripts/test-suite-ci.ts .cache/ci-lane-reports",
 			),
 		).toBe(true);
-		expect(workflow.jobs["linux-standards"]?.needs).toBeUndefined();
 		expect(workflow.jobs["linux-lanes"]?.strategy?.["fail-fast"]).toBe(false);
 	});
 
-	it("makes Linux shards consume the fixture packs prepared by their own workflow", () => {
-		type Step = { uses?: string; with?: Record<string, string> };
+	it("shares the Linux pack lane across push consumers of its architecture", () => {
+		type Step = { uses?: string; run?: string; with?: Record<string, string> };
 		type Job = {
+			if?: string;
 			uses?: string;
-			needs?: string;
+			needs?: string | Array<string>;
 			steps?: Array<Step>;
 			with?: Step["with"];
 		};
@@ -266,44 +224,102 @@ describe("GitHub Actions", () => {
 				}
 			).jobs;
 		const ci = jobs("ci.yml");
-		const remainder = jobs("native-remainder.yml");
+		const standalone = jobs("native-remainder.yml");
 		const producer = "./.github/workflows/linux-fixture-packs.yml";
-		for (const [workflow, consumer, tier, os] of [
-			[ci, "linux-lanes", "check", "ubuntu-26.04"],
-			[ci, "linux-arm64-lanes", "check", "ubuntu-26.04-arm"],
-			[remainder, "native-remainder", "full", "ubuntu-26.04"],
-			[remainder, "native-arm64-remainder", "full", "ubuntu-26.04-arm"],
+		const remainder = "./.github/workflows/linux-native-remainder.yml";
+		const remainderNeeds = [];
+		for (const [prefix, os] of [
+			["linux", "ubuntu-26.04"],
+			["linux-arm64", "ubuntu-26.04-arm"],
 		] as const) {
-			const prerequisite = workflow[consumer]?.needs;
-			expect(prerequisite).toBeDefined();
-			expect(workflow[prerequisite!]).toMatchObject({
-				uses: producer,
-				with: { tier, os },
-			});
-			if (tier === "full")
-				expect(workflow[consumer]?.with?.["fixture-artifacts"]).toBe(
-					`linux-fixture-packs-${os}-\${{ matrix.part.lane }}-*`,
-				);
+			for (const lane of ["native", "sanitizer"]) {
+				const normal = lane === "native";
+				const base = `${prefix}-${lane}-base`;
+				const prepare = prefix + (normal ? "-fixture-packs" : "-sanitizer-packs");
+				const selected = prefix + (normal ? "-lanes" : "-sanitizer-lanes");
+				const complement = `${prefix}-${lane}-remainder`;
+				expect(ci[prepare]).toMatchObject({
+					uses: producer,
+					with: {
+						os,
+						lane,
+						tier: "${{ github.event_name == 'push' && 'union' || 'check' }}",
+						"pack-set": "variants",
+					},
+				});
+				expect(ci[base]).toMatchObject({
+					uses: producer,
+					with: { os, lane, "pack-set": "base" },
+				});
+				expect(ci[selected]?.needs).toEqual([base, prepare]);
+				expect(ci[complement]).toMatchObject({
+					if: "github.event_name == 'push'",
+					uses: remainder,
+					needs: [base, prepare],
+					with: { os, lane },
+				});
+				remainderNeeds.push(complement);
+				expect(standalone[prepare]).toMatchObject({
+					uses: producer,
+					with: { os, lane, tier: "full" },
+				});
+				expect(standalone[complement]).toMatchObject({
+					uses: remainder,
+					needs: prepare,
+					with: { os, lane },
+				});
+				if (normal) {
+					expect(ci[`${prefix}-standards`]?.needs).toBe(base);
+					expect(ci[`${prefix}-driver`]?.needs).toBe(base);
+				}
+			}
 		}
+		expect(ci["linux-remainder-check"]?.needs).toEqual(
+			expect.arrayContaining(remainderNeeds),
+		);
+		expect(ci.extended).toMatchObject({
+			uses: "./.github/workflows/extended-ci.yml",
+			needs: "linux-native-base",
+			if: "github.event_name == 'push' && !cancelled()",
+		});
+		const extended = jobs("extended-ci.yml");
+		expect(extended.coverage?.needs).toEqual(
+			expect.arrayContaining(Object.keys(extended).filter((job) => job !== "coverage")),
+		);
+
 		const prepare = jobs(path.basename(producer)).prepare;
 		const upload = prepare?.steps?.find(({ uses }) =>
 			uses?.startsWith("actions/upload-artifact@"),
 		);
-		expect(upload?.with?.name).toBe(
-			"linux-fixture-packs-${{ inputs.os }}-${{ matrix.lane }}-${{ matrix.part }}",
+		expect(upload?.with?.name).toContain(
+			"linux-fixture-packs-${{ inputs.os }}-${{ inputs.lane }}-",
 		);
 		expect(upload?.with?.path?.trim().split("\n")).toEqual([
 			"${{ runner.temp }}/maligator-pack-export/packs",
 			"${{ runner.temp }}/maligator-pack-export/pack-identities",
 		]);
-		const runtimePackAction = "./.github/actions/runtime-pack";
-		const shard = jobs("native-remainder-shard.yml").shard;
+		const shard = jobs(path.basename(remainder)).remainder;
+		expect(shard).toMatchObject({
+			uses: "./.github/workflows/native-remainder-shard.yml",
+			with: {
+				"fixture-artifacts": "linux-fixture-packs-${{ inputs.os }}-${{ inputs.lane }}-*",
+			},
+		});
 		const actionInput = (job: Job | undefined) =>
-			job?.steps?.find(({ uses }) => uses === runtimePackAction)?.with?.[
+			job?.steps?.find(({ uses }) => uses === "./.github/actions/runtime-pack")?.with?.[
 				"fixture-artifacts"
 			];
-		expect(actionInput(shard)).toBe("${{ inputs.fixture-artifacts }}");
-		expect(actionInput(ci["linux-lanes"])).toContain("linux-fixture-packs-{0}-{1}-*");
+		const executable = jobs("native-remainder-shard.yml").shard;
+		expect(actionInput(executable)).toBe("${{ inputs.fixture-artifacts }}");
+		expect(
+			executable?.steps?.some(({ run }) =>
+				run?.includes("npm run test:native:remainder -- "),
+			),
+		).toBe(true);
+		expect(actionInput(ci["linux-lanes"])).toContain("linux-fixture-packs-{0}-{1}-{2}");
+		expect(actionInput(ci["linux-driver"])).toContain(
+			"linux-fixture-packs-{0}-native-base",
+		);
 	});
 
 	it("does not use runner-local contexts in job-level environment expressions", () => {

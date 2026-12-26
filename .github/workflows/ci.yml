@@ -15,6 +15,54 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  linux-native-base:
+    name: Linux native base fixture packs
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/linux-fixture-packs.yml
+    with:
+      os: ubuntu-26.04
+      lane: native
+      tier: check
+      pack-set: base
+
+  linux-sanitizer-base:
+    name: Linux sanitizer base fixture packs
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/linux-fixture-packs.yml
+    with:
+      os: ubuntu-26.04
+      lane: sanitizer
+      tier: check
+      pack-set: base
+
+  linux-arm64-native-base:
+    name: Linux ARM64 native base fixture packs
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/linux-fixture-packs.yml
+    with:
+      os: ubuntu-26.04-arm
+      lane: native
+      tier: check
+      pack-set: base
+
+  linux-arm64-sanitizer-base:
+    name: Linux ARM64 sanitizer base fixture packs
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/linux-fixture-packs.yml
+    with:
+      os: ubuntu-26.04-arm
+      lane: sanitizer
+      tier: check
+      pack-set: base
+
   linux-quality:
     name: Linux ${{ matrix.arch == 'arm64' && 'ARM64 ' || '' }}quality
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
@@ -50,30 +98,58 @@ jobs:
           retention-days: 7
 
   linux-fixture-packs:
-    name: Linux fixture packs
+    name: Linux native fixture packs
     permissions:
       contents: read
       actions: write
     uses: ./.github/workflows/linux-fixture-packs.yml
     with:
       os: ubuntu-26.04
-      tier: check
+      lane: native
+      tier: ${{ github.event_name == 'push' && 'union' || 'check' }}
+      pack-set: variants
 
   linux-arm64-fixture-packs:
-    name: Linux ARM64 fixture packs
+    name: Linux ARM64 native fixture packs
     permissions:
       contents: read
       actions: write
     uses: ./.github/workflows/linux-fixture-packs.yml
     with:
       os: ubuntu-26.04-arm
-      tier: check
+      lane: native
+      tier: ${{ github.event_name == 'push' && 'union' || 'check' }}
+      pack-set: variants
+
+  linux-sanitizer-packs:
+    name: Linux sanitizer fixture packs
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/linux-fixture-packs.yml
+    with:
+      os: ubuntu-26.04
+      lane: sanitizer
+      tier: ${{ github.event_name == 'push' && 'union' || 'check' }}
+      pack-set: variants
+
+  linux-arm64-sanitizer-packs:
+    name: Linux ARM64 sanitizer fixture packs
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/linux-fixture-packs.yml
+    with:
+      os: ubuntu-26.04-arm
+      lane: sanitizer
+      tier: ${{ github.event_name == 'push' && 'union' || 'check' }}
+      pack-set: variants
 
   linux-lanes:
     name: >-
       Linux ${{ matrix.arch == 'arm64' && 'ARM64 ' || '' }}${{ matrix.part.lane
       }}${{ matrix.part.shards && format(' {0}/{1}', matrix.part.shard, matrix.part.shards) || '' }}
-    needs: linux-fixture-packs
+    needs: [linux-native-base, linux-fixture-packs]
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
     timeout-minutes: 90
     permissions:
@@ -90,16 +166,6 @@ jobs:
           # key names the architecture as well.
           - { lane: native, cache: linux-native-1, shard: 1, shards: 2, owner: true }
           - { lane: native, cache: linux-native-2, shard: 2, shards: 2 }
-          - {
-              lane: sanitizer,
-              cache: linux-sanitizer-1,
-              shard: 1,
-              shards: 4,
-              owner: true,
-            }
-          - { lane: sanitizer, cache: linux-sanitizer-2, shard: 2, shards: 4 }
-          - { lane: sanitizer, cache: linux-sanitizer-3, shard: 3, shards: 4 }
-          - { lane: sanitizer, cache: linux-sanitizer-4, shard: 4, shards: 4 }
     steps: &linux-lane-steps
       - name: Check out the tested revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -123,8 +189,10 @@ jobs:
           target: ${{ matrix.arch == 'arm64' && 'aarch64' || 'x86_64' }}-unknown-linux-gnu
           sanitizer: ${{ matrix.part.lane == 'sanitizer' && 'asan' || 'none' }}
           fixture-artifacts: >-
-            ${{ matrix.part.lane != 'standards' && format('linux-fixture-packs-{0}-{1}-*',
-            matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04', matrix.part.lane) || '' }}
+            ${{ format('linux-fixture-packs-{0}-{1}-{2}',
+            matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04',
+            matrix.part.lane == 'sanitizer' && 'sanitizer' || 'native',
+            matrix.part.lane == 'standards' && 'base' || '*') }}
 
       - name: Run the selected check lane
         env:
@@ -159,7 +227,7 @@ jobs:
     name: >-
       Linux ARM64 ${{ matrix.part.lane
       }}${{ matrix.part.shards && format(' {0}/{1}', matrix.part.shard, matrix.part.shards) || '' }}
-    needs: linux-arm64-fixture-packs
+    needs: [linux-arm64-native-base, linux-arm64-fixture-packs]
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 90
     permissions:
@@ -172,9 +240,10 @@ jobs:
         part: *linux-native-lane-parts
     steps: *linux-lane-steps
 
-  linux-standards:
-    name: Linux ${{ matrix.arch == 'arm64' && 'ARM64 ' || '' }}standards
-    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
+  linux-sanitizer-lanes:
+    name: Linux sanitizer ${{ matrix.part.shard }}/${{ matrix.part.shards }}
+    needs: [linux-sanitizer-base, linux-sanitizer-packs]
+    runs-on: ubuntu-26.04
     timeout-minutes: 90
     permissions:
       contents: read
@@ -182,13 +251,155 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [x64, arm64]
-        part: [{ lane: standards, cache: linux-standards }]
+        arch: [x64]
+        part: &linux-sanitizer-lane-parts
+          - {
+              lane: sanitizer,
+              cache: linux-sanitizer-1,
+              shard: 1,
+              shards: 4,
+              owner: true,
+            }
+          - { lane: sanitizer, cache: linux-sanitizer-2, shard: 2, shards: 4 }
+          - { lane: sanitizer, cache: linux-sanitizer-3, shard: 3, shards: 4 }
+          - { lane: sanitizer, cache: linux-sanitizer-4, shard: 4, shards: 4 }
     steps: *linux-lane-steps
+
+  linux-arm64-sanitizer-lanes:
+    name: Linux ARM64 sanitizer ${{ matrix.part.shard }}/${{ matrix.part.shards }}
+    needs: [linux-arm64-sanitizer-base, linux-arm64-sanitizer-packs]
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: write
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64]
+        part: *linux-sanitizer-lane-parts
+    steps: *linux-lane-steps
+
+  linux-standards:
+    name: Linux standards
+    needs: linux-native-base
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: write
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64]
+        part: &linux-standards-parts [{ lane: standards, cache: linux-standards }]
+    steps: *linux-lane-steps
+
+  linux-arm64-standards:
+    name: Linux ARM64 standards
+    needs: linux-arm64-native-base
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: write
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64]
+        part: *linux-standards-parts
+    steps: *linux-lane-steps
+
+  linux-native-remainder:
+    name: Linux remaining native
+    if: github.event_name == 'push'
+    needs: [linux-native-base, linux-fixture-packs]
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/linux-native-remainder.yml
+    with:
+      os: ubuntu-26.04
+      lane: native
+
+  linux-arm64-native-remainder:
+    name: Linux ARM64 remaining native
+    if: github.event_name == 'push'
+    needs: [linux-arm64-native-base, linux-arm64-fixture-packs]
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/linux-native-remainder.yml
+    with:
+      os: ubuntu-26.04-arm
+      lane: native
+
+  linux-sanitizer-remainder:
+    name: Linux remaining sanitizer
+    if: github.event_name == 'push'
+    needs: [linux-sanitizer-base, linux-sanitizer-packs]
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/linux-native-remainder.yml
+    with:
+      os: ubuntu-26.04
+      lane: sanitizer
+
+  linux-arm64-sanitizer-remainder:
+    name: Linux ARM64 remaining sanitizer
+    if: github.event_name == 'push'
+    needs: [linux-arm64-sanitizer-base, linux-arm64-sanitizer-packs]
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/linux-native-remainder.yml
+    with:
+      os: ubuntu-26.04-arm
+      lane: sanitizer
+
+  # Give pack producers time to start before the independent Extended CI jobs
+  # queue. The base's result does not determine whether Extended CI runs.
+  extended:
+    name: Extended CI
+    if: github.event_name == 'push' && !cancelled()
+    needs: linux-native-base
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/extended-ci.yml
+
+  linux-remainder-check:
+    name: Linux remainder coverage
+    if: github.event_name == 'push' && !cancelled()
+    needs:
+      - linux-native-remainder
+      - linux-sanitizer-remainder
+      - linux-arm64-native-remainder
+      - linux-arm64-sanitizer-remainder
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Require each remainder lane to succeed
+        env:
+          NATIVE_RESULT: ${{ needs.linux-native-remainder.result }}
+          ARM64_NATIVE_RESULT: ${{ needs.linux-arm64-native-remainder.result }}
+          SANITIZER_RESULT: ${{ needs.linux-sanitizer-remainder.result }}
+          ARM64_SANITIZER_RESULT: ${{ needs.linux-arm64-sanitizer-remainder.result }}
+        run: >-
+          test "$NATIVE_RESULT" = success && test "$ARM64_NATIVE_RESULT" = success &&
+          test "$SANITIZER_RESULT" = success && test "$ARM64_SANITIZER_RESULT" = success
 
   linux-check:
     name: Linux ${{ matrix.arch == 'arm64' && 'ARM64 ' || '' }}check
-    needs: [linux-quality, linux-lanes, linux-arm64-lanes, linux-standards]
+    needs:
+      - linux-quality
+      - linux-lanes
+      - linux-arm64-lanes
+      - linux-sanitizer-lanes
+      - linux-arm64-sanitizer-lanes
+      - linux-standards
+      - linux-arm64-standards
     if: "!cancelled()"
     # The plan that the reports have to match follows the host.
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
@@ -204,9 +415,14 @@ jobs:
           LANE_RESULT: ${{ needs.linux-lanes.result }}
           ARM64_LANE_RESULT: ${{ needs.linux-arm64-lanes.result }}
           STANDARDS_RESULT: ${{ needs.linux-standards.result }}
+          ARM64_STANDARDS_RESULT: ${{ needs.linux-arm64-standards.result }}
+          SANITIZER_RESULT: ${{ needs.linux-sanitizer-lanes.result }}
+          ARM64_SANITIZER_RESULT: ${{ needs.linux-arm64-sanitizer-lanes.result }}
         run: >-
           test "$QUALITY_RESULT" = success && test "$LANE_RESULT" = success &&
-          test "$ARM64_LANE_RESULT" = success && test "$STANDARDS_RESULT" = success
+          test "$ARM64_LANE_RESULT" = success && test "$STANDARDS_RESULT" = success &&
+          test "$ARM64_STANDARDS_RESULT" = success && test "$SANITIZER_RESULT" = success &&
+          test "$ARM64_SANITIZER_RESULT" = success
 
       - name: Check out the tested revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -334,6 +550,7 @@ jobs:
   # stay outside it, name their artifacts apart, and each job's status is its verdict.
   linux-driver:
     name: Linux ${{ matrix.arch == 'arm64' && 'ARM64 ' || '' }}driver ${{ matrix.shard }}/3
+    needs: linux-native-base
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
     timeout-minutes: 45
     permissions:
@@ -343,9 +560,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [x64, arm64]
+        arch: [x64]
         shard: [1, 2, 3]
-    steps:
+    steps: &linux-driver-steps
       - name: Check out the tested revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -357,11 +574,14 @@ jobs:
       - name: Check the runner environment
         run: npm run env:check -- --json
 
-      - name: Prepare the runtime pack
+      - name: Set up the runtime pack
         id: runtime-pack
         uses: ./.github/actions/runtime-pack
         with:
           target: ${{ matrix.arch == 'arm64' && 'aarch64' || 'x86_64' }}-unknown-linux-gnu
+          fixture-artifacts: >-
+            ${{ format('linux-fixture-packs-{0}-native-base',
+            matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04') }}
 
       - name: Run the driver shard
         uses: ./.github/actions/driver-tests
@@ -379,6 +599,21 @@ jobs:
           if-no-files-found: ignore
           include-hidden-files: true
           retention-days: 14
+
+  linux-arm64-driver:
+    name: Linux ARM64 driver ${{ matrix.shard }}/3
+    needs: linux-arm64-native-base
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: write
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64]
+        shard: [1, 2, 3]
+    steps: *linux-driver-steps
 
   macos-arm-driver:
     name: macOS ARM driver ${{ matrix.shard }}/3

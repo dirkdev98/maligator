@@ -20,7 +20,7 @@ if (logs.length === 0 || logs.includes("-h") || logs.includes("--help")) {
 
 const platforms: ReadonlyArray<[RegExp, string]> = [
 	[/^Linux ARM64\b/, "linux-arm64"],
-	[/^(Linux|Slow unit integration)\b/, "linux-x64"],
+	[/^(Linux|(?:Extended CI \/ )?Slow unit integration)\b/, "linux-x64"],
 	[/^macOS\b/, "darwin"],
 ];
 // Vitest prints `✓ native tests/native/x.test.ts (3 tests) 1234ms` per file; package

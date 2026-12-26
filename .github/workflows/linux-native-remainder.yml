@@ -1,0 +1,33 @@
+name: Linux native remainder lane
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        type: string
+        required: true
+      lane:
+        type: string
+        required: true
+      cold:
+        type: boolean
+        default: false
+
+jobs:
+  remainder:
+    name: ${{ matrix.shard }}/${{ inputs.lane == 'native' && 6 || 3 }}
+    permissions:
+      contents: read
+      actions: write
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.lane == 'native' && '[1,2,3,4,5,6]' || '[1,2,3]') }}
+    uses: ./.github/workflows/native-remainder-shard.yml
+    with:
+      os: ${{ inputs.os }}
+      lane: ${{ inputs.lane }}
+      shard: ${{ matrix.shard }}
+      shards: ${{ inputs.lane == 'native' && 6 || 3 }}
+      cold: ${{ inputs.cold }}
+      fixture-artifacts: linux-fixture-packs-${{ inputs.os }}-${{ inputs.lane }}-*

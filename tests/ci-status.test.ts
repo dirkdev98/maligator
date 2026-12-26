@@ -126,12 +126,11 @@ esac
 	}
 }
 
-const passingPush = [
-	run(1, "ci"),
-	run(2, "native-remainder"),
-	run(3, "extended-ci"),
-	run(4, "test262"),
+const combinedCoverage = [
+	{ name: "Linux remainder coverage", conclusion: "success" },
+	{ name: "Extended CI / Extended CI coverage", conclusion: "success" },
 ];
+const passingPush = [run(1, "ci", { jobs: combinedCoverage }), run(4, "test262")];
 const websiteDispatch = run(5, "website-build", { event: "workflow_dispatch" });
 const failedDeploy = run(6, "website-build", { conclusion: "failure", run_attempt: 2 });
 const botDispatch = run(7, "ci", {
@@ -152,7 +151,7 @@ describe("ci:status push coverage", () => {
 		{ timeout: 24_000 },
 		() => {
 			const queued = run(1, "ci", { status: "queued", conclusion: null, run_attempt: 2 });
-			const recovered = run(1, "ci", { run_attempt: 2 });
+			const recovered = run(1, "ci", { run_attempt: 2, jobs: combinedCoverage });
 			const status = statusFor(
 				[queued, ...passingPush.slice(1)],
 				[],
@@ -173,18 +172,20 @@ describe("ci:status push coverage", () => {
 		expect(status.output).toMatch(/Deploy website +failure .*attempt 2.*\/runs\/6/);
 	});
 
-	it("keeps a main push pending beside a successful schedule and a push on another branch", () => {
+	it("keeps legacy push coverage pending beside a schedule and a push on another branch", () => {
 		const scheduled = run(8, "native-remainder", { event: "schedule" });
 		const otherBranch = run(9, "native-remainder", { head_branch: "fixture-branch" });
 		const pending = run(10, "native-remainder", { status: "queued", conclusion: null });
-		const status = statusFor([
-			scheduled,
-			otherBranch,
-			pending,
-			...passingPush.filter(({ id }) => id !== 2),
-		]);
+		const status = statusFor([scheduled, otherBranch, pending, ...passingPush]);
 		expect(status.code).toBe(2);
 		expect(status.output).toMatch(/Native remainder +queued .*\/runs\/10/);
+	});
+
+	it("requires both coverage jobs for a combined push", () => {
+		const status = statusFor([run(1, "ci"), ...passingPush.slice(1)]);
+		expect(status.code).toBe(3);
+		expect(status.output).toMatch(/^Native remainder +no successful coverage job in CI/m);
+		expect(status.output).toMatch(/^Extended CI +no successful coverage job in CI/m);
 	});
 
 	it("reports an omitted website deployment when only a website dispatch exists", () => {

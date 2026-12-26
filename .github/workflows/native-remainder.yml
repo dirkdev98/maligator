@@ -1,85 +1,115 @@
 name: Native remainder
 
 on:
-  push:
-    branches: [main]
   schedule:
     - cron: "43 2 * * 6"
   workflow_dispatch:
+    inputs:
+      cold:
+        description: Prepare runtime packs without cached libraries
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  # Keep the cold scheduled check and explicit requests out of the push queue.
   group: native-remainder-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   linux-fixture-packs:
-    name: Linux remainder fixture packs
+    name: Linux native fixture packs
     permissions:
       contents: read
       actions: write
     uses: ./.github/workflows/linux-fixture-packs.yml
     with:
       os: ubuntu-26.04
+      lane: native
       tier: full
-      cold: ${{ github.event_name == 'schedule' }}
+      cold: ${{ github.event_name == 'schedule' || inputs.cold }}
 
   linux-arm64-fixture-packs:
-    name: Linux ARM64 remainder fixture packs
+    name: Linux ARM64 native fixture packs
     permissions:
       contents: read
       actions: write
     uses: ./.github/workflows/linux-fixture-packs.yml
     with:
       os: ubuntu-26.04-arm
+      lane: native
       tier: full
-      cold: ${{ github.event_name == 'schedule' }}
+      cold: ${{ github.event_name == 'schedule' || inputs.cold }}
 
-  native-remainder:
-    name: Linux remaining ${{ matrix.part.lane }} ${{ matrix.part.shard }}/${{ matrix.part.shards }}
+  linux-sanitizer-packs:
+    name: Linux sanitizer fixture packs
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/linux-fixture-packs.yml
+    with:
+      os: ubuntu-26.04
+      lane: sanitizer
+      tier: full
+      cold: ${{ github.event_name == 'schedule' || inputs.cold }}
+
+  linux-arm64-sanitizer-packs:
+    name: Linux ARM64 sanitizer fixture packs
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/linux-fixture-packs.yml
+    with:
+      os: ubuntu-26.04-arm
+      lane: sanitizer
+      tier: full
+      cold: ${{ github.event_name == 'schedule' || inputs.cold }}
+
+  linux-native-remainder:
+    name: Linux remaining native
     needs: linux-fixture-packs
     permissions:
       contents: read
-      # The cache-line save step deletes the snapshot it superseded.
       actions: write
-    strategy:
-      fail-fast: false
-      matrix:
-        part: &remainder-parts
-          - { lane: native, shard: 1, shards: 4 }
-          - { lane: native, shard: 2, shards: 4 }
-          - { lane: native, shard: 3, shards: 4 }
-          - { lane: native, shard: 4, shards: 4 }
-          - { lane: sanitizer, shard: 1, shards: 3 }
-          - { lane: sanitizer, shard: 2, shards: 3 }
-          - { lane: sanitizer, shard: 3, shards: 3 }
-    uses: ./.github/workflows/native-remainder-shard.yml
+    uses: ./.github/workflows/linux-native-remainder.yml
     with:
       os: ubuntu-26.04
-      lane: ${{ matrix.part.lane }}
-      shard: ${{ matrix.part.shard }}
-      shards: ${{ matrix.part.shards }}
-      cold: ${{ github.event_name == 'schedule' }}
-      fixture-artifacts: linux-fixture-packs-ubuntu-26.04-${{ matrix.part.lane }}-*
+      lane: native
+      cold: ${{ github.event_name == 'schedule' || inputs.cold }}
 
-  native-arm64-remainder:
-    name: Linux ARM64 remaining ${{ matrix.part.lane }} ${{ matrix.part.shard }}/${{ matrix.part.shards }}
+  linux-arm64-native-remainder:
+    name: Linux ARM64 remaining native
     needs: linux-arm64-fixture-packs
     permissions:
       contents: read
       actions: write
-    strategy:
-      fail-fast: false
-      matrix:
-        part: *remainder-parts
-    uses: ./.github/workflows/native-remainder-shard.yml
+    uses: ./.github/workflows/linux-native-remainder.yml
     with:
       os: ubuntu-26.04-arm
-      lane: ${{ matrix.part.lane }}
-      shard: ${{ matrix.part.shard }}
-      shards: ${{ matrix.part.shards }}
-      cold: ${{ github.event_name == 'schedule' }}
-      fixture-artifacts: linux-fixture-packs-ubuntu-26.04-arm-${{ matrix.part.lane }}-*
+      lane: native
+      cold: ${{ github.event_name == 'schedule' || inputs.cold }}
+
+  linux-sanitizer-remainder:
+    name: Linux remaining sanitizer
+    needs: linux-sanitizer-packs
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/linux-native-remainder.yml
+    with:
+      os: ubuntu-26.04
+      lane: sanitizer
+      cold: ${{ github.event_name == 'schedule' || inputs.cold }}
+
+  linux-arm64-sanitizer-remainder:
+    name: Linux ARM64 remaining sanitizer
+    needs: linux-arm64-sanitizer-packs
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/linux-native-remainder.yml
+    with:
+      os: ubuntu-26.04-arm
+      lane: sanitizer
+      cold: ${{ github.event_name == 'schedule' || inputs.cold }}

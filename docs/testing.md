@@ -287,9 +287,11 @@ read-only repository permissions, bounds execution, and retains the bundle and l
 as `linux-diagnostic-<run>-<attempt>`. The entry point receives its directory through
 `DIAGNOSTIC_DIR`; keep generated evidence beneath `.cache/linux-diagnostic`.
 
-The Native remainder workflow runs Linux x64 and Linux ARM64 on pushes to `main`,
-Saturdays at 02:43 UTC, and manual dispatch. The Saturday run prepares its inputs
-cold. Each architecture covers separate normal and sanitizer shards.
+CI runs the Linux x64 and ARM64 native remainder on pushes to `main`. Its
+`Linux remainder coverage` job requires each normal and sanitizer lane to pass.
+The standalone Native remainder workflow runs on Saturdays at 02:43 UTC and on
+manual dispatch. It prepares its packs cold on Saturdays and accepts a `cold` flag
+on manual dispatch.
 
 Darwin remainder covers a named `main` revision across three shards that balance native,
 UBSan and leak audit work. The scheduler checks the newest `main` revision at minute 43
@@ -317,8 +319,9 @@ CI, Darwin remainder and Primordial catalog retry a failed main-branch run once 
 every failed or cancelled job has GitHub's hosted-runner admission error. Test failures,
 unrelated cancellations, pull requests and release packaging never trigger this retry.
 
-Extended CI also runs on pushes to `main` and manual dispatch. Independent Linux jobs
-run the slow units, the installed CLI check, compiled WPT and the npm program corpus.
+CI calls Extended CI on pushes to `main`, after the Linux x64 base pack job has
+finished. Extended CI also accepts manual dispatch. Its Linux jobs run the slow
+units, the installed CLI check, compiled WPT and the npm program corpus.
 The slow unit shards cover the full-only files outside the driver lane, plus pack
 relocation after fresh fixture preparation. Independent quick checks cover Rust runtime
 tests, third-party notices, focused Test262 and WPT GC coverage, and the GC helper race
@@ -424,11 +427,13 @@ The runtime-pack action restores prepared packs with their content-addressed run
 libraries. Each cache line is scoped to the runner image, target and variants it
 prepares. The pack preparer recomputes its identity from the current inputs and verifies
 every file of a matching pack before using it. Linux also restores pinned Zig and its
-global library cache. On Linux, CI and Native remainder each prepare the union of
-native and sanitizer fixture packs by architecture. Shards use the artifacts from
-their own workflow run and fail if a fixture needs a missing variant. The full
-Test262 shards prepare their own realms and runtime-compiler variant. The scheduled
-native remainder exercises cold preparation.
+global library cache. Each Linux CI architecture prepares the normal and sanitizer
+base packs separately from their variants. A main push prepares each pack once
+for the check and remainder lanes. Pull requests prepare the check selection.
+The standards and driver lanes can start with the normal base pack. Shards
+consume the packs and archive identities installed in the native cache from
+their own run and fail if a fixture needs a missing variant. The full Test262
+shards prepare their own realms and runtime-compiler variant.
 
 ## Worker budgets
 

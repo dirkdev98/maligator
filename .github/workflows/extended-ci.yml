@@ -1,8 +1,7 @@
 name: Extended CI
 
 on:
-  push:
-    branches: [main]
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -289,3 +288,22 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 7
+
+  coverage:
+    name: Extended CI coverage
+    if: "!cancelled()"
+    needs: [compiler, quick-checks, slow-units, web-standards, corpus]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Require each Extended CI lane to succeed
+        env:
+          COMPILER_RESULT: ${{ needs.compiler.result }}
+          QUICK_RESULT: ${{ needs.quick-checks.result }}
+          SLOW_RESULT: ${{ needs.slow-units.result }}
+          STANDARDS_RESULT: ${{ needs.web-standards.result }}
+          CORPUS_RESULT: ${{ needs.corpus.result }}
+        run: >-
+          test "$COMPILER_RESULT" = success && test "$QUICK_RESULT" = success &&
+          test "$SLOW_RESULT" = success && test "$STANDARDS_RESULT" = success &&
+          test "$CORPUS_RESULT" = success
