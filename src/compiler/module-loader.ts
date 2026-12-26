@@ -80,6 +80,8 @@ export interface ModuleHost {
 	/** `file`, `directory`, `other` or `missing`, and the real path of the first two. */
 	probe(file: string): readonly [ReturnType<PackageInputs["resolve"]>["kind"], string?];
 	read(file: string): string | undefined;
+	/** Manifest text and the reason a present path couldn't be read, if any. */
+	readManifest(file: string): readonly [string | undefined, string?];
 	embedded(file: string): number | undefined;
 	builtin(name: string): Known | undefined;
 	/** The exports of a module, two fields each: a name, and an identity its storage alone has. */
@@ -210,7 +212,12 @@ export class ModuleLoader {
 				const [kind, real] = host.probe(file);
 				return { kind, real: real ?? null };
 			},
-			readText: (file) => host.read(file) ?? null,
+			readManifest: (file) => {
+				const [text, cause] = host.readManifest(file);
+				if (cause !== undefined)
+					throw new PackageResolutionError(`Invalid package config ${file}: ${cause}`);
+				return text ?? null;
+			},
 		};
 		const conditions = Array.from(this.#program.conditions);
 		this.#imports = new Packages(conditions);
@@ -828,7 +835,10 @@ export class ModuleLoader {
 							: "missing";
 				return { kind, real: kind === "missing" ? null : real };
 			},
-			readText: (file) => manifests.get(file) ?? null,
+			readManifest(file) {
+				const { real } = this.resolve(file);
+				return real === null ? null : (manifests.get(real) ?? null);
+			},
 		};
 		return (this.#held = {
 			files: held,
@@ -1089,6 +1099,8 @@ function reported<T>(operation: () => T): T | LoadFailure {
 	} catch (error) {
 		if (error instanceof LoadError)
 			return ["error", error.constructorName, error.code, error.message];
+		if (error instanceof PackageResolutionError)
+			return ["error", "Error", error.code, error.message];
 		if (!(error instanceof CompileError)) throw error;
 		// The specification reports an early error whatever else the compiler cannot compile.
 		const cause =
