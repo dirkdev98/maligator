@@ -15,6 +15,12 @@ on:
       pack-set:
         type: string
         default: all
+      parts:
+        type: string
+        default: ""
+      part-count:
+        type: string
+        default: ""
       cold:
         type: boolean
         default: false
@@ -23,7 +29,7 @@ jobs:
   prepare:
     name: >-
       ${{ inputs.lane }} fixture packs ${{ inputs.pack-set == 'base' && 'base' ||
-      format('{0}/{1}', matrix.part, strategy.job-total) }}
+      format('{0}/{1}', matrix.part, inputs.part-count || strategy.job-total) }}
     runs-on: ${{ inputs.os }}
     timeout-minutes: 30
     permissions:
@@ -33,7 +39,7 @@ jobs:
       fail-fast: false
       matrix:
         part: >-
-          ${{ fromJSON(inputs.pack-set == 'base' && '[0]' || inputs.pack-set == 'variants' &&
+          ${{ fromJSON(inputs.parts || inputs.pack-set == 'base' && '[0]' || inputs.pack-set == 'variants' &&
           (inputs.lane == 'sanitizer' && '[1,2,3,4,5]' || '[1,2,3,4]') || '[1,2]') }}
     steps:
       - name: Check out the tested revision
@@ -80,7 +86,7 @@ jobs:
           fixture-pack-set: ${{ inputs.pack-set }}
           fixture-shard: >-
             ${{ inputs.pack-set == 'base' && 'base' ||
-            format('{0}/{1}', matrix.part, strategy.job-total) }}
+            format('{0}/{1}', matrix.part, inputs.part-count || strategy.job-total) }}
 
       - name: Stage the fixture pack artifact
         id: artifact

@@ -1,11 +1,10 @@
 import { parseArgs } from "node:util";
-import { NATIVE_FIXTURE_PACKS } from "../src/application-build.ts";
 import { sanitizerMode, sanitizerTestEnvironment } from "../src/build-flags.ts";
 import { CommandProgress } from "../src/command-progress.ts";
 import { isLinuxPackTarget, supportsPackSanitizer } from "../src/driver/pack.ts";
+import { NATIVE_FIXTURE_PACKS } from "../src/test-harness-defaults.ts";
 import { nativeRustTarget } from "../src/toolchain.ts";
 import { nativeTestWorkload } from "../src/worker-budget.ts";
-import { nativeTestPackVariants } from "./native-test-pack-selection.ts";
 import type { NativeTestPackVariant } from "./native-test-pack-selection.ts";
 import { cleanTestEnvironment } from "./test-environment.ts";
 import { DRIVER_PACK, WPT_PACK } from "./test-stage-packs.ts";
@@ -67,11 +66,13 @@ export async function planNativeTestPackVariants(
 	shard?: ShardRequest,
 	packSet: PackSet = "all",
 	lane: FixturePackLane = "native",
-	select = nativeTestPackVariants,
+	select?: (files: ReadonlyArray<string>) => Promise<Array<NativeTestPackVariant>>,
 ): Promise<Array<NativeTestPackVariant>> {
 	if (packSet === "base")
 		return lane === "native" ? [DRIVER_PACK, WPT_PACK] : [DRIVER_PACK];
-	const selected = await select(args);
+	const selectVariants =
+		select ?? (await import("./native-test-pack-selection.ts")).nativeTestPackVariants;
+	const selected = await selectVariants(args);
 	const variants =
 		packSet === "variants"
 			? selected.filter(

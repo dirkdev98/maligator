@@ -1,19 +1,26 @@
 import { readFileSync, readdirSync } from "node:fs";
 import * as path from "node:path";
 import { parse } from "yaml";
+import type { LinuxPackTarget } from "../src/driver/pack.ts";
 import {
 	createNativeTestPackSelector,
 	nativeTestPackKey,
 } from "./native-test-pack-selection.ts";
 import type { NativeTestPackVariant } from "./native-test-pack-selection.ts";
 import { planNativeTestPackVariants } from "./native-test-pack.ts";
-import { DRIVER_PACK, testStagePacks } from "./test-stage-packs.ts";
+import {
+	DRIVER_PACK,
+	driverPackDeclarations,
+	testStagePacks,
+} from "./test-stage-packs.ts";
 import {
 	describeTestStage,
 	selectTestSuiteCommands,
 	testSuiteCatalog,
 } from "./test-suite-plan.ts";
 import type { Lane } from "./test-suite-plan.ts";
+import { parseShard } from "./test-suite-shards.ts";
+import type { ShardRequest } from "./test-suite-shards.ts";
 
 type Stage = ReturnType<typeof describeTestStage>;
 
@@ -69,16 +76,26 @@ function artifactPattern(template: string, values: Record<string, string>): stri
 	});
 }
 
-function producerMatches(provider: Job, pattern: string, lane: FixtureLane): boolean {
-	if (provider.with?.lane !== lane) return false;
+function producerShards(
+	provider: Job,
+	pattern: string,
+	lane: FixtureLane,
+): Array<ShardRequest | undefined> {
+	if (provider.with?.lane !== lane) return [];
 	const stem = `linux-fixture-packs-${provider.with.os}-${lane}`;
-	return (
-		pattern === `${stem}-*` ||
-		(pattern === `${stem}-base` && provider.with["pack-set"] === "base")
-	);
+	const set = provider.with["pack-set"] ?? "all";
+	if (set === "base") return path.matchesGlob(`${stem}-base`, pattern) ? [undefined] : [];
+	const fallback = set === "variants" ? (lane === "sanitizer" ? 5 : 4) : 2;
+	const parts: Array<number> = provider.with.parts
+		? (JSON.parse(provider.with.parts) as Array<number>)
+		: Array.from({ length: fallback }, (_, index) => index + 1);
+	const count = provider.with["part-count"] || parts.length;
+	return parts
+		.filter((part) => path.matchesGlob(`${stem}-${part}`, pattern))
+		.map((part) => parseShard(`${part}/${count}`));
 }
 
-export async function ciPackCoverageProblems(): Promise<Array<string>> {
+export async function ciPackCoverage() {
 	const workflows = new Map(
 		readdirSync(workflowDirectory)
 			.filter((file) => file.endsWith(".yml"))
@@ -97,16 +114,21 @@ export async function ciPackCoverageProblems(): Promise<Array<string>> {
 	const selectFixturePacks = createNativeTestPackSelector();
 	const catalog = testSuiteCatalog({ policy: "complete" });
 	const problems: Array<string> = [];
+	const isolatedDriverBuilds = new Map<
+		string,
+		{ file: string; profile: NativeTestPackVariant; reason: string }
+	>();
 
 	function plan(
-		selection: "check" | "smoke" | "remainder" | "slow-units",
+		selection: "check" | "smoke" | "remainder" | "slow-units" | "driver",
 		lane?: Lane,
 	): Array<Stage> {
 		let stages = consumerPlans.get(selection);
 		if (stages === undefined) {
 			const { laneSmokeCommands, laneLaterCommands } = selectTestSuiteCommands(catalog, {
 				tier: selection === "check" || selection === "smoke" ? selection : "full",
-				lane: selection === "slow-units" ? "slow-units" : undefined,
+				lane:
+					selection === "slow-units" || selection === "driver" ? selection : undefined,
 				nativeRemainder: selection === "remainder",
 			});
 			stages = [...laneSmokeCommands, ...laneLaterCommands].map(describeTestStage);
@@ -115,7 +137,12 @@ export async function ciPackCoverageProblems(): Promise<Array<string>> {
 		return lane === undefined ? stages : stages.filter((stage) => stage.lane === lane);
 	}
 
-	function produced(producer: Job, lane: FixtureLane, push: boolean) {
+	function produced(
+		producer: Job,
+		lane: FixtureLane,
+		push: boolean,
+		shard?: ShardRequest,
+	) {
 		const files = producer.with?.tier;
 		const set = producer.with?.["pack-set"] ?? "all";
 		if (set !== "base" && set !== "variants" && set !== "all")
@@ -125,7 +152,7 @@ export async function ciPackCoverageProblems(): Promise<Array<string>> {
 				? "union"
 				: "check"
 			: files;
-		const key = JSON.stringify([tier, lane, set]);
+		const key = JSON.stringify([tier, lane, set, shard]);
 		let result = producerPlans.get(key);
 		if (result === undefined) {
 			const stages =
@@ -137,10 +164,10 @@ export async function ciPackCoverageProblems(): Promise<Array<string>> {
 						];
 			result = planNativeTestPackVariants(
 				stages.flatMap((stage) => stage.files),
-				undefined,
+				shard,
 				set,
 				lane,
-				selectFixturePacks,
+				selectFixturePacks.variants,
 			);
 			producerPlans.set(key, result);
 		}
@@ -151,33 +178,69 @@ export async function ciPackCoverageProblems(): Promise<Array<string>> {
 		jobName: string,
 		stages: Array<Stage>,
 		providers: Array<Job>,
+		pattern: string,
 		lane: FixtureLane,
 		push: boolean,
+		hostTarget?: LinuxPackTarget,
 	) {
 		const supplied = new Set(
-			(await Promise.all(providers.map((provider) => produced(provider, lane, push))))
+			(
+				await Promise.all(
+					providers.flatMap((provider) =>
+						producerShards(provider, pattern, lane).map((shard) =>
+							produced(provider, lane, push, shard),
+						),
+					),
+				)
+			)
 				.flat()
 				.map(nativeTestPackKey),
 		);
 		for (const stage of stages) {
-			let required: Array<NativeTestPackVariant>;
-			if (stage.packs.kind === "fixed") required = [stage.packs.profile];
-			else if (stage.packs.kind === "fixture") {
+			const required: Array<{ profile: NativeTestPackVariant; file?: string }> = [];
+			if (stage.packs.kind === "fixed") required.push({ profile: stage.packs.profile });
+			else if (stage.packs.kind === "driver") {
+				if (!hostTarget) throw new Error(`No Linux target for ${jobName}`);
+				required.push({ profile: stage.packs.base });
+				for (const { file, variants, isolated } of await selectFixturePacks.driverFiles(
+					stage.files,
+					hostTarget,
+				)) {
+					const declaration = driverPackDeclarations[file];
+					const profiles = new Map(
+						[...variants, ...(declaration?.prepared ?? [])].map((profile) => [
+							nativeTestPackKey(profile),
+							profile,
+						]),
+					);
+					for (const profile of profiles.values()) required.push({ file, profile });
+					for (const build of [
+						...isolated.map((profile) => ({
+							profile,
+							reason: "prepares the pack in a private store",
+						})),
+						...(declaration?.isolated ?? []),
+					]) {
+						const entry = { file, ...build };
+						isolatedDriverBuilds.set(JSON.stringify(entry), entry);
+					}
+				}
+			} else if (stage.packs.kind === "fixture") {
 				const key = stage.files.join("\n");
 				let variants = fixturePlans.get(key);
 				if (variants === undefined) {
-					variants = selectFixturePacks(stage.files);
+					variants = selectFixturePacks.variants(stage.files);
 					fixturePlans.set(key, variants);
 				}
-				required = await variants;
-			} else continue;
-			for (const profile of required) {
+				for (const profile of await variants) required.push({ profile });
+			}
+			for (const { file, profile } of required) {
 				if (
 					(stage.packs.kind === "fixture" && stage.packs.lane !== lane) ||
 					!supplied.has(nativeTestPackKey(profile))
 				)
 					problems.push(
-						`${jobName}, ${stage.name} is missing ${stage.packs.kind === "fixture" ? stage.packs.lane : lane} ${JSON.stringify(profile)}`,
+						`${jobName}, ${stage.name}${file ? ` (${file})` : ""} is missing ${stage.packs.kind === "fixture" ? stage.packs.lane : lane} ${JSON.stringify(profile)}`,
 					);
 			}
 		}
@@ -213,13 +276,7 @@ export async function ciPackCoverageProblems(): Promise<Array<string>> {
 							: shardInput) ?? "",
 						{ "inputs.os": os, "inputs.lane": lane },
 					);
-					await verify(
-						label,
-						plan("remainder", lane),
-						producers.filter((provider) => producerMatches(provider, pattern, lane)),
-						lane,
-						true,
-					);
+					await verify(label, plan("remainder", lane), producers, pattern, lane, true);
 				}
 				const steps = job.steps ?? [];
 				const packAction = steps.find((step) => step.uses === runtimeAction);
@@ -245,12 +302,7 @@ export async function ciPackCoverageProblems(): Promise<Array<string>> {
 								problems.push(
 									`${label}, ${step.name} is missing the installed ${JSON.stringify(DRIVER_PACK)} driver pack`,
 								);
-							stages.push({
-								name: step.name,
-								lane: "driver",
-								files: [],
-								packs: { kind: "fixed", profile: DRIVER_PACK },
-							});
+							stages.push(...plan("driver"));
 						}
 						for (const match of (step.run ?? "").matchAll(
 							/\bnpm run (test:[\w:-]+|corpus)\b|\bnode (scripts\/(?:test262|selfhost-[\w-]+)\.ts)\b/g,
@@ -274,21 +326,24 @@ export async function ciPackCoverageProblems(): Promise<Array<string>> {
 							"matrix.arch": arch ?? "x64",
 							"matrix.part.lane": part ?? "driver",
 						});
-						const providers = producers.filter((provider) =>
-							producerMatches(provider, pattern, lane),
-						);
 						for (const push of [false, true])
 							await verify(
 								`${label} (${push ? "push" : "pull request"}, ${part ?? "driver"})`,
 								stages,
-								providers,
+								producers,
+								pattern,
 								lane,
 								push,
+								os.endsWith("-arm")
+									? "aarch64-unknown-linux-gnu"
+									: "x86_64-unknown-linux-gnu",
 							);
 					} else if (
-						producers.length > 0 &&
 						stages.some(
-							(stage) => stage.packs.kind === "fixed" || stage.packs.kind === "fixture",
+							(stage) =>
+								(stage.packs.kind === "driver" && arch !== undefined) ||
+								(producers.length > 0 &&
+									(stage.packs.kind === "fixed" || stage.packs.kind === "fixture")),
 						)
 					) {
 						problems.push(
@@ -306,5 +361,5 @@ export async function ciPackCoverageProblems(): Promise<Array<string>> {
 			}
 		}
 	}
-	return problems;
+	return { problems, isolatedDriverBuilds: [...isolatedDriverBuilds.values()] };
 }

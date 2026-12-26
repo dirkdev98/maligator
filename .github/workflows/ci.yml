@@ -114,6 +114,8 @@ jobs:
       lane: native
       tier: ${{ github.event_name == 'push' && 'union' || 'check' }}
       pack-set: variants
+      parts: "[2,3,4]"
+      part-count: "4"
 
   linux-arm64-fixture-packs:
     name: Linux ARM64 native fixture packs
@@ -126,6 +128,36 @@ jobs:
       lane: native
       tier: ${{ github.event_name == 'push' && 'union' || 'check' }}
       pack-set: variants
+      parts: "[2,3,4]"
+      part-count: "4"
+
+  linux-driver-fixture-packs:
+    name: Linux native driver fixture packs
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/linux-fixture-packs.yml
+    with:
+      os: ubuntu-26.04
+      lane: native
+      tier: ${{ github.event_name == 'push' && 'union' || 'check' }}
+      pack-set: variants
+      parts: "[1]"
+      part-count: "4"
+
+  linux-arm64-driver-fixture-packs:
+    name: Linux ARM64 native driver fixture packs
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/linux-fixture-packs.yml
+    with:
+      os: ubuntu-26.04-arm
+      lane: native
+      tier: ${{ github.event_name == 'push' && 'union' || 'check' }}
+      pack-set: variants
+      parts: "[1]"
+      part-count: "4"
 
   linux-sanitizer-packs:
     name: Linux sanitizer fixture packs
@@ -155,7 +187,7 @@ jobs:
     name: >-
       Linux ${{ matrix.arch == 'arm64' && 'ARM64 ' || '' }}${{ matrix.part.lane
       }}${{ matrix.part.shards && format(' {0}/{1}', matrix.part.shard, matrix.part.shards) || '' }}
-    needs: [linux-native-base, linux-fixture-packs]
+    needs: [linux-native-base, linux-fixture-packs, linux-driver-fixture-packs]
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
     timeout-minutes: 90
     permissions:
@@ -238,7 +270,12 @@ jobs:
     name: >-
       Linux ARM64 ${{ matrix.part.lane
       }}${{ matrix.part.shards && format(' {0}/{1}', matrix.part.shard, matrix.part.shards) || '' }}
-    needs: [linux-arm64-native-base, linux-arm64-fixture-packs]
+    needs:
+      [
+        linux-arm64-native-base,
+        linux-arm64-fixture-packs,
+        linux-arm64-driver-fixture-packs,
+      ]
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 90
     permissions:
@@ -324,7 +361,7 @@ jobs:
   linux-native-remainder:
     name: Linux remaining native
     if: github.event_name == 'push'
-    needs: [linux-native-base, linux-fixture-packs]
+    needs: [linux-native-base, linux-fixture-packs, linux-driver-fixture-packs]
     permissions:
       contents: read
       actions: write
@@ -336,7 +373,12 @@ jobs:
   linux-arm64-native-remainder:
     name: Linux ARM64 remaining native
     if: github.event_name == 'push'
-    needs: [linux-arm64-native-base, linux-arm64-fixture-packs]
+    needs:
+      [
+        linux-arm64-native-base,
+        linux-arm64-fixture-packs,
+        linux-arm64-driver-fixture-packs,
+      ]
     permissions:
       contents: read
       actions: write
@@ -569,7 +611,7 @@ jobs:
   # stay outside it, name their artifacts apart, and each job's status is its verdict.
   linux-driver:
     name: Linux ${{ matrix.arch == 'arm64' && 'ARM64 ' || '' }}driver ${{ matrix.shard }}/3
-    needs: linux-native-base
+    needs: [linux-native-base, linux-driver-fixture-packs]
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
     timeout-minutes: 45
     permissions:
@@ -598,9 +640,7 @@ jobs:
         uses: ./.github/actions/runtime-pack
         with:
           target: ${{ matrix.arch == 'arm64' && 'aarch64' || 'x86_64' }}-unknown-linux-gnu
-          fixture-artifacts: >-
-            ${{ format('linux-fixture-packs-{0}-native-base',
-            matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04') }}
+          fixture-artifacts: linux-fixture-packs-${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}-native-{base,1}
 
       - name: Run the driver shard
         uses: ./.github/actions/driver-tests
@@ -621,7 +661,7 @@ jobs:
 
   linux-arm64-driver:
     name: Linux ARM64 driver ${{ matrix.shard }}/3
-    needs: linux-arm64-native-base
+    needs: [linux-arm64-native-base, linux-arm64-driver-fixture-packs]
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 45
     permissions:

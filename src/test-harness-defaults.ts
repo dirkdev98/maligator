@@ -1,1 +1,2 @@
 export const FIXTURE_PRIMORDIALS = "mutable";
+export const NATIVE_FIXTURE_PACKS = "MALIGATOR_NATIVE_FIXTURE_PACKS";

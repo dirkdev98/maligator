@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { macosSdk, sdkLinkArguments } from "./apple-sdk.ts";
-import { locatePack, NATIVE_FIXTURE_PACKS } from "./application-build.ts";
+import { locatePack } from "./application-build.ts";
 import { projectAliases } from "./build-config-values.ts";
 import type { ResolvedBuildConfig } from "./build-config.ts";
 import { compilerStoreDirectory } from "./cache-root.ts";
@@ -16,6 +16,7 @@ import { developmentInstallation } from "./installation-node.ts";
 import { executionTarget, resolveExecution } from "./platform/execution.ts";
 import { compilePackEntry } from "./runtime-pack/prepare.ts";
 import { prepareRunner, runnerForImage } from "./runtime-pack/runner.ts";
+import { NATIVE_FIXTURE_PACKS } from "./test-harness-defaults.ts";
 import type { FixtureBuildResponse } from "./test-harness-measurement.ts";
 import { nativeRustTarget } from "./toolchain.ts";
 

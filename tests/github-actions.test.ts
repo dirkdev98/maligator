@@ -1,4 +1,6 @@
-import { readFileSync, readdirSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -208,6 +210,32 @@ describe("GitHub Actions", () => {
 		expect(workflow.jobs["linux-lanes"]?.strategy?.["fail-fast"]).toBe(false);
 	});
 
+	it("reports missing Check lane reports with only Node.js installed", () => {
+		const reports = mkdtempSync(path.join(tmpdir(), "mal-ci-bare-"));
+		try {
+			const hook = encodeURIComponent(`
+				import assert from "node:assert/strict";
+				import { registerHooks } from "node:module";
+				registerHooks({
+					resolve(specifier, context, next) {
+						const resolution = next(specifier, context);
+						assert(!resolution.url.includes("/node_modules/"), resolution.url);
+						return resolution;
+					},
+				});
+			`);
+			const result = spawnSync(
+				process.execPath,
+				[`--import=data:text/javascript,${hook}`, "scripts/test-suite-ci.ts", reports],
+				{ cwd: path.join(githubRoot, ".."), encoding: "utf8" },
+			);
+			expect(result.status, result.stderr).toBe(1);
+			expect(result.stderr).toContain("missing execution-lane environment");
+		} finally {
+			rmSync(reports, { recursive: true, force: true });
+		}
+	});
+
 	it("shares the Linux pack lane across push consumers of its architecture", () => {
 		type Step = {
 			id?: string;
@@ -241,26 +269,29 @@ describe("GitHub Actions", () => {
 				const normal = lane === "native";
 				const base = `${prefix}-${lane}-base`;
 				const prepare = prefix + (normal ? "-fixture-packs" : "-sanitizer-packs");
+				const driverPacks = `${prefix}-driver-fixture-packs`;
 				const selected = prefix + (normal ? "-lanes" : "-sanitizer-lanes");
 				const complement = `${prefix}-${lane}-remainder`;
+				const needs = [base, prepare, ...(normal ? [driverPacks] : [])];
+				const variants = {
+					os,
+					lane,
+					tier: "${{ github.event_name == 'push' && 'union' || 'check' }}",
+					"pack-set": "variants",
+				};
 				expect(ci[prepare]).toMatchObject({
 					uses: producer,
-					with: {
-						os,
-						lane,
-						tier: "${{ github.event_name == 'push' && 'union' || 'check' }}",
-						"pack-set": "variants",
-					},
+					with: variants,
 				});
 				expect(ci[base]).toMatchObject({
 					uses: producer,
 					with: { os, lane, "pack-set": "base" },
 				});
-				expect(ci[selected]?.needs).toEqual([base, prepare]);
+				expect(new Set(ci[selected]?.needs)).toEqual(new Set(needs));
+				expect(new Set(ci[complement]?.needs)).toEqual(new Set(needs));
 				expect(ci[complement]).toMatchObject({
 					if: "github.event_name == 'push'",
 					uses: remainder,
-					needs: [base, prepare],
 					with: { os, lane },
 				});
 				remainderNeeds.push(complement);
@@ -275,7 +306,17 @@ describe("GitHub Actions", () => {
 				});
 				if (normal) {
 					expect(ci[`${prefix}-standards`]?.needs).toBe(base);
-					expect(ci[`${prefix}-driver`]?.needs).toBe(base);
+					expect(new Set(ci[`${prefix}-driver`]?.needs)).toEqual(
+						new Set([base, driverPacks]),
+					);
+					expect(ci[driverPacks]).toMatchObject({
+						uses: producer,
+						with: { ...variants, parts: "[1]", "part-count": "4" },
+					});
+					expect(ci[prepare]?.with).toMatchObject({
+						parts: "[2,3,4]",
+						"part-count": "4",
+					});
 				}
 			}
 		}
@@ -320,9 +361,6 @@ describe("GitHub Actions", () => {
 			),
 		).toBe(true);
 		expect(actionInput(ci["linux-lanes"])).toContain("linux-fixture-packs-{0}-{1}-{2}");
-		expect(actionInput(ci["linux-driver"])).toContain(
-			"linux-fixture-packs-{0}-native-base",
-		);
 	});
 
 	it("downloads fixture pack artifacts into one root with their archived directories", () => {

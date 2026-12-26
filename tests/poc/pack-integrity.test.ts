@@ -47,6 +47,7 @@ import {
 	exited,
 	linkCommand,
 	preparedPack,
+	prepareHostEvalPack,
 	prepareHostPack,
 	recordFiles,
 	removeProjects,
@@ -219,37 +220,33 @@ describe.skipIf(!buildsNative)("a damaged prepared pack", () => {
 });
 
 describe.skipIf(!buildsNative)("the pack of an eval-enabled program", () => {
-	let store: string;
+	let readyPack: string;
+	let packJson: string;
 
 	beforeAll(() => {
-		store = mkdtempSync(path.join(os.tmpdir(), "mal-pack-integrity-eval-"));
+		readyPack = prepareHostEvalPack();
+	}, 30 * 60_000);
+
+	beforeEach(() => {
+		const directory = path.join(scratch, "pack");
+		cpSync(path.dirname(readyPack), directory, { recursive: true });
+		packJson = path.join(directory, "pack.json");
 	});
 
-	afterAll(() => {
-		removeProjects();
-		if (store !== undefined) rmSync(store, { recursive: true, force: true });
-	});
+	afterAll(removeProjects);
 
 	test(
 		"links an unchanged program again when it selects another compiler archive",
 		() => {
-			const { packJson } = prepareHostPack({
-				store,
-				realmsEnabled: true,
-				runtimeCompiler: true,
-			});
-			const directory = path.join(scratch, "pack");
-			cpSync(path.dirname(packJson), directory, { recursive: true });
-			const manifest = path.join(directory, "pack.json");
 			const target = sourceProject({ "main.js": "console.log(1);\n" });
 			const config = path.join(target.root, "eval.config.mjs");
 			writeFileSync(config, "export default { engine: { eval: true } };\n");
-			const run = () => build(target, manifest, ["--realms", "--config", config]);
+			const run = () => build(target, packJson, ["--realms", "--config", config]);
 			const first = run();
 			expect(first.status, first.stderr).toBe(0);
 
 			// The other archive has no installer for `eval`, which only a link can notice.
-			rewriteManifest(manifest, (value) => {
+			rewriteManifest(packJson, (value) => {
 				const [archive] = value.linkInputs as Array<string>;
 				value.runtimeCompiler = { ...(value.runtimeCompiler as object), archive };
 			});
@@ -261,11 +258,6 @@ describe.skipIf(!buildsNative)("the pack of an eval-enabled program", () => {
 	test(
 		"lends a portable image only its manifest, so a damaged compiler archive stops the runner instead",
 		() => {
-			const { packJson } = prepareHostPack({
-				store,
-				realmsEnabled: true,
-				runtimeCompiler: true,
-			});
 			const target = sourceProject({ "main.js": 'console.log((0, eval)("6 * 7"));\n' });
 			const config = path.join(target.root, "eval.config.mjs");
 			writeFileSync(config, "export default { engine: { eval: true } };\n");

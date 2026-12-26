@@ -430,10 +430,13 @@ every file of a matching pack before using it. Linux also restores pinned Zig an
 global library cache. Each Linux CI architecture prepares the normal and sanitizer
 base packs separately from their variants. A main push prepares each pack once
 for the check and remainder lanes. Pull requests prepare the check selection.
-The standards and driver lanes can start with the normal base pack. Shards
-consume the packs and archive identities installed in the native cache from
-their own run and fail if a fixture needs a missing variant. The full Test262
-shards prepare their own realms and runtime-compiler variant.
+Linux standards use the normal base artifact. Linux driver shards also use the native
+variant group that supplies the locked eval pack. Shards consume the packs and archive
+identities installed in the native cache from their own run. The unit tier audits
+the workflow's artifact selection against the files in each lane. Declare indirect
+Driver requirements in `scripts/test-stage-packs.ts`, along with the private-store
+preparations the tests exercise. The full Test262 shards prepare their own realms
+and runtime-compiler variant.
 
 ## Worker budgets
 

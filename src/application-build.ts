@@ -37,7 +37,6 @@ import { MALIGATOR_VERSION } from "./version.ts";
 
 /** A prepared runtime pack manifest that replaces the one the installation provides. */
 export const RUNTIME_PACK_OVERRIDE = "MALIGATOR_RUNTIME_PACK";
-export const NATIVE_FIXTURE_PACKS = "MALIGATOR_NATIVE_FIXTURE_PACKS";
 
 /**
  * The directory that a program takes for the root of its sources. A release sets it, so

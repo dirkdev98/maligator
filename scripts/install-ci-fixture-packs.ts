@@ -9,10 +9,10 @@ import {
 	statSync,
 } from "node:fs";
 import * as path from "node:path";
-import { NATIVE_FIXTURE_PACKS } from "../src/application-build.ts";
 import { ARTIFACT_STORE_DIRECTORY } from "../src/cache-management.ts";
 import { maligatorCacheDirectory } from "../src/cache-root.ts";
 import { readPackManifest } from "../src/driver/pack.ts";
+import { NATIVE_FIXTURE_PACKS } from "../src/test-harness-defaults.ts";
 import { copyPackIdentities } from "./ci-native-cache.ts";
 
 const [download, target, sanitizer] = process.argv.slice(2);

@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import type ts from "typescript-v6-api";
-import type { PrimordialPolicy } from "../src/driver/pack.ts";
+import type { LinuxPackTarget, PrimordialPolicy } from "../src/driver/pack.ts";
 import { walkDirectoryTree } from "../src/file-tree.ts";
 import { FIXTURE_PRIMORDIALS } from "../src/test-harness-defaults.ts";
 import { primordialInventoryConfig } from "./primordial-inventory-config.ts";
@@ -15,6 +15,7 @@ export interface NativeTestPackVariant {
 }
 
 const repositoryRoot = path.resolve(import.meta.dirname, "..");
+const driverSupport = path.join(repositoryRoot, "tests/poc/support.ts");
 
 function nativeTestFiles(filters: ReadonlyArray<string>): Array<string> {
 	const directories = [
@@ -170,7 +171,8 @@ function collectEngineVariants(
 	syntax: typeof ts,
 	file: string,
 	source: string,
-	add: (variant: NativeTestPackVariant) => void,
+	add: (variant: NativeTestPackVariant, isolated: boolean) => void,
+	hostTarget?: LinuxPackTarget,
 ): Array<string> {
 	const tree = syntax.createSourceFile(file, source, syntax.ScriptTarget.Latest, true);
 	const imports = new Map<string, Value>();
@@ -181,6 +183,7 @@ function collectEngineVariants(
 		)
 			continue;
 		const module = statement.moduleSpecifier.text;
+		const support = path.resolve(path.dirname(file), module) === driverSupport;
 		const named = statement.importClause?.namedBindings;
 		if (!named || statement.importClause?.phaseModifier === syntax.SyntaxKind.TypeKeyword)
 			continue;
@@ -195,10 +198,12 @@ function collectEngineVariants(
 				if (module.endsWith("/test-harness.ts") && harnessCalls.has(harness)) {
 					imports.set(name.text, { harness });
 				} else if (
-					module.endsWith("/poc/support.ts") &&
+					support &&
 					(harness === "prepareHostEvalPack" || harness === "prepareHostPack")
 				) {
 					imports.set(name.text, { harness });
+				} else if (support && harness === "hostTarget" && hostTarget !== undefined) {
+					imports.set(name.text, hostTarget);
 				} else if (
 					module.endsWith("/primordial-binding-guards.ts") &&
 					harness === "buildGuardPair"
@@ -523,6 +528,21 @@ function collectEngineVariants(
 		}
 		if (syntax.isCallExpression(node)) {
 			const callee = node.expression;
+			// A known host guard keeps platform-specific hooks out of the Linux plan.
+			if (
+				hostTarget !== undefined &&
+				syntax.isCallExpression(callee) &&
+				syntax.isPropertyAccessExpression(callee.expression) &&
+				["skipIf", "runIf"].includes(callee.expression.name.text)
+			) {
+				const method = callee.expression.name.text;
+				const condition = evaluate(callee.arguments[0], bindings);
+				if (
+					(method === "skipIf" && condition === true) ||
+					(method === "runIf" && condition === false)
+				)
+					return;
+			}
 			const called = evaluate(callee, bindings);
 			if (isHarnessCall(called)) {
 				const options: Value =
@@ -538,7 +558,11 @@ function collectEngineVariants(
 						`${path.relative(repositoryRoot, file)}:${line + 1} (${called.harness})`,
 					);
 				} else {
-					add(variant);
+					add(
+						variant,
+						called.harness === "prepareHostPack" &&
+							property(options, "store") !== undefined,
+					);
 				}
 			}
 			if (isCallable(called)) {
@@ -590,16 +614,18 @@ function collectEngineVariants(
 
 interface FixturePackRequirements {
 	variants: Array<NativeTestPackVariant>;
+	isolated: Array<NativeTestPackVariant>;
 	unresolved: Array<string>;
 }
 
 export function createNativeTestPackSelector() {
 	const requirements = new Map<string, FixturePackRequirements>();
-	return (files: ReadonlyArray<string>) =>
-		selectNativeTestPackFiles(
-			[...new Set(files.map((file) => path.resolve(repositoryRoot, file)))],
-			requirements,
-		);
+	return {
+		variants: (files: ReadonlyArray<string>) =>
+			selectNativeTestPackFiles(files, requirements),
+		driverFiles: (files: ReadonlyArray<string>, hostTarget: LinuxPackTarget) =>
+			fixturePackRequirements(files, requirements, hostTarget),
+	};
 }
 
 export async function nativeTestPackVariants(
@@ -613,6 +639,68 @@ export async function nativeTestPackVariants(
 	return selectNativeTestPackFiles(files, new Map());
 }
 
+async function fixturePackRequirements(
+	files: ReadonlyArray<string>,
+	requirements: Map<string, FixturePackRequirements>,
+	hostTarget?: LinuxPackTarget,
+) {
+	const { default: syntax } = await import("typescript-v6-api");
+	const selected = [...new Set(files.map((file) => path.resolve(repositoryRoot, file)))];
+	const result = selected.map((file) => {
+		const key = `${hostTarget ?? ""}\0${file}`;
+		let requirement = requirements.get(key);
+		if (requirement === undefined) {
+			const variants = new Map<string, NativeTestPackVariant>();
+			const isolated = new Map<string, NativeTestPackVariant>();
+			const add = (variant: NativeTestPackVariant, privateStore = false) => {
+				(privateStore ? isolated : variants).set(nativeTestPackKey(variant), variant);
+			};
+			if (
+				file ===
+				path.join(
+					repositoryRoot,
+					"tests/native/primordial-binding-guard-realm-writers.test.ts",
+				)
+			) {
+				// Its imported test builder enables realms on a mutable runtime.
+				add({ primordials: "mutable", realmsEnabled: true });
+			}
+			if (
+				file === path.join(repositoryRoot, "tests/native/primordial-inventory.test.ts")
+			) {
+				// This test requests the profiling format by invoking a separate CLI.
+				const { engine } = primordialInventoryConfig("diagnostic");
+				add({
+					primordials: engine.primordials,
+					realmsEnabled: engine.realms || engine.eval === true,
+					runtimeCompiler: engine.eval === true,
+					profileEnabled: true,
+					perfStats: true,
+				});
+			}
+			const unresolved = collectEngineVariants(
+				syntax,
+				file,
+				readFileSync(file, "utf8"),
+				add,
+				hostTarget,
+			);
+			requirement = {
+				variants: [...variants.values()],
+				isolated: [...isolated.values()],
+				unresolved,
+			};
+			requirements.set(key, requirement);
+		}
+		return { file: path.relative(repositoryRoot, file), ...requirement };
+	});
+	const unresolved = result.flatMap((entry) => entry.unresolved);
+	if (unresolved.length > 0) {
+		throw new Error(`Unresolved native fixture pack options:\n${unresolved.join("\n")}`);
+	}
+	return result;
+}
+
 async function selectNativeTestPackFiles(
 	files: ReadonlyArray<string>,
 	requirements: Map<string, FixturePackRequirements>,
@@ -623,52 +711,8 @@ async function selectNativeTestPackFiles(
 	};
 	add({ primordials: "locked" });
 	add({ primordials: "mutable" });
-	const { default: syntax } = await import("typescript-v6-api");
-	const unresolved = files.flatMap((file) => {
-		let requirement = requirements.get(file);
-		if (requirement === undefined) {
-			const found: Array<NativeTestPackVariant> = [];
-			if (
-				file ===
-				path.join(
-					repositoryRoot,
-					"tests/native/primordial-binding-guard-realm-writers.test.ts",
-				)
-			) {
-				// Its imported test builder enables realms on a mutable runtime.
-				found.push({ primordials: "mutable", realmsEnabled: true });
-			}
-			if (
-				file === path.join(repositoryRoot, "tests/native/primordial-inventory.test.ts")
-			) {
-				// This test requests the profiling format by invoking a separate CLI.
-				const { engine } = primordialInventoryConfig("diagnostic");
-				found.push({
-					primordials: engine.primordials,
-					realmsEnabled: engine.realms || engine.eval === true,
-					runtimeCompiler: engine.eval === true,
-					profileEnabled: true,
-					perfStats: true,
-				});
-			}
-			requirement = {
-				variants: found,
-				unresolved: collectEngineVariants(
-					syntax,
-					file,
-					readFileSync(file, "utf8"),
-					(variant) => {
-						found.push(variant);
-					},
-				),
-			};
-			requirements.set(file, requirement);
-		}
-		for (const variant of requirement.variants) add(variant);
-		return requirement.unresolved;
-	});
-	if (unresolved.length > 0) {
-		throw new Error(`Unresolved native fixture pack options:\n${unresolved.join("\n")}`);
+	for (const entry of await fixturePackRequirements(files, requirements)) {
+		for (const variant of [...entry.variants, ...entry.isolated]) add(variant);
 	}
 	return [...variants.keys()].sort().map((key) => variants.get(key)!);
 }
