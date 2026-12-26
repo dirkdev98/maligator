@@ -30,14 +30,10 @@ const fullOnlyUnitTests = readFileSync(
 	.map((line) => line.trim())
 	.filter((line) => line.length > 0 && !line.startsWith("#"));
 const runningFullOnlyUnitTests = process.env.MAL_TEST_UNIT_FULL_ONLY === "1";
-const LONG_NATIVE_FILE_SECONDS = 60;
+const LONG_FILE_SECONDS = 60;
 
-/**
- * Shuffles files with the run's seed, as `shuffle.files` does, except that native files
- * recorded at a minute or more start first, longest first: a long file that starts last
- * otherwise sets the length of its whole shard.
- */
-class LongNativeFilesFirst extends BaseSequencer {
+// A late start for a long native or full-only unit file can leave the other workers idle.
+class LongFilesFirst extends BaseSequencer {
 	override sort(files: Array<TestSpecification>): Promise<Array<TestSpecification>> {
 		let state = this.ctx.config.sequence.seed >>> 0;
 		const random = () => {
@@ -56,16 +52,20 @@ class LongNativeFilesFirst extends BaseSequencer {
 			process.platform,
 			sanitizerBuild ? "sanitizer" : undefined,
 		).files;
-		const seconds = (file: TestSpecification) =>
-			file.project.name === "native"
-				? (recorded.get(path.relative(this.ctx.config.root, file.moduleId))?.typical ?? 0)
-				: 0;
+		const seconds = (file: TestSpecification) => {
+			const name = path
+				.relative(this.ctx.config.root, file.moduleId)
+				.split(path.sep)
+				.join("/");
+			if (file.project.name !== "native" && !fullOnlyUnitTests.includes(name)) return 0;
+			return recorded.get(name)?.typical ?? 0;
+		};
 		const long = shuffled
-			.filter((file) => seconds(file) >= LONG_NATIVE_FILE_SECONDS)
+			.filter((file) => seconds(file) >= LONG_FILE_SECONDS)
 			.sort((left, right) => seconds(right) - seconds(left));
 		return Promise.resolve([
 			...long,
-			...shuffled.filter((file) => seconds(file) < LONG_NATIVE_FILE_SECONDS),
+			...shuffled.filter((file) => seconds(file) < LONG_FILE_SECONDS),
 		]);
 	}
 }
@@ -75,7 +75,7 @@ export default defineConfig({
 		watch: false,
 		fsModuleCache: true,
 		fsModuleCachePath: ".cache/vitest",
-		sequence: { shuffle: { files: true }, sequencer: LongNativeFilesFirst },
+		sequence: { shuffle: { files: true }, sequencer: LongFilesFirst },
 
 		projects: [
 			{
