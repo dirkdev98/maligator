@@ -8,6 +8,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { cacheNodeReference } from "../helpers/node-reference-cache.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const FIXTURE = "tests/local/node-sqlite-api.mjs";
@@ -24,8 +25,9 @@ beforeAll(() => {
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 const run = (backend: "compiled" | "interpreted", scenario: string) =>
 	runToStdout(binaries[backend], { env: { NODE_SQLITE_CASE: scenario, ...STRESS_ENV } });
-const nodeOutput = (scenario: string) =>
-	nodeReferenceOutput([FIXTURE], { env: { ...process.env, NODE_SQLITE_CASE: scenario } });
+const nodeOutput = cacheNodeReference((scenario: string) =>
+	nodeReferenceOutput([FIXTURE], { env: { ...process.env, NODE_SQLITE_CASE: scenario } }),
+);
 
 describe.each(["compiled", "interpreted"] as const)(
 	"node:sqlite DatabaseSync and StatementSync in %s code",

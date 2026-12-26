@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
@@ -10,6 +10,17 @@ import {
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+
+const fixture = "tests/local/node-fs-mkdtemp.mjs";
+const referenceRoot = mkdtempSync(path.join(tmpdir(), "mal-mkdtemp-reference-"));
+const fixtureEnv = { MAL_MKDTEMP_ROOT: referenceRoot };
+let expected: string;
+beforeAll(() => {
+	expected = nodeReferenceOutput([fixture], {
+		env: { ...process.env, ...fixtureEnv },
+	}).trim();
+});
+afterAll(() => rmSync(referenceRoot, { recursive: true, force: true }));
 
 it.each([
 	{ label: "default", config: undefined },
@@ -23,11 +34,7 @@ it.each([
 	"creates temporary directories with Node encodings, option effects, callback timing, and async branding ($label)",
 	({ config }) => {
 		const directory = mkdtempSync(path.join(tmpdir(), "mal-mkdtemp-"));
-		const fixture = "tests/local/node-fs-mkdtemp.mjs";
 		try {
-			const expected = nodeReferenceOutput([fixture], {
-				env: { ...process.env, MAL_MKDTEMP_ROOT: directory },
-			}).trim();
 			const pair = buildBackendPairFromOneProgramImage({
 				fixture,
 				config,
@@ -37,9 +44,9 @@ it.each([
 			});
 			for (const binary of [pair.compiled, pair.interpreted]) {
 				for (const env of [{}, STRESS_ENV]) {
-					expect(
-						runToStdout(binary, { env: { ...env, MAL_MKDTEMP_ROOT: directory } }).trim(),
-					).toBe(expected);
+					expect(runToStdout(binary, { env: { ...env, ...fixtureEnv } }).trim()).toBe(
+						expected,
+					);
 				}
 			}
 		} finally {

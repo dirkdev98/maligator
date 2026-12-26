@@ -3,9 +3,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildNativeBinary, HOST_MAIN, runToStdout } from "../../src/test-harness.ts";
+import { cacheNodeReference } from "../helpers/node-reference-cache.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/node-timeout-refresh.mjs";
+const referenceOutput = cacheNodeReference((scenario: string) =>
+	nodeReferenceOutput(["--expose-gc", fixture], {
+		env: { ...process.env, MAL_TIMER_REFRESH_SCENARIO: scenario },
+		timeout: 5000,
+	}),
+);
+
 const outDir = mkdtempSync(join(tmpdir(), "mal-timeout-refresh-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
@@ -39,10 +47,7 @@ describe.each(["conservative", "precise"] as const)(
 			],
 		])("%s %s", (scenario) => {
 			const env = { ...process.env, MAL_TIMER_REFRESH_SCENARIO: scenario };
-			const expected = nodeReferenceOutput(["--expose-gc", fixture], {
-				env,
-				timeout: 5000,
-			});
+			const expected = referenceOutput(scenario);
 			expect(
 				runToStdout(binary, { env: { ...env, MAL_HOST_GC: "1" }, timeoutMs: 5000 }),
 			).toBe(expected);
