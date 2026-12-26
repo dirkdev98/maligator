@@ -26,19 +26,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-26.04, lane: native, shard: 1, shards: 5 }
-          - { os: ubuntu-26.04, lane: native, shard: 2, shards: 5 }
-          - { os: ubuntu-26.04, lane: native, shard: 3, shards: 5 }
-          - { os: ubuntu-26.04, lane: native, shard: 4, shards: 5 }
-          - { os: ubuntu-26.04, lane: native, shard: 5, shards: 5 }
+          - { os: ubuntu-26.04, lane: native, shard: 1, shards: 4 }
+          - { os: ubuntu-26.04, lane: native, shard: 2, shards: 4 }
+          - { os: ubuntu-26.04, lane: native, shard: 3, shards: 4 }
+          - { os: ubuntu-26.04, lane: native, shard: 4, shards: 4 }
           - { os: ubuntu-26.04, lane: sanitizer, shard: 1, shards: 3 }
           - { os: ubuntu-26.04, lane: sanitizer, shard: 2, shards: 3 }
           - { os: ubuntu-26.04, lane: sanitizer, shard: 3, shards: 3 }
-          - { os: ubuntu-26.04-arm, lane: native, shard: 1, shards: 5 }
-          - { os: ubuntu-26.04-arm, lane: native, shard: 2, shards: 5 }
-          - { os: ubuntu-26.04-arm, lane: native, shard: 3, shards: 5 }
-          - { os: ubuntu-26.04-arm, lane: native, shard: 4, shards: 5 }
-          - { os: ubuntu-26.04-arm, lane: native, shard: 5, shards: 5 }
+          - { os: ubuntu-26.04-arm, lane: native, shard: 1, shards: 4 }
+          - { os: ubuntu-26.04-arm, lane: native, shard: 2, shards: 4 }
+          - { os: ubuntu-26.04-arm, lane: native, shard: 3, shards: 4 }
+          - { os: ubuntu-26.04-arm, lane: native, shard: 4, shards: 4 }
           - { os: ubuntu-26.04-arm, lane: sanitizer, shard: 1, shards: 3 }
           - { os: ubuntu-26.04-arm, lane: sanitizer, shard: 2, shards: 3 }
           - { os: ubuntu-26.04-arm, lane: sanitizer, shard: 3, shards: 3 }

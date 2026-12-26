@@ -304,7 +304,7 @@ driver verification run on every push. Set the repository variable
 `macos-15`.
 
 ```sh
-npm run test:native:remainder -- --workers 4 --lane native --shard 1/5
+npm run test:native:remainder -- --workers 4 --lane native --shard 1/4
 npm run test:native:remainder -- --workers 4 --lane sanitizer --shard 1/3
 npm run test:native:remainder -- --workers 3 --lane remainder --shard 1/3
 ```
