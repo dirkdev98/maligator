@@ -15,16 +15,26 @@ const diagnostic = vi.hoisted(() => ({
 	failOnCall: 2 as number | undefined,
 	calls: 0,
 	ordinaryCalls: 0,
+	nativeCache: undefined as string | undefined,
 }));
 
 vi.mock("../scripts/bench-http-ordinary.ts", () => ({
-	prepareHttpBinaries: () => ({
-		binaries: {
-			base: { bare: "base-bare", express: "base-express" },
-			head: { bare: "head-bare", express: "head-express" },
-		},
-		identity: { fixtures: {}, configurations: {}, binaries: {}, tools: {} },
-	}),
+	prepareHttpBinaries: (
+		_base: string,
+		_head: string,
+		_scratch: string,
+		_deadline: number,
+		nativeCache: string | undefined,
+	) => {
+		diagnostic.nativeCache = nativeCache;
+		return {
+			binaries: {
+				base: { bare: "base-bare", express: "base-express" },
+				head: { bare: "head-bare", express: "head-express" },
+			},
+			identity: { fixtures: {}, configurations: {}, binaries: {}, tools: {} },
+		};
+	},
 	runHttpSnapshot: () => {
 		diagnostic.ordinaryCalls++;
 		return { http: { oracleDigest: "fixture", bare: { malRps: 100, nodeRps: 100 } } };
@@ -66,9 +76,11 @@ test("a failed HTTP GC diagnostic preserves and resumes the complete ordinary co
 		"-qm",
 		"fixture",
 	);
+	const nativeCache = path.join(root, "native-cache");
 	const options = {
 		baseRef: "HEAD",
 		lanes: ["http"],
+		extraArgs: ["--native-cache-dir", nativeCache],
 		pairs: 1,
 		maxPairs: 1,
 		repository,
@@ -79,6 +91,7 @@ test("a failed HTTP GC diagnostic preserves and resumes the complete ordinary co
 	diagnostic.ordinaryCalls = 0;
 	const failed = await runBenchmarkComparison(options);
 	expect(failed.exitCode).toBe(2);
+	expect(diagnostic.nativeCache).toBe(nativeCache);
 	const directory = path.dirname(failed.reportPath);
 	const report = JSON.parse(readFileSync(failed.reportPath, "utf8")) as {
 		metrics: Array<unknown>;
