@@ -285,6 +285,28 @@ for (const [index, owner] of [resolver, promiseResolver].entries()) {
 		`Resolver ${index} keeps its own server`,
 	);
 }
+const firstModuleServers = dns.getServers();
+const previousPromiseResolve4 = dnsPromises.resolve4;
+dnsPromises.setServers(promiseResolver.getServers());
+check(
+	plain(await callbackResolve("resolve4", "records.test")) ===
+		'["192.0.2.10","192.0.2.20"]',
+	"the promise setter leaves the callback resolver bound to its server",
+);
+check(
+	plain(await dnsPromises.resolve4("records.test")) === '["192.0.2.31"]',
+	"the promise setter rebinds promise queries",
+);
+check(
+	plain(await previousPromiseResolve4("records.test")) === '["192.0.2.10","192.0.2.20"]',
+	"an extracted promise query retains its server",
+);
+dns.setServers(resolver.getServers());
+check(
+	plain(await dnsPromises.resolve4("records.test")) === '["192.0.2.30"]',
+	"the callback setter rebinds promise queries",
+);
+dns.setServers(firstModuleServers);
 check(
 	plain(
 		await new Promise((resolve) =>

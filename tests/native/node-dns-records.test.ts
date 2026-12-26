@@ -126,4 +126,13 @@ describe.runIf(process.platform === "linux")("DNS host failures", () => {
 			}),
 		).toBe("pipe EMFILE\n");
 	});
+
+	test("rejects promise queries when copying the server list fails", () => {
+		expect(
+			runToStdout(binary, {
+				timeoutMs: 5000,
+				env: { DNS_TEST_SNAPSHOT_FAILURE: "1" },
+			}),
+		).toBe("snapshot Out of memory Out of memory\n");
+	});
 });
