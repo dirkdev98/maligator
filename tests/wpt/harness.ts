@@ -898,7 +898,7 @@ function assert_not_equals(actual, expected, message) {
 }
 function assert_approx_equals(actual, expected, epsilon, message) {
   if (typeof actual !== "number" || typeof expected !== "number" || typeof epsilon !== "number" ||
-      Math.abs(actual - expected) > epsilon) {
+      !(Math.abs(actual - expected) <= epsilon)) {
     __wpt_fail((message ? message + ": " : "") + "expected " + String(actual) + " to be within " + String(epsilon) + " of " + String(expected));
   }
 }
@@ -913,7 +913,7 @@ function assert_array_equals(actual, expected, message) {
 }
 function assert_implements(condition, message) { assert_true(!!condition, message); }
 function assert_object_equals(actual, expected, message) {
-  if (typeof actual !== "object" || actual === null) {
+  if (typeof actual !== "object" || actual === null || typeof expected !== "object" || expected === null) {
     __wpt_fail((message ? message + ": " : "") + "expected an object");
   }
   function check_equal(actualObject, expectedObject, stack) {
@@ -924,6 +924,9 @@ function assert_object_equals(actual, expected, message) {
         __wpt_fail((message ? message + ": " : "") + "unexpected property " + property);
       }
       if (typeof actualObject[property] === "object" && actualObject[property] !== null) {
+        if (typeof expectedObject[property] !== "object" || expectedObject[property] === null) {
+          __wpt_fail((message ? message + ": " : "") + "property " + property + " differs");
+        }
         if (stack.indexOf(actualObject[property]) === -1) {
           check_equal(actualObject[property], expectedObject[property], stack);
         }
@@ -951,9 +954,8 @@ function assert_throws_dom(name, callback, message) {
   if (error === null || error.name !== name) __wpt_fail((message ? message + ": " : "") + "expected " + name);
 }
 function assert_throws_exactly(expected, callback, message) {
-  var error = null;
-  try { callback(); } catch (caught) { error = caught; }
-  if (error !== expected) __wpt_fail((message ? message + ": " : "") + "expected exact thrown value");
+  try { callback(); } catch (caught) { if (caught === expected) return; }
+  __wpt_fail((message ? message + ": " : "") + "expected exact thrown value");
 }
 function assert_unreached(message) { __wpt_fail(message || "reached unreachable code"); }
 function done() {

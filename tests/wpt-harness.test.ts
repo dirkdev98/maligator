@@ -507,6 +507,29 @@ promise_test(() => {
 		expect(parsed.subtests).toMatchObject([{ status: "PASS" }]);
 	});
 
+	it.each([
+		[
+			"nested object instead of undefined",
+			"assert_object_equals({ value: {} }, { value: undefined });",
+			"property value differs",
+		],
+		[
+			"unordered numeric comparison",
+			"assert_approx_equals(NaN, 10, 0.25);",
+			"to be within",
+		],
+		[
+			"normal return instead of throwing null",
+			"assert_throws_exactly(null, function() {});",
+			"expected exact thrown value",
+		],
+	])("reports %s as a failed subtest", (_label, assertion, message) => {
+		const parsed = runProgram(`test(function() { ${assertion} }, 'assertion');`);
+		expect(parsed.subtests).toMatchObject([
+			{ status: "FAIL", message: expect.stringContaining(message) },
+		]);
+	});
+
 	it("supports global timeouts, object assertions, and test cleanup", () => {
 		const source = String.raw`
 var original = globalThis.ReadableStream;
