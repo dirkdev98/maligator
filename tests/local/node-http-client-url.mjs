@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { Agent, createServer, request } from "node:http";
+import { createServer as createTcpServer } from "node:net";
 
 const fetchJson = (...input) =>
 	new Promise((resolve, reject) => {
@@ -142,6 +143,51 @@ const cases = {
 			});
 			const query = await fetchJson(`http://127.0.0.1:${port}?value=yes#ignored`);
 			assert.equal(query.path, "/?value=yes");
+		});
+	},
+	async duplicates() {
+		const server = createTcpServer((socket) => {
+			socket.once("data", () => {
+				socket.end(
+					"HTTP/1.1 200 OK\r\nAge: 12\r\naGe: 18\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+				);
+			});
+		});
+		await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+		try {
+			for (const [options, expected] of [
+				[{}, "12"],
+				[{ joinDuplicateHeaders: true }, "12, 18"],
+			]) {
+				const headers = await new Promise((resolve, reject) => {
+					const outgoing = request(
+						{
+							host: "127.0.0.1",
+							port: server.address().port,
+							agent: false,
+							...options,
+						},
+						(response) => {
+							response.on("error", reject);
+							response.on("end", () =>
+								resolve([response.headers.age, response.rawHeaders]),
+							);
+							response.resume();
+						},
+					);
+					outgoing.on("error", reject);
+					outgoing.end();
+				});
+				assert.deepEqual(headers, [
+					expected,
+					["Age", "12", "aGe", "18", "Content-Length", "0", "Connection", "close"],
+				]);
+			}
+		} finally {
+			await new Promise((resolve) => server.close(resolve));
+		}
+		assert.throws(() => request({ joinDuplicateHeaders: "yes" }), {
+			code: "ERR_INVALID_ARG_TYPE",
 		});
 	},
 	async invalid() {
