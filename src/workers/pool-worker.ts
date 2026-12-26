@@ -6,6 +6,7 @@ import {
 } from "maligator:internal/workers";
 import type { MessagePort } from "maligator:internal/workers";
 import type { TaskContext } from "maligator:workers";
+import { nextTaskSequence } from "./pool-protocol.ts";
 import type { PoolWorkerData, TaskRequest, TaskResponse } from "./runtime.ts";
 import { unwrapTransfer } from "./transfer.ts";
 
@@ -17,12 +18,6 @@ const taskModule = await loadPoolTask(data.entry);
 let active = false;
 let sequence = 0;
 let controller: AbortController | undefined;
-
-// Counts like runtime.ts, which stores a task's sequence in `control` to cancel it.
-function nextTaskSequence(value: number): number {
-	const next = (value + 1) | 0;
-	return next === 0 ? 1 : next;
-}
 
 function abortIfCancelled(): void {
 	if (active && Atomics.load(control, 0) === sequence) controller!.abort();
