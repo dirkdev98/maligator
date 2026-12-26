@@ -4,6 +4,7 @@ import { deserialize, serialize } from "node:v8";
 import type { TargetOptions } from "../../../src/compiler/compile.ts";
 import { analyzeModule } from "../../../src/compiler/source.ts";
 import { JobHandler } from "../../../src/driver/job.ts";
+import { readPackManifest } from "../../../src/driver/pack.ts";
 import type { CompileRequest, JobReply } from "../../../src/driver/protocol.ts";
 import { segmentPayload, sha256, Store } from "../../../src/store/store.ts";
 import type { GeneratedGraph } from "./graph.ts";
@@ -21,15 +22,13 @@ import { median, round, scratchDirectory } from "./harness.ts";
  * projected from these numbers, not run.
  */
 export function probeTransfer(graph: GeneratedGraph, pack: string) {
-	const manifest = JSON.parse(readFileSync(pack, "utf8")) as {
-		minimumOs: string;
-		sdk: { version: string };
-	};
-	const target: TargetOptions = {
-		arch: "arm64",
-		minimumOs: manifest.minimumOs,
-		sdk: manifest.sdk.version,
-	};
+	const manifest = readPackManifest(pack);
+	const target: TargetOptions =
+		manifest.target === "aarch64-apple-darwin"
+			? { arch: "arm64", minimumOs: manifest.minimumOs, sdk: manifest.sdk.version }
+			: manifest.target === "aarch64-unknown-linux-gnu"
+				? { arch: "arm64", format: "elf" }
+				: { arch: "x86-64" };
 	const storeRoot = scratchDirectory("transfer");
 	try {
 		const store = new Store(storeRoot);
@@ -69,7 +68,25 @@ export function probeTransfer(graph: GeneratedGraph, pack: string) {
 			totals.jobMs += performance.now() - started;
 			if (!reply.ok) throw new Error(`${file}: ${JSON.stringify(reply)}`);
 			handler.release([{ moduleId: file, digest: request.digest }]);
-			const body = analyzeModule(file, role, source.toString("utf8"), { digest: sha256 });
+			const analyzed = analyzeModule(file, role, source.toString("utf8"), {
+				digest: sha256,
+			});
+			// A receiving participant needs the lowered data behind the compiler's accessors.
+			const body = {
+				outline: analyzed.outline,
+				text: analyzed.text,
+				requestCells: analyzed.requestCells,
+				families: analyzed.outline.families.map(({ name }) => ({
+					name,
+					ir: analyzed.family(name),
+					positions: analyzed.positions(name),
+					callSites: analyzed.callSites(name),
+					revisits: analyzed.revisits(name),
+					growth: analyzed.growth(name),
+					entry: analyzed.entry(name),
+					origin: analyzed.origin(name),
+				})),
+			};
 			const objects = reply.emitted.map((output) => {
 				const segment = store.readSegment(output.segment);
 				const bytes =
