@@ -6,14 +6,23 @@ import { describe, expect, test } from "vitest";
 const compiler = path.resolve(import.meta.dirname, "../../src/compiler");
 const ASSEMBLERS = ["arm64/assembler.ts", "x64/assembler.ts"];
 
+interface Import {
+	file: string;
+	names: Array<string>;
+}
+
+const moduleImports = new Map<string, Array<Import>>();
+
 /** What a module imports or exports again from other modules of the compiler. */
-function importsOf(file: string) {
+function importsOf(file: string): Array<Import> {
+	const cached = moduleImports.get(file);
+	if (cached !== undefined) return cached;
 	const source = ts.createSourceFile(
 		file,
 		readFileSync(file, "utf8"),
 		ts.ScriptTarget.Latest,
 	);
-	return source.statements.flatMap((statement) => {
+	const imports = source.statements.flatMap((statement) => {
 		if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement))
 			return [];
 		const specifier = statement.moduleSpecifier;
@@ -34,6 +43,8 @@ function importsOf(file: string) {
 		}
 		return [{ file: path.resolve(path.dirname(file), specifier.text), names }];
 	});
+	moduleImports.set(file, imports);
+	return imports;
 }
 
 /** The shortest import chain from a compiler module to each of `targets` that it reaches. */
