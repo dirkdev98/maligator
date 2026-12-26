@@ -59,6 +59,11 @@ struct MalTable {
      * an older symbol in own-keys order.
      */
     bool public_symbol_keys;
+    /**
+     * Every row still has the value that an object literal gave it, so compiled code that
+     * knows the literal can take a constant for a read.
+     */
+    bool as_made;
     i32 *slots;
     MalTableEntry *entries;
 };

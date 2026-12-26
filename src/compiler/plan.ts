@@ -44,7 +44,6 @@ import {
 	familyIr,
 	Forwarding,
 	guardedPrefix,
-	isDeclaredCell,
 	isGuardedCall,
 	mayThrow,
 	namedKind,
@@ -714,12 +713,15 @@ function linkInputs(
 	};
 	/** The known properties of each value that is a constant object. */
 	const objects = new Map<number, ReadonlyMap<string, EncodedConstant>>();
+	/** Those of them that something may have changed. */
+	const guarded = new Set<number>();
 	const readObject = (index: number, specifier: string | null, name: string) => {
 		const object = inputs.objects?.find(
 			(entry) => entry.specifier === specifier && entry.name === name,
 		);
 		if (object === undefined) return;
 		objects.set(index, new Map(object.fields));
+		if (object.guarded) guarded.add(index);
 		// Like that of a `var`, such a read can't fail, so it goes once nothing uses it.
 		if (object.made && graph.c[index]! >= 0) graph.c[index] = ~graph.c[index]!;
 	};
@@ -940,14 +942,20 @@ function linkInputs(
 					graph.a[index] = bodyOf(live.symbol);
 					graph.b[index] = graph.names.push(ref.local ?? ref.name) - 1;
 					graph.c[index] = live.slot;
-					if (isDeclaredCell(live.slot)) readObject(index, ref.specifier, ref.name);
+					readObject(index, ref.specifier, ref.name);
 				}
 			} else if (graph.op[index] === Op.ModuleRead) {
-				if (isDeclaredCell(graph.c[index]!))
-					readObject(index, null, graph.names[graph.b[index]!]!);
+				readObject(index, null, graph.names[graph.b[index]!]!);
 			} else if (graph.op[index] === Op.GetNamed && objects.has(graph.a[index]!)) {
 				const value = objects.get(graph.a[index]!)!.get(graph.names[graph.b[index]!]!);
-				if (value !== undefined) makeConstant(graph, index, decodeConstant(value));
+				const constant = value && decodeConstant(value);
+				if (value !== undefined && !guarded.has(graph.a[index]!))
+					makeConstant(graph, index, constant);
+				else if (
+					typeof constant === "number" &&
+					Object.is(constant, constant & 0x7fff_ffff)
+				)
+					graph.c[index] = ~constant;
 			} else if (
 				graph.op[index] === Op.Param &&
 				graph.a[index] === CommonJSParameter.require &&

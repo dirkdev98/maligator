@@ -8,9 +8,17 @@ import { planUse } from "./program.ts";
  */
 
 const count = (ops: Uint8Array, op: number) => ops.filter((code) => code === op).length;
-const reads = (files: Readonly<Record<string, string>>) => {
-	const { ir } = planUse(files);
+const reads = (
+	files: Readonly<Record<string, string>>,
+	options?: Parameters<typeof planUse>[1],
+) => {
+	const { ir } = planUse(files, options);
 	return { named: count(ir.op, Op.GetNamed), cells: count(ir.op, Op.ModuleRead) };
+};
+/** How many reads take a number that they check the object for. */
+const checkedReads = (text: string) => {
+	const { ir } = planUse({ "main.js": text });
+	return ir.op.filter((op, index) => op === Op.GetNamed && ir.c[index]! < 0).length;
 };
 
 const OP = "export const Op = { Add: 1, Sub: 2 };\n";
@@ -46,6 +54,13 @@ export const give = (to) => to(Op);`,
 				"main.js": `const BASE = 4;
 const Op = { Mask: (1 << 3) | BASE };
 export const use = () => Op.Mask;`,
+			},
+		],
+		[
+			"of an object that has array indices too",
+			{
+				"main.js": `const Op = { 0: "Add", Add: 0, "1": globalThis.sub };
+export const use = () => Op.Add;`,
 			},
 		],
 		[
@@ -136,5 +151,102 @@ describe("a read by name stays a read when some module", () => {
 		],
 	])("%s", (_, op) => {
 		expect(reads({ "main.js": USE, "op.js": op }).named).toBeGreaterThan(0);
+	});
+});
+
+describe("an enum is a constant object", () => {
+	const USE_KIND = "export const use = (x) => (x === Kind.A ? Kind.B : Kind.C);";
+	const FILL = `Kind[Kind["A"] = 0] = "A"; Kind[Kind["B"] = -1] = "B"; Kind["C"] = "c";`;
+	const isFolded = (text: string, options?: Parameters<typeof planUse>[1]) =>
+		reads({ "main.js": text }, options).named === 0;
+
+	test.each<readonly [name: string, text: string]>([
+		[
+			"of tsc",
+			`var Kind; (function (Kind) { ${FILL} })(Kind || (Kind = {})); ${USE_KIND}`,
+		],
+		[
+			"of esbuild",
+			`var Kind = /* @__PURE__ */ ((Kind2) => { ${FILL.replaceAll("Kind", "Kind2")} return Kind2; })(Kind || {}); ${USE_KIND}`,
+		],
+		[
+			"that a minifier wrote",
+			`var a = 1, Kind = (e => (e[e.A = 0] = "A", e[e.B = 1] = "B", e.C = "c", e))(Kind || {}), b = 2; ${USE_KIND}`,
+		],
+		[
+			"with a second and a third name",
+			`var Own = (e => (e[e.A = 0] = "A", e[e.B = 1] = "B", e.C = "c", e))(Own || {}); const Other = Own; var Kind = Other; ${USE_KIND}`,
+		],
+	])("%s", (_, text) => {
+		expect(isFolded(text)).toBe(true);
+	});
+
+	test("that a module exports, also under a second name", () => {
+		expect(
+			reads({
+				"main.js": `import { Kind, Same } from "./kind.js";
+export const use = (x) => (x === Kind.A ? Same.B : Kind.C);`,
+				"kind.js": `export var Kind;\n(function (Kind) { ${FILL} })(Kind || (Kind = {}));\nexport const Same = Kind;`,
+			}).named,
+		).toBe(0);
+	});
+
+	test.each<readonly [name: string, text: string]>([
+		[
+			"has a second declaration",
+			`var Kind; (function (Kind) { ${FILL} })(Kind || (Kind = {})); (function (Kind) { Kind["A"] = 7 })(Kind || (Kind = {}));`,
+		],
+		[
+			"had a value before",
+			`var Kind = { A: 1 }; var Kind = ((e) => { e.B = 2; e.C = 3; return e; })(Kind || {});`,
+		],
+		[
+			"gets another value later",
+			`var Kind; (function (Kind) { ${FILL} })(Kind || (Kind = {})); export const set = (to) => { Kind = to };`,
+		],
+		[
+			"calls a function for a member",
+			`var Kind = ((e) => { e.A = globalThis.f(e); e.B = 1; e.C = 2; return e; })(Kind || {});`,
+		],
+		[
+			"has a member that is assigned later",
+			`var Kind = ((e) => { e.A = 0; e.B = 1; e.C = 2; return e; })(Kind || {}); Kind.B = 5;`,
+		],
+		[
+			"goes to other code through its second name",
+			`var Kind = ((e) => { e.A = 0; e.B = 1; e.C = 2; return e; })(Kind || {}); const Same = Kind; globalThis.take(Same);`,
+		],
+	])("but not one that %s", (_, text) => {
+		expect(isFolded(`${text}\n${USE_KIND}`)).toBe(false);
+	});
+
+	test.each<readonly [name: string, text: string, checked: number]>([
+		[
+			"other code gets hold of it",
+			`var Kind = (e => (e[e.A = 0] = "A", e[e.B = 1] = "B", e.C = "c", e))(Kind || {}); globalThis.take(Kind);`,
+			2,
+		],
+		[
+			"code can run before it",
+			`export const early = () => Kind.A; early(); var Kind = (e => (e[e.A = 0] = "A", e[e.B = 1] = "B", e[e.C = 2] = "C", e))(Kind || {});`,
+			3,
+		],
+		[
+			"code can run before its second name",
+			`export const early = () => Kind.A; early(); var Own = (e => (e[e.A = 0] = "A", e[e.B = 1] = "B", e[e.C = 2] = "C", e))(Own || {}); var Kind = Own;`,
+			3,
+		],
+		[
+			"it has no array index, whose table shows a change",
+			`var Kind = (e => (e.A = 0, e.B = 1, e.C = 2, e))(Kind || {}); globalThis.take(Kind);`,
+			0,
+		],
+	])("whose numbers a read checks when %s", (_, text, checked) => {
+		expect(checkedReads(`${text}\n${USE_KIND}`)).toBe(checked);
+	});
+
+	test("but not while Object.prototype can have setters", () => {
+		const text = `var Kind; (function (Kind) { ${FILL} })(Kind || (Kind = {})); ${USE_KIND}`;
+		expect(isFolded(text, { mutablePrimordials: true })).toBe(false);
 	});
 });

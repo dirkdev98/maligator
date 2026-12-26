@@ -23,6 +23,7 @@ import {
 	OBJECT_BORROWS_OFFSET,
 	OBJECT_EXTERNAL_STORAGE,
 	STORAGE_OVERFLOW_OFFSET,
+	TABLE_AS_MADE_OFFSET,
 	MATH_CALLBACKS,
 	FUNCTION_ENVIRONMENT_OFFSET,
 	FUNCTION_INDEX_OFFSET,
@@ -4373,6 +4374,21 @@ function encode<Relocation>(
 			(current.rep[a] === BOXED && (immediate || current.rep[b] === BOXED))
 		);
 	};
+	/** To `miss` unless the object keeps its properties in a table that still is as a literal made it. */
+	const branchUnlessAsMade = (object: General, miss: number) => {
+		asm.constant64(TAG, BigInt(Value.objectClass) << 48n);
+		asm.branch64("lo", object, TAG, miss);
+		asm.payload(CELL, object);
+		asm.load16(LOADED, CELL, OBJECT_FLAGS_OFFSET);
+		// Both bits, the highest ones, say that the record is outside the cell.
+		asm.constant32(TAG, OBJECT_STORAGE_MASK);
+		asm.branch32("lo", LOADED, TAG, miss);
+		asm.load64(CELL, CELL, OBJECT_STORAGE_OFFSET);
+		asm.load64(CELL, CELL, STORAGE_OVERFLOW_OFFSET);
+		asm.branchZero64(CELL, true, miss);
+		asm.load8(TAG, CELL, TABLE_AS_MADE_OFFSET);
+		asm.branchZero32(TAG, true, miss);
+	};
 	/** Bits of `MalObject`'s flag halfword where `openObject` leaves them. */
 	const flagsInHeader = (flags: number) =>
 		BigInt(flags) << BigInt(8 * OBJECT_FLAGS_OFFSET);
@@ -6565,7 +6581,8 @@ function encode<Relocation>(
 							? heapType.dataView
 							: -1;
 				const builtinMember = ir.op[a] === Op.Global;
-				const specialized = methodOf >= 0 || builtinMember || name === "length";
+				const specialized =
+					c >= 0 && (methodOf >= 0 || builtinMember || name === "length");
 				const loadOwnField = (fallback: number) => {
 					const load = () => {
 						const at = locationOf(index);
@@ -6583,7 +6600,12 @@ function encode<Relocation>(
 					load();
 				};
 				let leavesOpen = false;
-				if (methodOf >= 0) {
+				if (c < 0) {
+					branchUnlessAsMade(object, miss);
+					const to = defGeneral(index);
+					asm.constant64(to, Value.int32Tag | BigInt(~c));
+					resultBoxed(index, to);
+				} else if (methodOf >= 0) {
 					if (methodOf === heapType.array)
 						emitCachedArrayMethod(a, object, stateOffset, miss);
 					else emitCachedMethod(object, methodOf, stateOffset, miss);

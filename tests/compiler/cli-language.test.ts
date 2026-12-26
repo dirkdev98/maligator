@@ -1428,6 +1428,225 @@ export function joined() { return [ONE + NAME, table.a, get(), first, rest, LAST
 		);
 	});
 
+	test("an enum of TypeScript is the object that its function fills, and undefined until then", () => {
+		buildMatchingNode(
+			{
+				"main.js": `import { Kind, Merged, Computed, Odd, describe } from "./kinds.js"
+import * as kinds from "./kinds.js"
+import { seen as before } from "./late.js"
+const n = Number(process.argv[2])
+function early() { try { return Late.A } catch (error) { return error.name + typeof Late } }
+const seen = [...before, early()]
+var Late = ((Late2) => { Late2[Late2["A"] = 0] = "A"; return Late2 })(Late || {})
+seen.push(early(), Late[n], Late[0], Late.B, "A" in Late)
+var Changed = (e => (e[e.X = 0] = "X", e[e.Y = 1] = "Y", e))(Changed || {})
+const readChanged = () => [Changed.X, Changed.Y, Changed[0]]
+seen.push(...readChanged())
+if (n > 0) Changed.X = n
+delete Changed[0]
+seen.push(...readChanged())
+for (const [name, value] of Object.entries({ Kind, Merged, Computed, Odd, Late, Changed })) {
+  const first = Object.getOwnPropertyDescriptor(value, Object.keys(value)[0])
+  console.log(name, JSON.stringify(value), Object.keys(value).join(), JSON.stringify(first))
+  for (const key in value) seen.push(key)
+}
+console.log(Object.getPrototypeOf(Odd) === Object.prototype, Odd.toString, Object.isExtensible(Kind))
+console.log([n, 0, 1, -1, "text", "One"].map(describe).join(), kinds.Kind.One, kinds["Kind"][1], kinds.Again === Kind)
+console.log(seen.join())
+`,
+				"late.js": `export const seen = []
+const early = () => { try { return Late.A } catch (error) { return error.name + typeof Late } }
+seen.push(early())
+var Late = ((Late2) => { Late2[Late2["A"] = 0] = "A"; return Late2 })(Late || {})
+seen.push(early())
+var Twice;
+(function (Twice) { Twice[Twice["A"] = 3] = "A"; })(Twice || (Twice = {}));
+(function (Twice) { Twice[Twice["B"] = 4] = "B"; })(Twice || (Twice = {}));
+var Text;
+(function (Text) { Text["A"] = "a"; Text["B"] = Text.A + "b"; })(Text || (Text = {}));
+seen.push(Text.B)
+var Had = { A: 5 };
+var Had = ((Had2) => { Had2["B"] = 6; return Had2 })(Had || {});
+const reads = () => [Twice.A, Twice.B, Had.A, Had.B]
+seen.push(...reads())
+`,
+				"kinds.js": `export var Kind;
+(function (Kind) {
+    Kind[Kind["Zero"] = 0] = "Zero";
+    Kind[Kind["One"] = 1] = "One";
+    Kind[Kind["Negative"] = -1] = "Negative";
+    Kind[Kind["LastOne"] = 1] = "LastOne";
+    Kind[Kind["Half"] = .5] = "Half";
+    Kind["Text"] = "text";
+})(Kind || (Kind = {}));
+export var Merged;
+(function (Merged) { Merged[Merged["A"] = 3] = "A"; })(Merged || (Merged = {}));
+(function (Merged) { Merged[Merged["B"] = Merged.A + 1] = "B"; })(Merged || (Merged = {}));
+export var Computed;
+(function (Computed) {
+    Computed[Computed["A"] = Kind.One] = "A";
+    Computed[Computed["B"] = "text".length] = "B";
+    Computed["x" + Computed.B] = "C";
+})(Computed || (Computed = {}));
+export var Odd;
+(function (Odd) {
+    Odd["__proto__"] = "none";
+    Odd["toString"] = "own";
+    Odd[Odd["constructor"] = 2] = "constructor";
+})(Odd || (Odd = {}));
+export const Again = Kind;
+export function describe(kind) {
+  switch (kind) {
+    case Again.Zero: return "zero"
+    case Kind.One: return "one"
+    case Kind.Negative: return "negative"
+    case Kind.Text: return "text"
+    default: return Kind[kind]
+  }
+}
+`,
+			},
+			pack,
+		);
+	});
+
+	test("an enum that other code gets hold of has the members which that leaves it", () => {
+		const changes = [
+			"(kind, n) => { kind.A = n }",
+			"(kind) => { delete kind.A }",
+			"(kind) => { for (const key in kind) delete kind[key] }",
+			"(kind, n) => { Object.defineProperty(kind, 'A', { get: () => n + 9 }) }",
+			"(kind, n) => { Object.defineProperty(kind, 'A', { value: n + 5 }) }",
+			"(kind) => { Object.assign(kind, { A: 'text' }) }",
+			"(kind) => { Object.freeze(kind); try { kind.A = 8 } catch {} }",
+			"(kind, n) => { kind.C = n; kind[7] = n }",
+			"(kind) => { Object.setPrototypeOf(kind, { D: 4 }) }",
+			"(kind) => { delete kind[1]; kind.A = 3; kind.A = 1 }",
+		];
+		const names = changes.map((_, index) => `K${index}`);
+		buildMatchingNode(
+			{
+				"main.js": `import { change } from "./change.js"
+const attempt = (read) => { try { return read() } catch (error) { return error.name } }
+const reads = () => [${names.map((name) => `attempt(() => ${name}.A), attempt(() => Same${name}.B), attempt(() => ${name}.C + ${name}.D)`).join()}].join()
+console.log(reads())
+${names.map((name) => `var ${name} = (e => (e[e.A = 1] = "A", e[e.B = 2] = "B", e))(${name} || {}); var Same${name} = ${name};`).join("\n")}
+console.log(reads())
+change([${names.join()}], Number(process.argv[2]))
+console.log(reads())
+const tied = () => { try { return Tied.A } catch (error) { return error.message } }
+console.log(tied())
+const Tied = K9
+var Moved = { A: 5, 5: "A" }
+var Fresh = (e => (e[e.A = 6] = "A", e))(Fresh || {})
+const moved = () => [Moved.A, Fresh.A].join()
+console.log(moved(), attempt(tied))
+Moved = Fresh
+console.log(moved(), attempt(tied))
+var Wide = (e => (e[e.A = 2147483647] = "A", e))(Wide || {})
+const wide = () => [typeof Wide.A, Wide.A + 1, Wide.A === "text", Wide.A ? 1 : 0]
+console.log(wide().join())
+change([K0, K1, K2, K3, K4, Wide], 0)
+console.log(wide().join())
+`,
+				"change.js": `const changes = [${changes.join()}]
+export const change = (kinds, n) => kinds.forEach((kind, index) => changes[index](kind, n))
+`,
+			},
+			pack,
+		);
+	});
+
+	test("an enum in an import cycle is undefined for a module that runs before it", () => {
+		buildMatchingNode(
+			{
+				"main.js": `import { read, first } from "./first.js"
+import { Kind } from "./kind.js"
+console.log(first, read(), Kind[process.argv[2]])
+`,
+				"first.js": `import { Kind } from "./kind.js"
+export function read() { try { return Kind.A } catch (error) { return error.name } }
+export const first = read()
+`,
+				"kind.js": `import { read } from "./first.js"
+export var Kind;
+(function (Kind) { Kind[Kind["A"] = 7] = "A"; })(Kind || (Kind = {}));
+export const again = read()
+`,
+			},
+			pack,
+		);
+	});
+
+	test("a second name keeps what its declaration found, and functions and classes keep their own", () => {
+		buildMatchingNode(
+			{
+				"main.js": `import "./own.js"
+import { Same, plus, table as rows, Shape } from "./names.js"
+const n = Number(process.argv[2])
+console.log(new Shape(n) instanceof Same, Same.name, new Same(2).area(), plus(1, 2), rows.length)
+`,
+				"own.js": `const n = Number(process.argv[2])
+const Base = { x: n }
+const reads = () => { try { return After.x } catch (error) { return error.name } }
+const seen = [reads()]
+const After = Base
+var count = n, before = count
+count++
+const step = (a) => a + 1
+var next = step
+let late = step
+late = (a) => a - 1
+{ const After = "inner"; seen.push(After) }
+const shadow = (After) => After.x
+const later = () => [before, count, next(n), late(n), next.name, After === Base]
+seen.push(reads(), ...later(), shadow({ x: "own" }))
+console.log(...seen)
+`,
+				"names.js": `class Square { constructor(side) { this.side = side } area() { return this.side ** 2 } }
+const Shape = Square
+export { Shape, Shape as Same }
+function add(a, b) { return a + b }
+export var plus = add
+const rows = [1, 2]
+export const table = rows
+`,
+			},
+			pack,
+		);
+	});
+
+	test("code that throws after an enum keeps its line", () => {
+		buildMatchingNode(
+			program(`var Kind;
+(function (Kind) {
+    Kind[Kind["A"] = 0] = "A";
+})(Kind || (Kind = {}));
+function fail() { throw new Error(Kind[0]) }
+try { fail() } catch (error) { console.log(error.stack.split("\\n")[1].match(/fail.*main.js:(\\d+:\\d+)/)[1]) }
+`),
+			pack,
+			[[]],
+		);
+	});
+
+	test("array indices of a literal come first in order, whatever the literal says between them", () => {
+		buildMatchingNode(
+			program(`const n = Number(process.argv[2])
+const make = (v) => ({ b: v, 2: "two", a: 1, 0: v, 1.5: "half", "2": "again", "01": 3, 4294967295: 4, 4294967294: 5, 7n: 6 })
+const rows = [make(n), make(1), { 1: n, get 0() { return n }, a: 1, 0: 2 }, { 0: n, ...make(3), 1: 5 }, { 3: 1, __proto__: { z: n }, y: 2, 1: 0 }]
+for (const row of rows) {
+  const names = []
+  for (const name in row) names.push(name)
+  console.log(JSON.stringify(row), Object.keys(row).join(), names.join(), row[0], row["2"], row.b)
+}
+const local = { 1: n, x: 2, 0: 3 }
+console.log(local[1] + local.x + local[0], local[n])
+`),
+			pack,
+		);
+	});
+
 	test("a module variable that code gives another value reads as the last one", () => {
 		buildMatchingNode(
 			program(`var twice = "one"

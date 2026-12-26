@@ -41,6 +41,7 @@ import {
 } from "./embed-declarations.ts";
 import { privateEntries, requestsWithin } from "./entries.ts";
 import type { PrivateEntry } from "./entries.ts";
+import { writeEnums } from "./enums.ts";
 import { traverseEstree } from "./estree-traversal.ts";
 import type {
 	EvalScopeBinding,
@@ -422,6 +423,8 @@ type ModuleBinding =
 	/** A binding that can be observed through more than one module or family. */
 	| {
 			readonly kind: "state";
+			/** What its declaration calls it, for a binding with a second name. */
+			readonly name?: string;
 			readonly slot: number;
 			readonly hoisted: boolean;
 			readonly mutable: boolean;
@@ -1518,24 +1521,36 @@ export function analyzeModule(
 	const writes = { names: new Set<string>(), nested: { names: nestedWrites } };
 	const isWritten = (name: string) => writes.names.has(name) || nestedWrites.has(name);
 	const declarations: Array<ESTree.Node> = [];
-	for (const statement of statements) {
-		const declaration = declarationOf(statement);
-		if (
-			declaration === null ||
-			statement.type === "ImportDeclaration" ||
-			statement.type === "ExportAllDeclaration"
-		)
-			continue;
-		declarations.push(declaration);
-		if (declaration.type === "VariableDeclaration") {
-			collectDeclarators(declaration);
-			continue;
+	/** Collects the names of the statements, and what the module writes. */
+	const collectStatements = () => {
+		declarations.length = 0;
+		for (const statement of statements) {
+			const declaration = declarationOf(statement);
+			if (
+				declaration === null ||
+				statement.type === "ImportDeclaration" ||
+				statement.type === "ExportAllDeclaration"
+			)
+				continue;
+			declarations.push(declaration);
+			if (declaration.type === "VariableDeclaration") {
+				collectDeclarators(declaration);
+				continue;
+			}
+			const names = new Set<string>();
+			if (!collectNames(declaration, names, writes, closureFree, true))
+				closureFree.add(declaration);
+			namesOf.set(declaration, names);
 		}
-		const names = new Set<string>();
-		if (!collectNames(declaration, names, writes, closureFree, true))
-			closureFree.add(declaration);
-		namesOf.set(declaration, names);
-	}
+	};
+	const asWritten = statements;
+	let enums: Array<string> = [];
+	const useEnums = (hadNone: (name: string) => boolean) => {
+		if (!script && !options.mutablePrimordials)
+			({ statements, names: enums } = writeEnums(asWritten, hadNone));
+		collectStatements();
+	};
+	useEnums(() => true);
 	const dynamicSites =
 		options.evalPolicy === true || runtimeSource
 			? findDirectEvalSites(statements)
@@ -1544,7 +1559,13 @@ export function analyzeModule(
 		dynamicSites !== undefined &&
 		statements.some((node) => dynamicSites.contains.has(node));
 	/** The names whose value is the one their only declaration gives them. */
-	const single = script || moduleEval ? new Set<string>() : singleNames();
+	let single = script || moduleEval ? new Set<string>() : singleNames();
+	// Others can have had a value before, so those stay the calls that they are.
+	if (!enums.every((name) => single.has(name))) {
+		const known = single;
+		useEnums((name) => known.has(name));
+		if (!moduleEval) single = singleNames();
+	}
 	const readLater =
 		single.size === 0
 			? new Set<string>()
@@ -1571,6 +1592,33 @@ export function analyzeModule(
 				declarator.init !== null
 			)
 				candidates.push(declarator as ConstantDeclarator);
+		}
+	}
+	/**
+	 * The names that only ever stand for an object that is a table, each with that one's own
+	 * name (see `ConstantObject.table`), and the objects that one of them is a `var` for.
+	 */
+	const tableOf = new Map<string, string>();
+	const lateTables = new Set<string>();
+	const tables: Array<ConstantDeclarator> = [];
+	for (const statement of statements) {
+		const declaration = declarationOf(statement);
+		if (declaration?.type !== "VariableDeclaration") continue;
+		for (const { id, init, ...rest } of declaration.declarations) {
+			if (id.type !== "Identifier" || !single.has(id.name) || init === null) continue;
+			// Any other read too early says the name of its own declaration.
+			if (declaration.kind !== "var" && !isFilled(id.name)) continue;
+			const isTable = init.type === "ObjectExpression" && init.properties.some(isIndexed);
+			const own = isTable
+				? id.name
+				: init.type === "Identifier"
+					? tableOf.get(init.name)
+					: undefined;
+			if (own === undefined) continue;
+			tableOf.set(id.name, own);
+			if (declaration.kind !== "var") continue;
+			lateTables.add(own);
+			if (isTable) tables.push({ ...rest, id, init });
 		}
 	}
 	const constantNames = new Set<string>();
@@ -1600,6 +1648,9 @@ export function analyzeModule(
 					isFunctionDeclarator(statement as ESTree.VariableDeclaration, declarator),
 			),
 		);
+	/** Names that stand for the value of another one, each with that name. */
+	const sameAs = new Map<string, string>();
+	if (isAlone) statements = statements.filter(withoutSecondNames);
 	const staticNames = new Set<string>();
 	for (const statement of statements) {
 		const declaration = declarationOf(statement);
@@ -1685,6 +1736,15 @@ export function analyzeModule(
 		? findCells(body, cells, late)
 		: [];
 	if (!script) shareModuleState();
+	for (const [name, original] of sameAs) {
+		const binding = scope.get(original)!;
+		scope.set(name, binding.kind === "state" ? { ...binding, name: original } : binding);
+	}
+	// Such a name stands for that object as soon as it stands for any.
+	for (const [name, original] of tableOf) {
+		const binding = scope.get(name);
+		if (binding?.kind === "state") scope.set(name, { ...binding, name: original });
+	}
 	if (options.evalPolicy === "compile-check") {
 		const declared = new Set(scope.keys());
 		for (const name of scriptDeclarations?.vars ?? []) declared.add(name);
@@ -3029,6 +3089,31 @@ export function analyzeModule(
 		});
 	}
 
+	/**
+	 * Takes out the declarators that only give a second name to a value that never changes,
+	 * as in `const Kind = SyntaxKind`. Whether any part of the statement is left.
+	 */
+	function withoutSecondNames(statement: (typeof statements)[number]): boolean {
+		const declaration = declarationOf(statement);
+		if (declaration?.type !== "VariableDeclaration" || declaration.kind !== "const")
+			return true;
+		const own = declaration.declarations.filter(({ id, init }) => {
+			if (id.type !== "Identifier" || init?.type !== "Identifier") return true;
+			if (!isFilled(id.name) || !isFilled(init.name)) return true;
+			// A constant is known by its own name, and its readers take the value of either.
+			if (isConstantName(init.name)) return true;
+			sameAs.set(id.name, sameAs.get(init.name) ?? init.name);
+			return false;
+		});
+		if (own.length === declaration.declarations.length) return true;
+		for (const [exported, local] of exportedLocals)
+			exportedLocals.set(exported, sameAs.get(local) ?? local);
+		if (own.length === 0) return false;
+		declaration.declarations = own;
+		collectDeclarators(declaration);
+		return true;
+	}
+
 	/** The `Type` bits of the values of the names that have one, from how each is written. */
 	function kindsOfNames(): Map<string, number> {
 		const kinds = new Map<string, number>();
@@ -3071,6 +3156,9 @@ export function analyzeModule(
 			for (const name of namesOf.get(node)!) mentioned.add(name);
 		for (const { node } of functionDeclarators) collectNames(node.init, mentioned);
 		for (const name of capturedInBody) mentioned.add(name);
+		for (const original of sameAs.values()) mentioned.add(original);
+		for (const [name, original] of tableOf)
+			if (name !== original) mentioned.add(original);
 		for (const statement of body) {
 			walkSyntax(
 				statement,
@@ -3238,7 +3326,7 @@ export function analyzeModule(
 		)
 			return objects;
 		let firstRun: number | undefined;
-		for (const { id: pattern, init, start = 0 } of candidates) {
+		for (const { id: pattern, init, start = 0 } of [...candidates, ...tables]) {
 			const binding = scope.get(pattern.name);
 			if (binding?.kind !== "state" || constantNames.has(pattern.name)) continue;
 			const isFrozen = freezes(init);
@@ -3268,6 +3356,8 @@ export function analyzeModule(
 				slot: binding.slot,
 				early: start < firstRun,
 				...(isFrozen ? { frozen: true } : {}),
+				...(literal.properties.some(isIndexed) ? { table: true } : {}),
+				...(lateTables.has(pattern.name) ? { late: true } : {}),
 				fields: [...fields],
 			});
 		}
@@ -3534,7 +3624,7 @@ export function analyzeModule(
 			declaration,
 			consumes,
 			reads,
-			...memberReads(ir),
+			...memberReads(ir, lateTables),
 			closures,
 			globals: [...globals]
 				.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
@@ -3551,8 +3641,11 @@ export function analyzeModule(
 	}
 }
 
-/** `FamilySummary.members` of a body. */
-function memberReads(ir: FamilyIr): Pick<FamilySummary, "members"> {
+/** `FamilySummary.members` of a body, with `late` the other cells that can hold a constant object. */
+function memberReads(
+	ir: FamilyIr,
+	late: ReadonlySet<string>,
+): Pick<FamilySummary, "members"> {
 	const found = new Map<
 		string,
 		{
@@ -3570,9 +3663,10 @@ function memberReads(ir: FamilyIr): Pick<FamilySummary, "members"> {
 			const ref = ir.constantRefs[ir.a[object]!]!;
 			if (ref.specifier === null || ref.namespace || ref.dynamic) continue;
 			({ specifier, name } = ref);
-		} else if (ir.op[object] === Op.ModuleRead && isDeclaredCell(ir.c[object]!))
+		} else if (ir.op[object] === Op.ModuleRead) {
 			name = ir.names[ir.b[object]!]!;
-		else continue;
+			if (!isDeclaredCell(ir.c[object]!) && !late.has(name)) continue;
+		} else continue;
 		const key = `${specifier ?? ""}\t${name}`;
 		let reads = found.get(key);
 		if (reads === undefined)
@@ -9593,11 +9687,12 @@ class FamilyLowering {
 	/** Reads a cell of the module, whose `name` an error gives if it is still empty. */
 	#readCell(binding: ModuleCell, position: number, name?: string): number {
 		const { builder } = this;
+		const declared = binding.name ?? name;
 		return builder.emit(
 			Op.ModuleRead,
 			position,
 			builder.callee({ kind: "local", family: MODULE_BODY }),
-			name === undefined ? -1 : builder.propertyName(name),
+			declared === undefined ? -1 : builder.propertyName(declared),
 			moduleCell(binding.slot, binding),
 		);
 	}
@@ -11800,11 +11895,8 @@ class FamilyLowering {
 					(property.type === "Property" &&
 						(property.computed ||
 							(property.key.type === "Literal" &&
-								(typeof property.key.value === "bigint" ||
-									typeof property.key.value === "number" ||
-									(typeof property.key.value === "string" &&
-										(isArrayIndex(property.key.value) ||
-											!property.key.value.isWellFormed())))))),
+								typeof property.key.value === "string" &&
+								!property.key.value.isWellFormed()))),
 			)
 		)
 			return this.#dynamicObject(node);
@@ -11852,11 +11944,30 @@ class FamilyLowering {
 			values.push(this.#expression(value, name));
 			properties.push({ kind: "data", name });
 		}
-		return builder.emit(
+		return this.#emitLiteral(properties, values, position);
+	}
+
+	/**
+	 * An object lists its array indices before its names, whatever came first. With the names
+	 * ahead of them, the runtime can make the object from the shape of those.
+	 */
+	#emitLiteral(
+		properties: ReadonlyArray<LiteralProperty>,
+		values: ReadonlyArray<number>,
+		position: number,
+	): number {
+		const isIndex = ({ kind, name }: LiteralProperty) =>
+			kind === "data" && isArrayIndex(name);
+		const order = [...properties.keys()];
+		if (properties.some(isIndex) && properties.every(({ kind }) => kind === "data"))
+			order.sort(
+				(a, b) => Number(isIndex(properties[a]!)) - Number(isIndex(properties[b]!)),
+			);
+		return this.builder.emit(
 			Op.Object,
 			position,
-			builder.literal(properties),
-			builder.operandList(values),
+			this.builder.literal(order.map((entry) => properties[entry]!)),
+			this.builder.operandList(order.map((entry) => values[entry]!)),
 			values.length,
 		);
 	}
@@ -11884,13 +11995,7 @@ class FamilyLowering {
 				properties.push({ kind: "data", name });
 			}
 			started = values.length;
-			object = builder.emit(
-				Op.Object,
-				position,
-				builder.literal(properties),
-				builder.operandList(values),
-				values.length,
-			);
+			object = this.#emitLiteral(properties, values, position);
 		}
 		if (home !== undefined) {
 			this.#enterScope();
@@ -12006,12 +12111,10 @@ function isPlainProperty(
 	)
 		return false;
 	if (key.type === "Identifier") return property.shorthand || key.name !== "__proto__";
+	if (key.type !== "Literal") return false;
 	return (
-		key.type === "Literal" &&
-		typeof key.value === "string" &&
-		key.value !== "__proto__" &&
-		!isArrayIndex(key.value) &&
-		key.value.isWellFormed()
+		typeof key.value !== "string" ||
+		(key.value !== "__proto__" && key.value.isWellFormed())
 	);
 }
 
@@ -12031,6 +12134,16 @@ function isPrimitive(node: ESTree.Expression): boolean {
 		node.type === "UnaryExpression" ||
 		node.type === "BinaryExpression" ||
 		node.type === "UpdateExpression"
+	);
+}
+
+/** Whether a property's key is an array index as it is written. */
+function isIndexed(property: ESTree.ObjectExpression["properties"][number]): boolean {
+	return (
+		property.type === "Property" &&
+		!property.computed &&
+		property.key.type === "Literal" &&
+		isArrayIndex(String(property.key.value))
 	);
 }
 

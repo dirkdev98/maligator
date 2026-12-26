@@ -14,7 +14,7 @@ import type { Use, Uses } from "./value-flow.ts";
  * joins what separate modules say, and an edit only asks the modules it touched again.
  */
 
-/** A module-level `const` that is an object literal of plain data properties. */
+/** The object literal of plain data properties that a module-level name always stands for. */
 export interface ConstantObject {
 	readonly name: string;
 	readonly slot: number;
@@ -22,6 +22,13 @@ export interface ConstantObject {
 	readonly early: boolean;
 	/** `Object.freeze` gets the literal before anything else can. */
 	readonly frozen?: true;
+	/**
+	 * Whether the runtime keeps it in a table, as it does any object with an array index for a
+	 * key. That says whether the values are still those of the literal.
+	 */
+	readonly table?: true;
+	/** Whether code can find `undefined` in its place, as before the declaration of a `var`. */
+	readonly late?: true;
 	/** The properties whose initializers can be constants. */
 	readonly fields: ReadonlyArray<readonly [name: string, value: ConstantExpression]>;
 }

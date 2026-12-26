@@ -1479,7 +1479,7 @@ const ANSWERS = {
 		const end = subject.indexOf("\n");
 		const object = objectNamed(outline, subject.slice(0, end));
 		const value = object?.fields.find(([name]) => name === subject.slice(end + 1))?.[1];
-		return value && [value, object.early, object.frozen];
+		return value && [value, object.early, object.frozen, object.table, object.late];
 	},
 	[Question.changes]: ({ outline }: ModuleCalls, name: string) =>
 		changesOwn(outline).has(name),
@@ -2105,6 +2105,8 @@ export interface ObjectInput {
 	readonly name: string;
 	/** Whether the object exists whenever the family runs, so that a read can't fail. */
 	readonly made: boolean;
+	/** Whether a read has to check that the object is as its literal made it. */
+	readonly guarded?: true;
 	readonly fields: ReadonlyArray<readonly [name: string, value: EncodedConstant]>;
 }
 
@@ -2899,16 +2901,24 @@ function objectInputs(
 			if (!isLattice(value)) known.push([field, encodeConstant(value)]);
 		}
 		if (known.length === 0) continue;
-		if (!object.frozen) {
+		let guarded = object.late === true;
+		if (!object.frozen && !guarded) {
 			scope!.read(id, changesKey(name));
-			if (changesOwn(owner).has(name) || solved.isChanged(id, name)) continue;
+			guarded = changesOwn(owner).has(name) || solved.isChanged(id, name);
 		}
+		if (guarded && !object.table) continue;
 		const made =
 			!solved.cyclic.has(id) &&
 			(id === outline.id
 				? object.early
 				: !solved.cyclic.has(outline.id) || solved.precedesCycles(id));
-		inputs.push({ specifier, name: imported, made, fields: known });
+		inputs.push({
+			specifier,
+			name: imported,
+			made,
+			...(guarded ? { guarded } : {}),
+			fields: known,
+		});
 	}
 	return inputs;
 }

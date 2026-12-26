@@ -169,6 +169,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_STORAGE_PROTOTYPE_OFFSET 0
 #define MAL_POC_STORAGE_FIELDS_OFFSET 8
 #define MAL_POC_STORAGE_OVERFLOW_OFFSET 16
+#define MAL_POC_TABLE_AS_MADE_OFFSET 39
 #define MAL_POC_STRING_LENGTH_OFFSET 4
 #define MAL_POC_STRING_FLAGS_OFFSET 8
 #define MAL_POC_STRING_STORAGE_SHIFT 57
@@ -540,7 +541,8 @@ typedef struct MalPocLiteralEntry {
 } MalPocLiteralEntry;
 
 /*
- * The definitions of one object literal, applied in order, one per value.
+ * The definitions of one object literal, applied in order, one per value. When all are data,
+ * those of array indices are the last ones, which an object lists first anyway.
  */
 typedef struct MalPocLiteral {
     int32_t count;

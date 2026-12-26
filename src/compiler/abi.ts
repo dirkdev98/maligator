@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 122;
+export const PACK_ABI_VERSION = 124;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -384,6 +384,8 @@ export const STORAGE_PROTOTYPE_OFFSET = 0;
 export const STORAGE_FIELDS_OFFSET = 8;
 /** The table of the properties that aren't in the shape, or null. */
 export const STORAGE_OVERFLOW_OFFSET = 16;
+/** `MalTable`'s byte that says that its values are still those of an object literal. */
+export const TABLE_AS_MADE_OFFSET = 39;
 /** `MalString`'s u32 length in UTF-16 code units, where a `MalBigInt` has its sign. */
 export const STRING_LENGTH_OFFSET = 4;
 /**

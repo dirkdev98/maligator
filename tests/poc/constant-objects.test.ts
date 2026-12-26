@@ -22,6 +22,8 @@ export const read = () => [Op.A, Op.B, Op.C].join();
 const OP = `export const Op = { A: 1, B: "b" };
 export const own = () => Op.A;
 `;
+/** The runtime keeps this one in a table, which tells whether it changed. */
+const INDEXED_OP = OP.replace("{", "{ 1: 'A',");
 const main = (statements: string) => `import { read } from "./read.js";
 import { own } from "./op.js";
 ${statements}
@@ -54,18 +56,20 @@ describe.skipIf(!buildsNative)("constants of an object", () => {
 		expect(node).not.toBe("");
 	};
 
-	test.each(Object.entries(CHANGES))(
-		"are read as they are after: %s",
-		(_, statements) => {
-			const target = sourceProject({
-				"op.js": OP,
-				"read.js": READER,
-				"main.js": main(statements),
-			});
-			requireBuild("build", build(target, pack));
-			expectNodeOutput(target);
-		},
-	);
+	test.each(
+		Object.entries(CHANGES).flatMap(([name, statements]) => [
+			[name, statements, OP],
+			[`${name}, next to an array index`, statements, INDEXED_OP],
+		]),
+	)("are read as they are after: %s", (_, statements, op) => {
+		const target = sourceProject({
+			"op.js": op,
+			"read.js": READER,
+			"main.js": main(statements),
+		});
+		requireBuild("build", build(target, pack));
+		expectNodeOutput(target);
+	});
 
 	test("can't be read before the object is made", () => {
 		const target = sourceProject({
@@ -130,6 +134,21 @@ console.log(other());`),
 		requireBuild("edit", build(target, pack));
 		expectNodeOutput(target);
 		expectControlBytes(target, pack);
+	});
+
+	test("follow an edit that gives a changed object an array index", () => {
+		const target = sourceProject({
+			"op.js": OP,
+			"read.js": READER,
+			"main.js": main(CHANGES.assignment!),
+		});
+		requireBuild("build", build(target, pack));
+		for (const op of [INDEXED_OP, OP]) {
+			save(target, { "op.js": op });
+			requireBuild("edit", build(target, pack));
+			expectNodeOutput(target);
+			expectControlBytes(target, pack);
+		}
 	});
 
 	test("choose the same case of a switch as in Node, whatever kind of value it is on", () => {

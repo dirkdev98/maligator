@@ -293,6 +293,7 @@ MalTable *mal_table_new(void) {
     table->process_environment = false;
     table->non_symbol_keys = false;
     table->public_symbol_keys = false;
+    table->as_made = false;
     table->slots = nullptr;
     table->entries = nullptr;
 
@@ -514,6 +515,7 @@ void *mal_table_upsert_entry(MalTable *table, MalKey key, bool *inserted) {
 }
 
 bool mal_table_delete(MalTable *table, MalKey key) {
+    table->as_made = false;
     u64 encoded = mal_table_encode_key(key);
     MalPerfTableStats *stats = mal_perf_stats_enabled ? &mal_perf_stats.table : nullptr;
     if (stats != nullptr) {
@@ -552,6 +554,7 @@ bool mal_table_delete(MalTable *table, MalKey key) {
 }
 
 usize mal_table_retain(MalTable *table, bool (*keep)(MalValue key)) {
+    table->as_made = false;
     MalValue rejected[16];
     usize removed = 0;
     for (u32 e = 0; e < table->entry_count; ++e) {
@@ -601,6 +604,7 @@ usize mal_table_retain(MalTable *table, bool (*keep)(MalValue key)) {
 }
 
 void mal_table_clear(MalTable *table) {
+    table->as_made = false;
     if (mal_perf_stats_enabled) {
         mal_perf_stats.table.clears++;
     }
@@ -714,6 +718,7 @@ void *mal_table_entry_data(const MalTable *table, void *entry) {
 }
 
 void mal_table_entry_set_owned_data(MalTable *table, void *entry, void *data) {
+    table->as_made = false;
     MalTableEntry *target = &table->entries[mal_table_handle_index(entry)];
     if (!mal_table_row_owned(target)) {
         mal_gc_write_barrier(target->payload.value);
@@ -743,6 +748,7 @@ MalValue mal_table_entry_value(const MalTable *table, void *entry) {
 }
 
 void mal_table_entry_set_value(MalTable *table, void *entry, MalValue value) {
+    table->as_made = false;
     // Replacing an initialized property value must preserve the SATB snapshot.
     MalTableEntry *target = &table->entries[mal_table_handle_index(entry)];
     mal_gc_write_barrier(target->payload.value);

@@ -103,7 +103,8 @@ export const Op = {
 	SetGlobal: 44,
 	/**
 	 * a: object, b: index into `names`, c: the `Type` bits the member is known to have
-	 * when `object` is a call whose result is, or zero. `object.name`.
+	 * when `object` is a call whose result is, the complement of the number that the member
+	 * is while the object is as its literal made it, or zero. `object.name`.
 	 */
 	GetNamed: 45,
 	/** a: object, b: index into `names`, c: value. `object.name = value` in strict code. */

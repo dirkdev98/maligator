@@ -1406,7 +1406,7 @@ export function typeOf(
 			return speculate ? returnedKinds(ir, index) : ANY;
 		case Op.GetNamed:
 			if (speculate && expectedRange(ir, index) !== undefined) return NUMBER;
-			return ir.c[index] === 0 || (isGuardedCall(ir.op[ir.a[index]!]!) && !speculate)
+			return ir.c[index]! <= 0 || (isGuardedCall(ir.op[ir.a[index]!]!) && !speculate)
 				? ANY
 				: ir.c[index]!;
 		default:

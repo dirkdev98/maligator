@@ -103,6 +103,7 @@ static_assert(MAL_POC_OBJECT_STORAGE_OFFSET == sizeof(MalObject), "mal_poc.h obj
 static_assert(MAL_POC_STORAGE_PROTOTYPE_OFFSET == offsetof(MalObjectStorage, prototype), "mal_poc.h storage prototype");
 static_assert(MAL_POC_STORAGE_FIELDS_OFFSET == offsetof(MalObjectStorage, fields), "mal_poc.h storage fields");
 static_assert(MAL_POC_STORAGE_OVERFLOW_OFFSET == offsetof(MalObjectStorage, overflow), "mal_poc.h storage overflow");
+static_assert(MAL_POC_TABLE_AS_MADE_OFFSET == offsetof(MalTable, as_made), "mal_poc.h table as made");
 static_assert(MAL_POC_STRING_LENGTH_OFFSET == offsetof(MalString, length), "mal_poc.h string length");
 static_assert(sizeof(((MalString *) nullptr)->length) == 4, "mal_poc.h string length size");
 static_assert(MAL_POC_STRING_LENGTH_OFFSET == offsetof(MalBigInt, sign) && sizeof(((MalBigInt *) nullptr)->sign) == 4,
@@ -2595,8 +2596,8 @@ static __attribute__((noinline)) MalShape *mal_poc_resolve_literal_shape(
 ) {
     MalShape *root = mal_shape_root(&vm->heap);
     MalShape *shape = root;
-    // The empty shape records that this site needs ordered definitions. Index
-    // keys and redefinitions use the ordinary descriptor and enumeration paths.
+    // The empty shape records that this site needs ordered definitions. Redefinitions use
+    // the ordinary descriptor and enumeration paths.
     if (literal->count > MAL_SHAPE_MAX_INLINE_SLOTS) return state->shape = root;
     for (i32 index = 0; index < literal->count; index++) {
         const MalPocLiteralEntry *entry = &literal->entries[index];
@@ -2605,8 +2606,9 @@ static __attribute__((noinline)) MalShape *mal_poc_resolve_literal_shape(
         if (value == 0) return nullptr;
         MalKey key;
         if (!mal_vm_value_to_property_key(vm, value, &key)) return nullptr;
-        if (key.kind != MAL_KEY_STRING ||
-            mal_shape_find(shape, key, MAL_SHAPE_FIND_DEFINE_OWN) >= 0)
+        // The compiler puts index keys last, and those are never part of a shape.
+        if (key.kind != MAL_KEY_STRING) break;
+        if (mal_shape_find(shape, key, MAL_SHAPE_FIND_DEFINE_OWN) >= 0)
             return state->shape = root;
         shape = mal_shape_add_property(
             shape, key, MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
@@ -2617,17 +2619,24 @@ static __attribute__((noinline)) MalShape *mal_poc_resolve_literal_shape(
 static __attribute__((noinline)) MalValue mal_poc_object_new_by_definition(
     MalVm *vm, const MalPocLiteral *literal, MalPocLiteralState *state, const MalValue *values, i32 count
 ) {
-    MalObject *created = mal_object_try_new_reserved(&vm->heap,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]),
-        (u8) (count < MAL_SHAPE_MAX_INLINE_SLOTS ? count : MAL_SHAPE_MAX_INLINE_SLOTS));
-    if (created == nullptr) {
-        mal_vm_throw_allocation_error(vm);
-        return MAL_VALUE_UNDEFINED;
+    const i32 shaped = state->shape->inline_count;
+    MalValue object;
+    if (shaped != 0) {
+        object = mal_vm_create_object_shaped(vm, state->shape, values, (u32) shaped);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    } else {
+        MalObject *created = mal_object_try_new_reserved(&vm->heap,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]),
+            (u8) (count < MAL_SHAPE_MAX_INLINE_SLOTS ? count : MAL_SHAPE_MAX_INLINE_SLOTS));
+        if (created == nullptr) {
+            mal_vm_throw_allocation_error(vm);
+            return MAL_VALUE_UNDEFINED;
+        }
+        object = mal_value_from_ordinary_object(created);
     }
-    MalValue object = mal_value_from_ordinary_object(created);
     MalRootSpan span;
     mal_gc_root(&span, &object, 1);
-    for (int32_t index = 0; index < count && vm->completion.kind != MAL_COMPLETION_THROW; index++) {
+    for (int32_t index = shaped; index < count && vm->completion.kind != MAL_COMPLETION_THROW; index++) {
         const MalPocLiteralEntry *entry = &literal->entries[index];
         if (entry->kind == MAL_POC_LITERAL_PROTOTYPE) {
             mal_vm_op_set_prototype(vm, object, values[index], true);
@@ -2643,7 +2652,11 @@ static __attribute__((noinline)) MalValue mal_poc_object_new_by_definition(
         }
     }
     mal_gc_unroot(&span);
-    return vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : object;
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    const MalObject *made = mal_value_to_object(object);
+    MalTable *table = mal_object_overflow(made);
+    if (table != nullptr && made->shape->inline_count == 0) table->as_made = true;
+    return object;
 }
 
 MalValue mal_poc_object_new(
@@ -2657,7 +2670,7 @@ MalValue mal_poc_object_new(
         shape = mal_poc_resolve_literal_shape(vm, literal, state);
         if (shape == nullptr) return MAL_VALUE_UNDEFINED;
     }
-    if (__builtin_expect(shape->inline_count != 0, 1))
+    if (__builtin_expect((i32) shape->inline_count == count, 1))
         return mal_vm_create_object_shaped(vm, shape, values, (u32) count);
     return mal_poc_object_new_by_definition(vm, literal, state, values, count);
 }
