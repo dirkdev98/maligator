@@ -261,6 +261,27 @@ check(
 	genericSearch(previousObjectIndex, () => ({}), true),
 );
 
+let searchIndex = freshSearchIndex();
+const allocatingSearch = {
+	get lastIndex() {
+		return searchIndex;
+	},
+	set lastIndex(value) {
+		searchIndex = value;
+	},
+	exec(subject) {
+		check("generic search resets lastIndex before exec", searchIndex === 0);
+		searchIndex = String.fromCharCode(120, 121);
+		return { index: subject.indexOf("needle") };
+	},
+};
+check(
+	"generic search preserves the match and restores lastIndex across callbacks",
+	originalSearch.call(allocatingSearch, {
+		toString: () => ["find", "needle"].join(" "),
+	}) === 5 && searchIndex === freshSearchIndex(),
+);
+
 function projectedExec(regexp, value) {
 	const match = regexp.exec(value);
 	if (match === null) return "none";

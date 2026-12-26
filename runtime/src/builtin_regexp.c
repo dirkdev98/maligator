@@ -2378,19 +2378,24 @@ static MalValue regexp_proto_search(MalVm *vm, MalValue this_value, const MalVal
         }
     }
 
-    MalValue previous_last_index;
-    if (!mal_vm_get_property(vm, this_value, mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_LAST_INDEX), &previous_last_index)) {
-        return mal_value_new_undefined();
-    }
-    if (!mal_ops_same_value(previous_last_index, mal_value_from_i32(0))) {
-        if (!regexp_set_last_index(vm, this_value, 0)) {
-            return mal_value_new_undefined();
-        }
+    MalValue subject = mal_value_from_string(s);
+    MalValue previous_last_index = mal_value_new_undefined();
+    MalValue result = mal_value_new_undefined();
+    MalRootSpan subject_span, previous_span, result_span;
+    mal_gc_root(&subject_span, &subject, 1);
+    mal_gc_root(&previous_span, &previous_last_index, 1);
+    mal_gc_root(&result_span, &result, 1);
+    MalValue index = mal_value_new_undefined();
+
+    MalKey last_index_key = mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_LAST_INDEX);
+    if (!mal_vm_get_property(vm, this_value, last_index_key, &previous_last_index)) goto done;
+    if (!mal_ops_same_value(previous_last_index, mal_value_from_i32(0)) &&
+        !regexp_set_last_index(vm, this_value, 0)) {
+        goto done;
     }
 
     bool ok;
     bool index_only = false;
-    MalValue result;
     if (regexp_canonical_instance(vm, this_value, &canonical)) {
         // Canonical @@search observes only null versus the result's `index`.
         // Execute that closed consumer directly so the full match Array, matched
@@ -2405,36 +2410,34 @@ static MalValue regexp_proto_search(MalVm *vm, MalValue this_value, const MalVal
     } else {
         result = regexp_exec_abstract(vm, this_value, s, false, &ok);
     }
-    if (!ok) {
-        return mal_value_new_undefined();
-    }
+    if (!ok) goto done;
 
     MalValue current_last_index;
-    if (!mal_vm_get_property(vm, this_value, mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_LAST_INDEX), &current_last_index)) {
-        return mal_value_new_undefined();
-    }
+    if (!mal_vm_get_property(vm, this_value, last_index_key, &current_last_index)) goto done;
     if (!mal_ops_same_value(current_last_index, previous_last_index)) {
         bool restore = mal_vm_set_property(
-            vm, this_value, mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_LAST_INDEX), previous_last_index, this_value
+            vm, this_value, last_index_key, previous_last_index, this_value
         );
         if (regexp_threw(vm) || !restore) {
             if (!regexp_threw(vm)) {
                 mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "cannot restore lastIndex");
             }
-            return mal_value_new_undefined();
+            goto done;
         }
     }
 
     if (mal_value_is_null(result)) {
-        return mal_value_from_i32(-1);
+        index = mal_value_from_i32(-1);
+    } else if (index_only) {
+        index = result;
+    } else if (!mal_vm_get_property(vm, result, mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_INDEX), &index)) {
+        index = mal_value_new_undefined();
     }
-    if (index_only) {
-        return result;
-    }
-    MalValue index;
-    if (!mal_vm_get_property(vm, result, mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_INDEX), &index)) {
-        return mal_value_new_undefined();
-    }
+
+done:
+    mal_gc_unroot(&result_span);
+    mal_gc_unroot(&previous_span);
+    mal_gc_unroot(&subject_span);
     return index;
 }
 
