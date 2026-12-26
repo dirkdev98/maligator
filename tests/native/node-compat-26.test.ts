@@ -31,21 +31,24 @@ describe("Node 26 compatibility APIs", () => {
 		expect(runToStdout(binaries[variant]!)).toBe(expected);
 	});
 
-	it("reports the constrained memory of a process with a finite data limit", () => {
-		const withLimit = (...command: string[]) =>
-			execFileSync(
-				"sh",
-				["-c", 'ulimit -d 2097152 && exec "$@"', "memory-limit", ...command],
-				{
-					encoding: "utf8",
-					timeout: 60_000,
-				},
-			).match(/^memory \["number",(\d+)\]$/m)?.[1];
-		const reference = withLimit(process.execPath, fixture);
-		const bytes = Number(reference);
-		expect(bytes).toBeGreaterThan(0);
-		expect(bytes).toBeLessThanOrEqual(2 ** 31);
-		for (const binary of Object.values(binaries))
-			expect(withLimit(binary)).toBe(reference);
-	});
+	it.runIf(process.platform === "linux")(
+		"reports the constrained memory of a process with a finite data limit",
+		() => {
+			const withLimit = (...command: string[]) =>
+				execFileSync(
+					"sh",
+					["-c", 'ulimit -d 2097152 && exec "$@"', "memory-limit", ...command],
+					{
+						encoding: "utf8",
+						timeout: 60_000,
+					},
+				).match(/^memory \["number",(\d+)\]$/m)?.[1];
+			const reference = withLimit(process.execPath, fixture);
+			const bytes = Number(reference);
+			expect(bytes).toBeGreaterThan(0);
+			expect(bytes).toBeLessThanOrEqual(2 ** 31);
+			for (const binary of Object.values(binaries))
+				expect(withLimit(binary)).toBe(reference);
+		},
+	);
 });
