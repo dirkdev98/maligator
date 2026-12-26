@@ -5,6 +5,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <ifaddrs.h>
+#include <inttypes.h>
 #include <net/if.h>
 #include <netinet/in.h>
 #include <pwd.h>
@@ -342,58 +343,6 @@ static MalValue os_available_parallelism(
     return mal_value_from_i32((i32) mal_gc_available_cpus().cpus);
 }
 
-static MalValue os_cpus(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
-    MalValue new_target, MalValue callee) {
-    (void) receiver;
-    (void) args;
-    (void) argc;
-    (void) new_target;
-    (void) callee;
-    // Unlike the parallelism, this counts the processors that the process may not use too.
-    long online = sysconf(_SC_NPROCESSORS_ONLN);
-    u32 count = online > 0 ? (u32) online : 1;
-    MalValue roots[] = {
-        mal_value_from_array_object(mal_intrinsic_new_dense_array(vm, count)),
-        mal_value_new_undefined(),
-        mal_value_new_undefined(),
-    };
-    MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    struct utsname info;
-    const char *model = uname(&info) == 0 ? info.machine : "unknown";
-    for (u32 i = 0; i < count; i++) {
-        roots[1] = mal_value_from_object(mal_intrinsic_new_object(vm));
-        roots[2] = mal_value_from_object(mal_intrinsic_new_object(vm));
-        mal_intrinsic_define_data(
-            vm, mal_value_to_object(roots[1]), (const byte *) "model",
-            mal_value_from_string(mal_string_new_ascii(
-                &vm->heap, (const byte *) model, strlen(model))),
-            MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
-        mal_intrinsic_define_data(
-            vm, mal_value_to_object(roots[1]), (const byte *) "speed",
-            mal_value_from_i32(0),
-            MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
-        static const char *time_names[] = {
-            "user", "nice", "sys", "idle", "irq",
-        };
-        for (usize j = 0; j < countof(time_names); j++) {
-            mal_intrinsic_define_data(
-                vm, mal_value_to_object(roots[2]),
-                (const byte *) time_names[j], mal_value_from_i32(0),
-                MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE
-                    | MAL_PROPERTY_CONFIGURABLE);
-        }
-        mal_intrinsic_define_data(
-            vm, mal_value_to_object(roots[1]), (const byte *) "times", roots[2],
-            MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
-        mal_array_object_store(
-            mal_value_to_array_object(roots[0]), mal_key_index(i), roots[1]);
-    }
-    mal_gc_unroot(&root);
-    return roots[0];
-}
-
 #define OS_VISIBLE \
     (MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE)
 
@@ -407,6 +356,114 @@ static void os_set(MalVm *vm, MalValue object, const char *name, MalValue value)
 static MalValue os_ascii(MalVm *vm, const char *text) {
     return mal_value_from_string(mal_string_new_ascii(&vm->heap, (const byte *) text, strlen(text)));
 }
+
+typedef struct OsCpuSample {
+    uint64_t user, nice, sys, idle, irq;
+} OsCpuSample;
+
+static void os_append_cpu(MalVm *vm, MalArrayObject *cpus, const char *model,
+    uint64_t mhz, OsCpuSample ticks, long ticks_per_second) {
+    MalValue values[] = {mal_value_new_undefined(), mal_value_new_undefined()};
+    MalRootSpan root;
+    mal_gc_root(&root, values, countof(values));
+    values[0] = mal_value_from_object(mal_intrinsic_new_object(vm));
+    values[1] = mal_value_from_object(mal_intrinsic_new_object(vm));
+    os_set(vm, values[0], "model", os_ascii(vm, model));
+    os_set(vm, values[0], "speed", mal_value_from_f64((f64) mhz));
+    const struct { const char *name; uint64_t ticks; } times[] = {
+        {"user", ticks.user}, {"nice", ticks.nice}, {"sys", ticks.sys},
+        {"idle", ticks.idle}, {"irq", ticks.irq},
+    };
+    for (usize i = 0; i < countof(times); i++) {
+        f64 millis = (f64) times[i].ticks * 1000 / (f64) ticks_per_second;
+        os_set(vm, values[1], times[i].name, mal_value_from_f64(millis));
+    }
+    os_set(vm, values[0], "times", values[1]);
+    mal_array_object_store(cpus, mal_key_index(cpus->length), values[0]);
+    mal_gc_unroot(&root);
+}
+
+#if defined(__linux__)
+static uint64_t os_cpu_frequency(unsigned cpu) {
+    char path[96];
+    snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%u/cpufreq/scaling_cur_freq", cpu);
+    FILE *file = fopen(path, "r");
+    if (file == nullptr) return 0;
+    uint64_t khz;
+    bool read = fscanf(file, "%" SCNu64, &khz) == 1;
+    fclose(file);
+    return read ? khz / 1000 : 0;
+}
+#endif
+
+static MalValue os_cpus(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
+    MalValue new_target, MalValue callee) {
+    (void) receiver;
+    (void) args;
+    (void) argc;
+    (void) new_target;
+    (void) callee;
+    MalArrayObject *cpus = mal_intrinsic_new_array(vm, 0);
+    MalValue result = mal_value_from_array_object(cpus);
+    long ticks_per_second = sysconf(_SC_CLK_TCK);
+    if (ticks_per_second <= 0) return result;
+    struct utsname info;
+    const char *model = uname(&info) == 0 ? info.machine : "unknown";
+    MalRootSpan root;
+    mal_gc_root(&root, &result, 1);
+#if defined(__linux__)
+    FILE *file = fopen("/proc/stat", "r");
+    if (file != nullptr) {
+        char line[512];
+        // The aggregate line precedes the snapshot of every online processor.
+        if (fgets(line, sizeof line, file) != nullptr) {
+            while (fgets(line, sizeof line, file) != nullptr && strncmp(line, "cpu", 3) == 0) {
+                unsigned cpu;
+                uint64_t iowait;
+                OsCpuSample ticks;
+                if (sscanf(line, "cpu%u %" SCNu64 " %" SCNu64 " %" SCNu64 " %" SCNu64 " %" SCNu64 " %" SCNu64,
+                        &cpu, &ticks.user, &ticks.nice, &ticks.sys, &ticks.idle, &iowait, &ticks.irq) != 7) {
+                    mal_array_object_set_length(cpus, 0);
+                    break;
+                }
+                os_append_cpu(vm, cpus, model, os_cpu_frequency(cpu), ticks, ticks_per_second);
+            }
+        }
+        if (ferror(file)) mal_array_object_set_length(cpus, 0);
+        fclose(file);
+    }
+#elif defined(__APPLE__)
+    uint64_t hz = 0;
+    usize size = sizeof hz;
+    if (sysctlbyname("hw.cpufrequency", &hz, &size, nullptr, 0) != 0 || hz == 0) {
+        // Apple silicon leaves this sysctl unavailable. Node uses 2400 MHz there.
+        hz = 2400000000U;
+    }
+    host_t host = mach_host_self();
+    natural_t count;
+    processor_info_array_t data;
+    mach_msg_type_number_t words;
+    kern_return_t status = host_processor_info(host, PROCESSOR_CPU_LOAD_INFO, &count, &data, &words);
+    mach_port_deallocate(mach_task_self(), host);
+    if (status == KERN_SUCCESS) {
+        const processor_cpu_load_info_data_t *loads = (const processor_cpu_load_info_data_t *) data;
+        for (natural_t i = 0; i < count; i++) {
+            OsCpuSample ticks = {
+                .user = loads[i].cpu_ticks[CPU_STATE_USER],
+                .nice = loads[i].cpu_ticks[CPU_STATE_NICE],
+                .sys = loads[i].cpu_ticks[CPU_STATE_SYSTEM],
+                .idle = loads[i].cpu_ticks[CPU_STATE_IDLE],
+            };
+            os_append_cpu(vm, cpus, model, hz / 1000000, ticks, ticks_per_second);
+        }
+        vm_deallocate(mach_task_self(), (vm_address_t) data, (vm_size_t) words * sizeof *data);
+    }
+#endif
+    mal_gc_unroot(&root);
+    return result;
+}
+
 
 /* lib/internal/errors.js SystemError for a failed uv_os_* call. */
 static void os_throw_system_error(MalVm *vm, const char *syscall, int err) {
