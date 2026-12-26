@@ -6,6 +6,7 @@ const mixed = process.env.SORT_CALLBACK_KIND === "mixed";
 const rows = [];
 let direction = 1;
 let calls = 0;
+let objectCoercions = 0;
 let reenter = false;
 let fail = false;
 let active;
@@ -71,6 +72,9 @@ rows.push("rest", values().toSorted(restFallback).join(","));
 rows.push("call", values().sort.call(values(), orderedFallback).join(","));
 
 function operandResult(a) {
+	if (typeof a === "object" && objectCoercions !== calls) {
+		throw new Error("previous comparator result was not coerced once");
+	}
 	calls++;
 	gc?.();
 	return a;
@@ -146,28 +150,22 @@ if (typed) {
 	};
 	rows.push("shared", sortValues(shared).join(","));
 } else {
-	let coercions = 0;
 	const result = {
 		valueOf() {
-			coercions++;
+			objectCoercions++;
 			gc?.();
 			return 0;
 		},
 	};
 	calls = 0;
-	rows.push(
-		"object-result",
-		sortResult([result, result])[0] === result,
-		calls,
-		coercions,
-	);
+	rows.push("object-result", sortResult([result, result])[0] === result);
+	if (calls === 0 || objectCoercions !== calls)
+		throw new Error("sort comparator coercion");
 	calls = 0;
-	rows.push(
-		"object-copy-result",
-		copyResult([result, result])[0] === result,
-		calls,
-		coercions,
-	);
+	objectCoercions = 0;
+	rows.push("object-copy-result", copyResult([result, result])[0] === result);
+	if (calls === 0 || objectCoercions !== calls)
+		throw new Error("toSorted comparator coercion");
 	const a = {
 		valueOf() {
 			gc?.();

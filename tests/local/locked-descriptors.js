@@ -194,12 +194,18 @@ show("frozen Object.prototype", () => [
 writeAll("after the freeze");
 
 Object.seal(Math);
-show("sealed Math", () => [
-	integrity(Math),
-	attributes(Math, "max"),
-	attributes(Math, "PI"),
-	(Object.create(Math).max = 1),
-]);
+show("sealed Math", () => {
+	const inheritedMax = Math.max;
+	const child = Object.create(Math);
+	child.max = 1;
+	return [
+		integrity(Math),
+		attributes(Math, "max"),
+		attributes(Math, "PI"),
+		Object.getOwnPropertyDescriptor(child, "max"),
+		Math.max === inheritedMax,
+	];
+});
 Object.freeze(Math);
 show("frozen Math", () => [integrity(Math), attributes(Math, "max")]);
 show("heir of frozen Math", () => (Object.create(Math).max = 1));

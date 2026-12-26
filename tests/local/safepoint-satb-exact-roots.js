@@ -32,13 +32,12 @@ function beginRound() {
 
 function collectAndResume() {
 	gc();
+	if (weak.some((ref) => ref.deref() !== undefined)) {
+		throw new Error(`a dead target survived at round ${round}`);
+	}
 	const completion = iterator.next();
 	if (!completion.done || completion.value !== round + 1) {
 		throw new Error(`generator completion mismatch at round ${round}`);
-	}
-	gc();
-	if (weak.some((ref) => ref.deref() !== undefined)) {
-		throw new Error(`a dead target survived at round ${round}`);
 	}
 	round++;
 	if (round < 24) {

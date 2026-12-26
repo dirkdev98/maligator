@@ -4,7 +4,11 @@
 // deletes the prototype methods after warm-up, which only mutable primordials allow.
 // Under MAL_HOST_GC (or `node --expose-gc`) the churn phase collects between batches,
 // so keys die while their tables still hold them.
-const collect = globalThis.gc ?? globalThis.__mal_collect_garbage ?? (() => {});
+const hostGc = globalThis.gc ?? globalThis.__mal_collect_garbage;
+if (process.env.MAL_HOST_GC === "1" && typeof hostGc !== "function") {
+	throw new Error("Forced collection requires a host GC hook");
+}
+const collect = hostGc ?? (() => {});
 
 function describe(value) {
 	if (typeof value === "symbol") return value.toString();

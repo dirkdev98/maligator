@@ -28,8 +28,10 @@ decompressor.writable
 	.write(gzip)
 	.catch(() => {});
 const reader = decompressor.readable.getReader();
-await reader.read();
+const first = await reader.read();
+if (first.done || !first.value?.byteLength)
+	throw new Error("Expected decompressed bytes");
 await new Promise((resolve) => setTimeout(resolve, 300));
 const grown = process.memoryUsage().rss - before;
 await reader.cancel();
-console.log(Math.round(grown / 1048576));
+console.log("RSS delta MiB", Math.round(grown / 1048576));

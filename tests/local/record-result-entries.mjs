@@ -645,11 +645,7 @@ check(
 	"observed record into a non-observing parameter",
 );
 
-check(
-	keepDecodedWeights([3, -1, -2, -4]),
-	decodedWeights([3, -1, -2, -4]),
-	"observing union parameter values",
-);
+check(keepDecodedWeights([3, -1, -2, -4]), 1037, "observing union parameter values");
 check(
 	keptDecodedParameters.map((record) => Object.keys(record).join(",")).join(";"),
 	"kind,register;kind;value,kind;kind,index",

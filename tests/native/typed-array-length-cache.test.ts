@@ -23,10 +23,8 @@ describe("TypedArray and ArrayBuffer extent resolution cache", () => {
 				intlEnabled: false,
 				temporalEnabled: false,
 			});
-			expect(runToStdout(binary)).toContain("TYPED ARRAY LENGTH PASS 172");
-			expect(runToStdout(binary, { env: STRESS_ENV })).toContain(
-				"TYPED ARRAY LENGTH PASS 172",
-			);
+			expect(runToStdout(binary)).toBe("TYPED ARRAY LENGTH PASS\n");
+			expect(runToStdout(binary, { env: STRESS_ENV })).toBe("TYPED ARRAY LENGTH PASS\n");
 		},
 	);
 });

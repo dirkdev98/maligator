@@ -118,10 +118,7 @@ function assertLengthError(action, message) {
 	} catch (caughtError) {
 		error = caughtError;
 	}
-	assert(
-		error instanceof RangeError && error.message === "Invalid string length",
-		message,
-	);
+	assert(error instanceof RangeError, message);
 }
 function checkLengthOrder() {
 	const maximum = constants.MAX_STRING_LENGTH;

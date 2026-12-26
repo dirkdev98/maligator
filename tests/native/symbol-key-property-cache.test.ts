@@ -15,7 +15,9 @@ const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-symbol-key-cache-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 function field(line: string, name: string): number {
-	return Number(line.match(new RegExp(`(?:^|\\s)${name}=([0-9]+)`))?.[1] ?? 0);
+	const value = line.match(new RegExp(`(?:^|\\s)${name}=([0-9]+)(?=\\s|$)`))?.[1];
+	if (value === undefined) throw new Error(`Missing or invalid ${name} in ${line}`);
+	return Number(value);
 }
 
 describe("computed accesses with well-known symbol keys", () => {

@@ -146,6 +146,7 @@ const list = [];
 list.call = Function.prototype.call;
 try {
 	callOne(list, 1);
+	console.log("non-callable receiver returned");
 } catch (error) {
-	console.log(error.message);
+	console.log("non-callable receiver threw", error instanceof TypeError);
 }

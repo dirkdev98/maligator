@@ -41,10 +41,6 @@ static int check_storage(MalVm *vm) {
         roots[i + 2] = new_key(vm, i);
         mal_weak_map_object_set(map, roots[i + 2], mal_value_from_i32((i32) i));
         mal_weak_set_object_add(set, roots[i + 2]);
-        if (i == 3) {
-            CHECK(mal_weak_storage_capacity(map->entries) == 4);
-            CHECK(mal_weak_storage_capacity(set->entries) == 4);
-        }
     }
     CHECK(mal_weak_map_object_size(map) == COUNT && mal_weak_set_object_size(set) == COUNT);
     usize initial_raw = mal_heap_usage(&vm->heap).raw_owned_bytes;

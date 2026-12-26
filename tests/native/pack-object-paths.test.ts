@@ -18,7 +18,10 @@ describe("captured cells, named field storage and string length", () => {
 	let outputs: Array<Record<string, unknown>>;
 
 	beforeAll(() => {
-		expected = JSON.parse(nodeReferenceOutput([fixture])) as Record<string, unknown>;
+		expected = JSON.parse(nodeReferenceOutput(["--expose-gc", fixture])) as Record<
+			string,
+			unknown
+		>;
 		const { compiled, interpreted } = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "pack-object-paths",
@@ -28,7 +31,10 @@ describe("captured cells, named field storage and string length", () => {
 		});
 		outputs = [compiled, interpreted].flatMap((binary) =>
 			[{}, STRESS_ENV].map(
-				(env) => JSON.parse(runToStdout(binary, { env })) as Record<string, unknown>,
+				(env) =>
+					JSON.parse(
+						runToStdout(binary, { env: { ...env, MAL_HOST_GC: "1" } }),
+					) as Record<string, unknown>,
 			),
 		);
 	});

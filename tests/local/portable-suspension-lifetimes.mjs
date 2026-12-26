@@ -32,11 +32,13 @@ async function suspend() {
 		await new Promise((resolve) => setTimeout(resolve, 0));
 		number += 0.5;
 	}
+	let rejection;
 	try {
 		await Promise.reject("expected");
 	} catch (error) {
-		check(error === "expected", "rejections reach the suspended handler");
+		rejection = error;
 	}
+	check(rejection === "expected", "rejections reach the suspended handler");
 	check(
 		live.value === 31 && text === "carried-31" && number === 3.5,
 		"live objects, strings and numbers survive suspension",

@@ -102,7 +102,13 @@ try {
 	} else if (scenario === "argument-throw") {
 		const token = { label: "argument stopped" };
 		try {
-			prepared({}, 0, () => {
+			const record = {
+				get first() {
+					events.push("premature enumeration");
+					return 1;
+				},
+			};
+			prepared(record, 0, () => {
 				events.push("argument");
 				collect();
 				throw token;

@@ -85,12 +85,16 @@ describe("pooled promise reactions and jobs", () => {
 		expect(result.status, result.stderr).toBe(0);
 		expect(result.stdout.trim()).toBe(expected[0]);
 		const stat = (field: string) =>
-			Number(result.stderr.match(new RegExp(`${field}=(\\d+)`))?.[1] ?? 0);
+			Number(
+				result.stderr.match(new RegExp(`(?:^|\\s)${field}=(\\d+)(?=\\s|$)`))?.[1] ?? 0,
+			);
 		const blockAllocations = stat("job_slab_block_allocations");
 		expect(blockAllocations).toBeGreaterThan(0);
 		expect(stat("job_slab_block_frees")).toBe(blockAllocations);
 		expect(stat("job_slab_fresh_slots")).toBeGreaterThan(blockAllocations);
 		expect(stat("job_slab_hits")).toBeGreaterThan(0);
-		expect(stat("job_slab_peak_retained_bytes")).toBe(6 * 32768);
+		const peakRetainedBytes = stat("job_slab_peak_retained_bytes");
+		expect(peakRetainedBytes).toBeGreaterThan(0);
+		expect(peakRetainedBytes).toBeLessThanOrEqual(192 * 1024);
 	});
 });

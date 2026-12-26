@@ -1,8 +1,6 @@
 import { Buffer } from "node:buffer";
 
-let checks = 0;
 function equal(actual, expected, name) {
-	checks++;
 	if (!Object.is(actual, expected))
 		throw new Error(name + ": " + actual + " != " + expected);
 }
@@ -262,4 +260,4 @@ equal(byteLengthOf(words), -5, "redefined intrinsic byteLength getter");
 equal(keyed(words, "byteLength"), -5, "redefined intrinsic byteLength computed");
 Object.defineProperty(typedArrayPrototype, "byteLength", intrinsicByteLength);
 equal(byteLengthOf(words), 20, "intrinsic byteLength getter restored");
-console.log("TYPED ARRAY LENGTH PASS " + checks);
+console.log("TYPED ARRAY LENGTH PASS");

@@ -17,7 +17,8 @@ const stressSample = { ...STRESS_ENV, REGEXP_INNER_LITERAL_STRIDE: "13" };
 describe("RegExp inner-literal start scanning", () => {
 	const outDir = mkdtempSync(join(tmpdir(), "mal-regexp-inner-literal-"));
 	afterAll(() => rmSync(outDir, { recursive: true, force: true }));
-	const outputs: Array<Record<string, unknown>> = [];
+	const keys = Object.keys(expected);
+	const outputs: Array<{ output: Record<string, unknown>; keys: Array<string> }> = [];
 	beforeAll(() => {
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,
@@ -36,15 +37,24 @@ describe("RegExp inner-literal start scanning", () => {
 		const sanitized = ["MAL_ASAN", "MAL_UBSAN", "MAL_TSAN"].some(
 			(key) => process.env[key] === "1",
 		);
-		for (const binary of [pair.compiled, pair.interpreted])
-			for (const env of sanitized ? [{}] : [{}, stressSample])
-				outputs.push(JSON.parse(runToStdout(binary, { env })) as Record<string, unknown>);
+		const sampledKeys = keys.filter(
+			(_, index) => index % Number(stressSample.REGEXP_INNER_LITERAL_STRIDE) === 0,
+		);
+		for (const binary of [pair.compiled, pair.interpreted]) {
+			for (const env of sanitized ? [{}] : [{}, stressSample]) {
+				const output = JSON.parse(runToStdout(binary, { env })) as Record<
+					string,
+					unknown
+				>;
+				outputs.push({ output, keys: env === stressSample ? sampledKeys : keys });
+			}
+		}
 	});
 	it("runs every case", () => {
-		expect(Object.keys(outputs[0]!)).toEqual(Object.keys(expected));
+		for (const { output, keys } of outputs) expect(Object.keys(output)).toEqual(keys);
 	});
-	it.each(Object.keys(expected))("preserves %s", (key) => {
-		for (const output of outputs)
-			if (key in output) expect(output[key]).toEqual(expected[key]);
+	it.each(keys)("preserves %s", (key) => {
+		for (const { output, keys } of outputs)
+			if (keys.includes(key)) expect(output[key]).toEqual(expected[key]);
 	});
 });

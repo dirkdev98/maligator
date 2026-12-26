@@ -85,6 +85,9 @@ function abandonedChannelsDoNotPinReservations() {
 	for (let i = 0; i < 400; i++) {
 		const { port1 } = new MessageChannel();
 		const payload = new ArrayBuffer(payloadBytes);
+		const bytes = new Uint8Array(payload);
+		// Make leaked backings visible in RSS even on hosts that commit pages on demand.
+		for (let offset = 0; offset < payloadBytes; offset += 4096) bytes[offset] = 1;
 		port1.postMessage(payload, [payload]);
 		// Heap pressure so the collector observes the abandoned wrappers.
 		const garbage = [];

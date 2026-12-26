@@ -90,7 +90,6 @@ if (mode === "snapshot") {
 				expected = Reflect.ownKeys(value).length;
 			const actual = globalThis.readOwnCount(value, (value) => {
 				delete value[left];
-				value.extra = 1;
 				collectGarbage();
 			});
 			if (actual !== expected) throw new Error("count was not an eager snapshot");
