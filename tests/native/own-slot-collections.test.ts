@@ -47,14 +47,10 @@ describe("named own fields on builtin receivers", () => {
 					MAL_PRIMORDIALS: primordials,
 					MAL_HOST_GC: "1",
 				};
-				// Detached metadata follows ECMA-262; the Node oracle still throws.
-				const expected =
-					mode === "detached-view"
-						? '["detached view metadata"]\n'
-						: nodeReferenceOutput(["--expose-gc", fixture], {
-								env: { ...process.env, ...env },
-								timeout: 15000,
-							});
+				const expected = nodeReferenceOutput(["--expose-gc", fixture], {
+					env: { ...process.env, ...env },
+					timeout: 15000,
+				});
 				for (const [backend, target] of [
 					["compiled", pair.compiled],
 					["interpreted", pair.interpreted],

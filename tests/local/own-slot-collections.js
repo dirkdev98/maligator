@@ -72,16 +72,22 @@ if (mode === "detached-view") {
 		globalThis.sumCollectionNumbers(view);
 	}
 	backing.transfer();
-	const result = globalThis.readBuiltinInternals(view);
+	let rejected = false;
+	try {
+		globalThis.readBuiltinInternals(view);
+	} catch (error) {
+		rejected = error instanceof TypeError;
+	}
+	if (!rejected) throw new Error("metadata of a detached view read");
+	const references = globalThis.readCollectionReferences(view);
 	if (
-		result[0] !== marker ||
-		result[1] !== 0 ||
-		result[2] !== marker ||
-		result[4] !== "tail" ||
+		references[0] !== marker ||
+		references[1] !== marker ||
+		references[2] !== "tail" ||
 		globalThis.sumCollectionNumbers(view) !== 15
 	)
-		throw new Error("detached view metadata or own fields lost");
-	rows.push("detached view metadata");
+		throw new Error("own fields of a detached view lost");
+	rows.push("detached view");
 } else if (mode === "fallback") {
 	for (const kind of kinds) {
 		const record = fill(make(kind), false);
