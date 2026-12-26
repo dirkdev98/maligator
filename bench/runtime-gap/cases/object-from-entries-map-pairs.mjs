@@ -16,8 +16,12 @@ function run(scale) {
 }
 function verify() {
 	for (const result of retained) {
-		if (result.p0 !== seed || result.p7 !== seed + 7 || Object.keys(result).length !== 8)
-			throw new Error("fromEntries Map result differs");
+		if (Object.keys(result).length !== source.size)
+			throw new Error("fromEntries Map result has the wrong number of keys");
+		for (let index = 0; index < source.size; index++) {
+			if (result["p" + index] !== seed + index)
+				throw new Error("fromEntries Map result differs at p" + index);
+		}
 	}
 }
 runRuntimeGapCase("object-from-entries-map-pairs", run, verify);

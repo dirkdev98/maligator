@@ -130,12 +130,15 @@ describe.skipIf(!buildsNative)("restart reuse", () => {
 		const target = project();
 		expect(build(target, pack).status).toBe(0);
 		const leaf = leafIn(target, "lib/m02.js");
-		for (const file of records(target, "module")) {
-			const record = recordValue<{ outline: { id: string } }>(file);
-			if (record.outline.id === leaf.file) writeFileSync(file, "{ truncated");
-		}
+		const matches = records(target, "module").filter(
+			(file) => recordValue<{ outline: { id: string } }>(file).outline.id === leaf.file,
+		);
+		expect(matches).toHaveLength(1);
+		writeFileSync(matches[0]!, "{ truncated");
 		editSameSize(target, leaf);
-		expect(build(target, pack).status).toBe(0);
+		const { status, stderr, trace } = build(target, pack);
+		expect(status, stderr).toBe(0);
+		expect(trace!.counters.damagedRecords).toBeGreaterThan(0);
 		expect(matchesNode(target)).toBe(true);
 	});
 

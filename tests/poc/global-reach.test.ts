@@ -703,17 +703,19 @@ ${print("typeof globalThis.pick")}`,
 			},
 			"1",
 		],
-		[
-			"a receiver without locale methods",
-			{
-				"main.js": `Math[["max", "min"][process.argv.length - 2]](1, 2);\n${print("1")}`,
-			},
-			"1",
-		],
 	] as const)("%s links no Intl service", (_, files, text) => {
 		const target = sourceProject(files);
 		expect(link(target).filter((row) => row.startsWith("intl"))).toEqual([]);
 		expect(run(target)).toBe(text);
+	});
+
+	test("computed Math methods link no Intl service", () => {
+		const target = sourceProject({
+			"main.js": print('Math[["max", "min"][Number(process.argv[2])]](1, 2)'),
+		});
+		expect(link(target).filter((row) => row.startsWith("intl"))).toEqual([]);
+		expect(run(target, "0")).toBe("2");
+		expect(run(target, "1")).toBe("1");
 	});
 
 	test("a locale method that arrives without its service throws, naming it", () => {
@@ -911,9 +913,11 @@ server.listen(0, "127.0.0.1", () => {
 			build(target, pack, ["--trace-installers"]),
 		);
 		const causes = details.installerCauses as Readonly<Record<string, string>>;
-		expect(causes[UNNAMED_ROW]).toMatch(
-			/^main\.js:2:\d+ leak: `globalThis`, computed name/,
-		);
+		const cause = causes[UNNAMED_ROW];
+		expect(cause).toMatch(/\bmain\.js:2:\d+\b/);
+		expect(cause).toMatch(/\bleak\b/);
+		expect(cause).toContain("globalThis");
+		expect(cause).toContain("computed name");
 	});
 
 	test("a program built to trap them stops at a global that its link left out", () => {

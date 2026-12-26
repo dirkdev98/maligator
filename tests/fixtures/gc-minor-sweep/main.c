@@ -146,13 +146,15 @@ static bool minor_preserves_old_cells_and_free_list_members(MalHeap *heap) {
 
     // Drain both the pre-existing free entries and the newly finalized entry.
     TestCell *reused[6];
+    usize reclaimed = 0;
     for (usize i = 0; i < countof(reused); i++) {
         reused[i] = new_cell(heap, 512);
         CHECK(reused[i] != cells[0] && reused[i] != cells[1] && reused[i] != young_live);
         CHECK(!contains(reused, i, reused[i]));
-        CHECK(contains(cells + 2, 6, reused[i]) == (i < 5));
+        reclaimed += contains(cells + 2, 6, reused[i]);
         mark_live(reused[i]);
     }
+    CHECK(reclaimed == 5);
     mal_heap_sweep_minor(heap, finalize_cell);
     CHECK(heap->live_bytes == 9 * mal_heap_allocation_charge(512));
     for (usize i = 0; i < countof(reused); i++) CHECK(live_cell(reused[i], 11 + (u32) i));

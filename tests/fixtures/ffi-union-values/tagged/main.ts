@@ -181,22 +181,28 @@ check(
 	envelope.kind === 1 && envelope.payload.kind === 12 && envelope.payload.payload.y === 4,
 	"independent nested discriminator",
 );
-let escaped: Resource | undefined;
-function loan(value: TaggedResource): void {
+function loan(value: TaggedResource): Resource {
 	check(value.kind === 1, "resource discriminator");
 	const resource = value.payload[0];
 	check(
 		resource !== undefined && resource_read(resource) === 42 && resource.value === 19,
 		"callback resource loan",
 	);
-	escaped = resource;
+	return resource;
 }
-resource_visit(loan);
+let escaped: Resource | undefined;
+resource_visit((value) => {
+	escaped = loan(value);
+});
 check(escaped !== undefined, "resource callback ran");
 rejects(() => resource_read(escaped!), "callback loan expires");
 rejects(() => escaped!.value, "callback loan getter expires");
-await resource_visit_async(loan);
-rejects(() => resource_read(escaped!), "worker callback loan expires");
+let workerEscaped: Resource | undefined;
+await resource_visit_async((value) => {
+	workerEscaped = loan(value);
+});
+check(workerEscaped !== undefined, "worker resource callback ran");
+rejects(() => resource_read(workerEscaped!), "worker callback loan expires");
 const visited = tagged_visit(point, (value) => {
 	check(value.kind === 12 && value.payload.y === 4, "callback tagged argument");
 	return { kind: 11, serial: 8, payload: 27 };

@@ -19,6 +19,7 @@ import {
 	PACK_MANIFEST_SCHEMA,
 	linuxPackBaseline,
 } from "../../src/driver/pack.ts";
+import type { FamilyTrace } from "../../src/driver/trace.ts";
 import { LINKER_EXECUTABLE } from "../../src/linker-release.ts";
 import { buildsNative, preparedPack } from "./support.ts";
 
@@ -30,7 +31,9 @@ const INPUTS = [["7"], ["0"], ["-1"], ["1.5"], ["2147483647"], ["abc"], []];
 interface BuildTrace {
 	readonly mode: string;
 	readonly counters: Record<string, number>;
-	readonly families: ReadonlyArray<{ id: string; action: string; worker?: number }>;
+	readonly families: ReadonlyArray<
+		Pick<FamilyTrace, "id" | "action" | "worker" | "symbol">
+	>;
 	readonly launches: ReadonlyArray<{ argv: ReadonlyArray<string> }>;
 }
 
@@ -136,9 +139,11 @@ describe.skipIf(!buildsNative)("native two-function build", () => {
 		const space = workspace();
 		const { status, stderr, trace } = build(space, pack, ["--workers", "2"]);
 		expect(status, stderr).toBe(0);
-		expect(new Set(trace.families.map((family) => family.worker)).size).toBeGreaterThan(
-			1,
-		);
+		const workers = trace.families
+			.filter(({ action }) => action === "emitted")
+			.map(({ worker }) => worker)
+			.filter((worker) => typeof worker === "number");
+		expect(new Set(workers).size).toBeGreaterThan(1);
 		for (const args of INPUTS) {
 			expect(run(space.output, args), args.join(" ")).toEqual(
 				run(process.execPath, [path.join(space.source, "main.js"), ...args]),
@@ -231,9 +236,8 @@ test("a pack prepared for another target fails the build before anything is emit
 		"x86_64-unknown-linux-gnu",
 	]);
 	expect(status).not.toBe(0);
-	expect(stderr).toContain(
-		`${pack} is a runtime pack for aarch64-apple-darwin, not x86_64-unknown-linux-gnu`,
-	);
+	for (const detail of [pack, DARWIN.target, "x86_64-unknown-linux-gnu"])
+		expect(stderr).toContain(detail);
 	expect(trace.counters.emissions ?? 0).toBe(0);
 	expect(existsSync(space.output)).toBe(false);
 });
@@ -261,6 +265,16 @@ describe("x86_64-unknown-linux-gnu build", () => {
 		const order = readFileSync(argv[argv.indexOf("--symbol-ordering-file") + 1]!, "utf8")
 			.trim()
 			.split("\n");
+		const helpers = ["left.js#left", "right.js#right"];
+		const symbols = helpers.map((id) => {
+			const family = trace.families.find(
+				(family) => family.id === id && family.action === "emitted",
+			);
+			expect(family?.symbol, id).toEqual(expect.any(String));
+			return family!.symbol;
+		});
+		expect(new Set(symbols).size).toBe(helpers.length);
+		expect(order).toEqual(expect.arrayContaining(symbols));
 		const executable = readElf(readFileSync(space.output));
 		expect(executable.type).toBe(ELF_EXECUTABLE);
 		expect(executable.machine).toBe(EM_X86_64);

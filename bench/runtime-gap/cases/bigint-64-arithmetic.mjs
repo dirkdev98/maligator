@@ -8,7 +8,12 @@ function run(scale) {
 		state = BigInt.asUintN(64, state * 6364136223846793005n + BigInt(i & 255));
 		checksum += Number(state & 65535n);
 	}
-	return { checksum: checksum % 1000000007, operations };
+	return {
+		operations,
+		get checksum() {
+			return (checksum + Number(state >> 32n)) % 1000000007;
+		},
+	};
 }
 
 runRuntimeGapCase("bigint-64-arithmetic", run);

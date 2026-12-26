@@ -132,12 +132,12 @@ describe.skipIf(!buildsNative)("two isolates of one compiled image", () => {
 
 	it("fails when the second isolate reaches the first one's compiled state", () => {
 		const run = runHarness(executable, "shared");
-		const matches =
-			run.status === 0 &&
-			isolates.every(
-				({ label }) =>
-					linesOf(run.stdout, label).join("\n") === expected.get(label)!.join("\n"),
-			);
-		expect(matches, `${run.stdout}\n${run.stderr}`).toBe(false);
+		// The harness assigns shared state before it runs either program.
+		expect(linesOf(run.stdout, "first")[0], run.stderr).toBe("first ready");
+		if (run.status === 1 && /^isolate 1:/m.test(run.stderr)) return;
+
+		const second = linesOf(run.stdout, "second");
+		expect(second, run.stderr).not.toHaveLength(0);
+		expect(second, run.stderr).not.toEqual(expected.get("second"));
 	});
 });

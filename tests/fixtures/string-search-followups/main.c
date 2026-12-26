@@ -661,9 +661,9 @@ static bool numeric_parsers_respect_rope_windows(MalVm *vm) {
         CHECK(mal_builtin_parse_int_range(source, start, countof(token), 10) == -1);
         CHECK(mal_builtin_parse_int_range(source, start, 4, 4294967306.0) == -1);
         CHECK(mal_string_storage(mal_value_to_string(source)) == MAL_STRING_STORAGE_CONS);
-        MalValue reference = mal_value_from_string(mal_string_new_copy(&vm->heap, token, countof(token)));
-        CHECK(mal_builtin_parse_int_range(source, start, countof(token), 10) == mal_builtin_parse_int_string(reference, 10));
-        CHECK(mal_builtin_parse_float_range(source, start, countof(token)) == mal_builtin_parse_float_string(reference));
+        MalValue flat = mal_value_from_string(mal_string_new_copy(&vm->heap, token, countof(token)));
+        CHECK(mal_builtin_parse_int_string(flat, 10) == -1);
+        CHECK(mal_builtin_parse_float_string(flat) == -125);
         mal_gc_unroot(&root);
     }
     static const c16 infinity[] = {'-', 'I', 'n', 'f', 'i', 'n', 'i', 't', 'y', 'x'};
