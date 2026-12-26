@@ -2,7 +2,6 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, describe, expect, it } from "vitest";
 import {
 	canonicalEmbedDeclaration,
@@ -141,8 +140,21 @@ setTimeout(() => {
 				await watchers.close();
 			}
 			const grandchild = Number(readFileSync(pidFile, "utf8"));
-			await delay(200);
-			expect(() => process.kill(grandchild, 0)).toThrow();
+			await expect
+				.poll(
+					() => {
+						try {
+							process.kill(grandchild, 0);
+							return false;
+						} catch (error) {
+							if (error instanceof Error && "code" in error && error.code === "ESRCH")
+								return true;
+							throw error;
+						}
+					},
+					{ timeout: 2_000 },
+				)
+				.toBe(true);
 		},
 	);
 

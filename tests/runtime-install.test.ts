@@ -11,7 +11,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { setTimeout } from "node:timers/promises";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { ensureRuntimePackage } from "../src/runtime-install.ts";
@@ -77,28 +76,60 @@ test("adds the missing runtime once, and a build that comes in between waits for
 	write("project/package.json", "{}");
 	write("project/pnpm-lock.yaml", "");
 	const half = path.join(project, "node_modules", PACKAGE, "runtime.json");
+	const release = path.join(root, "install-release");
+	const waiting = path.join(root, "build-waiting");
 	const environment = fakeManager(
 		"pnpm",
-		`mkdir -p node_modules/${PACKAGE}\nprintf '{' > node_modules/${PACKAGE}/runtime.json\nsleep 0.5\n${installs(VERSION)}`,
+		`mkdir -p node_modules/${PACKAGE}\nprintf '{' > node_modules/${PACKAGE}/runtime.json\ntries=0
+while [ ! -e "${release}" ]; do
+  [ "$tries" -lt 200 ] || exit 1
+  tries=$((tries + 1))
+  sleep 0.05
+done
+${installs(VERSION)}`,
 	);
 	const build = write(
 		"build.ts",
 		`import { ensureRuntimePackage } from ${JSON.stringify(path.resolve("src/runtime-install.ts"))};
 import { findRuntimePackage } from ${JSON.stringify(path.resolve("src/runtime-package.ts"))};
+import { writeFileSync } from "node:fs";
+const [owner, waiting] = process.argv.slice(2);
+if (owner && waiting) {
+  const kill = process.kill;
+  process.kill = (pid, signal) => {
+    const alive = kill(pid, signal);
+    if (pid === Number(owner) && signal === 0) writeFileSync(waiting, "");
+    return alive;
+  };
+}
 ensureRuntimePackage(
 	{ target: "${TARGET}", version: "${VERSION}", projectRoot: process.cwd(), environment: process.env, report() {} },
 	() => findRuntimePackage("${TARGET}", "${VERSION}", [process.cwd()]),
 );
 `,
 	);
-	const start = () =>
-		promisify(execFile)(process.execPath, [build], {
+	const start = (...args: Array<string>) =>
+		promisify(execFile)(process.execPath, [build, ...args], {
 			cwd: project,
 			env: { ...environment, MALIGATOR_CACHE_DIR: path.join(root, "cache") },
+			timeout: 15_000,
 		});
 	const first = start();
-	while (!existsSync(half)) await setTimeout(5);
-	await Promise.all([first, start()]);
+	const pending: Array<Promise<unknown>> = [first];
+	void first.catch(() => {});
+	try {
+		await expect.poll(() => existsSync(half), { timeout: 4_000 }).toBe(true);
+		const second = start(String(first.child.pid), waiting);
+		void second.catch(() => {});
+		pending.push(second);
+		await expect.poll(() => existsSync(waiting), { timeout: 4_000 }).toBe(true);
+	} catch (error) {
+		writeFileSync(release, "");
+		await Promise.allSettled(pending);
+		throw error;
+	}
+	writeFileSync(release, "");
+	await Promise.all(pending);
 	expect(installed()).toEqual([
 		`add --save-dev --save-exact --ignore-scripts ${PACKAGE}@${VERSION}`,
 	]);
@@ -137,8 +168,12 @@ test("prints the command instead of changing the project in CI", () => {
 	expect(installed()).toEqual([]);
 });
 
-test.each<{ name: string; files: Record<string, string>; advice: string }>([
-	{ name: "without a package.json", files: {}, advice: '{"type":"module"}' },
+test.each<{ name: string; files: Record<string, string>; advice: string | RegExp }>([
+	{
+		name: "without a package.json",
+		files: {},
+		advice: /\{\s*"type"\s*:\s*"module"\s*\}/,
+	},
 	{
 		name: "that no package manager installed yet",
 		files: { "package.json": "{}" },
@@ -147,7 +182,7 @@ test.each<{ name: string; files: Record<string, string>; advice: string }>([
 	{
 		name: "with the lockfiles of two package managers",
 		files: { "package.json": "{}", "package-lock.json": "{}", "bun.lock": "" },
-		advice: "package-lock.json and bun.lock name different package managers",
+		advice: /(?=.*\bpackage-lock\.json\b)(?=.*\bbun\.lock\b)(?=.*\bset "packageManager")/,
 	},
 	{
 		name: "under Yarn's Plug'n'Play",

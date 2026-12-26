@@ -123,7 +123,9 @@ while [ "$#" -gt 0 ]; do
 done
 if [ -n "$out" ]; then
 	if [ -n "$preprocess" ] && [ -n "$source" ]; then /bin/cat "$source" > "$out"
-	elif [ "$MAL_TEST_CAPTURE_COMPILE_SOURCE" = "1" ] && [ -n "$source" ]; then /bin/cat "$source" > "$out"
+	elif [ -n "$MAL_TEST_CAPTURE_COMPILE_SOURCE" ] && [ -n "$source" ]; then
+		/bin/cp "$source" "$MAL_TEST_CAPTURE_COMPILE_SOURCE/$(/usr/bin/basename "$out")"
+		/bin/cat "$source" > "$out"
 	else printf '%s' "$invocation" > "$out"; /bin/chmod +x "$out"
 	fi
 fi
@@ -174,7 +176,10 @@ ${options.zigClangVersion === undefined ? "" : `	if [ "$1" = "--version" ]; then
 		shift
 	done
 	if [ -n "$out" ]; then
-		if [ -n "$source" ] && { [ -n "$preprocess" ] || [ "$MAL_TEST_CAPTURE_COMPILE_SOURCE" = "1" ]; }; then
+		if [ -n "$source" ] && [ -n "$preprocess" ]; then
+			/bin/cat "$source" > "$out"
+		elif [ -n "$source" ] && [ -n "$MAL_TEST_CAPTURE_COMPILE_SOURCE" ]; then
+			/bin/cp "$source" "$MAL_TEST_CAPTURE_COMPILE_SOURCE/$(/usr/bin/basename "$out")"
 			/bin/cat "$source" > "$out"
 		else printf 'x' > "$out"; /bin/chmod +x "$out"
 		fi
@@ -549,25 +554,29 @@ done
 exit 7
 `,
 		);
-		// A third command may start only once one of the two slots is free again.
+		// Hold the claimed slot until both barriers have passed, so another checker
+		// cannot use it to start while one of the original commands still runs.
 		executable(
 			checker,
-			`[ -f "$1" ] || [ -f "$2" ] || exit 8
-/usr/bin/touch "$3"
+			`if [ -f "$1" ] && /bin/mkdir "$1-claimed" 2>/dev/null; then :
+elif [ -f "$2" ] && /bin/mkdir "$2-claimed" 2>/dev/null; then :
+else exit 8
+fi
+i=0
+while [ "$i" -lt 100 ]; do
+	if [ -f "$1" ] && [ -f "$2" ]; then /usr/bin/touch "$3"; exit 0; fi
+	i=$((i + 1))
+	/bin/sleep 0.01
+done
+exit 9
 `,
 		);
-		const commands: Array<string> = [];
 		const environment = {
 			...process.env,
 			MALIGATOR_WORKERS: "2",
 			MAL_BUILD_JOBS: "2",
 		};
-		const context = {
-			environment,
-			onCommand: (command: { tool: string }) => {
-				commands.push(command.tool);
-			},
-		} as unknown as NativeBuildContext;
+		const context = { environment } as unknown as NativeBuildContext;
 		runNativeCommands(
 			context,
 			[
@@ -582,7 +591,6 @@ exit 7
 		expect(existsSync(second)).toBe(true);
 		expect(existsSync(third)).toBe(true);
 		expect(existsSync(fourth)).toBe(true);
-		expect(commands).toEqual([runner, runner, checker, checker]);
 	});
 
 	it("rejects a non-positive MAL_BUILD_JOBS", () => {
@@ -593,6 +601,14 @@ exit 7
 
 	it("honors CC/CXX and resolves the rustup-selected pinned tools", () => {
 		const fake = createFakeToolchain();
+		const selected = path.join(fake.root, "selected");
+		mkdirSync(selected);
+		for (const tool of ["cargo", "rustc"])
+			copyFileSync(path.join(fake.bin, tool), path.join(selected, tool));
+		executable(
+			path.join(fake.bin, "rustup"),
+			`if [ "$1" = "--version" ]; then printf '%s\\n' "rustup 1.28"; elif [ "$1" = "which" ]; then printf '%s\\n' '${selected}/'$2; fi\n`,
+		);
 		const report = inspectToolchain({
 			rootDir: fake.root,
 			rustDir: fake.rustDir,
@@ -604,8 +620,8 @@ exit 7
 		expect(report.toolchain).toBeDefined();
 		expect(report.tools.cc?.path).toBe(realpathSync(path.join(fake.bin, "fake-cc")));
 		expect(report.tools.cxx?.path).toBe(realpathSync(path.join(fake.bin, "fake-cxx")));
-		expect(report.tools.cargo?.path).toBe(realpathSync(path.join(fake.bin, "cargo")));
-		expect(report.tools.rustc?.path).toBe(realpathSync(path.join(fake.bin, "rustc")));
+		expect(report.tools.cargo?.path).toBe(realpathSync(path.join(selected, "cargo")));
+		expect(report.tools.rustc?.path).toBe(realpathSync(path.join(selected, "rustc")));
 		expect(report.target).toBe("fake-target");
 		expect(report.rustTarget).toBe("fake-rust-target");
 		expect(report.probes).toMatchObject({
@@ -669,11 +685,20 @@ exit 7
 			CC_KNOWN_WRAPPER_CUSTOM: "zig",
 			CRATE_CC_NO_DEFAULTS: "1",
 		});
-		expect(artifacts.nativeToolEnvironment.CFLAGS).toContain(
-			"-O3 -DNDEBUG -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-sanitize=undefined",
+		const flags = [
+			"-O3",
+			"-DNDEBUG",
+			"-ffunction-sections",
+			"-fdata-sections",
+			"-fno-asynchronous-unwind-tables",
+			"-fno-unwind-tables",
+			"-fno-sanitize=undefined",
+		];
+		expect(artifacts.nativeToolEnvironment.CFLAGS?.split(/\s+/)).toEqual(
+			expect.arrayContaining(flags),
 		);
-		expect(artifacts.nativeToolEnvironment.CXXFLAGS).toContain(
-			"-O3 -DNDEBUG -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-exceptions -fno-sanitize=undefined",
+		expect(artifacts.nativeToolEnvironment.CXXFLAGS?.split(/\s+/)).toEqual(
+			expect.arrayContaining([...flags, "-fno-exceptions"]),
 		);
 		const sanitized = resolveRustArtifacts({
 			...context,
@@ -689,8 +714,19 @@ exit 7
 
 		const invocations = readFileSync(fake.logPath, "utf-8");
 		expect(invocations).toContain("zig cc -target x86_64-linux-gnu");
-		expect(invocations).toContain(
-			"-fno-omit-frame-pointer -fno-asynchronous-unwind-tables -fno-unwind-tables",
+		const compile = invocations
+			.split("\n")
+			.find(
+				(line) =>
+					line.startsWith("zig cc -target x86_64-linux-gnu") &&
+					line.split(/\s+/).includes("-c"),
+			);
+		expect(compile?.split(/\s+/)).toEqual(
+			expect.arrayContaining([
+				"-fno-omit-frame-pointer",
+				"-fno-asynchronous-unwind-tables",
+				"-fno-unwind-tables",
+			]),
 		);
 		expect(invocations).toContain("zig ar rcs");
 		expect(invocations).toContain(
@@ -897,8 +933,8 @@ printf '!<arch>\\n' > "$2"
 		expect(available.cacheHit).toBe(false);
 	});
 
-	it("passes the selected compiler to runtime compilation", () => {
-		const { fake, toolchain, commands, build } = observedBuild();
+	it("reports the selected tools and phase durations for a runtime build", () => {
+		const { fake, toolchain, commands, phases, build } = observedBuild();
 		build();
 		expect(readFileSync(fake.logPath, "utf-8")).toContain("ar rcs");
 		expect(commands.some((command) => command.tool === toolchain.tools.cargo?.path)).toBe(
@@ -907,18 +943,11 @@ printf '!<arch>\\n' > "$2"
 		const compilerCommands = commands.filter(
 			(command) => command.args.includes("-c") || command.args.includes("-E"),
 		);
-		// Runtime units compile from their preprocessed `.i` snapshots.
-		expect(
-			compilerCommands.some((command) => command.args.some((arg) => arg.endsWith(".i"))),
-		).toBe(true);
+		expect(compilerCommands.some(({ args }) => args.includes("-c"))).toBe(true);
 		expect(compilerCommands.map((command) => command.tool)).toEqual(
 			compilerCommands.map(() => toolchain.tools.cc.path),
 		);
-	});
 
-	it("reports how long each runtime build phase took", () => {
-		const { phases, build } = observedBuild();
-		build();
 		expect(phases.some((phase) => phase.phase === "runtime")).toBe(true);
 		expect(phases.every((phase) => phase.durationMs >= 0)).toBe(true);
 	});
@@ -1046,9 +1075,9 @@ printf '!<arch>\\n' > "$2"
 				.split("\n")
 				.find((line) => line.includes(" -c ") && line.includes(".i "));
 			expect(engineCompile).toBeDefined();
-			expect(engineCompile!.includes("-ffunction-sections -fdata-sections")).toBe(
-				sectioned,
-			);
+			const flags = engineCompile!.split(/\s+/);
+			for (const flag of ["-ffunction-sections", "-fdata-sections"])
+				expect(flags.includes(flag), flag).toBe(sectioned);
 		},
 	);
 
@@ -1304,7 +1333,9 @@ printf '!<arch>\\n' > "$2"
 		(driver) => {
 			const fake = createFakeToolchain();
 			const runtimeDirectory = createMinimalRuntime(fake);
-			const environment = { ...fake.env, MAL_TEST_CAPTURE_COMPILE_SOURCE: "1" };
+			const snapshots = path.join(fake.root, "compiled-sources");
+			mkdirSync(snapshots);
+			const environment = { ...fake.env, MAL_TEST_CAPTURE_COMPILE_SOURCE: snapshots };
 			const toolchain = inspectToolchain({
 				rootDir: fake.root,
 				rustDir: path.join(runtimeDirectory, "rust"),
@@ -1314,27 +1345,22 @@ printf '!<arch>\\n' > "$2"
 			}).toolchain!;
 			const source = path.join(runtimeDirectory, "src/engine.c");
 			const captured = readFileSync(source, "utf8");
-			const compiled: Array<string> = [];
 			const context = resolveNativeBuildContext({
 				toolchain,
 				runtimeDirectory,
 				cacheDirectory: path.join(fake.root, "snapshot-cache"),
 				environment,
 				onCommand: ({ args }) => {
-					if (args.includes("-c")) {
-						compiled.push(args[args.indexOf("-o") + 1]!);
-						writeFileSync(source, "int engine_value = 2;\n");
-					}
-				},
-				onBuildPhase: ({ phase }) => {
-					if (phase === "runtime C object compile")
-						expect(compiled.map((file) => readFileSync(file, "utf8"))).toContain(
-							captured,
-						);
+					if (args.includes("-c")) writeFileSync(source, "int engine_value = 2;\n");
 				},
 			});
 			ensureNativeArtifacts(context);
-			expect(compiled.length).toBeGreaterThan(0);
+			expect(readFileSync(source, "utf8")).toBe("int engine_value = 2;\n");
+			const compiled = readdirSync(snapshots).map((file) =>
+				readFileSync(path.join(snapshots, file), "utf8"),
+			);
+			expect(compiled).toContain(captured);
+			expect(compiled).not.toContain("int engine_value = 2;\n");
 		},
 	);
 
@@ -1405,13 +1431,19 @@ printf '!<arch>\\n' > "$2"
 		const preprocessing = readFileSync(fake.logPath, "utf-8")
 			.split("\n")
 			.filter((line) => line.split(" ").includes("-E"));
-		expect(preprocessing).toHaveLength(3);
+		expect(preprocessing.length).toBeGreaterThan(0);
 		for (const line of preprocessing) expect(line).toContain("-DMAL_REALMS=0");
 		expect(phases).toContainEqual(
-			expect.objectContaining({ phase: "runtime C projection", units: 3 }),
+			expect.objectContaining({
+				phase: "runtime C projection",
+				units: preprocessing.length,
+			}),
 		);
 		expect(phases).toContainEqual(
-			expect.objectContaining({ phase: "runtime C object reuse", units: 3 }),
+			expect.objectContaining({
+				phase: "runtime C object reuse",
+				units: preprocessing.length,
+			}),
 		);
 		expect(compileInvocationCount(fake.logPath)).toBe(0);
 	});

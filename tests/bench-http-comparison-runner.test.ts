@@ -96,7 +96,6 @@ test("a failed HTTP GC diagnostic preserves and resumes the complete ordinary co
 		},
 	});
 	expect(report.metrics).toHaveLength(1);
-	expect(existsSync(path.join(directory, "ordinary-report.json"))).toBe(true);
 	expect(
 		JSON.parse(readFileSync(path.join(directory, "ordinary-report.json"), "utf8")),
 	).toMatchObject({ complete: true, completedPairs: 1 });
