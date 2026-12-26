@@ -71,22 +71,42 @@ for (const compiled of [true, false]) {
 	});
 }
 
-test.runIf(process.platform === "linux")(
-	"reports poll errors without retrying as a timeout",
-	() => {
-		const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-dns-poll-error-"));
-		try {
-			const binary = buildNativeBinary({
-				fixture: "tests/local/node-dns-poll-error.mjs",
-				mainFile: "tests/local/node-dns-poll-error.c",
-				name: "node-dns-poll-error",
-				outDir,
-			});
-			expect(runToStdout(binary, { timeoutMs: 5000 })).toBe(
-				"callback EIO -5\npromise EIO -5\n",
-			);
-		} finally {
-			rmSync(outDir, { recursive: true, force: true });
-		}
-	},
-);
+test("reuses a saturated executor queue after cancellation while a different resolver still holds the worker", () => {
+	const binary = buildNativeBinary({
+		fixture: "tests/local/node-dns-queue.mjs",
+		name: "node-dns-queue",
+	});
+	expectOutput(binary, "Resolver queue reuse PASS\n", { UV_THREADPOOL_SIZE: "1" });
+}, 300_000);
+
+describe.runIf(process.platform === "linux")("DNS host failures", () => {
+	let outDir: string;
+	let binary: string;
+	beforeAll(() => {
+		outDir = mkdtempSync(path.join(os.tmpdir(), "mal-dns-host-error-"));
+		binary = buildNativeBinary({
+			fixture: "tests/local/node-dns-poll-error.mjs",
+			mainFile: "tests/local/node-dns-poll-error.c",
+			name: "node-dns-host-error",
+			outDir,
+		});
+	}, 300_000);
+	afterAll(() => {
+		if (outDir !== undefined) rmSync(outDir, { recursive: true, force: true });
+	});
+
+	test("reports poll errors without retrying", () => {
+		expect(runToStdout(binary, { timeoutMs: 5000 })).toBe(
+			"callback EIO -5\npromise EIO -5\n",
+		);
+	});
+
+	test("rejects promise queries when opening the cancellation pipe fails", () => {
+		expect(
+			runToStdout(binary, {
+				timeoutMs: 5000,
+				env: { DNS_TEST_PIPE_FAILURE: "1" },
+			}),
+		).toBe("pipe EMFILE\n");
+	});
+});

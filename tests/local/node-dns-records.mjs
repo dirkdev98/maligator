@@ -161,11 +161,6 @@ check(
 	JSON.stringify(dnsPromises.getServers()) === JSON.stringify(servers),
 	"promise DNS servers round-trip",
 );
-check(
-	dns.getServers()[servers.length - 1] === address,
-	`getServers keeps the final port: ${dns.getServers()}`,
-);
-
 const callbackResolve = (method, name, ...options) =>
 	new Promise((resolve) =>
 		dns[method](name, ...options, (error, result) => resolve(error ?? result)),
@@ -251,8 +246,69 @@ for (const [method, name, shape] of errors) {
 
 const resolver = new dns.Resolver();
 const promiseResolver = new dnsPromises.Resolver();
-resolver.setServers([address]);
-promiseResolver.setServers([address]);
+const alternateServers = [];
+const reverseArrivals = [];
+const ipv6ReverseSuffix = `${"0.".repeat(23)}8.b.d.0.1.0.0.2.ip6.arpa`;
+for (const [serverIndex, owner] of [resolver, promiseResolver].entries()) {
+	const alternate = dgram.createSocket("udp4");
+	const { promise: reverseArrived, resolve: onReverse } = Promise.withResolvers();
+	reverseArrivals.push(reverseArrived);
+	const records = new Map([
+		[TYPES.A, [[192, 0, 2, 30 + serverIndex]]],
+		[TYPES.AAAA, [[0x20, 1, 0x0d, 0xb8, ...Array(11).fill(0), 0x30 + serverIndex]]],
+		[TYPES.PTR, [encodeName(`resolver-${serverIndex}.test`)]],
+	]);
+	const answeredPtr = ["40.2.0.192.in-addr.arpa", `1.${ipv6ReverseSuffix}`][serverIndex];
+	const withheldPtr = ["41.2.0.192.in-addr.arpa", `2.${ipv6ReverseSuffix}`][serverIndex];
+	alternate.on("message", (query, remote) => {
+		const question = readQuestion(query);
+		if (question.type === TYPES.PTR && question.name === withheldPtr) {
+			onReverse();
+			return;
+		}
+		const answer =
+			question.type === TYPES.PTR && question.name !== answeredPtr
+				? []
+				: (records.get(question.type) ?? []);
+		alternate.send(dnsReply(query, question, answer), remote.port, remote.address);
+	});
+	await new Promise((resolve) => alternate.bind(0, "127.0.0.1", resolve));
+	alternateServers.push(alternate);
+	owner.setServers([`127.0.0.1:${alternate.address().port}`]);
+}
+check(plain(dns.getServers()) === plain([address]), "module servers remain independent");
+for (const [index, owner] of [resolver, promiseResolver].entries()) {
+	check(
+		plain(owner.getServers()) ===
+			plain([`127.0.0.1:${alternateServers[index].address().port}`]),
+		`Resolver ${index} keeps its own server`,
+	);
+}
+check(
+	plain(
+		await new Promise((resolve) =>
+			resolver.reverse("192.0.2.40", (error, value) => resolve(error ?? value)),
+		),
+	) === '["resolver-0.test"]',
+	"callback PTR uses its resolver",
+);
+check(
+	plain(await promiseResolver.reverse("2001:db8::1")) === '["resolver-1.test"]',
+	"promise IPv6 PTR uses its resolver",
+);
+const pendingReverse = [
+	new Promise((resolve) =>
+		resolver.reverse("192.0.2.41", (error) => resolve(error?.code)),
+	),
+	promiseResolver.reverse("2001:db8::2").catch((error) => error.code),
+];
+await Promise.all(reverseArrivals);
+resolver.cancel();
+promiseResolver.cancel();
+check(
+	plain(await Promise.all(pendingReverse)) === '["ECANCELLED","ECANCELLED"]',
+	"PTR cancellation",
+);
 for (const [type, method, addresses] of [
 	["A", "resolve4", ["192.0.2.10", "192.0.2.20"]],
 	["AAAA", "resolve6", ["2001:db8::10", "2001:db8::20"]],
@@ -273,11 +329,12 @@ for (const [type, method, addresses] of [
 			await new Promise((resolve) =>
 				resolver.resolve(hostname, type, (error, result) => resolve(error ?? result)),
 			),
-		) === plain(addresses),
+		) === plain([type === "A" ? "192.0.2.30" : "2001:db8::30"]),
 		`Resolver ${type}`,
 	);
 	check(
-		plain(await promiseResolver.resolve(hostname, type)) === plain(addresses),
+		plain(await promiseResolver.resolve(hostname, type)) ===
+			plain([type === "A" ? "192.0.2.31" : "2001:db8::31"]),
 		`promise Resolver ${type}`,
 	);
 }
@@ -330,6 +387,7 @@ check(
 	"unknown rrtype",
 );
 
+for (const alternate of alternateServers) alternate.close();
 server.close();
 
 // A reply must echo the query's id, QR bit and question; a datagram that only guesses

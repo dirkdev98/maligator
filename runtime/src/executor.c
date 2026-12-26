@@ -335,14 +335,16 @@ bool mal_executor_submit(MalExecutorClient *client, MalExecutorRun run,
     return true;
 }
 
-bool mal_executor_cancel(MalExecutorClient *client, void *data) {
+bool mal_executor_take_queued(MalExecutorClient *client,
+    bool (*matches)(const void *data, const void *key), const void *key, void **out) {
     if (client == nullptr || client->state == nullptr) return false;
     MalExecutorClientState *state = client->state;
     MalExecutorPool *pool = state->pool;
     pthread_mutex_lock(&pool->mutex);
     MalExecutorJob *previous = nullptr;
     for (MalExecutorJob *job = state->head; job != nullptr; previous = job, job = job->next) {
-        if (job->data != data) continue;
+        if (!matches(job->data, key)) continue;
+        if (out != nullptr) *out = job->data;
         if (previous == nullptr) state->head = job->next;
         else previous->next = job->next;
         if (state->tail == job) state->tail = previous;
@@ -360,6 +362,14 @@ bool mal_executor_cancel(MalExecutorClient *client, void *data) {
     }
     pthread_mutex_unlock(&pool->mutex);
     return false;
+}
+
+static bool mal_executor_same_payload(const void *data, const void *key) {
+    return data == key;
+}
+
+bool mal_executor_cancel(MalExecutorClient *client, void *data) {
+    return mal_executor_take_queued(client, mal_executor_same_payload, data, nullptr);
 }
 
 void mal_executor_client_shutdown(MalExecutorClient *client) {

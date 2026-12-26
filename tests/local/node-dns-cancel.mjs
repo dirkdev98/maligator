@@ -25,6 +25,8 @@ const { promise: queriesArrived, resolve: allArrived } = Promise.withResolvers()
 const txtRecord = [[2, 111, 107]];
 const tcpSockets = new Set();
 const { promise: tcpQueryArrived, resolve: onTcpQuery } = Promise.withResolvers();
+const { promise: tcpQueryClosed, resolve: onTcpClosed } = Promise.withResolvers();
+const tcpTimeouts = new Map();
 const tcpServer = net.createServer((socket) => {
 	tcpSockets.add(socket);
 	socket.on("close", () => tcpSockets.delete(socket));
@@ -37,7 +39,10 @@ const tcpServer = net.createServer((socket) => {
 			buffered = buffered.subarray(end);
 			const question = readQuestion(query);
 			if (question.name === "tcp-cancel.test") {
+				socket.once("close", onTcpClosed);
 				onTcpQuery();
+			} else if (question.name.startsWith("tcp-timeout-")) {
+				tcpTimeouts.set(question.name, (tcpTimeouts.get(question.name) ?? 0) + 1);
 			} else {
 				const answer = dnsReply(query, question, txtRecord);
 				socket.write(Buffer.concat([Buffer.from(u16(answer.length)), answer]));
@@ -48,7 +53,7 @@ const tcpServer = net.createServer((socket) => {
 server.on("message", (query, remote) => {
 	const question = readQuestion(query);
 	const answer = dnsReply(query, question, question.type === 16 ? txtRecord : []);
-	if (question.name === "tcp-cancel.test" || question.name === "tcp-ok.test") {
+	if (question.name.startsWith("tcp-")) {
 		const truncated = dnsReply(query, question, []);
 		truncated[2] |= 0x02;
 		server.send(truncated, remote.port, remote.address);
@@ -126,7 +131,28 @@ try {
 	await tcpQueryArrived;
 	promiseResolver.cancel();
 	assert.equal(await tcpPending, "ECANCELLED");
+	await Promise.race([
+		tcpQueryClosed,
+		new Promise((_, reject) => {
+			watchdog = setTimeout(
+				() => reject(new Error("TCP worker did not close its connection")),
+				1500,
+			);
+		}),
+	]);
+	clearTimeout(watchdog);
 	assert.deepEqual(await promiseResolver.resolveTxt("tcp-ok.test"), [["ok"]]);
+	if (!process.argv.includes("--record-cancellation-only")) {
+		assert.deepEqual(
+			await Promise.all([
+				callbackQuery(callbackResolver, "resolveTxt", "tcp-timeout-callback.test"),
+				promiseResolver.resolveTxt("tcp-timeout-promise.test").catch(code),
+			]),
+			["ETIMEOUT", "ETIMEOUT"],
+		);
+		assert.equal(tcpTimeouts.size, 2);
+		assert.ok([...tcpTimeouts.values()].every((attempts) => attempts > 1));
+	}
 } finally {
 	clearTimeout(watchdog);
 	for (const socket of tcpSockets) socket.destroy();
