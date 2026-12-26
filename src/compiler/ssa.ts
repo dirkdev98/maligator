@@ -260,6 +260,9 @@ export class SsaBuilder {
 	}
 
 	write(variable: number, value: number): void {
+		// A write emits nothing that would go on elsewhere, and what follows an ended block
+		// may not change the values that it passed on.
+		if (this.terminated) this.switchTo(this.#unreachableBlock());
 		this.#definitions[this.#current]!.set(variable, value);
 	}
 
