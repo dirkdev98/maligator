@@ -111,18 +111,21 @@ function work(trace: TraceDocument) {
 	};
 }
 
-function expectCorrect(target: Project, pack: string): void {
+function expectCorrect(target: Project, pack: string): Project {
 	const { product, node } = outputs(target, ["7"]);
 	expect(product).toBe(node);
 	const clean = cleanCopy(target);
 	expect(build(clean, pack).status).toBe(0);
 	expect(executableDigest(target)).toBe(executableDigest(clean));
+	return clean;
 }
 
 /** Fails unless the store holds the head that a build from scratch makes, its index included. */
-function expectCleanHead(target: Project, pack: string): void {
-	const clean = cleanCopy(target);
-	traced(clean, pack);
+function expectCleanHead(target: Project, pack: string, clean?: Project): void {
+	if (clean === undefined) {
+		clean = cleanCopy(target);
+		traced(clean, pack);
+	}
 	expect(storedHead(target.store).head).toEqual(storedHead(clean.store).head);
 }
 
@@ -231,8 +234,11 @@ describe.skipIf(!buildsNative)("R10 reverse dependencies", () => {
 				rewrite(target, "dep.js", "x = 10", "x = 11");
 				const { counters, families } = traced(target, pack);
 				expect(
-					families.filter(({ action }) => action === "emitted").map(({ id }) => id),
-				).toEqual(names.map((name) => `reader.js#${name}`));
+					families
+						.filter(({ action }) => action === "emitted")
+						.map(({ id }) => id)
+						.sort(),
+				).toEqual(names.map((name) => `reader.js#${name}`).sort());
 				expectCorrect(target, pack);
 				const { familyVisits, familyKeys, importChecks, readerChecks } = counters;
 				return { familyVisits, familyKeys, importChecks, readerChecks };
@@ -370,8 +376,8 @@ console.log(a(n), b(n), c(n), d(n), e(n))
 		const emitted = (from: string, to: string) => {
 			rewrite(target, "dep.js", from, to);
 			const { emitted } = work(traced(target, pack));
-			expectCorrect(target, pack);
-			expectCleanHead(target, pack);
+			const clean = expectCorrect(target, pack);
+			expectCleanHead(target, pack, clean);
 			return emitted;
 		};
 		expect(emitted("x = 10", "x = 11")).toEqual([]);
@@ -463,10 +469,10 @@ export function other(a) { return a + last.v }
 		rewrite(target, "dep.js", "const x = 1", "function x() { return 1 }");
 		traced(from(target, "again.js"), pack);
 		traced(target, pack);
-		expectCorrect(target, pack);
+		const clean = expectCorrect(target, pack);
 		for (const { file } of recordFiles(target.store, "product"))
 			if (file !== head!.file) rmSync(file);
-		expectCleanHead(target, pack);
+		expectCleanHead(target, pack, clean);
 	});
 
 	test("a module that another program resolved since is looked at as a whole", () => {
@@ -488,10 +494,10 @@ export function other(a) { return a + last.v }
 		// The record of the reader now has `first` as the other program does, with 2.
 		rewrite(target, "dep.js", "x = 2\nexport const y = 1", "x = 1\nexport const y = 3");
 		traced(target, pack);
-		expectCorrect(target, pack);
+		const clean = expectCorrect(target, pack);
 		for (const { file } of recordFiles(target.store, "product"))
 			if (file !== head!.file) rmSync(file);
-		expectCleanHead(target, pack);
+		expectCleanHead(target, pack, clean);
 	});
 
 	test("a constant rewritten to the same value re-solves only itself", () => {

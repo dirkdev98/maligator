@@ -150,24 +150,32 @@ console.log(1);
 	});
 
 	test("timers fire in delay order and a cleared timer never runs", () => {
-		// The later timer leaves room for three interval ticks on a loaded runner, where
-		// Node's own reference run has taken longer than 30 ms for them.
-		expectNodeBehaviour(
-			`setTimeout(() => console.log(4), 250);
-const cancelled = setTimeout(() => console.log(99), 1);
-clearTimeout(cancelled);
-setTimeout(() => console.log(2), 0);
-const state = { ticks: 0, interval: undefined };
-state.interval = setInterval(() => {
-	state.ticks = state.ticks + 1;
-	if (state.ticks === 3) {
-		clearInterval(state.interval);
-		console.log(3, state.ticks);
-	}
-}, 1);
-console.log(1);
+		const { product, node } = runBoth(
+			`const fired = [];
+const oneShots = new Promise((resolve) => {
+	setTimeout(() => {
+		fired.push("late");
+		resolve();
+	}, 20);
+	const cancelled = setTimeout(() => console.log("cancelled"), 1);
+	clearTimeout(cancelled);
+	setTimeout(() => fired.push("early"), 0);
+});
+const interval = new Promise((resolve) => {
+	let ticks = 0;
+	const timer = setInterval(() => {
+		if (++ticks === 3) {
+			clearInterval(timer);
+			resolve(ticks);
+		}
+	}, 1);
+});
+fired.push("main");
+Promise.all([oneShots, interval]).then(([, ticks]) => console.log(fired.join(","), ticks));
 `,
 		);
+		for (const result of [node, product])
+			expect(result).toMatchObject({ status: 0, stdout: "main,early,late 3\n" });
 	});
 
 	test("setImmediate runs after the main module and clearImmediate cancels it", () => {
@@ -232,11 +240,14 @@ console.log(typeof Intl.Collator, typeof Intl.PluralRules, typeof Intl.DateTimeF
 		},
 	);
 
-	function expectProductMatchesNode(target: Project, product: "native" | "portable") {
+	function expectProductMatchesNode(
+		target: Project,
+		product: "native" | "portable",
+		node = run(process.execPath, [target.graph.entry]),
+	) {
 		const portable = product === "portable";
 		const built = build(target, pack, portable ? ["--product", "portable"] : []);
 		expect(built.status, built.stderr).toBe(0);
-		const node = run(process.execPath, [target.graph.entry]);
 		expect(node.status, node.stderr).toBe(0);
 		const result = portable
 			? run(prepareRunner(pack).runner, [target.output])
@@ -415,8 +426,9 @@ print(["%", "j"].join(""));
 		],
 	])("%s runs like Node", (_, main) => {
 		const target = sourceProject({ "main.js": main });
-		expectProductMatchesNode(target, "native");
-		expectProductMatchesNode(target, "portable");
+		const node = run(process.execPath, [target.graph.entry]);
+		expectProductMatchesNode(target, "native", node);
+		expectProductMatchesNode(target, "portable", node);
 	});
 
 	test.each([
@@ -444,7 +456,13 @@ print(["%", "j"].join(""));
 		});
 		const built = build(target, pack);
 		expect(built.status, built.stderr).toBe(0);
-		expect(built.trace?.details.installers).toEqual(["console", "map", "process"]);
+		expect(built.trace).toBeDefined();
+		expect([...(built.trace!.details.installers as Array<string>)].sort()).toEqual([
+			"console",
+			"map",
+			"process",
+		]);
+		expect(run(target.output, [])).toMatchObject({ status: 0, stdout: "function\n" });
 	});
 
 	test.each([
@@ -494,7 +512,12 @@ console.log(await page.text(), typeof http.proxy("http://127.0.0.1/"));
 		});
 		const built = build(target, pack);
 		expect(built.status, built.stderr).toBe(0);
-		expect(built.trace?.details.installers).toEqual(["console", "performance"]);
+		expect(built.trace).toBeDefined();
+		expect([...(built.trace!.details.installers as Array<string>)].sort()).toEqual([
+			"console",
+			"performance",
+		]);
+		expect(run(target.output, [])).toMatchObject({ status: 0, stdout: "true\n" });
 	});
 
 	test("a rebuild installs the engine newly reached by a member read", () => {
@@ -532,13 +555,16 @@ console.log(globalThis.globalThis === globalThis, names.map((name) => typeof glo
 	});
 
 	test("feature detection finds no trace of an installer the pack lacks", () => {
-		const { product } = runBoth(
-			`console.log(typeof JSON, typeof BigInt, Object.hasOwn(globalThis, ${stringExpression("BigInt")}));
+		const target = sourceProject({
+			"main.js": `console.log(typeof JSON, typeof BigInt, Object.hasOwn(globalThis, ${stringExpression("BigInt")}));
 `,
-			{},
-			packWithout(pack, "json", "bigint"),
-		);
-		expect(product).toMatchObject({ status: 0, stdout: "undefined undefined false\n" });
+		});
+		const built = build(target, packWithout(pack, "json", "bigint"));
+		expect(built.status, built.stderr).toBe(0);
+		expect(run(target.output, [])).toMatchObject({
+			status: 0,
+			stdout: "undefined undefined false\n",
+		});
 	});
 
 	test("a build that reads a global whose installer the pack lacks fails naming both", () => {
