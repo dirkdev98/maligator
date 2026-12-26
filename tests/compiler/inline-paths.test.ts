@@ -1023,6 +1023,124 @@ export function run(mode, n) {
 	},
 ];
 
+/**
+ * A method that a built-in object inherits. What changes halfway has to be seen at the
+ * first call after it.
+ */
+function inheritedMethod(
+	kind: string,
+	make: string,
+	name: string,
+	call: string,
+	otherPrototype: Bounds = { getNamed: [1, 2 * warmup] },
+): PathRow {
+	return {
+		name: `a method that ${kind} inherits`,
+		source: `
+function probe(n, cut, all, change) {
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    if (i === cut) change();
+    const one = all[i & 1];
+    total += Number(one.${name}(${call}));
+  }
+  return total;
+}
+const make = ${make};
+export function run(mode, n) {
+  const all = [make(0), make(1)];
+  const other = { ${name}() { return 3; } };
+  let gets = 0;
+  const changes = {
+    hit() {},
+    own() { all[1].${name} = () => 5; },
+    getter() { Object.defineProperty(all[1], "${name}", { get() { gets++; return () => 7; } }); },
+    prototype() { for (const one of all) Object.setPrototypeOf(one, other); },
+    dictionary() {
+      for (const one of all) {
+        for (let i = 0; i < 100; i++) one["k" + i] = i;
+        delete one.k5;
+      }
+      all[1].${name} = () => 9;
+    },
+  };
+  return [probe(n, n / 2, all, changes[mode]), gets];
+}`,
+		runs: [
+			{ mode: "hit", calls: { getNamed: noSlowPath } },
+			{ mode: "own", calls: {} },
+			{ mode: "getter", calls: {} },
+			{ mode: "prototype", calls: otherPrototype },
+			{ mode: "dictionary", calls: {} },
+		],
+	};
+}
+
+const builtinMethods: ReadonlyArray<PathRow> = [
+	inheritedMethod("a Map", "(at) => new Map([[at, 1]])", "has", "i & 3"),
+	inheritedMethod("a Set", "(at) => new Set([at])", "delete", "i & 3"),
+	inheritedMethod("an Array", "(at) => [at, 2]", "indexOf", "i & 3"),
+	inheritedMethod("a RegExp", "(at) => (at === 0 ? /a/ : /b/)", "test", '"a"'),
+	inheritedMethod(
+		"a function",
+		"(at) => () => at",
+		"call",
+		"undefined",
+		// It has a storage record of its own then.
+		{ getNamed: afterChange },
+	),
+	{
+		name: "method names that built-in objects can have as their own",
+		source: `
+function probeCall(object) { try { return object.call(null); } catch (error) { return error.name; } }
+function probeApply(object) { try { return object.apply(null, []); } catch (error) { return error.name; } }
+function probeTest(object) { try { return object.test("a"); } catch (error) { return error.name; } }
+function probeExec(object) { try { return String(object.exec("a")); } catch (error) { return error.name; } }
+function probeLength(object) { try { return object.length(); } catch (error) { return error.name; } }
+function probeIndex(object) { try { return object.lastIndex(); } catch (error) { return error.name; } }
+function probePrototype(object) { try { return object.prototype(); } catch (error) { return error.name; } }
+function probeInfinity(object) { try { return object.Infinity(); } catch (error) { return error.name; } }
+function probeHas(object) { try { return object.has(1); } catch (error) { return error.name; } }
+const probes = [probeCall, probeApply, probeTest, probeExec, probeLength, probeIndex, probePrototype, probeInfinity, probeHas];
+const names = ["call", "apply", "test", "exec", "length", "lastIndex", "prototype", "Infinity", "has"];
+const methods = (from) => Object.fromEntries(names.map((name) => [name, () => from + name]));
+const crowd = (object) => {
+  for (let i = 0; i < 100; i++) object["k" + i] = i;
+  delete object.k5;
+  return object;
+};
+const over = (Base) => { class Over extends Base {} ; for (const name of names) if (name !== "prototype") Object.defineProperty(Over.prototype, name, { value: () => Base.name + name, configurable: true }); return Over; };
+export function run(mode, n) {
+  const bases = [Array, Map, Set, RegExp, String, Uint8Array, Function, Object].map(over);
+  const receivers = bases.flatMap((Base) => {
+    const plain = Object.create(Base.prototype);
+    const made = Base === bases[6] ? plain : new Base(...(Base === bases[3] ? ["a"] : []));
+    const twin = Object.setPrototypeOf(() => 2, Base.prototype);
+    const lone = crowd(Object.create(Base.prototype));
+    const owner = crowd(Object.setPrototypeOf(/a/, Base.prototype));
+    for (const name of ["call", "test", "has"]) Object.defineProperty(owner, name, { value: () => "own " + name });
+    return [plain, made, twin, made, plain, lone, owner, lone];
+  });
+  receivers.push(
+    () => 1, function () { return arguments.length; }, async () => 1, class { static call() { return 4; } },
+    Math.max, Math.max.bind(null, 1), Object.setPrototypeOf(() => 3, methods("own ")), new Map([[1, 1]]), new Set([1]),
+    /a/, /a/g, Object.assign(/a/, { extra: 1 }), Object.assign(/b/, { test: () => "own", exec: () => "own" }),
+    Object.assign(() => 5, { call: () => "own", apply: () => "own" }), methods("plain "), Object.create(methods("up ")),
+    new Proxy(() => 6, {}), new Proxy({}, { get: (_, name) => () => "trap " + String(name) }), (() => { return arguments; })(),
+    new String("abc"), "abc", 5, null,
+  );
+  const seen = [];
+  for (let round = 0; round < 3; round++)
+    for (const probe of probes) for (const one of receivers) {
+      const result = probe(one);
+      seen.push(typeof result === "object" || typeof result === "function" ? typeof result : result);
+    }
+  return seen;
+}`,
+		runs: [{ mode: "read", calls: {} }],
+	},
+];
+
 const prototypePaths: ReadonlyArray<PathRow> = [
 	{
 		name: "inherited Array method after a custom prototype changes",
@@ -1720,6 +1838,7 @@ const rows = [
 	...calls,
 	...stackPaths,
 	...prototypePaths,
+	...builtinMethods,
 	...binaryData,
 	...copies,
 ];

@@ -19,6 +19,8 @@ import {
 	ARRAY_LENGTH_OFFSET,
 	ARRAY_CAPACITY_OFFSET,
 	OBJECT_EXTENSIBLE_FLAG,
+	OBJECT_BORROWS,
+	OBJECT_BORROWS_OFFSET,
 	OBJECT_EXTERNAL_STORAGE,
 	STORAGE_OVERFLOW_OFFSET,
 	MATH_CALLBACKS,
@@ -85,6 +87,8 @@ import {
 	SYMBOL_FLAGS_OFFSET,
 	SYMBOL_HINT_SHIFT,
 	OBJECT_STORAGE_MASK,
+	OBJECT_STORAGE_RECORD,
+	STORAGE_PROTOTYPE_OFFSET,
 	OBJECT_STORAGE_OFFSET,
 	SEMANTIC_EPOCH_INITIAL,
 	NAME_SIZE,
@@ -312,8 +316,22 @@ const UNCHECKED_FRAME = 64 * 1024;
 const MAX_INLINE_PATTERN = 8;
 /** From how many sites on a function's code out of line shares a body. */
 const SHARED_SITES = 4;
+/** What a program mostly calls a method on, for those that keep a storage record. */
+const USUAL_RECEIVERS: ReadonlyMap<string, "function" | "regexp"> = new Map([
+	["apply", "function"],
+	["bind", "function"],
+	["call", "function"],
+	["exec", "regexp"],
+	["test", "regexp"],
+]);
 const LOAD_PRIVATE = runtime("loadPrivate");
 const GET_ITERATOR = runtime("getIterator");
+/** The runtime operations that call their first operand. */
+const CALLS_FIRST: ReadonlySet<number> = new Set([
+	runtime("callSpread"),
+	runtime("regexpExecCall"),
+	runtime("regexpTestCall"),
+]);
 const NEW_CONTEXT = runtime("newContext");
 const NEW_RECEIVER = runtime("newReceiver");
 const COPY_CONTEXT = runtime("copyContext");
@@ -1011,15 +1029,17 @@ function planFunction(
 	let callsCompiled = false;
 	const regions = new Map<number, number>();
 	let regionBytes = 0;
-	/** The named reads whose value a method call calls. */
+	/** The named reads whose value a call calls. */
 	const calledMembers = new Set<number>();
 	/** Accesses of a module's cells that another access of them follows in the block. */
 	const cellsAgain = new Set<number>();
 	let access = -1;
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
-		if (op === Op.CallMethod || op === Op.GuardedCallMethod) {
-			const callee = op === Op.CallMethod ? ir.a[index]! : ir.operands[ir.b[index]!]!;
+		const callsFirst =
+			op === Op.GuardedCallMethod || (op === Op.Runtime && CALLS_FIRST.has(ir.a[index]!));
+		if (op === Op.CallMethod || callsFirst) {
+			const callee = callsFirst ? ir.operands[ir.b[index]!]! : ir.a[index]!;
 			if (ir.op[callee] === Op.GetNamed) calledMembers.add(callee);
 		}
 		if (isModuleBinding(op)) {
@@ -3962,15 +3982,39 @@ function encode<Relocation>(
 	 * LOADED = the value that a named read's site keeps for a name on the prototype chain
 	 * of the object that `openObject` opened; otherwise branches to `miss` with what that
 	 * left intact. This is the runtime's hit on a row that a change to the chain clears:
-	 * the shape lacks the name, and a compact object has no properties outside its shape.
+	 * the shape lacks the name, and an object without a storage record has no properties
+	 * outside its shape that get here. Functions borrow the record of their definition, which
+	 * has none outside it either, and that of a RegExp says so.
 	 */
-	const inheritedValue = (stateOffset: number, miss: number) => {
+	const inheritedValue = (
+		stateOffset: number,
+		miss: number,
+		receiver?: "function" | "regexp",
+	) => {
 		const at = siteBase(stateOffset + SITE_CACHE_OFFSET, CACHE_MODE_OFFSET);
 		asm.load16(TAG, ROW, at + CACHE_POLY_COUNT_OFFSET);
 		asm.branch32Immediate("ne", TAG, (CACHE_MODE_INHERITED_VALUE << 8) | 1, miss);
 		asm.load64(WORD, ROW, at + CACHE_SHAPE_OFFSET);
-		asm.branchUnlessMatch(LOADED, flagsInHeader(OBJECT_STORAGE_MASK), T0, WORD, miss);
-		asm.load64(TAG, CELL, OBJECT_PROTOTYPE_OFFSET);
+		if (receiver === "regexp") {
+			const elsewhere = flagsInHeader(OBJECT_EXTERNAL_STORAGE);
+			asm.branchUnlessMatch(LOADED, elsewhere, T0, WORD, miss);
+			asm.load16(TAG, CELL, OBJECT_FLAGS_OFFSET);
+			asm.branchTest32(TAG, OBJECT_STORAGE_RECORD, false, miss);
+			asm.load64(TAG, CELL, OBJECT_STORAGE_OFFSET + STORAGE_OVERFLOW_OFFSET);
+			asm.branchZero64(TAG, false, miss);
+			asm.load64(TAG, CELL, OBJECT_STORAGE_OFFSET + STORAGE_PROTOTYPE_OFFSET);
+		} else if (receiver === "function") {
+			asm.branch64("ne", T0, WORD, miss);
+			asm.lowBits32(TAG, LOADED, 8);
+			asm.branch32Immediate("ne", TAG, heapType.function, miss);
+			asm.load8(TAG, CELL, OBJECT_BORROWS_OFFSET);
+			asm.branch32Immediate("ne", TAG, OBJECT_BORROWS, miss);
+			asm.load64(TAG, CELL, OBJECT_STORAGE_OFFSET);
+			asm.load64(TAG, TAG, STORAGE_PROTOTYPE_OFFSET);
+		} else {
+			asm.branchUnlessMatch(LOADED, flagsInHeader(OBJECT_STORAGE_RECORD), T0, WORD, miss);
+			asm.load64(TAG, CELL, OBJECT_PROTOTYPE_OFFSET);
+		}
 		asm.load64(WORD, ROW, at + CACHE_PROTO_OFFSET);
 		asm.branch64("ne", TAG, WORD, miss);
 		asm.load64(LOADED, ROW, at + CACHE_VALUE_OFFSET);
@@ -4403,14 +4447,9 @@ function encode<Relocation>(
 		asm.load64(TAG, CELL, OBJECT_SHAPE_OFFSET);
 		asm.load64(WORD, ROW, CACHE_SHAPE_OFFSET);
 		asm.branch64("ne", TAG, WORD, miss);
-		// Compact and deferred receivers have no public overflow to shadow a row.
-		const prototype = asm.label();
+		// Without a storage record it has no properties beside the shape's.
 		asm.load16(TAG, CELL, OBJECT_FLAGS_OFFSET);
-		asm.branchTest32(TAG, OBJECT_STORAGE_MASK, false, asm.near(prototype));
-		asm.constant32(WORD, OBJECT_STORAGE_MASK);
-		asm.and32(TAG, TAG, WORD);
-		asm.branch32("ne", TAG, WORD, miss);
-		asm.bind(prototype);
+		asm.branchTest32(TAG, OBJECT_STORAGE_RECORD, true, miss);
 		const watched = asm.label();
 		const compare = asm.label();
 		asm.load64(WORD, CELL, OBJECT_PROTOTYPE_OFFSET);
@@ -4543,9 +4582,8 @@ function encode<Relocation>(
 			// Appending sets a missing index. Only the protected intrinsic chain
 			// excludes an inherited setter or a non-writable indexed property.
 			asm.branchTest32(ROW, OBJECT_EXTENSIBLE_FLAG, false, miss);
-			asm.constant32(TAG, OBJECT_STORAGE_MASK);
+			asm.constant32(TAG, OBJECT_STORAGE_RECORD | OBJECT_EXTERNAL_STORAGE);
 			asm.and32(ROW, ROW, TAG);
-			asm.constant32(TAG, OBJECT_EXTERNAL_STORAGE);
 			asm.branch32("eq", ROW, TAG, miss);
 			loadVmWord(
 				TAG,
@@ -5784,11 +5822,19 @@ function encode<Relocation>(
 						});
 				} else if (calledMembers.has(index)) {
 					// Most methods are on the prototype.
+					const other = asm.label();
 					const own = asm.label();
+					const receiver = USUAL_RECEIVERS.get(name);
 					openObject(object, miss);
-					inheritedValue(stateOffset, own);
+					inheritedValue(stateOffset, receiver === undefined ? own : other, receiver);
 					resultBoxed(index, LOADED);
 					later(() => {
+						if (receiver !== undefined) {
+							asm.bind(other);
+							inheritedValue(stateOffset, own);
+							resultBoxed(index, LOADED);
+							asm.jump(done);
+						}
 						asm.bind(own);
 						loadOwnField(miss);
 						asm.jump(done);

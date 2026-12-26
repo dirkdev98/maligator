@@ -83,7 +83,8 @@ static_assert(
     MAL_POC_FUNCTION_ENVIRONMENT_OFFSET == offsetof(MalFunctionObject, creation_env), "mal_poc.h function environment");
 static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_NATIVE_FUNCTION == MAL_HEAP_NATIVE_FUNCTION_OBJECT, "mal_poc.h native function type");
 static_assert(MAL_POC_NATIVE_CALLBACK_OFFSET == offsetof(MalNativeFunctionObject, callback), "mal_poc.h native callback");
-static_assert(MAL_POC_OBJECT_EXTERNAL_STORAGE == (MAL_OBJECT_EXTERNAL << 14), "mal_poc.h external storage flags");
+static_assert(MAL_POC_OBJECT_BORROWS_OFFSET == offsetof(MalObject, inline_payload_eights) &&
+    MAL_POC_OBJECT_BORROWS == MAL_OBJECT_BORROWED_FUNCTION_STORAGE, "mal_poc.h borrowed storage");
 static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_ARRAY == MAL_HEAP_ARRAY_OBJECT, "mal_poc.h array heap type");
 static_assert(MAL_POC_OBJECT_SHAPE_OFFSET == offsetof(MalObject, shape), "mal_poc.h object shape");
 static_assert(MAL_POC_OBJECT_FLAGS_OFFSET == offsetof(MalObject, header) + sizeof(MalHeapHeader), "mal_poc.h object flags");
@@ -93,10 +94,12 @@ static_assert(MAL_POC_SHAPE_COUNT_OFFSET == offsetof(MalShape, inline_count), "m
 static_assert(MAL_POC_SHAPE_PROPERTIES_OFFSET == offsetof(MalShape, props), "mal_poc.h shape properties");
 static_assert(MAL_POC_SHAPE_PROPERTY_SIZE == sizeof(MalShapeProp) && offsetof(MalShapeProp, key) == 0,
     "mal_poc.h shape property");
-static_assert(MAL_OBJECT_COMPACT == 0, "mal_poc.h compact storage kind");
-static_assert(((MAL_OBJECT_EMBEDDED << 14) & MAL_POC_OBJECT_EXTERNAL_STORAGE) == 0,
-    "generated code tells embedded from external storage by the external bit");
+static_assert(MAL_OBJECT_COMPACT == 0 && MAL_OBJECT_DEFERRED << 14 == MAL_POC_OBJECT_EXTERNAL_STORAGE &&
+    MAL_OBJECT_EMBEDDED << 14 == MAL_POC_OBJECT_STORAGE_RECORD &&
+    MAL_OBJECT_EXTERNAL << 14 == (MAL_POC_OBJECT_STORAGE_RECORD | MAL_POC_OBJECT_EXTERNAL_STORAGE),
+    "mal_poc.h storage kinds");
 static_assert(MAL_POC_OBJECT_STORAGE_OFFSET == sizeof(MalObject), "mal_poc.h object storage word");
+static_assert(MAL_POC_STORAGE_PROTOTYPE_OFFSET == offsetof(MalObjectStorage, prototype), "mal_poc.h storage prototype");
 static_assert(MAL_POC_STORAGE_FIELDS_OFFSET == offsetof(MalObjectStorage, fields), "mal_poc.h storage fields");
 static_assert(MAL_POC_STORAGE_OVERFLOW_OFFSET == offsetof(MalObjectStorage, overflow), "mal_poc.h storage overflow");
 static_assert(MAL_POC_STRING_LENGTH_OFFSET == offsetof(MalString, length), "mal_poc.h string length");

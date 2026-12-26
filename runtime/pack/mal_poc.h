@@ -145,7 +145,13 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_OBJECT_BUILTIN_FLAGS (1u << 6 | 1u << 10)
 #define MAL_POC_OBJECT_SLOT_CAPACITY_OFFSET 6
 #define MAL_POC_OBJECT_STORAGE_MASK (3u << 14)
-#define MAL_POC_OBJECT_EXTERNAL_STORAGE (2u << 14)
+/* Set when the object has a `MalObjectStorage`, in its cell or elsewhere. */
+#define MAL_POC_OBJECT_STORAGE_RECORD (2u << 14)
+/* Set when named fields aren't in the cell: with a record elsewhere, or without any fields yet. */
+#define MAL_POC_OBJECT_EXTERNAL_STORAGE (1u << 14)
+/* Its value says that a function object borrows the properties of its definition. */
+#define MAL_POC_OBJECT_BORROWS_OFFSET 7
+#define MAL_POC_OBJECT_BORROWS 255
 #define MAL_POC_OBJECT_SHAPE_OFFSET 8
 #define MAL_POC_SHAPE_COUNT_OFFSET 4
 #define MAL_POC_SHAPE_PROPERTIES_OFFSET 8
@@ -154,6 +160,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_SYMBOL_HINT_SHIFT 5
 #define MAL_POC_OBJECT_COMPACT_FIELDS_OFFSET 24
 #define MAL_POC_OBJECT_STORAGE_OFFSET 16
+#define MAL_POC_STORAGE_PROTOTYPE_OFFSET 0
 #define MAL_POC_STORAGE_FIELDS_OFFSET 8
 #define MAL_POC_STORAGE_OVERFLOW_OFFSET 16
 #define MAL_POC_STRING_LENGTH_OFFSET 4

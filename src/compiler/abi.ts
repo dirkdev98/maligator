@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 107;
+export const PACK_ABI_VERSION = 108;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -333,7 +333,13 @@ export const OBJECT_BUILTIN_FLAGS = (1 << 6) | (1 << 10);
 export const OBJECT_SLOT_CAPACITY_OFFSET = 6;
 /** The `storage_kind` bits; they are zero for compact storage. */
 export const OBJECT_STORAGE_MASK = 3 << 14;
-export const OBJECT_EXTERNAL_STORAGE = 2 << 14;
+/** Set when the object has a `MalObjectStorage`, in its cell or elsewhere. */
+export const OBJECT_STORAGE_RECORD = 2 << 14;
+/** Set when named fields aren't in the cell: with a record elsewhere, or without any fields yet. */
+export const OBJECT_EXTERNAL_STORAGE = 1 << 14;
+/** The byte of an object whose value says that a function borrows its definition's properties. */
+export const OBJECT_BORROWS_OFFSET = 7;
+export const OBJECT_BORROWS = 255;
 export const OBJECT_SHAPE_OFFSET = 8;
 /** `MalShape`'s u16 count of properties, and its `MalShapeProp` rows, which begin with the key. */
 export const SHAPE_COUNT_OFFSET = 4;
@@ -350,6 +356,7 @@ export const OBJECT_COMPACT_FIELDS_OFFSET = 24;
  * `STORAGE_FIELDS_OFFSET` into it.
  */
 export const OBJECT_STORAGE_OFFSET = 16;
+export const STORAGE_PROTOTYPE_OFFSET = 0;
 export const STORAGE_FIELDS_OFFSET = 8;
 /** The table of the properties that aren't in the shape, or null. */
 export const STORAGE_OVERFLOW_OFFSET = 16;

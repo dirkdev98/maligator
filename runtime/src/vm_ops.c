@@ -8889,12 +8889,8 @@ static void mal_ic_try_record_inherited(
         return;
     }
 
-    // Builtin method calls prefer the watched row their compiled loops recognize.
-    // A subclass can still register the intervening prototypes as dependencies.
-    bool builtin_storage = mal_ic_builtin_storage_receiver(object->header.type) ||
-        object->header.type == MAL_HEAP_ARRAY_OBJECT;
-    if (!builtin_storage && mal_ic_try_record_inherited_slot(
-            receiver, key_value, resolution, ic, true)) {
+    // Compiled code answers a row that its prototypes clear without a call.
+    if (mal_ic_try_record_inherited_slot(receiver, key_value, resolution, ic, true)) {
         // Shared rows are probed for ordinary receivers only.
         if (!fill_shared || object->header.type != MAL_HEAP_OBJECT) return;
         MalInlineCache *stub = mal_vm_inherited_stub_for_fill(vm, object, key_value, ic);
@@ -8920,10 +8916,6 @@ static void mal_ic_try_record_inherited(
         }
     }
     if (!stable_chain) {
-        if (builtin_storage &&
-            mal_ic_try_record_inherited_slot(receiver, key_value, resolution, ic, true)) {
-            return;
-        }
         if (fillable) MAL_PERF_COUNT(ic_inherited_reject_chain);
         return;
     }

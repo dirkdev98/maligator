@@ -25,10 +25,11 @@ typedef struct MalObjectFieldStorage {
 
 typedef enum MalObjectStorageKind {
     MAL_OBJECT_COMPACT,
-    MAL_OBJECT_EMBEDDED,
-    MAL_OBJECT_EXTERNAL,
     /** Prototype word only; exotic payload follows instead of inline fields. */
     MAL_OBJECT_DEFERRED,
+    // The kinds from here on have a `MalObjectStorage`, which one bit tells.
+    MAL_OBJECT_EMBEDDED,
+    MAL_OBJECT_EXTERNAL,
 } MalObjectStorageKind;
 
 /** Compact cells keep their prototype and fields after this prefix. Embedded
@@ -313,7 +314,11 @@ static_assert(sizeof(MalObjectDeferredStorage) == sizeof(void *),
 static_assert((sizeof(MalObject) + sizeof(void *)) % alignof(MalValue) == 0,
               "compact payload must be aligned for tagged fields");
 
-/** Initialize an exotic cell whose payload follows its single prototype/storage word. */
+/**
+ * Initialize an exotic cell whose payload follows its single prototype/storage word.
+ * Compiled code takes it to have no named properties beside its shape's, but for the
+ * `length` of an Array or a String, unless it has no prototype.
+ */
 void mal_object_init_deferred(MalHeap *heap, MalObject *object, MalObject *prototype);
 
 void mal_object_materialize_borrowed_storage(MalObject *object);
