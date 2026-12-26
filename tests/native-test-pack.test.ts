@@ -67,24 +67,6 @@ describe("native test pack cache input", () => {
 
 	it("assigns each fixture variant to exactly one preparation shard", async () => {
 		const files = ["run", stringSpans];
-		const second = JSON.parse(
-			execFileSync(
-				process.execPath,
-				[
-					command,
-					"--lane",
-					"sanitizer",
-					"--list",
-					"--pack-set",
-					"variants",
-					"--shard",
-					"2/2",
-					"--",
-					stringSpans,
-				],
-				{ encoding: "utf8", env: environment },
-			),
-		) as Array<unknown>;
 		const shards = [
 			await planNativeTestPackVariants(files, undefined, "base", "sanitizer"),
 			await planNativeTestPackVariants(
@@ -93,7 +75,12 @@ describe("native test pack cache input", () => {
 				"variants",
 				"sanitizer",
 			),
-			second,
+			await planNativeTestPackVariants(
+				files,
+				{ index: 2, count: 2 },
+				"variants",
+				"sanitizer",
+			),
 		];
 		expect(shards.every((shard) => shard.length > 0)).toBe(true);
 		expect(
@@ -138,20 +125,14 @@ describe("native test pack cache input", () => {
 		expect(plannedNativeTestWorkload(environment, "linux")).toBe("prepared-native");
 	});
 
-	it("lists the counter-enabled eval variants requested through fixture config", () => {
-		const listed = execFileSync(
-			process.execPath,
-			[
-				command,
-				"--lane",
-				"sanitizer",
-				"--list",
-				"--",
-				"tests/native/arguments-forwarding.test.ts",
-			],
-			{ encoding: "utf8", env: environment },
+	it("lists the counter-enabled eval variants requested through fixture config", async () => {
+		const listed = await planNativeTestPackVariants(
+			["tests/native/arguments-forwarding.test.ts"],
+			undefined,
+			"all",
+			"sanitizer",
 		);
-		expect(JSON.parse(listed)).toEqual([
+		expect(listed).toEqual([
 			{ primordials: "locked" },
 			{
 				primordials: "locked",
@@ -169,20 +150,14 @@ describe("native test pack cache input", () => {
 		]);
 	});
 
-	it("lists counters carried through shared fixture options and property reads", () => {
-		const listed = execFileSync(
-			process.execPath,
-			[
-				command,
-				"--lane",
-				"sanitizer",
-				"--list",
-				"--",
-				"tests/native/promise-all-dense.test.ts",
-			],
-			{ encoding: "utf8", env: environment },
+	it("lists counters carried through shared fixture options and property reads", async () => {
+		const listed = await planNativeTestPackVariants(
+			["tests/native/promise-all-dense.test.ts"],
+			undefined,
+			"all",
+			"sanitizer",
 		);
-		expect(JSON.parse(listed)).toEqual(
+		expect(listed).toEqual(
 			expect.arrayContaining([
 				{ primordials: "locked", perfStats: true },
 				{ primordials: "mutable", perfStats: true },
