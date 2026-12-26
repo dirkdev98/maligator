@@ -118,6 +118,12 @@ const FIXTURES: Array<GcFixture> = [
 		// Stress collects synchronously, so a sparser cadence keeps the sanitizer lanes in budget.
 		stressEnv: { MAL_GC_STRESS: "5000", MAL_GC_VERIFY: "1" },
 	},
+	// The cells that compiled code takes itself, with what died in them poisoned.
+	{
+		fixture: "tests/local/gc-inline-cells.js",
+		name: "gc-inline-cells",
+		tag: "gc-inline-cells",
+	},
 	{
 		fixture: "tests/local/gc-error-stack-marker.js",
 		name: "gc-error-stack-marker",

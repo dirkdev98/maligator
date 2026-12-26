@@ -30,6 +30,10 @@ keeps that delay. A stack keeps its innermost 256 frames. Allocations are sample
 isolate records its stacks; the sampling clock counts CPU time of the whole process,
 workers included.
 
+To see every allocation, this runtime makes all objects itself. In a normal build,
+compiled code makes most small objects without a call, so allocating costs less there than
+a capture shows.
+
 For a native profiler such as `sample`, `perf` or Instruments, build with `--profile`
 too.
 

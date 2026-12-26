@@ -33,6 +33,9 @@ export const CRYPTO_START_FAILURE_MAIN = "runtime/crypto_start_failure_test_main
  * suspended fibers, and in-flight promise reactions are live, so a missed root
  * corrupts loudly. The near-universal second run for every native test.
  *
+ * Compiled code can take a small cell without a safepoint. After some collections it does,
+ * so that a field it leaves unwritten holds poison, and after others it collects there too.
+ *
  * Runtime compilation (eval, Function, ShadowRealm) runs the embedded compiler,
  * where verifying the whole heap at each of its safepoints costs minutes per eval;
  * it collects every 1000 safepoints instead, as in the Test262 GC dimension.

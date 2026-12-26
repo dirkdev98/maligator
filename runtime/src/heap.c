@@ -612,31 +612,34 @@ static void mal_gc_claim_word(MalHeap *heap, MalGcBlock *block, usize word, u64 
     mal_heap_maybe_trigger_gc(heap);
 }
 
+/* Give `rest`, some of the cells at a class cursor, back to their block. */
+static void mal_gc_return_cells(MalHeap *heap, MalHeapCellCursor *cursor, u64 rest) {
+    cursor->bits &= ~rest;
+    MalGcBlock *block = cursor->block;
+    usize word = cursor->word_offset / (64 * MAL_GC_CELL_ALIGN);
+    u32 count = (u32) __builtin_popcountll(rest);
+    usize bytes = (usize) count * block->cell_size;
+    block->free_cells[word] |= rest;
+    block->finalizable[word] &= ~rest;
+    if (!heap->black_alloc) {
+        block->young_cells[word] &= ~rest;
+        block->young_count -= count;
+    } else {
+        heap->black_alloc_bytes -= bytes;
+        if (heap->sweeping && block->sweep_epoch == heap->sweep_epoch) {
+            heap->sweep_live_bytes -= bytes;
+            block->live -= count;
+        }
+    }
+    // `bytes_allocated` stays monotonic; the unused claim only advances the trigger.
+    heap->current_usage.managed_owned_bytes -= bytes;
+    if (block->scan_word > word) block->scan_word = (u16) word;
+}
+
 void mal_heap_retire_cursors(MalHeap *heap) {
     for (usize size_class = 0; size_class < MAL_GC_NUM_SIZE_CLASSES; size_class++) {
         MalHeapCellCursor *cursor = &heap->cell_cursors[size_class];
-        u64 rest = cursor->bits;
-        if (rest == 0) continue;
-        cursor->bits = 0;
-        MalGcBlock *block = cursor->block;
-        usize word = cursor->word_offset / (64 * MAL_GC_CELL_ALIGN);
-        u32 count = (u32) __builtin_popcountll(rest);
-        usize bytes = (usize) count * block->cell_size;
-        block->free_cells[word] |= rest;
-        block->finalizable[word] &= ~rest;
-        if (!heap->black_alloc) {
-            block->young_cells[word] &= ~rest;
-            block->young_count -= count;
-        } else {
-            heap->black_alloc_bytes -= bytes;
-            if (heap->sweeping && block->sweep_epoch == heap->sweep_epoch) {
-                heap->sweep_live_bytes -= bytes;
-                block->live -= count;
-            }
-        }
-        // `bytes_allocated` stays monotonic; the unused claim only advances the trigger.
-        heap->current_usage.managed_owned_bytes -= bytes;
-        if (block->scan_word > word) block->scan_word = (u16) word;
+        if (cursor->bits != 0) mal_gc_return_cells(heap, cursor, cursor->bits);
     }
 }
 
@@ -679,6 +682,17 @@ static bool mal_gc_refill_cells(MalHeap *heap, u32 size_class) {
             if (block == nullptr) return false;
         }
         heap->cell_blocks[size_class] = block;
+    }
+}
+
+void mal_heap_offer_cells(MalHeap *heap) {
+    for (u32 size_class = 0; size_class < MAL_GC_NUM_SIZE_CLASSES; size_class++) {
+        MalHeapCellCursor *cursor = &heap->cell_cursors[size_class];
+        if (heap->cell_blocks[size_class] == nullptr) continue; // nothing allocates such cells
+        // Without memory for more, the next allocation of the class is the one to say so.
+        if (cursor->bits == 0 && !mal_gc_refill_cells(heap, size_class)) continue;
+        u64 others = cursor->bits & (cursor->bits - 1);
+        if (others != 0) mal_gc_return_cells(heap, cursor, others);
     }
 }
 

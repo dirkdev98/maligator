@@ -1597,9 +1597,8 @@ void mal_gc_configure_heap(MalVm *vm) {
         }
         if (vm->heap.next_gc_at != SIZE_MAX) vm->heap.next_backing_store_gc_at = MAL_GC_MIN_INCREMENT;
     } else if (g->stress_interval == 1) {
-        // Compiled code collects where it allocates only when it calls for the cell. A longer
-        // interval leaves it the cells that it takes itself, so that those get collected too.
-        mal_heap_watch_cells(&vm->heap);
+        // A longer interval leaves compiled code the cells that it takes itself.
+        mal_heap_set_cells_watched(&vm->heap, true);
     }
     // Poisoning dead cells makes a missed root fail before the cell is reused.
     vm->heap.poison_on_free = g->verify_enabled;
@@ -5194,6 +5193,20 @@ static usize mal_gc_mark_budget(MalVm *vm) {
     return budget;
 }
 
+/* Where compiled code allocates, stress has two things to expose. A root that is missing
+ * there shows when the allocation collects, which it does only when it calls the runtime.
+ * A field that the code forgets to write shows when it takes a poisoned cell itself, which
+ * needs one at hand: the collection returned them all. So each collection decides anew
+ * which of the two the next allocation does. The golden ratio spreads the answers evenly
+ * over any stride, so a loop meets both at each of its allocations, however many
+ * collections it takes to go round. */
+static void mal_gc_stress_choose_cells(MalVm *vm) {
+    if (g_gc->stress_interval != 1) return;
+    bool watched = ((g_gc->collection_index * 0x9e3779b9u) >> 31) == 0;
+    mal_heap_set_cells_watched(&vm->heap, watched);
+    if (!watched) mal_heap_offer_cells(&vm->heap);
+}
+
 static void mal_gc_incremental_safepoint(MalVm *vm) {
     if (g_gc_vm != vm) abort();
     bool polled = mal_gc_poll;
@@ -5219,6 +5232,7 @@ static void mal_gc_incremental_safepoint(MalVm *vm) {
             mal_gc_collect_sync(vm, major);
             mal_gc_pause_end(vm, major,
                 major ? MAL_GC_PAUSE_STRESS_MAJOR : MAL_GC_PAUSE_STRESS_MINOR, start_ns);
+            mal_gc_stress_choose_cells(vm);
         }
         return;
     }
