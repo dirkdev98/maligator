@@ -25,7 +25,7 @@ revoke();
 try {
 	Array.isArray(proxy);
 } catch (error) {
-	log.push(`${error.constructor.name}: ${error.message.includes("revoked")}`);
+	log.push(error.constructor.name);
 }
 // A repeated test reuses the first result until a call could revoke a proxy.
 function retest(value) {

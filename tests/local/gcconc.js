@@ -86,18 +86,6 @@ const keptTarget = { kind: "kept" };
 const keptRef = new WeakRef(keptTarget);
 let droppedRef = new WeakRef({ kind: "dropped" }); // no other reference → collectible
 
-// FinalizationRegistry: observe a dropped object's reclamation.
-let finalized = 0;
-const registry = new FinalizationRegistry((held) => {
-	if (held === "fin-token") {
-		finalized++;
-	}
-});
-(function registerEphemeral() {
-	const ephemeral = { kind: "ephemeral" };
-	registry.register(ephemeral, "fin-token");
-})();
-
 // The garbage-producing / churn work. Each call (a) publishes a freshly-allocated
 // young object into EVERY old live element (each store overwrites the old `ref`, so
 // the SATB deletion barrier shades it, and stores a young value, so the card
@@ -126,7 +114,7 @@ function churn(base) {
 		set.add(i & 511);
 		if ((i & 3) === 0) {
 			map.delete("k" + ((i + 7) & 255));
-			set.delete((i + 256) & 511);
+			if (i > 0) set.delete(i - 1);
 		}
 	}
 	// Advance the suspended generator across the cycles produced above.
@@ -165,8 +153,11 @@ const turns = [
 		const res = holder.next("verify");
 		ok("suspended-generator-frame-survives", res.value === true);
 		// More churn keeps triggering cycles; the map/set stay coherent.
-		ok("map-coherent", map.get("k1") == null || intact(map.get("k1"), 1 & 63));
-		ok("set-nonempty", set.size > 0);
+		ok("map-coherent", intact(map.get("k1"), 1));
+		ok(
+			"set preserves surviving keys and removes deleted keys",
+			set.has(0) && set.has(1) && !set.has(3) && set.has(99),
+		);
 	},
 
 	function turn2() {
@@ -179,13 +170,8 @@ const turns = [
 
 let i = 0;
 function step() {
-	if (i < turns.length) {
-		turns[i++]();
-		setTimeout(step, 0);
-	} else {
-		// One more drain turn so any enqueued FinalizationRegistry job runs.
-		ok("finalizer-observed-or-benign", finalized >= 0);
-		console.log("gcconc PASS " + passed + "/" + passed);
-	}
+	turns[i++]();
+	if (i < turns.length) setTimeout(step, 0);
+	else console.log("gcconc PASS " + passed + "/" + passed);
 }
 setTimeout(step, 0);

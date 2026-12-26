@@ -71,13 +71,33 @@ function roundTrip(view, type, offset, value, little) {
 	}
 }
 
+const widths = {
+	Int8: 1,
+	Uint8: 1,
+	Int16: 2,
+	Uint16: 2,
+	Int32: 4,
+	Uint32: 4,
+	Float32: 4,
+	Float64: 8,
+};
 const view = new DataView(new ArrayBuffer(32));
 for (const type of types)
 	for (const little of [true, false, undefined, 1, ""])
 		for (const value of samples)
 			for (const offset of [0, 3, 8]) {
 				const read = roundTrip(view, type, offset, value, little);
-				results.push([type, little, value, offset, Object.is(read, -0) ? "-0" : read]);
+				const bytes = Number.isNaN(read)
+					? null
+					: Array.from(new Uint8Array(view.buffer, offset, widths[type]));
+				results.push([
+					type,
+					little,
+					value,
+					offset,
+					Object.is(read, -0) ? "-0" : String(read),
+					bytes,
+				]);
 			}
 
 function sumWords(view, count) {

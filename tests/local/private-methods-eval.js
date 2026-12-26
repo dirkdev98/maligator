@@ -89,5 +89,14 @@ observe("a method that an eval hands out", () => {
 		}
 	}
 	const handed = new Handed();
-	return [handed.run(), handed.take().call(handed), handed.take().call({})];
+	const direct = handed.run();
+	const method = handed.take();
+	const extracted = method.call(handed);
+	let wrongReceiver;
+	try {
+		method.call({});
+	} catch (error) {
+		wrongReceiver = error.name;
+	}
+	return [direct, extracted, wrongReceiver];
 });

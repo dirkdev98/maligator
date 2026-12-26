@@ -166,15 +166,14 @@ checkAccessor(
 checkAccessor(Object.prototype, "__proto__", "get __proto__", "set __proto__");
 checkAccessor(Error.prototype, "stack", "get stack", "set stack");
 checkAccessor(ArrayBuffer, Symbol.species, "get [Symbol.species]");
-if (typeof Iterator === "function") {
-	checkAccessor(Iterator.prototype, "constructor", "get constructor", "set constructor");
-	checkAccessor(
-		Iterator.prototype,
-		Symbol.toStringTag,
-		"get [Symbol.toStringTag]",
-		"set [Symbol.toStringTag]",
-	);
-}
+if (typeof Iterator !== "function") throw new Error("Iterator constructor is missing");
+checkAccessor(Iterator.prototype, "constructor", "get constructor", "set constructor");
+checkAccessor(
+	Iterator.prototype,
+	Symbol.toStringTag,
+	"get [Symbol.toStringTag]",
+	"set [Symbol.toStringTag]",
+);
 
 function hasFunctionMetadata(fn, length, name) {
 	const lengthDescriptor = Object.getOwnPropertyDescriptor(fn, "length");

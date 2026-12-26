@@ -415,7 +415,7 @@ for (let round = 0; round < 4; round++) lengthOf(new Uint8Array(3));
 const orphan = new Uint8Array(3);
 Object.setPrototypeOf(orphan, null);
 check("null-prototype views have no inherited length", lengthOf(orphan) === undefined);
-if (typeof ArrayBuffer.prototype.resize === "function") {
+{
 	const resizable = new ArrayBuffer(4, { maxByteLength: 8 });
 	const fixedView = new Uint8Array(resizable, 0, 2);
 	const trackingView = new Uint8Array(resizable);
@@ -426,7 +426,7 @@ if (typeof ArrayBuffer.prototype.resize === "function") {
 		lengthsBefore === 6 && lengthOf(fixedView) === 0 && lengthOf(trackingView) === 1,
 	);
 }
-if (typeof ArrayBuffer.prototype.transfer === "function") {
+{
 	const detachable = new Uint8Array([1, 2, 3]);
 	const before = lengthSum(detachable, 1);
 	detachable.buffer.transfer();

@@ -50,9 +50,9 @@ async function queuedRequests() {
 	await Promise.allSettled(requests);
 }
 
-async function* returnWhilePending() {
+async function* returnWhilePending(pending) {
 	try {
-		yield new Promise((resolve) => setTimeout(() => resolve("late"), 1));
+		yield pending;
 		log.push("resumed after late");
 		yield "unreached";
 	} finally {
@@ -61,14 +61,21 @@ async function* returnWhilePending() {
 }
 
 async function returnQueuedDuringAwait() {
-	const iterator = returnWhilePending();
+	let resolvePending;
+	const pending = new Promise((resolve) => {
+		resolvePending = resolve;
+	});
+	const iterator = returnWhilePending(pending);
 	const first = iterator.next();
 	const closed = iterator.return("closed");
 	const after = iterator.next();
-	settle("pending next", first);
-	settle("queued return", closed);
-	settle("next after return", after);
-	await Promise.allSettled([first, closed, after]);
+	const observed = [
+		settle("pending next", first),
+		settle("queued return", closed),
+		settle("next after return", after),
+	];
+	resolvePending("late");
+	await Promise.all(observed);
 }
 
 async function* throwingConstructor() {
@@ -107,9 +114,10 @@ async function iteratorResultResolve() {
 		resolve({ value: "replaced", done: false });
 	};
 	const iterator = patchedThenTarget();
-	settle("patched next", iterator.next());
-	settle("restored next", iterator.next());
-	await new Promise((resolve) => setTimeout(resolve, 1));
+	await Promise.all([
+		settle("patched next", iterator.next()),
+		settle("restored next", iterator.next()),
+	]);
 }
 
 async function forAwaitThrowsBack() {

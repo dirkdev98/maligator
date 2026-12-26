@@ -56,8 +56,9 @@ check(
 check("has filters value", !undefinedArgs.has("x", "missing"));
 undefinedArgs.delete("x", undefined);
 eq("delete explicit undefined", undefinedArgs.toString(), "");
-undefinedArgs.delete("x");
-eq("delete omitted value", undefinedArgs.toString(), "");
+const omittedArgs = new URLSearchParams("x=1&x=2&keep=3");
+omittedArgs.delete("x");
+eq("delete omitted value", omittedArgs.toString(), "keep=3");
 
 const explicitValues = new URLSearchParams(
 	"nullish=null&nullish=keep&empty=&empty=keep&zero=0&zero=keep&boolean=false&boolean=keep",

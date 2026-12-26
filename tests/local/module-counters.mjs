@@ -55,7 +55,7 @@ for (let i = 0; i < 1000; i++) {
 	update();
 	keep(i);
 	add(i);
-	if (i % 250 === 0) globalThis.gc?.();
+	if (i % 250 === 0) (globalThis.__mal_collect_garbage ?? globalThis.gc)();
 }
 // A branch that a call skips uses the bindings of the function's later code first.
 let odd = 0;

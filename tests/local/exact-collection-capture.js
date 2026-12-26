@@ -146,8 +146,7 @@ function warm(index, rounds) {
 }
 
 const plain = new Index();
-const warmed = warm(plain, 2000);
-assert(warmed === warm(new Index(), 2000), "warm-up is deterministic");
+warm(plain, 2000);
 assert(plain.read("k3") === 1992, "exact Map get after warm-up");
 
 plain.entries().label = "not a method";

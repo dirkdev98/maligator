@@ -222,11 +222,11 @@ check(
 		boundedHexResult.written === 2 &&
 		bytesEqual(boundedHex, [0, 15]),
 );
-const committedHex = new Uint8Array(2);
+const committedHex = new Uint8Array([9, 9]);
 throws("setFromHex preserves SyntaxError after committed bytes", SyntaxError, () =>
 	committedHex.setFromHex("00gg"),
 );
-check("setFromHex commits before error", bytesEqual(committedHex, [0, 0]));
+check("setFromHex commits before error", bytesEqual(committedHex, [0, 9]));
 const oddHex = new Uint8Array([9]);
 throws("setFromHex validates odd length before writing", SyntaxError, () =>
 	oddHex.setFromHex("00f"),

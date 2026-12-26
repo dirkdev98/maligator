@@ -72,10 +72,15 @@ const results = [
 ];
 results.push(snapshot(["first", "stop"]), explicitUndefined([]), explicitUndefined([1]));
 for (const values of [[], new Array(3)]) {
-	try {
-		seedless(values);
-	} catch (error) {
-		results.push(error.name);
+	for (const attempt of [
+		() => values.reduce((sum, value) => sum - value),
+		() => values.reduceRight((sum, value) => sum - value),
+	]) {
+		try {
+			results.push(attempt());
+		} catch (error) {
+			results.push(error.name);
+		}
 	}
 }
 for (const value of ["stop", "miss", [], ["first", , "stop"], [, "stop"]])

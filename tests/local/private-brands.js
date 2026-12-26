@@ -91,7 +91,15 @@ observe("the same class evaluated twice", () => {
 		};
 	const First = make();
 	const Second = make();
-	return [First.read(new First()), Second.read(new First())];
+	const instance = new First();
+	const own = First.read(instance);
+	let wrongBrand;
+	try {
+		Second.read(instance);
+	} catch (error) {
+		wrongBrand = error.name;
+	}
+	return [own, wrongBrand];
 });
 
 class Returned {

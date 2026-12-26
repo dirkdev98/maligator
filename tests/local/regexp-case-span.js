@@ -24,16 +24,9 @@ check(
 	globalThis.normalizedLength(/^(.+)$/, "A".repeat(65)) === 65,
 );
 
-let genericEscape;
-function genericLength(value) {
-	const upper = value.toUpperCase();
-	genericEscape = upper;
-	return upper.toLowerCase().length;
-}
 check(
-	"non-ASCII capture preserves the generic case result",
-	globalThis.normalizedLength(/^(.+)$/, "ß") === genericLength("ß") &&
-		genericEscape !== undefined,
+	"non-ASCII capture preserves the case expansion",
+	globalThis.normalizedLength(/^(.+)$/, "ß") === 2,
 );
 
 let unmatchedThrew = false;

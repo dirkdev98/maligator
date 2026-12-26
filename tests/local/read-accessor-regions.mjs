@@ -99,11 +99,13 @@ try {
 	threw = error instanceof TypeError;
 }
 check(threw && log.join() === "start", "proxy method lookup precedes brand failure");
+let missingMethodError;
 try {
 	readPair({}, 0);
 } catch (error) {
-	check(error instanceof TypeError, "missing method error");
+	missingMethodError = error;
 }
+check(missingMethodError instanceof TypeError, "missing method error");
 
 kernel.start = function (index) {
 	return index + 20;

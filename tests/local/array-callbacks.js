@@ -299,17 +299,18 @@ for (const method of VISITS) {
 		`${method} async`,
 		() => [1, 2][method](pass(async (value) => note(value))) !== null,
 	);
-	report(
-		`${method} generator`,
-		() =>
-			show(
-				[1][method](
-					pass(function* () {
-						note("never");
-					}),
-				),
-			).length > 0,
-	);
+	report(`${method} generator`, () => {
+		const result = [1][method](
+			pass(function* () {
+				note("started");
+			}),
+		);
+		const iterator = method === "map" || method === "flatMap" ? result[0] : result;
+		const eagerEffects = effects.length;
+		if (typeof iterator?.next === "function")
+			return [result, eagerEffects, iterator.next().done];
+		return [result, eagerEffects];
+	});
 	report(`${method} captured`, () => {
 		let count = 0;
 		const values = [5, 6, 7];
@@ -815,7 +816,7 @@ for (const method of SORTS) {
 				return left - right;
 			}),
 		);
-		return result.slice(0, 3);
+		return [result.slice(0, 3), values];
 	});
 	report(`${method} reentry`, () =>
 		[3, 1, 2][method](

@@ -252,12 +252,17 @@ async function main() {
 	}
 
 	{
-		let missingCompleted = false;
-		for await (const value of asyncIterator()) break;
-		missingCompleted = true;
-		const source = asyncIterator({ value: null });
-		for await (const value of source) break;
-		ok("missing and null return are no-op", missingCompleted);
+		let missingValue;
+		for await (const value of asyncIterator()) {
+			missingValue = value;
+			break;
+		}
+		let nullValue;
+		for await (const value of asyncIterator({ value: null })) {
+			nullValue = value;
+			break;
+		}
+		ok("missing and null return are no-op", missingValue === 1 && nullValue === 1);
 	}
 
 	{

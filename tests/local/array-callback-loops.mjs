@@ -111,7 +111,7 @@ function mutate(make) {
 	a = make();
 	out(
 		"find-cut",
-		a.find((x) => {
+		a.findIndex((x) => {
 			a.length = 0;
 			return x === undefined;
 		}),

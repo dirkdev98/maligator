@@ -109,14 +109,17 @@ function capturedStacks() {
 	let lines = 0;
 	let kept;
 	for (let round = 0; round < ROUNDS; round++) {
-		const error = new Error("e" + round);
-		lines += String(error.stack).length > 0 ? 1 : 0;
+		const message = "captured stack " + round + ".";
+		const error = new Error(message);
+		const stack = error.stack;
+		if (typeof stack === "string" && stack.includes(message)) lines++;
 		if (round === ROUNDS / 2) kept = error;
 	}
 	return (
 		lines === ROUNDS &&
-		kept.message === "e" + ROUNDS / 2 &&
-		String(kept.stack).includes("e200")
+		kept.message === "captured stack " + ROUNDS / 2 + "." &&
+		typeof kept.stack === "string" &&
+		kept.stack.includes(kept.message)
 	);
 }
 

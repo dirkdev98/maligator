@@ -25,7 +25,7 @@ function mutate(record) {
 	record[Symbol("later")] = 8;
 	collectGarbage?.();
 }
-function inputs() {
+function inputs(expectedSymbols) {
 	class PrivateRecord {
 		#hidden = 1;
 		visible = 2;
@@ -56,7 +56,9 @@ function inputs() {
 				throw new Error("own key getter");
 			},
 		});
-		Object.defineProperty(value, Symbol("hidden-symbol"), {
+		const hiddenSymbol = Symbol("hidden-symbol");
+		expectedSymbols?.push(hiddenSymbol);
+		Object.defineProperty(value, hiddenSymbol, {
 			configurable: true,
 			get() {
 				throw new Error("symbol getter");
@@ -69,10 +71,11 @@ function inputs() {
 const rows = [];
 if (mode === "names" || mode === "symbols") {
 	// Indexed loops keep inlined calls outside an iterator-close handler, where snapshots apply.
-	const records = inputs();
+	const expectedSymbols = [];
+	const records = inputs(expectedSymbols);
 	for (let position = 0; position < records.length; position++) {
 		const record = records[position];
-		const expectedSymbol = Object.getOwnPropertySymbols(record)[0];
+		const expectedSymbol = expectedSymbols[position];
 		const row = mode === "names" ? names(record, 1, mutate) : symbols(record, 1, mutate);
 		if (mode === "symbols" && (row[1] !== expectedSymbol || row[3] !== expectedSymbol))
 			throw new Error("symbol identity");

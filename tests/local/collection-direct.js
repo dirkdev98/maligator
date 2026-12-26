@@ -442,7 +442,11 @@ ok(
 		weakEntries.get(weakB) === 2 &&
 		weakEntries.get(weakSymbol) === 4,
 );
-ok("weak entry with one element stores undefined", new WeakMap([[weakA]]).has(weakA));
+const missingValue = new WeakMap([[weakA]]);
+ok(
+	"weak entry with one element stores undefined",
+	missingValue.has(weakA) && missingValue.get(weakA) === undefined,
+);
 for (const invalid of [
 	[
 		[weakA, 1],

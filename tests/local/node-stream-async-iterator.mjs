@@ -209,7 +209,7 @@ function events(stream) {
 	let count = 0;
 	for await (const value of stream) {
 		count += value === count ? 1 : 0;
-		longest = Math.max(longest, stream._readableState.buffer.length);
+		longest = Math.max(longest, stream.readableLength);
 	}
 	show("undrained buffer stays bounded", [count, longest < 2048]);
 }

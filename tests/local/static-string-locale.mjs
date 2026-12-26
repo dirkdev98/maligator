@@ -199,7 +199,9 @@ const collationMutator = {
 	},
 };
 equal(
-	String.prototype.localeCompare.call(collationMutator, "2", "en-US", collationOptions),
+	Math.sign(
+		String.prototype.localeCompare.call(collationMutator, "2", "en-US", collationOptions),
+	),
 	enabled ? 1 : -1,
 );
 function invalidPreparedLocale(a, b) {
@@ -209,7 +211,7 @@ globalThis.invalidPreparedLocale = invalidPreparedLocale;
 throws(() => invalidPreparedLocale(Symbol(), "a"), "TypeError");
 throws(() => invalidPreparedLocale("a", Symbol()), "TypeError");
 if (enabled) throws(() => invalidPreparedLocale("a", "b"), "RangeError");
-else equal(invalidPreparedLocale("a", "b"), -1);
+else equal(Math.sign(invalidPreparedLocale("a", "b")), -1);
 
 function privateCollationOptions(a, b) {
 	return Object(
@@ -230,7 +232,7 @@ function recordCollationEffect(name) {
 }
 globalThis.privateCollationOptions = privateCollationOptions;
 events = "";
-equal(privateCollationOptions("10", "2"), enabled ? 1 : -1);
+equal(Math.sign(privateCollationOptions("10", "2")), enabled ? 1 : -1);
 equal(events, "property;extra;");
 events = "";
 throws(

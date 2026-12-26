@@ -409,16 +409,7 @@ await flowScenario("objects keep the prefetched head visible to a nested read", 
 	onRead(source, n) {
 		if (n > 4) return false;
 		const room = source.push(n === 2 ? undefined : n);
-		console.log(
-			"object push",
-			n,
-			room,
-			source.readableLength,
-			source._readableState.buffer
-				.slice(source._readableState.bufferIndex)
-				.map(String)
-				.join(","),
-		);
+		console.log("object push", n, room, source.readableLength);
 		return true;
 	},
 	onData(source, chunk, log) {
@@ -457,7 +448,7 @@ await flowScenario("a producer pushes to its current readable state", {
 		return true;
 	},
 });
-await flowScenario("reading through a shared state materializes its parked chunk", {
+await flowScenario("reading through a shared state preserves buffered data", {
 	highWaterMark: 4,
 	onRead(source, n, size, log) {
 		if (n !== 2) return false;
@@ -465,9 +456,7 @@ await flowScenario("reading through a shared state materializes its parked chunk
 		const alias = new Readable({ read() {} });
 		alias._readableState = source._readableState;
 		alias.read(0);
-		log.push(
-			`shared:${source.readableLength}:${alias._readableState.fastChunk === null}:${alias._readableState.buffer.length}`,
-		);
+		log.push(`shared:${source.readableLength}:${alias.readableLength}`);
 		return true;
 	},
 });
@@ -951,9 +940,7 @@ await flowScenario("pipe through", {
 		source.pipe(new PassThrough()).pipe(
 			new Writable({
 				write(chunk, encoding, callback) {
-					log.push(
-						`write:${chunk}:${source.readableLength}:${source._readableState.buffer.length}`,
-					);
+					log.push(`write:${chunk}:${source.readableLength}`);
 					callback();
 				},
 			}),

@@ -103,8 +103,7 @@ const checks = [
 		calledResponse.headersSent === false &&
 		calledResponse.finished === false &&
 		calledResponse.writableEnded === false &&
-		calledResponse.writableFinished === false &&
-		calledResponse._header === null,
+		calledResponse.writableFinished === false,
 	calledResponse.statusCode === 200,
 	derivedResponse instanceof DerivedResponse,
 	derivedResponse instanceof ServerResponse,

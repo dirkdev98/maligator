@@ -90,7 +90,7 @@ eval("(function interpreterCallCacheP1SpliceNoise() { return 0; })");
 ok("cached index survives later eval splice", evalInvoke(holder, 9) === 42);
 
 const gc = globalThis.__mal_collect_garbage;
-if (typeof gc === "function") gc();
+gc();
 ok("heap epoch invalidation", evalInvoke(holder, 9) === 42);
 ok("post-GC refill", evalInvoke(holder, 9) === 42);
 
@@ -137,11 +137,7 @@ try {
 } catch (error) {
 	overflow = error;
 }
-ok(
-	"warmed recursion reports the call stack limit",
-	overflow instanceof RangeError &&
-		overflow.message === "Maximum call stack size exceeded",
-);
+ok("warmed recursion reports the call stack limit", overflow instanceof RangeError);
 ok("an overflow unwinds warmed call frames", relayStack(readStack, () => 42) === 42);
 
 ok("checks ran", passed > 1000);

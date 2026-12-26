@@ -35,9 +35,11 @@ const methods = [
 	"entries",
 ];
 for (const name of methods) {
+	const method = Array.prototype[name];
+	ok(name + " is callable", typeof method === "function");
 	ok(
 		name + " rejects null",
-		throwsTypeError(() => Array.prototype[name].call(null)),
+		throwsTypeError(() => method.call(null)),
 	);
 }
 
