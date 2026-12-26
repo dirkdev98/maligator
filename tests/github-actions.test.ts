@@ -24,7 +24,7 @@ function usedActions(value: unknown): Array<string> {
 }
 
 describe("GitHub Actions", () => {
-	it("runs every native remainder shard on pushes and independent scheduled runs", () => {
+	it("partitions the Linux remainder on pushes and cold scheduled runs", () => {
 		type Shard = {
 			os: string;
 			lane: string;
@@ -48,17 +48,6 @@ describe("GitHub Actions", () => {
 				};
 			};
 		};
-		const check = parse(
-			readFileSync(path.join(githubRoot, "workflows/ci.yml"), "utf8"),
-		) as {
-			jobs: Record<
-				string,
-				{
-					"runs-on"?: string;
-					strategy?: { matrix: Record<string, Array<unknown>> };
-				}
-			>;
-		};
 		const reusable = parse(
 			readFileSync(path.join(githubRoot, "workflows/native-remainder-shard.yml"), "utf8"),
 		) as { jobs: { shard: { steps: Array<{ run?: string }> } } };
@@ -71,22 +60,6 @@ describe("GitHub Actions", () => {
 		expect(job.uses).toBe("./.github/workflows/native-remainder-shard.yml");
 		expect(job.needs).toBeUndefined();
 		const shards = job.strategy.matrix.include;
-		const macCheckJobs = Object.values(check.jobs)
-			.filter((candidate) =>
-				/MALIGATOR_MACOS_RUNNER|macos-/.test(candidate["runs-on"] ?? ""),
-			)
-			.reduce(
-				(count, candidate) =>
-					count +
-					Object.values(candidate.strategy?.matrix ?? {}).reduce(
-						(size, axis) => size * axis.length,
-						1,
-					),
-				0,
-			);
-		expect(
-			macCheckJobs + shards.filter(({ os }) => os === "macos-15").length,
-		).toBeLessThanOrEqual(5);
 
 		const dimensions = new Map<string, Array<number>>();
 		for (const { os, lane, shard, shards: count } of shards) {
@@ -96,7 +69,6 @@ describe("GitHub Actions", () => {
 		expect(
 			[...dimensions.keys()].map((key) => key.split("/").slice(0, 2).join("/")).sort(),
 		).toEqual([
-			"macos-15/remainder",
 			"ubuntu-26.04-arm/native",
 			"ubuntu-26.04-arm/sanitizer",
 			"ubuntu-26.04/native",
@@ -113,6 +85,41 @@ describe("GitHub Actions", () => {
 			steps.some((step) => step.run?.includes("npm run test:native:remainder -- ")),
 		).toBe(true);
 		expect(steps.some((step) => /test262|test:full/.test(step.run ?? ""))).toBe(false);
+	});
+
+	it("admits the Darwin remainder only through hourly scheduling or a named dispatch", () => {
+		const scheduler = parse(
+			readFileSync(
+				path.join(githubRoot, "workflows/darwin-remainder-schedule.yml"),
+				"utf8",
+			),
+		) as { on: { schedule: Array<{ cron: string }> } };
+		const worker = parse(
+			readFileSync(path.join(githubRoot, "workflows/darwin-remainder.yml"), "utf8"),
+		) as {
+			on: { workflow_dispatch: { inputs: { revision: { required: boolean } } } };
+			concurrency: { group: string; "cancel-in-progress": boolean };
+			jobs: {
+				remainder: {
+					uses: string;
+					strategy: { matrix: { shard: Array<number> } };
+					with: { lane: string; shards: number };
+				};
+			};
+		};
+		expect(Object.keys(scheduler.on)).toEqual(["schedule"]);
+		expect(scheduler.on.schedule).toHaveLength(1);
+		expect(scheduler.on.schedule[0]?.cron).toMatch(/^\d+ \* \* \* \*$/);
+		expect(Object.keys(worker.on)).toEqual(["workflow_dispatch"]);
+		expect(worker.on.workflow_dispatch.inputs.revision.required).toBe(true);
+		expect(worker.concurrency.group).not.toContain("github.ref");
+		expect(worker.concurrency["cancel-in-progress"]).toBe(false);
+		const remainder = worker.jobs.remainder;
+		expect(remainder.uses).toBe("./.github/workflows/native-remainder-shard.yml");
+		expect(remainder.with.lane).toBe("remainder");
+		expect(remainder.strategy.matrix.shard).toEqual(
+			Array.from({ length: remainder.with.shards }, (_, index) => index + 1),
+		);
 	});
 
 	it("requires every lane of an architecture for its Linux check", () => {

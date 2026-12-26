@@ -18,6 +18,12 @@ on:
       darwin:
         type: boolean
         default: false
+      revision:
+        type: string
+        default: ""
+      cold:
+        type: boolean
+        default: false
       owner:
         type: boolean
         default: false
@@ -37,7 +43,7 @@ jobs:
       REMAINDER_SHARD: ${{ format('{0}/{1}', inputs.shard, inputs.shards) }}
       # The weekly run stays cold so cache-identity defects still surface.
       NATIVE_CACHE: >-
-        ${{ github.event_name != 'schedule' && format('{0}-remaining-{1}-{2}',
+        ${{ !inputs.cold && format('{0}-remaining-{1}-{2}',
         inputs.darwin && 'macos' || 'linux', inputs.lane, inputs.shard) || '' }}
     steps:
       - name: Require the main branch
@@ -54,6 +60,7 @@ jobs:
       - name: Check out the tested revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.revision || github.sha }}
           persist-credentials: false
 
       - name: Set up Linux
@@ -81,7 +88,7 @@ jobs:
             format('{0}-unknown-linux-gnu', runner.arch == 'ARM64' && 'aarch64' || 'x86_64') }}
           sanitizer: >-
             ${{ inputs.lane == 'sanitizer' && (runner.os == 'Linux' && 'asan' || 'ubsan') || 'none' }}
-          cache: ${{ github.event_name != 'schedule' && 'true' || 'false' }}
+          cache: ${{ !inputs.cold && 'true' || 'false' }}
 
       - name: Prepare the Darwin UBSan pack
         id: ubsan-pack
@@ -90,7 +97,7 @@ jobs:
         with:
           target: aarch64-apple-darwin
           sanitizer: ubsan
-          cache: ${{ github.event_name != 'schedule' && 'true' || 'false' }}
+          cache: ${{ !inputs.cold && 'true' || 'false' }}
 
       - name: Identify selected integration prerequisites
         id: prerequisites

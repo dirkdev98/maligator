@@ -1,0 +1,108 @@
+name: Darwin remainder
+run-name: Darwin remainder ${{ inputs.revision }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full commit SHA on main to verify.
+        type: string
+        required: true
+      cold:
+        description: Prepare the runtime without the native library and pack caches.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: darwin-remainder
+  cancel-in-progress: false
+
+jobs:
+  revision:
+    name: Verify the requested main revision
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.revision.outputs.sha }}
+    steps:
+      - name: Check out main history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Require an exact main commit
+        id: revision
+        shell: bash
+        env:
+          REVISION: ${{ inputs.revision }}
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/main || ! "$REVISION" =~ ^[0-9a-f]{40}$ ]] ||
+             ! git merge-base --is-ancestor "$REVISION" HEAD; then
+            echo 'Dispatch on main with the full SHA of a main commit.' >&2
+            exit 1
+          fi
+          echo "sha=$REVISION" >> "$GITHUB_OUTPUT"
+
+  remainder:
+    name: macOS ARM remaining ${{ matrix.shard }}/3
+    needs: revision
+    permissions:
+      contents: read
+      actions: write
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    uses: ./.github/workflows/native-remainder-shard.yml
+    with:
+      os: ${{ vars.MALIGATOR_MACOS_RUNNER || 'macos-15' }}
+      darwin: true
+      revision: ${{ needs.revision.outputs.sha }}
+      lane: remainder
+      shard: ${{ matrix.shard }}
+      shards: 3
+      cold: ${{ inputs.cold }}
+      owner: ${{ matrix.shard == 1 }}
+
+  verdict:
+    name: Darwin remainder verdict
+    needs: [revision, remainder]
+    if: always() && !cancelled() && needs.revision.result == 'success'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out main history
+        if: needs.remainder.result != 'success'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Report the affected commit range
+        if: needs.remainder.result != 'success'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ needs.revision.outputs.sha }}
+        run: |
+          echo "Darwin remainder failed for `$REVISION`." >> "$GITHUB_STEP_SUMMARY"
+          runs=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/darwin-remainder.yml/runs" \
+            -f event=workflow_dispatch -f branch=main -f status=success -f per_page=100)
+          revisions=$(jq -r '.workflow_runs[] | select(.actor.login == "github-actions[bot]") | .display_title |
+            capture("^Darwin remainder (?<sha>[0-9a-f]{40})$").sha' <<< "$runs")
+          while read -r prior; do
+            if [[ -n "$prior" ]] && git merge-base --is-ancestor "$prior" "$REVISION"; then
+              echo "[Commits since the last green hourly run](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/compare/${prior}...${REVISION})" \
+                >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+          done <<< "$revisions"
+          echo "No previous green hourly run was found for this history." >> "$GITHUB_STEP_SUMMARY"
+          exit 1

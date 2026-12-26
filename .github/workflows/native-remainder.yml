@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   native-remainder:
-    name: ${{ startsWith(matrix.os, 'macos') && 'macOS ARM' || endsWith(matrix.os, '-arm') && 'Linux ARM64' || 'Linux' }} remaining ${{ matrix.lane }} ${{ matrix.shard }}/${{ matrix.shards }}
+    name: ${{ endsWith(matrix.os, '-arm') && 'Linux ARM64' || 'Linux' }} remaining ${{ matrix.lane }} ${{ matrix.shard }}/${{ matrix.shards }}
     permissions:
       contents: read
       # The cache-line save step deletes the snapshot it superseded.
@@ -42,14 +42,10 @@ jobs:
           - { os: ubuntu-26.04-arm, lane: sanitizer, shard: 1, shards: 3 }
           - { os: ubuntu-26.04-arm, lane: sanitizer, shard: 2, shards: 3 }
           - { os: ubuntu-26.04-arm, lane: sanitizer, shard: 3, shards: 3 }
-          - { os: macos-15, lane: remainder, shard: 1, shards: 3, owner: true }
-          - { os: macos-15, lane: remainder, shard: 2, shards: 3 }
-          - { os: macos-15, lane: remainder, shard: 3, shards: 3 }
     uses: ./.github/workflows/native-remainder-shard.yml
     with:
-      os: ${{ matrix.os == 'macos-15' && (vars.MALIGATOR_MACOS_RUNNER || 'macos-15') || matrix.os }}
-      darwin: ${{ matrix.os == 'macos-15' }}
+      os: ${{ matrix.os }}
       lane: ${{ matrix.lane }}
       shard: ${{ matrix.shard }}
       shards: ${{ matrix.shards }}
-      owner: ${{ matrix.owner == true }}
+      cold: ${{ github.event_name == 'schedule' }}

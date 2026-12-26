@@ -100,9 +100,10 @@ changes also need relevant generation, routes, and behavior. Do not rebuild the
 runtime for prose edits.
 
 CI owns acceptance. Every pull request and push runs the canonical check gate; every
-push to `main` also runs the native remainder, Extended CI (self-hosted checks and slow
-unit tests), the website deploy when the push changes what it builds, and the full
-Test262 corpus beside CI. Continue independent work while checks run. Acceptance
+push to `main` also runs the Linux native remainder, Extended CI (self-hosted checks
+and slow unit tests), the website deploy when the push changes what it builds, and the
+full Test262 corpus beside CI. The Darwin native remainder covers the newest `main`
+revision at most hourly and has its own coverage verdict. Continue independent work while checks run. Acceptance
 stays pending until the required coverage succeeds. A red run doesn't hold back a push:
 keep watching CI and make the failure the next fix. A push to `main` replaces only a
 waiting run, never a running one. Check acceptance of a pushed commit with `npm run

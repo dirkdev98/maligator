@@ -274,12 +274,18 @@ read-only repository permissions, bounds execution, and retains the bundle and l
 as `linux-diagnostic-<run>-<attempt>`. The entry point receives its directory through
 `DIAGNOSTIC_DIR`; keep generated evidence beneath `.cache/linux-diagnostic`.
 
-The native-remainder workflow runs on pushes to `main`, Saturdays at 02:43 UTC,
-and manual dispatch. Linux x64 and Linux ARM64 run separate native and sanitizer
-shards. macOS runs three shards that balance native, UBSan and leak audit work in one
-partition. Smoke and driver acceptance use two more macOS runners. Set the repository
-variable `MALIGATOR_MACOS_RUNNER` to select an ARM runner label for these jobs. The
-default is `macos-15`.
+The Native remainder workflow runs Linux x64 and Linux ARM64 on pushes to `main`,
+Saturdays at 02:43 UTC, and manual dispatch. The Saturday run prepares its inputs
+cold. Each architecture covers separate normal and sanitizer shards.
+
+Darwin remainder covers a named `main` revision across three shards that balance native,
+UBSan and leak audit work. The scheduler checks the newest `main` revision at minute 43
+of each hour. It dispatches only when no run is active, the last run started at least
+an hour earlier, and the revision has no run at that commit or a descendant. For a
+manual check, dispatch Darwin remainder on `main` with the full commit SHA. Smoke and
+driver verification run on every push. Set the repository variable
+`MALIGATOR_MACOS_RUNNER` to select an ARM runner label for these jobs. The default is
+`macos-15`.
 
 ```sh
 npm run test:native:remainder -- --workers 4 --lane native --shard 1/5
@@ -287,14 +293,12 @@ npm run test:native:remainder -- --workers 4 --lane sanitizer --shard 1/3
 npm run test:native:remainder -- --workers 3 --lane remainder --shard 1/3
 ```
 
-This derives the remaining native files from the same manifests as the full gate,
-without repeating check's fixtures, quality, or standards. macOS also runs its leak
-audit in the normal dimension. The runner completes every selected stage to collect
-failures and retains source-bound reports for fourteen days. These reports remain
-partial full-tier evidence. The shard plan determines which jobs install libuv
-for the FFI close suite and which Linux jobs start PostgreSQL 17 and enable the
-live postgres.js suites. Scheduled and explicitly dispatched runs have their own
-queues so a push cannot replace them while they wait.
+The same manifests supply the full gate and remainder. Shards retain source-bound
+reports for fourteen days and complete every selected stage to collect failures. The
+shard plan determines which jobs install libuv for FFI and which Linux jobs start
+PostgreSQL 17 for the live postgres.js suites. The Darwin failure summary links the
+commit range since the last green hourly run. `ci:status` reports Darwin remainder
+coverage separately from the per-push verdict.
 
 Extended CI also runs on pushes to `main` and manual dispatch. Independent Linux jobs
 run the slow units, the installed CLI check, compiled WPT and the npm program corpus.
