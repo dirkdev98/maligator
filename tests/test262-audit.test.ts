@@ -315,13 +315,16 @@ describe("Test262 audit", () => {
 			).toEqual(new Set(["transitions"]));
 		},
 	);
-	it.each(["", null, [0]])("rejects malformed transition lists %j", (regressions) => {
-		const clean = report(runRows());
-		const malformed = JSON.parse(JSON.stringify({ ...clean.report, regressions }));
-		expect(faults({ reports: [{ ...clean, report: malformed }] })).toEqual(
-			new Set(["transitions"]),
-		);
-	});
+	it.each([{ regressions: "" }, { regressions: null }, { regressions: [0] }])(
+		"rejects malformed transition lists %j",
+		({ regressions }) => {
+			const clean = report(runRows());
+			const malformed = JSON.parse(JSON.stringify({ ...clean.report, regressions }));
+			expect(faults({ reports: [{ ...clean, report: malformed }] })).toEqual(
+				new Set(["transitions"]),
+			);
+		},
+	);
 
 	it("accepts a complete run, alone or as interleaved shards", () => {
 		expect(faults({ reports: [report(runRows())] })).toEqual(new Set());
