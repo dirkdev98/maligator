@@ -83,27 +83,38 @@ describe("native runtime pack preparation", () => {
 	});
 });
 
+const target = "x86_64-unknown-linux-gnu";
+
+function manifestIn(
+	projectRoot: string,
+	name: string,
+	options: Record<string, unknown> = {},
+) {
+	const manifest = path.join(projectRoot, `${name}.json`);
+	writeFileSync(
+		manifest,
+		JSON.stringify({
+			schema: PACK_MANIFEST_SCHEMA,
+			abiVersion: PACK_ABI_VERSION,
+			hostImportSlots: PACK_HOST_IMPORT_SLOTS,
+			target,
+			identity: name,
+			...linuxPackBaseline(target),
+			installers: [],
+			intlData: { path: "intl/index.json", size: 0, sha256: "0".repeat(64) },
+			linkInputs: [],
+			linkArgs: [],
+			files: [],
+			...options,
+		}),
+	);
+	return manifest;
+}
+
 it("rejects a plain pack override for a sanitized application build", async () => {
-	const target = "x86_64-unknown-linux-gnu";
 	const projectRoot = mkdtempSync(path.join(tmpdir(), "mal-pack-override-"));
 	try {
-		const manifest = path.join(projectRoot, "pack.json");
-		writeFileSync(
-			manifest,
-			JSON.stringify({
-				schema: PACK_MANIFEST_SCHEMA,
-				abiVersion: PACK_ABI_VERSION,
-				hostImportSlots: PACK_HOST_IMPORT_SLOTS,
-				target,
-				identity: "plain",
-				...linuxPackBaseline(target),
-				installers: [],
-				intlData: { path: "intl/index.json", size: 0, sha256: "0".repeat(64) },
-				linkInputs: [],
-				linkArgs: [],
-				files: [],
-			}),
-		);
+		const manifest = manifestIn(projectRoot, "plain");
 		await expect(
 			locatePack(
 				{
@@ -118,4 +129,57 @@ it("rejects a plain pack override for a sanitized application build", async () =
 	} finally {
 		rmSync(projectRoot, { recursive: true, force: true });
 	}
+});
+
+describe("fixture pack resolution", () => {
+	let projectRoot: string;
+	let plain: string;
+	let alternate: string;
+	beforeEach(() => {
+		projectRoot = mkdtempSync(path.join(tmpdir(), "mal-fixture-packs-"));
+		plain = manifestIn(projectRoot, "plain");
+		alternate = manifestIn(projectRoot, "alternate", {
+			primordials: "mutable",
+			realmsEnabled: true,
+			perfStats: true,
+		});
+	});
+	afterEach(() => rmSync(projectRoot, { recursive: true, force: true }));
+
+	async function fixturePack(
+		prepare: () => Promise<string>,
+		preparedFixturePacks?: Array<string>,
+	) {
+		return locatePack(
+			{
+				environment: { MALIGATOR_RUNTIME_PACK: plain, MAL_PERF_STATS: "1" },
+				projectRoot,
+				runtimePack: prepare,
+				report() {},
+			},
+			target,
+			{ primordials: "mutable", realms: true },
+			{ prepareFixtureVariant: true, preparedFixturePacks },
+		);
+	}
+
+	it("uses the matching planned variant", async () => {
+		const prepare = vi.fn(() => Promise.resolve(alternate));
+		await expect(fixturePack(prepare, [plain, alternate])).resolves.toBe(alternate);
+		expect(prepare).not.toHaveBeenCalled();
+	});
+
+	it("identifies a missing planned variant before it starts a build", async () => {
+		const prepare = vi.fn(() => Promise.resolve(alternate));
+		await expect(fixturePack(prepare, [plain])).rejects.toThrow(
+			/primordials=mutable, realms=true.*counters=true\. The native test pack selection must include this variant\./,
+		);
+		expect(prepare).not.toHaveBeenCalled();
+	});
+
+	it("prepares the requested variant on demand in a plain fixture run", async () => {
+		const prepare = vi.fn(() => Promise.resolve(alternate));
+		await expect(fixturePack(prepare)).resolves.toBe(alternate);
+		expect(prepare).toHaveBeenCalledOnce();
+	});
 });

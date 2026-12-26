@@ -70,15 +70,16 @@ jobs:
       cold: ${{ inputs.cold }}
       owner: ${{ matrix.shard == 1 }}
 
-  verdict:
-    name: Darwin remainder verdict
+  summary:
+    name: Darwin remainder summary
     needs: [revision, remainder]
-    if: always() && !cancelled() && needs.revision.result == 'success'
+    if: >-
+      always() && !cancelled() && needs.revision.result == 'success' &&
+      needs.remainder.result != 'success'
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - name: Check out main history
-        if: needs.remainder.result != 'success'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
@@ -86,7 +87,6 @@ jobs:
           persist-credentials: false
 
       - name: Report the affected commit range
-        if: needs.remainder.result != 'success'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -101,8 +101,7 @@ jobs:
             if [[ -n "$prior" ]] && git merge-base --is-ancestor "$prior" "$REVISION"; then
               echo "[Commits since the last green hourly run](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/compare/${prior}...${REVISION})" \
                 >> "$GITHUB_STEP_SUMMARY"
-              exit 1
+              exit 0
             fi
           done <<< "$revisions"
           echo "No previous green hourly run was found for this history." >> "$GITHUB_STEP_SUMMARY"
-          exit 1

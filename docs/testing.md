@@ -313,6 +313,10 @@ PostgreSQL 17 for the live postgres.js suites. The Darwin failure summary links 
 commit range since the last green hourly run. `ci:status` reports Darwin remainder
 coverage separately from the per-push verdict.
 
+CI, Darwin remainder and Primordial catalog retry a failed main-branch run once when
+every failed or cancelled job has GitHub's hosted-runner admission error. Test failures,
+unrelated cancellations, pull requests and release packaging never trigger this retry.
+
 Extended CI also runs on pushes to `main` and manual dispatch. Independent Linux jobs
 run the slow units, the installed CLI check, compiled WPT and the npm program corpus.
 The slow unit shards cover the full-only files outside the driver lane, plus pack
@@ -436,7 +440,8 @@ Unit Vitest uses up to the full test-worker budget. The native and sanitizer wra
 resolve their base and selected fixture packs before launching Vitest, with the
 whole build budget available for preparation. The pack preparer validates and reuses
 a matching cache entry. A missing pack builds before the fixture compiler deadline
-starts. The gate and standalone wrappers then use up to one process per worker,
+starts. If a fixture requests an unplanned variant, its build reports the missing
+variant immediately. The gate and standalone wrappers then use up to one process per worker,
 capped by the number of selected files. A plan describes this allocation after
 preparation and leaves the cache untouched.
 

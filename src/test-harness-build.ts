@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { macosSdk, sdkLinkArguments } from "./apple-sdk.ts";
-import { locatePack } from "./application-build.ts";
+import { locatePack, NATIVE_FIXTURE_PACKS } from "./application-build.ts";
 import { projectAliases } from "./build-config-values.ts";
 import type { ResolvedBuildConfig } from "./build-config.ts";
 import { compilerStoreDirectory } from "./cache-root.ts";
@@ -74,9 +74,12 @@ try {
 		runtimePack: installation.runtimePack,
 		report,
 	};
+	const prepared = process.env[NATIVE_FIXTURE_PACKS];
 	const pack = await locatePack(definitions, target, config.engine, {
 		prepareFixtureVariant: true,
 		profileEnabled,
+		preparedFixturePacks:
+			prepared === undefined ? undefined : (JSON.parse(prepared) as Array<string>),
 	});
 	function compileEntry(source: string, fixtureSource?: string): Uint8Array {
 		const object = path.join(scratch, "main.o");

@@ -81,11 +81,33 @@ describe("native test pack cache input", () => {
 		]);
 	});
 
-	it("writes a single JSON document with the primary and prepared manifest paths", () => {
+	it("lists counters carried through shared fixture options and property reads", () => {
+		const listed = execFileSync(
+			process.execPath,
+			[
+				command,
+				"--lane",
+				"sanitizer",
+				"--list",
+				"--",
+				"tests/native/promise-all-dense.test.ts",
+			],
+			{ encoding: "utf8", env: environment },
+		);
+		expect(JSON.parse(listed)).toEqual(
+			expect.arrayContaining([
+				{ primordials: "locked", perfStats: true },
+				{ primordials: "mutable", perfStats: true },
+				{ primordials: "locked", realmsEnabled: true, perfStats: true },
+			]),
+		);
+	});
+
+	it("writes a single JSON document giving each prepared manifest and its source", () => {
 		const prepare = `
 			export function preparePack({ primordials, realmsEnabled }) {
 				const variant = primordials + (realmsEnabled ? "-realms" : "");
-				return { packJson: "/fictional/" + variant + "/pack.json", hit: true };
+				return { packJson: "/fictional/" + variant + "/pack.json", hit: !realmsEnabled };
 			}
 			export const prepareLinuxPack = preparePack;`;
 		const hook = `
@@ -122,6 +144,11 @@ describe("native test pack cache input", () => {
 				"/fictional/locked/pack.json",
 				"/fictional/mutable/pack.json",
 				"/fictional/mutable-realms/pack.json",
+			],
+			prepared: [
+				{ pack: "/fictional/locked/pack.json", source: "cache" },
+				{ pack: "/fictional/mutable/pack.json", source: "cache" },
+				{ pack: "/fictional/mutable-realms/pack.json", source: "built" },
 			],
 		});
 	});

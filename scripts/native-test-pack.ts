@@ -1,4 +1,5 @@
 import { parseArgs } from "node:util";
+import { NATIVE_FIXTURE_PACKS } from "../src/application-build.ts";
 import { sanitizerMode, sanitizerTestEnvironment } from "../src/build-flags.ts";
 import { CommandProgress } from "../src/command-progress.ts";
 import { isLinuxPackTarget, supportsPackSanitizer } from "../src/driver/pack.ts";
@@ -34,11 +35,20 @@ export function plannedNativeTestWorkload(
 	);
 }
 
+type PackSource = "cache" | "built" | "supplied";
+
+interface NativeTestPackPreparation {
+	planned: boolean;
+	packJson: string | undefined;
+	packs: Array<string>;
+	prepared: Array<{ pack: string; source: PackSource }>;
+}
+
 /** Prepare fixture packs before Vitest starts its file workers. */
-export async function prepareNativeTestPacks(
+async function prepareNativeTestPacks(
 	environment: NodeJS.ProcessEnv,
 	testArguments: ReadonlyArray<string>,
-): Promise<{ packJson: string | undefined; packs: Array<string> }> {
+): Promise<NativeTestPackPreparation> {
 	const sanitizer = sanitizerMode(environment);
 	const supplied =
 		environment.MALIGATOR_RUNTIME_PACK ||
@@ -54,7 +64,12 @@ export async function prepareNativeTestPacks(
 		)
 	) {
 		const override = environment.MALIGATOR_RUNTIME_PACK;
-		return { packJson: override, packs: override ? [override] : [] };
+		return {
+			planned: false,
+			packJson: override,
+			packs: override ? [override] : [],
+			prepared: override ? [{ pack: override, source: "supplied" }] : [],
+		};
 	}
 	const variants = await nativeTestPackVariants(testArguments);
 	const { preparePack, prepareLinuxPack } =
@@ -72,7 +87,7 @@ export async function prepareNativeTestPacks(
 	progress.stage(1, 1, label);
 	let rebuilt = 0;
 	let packJson = supplied;
-	const packs = new Set<string>();
+	const packs = new Map<string, PackSource>();
 	try {
 		for (const { perfStats, ...variant } of variants) {
 			const base =
@@ -81,7 +96,7 @@ export async function prepareNativeTestPacks(
 				!variant.profileEnabled &&
 				!perfStats;
 			if (base && supplied) {
-				packs.add(supplied);
+				packs.set(supplied, "supplied");
 				continue;
 			}
 			const options = {
@@ -95,15 +110,32 @@ export async function prepareNativeTestPacks(
 					: prepareLinuxPack({ ...options, target });
 			if (!prepared.hit) rebuilt++;
 			if (base) packJson = prepared.packJson;
-			packs.add(prepared.packJson);
+			if (packs.get(prepared.packJson) !== "built")
+				packs.set(prepared.packJson, prepared.hit ? "cache" : "built");
 		}
 		progress.stagePassed(1, 1, label, rebuilt ? `${rebuilt} prepared` : "cache hit");
 		progress.complete();
-		return { packJson, packs: [...packs] };
+		return {
+			planned: true,
+			packJson,
+			packs: [...packs.keys()],
+			prepared: [...packs].map(([pack, source]) => ({ pack, source })),
+		};
 	} catch (error) {
 		progress.stageFailed(1, 1, label);
 		throw error;
 	}
+}
+
+export async function nativeTestPackEnvironment(
+	environment: NodeJS.ProcessEnv,
+	args: ReadonlyArray<string>,
+): Promise<NodeJS.ProcessEnv> {
+	const { planned, packJson, packs } = await prepareNativeTestPacks(environment, args);
+	return {
+		MALIGATOR_RUNTIME_PACK: packJson,
+		[NATIVE_FIXTURE_PACKS]: planned ? JSON.stringify(packs) : undefined,
+	};
 }
 
 if (import.meta.main) {
@@ -130,9 +162,11 @@ if (import.meta.main) {
 			values.lane === "sanitizer"
 				? sanitizerTestEnvironment(process.platform, base)
 				: base;
-		const prepared = await prepareNativeTestPacks(environment, testArguments);
-		if (!prepared.packJson)
-			throw new Error("no native test pack available for this host");
-		console.log(JSON.stringify(prepared));
+		const { packJson, packs, prepared } = await prepareNativeTestPacks(
+			environment,
+			testArguments,
+		);
+		if (!packJson) throw new Error("no native test pack available for this host");
+		console.log(JSON.stringify({ packJson, packs, prepared }));
 	}
 }

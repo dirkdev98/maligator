@@ -24,6 +24,55 @@ function usedActions(value: unknown): Array<string> {
 }
 
 describe("GitHub Actions", () => {
+	it("restricts hosted runner admission retries to trusted main workflows", () => {
+		const workflow = parse(
+			readFileSync(path.join(githubRoot, "workflows/retry-runner-admission.yml"), "utf8"),
+		) as {
+			on: Record<string, unknown>;
+			permissions: Record<string, string>;
+			jobs: Record<
+				string,
+				{
+					if: string;
+					permissions: Record<string, string>;
+					steps: Array<{
+						uses?: string;
+						with?: Record<string, string | boolean>;
+						run?: string;
+					}>;
+				}
+			>;
+		};
+		expect(workflow.on).toEqual({
+			workflow_run: {
+				workflows: ["CI", "Darwin remainder", "Primordial catalog"],
+				types: ["completed"],
+				branches: ["main"],
+			},
+		});
+		expect(workflow.permissions).toEqual({ contents: "read" });
+		expect(Object.keys(workflow.jobs)).toEqual(["retry"]);
+		const job = workflow.jobs.retry!;
+		expect(job.permissions).toEqual({
+			actions: "write",
+			contents: "read",
+			checks: "read",
+		});
+		expect(job.if).toContain(
+			"workflow_run.head_repository.full_name == github.repository",
+		);
+		expect(job.if).toContain("workflow_run.conclusion == 'failure'");
+		expect(job.if).toContain("workflow_run.run_attempt == 1");
+		expect(
+			job.steps.find(({ uses }) => uses?.startsWith("actions/checkout@"))?.with,
+		).toEqual({ ref: "${{ github.sha }}", "persist-credentials": false });
+		expect(
+			job.steps.some(
+				({ run }) => run === 'node scripts/retry-runner-admission.ts "$RUN_ID" --apply',
+			),
+		).toBe(true);
+	});
+
 	it("partitions the Linux remainder on pushes and cold scheduled runs", () => {
 		type Shard = {
 			os: string;

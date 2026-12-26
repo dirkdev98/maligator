@@ -340,16 +340,13 @@ function readActionManifest(file: string): Partial<ArtifactActionManifest> | und
 	}
 }
 
-/** Reads the expected outputs of an action for identity lookups. The output files
- * themselves need validation with `readArtifactAction` before use.
- */
-export function readArtifactActionMetadata(
+function readActionMetadata(
 	root: string,
+	manifestPath: string,
 	stage: string,
 	producer: string,
 	action: string,
 ): ArtifactAction | undefined {
-	const manifestPath = actionManifestPath(root, stage, producer, action);
 	const manifest = readActionManifest(manifestPath);
 	if (
 		manifest?.schema !== ACTION_SCHEMA ||
@@ -375,6 +372,21 @@ export function readArtifactActionMetadata(
 	return { stage, producer, action, outputs };
 }
 
+/** Identity lookups count as use so CI retains the inputs to prepared packs.
+ * Callers validate the output files separately before use.
+ */
+export function readArtifactActionMetadata(
+	root: string,
+	stage: string,
+	producer: string,
+	action: string,
+): ArtifactAction | undefined {
+	const manifestPath = actionManifestPath(root, stage, producer, action);
+	const found = readActionMetadata(root, manifestPath, stage, producer, action);
+	if (found !== undefined) touchCacheEntry(manifestPath);
+	return found;
+}
+
 /**
  * Restores an action whose manifest and blobs all check out, and otherwise reports a
  * miss. A blob is content-addressed and shared by every action and installation that
@@ -388,13 +400,14 @@ export function readArtifactAction(
 	producer: string,
 	action: string,
 ): ArtifactAction | undefined {
-	const found = readArtifactActionMetadata(root, stage, producer, action);
+	const manifestPath = actionManifestPath(root, stage, producer, action);
+	const found = readActionMetadata(root, manifestPath, stage, producer, action);
 	if (found === undefined) return undefined;
 	for (const { path: file, digest, size } of found.outputs) {
 		if (!pinCacheArtifact(root, file) || !validBlob(file, digest, size)) return undefined;
 	}
 	// Recency only orders pruning, so a cache this process may not touch still hits.
-	touchCacheEntry(actionManifestPath(root, stage, producer, action));
+	touchCacheEntry(manifestPath);
 	return found;
 }
 

@@ -14,7 +14,10 @@ import {
 	commandEnvironmentPlan,
 	requirementsForCommand,
 } from "./command-requirements.ts";
-import { plannedNativeTestWorkload, prepareNativeTestPacks } from "./native-test-pack.ts";
+import {
+	nativeTestPackEnvironment,
+	plannedNativeTestWorkload,
+} from "./native-test-pack.ts";
 import { cleanTestEnvironment } from "./test-environment.ts";
 import { runTestProcess } from "./test-process.ts";
 
@@ -106,14 +109,15 @@ export async function runSanitizerTests(args = process.argv.slice(2)): Promise<n
 	const progress = new CommandProgress("sanitize");
 	progress.stage(1, 1, `${mode} native tests on ${process.platform}`);
 	const environment = cleanTestEnvironment(selected);
-	environment.MALIGATOR_RUNTIME_PACK = (
-		await prepareNativeTestPacks(environment, [
+	Object.assign(
+		environment,
+		await nativeTestPackEnvironment(environment, [
 			"run",
 			"--project",
 			"native",
 			...testArguments,
-		])
-	).packJson;
+		]),
+	);
 	const status = await runTestProcess(
 		process.execPath,
 		["node_modules/vitest/vitest.mjs", "run", "--project", "native", ...testArguments],

@@ -8,7 +8,10 @@ import {
 	workerCount,
 	workerEnvironment,
 } from "../src/worker-budget.ts";
-import { plannedNativeTestWorkload, prepareNativeTestPacks } from "./native-test-pack.ts";
+import {
+	nativeTestPackEnvironment,
+	plannedNativeTestWorkload,
+} from "./native-test-pack.ts";
 import {
 	assertLoopbackAvailable,
 	testSelectionRequiresLoopback,
@@ -80,11 +83,8 @@ const environment: NodeJS.ProcessEnv = {
 };
 if (runFullOnlyUnitTests) environment.MAL_TEST_UNIT_FULL_ONLY = "1";
 else delete environment.MAL_TEST_UNIT_FULL_ONLY;
-if (nativeProject) {
-	environment.MALIGATOR_RUNTIME_PACK = (
-		await prepareNativeTestPacks(environment, userArguments)
-	).packJson;
-}
+if (nativeProject)
+	Object.assign(environment, await nativeTestPackEnvironment(environment, userArguments));
 const status = await runTestProcess(
 	process.execPath,
 	[path.resolve("node_modules/vitest/vitest.mjs"), ...arguments_],
