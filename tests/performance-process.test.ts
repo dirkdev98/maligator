@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import {
+	groupFootprintBytes,
 	PerformanceProcessMemoryError,
 	runBoundedProcess,
 } from "../scripts/performance-process.ts";
@@ -52,6 +53,59 @@ function failingMemorySampler(directory: string, script: string): void {
 }
 
 describe("bounded performance processes", () => {
+	it.skipIf(process.platform === "win32")(
+		"uses the surviving Darwin footprint readings when a listed child exits",
+		async () => {
+			const directory = mkdtempSync(path.join(os.tmpdir(), "mal-footprint-race-"));
+			try {
+				writeFileSync(
+					path.join(directory, "pgrep"),
+					'#!/bin/sh\necho 101\nif [ ! -f "$FOOTPRINT_RACE" ]; then echo 202; fi\n',
+					{ mode: 0o755 },
+				);
+				writeFileSync(
+					path.join(directory, "footprint"),
+					'#!/bin/sh\n: > "$FOOTPRINT_RACE"\necho "survivor [101]: Physical Footprint: 78 B"\nexit 1\n',
+					{ mode: 0o755 },
+				);
+				vi.stubEnv("PATH", directory);
+				vi.stubEnv("FOOTPRINT_RACE", path.join(directory, "started"));
+				await expect(groupFootprintBytes(100)).resolves.toBe(78);
+			} finally {
+				vi.unstubAllEnvs();
+				rmSync(directory, { recursive: true, force: true });
+			}
+		},
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"rejects a partial Darwin footprint result that omits a live process",
+		async () => {
+			const directory = mkdtempSync(path.join(os.tmpdir(), "mal-footprint-partial-"));
+			try {
+				writeFileSync(
+					path.join(directory, "pgrep"),
+					"#!/bin/sh\nprintf '101\\n202\\n'\n",
+					{
+						mode: 0o755,
+					},
+				);
+				writeFileSync(
+					path.join(directory, "footprint"),
+					'#!/bin/sh\necho "survivor [101]: Physical Footprint: 78 B"\n',
+					{ mode: 0o755 },
+				);
+				vi.stubEnv("PATH", directory);
+				await expect(groupFootprintBytes(100)).rejects.toThrow(
+					/footprint omitted process 202/,
+				);
+			} finally {
+				vi.unstubAllEnvs();
+				rmSync(directory, { recursive: true, force: true });
+			}
+		},
+	);
+
 	it("stops a group whose descendant outgrows the memory limit", async () => {
 		const grow =
 			"globalThis.held = Buffer.alloc(400 * 1024 ** 2, 1); setInterval(() => {}, 1000)";

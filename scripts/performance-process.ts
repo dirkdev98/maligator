@@ -1,5 +1,6 @@
 import { execFile, spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
+import { promisify } from "node:util";
 
 export function stopProcessGroup(child: ChildProcess, signal: NodeJS.Signals): void {
 	if (child.pid === undefined) return;
@@ -45,39 +46,71 @@ function groupExists(group: number): boolean {
 	}
 }
 
-function readMemoryTool(command: string, args: Array<string>): Promise<string> {
-	return new Promise((resolve, reject) => {
-		execFile(command, args, (error, stdout) => {
-			if (error) reject(error);
-			else resolve(stdout);
-		});
-	});
+const runMemoryTool = promisify(execFile);
+
+async function readMemoryTool(command: string, args: Array<string>): Promise<string> {
+	return (await runMemoryTool(command, args, { encoding: "utf8" })).stdout;
 }
 
-/**
- * Memory of a process group. macOS compresses and swaps out the pages of a process that
- * outgrows the machine, which its resident size leaves out and its footprint counts.
- */
-async function groupMemoryBytes(group: number): Promise<number> {
-	if (process.platform !== "darwin") {
-		const output = await readMemoryTool("ps", ["-o", "rss=", "-g", String(group)]);
-		const rows = output.trim().split(/\s+/);
-		if (rows.some((row) => !/^\d+$/.test(row)))
-			throw new Error("ps returned invalid RSS");
-		return rows.reduce((sum, row) => sum + Number(row) * 1024, 0);
-	}
+async function groupPids(group: number): Promise<Array<string>> {
 	const output = await readMemoryTool("pgrep", ["-g", String(group)]);
-	const pids = output.trim().split("\n");
+	const pids = output.trim().split(/\s+/);
 	if (pids.some((pid) => !/^\d+$/.test(pid)))
 		throw new Error("pgrep returned invalid PIDs");
-	const footprint = await readMemoryTool("footprint", [
-		"-f",
-		"bytes",
-		...pids.flatMap((pid) => ["-p", pid]),
-	]);
-	const rows = [...footprint.matchAll(/^.*\[\d+\]: .*Footprint: (\d+) B/gm)];
-	if (rows.length === 0) throw new Error("footprint returned no process measurements");
-	return rows.reduce((sum, row) => sum + Number(row[1]), 0);
+	return pids;
+}
+
+/** Darwin's footprint counts compressed pages that resident size leaves out. */
+export async function groupFootprintBytes(group: number): Promise<number | undefined> {
+	const pids = await groupPids(group);
+	let footprint: string;
+	let failure: Error | undefined;
+	try {
+		footprint = await readMemoryTool("footprint", [
+			"-f",
+			"bytes",
+			...pids.flatMap((pid) => ["-p", pid]),
+		]);
+	} catch (error) {
+		if (
+			!(error instanceof Error) ||
+			!("code" in error) ||
+			typeof error.code !== "number" ||
+			!("stdout" in error) ||
+			typeof error.stdout !== "string"
+		) {
+			throw error;
+		}
+		failure = error;
+		footprint = error.stdout;
+	}
+	const bytes = new Map<string, number>(
+		[...footprint.matchAll(/^.*\[(\d+)\]: .*Footprint: (\d+) B/gm)].map((match) => [
+			match[1]!,
+			Number(match[2]),
+		]),
+	);
+	if (failure === undefined && pids.every((pid) => bytes.has(pid))) {
+		return pids.reduce((sum, pid) => sum + bytes.get(pid)!, 0);
+	}
+	// A PID can exit between pgrep and footprint. Every process that
+	// survived the measurement still needs its own reading.
+	const present = new Set(await groupPids(group));
+	const survivors = pids.filter((pid) => present.has(pid));
+	if (failure !== undefined && survivors.length === pids.length) throw failure;
+	const missing = survivors.find((pid) => !bytes.has(pid));
+	if (missing !== undefined)
+		throw failure ?? new Error("footprint omitted process " + missing);
+	if (survivors.length === 0) return undefined;
+	return survivors.reduce((sum, pid) => sum + bytes.get(pid)!, 0);
+}
+
+async function groupMemoryBytes(group: number): Promise<number | undefined> {
+	if (process.platform === "darwin") return groupFootprintBytes(group);
+	const output = await readMemoryTool("ps", ["-o", "rss=", "-g", String(group)]);
+	const rows = output.trim().split(/\s+/);
+	if (rows.some((row) => !/^\d+$/.test(row))) throw new Error("ps returned invalid RSS");
+	return rows.reduce((sum, row) => sum + Number(row) * 1024, 0);
 }
 
 export class PerformanceProcessInterruptedError extends Error {
@@ -133,7 +166,7 @@ export function runBoundedProcess(
 		const { memoryLimitBytes } = options;
 		let memoryCheck: NodeJS.Timeout | undefined;
 		const checkMemory = async (group: number, limit: number) => {
-			let bytes: number;
+			let bytes: number | undefined;
 			try {
 				bytes = await groupMemoryBytes(group);
 			} catch (error) {
@@ -151,7 +184,7 @@ export function runBoundedProcess(
 				return;
 			}
 			if (settled || timedOut || interrupted !== undefined) return;
-			if (bytes > limit) {
+			if (bytes !== undefined && bytes > limit) {
 				overLimitBytes = bytes;
 				stopProcessGroup(child, "SIGKILL");
 			} else memoryCheck = setTimeout(() => void checkMemory(group, limit), 1_000);
