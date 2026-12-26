@@ -139,11 +139,11 @@ function portableLauncher(image: string, runner: string): string {
 	return launcher;
 }
 
-function fixtureBuild(
+function fixtureBuildRequest(
 	options: BuildOptions,
 	product: "native" | "portable",
 	measure = false,
-): { binaryPath: string; pack: string; build?: FixtureBuildMeasurement } {
+) {
 	if (options.entryGoal !== "script" && options.entryStrict !== undefined)
 		throw new Error(`${options.fixture}: entryStrict applies only to the Script goal`);
 	const scriptGoal =
@@ -185,42 +185,70 @@ function fixtureBuild(
 		assertSafeOutputName(options.name, "native fixture name") +
 			(product === "portable" ? ".image" : ""),
 	);
+	return {
+		fixture: options.fixture,
+		config,
+		product,
+		output,
+		mainFile,
+		scriptGoal,
+		preciseRoots: options.nativeStackRoots === "precise",
+		profileEnabled: options.profileEnabled,
+		production: options.production,
+		linkMap: options.linkMap,
+		stripped: options.stripped,
+		measure,
+	};
+}
+
+type FixtureBuildRequest = ReturnType<typeof fixtureBuildRequest>;
+
+function runFixtureCompiler(
+	request: FixtureBuildRequest | Array<FixtureBuildRequest>,
+	environment?: NodeJS.ProcessEnv,
+) {
 	const started = performance.now();
 	const result = spawnSync(
 		process.execPath,
 		[path.join(import.meta.dirname, "test-harness-build.ts")],
 		{
-			env: { ...process.env, ...options.environment },
-			input: JSON.stringify({
-				fixture: options.fixture,
-				config,
-				product,
-				output,
-				mainFile,
-				scriptGoal,
-				preciseRoots: options.nativeStackRoots === "precise",
-				profileEnabled: options.profileEnabled,
-				production: options.production,
-				linkMap: options.linkMap,
-				stripped: options.stripped,
-				measure,
-			}),
+			env: { ...process.env, ...environment },
+			input: JSON.stringify(request),
 			encoding: "utf8",
 			maxBuffer: 16 * 1024 * 1024,
 			timeout: 240_000,
 		},
 	);
 	if (result.error !== undefined) throw result.error;
-	if (result.status !== 0)
+	if (result.status !== 0) {
+		const label = Array.isArray(request) ? "fixture build batch" : request.fixture;
 		throw new Error(
-			`${options.fixture}: ${result.stderr.trim() || result.signal || result.status}`,
+			`${label}: ${result.stderr.trim() || result.signal || result.status}`,
 		);
-	const wallMs = performance.now() - started;
-	const { runner, pack, measurement } = JSON.parse(result.stdout) as FixtureBuildResponse;
+	}
+	return { stdout: result.stdout, wallMs: performance.now() - started };
+}
+
+function fixtureBinary(
+	{ fixture, output, product }: FixtureBuildRequest,
+	{ runner }: FixtureBuildResponse,
+): string {
 	if (product === "portable" && runner === undefined)
-		throw new Error(`${options.fixture}: portable build omitted its runner`);
+		throw new Error(`${fixture}: portable build omitted its runner`);
+	return runner === undefined ? output : portableLauncher(output, runner);
+}
+
+function fixtureBuild(
+	options: BuildOptions,
+	product: "native" | "portable",
+	measure = false,
+): { binaryPath: string; pack: string; build?: FixtureBuildMeasurement } {
+	const request = fixtureBuildRequest(options, product, measure);
+	const { stdout, wallMs } = runFixtureCompiler(request, options.environment);
+	const response = JSON.parse(stdout) as FixtureBuildResponse;
+	const { pack, measurement } = response;
 	return {
-		binaryPath: runner === undefined ? output : portableLauncher(output, runner),
+		binaryPath: fixtureBinary(request, response),
 		pack,
 		...(measurement === undefined ? {} : { build: { ...measurement, wallMs } }),
 	};
@@ -264,6 +292,29 @@ export function buildBackendPairFromOneProgramImage(
 		compiled: fixtureBuild(options, "native").binaryPath,
 		interpreted: fixtureBuild(options, "portable").binaryPath,
 	};
+}
+
+/** Shares compiler startup while building separate native and portable products for each fixture. */
+export function buildBackendPairs(
+	fixtures: ReadonlyArray<Pick<BuildOptions, "fixture" | "name">>,
+	options: Omit<BuildOptions, "compiled" | "fixture" | "name">,
+): Array<BackendPairResult> {
+	const pairs = fixtures.map((fixture) => {
+		const settings = { ...options, ...fixture };
+		return [
+			fixtureBuildRequest(settings, "native"),
+			fixtureBuildRequest(settings, "portable"),
+		] as const;
+	});
+	const requests = pairs.flat();
+	const { stdout } = runFixtureCompiler(requests, options.environment);
+	const responses = JSON.parse(stdout) as Array<FixtureBuildResponse>;
+	if (responses.length !== requests.length)
+		throw new Error("fixture build batch returned the wrong number of products");
+	return pairs.map(([native, portable], index) => ({
+		compiled: fixtureBinary(native, responses[index * 2]!),
+		interpreted: fixtureBinary(portable, responses[index * 2 + 1]!),
+	}));
 }
 
 interface HarnessExecutionInvocation {

@@ -1,20 +1,166 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
+	buildBackendPairs,
 	HOST_MAIN,
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { cacheNodeReference } from "../helpers/node-reference-cache.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 // The runtime string length limit, `MAL_STRING_MAX_CODE_UNITS` in runtime/src/heap_string.h.
 const MAX_STRING_CODE_UNITS = 2 ** 31 - 1;
 
+interface PrimitiveCase {
+	name: string;
+	file: string;
+	expected?: string;
+	environments?: ReadonlyArray<NodeJS.ProcessEnv>;
+}
+
+const stressWithHostGc = { ...STRESS_ENV, MAL_HOST_GC: "1" };
+const cases: ReadonlyArray<PrimitiveCase> = [
+	{
+		name: "preserves primitive constructor inputs",
+		file: "primitive-constructor-inputs.mjs",
+		environments: [stressWithHostGc],
+	},
+	{
+		name: "preserves wrapper property keys, identity, and object observations",
+		file: "primitive-wrapper-observations.mjs",
+	},
+	{
+		name: "preserves primitive wrapper flow and identity",
+		file: "primitive-wrapper-flow.mjs",
+	},
+	{
+		name: "preserves inherited toLocaleString dispatch and argument order",
+		file: "inherited-wrapper-tolocalestring.mjs",
+	},
+	{
+		name: "preserves inherited Object valueOf boxing, identity, and argument effects",
+		file: "inherited-wrapper-valueof.mjs",
+	},
+	{
+		name: "preserves primitive slots and own-property state at materialization",
+		file: "primitive-wrapper-state.mjs",
+	},
+	{
+		name: "preserves immutable wrapper payloads, identity, and coercion effects",
+		file: "primitive-wrapper-payloads.mjs",
+	},
+	{
+		name: "preserves Boolean text, boxed receivers, and mutable callee identity",
+		file: "boolean-text.mjs",
+	},
+	{
+		name: "preserves typed character kernels, lazy strings, and coercion order",
+		file: "typed-string-characters.mjs",
+	},
+	{
+		name: "preserves primitive parameter specialization and cell effects",
+		file: "primitive-cell-parameters.mjs",
+	},
+	{
+		name: "preserves immutable Symbol data, registry effects, and cell identity",
+		file: "symbol-cell-consumers.mjs",
+	},
+	{
+		name: "preserves observation-point primitive folds and effects",
+		file: "observed-primitive-consumers.mjs",
+	},
+	{
+		name: "preserves primitive cell initialization and immutable payloads",
+		file: "primitive-cell-consumers.mjs",
+	},
+	{
+		name: "preserves String argument wrapper coercions and effects",
+		file: "wrapper-string-arguments-consumers.mjs",
+	},
+	{
+		name: "preserves primitive argument wrapper coercions and effects",
+		file: "wrapper-primitive-arguments-consumers.mjs",
+	},
+	{
+		name: "preserves numeric Math wrapper coercions and effects",
+		file: "wrapper-math-consumers.mjs",
+	},
+	{
+		name: "preserves wrapper coercion consumers and identity boundaries",
+		file: "wrapper-coercion-consumers.mjs",
+	},
+	{
+		name: "preserves wrapper predicate consumers and conversion boundaries",
+		file: "wrapper-predicate-consumers.mjs",
+		expected: "wrapper predicate consumers passed\n",
+	},
+	{
+		name: "preserves Boolean result profiles",
+		file: "boolean-result-profiles.mjs",
+		environments: [{}, stressWithHostGc],
+	},
+	{
+		name: "preserves primitive function identities and rejected construction",
+		file: "static-primitive-identities.mjs",
+		expected: "primitive identities passed\n",
+		environments: [{}, stressWithHostGc],
+	},
+	{
+		name: "preserves exact sum and iterator closing",
+		file: "static-math-sum.mjs",
+		expected: "1\n-0\n-0\nTypeError\ninr\n",
+		environments: [STRESS_ENV],
+	},
+	{
+		name: "preserves values and coercion order",
+		file: "static-primitive-operations.mjs",
+		environments: [{}, stressWithHostGc],
+	},
+];
+
+const localFixture = (file: string) => path.resolve("tests/local", file);
+const expectedFromNode = cacheNodeReference((file: string) =>
+	nodeReferenceOutput([localFixture(file)]),
+);
+
 describe("primitive operation differential", () => {
+	describe.each(["locked", "mutable"] as const)("%s primordials", (primordials) => {
+		let outDir: string | undefined;
+		let products: ReturnType<typeof buildBackendPairs>;
+		beforeAll(() => {
+			outDir = mkdtempSync(path.join(os.tmpdir(), "mal-primitive-operations-"));
+			products = buildBackendPairs(
+				cases.map(({ file }) => ({
+					fixture: localFixture(file),
+					name: path.basename(file, ".mjs"),
+				})),
+				{ config: resolveBuildConfig({ engine: { primordials } }), outDir },
+			);
+		}, 600_000);
+
+		afterAll(() => {
+			if (outDir !== undefined) rmSync(outDir, { recursive: true, force: true });
+		});
+
+		it.each(cases)(
+			"$name",
+			({ file, expected = expectedFromNode(file), environments = [{}, STRESS_ENV] }) => {
+				const pair = products[cases.findIndex((entry) => entry.file === file)]!;
+				for (const binary of [pair.compiled, pair.interpreted]) {
+					for (const env of environments) {
+						expect(runToStdout(binary, { env })).toBe(expected);
+					}
+				}
+			},
+			600_000,
+		);
+	});
+
 	it("preserves caught over-limit String concatenation even for discarded results", () => {
 		const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-string-concat-errors-"));
 		try {
@@ -46,161 +192,6 @@ console.log(used(long,long),discarded(long,long));
 		}
 	}, 600_000);
 	it.each(["locked", "mutable"] as const)(
-		"preserves primitive constructor inputs with %s primordials",
-		(primordials) => {
-			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-constructor-inputs-"));
-			try {
-				const fixture = "tests/local/primitive-constructor-inputs.mjs";
-				const expected = nodeReferenceOutput([fixture]);
-				const pair = buildBackendPairFromOneProgramImage({
-					fixture,
-					name: "constructor-inputs",
-					config: resolveBuildConfig({ engine: { primordials } }),
-					outDir,
-				});
-				for (const binary of [pair.compiled, pair.interpreted]) {
-					expect(runToStdout(binary, { env: { ...STRESS_ENV, MAL_HOST_GC: "1" } })).toBe(
-						expected,
-					);
-				}
-			} finally {
-				rmSync(outDir, { recursive: true, force: true });
-			}
-		},
-		600_000,
-	);
-	it.each(["locked", "mutable"] as const)(
-		"preserves wrapper property keys, identity, and object observations with %s primordials",
-		(primordials) => {
-			const fixture = "tests/local/primitive-wrapper-observations.mjs";
-			const expected = nodeReferenceOutput([fixture]);
-			const outDir = mkdtempSync(
-				path.join(os.tmpdir(), "mal-primitive-wrapper-observations-"),
-			);
-			try {
-				const pair = buildBackendPairFromOneProgramImage({
-					fixture,
-					name: "primitive-wrapper-observations",
-					config: resolveBuildConfig({
-						engine: { primordials, eval: false, realms: false },
-					}),
-					outDir,
-				});
-				for (const binary of [pair.compiled, pair.interpreted]) {
-					expect(runToStdout(binary)).toBe(expected);
-					expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
-				}
-			} finally {
-				rmSync(outDir, { recursive: true, force: true });
-			}
-		},
-		600_000,
-	);
-	it.each(["locked", "mutable"] as const)(
-		"preserves primitive wrapper flow and identity with %s primordials",
-		(primordials) => {
-			const fixture = "tests/local/primitive-wrapper-flow.mjs";
-			const expected = nodeReferenceOutput([fixture]);
-			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-primitive-wrapper-flow-"));
-			try {
-				const pair = buildBackendPairFromOneProgramImage({
-					fixture,
-					name: "primitive-wrapper-flow",
-					config: resolveBuildConfig({
-						engine: { primordials, eval: false, realms: false },
-					}),
-					outDir,
-				});
-				for (const binary of [pair.compiled, pair.interpreted]) {
-					expect(runToStdout(binary)).toBe(expected);
-					expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
-				}
-			} finally {
-				rmSync(outDir, { recursive: true, force: true });
-			}
-		},
-		600_000,
-	);
-	it.each(["locked", "mutable"] as const)(
-		"preserves inherited toLocaleString dispatch and argument order with %s primordials",
-		(primordials) => {
-			const fixture = "tests/local/inherited-wrapper-tolocalestring.mjs";
-			const expected = nodeReferenceOutput([fixture]);
-			const outDir = mkdtempSync(
-				path.join(os.tmpdir(), "mal-inherited-wrapper-tolocalestring-"),
-			);
-			try {
-				const pair = buildBackendPairFromOneProgramImage({
-					fixture,
-					name: "inherited-wrapper-tolocalestring",
-					config: resolveBuildConfig({
-						engine: { primordials, eval: false, realms: false },
-					}),
-					outDir,
-				});
-				for (const binary of [pair.compiled, pair.interpreted]) {
-					expect(runToStdout(binary)).toBe(expected);
-					expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
-				}
-			} finally {
-				rmSync(outDir, { recursive: true, force: true });
-			}
-		},
-		600_000,
-	);
-	it.each(["locked", "mutable"] as const)(
-		"preserves inherited Object valueOf boxing, identity, and argument effects with %s primordials",
-		(primordials) => {
-			const fixture = "tests/local/inherited-wrapper-valueof.mjs";
-			const expected = nodeReferenceOutput([fixture]);
-			const outDir = mkdtempSync(
-				path.join(os.tmpdir(), "mal-inherited-wrapper-valueof-"),
-			);
-			try {
-				const pair = buildBackendPairFromOneProgramImage({
-					fixture,
-					name: "inherited-wrapper-valueof",
-					config: resolveBuildConfig({
-						engine: { primordials, eval: false, realms: false },
-					}),
-					outDir,
-				});
-				for (const binary of [pair.compiled, pair.interpreted]) {
-					expect(runToStdout(binary)).toBe(expected);
-					expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
-				}
-			} finally {
-				rmSync(outDir, { recursive: true, force: true });
-			}
-		},
-		600_000,
-	);
-	it.each(["locked", "mutable"] as const)(
-		"preserves primitive slots and own-property state at materialization with %s primordials",
-		(primordials) => {
-			const fixture = "tests/local/primitive-wrapper-state.mjs";
-			const expected = nodeReferenceOutput([fixture]);
-			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-primitive-wrapper-state-"));
-			try {
-				const pair = buildBackendPairFromOneProgramImage({
-					fixture,
-					name: "primitive-wrapper-state",
-					config: resolveBuildConfig({
-						engine: { primordials, eval: false, realms: false },
-					}),
-					outDir,
-				});
-				for (const binary of [pair.compiled, pair.interpreted]) {
-					expect(runToStdout(binary)).toBe(expected);
-					expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
-				}
-			} finally {
-				rmSync(outDir, { recursive: true, force: true });
-			}
-		},
-		600_000,
-	);
-	it.each(["locked", "mutable"] as const)(
 		"releases discarded Boolean inputs across suspension with %s primordials",
 		(primordials) => {
 			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-boolean-wrapper-lifetime-"));
@@ -219,345 +210,6 @@ console.log(used(long,long),discarded(long,long));
 						expect(runToStdout(binary, { env: { ...env, MAL_HOST_GC: "1" } })).toBe(
 							"boolean wrapper lifetime PASS\n",
 						);
-			} finally {
-				rmSync(outDir, { recursive: true, force: true });
-			}
-		},
-		600_000,
-	);
-	it.each(["locked", "mutable"] as const)(
-		"preserves immutable wrapper payloads, identity, and coercion effects with %s primordials",
-		(primordials) => {
-			const fixture = "tests/local/primitive-wrapper-payloads.mjs";
-			const expected = nodeReferenceOutput([fixture]);
-			const outDir = mkdtempSync(
-				path.join(os.tmpdir(), "mal-primitive-wrapper-payloads-"),
-			);
-			try {
-				const pair = buildBackendPairFromOneProgramImage({
-					fixture,
-					name: "primitive-wrapper-payloads",
-					config: resolveBuildConfig({
-						engine: {
-							primordials,
-							eval: false,
-							realms: false,
-							intl: { enabled: true },
-						},
-					}),
-					outDir,
-				});
-				for (const binary of [pair.compiled, pair.interpreted]) {
-					expect(runToStdout(binary)).toBe(expected);
-					expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
-				}
-			} finally {
-				rmSync(outDir, { recursive: true, force: true });
-			}
-		},
-		600_000,
-	);
-	it.each(["locked", "mutable"] as const)(
-		"preserves Boolean text, boxed receivers, and mutable callee identity with %s primordials",
-		(primordials) => {
-			const fixture = "tests/local/boolean-text.mjs";
-			const expected = nodeReferenceOutput([fixture]);
-			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-boolean-text-"));
-			try {
-				const pair = buildBackendPairFromOneProgramImage({
-					fixture,
-					name: "boolean-text",
-					config: resolveBuildConfig({
-						engine: {
-							primordials,
-							eval: false,
-							realms: false,
-							intl: { enabled: true },
-						},
-					}),
-					outDir,
-				});
-				for (const binary of [pair.compiled, pair.interpreted]) {
-					expect(runToStdout(binary)).toBe(expected);
-					expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
-				}
-			} finally {
-				rmSync(outDir, { recursive: true, force: true });
-			}
-		},
-		600_000,
-	);
-	it.each(["locked", "mutable"] as const)(
-		"preserves typed character kernels, lazy strings, and coercion order with %s primordials",
-		(primordials) => {
-			const fixture = "tests/local/typed-string-characters.mjs";
-			const expected = nodeReferenceOutput([fixture]);
-			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-typed-characters-"));
-			try {
-				const pair = buildBackendPairFromOneProgramImage({
-					fixture,
-					name: "typed-characters",
-					config: resolveBuildConfig({
-						engine: {
-							primordials,
-							eval: false,
-							realms: false,
-							intl: { enabled: true },
-						},
-					}),
-					outDir,
-				});
-				for (const binary of [pair.compiled, pair.interpreted]) {
-					expect(runToStdout(binary)).toBe(expected);
-					expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
-				}
-			} finally {
-				rmSync(outDir, { recursive: true, force: true });
-			}
-		},
-		600_000,
-	);
-	it.each(["locked", "mutable"] as const)(
-		"preserves primitive parameter specialization and cell effects with %s primordials",
-		(primordials) => {
-			const fixture = "tests/local/primitive-cell-parameters.mjs";
-			const expected = nodeReferenceOutput([fixture]);
-			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-primitive-parameters-"));
-			try {
-				const pair = buildBackendPairFromOneProgramImage({
-					fixture,
-					name: "primitive-parameters",
-					config: resolveBuildConfig({
-						engine: {
-							primordials,
-							eval: false,
-							realms: false,
-							intl: { enabled: true },
-						},
-					}),
-					outDir,
-				});
-				for (const binary of [pair.compiled, pair.interpreted]) {
-					expect(runToStdout(binary)).toBe(expected);
-					expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
-				}
-			} finally {
-				rmSync(outDir, { recursive: true, force: true });
-			}
-		},
-		600_000,
-	);
-	it.each(["locked", "mutable"] as const)(
-		"preserves immutable Symbol data, registry effects, and cell identity with %s primordials",
-		(primordials) => {
-			const fixture = "tests/local/symbol-cell-consumers.mjs";
-			const expected = nodeReferenceOutput([fixture]);
-			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-symbol-cells-"));
-			try {
-				const pair = buildBackendPairFromOneProgramImage({
-					fixture,
-					name: "symbol-cells",
-					config: resolveBuildConfig({
-						engine: {
-							primordials,
-							eval: false,
-							realms: false,
-							intl: { enabled: true },
-						},
-					}),
-					outDir,
-				});
-				for (const binary of [pair.compiled, pair.interpreted]) {
-					expect(runToStdout(binary)).toBe(expected);
-					expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
-				}
-			} finally {
-				rmSync(outDir, { recursive: true, force: true });
-			}
-		},
-		600_000,
-	);
-	it.each(["locked", "mutable"] as const)(
-		"preserves observation-point primitive folds and effects with %s primordials",
-		(primordials) => {
-			const fixture = "tests/local/observed-primitive-consumers.mjs";
-			const expected = nodeReferenceOutput([fixture]);
-			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-observed-primitives-"));
-			try {
-				const pair = buildBackendPairFromOneProgramImage({
-					fixture,
-					name: "observed-primitives",
-					config: resolveBuildConfig({
-						engine: {
-							primordials,
-							eval: false,
-							realms: false,
-							intl: { enabled: true },
-						},
-					}),
-					outDir,
-				});
-				for (const binary of [pair.compiled, pair.interpreted]) {
-					expect(runToStdout(binary)).toBe(expected);
-					expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
-				}
-			} finally {
-				rmSync(outDir, { recursive: true, force: true });
-			}
-		},
-		600_000,
-	);
-	it.each(["locked", "mutable"] as const)(
-		"preserves primitive cell initialization and immutable payloads with %s primordials",
-		(primordials) => {
-			const fixture = "tests/local/primitive-cell-consumers.mjs";
-			const expected = nodeReferenceOutput([fixture]);
-			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-primitive-cells-"));
-			try {
-				const pair = buildBackendPairFromOneProgramImage({
-					fixture,
-					name: "primitive-cells",
-					config: resolveBuildConfig({
-						engine: {
-							primordials,
-							eval: false,
-							realms: false,
-							intl: { enabled: true },
-						},
-					}),
-					outDir,
-				});
-				for (const binary of [pair.compiled, pair.interpreted]) {
-					expect(runToStdout(binary)).toBe(expected);
-					expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
-				}
-			} finally {
-				rmSync(outDir, { recursive: true, force: true });
-			}
-		},
-		600_000,
-	);
-	it.each(["locked", "mutable"] as const)(
-		"preserves String argument wrapper coercions and effects with %s primordials",
-		(primordials) => {
-			const fixture = "tests/local/wrapper-string-arguments-consumers.mjs";
-			const expected = nodeReferenceOutput([fixture]);
-			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-wrapper-string-arguments-"));
-			try {
-				const pair = buildBackendPairFromOneProgramImage({
-					fixture,
-					name: "wrapper-string-arguments",
-					config: resolveBuildConfig({
-						engine: { primordials, eval: false, realms: false },
-					}),
-					outDir,
-				});
-				for (const binary of [pair.compiled, pair.interpreted]) {
-					expect(runToStdout(binary)).toBe(expected);
-					expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
-				}
-			} finally {
-				rmSync(outDir, { recursive: true, force: true });
-			}
-		},
-		600_000,
-	);
-	it.each(["locked", "mutable"] as const)(
-		"preserves primitive argument wrapper coercions and effects with %s primordials",
-		(primordials) => {
-			const fixture = "tests/local/wrapper-primitive-arguments-consumers.mjs";
-			const expected = nodeReferenceOutput([fixture]);
-			const outDir = mkdtempSync(
-				path.join(os.tmpdir(), "mal-wrapper-primitive-arguments-"),
-			);
-			try {
-				const pair = buildBackendPairFromOneProgramImage({
-					fixture,
-					name: "wrapper-primitive-arguments",
-					config: resolveBuildConfig({
-						engine: { primordials, eval: false, realms: false },
-					}),
-					outDir,
-				});
-				for (const binary of [pair.compiled, pair.interpreted]) {
-					expect(runToStdout(binary)).toBe(expected);
-					expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
-				}
-			} finally {
-				rmSync(outDir, { recursive: true, force: true });
-			}
-		},
-		600_000,
-	);
-	it.each(["locked", "mutable"] as const)(
-		"preserves numeric Math wrapper coercions and effects with %s primordials",
-		(primordials) => {
-			const fixture = "tests/local/wrapper-math-consumers.mjs";
-			const expected = nodeReferenceOutput([fixture]);
-			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-wrapper-math-"));
-			try {
-				const pair = buildBackendPairFromOneProgramImage({
-					fixture,
-					name: "wrapper-math",
-					config: resolveBuildConfig({
-						engine: { primordials, eval: false, realms: false },
-					}),
-					outDir,
-				});
-				for (const binary of [pair.compiled, pair.interpreted]) {
-					expect(runToStdout(binary)).toBe(expected);
-					expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
-				}
-			} finally {
-				rmSync(outDir, { recursive: true, force: true });
-			}
-		},
-		600_000,
-	);
-	it.each(["locked", "mutable"] as const)(
-		"preserves wrapper coercion consumers and identity boundaries with %s primordials",
-		(primordials) => {
-			const fixture = "tests/local/wrapper-coercion-consumers.mjs";
-			const expected = nodeReferenceOutput([fixture]);
-			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-wrapper-coercions-"));
-			try {
-				const pair = buildBackendPairFromOneProgramImage({
-					fixture,
-					name: "wrapper-coercions",
-					config: resolveBuildConfig({
-						engine: { primordials, eval: false, realms: false },
-					}),
-					outDir,
-				});
-				for (const binary of [pair.compiled, pair.interpreted]) {
-					expect(runToStdout(binary)).toBe(expected);
-					expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
-				}
-			} finally {
-				rmSync(outDir, { recursive: true, force: true });
-			}
-		},
-		600_000,
-	);
-	it.each(["locked", "mutable"] as const)(
-		"preserves wrapper predicate consumers and conversion boundaries with %s primordials",
-		(primordials) => {
-			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-wrapper-predicates-"));
-			try {
-				const pair = buildBackendPairFromOneProgramImage({
-					fixture: "tests/local/wrapper-predicate-consumers.mjs",
-					name: "wrapper-predicates",
-					config: resolveBuildConfig({
-						engine: { primordials, eval: false, realms: false },
-					}),
-					outDir,
-				});
-				for (const binary of [pair.compiled, pair.interpreted]) {
-					expect(runToStdout(binary)).toBe("wrapper predicate consumers passed\n");
-					expect(runToStdout(binary, { env: STRESS_ENV })).toBe(
-						"wrapper predicate consumers passed\n",
-					);
-				}
 			} finally {
 				rmSync(outDir, { recursive: true, force: true });
 			}
@@ -701,54 +353,6 @@ console.log(used(long,long),discarded(long,long));
 		},
 		600_000,
 	);
-	it.each(["locked", "mutable"] as const)(
-		"preserves Boolean result profiles with %s primordials",
-		(primordials) => {
-			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-boolean-profiles-"));
-			try {
-				const fixture = "tests/local/boolean-result-profiles.mjs";
-				const expected = nodeReferenceOutput([fixture]);
-				const pair = buildBackendPairFromOneProgramImage({
-					fixture,
-					name: "boolean-profiles",
-					config: resolveBuildConfig({ engine: { primordials } }),
-					outDir,
-				});
-				for (const binary of [pair.compiled, pair.interpreted]) {
-					expect(runToStdout(binary)).toBe(expected);
-					expect(runToStdout(binary, { env: { ...STRESS_ENV, MAL_HOST_GC: "1" } })).toBe(
-						expected,
-					);
-				}
-			} finally {
-				rmSync(outDir, { recursive: true, force: true });
-			}
-		},
-		600_000,
-	);
-	it.each(["locked", "mutable"] as const)(
-		"preserves primitive function identities and rejected construction with %s primordials",
-		(primordials) => {
-			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-static-identities-"));
-			try {
-				const pair = buildBackendPairFromOneProgramImage({
-					fixture: "tests/local/static-primitive-identities.mjs",
-					name: "identities",
-					config: resolveBuildConfig({ engine: { primordials } }),
-					outDir,
-				});
-				for (const binary of [pair.compiled, pair.interpreted]) {
-					expect(runToStdout(binary)).toBe("primitive identities passed\n");
-					expect(runToStdout(binary, { env: { ...STRESS_ENV, MAL_HOST_GC: "1" } })).toBe(
-						"primitive identities passed\n",
-					);
-				}
-			} finally {
-				rmSync(outDir, { recursive: true, force: true });
-			}
-		},
-		600_000,
-	);
 	it.each([false, true])(
 		"preserves locale case effects and prepared parameters with Intl=%s",
 		(enabled) => {
@@ -766,29 +370,6 @@ console.log(used(long,long),discarded(long,long));
 					expect(runToStdout(binary, { env: { ...STRESS_ENV, MAL_HOST_GC: "1" } })).toBe(
 						"locale cases passed\n",
 					);
-			} finally {
-				rmSync(outDir, { recursive: true, force: true });
-			}
-		},
-		600_000,
-	);
-
-	it.each(["locked", "mutable"] as const)(
-		"preserves exact sum and iterator closing with %s primordials",
-		(primordials) => {
-			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-static-sum-"));
-			try {
-				const pair = buildBackendPairFromOneProgramImage({
-					fixture: "tests/local/static-math-sum.mjs",
-					name: "sum",
-					config: resolveBuildConfig({ engine: { primordials } }),
-					outDir,
-				});
-				for (const binary of [pair.compiled, pair.interpreted]) {
-					expect(runToStdout(binary, { env: STRESS_ENV })).toBe(
-						"1\n-0\n-0\nTypeError\ninr\n",
-					);
-				}
 			} finally {
 				rmSync(outDir, { recursive: true, force: true });
 			}
@@ -815,29 +396,4 @@ console.log(used(long,long),discarded(long,long));
 			rmSync(outDir, { recursive: true, force: true });
 		}
 	}, 600_000);
-	it.each(["locked", "mutable"] as const)(
-		"preserves values and coercion order with %s primordials",
-		(primordials) => {
-			const fixture = "tests/local/static-primitive-operations.mjs";
-			const expected = nodeReferenceOutput([fixture]);
-			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-static-primitives-"));
-			try {
-				const pair = buildBackendPairFromOneProgramImage({
-					fixture,
-					name: "primitives",
-					config: resolveBuildConfig({ engine: { primordials } }),
-					outDir,
-				});
-				for (const binary of [pair.compiled, pair.interpreted]) {
-					expect(runToStdout(binary)).toBe(expected);
-					expect(runToStdout(binary, { env: { ...STRESS_ENV, MAL_HOST_GC: "1" } })).toBe(
-						expected,
-					);
-				}
-			} finally {
-				rmSync(outDir, { recursive: true, force: true });
-			}
-		},
-		600_000,
-	);
 });
