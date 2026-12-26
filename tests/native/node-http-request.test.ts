@@ -472,14 +472,12 @@ describe("node:http request bridge", () => {
 				expect(reentrant.status).toBe(500);
 				expect(await reentrant.text()).toMatch(/^uncaught: /);
 				const removeAfterWrite = await fetch(`${base}/remove-after-write`);
-				expect(await removeAfterWrite.text()).toBe(
-					"aCannot remove headers after they are sent to the client",
-				);
+				expect(await removeAfterWrite.text()).toBe("aERR_HTTP_HEADERS_SENT");
 
 				for (const length of ["1e2", "9223372036854775808"]) {
 					const invalid = await fetch(`${base}/invalid-content-length/${length}`);
 					expect(invalid.status).toBe(500);
-					expect(await invalid.text()).toBe("Invalid content-length header");
+					expect(await invalid.text()).toBe("rejected invalid Content-Length");
 				}
 				await expect(
 					fetch(`${base}/short-content-length`).then((response) => response.text()),

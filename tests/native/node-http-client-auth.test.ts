@@ -36,6 +36,6 @@ it("sends a URL's decoded credentials as Basic Authorization unless auth overrid
 	expectNodeOutput("url");
 });
 
-it("leaves _header null until end() renders the head, then holds the head as sent", () => {
+it("sends the last header value set before end() and marks the headers as sent", () => {
 	expectNodeOutput("head");
 });

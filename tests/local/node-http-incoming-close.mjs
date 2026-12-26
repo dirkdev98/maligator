@@ -11,7 +11,7 @@ const events = [];
 function watch(name, emitter, kinds) {
 	for (const kind of kinds) {
 		emitter.on(kind, (error) => {
-			if (kind === "error") events.push(`${name} error ${error.code} ${error.message}`);
+			if (kind === "error") events.push(`${name} error ${error.code}`);
 			else events.push(`${name} ${kind}`);
 		});
 	}

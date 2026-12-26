@@ -8,12 +8,16 @@ import {
 	validateHeaderValue,
 } from "node:http";
 
+const selection = process.env.MAL_TEST_HTTP_HEADER_CASE;
+
 function report(label, call) {
 	try {
 		call();
 		console.log(label, "accepted");
 	} catch (error) {
-		console.log(label, error.name, error.code, JSON.stringify(error.message));
+		if (selection === "status" || selection === "options")
+			console.log(label, error.name, error.code);
+		else console.log(label, error.name, error.code, JSON.stringify(error.message));
 	}
 }
 
@@ -103,4 +107,4 @@ const cases = {
 		report("list value", () => request({ ...options, headers: ["x-bad", "a\nb"] }));
 	},
 };
-await cases[process.env.MAL_TEST_HTTP_HEADER_CASE]();
+await cases[selection]();

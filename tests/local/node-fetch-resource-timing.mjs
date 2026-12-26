@@ -41,7 +41,7 @@ function describe(entry, before, after) {
 	return {
 		name: path(entry.name),
 		instance: entry instanceof PerformanceResourceTiming,
-		keys: Object.keys(json).join(","),
+		keys: Object.keys(json).sort().join(","),
 		fixed: [
 			entry.entryType,
 			entry.initiatorType,

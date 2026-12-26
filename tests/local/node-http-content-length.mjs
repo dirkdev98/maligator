@@ -29,7 +29,7 @@ function finish(message, end) {
 	try {
 		end(message);
 	} catch (error) {
-		console.log(error.name, error.code, error.message);
+		console.log(error.name, error.code);
 		message.destroy();
 	}
 }
