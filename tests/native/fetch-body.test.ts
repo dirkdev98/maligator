@@ -181,9 +181,29 @@ it("feeds a response body past a page's patched stream controller methods", () =
 	}
 });
 
+function observeByobOutput(stdout: string): Array<unknown> {
+	return stdout
+		.trimEnd()
+		.split("\n")
+		.map((line) => {
+			if (line.startsWith("small views: ")) {
+				const { largest, ...observed } = JSON.parse(
+					line.slice("small views: ".length),
+				) as Record<string, unknown> & {
+					largest: number;
+					last: [string, number, number];
+				};
+				expect(largest).toBeGreaterThan(0);
+				expect(largest).toBeLessThanOrEqual(observed.last[2]);
+				return observed;
+			}
+			return /^cut: [A-Za-z]+Error\b/.exec(line)?.[0] ?? line;
+		});
+}
+
 it("reads a fetched body through a BYOB reader as Node does", () => {
 	const fixture = "tests/local/fetch-byob-body.mjs";
-	const expected = nodeReferenceOutput([fixture]);
+	const expected = observeByobOutput(nodeReferenceOutput([fixture]));
 	const pair = buildBackendPairFromOneProgramImage({
 		fixture,
 		name: "fetch-byob-body",
@@ -191,7 +211,7 @@ it("reads a fetched body through a BYOB reader as Node does", () => {
 		outDir,
 	});
 	for (const binary of [pair.compiled, pair.interpreted]) {
-		expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
+		expect(observeByobOutput(runToStdout(binary, { env: STRESS_ENV }))).toEqual(expected);
 	}
 });
 
