@@ -40,7 +40,6 @@ import {
 	AwaitWord,
 	ARRAY_BUFFER_SHARED_MEMORY_OFFSET,
 	ARRAY_DENSE_COUNT_OFFSET,
-	ACTIVE_ARRAY_CURSOR,
 	ARRAY_ELEMENTS_OFFSET,
 	ARRAY_FLAGS_OFFSET,
 	ARRAY_WRITABLE_FLAG,
@@ -103,6 +102,10 @@ import {
 	STRING_CLASS,
 	SYMBOL_CLASS,
 	ARRAY_CLASS,
+	ARRAY_HOLEY_FLAG,
+	ENTRY_APART,
+	ENTRY_CURSOR,
+	ENTRY_PARTS,
 	CALLABLE_CLASS,
 	BIGINT_CLASS,
 	OBJECT_CLASS,
@@ -143,7 +146,13 @@ import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { BUILTINS, STRING_BUILTINS } from "./builtins.ts";
 import type { BuiltinName } from "./builtins.ts";
 import { dominates } from "./dominators.ts";
-import { effectsOf, mayCollect, OBSERVABLE, pollsOnReturn } from "./effects.ts";
+import {
+	effectsOf,
+	mayCollect,
+	mayReenter,
+	OBSERVABLE,
+	pollsOnReturn,
+} from "./effects.ts";
 import type { EffectFacts } from "./effects.ts";
 import {
 	describeExitRoots,
@@ -332,6 +341,7 @@ const CALLS_FIRST: ReadonlySet<number> = new Set([
 	runtime("regexpExecCall"),
 	runtime("regexpTestCall"),
 ]);
+const ITERATOR_STEP = runtime("iteratorStep");
 const NEW_CONTEXT = runtime("newContext");
 const NEW_RECEIVER = runtime("newReceiver");
 const COPY_CONTEXT = runtime("copyContext");
@@ -486,6 +496,8 @@ interface Body {
 	 * resumption reads back, or handed to another operation needs a cell.
 	 */
 	readonly iterators: ReadonlySet<number>;
+	/** By iterator step, the operation of the array pattern that alone reads its value. */
+	readonly entries: ReadonlyMap<number, number>;
 	/** The strings that only name a cell in the error that assigning it may throw. */
 	readonly cellNames: ReadonlySet<number>;
 	readonly analysis: FamilyAnalysis;
@@ -563,6 +575,7 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 	const located = alloc.uint8(ir.length);
 	const privateReads: Array<Array<number>> = [];
 	const iterators = new Set<number>();
+	const patterns: Array<number> = [];
 	const cellNames = new Set<number>();
 	for (let index = 0; index < ir.length; index++) {
 		const reads = userStart[index + 1]! - userStart[index]!;
@@ -615,15 +628,22 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 			while (use < userStart[index + 1]! && stepsIterator(ir, users[use]!)) use++;
 			if (use === userStart[index + 1]!) {
 				iterators.add(index);
+				patterns.push(index);
 				located[index] = RegClass.none;
 			}
 		}
+		if (op === Op.Destructure) patterns.push(index);
 		if (op === Op.Runtime && ir.a[index] === LOAD_PRIVATE) {
 			const run = privateReads.at(-1);
 			if (run !== undefined && ir.position[run.at(-1)!]! <= ir.position[index]!)
 				run.push(index);
 			else privateReads.push([index]);
 		}
+	}
+	const entries = new Map<number, number>();
+	for (const pattern of patterns) {
+		const step = iterators.has(pattern) ? ir.operands[ir.b[pattern]!]! : ir.a[pattern]!;
+		if (takesEntryApart(ir, step, pattern, analysis)) entries.set(step, pattern);
 	}
 	for (let index = 0; index < ir.length; index++) {
 		const store = expectedStore(ir, index);
@@ -647,7 +667,54 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 			if (kinds === Type.number) numericUse[ir.operands[first + at]!] = 1;
 		});
 	}
-	return { numericUse, fused, located, privateReads, iterators, cellNames, analysis };
+	return {
+		numericUse,
+		fused,
+		located,
+		privateReads,
+		iterators,
+		entries,
+		cellNames,
+		analysis,
+	};
+}
+
+/**
+ * Whether the array pattern at `pattern` is all that reads the value of `step`, before
+ * anything else runs. Nobody then sees an Array that the step would make for it.
+ */
+function takesEntryApart(
+	ir: FamilyIr,
+	step: number,
+	pattern: number,
+	{
+		uses: { userStart, users },
+		predecessors: { predecessorStart },
+		blockOf,
+	}: FamilyAnalysis,
+): boolean {
+	const start = userStart[step]!;
+	if (
+		ir.op[step] !== Op.Runtime ||
+		ir.a[step] !== ITERATOR_STEP ||
+		userStart[step + 1]! - start !== 2
+	)
+		return false;
+	const test = users[start]!;
+	const branch = users[userStart[test]!]!;
+	if (ir.op[test] !== Op.IsEmpty || ir.op[branch] !== Op.Branch) return false;
+	if (ir.a[branch] !== test) return false;
+	const target = blockOf[pattern]!;
+	for (let block = ir.c[branch]!; ;) {
+		if (predecessorStart[block + 1]! - predecessorStart[block]! !== 1) return false;
+		const end = block === target ? pattern : ir.blockStart[block + 1]! - 1;
+		for (let index = ir.blockStart[block]!; index < end; index++)
+			if (mayReenter(ir, index) || mayCollect(ir, index)) return false;
+		if (block === target) return true;
+		// A pattern in a loop with a protected body begins a block of its own.
+		if (ir.op[end] !== Op.Jump || ir.a[end]! <= block) return false;
+		block = ir.a[end]!;
+	}
 }
 
 /** Whether some arguments of an entry come in a vector of its caller. */
@@ -1082,7 +1149,8 @@ function planFunction(
 			vectorBytes = Math.max(vectorBytes, (AwaitWord.operands + ir.c[index]!) * 8);
 		else if (op === Op.Destructure || op === Op.Resume) {
 			regions.set(index, regionBytes);
-			regionBytes += (op === Op.Resume ? ir.a[index]! : ir.c[index]!) * 8;
+			regionBytes +=
+				(op === Op.Resume ? ir.a[index]! : Math.max(ir.c[index]!, ENTRY_PARTS)) * 8;
 		}
 		if (body.iterators.has(index)) {
 			regions.set(index, regionBytes);
@@ -1348,6 +1416,8 @@ function encode<Relocation>(
 	const leavePoll = pollsOnReturn(ir) ? asm.label() : -1;
 	const returnsDouble = ir.signature?.returns === Type.number;
 	let current = first;
+	/** The branch that an operation before it already took. */
+	let decided = -1;
 	/** Marks the blocks that the current version has, when it doesn't have all of them. */
 	let emittedBlocks: Uint8Array | undefined;
 	/** The guards left for the operations after this one, once something asks for any. */
@@ -1966,6 +2036,26 @@ function encode<Relocation>(
 			branch(true, truthy);
 			if (falsy !== next) asm.jump(falsy);
 		}
+	};
+
+	const branchTargets = (branch: number): BranchTargets => ({
+		truthy: blockLabels[ir.b[branch]!]!,
+		falsy: blockLabels[ir.c[branch]!]!,
+		next: following >= 0 ? blockLabels[following] : undefined,
+	});
+
+	/**
+	 * What only compares the length that `index` reads with an integer and branches on that,
+	 * as the test of most loops does: the integer, or -1.
+	 */
+	const comparedWithLength = (index: number): number => {
+		const { userStart } = analysis.uses;
+		const test = index + 1;
+		if (body.fused[test] !== 1 || !isComparison(ir.op[test]!)) return -1;
+		if (userStart[test]! - userStart[index]! !== 1) return -1;
+		const [a, b] = [ir.a[test]!, ir.b[test]!];
+		const other = a === index ? b : b === index ? a : -1;
+		return other >= 0 && isInt32(other) ? other : -1;
 	};
 
 	/** Branches on ToBoolean of a value, which takes a test per type that it may have. */
@@ -4170,17 +4260,43 @@ function encode<Relocation>(
 		else asm.move64(ARG2, reg);
 	};
 	/**
-	 * WORD = the dense elements of the Array in CELL when they hold a present
-	 * element at the index in `index`, which is loaded into LOADED; otherwise
-	 * branches to `miss`. `mal_array_object_dense_has` decides the same way.
+	 * WORD = the dense elements of the Array in CELL when they hold a present element at the
+	 * index in `index`; otherwise branches to `outside` when it is past them and to `miss` for
+	 * a hole. An Array without them has a count of zero, and one that never had a hole needs
+	 * no look at the element. With `writes` the elements have to be writable as well.
 	 */
-	const denseElement = (index: General, miss: number) => {
-		asm.load32(WORD, CELL, ARRAY_DENSE_COUNT_OFFSET);
-		asm.branch32("ls", WORD, index, miss);
+	const requireElement = (
+		index: General,
+		miss: number,
+		outside = miss,
+		writes = false,
+	) => {
+		const other = asm.label();
+		const present = asm.label();
+		const writable = writes ? ARRAY_WRITABLE_FLAG : 0;
+		asm.load64(LOADED, CELL, ARRAY_DENSE_COUNT_OFFSET);
+		asm.branchUnlessCounted(LOADED, index, writable, ARRAY_HOLEY_FLAG, other);
 		asm.load64(WORD, CELL, ARRAY_ELEMENTS_OFFSET);
-		asm.branch64Immediate("eq", WORD, 0, miss);
-		asm.loadIndexed64(LOADED, WORD, index);
-		asm.branch64Constant("eq", LOADED, Value.hole, TAG, miss);
+		asm.bind(present);
+		later(() => {
+			asm.bind(other);
+			if (writes) asm.branchUnlessCounted(LOADED, index, writable, 0, outside);
+			else asm.branch32("ls", LOADED, index, outside);
+			asm.load64(WORD, CELL, ARRAY_ELEMENTS_OFFSET);
+			asm.loadIndexed64(LOADED, WORD, index);
+			asm.branch64Constant("ne", LOADED, Value.hole, TAG, present);
+			asm.jump(miss);
+		});
+	};
+	/** `requireElement`, and `to` = the element. */
+	const denseElement = (
+		index: General,
+		miss: number,
+		outside = miss,
+		to: General = LOADED,
+	) => {
+		requireElement(index, miss, outside);
+		asm.loadIndexed64(to, WORD, index);
 	};
 
 	/** Leaves for `miss` while the collector marks, when an overwritten reference is its business. */
@@ -4229,18 +4345,22 @@ function encode<Relocation>(
 		ir.op[object] !== Op.Array &&
 		ir.op[object] !== Op.Object;
 
-	/**
-	 * CELL = the Array in `from` when iterating it runs no code of the program and gives its
-	 * elements: it has no named properties, is on the prototype it was made with, and the
-	 * iteration protocol is intact. Otherwise branches to `miss`. Clobbers TAG and ROW.
-	 */
-	const requirePlainIteration = (from: General, miss: number) => {
-		arrayReceiver(from, miss, miss);
+	/** Branches to `miss` once the program changed what iterates an Array. Clobbers TAG. */
+	const requireArrayIteration = (miss: number) => {
 		loadVmWord(
 			TAG,
 			realms ? RealmVm.arrayIterationEpoch : VM_ARRAY_ITERATION_EPOCH_OFFSET,
 		);
 		asm.branch64Immediate("ne", TAG, SEMANTIC_EPOCH_INITIAL, miss);
+	};
+	/**
+	 * CELL = the Array in `from` when iterating it runs no code of the program and gives its
+	 * elements: it has no named properties, is on the prototype it was made with, and the
+	 * iteration protocol is intact. Otherwise branches to `miss`. Clobbers TAG and ROW.
+	 */
+	const requirePlainIteration = (iterable: number, from: General, miss: number) => {
+		arrayReceiver(iterable, from, miss);
+		requireArrayIteration(miss);
 		// Named properties replace the prototype word by a pointer to their storage.
 		requireArrayPrototype(miss);
 	};
@@ -4250,14 +4370,23 @@ function encode<Relocation>(
 		const miss = asm.label();
 		const done = asm.label();
 		const from = readBoxed(iterable, T0);
-		requirePlainIteration(from, miss);
+		requirePlainIteration(iterable, from, miss);
 		asm.storeFrame(from, recordWord(index, 0));
-		asm.constant64(TAG, ACTIVE_ARRAY_CURSOR);
+		asm.constant64(TAG, Value.int32Tag);
 		asm.storeFrame(TAG, recordWord(index, 1));
-		asm.storeFrame(TAG, recordWord(index, 2));
+		asm.storeFrameZero(recordWord(index, 2));
 		asm.bind(done);
 		later(() => {
 			asm.bind(miss);
+			if (body.entries.get(iterable) === index) {
+				// The step left the parts in the record.
+				const whole = asm.label();
+				asm.branch64Constant("ne", from, ENTRY_APART, TAG, whole);
+				asm.constant64(TAG, BigInt(ENTRY_CURSOR));
+				asm.storeFrame(TAG, recordWord(index, 2));
+				asm.jump(done);
+				asm.bind(whole);
+			}
 			readInto(ARG1, iterable);
 			recordAddress(ARG2, index);
 			callHelper(HELPERS.openIterator);
@@ -4277,8 +4406,9 @@ function encode<Relocation>(
 		start: number,
 		count: number,
 	) => {
+		const other = asm.label();
+		const outside = asm.label();
 		const miss = asm.label();
-		const exhausted = asm.label();
 		const done = asm.label();
 		const record = ir.operands[start]!;
 		const inFrame = body.iterators.has(record);
@@ -4291,27 +4421,86 @@ function encode<Relocation>(
 				? asm.storeFrame(from, recordWord(record, word))
 				: asm.store64(from, T0, CAPTURE_SLOTS_OFFSET + word * 8);
 		if (!inFrame) asm.payload(T0, readBoxed(record, T0));
+		// Where a loop goes at its end. A step that gives an element goes on without a test.
+		const branch = index + 2;
+		const end =
+			ir.op[index + 1] === Op.IsEmpty &&
+			ir.a[index + 1] === index &&
+			body.fused[index + 1] === 1
+				? blockLabels[ir.b[branch]!]
+				: undefined;
+		if (end !== undefined) decided = branch;
 		loadWord(WORD, 2);
-		asm.branch64Constant("ne", WORD, ACTIVE_ARRAY_CURSOR, TAG, miss);
+		asm.branchZero64(WORD, false, other);
 		loadWord(CELL, 0);
 		loadWord(T2, 1);
 		asm.payload(CELL, CELL);
-		asm.load32(WORD, CELL, ARRAY_LENGTH_OFFSET);
-		asm.branch32("hs", T2, WORD, exhausted);
-		denseElement(T2, miss);
+		denseElement(T2, miss, outside);
 		// The unsigned index stays in range because it was below a u32 length.
 		// Both cursor writes store immediates, so tracing needs no release store.
 		asm.add64Immediate(T2, T2, 1);
 		storeWord(T2, 1);
 		resultBoxed(index, LOADED);
 		asm.bind(done);
+		if (end !== undefined && ir.c[branch] !== following)
+			asm.jump(blockLabels[ir.c[branch]!]!);
 		later(() => {
-			asm.bind(exhausted);
-			asm.constant64(WORD, EXHAUSTED_ARRAY_CURSOR);
+			const step = () => {
+				const pattern = body.entries.get(index);
+				if (pattern === undefined) callRuntime(index, code, start, count);
+				else {
+					if (inFrame) recordAddress(ARG1, record);
+					else readInto(ARG1, record);
+					asm.frameAddress(ARG2, regionBase + regions.get(pattern)!);
+					callHelper(HELPERS.iteratorStepEntry);
+					resultBoxed(index, RET);
+					checkException();
+				}
+				if (end !== undefined)
+					asm.branch64Constant("eq", readBoxed(index, T0), Value.empty, TAG, end);
+				asm.jump(done);
+			};
+			asm.bind(outside);
+			asm.load32(WORD, CELL, ARRAY_LENGTH_OFFSET);
+			asm.branch32("lo", T2, WORD, miss);
+			asm.constant64(WORD, BigInt(EXHAUSTED_ARRAY_CURSOR));
 			storeWord(WORD, 2);
 			asm.constant64(LOADED, Value.empty);
 			resultBoxed(index, LOADED);
-			asm.jump(done);
+			asm.jump(end ?? done);
+			asm.bind(other);
+			if (inFrame && body.entries.get(ir.operands[ir.b[record]!]!) === record) {
+				asm.sub64Immediate(T2, WORD, ENTRY_CURSOR);
+				asm.branch64Immediate("hs", T2, ENTRY_PARTS, miss);
+				asm.add64Immediate(WORD, WORD, 1);
+				storeWord(WORD, 2);
+				recordAddress(CELL, record);
+				asm.loadIndexed64(LOADED, CELL, T2);
+				resultBoxed(index, LOADED);
+				asm.jump(done);
+			}
+			asm.bind(miss);
+			step();
+		});
+	};
+	/** IteratorClose, which finds no method while nothing gave the iterators of Arrays one. */
+	const emitIteratorClose = (
+		index: number,
+		code: number,
+		start: number,
+		count: number,
+	) => {
+		const miss = asm.label();
+		const done = asm.label();
+		asm.loadFrame(WORD, recordWord(ir.operands[start]!, 2));
+		asm.branch64Immediate("hi", WORD, ENTRY_CURSOR + ENTRY_PARTS, miss);
+		requireArrayIteration(miss);
+		if (locationOf(index) !== NO_LOCATION) {
+			asm.constant64(LOADED, Value.undefined);
+			resultBoxed(index, LOADED);
+		}
+		asm.bind(done);
+		later(() => {
 			asm.bind(miss);
 			callRuntime(index, code, start, count);
 			asm.jump(done);
@@ -4413,21 +4602,33 @@ function encode<Relocation>(
 	 * its loop holds. A detach can still have taken the memory since the guard, or since
 	 * the last access, so the data pointer is loaded and tested here every time.
 	 */
-	const typedElement = (access: number, index: General, miss: number) => {
+	const typedElement = (
+		access: number,
+		object: General,
+		index: General,
+		miss: number,
+	) => {
+		const check = () => {
+			asm.branchClass(object, OBJECT_CLASS, false, miss);
+			asm.payload(CELL, object);
+			asm.load8(TAG, CELL, HEAP_TYPE_OFFSET);
+			fixedTypedElement(index, miss);
+		};
 		const proof = loopChecks.proofOf[access]! - 1;
 		if (proof < 0) {
-			fixedTypedElement(index, miss);
+			check();
 			return;
 		}
 		const unproven = asm.label();
 		const ready = asm.label();
 		asm.loadFrame(ROW, proofBase + proof * 8);
 		asm.branchNegative32(ROW, unproven);
+		asm.payload(CELL, object);
 		provenElement(proof, index, miss);
 		asm.bind(ready);
 		later(() => {
 			asm.bind(unproven);
-			fixedTypedElement(index, miss);
+			check();
 			asm.jump(ready);
 		});
 	};
@@ -4467,12 +4668,10 @@ function encode<Relocation>(
 		});
 	};
 
-	const arrayReceiver = (object: General, notArray: number, miss: number) => {
-		loadHeapLow();
-		asm.branch64("lo", object, TAG, miss);
+	/** CELL = the Array `value`, which is in `object`. Only those have its class. Clobbers TAG. */
+	const arrayReceiver = (value: number, object: General, miss: number) => {
+		if (ir.op[value] !== Op.Array) asm.branchClass(object, ARRAY_CLASS, false, miss);
 		asm.payload(CELL, object);
-		asm.load8(TAG, CELL, HEAP_TYPE_OFFSET);
-		asm.branch32Immediate("ne", TAG, heapType.array, notArray);
 	};
 
 	/**
@@ -4488,13 +4687,73 @@ function encode<Relocation>(
 		asm.load64(ROW, CELL, OBJECT_PROTOTYPE_OFFSET);
 		asm.branch64("ne", TAG, ROW, miss);
 	};
+	/** `value instanceof target`: walks the prototypes when the site knows the constructor. */
+	const emitInstanceOf = (index: number, value: number, target: number) => {
+		const state = sites.state.get(index)!;
+		const miss = asm.label();
+		const done = asm.label();
+		const right = readBoxed(target, T1);
+		asm.branchClass(right, CALLABLE_CLASS, false, miss);
+		const at = siteBase(state + SITE_CACHE_OFFSET, CACHE_OBJECT_OFFSET);
+		asm.load64(TAG, ROW, at + CACHE_OBJECT_OFFSET);
+		asm.payload(CELL, right);
+		asm.branch64("ne", TAG, CELL, miss);
+		asm.load64(ROW, ROW, at + CACHE_VALUE_OFFSET);
+		asm.payload(ROW, ROW);
+		const left = readBoxed(value, T0);
+		const step = asm.label();
+		const direct = asm.label();
+		const found = asm.label();
+		const no = asm.label();
+		const answered = asm.label();
+		asm.constant64(TAG, BigInt(Value.objectClass) << 48n);
+		asm.branch64("lo", left, TAG, asm.near(no));
+		asm.payload(CELL, left);
+		asm.bind(step);
+		asm.load64(LOADED, CELL, HEAP_TYPE_OFFSET);
+		// The handler of a Proxy can say what its prototype is.
+		asm.lowBits32(TAG, LOADED, 8);
+		asm.branch32Immediate("eq", TAG, heapType.proxy, miss);
+		asm.load64(CELL, CELL, OBJECT_STORAGE_OFFSET);
+		// Only a storage record elsewhere, which begins with the prototype, takes the place of
+		// that word.
+		for (const flag of [OBJECT_STORAGE_RECORD, OBJECT_EXTERNAL_STORAGE])
+			asm.branchBit(
+				LOADED,
+				8 * OBJECT_FLAGS_OFFSET + Math.log2(flag),
+				false,
+				asm.near(direct),
+			);
+		asm.load64(CELL, CELL, 0);
+		asm.bind(direct);
+		asm.branch64("eq", CELL, ROW, asm.near(found));
+		asm.branchZero64(CELL, false, asm.near(step));
+		asm.bind(no);
+		asm.constant64(LOADED, Value.false);
+		asm.jump(asm.near(answered));
+		asm.bind(found);
+		asm.constant64(LOADED, Value.true);
+		asm.bind(answered);
+		resultBoxed(index, LOADED);
+		asm.bind(done);
+		later(() => {
+			asm.bind(miss);
+			readInto(ARG1, value);
+			readInto(ARG2, target);
+			stateAddress(ARG3, state);
+			callHelper(HELPERS.instanceOf);
+			resultBoxed(index, RET);
+			checkException();
+			asm.jump(done);
+		});
+	};
 	const loadVmWord = (to: General, offset: number) => asm.loadFar64(to, VM, offset);
-	const checkWatchedMethod = (cache: General, miss: number) => {
+	const checkWatchedMethod = (cache: General, at: number, miss: number) => {
 		loadVmWord(
 			TAG,
 			realms ? RealmVm.watchedMethodsEpoch : VM_WATCHED_METHODS_EPOCH_OFFSET,
 		);
-		asm.load32(LOADED, cache, CACHE_WATCHED_EPOCH_OFFSET);
+		asm.load32(LOADED, cache, at + CACHE_WATCHED_EPOCH_OFFSET);
 		asm.branch64("ne", TAG, LOADED, miss);
 	};
 	/** LOADED = the method that a receiver of heap type `type` inherits, as its site remembers it. */
@@ -4524,11 +4783,43 @@ function encode<Relocation>(
 		asm.load64(TAG, ROW, CACHE_PROTO_OFFSET);
 		asm.jump(compare);
 		asm.bind(watched);
-		checkWatchedMethod(ROW, miss);
+		checkWatchedMethod(ROW, 0, miss);
 		asm.load64(TAG, ROW, CACHE_OBJECT_OFFSET);
 		asm.bind(compare);
 		asm.branch64("ne", TAG, WORD, miss);
 		asm.load64(LOADED, ROW, CACHE_VALUE_OFFSET);
+	};
+	/**
+	 * LOADED = the method that the Array `value`, which is in `object`, inherits, as its site
+	 * remembers it. An Array has no property by a name but `length` until it gets a storage
+	 * record, which takes the place of its prototype. So only that word counts, whatever kind
+	 * of object the site saw first.
+	 */
+	const emitCachedArrayMethod = (
+		value: number,
+		object: General,
+		state: number,
+		miss: number,
+	) => {
+		const registered = asm.label();
+		const compare = asm.label();
+		arrayReceiver(value, object, miss);
+		const at = siteBase(state + SITE_CACHE_OFFSET, CACHE_MODE_OFFSET);
+		asm.load64(WORD, CELL, OBJECT_PROTOTYPE_OFFSET);
+		asm.load16(TAG, ROW, at + CACHE_POLY_COUNT_OFFSET);
+		asm.branch32Immediate("ne", TAG, CACHE_MODE_INHERITED_VALUE << 8, registered);
+		checkWatchedMethod(ROW, at, miss);
+		asm.load64(TAG, ROW, at + CACHE_OBJECT_OFFSET);
+		asm.bind(compare);
+		asm.branch64("ne", TAG, WORD, miss);
+		asm.load64(LOADED, ROW, at + CACHE_VALUE_OFFSET);
+		later(() => {
+			asm.bind(registered);
+			asm.load8(TAG, ROW, at + CACHE_MODE_OFFSET);
+			asm.branch32Immediate("ne", TAG, CACHE_MODE_INHERITED_VALUE, miss);
+			asm.load64(TAG, ROW, at + CACHE_PROTO_OFFSET);
+			asm.jump(compare);
+		});
 	};
 	/**
 	 * LOADED = the length of the typed array in `object`, when the site remembers that a
@@ -4591,7 +4882,7 @@ function encode<Relocation>(
 		asm.branch32Immediate("ne", TAG, CACHE_MODE_WATCHED_VALUE, miss);
 		asm.load64(WORD, ROW, CACHE_OBJECT_OFFSET);
 		asm.branch64("ne", CELL, WORD, miss);
-		checkWatchedMethod(ROW, miss);
+		checkWatchedMethod(ROW, 0, miss);
 		asm.load64(LOADED, ROW, CACHE_VALUE_OFFSET);
 	};
 	const emitMathMethod = (
@@ -4625,39 +4916,43 @@ function encode<Relocation>(
 	) => {
 		const push = argument !== undefined;
 		const method = readBoxed(callee, T1);
-		loadHeapLow();
-		asm.branch64("lo", method, TAG, miss);
 		if (realms) {
 			loadVmWord(TAG, RealmVm.intrinsics);
 			asm.load64(TAG, TAG, push ? RealmVm.arrayPush : RealmVm.arrayPop);
 		} else loadVmWord(TAG, push ? VM_ARRAY_PUSH_OFFSET : VM_ARRAY_POP_OFFSET);
 		asm.branch64("ne", method, TAG, miss);
-		arrayReceiver(readBoxed(receiver, ARG2), miss, miss);
+		arrayReceiver(receiver, readBoxed(receiver, ARG2), miss);
 		asm.load16(ROW, CELL, OBJECT_FLAGS_OFFSET);
-		asm.branchTest32(ROW, OBJECT_PROTOTYPE_FLAG, true, miss);
-		asm.load32(WORD, CELL, ARRAY_FLAGS_OFFSET);
+		if (push) {
+			// Appending needs an Array that can take another index, whose prototype word is no
+			// storage record.
+			asm.constant32(
+				TAG,
+				OBJECT_STORAGE_MASK | OBJECT_EXTENSIBLE_FLAG | OBJECT_PROTOTYPE_FLAG,
+			);
+			asm.and32(ROW, ROW, TAG);
+			asm.constant32(TAG, OBJECT_EXTERNAL_STORAGE | OBJECT_EXTENSIBLE_FLAG);
+			asm.branch32("ne", ROW, TAG, miss);
+		} else asm.branchTest32(ROW, OBJECT_PROTOTYPE_FLAG, true, miss);
+		// The length with the capacity above it, then the count of elements with the flags.
+		asm.loadPair64(T2, WORD, CELL, ARRAY_LENGTH_OFFSET);
+		asm.branch32("ne", T2, WORD, miss);
 		const required = ARRAY_LENGTH_WRITABLE_FLAG | (push ? 0 : ARRAY_CONFIGURABLE_FLAG);
 		const prohibited = ARRAY_DEOPTED_FLAG | (push ? 0 : ARRAY_SHIFTED_FLAG);
+		asm.shiftRight64(WORD, WORD, 8 * (ARRAY_FLAGS_OFFSET - ARRAY_DENSE_COUNT_OFFSET));
 		asm.constant32(TAG, required | prohibited);
 		asm.and32(WORD, WORD, TAG);
 		asm.branch32Immediate("ne", WORD, required, miss);
-		asm.load32(T2, CELL, ARRAY_LENGTH_OFFSET);
-		asm.load32(WORD, CELL, ARRAY_DENSE_COUNT_OFFSET);
-		asm.branch32("ne", T2, WORD, miss);
 		if (push) {
 			// Appending sets a missing index. Only the protected intrinsic chain
 			// excludes an inherited setter or a non-writable indexed property.
-			asm.branchTest32(ROW, OBJECT_EXTENSIBLE_FLAG, false, miss);
-			asm.constant32(TAG, OBJECT_STORAGE_RECORD | OBJECT_EXTERNAL_STORAGE);
-			asm.and32(ROW, ROW, TAG);
-			asm.branch32("eq", ROW, TAG, miss);
 			loadVmWord(
 				TAG,
 				realms ? RealmVm.arrayElementsEpoch : VM_ARRAY_ELEMENTS_EPOCH_OFFSET,
 			);
 			asm.branch64Immediate("ne", TAG, SEMANTIC_EPOCH_INITIAL, miss);
 			requireArrayPrototype(miss);
-			asm.load32(WORD, CELL, ARRAY_CAPACITY_OFFSET);
+			asm.shiftRight64(WORD, T2, 8 * (ARRAY_CAPACITY_OFFSET - ARRAY_LENGTH_OFFSET));
 			asm.branch32("hs", T2, WORD, miss);
 			asm.add32UnlessNegative(ROW, T2, 1, miss);
 			const value = readBoxed(argument, T0);
@@ -4666,7 +4961,7 @@ function encode<Relocation>(
 			asm.storeIndexed64(value, WORD, T2);
 			asm.store32(ROW, CELL, ARRAY_DENSE_COUNT_OFFSET);
 			asm.store32(ROW, CELL, ARRAY_LENGTH_OFFSET);
-			asm.boxInt32(LOADED, ROW);
+			if (locationOf(index) !== NO_LOCATION) asm.boxInt32(LOADED, ROW);
 		} else {
 			asm.sub32UnlessBorrow(T2, T2, 1, miss);
 			asm.load64(WORD, CELL, ARRAY_ELEMENTS_OFFSET);
@@ -4863,8 +5158,14 @@ function encode<Relocation>(
 		}
 	};
 
-	const loadTypedElement = (access: number, key: General, miss: number, done: number) => {
-		typedElement(access, key, miss);
+	const loadTypedElement = (
+		access: number,
+		object: General,
+		key: General,
+		miss: number,
+		done: number,
+	) => {
+		typedElement(access, object, key, miss);
 		const intResult = asm.label();
 		const uint32 = asm.label();
 		const floats = [
@@ -4920,12 +5221,13 @@ function encode<Relocation>(
 
 	const storeTypedElement = (
 		access: number,
+		object: General,
 		value: number,
 		key: General,
 		miss: number,
 		done: number,
 	) => {
-		typedElement(access, key, miss);
+		typedElement(access, object, key, miss);
 		const clamped = asm.label();
 		const float64 = asm.label();
 		const float32 = asm.label();
@@ -5091,14 +5393,16 @@ function encode<Relocation>(
 		}
 		const key = elementIndex(b, miss);
 		const typed = mayBeTypedArray(a, b) ? asm.label() : miss;
-		arrayReceiver(object, typed, miss);
-		denseElement(key.reg, miss);
-		commitGeneral(index, LOADED);
+		arrayReceiver(a, object, typed);
+		// Nothing after the load can miss, so it may overwrite an operand.
+		const to = defGeneral(index);
+		denseElement(key.reg, miss, miss, to);
+		commitGeneral(index, to);
 		asm.bind(done);
 		later(() => {
 			if (typed !== miss) {
 				asm.bind(typed);
-				loadTypedElement(index, key.reg, miss, done);
+				loadTypedElement(index, object, key.reg, miss, done);
 			}
 			asm.bind(miss);
 			asm.move64(ARG1, object);
@@ -5416,22 +5720,31 @@ function encode<Relocation>(
 				const done = asm.label();
 				const inline = c > 0 && c <= MAX_INLINE_PATTERN;
 				if (inline) {
-					requirePlainIteration(readBoxed(a, T0), miss);
-					asm.load32(WORD, CELL, ARRAY_DENSE_COUNT_OFFSET);
-					asm.branch32Immediate("lo", WORD, c, miss);
+					requirePlainIteration(a, readBoxed(a, T0), miss);
+					asm.load64(LOADED, CELL, ARRAY_DENSE_COUNT_OFFSET);
+					asm.constant32(WORD, c - 1);
+					// A hole that the pattern skips counts as well, as its prototype may see it.
+					asm.branchUnlessCounted(LOADED, WORD, 0, ARRAY_HOLEY_FLAG, miss);
 					asm.load64(WORD, CELL, ARRAY_ELEMENTS_OFFSET);
-					asm.branch64Immediate("eq", WORD, 0, miss);
-					asm.constant64(TAG, Value.hole);
 					for (let element = 0; element < c; element++) {
-						// A hole that the pattern skips is read as well, as its prototype may see.
+						if (element < 31 && ((b >>> element) & 1) !== 0) continue;
 						asm.load64(LOADED, WORD, element * 8);
-						asm.branch64("eq", LOADED, TAG, miss);
 						asm.storeFrame(LOADED, region + element * 8);
 					}
 					asm.bind(done);
 				}
 				const call = () => {
 					asm.bind(miss);
+					if (body.entries.get(a) === index) {
+						const whole = asm.label();
+						asm.branch64Constant("ne", readBoxed(a, T0), ENTRY_APART, TAG, whole);
+						// The step left the parts in the first words.
+						if (c > ENTRY_PARTS) asm.constant64(TAG, Value.undefined);
+						for (let element = ENTRY_PARTS; element < c; element++)
+							asm.storeFrame(TAG, region + element * 8);
+						asm.jump(done);
+						asm.bind(whole);
+					}
 					readInto(ARG1, a);
 					asm.frameAddress(ARG2, region);
 					asm.constant32(ARG3, c);
@@ -5645,6 +5958,10 @@ function encode<Relocation>(
 					});
 					return;
 				}
+				if (name === "instanceOf") {
+					emitInstanceOf(index, ir.operands[b]!, ir.operands[b + 1]!);
+					return;
+				}
 				if (definesConstantName(ir, index)) {
 					readInto(ARG1, ir.operands[b]!);
 					readInto(ARG2, ir.operands[b + 1]!);
@@ -5661,6 +5978,10 @@ function encode<Relocation>(
 				// Skipping an active array cursor differs from a step only in the runtime call.
 				if (name === "iteratorStep" || name === "iteratorSkip") {
 					emitIteratorStep(index, a, b, c);
+					return;
+				}
+				if (name === "iteratorClose" && body.iterators.has(ir.operands[b]!)) {
+					emitIteratorClose(index, a, b, c);
 					return;
 				}
 				const read = name === "rawContext" || name === "readContext";
@@ -5840,7 +6161,9 @@ function encode<Relocation>(
 					resultBoxed(index, to);
 				};
 				if (methodOf >= 0) {
-					emitCachedMethod(object, methodOf, stateOffset, miss);
+					if (methodOf === heapType.array)
+						emitCachedArrayMethod(a, object, stateOffset, miss);
+					else emitCachedMethod(object, methodOf, stateOffset, miss);
 					resultBoxed(index, LOADED);
 				} else if (builtinMember) {
 					emitCachedBuiltinMember(object, stateOffset, miss);
@@ -5858,12 +6181,33 @@ function encode<Relocation>(
 					}
 					// Only a loop makes up for the code that the length of a typed array takes.
 					const view = analysis.repeats[block] === 1 ? asm.label() : miss;
-					requireCell(CELL, object, heapType.array, view);
+					arrayReceiver(a, object, view);
 					asm.load32(LOADED, CELL, ARRAY_LENGTH_OFFSET);
 					asm.bind(measured);
 					asm.branchBit(LOADED, 31, true, miss);
-					asm.boxInt32(LOADED, LOADED);
-					resultBoxed(index, LOADED);
+					const other = comparedWithLength(index);
+					if (other >= 0) {
+						const targets = branchTargets(index + 2);
+						const relation = RELATIONS[ir.op[index + 1]!]!;
+						const constant = ir.op[other] === Op.Number ? constantNumber(other) : -1;
+						decide(targets, (holds, to) => {
+							const wanted = holds ? relation : INVERSE[relation];
+							if (ir.b[index + 1] === index)
+								asm.branch32(wanted, readInt(other, T0), LOADED, to);
+							else if (constant >= 0 && constant <= target.immediates)
+								asm.branch32Immediate(wanted, LOADED, constant, to);
+							else asm.branch32(wanted, LOADED, readInt(other, T0), to);
+						});
+						decided = index + 2;
+						later(() => {
+							asm.bind(done);
+							site = index + 1;
+							emitComparison(site, { ...targets, next: undefined });
+						});
+					} else {
+						asm.boxInt32(LOADED, LOADED);
+						resultBoxed(index, LOADED);
+					}
 					if (view !== miss)
 						later(() => {
 							asm.bind(view);
@@ -5895,7 +6239,7 @@ function encode<Relocation>(
 					openObject(object, miss);
 					loadOwnField(miss);
 				}
-				asm.bind(done);
+				if (decided !== index + 2) asm.bind(done);
 				shared.named.sites++;
 				later(() => {
 					asm.bind(miss);
@@ -6072,11 +6416,9 @@ function encode<Relocation>(
 					return;
 				}
 				const typed = mayBeTypedArray(a, b) ? asm.label() : miss;
-				arrayReceiver(object, typed, miss);
-				denseElement(key.reg, miss);
+				arrayReceiver(a, object, typed);
+				requireElement(key.reg, miss, miss, true);
 				const value = readBoxed(c, ARG3);
-				asm.load32(TAG, CELL, ARRAY_FLAGS_OFFSET);
-				asm.branchTest32(TAG, ARRAY_WRITABLE_FLAG, false, miss);
 				requireNoMarking(miss);
 				if (mayBeHeap(c)) requireCarded(value, key.reg, miss);
 				asm.storeIndexed64(value, WORD, key.reg);
@@ -6084,7 +6426,7 @@ function encode<Relocation>(
 				later(() => {
 					if (typed !== miss) {
 						asm.bind(typed);
-						storeTypedElement(index, c, key.reg, miss, done);
+						storeTypedElement(index, object, c, key.reg, miss, done);
 					}
 					asm.bind(miss);
 					store();
@@ -6227,11 +6569,12 @@ function encode<Relocation>(
 				if (a !== following) asm.jump(blockLabels[a]!);
 				return;
 			case Op.Branch: {
-				const targets = {
-					truthy: blockLabels[b]!,
-					falsy: blockLabels[c]!,
-					next: following >= 0 ? blockLabels[following] : undefined,
-				};
+				if (decided === index) {
+					// Another version of the body may decide it here.
+					decided = -1;
+					return;
+				}
+				const targets = branchTargets(index);
 				if (body.fused[a] === 1) {
 					site = a;
 					emitComparison(a, targets);

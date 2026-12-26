@@ -494,6 +494,18 @@ export function ccmpEq(n: Register, m: Register): number {
 	return (0xfa400000 | (register(m) << 16) | (register(n) << 5)) >>> 0;
 }
 
+/** CCMP w<n>, w<m>, #0, eq: compares when Z is set, and otherwise leaves that w<n> is lower. */
+export function ccmpWEq(n: Register, m: Register): number {
+	return (0x7a400000 | (register(m) << 16) | (register(n) << 5)) >>> 0;
+}
+
+/** EOR x<d>, x<n>, #bitmask */
+export function eorImm(d: Register, n: Register, bitmask: bigint): number {
+	const encoded = logicalImmediate(bitmask);
+	if (encoded === undefined) fail(`eor immediate ${bitmask.toString(16)}`);
+	return (0xd2000000 | (encoded << 10) | (register(n) << 5) | register(d)) >>> 0;
+}
+
 /** LDRH w<t>, [x<n>, #offset] */
 export function ldrh(t: Register, n: Register, offset: number): number {
 	if (offset % 2 !== 0) fail(`ldrh offset ${offset}`);

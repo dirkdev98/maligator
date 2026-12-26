@@ -33,6 +33,8 @@ import {
 	asrW,
 	Assembler,
 	ccmpEq,
+	ccmpWEq,
+	eorImm,
 	blr,
 	cmnImm,
 	cmp,
@@ -354,6 +356,22 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.emit(test);
 		this.emit(ccmpEq(a, b));
 		this.#branchOn(Cond.NE, to);
+	}
+
+	branchUnlessCounted(
+		counted: General,
+		index: General,
+		set: number,
+		clear: number,
+		to: Label,
+	): void {
+		if (set !== 0) this.emit(eorImm(TAG, counted, BigInt(set) << 32n));
+		const flags = set === 0 ? counted : TAG;
+		const test = tstImm(flags, BigInt(set | clear) << 32n);
+		if (test === undefined) throw new RangeError(`arm64: flags ${set} and ${clear}`);
+		this.emit(test);
+		this.emit(ccmpWEq(counted, index));
+		this.#branchOn(Cond.LS, to);
 	}
 
 	branchByte(a: General, nonzero: boolean, to: Label): void {

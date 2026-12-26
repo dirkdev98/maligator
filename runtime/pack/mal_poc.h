@@ -72,8 +72,13 @@ static inline MalValue mal_poc_int32(int32_t value) {
 /* Where a capture vector's first slot lives: offsetof(MalEnv, slots). */
 #define MAL_POC_CAPTURE_SLOTS_OFFSET 24
 #define MAL_POC_ITERATOR_RECORD_WORDS 3
-#define MAL_POC_ACTIVE_ARRAY_CURSOR MAL_POC_INT32_TAG
-#define MAL_POC_EXHAUSTED_ARRAY_CURSOR (MAL_POC_INT32_TAG | 2)
+/* The last word of such a record. An entry cursor counts the parts that its reader took. */
+#define MAL_POC_ACTIVE_ARRAY_CURSOR 0
+#define MAL_POC_EXHAUSTED_ARRAY_CURSOR 1
+#define MAL_POC_ENTRY_CURSOR 2
+#define MAL_POC_ENTRY_PARTS 2
+/* What a step gives for an entry that it took apart, a marker that no iterable is. */
+#define MAL_POC_ENTRY_APART MAL_POC_ARRAY_HOLE
 
 /* offsetof(MalVm, completion.kind): a byte that is zero except while an exception is pending. */
 #define MAL_POC_VM_COMPLETION_KIND_OFFSET 0
@@ -177,6 +182,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_ARRAY_ELEMENTS_OFFSET 24
 #define MAL_POC_ARRAY_DENSE_COUNT_OFFSET 40
 #define MAL_POC_ARRAY_FLAGS_OFFSET 44
+#define MAL_POC_ARRAY_HOLEY_FLAG (1u << 3)
 #define MAL_POC_ARRAY_WRITABLE_FLAG (1u << 4)
 #define MAL_POC_ARRAY_SCAN_START_SHIFT 11
 #define MAL_POC_ARRAY_POINTER_FREE_BIT 31
@@ -1019,6 +1025,11 @@ MalValue mal_poc_get_registered_element(MalVm *vm, MalValue object, MalValue key
 void mal_poc_set_element(MalVm *vm, MalValue object, MalValue key, MalValue value);
 /** Defines plain data under a key that is the same string each time `site` is used. */
 MalValue mal_poc_define(MalVm *vm, MalValue object, MalValue key, MalValue value, MalPocSite *site);
+/*
+ * `value instanceof target`. While `target` tests its instances the ordinary way, the
+ * site's cache has it as its object and `target.prototype` as its value.
+ */
+MalValue mal_poc_instance_of(MalVm *vm, MalValue value, MalValue target, MalPocSite *site);
 void mal_poc_set_element_sloppy(MalVm *vm, MalValue object, MalValue key, MalValue value);
 /**
  * Throws for a null or undefined object, then returns ToPropertyKey(key), so a
@@ -1158,6 +1169,11 @@ void mal_poc_throw_uninitialized(MalVm *vm, MalValue name);
 MalValue mal_poc_get_iterator(MalVm *vm, MalValue iterable);
 MalValue mal_poc_open_iterator(MalVm *vm, MalValue iterable, MalValue *words);
 MalValue mal_poc_iterator_step(MalVm *vm, MalValue record);
+/*
+ * `mal_poc_iterator_step` for a value that only an array pattern reads. For a pair that no
+ * Array exists for yet it gives the two parts in `entry` and returns `MAL_POC_ENTRY_APART`.
+ */
+MalValue mal_poc_iterator_step_entry(MalVm *vm, MalValue record, MalValue *entry);
 MalValue mal_poc_iterator_skip(MalVm *vm, MalValue record);
 MalValue mal_poc_iterator_close(MalVm *vm, MalValue record);
 MalValue mal_poc_iterator_close_quietly(MalVm *vm, MalValue record);

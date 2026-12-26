@@ -1097,6 +1097,13 @@ static inline __attribute__((always_inline)) bool mal_vm_try_default_instanceof(
     return mal_vm_default_instanceof_walk(value, prototype_value, out);
 }
 
+/**
+ * Records in `ic` that `target` tests its instances the ordinary way: `obj` is the
+ * constructor and `value` its `prototype`, for as long as the row isn't cleared. Leaves the
+ * row alone for any other target. Never allocates or throws.
+ */
+void mal_vm_record_instance_target(MalVm *vm, MalValue target, struct MalInlineCache *ic);
+
 /** `value instanceof target`, the operator compiled code calls. */
 MalValue mal_vm_instanceof_value(MalVm *vm, MalValue value, MalValue target);
 
@@ -3398,7 +3405,7 @@ bool mal_vm_iterator_try_string_cursor_step_full(
 );
 
 /**
- * A Set value, Map key or value, or dense Array element step that allocates nothing
+ * A Set value, Map key or value, or dense or typed array element step that allocates nothing
  * and is not the last; false leaves every other step to the protocol cursor, which
  * rereads the same position.
  */
@@ -3438,9 +3445,20 @@ static inline bool mal_vm_iterator_try_step_in_place(
             return true;
         }
         case MAL_ITERATOR_ARRAY_VALUES: {
+            u64 index = iterator->index;
+            if (mal_value_is_typed_array_object(iterator->target)) {
+                const MalTypedArrayObject *view = mal_value_to_typed_array_object(iterator->target);
+                if (index > UINT32_MAX || mal_typed_array_is_bigint(view->kind)) return false;
+                const byte *data = mal_typed_array_element_base(view, (u32) index);
+                if (data == nullptr) return false;
+                *value_out = mal_vm_numeric_typed_array_load_at(
+                    data, (u32) index, view->kind, view->buffer->shared_memory != nullptr);
+                iterator->index++;
+                *done_out = false;
+                return true;
+            }
             if (!mal_value_is_array_object(iterator->target)) return false;
             MalArrayObject *array = mal_value_to_array_object(iterator->target);
-            u64 index = iterator->index;
             if (index >= array->length ||
                 !mal_array_object_dense_get(array, (u32) index, value_out)) {
                 return false;

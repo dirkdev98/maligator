@@ -183,6 +183,20 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#asm.jcc(Cc.ne, to);
 	}
 
+	branchUnlessCounted(
+		counted: number,
+		index: number,
+		set: number,
+		clear: number,
+		to: number,
+	): void {
+		this.branch32("ls", counted, index, to);
+		this.move64(TAG, counted);
+		this.#asm.shift("shr", 64, TAG, 32);
+		if (set !== 0) this.#asm.aluImm("xor", 32, TAG, set);
+		this.branchTest32(TAG, set | clear, true, to);
+	}
+
 	branchByte(a: number, nonzero: boolean, to: number): void {
 		this.#asm.test(8, a, a);
 		this.#asm.jcc(nonzero ? Cc.ne : Cc.e, to);

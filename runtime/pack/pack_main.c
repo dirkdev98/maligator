@@ -1710,6 +1710,9 @@ static MalValue mal_poc_name_key(MalVm *vm, const MalPocName *name, MalValue *ke
     return *key;
 }
 
+/* How often an `instanceof` site records a constructor. */
+#define MAL_POC_INSTANCE_RECORDS 8
+
 static MalInlineCache *mal_poc_cache(MalPocSite *site) {
     return (MalInlineCache *) site->cache;
 }
@@ -2233,6 +2236,24 @@ MalValue mal_poc_define(MalVm *vm, MalValue target, MalValue key, MalValue value
     return MAL_VALUE_UNDEFINED;
 }
 
+MalValue mal_poc_instance_of(MalVm *vm, MalValue value, MalValue target, MalPocSite *site) {
+    mal_poc_stress_effect(vm);
+    MalInlineCache *cache = mal_poc_cache(site);
+    MalValue result;
+    if ((target & MAL_VALUE_CLASS_MASK) == MAL_VALUE_CALLABLE) {
+        const MalObject *constructor = mal_value_to_object(target);
+        // A site that tests against many constructors, or one whose own properties keep
+        // changing, would record them over and over.
+        if (cache->obj != constructor && site->own_field < MAL_POC_INSTANCE_RECORDS) {
+            site->own_field++;
+            mal_vm_record_instance_target(vm, target, cache);
+        }
+        if (cache->obj == constructor && mal_vm_default_instanceof_walk(value, cache->value, &result))
+            return result;
+    }
+    return mal_vm_instanceof_value(vm, value, target);
+}
+
 MalValue mal_poc_property_key(MalVm *vm, MalValue object, MalValue key) {
     return mal_vm_op_to_property_key(vm, object, key);
 }
@@ -2655,6 +2676,7 @@ int32_t mal_poc_resume(MalVm *vm, void *entry_state, MalValue *out, int32_t capa
 
 /* Defines `value` after the last element of an array the compiler created, as an array literal does. */
 static void mal_poc_append(MalVm *vm, MalValue array, MalValue value) {
+    if (mal_array_object_dense_append_many(mal_value_to_array_object(array), &value, 1)) return;
     u32 length = mal_value_to_array_object(array)->length;
     mal_vm_define_default_data_property(vm, array, mal_ops_number_value((f64) length), value);
 }
@@ -2672,17 +2694,21 @@ static void mal_poc_append(MalVm *vm, MalValue array, MalValue value) {
  * value boundary. Steps use the intrinsic `next` captured at acquisition, and a close
  * creates the iterator only when an inherited `return` could see it. A record that has to
  * hand out its iterator materializes it.
+ *
+ * A record in the caller's frame never outlives a suspension, and every way out of its loop
+ * closes it, so it can also defer the iterator of a Set or a Map, whose storage it pins
+ * meanwhile. A Map's entry whose only reader takes it apart is no Array either: that reader's
+ * record holds the key and the value, and its flags count the parts it has given.
+ *
+ * The flags are small integers, which as values are Numbers that hold no reference.
  */
 enum {
-    MAL_POC_DEFERRED_ARRAY = 0,
-    MAL_POC_DEFERRED_STRING = 1,
-    MAL_POC_DEFERRED_DONE = 2,
+    MAL_POC_DEFERRED_ARRAY = MAL_POC_ACTIVE_ARRAY_CURSOR,
+    MAL_POC_DEFERRED_DONE = MAL_POC_EXHAUSTED_ARRAY_CURSOR,
+    MAL_POC_DEFERRED_STRING = 8,
+    MAL_POC_DEFERRED_COLLECTION = 16,
+    MAL_POC_DEFERRED_PINNED = 32,
 };
-
-static_assert(MAL_POC_ACTIVE_ARRAY_CURSOR == (MAL_VALUE_INT32 | MAL_POC_DEFERRED_ARRAY),
-    "mal_poc.h active array cursor");
-static_assert(MAL_POC_EXHAUSTED_ARRAY_CURSOR == (MAL_VALUE_INT32 | MAL_POC_DEFERRED_ARRAY | MAL_POC_DEFERRED_DONE),
-    "mal_poc.h exhausted array cursor");
 
 static MalEnv *mal_poc_record_env(MalValue record) {
     MalEnv *env = (MalEnv *) mal_value_to_heap(record);
@@ -2706,14 +2732,22 @@ static bool mal_poc_record_deferred(MalValue record) {
     return !mal_value_is_empty(mal_poc_record_load(record, 2));
 }
 
+/* How many parts of a Map's entry the reader took, or -1 for a record of anything else. */
+static i32 mal_poc_entry_parts(MalValue record) {
+    MalValue flags = mal_poc_record_load(record, 2);
+    return flags - MAL_POC_ENTRY_CURSOR <= MAL_POC_ENTRY_PARTS ? (i32) (flags - MAL_POC_ENTRY_CURSOR) : -1;
+}
+
 static MalDeferredValuesCursor mal_poc_cursor_of(MalValue record) {
-    i32 flags = mal_value_to_i32(mal_poc_record_load(record, 2));
+    u64 flags = mal_poc_record_load(record, 2);
     MalValue index = mal_poc_record_load(record, 1);
     return (MalDeferredValuesCursor) {
         .index = mal_value_is_int32(index) ? (u32) mal_value_to_i32(index) : (u64) mal_value_to_f64(index),
         .active = true,
         .done = (flags & MAL_POC_DEFERRED_DONE) != 0,
         .string = (flags & MAL_POC_DEFERRED_STRING) != 0,
+        .collection = (flags & MAL_POC_DEFERRED_COLLECTION) != 0,
+        .pinned = (flags & MAL_POC_DEFERRED_PINNED) != 0,
     };
 }
 
@@ -2722,8 +2756,9 @@ static MalValue mal_poc_cursor_index(u64 index) {
 }
 
 static MalValue mal_poc_cursor_flags(const MalDeferredValuesCursor *cursor) {
-    return mal_value_from_i32(
-        (cursor->string ? MAL_POC_DEFERRED_STRING : MAL_POC_DEFERRED_ARRAY) | (cursor->done ? MAL_POC_DEFERRED_DONE : 0));
+    u64 kind = cursor->string ? MAL_POC_DEFERRED_STRING
+        : cursor->collection ? MAL_POC_DEFERRED_COLLECTION : MAL_POC_DEFERRED_ARRAY;
+    return kind | (cursor->done ? MAL_POC_DEFERRED_DONE : 0) | (cursor->pinned ? MAL_POC_DEFERRED_PINNED : 0);
 }
 
 static MalIteratorRecord mal_poc_record_of(MalValue record) {
@@ -2823,9 +2858,10 @@ static MalValue mal_poc_get_async_iterator(MalVm *vm, MalValue iterable) {
     return mal_poc_new_iterator_record(vm, (MalValue[]) {record.iterator, record.next_method, MAL_VALUE_EMPTY});
 }
 
-static bool mal_poc_acquire_iterator(MalVm *vm, MalValue iterable, MalValue *words) {
+static bool mal_poc_acquire_iterator(MalVm *vm, MalValue iterable, MalValue *words, bool in_frame) {
     MalDeferredValuesCursor cursor;
-    if (mal_vm_deferred_values_begin(vm, iterable, &cursor)) {
+    if (in_frame ? mal_vm_deferred_iterable_values_begin(vm, iterable, &cursor)
+                 : mal_vm_deferred_values_begin(vm, iterable, &cursor)) {
         words[0] = iterable;
         words[1] = mal_poc_cursor_index(cursor.index);
         words[2] = mal_poc_cursor_flags(&cursor);
@@ -2845,13 +2881,13 @@ static bool mal_poc_acquire_iterator(MalVm *vm, MalValue iterable, MalValue *wor
 MalValue mal_poc_get_iterator(MalVm *vm, MalValue iterable) {
     mal_poc_stress_effect(vm);
     MalValue words[MAL_POC_ITERATOR_RECORD_WORDS];
-    if (!mal_poc_acquire_iterator(vm, iterable, words)) return MAL_VALUE_UNDEFINED;
+    if (!mal_poc_acquire_iterator(vm, iterable, words, false)) return MAL_VALUE_UNDEFINED;
     return mal_poc_new_iterator_record(vm, words);
 }
 
 MalValue mal_poc_open_iterator(MalVm *vm, MalValue iterable, MalValue *words) {
     mal_poc_stress_effect(vm);
-    (void) mal_poc_acquire_iterator(vm, iterable, words);
+    (void) mal_poc_acquire_iterator(vm, iterable, words, true);
     return MAL_VALUE_UNDEFINED;
 }
 
@@ -2892,6 +2928,8 @@ static __attribute__((noinline)) MalValue mal_poc_deferred_step_slow(
     bool done = false;
     bool stepped = cursor->string
         ? mal_vm_deferred_string_values_step(vm, roots[1], cursor, &roots[2], &done)
+        : cursor->collection
+        ? mal_vm_deferred_collection_values_step(vm, roots[1], cursor, &roots[2], &done)
         : mal_vm_deferred_array_values_get(vm, roots[1], cursor->index++, &roots[2]);
     if (stepped) {
         mal_poc_record_store(record, 1, mal_poc_cursor_index(cursor->index));
@@ -2903,32 +2941,110 @@ static __attribute__((noinline)) MalValue mal_poc_deferred_step_slow(
     return done ? MAL_VALUE_EMPTY : value;
 }
 
+/*
+ * The words of a record in the frame whose loop has pinned its collection, or null. Such a
+ * step runs no code and only moves the index, so it needs no cursor.
+ */
+static MalValue *mal_poc_pinned_record(MalValue record) {
+    if (mal_value_is_heap(record)) return nullptr;
+    MalValue *words = (MalValue *) (uptr) record;
+    return words[2] == (MAL_POC_DEFERRED_COLLECTION | MAL_POC_DEFERRED_PINNED) && mal_value_is_int32(words[1])
+        ? words : nullptr;
+}
+
+/* The next member of a Set, or false for its last step and for a Map. */
+static bool mal_poc_pinned_set_step(MalValue *words, MalValue *value) {
+    if (!mal_value_is_set_object(words[0])) return false;
+    MalSetObject *set = mal_value_to_set_object(words[0]);
+    MalSetIter iter = {.storage = set->entries, .index = (u32) mal_value_to_i32(words[1])};
+    if (!mal_set_iter_next(&iter, value)) return false;
+    *value = mal_collection_member_value(*value);
+    words[1] = mal_poc_cursor_index(iter.index);
+    mal_perf_collection_iteration_step(set);
+    return true;
+}
+
+/* The next key and value of a Map, or false for its last step and for a Set. */
+static bool mal_poc_pinned_map_step(MalValue *words, MalValue *entry) {
+    if (!mal_value_is_map_object(words[0])) return false;
+    MalMapObject *map = mal_value_to_map_object(words[0]);
+    MalMapIter iter = {.storage = map->entries, .index = (u32) mal_value_to_i32(words[1])};
+    if (!mal_map_iter_next(&iter, &entry[0], &entry[1])) return false;
+    entry[0] = mal_collection_member_value(entry[0]);
+    words[1] = mal_poc_cursor_index(iter.index);
+    mal_perf_collection_iteration_step(map);
+    return true;
+}
+
 MalValue mal_poc_iterator_step(MalVm *vm, MalValue record_value) {
     mal_poc_stress_effect(vm);
     if (mal_poc_record_deferred(record_value)) {
+        MalValue *pinned_words = mal_poc_pinned_record(record_value);
+        MalValue member;
+        if (pinned_words != nullptr && mal_poc_pinned_set_step(pinned_words, &member)) return member;
+        i32 parts = mal_poc_entry_parts(record_value);
+        if (parts >= 0) {
+            if (parts == MAL_POC_ENTRY_PARTS) return MAL_VALUE_EMPTY;
+            mal_poc_record_store(record_value, 2, MAL_POC_ENTRY_CURSOR + (u64) parts + 1);
+            return mal_poc_record_load(record_value, parts);
+        }
         MalDeferredValuesCursor cursor = mal_poc_cursor_of(record_value);
+        bool pinned = cursor.pinned;
         MalValue source = mal_poc_record_load(record_value, 0);
         MalValue value;
         bool done;
         if (!mal_vm_deferred_values_try_step(vm, source, &cursor, &value, &done))
             return mal_poc_deferred_step_slow(vm, record_value, source, &cursor);
-        if (done) {
-            mal_poc_record_store(record_value, 2, mal_value_from_i32(
-                MAL_POC_DEFERRED_DONE | (cursor.string ? MAL_POC_DEFERRED_STRING : 0)));
-            return MAL_VALUE_EMPTY;
-        }
+        if (done || cursor.pinned != pinned) mal_poc_record_store(record_value, 2, mal_poc_cursor_flags(&cursor));
+        if (done) return MAL_VALUE_EMPTY;
         mal_poc_record_store(record_value, 1, mal_poc_cursor_index(cursor.index));
         return value;
     }
     MalIteratorRecord record = mal_poc_record_of(record_value);
-    MalRootSpan span;
-    mal_gc_root(&span, (MalValue *) &record, 2);
     MalValue value = MAL_VALUE_UNDEFINED;
     bool done = false;
-    bool stepped = mal_vm_iterator_step_fast(vm, &record, &value, &done);
+    // Most steps of a builtin iterator run no code and allocate nothing, so they need no roots.
+    MalIteratorObject *cursor = mal_vm_iterator_exact_cursor(&record);
+    if (cursor != nullptr && mal_vm_iterator_try_step_in_place(cursor, &value, &done)) return value;
+    MalRootSpan span;
+    mal_gc_root(&span, (MalValue *) &record, 2);
+    bool stepped = mal_vm_iterator_step(vm, &record, &value, &done);
     mal_gc_unroot(&span);
     if (!stepped) return MAL_VALUE_UNDEFINED;
     return done ? MAL_VALUE_EMPTY : value;
+}
+
+MalValue mal_poc_iterator_step_entry(MalVm *vm, MalValue record_value, MalValue *entry) {
+    mal_poc_stress_effect(vm);
+    // Taking an entry apart looks up what iterates an Array, before anything else runs.
+    if (mal_vm_array_iteration_intact(vm)) {
+        MalValue *pinned_words = mal_poc_pinned_record(record_value);
+        if (pinned_words != nullptr && mal_poc_pinned_map_step(pinned_words, entry)) return MAL_POC_ENTRY_APART;
+        MalValue first;
+        MalValue second;
+        bool done = false;
+        bool taken;
+        if (mal_poc_record_deferred(record_value)) {
+            MalDeferredValuesCursor cursor = mal_poc_cursor_of(record_value);
+            taken = cursor.collection && mal_vm_deferred_values_entry_pair_step(
+                vm, mal_poc_record_load(record_value, 0), &cursor, &first, &second, &done);
+            if (taken) {
+                mal_poc_record_store(record_value, 1, mal_poc_cursor_index(cursor.index));
+                mal_poc_record_store(record_value, 2, mal_poc_cursor_flags(&cursor));
+            }
+        } else {
+            MalIteratorRecord record = mal_poc_record_of(record_value);
+            taken = mal_vm_iterator_step_collection_entry_pair(vm, &record, &first, &second, &done);
+        }
+        if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+        if (taken) {
+            if (done) return MAL_VALUE_EMPTY;
+            entry[0] = first;
+            entry[1] = second;
+            return MAL_POC_ENTRY_APART;
+        }
+    }
+    return mal_poc_iterator_step(vm, record_value);
 }
 
 MalValue mal_poc_iterator_skip(MalVm *vm, MalValue record_value) {
@@ -2947,15 +3063,22 @@ MalValue mal_poc_iterator_skip(MalVm *vm, MalValue record_value) {
 /* IteratorClose for a normal completion, or a quiet one that discards what `return` does. */
 static void mal_poc_iterator_close_record(MalVm *vm, MalValue record_value, bool normal) {
     if (mal_poc_record_deferred(record_value)) {
-        i32 flags = mal_value_to_i32(mal_poc_record_load(record_value, 2));
-        if ((flags & MAL_POC_DEFERRED_STRING) != 0
-            ? mal_vm_string_iteration_intact(vm)
-            : mal_vm_array_iteration_intact(vm))
-            return;
         MalDeferredValuesCursor cursor = mal_poc_cursor_of(record_value);
+        if (!cursor.collection &&
+            (cursor.string ? mal_vm_string_iteration_intact(vm) : mal_vm_array_iteration_intact(vm)))
+            return;
         MalValue source = mal_poc_record_load(record_value, 0);
         MalRootSpan span;
         mal_gc_root(&span, &source, 1);
+        i32 parts = mal_poc_entry_parts(record_value);
+        if (parts >= 0) {
+            MalValue second = mal_poc_record_load(record_value, 1);
+            MalRootSpan second_span;
+            mal_gc_root(&second_span, &second, 1);
+            source = mal_value_from_array_object(mal_intrinsic_new_dense_pair(vm, source, second));
+            mal_gc_unroot(&second_span);
+            cursor = (MalDeferredValuesCursor) {.index = (u64) parts, .active = true};
+        }
         (void) mal_vm_deferred_values_close(vm, source, &cursor, normal);
         mal_gc_unroot(&span);
         return;
@@ -2995,7 +3118,7 @@ static inline __attribute__((always_inline)) void mal_poc_destructure_steps(
     mal_gc_root(&span, words, MAL_POC_ITERATOR_RECORD_WORDS);
     MalRootSpan outputs;
     mal_gc_root(&outputs, out, count);
-    if (mal_poc_acquire_iterator(vm, iterable, words)) {
+    if (mal_poc_acquire_iterator(vm, iterable, words, true)) {
         MalValue record = (MalValue) (uptr) words;
         bool done = false;
         for (int32_t index = 0; index < count && !done; index++) {
@@ -3023,12 +3146,27 @@ void mal_poc_destructure_skipping(MalVm *vm, MalValue iterable, MalValue *out, i
 
 /* Every value `iterable` yields, appended to `array`. */
 static void mal_poc_array_spread(MalVm *vm, MalValue array, MalValue iterable, MalValue name) {
-    // The array, then the record, then the value in flight stay rooted while the protocol runs code.
-    MalValue roots[4] = {array, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    // The array, then the source or the record, then the value in flight stay rooted while
+    // the protocol runs code.
+    MalValue roots[4] = {array, iterable, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     MalRootSpan span;
     mal_gc_root(&span, roots, 4);
     MalIteratorRecord *record = (MalIteratorRecord *) &roots[1];
-    if (mal_vm_get_iterator_with_error(vm, iterable, record, mal_poc_not_spreadable, name)) {
+    MalDeferredValuesCursor cursor;
+    if (mal_vm_deferred_iterable_values_begin(vm, iterable, &cursor)) {
+        const MalArrayObject *source =
+            cursor.collection || cursor.string ? nullptr : mal_value_to_array_object(iterable);
+        // Without a hole no step runs code that could change what the next one reads.
+        bool done = source != nullptr && !source->dense_maybe_holey && !source->dense_deopted &&
+            source->dense_count == source->length &&
+            mal_array_object_dense_append_many(
+                mal_value_to_array_object(array), source->elements, source->length);
+        while (!done && vm->completion.kind != MAL_COMPLETION_THROW &&
+            mal_vm_deferred_values_step(vm, iterable, &cursor, &roots[3], &done) && !done)
+            mal_poc_append(vm, array, roots[3]);
+        // A spread doesn't close its iterator, but the storage of a collection stays pinned.
+        if (!done && cursor.collection) (void) mal_vm_deferred_values_close(vm, iterable, &cursor, false);
+    } else if (mal_vm_get_iterator_with_error(vm, iterable, record, mal_poc_not_spreadable, name)) {
         for (;;) {
             bool done = false;
             if (!mal_vm_iterator_step_fast(vm, record, &roots[3], &done) || done) break;

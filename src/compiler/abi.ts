@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 109;
+export const PACK_ABI_VERSION = 110;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -46,6 +46,7 @@ export const HELPERS = {
 	propertyKey: "_mal_poc_property_key",
 	object: "_mal_poc_object_new",
 	define: "_mal_poc_define",
+	instanceOf: "_mal_poc_instance_of",
 	callMethod: "_mal_poc_call_method",
 	regexpExecCall: "_mal_poc_regexp_exec_call",
 	regexpTestCall: "_mal_poc_regexp_test_call",
@@ -69,6 +70,7 @@ export const HELPERS = {
 	getIterator: "_mal_poc_get_iterator",
 	openIterator: "_mal_poc_open_iterator",
 	iteratorStep: "_mal_poc_iterator_step",
+	iteratorStepEntry: "_mal_poc_iterator_step_entry",
 	iteratorSkip: "_mal_poc_iterator_skip",
 	iteratorClose: "_mal_poc_iterator_close",
 	iteratorCloseQuietly: "_mal_poc_iterator_close_quietly",
@@ -205,11 +207,16 @@ export const CAPTURE_SLOTS_OFFSET = 24;
 
 /**
  * An iterator record is this many words, in the frame or in a private MalEnv vector. The
- * last one tells an active Array cursor from other records.
+ * last one tells what the others are. It is 0 for an active Array cursor, and up to
+ * `ENTRY_CURSOR + ENTRY_PARTS` the iterator is one of an Array that does not exist.
  */
 export const ITERATOR_RECORD_WORDS = 3;
-export const ACTIVE_ARRAY_CURSOR = Value.int32Tag;
-export const EXHAUSTED_ARRAY_CURSOR = Value.int32Tag | 2n;
+export const EXHAUSTED_ARRAY_CURSOR = 1;
+/** Plus how many the reader took of the parts of an entry, which are the first two words. */
+export const ENTRY_CURSOR = 2;
+export const ENTRY_PARTS = 2;
+/** What a step gives when it left the entry in its reader's record instead. */
+export const ENTRY_APART = Value.hole;
 
 /**
  * `offsetof(MalVm, completion.kind)`, a byte that is zero except while an exception is
@@ -414,7 +421,8 @@ export const CACHE_PROTOTYPES_OFFSET = 40;
 export const ARRAY_ELEMENTS_OFFSET = 24;
 export const ARRAY_DENSE_COUNT_OFFSET = 40;
 export const ARRAY_FLAGS_OFFSET = 44;
-/** `dense_elements_writable` in the u32 at `ARRAY_FLAGS_OFFSET`. */
+/** `dense_maybe_holey` and `dense_elements_writable` in the u32 at `ARRAY_FLAGS_OFFSET`. */
+export const ARRAY_HOLEY_FLAG = 1 << 3;
 export const ARRAY_WRITABLE_FLAG = 1 << 4;
 /** `minor_scan_start` fills the bits from here up to `dense_pointer_free`. */
 export const ARRAY_SCAN_START_SHIFT = 11;

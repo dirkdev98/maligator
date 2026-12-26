@@ -819,6 +819,26 @@ function contract(target: Target) {
 							[tag],
 							(m, exit) => m.branchUnlessMatch(dest, mask, left, other, exit),
 						);
+				for (const [set, clear] of [
+					[0, 8],
+					[16, 8],
+					[16, 0],
+				] as const) {
+					const flags = Number(BigInt.asUintN(64, x) >> 32n);
+					const index = i32(x) + (when ? 1n : -1n);
+					branch(
+						`branchUnlessCounted ${set} ${clear} ${when} of ${x}`,
+						[
+							[dest, x],
+							[left, index],
+						],
+						BigInt.asUintN(32, x) <= BigInt.asUintN(32, index) ||
+							(flags & set) !== set ||
+							(flags & clear) !== 0,
+						[tag],
+						(m, exit) => m.branchUnlessCounted(dest, left, set, clear, exit),
+					);
+				}
 				branch(
 					`branchTest32 ${when} of ${x}`,
 					input,

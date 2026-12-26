@@ -270,13 +270,22 @@ const OPERATIONS = [
 		paths: [
 			inline("an array iterator is active", ANY, Effect.reads | Effect.writes),
 			...direct("iteratorStep", ANY),
+			{
+				...ANYTHING,
+				by: "iteratorStepEntry",
+				when: "an array pattern with its record in the frame is the only reader",
+				engine: "native",
+			},
 		],
 	},
 	/** IteratorClose of a record for a normal completion: calls `return` and checks its result. */
 	{
 		name: "iteratorClose",
 		operands: exactly(1),
-		paths: direct("iteratorClose", Type.undefined),
+		paths: [
+			inline("no `return` can be found", Type.undefined, Effect.reads),
+			...direct("iteratorClose", Type.undefined),
+		],
 	},
 	/**
 	 * IteratorClose of a record for a throw completion: calls `return` and discards
@@ -306,7 +315,15 @@ const OPERATIONS = [
 	 * the names the pattern listed before the rest, which it leaves out.
 	 */
 	{ name: "objectRest", operands: atLeast(1), paths: dispatched(Type.object) },
-	{ name: "instanceOf", operands: exactly(2), paths: dispatched(Type.boolean) },
+	{
+		name: "instanceOf",
+		operands: exactly(2),
+		paths: [
+			inline("the constructor tests the ordinary way", Type.boolean),
+			{ ...ANYTHING, by: "instanceOf", engine: "native", returns: Type.boolean },
+			{ ...DISPATCHER, engine: "portable", returns: Type.boolean },
+		],
+	},
 	{
 		name: "classHeritage",
 		operands: exactly(1),

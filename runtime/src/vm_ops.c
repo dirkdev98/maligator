@@ -7530,6 +7530,28 @@ static bool mal_vm_inherits_default_has_instance(MalVm *vm, MalValue target) {
     return false;
 }
 
+void mal_vm_record_instance_target(MalVm *vm, MalValue target, MalInlineCache *ic) {
+    MalValue prototype;
+    if (!(mal_value_is_function_object(target) || mal_value_is_native_function_object(target)) ||
+        !mal_vm_inherits_default_has_instance(vm, target) ||
+        !mal_vm_constructor_prototype_data(vm, mal_value_to_object(target), &prototype) ||
+        !mal_value_is_object(prototype)) return;
+    MalObject *constructor = mal_value_to_object(target);
+    MalObject *holder = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
+    // The method and the property are both found through the constructor, so a change to it
+    // or to a class it extends clears the row.
+    if (!mal_object_register_prototype_cache(constructor, holder, ic, true)) return;
+    *ic = (MalInlineCache) {
+        .value = prototype,
+        .obj = constructor,
+        .proto_object = {mal_object_prototype(constructor), holder},
+        .slot = MAL_IC_VALUE_SLOT,
+        .poly_count = 1,
+        .mode = MAL_IC_MODE_INHERITED_VALUE,
+        .receiver_type = MAL_IC_RECEIVER_DICTIONARY,
+    };
+}
+
 bool mal_vm_instanceof(MalVm *vm, MalValue value, MalValue target) {
     if (!mal_value_is_object(target)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Right-hand side of 'instanceof' is not an object");

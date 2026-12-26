@@ -410,6 +410,85 @@ export function run(mode, n) {
 		runs: guarded("openIterator"),
 	},
 	{
+		name: "a Map taken apart by its loop, before and after it iterates in its own way",
+		source: `
+function probe(n, cut, map, change) {
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    if (i === cut) change(map);
+    for (const [key, value] of map) total += key * 2 + value;
+  }
+  return total;
+}
+export function run(mode, n) {
+  const change = (map) => { map[Symbol.iterator] = function* () { yield new Set([5, 6]); }; };
+  return probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : -1, new Map([[1, 2], [3, 4]]), change);
+}`,
+		runs: guarded("destructure"),
+	},
+	{
+		name: "leaving an iteration early, before and after its iterator can be closed",
+		pack: "mutable",
+		source: `
+function probe(n, cut, list, change) {
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    if (i === cut) change();
+    for (const item of list) { total += item; break; }
+  }
+  return total;
+}
+export function run(mode, n) {
+  let closed = 0;
+  const prototype = Object.getPrototypeOf([][Symbol.iterator]());
+  const change = () => { prototype.return = () => { closed++; return {}; }; };
+  try {
+    return [probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : -1, [3, 4], change), closed];
+  } finally {
+    delete prototype.return;
+  }
+}`,
+		runs: guarded("iteratorClose"),
+	},
+	{
+		name: "instanceof before and after a class it extends tests in its own way",
+		source: `
+function probe(n, cut, values, target, change) {
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    if (i === cut) change();
+    if (values[i % 4] instanceof target) total++;
+  }
+  return total;
+}
+export function run(mode, n) {
+  class Base {}
+  class Derived extends Base {}
+  const change = () =>
+    Object.defineProperty(Base, Symbol.hasInstance, { value: (value) => value === 7 });
+  const values = [new Derived(), new Base(), 7, null];
+  return probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : -1, values, Derived, change);
+}`,
+		runs: guarded("instanceOf"),
+	},
+	{
+		name: "instanceof a function whose prototype is replaced",
+		source: `
+function probe(n, value, target) {
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    if (i === n / 2) target.prototype = {};
+    if (value instanceof target) total++;
+  }
+  return total;
+}
+export function run(mode, n) {
+  function Old() {}
+  return probe(n, new Old(), Old);
+}`,
+		runs: [{ mode: "change", calls: { instanceOf: noSlowPath } }],
+	},
+	{
 		name: "an Array opened for iteration after its prototype iterates in another way",
 		pack: "mutable",
 		source: `

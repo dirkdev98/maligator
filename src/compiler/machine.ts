@@ -146,6 +146,17 @@ export interface Machine<Relocation = unknown> {
 		b: General,
 		to: Label,
 	): void;
+	/**
+	 * Unless the low half of `counted` is above `index`, unsigned 32 bits each, and its upper
+	 * half has every bit of `set` and none of `clear`, which adjoin. Clobbers TAG.
+	 */
+	branchUnlessCounted(
+		counted: General,
+		index: General,
+		set: number,
+		clear: number,
+		to: Label,
+	): void;
 	/** On the low byte, which is all that a C `bool` defines. */
 	branchByte(a: General, nonzero: boolean, to: Label): void;
 	branchDouble(test: DoubleTest, a: Double, b: Double, to: Label): void;

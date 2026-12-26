@@ -196,6 +196,8 @@ const COMPILER_ONLY: ReadonlySet<string> = new Set([
 const HEADER_ONLY: ReadonlySet<string> = new Set([
 	// The section of the pack's own frame descriptor, which code reaches by its symbol.
 	"MAL_POC_FRAMES_SECTION",
+	// Code stores this one and tests for it as a zero word.
+	"MAL_POC_ACTIVE_ARRAY_CURSOR",
 ]);
 
 type RuntimeOperation = (typeof RUNTIME)[number];
