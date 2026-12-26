@@ -168,7 +168,7 @@ static MalValue node_delay_percentile(
     }
     MalNodeDelayHistogram *state = node_delay_state(callee);
     if (state->count == 0) return mal_value_from_i32(0);
-    u64 target = (u64) ceil((double) state->count * percent / 100);
+    u64 target = (u64) fmax(1.0, round((double) state->count * percent / 100));
     u64 count = state->zero_count;
     if (count >= target) return mal_value_from_i32(0);
     for (usize i = 0; i < countof(state->buckets); i++) {

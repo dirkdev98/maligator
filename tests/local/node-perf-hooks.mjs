@@ -217,7 +217,8 @@ console.log("histogram zero", histogram.min, histogram.max, histogram.percentile
 histogram.record(1);
 console.log(
 	"histogram zero and one",
-	histogram.percentile(50),
+	histogram.percentile(60),
+	histogram.percentile(75),
 	histogram.percentile(100),
 );
 histogram.reset();
