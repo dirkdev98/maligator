@@ -1,0 +1,62 @@
+name: Schedule Darwin remainder
+
+on:
+  schedule:
+    - cron: "43 * * * *"
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: schedule-darwin-remainder
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Resolve current main and prior tested revisions
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Dispatch the newest uncovered revision
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          runs=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/darwin-remainder.yml/runs" \
+            -f branch=main -f event=workflow_dispatch -f per_page=100)
+          if jq -e 'any(.workflow_runs[]; .status != "completed")' <<< "$runs" >/dev/null; then
+            echo "Darwin remainder already has an active run."
+            exit 0
+          fi
+          cutoff=$(date -u -d '1 hour ago' +%FT%TZ)
+          if jq -e --arg cutoff "$cutoff" 'any(.workflow_runs[]; .created_at > $cutoff)' \
+            <<< "$runs" >/dev/null; then
+            echo "Darwin remainder ran within the last hour."
+            exit 0
+          fi
+          revisions=$(jq -r '.workflow_runs[] | .id as $id |
+            (.display_title | capture("^Darwin remainder (?<sha>[0-9a-f]{40})$").sha) |
+            [$id, .] | @tsv' <<< "$runs")
+          while IFS=$'\t' read -r run prior; do
+            if [[ -z "$prior" ]] || ! git merge-base --is-ancestor "$sha" "$prior"; then
+              continue
+            fi
+            verified=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" --jq \
+              'any(.jobs[]; .name == "Verify the requested main revision" and .conclusion == "success")')
+            if [[ "$verified" == true ]]; then
+              echo "Darwin remainder already has a run for $prior."
+              exit 0
+            fi
+          done <<< "$revisions"
+          cold=false
+          if [[ "$(date -u +%u-%H)" == 6-02 ]]; then cold=true; fi
+          gh workflow run darwin-remainder.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            -f revision="$sha" -f cold="$cold"

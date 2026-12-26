@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
+import { sanitizerMode } from "../src/build-flags.ts";
 import { CommandProgress } from "../src/command-progress.ts";
 import {
 	nestedTestWorkerAllocation,
@@ -46,10 +47,14 @@ const nativeProject = userArguments.some(
 const selectedTestFiles = userArguments.filter((argument) =>
 	argument.endsWith(".test.ts"),
 ).length;
+const preparedNativeSelection =
+	selectedTestFiles > 1 &&
+	sanitizerMode() === "none" &&
+	Boolean(process.env.MALIGATOR_RUNTIME_PACK || process.env.MALIGATOR_DRIVER_PACK);
 const plannedAllocation = nestedTestWorkerAllocation(
 	budget,
 	selectedTestFiles,
-	nativeProject,
+	nativeProject && !preparedNativeSelection,
 );
 const testWorkers =
 	process.env.MAL_TEST_WORKERS === undefined

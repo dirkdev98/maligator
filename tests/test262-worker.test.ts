@@ -70,7 +70,8 @@ const CASES: Record<string, Case> = {
 		frontmatter: { flags: ["noStrict"] },
 	},
 	"test/flags/raw.js": {
-		source: `with ({}) {}
+		source: `#!/usr/bin/env node
+with ({}) {}
 if (typeof assert !== "undefined" || typeof Test262Error !== "undefined")
 	throw new Error("harness evaluated");
 `,

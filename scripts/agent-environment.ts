@@ -4,7 +4,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { inspectMaligatorCache } from "../src/cache-management.ts";
+import { inspectActiveCacheCommands } from "../src/cache-management.ts";
 import { normalAgentEnvironmentPlan } from "./command-requirements.ts";
 import { assertLoopbackAvailable } from "./test-environment.ts";
 
@@ -175,10 +175,15 @@ async function inspectAgentEnvironment(workspace: string) {
 			error: error instanceof Error ? error.message : String(error),
 		};
 	}
-	const cache = inspectMaligatorCache();
+	const activeMaligatorCommands = directories.maligatorCache?.ok
+		? inspectActiveCacheCommands(plan.paths.maligatorCache)
+		: [];
 	const activity = cpuActivity();
 	const power = powerActivity();
-	const deferHeavyCommand = shouldDeferHeavyCommand(activity, cache.activeLeases);
+	const deferHeavyCommand = shouldDeferHeavyCommand(
+		activity,
+		activeMaligatorCommands.length,
+	);
 	return {
 		schema: 2 as const,
 		plan,
@@ -186,7 +191,7 @@ async function inspectAgentEnvironment(workspace: string) {
 		activity: {
 			...activity,
 			power,
-			activeMaligatorCommands: cache.activeCommands,
+			activeMaligatorCommands,
 			recommendation: deferHeavyCommand ? "defer-heavy" : "ready",
 			performanceLock: false as const,
 		},

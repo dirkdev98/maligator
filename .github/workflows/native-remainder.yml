@@ -12,12 +12,12 @@ permissions:
 
 concurrency:
   # Keep the cold scheduled check and explicit requests out of the push queue.
-  group: native-remainder-${{ github.event_name }}
+  group: native-remainder-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   native-remainder:
-    name: ${{ startsWith(matrix.os, 'macos') && 'macOS ARM' || endsWith(matrix.os, '-arm') && 'Linux ARM64' || 'Linux' }} remaining ${{ matrix.lane }} ${{ matrix.shard }}/${{ matrix.shards }}
+    name: ${{ endsWith(matrix.os, '-arm') && 'Linux ARM64' || 'Linux' }} remaining ${{ matrix.lane }} ${{ matrix.shard }}/${{ matrix.shards }}
     permissions:
       contents: read
       # The cache-line save step deletes the snapshot it superseded.
@@ -26,81 +26,24 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-26.04, lane: native, shard: 1, shards: 3 }
-          - { os: ubuntu-26.04, lane: native, shard: 2, shards: 3 }
-          - { os: ubuntu-26.04, lane: native, shard: 3, shards: 3 }
-          - { os: ubuntu-26.04, lane: sanitizer, shard: 1, shards: 2 }
-          - { os: ubuntu-26.04, lane: sanitizer, shard: 2, shards: 2 }
-          - { os: ubuntu-26.04-arm, lane: native, shard: 1, shards: 3 }
-          - { os: ubuntu-26.04-arm, lane: native, shard: 2, shards: 3 }
-          - { os: ubuntu-26.04-arm, lane: native, shard: 3, shards: 3 }
-          - { os: ubuntu-26.04-arm, lane: sanitizer, shard: 1, shards: 2 }
-          - { os: ubuntu-26.04-arm, lane: sanitizer, shard: 2, shards: 2 }
-          - { os: macos-15, lane: native, shard: 1, shards: 3, weights: "3,3,2" }
-          - { os: macos-15, lane: native, shard: 2, shards: 3, weights: "3,3,2" }
-          - { os: macos-15, lane: native, shard: 3, shards: 3, weights: "3,3,2" }
-          - {
-              os: macos-15,
-              lane: sanitizer,
-              shard: 1,
-              shards: 2,
-              weights: "8,7",
-              owner: true,
-            }
+          - { os: ubuntu-26.04, lane: native, shard: 1, shards: 4 }
+          - { os: ubuntu-26.04, lane: native, shard: 2, shards: 4 }
+          - { os: ubuntu-26.04, lane: native, shard: 3, shards: 4 }
+          - { os: ubuntu-26.04, lane: native, shard: 4, shards: 4 }
+          - { os: ubuntu-26.04, lane: sanitizer, shard: 1, shards: 3 }
+          - { os: ubuntu-26.04, lane: sanitizer, shard: 2, shards: 3 }
+          - { os: ubuntu-26.04, lane: sanitizer, shard: 3, shards: 3 }
+          - { os: ubuntu-26.04-arm, lane: native, shard: 1, shards: 4 }
+          - { os: ubuntu-26.04-arm, lane: native, shard: 2, shards: 4 }
+          - { os: ubuntu-26.04-arm, lane: native, shard: 3, shards: 4 }
+          - { os: ubuntu-26.04-arm, lane: native, shard: 4, shards: 4 }
+          - { os: ubuntu-26.04-arm, lane: sanitizer, shard: 1, shards: 3 }
+          - { os: ubuntu-26.04-arm, lane: sanitizer, shard: 2, shards: 3 }
+          - { os: ubuntu-26.04-arm, lane: sanitizer, shard: 3, shards: 3 }
     uses: ./.github/workflows/native-remainder-shard.yml
     with:
       os: ${{ matrix.os }}
       lane: ${{ matrix.lane }}
       shard: ${{ matrix.shard }}
       shards: ${{ matrix.shards }}
-      weights: ${{ matrix.weights || '' }}
-      owner: ${{ matrix.owner == true }}
-
-  macos-smoke-slot:
-    name: Give CI smoke its macOS slot
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: read
-    steps:
-      - name: Wait for the smoke job to start
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          api="repos/$GITHUB_REPOSITORY/actions"
-          # A queued or superseded CI run must not hold back the remainder.
-          for attempt in {1..12}; do
-            if ! run=$(timeout 5s gh api --method GET "$api/workflows/ci.yml/runs" \
-                -f event=push -f branch=main -f head_sha="$GITHUB_SHA" \
-                --jq '.workflow_runs[0] | [.id, .status] | @tsv'); then
-              break
-            fi
-            read -r run_id status <<< "$run"
-            if [[ "$status" == completed ]]; then
-              exit 0
-            fi
-            if [[ "$status" == in_progress ]] &&
-                [[ "$(timeout 5s gh api "$api/runs/$run_id/jobs" --jq \
-                  'any(.jobs[]; .name == "macOS ARM smoke" and (.status == "in_progress" or .status == "completed"))')" == true ]]; then
-              exit 0
-            fi
-            sleep 10
-          done
-          echo "GitHub Actions will queue the shard if all macOS runners are busy."
-
-  macos-sanitizer-remainder:
-    name: macOS ARM remaining sanitizer 2/2
-    needs: macos-smoke-slot
-    if: "!cancelled()"
-    permissions:
-      contents: read
-      actions: write
-    uses: ./.github/workflows/native-remainder-shard.yml
-    with:
-      os: macos-15
-      lane: sanitizer
-      shard: 2
-      shards: 2
-      weights: "8,7"
+      cold: ${{ github.event_name == 'schedule' }}

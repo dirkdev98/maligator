@@ -86,6 +86,19 @@ describe("website deployment inputs", () => {
 		expect(siteInputDigest(root)).toBe(original);
 	});
 
+	it.each([
+		"tests/corpus/known-differences.json",
+		"tests/local/intl-date-matrix.differences.json",
+	])("uses %s to detect a changed compatibility page", (file) => {
+		git("init", "--quiet");
+		write(file, "[]");
+		commit();
+		const original = siteInputDigest(root);
+
+		write(file, '["fixture difference"]');
+		expect(siteInputDigest(root)).not.toBe(original);
+	});
+
 	it("includes chart history even when the current baseline bytes return to an earlier value", () => {
 		git("init", "--quiet");
 		write("bench/baseline.json", '{"measurement":1}\n');

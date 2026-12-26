@@ -62,9 +62,10 @@ for documentation generation and previews.
 ## Environment and coordination
 
 Run `npm run env:check -- --json` before builds, tests, or benchmarks. It probes
-workspace, temporary, Maligator/npm/Cargo cache writes and loopback `listen(0)`;
-unit and quality wrappers also need cache leases. Read-only inspection needs none
-of these capabilities. Network access and Git writes are separate permissions.
+workspace, temporary, Maligator/npm/Cargo cache writes and loopback `listen(0)`,
+and reads live command leases for its activity report. Unit and quality wrappers
+also need cache leases. Read-only inspection needs none of these capabilities.
+Network access and Git writes are separate permissions.
 
 If the probe confirms an `EPERM` or `EACCES` capability failure, correct the sandbox
 and rerun the exact command before diagnosing product code. Before heavy work,
@@ -95,20 +96,27 @@ one-shot commands: `npm test` and `npm run test:unit` run once by default, so pa
 | Format the files you changed               | `npx oxfmt <files>`                     |
 | CI result of a pushed commit               | `npm run ci:status -- <sha>`            |
 
+TypeScript's incremental state lives under `.cache/type-check/` so repeated checks
+can reuse it after a build-guest sync.
+
 Documentation-only changes need formatting, links, and command checks; website
 changes also need relevant generation, routes, and behavior. Do not rebuild the
 runtime for prose edits.
 
 CI owns acceptance. Every pull request and push runs the canonical check gate; every
-push to `main` also runs the native remainder, Extended CI (self-hosted checks and slow
-unit tests), the website deploy when the push changes what it builds, and, once CI
-passes, the full Test262 corpus. Continue independent work while checks run. Acceptance
+push to `main` also runs the Linux native remainder, Extended CI (self-hosted checks
+and slow unit tests), the website deploy when the push changes what it builds, and the
+full Test262 corpus beside CI. The Darwin native remainder covers the newest `main`
+revision at most hourly and has its own coverage verdict. Continue independent work while checks run. Acceptance
 stays pending until the required coverage succeeds. A red run doesn't hold back a push:
 keep watching CI and make the failure the next fix. A push to `main` replaces only a
 waiting run, never a running one. Check acceptance of a pushed commit with `npm run
 ci:status -- <sha>`, and wait on one in the background with `npm run ci:status -- <sha>
---wait` instead of a hand-written watcher. Open logs or artifacts only for a failure;
-don't download, hash or re-verify artifacts of green runs. Without push authority,
+--wait` instead of a hand-written watcher. The waiter checks every 15 seconds
+subject to GitHub's rate limits, and loads job details when reporting a verdict.
+Push coverage uses runs triggered by a push to `main`. A successful catalog refresh
+dispatch reports incomplete push coverage.
+Open logs or artifacts only for a failure. Without push authority,
 report what ran locally and what remains for CI instead of substituting a local gate.
 Check is a curated gate, not every native fixture or the full standards corpus; use
 `test:help`, tier `--list`/`--plan=json`, the manifests and [CI
@@ -121,7 +129,7 @@ tests belong in `tests/test-suite-unit-full-only.txt`. For compiler changes, use
 
 ## Standards and baselines
 
-The full Test262 corpus runs only on CI: the Test262 workflow runs it after CI passes on
+The full Test262 corpus runs only on CI: the Test262 workflow runs it beside CI on
 every push to `main`. Do not run it locally (unfiltered `npm run test262`,
 `test262:report`, `test:full`, or `test:full:report`); filtered runs and the regression
 manifests remain normal development tools. Reproduce Test262 cases through its runner so
@@ -162,6 +170,8 @@ environment; changed source or incomplete coverage cannot establish acceptance.
 
 ## Artifact hygiene
 
+- Suite runs retain stage logs beside the report and print a limited excerpt
+  for failures. Use `--full-output` to stream every stage.
 - Use one task-scoped `.cache/` directory for retained evidence and OS temporary
   directories with cleanup in `finally` for disposable intermediates. Keep profiles,
   logs, captures, and scratch scripts out of tracked directories.

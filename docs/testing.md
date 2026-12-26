@@ -76,8 +76,9 @@ Use `npm run test:help` for tier policy and
 `npm run test:check -- --list` (or another tier) to inspect exact stage commands
 without executing them. `--plan=json` adds machine-readable CPU, approval, sandbox,
 and user/npm/Cargo cache requirements. `npm run env:check -- --json` probes those
-paths and loopback binding, then reports current CPU and active Maligator commands;
-heavy work may be deferred when busy, without an execution lock. `-h`/`--help` is
+paths and loopback binding, then reports current CPU and active Maligator commands
+from their leases. Use `node ./src/index.ts cache status` for artifact inventory or sizes.
+Heavy work may be deferred when busy, without an execution lock. `-h`/`--help` is
 also side-effect-free on the Test262 and WPT runners.
 
 ## Node test suites
@@ -114,7 +115,11 @@ test:unit:full-only -- tests/poc/<file>`. A package under `packages/` keeps its 
 package can be published on its own. A new native test enters the full tier by default.
 Add it to a smoke or check manifest only when its signal and runtime fit that tier's
 fixed budget. Add an unusually slow unit or subprocess integration test to
-`tests/test-suite-unit-full-only.txt`; ordinary unit tests run in smoke/check.
+`tests/test-suite-unit-full-only.txt`. Ordinary unit tests run in smoke/check.
+Keep subprocess tests in the regular lane when they are fast and independent of a
+runtime pack. Tests that link an executable in the Vitest process run in the full-only
+lane, whose separate processes prevent Linux from inheriting another linker's write
+descriptor.
 
 Optimization regressions must establish that their fixture selects or executes the
 intended path, then verify observable behavior and relevant fallback cases. Prefer
@@ -124,8 +129,10 @@ the contract, such as a handcrafted cache probe sequence. Semantic output checks
 verify loop results.
 
 Native global setup resolves the driver's runtime pack before timed hooks. CI provides
-the manifest, and local Vitest runs prepare or reuse a pack for the host. A fixture
-compiles inside its own test or hook so its diagnostics reach that file. Darwin arm64
+the manifest. Local Vitest checks the pack identity against the current sources,
+target, toolchain and build options. A matching pack uses its own verified files
+without opening the original runtime archives. A fixture compiles inside its own
+test or hook so its diagnostics reach that file. Darwin arm64
 uses a UBSan pack and Linux x86-64 uses an ASan+UBSan pack. The packs instrument runtime
 C. Both native and portable programs execute against that runtime. Fixtures that opt
 into compile-time performance counters use their own pack variant. Compiled code relies
@@ -138,6 +145,11 @@ failure reports.
 Do not guess when a regression plausibly belongs in more than one lane, such as
 Test262 versus native or WPT versus native. Ask the user which acceptance boundary
 they want before adding the test.
+
+When you supply a prepared pack through `MALIGATOR_DRIVER_PACK` or
+`MALIGATOR_RUNTIME_PACK` and name several normal native fixtures, the runner uses
+the worker budget for concurrent test processes. One fixture can still use the full
+budget for its own native preparation.
 
 ## Focused compiler verification
 
@@ -158,6 +170,10 @@ After cohesive work, batch type-check and lint, then rely on CI's complete check
 for the pushed checkpoint instead of running the gate locally. Without push authority,
 report which focused lanes ran and what remains for CI. Focused full-tier fixtures
 still run when relevant; a check pass does not replace them.
+
+`npm run type-check` uses the pinned native TypeScript compiler. It stores incremental
+state in `.cache/type-check/` so the build guest can reuse it across source syncs.
+`npm run lint:ci` checks generated outputs, lint rules, and formatting.
 
 A raw Test262 file may require harness includes; reproduce it through
 `scripts/test262.ts --filter <path> --variant strict --policy bail` instead of assuming
@@ -185,8 +201,8 @@ selected and stay fixed above four workers. The cumulative check and full gates 
 use the scaled cold smoke completion budget because preceding benchmark work can evict
 an exact artifact while leaving the coarse cache roots intact. The fuse does not kill a
 native build in progress because terminating an npm wrapper can orphan compiler
-descendants. Both budgets include cache population rather than silently excluding it
-from the measurement.
+descendants. Both budgets include cache population. A lane without smoke stages skips
+the smoke cache fingerprint and fuse.
 
 Smoke and check compile their standards selections and run them on the target's runtime
 pack. Full reruns the complete Test262 corpus and curated WPT set through the
@@ -229,11 +245,10 @@ and CI job budgets remain separate.
 
 Pull requests and pushes to `main` run the canonical check tier on Linux x64 and
 Linux ARM64, the smoke tier on macOS ARM, and the full tier's [driver lane](#driver-lane)
-on all three. The
-macOS gate also verifies isolate ownership after Worker joins. The active `main` gate finishes while the newest push waits; newer pushes
-replace its pending successor. Pull request updates cancel superseded runs. The
-Linux quality lane runs first. Standards and the native shards start once it
-passes, using each runner's four-worker budget:
+on all three. The macOS gate also verifies isolate ownership after Worker joins. The
+active `main` gate finishes while the newest push waits; newer pushes replace its pending
+successor. Pull request updates cancel superseded runs. Linux quality, standards and native
+shards start together, using each runner's four-worker budget:
 
 ```sh
 npm run test:check -- --workers 4 --lane quality
@@ -275,32 +290,39 @@ read-only repository permissions, bounds execution, and retains the bundle and l
 as `linux-diagnostic-<run>-<attempt>`. The entry point receives its directory through
 `DIAGNOSTIC_DIR`; keep generated evidence beneath `.cache/linux-diagnostic`.
 
-The native-remainder workflow runs on pushes to `main`, Saturdays at 02:43 UTC,
-and manual dispatch. Linux x64, Linux ARM64 and macOS ARM each run separate native
-and sanitizer shards with a three-hour limit per job. For a push, a Linux job gives CI
-smoke time to claim a macOS runner before submitting the last sanitizer shard.
-GitHub queues that shard until a macOS runner frees up. The slot check is bounded so
-a delayed or superseded CI run cannot hold up the remainder.
+The Native remainder workflow runs Linux x64 and Linux ARM64 on pushes to `main`,
+Saturdays at 02:43 UTC, and manual dispatch. The Saturday run prepares its inputs
+cold. Each architecture covers separate normal and sanitizer shards.
+
+Darwin remainder covers a named `main` revision across three shards that balance native,
+UBSan and leak audit work. The scheduler checks the newest `main` revision at minute 43
+of each hour. It dispatches only when no run is active, the last dispatch was at least
+an hour earlier, and the revision has no run at that commit or a descendant. For a
+manual check, dispatch Darwin remainder on `main` with the full commit SHA. Smoke and
+driver verification run on every push. Set the repository variable
+`MALIGATOR_MACOS_RUNNER` to select an ARM runner label for these jobs. The default is
+`macos-15`.
 
 ```sh
-npm run test:native:remainder -- --workers 4 --lane native --shard 1/3
-npm run test:native:remainder -- --workers 4 --lane sanitizer --shard 1/2
+npm run test:native:remainder -- --workers 4 --lane native --shard 1/4
+npm run test:native:remainder -- --workers 4 --lane sanitizer --shard 1/3
+npm run test:native:remainder -- --workers 3 --lane remainder --shard 1/3
 ```
 
-This derives the remaining native files from the same manifests as the full gate,
-without repeating check's fixtures, quality, or standards. macOS also runs its leak
-audit in the normal dimension. The runner completes every selected stage to collect
-failures and retains source-bound reports for fourteen days. These reports remain
-partial full-tier evidence. The shard plan determines which jobs install libuv
-for the FFI close suite and which Linux jobs start PostgreSQL 17 and enable the
-live postgres.js suites. Scheduled and explicitly dispatched runs have their own
-queues so a push cannot replace them while they wait.
+The same manifests supply the full gate and remainder. Shards retain source-bound
+reports for fourteen days and complete every selected stage to collect failures. The
+shard plan determines which jobs install libuv for FFI and which Linux jobs start
+PostgreSQL 17 for the live postgres.js suites. The Darwin failure summary links the
+commit range since the last green hourly run. `ci:status` reports Darwin remainder
+coverage separately from the per-push verdict.
 
 Extended CI also runs on pushes to `main` and manual dispatch. Independent Linux jobs
-run the full-only unit tests, the installed CLI check, compiled WPT and the npm program
-corpus. The short checks run Rust runtime tests, the notice check, focused Test262 and
-WPT GC coverage, and the GC helper race check under ThreadSanitizer. The full Test262 corpus
-runs in its own workflow after CI; these jobs do not update either baseline.
+run the slow units, the installed CLI check, compiled WPT and the npm program corpus.
+The slow unit shards cover the full-only files outside the driver lane, plus pack
+relocation after fresh fixture preparation. Independent quick checks cover Rust runtime
+tests, third-party notices, focused Test262 and WPT GC coverage, and the GC helper race
+under ThreadSanitizer. The full Test262 corpus
+runs in its own workflow beside CI; these jobs do not update either baseline.
 
 The **Primordial catalog** workflow runs on manual dispatch and on pushes to `main`
 that change more than tests, prose or benchmark data. Four Linux shards capture every
@@ -334,31 +356,29 @@ developer cache can exceed the repository's 10 GB Actions allowance. Gate report
 retained on success and failure for seven days, including their tested source identity.
 The standards lane alone prepares the Test262 corpus. Release workflows remain separate.
 
-Every push to `main` whose CI run passes also runs the complete compiled/normal Test262
-corpus in the Test262 workflow, started after CI so its jobs never queue the gate. Four
-jobs each run both language variants over an interleaved quarter of the corpus
-(`scripts/test262.ts --shard INDEX/COUNT`) and check it against the committed baseline.
-A report job then merges the four combined reports with `scripts/test262-merge.ts`,
-which refuses a missing, repeated or overlapping quarter and quarters with different
-plans or frozen inputs, into the same complete report a full run writes with every
-quarter's inventory listed, and retains it for fourteen days. It then audits the four
-quarters with `scripts/test262-audit.ts`; a failed audit fails the run and blocks a
-baseline refresh. The shard jobs prepare the runtime pack with the pinned toolchain,
-restore the standards lane's native cache line without saving their own, because that
-lane prepares the same runtime pack, and use every runner core instead of the default
-half. A manually dispatched run has its own concurrency group per branch, so it never
-replaces `main`'s waiting run. For push-triggered runs the report job maintains one open
-issue named `Automated Test262 regressions` that lists every current regression. It
-closes the issue after the next regression-free run and never reopens a closed one: a
-later regression opens a new issue. It also commits `scripts/test262.json` when the
-complete report has no regressions and newly passing tests, as long as the tested
-revision is still `main`. Regressions are never accepted into the baseline. Manually
-dispatched runs check the existing baseline without changing it or touching the issue.
+Every push to `main` starts the complete compiled/normal corpus in the Test262 workflow
+beside CI. Each shard runs both language variants for its assigned files and compares
+them against the committed baseline. The report job merges the reports and checks the
+raw inventories against the pinned corpus with `scripts/test262-audit.ts`. Missing or
+overlapping coverage, mismatched inputs and regressions each fail the workflow. The
+report annotates the run with regression and improvement counts, and keeps the merged
+report for fourteen days. Refresh the Test262 scheduling weights from raw inventory
+files with `node scripts/test262-durations.ts <inventory.jsonl>...`. A manually dispatched
+run has its own concurrency group per ref.
 
-A run is named after the commit it tested, because a run started after CI records the
-`main` of that moment as its head, and the report job annotates it with the regression
-and improvement counts. `npm run ci:status -- <sha>` uses both to report a pushed
-commit's push runs, Test262 included, in one view.
+The Publish Test262 results workflow joins a successful CI push run and an audited
+Test262 push report for the same SHA. While that revision is still `main`, it maintains
+the `Automated Test262 regressions` issue and imports newly passing tests into
+`scripts/test262.json` when the report has zero regressions. Branch dispatches cannot
+publish.
+
+`npm run ci:status -- <sha>` reports the commit's push workflows on `main`, including
+Test262. A successful catalog refresh dispatch without push runs reports CI-only
+coverage with exit code 3. Test262 reports are matched by the push SHA or, for
+CI-triggered records, by the tested SHA in the run title. The report job supplies the
+regression and improvement counts. With `--wait`, the status command rechecks workflow
+summaries every 15 seconds subject to GitHub's rate limits. It uses conditional requests
+between polls and shows completed job details when it prints the verdict.
 If a required run was cancelled or skipped, the commit's coverage is incomplete.
 
 ### Driver lane
@@ -368,19 +388,30 @@ against a prepared runtime pack: the entries of `tests/test-suite-unit-full-only
 that match a glob pattern in `tests/test-suite-unit-driver.txt`, so a new test under
 `tests/poc/` joins the lane without a second registration. The full tier runs them as
 a stage of their own instead of in the full-only stage. CI runs the lane on each host
-a pack targets, in two shards beside the check gate:
+a pack targets, in three shards per host. The allocation differential file is split by
+case location. Each shard checks its filtered cases against Vitest's live collection,
+then runs them alongside its share of the other files. The same selection command
+reproduces a driver shard locally.
 
 ```sh
-npm run test:full -- --workers 4 --policy complete --lane driver --shard 1/2   # Linux
-npm run test:full -- --workers 3 --policy complete --lane driver --shard 1/2   # macOS ARM
+lines=$(node scripts/test-suite-driver-cases.ts select 1/3)
+npm run test:full -- --policy complete --lane driver --shard 1/3 --driver-case-lines "$lines"
 ```
+
+Refresh the allocation case weights with
+`node scripts/test-suite-driver-cases.ts refresh VITEST_JSON...` using Vitest JSON
+reports that contain the allocation differential cases.
 
 Before the lane, the local `runtime-pack` action prepares the host's pack with
 `src/runtime-pack/prepare.ts` and exports its manifest as `MALIGATOR_DRIVER_PACK`. On Linux
-it also installs the pinned Zig and Rust's target of the pack, which
-`tests/linux-pack.test.ts` needs to run instead of skipping. Most driver tests build Mach-O executables and skip on Linux,
-where the lane exercises the Linux pack and its build of the two-function fixture. On
-macOS the action also prepares the UBSan pack that the runtime-boundary test builds.
+it also installs the pinned Zig and Rust target so the lane can prepare Linux packs and
+link ELF executables. The lane runs driver behavior on each supported host. Tests for
+Mach-O placement and patching run on macOS, where the action also prepares the UBSan pack
+for the runtime-boundary test.
+
+During one invocation, tests that use the native driver share its executable and
+build store by compiler, linker and pack identity. The self-build test makes a fresh
+Node-hosted reference so it can compare two independent driver builds.
 
 `Linux check` combines the check tier only, so it neither waits for the driver jobs
 nor reads their reports, and their artifacts are named apart from its
@@ -388,18 +419,12 @@ nor reads their reports, and their artifacts are named apart from its
 source-bound report is retained for fourteen days as
 `driver-<host>-reports-<run>-<attempt>`.
 
-The driver jobs cache the pack's runtime libraries with `scripts/ci-native-cache.ts`,
-in one line per runner image and target. The action imports the line's newest
-snapshot, prepares, exports the shared stages that preparation read or built, and
-saves a replacement only when its digest changed, on pull requests as well as on
-`main`. It then deletes the older snapshots of the line. The prepared pack itself is
-not cached: its identity covers the digests of those libraries, so preparation
-resolves them either way, and staging a pack from warm libraries takes seconds.
-Unlike the native lines, the Linux job also caches the pinned Zig and Zig's global
-cache, which holds the glibc stubs, C++ runtime and compiler-rt that Zig's driver
-builds for the pack's link. That entry is keyed on `src/toolchain-fetch.ts`, which pins
-Zig, and `src/runtime-target.ts`, which sets the target and flags of those builds. A
-change to the latter starts from the previous entry of the same Zig release.
+The runtime-pack action restores prepared packs with their content-addressed runtime
+libraries. Each cache line is scoped to the runner image, target and variants it
+prepares. The pack preparer recomputes its identity from the current inputs and verifies
+every file of a matching pack before using it. Linux also restores pinned Zig and its
+global library cache. The full Test262 shards prepare their own realms and
+runtime-compiler variant. The scheduled native remainder exercises cold preparation.
 
 ## Worker budgets
 
@@ -442,6 +467,9 @@ Each test-suite execution prints a retained machine-readable report at
 `.cache/mal-build/test-suite/runs/<run-id>/report.json`. In-progress reports are updated
 in that run directory; completed reports are retained across subsequent runs. The latest
 report is also published atomically at `report-<tier>[-<lane>].json` for discovery.
+By default, stage logs are saved beside the report and linked by its `outputPath`
+fields. Failures print a short excerpt and the stage log path. Pass `--full-output`
+to stream the complete stage output. GitHub Actions streams it in the job log.
 Native-remainder runs use `report-full-native-remainder[-<lane>].json` so they never
 replace the latest complete full-gate report. Reports record the Git revision, dirty
 state, a content digest of tracked and non-ignored untracked files, host/Node/compiler
@@ -453,7 +481,9 @@ forks write process-local JSONL while running, so telemetry does not serialize t
 native suite; reports count the contributing processes explicitly. Test verdicts and
 program output are recomputed. Test262 keeps the pack and its runner in the shared
 cache. Each invocation uses a temporary compiler store shared by its workers and removes
-the store and generated products when it finishes.
+the store and generated products when it finishes. Each case imports its harness files
+as separate global scripts, so the compiler reads their bodies as it resolves the
+imports.
 
 ## Policies
 
