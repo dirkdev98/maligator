@@ -11,7 +11,10 @@ use crate::intl_parts::{
     EXPONENT_SEPARATOR, FRACTION, GROUP, INFINITY, INTEGER, LITERAL, NAN, PERCENT_SIGN, UNIT,
 };
 use crate::intl_notation::{self as notations, plural_operands, Notation, ENGINEERING, SCIENTIFIC};
-use crate::intl_plural::{ranges, NumericOperand};
+use crate::intl_plural::{
+    category_index, range_category_index, ranges, NumericOperand, RangeTable, CATEGORIES,
+    CATEGORY_COUNT,
+};
 use crate::intl_recent::Recent;
 use crate::intl_rounding::NumberRounding;
 use crate::intl_unit::{UnitFormat, UnitSpec};
@@ -40,7 +43,7 @@ struct Currency {
     display: i32,
     accounting: bool,
     /// The text around the number for each plural category, when it has the name.
-    names: Option<Box<[String; 6]>>,
+    names: Option<Box<[String; CATEGORY_COUNT]>>,
 }
 
 struct Unit {
@@ -81,7 +84,7 @@ struct NumberPlan {
     modifiers: [OnceCell<Rc<Modifier>>; 6],
     /// Only for the notations and styles that depend on it.
     plurals: Option<PluralRules>,
-    ranges: &'static [u8; 36],
+    ranges: &'static RangeTable,
     outer: Outer,
     locale: String,
     style: i32,
@@ -105,16 +108,6 @@ struct Number {
     modifier: Rc<Modifier>,
     category: PluralCategory,
 }
-
-/// The categories in the order of the plural ranges and the units.
-const CATEGORIES: [PluralCategory; 6] = [
-    PluralCategory::Zero,
-    PluralCategory::One,
-    PluralCategory::Two,
-    PluralCategory::Few,
-    PluralCategory::Many,
-    PluralCategory::Other,
-];
 
 fn category_name(category: PluralCategory) -> &'static str {
     match category {
@@ -389,8 +382,9 @@ impl NumberPlan {
                 unit.write(category, sink, parts, write)
             }
             (Outer::CurrencyName, Some(names)) => {
-                let index = CATEGORIES.iter().position(|known| *known == category).unwrap_or(5);
-                let (before, after) = names[index].split_once("{0}").unwrap_or_default();
+                let (before, after) = names[category_index(category)]
+                    .split_once("{0}")
+                    .unwrap_or_default();
                 sink.tagged(CURRENCY, |sink| sink.write_str(before))?;
                 write(sink)?;
                 sink.tagged(CURRENCY, |sink| sink.write_str(after))
@@ -420,9 +414,7 @@ impl NumberPlan {
         let space = |character: Option<char>| {
             matches!(character, Some('\t'..='\r' | ' ' | '\u{85}' | '\u{200e}' | '\u{200f}'))
         };
-        let index = |category| CATEGORIES.iter().position(|known| *known == category).unwrap_or(5);
-        let category = self.ranges[index(start.category) * 6 + index(end.category)];
-        let category = CATEGORIES[usize::from(category)];
+        let category = CATEGORIES[range_category_index(self.ranges, start.category, end.category)];
         let one = |sink: &mut Sink<'_>, source, number: &Number| {
             sink.within(source, |sink| {
                 if collapsed {
