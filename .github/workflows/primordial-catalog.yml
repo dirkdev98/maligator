@@ -153,6 +153,8 @@ jobs:
       actions: write
     strategy:
       fail-fast: false
+      # CI also competes for the account's five hosted Darwin slots.
+      max-parallel: 2
       matrix:
         shard: [0, 1, 2, 3]
     steps:
