@@ -49,6 +49,35 @@ describe("native test pack cache input", () => {
 		});
 	});
 
+	it("prints the selected sanitizer shard with its eval counters", () => {
+		const result = spawnSync(
+			process.execPath,
+			[
+				command,
+				"--lane",
+				"sanitizer",
+				"--list",
+				"--pack-set",
+				"variants",
+				"--shard",
+				"1/2",
+				"--",
+				"tests/native/arguments-forwarding.test.ts",
+			],
+			{ encoding: "utf8", env: environment },
+		);
+		expect(result.status, result.stderr).toBe(0);
+		expect(JSON.parse(result.stdout)).toEqual([
+			{
+				primordials: "locked",
+				realmsEnabled: true,
+				runtimeCompiler: true,
+				perfStats: true,
+			},
+			{ primordials: "mutable" },
+		]);
+	});
+
 	it("resolves fixture pack options across the native and sanitizer corpus", async () => {
 		await expect(nativeTestPackVariants([])).resolves.toContainEqual({
 			primordials: "mutable",
