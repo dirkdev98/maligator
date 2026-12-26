@@ -111,18 +111,23 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)("scheduling on the %s host", (
 	test("a job that waits behind a slow one runs once, on a participant without work", () => {
 		const target = project({ variant: "wide" });
 		const reference = outcome(target, pack, ["--workers", "0"], driver);
-		const copy = inNewStore(target, "taken-back");
-		// This seed holds up every other job for long enough that the other participant ends first.
-		const { trace } = build(
-			copy,
-			pack,
-			["--perturb", "24", "--workers", "1", "--coordinator-compiles"],
-			driver,
-		);
-		expect(trace!.counters.jobsTakenBack).toBeGreaterThan(0);
-		const compiled = trace!.jobs.filter(({ type }) => type === "compile");
-		expect(new Set(compiled.map(({ module }) => module)).size).toBe(compiled.length);
-		expect(executableDigest(copy)).toBe(reference.executable);
+		// Which participant runs dry first also depends on the host's speed. Each of these seeds
+		// holds jobs up for the longest delay, and one of them has to leave a job waiting.
+		let takenBack = 0;
+		for (let seed = 24; takenBack === 0 && seed < 24 + 12 * 32; seed += 32) {
+			const copy = inNewStore(target, `taken-back-${seed}`);
+			const { trace } = build(
+				copy,
+				pack,
+				["--perturb", String(seed), "--workers", "1", "--coordinator-compiles"],
+				driver,
+			);
+			takenBack = trace!.counters.jobsTakenBack!;
+			const compiled = trace!.jobs.filter(({ type }) => type === "compile");
+			expect(new Set(compiled.map(({ module }) => module)).size).toBe(compiled.length);
+			expect(executableDigest(copy)).toBe(reference.executable);
+		}
+		expect(takenBack).toBeGreaterThan(0);
 	});
 
 	test("duplicated late replies and shapes are rejected and do not change the executable", () => {
