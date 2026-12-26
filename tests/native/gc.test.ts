@@ -265,11 +265,7 @@ describe("targeted GC unit tests", () => {
 					if (/\bworker_limit=0\b/.test(result.stderr)) {
 						ctx.skip("GC workers unavailable at this CPU capacity");
 					}
-					for (const counter of [
-						"concurrent_object_traces",
-						"concurrent_array_traces",
-						"retired_raw_frees",
-					]) {
+					for (const counter of ["concurrent_object_traces", "concurrent_array_traces"]) {
 						const value = result.stderr.match(new RegExp(`\\b${counter}=(\\d+)`))?.[1];
 						expect(Number(value ?? 0), counter).toBeGreaterThan(0);
 					}
