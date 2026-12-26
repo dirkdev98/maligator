@@ -12,8 +12,7 @@ export interface NativeTestPackVariant {
 	readonly perfStats?: boolean;
 }
 
-// Profiling and counters are independent of engine configuration. The fixtures
-// set these flags alongside their build options, often from parameterized cases.
+// Parameterized profiling flags travel through callbacks and helpers beyond the literal scan.
 const profilePacks: ReadonlyArray<{
 	variant: NativeTestPackVariant;
 	files: ReadonlyArray<string>;
@@ -80,6 +79,31 @@ function nativeTestFiles(filters: ReadonlyArray<string>): Array<string> {
 	return files;
 }
 
+function constantInitializer(syntax: typeof ts, identifier: ts.Identifier) {
+	for (let scope: ts.Node | undefined = identifier.parent; scope; scope = scope.parent) {
+		if (
+			syntax.isFunctionLike(scope) &&
+			scope.parameters.some(
+				({ name }) => syntax.isIdentifier(name) && name.text === identifier.text,
+			)
+		)
+			return undefined;
+		if (!syntax.isBlock(scope) && !syntax.isSourceFile(scope)) continue;
+		for (const statement of scope.statements) {
+			if (!syntax.isVariableStatement(statement)) continue;
+			for (const { name, initializer } of statement.declarationList.declarations) {
+				if (!syntax.isIdentifier(name) || name.text !== identifier.text) continue;
+				return initializer &&
+					initializer.end < identifier.getStart() &&
+					(statement.declarationList.flags & syntax.NodeFlags.Const) !== 0
+					? initializer
+					: undefined;
+			}
+		}
+	}
+	return undefined;
+}
+
 /** Match explicit engine settings and include both choices of dynamic settings. */
 function collectEngineVariants(
 	syntax: typeof ts,
@@ -87,28 +111,29 @@ function collectEngineVariants(
 	source: string,
 	add: (variant: NativeTestPackVariant) => void,
 ): void {
-	const tree = syntax.createSourceFile(file, source, syntax.ScriptTarget.Latest);
-	const propertiesOf = (node: ts.Expression | undefined) =>
-		new Map(
-			node && syntax.isObjectLiteralExpression(node)
-				? node.properties.flatMap((property) => {
-						if (
-							syntax.isPropertyAssignment(property) ||
-							syntax.isShorthandPropertyAssignment(property)
-						) {
-							return [
-								[
-									property.name.getText(tree).replace(/^["']|["']$/g, ""),
-									syntax.isPropertyAssignment(property)
-										? property.initializer
-										: property.name,
-								] as const,
-							];
-						}
-						return [];
-					})
-				: [],
-		);
+	const tree = syntax.createSourceFile(file, source, syntax.ScriptTarget.Latest, true);
+	function propertiesOf(node: ts.Expression | undefined): Map<string, ts.Expression> {
+		const properties = new Map<string, ts.Expression>();
+		if (node === undefined) return properties;
+		if (syntax.isIdentifier(node)) return propertiesOf(constantInitializer(syntax, node));
+		if (syntax.isPropertyAccessExpression(node))
+			return propertiesOf(propertiesOf(node.expression).get(node.name.text));
+		if (!syntax.isObjectLiteralExpression(node)) return properties;
+		for (const property of node.properties) {
+			if (syntax.isSpreadAssignment(property)) {
+				for (const [name, value] of propertiesOf(property.expression))
+					properties.set(name, value);
+			} else if (syntax.isPropertyAssignment(property)) {
+				properties.set(
+					property.name.getText(tree).replace(/^["']|["']$/g, ""),
+					property.initializer,
+				);
+			} else if (syntax.isShorthandPropertyAssignment(property)) {
+				properties.set(property.name.text, property.name);
+			}
+		}
+		return properties;
+	}
 	const visit = (node: ts.Node): void => {
 		if (syntax.isObjectLiteralExpression(node)) {
 			const properties = propertiesOf(node);

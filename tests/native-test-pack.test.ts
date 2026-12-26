@@ -81,6 +81,28 @@ describe("native test pack cache input", () => {
 		]);
 	});
 
+	it("lists counters carried through shared fixture options and property reads", () => {
+		const listed = execFileSync(
+			process.execPath,
+			[
+				command,
+				"--lane",
+				"sanitizer",
+				"--list",
+				"--",
+				"tests/native/promise-all-dense.test.ts",
+			],
+			{ encoding: "utf8", env: environment },
+		);
+		expect(JSON.parse(listed)).toEqual(
+			expect.arrayContaining([
+				{ primordials: "locked", perfStats: true },
+				{ primordials: "mutable", perfStats: true },
+				{ primordials: "locked", realmsEnabled: true, perfStats: true },
+			]),
+		);
+	});
+
 	it("writes a single JSON document giving each prepared manifest and its source", () => {
 		const prepare = `
 			export function preparePack({ primordials, realmsEnabled }) {

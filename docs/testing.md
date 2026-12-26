@@ -440,7 +440,8 @@ Unit Vitest uses up to the full test-worker budget. The native and sanitizer wra
 resolve their base and selected fixture packs before launching Vitest, with the
 whole build budget available for preparation. The pack preparer validates and reuses
 a matching cache entry. A missing pack builds before the fixture compiler deadline
-starts. The gate and standalone wrappers then use up to one process per worker,
+starts. If a fixture requests an unplanned variant, its build reports the missing
+variant immediately. The gate and standalone wrappers then use up to one process per worker,
 capped by the number of selected files. A plan describes this allocation after
 preparation and leaves the cache untouched.
 

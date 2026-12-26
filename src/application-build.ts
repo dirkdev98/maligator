@@ -37,6 +37,7 @@ import { MALIGATOR_VERSION } from "./version.ts";
 
 /** A prepared runtime pack manifest that replaces the one the installation provides. */
 export const RUNTIME_PACK_OVERRIDE = "MALIGATOR_RUNTIME_PACK";
+export const NATIVE_FIXTURE_PACKS = "MALIGATOR_NATIVE_FIXTURE_PACKS";
 
 /**
  * The directory that a program takes for the root of its sources. A release sets it, so
@@ -450,7 +451,15 @@ export async function locatePack(
 		realms = false,
 		eval: evalPolicy = false,
 	}: Partial<Pick<ResolvedBuildConfig["engine"], "primordials" | "realms" | "eval">> = {},
-	{ prepareFixtureVariant = false, profileEnabled = false } = {},
+	{
+		prepareFixtureVariant = false,
+		profileEnabled = false,
+		preparedFixturePacks,
+	}: {
+		prepareFixtureVariant?: boolean;
+		profileEnabled?: boolean;
+		preparedFixturePacks?: ReadonlyArray<string>;
+	} = {},
 ): Promise<string> {
 	const { readPackManifest, supportsPackSanitizer } = await import("./driver/pack.ts");
 	const sanitizer = sanitizerMode(environment);
@@ -500,6 +509,15 @@ export async function locatePack(
 		// Native setup prewarms one variant for the project. Individual fixtures
 		// can opt into a different compile-time configuration.
 		if (!prepareFixtureVariant) throw new ApplicationBuildError(rejected);
+	}
+	if (preparedFixturePacks !== undefined) {
+		const match = preparedFixturePacks.find(
+			(manifest) => variantMismatch(manifest) === undefined,
+		);
+		if (match !== undefined) return match;
+		throw new ApplicationBuildError(
+			`No prepared fixture pack for ${target} with sanitizer=${sanitizer}, primordials=${primordials}, realms=${packRealms}, runtime compiler=${runtimeCompiler}, profiling=${profileEnabled}, counters=${perfStats}. The native test pack selection must include this variant.`,
+		);
 	}
 	let manifest: string;
 	try {

@@ -1,4 +1,5 @@
 import { parseArgs } from "node:util";
+import { NATIVE_FIXTURE_PACKS } from "../src/application-build.ts";
 import { sanitizerMode, sanitizerTestEnvironment } from "../src/build-flags.ts";
 import { CommandProgress } from "../src/command-progress.ts";
 import { isLinuxPackTarget, supportsPackSanitizer } from "../src/driver/pack.ts";
@@ -37,13 +38,14 @@ export function plannedNativeTestWorkload(
 type PackSource = "cache" | "built" | "supplied";
 
 interface NativeTestPackPreparation {
+	planned: boolean;
 	packJson: string | undefined;
 	packs: Array<string>;
 	prepared: Array<{ pack: string; source: PackSource }>;
 }
 
 /** Prepare fixture packs before Vitest starts its file workers. */
-export async function prepareNativeTestPacks(
+async function prepareNativeTestPacks(
 	environment: NodeJS.ProcessEnv,
 	testArguments: ReadonlyArray<string>,
 ): Promise<NativeTestPackPreparation> {
@@ -63,6 +65,7 @@ export async function prepareNativeTestPacks(
 	) {
 		const override = environment.MALIGATOR_RUNTIME_PACK;
 		return {
+			planned: false,
 			packJson: override,
 			packs: override ? [override] : [],
 			prepared: override ? [{ pack: override, source: "supplied" }] : [],
@@ -113,6 +116,7 @@ export async function prepareNativeTestPacks(
 		progress.stagePassed(1, 1, label, rebuilt ? `${rebuilt} prepared` : "cache hit");
 		progress.complete();
 		return {
+			planned: true,
 			packJson,
 			packs: [...packs.keys()],
 			prepared: [...packs].map(([pack, source]) => ({ pack, source })),
@@ -121,6 +125,17 @@ export async function prepareNativeTestPacks(
 		progress.stageFailed(1, 1, label);
 		throw error;
 	}
+}
+
+export async function nativeTestPackEnvironment(
+	environment: NodeJS.ProcessEnv,
+	args: ReadonlyArray<string>,
+): Promise<NodeJS.ProcessEnv> {
+	const { planned, packJson, packs } = await prepareNativeTestPacks(environment, args);
+	return {
+		MALIGATOR_RUNTIME_PACK: packJson,
+		[NATIVE_FIXTURE_PACKS]: planned ? JSON.stringify(packs) : undefined,
+	};
 }
 
 if (import.meta.main) {
@@ -147,9 +162,11 @@ if (import.meta.main) {
 			values.lane === "sanitizer"
 				? sanitizerTestEnvironment(process.platform, base)
 				: base;
-		const prepared = await prepareNativeTestPacks(environment, testArguments);
-		if (!prepared.packJson)
-			throw new Error("no native test pack available for this host");
-		console.log(JSON.stringify(prepared));
+		const { packJson, packs, prepared } = await prepareNativeTestPacks(
+			environment,
+			testArguments,
+		);
+		if (!packJson) throw new Error("no native test pack available for this host");
+		console.log(JSON.stringify({ packJson, packs, prepared }));
 	}
 }
