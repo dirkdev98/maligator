@@ -862,7 +862,7 @@ const toolIdentity = (file: string | undefined) =>
 				}).trim(),
 			};
 
-async function main(args: ReadonlyArray<string>) {
+export async function runApplications(args: ReadonlyArray<string>) {
 	if (args.includes("--help") || args.includes("-h")) {
 		console.log(HELP);
 		return;
@@ -910,9 +910,9 @@ async function main(args: ReadonlyArray<string>) {
 		progress.start(
 			`${options.workloads.length} workloads · ${comparison.hosts.join(", ")}`,
 		);
-		try {
-			const programWorkloads = programs(options);
-			for (const id of options.workloads) {
+		const programWorkloads = programs(options);
+		for (const id of options.workloads) {
+			try {
 				const program = programWorkloads[id];
 				if (program !== undefined) await comparison.program(id, program);
 				else if (isCompile(id)) await comparison.compile(id);
@@ -920,22 +920,22 @@ async function main(args: ReadonlyArray<string>) {
 				else await comparison.expressHttp();
 				report.summary[id] = summarize(comparison.results[id]!);
 				printSummary(id, report.summary[id]);
-				persist();
+			} catch (error) {
+				report.failure = error instanceof Error ? error.message : String(error);
+				progress.failed();
+				try {
+					persist();
+				} catch (publicationError) {
+					throw new AggregateError(
+						[error, publicationError],
+						"benchmark failed and its report could not be written",
+					);
+				}
+				throw error;
 			}
-			report.complete = true;
-		} catch (error) {
-			report.failure = error instanceof Error ? error.message : String(error);
-			progress.failed();
-			try {
-				persist();
-			} catch (publicationError) {
-				throw new AggregateError(
-					[error, publicationError],
-					"benchmark failed and its report could not be written",
-				);
-			}
-			throw error;
+			persist();
 		}
+		report.complete = true;
 		persist();
 		progress.complete();
 		for (const note of comparison.notes) console.log(`note: ${note}`);
@@ -945,4 +945,4 @@ async function main(args: ReadonlyArray<string>) {
 	}
 }
 
-await main(process.argv.slice(2));
+if (import.meta.main) await runApplications(process.argv.slice(2));
