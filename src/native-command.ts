@@ -1,5 +1,13 @@
 import { execFileSync, spawn } from "node:child_process";
-import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
+import {
+	closeSync,
+	constants,
+	mkdtempSync,
+	openSync,
+	readFileSync,
+	readSync,
+	rmSync,
+} from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { NativeBuildContext } from "./native-build-context.ts";
@@ -81,16 +89,6 @@ function runCommandWithFileOutput(
 	}
 }
 
-/** A wrapper shell's recorded exit status; the newline marks a complete write. */
-function exitStatus(file: string): string | undefined {
-	try {
-		const text = readFileSync(file, "utf8");
-		return text.endsWith("\n") ? text.trim() : undefined;
-	} catch {
-		return undefined;
-	}
-}
-
 /**
  * Run the commands in order on `jobs` lanes of one POSIX shell, so each command
  * starts as soon as any lane is free. Lanes claim a command by creating its file
@@ -163,9 +161,10 @@ interface BackgroundNativeCommand {
 
 /**
  * Starts one native tool beside the caller's synchronous work. Node reaps children
- * only from its event loop, which that work holds, so a wrapper shell records the
- * tool's exit status in a file that `wait` polls. The wrapper stays in the caller's
- * process group, so an interrupt stops the tool with the build.
+ * only from its event loop, which that work holds. A status pipe lets `wait` see
+ * either the wrapper's exit record or EOF if the wrapper could not deliver it.
+ * The wrapper stays in the caller's process group so an interrupt stops the tool
+ * with the build.
  */
 export function startNativeCommand(
 	context: NativeBuildContext,
@@ -179,38 +178,76 @@ export function startNativeCommand(
 	const statusPath = path.join(directory, "status");
 	const stdoutPath = path.join(directory, "stdout");
 	const stderrPath = path.join(directory, "stderr");
-	const cleanup = () => rmSync(directory, { recursive: true, force: true });
-	const child = spawn(
-		"/bin/sh",
-		[
-			"-c",
-			`${shellCommand(command)} < /dev/null > ${shellQuote(stdoutPath)} 2> ${shellQuote(stderrPath)}
-echo "$?" > ${shellQuote(statusPath)}`,
-		],
-		{
-			cwd: options.cwd,
-			env: options.env ?? context.environment,
-			stdio: "ignore",
-		},
-	);
-	// A child that failed to start has no pid, which the check below reports;
-	// the error event that Node emits later would otherwise end the process.
-	child.on("error", () => {});
-	if (child.pid === undefined) {
+	let reader: number | undefined;
+	const cleanup = () => {
+		if (reader !== undefined) closeSync(reader);
+		rmSync(directory, { recursive: true, force: true });
+	};
+	try {
+		execFileSync("mkfifo", ["-m", "600", statusPath]);
+		reader = openSync(statusPath, constants.O_RDONLY | constants.O_NONBLOCK);
+		const descriptors: Array<number> = [];
+		const open = (file: string, flags: string | number) => {
+			const fd = openSync(file, flags);
+			descriptors.push(fd);
+			return fd;
+		};
+		try {
+			const child = spawn(
+				"/bin/sh",
+				[
+					"-c",
+					`${shellCommand(command)} 3>&-
+printf '%s\\n' "$?" >&3`,
+				],
+				{
+					cwd: options.cwd,
+					env: options.env ?? context.environment,
+					stdio: [
+						"ignore",
+						open(stdoutPath, "w"),
+						open(stderrPath, "w"),
+						open(statusPath, constants.O_WRONLY | constants.O_NONBLOCK),
+					],
+				},
+			);
+			// A failed spawn has no pid and emits an error on the next turn.
+			child.on("error", () => {});
+			if (child.pid === undefined) throw new Error(`failed to start ${tool}`);
+		} finally {
+			for (const fd of descriptors) closeSync(fd);
+		}
+	} catch (error) {
 		cleanup();
-		throw new Error(`failed to start ${tool}`);
+		throw error;
 	}
+	const buffer = Buffer.alloc(4);
+	let record = "";
+	let status: string | undefined;
+	const exitStatus = () => {
+		if (status !== undefined) return status;
+		try {
+			const bytes = readSync(reader, buffer);
+			record += buffer.toString("utf8", 0, bytes);
+			if (/^\d{1,3}\n$/.test(record)) status = record.trimEnd();
+			else if (bytes === 0 || record.length >= buffer.length)
+				status = "missing exit status";
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EAGAIN") throw error;
+		}
+		return status;
+	};
 	let waited = false;
 	return {
-		exited: () => waited || exitStatus(statusPath) !== undefined,
+		exited: () => waited || exitStatus() !== undefined,
 		wait: () => {
 			if (waited) throw new Error(`${tool} was already waited for`);
 			waited = true;
 			try {
-				let status = exitStatus(statusPath);
+				let status = exitStatus();
 				while (status === undefined) {
 					Atomics.wait(waitBuffer, 0, 0, 20);
-					status = exitStatus(statusPath);
+					status = exitStatus();
 				}
 				if (status !== "0")
 					throw new Error(

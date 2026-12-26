@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
 	closeSync,
 	mkdtempSync,
@@ -235,6 +236,26 @@ test("a failing background command reports its status and diagnostics", () => {
 	]);
 
 	expect(() => command.wait()).toThrow(/failed \(5\)[\s\S]*broken input/);
+});
+
+test("a background command completes with an error when its wrapper cannot deliver an exit status", () => {
+	inDirectory((directory) => {
+		const source = `
+import { startNativeCommand } from ${JSON.stringify(new URL("../src/native-command.ts", import.meta.url).href)};
+const command = startNativeCommand(${JSON.stringify(context())}, process.execPath, [
+	"-e", 'console.error("wrapper interrupted"); process.kill(process.ppid, "SIGKILL")'
+]);
+command.wait();
+`;
+		const result = spawnSync(process.execPath, ["--input-type=module", "-e", source], {
+			encoding: "utf8",
+			env: { ...process.env, TMPDIR: directory },
+			timeout: 3_000,
+			killSignal: "SIGKILL",
+		});
+		expect(result.status, result.error?.message).toBe(1);
+		expect(result.stderr).toMatch(/missing exit status[\s\S]*wrapper interrupted/);
+	});
 });
 
 test("a failed command's message starts with its errors, not with the warnings before them", () => {
