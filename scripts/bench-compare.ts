@@ -872,11 +872,13 @@ export async function runBenchmarkComparison(options: ComparisonOptions): Promis
 					"HTTP comparison cannot apply revision-specific benchmark options",
 				);
 			}
+			const cacheOption = identity.baseArgs.lastIndexOf("--native-cache-dir");
 			httpPreparation = await prepareHttpBinaries(
 				base,
 				candidate,
 				runDirectory,
 				deadline,
+				cacheOption === -1 ? undefined : identity.baseArgs[cacheOption + 1],
 			);
 			const httpIdentityFile = path.join(runDirectory, "http-identity.json");
 			if (existsSync(httpIdentityFile)) {
