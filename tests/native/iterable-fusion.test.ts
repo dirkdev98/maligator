@@ -17,6 +17,7 @@ afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 describe("for...of over a private iterable of closure literals", () => {
 	let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 	let expected: Record<string, unknown>;
+	let normal: Array<Record<string, unknown>>;
 	beforeAll(() => {
 		expected = JSON.parse(nodeReferenceOutput([fixture])) as Record<string, unknown>;
 		pair = buildBackendPairFromOneProgramImage({
@@ -26,12 +27,13 @@ describe("for...of over a private iterable of closure literals", () => {
 			config: resolveBuildConfig({}),
 			production: true,
 		});
+		normal = [pair.compiled, pair.interpreted].map(
+			(binary) => JSON.parse(runToStdout(binary)) as Record<string, unknown>,
+		);
 	});
 	it("binds undefined on exhaustion and closes a private iterator after its first value", () => {
-		for (const binary of [pair.compiled, pair.interpreted])
-			expect(
-				(JSON.parse(runToStdout(binary)) as Record<string, unknown>).destructuring,
-			).toEqual(expected.destructuring);
+		for (const output of normal)
+			expect(output.destructuring).toEqual(expected.destructuring);
 	});
 	it.each([
 		{ scenario: "traversal", behavior: "preserves next and return calls per traversal" },
@@ -42,10 +44,7 @@ describe("for...of over a private iterable of closure literals", () => {
 		{ scenario: "nextExceptions", behavior: "leaves the iterator open when next throws" },
 		{ scenario: "sharedState", behavior: "shares enclosing bindings with the consumer" },
 	])("$behavior", ({ scenario }) => {
-		for (const binary of [pair.compiled, pair.interpreted])
-			expect(
-				(JSON.parse(runToStdout(binary)) as Record<string, unknown>)[scenario],
-			).toEqual(expected[scenario]);
+		for (const output of normal) expect(output[scenario]).toEqual(expected[scenario]);
 	});
 	it("preserves iteration state through collection", () => {
 		for (const binary of [pair.compiled, pair.interpreted])

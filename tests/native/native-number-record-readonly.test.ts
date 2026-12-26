@@ -10,8 +10,16 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { cacheNodeReference } from "../helpers/node-reference-cache.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+
 const fixture = "tests/local/native-number-record-readonly.js";
+const referenceOutput = cacheNodeReference((mode: string) =>
+	nodeReferenceOutput(["--expose-gc", fixture], {
+		env: { ...process.env, RECORD_READ_MODE: mode, MAL_HOST_GC: "1" },
+		timeout: 15000,
+	}),
+);
 const outDir = mkdtempSync(join(tmpdir(), "mal-record-readonly-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 describe("read-only and wider numeric records", () => {
@@ -44,10 +52,7 @@ describe("read-only and wider numeric records", () => {
 					MAL_PRIMORDIALS: primordials,
 					MAL_HOST_GC: "1",
 				};
-				const expected = nodeReferenceOutput(["--expose-gc", fixture], {
-					env: { ...process.env, ...env },
-					timeout: 15000,
-				});
+				const expected = referenceOutput(mode);
 				for (const [backend, target] of [
 					["compiled", pair.compiled],
 					["interpreted", pair.interpreted],

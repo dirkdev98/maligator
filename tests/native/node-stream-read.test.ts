@@ -12,6 +12,10 @@ import {
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const FIXTURE = "tests/local/node-stream-read/main.mjs";
+let expected: string;
+beforeAll(() => {
+	expected = nodeReferenceOutput(["--no-deprecation", FIXTURE]);
+});
 
 for (const compiled of [true, false]) {
 	describe(`node:stream Readable.read (compiled=${compiled})`, () => {
@@ -35,7 +39,6 @@ for (const compiled of [true, false]) {
 		])(
 			"preserves Readable reads and initial flow ordering with $mode",
 			({ env }) => {
-				const expected = nodeReferenceOutput(["--no-deprecation", FIXTURE]);
 				const invocation = resolveHarnessExecutionInvocation(binary);
 				const result = spawnSync(invocation.executable, invocation.args, {
 					env: { ...process.env, ...env },

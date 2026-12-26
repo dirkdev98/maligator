@@ -9,6 +9,7 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { cacheNodeReference } from "../helpers/node-reference-cache.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const parentFixture = "tests/local/node-child-process-ipc.mjs";
@@ -48,21 +49,29 @@ function nodeSpawnTranscript(stdout: string): string {
 	return `${[...channel, ...lifecycle].join("\n")}\n`;
 }
 
+function runNodeParent(env: NodeJS.ProcessEnv) {
+	return nodeReferenceOutput([parentFixture], {
+		env: { ...process.env, ...env },
+		timeout: 10000,
+	});
+}
+
+const nodeTranscript = cacheNodeReference((mode: string) => {
+	const stdout = runNodeParent({
+		MAL_IPC_MODE: mode,
+		MAL_IPC_ENTRY: childFixture,
+		MAL_IPC_EXEC: process.execPath,
+	});
+	return mode === "spawn" ? nodeSpawnTranscript(stdout) : stdout;
+});
+
 it.each([
 	["delivers fork messages in order across partial writes and disconnect", "exchange"],
 	["drains an explicit IPC descriptor before publishing child exit", "spawn"],
 	["disconnects from the parent and lets the child observe EOF", "parent-disconnect"],
 	["lets a child with an explicitly unreferenced channel exit", "idle"],
 ])("%s", (_name, mode) => {
-	const node = {
-		MAL_IPC_MODE: mode,
-		MAL_IPC_ENTRY: childFixture,
-		MAL_IPC_EXEC: process.execPath,
-	};
-	const expected = nodeReferenceOutput([parentFixture], {
-		env: { ...process.env, ...node },
-		timeout: 10000,
-	});
+	const expected = nodeTranscript(mode);
 	for (const backend of ["compiled", "interpreted"] as const) {
 		const invocation = resolveHarnessExecutionInvocation(child[backend]);
 		const env = {
@@ -71,9 +80,7 @@ it.each([
 			MAL_IPC_ENTRY: invocation.args[0] ?? invocation.executable,
 			MAL_IPC_EXEC: invocation.args.length ? invocation.executable : "",
 		};
-		expect(runToStdout(parent[backend], { env })).toBe(
-			mode === "spawn" ? nodeSpawnTranscript(expected) : expected,
-		);
+		expect(runToStdout(parent[backend], { env })).toBe(expected);
 	}
 });
 
@@ -83,16 +90,12 @@ it("exchanges JSON with Node on either side of the IPC pipe", () => {
 		MAL_IPC_ENTRY: childFixture,
 		MAL_IPC_EXEC: process.execPath,
 	};
-	const runNodeParent = (env: NodeJS.ProcessEnv) =>
-		nodeSpawnTranscript(
-			nodeReferenceOutput([parentFixture], {
-				env: { ...process.env, ...env },
-				timeout: 10000,
-			}),
-		);
-	const expected = runNodeParent(node);
+
+	const expected = nodeTranscript("spawn");
 	expect(runToStdout(parent.compiled, { env: node })).toBe(expected);
 	expect(
-		runNodeParent({ ...node, MAL_IPC_ENTRY: child.compiled, MAL_IPC_EXEC: "" }),
+		nodeSpawnTranscript(
+			runNodeParent({ ...node, MAL_IPC_ENTRY: child.compiled, MAL_IPC_EXEC: "" }),
+		),
 	).toBe(expected);
 });

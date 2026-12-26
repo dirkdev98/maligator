@@ -10,9 +10,14 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { cacheNodeReference } from "../helpers/node-reference-cache.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/forwarded-group-by.js";
+const referenceOutput = cacheNodeReference((kind: string) =>
+	nodeOracle(fixture, { GROUP_BY_KIND: kind, MAL_HOST_GC: "1" }),
+);
+
 const outDir = mkdtempSync(join(tmpdir(), "mal-forwarded-group-by-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 function nodeOracle(path: string, env: NodeJS.ProcessEnv = {}, realms = false) {
@@ -42,7 +47,7 @@ describe("forwarded groupBy callbacks", () => {
 			});
 			for (const kind of ["object", "map", "abrupt", "reentry", "fallbacks"]) {
 				const env = { GROUP_BY_KIND: kind, MAL_HOST_GC: "1" };
-				const expected = nodeOracle(fixture, env);
+				const expected = referenceOutput(kind);
 				expect(
 					runToStdout(pair.compiled, { env, timeoutMs: 60_000 }),
 					`${kind} compiled`,

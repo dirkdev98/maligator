@@ -8,9 +8,17 @@ import {
 	HOST_MAIN,
 	runToStdout,
 } from "../../src/test-harness.ts";
+import { cacheNodeReference } from "../helpers/node-reference-cache.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/node-resource-timing.mjs";
+const referenceOutput = cacheNodeReference((scenario: string) =>
+	nodeReferenceOutput([fixture], {
+		env: { ...process.env, RESOURCE_TIMING_CASE: scenario },
+		timeout: 10000,
+	}),
+);
+
 const outDir = mkdtempSync(join(tmpdir(), "mal-resource-timing-"));
 let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 beforeAll(() => {
@@ -32,10 +40,7 @@ describe.each(["compiled", "interpreted"] as const)("%s resource timing", (backe
 		["overflow", "delivers overflow when the buffer-full listener clears space"],
 	])("%s %s", (scenario) => {
 		const env = { RESOURCE_TIMING_CASE: scenario };
-		const expected = nodeReferenceOutput([fixture], {
-			env: { ...process.env, ...env },
-			timeout: 10000,
-		});
+		const expected = referenceOutput(scenario);
 		expect(runToStdout(pair[backend], { env, timeoutMs: 10000 })).toBe(expected);
 	});
 });

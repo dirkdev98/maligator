@@ -11,6 +11,10 @@ import {
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const FIXTURE = "tests/local/node-legacy-exports/main.mjs";
+let expected: string;
+beforeAll(() => {
+	expected = nodeReferenceOutput(["--no-deprecation", FIXTURE]);
+});
 
 for (const compiled of [true, false]) {
 	describe(`legacy Node module exports (compiled=${compiled})`, () => {
@@ -29,7 +33,6 @@ for (const compiled of [true, false]) {
 			if (outDir !== undefined) rmSync(outDir, { recursive: true, force: true });
 		});
 		test(`url.resolve and url.resolveObject print what Node prints (compiled=${compiled})`, () => {
-			const expected = nodeReferenceOutput(["--no-deprecation", FIXTURE]);
 			const invocation = resolveHarnessExecutionInvocation(binary);
 			const result = spawnSync(invocation.executable, invocation.args, {
 				encoding: "utf8",

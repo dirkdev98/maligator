@@ -15,8 +15,10 @@ const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-iterated-keys-realms-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 describe("names of objects that two realms share", () => {
+	let expected: string;
 	let binaries: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 	beforeAll(() => {
+		expected = nodeReferenceOutput([fixture]);
 		binaries = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "iterated-keys-realms",
@@ -30,7 +32,6 @@ describe("names of objects that two realms share", () => {
 	it.each(["compiled", "interpreted"] as const)(
 		"follows the realm of `Object.keys` and of the prototype in %s mode",
 		(mode) => {
-			const expected = nodeReferenceOutput([fixture]);
 			expect(runToStdout(binaries[mode])).toBe(expected);
 			expect(runToStdout(binaries[mode], { env: STRESS_ENV })).toBe(expected);
 		},

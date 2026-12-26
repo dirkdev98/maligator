@@ -10,9 +10,22 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { cacheNodeReference } from "../helpers/node-reference-cache.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/forwarded-callback.js";
+const referenceOutput = cacheNodeReference((kind: string) => {
+	const env = { FORWARDED_CALLBACK_KIND: kind, MAL_HOST_GC: "1" };
+	return nodeReferenceOutput(
+		[
+			"--expose-gc",
+			"-e",
+			`require("node:vm").runInThisContext(require("node:fs").readFileSync(${JSON.stringify(fixture)}, "utf8"), { filename: ${JSON.stringify(fixture)} });`,
+		],
+		{ env: { ...process.env, ...env } },
+	);
+});
+
 const outDir = mkdtempSync(join(tmpdir(), "mal-forwarded-callback-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
@@ -33,14 +46,7 @@ describe("forwarded callbacks", () => {
 			});
 			for (const kind of ["array", "typed", "map", "set", "reentry", "fallbacks"]) {
 				const env = { FORWARDED_CALLBACK_KIND: kind, MAL_HOST_GC: "1" };
-				const expected = nodeReferenceOutput(
-					[
-						"--expose-gc",
-						"-e",
-						`require("node:vm").runInThisContext(require("node:fs").readFileSync(${JSON.stringify(fixture)}, "utf8"), { filename: ${JSON.stringify(fixture)} });`,
-					],
-					{ env: { ...process.env, ...env } },
-				);
+				const expected = referenceOutput(kind);
 				expect(runToStdout(pair.compiled, { env, timeoutMs: 60000 })).toBe(expected);
 				for (const binary of [pair.compiled, pair.interpreted]) {
 					expect(

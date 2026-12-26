@@ -104,10 +104,12 @@ describe("open singleton script call targets", () => {
 
 describe("escaped object literal method calls", () => {
 	const fixture = "tests/local/object-literal-method-guard.js";
+	let expected: string;
 	let interpreted: string;
 	let compiled: string;
 
 	beforeAll(() => {
+		expected = nodeReferenceOutput([fixture]);
 		const pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "object-literal-method-guard",
@@ -123,7 +125,6 @@ describe("escaped object literal method calls", () => {
 	] as const)(
 		"falls back when the escaped field is replaced in %s output",
 		(_, binary) => {
-			const expected = nodeReferenceOutput([fixture]);
 			expect(runToStdout(binary(), { env: { MAL_HOST_GC: "1" } })).toBe(expected);
 			expect(runToStdout(binary(), { env: { MAL_HOST_GC: "1", ...STRESS_ENV } })).toBe(
 				expected,
