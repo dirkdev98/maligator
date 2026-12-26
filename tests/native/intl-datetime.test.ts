@@ -8,9 +8,17 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { cacheNodeReference } from "../helpers/node-reference-cache.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/intl-datetime.js";
+const referenceOutput = cacheNodeReference((scenario: string) =>
+	nodeReferenceOutput(["--expose-gc", fixture], {
+		env: { ...process.env, DATETIME_SCENARIO: scenario, MAL_HOST_GC: "1" },
+		maxBuffer: 8 * 1024 * 1024,
+	}),
+);
+
 const outDir = mkdtempSync(join(tmpdir(), "mal-intl-datetime-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 const environments = ["MAL_ASAN", "MAL_UBSAN", "MAL_TSAN"].some(
@@ -152,10 +160,7 @@ describe.each(["compiled", "interpreted"] as const)("%s DateTimeFormat", (backen
 		},
 	])("$behavior", ({ scenario }) => {
 		const env = { DATETIME_SCENARIO: scenario, TZ: "UTC", MAL_HOST_GC: "1" };
-		const expected = nodeReferenceOutput(["--expose-gc", fixture], {
-			maxBuffer: 8 * 1024 * 1024,
-			env: { ...process.env, ...env },
-		});
+		const expected = referenceOutput(scenario);
 		for (const stress of environments)
 			expect(runToStdout(pair[backend], { env: { ...env, ...stress } })).toBe(expected);
 	});

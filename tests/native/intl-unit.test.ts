@@ -8,14 +8,24 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { cacheNodeReference } from "../helpers/node-reference-cache.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+
+const fixture = "tests/local/intl-unit.js";
+const referenceOutput = cacheNodeReference((scenario: string) =>
+	parseRows(
+		nodeReferenceOutput(["--expose-gc", fixture], {
+			env: { ...process.env, UNIT_SCENARIO: scenario, MAL_HOST_GC: "1" },
+			maxBuffer: 8 * 1024 * 1024,
+		}),
+	),
+);
 
 function parseRows(output: string): Array<unknown> {
 	const parsed: unknown = JSON.parse(output);
 	if (!Array.isArray(parsed)) throw new Error("Unit fixture output must be an array");
 	return parsed;
 }
-const fixture = "tests/local/intl-unit.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-intl-unit-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 const gcEnvironments = ["MAL_ASAN", "MAL_UBSAN", "MAL_TSAN"].some(
@@ -55,12 +65,7 @@ describe.each(["compiled", "interpreted"] as const)("%s unit formatting", (backe
 		{ scenario: "invalid", behavior: "rejects malformed unit options" },
 	])("$behavior", ({ scenario }) => {
 		const env = { UNIT_SCENARIO: scenario, MAL_HOST_GC: "1" };
-		const expected = parseRows(
-			nodeReferenceOutput(["--expose-gc", fixture], {
-				env: { ...process.env, ...env },
-				maxBuffer: 8 * 1024 * 1024,
-			}),
-		);
+		const expected = referenceOutput(scenario);
 		for (const gcEnv of gcEnvironments) {
 			const actual = parseRows(runToStdout(pair[backend], { env: { ...env, ...gcEnv } }));
 			expect(actual).toHaveLength(expected.length);

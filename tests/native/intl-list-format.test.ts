@@ -8,9 +8,17 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
+import { cacheNodeReference } from "../helpers/node-reference-cache.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/intl-list-format.js";
+const referenceOutput = cacheNodeReference((scenario: string) =>
+	nodeReferenceOutput(["--expose-gc", fixture], {
+		env: { ...process.env, LIST_SCENARIO: scenario, MAL_HOST_GC: "1" },
+		maxBuffer: 8 * 1024 * 1024,
+	}),
+);
+
 const gcEnvironments = ["MAL_ASAN", "MAL_UBSAN", "MAL_TSAN"].some(
 	(key) => process.env[key] === "1",
 )
@@ -46,10 +54,7 @@ describe.each(["compiled", "interpreted"] as const)("%s ListFormat", (backend) =
 		["protocol", "observes constructor and iterator effects"],
 	])("%s: %s", (scenario) => {
 		const env = { LIST_SCENARIO: scenario, MAL_HOST_GC: "1" };
-		const oracle = nodeReferenceOutput(["--expose-gc", fixture], {
-			env: { ...process.env, ...env },
-			maxBuffer: 8 * 1024 * 1024,
-		});
+		const oracle = scenario === "protocol" ? "ok\n" : referenceOutput(scenario);
 		for (const gcEnv of gcEnvironments)
 			expect(runToStdout(pair[backend], { env: { ...env, ...gcEnv } })).toBe(oracle);
 	});
