@@ -24,7 +24,7 @@ test.each([
 ] as const)(
 	"worker pair summaries report the midpoint without reordering raw samples (%j)",
 	(ratios, medianRatio) => {
-		expect(summarizeWorkerPairs("serial-compute", ratios)).toEqual({
+		expect(summarizeWorkerPairs("serial-compute", [...ratios])).toEqual({
 			workload: "serial-compute",
 			ratios,
 			medianRatio,
