@@ -304,11 +304,6 @@ class NarrowArm64Machine extends Arm64Machine {
 		this.#spoil([temp]);
 	}
 
-	override booleanByte(to: General, a: General, nonzero: boolean, temp: General): void {
-		super.booleanByte(to, a, nonzero, temp);
-		this.#spoil([temp]);
-	}
-
 	override booleanDouble(
 		...[to, test, a, b, temp]: Parameters<Arm64Machine["booleanDouble"]>
 	): void {

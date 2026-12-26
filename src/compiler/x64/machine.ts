@@ -873,11 +873,6 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#boolean(to, CONDITIONS[relation]);
 	}
 
-	booleanByte(to: number, a: number, nonzero: boolean, _temp: number): void {
-		this.#asm.test(8, a, a);
-		this.#boolean(to, nonzero ? Cc.ne : Cc.e);
-	}
-
 	booleanDouble(to: number, test: DoubleTest, a: number, b: number, _temp: number): void {
 		const yes = this.label();
 		const done = this.label();

@@ -177,6 +177,7 @@ import {
 	definesValue,
 	cellSlot,
 	equalityImmediate,
+	isFilledCell,
 	fixedCount,
 	GlobalRead,
 	GlobalWrite,
@@ -913,6 +914,11 @@ function planVersions(
 	};
 }
 
+/** Whether two values of these types are strictly equal exactly when their words are. */
+function comparesWords(left: number, right: number): boolean {
+	return (left & right & (Type.number | Type.string | Type.bigint)) === 0;
+}
+
 /** Whether an operation's code, fast or slow path, can call a helper. */
 function mayCallAt(
 	ir: FamilyIr,
@@ -988,7 +994,8 @@ function mayCallAt(
 				number(a) ||
 				number(b) ||
 				equalityImmediate(ir.op[a]!, true) ||
-				equalityImmediate(ir.op[b]!, true)
+				equalityImmediate(ir.op[b]!, true) ||
+				comparesWords(types[a]!, types[b]!)
 			);
 		case Op.Neg:
 		case Op.ToNumber:
@@ -2611,6 +2618,87 @@ function encode<Relocation>(
 				asm.jump(no);
 			});
 		};
+		/**
+		 * Strict equality of two boxed values. Equal words are equal unless they are NaN. Two
+		 * different ones can only be equal as Numbers, as BigInts, or as strings of which one
+		 * isn't an atom, and the types leave out some of those.
+		 */
+		const equalsWord = () => {
+			const unequal = op === Op.StrictNe;
+			const yes = targets ? (unequal ? targets.falsy : targets.truthy) : asm.label();
+			const no = targets ? (unequal ? targets.truthy : targets.falsy) : asm.label();
+			const same = asm.label();
+			const others = asm.label();
+			const number = asm.label();
+			const slow = asm.label();
+			const fewer = (current.types[a]! & ~current.types[b]!) === 0 ? a : b;
+			const left = readBoxed(fewer, T0);
+			const right = readBoxed(fewer === a ? b : a, T1);
+			const kinds = current.types[fewer]!;
+			const shared = current.types[a]! & current.types[b]!;
+			const mayShare = (kind: number) => (shared & kind) !== 0;
+			const isString = (from: General) => asm.branchClass(from, STRING_CLASS, false, no);
+			const isAtom = (from: General) => {
+				asm.payload(T2, from);
+				asm.load32(TAG, T2, STRING_FLAGS_OFFSET + 4);
+				asm.branchTest32(TAG, 1 << (STRING_ATOM_BIT - 32), false, slow);
+			};
+			const compareStrings = () => {
+				if (current.types[fewer === a ? b : a] !== Type.string) isString(right);
+				isAtom(left);
+				isAtom(right);
+			};
+			asm.branch64("eq", left, right, mayShare(Type.number) ? same : yes);
+			const onlyStrings = !mayShare(Type.number | Type.bigint);
+			if (onlyStrings) {
+				if (kinds !== Type.string) isString(left);
+				compareStrings();
+			} else if (mayShare(Type.number)) {
+				asm.branchClass(left, INT32_CLASS, false, others);
+				asm.branchClass(right, INT32_CLASS, false, number);
+			} else asm.jump(others);
+			if (!targets) {
+				asm.bind(no);
+				constantResult(unequal);
+				asm.jump(done);
+				asm.bind(yes);
+				constantResult(!unequal);
+				asm.bind(done);
+			} else if (targets.next !== no) asm.jump(no);
+			later(() => {
+				if (mayShare(Type.number)) {
+					asm.bind(same);
+					asm.branch64Constant("eq", left, Value.nan, TAG, no);
+					asm.jump(yes);
+				}
+				if (!onlyStrings) {
+					asm.bind(others);
+					const strings = asm.label();
+					if ((kinds & Type.object) !== 0) {
+						asm.constant64(TAG, BigInt(Value.objectClass) << 48n);
+						asm.branch64("hs", left, TAG, no);
+					}
+					if (mayShare(Type.string)) asm.branchClass(left, STRING_CLASS, true, strings);
+					if (mayShare(Type.bigint)) asm.branchClass(left, BIGINT_CLASS, true, slow);
+					if (mayShare(Type.number)) {
+						asm.bind(number);
+						finishDoubles(readNumber(a, D0, no, T0), readNumber(b, D1, no, T1));
+						if (!targets) asm.jump(done);
+					} else asm.jump(no);
+					if (mayShare(Type.string)) {
+						asm.bind(strings);
+						compareStrings();
+						asm.jump(no);
+					}
+				}
+				asm.bind(slow);
+				readInto(ARG1, a);
+				readInto(ARG2, b);
+				callHelper(HELPERS.strictEquals);
+				asm.branchByte(RET, true, yes);
+				asm.jump(no);
+			});
+		};
 		if (op === Op.IsEmpty) {
 			const from = readBoxed(a, T0);
 			finish(
@@ -2823,6 +2911,18 @@ function encode<Relocation>(
 			equalsLiteral(ir.op[a] === Op.String ? b : a, ir.op[a] === Op.String ? a : b);
 			return;
 		}
+		if (strict) {
+			if (comparesWords(current.types[a]!, current.types[b]!))
+				finishIntegers(
+					unequal ? "ne" : "eq",
+					64,
+					readBoxed(a, T0),
+					readBoxed(b, T1),
+					true,
+				);
+			else equalsWord();
+			return;
+		}
 		const slow = asm.label();
 		const notInt32 = asm.label();
 		const numbers =
@@ -2834,23 +2934,13 @@ function encode<Relocation>(
 		} else asm.jump(notInt32);
 		later(() => {
 			asm.bind(notInt32);
-			if (numbers && op !== Op.Eq && op !== Op.Ne) {
+			if (numbers && !equality) {
 				finishDoubles(readNumber(a, D0, slow, T0), readNumber(b, D1, slow, T1));
 				if (!targets) asm.jump(done);
 			} else asm.jump(slow);
 			asm.bind(slow);
-			readInto(strict ? ARG1 : ARG2, a);
-			readInto(strict ? ARG2 : ARG3, b);
-			if (strict) {
-				callHelper(HELPERS.strictEquals);
-				finish(
-					(holds, to) => asm.branchByte(RET, holds !== unequal, to),
-					(to) => asm.booleanByte(to, RET, !unequal, TAG),
-					false,
-				);
-				if (!targets) asm.jump(done);
-				return;
-			}
+			readInto(ARG2, a);
+			readInto(ARG3, b);
 			asm.constant32(ARG1, BINARY_CODES[op]!);
 			callHelper(HELPERS.binary);
 			checkException();
@@ -5870,7 +5960,7 @@ function encode<Relocation>(
 				const to = defGeneral(index);
 				asm.load64(to, T1, moduleCells(index, c).offset);
 				if (c < 0) {
-					asm.replaceConstant64(to, Value.empty, Value.undefined);
+					if (!isFilledCell(c)) asm.replaceConstant64(to, Value.empty, Value.undefined);
 					resultBoxed(index, to);
 					return;
 				}

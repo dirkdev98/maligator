@@ -2,6 +2,7 @@ import type { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { BUILTINS } from "./builtins.ts";
 import { dominates } from "./dominators.ts";
 import {
+	cellKinds,
 	isBinary,
 	isBitwise,
 	isComparison,
@@ -1338,6 +1339,8 @@ export function typeOf(
 		case Op.ConstantRead:
 			// Only a primitive initializer makes a constant that its own module reads this way.
 			return ir.constantRefs[ir.a[index]!]!.specifier === null ? PRIMITIVE : ANY;
+		case Op.ModuleRead:
+			return cellKinds(ir.c[index]!);
 		case Op.MathCall:
 			return speculate ? NUMBER : ANY;
 		case Op.BuiltinCall:

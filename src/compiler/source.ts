@@ -48,6 +48,7 @@ import type {
 } from "./eval-scope.ts";
 import { addEntry, calleesWithin, encodeConstant } from "./facts.ts";
 import type { ConstantExpression } from "./facts.ts";
+import { kindsGiven, namesReadLater } from "./first-reads.ts";
 import {
 	CommonJSParameter,
 	COMMONJS_WRAPPER,
@@ -130,6 +131,7 @@ import { SsaBuilder } from "./ssa.ts";
 import { childFields } from "./syntax-children.ts";
 import { describeFlow, positionOf } from "./value-flow.ts";
 import type { NamedUse, ValueFlow } from "./value-flow.ts";
+import { ANY, Type } from "./value-types.ts";
 import { verifySsa } from "./verify-ssa.ts";
 
 /**
@@ -422,11 +424,10 @@ type ModuleBinding =
 			readonly slot: number;
 			readonly hoisted: boolean;
 			readonly mutable: boolean;
-			/**
-			 * Whether only its declaration gives it a value or, where it is hoisted, only
-			 * module-level code does.
-			 */
+			/** What is known of its value; see `CellFacts`. */
 			readonly settled?: boolean;
+			readonly filled?: boolean;
+			readonly kinds?: number;
 			readonly family?: string;
 	  };
 
@@ -938,7 +939,7 @@ export function analyzeModule(
 	const strict = options.script !== "sloppy" || hasStrictDirective(program.body);
 	const strictEval = evalCode && strict;
 	const programBody = script ? effectiveScriptBody(program.body) : program.body;
-	const statements = (commonJS?.statements ?? programBody).map((statement) =>
+	let statements = (commonJS?.statements ?? programBody).map((statement) =>
 		statement.type === "ExportDefaultDeclaration"
 			? defaultDeclaration(statement)
 			: statement,
@@ -984,7 +985,7 @@ export function analyzeModule(
 				kind: "state",
 				symbol: familySymbol(id, role, MODULE_BODY),
 				// The wrapper gives it a value once, at its end.
-				slot: moduleCell(moduleCells++, false, true),
+				slot: moduleCell(moduleCells++, { hoisted: false, settled: true }),
 				local: name,
 			},
 		});
@@ -1434,6 +1435,65 @@ export function analyzeModule(
 			ancestors,
 		);
 	}
+	const createdRequireSites = new Map<ESTree.CallExpression, string>();
+	collectLoaders({
+		program,
+		scope,
+		imports,
+		aliases,
+		// A module loaded at run time finds its files on the disk.
+		sites: script || loaded ? undefined : createdRequireSites,
+		commonJS: commonJS !== undefined,
+		followModules: !runtimeSource && requestsNodeModule,
+		names: runtimeSource ? new Set() : spelledIn(text, LOADER_NAMES.keys()),
+		onHostLoad: (specifier) => hostInitializers.add(specifier),
+		onComputedLoad: recordSourceBuiltins,
+	});
+	const namesOf = new Map<ESTree.Node, Set<string>>();
+	const valueNames = new Map<ESTree.VariableDeclarator, Set<string>>();
+	const closureFree = new WeakSet<ESTree.Node>();
+	const nestedWrites = new Set<string>();
+	const writes = { names: new Set<string>(), nested: { names: nestedWrites } };
+	const isWritten = (name: string) => writes.names.has(name) || nestedWrites.has(name);
+	const declarations: Array<ESTree.Node> = [];
+	for (const statement of statements) {
+		const declaration = declarationOf(statement);
+		if (
+			declaration === null ||
+			statement.type === "ImportDeclaration" ||
+			statement.type === "ExportAllDeclaration"
+		)
+			continue;
+		declarations.push(declaration);
+		if (declaration.type === "VariableDeclaration") {
+			collectDeclarators(declaration);
+			continue;
+		}
+		const names = new Set<string>();
+		if (!collectNames(declaration, names, writes, closureFree, true))
+			closureFree.add(declaration);
+		namesOf.set(declaration, names);
+	}
+	const dynamicSites =
+		options.evalPolicy === true || runtimeSource
+			? findDirectEvalSites(statements)
+			: undefined;
+	const moduleEval =
+		dynamicSites !== undefined &&
+		statements.some((node) => dynamicSites.contains.has(node));
+	/** The names whose value is the one their only declaration gives them. */
+	const single = script || moduleEval ? new Set<string>() : singleNames();
+	const readLater =
+		single.size === 0
+			? new Set<string>()
+			: namesReadLater(declarations, namesOf, valueNames);
+	/** Whether it may be in an import cycle, where another module calls in before it runs. */
+	const maybeCyclic = imports.some(
+		(record) => !record.dynamicOnly && !record.resolveOnly,
+	);
+	const isAlone = !loaded && !maybeCyclic;
+	const isFilled = (name: string) => isAlone && single.has(name) && readLater.has(name);
+	if (isAlone) statements = statements.flatMap(withConstants);
 	// Only earlier bindings can supply a same-module constant during initialization.
 	// Forward references stay in the body so evaluation observes their TDZ.
 	const candidates: Array<ConstantDeclarator> = [];
@@ -1451,20 +1511,6 @@ export function analyzeModule(
 				candidates.push(declarator as ConstantDeclarator);
 		}
 	}
-	const createdRequireSites = new Map<ESTree.CallExpression, string>();
-	collectLoaders({
-		program,
-		scope,
-		imports,
-		aliases,
-		// A module loaded at run time finds its files on the disk.
-		sites: script || loaded ? undefined : createdRequireSites,
-		commonJS: commonJS !== undefined,
-		followModules: !runtimeSource && requestsNodeModule,
-		names: runtimeSource ? new Set() : spelledIn(text, LOADER_NAMES.keys()),
-		onHostLoad: (specifier) => hostInitializers.add(specifier),
-		onComputedLoad: recordSourceBuiltins,
-	});
 	const constantNames = new Set<string>();
 	const isConstantName = (name: string) => constantNames.has(name);
 	let primitives: Set<string> | undefined;
@@ -1482,6 +1528,23 @@ export function analyzeModule(
 			(declarator) =>
 				isConstantDeclarator(declarator) || isFunctionDeclarator(statement, declarator),
 		);
+	// Constants next to other values would be values of the body, which functions read there.
+	if (isAlone)
+		statements = statements.flatMap((statement) =>
+			splitDeclaration(
+				statement,
+				(declarator) =>
+					isConstantDeclarator(declarator) ||
+					isFunctionDeclarator(statement as ESTree.VariableDeclaration, declarator),
+			),
+		);
+	const staticNames = new Set<string>();
+	for (const statement of statements) {
+		const declaration = declarationOf(statement);
+		if (isStaticDeclaration(declaration))
+			for (const { id } of (declaration as ESTree.VariableDeclaration).declarations)
+				staticNames.add((id as ESTree.Identifier).name);
+	}
 	const firstEffect =
 		statements.find((statement) => {
 			const declaration = declarationOf(statement);
@@ -1493,11 +1556,13 @@ export function analyzeModule(
 				!isStaticDeclaration(declaration)
 			);
 		})?.start ?? Number.POSITIVE_INFINITY;
+	const isEarly = ({ id, start = 0 }: ConstantDeclarator | FunctionDeclarator) =>
+		start < firstEffect || (staticNames.has(id.name) && isFilled(id.name));
 	for (const declarator of candidates) {
 		if (constantNames.has(declarator.id.name)) {
 			scope.set(declarator.id.name, {
 				kind: "constant",
-				early: (declarator.start ?? 0) < firstEffect,
+				early: isEarly(declarator),
 			});
 		}
 	}
@@ -1510,7 +1575,7 @@ export function analyzeModule(
 			scope.set(declarator.id.name, {
 				kind: "function",
 				family: declarator.id.name,
-				early: (declarator.start ?? 0) < firstEffect,
+				early: isEarly(declarator),
 				immutable: true,
 			});
 		}
@@ -1544,26 +1609,6 @@ export function analyzeModule(
 		}
 	}
 	if (diagnostics.length > 0) throw new CompileError(diagnostics);
-	const namesOf = new Map<ESTree.Node, Set<string>>();
-	const closureFree = new WeakSet<ESTree.Node>();
-	const nestedWrites = new Set<string>();
-	const writes = { names: new Set<string>(), nested: { names: nestedWrites } };
-	const isWritten = (name: string) => writes.names.has(name) || nestedWrites.has(name);
-	for (const statement of statements) {
-		const declaration = declarationOf(statement);
-		if (declaration === null || statement.type === "ImportDeclaration") continue;
-		const names = new Set<string>();
-		if (!collectNames(declaration, names, writes, closureFree, true))
-			closureFree.add(declaration);
-		namesOf.set(declaration, names);
-	}
-	const dynamicSites =
-		options.evalPolicy === true || runtimeSource
-			? findDirectEvalSites(statements)
-			: undefined;
-	const moduleEval =
-		dynamicSites !== undefined &&
-		statements.some((node) => dynamicSites.contains.has(node));
 	const scriptDeclarations = script && !strictEval ? scriptBindings() : undefined;
 	if (evalCode) {
 		rejectEvalEarlyErrors(scriptDeclarations);
@@ -1658,7 +1703,7 @@ export function analyzeModule(
 			line: node.loc?.start.line ?? 0,
 			column: (node.loc?.start.column ?? 0) + 1,
 			ordinal,
-			early: (node.start ?? 0) < firstEffect,
+			early: isEarly(node),
 			...(scope.get(node.id.name)?.kind === "state" ? { cell: true } : {}),
 			expression: constantExpression(node.init, isConstantName)!,
 		}),
@@ -1713,8 +1758,9 @@ export function analyzeModule(
 					// A function of another module can have a deferred one evaluated.
 					slot: moduleCell(
 						binding.slot,
-						binding.hoisted,
-						binding.settled === true && !binding.hoisted,
+						binding.hoisted && binding.filled !== true
+							? { ...binding, settled: false }
+							: binding,
 					),
 					local,
 					...(constantNames.has(local) ? { definitions } : {}),
@@ -2811,7 +2857,148 @@ export function analyzeModule(
 		}
 	}
 
+	/**
+	 * Collects the names of a declaration, and apart from those of its other declarators the
+	 * ones that code runs for or keeps in the value of each.
+	 */
+	function collectDeclarators(declaration: ESTree.VariableDeclaration): void {
+		const all = new Set<string>();
+		const { declarations: declarators } = declaration;
+		for (const declarator of declarators) {
+			const names = new Set<string>();
+			const { id, init } = declarator;
+			const inValue = collectNames(init, names, writes, closureFree);
+			for (const name of names) all.add(name);
+			const inPattern = collectNames(id, all, writes, closureFree);
+			if (!inValue && !inPattern) closureFree.add(declarator);
+			if (id.type !== "Identifier") collectNames(codeInPattern(id), names);
+			valueNames.set(declarator, names);
+		}
+		if (declarators.every((declarator) => closureFree.has(declarator)))
+			closureFree.add(declaration);
+		namesOf.set(declaration, all);
+	}
+
+	function singleNames(): Set<string> {
+		const names = new Set<string>();
+		const others = new Set<string>();
+		const declare = (name: string) => (names.has(name) ? others : names).add(name);
+		for (const declaration of declarations) {
+			if (
+				(declaration.type === "FunctionDeclaration" ||
+					declaration.type === "ClassDeclaration") &&
+				declaration.id
+			)
+				declare(declaration.id.name);
+			else if (declaration.type === "VariableDeclaration")
+				for (const { id, init } of declaration.declarations)
+					for (const name of boundNames(id)) {
+						declare(name);
+						if (init === null) others.add(name);
+					}
+			else if (declaration.type !== "ExpressionStatement")
+				walkSyntax(
+					declaration,
+					(node) => {
+						if (node.type !== "VariableDeclaration" || node.kind !== "var") return;
+						for (const { id } of node.declarations)
+							for (const name of boundNames(id)) others.add(name);
+					},
+					true,
+				);
+		}
+		for (const name of names) if (others.has(name) || isWritten(name)) names.delete(name);
+		return names;
+	}
+
+	/** Turns the declarators of a `var` or `let` that nothing can tell from a `const` into one. */
+	function withConstants(statement: (typeof statements)[number]): typeof statements {
+		const declared = declarationOf(statement);
+		if (declared?.type !== "VariableDeclaration" || declared.kind === "const")
+			return [statement];
+		const isConstant = ({ id }: ESTree.VariableDeclarator) =>
+			boundNames(id).every(isFilled);
+		const parts = splitDeclaration(statement, isConstant);
+		for (const part of parts) {
+			const declaration = declarationOf(part) as ESTree.VariableDeclaration;
+			if (declaration.declarations.every(isConstant)) declaration.kind = "const";
+		}
+		return parts;
+	}
+
+	/** Splits a declaration at each declarator for which the answer isn't that of the one before. */
+	function splitDeclaration(
+		statement: (typeof statements)[number],
+		holds: (declarator: ESTree.VariableDeclarator) => boolean,
+	): typeof statements {
+		// What an `export` holds is a single declaration.
+		if (statement.type !== "VariableDeclaration" || statement.declarations.length === 1)
+			return [statement];
+		const parts: Array<Array<ESTree.VariableDeclarator>> = [];
+		let last: boolean | undefined;
+		for (const declarator of statement.declarations) {
+			const answer = holds(declarator);
+			if (answer === last) parts.at(-1)!.push(declarator);
+			else parts.push([declarator]);
+			last = answer;
+		}
+		if (parts.length === 1) return [statement];
+		return parts.map((declarations, index) => {
+			const [first] = declarations;
+			const part: ESTree.VariableDeclaration = {
+				...statement,
+				declarations,
+				...(index === 0 ? {} : { start: first!.start, loc: first!.loc }),
+				end: declarations.at(-1)!.end,
+			};
+			const names = new Set<string>();
+			for (const declarator of declarations) {
+				for (const name of valueNames.get(declarator)!) names.add(name);
+				for (const name of boundNames(declarator.id)) names.add(name);
+			}
+			namesOf.set(part, names);
+			if (declarations.every((declarator) => closureFree.has(declarator)))
+				closureFree.add(part);
+			return part;
+		});
+	}
+
+	/** The `Type` bits of the values of the names that have one, from how each is written. */
+	function kindsOfNames(): Map<string, number> {
+		const kinds = new Map<string, number>();
+		const kindsOf = (name: string) =>
+			kinds.get(name) ??
+			(scope.has(name) || !Object.hasOwn(IMMUTABLE_GLOBALS, name)
+				? ANY
+				: name === "undefined"
+					? Type.undefined
+					: Type.number);
+		const isBuiltin = (name: string) => !options.mutablePrimordials && !scope.has(name);
+		for (const declaration of declarations)
+			if (declaration.type === "ClassDeclaration" && declaration.id)
+				kinds.set(declaration.id.name, Type.object);
+			else if (declaration.type === "VariableDeclaration")
+				for (const { id, init } of declaration.declarations)
+					if (id.type === "Identifier" && init !== null && single.has(id.name))
+						kinds.set(id.name, kindsGiven(init, kindsOf, isBuiltin));
+		return kinds;
+	}
+
 	function shareModuleState(): void {
+		const kinds = kindsOfNames();
+		const cell = (
+			name: string,
+			facts: Pick<ModuleCell, "hoisted" | "mutable"> & { readonly settled: boolean },
+		): ModuleCell => {
+			const known = kinds.get(name) ?? ANY;
+			return {
+				kind: "state",
+				slot: moduleCells++,
+				...facts,
+				...(isFilled(name) ? { filled: true } : {}),
+				...(known === ANY || !single.has(name) ? {} : { kinds: known }),
+			};
+		};
 		const settled = (name: string) => !moduleEval && !isWritten(name);
 		const mentioned = new Set(exportedLocals.values());
 		for (const { node } of functions)
@@ -2826,13 +3013,14 @@ export function analyzeModule(
 					for (const declarator of node.declarations)
 						for (const name of boundNames(declarator.id)) {
 							if (scope.get(name)?.kind !== "state")
-								scope.set(name, {
-									kind: "state",
-									slot: moduleCells++,
-									hoisted: true,
-									mutable: true,
-									settled: !moduleEval && !nestedWrites.has(name),
-								});
+								scope.set(
+									name,
+									cell(name, {
+										hoisted: true,
+										mutable: true,
+										settled: !moduleEval && !nestedWrites.has(name),
+									}),
+								);
 						}
 				},
 				true,
@@ -2842,13 +3030,14 @@ export function analyzeModule(
 				statement.id &&
 				(mentioned.has(statement.id.name) || moduleEval)
 			)
-				scope.set(statement.id.name, {
-					kind: "state",
-					slot: moduleCells++,
-					hoisted: false,
-					mutable: true,
-					settled: settled(statement.id.name),
-				});
+				scope.set(
+					statement.id.name,
+					cell(statement.id.name, {
+						hoisted: false,
+						mutable: true,
+						settled: settled(statement.id.name),
+					}),
+				);
 			if (statement.type !== "VariableDeclaration" || statement.kind === "var") continue;
 			for (const declarator of statement.declarations) {
 				for (const name of boundNames(declarator.id)) {
@@ -2858,15 +3047,14 @@ export function analyzeModule(
 						((binding?.kind === "constant" || binding?.kind === "function") &&
 							!binding.early);
 					const optionalFact =
-						imports.length > 0 &&
-						(binding?.kind === "constant" || binding?.kind === "function");
+						maybeCyclic && (binding?.kind === "constant" || binding?.kind === "function");
 					if (!optionalFact && !(late && (mentioned.has(name) || moduleEval))) continue;
 					scope.set(name, {
-						kind: "state",
-						slot: moduleCells++,
-						hoisted: false,
-						mutable: statement.kind === "let",
-						settled: statement.kind !== "let" || settled(name),
+						...cell(name, {
+							hoisted: false,
+							mutable: statement.kind === "let",
+							settled: statement.kind !== "let" || settled(name),
+						}),
 						...(binding?.kind === "function" ? { family: binding.family } : {}),
 					});
 				}
@@ -2891,11 +3079,7 @@ export function analyzeModule(
 					constantDeclarators.push({ node: declarator as ConstantDeclarator, exported });
 			}
 			// The entry body still evaluates them, so its own reads stay local.
-			if (
-				role === "entry" ||
-				imports.length > 0 ||
-				(declaration.start ?? 0) >= firstEffect
-			)
+			if (role === "entry" || maybeCyclic || (declaration.start ?? 0) >= firstEffect)
 				body.push(declaration);
 			return;
 		}
@@ -4807,6 +4991,29 @@ function collectNames(
 				consequent.some((statement) => lexicalNames(statement).length > 0),
 			))
 	);
+}
+
+/** The parts of a pattern that run code: its computed keys and its defaults. */
+function codeInPattern(pattern: ESTree.Node | null): Array<ESTree.Node> {
+	switch (pattern?.type) {
+		case "AssignmentPattern":
+			return [pattern.right!, ...codeInPattern(pattern.left)];
+		case "RestElement":
+			return codeInPattern(pattern.argument);
+		case "ArrayPattern":
+			return pattern.elements.flatMap(codeInPattern);
+		case "ObjectPattern":
+			return pattern.properties.flatMap((property) =>
+				property.type === "Property"
+					? [
+							...(property.computed ? [property.key] : []),
+							...codeInPattern(property.value),
+						]
+					: codeInPattern(property),
+			);
+		default:
+			return [];
+	}
 }
 
 /** The names that code writes to, also where they stand for another variable. */
@@ -8098,6 +8305,14 @@ class FamilyLowering {
 	#rawBinding(binding: Binding, position: number): number {
 		binding = binding.storage?.context.binding ?? binding;
 		if (binding.owner === this.name) return this.builder.read(binding.variable, position);
+		// One that isn't awaited has the value now that this closure is going to take.
+		if (binding.awaited === undefined) {
+			let owner = this.#outer!;
+			while (owner.name !== binding.owner) owner = owner.#outer!;
+			const value = owner.builder.read(binding.variable, position);
+			const constant = this.builder.constantOf(owner.builder, value, position);
+			if (constant !== undefined) return constant;
+		}
 		this.captures.add(binding);
 		return this.builder.emit(
 			Op.CaptureRead,
@@ -9286,7 +9501,7 @@ class FamilyLowering {
 			position,
 			builder.callee({ kind: "local", family: MODULE_BODY }),
 			name === undefined ? -1 : builder.propertyName(name),
-			moduleCell(binding.slot, binding.hoisted, binding.settled === true),
+			moduleCell(binding.slot, binding),
 		);
 	}
 

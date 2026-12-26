@@ -2,6 +2,7 @@ import {
 	compact,
 	constantRefKind,
 	emptyGraph,
+	isConstant,
 	isTerminator,
 	mayThrow,
 	Op,
@@ -167,6 +168,17 @@ export class SsaBuilder {
 	number(value: number, position: number): number {
 		this.#graph.constants.push(value);
 		return this.emit(Op.Number, position, this.#graph.constants.length - 1);
+	}
+
+	/** Repeats a constant or string of another function here, unless `value` is something else. */
+	constantOf(owner: SsaBuilder, value: number, position: number): number | undefined {
+		const graph = owner.#graph;
+		const op = graph.op[value]! as OpCode;
+		const a = graph.a[value]!;
+		if (op === Op.Number) return this.number(graph.constants[a]!, position);
+		if (op === Op.String)
+			return this.emit(op, position, this.propertyName(graph.names[a]!));
+		return isConstant(op) ? this.emit(op, position, a) : undefined;
 	}
 
 	/** Completes a layout size whose slot count is discovered during lowering. */

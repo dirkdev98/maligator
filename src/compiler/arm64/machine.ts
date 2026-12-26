@@ -955,11 +955,6 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.#booleanFromFlags(to, CONDITIONS[relation], temp);
 	}
 
-	booleanByte(to: General, a: General, nonzero: boolean, temp: General): void {
-		this.emit(tstByte(a));
-		this.#booleanFromFlags(to, nonzero ? Cond.NE : Cond.EQ, temp);
-	}
-
 	booleanDouble(
 		to: General,
 		test: DoubleTest,

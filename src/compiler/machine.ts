@@ -359,7 +359,6 @@ export interface Machine<Relocation = unknown> {
 		imm: number,
 		temp: General,
 	): void;
-	booleanByte(to: General, a: General, nonzero: boolean, temp: General): void;
 	booleanDouble(to: General, test: DoubleTest, a: Double, b: Double, temp: General): void;
 
 	// Doubles

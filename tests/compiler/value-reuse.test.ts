@@ -55,6 +55,29 @@ describe("a capture slot is read once per block", () => {
 		],
 	])("%s", check);
 
+	const reader = (body: string) =>
+		`export const make = (x, g) => { ${body}; return [f, inner] }`;
+	test.each<Case>([
+		[
+			"a constant",
+			reader('const K = "text"; const f = (v) => v === K; const inner = f'),
+			"CaptureRead",
+			0,
+		],
+		[
+			"a var that a declared function uses two functions further in",
+			reader("var K = 7; function f() { return () => K } const inner = f()"),
+			"CaptureRead",
+			0,
+		],
+		[
+			"a var with one of two constants",
+			reader('var K = x ? "text" : "other"; const f = (v) => v === K; const inner = f'),
+			"CaptureRead",
+			1,
+		],
+	])("but %s", check);
+
 	test("a mutable binding shares its context and reads its value each time", () => {
 		const ir = optimized(
 			"export const make = (x) => { const f = () => x + x; x++; return f }",
@@ -83,6 +106,12 @@ describe("a module variable is read once until it can have another value", () =>
 		[
 			"a let that nothing assigns to, in a coroutine",
 			`let a = g(); export async function f(g) { await g(a); return a }`,
+			"ModuleRead",
+			1,
+		],
+		[
+			"a var that nothing reads before its declaration, in a coroutine",
+			`var a = g(); export async function f(g) { await g(a); return a }`,
 			"ModuleRead",
 			1,
 		],
@@ -132,14 +161,14 @@ describe("a module variable is read once until it can have another value", () =>
 			2,
 		],
 		[
-			"a var in a coroutine that waits",
-			`var a = g(); export async function f(g) { await g(a); return a }`,
+			"a var that is assigned to again, in a coroutine that waits",
+			`var a = g(); a = g(); export async function f(g) { await g(a); return a }`,
 			"ModuleRead",
 			2,
 		],
 		[
-			"a var in a generator that waits",
-			`var a = g(); export function* f(g) { yield a; return a }`,
+			"a var that is read early, in a generator that waits",
+			`f(); var a = g(); export function* f(g) { yield a; return a }`,
 			"ModuleRead",
 			2,
 		],
@@ -162,6 +191,58 @@ describe("a module variable is read once until it can have another value", () =>
 			2,
 		],
 	])("%s is read again", check);
+});
+
+describe("a module variable with one value that nothing can read early is a constant", () => {
+	const f = "export function f(g) { return g === A }";
+	test.each([
+		["a var", `g(); var A = /* @__PURE__ */ ("text"); ${f}`],
+		["a let", `g(); let A = "text"; ${f}`],
+		["one of several", `g(); var A = 1, B; B = g(); ${f}`],
+		["one next to a value that uses it", `var A = "text", o = { a: A }; g(o); ${f}`],
+		[
+			"one between functions and other values",
+			`var h = () => 1, A = 1, o = g(A), { p } = o; ${f}`,
+		],
+		[
+			"one whose reader an object already held",
+			`const o = { h: () => f }; g(); var A = 1; ${f}`,
+		],
+		[
+			"one that only a method of an earlier class reads",
+			`class K { m() { return f() } } var A = 1; new K().m(); ${f}`,
+		],
+	])("%s", (_, source) => {
+		expect(count(optimized(source), "ModuleRead")).toBe(0);
+	});
+
+	test.each([
+		["a function that code calls earlier", `f(); var A = 1; ${f}`],
+		["a function that code hands out earlier", `const e = f; g(e); var A = 1; ${f}`],
+		[
+			"a method that code calls earlier",
+			`const o = { h: () => f() }; o.h(); var A = 1; ${f}`,
+		],
+		["a static field of an earlier class", `class K { static x = f() } var A = 1; ${f}`],
+		["a static block of an earlier class", `class K { static { f() } } var A = 1; ${f}`],
+		[
+			"a getter that an earlier class extends",
+			`const P = class { static get [g()]() { return f() } }; class K extends P {} var A = 1; ${f}`,
+		],
+		["its own value", `var A = f(); ${f}`],
+		["the module that imports it in a cycle", `import "./other.js"; var A = 1; ${f}`],
+	])("but not one that %s may read before", (_, source) => {
+		expect(count(optimized(source), "ModuleRead")).toBe(1);
+	});
+
+	test.each([
+		["a function", `var A = 1; ${f} export const set = () => { A = 2 }`],
+		["another declaration", `var A = 1; var A = 2; ${f}`],
+		["a declaration in a block", `var A = 1; { var A = g() } ${f}`],
+		["a loop", `for (var A of g()) f(); ${f}`],
+	])("nor one that %s gives another value", (_, source) => {
+		expect(count(optimized(source), "ModuleRead")).toBe(1);
+	});
 });
 
 describe("a pure expression is computed once where its first result is still there", () => {

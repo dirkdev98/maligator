@@ -1293,6 +1293,137 @@ console.log(g(Number(process.argv[2])), C)
 		);
 	});
 
+	test("a module's var reads as undefined until its declaration runs, also for code that is called earlier", () => {
+		buildMatchingNode(
+			program(`const seen = []
+const kind = () => (KIND === undefined ? "none" : KIND === "text" ? "text" : "other")
+const holder = { kind, marker: () => MARKER === undefined }
+seen.push(kind(), holder.marker(), typeof late)
+class Early { static first = kind(); read() { return MARKER } }
+seen.push(Early.first, new Early().read())
+try { seen.push(LEXICAL) } catch (error) { seen.push(error.name) }
+var KIND = "text"
+var MARKER = Symbol(process.argv[2])
+let LEXICAL = {}
+var late = () => MARKER.description
+seen.push(kind(), holder.marker(), new Early().read() === MARKER, LEXICAL === LEXICAL, late())
+var [FIRST = again(), SECOND = again()] = []
+function again() { return FIRST === undefined ? "before" : "after " + FIRST }
+console.log(...seen, FIRST, SECOND)
+`),
+			pack,
+		);
+	});
+
+	test("a module in an import cycle sees undefined for the var of one that hasn't run", () => {
+		buildMatchingNode(
+			{
+				"main.js": `import { early, laterKind } from "./first.js"
+import { kindOf, KIND, bump, count } from "./second.js"
+bump()
+console.log(early, laterKind(), kindOf("text"), kindOf(process.argv[2]), KIND, count)
+`,
+				"first.js": `import { kindOf, isMarker, marked } from "./second.js"
+export const early = [kindOf("text"), kindOf(undefined), isMarker(undefined), marked()].join()
+export function laterKind() { return [kindOf("text"), kindOf(undefined), isMarker(undefined), marked()].join() }
+`,
+				"second.js": `import { early } from "./first.js"
+export var KIND = "text"
+var MARKER = { early }
+export var count = 1
+export function bump() { count++ }
+export function kindOf(value) { return value === KIND ? "same" : "different" }
+export function isMarker(value) { return value === MARKER }
+export function marked() { return typeof MARKER }
+`,
+			},
+			pack,
+		);
+	});
+
+	test("a module that waits for one it imports dynamically has its variables by the time that one runs", () => {
+		buildMatchingNode(
+			{
+				"main.js": `const wait = import("./other.js")
+await Promise.resolve()
+var KIND = "text"
+let MARKER = [process.argv[2]]
+export function read() { return [KIND, MARKER[0], typeof MARKER] }
+wait.then(({ seen }) => console.log(seen(), read()))
+`,
+				"other.js": `import { read } from "./main.js"
+const first = read()
+export function seen() { return first }
+`,
+			},
+			pack,
+		);
+	});
+
+	test("closures find the constant that a variable around them held when they could first run", () => {
+		buildMatchingNode(
+			program(`function make(input) {
+  const seen = []
+  seen.push(early())
+  function early() { return typeof kind }
+  var kind = "one"
+  const lexical = () => limit
+  try { seen.push(lexical()) } catch (error) { seen.push(error.name) }
+  const limit = 7
+  const steps = []
+  for (let i = 0; i < 3; i++) { const doubled = i * 2; steps.push(() => i + doubled + limit) }
+  let state = "start"
+  const read = () => state
+  seen.push(read())
+  state = "end"
+  var fixed = null, negative = -0, choice = input > 0 ? "more" : "less"
+  function deep() { return () => () => [fixed, Object.is(negative, -0), choice, kind, limit] }
+  seen.push(early(), lexical(), read(), ...steps.map((step) => step()), ...deep()()())
+  return seen
+}
+console.log(...make(Number(process.argv[2])))
+`),
+			pack,
+		);
+	});
+
+	test("functions read the constants that a module declares next to its other values", () => {
+		buildMatchingNode(
+			{
+				"main.js": `import { exported, joined } from "./values.js"
+console.log(...exported(), ...joined())
+`,
+				"values.js": `export var LIMIT = 3, bounds = { LIMIT }
+export function exported() { return [LIMIT, bounds.LIMIT] }
+var ONE = 1, NAME = "name", table = { a: NAME }, get = () => rest, { first, rest = ONE } = table, LAST = "last"
+export function joined() { return [ONE + NAME, table.a, get(), first, rest, LAST] }
+`,
+			},
+			pack,
+			[[]],
+		);
+	});
+
+	test("a module variable that code gives another value reads as the last one", () => {
+		buildMatchingNode(
+			program(`var twice = "one"
+const first = twice
+var twice = "two"
+var assigned = "start"
+const assign = (value) => { assigned = value }
+const isStart = () => assigned === "start"
+const before = isStart()
+assign(process.argv[2])
+let total = 0
+for (let step = "a"; step !== "aaaa"; step += "a") total += step.length
+for (var round = 0; round < 3; round++) total += readRound()
+function readRound() { return round }
+console.log(first, twice, before, isStart(), assigned, total, readRound())
+`),
+			pack,
+		);
+	});
+
 	test("a destructuring catch binding takes defaults, rests and closures as Node does, and a null or undefined throw leaves the try with a TypeError", () => {
 		buildMatchingNode(
 			program(`const tries = [

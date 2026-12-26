@@ -721,7 +721,7 @@ function linkInputs(
 		if (object === undefined) return;
 		objects.set(index, new Map(object.fields));
 		// Like that of a `var`, such a read can't fail, so it goes once nothing uses it.
-		if (object.made) graph.c[index] = ~graph.c[index]!;
+		if (object.made && graph.c[index]! >= 0) graph.c[index] = ~graph.c[index]!;
 	};
 	const blocks = graph.blocks.length;
 	for (let block = 0; block < blocks; block++) {

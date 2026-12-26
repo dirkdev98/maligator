@@ -1730,6 +1730,44 @@ ${asking(
 		],
 	},
 	{
+		name: "strict equality of two values",
+		source: `
+const spelled = (text) => (text + "\\u20ac").slice(0, -1);
+const one = {}, list = [one], mark = Symbol("mark"), big = 2n ** 70n;
+const both = ([left, right]) => [{ left, right }, { left: right, right: left }];
+${asking(
+	"x.left === x.right",
+	"x.right !== x.left",
+	`({
+    words: [[one, one], [one, {}], [list, one], [list, both], [mark, mark], [mark, Symbol("mark")], [mark, "mark"],
+      [true, true], [true, false], [null, undefined], [null, one], [undefined, undefined], [true, 1], [1.5, one], [1, list],
+      ["left", "left"], ["left", "right"], ["left", one], [7, 7], [7, 8], [1.5, 1.5], [NaN, NaN], [undefined, "undefined"],
+      [0, -0], [1.5, 2.5], [7, 7.5], [NaN, 1]],
+    alike: [[spelled("Identifier"), "Identifier"], [spelled("Identifier"), spelled("Identifier")],
+      [spelled("Identifier"), spelled("Identifies")],
+      [1n, BigInt(1)], [big, 2n ** 70n], [big, 1n]],
+  })[mode].flatMap(both)`,
+)}`,
+		runs: [
+			{ mode: "words", calls: { strictEquals: [0, 0] } },
+			{ mode: "alike", calls: { strictEquals: [iterations, 4 * iterations] } },
+		],
+	},
+	{
+		name: "strict equality with what module variables hold",
+		source: `
+var MARK = /* @__PURE__ */ Symbol("mark");
+var STOP = {};
+let OPEN = [];
+const values = [MARK, STOP, OPEN, Symbol("mark"), {}, "mark", "ma" + String("rk"), 1, 1.5, NaN, null, undefined, true, 1n];
+${asking(
+	"x === MARK || x === STOP || OPEN === x",
+	"MARK !== x && x !== STOP && x !== OPEN",
+	"values",
+)}`,
+		runs: [{ mode: "any value", calls: { strictEquals: [0, 0] } }],
+	},
+	{
 		name: "equality with a string literal of one code unit",
 		source: asking(
 			'x === "\\u00e9"',

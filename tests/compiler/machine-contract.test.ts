@@ -778,17 +778,6 @@ function contract(target: Target) {
 				branch(`branchByte ${when} of ${x}`, input, when === nonzero, [], (m, exit) =>
 					m.branchByte(a, when, exit),
 				);
-				for (const [out, temp] of [
-					[a, dest],
-					[dest, a],
-				] as const)
-					add(
-						`booleanByte ${out},${temp} ${when} of ${x}`,
-						input,
-						[[out, boolean(when === nonzero)]],
-						{ registers: [temp], operands: [temp] },
-						(m) => m.booleanByte(out, a, when, temp),
-					);
 				for (const valueClass of [-8, -7])
 					branch(
 						`branchClass ${valueClass} ${when} of ${x}`,

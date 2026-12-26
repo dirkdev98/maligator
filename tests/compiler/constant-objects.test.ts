@@ -68,8 +68,8 @@ export const each = (out) => { for (const key in Op) out(key) };`,
 
 	test("after a test that the object exists, where its module may not have run", () => {
 		const read = `export const Op = { Add: 1 };
-export const use = () => Op.Add;`;
-		expect(reads({ "main.js": `later();\nfunction later() {}\n${read}` })).toEqual({
+export function use() { return Op.Add; }`;
+		expect(reads({ "main.js": `if (globalThis.early) use();\n${read}` })).toEqual({
 			named: 0,
 			cells: 1,
 		});

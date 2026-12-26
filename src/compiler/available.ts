@@ -8,8 +8,8 @@ import {
 	equalityImmediate,
 	isBinary,
 	isComparison,
+	isFilledCell,
 	isSettledCell,
-	moduleCell,
 	Op,
 } from "./ir.ts";
 import type { Graph } from "./ir.ts";
@@ -339,12 +339,14 @@ export function reuseAvailableValues(rewriting: Rewriting): void {
 
 	/** Whether module-level code runs between two operations of the family. */
 	let interleaves: boolean | undefined;
+	const cellKey = (cell: number) => cellSlot(cell) * 2 + Number(isSettledCell(cell));
 	const readCell = (index: number, block: number): boolean => {
 		const cell = graph.c[index]!;
-		const key = intern(Op.ModuleRead, graph.a[index]!, cell);
+		const key = intern(Op.ModuleRead, graph.a[index]!, cellKey(cell));
 		const settled =
 			isSettledCell(cell) &&
 			(cell >= 0 ||
+				isFilledCell(cell) ||
 				!(interleaves ??=
 					ir.name === MODULE_BODY ||
 					ir.op.includes(Op.Await) ||
@@ -364,10 +366,12 @@ export function reuseAvailableValues(rewriting: Rewriting): void {
 		(assigned ??= new Map()).set(cellSlot(signed), ++tick);
 		const value = find(graph.operands[start + graph.c[index]! - 1]!);
 		const home = homeOf(analysis, index, block);
-		for (const settled of [false, true]) {
-			const cell = moduleCell(cellSlot(signed), signed < 0, settled);
-			learn(intern(Op.ModuleRead, graph.a[index]!, cell), value, home);
-		}
+		for (const settled of [0, 1])
+			learn(
+				intern(Op.ModuleRead, graph.a[index]!, cellSlot(signed) * 2 + settled),
+				value,
+				home,
+			);
 	};
 
 	const compute = (index: number, block: number) => {

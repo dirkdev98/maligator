@@ -2,6 +2,7 @@ import { PositionName } from "./abi.ts";
 import { RUNTIME } from "./runtime-operations.ts";
 import { fresh } from "./scratch.ts";
 import type { Allocator } from "./scratch.ts";
+import { ANY, Type } from "./value-types.ts";
 
 /**
  * Compact SSA for one function family: a control-flow graph whose blocks own a
@@ -719,32 +720,69 @@ export function isModuleBinding(op: number): boolean {
 }
 
 const SETTLED_CELL = 1 << 30;
+const FILLED_CELL = 1 << 29;
+/** Above the largest slot, for which the row of a module body has 17 bits. */
+const CELL_KINDS_SHIFT = 20;
+
+/** What is known of a module cell besides its slot. */
+export interface CellFacts {
+	/** Whether it reads as `undefined` while it is empty, like a `var` does. */
+	readonly hoisted: boolean;
+	/**
+	 * Whether it only gets its value from its declaration, so that a read that doesn't throw
+	 * gives the value for good. One that is hoisted too may read as `undefined` first and
+	 * get several values, but all from module-level code, which can't run during a function
+	 * that doesn't pause.
+	 */
+	readonly settled?: boolean | undefined;
+	/** Whether no code can read it before its only declaration gave it a value. */
+	readonly filled?: boolean | undefined;
+	/** The `Type` bits of what it gets, without the `undefined` of an empty one. */
+	readonly kinds?: number | undefined;
+}
 
 /**
  * What a `ModuleRead` or the interface of an export calls a module cell. That is the
- * complement of its slot where an empty cell reads as `undefined`, like a `var` does.
- *
- * A settled cell only gets its value from its declaration, so a read that doesn't throw
- * gives the value for good. One that is hoisted too may read as `undefined` first and get
- * several values, but all from module-level code, which can't run during a function that
- * doesn't pause.
+ * complement of its slot, with what else is known of it, where a read can't throw.
  */
-export function moduleCell(slot: number, hoisted: boolean, settled: boolean): number {
-	const cell = settled ? slot | SETTLED_CELL : slot;
-	return hoisted ? ~cell : cell;
+export function moduleCell(
+	slot: number,
+	{ hoisted, settled, filled, kinds = ANY }: CellFacts,
+): number {
+	const cell =
+		slot |
+		(settled ? SETTLED_CELL : 0) |
+		(filled ? FILLED_CELL : 0) |
+		((ANY & ~kinds) << CELL_KINDS_SHIFT);
+	return hoisted || filled ? ~cell : cell;
+}
+
+function cellBits(cell: number): number {
+	return cell < 0 ? ~cell : cell;
 }
 
 export function isSettledCell(cell: number): boolean {
-	return ((cell < 0 ? ~cell : cell) & SETTLED_CELL) !== 0;
+	return (cellBits(cell) & SETTLED_CELL) !== 0;
 }
 
-/** A settled cell that throws while it is empty, so its value is what its declaration gives. */
+/** Whether a read of the cell finds the value of its declaration, whenever it runs. */
+export function isFilledCell(cell: number): boolean {
+	return (cellBits(cell) & FILLED_CELL) !== 0;
+}
+
+/** The `Type` bits of what a read of the cell gives. */
+export function cellKinds(cell: number): number {
+	const kinds = ANY & ~(cellBits(cell) >> CELL_KINDS_SHIFT);
+	return cell < 0 && !isFilledCell(cell) ? kinds | Type.undefined : kinds;
+}
+
+/** A settled cell whose value, where a read gives one, is that of its declaration. */
 export function isDeclaredCell(cell: number): boolean {
-	return cell >= 0 && isSettledCell(cell);
+	return isFilledCell(cell) || (cell >= 0 && isSettledCell(cell));
 }
 
 export function cellSlot(cell: number): number {
-	return (cell < 0 ? ~cell : cell) & ~SETTLED_CELL;
+	return cellBits(cell) & ((1 << CELL_KINDS_SHIFT) - 1);
 }
 
 /** The same cell as the runtime takes it, which doesn't know about settled ones. */
