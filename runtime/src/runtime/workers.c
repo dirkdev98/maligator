@@ -3072,21 +3072,25 @@ static MalValue broadcast_post_message(MalVm *vm, MalValue receiver, const MalVa
             port->broadcast_name, port->broadcast_name_length);
     }
     usize cap = 0;
+    bool collected = true;
     for (BroadcastMember *member = bucket == nullptr ? nullptr : bucket->head; member != nullptr; member = member->next) {
         if (member->channel == self) continue;
         if (count == cap) {
             cap = cap == 0 ? 4 : cap * 2;
             Channel **grown = realloc(targets, cap * sizeof(Channel *));
-            if (grown == nullptr) break;
+            if (grown == nullptr) {
+                collected = false;
+                break;
+            }
             targets = grown;
         }
         channel_retain(member->channel);
         targets[count++] = member->channel;
     }
     pthread_mutex_unlock(&g_broadcast_mutex);
-    bool failed = false;
+    bool failed = !collected;
     for (usize i = 0; i < count; i++) {
-        if (!broadcast_queue(targets[i], payload)) failed = true;
+        if (collected && !broadcast_queue(targets[i], payload)) failed = true;
         channel_release(targets[i]);
     }
     free(targets);

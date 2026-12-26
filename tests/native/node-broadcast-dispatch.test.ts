@@ -6,6 +6,7 @@ import { afterAll, beforeAll, expect, test } from "vitest";
 import {
 	buildNativeBinary,
 	resolveHarnessExecutionInvocation,
+	runToStdout,
 	scaledNativeRunTimeoutMs,
 } from "../../src/test-harness.ts";
 
@@ -46,3 +47,19 @@ test("dispatches worker broadcasts in creation order and skips closed destinatio
 		"first:older first:older first:one last:one first:two last:two",
 	);
 }, 120_000);
+
+test.runIf(process.platform === "linux" && process.env.MAL_ASAN !== "1")(
+	"reports allocation failure before delivering any broadcast",
+	() => {
+		const fixture = buildNativeBinary({
+			fixture: "tests/local/node-broadcast-allocation.mjs",
+			mainFile: "tests/native/fixtures/broadcast-allocation.c",
+			name: "node-broadcast-allocation",
+			outDir,
+		});
+		expect(runToStdout(fixture)).toBe(
+			'Out of memory\nOut of memory\n[[0,"ready"],[1,"ready"],[2,"ready"],[3,"ready"],[4,"ready"]]\n',
+		);
+	},
+	120_000,
+);
