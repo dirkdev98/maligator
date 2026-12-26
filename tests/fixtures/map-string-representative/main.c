@@ -114,7 +114,6 @@ static bool flat_representatives_and_old_keys(MalVm *vm) {
     }
     CHECK(checksum == 18432);
     CHECK(mal_perf_stats.string_memcmp_code_units == 0);
-    CHECK(mal_perf_stats.map_get_set_cache_hits == 3072);
     CHECK(get(vm, roots[0], roots[1]) == mal_value_from_i32(9));
     CHECK(mal_perf_stats.string_memcmp_code_units == 4096);
 

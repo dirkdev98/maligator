@@ -310,8 +310,7 @@ incomplete_state_default_layout();
 let queryCalls = 0;
 incomplete_state_query_hook(() => {
 	queryCalls++;
-	const garbage = Array.from({ length: 16 }, () => ({ value: "opaque query roots" }));
-	check(garbage.length === 16, "native layout query may reenter JavaScript");
+	Array.from({ length: 16 }, () => ({ value: "opaque query roots" }));
 });
 const observedOpaque = IncompleteState();
 check(queryCalls === 1, "layout query invokes its registered callback");
