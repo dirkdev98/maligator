@@ -12,14 +12,7 @@ export function stopProcessGroup(child: ChildProcess, signal: NodeJS.Signals): v
 		}
 		return;
 	}
-	try {
-		process.kill(-child.pid, signal);
-	} catch (error) {
-		const code = (error as NodeJS.ErrnoException).code;
-		// Darwin reports EPERM instead of ESRCH for a group whose members are all zombies.
-		if (code !== "ESRCH" && !(code === "EPERM" && process.platform === "darwin"))
-			throw error;
-	}
+	signalUnixGroup(child.pid, signal);
 }
 
 export interface BoundedProcessResult {
@@ -32,9 +25,9 @@ export class PerformanceProcessTimeoutError extends Error {}
 
 export class PerformanceProcessMemoryError extends Error {}
 
-function groupExists(group: number): boolean {
+function signalUnixGroup(group: number, signal: NodeJS.Signals | 0): boolean {
 	try {
-		process.kill(-group, 0);
+		process.kill(-group, signal);
 		return true;
 	} catch (error) {
 		const code = (error as NodeJS.ErrnoException).code;
@@ -47,13 +40,32 @@ function groupExists(group: number): boolean {
 }
 
 const runMemoryTool = promisify(execFile);
+const memorySampleTimeoutMs = 2_000;
 
-async function readMemoryTool(command: string, args: Array<string>): Promise<string> {
-	return (await runMemoryTool(command, args, { encoding: "utf8" })).stdout;
+async function readMemoryTool(
+	command: string,
+	args: Array<string>,
+	signal: AbortSignal,
+): Promise<string> {
+	try {
+		return (
+			await runMemoryTool(command, args, {
+				encoding: "utf8",
+				signal,
+				killSignal: "SIGKILL",
+			})
+		).stdout;
+	} catch (error) {
+		if (signal.reason instanceof DOMException && signal.reason.name === "TimeoutError")
+			throw new Error(`memory sampling timed out after ${memorySampleTimeoutMs} ms`, {
+				cause: error,
+			});
+		throw error;
+	}
 }
 
-async function groupPids(group: number): Promise<Array<string>> {
-	const output = await readMemoryTool("pgrep", ["-g", String(group)]);
+async function groupPids(group: number, signal: AbortSignal): Promise<Array<string>> {
+	const output = await readMemoryTool("pgrep", ["-g", String(group)], signal);
 	const pids = output.trim().split(/\s+/);
 	if (pids.some((pid) => !/^\d+$/.test(pid)))
 		throw new Error("pgrep returned invalid PIDs");
@@ -61,16 +73,19 @@ async function groupPids(group: number): Promise<Array<string>> {
 }
 
 /** Darwin's footprint counts compressed pages that resident size leaves out. */
-export async function groupFootprintBytes(group: number): Promise<number | undefined> {
-	const pids = await groupPids(group);
+export async function groupFootprintBytes(
+	group: number,
+	signal = AbortSignal.timeout(memorySampleTimeoutMs),
+): Promise<number | undefined> {
+	const pids = await groupPids(group, signal);
 	let footprint: string;
 	let failure: Error | undefined;
 	try {
-		footprint = await readMemoryTool("footprint", [
-			"-f",
-			"bytes",
-			...pids.flatMap((pid) => ["-p", pid]),
-		]);
+		footprint = await readMemoryTool(
+			"footprint",
+			["-f", "bytes", ...pids.flatMap((pid) => ["-p", pid])],
+			signal,
+		);
 	} catch (error) {
 		if (
 			!(error instanceof Error) ||
@@ -95,7 +110,7 @@ export async function groupFootprintBytes(group: number): Promise<number | undef
 	}
 	// A PID can exit between pgrep and footprint. Every process that
 	// survived the measurement still needs its own reading.
-	const present = new Set(await groupPids(group));
+	const present = new Set(await groupPids(group, signal));
 	const survivors = pids.filter((pid) => present.has(pid));
 	if (failure !== undefined && survivors.length === pids.length) throw failure;
 	const missing = survivors.find((pid) => !bytes.has(pid));
@@ -105,9 +120,12 @@ export async function groupFootprintBytes(group: number): Promise<number | undef
 	return survivors.reduce((sum, pid) => sum + bytes.get(pid)!, 0);
 }
 
-async function groupMemoryBytes(group: number): Promise<number | undefined> {
-	if (process.platform === "darwin") return groupFootprintBytes(group);
-	const output = await readMemoryTool("ps", ["-o", "rss=", "-g", String(group)]);
+async function groupMemoryBytes(
+	group: number,
+	signal: AbortSignal,
+): Promise<number | undefined> {
+	if (process.platform === "darwin") return groupFootprintBytes(group, signal);
+	const output = await readMemoryTool("ps", ["-o", "rss=", "-g", String(group)], signal);
 	const rows = output.trim().split(/\s+/);
 	if (rows.some((row) => !/^\d+$/.test(row))) throw new Error("ps returned invalid RSS");
 	return rows.reduce((sum, row) => sum + Number(row) * 1024, 0);
@@ -165,15 +183,22 @@ export function runBoundedProcess(
 		process.once("SIGTERM", onTerminate);
 		const { memoryLimitBytes } = options;
 		let memoryCheck: NodeJS.Timeout | undefined;
+		const cancelSampling = new AbortController();
 		const checkMemory = async (group: number, limit: number) => {
 			let bytes: number | undefined;
 			try {
-				bytes = await groupMemoryBytes(group);
+				bytes = await groupMemoryBytes(
+					group,
+					AbortSignal.any([
+						cancelSampling.signal,
+						AbortSignal.timeout(memorySampleTimeoutMs),
+					]),
+				);
 			} catch (error) {
 				if (settled || timedOut || interrupted !== undefined) return;
 				let failure: unknown = error;
 				try {
-					if (!groupExists(group)) return;
+					if (!signalUnixGroup(group, 0)) return;
 				} catch (probeError) {
 					failure = new AggregateError([error, probeError]);
 				}
@@ -195,6 +220,7 @@ export function runBoundedProcess(
 		const cleanup = () => {
 			clearTimeout(timeout);
 			clearTimeout(memoryCheck);
+			cancelSampling.abort();
 			if (forceStop !== undefined) clearTimeout(forceStop);
 			process.removeListener("SIGINT", onInterrupt);
 			process.removeListener("SIGTERM", onTerminate);

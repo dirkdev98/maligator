@@ -147,26 +147,45 @@ describe("bounded performance processes", () => {
 		},
 	);
 
-	it.skipIf(process.platform === "win32")(
-		"returns a clean exit when the process disappears during sampling",
-		async () => {
-			const directory = mkdtempSync(path.join(os.tmpdir(), "mal-perf-sampler-race-"));
-			const marker = path.join(directory, "sampling");
-			failingMemorySampler(directory, ': > "$SAMPLING_MARKER"; /bin/sleep 0.25');
-			vi.stubEnv("SAMPLING_MARKER", marker);
+	it.skipIf(process.platform === "win32").each([false, true])(
+		"cancels a stuck memory sampler when the workload exits early: %s",
+		async (exitsEarly) => {
+			const directory = mkdtempSync(path.join(os.tmpdir(), "mal-perf-sampler-blocked-"));
+			const pidFile = path.join(directory, "sampler.pid");
+			const ready = path.join(directory, "sampling");
+			failingMemorySampler(
+				directory,
+				'echo "$$" > "$SAMPLER_PID"; : > "$SAMPLER_READY"; exec /bin/sleep 30',
+			);
+			vi.stubEnv("SAMPLER_PID", pidFile);
+			vi.stubEnv("SAMPLER_READY", ready);
+			const workload = exitsEarly
+				? 'while [ ! -f "$SAMPLER_READY" ]; do /bin/sleep 0.02; done; echo completed'
+				: "exec /bin/sleep 30";
 			try {
-				await expect(
-					runBoundedProcess(
-						"/bin/sh",
-						[
-							"-c",
-							'while [ ! -f "$SAMPLING_MARKER" ]; do /bin/sleep 0.02; done; echo completed',
-						],
-						{ environment: process.env, timeoutMs: 2_500, memoryLimitBytes: 1024 ** 3 },
-					),
-				).resolves.toMatchObject({ stdout: "completed\n", exitCode: 0 });
+				const result = runBoundedProcess("/bin/sh", ["-c", workload], {
+					environment: process.env,
+					timeoutMs: 4_000,
+					memoryLimitBytes: 1024 ** 3,
+				});
+				if (exitsEarly)
+					await expect(result).resolves.toMatchObject({
+						stdout: "completed\n",
+						exitCode: 0,
+					});
+				else
+					await expect(result).rejects.toThrow(
+						/could not measure memory.*sampling timed out/,
+					);
+				const pid = Number(readFileSync(pidFile, "utf8"));
+				vi.unstubAllEnvs();
+				expect(await eventuallyStopped(pid)).toBe(true);
 			} finally {
 				vi.unstubAllEnvs();
+				if (existsSync(pidFile)) {
+					const pid = Number(readFileSync(pidFile, "utf8"));
+					if (!isStopped(pid)) process.kill(pid, "SIGKILL");
+				}
 				rmSync(directory, { recursive: true, force: true });
 			}
 		},
