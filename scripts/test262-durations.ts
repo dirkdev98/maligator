@@ -49,18 +49,12 @@ const sorted = <T>(entries: Iterable<[string, T]>) =>
 		[...entries].sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)),
 	);
 const output = path.resolve(import.meta.dirname, "../src/test262/duration-weights.json");
-writeFileSync(
-	output,
-	JSON.stringify(
-		{
-			fallbackMs: average(all),
-			groupMs: sorted([...groups].map(([group, values]) => [group, average(values)])),
-			outlierMs: sorted(outliers),
-		},
-		null,
-		"\t",
-	) + "\n",
-);
+const weights = {
+	fallbackMs: average(all),
+	groupMs: sorted([...groups].map(([group, values]) => [group, average(values)])),
+	outlierMs: sorted(outliers),
+};
+writeFileSync(output, `${JSON.stringify(weights, null, "\t")}\n`);
 console.log(
 	`[test262-durations] ${files.size} files, ${groups.size} groups, ${outliers.size} outliers: ${output}`,
 );
