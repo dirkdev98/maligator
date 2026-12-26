@@ -5399,7 +5399,8 @@ static bool mal_stack_capture_async(MalStackCapture *capture) {
     return true;
 }
 
-MalStackTrace *mal_vm_capture_stack(MalVm *vm, i32 frame_limit, i32 skip_until) {
+static MalStackTrace *mal_vm_capture_stack_frames(
+    MalVm *vm, i32 frame_limit, i32 skip_until, bool include_async) {
     MalStackCapture capture = {
         .vm = vm,
         .limit = frame_limit < 0 ? 0 : frame_limit,
@@ -5409,11 +5410,20 @@ MalStackTrace *mal_vm_capture_stack(MalVm *vm, i32 frame_limit, i32 skip_until) 
     capture.trace = mal_vm_stack_trace_new(vm, (usize) capture.capacity);
     if (capture.trace == nullptr) return nullptr;
     capture.trace->frame_limit = capture.limit;
-    if (!mal_stack_capture_synchronous(&capture) || !mal_stack_capture_async(&capture)) {
+    if (!mal_stack_capture_synchronous(&capture) ||
+        (include_async && !mal_stack_capture_async(&capture))) {
         mal_vm_free_stack_trace(capture.trace);
         return nullptr;
     }
     return capture.trace;
+}
+
+MalStackTrace *mal_vm_capture_stack(MalVm *vm, i32 frame_limit, i32 skip_until) {
+    return mal_vm_capture_stack_frames(vm, frame_limit, skip_until, true);
+}
+
+MalStackTrace *mal_vm_capture_current_stack(MalVm *vm, i32 frame_limit) {
+    return mal_vm_capture_stack_frames(vm, frame_limit, -1, false);
 }
 
 void mal_vm_free_stack_trace(MalStackTrace *trace) {

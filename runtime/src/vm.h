@@ -3348,6 +3348,9 @@ static inline bool mal_vm_leaf_stack_available(const MalVm *vm) {
  */
 MalStackTrace *mal_vm_capture_stack(MalVm *vm, i32 frame_limit, i32 skip_until);
 
+/** Capture only the active JavaScript call chain. The caller owns the trace. */
+MalStackTrace *mal_vm_capture_current_stack(MalVm *vm, i32 frame_limit);
+
 /** Free a captured trace and its async-parent chain. */
 void mal_vm_free_stack_trace(MalStackTrace *trace);
 
