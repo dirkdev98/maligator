@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
+import { nativeTestPackVariants } from "../scripts/native-test-pack-selection.ts";
 import {
 	nativeTestPackEnvironment,
 	plannedNativeTestWorkload,
@@ -34,7 +35,7 @@ describe("native test pack cache input", () => {
 		]);
 	});
 
-	it("lists the recorded profiling variant of a selected fixture", () => {
+	it("lists the profiling variant selected by a fixture's case table", () => {
 		const listed = execFileSync(
 			process.execPath,
 			[
@@ -49,6 +50,14 @@ describe("native test pack cache input", () => {
 		);
 		expect(JSON.parse(listed)).toContainEqual({
 			primordials: "locked",
+			profileEnabled: true,
+			perfStats: true,
+		});
+	});
+
+	it("resolves fixture pack options across the native and sanitizer corpus", async () => {
+		await expect(nativeTestPackVariants([])).resolves.toContainEqual({
+			primordials: "mutable",
 			profileEnabled: true,
 			perfStats: true,
 		});
