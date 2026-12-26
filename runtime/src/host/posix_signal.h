@@ -27,6 +27,9 @@ int mal_host_signal_constant_number(i32 index);
 /** The number of a Node signal name, or 0 for a name this host doesn't have. */
 int mal_host_signal_number_named(const char *name);
 
+/** The canonical signal name for a number, or null for an unknown number. */
+const char *mal_host_signal_name(int number);
+
 /**
  * Install the bridging handler for signal `number`, waking `reactor` on delivery.
  * A different reactor cannot replace the process owner. Returns 0, or the errno of a
