@@ -308,7 +308,9 @@ export function compilerAbiAssertions(header: string): string {
 	const always: Array<string> = [];
 	const realms: Array<string> = [];
 	const unrelated = new Set<string>();
-	for (const [name, value] of Object.entries(abi) as Array<[string, unknown]>) {
+	// The generated header keys the runtime pack. Module loaders must emit it in the same order.
+	for (const name of Object.keys(abi).sort()) {
+		const value = abi[name as keyof typeof abi];
 		if (typeof value === "function") continue;
 		if (name === "HELPERS") {
 			for (const symbol of Object.values(value as typeof abi.HELPERS))
