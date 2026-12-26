@@ -4,6 +4,7 @@
 #include "function_object.h"
 #include "gc.h"
 #include "intrinsics.h"
+#include "microtask.h"
 #include "node_immediate.h"
 #include "node_module.h"
 #include "object.h"
@@ -366,6 +367,13 @@ static MalValue tp_interval_tick(
     return MAL_VALUE_UNDEFINED;
 }
 
+static void tp_interval_resume_abort(MalVm *vm, void *data, MalValue owner, bool is_reject) {
+    (void) data; (void) is_reject;
+    MalNativeFunctionObject *state = mal_value_to_native_function_object(owner);
+    mal_native_function_object_set_slot(state, TP_INTERVAL_BUSY, mal_value_new_boolean(false));
+    tp_interval_pump(vm, owner);
+}
+
 static MalValue tp_interval_abort(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver, (void) args, (void) argc, (void) new_target;
@@ -376,8 +384,14 @@ static MalValue tp_interval_abort(
     MalValue error = mal_node_abort_error(vm, mal_abort_signal_reason(signal));
     mal_native_function_object_set_slot(state, TP_INTERVAL_ERROR, error);
     mal_native_function_object_set_slot(state, TP_INTERVAL_FAILED, mal_value_new_boolean(true));
+    bool suspended = !mal_value_is_truthy(mal_native_function_object_get_slot(state, TP_INTERVAL_BUSY))
+        && !mal_value_is_undefined(mal_native_function_object_get_slot(state, TP_INTERVAL_HEAD));
+    if (suspended) {
+        // A pending next() resumes after the abort dispatch, like an async generator awaiting a tick.
+        mal_native_function_object_set_slot(state, TP_INTERVAL_BUSY, mal_value_new_boolean(true));
+        mal_vm_enqueue_host_job(vm, tp_interval_resume_abort, nullptr, false, owner);
+    }
     tp_interval_stop(vm, state);
-    tp_interval_pump(vm, owner);
     return MAL_VALUE_UNDEFINED;
 }
 

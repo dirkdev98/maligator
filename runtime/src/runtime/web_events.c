@@ -1009,10 +1009,12 @@ bool mal_abort_signal_listen_resistant(MalVm *vm, MalValue signal, MalValue call
     mal_gc_root(&root, roots, countof(roots));
     if (mal_vm_get_static(vm, roots[0], (const byte *) "addEventListener", &roots[1])) {
         if (mal_value_is_undefined(vm->event_resist_stop_key)) {
-            vm->event_resist_stop_key = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
+            vm->event_resist_stop_key = mal_value_from_symbol(mal_symbol_new(&vm->heap,
+                mal_intrinsic_static_ascii(vm, (const byte *) "kResistStopPropagation")));
         }
         roots[4] = mal_value_from_object(mal_object_new(&vm->heap, nullptr));
-        MalPropertyDesc flag = mal_intrinsic_data_desc(mal_value_new_boolean(true), MAL_PROPERTY_NONE);
+        // Forwarding wrappers can spread the options before registering the listener.
+        MalPropertyDesc flag = mal_intrinsic_data_desc(mal_value_new_boolean(true), MAL_PROPERTY_ENUMERABLE);
         mal_object_define_own(mal_value_to_object(roots[4]),
             mal_key_from_value(vm->event_resist_stop_key), &flag);
         MalCompletion completion = mal_vm_call_value(vm, roots[1], roots[0], roots + 2, 3);

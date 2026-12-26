@@ -104,7 +104,7 @@ try {
 		signal.addEventListener = function (type, listener, options) {
 			const wrapper = listener.bind(this);
 			wrappers.set(listener, wrapper);
-			add.call(this, type, wrapper, options);
+			add.call(this, type, wrapper, { ...options });
 		};
 		signal.removeEventListener = function (type, listener) {
 			remove.call(this, type, wrappers.get(listener) ?? listener);
@@ -136,13 +136,25 @@ try {
 	intervalController.signal.addEventListener("abort", (event) =>
 		event.stopImmediatePropagation(),
 	);
+	wrapAbortListeners(intervalController.signal);
 	const abortable = setInterval(60_000, "late", { signal: intervalController.signal });
-	const aborted = abortable.next().catch((error) => error.code);
-	const afterAbort = abortable.next();
+	const abortOrder = [];
+	const aborted = abortable.next().catch((error) => {
+		abortOrder.push("abort");
+		return error.code;
+	});
+	const afterAbort = abortable.next().then((result) => {
+		abortOrder.push("done");
+		return result;
+	});
 	intervalController.abort();
+	const marker = Promise.resolve().then(() => abortOrder.push("marker"));
+	await marker;
 	show("abort settles the queued requests", await Promise.all([aborted, afterAbort]));
+	show("abort resumes the iterator after dispatch", abortOrder);
 
 	const registration = new AbortController();
+	wrapAbortListeners(registration.signal);
 	const add = registration.signal.addEventListener;
 	registration.signal.addEventListener = function (...args) {
 		add.apply(this, args);
