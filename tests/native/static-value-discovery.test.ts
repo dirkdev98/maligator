@@ -8,7 +8,12 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	createNodeReferenceCache,
+	nodeReferenceOutput,
+} from "../helpers/node-reference.ts";
+
+const nodeReference = createNodeReferenceCache();
 
 it.each([
 	["locked", false],
@@ -18,7 +23,7 @@ it.each([
 	"preserves discovery semantics with %s primordials and profiling %s",
 	(primordials, profileEnabled) => {
 		const fixture = "tests/local/static-value-discovery.mjs";
-		const expected = nodeReferenceOutput([fixture]);
+		const expected = nodeReference(fixture, () => nodeReferenceOutput([fixture]));
 		const outDir = mkdtempSync(join(tmpdir(), "mal-static-discovery-"));
 		try {
 			const pair = buildBackendPairFromOneProgramImage({

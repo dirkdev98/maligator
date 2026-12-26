@@ -9,7 +9,12 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	createNodeReferenceCache,
+	nodeReferenceOutput,
+} from "../helpers/node-reference.ts";
+
+const nodeReference = createNodeReferenceCache();
 
 it.each(["mutable", "locked"] as const)(
 	"preserves surviving virtual values, helper entries and collecting fallbacks under %s primordials",
@@ -17,7 +22,9 @@ it.each(["mutable", "locked"] as const)(
 		const directory = mkdtempSync(join(tmpdir(), "mal-surviving-span-"));
 		try {
 			const fixture = resolve("tests/local/surviving-span-flow.mjs");
-			const expected = nodeReferenceOutput(["--expose-gc", fixture]);
+			const expected = nodeReference(fixture, () =>
+				nodeReferenceOutput(["--expose-gc", fixture]),
+			);
 			const config = resolveBuildConfig({
 				engine: {
 					primordials,

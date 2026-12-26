@@ -8,7 +8,12 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	createNodeReferenceCache,
+	nodeReferenceOutput,
+} from "../helpers/node-reference.ts";
+
+const nodeReference = createNodeReferenceCache();
 
 const fixture = "tests/local/private-shape-slots.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-private-shape-slots-"));
@@ -25,7 +30,7 @@ describe("private elements in shape slots", () => {
 				mainFile: HOST_MAIN,
 				outDir,
 			});
-			const expected = nodeReferenceOutput([fixture]);
+			const expected = nodeReference(fixture, () => nodeReferenceOutput([fixture]));
 			expect(runToStdout(binary)).toBe(expected);
 			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60000 })).toBe(expected);
 		},

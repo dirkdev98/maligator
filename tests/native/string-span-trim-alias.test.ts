@@ -9,7 +9,12 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	createNodeReferenceCache,
+	nodeReferenceOutput,
+} from "../helpers/node-reference.ts";
+
+const nodeReference = createNodeReferenceCache();
 const outDir = mkdtempSync(join(tmpdir(), "mal-trim-alias-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 function run(target: string, env: NodeJS.ProcessEnv): string {
@@ -42,10 +47,14 @@ describe("trim aliases and ignored arguments", () => {
 				"fallback",
 			]) {
 				const env = { TRIM_ALIAS_MODE: mode, TRIM_ALIAS_PRIMORDIALS: primordials };
-				const expected = nodeReferenceOutput(["--expose-gc", fixture], {
-					timeout: 10000,
-					env: { ...process.env, ...env },
-				});
+				const expected = nodeReference(
+					mode === "fallback" ? `${mode}:${primordials}` : mode,
+					() =>
+						nodeReferenceOutput(["--expose-gc", fixture], {
+							timeout: 10000,
+							env: { ...process.env, ...env },
+						}),
+				);
 				for (const [backend, binary] of [
 					["compiled", pair.compiled],
 					["interpreted", pair.interpreted],

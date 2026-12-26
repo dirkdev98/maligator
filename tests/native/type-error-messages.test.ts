@@ -26,16 +26,20 @@ const reference = JSON.parse(nodeReferenceOutput([fixture])) as ReturnType<
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-type-error-messages-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
+let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
+beforeAll(() => {
+	pair = buildBackendPairFromOneProgramImage({
+		fixture,
+		name: "type-error-messages",
+		outDir,
+	});
+}, 1_200_000);
+
 describe.each(["compiled", "interpreted"] as const)(
 	"an error of %s code, as in Node,",
 	(backend) => {
 		let messages: typeof reference;
 		beforeAll(() => {
-			const pair = buildBackendPairFromOneProgramImage({
-				fixture,
-				name: "type-error-messages",
-				outDir,
-			});
 			messages = messagesOf(pair[backend]);
 		}, 1_200_000);
 

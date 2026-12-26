@@ -10,7 +10,12 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	createNodeReferenceCache,
+	nodeReferenceOutput,
+} from "../helpers/node-reference.ts";
+
+const nodeReference = createNodeReferenceCache();
 const outDir = mkdtempSync(join(tmpdir(), "mal-set-algebra-callback-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 function oracle(fixture: string, env: NodeJS.ProcessEnv, realms = false) {
@@ -66,7 +71,7 @@ describe("captured Set algebra has callback contracts", () => {
 				"outer",
 			] as const) {
 				const env = { SET_ALGEBRA_KIND: kind };
-				const expected = oracle(fixture, env);
+				const expected = nodeReference(kind, () => oracle(fixture, env));
 				for (const [backend, target] of [
 					["compiled", pair.compiled],
 					["interpreted", pair.interpreted],

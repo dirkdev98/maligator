@@ -9,7 +9,12 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	createNodeReferenceCache,
+	nodeReferenceOutput,
+} from "../helpers/node-reference.ts";
+
+const nodeReference = createNodeReferenceCache();
 
 it.each(
 	[false, true].flatMap((profile) =>
@@ -23,7 +28,9 @@ it.each(
 			: "tests/local/mutable-comparison-effects.mjs";
 		const directory = mkdtempSync(join(tmpdir(), "mal-operator-completion-"));
 		try {
-			const expected = nodeReferenceOutput(["--expose-gc", fixture]);
+			const expected = nodeReference(fixture, () =>
+				nodeReferenceOutput(["--expose-gc", fixture]),
+			);
 			const { compiled, interpreted } = buildBackendPairFromOneProgramImage({
 				fixture,
 				name: `operator-completion-${profile}-${locked}`,

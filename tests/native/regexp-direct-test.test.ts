@@ -8,7 +8,12 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	createNodeReferenceCache,
+	nodeReferenceOutput,
+} from "../helpers/node-reference.ts";
+
+const nodeReference = createNodeReferenceCache();
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-regexp-direct-test-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -31,7 +36,7 @@ function describeFixture(name: string, mode: keyof typeof primordialModes): void
 				outDir,
 				config: resolveBuildConfig(primordialModes[mode]),
 			}));
-			expected = nodeReferenceOutput([fixture]);
+			expected = nodeReference(fixture, () => nodeReferenceOutput([fixture]));
 		});
 
 		for (const backend of ["compiled", "interpreted"] as const) {

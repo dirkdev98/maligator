@@ -45,23 +45,20 @@ function expectNodeResult(primordials: "locked" | "mutable", source: string): vo
 }
 
 describe("numeric call profile differential", () => {
-	it.each(
-		(["locked", "mutable"] as const).flatMap((primordials) =>
-			dynamicCallProfiles.map((profile) => ({ primordials, profile })),
-		),
-	)(
-		"preserves partially static numeric calls ($profile) with $primordials primordials",
-		({ primordials, profile }) => {
-			const counts = profile === "loop" || profile === "repeatedLoop" ? [0, 3] : [3];
-			expectNodeResult(
-				primordials,
-				`${dynamicNumericCallCases.map((entry, index) => dynamicCallProfileSource(entry, profile, "+x", `probe_${index}`)).join("\n")}
-function encode(value) {
-  if (Object.is(value, -0)) return '-0';
-  if (typeof value === 'number' && Number.isFinite(value)) return 'number:' + value.toPrecision(12);
-  return typeof value + ':' + String(value);
-}
-const cases = [${dynamicNumericCallCases.map((_, index) => `globalThis.probe_${index}`).join(",")}];
+	it.each(["locked", "mutable"] as const)(
+		"preserves partially static numeric calls across all call profiles with %s primordials",
+		(primordials) => {
+			const profiles = dynamicCallProfiles.map((profile) => {
+				const counts = profile === "loop" || profile === "repeatedLoop" ? [0, 3] : [3];
+				const names = dynamicNumericCallCases.map(
+					(_, index) => `probe_${profile}_${index}`,
+				);
+				const probes = dynamicNumericCallCases.map((entry, index) =>
+					dynamicCallProfileSource(entry, profile, "+x", names[index]),
+				);
+				return `${probes.join("\n")}
+{
+const cases = [${names.map((name) => `globalThis.${name}`).join(",")}];
 for (let index = 0; index < cases.length; index++) {
   const run = cases[index];
   for (const value of [-0, 0, NaN, Infinity, -Infinity, 1.25, 8]) {
@@ -78,7 +75,7 @@ for (let index = 0; index < cases.length; index++) {
           outcome = [encode(first.value), first.done, encode(last.value), last.done].join('|');
         } else outcome = encode(result);
       } catch (error) { outcome = 'throw:' + error.name; }
-      console.log(index, encode(value), count, outcome, events.join('|'));
+      console.log("${profile}", index, encode(value), count, outcome, events.join('|'));
     }
   }
   const sentinel = {};
@@ -87,9 +84,19 @@ for (let index = 0; index < cases.length; index++) {
     const result = run({[Symbol.toPrimitive](){throw sentinel;}}, () => {throw new Error('consumer before conversion');}, 3);
     if (${profile === "suspension"}) result.next();
   } catch (error) { caught = error === sentinel; }
-  if (!caught) throw new Error('lost conversion exception at ' + index);
+  if (!caught) throw new Error('lost ${profile} conversion exception at ' + index);
 }
-`,
+}
+`;
+			});
+			expectNodeResult(
+				primordials,
+				`function encode(value) {
+  if (Object.is(value, -0)) return '-0';
+  if (typeof value === 'number' && Number.isFinite(value)) return 'number:' + value.toPrecision(12);
+  return typeof value + ':' + String(value);
+}
+${profiles.join("\n")}`,
 			);
 		},
 		600_000,

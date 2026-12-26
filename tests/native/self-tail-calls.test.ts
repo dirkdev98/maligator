@@ -13,8 +13,12 @@ const DEEPER_THAN_THE_STACK = "1000000";
 
 describe("a strict function that ends in a call to itself", () => {
 	let products: Record<"native" | "portable", string>;
+	let expected: string;
 
 	beforeAll(() => {
+		expected = nodeReferenceOutput([fixture], {
+			env: { ...process.env, DEPTH: NODE_DEPTH },
+		});
 		const { compiled, interpreted } = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "self-tail-calls",
@@ -27,9 +31,7 @@ describe("a strict function that ends in a call to itself", () => {
 		(product) => {
 			expect(
 				runToStdout(products[product], { env: { DEPTH: DEEPER_THAN_THE_STACK } }),
-			).toBe(
-				nodeReferenceOutput([fixture], { env: { ...process.env, DEPTH: NODE_DEPTH } }),
-			);
+			).toBe(expected);
 		},
 	);
 });

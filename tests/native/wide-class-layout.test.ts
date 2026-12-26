@@ -3,7 +3,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { buildNativeBinary, runToStdout, STRESS_ENV } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	createNodeReferenceCache,
+	nodeReferenceOutput,
+} from "../helpers/node-reference.ts";
+
+const nodeReference = createNodeReferenceCache();
 
 describe("classes with more fields than the ordinary shape bound", () => {
 	const fixture = "tests/local/wide-class-layout.js";
@@ -13,7 +18,7 @@ describe("classes with more fields than the ordinary shape bound", () => {
 	it.each([true, false])(
 		"keep fields, brands and later growth correct (compiled: %s)",
 		(compiled) => {
-			const expected = nodeReferenceOutput([fixture]);
+			const expected = nodeReference(fixture, () => nodeReferenceOutput([fixture]));
 			const binary = buildNativeBinary({
 				fixture,
 				name: `wide-class-layout-${compiled ? "c" : "i"}`,

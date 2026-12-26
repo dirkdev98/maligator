@@ -8,7 +8,12 @@ import {
 	runToStdout,
 } from "../../src/test-harness.ts";
 import type { BackendPairResult } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	createNodeReferenceCache,
+	nodeReferenceOutput,
+} from "../helpers/node-reference.ts";
+
+const nodeReference = createNodeReferenceCache<ReturnType<typeof cases>>();
 
 const FIXTURES = {
 	"proxies, prototypes, receivers and classes": "tests/local/object-operations.js",
@@ -46,7 +51,7 @@ describe.each(["locked", "mutable"] as const)("%s primordials", (primordials) =>
 
 		it.each(["compiled", "interpreted"] as const)("match Node when %s", (backend) => {
 			expect(cases(runToStdout(pair[backend]))).toEqual(
-				cases(nodeReferenceOutput([fixture])),
+				nodeReference(fixture, () => cases(nodeReferenceOutput([fixture]))),
 			);
 		});
 	});

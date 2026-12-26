@@ -9,7 +9,12 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	createNodeReferenceCache,
+	nodeReferenceOutput,
+} from "../helpers/node-reference.ts";
+
+const nodeReference = createNodeReferenceCache();
 
 const fixture = "tests/local/typed-array-length-bound.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-typed-length-bound-"));
@@ -28,7 +33,7 @@ describe("TypedArray loops bounded by their length", () => {
 					engine: { primordials, eval: false, realms: false },
 				}),
 			});
-			const node = nodeReferenceOutput([fixture]);
+			const node = nodeReference(fixture, () => nodeReferenceOutput([fixture]));
 			// Locked primordials reject redefining the intrinsic getter.
 			const expected =
 				primordials === "locked"

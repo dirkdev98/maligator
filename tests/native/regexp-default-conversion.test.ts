@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -7,23 +7,10 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/regexp-default-conversion.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-regexp-default-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
-
-function nodeScriptOutput(strict: boolean): unknown {
-	const source = (strict ? '"use strict";' : "") + readFileSync(fixture, "utf8");
-	return JSON.parse(
-		nodeReferenceOutput([
-			"--input-type=commonjs",
-			"-e",
-			'require("node:vm").runInThisContext(process.argv[1])',
-			source,
-		]),
-	);
-}
 
 describe.each([
 	["sloppy", false],
@@ -42,22 +29,19 @@ describe.each([
 		products = { native: compiled, portable: interpreted };
 	});
 
-	it("converts between two steps of the generator, which closes once", () => {
-		expect(nodeScriptOutput(strict)).toEqual({
-			strict,
-			converted: { log: ["first", "number", "second", "finally"], outcome: [7, 2] },
-			thrown: { log: ["first", "number", "finally"], outcome: "RangeError: convert" },
-		});
-	});
-
 	it.each([
 		["native", {}],
 		["native", STRESS_ENV],
 		["portable", {}],
 		["portable", STRESS_ENV],
-	] as const)("matches Node in the %s product with %o", (product, env) => {
-		expect(JSON.parse(runToStdout(products[product], { env }))).toEqual(
-			nodeScriptOutput(strict),
-		);
-	});
+	] as const)(
+		"converts between generator steps and closes once in the %s product with %o",
+		(product, env) => {
+			expect(JSON.parse(runToStdout(products[product], { env }))).toEqual({
+				strict,
+				converted: { log: ["first", "number", "second", "finally"], outcome: [7, 2] },
+				thrown: { log: ["first", "number", "finally"], outcome: "RangeError: convert" },
+			});
+		},
+	);
 });

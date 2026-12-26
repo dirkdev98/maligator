@@ -11,16 +11,23 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	createNodeReferenceCache,
+	nodeReferenceOutput,
+} from "../helpers/node-reference.ts";
+
+const nodeReference = createNodeReferenceCache();
 
 const fixture = "tests/local/promise-all-dense.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-promise-all-dense-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 function expected(scenario: string): string {
-	return nodeReferenceOutput([fixture], {
-		env: { ...process.env, PROMISE_ALL_CASE: scenario },
-	});
+	return nodeReference(scenario, () =>
+		nodeReferenceOutput([fixture], {
+			env: { ...process.env, PROMISE_ALL_CASE: scenario },
+		}),
+	);
 }
 
 describe("typed intrinsic Promise.all aggregation", () => {
@@ -119,6 +126,7 @@ describe("typed intrinsic Promise.all aggregation", () => {
 		}
 	});
 	it("handles rejected inputs without reporting them as unhandled", () => {
+		const oracle = expected("rejection");
 		for (const binary of [
 			pair.compiled,
 			pair.interpreted,
@@ -132,7 +140,7 @@ describe("typed intrinsic Promise.all aggregation", () => {
 			});
 			if (run.error !== undefined) throw run.error;
 			expect(run.status, run.stderr).toBe(0);
-			expect(run.stdout).toBe(expected("rejection"));
+			expect(run.stdout).toBe(oracle);
 			expect(run.stderr).not.toContain("Uncaught (in promise)");
 		}
 	});

@@ -8,7 +8,12 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	createNodeReferenceCache,
+	nodeReferenceOutput,
+} from "../helpers/node-reference.ts";
+
+const nodeReference = createNodeReferenceCache();
 const FIXTURE = "tests/local/webcrypto-secret-keys.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-webcrypto-secret-"));
 let binaries: { compiled: string; interpreted: string };
@@ -22,9 +27,11 @@ beforeAll(() => {
 });
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 const nodeOutput = (scenario: string) =>
-	nodeReferenceOutput([FIXTURE], {
-		env: { ...process.env, WEBCRYPTO_SECRET_CASE: scenario },
-	});
+	nodeReference(scenario, () =>
+		nodeReferenceOutput([FIXTURE], {
+			env: { ...process.env, WEBCRYPTO_SECRET_CASE: scenario },
+		}),
+	);
 describe.each(["compiled", "interpreted"] as const)(
 	"WebCrypto secret keys in %s code",
 	(backend) => {

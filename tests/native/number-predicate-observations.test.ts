@@ -9,7 +9,14 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	createNodeReferenceCache,
+	nodeReferenceOutput,
+} from "../helpers/node-reference.ts";
+
+const nodeReference = createNodeReferenceCache();
+const fixture = resolve("tests/local/number-predicate-observations.mjs");
+const source = readFileSync(fixture, "utf8");
 
 it.each([
 	{ primordials: "locked", profile: false, compiled: true },
@@ -21,14 +28,14 @@ it.each([
 	({ primordials, profile, compiled }) => {
 		const directory = mkdtempSync(join(tmpdir(), "mal-number-observations-"));
 		try {
-			const fixture = resolve("tests/local/number-predicate-observations.mjs");
-			const source = readFileSync(fixture, "utf8");
-			const expected = nodeReferenceOutput([
-				"--expose-gc",
-				"--input-type=module",
-				"--eval",
-				`${primordials === "locked" ? "Object.preventExtensions(Number.prototype);" : ""}\n${source}`,
-			]);
+			const expected = nodeReference(primordials, () =>
+				nodeReferenceOutput([
+					"--expose-gc",
+					"--input-type=module",
+					"--eval",
+					`${primordials === "locked" ? "Object.preventExtensions(Number.prototype);" : ""}\n${source}`,
+				]),
+			);
 			const config = resolveBuildConfig({
 				engine: {
 					primordials,

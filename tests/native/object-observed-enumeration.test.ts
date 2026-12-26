@@ -12,7 +12,12 @@ import {
 	resolveHarnessExecutionInvocation,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	createNodeReferenceCache,
+	nodeReferenceOutput,
+} from "../helpers/node-reference.ts";
+
+const nodeReference = createNodeReferenceCache();
 const fixture = "tests/local/object-observed-enumeration.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-observed-enumeration-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -64,10 +69,12 @@ describe("Accessor-backed enumeration snapshots", () => {
 					MAL_PRIMORDIALS: primordials,
 					MAL_HOST_GC: "1",
 				};
-				const expected = nodeReferenceOutput(["--expose-gc", fixture], {
-					env: { ...process.env, ...env },
-					timeout: 15000,
-				});
+				const expected = nodeReference(mode, () =>
+					nodeReferenceOutput(["--expose-gc", fixture], {
+						env: { ...process.env, OBSERVED_ENUM_MODE: mode, MAL_HOST_GC: "1" },
+						timeout: 15000,
+					}),
+				);
 				for (const [backend, target] of [
 					["compiled", pair.compiled],
 					["interpreted", pair.interpreted],
