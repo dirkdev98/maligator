@@ -923,14 +923,16 @@ function assert_object_equals(actual, expected, message) {
       if (!Object.prototype.hasOwnProperty.call(expectedObject, property)) {
         __wpt_fail((message ? message + ": " : "") + "unexpected property " + property);
       }
-      if (typeof actualObject[property] === "object" && actualObject[property] !== null) {
-        if (typeof expectedObject[property] !== "object" || expectedObject[property] === null) {
+      var actualValue = actualObject[property];
+      var expectedValue = expectedObject[property];
+      if (typeof actualValue === "object" && actualValue !== null) {
+        if (typeof expectedValue !== "object" || expectedValue === null) {
           __wpt_fail((message ? message + ": " : "") + "property " + property + " differs");
         }
-        if (stack.indexOf(actualObject[property]) === -1) {
-          check_equal(actualObject[property], expectedObject[property], stack);
+        if (stack.indexOf(actualValue) === -1) {
+          check_equal(actualValue, expectedValue, stack);
         }
-      } else if (!Object.is(actualObject[property], expectedObject[property])) {
+      } else if (!Object.is(actualValue, expectedValue)) {
         __wpt_fail((message ? message + ": " : "") + "property " + property + " differs");
       }
     }

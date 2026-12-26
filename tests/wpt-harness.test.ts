@@ -530,6 +530,22 @@ promise_test(() => {
 		expect(parsed.subtests[0]?.message).toContain(message);
 	});
 
+	it("compares nested properties without invoking their getters again", () => {
+		const parsed = runProgram(`
+test(function() {
+  function fixture() {
+    var reads = 0;
+    return { get value() {
+      if (++reads > 1) throw new Error("property read again");
+      return { nested: true };
+    } };
+  }
+  assert_object_equals(fixture(), fixture());
+}, "object getters");
+`);
+		expect(parsed.subtests).toMatchObject([{ status: "PASS" }]);
+	});
+
 	it("supports global timeouts, object assertions, and test cleanup", () => {
 		const source = String.raw`
 var original = globalThis.ReadableStream;
