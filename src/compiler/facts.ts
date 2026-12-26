@@ -469,7 +469,7 @@ export function exportShape({
 
 /**
  * Looks things of a list up by name, of several the first. The first question about a list
- * goes through it once for all that follow.
+ * goes through it once for all that follow, so the list can't change from then on.
  */
 export function byName<List extends object, Entry>(
 	entriesOf: (list: List) => ReadonlyArray<Entry>,

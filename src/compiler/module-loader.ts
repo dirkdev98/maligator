@@ -1000,7 +1000,6 @@ export class ModuleLoader {
 			return id;
 		};
 		const exported = new Map<string, ModuleOutline["exports"]>();
-		const stored: Array<ModuleOutline["exports"][number]> = [];
 		const storage = new Map<string, readonly [Known, string]>();
 		const byUrl = new Map<string, FreshModule>();
 		// An export's description names its place among the exports its module defines itself.
@@ -1015,13 +1014,12 @@ export class ModuleLoader {
 		}
 		const scope: ExportScope = {
 			resolve: (id, specifier) => {
-				if (specifier === STORAGE) return STORAGE;
+				if (specifier.startsWith(STORAGE)) return specifier;
 				const target = byUrl.get(id)?.targets;
 				const module = target?.get(specifier) ?? target?.get(requestKey(specifier, true));
 				return module === undefined ? undefined : idOf(module);
 			},
 			exportsOf: (id) => {
-				if (id === STORAGE) return stored;
 				const entries = exported.get(id);
 				const module = known.get(id);
 				if (entries !== undefined || module === undefined) return entries;
@@ -1030,16 +1028,17 @@ export class ModuleLoader {
 				for (let at = 0; at < held.length; at += 2) {
 					const name = held[at] as string;
 					const cell = String(held[at + 1]);
-					list.push({
-						name,
-						interface: { kind: "reexport", specifier: STORAGE, name: cell },
-					});
+					const specifier = STORAGE + cell;
+					list.push({ name, interface: { kind: "reexport", specifier, name: cell } });
 					if (storage.has(cell)) continue;
 					storage.set(cell, [module, name]);
-					stored.push({
-						name: cell,
-						interface: { kind: "state", symbol: STORAGE, slot: 0, local: cell },
-					});
+					// A module of its own, since a list of exports can't grow once something looked in it.
+					exported.set(specifier, [
+						{
+							name: cell,
+							interface: { kind: "state", symbol: STORAGE, slot: 0, local: cell },
+						},
+					]);
 				}
 				exported.set(id, list);
 				return list;
