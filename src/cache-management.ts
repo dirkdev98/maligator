@@ -1219,6 +1219,13 @@ function unmanagedBytes(root: string): number {
 		.reduce((total, { name }) => total + treeSize(path.join(root, name)), 0);
 }
 
+/** Read the live command leases without walking the artifact store. */
+export function inspectActiveCacheCommands(
+	cacheRootOverride?: string,
+): Array<ActiveCacheCommand> {
+	return activeCacheCommands(cacheRoot(cacheRootOverride), false);
+}
+
 export function inspectMaligatorCache(cacheRootOverride?: string): CacheStatus {
 	const root = cacheRoot(cacheRootOverride);
 	const entries = managedEntries(root);

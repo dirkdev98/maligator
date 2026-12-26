@@ -76,8 +76,9 @@ Use `npm run test:help` for tier policy and
 `npm run test:check -- --list` (or another tier) to inspect exact stage commands
 without executing them. `--plan=json` adds machine-readable CPU, approval, sandbox,
 and user/npm/Cargo cache requirements. `npm run env:check -- --json` probes those
-paths and loopback binding, then reports current CPU and active Maligator commands;
-heavy work may be deferred when busy, without an execution lock. `-h`/`--help` is
+paths and loopback binding, then reports current CPU and active Maligator commands
+from their leases. Use `node ./src/index.ts cache status` for artifact inventory or sizes.
+Heavy work may be deferred when busy, without an execution lock. `-h`/`--help` is
 also side-effect-free on the Test262 and WPT runners.
 
 ## Node test suites
@@ -169,6 +170,10 @@ After cohesive work, batch type-check and lint, then rely on CI's complete check
 for the pushed checkpoint instead of running the gate locally. Without push authority,
 report which focused lanes ran and what remains for CI. Focused full-tier fixtures
 still run when relevant; a check pass does not replace them.
+
+`npm run type-check` uses the pinned native TypeScript compiler. It stores incremental
+state in `.cache/type-check/` so the build guest can reuse it across source syncs.
+`npm run lint:ci` checks generated outputs, lint rules, and formatting.
 
 A raw Test262 file may require harness includes; reproduce it through
 `scripts/test262.ts --filter <path> --variant strict --policy bail` instead of assuming
@@ -365,7 +370,15 @@ The Publish Test262 results workflow joins a successful CI push run and an audit
 Test262 push report for the same SHA. While that revision is still `main`, it maintains
 the `Automated Test262 regressions` issue and imports newly passing tests into
 `scripts/test262.json` when the report has zero regressions. Branch dispatches cannot
-publish. `npm run ci:status -- <sha>` includes Test262 in the push verdict.
+publish.
+
+`npm run ci:status -- <sha>` reports the commit's push workflows on `main`, including
+Test262. A successful catalog refresh dispatch without push runs reports CI-only
+coverage with exit code 3. Test262 reports are matched by the push SHA or, for
+CI-triggered records, by the tested SHA in the run title. The report job supplies the
+regression and improvement counts. With `--wait`, the status command rechecks workflow
+summaries every 15 seconds subject to GitHub's rate limits. It uses conditional requests
+between polls and shows completed job details when it prints the verdict.
 If a required run was cancelled or skipped, the commit's coverage is incomplete.
 
 ### Driver lane
@@ -448,6 +461,9 @@ Each test-suite execution prints a retained machine-readable report at
 `.cache/mal-build/test-suite/runs/<run-id>/report.json`. In-progress reports are updated
 in that run directory; completed reports are retained across subsequent runs. The latest
 report is also published atomically at `report-<tier>[-<lane>].json` for discovery.
+By default, stage logs are saved beside the report and linked by its `outputPath`
+fields. Failures print a short excerpt and the stage log path. Pass `--full-output`
+to stream the complete stage output. GitHub Actions streams it in the job log.
 Native-remainder runs use `report-full-native-remainder[-<lane>].json` so they never
 replace the latest complete full-gate report. Reports record the Git revision, dirty
 state, a content digest of tracked and non-ignored untracked files, host/Node/compiler

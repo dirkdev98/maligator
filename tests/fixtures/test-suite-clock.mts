@@ -1,5 +1,5 @@
 import childProcess from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { writeFileSync, writeSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { mock } from "node:test";
@@ -9,6 +9,7 @@ if (encodedStages === undefined) throw new Error("missing test-suite stage scena
 const stages = JSON.parse(encodedStages) as Array<{
 	durationMs: number;
 	status: number;
+	output?: string;
 }>;
 let now = Date.now();
 let index = 0;
@@ -27,20 +28,33 @@ mock.method(
 	},
 );
 mock.method(Date, "now", () => now);
-mock.method(childProcess, "spawnSync", () => {
-	const stage = stages[index++];
-	if (stage === undefined) throw new Error("unexpected test-suite stage");
-	now += stage.durationMs;
-	if (index === 1 && process.env.MAL_TEST_SUITE_SOURCE_CHANGE === "1") {
-		writeFileSync(path.join(process.cwd(), "input.ts"), "export const value = 2;\n");
-	}
-	return {
-		pid: process.pid,
-		output: [],
-		stdout: Buffer.alloc(0),
-		stderr: Buffer.alloc(0),
-		status: stage.status,
-		signal: null,
-	};
-});
+mock.method(
+	childProcess,
+	"spawnSync",
+	(
+		_command: string,
+		_args: ReadonlyArray<string>,
+		options: childProcess.SpawnSyncOptions,
+	) => {
+		const stage = stages[index++];
+		if (stage === undefined) throw new Error("unexpected test-suite stage");
+		if (stage.output !== undefined) {
+			const stderr = Array.isArray(options.stdio) ? options.stdio[2] : options.stdio;
+			if (typeof stderr === "number") writeSync(stderr, stage.output);
+			else process.stderr.write(stage.output);
+		}
+		now += stage.durationMs;
+		if (index === 1 && process.env.MAL_TEST_SUITE_SOURCE_CHANGE === "1") {
+			writeFileSync(path.join(process.cwd(), "input.ts"), "export const value = 2;\n");
+		}
+		return {
+			pid: process.pid,
+			output: [],
+			stdout: Buffer.alloc(0),
+			stderr: Buffer.alloc(0),
+			status: stage.status,
+			signal: null,
+		};
+	},
+);
 syncBuiltinESMExports();
