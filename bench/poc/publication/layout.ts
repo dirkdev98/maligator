@@ -197,6 +197,27 @@ function groupBounds(layout: Layout, count: number, index: number) {
 	return { first, next, start, limit };
 }
 
+export interface EditTarget {
+	readonly index: number;
+	readonly size: number;
+	/** Free bytes at the end of the function's group. */
+	readonly groupSlack: number;
+}
+
+/** Chooses a representative edit whose small growth fits and whose 4 KiB growth overflows. */
+export function chooseEditTarget(layout: Layout, program: Program): EditTarget {
+	for (let index = Math.floor(program.count * 0.4); index < program.count; index++) {
+		const size = program.sizes[index]!;
+		if (size < 512 || size > 4096) continue;
+		const { next, limit } = groupBounds(layout, program.count, index);
+		if (next === program.count) break;
+		const last = next - 1;
+		const slack = limit - (layout.offsets[last]! + program.sizes[last]!);
+		if (slack >= 1024 && slack <= 3584) return { index, size, groupSlack: slack };
+	}
+	throw new Error("no function qualifies as the edit target");
+}
+
 /** Counts moved function starts after a single edit grows by `delta` bytes. */
 export function movedFunctions(
 	layout: Layout,

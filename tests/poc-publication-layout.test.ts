@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import { BRANCH26_REACH } from "../bench/poc/publication/arm64.ts";
 import {
+	chooseEditTarget,
 	cleanLayout,
 	movedFunctions,
 	nextLayout,
@@ -44,3 +45,32 @@ test.each([
 		expect(movedFunctions(previous, program, index, delta, "relocate")).toBe(moved);
 	},
 );
+
+test("edit targets count the slack before a veneer island as the group limit", () => {
+	const count = 4;
+	const program: Program = {
+		count,
+		depth: 0,
+		sizes: Int32Array.of(1024, 1024, 1024, 1024),
+		seeds: new Uint32Array(count),
+		callStart: new Int32Array(count + 1),
+		callees: new Int32Array(),
+		helperStart: new Int32Array(count + 1),
+		helperTargets: new Int32Array(),
+		helperNames: [],
+		callerStart: new Int32Array(count + 1),
+		callerSites: new Int32Array(),
+	};
+	const layout = cleanLayout(program, {
+		packing: "grouped",
+		groupSize: 2,
+		groupAlign: 4096,
+		freeBytes: 16_384,
+		tailBytes: BRANCH26_REACH,
+	});
+	expect(chooseEditTarget(layout, program)).toEqual({
+		index: 1,
+		size: 1024,
+		groupSlack: 2048,
+	});
+});
