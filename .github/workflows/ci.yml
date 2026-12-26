@@ -239,13 +239,6 @@ jobs:
           npm run test:native -- tests/native/node-module-surface.test.ts \
             tests/native/node-computed-builtin.test.ts tests/native/intl-default-locale.test.ts
 
-      - name: Run the second Darwin driver shard
-        if: "!cancelled() && steps.runtime-pack.outcome == 'success'"
-        uses: ./.github/actions/macos-driver
-        with:
-          shard: 2/2
-          pack-json: ${{ steps.runtime-pack.outputs.pack-json }}
-
       - name: Retain native libraries for later runs
         if: always()
         uses: ./.github/actions/save-native-cache
@@ -307,14 +300,17 @@ jobs:
         run: npm run env:check -- --json
 
       - name: Prepare the runtime pack
+        id: runtime-pack
         uses: ./.github/actions/runtime-pack
         with:
           target: ${{ matrix.arch == 'arm64' && 'aarch64' || 'x86_64' }}-unknown-linux-gnu
 
-      - name: Run the driver lane
-        run: >-
-          npm run test:full -- --workers 4 --policy complete --lane driver
-          --shard ${{ matrix.shard }}/3
+      - name: Run the driver shard
+        uses: ./.github/actions/driver-tests
+        with:
+          shard: ${{ matrix.shard }}/3
+          workers: 4
+          pack-json: ${{ steps.runtime-pack.outputs.pack-json }}
 
       - name: Retain verification reports
         if: "!cancelled()"
@@ -327,9 +323,13 @@ jobs:
           retention-days: 14
 
   macos-arm-driver:
-    name: macOS ARM driver 1/2
+    name: macOS ARM driver ${{ matrix.shard }}/3
     runs-on: ${{ vars.MALIGATOR_MACOS_RUNNER || 'macos-15' }}
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     permissions:
       contents: read
       # The pack cache's save step deletes the snapshot it superseded.
@@ -352,17 +352,18 @@ jobs:
         with:
           target: aarch64-apple-darwin
 
-      - name: Run the first Darwin driver shard
-        uses: ./.github/actions/macos-driver
+      - name: Run the driver shard
+        uses: ./.github/actions/driver-tests
         with:
-          shard: 1/2
+          shard: ${{ matrix.shard }}/3
+          workers: 3
           pack-json: ${{ steps.runtime-pack.outputs.pack-json }}
 
       - name: Retain verification reports
         if: "!cancelled()"
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: driver-macos-arm-1-reports-${{ github.run_id }}-${{ github.run_attempt }}
+          name: driver-macos-arm-${{ matrix.shard }}-reports-${{ github.run_id }}-${{ github.run_attempt }}
           path: .cache/mal-build/test-suite/runs/*/report.json
           if-no-files-found: ignore
           include-hidden-files: true

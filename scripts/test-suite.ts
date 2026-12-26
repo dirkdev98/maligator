@@ -38,6 +38,10 @@ import {
 } from "./command-requirements.ts";
 import type { CommandKind, CommandRequirements } from "./command-requirements.ts";
 import { cleanTestEnvironment } from "./test-environment.ts";
+import {
+	DRIVER_ALLOCATION_TEST,
+	DRIVER_VITEST_CONFIG,
+} from "./test-suite-driver-cases.ts";
 import { parseShard, partitionShards, readShardDurations } from "./test-suite-shards.ts";
 import type { ShardItem, ShardRequest, ShardSeconds } from "./test-suite-shards.ts";
 import {
@@ -145,6 +149,7 @@ Options:
   --native-remainder      full tier's native complement only, including macOS leak checks
                          use --lane remainder to shard normal and sanitizer stages together
   --shard INDEX/COUNT     run one duration-balanced part of the selected --lane
+  --driver-case-lines N,...  select allocation cases by their collected source locations
   --shard-weights N,...  give each shard a relative share of the lane (default: equal)
   --test262-baseline PATH  explicit Test262 comparison input for every standards stage
   --workers N             total worker budget (default: half the available CPUs)
@@ -172,6 +177,7 @@ function parseArguments(): {
 	nativeRemainder: boolean;
 	lane?: Lane;
 	shard?: ShardRequest;
+	driverCaseLines?: Array<number>;
 	test262Baseline?: string;
 	workers: number;
 	sanitizerWorkers?: number;
@@ -187,6 +193,7 @@ function parseArguments(): {
 	let nativeRemainder = false;
 	let lane: Lane | undefined;
 	let shard: ShardRequest | undefined;
+	let driverCaseLines: Array<number> | undefined;
 	let test262Baseline: string | undefined;
 	let workers: number | undefined;
 	let sanitizerWorkers: number | undefined;
@@ -233,6 +240,20 @@ function parseArguments(): {
 				shard = parseShard(process.argv[++index]);
 			} catch (error) {
 				exitWithUsage(error instanceof Error ? error.message : String(error));
+			}
+			continue;
+		}
+		if (argument === "--driver-case-lines") {
+			const value = process.argv[++index] ?? "";
+			if (driverCaseLines !== undefined || !/^[1-9]\d*(,[1-9]\d*)*$/.test(value)) {
+				exitWithUsage("--driver-case-lines requires comma-separated positive integers");
+			}
+			driverCaseLines = value.split(",").map(Number);
+			if (
+				!driverCaseLines.every(Number.isSafeInteger) ||
+				new Set(driverCaseLines).size !== driverCaseLines.length
+			) {
+				exitWithUsage("--driver-case-lines requires unique safe integers");
 			}
 			continue;
 		}
@@ -302,6 +323,12 @@ function parseArguments(): {
 	if (lane === "remainder" && !nativeRemainder)
 		exitWithUsage("--lane remainder requires --native-remainder");
 	if (shard !== undefined && lane === undefined) exitWithUsage("--shard requires --lane");
+	if (
+		driverCaseLines !== undefined &&
+		(tier !== "full" || lane !== "driver" || shard === undefined)
+	) {
+		exitWithUsage("--driver-case-lines requires full --lane driver --shard INDEX/COUNT");
+	}
 	if (shardWeights !== undefined) {
 		if (
 			shard === undefined ||
@@ -322,6 +349,7 @@ function parseArguments(): {
 		nativeRemainder,
 		lane,
 		shard,
+		driverCaseLines,
 		test262Baseline,
 		workers: workers ?? workerBudget(process.env.MALIGATOR_WORKERS),
 		sanitizerWorkers,
@@ -590,6 +618,7 @@ const {
 	nativeRemainder,
 	lane,
 	shard,
+	driverCaseLines,
 	test262Baseline,
 	workers,
 	sanitizerWorkers,
@@ -782,12 +811,23 @@ const fullOnlyUnitCommand: Command = {
 };
 // Driver tests build executables against a prepared runtime pack, so they run as a
 // lane of their own on each host a pack targets.
+if (driverCaseLines !== undefined && !driverUnitSet.has(DRIVER_ALLOCATION_TEST)) {
+	throw new Error(
+		`driver case selection requires ${DRIVER_ALLOCATION_TEST} in the driver lane`,
+	);
+}
 const driverCommand: Command = {
 	...npm("full: driver acceptance", "test:unit:full-only", [
 		"--run",
 		...vitestPolicy,
 		"--sequence.seed=1",
-		...driverUnit,
+		...(driverCaseLines === undefined
+			? driverUnit
+			: [
+					`--config=${DRIVER_VITEST_CONFIG}`,
+					...driverUnit.filter((file) => file !== DRIVER_ALLOCATION_TEST),
+					...driverCaseLines.map((line) => `${DRIVER_ALLOCATION_TEST}:${line}`),
+				]),
 	]),
 	lane: "driver",
 };
@@ -918,6 +958,8 @@ function shardCommands(commands: Array<Command>, request: ShardRequest): Array<C
 		lane === "remainder"
 			? readShardDurations(root, process.platform, "sanitizer")
 			: normal;
+	const hasDriverCases = (command: Command) =>
+		command === driverCommand && driverCaseLines !== undefined;
 	const items: Array<ShardItem> = commands.flatMap((command, stage) => {
 		const durations = commandLane(command) === "sanitizer" ? sanitized : normal;
 		const files = testFiles(command);
@@ -929,6 +971,7 @@ function shardCommands(commands: Array<Command>, request: ShardRequest): Array<C
 			observed.length > 0 ? observed : durations.files.values(),
 		);
 		if (files.length === 0) {
+			if (hasDriverCases(command)) return [];
 			return [
 				{
 					id: `${stage}`,
@@ -954,7 +997,9 @@ function shardCommands(commands: Array<Command>, request: ShardRequest): Array<C
 	return commands.flatMap((command, stage) => {
 		const files = testFiles(command);
 		const kept = files.filter((file) => selected.has(`${stage}:${file}`));
-		if (files.length === 0 ? !selected.has(`${stage}`) : kept.length === 0) return [];
+		const hasAssignedFiles =
+			files.length === 0 ? selected.has(`${stage}`) : kept.length > 0;
+		if (!hasAssignedFiles && !hasDriverCases(command)) return [];
 		const keptFiles = new Set(kept);
 		return [
 			{

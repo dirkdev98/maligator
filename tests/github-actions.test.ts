@@ -122,6 +122,37 @@ describe("GitHub Actions", () => {
 		);
 	});
 
+	it("admits smoke and the complete Darwin driver matrix in one hosted wave", () => {
+		const { jobs } = parse(
+			readFileSync(path.join(githubRoot, "workflows/ci.yml"), "utf8"),
+		) as {
+			jobs: Record<
+				string,
+				{
+					"runs-on"?: string;
+					strategy?: { matrix: { shard?: Array<number> } };
+					steps: Array<{ uses?: string; with?: Record<string, string> }>;
+				}
+			>;
+		};
+		const driver = jobs["macos-arm-driver"]!;
+		const smoke = jobs["macos-arm-smoke"]!;
+		const shards = driver.strategy?.matrix.shard ?? [];
+		const selection = driver.steps.find(
+			(step) => step.uses === "./.github/actions/driver-tests",
+		);
+		const count = Number(selection?.with?.shard?.split("/").at(-1));
+		expect(shards.length).toBeGreaterThan(1);
+		expect(shards).toEqual(Array.from({ length: count }, (_, index) => index + 1));
+		expect(smoke.strategy?.matrix).toBeUndefined();
+		const darwinSlots = Object.values(jobs)
+			.filter((job) => job["runs-on"]?.includes("macos-"))
+			.reduce((slots, job) => slots + (job.strategy?.matrix.shard?.length ?? 1), 0);
+		expect(darwinSlots).toBe(1 + shards.length);
+		expect(darwinSlots).toBeLessThan(5);
+		expect(driver["runs-on"]).toBe(smoke["runs-on"]);
+	});
+
 	it("requires every lane of an architecture for its Linux check", () => {
 		const workflow = parse(
 			readFileSync(path.join(githubRoot, "workflows/ci.yml"), "utf8"),

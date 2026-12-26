@@ -388,13 +388,19 @@ against a prepared runtime pack: the entries of `tests/test-suite-unit-full-only
 that match a glob pattern in `tests/test-suite-unit-driver.txt`, so a new test under
 `tests/poc/` joins the lane without a second registration. The full tier runs them as
 a stage of their own instead of in the full-only stage. CI runs the lane on each host
-a pack targets. Three shards run on each Linux architecture and two run on macOS, one
-of them on the smoke runner after smoke:
+a pack targets, in three shards per host. The allocation differential file is split by
+case location. Each shard checks its filtered cases against Vitest's live collection,
+then runs them alongside its share of the other files. The same selection command
+reproduces a driver shard locally.
 
 ```sh
-npm run test:full -- --workers 4 --policy complete --lane driver --shard 1/3   # Linux
-npm run test:full -- --workers 3 --policy complete --lane driver --shard 1/2   # macOS ARM
+lines=$(node scripts/test-suite-driver-cases.ts select 1/3)
+npm run test:full -- --policy complete --lane driver --shard 1/3 --driver-case-lines "$lines"
 ```
+
+Refresh the allocation case weights with
+`node scripts/test-suite-driver-cases.ts refresh VITEST_JSON...` using Vitest JSON
+reports that contain the allocation differential cases.
 
 Before the lane, the local `runtime-pack` action prepares the host's pack with
 `src/runtime-pack/prepare.ts` and exports its manifest as `MALIGATOR_DRIVER_PACK`. On Linux
