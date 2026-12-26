@@ -41,8 +41,34 @@ test("ELF treats the expected unsupported-host assertion as a skip only on an un
 	expect(elfStages({ ...record, status: null }, false).execution).toBe("failed");
 });
 
-test("the independent Mach-O inspection fails when objdump exits unsuccessfully", () => {
-	const inspection = { status: 0, instructionCount: 17, signatures: [{ status: 0 }] };
-	expect(independentInspectionStage(inspection)).toBe("executed");
-	expect(independentInspectionStage({ ...inspection, status: 2 })).toBe("failed");
+const inspection = {
+	status: 0,
+	instructionCount: 17,
+	relocations: [
+		{ offset: 12, target: "_left" },
+		{ offset: 24, target: "_right" },
+	],
+	signatures: [
+		{ executable: "app-3", status: 0 },
+		{ executable: "app-1", status: 0 },
+	],
+};
+
+test("the independent Mach-O inspection accepts both signed executables and the complete disassembly", () => {
+	expect(independentInspectionStage(inspection).stage).toBe("executed");
 });
+
+test.each([
+	{ status: 2 },
+	{ instructionCount: 1 },
+	{ relocations: [] },
+	{ relocations: [{ offset: 24, target: "_left" }, inspection.relocations[1]!] },
+	{ signatures: [inspection.signatures[0]!] },
+	{ signatures: [inspection.signatures[0]!, inspection.signatures[0]!] },
+	{ signatures: [inspection.signatures[0]!, { executable: "app-1", status: 1 }] },
+])(
+	"the independent Mach-O inspection fails with incomplete or incorrect evidence %j",
+	(change) => {
+		expect(independentInspectionStage({ ...inspection, ...change }).stage).toBe("failed");
+	},
+);

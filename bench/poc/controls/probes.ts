@@ -115,13 +115,6 @@ function inspectKept(directory: string) {
 		instructionCount: instructions.length,
 		instructions: instructions.map((line) => line.trim()),
 		relocations,
-		expected: {
-			instructionCount: 17,
-			relocations: [
-				{ offset: 24, target: "_right" },
-				{ offset: 12, target: "_left" },
-			],
-		},
 		signatures,
 		status: disassembly.status,
 	};
@@ -178,6 +171,7 @@ for (let round = 0; round < repeat; round++) {
 			);
 			const kept = readdirSync(keepRoot).map((name) => path.join(keepRoot, name))[0];
 			const inspection = kept === undefined ? undefined : inspectKept(kept);
+			const { stage, expected } = independentInspectionStage(inspection);
 			runs.push({
 				round,
 				host: "darwin-arm64 (native)",
@@ -186,8 +180,9 @@ for (let round = 0; round < repeat; round++) {
 				probeWallMs: record.wallMs,
 				stages: {
 					...machOStages(record, "darwin"),
-					inspectionStage: independentInspectionStage(inspection),
-					independentInspection: inspection ?? "failed",
+					inspectionStage: stage,
+					independentInspection:
+						inspection === undefined ? "failed" : { ...inspection, expected },
 				},
 			});
 		} finally {

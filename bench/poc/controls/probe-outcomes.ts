@@ -98,19 +98,46 @@ export function elfStages(record: ProbeCommand, supported: boolean) {
 	};
 }
 
+const expectedInspection = {
+	instructionCount: 17,
+	relocations: [
+		{ offset: 24, target: "_right" },
+		{ offset: 12, target: "_left" },
+	],
+	executables: ["app-1", "app-3"],
+};
+
 export function independentInspectionStage(
 	inspection:
 		| {
 				readonly status: number | null;
 				readonly instructionCount: number;
-				readonly signatures: ReadonlyArray<{ readonly status: number | null }>;
+				readonly relocations: ReadonlyArray<{
+					readonly offset: number;
+					readonly target: string;
+				}>;
+				readonly signatures: ReadonlyArray<{
+					readonly executable: string;
+					readonly status: number | null;
+				}>;
 		  }
 		| undefined,
-): Stage {
-	return inspection?.status === 0 &&
-		inspection.instructionCount > 0 &&
-		inspection.signatures.length > 0 &&
-		inspection.signatures.every(({ status }) => status === 0)
-		? "executed"
-		: "failed";
+) {
+	const { instructionCount, relocations, executables } = expectedInspection;
+	const passed =
+		inspection?.status === 0 &&
+		inspection.instructionCount === instructionCount &&
+		inspection.relocations.length === relocations.length &&
+		relocations.every(({ offset, target }) =>
+			inspection.relocations.some(
+				(row) => row.offset === offset && row.target === target,
+			),
+		) &&
+		inspection.signatures.length === executables.length &&
+		executables.every((executable) =>
+			inspection.signatures.some(
+				(row) => row.executable === executable && row.status === 0,
+			),
+		);
+	return { stage: passed ? "executed" : "failed", expected: expectedInspection } as const;
 }
