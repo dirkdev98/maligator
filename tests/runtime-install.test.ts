@@ -1,6 +1,5 @@
 import { execFile } from "node:child_process";
 import {
-	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -15,6 +14,7 @@ import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { ensureRuntimePackage } from "../src/runtime-install.ts";
 import { findRuntimePackage, runtimePackageManifest } from "../src/runtime-package.ts";
+import { writeExecutableFixture } from "./helpers/executable-fixture.ts";
 
 const TARGET = "x86_64-unknown-linux-gnu";
 const VERSION = "0.1.0-alpha.99";
@@ -38,12 +38,13 @@ function write(file: string, contents: string): string {
 
 /** A package manager on PATH that logs its arguments and installs what `script` says. */
 function fakeManager(name: string, script: string): NodeJS.ProcessEnv {
-	const manager = write(
-		`bin/${name}`,
+	const bin = path.join(root, "bin");
+	mkdirSync(bin, { recursive: true });
+	writeExecutableFixture(
+		path.join(bin, name),
 		`#!/bin/sh\necho "$@" >> "${root}/installs"\n${script}\n`,
 	);
-	chmodSync(manager, 0o755);
-	return { PATH: `${path.join(root, "bin")}:/usr/bin:/bin` };
+	return { PATH: `${bin}:/usr/bin:/bin` };
 }
 
 /** Shell that installs the runtime package of `version` into the project it runs in. */

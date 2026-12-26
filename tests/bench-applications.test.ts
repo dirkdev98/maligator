@@ -1,17 +1,11 @@
 import { spawnSync } from "node:child_process";
-import {
-	mkdirSync,
-	mkdtempSync,
-	readdirSync,
-	readFileSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { expect, test, vi } from "vitest";
 import type * as BenchCompare from "../scripts/bench-compare.ts";
 import type * as PerformanceProcess from "../scripts/performance-process.ts";
+import { writeExecutableFixture } from "./helpers/executable-fixture.ts";
 
 vi.mock("../scripts/bench-compare.ts", async (importOriginal) => {
 	const comparison = await importOriginal<typeof BenchCompare>();
@@ -91,7 +85,7 @@ test.each([false, true])(
 		try {
 			const scratch = path.join(directory, "tmp");
 			mkdirSync(scratch);
-			writeFileSync(
+			writeExecutableFixture(
 				path.join(directory, "git"),
 				`#!/bin/sh
 case "$1:$2" in
@@ -101,13 +95,11 @@ case "$1:$2" in
 	*) exit 2 ;;
 esac
 `,
-				{ mode: 0o755 },
 			);
 			const cli = path.join(directory, "maligator");
-			writeFileSync(
+			writeExecutableFixture(
 				cli,
 				'#!/bin/sh\nif [ "$1" = "--version" ]; then echo fixture; exit 0; fi\necho "controlled build failure" >&2\nexit 9\n',
-				{ mode: 0o755 },
 			);
 			const report = path.join(directory, "report.json");
 			if (unwritable) mkdirSync(report);

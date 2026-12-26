@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -9,6 +9,7 @@ import {
 	parseOhaOutput,
 	sampleSnapshotHttp,
 } from "../scripts/bench-http.ts";
+import { writeExecutableFixture } from "./helpers/executable-fixture.ts";
 
 describe("HTTP benchmark support", () => {
 	it("parses oha throughput and converts p99 seconds to milliseconds", () => {
@@ -86,7 +87,7 @@ describe("HTTP benchmark support", () => {
 		const directory = mkdtempSync(path.join(tmpdir(), "mal-http-sample-"));
 		try {
 			const oha = path.join(directory, "oha");
-			writeFileSync(oha, '#!/bin/sh\nprintf "%s\\n" "$OHA_REPORT"\n', { mode: 0o755 });
+			writeExecutableFixture(oha, '#!/bin/sh\nprintf "%s\\n" "$OHA_REPORT"\n');
 			vi.stubEnv("PATH", directory);
 			const report = (statuses: Record<string, number>, errors = {}) => {
 				vi.stubEnv(

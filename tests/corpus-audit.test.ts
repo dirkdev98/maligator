@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { expect, it } from "vitest";
 import { runCorpusProgram } from "../scripts/corpus.ts";
+import { writeExecutableFixture } from "./helpers/executable-fixture.ts";
 
 it("rejects an unknown program when invoked from the command line", () => {
 	const result = spawnSync(
@@ -29,12 +30,9 @@ it.each([
 				`console.log("fixture output");\n${failure}\n`,
 			);
 			const native = path.join(root, "app");
-			writeFileSync(
+			writeExecutableFixture(
 				native,
 				'#!/bin/sh\necho "WebAssembly is not defined" >&2\nexit 1\n',
-				{
-					mode: 0o755,
-				},
 			);
 			const cli = path.join(root, "driver.mjs");
 			writeFileSync(cli, `console.log(${JSON.stringify(native)});\n`);

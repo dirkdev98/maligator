@@ -1,9 +1,10 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { extractCModel } from "../src/ffi/c-extract.ts";
+import { writeExecutableFixture } from "./helpers/executable-fixture.ts";
 
 it.each([0, 1])(
 	"extracts record ABI when frontend help cannot advertise skip-body support (%s)",
@@ -21,7 +22,7 @@ it.each([0, 1])(
 			const version = spawnSync(executable, ["--version"], { encoding: "utf8" });
 			expect(version.status, version.stderr).toBe(0);
 			const wrapper = join(directory, "compiler");
-			writeFileSync(
+			writeExecutableFixture(
 				wrapper,
 				`#!/bin/sh
 for arg do
@@ -33,7 +34,6 @@ done
 exec '${executable.replaceAll("'", "'\\''")}' "$@"
 `,
 			);
-			chmodSync(wrapper, 0o755);
 			writeFileSync(
 				join(directory, "capability.h"),
 				"typedef struct CapabilityRecord { int first; int second; } CapabilityRecord;\n",

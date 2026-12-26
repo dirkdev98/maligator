@@ -21,6 +21,7 @@ import { LINKER_EXECUTABLE } from "../../src/linker-release.ts";
 import { runtimePackageName } from "../../src/runtime-package.ts";
 import { MALIGATOR_VERSION } from "../../src/version.ts";
 import { testedCli } from "../helpers/cli-installation.ts";
+import { writeExecutableFixture } from "../helpers/executable-fixture.ts";
 import {
 	buildsNative,
 	hostTarget,
@@ -739,10 +740,9 @@ export function answer(_context, keys) {
 		mkdirSync(tools);
 		const logged = (name: string, program: string) => {
 			const file = path.join(tools, name);
-			writeFileSync(
+			writeExecutableFixture(
 				file,
 				`#!/bin/sh\necho ${name} >> '${log}'\nexec '${program}' "$@"\n`,
-				{ mode: 0o755 },
 			);
 			return file;
 		};

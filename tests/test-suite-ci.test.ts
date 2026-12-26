@@ -16,6 +16,7 @@ import {
 	captureVerificationEnvironment,
 	captureVerificationSource,
 } from "../scripts/verification-source.ts";
+import { writeExecutableFixture } from "./helpers/executable-fixture.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
 type Plan = Parameters<typeof combineCheckReports>[1];
@@ -109,10 +110,9 @@ describe("CI check coverage aggregation", () => {
 				["collector-cc", "Newer Clang fixture"],
 				["rustc", "rustc fixture"],
 			] as const) {
-				writeFileSync(
+				writeExecutableFixture(
 					path.join(tools, name),
 					`#!/bin/sh\nprintf '%s\\n' '${version}'\n`,
-					{ mode: 0o755 },
 				);
 			}
 			vi.stubEnv("CC", path.join(tools, "cc"));

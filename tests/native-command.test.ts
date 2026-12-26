@@ -6,7 +6,6 @@ import {
 	readdirSync,
 	readFileSync,
 	rmSync,
-	writeFileSync,
 } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -17,6 +16,7 @@ import {
 	runNativeCommands,
 	startNativeCommand,
 } from "../src/native-command.ts";
+import { writeExecutableFixture } from "./helpers/executable-fixture.ts";
 import { onSmallStack } from "./helpers/small-stack.ts";
 
 function shell(script: string) {
@@ -274,7 +274,7 @@ test("does not execute a small-stack fixture when the stack limit cannot be set"
 
 	inDirectory((directory) => {
 		const binary = path.join(directory, "fixture");
-		writeFileSync(binary, "#!/bin/sh\necho 'fixture started'\n", { mode: 0o755 });
+		writeExecutableFixture(binary, "#!/bin/sh\necho 'fixture started'\n");
 		const result = spawnSync(
 			"/bin/sh",
 			["-c", 'ulimit -s 960 || exit 77; exec "$1"', "sh", onSmallStack(binary)],

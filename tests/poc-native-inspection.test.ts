@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { expect, test } from "vitest";
@@ -8,11 +8,12 @@ import {
 	sizeTextSymbols,
 	textSection,
 } from "../bench/poc/controls/native-inspection.ts";
+import { writeExecutableFixture } from "./helpers/executable-fixture.ts";
 
 function tools(directory: string, listing: string, sections: string) {
 	const command = (name: string, body: string) => {
 		const file = path.join(directory, name);
-		writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+		writeExecutableFixture(file, `#!/bin/sh\n${body}\n`);
 		return file;
 	};
 	return { nm: command("nm", listing), size: command("size", sections) };
@@ -22,10 +23,9 @@ test("native fixture sizing rejects a failed compile and removes its intermediat
 	const directory = mkdtempSync(path.join(tmpdir(), "mal-native-inspect-"));
 	try {
 		const compiler = path.join(directory, "compiler");
-		writeFileSync(
+		writeExecutableFixture(
 			compiler,
 			"#!/bin/sh\necho 'controlled compile failure' >&2\nexit 7\n",
-			{ mode: 0o755 },
 		);
 		const failure: unknown = await inspectCompiledUnits(
 			[{ id: "fixture-unit", sourceChunks: ["int main(void) { return 0; }"] }],

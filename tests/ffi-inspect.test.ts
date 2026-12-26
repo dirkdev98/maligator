@@ -1,7 +1,6 @@
 import { spawnSync } from "node:child_process";
 import {
 	appendFileSync,
-	chmodSync,
 	cpSync,
 	mkdirSync,
 	mkdtempSync,
@@ -23,6 +22,7 @@ import { loadCModel } from "../src/ffi/model-cache.ts";
 import { releaseRank, suggestFacts } from "../src/ffi/suggest.ts";
 import type { MaligatorFfiValueFacts } from "../src/public-api.d.ts";
 import shapesContract from "./fixtures/ffi-shapes/shapes.ffi.ts";
+import { writeExecutableFixture } from "./helpers/executable-fixture.ts";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
 const cliEntry = path.join(repoRoot, "src/index.ts");
@@ -399,7 +399,7 @@ describe("ffi library discovery", () => {
 		}
 		// A stand-in pkg-config keeps the test independent of the host's package database.
 		const pkgConfig = path.join(project, "pkg-config");
-		writeFileSync(
+		writeExecutableFixture(
 			pkgConfig,
 			[
 				"#!/bin/sh",
@@ -413,7 +413,6 @@ describe("ffi library discovery", () => {
 				"",
 			].join("\n"),
 		);
-		chmodSync(pkgConfig, 0o755);
 		env = { ...process.env, PKG_CONFIG: pkgConfig };
 		writeFileSync(
 			path.join(project, "shapes.ffi.ts"),
@@ -861,8 +860,10 @@ describe("C model cache", () => {
 			const log = path.join(directory, "compiler.log");
 			const wrapper = path.join(directory, "cc");
 			const compiler = process.env.CC ?? "cc";
-			writeFileSync(wrapper, `#!/bin/sh\necho "$@" >> '${log}'\nexec ${compiler} "$@"\n`);
-			chmodSync(wrapper, 0o755);
+			writeExecutableFixture(
+				wrapper,
+				`#!/bin/sh\necho "$@" >> '${log}'\nexec ${compiler} "$@"\n`,
+			);
 			process.env.MALIGATOR_CACHE_DIR = path.join(directory, "cache");
 			const version = spawnSync(compiler, ["--version"], { encoding: "utf-8" }).stdout;
 			const input = {

@@ -1,16 +1,10 @@
 import { spawnSync } from "node:child_process";
-import {
-	chmodSync,
-	mkdirSync,
-	mkdtempSync,
-	readFileSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runHttpGcDiagnostic, runHttpSnapshot } from "../scripts/bench-http-ordinary.ts";
+import { writeExecutableFixture } from "./helpers/executable-fixture.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
 const ohaAvailable = spawnSync("oha", ["--version"], { stdio: "ignore" }).status === 0;
@@ -47,7 +41,7 @@ require(${JSON.stringify(path.join(root, "bench/http", fixture))});\n`,
 		);
 		const binary = path.join(directory, `${kind}.cjs`);
 		binaries[kind] = binary;
-		writeFileSync(
+		writeExecutableFixture(
 			binary,
 			`#!/usr/bin/env node
 ${recordPort(path.join(directory, `${kind}-mal.port`))}
@@ -92,7 +86,6 @@ server.listen(0, "127.0.0.1", () => {
 }
 `,
 		);
-		chmodSync(binary, 0o755);
 	}
 	return { binaries, directory, reference };
 }
@@ -105,9 +98,10 @@ function useWarmupOha(directory: string): void {
 		statusCodeDistribution: { 200: 1 },
 		errorDistribution: {},
 	};
-	writeFileSync(command, `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify(metrics)}'\n`, {
-		mode: 0o755,
-	});
+	writeExecutableFixture(
+		command,
+		`#!/bin/sh\nprintf '%s\\n' '${JSON.stringify(metrics)}'\n`,
+	);
 	vi.stubEnv("PATH", [directory, process.env.PATH].join(path.delimiter));
 }
 

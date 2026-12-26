@@ -48,6 +48,7 @@ import { PLATFORM_MODULES } from "../src/platform/catalog.ts";
 import { identityOf } from "../src/store/store.ts";
 import { MALIGATOR_VERSION } from "../src/version.ts";
 import { documentationModel } from "../website/docs/model.ts";
+import { writeExecutableFixture } from "./helpers/executable-fixture.ts";
 
 function temporaryDirectory(): string {
 	return mkdtempSync(path.join(os.tmpdir(), "maligator-release-"));
@@ -63,7 +64,7 @@ describe("clean-machine release smoke", () => {
 				const executable = path.join(directory, "app");
 				const small = path.join(directory, "small");
 				mkdirSync(small);
-				writeFileSync(
+				writeExecutableFixture(
 					cli,
 					`#!/bin/sh
 case "$1" in
@@ -71,15 +72,13 @@ case "$1" in
 	build) echo "$EXECUTABLE" ;;
 esac
 `,
-					{ mode: 0o755 },
 				);
-				writeFileSync(
+				writeExecutableFixture(
 					executable,
 					`#!/bin/sh
 echo "Hello, Maligator"
 if [ "$FAIL_STEP" = executable ]; then exit 23; fi
 `,
-					{ mode: 0o755 },
 				);
 				const session = new URL("../scripts/clean-machine-session.sh", import.meta.url);
 				const result = spawnSync(
@@ -110,7 +109,7 @@ it("rejects a packaged Express program that fails after printing its success lin
 	try {
 		const cli = path.join(directory, "maligator");
 		const app = path.join(directory, "express-app");
-		writeFileSync(
+		writeExecutableFixture(
 			cli,
 			`#!/bin/sh
 case "$1" in
@@ -119,14 +118,10 @@ case "$1" in
 	*) exit 1 ;;
 esac
 `,
-			{ mode: 0o755 },
 		);
-		writeFileSync(
+		writeExecutableFixture(
 			app,
 			'#!/bin/sh\necho "EXPRESS_ASSETS_SMOKE static payload"\necho "shutdown failed" >&2\nexit 23\n',
-			{
-				mode: 0o755,
-			},
 		);
 		const run = spawnSync(
 			process.execPath,
@@ -552,8 +547,10 @@ describe("npm launcher", () => {
 				path.resolve(import.meta.dirname, "../npm/cli/bin/maligator.js"),
 				launcher,
 			);
-			writeFileSync(binary, "#!/bin/sh\nprintf '%s\\n' \"$1|$2|$GREETING\"\nexit 7\n");
-			chmodSync(binary, 0o755);
+			writeExecutableFixture(
+				binary,
+				"#!/bin/sh\nprintf '%s\\n' \"$1|$2|$GREETING\"\nexit 7\n",
+			);
 
 			const result = spawnSync(process.execPath, [launcher, "alpha", "two words"], {
 				encoding: "utf-8",

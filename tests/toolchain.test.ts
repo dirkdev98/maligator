@@ -1,6 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
 import {
-	chmodSync,
 	copyFileSync,
 	cpSync,
 	existsSync,
@@ -50,6 +49,7 @@ import {
 	requireToolchain,
 } from "../src/toolchain.ts";
 import type { Toolchain, ToolchainReport } from "../src/toolchain.ts";
+import { writeExecutableFixture } from "./helpers/executable-fixture.ts";
 
 interface FakeToolchain {
 	root: string;
@@ -73,8 +73,7 @@ function temporaryRoot(prefix: string): string {
 }
 
 function executable(filePath: string, body: string): void {
-	writeFileSync(filePath, `#!/bin/sh\n${body}`);
-	chmodSync(filePath, 0o755);
+	writeExecutableFixture(filePath, `#!/bin/sh\n${body}`);
 }
 
 it("reports native process failures immediately with the termination reason", () => {
@@ -604,7 +603,10 @@ exit 9
 		const selected = path.join(fake.root, "selected");
 		mkdirSync(selected);
 		for (const tool of ["cargo", "rustc"])
-			copyFileSync(path.join(fake.bin, tool), path.join(selected, tool));
+			writeExecutableFixture(
+				path.join(selected, tool),
+				readFileSync(path.join(fake.bin, tool)),
+			);
 		executable(
 			path.join(fake.bin, "rustup"),
 			`if [ "$1" = "--version" ]; then printf '%s\\n' "rustup 1.28"; elif [ "$1" = "which" ]; then printf '%s\\n' '${selected}/'$2; fi\n`,
@@ -871,7 +873,7 @@ exit 9
 		for (const name of readdirSync(fake.bin)) {
 			const installed = path.join(fake.bin, name);
 			const reinstalled = `${installed}.reinstalled`;
-			copyFileSync(installed, reinstalled);
+			writeExecutableFixture(reinstalled, readFileSync(installed));
 			utimesSync(reinstalled, new Date(2001, 0, 1), new Date(2001, 0, 1));
 			renameSync(reinstalled, installed);
 		}

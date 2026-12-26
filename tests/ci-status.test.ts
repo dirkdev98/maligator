@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
+import { writeExecutableFixture } from "./helpers/executable-fixture.ts";
 
 const sha = "0123456789abcdef0123456789abcdef01234567";
 
@@ -86,7 +87,7 @@ function statusFor(
 ) {
 	const directory = mkdtempSync(path.join(tmpdir(), "maligator-ci-status-"));
 	try {
-		writeFileSync(
+		writeExecutableFixture(
 			path.join(directory, "git"),
 			`#!/bin/sh
 case "$1" in
@@ -95,9 +96,8 @@ case "$1" in
 	*) exit 2 ;;
 esac
 `,
-			{ mode: 0o755 },
 		);
-		writeFileSync(path.join(directory, "gh"), ghFixture, { mode: 0o755 });
+		writeExecutableFixture(path.join(directory, "gh"), ghFixture);
 		const result = spawnSync(
 			process.execPath,
 			["scripts/ci-status.ts", sha, ...(nextRuns === undefined ? [] : ["--wait"])],
