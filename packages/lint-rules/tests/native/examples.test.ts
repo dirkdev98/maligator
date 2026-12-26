@@ -15,6 +15,9 @@ afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 // distinguish repeated work from the few hits during startup.
 const ROUNDS = 10_000;
 
+/** How the symbol of an entry that takes Numbers ends, after its escaped colon. */
+const NUMBERS_ENTRY = "_3anumbers";
+
 interface Run {
 	status: number | null;
 	stdout: string;
@@ -28,8 +31,8 @@ interface Run {
 	/** Objects with named keys allocated on the heap. */
 	objects: number;
 	argumentsObjects: number;
-	/** Calls that find out at run time which compiled function they reach. */
-	dispatches: number;
+	/** Functions with an entry for calls that are known to reach them, which takes Numbers. */
+	directEntries: Array<string>;
 	arrayMutations: number;
 	/** Host installers the linked binary defines. */
 	installers: Array<string>;
@@ -40,11 +43,10 @@ function counter(stderr: string, line: string, name: string): number {
 	return Number(found.match(new RegExp(`(?:^|\\s)${name}=(\\d+)`))?.[1] ?? 0);
 }
 
-function linkedHostInstallers(binary: string): Array<string> {
+function linkedSymbols(binary: string): Array<string> {
 	return execFileSync("nm", ["-g", "-U", binary], { encoding: "utf8" })
 		.split("\n")
-		.map((line) => line.trim().split(/\s+/).at(-1)?.replace(/^_/u, "") ?? "")
-		.filter((symbol) => symbol.startsWith("mal_host_install_"));
+		.map((line) => line.trim().split(/\s+/).at(-1)?.replace(/^_/u, "") ?? "");
 }
 
 function run(file: string): Run {
@@ -61,6 +63,7 @@ function run(file: string): Run {
 		env: { ...process.env, MAL_PERF_STATS: "1" },
 		encoding: "utf8",
 	});
+	const symbols = linkedSymbols(built.binaryPath);
 	const ic = (name: string) => counter(result.stderr, "[perf-ic-stats]", name);
 	return {
 		status: result.status,
@@ -78,13 +81,13 @@ function run(file: string): Run {
 		shapeCreates: counter(result.stderr, "[perf-shape-transition-stats]", "creates"),
 		objects: counter(result.stderr, "[perf-allocation-stats]", "shaped_objects"),
 		argumentsObjects: counter(result.stderr, "[perf-arguments-stats]", "objects"),
-		dispatches: counter(result.stderr, "[perf-call-cache-stats]", "compiled_dispatches"),
+		directEntries: symbols.filter((symbol) => symbol.endsWith(NUMBERS_ENTRY)),
 		arrayMutations: counter(
 			result.stderr,
 			"[perf-collection-profile] kind=array ",
 			"mutation_events",
 		),
-		installers: linkedHostInstallers(built.binaryPath),
+		installers: symbols.filter((symbol) => symbol.startsWith("mal_host_install_")),
 	};
 }
 
@@ -115,7 +118,7 @@ function extraArrayMutations(bad: Run, good: Run): void {
 }
 
 function perRoundCost(
-	field: "objects" | "argumentsObjects" | "dispatches",
+	field: "objects" | "argumentsObjects",
 ): (bad: Run, good: Run) => void {
 	return (bad, good) => {
 		behavesLikeNode(bad);
@@ -123,6 +126,14 @@ function perRoundCost(
 		expect(bad[field], field).toBeGreaterThanOrEqual(ROUNDS / 4);
 		expect(good[field], field).toBeLessThan(ROUNDS / 100);
 	};
+}
+
+/** Only calls of the good form are known to reach the method, so only they get its entry. */
+function unknownCallee(bad: Run, good: Run): void {
+	behavesLikeNode(bad);
+	expect(bad.nodeStdout).toBe(good.nodeStdout);
+	expect(bad.directEntries).toEqual([]);
+	expect(good.directEntries).not.toEqual([]);
 }
 
 /** The bad form links the complete process installer, which neither form needs. */
@@ -149,7 +160,7 @@ function differsFromNode(bad: Run): void {
 const costs: Record<string, (bad: Run, good: Run) => void> = {
 	"monomorphic-instances": shapeMisses,
 	"monomorphic-objects": shapeMisses,
-	"no-class-assign": perRoundCost("dispatches"),
+	"no-class-assign": unknownCallee,
 	"no-delete-property": shapeMisses,
 	"no-dynamic-global-access": extraInstallers,
 	"no-func-assign": perRoundCost("objects"),
