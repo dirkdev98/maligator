@@ -61,10 +61,10 @@ check(
 );
 
 const incomplete = new StringDecoder();
-check(
-	"incomplete end flush",
-	incomplete.write(Buffer.from([0xe2, 0x82])) === "" && incomplete.end() === "�",
-);
+check("incomplete UTF-8 is buffered", incomplete.write(Buffer.from([0xe2, 0x82])) === "");
+throwsTypeError("write requires an argument", () => incomplete.write());
+throwsTypeError("write rejects undefined", () => incomplete.write(undefined));
+check("end flushes bytes buffered before a rejected write", incomplete.end() === "�");
 
 const optionalEnd = new StringDecoder();
 check(
