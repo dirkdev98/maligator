@@ -1,6 +1,8 @@
 import { describe, expect, test } from "vitest";
 import { familySymbol, MODULE_BODY } from "../../src/compiler/graph.ts";
 import { Op } from "../../src/compiler/ir.ts";
+import { LIMITS } from "../../src/compiler/limits.ts";
+import type { LimitsName } from "../../src/compiler/limits.ts";
 import { planUse } from "./program.ts";
 
 /**
@@ -10,8 +12,8 @@ import { planUse } from "./program.ts";
 
 type Case = readonly [name: string, source: string];
 
-function loopsOf(source: string): number {
-	return [...planUse({ "main.js": source }).ir.op].filter(
+function loopsOf(source: string, limits: LimitsName = "standard"): number {
+	return [...planUse({ "main.js": source }, { limits }).ir.op].filter(
 		(op) => op === Op.PresentElement,
 	).length;
 }
@@ -68,7 +70,8 @@ describe("a callback written at the call runs in a loop of its caller", () => {
 
 	test("around those that throw inside a try whose handler reads what it changed", () => {
 		expect(
-			loopsOf(`export function use(list, other) {
+			loopsOf(
+				`export function use(list, other) {
 	let at = "first"
 	try {
 		list.forEach((item) => { if (item) throw item })
@@ -77,7 +80,9 @@ describe("a callback written at the call runs in a loop of its caller", () => {
 		at = "end"
 		other()
 	} catch (error) { return [at, error] }
-}`),
+}`,
+				"wide",
+			),
 		).toBe(2);
 	});
 });
@@ -136,4 +141,43 @@ test("only the first of two calls that share a callback gets a loop", () => {
 	return [list.some(callback), other.some(callback)]
 }`),
 	).toBe(1);
+});
+
+describe("loops of callbacks and copies of functions share the growth of their caller", () => {
+	const calls = (method: string, callback: (at: number) => string) =>
+		Array.from({ length: 16 }, (_, at) => `list.${method}(${callback(at)})`).join("\n");
+
+	test.each<readonly [name: string, source: (method: string) => string]>([
+		[
+			"many small callbacks",
+			(method) =>
+				`export function use(list, other) { ${calls(method, (at) => `(item) => { other(item, ${at}) }`)} }`,
+		],
+		[
+			"callbacks that throw inside a try",
+			(method) =>
+				`export function use(list, other) { try { ${calls(method, () => "(item) => { if (item) throw item }")} } catch (error) { return error } }`,
+		],
+		[
+			"callbacks that call a function worth a copy",
+			(method) => `function sum(record) { return record.a + record.b + record.c }
+export function use(list, other) { ${calls(method, () => "(item) => { other(sum(item)) }")}
+	return [${"sum(other), ".repeat(8)}] }`,
+		],
+	])("%s", (_, source) => {
+		const { ir } = planUse({ "main.js": source("forEach") });
+		const kept = planUse({ "main.js": source("visit") }, { keepCalls: true }).ir;
+		expect(ir.op).toContain(Op.PresentElement);
+		expect(ir.length - kept.length).toBeLessThanOrEqual(LIMITS.standard.growth.looping);
+	});
+
+	test("what a loop repeats goes first, also when it is larger", () => {
+		const { ir } = planUse({
+			"main.js": `export function use(list, other) {
+	${calls("forEach", (at) => `(item) => { other(item, ${at}) }`)}
+	for (const inner of list) inner.forEach((item) => { other.repeated(item, item + 1) })
+}`,
+		});
+		expect(ir.names).toContain("repeated");
+	});
 });

@@ -1,9 +1,9 @@
 import { FamilyAnalysis } from "./analysis.ts";
 import type { OptionalRevisits } from "./analysis.ts";
-import { familyBytes, FRAME_BYTES, MEAN_BYTES } from "./code-size.ts";
+import { familyBytes, FRAME_BYTES, growthLeft, MEAN_BYTES } from "./code-size.ts";
+import type { Growth } from "./code-size.ts";
 import { placeBody } from "./copies.ts";
 import { dominates } from "./dominators.ts";
-import type { DominatorTree } from "./dominators.ts";
 import { COMMONJS_WRAPPER } from "./graph.ts";
 import {
 	CALLBACK_POSITIONS,
@@ -110,18 +110,32 @@ interface Site {
 	readonly callback: WithCallbacks;
 	/** What the callback captures. */
 	readonly captured: ReadonlyMap<string, number>;
+	/** What the loop adds to the function at most. */
+	readonly growth: Growth;
 }
 
-const NO_CALLBACKS: CallbackPositions = new Map();
+/** The most that any method's loop adds around the body of its callback. */
+const LOOP: Growth = { operations: 22, bytes: 824 };
+/** The operations of a loop that end their block when a handler surrounds it. */
+const CHECKED = 8;
 
+/** What the loops of a function may cost. */
+export interface CallbackLimits {
+	/** The largest callback that gets one, in operations of the usual size. */
+	readonly callback: number;
+	/** What all of them may add together. */
+	readonly growth: Growth;
+	readonly revisits: OptionalRevisits;
+}
+
+/** The function with the loops of its callbacks, and what is left of its growth. */
 export function inlineCallbacks(
 	ir: FamilyIr,
 	bodyOf: (family: string) => WithCallbacks | undefined,
-	limit: number,
-	revisits: OptionalRevisits,
-): WithCallbacks {
-	const sites = findSites(ir, bodyOf, limit);
-	if (sites.size === 0) return { ir, callbacks: NO_CALLBACKS };
+	{ callback: largest, growth, revisits }: CallbackLimits,
+): (WithCallbacks & { readonly growth: Growth }) | undefined {
+	const sites = findSites(ir, bodyOf, largest, growth);
+	if (sites.size === 0) return undefined;
 	const callbacks = new Map<number, CallbackOrigin>();
 	const graph = toGraph(ir);
 	const forward = new Forwarding();
@@ -152,21 +166,23 @@ export function inlineCallbacks(
 			break;
 		}
 	}
-	const merged = compact(graph, forward.find);
-	return { ir: optimize(merged, { revisits }), callbacks };
+	const result = optimize(compact(graph, forward.find), { revisits });
+	return { ir: result, callbacks, growth: growthLeft(growth, [[ir, result]]) };
 }
 
 function findSites(
 	ir: FamilyIr,
 	bodyOf: (family: string) => WithCallbacks | undefined,
-	limit: number,
+	largest: number,
+	limit: Growth,
 ): ReadonlyMap<number, Site> {
-	const sites = new Map<number, Site>();
-	if (ir.closures.length === 0) return sites;
+	const sites: Array<Site> = [];
+	if (ir.closures.length === 0) return new Map();
 	let analysis: FamilyAnalysis | undefined;
 	// A callback that has two calls would need two callers for one position.
 	const taken = new Set<string>();
 	let loops: Loops | "none" | undefined;
+	let stores: CaptureStores | undefined;
 	const runsOnce = ir.kind === "module" || ir.name === COMMONJS_WRAPPER;
 	for (let call = 0; call < ir.length; call++) {
 		if (ir.op[call] !== Op.CallMethod) continue;
@@ -193,18 +209,66 @@ function findSites(
 			loops ??= findLoops(analysis) ?? "none";
 			if (loops === "none" || loops.innermost[block] === 0) continue;
 		}
-		if (!canRunInLoop(callback.ir, limit)) continue;
-		const captured = capturedBy(callback.ir, ir, closure, call, analysis);
+		const bytes = familyBytes(callback.ir) - FRAME_BYTES;
+		if (bytes > largest * MEAN_BYTES || !canRunInLoop(callback.ir)) continue;
+		stores ??= captureStores(ir);
+		const captured = capturedBy(
+			callback.ir,
+			ir,
+			stores.get(ir.b[closure]!),
+			call,
+			analysis,
+		);
 		if (captured === undefined) continue;
 		taken.add(family);
-		sites.set(call, { call, method, callback, captured });
+		const isChecked = ir.op[ir.blockStart[block + 1]! - 1] === Op.Check;
+		const checks = isChecked ? CHECKED + callback.ir.op.filter(mayThrow).length : 0;
+		sites.push({
+			call,
+			method,
+			callback,
+			captured,
+			growth: {
+				operations: LOOP.operations + callback.ir.length + checks,
+				bytes: LOOP.bytes + bytes,
+			},
+		});
 	}
+	const chosen = analysis === undefined ? [] : withinGrowth(sites, limit, analysis);
 	analysis?.handOver();
-	return sites;
+	return new Map(chosen.map((site) => [site.call, site]));
 }
 
-/** Whether a body means the same without an activation of its own, and is worth a copy. */
-function canRunInLoop(ir: FamilyIr, limit: number): boolean {
+/** The sites that fit: what a loop repeats goes first, and then the smallest. */
+function withinGrowth(
+	sites: ReadonlyArray<Site>,
+	limit: Growth,
+	analysis: FamilyAnalysis,
+): ReadonlyArray<Site> {
+	const total = (part: keyof Growth) =>
+		sites.reduce((sum, { growth }) => sum + growth[part], 0);
+	if (total("operations") <= limit.operations && total("bytes") <= limit.bytes)
+		return sites;
+	const { repeats, blockOf } = analysis;
+	const repeated = ({ call }: Site) => repeats[blockOf[call]!]!;
+	let { operations, bytes } = limit;
+	return sites
+		.toSorted(
+			(one, other) =>
+				repeated(other) - repeated(one) ||
+				one.growth.operations - other.growth.operations ||
+				one.call - other.call,
+		)
+		.filter(({ growth }) => {
+			if (growth.operations > operations || growth.bytes > bytes) return false;
+			operations -= growth.operations;
+			bytes -= growth.bytes;
+			return true;
+		});
+}
+
+/** Whether a body means the same without an activation of its own. */
+function canRunInLoop(ir: FamilyIr): boolean {
 	if (ir.async || ir.generator || ir.classConstructor !== undefined) return false;
 	for (let index = 0; index < ir.length; index++)
 		switch (ir.op[index]) {
@@ -216,14 +280,29 @@ function canRunInLoop(ir: FamilyIr, limit: number): boolean {
 				if (ACTIVATION.has(RUNTIME[ir.a[index]!]!.name)) return false;
 				break;
 		}
-	return familyBytes(ir) - FRAME_BYTES <= limit * MEAN_BYTES;
+	return true;
+}
+
+/** By capture vector and binding: the only operation that stores it, or none if more do. */
+type CaptureStores = ReadonlyMap<number, ReadonlyMap<string, number | undefined>>;
+
+function captureStores({ op, a, c, bindings, length }: FamilyIr): CaptureStores {
+	const vectors = new Map<number, Map<string, number | undefined>>();
+	for (let index = 0; index < length; index++) {
+		if (op[index] !== Op.CaptureStore) continue;
+		const binding = bindings[a[index]!]!;
+		const stores = vectors.get(c[index]!) ?? new Map<string, number | undefined>();
+		stores.set(binding, stores.has(binding) ? undefined : index);
+		vectors.set(c[index]!, stores);
+	}
+	return vectors;
 }
 
 /** The values that a closure captured by a call, unless one of them can still change. */
 function capturedBy(
 	callback: FamilyIr,
 	ir: FamilyIr,
-	closure: number,
+	stores: ReadonlyMap<string, number | undefined> | undefined,
 	call: number,
 	{ blockOf, dominators }: FamilyAnalysis,
 ): ReadonlyMap<string, number> | undefined {
@@ -232,34 +311,16 @@ function capturedBy(
 		if (callback.op[index] !== Op.CaptureRead) continue;
 		const binding = callback.bindings[callback.a[index]!]!;
 		if (captured.has(binding)) continue;
-		const value = publishedValue(ir, binding, ir.b[closure]!, call, blockOf, dominators);
-		if (value === undefined) return undefined;
-		captured.set(binding, value);
+		const store = stores?.get(binding);
+		if (store === undefined) return undefined;
+		const isBefore =
+			blockOf[store] === blockOf[call]
+				? store < call
+				: dominates(dominators, blockOf[store]!, blockOf[call]!);
+		if (!isBefore) return undefined;
+		captured.set(binding, ir.b[store]!);
 	}
 	return captured;
-}
-
-function publishedValue(
-	ir: FamilyIr,
-	binding: string,
-	vector: number,
-	call: number,
-	blockOf: Int32Array,
-	dominators: DominatorTree,
-): number | undefined {
-	let store = -1;
-	for (let index = 0; index < ir.length; index++) {
-		if (ir.op[index] !== Op.CaptureStore || ir.c[index] !== vector) continue;
-		if (ir.bindings[ir.a[index]!] !== binding) continue;
-		if (store >= 0) return undefined;
-		store = index;
-	}
-	if (store < 0) return undefined;
-	const isBefore =
-		blockOf[store] === blockOf[call]
-			? store < call
-			: dominates(dominators, blockOf[store]!, blockOf[call]!);
-	return isBefore ? ir.b[store] : undefined;
 }
 
 /** Puts the loops of one block of a function in place, and their operations under its handler. */

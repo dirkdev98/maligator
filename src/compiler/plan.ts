@@ -8,8 +8,7 @@ import {
 import type { SourceOrigin } from "./abi.ts";
 import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import type { CallSites, ResultFact } from "./calls.ts";
-import { familyBytes, GUARDED_READ_BYTES } from "./code-size.ts";
-import type { Growth } from "./code-size.ts";
+import { growthLeft, GUARDED_READ_BYTES } from "./code-size.ts";
 import {
 	chooseCopies,
 	copiedRecords,
@@ -348,22 +347,6 @@ export function checkEntries({ ir, symbol, returns = [] }: FamilyPlan): void {
 		);
 	}
 	analysis.handOver();
-}
-
-/**
- * What is left of the growth of a family after each `[before, after]` of a pass that adds
- * code: copies of other functions, objects made late, and then guards.
- */
-function growthLeft(
-	{ operations, bytes }: Growth,
-	passes: ReadonlyArray<readonly [before: FamilyIr, after: FamilyIr]>,
-): Growth {
-	for (const [before, after] of passes) {
-		if (before === after) continue;
-		operations -= Math.max(0, after.length - before.length);
-		bytes -= Math.max(0, familyBytes(after) - familyBytes(before));
-	}
-	return { operations, bytes };
 }
 
 /** The records a family does without. Its edit has to run before anything else is analyzed. */

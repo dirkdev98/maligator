@@ -2536,11 +2536,16 @@ export function analyzeModule(
 					const ir = optimized.get(family);
 					return ir && { ir, callbacks: callbacks.get(family) ?? new Map() };
 				},
-				limits.callback,
-				optional.get(name)!,
+				{
+					callback: limits.callback,
+					// A function that runs a callback itself has the loop of the method.
+					growth: growthLimit(context.lowered.get(name)!.ir, limits, true),
+					revisits: optional.get(name)!,
+				},
 			);
+			if (inlined === undefined) continue;
 			callbacks.set(name, inlined.callbacks);
-			if (inlined.ir === optimized.get(name)) continue;
+			growth.set(name, inlined.growth);
 			verifySsa(inlined.ir);
 			optimized.set(name, inlined.ir);
 		}

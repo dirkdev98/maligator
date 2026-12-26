@@ -4,6 +4,7 @@ import {
 	observeAnalyses,
 	OptionalRevisits,
 } from "../../src/compiler/analysis.ts";
+import { inlineCallbacks } from "../../src/compiler/callback-loops.ts";
 import { describeCalls } from "../../src/compiler/calls.ts";
 import type { DeclaredFamily } from "../../src/compiler/calls.ts";
 import {
@@ -57,7 +58,9 @@ function countLooks(
 		...WALKS.map((name) => ({
 			holder: lists,
 			name,
-			looksOf: (list: Sized) => list.length!,
+			// A slice only reads what it gives.
+			looksOf: (list: Sized, result: unknown) =>
+				(name === "slice" ? (result as Sized) : list).length!,
 		})),
 		{ holder: sets, name: "add", looksOf: () => 1 },
 	].map(({ holder, name, looksOf }) => {
@@ -70,8 +73,9 @@ function countLooks(
 		Object.defineProperty(holder, name, {
 			...property,
 			value: function (this: Sized, ...given: Array<unknown>) {
-				looks += looksOf(this);
-				return Reflect.apply(original, this, given);
+				const result: unknown = Reflect.apply(original, this, given);
+				looks += looksOf(this, result);
+				return result;
 			},
 		});
 	}
@@ -107,6 +111,7 @@ const lowered = (source: string) =>
 	loweredAll(source).find(({ name }) => name === "use")!;
 
 const ample = () => new OptionalRevisits(1_000_000);
+const AMPLE = { operations: 1_000_000, bytes: 1_000_000 };
 const sizeOf = (ir: FamilyIr) => ir.length + ir.operands.length;
 
 type Source = (count: number) => string;
@@ -173,13 +178,34 @@ describe("making objects late looks at each operand a few times", () => {
 	])("%s", (_, source) => {
 		expectProportional((count) => {
 			const ir = lowered(source(count));
-			const growth = { operations: 1_000_000, bytes: 1_000_000 };
 			const looks = countLooks((watch) => {
-				const late = makeObjectsLate(watchedIr(ir, watch), { revisits: ample(), growth });
+				const late = makeObjectsLate(watchedIr(ir, watch), {
+					revisits: ample(),
+					growth: AMPLE,
+				});
 				expect(late.length).toBeGreaterThan(ir.length);
 			});
 			return looks / sizeOf(ir);
 		});
+	});
+});
+
+test("running callbacks in their caller looks at each value a few times", () => {
+	expectProportional((count) => {
+		const irs = loweredAll(
+			`export function use(list, g) { ${many(count, (at) => `const v${at} = g(${at}); list.forEach((item) => { g(item, v${at}) });`)} }`,
+		);
+		const bodies = new Map(irs.map((ir) => [ir.name, { ir, callbacks: new Map() }]));
+		const { ir } = bodies.get("use")!;
+		const looks = countLooks((watch) => {
+			const inlined = inlineCallbacks(watchedIr(ir, watch), (name) => bodies.get(name), {
+				callback: 12,
+				growth: AMPLE,
+				revisits: ample(),
+			});
+			expect(inlined!.callbacks.size).toBeGreaterThanOrEqual(count);
+		});
+		return looks / sizeOf(ir);
 	});
 });
 
