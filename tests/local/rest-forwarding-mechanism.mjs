@@ -1,5 +1,5 @@
 function target(a = 0, b = 0, c = 0) {
-	return a + b + c;
+	return a * 100 + b * 10 + c;
 }
 function spread(...args) {
 	return target(...args);
@@ -18,16 +18,15 @@ function repeated(fn, first, ...args) {
 	for (let i = 0; i < 2; i++) result += fn(first, ...args);
 	return result;
 }
-let checksum = 0;
 for (let i = 0; i < 10; i++) {
-	checksum += spread();
-	checksum += spread(1, 2, 3);
-	checksum += dynamic(target, 1, 2, 3);
-	checksum += apply(1, 2, 3);
-	checksum += prefix(1, 2, 3);
-	checksum += repeated(target, 1, 2, 3);
+	if (spread() !== 0) throw new Error("empty spread");
+	if (spread(1, 2, 3) !== 123) throw new Error("spread argument order");
+	if (dynamic(target, 1, 2, 3) !== 123) throw new Error("dynamic spread argument order");
+	if (apply(1, 2, 3) !== 123) throw new Error("apply argument order");
+	if (prefix(1, 2, 3) !== 123) throw new Error("prefixed spread argument order");
+	if (repeated(target, 1, 2, 3) !== 246)
+		throw new Error("repeated spread argument order");
 }
-if (checksum !== 360) throw new Error("checksum");
 class ConstructorFirst {
 	constructor(...args) {
 		this.value = target(...args);
@@ -38,10 +37,9 @@ class ConstructorSecond {
 		this.value = target(first, ...args);
 	}
 }
-let constructorChecksum = 0;
 for (let i = 0; i < 10; i++) {
 	const Constructor = i & 1 ? ConstructorFirst : ConstructorSecond;
-	constructorChecksum += new Constructor(1, 2, 3).value;
+	if (new Constructor(1, 2, 3).value !== 123)
+		throw new Error("constructor argument order");
 }
-if (constructorChecksum !== 60) throw new Error("constructor checksum");
 console.log("rest-forwarding-mechanism PASS");

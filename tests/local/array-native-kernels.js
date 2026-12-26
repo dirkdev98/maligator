@@ -130,14 +130,12 @@ function checkConcat() {
 		const sources = [];
 		for (let index = 1; index < segments; index++) sources.push(dense);
 		const result = concatenate(dense, ...sources);
-		check(
-			`concat copies ${segments * dense.length} dense elements`,
-			result.length === dense.length * segments &&
-				result.every(
-					(value, index) =>
-						Object.hasOwn(result, index) && value === dense[index % dense.length],
-				),
-		);
+		let complete = result.length === dense.length * segments;
+		for (let index = 0; index < dense.length * segments; index++) {
+			if (!Object.hasOwn(result, index) || result[index] !== dense[index % dense.length])
+				complete = false;
+		}
+		check(`concat copies ${segments * dense.length} dense elements`, complete);
 	}
 	const named = [shared];
 	named.label = "cedar";
@@ -630,19 +628,25 @@ async function main() {
 			[1, 2, 1].lastIndexOf(1, Infinity) === 2 &&
 			[1, 2, 1].lastIndexOf(1, -Infinity) === -1,
 	);
-	const searchMutation = [1, 2, 3];
-	const mutatingFromIndex = {
-		valueOf() {
-			searchMutation[0] = 9;
-			return 0;
-		},
-	};
-	check(
-		"dense numeric searches observe fromIndex coercion before scanning",
-		searchMutation.includes(9, mutatingFromIndex) &&
-			searchMutation.indexOf(9, mutatingFromIndex) === 0 &&
-			searchMutation.lastIndexOf(9, mutatingFromIndex) === 0,
-	);
+	for (const [search, expected] of [
+		[(values, from) => values.includes(9, from), true],
+		[(values, from) => values.indexOf(9, from), 0],
+		[(values, from) => values.lastIndexOf(9, from), 0],
+	]) {
+		const values = [1, 2, 3];
+		let coercions = 0;
+		const fromIndex = {
+			valueOf() {
+				coercions++;
+				values[0] = 9;
+				return 0;
+			},
+		};
+		check(
+			"dense numeric searches observe fromIndex coercion before scanning",
+			search(values, fromIndex) === expected && coercions === 1,
+		);
+	}
 
 	const pushed = [1, 2, 3];
 	check("push", pushed.push(4, 5) === 5 && pushed.join() === "1,2,3,4,5");

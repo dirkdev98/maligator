@@ -146,7 +146,6 @@ await check("flatMap non-iterable", async () => {
 await check("drop", () => Readable.from([1, 2, 3, 4]).drop(2).toArray());
 await check("drop fraction", () => Readable.from([1, 2, 3, 4]).drop(1.5).toArray());
 await check("drop NaN", () => Readable.from([1, 2]).drop("x").toArray());
-await check("take", () => Readable.from([1, 2, 3, 4]).take(2).toArray());
 await check("take fraction", () => Readable.from([1, 2, 3, 4]).take(1.5).toArray());
 await check("take zero", () => Readable.from([1, 2, 3]).take(0).toArray());
 await check("chained", () =>

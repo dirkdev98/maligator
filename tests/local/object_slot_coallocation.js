@@ -458,7 +458,7 @@ function wideHeapRecord(value) {
 	};
 }
 const wideRetained = [];
-const wideKeys = Object.keys(wide16);
+const wideKeys = Array.from({ length: 16 }, (_, slot) => "k" + slot);
 for (let round = 0; round < 64; round++) {
 	wideRetained[round & 7] = wideHeapRecord(round);
 	if ((round & 7) === 7) gc();

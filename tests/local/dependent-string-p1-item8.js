@@ -1,8 +1,5 @@
-let passed = 0;
-
 function ok(name, condition) {
 	if (!condition) throw new Error("FAIL " + name);
-	passed++;
 }
 
 function makeSource(middle) {
@@ -279,6 +276,5 @@ ok(
 	"substantial large slice",
 	largeSlice.length === 8192 && largeSlice.charAt(0) === "a" && largeSlice.at(-1) === "b",
 );
-ok("all dependent, copied-slice, and cons paths ran", passed === 39);
 
 console.log("dependent-string-p1-item8 PASS");

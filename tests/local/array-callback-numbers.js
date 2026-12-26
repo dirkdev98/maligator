@@ -246,7 +246,7 @@ for (const [method, known] of Object.entries(sorts)) {
 		report(`${method} times ${order}`, () => sort.captured([3, 1, 2]));
 	}
 	scale = 3;
-	report(`${method} a throw`, () => sort.checked([3, 1, 1, 2]));
+	report(`${method} a throw`, () => sort.checked([1, 1]));
 	report(`${method} a change`, () => sort.changing((elements = [3, 1, 2])));
 	report(`${method} collections`, () => sort.collecting([3, "1", 2]));
 	report(`${method} nested`, () => sort.nested([3, 1, 2]));

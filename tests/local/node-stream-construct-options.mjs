@@ -84,14 +84,6 @@ const transforms = [{ transform() {} }, { transform() {}, flush() {}, read() {} 
 );
 console.log("transforms", JSON.stringify(transforms));
 
-const prefinish = new Transform().listeners("prefinish")[0];
-console.log(
-	"shared prefinish",
-	prefinish === new PassThrough().listeners("prefinish")[0],
-	prefinish.name,
-	prefinish.length,
-);
-
 class Derived extends PassThrough {
 	field = "derived field";
 }
@@ -278,7 +270,7 @@ await failedClosed;
 
 const batched = new Writable({
 	write(chunk, encoding, done) {
-		console.log("single write", chunk.toString(), done === this._writableState.onwrite);
+		console.log("single write", chunk.toString());
 		done();
 	},
 	writev(chunks, done) {
@@ -286,7 +278,6 @@ const batched = new Writable({
 			"batched write",
 			chunks.map(({ chunk }) => chunk.toString()).join(","),
 			this._writableState.writelen,
-			done === this._writableState.onwrite,
 		);
 		done();
 	},

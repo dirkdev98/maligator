@@ -308,16 +308,22 @@ check(
 
 const boundaryRecord =
 	'{"0":1,"2147483648":{"value":2},"4294967294":{"value":3},"4294967295":4,"__proto__":{"safe":true},"escaped\\u004bey":6,"text":"€"}';
-for (const text of [boundaryRecord, boundaryRecord.replace("€", "plain")]) {
+for (const expectedText of ["€", "plain"]) {
+	const text = boundaryRecord.replace("€", expectedText);
 	let sourcesAgree = true;
+	let numericSources = 0;
 	const records = JSON.parse("[" + text + "," + text + "]", (key, value, context) => {
-		if (typeof value === "number" && context.source !== String(value))
-			sourcesAgree = false;
+		if (typeof value === "number") {
+			numericSources++;
+			if (context.source !== String(value)) sourcesAgree = false;
+		}
 		return value;
 	});
 	collect();
 	check(
 		sourcesAgree &&
+			numericSources === 10 &&
+			records.length === 2 &&
 			records.every(
 				(record) =>
 					Object.getPrototypeOf(record) === Object.prototype &&
@@ -326,7 +332,8 @@ for (const text of [boundaryRecord, boundaryRecord.replace("€", "plain")]) {
 					record[4294967294].value === 3 &&
 					record[4294967295] === 4 &&
 					record.__proto__.safe &&
-					record.escapedKey === 6,
+					record.escapedKey === 6 &&
+					record.text === expectedText,
 			),
 		"repeated reviver keys preserve canonical numeric boundaries and source nodes across text widths",
 	);

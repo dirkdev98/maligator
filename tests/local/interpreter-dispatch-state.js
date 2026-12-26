@@ -5,7 +5,10 @@ function check(condition, message) {
 	checks++;
 }
 
-function leafConstants(seed) {
+const collect = globalThis.__mal_collect_garbage;
+if (process.env.MAL_HOST_GC === "1" && typeof collect !== "function")
+	throw new Error("expected a host collection hook");
+function leafConstants(seed, expected) {
 	let moved = seed;
 	const integer = 17;
 	const floating = 1.25;
@@ -16,7 +19,7 @@ function leafConstants(seed) {
 	const nil = null;
 	if (seed < 0) moved = integer;
 
-	check(moved === seed, "move and branch merge");
+	check(moved === expected, "move and branch merge");
 	check(integer + floating === 18.25, "number constants");
 	check(boolean && !false, "boolean constants and unary not");
 	check(text === "leaf", "string constant");
@@ -26,7 +29,8 @@ function leafConstants(seed) {
 	return moved + integer;
 }
 
-check(leafConstants(5) === 22, "leaf result");
+check(leafConstants(5, 5) === 22, "leaf result for nonnegative seed");
+check(leafConstants(-5, 17) === 34, "leaf result for negative seed");
 
 const objectProxy = Proxy.revocable({}, {});
 const functionProxy = Proxy.revocable(function () {}, {});
@@ -111,7 +115,7 @@ check(caught, "throw and catch instruction pointer");
 const rooted = [];
 for (let i = 0; i < 300; i++) {
 	rooted.push({ index: i, text: "root-" + i });
-	if (typeof gc === "function" && (i & 31) === 0) gc();
+	if ((i & 31) === 0) collect?.();
 }
 check(rooted[0].text === "root-0" && rooted[299].index === 299, "GC roots");
 

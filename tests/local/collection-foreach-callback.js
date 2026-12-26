@@ -57,6 +57,7 @@ function visitMap() {
 		check(this === 7, "strict this");
 	}, 7);
 	let calls = 0;
+	let caught;
 	try {
 		const throwing = new Map([["throw", key]]);
 		throwing.forEach(function throwMap() {
@@ -64,8 +65,9 @@ function visitMap() {
 			throw key;
 		});
 	} catch (error) {
-		check(error === key, "map throw identity");
+		caught = error;
 	}
+	check(caught === key, "map throw identity");
 	check(calls === 1, "map no replay");
 	values.forEach(function afterMap() {
 		calls++;
@@ -141,6 +143,7 @@ function visitSet() {
 		check(this === 7, "strict this");
 	}, 7);
 	let calls = 0;
+	let caught;
 	try {
 		const throwing = new Set([value]);
 		throwing.forEach(function throwSet() {
@@ -148,8 +151,9 @@ function visitSet() {
 			throw value;
 		});
 	} catch (error) {
-		check(error === value, "set throw identity");
+		caught = error;
 	}
+	check(caught === value, "set throw identity");
 	check(calls === 1, "set no replay");
 	values.forEach(function afterSet() {
 		calls++;

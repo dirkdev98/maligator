@@ -151,8 +151,14 @@ const cases = {
 	},
 	"foreign-flat": () => {
 		try {
-			Array.prototype.flat = vm.runInNewContext("Array.prototype.flat");
-			console.log(JSON.stringify(normalized(["first", "stop"])));
+			const foreignArray = vm.runInNewContext("Array");
+			Array.prototype.flat = foreignArray.prototype.flat;
+			const result = normalized(["first", "stop"]);
+			const foreignResult = withCallback(
+				"stop",
+				(_, __, array) => Object.getPrototypeOf(array) === foreignArray.prototype,
+			);
+			console.log(JSON.stringify([result, foreignResult]));
 		} finally {
 			restore();
 		}

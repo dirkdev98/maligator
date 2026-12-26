@@ -114,10 +114,10 @@ check("node:fs default shares constants", fsDefault.constants === constants);
 eq("fs constants expose F_OK", constants.F_OK, 0);
 eq("fs constants expose R_OK", constants.R_OK, 4);
 check("fs constants expose native open flags", constants.O_CREAT > 0);
+eq("fs constants have a null prototype", Object.getPrototypeOf(constants), null);
 eq(
-	"fs constants use null-prototype immutable entries",
-	Object.getPrototypeOf(constants) === null &&
-		Object.getOwnPropertyDescriptor(constants, "F_OK")?.writable,
+	"F_OK is immutable",
+	Object.getOwnPropertyDescriptor(constants, "F_OK")?.writable,
 	false,
 );
 
@@ -380,7 +380,8 @@ const asyncBuffer = await new Promise<Buffer>((resolve, reject) => {
 check("readFile returns Buffer without encoding", Buffer.isBuffer(asyncBuffer));
 check(
 	"readFile Buffer preserves arbitrary bytes",
-	asyncBuffer.every((byte, index) => byte === binary[index]),
+	asyncBuffer.length === binary.length &&
+		asyncBuffer.every((byte, index) => byte === binary[index]),
 );
 const asyncHex = await new Promise<string>((resolve, reject) => {
 	readFile(byteFile, "hex", (error, value) => {
@@ -841,11 +842,11 @@ eq("errno error path", missingPath, `${root}/missing`);
 const typedArrayData = new Uint16Array([0x1234, 0xabcd]);
 writeFileSync(`${root}/typed-array`, typedArrayData);
 const typedArrayBytes = new Uint8Array(typedArrayData.buffer);
+const typedArrayReadback = readFileSync(`${root}/typed-array`);
 check(
 	"writeFileSync accepts every TypedArray byte view",
-	readFileSync(`${root}/typed-array`).every(
-		(byte, index) => byte === typedArrayBytes[index],
-	),
+	typedArrayReadback.length === typedArrayBytes.length &&
+		typedArrayReadback.every((byte, index) => byte === typedArrayBytes[index]),
 );
 const dataViewSource = new Uint8Array([9, 8, 7, 6]);
 writeFileSync(`${root}/data-view`, new DataView(dataViewSource.buffer, 1, 2));

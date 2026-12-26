@@ -147,32 +147,39 @@ for (const [action, message] of [
 	}
 	if (first?.name !== "TypeError" || first.message !== message)
 		throw new Error("Sum input validation changed");
+	let second;
 	try {
 		action();
 	} catch (error) {
-		if (first === error) throw new Error("Sum error identity was reused");
+		second = error;
 	}
+	if (!(second instanceof TypeError) || first === second)
+		throw new Error("Sum input validation must throw a fresh TypeError");
 }
 events = "";
 function invalidSum(produce) {
 	return Math.sumPrecise([1, "x", produce()]);
 }
+let invalidInputError;
 try {
 	invalidSum(() => {
 		events += "v";
 		return 3;
 	});
 } catch (error) {
-	equal(error.message, "Math.sumPrecise expects only Number values");
+	invalidInputError = error;
 }
+equal(invalidInputError instanceof TypeError, true);
 equal(events, "v");
+let producerError;
 try {
 	invalidSum(() => {
 		throw 13;
 	});
 } catch (error) {
-	equal(error, 13);
+	producerError = error;
 }
+equal(producerError, 13);
 
 function three(first, second, third) {
 	return Math.sumPrecise([+first, +second, +third]);

@@ -861,7 +861,7 @@ resizable.resize(32);
 const grown = new Uint8Array(resizable);
 let zeroed = true;
 for (let i = 2; i < grown.length; i++) zeroed = zeroed && grown[i] === 0;
-check("resizable growth exposes only zeroed bytes", zeroed);
+check("resizable growth exposes only zeroed bytes", grown.length === 32 && zeroed);
 
 const slicedBuffer = new Uint8Array([1, 2, 3, 4]).buffer.slice(1, 3);
 check("ArrayBuffer slice copies bytes", new Uint8Array(slicedBuffer).join() === "2,3");

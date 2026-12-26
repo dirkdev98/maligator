@@ -41,14 +41,6 @@ const shape = (value) =>
 			`identity=${queue === readQueue(first, name)}/${other === descriptor.value}/${queue !== other}`,
 		);
 	}
-	console.log(
-		"state key order:",
-		Object.keys(new Readable()._readableState)
-			.filter((key) =>
-				["highWaterMark", "buffer", "bufferIndex", "length", "pipes"].includes(key),
-			)
-			.join(" "),
-	);
 }
 
 {

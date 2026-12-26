@@ -609,7 +609,8 @@ check(
 		moveLastIndex(trappedRule, 5) === 5 &&
 		trappedSets === 1,
 );
-const kept = moveLastIndex(movedRules[1], { toString: () => "1" });
+const kept = { toString: () => "1" };
+moveLastIndex(movedRules[1], kept);
 check("a RegExp keeps an object as its lastIndex", movedRules[1].lastIndex === kept);
 
 const prototypeExec = RegExp.prototype.exec;

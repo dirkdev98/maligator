@@ -157,6 +157,43 @@ class CustomIteratorMap extends Map {
 	}
 }
 cursorResults.push(cursorValues(new CustomIteratorMap()));
+check(
+	"cursors visit ordered entries and observe mutation",
+	JSON.stringify(cursorResults) ===
+		JSON.stringify([
+			[
+				[1, 10],
+				[2, 20],
+				[3, 30],
+			],
+			[1, 2, 3],
+			[10, 20, 30],
+			[
+				[1, 10],
+				[2, 20],
+				[3, 30],
+			],
+			[1, 2, 3],
+			[1, 2, 3],
+			[1, 2, 3],
+			[
+				[1, 1],
+				[2, 2],
+				[3, 3],
+			],
+			[
+				[1, 10],
+				[3, 30],
+				[4, 40],
+				[6, 60],
+			],
+			[1, 3, 4, 6],
+			[7, 8],
+			["a", "🙂"],
+			["plain"],
+			["subclass"],
+		]),
+);
 
 function makeNewTarget(marker, onGet) {
 	return new Proxy(function () {}, {

@@ -115,15 +115,16 @@ function labeledContinue(values) {
 	return seen;
 }
 
-// Exits that leave the cursor early must release its pin, or later deletes never compact.
 function churnAfterEarlyExits() {
 	const values = new Set();
 	for (let i = 0; i < 64; i++) values.add(i);
+	values.add("stop");
 	for (let round = 0; round < 50; round++) {
 		firstAbove(values, 1);
 		labeledContinue(values);
 		collectUntilThrow(values);
 	}
+	values.delete("stop");
 	for (let i = 0; i < 60; i++) values.delete(i);
 	for (let i = 100; i < 110; i++) values.add(i);
 	return join(values);
@@ -182,7 +183,7 @@ check("return exit", firstAbove(new Set([1, 5, 9]), 4) === 5);
 check("throw exit", collectUntilThrow(new Set(["a", "b", "stop", "c"])) === "abstop");
 check("labeled continue exit", labeledContinue(new Set([5, 0, 1, 2])) === "550501");
 check(
-	"early exits release the pin",
+	"collection remains iterable after repeated early exits and mutation",
 	churnAfterEarlyExits() === "60,61,62,63,100,101,102,103,104,105,106,107,108,109,",
 );
 const entries = mapEntries(

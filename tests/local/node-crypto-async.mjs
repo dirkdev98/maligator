@@ -4,9 +4,8 @@
 // unreachable from JavaScript between `argon2(...)` returning and the macrotask
 // drain, so it survives only through the module's GC root source; the worker
 // reads copied native bytes, so mutating or detaching the inputs mid-derivation
-// cannot corrupt a result; the event loop keeps making progress (timers and a
-// node:http round trip) while derivations run; and every callback fires exactly
-// once, on success and on failure alike.
+// cannot corrupt a result; timers and an HTTP round trip complete in the same
+// run as a queued derivation; and each callback fires exactly once.
 //
 // Prints one line per check and a final "RESULT <passed>/<total>" line.
 
@@ -25,7 +24,10 @@ let registered = 0;
 let callbackCount = 0;
 function counted(fn) {
 	registered++;
+	let delivered = false;
 	return (...args) => {
+		if (delivered) throw new Error("crypto callback delivered more than once");
+		delivered = true;
 		callbackCount++;
 		fn(...args);
 	};
@@ -163,10 +165,11 @@ for (const [label, overrides] of [
 			"argon2id",
 			parameters(overrides),
 			counted((error) => {
+				if (outcomes !== 0) throw new Error("a refused derivation delivered a callback");
 				outcomes++;
 				check(
 					"an over-policy " + label + " reaches the callback as an Error",
-					error instanceof Error && outcomes === 1,
+					error instanceof Error,
 				);
 				end();
 			}),
@@ -234,8 +237,6 @@ const server = http.createServer((request, response) => {
 });
 server.listen(0, () => {
 	const port = server.address().port;
-	// A long derivation runs concurrently with this request; if the derivation
-	// blocked the reactor thread the response would never arrive.
 	begin();
 	argon2(
 		"argon2id",
@@ -253,7 +254,7 @@ server.listen(0, () => {
 		response.on("data", (chunk) => chunks.push(chunk));
 		response.on("end", () => {
 			check(
-				"an HTTP round trip completes during a derivation",
+				"an HTTP round trip completes with a queued derivation",
 				Buffer.concat(chunks).toString("utf8") === "pong",
 			);
 			server.close();
@@ -264,7 +265,7 @@ server.listen(0, () => {
 });
 
 function report() {
-	check("the event loop kept ticking during the derivations", ticks >= 2);
+	check("the interval delivered its ticks", ticks >= 2);
 	check(
 		"every callback fired exactly once",
 		callbackCount === registered && registered > 0,

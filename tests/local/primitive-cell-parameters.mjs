@@ -136,35 +136,35 @@ function parameterProbe15(x) {
 	return (+x).toString(parameter15);
 }
 globalThis.parameterProbe15 = parameterProbe15;
-record("Number.prototype.toString", () => globalThis.parameterProbe15(3));
+record("Number.prototype.toString", () => globalThis.parameterProbe15(31));
 const parameter16 = 8;
 function parameterProbe16(x) {
 	globalThis.sink(parameter16, x);
 	return BigInt.asIntN(parameter16, x);
 }
 globalThis.parameterProbe16 = parameterProbe16;
-record("BigInt.asIntN", () => globalThis.parameterProbe16(258n));
+record("BigInt.asIntN", () => globalThis.parameterProbe16(255n));
 const parameter17 = 8;
 function parameterProbe17(x) {
 	globalThis.sink(parameter17, x);
 	return BigInt.asUintN(parameter17, x);
 }
 globalThis.parameterProbe17 = parameterProbe17;
-record("BigInt.asUintN", () => globalThis.parameterProbe17(258n));
+record("BigInt.asUintN", () => globalThis.parameterProbe17(255n));
 const parameter18 = 16;
 function parameterProbe18(x) {
 	globalThis.sink(parameter18, x);
 	return BigInt(x).toString(parameter18);
 }
 globalThis.parameterProbe18 = parameterProbe18;
-record("BigInt.prototype.toString", () => globalThis.parameterProbe18(3));
+record("BigInt.prototype.toString", () => globalThis.parameterProbe18(31));
 const parameter19 = 16;
 function parameterProbe19(x) {
 	globalThis.sink(parameter19, x);
 	return parseInt(String(x), parameter19);
 }
 globalThis.parameterProbe19 = parameterProbe19;
-record("parseInt", () => globalThis.parameterProbe19(3));
+record("parseInt", () => globalThis.parameterProbe19("10"));
 const parameter20 = "12.5suffix";
 function parameterProbe20(x) {
 	globalThis.sink(parameter20, x);

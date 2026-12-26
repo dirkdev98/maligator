@@ -261,9 +261,8 @@ for (let round = 0; round < 3; round++) {
 		show(`set ${target.constructor.name}`, () =>
 			target instanceof Set ? target.add(key).size : write(target, key, 1) === target,
 		);
-		show(`get ${target.constructor.name}`, () =>
-			target instanceof Set ? "no get" : read(target, key),
-		);
+		if (!(target instanceof Set))
+			show(`get ${target.constructor.name}`, () => read(target, key));
 		show(`has ${target.constructor.name}`, () => holds(target, key));
 	}
 	if (round === 1 && process.env.GUARDED_STRING_PATCH === "1") {

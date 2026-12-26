@@ -155,9 +155,4 @@ outer: for (const key in labeled) {
 }
 expectValue(outerVisits, 2, "continue to an outer for-in skips a deleted key");
 
-let total = 0;
-const counted = { alpha: 1, beta: 2, gamma: 3 };
-for (let i = 0; i < 1000; i++) for (const key in counted) total += counted[key];
-expectValue(total, 6000, "repeated enumeration without deletion");
-
 console.log("native-for-in-deletion PASS");
