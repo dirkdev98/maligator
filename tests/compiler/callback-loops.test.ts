@@ -1,0 +1,124 @@
+import { describe, expect, test } from "vitest";
+import { familySymbol, MODULE_BODY } from "../../src/compiler/graph.ts";
+import { Op } from "../../src/compiler/ir.ts";
+import { planUse } from "./program.ts";
+
+/**
+ * Whether the function that calls an array method runs the callback itself, in a loop next
+ * to the call. `PresentElement` is how only such a loop reads an element.
+ */
+
+type Case = readonly [name: string, source: string];
+
+function loopsOf(source: string): number {
+	return [...planUse({ "main.js": source }).ir.op].filter(
+		(op) => op === Op.PresentElement,
+	).length;
+}
+
+/** The loops in a module that maps a list once after `statement`. */
+function moduleLoops(statement: string): number {
+	const { planOf } = planUse({
+		"main.js": `export const use = () => names
+${statement}
+const names = [1, 2].map((item) => item + 1)`,
+	});
+	const { ir } = planOf(familySymbol("main.js", "entry", MODULE_BODY));
+	return [...ir.op].filter((op) => op === Op.PresentElement).length;
+}
+
+describe("a callback written at the call runs in a loop of its caller", () => {
+	test.each<Case>([
+		["forEach", "list.forEach((item) => { other.push(item) })"],
+		["some", "list.some((item) => item === other)"],
+		["every", "list.every((item) => item === other)"],
+		["find", "list.find((item) => item === other)"],
+		["findIndex", "list.findIndex((item) => item === other)"],
+		["findLast", "list.findLast((item) => item === other)"],
+		["findLastIndex", "list.findLastIndex((item) => item === other)"],
+		["map", "list.map((item) => item.name)"],
+		["filter", "list.filter((item) => item !== other)"],
+		["reduce", "list.reduce((sum, item) => sum + item, 0)"],
+		["reduceRight", "list.reduceRight((sum, item) => sum + item, 0)"],
+		[
+			"a function expression with its own this",
+			"list.map(function (item) { return this[item] }, other)",
+		],
+	])("%s", (_, call) => {
+		expect(loopsOf(`export const use = (list, other) => ${call}`)).toBe(1);
+	});
+
+	test("around one that writes what it captures", () => {
+		expect(
+			loopsOf(`export function use(list) {
+	let last
+	list.forEach((item) => { last = item })
+	return last
+}`),
+		).toBe(1);
+	});
+
+	test("around one that throws inside a try", () => {
+		expect(
+			loopsOf(`export function use(list) {
+	try { list.forEach((item) => { if (item) throw item }) } catch (error) { return error }
+}`),
+		).toBe(1);
+	});
+});
+
+describe("the method keeps calling", () => {
+	test.each<Case>([
+		["a callback from elsewhere", "export const use = (list, other) => list.map(other)"],
+		["an async callback", "export const use = (list) => list.map(async (item) => item)"],
+		[
+			"a generator",
+			"export const use = (list) => list.map(function* (item) { yield item })",
+		],
+		[
+			"a callback that looks at its arguments",
+			"export const use = (list) => list.map(function () { return arguments.length })",
+		],
+		[
+			"a callback that gathers its arguments",
+			"export const use = (list) => list.map((...all) => all.length)",
+		],
+		[
+			"a reduction that starts with an element",
+			"export const use = (list) => list.reduce((sum, item) => sum + item)",
+		],
+		[
+			"a callback of a size that repeats too much code",
+			`export const use = (list, other) => list.map((item) => {
+	${"other.push(item.name + item.kind);".repeat(20)}
+})`,
+		],
+		[
+			"a method that isn't one of arrays",
+			"export const use = (list) => list.visit((item) => item)",
+		],
+	])("%s", (_, source) => {
+		expect(loopsOf(source)).toBe(0);
+	});
+
+	test("a call that a module makes once, also after a loop", () => {
+		expect(moduleLoops("for (const name of [1, 2]) console.log(name)")).toBe(0);
+	});
+});
+
+test("a call that a module repeats gets a loop", () => {
+	expect(
+		moduleLoops(
+			"for (const list of [[1], [2]]) console.log(list.map((item) => item + 1))",
+		),
+	).toBe(1);
+});
+
+test("only the first of two calls that share a callback gets a loop", () => {
+	expect(
+		loopsOf(`export function use(list, other) {
+	const callback = (item) => item === 1
+	return [list.some(callback), other.some(callback)]
+}`),
+	).toBe(1);
+});

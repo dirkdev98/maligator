@@ -12,6 +12,8 @@ import {
 import type { SourceOrigin } from "./abi.ts";
 import { OptionalRevisits } from "./analysis.ts";
 import { builtinOf } from "./builtins.ts";
+import { inlineCallbacks } from "./callback-loops.ts";
+import type { CallbackPositions } from "./callback-loops.ts";
 import { describeCalls } from "./calls.ts";
 import type { CallSites, DeclaredFamily, FamilyCalls } from "./calls.ts";
 import { layOutVectors, shareVectors } from "./capture-vectors.ts";
@@ -75,6 +77,7 @@ import {
 	Op,
 	positionRow,
 	ResumeMode,
+	sourceOffsetOf,
 	Suspension,
 } from "./ir.ts";
 import type {
@@ -2188,13 +2191,15 @@ export function analyzeModule(
 		unit: LoweringUnit,
 		initializers: FamilyLowering["initializers"],
 		texts: ModuleContext["names"],
+		callbacks: CallbackPositions | undefined,
 	): PositionTable {
 		const offsets = new Set<number>();
 		const named = texts.map(() => new Set<number>());
 		if (ir.entry >= unit.start && ir.entry < unit.end) offsets.add(ir.entry);
 		for (let index = 0; index < ir.length; index++) {
 			const offset = ir.position[index]!;
-			if (mayThrow(ir.op[index]!) && offset >= unit.start && offset < unit.end)
+			const source = sourceOffsetOf(offset);
+			if (mayThrow(ir.op[index]!) && source >= unit.start && source < unit.end)
 				offsets.add(offset);
 			const kind = namedKind(ir, index);
 			if (kind !== undefined) named[kind]!.add(offset);
@@ -2202,20 +2207,39 @@ export function analyzeModule(
 		const kept: Array<number> = [];
 		const rows: Array<number> = [];
 		const names: Array<PositionTable["names"][number]> = [];
-		for (const offset of [...offsets].sort((left, right) => left - right)) {
+		const copied: Array<{ symbol: string; call: number }> = [];
+		for (const position of [...offsets].sort((left, right) => left - right)) {
+			const offset = sourceOffsetOf(position);
 			const [line, column] = relativePosition(unit.origin, offset);
 			if (line > POSITION_LIMIT || column > POSITION_LIMIT) continue;
 			const initializer = initializers.findLast(
 				({ start, end }) => offset >= start && offset < end,
 			);
+			const callback = callbacks?.get(position);
+			// The runtime looks up what a callback calls in the callback's own table.
 			texts.forEach((byOffset, kind) => {
-				const text = named[kind]!.has(offset) ? byOffset.get(offset) : undefined;
+				if (callback !== undefined) return;
+				const text = named[kind]!.has(position) ? byOffset.get(offset) : undefined;
 				if (text !== undefined) names.push({ row: kept.length, kind, text });
 			});
-			kept.push(offset);
+			if (callback !== undefined)
+				copied.push({
+					symbol: familySymbol(id, role, callback.family),
+					call: callback.call,
+				});
+			kept.push(position);
 			rows.push(line, column | (initializer?.kind ?? 0));
 		}
-		return { offsets: Int32Array.from(kept), rows: Int32Array.from(rows), names };
+		const table = { offsets: Int32Array.from(kept), rows: Int32Array.from(rows), names };
+		if (copied.length === 0) return table;
+		return {
+			...table,
+			copied: copied.map(({ symbol, call }) => ({
+				symbol,
+				caller: positionRow(table, call) + 1,
+				constructs: false,
+			})),
+		};
 	}
 
 	/**
@@ -2320,6 +2344,24 @@ export function analyzeModule(
 			}
 		}
 
+		// A closure comes after the function that makes it, and may itself take the body of a
+		// callback before it goes into that function.
+		const callbacks = new Map<string, CallbackPositions>();
+		for (const name of [...reachable].reverse()) {
+			const inlined = inlineCallbacks(
+				optimized.get(name)!,
+				(family) => {
+					const ir = optimized.get(family);
+					return ir && { ir, callbacks: callbacks.get(family) ?? new Map() };
+				},
+				limits.callback,
+				optional.get(name)!,
+			);
+			callbacks.set(name, inlined.callbacks);
+			if (inlined.ir === optimized.get(name)) continue;
+			verifySsa(inlined.ir);
+			optimized.set(name, inlined.ir);
+		}
 		for (const name of reachable) layOutVectors(name, optimized);
 
 		const kept = new Map<string, DeclaredFamily>();
@@ -2329,7 +2371,8 @@ export function analyzeModule(
 			kept.set(name, { ir, owner: lowering.owner, revisits: optional.get(name)! });
 		}
 		const described = describeCalls(kept);
-		const place = (offset: number) => relativePosition(unit.origin, offset);
+		const place = (position: number) =>
+			relativePosition(unit.origin, sourceOffsetOf(position));
 		const objects = describeFlow(kept, place, options.mutablePrimordials === true);
 		const [standing] = kept.keys();
 
@@ -2343,7 +2386,13 @@ export function analyzeModule(
 				optimized.delete(name);
 				continue;
 			}
-			const table = positionTable(ir, unit, lowering.initializers, context.names);
+			const table = positionTable(
+				ir,
+				unit,
+				lowering.initializers,
+				context.names,
+				callbacks.get(name),
+			);
 			positions.set(name, table);
 			const calls = described.get(name);
 			if (calls !== undefined) callSites.set(name, calls.sites);
@@ -3319,7 +3368,7 @@ function codeInputs(
 	{ revisits, growth }: OptionalWork,
 	moduleCells: number,
 ): Uint8Array {
-	const { rows, names } = table;
+	const { rows, names, copied = [] } = table;
 	const words = [moduleCells, revisits, growth.operations, growth.bytes, rows.length];
 	for (const row of rows) words.push(row);
 	words.push(positionRow(table, ir.entry));
@@ -3337,6 +3386,11 @@ function codeInputs(
 	for (const { row, kind, text: name } of names) {
 		words.push(row, kind);
 		text.push(name);
+	}
+	words.push(copied.length);
+	for (const { symbol, caller } of copied) {
+		words.push(caller);
+		text.push(symbol);
 	}
 	return canonicalBytes(ir, words, text);
 }

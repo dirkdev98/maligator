@@ -58,7 +58,7 @@ for (const [bytes, ops] of [
 	[64, [Op.BuiltinCall]],
 	[96, [Op.Branch, Op.CaptureStore, Op.ModuleRead]],
 	[144, [Op.GetNamed, Op.GuardedCallValue, Op.GuardedCallMethod, Op.CodeUnit]],
-	[176, [Op.SetNamed, Op.SetNamedSloppy, Op.Not]],
+	[176, [Op.SetNamed, Op.SetNamedSloppy, Op.Not, Op.PresentElement]],
 	[560, [Op.GetElement, Op.SetElement, Op.SetElementSloppy, Op.UnitElement]],
 ] as const)
 	for (const op of ops) BYTES[op] = bytes;

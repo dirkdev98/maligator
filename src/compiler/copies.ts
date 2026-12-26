@@ -21,9 +21,11 @@ import {
 	isModuleBinding,
 	LAST_OP,
 	mayThrow,
+	namesCallee,
 	numberText,
 	Op,
 	positionRow,
+	sourceOffsetOf,
 	symbolCallee,
 	toGraph,
 } from "./ir.ts";
@@ -1245,14 +1247,26 @@ export function copyBodies(
 				body = graph.blocks[hit]!;
 			}
 			if (constructs) body.push(receiver);
-			const returned = placeBody(graph, callee, copy, position, body, {
+			// Where the positions of this copy start among those of the family.
+			const reported = COPIED_POSITIONS + positions.length;
+			const { positions: rows, module } = copy.body;
+			for (let at = 0; at < rows.length; at += 2)
+				positions.push({
+					symbol: copy.symbol,
+					line: rows[at]!,
+					column: rows[at + 1]!,
+					call: position,
+					constructs,
+				});
+			const returned = placeBody(graph, callee, body, {
 				receiver,
 				argument: (at) =>
 					find(at < params ? (passed[at] ?? missing) : received[at - params]!),
+				position: (row) => (row === 0 ? NOWHERE : reported + row - 1),
 				newBlock,
 				operation,
 				forward,
-				positions,
+				...(module === undefined ? {} : { module }),
 				constructs,
 			});
 			const results = [call, ...left.map(({ value }) => value)];
@@ -1294,35 +1308,38 @@ export function copyBodies(
  * Where a copy ends: the block, still without its last operation, and what it returns,
  * followed by the fields that it leaves.
  */
-interface Returned {
+export interface Returned {
 	readonly block: Array<number>;
 	readonly values: ReadonlyArray<number>;
 }
 
 /**
  * Adds the operations of `callee` to a graph, its first block at the end of `body`, with
- * the receiver and arguments of the call in place of its own.
+ * the receiver and arguments of the call in place of its own. A callee of the same module
+ * may also name other functions and constants, and read what its maker published.
  */
-function placeBody(
+export function placeBody(
 	graph: Graph,
 	callee: FamilyIr,
-	{ symbol, body: { positions: rows, module: moduleOf } }: Copy,
-	call: number,
 	body: Array<number>,
 	into: {
 		readonly receiver: number;
 		readonly argument: (at: number) => number;
+		/** What a read of a captured binding gives. */
+		readonly captured?: (binding: string) => number;
+		/** What a position of the callee becomes. */
+		readonly position: (position: number) => number;
 		readonly newBlock: () => number;
 		readonly operation: (op: number, position: number) => number;
 		readonly forward: Forwarding;
-		readonly positions: Array<CopiedPosition>;
 		/** Whether the receiver is what the call gives. */
-		readonly constructs: boolean;
+		readonly constructs?: boolean;
+		/** The symbol of the module record, for a callee from another module's family. */
+		readonly module?: string;
 	},
 ): Array<Returned> {
 	const returned: Array<Returned> = [];
 	const base = graph.op.length;
-	const module = callee.op.some(isModuleBinding) ? symbolCallee(graph, moduleOf!) : -1;
 	const operands = graph.operands.length;
 	for (const value of callee.operands) graph.operands.push(base + value);
 	const tables = {
@@ -1333,16 +1350,6 @@ function placeBody(
 	for (const constant of callee.constants) graph.constants.push(constant);
 	for (const name of callee.names) graph.names.push(name);
 	for (const literal of callee.literals) graph.literals.push(literal);
-	/** Per row of the callee: where the copy's position for it is. */
-	const reported = into.positions.length;
-	for (let at = 0; at < rows.length; at += 2)
-		into.positions.push({
-			symbol,
-			line: rows[at]!,
-			column: rows[at + 1]!,
-			call,
-			constructs: into.constructs,
-		});
 	const blocks = Array.from({ length: callee.blocks }, (_, block) =>
 		block === 0 ? -1 : into.newBlock(),
 	);
@@ -1354,11 +1361,7 @@ function placeBody(
 			index++
 		) {
 			const op = callee.op[index]!;
-			const row = callee.position[index]!;
-			const value = into.operation(
-				op,
-				row === 0 ? NOWHERE : COPIED_POSITIONS + reported + row - 1,
-			);
+			const value = into.operation(op, into.position(callee.position[index]!));
 			const columns = { a: callee.a[index]!, b: callee.b[index]!, c: callee.c[index]! };
 			switch (op) {
 				case Op.Param:
@@ -1366,6 +1369,9 @@ function placeBody(
 					continue;
 				case Op.This:
 					into.forward.set(value, into.receiver);
+					continue;
+				case Op.CaptureRead:
+					into.forward.set(value, into.captured!(callee.bindings[columns.a]!));
 					continue;
 				case Op.Return:
 					returned.push({
@@ -1388,15 +1394,24 @@ function placeBody(
 					columns.b = blocks[columns.b]!;
 					columns.c = blocks[columns.c]!;
 					break;
+				case Op.Check:
+					columns.b = blocks[columns.b]!;
+					columns.c = blocks[columns.c]!;
+					break;
 				default: {
 					forEachValueOperand(callee, index, (_, slot) => {
 						if (typeof slot === "string") columns[slot] += base;
 					});
 					if (hasOperandList(op)) columns.b += operands;
+					if (into.module !== undefined && isModuleBinding(op))
+						columns.a = symbolCallee(graph, into.module);
+					else if (namesCallee(op))
+						columns.a = entryOf(graph.callees, callee.callees[columns.a]!);
+					else if (op === Op.ConstantRead)
+						columns.a = entryOf(graph.constantRefs, callee.constantRefs[columns.a]!);
 					const table = tableOf(op);
 					if (table !== undefined && columns[table[0]] >= 0)
 						columns[table[0]] += tables[table[1]];
-					if (isModuleBinding(op)) columns.a = module;
 				}
 			}
 			graph.a[value] = columns.a;
@@ -1406,6 +1421,13 @@ function placeBody(
 		}
 	}
 	return returned;
+}
+
+/** Where a table that holds each entry once has an equal one, after adding it if it had none. */
+function entryOf<Entry extends object>(table: Array<Entry>, entry: Entry): number {
+	const text = JSON.stringify(entry);
+	const known = table.findIndex((other) => JSON.stringify(other) === text);
+	return known < 0 ? table.push(entry) - 1 : known;
 }
 
 /**
@@ -1428,11 +1450,14 @@ export function withCopiedPositions(
 			...table.rows,
 			...positions.flatMap(({ line, column }) => [line, column]),
 		]),
-		copied: positions.map(({ symbol, call, constructs }) => ({
-			symbol,
-			caller: positionRow(table, call) + 1,
-			constructs,
-		})),
+		copied: [
+			...(table.copied ?? []),
+			...positions.map(({ symbol, call, constructs }) => ({
+				symbol,
+				caller: positionRow(table, call) + 1,
+				constructs,
+			})),
+		],
 	};
 }
 
@@ -1441,7 +1466,9 @@ export function sourcePosition(
 	position: number,
 	positions: ReadonlyArray<CopiedPosition>,
 ): number {
-	return position < COPIED_POSITIONS
-		? position
-		: (positions[position - COPIED_POSITIONS]?.call ?? 0);
+	return sourceOffsetOf(
+		position < COPIED_POSITIONS
+			? position
+			: (positions[position - COPIED_POSITIONS]?.call ?? 0),
+	);
 }

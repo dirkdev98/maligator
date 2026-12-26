@@ -36,3 +36,5 @@ MalValue mal_poc_load_context_global(
 const char *mal_poc_row_file(const MalPocDefinition *row);
 char *mal_poc_file_url(const char *root, const char *file, usize file_length);
 MalPocPositionReader mal_poc_row_positions(const MalPocDefinition *row, bool launched);
+/* What the last `copied_count` of a row's positions stand for. */
+const MalPocCopiedPosition *mal_poc_copied_positions(const MalPocDefinition *row);

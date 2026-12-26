@@ -862,25 +862,25 @@ export function run(mode, n) {
 	...["sort", "reduce", "indexed reduce"].map((kind): PathRow => ({
 		name: `C numeric and boxed callback for ${kind}`,
 		source: `
+let gets = 0;
+const observer = { get reading() { gets++; return 0; } };
+function probeCallback(a, b${kind === "indexed reduce" ? ", at" : ""}) {
+  observer.reading;
+  ${kind === "sort" ? "" : "if (b === -17) throw 17;"}
+  return ${kind === "sort" ? "a - b" : kind === "reduce" ? "a - -b" : "a - -b - at * 0.125"};
+}
 export function run(mode, n) {
-  let gets = 0;
-  const observer = { get reading() { gets++; return 0; } };
   const items = [];
   for (let i = 0; i < n; i++) {
     const value = mode === "throw" && i === n / 2 ? -17 : n - i;
     const boxed = mode === "miss" || mode === "change" && i >= n / 2;
     items.push(boxed ? { valueOf() { return value; } } : value);
   }
-  const callback = function probeCallback(a, b${kind === "indexed reduce" ? ", at" : ""}) {
-    observer.reading;
-    ${kind === "sort" ? "" : "if (b === -17) throw 17;"}
-    return ${kind === "sort" ? "a - b" : kind === "reduce" ? "a - -b" : "a - -b - at * 0.125"};
-  };
   try {
     ${
 			kind === "sort"
-				? "items.sort(callback); return items.map(Number);"
-				: 'const result = mode === "right" ? items.reduceRight(callback, 0) : items.reduce(callback, 0); return [result, gets];'
+				? "items.sort(probeCallback); return items.map(Number);"
+				: 'const result = mode === "right" ? items.reduceRight(probeCallback, 0) : items.reduce(probeCallback, 0); return [result, gets];'
 		}
   } catch (error) {
     return [error, ${kind === "sort" ? "true" : "gets"}];

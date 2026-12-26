@@ -314,7 +314,7 @@ const char *mal_poc_worker_aliases(const MalPocDefinition *row) {
     return mal_poc_row_file(row) + mal_poc_padded((usize) row->file_length);
 }
 
-static const MalPocCopiedPosition *mal_poc_copied_positions(const MalPocDefinition *row) {
+const MalPocCopiedPosition *mal_poc_copied_positions(const MalPocDefinition *row) {
     return (const MalPocCopiedPosition *)
         (mal_poc_worker_aliases(row) + mal_poc_padded((usize) row->worker_alias_bytes));
 }
@@ -613,7 +613,8 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
             if (entry >= own) {
                 MalPocCopiedPosition from = copied[entry - own];
                 if (from.function == nullptr || from.function->function < 1 || from.function->function > count ||
-                    from.caller < 0 || from.caller > own || (from.constructs & ~1) != 0) {
+                    from.caller < 0 || from.caller > row->position_count || from.caller == entry + 1 ||
+                    (from.constructs & ~1) != 0) {
                     fprintf(stderr, "mal_poc: a copied position is malformed\n");
                     abort();
                 }
@@ -1417,8 +1418,8 @@ __attribute__((cold, noinline)) static bool mal_poc_append_site_name(
         for (i32 index = 0; index <= row; index++) (void) mal_poc_read_position(&rows);
         const MalPocPosition kept = rows.last;
         definition = mal_poc_copied_positions(definition)[row - own].function;
-        launched = false;
-        rows = mal_poc_row_positions(definition, false);
+        launched = definition->function > linked_row_count;
+        rows = mal_poc_row_positions(definition, launched);
         i32 count = definition->position_count - definition->copied_count;
         for (row = 0; row < count; row++) {
             MalPocPosition at = mal_poc_read_position(&rows);
@@ -1674,6 +1675,14 @@ MalValue mal_poc_array_new(MalVm *vm, const MalValue *values, int32_t count) {
     MalArrayObject *array = mal_array_object_new_from_values(
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), values,
         (u32) count);
+    return mal_value_from_array_object(array);
+}
+
+MalValue mal_poc_array_reserve(MalVm *vm, MalValue count) {
+    mal_poc_stress_effect(vm);
+    MalArrayObject *array = mal_intrinsic_new_array(vm, 0);
+    // Without the memory it grows as it fills, which reports what fails.
+    mal_array_object_try_fresh_dense_reserve_exact(array, (u32) mal_value_to_i32(count));
     return mal_value_from_array_object(array);
 }
 
@@ -2163,6 +2172,22 @@ MalValue mal_poc_get_element(MalVm *vm, MalValue object, MalValue key, MalPocSit
     // so converting them and looking up the result happen within the same rooted operation.
     if (mal_value_is_string(key)) return mal_vm_indexed_fast_load(vm, object, key, mal_poc_cache(site));
     return mal_vm_op_load_property(vm, object, key);
+}
+
+MalValue mal_poc_present_element(MalVm *vm, MalValue array, MalValue index, int32_t reads) {
+    MalValue element;
+    if (reads != 0) return mal_vm_op_load_property(vm, array, index);
+    if (mal_builtin_array_try_get(vm, array, (u32) mal_ops_number_as_f64(index), &element)) return element;
+    return vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : MAL_VALUE_EMPTY;
+}
+
+/* The loop counts with int32 values, so a longer array takes the call. */
+MalValue mal_poc_array_loop(MalVm *vm, MalValue method, MalValue receiver, MalValue id) {
+    // The compiler only asks for a callback it knows to be a function.
+    if (!mal_builtin_array_iteration_eligible_known(vm, method, receiver, id, method))
+        return mal_value_from_i32(-1);
+    u32 length = mal_array_object_length(mal_value_to_array_object(receiver));
+    return mal_value_from_i32(length > INT32_MAX ? -1 : (i32) length);
 }
 
 MalValue mal_poc_get_registered_element(MalVm *vm, MalValue object, MalValue key, MalPocSite *site) {
@@ -2679,9 +2704,19 @@ int32_t mal_poc_resume(MalVm *vm, void *entry_state, MalValue *out, int32_t capa
 
 /* Defines `value` after the last element of an array the compiler created, as an array literal does. */
 static void mal_poc_append(MalVm *vm, MalValue array, MalValue value) {
-    if (mal_array_object_dense_append_many(mal_value_to_array_object(array), &value, 1)) return;
+    // Nothing else has seen the array, but holes at its end leave a gap.
+    if (mal_array_object_fresh_dense_append(mal_value_to_array_object(array), value)) return;
     u32 length = mal_value_to_array_object(array)->length;
     mal_vm_define_default_data_property(vm, array, mal_ops_number_value((f64) length), value);
+}
+
+MalValue mal_poc_array_append(MalVm *vm, MalValue array, MalValue value) {
+    // Only the code that fills the array has it, so nothing froze it or fixed its length.
+    MalArrayObject *filled = mal_value_to_array_object(array);
+    if (!filled->dense_deopted && filled->length == filled->dense_count && filled->dense_count < filled->capacity)
+        mal_array_object_fresh_dense_append_reserved(filled, value);
+    else mal_poc_append(vm, array, value);
+    return MAL_VALUE_UNDEFINED;
 }
 
 /*

@@ -881,8 +881,7 @@ static MalArrayObject *mal_error_callsite_array(MalVm *vm, const MalStackTrace *
                 const MalRuntimeImage *image = mal_vm_function_image(vm, record->function_index);
                 bool have_pos = mal_image_source_position(image, pos_id, &position);
                 const MalSourcePos *pos = have_pos ? &position : nullptr;
-                bool inlined = pos != nullptr && pos->inlined_function_index >= 0 &&
-                    pos->inlined_function_index < image->function_count;
+                bool inlined = pos != nullptr && mal_vm_position_inlined(image, pos);
                 i32 function_index = inlined ? pos->inlined_function_index : record->function_index;
                 const MalFunction *function = mal_vm_function(vm, function_index);
                 if (!mal_vm_stack_frame_visible(image, function, have_pos)) break;

@@ -1,0 +1,546 @@
+import { FamilyAnalysis } from "./analysis.ts";
+import type { OptionalRevisits } from "./analysis.ts";
+import { familyBytes, FRAME_BYTES, MEAN_BYTES } from "./code-size.ts";
+import { placeBody } from "./copies.ts";
+import { dominates } from "./dominators.ts";
+import type { DominatorTree } from "./dominators.ts";
+import { COMMONJS_WRAPPER } from "./graph.ts";
+import {
+	CALLBACK_POSITIONS,
+	compact,
+	Forwarding,
+	isConstant,
+	mayThrow,
+	NO_SOURCE,
+	Op,
+	toGraph,
+} from "./ir.ts";
+import type { FamilyIr, Graph } from "./ir.ts";
+import { findLoops } from "./loops.ts";
+import type { Loops } from "./loops.ts";
+import { optimize } from "./optimize.ts";
+import { RUNTIME, runtime } from "./runtime-operations.ts";
+import type { RuntimeName } from "./runtime-operations.ts";
+
+/**
+ * Runs the callback of an array method in the function that passes it. `a.forEach(f)` with a
+ * function that is written for the call becomes a loop around the body of `f`, which reads
+ * what it captures from where the function has it. The call itself stays for a receiver that
+ * is no plain Array, or whose method the program replaced, and only that path still makes
+ * the closure.
+ *
+ * The loop does what the specification has the method do, in the same order: it takes the
+ * length once, looks each element up when it gets there, since the callback can change the
+ * array and its prototypes, and leaves out those that aren't there where the method does.
+ */
+
+/** How the loop of a method treats the elements, and what it gives. */
+interface Method {
+	/** The method's place in the runtime's list of them. */
+	readonly id: number;
+	/** Whether a missing element is passed as undefined instead of left out. */
+	readonly dense?: true;
+	readonly backwards?: true;
+	/** The answer of the callback that ends the loop. */
+	readonly stopsAt?: boolean;
+	readonly gives:
+		| "nothing"
+		| "whether"
+		| "element"
+		| "index"
+		| "results"
+		| "kept"
+		| "total";
+}
+
+const METHODS: ReadonlyMap<string, Method> = new Map<string, Method>([
+	["forEach", { id: 0, gives: "nothing" }],
+	["some", { id: 1, stopsAt: true, gives: "whether" }],
+	["every", { id: 2, stopsAt: false, gives: "whether" }],
+	["find", { id: 3, dense: true, stopsAt: true, gives: "element" }],
+	["findIndex", { id: 4, dense: true, stopsAt: true, gives: "index" }],
+	["map", { id: 5, gives: "results" }],
+	["filter", { id: 6, gives: "kept" }],
+	["reduce", { id: 7, gives: "total" }],
+	["reduceRight", { id: 8, backwards: true, gives: "total" }],
+	["findLast", { id: 9, dense: true, backwards: true, stopsAt: true, gives: "element" }],
+	[
+		"findLastIndex",
+		{ id: 10, dense: true, backwards: true, stopsAt: true, gives: "index" },
+	],
+]);
+
+const Runtime = {
+	arrayAppend: runtime("arrayAppend"),
+	arrayAppendHoles: runtime("arrayAppendHoles"),
+	arrayLoop: runtime("arrayLoop"),
+	arrayReserve: runtime("arrayReserve"),
+};
+
+/** Runtime operations that belong to the activation they are in. */
+const ACTIVATION: ReadonlySet<RuntimeName> = new Set([
+	"argumentsObject",
+	"directEval",
+	"evalDeclarations",
+	"publishSourceBuiltin",
+	"superConstruct",
+	"superConstructSpread",
+]);
+
+/** Which callback runs at a position. */
+interface CallbackOrigin {
+	readonly family: string;
+	/** The position of the call that took it. */
+	readonly call: number;
+}
+
+/** Where the positions of callbacks in a function came from. */
+export type CallbackPositions = ReadonlyMap<number, CallbackOrigin>;
+
+export interface WithCallbacks {
+	readonly ir: FamilyIr;
+	readonly callbacks: CallbackPositions;
+}
+
+/** A call whose callback can run in a loop of its own function. */
+interface Site {
+	readonly call: number;
+	readonly method: Method;
+	readonly callback: WithCallbacks;
+	/** What the callback captures. */
+	readonly captured: ReadonlyMap<string, number>;
+}
+
+const NO_CALLBACKS: CallbackPositions = new Map();
+
+export function inlineCallbacks(
+	ir: FamilyIr,
+	bodyOf: (family: string) => WithCallbacks | undefined,
+	limit: number,
+	revisits: OptionalRevisits,
+): WithCallbacks {
+	const sites = findSites(ir, bodyOf, limit);
+	if (sites.size === 0) return { ir, callbacks: NO_CALLBACKS };
+	const callbacks = new Map<number, CallbackOrigin>();
+	const graph = toGraph(ir);
+	const forward = new Forwarding();
+	const caught = new Map<number, number>();
+	// A handler that gets a second way in continues in a block at the end.
+	for (let block = 0; block < graph.blocks.length; block++) {
+		const operations = graph.blocks[block]!;
+		if (!operations.some((index) => sites.has(index))) continue;
+		const last = operations.at(-1)!;
+		const handler = ir.op[last] === Op.Check ? ir.c[last]! : undefined;
+		const loops = new LoopWriter(graph, forward, callbacks, handler, caught);
+		let body: Array<number> = [];
+		graph.blocks[block] = body;
+		for (const [at, index] of operations.entries()) {
+			const site = sites.get(index);
+			if (site === undefined) {
+				body.push(index);
+				continue;
+			}
+			if (handler === undefined) {
+				body = loops.write(site, body);
+				continue;
+			}
+			// Only constants follow, which the handler may read as well.
+			body.push(...operations.slice(at + 1, -1));
+			body = loops.write(site, body);
+			body.push(loops.jump(ir.b[last]!, ir.position[last]!, []));
+			break;
+		}
+	}
+	const merged = compact(graph, forward.find);
+	return { ir: optimize(merged, { revisits }), callbacks };
+}
+
+function findSites(
+	ir: FamilyIr,
+	bodyOf: (family: string) => WithCallbacks | undefined,
+	limit: number,
+): ReadonlyMap<number, Site> {
+	const sites = new Map<number, Site>();
+	if (ir.closures.length === 0) return sites;
+	let analysis: FamilyAnalysis | undefined;
+	// A callback that has two calls would need two callers for one position.
+	const taken = new Set<string>();
+	let loops: Loops | "none" | undefined;
+	const runsOnce = ir.kind === "module" || ir.name === COMMONJS_WRAPPER;
+	for (let call = 0; call < ir.length; call++) {
+		if (ir.op[call] !== Op.CallMethod) continue;
+		const read = ir.a[call]!;
+		const operands = ir.operands.subarray(ir.b[call], ir.b[call]! + ir.c[call]!);
+		const closure = operands[1];
+		if (
+			closure === undefined ||
+			ir.op[closure] !== Op.Closure ||
+			ir.op[read] !== Op.GetNamed ||
+			ir.a[read] !== operands[0]
+		)
+			continue;
+		const method = METHODS.get(ir.names[ir.b[read]!]!);
+		if (method === undefined) continue;
+		// Without a first total, it is the first element that is there, or an error.
+		if (method.gives === "total" && operands.length < 3) continue;
+		const family = ir.closures[ir.a[closure]!]!;
+		const callback = bodyOf(family);
+		if (callback === undefined || taken.has(family)) continue;
+		analysis ??= FamilyAnalysis.begin(ir, "optimize");
+		const block = analysis.blockOf[call]!;
+		if (runsOnce) {
+			loops ??= findLoops(analysis) ?? "none";
+			if (loops === "none" || loops.innermost[block] === 0) continue;
+		}
+		if (!canRunInLoop(callback.ir, limit)) continue;
+		const captured = capturedBy(callback.ir, ir, closure, call, analysis);
+		if (captured === undefined) continue;
+		taken.add(family);
+		sites.set(call, { call, method, callback, captured });
+	}
+	analysis?.handOver();
+	return sites;
+}
+
+/** Whether a body means the same without an activation of its own, and is worth a copy. */
+function canRunInLoop(ir: FamilyIr, limit: number): boolean {
+	if (ir.async || ir.generator || ir.classConstructor !== undefined) return false;
+	for (let index = 0; index < ir.length; index++)
+		switch (ir.op[index]) {
+			case Op.Rest:
+			case Op.Invocation:
+			case Op.Captures:
+				return false;
+			case Op.Runtime:
+				if (ACTIVATION.has(RUNTIME[ir.a[index]!]!.name)) return false;
+				break;
+		}
+	return familyBytes(ir) - FRAME_BYTES <= limit * MEAN_BYTES;
+}
+
+/** The values that a closure captured by a call, unless one of them can still change. */
+function capturedBy(
+	callback: FamilyIr,
+	ir: FamilyIr,
+	closure: number,
+	call: number,
+	{ blockOf, dominators }: FamilyAnalysis,
+): ReadonlyMap<string, number> | undefined {
+	const captured = new Map<string, number>();
+	for (let index = 0; index < callback.length; index++) {
+		if (callback.op[index] !== Op.CaptureRead) continue;
+		const binding = callback.bindings[callback.a[index]!]!;
+		if (captured.has(binding)) continue;
+		const value = publishedValue(ir, binding, ir.b[closure]!, call, blockOf, dominators);
+		if (value === undefined) return undefined;
+		captured.set(binding, value);
+	}
+	return captured;
+}
+
+function publishedValue(
+	ir: FamilyIr,
+	binding: string,
+	vector: number,
+	call: number,
+	blockOf: Int32Array,
+	dominators: DominatorTree,
+): number | undefined {
+	let store = -1;
+	for (let index = 0; index < ir.length; index++) {
+		if (ir.op[index] !== Op.CaptureStore || ir.c[index] !== vector) continue;
+		if (ir.bindings[ir.a[index]!] !== binding) continue;
+		if (store >= 0) return undefined;
+		store = index;
+	}
+	if (store < 0) return undefined;
+	const isBefore =
+		blockOf[store] === blockOf[call]
+			? store < call
+			: dominates(dominators, blockOf[store]!, blockOf[call]!);
+	return isBefore ? ir.b[store] : undefined;
+}
+
+/** Puts the loops of one block of a function in place, and their operations under its handler. */
+class LoopWriter {
+	readonly #graph: Graph;
+	readonly #forward: Forwarding;
+	readonly #callbacks: Map<number, CallbackOrigin>;
+	readonly #handler: number | undefined;
+	/** Per handler, the block that goes on with a value however it was thrown. */
+	readonly #caught: Map<number, number>;
+	/** Where the operations of the loop itself report. */
+	#position = 0;
+
+	constructor(
+		graph: Graph,
+		forward: Forwarding,
+		callbacks: Map<number, CallbackOrigin>,
+		handler: number | undefined,
+		caught: Map<number, number>,
+	) {
+		this.#graph = graph;
+		this.#forward = forward;
+		this.#callbacks = callbacks;
+		this.#handler = handler;
+		this.#caught = caught;
+	}
+
+	/** Writes a loop at the end of `before`. Returns the block that goes on after the call. */
+	write(
+		{ call, method, callback, captured }: Site,
+		before: Array<number>,
+	): Array<number> {
+		const graph = this.#graph;
+		this.#position = graph.position[call]!;
+		const position = this.#position;
+		const first = graph.b[call]!;
+		const operands = graph.operands.slice(first, first + graph.c[call]!);
+		const receiver = operands[0]!;
+		const { gives, stopsAt, backwards = false } = method;
+		const total = gives === "total" ? operands[2] : undefined;
+		const firstNew = graph.blocks.length;
+
+		const start = before.length;
+		const zero = this.#number(before, 0);
+		const one = this.#number(before, 1);
+		const length = this.#runtime(before, Runtime.arrayLoop, [
+			graph.a[call]!,
+			receiver,
+			this.#number(before, method.id),
+		]);
+		const [enter, header, element, run, next, done, miss, after] = Array.from(
+			{ length: 8 },
+			() => this.#newBlock(),
+		) as [number, number, number, number, number, number, number, number];
+		const block = (at: number) => graph.blocks[at]!;
+		this.#branch(before, this.#add(before, Op.Ge, length, zero), enter, miss);
+
+		const made =
+			gives === "results"
+				? this.#runtime(block(enter), Runtime.arrayReserve, [length])
+				: gives === "kept"
+					? this.#add(block(enter), Op.Array)
+					: undefined;
+		const initial = backwards ? this.#add(block(enter), Op.Sub, length, one) : zero;
+		const passed = total === undefined ? [initial] : [initial, total];
+		block(enter).push(this.jump(header, position, passed));
+
+		const index = this.#add(block(header), Op.Phi);
+		const soFar = total === undefined ? undefined : this.#add(block(header), Op.Phi);
+		const goesOn = backwards
+			? this.#add(block(header), Op.Ge, index, zero)
+			: this.#add(block(header), Op.Lt, index, length);
+		this.#branch(block(header), goesOn, element, done);
+
+		/** Goes on with the next element from the end of a block. */
+		const advance = (from: Array<number>, value = soFar) =>
+			from.push(this.jump(next, position, value === undefined ? [] : [value]));
+		const value = this.#add(
+			block(element),
+			Op.PresentElement,
+			receiver,
+			index,
+			method.dense ? 1 : 0,
+		);
+		if (method.dense) block(element).push(this.jump(run, position, []));
+		else {
+			const missing = this.#newBlock();
+			this.#branch(
+				block(element),
+				this.#add(block(element), Op.IsEmpty, value),
+				missing,
+				run,
+			);
+			if (gives === "results")
+				this.#runtime(block(missing), Runtime.arrayAppendHoles, [made!, one]);
+			advance(block(missing));
+		}
+
+		const undefinedValue = this.#add(before, Op.Undefined);
+		const given = [...(soFar === undefined ? [] : [soFar]), value, index, receiver];
+		const returned = placeBody(graph, callback.ir, block(run), {
+			receiver: (total === undefined ? operands[2] : undefined) ?? undefinedValue,
+			argument: (at) => given[at] ?? undefinedValue,
+			captured: (binding) => captured.get(binding)!,
+			position: (at) => this.#report(callback, at, position),
+			newBlock: () => this.#newBlock(),
+			operation: (op, at) => this.#operation(op, at),
+			forward: this.#forward,
+		});
+		for (const { block: from, values } of returned) {
+			const answer = values[0]!;
+			if (gives === "nothing") advance(from);
+			else if (gives === "total") advance(from, answer);
+			else if (gives === "results") {
+				this.#runtime(from, Runtime.arrayAppend, [made!, answer]);
+				advance(from);
+			} else {
+				const yes = this.#newBlock();
+				const no = this.#newBlock();
+				this.#branch(from, answer, yes, no);
+				const [ends, stays] = stopsAt === false ? [no, yes] : [yes, no];
+				if (gives === "kept") {
+					this.#runtime(block(ends), Runtime.arrayAppend, [made!, value]);
+					advance(block(ends));
+				} else {
+					const found =
+						gives === "element"
+							? value
+							: gives === "index"
+								? index
+								: this.#add(block(ends), Op.Boolean, stopsAt ? 1 : 0);
+					block(ends).push(this.jump(after, position, [found]));
+				}
+				advance(block(stays));
+			}
+		}
+
+		const nextTotal = total === undefined ? undefined : this.#add(block(next), Op.Phi);
+		const nextIndex = this.#add(block(next), backwards ? Op.Sub : Op.Add, index, one);
+		block(next).push(
+			this.jump(
+				header,
+				position,
+				nextTotal === undefined ? [nextIndex] : [nextIndex, nextTotal],
+			),
+		);
+
+		const whole =
+			made ??
+			soFar ??
+			(gives === "whether"
+				? this.#add(block(done), Op.Boolean, stopsAt ? 0 : 1)
+				: gives === "index"
+					? this.#number(block(done), -1)
+					: undefinedValue);
+		block(done).push(this.jump(after, position, [whole]));
+
+		const called = this.#operation(
+			Op.CallMethod,
+			position,
+			graph.a[call],
+			first,
+			graph.c[call],
+		);
+		block(miss).push(called, this.jump(after, position, [called]));
+
+		const result = this.#add(block(after), Op.Phi);
+		this.#forward.set(call, result);
+		// The constants of the loop go ahead of what may leave the block.
+		const constants = before.slice(start).filter((at) => isConstant(graph.op[at]!));
+		const others = before.slice(start).filter((at) => !isConstant(graph.op[at]!));
+		before.splice(start, before.length, ...constants, ...others);
+		if (this.#handler !== undefined) {
+			const end = graph.blocks.length;
+			this.#protect(before, this.#handler);
+			for (let at = firstNew; at < end; at++) this.#protect(block(at), this.#handler);
+		}
+		return block(after);
+	}
+
+	jump(target: number, position: number, values: ReadonlyArray<number>): number {
+		const first = this.#graph.operands.length;
+		this.#graph.operands.push(...values);
+		return this.#operation(Op.Jump, position, target, first, values.length);
+	}
+
+	/** The position of a callback's operation here, which names the call that it runs for. */
+	#report(callback: WithCallbacks, at: number, call: number): number {
+		if (at === NO_SOURCE) return at;
+		const inner = callback.callbacks.get(at);
+		const position = inner === undefined ? callbackPosition(at) : at;
+		if (!this.#callbacks.has(position))
+			this.#callbacks.set(
+				position,
+				inner === undefined
+					? { family: callback.ir.name, call }
+					: { family: inner.family, call: callbackPosition(inner.call) },
+			);
+		return position;
+	}
+
+	/** Ends a block after each operation that may throw, for the handler around the call. */
+	#protect(body: Array<number>, handler: number): void {
+		const { op, a, position } = this.#graph;
+		let from = body;
+		for (let at = 0; at < from.length; at++) {
+			const index = from[at]!;
+			if (op[index] === Op.Throw) {
+				from[at] = this.jump(this.#takes(handler), position[index]!, [a[index]!]);
+				return;
+			}
+			if (!mayThrow(op[index]!)) continue;
+			let end = at + 1;
+			while (isConstant(op[from[end]!]!)) end++;
+			if (op[from[end]!] === Op.Check) return;
+			const next = this.#newBlock();
+			const rest = this.#graph.blocks[next]!;
+			rest.push(...from.splice(at + 1));
+			from.push(this.#operation(Op.Check, this.#position, 0, next, handler));
+			from = rest;
+			at = -1;
+		}
+	}
+
+	/**
+	 * Where a handler goes on with what it caught. A handler starts by taking the exception
+	 * that a failed operation left, and a `throw` in the loop leaves none: it passes its
+	 * value, as one in the function itself does.
+	 */
+	#takes(handler: number): number {
+		const known = this.#caught.get(handler);
+		if (known !== undefined) return known;
+		const { blocks, op, position } = this.#graph;
+		const target = this.#newBlock();
+		const body = blocks[handler]!;
+		const at = body.findIndex((index) => op[index] === Op.Exception);
+		const exception = body[at]!;
+		const taken = this.#operation(Op.Exception, position[exception]!);
+		op[exception] = Op.Phi;
+		blocks[target] = [exception, ...body.slice(0, at), ...body.slice(at + 1)];
+		blocks[handler] = [taken, this.jump(target, position[exception]!, [taken])];
+		this.#caught.set(handler, target);
+		return target;
+	}
+
+	#newBlock(): number {
+		this.#graph.edges.push([]);
+		return this.#graph.blocks.push([]) - 1;
+	}
+
+	#operation(op: number, position: number, a = 0, b = 0, c = 0): number {
+		const graph = this.#graph;
+		graph.a.push(a);
+		graph.b.push(b);
+		graph.c.push(c);
+		graph.position.push(position);
+		return graph.op.push(op) - 1;
+	}
+
+	#add(body: Array<number>, op: number, a = 0, b = 0, c = 0): number {
+		const index = this.#operation(op, this.#position, a, b, c);
+		body.push(index);
+		return index;
+	}
+
+	#number(body: Array<number>, value: number): number {
+		return this.#add(body, Op.Number, this.#graph.constants.push(value) - 1);
+	}
+
+	#branch(body: Array<number>, condition: number, truthy: number, falsy: number): void {
+		this.#add(body, Op.Branch, condition, truthy, falsy);
+	}
+
+	#runtime(body: Array<number>, code: number, operands: ReadonlyArray<number>): number {
+		const first = this.#graph.operands.length;
+		this.#graph.operands.push(...operands);
+		return this.#add(body, Op.Runtime, code, first, operands.length);
+	}
+}
+
+function callbackPosition(position: number): number {
+	return position >= CALLBACK_POSITIONS || position === NO_SOURCE
+		? position
+		: position + CALLBACK_POSITIONS;
+}

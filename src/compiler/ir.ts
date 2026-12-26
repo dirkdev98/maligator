@@ -265,6 +265,12 @@ export const Op = {
 	 * is converted, so a string of digits has none.
 	 */
 	Int32Of: 90,
+	/**
+	 * a: an Array, b: an index, c: one to read a missing element as undefined. The element
+	 * as the callback methods of arrays find it: the empty marker when neither the array nor
+	 * its prototypes have the index, or what a plain read gives.
+	 */
+	PresentElement: 91,
 } as const;
 
 /** How a `Global` treats a name the global object lacks. */
@@ -306,7 +312,7 @@ export const BINARY_OPERATORS: Readonly<Record<string, OpCode>> = {
 };
 
 /** The highest operation code. */
-export const LAST_OP = Op.Int32Of;
+export const LAST_OP = Op.PresentElement;
 
 export const Suspension = {
 	await: 0,
@@ -499,6 +505,18 @@ export interface PositionTable {
  * it has no row wherever the declaration sits.
  */
 export const NO_SOURCE = -1;
+
+/**
+ * An operation of a callback that runs in the function that passes it has its source offset
+ * plus this, so that a trace can tell the two functions apart. No file is that long, and
+ * positions of copies from elsewhere are higher still.
+ */
+export const CALLBACK_POSITIONS = 2 ** 29;
+
+/** The source offset of an operation, whichever function of the declaration it is from. */
+export function sourceOffsetOf(position: number): number {
+	return position < CALLBACK_POSITIONS ? position : position - CALLBACK_POSITIONS;
+}
 
 /** The row of the position table at a source offset, or -1 when the table has none. */
 export function positionRow(table: PositionTable, offset: number): number {
@@ -810,7 +828,7 @@ export const OPERAND_SHAPE = (() => {
 	shape[Op.CaptureStore] = B | C;
 	shape[Op.SetGlobal] = C;
 	shape[Op.SetNamed] = shape[Op.SetNamedSloppy] = A | C;
-	shape[Op.GetElement] = shape[Op.CodeUnit] = A | B;
+	shape[Op.GetElement] = shape[Op.PresentElement] = shape[Op.CodeUnit] = A | B;
 	shape[Op.UnitEq] = shape[Op.UnitNe] = A | B;
 	shape[Op.UnitElement] = A | B | C;
 	shape[Op.PropertyKey] = A | B;

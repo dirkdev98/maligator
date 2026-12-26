@@ -1,4 +1,4 @@
-import { DefinitionField, LiteralKind } from "./abi.ts";
+import { COPIED_ROW_SIZE, DefinitionField, LiteralKind } from "./abi.ts";
 import { FamilyAnalysis } from "./analysis.ts";
 import { BUILTINS } from "./builtins.ts";
 import type { FamilyInputs } from "./facts.ts";
@@ -68,7 +68,7 @@ import type { AnalyzedModule } from "./source.ts";
  * families around it. `reported` is the function a private entry's frames name, and
  * empty for every other family, whose frames name itself. The entry is the family whose symbol is `ENTRY_SYMBOL`.
  */
-export const PORTABLE_IMAGE_VERSION = 89;
+export const PORTABLE_IMAGE_VERSION = 90;
 
 const IMAGE_MAGIC = "MALIMAGE";
 
@@ -193,6 +193,11 @@ export function emitPortableFamily(
 		}
 	}
 
+	const positions = module.positions(name);
+	const { copied = [] } = positions;
+	// A callback may be from a function further in, which only the record names then.
+	const sources = copied.map((position) => created.indexOf(position.symbol));
+
 	const located = Uint8Array.from(op, (code) =>
 		definesValue(code) && !isConstant(code) ? RegClass.general : RegClass.none,
 	);
@@ -214,7 +219,6 @@ export function emitPortableFamily(
 	out.u32(created.entries.length);
 	out.u32(names.entries.length);
 	out.u32(ir.literals.length);
-	const positions = module.positions(name);
 	out.u32(positionRow(positions, ir.entry) + 1);
 	out.string(symbol);
 	out.string(reported === symbol ? "" : reported);
@@ -230,6 +234,7 @@ export function emitPortableFamily(
 		origin: module.origin(name),
 		positionCount: positions.offsets.length,
 		positions: 0,
+		copied,
 		moduleCells: name === MODULE_BODY ? (module.outline.moduleCells ?? 0) : 0,
 		...(inputs.moduleGraph ? { moduleRecords: inputs.moduleGraph.length } : {}),
 		role,
@@ -244,6 +249,13 @@ export function emitPortableFamily(
 		definition.length,
 		true,
 	);
+	// No address tells the runner which function a copied position comes from.
+	for (const [row, source] of sources.entries())
+		new DataView(definition.buffer).setBigInt64(
+			definition.length - (copied.length - row) * COPIED_ROW_SIZE,
+			BigInt(source),
+			true,
+		);
 	out.u32(definition.length + table.length);
 	const origin = out.length + DefinitionField.line;
 	out.bytes(definition);

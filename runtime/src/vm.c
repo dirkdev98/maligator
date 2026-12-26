@@ -5248,8 +5248,7 @@ static i32 mal_stack_capture_shown(MalStackCapture *capture, i32 function_index,
     for (i32 guard = 0; guard < 100000; guard++) {
         MalSourcePos position;
         bool positioned = mal_image_source_position(image, pos_id, &position);
-        bool inlined = positioned && position.inlined_function_index >= 0 &&
-            position.inlined_function_index < image->function_count;
+        bool inlined = positioned && mal_vm_position_inlined(image, &position);
         i32 current = inlined ? position.inlined_function_index : function_index;
         const MalFunction *function = mal_vm_function(capture->vm, current);
         if (!mal_vm_stack_frame_visible(image, function, positioned)) break;
@@ -5589,8 +5588,7 @@ MalString *mal_vm_format_stack_frames(MalVm *vm, const MalStackTrace *trace) {
                 const MalRuntimeImage *image = mal_vm_function_image(vm, record->function_index);
                 bool have_pos = mal_image_source_position(image, pos_id, &position);
                 const MalSourcePos *pos = have_pos ? &position : nullptr;
-                bool inlined = pos != nullptr && pos->inlined_function_index >= 0 &&
-                    pos->inlined_function_index < image->function_count;
+                bool inlined = pos != nullptr && mal_vm_position_inlined(image, pos);
                 i32 function_index = inlined ? pos->inlined_function_index : record->function_index;
                 const MalFunction *function = mal_vm_function(vm, function_index);
 

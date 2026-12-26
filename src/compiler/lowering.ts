@@ -929,6 +929,7 @@ function mayCallAt(
 		case Op.GetElement:
 		case Op.GetNamed:
 		case Op.CallMethod:
+		case Op.Runtime:
 			return true;
 	}
 	// The exits of the other int32 operations compute their result inline.
@@ -1967,8 +1968,10 @@ function encode<Relocation>(
 			asm.constant32(ARG3, count);
 		}
 		callHelper(HELPERS[by]);
-		resultBoxed(index, RET);
-		checkException();
+		// The low word of a boxed int32 is the int32.
+		if (current.rep[index] === INT32) commitGeneral(index, RET);
+		else resultBoxed(index, RET);
+		if (unanswered !== undefined) checkException();
 	};
 
 	/** Where capture `slot` is in its vector. */
@@ -5370,6 +5373,27 @@ function encode<Relocation>(
 		checkException();
 	};
 
+	/** What a loop reads for a callback: an Array's element inline, anything else through the pack. */
+	const emitPresentElement = (index: number, a: number, b: number, c: number) => {
+		const object = readBoxed(a, ARG1);
+		const miss = asm.label();
+		const done = asm.label();
+		const key = elementIndex(b, miss);
+		asm.payload(CELL, object);
+		denseElement(key.reg, miss);
+		commitGeneral(index, LOADED);
+		asm.bind(done);
+		later(() => {
+			asm.bind(miss);
+			asm.move64(ARG1, object);
+			boxedKey(key);
+			asm.constant32(ARG3, c);
+			callHelper(HELPERS.presentElement);
+			resultBoxed(index, RET);
+			checkException();
+			asm.jump(done);
+		});
+	};
 	/** `object[key]`: Array and typed-array elements inline, anything else through the pack. */
 	const emitElementRead = (index: number, a: number, b: number) => {
 		const vector = argumentsIn.of.get(a);
@@ -5921,6 +5945,13 @@ function encode<Relocation>(
 					emitStringConversion(index, ir.operands[b]!, true);
 					return;
 				}
+				if (name === "arrayAppend" && c === 2) {
+					readInto(ARG1, ir.operands[b]!);
+					readInto(ARG2, ir.operands[b + 1]!);
+					callHelper(HELPERS.arrayAppend);
+					helperResult();
+					return;
+				}
 				if (name === "toNumeric" || name === "numericUpdate") {
 					const unit = ir.operands[b + 1]!;
 					const delta = ir.op[unit] === Op.Number ? constantNumber(unit) : 0;
@@ -6355,6 +6386,9 @@ function encode<Relocation>(
 			}
 			case Op.GetElement:
 				emitElementRead(index, a, b);
+				return;
+			case Op.PresentElement:
+				emitPresentElement(index, a, b, c);
 				return;
 			case Op.CodeUnit: {
 				const to = defGeneral(index);

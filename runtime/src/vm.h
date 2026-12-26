@@ -2907,6 +2907,16 @@ static inline const MalRuntimeImage *mal_vm_function_image(const MalVm *vm, i32 
     return vm->runtime_image;
 }
 
+/**
+ * Whether a position was copied into the code of another function of the image. Functions
+ * compiled at run time are numbered across images, which only binding their code does.
+ */
+static inline bool mal_vm_position_inlined(const MalRuntimeImage *image, const MalSourcePos *position) {
+    return position->inlined_function_index >= 0 &&
+        (mal_vm_is_dynamic_function(position->inlined_function_index) ||
+            position->inlined_function_index < image->function_count);
+}
+
 static inline MalString *mal_vm_dynamic_function_name(const MalVm *vm, i32 index) {
     const MalDynamicCode *code = mal_vm_dynamic_code(vm, index);
     return mal_value_to_string(code->metadata[index - code->first].values[MAL_FUNCTION_NAME_SLOT]);

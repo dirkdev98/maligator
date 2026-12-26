@@ -148,6 +148,8 @@ struct Family {
     Allocation **arena;
     uint32_t index;
     uint32_t definition_size;
+    /* What the copied positions of its definition stand for. */
+    MalPocCopiedPosition *copied;
     const uint8_t *symbol;
     uint32_t symbol_length;
     /* The function its frames name: itself, or the public one of a private entry. */
@@ -391,6 +393,7 @@ static const char *prepare_operation(
     case MAL_OP_STRICT_EQ:
     case MAL_OP_STRICT_NE:
     case MAL_OP_GET_ELEMENT:
+    case MAL_OP_PRESENT_ELEMENT:
     case MAL_OP_SET_ELEMENT:
     case MAL_OP_SET_ELEMENT_SLOPPY:
     case MAL_OP_PROPERTY_KEY:
@@ -699,8 +702,10 @@ static const char *read_definition(Family *family, const uint8_t *bytes, uint32_
     uint64_t name = row->flags & MAL_POC_DEFINITION_WIDE_NAME ? (uint64_t) row->name_length * 2
                                                               : (uint64_t) row->name_length;
     uint64_t aliases = sizeof(MalPocDefinition) + padded(name) + padded((uint64_t) (uint32_t) row->file_length);
-    uint64_t row_size = aliases + padded((uint64_t) (uint32_t) row->worker_alias_bytes);
-    if (row->name_length < 0 || row->file_length < 0 || row->worker_alias_bytes < 0 || row->copied_count != 0 || row->position_count < 0 ||
+    uint64_t copied = aliases + padded((uint64_t) (uint32_t) row->worker_alias_bytes);
+    uint64_t row_size = copied + (uint64_t) (uint32_t) row->copied_count * sizeof(MalPocCopiedPosition);
+    if (row->name_length < 0 || row->file_length < 0 || row->worker_alias_bytes < 0 || row->position_count < 0 ||
+        row->copied_count < 0 || row->copied_count > row->position_count ||
         (!(row->flags & MAL_POC_DEFINITION_WORKER_ENTRY) &&
             (row->worker_alias_bytes > 0 || (row->flags & MAL_POC_DEFINITION_POOL_ENTRY))) ||
         (uint64_t) row->positions != row_size ||
@@ -743,6 +748,7 @@ static const char *read_definition(Family *family, const uint8_t *bytes, uint32_
     definition->family = family;
     family->definition = definition;
     family->definition_size = row_bytes;
+    family->copied = (MalPocCopiedPosition *) ((uint8_t *) &definition->row + copied);
     return nullptr;
 }
 
@@ -778,6 +784,14 @@ static const char *read_family(
     family->kind = (FamilyKind) kind;
     const char *error = read_definition(family, definition, definition_size, parameters);
     if (error != nullptr) return error;
+    for (int32_t row = 0; row < family->definition->row.copied_count; row++) {
+        const MalPocCopiedPosition *copied = &family->copied[row];
+        int32_t positions = family->definition->row.position_count;
+        int32_t own = positions - family->definition->row.copied_count + row + 1;
+        if (copied->source < 0 || copied->source >= closure_count || (copied->constructs & ~1) != 0 ||
+            copied->caller < 0 || copied->caller > positions || copied->caller == own)
+            return "a copied position is malformed";
+    }
     if (family->length == 0 || family->length > INT32_MAX || operands > INT32_MAX ||
         family->blocks == 0 || family->blocks > family->length || family->slots > family->length ||
         parameters > INT32_MAX)
@@ -1160,6 +1174,13 @@ static const char *load_image(
         if (family->reported == nullptr ||
             family->reported->definition->row.position_count != family->definition->row.position_count)
             return "a private entry stands for no function of the image";
+        for (int32_t row = 0; row < family->definition->row.copied_count; row++) {
+            MalPocCopiedPosition *copied = &family->copied[row];
+            const Text *symbol = &closures[index][copied->source];
+            const Family *source = find_family(by_symbol, image->count, symbol->bytes, symbol->length);
+            if (source == nullptr) return "a copied position comes from no function of the image";
+            copied->source = source->index;
+        }
         for (uint32_t op = 0; op < family->length; op++) {
             Operation *operation = &family->operations[op];
             if (operation->op == MAL_OP_CALL) {
@@ -1623,6 +1644,7 @@ static __attribute__((noinline)) MalValue execute(
             continue;
         }
         case MAL_OP_GET_ELEMENT:
+        case MAL_OP_PRESENT_ELEMENT:
             if (read_element(values[a], values[b], &values[slot])) continue;
             break;
 #define NUMBER_OPERATION(name) \
@@ -1853,6 +1875,9 @@ static __attribute__((noinline)) MalValue execute(
                 : mal_poc_get_element(vm, values[a], values[b], site);
             break;
         }
+        case MAL_OP_PRESENT_ELEMENT:
+            result = mal_poc_present_element(vm, values[a], values[b], operation->c);
+            break;
         case MAL_OP_CODE_UNIT:
             result = mal_poc_int32(mal_poc_code_unit(vm, values[a], values[b]));
             runtime = false;
@@ -2063,6 +2088,15 @@ static void release_binding(void *data) {
     free(binding);
 }
 
+/* Points the copied positions of a bound family at the rows they come from. */
+static void link_copied(const MalPortableBinding *binding, uint32_t index) {
+    const Family *family = &binding->plan->families[index];
+    MalPocCopiedPosition *copied = (MalPocCopiedPosition *) ((uint8_t *) binding->rows[index] +
+        ((const uint8_t *) family->copied - (const uint8_t *) &family->definition->row));
+    for (int32_t row = 0; row < family->definition->row.copied_count; row++)
+        copied[row].function = binding->rows[copied[row].source];
+}
+
 static MalPortableBinding *bind_plan(MalPortablePlan *plan, MalVm *vm) {
     MalPortableBinding *binding = calloc(1, sizeof *binding);
     if (binding == nullptr) return nullptr;
@@ -2098,7 +2132,9 @@ static MalPortableBinding *bind_plan(MalPortablePlan *plan, MalVm *vm) {
             memcpy(&definition->row, &family->definition->row, family->definition_size);
             definition->row.entry = (void *) (MalPocEntry) closure_entry;
             binding->rows[i] = &definition->row;
-            if (i + 1 == plan->count) return binding;
+            if (i + 1 < plan->count) continue;
+            for (uint32_t at = 0; at < plan->count; at++) link_copied(binding, at);
+            return binding;
         }
     }
     release_binding(binding);

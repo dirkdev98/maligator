@@ -155,6 +155,7 @@ function isFollowed(name: string): boolean {
 }
 
 const Runtime = {
+	arrayLoop: runtime("arrayLoop"),
 	argumentsObject: runtime("argumentsObject"),
 	assignContext: runtime("assignContext"),
 	callSpread: runtime("callSpread"),
@@ -264,6 +265,7 @@ const SCANNED = new Uint8Array(256);
 for (const op of [
 	Op.Global,
 	Op.GetElement,
+	Op.PresentElement,
 	Op.SetGlobal,
 	Op.Closure,
 	Op.Invocation,
@@ -934,6 +936,7 @@ class FlowReader {
 				break;
 			}
 			case Op.GetElement:
+			case Op.PresentElement:
 				this.#elementReads.push({ body, index });
 				break;
 			case Op.SetGlobal:
@@ -1169,6 +1172,7 @@ class FlowReader {
 			}
 			case Op.GetElement:
 			case Op.UnitElement:
+			case Op.PresentElement:
 				if (slot === "a") this.#keyed(base + ir.b[index]!, base + index, at, uses);
 				return;
 			case Op.SetElement:
@@ -1640,6 +1644,7 @@ class FlowReader {
 		switch (ir.a[index]) {
 			case Runtime.requireDestructurable:
 			case Runtime.key:
+			case Runtime.arrayLoop:
 			case Runtime.getPrototype:
 			case Runtime.requireCommonJS:
 				return;

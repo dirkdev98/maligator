@@ -11,7 +11,7 @@ import {
 	savedValue,
 } from "./ir.ts";
 import type { FamilyIr, PhiIndex, PredecessorIndex, SavedOperands } from "./ir.ts";
-import { RUNTIME } from "./runtime-operations.ts";
+import { RUNTIME, runtime } from "./runtime-operations.ts";
 import type { ResultRule } from "./runtime-operations.ts";
 import { fresh } from "./scratch.ts";
 import type { Allocator } from "./scratch.ts";
@@ -19,6 +19,7 @@ import { ANY, PRIMITIVE, Type } from "./value-types.ts";
 import { expectedRange, expectedStore, storesBits } from "./views.ts";
 
 const NUMBER = Type.number;
+const ARRAY_LOOP = runtime("arrayLoop");
 /** Primitives whose ToNumeric is a Number and never runs code. */
 const NUMBER_LIKE = Type.number | Type.boolean | Type.undefined | Type.null;
 /** Operands whose ToNumeric cannot produce a BigInt. */
@@ -382,7 +383,8 @@ export function inferInt32(
 			needsInt32Inputs(op) ||
 			isInt32Operator(op) ||
 			op === Op.Int32Of ||
-			(isRead(op) && readsInt32(ir, analysis, index))
+			(isRead(op) && readsInt32(ir, analysis, index)) ||
+			isLoopLength(ir, index)
 		)
 			int32[index] = 1;
 	}
@@ -463,6 +465,11 @@ function isReadAsBits(ir: FamilyIr, analysis: Indices, value: number): boolean {
 /** Whether `op` converts its operands with ToInt32 or ToUint32. */
 export function isInt32Operator(op: number): boolean {
 	return isBitwise(op) || op === Op.BitNot;
+}
+
+/** Whether an operation gives the length of an array to loop over: from -1, which is none. */
+function isLoopLength(ir: FamilyIr, index: number): boolean {
+	return ir.op[index] === Op.Runtime && ir.a[index] === ARRAY_LOOP;
 }
 
 /** Whether a result of `op` can only be speculated int32 when every input is. */
@@ -682,6 +689,11 @@ export function analyzeInt32(
 			if (exactMax > INT32_MAX) wrap(index);
 			return;
 		}
+		if (op === Op.Runtime) {
+			exactMin = -1;
+			exactMax = INT32_MAX;
+			return;
+		}
 		operandBounds(ir.a[index]!, index);
 		const aMin = boundMin;
 		const aMax = boundMax;
@@ -864,7 +876,7 @@ export function analyzeInt32(
 			if (links.length > 0 && !pay()) return undefined;
 			work.visits++;
 			const op = ir.op[base]!;
-			if (op === Op.Phi || op === Op.Mul) return fromUnknown();
+			if (op === Op.Phi || op === Op.Mul || op === Op.Runtime) return fromUnknown();
 			const left = ir.a[base]!;
 			const right = ir.b[base]!;
 			links.push(base);

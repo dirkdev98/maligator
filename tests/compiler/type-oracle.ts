@@ -10,6 +10,7 @@ import {
 	Suspension,
 } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
+import { RUNTIME } from "../../src/compiler/runtime-operations.ts";
 import {
 	Hazard,
 	mirrored,
@@ -98,7 +99,10 @@ export function solvedInt32(ir: FamilyIr): Uint8Array {
 			return Object.is(ir.constants[ir.a[index]!]! | 0, ir.constants[ir.a[index]!]!)
 				? 1
 				: 0;
-		return inputs(index).length > 0 || op === Op.BitNot || isBitwise(op) ? 1 : 0;
+		const isLength = op === Op.Runtime && RUNTIME[ir.a[index]!]!.name === "arrayLoop";
+		return inputs(index).length > 0 || op === Op.BitNot || isBitwise(op) || isLength
+			? 1
+			: 0;
 	});
 	for (let changed = true; changed;) {
 		changed = false;
@@ -247,6 +251,8 @@ export function solvedRanges(ir: FamilyIr, int32: Uint8Array): Int32Facts {
 		}
 		const range = expectedRange(ir, index);
 		if (range !== undefined) return result(isWrapped(index, range) ? INT32 : range);
+		// The length of an array to loop over, or -1.
+		if (op === Op.Runtime) return result([-1, INT32[1]]);
 		const left = read(ir.a[index]!, index);
 		if (left === NOTHING) return result(NOTHING);
 		const zero = ([low, high]: Bounds) => low <= 0 && high >= 0;

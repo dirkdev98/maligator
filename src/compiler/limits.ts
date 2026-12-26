@@ -12,6 +12,8 @@ export interface LimitsProfile {
 	readonly entry: number;
 	/** The same for an entry that returns fields, each call of which makes one small object less. */
 	readonly record: number;
+	/** The largest callback of an array method that gets a loop at its call, in operations of the usual size. */
+	readonly callback: number;
 }
 
 interface Share {
@@ -26,6 +28,7 @@ export const LIMITS = {
 		growth: { percent: 10, least: 24 },
 		entry: 8,
 		record: 64,
+		callback: 12,
 	},
 	/** Twice as much of everything, to see what a program would gain before `standard` changes. */
 	wide: {
@@ -33,6 +36,7 @@ export const LIMITS = {
 		growth: { percent: 20, least: 48 },
 		entry: 16,
 		record: 128,
+		callback: 24,
 	},
 } as const satisfies Record<string, LimitsProfile>;
 

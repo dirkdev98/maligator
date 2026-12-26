@@ -135,6 +135,19 @@ function privateField(
 	return [{ ...ANYTHING, by, passes: "arguments", returns, effects: RAISES | effect }];
 }
 
+/** A new object, which runs no code of the program. */
+function created(by: keyof typeof HELPERS): Paths {
+	return [
+		{
+			...ANYTHING,
+			by,
+			passes: "arguments",
+			returns: Type.object,
+			effects: Effect.collects,
+		},
+	];
+}
+
 /** Machine code that answers the common case itself. */
 function inline(
 	when: string,
@@ -238,7 +251,21 @@ const OPERATIONS = [
 	/** A call with an argument array: callee, receiver, argument array, source spelling. */
 	{ name: "callSpread", operands: exactly(4), paths: dispatched(ANY) },
 	/** Appends each value after the array's last element: the array, then the values. */
-	{ name: "arrayAppend", operands: atLeast(1), paths: dispatched(Type.undefined) },
+	{
+		name: "arrayAppend",
+		operands: atLeast(1),
+		paths: [
+			...dispatched(Type.undefined),
+			{
+				...ANYTHING,
+				by: "arrayAppend",
+				when: "it is one value",
+				engine: "native",
+				returns: Type.undefined,
+				effects: RAISES,
+			},
+		],
+	},
 	/** Appends what iterating a value yields after the array's last element: array, iterable, source spelling or undefined for an argument list. */
 	{ name: "arraySpread", operands: exactly(3), paths: dispatched(Type.undefined) },
 	/**
@@ -709,6 +736,28 @@ const OPERATIONS = [
 		name: "entriesIterator",
 		operands: exactly(1),
 		paths: direct("entriesIterator", Type.object),
+	},
+	/** A new array that takes a count of elements without growing. */
+	{ name: "arrayReserve", operands: exactly(1), paths: created("arrayReserve") },
+	/**
+	 * How many elements a loop in the place of a call goes over: the function that was read
+	 * from the receiver, the receiver, and the callback method of arrays that the loop stands
+	 * for, by its place in the runtime's list. A negative number when the call has to be made,
+	 * since either is something else or a subclass decides what the result is.
+	 */
+	{
+		name: "arrayLoop",
+		operands: exactly(3),
+		paths: [
+			{
+				by: "arrayLoop",
+				passes: "arguments",
+				returns: Type.number,
+				effects: Effect.reads,
+				exception: "never",
+				polls: false,
+			},
+		],
 	},
 ] as const satisfies ReadonlyArray<RuntimeOperation>;
 

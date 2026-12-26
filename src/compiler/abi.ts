@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 111;
+export const PACK_ABI_VERSION = 112;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -30,6 +30,8 @@ export const HELPERS = {
 	captures: "_mal_poc_captures_new",
 	captureStore: "_mal_poc_captures_store",
 	array: "_mal_poc_array_new",
+	arrayAppend: "_mal_poc_array_append",
+	arrayReserve: "_mal_poc_array_reserve",
 	destructure: "_mal_poc_destructure",
 	destructureSkipping: "_mal_poc_destructure_skipping",
 	global: "_mal_poc_global",
@@ -41,6 +43,8 @@ export const HELPERS = {
 	storeField: "_mal_poc_store_field",
 	setNamedSloppy: "_mal_poc_set_sloppy",
 	getElement: "_mal_poc_get_element",
+	presentElement: "_mal_poc_present_element",
+	arrayLoop: "_mal_poc_array_loop",
 	setElement: "_mal_poc_set_element",
 	setElementSloppy: "_mal_poc_set_element_sloppy",
 	propertyKey: "_mal_poc_property_key",

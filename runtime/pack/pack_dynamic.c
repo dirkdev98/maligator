@@ -273,22 +273,29 @@ bool mal_poc_register_portable(
     usize charged = owner_bytes + state->bytes + sizeof *function_source +
         (usize) count * (sizeof *functions + sizeof *files + sizeof *metadata + 2 * sizeof(MalValue)) +
         ((usize) positions + 1) * (sizeof *entries + sizeof *source);
+    // Copied positions name functions of later rows.
+    for (i32 i = 0; i < count; i++) rows[i]->function = code->first + i;
     i32 position = 0;
     for (i32 i = 0; i < count; i++) {
         MalPocDefinition *row = rows[i];
-        row->function = code->first + i;
+        const i32 first = position;
+        const i32 own = row->position_count - row->copied_count;
+        const MalPocCopiedPosition *copied = mal_poc_copied_positions(row);
         files[i] = mal_poc_file_url(source_root, mal_poc_row_file(row), (usize) row->file_length);
         charged += strlen(files[i]) + 1;
         MalPocPositionReader table = mal_poc_row_positions(row, true);
         MalLineEntry *line_entries = &entries[position];
         for (i32 j = 0; j < row->position_count; j++, position++) {
             const MalPocPosition at = mal_poc_read_position(&table);
+            const MalPocCopiedPosition *from = j >= own ? &copied[j - own] : nullptr;
+            const MalPocDefinition *function = from != nullptr ? from->function : row;
             source[position] = (MalSourcePos) {
-                .line = row->line + at.line,
-                .column = (at.line == 0 ? row->column : 0) + (at.column & MAL_POC_POSITION_COLUMN_MASK) - 1,
+                .line = function->line + at.line,
+                .column = (at.line == 0 ? function->column : 0) + (at.column & MAL_POC_POSITION_COLUMN_MASK) - 1,
                 .initializer = (MalStackInitializer) ((u32) at.column >> MAL_POC_POSITION_INITIALIZER_SHIFT),
-                .inlined_function_index = -1,
-                .caller_pos_id = -1,
+                .inlined_function_index = from != nullptr ? function->function : -1,
+                .caller_pos_id = from != nullptr && from->caller > 0 ? first + from->caller - 1 : -1,
+                .constructs = from != nullptr && from->constructs != 0,
             };
             entries[position] = (MalLineEntry) {.pos_id = position};
         }

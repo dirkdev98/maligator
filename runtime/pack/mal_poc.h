@@ -333,7 +333,11 @@ typedef struct MalPocDefinition {
 /* What one copied position stands for, in the order of the position table. */
 typedef struct MalPocCopiedPosition {
     /* The function the body came from, whose line and column the position counts from. */
-    const MalPocDefinition *function;
+    union {
+        const MalPocDefinition *function;
+        /* In a portable record, which has no addresses: which of its closures it is. */
+        int64_t source;
+    };
     /* One more than the position table row of the call the copy replaced, or zero. */
     int32_t caller;
     /* Whether that call is a `new`. */
@@ -730,6 +734,9 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_CLONE_OBJECT,
     MAL_POC_RUNTIME_ITERATOR_REST,
     MAL_POC_RUNTIME_ENTRIES_ITERATOR,
+    MAL_POC_RUNTIME_ARRAY_RESERVE,
+    /* How many elements a loop in the place of a callback method goes over, or a negative number. */
+    MAL_POC_RUNTIME_ARRAY_LOOP,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
 
@@ -983,6 +990,8 @@ MalValue mal_poc_closure_new(MalVm *vm, const MalPocDefinition *definition, MalE
 const MalPocDefinition *mal_poc_callee_definition(MalVm *vm, MalValue callee);
 /** An array literal of `count` values. */
 MalValue mal_poc_array_new(MalVm *vm, const MalValue *values, int32_t count);
+MalValue mal_poc_array_reserve(MalVm *vm, MalValue count);
+MalValue mal_poc_array_append(MalVm *vm, MalValue array, MalValue value);
 /**
  * Array destructuring `[out[0], ..., out[count - 1]] = iterable` through the
  * iterator protocol: missing elements are undefined, and an iterator that is not
@@ -1022,6 +1031,12 @@ void mal_poc_set_sloppy(MalVm *vm, MalValue object, const MalPocName *name, MalP
 void mal_poc_store_field(MalVm *vm, MalValue object, MalValue *field, MalValue value);
 /** `object[key]`. */
 MalValue mal_poc_get_element(MalVm *vm, MalValue object, MalValue key, MalPocSite *site);
+/**
+ * An array's element. A missing one is MAL_POC_EMPTY, or with `reads` what `array[index]`
+ * gives.
+ */
+MalValue mal_poc_present_element(MalVm *vm, MalValue array, MalValue index, int32_t reads);
+MalValue mal_poc_array_loop(MalVm *vm, MalValue method, MalValue receiver, MalValue id);
 MalValue mal_poc_get_registered_element(MalVm *vm, MalValue object, MalValue key, MalPocSite *site);
 /** `object[key] = value` in strict code. */
 void mal_poc_set_element(MalVm *vm, MalValue object, MalValue key, MalValue value);
