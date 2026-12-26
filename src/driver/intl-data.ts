@@ -183,8 +183,16 @@ export function intlDataFiles(
 }
 
 /** Throws, naming the file, unless the pack at `directory` has all of its locale data. */
-export function verifyIntlData(directory: string, intlData: PackFile): void {
-	verifyFiles(directory, intlDataFiles(directory, intlData));
+export function verifyIntlData(
+	directory: string,
+	intlData: PackFile,
+	trust?: PackTrust,
+): void {
+	verifyFiles(
+		directory,
+		intlDataFiles(directory, intlData),
+		trust && { ...trust, key: hash("sha256", `${directory}\0all\0${intlData.sha256}`) },
+	);
 }
 
 /**

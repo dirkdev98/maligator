@@ -27,7 +27,7 @@ import type { Test262Measurements } from "./inventory.ts";
 import { test262MainAgentCanBlock, test262ScriptStrictness } from "./policy.ts";
 import type { Test262Variant } from "./policy.ts";
 import type { Test262CaseOutcome, Test262Participant } from "./queue.ts";
-import { planTest262SharedHelpers } from "./shared-helper-plan.ts";
+import { test262HarnessNames } from "./shared-helper-plan.ts";
 import type { Test262Input } from "./types.ts";
 import {
 	test262BuildFailureObservation,
@@ -92,7 +92,7 @@ function stageTest(
 	{ file, variant, directory }: Test262Work,
 ) {
 	const test = path.join(options.corpus, file.path);
-	const [input] = test262LoadInputs(options.corpus, [file]);
+	test262LoadInputs(options.corpus, [file]);
 	const scriptGoals: Record<string, "sloppy" | "strict"> = {};
 	if (!file.frontmatter.flags?.includes("module"))
 		scriptGoals[test] = test262ScriptStrictness(file, variant) ? "strict" : "sloppy";
@@ -107,12 +107,11 @@ function stageTest(
 			staged: new Set<string>(),
 			harness: new Set<string>(),
 		};
-	const plan = planTest262SharedHelpers(input!, (name) =>
-		readFileSync(path.join(options.scratch, "harness", name), "utf8"),
-	);
 	const harness = new Set<string>();
-	const imports = plan.helpers.map(({ id }) => {
-		const helper = path.join(options.scratch, "harness", id);
+	const imports = test262HarnessNames(file.frontmatter).map((name) => {
+		const helper = path.join(options.scratch, "harness", name);
+		if (!statSync(helper, { throwIfNoEntry: false })?.isFile())
+			throw new Error(`missing Test262 harness script: ${helper}`);
 		harness.add(fileId(options, helper));
 		scriptGoals[helper] = "sloppy";
 		return `import ${JSON.stringify(path.relative(directory, helper))};`;

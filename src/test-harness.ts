@@ -256,7 +256,7 @@ export interface BackendPairResult {
 	interpreted: string;
 }
 
-/** Build the entry in both execution formats for a fixture that compares backends. */
+/** Builds a native executable and a portable image in separate fixture compilations. */
 export function buildBackendPairFromOneProgramImage(
 	options: Omit<BuildOptions, "compiled">,
 ): BackendPairResult {

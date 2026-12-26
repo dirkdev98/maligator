@@ -26,7 +26,7 @@ import {
 import { ccExtraFlags, perfStatsEnabled, sanitizerMode } from "../build-flags.ts";
 import type { SanitizerMode } from "../build-flags.ts";
 import { touchCacheEntry } from "../cache-management.ts";
-import { maligatorCacheDirectory } from "../cache-root.ts";
+import { COMPILER_STORE_DIRECTORY, maligatorCacheDirectory } from "../cache-root.ts";
 import { PACK_ABI_VERSION } from "../compiler/abi.ts";
 import {
 	HOST_IMPORTS,
@@ -61,6 +61,7 @@ import type {
 	LinuxPackManifest,
 	LinuxPackTarget,
 	PackFile,
+	PackTrust,
 	PrimordialPolicy,
 	ResolvedPack,
 	RuntimeCompilerComponent,
@@ -88,6 +89,7 @@ import type {
 } from "../native-profile.ts";
 import {
 	ensureNativeArtifacts,
+	readNativeArtifactMetadata,
 	runtimeHeaderHash,
 	runtimeProfiledFunctions,
 } from "../runtime-build.ts";
@@ -98,6 +100,7 @@ import {
 	runtimeTarget,
 	ZIG_CC_FLAGS,
 } from "../runtime-target.ts";
+import { Store } from "../store/store.ts";
 import { PINNED_ZIG_VERSION } from "../toolchain-fetch.ts";
 import { requireToolchain, toolArguments } from "../toolchain.ts";
 import type { ToolExecutable, Toolchain } from "../toolchain.ts";
@@ -516,18 +519,30 @@ function readHit<Pack extends RuntimePack | LinuxRuntimePack>(
 	packJson: string,
 	identity: string,
 	target: Pack["target"],
+	trust?: PackTrust,
 ): Pack | undefined {
 	const directory = path.dirname(packJson);
 	if (!existsSync(directory)) return undefined;
-	try {
-		const pack = readPack(packJson) as Pack;
+	const checked = (trust?: PackTrust) => {
+		const pack = readPack(packJson, trust) as Pack;
 		if (
 			pack.target !== target ||
 			pack.identity !== identity ||
 			!Number.isSafeInteger(pack.objectCount)
 		)
 			throw new Error(`${packJson}: not a manifest this preparation writes`);
-		verifyIntlData(directory, pack.intlData);
+		verifyIntlData(directory, pack.intlData, trust);
+		return pack;
+	};
+	try {
+		let pack: Pack;
+		try {
+			pack = checked(trust);
+		} catch (error) {
+			// A verification record can fail to write even when the pack is sound.
+			if (trust === undefined) throw error;
+			pack = checked();
+		}
 		touchCacheEntry(directory);
 		return pack;
 	} catch (error) {
@@ -541,6 +556,52 @@ function readHit<Pack extends RuntimePack | LinuxRuntimePack>(
 		rmSync(discarded, { recursive: true, force: true });
 		return undefined;
 	}
+}
+
+/** Use the archives' recorded digests to look up a pack. Its own copies are
+ * verified on a hit. Only a miss needs to open the original build artifacts.
+ */
+function findPack<
+	Pack extends RuntimePack | LinuxRuntimePack,
+	Plan extends { identity: string },
+>(
+	context: NativeBuildContext,
+	target: Pack["target"],
+	store: string,
+	plan: (artifacts: NativeArtifacts) => Plan,
+	phase: (name: string) => void,
+) {
+	const trust = {
+		store: new Store(path.join(context.cacheDirectory, COMPILER_STORE_DIRECTORY)),
+	};
+	const locate = (planned: Plan) => {
+		const directory = path.join(store, planned.identity);
+		const packJson = path.join(directory, "pack.json");
+		const includeDirectory = path.join(directory, "include");
+		return { directory, packJson, includeDirectory, planned };
+	};
+
+	const metadata = readNativeArtifactMetadata(context);
+	phase("runtimeIdentity");
+	let checkedIdentity: string | undefined;
+	if (metadata !== undefined) {
+		const result = locate(plan(metadata));
+		phase("identity");
+		checkedIdentity = result.planned.identity;
+		const hit = readHit<Pack>(result.packJson, checkedIdentity, target, trust);
+		phase("verifyHit");
+		if (hit !== undefined) return { ...result, hit };
+	}
+
+	const artifacts = ensureNativeArtifacts(context);
+	phase("runtimeArtifacts");
+	const result = locate(plan(artifacts));
+	phase(checkedIdentity === undefined ? "identity" : "finalIdentity");
+	const hit =
+		result.planned.identity === checkedIdentity
+			? undefined
+			: readHit<Pack>(result.packJson, result.planned.identity, target, trust);
+	return { ...result, hit };
 }
 
 const nativeModuleInstallers = new Map(
@@ -1157,9 +1218,6 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 				profdata: context.toolchain.tools.profdata,
 			}
 		: undefined;
-	const artifacts = ensureNativeArtifacts(context);
-	phase("runtimeArtifacts");
-
 	const { path: sdkPath, version: sdkVersion } = macosSdk(environment);
 	const sdk = { version: sdkVersion };
 	const cc = context.toolchain.tools.cc;
@@ -1170,9 +1228,6 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 	);
 	phase("toolchainQueries");
 
-	const runtime = runtimeLinkPlan(artifacts);
-	// The pack's own stubs name what the runtime takes from the system's libraries.
-	const runtimeFlags = runtime.flags.filter((flag) => flag !== "-lc++");
 	// The C driver always appends compiler-rt's builtins, which provide helpers such
 	// as the availability checks, so a direct link has to list them itself.
 	const toolchainInputs: Array<PackInput> = [
@@ -1186,43 +1241,55 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 		source,
 		digest: artifactFileDigest(source),
 	}));
-	const inputs = [...runtime.inputs, ...toolchainInputs];
 	const compilerAbi = compilerAbiHeader();
-	const identity = sha256(
-		JSON.stringify({
-			schema: PACK_SCHEMA,
-			realmsEnabled: context.features.realmsEnabled,
-			target: "aarch64-apple-darwin",
-			sources: packSourceDigests(),
-			recipe: recipeDigests(),
-			compilerAbi: sha256(compilerAbi),
-			runtimeHeaders: runtimeHeaderHash(runtimeDirectory, context.cacheDirectory),
-			inputs: inputs.map(({ name, digest }) => [name, digest]),
-			intlData: intlDataIdentity(runtimeDirectory),
-			compiler: context.toolchain.ccFingerprint,
-			compileArguments: [
-				...compileArguments,
-				...profileCompileArguments(profile, true),
-			].map((argument) => argument.replaceAll(repositoryRoot, "<repo>")),
-			runtimeFlags,
-			packFlags: DARWIN_PACK_LINK_FLAGS,
-			sanitizer,
-			sdk,
-			...(options.runtimeCompiler ? { runtimeCompiler: runtimeCompilerDigests() } : {}),
-		}),
-	);
-	phase("identity");
-
 	const store = path.resolve(
 		options.store ??
 			path.join(maligatorCacheDirectory(undefined, environment), "runtime-packs"),
 	);
-	const directory = path.join(store, identity);
-	const packJson = path.join(directory, "pack.json");
-	const includeDirectory = path.join(directory, "include");
-	const hit = readHit<RuntimePack>(packJson, identity, "aarch64-apple-darwin");
+	const { directory, packJson, includeDirectory, planned, hit } = findPack<
+		RuntimePack,
+		{ identity: string; inputs: Array<PackInput>; runtimeFlags: Array<string> }
+	>(
+		context,
+		"aarch64-apple-darwin",
+		store,
+		(artifacts) => {
+			const runtime = runtimeLinkPlan(artifacts);
+			// The pack's own stubs name what the runtime takes from the system's libraries.
+			const runtimeFlags = runtime.flags.filter((flag) => flag !== "-lc++");
+			const inputs = [...runtime.inputs, ...toolchainInputs];
+			const identity = sha256(
+				JSON.stringify({
+					schema: PACK_SCHEMA,
+					realmsEnabled: context.features.realmsEnabled,
+					target: "aarch64-apple-darwin",
+					sources: packSourceDigests(),
+					recipe: recipeDigests(),
+					compilerAbi: sha256(compilerAbi),
+					runtimeHeaders: runtimeHeaderHash(runtimeDirectory, context.cacheDirectory),
+					inputs: inputs.map(({ name, digest }) => [name, digest]),
+					intlData: intlDataIdentity(runtimeDirectory),
+					compiler: context.toolchain.ccFingerprint,
+					compileArguments: [
+						...compileArguments,
+						...profileCompileArguments(profile, true),
+					].map((argument) => argument.replaceAll(repositoryRoot, "<repo>")),
+					runtimeFlags,
+					packFlags: DARWIN_PACK_LINK_FLAGS,
+					sanitizer,
+					sdk,
+					...(options.runtimeCompiler
+						? { runtimeCompiler: runtimeCompilerDigests() }
+						: {}),
+				}),
+			);
+
+			return { identity, inputs, runtimeFlags };
+		},
+		phase,
+	);
+	const { identity, inputs, runtimeFlags } = planned;
 	if (hit !== undefined) {
-		phase("verifyHit");
 		return {
 			packJson,
 			pack: hit,
@@ -1529,56 +1596,67 @@ export function prepareLinuxPack(
 	const profileRuntime = instrumented
 		? linuxProfileArchive(target, toolchain.tools, environment)
 		: undefined;
-	const artifacts = ensureNativeArtifacts(context);
-	phase("runtimeArtifacts");
-
 	const { glibc, cpu } = linuxPackBaseline(target);
-	const runtime = runtimeLinkPlan(artifacts);
-	const inputs = [
-		...runtime.inputs,
-		...(profileRuntime === undefined ? [] : [profileRuntime]),
-	];
-	const runtimeFlags = linuxRuntimeFlags(target, runtime.flags);
 	const compilerAbi = compilerAbiHeader();
-	// Zig's driver chooses the glibc link from its version and the runtime's `-l`
-	// flags, both keyed here, so preparation asks it only on a miss.
-	const identity = sha256(
-		JSON.stringify({
-			schema: PACK_SCHEMA,
-			realmsEnabled: context.features.realmsEnabled,
-			target,
-			glibc,
-			cpu,
-			sources: packSourceDigests(),
-			recipe: recipeDigests(),
-			compilerAbi: sha256(compilerAbi),
-			runtimeHeaders: runtimeHeaderHash(runtimeDirectory, context.cacheDirectory),
-			inputs: runtime.inputs.map(({ name, digest }) => [name, digest]),
-			intlData: intlDataIdentity(runtimeDirectory),
-			compiler: toolchain.ccFingerprint,
-			compileArguments: [
-				...compileArguments,
-				...profileCompileArguments(profile, true),
-			].map((argument) => argument.replaceAll(repositoryRoot, "<repo>")),
-			runtimeFlags: runtime.flags,
-			packFlags,
-			sanitizerRuntime: sanitizerRuntime?.digest,
-			profileRuntime: profileRuntime?.digest,
-			...(options.runtimeCompiler ? { runtimeCompiler: runtimeCompilerDigests() } : {}),
-		}),
-	);
-	phase("identity");
-
 	const store = path.resolve(
 		options.store ??
 			path.join(maligatorCacheDirectory(undefined, environment), "runtime-packs"),
 	);
-	const directory = path.join(store, identity);
-	const packJson = path.join(directory, "pack.json");
-	const includeDirectory = path.join(directory, "include");
-	const hit = readHit<LinuxRuntimePack>(packJson, identity, target);
+	const { directory, packJson, includeDirectory, planned, hit } = findPack<
+		LinuxRuntimePack,
+		{
+			identity: string;
+			runtime: ReturnType<typeof runtimeLinkPlan>;
+			inputs: Array<PackInput>;
+			runtimeFlags: Array<string>;
+		}
+	>(
+		context,
+		target,
+		store,
+		(artifacts) => {
+			const runtime = runtimeLinkPlan(artifacts);
+			const inputs = [
+				...runtime.inputs,
+				...(profileRuntime === undefined ? [] : [profileRuntime]),
+			];
+			const runtimeFlags = linuxRuntimeFlags(target, runtime.flags);
+			// Zig's driver chooses the glibc link from its version and the runtime's `-l`
+			// flags, both keyed here, so preparation asks it only on a miss.
+			const identity = sha256(
+				JSON.stringify({
+					schema: PACK_SCHEMA,
+					realmsEnabled: context.features.realmsEnabled,
+					target,
+					glibc,
+					cpu,
+					sources: packSourceDigests(),
+					recipe: recipeDigests(),
+					compilerAbi: sha256(compilerAbi),
+					runtimeHeaders: runtimeHeaderHash(runtimeDirectory, context.cacheDirectory),
+					inputs: runtime.inputs.map(({ name, digest }) => [name, digest]),
+					intlData: intlDataIdentity(runtimeDirectory),
+					compiler: toolchain.ccFingerprint,
+					compileArguments: [
+						...compileArguments,
+						...profileCompileArguments(profile, true),
+					].map((argument) => argument.replaceAll(repositoryRoot, "<repo>")),
+					runtimeFlags: runtime.flags,
+					packFlags,
+					sanitizerRuntime: sanitizerRuntime?.digest,
+					profileRuntime: profileRuntime?.digest,
+					...(options.runtimeCompiler
+						? { runtimeCompiler: runtimeCompilerDigests() }
+						: {}),
+				}),
+			);
+
+			return { identity, runtime, inputs, runtimeFlags };
+		},
+		phase,
+	);
+	const { identity, runtime, inputs, runtimeFlags } = planned;
 	if (hit !== undefined) {
-		phase("verifyHit");
 		return { packJson, pack: hit, hit: true, includeDirectory, training, phasesMs };
 	}
 

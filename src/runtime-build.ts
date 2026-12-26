@@ -23,6 +23,7 @@ import {
 	artifactProducer,
 	publishArtifactAction,
 	readArtifactAction,
+	readArtifactActionMetadata,
 	withArtifactActionLock,
 } from "./artifact-store.ts";
 import {
@@ -45,7 +46,12 @@ import {
 	resolveNativeProfile,
 } from "./native-profile.ts";
 import type { NativeProfile, ProfiledFunction } from "./native-profile.ts";
-import { cargoBuildJobs, ensureRustArtifacts, startRustArtifacts } from "./rust-build.ts";
+import {
+	cargoBuildJobs,
+	ensureRustArtifacts,
+	readRustArtifactMetadata,
+	startRustArtifacts,
+} from "./rust-build.ts";
 import type { RustArtifacts } from "./rust-build.ts";
 import { clangMajorVersion, toolArguments } from "./toolchain.ts";
 
@@ -729,6 +735,25 @@ function publishRuntimeArchives(
 			return built;
 		},
 	);
+}
+
+/** Looks up the expected archive digests for a pack without opening the archives. */
+export function readNativeArtifactMetadata(
+	context: NativeBuildContext,
+): NativeArtifacts | undefined {
+	const layout = runtimeLayout(context);
+	const action = readArtifactActionMetadata(
+		context.cacheDirectory,
+		"runtime-archive",
+		RUNTIME_ARCHIVE_PRODUCER,
+		layout.cacheKey,
+	);
+	if (action === undefined) return undefined;
+	const c = archivesFromAction(action);
+	const rust = readRustArtifactMetadata(context);
+	return rust === undefined
+		? undefined
+		: { c, rust, linkArgs: [...c.linkArgs, ...rust.linkArgs] };
 }
 
 /**
