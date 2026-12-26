@@ -698,3 +698,23 @@ log(
 	measured.map((list) => below(list, 0)),
 	outcome(() => below(null, 0)),
 );
+
+/** What is left of an entry whose pattern names nothing, or more than there is. */
+const pattern = (entries) => {
+	let steps = 0;
+	const found = [];
+	for (const [] of entries) steps++;
+	for (const [a, b, c, d, e, f, g, h, i, j] of entries)
+		found.push([a, b, c, d, e, f, g, h, i, j].join());
+	return [steps, ...found];
+};
+log(
+	"patterns",
+	pattern(
+		new Map([
+			["a", 1],
+			["b", 2],
+		]),
+	),
+	pattern(new Set([[], [1, 2, 3]])),
+);

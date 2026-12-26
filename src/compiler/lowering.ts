@@ -5766,7 +5766,10 @@ function encode<Relocation>(
 						call();
 						asm.jump(done);
 					});
-				} else call();
+				} else {
+					call();
+					asm.bind(done);
+				}
 				return;
 			}
 			case Op.Element: {
