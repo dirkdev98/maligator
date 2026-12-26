@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	PerformanceProcessMemoryError,
 	runBoundedProcess,
@@ -43,6 +43,14 @@ async function eventuallyExists(file: string): Promise<boolean> {
 	return false;
 }
 
+function failingMemorySampler(directory: string, script: string): void {
+	const command = process.platform === "darwin" ? "pgrep" : "ps";
+	writeFileSync(path.join(directory, command), `#!/bin/sh\n${script}\nexit 2\n`, {
+		mode: 0o755,
+	});
+	vi.stubEnv("PATH", `${directory}${path.delimiter}${process.env.PATH ?? ""}`);
+}
+
 describe("bounded performance processes", () => {
 	it("stops a group whose descendant outgrows the memory limit", async () => {
 		const grow =
@@ -55,6 +63,60 @@ describe("bounded performance processes", () => {
 			}),
 		).rejects.toBeInstanceOf(PerformanceProcessMemoryError);
 	});
+
+	it.skipIf(process.platform === "win32")(
+		"stops a capped process and its descendant when the memory sampler fails",
+		async () => {
+			const directory = mkdtempSync(path.join(os.tmpdir(), "mal-perf-sampler-"));
+			const pidFile = path.join(directory, "child.pid");
+			const environment = { ...process.env, CHILD_PID_FILE: pidFile };
+			failingMemorySampler(
+				directory,
+				'for i in 1 2 3 4 5 6 7 8 9 10; do [ -s "$CHILD_PID_FILE" ] && break; /bin/sleep 0.1; done\necho "sampler failed" >&2',
+			);
+			vi.stubEnv("CHILD_PID_FILE", pidFile);
+			try {
+				await expect(
+					runBoundedProcess(
+						"/bin/sh",
+						["-c", '/bin/sleep 30 & echo "$!" > "$CHILD_PID_FILE"; wait'],
+						{ environment, timeoutMs: 2_500, memoryLimitBytes: 1024 ** 3 },
+					),
+				).rejects.toThrow(/could not measure memory.*sampler failed/s);
+				const descendant = Number(readFileSync(pidFile, "utf8"));
+				vi.unstubAllEnvs();
+				expect(await eventuallyStopped(descendant)).toBe(true);
+			} finally {
+				vi.unstubAllEnvs();
+				rmSync(directory, { recursive: true, force: true });
+			}
+		},
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"returns a clean exit when the process disappears during sampling",
+		async () => {
+			const directory = mkdtempSync(path.join(os.tmpdir(), "mal-perf-sampler-race-"));
+			const marker = path.join(directory, "sampling");
+			failingMemorySampler(directory, ': > "$SAMPLING_MARKER"; /bin/sleep 0.25');
+			vi.stubEnv("SAMPLING_MARKER", marker);
+			try {
+				await expect(
+					runBoundedProcess(
+						"/bin/sh",
+						[
+							"-c",
+							'while [ ! -f "$SAMPLING_MARKER" ]; do /bin/sleep 0.02; done; echo completed',
+						],
+						{ environment: process.env, timeoutMs: 2_500, memoryLimitBytes: 1024 ** 3 },
+					),
+				).resolves.toMatchObject({ stdout: "completed\n", exitCode: 0 });
+			} finally {
+				vi.unstubAllEnvs();
+				rmSync(directory, { recursive: true, force: true });
+			}
+		},
+	);
 
 	it("streams child progress while retaining the complete result", async () => {
 		const streamed = { stdout: "", stderr: "" };

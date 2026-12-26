@@ -31,30 +31,53 @@ export class PerformanceProcessTimeoutError extends Error {}
 
 export class PerformanceProcessMemoryError extends Error {}
 
+function groupExists(group: number): boolean {
+	try {
+		process.kill(-group, 0);
+		return true;
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		// A detached group of this process's children can return EPERM on Darwin
+		// after all its members have become zombies.
+		if (code === "ESRCH" || (code === "EPERM" && process.platform === "darwin"))
+			return false;
+		throw error;
+	}
+}
+
+function readMemoryTool(command: string, args: Array<string>): Promise<string> {
+	return new Promise((resolve, reject) => {
+		execFile(command, args, (error, stdout) => {
+			if (error) reject(error);
+			else resolve(stdout);
+		});
+	});
+}
+
 /**
  * Memory of a process group. macOS compresses and swaps out the pages of a process that
  * outgrows the machine, which its resident size leaves out and its footprint counts.
  */
-function groupMemoryBytes(group: number): Promise<number> {
-	const read = (command: string, args: ReadonlyArray<string>) =>
-		new Promise<string>((resolve) => {
-			// A process can exit between the listing and its measurement, which fails either tool.
-			execFile(command, [...args], (_error, stdout) => resolve(stdout));
-		});
-	const total = (output: string, pattern: RegExp) =>
-		[...output.matchAll(pattern)].reduce((sum, match) => sum + Number(match[1]), 0);
-	if (process.platform !== "darwin")
-		return read("ps", ["-o", "rss=", "-g", String(group)]).then(
-			(output) => total(output, /(\d+)/g) * 1024,
-		);
-	return read("pgrep", ["-g", String(group)])
-		.then((output) => output.split("\n").filter(Boolean))
-		.then((pids) =>
-			pids.length === 0
-				? ""
-				: read("footprint", ["-f", "bytes", ...pids.flatMap((pid) => ["-p", pid])]),
-		)
-		.then((output) => total(output, /^.*\[\d+\]: .*Footprint: (\d+) B/gm));
+async function groupMemoryBytes(group: number): Promise<number> {
+	if (process.platform !== "darwin") {
+		const output = await readMemoryTool("ps", ["-o", "rss=", "-g", String(group)]);
+		const rows = output.trim().split(/\s+/);
+		if (rows.some((row) => !/^\d+$/.test(row)))
+			throw new Error("ps returned invalid RSS");
+		return rows.reduce((sum, row) => sum + Number(row) * 1024, 0);
+	}
+	const output = await readMemoryTool("pgrep", ["-g", String(group)]);
+	const pids = output.trim().split("\n");
+	if (pids.some((pid) => !/^\d+$/.test(pid)))
+		throw new Error("pgrep returned invalid PIDs");
+	const footprint = await readMemoryTool("footprint", [
+		"-f",
+		"bytes",
+		...pids.flatMap((pid) => ["-p", pid]),
+	]);
+	const rows = [...footprint.matchAll(/^.*\[\d+\]: .*Footprint: (\d+) B/gm)];
+	if (rows.length === 0) throw new Error("footprint returned no process measurements");
+	return rows.reduce((sum, row) => sum + Number(row[1]), 0);
 }
 
 export class PerformanceProcessInterruptedError extends Error {
@@ -91,6 +114,7 @@ export function runBoundedProcess(
 		let stderr = "";
 		let timedOut = false;
 		let overLimitBytes: number | undefined;
+		let memoryFailure: Error | undefined;
 		let interrupted: NodeJS.Signals | undefined;
 		let settled = false;
 		let forceStop: NodeJS.Timeout | undefined;
@@ -108,15 +132,32 @@ export function runBoundedProcess(
 		process.once("SIGTERM", onTerminate);
 		const { memoryLimitBytes } = options;
 		let memoryCheck: NodeJS.Timeout | undefined;
-		const checkMemory = async () => {
-			const bytes = await groupMemoryBytes(child.pid!);
-			if (settled) return;
-			if (bytes > memoryLimitBytes!) {
+		const checkMemory = async (group: number, limit: number) => {
+			let bytes: number;
+			try {
+				bytes = await groupMemoryBytes(group);
+			} catch (error) {
+				if (settled || timedOut || interrupted !== undefined) return;
+				try {
+					if (!groupExists(group)) return;
+				} catch (probeError) {
+					error = new AggregateError([error, probeError]);
+				}
+				memoryFailure = new Error(
+					`could not measure memory for process group ${group}: ${error instanceof Error ? error.message : String(error)}`,
+					{ cause: error },
+				);
+				stopProcessGroup(child, "SIGKILL");
+				return;
+			}
+			if (settled || timedOut || interrupted !== undefined) return;
+			if (bytes > limit) {
 				overLimitBytes = bytes;
 				stopProcessGroup(child, "SIGKILL");
-			} else memoryCheck = setTimeout(() => void checkMemory(), 1_000);
+			} else memoryCheck = setTimeout(() => void checkMemory(group, limit), 1_000);
 		};
-		if (memoryLimitBytes !== undefined && child.pid !== undefined) void checkMemory();
+		if (memoryLimitBytes !== undefined && child.pid !== undefined)
+			void checkMemory(child.pid, memoryLimitBytes);
 		const cleanup = () => {
 			clearTimeout(timeout);
 			clearTimeout(memoryCheck);
@@ -169,6 +210,10 @@ export function runBoundedProcess(
 			}
 			if (interrupted !== undefined) {
 				reject(new PerformanceProcessInterruptedError(interrupted));
+				return;
+			}
+			if (memoryFailure !== undefined) {
+				reject(memoryFailure);
 				return;
 			}
 			if (signal !== null) {
