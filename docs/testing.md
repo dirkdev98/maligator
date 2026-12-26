@@ -146,8 +146,8 @@ Do not guess when a regression plausibly belongs in more than one lane, such as
 Test262 versus native or WPT versus native. Ask the user which acceptance boundary
 they want before adding the test.
 
-Supply a prepared runtime pack to give more of the worker budget to concurrent native
-fixtures. See [Worker budgets](#worker-budgets) for the controls.
+The native runners prepare the base and selected profiling packs before they start
+the test processes. See [Worker budgets](#worker-budgets) for the controls.
 
 ## Focused compiler verification
 
@@ -432,20 +432,27 @@ allocations are capped at the available CPUs. `--workers` overrides the environm
 default for the gate. Plans and reports record the effective budget and each stage's
 test workers, child, shared and preparation build jobs.
 
-Unit Vitest uses up to the full test-worker budget. Native stages with a prepared
-pack can run one test process per worker, up to the number of selected files. That
-gives four processes on a four-worker Linux runner and three on a three-worker macOS
-runner. Set `MALIGATOR_RUNTIME_PACK` to the prepared pack for the dimension you run.
-Use `MALIGATOR_SANITIZER_RUNTIME_PACK` for the sanitizer stages in a mixed gate, and
+Unit Vitest uses up to the full test-worker budget. The native and sanitizer wrappers
+resolve their base and selected fixture packs before launching Vitest, with the
+whole build budget available for preparation. The pack preparer validates and reuses
+a matching cache entry. A missing pack builds before the fixture compiler deadline
+starts. The gate and standalone wrappers then use up to one process per worker,
+capped by the number of selected files. A plan describes this allocation after
+preparation and leaves the cache untouched.
+
+Use `node scripts/native-test-pack.ts --lane sanitizer --list -- <files>` to list the
+pack variants for a sanitizer selection. Omit `--list` to prepare them and return the
+manifest paths. Linux sanitizer shards use the same selection for their cache snapshots.
+
+To supply a pack explicitly, set `MALIGATOR_RUNTIME_PACK` for the dimension you run.
+Use `MALIGATOR_SANITIZER_RUNTIME_PACK` for sanitizer stages in a mixed gate and
 `MALIGATOR_DRIVER_PACK` as a fallback for normal native fixtures.
 
-With no supplied pack, native stages run one process per two workers, rounded up.
-GitHub Actions sanitizer jobs also use that split when they restore neither a job
-nor a shared native cache snapshot. The base pack may still leave fixture-specific
-variants to build. Each test process gets an equal whole share of build jobs. A
-single file gets the whole budget, and a native batch can take any leftover job from
-the shared pool without waiting for it. Global setup can use the whole budget before
-processes start.
+Native stages without pack preparation or a supplied pack run one process per two
+workers, rounded up. GitHub Actions sanitizer jobs also use that split when they
+restore neither native cache snapshot. Each test process gets an equal whole share
+of build jobs. A single file gets the whole budget, and a native batch can take any
+leftover job from the shared pool without waiting for it.
 
 Use `--sanitizer-workers 1` in a gate, or `MAL_SANITIZER_WORKERS=1` in the focused
 runner, to give all build jobs to one process when fixture-specific runtime packs
@@ -458,9 +465,9 @@ preparation. Reports follow manifest order. With `--policy bail`, WPT stops star
 programs on the first observed abort and lets active programs finish. The report ends
 at the first aborting result in manifest order. Cargo compiles Rust tests before
 running the Rust test pool.
-The smoke lane skips Vitest's pack preparation and uses the CI-prepared manifest.
-Linux pack preparation installs the pinned Zig. That manifest is also available to the
-standards lane.
+The smoke lane skips prewarming and uses the CI-prepared manifest when supplied.
+Linux pack preparation uses the pinned Zig. The CI-prepared manifest is also
+available to the standards lane.
 `MAL_BUILD_JOBS` and `CARGO_BUILD_JOBS` can lower a build pool further; neither can
 raise it above the inherited allocation. Resource controls survive canonical
 environment cleaning without retaining ambient runtime modes.

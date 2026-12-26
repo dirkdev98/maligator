@@ -4,7 +4,6 @@ import { sanitizerTestEnvironment } from "../src/build-flags.ts";
 import { CommandProgress } from "../src/command-progress.ts";
 import { TEST_TELEMETRY_ENV } from "../src/test-telemetry.ts";
 import {
-	nativeTestWorkload,
 	nestedTestWorkerAllocation,
 	testProcessBuildJobs,
 	workerBudget,
@@ -15,6 +14,7 @@ import {
 	commandEnvironmentPlan,
 	requirementsForCommand,
 } from "./command-requirements.ts";
+import { plannedNativeTestWorkload, prepareNativeTestPacks } from "./native-test-pack.ts";
 import { cleanTestEnvironment } from "./test-environment.ts";
 import { runTestProcess } from "./test-process.ts";
 
@@ -30,7 +30,7 @@ export function sanitizerEnvironment(
 	const { testWorkers } = nestedTestWorkerAllocation(
 		budget,
 		selectedTestFiles,
-		nativeTestWorkload(environment, true),
+		plannedNativeTestWorkload(sanitizerTestEnvironment(platform, environment), platform),
 		requestedTestWorkers === undefined
 			? undefined
 			: workerCount(requestedTestWorkers, "MAL_SANITIZER_WORKERS", budget, budget),
@@ -59,6 +59,9 @@ export function sanitizerEnvironment(
 		MAL_SANITIZER_WORKERS: String(testWorkers),
 		MAL_TEST_WORKERS: String(testWorkers),
 		MAL_PREPARATION_BUILD_JOBS: String(preparationBuildJobs),
+		...(environment.MAL_NATIVE_PREWARM === undefined
+			? {}
+			: { MAL_NATIVE_PREWARM: environment.MAL_NATIVE_PREWARM }),
 	};
 	return sanitizerTestEnvironment(platform, {
 		...shared,
@@ -67,14 +70,12 @@ export function sanitizerEnvironment(
 }
 
 export async function runSanitizerTests(args = process.argv.slice(2)): Promise<number> {
-	const selectedTestFiles = args.filter((argument) =>
-		argument.endsWith(".test.ts"),
-	).length;
+	const selectedTestFiles = args.filter((argument) => argument.endsWith(".test.ts"));
 	const selected = sanitizerEnvironment(
 		process.platform,
 		process.env,
 		os.availableParallelism(),
-		selectedTestFiles,
+		selectedTestFiles.length,
 	);
 	const mode = selected.MAL_UBSAN === "1" ? "UBSan" : "ASan+UBSan";
 	const keepArtifacts = args.includes("--keep-artifacts");
@@ -104,11 +105,20 @@ export async function runSanitizerTests(args = process.argv.slice(2)): Promise<n
 	}
 	const progress = new CommandProgress("sanitize");
 	progress.stage(1, 1, `${mode} native tests on ${process.platform}`);
+	const environment = cleanTestEnvironment(selected);
+	environment.MALIGATOR_RUNTIME_PACK = (
+		await prepareNativeTestPacks(environment, [
+			"run",
+			"--project",
+			"native",
+			...testArguments,
+		])
+	).packJson;
 	const status = await runTestProcess(
 		process.execPath,
 		["node_modules/vitest/vitest.mjs", "run", "--project", "native", ...testArguments],
 		{
-			environment: cleanTestEnvironment(selected),
+			environment,
 			keepArtifacts,
 			sharedBuildJobs: testProcessBuildJobs(
 				Number(selected.MALIGATOR_WORKERS),

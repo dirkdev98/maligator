@@ -49,7 +49,7 @@ describe("sanitizer runner", () => {
 	});
 
 	it("uses UBSan on Darwin where ASan deadlocks during loader initialization", () => {
-		expect(sanitizerEnvironment("darwin", {}, 8)).toMatchObject({
+		expect(sanitizerEnvironment("darwin", { MAL_NATIVE_PREWARM: "0" }, 8)).toMatchObject({
 			MALIGATOR_WORKERS: "4",
 			CARGO_BUILD_JOBS: "4",
 			MAL_BUILD_JOBS: "4",
@@ -63,7 +63,7 @@ describe("sanitizer runner", () => {
 	});
 
 	it("uses the combined ASan and UBSan compiler mode elsewhere", () => {
-		expect(sanitizerEnvironment("linux", {}, 8)).toMatchObject({
+		expect(sanitizerEnvironment("linux", { MAL_NATIVE_PREWARM: "0" }, 8)).toMatchObject({
 			MALIGATOR_WORKERS: "4",
 			CARGO_BUILD_JOBS: "4",
 			MAL_ASAN: "1",
@@ -87,7 +87,7 @@ describe("sanitizer runner", () => {
 		).toMatchObject({ MAL_BUILD_JOBS: "3", MAL_SANITIZER_WORKERS: "4" });
 	});
 
-	it("allocates one worker per selected sanitizer file when its pack is supplied", () => {
+	it("plans sanitizer workers after automatic pack preparation", () => {
 		const files = [
 			"tests/native/example.test.ts",
 			"tests/native/other-example.test.ts",
@@ -102,15 +102,22 @@ describe("sanitizer runner", () => {
 					env: {
 						...process.env,
 						GITHUB_ACTIONS: undefined,
-						MALIGATOR_RUNTIME_PACK: "sanitizer/pack.json",
+						MALIGATOR_RUNTIME_PACK: undefined,
+						MALIGATOR_NATIVE_CACHE_RESTORED: undefined,
+						MALIGATOR_NATIVE_SHARED_RESTORED: undefined,
+						MAL_NATIVE_PREWARM: undefined,
 						MALIGATOR_WORKERS: "4",
 						MAL_SANITIZER_WORKERS: undefined,
 					},
 				},
 			),
 		) as { environment: NodeJS.ProcessEnv };
+		const budget = Number(plan.environment.MALIGATOR_WORKERS);
+		const canPrepare =
+			(process.platform === "linux" && ["x64", "arm64"].includes(process.arch)) ||
+			(process.platform === "darwin" && process.arch === "arm64");
 		const workers = String(
-			Math.min(files.length, Number(plan.environment.MALIGATOR_WORKERS)),
+			Math.min(files.length, canPrepare ? budget : Math.ceil(budget / 2)),
 		);
 		expect(plan.environment).toMatchObject({
 			MAL_TEST_WORKERS: workers,
