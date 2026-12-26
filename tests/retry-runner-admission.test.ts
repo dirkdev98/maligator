@@ -13,8 +13,22 @@ const run = {
 	head_branch: "main",
 	head_repository: { full_name: repository },
 };
-const admitted = { id: 101, status: "completed", conclusion: "success", runner_id: 1 };
-const denied = { id: 102, status: "completed", conclusion: "cancelled", runner_id: 0 };
+const admitted = {
+	id: 101,
+	name: "Linux quality",
+	status: "completed",
+	conclusion: "success",
+	runner_id: 1,
+	steps: [],
+};
+const denied = {
+	id: 102,
+	name: "Linux ARM64 sanitizer 1/4",
+	status: "completed",
+	conclusion: "cancelled",
+	runner_id: 0,
+	steps: [],
+};
 const admissionAnnotations = [
 	{
 		annotation_level: "failure",
@@ -27,6 +41,19 @@ const admissionAnnotations = [
 			"Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.",
 	},
 ];
+const gateFailure = [
+	{ annotation_level: "failure", message: "Process completed with exit code 1." },
+];
+const checkVerdicts = ["Linux check", "Linux ARM64 check"].map((name, index) => ({
+	...admitted,
+	id: 110 + index,
+	name,
+	conclusion: "failure",
+	steps: [
+		{ name: "Require every lane to succeed", conclusion: "failure" },
+		{ name: "Verify complete canonical coverage", conclusion: "skipped" },
+	],
+}));
 
 it("rejects a missing run ID when the Node entry script has no import.meta.main", () => {
 	const hook = `
@@ -63,6 +90,56 @@ describe("hosted runner admission retry", () => {
 			() => admissionAnnotations,
 		);
 		expect(retry).toEqual([denied.id, secondDenial.id]);
+	});
+
+	it("retries a denied Linux lane whose only other failures are its Check verdict jobs", () => {
+		expect(
+			admissionRetryJobs(
+				run,
+				repository,
+				() => [admitted, ...checkVerdicts, denied],
+				(id) => (id === denied.id ? admissionAnnotations : gateFailure),
+			),
+		).toEqual([denied.id]);
+	});
+
+	it("leaves a failed Check gate red when its only denial is macOS", () => {
+		expect(
+			admissionRetryJobs(
+				run,
+				repository,
+				() => [{ ...denied, name: "macOS ARM smoke" }, ...checkVerdicts],
+				(id) => (id === denied.id ? admissionAnnotations : gateFailure),
+			),
+		).toEqual([]);
+	});
+
+	it("leaves Check red when an admitted lane fails during setup alongside a denial", () => {
+		const failedSetup = {
+			...denied,
+			id: 103,
+			runner_id: 2,
+			conclusion: "failure",
+			steps: [{ name: "Set up job", conclusion: "failure" }],
+		};
+		expect(
+			admissionRetryJobs(
+				run,
+				repository,
+				() => [{ ...denied, name: "macOS ARM smoke" }, ...checkVerdicts, failedSetup],
+				(id) => {
+					if (id === denied.id) return admissionAnnotations;
+					if (id === failedSetup.id)
+						return [
+							{
+								annotation_level: "failure",
+								message: "Failed to resolve action download info.",
+							},
+						];
+					return gateFailure;
+				},
+			),
+		).toEqual([]);
 	});
 
 	it("leaves a run with a test failure and an admission failure red", () => {

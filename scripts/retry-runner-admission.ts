@@ -22,9 +22,14 @@ interface WorkflowRun {
 
 interface WorkflowJob {
 	readonly id: number;
+	readonly name: string;
 	readonly runner_id: number | null;
 	readonly status: string;
 	readonly conclusion: string | null;
+	readonly steps: ReadonlyArray<{
+		readonly name: string;
+		readonly conclusion: string | null;
+	}>;
 }
 
 interface CheckAnnotation {
@@ -44,6 +49,46 @@ function trustedFirstFailure(run: WorkflowRun, repository: string): boolean {
 	);
 }
 
+const linuxFixtureProducer =
+	/^(?:native|sanitizer) (?:(?:base|driver) )?fixture packs \//;
+const linuxCheckGate = {
+	step: "Require every lane to succeed",
+	dependsOn: (name: string) => {
+		const lane = name.replace(/^Linux(?: ARM64)? /, "");
+		return (
+			lane !== name &&
+			(lane === "quality" ||
+				lane.startsWith("standards (") ||
+				/^(?:native|sanitizer) \d+\/\d+$/.test(lane) ||
+				linuxFixtureProducer.test(lane))
+		);
+	},
+};
+const ciDependencyGates = new Map([
+	["Linux check", linuxCheckGate],
+	["Linux ARM64 check", linuxCheckGate],
+	[
+		"Linux remainder coverage",
+		{
+			step: "Require each remainder lane to succeed",
+			dependsOn: (name: string) => {
+				const lane = name.replace(/^Linux(?: ARM64)? /, "");
+				return (
+					lane !== name &&
+					(lane.startsWith("remaining ") || linuxFixtureProducer.test(lane))
+				);
+			},
+		},
+	],
+	[
+		"Extended CI / Extended CI coverage",
+		{
+			step: "Require each Extended CI lane to succeed",
+			dependsOn: (name: string) => name.startsWith("Extended CI / "),
+		},
+	],
+]);
+
 export function admissionRetryJobs(
 	run: WorkflowRun,
 	repository: string,
@@ -51,27 +96,42 @@ export function admissionRetryJobs(
 	readAnnotations: (jobId: number) => ReadonlyArray<CheckAnnotation>,
 ): Array<number> {
 	if (!trustedFirstFailure(run, repository)) return [];
-	const retry: Array<number> = [];
+	const denied: Array<WorkflowJob> = [];
+	const dependencyFailures: Array<(name: string) => boolean> = [];
+	const ci = run.path.split("@", 1)[0] === ".github/workflows/ci.yml";
 	for (const job of readJobs(run.id)) {
 		if (job.status !== "completed") return [];
 		if (job.conclusion === "success" || job.conclusion === "skipped") continue;
-		// GitHub records admission denials as cancelled jobs before any runner is assigned.
-		if (
-			(job.conclusion !== "cancelled" && job.conclusion !== "failure") ||
-			(job.runner_id !== 0 && job.runner_id !== null)
-		)
-			return [];
+		if (job.conclusion !== "cancelled" && job.conclusion !== "failure") return [];
 		const failures = readAnnotations(job.id).filter(
 			({ annotation_level }) => annotation_level === "failure",
 		);
+		if (job.runner_id === 0 || job.runner_id === null) {
+			if (
+				failures.length === 0 ||
+				failures.some(({ message }) => message !== ADMISSION_FAILURE)
+			)
+				return [];
+			denied.push(job);
+			continue;
+		}
+		const gate = ci ? ciDependencyGates.get(job.name) : undefined;
+		const failedSteps = job.steps.filter(({ conclusion }) => conclusion === "failure");
 		if (
-			failures.length === 0 ||
-			failures.some(({ message }) => message !== ADMISSION_FAILURE)
+			gate === undefined ||
+			job.conclusion !== "failure" ||
+			failedSteps.length !== 1 ||
+			failedSteps[0]?.name !== gate.step ||
+			failures.length !== 1 ||
+			failures[0]?.message !== "Process completed with exit code 1."
 		)
 			return [];
-		retry.push(job.id);
+		dependencyFailures.push(gate.dependsOn);
 	}
-	return retry;
+	// GitHub's failed-jobs rerun also reruns the verdict jobs downstream of these denials.
+	if (dependencyFailures.some((dependsOn) => !denied.some(({ name }) => dependsOn(name))))
+		return [];
+	return denied.map(({ id }) => id);
 }
 
 function ghJson<T>(endpoint: string, paginate = false): T {
