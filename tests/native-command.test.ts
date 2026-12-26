@@ -245,7 +245,7 @@ test("a background command completes with an error when its wrapper cannot deliv
 		const source = `
 import { startNativeCommand } from ${JSON.stringify(new URL("../src/native-command.ts", import.meta.url).href)};
 const command = startNativeCommand(${JSON.stringify(context())}, process.execPath, [
-	"-e", 'console.error("wrapper interrupted"); process.kill(process.ppid, "SIGKILL")'
+	"-e", 'process.kill(process.ppid, "SIGKILL"); setTimeout(() => console.error("tool finished"), 50)'
 ]);
 command.wait();
 `;
@@ -256,7 +256,7 @@ command.wait();
 			killSignal: "SIGKILL",
 		});
 		expect(result.status, result.error?.message).toBe(1);
-		expect(result.stderr).toMatch(/missing exit status[\s\S]*wrapper interrupted/);
+		expect(result.stderr).toMatch(/missing exit status[\s\S]*tool finished/);
 	});
 });
 

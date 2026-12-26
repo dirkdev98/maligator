@@ -197,7 +197,8 @@ export function startNativeCommand(
 				"/bin/sh",
 				[
 					"-c",
-					`${shellCommand(command)} 3>&-
+					// The tool inherits the writer so EOF waits for it even if the wrapper dies.
+					`${shellCommand(command)}
 printf '%s\\n' "$?" >&3`,
 				],
 				{
