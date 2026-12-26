@@ -183,7 +183,8 @@ describe.skipIf(!buildsNative)("R10 graph reuse under import changes", () => {
 		traced(target, pack);
 		rewrite(target, "use/i1.js", "import { C1 }", "import { C1, C2 }");
 		rewrite(target, "use/i1.js", "return x + C1", "return x + C2");
-		// It still reads the same module, so the graph, its order and every list stay.
+		// It still reads the same module, so the graph and its order stay. It drops the fact
+		// of one constant, and asks for the export and the fact of the other.
 		expect(graph(traced(target, pack))).toEqual({
 			mode: "built",
 			emitted: ["use/i1.js#read1"],
@@ -192,7 +193,7 @@ describe.skipIf(!buildsNative)("R10 graph reuse under import changes", () => {
 			importEdgesCopied: 0,
 			linkOrderEntries: 0,
 			indexRebuilds: 0,
-			indexUpdates: 0,
+			indexUpdates: 1,
 			rediscoverBecause: null,
 		});
 		expectCorrect(target, pack);

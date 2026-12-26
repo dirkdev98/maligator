@@ -121,12 +121,13 @@ export interface JobSpan {
  * `graphBytesWritten` a stored graph among the blob bytes. Dependency traversal (`moduleVisits`, `modulesReopened`,
  * `familyVisits` for families whose inputs are resolved, `importChecks` for imported names
  * looked up to link a module, `constantChecks` for constants compared with their previous
- * definition or reads, `readerChecks` for questions of other modules compared with
- * what an edit changed, and `linkOrderSteps` taken to order the modules for linking),
+ * definition or reads, `answerChecks` for questions that modules asked of an edited one
+ * whose answers are compared, `readerChecks` for modules and families found through an
+ * answer that changed, and `linkOrderSteps` taken to order the modules for linking),
  * dependency structure the build constructs rather than reuses from the previous
  * head (`nodesCreated` build nodes, `importEdgesCopied` from the head into them,
  * `linkOrderEntries` written to a new link order, `indexRebuilds` of a graph-wide
- * index, `indexUpdates` of one list of a persisted index and `reachabilitySteps`,
+ * index or walks over a whole one, `indexUpdates` of one list of a persisted index and `reachabilitySteps`,
  * the import edges followed to find which modules static imports reach),
  * work on the committed graph (`changedModuleVisits` for modules found by edited path and
  * `graphChangeVisits` for entries compared to the stored graph), what selects the runtime
@@ -178,6 +179,7 @@ export const COUNTERS = [
 	"familyKeys",
 	"importChecks",
 	"constantChecks",
+	"answerChecks",
 	"readerChecks",
 	"linkOrderSteps",
 	"nodesCreated",

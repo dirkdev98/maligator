@@ -460,7 +460,7 @@ new Worker(new URL("./child.js", import.meta.url))
 
 	interface Changes {
 		modules: Array<[number, unknown]>;
-		readers: Record<string, Array<number>>;
+		readers: Record<string, Array<[Array<number>, Array<string>]>>;
 		constantReaders: Record<string, Array<string>>;
 		observations: Array<[number, unknown]>;
 	}
@@ -470,7 +470,10 @@ new Worker(new URL("./child.js", import.meta.url))
 			({ modules }) => (modules[0]![0] = 1000),
 		],
 		["another module's position", ({ modules }) => (modules[0]![0] -= 1)],
-		["a reader the graph doesn't have", ({ readers }) => (readers["a.js"] = [1000])],
+		[
+			"a reader the graph doesn't have",
+			({ readers }) => (readers["a.js"] = [[[1000], ["xa"]]]),
+		],
 		["the last reader of a module without any", ({ readers }) => (readers["a.js"] = [])],
 		[
 			"the last constant to read one that none read",

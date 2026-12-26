@@ -1,17 +1,22 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { storedHead } from "../../bench/poc/scaling/harness.ts";
 import type { TraceDocument } from "../../bench/poc/scaling/harness.ts";
 import {
 	build,
 	buildsNative,
 	cleanCopy,
 	executableDigest,
+	expectControlBytes,
 	outputs,
 	preparedPack,
+	recordFiles,
 	removeProjects,
+	save,
 	sourceProject,
+	withRebuilds,
 } from "./support.ts";
 import type { Project } from "./support.ts";
 
@@ -74,8 +79,12 @@ function rewrite(target: Project, file: string, from: string, to: string): void 
 	writeFileSync(absolute, text.replace(from, to));
 }
 
-function traced(target: Project, pack: string): TraceDocument {
-	const result = build(target, pack);
+function traced(
+	target: Project,
+	pack: string,
+	args: ReadonlyArray<string> = [],
+): TraceDocument {
+	const result = build(target, pack, args);
 	if (result.status !== 0 || !result.trace?.ok)
 		throw new Error(`build failed (${result.status}):\n${result.stderr}`);
 	return result.trace;
@@ -108,6 +117,13 @@ function expectCorrect(target: Project, pack: string): void {
 	const clean = cleanCopy(target);
 	expect(build(clean, pack).status).toBe(0);
 	expect(executableDigest(target)).toBe(executableDigest(clean));
+}
+
+/** Fails unless the store holds the head that a build from scratch makes, its index included. */
+function expectCleanHead(target: Project, pack: string): void {
+	const clean = cleanCopy(target);
+	traced(clean, pack);
+	expect(storedHead(target.store).head).toEqual(storedHead(clean.store).head);
 }
 
 describe.skipIf(!buildsNative)("R10 reverse dependencies", () => {
@@ -226,6 +242,158 @@ describe.skipIf(!buildsNative)("R10 reverse dependencies", () => {
 		},
 	);
 
+	/** A module of `count` functions that each read a constant of their own from `dep.js`. */
+	function siblings(count: number, imported: boolean) {
+		const all = Array.from({ length: count }, (_, at) => at);
+		const constants = (x: number) =>
+			[`export const x = ${x}`, ...all.map((at) => `export const y${at} = ${at}`)].join(
+				"\n",
+			);
+		const target = sourceProject({
+			"dep.js": constants(10),
+			"reader.js": [
+				`import { ${["x", ...(imported ? all.map((at) => `y${at}`) : [])].join(", ")} } from "./dep.js"`,
+				"export function read(v) { return v + x }",
+				...all.map(
+					(at) =>
+						`export function other${at}(v) { return v + ${imported ? `y${at}` : at} }`,
+				),
+			].join("\n"),
+			"main.js": `import { read, ${all.map((at) => `other${at}`).join(", ")} } from "./reader.js"
+const n = Number(process.argv[2])
+console.log(read(n), ${all.map((at) => `other${at}(n)`).join(", ")})
+`,
+		});
+		return { target, edit: (x: number) => save(target, { "dep.js": constants(x) }) };
+	}
+
+	test.each(["restart", "watch"] as const)(
+		"an edit of one constant costs as much whatever the siblings of its reader import (%s)",
+		async (mode) => {
+			const costs: Array<unknown> = [];
+			for (const [count, imported] of [
+				[16, false],
+				[16, true],
+				[128, true],
+			] as const) {
+				const { target, edit } = siblings(count, imported);
+				await withRebuilds(mode, target, pack, async (rebuild) => {
+					for (const x of [11, 12]) {
+						const { counters, families } = await rebuild(() => edit(x));
+						const emitted = families.filter(({ action }) => action === "emitted");
+						expect(emitted.map(({ id }) => id)).toEqual(["reader.js#read"]);
+						const { familyVisits, familyKeys, modulesReopened } = counters;
+						const { readerChecks, indexUpdates, indexRebuilds } = counters;
+						costs.push({
+							familyVisits,
+							familyKeys,
+							modulesReopened,
+							readerChecks,
+							indexUpdates,
+							indexRebuilds,
+						});
+					}
+				});
+				expectControlBytes(target, pack);
+				expectCleanHead(target, pack);
+			}
+			// The module that asked for the constant, and the function in it.
+			const cost = {
+				familyVisits: 1,
+				familyKeys: 1,
+				modulesReopened: 1,
+				readerChecks: 2,
+				indexUpdates: 0,
+				indexRebuilds: 0,
+			};
+			expect(costs).toEqual(costs.map(() => cost));
+		},
+	);
+
+	/** Two modules whose functions read `x` or `y` of `dep.js`, one of them by other names. */
+	function throughNames(): Project {
+		const functions = (names: ReadonlyArray<string>, value: string) =>
+			names
+				.map((name) => `export function ${name}(v) { return v + ${value} }\n`)
+				.join("");
+		return sourceProject({
+			"dep.js": "export const x = 10\nexport const y = 20\nexport const z = 30\n",
+			"named.js": 'export { x as renamed, y as x } from "./dep.js"\n',
+			"near.js": `import { x, y } from "./dep.js"\n${functions(["a", "b"], "x")}${functions(["c"], "y")}`,
+			"far.js": `import { renamed, x } from "./named.js"\n${functions(["d"], "renamed")}${functions(["e"], "x")}`,
+			"main.js": `import { a, b, c } from "./near.js"
+import { d, e } from "./far.js"
+const n = Number(process.argv[2])
+console.log(a(n), b(n), c(n), d(n), e(n))
+`,
+		});
+	}
+
+	test.each([
+		["one participant", []],
+		["shuffled workers", ["--workers", "3", "--perturb", "1"]],
+		["workers in another order", ["--workers", "3", "--perturb", "2"]],
+	])(
+		"an edit of one constant reaches all who read it, in several modules and by another name (%s)",
+		(_name, args) => {
+			const target = throughNames();
+			traced(target, pack, args);
+			rewrite(target, "dep.js", "x = 10", "x = 11");
+			const { emitted, familyVisits } = work(traced(target, pack, args));
+			expect([...emitted].sort()).toEqual(["far.js#d", "near.js#a", "near.js#b"]);
+			expect(familyVisits).toBe(3);
+			expectControlBytes(target, pack);
+			expectCleanHead(target, pack);
+		},
+	);
+
+	test("an edit that takes a constant away fails like a clean build, and putting it back mends it", () => {
+		const target = throughNames();
+		traced(target, pack);
+		rewrite(target, "dep.js", "export const x", "const x");
+		const failed = build(target, pack);
+		const clean = build(cleanCopy(target), pack, ["--workers", "0", "--persist", "off"]);
+		expect(failed.status).not.toBe(0);
+		expect([failed.status, failed.stderr]).toEqual([clean.status, clean.stderr]);
+		rewrite(target, "dep.js", "const x = 10", "export const x = 12");
+		traced(target, pack);
+		expectControlBytes(target, pack);
+		expectCleanHead(target, pack);
+	});
+
+	test("a function that starts to read another constant follows that one and no longer the first", () => {
+		const { target } = siblings(4, true);
+		traced(target, pack);
+		rewrite(target, "reader.js", "return v + x", "return v + y3");
+		traced(target, pack);
+		expectCleanHead(target, pack);
+		const emitted = (from: string, to: string) => {
+			rewrite(target, "dep.js", from, to);
+			const { emitted } = work(traced(target, pack));
+			expectCorrect(target, pack);
+			expectCleanHead(target, pack);
+			return emitted;
+		};
+		expect(emitted("x = 10", "x = 11")).toEqual([]);
+		expect([...emitted("y3 = 3", "y3 = 4")].sort()).toEqual([
+			"reader.js#other3",
+			"reader.js#read",
+		]);
+		rewrite(target, "reader.js", "read(v) { return v + y3", "read(v) { return v + x");
+		traced(target, pack);
+		expectCleanHead(target, pack);
+	});
+
+	test("two constants edited at once reach the reader of each in one module", () => {
+		const { target } = siblings(4, true);
+		traced(target, pack);
+		rewrite(target, "dep.js", "x = 10", "x = 11");
+		rewrite(target, "dep.js", "y3 = 3", "y3 = 4");
+		const { emitted } = work(traced(target, pack));
+		expect([...emitted].sort()).toEqual(["reader.js#other3", "reader.js#read"]);
+		expectCorrect(target, pack);
+	});
+
 	test("a constant that takes an equal value from another module follows that one from then on", () => {
 		const target = sourceProject({
 			"a.js": "export const A = 3\n",
@@ -273,6 +441,34 @@ export function other(a) { return a + last.v }
 		expectCorrect(target, pack);
 	});
 
+	/** Another program of a project, which shares its store. */
+	function from(target: Project, entry: string): Project {
+		return {
+			...target,
+			graph: { ...target.graph, entry: path.join(target.graph.root, entry) },
+			output: `${target.output}-${entry}`,
+		};
+	}
+
+	test("what a module asks since another program resolved it is new to the first one", () => {
+		const reader = 'import { read } from "./reader.js"\nconsole.log(typeof read())\n';
+		const target = sourceProject({
+			"dep.js": "export const x = 1\n",
+			"reader.js": 'import { x } from "./dep.js"\nexport function read() { return x }\n',
+			"main.js": reader,
+			"again.js": reader,
+		});
+		traced(target, pack);
+		const [head] = recordFiles(target.store, "product");
+		rewrite(target, "dep.js", "const x = 1", "function x() { return 1 }");
+		traced(from(target, "again.js"), pack);
+		traced(target, pack);
+		expectCorrect(target, pack);
+		for (const { file } of recordFiles(target.store, "product"))
+			if (file !== head!.file) rmSync(file);
+		expectCleanHead(target, pack);
+	});
+
 	test("a module that another program resolved since is looked at as a whole", () => {
 		const target = sourceProject({
 			"dep.js": "export const x = 1\nexport const y = 1\n",
@@ -283,15 +479,9 @@ export function other(a) { return a + last.v }
 			"again.js":
 				'import { first, second } from "./reader.js"\nconsole.log(second(), first())\n',
 		});
-		const other: Project = {
-			...target,
-			graph: {
-				...target.graph,
-				entry: path.join(target.graph.root, "again.js"),
-			},
-			output: `${target.output}-again`,
-		};
+		const other = from(target, "again.js");
 		traced(target, pack);
+		const [head] = recordFiles(target.store, "product");
 		traced(other, pack);
 		rewrite(target, "dep.js", "x = 1", "x = 2");
 		traced(other, pack);
@@ -299,6 +489,9 @@ export function other(a) { return a + last.v }
 		rewrite(target, "dep.js", "x = 2\nexport const y = 1", "x = 1\nexport const y = 3");
 		traced(target, pack);
 		expectCorrect(target, pack);
+		for (const { file } of recordFiles(target.store, "product"))
+			if (file !== head!.file) rmSync(file);
+		expectCleanHead(target, pack);
 	});
 
 	test("a constant rewritten to the same value re-solves only itself", () => {

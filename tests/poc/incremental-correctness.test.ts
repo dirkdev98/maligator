@@ -2610,15 +2610,16 @@ ${kept}export function consume(x) { mark(); return x * value }
 		const graph = JSON.parse(readFileSync(graphFile(project.store), "utf8")) as {
 			index: {
 				positions: Record<string, number>;
-				readers: Record<string, Array<number>>;
+				readers: Record<string, Array<[by: Array<number>, questions: Array<string>]>>;
 			};
 		};
 		const { positions, readers } = graph.index;
 		const position = positions["consumer.js"]!;
-		const filed = Object.entries(readers).filter(([, by]) => by.includes(position));
+		const filed = Object.values(readers)
+			.flat()
+			.filter(([by]) => by.includes(position));
 		expect(filed.length).toBeGreaterThan(0);
-		for (const [module, by] of filed)
-			readers[module] = by.filter((other) => other !== position);
+		for (const [by] of filed) by.splice(by.indexOf(position), 1);
 		const store = new Store(project.store);
 		const { digest } = store.putBlob(Buffer.from(JSON.stringify(graph)));
 		store.putRecord("product", key, { ...head, graph: digest });

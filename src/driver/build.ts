@@ -454,7 +454,7 @@ interface Asked {
 	readonly by: Askers;
 }
 
-type Askers = Readonly<Record<string, Readonly<Record<ReadKey, ReadonlyArray<number>>>>>;
+type Askers = Readonly<Record<string, Lists<number>>>;
 
 /** The position in `Askers` that stands for linking the module's imports. */
 const LINKS = -1;
@@ -509,8 +509,6 @@ interface HeadModule {
 	/** In source order. */
 	readonly imports: ReadonlyArray<ImportUse>;
 	readonly exports: ModuleOutline["exports"];
-	/** What its links and the inputs of its families asked of modules, by module id. */
-	readonly reads: Readonly<Record<string, ReadonlyArray<ReadKey>>>;
 	/** The digest of `ModuleRecord.asked`, for a module that asked anything. */
 	readonly asked?: string;
 	/** The free globals its families use, which select the installers a link names. */
@@ -528,9 +526,9 @@ interface HeadModule {
  * The snapshot a later build validates before it opens anything: every observed
  * input, the module graph with interfaces and link order, one bucket per module and
  * the published product. Family records stay in per-module records, so the head
- * stays small and an unchanged build reads nothing else. What each module asked of the
- * others and every solved constant let an edit reopen only the modules that consume
- * what changed.
+ * stays small and an unchanged build reads nothing else. Who asked what of each module
+ * and every solved constant let an edit reopen only the modules that consume what
+ * changed.
  */
 interface ProductHead extends HeadFields, HeadGraph {}
 
@@ -597,7 +595,7 @@ interface HeadGraph {
 	readonly index: HeadIndex;
 }
 
-const HEAD_SCHEMA = 22;
+const HEAD_SCHEMA = 23;
 
 /**
  * The graph of a head as a build that discovered it stored it, in a blob named by its
@@ -653,6 +651,13 @@ interface StoredGraph {
 const CHANGES_SHARE = 1 / 4;
 
 /**
+ * The questions about a module that the same modules asked, with the positions of those.
+ * Most modules share theirs with none, so this takes a third less of a head than a list
+ * for each question, and every build reads the head.
+ */
+type AskedAlike = readonly [by: ReadonlyArray<number>, questions: ReadonlyArray<ReadKey>];
+
+/**
  * Lookups into `ProductHead.modules`, persisted with them. An edit that keeps the
  * import graph shares them with the previous head and replaces only the lists its
  * modules changed, so a build never walks the graph to find a module or its
@@ -666,8 +671,8 @@ interface HeadIndex {
 	readonly linkedManifests: Readonly<Record<string, true>>;
 	/** Position in `modules`, by module id. */
 	readonly positions: Readonly<Record<string, number>>;
-	/** Positions of the modules that asked something of a module, by its id. */
-	readonly readers: Readonly<Record<string, ReadonlyArray<number>>>;
+	/** What the links and families of modules asked of a module, by its id. */
+	readonly readers: Lists<AskedAlike>;
 	/** Bindings of the constants whose initializers read a constant, by binding. */
 	readonly constantReaders: Readonly<Record<string, ReadonlyArray<string>>>;
 	/**
@@ -2053,9 +2058,9 @@ class BuildRun {
 				trace.details.rediscoverBecause = `the record of ${node.id} is missing`;
 				return await this.#rediscover();
 			}
-			for (const { id, keys } of changes.answered(node.id, before, node.outline!)) {
+			for (const { id, key } of changes.answered(node.id, before, node.outline!)) {
 				reopen.set(id, false);
-				if (keys.some(asksExport)) relinked.add(id);
+				if (asksExport(key)) relinked.add(id);
 			}
 		}
 		const changedFacts = trace.stage("refresh-constants", () =>
@@ -2092,11 +2097,11 @@ class BuildRun {
 			}
 		}
 		for (const binding of changedFacts) {
-			for (const { id } of changes.solved(binding))
+			for (const id of changes.solved(binding))
 				if (!reopen.has(id)) reopen.set(id, false);
 		}
 		for (const { module, name } of changedObjects) {
-			for (const { id } of changes.objectChanged(module, name))
+			for (const id of changes.objectChanged(module, name))
 				if (!reopen.has(id)) reopen.set(id, false);
 		}
 		for (const node of edited) reopen.delete(node.id);
@@ -2282,8 +2287,9 @@ class BuildRun {
 			changes.set(id, changed);
 			this.#objectChanges.set(id, changes);
 			const before = new Set<string>();
-			for (const [module, keys] of Object.entries(headEntry(previous, id)!.reads))
-				for (const key of keys) {
+			const asked = this.#askedBefore(this.#node(id), previous.index);
+			for (const [module, questions] of Object.entries(asked))
+				for (const key of Object.keys(questions)) {
 					const name = changedName(key);
 					if (name === undefined) continue;
 					before.add(bindingKey(module, name));
@@ -2327,10 +2333,11 @@ class BuildRun {
 		counts: (id: string) => boolean,
 	): boolean {
 		const keys = [changedByKey(name), changedByKey(EVERY_OBJECT)];
-		return (own(index.readers, module) ?? []).some((position) => {
-			const { id, reads } = modules[position]!;
-			return counts(id) && own(reads, module)!.some((key) => keys.includes(key));
-		});
+		return (own(index.readers, module) ?? []).some(
+			([by, questions]) =>
+				questions.some((key) => keys.includes(key)) &&
+				by.some((position) => counts(modules[position]!.id)),
+		);
 	}
 
 	/** The previous head's entry for a module that has no node in this build. */
@@ -5357,27 +5364,42 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		let index: HeadIndex;
 		let edited: EditedLists | undefined;
 		if (base !== undefined) {
-			moduleChanges = this.#touched().map((node) => [
+			const touched = this.#touched();
+			moduleChanges = touched.map((node) => [
 				base.index.positions[node.id]!,
 				this.#headEntry(node),
 			]);
 			({ index, edited } = updatedIndex(
 				base.index,
-				moduleChanges.map(([position, after]) => ({
-					before: base.modules[position]!,
-					after,
-				})),
+				moduleChanges.map(([position, after], at) => {
+					const { asked } = touched[at]!;
+					return {
+						before: base.modules[position]!,
+						after,
+						asked: asked && {
+							before: this.#askedBefore(touched[at]!, base.index),
+							after: asked.by,
+						},
+					};
+				}),
 				trace,
 			));
 			if (!sameInputs)
 				index = { ...index, linkedManifests: linkedManifestPaths(resolutions) };
 		} else {
-			modules = this.#order!.map((module) => {
+			const nodes = this.#order!.map((module) => {
 				if (!isNode(module)) throw new Error(`${module.id} has no build node`);
-				return this.#headEntry(module);
+				return module;
 			});
+			modules = nodes.map((node) => this.#headEntry(node));
 			trace.count("indexRebuilds");
-			index = graphIndex(modules, resolutions, this.#program?.evaluation, trace);
+			index = graphIndex(
+				modules,
+				nodes.map(({ asked }) => asked?.by ?? {}),
+				resolutions,
+				this.#program?.evaluation,
+				trace,
+			);
 		}
 		const reach = this.#objectReach();
 		// Roles follow from the graph.
@@ -5492,6 +5514,20 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		});
 	}
 
+	/**
+	 * What a module asked in the previous head. Its record says so unless a build of
+	 * another program resolved the module since.
+	 */
+	#askedBefore(node: Node, index: HeadIndex): Askers {
+		const { digest, prior } = node;
+		if (prior?.asked === undefined) return {};
+		const record =
+			prior.digest === digest ? this.#moduleRecord(node) : this.#priorRecord(node);
+		return record?.asked?.digest === prior.asked
+			? record.asked.by
+			: askedAt(index, index.positions[node.id]!, this.#c.trace);
+	}
+
 	#headEntry(node: Node): HeadModule {
 		const { outline } = node;
 		const constants = (outline ?? node.prior!).constants.map(({ name }) => ({
@@ -5516,7 +5552,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			digest: node.digest,
 			imports: this.#importUses(node),
 			exports: node.exports!,
-			...readsOf(node),
+			...askedDigest(node),
 			globals,
 			languageMembers,
 			...(objects === undefined ? {} : { objects }),
@@ -6161,26 +6197,59 @@ function linkedManifestPaths(
 	return manifests;
 }
 
+/** The positions of the modules that asked each question about a module. */
+type Questions = Map<ReadKey, Array<number>>;
+
+function addAsker(questions: Questions, key: ReadKey, position: number): void {
+	const by = questions.get(key);
+	if (by === undefined) questions.set(key, [position]);
+	else by.push(position);
+}
+
+function questionsOf(asked: ReadonlyArray<AskedAlike>): Questions {
+	return new Map(
+		asked.flatMap(([by, keys]) => keys.map((key) => [key, [...by]] as const)),
+	);
+}
+
+/** The inverse of `questionsOf`, in an order that doesn't depend on how they were asked. */
+function askedAlike(questions: Questions): ReadonlyArray<AskedAlike> {
+	const groups = new Map<string, readonly [Array<number>, Array<ReadKey>]>();
+	for (const key of [...questions.keys()].sort()) {
+		const by = questions.get(key)!.sort((left, right) => left - right);
+		const name = by.join();
+		const group = groups.get(name);
+		if (group === undefined) groups.set(name, [by, [key]]);
+		else group[1].push(key);
+	}
+	return [...groups.values()];
+}
+
 /**
- * Indexes the modules of a graph, given in link order. Keys are module ids, which end
- * in a module extension, and bindings, which hold a `#`, so none names an inherited
- * property; reads still go through `own`.
+ * Indexes the modules of a graph and what each `asked`, both in link order. Keys are
+ * module ids, which end in a module extension, and bindings, which hold a `#`, so none
+ * names an inherited property; reads still go through `own`.
  */
 function graphIndex(
 	modules: ReadonlyArray<HeadModule>,
+	asked: ReadonlyArray<Askers>,
 	resolutions: ReadonlyArray<Resolution>,
 	order: ReadonlyMap<string, number> | undefined,
 	trace: Trace,
 ): HeadIndex {
 	const positions: Record<string, number> = {};
 	const sources: Record<string, Array<number>> = {};
-	const readers: Record<string, Array<number>> = {};
+	const readers = new Map<string, Questions>();
 	const constantReaders: Record<string, Array<string>> = {};
 	const reexporters: Record<string, Array<number>> = {};
 	modules.forEach((module, position) => {
 		positions[module.id] = position;
 		(sources[module.path] ??= []).push(position);
-		for (const id of Object.keys(module.reads)) (readers[id] ??= []).push(position);
+		for (const [id, keys] of Object.entries(asked[position]!)) {
+			let questions = readers.get(id);
+			if (questions === undefined) readers.set(id, (questions = new Map()));
+			for (const key of Object.keys(keys)) addAsker(questions, key, position);
+		}
 		for (const id of module.reexports ?? []) (reexporters[id] ??= []).push(position);
 		for (const [dependency, reader] of constantEdges(module))
 			(constantReaders[dependency] ??= []).push(reader);
@@ -6212,7 +6281,9 @@ function graphIndex(
 		positions,
 		sources,
 		linkedManifests: linkedManifestPaths(resolutions),
-		readers,
+		readers: Object.fromEntries(
+			[...readers].map(([id, questions]) => [id, askedAlike(questions)]),
+		),
 		constantReaders,
 		dynamicOnly,
 		reexporters,
@@ -6220,23 +6291,42 @@ function graphIndex(
 	};
 }
 
+/** An entry of a head that a build made again. */
+interface ReplacedModule {
+	readonly before: HeadModule;
+	readonly after: HeadModule;
+	/** Undefined for a module that this build didn't resolve. */
+	readonly asked: { readonly before: Askers; readonly after: Askers } | undefined;
+}
+
 /**
  * The index after `replaced` changed their entries without changing their positions
- * or imports: the lists of the reads and constant dependencies that differ are
+ * or imports: the lists of the questions and constant dependencies that differ are
  * replaced, and every other list, like the positions, is shared.
  */
 function updatedIndex(
 	index: HeadIndex,
-	replaced: ReadonlyArray<{ readonly before: HeadModule; readonly after: HeadModule }>,
+	replaced: ReadonlyArray<ReplacedModule>,
 	trace: Trace,
 ): { readonly index: HeadIndex; readonly edited: EditedLists } {
-	const readers = new Map<string, Array<number>>();
+	const questions = new Map<string, Questions>();
 	const constantReaders = new Map<string, Array<string>>();
-	for (const { before, after } of replaced) {
+	for (const { before, after, asked } of replaced) {
 		const position = index.positions[after.id]!;
-		const reads = (module: HeadModule) =>
-			Object.keys(module.reads).map((id): [string, number] => [id, position]);
-		editLists(index.readers, readers, reads(before), reads(after));
+		for (const id of Object.keys({ ...asked?.before, ...asked?.after })) {
+			const [had, has] = [own(asked!.before, id) ?? {}, own(asked!.after, id) ?? {}];
+			if (sameList(Object.keys(had), Object.keys(has))) continue;
+			const lists = questions.get(id) ?? questionsOf(own(index.readers, id) ?? []);
+			questions.set(id, lists);
+			for (const key of Object.keys(has))
+				if (own(had, key) === undefined) addAsker(lists, key, position);
+			for (const key of Object.keys(had)) {
+				if (own(has, key) !== undefined) continue;
+				const by = (lists.get(key) ?? []).filter((other) => other !== position);
+				if (by.length === 0) lists.delete(key);
+				else lists.set(key, by);
+			}
+		}
 		editLists(
 			index.constantReaders,
 			constantReaders,
@@ -6244,11 +6334,24 @@ function updatedIndex(
 			constantEdges(after),
 		);
 	}
+	for (const list of constantReaders.values()) list.sort();
+	const readers = new Map([...questions].map(([id, lists]) => [id, askedAlike(lists)]));
 	trace.count("indexUpdates", readers.size + constantReaders.size);
 	return {
 		index: withEditedLists(index, readers, constantReaders),
 		edited: { readers, constantReaders },
 	};
+}
+
+/** What the module at a position asked, which takes a walk over every question of a head. */
+function askedAt({ readers }: HeadIndex, position: number, trace: Trace): Askers {
+	trace.count("indexRebuilds");
+	const asked: Record<string, Record<ReadKey, ReadonlyArray<number>>> = {};
+	for (const [id, groups] of Object.entries(readers))
+		for (const [by, questions] of groups)
+			if (by.includes(position))
+				for (const key of questions) (asked[id] ??= {})[key] = by;
+	return asked;
 }
 
 type Lists<T> = Readonly<Record<string, ReadonlyArray<T>>>;
@@ -6261,12 +6364,12 @@ interface EditedLists {
 
 function withEditedLists(
 	index: HeadIndex,
-	readers: ReadonlyMap<string, ReadonlyArray<number>>,
+	readers: ReadonlyMap<string, ReadonlyArray<AskedAlike>>,
 	constantReaders: ReadonlyMap<string, ReadonlyArray<string>>,
 ): HeadIndex {
 	return {
 		...index,
-		readers: withLists(index.readers, readers, (left, right) => left - right),
+		readers: withLists(index.readers, readers),
 		constantReaders: withLists(index.constantReaders, constantReaders),
 	};
 }
@@ -6429,7 +6532,8 @@ function changedLists<T>(
 	const changed: Record<string, ReadonlyArray<T>> = {};
 	for (const key of keys) {
 		const list = own(after, key) ?? [];
-		if (!sameList(own(before, key) ?? [], list)) changed[key] = list;
+		if (JSON.stringify(own(before, key) ?? []) !== JSON.stringify(list))
+			changed[key] = list;
 	}
 	return changed;
 }
@@ -6453,7 +6557,7 @@ function composedHead(
 		!removes(readers, changes.readers) ||
 		!removes(constantReaders, changes.constantReaders) ||
 		Object.values(changes.readers).some((list) =>
-			list.some((position) => base.modules[position] === undefined),
+			list.some(([by]) => by.some((position) => base.modules[position] === undefined)),
 		)
 	)
 		return undefined;
@@ -6514,17 +6618,16 @@ function editLists<T extends string | number>(
 	for (const entry of after) if (!had.has(edge(entry))) list(entry[0]).push(entry[1]);
 }
 
-/** `lists` with the `edited` lists in place, sorted; the same object when none was edited. */
+/** `lists` with the `edited` lists in place; the same object when none was edited. */
 function withLists<T>(
 	lists: Lists<T>,
 	edited: ReadonlyMap<string, ReadonlyArray<T>>,
-	compare?: (left: T, right: T) => number,
 ): Lists<T> {
 	if (edited.size === 0) return lists;
 	const merged: Record<string, ReadonlyArray<T>> = { ...lists };
 	for (const [key, list] of edited) {
 		if (list.length === 0) delete merged[key];
-		else merged[key] = list.toSorted(compare);
+		else merged[key] = list;
 	}
 	return merged;
 }
@@ -6558,10 +6661,13 @@ function hasComplexExports(exports: ModuleOutline["exports"]): boolean {
 class ChangedAnswers {
 	readonly #head: ProductHead;
 	readonly #trace: Trace;
-	/** By module id, for a module whose source changed. */
-	readonly #answers = new Map<string, (key: ReadKey) => boolean>();
-	/** The questions for constants whose facts changed, by module id. */
-	readonly #facts = new Map<string, Set<ReadKey>>();
+	/** Who asked what of a module, by its id, for the modules that answer differently. */
+	readonly #questions = new Map<string, Questions>();
+	/** By module id, the questions it asked whose answer changed, with the module they are about. */
+	readonly #got = new Map<
+		string,
+		Array<{ readonly id: string; readonly key: ReadKey }>
+	>();
 
 	constructor(head: ProductHead, trace: Trace) {
 		this.#head = head;
@@ -6570,56 +6676,50 @@ class ChangedAnswers {
 
 	/** Takes in the new source of a module. Returns who asked for what it answers differently. */
 	answered(id: string, before: ModuleOutline, after: ModuleOutline) {
-		const changed = changedAnswers(before, after);
-		this.#answers.set(id, changed);
-		return this.#readersOf(id, changed);
+		const keys = [...this.#askedOf(id).keys()];
+		if (keys.length === 0) return [];
+		this.#trace.count("answerChecks", keys.length);
+		return keys
+			.filter(changedAnswers(before, after))
+			.flatMap((key) => this.#readersOf(id, key).map((reader) => ({ id: reader, key })));
 	}
 
 	/** Takes in a constant whose fact changed or that is gone, and returns who asked for it. */
-	solved(binding: string) {
+	solved(binding: string): Array<string> {
 		const id = bindingModule(binding);
-		const fact = constantKey(binding.slice(id.length + 1));
-		const facts = this.#facts.get(id);
-		if (facts === undefined) this.#facts.set(id, new Set([fact]));
-		else facts.add(fact);
-		return this.#readersOf(id, (key) => key === fact);
+		return this.#readersOf(id, constantKey(binding.slice(id.length + 1)));
 	}
 
 	/** Takes in that the program may change a constant object now, or no longer can. */
-	objectChanged(id: string, name: string) {
-		const question = changesKey(name);
-		const facts = this.#facts.get(id);
-		if (facts === undefined) this.#facts.set(id, new Set([question]));
-		else facts.add(question);
-		return this.#readersOf(id, (key) => key === question);
+	objectChanged(id: string, name: string): Array<string> {
+		return this.#readersOf(id, changesKey(name));
 	}
 
-	/** The askers of anything that changed. */
-	askers(asker: string, by: Askers): Set<number> {
-		const found = new Set<number>();
-		for (const id of new Set([...this.#answers.keys(), ...this.#facts.keys()])) {
-			const asked = Object.entries(own(by, id) ?? {});
-			this.#trace.count("readerChecks", asked.length);
-			for (const [key, positions] of asked)
-				if (
-					this.#facts.get(id)?.has(key) ||
-					// Its own source did not change.
-					(id !== asker && this.#answers.get(id)?.(key))
-				)
-					for (const position of positions) found.add(position);
+	/** The positions in `by`, what module `reader` asked, of who got an answer that changed. */
+	askers(reader: string, by: Askers): Set<number> {
+		const got = this.#got.get(reader) ?? [];
+		this.#trace.count("readerChecks", got.length);
+		return new Set(got.flatMap(({ id, key }) => own(own(by, id) ?? {}, key) ?? []));
+	}
+
+	#askedOf(id: string): Questions {
+		let questions = this.#questions.get(id);
+		if (questions === undefined) {
+			questions = questionsOf(own(this.#head.index.readers, id) ?? []);
+			this.#questions.set(id, questions);
 		}
-		return found;
+		return questions;
 	}
 
-	/** The modules that asked module `id` something that `changed`, and what. */
-	#readersOf(id: string, changed: (key: ReadKey) => boolean) {
-		const { modules, index } = this.#head;
-		return (own(index.readers, id) ?? []).flatMap((position) => {
-			const reader = modules[position]!;
-			const asked = own(reader.reads, id) ?? [];
-			this.#trace.count("readerChecks", asked.length);
-			const keys = asked.filter(changed);
-			return keys.length > 0 ? [{ id: reader.id, keys }] : [];
+	#readersOf(id: string, key: ReadKey): Array<string> {
+		const positions = this.#askedOf(id).get(key) ?? [];
+		this.#trace.count("readerChecks", positions.length);
+		return positions.map((position) => {
+			const reader = this.#head.modules[position]!.id;
+			const got = this.#got.get(reader);
+			if (got === undefined) this.#got.set(reader, [{ id, key }]);
+			else got.push({ id, key });
+			return reader;
 		});
 	}
 }
@@ -6657,20 +6757,15 @@ function askedOf(
 	};
 }
 
-/** What the head says of the questions of a module, those of its previous one if this build asked none. */
-function readsOf({ asked, prior }: Node): Pick<HeadModule, "reads" | "asked"> {
-	if (asked === undefined)
-		return {
-			reads: prior?.reads ?? {},
-			...(prior?.asked === undefined ? {} : { asked: prior.asked }),
-		};
-	const reads = Object.fromEntries(
-		Object.entries(asked.by).map(([id, keys]) => [id, Object.keys(keys)]),
-	);
-	return {
-		reads,
-		...(Object.keys(reads).length === 0 ? {} : { asked: asked.digest }),
-	};
+/** What names the questions of a module, those of its previous head if this build asked none. */
+function askedDigest({ asked, prior }: Node): Pick<HeadModule, "asked"> {
+	const digest =
+		asked === undefined
+			? prior?.asked
+			: Object.keys(asked.by).length === 0
+				? undefined
+				: asked.digest;
+	return digest === undefined ? {} : { asked: digest };
 }
 
 function sameList<T>(left: ReadonlyArray<T>, right: ReadonlyArray<T>): boolean {
