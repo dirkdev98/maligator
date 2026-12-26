@@ -6,6 +6,7 @@ import {
 	readdirSync,
 	readFileSync,
 	rmSync,
+	writeFileSync,
 } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -16,6 +17,7 @@ import {
 	runNativeCommands,
 	startNativeCommand,
 } from "../src/native-command.ts";
+import { onSmallStack } from "./helpers/small-stack.ts";
 
 function shell(script: string) {
 	return { tool: "/bin/sh", args: ["-c", script] };
@@ -255,6 +257,23 @@ command.wait();
 		});
 		expect(result.status, result.error?.message).toBe(1);
 		expect(result.stderr).toMatch(/missing exit status[\s\S]*wrapper interrupted/);
+	});
+});
+
+test("does not execute a small-stack fixture when the stack limit cannot be set", () => {
+	inDirectory((directory) => {
+		const binary = path.join(directory, "fixture");
+		writeFileSync(binary, "#!/bin/sh\necho 'fixture started'\n", { mode: 0o755 });
+		const result = spawnSync(
+			"/bin/sh",
+			["-c", 'ulimit -s 960 && exec "$1"', "sh", onSmallStack(binary)],
+			{
+				encoding: "utf8",
+			},
+		);
+		expect(result.status).toBeGreaterThan(0);
+		expect(result.stderr).toMatch(/limit/i);
+		expect(result.stdout).toBe("");
 	});
 });
 

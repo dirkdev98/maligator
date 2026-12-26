@@ -7,6 +7,8 @@ import { writeFileSync } from "node:fs";
  */
 export function onSmallStack(binary: string): string {
 	const script = `${binary}-small-stack`;
-	writeFileSync(script, `#!/bin/sh\nulimit -s 1024\nexec "${binary}"\n`, { mode: 0o755 });
+	writeFileSync(script, `#!/bin/sh\nulimit -s 1024 && exec "${binary}"\n`, {
+		mode: 0o755,
+	});
 	return script;
 }
