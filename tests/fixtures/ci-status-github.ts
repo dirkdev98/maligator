@@ -60,13 +60,16 @@ export function githubResponse(
 
 if (isMainModule(import.meta.url)) {
 	const endpoint = process.argv[3]!;
-	const nextPoll = process.env.CI_STATUS_NEXT_POLL!;
+	const nextPoll = process.env.CI_STATUS_NEXT_POLL;
 	const evidence = JSON.parse(
-		(existsSync(nextPoll)
+		(nextPoll !== undefined && existsSync(nextPoll)
 			? process.env.CI_STATUS_NEXT_RUNS
 			: process.env.CI_STATUS_RUNS)!,
 	) as Array<FixtureRun>;
-	if (new URL(endpoint, "https://example.invalid").pathname.endsWith("/actions/runs"))
+	if (
+		nextPoll !== undefined &&
+		new URL(endpoint, "https://example.invalid").pathname.endsWith("/actions/runs")
+	)
 		writeFileSync(nextPoll, "polled");
 	process.stdout.write(`${githubResponse(endpoint, evidence, [])}\n`);
 }
