@@ -13,6 +13,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { createTestSuitePlan } from "../scripts/test-suite-planning.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
 
@@ -35,6 +36,24 @@ function runSuiteWithEnvironment(
 			...environment,
 		},
 	});
+}
+
+function planSuiteWithEnvironment(
+	environment: NodeJS.ProcessEnv,
+	...args: Array<string>
+) {
+	const plan = createTestSuitePlan(args, {
+		...process.env,
+		MALIGATOR_DRIVER_PACK: undefined,
+		MALIGATOR_RUNTIME_PACK: undefined,
+		MALIGATOR_SANITIZER_RUNTIME_PACK: undefined,
+		...environment,
+	});
+	return plan.options.list ? plan.list() : JSON.stringify(plan.json());
+}
+
+function planSuite(...args: Array<string>): string {
+	return planSuiteWithEnvironment({}, ...args);
 }
 
 function stageInvocation(output: string, stage: string): string {
@@ -159,9 +178,9 @@ function simulateSuiteStages(
 
 describe("test suite planner", () => {
 	it("validates and lists every cumulative tier without executing it", () => {
-		const smoke = runSuite("smoke", "--list");
-		const check = runSuite("check", "--list");
-		const full = runSuite("full", "--list");
+		const smoke = planSuite("smoke", "--list");
+		const check = planSuite("check", "--list");
+		const full = planSuite("full", "--list");
 
 		expect(smoke).toContain("smoke: Test262 cross-section");
 		expect(smoke).not.toContain("check: native normal");
@@ -252,13 +271,13 @@ describe("test suite planner", () => {
 	});
 
 	it("publishes exact sandbox and CPU requirements without a global lock", () => {
-		const check = JSON.parse(runSuite("check", "--plan=json")) as {
+		const check = JSON.parse(planSuite("check", "--plan=json")) as {
 			approval: string;
 			requirements: { capabilities: Record<string, boolean> };
 			coordination: { performanceLock: boolean; deferWhenBusy: boolean };
 			stages: Array<{ name: string; requirements: { cpu: string } }>;
 		};
-		const full = JSON.parse(runSuite("full", "--plan=json")) as {
+		const full = JSON.parse(planSuite("full", "--plan=json")) as {
 			approval: string;
 		};
 
@@ -298,7 +317,7 @@ describe("test suite planner", () => {
 			files: Array<string>;
 			invocation: string;
 		};
-		const complete = JSON.parse(runSuite("check", "--plan=json")) as {
+		const complete = JSON.parse(planSuite("check", "--plan=json")) as {
 			stages: Array<PlannedStage>;
 		};
 		const qualityLanes =
@@ -327,7 +346,7 @@ describe("test suite planner", () => {
 		];
 		const selected = lanes.flatMap(({ lane, shard, shards }) => {
 			const plan = JSON.parse(
-				runSuite(
+				planSuite(
 					"check",
 					"--lane",
 					lane,
@@ -355,7 +374,7 @@ describe("test suite planner", () => {
 
 	it("divides a lane's test files across shards without changing the stage commands", () => {
 		const plan = (...args: Array<string>) =>
-			JSON.parse(runSuite("full", "--native-remainder", ...args, "--plan=json")) as {
+			JSON.parse(planSuite("full", "--native-remainder", ...args, "--plan=json")) as {
 				shard: { index: number; count: number } | null;
 				stages: Array<{
 					name: string;
@@ -389,7 +408,7 @@ describe("test suite planner", () => {
 		const files = (...args: Array<string>) =>
 			(
 				JSON.parse(
-					runSuite(
+					planSuite(
 						"full",
 						"--native-remainder",
 						"--lane",
@@ -408,7 +427,7 @@ describe("test suite planner", () => {
 
 	it("gives a serial sanitizer override every build job even with a prepared pack", () => {
 		const plan = JSON.parse(
-			runSuiteWithEnvironment(
+			planSuiteWithEnvironment(
 				{ MALIGATOR_SANITIZER_RUNTIME_PACK: "sanitizer/pack.json" },
 				"full",
 				"--native-remainder",
@@ -448,7 +467,7 @@ describe("test suite planner", () => {
 		"uses the %i-worker budget in both prepared native stages",
 		(workers) => {
 			const plan = JSON.parse(
-				runSuiteWithEnvironment(
+				planSuiteWithEnvironment(
 					{
 						GITHUB_ACTIONS: "true",
 						MALIGATOR_NATIVE_SHARED_RESTORED: "present",
@@ -483,7 +502,7 @@ describe("test suite planner", () => {
 
 	it("selects the complete native remainder without repeating check or standards coverage", () => {
 		const filesIn = (...args: Array<string>) => {
-			const plan = JSON.parse(runSuite(...args, "--plan=json")) as {
+			const plan = JSON.parse(planSuite(...args, "--plan=json")) as {
 				approval: string;
 				scope: { coversEntireTier: boolean };
 				stages: Array<{ kind: string; files: Array<string> }>;
@@ -546,7 +565,7 @@ describe("test suite planner", () => {
 		["--lane", "quality", "--shard", "3/2"],
 		["--lane", "quality", "--shard", "1/2", "--shard", "2/2"],
 	])("rejects invalid or empty smoke selections %j", (...args) => {
-		expect(() => runSuite("smoke", ...args, "--plan=json")).toThrow();
+		expect(() => planSuite("smoke", ...args, "--plan=json")).toThrow();
 	});
 
 	it("retains prior reports when publishing a new latest report", () => {
@@ -594,7 +613,7 @@ describe("test suite planner", () => {
 		"right-sizes test and build workers within a %i-worker budget",
 		(workers) => {
 			const plan = JSON.parse(
-				runSuiteWithEnvironment(
+				planSuiteWithEnvironment(
 					{ GITHUB_ACTIONS: "false" },
 					"check",
 					"--workers",
@@ -726,17 +745,19 @@ describe("test suite planner", () => {
 	it.each(["0", "-1", "1.5", "many"])(
 		"rejects --workers %s before execution",
 		(workers) => {
-			expect(() => runSuite("check", "--workers", workers, "--plan=json")).toThrow();
+			expect(() => planSuite("check", "--workers", workers, "--plan=json")).toThrow();
 		},
 	);
 
 	it.each(["smoke", "check", "full"])(
 		"omits only quality stages from the %s plan and records the missing coverage",
 		(tier) => {
-			const complete = JSON.parse(runSuite(tier, "--plan=json")) as {
+			const complete = JSON.parse(planSuite(tier, "--plan=json")) as {
 				stages: Array<{ name: string; kind: string; invocation: string }>;
 			};
-			const selected = JSON.parse(runSuite(tier, "--exclude-quality", "--plan=json")) as {
+			const selected = JSON.parse(
+				planSuite(tier, "--exclude-quality", "--plan=json"),
+			) as {
 				scope: { coversEntireTier: boolean; excludedStages: Array<string> };
 				stages: typeof complete.stages;
 			};
@@ -807,7 +828,7 @@ describe("test suite planner", () => {
 	});
 
 	it("keeps telemetry out of the printed invocation identity", () => {
-		const smoke = runSuite("smoke", "--list");
+		const smoke = planSuite("smoke", "--list");
 		expect(smoke).not.toContain("MAL_TEST_TELEMETRY_DIR");
 	});
 });

@@ -13,7 +13,6 @@ import {
 	writeFileSync,
 } from "node:fs";
 import * as path from "node:path";
-import { sanitizerTestEnvironment } from "../src/build-flags.ts";
 import { ARTIFACT_STORE_DIRECTORY } from "../src/cache-management.ts";
 import { maligatorCacheDirectory } from "../src/cache-root.ts";
 import { CommandProgress, formatCommandDuration } from "../src/command-progress.ts";
@@ -25,30 +24,11 @@ import {
 } from "../src/test-telemetry.ts";
 import type { TestTelemetrySummary } from "../src/test-telemetry.ts";
 import { TEST262_METADATA } from "../src/test262/constants.ts";
-import {
-	nestedTestWorkerAllocation,
-	workerBudget,
-	workerCount,
-	workerEnvironment,
-} from "../src/worker-budget.ts";
-import {
-	commandEnvironmentPlan,
-	mergeCommandRequirements,
-} from "./command-requirements.ts";
-import { plannedNativeTestWorkload } from "./native-test-pack.ts";
 import { cleanTestEnvironment } from "./test-environment.ts";
-import {
-	assertCompleteSelection,
-	commandLane,
-	describeTestStage,
-	lanes,
-	selectTestSuiteCommands,
-	testFiles,
-	testSuiteCatalog,
-} from "./test-suite-plan.ts";
-import type { Command, Lane, Policy, Tier } from "./test-suite-plan.ts";
-import { parseShard, partitionShards, readShardDurations } from "./test-suite-shards.ts";
-import type { ShardItem, ShardRequest, ShardSeconds } from "./test-suite-shards.ts";
+import { commandLane } from "./test-suite-plan.ts";
+import type { Command } from "./test-suite-plan.ts";
+import { createTestSuitePlan, smokeBudgetForWorkers } from "./test-suite-planning.ts";
+import type { StageWorkers } from "./test-suite-planning.ts";
 import {
 	captureVerificationSource,
 	captureVerificationEnvironment,
@@ -66,28 +46,7 @@ interface StageReport {
 	workers: StageWorkers;
 }
 
-interface StageWorkers {
-	testWorkers: number;
-	childBuildJobs: number;
-	sharedBuildJobs: number;
-	preparationBuildJobs: number;
-}
-
 const root = path.resolve(import.meta.dirname, "..");
-const NOMINAL_SMOKE_WORKERS = 4;
-const WARM_SMOKE_FUSE_MS = 20_000;
-// The native smoke fixture needs the host pack, and Test262 can prepare its corpus
-// and an eval-enabled pack on the same cold run.
-const COLD_SMOKE_FUSE_MS = 900_000;
-
-function smokeBudgetForWorkers(workers: number): { warmMs: number; coldMs: number } {
-	const divisor = Math.min(workers, NOMINAL_SMOKE_WORKERS);
-	return {
-		warmMs: Math.ceil((WARM_SMOKE_FUSE_MS * NOMINAL_SMOKE_WORKERS) / divisor),
-		coldMs: Math.ceil((COLD_SMOKE_FUSE_MS * NOMINAL_SMOKE_WORKERS) / divisor),
-	};
-}
-
 const usage = `usage: node scripts/test-suite.ts [smoke|check|full] [options]
 
 Tiers are cumulative: check starts with smoke; full starts with smoke and check.
@@ -133,267 +92,6 @@ function exitWithUsage(message?: string): never {
 	if (message !== undefined) console.error(message);
 	console.log(usage);
 	process.exit(message === undefined ? 0 : 1);
-}
-
-function parseArguments(): {
-	tier: Tier;
-	policy: Policy;
-	list: boolean;
-	jsonPlan: boolean;
-	excludeQuality: boolean;
-	fullOutput: boolean;
-	nativeRemainder: boolean;
-	lane?: Lane;
-	shard?: ShardRequest;
-	driverCaseLines?: Array<number>;
-	test262Baseline?: string;
-	workers: number;
-	sanitizerWorkers?: number;
-} {
-	let tier: Tier = "check";
-	let tierSeen = false;
-	let policy: Policy = "bail";
-	let policySeen = false;
-	let list = false;
-	let jsonPlan = false;
-	let excludeQuality = false;
-	let fullOutput = process.env.GITHUB_ACTIONS === "true";
-	let nativeRemainder = false;
-	let lane: Lane | undefined;
-	let shard: ShardRequest | undefined;
-	let driverCaseLines: Array<number> | undefined;
-	let test262Baseline: string | undefined;
-	let workers: number | undefined;
-	let sanitizerWorkers: number | undefined;
-	let shardWeights: Array<number> | undefined;
-	for (let index = 2; index < process.argv.length; index++) {
-		const argument = process.argv[index];
-		if (argument === "-h" || argument === "--help") exitWithUsage();
-		if (argument === "smoke" || argument === "check" || argument === "full") {
-			if (tierSeen) exitWithUsage("the test tier may only be specified once");
-			tier = argument;
-			tierSeen = true;
-			continue;
-		}
-		if (argument === "--policy") {
-			if (policySeen) exitWithUsage("--policy may only be specified once");
-			const value = process.argv[++index];
-			if (value !== "bail" && value !== "complete") {
-				exitWithUsage("--policy must be bail or complete");
-			}
-			policy = value;
-			policySeen = true;
-			continue;
-		}
-		if (argument === "--exclude-quality") {
-			if (excludeQuality) exitWithUsage("--exclude-quality may only be specified once");
-			excludeQuality = true;
-			continue;
-		}
-		if (argument === "--full-output") {
-			fullOutput = true;
-			continue;
-		}
-		if (argument === "--lane") {
-			const value = process.argv[++index];
-			if (lane !== undefined || !lanes.includes(value as Lane)) {
-				exitWithUsage(`--lane requires one of: ${lanes.join(", ")}`);
-			}
-			lane = value as Lane;
-			continue;
-		}
-		if (argument === "--shard") {
-			if (shard !== undefined) exitWithUsage("--shard may only be specified once");
-			try {
-				shard = parseShard(process.argv[++index]);
-			} catch (error) {
-				exitWithUsage(error instanceof Error ? error.message : String(error));
-			}
-			continue;
-		}
-		if (argument === "--driver-case-lines") {
-			const value = process.argv[++index] ?? "";
-			if (driverCaseLines !== undefined || !/^[1-9]\d*(,[1-9]\d*)*$/.test(value)) {
-				exitWithUsage("--driver-case-lines requires comma-separated positive integers");
-			}
-			driverCaseLines = value.split(",").map(Number);
-			if (
-				!driverCaseLines.every(Number.isSafeInteger) ||
-				new Set(driverCaseLines).size !== driverCaseLines.length
-			) {
-				exitWithUsage("--driver-case-lines requires unique safe integers");
-			}
-			continue;
-		}
-		if (argument === "--native-remainder") {
-			if (nativeRemainder) exitWithUsage("--native-remainder may only be specified once");
-			nativeRemainder = true;
-			continue;
-		}
-		if (argument === "--test262-baseline") {
-			const value = process.argv[++index];
-			if (test262Baseline !== undefined || value === undefined || value.startsWith("-")) {
-				exitWithUsage("--test262-baseline requires one file path");
-			}
-			test262Baseline = path.resolve(value);
-			continue;
-		}
-		if (argument === "--workers") {
-			if (workers !== undefined) exitWithUsage("--workers may only be specified once");
-			const value = process.argv[++index];
-			if (value === undefined) exitWithUsage("--workers requires a positive integer");
-			try {
-				workers = workerCount(value, "--workers", 1);
-			} catch (error) {
-				exitWithUsage(error instanceof Error ? error.message : String(error));
-			}
-			continue;
-		}
-		if (argument === "--sanitizer-workers") {
-			if (sanitizerWorkers !== undefined)
-				exitWithUsage("--sanitizer-workers may only be specified once");
-			const value = process.argv[++index];
-			if (value === undefined)
-				exitWithUsage("--sanitizer-workers requires a positive integer");
-			try {
-				sanitizerWorkers = workerCount(value, "--sanitizer-workers", 1);
-			} catch (error) {
-				exitWithUsage(error instanceof Error ? error.message : String(error));
-			}
-			continue;
-		}
-		if (argument === "--shard-weights") {
-			if (shardWeights !== undefined)
-				exitWithUsage("--shard-weights may only be specified once");
-			const value = process.argv[++index] ?? "";
-			if (!/^[1-9]\d*(,[1-9]\d*)*$/.test(value)) {
-				exitWithUsage("--shard-weights requires comma-separated positive integers");
-			}
-			shardWeights = value.split(",").map(Number);
-			continue;
-		}
-		if (argument === "--list") {
-			if (list) exitWithUsage("--list may only be specified once");
-			list = true;
-			continue;
-		}
-		if (argument === "--plan=json") {
-			if (jsonPlan) exitWithUsage("--plan=json may only be specified once");
-			jsonPlan = true;
-			continue;
-		}
-		exitWithUsage(`unknown argument: ${argument}`);
-	}
-	if (list && jsonPlan) exitWithUsage("--list and --plan=json cannot be combined");
-	if (nativeRemainder && tier !== "full") {
-		exitWithUsage("--native-remainder requires the full tier");
-	}
-	if (lane === "remainder" && !nativeRemainder)
-		exitWithUsage("--lane remainder requires --native-remainder");
-	if (shard !== undefined && lane === undefined) exitWithUsage("--shard requires --lane");
-	if (
-		driverCaseLines !== undefined &&
-		(tier !== "full" || lane !== "driver" || shard === undefined)
-	) {
-		exitWithUsage("--driver-case-lines requires full --lane driver --shard INDEX/COUNT");
-	}
-	if (shardWeights !== undefined) {
-		if (
-			shard === undefined ||
-			shardWeights.length !== shard.count ||
-			!shardWeights.every(Number.isSafeInteger)
-		) {
-			exitWithUsage("--shard-weights requires one positive integer per shard");
-		}
-		shard.weights = shardWeights;
-	}
-	return {
-		tier,
-		policy,
-		list,
-		jsonPlan,
-		excludeQuality,
-		fullOutput,
-		nativeRemainder,
-		lane,
-		shard,
-		driverCaseLines,
-		test262Baseline,
-		workers: workers ?? workerBudget(process.env.MALIGATOR_WORKERS),
-		sanitizerWorkers,
-	};
-}
-
-function shellArgument(value: string): string {
-	return /^[\w./:=+-]+$/.test(value) ? value : JSON.stringify(value);
-}
-
-function formatCommand(command: Command): string {
-	const environment = Object.entries(stageEnvironment(command))
-		.map(([name, value]) => `${name}=${shellArgument(value ?? "")}`)
-		.join(" ");
-	const invocation = [command.command, ...command.args].map(shellArgument).join(" ");
-	return environment.length === 0 ? invocation : `${environment} ${invocation}`;
-}
-
-function stageWorkers(command: Command): StageWorkers {
-	const selectedTestFiles = command.args.filter((argument) =>
-		argument.endsWith(".test.ts"),
-	).length;
-	const pooled =
-		selectedTestFiles > 0 ||
-		command.kind === "rust" ||
-		command.args.includes("scripts/test262.ts");
-	const sanitized = command.args.includes("test:sanitize");
-	const environment = cleanTestEnvironment(stageOverrides(command));
-	const allocation = nestedTestWorkerAllocation(
-		workers,
-		selectedTestFiles,
-		command.kind === "native"
-			? plannedNativeTestWorkload(
-					sanitized
-						? sanitizerTestEnvironment(process.platform, environment)
-						: environment,
-				)
-			: "non-native",
-		sanitized ? sanitizerWorkers : undefined,
-	);
-	const testWorkers = pooled ? allocation.testWorkers : 1;
-	return {
-		testWorkers,
-		childBuildJobs: pooled ? allocation.childBuildJobs : workers,
-		sharedBuildJobs: pooled ? allocation.sharedBuildJobs : 0,
-		preparationBuildJobs: workers,
-	};
-}
-
-function stageOverrides(command: Command): NodeJS.ProcessEnv {
-	const sanitizerPack = process.env.MALIGATOR_SANITIZER_RUNTIME_PACK;
-	return {
-		...command.env,
-		...(commandLane(command) === "sanitizer" && sanitizerPack !== undefined
-			? { MALIGATOR_RUNTIME_PACK: sanitizerPack }
-			: {}),
-	};
-}
-
-function stageEnvironment(command: Command): NodeJS.ProcessEnv {
-	const allocation = stageWorkers(command);
-	const nestedVitestBuilds = command.args.some((argument) =>
-		argument.endsWith(".test.ts"),
-	);
-	const buildJobs = nestedVitestBuilds
-		? allocation.childBuildJobs
-		: allocation.preparationBuildJobs;
-	return {
-		...workerEnvironment(workers),
-		MAL_TEST_WORKERS: String(allocation.testWorkers),
-		MAL_BUILD_JOBS: String(buildJobs),
-		CARGO_BUILD_JOBS: String(buildJobs),
-		MAL_SANITIZER_WORKERS: String(allocation.testWorkers),
-		MAL_PREPARATION_BUILD_JOBS: String(allocation.preparationBuildJobs),
-		...stageOverrides(command),
-	};
 }
 
 const MAX_STAGE_EXCERPT_BYTES = 4 * 1024;
@@ -474,139 +172,6 @@ function runCommand(
 	return report;
 }
 
-const {
-	tier,
-	policy,
-	list,
-	jsonPlan,
-	excludeQuality,
-	fullOutput,
-	nativeRemainder,
-	lane,
-	shard,
-	driverCaseLines,
-	test262Baseline,
-	workers,
-	sanitizerWorkers,
-} = parseArguments();
-const catalog = testSuiteCatalog({ policy, driverCaseLines, test262Baseline });
-const { driverCommand } = catalog;
-const {
-	allSmokeCommands,
-	allLaterCommands,
-	laneSmokeCommands,
-	laneLaterCommands,
-	excludedStages,
-} = selectTestSuiteCommands(catalog, { tier, lane, nativeRemainder, excludeQuality });
-
-function assertUniqueCommands(commands: Array<Command>): void {
-	const names = new Set<string>();
-	const invocations = new Set<string>();
-	for (const command of commands) {
-		if (names.has(command.name)) throw new Error(`duplicate test stage: ${command.name}`);
-		names.add(command.name);
-		const invocation = formatCommand(command);
-		if (invocations.has(invocation)) {
-			throw new Error(`duplicate test invocation: ${invocation}`);
-		}
-		invocations.add(invocation);
-	}
-}
-
-assertUniqueCommands([...allSmokeCommands, ...allLaterCommands]);
-function median(values: Iterable<ShardSeconds>): ShardSeconds {
-	const recorded = [...values];
-	const middle = (state: keyof ShardSeconds) =>
-		recorded.map((seconds) => seconds[state]).sort((left, right) => left - right)[
-			Math.floor(recorded.length / 2)
-		] ?? 0;
-	return { typical: middle("typical"), rebuild: middle("rebuild") };
-}
-
-/** Split the selected stages' test files, keeping each file-less stage whole. */
-function shardCommands(commands: Array<Command>, request: ShardRequest): Array<Command> {
-	const normal = readShardDurations(root, process.platform, lane);
-	const sanitized =
-		lane === "remainder"
-			? readShardDurations(root, process.platform, "sanitizer")
-			: normal;
-	const hasDriverCases = (command: Command) =>
-		command === driverCommand && driverCaseLines !== undefined;
-	const items: Array<ShardItem> = commands.flatMap((command, stage) => {
-		const durations = commandLane(command) === "sanitizer" ? sanitized : normal;
-		const files = testFiles(command);
-		const observed = files.flatMap((file) => {
-			const duration = durations.files.get(file);
-			return duration === undefined ? [] : [duration];
-		});
-		const fallbackSeconds = median(
-			observed.length > 0 ? observed : durations.files.values(),
-		);
-		if (files.length === 0) {
-			if (hasDriverCases(command)) return [];
-			return [
-				{
-					id: `${stage}`,
-					seconds: durations.stages.get(command.name) ?? fallbackSeconds,
-				},
-			];
-		}
-		return files.map((file) => ({
-			id: `${stage}:${file}`,
-			seconds: durations.files.get(file) ?? fallbackSeconds,
-		}));
-	});
-	const partitions = partitionShards(items, request.count, request.weights);
-	const assigned = partitions.flat();
-	if (assigned.length !== items.length || new Set(assigned).size !== items.length)
-		throw new Error("shards must assign every stage and test file exactly once");
-	assertCompleteSelection(
-		"shards",
-		items.map(({ id }) => id),
-		assigned,
-	);
-	const selected = new Set(partitions[request.index - 1]);
-	return commands.flatMap((command, stage) => {
-		const files = testFiles(command);
-		const kept = files.filter((file) => selected.has(`${stage}:${file}`));
-		const hasAssignedFiles =
-			files.length === 0 ? selected.has(`${stage}`) : kept.length > 0;
-		if (!hasAssignedFiles && !hasDriverCases(command)) return [];
-		const keptFiles = new Set(kept);
-		return [
-			{
-				...command,
-				name: `${command.name} · shard ${request.index}/${request.count}`,
-				args: command.args.filter(
-					(argument) => !argument.endsWith(".test.ts") || keptFiles.has(argument),
-				),
-				parent: command.name,
-			},
-		];
-	});
-}
-
-const shardedCommands =
-	shard === undefined
-		? undefined
-		: shardCommands([...laneSmokeCommands, ...laneLaterCommands], shard);
-const laneSmokeNames = new Set(laneSmokeCommands.map((command) => command.name));
-const smokeCommands =
-	shardedCommands?.filter((command) => laneSmokeNames.has(command.parent!)) ??
-	laneSmokeCommands;
-const laterCommands =
-	shardedCommands?.filter((command) => !laneSmokeNames.has(command.parent!)) ??
-	laneLaterCommands;
-const scope = {
-	coversEntireTier: excludedStages.length === 0 && shard === undefined,
-	excludedStages,
-};
-if (smokeCommands.length + laterCommands.length === 0) {
-	exitWithUsage(
-		`no ${tier} stages selected${shard === undefined ? "" : ` for shard ${shard.index}/${shard.count}`}`,
-	);
-}
-
 async function exitAfterPrinting(output: string): Promise<never> {
 	await new Promise<void>((resolve, reject) => {
 		process.stdout.write(`${output}\n`, (error) => (error ? reject(error) : resolve()));
@@ -614,54 +179,21 @@ async function exitAfterPrinting(output: string): Promise<never> {
 	process.exit(0);
 }
 
-if (list) {
-	await exitAfterPrinting(
-		[...smokeCommands, ...laterCommands]
-			.map((command) => `${command.name}:\n  ${formatCommand(command)}`)
-			.join("\n"),
-	);
-}
-
-if (jsonPlan) {
-	const commands = [...smokeCommands, ...laterCommands];
-	await exitAfterPrinting(
-		JSON.stringify(
-			{
-				...commandEnvironmentPlan(
-					mergeCommandRequirements(commands.map((command) => command.requirements)),
-					{
-						approval: tier === "full" && !nativeRemainder ? "explicit" : "none",
-						workspace: root,
-					},
-				),
-				tier,
-				nativeRemainder,
-				lane,
-				shard: shard ?? null,
-				policy,
-				scope,
-				test262Baseline,
-				workers,
-				sanitizerWorkers,
-				smokeBudget: {
-					nominalWorkers: NOMINAL_SMOKE_WORKERS,
-					...smokeBudgetForWorkers(workers),
-				},
-				stages: commands.map((command) => ({
-					kind: command.kind,
-					...describeTestStage(command),
-					parent: command.parent ?? command.name,
-					invocation: formatCommand(command),
-					requirements: command.requirements,
-					workers: stageWorkers(command),
-					environment: stageEnvironment(command),
-				})),
-			},
-			null,
-			2,
-		),
-	);
-}
+const plan = createTestSuitePlan(process.argv.slice(2), process.env, exitWithUsage, root);
+const { options, allSmokeCommands, smokeCommands, laterCommands, scope } = plan;
+const { formatCommand, stageEnvironment, stageWorkers } = plan;
+const {
+	tier,
+	nativeRemainder,
+	lane,
+	shard,
+	policy,
+	test262Baseline,
+	workers,
+	fullOutput,
+} = options;
+if (options.list) await exitAfterPrinting(plan.list());
+if (options.jsonPlan) await exitAfterPrinting(JSON.stringify(plan.json(), null, 2));
 
 const sharedCache = maligatorCacheDirectory();
 const suiteReportDirectory = path.join(root, ".cache", "mal-build", "test-suite");
@@ -762,6 +294,7 @@ function smokeState() {
 				process.version,
 				readFileSync(path.join(root, "package-lock.json"), "utf8"),
 				readFileSync(import.meta.filename, "utf8"),
+				readFileSync(path.join(root, "scripts/test-suite-planning.ts"), "utf8"),
 			],
 		},
 		path.join(
