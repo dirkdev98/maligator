@@ -2,7 +2,7 @@ name: Test262
 run-name: Test262 ${{ github.sha }}
 on:
   push:
-    branches: [main, perf/faster-github-actions-ci]
+    branches: [main]
   workflow_dispatch:
     inputs:
       corpus_revision:
@@ -16,7 +16,7 @@ permissions:
 
 # A dispatch gets a group per ref, so a branch run can't replace main's waiting run.
 concurrency:
-  group: ${{ (github.event_name == 'workflow_dispatch' || github.ref != 'refs/heads/main') && format('test262-{0}', github.ref) || 'test262' }}
+  group: ${{ github.event_name == 'workflow_dispatch' && format('test262-{0}', github.ref) || 'test262' }}
   cancel-in-progress: false
 
 jobs:
