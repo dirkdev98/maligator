@@ -17,7 +17,7 @@ function renderPage(url: string): string {
 }
 
 function linkUrls(html: string): Array<string> {
-	return Array.from(html.matchAll(/<a href="([^"]+)"/g), (match) => match[1]!);
+	return Array.from(html.matchAll(/<a\b[^>]*\bhref="([^"]+)"/g), (match) => match[1]!);
 }
 
 describe("public documentation contracts", () => {
@@ -35,6 +35,28 @@ describe("public documentation contracts", () => {
 				}),
 			]),
 		);
+	});
+
+	it("resolves every fragment link in the API index article to a published heading", () => {
+		const { pages, symbols } = documentationModel();
+		const rendered = new Map(
+			pages.map((page) => [page.url, renderDocumentation(page, symbols, "test", "HEAD")]),
+		);
+		const article = rendered
+			.get("/api")!
+			.match(/<article\b[^>]*>([\s\S]*?)<\/article>/)![1]!;
+		const indexUrl = new URL("https://maligator.ddv.tools/api");
+		const fragments = linkUrls(article)
+			.map((href) => new URL(href.replaceAll("&amp;", "&"), indexUrl))
+			.filter(({ origin, hash }) => origin === indexUrl.origin && hash !== "");
+		expect(fragments.length).toBeGreaterThan(0);
+		for (const { href, pathname, hash } of fragments) {
+			const headings = Array.from(
+				rendered.get(pathname)?.matchAll(/<h[1-6]\b[^>]*\bid="([^"]+)"/g) ?? [],
+				(match) => match[1],
+			);
+			expect(headings, href).toContain(decodeURIComponent(hash.slice(1)));
+		}
 	});
 
 	it("documents the actual resolved build defaults", () => {

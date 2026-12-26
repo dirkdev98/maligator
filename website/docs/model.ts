@@ -614,14 +614,18 @@ export function documentationModel(): {
 	apiIndex.markdown += "\n\n## Symbols";
 	apiIndex.markdown += references
 		.map(([slug, title]) => {
-			const entries = symbols.filter((symbol) => symbol.url.startsWith(`/api/${slug}#`));
+			const sourceUrl = `/api/${slug}`;
+			const entries = symbols.filter((symbol) => symbol.url.startsWith(`${sourceUrl}#`));
 			const primary = entries.filter((symbol) => symbol.kind !== "member");
 			const members = entries.filter((symbol) => symbol.kind === "member");
 			const descriptions = primary.map(({ name, url, description }) => {
 				const link = `- [\`${name}\`](${url})`;
-				return description
-					? `${link}  \n  ${description.trim().replaceAll("\n", "\n  ")}`
-					: link;
+				if (!description) return link;
+				const indexedDescription = description
+					.trim()
+					.replace(/(\]\(\s*<?)(?=#)/g, `$1${sourceUrl}`)
+					.replaceAll("\n", "\n  ");
+				return `${link}  \n  ${indexedDescription}`;
 			});
 			return `\n\n### ${title}\n\n${descriptions.join("\n")}\n\n${members.length ? `<details><summary>Members and options</summary>\n\n${members.map((symbol) => `- [\`${symbol.name}\`](${symbol.url})`).join("\n")}\n\n</details>` : ""}`;
 		})
