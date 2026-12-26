@@ -7,6 +7,7 @@ import {
 	readdirSync,
 	readFileSync,
 	readlinkSync,
+	realpathSync,
 	rmSync,
 	symlinkSync,
 } from "node:fs";
@@ -85,11 +86,15 @@ export function compareLegacyExport(
 	};
 }
 
-function verifyLegacyExport(tree: string): void {
-	const { missing, differing, extra, matches } = compareLegacyExport(tree);
+function verifyLegacyExport(tree: string, revision: string, repository: string): void {
+	const { missing, differing, extra, matches } = compareLegacyExport(
+		tree,
+		revision,
+		repository,
+	);
 	if (!matches) {
 		throw new Error(
-			`${tree} does not match legacy revision ${legacyRevision}: ${JSON.stringify({
+			`${tree} does not match legacy revision ${revision}: ${JSON.stringify({
 				missing: missing.slice(0, 5),
 				differing: differing.slice(0, 5),
 				extra: extra.slice(0, 5),
@@ -104,13 +109,21 @@ function verifyLegacyExport(tree: string): void {
  * the legacy compiler only from this tree, by path at run time, so nothing in the
  * prototype can import it.
  */
-export function ensureLegacyTree(tree = defaultLegacyTree): string {
+export function ensureLegacyTree(
+	tree = defaultLegacyTree,
+	revision = legacyRevision,
+	repository = repositoryRoot,
+): string {
 	const root = path.resolve(tree);
-	if (
-		existsSync(path.join(root, "src", "compiler")) &&
-		existsSync(path.join(root, "node_modules"))
-	) {
-		verifyLegacyExport(root);
+	const dependencies = realpathSync(path.join(repository, "node_modules"));
+	const link = path.join(root, "node_modules");
+	if (existsSync(path.join(root, "src", "compiler")) && existsSync(link)) {
+		if (!lstatSync(link).isSymbolicLink() || realpathSync(link) !== dependencies) {
+			throw new Error(
+				`${link} must resolve to the checkout dependency root ${dependencies}`,
+			);
+		}
+		verifyLegacyExport(root, revision, repository);
 		return root;
 	}
 	if (existsSync(root) && readdirSync(root).length > 0) {
@@ -121,20 +134,16 @@ export function ensureLegacyTree(tree = defaultLegacyTree): string {
 	mkdirSync(root, { recursive: true });
 	try {
 		const archive = path.join(root, ".legacy-export.tar");
-		execFileSync("git", ["archive", "--output", archive, legacyRevision], {
-			cwd: repositoryRoot,
+		execFileSync("git", ["archive", "--output", archive, revision], {
+			cwd: repository,
 			stdio: ["ignore", "inherit", "inherit"],
 		});
 		execFileSync("tar", ["-xf", archive, "-C", root], {
 			stdio: ["ignore", "inherit", "inherit"],
 		});
 		rmSync(archive);
-		verifyLegacyExport(root);
-		symlinkSync(
-			path.join(repositoryRoot, "node_modules"),
-			path.join(root, "node_modules"),
-			"dir",
-		);
+		verifyLegacyExport(root, revision, repository);
+		symlinkSync(dependencies, link, "dir");
 	} catch (error) {
 		rmSync(root, { recursive: true, force: true });
 		throw error;
