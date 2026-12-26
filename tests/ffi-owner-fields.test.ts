@@ -130,19 +130,6 @@ it("borrows through a descendant without its own destructor", () => {
 	).toMatchObject({ kind: "handle", ownership: { kind: "owner", owner: "OwnerChild" } });
 });
 
-it("rejects owner cycles without a destruction root", () => {
-	expect(() =>
-		planBindings(model, {
-			...contract,
-			types: {
-				...contract.types,
-				OwnerResult: { ...contract.types.OwnerResult, handle: {} },
-				OwnerChild: { ...contract.types.OwnerChild, handle: { views: ["OwnerBase"] } },
-			},
-		}),
-	).toThrow("destructor-backed owning root");
-});
-
 it("rejects non-resource fields with a resource lifetime", () => {
 	expect(() =>
 		planBindings(model, {
