@@ -147,13 +147,21 @@ static MalValue tp_function(MalVm *vm, const char *name, i32 length, MalNativeFu
         mal_intrinsic_ascii(vm, (const byte *) name), length, callback, slots, slot_count));
 }
 
-static void tp_clear_pending(MalVm *vm, MalNativeFunctionObject *state, MalValue listener) {
+static void tp_pending_unlisten(MalVm *vm, MalNativeFunctionObject *state) {
+    MalValue signal = mal_native_function_object_get_slot(state, TP_PENDING_SIGNAL);
+    MalValue listener = mal_native_function_object_get_slot(state, TP_PENDING_LISTENER);
+    mal_native_function_object_set_slot(state, TP_PENDING_SIGNAL, MAL_VALUE_UNDEFINED);
+    mal_native_function_object_set_slot(state, TP_PENDING_LISTENER, MAL_VALUE_UNDEFINED);
+    mal_abort_signal_unlisten(vm, signal, listener);
+}
+
+static void tp_clear_pending(MalVm *vm, MalNativeFunctionObject *state) {
     MalValue handle = mal_native_function_object_get_slot(state, TP_PENDING_HANDLE);
     mal_native_function_object_set_slot(state, TP_PENDING_HANDLE, MAL_VALUE_UNDEFINED);
     TpTimerKind kind = (TpTimerKind) mal_value_to_i32(mal_native_function_object_get_slot(state, TP_PENDING_KIND));
     if (kind == TP_IMMEDIATE) mal_node_clear_immediate_handle(vm, handle);
     else mal_host_clear_timer_handle(vm, handle);
-    mal_abort_signal_unlisten(vm, mal_native_function_object_get_slot(state, TP_PENDING_SIGNAL), listener);
+    tp_pending_unlisten(vm, state);
 }
 
 /* The timer fired: settle with the value and stop watching the signal. */
@@ -164,12 +172,10 @@ static MalValue tp_pending_fire(
     MalValue state = mal_native_function_object_get_slot(self, 0);
     MalNativeFunctionObject *owner = mal_value_to_native_function_object(state);
     MalValue roots[] = {state, mal_native_function_object_get_slot(owner, TP_PENDING_PROMISE),
-        mal_native_function_object_get_slot(owner, TP_PENDING_VALUE),
-        mal_native_function_object_get_slot(owner, TP_PENDING_SIGNAL),
-        mal_native_function_object_get_slot(owner, TP_PENDING_LISTENER)};
+        mal_native_function_object_get_slot(owner, TP_PENDING_VALUE)};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    mal_abort_signal_unlisten(vm, roots[3], roots[4]);
+    tp_pending_unlisten(vm, owner);
     tp_settle(vm, roots[1], false, roots[2]);
     mal_gc_unroot(&root);
     return mal_value_new_undefined();
@@ -186,7 +192,7 @@ static MalValue tp_pending_abort(
         signal, MAL_VALUE_UNDEFINED};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    tp_clear_pending(vm, self, callee);
+    tp_clear_pending(vm, self);
     roots[2] = mal_node_abort_error(vm, mal_abort_signal_reason(roots[1]));
     tp_settle(vm, roots[0], true, roots[2]);
     mal_gc_unroot(&root);
@@ -215,8 +221,6 @@ static MalValue tp_schedule(MalVm *vm, TpTimerKind kind, MalValue delay, MalValu
     // The abort listener doubles as the shared state the fire callback reads.
     roots[TP_PENDING_LISTENER] = tp_function(vm, "", 0, tp_pending_abort, roots, TP_PENDING_SLOTS);
     MalNativeFunctionObject *state = mal_value_to_native_function_object(roots[TP_PENDING_LISTENER]);
-    mal_native_function_object_set_slot(state, TP_PENDING_LISTENER,
-        mal_value_is_object(signal) ? roots[TP_PENDING_LISTENER] : mal_value_new_undefined());
     roots[TP_PENDING_SLOTS] = tp_function(vm, kind == TP_IMMEDIATE ? "immediate" : "timeout", 0,
         tp_pending_fire, &roots[TP_PENDING_LISTENER], 1);
     MalValue schedule_args[] = {roots[TP_PENDING_SLOTS], mal_value_is_undefined(delay) ? mal_value_from_i32(1) : delay};
@@ -226,6 +230,7 @@ static MalValue tp_schedule(MalVm *vm, TpTimerKind kind, MalValue delay, MalValu
     mal_native_function_object_set_slot(state, TP_PENDING_HANDLE, roots[TP_PENDING_HANDLE]);
     if (!ref && mal_value_is_object(roots[TP_PENDING_HANDLE])) tp_call_method(vm, roots[TP_PENDING_HANDLE], "unref", nullptr, 0);
     if (mal_value_is_object(signal) && vm->completion.kind != MAL_COMPLETION_THROW) {
+        mal_native_function_object_set_slot(state, TP_PENDING_LISTENER, roots[TP_PENDING_LISTENER]);
         if (mal_abort_signal_listen_resistant(vm, signal, roots[TP_PENDING_LISTENER])
             && mal_abort_signal_is_aborted(signal)) {
             tp_pending_abort(vm, signal, nullptr, 0, MAL_VALUE_UNDEFINED, roots[TP_PENDING_LISTENER]);
@@ -234,7 +239,7 @@ static MalValue tp_schedule(MalVm *vm, TpTimerKind kind, MalValue delay, MalValu
     MalValue result = roots[TP_PENDING_PROMISE];
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
         roots[TP_PENDING_SLOTS] = tp_take_throw(vm);
-        tp_clear_pending(vm, state, roots[TP_PENDING_LISTENER]);
+        tp_clear_pending(vm, state);
         tp_settle(vm, result, true, roots[TP_PENDING_SLOTS]);
     }
     mal_gc_unroot(&root);
@@ -288,10 +293,10 @@ static void tp_interval_stop(MalVm *vm, MalNativeFunctionObject *state) {
     MalValue signal = mal_native_function_object_get_slot(state, TP_INTERVAL_SIGNAL);
     MalValue listener = mal_native_function_object_get_slot(state, TP_INTERVAL_LISTENER);
     mal_host_clear_timer_handle(vm, handle);
-    mal_abort_signal_unlisten(vm, signal, listener);
     mal_native_function_object_set_slot(state, TP_INTERVAL_HANDLE, MAL_VALUE_UNDEFINED);
     mal_native_function_object_set_slot(state, TP_INTERVAL_SIGNAL, MAL_VALUE_UNDEFINED);
     mal_native_function_object_set_slot(state, TP_INTERVAL_LISTENER, MAL_VALUE_UNDEFINED);
+    mal_abort_signal_unlisten(vm, signal, listener);
 }
 
 static void tp_interval_close(MalVm *vm, MalNativeFunctionObject *state) {

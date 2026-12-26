@@ -1023,10 +1023,23 @@ bool mal_abort_signal_listen_resistant(MalVm *vm, MalValue signal, MalValue call
 }
 
 void mal_abort_signal_unlisten(MalVm *vm, MalValue signal, MalValue callback) {
-    MalEventTargetObject *target = abort_signal_this(signal);
-    if (target != nullptr) {
-        event_target_remove(target, mal_intrinsic_static_ascii(vm, (const byte *) "abort"), callback, false);
+    if (abort_signal_this(signal) == nullptr || !mal_value_is_callable(callback)) return;
+    MalCompletion pending = vm->completion;
+    MalValue roots[] = {signal, MAL_VALUE_UNDEFINED,
+        mal_value_from_string(mal_intrinsic_static_ascii(vm, (const byte *) "abort")),
+        callback, pending.value};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = MAL_VALUE_UNDEFINED};
+    // A wrapper can register a different function and remove it through the paired method.
+    if (mal_vm_get_static(vm, roots[0], (const byte *) "removeEventListener", &roots[1])
+        && mal_value_is_callable(roots[1])) {
+        mal_vm_call_value(vm, roots[1], roots[0], roots + 2, 2);
     }
+    event_target_remove(mal_value_to_event_target_object(roots[0]),
+        mal_value_to_string(roots[2]), roots[3], false);
+    vm->completion = pending;
+    mal_gc_unroot(&root);
 }
 
 bool mal_abort_signal_is_signal(MalValue value) {

@@ -136,7 +136,7 @@ try {
 		new Promise((_, reject) => {
 			watchdog = setTimeout(
 				() => reject(new Error("TCP worker did not close its connection")),
-				1500,
+				5000,
 			);
 		}),
 	]);

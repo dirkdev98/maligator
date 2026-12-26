@@ -97,14 +97,34 @@ try {
 	]);
 	show("interval requests settle in order", results);
 
+	function wrapAbortListeners(signal) {
+		const add = signal.addEventListener;
+		const remove = signal.removeEventListener;
+		const wrappers = new Map();
+		signal.addEventListener = function (type, listener, options) {
+			const wrapper = listener.bind(this);
+			wrappers.set(listener, wrapper);
+			add.call(this, type, wrapper, options);
+		};
+		signal.removeEventListener = function (type, listener) {
+			remove.call(this, type, wrappers.get(listener) ?? listener);
+			wrappers.delete(listener);
+		};
+	}
+
 	for (const schedule of [
-		(signal) => setTimeout(60_000, "late", { signal }),
-		(signal) => setImmediate("late", { signal }),
+		(signal, delay) => setTimeout(delay, "timeout", { signal }),
+		(signal) => setImmediate("immediate", { signal }),
 	]) {
 		const controller = new AbortController();
 		const { signal } = controller;
 		signal.addEventListener("abort", (event) => event.stopImmediatePropagation());
-		const waiting = schedule(signal);
+		wrapAbortListeners(signal);
+		show("promise completion cleanup", [
+			await schedule(signal, 1),
+			getEventListeners(signal, "abort").length,
+		]);
+		const waiting = schedule(signal, 60_000);
 		controller.abort();
 		show("promise abort cleanup", [
 			await waiting.catch((error) => error.code),

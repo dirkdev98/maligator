@@ -555,9 +555,7 @@ static bool dgram_start(MalVm *vm, MalDgramSocket *state) {
     return true;
 }
 
-static int dgram_bind_endpoint(MalVm *vm, MalDgramSocket *state, const MalNodeNetAddress *endpoint) {
-    int error = dgram_open(state, &endpoint->storage, endpoint->length);
-    if (error != 0) return error;
+static int dgram_activate_bound(MalVm *vm, MalDgramSocket *state) {
     if (!dgram_start(vm, state)) {
         close(state->fd);
         state->fd = -1;
@@ -565,6 +563,11 @@ static int dgram_bind_endpoint(MalVm *vm, MalDgramSocket *state, const MalNodeNe
     }
     state->bound = true;
     return 0;
+}
+
+static int dgram_bind_endpoint(MalVm *vm, MalDgramSocket *state, const MalNodeNetAddress *endpoint) {
+    int error = dgram_open(state, &endpoint->storage, endpoint->length);
+    return error == 0 ? dgram_activate_bound(vm, state) : error;
 }
 
 static MalValue dgram_bind_done(
@@ -1417,11 +1420,14 @@ static MalValue dgram_membership(MalVm *vm, MalValue receiver, const MalValue *a
             return undefined;
         }
     }
-    if (add && !state->bound && !state->binding) {
+    state = dgram_find(receiver);
+    if (!dgram_healthy(vm, state)) return undefined;
+    bool implicit_bind = add && !state->bound && !state->binding;
+    if (implicit_bind) {
         MalNodeNetAddress endpoint;
         int error = EINVAL;
         if (mal_node_dns_ip_literal(dgram_default_address(vm, state, undefined, true), state->family, 0, &endpoint))
-            error = dgram_bind_endpoint(vm, state, &endpoint);
+            error = dgram_open(state, &endpoint.storage, endpoint.length);
         if (error != 0) {
             dgram_throw_system(vm, error, syscall);
             return undefined;
@@ -1430,7 +1436,16 @@ static MalValue dgram_membership(MalVm *vm, MalValue receiver, const MalValue *a
     int result = v4
         ? setsockopt(state->fd, IPPROTO_IP, add ? IP_ADD_MEMBERSHIP : IP_DROP_MEMBERSHIP, &ipv4, sizeof ipv4)
         : setsockopt(state->fd, IPPROTO_IPV6, add ? IPV6_JOIN_GROUP : IPV6_LEAVE_GROUP, &ipv6, sizeof ipv6);
-    if (result != 0) dgram_throw_system(vm, errno, syscall);
+    int error = result == 0 ? 0 : errno;
+    if (implicit_bind) {
+        // A failed join must not publish the socket or start a referenced read.
+        if (error == 0) error = dgram_activate_bound(vm, state);
+        else {
+            close(state->fd);
+            state->fd = -1;
+        }
+    }
+    if (error != 0) dgram_throw_system(vm, error, syscall);
     return undefined;
 }
 

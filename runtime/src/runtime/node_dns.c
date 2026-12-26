@@ -85,11 +85,13 @@ typedef struct NodeDnsJob {
     usize address_count;
     char name[NI_MAXHOST];
     char service[NI_MAXSERV];
+    char *local_names;
     int rrtype;
     // Servers from setServers or /etc/resolv.conf, tried in order.
     NodeDnsEndpoint inline_servers[DNS_INLINE_SERVERS];
     NodeDnsEndpoint *servers;
     usize server_count;
+    bool use_hosts;
     u8 *answer;
     int answer_length;
     // c-ares style code for a query that produced no usable response.
@@ -354,6 +356,7 @@ static void dns_job_free(void *data) {
     mal_net_close(job->cancel_fd);
     free(job->host);
     free(job->addresses);
+    free(job->local_names);
     free(job->answer);
     if (job->servers != job->inline_servers) free(job->servers);
     free(job);
@@ -424,12 +427,15 @@ static void dns_job_getnameinfo(NodeDnsJob *job) {
 }
 
 static bool dns_load_servers(MalVm *vm);
-static bool dns_configuration(MalVm *vm, MalValue resolver, const byte **servers, usize *count);
+static MalValue dns_server_settings(MalValue resolver);
+static bool dns_configuration(MalValue settings, MalVm *vm, const byte **servers, usize *count);
 
 static bool dns_snapshot_servers(MalVm *vm, NodeDnsJob *job, MalValue resolver) {
     const byte *servers;
     usize count;
-    if (!dns_configuration(vm, resolver, &servers, &count)) return false;
+    MalValue settings = dns_server_settings(resolver);
+    if (!dns_configuration(settings, vm, &servers, &count)) return false;
+    job->use_hosts = mal_value_is_undefined(settings);
     job->servers = job->inline_servers;
     if (count > DNS_INLINE_SERVERS) {
         job->servers = calloc(count, sizeof(NodeDnsEndpoint));
@@ -651,11 +657,11 @@ static int dns_exchange_tcp(const struct sockaddr *server, socklen_t length, con
 
 /* Query exact names without search suffixes. A server-side failure can be local
  * to one resolver, so try the remaining configured servers before reporting it. */
-static void dns_job_query(NodeDnsJob *job) {
+static void dns_job_query(NodeDnsJob *job, const char *name) {
     u8 query[DNS_QUERY_CAPACITY];
     u16 id = 0;
     if (getentropy(&id, sizeof id) != 0) id = (u16) ((uintptr_t) job >> 4);
-    int query_length = dns_build_query(job->host, job->rrtype, id, query);
+    int query_length = dns_build_query(name, job->rrtype, id, query);
     if (query_length == 0) {
         job->query_error = "EBADNAME";
         return;
@@ -709,11 +715,60 @@ static void dns_job_query(NodeDnsJob *job) {
     else job->query_error = "ETIMEOUT";
 }
 
+static bool dns_reverse_hosts(NodeDnsJob *job, int family, const u8 *address, usize length) {
+    FILE *hosts = fopen("/etc/hosts", "r");
+    if (hosts == nullptr) return false;
+    char *line = nullptr;
+    usize capacity = 0;
+    while (getline(&line, &capacity, hosts) >= 0) {
+        line[strcspn(line, "#")] = '\0';
+        char *rest = nullptr;
+        const char *text = strtok_r(line, " \t\r\n", &rest);
+        if (text == nullptr) continue;
+        const char *names = rest + strspn(rest, " \t\r\n");
+        u8 parsed[sizeof(struct in6_addr)];
+        if (*names != '\0' && inet_pton(family, text, parsed) == 1 && memcmp(address, parsed, length) == 0) {
+            memmove(line, names, strlen(names) + 1);
+            job->local_names = line;
+            fclose(hosts);
+            return true;
+        }
+    }
+    free(line);
+    fclose(hosts);
+    return false;
+}
+
+static void dns_job_reverse(NodeDnsJob *job) {
+    u8 address[sizeof(struct in6_addr)];
+    char name[4 * sizeof address + sizeof "ip6.arpa"];
+    if (inet_pton(AF_INET6, job->host, address) == 1) {
+        if (job->use_hosts && dns_reverse_hosts(job, AF_INET6, address, sizeof address)) return;
+        const char digits[] = "0123456789abcdef";
+        char *label = name;
+        for (usize i = sizeof address; i > 0; i--) {
+            u8 octet = address[i - 1];
+            *label++ = digits[octet & 15];
+            *label++ = '.';
+            *label++ = digits[octet >> 4];
+            *label++ = '.';
+        }
+        strcpy(label, "ip6.arpa");
+    } else {
+        inet_pton(AF_INET, job->host, address);
+        if (job->use_hosts && dns_reverse_hosts(job, AF_INET, address, sizeof(struct in_addr))) return;
+        snprintf(name, sizeof name, "%u.%u.%u.%u.in-addr.arpa",
+            address[3], address[2], address[1], address[0]);
+    }
+    dns_job_query(job, name);
+}
+
 static void dns_job_run(void *data) {
     NodeDnsJob *job = data;
     if (job->cancel_fd >= 0 && dns_poll(-1, 0, job->cancel_fd, 0) < 0 && errno == ECANCELED) return;
     if (job->kind == NODE_DNS_LOOKUP) dns_job_getaddrinfo(job);
-    else if (job->kind == NODE_DNS_QUERY) dns_job_query(job);
+    else if (job->kind == NODE_DNS_QUERY) dns_job_query(job, job->host);
+    else if (job->kind == NODE_DNS_REVERSE) dns_job_reverse(job);
     else dns_job_getnameinfo(job);
 }
 
@@ -1042,6 +1097,19 @@ static bool dns_record_value(MalVm *vm, const u8 *message, usize length, usize r
 
 /* Parses a query response into the callback value, or names its c-ares error code. */
 static i32 dns_query_values(MalVm *vm, NodeDnsJob *job, bool with_ttl, MalValue *out, const char **code) {
+    if (job->local_names != nullptr) {
+        MalArrayObject *list = mal_intrinsic_new_dense_array(vm, 0);
+        out[0] = mal_value_from_array_object(list);
+        u32 index = 0;
+        char *rest = nullptr;
+        for (char *name = strtok_r(job->local_names, " \t\r\n", &rest); name != nullptr;
+            name = strtok_r(nullptr, " \t\r\n", &rest)) {
+            mal_array_object_store(list, mal_key_index(index++), dns_string(vm, name));
+            if (vm->completion.kind == MAL_COMPLETION_THROW) return 0;
+        }
+        *code = nullptr;
+        return 1;
+    }
     const u8 *message = job->answer;
     usize length = (usize) job->answer_length;
     *code = "EBADRESP";
@@ -1567,33 +1635,12 @@ static MalValue dns_name_info(MalVm *vm, MalValue resolver, const MalValue *args
     state->kind = kind == NODE_DNS_REVERSE ? NODE_DNS_QUERY : kind;
     state->callback = promise ? mal_value_new_undefined() : callback;
     state->resolver = resolver;
-    job->kind = state->kind;
+    job->kind = kind;
     job->host = host;
     job->port = port;
     if (kind == NODE_DNS_REVERSE) {
-        u8 address_bytes[sizeof(struct in6_addr)];
-        char name[4 * sizeof address_bytes + sizeof "ip6.arpa"];
-        if (inet_pton(AF_INET6, host, address_bytes) == 1) {
-            const char digits[] = "0123456789abcdef";
-            char *label = name;
-            for (usize i = sizeof address_bytes; i > 0; i--) {
-                u8 octet = address_bytes[i - 1];
-                *label++ = digits[octet & 15];
-                *label++ = '.';
-                *label++ = digits[octet >> 4];
-                *label++ = '.';
-            }
-            strcpy(label, "ip6.arpa");
-        } else {
-            inet_pton(AF_INET, host, address_bytes);
-            snprintf(name, sizeof name, "%u.%u.%u.%u.in-addr.arpa",
-                address_bytes[3], address_bytes[2], address_bytes[1], address_bytes[0]);
-        }
-        free(host);
-        job->host = strdup(name);
         job->rrtype = DNS_T_PTR;
-        if (job->host == nullptr) mal_vm_throw_allocation_error(vm);
-        if (job->host == nullptr || !dns_snapshot_servers(vm, job, resolver)) {
+        if (!dns_snapshot_servers(vm, job, resolver)) {
             dns_job_free(job);
             dns_pending_free(state);
             return mal_value_new_undefined();
@@ -1850,13 +1897,16 @@ failed:
     return false;
 }
 
-static bool dns_configuration(MalVm *vm, MalValue resolver, const byte **servers, usize *count) {
-    MalValue configuration = dns_module_servers;
+static MalValue dns_server_settings(MalValue resolver) {
     if (mal_value_is_object(resolver)) {
         MalPropertyLookup property = mal_object_get_own(mal_value_to_object(resolver),
             mal_key_from_value(dns_resolver_servers_key));
-        configuration = property.present ? property.desc.value : MAL_VALUE_UNDEFINED;
+        return property.present ? property.desc.value : MAL_VALUE_UNDEFINED;
     }
+    return dns_module_servers;
+}
+
+static bool dns_configuration(MalValue configuration, MalVm *vm, const byte **servers, usize *count) {
     if (mal_value_is_array_buffer_object(configuration)) {
         const MalArrayBufferObject *buffer = mal_value_to_array_buffer_object(configuration);
         *servers = buffer->data;
@@ -1874,7 +1924,8 @@ static MalValue dns_get_servers(
     (void) args, (void) argc, (void) new_target;
     const byte *servers;
     usize count;
-    if (!dns_configuration(vm, dns_query_owner(receiver, dns_query_flags(callee)), &servers, &count)) {
+    MalValue settings = dns_server_settings(dns_query_owner(receiver, dns_query_flags(callee)));
+    if (!dns_configuration(settings, vm, &servers, &count)) {
         return mal_value_new_undefined();
     }
     MalArrayObject *list = mal_intrinsic_new_dense_array(vm, 0);

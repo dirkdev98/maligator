@@ -62,6 +62,10 @@ for (const compiled of [true, false]) {
 			);
 			const cancellationBinary = buildNativeBinary({
 				fixture: cancellationFixture,
+				mainFile:
+					process.platform === "linux"
+						? "tests/native/fixtures/dns-tcp-cancel.c"
+						: undefined,
 				name: `node-dns-cancel-${compiled ? "compiled" : "interpreted"}`,
 				outDir,
 				compiled,
@@ -70,6 +74,19 @@ for (const compiled of [true, false]) {
 		}, 300_000);
 	});
 }
+
+test.runIf(process.platform === "linux")(
+	"finds reverse names from the default hosts file",
+	() => {
+		const binary = buildNativeBinary({
+			fixture: "tests/local/node-dns-reverse-hosts.mjs",
+			mainFile: "tests/native/fixtures/dns-reverse-hosts.c",
+			name: "node-dns-reverse-hosts",
+		});
+		expectOutput(binary, "Reverse hosts PASS\n");
+	},
+	300_000,
+);
 
 test("reuses a saturated executor queue after cancellation while a different resolver still holds the worker", () => {
 	const binary = buildNativeBinary({

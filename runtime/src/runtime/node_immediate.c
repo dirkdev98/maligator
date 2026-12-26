@@ -122,10 +122,6 @@ static MalNodeImmediate *immediate_pending(MalVm *vm, MalValue self) {
     return nullptr;
 }
 
-/*
- * The flag is observable through hasRef(); the loop still runs every queued
- * immediate before it can go idle, so unref() does not end the process early.
- */
 static MalValue immediate_set_ref(MalVm *vm, MalValue self, bool referenced) {
     MalNodeImmediate *immediate = immediate_pending(vm, self);
     if (immediate != nullptr) immediate->referenced = referenced;
