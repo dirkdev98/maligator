@@ -48,8 +48,8 @@ import { driverPath, resolvePack, storedHead } from "../scaling/harness.ts";
 import type { TraceDocument } from "../scaling/harness.ts";
 import { linkedObjects } from "./link-provenance.ts";
 import {
-	CHAIN_VERDICTS,
-	DRIVER_VERDICTS,
+	type CHAIN_VERDICTS,
+	type DRIVER_VERDICTS,
 	GENERATION_ARMS,
 	GENERATIONS,
 	generationBehaviourChecks,

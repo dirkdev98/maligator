@@ -63,14 +63,14 @@ test.each([
 	[0, 7],
 	[8, 2],
 	[8, 0],
-])(
+] as const)(
 	"an incomplete publication write at %d preserves the previous file (%d bytes written)",
 	(position, count) => {
 		const directory = mkdtempSync(path.join(tmpdir(), "mal-publication-write-"));
 		try {
 			const request = fixture(directory);
-			shortWrite.position = position!;
-			shortWrite.count = count!;
+			shortWrite.position = position;
+			shortWrite.count = count;
 			expect(() => publish(request)).toThrow(/short publication write/);
 			expect(readFileSync(request.destination)).toEqual(Buffer.alloc(8192, 1));
 			expect(readdirSync(directory)).toEqual(["app"]);
