@@ -8637,15 +8637,15 @@ static i32 stream_chunk_length(MalValue chunk) {
     return length > INT32_MAX ? INT32_MAX : (i32) length;
 }
 
-static i32 stream_readable_capacity(MalVm *vm, StreamView *state) {
-    i32 high_water_mark = stream_view_i32(vm, state, STREAM_FIELD_HIGH_WATER_MARK, 16384);
-    i32 length = stream_view_i32(vm, state, STREAM_FIELD_LENGTH, 0);
-    return high_water_mark > length ? high_water_mark - length : 0;
-}
-
-i32 mal_node_stream_readable_capacity(MalVm *vm, MalValue receiver) {
+i32 mal_node_stream_readable_capacity(MalVm *vm, MalValue receiver, i32 chunk_size) {
     StreamView state = stream_view(vm, stream_own(vm, receiver, "_readableState"));
-    return stream_readable_capacity(vm, &state);
+    MalValue mark = stream_view_get(vm, &state, STREAM_FIELD_HIGH_WATER_MARK);
+    double high_water_mark = mal_ops_is_number(mark) ? mal_ops_number_as_f64(mark) : 16384;
+    i32 length = stream_view_i32(vm, &state, STREAM_FIELD_LENGTH, 0);
+    // A zero mark permits one chunk when the queue is empty, then applies backpressure.
+    if (high_water_mark == 0 && length == 0) return chunk_size;
+    double capacity = high_water_mark - length;
+    return !(capacity > 0) ? 0 : capacity >= chunk_size ? chunk_size : (i32) capacity;
 }
 
 bool mal_node_stream_push_chunk(MalVm *vm, MalValue receiver, MalValue chunk) {

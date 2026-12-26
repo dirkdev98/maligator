@@ -15,6 +15,7 @@
 #include "function_object.h"
 #include "gc.h"
 #include "intrinsics.h"
+#include "microtask.h"
 #include "node_module.h"
 #include "mal_zlib.h"
 #include "node_buffer.h"
@@ -140,7 +141,6 @@ typedef struct ZlibOptions {
     i32 finish_flush;
     usize chunk_size;
     usize max_output;
-    bool info;
     bool reject_garbage;
     bool has_param[ZLIB_BROTLI_PARAMS];
     u32 param[ZLIB_BROTLI_PARAMS];
@@ -468,18 +468,17 @@ static bool zlib_parse_zstd_options(MalVm *vm, const ZlibKind *kind, MalValue op
     return ok && vm->completion.kind != MAL_COMPLETION_THROW;
 }
 
-static bool zlib_parse_format_options(MalVm *vm, const ZlibKind *kind, MalValue options, ZlibOptions *out) {
-    bool brotli = kind->format == MAL_ZLIB_FORMAT_BROTLI;
+static bool zlib_parse_stream_options(MalVm *vm, const ZlibKind *kind, MalValue options, ZlibOptions *out) {
     f64 value;
+    if (!zlib_option_range(vm, options, "chunkSize", "options.chunkSize", 64, INFINITY,
+            ZLIB_OUTPUT_CHUNK, &value)) return false;
+    out->chunk_size = value > INT32_MAX ? INT32_MAX : (usize) value;
     i32 maximum_flush = zlib_max_flush(kind->format);
     if (!zlib_option_range(vm, options, "flush", "options.flush", 0, maximum_flush, 0, &value)) return false;
     out->flush = (i32) value;
     if (!zlib_option_range(vm, options, "finishFlush", "options.finishFlush", 0, maximum_flush,
             zlib_finish_flush(kind->format), &value)) return false;
     out->finish_flush = (i32) value;
-    if (!zlib_option_range(vm, options, "chunkSize", "options.chunkSize", 64, INFINITY,
-            ZLIB_OUTPUT_CHUNK, &value)) return false;
-    out->chunk_size = value > INT32_MAX ? INT32_MAX : (usize) value;
     if (!zlib_option_range(vm, options, "maxOutputLength", "options.maxOutputLength", 1,
             ZLIB_MAX_LENGTH, ZLIB_MAX_LENGTH, &value)) return false;
     out->max_output = value >= (f64) SIZE_MAX ? SIZE_MAX : (usize) value;
@@ -492,14 +491,15 @@ static bool zlib_parse_format_options(MalVm *vm, const ZlibKind *kind, MalValue 
         }
         out->reject_garbage = mal_value_is_boolean(reject) && mal_value_to_boolean(reject);
     }
+    return true;
+}
+
+static bool zlib_parse_format_options(MalVm *vm, const ZlibKind *kind, MalValue options, ZlibOptions *out) {
+    f64 value;
     out->level = -1;
     out->window_bits = 15;
-    if (mal_value_is_object(options)) {
-        MalValue info = zlib_get(vm, options, "info");
-        out->info = mal_value_is_truthy(info);
-    }
     if (kind->format == MAL_ZLIB_FORMAT_ZSTD) return vm->completion.kind != MAL_COMPLETION_THROW;
-    if (!brotli) {
+    if (kind->format != MAL_ZLIB_FORMAT_BROTLI) {
         if (!zlib_option_range(vm, options, "windowBits", "options.windowBits",
                 kind->format == MAL_ZLIB_FORMAT_GZIP ? 9 : kind->encode ? 8 : 0, 15, 15, &value)) return false;
         out->window_bits = (i32) value;
@@ -539,7 +539,8 @@ static bool zlib_parse_options(MalVm *vm, const ZlibKind *kind, MalValue options
         return false;
     }
     bool ok = (kind->format != MAL_ZLIB_FORMAT_ZSTD || zlib_parse_zstd_options(vm, kind, options, out))
-        && zlib_parse_format_options(vm, kind, options, out);
+        && zlib_parse_format_options(vm, kind, options, out)
+        && zlib_parse_stream_options(vm, kind, options, out);
     if (!ok) zlib_options_release(out);
     return ok;
 }
@@ -700,7 +701,7 @@ static bool zlib_input(MalVm *vm, MalValue value, const byte **bytes, usize *len
 }
 
 static MalValue zlib_wrap_transform(MalVm *vm, const ZlibKind *kind, const ZlibOptions *options,
-    MalZlibStream *handle, i32 high_water_mark, MalValue prototype);
+    MalZlibStream *handle, MalValue option_value, MalValue prototype, bool *info);
 
 static MalValue zlib_sync(
     MalVm *vm, const MalValue *args, i32 argc, MalValue callee, ZlibOpen *open) {
@@ -709,44 +710,38 @@ static MalValue zlib_sync(
     MalValue option_value = argc > 1 ? args[1] : mal_value_new_undefined();
     ZlibOptions options;
     if (!zlib_parse_options(vm, kind, option_value, &options)) return mal_value_new_undefined();
-    f64 high_water_mark = 0;
-    if (options.info && !zlib_option_range(vm, option_value, "readableHighWaterMark",
-            "options.readableHighWaterMark", 1, INT32_MAX, options.chunk_size, &high_water_mark)) {
-        zlib_options_release(&options);
-        return mal_value_new_undefined();
-    }
     // Node constructs the engine before it checks the input.
     MalZlibStream *codec = nullptr;
     i32 opened = open(kind, &options, &codec);
     zlib_options_release(&options);
     if (opened < 0) { zlib_throw_init(vm, kind, opened); return mal_value_new_undefined(); }
+    MalValue roots[3] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    bool info = false;
+    roots[0] = zlib_wrap_transform(vm, kind, &options, nullptr, option_value, zlib_slot(callee, 1), &info);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) goto finished;
     const byte *bytes = nullptr;
     usize length = 0;
     byte *owned = nullptr;
-    if (!zlib_input(vm, input, &bytes, &length, &owned)) {
-        mal_zlib_free(&codec);
-        return mal_value_new_undefined();
-    }
+    if (!zlib_input(vm, input, &bytes, &length, &owned)) goto finished;
     byte *output = nullptr;
     usize produced = 0, consumed = 0;
     i32 status = zlib_run(codec, bytes, length, options.finish_flush,
         zlib_strict_finish(kind, options.finish_flush), options.reject_garbage, options.max_output,
         kind->encode, &output, &produced, &consumed);
-    mal_zlib_free(&codec);
     free(owned);
-    if (status < 0) { zlib_throw_status(vm, status, options.max_output); return mal_value_new_undefined(); }
-    MalValue result = mal_node_buffer_from_owned_bytes(vm, output, produced);
-    if (!options.info || vm->completion.kind == MAL_COMPLETION_THROW) return result;
-    MalValue roots[] = {result, mal_value_new_undefined(), mal_value_new_undefined()};
-    MalRootSpan root;
-    mal_gc_root(&root, roots, countof(roots));
-    roots[2] = zlib_wrap_transform(vm, kind, &options, nullptr, (i32) high_water_mark, zlib_slot(callee, 1));
-    if (vm->completion.kind != MAL_COMPLETION_THROW) {
-        zlib_set(vm, roots[2], "bytesWritten", mal_value_from_f64((f64) consumed));
-        roots[1] = mal_value_from_object(mal_intrinsic_new_object(vm));
-        zlib_set(vm, roots[1], "buffer", roots[0]);
-        zlib_set(vm, roots[1], "engine", roots[2]);
+    if (status < 0) { zlib_throw_status(vm, status, options.max_output); goto finished; }
+    roots[1] = mal_node_buffer_from_owned_bytes(vm, output, produced);
+    if (info && vm->completion.kind != MAL_COMPLETION_THROW) {
+        zlib_set(vm, roots[0], "bytesWritten", mal_value_from_f64((f64) consumed));
+        roots[2] = mal_value_from_object(mal_intrinsic_new_object(vm));
+        zlib_set(vm, roots[2], "buffer", roots[1]);
+        zlib_set(vm, roots[2], "engine", roots[0]);
+        roots[1] = roots[2];
     }
+finished:
+    mal_zlib_free(&codec);
     mal_gc_unroot(&root);
     return roots[1];
 }
@@ -877,6 +872,14 @@ static MalValue zlib_async(
     if (job == nullptr) { mal_vm_throw_allocation_error(vm); return mal_value_new_undefined(); }
     job->kind = kind;
     if (!zlib_parse_options(vm, kind, option_value, &job->options)) { free(job); return mal_value_new_undefined(); }
+    if (mal_value_is_object(option_value)) {
+        (void) zlib_get(vm, option_value, "info");
+        if (vm->completion.kind == MAL_COMPLETION_THROW) {
+            zlib_options_release(&job->options);
+            zlib_job_free(job);
+            return mal_value_new_undefined();
+        }
+    }
     // Opening here reports configuration errors synchronously, as Node's engine constructor does.
     i32 opened = open(kind, &job->options, &job->codec);
     zlib_options_release(&job->options);
@@ -941,9 +944,9 @@ static void zlib_stream_pump(MalVm *vm, MalValue state_value, MalValue receiver)
     const ZlibKind kind = {.format = state->format, .encode = state->encode};
     i32 flush = state->finishing ? state->finish_flush : state->chunk_flush;
     while (state->handle != nullptr && vm->completion.kind != MAL_COMPLETION_THROW) {
-        i32 capacity = mal_node_stream_readable_capacity(vm, receiver);
+        i32 capacity = mal_node_stream_readable_capacity(vm, receiver, (i32) state->chunk_size);
         if (capacity <= 0) break;
-        usize size = (usize) capacity < state->chunk_size ? (usize) capacity : state->chunk_size;
+        usize size = (usize) capacity;
         byte *output = malloc(size);
         if (output == nullptr) { zlib_throw_status(vm, ZLIB_STATUS_NO_MEMORY, 0); break; }
         MalBufferSourceSpan span = {0};
@@ -1027,6 +1030,10 @@ static MalValue zlib_transform(MalVm *vm, MalValue receiver, const MalValue *arg
     (void) nt;
     MalValue state_value = zlib_slot(callee, 0);
     MalNodeZlibObject *state = zlib_state_from_callee(callee);
+    if (state->handle == nullptr) {
+        if (argc > 2 && mal_value_is_callable(args[2])) mal_vm_enqueue_next_tick(vm, args[2]);
+        return MAL_VALUE_UNDEFINED;
+    }
     MalValue chunk = argc > 0 ? args[0] : mal_value_new_undefined();
     state->input_offset = 0;
     state->chunk_flush = mal_value_is_heap(chunk) && mal_value_is_heap(state->marker)
@@ -1063,6 +1070,10 @@ static MalValue zlib_flush(MalVm *vm, MalValue receiver, const MalValue *args,
     (void) nt;
     MalValue state_value = zlib_slot(callee, 0);
     MalNodeZlibObject *state = zlib_state_from_callee(callee);
+    if (state->handle == nullptr) {
+        if (argc > 0 && mal_value_is_callable(args[0])) mal_vm_enqueue_next_tick(vm, args[0]);
+        return MAL_VALUE_UNDEFINED;
+    }
     state->finishing = true;
     state->input_offset = 0;
     zlib_store(state, &state->callback, argc > 0 ? args[0] : mal_value_new_undefined());
@@ -1125,19 +1136,27 @@ static MalValue zlib_create_transform(MalVm *vm, const ZlibKind *kind, ZlibOpen 
     MalValue prototype) {
     ZlibOptions options;
     if (!zlib_parse_options(vm, kind, option_value, &options)) return mal_value_new_undefined();
-    f64 mark;
     MalZlibStream *handle = nullptr;
-    i32 opened = zlib_option_range(vm, option_value, "readableHighWaterMark", "options.readableHighWaterMark",
-            1, INT32_MAX, options.chunk_size, &mark)
-        ? open(kind, &options, &handle) : MAL_ZLIB_STATUS_INVALID_ARGUMENT;
+    i32 opened = open(kind, &options, &handle);
     zlib_options_release(&options);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return mal_value_new_undefined();
     if (opened < 0) { zlib_throw_init(vm, kind, opened); return mal_value_new_undefined(); }
-    return zlib_wrap_transform(vm, kind, &options, handle, (i32) mark, prototype);
+    return zlib_wrap_transform(vm, kind, &options, handle, option_value, prototype, nullptr);
+}
+
+static bool zlib_force_byte_mode(MalVm *vm, MalValue options) {
+    if (!mal_value_is_object(options)) return false;
+    const char *names[] = {"encoding", "objectMode", "writableObjectMode"};
+    for (usize i = 0; i < countof(names); i++) {
+        MalValue value = zlib_get(vm, options, names[i]);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
+        if (mal_value_is_truthy(value)) return true;
+    }
+    return zlib_get(vm, options, "decodeStrings") == mal_value_new_boolean(false);
 }
 
 static MalValue zlib_wrap_transform(MalVm *vm, const ZlibKind *kind, const ZlibOptions *options,
-    MalZlibStream *handle, i32 high_water_mark, MalValue prototype) {
+    MalZlibStream *handle, MalValue option_value, MalValue prototype, bool *info) {
     mal_host_install_node_stream(vm, nullptr, 0, nullptr);
     if (vm->completion.kind == MAL_COMPLETION_THROW) {
         mal_zlib_free(&handle);
@@ -1149,6 +1168,21 @@ static MalValue zlib_wrap_transform(MalVm *vm, const ZlibKind *kind, const ZlibO
     };
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
+    bool force_byte_mode = zlib_force_byte_mode(vm, option_value);
+    if (vm->completion.kind != MAL_COMPLETION_THROW)
+        roots[1] = mal_vm_op_clone_object(vm, option_value, 4);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        mal_zlib_free(&handle);
+        mal_gc_unroot(&root);
+        return MAL_VALUE_UNDEFINED;
+    }
+    if (force_byte_mode) {
+        zlib_set(vm, roots[1], "encoding", mal_value_new_null());
+        zlib_set(vm, roots[1], "objectMode", mal_value_new_boolean(false));
+        zlib_set(vm, roots[1], "writableObjectMode", mal_value_new_boolean(false));
+        zlib_set(vm, roots[1], "decodeStrings", mal_value_new_boolean(true));
+        option_value = roots[1];
+    }
     MalNodeZlibObject *state = mal_heap_alloc(
         &vm->heap, sizeof(MalNodeZlibObject), MAL_HEAP_NODE_ZLIB_OBJECT);
     mal_object_init(
@@ -1177,12 +1211,10 @@ static MalValue zlib_wrap_transform(MalVm *vm, const ZlibKind *kind, const ZlibO
     roots[0] = mal_value_from_heap((MalHeapHeader *) state);
     roots[2] = zlib_native(vm, "close", zlib_handle_close, nullptr, 0);
     zlib_set(vm, roots[0], "close", roots[2]);
-    roots[1] = mal_value_from_object(mal_intrinsic_new_object(vm));
     roots[2] = zlib_native(vm, "zlibTransform", zlib_transform, roots, 1);
     zlib_set(vm, roots[1], "transform", roots[2]);
     roots[2] = zlib_native(vm, "zlibFlush", zlib_flush, roots, 1);
     zlib_set(vm, roots[1], "flush", roots[2]);
-    zlib_set(vm, roots[1], "highWaterMark", mal_value_from_i32(high_water_mark));
     roots[2] = zlib_native(vm, "zlibRead", zlib_read, roots, 1);
     zlib_set(vm, roots[1], "read", roots[2]);
     roots[2] = zlib_native(vm, "zlibDestroy", zlib_destroy, roots, 1);
@@ -1190,6 +1222,10 @@ static MalValue zlib_wrap_transform(MalVm *vm, const ZlibKind *kind, const ZlibO
     MalCompletion completion = mal_vm_construct_value(
         vm, vm->intrinsics[MAL_INTRINSIC_NODE_TRANSFORM_CONSTRUCTOR], roots + 1, 1);
     roots[3] = completion.value;
+    if (vm->completion.kind != MAL_COMPLETION_THROW && mal_value_is_object(option_value)) {
+        MalValue value = zlib_get(vm, option_value, "info");
+        if (info != nullptr) *info = mal_value_is_truthy(value);
+    }
     if (vm->completion.kind != MAL_COMPLETION_THROW && mal_value_is_object(roots[3])) {
         if (mal_value_is_object(roots[4]))
             mal_object_set_prototype_pointer(mal_value_to_object(roots[3]), mal_value_to_object(roots[4]));

@@ -70,5 +70,5 @@ MalValue mal_node_stream_new_readable_state(MalVm *vm);
 f64 mal_node_stream_default_high_water_mark(MalVm *vm);
 
 // Host producers stop at readable capacity and resume through their _read hook.
-i32 mal_node_stream_readable_capacity(MalVm *vm, MalValue receiver);
+i32 mal_node_stream_readable_capacity(MalVm *vm, MalValue receiver, i32 chunk_size);
 bool mal_node_stream_push_chunk(MalVm *vm, MalValue receiver, MalValue chunk);
