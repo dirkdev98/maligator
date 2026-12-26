@@ -698,6 +698,10 @@ typedef struct MalGcThreadContext {
     MalVm *vm;
     MalGcState *gc;
     struct MalGcWorker *trace_worker;
+    /* The current trace has claimed a cell whose mark byte equals `claimed_mark` under
+     * `claimed_mask`; see mal_gc_bind_claim. */
+    u8 claimed_mask;
+    u8 claimed_mark;
     bool verifying;
     /* Type of the cell the verifier is re-tracing, so a freed-target abort names the
      * owner whose edge was missed; -1 while scanning roots. */
@@ -711,6 +715,20 @@ static _Thread_local MalGcThreadContext g_gc_thread = {.verify_source = -1};
 #define g_trace_worker (g_gc_thread.trace_worker)
 #define g_gc_verifying (g_gc_thread.verifying)
 #define g_gc_verify_source (g_gc_thread.verify_source)
+
+/* Every traced edge asks whether its cell is claimed, so the question is settled once per
+ * trace: a major tests the color, a minor the generation, and verification, which visits
+ * marked cells again, tests for a mark no byte has. Runs on the tracing thread whenever
+ * the collection kind, the major color or verification changes. */
+static void mal_gc_bind_claim(MalGcThreadContext *ctx) {
+    bool major = ctx->gc->major_collection;
+    ctx->claimed_mask = ctx->verifying ? 0 : major ? MAL_MARK_COLOR : MAL_MARK_OLD;
+    ctx->claimed_mark = ctx->verifying || !major ? MAL_MARK_OLD : ctx->vm->heap.mark_color;
+}
+
+static inline bool mal_gc_mark_is_claimed(const MalGcThreadContext *ctx, u8 mark) {
+    return (mark & ctx->claimed_mask) == ctx->claimed_mark;
+}
 /* Process stats reporting (atexit printer, MAL_GC_CONTROL SIGUSR1) belongs to one
  * stats owner: the first stats-enabled isolate, or a later one after the previous
  * owner's teardown. Points at the owner's live vm->gc, and at g_gc_stats_snapshot
@@ -754,29 +772,28 @@ i32 mal_gc_swap_stress_interval(i32 interval) {
     return previous;
 }
 
-// Keep queue growth out of the mark probe's register-save prologue.
-__attribute__((noinline))
-static void mal_gc_grey_push_in(MalGcThreadContext *ctx, MalHeapHeader *cell) {
-    if (ctx->trace_worker != nullptr) {
-        MalGcWorker *worker = ctx->trace_worker;
-        if (worker->discovered_count == worker->discovered_capacity) {
-            usize capacity = worker->discovered_capacity == 0
-                ? 256 : worker->discovered_capacity * 2;
-            MalHeapHeader **cells = realloc(worker->discovered,
-                capacity * sizeof(MalHeapHeader *));
-            if (cells == nullptr) abort();
-            worker->discovered = cells;
-            worker->discovered_capacity = capacity;
+static __attribute__((noinline)) void mal_gc_grow_cells(MalHeapHeader ***cells, usize *capacity, usize minimum) {
+    usize next = *capacity == 0 ? minimum : *capacity * 2;
+    MalHeapHeader **grown = realloc(*cells, next * sizeof(MalHeapHeader *));
+    if (grown == nullptr) abort();
+    *cells = grown;
+    *capacity = next;
+}
+
+static inline void mal_gc_grey_push_in(MalGcThreadContext *ctx, MalHeapHeader *cell) {
+    MalGcWorker *worker = ctx->trace_worker;
+    if (worker != nullptr) {
+        if (__builtin_expect(worker->discovered_count == worker->discovered_capacity, 0)) {
+            mal_gc_grow_cells(&worker->discovered, &worker->discovered_capacity, 256);
         }
         worker->discovered[worker->discovered_count++] = cell;
         return;
     }
-    if (ctx->gc->grey_count == ctx->gc->grey_capacity) {
-        ctx->gc->grey_capacity = ctx->gc->grey_capacity == 0 ? 4096 : ctx->gc->grey_capacity * 2;
-        ctx->gc->grey = realloc(ctx->gc->grey, ctx->gc->grey_capacity * sizeof(MalHeapHeader *));
-        if (ctx->gc->grey == nullptr) abort();
+    MalGcState *g = ctx->gc;
+    if (__builtin_expect(g->grey_count == g->grey_capacity, 0)) {
+        mal_gc_grow_cells(&g->grey, &g->grey_capacity, 4096);
     }
-    ctx->gc->grey[ctx->gc->grey_count++] = cell;
+    g->grey[g->grey_count++] = cell;
 }
 
 static void mal_gc_register_weak_map(MalWeakMapObject *map) {
@@ -1642,13 +1659,65 @@ void mal_gc_set_mutator_waker(MalVm *vm, void (*wake)(void *), void *data) {
 // state machine at the bottom of the file.
 // ---------------------------------------------------------------------------
 
+/* Payload loads that race with the mutator's plain stores by design. They are volatile
+ * word loads, which the compiler neither tears nor repeats and ThreadSanitizer skips in
+ * the functions that carry this attribute. */
+#define MAL_GC_RACY_READER __attribute__((no_sanitize("thread")))
+
+/* Whether a claimed cell has no outgoing edge, so claiming it finishes it. Reads only the
+ * word after the header. During a concurrent batch the mutator may flatten or slice the
+ * string: whichever storage kind this sees, a rope records the children it drops in the
+ * snapshot buffer first, and a parent gained after the snapshot needs no tracing here. */
+MAL_GC_RACY_READER static inline bool mal_gc_cell_is_leaf(const MalHeapHeader *cell) {
+    if (cell->type == MAL_HEAP_BIGINT) return true;
+    if (cell->type != MAL_HEAP_STRING) return false;
+    static_assert(offsetof(MalString, code_units) == 2 * sizeof(u64), "string flags share the second word");
+    MalString prefix;
+    u64 flags = ((const volatile u64 *) cell)[1];
+    memcpy((u8 *) &prefix + sizeof(u64), &flags, sizeof(flags));
+    return prefix.storage != MAL_STRING_STORAGE_DEPENDENT && prefix.storage != MAL_STRING_STORAGE_CONS;
+}
+
+/* Claim a cell for the current trace. Returns false when another thread claimed it first.
+ * Outside a batch this thread is the only one that writes marks. During one, exactly one
+ * thread sees its atomic operation change the bit; the layout bits, which the mutator may
+ * be changing in the same byte, are preserved. */
+static inline bool mal_gc_claim(MalGcThreadContext *ctx, MalHeapHeader *cell) {
+    u8 mark = atomic_load_explicit(&cell->mark, memory_order_relaxed);
+    bool shared = ctx->gc->worker_batch_active;
+    if (ctx->claimed_mask == MAL_MARK_COLOR) {
+        u8 color = ctx->claimed_mark;
+        if (!shared) {
+            atomic_store_explicit(&cell->mark, (u8) ((mark & ~MAL_MARK_COLOR) | color), memory_order_relaxed);
+            return true;
+        }
+        u8 previous = color != 0
+            ? atomic_fetch_or_explicit(&cell->mark, (u8) MAL_MARK_COLOR, memory_order_relaxed)
+            : atomic_fetch_and_explicit(&cell->mark, (u8) ~MAL_MARK_COLOR, memory_order_relaxed);
+        return !mal_heap_mark_is_current(previous, color);
+    }
+    // A minor parks the mutator, so nothing but a claim writes a young cell's mark. For a
+    // block cell the claim is its bit in the block's young bitmap, which the survivor has
+    // to leave anyway; the winner alone then writes the mark.
+    if (!shared) {
+        mal_heap_note_minor_survivor(cell, mark);
+    } else if ((mark & MAL_MARK_BLOCK) == 0) {
+        u8 previous = atomic_fetch_or_explicit(&cell->mark, (u8) MAL_MARK_OLD, memory_order_relaxed);
+        return !mal_heap_mark_is_old(previous);
+    } else if (!mal_heap_claim_shared_minor_survivor(cell)) {
+        return false;
+    }
+    atomic_store_explicit(&cell->mark, mark | MAL_MARK_OLD, memory_order_relaxed);
+    return true;
+}
+
 /** Shade a cell grey: a managed, non-immortal cell reached for the first time.
  * In verify mode it instead asserts the cell is already marked — a reachable but
  * unmarked cell means a trace edge was missed. */
 static __attribute__((noinline)) void mal_gc_shade_slow(
     MalGcThreadContext *ctx, MalHeapHeader *cell
 ) {
-    if (ctx->verifying) {
+    if (__builtin_expect(ctx->verifying, 0)) {
         if (mal_heap_cell_reclaimed(cell)) {
             fprintf(stderr, "[gc verify] live cell (source type=%d) points to a freed "
                 "cell type=%d: a root or trace edge was missed, the target was swept "
@@ -1657,54 +1726,27 @@ static __attribute__((noinline)) void mal_gc_shade_slow(
         }
         return;
     }
-    u8 expected = atomic_load_explicit(&cell->mark, memory_order_relaxed);
-    for (;;) {
-        u8 desired;
-        if (ctx->gc->major_collection) {
-            if (mal_heap_mark_is_current(expected, ctx->vm->heap.mark_color)) return;
-            desired = (expected & ~MAL_MARK_COLOR) | ctx->vm->heap.mark_color;
-        } else {
-            if (mal_heap_mark_is_old(expected)) return;
-            desired = expected | MAL_MARK_OLD;
-            // Minors park the mutator, so outside a helper batch no other thread can
-            // compete for this young cell's mark.
-            if (!ctx->gc->worker_batch_active) {
-                atomic_store_explicit(&cell->mark, desired, memory_order_relaxed);
-                mal_heap_note_minor_survivor(cell, expected);
-                break;
-            }
-        }
-        if (atomic_compare_exchange_weak_explicit(&cell->mark, &expected, desired,
-                memory_order_relaxed, memory_order_relaxed)) {
-            if (!ctx->gc->major_collection) mal_heap_note_shared_minor_survivor(cell, expected);
-            break;
-        }
-    }
-    mal_gc_grey_push_in(ctx, cell);
+    if (mal_gc_claim(ctx, cell) && !mal_gc_cell_is_leaf(cell)) mal_gc_grey_push_in(ctx, cell);
 }
 
 /* Most traced edges reach cells this collection already marked; they return without
  * a call. A freed cell never looks marked, so the slow path still reports it. */
-static inline __attribute__((always_inline)) void mal_gc_shade_in(
+static inline __attribute__((always_inline)) void mal_gc_shade_cell_in(
     MalGcThreadContext *ctx, MalHeapHeader *cell
 ) {
-    if (cell == nullptr || cell->storage == MAL_HEAP_STORAGE_IMMORTAL) {
-        return;
-    }
-    if (!ctx->verifying) {
-        u8 mark = atomic_load_explicit(&cell->mark, memory_order_relaxed);
-        bool marked = ctx->gc->major_collection
-            ? mal_heap_mark_is_current(mark, ctx->vm->heap.mark_color)
-            : mal_heap_mark_is_old(mark);
-        if (marked) return;
-    }
+    if (mal_gc_mark_is_claimed(ctx, atomic_load_explicit(&cell->mark, memory_order_relaxed)) ||
+        cell->storage == MAL_HEAP_STORAGE_IMMORTAL) return;
     mal_gc_shade_slow(ctx, cell);
 }
 
-static void mal_gc_mark_value_in(MalGcThreadContext *ctx, MalValue value) {
-    if (mal_value_is_heap(value)) {
-        mal_gc_shade_in(ctx, mal_value_to_heap(value));
-    }
+static inline __attribute__((always_inline)) void mal_gc_shade_in(
+    MalGcThreadContext *ctx, MalHeapHeader *cell
+) {
+    if (cell != nullptr) mal_gc_shade_cell_in(ctx, cell);
+}
+
+static inline void mal_gc_mark_value_in(MalGcThreadContext *ctx, MalValue value) {
+    if (mal_value_is_heap(value)) mal_gc_shade_cell_in(ctx, mal_value_to_heap(value));
 }
 
 void mal_gc_mark_value(MalValue value) {
@@ -1719,10 +1761,7 @@ static bool mal_gc_is_marked(MalValue value) {
     }
     MalHeapHeader *cell = mal_value_to_heap(value);
     if (cell->storage == MAL_HEAP_STORAGE_IMMORTAL) return true;
-    u8 mark = cell->mark;
-    return g_gc->major_collection
-        ? mal_heap_mark_is_current(mark, g_gc_vm->heap.mark_color)
-        : mal_heap_mark_is_old(mark);
+    return mal_gc_mark_is_claimed(&g_gc_thread, cell->mark);
 }
 
 static void mal_gc_mark_values_in(MalGcThreadContext *ctx, const MalValue *values, i32 count) {
@@ -1738,7 +1777,7 @@ void mal_gc_mark_values(const MalValue *values, i32 count) {
     mal_gc_mark_values_in(&g_gc_thread, values, count);
 }
 
-static void mal_gc_mark_object_in(MalGcThreadContext *ctx, MalObject *object) {
+static inline void mal_gc_mark_object_in(MalGcThreadContext *ctx, MalObject *object) {
     if (object != nullptr) {
         mal_gc_shade_in(ctx, &object->header);
     }
@@ -1931,30 +1970,42 @@ void mal_gc_satb_shade_frame(MalVmFrame *frame) {
     mal_gc_satb_record_env(frame->env);
 }
 
+/** The fields of an object whose shape is initialized. */
+static inline __attribute__((always_inline)) void mal_gc_mark_fields_in(
+    MalGcThreadContext *ctx, const MalValue *fields, u32 count
+) {
+    for (u32 i = 0; i < count; ++i) mal_gc_mark_value_in(ctx, fields[i]);
+}
+
 /** Common edges of every MalObject-based cell: prototype, inline slots, overflow.
  * The shape tree is malloc-owned, but its property atoms are heap strings. Every key
  * of every shape is an ADD transition key of the heap's tree, which the root scan
  * marks, so only the verifier visits them per object, to catch a key the tree lost. */
-static void mal_gc_trace_object_common_in(MalGcThreadContext *ctx, MalObject *object) {
-    mal_gc_mark_object_in(ctx, mal_object_prototype(object));
+static inline __attribute__((always_inline)) void mal_gc_trace_object_common_in(
+    MalGcThreadContext *ctx, MalObject *object
+) {
     const MalShape *shape = object->shape;
     // A cell found on the stack may have been abandoned before its constructor ran.
+    u32 count = shape == nullptr ? 0 : shape->inline_count;
+    if (__builtin_expect(ctx->verifying, 0)) {
+        for (u32 i = 0; i < count; ++i) mal_gc_mark_value_in(ctx, shape->props[i].key);
+    }
+    if (object->storage_kind == MAL_OBJECT_COMPACT) {
+        mal_gc_mark_object_in(ctx, mal_object_prototype(object));
+        if (object->slot_capacity != 0) mal_gc_mark_fields_in(ctx, mal_object_fields_nonempty(object), count);
+        return;
+    }
+    if (object->storage_kind == MAL_OBJECT_DEFERRED) {
+        mal_gc_mark_object_in(ctx, mal_object_prototype(object));
+        return;
+    }
+    const MalObjectStorage *storage = mal_object_storage_const(object);
+    mal_gc_mark_object_in(ctx, storage->prototype);
     if (shape == nullptr) return;
-    if (ctx->verifying) {
-        for (u32 i = 0; i < shape->inline_count; ++i) {
-            mal_gc_mark_value_in(ctx, shape->props[i].key);
-        }
-    }
-    const MalValue *fields = mal_object_fields(object);
-    if (fields != nullptr) {
-        for (u32 i = 0; i < shape->inline_count; ++i) {
-            mal_gc_mark_value_in(ctx, fields[i]);
-        }
-    }
-    mal_gc_trace_table_in(ctx, mal_object_overflow(object));
+    if (storage->fields != nullptr) mal_gc_mark_fields_in(ctx, storage->fields, count);
+    if (storage->overflow != nullptr) mal_gc_trace_table_in(ctx, storage->overflow);
 }
 
-/** Trace a cell's outgoing edges after its mark claim. */
 static void mal_gc_trace_coroutine_frame_in(
     MalGcThreadContext *ctx, MalVmFrame *frame, MalGeneratorState state
 ) {
@@ -1989,12 +2040,9 @@ static void mal_gc_trace_coroutine_frame_in(
  * Shape keys are not marked here: every key of every shape is an ADD transition key of
  * the heap's tree, which init mark and remark visit as roots.
  *
- * The payload loads race with the mutator's plain stores by design. They are volatile
- * word loads, which the compiler neither tears nor repeats and ThreadSanitizer skips in
- * these functions; it still checks the mark-byte seqlock, the stop flag and the batch
- * protocol, which stay atomic.
+ * ThreadSanitizer skips the racy payload loads (see MAL_GC_RACY_READER) and still checks
+ * the mark-byte seqlock, the stop flag and the batch protocol, which stay atomic.
  */
-#define MAL_GC_RACY_READER __attribute__((no_sanitize("thread")))
 // Large arrays poll the stop request at this stride, so a joining mutator waits briefly.
 #define MAL_GC_CONCURRENT_ARRAY_STRIDE 4096
 
@@ -2043,7 +2091,7 @@ MAL_GC_RACY_READER static void mal_gc_shade_racy(MalGcThreadContext *ctx, MalVal
     if (!mal_value_is_heap(value)) return;
     MalHeapHeader *cell = mal_value_to_heap(value);
     u8 mark = atomic_load_explicit(&cell->mark, memory_order_acquire);
-    if (mal_heap_mark_is_current(mark, ctx->vm->heap.mark_color) ||
+    if (mal_gc_mark_is_claimed(ctx, mark) ||
         cell->storage == MAL_HEAP_STORAGE_IMMORTAL) return;
     mal_gc_shade_slow(ctx, cell);
 }
@@ -2859,9 +2907,14 @@ static void mal_gc_scan_roots(MalVm *vm) {
         g_gc->minor_root_stack_ns += now - lap_ns;
         lap_ns = now;
     }
-    // The heap-owned transition tree retains keys even when no live object
-    // currently owns an intermediate shape.
-    mal_shape_visit_transition_keys(&vm->heap, mal_gc_mark_value);
+    // The heap-owned transition tree retains keys even when no live object currently owns
+    // an intermediate shape. As with the atoms below, a minor needs only the recent ones,
+    // and a major leaves those to the next minor.
+    if (g_gc->major_collection || g_gc_verifying) {
+        mal_shape_visit_retained(&vm->heap, mal_gc_mark_value);
+    } else {
+        mal_shape_visit_recent(&vm->heap, mal_gc_mark_value);
+    }
     if (measure) g_gc->minor_root_shape_ns += mal_monotonic_now_ns() - lap_ns;
     mal_gc_mark_string(vm->heap.native_function_length_key);
     mal_gc_mark_string(vm->heap.native_function_name_key);
@@ -3401,9 +3454,11 @@ static void mal_gc_verify_cell(MalHeapHeader *cell) {
  * was missed. */
 static void mal_gc_verify(MalVm *vm) {
     g_gc_verifying = true;
+    mal_gc_bind_claim(&g_gc_thread);
     mal_gc_scan_roots(vm);
     mal_heap_walk_cells(&vm->heap, mal_gc_verify_cell);
     g_gc_verifying = false;
+    mal_gc_bind_claim(&g_gc_thread);
 }
 
 static bool mal_gc_worker_can_trace(MalHeapHeader *cell) {
@@ -3574,6 +3629,7 @@ static void mal_gc_helper_run(void *data) {
     g_gc = g;
     g_gc_vm = g->vm;
     g_trace_worker = worker;
+    mal_gc_bind_claim(&g_gc_thread);
     mal_gc_helper_trace_slice(worker);
     g_trace_worker = nullptr;
     g_gc_vm = nullptr;
@@ -4109,7 +4165,8 @@ static void mal_gc_ephemeron_activate(MalGcEphemeronIndex *index, MalHeapHeader 
 
 /* Marks what the reached weak maps retain through live keys, draining to a fixpoint.
  * The main mark is parked here, so newly activated keys can be observed as each grey
- * cell is popped without sharing this temporary index with workers. */
+ * cell is popped without sharing this temporary index with workers. A weak key is an
+ * object or a symbol, never one of the leaves that are claimed without being queued. */
 static void mal_gc_ephemeron_fixpoint(void) {
     u64 start_ns = g_gc->stats_enabled ? mal_monotonic_now_ns() : 0;
     MalGcEphemeronIndex index = {0};
@@ -4534,6 +4591,7 @@ static void mal_gc_collect_sync(MalVm *vm, bool major) {
         mal_gc_clear_remembered();
         mal_heap_begin_major(&vm->heap);
     }
+    mal_gc_bind_claim(&g_gc_thread);
     // Both collection kinds promote their survivors to old.
 
     u64 phase_ns = minor_mark_start;
@@ -4614,6 +4672,7 @@ static void mal_gc_collect_sync(MalVm *vm, bool major) {
 
     mal_gc_clear_remembered();
     g_gc->major_collection = false;
+    mal_gc_bind_claim(&g_gc_thread);
 
     // A minor inside a marking cycle leaves that cycle's marks partial; it verifies at its end.
     if (g_gc->verify_enabled && g_gc->phase == MAL_GC_PHASE_IDLE) {
@@ -4744,6 +4803,7 @@ static void mal_gc_minor_during_cycle(MalVm *vm) {
     free(minor.weak_refs);
     free(minor.fin_regs);
     g_gc->major_collection = true;
+    mal_gc_bind_claim(&g_gc_thread);
     mal_gc_park_minor_trigger(vm);
 }
 
@@ -4771,6 +4831,7 @@ static void mal_gc_cycle_begin(MalVm *vm) {
 
     mal_heap_begin_major(&vm->heap);
     g_gc->major_collection = true;
+    mal_gc_bind_claim(&g_gc_thread);
     g_gc->cycle_young = true;
 
     // Enable the SATB deletion barrier, THEN snapshot the roots. Ordering: with marking
@@ -4873,6 +4934,7 @@ static void mal_gc_cycle_finish_sweep(MalVm *vm) {
     mal_heap_set_black_alloc(&vm->heap, false);
     g_gc->phase = MAL_GC_PHASE_IDLE;
     g_gc->major_collection = false;
+    mal_gc_bind_claim(&g_gc_thread);
     g_gc->last_major_live_bytes = vm->heap.live_bytes;
     g_gc->last_major_raw_owned_bytes = vm->heap.current_usage.raw_owned_bytes;
     g_gc->last_major_backing_store_bytes = mal_heap_backing_store_bytes(&vm->heap);

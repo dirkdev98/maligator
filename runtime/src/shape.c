@@ -224,8 +224,37 @@ static void mal_shape_init_empty(MalShape *shape) {
     };
 }
 
+/* A heap's transition tree. It never drops a cell it retains, so a minor collection only
+ * has to visit the cells the tree gained since the previous one. */
+typedef struct MalShapeTree {
+    MalShape root;
+    MalValue *recent;
+    u32 recent_count;
+    u32 recent_capacity;
+} MalShapeTree;
+
+static void mal_shape_note_retained(const MalShape *shape, MalValue value) {
+    if (shape->tree_root == nullptr) return;
+    MalShapeTree *tree = (MalShapeTree *) shape->tree_root;
+    if (tree->recent_count == tree->recent_capacity) {
+        u32 capacity = tree->recent_capacity == 0 ? 256 : tree->recent_capacity * 2;
+        MalValue *recent = realloc(tree->recent, capacity * sizeof(MalValue));
+        if (recent == nullptr) abort();
+        tree->recent = recent;
+        tree->recent_capacity = capacity;
+    }
+    tree->recent[tree->recent_count++] = value;
+}
+
+void mal_shape_retain_for_in_keys(MalShape *shape, struct MalArrayObject *keys) {
+    shape->for_in_keys = keys;
+    mal_shape_note_retained(shape, mal_value_from_heap((MalHeapHeader *) keys));
+}
+
 void mal_shape_heap_init(MalHeap *heap) {
-    heap->shape_root = malloc(sizeof(MalShape));
+    MalShapeTree *tree = malloc(sizeof(MalShapeTree));
+    *tree = (MalShapeTree) {0};
+    heap->shape_root = &tree->root;
     mal_shape_init_empty(heap->shape_root);
     heap->shape_root->tree_root = heap->shape_root;
     heap->shape_removal_budget = MAL_SHAPE_REMOVAL_BUDGET;
@@ -265,6 +294,7 @@ void mal_shape_heap_free(MalHeap *heap) {
     mal_isolate.object_set_sites = nullptr;
     mal_shape_free_children(heap->shape_root);
     free(heap->shape_root->transition_index);
+    free(((MalShapeTree *) heap->shape_root)->recent);
     free(heap->shape_root);
     heap->shape_root = nullptr;
 }
@@ -466,6 +496,7 @@ MalShape *mal_shape_add_property(MalShape *shape, MalKey key, u8 attrs) {
     transition->child = child;
     transition->next = shape->transitions;
     shape->transitions = transition;
+    mal_shape_note_retained(shape, key.value);
     if (shape->transition_index != nullptr) {
         shape->transition_index =
             mal_shape_transition_index_add(shape->transition_index, transition);
@@ -550,6 +581,12 @@ static void mal_shape_visit_child_keys(MalShape *shape, void (*visit)(MalValue))
     }
 }
 
-void mal_shape_visit_transition_keys(MalHeap *heap, void (*visit)(MalValue)) {
+void mal_shape_visit_retained(MalHeap *heap, void (*visit)(MalValue)) {
     mal_shape_visit_child_keys(mal_shape_root(heap), visit);
+}
+
+void mal_shape_visit_recent(MalHeap *heap, void (*visit)(MalValue)) {
+    MalShapeTree *tree = (MalShapeTree *) heap->shape_root;
+    for (u32 i = 0; i < tree->recent_count; ++i) visit(tree->recent[i]);
+    tree->recent_count = 0;
 }

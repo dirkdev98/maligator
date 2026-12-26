@@ -186,5 +186,12 @@ bool mal_shape_attrs_are_default(u8 attrs);
  */
 MalShape *mal_shape_from_string_keys(MalHeap *heap, struct MalString **keys, u32 count);
 
-/** Visit keys retained by one heap's transition tree during GC root scanning. */
-void mal_shape_visit_transition_keys(MalHeap *heap, void (*visit)(MalValue));
+/** Cache a shape's for-in keys, which the transition tree then retains. */
+void mal_shape_retain_for_in_keys(MalShape *shape, struct MalArrayObject *keys);
+
+/** Visit every cell one heap's transition tree retains during GC root scanning. */
+void mal_shape_visit_retained(MalHeap *heap, void (*visit)(MalValue));
+
+/** Visit the retained cells the tree gained since the last call, then forget which ones
+ * those were. The collection that asks must promote them, so the next one may skip them. */
+void mal_shape_visit_recent(MalHeap *heap, void (*visit)(MalValue));

@@ -10587,7 +10587,7 @@ MalValue mal_for_in_keys(MalVm *vm, MalValue source) {
         MalArrayObject *array = mal_array_object_new_from_values(
             &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]),
             keys, count);
-        if (shape != mal_shape_dictionary_empty()) shape->for_in_keys = array;
+        if (shape != mal_shape_dictionary_empty()) mal_shape_retain_for_in_keys(shape, array);
         return mal_value_from_array_object(array);
     }
     MalArrayObject *result = mal_intrinsic_new_array(vm, 0);

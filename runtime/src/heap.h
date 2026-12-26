@@ -1036,20 +1036,20 @@ static inline void mal_heap_cell_owns_nothing(MalHeapHeader *cell) {
     mal_heap_cell_block(cell)->finalizable[unit / 64] &= ~(UINT64_C(1) << (unit % 64));
 }
 
-/** Report a young cell the minor mark reached, after setting its OLD bit. */
+/** Report a young cell the minor mark reached. */
 static inline void mal_heap_note_minor_survivor(MalHeapHeader *cell, u8 mark) {
     if ((mark & MAL_MARK_BLOCK) == 0) return;
     usize unit = mal_heap_cell_unit(cell);
     mal_heap_cell_block(cell)->young_cells[unit / 64] &= ~(UINT64_C(1) << (unit % 64));
 }
 
-/** As mal_heap_note_minor_survivor, while helper threads also report survivors: cells
- * of one block share bitmap words. */
-static inline void mal_heap_note_shared_minor_survivor(MalHeapHeader *cell, u8 mark) {
-    if ((mark & MAL_MARK_BLOCK) == 0) return;
+/** As mal_heap_note_minor_survivor, while helper threads also report survivors. Of the
+ * threads that report one cell, only the one that clears its bit gets true. */
+static inline bool mal_heap_claim_shared_minor_survivor(MalHeapHeader *cell) {
     usize unit = mal_heap_cell_unit(cell);
-    __atomic_fetch_and(&mal_heap_cell_block(cell)->young_cells[unit / 64],
-        ~(UINT64_C(1) << (unit % 64)), __ATOMIC_RELAXED);
+    u64 bit = UINT64_C(1) << (unit % 64);
+    return (__atomic_fetch_and(&mal_heap_cell_block(cell)->young_cells[unit / 64], ~bit,
+        __ATOMIC_RELAXED) & bit) != 0;
 }
 
 /** Whether a managed cell has been reclaimed, including a dead owner awaiting its
