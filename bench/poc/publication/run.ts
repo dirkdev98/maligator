@@ -68,6 +68,7 @@ import {
 	encodeText,
 	LayoutCapacityError,
 	type LayoutOptions,
+	movedFunctions,
 	type Packing,
 	type Policy,
 } from "./layout.ts";
@@ -247,22 +248,11 @@ function describeImage(base: BaseImage) {
  */
 function movementModel(base: BaseImage, policy: Policy) {
 	const { program, layout } = base;
-	const { groupSize } = layout.options;
 	const model: Record<string, Stats> = {};
 	for (const delta of [32, 256, 4096]) {
 		const moved: Array<number> = [];
-		for (let i = 0; i < program.count; i++) {
-			if (policy === "tight") {
-				moved.push(program.count - 1 - i);
-				continue;
-			}
-			const last =
-				Math.min(program.count, (Math.floor(i / groupSize) + 1) * groupSize) - 1;
-			const groupEnd = layout.offsets[last]! + program.sizes[last]!;
-			const limit = last + 1 < program.count ? layout.offsets[last + 1]! : layout.end;
-			if (delta <= limit - groupEnd) moved.push(last - i);
-			else moved.push(policy === "relocate" ? 1 : program.count - 1 - i);
-		}
+		for (let i = 0; i < program.count; i++)
+			moved.push(movedFunctions(layout, program, i, delta, policy));
 		model[`+${delta}`] = stats(moved);
 	}
 	return model;

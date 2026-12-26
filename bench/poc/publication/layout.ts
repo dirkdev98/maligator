@@ -183,6 +183,37 @@ export function relocate(layout: Layout, program: Program, index: number): Layou
 	return { ...layout, offsets, freeCursor, veneers: new Map(layout.veneers) };
 }
 
+function groupBounds(layout: Layout, count: number, index: number) {
+	const { groupSize } = layout.options;
+	const first = Math.floor(index / groupSize) * groupSize;
+	const next = Math.min(count, first + groupSize);
+	const start = layout.offsets[first]!;
+	const boundary = next < count ? layout.offsets[next]! : roundUp(layout.end, PAGE);
+	const island = layout.island;
+	const limit =
+		island !== undefined && island.offset >= start
+			? Math.min(boundary, island.offset)
+			: boundary;
+	return { first, next, start, limit };
+}
+
+/** Counts moved function starts after a single edit grows by `delta` bytes. */
+export function movedFunctions(
+	layout: Layout,
+	program: Program,
+	index: number,
+	delta: number,
+	policy: Policy,
+): number {
+	if (policy === "tight") return program.count - 1 - index;
+	if (policy === "relocate-early") return Number(delta > 0);
+	const { next, limit } = groupBounds(layout, program.count, index);
+	const last = next - 1;
+	const groupEnd = layout.offsets[last]! + program.sizes[last]!;
+	if (groupEnd + delta <= limit) return last - index;
+	return policy === "relocate" ? 1 : program.count - 1 - index;
+}
+
 /** The layout a policy gives the edited program, starting from `previous`. */
 export function nextLayout(
 	previous: Layout,
@@ -209,24 +240,18 @@ export function nextLayout(
 	}
 	const clean = cleanLayout(program, previous.options, previous);
 	if (policy !== "relocate") return { layout: clean, relocated: false };
-	const { groupSize } = previous.options;
-	const group = Math.floor(edited / groupSize);
-	const nextGroup = Math.min(program.count, (group + 1) * groupSize);
-	const groupStart = previous.offsets[group * groupSize]!;
-	let groupLimit =
-		nextGroup < program.count
-			? previous.offsets[nextGroup]!
-			: roundUp(previous.end, PAGE);
-	const island = previous.island;
-	if (island !== undefined && island.offset >= groupStart && island.offset < groupLimit) {
-		groupLimit = island.offset;
-	}
+	const {
+		first,
+		next,
+		start: groupStart,
+		limit: groupLimit,
+	} = groupBounds(previous, program.count, edited);
 	let cursor = groupStart;
-	for (let i = group * groupSize; i < nextGroup; i++) cursor += program.sizes[i]!;
+	for (let i = first; i < next; i++) cursor += program.sizes[i]!;
 	if (cursor <= groupLimit) {
 		const offsets = previous.offsets.slice();
 		cursor = groupStart;
-		for (let i = group * groupSize; i < nextGroup; i++) {
+		for (let i = first; i < next; i++) {
 			offsets[i] = cursor;
 			cursor += program.sizes[i]!;
 		}
