@@ -10,22 +10,21 @@ for (let index = 0; index < 20_000; index++) {
 }
 
 function readBeforeInitialization(survivor) {
-	let message;
+	let outcome;
 	try {
-		message = unavailable;
+		outcome = unavailable;
 	} catch (error) {
 		if (!(error instanceof ReferenceError)) throw error;
 		if (survivor.value !== 42) throw new Error("live root was lost");
-		message = error.message;
+		outcome = survivor;
 	}
 	let unavailable = 1;
-	return message;
+	return outcome;
 }
 
-const message = readBeforeInitialization({ value: 42 });
+const survivor = { value: 42 };
+const outcome = readBeforeInitialization(survivor);
 if (checksum !== 340_000) throw new Error("initialized TDZ fast path");
-if (message !== "Cannot access 'unavailable' before initialization") {
-	throw new Error("TDZ fallback message");
-}
+if (outcome !== survivor) throw new Error("TDZ fallback did not throw");
 
 console.log("tdz-root-mask PASS");

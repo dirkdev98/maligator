@@ -87,7 +87,7 @@ const REFUSED_LINES: Record<string, string> = {
 };
 
 const contextCases = [
-	...readFileSync(contexts, "utf8").matchAll(/^\t"(.*)": (?:async )?\(\) =>/gm),
+	...readFileSync(contexts, "utf8").matchAll(/^\t"([^"\n]+)":\s*(?:async\s+)?\(\) =>/gm),
 ]
 	.map((match) => match[1]!)
 	.filter((name) => !(name in REFUSED_LINES));

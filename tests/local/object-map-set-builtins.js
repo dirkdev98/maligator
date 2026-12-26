@@ -1411,6 +1411,7 @@ check(
 );
 
 if (mutablePrimordials) {
+	const mutableCursorResults = [];
 	const mapIterator = Map.prototype[Symbol.iterator];
 	const iteratorPrototype = Object.getPrototypeOf(cursorMap.entries());
 	const next = iteratorPrototype.next;
@@ -1418,19 +1419,19 @@ if (mutablePrimordials) {
 		Map.prototype[Symbol.iterator] = function* () {
 			yield "replacement";
 		};
-		cursorResults.push(cursorValues(cursorMap));
+		mutableCursorResults.push(cursorValues(cursorMap));
 	} finally {
 		Map.prototype[Symbol.iterator] = mapIterator;
 	}
 	try {
 		let steps = 0;
 		const replacement = () => ({ value: "replacement next", done: steps++ > 0 });
-		cursorResults.push(
+		mutableCursorResults.push(
 			cursorValues(cursorMap, () => {
 				iteratorPrototype.next = replacement;
 			}),
 		);
-		cursorResults.push(cursorValues(cursorMap));
+		mutableCursorResults.push(cursorValues(cursorMap));
 	} finally {
 		iteratorPrototype.next = next;
 	}
@@ -1444,19 +1445,20 @@ if (mutablePrimordials) {
 			closed.push(this.next().value);
 			return { done: true };
 		};
-		cursorResults.push(
+		mutableCursorResults.push(
 			exitCollectionLoop(closeMap, "break"),
 			exitCollectionLoop(closeMap, "return"),
 		);
 		try {
 			exitCollectionLoop(closeMap, "throw");
 		} catch (error) {
-			cursorResults.push(error);
+			mutableCursorResults.push(error);
 		}
-		cursorResults.push(closed);
+		mutableCursorResults.push(closed);
 	} finally {
 		delete iteratorPrototype.return;
 	}
+	console.log("MUTABLE CURSORS " + JSON.stringify(mutableCursorResults));
 }
 
 console.log("CURSORS " + JSON.stringify(cursorResults));

@@ -1,8 +1,5 @@
-let passed = 0;
-
 function ok(name, condition) {
 	if (!condition) throw new Error("FAIL " + name);
-	passed++;
 }
 
 function codeUnit(value, position) {
@@ -135,12 +132,11 @@ function* resumedCodeUnits(value) {
 		yield value.charCodeAt(index);
 	}
 }
-let resumedSum = 0;
+const expectedUnits = [114, 101, 115, 117, 109, 101, 100, 45, 114, 111, 112, 101];
+let resumedIndex = 0;
 for (const unit of resumedCodeUnits(concatenate("resumed-", "rope"))) {
 	if (typeof gc === "function") gc();
-	resumedSum += unit;
+	ok("resumed code unit at " + resumedIndex, unit === expectedUnits[resumedIndex++]);
 }
-ok("resumed code-unit reads", resumedSum === boundedChecksum("resumed-rope"));
-
-ok("checks ran", passed === 27);
+ok("resumed code-unit count", resumedIndex === expectedUnits.length);
 console.log("string-char-code-at-direct PASS");

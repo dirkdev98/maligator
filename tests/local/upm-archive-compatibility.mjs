@@ -120,22 +120,20 @@ async function run() {
 		},
 	};
 	const rejectingStream = Readable.from(rejecting);
-	let cleanupEmitted = false;
-	rejectingStream.on("error", () => {
-		cleanupEmitted = true;
+	let cleanupEmitted;
+	rejectingStream.on("error", (error) => {
+		cleanupEmitted = error;
 	});
 	const iterator = rejectingStream[Symbol.asyncIterator]();
 	await iterator.next();
-	let rejected = false;
-	try {
-		await iterator.return();
-	} catch (error) {
-		rejected = error === cleanupError;
-	}
+	const completion = await iterator.return();
 	await new Promise((resolve) =>
 		rejectingStream.closed ? resolve() : rejectingStream.once("close", resolve),
 	);
-	check("cleanup rejection settles iterator return", !rejected && cleanupEmitted);
+	check(
+		"cleanup rejection settles iterator return",
+		completion.done && cleanupEmitted === cleanupError,
+	);
 	const inputError = new Error("input");
 	const failing = {
 		async *[Symbol.asyncIterator]() {
@@ -143,7 +141,7 @@ async function run() {
 			throw inputError;
 		},
 	};
-	rejected = false;
+	let rejected = false;
 	try {
 		await collect(Readable.from(failing));
 	} catch (error) {

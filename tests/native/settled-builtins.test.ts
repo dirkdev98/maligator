@@ -14,6 +14,7 @@ import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-settled-builtins-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
+const nodeOutputs = new Map<string, string>();
 
 describe.each([
 	["settled-builtins", "locked"],
@@ -35,7 +36,8 @@ describe.each([
 			outDir,
 			config: preparedNativeEvalConfig({ primordials }),
 		});
-		expected = nodeReferenceOutput([fixture]);
+		expected = nodeOutputs.get(fixture) ?? nodeReferenceOutput([fixture]);
+		nodeOutputs.set(fixture, expected);
 	}, 600_000);
 
 	it.each(["compiled", "interpreted"] as const)(

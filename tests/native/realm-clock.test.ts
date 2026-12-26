@@ -28,8 +28,26 @@ beforeAll(() => {
 	});
 });
 describe("clock reads in the executing realm", () => {
+	it("returns current timestamps from intact namespaces", () => {
+		for (const binary of [pair.compiled, pair.interpreted]) {
+			for (const stress of [{}, STRESS_ENV]) {
+				const start = Date.now();
+				const output = runToStdout(binary, {
+					env: { ...stress, REALM_CLOCK_CASE: "intact" },
+				});
+				const end = Date.now();
+				const timestamps = JSON.parse(output) as Array<number>;
+				expect(timestamps).toHaveLength(3);
+				for (const timestamp of timestamps) {
+					expect(Number.isInteger(timestamp)).toBe(true);
+					expect(timestamp).toBeGreaterThanOrEqual(start);
+					expect(timestamp).toBeLessThanOrEqual(end);
+				}
+			}
+		}
+	});
+
 	it.each([
-		["returns current timestamps from intact namespaces", "intact"],
 		["ignores argument values without coercing them", "ignored-value"],
 		["observes replaced methods and every repeated call", "method"],
 		["observes a replaced global namespace", "global"],

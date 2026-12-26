@@ -9,6 +9,31 @@ const directory = mkdtempSync(path.join(os.tmpdir(), "mal-profile-"));
 const captureIdentity = "b".repeat(64);
 afterAll(() => rmSync(directory, { recursive: true, force: true }));
 
+function readCapture(file: string) {
+	const bytes = readFileSync(file);
+	expect(bytes.subarray(0, 8).toString()).toBe("MALPROF7");
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	expect(view.getUint32(8, true)).toBe(7);
+	const recordCount = view.getUint32(12, true);
+	const frameCount = view.getUint32(16, true);
+	expect(bytes.byteLength).toBe(84 + recordCount * 40 + frameCount * 8);
+	const records = Array.from({ length: recordCount }, (_, index) => {
+		const offset = 84 + index * 40;
+		const retainedFrames = view.getUint32(offset + 36, true);
+		expect(view.getUint32(offset + 32, true) + retainedFrames).toBeLessThanOrEqual(
+			frameCount,
+		);
+		return {
+			kind: view.getUint8(offset),
+			omittedFrames: view.getUint32(offset + 4, true) & 0x3fffffff,
+			timestamp: view.getBigUint64(offset + 8, true),
+			value: view.getBigUint64(offset + 16, true),
+			retainedFrames,
+		};
+	});
+	return { view, records, frameCount, workerCpuFlag: view.getUint32(80, true) };
+}
+
 describe("production profile recorder", () => {
 	let binary: string;
 	let deepStackBinary: string;
@@ -86,23 +111,14 @@ describe("production profile recorder", () => {
 		});
 		expect(result.status).toBe(0);
 		expect(existsSync(capture)).toBe(true);
-		const bytes = readFileSync(capture);
-		expect(bytes.subarray(0, 8).toString()).toBe("MALPROF7");
-		const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-		expect(view.getUint32(8, true)).toBe(7);
-		const recordCount = view.getUint32(12, true);
-		const frameCount = view.getUint32(16, true);
-		expect(recordCount).toBeGreaterThan(0);
+		const { view, records, frameCount, workerCpuFlag } = readCapture(capture);
 		expect(frameCount).toBeGreaterThan(0);
 		expect(view.getBigUint64(40, true)).toBe(524_288n);
-		expect(bytes.subarray(48, 80).toString("hex")).toBe(captureIdentity);
-		expect(view.getUint32(80, true)).toBe(0);
-		// Allocation samples may precede the first CPU tick in a short run.
-		const kinds = Array.from({ length: recordCount }, (_, index) =>
-			view.getUint8(84 + index * 40),
+		expect(Buffer.from(view.buffer, view.byteOffset + 48, 32).toString("hex")).toBe(
+			captureIdentity,
 		);
-		expect(kinds).toContain(1);
-		expect(bytes.byteLength).toBe(84 + recordCount * 40 + frameCount * 8);
+		expect(workerCpuFlag).toBe(0);
+		expect(records.some((record) => record.kind === 1)).toBe(true);
 	});
 
 	it("accounts for every omitted frame in a deep logical stack", () => {
@@ -112,10 +128,21 @@ describe("production profile recorder", () => {
 				...process.env,
 				MAL_PROFILE_CAPTURE: capture,
 				MAL_PROFILE_IDENTITY: captureIdentity,
+				MAL_PROFILE_INTERVAL_US: "1000",
 			},
 			encoding: "utf-8",
 		});
-		expect(result.status).toBe(0);
+		expect(result.status, result.stderr).toBe(0);
+		const { records } = readCapture(capture);
+		const deepSamples = records.filter(
+			(record) => record.kind === 1 && record.omittedFrames > 0,
+		);
+		expect(deepSamples.length).toBeGreaterThan(0);
+		const deepest = Math.max(
+			...deepSamples.map((sample) => sample.retainedFrames + sample.omittedFrames),
+		);
+		// descend(320) through descend(0), plus work and the module entry.
+		expect(deepest).toBe(323);
 	});
 
 	it("marks background CPU workers in the capture metadata", () => {
@@ -130,6 +157,7 @@ describe("production profile recorder", () => {
 			encoding: "utf8",
 		});
 		expect(result).toMatchObject({ status: 0, stdout: "done\n", stderr: "" });
+		expect(readCapture(capture).workerCpuFlag).toBe(1);
 	});
 
 	it("marks DNS worker captures even when resolution is brief", () => {
@@ -143,6 +171,7 @@ describe("production profile recorder", () => {
 			encoding: "utf8",
 		});
 		expect(result).toMatchObject({ status: 0, stdout: "done\n", stderr: "" });
+		expect(readCapture(capture).workerCpuFlag).toBe(1);
 	});
 
 	it("marks SQLite sorting captures as possibly containing worker CPU", () => {
@@ -156,6 +185,7 @@ describe("production profile recorder", () => {
 			encoding: "utf8",
 		});
 		expect(result).toMatchObject({ status: 0, stdout: "done\n", stderr: "" });
+		expect(readCapture(capture).workerCpuFlag).toBe(1);
 	});
 
 	it("flushes a valid capture before a development-style termination", async () => {
@@ -165,6 +195,7 @@ describe("production profile recorder", () => {
 				...process.env,
 				MAL_PROFILE_CAPTURE: capture,
 				MAL_PROFILE_IDENTITY: captureIdentity,
+				MAL_PROFILE_INTERVAL_US: "1000",
 			},
 			stdio: ["ignore", "pipe", "ignore"],
 		});
@@ -188,7 +219,7 @@ describe("production profile recorder", () => {
 		child.kill("SIGTERM");
 		const signal = await exited;
 		expect(signal).toBe("SIGTERM");
-		expect(readFileSync(capture).subarray(0, 8).toString()).toBe("MALPROF7");
+		expect(readCapture(capture).records.some((record) => record.kind === 1)).toBe(true);
 	});
 
 	it("records explicitly nested phase boundaries on the monotonic timeline", () => {
@@ -201,6 +232,20 @@ describe("production profile recorder", () => {
 			},
 			encoding: "utf-8",
 		});
-		expect(result.status).toBe(0);
+		expect(result.status, result.stderr).toBe(0);
+		const phases = readCapture(capture).records.filter(
+			({ kind }) => kind === 5 || kind === 6,
+		);
+		expect(phases.map(({ kind, value }) => [kind, value])).toEqual([
+			[5, 1n],
+			[5, 2n],
+			[6, 2n],
+			[6, 1n],
+		]);
+		for (let index = 1; index < phases.length; index++) {
+			expect(phases[index]!.timestamp).toBeGreaterThanOrEqual(
+				phases[index - 1]!.timestamp,
+			);
+		}
 	});
 });

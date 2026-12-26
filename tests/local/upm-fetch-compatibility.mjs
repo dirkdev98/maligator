@@ -95,18 +95,23 @@ server.listen(0, "127.0.0.1", async () => {
 		);
 		stage = "first reader";
 		const reader = response.body.getReader();
-		check(
-			Buffer.from((await reader.read()).value).toString() === "first",
-			"stream before EOF",
-		);
+		let first = "";
+		while (first.length < "first".length) {
+			const chunk = await reader.read();
+			check(!chunk.done, "stream ended before first write");
+			first += Buffer.from(chunk.value).toString();
+		}
+		check(first === "first", "stream before EOF");
 		stage = "bodyUsed";
 		check(response.bodyUsed, "disturbed body");
 		held.end("last");
-		check(
-			Buffer.from((await reader.read()).value).toString() === "last",
-			"stream final chunk",
-		);
-		check((await reader.read()).done, "stream EOF");
+		let last = "";
+		while (true) {
+			const chunk = await reader.read();
+			if (chunk.done) break;
+			last += Buffer.from(chunk.value).toString();
+		}
+		check(last === "last", "stream final bytes");
 		reader.releaseLock();
 		let consumed = false;
 		try {

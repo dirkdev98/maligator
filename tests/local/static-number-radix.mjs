@@ -324,4 +324,4 @@ if (folded[0][1] !== "0.0022002200220022002200220022002201")
 	throw new Error("odd radix rounding");
 if (folded[1][5] !== "-0.04620462046204620463")
 	throw new Error("signed odd radix rounding");
-console.log("280 target radix cases passed");
+console.log("target radix cases passed");

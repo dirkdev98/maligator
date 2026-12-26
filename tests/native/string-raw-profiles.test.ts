@@ -95,21 +95,22 @@ if (String.raw(template,{toString(){events.push('sub');return 'x';}}) !== 'axb' 
 const proxyEvents = [];
 const proxy = new Proxy(['a','b'],{get(target,key,receiver){proxyEvents.push(String(key));return Reflect.get(target,key,receiver);}});
 if (String.raw({raw:proxy},'x') !== 'axb' || proxyEvents.join('|') !== 'length|0|1') throw new Error('lost proxy reads');
-const descriptor = Object.getOwnPropertyDescriptor(String,'raw');
-if (Object.isExtensible(String.prototype)) {
+if (process.env.STRING_RAW_MUTABLE === '1') {
   const original = String.raw;
   let calls = 0;
   try {
     String.raw = function(template){calls++;if(template.raw[0] !== 'r')throw new Error('missing template');return 'overridden';};
     for (const name of ['direct','call','apply','reflect','bind']) {
-      if (globalThis['probe_0_'+name]('r','s',x=>x,0) !== 'overridden') throw new Error('missed mutable raw target');
+      console.log('replacement', name, globalThis['probe_0_'+name]('r','s',x=>x,0));
     }
+    console.log('replacement calls', calls);
     if (calls !== 5) throw new Error('missed replacement call');
     calls = 0;
     String.raw = new Proxy(original,{apply(target,receiver,args){calls++;if(args[0].raw[0] !== 'r')throw new Error('missing proxy template');return 'proxied';}});
     for (const name of ['direct','call','apply','reflect']) {
-      if (globalThis['probe_0_'+name]('r','s',x=>x,0) !== 'proxied') throw new Error('missed proxied raw target');
+      console.log('proxy', name, globalThis['probe_0_'+name]('r','s',x=>x,0));
     }
+    console.log('proxy calls', calls);
     if (calls !== 4) throw new Error('missed proxy call');
   } finally {String.raw=original;}
 }
@@ -128,7 +129,9 @@ describe("String.raw dynamic segment differential", () => {
 				] as const) {
 					const fixture = path.join(outDir, `${name}.mjs`);
 					writeFileSync(fixture, program(inputs));
+					const scenario = { STRING_RAW_MUTABLE: primordials === "mutable" ? "1" : "0" };
 					const expected = nodeReferenceOutput([fixture], {
+						env: { ...process.env, ...scenario },
 						maxBuffer: 16 * 1024 * 1024,
 					});
 					const pair = buildBackendPairFromOneProgramImage({
@@ -138,7 +141,7 @@ describe("String.raw dynamic segment differential", () => {
 						outDir,
 					});
 					for (const binary of [pair.compiled, pair.interpreted])
-						expect(runToStdout(binary, { env })).toBe(expected);
+						expect(runToStdout(binary, { env: { ...env, ...scenario } })).toBe(expected);
 				}
 			} finally {
 				rmSync(outDir, { recursive: true, force: true });

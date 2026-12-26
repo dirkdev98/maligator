@@ -24,7 +24,13 @@ let seen;
 events.on("work", () => {
 	seen = storage.getStore();
 });
-storage.run("emitting", () => events.emit("work"));
+storage.run("emitting", () => {
+	events.emit("work");
+	check(
+		storage.getStore() === "emitting",
+		"emit restores its immediate caller's context",
+	);
+});
 check(seen === "created", "emit restores creation context");
 check(storage.getStore() === undefined, "emit restores caller context");
 

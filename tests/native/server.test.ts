@@ -1,4 +1,5 @@
 import { mkdtempSync } from "node:fs";
+import { Agent, get as httpGet } from "node:http";
 import { connect } from "node:net";
 import type { Socket } from "node:net";
 import * as os from "node:os";
@@ -30,11 +31,39 @@ describe("HTTP server loop", () => {
 			expect(post.status).toBe(200);
 			expect(await post.text()).toContain("POST /api/x");
 
-			// Keep-alive: several sequential requests (undici reuses the connection).
-			for (let i = 0; i < 5; i++) {
-				const r = await fetch(`${base}/n/${i}`);
-				expect(r.status).toBe(200);
-				expect(await r.text()).toContain(`/n/${i}`);
+			const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+			const request = (target: string) =>
+				new Promise<{ socket: Socket | null; status: number | undefined; body: string }>(
+					(resolve, reject) => {
+						const req = httpGet(`${base}${target}`, { agent }, (response) => {
+							const socket = response.socket;
+							let body = "";
+							response.setEncoding("utf8");
+							response.on("data", (text: string) => {
+								body += text;
+							});
+							response.once("error", reject);
+							response.once("end", () =>
+								resolve({ socket, status: response.statusCode, body }),
+							);
+						});
+						req.setTimeout(2000, () =>
+							req.destroy(new Error(`HTTP timeout for ${target}`)),
+						);
+						req.once("error", reject);
+					},
+				);
+			try {
+				const first = await request("/keep-alive/first");
+				const second = await request("/keep-alive/second");
+				expect(first.status).toBe(200);
+				expect(first.body).toContain("/keep-alive/first");
+				expect(second.status).toBe(200);
+				expect(second.body).toContain("/keep-alive/second");
+				expect(first.socket).not.toBeNull();
+				expect(second.socket).toBe(first.socket);
+			} finally {
+				agent.destroy();
 			}
 		});
 	});
@@ -116,10 +145,17 @@ describe("HTTP server loop", () => {
 			// One partial header occupies the single connection slot; the next
 			// accepted socket is dropped instead of allocating another connection.
 			const held = await open();
+			const heldClosed = closed(held);
 			held.write("G");
 			const refused = await open();
-			await closed(refused);
-			await closed(held);
+			const refusedClosed = closed(refused);
+			refused.write("GET /overflow HTTP/1.1\r\nHost: x\r\n\r\n");
+			const firstClose = await Promise.race([
+				refusedClosed.then((response) => ({ socket: "overflow", response })),
+				heldClosed.then((response) => ({ socket: "held", response })),
+			]);
+			await Promise.all([refusedClosed, heldClosed]);
+			expect(firstClose).toEqual({ socket: "overflow", response: "" });
 
 			// A complete head with an incomplete body has its own absolute deadline.
 			const body = await open();

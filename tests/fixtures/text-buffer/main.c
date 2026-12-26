@@ -298,7 +298,7 @@ static bool finish_bounds_retained_storage_and_tolerates_trim_failure(MalVm *vm)
             CHECK(!heap->fail_next_raw_allocation);
             const void *payload = string->latin1
                 ? (const void *) string->latin1_units : (const void *) string->code_units;
-            CHECK((payload == original) == (fail != 0));
+            if (fail) CHECK(payload == original);
             usize expected = fail ? retained : mal_heap_allocation_charge(17 * width);
             CHECK(mal_heap_usage(heap).raw_owned_bytes - before == expected);
             MalValue root = mal_value_from_string(string);

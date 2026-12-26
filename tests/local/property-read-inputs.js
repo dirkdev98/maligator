@@ -93,29 +93,32 @@ for (const kind of [
 		rows.push(expected);
 	}
 }
+const wideValues = Array.from({ length: 16 }, (_, index) => ({ index }));
 const wide = {
-	p0: reference,
-	p1: reference,
-	p2: reference,
-	p3: reference,
-	p4: reference,
-	p5: reference,
-	p6: reference,
-	p7: reference,
-	p8: reference,
-	p9: reference,
-	p10: reference,
-	p11: reference,
-	p12: reference,
-	p13: reference,
-	p14: reference,
-	p15: reference,
+	p0: wideValues[0],
+	p1: wideValues[1],
+	p2: wideValues[2],
+	p3: wideValues[3],
+	p4: wideValues[4],
+	p5: wideValues[5],
+	p6: wideValues[6],
+	p7: wideValues[7],
+	p8: wideValues[8],
+	p9: wideValues[9],
+	p10: wideValues[10],
+	p11: wideValues[11],
+	p12: wideValues[12],
+	p13: wideValues[13],
+	p14: wideValues[14],
+	p15: wideValues[15],
 };
 for (let warm = 0; warm < 8; warm++) {
 	const result = globalThis.readWideInput(wide);
 	collectGarbage?.();
-	if (result.length !== 16 || !result.every((value) => value === reference))
-		throw new Error("wide identity");
+	if (result.length !== wideValues.length) throw new Error("wide length");
+	for (let index = 0; index < wideValues.length; index++) {
+		if (result[index] !== wideValues[index]) throw new Error(`wide identity at ${index}`);
+	}
 }
 const events = [];
 const mutable = {

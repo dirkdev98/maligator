@@ -116,16 +116,14 @@ const symbolA = Symbol(concatenate("a", "b"));
 const symbolB = Symbol(concatenate("a", "b"));
 ok("symbols remain distinct", symbolA !== symbolB);
 
-if (typeof $262 !== "undefined") {
-	const other = $262.createRealm().global;
-	const otherKey = other.eval(`(function (a, b) { return a + b; })("be", "ta")`);
-	ok(
-		"cross-Realm primitive key",
-		keyed[otherKey] === undefined && computed[otherKey] === 2000,
-	);
-	ok("cross-Realm uint string", other.eval("String(1023)") === String(1023));
-	$262.gc();
-}
+const other = $262.createRealm().global;
+const otherKey = other.eval(`(function (a, b) { return a + b; })("be", "ta")`);
+ok(
+	"cross-Realm primitive key",
+	keyed[otherKey] === undefined && computed[otherKey] === 2000,
+);
+ok("cross-Realm uint string", other.eval("String(1023)") === String(1023));
+$262.gc();
 
 ok("post-GC canonical lookup", keyed[concatenate("1", "a")] === 42);
 console.log(`tiny-string-cache PASS ${passed}/${passed}`);
