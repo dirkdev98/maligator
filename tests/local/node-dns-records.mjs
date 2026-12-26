@@ -1,6 +1,7 @@
 import dgram from "node:dgram";
 import dns from "node:dns";
 import dnsPromises from "node:dns/promises";
+import { dnsReply, readQuestion, u16, u32 } from "./node-dns-loopback.mjs";
 
 function check(value, message) {
 	if (!value) throw new Error(message);
@@ -22,19 +23,6 @@ function encodeName(name) {
 	}
 	parts.push(0);
 	return parts;
-}
-
-function u16(value) {
-	return [value >> 8, value & 0xff];
-}
-
-function u32(value) {
-	return [
-		(value >>> 24) & 0xff,
-		(value >>> 16) & 0xff,
-		(value >>> 8) & 0xff,
-		value & 0xff,
-	];
 }
 
 function characterStrings(...texts) {
@@ -107,40 +95,11 @@ const ANSWERS = {
 const RCODES = { "nxdomain.test": 3, "servfail.test": 2, "refused.test": 5 };
 
 function respond(query, forcedRcode) {
-	let offset = 12;
-	const labels = [];
-	while (query[offset] !== 0) {
-		labels.push(
-			query.subarray(offset + 1, offset + 1 + query[offset]).toString("latin1"),
-		);
-		offset += query[offset] + 1;
-	}
-	const questionEnd = offset + 5;
-	const name = labels.join(".").toLowerCase();
-	const type = query.readUInt16BE(offset + 1);
+	const question = readQuestion(query);
+	const { name, type } = question;
 	const rcode = forcedRcode ?? RCODES[name] ?? 0;
 	const records = rcode === 0 && name !== "nodata.test" ? (ANSWERS[type] ?? []) : [];
-	const header = [
-		...query.subarray(0, 2),
-		0x81,
-		0x80 | rcode,
-		...u16(1),
-		...u16(records.length),
-		0,
-		0,
-		0,
-		0,
-	];
-	const answers = records.flatMap((rdata, index) => [
-		0xc0,
-		0x0c,
-		...u16(type),
-		...u16(1),
-		...u32(60 + index),
-		...u16(rdata.length),
-		...rdata,
-	]);
-	return Buffer.from([...header, ...query.subarray(12, questionEnd), ...answers]);
+	return dnsReply(query, question, records, rcode);
 }
 
 function plain(value) {

@@ -8,7 +8,6 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
-#include <sys/time.h>
 #include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,6 +26,7 @@
 #include "heap_string.h"
 #include "host.h"
 #include "intrinsics.h"
+#include "net.h"
 #include "node_module.h"
 #include "microtask.h"
 #include "object.h"
@@ -73,6 +73,7 @@ typedef struct {
 /* Owned by the blocking-work pool between start and the terminal task. */
 typedef struct NodeDnsJob {
     NodeDnsKind kind;
+    int cancel_fd;
     char *host;
     int family;
     int flags;
@@ -99,13 +100,16 @@ typedef struct NodeDnsPending {
     MalVm *vm;
     MalHostHandle operation;
     NodeDnsKind kind;
+    int cancel_fd;
     bool all;
     bool ttl;
+    bool cancelled;
     NodeDnsOrder order;
     char *syscall;
     char *host;
     MalValue callback;
     MalValue promise;
+    MalValue resolver;
     MalAsyncContext *async_context;
 #if MAL_REALMS
     MalRealm *realm;
@@ -334,9 +338,16 @@ MalValue mal_node_dns_system_error(
     return dns_exception(vm, syscall, code, errno_value, hostname);
 }
 
+static NodeDnsJob *dns_job_new(void) {
+    NodeDnsJob *job = calloc(1, sizeof *job);
+    if (job != nullptr) job->cancel_fd = -1;
+    return job;
+}
+
 static void dns_job_free(void *data) {
     NodeDnsJob *job = data;
     if (job == nullptr) return;
+    mal_net_close(job->cancel_fd);
     free(job->host);
     free(job->addresses);
     free(job->answer);
@@ -474,6 +485,19 @@ typedef enum NodeDnsReply {
 
 #define NODE_DNS_MALFORMED (-2)
 
+static int dns_poll(int fd, short events, int cancel_fd, int timeout) {
+    struct pollfd pollers[] = {{.fd = fd, .events = events}, {.fd = cancel_fd, .events = POLLIN}};
+    int ready;
+    do {
+        ready = poll(pollers, cancel_fd < 0 ? 1 : 2, timeout);
+    } while (ready < 0 && errno == EINTR);
+    if (ready > 0 && pollers[1].revents != 0) {
+        errno = ECANCELED;
+        return -1;
+    }
+    return ready;
+}
+
 /* As c-ares's same_questions: a reply answers this query only with our id, opcode and
  * single question, its name compared case-insensitively. A reply for another question
  * may be a stale or forged datagram that only guessed the id. Unlike c-ares, the QR bit
@@ -506,7 +530,7 @@ static NodeDnsReply dns_reply_matches(
 /* One UDP attempt: the matching reply's length, 0 on timeout, NODE_DNS_MALFORMED for a
  * reply that cannot carry our question, or -1 with errno on failure. */
 static int dns_exchange_udp(const struct sockaddr *server, socklen_t length, const u8 *query, int query_length,
-    u8 *answer) {
+    u8 *answer, int cancel_fd) {
     int fd = dns_socket(server->sa_family, SOCK_DGRAM);
     if (fd < 0) return -1;
     if (connect(fd, server, length) != 0 || send(fd, query, (usize) query_length, 0) != query_length) {
@@ -517,10 +541,8 @@ static int dns_exchange_udp(const struct sockaddr *server, socklen_t length, con
     }
     int result = 0;
     for (;;) {
-        struct pollfd poller = {.fd = fd, .events = POLLIN};
-        int ready = poll(&poller, 1, DNS_ATTEMPT_TIMEOUT_MS);
+        int ready = dns_poll(fd, POLLIN, cancel_fd, DNS_ATTEMPT_TIMEOUT_MS);
         if (ready < 0) {
-            if (errno == EINTR) continue;
             result = -1;
             break;
         }
@@ -548,10 +570,17 @@ static int dns_exchange_udp(const struct sockaddr *server, socklen_t length, con
     return result;
 }
 
-static bool dns_io_all(int fd, u8 *data, usize length, bool writing) {
+static bool dns_tcp_ready(int fd, short events, int cancel_fd) {
+    int ready = dns_poll(fd, events, cancel_fd, DNS_ATTEMPT_TIMEOUT_MS);
+    if (ready == 0) errno = EAGAIN;
+    return ready > 0;
+}
+
+static bool dns_io_all(int fd, u8 *data, usize length, bool writing, int cancel_fd) {
     while (length > 0) {
-        ssize_t done = writing ? send(fd, data, length, 0) : recv(fd, data, length, 0);
-        if (done < 0 && errno == EINTR) continue;
+        if (!dns_tcp_ready(fd, writing ? POLLOUT : POLLIN, cancel_fd)) return false;
+        ssize_t done = writing ? mal_net_write(fd, data, length) : recv(fd, data, length, 0);
+        if (done < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
         if (done <= 0) return false;
         data += done;
         length -= (usize) done;
@@ -561,18 +590,17 @@ static bool dns_io_all(int fd, u8 *data, usize length, bool writing) {
 
 /* A truncated UDP reply is repeated over TCP, as c-ares does. */
 static int dns_exchange_tcp(const struct sockaddr *server, socklen_t length, const u8 *query, int query_length,
-    u8 *answer) {
-    int fd = dns_socket(server->sa_family, SOCK_STREAM);
+    u8 *answer, int cancel_fd) {
+    int fd = mal_net_connect_address(server, length);
     if (fd < 0) return -1;
-    struct timeval timeout = {.tv_sec = DNS_ATTEMPT_TIMEOUT_MS / 1000, .tv_usec = 0};
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout);
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout);
     u8 prefix[2] = {(u8) (query_length >> 8), (u8) query_length};
     int result = -1;
-    if (connect(fd, server, length) == 0 && dns_io_all(fd, prefix, 2, true)
-        && dns_io_all(fd, (u8 *) query, (usize) query_length, true) && dns_io_all(fd, prefix, 2, false)) {
+    if (dns_tcp_ready(fd, POLLOUT, cancel_fd) && (errno = mal_net_socket_error(fd)) == 0
+        && dns_io_all(fd, prefix, 2, true, cancel_fd)
+        && dns_io_all(fd, (u8 *) query, (usize) query_length, true, cancel_fd)
+        && dns_io_all(fd, prefix, 2, false, cancel_fd)) {
         usize size = (usize) (prefix[0] << 8 | prefix[1]);
-        if (size >= 12 && dns_io_all(fd, answer, size, false)) {
+        if (size >= 12 && dns_io_all(fd, answer, size, false, cancel_fd)) {
             result = dns_reply_matches(query, query_length, answer, (int) size)
                     == NODE_DNS_REPLY_MATCH
                 ? (int) size : NODE_DNS_MALFORMED;
@@ -615,10 +643,13 @@ static void dns_job_query(NodeDnsJob *job) {
         for (usize i = 0; i < job->server_count; i++) {
             const struct sockaddr *server = (const struct sockaddr *) &job->servers[i].address;
             errno = 0;
-            int length = dns_exchange_udp(server, job->servers[i].length, query, query_length, job->answer);
+            int length = dns_exchange_udp(server, job->servers[i].length, query, query_length,
+                job->answer, job->cancel_fd);
             if (length > 0 && (job->answer[2] & 0x02) != 0) {
-                length = dns_exchange_tcp(server, job->servers[i].length, query, query_length, job->answer);
+                length = dns_exchange_tcp(server, job->servers[i].length, query, query_length,
+                    job->answer, job->cancel_fd);
             }
+            if (length == -1 && errno == ECANCELED) return;
             if (length == 0) timed_out = true;
             if (length == NODE_DNS_MALFORMED) malformed = true;
             else if (length < 0) {
@@ -643,6 +674,7 @@ static void dns_job_query(NodeDnsJob *job) {
 
 static void dns_job_run(void *data) {
     NodeDnsJob *job = data;
+    if (job->cancel_fd >= 0 && dns_poll(-1, 0, job->cancel_fd, 0) < 0 && errno == ECANCELED) return;
     if (job->kind == NODE_DNS_LOOKUP) dns_job_getaddrinfo(job);
     else if (job->kind == NODE_DNS_QUERY) dns_job_query(job);
     else dns_job_getnameinfo(job);
@@ -654,14 +686,58 @@ static void dns_scan_roots(MalVm *vm, void *data) {
         if (state->vm != vm) continue;
         mal_gc_mark_value(state->callback);
         mal_gc_mark_value(state->promise);
+        mal_gc_mark_value(state->resolver);
         mal_gc_mark_value(mal_async_internal_value((MalHeapHeader *) state->async_context));
     }
 }
 
+static NodeDnsPending *dns_pending_new(void) {
+    NodeDnsPending *state = calloc(1, sizeof *state);
+    if (state != nullptr) {
+        state->cancel_fd = -1;
+        state->resolver = mal_value_new_undefined();
+    }
+    return state;
+}
+
 static void dns_pending_free(NodeDnsPending *state) {
+    mal_net_close(state->cancel_fd);
     free(state->syscall);
     free(state->host);
     free(state);
+}
+
+static bool dns_open_cancel_pipe(NodeDnsJob *job, NodeDnsPending *state) {
+    int fds[2];
+#ifdef __linux__
+    if (pipe2(fds, O_CLOEXEC) != 0) return false;
+#else
+    if (pipe(fds) != 0) return false;
+    if (fcntl(fds[0], F_SETFD, FD_CLOEXEC) != 0 || fcntl(fds[1], F_SETFD, FD_CLOEXEC) != 0) {
+        int saved = errno;
+        close(fds[0]);
+        close(fds[1]);
+        errno = saved;
+        return false;
+    }
+#endif
+    job->cancel_fd = fds[0];
+    state->cancel_fd = fds[1];
+    return true;
+}
+
+static void dns_pending_cleanup(MalVm *vm) {
+    // Blocking jobs hold operation handles; host teardown releases their results.
+    NodeDnsPending **link = &dns_pending;
+    while (*link != nullptr) {
+        NodeDnsPending *state = *link;
+        if (state->vm == vm) {
+            *link = state->next;
+            dns_pending_free(state);
+        } else {
+            link = &state->next;
+        }
+    }
 }
 
 static MalValue dns_address_object(MalVm *vm, const NodeDnsAddress *address) {
@@ -1054,9 +1130,11 @@ static bool dns_drain(MalVm *vm) {
     mal_gc_root(&root, roots, countof(roots));
     MalAsyncContextScope scope;
     mal_async_context_scope_enter(vm, &scope, state->async_context);
-    NodeDnsJob *job = mal_blocking_work_result_data(task.data);
+    NodeDnsJob *job = state->cancelled ? nullptr : mal_blocking_work_result_data(task.data);
     i32 count = 0;
-    if (state->kind == NODE_DNS_QUERY && task.result != MAL_HOST_TERMINAL_CANCELLED && job != nullptr) {
+    if (state->cancelled) {
+        roots[2] = dns_exception(vm, state->syscall, "ECANCELLED", 0, state->host);
+    } else if (state->kind == NODE_DNS_QUERY && task.result != MAL_HOST_TERMINAL_CANCELLED && job != nullptr) {
         const char *code = job->query_error;
         if (job->system_errno != 0) {
             roots[2] = mal_node_dns_system_error(vm, state->syscall, EAI_SYSTEM, job->system_errno, state->host);
@@ -1101,6 +1179,21 @@ static void dns_install_async(void) {
 
 /* Starts `job` and returns the settled-later promise, or undefined for a callback. */
 static MalValue dns_start(MalVm *vm, NodeDnsJob *job, NodeDnsPending *state, bool promise) {
+    if (!mal_vm_register_runtime_cleanup(vm, dns_pending_cleanup)) {
+        dns_job_free(job);
+        dns_pending_free(state);
+        mal_vm_throw_allocation_error(vm);
+        return mal_value_new_undefined();
+    }
+    if (!mal_value_is_undefined(state->resolver) && !dns_open_cancel_pipe(job, state)) {
+        MalValue error = mal_node_dns_system_error(vm, state->syscall, EAI_SYSTEM, errno, state->host);
+        dns_job_free(job);
+        dns_pending_free(state);
+        if (vm->completion.kind != MAL_COMPLETION_THROW) {
+            vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_THROW, .value = error};
+        }
+        return mal_value_new_undefined();
+    }
     dns_install_async();
     MalValue result = mal_value_new_undefined();
     if (promise) {
@@ -1324,7 +1417,7 @@ static MalValue dns_lookup_impl(MalVm *vm, const MalValue *args, i32 argc, bool 
         mal_node_dns_throw_null_bytes(vm, "The argument 'hostname'", hostname);
         return mal_value_new_undefined();
     }
-    NodeDnsPending *state = calloc(1, sizeof *state);
+    NodeDnsPending *state = dns_pending_new();
     if (state == nullptr) {
         free(host);
         mal_vm_throw_allocation_error(vm);
@@ -1334,7 +1427,7 @@ static MalValue dns_lookup_impl(MalVm *vm, const MalValue *args, i32 argc, bool 
     state->all = all;
     state->order = order;
     state->callback = promise ? mal_value_new_undefined() : callback;
-    NodeDnsJob *job = calloc(1, sizeof *job);
+    NodeDnsJob *job = dns_job_new();
     state->syscall = strdup("getaddrinfo");
     state->host = strdup(host);
     if (job == nullptr || state->syscall == nullptr || state->host == nullptr) {
@@ -1384,7 +1477,8 @@ static MalValue dns_promises_lookup(
     return dns_lookup_impl(vm, args, argc, true);
 }
 
-static MalValue dns_name_info(MalVm *vm, const MalValue *args, i32 argc, NodeDnsKind kind, bool promise) {
+static MalValue dns_name_info(MalVm *vm, MalValue resolver, const MalValue *args, i32 argc,
+    NodeDnsKind kind, bool promise) {
     MalValue address = argc > 0 ? args[0] : mal_value_new_undefined();
     MalValue callback = mal_value_new_undefined();
     int port = 0;
@@ -1425,8 +1519,8 @@ static MalValue dns_name_info(MalVm *vm, const MalValue *args, i32 argc, NodeDns
         mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_INVALID_ARG_VALUE");
         return mal_value_new_undefined();
     }
-    NodeDnsPending *state = calloc(1, sizeof *state);
-    NodeDnsJob *job = calloc(1, sizeof *job);
+    NodeDnsPending *state = dns_pending_new();
+    NodeDnsJob *job = dns_job_new();
     if (state != nullptr) {
         state->syscall = strdup(kind == NODE_DNS_REVERSE ? "getHostByAddr" : "getnameinfo");
         state->host = strdup(host);
@@ -1440,6 +1534,7 @@ static MalValue dns_name_info(MalVm *vm, const MalValue *args, i32 argc, NodeDns
     }
     state->kind = kind;
     state->callback = promise ? mal_value_new_undefined() : callback;
+    state->resolver = resolver;
     job->kind = kind;
     job->host = host;
     job->port = port;
@@ -1449,32 +1544,38 @@ static MalValue dns_name_info(MalVm *vm, const MalValue *args, i32 argc, NodeDns
 static MalValue dns_lookup_service(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver, (void) new_target, (void) callee;
-    return dns_name_info(vm, args, argc, NODE_DNS_LOOKUP_SERVICE, false);
+    return dns_name_info(vm, mal_value_new_undefined(), args, argc, NODE_DNS_LOOKUP_SERVICE, false);
 }
 
 static MalValue dns_promises_lookup_service(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
     (void) receiver, (void) new_target, (void) callee;
-    return dns_name_info(vm, args, argc, NODE_DNS_LOOKUP_SERVICE, true);
+    return dns_name_info(vm, mal_value_new_undefined(), args, argc, NODE_DNS_LOOKUP_SERVICE, true);
+}
+
+enum {
+    DNS_QUERY_PROMISE = 1 << 0,
+    DNS_QUERY_RESOLVER = 1 << 1,
+};
+
+static i32 dns_query_flags(MalValue callee) {
+    return mal_value_to_i32(mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 1));
+}
+
+static MalValue dns_query_owner(MalValue receiver, i32 flags) {
+    return (flags & DNS_QUERY_RESOLVER) != 0 && mal_value_is_object(receiver) ? receiver : mal_value_new_undefined();
 }
 
 static MalValue dns_reverse(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
-    (void) receiver, (void) new_target, (void) callee;
-    return dns_name_info(vm, args, argc, NODE_DNS_REVERSE, false);
+    (void) new_target;
+    i32 flags = dns_query_flags(callee);
+    return dns_name_info(vm, dns_query_owner(receiver, flags), args, argc, NODE_DNS_REVERSE,
+        (flags & DNS_QUERY_PROMISE) != 0);
 }
 
-static MalValue dns_promises_reverse(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
-    (void) receiver, (void) new_target, (void) callee;
-    return dns_name_info(vm, args, argc, NODE_DNS_REVERSE, true);
-}
-
-/* Slot 0 of every resolve function names its record type; slot 1 marks the promise API. */
-static MalValue dns_resolve_typed(MalVm *vm, MalValue callee, const MalValue *args, i32 argc,
-    MalString *rrtype) {
-    MalNativeFunctionObject *function = mal_value_to_native_function_object(callee);
-    bool promise = mal_value_is_truthy(mal_native_function_object_get_slot(function, 1));
+static MalValue dns_resolve_typed(MalVm *vm, MalValue resolver, const MalValue *args, i32 argc,
+    MalString *rrtype, bool promise) {
     MalValue hostname = argc > 0 ? args[0] : mal_value_new_undefined();
     MalValue options = mal_value_new_undefined();
     MalValue callback = mal_value_new_undefined();
@@ -1509,7 +1610,7 @@ static MalValue dns_resolve_typed(MalVm *vm, MalValue callee, const MalValue *ar
         if (*c >= 'A' && *c <= 'Z') *c = (char) (*c - 'A' + 'a');
     }
     free(type_utf8);
-    NodeDnsPending *state = calloc(1, sizeof *state);
+    NodeDnsPending *state = dns_pending_new();
     if (state != nullptr) {
         state->syscall = strdup(syscall);
         state->host = strdup(host);
@@ -1523,6 +1624,7 @@ static MalValue dns_resolve_typed(MalVm *vm, MalValue callee, const MalValue *ar
     state->kind = NODE_DNS_QUERY;
     state->ttl = ttl;
     state->callback = promise ? mal_value_new_undefined() : callback;
+    state->resolver = resolver;
     // ANY is not queried: most servers refuse it (RFC 8482). A name holding U+0000 is no DNS
     // name the transport can encode, and querying the prefix before it would answer for another.
     bool null_byte = strlen(host) != host_length;
@@ -1555,7 +1657,7 @@ static MalValue dns_resolve_typed(MalVm *vm, MalValue callee, const MalValue *ar
         mal_gc_unroot(&root);
         return result;
     }
-    NodeDnsJob *job = calloc(1, sizeof *job);
+    NodeDnsJob *job = dns_job_new();
     if (job == nullptr) {
         free(host);
         dns_pending_free(state);
@@ -1604,18 +1706,20 @@ static MalValue dns_resolve_typed(MalVm *vm, MalValue callee, const MalValue *ar
 
 static MalValue dns_resolve_fixed(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
-    (void) receiver, (void) new_target;
+    (void) new_target;
+    i32 flags = dns_query_flags(callee);
     MalValue type = mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 0);
-    return dns_resolve_typed(vm, callee, args, argc, mal_value_to_string(type));
+    return dns_resolve_typed(vm, dns_query_owner(receiver, flags), args, argc, mal_value_to_string(type),
+        (flags & DNS_QUERY_PROMISE) != 0);
 }
 
 /* lib/dns.js and lib/internal/dns/promises.js resolve(): the callback form takes a
  * function in place of rrtype, the promise form defaults an undefined rrtype to 'A'. */
 static MalValue dns_resolve(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
-    (void) receiver, (void) new_target;
-    bool promise = mal_value_is_truthy(
-        mal_native_function_object_get_slot(mal_value_to_native_function_object(callee), 1));
+    (void) new_target;
+    i32 flags = dns_query_flags(callee);
+    bool promise = (flags & DNS_QUERY_PROMISE) != 0;
     MalValue rrtype = argc > 1 ? args[1] : mal_value_new_undefined();
     MalValue callback = argc > 2 ? args[2] : mal_value_new_undefined();
     if (!mal_value_is_string(rrtype)) {
@@ -1648,7 +1752,8 @@ static MalValue dns_resolve(
         mal_node_throw_code(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, message, "ERR_INVALID_ARG_VALUE");
     } else {
         MalValue shifted[] = {argc > 0 ? args[0] : mal_value_new_undefined(), rooted[1]};
-        result = dns_resolve_typed(vm, callee, shifted, promise ? 1 : 2, mal_value_to_string(rooted[0]));
+        result = dns_resolve_typed(vm, dns_query_owner(receiver, flags), shifted, promise ? 1 : 2,
+            mal_value_to_string(rooted[0]), promise);
     }
     mal_gc_unroot(&root);
     return result;
@@ -1828,7 +1933,21 @@ static MalValue dns_resolver_constructor(
 
 static MalValue dns_resolver_cancel(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc, MalValue new_target, MalValue callee) {
-    (void) vm, (void) receiver, (void) args, (void) argc, (void) new_target, (void) callee;
+    (void) args, (void) argc, (void) new_target, (void) callee;
+    MalHost *host = mal_host(vm);
+    if (host == nullptr || !mal_value_is_object(receiver)) return mal_value_new_undefined();
+    for (NodeDnsPending *state = dns_pending; state != nullptr; state = state->next) {
+        if (state->vm == vm && state->resolver == receiver && !state->cancelled) {
+            // A worker result may already be queued. The drain still delivers cancellation,
+            // and the host task owns and releases any discarded result.
+            state->cancelled = mal_host_operation_cancel(&host->tasks, state->operation);
+            if (state->cancelled) {
+                // Closing the write end wakes the worker without sharing its network socket.
+                close(state->cancel_fd);
+                state->cancel_fd = -1;
+            }
+        }
+    }
     return mal_value_new_undefined();
 }
 
@@ -1846,8 +1965,8 @@ static void dns_define_function(MalVm *vm, MalObject *target, const char *name, 
 }
 
 /* Installs the query API shared by the module, Resolver.prototype and their promise forms. */
-static void dns_install_queries(MalVm *vm, MalObject *target, bool promise) {
-    MalValue flag = mal_value_new_boolean(promise);
+static void dns_install_queries(MalVm *vm, MalObject *target, bool promise, bool resolver) {
+    MalValue flags = mal_value_from_i32((promise ? DNS_QUERY_PROMISE : 0) | (resolver ? DNS_QUERY_RESOLVER : 0));
     static const struct {
         const char *name;
         const char *type;
@@ -1859,20 +1978,19 @@ static void dns_install_queries(MalVm *vm, MalObject *target, bool promise) {
     };
     for (usize i = 0; i < countof(typed); i++) {
         dns_define_function(vm, target, typed[i].name, 2, dns_resolve_fixed,
-            mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) typed[i].type)), flag);
+            mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) typed[i].type)), flags);
     }
-    dns_define_function(vm, target, "resolve", promise ? 2 : 3, dns_resolve, mal_value_new_undefined(), flag);
-    dns_define_function(vm, target, "reverse", 2,
-        promise ? dns_promises_reverse : dns_reverse, mal_value_new_undefined(), flag);
-    dns_define_function(vm, target, "getServers", 0, dns_get_servers, mal_value_new_undefined(), flag);
-    dns_define_function(vm, target, "setServers", 1, dns_set_servers, mal_value_new_undefined(), flag);
+    dns_define_function(vm, target, "resolve", promise ? 2 : 3, dns_resolve, mal_value_new_undefined(), flags);
+    dns_define_function(vm, target, "reverse", 2, dns_reverse, mal_value_new_undefined(), flags);
+    dns_define_function(vm, target, "getServers", 0, dns_get_servers, mal_value_new_undefined(), mal_value_new_undefined());
+    dns_define_function(vm, target, "setServers", 1, dns_set_servers, mal_value_new_undefined(), mal_value_new_undefined());
 }
 
 static MalValue dns_build_resolver(MalVm *vm, bool promise) {
     MalValue roots[] = {mal_value_from_object(mal_intrinsic_new_object(vm)), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    dns_install_queries(vm, mal_value_to_object(roots[0]), promise);
+    dns_install_queries(vm, mal_value_to_object(roots[0]), promise, true);
     dns_define_function(vm, mal_value_to_object(roots[0]), "cancel", 0, dns_resolver_cancel,
         mal_value_new_undefined(), mal_value_new_undefined());
     MalNativeFunctionObject *resolver = mal_native_function_object_new_arity(&vm->heap,
@@ -1899,7 +2017,7 @@ static void dns_fill_module(MalVm *vm, MalObject *module, bool promise) {
         mal_value_new_undefined(), mal_value_new_undefined());
     dns_define_function(vm, module, "setDefaultResultOrder", 1, dns_set_default_result_order,
         mal_value_new_undefined(), mal_value_new_undefined());
-    dns_install_queries(vm, module, promise);
+    dns_install_queries(vm, module, promise, false);
     MalValue resolver = dns_build_resolver(vm, promise);
     MalRootSpan root;
     mal_gc_root(&root, &resolver, 1);
