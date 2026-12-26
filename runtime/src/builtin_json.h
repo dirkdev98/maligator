@@ -3,6 +3,8 @@
 #include "./defaults.h"
 #include "intrinsics.h"
 
+#define MAL_JSON_CIRCULAR_HEADLINE "Converting circular structure to JSON"
+
 /** Create the JSON namespace object with stringify and parse. */
 void mal_builtin_json_install(MalVm *vm);
 
