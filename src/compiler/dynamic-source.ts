@@ -4,7 +4,6 @@ import type { Diagnostic } from "./diagnostics.ts";
 import type { EvalScopeLayout } from "./eval-scope.ts";
 import { familyInputs } from "./facts.ts";
 import type { InputScope } from "./facts.ts";
-import { fingerprint } from "./fingerprint.ts";
 import { assembleImage, emitPortableFamily } from "./portable.ts";
 import { analyzeModule, nodeSyntaxMessage } from "./source.ts";
 import type { AnalyzedModule } from "./source.ts";
@@ -99,7 +98,6 @@ export function compileDynamicSource(request: DynamicSourceRequest): DynamicSour
 				? request.layout
 				: undefined;
 		module = analyzeModule(request.origin, "entry", text, {
-			digest: fingerprint,
 			script: layout?.strict ? "strict" : "sloppy",
 			...(request.goal === "script" && request.context === "global-script"
 				? { runtimeScript: true }
@@ -157,7 +155,6 @@ export function analyzeLoaded(
 	commonJS: boolean,
 ): AnalyzedModule {
 	return analyzeModule(id, "entry", text, {
-		digest: fingerprint,
 		loaded: true,
 		...(commonJS ? { commonJS: [] } : {}),
 		...(policy.mutablePrimordials ? { mutablePrimordials: true } : {}),

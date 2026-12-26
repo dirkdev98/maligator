@@ -1,6 +1,6 @@
 /**
- * A fast hash for the compiler in a running program, which has no SHA-256. It keeps apart
- * what nobody made to collide, such as the families of one compilation, which has no store.
+ * A fast hash that also runs in the compiler of a running program, which has no SHA-256. It
+ * keeps apart what nobody made to collide.
  */
 export function fingerprint(bytes: Uint8Array): string {
 	let low = 0x811c9dc5;
