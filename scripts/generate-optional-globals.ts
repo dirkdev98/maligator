@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import type { GeneratedFile } from "../contracts/drift.ts";
 import { formattedFile } from "../contracts/drift.ts";
-import { emitGeneratedFiles, isMainModule } from "./generate-command.ts";
+import { emitGeneratedFiles } from "./generate-command.ts";
+import { isMainModule } from "./main-module.ts";
 
 const INTRINSICS = "runtime/src/intrinsics.c";
 const WEB_SURFACE = "runtime/src/runtime/web_surface.h";

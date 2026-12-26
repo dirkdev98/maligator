@@ -9,7 +9,7 @@ import type {
 	PrimordialCatalog,
 	PrimordialNode,
 } from "../contracts/primordials/catalog.ts";
-import { isMainModule } from "./generate-command.ts";
+import { isMainModule } from "./main-module.ts";
 import {
 	packPrimordialCatalog,
 	mergePrimordialInventories,

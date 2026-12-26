@@ -7,7 +7,8 @@ import {
 } from "../contracts/primordials/catalog.ts";
 import type { PrimordialNode } from "../contracts/primordials/catalog.ts";
 import { PRIMORDIAL_GLOBAL_BINDINGS } from "../contracts/runtime/primordial-registry.ts";
-import { emitGeneratedFiles, isMainModule } from "./generate-command.ts";
+import { emitGeneratedFiles } from "./generate-command.ts";
+import { isMainModule } from "./main-module.ts";
 
 /** The own members of a locked object that no program can assign, delete or redefine. */
 function lockedMembers(node: PrimordialNode | undefined): string {

@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { admissionRetryJobs } from "../scripts/retry-runner-admission.ts";
 
@@ -26,6 +27,30 @@ const admissionAnnotations = [
 			"Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.",
 	},
 ];
+
+it("rejects a missing run ID when the Node entry script has no import.meta.main", () => {
+	const hook = `
+		import { registerHooks } from "node:module";
+		registerHooks({
+			load(url, context, nextLoad) {
+				const result = nextLoad(url, context);
+				if (!url.endsWith("/scripts/retry-runner-admission.ts")) return result;
+				return { ...result, source: "delete import.meta.main;\\n" + String(result.source) };
+			},
+		});
+	`;
+	const result = spawnSync(
+		process.execPath,
+		[
+			"--import",
+			`data:text/javascript,${encodeURIComponent(hook)}`,
+			"scripts/retry-runner-admission.ts",
+		],
+		{ encoding: "utf8" },
+	);
+	expect(result.status, result.stderr).toBe(1);
+	expect(result.stderr).toContain("Usage: node scripts/retry-runner-admission.ts RUN_ID");
+});
 
 describe("hosted runner admission retry", () => {
 	it("selects every denied job on the first attempt of a trusted run", () => {

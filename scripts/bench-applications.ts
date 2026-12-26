@@ -26,6 +26,7 @@ import {
 	planExpressHttpWorkload,
 } from "./bench-http.ts";
 import type { ExpressHttpWorkload } from "./bench-http.ts";
+import { isMainModule } from "./main-module.ts";
 import {
 	PerformanceProcessMemoryError,
 	runBoundedProcess,
@@ -945,4 +946,4 @@ export async function runApplications(args: ReadonlyArray<string>) {
 	}
 }
 
-if (import.meta.main) await runApplications(process.argv.slice(2));
+if (isMainModule(import.meta.url)) await runApplications(process.argv.slice(2));

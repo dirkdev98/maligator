@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { isMainModule } from "./main-module.ts";
 
 const HELP = `Usage: npm run ci:status -- <commit> [--wait [--poll-interval-ms N]]
 
@@ -456,4 +457,4 @@ export async function main(args: ReadonlyArray<string>): Promise<number> {
 	}
 }
 
-if (import.meta.main) process.exitCode = await main(process.argv.slice(2));
+if (isMainModule(import.meta.url)) process.exitCode = await main(process.argv.slice(2));

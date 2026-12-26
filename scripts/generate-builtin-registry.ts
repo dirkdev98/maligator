@@ -6,7 +6,8 @@ import {
 	PRIMORDIAL_EXCLUDED_INTRINSICS,
 	PRIMORDIAL_GLOBAL_BINDINGS,
 } from "../contracts/runtime/primordial-registry.ts";
-import { emitGeneratedFiles, isMainModule } from "./generate-command.ts";
+import { emitGeneratedFiles } from "./generate-command.ts";
+import { isMainModule } from "./main-module.ts";
 
 // Disabled features keep their slots as stubs or undefined values; only realms remove
 // enum members and so need a preprocessor guard.

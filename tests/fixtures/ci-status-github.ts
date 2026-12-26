@@ -1,4 +1,5 @@
 import { existsSync, writeFileSync } from "node:fs";
+import { isMainModule } from "../../scripts/main-module.ts";
 
 export interface FixtureRun {
 	id: number;
@@ -57,7 +58,7 @@ export function githubResponse(
 	return `HTTP/2 200 OK\nContent-Type: application/json\n\n${JSON.stringify(body)}`;
 }
 
-if (import.meta.main) {
+if (isMainModule(import.meta.url)) {
 	const endpoint = process.argv[3]!;
 	const nextPoll = process.env.CI_STATUS_NEXT_POLL!;
 	const evidence = JSON.parse(

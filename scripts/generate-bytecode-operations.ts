@@ -9,7 +9,8 @@ import {
 	MAX_PRECISE_NUMBER_SUM_INPUTS,
 	MAX_STRING_CONCAT_INPUTS,
 } from "../contracts/runtime/bytecode-operations.ts";
-import { emitGeneratedFiles, isMainModule } from "./generate-command.ts";
+import { emitGeneratedFiles } from "./generate-command.ts";
+import { isMainModule } from "./main-module.ts";
 
 export function bytecodeOperationFiles(): Array<GeneratedFile> {
 	return [

@@ -5,6 +5,7 @@ import { CommandProgress } from "../src/command-progress.ts";
 import { isLinuxPackTarget, supportsPackSanitizer } from "../src/driver/pack.ts";
 import { nativeRustTarget } from "../src/toolchain.ts";
 import { nativeTestWorkload } from "../src/worker-budget.ts";
+import { isMainModule } from "./main-module.ts";
 import { nativeTestPackVariants } from "./native-test-pack-selection.ts";
 import type { NativeTestPackVariant } from "./native-test-pack-selection.ts";
 import { cleanTestEnvironment } from "./test-environment.ts";
@@ -204,7 +205,7 @@ export async function nativeTestPackEnvironment(
 	};
 }
 
-if (import.meta.main) {
+if (isMainModule(import.meta.url)) {
 	const { values, positionals } = parseArgs({
 		options: {
 			lane: { type: "string" },

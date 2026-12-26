@@ -38,6 +38,7 @@ import type {
 } from "./bench-http.ts";
 import { benchSelfCompile } from "./bench-self-compile.ts";
 import type { SelfCompileMetrics } from "./bench-self-compile.ts";
+import { isMainModule } from "./main-module.ts";
 
 const BASELINE_FILE = "bench/baseline.json";
 const JAVASCRIPT_WORKLOADS = {
@@ -1235,4 +1236,4 @@ async function runBenchmark(args: Array<string>): Promise<void> {
 	progress.complete();
 }
 
-if (import.meta.main) await runBenchmark(process.argv.slice(2));
+if (isMainModule(import.meta.url)) await runBenchmark(process.argv.slice(2));

@@ -7,7 +7,8 @@ import {
 	primordialBindings,
 } from "../contracts/primordials/catalog.ts";
 import { DIRECT_BUILTIN_OPERATION_IDS } from "../contracts/runtime/primordial-registry.ts";
-import { emitGeneratedFiles, isMainModule } from "./generate-command.ts";
+import { emitGeneratedFiles } from "./generate-command.ts";
+import { isMainModule } from "./main-module.ts";
 
 // The runtime packs a binding's parent node and its key's offset into one word.
 const targetBits = 13;

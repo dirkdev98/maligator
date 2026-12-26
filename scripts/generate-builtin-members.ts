@@ -2,7 +2,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import type { GeneratedFile } from "../contracts/drift.ts";
 import { formattedFile } from "../contracts/drift.ts";
-import { emitGeneratedFiles, isMainModule } from "./generate-command.ts";
+import { emitGeneratedFiles } from "./generate-command.ts";
+import { isMainModule } from "./main-module.ts";
 
 /**
  * The member tables producers need from the runtime's builtin member groups and Node
