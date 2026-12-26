@@ -1,5 +1,5 @@
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -70,6 +70,37 @@ it("leaves no watcher behind when a watch rejects its signal", () => {
 		...rejections("promises.watch"),
 	]);
 });
+
+it.runIf(process.platform === "linux")(
+	"reports recursive directory read failures",
+	() => {
+		const root = path.join(outDir, "read-error");
+		mkdirSync(root);
+		const interposer = path.join(outDir, "read-error.so");
+		execFileSync("cc", [
+			"-shared",
+			"-fPIC",
+			"-o",
+			interposer,
+			"tests/local/node-fs-watch-read-error.c",
+			"-ldl",
+		]);
+		const binary = buildNativeBinary({
+			fixture: "tests/local/node-fs-watch-read-error.mjs",
+			name: "node-fs-watch-read-error",
+			outDir,
+		});
+		expect(
+			runToStdout(binary, {
+				env: {
+					LD_PRELOAD: interposer,
+					MAL_TEST_WATCH_READ_ERROR: path.join(root, "subtree"),
+				},
+				timeoutMs: 3000,
+			}),
+		).toBe("startup EIO\nnew subtree EIO\n");
+	},
+);
 
 it.runIf(process.platform === "darwin")(
 	"reports descriptor exhaustion while starting a directory watch",

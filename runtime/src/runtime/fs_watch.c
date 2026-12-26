@@ -464,7 +464,13 @@ static void fs_watch_tree(MalVm *vm, MalFsWatch *state, const char *relative, bo
         if (error != ENOENT && error != ENOTDIR) state->error = error;
         return;
     }
-    for (struct dirent *entry = readdir(directory); entry != nullptr && !state->closed; entry = readdir(directory)) {
+    while (!state->closed && state->error == 0) {
+        errno = 0;
+        struct dirent *entry = readdir(directory);
+        if (entry == nullptr) {
+            state->error = errno;
+            break;
+        }
         if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
         const char *name = fs_watch_join(state, relative, entry->d_name);
         if (name == nullptr) continue;
@@ -546,7 +552,8 @@ static void fs_watch_receive(MalVm *vm, MalFsWatch *state) {
     _Alignas(struct inotify_event) char buffer[4096];
     ssize_t length = read(state->fd, buffer, sizeof(buffer));
     if (length < 0 && errno != EINTR && errno != EAGAIN) state->error = errno;
-    for (ssize_t offset = 0; offset < length && !state->closed && vm->completion.kind != MAL_COMPLETION_THROW;) {
+    for (ssize_t offset = 0; offset < length && !state->closed && state->error == 0
+         && vm->completion.kind != MAL_COMPLETION_THROW;) {
         const struct inotify_event *event = (const struct inotify_event *) (buffer + offset);
         offset += (ssize_t) (sizeof(struct inotify_event) + event->len);
         if ((event->mask & IN_Q_OVERFLOW) != 0) { state->error = EOVERFLOW; break; }
