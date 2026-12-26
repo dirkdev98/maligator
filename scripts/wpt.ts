@@ -3,9 +3,9 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { maligatorCacheDirectory } from "../src/cache-root.ts";
 import { CommandProgress } from "../src/command-progress.ts";
+import { workerBudget } from "../src/worker-budget.ts";
 import { setup as prepareRuntime } from "../tests/native/setup.ts";
-import { buildWptTest, failedWptBuild, runWptTest } from "../tests/wpt/execute.ts";
-import type { WptExecutionReport } from "../tests/wpt/execute.ts";
+import { runWptSelection } from "../tests/wpt/execute.ts";
 import {
 	loadPinnedWptTest,
 	parseWptExpectations,
@@ -13,7 +13,6 @@ import {
 	parseWptPolicy,
 	selectWptExecutionDimensions,
 	selectWptManifestEntries,
-	shouldAbortWptRun,
 	validateWptExpectations,
 	verifyWptCheckout,
 } from "../tests/wpt/harness.ts";
@@ -74,6 +73,7 @@ for (let index = 2; index < process.argv.length; index++) {
 }
 if (canonical) reexecWithCleanTestEnvironment("WPT_CANONICAL_CHILD");
 const policy = parseWptPolicy(requestedPolicy);
+const workers = workerBudget(process.env.MALIGATOR_WORKERS);
 
 const manifest = parseWptManifest(
 	readFileSync(path.join(metadataRoot, "curated.json"), "utf8"),
@@ -129,6 +129,7 @@ progress.start(
 	`${tests.length} files · ${plannedExecutions} executions · ${policy} policy`,
 );
 // The time limit of a build covers a program, not the runtime of a machine without one.
+process.env.MALIGATOR_WORKERS = String(workers);
 prepareRuntime();
 const stage = "build and execute WPT selection";
 progress.stage(1, 1, stage);
@@ -137,43 +138,25 @@ mkdirSync(runDirectory, { recursive: true });
 if (!keepArtifacts) {
 	process.once("exit", () => rmSync(buildRoot, { recursive: true, force: true }));
 }
-const executions: Array<WptExecutionReport> = [];
-let aborted = false;
-for (const [index, { entry, pinned, variant, backend, modes }] of programs.entries()) {
-	const directory = path.join(buildRoot, String(index));
-	try {
-		progress.detail(`${entry.path} · ${variant || "default"} · ${backend} build`);
-		let binary: string | undefined;
-		let buildError: unknown;
-		try {
-			binary = buildWptTest(entry, pinned, { variant, backend, directory });
-		} catch (error) {
-			buildError = error;
-		}
-		for (const mode of modes) {
-			const execution: WptExecutionKey = { path: entry.path, variant, backend, mode };
-			const expectations = expectationsFor(execution);
-			const report =
-				binary === undefined
-					? failedWptBuild(execution, buildError, expectations)
-					: await runWptTest(binary, entry, pinned, execution, {
-							environment: process.env,
-							expectations,
-						});
-			executions.push(report);
-			progress.progress(
-				executions.length,
-				plannedExecutions,
-				`${entry.path} · ${backend}/${mode}`,
-			);
-			aborted = shouldAbortWptRun(policy, report);
-			if (aborted) break;
-		}
-	} finally {
-		if (!keepArtifacts) rmSync(directory, { recursive: true, force: true });
-	}
-	if (aborted) break;
-}
+let completed = 0;
+const { executions, aborted } = await runWptSelection(programs, {
+	buildRoot,
+	keepArtifacts,
+	policy,
+	workers,
+	environment: process.env,
+	expectationsFor,
+	onBuild({ entry, variant, backend }) {
+		progress.detail(`${entry.path}${variant} · ${backend} build`);
+	},
+	onExecution({ path, variant, backend, mode }) {
+		progress.progress(
+			++completed,
+			plannedExecutions,
+			`${path}${variant} · ${backend}/${mode}`,
+		);
+	},
+});
 
 const unexpected = executions.flatMap((execution) =>
 	execution.verdicts.filter((result) => result.verdict === "UNEXPECTED"),

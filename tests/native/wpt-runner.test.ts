@@ -2,7 +2,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { buildWptTest, runWptTest } from "../wpt/execute.ts";
+import { buildWptTest, runWptSelection, runWptTest } from "../wpt/execute.ts";
+import type { WptProgram } from "../wpt/execute.ts";
 import { parseWptMetadata } from "../wpt/harness.ts";
 import type { WptExecutionKey, WptManifestEntry, WptPinnedTest } from "../wpt/harness.ts";
 
@@ -13,18 +14,23 @@ afterEach(() => {
 		rmSync(directory, { recursive: true, force: true });
 });
 
-function runWptSource(
+function buildDirectory(): string {
+	const directory = mkdtempSync(path.join(tmpdir(), "mal-wpt-runner-"));
+	directories.push(directory);
+	return directory;
+}
+
+function wptProgram(
+	name: string,
 	source: string,
 	options: {
 		backend?: "compiled" | "interpreted";
 		server?: true;
-		subtestTimeoutMs?: number;
-		processTimeoutMs?: number;
 	} = {},
-) {
+): WptProgram {
 	const metadata = parseWptMetadata(source);
 	const entry: WptManifestEntry = {
-		path: "runner/example.any.js",
+		path: `runner/${name}.any.js`,
 		sha256: "",
 		target: "server-main",
 		modes: ["normal"],
@@ -33,18 +39,35 @@ function runWptSource(
 		...(options.server && { server: true }),
 	};
 	const pinned: WptPinnedTest = { source, metadata, includes: [] };
-	const execution: WptExecutionKey = {
-		path: entry.path,
+	return {
+		entry,
+		pinned,
 		variant: "",
 		backend: options.backend ?? "interpreted",
+		modes: ["normal"],
+	};
+}
+
+async function runWptSource(
+	source: string,
+	options: {
+		backend?: "compiled" | "interpreted";
+		server?: true;
+		subtestTimeoutMs?: number;
+		processTimeoutMs?: number;
+	} = {},
+) {
+	const { entry, pinned, variant, backend } = wptProgram("example", source, options);
+	const execution: WptExecutionKey = {
+		path: entry.path,
+		variant,
+		backend,
 		mode: "normal",
 	};
-	const directory = mkdtempSync(path.join(tmpdir(), "mal-wpt-runner-"));
-	directories.push(directory);
-	const binary = buildWptTest(entry, pinned, {
-		variant: "",
-		backend: execution.backend,
-		directory,
+	const binary = await buildWptTest(entry, pinned, {
+		variant,
+		backend,
+		directory: buildDirectory(),
 		subtestTimeoutMs: options.subtestTimeoutMs,
 	});
 	return runWptTest(binary, entry, pinned, execution, {
@@ -55,6 +78,69 @@ function runWptSource(
 }
 
 describe("WPT runner", () => {
+	it("reports programs in manifest order when the later program finishes first", async () => {
+		const first = wptProgram("first", `test(() => {}, "passes");`);
+		const second = { ...wptProgram("second", ""), variant: "?undeclared" };
+		const completed: Array<string> = [];
+		const report = await runWptSelection([first, second], {
+			workers: 2,
+			policy: "complete",
+			buildRoot: buildDirectory(),
+			environment: process.env,
+			expectationsFor: () => [],
+			onExecution: ({ path }) => completed.push(path),
+		});
+
+		expect(completed).toEqual([second.entry.path, first.entry.path]);
+		expect(report.executions.map(({ path }) => path)).toEqual([
+			first.entry.path,
+			second.entry.path,
+		]);
+	});
+
+	it("stops starting programs on bail and returns the serial report prefix", async () => {
+		const first = { ...wptProgram("first", ""), variant: "?undeclared" };
+		const active = wptProgram("active", `test(() => {}, "passes");`);
+		const queued = wptProgram("queued", `test(() => {}, "passes");`);
+		const started: Array<string> = [];
+		const report = await runWptSelection([first, active, queued], {
+			workers: 2,
+			policy: "bail",
+			buildRoot: buildDirectory(),
+			environment: process.env,
+			expectationsFor: () => [],
+			onBuild: ({ entry }) => started.push(entry.path),
+		});
+
+		expect(started).toEqual([first.entry.path, active.entry.path]);
+		expect(report.aborted).toBe(true);
+		expect(report.executions.map(({ path }) => path)).toEqual([first.entry.path]);
+	});
+
+	it("reports a failed build in every requested mode under complete policy", async () => {
+		const program = wptProgram("invalid", "const = ;");
+		program.modes.push("gc-stress");
+		const report = await runWptSelection([program], {
+			workers: 1,
+			policy: "complete",
+			buildRoot: buildDirectory(),
+			environment: process.env,
+			expectationsFor: () => [],
+		});
+
+		expect(report.executions.map(({ mode, harness }) => ({ mode, harness }))).toEqual(
+			program.modes.map((mode) => ({
+				mode,
+				harness: {
+					path: program.entry.path,
+					status: "ERROR",
+					total: 0,
+					message: expect.stringContaining("build failed:") as string,
+				},
+			})),
+		);
+	});
+
 	it.each(["compiled", "interpreted"] as const)(
 		"reports passing, failing and hanging subtests from the %s product",
 		async (backend) => {

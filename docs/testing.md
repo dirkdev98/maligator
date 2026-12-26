@@ -422,9 +422,12 @@ shared runtime build from compiling on one core while every other core waits on 
 artifact lock. A macOS sanitizer remainder shard that restores neither a shared
 nor a job snapshot passes `--sanitizer-workers 1` and keeps every build job in its
 one test process.
-Native global setup can use the full budget.
-Serial WPT and self-hosted checks can also use the full build
-allocation. Cargo compiles Rust tests before running the Rust test pool.
+Native global setup and self-hosted checks can use the full build budget. WPT runs
+up to one program per worker and divides build jobs among the active slots after
+runtime preparation. Reports follow manifest order. With `--policy bail`, WPT
+stops starting programs on the first observed abort and lets active programs
+finish. The report ends at the first aborting result in manifest order.
+Cargo compiles Rust tests before running the Rust test pool.
 The smoke lane skips Vitest's pack preparation and uses the CI-prepared manifest.
 Linux pack preparation installs the pinned Zig. That manifest is also available to the
 standards lane.

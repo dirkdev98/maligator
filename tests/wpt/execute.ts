@@ -1,16 +1,20 @@
 import { execFile } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import {
-	buildNativeBinary,
-	HOST_MAIN,
+import { Worker } from "node:worker_threads";
+import { HOST_MAIN } from "../../src/test-harness.ts";
+import type {
+	BuildOptions,
 	resolveHarnessExecutionInvocation,
 } from "../../src/test-harness.ts";
+import { scheduleTestJobs } from "../../src/testing/scheduler.ts";
+import { buildWorkerCount, nestedTestWorkerAllocation } from "../../src/worker-budget.ts";
 import {
 	classifyWptResults,
 	createWptExecutionEnvironment,
 	createWptProgram,
 	parseWptOutput,
+	shouldAbortWptRun,
 } from "./harness.ts";
 import type {
 	WptBackend,
@@ -19,7 +23,9 @@ import type {
 	WptExpectation,
 	WptHarnessResult,
 	WptManifestEntry,
+	WptMode,
 	WptPinnedTest,
+	WptPolicy,
 	WptSubtestResult,
 } from "./harness.ts";
 import { withWptServer } from "./server.ts";
@@ -46,8 +52,10 @@ export interface WptExecutionReport extends WptExecutionKey {
 	missingExpectations: Array<WptExpectation>;
 }
 
-/** Builds one variant with the application compiler and returns its executable. */
-export function buildWptTest(
+type WptInvocation = ReturnType<typeof resolveHarnessExecutionInvocation>;
+
+/** Builds one variant off the runner thread so other programs can build and run. */
+export async function buildWptTest(
 	entry: WptManifestEntry,
 	pinned: WptPinnedTest,
 	options: {
@@ -55,29 +63,44 @@ export function buildWptTest(
 		backend: WptBackend;
 		directory: string;
 		subtestTimeoutMs?: number;
+		environment?: NodeJS.ProcessEnv;
 	},
-): string {
+): Promise<WptInvocation> {
 	mkdirSync(options.directory, { recursive: true });
 	const fixture = path.join(options.directory, "test.js");
 	writeFileSync(
 		fixture,
 		createWptProgram(entry, pinned, options.variant, options.subtestTimeoutMs),
 	);
-	return buildNativeBinary({
+	const build: BuildOptions = {
 		fixture,
 		name: `wpt-${options.backend}`,
 		mainFile: HOST_MAIN,
 		outDir: options.directory,
 		compiled: options.backend === "compiled",
+	};
+	return new Promise((resolve, reject) => {
+		const worker = new Worker(new URL("./build-worker.ts", import.meta.url), {
+			workerData: build,
+			env: options.environment,
+		});
+		let invocation: WptInvocation | undefined;
+		worker.once("message", (result: WptInvocation) => {
+			invocation = result;
+		});
+		worker.once("error", reject);
+		worker.once("exit", (code) => {
+			if (code === 0 && invocation !== undefined) resolve(invocation);
+			else reject(new Error(`WPT build worker exited with status ${code}`));
+		});
 	});
 }
 
 function executeBinary(
-	binary: string,
+	{ executable, args }: WptInvocation,
 	env: NodeJS.ProcessEnv,
 	timeout: number,
 ): Promise<WptProcessResult> {
-	const { executable, args } = resolveHarnessExecutionInvocation(binary);
 	return new Promise((resolve) => {
 		execFile(
 			executable,
@@ -102,8 +125,7 @@ function harnessError(path: string, message: string): WptHarnessResult {
 	return { path, status: "ERROR", total: 0, message };
 }
 
-/** The report of an execution whose program could not be built. */
-export function failedWptBuild(
+function failedWptBuild(
 	execution: WptExecutionKey,
 	error: unknown,
 	expectations: Array<WptExpectation>,
@@ -129,7 +151,7 @@ export function failedWptBuild(
 
 /** Runs a built variant in one mode and judges its subtests. */
 export async function runWptTest(
-	binary: string,
+	binary: WptInvocation,
 	entry: WptManifestEntry,
 	pinned: WptPinnedTest,
 	execution: WptExecutionKey,
@@ -178,4 +200,103 @@ export async function runWptTest(
 		verdicts: classified.results,
 		missingExpectations: classified.missing,
 	};
+}
+
+export interface WptProgram {
+	entry: WptManifestEntry;
+	pinned: WptPinnedTest;
+	variant: string;
+	backend: WptBackend;
+	modes: Array<WptMode>;
+}
+
+/** Runs prepared programs in parallel and returns the report in selection order. */
+export async function runWptSelection(
+	programs: ReadonlyArray<WptProgram>,
+	options: {
+		buildRoot: string;
+		keepArtifacts?: boolean;
+		workers: number;
+		policy: WptPolicy;
+		environment: NodeJS.ProcessEnv;
+		expectationsFor: (execution: WptExecutionKey) => Array<WptExpectation>;
+		onBuild?: (program: WptProgram) => void;
+		onExecution?: (report: WptExecutionReport) => void;
+	},
+): Promise<{ executions: Array<WptExecutionReport>; aborted: boolean }> {
+	const { environment, policy } = options;
+	// Pack preparation runs ahead of the selection. Each slot can build its own program.
+	const { testWorkers, childBuildJobs } = nestedTestWorkerAllocation(
+		options.workers,
+		programs.length,
+		false,
+	);
+	const buildEnvironment: NodeJS.ProcessEnv = {
+		...environment,
+		MALIGATOR_WORKERS: String(childBuildJobs),
+		MAL_BUILD_JOBS: String(
+			Math.min(
+				childBuildJobs,
+				buildWorkerCount(environment, "MAL_BUILD_JOBS", childBuildJobs),
+			),
+		),
+		CARGO_BUILD_JOBS: String(
+			Math.min(
+				childBuildJobs,
+				buildWorkerCount(environment, "CARGO_BUILD_JOBS", childBuildJobs),
+			),
+		),
+	};
+	delete buildEnvironment.MAL_SHARED_BUILD_JOBS;
+	delete buildEnvironment.MAL_SHARED_BUILD_SLOTS;
+
+	let aborted = false;
+	const reports = await scheduleTestJobs(
+		programs,
+		testWorkers,
+		async (program, index) => {
+			const { entry, pinned, variant, backend, modes } = program;
+			const directory = path.join(options.buildRoot, String(index));
+			try {
+				options.onBuild?.(program);
+				let binary: WptInvocation | undefined;
+				let buildError: unknown;
+				try {
+					binary = await buildWptTest(entry, pinned, {
+						variant,
+						backend,
+						directory,
+						environment: buildEnvironment,
+					});
+				} catch (error) {
+					buildError = error;
+				}
+				const executions: Array<WptExecutionReport> = [];
+				for (const mode of modes) {
+					const execution: WptExecutionKey = { path: entry.path, variant, backend, mode };
+					const expectations = options.expectationsFor(execution);
+					const report =
+						binary === undefined
+							? failedWptBuild(execution, buildError, expectations)
+							: await runWptTest(binary, entry, pinned, execution, {
+									environment,
+									expectations,
+								});
+					const abort = shouldAbortWptRun(policy, report);
+					aborted ||= abort;
+					executions.push(report);
+					options.onExecution?.(report);
+					if (abort) break;
+				}
+				return executions;
+			} finally {
+				if (!options.keepArtifacts) rmSync(directory, { recursive: true, force: true });
+			}
+		},
+		() => !aborted,
+	);
+	const executions = [...reports.values()].flat();
+	// In-flight programs can finish after bail. The report still ends where a serial run would stop.
+	const end = executions.findIndex((report) => shouldAbortWptRun(policy, report));
+	return { executions: aborted ? executions.slice(0, end + 1) : executions, aborted };
 }
