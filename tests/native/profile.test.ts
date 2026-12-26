@@ -122,8 +122,9 @@ describe("production profile recorder", () => {
 	});
 
 	it("accounts for every omitted frame in a deep logical stack", () => {
+		const depth = 320;
 		const capture = path.join(directory, "deep-stack.bin");
-		const result = spawnSync(deepStackBinary, [], {
+		const result = spawnSync(deepStackBinary, [String(depth)], {
 			env: {
 				...process.env,
 				MAL_PROFILE_CAPTURE: capture,
@@ -141,8 +142,8 @@ describe("production profile recorder", () => {
 		const deepest = Math.max(
 			...deepSamples.map((sample) => sample.retainedFrames + sample.omittedFrames),
 		);
-		// descend(320) through descend(0), plus work and the module entry.
-		expect(deepest).toBe(323);
+		// The loop samples inside descend(0), with every recursive caller and the module entry live.
+		expect(deepest).toBe(depth + 2);
 	});
 
 	it("marks background CPU workers in the capture metadata", () => {
