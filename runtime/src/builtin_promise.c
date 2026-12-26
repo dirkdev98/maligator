@@ -1789,9 +1789,11 @@ static MalValue mal_promise_any(MalVm *vm, MalValue this_value, const MalValue *
                     ret = mal_promise_reject_abrupt(vm, ctx.cap_reject, ctx.result_promise);
                     goto done;
                 }
-                // This is the final rejection boundary. A custom reject can
-                // throw, and that completion must escape to the caller.
                 mal_vm_call_value(vm, ctx.cap_reject, mal_value_new_undefined(), &aggregate, 1);
+                if (vm->completion.kind == MAL_COMPLETION_THROW) {
+                    ret = mal_promise_reject_abrupt(vm, ctx.cap_reject, ctx.result_promise);
+                    goto done;
+                }
             }
             ret = ctx.result_promise;
             goto done;

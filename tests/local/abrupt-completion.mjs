@@ -647,26 +647,41 @@ await observe("a combinator closes its input once when resolve throws", (note) =
 	}
 	return Refusing.all(counting(note)).then(undefined, (error) => `rejected ${error}`);
 });
-await observe("Promise.any propagates its empty input reject throw once", (note) => {
-	const marker = {};
+function emptyPromiseAny(note, throwsAgain) {
+	const firstThrow = {};
+	const secondThrow = {};
+	let constructed;
 	let calls = 0;
 	function Result(executor) {
+		constructed = this;
 		executor(
 			() => {},
 			(error) => {
-				note(error instanceof AggregateError && error.errors.length === 0);
-				if (++calls === 1) throw marker;
+				if (++calls === 1) {
+					note(error instanceof AggregateError && error.errors.length === 0);
+					throw firstThrow;
+				}
+				note(error === firstThrow);
+				if (throwsAgain) throw secondThrow;
 			},
 		);
 	}
 	Result.resolve = (value) => value;
 	try {
-		Promise.any.call(Result, counting(note, { count: 0 }));
+		return Promise.any.call(Result, counting(note, { count: 0 })) === constructed
+			? "returned capability"
+			: "returned another value";
 	} catch (error) {
-		return error === marker;
+		return error === secondThrow ? "propagated second throw" : "threw another value";
 	}
-	return false;
-});
+}
+await observe(
+	"Promise.any returns its capability when the second reject returns",
+	(note) => emptyPromiseAny(note, false),
+);
+await observe("Promise.any propagates a throw from its second reject", (note) =>
+	emptyPromiseAny(note, true),
+);
 await observe("a promise callback that throws runs once", async (note) => {
 	const attempt = Promise.resolve().then(() => fail(note("callback", "thrown")));
 	const outcomes = await Promise.allSettled([
