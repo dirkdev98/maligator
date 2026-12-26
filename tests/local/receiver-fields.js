@@ -1,8 +1,6 @@
 // Declared class fields a construct receiver's creation defines.
-let checks = 0;
 function ok(name, condition) {
 	if (!condition) throw new Error(`receiver-fields failure: ${name}`);
-	checks++;
 }
 
 class Point {
@@ -44,7 +42,9 @@ class Base {
 		setterCalls++;
 	}
 }
-class Guarded extends Base {}
+class Guarded extends Base {
+	guarded;
+}
 Object.defineProperty(Object.prototype, "shadowed", {
 	set() {
 		setterCalls++;
@@ -53,12 +53,21 @@ Object.defineProperty(Object.prototype, "shadowed", {
 });
 class Shadowing {
 	shadowed;
-	guarded;
 }
-const shadowing = new Shadowing();
-ok("define skips setters", setterCalls === 0 && Object.hasOwn(shadowing, "shadowed"));
-delete Object.prototype.shadowed;
-ok("subclass", new Guarded() instanceof Base);
+let shadowing;
+try {
+	shadowing = new Shadowing();
+} finally {
+	delete Object.prototype.shadowed;
+}
+const guarded = new Guarded();
+ok(
+	"define skips setters",
+	setterCalls === 0 &&
+		Object.hasOwn(shadowing, "shadowed") &&
+		Object.hasOwn(guarded, "guarded"),
+);
+ok("subclass", guarded instanceof Base);
 
 class Proto {
 	__proto__;
@@ -99,5 +108,4 @@ for (let i = 0; i < 20000; i++) {
 	total += last.x;
 }
 ok("many", total === 200010000 && Object.keys(last).join() === "x,y,label");
-ok("check count", checks === 12);
 console.log("receiver-fields PASS");

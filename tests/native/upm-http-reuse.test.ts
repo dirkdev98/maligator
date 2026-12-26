@@ -51,6 +51,8 @@ async function run(binary: string, secure: boolean, stress = false, ttl = false)
 	const sockets = new Set<Socket>();
 	const ids = new WeakMap<Socket, number>();
 	let connections = 0;
+	let abortedSocket: Socket | undefined;
+	let followingSocket: Socket | undefined;
 	const extraCa = join(outDir, `ca-${secure}-${stress}-${ttl}.pem`);
 	writeFileSync(extraCa, readFileSync(resolve("tests/fixtures/tls/localhost-cert.pem")));
 	const listener = (request: IncomingMessage, response: ServerResponse) => {
@@ -71,9 +73,12 @@ async function run(binary: string, secure: boolean, stress = false, ttl = false)
 			return;
 		}
 		if (request.url === "/abort") {
+			abortedSocket = request.socket;
 			response.write(body);
 			return;
 		}
+		if (request.url === "/fixed" && abortedSocket !== undefined)
+			followingSocket ??= request.socket;
 		if (request.url === "/server-close") response.setHeader("Connection", "close");
 		if (request.url === "/stale") setTimeout(() => request.socket.destroy(), 10);
 		if (request.url === "/chunked") {
@@ -149,6 +154,9 @@ async function run(binary: string, secure: boolean, stress = false, ttl = false)
 			);
 		});
 		assertResultPass(stdout);
+		expect(abortedSocket).toBeDefined();
+		expect(followingSocket).toBeDefined();
+		expect(followingSocket).not.toBe(abortedSocket);
 		expect(Date.now() - start).toBeLessThan(11000);
 	} finally {
 		for (const socket of sockets) socket.destroy();

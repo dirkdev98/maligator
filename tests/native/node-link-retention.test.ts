@@ -146,7 +146,9 @@ describe("node host installer link retention", () => {
 	});
 
 	it("keeps literal CommonJS builtin loading selective", () => {
-		expect(nodeModules(literalCjsInstallers)).toEqual(nodeModules(pathInstallers));
+		const directImport = nodeModules(pathInstallers);
+		expect(directImport).toContain("mal_host_install_node_path");
+		expect(nodeModules(literalCjsInstallers)).toEqual(directImport);
 	});
 
 	it.runIf(process.platform === "darwin")(
@@ -161,6 +163,8 @@ describe("node host installer link retention", () => {
 	);
 
 	it("links the Buffer global without installing the node:buffer module", () => {
+		expect(bufferInstallers).toContain("mal_host_install_node_buffer_global");
+		expect(bufferInstallers).not.toContain("mal_host_install_node_buffer");
 		expect(bufferInstallers).not.toContain(BUILTIN_REGISTRY_LOOKUP);
 	});
 });

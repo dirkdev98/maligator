@@ -9,9 +9,10 @@ for (let index = 0; index < 1024; index++) {
 
 function run(scale) {
 	let checksum = 5381;
+	let output;
 	const operations = 32 * scale;
 	for (let batch = 0; batch < operations; batch++) {
-		const output = JSON.stringify(source);
+		output = JSON.stringify(source);
 		checksum =
 			(checksum +
 				output.length +
@@ -19,7 +20,15 @@ function run(scale) {
 				output.charCodeAt(output.length - 1)) |
 			0;
 	}
-	return { checksum: checksum >>> 0, operations };
+	return { checksum: checksum >>> 0, operations, output };
 }
 
-runRuntimeGapCase("json-unique-serialize", run);
+function verify({ output }) {
+	const records = Array.from(
+		{ length: source.length },
+		(_, index) => `{"value":${index},"unique-property-${index}":${index * 17}}`,
+	);
+	if (output !== `[${records.join(",")}]`) throw new Error("JSON records differ");
+}
+
+runRuntimeGapCase("json-unique-serialize", run, verify);

@@ -20,6 +20,7 @@ describe.each([fixture, commonjsFixture])(
 	"factory projection materialization in %s",
 	(fixture) => {
 		let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
+		let outputs: Array<Record<string, unknown>>;
 		let expected: Record<string, unknown>;
 		beforeAll(() => {
 			expected = JSON.parse(nodeReferenceOutput([fixture])) as Record<string, unknown>;
@@ -29,6 +30,9 @@ describe.each([fixture, commonjsFixture])(
 				outDir,
 				config: resolveBuildConfig({}),
 			});
+			outputs = [pair.compiled, pair.interpreted].map(
+				(binary) => JSON.parse(runToStdout(binary)) as Record<string, unknown>,
+			);
 		});
 		it.each([
 			{
@@ -45,10 +49,8 @@ describe.each([fixture, commonjsFixture])(
 				behavior: "shares one identity across repeated observations",
 			},
 		])("$behavior", ({ scenario }) => {
-			for (const binary of [pair.compiled, pair.interpreted])
-				expect(
-					(JSON.parse(runToStdout(binary)) as Record<string, unknown>)[scenario],
-				).toEqual(expected[scenario]);
+			expect(expected).toHaveProperty(scenario);
+			for (const output of outputs) expect(output[scenario]).toEqual(expected[scenario]);
 		});
 		it("keeps retained graphs alive through collection", () => {
 			for (const binary of [pair.compiled, pair.interpreted])

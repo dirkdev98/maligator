@@ -101,7 +101,7 @@ function readGetterMutated(value) {
 }
 const makeString = function makeString(value, callback) {
 	for (let index = 0; index < 2; index++) callback(index);
-	return { n: "text", label: "xx" };
+	return { n: "text", label: value === 7 ? "yy" : "xx" };
 };
 function readUnion(value, flag, callback) {
 	const make = flag ? makeRecord : makeString;
@@ -938,7 +938,7 @@ const mergedRecursive = function mergedRecursive(value, depth, callback) {
 function readMergedRecursive(value, callback) {
 	const record = mergedRecursive(value, 4, callback);
 	callback("merged recursive");
-	return typeof record.n === "number";
+	return record.n;
 }
 function readMergedNumber(value, flag, callback) {
 	const left = makeRecord(value, callback);
@@ -1005,6 +1005,8 @@ Object.assign(globalThis, {
 	readMergedHeap,
 	readMergedSuspended,
 });
+check(readMergedRecursive(7, observe), 11, "recursive merge follows the left result");
+check(readMergedRecursive(0, observe), 2, "recursive merge follows the right result");
 for (const flag of [false, true]) {
 	check(
 		readMergedHeap({ marker: "heap".repeat(100) }, flag, observe),
@@ -1012,8 +1014,11 @@ for (const flag of [false, true]) {
 		"unknown merged payload stays rooted",
 	);
 	check(readMergedNumber(7, flag, observe), true, "merged Number normal field");
-	check(readMergedRecursive(7, observe), true, "recursive merged field stays Number");
-	check(readMergedString(7, flag, observe), "xx:", "merged String concatenation");
+	check(
+		readMergedString(7, flag, observe),
+		flag ? "xx:" : "yy:",
+		"merged String concatenation",
+	);
 	check(
 		readMergedEscaped(7, flag, (record) => {
 			record.n = "changed";

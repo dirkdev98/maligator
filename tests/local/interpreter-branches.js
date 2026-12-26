@@ -57,7 +57,7 @@ function readBeforeInitialization() {
 	}
 	let value = 1;
 }
-check(readBeforeInitialization(), "uninitialized lexical TDZ guard");
+check(readBeforeInitialization() === true, "uninitialized lexical TDZ guard");
 
 const evens = [];
 const odds = [];

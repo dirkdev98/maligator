@@ -4,6 +4,7 @@ import { nativeBuildEnvironmentFingerprint } from "../src/native-build-context.t
 import { nativeBuildJobs } from "../src/native-command.ts";
 import {
 	buildWorkerCount,
+	nativeTestWorkload,
 	nestedTestWorkerAllocation,
 	workerBudget,
 	workerCount,
@@ -36,17 +37,17 @@ describe("worker allocation", () => {
 	});
 
 	it("splits build-heavy test pools without idling the worker budget", () => {
-		expect(nestedTestWorkerAllocation(4, 17, true)).toEqual({
+		expect(nestedTestWorkerAllocation(4, 17, "cold-native")).toEqual({
 			testWorkers: 2,
 			childBuildJobs: 2,
 			sharedBuildJobs: 0,
 		});
-		expect(nestedTestWorkerAllocation(4, 1, true)).toEqual({
+		expect(nestedTestWorkerAllocation(4, 1, "prepared-native")).toEqual({
 			testWorkers: 1,
 			childBuildJobs: 4,
 			sharedBuildJobs: 0,
 		});
-		expect(nestedTestWorkerAllocation(4, 17, false)).toEqual({
+		expect(nestedTestWorkerAllocation(4, 17, "non-native")).toEqual({
 			testWorkers: 4,
 			childBuildJobs: 1,
 			sharedBuildJobs: 0,
@@ -54,16 +55,44 @@ describe("worker allocation", () => {
 	});
 
 	it("shares the build job an odd budget leaves over between test processes", () => {
-		expect(nestedTestWorkerAllocation(3, 17, true)).toEqual({
+		expect(nestedTestWorkerAllocation(3, 17, "cold-native")).toEqual({
 			testWorkers: 2,
 			childBuildJobs: 1,
 			sharedBuildJobs: 1,
 		});
-		expect(nestedTestWorkerAllocation(3, 17, false)).toEqual({
-			testWorkers: 3,
+	});
+
+	it.each([3, 4])("uses the %i-worker budget for prepared native files", (budget) => {
+		expect(nestedTestWorkerAllocation(budget, budget + 1, "prepared-native")).toEqual({
+			testWorkers: budget,
 			childBuildJobs: 1,
 			sharedBuildJobs: 0,
 		});
+	});
+
+	it("uses a driver pack when normal native setup can load it", () => {
+		const environment = { MALIGATOR_DRIVER_PACK: "driver/pack.json" };
+		expect(nativeTestWorkload(environment, false)).toBe("prepared-native");
+		expect(nativeTestWorkload(environment, true)).toBe("cold-native");
+		expect(nativeTestWorkload({ ...environment, MAL_NATIVE_PREWARM: "0" }, false)).toBe(
+			"cold-native",
+		);
+	});
+
+	it("treats a sanitizer job with only its base pack as cold on CI", () => {
+		const environment = {
+			GITHUB_ACTIONS: "true",
+			MALIGATOR_RUNTIME_PACK: "sanitizer/pack.json",
+		};
+		expect(nativeTestWorkload(environment, true)).toBe("cold-native");
+		for (const snapshot of [
+			"MALIGATOR_NATIVE_CACHE_RESTORED",
+			"MALIGATOR_NATIVE_SHARED_RESTORED",
+		]) {
+			expect(nativeTestWorkload({ ...environment, [snapshot]: "present" }, true)).toBe(
+				"prepared-native",
+			);
+		}
 	});
 
 	it("preserves resource allocations when canonical runners remove runtime overrides", () => {

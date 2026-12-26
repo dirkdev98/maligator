@@ -124,14 +124,17 @@ function reentrantFamily() {
 	};
 }
 const reentrant = reentrantFamily();
+const marker = {};
+let caught;
 try {
 	reentrant.run((replace) => {
 		replace();
-		throw new Error("expected");
+		throw marker;
 	});
 } catch (error) {
-	check("exception crosses closure call", error.message, "expected");
+	caught = error;
 }
+check("exception crosses closure call", caught, marker);
 check("reentry and finally observe current cell", reentrant.read(), 10);
 
 function makeReader(value) {

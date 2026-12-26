@@ -10,8 +10,8 @@ unexpected pass.
 The command prints the retained report path; later selections preserve earlier reports.
 
 The repository smoke and check tiers run deterministic normal-mode
-partitions of this corpus on the portable image. The full tier runs the full
-compiled/normal selection and focused GC verification on the portable image. See
+partitions of this corpus on the portable image. The full tier runs native
+executables in normal mode and a focused portable-image selection under GC stress. See
 [`docs/testing.md`](../../docs/testing.md) for tier and test-placement policy.
 
 The corpus is pinned to web-platform-tests/wpt revision

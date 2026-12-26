@@ -713,7 +713,7 @@ const regexp = /a/g;
 regexp.lastIndex = Infinity;
 check("regexp ToLength infinity", regexp.exec("a") === null && regexp.lastIndex === 0);
 
-check("date integer fields", Date.UTC(2020.9, 1.9, 2.9) === Date.UTC(2020, 1, 2));
+check("date integer fields", Date.UTC(2020.9, 1.9, 2.9) === 1_580_601_600_000);
 
 check(
 	"strict update expressions preserve numeric domains and abrupt coercion",

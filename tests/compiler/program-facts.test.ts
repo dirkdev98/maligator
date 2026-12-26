@@ -98,12 +98,18 @@ describe("program facts", () => {
 			"main.js": LOOP_MAIN,
 			"base.js": "export const FOUR = 4\nexport const STEP = FOUR\n",
 		});
-		const before = inputsOf(direct, "main.js", MODULE_BODY);
-		const after = inputsOf(redirected, "main.js", MODULE_BODY);
-		expect(after.constants.map((constant) => constant.value)).toEqual(
-			before.constants.map((constant) => constant.value),
-		);
-		expect(after).not.toEqual(before);
+		const step = (program: ProgramFacts) =>
+			inputsOf(program, "main.js", MODULE_BODY).constants.find(
+				({ specifier, name }) => specifier === "./base.js" && name === "STEP",
+			);
+		expect(step(direct)).toMatchObject({
+			value: encodeConstant(4),
+			origin: "base.js#STEP",
+		});
+		expect(step(redirected)).toMatchObject({
+			value: encodeConstant(4),
+			origin: "base.js#FOUR",
+		});
 	});
 
 	test("an edit that changes what an import gives a reader changes an answer the reader asked for", () => {

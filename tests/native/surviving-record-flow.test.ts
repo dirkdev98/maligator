@@ -9,7 +9,12 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	createNodeReferenceCache,
+	nodeReferenceOutput,
+} from "../helpers/node-reference.ts";
+
+const nodeReference = createNodeReferenceCache();
 
 it.each(["mutable", "locked"] as const)(
 	"preserves surviving record storage and collecting observers under %s primordials",
@@ -17,7 +22,9 @@ it.each(["mutable", "locked"] as const)(
 		const directory = mkdtempSync(join(tmpdir(), "mal-surviving-record-"));
 		try {
 			const fixture = "tests/local/surviving-record-flow.mjs";
-			const expected = nodeReferenceOutput(["--expose-gc", fixture]);
+			const expected = nodeReference(fixture, () =>
+				nodeReferenceOutput(["--expose-gc", fixture]),
+			);
 			const pair = buildBackendPairFromOneProgramImage({
 				fixture,
 				name: `surviving-record-${primordials}`,

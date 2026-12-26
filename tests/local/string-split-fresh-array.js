@@ -110,9 +110,10 @@ check("empty separator respects interior limit", "abc".split("", 2).join("|") ==
 check("empty separator accepts exact limit", "abc".split("", 3).join("|") === "a|b|c");
 check("empty separator caps at source length", "abc".split("", 4).join("|") === "a|b|c");
 check("empty source with empty separator is empty", "".split("").length === 0);
+const emptySource = "".split(",");
 check(
 	"empty source with non-empty separator has one segment",
-	"".split(",").join("|") === "",
+	emptySource.length === 1 && emptySource[0] === "",
 );
 check(
 	"one-unit separator preserves exact adjacent limit boundaries",

@@ -1,7 +1,12 @@
 const allocatedBytes = globalThis.__mal_gc_allocated_bytes;
 const collections = globalThis.__mal_gc_collections;
 if (typeof allocatedBytes !== "function" || typeof collections !== "function") {
-	console.log("absent");
+	console.log(
+		JSON.stringify({
+			allocatedBytes: typeof allocatedBytes,
+			collections: typeof collections,
+		}),
+	);
 } else {
 	const collect = globalThis.__mal_collect_garbage;
 	if (typeof collect !== "function") throw new Error("missing forced collection hook");

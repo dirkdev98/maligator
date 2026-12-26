@@ -4,6 +4,7 @@
 // Node's streams call the patched members, so the native test compares a patched run
 // with Node's unpatched one.
 const calls = [];
+const installed = [];
 
 function patch(prototype, name) {
 	const descriptor = Object.getOwnPropertyDescriptor(prototype, name);
@@ -17,6 +18,10 @@ function patch(prototype, name) {
 			name,
 			"value" in descriptor ? { value: replacement } : { get: replacement },
 		);
+		const updated = Object.getOwnPropertyDescriptor(prototype, name);
+		if (("value" in descriptor ? updated.value : updated.get) === replacement) {
+			installed.push(`${prototype.constructor.name}.${name}`);
+		}
 	} catch {
 		calls.push(`cannot patch ${name}`);
 	}
@@ -103,3 +108,5 @@ console.log(
 	await decodes("utf-8", { fatal: true }, [[0x61], [0xff]]),
 );
 console.log("patched members ran", calls);
+if (process.env.MAL_PATCH_TEXT_CODECS === "1")
+	console.log("installed", JSON.stringify(installed));

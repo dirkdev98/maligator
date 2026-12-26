@@ -133,7 +133,7 @@ async function client(base: string, caFile: string) {
 	reset.resume();
 	results.reset = await new Promise((resolve) => {
 		reset.on("error", (error: NodeJS.ErrnoException) =>
-			resolve({ code: error.code, message: error.message, rstCode: reset.rstCode }),
+			resolve({ code: error.code, rstCode: reset.rstCode }),
 		);
 	});
 	const controller = new AbortController();

@@ -1,10 +1,14 @@
 import { spawnSync } from "node:child_process";
 import { hash, randomUUID } from "node:crypto";
 import {
+	closeSync,
 	existsSync,
+	fstatSync,
 	mkdirSync,
+	openSync,
 	readdirSync,
 	readFileSync,
+	readSync,
 	renameSync,
 	rmSync,
 	writeFileSync,
@@ -22,6 +26,7 @@ import {
 import type { TestTelemetrySummary } from "../src/test-telemetry.ts";
 import { TEST262_METADATA } from "../src/test262/constants.ts";
 import {
+	nativeTestWorkload,
 	nestedTestWorkerAllocation,
 	workerBudget,
 	workerCount,
@@ -34,6 +39,10 @@ import {
 } from "./command-requirements.ts";
 import type { CommandKind, CommandRequirements } from "./command-requirements.ts";
 import { cleanTestEnvironment } from "./test-environment.ts";
+import {
+	DRIVER_ALLOCATION_TEST,
+	DRIVER_VITEST_CONFIG,
+} from "./test-suite-driver-cases.ts";
 import { parseShard, partitionShards, readShardDurations } from "./test-suite-shards.ts";
 import type { ShardItem, ShardRequest, ShardSeconds } from "./test-suite-shards.ts";
 import {
@@ -50,7 +59,9 @@ type Lane =
 	| "standards"
 	| "compiler"
 	| "rust"
-	| "driver";
+	| "driver"
+	| "slow-units"
+	| "remainder";
 const lanes: ReadonlyArray<Lane> = [
 	"quality",
 	"native",
@@ -59,6 +70,8 @@ const lanes: ReadonlyArray<Lane> = [
 	"compiler",
 	"rust",
 	"driver",
+	"slow-units",
+	"remainder",
 ];
 
 interface Command {
@@ -81,6 +94,7 @@ interface StageReport {
 	durationMs: number;
 	status: number | null;
 	signal: NodeJS.Signals | null;
+	outputPath: string | null;
 	telemetry: TestTelemetrySummary;
 	workers: StageWorkers;
 }
@@ -95,7 +109,8 @@ interface StageWorkers {
 const root = path.resolve(import.meta.dirname, "..");
 const NOMINAL_SMOKE_WORKERS = 4;
 const WARM_SMOKE_FUSE_MS = 20_000;
-// Cold CI builds both the development runtime and the eval-enabled Test262 runtime.
+// The native smoke fixture needs the host pack, and Test262 can prepare its corpus
+// and an eval-enabled pack on the same cold run.
 const COLD_SMOKE_FUSE_MS = 900_000;
 
 function smokeBudgetForWorkers(workers: number): { warmMs: number; coldMs: number } {
@@ -131,13 +146,16 @@ Focused lanes:
 Options:
   --policy bail|complete  stop at the first failure or finish every stage
   --exclude-quality       omit type-check/lint and report the excluded coverage
-  --lane NAME             run one disjoint lane: quality, native, sanitizer, standards, compiler, rust, driver
+  --lane NAME             run one disjoint lane: quality, native, sanitizer, standards, compiler, rust, driver, slow-units
   --native-remainder      full tier's native complement only, including macOS leak checks
+                         use --lane remainder to shard normal and sanitizer stages together
   --shard INDEX/COUNT     run one duration-balanced part of the selected --lane
+  --driver-case-lines N,...  select allocation cases by their collected source locations
   --shard-weights N,...  give each shard a relative share of the lane (default: equal)
   --test262-baseline PATH  explicit Test262 comparison input for every standards stage
   --workers N             total worker budget (default: half the available CPUs)
   --sanitizer-workers N   concurrent sanitizer test files within that budget
+  --full-output           stream full stage output (also used in GitHub Actions)
   --list                  print the exact commands without running them
   --plan=json             print commands and environment requirements as JSON
   -h, --help              show this help
@@ -156,9 +174,11 @@ function parseArguments(): {
 	list: boolean;
 	jsonPlan: boolean;
 	excludeQuality: boolean;
+	fullOutput: boolean;
 	nativeRemainder: boolean;
 	lane?: Lane;
 	shard?: ShardRequest;
+	driverCaseLines?: Array<number>;
 	test262Baseline?: string;
 	workers: number;
 	sanitizerWorkers?: number;
@@ -170,9 +190,11 @@ function parseArguments(): {
 	let list = false;
 	let jsonPlan = false;
 	let excludeQuality = false;
+	let fullOutput = process.env.GITHUB_ACTIONS === "true";
 	let nativeRemainder = false;
 	let lane: Lane | undefined;
 	let shard: ShardRequest | undefined;
+	let driverCaseLines: Array<number> | undefined;
 	let test262Baseline: string | undefined;
 	let workers: number | undefined;
 	let sanitizerWorkers: number | undefined;
@@ -201,6 +223,10 @@ function parseArguments(): {
 			excludeQuality = true;
 			continue;
 		}
+		if (argument === "--full-output") {
+			fullOutput = true;
+			continue;
+		}
 		if (argument === "--lane") {
 			const value = process.argv[++index];
 			if (lane !== undefined || !lanes.includes(value as Lane)) {
@@ -215,6 +241,20 @@ function parseArguments(): {
 				shard = parseShard(process.argv[++index]);
 			} catch (error) {
 				exitWithUsage(error instanceof Error ? error.message : String(error));
+			}
+			continue;
+		}
+		if (argument === "--driver-case-lines") {
+			const value = process.argv[++index] ?? "";
+			if (driverCaseLines !== undefined || !/^[1-9]\d*(,[1-9]\d*)*$/.test(value)) {
+				exitWithUsage("--driver-case-lines requires comma-separated positive integers");
+			}
+			driverCaseLines = value.split(",").map(Number);
+			if (
+				!driverCaseLines.every(Number.isSafeInteger) ||
+				new Set(driverCaseLines).size !== driverCaseLines.length
+			) {
+				exitWithUsage("--driver-case-lines requires unique safe integers");
 			}
 			continue;
 		}
@@ -281,7 +321,15 @@ function parseArguments(): {
 	if (nativeRemainder && tier !== "full") {
 		exitWithUsage("--native-remainder requires the full tier");
 	}
+	if (lane === "remainder" && !nativeRemainder)
+		exitWithUsage("--lane remainder requires --native-remainder");
 	if (shard !== undefined && lane === undefined) exitWithUsage("--shard requires --lane");
+	if (
+		driverCaseLines !== undefined &&
+		(tier !== "full" || lane !== "driver" || shard === undefined)
+	) {
+		exitWithUsage("--driver-case-lines requires full --lane driver --shard INDEX/COUNT");
+	}
 	if (shardWeights !== undefined) {
 		if (
 			shard === undefined ||
@@ -298,9 +346,11 @@ function parseArguments(): {
 		list,
 		jsonPlan,
 		excludeQuality,
+		fullOutput,
 		nativeRemainder,
 		lane,
 		shard,
+		driverCaseLines,
 		test262Baseline,
 		workers: workers ?? workerBudget(process.env.MALIGATOR_WORKERS),
 		sanitizerWorkers,
@@ -439,11 +489,14 @@ function stageWorkers(command: Command): StageWorkers {
 		selectedTestFiles > 0 ||
 		command.kind === "rust" ||
 		command.args.includes("scripts/test262.ts");
+	const sanitized = command.args.includes("test:sanitize");
 	const allocation = nestedTestWorkerAllocation(
 		workers,
 		selectedTestFiles,
-		command.kind === "native",
-		command.args.includes("test:sanitize") ? sanitizerWorkers : undefined,
+		command.kind === "native"
+			? nativeTestWorkload(cleanTestEnvironment(stageOverrides(command)), sanitized)
+			: "non-native",
+		sanitized ? sanitizerWorkers : undefined,
 	);
 	const testWorkers = pooled ? allocation.testWorkers : 1;
 	return {
@@ -451,6 +504,16 @@ function stageWorkers(command: Command): StageWorkers {
 		childBuildJobs: pooled ? allocation.childBuildJobs : workers,
 		sharedBuildJobs: pooled ? allocation.sharedBuildJobs : 0,
 		preparationBuildJobs: workers,
+	};
+}
+
+function stageOverrides(command: Command): NodeJS.ProcessEnv {
+	const sanitizerPack = process.env.MALIGATOR_SANITIZER_RUNTIME_PACK;
+	return {
+		...command.env,
+		...(commandLane(command) === "sanitizer" && sanitizerPack !== undefined
+			? { MALIGATOR_RUNTIME_PACK: sanitizerPack }
+			: {}),
 	};
 }
 
@@ -469,12 +532,36 @@ function stageEnvironment(command: Command): NodeJS.ProcessEnv {
 		CARGO_BUILD_JOBS: String(buildJobs),
 		MAL_SANITIZER_WORKERS: String(allocation.testWorkers),
 		MAL_PREPARATION_BUILD_JOBS: String(allocation.preparationBuildJobs),
-		...command.env,
+		...stageOverrides(command),
 	};
 }
 
 function selectionArgs(entries: Array<string>, option: string): Array<string> {
 	return entries.flatMap((entry) => [option, entry]);
+}
+
+const MAX_STAGE_EXCERPT_BYTES = 4 * 1024;
+let remainingExcerptBytes = 16 * 1024;
+
+function showFailureExcerpt(fd: number): void {
+	const bytes = fstatSync(fd).size;
+	const budget = Math.min(bytes, remainingExcerptBytes, MAX_STAGE_EXCERPT_BYTES);
+	if (budget === 0) return;
+	remainingExcerptBytes -= budget;
+
+	const excerpt = Buffer.alloc(budget);
+	if (bytes <= budget) {
+		const length = readSync(fd, excerpt, 0, budget, 0);
+		console.error(excerpt.toString("utf8", 0, length));
+		return;
+	}
+	const headBytes = Math.floor(budget / 4);
+	const tailBytes = budget - headBytes;
+	const headLength = readSync(fd, excerpt, 0, headBytes, 0);
+	const tailLength = readSync(fd, excerpt, headBytes, tailBytes, bytes - tailBytes);
+	console.error(
+		`${excerpt.toString("utf8", 0, headLength)}\n[... ${bytes - budget} bytes omitted ...]\n${excerpt.toString("utf8", headBytes, headBytes + tailLength)}`,
+	);
 }
 
 function runCommand(
@@ -489,14 +576,25 @@ function runCommand(
 	mkdirSync(telemetryDirectory, { recursive: true });
 	const startedAt = new Date();
 	const startedAtMs = performance.now();
-	const result = spawnSync(command.command, command.args, {
-		cwd: root,
-		env: cleanTestEnvironment({
-			...stageEnvironment(command),
-			[TEST_TELEMETRY_ENV]: telemetryDirectory,
-		}),
-		stdio: "inherit",
-	});
+	const outputPath = fullOutput
+		? null
+		: path.join(runDirectory, `stage-${String(current).padStart(2, "0")}.log`);
+	const fd = outputPath === null ? undefined : openSync(outputPath, "wx+");
+	let result: ReturnType<typeof spawnSync>;
+	try {
+		result = spawnSync(command.command, command.args, {
+			cwd: root,
+			env: cleanTestEnvironment({
+				...stageEnvironment(command),
+				[TEST_TELEMETRY_ENV]: telemetryDirectory,
+			}),
+			// A shared file keeps stdout and stderr together without a child output buffer.
+			stdio: fd === undefined ? "inherit" : ["inherit", fd, fd],
+		});
+		if (fd !== undefined && result.status !== 0) showFailureExcerpt(fd);
+	} finally {
+		if (fd !== undefined) closeSync(fd);
+	}
 	const report: StageReport = {
 		name: command.name,
 		invocation: formatCommand(command),
@@ -504,6 +602,7 @@ function runCommand(
 		durationMs: Math.round((performance.now() - startedAtMs) * 1000) / 1000,
 		status: result.status,
 		signal: result.signal,
+		outputPath: outputPath === null ? null : path.relative(root, outputPath),
 		telemetry: summarizeTestTelemetry(readTestTelemetry(telemetryDirectory)),
 		workers: stageWorkers(command),
 	};
@@ -514,6 +613,7 @@ function runCommand(
 	if (result.error?.message) console.error(`[test-suite] ${result.error.message}`);
 	else if (result.signal) console.error(`[test-suite] terminated by ${result.signal}`);
 	else console.error(`[test-suite] exited with status ${result.status ?? "unknown"}`);
+	if (outputPath !== null) console.error(`[test-suite] stage log: ${outputPath}`);
 	progress.stageFailed(current, total, command.name);
 	return report;
 }
@@ -524,9 +624,11 @@ const {
 	list,
 	jsonPlan,
 	excludeQuality,
+	fullOutput,
 	nativeRemainder,
 	lane,
 	shard,
+	driverCaseLines,
 	test262Baseline,
 	workers,
 	sanitizerWorkers,
@@ -708,20 +810,34 @@ assertCompleteSelection(
 	[selfHostedScript],
 );
 
-const fullOnlyUnitCommand = npm("full: full-only unit suite", "test:unit:full-only", [
-	"--run",
-	...vitestPolicy,
-	"--sequence.seed=1",
-	...fullOnlyUnit.filter((entry) => !driverUnitSet.has(entry)),
-]);
+const fullOnlyUnitCommand: Command = {
+	...npm("full: full-only unit suite", "test:unit:full-only", [
+		"--run",
+		...vitestPolicy,
+		"--sequence.seed=1",
+		...fullOnlyUnit.filter((entry) => !driverUnitSet.has(entry)),
+	]),
+	lane: "slow-units",
+};
 // Driver tests build executables against a prepared runtime pack, so they run as a
 // lane of their own on each host a pack targets.
+if (driverCaseLines !== undefined && !driverUnitSet.has(DRIVER_ALLOCATION_TEST)) {
+	throw new Error(
+		`driver case selection requires ${DRIVER_ALLOCATION_TEST} in the driver lane`,
+	);
+}
 const driverCommand: Command = {
 	...npm("full: driver acceptance", "test:unit:full-only", [
 		"--run",
 		...vitestPolicy,
 		"--sequence.seed=1",
-		...driverUnit,
+		...(driverCaseLines === undefined
+			? driverUnit
+			: [
+					`--config=${DRIVER_VITEST_CONFIG}`,
+					...driverUnit.filter((file) => file !== DRIVER_ALLOCATION_TEST),
+					...driverCaseLines.map((line) => `${DRIVER_ALLOCATION_TEST}:${line}`),
+				]),
 	]),
 	lane: "driver",
 };
@@ -831,7 +947,7 @@ const included = (command: Command) =>
 	(!nativeRemainder ||
 		remainingNativeCommands.includes(command) ||
 		leakCommands.includes(command)) &&
-	(lane === undefined || commandLane(command) === lane);
+	(lane === undefined || lane === "remainder" || commandLane(command) === lane);
 function testFiles(command: Command): Array<string> {
 	return command.args.filter((argument) => argument.endsWith(".test.ts"));
 }
@@ -847,11 +963,25 @@ function median(values: Iterable<ShardSeconds>): ShardSeconds {
 
 /** Split the selected stages' test files, keeping each file-less stage whole. */
 function shardCommands(commands: Array<Command>, request: ShardRequest): Array<Command> {
-	const durations = readShardDurations(root, process.platform, lane);
-	const fallbackSeconds = median(durations.files.values());
+	const normal = readShardDurations(root, process.platform, lane);
+	const sanitized =
+		lane === "remainder"
+			? readShardDurations(root, process.platform, "sanitizer")
+			: normal;
+	const hasDriverCases = (command: Command) =>
+		command === driverCommand && driverCaseLines !== undefined;
 	const items: Array<ShardItem> = commands.flatMap((command, stage) => {
+		const durations = commandLane(command) === "sanitizer" ? sanitized : normal;
 		const files = testFiles(command);
+		const observed = files.flatMap((file) => {
+			const duration = durations.files.get(file);
+			return duration === undefined ? [] : [duration];
+		});
+		const fallbackSeconds = median(
+			observed.length > 0 ? observed : durations.files.values(),
+		);
 		if (files.length === 0) {
+			if (hasDriverCases(command)) return [];
 			return [
 				{
 					id: `${stage}`,
@@ -864,13 +994,22 @@ function shardCommands(commands: Array<Command>, request: ShardRequest): Array<C
 			seconds: durations.files.get(file) ?? fallbackSeconds,
 		}));
 	});
-	const selected = new Set(
-		partitionShards(items, request.count, request.weights)[request.index - 1],
+	const partitions = partitionShards(items, request.count, request.weights);
+	const assigned = partitions.flat();
+	if (assigned.length !== items.length || new Set(assigned).size !== items.length)
+		throw new Error("shards must assign every stage and test file exactly once");
+	assertCompleteSelection(
+		"shards",
+		items.map(({ id }) => id),
+		assigned,
 	);
+	const selected = new Set(partitions[request.index - 1]);
 	return commands.flatMap((command, stage) => {
 		const files = testFiles(command);
 		const kept = files.filter((file) => selected.has(`${stage}:${file}`));
-		if (files.length === 0 ? !selected.has(`${stage}`) : kept.length === 0) return [];
+		const hasAssignedFiles =
+			files.length === 0 ? selected.has(`${stage}`) : kept.length > 0;
+		if (!hasAssignedFiles && !hasDriverCases(command)) return [];
 		const keptFiles = new Set(kept);
 		return [
 			{
@@ -886,7 +1025,18 @@ function shardCommands(commands: Array<Command>, request: ShardRequest): Array<C
 }
 
 const laneSmokeCommands = allSmokeCommands.filter(included);
-const laneLaterCommands = allLaterCommands.filter(included);
+const laneLaterCommands = allLaterCommands.filter(included).map((command) => {
+	// Extended CI also exercises relocation after preparing a fresh pack in the
+	// fixture itself. The driver lane relocates a copy of the prebuilt pack.
+	const relocation = "tests/poc/relocatable-pack.test.ts";
+	if (
+		lane === "slow-units" &&
+		command === fullOnlyUnitCommand &&
+		driverUnitSet.has(relocation)
+	)
+		return { ...command, args: [...command.args, relocation] };
+	return command;
+});
 const shardedCommands =
 	shard === undefined
 		? undefined
@@ -1041,59 +1191,81 @@ function finish(complete: boolean): void {
 	}
 	persistSuiteReport(complete);
 }
+
+async function exitAfterFailure(): Promise<never> {
+	await Promise.all(
+		[process.stdout, process.stderr].map(
+			(stream) =>
+				new Promise<void>((resolve) => {
+					stream.write("", () => resolve());
+				}),
+		),
+	);
+	process.exit(1);
+}
+
 persistSuiteReport(false);
 console.log(`[test-suite] report: ${suiteReportPath}`);
-const smokeIdentity = hashDirectoryTreesCached(
-	{
-		root,
-		directories: [path.join(root, "src"), path.join(root, "runtime")],
-		include: (entry) => /\.(?:c|h|rs|ts|mts|json|toml)$/.test(entry.name),
-		prefix: [
-			process.platform,
-			process.arch,
-			process.version,
-			readFileSync(path.join(root, "package-lock.json"), "utf8"),
-			readFileSync(import.meta.filename, "utf8"),
-		],
-	},
-	path.join(
-		sharedCache,
-		"source-digests",
-		`test-suite-${hash("sha256", root, "hex").slice(0, 16)}.json`,
-	),
-	"test-suite-smoke-v1",
-).digest;
-const smokeStampPath = path.join(sharedCache, "test-suite-smoke.json");
-let previousSmokeIdentity: string | undefined;
-try {
-	const stamp = JSON.parse(readFileSync(smokeStampPath, "utf8")) as {
-		identity?: unknown;
+function smokeState() {
+	const smokeIdentity = hashDirectoryTreesCached(
+		{
+			root,
+			directories: [path.join(root, "src"), path.join(root, "runtime")],
+			include: (entry) => /\.(?:c|h|rs|ts|mts|json|toml)$/.test(entry.name),
+			prefix: [
+				process.platform,
+				process.arch,
+				process.version,
+				readFileSync(path.join(root, "package-lock.json"), "utf8"),
+				readFileSync(import.meta.filename, "utf8"),
+			],
+		},
+		path.join(
+			sharedCache,
+			"source-digests",
+			`test-suite-${hash("sha256", root, "hex").slice(0, 16)}.json`,
+		),
+		"test-suite-smoke-v1",
+	).digest;
+	const smokeStampPath = path.join(sharedCache, "test-suite-smoke.json");
+	let previousSmokeIdentity: string | undefined;
+	try {
+		const stamp = JSON.parse(readFileSync(smokeStampPath, "utf8")) as {
+			identity?: unknown;
+		};
+		if (typeof stamp.identity === "string") previousSmokeIdentity = stamp.identity;
+	} catch {
+		// A missing or damaged stamp is conservatively cold.
+	}
+	const coldSmokeRun =
+		previousSmokeIdentity !== smokeIdentity ||
+		[
+			path.join(sharedCache, ARTIFACT_STORE_DIRECTORY, "actions", "runtime-archive"),
+			path.join(sharedCache, ARTIFACT_STORE_DIRECTORY, "actions", "rust-library"),
+			path.join(TEST262_METADATA.path, ".git"),
+			path.join(sharedCache, ARTIFACT_STORE_DIRECTORY, "actions", "test262-input-index"),
+		].some((entry) => !existsSync(entry));
+	// Cumulative gates must finish when earlier benchmark work evicts an exact artifact
+	// while leaving the coarse cache roots that the standalone warm probe can inspect.
+	const useColdSmokeBudget = coldSmokeRun || tier !== "smoke";
+	const smokeBudget = smokeBudgetForWorkers(workers);
+	const fuseMs = useColdSmokeBudget ? smokeBudget.coldMs : smokeBudget.warmMs;
+	return {
+		identity: smokeIdentity,
+		stamp: smokeStampPath,
+		fuseMs,
+		budget: coldSmokeRun ? "cold" : useColdSmokeBudget ? "completion" : "warm",
 	};
-	if (typeof stamp.identity === "string") previousSmokeIdentity = stamp.identity;
-} catch {
-	// A missing or damaged stamp is conservatively cold.
 }
-const coldSmokeRun =
-	previousSmokeIdentity !== smokeIdentity ||
-	[
-		path.join(sharedCache, ARTIFACT_STORE_DIRECTORY, "actions", "runtime-archive"),
-		path.join(sharedCache, ARTIFACT_STORE_DIRECTORY, "actions", "rust-library"),
-		path.join(TEST262_METADATA.path, ".git"),
-		path.join(sharedCache, ARTIFACT_STORE_DIRECTORY, "actions", "test262-input-index"),
-	].some((entry) => !existsSync(entry));
-// Cumulative gates must finish when earlier benchmark work evicts an exact artifact
-// while leaving the coarse cache roots that the standalone warm probe can inspect.
-const useColdSmokeBudget = coldSmokeRun || tier !== "smoke";
-const smokeBudget = smokeBudgetForWorkers(workers);
-const smokeFuseMs = useColdSmokeBudget ? smokeBudget.coldMs : smokeBudget.warmMs;
 
-if (smokeCommands.length > 0 && coldSmokeRun) {
+const smoke = smokeCommands.length === 0 ? undefined : smokeState();
+if (smoke?.budget === "cold") {
 	console.log(
-		`[test-suite] cold caches detected; smoke fuse extended to ${formatCommandDuration(smokeFuseMs)}`,
+		`[test-suite] cold caches detected; smoke fuse extended to ${formatCommandDuration(smoke.fuseMs)}`,
 	);
-} else if (smokeCommands.length > 0 && tier !== "smoke") {
+} else if (smoke?.budget === "completion") {
 	console.log(
-		`[test-suite] cumulative gate uses ${formatCommandDuration(smokeFuseMs)} smoke completion budget`,
+		`[test-suite] cumulative gate uses ${formatCommandDuration(smoke.fuseMs)} smoke completion budget`,
 	);
 }
 
@@ -1101,46 +1273,48 @@ const smokeStarted = Date.now();
 const commands = [...smokeCommands, ...laterCommands];
 const progress = new CommandProgress("test-suite");
 progress.start(
-	`${tier} ${scope.coversEntireTier ? "gate" : "selected stages"} · ${commands.length} stages${smokeCommands.length === 0 ? "" : ` · ${coldSmokeRun ? "cold" : useColdSmokeBudget ? "completion" : "warm"} smoke budget ${formatCommandDuration(smokeFuseMs)}`}`,
+	`${tier} ${scope.coversEntireTier ? "gate" : "selected stages"} · ${commands.length} stages${smoke === undefined ? "" : ` · ${smoke.budget} smoke budget ${formatCommandDuration(smoke.fuseMs)}`}`,
 );
 let stageIndex = 0;
-for (const command of smokeCommands) {
-	stageIndex++;
-	if (policy === "bail" && Date.now() - smokeStarted >= smokeFuseMs) {
-		console.error("[test-suite] smoke fuse expired before all stages started");
-		finish(false);
-		process.exit(1);
+if (smoke !== undefined) {
+	for (const command of smokeCommands) {
+		stageIndex++;
+		if (policy === "bail" && Date.now() - smokeStarted >= smoke.fuseMs) {
+			console.error("[test-suite] smoke fuse expired before all stages started");
+			finish(false);
+			await exitAfterFailure();
+		}
+		const stage = runCommand(
+			command,
+			progress,
+			stageIndex,
+			commands.length,
+			path.join(telemetryRoot, String(stageIndex).padStart(2, "0")),
+		);
+		stageReports.push(stage);
+		persistSuiteReport(false);
+		if (stage.status !== 0) {
+			failures++;
+			if (policy === "bail") {
+				finish(false);
+				await exitAfterFailure();
+			}
+		}
 	}
-	const stage = runCommand(
-		command,
-		progress,
-		stageIndex,
-		commands.length,
-		path.join(telemetryRoot, String(stageIndex).padStart(2, "0")),
-	);
-	stageReports.push(stage);
-	persistSuiteReport(false);
-	if (stage.status !== 0) {
+
+	if (Date.now() - smokeStarted > smoke.fuseMs) {
+		console.error(`[test-suite] smoke fuse exceeded ${smoke.fuseMs / 1000}s`);
 		failures++;
 		if (policy === "bail") {
 			finish(false);
-			process.exit(1);
+			await exitAfterFailure();
 		}
 	}
-}
 
-if (Date.now() - smokeStarted > smokeFuseMs) {
-	console.error(`[test-suite] smoke fuse exceeded ${smokeFuseMs / 1000}s`);
-	failures++;
-	if (policy === "bail") {
-		finish(false);
-		process.exit(1);
+	if (failures === 0 && smokeCommands.length === allSmokeCommands.length) {
+		mkdirSync(path.dirname(smoke.stamp), { recursive: true });
+		writeFileSync(smoke.stamp, `${JSON.stringify({ identity: smoke.identity })}\n`);
 	}
-}
-
-if (failures === 0 && smokeCommands.length === allSmokeCommands.length) {
-	mkdirSync(path.dirname(smokeStampPath), { recursive: true });
-	writeFileSync(smokeStampPath, `${JSON.stringify({ identity: smokeIdentity })}\n`);
 }
 
 for (const command of laterCommands) {
@@ -1158,7 +1332,7 @@ for (const command of laterCommands) {
 		failures++;
 		if (policy === "bail") {
 			finish(false);
-			process.exit(1);
+			await exitAfterFailure();
 		}
 	}
 }
@@ -1166,7 +1340,7 @@ for (const command of laterCommands) {
 finish(true);
 if (failures > 0) {
 	console.error(`\n[test-suite] ${failures} stage${failures === 1 ? "" : "s"} failed`);
-	process.exit(1);
+	await exitAfterFailure();
 }
 progress.complete(
 	`${tier} ${scope.coversEntireTier ? "gate" : "selected stages"} passed`,

@@ -18,8 +18,10 @@ type Case = readonly [name: string, source: string];
 const NUMBER = Type.number;
 
 /** What each known call of `use` passes unboxed, by position, and whether its result is. */
-function conventions(source: string) {
-	const { ir, callees, planOf } = planUse({ "main.js": source });
+function conventions(source: string, caller = "use") {
+	const use = planUse({ "main.js": source });
+	const { ir, callees } = caller === "use" ? use : use.planOf(use.symbolOf(caller));
+	const { planOf } = use;
 	return [...ir.op].flatMap((op, index) => {
 		if (op !== Op.Call && !isGuardedCall(op)) return [];
 		const callee = ir.callees[ir.a[index]!]!;
@@ -127,7 +129,9 @@ export function use(text) { return size(text) - 1 }`),
 export function use(n) { return advance(${first}, 4) }
 export function other(n) { return advance(+n, 4) - 1 }`;
 		expect(conventions(source("+n"))).toEqual(["0+1 -> number"]);
-		expect(conventions(source("`a${n}`"))).toEqual(["boxed"]);
+		const mixed = source("`a${n}`");
+		expect(conventions(mixed)).toEqual(["boxed"]);
+		expect(conventions(mixed, "other")).toEqual(["0+1 -> number"]);
 	});
 
 	test("a function whose callers read fields of its object gets one entry for both", () => {

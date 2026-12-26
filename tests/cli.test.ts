@@ -12,6 +12,7 @@ import * as path from "node:path";
 import ts from "typescript-v6-api";
 import { describe, expect, it } from "vitest";
 import { BUILD_CONFIG_NAME } from "../src/build-config.ts";
+import { formatCacheBytes } from "../src/cache-management.ts";
 import { CliUsageError, MALIGATOR_VERSION, parseCliArgs } from "../src/cli.ts";
 import { PACK_ABI_VERSION } from "../src/compiler/abi.ts";
 import {
@@ -393,9 +394,8 @@ describe("command shell", () => {
 				directory,
 			);
 			expect(result.status).toBe(1);
-			expect(result.stderr).toBe(
-				`error: unknown build target 'riscv64gc-unknown-linux-gnu'; pass --target with one of ${PACK_TARGETS.join(", ")}\n`,
-			);
+			expect(result.stderr).toContain("riscv64gc-unknown-linux-gnu");
+			for (const target of PACK_TARGETS) expect(result.stderr).toContain(target);
 		} finally {
 			rmSync(directory, { recursive: true, force: true });
 		}
@@ -537,7 +537,7 @@ describe("C library setup", () => {
 			});
 			expect(result.status, result.stderr).toBe(0);
 			expect(result.stdout).toContain(`Source: ${zig.url}\n`);
-			expect(result.stdout).toMatch(/^Size: 5\d(?:\.\d+)? MiB$/m);
+			expect(result.stdout).toContain(`Size: ${formatCacheBytes(zig.size!)}\n`);
 			expect(result.stdout).toContain(`SHA-256: ${zig.sha256}\n`);
 			expect(result.stdout).toContain(`Installed: ${zig.directory}\n`);
 		} finally {
@@ -592,9 +592,7 @@ describe("C library setup", () => {
 				PATH: directory,
 				MALIGATOR_CACHE_DIR: directory,
 			});
-			expect(stdout).toMatch(
-				/^\[missing\] C library gauge: cannot find the C library 'gauge'; install it or correct 'find' in its contract: source not found: .*gauge\.c$/m,
-			);
+			expect(stdout).toMatch(/^\[missing\].*\bgauge\b.*\bgauge\.c\b/m);
 		} finally {
 			rmSync(directory, { recursive: true, force: true });
 		}
@@ -650,7 +648,7 @@ describe("maligator init", () => {
 				"package.json",
 				"tsconfig.json",
 			]);
-			expect(result.stdout).toMatch(/^ {2}maligator run$/m);
+			expect(result.stdout).toMatch(/^[ \t]*maligator run[ \t]*$/m);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

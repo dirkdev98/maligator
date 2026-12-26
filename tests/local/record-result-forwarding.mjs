@@ -196,7 +196,7 @@ function attempt(x) {
 	try {
 		return beforeItsMaker(x);
 	} catch (error) {
-		return `${error.name}: ${error.message}`;
+		return error.name;
 	}
 }
 

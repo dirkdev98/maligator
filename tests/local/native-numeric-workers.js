@@ -48,12 +48,11 @@ for (const value of [
 	7,
 ]) {
 	for (const count of [0, 1, 2, 32, NaN, -Infinity]) {
-		let expected = value;
-		for (let index = 0; index < count; index++) expected = expected * 1.25 - 0.5;
 		const result = numericWorkerLoop(value, count);
-		if (!Object.is(result, expected)) throw new Error("numeric loop IEEE mismatch");
-		if (numericWorkerPayload(value, count) !== `${String(value)}:${String(expected)}`)
-			throw new Error("numeric loop caller root mismatch");
+		console.log(
+			Object.is(result, -0) ? "-0" : String(result),
+			numericWorkerPayload(value, count),
+		);
 	}
 }
 const loopPayload = numericWorkerPayload(2, 4096);

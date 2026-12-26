@@ -28,24 +28,42 @@ export function workerBudget(
 	);
 }
 
-/**
- * Splits a worker budget between concurrent test processes. Build-heavy native
- * selections run half as many processes as workers, rounded up: each process gets an
- * even share of build jobs, and the jobs the split leaves over form a pool the
- * processes share (`sharedBuildJobs`), so an odd budget still lets the process that
- * builds a runtime use two jobs without running more compilers than workers. Other
- * selections hardly build, so they keep one process per worker and no pool.
- */
+type TestWorkload = "non-native" | "prepared-native" | "cold-native";
+
+export function nativeTestWorkload(
+	environment: NodeJS.ProcessEnv,
+	sanitized: boolean,
+): TestWorkload {
+	// CI can prepare a base sanitizer pack and still need to compile a cold
+	// fixture variant inside the compiler subprocess deadline.
+	if (
+		sanitized &&
+		environment.GITHUB_ACTIONS === "true" &&
+		!environment.MALIGATOR_NATIVE_CACHE_RESTORED &&
+		!environment.MALIGATOR_NATIVE_SHARED_RESTORED
+	) {
+		return "cold-native";
+	}
+	return environment.MALIGATOR_RUNTIME_PACK ||
+		(!sanitized &&
+			environment.MAL_NATIVE_PREWARM !== "0" &&
+			environment.MALIGATOR_DRIVER_PACK)
+		? "prepared-native"
+		: "cold-native";
+}
+
+/** Allocates test processes and the build jobs available while they run. */
 export function nestedTestWorkerAllocation(
 	workers: number,
 	selectedTestFiles: number,
-	buildHeavy: boolean,
+	workload: TestWorkload,
 	requestedTestWorkers?: number,
 ): { testWorkers: number; childBuildJobs: number; sharedBuildJobs: number } {
-	const concurrencyLimit = Math.min(
-		workers,
-		requestedTestWorkers ?? (buildHeavy ? Math.max(1, Math.ceil(workers / 2)) : workers),
-	);
+	// Prepared fixtures compile in their own process without compiler helpers.
+	// A cold runtime build can use several jobs while peers wait on its artifact lock.
+	const defaultTestWorkers =
+		workload === "cold-native" ? Math.ceil(workers / 2) : workers;
+	const concurrencyLimit = Math.min(workers, requestedTestWorkers ?? defaultTestWorkers);
 	const testWorkers = Math.max(
 		1,
 		selectedTestFiles > 0
@@ -56,7 +74,7 @@ export function nestedTestWorkerAllocation(
 	return {
 		testWorkers,
 		childBuildJobs,
-		sharedBuildJobs: buildHeavy ? sharedBuildJobs : 0,
+		sharedBuildJobs: workload === "non-native" ? 0 : sharedBuildJobs,
 	};
 }
 

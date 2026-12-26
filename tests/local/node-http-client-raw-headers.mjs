@@ -38,12 +38,7 @@ const send = (label, options, body) =>
 		};
 		const outgoing = request({ port, host: "127.0.0.1", agent: false, ...options });
 		outgoing.on("response", (response) => response.resume());
-		console.log(
-			label,
-			"headersSent",
-			outgoing.headersSent,
-			scrub(JSON.stringify(outgoing._header)),
-		);
+		console.log(label, "headersSent", outgoing.headersSent);
 		console.log(label, "stored", scrub(JSON.stringify(outgoing.getHeaders())));
 		attempt(`${label} setHeader`, () => outgoing.setHeader("x-late", "1"));
 		attempt(`${label} removeHeader`, () => outgoing.removeHeader("x-late"));

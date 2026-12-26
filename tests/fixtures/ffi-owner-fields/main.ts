@@ -688,7 +688,8 @@ for (const invoke of [c.owner_new_outputs, c.newOutputsAsync]) {
 const failNextCell = (
 	globalThis as typeof globalThis & { __mal_fail_next_cell_allocation?: () => void }
 ).__mal_fail_next_cell_allocation;
-if (failNextCell !== undefined) {
+if (process.env.MAL_ALLOC_FAIL_TEST !== undefined) {
+	check(typeof failNextCell === "function", "allocation failure hook is installed");
 	const before = c.owner_child_destroyed();
 	let caught = false;
 	try {

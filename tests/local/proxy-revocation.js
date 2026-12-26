@@ -87,12 +87,17 @@ for (const callable of [false, true]) {
 	);
 	const called = Reflect.apply(revokingCall(callable), { marker: 31 }, [{ marker: 37 }]);
 	check(called.receiver.marker === 31 && called.value.marker === 37, "call snapshot");
+	function Alternate() {}
 	const constructed = Reflect.construct(
 		revokingConstructor(callable),
 		[{ marker: 41 }],
-		function Alternate() {},
+		Alternate,
 	);
-	check(constructed.value.marker === 41, "construct arguments and newTarget");
+	check(
+		constructed.value.marker === 41 &&
+			Object.getPrototypeOf(constructed) === Alternate.prototype,
+		"construct arguments and newTarget",
+	);
 }
 
 let rejected = false;

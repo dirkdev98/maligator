@@ -86,7 +86,7 @@ describe("PoC run manifest", () => {
 			power: { context: "mains" },
 		};
 		expect(() => validateRunManifest(broken)).toThrow(
-			/manifest\.host\.cores[^]*manifest\.power\.context/,
+			/(?=[\s\S]*manifest\.host\.cores)(?=[\s\S]*manifest\.power\.context)/,
 		);
 	});
 });
@@ -191,40 +191,45 @@ describe("self-host matrix", () => {
 				path.join(directory, "src", "driver", "cli.ts"),
 				"throw new Error('plan executed a build');",
 			);
-			const plan = spawnSync(
-				process.execPath,
-				[
-					path.join(repositoryRoot, "bench/poc/selfhost/hosts.ts"),
-					"--plan=json",
-					"--pairs",
-					"1",
-					"--workloads",
-					"compiler",
-					"--cases",
-					"off",
-					"--slots",
-					"1",
-					"--compiler-input",
-					directory,
-					"--compiler-input-revision",
-					"fictional-input",
-					"--node-control",
-					directory,
-					"--node-control-revision",
-					"fictional-control",
-				],
-				{ encoding: "utf8" },
-			);
-			expect(plan.status, plan.stderr).toBe(0);
-			expect(JSON.parse(plan.stdout)).toMatchObject({
+			const planFor = (pairs: number) => {
+				const result = spawnSync(
+					process.execPath,
+					[
+						path.join(repositoryRoot, "bench/poc/selfhost/hosts.ts"),
+						"--plan=json",
+						"--pairs",
+						String(pairs),
+						"--workloads",
+						"compiler",
+						"--cases",
+						"off",
+						"--slots",
+						"1",
+						"--compiler-input",
+						directory,
+						"--compiler-input-revision",
+						"fictional-input",
+						"--node-control",
+						directory,
+						"--node-control-revision",
+						"fictional-control",
+					],
+					{ encoding: "utf8" },
+				);
+				expect(result.status, result.stderr).toBe(0);
+				return JSON.parse(result.stdout) as { duration: { minSeconds: number } };
+			};
+			const plan = planFor(1);
+			expect(plan).toMatchObject({
 				arms: ["node", "native", "control"],
 				compilerInput: { mode: "fixed", revision: "fictional-input" },
 				nodeControl: { revision: "fictional-control" },
 				duration: {
-					minSeconds: 66,
 					cells: [{ workload: "compiler", case: "off", slot: 1 }],
 				},
 			});
+			expect(plan.duration.minSeconds).toBeGreaterThan(0);
+			expect(planFor(2).duration.minSeconds).toBeGreaterThan(plan.duration.minSeconds);
 		},
 	);
 

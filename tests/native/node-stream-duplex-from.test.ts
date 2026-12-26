@@ -11,6 +11,10 @@ import {
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const FIXTURE = "tests/local/node-stream-duplex-from/main.mjs";
+let expected: string;
+beforeAll(() => {
+	expected = nodeReferenceOutput(["--no-deprecation", FIXTURE]);
+});
 
 for (const compiled of [true, false]) {
 	describe(`node:stream Duplex.from (compiled=${compiled})`, () => {
@@ -29,7 +33,6 @@ for (const compiled of [true, false]) {
 			if (outDir !== undefined) rmSync(outDir, { recursive: true, force: true });
 		});
 		test(`wraps every body kind with the output Node prints (compiled=${compiled})`, () => {
-			const expected = nodeReferenceOutput(["--no-deprecation", FIXTURE]);
 			const invocation = resolveHarnessExecutionInvocation(binary);
 			const result = spawnSync(invocation.executable, invocation.args, {
 				encoding: "utf8",

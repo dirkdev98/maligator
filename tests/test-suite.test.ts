@@ -17,9 +17,23 @@ import { parse } from "yaml";
 const root = path.resolve(import.meta.dirname, "..");
 
 function runSuite(...args: Array<string>): string {
+	return runSuiteWithEnvironment({}, ...args);
+}
+
+function runSuiteWithEnvironment(
+	environment: NodeJS.ProcessEnv,
+	...args: Array<string>
+): string {
 	return execFileSync(process.execPath, ["scripts/test-suite.ts", ...args], {
 		cwd: root,
 		encoding: "utf8",
+		env: {
+			...process.env,
+			MALIGATOR_DRIVER_PACK: undefined,
+			MALIGATOR_RUNTIME_PACK: undefined,
+			MALIGATOR_SANITIZER_RUNTIME_PACK: undefined,
+			...environment,
+		},
 	});
 }
 
@@ -31,13 +45,14 @@ function stageInvocation(output: string, stage: string): string {
 }
 
 function simulateSuiteStages(
-	stages: Array<{ durationMs: number; status: number }>,
+	stages: Array<{ durationMs: number; status: number; output?: string }>,
 	policy: "bail" | "complete" = "bail",
 	options: {
 		runs?: number;
 		lane?: string;
 		changeSource?: boolean;
 		nativeRemainder?: boolean;
+		fullOutput?: boolean;
 	} = {},
 ) {
 	const directory = mkdtempSync(path.join(os.tmpdir(), "maligator-smoke-budget-"));
@@ -82,6 +97,7 @@ function simulateSuiteStages(
 					policy,
 					...(options.lane === undefined ? [] : ["--lane", options.lane]),
 					...(options.nativeRemainder ? ["--native-remainder"] : []),
+					...(options.fullOutput ? ["--full-output"] : []),
 				],
 				{
 					cwd: directory,
@@ -89,6 +105,7 @@ function simulateSuiteStages(
 					env: {
 						...process.env,
 						CC: "cc",
+						GITHUB_ACTIONS: "false",
 						MALIGATOR_CACHE_DIR: path.join(directory, "cache"),
 						MAL_TEST_SUITE_FAKE_STAGES: JSON.stringify(stages),
 						MAL_TEST_SUITE_SOURCE_CHANGE: options.changeSource ? "1" : "0",
@@ -109,7 +126,7 @@ function simulateSuiteStages(
 			passed: boolean;
 			source: { consistent: boolean | null };
 			scope: { coversEntireTier: boolean };
-			stages: Array<{ name: string; status: number }>;
+			stages: Array<{ name: string; status: number; outputPath: string | null }>;
 		};
 		const retained = readdirSync(
 			path.join(directory, ".cache/mal-build/test-suite/runs"),
@@ -127,6 +144,11 @@ function simulateSuiteStages(
 			stderr: result.stderr,
 			report,
 			retained,
+			stageOutput: report.stages.map(({ outputPath }) =>
+				outputPath === null
+					? null
+					: readFileSync(path.join(directory, outputPath), "utf8"),
+			),
 			fullSmokeStamp: existsSync(path.join(directory, "cache/v1/test-suite-smoke.json")),
 		};
 	} finally {
@@ -152,11 +174,17 @@ describe("test suite planner", () => {
 		expect(check).toContain("tests/native/drivers.test.ts");
 		expect(check).toContain("check: native normal");
 		expect(check).toContain("check: native sanitizer-primary");
-		expect(check).toMatch(
-			/check: native normal:[\s\S]*npm run test:native[\s\S]*tests\/native\/allocation-sinking\.test\.ts/,
+		expect(stageInvocation(check, "check: native normal")).toContain(
+			"npm run test:native",
 		);
-		expect(check).toMatch(
-			/check: native sanitizer-primary:[\s\S]*npm run test:sanitize[\s\S]*tests\/native\/runtime-mechanics\.test\.ts/,
+		expect(stageInvocation(check, "check: native normal")).toContain(
+			"tests/native/allocation-sinking.test.ts",
+		);
+		expect(stageInvocation(check, "check: native sanitizer-primary")).toContain(
+			"npm run test:sanitize",
+		);
+		expect(stageInvocation(check, "check: native sanitizer-primary")).toContain(
+			"tests/native/runtime-mechanics.test.ts",
 		);
 		for (const compilerMatrix of [
 			"tests/native/static-data-query.test.ts",
@@ -176,11 +204,15 @@ describe("test suite planner", () => {
 		expect(full).toContain("tests/toolchain.test.ts");
 		expect(full).toContain("full: Test262 compiled normal corpus");
 		expect(full).toContain("full: Test262 GC high-risk spine");
-		expect(full).toContain("tests/test-suite-test262-gc.txt --variant strict");
+		expect(stageInvocation(full, "full: Test262 GC high-risk spine")).toMatch(
+			/^(?=.*--manifest\s+tests\/test-suite-test262-gc\.txt\b)(?=.*--variant\s+strict\b)/,
+		);
 		expect(full).toContain("full: Test262 GC sloppy-risk spine");
-		expect(full).toContain("tests/test-suite-test262-gc-sloppy.txt --variant sloppy");
-		expect(full).not.toMatch(
-			/full: Test262 GC high-risk spine:[\s\S]*tests\/test-suite-test262-check\.txt/,
+		expect(stageInvocation(full, "full: Test262 GC sloppy-risk spine")).toMatch(
+			/^(?=.*--manifest\s+tests\/test-suite-test262-gc-sloppy\.txt\b)(?=.*--variant\s+sloppy\b)/,
+		);
+		expect(stageInvocation(full, "full: Test262 GC high-risk spine")).not.toContain(
+			"tests/test-suite-test262-check.txt",
 		);
 		expect(full).toContain("full: WPT compiled normal");
 		expect(full).toContain("full: WPT focused GC verification");
@@ -212,7 +244,9 @@ describe("test suite planner", () => {
 		expect(stageInvocation(full, "full: remaining: native sanitizer-primary")).toContain(
 			"tests/native/async-generator-direct-promise.test.ts",
 		);
-		expect(smoke).toContain(" npm run type-check\n");
+		expect(stageInvocation(smoke, "smoke: TypeScript")).toMatch(
+			/\bnpm\s+run\s+type-check\s*$/,
+		);
 		expect(smoke).not.toContain("tests/fixtures/maligator-test");
 	});
 
@@ -266,12 +300,22 @@ describe("test suite planner", () => {
 		const complete = JSON.parse(runSuite("check", "--plan=json")) as {
 			stages: Array<PlannedStage>;
 		};
-		const qualityLane = workflow.jobs["linux-quality"].steps
-			.find(({ run }) => run?.startsWith("npm run test:check --"))
-			?.run?.match(/\s--lane (\w+)(?:\s|$)/)?.[1];
-		expect(qualityLane).toBe("quality");
+		const qualityLanes = workflow.jobs["linux-quality"].steps.flatMap(({ run }) =>
+			Array.from(
+				(run ?? "")
+					.replace(/\\\r?\n/g, " ")
+					.matchAll(
+						/\bnpm\s+run\s+test:check\s+--\s+[^\r\n;]*?--lane(?:=|\s+)([\w-]+)(?=\s|$)/g,
+					),
+				([, lane]) => lane!,
+			),
+		);
+		expect(
+			qualityLanes,
+			"expected exactly one test:check --lane invocation in linux-quality",
+		).toHaveLength(1);
 		const lanes: Array<LaneSelection> = [
-			{ lane: qualityLane! },
+			{ lane: qualityLanes[0]! },
 			...workflow.jobs["linux-lanes"].strategy.matrix.part,
 		];
 		const selected = lanes.flatMap(({ lane, shard, shards }) => {
@@ -326,7 +370,9 @@ describe("test suite planner", () => {
 		expect(new Set(files).size).toBe(files.length);
 		expect(files.sort()).toEqual(whole.stages.flatMap((stage) => stage.files).sort());
 		for (const stage of shards.flatMap((shard) => shard.stages)) {
-			expect(stage.name.startsWith(`${stage.parent} · shard `)).toBe(true);
+			expect(whole.stages.find(({ parent }) => parent === stage.parent)?.files).toEqual(
+				expect.arrayContaining(stage.files),
+			);
 			expect(stage.invocation).toContain("npm run test:sanitize");
 		}
 		expect(plan("--lane", "sanitizer", "--shard", "2/3")).toEqual(shards[1]);
@@ -350,12 +396,13 @@ describe("test suite planner", () => {
 					),
 				) as { stages: Array<{ files: Array<string> }> }
 			).stages.flatMap((stage) => stage.files);
-		expect(files("--sanitizer-workers", "2")).toEqual(files());
+		expect(files("--sanitizer-workers", "1")).toEqual(files());
 	});
 
-	it("allocates sanitizer files and nested builds within the requested worker budget", () => {
+	it("gives a serial sanitizer override every build job even with a prepared pack", () => {
 		const plan = JSON.parse(
-			runSuite(
+			runSuiteWithEnvironment(
+				{ MALIGATOR_SANITIZER_RUNTIME_PACK: "sanitizer/pack.json" },
 				"full",
 				"--native-remainder",
 				"--lane",
@@ -363,7 +410,7 @@ describe("test suite planner", () => {
 				"--workers",
 				"3",
 				"--sanitizer-workers",
-				"2",
+				"1",
 				"--plan=json",
 			),
 		) as {
@@ -376,40 +423,68 @@ describe("test suite planner", () => {
 		};
 		const [stage] = plan.stages;
 		expect(stage!.files.length).toBeGreaterThan(1);
-		const [testWorkers, childBuildJobs, sharedBuildJobs] = (
-			{ 1: [1, 1, 0], 2: [2, 1, 0], 3: [2, 1, 1] } as Record<
-				number,
-				[number, number, number]
-			>
-		)[plan.workers]!;
 		expect(stage!.workers).toEqual({
-			testWorkers,
-			childBuildJobs,
-			sharedBuildJobs,
+			testWorkers: 1,
+			childBuildJobs: plan.workers,
+			sharedBuildJobs: 0,
 			preparationBuildJobs: plan.workers,
 		});
 		expect(stage!.environment).toMatchObject({
-			MAL_SANITIZER_WORKERS: String(testWorkers),
-			MAL_BUILD_JOBS: String(childBuildJobs),
-			CARGO_BUILD_JOBS: String(childBuildJobs),
+			MALIGATOR_RUNTIME_PACK: "sanitizer/pack.json",
+			MAL_SANITIZER_WORKERS: "1",
+			MAL_BUILD_JOBS: String(plan.workers),
+			CARGO_BUILD_JOBS: String(plan.workers),
 		});
 	});
+
+	it.each([3, 4])(
+		"uses the %i-worker budget in both prepared native stages",
+		(workers) => {
+			const plan = JSON.parse(
+				runSuiteWithEnvironment(
+					{
+						GITHUB_ACTIONS: "true",
+						MALIGATOR_NATIVE_SHARED_RESTORED: "present",
+						MALIGATOR_RUNTIME_PACK: "native/pack.json",
+						MALIGATOR_SANITIZER_RUNTIME_PACK: "sanitizer/pack.json",
+					},
+					"check",
+					"--workers",
+					String(workers),
+					"--plan=json",
+				),
+			) as {
+				workers: number;
+				stages: Array<{ name: string; workers: unknown; environment: NodeJS.ProcessEnv }>;
+			};
+			for (const name of ["check: native normal", "check: native sanitizer-primary"]) {
+				const stage = plan.stages.find((candidate) => candidate.name === name)!;
+				expect(stage.workers).toEqual({
+					testWorkers: plan.workers,
+					childBuildJobs: 1,
+					sharedBuildJobs: 0,
+					preparationBuildJobs: plan.workers,
+				});
+				expect(stage.environment).toMatchObject({
+					MAL_TEST_WORKERS: String(plan.workers),
+					MAL_SANITIZER_WORKERS: String(plan.workers),
+					MAL_BUILD_JOBS: "1",
+				});
+			}
+		},
+	);
 
 	it("selects the complete native remainder without repeating check or standards coverage", () => {
 		const filesIn = (...args: Array<string>) => {
 			const plan = JSON.parse(runSuite(...args, "--plan=json")) as {
 				approval: string;
 				scope: { coversEntireTier: boolean };
-				stages: Array<{ kind: string; invocation: string }>;
+				stages: Array<{ kind: string; files: Array<string> }>;
 			};
 			return {
 				plan,
 				files: plan.stages.flatMap((stage) =>
-					stage.kind === "native"
-						? (stage.invocation.match(
-								/(?:packages\/[^\s/]+\/)?tests\/native\/[^\s]+\.test\.ts/g,
-							) ?? [])
-						: [],
+					stage.kind === "native" ? stage.files : [],
 				),
 			};
 		};
@@ -607,14 +682,28 @@ describe("test suite planner", () => {
 		]);
 	});
 
-	it("still bails on a failed stage before the cold fuse expires", () => {
-		const result = simulateSuiteStages([{ durationMs: 1, status: 1 }]);
+	it("shows a bounded failure excerpt and retains the complete stage log", () => {
+		const output = `first diagnostic\n${"fixture output\n".repeat(4096)}last diagnostic\n`;
+		const result = simulateSuiteStages([{ durationMs: 1, status: 1, output }]);
 		expect(result.status).toBe(1);
 		expect(result.stderr).toContain("exited with status 1");
+		expect(result.stderr).toContain("first diagnostic");
+		expect(result.stderr).toContain("last diagnostic");
+		expect(Buffer.byteLength(result.stderr)).toBeLessThan(8 * 1024);
+		expect(result.stageOutput).toEqual([output]);
 		expect(result.report.complete).toBe(false);
 		expect(result.report.stages).toMatchObject([
 			{ name: "smoke: TypeScript", status: 1 },
 		]);
+	});
+
+	it("streams complete stage diagnostics with --full-output", () => {
+		const output = "fixture output\n".repeat(4096);
+		const result = simulateSuiteStages([{ durationMs: 1, status: 1, output }], "bail", {
+			fullOutput: true,
+		});
+		expect(result.status).toBe(1);
+		expect(result.stderr).toContain(output);
 	});
 
 	it("finishes coverage under complete policy while reporting a cold fuse failure", () => {

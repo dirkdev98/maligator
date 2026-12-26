@@ -6,6 +6,9 @@ inputs:
     description: Exact Node.js version used by Maligator CI.
     required: false
     default: 26.13.0
+  toolchain:
+    description: Install native build tools when the job builds or executes native products.
+    default: "true"
   cache-test262:
     description: Restore and save the pinned Test262 corpus.
     required: false
@@ -30,9 +33,11 @@ runs:
         cache-dependency-path: package-lock.json
 
     - name: Set up LLVM
+      if: inputs.toolchain == 'true'
       uses: ./.github/actions/setup-llvm
 
     - name: Select the pinned Rust toolchain
+      if: inputs.toolchain == 'true'
       shell: bash
       run: |
         toolchain="$(sed -n 's/^channel = "\([^"]*\)"/\1/p' runtime/rust/rust-toolchain.toml)"

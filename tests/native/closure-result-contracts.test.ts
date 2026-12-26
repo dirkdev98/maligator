@@ -4,11 +4,10 @@ import { join, resolve } from "node:path";
 import { expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import { buildNativeBinary, runToStdout, STRESS_ENV } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 it("preserves result-only closure calls through coercion, reentry and collection", () => {
 	const fixture = "tests/local/closure-result-contracts.js";
-	const expected = nodeReferenceOutput([fixture]);
+	const expected = "closure-result-contracts PASS\n";
 	const config = resolveBuildConfig({
 		engine: { primordials: "locked", eval: false, realms: false },
 	});

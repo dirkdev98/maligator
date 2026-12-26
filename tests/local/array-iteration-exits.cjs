@@ -133,13 +133,13 @@ function returnThroughFinally(values, limit) {
 
 function finallyInBody(values, limit) {
 	let total = 0;
-	let finished = 0;
+	const finished = { count: 0 };
 	for (const value of values) {
 		try {
 			if (value > limit) return [value, total, finished];
 			total += value;
 		} finally {
-			finished++;
+			finished.count++;
 		}
 	}
 	return [-1, total, finished];
@@ -194,6 +194,7 @@ for (const [name, values] of Object.entries(cases)) {
 	show(`${name} finally`, [
 		returnThroughFinally(values, 100),
 		finallyInBody(values, 100),
+		finallyInBody(values, Infinity),
 	]);
 }
 show("finally count", finallyCount);

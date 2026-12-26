@@ -10,7 +10,9 @@ const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-function-own-slot-cache-"
 const expected = "function-own-slot-cache PASS\n";
 
 function field(line: string, name: string): number {
-	return Number(line.match(new RegExp(`(?:^|\\s)${name}=([0-9]+)`))?.[1] ?? 0);
+	const match = line.match(new RegExp(`(?:^|\\s)${name}=(\\d+)(?:\\s|$)`));
+	if (match === null) throw new Error(`missing numeric counter ${name}: ${line}`);
+	return Number(match[1]);
 }
 
 describe("function own-slot property cache", () => {

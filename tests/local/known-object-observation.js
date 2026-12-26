@@ -3,7 +3,7 @@ const gc = globalThis.__mal_collect_garbage ?? globalThis.gc;
 const rows = [];
 const events = [];
 function collect() {
-	if (typeof gc === "function") gc();
+	gc();
 }
 function freezeRead(input, freeze) {
 	const record = { x: +input, y: 2 };

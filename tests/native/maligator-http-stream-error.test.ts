@@ -23,8 +23,8 @@ beforeAll(() => {
 
 // maligator:http has no Node counterpart.
 const expected = [
-	"stream errors after the head: complete=false logged=[Error: broken stream] error option=[]",
-	"stream yields a string after the head: complete=false logged=[TypeError: a response body chunk must be a Uint8Array] error option=[]",
+	"stream errors after the head: complete=false logged=[Error (original)] error option=[]",
+	"stream yields a string after the head: complete=false logged=[TypeError] error option=[]",
 	"client leaves mid-body: complete=false logged=[] error option=[]",
 	"slow body cancelled",
 	"",

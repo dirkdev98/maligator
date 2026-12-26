@@ -24,9 +24,13 @@ describe("public documentation contracts", () => {
 	it("documents the actual resolved build defaults", () => {
 		const defaults = resolveBuildConfig({});
 		const { symbols } = documentationModel();
-		for (const symbol of symbols.filter(
+		const documented = symbols.filter(
 			(entry) => entry.module === "@maligator/cli" && entry.default !== undefined,
-		)) {
+		);
+		expect(documented.map(({ name }) => name)).toEqual(
+			expect.arrayContaining(["modules.conditions", "engine.primordials", "engine.eval"]),
+		);
+		for (const symbol of documented) {
 			let actual: unknown = defaults;
 			for (const key of symbol.name.split("."))
 				actual = (actual as Record<string, unknown>)[key];
@@ -59,35 +63,30 @@ describe("public documentation contracts", () => {
 		const navigation = guideIndex.match(
 			/<nav aria-label="Documentation topics">([\s\S]*?)<\/nav>/,
 		)![1]!;
-		const guideGroups = [
-			"Start",
-			"Build and ship",
-			"Platform",
-			"Workers",
-			"C libraries",
-			"Diagnose",
-		];
-		const referenceGroups = ["Configuration", "Modules"];
-		expect(
+		const groups = (section: "guides" | "api") =>
 			Array.from(
-				navigation.matchAll(/role="group" aria-label="([^"]+)"/g),
-				(match) => match[1],
-			),
-		).toEqual([...guideGroups, ...referenceGroups]);
-		const guideArticle = guideIndex.match(/<article\b[^>]*>([\s\S]*?)<\/article>/)![1]!;
+				navigation.matchAll(
+					/role="group" aria-label="([^"]+)"[^>]*><p>[^<]+<\/p><a href="([^"]+)"/g,
+				),
+				([, label, href]) => ({ label, href }),
+			)
+				.filter(({ href }) => href?.startsWith(`/${section}/`))
+				.map(({ label }) => label);
+		const article = (html: string) =>
+			html.match(/<article\b[^>]*>([\s\S]*?)<\/article>/)![1]!;
 		const headings = (html: string) =>
-			Array.from(html.matchAll(/<h([23])\b[^>]*>(.*?)<\/h[23]>/g), ([, level, title]) => [
-				level,
+			Array.from(html.matchAll(/<h[2-6]\b[^>]*>([\s\S]*?)<\/h[2-6]>/g), ([, title]) =>
 				title!.replace(/<[^>]+>/g, ""),
-			]);
-		expect(headings(guideArticle)).toEqual(
-			guideGroups.map((label) => [label === "Workers" ? "3" : "2", label]),
-		);
-		const referenceArticle = referenceIndex.match(
-			/<article\b[^>]*>([\s\S]*?)<\/article>/,
-		)![1]!;
-		expect(headings(referenceArticle).slice(0, referenceGroups.length)).toEqual(
-			referenceGroups.map((label) => ["2", label]),
+			);
+		const guideArticle = article(guideIndex);
+		const referenceArticle = article(referenceIndex);
+		const guideLabels = groups("guides");
+		const referenceLabels = groups("api");
+		expect(guideLabels.length).toBeGreaterThan(0);
+		expect(referenceLabels.length).toBeGreaterThan(0);
+		expect(headings(guideArticle)).toEqual(guideLabels);
+		expect(headings(referenceArticle).slice(0, referenceLabels.length)).toEqual(
+			referenceLabels,
 		);
 		const guideLinks = (html: string) =>
 			linkUrls(html).filter((url) => url.startsWith("/guides/"));
@@ -159,14 +158,17 @@ describe("public documentation contracts", () => {
 			guide.markdown.match(/```typescript pool.ts\n([\s\S]+?)\n```/)![1],
 		);
 		expect(html).toContain("pool.ts");
-		expect(html).toContain('data-search-ready="false"');
 	});
 	it("resolves links from declaration hovers to published pages and symbols", () => {
 		const { pages, symbols } = documentationModel();
 		for (const source of ["src/public-api.d.ts", "src/workers-api.d.ts"]) {
-			for (const match of readFileSync(source, "utf8").matchAll(
-				/https:\/\/maligator.ddv.tools([^\s*]+)/g,
-			)) {
+			const links = [
+				...readFileSync(source, "utf8").matchAll(
+					/https:\/\/maligator.ddv.tools([^\s*]+)/g,
+				),
+			];
+			expect(links.length, source).toBeGreaterThan(0);
+			for (const match of links) {
 				const [route, anchor] = match[1]!.split("#");
 				const page = pages.find((entry) => entry.url === route)!;
 				expect(page, match[0]).toBeDefined();

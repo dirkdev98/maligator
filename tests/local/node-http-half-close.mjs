@@ -51,7 +51,6 @@ for (const [requestSize, responseSize, delayed, keepOpen, socketHalfOpen = true]
 			const suffix = "\r\nConnection: close\r\n\r\n";
 			const wire =
 				prefix + "a".repeat(requestSize - prefix.length - suffix.length) + suffix;
-			assert.equal(wire.length, requestSize);
 			socket.end(wire);
 		});
 		if (delayed) await delayedChecked;

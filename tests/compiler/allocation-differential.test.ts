@@ -15,8 +15,9 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { WatchProcess } from "../../bench/poc/scaling/harness.ts";
-import { build as buildApplication } from "../../src/driver/build.ts";
+import type { BuildOptions } from "../../src/driver/build.ts";
 import { WEB_GLOBAL_INSTALLERS } from "../../src/driver/image/optional-globals.generated.ts";
+import { automaticPolicy } from "../../src/driver/pool.ts";
 import { prepareRunner, runnerForImage } from "../../src/runtime-pack/runner.ts";
 import {
 	buildsNarrow,
@@ -35,7 +36,6 @@ import { repositoryRoot } from "./program.ts";
  * machine code. All of them and Node must print the same output and exit alike.
  */
 
-const cli = path.join(repositoryRoot, "src/driver/cli.ts");
 const INPUTS = [["7"], ["0"], ["-3"], ["2.5"], ["2147483647"], ["abc"], []];
 // The programs finish in milliseconds; a miscompiled loop fails instead of hanging.
 const RUN_TIMEOUT_MS = 10_000;
@@ -62,16 +62,6 @@ function workspace(source: string | Record<string, string>, entryName = "main.js
 
 type Workspace = ReturnType<typeof workspace>;
 
-function build(space: Workspace, output: string, args: ReadonlyArray<string>): string {
-	const built = spawnSync(
-		process.execPath,
-		[cli, "build", space.entry, "-o", output, "--store", space.store, ...args],
-		{ encoding: "utf8" },
-	);
-	expect(built.status, built.stderr).toBe(0);
-	return output;
-}
-
 /** Every equality, presence test and `typeof` of values whose operations tell their kind. */
 function operandTests(): Array<string> {
 	const values = [
@@ -93,39 +83,29 @@ function operandTests(): Array<string> {
 	return tests.map((test, at) => `seen.push(((n) => ${test})(n) ? ${at % 10} : "-")`);
 }
 
-/** Builds what the CLI has no flag for, since it exists for tests only. */
-function buildNarrow(space: Workspace, options: { pack: string; preciseRoots: boolean }) {
-	const products = {
-		narrow: path.join(space.root, "narrow"),
-		narrowSpillOnly: path.join(space.root, "narrow-spill-only"),
-	};
+/** A fresh compiler process for each fixture, with a separate build session per product. */
+function buildFixtureProducts(builds: ReadonlyArray<BuildOptions>): void {
+	const module = (name: string) =>
+		JSON.stringify(pathToFileURL(path.join(repositoryRoot, "src/driver", name)).href);
 	const source = `
-import { build } from ${JSON.stringify(pathToFileURL(path.join(repositoryRoot, "src/driver/build.ts")).href)};
-const { outputs, ...options } = JSON.parse(process.argv[1]);
-for (const [allocation, output] of outputs) await build({ ...options, allocation, output });
+import { readFileSync } from "node:fs";
+import { enableDriverCompileCache } from ${module("compile-cache.ts")};
+enableDriverCompileCache();
+const { build } = await import(${module("build.ts")});
+for (const options of JSON.parse(readFileSync(0, "utf8"))) {
+  try {
+    await build(options);
+  } catch (error) {
+    throw new Error(\`building \${options.output} failed\`, { cause: error });
+  }
+}
 `;
-	const built = spawnSync(
-		process.execPath,
-		[
-			"--input-type=module",
-			"--eval",
-			source,
-			JSON.stringify({
-				entry: space.entry,
-				store: space.store,
-				outputs: [
-					["narrow", products.narrow],
-					["narrow-spill-only", products.narrowSpillOnly],
-				],
-				persistence: "off",
-				schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },
-				...options,
-			}),
-		],
-		{ encoding: "utf8" },
-	);
+	// File-backed compiler helpers inherit flags and reject an explicit eval input mode.
+	const built = spawnSync(process.execPath, ["--eval", source], {
+		encoding: "utf8",
+		input: JSON.stringify(builds),
+	});
 	expect(built.status, built.stderr).toBe(0);
-	return products;
 }
 
 function run(command: string, args: ReadonlyArray<string>, env?: NodeJS.ProcessEnv) {
@@ -146,31 +126,66 @@ if (buildsNative) {
 	}, 30 * 60_000);
 }
 
-function buildNativeAllocations(space: Workspace, args: ReadonlyArray<string>) {
+function fixtureOptions(space: Workspace, preciseRoots = false) {
 	return {
-		allocated: build(space, path.join(space.root, "allocated"), args),
-		spillOnly: build(space, path.join(space.root, "spill-only"), [
-			...args,
-			"--allocation",
-			"spill-only",
-		]),
-	};
+		entry: space.entry,
+		store: space.store,
+		persistence: "full",
+		schedule: automaticPolicy(),
+		...(preciseRoots ? { preciseRoots: true as const } : {}),
+	} as const;
 }
 
-function buildPortable(space: Workspace, args: ReadonlyArray<string> = []) {
-	return build(space, path.join(space.root, "app.image"), [
-		"--product",
-		"portable",
-		...args,
-	]);
+function nativeAllocationProducts(
+	space: Workspace,
+	runtimePack = pack,
+	preciseRoots = false,
+) {
+	const native = {
+		...fixtureOptions(space, preciseRoots),
+		product: "native",
+		pack: runtimePack,
+	} as const;
+	return [
+		{ ...native, output: path.join(space.root, "allocated") },
+		{ ...native, output: path.join(space.root, "spill-only"), allocation: "spill-only" },
+	] as const;
+}
+
+function portableProduct(
+	space: Workspace,
+	preciseRoots = false,
+	primordials?: BuildOptions["primordials"],
+) {
+	return {
+		...fixtureOptions(space, preciseRoots),
+		product: "portable",
+		output: path.join(space.root, "app.image"),
+		...(primordials === undefined ? {} : { primordials }),
+	} satisfies BuildOptions;
+}
+
+function buildNative(space: Workspace, output: string) {
+	buildFixtureProducts([{ ...fixtureOptions(space), product: "native", pack, output }]);
+	return output;
+}
+
+function buildPortable(space: Workspace) {
+	const image = portableProduct(space);
+	buildFixtureProducts([image]);
+	return image.output;
 }
 
 function buildNativeAndPortable(source: string | Record<string, string>, entry?: string) {
 	const space = workspace(source, entry);
+	const [allocated, spillOnly] = nativeAllocationProducts(space);
+	const image = portableProduct(space);
+	buildFixtureProducts([allocated, spillOnly, image]);
 	return {
 		space,
-		...buildNativeAllocations(space, ["--pack", pack]),
-		image: buildPortable(space),
+		allocated: allocated.output,
+		spillOnly: spillOnly.output,
+		image: image.output,
 	};
 }
 
@@ -182,17 +197,42 @@ function buildAll(
 	preciseRoots = false,
 ) {
 	const space = workspace(source, entry);
-	const roots = preciseRoots ? ["--precise-roots"] : [];
-	const native = ["--pack", mutablePack ?? pack, ...roots];
-	const portable = [...roots];
-	if (mutablePack !== undefined) portable.push("--primordials", "mutable");
+	const [allocated, spillOnly] = nativeAllocationProducts(
+		space,
+		mutablePack ?? pack,
+		preciseRoots,
+	);
+	const products: Array<BuildOptions> = [allocated, spillOnly];
+	const narrow = buildsNarrow
+		? {
+				narrow: path.join(space.root, "narrow"),
+				narrowSpillOnly: path.join(space.root, "narrow-spill-only"),
+			}
+		: undefined;
+	if (narrow !== undefined) {
+		const common = {
+			...allocated,
+			persistence: "off",
+			schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },
+		} as const;
+		products.push(
+			{ ...common, output: narrow.narrow, allocation: "narrow" },
+			{ ...common, output: narrow.narrowSpillOnly, allocation: "narrow-spill-only" },
+		);
+	}
+	const image = portableProduct(
+		space,
+		preciseRoots,
+		mutablePack === undefined ? undefined : "mutable",
+	);
+	products.push(image);
+	buildFixtureProducts(products);
 	return {
 		space,
-		...buildNativeAllocations(space, native),
-		...(buildsNarrow
-			? buildNarrow(space, { pack: mutablePack ?? pack, preciseRoots })
-			: {}),
-		image: buildPortable(space, portable),
+		allocated: allocated.output,
+		spillOnly: spillOnly.output,
+		...narrow,
+		image: image.output,
 	};
 }
 
@@ -589,17 +629,28 @@ describe.skipIf(!buildsNative)("mutable primordials", () => {
 			console.log(Number("27"))
 		`);
 		const native = path.join(space.root, "app");
-		const image = path.join(space.root, "app.image");
 		for (const [primordials, expected, runtimePack, runtimeRunners] of [
 			["locked", "27\n", pack, runners],
 			["mutable", "Juniper\n", mutablePack, mutableRunners],
 			["locked", "27\n", pack, runners],
 		] as const) {
-			build(space, native, ["--pack", runtimePack]);
-			build(space, image, ["--product", "portable", "--primordials", primordials]);
-			const runner = runnerForImage(runtimeRunners, readFileSync(image));
+			const image = portableProduct(space, false, primordials);
+			buildFixtureProducts([
+				{
+					...fixtureOptions(space),
+					product: "native",
+					pack: runtimePack,
+					output: native,
+				},
+				image,
+			]);
+			const runner = runnerForImage(runtimeRunners, readFileSync(image.output));
 			expect(run(native, [])).toEqual({ stdout: expected, status: 0, signal: null });
-			expect(run(runner, [image])).toEqual({ stdout: expected, status: 0, signal: null });
+			expect(run(runner, [image.output])).toEqual({
+				stdout: expected,
+				status: 0,
+				signal: null,
+			});
 		}
 	});
 });
@@ -632,11 +683,12 @@ for (let value = -4; value <= 4; value += 4) {
 	});
 
 	test("a spill-only build emits other code than the allocated build sharing its store", () => {
-		const { allocated, spillOnly } = buildNativeAllocations(workspace(LOOPS), [
-			"--pack",
-			pack,
-		]);
-		expect(readFileSync(spillOnly).equals(readFileSync(allocated))).toBe(false);
+		const products = nativeAllocationProducts(workspace(LOOPS));
+		const [allocated, spillOnly] = products;
+		buildFixtureProducts(products);
+		expect(readFileSync(spillOnly.output).equals(readFileSync(allocated.output))).toBe(
+			false,
+		);
 	});
 
 	test("a function agrees that takes more parameters than registers pass, however many it gets", () => {
@@ -1420,11 +1472,10 @@ try { console.log(main.live); } catch (error) { console.log(error.name); }`,
 			).toBeDefined();
 			const expected = run(process.execPath, [space.entry]);
 			expect(expected.status).toBe(0);
-			const restarted = build(space, output, ["--pack", pack]);
-			const clean = build(
+			const restarted = buildNative(space, output);
+			const clean = buildNative(
 				{ ...space, store: mkdtempSync(path.join(space.root, "clean-")) },
 				path.join(space.root, "clean"),
-				["--pack", pack],
 			);
 			expect([run(watched, []), run(restarted, []), run(clean, [])]).toEqual([
 				expected,
@@ -1522,11 +1573,10 @@ try { console.log(main.live); } catch (error) { console.log(error.name); }`,
 			expect(message).toBeDefined();
 			const expected = run(process.execPath, [space.entry]);
 			expect(expected.status).toBe(0);
-			const restarted = build(space, output, ["--pack", pack]);
-			const clean = build(
+			const restarted = buildNative(space, output);
+			const clean = buildNative(
 				{ ...space, store: mkdtempSync(path.join(space.root, "clean-")) },
 				path.join(space.root, "clean"),
-				["--pack", pack],
 			);
 			expect([run(watched, []), run(restarted, []), run(clean, [])]).toEqual([
 				expected,
@@ -1704,11 +1754,10 @@ console.log("end");`,
 			).toBeDefined();
 			const expected = run(process.execPath, [space.entry]);
 			expect(expected.status).toBe(0);
-			const restarted = build(space, output, ["--pack", pack]);
-			const clean = build(
+			const restarted = buildNative(space, output);
+			const clean = buildNative(
 				{ ...space, store: mkdtempSync(path.join(space.root, "clean-")) },
 				path.join(space.root, "clean"),
-				["--pack", pack],
 			);
 			expect([run(watched, []), run(restarted, []), run(clean, [])]).toEqual([
 				expected,
@@ -1812,11 +1861,10 @@ console.log("end");`,
 			).toBeDefined();
 			const expected = run(process.execPath, [space.entry]);
 			expect(expected.status).toBe(0);
-			const restarted = build(space, output, ["--pack", pack]);
-			const clean = build(
+			const restarted = buildNative(space, output);
+			const clean = buildNative(
 				{ ...space, store: mkdtempSync(path.join(space.root, "clean-")) },
 				path.join(space.root, "clean"),
-				["--pack", pack],
 			);
 			expect([run(watched, []), run(restarted, []), run(clean, [])]).toEqual([
 				expected,
@@ -2003,7 +2051,7 @@ module.exports = module;`,
 			console.log([finished(), left(), pattern()].map((count) => count < 3).join());
 		`);
 		const native = path.join(space.root, "app");
-		build(space, native, ["--pack", pack]);
+		buildNative(space, native);
 		// A register may still hold the last buffer that was read.
 		expect(run(native, [], { MAL_HOST_GC: "1" })).toEqual({
 			stdout: "true,true,true\n",
@@ -4664,7 +4712,7 @@ console.log("entry")
 	);
 	describe("global script declarations", () => {
 		/** Builds the three products of `entry` with the given Script goals and runs each. */
-		async function runScriptProgram(
+		function runScriptProgram(
 			space: Workspace,
 			scriptGoals: Record<string, "sloppy" | "strict">,
 		) {
@@ -4678,14 +4726,11 @@ console.log("entry")
 			const allocated = path.join(space.root, "allocated");
 			const spilled = path.join(space.root, "spilled");
 			const image = path.join(space.root, "program.image");
-			await buildApplication({ ...options, pack, output: allocated });
-			await buildApplication({
-				...options,
-				pack,
-				output: spilled,
-				allocation: "spill-only",
-			});
-			await buildApplication({ ...options, product: "portable", output: image });
+			buildFixtureProducts([
+				{ ...options, pack, output: allocated },
+				{ ...options, pack, output: spilled, allocation: "spill-only" },
+				{ ...options, product: "portable", output: image },
+			]);
 			return [
 				run(allocated, []),
 				run(spilled, []),
@@ -4697,7 +4742,7 @@ console.log("entry")
 		 * An entry module imports the sloppy scripts in order; Node runs the same
 		 * scripts in order in its main context, whose loader takes their imports.
 		 */
-		async function expectScriptsAgreeWithNode(scripts: Record<string, string>) {
+		function expectScriptsAgreeWithNode(scripts: Record<string, string>) {
 			const names = Object.keys(scripts);
 			const space = workspace(
 				{
@@ -4718,7 +4763,7 @@ for (const name of ${JSON.stringify(names)}) {
 				"main.mjs",
 			);
 			const directory = path.dirname(realpathSync(space.entry));
-			const results = await runScriptProgram(
+			const results = runScriptProgram(
 				space,
 				Object.fromEntries(
 					names.map((name) => [path.join(directory, name), "sloppy"] as const),
@@ -4730,7 +4775,7 @@ for (const name of ${JSON.stringify(names)}) {
 
 		test.each(["sloppy", "strict"] as const)(
 			"the last function declaration wins in a %s script",
-			async (goal) => {
+			(goal) => {
 				const source = `
 				${goal === "strict" ? '"use strict";' : ""}
 				console.log(read());
@@ -4741,13 +4786,13 @@ for (const name of ${JSON.stringify(names)}) {
 				const space = workspace(source, "main.cjs");
 				const entry = realpathSync(space.entry);
 				const expected = run(process.execPath, [entry]);
-				for (const result of await runScriptProgram(space, { [entry]: goal }))
+				for (const result of runScriptProgram(space, { [entry]: goal }))
 					expect(result).toEqual(expected);
 			},
 		);
 
-		test("a script that imports its own file evaluates it once more, as a module", async () => {
-			await expectScriptsAgreeWithNode({
+		test("a script that imports its own file evaluates it once more, as a module", () => {
+			expectScriptsAgreeWithNode({
 				"self.js": `
 					var evaluations = (globalThis.evaluations ?? 0) + 1;
 					globalThis.evaluations = evaluations;
@@ -4761,8 +4806,8 @@ for (const name of ${JSON.stringify(names)}) {
 			});
 		});
 
-		test("later scripts share a script's lexical bindings and their dead zone", async () => {
-			await expectScriptsAgreeWithNode({
+		test("later scripts share a script's lexical bindings and their dead zone", () => {
+			expectScriptsAgreeWithNode({
 				"first.js": `
 					let counter = 1;
 					const label = "first";
@@ -4780,8 +4825,8 @@ for (const name of ${JSON.stringify(names)}) {
 			});
 		});
 
-		test("a global lexical declaration hides the global property a site cached", async () => {
-			await expectScriptsAgreeWithNode({
+		test("a global lexical declaration hides the global property a site cached", () => {
+			expectScriptsAgreeWithNode({
 				"first.js": `
 					globalThis.shadowed = "property";
 					function read() { return shadowed; }
@@ -4799,8 +4844,8 @@ for (const name of ${JSON.stringify(names)}) {
 			});
 		});
 
-		test("cached global data accesses follow descriptor changes and deletion", async () => {
-			await expectScriptsAgreeWithNode({
+		test("cached global data accesses follow descriptor changes and deletion", () => {
+			expectScriptsAgreeWithNode({
 				"properties.js": `
 					function read() { return changing; }
 					function type() { return typeof changing; }
@@ -4844,8 +4889,8 @@ for (const name of ${JSON.stringify(names)}) {
 			});
 		});
 
-		test("a deleted global resolves through a prototype or is created by a sloppy store", async () => {
-			await expectScriptsAgreeWithNode({
+		test("a deleted global resolves through a prototype or is created by a sloppy store", () => {
+			expectScriptsAgreeWithNode({
 				"properties.js": `
 					function read() { return drifting; }
 					function type() { return typeof drifting; }
@@ -4865,8 +4910,8 @@ for (const name of ${JSON.stringify(names)}) {
 			});
 		});
 
-		test("named sites distinguish the global receiver and follow its table through growth", async () => {
-			await expectScriptsAgreeWithNode({
+		test("named sites distinguish the global receiver and follow its table through growth", () => {
+			expectScriptsAgreeWithNode({
 				"properties.js": `
 					function get(object) { return object.stored; }
 					function set(object, value) { object.stored = value; }
@@ -4886,8 +4931,8 @@ for (const name of ${JSON.stringify(names)}) {
 			});
 		});
 
-		test("cached global stores invalidate inherited reads after the global becomes a prototype", async () => {
-			await expectScriptsAgreeWithNode({
+		test("cached global stores invalidate inherited reads after the global becomes a prototype", () => {
+			expectScriptsAgreeWithNode({
 				"properties.js": `
 					function write(value) { inheritedFromGlobal = value; }
 					function read(object) { return object.inheritedFromGlobal; }
@@ -4901,8 +4946,8 @@ for (const name of ${JSON.stringify(names)}) {
 			});
 		});
 
-		test("a script whose lexical declaration collides runs none of its code", async () => {
-			await expectScriptsAgreeWithNode({
+		test("a script whose lexical declaration collides runs none of its code", () => {
+			expectScriptsAgreeWithNode({
 				"first.js": `let taken = 1; console.log("first");`,
 				"second.js": `console.log("second"); let taken = 2;`,
 			});
@@ -5750,7 +5795,7 @@ describe.skipIf(!buildsNative)("Node built-in modules", () => {
 				}
 				caller();`,
 			);
-			build(space, output, ["--pack", pack]);
+			buildNative(space, output);
 			expect(run(output, [])).toEqual(run(process.execPath, [space.entry]));
 		}
 	});

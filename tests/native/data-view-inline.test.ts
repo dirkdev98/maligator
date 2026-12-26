@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
 	assertResultPass,
 	buildNativeBinary,
@@ -14,11 +14,14 @@ describe("inline DataView access", () => {
 	const fixture = "tests/local/data-view-inline.js";
 	const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-data-view-inline-"));
 	afterAll(() => rmSync(outDir, { recursive: true, force: true }));
+	let expected: string;
+	beforeAll(() => {
+		expected = nodeReferenceOutput([fixture]);
+	});
 
 	it.each([true, false])(
 		"leaves every view, offset, value and buffer state the builtin rejects to it (compiled: %s)",
 		(compiled) => {
-			const expected = nodeReferenceOutput([fixture]);
 			const binary = buildNativeBinary({
 				fixture,
 				name: `data-view-inline-${compiled ? "c" : "i"}`,

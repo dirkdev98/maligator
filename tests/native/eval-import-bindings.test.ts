@@ -3,6 +3,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildsEvalFixtures, STRESS_ENV } from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 import {
 	buildEvalProject,
 	DRIVER_HOSTS,
@@ -76,53 +77,72 @@ suspended().then(() => {
 `;
 
 describe.skipIf(!buildsEvalFixtures())("live eval bindings under collection", () => {
+	let importReference: string;
+	let nestedReference: string;
+	let slotsReference: string;
+	let nestedFiles: Record<string, string>;
 	let pack: string;
 	let driverPack: string;
 	beforeAll(() => {
+		importReference = nodeReferenceOutput([imports]);
+		const source = readFileSync(imports, "utf8");
+		let nestedCalls = 0;
+		const main = source.replace(
+			/\beval\(("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\)/g,
+			(call) => {
+				nestedCalls++;
+				return `eval(${JSON.stringify(call)})`;
+			},
+		);
+		expect(nestedCalls).toBe(18);
+		nestedFiles = {
+			"main.mjs": main,
+			"barrel.mjs": readFileSync(join(dirname(imports), "barrel.mjs"), "utf8"),
+			"source.mjs": readFileSync(join(dirname(imports), "source.mjs"), "utf8"),
+		};
+		const nested = sourceProject(nestedFiles);
+		nestedReference = nodeReferenceOutput([join(nested.graph.root, "main.mjs")]);
+		slotsReference = nodeReferenceOutput([
+			sourceProject({ "main.js": slots }).graph.entry,
+		]);
+		for (const reference of [importReference, nestedReference, slotsReference])
+			expect(reference).not.toBe("");
 		pack = prepareHostEvalPack();
 		driverPack = prepareHostPack({}).packJson;
 	}, 30 * 60_000);
 
 	describe.each(DRIVER_HOSTS)("%s driver", (host) => {
-		function compareWithNode(target: ReturnType<typeof sourceProject>) {
-			const node = spawnSync(process.execPath, [target.graph.entry], {
-				encoding: "utf8",
-			});
-			expect(node.status, node.stderr).toBe(0);
-			expect(node.stdout).not.toBe("");
+		function compareWithNode(target: ReturnType<typeof sourceProject>, expected: string) {
 			buildEvalProject(target, pack, "locked", true, driverFor(host, driverPack));
 			const result = spawnSync(target.output, [], {
 				encoding: "utf8",
 				env: { ...process.env, ...STRESS_ENV },
 			});
 			expect(result.status, result.stderr).toBe(0);
-			expect(result.stdout).toBe(node.stdout);
+			expect(result.stdout).toBe(expected);
 		}
 
 		it("keeps live imports and namespaces in escaped eval closures", () => {
 			const project = sourceProject({});
-			compareWithNode({ ...project, graph: { ...project.graph, entry: imports } });
+			compareWithNode(
+				{ ...project, graph: { ...project.graph, entry: imports } },
+				importReference,
+			);
 		}, 240_000);
 
 		it("keeps the same live import behavior through nested eval", () => {
-			// Wrap each literal eval argument without changing the caller's lexical scope.
-			const main = readFileSync(imports, "utf8").replace(
-				/\beval\(("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\)/g,
-				(call) => `eval(${JSON.stringify(call)})`,
+			const project = sourceProject(nestedFiles);
+			compareWithNode(
+				{
+					...project,
+					graph: { ...project.graph, entry: join(project.graph.root, "main.mjs") },
+				},
+				nestedReference,
 			);
-			const project = sourceProject({
-				"main.mjs": main,
-				"barrel.mjs": readFileSync(join(dirname(imports), "barrel.mjs"), "utf8"),
-				"source.mjs": readFileSync(join(dirname(imports), "source.mjs"), "utf8"),
-			});
-			compareWithNode({
-				...project,
-				graph: { ...project.graph, entry: join(project.graph.root, "main.mjs") },
-			});
 		}, 240_000);
 
 		it("shares caller writes across return, throw, await, and cleanup", () => {
-			compareWithNode(sourceProject({ "main.js": slots }));
+			compareWithNode(sourceProject({ "main.js": slots }), slotsReference);
 		}, 240_000);
 	});
 });

@@ -104,10 +104,6 @@ describe("caller storage contracts", () => {
 			types: { CopiedState: { handle: { storage: "caller" } } },
 			functions: {},
 		});
-		expect(plan.handles.get("CopiedState")).toMatchObject({
-			representation: "pointer",
-			allocator: "CopiedState",
-		});
 		expect(plan.unbound.some((entry) => entry.name === "caller_copy")).toBe(true);
 		expect(generateBindingUnit("state", ["state.h"], model, plan).exports).toContain(
 			"CopiedState",
@@ -216,12 +212,9 @@ describe("caller storage contracts", () => {
 				types: { [name]: { handle: { storage: "caller", trailing: "tail" } } },
 				functions: {},
 			});
-			expect([...generateDeclarations([{ name: "state", plan }])].join("")).toContain(
-				`export function ${name}(length: bigint):`,
-			);
-			expect(plan.handles.get(name)?.fields.some((field) => field.name === "tail")).toBe(
-				false,
-			);
+			const declarations = [...generateDeclarations([{ name: "state", plan }])].join("");
+			expect(declarations).toContain(`export function ${name}(length: bigint):`);
+			expect(declarations).not.toMatch(/\btail\s*[:(?]/);
 		},
 	);
 	it.each([

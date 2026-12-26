@@ -216,16 +216,16 @@ describe.skipIf(!buildsNative)("portable two-function image", () => {
 	});
 
 	test.each([
-		["closures, methods, accessors and per-iteration loop closures", CLOSURES],
-		["tests of what a value is", KINDS],
-		["switches over integers", INTEGER_SWITCHES],
-	])("%s in an image run as Node does", (_, program) => {
+		["closures, methods, accessors and per-iteration loop closures", CLOSURES, INPUTS],
+		["tests of what a value is", KINDS, [[]]],
+		["switches over integers", INTEGER_SWITCHES, [[]]],
+	] as const)("%s in an image run as Node does", (_, program, inputs) => {
 		const space = workspace();
 		const main = path.join(space.source, "main.js");
 		writeFileSync(main, program);
 		const { status, stderr } = buildImage(space);
 		expect(status, stderr).toBe(0);
-		for (const args of INPUTS) {
+		for (const args of inputs) {
 			expect(runImage(space, args), args.join(" ")).toEqual(
 				run(process.execPath, [main, ...args]),
 			);
@@ -288,7 +288,9 @@ describe.skipIf(!buildsNative)("portable two-function image", () => {
 		expect(build(space, space.executable, native).status).toBe(0);
 		const { status, stderr, trace } = buildImage(space);
 		expect(status, stderr).toBe(0);
-		expect(emittedFamilies(trace)).toHaveLength(trace?.families.length ?? -1);
+		expect(trace).toBeDefined();
+		expect(trace!.families.length).toBeGreaterThan(0);
+		expect(emittedFamilies(trace)).toHaveLength(trace!.families.length);
 		expect(runImage(space, ["7"]).stdout).toBe("8 14\n");
 		expect(build(space, space.executable, native).trace?.mode).toBe("unchanged");
 	});

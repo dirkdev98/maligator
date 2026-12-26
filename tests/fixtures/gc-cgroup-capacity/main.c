@@ -165,7 +165,10 @@ int main(void) {
     const char *nested_cover =
         "53 20 0:42 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n"
         "54 53 0:43 / /sys/fs/cgroup/a rw - tmpfs tmpfs rw\n";
-    CHECK("0::/a\n", nested_cover, covered, 8, 8, MAL_GC_QUOTA_UNKNOWN, false);
+    const MockFile hidden_quota[] = {
+        {"/sys/fs/cgroup/a/cpu.max", "200000 100000\n"},
+    };
+    CHECK("0::/a\n", nested_cover, hidden_quota, 8, 8, MAL_GC_QUOTA_UNKNOWN, false);
     const char *enclosing_cover =
         "60 1 0:1 / / rw - ext4 /dev/root rw\n"
         "61 60 0:42 /a /x/cg rw - cgroup2 cgroup rw\n"

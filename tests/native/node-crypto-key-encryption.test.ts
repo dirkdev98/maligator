@@ -48,14 +48,18 @@ describe.each(["compiled", "interpreted"] as const)(
 			const decrypted = nodeOutput("interop-import", {
 				NODE_CRYPTO_ENCRYPTED_KEYS: encrypted,
 			});
-			const expected = encrypted
-				.trim()
-				.split("\n")
-				.map((line) => {
-					const [label, fingerprint] = JSON.parse(line) as [string, string];
-					return `${label} ${fingerprint}\n`;
-				});
-			expect(decrypted).toBe(expected.join(""));
+			const identities = (output: string) =>
+				output
+					.trim()
+					.split("\n")
+					.map((line) => {
+						const [label, fingerprint] = JSON.parse(line) as [string, string];
+						return `${label} ${fingerprint}`;
+					})
+					.sort();
+			const expected = identities(nodeOutput("interop-export"));
+			expect(identities(encrypted)).toEqual(expected);
+			expect(decrypted.trim().split("\n").sort()).toEqual(expected);
 		});
 	},
 );

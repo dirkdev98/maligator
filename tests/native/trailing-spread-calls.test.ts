@@ -10,13 +10,18 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	createNodeReferenceCache,
+	nodeReferenceOutput,
+} from "../helpers/node-reference.ts";
+
+const nodeReference = createNodeReferenceCache();
 
 it.each(["mutable", "locked"] as const)(
 	"preserves %s trailing-spread calls and captured rest lifetimes",
 	(primordials) => {
 		const fixture = "tests/local/trailing-spread-calls.mjs";
-		const expected = nodeReferenceOutput([fixture]);
+		const expected = nodeReference(fixture, () => nodeReferenceOutput([fixture]));
 		const outDir = mkdtempSync(join(tmpdir(), "mal-trailing-spread-"));
 		try {
 			const pair = buildBackendPairFromOneProgramImage({
@@ -52,7 +57,9 @@ it("spreads empty arrays without reading inherited indices", () => {
 			production: true,
 			config: resolveBuildConfig({ engine: { primordials: "mutable", eval: false } }),
 		});
-		expect(runToStdout(binary)).toBe(nodeReferenceOutput([fixture]));
+		expect(runToStdout(binary)).toBe(
+			nodeReference(fixture, () => nodeReferenceOutput([fixture])),
+		);
 	} finally {
 		rmSync(outDir, { recursive: true, force: true });
 	}

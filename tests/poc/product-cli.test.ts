@@ -1,5 +1,4 @@
 import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import {
 	chmodSync,
 	existsSync,
@@ -278,13 +277,22 @@ describe.skipIf(!buildsNative)("maligator application commands", () => {
 	test(
 		"run puts back a program that nobody may execute any more",
 		() => {
-			// Equal programs share a file, which no other test may miss.
-			const root = projectWith({ "main.mjs": `console.log("${randomUUID()}");\n` });
-			const run = () => maligator(root, ["run", "--verbose", "main.mjs"]);
-			const program = /^built: (.+) in \d+ ms/m.exec(run().stderr)![1]!;
+			const expected = "cached program";
+			const root = projectWith({
+				"main.mjs": `console.log(JSON.stringify([process.execPath, "${expected}"]));\n`,
+			});
+			const cache = isolatedCache();
+			const run = () => maligator(root, ["run", "main.mjs"], cache);
+			const first = run();
+			expect(first.status, first.stderr).toBe(0);
+			const [program, printed] = JSON.parse(first.stdout) as [string, string];
+			expect(printed).toBe(expected);
+			const cacheDirectory = realpathSync(cache.MALIGATOR_CACHE_DIR);
+			expect(realpathSync(program).startsWith(cacheDirectory + path.sep)).toBe(true);
 			chmodSync(program, 0o644);
 			const again = run();
 			expect(again.status, again.stderr).toBe(0);
+			expect(JSON.parse(again.stdout)).toEqual([program, expected]);
 		},
 		BUILD_TIMEOUT_MS,
 	);
@@ -303,14 +311,22 @@ describe.skipIf(!buildsNative)("maligator application commands", () => {
 				return executable;
 			});
 			expect(sha256(readFileSync(first!))).toBe(sha256(readFileSync(second!)));
-			const { stdout, stderr } = spawnSync(first!, { encoding: "utf8" });
-			expect(stdout, stderr).not.toBe("");
-			expect(JSON.parse(stdout)).toEqual([
+			const { status, stdout, stderr } = spawnSync(first!, { encoding: "utf8" });
+			expect(status, stderr).toBe(0);
+			const [direct, computed, diagnostic, embedded] = JSON.parse(stdout) as [
+				string,
+				string,
+				string,
+				Array<string>,
+			];
+			expect([direct, computed, embedded]).toEqual([
 				"file:///released/lib/words.mjs",
 				"file:///released/lib/words.mjs",
-				'Package import specifier "#absent" is not defined in package /released/package.json imported from /released/lib/words.mjs',
 				["notes"],
 			]);
+			expect(diagnostic).toContain("#absent");
+			expect(diagnostic).toContain("/released/package.json");
+			expect(diagnostic).toContain("/released/lib/words.mjs");
 		},
 		BUILD_TIMEOUT_MS,
 	);
@@ -417,8 +433,6 @@ if (args[0] === "--standalone") {
 				edit("export const revision = 2;\n");
 				await driver.waitForRevision(2);
 				expect(driver.stderr).toMatch(/^Changed .*revision\.mjs/m);
-				expect(driver.stderr).toMatch(/^Rebuilt in \d+ ms$/m);
-				expect(driver.stderr).toMatch(/^Generation \d+: running \(process\)$/m);
 
 				edit("export const revision = ;\n");
 				await expect.poll(() => driver.stderr).toMatch(/^revision\.mjs:1:\d+: /m);

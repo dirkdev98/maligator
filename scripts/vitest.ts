@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
+import { sanitizerMode } from "../src/build-flags.ts";
 import { CommandProgress } from "../src/command-progress.ts";
 import {
+	nativeTestWorkload,
 	nestedTestWorkerAllocation,
 	testProcessBuildJobs,
 	workerBudget,
@@ -46,23 +48,18 @@ const nativeProject = userArguments.some(
 const selectedTestFiles = userArguments.filter((argument) =>
 	argument.endsWith(".test.ts"),
 ).length;
-const plannedAllocation = nestedTestWorkerAllocation(
-	budget,
-	selectedTestFiles,
-	nativeProject,
+const workload = !nativeProject
+	? "non-native"
+	: sanitizerMode() === "none"
+		? nativeTestWorkload(process.env, false)
+		: "cold-native";
+const plannedAllocation = nestedTestWorkerAllocation(budget, selectedTestFiles, workload);
+const testWorkers = workerCount(
+	process.env.MAL_TEST_WORKERS,
+	"MAL_TEST_WORKERS",
+	plannedAllocation.testWorkers,
+	plannedAllocation.testWorkers,
 );
-const testWorkers =
-	process.env.MAL_TEST_WORKERS === undefined
-		? plannedAllocation.testWorkers
-		: Math.min(
-				plannedAllocation.testWorkers,
-				workerCount(
-					process.env.MAL_TEST_WORKERS,
-					"MAL_TEST_WORKERS",
-					plannedAllocation.testWorkers,
-					budget,
-				),
-			);
 const allocatedArguments = nativeProject
 	? constrainVitestMaxWorkers(userArguments, testWorkers)
 	: userArguments;

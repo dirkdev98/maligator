@@ -165,6 +165,7 @@ function sumRecords() {
 }
 const alternatingRounds = 5000;
 let alternating = 0;
+if (process.env.MAL_PERF_CONTROL === "1") globalThis.__mal_reset_perf_stats();
 for (let round = 0; round < alternatingRounds; round++) alternating += sumRecords();
 lines.push(
 	`alternating ${alternating} calls ${recordGetterCalls} wrong ${wrongRecordReceivers}`,

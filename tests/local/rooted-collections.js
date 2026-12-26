@@ -441,7 +441,7 @@ const separator = {
 };
 check(
 	joinParts.join(separator) ===
-		Array.from({ length: 20 }, (_, i) => String(i)).join("::"),
+		"0::1::2::3::4::5::6::7::8::9::10::11::12::13::14::15::16::17::18::19",
 	"Array.join roots separator and grown parts",
 );
 

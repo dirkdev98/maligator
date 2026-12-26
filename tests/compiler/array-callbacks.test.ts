@@ -240,8 +240,9 @@ describe("a search for one callback reads no more than is left", () => {
 			return { found, reads };
 		};
 		const none = search(0).reads;
-		expect(search(1000).found).toBe(true);
-		expect(search(1000).reads - none).toBeGreaterThan(60);
+		const ample = search(1000);
+		expect(ample.found).toBe(true);
+		expect(ample.reads - none).toBeGreaterThan(60);
 		for (const left of [1, 8, 40]) {
 			expect(search(left).found).toBe(false);
 			expect(search(left).reads - none, `with ${left} left`).toBeLessThanOrEqual(left);

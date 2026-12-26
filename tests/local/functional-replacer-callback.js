@@ -466,20 +466,29 @@ function runFallbacks() {
 			return Reflect.apply(target, receiver, args);
 		},
 	});
-	for (const replace of [
-		callback.bind(null),
-		proxy,
-		String,
-		Function("match", "return match.toUpperCase()"),
-		async function asynchronous() {
-			return "async";
-		},
-		function* generator() {
-			yield "generator";
-		},
+	for (const [replace, expected] of [
+		[callback.bind(null), "X?"],
+		[proxy, "X?"],
+		[encodeURIComponent, "x%3F"],
+		[Function("match", "return match.toUpperCase()"), "X?"],
+		[
+			async function asynchronous() {
+				return "async";
+			},
+			"[object Promise]",
+		],
+		[
+			function* generator() {
+				yield "generator";
+			},
+			"[object Generator]",
+		],
 	]) {
-		globalThis.forwardReplace("x", "x", replace);
-		globalThis.forwardReplace("x", /x/, replace);
+		check(
+			globalThis.forwardReplace("x?", "x?", replace) === expected &&
+				globalThis.forwardReplace("x?", /x\?/, replace) === expected,
+			"forwarded replacer result",
+		);
 	}
 	check(applies === 2, "proxy replacer");
 	const revoked = Proxy.revocable(callback, {});

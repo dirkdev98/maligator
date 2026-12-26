@@ -1,9 +1,16 @@
 import { describe, expect, test } from "vitest";
+import { HELPERS } from "../../src/compiler/abi.ts";
 import { emitFamily } from "../../src/compiler/compile.ts";
+import { readElf, RelocationType as ElfRelocationType } from "../../src/compiler/elf.ts";
 import { EntryContradiction } from "../../src/compiler/entries.ts";
 import { familyInputs, programScope, solveProgram } from "../../src/compiler/facts.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
+import {
+	readMachO,
+	relocationsOf,
+	RelocationType as MachRelocationType,
+} from "../../src/compiler/macho.ts";
 import { calledSymbol, checkEntries, planFamily } from "../../src/compiler/plan.ts";
 import type { FamilyPlan } from "../../src/compiler/plan.ts";
 import { Type } from "../../src/compiler/value-types.ts";
@@ -71,7 +78,24 @@ function codeOf(source: string, name: string) {
 		operations: [...planFamily(module, family.name, inputs).ir.op],
 		emitted: targets.map((target) => {
 			const { object, ...code } = emitFamily(module, family.name, inputs, target);
-			const generic = Buffer.from(object).includes("mal_poc_binary");
+			let generic: boolean;
+			if (target.arch === "arm64") {
+				const image = readMachO(object);
+				const text = image.sections[0]!;
+				generic = relocationsOf(image, text).some(
+					({ type, symbol }) =>
+						type === MachRelocationType.branch26 && symbol === HELPERS.binary,
+				);
+			} else {
+				const image = readElf(object);
+				const text = image.sections.find(({ name }) => name === ".text")!;
+				generic = image
+					.relocations(text.index)
+					.some(
+						({ type, symbol }) =>
+							type === ElfRelocationType.plt32 && symbol.name === HELPERS.binary.slice(1),
+					);
+			}
 			return { relocations: code.relocations, frameSize: code.frameSize, generic };
 		}),
 	};
@@ -126,7 +150,7 @@ export const use = (flag, a, b) => width(flag ? { start: a, end: b } : { start: 
 			["width:fields"],
 		],
 		[
-			"when a missing argument has a default",
+			"when the declaration has defaults but the caller supplies the fields",
 			`function size({ start, end = 9 } = {}) { return end - start }
 export const use = (a, b) => size({ start: a, end: b })`,
 			["size:fields"],
@@ -349,7 +373,7 @@ export const use = (a, b) => sum({ x: a | 0, y: +b, z: 1 }, { x: 1, y: a | 0, z:
 			reached(`function area(x, y) { let t = 0; for (let i = 0; i < 9; i++) t += (x - y) * i - x * (y + i); return t > 9 ? t * x : y * 3 }
 function sides(p) { return [p.x * 2, area(p.x, p.y), area(p.y, p.x), area(p.x, 1), area(2, p.y)] }
 export const use = (a, b) => sides({ x: a | 0, y: +b })`).map(nameOf);
-		expect(names).toEqual(["use", "sides:fields", "area:numbers"]);
+		expect(names.toSorted()).toEqual(["area:numbers", "sides:fields", "use"]);
 	});
 
 	test("so a function and its caller do what they do for plain Numbers, on each target", () => {
@@ -360,8 +384,14 @@ export const again = (a, b) => area(${passed}, 8) - 2
 export const more = (a, b) => area(${passed}, 7) - 3`;
 		const fields = program("p", "p.x", "p.y", "{ x: a | 0, y: +b }");
 		const plain = program("x, y", "x", "y", "a | 0, +b");
-		for (const family of ["area:", "use"])
-			expect(codeOf(fields, family)).toEqual(codeOf(plain, family));
+		for (const family of ["area:", "use"]) {
+			const record = codeOf(fields, family);
+			const scalar = codeOf(plain, family);
+			expect(record.operations.filter((op) => RECORD_OPERATIONS.includes(op))).toEqual(
+				[],
+			);
+			expect(record.emitted).toEqual(scalar.emitted);
+		}
 	});
 
 	test.each<Case>([
@@ -545,7 +575,7 @@ export const use = (flag, a) => [${calls.join(", ")}]`);
 	expect(objects(use!.ir)).toBe(2 * passing.length);
 });
 
-test("an entry that reads nothing of its last argument still links", () => {
+test("an entry that ignores its last record emits without an object allocation", () => {
 	const { operations } = codeOf(
 		`function first(p, by, q) { return { x: p.x * by } }
 export const use = (a, b) => first({ x: a }, b, { x: b }).x + first({ x: b }, a, { x: a }).x`,

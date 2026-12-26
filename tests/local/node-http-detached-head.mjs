@@ -18,8 +18,8 @@ try {
 	try {
 		response.writeHead(203);
 	} catch (error) {
-		console.log(error.code, error.message);
+		console.log(error.code);
 	}
 } catch (error) {
-	console.log(error.code, error.message);
+	console.log(error.code);
 }

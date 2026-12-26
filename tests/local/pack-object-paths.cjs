@@ -1,6 +1,6 @@
 "use strict";
 
-const collect = globalThis.__mal_collect_garbage ?? globalThis.gc ?? (() => {});
+const collect = globalThis.__mal_collect_garbage ?? globalThis.gc;
 
 function errorName(run) {
 	try {

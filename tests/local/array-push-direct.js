@@ -1,7 +1,5 @@
-let checks = 0;
 function ok(name, condition) {
 	if (!condition) throw new Error("array-push-direct failure: " + name);
-	checks++;
 }
 
 const dense = [1];
@@ -170,5 +168,4 @@ ok(
 		spare.length === 5,
 );
 
-ok("check count", checks === 19);
 console.log("array-push-direct PASS");

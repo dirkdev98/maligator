@@ -5,6 +5,7 @@ import {
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	readlinkSync,
 	realpathSync,
 	rmSync,
 	symlinkSync,
@@ -83,7 +84,13 @@ export function driverPath(root: string, name: string): string {
 	const linker = path.join(root, "libexec", LINKER_EXECUTABLE);
 	for (const directory of ["bin", "libexec"])
 		mkdirSync(path.join(root, directory), { recursive: true });
-	symlinkSync(pinnedLinker().path, linker);
+	const target = pinnedLinker().path;
+	try {
+		symlinkSync(target, linker);
+	} catch (error) {
+		const { code } = error as NodeJS.ErrnoException;
+		if (code !== "EEXIST" || readlinkSync(linker) !== target) throw error;
+	}
 	return path.join(root, "bin", name);
 }
 

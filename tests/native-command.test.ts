@@ -238,10 +238,18 @@ test("a failing background command reports its status and diagnostics", () => {
 });
 
 test("a failed command's message starts with its errors, not with the warnings before them", () => {
-	expect(() =>
+	let message: string | undefined;
+	try {
 		runNativeCommand(context(), process.execPath, [
 			"-e",
 			'console.error("a.c:1:2: warning: first\\n" + "b.c:3:4: fatal error: second"); process.exit(1)',
-		]),
-	).toThrow(/^Command failed: .*\nb\.c:3:4: fatal error: second\n/);
+		]);
+	} catch (error) {
+		if (!(error instanceof Error)) throw error;
+		message = error.message;
+	}
+	const diagnostics = message
+		?.split(/\r?\n/)
+		.filter((line) => /\b[ab]\.c:\d+:\d+:/.test(line));
+	expect(diagnostics?.[0]).toMatch(/\bb\.c:3:4:\s*fatal error: second/);
 });

@@ -44,8 +44,7 @@ check(
 	proxyResult[0] === 4 && proxyResult[1] === 5 && proxyResult.length === 2,
 	"proxy result values",
 );
-check(definitions[0] === "0" && definitions[1] === "1", "CreateDataProperty order");
-check(definitions.includes("length"), "length Set after indexed definitions");
+check(definitions.join(",") === "0,1,length", "indexed definitions precede length Set");
 
 let proxyConstructs = 0;
 const proxyConstructor = new Proxy(C, {

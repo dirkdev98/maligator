@@ -22,6 +22,7 @@ function collect() {
 }
 
 const latin = String.fromCharCode(0x41, 0, 0x7f, 0x80, 0xe9, 0xff).repeat(12);
+const escapedLatin = '"' + "A\\u0000\x7f\x80\xe9\xff".repeat(12) + '"';
 const wideParent = "\u0100-prefix:" + latin + ":suffix-\u03a9";
 const wideSlice = wideParent.slice(9, -9);
 const nestedSlice = ("before" + wideSlice + "after").slice(6, -5);
@@ -252,7 +253,7 @@ Object.defineProperty(nested, "value", {
 });
 equal(
 	JSON.stringify({ prefix: latin, plain: { a: 1 }, nested }),
-	'{"prefix":' + JSON.stringify(latin) + ',"plain":{"a":1},"nested":{"value":"\u0100"}}',
+	'{"prefix":' + escapedLatin + ',"plain":{"a":1},"nested":{"value":"\u0100"}}',
 	"nested getter falls back after a plain prefix",
 );
 equal(hookOrder.join(","), "getter", "fallback does not replay getter");
@@ -366,7 +367,7 @@ equal(
 			return value;
 		},
 	),
-	'{"keep":' + JSON.stringify(latin) + ',"end":"\xff"}',
+	'{"keep":' + escapedLatin + ',"end":"\xff"}',
 	"omission rolls back member separators and partial output",
 );
 equal(

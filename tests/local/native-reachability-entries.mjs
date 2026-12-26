@@ -1,7 +1,6 @@
 const events = [];
-function collect() {
-	if (typeof globalThis.gc === "function") globalThis.gc();
-}
+const collect = globalThis.__mal_collect_garbage ?? globalThis.gc;
+if (typeof collect !== "function") throw new Error("expected a host GC hook");
 function refined(value, flag) {
 	if (flag === flag) return value * 1.25 - 0.5;
 	return +globalThis.refinedFallback(value);

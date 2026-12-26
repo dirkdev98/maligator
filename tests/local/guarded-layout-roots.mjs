@@ -97,6 +97,8 @@ invoke(
 	}),
 	"read",
 );
+let setterCalls = 0;
+let assignedValue;
 invoke(
 	"slotWrite",
 	(marker) => ({
@@ -107,11 +109,13 @@ invoke(
 		},
 		set x(value) {
 			gc();
-			if (value !== 123) throw new Error("setter");
+			setterCalls++;
+			assignedValue = value;
 		},
 	}),
 	123,
 );
+if (setterCalls !== 1 || assignedValue !== 123) throw new Error("slotWrite setter");
 for (const [name, key] of [
 	["slotRead", "x"],
 	["slotWrite", "x"],

@@ -4058,10 +4058,8 @@ const mixedScaffoldingKinds: ReadonlyArray<
     }`,
 ];
 
-// Bodies of distinct helpers that `calls` scaffolding calls in turn. Each stays loop-free
-// and small enough for Core to inline on its own, so the inlines add up in the one
-// scaffolded caller: from 30 statements they pass Core's per-caller budget for generated
-// code, which one big helper or a megamorphic site never reaches.
+// Separate loop-free helpers give the calls scaffold many direct call sites
+// in one caller, with a different body at each group of sites.
 const scaffoldingSteps: ReadonlyArray<string> = [
 	"const record = { low: acc & 15, high: (acc >>> 4) & 15 }; if (record.low > record.high) return (acc + record.low * 3 + k) | 0; return (acc - record.high * 2 + k) | 0;",
 	"const mixed = (acc ^ (k * 7)) | 0; if ((acc + k) & 1) return (mixed + (mixed >>> 5)) | 0; return (acc + k * 3 + 1) | 0;",
@@ -4074,7 +4072,7 @@ const scaffoldingSteps: ReadonlyArray<string> = [
 const replaceableKinds = 2;
 
 /**
- * Deterministic work that makes the enclosing function too big to inline: branches over
+ * Deterministic work that widens the enclosing function: branches over
  * a counter, local records, a short bounded loop and a call to `mix`, a nested helper
  * `scaffoldMix` declares, or with `calls`, calls to the distinct step helpers it also
  * declares, and with `mixed`, the same groups over mixed representations. It reads only

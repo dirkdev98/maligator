@@ -10,7 +10,12 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	createNodeReferenceCache,
+	nodeReferenceOutput,
+} from "../helpers/node-reference.ts";
+
+const nodeReference = createNodeReferenceCache();
 
 const fixture = "tests/local/typed-array-reduce-region.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-typed-reduce-"));
@@ -45,7 +50,7 @@ describe("TypedArray reduction invocation", () => {
 	it.each(["mutable", "locked"] as const)(
 		"reduces boxed values once and keeps live captures under %s primordials",
 		(primordials) => {
-			const expected = nodeReferenceOutput([fixture]);
+			const expected = nodeReference(fixture, () => nodeReferenceOutput([fixture]));
 			const pair = buildBackendPairFromOneProgramImage({
 				fixture,
 				name: `typed-reduce-${primordials}`,

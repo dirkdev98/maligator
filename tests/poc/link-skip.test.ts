@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
 	appendFileSync,
 	readFileSync,
@@ -7,6 +8,7 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { prepareRunner, runnerForImage } from "../../src/runtime-pack/runner.ts";
 import {
 	build,
 	buildsNative,
@@ -93,9 +95,18 @@ console.log(next(1));
 			const { status, stderr, trace } = build(target, pack, args);
 			expect(status, stderr).toBe(0);
 			expect(trace!.families.filter(({ action }) => action === "emitted")).toEqual([]);
-			expect(
-				readFileSync(target.output).equals(controlBuild(target, pack, args).executable),
-			).toBe(true);
+			const image = readFileSync(target.output);
+			expect(image.equals(controlBuild(target, pack, args).executable)).toBe(true);
+			const portable = args.includes("portable");
+			const command = portable
+				? runnerForImage(prepareRunner(pack), image)
+				: target.output;
+			const run = spawnSync(command, portable ? [target.output] : [], {
+				encoding: "utf8",
+			});
+			expect(run.status, run.stderr).toBe(0);
+			expect(run.stdout).toMatch(/second\/main\.js:\d+:\d+/);
+			expect(run.stdout).not.toContain("first/main.js");
 		},
 	);
 

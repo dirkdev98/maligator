@@ -1,5 +1,8 @@
 import { describe, expect, test } from "vitest";
+import { FamilyAnalysis } from "../../src/compiler/analysis.ts";
+import { dominates } from "../../src/compiler/dominators.ts";
 import { isGuardedCall, Op } from "../../src/compiler/ir.ts";
+import { findLoops } from "../../src/compiler/loops.ts";
 import { RUNTIME } from "../../src/compiler/runtime-operations.ts";
 import { countPaths } from "./paths.ts";
 import { planUse } from "./program.ts";
@@ -56,9 +59,9 @@ describe("a way through a function that calls nothing makes nothing", () => {
 		const quiet = paths.filter(({ calls }) => calls === 0);
 		expect(quiet.length).toBeGreaterThan(0);
 		expect(Math.max(...quiet.map(({ births }) => births))).toBe(0);
-		expect(
-			Math.min(...paths.filter(({ calls }) => calls > 0).map(({ births }) => births)),
-		).toBeGreaterThan(0);
+		const calling = paths.filter(({ calls }) => calls > 0);
+		expect(calling.length).toBeGreaterThan(0);
+		for (const { births } of calling) expect(births).toBeGreaterThan(0);
 	});
 
 	test("where nothing uses closures but each other", () => {
@@ -78,7 +81,19 @@ describe("a closure stays where it is made", () => {
 		});
 		const closures = [...ir.op.keys()].filter((index) => ir.op[index] === Op.Closure);
 		expect(closures).toHaveLength(1);
-		expect(closures[0]).toBeLessThan(ir.op.indexOf(Op.Phi));
+		const analysis = FamilyAnalysis.begin(ir, "optimize");
+		try {
+			const observer = ir.op.indexOf(Op.CallValue);
+			expect(observer).toBeGreaterThanOrEqual(0);
+			const loops = findLoops(analysis)!;
+			const header = loops.innermost[analysis.blockOf[observer]!]! - 1;
+			const birth = analysis.blockOf[closures[0]!]!;
+			expect(header).toBeGreaterThanOrEqual(0);
+			expect(loops.innermost[birth]).toBe(0);
+			expect(dominates(analysis.dominators, birth, header)).toBe(true);
+		} finally {
+			analysis.finish();
+		}
 	});
 
 	test("outside protected code, whose handler doesn't expect it to fail", () => {

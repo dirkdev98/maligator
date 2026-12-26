@@ -211,6 +211,19 @@ describe.skipIf(!buildsEvalFixtures())(
 				writeFileSync(path.join(root, file), text);
 			}
 			expected = nodeReferenceOutput(["--no-warnings", path.join(root, "main.mjs")]);
+			expect(
+				expected
+					.trimEnd()
+					.split("\n")
+					.map((line) => line.split("\t", 1)[0])
+					.sort(),
+			).toEqual(
+				[
+					...nodeCaseNames,
+					...Object.keys(UNLINKED_BUILTIN_LINES),
+					...Object.keys(SPECIFIED_LINES),
+				].sort(),
+			);
 			const { compiled, interpreted } = build("main.mjs");
 			for (const binary of [compiled, interpreted])
 				outputs.push(runToStdout(binary), runToStdout(binary, { env: STRESS_ENV }));

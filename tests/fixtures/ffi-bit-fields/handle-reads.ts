@@ -19,7 +19,12 @@ function busy(read: () => unknown): void {
 	throw new Error("Field read succeeded during a worker operation");
 }
 const state = FlagState();
-fields_observe(state, () => check(state.count === 0n && state.generation === 0));
+let observed = false;
+fields_observe(state, () => {
+	check(state.count === 0n && state.generation === 0);
+	observed = true;
+});
+check(observed);
 for (const start of [
 	() => fields_advance_async(state),
 	() => fields_advance_many_async([state, state]),

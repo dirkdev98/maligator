@@ -64,14 +64,14 @@ describe.each([
 			["flat-revoked", "throws for revoked Proxies before later arguments"],
 			["patched", "honors the primordial method policy"],
 		])("%s: %s", (label) => {
-			const line = (output: string) =>
-				output.split("\n").find((value) => value.startsWith(`${label} `));
-			const expectedLine =
+			const lines = (output: string) =>
+				output.split("\n").filter((value) => value.startsWith(`${label} `));
+			const expectedLines =
 				primordials === "locked" && label === "patched"
-					? "patched locked"
-					: line(expected);
-			expect(expectedLine).toBeDefined();
-			for (const output of outputs) expect(line(output)).toBe(expectedLine);
+					? ["patched locked"]
+					: lines(expected);
+			expect(expectedLines).toHaveLength(1);
+			for (const output of outputs) expect(lines(output)).toEqual(expectedLines);
 		});
 	},
 );

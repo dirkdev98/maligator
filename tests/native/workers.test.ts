@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
 	buildNativeBinary,
 	resolveHarnessExecutionInvocation,
@@ -55,21 +55,26 @@ for (const compiled of [true, false]) {
 	}, 300_000);
 }
 
-it.each([
-	["main", "started\n"],
-	["suspended", "started\nexit 0\n"],
-	["resuming", "started\nexit 7\n"],
-])(
-	"frees compiled async buffers at %s shutdown",
-	(mode, stdout) => {
-		const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-coroutine-shutdown-"));
-		try {
-			const binary = buildNativeBinary({
-				fixture: "tests/local/coroutine-shutdown/main.mjs",
-				name: "coroutine-shutdown",
-				outDir,
-			});
-			const invocation = resolveHarnessExecutionInvocation(binary);
+describe("compiled coroutine shutdown", () => {
+	const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-coroutine-shutdown-"));
+	let invocation: ReturnType<typeof resolveHarnessExecutionInvocation>;
+	beforeAll(() => {
+		const binary = buildNativeBinary({
+			fixture: "tests/local/coroutine-shutdown/main.mjs",
+			name: "coroutine-shutdown",
+			outDir,
+		});
+		invocation = resolveHarnessExecutionInvocation(binary);
+	});
+	afterAll(() => rmSync(outDir, { recursive: true, force: true }));
+
+	it.each([
+		["main", "started\n"],
+		["suspended", "started\nexit 0\n"],
+		["resuming", "started\nexit 7\n"],
+	])(
+		"frees compiled async buffers at %s shutdown",
+		(mode, stdout) => {
 			const result = spawnSync(
 				invocation.executable,
 				[...invocation.args, mode, "a", "b", "c"],
@@ -93,9 +98,7 @@ it.each([
 				expect(releases, report).toBe(requests);
 				expect(frees, report).toBe(allocations);
 			}
-		} finally {
-			rmSync(outDir, { recursive: true, force: true });
-		}
-	},
-	300_000,
-);
+		},
+		300_000,
+	);
+});

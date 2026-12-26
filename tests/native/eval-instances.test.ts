@@ -317,7 +317,7 @@ waiting.then((result) => console.log(sum, first, steps.next("resumed").value, re
 const EXHAUSTED_STACK = `const errors = [];
 function deepest(attempt) {
 	try { deepest(attempt); } catch {
-		try { attempt(); } catch (error) { errors.push(error instanceof RangeError ? error.message : error.name); }
+		try { attempt(); } catch (error) { errors.push(error instanceof RangeError); }
 	}
 }
 deepest(() => (0, eval)("1"));
@@ -406,6 +406,12 @@ describe.skipIf(!buildsEvalFixtures())("instances of runtime code", () => {
 			const fixture = path.join(scratchRoot(), "realms.js");
 			writeFileSync(fixture, REALMS);
 			expected = nodeReferenceOutput(["-e", NODE_262, fixture]);
+			expect(
+				expected
+					.trimEnd()
+					.split("\n")
+					.map((line) => line.split("\t", 1)[0]),
+			).toEqual(caseNames(REALMS));
 			outputs.push(...realmOutputs(fixture, "eval-realms"));
 		}, 600_000);
 
@@ -423,13 +429,20 @@ describe.skipIf(!buildsEvalFixtures())("instances of runtime code", () => {
 			const fixture = path.join(scratchRoot(), "derived.js");
 			writeFileSync(fixture, DERIVED_RESULTS);
 			outputs.push(...realmOutputs(fixture, "eval-derived-realms"));
+			for (const [label, output] of outputs)
+				expect(
+					output
+						.trimEnd()
+						.split("\n")
+						.map((line) => line.split("\t", 1)[0])
+						.sort(),
+					label,
+				).toEqual(Object.keys(DERIVED_ERRORS).sort());
 		}, 600_000);
 
-		test.each(caseNames(DERIVED_RESULTS))("%s", (name) => {
+		test.each(Object.entries(DERIVED_ERRORS))("%s", (name, errors) => {
 			for (const [label, output] of outputs)
-				expect(caseLine(output, name), label).toBe(
-					`${name}\t${JSON.stringify(DERIVED_ERRORS[name])}`,
-				);
+				expect(caseLine(output, name), label).toBe(`${name}\t${JSON.stringify(errors)}`);
 		});
 	});
 
@@ -441,19 +454,31 @@ describe.skipIf(!buildsEvalFixtures())("instances of runtime code", () => {
 
 		describe("ShadowRealm", () => {
 			let expected: string;
-			let target: Project;
+			let output: string;
 			beforeAll(() => {
-				target = evalProgram(pack, "locked", SHADOW_REALMS, false, "main.cjs");
+				const target = evalProgram(pack, "locked", SHADOW_REALMS, false, "main.cjs");
 				expected = nodeReferenceOutput([
 					"--experimental-shadow-realm",
 					target.graph.entry,
 				]);
+				output = run(target);
+				expect(
+					output
+						.trimEnd()
+						.split("\n")
+						.map((line) => line.split("\t", 1)[0]),
+				).toEqual(
+					expected
+						.trimEnd()
+						.split("\n")
+						.map((line) => line.split("\t", 1)[0]),
+				);
 			}, 120_000);
 
 			test.each(caseNames(SHADOW_REALMS))("%s", (name) => {
 				const line = caseLine(expected, name);
 				expect(line).toBeDefined();
-				expect(caseLine(run(target), name)).toBe(line);
+				expect(caseLine(output, name)).toBe(line);
 			});
 		});
 
@@ -503,8 +528,7 @@ describe.skipIf(!buildsEvalFixtures())("instances of runtime code", () => {
 
 		test("compiling on an exhausted stack throws the caller's RangeError and later code compiles", () => {
 			const target = evalProgram(pack, "locked", EXHAUSTED_STACK);
-			const message = "Maximum call stack size exceeded";
-			expect(run(target)).toBe(`${message},${message} 42 8\n`);
+			expect(run(target)).toBe("true,true 42 8\n");
 		}, 120_000);
 
 		test.each([

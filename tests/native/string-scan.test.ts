@@ -14,30 +14,35 @@ const outDir = mkdtempSync(join(tmpdir(), "mal-string-scan-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 describe("pure String scans", () => {
-	let compiled: string;
-	let interpreted: string;
+	let binaries: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 	let expected: Record<string, unknown>;
 	beforeAll(() => {
-		({ compiled, interpreted } = buildBackendPairFromOneProgramImage({
+		binaries = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "string-scan",
 			outDir,
-		}));
+		});
 		expected = JSON.parse(nodeReferenceOutput([fixture])) as Record<string, unknown>;
 	});
-	for (const mode of ["compiled", "interpreted"] as const) {
+	describe.each(["compiled", "interpreted"] as const)("%s mode", (mode) => {
+		let ordinary: Record<string, unknown>;
+		let stressed: Record<string, unknown>;
+		beforeAll(() => {
+			const binary = binaries[mode];
+			ordinary = JSON.parse(runToStdout(binary)) as Record<string, unknown>;
+			stressed = JSON.parse(runToStdout(binary, { env: STRESS_ENV })) as Record<
+				string,
+				unknown
+			>;
+		});
+
 		it.each(["copies", "segments", "counts", "resets", "errors", "iterators"])(
-			`preserves %s output in ${mode} mode`,
+			"preserves %s output",
 			(behavior) => {
-				const binary = mode === "compiled" ? compiled : interpreted;
-				const ordinary = JSON.parse(runToStdout(binary)) as Record<string, unknown>;
-				const stressed = JSON.parse(runToStdout(binary, { env: STRESS_ENV })) as Record<
-					string,
-					unknown
-				>;
+				expect(expected).toHaveProperty(behavior);
 				expect(ordinary[behavior]).toEqual(expected[behavior]);
 				expect(stressed[behavior]).toEqual(expected[behavior]);
 			},
 		);
-	}
+	});
 });

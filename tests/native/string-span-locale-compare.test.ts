@@ -12,7 +12,12 @@ import {
 	HOST_MAIN,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	createNodeReferenceCache,
+	nodeReferenceOutput,
+} from "../helpers/node-reference.ts";
+
+const nodeReference = createNodeReferenceCache();
 const fixture = "tests/local/string-span-locale-compare.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-span-locale-compare-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
@@ -49,10 +54,14 @@ describe("Locale comparison of substrings", () => {
 					SPAN_LOCALE_COMPARE_PRIMORDIALS: primordials,
 					MAL_HOST_GC: "1",
 				};
-				const expected = nodeReferenceOutput(["--expose-gc", fixture], {
-					timeout: 10000,
-					env: { ...process.env, ...env },
-				});
+				const expected = nodeReference(
+					mode === "fallback" ? `${mode}:${primordials}` : mode,
+					() =>
+						nodeReferenceOutput(["--expose-gc", fixture], {
+							timeout: 10000,
+							env: { ...process.env, ...env },
+						}),
+				);
 				for (const [backend, target] of [
 					["compiled", pair.compiled],
 					["interpreted", pair.interpreted],

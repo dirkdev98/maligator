@@ -26,12 +26,14 @@ function argumentsStat(stderr: string, key: string): number {
 }
 
 describe("static arguments access", () => {
+	let nodeOutput: string;
 	let compiled: string;
 	let interpreted: string;
 	let compiledStress: string;
 	let interpretedStress: string;
 
 	beforeAll(() => {
+		nodeOutput = nodeReferenceOutput([absentFixture]);
 		compiled = buildNativeBinary({
 			fixture: "tests/local/arguments-static.js",
 			name: "arguments-static",
@@ -110,7 +112,6 @@ describe("static arguments access", () => {
 				mainFile: HOST_MAIN,
 				outDir,
 			});
-			const nodeOutput = nodeReferenceOutput([absentFixture]);
 			expect(runToStdout(binaryPath)).toBe(nodeOutput);
 			expect(runToStdout(binaryPath, { env: STRESS_ENV })).toBe(nodeOutput);
 		});

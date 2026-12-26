@@ -21,6 +21,12 @@ const resources = new Map<string, SiteResource>([
 ]);
 const documentationUrl = "http://localhost/api/application";
 
+function policySources(response: Response, directive: string): Array<string> {
+	const policy = response.headers.get("Content-Security-Policy");
+	const tokens = policy?.split(";").map((part) => part.trim().split(/\s+/));
+	return tokens?.find(([name]) => name === directive)?.slice(1) ?? [];
+}
+
 describe("website asset responses", () => {
 	it("serves documentation aliases, Markdown, and same-origin search with a narrow CSP", async () => {
 		for (const route of [
@@ -30,11 +36,14 @@ describe("website asset responses", () => {
 		]) {
 			const response = siteResponse(new Request(`http://localhost${route}`), resources);
 			expect(await response.text()).toBe("ready()");
-			const policy = response.headers.get("Content-Security-Policy")!;
-			expect(policy).toContain("script-src 'self' 'wasm-unsafe-eval'");
-			expect(policy).toContain("connect-src 'self'");
-			expect(policy).not.toContain("script-src 'unsafe-inline'");
-			expect(policy).not.toContain("'unsafe-eval'");
+			expect(policySources(response, "script-src").toSorted()).toEqual([
+				"'self'",
+				"'wasm-unsafe-eval'",
+			]);
+			expect(policySources(response, "connect-src")).toEqual(["'self'"]);
+			expect(response.headers.get("Content-Security-Policy")).not.toContain(
+				"'unsafe-eval'",
+			);
 		}
 		const markdown = siteResponse(
 			new Request("http://localhost/api/application.md"),
@@ -78,12 +87,15 @@ describe("website asset responses", () => {
 			resources,
 		);
 		expect(post.status).toBe(405);
-		expect(post.headers.get("Allow")).toBe("GET, HEAD");
+		const allow = post.headers.get("Allow");
+		expect(new Set(allow?.split(",").map((method) => method.trim()))).toEqual(
+			new Set(["GET", "HEAD"]),
+		);
 	});
 	it("allows embedded images on the overview page", () => {
 		const response = siteResponse(new Request("http://localhost/"), resources);
-		expect(response.headers.get("Content-Security-Policy")).toContain(
-			"img-src 'self' data:",
+		expect(policySources(response, "img-src")).toEqual(
+			expect.arrayContaining(["'self'", "data:"]),
 		);
 	});
 });

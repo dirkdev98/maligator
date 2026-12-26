@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import durationWeights from "./duration-weights.json" with { type: "json" };
 import { test262Key } from "./inventory.ts";
 import type { Test262Dimensions, Test262Goal } from "./inventory.ts";
 import { test262SkipReason } from "./policy.ts";
@@ -65,11 +66,41 @@ export function planTest262(
 				goal,
 				expected,
 				...(skip === undefined ? {} : { skip }),
-				// Interleaving keeps each shard's mix of directories, and therefore its cost, even.
 				shard: (position % shards) + 1,
 			};
 		});
 	});
+	if (shards > 1 && dimensions.backend === "compiled" && dimensions.mode === "normal") {
+		const groupMs: Record<string, number> = durationWeights.groupMs;
+		const outlierMs: Record<string, number> = durationWeights.outlierMs;
+		const work = files.map(({ path }, position) => {
+			const eligible =
+				Number(keys[position * 2]!.skip === undefined) +
+				Number(keys[position * 2 + 1]!.skip === undefined);
+			const group = path.split("/").slice(0, -1).slice(0, 4).join("/");
+			return {
+				position,
+				milliseconds:
+					eligible === 0
+						? 1
+						: (outlierMs[path] ??
+							eligible * (groupMs[group] ?? durationWeights.fallbackMs)),
+			};
+		});
+		const loads = Array<number>(Math.min(shards, files.length)).fill(0);
+		// Variants stay together so the per-file verdict and its baseline comparison
+		// are identical whether computed by one process or merged across shards.
+		for (const item of work.sort(
+			(a, b) => b.milliseconds - a.milliseconds || a.position - b.position,
+		)) {
+			const shard = loads.indexOf(Math.min(...loads));
+			loads[shard]! += item.milliseconds;
+			for (const offset of [0, 1]) {
+				const index = item.position * 2 + offset;
+				keys[index] = { ...keys[index]!, shard: shard + 1 };
+			}
+		}
+	}
 	const hash = createHash("sha256");
 	for (const { key, expected, skip, shard } of keys)
 		hash.update(

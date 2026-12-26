@@ -109,9 +109,11 @@ const scenarios = {
 		const rows = makeRows();
 		rows[1].point.x = NaN;
 		rows[2].point.x = -0;
+		rows[2].delta = -0;
 		rows[3].delta = Infinity;
 		rows[4].point.x = -Infinity;
-		return result(rows);
+		const updated = result(rows);
+		return { ...updated, negativeZero: Object.is(rows[2].point.x, -0) };
 	},
 	changedKinds() {
 		let carry = 1,

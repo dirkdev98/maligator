@@ -228,18 +228,24 @@ async function fetchPool() {
 async function names() {
 	const agent = new transport.Agent();
 	const options = { ...endpoint, localAddress: "127.0.0.1", family: 4 };
-	console.log(agent.getName(options));
+	if (transport === http) console.log(agent.getName(options));
 	if (transport === https) {
-		console.log(
-			agent.getName({
-				...options,
-				servername: "other.example",
-				ca: "ca",
-				rejectUnauthorized: false,
-				pfx: [{ buf: "cert", passphrase: "pass" }],
-				sigalgs: "sig",
-			}),
-		);
+		const tls = {
+			servername: "other.example",
+			ca: "ca",
+			rejectUnauthorized: false,
+			pfx: [{ buf: "cert", passphrase: "pass" }],
+			sigalgs: "sig",
+		};
+		const key = agent.getName({ ...options, ...tls });
+		assert.equal(key, agent.getName({ ...tls, ...options }));
+		for (const field of Object.keys(tls)) {
+			assert.notEqual(
+				key,
+				agent.getName({ ...options, ...tls, [field]: undefined }),
+				field,
+			);
+		}
 		const a = new https.Agent({ keepAlive: true });
 		const cert = require("node:fs").readFileSync(process.env.NODE_EXTRA_CA_CERTS, "utf8");
 		const plain = start(a);

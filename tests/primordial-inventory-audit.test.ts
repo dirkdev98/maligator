@@ -249,11 +249,13 @@ describe("target-specific primordial descriptor audits", () => {
 		[
 			"missing mode",
 			(directory: string) => rmSync(path.join(directory, "inventory-minimal.json")),
+			"ENOENT",
 		],
 		[
 			"missing metadata",
 			(directory: string) =>
 				rmSync(path.join(directory, "inventory-minimal-metadata.json")),
+			"ENOENT",
 		],
 		[
 			"mixed target",
@@ -261,6 +263,7 @@ describe("target-specific primordial descriptor audits", () => {
 				changeMetadata(directory, (metadata) => {
 					metadata.arch = "arm64";
 				}),
+			"Mixed capture targets",
 		],
 		[
 			"mixed source",
@@ -268,6 +271,7 @@ describe("target-specific primordial descriptor audits", () => {
 				changeMetadata(directory, (metadata) => {
 					metadata.source.digest = "e".repeat(64);
 				}),
+			"Mixed capture sources",
 		],
 		[
 			"wrong mode",
@@ -275,6 +279,7 @@ describe("target-specific primordial descriptor audits", () => {
 				changeMetadata(directory, (metadata) => {
 					metadata.mode = "minimal";
 				}),
+			"Invalid capture metadata",
 		],
 		[
 			"wrong configuration",
@@ -282,51 +287,45 @@ describe("target-specific primordial descriptor audits", () => {
 				changeMetadata(directory, (metadata) => {
 					metadata.config.engine.realms = false;
 				}),
+			"Capture configuration mismatch",
 		],
+		...(
+			[
+				["empty roots", phases.map((phase) => ({ ...phase, roots: [] }))],
+				["missing phase", phases.slice(1)],
+				["duplicate phase", [phases[0]!, phases[0]!]],
+				["empty phases", []],
+				["empty descriptor graphs", phases.map((phase) => ({ ...phase, nodes: [] }))],
+			] as const
+		).map(
+			([label, captures]) =>
+				[
+					label,
+					(directory: string) => {
+						writeFileSync(
+							path.join(directory, "inventory-full.json"),
+							JSON.stringify(captures),
+						);
+						changeMetadata(directory, (metadata) => {
+							metadata.phaseDigest = primordialInventoryDigest(captures);
+						});
+					},
+					"Incomplete capture phases",
+				] as const,
+		),
 		[
-			"changed phases",
+			"phase digest mismatch",
 			(directory: string) =>
-				writeFileSync(
-					path.join(directory, "inventory-full.json"),
-					JSON.stringify(phases.map((phase) => ({ ...phase, roots: [] }))),
-				),
-		],
-		[
-			"missing phase",
-			(directory: string) =>
-				writeFileSync(
-					path.join(directory, "inventory-full.json"),
-					JSON.stringify(phases.slice(1)),
-				),
-		],
-		[
-			"duplicate phase",
-			(directory: string) =>
-				writeFileSync(
-					path.join(directory, "inventory-full.json"),
-					JSON.stringify([phases[0], phases[0]]),
-				),
-		],
-		[
-			"empty phases",
-			(directory: string) =>
-				writeFileSync(path.join(directory, "inventory-full.json"), "[]"),
-		],
-		[
-			"empty descriptor graphs",
-			(directory: string) => {
-				const empty = phases.map((phase) => ({ ...phase, nodes: [] }));
-				writeFileSync(path.join(directory, "inventory-full.json"), JSON.stringify(empty));
 				changeMetadata(directory, (metadata) => {
-					metadata.phaseDigest = primordialInventoryDigest(empty);
-				});
-			},
+					metadata.phaseDigest = "0".repeat(64);
+				}),
+			"Capture phase digest mismatch",
 		],
-	] as const)("rejects %s before writing the audit", (_, damage) => {
+	] as const)("rejects %s before writing the audit", (_, damage, reason) => {
 		fixture((directory, file) => {
 			const original = readFileSync(file, "utf8");
 			damage(directory);
-			expect(() => importPrimordialInventoryAudit(directory, file)).toThrow();
+			expect(() => importPrimordialInventoryAudit(directory, file)).toThrow(reason);
 			expect(readFileSync(file, "utf8")).toBe(original);
 		});
 	});

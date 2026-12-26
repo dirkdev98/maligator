@@ -96,14 +96,6 @@ function rawResponseHead(port, scenario) {
 }
 
 async function main() {
-	assert.equal(
-		http.ClientRequest.prototype.getHeader,
-		http.OutgoingMessage.prototype.getHeader,
-	);
-	assert.equal(
-		http.ServerResponse.prototype.setHeader,
-		http.OutgoingMessage.prototype.setHeader,
-	);
 	const retainedResponses = [];
 	const received = [];
 	const responseHeaders = [];

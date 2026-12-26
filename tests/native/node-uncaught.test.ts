@@ -19,10 +19,14 @@ describe("process uncaught exception and unhandled rejection handling", () => {
 	let binaries: { compiled: string; interpreted: string };
 
 	beforeAll(() => {
-		expected = spawnSync(process.execPath, [fixture], {
+		const reference = spawnSync(process.execPath, [fixture], {
 			encoding: "utf8",
 			timeout: NODE_REFERENCE_TIMEOUT_MS,
-		}).stdout;
+		});
+		if (reference.error) throw reference.error;
+		expect(reference.status, reference.stderr).toBe(1);
+		expect(reference.stderr).toMatch(/^Error: fatal$/m);
+		expected = reference.stdout;
 		binaries = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "node-uncaught",
@@ -41,7 +45,7 @@ describe("process uncaught exception and unhandled rejection handling", () => {
 			});
 			expect(result.stdout).toBe(expected);
 			expect(result.status).toBe(1);
-			expect(result.stderr).toContain("fatal");
+			expect(result.stderr).toMatch(/^Uncaught Error: fatal$/m);
 		},
 	);
 });

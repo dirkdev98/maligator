@@ -117,9 +117,14 @@ server.listen(0, "127.0.0.1", () => {
 			check("second connection refused", extraSeen === "");
 		});
 	});
-	// keepAliveTimeout: 400 — an idle reusable connection is reaped well before the
-	// 5s engine default would have fired.
+	let idleDeadlineExpired = false;
+	const idleDeadline = setTimeout(() => {
+		idleDeadlineExpired = true;
+		held.destroy();
+	}, 2500);
 	held.on("close", () => {
+		clearTimeout(idleDeadline);
+		check("configured keepAliveTimeout closed the held connection", !idleDeadlineExpired);
 		check("served the held request", seen.indexOf("HTTP/1.1 200") === 0);
 		server.close(() => {
 			checkChunkExtensions(() => {

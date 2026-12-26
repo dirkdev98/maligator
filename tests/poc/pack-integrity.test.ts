@@ -206,7 +206,8 @@ describe.skipIf(!buildsNative)("a damaged prepared pack", () => {
 		expect(execFileSync(target.output, ["7"], { encoding: "utf8" })).toBe("8 14\n");
 	});
 
-	test("is replaced by the next preparation, which the build then links against", () => {
+	test("replaces a previously verified pack whose image archive was damaged", () => {
+		expect(prepareHostPack({ store }).hit).toBe(true);
 		truncateSync(path.join(path.dirname(packJson), "lib", "libmal_poc_image.a"), 0);
 		const prepared = prepareHostPack({ store });
 		expect({ hit: prepared.hit, packJson: prepared.packJson }).toEqual({
@@ -345,16 +346,6 @@ function exitStatus(target: Project): number | null {
 	return spawnSync(target.output).status;
 }
 
-function expectReplacement(target: Project, manifest: string): void {
-	const reused = exitStatus(target);
-	const clean = build(
-		{ ...target, store: path.join(target.root, "clean-store") },
-		manifest,
-	);
-	expect(clean.status, clean.stderr).toBe(0);
-	expect({ reused, clean: exitStatus(target) }).toEqual({ reused: 23, clean: 23 });
-}
-
 describe.skipIf(!buildsNative)("same-identity pack replacement", () => {
 	let original: string;
 
@@ -374,7 +365,7 @@ describe.skipIf(!buildsNative)("same-identity pack replacement", () => {
 		replaceMain();
 		const restarted = build(target, manifest);
 		expect(restarted.status, restarted.stderr).toBe(0);
-		expectReplacement(target, manifest);
+		expect(exitStatus(target)).toBe(23);
 	});
 
 	test("a resident watcher relinks when a file named only by the link arguments changes", async () => {
@@ -398,7 +389,7 @@ describe.skipIf(!buildsNative)("same-identity pack replacement", () => {
 		} finally {
 			await watcher.quit();
 		}
-		expectReplacement(target, manifest);
+		expect(exitStatus(target)).toBe(23);
 	});
 });
 

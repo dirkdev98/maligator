@@ -8,7 +8,9 @@ import { assertPassLine, buildNativeBinary } from "../../src/test-harness.ts";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-perf-stats-"));
 
 function field(line: string, name: string): number {
-	return Number(line.match(new RegExp(`(?:^|\\s)${name}=([0-9]+)`))?.[1] ?? 0);
+	const value = line.match(new RegExp(`(?:^|\\s)${name}=([0-9]+)(?=\\s|$)`))?.[1];
+	if (value === undefined) throw new Error(`Missing or invalid ${name} in ${line}`);
+	return Number(value);
 }
 
 function reportLine(stderr: string, prefix: string, discriminator?: string): string {

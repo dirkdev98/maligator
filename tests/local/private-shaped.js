@@ -11,6 +11,10 @@ class State {
 		return this.before + this.#value + this.after;
 	}
 
+	readPrivate() {
+		return this.#value;
+	}
+
 	write(value) {
 		this.#value = value;
 	}
@@ -105,8 +109,10 @@ delete deleted.before;
 deleted.write(11);
 check(
 	"delete transition preserves private state",
-	Number.isNaN(deleted.read()) && deleted.after === 3,
+	deleted.readPrivate() === 11 && deleted.after === 3,
 );
+
+check("public field was deleted", !Object.hasOwn(deleted, "before"));
 
 class PrivateArray extends Array {
 	#value = 12;

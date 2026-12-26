@@ -8,7 +8,6 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/node-fs-encoded-writes.mjs";
 const directory = mkdtempSync(join(tmpdir(), "mal-encoded-writes-"));
@@ -37,12 +36,10 @@ it.each([
 	"empty",
 ])("writes and appends the exact decoded bytes for %s", (mode) => {
 	const env = { MAL_FS_ENCODING_CASE: mode };
-	const expected = nodeReferenceOutput([fixture], {
-		env: { ...process.env, ...env },
-		timeout: 10_000,
-	});
 	for (const binary of [pair.compiled, pair.interpreted])
-		expect(runToStdout(binary, { env: { ...STRESS_ENV, ...env } })).toBe(expected);
+		expect(runToStdout(binary, { env: { ...STRESS_ENV, ...env } })).toBe(
+			"encoded writes PASS\n",
+		);
 });
 
 it("admits a large encoded input whose decoded allocation is small", () => {

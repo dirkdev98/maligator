@@ -89,7 +89,7 @@ describe.each(["compiled", "interpreted"] as const)("%s queued callbacks", (back
 			const result = run("top-level");
 			expect(result.status, result.stderr).toBe(1);
 			expect(result.stderr).toContain("Uncaught Error: script failure");
-			expect(result.stderr).not.toContain("Uncaught Error: top-level");
+			expect(result.stdout).not.toContain("top-level microtask ran");
 		});
 	});
 });

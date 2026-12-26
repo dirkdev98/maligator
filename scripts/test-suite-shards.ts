@@ -140,10 +140,14 @@ export function readShardDurations(
 	if (document.schema !== 5 || document.platforms === undefined) {
 		throw new Error("tests/test-suite-durations.json must use schema 5");
 	}
+	const host = platform === "linux" ? `linux-${process.arch}` : platform;
 	const tables = [
 		"linux",
 		platform,
-		...(lane === "sanitizer" ? ["linux-sanitizer", `${platform}-sanitizer`] : []),
+		host,
+		...(lane === "sanitizer"
+			? ["linux-sanitizer", `${platform}-sanitizer`, `${host}-sanitizer`]
+			: []),
 	].filter((name, index, names) => names.indexOf(name) === index);
 	const durations: ShardDurations = {
 		files: new Map(),

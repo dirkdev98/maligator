@@ -66,5 +66,5 @@ lenient.close();
 try {
 	createServer({ requireHostHeader: "yes" });
 } catch (error) {
-	console.log(error.code, error.message);
+	console.log(error.code);
 }

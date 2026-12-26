@@ -29,7 +29,9 @@ const publicFields = [
 	"decodeStrings",
 ];
 const ownPublic = (state) =>
-	Object.keys(state).filter((key) => publicFields.includes(key));
+	Object.keys(state)
+		.filter((key) => publicFields.includes(key))
+		.sort();
 const accessor = (prototype, key) => {
 	const descriptor = Object.getOwnPropertyDescriptor(prototype, key);
 	return `${key}:${typeof descriptor.get}/${typeof descriptor.set}/${descriptor.enumerable}/${descriptor.configurable}`;
@@ -193,7 +195,7 @@ const accessor = (prototype, key) => {
 			.filter((key) => key !== "_eventsCount")
 			.sort()
 			.join(",");
-	console.log("PassThrough keys:", Object.keys(new PassThrough()).join(","));
+	console.log("PassThrough keys:", Object.keys(new PassThrough()).sort().join(","));
 	console.log("Readable keys:", ownKeys(new Readable({ read() {} })));
 	console.log(
 		"Writable keys:",

@@ -4,9 +4,9 @@ import { stripVTControlCharacters } from "node:util";
 
 const usage = `usage: node scripts/test-suite-durations.ts RUN_LOG...
 
-Rebuilds tests/test-suite-durations.json from GitHub Actions logs, either
+Updates tests/test-suite-durations.json from GitHub Actions logs, either
 \`gh run view RUN_ID --log\` output or per-job logs prefixed with "JOB<TAB>STEP<TAB>".
-Jobs named "Linux ..." record the linux table and "macOS ..." the darwin table;
+Linux jobs record separate x64 and ARM64 tables. macOS jobs record the darwin table;
 sanitizer jobs record a separate "-sanitizer" table for that platform. Each file and
 stage keeps two durations: the median of its observations for pushes that find the
 caches warm, and the longest for pushes that rebuild them. The tables only balance CI
@@ -19,7 +19,8 @@ if (logs.length === 0 || logs.includes("-h") || logs.includes("--help")) {
 }
 
 const platforms: ReadonlyArray<[RegExp, string]> = [
-	[/^Linux\b/, "linux"],
+	[/^Linux ARM64\b/, "linux-arm64"],
+	[/^(Linux|Slow unit integration)\b/, "linux-x64"],
 	[/^macOS\b/, "darwin"],
 ];
 // Vitest prints `✓ native tests/native/x.test.ts (3 tests) 1234ms` per file; package
@@ -94,20 +95,32 @@ function summarize(observations: Observations): Record<string, [number, number]>
 }
 
 const output = path.resolve(import.meta.dirname, "../tests/test-suite-durations.json");
-const document = {
-	schema: 5,
-	platforms: Object.fromEntries(
+const document = JSON.parse(readFileSync(output, "utf8")) as {
+	schema: number;
+	platforms: Record<
+		string,
+		{ files: Record<string, [number, number]>; stages: Record<string, [number, number]> }
+	>;
+};
+if (document.schema !== 5) throw new Error("expected duration schema 5");
+Object.assign(
+	document.platforms,
+	Object.fromEntries(
 		[...tables]
 			.sort(([left], [right]) => (left < right ? -1 : 1))
 			.map(([platform, table]) => [
 				platform,
 				{
-					files: summarize(table.files),
-					stages: summarize(table.stages),
+					files: { ...document.platforms[platform]?.files, ...summarize(table.files) },
+					stages: { ...document.platforms[platform]?.stages, ...summarize(table.stages) },
 				},
 			]),
 	),
-};
+);
+for (const table of Object.values(document.platforms)) {
+	table.files = Object.fromEntries(Object.entries(table.files).sort());
+	table.stages = Object.fromEntries(Object.entries(table.stages).sort());
+}
 // Pairs stay on one line, as the formatter keeps them.
 const pair = /\[\n\t+([\d.]+),\n\t+([\d.]+)\n\t+\]/g;
 writeFileSync(

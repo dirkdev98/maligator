@@ -1,7 +1,6 @@
 # Slow pure-TypeScript or subprocess-heavy integration tests run only in full.
 tests/cache-reader-prune.test.ts
 tests/toolchain.test.ts
-tests/linux-diagnostic.test.ts
 tests/test-process.test.ts
 tests/fuzz-cli.test.ts
 tests/test262-input-cache.test.ts
@@ -11,7 +10,6 @@ tests/bench-http-comparison-runner.test.ts
 tests/bench-http-ordinary.test.ts
 tests/development-driver.test.ts
 tests/documentation-container.test.ts
-tests/site-deployment.test.ts
 tests/ffi-check.test.ts
 tests/ffi-inspect.test.ts
 tests/ffi-library.test.ts

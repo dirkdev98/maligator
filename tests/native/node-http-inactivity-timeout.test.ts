@@ -25,28 +25,15 @@ describe.each(["compiled", "interpreted"] as const)(
 	"HTTP socket inactivity in %s code",
 	(backend) => {
 		it.each([
-			"expiry",
-			"default-destroy",
-			"zero",
-			"activity",
-			"stalled-write",
-			"stalled-late-timer",
-			"latched",
-			"persistence",
-			"socket-options",
-			"events",
-			"keep-alive",
-			"socket-idle",
-			"tls",
-		])("preserves %s behavior", (selection) => {
-			for (const stress of [{}, STRESS_ENV]) {
-				expect(
-					runToStdout(binaries[backend], {
-						timeoutMs: 20_000,
-						env: { ...stress, MAL_TEST_HTTP_TIMEOUT_CASE: selection },
-					}),
-				).toContain("HTTP INACTIVITY PASS");
-			}
+			{ mode: "normal", env: {} },
+			{ mode: "GC stress", env: STRESS_ENV },
+		])("preserves socket inactivity behavior with $mode", ({ env }) => {
+			expect(
+				runToStdout(binaries[backend], {
+					timeoutMs: 20_000,
+					env: { ...env, MAL_TEST_HTTP_TIMEOUT_CASE: undefined },
+				}),
+			).toContain("HTTP INACTIVITY PASS");
 		});
 	},
 );

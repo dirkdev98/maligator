@@ -24,6 +24,7 @@ const tree = path.join(root, "tree");
 const entry = path.join(root, "entry.mjs");
 
 describe("maligator:assets outside a build", () => {
+	let initial: Array<string>;
 	const patternCases: Array<AssetPatternCase> = [];
 
 	function patternListings(): string {
@@ -73,6 +74,7 @@ console.log(JSON.stringify([${patternListings()}]));
 			path.join(root, "maligator.build.ts"),
 			"export default { engine: { realms: false, intl: { enabled: false } } };\n",
 		);
+		initial = observe();
 	});
 
 	function observe(): Array<string> {
@@ -86,7 +88,7 @@ console.log(JSON.stringify([${patternListings()}]));
 	}
 
 	it("reads the declared files in place, with no snapshot", () => {
-		const [listing, size, file, directory, missing] = observe();
+		const [listing, size, file, directory, missing] = initial;
 		expect(listing).toBe("keep.txt:keep");
 		expect(size).toBe("4");
 		expect(file).toBe(path.join(tree, "keep.txt"));
@@ -111,7 +113,7 @@ console.log(JSON.stringify([${patternListings()}]));
 	});
 
 	it("matches Unicode code points within a live directory member name", () => {
-		const matches = JSON.parse(observe()[5]!) as Array<boolean>;
+		const matches = JSON.parse(initial[5]!) as Array<boolean>;
 		for (const [index, { pattern, name, matches: expected }] of patternCases.entries()) {
 			expect(matches[index], `${pattern} against ${JSON.stringify(name)}`).toBe(expected);
 		}

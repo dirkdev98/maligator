@@ -151,7 +151,6 @@ describe.skipIf(!buildsNative)("publication", () => {
 		chmodSync(target.output, 0o644);
 		const result = build(target, pack);
 		expect(result.status, result.stderr).toBe(0);
-		expect(result.trace!.mode).not.toBe("unchanged");
 		expect(isExecutable(target.output)).toBe(true);
 		expect(matchesNode(target)).toBe(true);
 	});

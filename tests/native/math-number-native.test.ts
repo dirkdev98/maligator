@@ -31,6 +31,7 @@ describe("native numeric Math emission", () => {
 	let compiled: string;
 	let interpreted: string;
 	let expected: string;
+	let compiledOutput: string;
 
 	beforeAll(() => {
 		expected = nodeReferenceOutput([fixture]);
@@ -41,15 +42,16 @@ describe("native numeric Math emission", () => {
 			outDir,
 		});
 		({ compiled, interpreted } = pair);
+		compiledOutput = runToStdout(compiled);
 	});
 
 	it("matches Node for exact operations at rounding and signed-zero boundaries", () => {
-		expect(exactLines(runToStdout(compiled))).toEqual(exactLines(expected));
+		expect(exactLines(compiledOutput)).toEqual(exactLines(expected));
 	});
 
 	it("matches the interpreter for all numeric Math operations and GC stress", () => {
 		const reference = runToStdout(interpreted);
-		expect(runToStdout(compiled)).toBe(reference);
+		expect(compiledOutput).toBe(reference);
 		expect(runToStdout(compiled, { env: { MAL_HOST_GC: "1", ...STRESS_ENV } })).toBe(
 			reference,
 		);

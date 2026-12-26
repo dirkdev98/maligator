@@ -11,6 +11,10 @@ import {
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/generator-fusion.mjs";
+let expected: Record<string, unknown>;
+beforeAll(() => {
+	expected = JSON.parse(nodeReferenceOutput([fixture])) as Record<string, unknown>;
+});
 const outDir = mkdtempSync(join(tmpdir(), "mal-generator-fusion-native-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
@@ -22,15 +26,17 @@ describe.each([
 	},
 ])("$title", ({ primordials }) => {
 	let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
-	let expected: Record<string, unknown>;
+	let normal: Array<Record<string, unknown>>;
 	beforeAll(() => {
-		expected = JSON.parse(nodeReferenceOutput([fixture])) as Record<string, unknown>;
 		pair = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: `generator-fusion-${primordials}`,
 			outDir,
 			config: resolveBuildConfig({ engine: { primordials } }),
 		});
+		normal = [pair.compiled, pair.interpreted].map(
+			(binary) => JSON.parse(runToStdout(binary)) as Record<string, unknown>,
+		);
 	});
 	it.each([
 		{
@@ -74,10 +80,7 @@ describe.each([
 		{ scenario: "delegated", behavior: "reads the results of a delegate in order" },
 		{ scenario: "suspendedState", behavior: "keeps what only a suspended body has" },
 	])("$behavior", ({ scenario }) => {
-		for (const binary of [pair.compiled, pair.interpreted])
-			expect(
-				(JSON.parse(runToStdout(binary)) as Record<string, unknown>)[scenario],
-			).toEqual(expected[scenario]);
+		for (const output of normal) expect(output[scenario]).toEqual(expected[scenario]);
 	});
 	it("preserves traversal and fallback state through collection", () => {
 		for (const binary of [pair.compiled, pair.interpreted])

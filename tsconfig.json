@@ -3,6 +3,7 @@
 	"compilerOptions": {
 		"noEmit": true,
 		"incremental": true,
+		"tsBuildInfoFile": ".cache/type-check/tsconfig.tsbuildinfo",
 		"target": "ESNext",
 		"module": "NodeNext",
 		"skipLibCheck": true,

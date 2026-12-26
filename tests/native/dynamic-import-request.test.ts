@@ -13,7 +13,7 @@ function compareImport(
 	name: string,
 	source: string,
 	dependencies: Record<string, string>,
-	reference?: string,
+	reference?: string | { stdout: string },
 	main = "main.mjs",
 ) {
 	const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-import-request-"));
@@ -26,10 +26,12 @@ function compareImport(
 		const expected =
 			reference === undefined
 				? nodeReferenceOutput([fixture])
-				: nodeReferenceOutput(["--js-defer-import-eval", "--input-type=module", "-"], {
-						cwd: outDir,
-						input: reference,
-					});
+				: typeof reference === "string"
+					? nodeReferenceOutput(["--js-defer-import-eval", "--input-type=module", "-"], {
+							cwd: outDir,
+							input: reference,
+						})
+					: reference.stdout;
 		const pair = buildBackendPairFromOneProgramImage({ fixture, name, outDir });
 		for (const binary of [pair.compiled, pair.interpreted])
 			for (const env of [{}, STRESS_ENV])
@@ -175,7 +177,7 @@ it("rejects a dependency's unknown import attribute as a SyntaxError", () => {
 			"keyed.mjs": 'import "./effect.mjs" with { flavor: "plain" };',
 			"effect.mjs": 'console.log("unexpected evaluation");',
 		},
-		`console.log("SyntaxError");`,
+		{ stdout: "SyntaxError\n" },
 	);
 }, 300_000);
 
@@ -242,7 +244,7 @@ import bytes from "./marked.txt" with { type: "bytes" };
 console.log(text.length, data.length, bytes.length);
 `,
 		{ "marked.txt": "\uFEFFLinden", "marked.json": '\uFEFF"Willow"' },
-		`console.log(6, 6, 9);`,
+		{ stdout: "6 6 9\n" },
 	);
 }, 300_000);
 
@@ -256,9 +258,7 @@ console.log(data.name, text, (await load("json")) === data, (await load("text"))
 console.log((await load("bytes")).length);
 `,
 		{ "roster.json": '{"name":"Linden"}' },
-		`console.log("Linden", '{"name":"Linden"}', true, true);
-console.log(17);
-`,
+		{ stdout: 'Linden {"name":"Linden"} true true\n17\n' },
 		"app/bin/main.mjs",
 	);
 }, 300_000);

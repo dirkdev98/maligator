@@ -463,11 +463,13 @@ Object.defineProperty(toJSONThrowing, "later", {
 		return 2;
 	},
 });
+let toJSONError;
 try {
 	JSON.stringify(toJSONThrowing);
 } catch (error) {
-	check(error === marker, "toJSON preserves the thrown value");
+	toJSONError = error;
 }
+check(toJSONError === marker, "toJSON preserves the thrown value");
 check(toJSONLog.join(",") === "toJSON", "toJSON throws stop later getters");
 
 const replacerLog = [];
@@ -479,6 +481,7 @@ Object.defineProperty(replacerThrowing, "later", {
 		return 3;
 	},
 });
+let replacerError;
 try {
 	JSON.stringify(replacerThrowing, function (key, value) {
 		if (key !== "") replacerLog.push("replace:" + key);
@@ -486,8 +489,9 @@ try {
 		return value;
 	});
 } catch (error) {
-	check(error === marker, "replacer preserves the thrown value");
+	replacerError = error;
 }
+check(replacerError === marker, "replacer preserves the thrown value");
 check(
 	replacerLog.join(",") === "replace:first,replace:second",
 	"replacer throws after scratch reuse and stops later getters",

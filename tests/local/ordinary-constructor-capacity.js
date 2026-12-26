@@ -1,5 +1,7 @@
 const observations = [];
-const collect = typeof gc === "function" ? gc : () => {};
+const collect = globalThis.__mal_collect_garbage ?? globalThis.gc;
+if (process.env.MAL_HOST_GC === "1" && typeof collect !== "function")
+	throw new Error("expected a host collection hook");
 
 function Pair(left, right) {
 	this.left = left;
@@ -11,7 +13,7 @@ const kept = [];
 for (let index = 0; index < 64; index++) {
 	kept.push(new PairConstructor(index, kept.at(-1)));
 }
-collect();
+collect?.();
 observations.push([kept.at(-1).left, kept.at(-1).right === kept.at(-2)]);
 
 const grown = kept[0];
@@ -19,7 +21,7 @@ grown.extra = "third";
 grown.tail = "fourth";
 delete grown.left;
 Object.defineProperty(grown, "right", { get: () => "accessor" });
-collect();
+collect?.();
 observations.push([Object.keys(grown), grown.extra, grown.tail, grown.right]);
 
 function Conditional(flag) {
@@ -38,7 +40,7 @@ function SetterPair(left, right) {
 const setterObservations = [];
 Object.defineProperty(SetterPair.prototype, "right", {
 	set(value) {
-		collect();
+		collect?.();
 		setterObservations.push([value, Object.keys(this), Object.hasOwn(this, "right")]);
 	},
 });
@@ -52,7 +54,7 @@ function Observed(observer) {
 }
 const observed = new Observed((receiver) => {
 	observations.push(Object.keys(receiver));
-	collect();
+	collect?.();
 });
 observations.push(Object.keys(observed));
 
@@ -68,7 +70,7 @@ try {
 	new new Proxy(Constrained, {})((receiver) => {
 		blockedReceiver = receiver;
 		Object.preventExtensions(receiver);
-		collect();
+		collect?.();
 	});
 } catch (error) {
 	blocked = error instanceof TypeError;

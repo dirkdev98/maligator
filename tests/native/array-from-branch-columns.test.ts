@@ -18,7 +18,30 @@ const outDir = mkdtempSync(join(tmpdir(), "mal-array-branch-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 let precise: string;
+const scenarios = [
+	"left",
+	"right",
+	"single",
+	"global",
+	"method",
+	"subclass",
+	"published",
+	"sequential-left",
+	"sequential-right",
+	"external",
+	"second-traversal",
+	"iterator",
+	"abrupt",
+];
+const expected = new Map<string, string>();
 beforeAll(() => {
+	for (const scenario of scenarios)
+		expected.set(
+			scenario,
+			nodeReferenceOutput([fixture], {
+				env: { ...process.env, ARRAY_BRANCH_CASE: scenario },
+			}),
+		);
 	const config = resolveBuildConfig({
 		engine: {
 			primordials: "mutable",
@@ -41,12 +64,7 @@ beforeAll(() => {
 		nativeStackRoots: "precise",
 	});
 });
-function expected(scenario: string): string {
-	return nodeReferenceOutput([fixture], {
-		env: { ...process.env, ARRAY_BRANCH_CASE: scenario },
-	});
-}
-function run(binary: string, scenario: string, stress = false) {
+function run(binary: string, scenario: string, expected: string, stress = false) {
 	const invocation = resolveHarnessExecutionInvocation(binary);
 	const environment = {
 		ARRAY_BRANCH_CASE: scenario,
@@ -58,32 +76,18 @@ function run(binary: string, scenario: string, stress = false) {
 		timeout: scaledNativeRunTimeoutMs(15000, environment),
 	});
 	expect(result.status, result.stderr || result.signal || "no exit status").toBe(0);
-	expect(result.stdout).toBe(expected(scenario));
+	expect(result.stdout).toBe(expected);
 }
 describe("Array.from records selected by a branch", () => {
-	it.each([
-		"left",
-		"right",
-		"single",
-		"global",
-		"method",
-		"subclass",
-		"published",
-		"sequential-left",
-		"sequential-right",
-		"external",
-		"second-traversal",
-		"iterator",
-		"abrupt",
-	])("preserves the %s records and their observers", (scenario) => {
+	it.each(scenarios)("preserves the %s records and their observers", (scenario) => {
 		for (const binary of [pair.compiled, pair.interpreted, precise])
-			run(binary, scenario);
+			run(binary, scenario, expected.get(scenario)!);
 	});
 	it.each(["left", "right", "single", "method", "sequential-left"])(
 		"roots %s through GC stress",
 		(scenario) => {
 			for (const binary of [pair.compiled, pair.interpreted, precise])
-				run(binary, scenario, true);
+				run(binary, scenario, expected.get(scenario)!, true);
 		},
 	);
 });

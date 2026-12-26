@@ -187,11 +187,13 @@ if (process.env.RELATIVE_SCENARIO === "rounding") {
 			throw new Error("numbering system precedence changed");
 	}
 	let boxed;
+	const optionReads = [];
 	Object.defineProperty(Boolean.prototype, "localeMatcher", {
 		configurable: true,
 		get() {
 			if (typeof this !== "object") throw new Error("options were not boxed");
 			boxed = this;
+			optionReads.push("localeMatcher");
 			collect();
 			return "lookup";
 		},
@@ -200,12 +202,15 @@ if (process.env.RELATIVE_SCENARIO === "rounding") {
 		configurable: true,
 		get() {
 			if (this !== boxed) throw new Error("options were boxed more than once");
+			optionReads.push("numberingSystem");
 			collect();
 			return "latn";
 		},
 	});
 	try {
 		new Intl.RelativeTimeFormat("en", true);
+		if (optionReads.join(",") !== "localeMatcher,numberingSystem")
+			throw new Error("Boolean option getters were skipped or reordered");
 	} finally {
 		delete Boolean.prototype.localeMatcher;
 		delete Boolean.prototype.numberingSystem;

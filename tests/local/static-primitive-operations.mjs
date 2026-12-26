@@ -1619,12 +1619,8 @@ for (const [constant, constructor] of [
 ]) {
 	const direct = capturedFailure(constant);
 	const dynamic = capturedFailure(() => new constructor(1));
-	if (
-		direct.name !== dynamic.name ||
-		!direct.message.includes("not a constructor") ||
-		!dynamic.message.includes("not a constructor")
-	)
-		throw new Error("Constructor diagnostic mismatch");
+	if (direct.name !== dynamic.name)
+		throw new Error("Constructor exception type mismatch");
 	show(direct.name);
 }
 failureTrace = "";

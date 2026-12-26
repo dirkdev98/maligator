@@ -71,10 +71,10 @@ it("reuses the namespace of an argv-selected finite import", () => {
 		outDir,
 		config: resolveBuildConfig({ engine: { eval: false } }),
 	});
-	for (const binary of [pair.compiled, pair.interpreted]) {
-		const { executable, args } = resolveHarnessExecutionInvocation(binary);
-		for (const selection of ["test", "missing"]) {
-			const expected = nodeReferenceOutput([entry, selection]);
+	for (const selection of ["test", "missing"]) {
+		const expected = nodeReferenceOutput([entry, selection]);
+		for (const binary of [pair.compiled, pair.interpreted]) {
+			const { executable, args } = resolveHarnessExecutionInvocation(binary);
 			expect(
 				execFileSync(executable, [...args, selection], {
 					encoding: "utf8",

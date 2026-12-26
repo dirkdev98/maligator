@@ -171,6 +171,10 @@ describe("structured clone and shared typed-array semantics", () => {
 
 describe("Atomics element operations", () => {
 	const fixture = "tests/local/shared-memory-atomics/element-paths.mjs";
+	let expected: string;
+	beforeAll(() => {
+		expected = nodeReferenceOutput([fixture]);
+	});
 	for (const compiled of [true, false]) {
 		it(`match Node on fast-path and fully validated operands (${compiled ? "native" : "interpreted"})`, () => {
 			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-atomics-element-paths-"));
@@ -182,7 +186,7 @@ describe("Atomics element operations", () => {
 					outDir,
 					compiled,
 				});
-				expect(runToStdout(binary)).toBe(nodeReferenceOutput([fixture]));
+				expect(runToStdout(binary)).toBe(expected);
 			} finally {
 				rmSync(outDir, { recursive: true, force: true });
 			}

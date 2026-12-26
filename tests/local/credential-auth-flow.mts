@@ -141,9 +141,8 @@ check(
 );
 check("an unknown token does not resolve", !sessions.has(digestOf("A".repeat(43))));
 check(
-	"the stored digest matches the one-shot hash",
-	digestOf(sessionToken) ===
-		createHash("sha256").update(Buffer.from(sessionToken, "base64url")).digest("hex"),
+	"a known token resolves to the SHA-256 digest of its decoded bytes",
+	digestOf("YWJj") === "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
 );
 
 // 8. bias-free access codes and eight-digit passcodes

@@ -157,6 +157,43 @@ class CustomIteratorMap extends Map {
 	}
 }
 cursorResults.push(cursorValues(new CustomIteratorMap()));
+check(
+	"cursors visit ordered entries and observe mutation",
+	JSON.stringify(cursorResults) ===
+		JSON.stringify([
+			[
+				[1, 10],
+				[2, 20],
+				[3, 30],
+			],
+			[1, 2, 3],
+			[10, 20, 30],
+			[
+				[1, 10],
+				[2, 20],
+				[3, 30],
+			],
+			[1, 2, 3],
+			[1, 2, 3],
+			[1, 2, 3],
+			[
+				[1, 1],
+				[2, 2],
+				[3, 3],
+			],
+			[
+				[1, 10],
+				[3, 30],
+				[4, 40],
+				[6, 60],
+			],
+			[1, 3, 4, 6],
+			[7, 8],
+			["a", "🙂"],
+			["plain"],
+			["subclass"],
+		]),
+);
 
 function makeNewTarget(marker, onGet) {
 	return new Proxy(function () {}, {
@@ -1411,6 +1448,7 @@ check(
 );
 
 if (mutablePrimordials) {
+	const mutableCursorResults = [];
 	const mapIterator = Map.prototype[Symbol.iterator];
 	const iteratorPrototype = Object.getPrototypeOf(cursorMap.entries());
 	const next = iteratorPrototype.next;
@@ -1418,19 +1456,19 @@ if (mutablePrimordials) {
 		Map.prototype[Symbol.iterator] = function* () {
 			yield "replacement";
 		};
-		cursorResults.push(cursorValues(cursorMap));
+		mutableCursorResults.push(cursorValues(cursorMap));
 	} finally {
 		Map.prototype[Symbol.iterator] = mapIterator;
 	}
 	try {
 		let steps = 0;
 		const replacement = () => ({ value: "replacement next", done: steps++ > 0 });
-		cursorResults.push(
+		mutableCursorResults.push(
 			cursorValues(cursorMap, () => {
 				iteratorPrototype.next = replacement;
 			}),
 		);
-		cursorResults.push(cursorValues(cursorMap));
+		mutableCursorResults.push(cursorValues(cursorMap));
 	} finally {
 		iteratorPrototype.next = next;
 	}
@@ -1444,19 +1482,20 @@ if (mutablePrimordials) {
 			closed.push(this.next().value);
 			return { done: true };
 		};
-		cursorResults.push(
+		mutableCursorResults.push(
 			exitCollectionLoop(closeMap, "break"),
 			exitCollectionLoop(closeMap, "return"),
 		);
 		try {
 			exitCollectionLoop(closeMap, "throw");
 		} catch (error) {
-			cursorResults.push(error);
+			mutableCursorResults.push(error);
 		}
-		cursorResults.push(closed);
+		mutableCursorResults.push(closed);
 	} finally {
 		delete iteratorPrototype.return;
 	}
+	console.log("MUTABLE CURSORS " + JSON.stringify(mutableCursorResults));
 }
 
 console.log("CURSORS " + JSON.stringify(cursorResults));

@@ -344,6 +344,7 @@ if (["map", "weakMap", "set", "weakSet"].includes(kind)) {
 			};
 		},
 	};
+	let adderError;
 	try {
 		construct(
 			Map,
@@ -355,8 +356,9 @@ if (["map", "weakMap", "set", "weakSet"].includes(kind)) {
 			source,
 		);
 	} catch (error) {
-		assert(error instanceof TypeError, "noncallable adder");
+		adderError = error;
 	}
+	assert(adderError instanceof TypeError, "noncallable adder");
 	assert(acquired === 0, "noncallable before iterator");
 	let wrongBrandClosed = 0;
 	const iterator = [[key, 8]][Symbol.iterator]();

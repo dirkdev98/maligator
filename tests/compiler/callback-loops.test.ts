@@ -130,10 +130,29 @@ test("a call that a module repeats gets a loop", () => {
 });
 
 test("only the first of two calls that share a callback gets a loop", () => {
-	expect(
-		loopsOf(`export function use(list, other) {
+	const { ir } = planUse({
+		"main.js": `export function use(list, other) {
 	const callback = (item) => item === 1
 	return [list.some(callback), other.some(callback)]
-}`),
-	).toBe(1);
+}`,
+	});
+	const receivers = [...ir.op.keys()].flatMap((at) =>
+		ir.op[at] === Op.PresentElement ? [ir.a[at]!] : [],
+	);
+	expect(receivers.map((receiver) => [ir.op[receiver], ir.a[receiver]])).toEqual([
+		[Op.Param, 0],
+	]);
+	const other = ir.op.findIndex((op, at) => op === Op.Param && ir.a[at] === 1);
+	expect(other).toBeGreaterThanOrEqual(0);
+	expect(
+		ir.op.some((op, at) => {
+			const read = ir.a[at]!;
+			return (
+				op === Op.CallMethod &&
+				ir.operands[ir.b[at]!] === other &&
+				ir.op[read] === Op.GetNamed &&
+				ir.names[ir.b[read]!] === "some"
+			);
+		}),
+	).toBe(true);
 });

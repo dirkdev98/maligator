@@ -15,7 +15,9 @@ const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-symbol-tagged-receiver-")
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 function field(line: string, name: string): number {
-	return Number(line.match(new RegExp(`(?:^|\\s)${name}=([0-9]+)`))?.[1] ?? -1);
+	const value = line.match(new RegExp(`(?:^|\\s)${name}=([0-9]+)(?=\\s|$)`))?.[1];
+	if (value === undefined) throw new Error(`Missing or invalid ${name} in ${line}`);
+	return Number(value);
 }
 
 describe("receivers tagged with a public symbol", () => {

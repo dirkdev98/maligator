@@ -103,17 +103,14 @@ function matchesTruth(solution: FactSolution<boolean>, state: ReachState): boole
 }
 
 /** Refreshes every old/new pair and counts results that differ from the new state's truth. */
-function wrongRefreshes(
-	reset: boolean,
-	orders: ReadonlyArray<ReadonlyArray<string>>,
-): number {
+function wrongRefreshes(orders: ReadonlyArray<ReadonlyArray<string>>): number {
 	let wrong = 0;
 	for (const [from, before] of STATES.entries()) {
 		for (const after of STATES) {
 			const dirty = changedNodes(before, after);
 			for (const order of orders) {
 				const refreshed = refreshFacts(after.graph, SOLVED[from], dirty, {
-					reset,
+					reset: true,
 					order,
 				});
 				if (!matchesTruth(refreshed, after)) wrong++;
@@ -131,12 +128,28 @@ describe("fact solver", () => {
 	});
 
 	test("refreshing any old solution after any change agrees with the truth in every visit order", () => {
-		expect(wrongRefreshes(true, ORDERS)).toBe(0);
+		expect(wrongRefreshes(ORDERS)).toBe(0);
 	});
 
 	test("a refresh that starts cycles from their old values keeps answers no seed justifies", () => {
-		// The count matches the reference model of the faulty solver over the same pairs.
-		expect(wrongRefreshes(false, [NODES])).toBe(22_320);
+		const graph = (seeded: boolean): FactGraph<boolean> => ({
+			nodes: ["a", "b"],
+			dependencies: (node) => [node === "a" ? "b" : "a"],
+			transfer: (node, value) =>
+				(node === "a" && seeded) || value(node === "a" ? "b" : "a"),
+			bottom: false,
+			join: (left, right) => left || right,
+			equal: (left, right) => left === right,
+		});
+		const before = solveFacts(graph(true));
+		const after = graph(false);
+		const changed = new Set(["a"]);
+		expect(refreshFacts(after, before, changed, { reset: false }).values.get("b")).toBe(
+			true,
+		);
+		expect(refreshFacts(after, before, changed, { reset: true }).values.get("b")).toBe(
+			false,
+		);
 	});
 });
 

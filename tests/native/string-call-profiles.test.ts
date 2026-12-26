@@ -30,6 +30,7 @@ describe("constant string call differential", () => {
 		(primordials) => {
 			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-string-call-profiles-"));
 			try {
+				const env = { STRING_CALL_MUTABLE: primordials === "mutable" ? "1" : "0" };
 				const cases = constantStringCallCases.flatMap((entry, index) =>
 					constantCallProfiles.map((profile) => ({
 						entry,
@@ -58,8 +59,10 @@ for(let index=0;index<cases.length;index++) {
   catch(error){caught=error===sentinel;}
   if(!caught)throw new Error('lost callback exception '+index);
 }
+const mutable = process.env.STRING_CALL_MUTABLE === '1';
+if (Object.isExtensible(String.prototype) !== mutable) throw new Error('unexpected String.prototype mutability');
 const original=String.prototype.toLowerCase;
-if(Object.isExtensible(String.prototype)) {
+if(mutable) {
   const iterator=globalThis.probe_${constantStringCallCases.findIndex(([callee]) => callee === "String.prototype.toLowerCase")}_suspension(value=>value);
   const first=iterator.next().value;
   try { String.prototype.toLowerCase=()=> 'changed';if(iterator.next().value!=='changed')throw new Error('missed mutation'); }
@@ -85,7 +88,9 @@ console.log('apply-getters',String.prototype.toLocaleLowerCase.apply('I',{
 }),events.join('|'));
 `,
 				);
-				const expected = nodeReferenceOutput([fixture]);
+				const expected = nodeReferenceOutput([fixture], {
+					env: { ...process.env, STRING_CALL_MUTABLE: "1" },
+				});
 				const pair = buildBackendPairFromOneProgramImage({
 					fixture,
 					name: "string-call-profiles",
@@ -95,8 +100,8 @@ console.log('apply-getters',String.prototype.toLocaleLowerCase.apply('I',{
 					outDir,
 				});
 				for (const binary of [pair.compiled, pair.interpreted]) {
-					expect(runToStdout(binary)).toBe(expected);
-					expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
+					expect(runToStdout(binary, { env })).toBe(expected);
+					expect(runToStdout(binary, { env: { ...env, ...STRESS_ENV } })).toBe(expected);
 				}
 			} finally {
 				rmSync(outDir, { recursive: true, force: true });
@@ -157,6 +162,7 @@ describe("dynamic string call differential", () => {
 		(primordials) => {
 			const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-dynamic-string-profiles-"));
 			try {
+				const env = { STRING_CALL_MUTABLE: primordials === "mutable" ? "1" : "0" };
 				const cases = dynamicStringCallCases.flatMap(
 					([callee, receiver, args, expression], index) =>
 						dynamicCallProfiles.map((profile) => ({
@@ -203,6 +209,8 @@ function observed_${method}(x,locale,effect){const value=String(x);const first=v
 function unused_${method}(x,y){const value=String(x),locale=String(y);value.${method}(locale);return 17;}globalThis.unused_${method}=unused_${method};`,
 	)
 	.join("\n")}
+const mutable = process.env.STRING_CALL_MUTABLE === '1';
+if (Object.isExtensible(String.prototype) !== mutable) throw new Error('unexpected String.prototype mutability');
 for(const method of ['toLocaleLowerCase','toLocaleUpperCase']){
  const run=globalThis['repeated_'+method],observed=globalThis['observed_'+method],unused=globalThis['unused_'+method];
  for(const locale of ['tr','tr-TR','lt','en-US','bad!']){
@@ -214,7 +222,7 @@ for(const method of ['toLocaleLowerCase','toLocaleUpperCase']){
  const locales={get length(){events.push('length');return 1;},get 0(){events.push('locale');return selected;}};
  console.log('repeated-getters',method,observed('Ii',locales,()=>{selected='tr';events.push('effect');}),events.join('|'));
  const original=String.prototype[method];
- if(Object.isExtensible(String.prototype)){
+ if(mutable){
   try{if(run('Ii','en-US',value=>{if(value!=='extra')String.prototype[method]=()=> 'changed';})!==false)throw new Error('lost repeated mutation');}finally{String.prototype[method]=original;}
  }
 }
@@ -239,7 +247,7 @@ for(const run of [resumedSearch,unionSearch]){
  if(!caught)throw new Error('lost resumed regexp check');
 }
 const suspendedOriginal=String.prototype.includes;
-if(Object.isExtensible(String.prototype)){
+if(mutable){
  const iterator=suspendedSearch('abc','b',0);iterator.next();
  try{String.prototype.includes=()=> 'changed';if(iterator.next().value!=='changed')throw new Error('lost suspended mutation');}finally{String.prototype.includes=suspendedOriginal;}
 }
@@ -256,13 +264,16 @@ for(const method of ${JSON.stringify(methods)}){
  const input=value=>({[Symbol.toPrimitive](hint){events.push(hint);return value;}});
  console.log('order',method,run(input('ab'),input('b'),input(0)),events.join('|'));
  const original=String.prototype[method];
- if(Object.isExtensible(String.prototype)){
+ if(mutable){
   try{String.prototype[method]=()=> 'changed';if(run('a','b',0)!=='changed')throw new Error('lost mutation');}finally{String.prototype[method]=original;}
  }
 }
 `,
 				);
-				const expected = nodeReferenceOutput([fixture], { maxBuffer: 16 * 1024 * 1024 });
+				const expected = nodeReferenceOutput([fixture], {
+					maxBuffer: 16 * 1024 * 1024,
+					env: { ...process.env, STRING_CALL_MUTABLE: "1" },
+				});
 				const pair = buildBackendPairFromOneProgramImage({
 					fixture,
 					name: "dynamic-string-profiles",
@@ -272,8 +283,8 @@ for(const method of ${JSON.stringify(methods)}){
 					outDir,
 				});
 				for (const binary of [pair.compiled, pair.interpreted]) {
-					expect(runToStdout(binary)).toBe(expected);
-					expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
+					expect(runToStdout(binary, { env })).toBe(expected);
+					expect(runToStdout(binary, { env: { ...env, ...STRESS_ENV } })).toBe(expected);
 				}
 			} finally {
 				rmSync(outDir, { recursive: true, force: true });

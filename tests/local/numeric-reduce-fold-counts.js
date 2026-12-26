@@ -19,4 +19,5 @@ if (!Object.is(first, second) || !(first > 0)) {
 	throw new Error(`numeric reduce fold result ${first}/${second}`);
 }
 
+console.log(first);
 console.log("numeric-reduce-fold-counts PASS 1/1");

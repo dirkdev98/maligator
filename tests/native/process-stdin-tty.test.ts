@@ -152,6 +152,20 @@ const fixtureCases: ReadonlyArray<readonly [string, Scenario]> = [
 	],
 ];
 
+const nodeSessions = new Map<Scenario, Session>();
+
+async function nodeSession(scenario: Scenario): Promise<Session> {
+	const cached = nodeSessions.get(scenario);
+	if (cached !== undefined) return cached;
+	const session = await runOnTerminal(
+		[process.execPath, fixture, ...scenario.args],
+		scenario.steps,
+	);
+	expect(session.timedOut, session.output).toBe(false);
+	nodeSessions.set(scenario, session);
+	return session;
+}
+
 describe.skipIf(!ptyAvailable).each(["compiled", "interpreted"])(
 	"process.stdin on a terminal when %s",
 	(variant) => {
@@ -170,10 +184,7 @@ describe.skipIf(!ptyAvailable).each(["compiled", "interpreted"])(
 		}, 600_000);
 
 		it.each(fixtureCases)("%s like Node", async (_name, scenario) => {
-			const expected = await runOnTerminal(
-				[process.execPath, fixture, ...scenario.args],
-				scenario.steps,
-			);
+			const expected = await nodeSession(scenario);
 			const actual = await runOnTerminal([...command, ...scenario.args], scenario.steps);
 			expect(comparable(actual, scenario)).toEqual(comparable(expected, scenario));
 		});

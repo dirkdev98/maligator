@@ -14,7 +14,7 @@ afterAll(() => {
 });
 
 describe("maligator run", () => {
-	it("runs Node host modules and passes the entry and its arguments", () => {
+	it("runs an application with Node host modules, text encoding globals and CLI arguments", () => {
 		const entrypoint = path.join(directory, "entry.mjs");
 		const dependencyDirectory = path.join(directory, "node_modules/example-dependency");
 		mkdirSync(dependencyDirectory, { recursive: true });
@@ -30,10 +30,15 @@ describe("maligator run", () => {
 			entrypoint,
 			'import process from "node:process";\n' +
 				'import { answer } from "example-dependency";\n' +
+				'const Encoder = globalThis["TextEncoder"];\n' +
+				'const Decoder = globalThis["TextDecoder"];\n' +
 				"setTimeout(\n" +
 				"	() =>\n" +
 				"		console.log(\n" +
-				"			JSON.stringify({ answer, cwd: process.cwd(), argv: process.argv.slice(1) }),\n" +
+				"			JSON.stringify({ answer, cwd: process.cwd(), argv: process.argv.slice(1),\n" +
+				"				types: [typeof Encoder, typeof Decoder],\n" +
+				'				decoded: new Decoder().decode(new Encoder().encode("Maligator")),\n' +
+				"			}),\n" +
 				"		),\n" +
 				"	1,\n" +
 				");\n",
@@ -67,45 +72,6 @@ describe("maligator run", () => {
 			answer: 42,
 			cwd: directory,
 			argv: [entrypoint, "two words", "--flag"],
-		});
-	}, 300_000);
-
-	it("runs applications that use the text encoding globals", () => {
-		const projectDirectory = path.join(directory, "node-text-encoding");
-		mkdirSync(projectDirectory, { recursive: true });
-		writeFileSync(
-			path.join(projectDirectory, "entry.mjs"),
-			'const Encoder = globalThis["TextEncoder"];\n' +
-				'const Decoder = globalThis["TextDecoder"];\n' +
-				"console.log(JSON.stringify({\n" +
-				"\ttypes: [typeof Encoder, typeof Decoder],\n" +
-				'\tdecoded: new Decoder().decode(new Encoder().encode("Maligator")),\n' +
-				"}));\n",
-		);
-		writeFileSync(
-			path.join(projectDirectory, "maligator.build.mjs"),
-			"export default {};\n",
-		);
-
-		const result = spawnSync(
-			process.execPath,
-			[
-				path.join(repositoryRoot, "src/index.ts"),
-				"run",
-				"entry.mjs",
-				"--config",
-				"maligator.build.mjs",
-			],
-			{
-				cwd: projectDirectory,
-				env: process.env,
-				encoding: "utf-8",
-				timeout: 300_000,
-			},
-		);
-
-		expect(result.status, result.stderr || result.stdout).toBe(0);
-		expect(JSON.parse(result.stdout)).toEqual({
 			types: ["function", "function"],
 			decoded: "Maligator",
 		});

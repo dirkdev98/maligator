@@ -18,6 +18,7 @@ const gcEnvironments = ["MAL_ASAN", "MAL_UBSAN", "MAL_TSAN"].some(
 )
 	? [{}]
 	: [{}, STRESS_ENV];
+const oracle = new Map<string, string>([["protocol", "ok\n"]]);
 let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 beforeAll(() => {
 	pair = buildBackendPairFromOneProgramImage({
@@ -40,9 +41,13 @@ describe.each(["compiled", "interpreted"] as const)("%s NumberFormat", (backend)
 		"observes %s through the public formatter",
 		(scenario) => {
 			const env = { NUMBER_SCENARIO: scenario, MAL_HOST_GC: "1" };
-			const expected = nodeReferenceOutput(["--expose-gc", fixture, "--node-oracle"], {
-				env: { ...process.env, ...env },
-			});
+			let expected = oracle.get(scenario);
+			if (expected === undefined) {
+				expected = nodeReferenceOutput(["--expose-gc", fixture, "--node-oracle"], {
+					env: { ...process.env, ...env },
+				});
+				oracle.set(scenario, expected);
+			}
 			for (const gcEnv of gcEnvironments)
 				expect(runToStdout(pair[backend], { env: { ...env, ...gcEnv } })).toBe(expected);
 		},

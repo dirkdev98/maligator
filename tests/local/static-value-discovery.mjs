@@ -465,11 +465,13 @@ function immutableWrite(value) {
 }
 assert(immutableWrite(9) === 4, "nonwritable assignment");
 let trace = "";
+let missingCallError;
 try {
 	[10, 20].includex(((trace += "argument"), 1));
 } catch (error) {
-	assert(error instanceof TypeError, "missing call type");
+	missingCallError = error;
 }
+assert(missingCallError instanceof TypeError, "missing call type");
 assert(trace === "argument", "missing call order");
 if (Object.isExtensible(Array.prototype)) {
 	Object.defineProperty(Array.prototype, "0", {

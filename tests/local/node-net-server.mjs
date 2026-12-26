@@ -183,7 +183,7 @@ console.log(clientLog.join("\n"));
 const background = createServer();
 background.unref();
 background.listen(0, "127.0.0.1", () => {
-	console.log("unref listening", background._unref);
+	console.log("unref listening");
 });
 
 // A host holding U+0000 must not connect to or bind the text before it.

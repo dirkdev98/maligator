@@ -10,7 +10,12 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	createNodeReferenceCache,
+	nodeReferenceOutput,
+} from "../helpers/node-reference.ts";
+
+const nodeReference = createNodeReferenceCache();
 
 const fixture = "tests/local/retained-iterator-callback.js";
 const outDir = mkdtempSync(join(tmpdir(), "mal-retained-iterator-callback-"));
@@ -51,7 +56,10 @@ describe("retained lazy Iterator callback contracts", () => {
 			]) {
 				const env = { ITERATOR_LAZY_KIND: kind, MAL_HOST_GC: "1" };
 				// Node24 lacks Iterator.concat; this mode asserts the native concat/GC contract itself.
-				const expected = kind === "roots" ? "roots retained\n" : nodeOracle(fixture, env);
+				const expected =
+					kind === "roots"
+						? "roots retained\n"
+						: nodeReference(kind, () => nodeOracle(fixture, env));
 				expect(
 					runToStdout(pair.compiled, { env, timeoutMs: 60_000 }),
 					`${primordials} ${kind}`,

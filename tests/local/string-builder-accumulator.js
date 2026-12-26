@@ -302,7 +302,7 @@ function recursive(depth) {
 record("recursive", recursive(3));
 
 function garbage(rounds) {
-	let total = 0;
+	const values = [];
 	const kept = [];
 	for (let round = 0; round < rounds; round++) {
 		let value = "";
@@ -311,10 +311,10 @@ function garbage(rounds) {
 			// Allocation between appends lets a stressed collector run while the buffer is live.
 			kept.push({ round, character });
 		}
-		total += value.length;
+		values.push(value);
 		if (round % 50 === 0) kept.length = 0;
 	}
-	return total;
+	return values.join("|");
 }
 record("garbage", garbage(400));
 

@@ -14,6 +14,15 @@ import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/node-http2-reused-transport-buffer.mjs";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-http2-reused-transport-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
+const controlEnv = { MAL_HTTP2_CONTROL_EVENTS: "1" };
+let dataOutput: string;
+let controlOutput: string;
+beforeAll(() => {
+	dataOutput = nodeReferenceOutput([fixture]);
+	controlOutput = nodeReferenceOutput([fixture], {
+		env: { ...process.env, ...controlEnv },
+	});
+});
 
 describe.each(["locked", "mutable"] as const)(
 	"node:http2 over a reusing transport with %s primordials",
@@ -31,18 +40,15 @@ describe.each(["locked", "mutable"] as const)(
 		});
 
 		it("keeps received DATA intact when the transport reuses its pushed buffer", () => {
-			const expected = nodeReferenceOutput([fixture]);
-			for (const binary of binaries) expect(runToStdout(binary)).toBe(expected);
+			for (const binary of binaries) expect(runToStdout(binary)).toBe(dataOutput);
 		});
 
 		it("keeps PING, ACK, and GOAWAY payloads intact across transport reuse", () => {
-			const env = { MAL_HTTP2_CONTROL_EVENTS: "1" };
-			const expected = nodeReferenceOutput([fixture], {
-				env: { ...process.env, ...env },
-			});
 			for (const binary of binaries) {
-				expect(runToStdout(binary, { env })).toBe(expected);
-				expect(runToStdout(binary, { env: { ...env, ...STRESS_ENV } })).toBe(expected);
+				expect(runToStdout(binary, { env: controlEnv })).toBe(controlOutput);
+				expect(runToStdout(binary, { env: { ...controlEnv, ...STRESS_ENV } })).toBe(
+					controlOutput,
+				);
 			}
 		});
 	},

@@ -187,7 +187,16 @@ describe("what a program sees of a locked built-in", () => {
 						: [`${name}: ${attributes || "none"}, in Node ${inNode || "none"}`];
 				});
 				expect(differences).toEqual([]);
-				expect(actual.get("globalThis.Date")).toBe("writable configurable");
+				for (const name of [
+					"globalThis.Date",
+					"globalThis.Array.from",
+					"globalThis.Map.prototype.set",
+					"globalThis.Math.max",
+					"Object.prototype.hasOwnProperty",
+				]) {
+					expect(expected.has(name), name).toBe(true);
+					expect(actual.get(name), name).toBe(expected.get(name));
+				}
 			}
 		},
 		scaledNativeRunTimeoutMs(240_000, STRESS_ENV),
