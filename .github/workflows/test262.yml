@@ -61,6 +61,7 @@ jobs:
       # Keep both language variants on the same shard for the per-file verdict.
       - name: Run the Test262 shard
         env:
+          MALIGATOR_PACK_BUILD_LOG_DIR: ${{ runner.temp }}/maligator-test-pack-builds
           CORPUS_REVISION: ${{ inputs.corpus_revision }}
         run: |
           corpus_args=()
@@ -74,6 +75,10 @@ jobs:
       # One artifact per shard for the whole run: rerunning a failed shard replaces only its
       # report, so the report job still merges the other shards' earlier reports. The raw
       # inventory sits next to its report, where the merge and the audit read it.
+      - name: Report packs built during tests
+        if: "!cancelled()"
+        run: node scripts/ci-pack-builds.ts "$RUNNER_TEMP/maligator-test-pack-builds"
+
       - name: Retain the shard report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -50,6 +50,7 @@ runs:
     - name: Verify the selected driver files and cases
       shell: bash
       env:
+        MALIGATOR_PACK_BUILD_LOG_DIR: ${{ runner.temp }}/maligator-test-pack-builds
         SHARD: ${{ inputs.shard }}
         WORKERS: ${{ inputs.workers }}
         LINES: ${{ steps.cases.outputs.lines }}
@@ -57,3 +58,8 @@ runs:
       run: >-
         npm run test:full -- --workers "$WORKERS" --policy complete --lane driver
         --shard "$SHARD" --driver-case-lines "$LINES"
+
+    - name: Report packs built during tests
+      if: "!cancelled()"
+      shell: bash
+      run: node scripts/ci-pack-builds.ts "$RUNNER_TEMP/maligator-test-pack-builds"

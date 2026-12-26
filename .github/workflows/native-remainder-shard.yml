@@ -161,6 +161,7 @@ jobs:
       # A cold macOS sanitizer shard gives its single test process every build job.
       - name: Run the remaining native dimension
         env:
+          MALIGATOR_PACK_BUILD_LOG_DIR: ${{ runner.temp }}/maligator-test-pack-builds
           MALIGATOR_RUNTIME_PACK: ${{ steps.runtime-pack.outputs.pack-json }}
           MALIGATOR_SANITIZER_RUNTIME_PACK: ${{ steps.ubsan-pack.outputs.pack-json || steps.runtime-pack.outputs.pack-json }}
         shell: bash
@@ -170,6 +171,10 @@ jobs:
             ${{ inputs.darwin && (inputs.lane == 'sanitizer' || inputs.lane == 'remainder') &&
             env.MALIGATOR_NATIVE_CACHE_RESTORED == '' && env.MALIGATOR_NATIVE_SHARED_RESTORED == '' &&
             '--sanitizer-workers 1' || '' }}
+
+      - name: Report packs built during tests
+        if: "!cancelled()"
+        run: node scripts/ci-pack-builds.ts "$RUNNER_TEMP/maligator-test-pack-builds"
 
       - name: Report disk usage
         if: always()

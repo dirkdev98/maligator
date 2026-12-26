@@ -84,7 +84,13 @@ jobs:
         run: npm run env:check -- --json
 
       - name: Run the quality lane
+        env:
+          MALIGATOR_PACK_BUILD_LOG_DIR: ${{ runner.temp }}/maligator-test-pack-builds
         run: npm run test:check -- --workers 4 --lane quality
+
+      - name: Report packs built during tests
+        if: "!cancelled()"
+        run: node scripts/ci-pack-builds.ts "$RUNNER_TEMP/maligator-test-pack-builds"
 
       - name: Retain verification reports
         if: "!cancelled()"
@@ -196,10 +202,15 @@ jobs:
 
       - name: Run the selected check lane
         env:
+          MALIGATOR_PACK_BUILD_LOG_DIR: ${{ runner.temp }}/maligator-test-pack-builds
           MALIGATOR_RUNTIME_PACK: ${{ steps.runtime-pack.outputs.pack-json }}
         run: >-
           npm run test:check -- --workers 4 --lane ${{ matrix.part.lane }}
           ${{ matrix.part.shards && format('--shard {0}/{1}', matrix.part.shard, matrix.part.shards) || '' }}
+
+      - name: Report packs built during tests
+        if: "!cancelled()"
+        run: node scripts/ci-pack-builds.ts "$RUNNER_TEMP/maligator-test-pack-builds"
 
       - name: Retain native libraries for later runs
         if: always()
@@ -487,6 +498,7 @@ jobs:
 
       - name: Run smoke tests
         env:
+          MALIGATOR_PACK_BUILD_LOG_DIR: ${{ runner.temp }}/maligator-test-pack-builds
           MALIGATOR_RUNTIME_PACK: ${{ steps.runtime-pack.outputs.pack-json }}
         run: |
           mkdir -p "$CLANG_CRASH_DIAGNOSTICS_DIR"
@@ -494,6 +506,7 @@ jobs:
 
       - name: Verify GC polling on compiled returns
         env:
+          MALIGATOR_PACK_BUILD_LOG_DIR: ${{ runner.temp }}/maligator-test-pack-builds
           MALIGATOR_RUNTIME_PACK: ${{ steps.runtime-pack.outputs.pack-json }}
           MAL_NATIVE_PREWARM: "0"
         run: >-
@@ -502,16 +515,22 @@ jobs:
 
       - name: Verify isolate ownership across Worker joins
         env:
+          MALIGATOR_PACK_BUILD_LOG_DIR: ${{ runner.temp }}/maligator-test-pack-builds
           MALIGATOR_RUNTIME_PACK: ${{ steps.runtime-pack.outputs.pack-json }}
         run: npm run test:native -- tests/native/isolate-roots.test.ts --maxWorkers=1
 
       # The check tier runs these on Linux only.
       - name: Verify modules, the default language and target decisions
         env:
+          MALIGATOR_PACK_BUILD_LOG_DIR: ${{ runner.temp }}/maligator-test-pack-builds
           MALIGATOR_RUNTIME_PACK: ${{ steps.runtime-pack.outputs.pack-json }}
         run: |
           npm run test:native -- tests/native/node-module-surface.test.ts \
             tests/native/node-computed-builtin.test.ts tests/native/intl-default-locale.test.ts
+
+      - name: Report packs built during tests
+        if: "!cancelled()"
+        run: node scripts/ci-pack-builds.ts "$RUNNER_TEMP/maligator-test-pack-builds"
 
       - name: Retain native libraries for later runs
         if: always()

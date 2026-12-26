@@ -1,3 +1,9 @@
+import * as path from "node:path";
+import { afterEach, beforeEach, expect } from "vitest";
+import {
+	PACK_BUILD_LOG_DIR,
+	PACK_BUILD_TEST,
+} from "../src/runtime-pack/build-telemetry.ts";
 import { workerBudget, workerCount, workerEnvironment } from "../src/worker-budget.ts";
 
 const budget = workerBudget(process.env.MALIGATOR_WORKERS);
@@ -11,3 +17,15 @@ Object.assign(
 	process.env,
 	workerEnvironment(Math.max(1, Math.floor(budget / testWorkers))),
 );
+
+const testPath = expect.getState().testPath;
+if (process.env[PACK_BUILD_LOG_DIR] && testPath) {
+	const file = path.relative(path.resolve(import.meta.dirname, ".."), testPath);
+	process.env[PACK_BUILD_TEST] = file;
+	beforeEach(({ task }) => {
+		process.env[PACK_BUILD_TEST] = `${file} > ${task.name}`;
+	});
+	afterEach(() => {
+		process.env[PACK_BUILD_TEST] = file;
+	});
+}

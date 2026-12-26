@@ -105,6 +105,7 @@ import { PINNED_ZIG_VERSION } from "../toolchain-fetch.ts";
 import { requireToolchain, toolArguments } from "../toolchain.ts";
 import type { ToolExecutable, Toolchain } from "../toolchain.ts";
 import { archiveMembers } from "./archive.ts";
+import { recordPackBuild } from "./build-telemetry.ts";
 import { compilerAbiAssertions } from "./compiler-abi.ts";
 import {
 	copyLinkStub,
@@ -1172,6 +1173,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 	}
 	const phasesMs: Record<string, number> = {};
 	let lap = performance.now();
+	const startedAtMs = performance.timeOrigin + lap;
 	const phase = (name: string) => {
 		const now = performance.now();
 		phasesMs[name] = now - lap;
@@ -1425,6 +1427,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 		};
 		publishPack(staging, directory, pack);
 		phase("publish");
+		recordPackBuild(pack, startedAtMs, phasesMs);
 		return {
 			packJson,
 			pack: resolvePack(packJson, pack),
@@ -1544,6 +1547,7 @@ export function prepareLinuxPack(
 		);
 	const phasesMs: Record<string, number> = {};
 	let lap = performance.now();
+	const startedAtMs = performance.timeOrigin + lap;
 	const phase = (name: string) => {
 		const now = performance.now();
 		phasesMs[name] = now - lap;
@@ -1811,6 +1815,7 @@ export function prepareLinuxPack(
 		};
 		publishPack(staging, directory, pack);
 		phase("publish");
+		recordPackBuild(pack, startedAtMs, phasesMs);
 		return {
 			packJson,
 			pack: resolvePack(packJson, pack),

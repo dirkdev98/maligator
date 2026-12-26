@@ -41,11 +41,17 @@ jobs:
         run: node src/index.ts ffi setup
 
       - name: Verify compiler behavior
+        env:
+          MALIGATOR_PACK_BUILD_LOG_DIR: ${{ runner.temp }}/maligator-test-pack-builds
         shell: bash
         run: |
           mkdir -p .cache/extended-ci
           git rev-parse HEAD > .cache/extended-ci/revision.txt
           node scripts/selfhost-cli-check.ts 2>&1 | tee .cache/extended-ci/execution.log
+
+      - name: Report packs built during tests
+        if: "!cancelled()"
+        run: node scripts/ci-pack-builds.ts "$RUNNER_TEMP/maligator-test-pack-builds"
 
       - name: Retain native libraries for later runs
         if: always()
@@ -101,6 +107,8 @@ jobs:
 
       - name: Run Rust runtime tests
         if: matrix.check == 'rust'
+        env:
+          MALIGATOR_PACK_BUILD_LOG_DIR: ${{ runner.temp }}/maligator-test-pack-builds
         run: npm run test:rust
 
       - name: Check third-party notices
@@ -109,25 +117,37 @@ jobs:
 
       - name: Run strict Test262 GC coverage
         if: matrix.check == 'strict-gc'
+        env:
+          MALIGATOR_PACK_BUILD_LOG_DIR: ${{ runner.temp }}/maligator-test-pack-builds
         run: >-
           node scripts/test262.ts --canonical --backend compiled --mode gc-stress
           --manifest tests/test-suite-test262-gc.txt --variant strict --check --policy complete
 
       - name: Run sloppy Test262 GC coverage
         if: matrix.check == 'sloppy-gc'
+        env:
+          MALIGATOR_PACK_BUILD_LOG_DIR: ${{ runner.temp }}/maligator-test-pack-builds
         run: >-
           node scripts/test262.ts --canonical --backend compiled --mode gc-stress
           --manifest tests/test-suite-test262-gc-sloppy.txt --variant sloppy --check --policy complete
 
       - name: Run focused WPT GC coverage
         if: matrix.check == 'wpt-gc'
+        env:
+          MALIGATOR_PACK_BUILD_LOG_DIR: ${{ runner.temp }}/maligator-test-pack-builds
         run: >-
           npm run test:wpt -- --canonical --test dom/abort/AbortSignal.any.js
           --mode gc-stress --backend interpreted --policy complete
 
       - name: Run GC helper races under ThreadSanitizer
         if: matrix.check == 'tsan'
+        env:
+          MALIGATOR_PACK_BUILD_LOG_DIR: ${{ runner.temp }}/maligator-test-pack-builds
         run: npm run test:tsan -- tests/native/gc.test.ts tests/native/gc-lifecycle.test.ts
+
+      - name: Report packs built during tests
+        if: "!cancelled()"
+        run: node scripts/ci-pack-builds.ts "$RUNNER_TEMP/maligator-test-pack-builds"
 
       - name: Retain native libraries for later runs
         if: always()
@@ -179,10 +199,16 @@ jobs:
         run: node src/index.ts ffi setup
 
       - name: Run slow unit integration tests
+        env:
+          MALIGATOR_PACK_BUILD_LOG_DIR: ${{ runner.temp }}/maligator-test-pack-builds
         shell: bash
         run: >-
           npm run test:full -- --workers 4 --policy complete --lane slow-units
           --shard ${{ matrix.shard }}/3
+
+      - name: Report packs built during tests
+        if: "!cancelled()"
+        run: node scripts/ci-pack-builds.ts "$RUNNER_TEMP/maligator-test-pack-builds"
 
       - name: Retain native libraries for later runs
         if: always()
@@ -216,7 +242,13 @@ jobs:
         run: node src/index.ts ffi setup
 
       - name: Run compiled web-platform tests
+        env:
+          MALIGATOR_PACK_BUILD_LOG_DIR: ${{ runner.temp }}/maligator-test-pack-builds
         run: npm run test:wpt -- --canonical --mode normal --backend compiled --policy complete
+
+      - name: Report packs built during tests
+        if: "!cancelled()"
+        run: node scripts/ci-pack-builds.ts "$RUNNER_TEMP/maligator-test-pack-builds"
 
       - name: Retain native libraries for later runs
         if: always()
@@ -271,7 +303,13 @@ jobs:
           npm run runtime-pack -- --target x86_64-unknown-linux-gnu --realms --runtime-compiler --primordials mutable
 
       - name: Compare native programs with Node.js
+        env:
+          MALIGATOR_PACK_BUILD_LOG_DIR: ${{ runner.temp }}/maligator-test-pack-builds
         run: npm run corpus -- --jobs 4 --explain-linking
+
+      - name: Report packs built during tests
+        if: "!cancelled()"
+        run: node scripts/ci-pack-builds.ts "$RUNNER_TEMP/maligator-test-pack-builds"
 
       - name: Retain native libraries for later runs
         if: always()
