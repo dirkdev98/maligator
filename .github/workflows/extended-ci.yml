@@ -66,9 +66,12 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # Short checks share one runner so the sharded lanes fit the hosted concurrency limit.
   quick-checks:
-    name: Compiler, Rust and GC standards checks
+    name: Extended ${{ matrix.check }}
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [rust, strict-gc, sloppy-gc, wpt-gc, tsan]
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     permissions:
@@ -84,8 +87,8 @@ jobs:
       - name: Set up Linux
         uses: ./.github/actions/setup-linux
         with:
-          cache-test262: "true"
-          native-cache: linux-quick-checks
+          cache-test262: ${{ (matrix.check == 'strict-gc' || matrix.check == 'sloppy-gc') && 'true' || 'false' }}
+          native-cache: linux-quick-checks-${{ matrix.check }}
 
       - name: Check the runner environment
         shell: bash
@@ -98,33 +101,33 @@ jobs:
         run: node src/index.ts ffi setup
 
       - name: Run Rust runtime tests
-        if: success() || failure()
+        if: matrix.check == 'rust'
         run: npm run test:rust
 
       - name: Check third-party notices
-        if: success() || failure()
+        if: (success() || failure()) && matrix.check == 'rust'
         run: npm run generate:third-party-notices -- --check
 
       - name: Run strict Test262 GC coverage
-        if: success() || failure()
+        if: matrix.check == 'strict-gc'
         run: >-
           node scripts/test262.ts --canonical --backend compiled --mode gc-stress
           --manifest tests/test-suite-test262-gc.txt --variant strict --check --policy complete
 
       - name: Run sloppy Test262 GC coverage
-        if: success() || failure()
+        if: matrix.check == 'sloppy-gc'
         run: >-
           node scripts/test262.ts --canonical --backend compiled --mode gc-stress
           --manifest tests/test-suite-test262-gc-sloppy.txt --variant sloppy --check --policy complete
 
       - name: Run focused WPT GC coverage
-        if: success() || failure()
+        if: matrix.check == 'wpt-gc'
         run: >-
           npm run test:wpt -- --canonical --test dom/abort/AbortSignal.any.js
           --mode gc-stress --backend interpreted --policy complete
 
       - name: Run GC helper races under ThreadSanitizer
-        if: success() || failure()
+        if: matrix.check == 'tsan'
         run: npm run test:tsan -- tests/native/gc.test.ts tests/native/gc-lifecycle.test.ts
 
       - name: Retain native libraries for later runs
@@ -137,7 +140,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: quick-checks-${{ github.run_id }}-${{ github.run_attempt }}
+          name: quick-checks-${{ matrix.check }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             .cache/extended-ci
             .cache/mal-build/test262*/report-*.json
