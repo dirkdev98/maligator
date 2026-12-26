@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, describe, expect, it } from "vitest";
+import type { ProducerCommand } from "../contracts/platform/asset-producer-use.ts";
 import {
 	canonicalEmbedDeclaration,
 	CommandProducers,
@@ -11,7 +12,7 @@ import {
 	producerTasks,
 	runBuildProducers,
 } from "../src/asset-producers.ts";
-import type { EmbedRequest, ProducerCommand } from "../src/asset-producers.ts";
+import type { EmbedRequest } from "../src/asset-producers.ts";
 import { BuildConfigError } from "../src/build-config.ts";
 
 const root = mkdtempSync(path.join(tmpdir(), "mal-asset-producers-"));

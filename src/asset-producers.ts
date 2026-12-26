@@ -2,6 +2,10 @@ import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { hash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import type {
+	EmbedProducerUse,
+	ProducerCommand,
+} from "../contracts/platform/asset-producer-use.ts";
 import type { EmbeddedAsset } from "./assets.ts";
 import { BuildConfigError } from "./build-config-error.ts";
 import { atProcessEnd } from "./process-scratch.ts";
@@ -15,14 +19,6 @@ export interface EmbedProducer {
 /** A long-running producer; `url` names the server it answers on once ready. */
 export interface EmbedWatchProducer extends EmbedProducer {
 	readonly url?: string;
-}
-
-/** The commands that run a producer, and which one: `existing` runs none. */
-export interface EmbedProducerUse {
-	readonly build?: "build" | "existing";
-	readonly run?: "build" | "watch" | "existing";
-	readonly test?: "build" | "watch" | "existing";
-	readonly dev?: "build" | "watch" | "existing";
 }
 
 export interface EmbedProducers {
@@ -85,9 +81,6 @@ export function canonicalEmbedDeclaration(
 		...(request.use === undefined ? {} : { use: { ...request.use } }),
 	};
 }
-
-/** The Maligator commands an embed declaration's `use` option distinguishes. */
-export type ProducerCommand = "build" | "run" | "test" | "dev";
 
 /**
  * The producer `command` runs for a declaration. Tests use existing files unless told
