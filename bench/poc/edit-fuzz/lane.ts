@@ -25,7 +25,13 @@ import { repositoryRoot } from "../manifest.ts";
 import { cliBuild, epochNow, median, round, WatchProcess } from "../scaling/harness.ts";
 import type { CliBuild, WatchMessage } from "../scaling/harness.ts";
 import { Generator } from "./classes.ts";
-import type { EditClass, Operation, StepPlan, StoreArm } from "./classes.ts";
+import type {
+	EditClass,
+	NodeRejection,
+	Operation,
+	StepPlan,
+	StoreArm,
+} from "./classes.ts";
 import { Choices, generate, render, sameTree } from "./program.ts";
 import type { Entry, FileMap } from "./program.ts";
 
@@ -43,6 +49,7 @@ import type { Entry, FileMap } from "./program.ts";
 
 export const INPUTS: ReadonlyArray<ReadonlyArray<string>> = [["7"], ["-3"], ["0"]];
 const INITIAL_MODULES = 5;
+const REPRODUCER_SCHEMA = 1;
 /** The programs finish in milliseconds; a miscompiled loop fails instead of hanging. */
 const RUN_TIMEOUT_MS = 10_000;
 const WATCH_BUILD_TIMEOUT_MS = 60_000;
@@ -108,19 +115,47 @@ interface Run {
 	readonly status: number | null;
 	readonly signal: string | null;
 	readonly stdout: string;
+	readonly stderr: string;
 	readonly error?: string;
 }
 
-export function nodeOracleOutcome(
-	runs: ReadonlyArray<Pick<Run, "status" | "signal">>,
-): "accepted" | "rejected" | "unavailable" | "inconsistent" {
+function matchesNodeRejection(
+	stderr: string,
+	rejection: NodeRejection,
+	program: string,
+): boolean {
+	const diagnostic = stderr
+		.split("\n")
+		.find((line) => /^(?:[A-Za-z]*Error)(?: \[\w+\])?: /.test(line));
+	if (rejection.kind === "syntax")
+		return diagnostic?.startsWith("SyntaxError: ") === true;
+	return (
+		diagnostic?.startsWith(
+			`Error [ERR_MODULE_NOT_FOUND]: Cannot find module '${path.join(program, rejection.file)}' imported from `,
+		) === true
+	);
+}
+
+function nodeOracleOutcome(
+	runs: ReadonlyArray<Run>,
+	rejection: NodeRejection | undefined,
+	program: string,
+): "accepted" | "rejected" | "unavailable" | "unexpected-failure" {
 	if (
 		runs.length === 0 ||
 		runs.some(({ status, signal }) => signal !== null || (status !== 0 && status !== 1))
 	)
 		return "unavailable";
-	if (runs.every(({ status }) => status === 1)) return "rejected";
-	return runs.every(({ status }) => status === 0) ? "accepted" : "inconsistent";
+	if (runs.every(({ status }) => status === 0)) return "accepted";
+	if (
+		rejection !== undefined &&
+		runs.every(
+			({ status, stderr }) =>
+				status === 1 && matchesNodeRejection(stderr, rejection, program),
+		)
+	)
+		return "rejected";
+	return "unexpected-failure";
 }
 
 type Outcome = "built" | "rejected" | "crashed" | "none";
@@ -425,6 +460,7 @@ function run(
 			status: null,
 			signal: null,
 			stdout: "",
+			stderr: "",
 			error: "executable missing",
 		});
 	return new Promise((resolve) => {
@@ -432,12 +468,13 @@ function run(
 			command,
 			[...args],
 			{ encoding: "utf8", timeout: RUN_TIMEOUT_MS, maxBuffer: 64 << 20 },
-			(error, stdout) => {
+			(error, stdout, stderr) => {
 				const code = error?.code;
 				resolve({
 					status: error ? (typeof code === "number" ? code : null) : 0,
 					signal: error?.signal ?? null,
 					stdout: normalizeOutput(stdout, frameBase),
+					stderr,
 					...(error !== null && typeof code !== "number" ? { error: error.message } : {}),
 				});
 			},
@@ -736,7 +773,6 @@ class Lane {
 				variant: "cold",
 				description: "builds the generated program",
 				operations: [],
-				nodeFails: false,
 			};
 			let record = await this.#step(0, initial, "start");
 			for (let index = 1; ; index++) {
@@ -851,7 +887,7 @@ class Lane {
 			this.#runs(space.arms.restart.output),
 			this.#runs(space.arms.fresh.output),
 		]);
-		const nodeOutcome = nodeOracleOutcome(node);
+		const nodeOutcome = nodeOracleOutcome(node, plan.nodeRejection, space.program);
 		const nodeRejects = nodeOutcome === "rejected";
 		const results = {
 			watch: watchResult(watcher.messages.slice(watchFrom), editAt, watchFailure),
@@ -867,23 +903,24 @@ class Lane {
 				],
 				notes: [],
 			};
-		} else if (nodeRejects !== plan.nodeFails || nodeOutcome !== "accepted") {
-			checked =
-				nodeRejects && plan.nodeFails
-					? { divergences: this.#checkRejected(results, previous), notes: [] }
-					: {
-							generatorBug: true,
-							divergences: [
-								{
-									arm: "node",
-									reason: plan.nodeFails
-										? "Node accepted a program the generator meant to be rejected"
-										: "Node rejected or failed on a generated program",
-									actual: node,
-								},
-							],
-							notes: [],
-						};
+		} else if (nodeOutcome === "rejected") {
+			checked = { divergences: this.#checkRejected(results, previous), notes: [] };
+		} else if (nodeOutcome === "unexpected-failure" || plan.nodeRejection !== undefined) {
+			checked = {
+				generatorBug: true,
+				divergences: [
+					{
+						arm: "node",
+						reason:
+							nodeOutcome === "accepted"
+								? "Node accepted a program the generator meant to be rejected"
+								: "Node failed without the planned diagnostic",
+						expected: plan.nodeRejection,
+						actual: node,
+					},
+				],
+				notes: [],
+			};
 		} else
 			checked = await this.#checkAccepted(
 				results,
@@ -1159,6 +1196,7 @@ class Lane {
 		);
 		const classes = this.#options.classes.map((entry) => entry.name).join(",");
 		const reproducer = {
+			schema: REPRODUCER_SCHEMA,
 			seed: this.#options.seed,
 			step: index,
 			plan,
@@ -1197,7 +1235,11 @@ export async function replayReproducer(
 ): Promise<LaneReport> {
 	const recorded = JSON.parse(
 		readFileSync(path.join(directory, "reproducer.json"), "utf8"),
-	) as { seed: number; plan: StepPlan };
+	) as { schema?: unknown; seed: number; plan: StepPlan };
+	if (recorded.schema !== REPRODUCER_SCHEMA)
+		throw new Error(
+			"recreate this edit-fuzz reproducer to record its Node diagnostic expectations",
+		);
 	return await runLane({
 		seed: recorded.seed,
 		steps: 1,

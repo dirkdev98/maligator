@@ -1,30 +1,74 @@
-import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { expect, test, vi } from "vitest";
+import type { NodeRejection } from "../bench/poc/edit-fuzz/classes.ts";
 import type * as Harness from "../bench/poc/scaling/harness.ts";
 
-const controls = vi.hoisted(() => ({ product: "" }));
+const controls = vi.hoisted(() => ({ product: "", editLane: false }));
+
+const validSource = 'console.log("ready");';
+const diagnostic = { message: "controlled failure" };
+
+function emitFixture({ entry, output }: Pick<Harness.BuildRequest, "entry" | "output">) {
+	const succeeds = controls.editLane
+		? readFileSync(entry, "utf8") === validSource
+		: controls.product !== "";
+	if (succeeds) {
+		mkdirSync(path.dirname(output), { recursive: true });
+		writeFileSync(
+			output,
+			controls.editLane ? "#!/bin/sh\necho ready\n" : controls.product,
+			{ mode: 0o755 },
+		);
+	}
+	return succeeds;
+}
 vi.mock("../bench/poc/scaling/harness.ts", async (importOriginal) => {
 	const harness = await importOriginal<typeof Harness>();
 	return {
 		...harness,
-		cliBuild({ output }: Harness.BuildRequest) {
-			if (controls.product !== "") {
-				mkdirSync(path.dirname(output), { recursive: true });
-				writeFileSync(output, controls.product, { mode: 0o755 });
-			}
+		cliBuild(request: Harness.BuildRequest) {
+			const ok = emitFixture(request);
 			return {
-				status: controls.product === "" ? 1 : 0,
+				status: ok ? 0 : 1,
+				wallMs: 1,
 				trace: {
-					ok: controls.product !== "",
-					diagnostics: [{ message: "controlled failure" }],
+					ok,
+					diagnostics: ok ? [] : [diagnostic],
 					families: [],
 					details: {},
 					counters: {},
+					timings: {},
 				},
 			};
+		},
+		WatchProcess: class {
+			readonly messages: Array<Harness.WatchMessage> = [];
+			#source: string | undefined;
+			readonly #request: Harness.BuildRequest;
+			constructor(request: Harness.BuildRequest) {
+				this.#request = request;
+			}
+
+			build() {
+				this.#source = readFileSync(this.#request.entry, "utf8");
+				const ok = emitFixture(this.#request);
+				const message = { type: "build", ok, diagnostics: ok ? [] : [diagnostic] };
+				this.messages.push(message);
+				return Promise.resolve(message);
+			}
+
+			next() {
+				if (readFileSync(this.#request.entry, "utf8") !== this.#source)
+					return this.build();
+				return Promise.resolve(undefined);
+			}
+
+			quit() {
+				return Promise.resolve();
+			}
 		},
 	};
 });
@@ -58,20 +102,108 @@ test("restart evidence rejects a product that prints the correct output but exit
 	controls.product = "#!/bin/sh\necho expected\nexit 9\n";
 	try {
 		const versions = [new Map([["main.js", 'console.log("expected");']])];
-		expect(() => buildVersions(versions, "unused", scratch)).toThrow(/Command failed/);
+		let failure: unknown;
+		try {
+			buildVersions(versions, "unused", scratch);
+		} catch (error) {
+			failure = error;
+		}
+		expect(failure).toMatchObject({ status: 9, stdout: "expected\n" });
 	} finally {
 		controls.product = "";
 		rmSync(scratch, { recursive: true, force: true });
 	}
 });
 
-test("an aborted Node oracle does not count as a language rejection", async () => {
-	const { nodeOracleOutcome } = await import("../bench/poc/edit-fuzz/lane.ts");
-	const syntaxError = spawnSync(process.execPath, ["-e", "let = ;"]);
-	const aborted = spawnSync(process.execPath, [
-		"-e",
-		"process.kill(process.pid, 'SIGTERM')",
-	]);
-	expect(nodeOracleOutcome([syntaxError])).toBe("rejected");
-	expect(nodeOracleOutcome([aborted])).toBe("unavailable");
+const syntax: NodeRejection = { kind: "syntax" };
+const missing: NodeRejection = { kind: "missing-module", file: "late.js" };
+
+test.each([
+	{ source: "let v; let v;", planned: syntax, verdict: "ok", rejected: true },
+	{ source: 'import "./late.js";', planned: missing, verdict: "ok", rejected: true },
+	{
+		source: 'import "./other.js";',
+		planned: missing,
+		verdict: "generator-bug",
+		rejected: false,
+		stderr: "other.js",
+	},
+	{
+		source: 'throw new Error("unrelated")',
+		planned: syntax,
+		verdict: "generator-bug",
+		rejected: false,
+		stderr: "Error: unrelated",
+	},
+	{
+		source: "process.exit(1);",
+		planned: syntax,
+		verdict: "generator-bug",
+		rejected: false,
+	},
+	{
+		source: 'process.kill(process.pid, "SIGTERM");',
+		planned: syntax,
+		verdict: "divergence",
+		rejected: false,
+	},
+])(
+	"the edit lane checks the real Node rejection for $source",
+	async ({ source, planned, verdict, rejected, stderr }) => {
+		const { runLane } = await import("../bench/poc/edit-fuzz/lane.ts");
+		const directory = mkdtempSync(path.join(tmpdir(), "mal-edit-oracle-"));
+		controls.editLane = true;
+		try {
+			const report = await runLane({
+				seed: 1,
+				steps: 1,
+				classes: [],
+				pack: "unused",
+				directory,
+				replay: {
+					initial: new Map([
+						["main.js", { kind: "file", text: validSource }],
+						["package.json", { kind: "file", text: '{"type":"module"}' }],
+					]),
+					plans: [
+						{
+							className: "fixture",
+							variant: "break",
+							description: "writes the fixture",
+							nodeRejection: planned,
+							operations: [{ op: "write", via: "rename", file: "main.js", text: source }],
+						},
+					],
+				},
+			});
+			expect(report.steps[1]).toMatchObject({ verdict, nodeRejects: rejected });
+			if (verdict !== "ok") {
+				const divergence = report.steps[1]?.divergences[0];
+				assert(divergence?.arm === "node");
+				if (stderr !== undefined) {
+					const runs = divergence.actual as ReadonlyArray<{ stderr: string }>;
+					expect(runs.map((run) => run.stderr).join("\n")).toContain(stderr);
+				}
+			}
+		} finally {
+			controls.editLane = false;
+			rmSync(directory, { recursive: true, force: true });
+		}
+	},
+);
+
+test("replay rejects old unversioned plans that do not pin a Node diagnostic", async () => {
+	const { replayReproducer } = await import("../bench/poc/edit-fuzz/lane.ts");
+	const directory = mkdtempSync(path.join(tmpdir(), "mal-edit-replay-"));
+	try {
+		writeFileSync(
+			path.join(directory, "reproducer.json"),
+			JSON.stringify({ seed: 1, plan: { nodeFails: true } }),
+		);
+		await expect(replayReproducer(directory, "unused", [])).rejects.toThrow(
+			/record its Node diagnostic expectations/,
+		);
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
 });
