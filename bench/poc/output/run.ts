@@ -161,7 +161,10 @@ function buildPoc(program: Program, pack: string): Built {
 	};
 }
 
+const LEGACY_STAMP_SCHEMA = 1;
+
 interface LegacyStamp {
+	readonly schema: typeof LEGACY_STAMP_SCHEMA;
 	readonly sourceDigest: string;
 	readonly legacyRevision: string;
 	readonly executable: string;
@@ -176,6 +179,7 @@ function buildLegacy(program: Program): Built {
 		const stamp = JSON.parse(readFileSync(stampFile, "utf8")) as LegacyStamp;
 		const executable = path.join(root, stamp.executable);
 		if (
+			stamp.schema === LEGACY_STAMP_SCHEMA &&
 			stamp.sourceDigest === digest &&
 			stamp.legacyRevision === legacyRevision &&
 			existsSync(executable)
@@ -210,6 +214,7 @@ function buildLegacy(program: Program): Built {
 	if (command.status !== 0 || executable === undefined || !existsSync(executable))
 		throw new Error(`legacy build ${program} failed\n${command.stderr.slice(-4000)}`);
 	const stamp: LegacyStamp = {
+		schema: LEGACY_STAMP_SCHEMA,
 		sourceDigest: digest,
 		legacyRevision,
 		executable: path.relative(root, executable),
