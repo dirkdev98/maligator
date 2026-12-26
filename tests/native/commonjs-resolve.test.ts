@@ -168,12 +168,12 @@ test("computed directory resolution propagates failures reading package.json", (
 			expect(nodeReferenceOutput([entry], { env })).toBe(expected);
 			for (const binary of binaries) expect(runToStdout(binary, { env })).toBe(expected);
 		};
-		check(index + "\n");
+		check(`${index}\n`);
 		mkdirSync(manifest);
-		check(index + "\n");
+		check(`${index}\n`);
 		rmSync(manifest, { recursive: true });
 		writeFileSync(manifest, '{"main":"main.js"}');
-		check(main + "\n");
+		check(`${main}\n`);
 		writeFileSync(manifest, "{");
 		check("ERR_INVALID_PACKAGE_CONFIG true\n");
 		rmSync(manifest);

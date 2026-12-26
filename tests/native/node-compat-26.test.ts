@@ -34,7 +34,7 @@ describe("Node 26 compatibility APIs", () => {
 	it.runIf(process.platform === "linux")(
 		"reports the constrained memory of a process with a finite data limit",
 		() => {
-			const withLimit = (...command: string[]) =>
+			const withLimit = (...command: Array<string>) =>
 				execFileSync(
 					"sh",
 					["-c", 'ulimit -d 2097152 && exec "$@"', "memory-limit", ...command],
