@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
+import ts from "typescript-v6-api";
 import { describe, expect, test } from "vitest";
 
 const compiler = path.resolve(import.meta.dirname, "../../src/compiler");
@@ -7,15 +8,32 @@ const ASSEMBLERS = ["arm64/assembler.ts", "x64/assembler.ts"];
 
 /** What a module imports or exports again from other modules of the compiler. */
 function importsOf(file: string) {
-	return Array.from(
-		readFileSync(file, "utf8").matchAll(
-			/^(?:import|export)(?: type)? (?:\{([^}]*)\} |.* )?from "(\.[^"]+)";$/gm,
-		),
-		([, names = "", specifier]) => ({
-			file: path.resolve(path.dirname(file), specifier!),
-			names: names.split(",").flatMap((name) => name.trim() || []),
-		}),
+	const source = ts.createSourceFile(
+		file,
+		readFileSync(file, "utf8"),
+		ts.ScriptTarget.Latest,
 	);
+	return source.statements.flatMap((statement) => {
+		if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement))
+			return [];
+		const specifier = statement.moduleSpecifier;
+		if (!specifier || !ts.isStringLiteral(specifier) || !specifier.text.startsWith("."))
+			return [];
+		const bindings = ts.isImportDeclaration(statement)
+			? statement.importClause?.namedBindings
+			: statement.exportClause;
+		const names =
+			ts.isImportDeclaration(statement) && statement.importClause?.name
+				? ["default"]
+				: [];
+		if (bindings && (ts.isNamedImports(bindings) || ts.isNamedExports(bindings))) {
+			for (const { propertyName, name } of bindings.elements)
+				names.push((propertyName ?? name).text);
+		} else if (bindings || ts.isExportDeclaration(statement)) {
+			names.push("*");
+		}
+		return [{ file: path.resolve(path.dirname(file), specifier.text), names }];
+	});
 }
 
 /** The shortest import chain from a compiler module to each of `targets` that it reaches. */

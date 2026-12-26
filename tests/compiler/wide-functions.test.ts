@@ -12,13 +12,17 @@ import {
 	resolveExport,
 	solveProgram,
 } from "../../src/compiler/facts.ts";
-import { resolveSpecifier } from "../../src/compiler/graph.ts";
+import { isLiteral } from "../../src/compiler/fields.ts";
+import { familySymbol, resolveSpecifier } from "../../src/compiler/graph.ts";
+import { Op } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { makeObjectsLate } from "../../src/compiler/late-objects.ts";
 import { propagateConstants } from "../../src/compiler/optimize.ts";
 import { planFamily } from "../../src/compiler/plan.ts";
+import { analyzeModule } from "../../src/compiler/source.ts";
 import { describeFlow } from "../../src/compiler/value-flow.ts";
-import { analyzeProgram, watched } from "./program.ts";
+import { countPaths } from "./paths.ts";
+import { analyzeProgram, sha256, watched } from "./program.ts";
 
 /**
  * Owner: J. A pass may look at an operation several times, but not once for every other
@@ -174,10 +178,21 @@ describe("making objects late looks at each operand a few times", () => {
 		expectProportional((count) => {
 			const ir = lowered(source(count));
 			const growth = { operations: 1_000_000, bytes: 1_000_000 };
+			let late = ir;
 			const looks = countLooks((watch) => {
-				const late = makeObjectsLate(watchedIr(ir, watch), { revisits: ample(), growth });
-				expect(late.length).toBeGreaterThan(ir.length);
+				late = makeObjectsLate(watchedIr(ir, watch), { revisits: ample(), growth });
 			});
+			const paths = countPaths(late, {
+				calls: (at) => late.op[at] === Op.CallValue,
+				literals: (at) => isLiteral(late.op[at]!),
+			});
+			const quiet = paths.filter(({ calls }) => calls === 0);
+			const calling = paths.filter(({ calls }) => calls > 0);
+			expect(quiet).not.toEqual([]);
+			expect(calling).not.toEqual([]);
+			expect(Math.min(...calling.map(({ literals }) => literals))).toBeGreaterThan(
+				Math.max(...quiet.map(({ literals }) => literals)),
+			);
 			return looks / sizeOf(ir);
 		});
 	});
@@ -264,6 +279,9 @@ describe("following values to where they are used looks at each use a few times"
 });
 
 describe("names that a module imports are looked up without going through the others", () => {
+	const exportedFunctions = (count: number) =>
+		many(count, (at) => `export function e${at}(a) { return a + ${at} }`);
+
 	/** A module that calls everything another one exports. */
 	function imported(count: number) {
 		const names = many(count, (at) => `e${at},`);
@@ -272,7 +290,7 @@ describe("names that a module imports are looked up without going through the ot
 				"main.js",
 				`import { ${names} } from "./dep.js";\nexport function use(a) { return [${many(count, (at) => `e${at}(a),`)}] }`,
 			],
-			["dep.js", many(count, (at) => `export function e${at}(a) { return a + ${at} }`)],
+			["dep.js", exportedFunctions(count)],
 		]);
 		const modules = analyzeProgram(files, "main.js");
 		const outlines = new Map([...modules].map(([id, { outline }]) => [id, outline]));
@@ -281,13 +299,24 @@ describe("names that a module imports are looked up without going through the ot
 
 	test("in what the other module exports", () => {
 		expectProportional((count) => {
-			const { modules } = imported(count);
+			const { outline } = analyzeModule(
+				"dep.js",
+				"dependency",
+				exportedFunctions(count),
+				{
+					digest: sha256,
+				},
+			);
+			const names = Array.from({ length: count }, (_, at) => `e${at}`);
+			const resolved: Array<ReturnType<typeof resolveExport>> = [];
 			const looks = countLooks((watch) => {
-				const exported = watch(modules.get("dep.js")!.outline.exports);
+				const exported = watch(outline.exports);
 				const scope = { exportsOf: () => exported, resolve: resolveSpecifier };
-				for (let at = 0; at < count; at++)
-					expect(resolveExport(scope, "dep.js", `e${at}`)).toBeDefined();
+				for (const name of names) resolved.push(resolveExport(scope, "dep.js", name));
 			});
+			expect(
+				resolved.map((binding) => (binding === "ambiguous" ? binding : binding?.name)),
+			).toEqual(names.map((name) => familySymbol("dep.js", "dependency", name)));
 			return looks / count;
 		});
 	});

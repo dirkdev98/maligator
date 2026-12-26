@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import { FamilyAnalysis } from "../../src/compiler/analysis.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
+import { findLoops } from "../../src/compiler/loops.ts";
 import { analyzeModule } from "../../src/compiler/source.ts";
 import { lowerSuspensions } from "../../src/compiler/suspend.ts";
 import { verifySsa } from "../../src/compiler/verify-ssa.ts";
@@ -176,22 +177,32 @@ describe("a receiver the loop can replace has no proof", () => {
 describe("the guard runs before the outermost loop that leaves its facts alone", () => {
 	const headerOf = (source: string) => {
 		const ir = family(source);
-		const access = accesses(ir).at(-1);
-		const loops = Array.from({ length: ir.blocks }, (_, block) => block).filter((block) =>
-			Array.from(ir.op.keys()).some(
-				(index) =>
-					ir.op[index] === Op.Jump &&
-					ir.a[index] === block &&
-					index >= ir.blockStart[block]!,
-			),
-		);
-		return loops.indexOf(access!.header);
+		const proofs = accesses(ir);
+		const analysis = FamilyAnalysis.begin(ir, "arm64");
+		try {
+			const loops = findLoops(analysis)!;
+			const inner = loops.parent.findIndex((parent) => parent > 0);
+			expect(inner).toBeGreaterThanOrEqual(0);
+			const outer = loops.parent[inner]! - 1;
+			const reads = [...ir.op.keys()].filter((at) => ACCESSES.has(ir.op[at]!));
+			const access =
+				proofs[
+					reads.findIndex((at) => loops.innermost[analysis.blockOf[at]!] === inner + 1)
+				]!;
+			return access.header === outer
+				? "outer"
+				: access.header === inner
+					? "inner"
+					: undefined;
+		} finally {
+			analysis.finish();
+		}
 	};
 
 	test.each([
-		["both facts from outside", "n", "v", 0],
-		["a limit of the outer loop", "p", "v", 1],
-		["a receiver of the outer loop", "n", "v[p]", 1],
+		["both facts from outside", "n", "v", "outer"],
+		["a limit of the outer loop", "p", "v", "inner"],
+		["a receiver of the outer loop", "n", "v[p]", "inner"],
 	])("%s", (_, limit, view, loop) => {
 		const source = `export function f(v, n) { let s = 0; for (let p = 0; p < 9; p++) { const w = ${view}; for (let i = 0; i < ${limit}; i++) s += w[i] } return s }`;
 		expect(headerOf(source)).toBe(loop);
@@ -200,11 +211,16 @@ describe("the guard runs before the outermost loop that leaves its facts alone",
 
 test("a loop that a branch enters has no block for a guard", () => {
 	const ir = family("export function f(v, n, m) { if (m) while (m < n) v[m] = n }");
-	expect(accesses(ir)).toMatchObject([{ covers: "bounds" }]);
-	const entry = Array.from(ir.op.keys()).find((index) => ir.op[index] === Op.Jump)!;
-	const exit = Array.from(ir.op.keys()).find((index) => ir.op[index] === Op.Branch)!;
+	const [proof] = accesses(ir);
+	expect(proof?.covers).toBe("bounds");
+	const header = proof!.header;
+	const gate = ir.blockStart[1]! - 1;
+	expect(ir.op[gate]).toBe(Op.Branch);
+	const preheader = ir.b[gate]!;
+	const entry = ir.blockStart[preheader + 1]! - 1;
+	expect([ir.op[entry], ir.a[entry]]).toEqual([Op.Jump, header]);
 	ir.op[entry] = Op.Branch;
-	[ir.b[entry], ir.c[entry], ir.a[entry]] = [ir.a[entry]!, ir.c[exit]!, ir.a[exit]!];
+	[ir.b[entry], ir.c[entry], ir.a[entry]] = [header, ir.c[gate]!, ir.a[gate]!];
 	verifySsa(ir);
 	expect(accesses(ir)).toMatchObject([{ covers: "checked" }]);
 });

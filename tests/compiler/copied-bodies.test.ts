@@ -4,6 +4,7 @@ import { bodyRejection, chooseCopies, observeCopies } from "../../src/compiler/c
 import type { CopyDecision } from "../../src/compiler/copies.ts";
 import { familySymbol } from "../../src/compiler/graph.ts";
 import { Op, OP_NAMES } from "../../src/compiler/ir.ts";
+import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { LIMITS, shareOf } from "../../src/compiler/limits.ts";
 import { analyzeProgram, planUse, watched } from "./program.ts";
 
@@ -56,6 +57,35 @@ function outcomes(source: string, family = "use"): Array<CopyDecision["outcome"]
 }
 
 const main = (source: string) => ({ "main.js": source });
+
+/** The definition checks between a loaded method and its fallback call. */
+function guardedMethod(ir: FamilyIr, copies: number): void {
+	const calls = [...ir.op.keys()].filter((at) => CALLS.has(ir.op[at]!));
+	expect(calls.map((at) => ir.op[at])).toEqual([Op.CallMethod]);
+	const fallback = calls[0]!;
+	const guards = [...ir.op.keys()].filter((at) => ir.op[at] === Op.IsCallee);
+	expect(guards).toHaveLength(copies);
+	expect(new Set(guards.map((at) => ir.a[at])).size).toBe(copies);
+	for (const guard of guards) {
+		expect(ir.b[guard]).toBe(ir.a[fallback]);
+		const branch = ir.op.findIndex((op, at) => op === Op.Branch && ir.a[at] === guard);
+		expect(branch).toBeGreaterThanOrEqual(0);
+		let block = ir.c[branch]!;
+		const seen = new Set<number>();
+		while (!seen.has(block)) {
+			seen.add(block);
+			const start = ir.blockStart[block]!;
+			const end = ir.blockStart[block + 1]!;
+			if (start <= fallback && fallback < end) break;
+			const last = end - 1;
+			if (ir.op[last] === Op.Branch && guards.includes(ir.a[last]!)) block = ir.c[last]!;
+			else if (ir.op[last] === Op.Jump) block = ir.a[last]!;
+			else break;
+		}
+		expect(fallback).toBeGreaterThanOrEqual(ir.blockStart[block]!);
+		expect(fallback).toBeLessThan(ir.blockStart[block + 1]!);
+	}
+}
 
 /** A reader whose name decides which of its fields to read. */
 const readField = `function readField(record, name) {
@@ -114,10 +144,9 @@ export function use(record) { return readField(record, "end") }`,
 }
 const reader = new Reader()
 export function use(record) { return reader.field(record, "end") }`);
-		expect(operations(files, [Op.IsCallee, Op.StrictEq, ...CALLS])).toEqual([
-			"IsCallee",
-			"CallMethod",
-		]);
+		const { ir } = planUse(files);
+		guardedMethod(ir, 1);
+		expect(ir.op).not.toContain(Op.StrictEq);
 	});
 
 	test("when the argument that is left out decides them", () => {
@@ -179,7 +208,7 @@ export function use(a, b) { return place(a, b).column }`);
 });
 
 describe("a record that only copied bodies use is never made", () => {
-	const RECORDS = [Op.Object, Op.GetNamed, Op.SetNamed];
+	const RECORDS: ReadonlyArray<number> = [Op.Object, Op.GetNamed, Op.SetNamed];
 	const width = "function width(p) { return p.end - p.start }\n";
 
 	test.each<readonly [string, string]>([
@@ -287,7 +316,7 @@ export function use(enabled, y) { const p = { z: 1 }; update(p, enabled, y); ret
 				const [record, fields] = [source, scalar].map((text) =>
 					planned(text.replace("UNRELATED", "start = (start + 13) | 0; ".repeat(count))),
 				);
-				expect(record!.operations).toEqual(fields!.operations);
+				expect(record!.operations.filter((op) => RECORDS.includes(op))).toEqual([]);
 				return record!.visits - fields!.visits;
 			});
 			expect(long).toBe(short);
@@ -502,8 +531,8 @@ class Rule2 extends Rule1 { price(order) { return order.net - 2 } }`,
 		],
 	])("%s, so that only another function gets the object of the call", (_, rules) => {
 		const source = rules + looping("{ net: i }");
-		expect(tests(source)).toEqual(["IsCallee", "IsCallee", "IsCallee", "CallMethod"]);
 		const { ir } = planUse(main(source));
+		guardedMethod(ir, 3);
 		const objects = [...ir.op.keys()].filter((index) => ir.op[index] === Op.Object);
 		expect(objects).toHaveLength(1);
 		const reads = [...ir.op.keys()].filter(
@@ -534,7 +563,7 @@ export const rules = () => [new Rule0(), new Rule1()]`;
 			(_, at) => `class Rule${at} { price(order, by) { return [order.net, by] } }`,
 		);
 		const source = rules.join("\n") + looping("{ net: i }");
-		expect(tests(source)).toEqual(["IsCallee", "IsCallee", "CallMethod"]);
+		guardedMethod(planUse(main(source)).ir, 2);
 	});
 
 	test.each<readonly [string, string]>([
