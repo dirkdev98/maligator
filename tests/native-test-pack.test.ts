@@ -81,11 +81,11 @@ describe("native test pack cache input", () => {
 		]);
 	});
 
-	it("writes a single JSON document with the primary and prepared manifest paths", () => {
+	it("writes a single JSON document giving each prepared manifest and its source", () => {
 		const prepare = `
 			export function preparePack({ primordials, realmsEnabled }) {
 				const variant = primordials + (realmsEnabled ? "-realms" : "");
-				return { packJson: "/fictional/" + variant + "/pack.json", hit: true };
+				return { packJson: "/fictional/" + variant + "/pack.json", hit: !realmsEnabled };
 			}
 			export const prepareLinuxPack = preparePack;`;
 		const hook = `
@@ -122,6 +122,11 @@ describe("native test pack cache input", () => {
 				"/fictional/locked/pack.json",
 				"/fictional/mutable/pack.json",
 				"/fictional/mutable-realms/pack.json",
+			],
+			prepared: [
+				{ pack: "/fictional/locked/pack.json", source: "cache" },
+				{ pack: "/fictional/mutable/pack.json", source: "cache" },
+				{ pack: "/fictional/mutable-realms/pack.json", source: "built" },
 			],
 		});
 	});
