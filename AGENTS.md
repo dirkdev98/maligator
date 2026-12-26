@@ -113,6 +113,8 @@ waiting run, never a running one. Check acceptance of a pushed commit with `npm 
 ci:status -- <sha>`, and wait on one in the background with `npm run ci:status -- <sha>
 --wait` instead of a hand-written watcher. The waiter checks every 15 seconds
 subject to GitHub's rate limits, and loads job details when reporting a verdict.
+Push coverage uses runs triggered by a push to `main`. A successful catalog refresh
+dispatch reports incomplete push coverage.
 Open logs or artifacts only for a failure. Without push authority,
 report what ran locally and what remains for CI instead of substituting a local gate.
 Check is a curated gate, not every native fixture or the full standards corpus; use

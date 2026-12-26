@@ -7,6 +7,8 @@ Reports the push runs of one commit pushed to main, Test262 included, with the j
 did not pass and the Test262 regression count. The website deploy runs only for pushes
 that change its paths. Pass the commit a push ended on: only the tip of a push gets runs.
 
+A CI dispatch by the catalog refresh bot is reported as CI-only coverage.
+
 --wait checks every 15 seconds, subject to GitHub's rate limits, until no run is
 pending or one has failed, then reports. Use it in the background. The wait ends
 when CI has no run for the commit after ten minutes.
@@ -26,7 +28,6 @@ type Verdict = "passed" | "failed" | "pending" | "incomplete";
 interface WorkflowRun {
 	readonly id: number;
 	readonly path: string;
-	readonly event: string;
 	readonly status: string;
 	readonly conclusion: string | null;
 	readonly display_title: string;
@@ -139,7 +140,10 @@ function pushRuns(github: GitHub, sha: string): Array<WorkflowRun> {
 		const { workflow_runs: pageRuns, total_count: totalCount } = github.get<{
 			workflow_runs: Array<WorkflowRun>;
 			total_count: number;
-		}>(`${REPO}/actions/runs?head_sha=${sha}&per_page=${PAGE_SIZE}&page=${page}`, true);
+		}>(
+			`${REPO}/actions/runs?head_sha=${sha}&event=push&branch=main&per_page=${PAGE_SIZE}&page=${page}`,
+			true,
+		);
 		runs.push(...pageRuns);
 		if (runs.length >= totalCount || pageRuns.length < PAGE_SIZE) return runs;
 	}
@@ -230,12 +234,31 @@ function legacyTest262Run(github: GitHub, sha: string): WorkflowRun | undefined 
 	return runs.find(({ display_title }) => display_title === `Test262 ${sha}`);
 }
 
+function catalogRefreshCiRun(github: GitHub, sha: string): WorkflowRun | undefined {
+	// The catalog refresh pushes with the workflow token, so it has to dispatch CI itself.
+	const bot = encodeURIComponent("github-actions[bot]");
+	const { workflow_runs: runs } = github.get<{ workflow_runs: Array<WorkflowRun> }>(
+		`${REPO}/actions/workflows/ci.yml/runs?head_sha=${sha}&event=workflow_dispatch&branch=main&actor=${bot}&per_page=1`,
+		true,
+	);
+	return runs[0];
+}
+
 function commitStatus(github: GitHub, sha: string): CommitStatus {
 	const runs = pushRuns(github, sha);
+	if (runs.length === 0) {
+		const dispatch = catalogRefreshCiRun(github, sha);
+		if (dispatch !== undefined) {
+			const verdict = runVerdict(dispatch);
+			return {
+				verdict: verdict === "passed" ? "incomplete" : verdict,
+				ciStarted: true,
+				workflows: [{ name: "CI-only coverage", run: dispatch, missing: "" }],
+			};
+		}
+	}
 	const workflows = PUSH_WORKFLOWS.map(({ name, file, pathFiltered }) => {
-		const run = runs.find(
-			(run) => run.event !== "pull_request" && matchesWorkflow(run, file),
-		);
+		const run = runs.find((run) => matchesWorkflow(run, file));
 		return { name, run, pathFiltered, missing: "not started" };
 	});
 	const ciRun = workflows[0]?.run;
@@ -253,7 +276,7 @@ function commitStatus(github: GitHub, sha: string): CommitStatus {
 	}
 
 	const test262Run =
-		runs.find((run) => run.event === "push" && matchesWorkflow(run, "test262.yml")) ??
+		runs.find((run) => matchesWorkflow(run, "test262.yml")) ??
 		legacyTest262Run(github, sha);
 	const ciVerdict = runVerdict(ciRun);
 	workflows.push({

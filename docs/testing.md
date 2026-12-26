@@ -360,7 +360,9 @@ complete report has no regressions and newly passing tests, as long as the teste
 revision is still `main`. Regressions are never accepted into the baseline. Manually
 dispatched runs check the existing baseline without changing it or touching the issue.
 
-`npm run ci:status -- <sha>` reports the commit's push workflows, including Test262.
+`npm run ci:status -- <sha>` reports the commit's push workflows on `main`, including
+Test262. When the catalog refresh bot dispatches CI for a commit without push runs,
+a successful dispatch reports CI-only coverage with exit code 3.
 It matches push-triggered Test262 runs by head SHA and falls back to the run title
 for CI-triggered runs, whose head SHA can refer to a different commit. The Test262
 report job supplies the regression and improvement counts.
