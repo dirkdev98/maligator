@@ -1477,6 +1477,50 @@ console.log(closures.map((read) => read()).join(" | "))
 		);
 	});
 
+	test("conditions evaluate the parts that Node evaluates, for every kind of value", () => {
+		buildMatchingNode(
+			program(`const log = []
+const seen = (name, value) => (log.push(name), value)
+const values = [true, false, 0, 1, NaN, "", "x", null, undefined, 0n, 1n, {}, [], () => 0, Symbol.iterator, -0, 1.5]
+function decide(a, b, c) {
+  let out = !seen("a", a) ? "1" : "0"
+  if (seen("a", a) && seen("b", b)) out += "2"
+  if (!(seen("a", a) && !seen("b", b)) || seen("c", c)) out += "3"
+  if ((seen("a", a) || seen("b", b)) && (!seen("c", c) || !!seen("a", a))) out += "4"
+  if ((seen("a", a) ?? seen("b", b)) && seen("c", c)) out += "5"
+  return out
+}
+for (const a of values) for (const b of values) log.push(decide(a, b, 0), decide(a, b, "c"))
+console.log(log.join(""))
+function loops(list) {
+  let index = 0, out = "", next
+  while (index < list.length && !list[index]) index++
+  do { if (index & 1) { index++; continue } out += index++ } while (index < 9 && !(index === 7 || out.length > 3))
+  outer: for (let round = 0; !(round >= 5) && (round < 3 || out); round++) {
+    for (;;) { if (round === 1 || !out) continue outer; break }
+    out += round
+  }
+  if ((next = list[0]) && !(next = list[1]) || out === "") return out + next
+  return out + "-" + next
+}
+console.log(loops([0, 0, 1]), loops([1]), loops([1, 2]), loops([]))
+function guarded(value) {
+  try { if (value && (value.x.y || !value.z())) return "taken"; return "left" }
+  catch (error) { return error.constructor.name }
+}
+console.log(guarded(null), guarded({}), guarded({ x: { y: 1 } }), guarded({ x: 1, z: () => 0 }), guarded({ x: 1, z: () => 1 }))
+function* waits() { if ((yield 1) && !(yield 2)) return "a"; while (!(yield 3) || (yield 4)); return "b" }
+for (const answers of [[0, 1, 0], [1, 0], [1, 1, 0, 1, 1, 1, 0]]) {
+  const run = waits()
+  let step = run.next(), out = ""
+  for (const answer of answers) { out += step.value; step = run.next(answer) }
+  console.log(out, step.value, step.done)
+}
+`),
+			pack,
+		);
+	});
+
 	test("a __proto__ accessor defines an own property instead of the prototype", () => {
 		buildMatchingNode(
 			{

@@ -6124,7 +6124,7 @@ class FamilyLowering {
 				const then = builder.newBlock();
 				const otherwise = builder.newBlock();
 				const at = node.start ?? 0;
-				builder.branch(this.#expression(node.test), then, otherwise, at);
+				this.#condition(node.test, then, otherwise, at);
 				arm(then, node.consequent);
 				arm(otherwise, node.alternate);
 				return true;
@@ -6706,11 +6706,10 @@ class FamilyLowering {
 				this.#declaration(statement);
 				return;
 			case "IfStatement": {
-				const condition = this.#expression(statement.test);
 				const then = builder.newBlock();
 				const otherwise = builder.newBlock();
 				const join = statement.alternate ? builder.newBlock() : otherwise;
-				builder.branch(condition, then, otherwise, position);
+				this.#condition(statement.test, then, otherwise, position);
 				builder.seal(then);
 				builder.switchTo(then);
 				this.#nested(statement.consequent);
@@ -6729,7 +6728,7 @@ class FamilyLowering {
 				const header = builder.enterLoop(position);
 				const body = builder.newBlock();
 				const exit = builder.newBlock();
-				builder.branch(this.#expression(statement.test), body, exit, position);
+				this.#condition(statement.test, body, exit, position);
 				builder.seal(body);
 				builder.switchTo(body);
 				this.#loopBody(statement.body, exit, header, labels);
@@ -6747,7 +6746,7 @@ class FamilyLowering {
 				builder.jump(test, position);
 				builder.seal(test);
 				builder.switchTo(test);
-				builder.branch(this.#expression(statement.test), body, exit, position);
+				this.#condition(statement.test, body, exit, position);
 				builder.seal(body);
 				builder.seal(exit);
 				builder.switchTo(exit);
@@ -6784,7 +6783,7 @@ class FamilyLowering {
 						const body = builder.newBlock();
 						const update = builder.newBlock();
 						const exit = builder.newBlock();
-						if (test) builder.branch(this.#expression(test), body, exit, position);
+						if (test) this.#condition(test, body, exit, position);
 						else builder.jump(body, position);
 						builder.seal(body);
 						builder.switchTo(body);
@@ -8447,11 +8446,10 @@ class FamilyLowering {
 			}
 			case "ConditionalExpression": {
 				const result = builder.newVariable();
-				const condition = this.#expression(node.test);
 				const then = builder.newBlock();
 				const otherwise = builder.newBlock();
 				const join = builder.newBlock();
-				builder.branch(condition, then, otherwise, position);
+				this.#condition(node.test, then, otherwise, position);
 				builder.seal(then);
 				builder.seal(otherwise);
 				builder.switchTo(then);
@@ -8801,6 +8799,29 @@ class FamilyLowering {
 		builder.write(sent, builder.read(rescue.thrown, position));
 		builder.write(mode, builder.number(ResumeMode.throw, position));
 		builder.jump(header, position);
+	}
+
+	/**
+	 * Continues at `then` when `test` is truthy and at `otherwise` when it isn't. The parts
+	 * of a condition branch on their own: a value for the whole would be tested once more.
+	 */
+	#condition(
+		test: ESTree.Expression,
+		then: number,
+		otherwise: number,
+		position: number,
+	): void {
+		const { builder } = this;
+		if (test.type === "UnaryExpression" && test.operator === "!")
+			this.#condition(test.argument, otherwise, then, position);
+		else if (test.type === "LogicalExpression" && test.operator !== "??") {
+			const right = builder.newBlock();
+			if (test.operator === "&&") this.#condition(test.left, right, otherwise, position);
+			else this.#condition(test.left, then, right, position);
+			builder.seal(right);
+			builder.switchTo(right);
+			this.#condition(test.right, then, otherwise, position);
+		} else builder.branch(this.#expression(test), then, otherwise, position);
 	}
 
 	#logical(

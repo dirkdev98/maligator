@@ -2112,8 +2112,18 @@ function encode<Relocation>(
 			return;
 		}
 		const from = readBoxed(value, T0);
-		const types = current.types[value]!;
 		/** The types that no test has ruled out yet. */
+		let types = current.types[value]!;
+		if ((types & Type.object) !== 0 && types !== Type.object) {
+			// Objects have the highest words, so one comparison settles what most tests see.
+			types &= ~Type.object;
+			asm.constant64(TAG, BigInt(Value.objectClass) << 48n);
+			if ((types & ~NULLISH) === 0) {
+				decide(targets, (holds, to) => asm.branch64(holds ? "hs" : "lo", from, TAG, to));
+				return;
+			}
+			asm.branch64("hs", from, TAG, truthy);
+		}
 		let left = types & ~(NULLISH | Type.boolean);
 		if (left === types) {
 			// No immediate.
@@ -2129,7 +2139,7 @@ function encode<Relocation>(
 			const last = (types & Type.boolean) === 0 ? 1 : 3;
 			if (last === 3)
 				asm.branch64Immediate("eq", T1, Number(Value.true - Value.null), truthy);
-			if ((left & ~(Type.object | Type.symbol)) === 0) {
+			if ((left & ~Type.symbol) === 0) {
 				if (left === 0) asm.jump(falsy);
 				else
 					decide(targets, (holds, to) =>
@@ -2139,13 +2149,7 @@ function encode<Relocation>(
 			}
 			asm.branch64Immediate("ls", T1, last, falsy);
 		}
-		if ((left & Type.object) !== 0) {
-			left &= ~Type.object;
-			if (left !== 0) {
-				asm.constant64(TAG, BigInt(Value.objectClass) << 48n);
-				asm.branch64("hs", from, TAG, truthy);
-			}
-		}
+		left &= ~Type.object;
 		if ((left & Type.number) !== 0) {
 			left &= ~Type.number;
 			const notInt32 = asm.label();

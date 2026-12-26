@@ -698,3 +698,31 @@ describe("an operation whose value nothing reads", () => {
 		expect(count(optimized(source), "Runtime")).toBe(1);
 	});
 });
+
+describe("a condition branches on its parts, without a value for the whole", () => {
+	const parts = (condition: string) => [
+		["if", `if (${condition}) g()`],
+		["while", `while (${condition}) g()`],
+		["for", `for (; ${condition}; ) g()`],
+		["do", `do g(); while (${condition})`],
+		["a conditional expression", `return ${condition} ? g : 0`],
+	];
+	test.each([
+		...parts("!a"),
+		...parts("a && b"),
+		...parts("!a || !(b && c)"),
+		...parts("(a || b) && !!c"),
+	])("%s: %s", (_, body) => {
+		const ir = optimized(`export function f(a, b, c, g) { ${body} }`);
+		const conditions = [...ir.op.keys()]
+			.filter((index) => OP_NAMES[ir.op[index]!] === "Branch")
+			.map((index) => OP_NAMES[ir.op[ir.a[index]!]!]);
+		expect(new Set(conditions)).toEqual(new Set(["Param"]));
+		expect(count(ir, "Not")).toBe(0);
+	});
+
+	test("a condition that is also a value keeps it", () => {
+		const ir = optimized("export function f(a, b) { const c = a && b; if (c) return c }");
+		expect(count(ir, "Phi")).toBe(1);
+	});
+});
