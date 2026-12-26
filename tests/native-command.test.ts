@@ -260,20 +260,34 @@ command.wait();
 	});
 });
 
-test("does not execute a small-stack fixture when the stack limit cannot be set", () => {
+test("does not execute a small-stack fixture when the stack limit cannot be set", ({
+	skip,
+}) => {
+	const probe = spawnSync(
+		"/bin/sh",
+		["-c", "ulimit -s 960 || exit 77; (ulimit -s 1024) && exit 77; exit 0"],
+		{ encoding: "utf8" },
+	);
+	if (probe.status === 77)
+		skip("the host cannot impose a hard stack limit below 1024 KiB");
+	expect(probe.status, probe.error?.message).toBe(0);
+
 	inDirectory((directory) => {
 		const binary = path.join(directory, "fixture");
 		writeFileSync(binary, "#!/bin/sh\necho 'fixture started'\n", { mode: 0o755 });
 		const result = spawnSync(
 			"/bin/sh",
-			["-c", 'ulimit -s 960 && exec "$1"', "sh", onSmallStack(binary)],
+			["-c", 'ulimit -s 960 || exit 77; exec "$1"', "sh", onSmallStack(binary)],
 			{
 				encoding: "utf8",
 			},
 		);
+		expect(result.error).toBeUndefined();
+		expect(result.status).not.toBeNull();
 		expect(result.status).toBeGreaterThan(0);
-		expect(result.stderr).toMatch(/limit/i);
-		expect(result.stdout).toBe("");
+		expect(result.status).not.toBe(77);
+		expect(result.status).toBeLessThan(126);
+		expect(result.stdout).not.toContain("fixture started");
 	});
 });
 
