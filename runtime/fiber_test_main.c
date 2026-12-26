@@ -141,13 +141,17 @@ static void worker(void *arg) {
                 g_callback_context_corruptions++;
         }
         g_vm->exact_script_call = nested.previous;
-        mal_sched_yield();
-        if (g_vm->exact_script_call != &outer) g_callback_context_corruptions++;
 
         if (!string_matches(held, payload, len)) {
             g_corruptions++;
         }
     }
+
+    // Voluntary switches must occur after this fiber's last logged step so
+    // preemption is the only way to interleave the log.
+    mal_sched_yield();
+    if (g_vm->exact_script_call != &outer) g_callback_context_corruptions++;
+    if (!string_matches(held, payload, len)) g_corruptions++;
 
     g_vm->exact_script_call = outer.previous;
     mal_gc_unroot(&callback_root);
