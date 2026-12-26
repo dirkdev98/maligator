@@ -19,9 +19,13 @@ async function connect() {
 
 const bulk = await connect();
 const upload = Buffer.alloc(8 * 1024 * 1024, 0x61);
-bulk.client.write(upload);
+let uploadFlushed = false;
+bulk.client.write(upload, (error) => {
+	if (!error) uploadFlushed = true;
+});
 await settle(300);
 const buffered = bulk.socket.readableLength;
+const uploadPending = !uploadFlushed;
 bulk.client.destroy();
 
 const trickle = await connect();
@@ -32,7 +36,8 @@ for (let i = 0; i < 1000; i++) {
 	await settle(1);
 }
 await settle(100);
+const trickleBuffered = trickle.socket.readableLength;
 const grownMiB = Math.round((process.memoryUsage().rss - before) / 1048576);
 trickle.client.destroy();
 server.close();
-console.log(JSON.stringify({ buffered, grownMiB }));
+console.log(JSON.stringify({ buffered, uploadPending, trickleBuffered, grownMiB }));

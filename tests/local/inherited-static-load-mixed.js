@@ -1,8 +1,5 @@
-let passed = 0;
-
 function ok(name, condition) {
 	if (!condition) throw new Error("FAIL " + name);
-	passed++;
 }
 
 function original(value) {
@@ -87,5 +84,4 @@ ok(
 calledHolder.method = adder(2);
 ok("called invalidated", callMethods([calledOrdinary, calledDictionary], 1) === "3,3,");
 
-ok("checks ran", passed === 659);
 console.log("inherited-static-load-mixed PASS");

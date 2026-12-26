@@ -96,11 +96,18 @@ function receive(socket) {
 	};
 }
 
-const statusLines = (text) =>
-	text
-		.split("\r\n")
-		.filter((line) => line.startsWith("HTTP/1.1 "))
-		.join(" | ");
+function responseStatuses(text) {
+	const statuses = [];
+	while (text.startsWith("HTTP/1.1 ")) {
+		const end = text.indexOf("\r\n\r\n");
+		if (end === -1) break;
+		const status = Number(text.slice(9, 12));
+		statuses.push(status);
+		if (status >= 200) break;
+		text = text.slice(end + 4);
+	}
+	return statuses;
+}
 
 async function held() {
 	const result = settled("held");
@@ -152,7 +159,7 @@ async function refuse() {
 		"POST /refuse HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 5\r\n\r\n",
 	);
 	const text = await wire.closed;
-	console.log(`refused upload: ${statusLines(text)}`);
+	console.log(`refused upload: ${responseStatuses(text).join(" | ")}`);
 }
 
 async function invited(path) {
@@ -161,11 +168,13 @@ async function invited(path) {
 	socket.write(
 		`POST ${path} HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 5\r\nConnection: close\r\n\r\n`,
 	);
-	await wire.until((text) => text.includes("100 Continue\r\n\r\n"));
+	await wire.until((text) => responseStatuses(text)[0] === 100);
 	socket.write("hello");
 	const text = await wire.closed;
 	const body = text.slice(text.indexOf("\r\n\r\n", text.lastIndexOf("HTTP/1.1 ")) + 4);
-	console.log(`${path} upload: ${statusLines(text)} echoed=${body.includes("hello")}`);
+	console.log(
+		`${path} upload: ${responseStatuses(text).join(" | ")} echoed=${body.includes("hello")}`,
+	);
 }
 
 await held();
