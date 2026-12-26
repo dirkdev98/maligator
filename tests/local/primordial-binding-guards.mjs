@@ -39,13 +39,6 @@ class FakeMap extends original.Map {
 	}
 }
 
-function hash(digest, text) {
-	let value = digest;
-	for (let index = 0; index < text.length; index++)
-		value = (Math.imul(value, 31) + text.charCodeAt(index)) | 0;
-	return value;
-}
-
 // A run of Math calls on Numbers, which a guarded copy computes as numeric kernels.
 function bounded(value) {
 	const clamped = Math.min(1_000, Math.max(-1_000, value));
@@ -61,6 +54,7 @@ function sample(value, text) {
 	const parts = [
 		bounded(value),
 		Math.max(value, 1),
+		Math.imul(value, 31),
 		Number.parseInt(text, 10),
 		Math.trunc(Number.parseFloat(text)),
 		Number.isFinite(Number(text)),
@@ -76,17 +70,15 @@ function sample(value, text) {
 }
 
 function warm(label, hook) {
-	let digest = 0;
-	let last = "";
+	const samples = [];
 	try {
 		for (let round = 0; round < rounds; round++) {
 			if (hook !== undefined) hook(round);
-			last = sample(((round * 37) % 101) - 50.5, String(round * 3 + 1));
-			digest = hash(digest, last);
+			samples[round] = sample(((round * 37) % 101) - 50.5, String(round * 3 + 1));
 		}
-		record(label, `${digest}:${last}`);
+		record(label, samples.join("\n"));
 	} catch (error) {
-		record(label, `${error.constructor.name}`);
+		record(label, error.constructor.name);
 	}
 }
 
@@ -159,6 +151,12 @@ const cases = {
 		delete Number.parseInt;
 		warm("deleted");
 		Number.parseInt = original.numberParseInt;
+		warm("restored");
+	},
+	"delete-math-method"() {
+		delete Math.max;
+		warm("deleted");
+		Math.max = original.max;
 		warm("restored");
 	},
 	"reflect-set"() {
