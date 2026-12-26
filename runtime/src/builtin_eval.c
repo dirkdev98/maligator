@@ -36,45 +36,55 @@ static i32 eval_compiler_stress_interval(void) {
     return interval > 1 && interval <= INT32_MAX ? (i32) interval : 0;
 }
 
-// Exact no-flags literals avoid one permanent runtime image per dynamic pattern;
-// comments, embedded delimiters, flags, and surrounding syntax fall back.
-static bool eval_try_regexp_literal(MalVm *vm, MalValue source, MalValue *result) {
-    // The shortcut stands in for compiled code, so it needs both policies to allow it.
-    if ((vm->engine_policy & (MAL_ENGINE_POLICY_NO_EVAL | MAL_ENGINE_POLICY_NO_REGEXP)) != 0 ||
-        mal_eval_compiler == nullptr) {
+bool mal_eval_try_regexp_literal(MalVm *vm, MalValue source, MalValue *result) {
+    // The portable runtime installs its own compiler hook. The eval policy bit
+    // governs the image-splicing compiler.
+    bool eval_enabled = mal_eval_compiler != nullptr &&
+        (vm->engine_policy & MAL_ENGINE_POLICY_NO_EVAL) == 0;
+#if MAL_REALMS
+    eval_enabled = eval_enabled || vm->runtime_source != nullptr;
+#endif
+    if (!eval_enabled || (vm->engine_policy & MAL_ENGINE_POLICY_NO_REGEXP) != 0 ||
+        !mal_value_is_object(vm->intrinsics[MAL_INTRINSIC_REGEXP_PROTOTYPE]) ||
+        !mal_value_is_string(source)) {
         return false;
     }
     MalString *text = mal_value_to_string(source);
     usize length = mal_string_length(text);
-    if (length < 3) {
+    if (length < 3 || mal_string_code_unit_at(text, 0) != '/' ||
+        mal_string_code_unit_at(text, length - 1) != '/') {
         return false;
     }
-    const c16 *units = mal_string_code_units(text);
-    if (units[0] != '/' || units[length - 1] != '/' ||
-        units[1] == '/' || units[1] == '*') {
-        return false;
-    }
-    bool escaped = false;
-    for (usize index = 1; index + 1 < length; index++) {
-        c16 unit = units[index];
-        if (unit == '\n' || unit == '\r' || unit == 0x2028 || unit == 0x2029 ||
-            (unit == '/' && !escaped)) {
-            return false;
-        }
-        escaped = unit == '\\' && !escaped;
-        if (unit != '\\') {
-            escaped = false;
-        }
-    }
+    c16 first = mal_string_code_unit_at(text, 1);
+    if (first == '/' || first == '*') return false;
 
-    MalValue roots[2] = {mal_value_new_undefined(), mal_value_new_undefined()};
+    // The Script lexer determines the delimiters. RegExpCreate then validates
+    // the pattern's own grammar and allocates an object in the current realm.
+    bool escaped = false;
+    bool in_class = false;
+    for (usize index = 1; index < length - 1; index++) {
+        c16 unit = mal_string_code_unit_at(text, index);
+        if (unit == '\n' || unit == '\r' || unit == 0x2028 || unit == 0x2029) return false;
+        if (escaped) {
+            escaped = false;
+            continue;
+        }
+        switch (unit) {
+        case '\\': escaped = true; break;
+        case '[': in_class = true; break;
+        case ']': in_class = false; break;
+        case '/': if (!in_class) return false; break;
+        }
+    }
+    if (escaped || in_class) return false;
+
+    MalValue roots[] = {source, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     MalRootSpan root_span;
-    mal_gc_root(&root_span, roots, 2);
-    roots[0] = mal_value_from_string(
-        mal_string_new_slice(&vm->heap, text, 1, length - 2));
-    roots[1] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) ""));
+    mal_gc_root(&root_span, roots, countof(roots));
+    roots[1] = mal_value_from_string(mal_string_new_slice(&vm->heap, text, 1, length - 2));
+    roots[2] = mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) ""));
     *result = mal_regexp_require_engine()->create(
-        vm, mal_value_to_string(roots[0]), mal_value_to_string(roots[1]));
+        vm, mal_value_to_string(roots[1]), mal_value_to_string(roots[2]));
     mal_gc_unroot(&root_span);
     return true;
 }
@@ -231,7 +241,7 @@ static MalValue eval_source(MalVm *vm, MalValue source, bool script) {
     MalRootSpan root_span;
     mal_gc_root(&root_span, roots, 1);
     MalValue result = mal_value_new_undefined();
-    if (eval_try_regexp_literal(vm, roots[0], &result)) {
+    if (mal_eval_try_regexp_literal(vm, roots[0], &result)) {
         goto done;
     }
 
@@ -364,7 +374,7 @@ MalValue mal_vm_eval_direct(MalVm *vm, MalValue source, MalValue context, MalVal
     MalRootSpan root_span;
     mal_gc_root(&root_span, roots, countof(roots));
     MalValue result = mal_value_new_undefined();
-    if (eval_try_regexp_literal(vm, roots[0], &result)) goto done;
+    if (mal_eval_try_regexp_literal(vm, roots[0], &result)) goto done;
     i32 entry = compile_source(vm, roots[0], true, caller_strict, false,
         in_field_initializer, roots[5], false, mal_value_new_undefined(), nullptr);
     if (entry >= 0) {

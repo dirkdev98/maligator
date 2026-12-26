@@ -371,6 +371,8 @@ static MalValue run_source(MalVm *vm, MalRuntimeGoal goal, MalValue text, MalVal
 }
 
 static MalValue perform_eval(MalVm *vm, MalValue text, MalValue layout, MalValue environment) {
+    MalValue literal;
+    if (mal_eval_try_regexp_literal(vm, text, &literal)) return literal;
     MalRuntimeGoal goal = mal_value_is_undefined(layout) ? MAL_RUNTIME_GOAL_EVAL : MAL_RUNTIME_GOAL_DIRECT_EVAL;
     return run_source(
         vm, goal, text, layout, environment, vm->current_realm, MAL_SCRIPT_LOADER_CALLER, nullptr);

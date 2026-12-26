@@ -12,6 +12,9 @@
  */
 void mal_intrinsics_init_eval(MalVm *vm, MalObject *global_this);
 
+/** Evaluates a lone flagless RegExp literal in the current realm when the caller can compile source. */
+bool mal_eval_try_regexp_literal(MalVm *vm, MalValue source, MalValue *result);
+
 /**
  * Compile `source` (a JS string value) in global scope, splice it, run it, and
  * return its completion value. Indirect eval and the `Function` constructor body

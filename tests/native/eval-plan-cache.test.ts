@@ -502,6 +502,29 @@ console.log(first.evaluate("typeof mark"), second.evaluate("typeof mark"));
 		expect(report).toMatchObject({ cold: 1, warm: 1 });
 	}, 120_000);
 
+	test("flagless RegExp literals complete without compiling a plan", async () => {
+		const target = await evalScript(
+			pack,
+			`const backslash = String.fromCharCode(92);
+const pattern = "a" + backslash + String.fromCharCode(0xd800);
+const source = "/" + pattern + "/";
+const direct = eval(source);
+const again = eval(source);
+const indirect = (0, eval)(source);
+direct.lastIndex = 5;
+console.log(direct.source === pattern, again.source === pattern, indirect.source === pattern,
+  direct !== again, direct !== indirect, again.lastIndex, indirect.lastIndex,
+  Object.getPrototypeOf(indirect) === RegExp.prototype);
+console.log(eval("(/a/i).flags"));
+try { eval("/x" + backslash + "/"); } catch (error) { console.log(error.name); }
+`,
+		);
+		const { stdout, report } = runOne(target);
+		expect(stdout).toBe(nodeScript(target));
+		expect(report.compiles).toBe(2);
+		expect(runOne(target, STRESS_ENV).stdout).toBe(stdout);
+	}, 120_000);
+
 	test("a disabled cache compiles every request and changes no result", async () => {
 		const target = await evalScript(pack, READ_TWICE);
 		const { stdout, report } = runOne(target, { MAL_EVAL_PLAN_CACHE: "off" });
