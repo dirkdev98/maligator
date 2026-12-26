@@ -1,9 +1,9 @@
-import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import { createTestSuitePlan } from "./test-suite-planning.ts";
 import { captureVerificationSource } from "./verification-source.ts";
 import type {
 	captureVerificationEnvironment,
@@ -224,13 +224,7 @@ if (
 		throw new Error("usage: node scripts/test-suite-ci.ts REPORT_DIRECTORY");
 	const root = path.resolve(import.meta.dirname, "..");
 	const planFor = (...args: Array<string>) =>
-		JSON.parse(
-			execFileSync(
-				process.execPath,
-				["scripts/test-suite.ts", "check", "--workers", "4", ...args, "--plan=json"],
-				{ cwd: root, encoding: "utf8" },
-			),
-		) as { stages: Array<PlanStage> };
+		createTestSuitePlan(["check", "--workers", "4", ...args]).json();
 	const reports = reportFiles(input).map(
 		(file) => JSON.parse(readFileSync(file, "utf8")) as LaneReport,
 	);
