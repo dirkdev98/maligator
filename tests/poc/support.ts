@@ -559,7 +559,7 @@ export async function withRebuilds(
 		const requested = new Set([cold]);
 		await use(async (edit) => {
 			const after = watcher.messages.length;
-			const changed = edit();
+			const changed = watcher.hold(edit);
 			// A worker's entry is an input by its real path, other modules as they were imported.
 			const paths = [changed, realpathSync(changed)];
 			// One save can give several events, and a later one overtakes the build of the first.

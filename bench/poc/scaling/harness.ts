@@ -339,6 +339,19 @@ export class WatchProcess {
 		return this.#messages;
 	}
 
+	/**
+	 * Makes an edit of several files while the watcher stands still, so that it finds all of
+	 * them at once however long the writes take.
+	 */
+	hold<T>(edit: () => T): T {
+		this.#child.kill("SIGSTOP");
+		try {
+			return edit();
+		} finally {
+			this.#child.kill("SIGCONT");
+		}
+	}
+
 	/** Resolves with the first message after `after` (an index into `messages`) that matches. */
 	async next(
 		match: (message: WatchMessage) => boolean,

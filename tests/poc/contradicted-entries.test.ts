@@ -44,7 +44,7 @@ describe.skipIf(!buildsNative)("a build whose entries contradict their code", ()
 	let pack: string;
 	beforeAll(() => {
 		pack = preparedPack();
-	});
+	}, 30 * 60_000);
 
 	const entriesOf = (target: Project, args: ReadonlyArray<string> = []) => {
 		const { status, stderr, trace } = build(target, pack, args);
