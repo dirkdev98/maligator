@@ -1521,6 +1521,46 @@ for (const answers of [[0, 1, 0], [1, 0], [1, 1, 0, 1, 1, 1, 0]]) {
 		);
 	});
 
+	test("accesses that follow one another on an object find it as the ones before left it", () => {
+		buildMatchingNode(
+			program(`const wide = (n, more) => { const o = {}; for (let i = 0; i < n; i++) o["w" + i] = i; return Object.assign(o, more); };
+const text = ["a", "b"].join("");
+const kinds = [
+  () => ({ x: 1, y: 2, z: "ab" }), () => ({ z: "ab", y: 3, x: 4 }), () => ({ y: 5, x: 6, w: 0, z: text }), () => wide(40, { x: 7, y: 8, z: text }),
+  () => Object.assign([1], { x: 9, y: 10, z: 1 }), () => Object.assign(() => 0, { x: 11, z: "ab" }), () => new Proxy({ x: 12, y: 13, z: text }, {}),
+  () => Object.create({ x: 14, y: 15, z: "ab" }), () => { const o = { q: 1, x: 16, y: 17, z: "cd" }; delete o.q; return o; }, () => text, () => 5,
+  () => ({ get x() { this.y = 18; delete this.z; return 1; }, z: 2 }), () => Object.freeze({ x: 0, y: 19, z: text }),
+];
+const all = [...kinds, ...kinds].map((make) => make());
+// The counter passes the last int32 on the way, and what comes after the loop has no use for it.
+function find(list) { for (let i = 2147483645; ; i++) { const item = list[i - 2147483645]; if (item.stop) return item.y; } }
+for (let length = 2; length < 12; length++) {
+  const list = Array.from({ length }, (_, at) => (at % 2 ? { y: at, a: 1 } : { b: 2, y: at, a: at }));
+  list.push(length % 3 ? { y: \`end \${length}\`, stop: 1 } : wide(30, { stop: 1, y: \`far \${length}\` }));
+  console.log(find(list));
+}
+// A name that only strings inherit follows one that only objects have.
+const cut = (o) => [o.x, o.concat("c"), o.y, o.at(0), o.length].join();
+for (const o of [text, { x: 1, y: 2, length: 3, concat: () => 4, at: () => 5 }, [6, 7], text, "z", { concat: () => 8, at: () => 9 }]) console.log(cut(o));
+function tests(o, other, n) {
+  let out = 0;
+  if (o.x === other.x) out += 1; if (o.z === text) out += o.y ? 2 : 4; if (o.z !== "ab" && o.y) out += 8;
+  if (o.x > n && o.y > n) out += 16; if (typeof o.z === "string" && o.z.length && o.x) out += 32; if (o.y == null || o.x == null) out += 64;
+  return out;
+}
+let line = "";
+for (const o of all) for (const other of all) line += tests(o, other, 9).toString(36);
+console.log(line);
+class Point { constructor(x, y) { this.x = x; this.y = y; this.sum = this.x + this.y; this.next = undefined; this.x = this.sum; this.y = [this.x]; } }
+class Wide extends Point { constructor() { super(1, 2); for (let i = 0; i < 30; i++) this["w" + i] = i; this.x = { a: 1 }; this.y = { b: this.x }; this.late = this.y; this.x = this.w3; } }
+const old = []; for (let i = 0; i < 300; i++) old.push(i % 3 ? new Point(i, 1) : new Wide());
+for (let round = 0; round < 20; round++) for (const o of old) { o.x = { round }; o.y = { x: o.x }; o.next = o.y; o.x.last = o.next; }
+console.log(old.reduce((sum, o) => sum + o.x.round + o.y.x.last.x.round + (o.w3 ?? 0) + o.sum, 0));
+`),
+			pack,
+		);
+	});
+
 	test("a __proto__ accessor defines an own property instead of the prototype", () => {
 		buildMatchingNode(
 			{

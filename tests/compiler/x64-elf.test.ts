@@ -54,6 +54,30 @@ function fixture(directory: string): Record<string, string> {
 }
 
 const PROGRAMS: Record<string, Record<string, string>> = {
+	"accesses that follow one another on an object": {
+		"main.js": `const find = (list) => {
+  for (let i = 2147483645; ; i++) { const item = list[i - 2147483645]; if (item.stop) return item.y }
+}
+const cut = (o) => [o.x, o.concat("c"), o.y, o.at(0), o.length].join()
+const count = (list, other) => {
+  let out = 0
+  for (const o of list) {
+    const a = o.x, b = o.y, c = o.z, d = o.w, e = o.w1, f = o.w2, g = o.w3, h = o.w4, i = o.w5, m = other(o)
+    if (a === m.x && m.y) out += m.y
+    if (b === m.x || m.z === c) out++
+    if (d !== m.x && m.y === e) out += 3
+    if (h == m.x && m.z) out += 7
+    if (i < m.x || m.w1) out += 9
+    if (typeof m.x === "string" && m.y) out += m.y.length
+    other(o)
+    out += [a, b, c, d, e, f, g, h, i].filter((value) => value === undefined).length
+  }
+  return out
+}
+class Point { constructor(x, y) { this.x = x; this.y = y; this.sum = this.x + this.y; this.x = [this.sum] } }
+const points = [new Point(1, 2), new Point("a", "b"), { y: 1, x: 2, stop: 1 }]
+console.log(find(points), cut("ab"), cut([3]), count(points, (o) => o), points[0].x)`,
+	},
 	"two functions": fixture("two-function"),
 	"loops and imported constants": {
 		"main.js": `import { LIMIT, scale } from "./config.js"

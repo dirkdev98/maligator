@@ -452,6 +452,18 @@ interface BranchTargets {
 	readonly next: number | undefined;
 }
 
+/** An object that a named access opened, while the registers with its parts keep them. */
+interface Opened {
+	readonly object: number;
+	/** Where the code is as long as nothing followed. */
+	at: number;
+	/** Whether another access relies on it, so that every way there has to open the object. */
+	used: boolean;
+	/** What the block before had open, and that block. */
+	readonly before?: Opened | undefined;
+	readonly from?: number;
+}
+
 /** How one version of the body represents and places each value. */
 interface Plan {
 	/**
@@ -1487,6 +1499,13 @@ function encode<Relocation>(
 	let cellsOf = -1;
 	/** The last operation in the block that `readParameters` has taken care of. */
 	let lastParameterRead = -1;
+	/**
+	 * What a named access left in CELL, LOADED and T0 for the next one on the same object:
+	 * see `openObject`. It lasts until some instruction follows that isn't known to keep them.
+	 */
+	let opened: Opened | undefined;
+	/** The same per block that is only entered from a branch right after an access. */
+	const openedIn = new Map<number, Opened>();
 
 	/** The address of a row in the site section. */
 	const siteAddress = (to: General, offset: number) => {
@@ -2516,11 +2535,17 @@ function encode<Relocation>(
 	 * A comparison, as a branch when `targets` is given and as a boolean otherwise.
 	 * Numbers compare inline; boxed operands try int32, then Numbers, then the helper.
 	 */
-	const emitComparison = (index: number, targets?: BranchTargets) => {
+	const emitComparison = (index: number, targets?: BranchTargets, branch = -1) => {
 		const op = ir.op[index]!;
 		const a = ir.a[index]!;
 		const b = ir.b[index]!;
 		const done = asm.label();
+		/** Where code goes that made a call before it knew the answer. */
+		const afterCall = (holds: boolean): Label => {
+			const { truthy, falsy } = targets!;
+			if (branch < 0) return holds ? truthy : falsy;
+			return reopenedAt(holds ? ir.b[branch]! : ir.c[branch]!);
+		};
 		/**
 		 * Uses a comparison: `branch` leaves for a label when it holds or when it doesn't, and
 		 * `value` boxes the answer. `last` marks code the next block follows directly, which
@@ -2624,13 +2649,14 @@ function encode<Relocation>(
 				if (unit === undefined) {
 					readInto(ARG2, literal);
 					callHelper(HELPERS.strictEquals);
-					asm.branchByte(RET, true, yes);
+					asm.branchByte(RET, true, targets ? afterCall(!unequal) : yes);
 				} else {
 					asm.constant32(ARG2, unit);
 					callHelper(HELPERS.stringEqualsCodeUnit);
-					asm.branch64Constant("eq", RET, Value.true, T0, yes);
+					const equal = targets ? afterCall(!unequal) : yes;
+					asm.branch64Constant("eq", RET, Value.true, T0, equal);
 				}
-				asm.jump(no);
+				asm.jump(targets ? afterCall(unequal) : no);
 			});
 		};
 		/**
@@ -2710,8 +2736,8 @@ function encode<Relocation>(
 				readInto(ARG1, a);
 				readInto(ARG2, b);
 				callHelper(HELPERS.strictEquals);
-				asm.branchByte(RET, true, yes);
-				asm.jump(no);
+				asm.branchByte(RET, true, targets ? afterCall(!unequal) : yes);
+				asm.jump(targets ? afterCall(unequal) : no);
 			});
 		};
 		if (op === Op.IsEmpty) {
@@ -3000,9 +3026,8 @@ function encode<Relocation>(
 			callHelper(HELPERS.binary);
 			checkException();
 			if (targets) {
-				const { truthy, falsy } = targets;
-				asm.branch64Constant("eq", RET, Value.true, T0, truthy);
-				asm.jump(falsy);
+				asm.branch64Constant("eq", RET, Value.true, T0, afterCall(true));
+				asm.jump(afterCall(false));
 			} else {
 				commitGeneral(index, RET);
 				asm.jump(done);
@@ -4117,9 +4142,17 @@ function encode<Relocation>(
 		emittedBlocks = region;
 		guarded = undefined;
 		blockLabels = new Array<number>(ir.blocks);
-		for (let block = 0; block < ir.blocks; block++)
-			blockLabels[block] =
-				region === undefined || region[block] === 1 ? asm.label() : firstLabels[block]!;
+		for (let block = 0; block < ir.blocks; block++) {
+			if (region === undefined || region[block] === 1) blockLabels[block] = asm.label();
+			else {
+				const expected = openedIn.get(block);
+				blockLabels[block] =
+					expected?.used === true && region[expected.from!] === 1
+						? reopened(expected.object, firstLabels[block]!)
+						: firstLabels[block]!;
+			}
+		}
+		openedIn.clear();
 		if (version === first) firstLabels = blockLabels;
 		const entries = exits
 			.filter((exit) => exit.target === version)
@@ -4133,6 +4166,8 @@ function encode<Relocation>(
 		for (let block = nextBlock(-1); block >= 0; block = following) {
 			following = nextBlock(block);
 			asm.bind(blockLabels[block]!);
+			opened = openedIn.get(block);
+			if (opened !== undefined) opened.at = asm.offset;
 			const last = ir.blockStart[block + 1]! - 1;
 			handler = ir.op[last] === Op.Check ? blockLabels[ir.c[last]!]! : exceptionExit;
 			if (loopHeader[block] === 1) poll(block);
@@ -4147,6 +4182,7 @@ function encode<Relocation>(
 			) {
 				while (entry < entries.length && entries[entry]!.after + 1 === index) {
 					asm.bind(entries[entry++]!.label);
+					opened = undefined;
 					// The version that this comes from may have had no use for an access.
 					cellsOf = -1;
 				}
@@ -4250,6 +4286,84 @@ function encode<Relocation>(
 		asm.payload(CELL, object);
 		asm.loadPair64(LOADED, T0, CELL, OBJECT_SHAPE_OFFSET - 8);
 	};
+	/** Where code goes that has to open `object` before it continues at `to`. */
+	const reopened = (object: number, to: number): number => {
+		const from = asm.label();
+		later(() => {
+			asm.bind(from);
+			reopen(object, to);
+		});
+		return from;
+	};
+	/** Leaves a shape that no access knows, for a value that isn't an object. */
+	const openNothing = () => {
+		asm.constant64(T0, -1n);
+		asm.constant64(LOADED, 0n);
+		asm.constant64(CELL, 0n);
+	};
+	/** Opens `object` for the accesses at `to`. */
+	const reopen = (object: number, to: number) => {
+		const other = asm.label();
+		openObject(readBoxed(object, ARG1), other);
+		asm.jump(to);
+		asm.bind(other);
+		openNothing();
+		asm.jump(to);
+	};
+	/** Opens the object of a named access, unless the access right before it left it open. */
+	const openUnless = (held: Opened | undefined, object: General, miss: number) => {
+		if (held === undefined) openObject(object, miss);
+		for (let open = held; open !== undefined && !open.used; open = open.before)
+			open.used = true;
+	};
+	/** Whether the next operation that takes code is a named access of `object`. */
+	const accessesNext = (index: number, object: number) => {
+		let next = index + 1;
+		while (isConstant(ir.op[next]!) || ir.op[next] === Op.Check) next++;
+		const op = ir.op[next]!;
+		return (
+			(op === Op.GetNamed || op === Op.SetNamed || op === Op.SetNamedSloppy) &&
+			ir.a[next] === object
+		);
+	};
+	/** What is still open where the code is now. */
+	const stillOpen = () => (opened?.at === asm.offset ? opened : undefined);
+	/** Hands `held` to `block`, when nothing but the end of `from` gets there. */
+	const passOn = (held: Opened | undefined, from: number, block: number) => {
+		const { predecessorStart } = analysis.predecessors;
+		if (held === undefined || predecessorStart[block + 1]! - predecessorStart[block]! > 1)
+			return;
+		openedIn.set(block, {
+			object: held.object,
+			at: -1,
+			used: false,
+			before: held,
+			from,
+		});
+	};
+	/** Where code that lost what was open goes instead of to `block`. */
+	const reopenedAt = (block: number): number => {
+		const expected = openedIn.get(block);
+		return expected?.used === true
+			? reopened(expected.object, blockLabels[block]!)
+			: blockLabels[block]!;
+	};
+	/**
+	 * Whether a test that is fused with a branch leaves T0 to the shape that is open: it does
+	 * for operands in registers. Without targets of its own, code that calls loses the rest.
+	 */
+	const keepsOpened = (test: number): boolean => {
+		const op = ir.op[test]!;
+		if (op !== Op.IsNullish && op !== Op.TypeofIs && !isBinary(op)) return false;
+		if (locationOf(ir.a[test]!) < 0) return false;
+		const other = ir.b[test]!;
+		return (
+			!isBinary(op) ||
+			locationOf(other) >= 0 ||
+			isConstant(ir.op[other]!) ||
+			ir.op[other] === Op.String
+		);
+	};
 	/** Bits of `MalObject`'s flag halfword where `openObject` leaves them. */
 	const flagsInHeader = (flags: number) =>
 		BigInt(flags) << BigInt(8 * OBJECT_FLAGS_OFFSET);
@@ -4273,9 +4387,14 @@ function encode<Relocation>(
 	 * objects always do, some with fields that only the runtime can read, so there the heap
 	 * type counts too. The fields that a closure shares with the others of its definition are
 	 * all read-only, so no store finds one here. The out-of-line half moves CELL so that the
-	 * index holds.
+	 * index holds, and ends in `moved` if that returns true.
 	 */
-	const ownField = (stateOffset: number, miss: number, store: boolean) => {
+	const ownField = (
+		stateOffset: number,
+		miss: number,
+		store: boolean,
+		moved: () => boolean,
+	) => {
 		const elsewhere = asm.label();
 		const found = asm.label();
 		const at = siteBase(stateOffset + SITE_OWN_SHAPE_OFFSET, 8);
@@ -4300,7 +4419,7 @@ function encode<Relocation>(
 			asm.bind(ordinary);
 			asm.shiftRight64(TAG, LOADED, 8 * OBJECT_FLAGS_OFFSET);
 			storedFields();
-			asm.jump(found);
+			if (!moved()) asm.jump(found);
 		});
 	};
 	/**
@@ -6355,6 +6474,8 @@ function encode<Relocation>(
 			case Op.GetNamed: {
 				const siteOffset = sites.offsets.get(index)!;
 				const stateOffset = sites.state.get(index)!;
+				const held = stillOpen()?.object === a ? opened : undefined;
+				const leaves: Opened = { object: a, at: -1, used: false };
 				const object = readBoxed(a, ARG1);
 				const miss = asm.label();
 				const done = asm.label();
@@ -6366,6 +6487,7 @@ function encode<Relocation>(
 						asm.bind(text);
 						asm.constant64(LOADED, Value.empty);
 						resultBoxed(index, LOADED);
+						if (leaves.used) openNothing();
 						asm.jump(done);
 					});
 				}
@@ -6402,11 +6524,22 @@ function encode<Relocation>(
 				const builtinMember = ir.op[a] === Op.Global;
 				const specialized = methodOf >= 0 || builtinMember || name === "length";
 				const loadOwnField = (fallback: number) => {
-					ownField(stateOffset, fallback, false);
-					const to = defGeneral(index);
-					asm.loadIndexed64(to, CELL, ROW);
-					resultBoxed(index, to);
+					const load = () => {
+						const at = locationOf(index);
+						const to = at >= 0 && at < DOUBLE_BASE ? at : WORD;
+						asm.loadIndexed64(to, CELL, ROW);
+						resultBoxed(index, to);
+					};
+					ownField(stateOffset, fallback, false, () => {
+						if (!leaves.used) return false;
+						load();
+						asm.payload(CELL, object);
+						asm.jump(done);
+						return true;
+					});
+					load();
 				};
+				let leavesOpen = false;
 				if (methodOf >= 0) {
 					if (methodOf === heapType.array)
 						emitCachedArrayMethod(a, object, stateOffset, miss);
@@ -6468,7 +6601,7 @@ function encode<Relocation>(
 					const other = asm.label();
 					const own = asm.label();
 					const receiver = USUAL_RECEIVERS.get(name);
-					openObject(object, miss);
+					openUnless(held, object, miss);
 					inheritedValue(stateOffset, receiver === undefined ? own : other, receiver);
 					resultBoxed(index, LOADED);
 					later(() => {
@@ -6483,10 +6616,15 @@ function encode<Relocation>(
 						asm.jump(done);
 					});
 				} else {
-					openObject(object, miss);
+					openUnless(held, object, miss);
 					loadOwnField(miss);
+					leavesOpen = !argumentsIn.of.has(a);
 				}
 				if (decided !== index + 2) asm.bind(done);
+				if (leavesOpen) {
+					leaves.at = asm.offset;
+					opened = leaves;
+				}
 				shared.named.sites++;
 				later(() => {
 					asm.bind(miss);
@@ -6511,7 +6649,8 @@ function encode<Relocation>(
 						callHelper(HELPERS.getNamed);
 						helperResult();
 					}
-					asm.jump(done);
+					if (leaves.used) reopen(a, done);
+					else asm.jump(done);
 				});
 				return;
 			}
@@ -6519,11 +6658,13 @@ function encode<Relocation>(
 			case Op.SetNamedSloppy: {
 				const siteOffset = sites.offsets.get(index)!;
 				const stateOffset = sites.state.get(index)!;
+				const held = stillOpen()?.object === a ? opened : undefined;
+				const leaves: Opened = { object: a, at: -1, used: false };
 				const object = readBoxed(a, ARG1);
 				const value = readBoxed(c, ARG3);
 				const miss = asm.label();
 				const done = asm.label();
-				openObject(object, miss);
+				openUnless(held, object, miss);
 				// Most stores into the receiver of a constructor add a field.
 				const constructed =
 					ir.op[a] === Op.This
@@ -6532,19 +6673,35 @@ function encode<Relocation>(
 				if (constructed) {
 					const present = asm.label();
 					addField(value, stateOffset, present);
+					if (accessesNext(index, a)) asm.move64(T0, ROW);
 					asm.jump(done);
 					asm.bind(present);
 				}
-				ownField(stateOffset, miss, true);
 				// Only the mutator changes the marking flag and the generation of a cell, and
 				// only inside a call.
 				const barrier = asm.label();
 				const old = asm.label();
+				const whenOld = (to: number) => {
+					if (mayBeHeap(c))
+						asm.branchTest32(LOADED, HEAP_OLD << (8 * HEAP_MARK_OFFSET), true, to);
+				};
+				ownField(stateOffset, miss, true, () => {
+					if (!leaves.used) return false;
+					requireNoMarking(barrier);
+					whenOld(barrier);
+					asm.storeIndexed64(value, CELL, ROW);
+					asm.payload(CELL, object);
+					asm.jump(done);
+					return true;
+				});
 				requireNoMarking(barrier);
 				asm.storeIndexed64(value, CELL, ROW);
-				if (mayBeHeap(c))
-					asm.branchTest32(LOADED, HEAP_OLD << (8 * HEAP_MARK_OFFSET), true, old);
+				whenOld(old);
 				asm.bind(done);
+				if (!constructed || accessesNext(index, a)) {
+					leaves.at = asm.offset;
+					opened = leaves;
+				}
 				later(() => {
 					if (mayBeHeap(c)) {
 						asm.bind(old);
@@ -6562,7 +6719,8 @@ function encode<Relocation>(
 					asm.move64(ARG1, object);
 					asm.move64(ARG3, value);
 					callHelper(HELPERS.storeField);
-					asm.jump(done);
+					if (leaves.used) reopen(a, done);
+					else asm.jump(done);
 					asm.bind(miss);
 					asm.move64(ARG1, object);
 					asm.move64(ARG4, value);
@@ -6570,7 +6728,8 @@ function encode<Relocation>(
 					stateAddress(ARG3, stateOffset);
 					callHelper(op === Op.SetNamed ? HELPERS.setNamed : HELPERS.setNamedSloppy);
 					checkException();
-					asm.jump(done);
+					if (leaves.used) reopen(a, done);
+					else asm.jump(done);
 				});
 				return;
 			}
@@ -6828,13 +6987,20 @@ function encode<Relocation>(
 					return;
 				}
 				const targets = branchTargets(index);
-				if (body.fused[a] === 1) {
+				const fused = body.fused[a] === 1;
+				if (fused ? keepsOpened(a) : locationOf(a) >= 0) {
+					const held = stillOpen();
+					passOn(held, block, b);
+					passOn(held, block, c);
+				}
+				if (fused) {
 					site = a;
-					emitComparison(a, targets);
+					emitComparison(a, targets, index);
 				} else truthiness(a, targets);
 				return;
 			}
 			case Op.Check:
+				passOn(stillOpen(), block, b);
 				if (b !== following) asm.jump(blockLabels[b]!);
 				return;
 			case Op.Throw: {

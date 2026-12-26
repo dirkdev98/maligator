@@ -97,6 +97,10 @@ export class X64Machine implements Machine<X64Relocation> {
 	readonly #asm = new Assembler();
 	#shared = false;
 
+	get offset(): number {
+		return this.#asm.offset;
+	}
+
 	label(): number {
 		return this.#asm.label();
 	}

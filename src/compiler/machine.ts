@@ -112,6 +112,8 @@ export function requireNot(
 }
 
 export interface Machine<Relocation = unknown> {
+	/** Grows with every instruction, so as long as it is the same none came in between. */
+	readonly offset: number;
 	// Labels and branches
 	label(): Label;
 	bind(label: Label): void;
