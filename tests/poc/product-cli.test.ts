@@ -432,7 +432,7 @@ if (args[0] === "--standalone") {
 				expect(driver.stdout).toContain('SUPERVISED true ["--flag","two words",""]');
 				edit("export const revision = 2;\n");
 				await driver.waitForRevision(2);
-				expect(driver.stderr).toMatch(/^Changed .*revision\.mjs/m);
+				await expect.poll(() => driver.stderr).toMatch(/^Changed .*revision\.mjs/m);
 
 				edit("export const revision = ;\n");
 				await expect.poll(() => driver.stderr).toMatch(/^revision\.mjs:1:\d+: /m);
