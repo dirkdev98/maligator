@@ -163,6 +163,9 @@ console.log("multicast implicit bind", implicitAddress.address, implicitAddress.
 implicitMulticast.dropMembership("239.255.42.2", "127.0.0.1");
 await new Promise((resolve) => implicitMulticast.close(resolve));
 
+// This temporary socket must leave the process free to exit after the failed join.
+membership(createSocket("udp4"), "addMembership", "127.0.0.1", "127.0.0.1");
+
 const multicast6 = createSocket("udp6");
 try {
 	multicast6.bind(0, "::");

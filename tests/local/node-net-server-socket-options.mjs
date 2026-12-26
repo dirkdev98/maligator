@@ -25,7 +25,13 @@ client.destroy();
 socket.destroy();
 await new Promise((resolve) => server.close(resolve));
 
-for (const name of ["noDelay", "keepAlive", "keepAliveInitialDelay"]) {
+for (const name of [
+	"noDelay",
+	"keepAlive",
+	"keepAliveInitialDelay",
+	"allowHalfOpen",
+	"pauseOnConnect",
+]) {
 	const faulty = createServer({ pauseOnConnect: true, keepAlive: true }, () => {
 		assert.fail("A connection with a failed option was delivered");
 	});

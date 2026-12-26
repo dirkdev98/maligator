@@ -60,6 +60,8 @@ it("links a production plain TCP server, which leaves out the TLS runtime", () =
 		outDir,
 		config: resolveBuildConfig({}),
 		production: true,
+		// The production layout check needs a binary without instrumentation references.
+		environment: { MAL_ASAN: "0", MAL_UBSAN: "0", MAL_TSAN: "0" },
 	});
 	expect(runToStdout(binary, { timeoutMs: 30000 })).toBe("pong\n");
 	const symbols = execFileSync("nm", [binary], {

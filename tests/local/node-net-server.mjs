@@ -11,6 +11,15 @@ for (const delay of [undefined, -2500, 19500, "19500", null]) {
 		console.log("keepAliveInitialDelay", error.code, error.message);
 	}
 }
+for (const options of [
+	Object.create({ keepAliveInitialDelay: "19500" }),
+	Object.defineProperty({}, "keepAliveInitialDelay", { value: "19500" }),
+]) {
+	console.log(
+		"implicit keepAliveInitialDelay",
+		createServer(options).keepAliveInitialDelay,
+	);
+}
 
 // Server and client events come from separate sockets, so each side keeps its own order.
 const log = [];

@@ -247,12 +247,9 @@ for (const [method, name, shape] of errors) {
 const resolver = new dns.Resolver();
 const promiseResolver = new dnsPromises.Resolver();
 const alternateServers = [];
-const reverseArrivals = [];
 const ipv6ReverseSuffix = `${"0.".repeat(23)}8.b.d.0.1.0.0.2.ip6.arpa`;
 for (const [serverIndex, owner] of [resolver, promiseResolver].entries()) {
 	const alternate = dgram.createSocket("udp4");
-	const { promise: reverseArrived, resolve: onReverse } = Promise.withResolvers();
-	reverseArrivals.push(reverseArrived);
 	const records = new Map([
 		[TYPES.A, [[192, 0, 2, 30 + serverIndex]]],
 		[TYPES.AAAA, [[0x20, 1, 0x0d, 0xb8, ...Array(11).fill(0), 0x30 + serverIndex]]],
@@ -260,10 +257,14 @@ for (const [serverIndex, owner] of [resolver, promiseResolver].entries()) {
 	]);
 	const answeredPtr = ["40.2.0.192.in-addr.arpa", `1.${ipv6ReverseSuffix}`][serverIndex];
 	const withheldPtr = ["41.2.0.192.in-addr.arpa", `2.${ipv6ReverseSuffix}`][serverIndex];
+	let cancelOnArrival = true;
 	alternate.on("message", (query, remote) => {
 		const question = readQuestion(query);
 		if (question.type === TYPES.PTR && question.name === withheldPtr) {
-			onReverse();
+			if (cancelOnArrival) {
+				cancelOnArrival = false;
+				owner.cancel();
+			}
 			return;
 		}
 		const answer =
@@ -284,6 +285,28 @@ for (const [index, owner] of [resolver, promiseResolver].entries()) {
 		`Resolver ${index} keeps its own server`,
 	);
 }
+const firstModuleServers = dns.getServers();
+const previousPromiseResolve4 = dnsPromises.resolve4;
+dnsPromises.setServers(promiseResolver.getServers());
+check(
+	plain(await callbackResolve("resolve4", "records.test")) ===
+		'["192.0.2.10","192.0.2.20"]',
+	"the promise setter leaves the callback resolver bound to its server",
+);
+check(
+	plain(await dnsPromises.resolve4("records.test")) === '["192.0.2.31"]',
+	"the promise setter rebinds promise queries",
+);
+check(
+	plain(await previousPromiseResolve4("records.test")) === '["192.0.2.10","192.0.2.20"]',
+	"an extracted promise query retains its server",
+);
+dns.setServers(resolver.getServers());
+check(
+	plain(await dnsPromises.resolve4("records.test")) === '["192.0.2.30"]',
+	"the callback setter rebinds promise queries",
+);
+dns.setServers(firstModuleServers);
 check(
 	plain(
 		await new Promise((resolve) =>
@@ -302,12 +325,10 @@ const pendingReverse = [
 	),
 	promiseResolver.reverse("2001:db8::2").catch((error) => error.code),
 ];
-await Promise.all(reverseArrivals);
-resolver.cancel();
-promiseResolver.cancel();
+const reverseErrors = plain(await Promise.all(pendingReverse));
 check(
-	plain(await Promise.all(pendingReverse)) === '["ECANCELLED","ECANCELLED"]',
-	"PTR cancellation",
+	reverseErrors === '["ECANCELLED","ECANCELLED"]',
+	`PTR cancellation: ${reverseErrors}`,
 );
 for (const [type, method, addresses] of [
 	["A", "resolve4", ["192.0.2.10", "192.0.2.20"]],
