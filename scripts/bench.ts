@@ -28,10 +28,14 @@ import {
 import { waitForHttpPort } from "./bench-http-ordinary.ts";
 import {
 	formatOhaDuration,
-	parseOhaOutput,
+	sampleSnapshotHttp,
 	planExpressHttpWorkload,
 } from "./bench-http.ts";
-import type { ExpressHttpWorkload, OhaMetrics } from "./bench-http.ts";
+import type {
+	ExpressHttpWorkload,
+	OhaMetrics,
+	SnapshotHttpWorkload,
+} from "./bench-http.ts";
 import { benchSelfCompile } from "./bench-self-compile.ts";
 import type { SelfCompileMetrics } from "./bench-self-compile.ts";
 
@@ -554,34 +558,8 @@ function waitReachable(url: string): void {
 	throw new Error(`server never came up: ${url}`);
 }
 
-function ohaRun(
-	target: string,
-	duration: string,
-	concurrency: number,
-	extraArgs: Array<string> = [],
-): OhaMetrics {
-	return parseOhaOutput(
-		execFileSync(
-			"oha",
-			[
-				"-z",
-				duration,
-				"-c",
-				String(concurrency),
-				"--no-tui",
-				"--output-format",
-				"json",
-				"--redirect",
-				"0",
-				...extraArgs,
-				target,
-			],
-			{ encoding: "utf8", env: { ...process.env, NO_COLOR: "false" } },
-		),
-	);
-}
-
 function compareHttpSamples(
+	workload: SnapshotHttpWorkload,
 	malTarget: string,
 	nodeTarget: string,
 	duration: string,
@@ -594,11 +572,19 @@ function compareHttpSamples(
 	for (let index = 0; index < runs; index++) {
 		progress.detail(`HTTP paired sample ${index + 1}/${runs}`);
 		if (index % 2 === 0) {
-			malSamples.push(ohaRun(malTarget, duration, concurrency, extraArgs));
-			nodeSamples.push(ohaRun(nodeTarget, duration, concurrency, extraArgs));
+			malSamples.push(
+				sampleSnapshotHttp(workload, malTarget, duration, concurrency, extraArgs),
+			);
+			nodeSamples.push(
+				sampleSnapshotHttp(workload, nodeTarget, duration, concurrency, extraArgs),
+			);
 		} else {
-			nodeSamples.push(ohaRun(nodeTarget, duration, concurrency, extraArgs));
-			malSamples.push(ohaRun(malTarget, duration, concurrency, extraArgs));
+			nodeSamples.push(
+				sampleSnapshotHttp(workload, nodeTarget, duration, concurrency, extraArgs),
+			);
+			malSamples.push(
+				sampleSnapshotHttp(workload, malTarget, duration, concurrency, extraArgs),
+			);
 		}
 	}
 	const malRps = median(malSamples.map(({ rps }) => rps));
@@ -718,9 +704,10 @@ async function benchHttp(
 		const nodeUrl = `http://127.0.0.1:${nodePort}/`;
 		waitReachable(malUrl);
 		waitReachable(nodeUrl);
-		ohaRun(malUrl, "2s", concurrency);
-		ohaRun(nodeUrl, "2s", concurrency);
+		sampleSnapshotHttp("bare", malUrl, "2s", concurrency);
+		sampleSnapshotHttp("bare", nodeUrl, "2s", concurrency);
 		bare = compareHttpSamples(
+			"bare",
 			malUrl,
 			nodeUrl,
 			formatOhaDuration(durationSeconds),
@@ -757,8 +744,8 @@ async function benchHttp(
 		const nodeUrl = `${nodeOrigin}/middleware`;
 		waitReachable(malUrl);
 		waitReachable(nodeUrl);
-		ohaRun(malUrl, "2s", concurrency);
-		ohaRun(nodeUrl, "2s", concurrency);
+		sampleSnapshotHttp("middleware", malUrl, "2s", concurrency);
+		sampleSnapshotHttp("middleware", nodeUrl, "2s", concurrency);
 		workloads = {};
 		for (const workload of planExpressHttpWorkload(durationSeconds)) {
 			const malUrls = path.join(temporary, `${workload.name}-mal.txt`);
@@ -772,6 +759,7 @@ async function benchHttp(
 				`${workload.paths.map((value) => `${nodeOrigin}${value}`).join("\n")}\n`,
 			);
 			workloads[workload.name] = compareHttpSamples(
+				workload.name,
 				malUrls,
 				nodeUrls,
 				formatOhaDuration(workload.durationSeconds),
