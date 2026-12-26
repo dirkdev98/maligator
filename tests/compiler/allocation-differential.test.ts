@@ -7744,6 +7744,20 @@ async function slow() { let p = [1, 2], q = 0; for (let i = 0; i < 3; i++) { [p[
 slow().then((value) => show(JSON.stringify(value)))`,
 		],
 		[
+			"an array that a function returns is cut like any other",
+			`
+const pair = () => [1, 2], either = (flag) => flag ? [1, 2] : { 0: 3, 1: 4, length: 9 };
+const cut = (p, length) => { p.length = length; return p[1] };
+const own = (length) => { const p = pair(); p.length = length; const [x, y = "gone"] = p; return x + ":" + y };
+const held = (length) => { const o = { p: pair() }; o.p.length = length; return o.p[1] };
+const joined = (flag, length) => { let p = pair(); if (flag) p = [3, 4]; p.length = length; return p[1] };
+const mixed = (flag, length) => { const p = either(flag); p.length = length; return p[1] + ":" + p.length };
+const grown = () => { const p = pair(); p[1] = 5; p[4] = 6; return p[1] + ":" + p.length };
+for (const length of [0, 1, 2, 3, -1, 1.5]) for (const run of [() => cut(pair(), length), () => own(length), () => held(length), () => joined(true, length), () => joined(false, length), () => mixed(true, length), () => mixed(false, length)])
+	try { show(run()) } catch (error) { show(error.name) }
+show(grown())`,
+		],
+		[
 			"an assignment pattern leaves what the iterator and its handler can see",
 			`
 const values = (...items) => ({ [Symbol.iterator]: () => { let at = 0; return { next: () => ({ value: step("next" + at, items[at++]), done: at > items.length }), return() { step("return"); return {} } } } });

@@ -743,8 +743,12 @@ class RecordFields {
 	#roomIn({ records }: Group): number | undefined {
 		const { ir } = this.#analysis;
 		let room: number | undefined;
-		for (const { value } of records)
+		for (const { value } of records) {
+			const returned = this.#copied.get(value)?.returns;
 			if (ir.op[value] === Op.Array) room = Math.min(room ?? Infinity, ir.c[value]!);
+			else if (returned?.includes(ITERATED))
+				room = Math.min(room ?? Infinity, returned.filter(isIndex).length);
+		}
 		return room;
 	}
 
