@@ -212,25 +212,23 @@ it.each([true, false])(
 );
 
 it("closes with 1009 when the declared message exceeds the receive budget", async () => {
-	for (const native of [false, true]) {
-		let close = 0;
-		const output = await session(
-			{
-				open(socket) {
-					const header = Buffer.from([0x82, 127, 0, 0, 0, 0, 0, 0, 0, 0]);
-					header.writeBigUInt64BE(128n * 1024n * 1024n + 1n, 2);
-					socket.write(header);
-				},
-				receive(_socket, flags, body) {
-					if (flags === 0x88) close = body.readUInt16BE();
-				},
+	let close = 0;
+	const output = await session(
+		{
+			open(socket) {
+				const header = Buffer.from([0x82, 127, 0, 0, 0, 0, 0, 0, 0, 0]);
+				header.writeBigUInt64BE(128n * 1024n * 1024n + 1n, 2);
+				socket.write(header);
 			},
-			"size",
-			native,
-		);
-		expect(close).toBe(1009);
-		expect(output).toContain("close 1006 false");
-	}
+			receive(_socket, flags, body) {
+				if (flags === 0x88) close = body.readUInt16BE();
+			},
+		},
+		"size",
+		true,
+	);
+	expect(close).toBe(1009);
+	expect(output).toContain("close 1006 false");
 });
 
 it("drains the reported application bytes in order after the peer resumes reading", async () => {

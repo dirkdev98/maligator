@@ -8,7 +8,12 @@ import {
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
-import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+import {
+	createNodeReferenceCache,
+	nodeReferenceOutput,
+} from "../helpers/node-reference.ts";
+
+const nodeReference = createNodeReferenceCache();
 const outDir = mkdtempSync(join(tmpdir(), "mal-webcrypto-caps-"));
 let binaries: { compiled: string; interpreted: string };
 beforeAll(() => {
@@ -25,9 +30,11 @@ describe.each(["compiled", "interpreted"] as const)(
 	(backend) => {
 		it("exposes callable Web Crypto operations on the interface prototypes", () => {
 			const env = { WEBCRYPTO_SCENARIO: "interfaces" };
-			const expected = nodeReferenceOutput(["tests/local/webcrypto-capabilities.mjs"], {
-				env: { ...process.env, ...env },
-			});
+			const expected = nodeReference("interfaces", () =>
+				nodeReferenceOutput(["tests/local/webcrypto-capabilities.mjs"], {
+					env: { ...process.env, ...env },
+				}),
+			);
 			expect(runToStdout(binaries[backend], { env: { ...env, ...STRESS_ENV } })).toBe(
 				expected,
 			);
