@@ -43,10 +43,14 @@ function run(
 }
 
 const ghFixture = String.raw`#!/usr/bin/env node
+const { existsSync, writeFileSync } = require("node:fs");
 const endpoint = new URL(process.argv[3], "https://example.invalid");
 const { pathname, searchParams } = endpoint;
 let body;
-const evidence = JSON.parse(process.env.CI_STATUS_RUNS);
+const nextPoll = process.env.CI_STATUS_NEXT_POLL;
+const evidence = JSON.parse(nextPoll && existsSync(nextPoll)
+	? process.env.CI_STATUS_NEXT_RUNS : process.env.CI_STATUS_RUNS);
+if (nextPoll && pathname.endsWith("/actions/runs")) writeFileSync(nextPoll, "polled");
 if (pathname.endsWith("/jobs")) {
 	const id = Number(pathname.split("/").at(-2));
 	const jobs = evidence.find(run => run.id === id)?.jobs ?? [];
@@ -78,6 +82,7 @@ console.log(JSON.stringify(body));
 function statusFor(
 	runs: ReadonlyArray<FixtureRun>,
 	descendants: ReadonlyArray<string> = [],
+	nextRuns?: ReadonlyArray<FixtureRun>,
 ) {
 	const directory = mkdtempSync(path.join(tmpdir(), "maligator-ci-status-"));
 	try {
@@ -93,16 +98,27 @@ esac
 			{ mode: 0o755 },
 		);
 		writeFileSync(path.join(directory, "gh"), ghFixture, { mode: 0o755 });
-		const result = spawnSync(process.execPath, ["scripts/ci-status.ts", sha], {
-			cwd: path.resolve(import.meta.dirname, ".."),
-			encoding: "utf8",
-			env: {
-				...process.env,
-				PATH: directory + path.delimiter + (process.env.PATH ?? ""),
-				CI_STATUS_RUNS: JSON.stringify(runs),
-				CI_STATUS_DESCENDANTS: JSON.stringify(descendants),
+		const result = spawnSync(
+			process.execPath,
+			["scripts/ci-status.ts", sha, ...(nextRuns === undefined ? [] : ["--wait"])],
+			{
+				cwd: path.resolve(import.meta.dirname, ".."),
+				encoding: "utf8",
+				timeout: 22_000,
+				env: {
+					...process.env,
+					PATH: directory + path.delimiter + (process.env.PATH ?? ""),
+					CI_STATUS_RUNS: JSON.stringify(runs),
+					CI_STATUS_DESCENDANTS: JSON.stringify(descendants),
+					...(nextRuns === undefined
+						? {}
+						: {
+								CI_STATUS_NEXT_POLL: path.join(directory, "polled"),
+								CI_STATUS_NEXT_RUNS: JSON.stringify(nextRuns),
+							}),
+				},
 			},
-		});
+		);
 		if (result.error !== undefined) throw result.error;
 		return { code: result.status, output: result.stdout };
 	} finally {
@@ -124,6 +140,30 @@ const botDispatch = run(7, "ci", {
 });
 
 describe("ci:status push coverage", () => {
+	it("uses the queued second attempt of a CI run as the pending verdict", () => {
+		const queued = run(1, "ci", { status: "queued", conclusion: null, run_attempt: 2 });
+		const status = statusFor([queued, ...passingPush.slice(1)]);
+		expect(status.code).toBe(2);
+		expect(status.output).toMatch(/^CI +queued, attempt 2 .*\/runs\/1/m);
+	});
+
+	it(
+		"waits through the queued second attempt until it passes",
+		{ timeout: 24_000 },
+		() => {
+			const queued = run(1, "ci", { status: "queued", conclusion: null, run_attempt: 2 });
+			const recovered = run(1, "ci", { run_attempt: 2 });
+			const status = statusFor(
+				[queued, ...passingPush.slice(1)],
+				[],
+				[recovered, ...passingPush.slice(1)],
+			);
+			expect(status.code).toBe(0);
+			expect(status.output).toMatch(/^\d{2}:\d{2} pending$/m);
+			expect(status.output).toMatch(/^CI +success .*attempt 2.*\/runs\/1/m);
+		},
+	);
+
 	it.each([
 		{ order: "dispatch first", runs: [websiteDispatch, failedDeploy] },
 		{ order: "push first", runs: [failedDeploy, websiteDispatch] },
