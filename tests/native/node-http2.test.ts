@@ -18,6 +18,7 @@ import type { AddressInfo } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
+import { connect as tlsConnect } from "node:tls";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -194,6 +195,9 @@ async function runServer(env: NodeJS.ProcessEnv) {
 	const ports = JSON.parse((await lines.next()).value as string) as {
 		plain: number;
 		secure: number;
+		rejectUnknown: number;
+		handleUnknown: number;
+		invalidTimeout?: string;
 	};
 	const results: Record<string, unknown> = {};
 
@@ -341,6 +345,14 @@ async function runServer(env: NodeJS.ProcessEnv) {
 		{ expect: "100-continue", "content-length": String("after continue".length) },
 	);
 	agent.destroy();
+
+	results.invalidTimeout = ports.invalidTimeout;
+	results.rejectUnknown = (
+		await collect(tlsConnect({ host: "localhost", port: ports.rejectUnknown, ca }))
+	).toString();
+	results.handleUnknown = (
+		await collect(tlsConnect({ host: "localhost", port: ports.handleUnknown, ca }))
+	).toString();
 
 	await exchange(plain, { ":path": "/shutdown" });
 	plain.close();
@@ -576,6 +588,18 @@ describe.each([0, 1])("node:http2 server against Node (run %i)", (index) => {
 			reused: true,
 			body: "received after continue",
 		});
+	});
+
+	it("rejects an invalid unknown protocol timeout", () => {
+		expect(results().invalidTimeout).toBe("ERR_OUT_OF_RANGE");
+	});
+
+	it("sends a 403 and ends an unhandled TLS connection without ALPN", () => {
+		expect(results().rejectUnknown).toMatch(/^HTTP\/1\.0 403 Forbidden\r\n/);
+	});
+
+	it("leaves an unknown protocol listener in charge of the connection", () => {
+		expect(results().handleUnknown).toBe("listener handled connection");
 	});
 
 	it("exits once its servers close", () => {
