@@ -919,9 +919,12 @@ test("hangs", () => {
 
 async function checkGroupedTestWatch(): Promise<void> {
 	const directory = project("grouped test watch", {
-		"first.test.mts": `test("first", () => { console.log("FIRST"); expect(1).toBe(2); });`,
-		"passing.test.mts": `test("passing", () => console.log("PASSING"));`,
-		"terminates.test.mts": `test("terminates", () => { console.log("TERMINATES"); process.exit(0); });`,
+		"first.test.mts": `import { expect, test } from "maligator:test";
+test("first", () => { console.log("FIRST"); expect(1).toBe(2); });`,
+		"passing.test.mts": `import { test } from "maligator:test";
+test("passing", () => console.log("PASSING"));`,
+		"terminates.test.mts": `import { test } from "maligator:test";
+test("terminates", () => { console.log("TERMINATES"); process.exit(0); });`,
 	});
 	await resident(
 		directory,
