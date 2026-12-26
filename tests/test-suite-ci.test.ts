@@ -12,6 +12,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { combineCheckReports } from "../scripts/test-suite-ci.ts";
+import { createTestSuitePlan } from "../scripts/test-suite-planning.ts";
 import {
 	captureVerificationEnvironment,
 	captureVerificationSource,
@@ -22,13 +23,7 @@ const root = path.resolve(import.meta.dirname, "..");
 type Plan = Parameters<typeof combineCheckReports>[1];
 type Shard = { index: number; count: number };
 function planFor(...args: Array<string>): Plan {
-	return JSON.parse(
-		execFileSync(
-			process.execPath,
-			["scripts/test-suite.ts", "check", "--workers", "4", ...args, "--plan=json"],
-			{ cwd: root, encoding: "utf8" },
-		),
-	) as Plan;
+	return createTestSuitePlan(["check", "--workers", "4", ...args]).json();
 }
 const plan = planFor();
 const shardPlans = new Map<string, Plan["stages"]>();
