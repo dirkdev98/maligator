@@ -873,65 +873,74 @@ async function main(args: ReadonlyArray<string>) {
 	mkdirSync(cacheRoot, { recursive: true });
 	const progress = new CommandProgress("bench-applications");
 	const scratch = mkdtempSync(path.join(os.tmpdir(), "mal-applications-"));
-	const comparison = new Comparison(options, scratch, progress);
-	if (options.plan) {
-		rmSync(scratch, { recursive: true });
-		console.log(JSON.stringify({ hosts: comparison.hosts, ...options }, null, 2));
-		return;
-	}
-	const report = {
-		schema: 1,
-		complete: false,
-		failure: undefined as string | undefined,
-		source: performanceSourceIdentity(repositoryRoot),
-		host: {
-			platform: process.platform,
-			arch: process.arch,
-			cpu: os.cpus()[0]?.model,
-			loadBefore: os.loadavg()[0],
-			loadAfter: undefined as number | undefined,
-		},
-		tools: {
-			node: { path: process.execPath, version: process.version },
-			bun: toolIdentity(options.bun),
-			cli: toolIdentity(options.cli),
-			previous: toolIdentity(options.previous),
-			runtimePack: process.env.MALIGATOR_RUNTIME_PACK ?? null,
-		},
-		options,
-		notes: comparison.notes,
-		summary: {} as Partial<Record<WorkloadId, ReturnType<typeof summarize>>>,
-		results: comparison.results,
-	};
-	const persist = () =>
-		writeFileAtomically(options.output, `${JSON.stringify(report, null, "\t")}\n`);
-	mkdirSync(path.dirname(options.output), { recursive: true });
-	progress.start(
-		`${options.workloads.length} workloads · ${comparison.hosts.join(", ")}`,
-	);
 	try {
-		const programWorkloads = programs(options);
-		for (const id of options.workloads) {
-			const program = programWorkloads[id];
-			if (program !== undefined) await comparison.program(id, program);
-			else if (isCompile(id)) await comparison.compile(id);
-			else if (id === "express-startup") await comparison.expressStartup();
-			else await comparison.expressHttp();
-			report.summary[id] = summarize(comparison.results[id]!);
-			printSummary(id, report.summary[id]);
-			persist();
+		const comparison = new Comparison(options, scratch, progress);
+		if (options.plan) {
+			console.log(JSON.stringify({ hosts: comparison.hosts, ...options }, null, 2));
+			return;
 		}
-		report.complete = true;
-		progress.complete();
-	} catch (error) {
-		report.failure = error instanceof Error ? error.message : String(error);
-		progress.failed();
-		throw error;
-	} finally {
-		report.host.loadAfter = os.loadavg()[0];
+		const report = {
+			schema: 1,
+			complete: false,
+			failure: undefined as string | undefined,
+			source: performanceSourceIdentity(repositoryRoot),
+			host: {
+				platform: process.platform,
+				arch: process.arch,
+				cpu: os.cpus()[0]?.model,
+				loadBefore: os.loadavg()[0],
+				loadAfter: undefined as number | undefined,
+			},
+			tools: {
+				node: { path: process.execPath, version: process.version },
+				bun: toolIdentity(options.bun),
+				cli: toolIdentity(options.cli),
+				previous: toolIdentity(options.previous),
+				runtimePack: process.env.MALIGATOR_RUNTIME_PACK ?? null,
+			},
+			options,
+			notes: comparison.notes,
+			summary: {} as Partial<Record<WorkloadId, ReturnType<typeof summarize>>>,
+			results: comparison.results,
+		};
+		const persist = () => {
+			report.host.loadAfter = os.loadavg()[0];
+			writeFileAtomically(options.output, `${JSON.stringify(report, null, "\t")}\n`);
+		};
+		progress.start(
+			`${options.workloads.length} workloads · ${comparison.hosts.join(", ")}`,
+		);
+		try {
+			const programWorkloads = programs(options);
+			for (const id of options.workloads) {
+				const program = programWorkloads[id];
+				if (program !== undefined) await comparison.program(id, program);
+				else if (isCompile(id)) await comparison.compile(id);
+				else if (id === "express-startup") await comparison.expressStartup();
+				else await comparison.expressHttp();
+				report.summary[id] = summarize(comparison.results[id]!);
+				printSummary(id, report.summary[id]);
+				persist();
+			}
+			report.complete = true;
+		} catch (error) {
+			report.failure = error instanceof Error ? error.message : String(error);
+			progress.failed();
+			try {
+				persist();
+			} catch (publicationError) {
+				throw new AggregateError(
+					[error, publicationError],
+					"benchmark failed and its report could not be written",
+				);
+			}
+			throw error;
+		}
 		persist();
+		progress.complete();
 		for (const note of comparison.notes) console.log(`note: ${note}`);
 		console.log(`\nreport: ${options.output}`);
+	} finally {
 		rmSync(scratch, { recursive: true, force: true });
 	}
 }
