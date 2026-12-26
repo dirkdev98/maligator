@@ -26,6 +26,7 @@ import {
 import type { TestTelemetrySummary } from "../src/test-telemetry.ts";
 import { TEST262_METADATA } from "../src/test262/constants.ts";
 import {
+	nativeTestWorkload,
 	nestedTestWorkerAllocation,
 	workerBudget,
 	workerCount,
@@ -488,11 +489,14 @@ function stageWorkers(command: Command): StageWorkers {
 		selectedTestFiles > 0 ||
 		command.kind === "rust" ||
 		command.args.includes("scripts/test262.ts");
+	const sanitized = command.args.includes("test:sanitize");
 	const allocation = nestedTestWorkerAllocation(
 		workers,
 		selectedTestFiles,
-		command.kind === "native",
-		command.args.includes("test:sanitize") ? sanitizerWorkers : undefined,
+		command.kind === "native"
+			? nativeTestWorkload(cleanTestEnvironment(stageOverrides(command)), sanitized)
+			: "non-native",
+		sanitized ? sanitizerWorkers : undefined,
 	);
 	const testWorkers = pooled ? allocation.testWorkers : 1;
 	return {
@@ -500,6 +504,16 @@ function stageWorkers(command: Command): StageWorkers {
 		childBuildJobs: pooled ? allocation.childBuildJobs : workers,
 		sharedBuildJobs: pooled ? allocation.sharedBuildJobs : 0,
 		preparationBuildJobs: workers,
+	};
+}
+
+function stageOverrides(command: Command): NodeJS.ProcessEnv {
+	const sanitizerPack = process.env.MALIGATOR_SANITIZER_RUNTIME_PACK;
+	return {
+		...command.env,
+		...(commandLane(command) === "sanitizer" && sanitizerPack !== undefined
+			? { MALIGATOR_RUNTIME_PACK: sanitizerPack }
+			: {}),
 	};
 }
 
@@ -518,11 +532,7 @@ function stageEnvironment(command: Command): NodeJS.ProcessEnv {
 		CARGO_BUILD_JOBS: String(buildJobs),
 		MAL_SANITIZER_WORKERS: String(allocation.testWorkers),
 		MAL_PREPARATION_BUILD_JOBS: String(allocation.preparationBuildJobs),
-		...command.env,
-		...(commandLane(command) === "sanitizer" &&
-		process.env.MALIGATOR_SANITIZER_RUNTIME_PACK !== undefined
-			? { MALIGATOR_RUNTIME_PACK: process.env.MALIGATOR_SANITIZER_RUNTIME_PACK }
-			: {}),
+		...stageOverrides(command),
 	};
 }
 

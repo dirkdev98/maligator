@@ -4,6 +4,8 @@ import { sanitizerTestEnvironment } from "../src/build-flags.ts";
 import { CommandProgress } from "../src/command-progress.ts";
 import { TEST_TELEMETRY_ENV } from "../src/test-telemetry.ts";
 import {
+	nativeTestWorkload,
+	nestedTestWorkerAllocation,
 	testProcessBuildJobs,
 	workerBudget,
 	workerCount,
@@ -20,14 +22,18 @@ export function sanitizerEnvironment(
 	platform: NodeJS.Platform,
 	environment: NodeJS.ProcessEnv = process.env,
 	availableParallelism = os.availableParallelism(),
+	selectedTestFiles = 0,
 ): NodeJS.ProcessEnv {
 	const telemetry = environment[TEST_TELEMETRY_ENV];
 	const budget = workerBudget(environment.MALIGATOR_WORKERS, availableParallelism);
-	const workers = workerCount(
-		environment.MAL_SANITIZER_WORKERS,
-		"MAL_SANITIZER_WORKERS",
-		Math.min(2, budget),
+	const requestedTestWorkers = environment.MAL_SANITIZER_WORKERS;
+	const { testWorkers } = nestedTestWorkerAllocation(
 		budget,
+		selectedTestFiles,
+		nativeTestWorkload(environment, true),
+		requestedTestWorkers === undefined
+			? undefined
+			: workerCount(requestedTestWorkers, "MAL_SANITIZER_WORKERS", budget, budget),
 	);
 	const buildJobs = workerCount(
 		environment.MAL_BUILD_JOBS,
@@ -50,8 +56,8 @@ export function sanitizerEnvironment(
 		CARGO_BUILD_JOBS: String(
 			workerCount(environment.CARGO_BUILD_JOBS, "CARGO_BUILD_JOBS", buildJobs, budget),
 		),
-		MAL_SANITIZER_WORKERS: String(workers),
-		MAL_TEST_WORKERS: String(workers),
+		MAL_SANITIZER_WORKERS: String(testWorkers),
+		MAL_TEST_WORKERS: String(testWorkers),
 		MAL_PREPARATION_BUILD_JOBS: String(preparationBuildJobs),
 	};
 	return sanitizerTestEnvironment(platform, {
@@ -61,7 +67,15 @@ export function sanitizerEnvironment(
 }
 
 export async function runSanitizerTests(args = process.argv.slice(2)): Promise<number> {
-	const selected = sanitizerEnvironment(process.platform);
+	const selectedTestFiles = args.filter((argument) =>
+		argument.endsWith(".test.ts"),
+	).length;
+	const selected = sanitizerEnvironment(
+		process.platform,
+		process.env,
+		os.availableParallelism(),
+		selectedTestFiles,
+	);
 	const mode = selected.MAL_UBSAN === "1" ? "UBSan" : "ASan+UBSan";
 	const keepArtifacts = args.includes("--keep-artifacts");
 	const testArguments = args.filter((argument) => argument !== "--keep-artifacts");

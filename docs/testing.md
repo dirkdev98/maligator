@@ -146,10 +146,8 @@ Do not guess when a regression plausibly belongs in more than one lane, such as
 Test262 versus native or WPT versus native. Ask the user which acceptance boundary
 they want before adding the test.
 
-When you supply a prepared pack through `MALIGATOR_DRIVER_PACK` or
-`MALIGATOR_RUNTIME_PACK` and name several normal native fixtures, the runner uses
-the worker budget for concurrent test processes. One fixture can still use the full
-budget for its own native preparation.
+Supply a prepared runtime pack to give more of the worker budget to concurrent native
+fixtures. See [Worker budgets](#worker-budgets) for the controls.
 
 ## Focused compiler verification
 
@@ -217,9 +215,8 @@ buffer boundaries, interpreter memory access, and native FFI services. Those fil
 run under UBSan on macOS and ASan+UBSan on Linux. Sanitizer runs enable
 `MAL_GC_AT_EXIT=1` so VM teardown is exercised and leak detection checks allocations
 that survive cleanup. Every other authored native test runs once in the ordinary
-native dimension. The standalone sanitizer runner defaults to at most two Vitest
-workers; gates cap the test-process pool and divide child build jobs across the files
-that can run concurrently. Files whose dominant check already
+native dimension. The sanitizer runner and suite planner use the same
+[worker allocation](#worker-budgets). Files whose dominant check already
 applies maximal GC stress and verification remain in the normal dimension instead
 of multiplying both expensive instruments.
 Smoke, check, and full retain a complete disjoint partition, so semantic API
@@ -435,19 +432,26 @@ allocations are capped at the available CPUs. `--workers` overrides the environm
 default for the gate. Plans and reports record the effective budget and each stage's
 test workers, child, shared and preparation build jobs.
 
-Unit Vitest uses up to the full test-worker budget. Build-heavy native selections
-run one test process per two workers, rounded up, and divide the build jobs evenly
-between them: a four-worker selection runs two test processes with two build jobs
-each, while one selected file can use all four build jobs. A job the division leaves
-over goes to a pool the processes share, so a three-worker macOS runner runs two test
-processes with one build job each, and a batch of compiles takes the third job while
-it is free. A batch never waits for a shared job, and global preparation uses the
-full budget before any test process starts. This keeps the process that owns a
-shared runtime build from compiling on one core while every other core waits on its
-artifact lock. A macOS sanitizer remainder shard that restores neither a shared
-nor a job snapshot passes `--sanitizer-workers 1` and keeps every build job in its
-one test process.
-Native global setup can use the full budget.
+Unit Vitest uses up to the full test-worker budget. Native stages with a prepared
+pack can run one test process per worker, up to the number of selected files. That
+gives four processes on a four-worker Linux runner and three on a three-worker macOS
+runner. Set `MALIGATOR_RUNTIME_PACK` to the prepared pack for the dimension you run.
+Use `MALIGATOR_SANITIZER_RUNTIME_PACK` for the sanitizer stages in a mixed gate, and
+`MALIGATOR_DRIVER_PACK` as a fallback for normal native fixtures.
+
+With no supplied pack, native stages run one process per two workers, rounded up.
+GitHub Actions sanitizer jobs also use that split when they restore neither a job
+nor a shared native cache snapshot. The base pack may still leave fixture-specific
+variants to build. Each test process gets an equal whole share of build jobs. A
+single file gets the whole budget, and a native batch can take any leftover job from
+the shared pool without waiting for it. Global setup can use the whole budget before
+processes start.
+
+Use `--sanitizer-workers 1` in a gate, or `MAL_SANITIZER_WORKERS=1` in the focused
+runner, to give all build jobs to one process when fixture-specific runtime packs
+need a cold build. A macOS sanitizer remainder shard uses this setting when it
+restores neither a shared nor a job snapshot.
+
 Serial WPT and self-hosted checks can also use the full build
 allocation. Cargo compiles Rust tests before running the Rust test pool.
 The smoke lane skips Vitest's pack preparation and uses the CI-prepared manifest.
