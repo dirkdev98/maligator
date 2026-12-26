@@ -128,7 +128,8 @@ runs:
             pack_json="$(node src/runtime-pack/prepare.ts --target "$TARGET" --sanitizer "$SANITIZER" --report)"
             ;;
           test262)
-            test "$SANITIZER" = none && test -z "$SANITIZERS"
+            test "$SANITIZER" = none
+            test -z "$SANITIZERS"
             pack_json="$(node --input-type=module -e '
               import { prepareTest262Product } from "./src/test262/pack.ts";
               // The native backend prepares the same pack without building the

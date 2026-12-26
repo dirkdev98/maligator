@@ -99,7 +99,6 @@ jobs:
       - name: Check out the tested revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
 
       - name: Download the shard reports
@@ -114,6 +113,7 @@ jobs:
         uses: ./.github/actions/setup-linux
         with:
           cache-test262: "true"
+          toolchain: "false"
 
       - name: Prepare a candidate corpus
         if: github.event_name == 'workflow_dispatch' && inputs.corpus_revision != ''
@@ -133,6 +133,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           report=.cache/mal-build/test262/report-compiled-normal-combined.json
+          test "$(jq -r .baseline.commit "$report")" = "$GITHUB_SHA"
           node scripts/test262-ci.ts "$report" "$RUNNER_TEMP/test262-issue.md" "$RUN_URL" > "$RUNNER_TEMP/test262-summary.json"
           echo "regressions=$(jq -r .regressions "$RUNNER_TEMP/test262-summary.json")" >> "$GITHUB_OUTPUT"
           echo "improvements=$(jq -r .improvements "$RUNNER_TEMP/test262-summary.json")" >> "$GITHUB_OUTPUT"

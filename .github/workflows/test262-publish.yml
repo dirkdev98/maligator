@@ -29,6 +29,7 @@ jobs:
     steps:
       - name: Join completed push runs for this SHA
         id: join
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ github.event.workflow_run.head_sha }}
@@ -39,8 +40,12 @@ jobs:
           fi
           find_run() {
             gh api --method GET "$repo/actions/workflows/$1/runs" \
-              -f head_sha="$SHA" -f event=push -f branch=main -f per_page=20 \
-              --jq '.workflow_runs[0] | select(.status == "completed") | [.id, .conclusion] | @tsv'
+              -f head_sha="$SHA" -f event=push -f branch=main -f per_page=20 |
+              jq -r --arg sha "$SHA" --arg repository "$GITHUB_REPOSITORY" '
+                .workflow_runs[0] |
+                select(.status == "completed" and .head_sha == $sha and .event == "push" and
+                  .head_branch == "main" and .head_repository.full_name == $repository) |
+                [.id, .conclusion] | @tsv'
           }
           ci=$(find_run ci.yml)
           if [[ "$ci" != *$'\tsuccess' ]]; then
@@ -65,6 +70,9 @@ jobs:
     if: needs.eligible.outputs.test262 != ''
     runs-on: ubuntu-26.04
     timeout-minutes: 15
+    concurrency:
+      group: publish-test262-main
+      cancel-in-progress: false
     permissions:
       actions: read
       contents: write
@@ -109,7 +117,7 @@ jobs:
         id: current
         run: |
           git fetch origin main
-          if [[ "$(git rev-parse HEAD)" == "$(git rev-parse origin/main)" ]]; then
+          if [[ "$(git rev-parse HEAD)" == "$(git rev-parse FETCH_HEAD)" ]]; then
             echo yes=true >> "$GITHUB_OUTPUT"
           fi
 
@@ -123,7 +131,9 @@ jobs:
           title="Automated Test262 regressions"
           # A closed issue keeps the history of the regressions it tracked, so a
           # later regression gets a fresh issue instead of reopening an old one.
-          issues="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search '"Automated Test262 regressions" in:title' --limit 10 --json number,title --jq '[.[] | select(.title == "Automated Test262 regressions") | .number]')"
+          issues="$(gh api --paginate --slurp --method GET "repos/$GITHUB_REPOSITORY/issues" \
+            -f state=open -f per_page=100 | jq --arg title "$title" \
+            '[.[][] | select(.title == $title and .pull_request == null) | .number]')"
           count="$(jq length <<< "$issues")"
           if [ "$count" -gt 1 ]; then
             echo "Expected at most one open Test262 regression issue, found $count." >&2
@@ -149,7 +159,7 @@ jobs:
             exit 0
           fi
           git fetch origin main
-          if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
+          if [ "$(git rev-parse HEAD)" != "$(git rev-parse FETCH_HEAD)" ]; then
             echo "main moved past the tested revision; leaving the baseline for a later run."
             exit 0
           fi
