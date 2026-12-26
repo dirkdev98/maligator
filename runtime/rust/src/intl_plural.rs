@@ -11,9 +11,42 @@ use icu_provider::prelude::*;
 #[path = "intl_plural_ranges.rs"]
 pub(crate) mod ranges;
 
+/// Slot order shared by the generated unit forms, range tables and C ABI.
+pub(super) const CATEGORIES: [PluralCategory; 6] = [
+    PluralCategory::Zero,
+    PluralCategory::One,
+    PluralCategory::Two,
+    PluralCategory::Few,
+    PluralCategory::Many,
+    PluralCategory::Other,
+];
+pub(super) const CATEGORY_COUNT: usize = CATEGORIES.len();
+
+pub(super) const fn category_index(category: PluralCategory) -> usize {
+    category as usize
+}
+
+const _: () = {
+    let mut index = 0;
+    while index < CATEGORY_COUNT {
+        assert!(category_index(CATEGORIES[index]) == index);
+        index += 1;
+    }
+};
+
+pub(super) type RangeTable = [u8; CATEGORY_COUNT * CATEGORY_COUNT];
+
+pub(super) fn range_category_index(
+    ranges: &RangeTable,
+    start: PluralCategory,
+    end: PluralCategory,
+) -> usize {
+    usize::from(ranges[category_index(start) * CATEGORY_COUNT + category_index(end)])
+}
+
 struct PluralPlan {
     rules: PluralRules,
-    ranges: &'static [u8; 36],
+    ranges: &'static RangeTable,
     rounding: NumberRounding,
     notation: Notation,
 }
@@ -127,7 +160,7 @@ pub unsafe extern "C" fn mal_i18n_plural_category(
     let x = unsafe { plan.operand(start) };
     let xp = plan.category(&x);
     let Some(end) = (unsafe { end.as_ref() }) else {
-        return xp as i32;
+        return category_index(xp) as i32;
     };
     let y = unsafe { plan.operand(end) };
     if matches!(x, Err(3)) || matches!(y, Err(3)) {
@@ -137,9 +170,9 @@ pub unsafe extern "C" fn mal_i18n_plural_category(
     if matches!((&x, &y), (Ok(a), Ok(b)) if a.0.absolute == b.0.absolute && a.1 == b.1)
         || matches!((&x, &y), (Err(a), Err(b)) if a == b)
     {
-        return xp as i32;
+        return category_index(xp) as i32;
     }
-    i32::from(plan.ranges[xp as usize * 6 + plan.category(&y) as usize])
+    range_category_index(plan.ranges, xp, plan.category(&y)) as i32
 }
 
 #[no_mangle]
@@ -147,7 +180,7 @@ pub unsafe extern "C" fn mal_i18n_plural_categories(handle: *mut core::ffi::c_vo
     let plan = unsafe { &*handle.cast::<PluralPlan>() };
     plan.rules
         .categories()
-        .fold(0, |mask, category| mask | (1 << category as u32))
+        .fold(0, |mask, category| mask | (1 << category_index(category)))
 }
 
 #[no_mangle]

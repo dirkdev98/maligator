@@ -100,6 +100,3 @@ void mal_proc_detach(MalProcChild *child);
 
 /* Free any captured buffers held by `out` and clear their pointers. Idempotent. */
 void mal_proc_result_dispose(MalProcResult *out);
-
-/* Short name of a signal ("SIGSEGV"), or NULL when the number is unknown. */
-const char *mal_proc_signal_name(int sig);

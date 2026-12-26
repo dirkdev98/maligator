@@ -284,6 +284,75 @@ check(
 	"Object.create stages and validates descriptors",
 );
 
+function addInheritedValue() {
+	Object.defineProperty(Object.prototype, "value", {
+		__proto__: null,
+		configurable: true,
+		value: "inherited from Object.prototype",
+	});
+}
+
+addInheritedValue();
+try {
+	const descriptors = {
+		omitted: { __proto__: null, enumerable: true },
+		inherited: Object.create({ value: "inherited from descriptor prototype" }),
+	};
+	const defined = Object.defineProperties({}, descriptors);
+	const created = Object.create(null, descriptors);
+	for (const result of [defined, created]) {
+		check(
+			Object.hasOwn(result, "omitted") &&
+				result.omitted === undefined &&
+				result.inherited === "inherited from descriptor prototype",
+			"bulk definitions use only the fields read from each original descriptor",
+		);
+	}
+} finally {
+	delete Object.prototype.value;
+}
+
+const stagedSymbol = Symbol("staged accessor");
+const stagedTrapFields = [];
+const stagedProxy = new Proxy(
+	{},
+	{
+		defineProperty(_target, key, descriptor) {
+			if (key === "first") {
+				stagedTrapFields.push(descriptor.value.payload);
+				addInheritedValue();
+				collect();
+			} else {
+				stagedTrapFields.push(
+					key === stagedSymbol,
+					Object.hasOwn(descriptor, "value"),
+					descriptor.get(),
+				);
+			}
+			return true;
+		},
+	},
+);
+try {
+	Object.defineProperties(stagedProxy, {
+		first: {
+			get value() {
+				return { payload: "first value" };
+			},
+		},
+		get [stagedSymbol]() {
+			collect();
+			return { __proto__: null, get: () => "staged getter" };
+		},
+	});
+	check(
+		stagedTrapFields.join(",") === "first value,true,false,staged getter",
+		"proxy traps get the staged fields even if an earlier trap changes Object.prototype",
+	);
+} finally {
+	delete Object.prototype.value;
+}
+
 const assignSymbol = Symbol("assign");
 const assignOrder = [];
 const assignSource = {};

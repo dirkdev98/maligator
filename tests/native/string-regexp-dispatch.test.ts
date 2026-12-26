@@ -20,6 +20,7 @@ describe("String RegExp symbol dispatch", () => {
 			fixture: "tests/local/string-regexp-dispatch.js",
 			name: "string-regexp-dispatch",
 			outDir,
+			nativeStackRoots: "precise",
 		}));
 	});
 

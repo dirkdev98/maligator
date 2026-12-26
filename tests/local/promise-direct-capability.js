@@ -307,6 +307,75 @@ function ThrowingCombinatorCapability(executor) {
 ThrowingCombinatorCapability.resolve = (value) => value;
 Promise.race.call(ThrowingCombinatorCapability, [Promise.resolve(12)]);
 
+const combinatorFailure = {};
+const rejectFailure = {};
+const rejectionOrder = [];
+function AbruptCombinatorCapability(executor) {
+	executor(
+		() => {},
+		(reason) => {
+			rejectionOrder.push(reason);
+			throw rejectFailure;
+		},
+	);
+}
+Object.defineProperty(AbruptCombinatorCapability, "resolve", {
+	configurable: true,
+	get() {
+		throw combinatorFailure;
+	},
+});
+const abruptInput = {
+	[Symbol.iterator]() {
+		rejectionOrder.push("open");
+		return {
+			next: () => ({ value: 1, done: false }),
+			return() {
+				rejectionOrder.push("close");
+				return {};
+			},
+		};
+	},
+};
+ok(
+	"throwing reject escapes Promise.all after a resolve getter failure",
+	caught(() => Promise.all.call(AbruptCombinatorCapability, abruptInput)) ===
+		rejectFailure &&
+		rejectionOrder.length === 1 &&
+		rejectionOrder[0] === combinatorFailure,
+);
+Object.defineProperty(AbruptCombinatorCapability, "resolve", {
+	value() {
+		throw combinatorFailure;
+	},
+});
+rejectionOrder.length = 0;
+ok(
+	"Promise.all closes the iterator before calling a throwing reject",
+	caught(() => Promise.all.call(AbruptCombinatorCapability, abruptInput)) ===
+		rejectFailure &&
+		rejectionOrder.length === 3 &&
+		rejectionOrder[0] === "open" &&
+		rejectionOrder[1] === "close" &&
+		rejectionOrder[2] === combinatorFailure,
+);
+
+function ReturningCombinatorCapability(executor) {
+	executor(
+		() => {},
+		(reason) => {
+			this.reason = reason;
+		},
+	);
+}
+ReturningCombinatorCapability.resolve = AbruptCombinatorCapability.resolve;
+const returnedCapability = Promise.all.call(ReturningCombinatorCapability, [1]);
+ok(
+	"returning reject lets Promise.all return its capability",
+	returnedCapability instanceof ReturningCombinatorCapability &&
+		returnedCapability.reason === combinatorFailure,
+);
+
 const exact = Promise.resolve(20).then((value) => value + 22);
 ok(
 	"exact intrinsic then result",

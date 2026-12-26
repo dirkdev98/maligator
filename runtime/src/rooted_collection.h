@@ -31,6 +31,7 @@ typedef struct MalRootedValueList {
 } MalRootedValueList;
 
 void mal_rooted_value_list_init(MalRootedValueList *list);
+bool mal_rooted_value_list_try_append(MalRootedValueList *list, MalValue value);
 void mal_rooted_value_list_append(MalRootedValueList *list, MalValue value);
 void mal_rooted_value_list_dispose(MalRootedValueList *list);
 

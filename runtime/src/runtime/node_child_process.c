@@ -1010,7 +1010,7 @@ static MalValue mal_node_process_command(MalVm *vm, const MalValue *args, i32 ar
         if (vm->completion.kind == MAL_COMPLETION_THROW) goto vals_done;
     }
     vals[1] = res.launched && res.exited ? mal_value_from_i32(res.exit_status) : mal_value_new_null();
-    const char *signal_name = res.signaled ? mal_proc_signal_name(res.term_signal) : nullptr;
+    const char *signal_name = res.signaled ? mal_host_signal_name(res.term_signal) : nullptr;
     vals[2] = signal_name != nullptr ? mal_ncp_string(vm, signal_name)
         : res.signaled ? mal_value_from_i32(res.term_signal) : mal_value_new_null();
     vals[4] = mal_value_from_i32(res.launched ? res.pid : 0);
@@ -1929,7 +1929,7 @@ static void mal_node_child_maybe_close(MalVm *vm, MalNodeChild *child) {
         roots[2] = mal_value_new_null();
     } else {
         roots[1] = child->result.exited ? mal_value_from_i32(child->result.exit_status) : mal_value_new_null();
-        const char *signal = child->result.signaled ? mal_proc_signal_name(child->result.term_signal) : nullptr;
+        const char *signal = child->result.signaled ? mal_host_signal_name(child->result.term_signal) : nullptr;
         roots[2] = signal != nullptr ? mal_ncp_string(vm, signal) : mal_value_new_null();
     }
     if (child->exec && child->result.launched) mal_node_exec_finish(vm, child, roots[1], roots[2]);
@@ -2016,7 +2016,7 @@ static void mal_node_child_emit_exit(MalVm *vm, MalNodeChild *child) {
         if (ended && vm->completion.kind != MAL_COMPLETION_THROW) mal_node_child_flush_stdio(vm, child);
     } else {
         roots[1] = child->result.exited ? mal_value_from_i32(child->result.exit_status) : mal_value_new_null();
-        const char *signal = child->result.signaled ? mal_proc_signal_name(child->result.term_signal) : nullptr;
+        const char *signal = child->result.signaled ? mal_host_signal_name(child->result.term_signal) : nullptr;
         roots[2] = signal != nullptr ? mal_ncp_string(vm, signal) : mal_value_new_null();
         mal_object_set(mal_value_to_object(object), mal_ncp_name_key(vm, "exitCode"), roots[1]);
         mal_object_set(mal_value_to_object(object), mal_ncp_name_key(vm, "signalCode"), roots[2]);

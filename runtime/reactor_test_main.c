@@ -536,24 +536,35 @@ static bool host_tasks_cancellation_keeps_other_progress(void) {
         }
     }
     // The first progress task of `cancelled` is already delivered when it is cancelled.
-    ok = ok && mal_host_next_task(&tasks, &task) && task.operation == cancelled;
-    if (ok) {
+    if (ok && mal_host_next_task(&tasks, &task)) {
+        ok = task.kind == MAL_HOST_TASK_PROGRESS && task.operation == cancelled &&
+            task.data != nullptr && *(int *) task.data == 1;
         mal_host_task_release(&tasks, &task);
+    } else {
+        ok = false;
     }
     ok = ok && mal_host_operation_cancel(&tasks, cancelled) &&
         g_payload_releases == 3 && g_payload_sum == 1 + 3 + 5;
-    int kept_sum = 0;
-    bool terminal_last = false;
-    while (ok && mal_host_next_task(&tasks, &task)) {
-        if (task.kind == MAL_HOST_TASK_PROGRESS && task.operation == kept) {
-            kept_sum += *(int *) task.data;
-            terminal_last = false;
-        } else {
-            terminal_last = task.operation == cancelled && task.result == MAL_HOST_TERMINAL_CANCELLED;
+    for (int expected = 2; ok && expected <= 6; expected += 2) {
+        if (!mal_host_next_task(&tasks, &task)) {
+            ok = false;
+            break;
         }
+        ok = task.kind == MAL_HOST_TASK_PROGRESS && task.operation == kept &&
+            task.data != nullptr && *(int *) task.data == expected;
         mal_host_task_release(&tasks, &task);
     }
-    ok = ok && kept_sum == 2 + 4 + 6 && terminal_last;
+    if (ok && mal_host_next_task(&tasks, &task)) {
+        ok = task.kind == MAL_HOST_TASK_TERMINAL && task.operation == cancelled &&
+            task.result == MAL_HOST_TERMINAL_CANCELLED;
+        mal_host_task_release(&tasks, &task);
+    } else {
+        ok = false;
+    }
+    if (mal_host_next_task(&tasks, &task)) {
+        ok = false;
+        mal_host_task_release(&tasks, &task);
+    }
     mal_host_tasks_free(&tasks);
     return ok;
 }

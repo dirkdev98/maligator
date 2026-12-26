@@ -262,4 +262,117 @@ assert(
 );
 assert(stringIteratorCalls === 1, "overridden String iterator call count");
 
+function fromError(source) {
+	try {
+		Iterator.from(source);
+	} catch (error) {
+		return error;
+	}
+}
+
+const iteratorFailure = {};
+const nextFailure = {};
+const methodFailure = {};
+const iteratorKey = Symbol.iterator;
+const iteratorDescriptor = Object.getOwnPropertyDescriptor(String.prototype, iteratorKey);
+function overrideStringIterator(descriptor) {
+	Object.defineProperty(String.prototype, iteratorKey, {
+		configurable: true,
+		...descriptor,
+	});
+}
+try {
+	overrideStringIterator({
+		get() {
+			throw iteratorFailure;
+		},
+	});
+	assert(
+		fromError("xy") === iteratorFailure,
+		"Iterator.from propagates a string iterator getter failure",
+	);
+	overrideStringIterator({
+		value() {
+			throw methodFailure;
+		},
+	});
+	assert(
+		fromError("xy") === methodFailure,
+		"Iterator.from propagates a string iterator method failure",
+	);
+	for (const value of [null, 1]) {
+		overrideStringIterator({ value });
+		assert(
+			fromError("xy") instanceof TypeError,
+			"Iterator.from needs a string iterator method",
+		);
+	}
+	overrideStringIterator({
+		value: () => ({
+			get next() {
+				throw nextFailure;
+			},
+		}),
+	});
+	assert(
+		fromError("xy") === nextFailure,
+		"Iterator.from propagates the returned next getter failure",
+	);
+
+	let nextReads = 0;
+	overrideStringIterator({
+		value: () =>
+			new Proxy(
+				{
+					get next() {
+						const read = ++nextReads;
+						return () => ({ value: read, done: false });
+					},
+				},
+				{
+					getPrototypeOf() {
+						return {};
+					},
+				},
+			),
+	});
+	const wrappedStringIterator = Iterator.from("xy");
+	assert(
+		wrappedStringIterator.next().value === 1 &&
+			wrappedStringIterator.next().value === 1 &&
+			nextReads === 1,
+		"Iterator.from preserves the cached next method through a proxy prototype lookup",
+	);
+} finally {
+	Object.defineProperty(String.prototype, iteratorKey, iteratorDescriptor);
+}
+assert(
+	Iterator.from({ [iteratorKey]: null, next: () => ({ value: 42, done: false }) }).next()
+		.value === 42,
+	"Iterator.from falls back to the object when its iterator method is null",
+);
+assert(
+	fromError({ [iteratorKey]: 1, next: () => ({ done: true }) }) instanceof TypeError,
+	"Iterator.from rejects an invalid iterator method on objects",
+);
+assert(typeof Iterator.zip === "function", "Iterator.zip is available");
+for (const [label, flatten] of [
+	[
+		"flatMap rejects primitive strings while advancing",
+		() =>
+			Iterator.from([1])
+				.flatMap(() => "xy")
+				.next(),
+	],
+	["zip rejects primitive strings during construction", () => Iterator.zip(["xy"])],
+]) {
+	let failure;
+	try {
+		flatten();
+	} catch (error) {
+		failure = error;
+	}
+	assert(failure instanceof TypeError, label);
+}
+
 console.log("iterator-helper-fast-path PASS");

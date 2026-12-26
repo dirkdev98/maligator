@@ -51,6 +51,14 @@ describe.each(["compiled", "interpreted"] as const)("%s DateTimeFormat", (backen
 			}).trim(),
 		).toBe('["RangeError"]');
 	});
+	it("labels distinct flexible day periods and shares equal ones in a range", () => {
+		for (const stress of environments)
+			expect(
+				runToStdout(pair[backend], {
+					env: { DATETIME_SCENARIO: "day_period_range", ...stress },
+				}).trim(),
+			).toBe('["ok"]');
+	});
 	// V8 keeps the extension key, and leaves these options out of a Temporal value's defaults.
 	it("lets hour12 replace a locale's hour cycle, also for a Temporal value's default fields", () => {
 		expect(
